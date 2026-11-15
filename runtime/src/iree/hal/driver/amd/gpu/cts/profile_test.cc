@@ -23,6 +23,9 @@
 #include "iree/hal/driver/amd/gpu/image/hsaco_test_util.h"
 #include "iree/hal/driver/amd/gpu/queue/aql/command_buffer.h"
 #include "iree/hal/driver/amd/gpu/queue/aql/publication.h"
+#include "iree/hal/driver/amd/gpu/queue/pm4/perf_counters.h"
+#include "iree/hal/driver/amd/gpu/queue/pm4/thread_trace.h"
+#include "iree/hal/driver/amd/gpu/target/identity.h"
 #include "iree/io/file_handle.h"
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
@@ -136,6 +139,32 @@ class GpuNativeProfileTestBase : public GpuNativeTest {
       }
     }
     return result;
+  }
+
+  // gfx IP version of the device under test, from its executable target.
+  iree_hal_amd_gpu_gfxip_version_t TargetVersion() {
+    const auto* targets =
+        iree_hal_device_spec_executables(iree_hal_device_spec(device_));
+    iree_hal_amd_gpu_target_identity_t identity = {};
+    IREE_EXPECT_OK(iree_hal_amd_gpu_target_identity_parse_artifact_key(
+        targets->targets[0].target_key, &identity));
+    return identity.version;
+  }
+
+  // Whether the device's trace and counter tables ran on its exact target.
+  // That holds on gfx1151 and gfx1201; elsewhere captures carry the unverified
+  // flag.
+  bool TraceTableVerified() {
+    iree_hal_amd_gpu_pm4_thread_trace_profile_t profile;
+    IREE_EXPECT_OK(iree_hal_amd_gpu_pm4_thread_trace_profile_initialize(
+        TargetVersion(), &profile));
+    return profile.verified;
+  }
+  bool CounterTableVerified() {
+    iree_hal_amd_gpu_pm4_perf_counter_profile_t profile;
+    IREE_EXPECT_OK(iree_hal_amd_gpu_pm4_perf_counter_profile_initialize(
+        TargetVersion(), &profile));
+    return profile.verified;
   }
 
   void Load(Ref<iree_hal_executable_t>& executable,
@@ -1846,6 +1875,12 @@ class GpuNativeTraceProfileTest : public GpuNativeProfileTestBase {
                   IREE_HAL_PROFILE_EXECUTABLE_TRACE_CAPTURE_FLAG_FINISHED);
       EXPECT_FALSE(capture.flags &
                    IREE_HAL_PROFILE_EXECUTABLE_TRACE_CAPTURE_FLAG_UNCOLLECTED);
+      // A bracket that never ran on this exact target says so.
+      EXPECT_EQ(
+          (capture.flags &
+           IREE_HAL_PROFILE_EXECUTABLE_TRACE_CAPTURE_FLAG_UNVERIFIED_TARGET) !=
+              0,
+          !TraceTableVerified());
       EXPECT_EQ(
           (capture.flags &
            IREE_HAL_PROFILE_EXECUTABLE_TRACE_CAPTURE_FLAG_COMMAND_BUFFER_SCOPE) !=
@@ -1886,7 +1921,7 @@ TEST_F(GpuNativeTraceProfileTest, DirectDispatchIsBracketedAndNamesItsEvent) {
   auto* timeline = done.get();
   uint64_t previous = 0, next = 1;
   uint32_t zero = 0, increment = 1, observed = 0;
-  IREE_ASSERT_OK(iree_hal_queue_fill(queues_[0], {}, {1, &timeline, &next},
+  IREE_ASSERT_OK(iree_hal_queue_fill_linear(queues_[0], {}, {1, &timeline, &next},
                                      output, 0, 4, &zero, 4, nullptr, 0));
   auto config = iree_hal_make_static_dispatch_config(1, 1, 1);
   config.workgroup_size[0] = 32;
@@ -1903,7 +1938,7 @@ TEST_F(GpuNativeTraceProfileTest, DirectDispatchIsBracketedAndNamesItsEvent) {
         {1, &reference}, nullptr, 0));
   }
   previous = next++;
-  IREE_ASSERT_OK(iree_hal_queue_download(queues_[0], {1, &timeline, &previous},
+  IREE_ASSERT_OK(iree_hal_queue_download_linear(queues_[0], {1, &timeline, &previous},
                                          {1, &timeline, &next}, output, 0,
                                          &observed, sizeof(observed), nullptr));
   ASSERT_NO_FATAL_FAILURE(Wait(done, next));
@@ -1948,7 +1983,7 @@ TEST_F(GpuNativeTraceProfileTest, RecordedExecutionIsBracketedWhole) {
   uint64_t value = 1;
   uint32_t zero = 0;
   std::array<uint64_t, 3> observed = {};
-  IREE_ASSERT_OK(iree_hal_queue_fill(queues_[0], {}, {1, &timeline, &value},
+  IREE_ASSERT_OK(iree_hal_queue_fill_linear(queues_[0], {}, {1, &timeline, &value},
                                      output, 0, 24, &zero, 4, nullptr, 0));
   iree_hal_buffer_binding_t binding = {.buffer = output, .length = 24};
   uint64_t wait = value++;
@@ -1956,7 +1991,7 @@ TEST_F(GpuNativeTraceProfileTest, RecordedExecutionIsBracketedWhole) {
                                         {1, &timeline, &value}, recording,
                                         {1, &binding}, 0));
   wait = value++;
-  IREE_ASSERT_OK(iree_hal_queue_download(
+  IREE_ASSERT_OK(iree_hal_queue_download_linear(
       queues_[0], {1, &timeline, &wait}, {1, &timeline, &value}, output, 0,
       observed.data(), sizeof(observed), nullptr));
   ASSERT_NO_FATAL_FAILURE(Wait(done, value));
@@ -2068,6 +2103,10 @@ class GpuNativeCounterProfileTest : public GpuNativeProfileTestBase {
                 IREE_HAL_PROFILE_COUNTER_CAPTURE_FLAG_EXCLUSIVE_WINDOW);
     EXPECT_TRUE(capture.flags &
                 IREE_HAL_PROFILE_COUNTER_CAPTURE_FLAG_PROCESS_SCOPE);
+    // Sequences that never ran on this exact target say so.
+    EXPECT_EQ((capture.flags &
+               IREE_HAL_PROFILE_COUNTER_CAPTURE_FLAG_UNVERIFIED_TARGET) != 0,
+              !CounterTableVerified());
     EXPECT_EQ(capture.sample_limit, 3u);
     EXPECT_EQ(capture.sampled_dispatch_count, sample_count);
     EXPECT_EQ(capture.invalid_sample_count, 0u);
@@ -2100,7 +2139,7 @@ TEST_F(GpuNativeCounterProfileTest, DirectDispatchesAreSampledUpToTheBound) {
   auto* timeline = done.get();
   uint64_t previous = 0, next = 1;
   uint32_t zero = 0, increment = 1, observed = 0;
-  IREE_ASSERT_OK(iree_hal_queue_fill(queues_[0], {}, {1, &timeline, &next},
+  IREE_ASSERT_OK(iree_hal_queue_fill_linear(queues_[0], {}, {1, &timeline, &next},
                                      output, 0, 4, &zero, 4, nullptr, 0));
   auto config = iree_hal_make_static_dispatch_config(1, 1, 1);
   config.workgroup_size[0] = 32;
@@ -2116,7 +2155,7 @@ TEST_F(GpuNativeCounterProfileTest, DirectDispatchesAreSampledUpToTheBound) {
         {1, &reference}, nullptr, 0));
   }
   previous = next++;
-  IREE_ASSERT_OK(iree_hal_queue_download(queues_[0], {1, &timeline, &previous},
+  IREE_ASSERT_OK(iree_hal_queue_download_linear(queues_[0], {1, &timeline, &previous},
                                          {1, &timeline, &next}, output, 0,
                                          &observed, sizeof(observed), nullptr));
   ASSERT_NO_FATAL_FAILURE(Wait(done, next));
@@ -2156,7 +2195,7 @@ TEST_F(GpuNativeCounterProfileTest, RecordedDispatchesAreSampledOneByOne) {
   uint64_t value = 1;
   uint32_t zero = 0;
   std::array<uint64_t, 3> observed = {};
-  IREE_ASSERT_OK(iree_hal_queue_fill(queues_[0], {}, {1, &timeline, &value},
+  IREE_ASSERT_OK(iree_hal_queue_fill_linear(queues_[0], {}, {1, &timeline, &value},
                                      output, 0, 24, &zero, 4, nullptr, 0));
   iree_hal_buffer_binding_t binding = {.buffer = output, .length = 24};
   // Two executions: the first uses the whole bound, the second runs with its
@@ -2168,7 +2207,7 @@ TEST_F(GpuNativeCounterProfileTest, RecordedDispatchesAreSampledOneByOne) {
                                           {1, &binding}, 0));
   }
   uint64_t wait = value++;
-  IREE_ASSERT_OK(iree_hal_queue_download(
+  IREE_ASSERT_OK(iree_hal_queue_download_linear(
       queues_[0], {1, &timeline, &wait}, {1, &timeline, &value}, output, 0,
       observed.data(), sizeof(observed), nullptr));
   ASSERT_NO_FATAL_FAILURE(Wait(done, value));
@@ -2218,7 +2257,7 @@ TEST_F(GpuNativeCounterSmallRingProfileTest,
   auto* timeline = done.get();
   uint64_t previous = 0, next = 1;
   uint32_t zero = 0, increment = 1, observed = 0;
-  IREE_ASSERT_OK(iree_hal_queue_fill(queues_[0], {}, {1, &timeline, &next},
+  IREE_ASSERT_OK(iree_hal_queue_fill_linear(queues_[0], {}, {1, &timeline, &next},
                                      output, 0, 4, &zero, 4, nullptr, 0));
   auto config = iree_hal_make_static_dispatch_config(1, 1, 1);
   config.workgroup_size[0] = 32;
@@ -2233,7 +2272,7 @@ TEST_F(GpuNativeCounterSmallRingProfileTest,
         {1, &reference}, nullptr, 0));
   }
   previous = next++;
-  IREE_ASSERT_OK(iree_hal_queue_download(queues_[0], {1, &timeline, &previous},
+  IREE_ASSERT_OK(iree_hal_queue_download_linear(queues_[0], {1, &timeline, &previous},
                                          {1, &timeline, &next}, output, 0,
                                          &observed, sizeof(observed), nullptr));
   // The dispatches complete instead of waiting for ring capacity that a
