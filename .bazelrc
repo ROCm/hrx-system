@@ -107,9 +107,9 @@ build:loom-sdk --//runtime/config/hal:drivers=task,amd,vulkan
 build:loom-sdk --//libamdf/config:enabled=true
 build:loom-sdk --//libamdf/config:families=rdna,cdna,xdna
 build:loom-sdk --config=loom-target-default
-build:loom-sdk --//loom/config/serve:audio_codecs=wav,mp3,flac
-build:loom-sdk --//loom/config/serve:image_input=true
-build:loom-sdk --//loom/config/serve:image_codecs=png,jpeg,gif,webp
+build:loom-sdk --//runtime/config/codec:audio_codecs=wav,mp3,flac
+build:loom-sdk --//loom/config/media:image_input=true
+build:loom-sdk --//runtime/config/codec:image_codecs=png,jpeg,gif,webp
 
 # Restore native CPython symbols without changing project optimization or ASAN.
 build:python-runtime-debug --//build_tools/bazel:python_runtime_debug=true

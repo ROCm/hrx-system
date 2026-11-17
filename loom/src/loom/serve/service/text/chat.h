@@ -49,7 +49,7 @@ typedef struct loom_serve_text_chat_policy_t {
     // Maximum image occurrences in one request.
     iree_host_size_t maximum_count;
     // Per-image compressed-byte and encoded-geometry bounds.
-    loom_serve_media_image_limits_t limits;
+    loom_service_media_image_limits_t limits;
   } images;
   // True when chat_begin returns a third buffer for this request. The same
   // read-only buffer is the final argument to each chat_message and chat_end.

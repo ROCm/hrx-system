@@ -10,6 +10,7 @@
 
 #include "iree/base/threading/mutex.h"
 #include "iree/base/threading/notification.h"
+#include "iree/codec/audio/pcm_buffer.h"
 #include "iree/vm/buffer.h"
 #include "iree/vm/sync.h"
 #include "loom/model/card.h"
@@ -26,7 +27,6 @@
 #include "loom/runtime/program/stage_set.h"
 #include "loom/runtime/program/tokenizer_load.h"
 #include "loom/runtime/storage/rows.h"
-#include "loom/serve/media/audio_recording.h"
 #include "loomc/iree.h"
 
 typedef struct loom_serve_speech_model_stage_t {
@@ -76,7 +76,7 @@ struct loom_serve_speech_model_t {
   uint64_t batch_units;
   // Number of dynamically registered voices, zero for the speech ABI1 contract.
   iree_host_size_t voice_capacity;
-  // Maximum decoded original-recording bytes for one upload.
+  // Maximum decoded PCM bytes for one voice upload.
   iree_host_size_t voice_audio_capacity;
   // Maximum immutable request upload bytes.
   iree_host_size_t input_capacity;
@@ -1279,39 +1279,39 @@ static iree_status_t loom_serve_speech_generator_prepare(
   return status;
 }
 
-static void loom_serve_speech_recording_release(void* self,
-                                                iree_byte_span_t storage) {
-  loom_serve_audio_recording_free(self);
+static void loom_serve_speech_pcm_buffer_release(void* self,
+                                                 iree_byte_span_t storage) {
+  iree_codec_audio_pcm_buffer_free(self);
 }
 
 static iree_status_t loom_serve_speech_generator_prepare_voice(
     void* self, iree_host_size_t row_index, iree_host_size_t voice_index,
-    const loom_serve_audio_source_t* audio, void** out_invocation,
+    const iree_codec_audio_source_t* audio, void** out_invocation,
     void** out_voice, iree_status_t* out_rejection) {
   *out_invocation = NULL;
   *out_voice = NULL;
   *out_rejection = iree_ok_status();
   loom_serve_speech_model_t* model = self;
-  loom_serve_audio_recording_t* recording = NULL;
-  iree_status_t status = loom_serve_audio_recording_allocate(
-      audio, model->voice_audio_capacity, model->host_allocator, &recording);
+  iree_codec_audio_pcm_buffer_t* pcm_buffer = NULL;
+  iree_status_t status = iree_codec_audio_pcm_buffer_decode(
+      audio, model->voice_audio_capacity, model->host_allocator, &pcm_buffer);
   if (iree_status_is_invalid_argument(status) ||
       iree_status_is_unimplemented(status)) {
     *out_rejection = status;
     return iree_ok_status();
   }
   IREE_RETURN_IF_ERROR(status);
-  const loom_serve_audio_source_t decoded =
-      loom_serve_audio_recording_source(recording);
+  const iree_codec_audio_source_t decoded =
+      iree_codec_audio_pcm_buffer_source(pcm_buffer);
   iree_vm_buffer_t* samples = NULL;
   status = iree_vm_buffer_wrap(
       IREE_VM_BUFFER_ACCESS_FLAG_READ,
       iree_make_byte_span((void*)decoded.data.data, decoded.data.data_length),
-      (iree_vm_buffer_release_callback_t){loom_serve_speech_recording_release,
-                                          recording},
+      (iree_vm_buffer_release_callback_t){loom_serve_speech_pcm_buffer_release,
+                                          pcm_buffer},
       model->host_allocator, &samples);
   if (!iree_status_is_ok(status)) {
-    loom_serve_audio_recording_free(recording);
+    iree_codec_audio_pcm_buffer_free(pcm_buffer);
     return status;
   }
   iree_vm_variant_t arguments[] = {

@@ -411,7 +411,7 @@ TEST_F(SourceRecognitionHttpTest, PressureRejectsWithoutTakingOwnedInput) {
                         .data = storage.data,
                         .data_length = storage.data_length,
                     },
-                .encoding = LOOM_SERVE_AUDIO_ENCODING_S16LE,
+                .encoding = IREE_CODEC_AUDIO_ENCODING_S16LE,
                 .sample_rate = 16000,
                 .channels = 1,
                 .frame_count = 1,

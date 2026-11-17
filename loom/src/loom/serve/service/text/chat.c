@@ -298,7 +298,7 @@ static iree_status_t loom_serve_text_chat_media_detail(
 static iree_status_t loom_serve_text_chat_inspect_image(
     loom_serve_text_chat_content_t* content, iree_host_size_t content_ordinal,
     loom_serve_text_chat_content_kind_t kind,
-    loom_serve_media_image_source_t source,
+    loom_service_media_image_source_t source,
     loom_serve_text_chat_image_detail_t detail, double timestamp) {
   if (content->message_ordinal > UINT32_MAX || content_ordinal > UINT32_MAX) {
     return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
@@ -333,14 +333,14 @@ static iree_status_t loom_serve_text_chat_inspect_image(
       .content_ordinal = (uint32_t)content_ordinal,
       .text_offset = (uint32_t)content->text->size,
   };
-  const loom_serve_media_image_limits_t* limits =
+  const loom_service_media_image_limits_t* limits =
       &content->chat->policy->images.limits;
   if (iree_any_bit_set(content->chat->flags,
                        LOOM_SERVE_TEXT_REQUEST_FLAG_COUNT_INPUT)) {
-    IREE_RETURN_IF_ERROR(loom_serve_media_image_inspect(
+    IREE_RETURN_IF_ERROR(loom_service_media_image_inspect(
         source, limits, content->chat->host_allocator, &image->input.info));
   } else {
-    IREE_RETURN_IF_ERROR(loom_serve_media_image_input_initialize(
+    IREE_RETURN_IF_ERROR(loom_service_media_image_input_initialize(
         source, limits, content->chat->host_allocator, &image->input));
   }
   ++content->chat->images.count;
@@ -371,7 +371,7 @@ static iree_status_t loom_serve_text_chat_image_part(
       (uint32_t)(content->chat->images.count - content->first_image);
   IREE_RETURN_IF_ERROR(loom_serve_text_chat_inspect_image(
       content, content_ordinal, LOOM_SERVE_TEXT_CHAT_CONTENT_IMAGE,
-      loom_serve_media_image_source_from_data_url(fields[0].value), detail,
+      loom_service_media_image_source_from_data_url(fields[0].value), detail,
       0.0));
   return loom_serve_text_chat_content_record(content,
                                              LOOM_SERVE_TEXT_CHAT_CONTENT_IMAGE,
@@ -466,9 +466,9 @@ static iree_status_t loom_serve_text_chat_video_part(
         status = iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                                   "video fps produces a nonfinite timestamp");
       } else {
-        const loom_serve_media_image_source_t source = {
+        const loom_service_media_image_source_t source = {
             .value = loom_serve_text_chat_video_component(&cursor),
-            .format = LOOM_SERVE_MEDIA_IMAGE_FORMAT_JPEG,
+            .format = IREE_CODEC_IMAGE_FORMAT_JPEG,
         };
         status = loom_serve_text_chat_inspect_image(
             content, content_ordinal, LOOM_SERVE_TEXT_CHAT_CONTENT_VIDEO,
@@ -782,7 +782,7 @@ iree_status_t loom_serve_text_chat_policy_initialize(
           "compressed bytes, width, height and pixels");
     } else if (valid_enabled) {
       out_policy->images.maximum_count = (iree_host_size_t)limits[0];
-      out_policy->images.limits = (loom_serve_media_image_limits_t){
+      out_policy->images.limits = (loom_service_media_image_limits_t){
           .compressed_bytes = (iree_host_size_t)limits[1],
           .width = (uint32_t)limits[2],
           .height = (uint32_t)limits[3],
@@ -1502,7 +1502,7 @@ iree_status_t loom_serve_text_chat_initialize(
 
 void loom_serve_text_chat_release_images(loom_serve_text_chat_t* chat) {
   for (iree_host_size_t i = 0; i < chat->images.count; ++i) {
-    loom_serve_media_image_input_release_data(&chat->images.values[i].input);
+    loom_service_media_image_input_release_data(&chat->images.values[i].input);
   }
   iree_allocator_free(chat->host_allocator, chat->images.values);
   memset(&chat->images, 0, sizeof(chat->images));

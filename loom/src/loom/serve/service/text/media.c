@@ -394,7 +394,7 @@ static bool loom_serve_text_chat_media_identity_matches(
     const loom_serve_text_media_projection_identity_t* current =
         &chat->projections.values[i].identity;
     if ((match_positions && saved[i].position != current->position) ||
-        !loom_serve_media_digest_equal(&saved[i].digest, &current->digest)) {
+        !loom_service_media_digest_equal(&saved[i].digest, &current->digest)) {
       return false;
     }
   }
@@ -455,7 +455,7 @@ bool loom_serve_text_chat_media_equal(const loom_serve_text_chat_t* lhs,
     const loom_serve_text_media_projection_identity_t* b =
         &rhs->projections.values[i].identity;
     if (a->position != b->position ||
-        !loom_serve_media_digest_equal(&a->digest, &b->digest)) {
+        !loom_service_media_digest_equal(&a->digest, &b->digest)) {
       return false;
     }
   }
