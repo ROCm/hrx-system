@@ -89,11 +89,16 @@ function textTool(name, description, argument, ...optional) {
     },
   };
 }
+export const agentId = /^[A-Za-z0-9][\w.-]{0,30}$/;
 export const agentTools = [
-  textTool("spawn_agent", "Start a peer task. Returns its URI now. End your turn to await mail.", "task", "preset", "model", "instructions"),
+  textTool(
+    "spawn_agent", "Share loom:chat/<id> in sibling tasks. The first reply reports back. End your turn to await mail.",
+    "task", "id", "preset", "model", "instructions",
+  ),
   textTool("send_message", "Message a peer. Wakes it if idle.", ["session", "message"]),
   textTool("read_session", "Read a transcript page by URI or Next cursor.", "session"),
 ];
+agentTools[0].function.parameters.properties.id.pattern = agentId.source;
 export const htmlTool = textTool(
   "present_html",
   "Show offline HTML/CSS/JS. Use returned loom:image/… URIs.",

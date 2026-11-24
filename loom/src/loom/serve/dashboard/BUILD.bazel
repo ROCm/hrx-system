@@ -43,9 +43,8 @@ _WIRE = [
 
 filegroup(
     name = "agent_sources",
-    srcs = [
+    srcs = _WIRE + [
         "agents.js",
-        "content.js",
         "storage.js",
     ],
 )

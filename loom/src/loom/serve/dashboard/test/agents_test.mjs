@@ -78,6 +78,61 @@ test("a reopened sender can finish an interrupted report exactly once", async ()
   assert.equal(rows.get(child.id).inbox.length, 0);
 });
 
+test("a batch can address both named peers before their spawns return", async () => {
+  const { root, rows, open } = workspace(), agents = open();
+  const [scout, review, delivered, first] = await Promise.all([
+    agents.invoke(root, "spawn_agent", { id: "scout", task: "Contact loom:chat/Review.v2" }, "1.0"),
+    agents.invoke(root, "spawn_agent", { id: "Review.v2", task: "Read scout#1" }, "1.1"),
+    agents.invoke(root, "send_message", { session: "Review.v2", message: "Check units" }, "1.2"),
+    agents.invoke(root, "read_session", { session: "loom:chat/scout#1" }),
+  ]);
+  assert.equal(scout, "loom:chat/scout");
+  assert.equal(review, "loom:chat/Review.v2");
+  assert.equal(delivered, "Delivered");
+  assert.match(first, /From loom:chat\/\w{32} to loom:chat\/scout\nContact loom:chat\/Review\.v2$/);
+  const reviewer = await agents.get(root.id + ".Review.v2");
+  assert.equal(reviewer.title, "Review.v2");
+  assert.equal(reviewer.inbox[0].text, "From " + address(root) + "\nCheck units");
+  assert.equal(await agents.invoke(reviewer, "read_session", { session: "scout" }), first);
+  assert.equal(rows.size, 3);
+  assert.equal(root.children, undefined);
+});
+
+test("a name belongs to one spawn call across peers, reloads, and concurrent claims", async () => {
+  const { root, rows, open } = workspace(), agents = open();
+  const spawn = (client, source, task, key) =>
+    client.invoke(source, "spawn_agent", { id: "scout", task }, key);
+  const [winner, loser] = await Promise.allSettled([
+    spawn(agents, root, "First task", "1.0"), spawn(agents, root, "Second task", "1.1"),
+  ]);
+  assert.equal(winner.value, "loom:chat/scout");
+  assert.match(loser.reason.message, /ID in use: scout/);
+  const child = rows.get(root.id + ".scout");
+  assert.match(child.entries[0].message.content, /First task$/);
+  const reopened = open();
+  assert.equal(await spawn(reopened, await reopened.get(root.id), "First task", "1.0"), winner.value);
+  await assert.rejects(spawn(reopened, child, "Nested claimant", "1.0"), /ID in use/);
+  assert.deepEqual(rows.get(child.id).inbox, []);
+  assert.equal(rows.get(child.id).entries.length, 1);
+  const other = emptySession(root.project, root.settings);
+  assert.equal(await spawn(agents, other, "Other family", "1.0"), winner.value);
+  assert.match(await agents.invoke(other, "read_session", { session: "scout" }), /Other family$/);
+  assert.equal(rows.get(child.id).family, root.id);
+});
+
+test("named IDs fit the native handle, and a failed spawn leaves the name available", async () => {
+  const { open, root, rows } = workspace(), agents = open();
+  const spawn = (id, extra) => agents.invoke(root, "spawn_agent", { id, task: "Inspect", ...extra }, "1.0");
+  for (const id of ["", ".", "..", "-scout", "a/b", "a#1", "two words", "a%2Fb", "é", "a".repeat(32)])
+    await assert.rejects(spawn(id), /Invalid agent ID/);
+  const id = "A.1_-" + "z".repeat(26);
+  const [invalid, valid] = await Promise.allSettled([spawn(id, { preset: "Missing" }), spawn(id)]);
+  assert.match(invalid.reason.message, /Unknown preset/);
+  assert.equal(valid.value, "loom:chat/" + id);
+  assert.equal(rows.get(root.id + "." + id).id.length, 64);
+  assert.equal(rows.size, 2);
+});
+
 test("a deleted parent leaves a completed child available to the user", async () => {
   const { root, open, rows } = workspace(), agents = open();
   const uri = await agents.invoke(root, "spawn_agent", { task: "Check" }, "1.0");

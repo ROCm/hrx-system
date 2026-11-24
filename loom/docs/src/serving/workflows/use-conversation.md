@@ -74,15 +74,28 @@ field for secrets.
 
 ## Work with agent sessions
 
-Enable **Tools → Agent sessions** in a chat with a tool-capable model. For
-example, ask it to start a scout and a reviewer in the same reply, give the
-scout the reviewer's session ID, and have them agree on a recommendation.
+Enable **Tools → Agent sessions** in a chat with a tool-capable model. A
+parent can name peers and give them each other's addresses in one reply.
+For example, it can issue these two `spawn_agent` calls together.
+
+```json
+[
+  {"id": "scout", "task": "Find the relevant files and send their paths to loom:chat/reviewer."},
+  {"id": "reviewer", "task": "Review the paths from loom:chat/scout and report your recommendation."}
+]
+```
+
+The names are case-sensitive and shared by all descendants of this chat.
+Use 1–31 ASCII characters, starting with a letter or digit. Later characters
+can also be periods, underscores, or hyphens. A second spawn claiming an
+occupied name returns an error. Separate chat families can reuse names.
+Omit `id` to get an automatically generated address.
 The **Agents** group in the chat picker lets you inspect either transcript,
 answer a pending tool call, or stop a particular agent.
 
 | Tool | What the model receives |
 | --- | --- |
-| `spawn_agent(task, preset?, model?, instructions?)` | The new chat's `loom:chat/…` URI. Work starts independently. The task becomes its first input. By default it uses the caller's model and settings. A named project preset can supply instructions, an output limit, and a model. The tool lists available presets and chat models. An explicit model overrides the preset, and instructions append to its system prompt. |
+| `spawn_agent(task, id?, preset?, model?, instructions?)` | The new chat's `loom:chat/…` URI. Work starts independently. The task becomes its first input. By default it uses the caller's model and settings. A project preset can supply instructions, an output limit, and a model. The tool lists available presets and chat models. An explicit model overrides the preset, and instructions append to its system prompt. |
 | `send_message(session, message)` | A delivery receipt. The addressee starts a turn when idle or reads the message after its current turn. Parents and siblings can exchange the same session IDs within their conversation family. |
 | `read_session(session)` | One transcript entry, up to 2,048 UTF-16 code units. A **Next** URI continues at the next passage or entry. The agent's first report includes a short excerpt and a URI pointing directly to its answer. |
 

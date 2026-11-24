@@ -10,9 +10,9 @@ export function identity() {
     byte.toString(16).padStart(2, "0"),
   ).join("");
 }
-export function emptySession(project, settings = {}) {
+export function emptySession(project, settings = {}, id = identity()) {
   return {
-    id: identity(),
+    id,
     title: "Untitled chat",
     project,
     settings: { ...settings },

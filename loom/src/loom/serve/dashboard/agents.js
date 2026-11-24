@@ -2,10 +2,21 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 import { entryText } from "./content.js";
-import { emptySession } from "./storage.js";
+import { emptySession, identity } from "./storage.js";
+import { agentId } from "./wire.js";
 
-export const address = (session) => "loom:chat/" + session.id;
+// A family owns a 32-hex prefix. Its native session and checkpoint names
+// allow 64 bytes, leaving 31 for a named peer after the separator.
+export const address = (session) => "loom:chat/" + (session.id.slice(33) || session.id);
 const family = (session) => session.family || session.id;
+function namedId(source, name) {
+  if (!agentId.test(name)) throw Error("Invalid agent ID: " + name);
+  return family(source) + "." + name;
+}
+const envelope = (sender, key, text, to) => ({
+  id: sender.id + "/" + key,
+  text: "From " + address(sender) + (to ? " to loom:chat/" + to : "") + "\n" + text,
+});
 
 // Transcript cursors use a one-based entry and a UTF-16 offset. Image
 // attachments are represented by name, so a read never expands their bytes.
@@ -48,70 +59,93 @@ export function acceptMail(session) {
 // corresponding input. The running tab owns its peers; another tab retains
 // the workspace's ordinary revision check before it can submit any tools.
 export function agentSessions({ load, save, kick, presets, model }) {
-  const live = new Map();
+  const live = new Map(), starting = new Map();
   function remember(session) {
     live.set(session.id, session);
     return session;
   }
+  const resident = (id) => live.get(id) || starting.get(id);
   async function get(id) {
-    const stored = live.has(id) ? undefined : await load(id);
-    return live.get(id) || stored;
+    const stored = resident(id) || await load(id);
+    return resident(id) || stored;
   }
   async function deliver(target, sender, text, key) {
     // The recipient can finish a delivery before the sender saves its receipt.
     // The same key follows that envelope from its inbox into the accepted input.
     target = live.get(target.id) || remember(target);
-    const id = sender.id + "/" + key;
+    const mail = envelope(sender, key, text);
     const inbox = target.inbox ??= [];
-    if (target.entries.some((row) => row.mail?.includes(id))) return;
-    if (!inbox.some((mail) => mail.id === id)) inbox.push({ id, text: "From " + address(sender) + "\n" + text });
+    if (target.entries.some((row) => row.mail?.includes(mail.id))) return;
+    if (!inbox.some((item) => item.id === mail.id)) inbox.push(mail);
     await save(target);
     kick(target);
+  }
+  async function openChild(source, args, id, mail) {
+    const existing = live.get(id) || await load(id);
+    if (existing) return existing;
+    const preset = args.preset && (await presets(source)).find((p) => p.name === args.preset);
+    if (args.preset && !preset) throw Error("Unknown preset: " + args.preset);
+    const settings = { ...(preset?.settings || source.settings), agents: true };
+    if (args.instructions) settings.system = [settings.system, args.instructions].filter(Boolean).join("\n\n");
+    // A task or preset cannot grant additional executable tools to a child.
+    for (const key of ["codeTool", "htmlTool", "imageModel"])
+      if (!source.settings[key] || (key === "imageModel" && settings[key] !== source.settings[key]))
+        delete settings[key];
+    if (source.settings.autoTools === false) settings.autoTools = false;
+    settings.mcp = settings.mcp?.flatMap((binding) => {
+      const grant = source.settings.mcp?.find((b) => b.server === binding.server && b.name === binding.name);
+      return grant ? [{ ...grant, auto: binding.auto && grant.auto }] : [];
+    });
+    delete settings.compactTool;
+    delete settings.compactAt;
+    const child = emptySession(source.project, settings, id);
+    child.model = model(args.model || preset?.model || source.model);
+    child.family = family(source);
+    child.reportTo = source.id;
+    child.named = true;
+    child.title = args.id ?? args.task.slice(0, 64);
+    child.inbox = [mail];
+    acceptMail(child);
+    // A generated ID needs a journal before the child can run. Named IDs
+    // come from the call. Its address and readable task commit together.
+    if (!args.id) await save(source);
+    try {
+      await save(child);
+    } catch (error) {
+      // Another tab can win the first revision after our lookup.
+      const winner = await load(id);
+      if (winner) return winner;
+      throw error;
+    }
+    return child;
   }
   async function invoke(source, name, args, key) {
     remember(source);
     if (name === "spawn_agent") {
-      // Journal the child address before it can act. Retrying this tool call
-      // recovers the same child even if its first turn has already finished.
-      const children = source.children ??= {};
-      if (children[key]) {
-        const child = await get(children[key]);
-        if (child) {
-          await deliver(child, source, args.task, key);
-          return address(child);
-        }
+      const id = args.id === undefined
+        ? ((source.children ??= {})[key] ??= identity())
+        : namedId(source, args.id);
+      const mail = envelope(source, key, args.task, args.id);
+      const open = () => openChild(source, args, id, mail);
+      const pending = starting.get(id);
+      const ready = pending ? pending.catch(open) : open();
+      starting.set(id, ready);
+      try {
+        const stored = await ready;
+        const child = live.get(id) || stored;
+        // The first envelope identifies the original call even after a reload.
+        // Older children can still have their unaccepted task in the inbox.
+        if ((child.entries[0]?.mail?.[0] ?? child.inbox?.[0]?.id) !== mail.id)
+          throw Error("Agent ID in use: " + (args.id ?? id));
+        kick(remember(child));
+        return address(child);
+      } finally {
+        if (starting.get(id) === ready) starting.delete(id);
       }
-      const choices = await presets(source);
-      const preset = args.preset && choices.find((p) => p.name === args.preset);
-      if (args.preset && !preset) throw Error("Unknown preset: " + args.preset);
-      const settings = { ...(preset?.settings || source.settings), agents: true };
-      if (args.instructions) settings.system = [settings.system, args.instructions].filter(Boolean).join("\n\n");
-      // A task or preset cannot grant additional executable tools to a child.
-      for (const key of ["codeTool", "htmlTool", "imageModel"])
-        if (!source.settings[key] || (key === "imageModel" && settings[key] !== source.settings[key]))
-          delete settings[key];
-      if (source.settings.autoTools === false) settings.autoTools = false;
-      settings.mcp = settings.mcp?.flatMap((binding) => {
-        const grant = source.settings.mcp?.find((b) => b.server === binding.server && b.name === binding.name);
-        return grant ? [{ ...grant, auto: binding.auto && grant.auto }] : [];
-      });
-      delete settings.compactTool;
-      delete settings.compactAt;
-      const child = emptySession(source.project, settings);
-      child.model = model(args.model || preset?.model || source.model);
-      child.id = children[key] ??= child.id;
-      await save(source);
-      child.family = family(source);
-      child.reportTo = source.id;
-      child.named = true;
-      child.title = args.task.slice(0, 64);
-      remember(child);
-      await deliver(child, source, args.task, key);
-      return address(child);
     }
-    const match = /^(?:loom:chat\/)?([0-9a-f]{32})(?:#([1-9]\d*)(?:\.(\d+))?)?$/.exec(args.session);
+    const match = /^(?:loom:chat\/)?([^/#]+)(?:#([1-9]\d*)(?:\.(\d+))?)?$/.exec(args.session);
     if (!match) throw Error("Invalid session address");
-    const target = await get(match[1]);
+    const target = await get(/^[0-9a-f]{32}$/.test(match[1]) ? match[1] : namedId(source, match[1]));
     if (!target || target.project !== source.project || family(target) !== family(source))
       throw Error("Session outside this family");
     if (name === "read_session") return readPage(target, +match[2] || 1, +match[3] || 0);
