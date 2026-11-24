@@ -1,7 +1,7 @@
 // Copyright 2026 The IREE Authors
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-import { entryText } from "./content.js";
+import { entryText, restoreMail } from "./content.js";
 
 // The session index only reads headers. Image blobs live in append-only message
 // records and do not move when a later turn or a project setting is saved.
@@ -168,7 +168,7 @@ export async function readSession(db, id) {
       if (sizes.length)
         selected.previewSizes = Object.fromEntries(sizes.map(({ key, size }) => [key, size]));
     }
-    parts.push(portion.map((record) => record.value));
+    parts.push(portion.map((record) => restoreMail(record.value)));
     if (!row.parent?.count) break;
     limit = Math.min(limit, row.parent.count);
     id = row.parent.id;

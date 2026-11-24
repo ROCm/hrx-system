@@ -1,7 +1,7 @@
 // Copyright 2026 The IREE Authors
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-import { entryText } from "./content.js";
+import { entryText, mailPart } from "./content.js";
 import { emptySession, identity } from "./storage.js";
 import { agentId } from "./wire.js";
 
@@ -49,7 +49,7 @@ export function acceptMail(session) {
   if (session.working) return;
   const mail = session.inbox.splice(0);
   session.entries.push({
-    message: { role: "user", content: mail.map((m) => m.text).join("\n\n") },
+    message: { role: "user", content: mail.map((m) => mailPart(m.text)) },
     mail: mail.map((m) => m.id),
   });
   session.working = true;

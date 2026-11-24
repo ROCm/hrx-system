@@ -37,6 +37,20 @@ export function namePastedImages(parts, attachments) {
     .join(" ");
 }
 export const documentText = (part) => "[File: " + part.name + "]\n" + part.text;
+export const mailHeader = /^From loom:chat\/([\w.-]+)(?: to loom:chat\/[\w.-]+)?\n/;
+export const mailPart = (text) => ({ type: "text", text, mail: true });
+
+// Older receipts joined a batch into one string. Recover only unambiguous
+// boundaries; a quoted envelope inside the body is ordinary authored text.
+export function restoreMail(entry) {
+  const content = entry.message?.content;
+  if (entry.mail && typeof content === "string") {
+    const parts = entry.mail.length === 1 ? [content] : content.split(/\n\n(?=From loom:chat\/)/);
+    if (parts.length === entry.mail.length) entry.message.content = parts.map(mailPart);
+  }
+  return entry;
+}
+
 export const entryContent = (entry) => entry.message?.content ?? entry.text;
 export function entryText(entry, includeImages = true) {
   const content = entryContent(entry);

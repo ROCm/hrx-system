@@ -96,11 +96,11 @@ function textTool(name, description, argument, ...optional) {
 export const agentId = /^[A-Za-z0-9][\w.-]{0,30}$/;
 export const agentTools = [
   textTool(
-    "spawn_agent", "Share loom:chat/<id> in sibling tasks. The first reply reports back. End your turn to await mail.",
+    "spawn_agent", "Give siblings loom:chat/<id> in their tasks. End your turn to await their first replies.",
     "task", "id", "preset", "model", "instructions",
   ),
-  textTool("send_message", "Message a peer. Wakes it if idle.", ["session", "message"]),
-  textTool("read_session", "Read a transcript page by URI or Next cursor.", "session"),
+  textTool("send_message", "Send to a peer and wake it.", ["session", "message"]),
+  textTool("read_session", "Read a peer URI or Next cursor.", "session"),
 ];
 agentTools[0].function.parameters.properties.id.pattern = agentId.source;
 export const htmlTool = textTool(
@@ -261,7 +261,7 @@ export async function messages(entries, signal, imageURL = fileURL) {
           if (part.name) text(part.name);
           parts.push({ type: "image_url", image_url: { url: await imageURL(part.file, signal) } });
         } else if (part.type === "document") text(documentText(part));
-        else parts.push(part);
+        else text(part.text);
       }
       const content = parts.every((part) => part.type === "text")
         ? parts.map((part) => part.text).join("\n\n")

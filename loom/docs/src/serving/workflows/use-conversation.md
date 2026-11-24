@@ -92,6 +92,9 @@ occupied name returns an error. Separate chat families can reuse names.
 Omit `id` to get an automatically generated address.
 The **Agents** group in the chat picker lets you inspect either transcript,
 answer a pending tool call, or stop a particular agent.
+Incoming messages show the sender's ID above each body, including when
+several peers report in one turn. Exports keep these labels. The model
+receives each sender's full `loom:chat/…` address so it can reply.
 
 | Tool | What the model receives |
 | --- | --- |

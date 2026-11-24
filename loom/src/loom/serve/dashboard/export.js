@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 import { fileURL, offeredTools } from "./wire.js";
-import { imageBytes, imageTypes } from "./content.js";
+import { imageBytes, imageTypes, mailHeader, mailPart } from "./content.js";
 import { downloadLink } from "./view.js";
 import { emptySession } from "./storage.js";
 import { importSettings } from "./settings.js";
@@ -59,8 +59,9 @@ function importedMessage(message) {
   const { role, content, tool_calls } = message;
   const result = { role, content };
   if (Array.isArray(content) && role === "user") {
+    const mail = content.some((part) => part?.mail !== undefined);
     result.content = content.map((part) => {
-      if (part?.type === "image") {
+      if (!mail && part?.type === "image") {
         const { name } = part;
         requireField(
           name === undefined || (string(name) && /^\[Image [1-9]\d*\]$/.test(name)),
@@ -69,10 +70,13 @@ function importedMessage(message) {
         return { type: "image", name, file: importedFile(part.file) };
       }
       requireField(object(part) && string(part.text), "message part");
-      if (part.type === "document" && string(part.name))
+      if (!mail && part.type === "document" && string(part.name))
         return { type: "document", name: part.name, text: part.text };
-      requireField(part.type === "text", "message part type");
-      return { type: "text", text: part.text };
+      requireField(
+        part.type === "text" && (!mail || (part.mail === true && mailHeader.test(part.text))),
+        "message part type",
+      );
+      return mail ? mailPart(part.text) : { type: "text", text: part.text };
     });
   } else requireField(string(content), "message content");
   if (role === "tool") {

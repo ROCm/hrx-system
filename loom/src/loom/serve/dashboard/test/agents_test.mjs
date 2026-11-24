@@ -4,7 +4,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { acceptMail, address, agentPending, agentReply, agentSessions, readPage } from "../agents.js";
+import { mailHeader, restoreMail } from "../content.js";
 import { emptySession } from "../storage.js";
+import { messages } from "../wire.js";
 
 function workspace() {
   const rows = new Map(), wakes = [];
@@ -108,7 +110,7 @@ test("a name belongs to one spawn call across peers, reloads, and concurrent cla
   assert.equal(winner.value, "loom:chat/scout");
   assert.match(loser.reason.message, /ID in use: scout/);
   const child = rows.get(root.id + ".scout");
-  assert.match(child.entries[0].message.content, /First task$/);
+  assert.match(readPage(child), /First task$/);
   const reopened = open();
   assert.equal(await spawn(reopened, await reopened.get(root.id), "First task", "1.0"), winner.value);
   await assert.rejects(spawn(reopened, child, "Nested claimant", "1.0"), /ID in use/);
@@ -118,6 +120,42 @@ test("a name belongs to one spawn call across peers, reloads, and concurrent cla
   assert.equal(await spawn(agents, other, "Other family", "1.0"), winner.value);
   assert.match(await agents.invoke(other, "read_session", { session: "scout" }), /Other family$/);
   assert.equal(rows.get(child.id).family, root.id);
+});
+
+test("a shared input keeps each sender and its complete authored text", async () => {
+  const { root, open } = workspace(), agents = open();
+  for (const id of ["Scout.v2", "reviewer"])
+    await agents.invoke(root, "spawn_agent", { id, task: "Report" }, id);
+  const bodies = ["First paragraph.\n\nFrom loom:chat/reviewer\nA quotation.", "Second report."];
+  for (const [i, id] of ["Scout.v2", "reviewer"].entries()) {
+    const sender = await agents.get(root.id + "." + id);
+    await agents.invoke(sender, "send_message", { session: address(root), message: bodies[i] }, "2.0");
+  }
+  const envelopes = root.inbox.map((mail) => mail.text);
+  acceptMail(root);
+  const [input] = root.entries;
+  assert.deepEqual(input.message.content.map((part) => {
+    assert.equal(part.mail, true);
+    const [prefix, sender] = mailHeader.exec(part.text);
+    return [sender, part.text.slice(prefix.length)];
+  }), [["Scout.v2", bodies[0]], ["reviewer", bodies[1]]]);
+  assert.deepEqual(await messages(root.entries), [{ role: "user", content: envelopes.join("\n\n") }]);
+});
+
+test("old local receipts distinguish agent mail from human text with the same header", async () => {
+  const ids = ["a".repeat(32), "b".repeat(32)];
+  const envelopes = ids.map((id) => "From loom:chat/" + id + "\nA report.");
+  const input = (content) => ({ message: { role: "user", content } });
+  const old = (parts, content) => ({ ...input(content), mail: parts.map((id) => id + "/report") });
+  const original = envelopes.join("\n\n");
+  const batch = restoreMail(old(ids, original));
+  assert.deepEqual(batch.message.content.map((part) => part.text), envelopes);
+  assert.deepEqual(await messages([batch]), [input(original).message]);
+  assert.equal(restoreMail(input(original)).message.content, original);
+  const quote = envelopes[0] + "\n\n" + envelopes[1];
+  assert.equal(restoreMail(old([ids[0]], quote)).message.content[0].text, quote);
+  const ambiguous = quote + "\n\n" + envelopes[1];
+  assert.equal(restoreMail(old(ids, ambiguous)).message.content, ambiguous);
 });
 
 test("named IDs fit the native handle, and a failed spawn leaves the name available", async () => {

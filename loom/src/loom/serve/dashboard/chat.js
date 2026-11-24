@@ -46,7 +46,7 @@ import {
 import { microphone, speak, record, transcribe } from "./audio.js";
 import { incognito, setConversationLocation } from "./topbar.js";
 import {
-  attachment, editable, entryContent, entryText, isUserTurn, namePastedImages, partName,
+  attachment, editable, entryContent, entryText, isUserTurn, mailHeader, namePastedImages, partName,
 } from "./content.js";
 import { ask, askName, field, findChats, selectChoices } from "./dialog.js";
 import {
@@ -348,9 +348,18 @@ function drawEntry(entry, pending, position) {
     row.append(entry.verbatim ? toolOutput(content) : formatted(content, entry, nextPreview));
   if (Array.isArray(content))
     for (const part of content) {
-      if (part.type === "text") row.append(formatted(part.text, part, nextPreview));
       if (part.type === "image") appendImage(row, part.file, undefined, part.name);
-      if (part.type === "document") row.append(disclosure(part.name, element("pre", part.text)));
+      else if (part.type === "document") row.append(disclosure(part.name, element("pre", part.text)));
+      else {
+        let text = part.text;
+        if (part.mail) {
+          const [prefix, sender] = mailHeader.exec(text);
+          if (part === content[0]) row.firstChild.firstChild.textContent = sender;
+          else row.append(stamp(sender));
+          text = text.slice(prefix.length);
+        }
+        row.append(formatted(text, part, nextPreview));
+      }
     }
   if (entry.image) appendImage(row, entry.image, entry.imagePrompt);
   if (entry.html !== undefined) row.append(preview(entry.html, nextPreview()));
