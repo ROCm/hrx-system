@@ -11,21 +11,12 @@ export async function* events(body) {
     for (;;) {
       const { done, value } = await reader.read();
       if (done) return;
-      let start = 0;
-      for (let i = 0; i < value.length; ++i) {
-        const character = value[i];
-        if (afterCR) {
-          afterCR = false;
-          if (character === "\n") {
-            start = i + 1;
-            continue;
-          }
-        }
-        if (character !== "\r" && character !== "\n") continue;
-        const line = pending + value.slice(start, i);
-        pending = "";
-        start = i + 1;
-        afterCR = character === "\r";
+      const chunk = afterCR && value.startsWith("\n") ? value.slice(1) : value;
+      afterCR = value.endsWith("\r");
+      const lines = chunk.split(/\r\n?|\n/);
+      lines[0] = pending + lines[0];
+      pending = lines.pop();
+      for (const line of lines) {
         if (line === "" && fields.length) {
           const data = fields.join("\n");
           fields = [];
@@ -34,7 +25,6 @@ export async function* events(body) {
           fields.push(line.slice(line[5] === " " ? 6 : 5));
         }
       }
-      pending += value.slice(start);
     }
   } finally {
     try {

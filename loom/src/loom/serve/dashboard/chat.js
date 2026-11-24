@@ -207,26 +207,25 @@ function controls() {
   ))
     field.disabled = busy;
   models.disabled ||= waitingForTools || Boolean(thread.checkpoint && !thread.checkpoint.release);
-  byId("stop").hidden = !busy || active === workspaceBusy;
   byId("undo").disabled = busy || lastUserTurn() < 0;
   const canSpeak = byId("reader").length > 0,
     canHear = byId("recognizer").length > 0;
-  for (const id of ["attach", "token-setting", "tools-setting", "compact-settings", "sampling"])
-    byId(id).hidden = !isChat;
+  function show(visible, ...ids) {
+    for (const id of ids) byId(id).hidden = !visible;
+  }
+  show(busy && active !== workspaceBusy, "stop");
+  show(isChat, "attach", "token-setting", "tools-setting", "compact-settings", "sampling");
+  show(isChat && model.supported_reasoning_levels?.length, "effort-setting");
+  show(byId("image-tool").length > 1, "image-tool-setting");
+  show(route === images, "size-setting");
+  show(canSpeak || canHear, "audio-settings");
+  show(isChat && canSpeak, "reader-setting");
+  show(route === speech || (isChat && canSpeak), "speed-setting", "voice-setting");
+  show(canHear, "recognizer-setting", "transcribe-file", "mic");
+  show(isChat && canSpeak && canHear, "voice-chat");
   byId("compact").disabled = busy || !canCompact(model);
   byId("compact-at").disabled = busy || !model?.loom.input_tokens || !model.context_length;
   draftChanged();
-  byId("effort-setting").hidden = !isChat || !model.supported_reasoning_levels?.length;
-  byId("image-tool-setting").hidden = byId("image-tool").length <= 1;
-  byId("size-setting").hidden = route !== images;
-  byId("audio-settings").hidden = !canSpeak && !canHear;
-  byId("reader-setting").hidden = !isChat || !canSpeak;
-  byId("speed-setting").hidden = byId("voice-setting").hidden = !(
-    route === speech ||
-    (isChat && canSpeak)
-  );
-  for (const id of ["recognizer-setting", "transcribe-file", "mic"]) byId(id).hidden = !canHear;
-  byId("voice-chat").hidden = !isChat || !canSpeak || !canHear;
   byId("voice-chat").disabled = busy || waitingForTools || !!thread.checkpoint?.error;
   byId("mic").disabled = busy && !endRecording;
   byId("mic").textContent = endRecording ? "Finish dictation" : "Dictate";

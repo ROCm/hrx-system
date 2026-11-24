@@ -24,6 +24,12 @@ test("SSE preserves split Unicode, CRLF, and multiline fields", async () => {
   assert.deepEqual(await collect(events(stream)), ["café\n水", ""]);
 });
 
+test("bare CR, split CRLF, and adjacent events keep their line boundaries", async () => {
+  const chunks = ["data: first\r", "\n\r", "data: second\n\ndata: third\r\r", "data: partial"];
+  const body = ReadableStream.from(chunks.map((chunk) => new TextEncoder().encode(chunk)));
+  assert.deepEqual(await collect(events(body)), ["first", "second", "third"]);
+});
+
 test("a chat stream requires its terminal event even after a valid delta", async () => {
   const response = (text) => new Response(text, { headers: { "Content-Type": "text/event-stream" } });
   const text = 'data: {"choices":[]}\n\n';

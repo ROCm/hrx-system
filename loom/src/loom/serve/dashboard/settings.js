@@ -5,28 +5,22 @@ import { mcpSettings, restoreMcp } from "./mcp.js";
 
 // Native control names are the persisted keys for projects, presets and exports.
 const fields = document.querySelectorAll("aside [name]");
-const numbers = [
-  "max_tokens",
-  "temperature",
-  "top_p",
-  "top_k",
-  "frequency_penalty",
-  "presence_penalty",
-];
+const numbers = Array.from(
+  document.querySelectorAll("#limit, #sampling input[type=number]"),
+  (field) => field.name,
+);
 export const samplingKeys = [...numbers, "seed", "stop", "reasoning_effort"];
 export function importSettings(input = {}) {
   if (!input || typeof input !== "object" || Array.isArray(input))
     throw new Error("Invalid conversation settings");
   const values = {};
   for (const { name: key, type, defaultChecked } of fields) {
-    if (type === "checkbox") {
-      if (Object.hasOwn(input, key) && typeof input[key] !== "boolean")
+    const checkbox = type === "checkbox";
+    if (Object.hasOwn(input, key)) {
+      if (typeof input[key] !== (checkbox ? "boolean" : "string"))
         throw new Error("Invalid conversation setting · " + key);
-      values[key] = input[key] ?? defaultChecked;
-    } else if (Object.hasOwn(input, key)) {
-      if (typeof input[key] !== "string") throw new Error("Invalid conversation setting · " + key);
       values[key] = input[key];
-    }
+    } else if (checkbox) values[key] = defaultChecked;
   }
   return values;
 }
