@@ -25,16 +25,25 @@ export function button(label, action) {
   return node;
 }
 
-export function copyButton(label, text) {
+export function downloadLink(label, name, blob) {
+  const link = element("a", label);
+  link.download = name;
+  link.href = URL.createObjectURL(blob);
+  return link;
+}
+
+export function copyButton(label, content) {
   const copy = button(label, async () => {
     try {
-      await navigator.clipboard.writeText(text);
+      if (typeof content === "string") await navigator.clipboard.writeText(content);
+      else await navigator.clipboard.write([new ClipboardItem({ "image/png": content() })]);
       copy.textContent = "Copied";
     } catch (error) {
       copy.textContent = "Copy failed";
       copy.title = error.message;
     }
   });
+  copy.className = "copy";
   return copy;
 }
 
@@ -157,9 +166,9 @@ export function preview(html, layout) {
   let file;
   const save = button("Download HTML", () => {
     if (!file) {
-      file = element("a");
-      file.download = "preview.html";
-      file.href = URL.createObjectURL(
+      file = downloadLink(
+        "",
+        "preview.html",
         new Blob(["\uFEFF", html], { type: "application/octet-stream" }),
       );
       file.hidden = true;
@@ -269,13 +278,27 @@ export function formatted(text, owner, nextPreview) {
 }
 
 export function releaseURLs(row) {
-  for (const node of row.querySelectorAll("img,a[download]"))
-    URL.revokeObjectURL(node.src || node.href);
+  for (const link of row.querySelectorAll("a[download]")) URL.revokeObjectURL(link.href);
 }
-export function imagePart(file, description = "Conversation image") {
+export function appendImage(row, file, description = file.name || "Conversation image") {
   if (!imageTypes.includes(file.type)) throw new Error("Unsupported display image");
   const image = element("img");
   image.alt = description;
-  image.src = URL.createObjectURL(file);
-  return image;
+  const save = downloadLink("Download image", file.name || "image." + file.type.slice(6), file);
+  image.src = save.href;
+  const zoom = disclosure(image);
+  zoom.className = "picture";
+  zoom.firstChild.title = "Toggle native size";
+  const actions = element("div", undefined, "turn-actions");
+  actions.append(
+    save,
+    copyButton("Copy image", async () => {
+      if (file.type === "image/png") return file;
+      await image.decode();
+      const canvas = new OffscreenCanvas(image.naturalWidth, image.naturalHeight);
+      canvas.getContext("2d").drawImage(image, 0, 0);
+      return canvas.convertToBlob();
+    }),
+  );
+  row.append(zoom, actions);
 }

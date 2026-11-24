@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 import { events } from "./events.js";
-import { documentText } from "./content.js";
+import { documentText, imageBytes } from "./content.js";
 
 // Endpoint paths are resolved against the server prefix, including Unix relays.
 export function endpoint(path) {
@@ -180,10 +180,7 @@ export async function generateImage(model, prompt, signal, { size, seed } = {}) 
   const result = await (await post(imageEndpoint, request, signal)).json();
   const encoded = result.data?.[0]?.b64_json;
   if (typeof encoded !== "string" || !encoded) throw new Error("No PNG returned");
-  const binary = atob(encoded);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < bytes.length; ++i) bytes[i] = binary.charCodeAt(i);
-  return new Blob([bytes], { type: "image/png" });
+  return new Blob([imageBytes(encoded)], { type: "image/png" });
 }
 
 export function fileURL(file, signal) {

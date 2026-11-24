@@ -31,7 +31,7 @@ import {
   disclosure,
   element,
   formatted,
-  imagePart,
+  appendImage,
   preview,
   releaseURLs,
   toolOutput,
@@ -201,7 +201,7 @@ function controls() {
   waitingForTools = unfinished().size !== 0;
   for (const field of document.querySelectorAll(
     "aside :is(input,textarea,select,button), #branch button, " +
-      "#transcript :is(button:not(.save-html),select.turn-picker), #files button, #model, .chat-actions button, #threads, #projects, #upload",
+      "#transcript :is(button:not(.save-html,.copy),select.turn-picker), #files button, #model, .chat-actions button, #threads, #projects, #upload",
   ))
     field.disabled = busy;
   models.disabled ||= waitingForTools || Boolean(thread.checkpoint && !thread.checkpoint.release);
@@ -285,6 +285,7 @@ function card(role) {
   row.append(element("span", role.toUpperCase(), "stamp"));
   return row;
 }
+const imageReceipt = (model) => "Generated image with " + model + ".";
 function drawEntry(entry, pending, position) {
   const session = thread;
   let slot = 0;
@@ -312,16 +313,17 @@ function drawEntry(entry, pending, position) {
   const content = entryContent(entry);
   if (
     typeof content === "string" &&
-    !(entry.html !== undefined && content === "Displayed HTML preview.")
+    !(entry.html !== undefined && content === "Displayed HTML preview.") &&
+    !(message?.role === "tool" && entry.image && content === imageReceipt(entry.model))
   )
     row.append(entry.verbatim ? toolOutput(content) : formatted(content, entry, nextPreview));
   if (Array.isArray(content))
     for (const part of content) {
       if (part.type === "text") row.append(formatted(part.text, part, nextPreview));
-      if (part.type === "image") row.append(imagePart(part.file));
+      if (part.type === "image") appendImage(row, part.file);
       if (part.type === "document") row.append(disclosure(part.name, element("pre", part.text)));
     }
-  if (entry.image) row.append(imagePart(entry.image, entry.imagePrompt));
+  if (entry.image) appendImage(row, entry.image, entry.imagePrompt);
   if (entry.html !== undefined) row.append(preview(entry.html, nextPreview()));
   if (entry.problem) row.append(element("p", entry.problem, "failed"));
   else if (entry.stats?.finish === "length")
@@ -436,8 +438,8 @@ function comparisonRow(answer, stats, original, index) {
 }
 function turnActions(entry, index) {
   const actions = element("div", undefined, "turn-actions");
-  const text = entry.html ?? entryText(entry);
-  if (text) actions.append(copyButton("Copy", text));
+  const text = entry.html ?? entryText(entry, false);
+  if (text && !entry.image) actions.append(copyButton("Copy text", text));
   if (isUserTurn(entry, index, thread.entries))
     actions.append(
       button(
@@ -864,7 +866,7 @@ async function runTool(entry, call, tool, signal) {
       display.image = await generateImage(display.model, argument, signal);
       signal.throwIfAborted();
       display.imagePrompt = argument;
-      content = "Generated image with " + display.model + ".";
+      content = imageReceipt(display.model);
     }
   } catch (error) {
     if (!tool.server) signal.throwIfAborted();

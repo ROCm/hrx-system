@@ -3,6 +3,11 @@
 
 export const imageTypes = ["image/png", "image/jpeg", "image/webp", "image/gif"];
 
+export function imageBytes(encoded) {
+  if (Uint8Array.fromBase64) return Uint8Array.fromBase64(encoded);
+  return Uint8Array.from(atob(encoded), (byte) => byte.charCodeAt(0));
+}
+
 export async function attachment(file, images) {
   if (imageTypes.includes(file.type)) {
     if (!images) throw new Error("Select a model with image input to attach " + file.name);
@@ -21,10 +26,11 @@ export async function attachment(file, images) {
 export const partName = (part) => part.name ?? part.file?.name ?? "Image";
 export const documentText = (part) => "[File: " + part.name + "]\n" + part.text;
 export const entryContent = (entry) => entry.message?.content ?? entry.text;
-export function entryText(entry) {
+export function entryText(entry, includeImages = true) {
   const content = entryContent(entry);
   if (Array.isArray(content))
     return content
+      .filter((part) => includeImages || part.type !== "image")
       .map((part) =>
         part.type === "document" ? documentText(part) : (part.text ?? partName(part)),
       )

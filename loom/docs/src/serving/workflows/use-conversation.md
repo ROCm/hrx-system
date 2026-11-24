@@ -23,6 +23,10 @@ or **Speech** to speak the input. **Refresh models** picks up newly prepared
 deployments. Attach or drop UTF-8 text files into chat. A chat model
 advertising image input also accepts PNG, JPEG, WebP, and GIF attachments.
 
+Click an attached or generated image to see its native size. Click it
+again to fit it back into the conversation. **Download image** saves the
+original file. **Copy image** puts PNG pixels on the clipboard.
+
 Open **Inspector** on a narrow screen. **Prompts** holds system instructions
 and a user template with one `{{input}}` placeholder. The composer counts
 the next request with history, attachments, and offered tools. The two

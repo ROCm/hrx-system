@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 import { fileURL, offeredTools } from "./wire.js";
-import { imageTypes } from "./content.js";
+import { imageBytes, imageTypes } from "./content.js";
+import { downloadLink } from "./view.js";
 import { emptySession } from "./storage.js";
 import { importSettings } from "./settings.js";
 
@@ -38,9 +39,7 @@ function importedFile(record) {
   requireField(object(record) && imageTypes.includes(record.type) && string(record.data), "image");
   const prefix = "data:" + record.type + ";base64,";
   requireField(record.data.startsWith(prefix), "embedded image data");
-  const bytes = Uint8Array.from(atob(record.data.slice(prefix.length)), (char) =>
-    char.charCodeAt(0),
-  );
+  const bytes = imageBytes(record.data.slice(prefix.length));
   return record.name === undefined
     ? new Blob([bytes], { type: record.type })
     : new File([bytes], record.name, { type: record.type });
@@ -275,9 +274,9 @@ export async function conversationDownload(session, signal) {
   }
   signal.throwIfAborted();
   parts.push("\n  ]\n}\n");
-  const link = document.createElement("a");
-  link.download = "loom-conversation-" + id + ".json";
-  link.href = URL.createObjectURL(new Blob(parts, { type: "application/json" }));
-  link.textContent = "Download JSON";
-  return link;
+  return downloadLink(
+    "Download JSON",
+    "loom-conversation-" + id + ".json",
+    new Blob(parts, { type: "application/json" }),
+  );
 }
