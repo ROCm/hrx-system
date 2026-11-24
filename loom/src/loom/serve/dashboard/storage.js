@@ -216,7 +216,17 @@ export async function searchSessions(db, project, needle) {
   });
 }
 const publishing = new WeakMap();
-export async function saveSession(db, current) {
+const saves = new WeakMap();
+export function saveSession(db, current) {
+  // Sibling results arrive independently. Each append reads the revision
+  // committed by the previous writer of this object; other tabs still race
+  // against that revision in IndexedDB.
+  const append = () => appendSession(db, current);
+  const next = (saves.get(current) || Promise.resolve()).then(append, append);
+  saves.set(current, next);
+  return next;
+}
+async function appendSession(db, current) {
   const { entries, saved, revision, previewSizes, ...fields } = current;
   const header = { ...fields, revision: revision + 1, updated: Date.now() };
   const end = entries.length;

@@ -90,17 +90,17 @@ function textTool(name, description, argument) {
 }
 export const htmlTool = textTool(
   "present_html",
-  "Present a self-contained HTML answer directly to the user. Embed all assets. Inline CSS, JavaScript, onclick, SVG, and canvas work offline.",
+  "Show self-contained HTML. Embed assets. Inline CSS, JavaScript, onclick, SVG and canvas work offline.",
   "html",
 );
 export const imageTool = textTool(
   "generate_image",
-  "Generate an image from a text prompt. The user sees the image directly.",
+  "Show an image for this prompt. Request independent images together.",
   "prompt",
 );
 export const codeTool = textTool(
   "run_javascript",
-  "Run an async JavaScript function body offline. Return a value or use console.log. No DOM, network, files, or access to other tool results.",
+  "Run an offline async JavaScript function body. Return a value or use console.log. No DOM, network, files or tool results.",
   "code",
 );
 export function summaryPrompt(values) {

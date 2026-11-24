@@ -802,22 +802,9 @@ function drawBranch() {
 }
 function toolAction(call, work) {
   return guarded(async () => {
-    if (active || unfinished().get(call.id) !== call) return;
-    const controller = new AbortController();
-    active = controller;
-    controls();
-    try {
-      await work(controller.signal);
-      controller.signal.throwIfAborted();
-      notice();
-    } catch (error) {
-      if (!controller.signal.aborted) throw error;
-      notice("Stopped waiting");
-      return;
-    } finally {
-      active = undefined;
-      redraw();
-    }
+    if (unfinished().get(call.id) !== call) return;
+    if (!(await withStop("Running " + call.function.name, "Stopped waiting", work))) return;
+    notice();
     if (byId("auto-tools").checked && !unfinished().size) await submitTurn("continue");
   });
 }
@@ -827,7 +814,6 @@ async function toolResult(call, content, display = {}) {
   thread.entries.push({ message, ...display });
   redraw();
   await remember();
-  return message;
 }
 async function runTool(entry, call, tool, signal) {
   signal.throwIfAborted();
@@ -846,7 +832,6 @@ async function runTool(entry, call, tool, signal) {
         : {};
   let content, summary;
   try {
-    notice("Running " + call.function.name);
     const argument = tool.server
       ? call.function.arguments
       : toolArgument(call, tool.function.parameters.required[0]);
@@ -877,9 +862,8 @@ async function runTool(entry, call, tool, signal) {
     clearInterval(timer);
     clock.textContent = "";
   }
-  const result = await toolResult(call, content, display);
+  await toolResult(call, content, display);
   if (summary) await compactConversation(selectedModel(), settings(), signal, summary);
-  return result;
 }
 function showFiles() {
   byId("files").replaceChildren(
@@ -1203,9 +1187,7 @@ async function generateText(model, signal, values, response, turn) {
     }
     stats.finish = finish;
     entry.partial = calls.length > 0 && finish !== "tool_calls";
-    if (entry.partial)
-      entry.problem =
-        "Generation ended at " + finish + ". Tool actions are unavailable for this partial turn.";
+    if (entry.partial) entry.problem = "Partial reply · " + finish + " · tool calls skipped";
   } catch (error) {
     entry.problem = signal.aborted ? "Stopped · partial answer" : error.message;
     throw error;
@@ -1328,18 +1310,22 @@ async function submitTurn(mode = "send", spoken) {
         if (thread.checkpoint?.release) await releaseCheckpoint();
         else await remember();
         redraw();
-        const results = [];
-        const source = thread;
-        for (const call of calls) {
-          controller.signal.throwIfAborted();
+        notice("Running tools…");
+        const source = thread,
+          firstResult = source.entries.length;
+        const jobs = calls.map(async (call) => {
           const tool = executableTool(entry, call);
           if (tool && (!tool.server || tool.auto))
-            results.push(await runTool(entry, call, tool, controller.signal));
-        }
+            await runTool(entry, call, tool, controller.signal);
+        });
+        // Stop and storage errors must retire every borrower of this turn.
+        for (const job of await Promise.allSettled(jobs))
+          if (job.status === "rejected") throw job.reason;
         controller.signal.throwIfAborted();
-        if (results.length !== calls.length) break;
-        // Only these messages are new. Retain the prepared history, including
-        // any encoded attachments, for every request in this user action.
+        if (unfinished().size) break;
+        // Match the persisted transcript, including its completion order, so
+        // the next user message can extend the same cached token prefix.
+        const results = source.entries.slice(firstResult).map((result) => result.message);
         body.messages.push(entry.message, ...results);
         if (thread !== source || (await autoCompact(model, values, body, controller.signal))) {
           const request = await chatBody(
@@ -1446,6 +1432,8 @@ async function withStop(starting, stopped, work) {
   notice(starting);
   try {
     await work(controller.signal);
+    controller.signal.throwIfAborted();
+    return true;
   } catch (error) {
     if (!controller.signal.aborted) throw error;
     notice(stopped);

@@ -41,7 +41,11 @@ named configurations, and **Set project defaults** for new chats.
 
 Changes to the available tools take effect on the next input. Once the model
 calls a tool, its arguments and results appear in the transcript. **Auto-run
-and return results** lets enabled built-ins complete the turn. Switch it off
+and return results** starts enabled sibling calls together after the model
+finishes its tool-call reply. Each result appears as it arrives. Conversation
+continues once every call has a result. For example, ask for two different
+images in one reply to submit both prompts to the image model together.
+Use successive turns when one operation depends on another. Switch auto-run off
 to inspect arguments, run a call, and choose when to continue. An executing
 call shows **Running** and the elapsed time beside its name, including while
 the image model renders.

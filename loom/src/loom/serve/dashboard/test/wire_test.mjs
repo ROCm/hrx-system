@@ -60,6 +60,18 @@ test("history sends completed messages and carries tool availability on the next
   assert.deepEqual(history, [{ role: "user", content: update + "\n\n[File: main.c]\nint main();" }]);
 });
 
+test("a restored turn extends tool results in their original completion order", async () => {
+  const calls = [];
+  appendCalls(calls, ["slow", "fast"].map((id, index) => ({
+    index, id, function: { name: "generate_image", arguments: JSON.stringify({ prompt: id }) },
+  })));
+  const reply = { role: "assistant", content: "", tool_calls: calls };
+  const results = ["fast", "slow"].map((id) => ({ role: "tool", tool_call_id: id, content: id }));
+  const next = { role: "user", content: "Continue" };
+  const history = [reply, ...results, next];
+  assert.deepEqual(await messages(structuredClone(history.map((message) => ({ message })))), history);
+});
+
 test("a compacted history starts with the latest summary and its prompt", async () => {
   const entry = (role, content) => ({ message: { role, content } });
   const first = entry("user", "Look up the specification");
