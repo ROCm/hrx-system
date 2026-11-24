@@ -53,12 +53,13 @@ function importedFile(record) {
 }
 function importedMessage(message) {
   requireField(
-    object(message) && ["user", "assistant", "tool"].includes(message.role),
+    ["user", "assistant", "tool"].includes(message?.role),
     "message role",
   );
-  const result = { role: message.role, content: message.content };
-  if (Array.isArray(message.content) && message.role === "user") {
-    result.content = message.content.map((part) => {
+  const { role, content, tool_calls } = message;
+  const result = { role, content };
+  if (Array.isArray(content) && role === "user") {
+    result.content = content.map((part) => {
       if (part?.type === "image") {
         const { name } = part;
         requireField(
@@ -73,29 +74,21 @@ function importedMessage(message) {
       requireField(part.type === "text", "message part type");
       return { type: "text", text: part.text };
     });
-  } else requireField(string(message.content), "message content");
-  if (message.role === "tool") {
+  } else requireField(string(content), "message content");
+  if (role === "tool") {
     requireField(string(message.tool_call_id) && message.tool_call_id, "tool result ID");
     result.tool_call_id = message.tool_call_id;
   }
   copyFields(result, message, "reasoning_content", string);
-  if (message.tool_calls !== undefined) {
-    requireField(message.role === "assistant" && Array.isArray(message.tool_calls), "tool calls");
-    result.tool_calls = message.tool_calls.map((call) => {
+  if (tool_calls !== undefined) {
+    requireField(role === "assistant" && Array.isArray(tool_calls), "tool calls");
+    result.tool_calls = tool_calls.map((call) => {
+      const { id, type, function: fn } = call ?? {};
       requireField(
-        call?.type === "function" &&
-          string(call.id) &&
-          call.id &&
-          string(call.function?.name) &&
-          call.function.name &&
-          string(call.function.arguments),
+        type === "function" && string(id) && id && string(fn?.name) && fn.name && string(fn.arguments),
         "tool call",
       );
-      return {
-        id: call.id,
-        type: "function",
-        function: { name: call.function.name, arguments: call.function.arguments },
-      };
+      return { id, type, function: { name: fn.name, arguments: fn.arguments } };
     });
   }
   return result;
@@ -176,6 +169,8 @@ export async function conversationImport(file, project) {
       entry.compaction = true;
     }
     copyFields(entry, input, "model imagePrompt imageModel html text problem draft", string, true);
+    copyFields(entry, input, "request", (value) => entry.message?.role === "assistant" &&
+      (string(value) || (integer(value) && string(session.entries[value]?.request))));
     if (input.toolUpdate !== undefined) {
       requireField(
         entry.message?.role === "user" && string(input.toolUpdate) && input.toolUpdate,
@@ -224,11 +219,7 @@ async function embeddedFile(file, signal) {
 function portableSettings(values, history) {
   if (!values?.mcp) return values;
   const { mcp, ...settings } = values;
-  if (history)
-    settings.functions = JSON.stringify([
-      ...mcp.map((b) => ({ type: "function", function: b.fn })),
-      ...JSON.parse(settings.functions?.trim() || "[]"),
-    ]);
+  if (history) settings.functions = JSON.stringify(offeredTools({ mcp, functions: settings.functions }));
   return settings;
 }
 
@@ -247,7 +238,7 @@ async function exportedEntry(entry, signal) {
 export async function conversationDownload(session, signal) {
   const { id, title, model, settings, parent, previewSizes } = session;
   const parts = [
-    '{\n  "format": "loom.conversation.v1",\n  "session": ',
+    '{"format":"loom.conversation.v1","session":',
     JSON.stringify(
       {
         id,
@@ -255,22 +246,22 @@ export async function conversationDownload(session, signal) {
         model,
         settings: portableSettings(settings, false),
         parent,
-        previewSizes: previewSizes && Object.keys(previewSizes).length ? previewSizes : undefined,
+        previewSizes,
       },
       null,
       2,
     ),
-    ',\n  "entries": [',
+    ',"entries":[',
   ];
   // Keep base64 strings for only one entry at a time. The final Blob can
   // reference already encoded parts without stringifying the whole transcript.
   for (const [index, entry] of session.entries.entries()) {
     signal.throwIfAborted();
     const record = await exportedEntry(entry, signal);
-    parts.push(new Blob([index ? ",\n" : "\n", JSON.stringify(record, null, 2)]));
+    parts.push(new Blob([index ? ",\n" : "\n", JSON.stringify(record)]));
   }
   signal.throwIfAborted();
-  parts.push("\n  ]\n}\n");
+  parts.push("\n]}\n");
   return downloadLink(
     "Download JSON",
     "loom-conversation-" + id + ".json",

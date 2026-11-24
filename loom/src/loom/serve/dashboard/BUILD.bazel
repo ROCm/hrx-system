@@ -55,6 +55,11 @@ filegroup(
     srcs = _WIRE + ["mcp-worker.js"],
 )
 
+filegroup(
+    name = "replay_sources",
+    srcs = _WIRE + ["replay.mjs"],
+)
+
 loom_generated_source_family(
     name = "bundle",
     args = ["--entry=$(location " + file + ")" for file in _ENTRIES] +

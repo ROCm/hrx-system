@@ -19,6 +19,36 @@ stream decoding and tool-call assembly directly through browser-standard
 Web Streams. Run them with `node --test loom/src/loom/serve/dashboard/test/wire_test.mjs`
 from the repository root or with the dashboard's Bazel tests.
 
+### Replay one exported reply
+
+From a source checkout with Node.js 20.19 or newer, extract the native
+request for the last assistant message, including an interrupted reply.
+Pass `--turn N` to select an earlier assistant message, counting from one.
+
+```sh
+node loom/src/loom/serve/dashboard/replay.mjs chat.json > request.json
+curl --fail-with-body --no-buffer --json @request.json http://127.0.0.1:8080/v1/chat/completions
+```
+
+The request carries its historical system prompt, attachments, tool results,
+offered schemas, and explicit generation options. The extractor reads the
+file offline. Posting the output starts a fresh inference, and any tool calls
+arrive as response data. The server's prepared model, cache state, and
+decoding behavior determine the new output.
+
+For timing, token usage, and output hashes, pass `--workload` to emit a
+one-request JSONL input for the [workload runner](../testing/README.md#replaying-a-mixed-workload).
+It measures streamed chat with usage enabled. The raw HTTP form also covers
+nonstreaming compaction requests.
+
+Each recorded assistant entry holds the JSON-encoded request options or the
+zero-based index of an earlier entry with identical options. The transcript
+provides the messages through the same conversion as live chat. The encoded
+options preserve exact 64-bit seeds and each turn's model and preset choices
+in the advertised tool schemas. Exports from before request capture require
+`--options FILE` with the recovered native fields other than `messages`.
+A handoff written by the compact tool has no independent inference request.
+
 The [observation workflow](../../../../docs/src/serving/workflows/observe-model-server.md#watch-the-live-dashboard)
 owns the user-facing launch and relay instructions.
 

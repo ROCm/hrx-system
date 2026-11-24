@@ -13,6 +13,13 @@ js_test(
 )
 
 js_test(
+    name = "replay_test",
+    copy_data_to_bin = False,
+    data = ["//loom/src/loom/serve/dashboard:replay_sources"],
+    entry_point = "replay_test.mjs",
+)
+
+js_test(
     name = "mcp_worker_test",
     copy_data_to_bin = False,
     data = ["//loom/src/loom/serve/dashboard:wire_sources"],

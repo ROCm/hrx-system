@@ -20,6 +20,7 @@ import {
   messages,
   offeredTools,
   post,
+  recordRequest,
   summaryPrompt,
   toolArgument,
   toolChange,
@@ -97,10 +98,10 @@ const incompatibleFiles = "Remove incompatible files or switch model";
 let waitingForTools = false;
 const selectedModel = () => catalog.get(models.value);
 
-function notice(text = "", failure = false) {
+function notice(content = "", failure = false) {
   const status = byId("notice");
   releaseURLs(status);
-  status.textContent = text;
+  status.replaceChildren(content);
   status.dataset.error = String(failure);
 }
 function guarded(work) {
@@ -552,9 +553,7 @@ function redraw(follow = followingLatest()) {
         workspaceAction(() => startFork(count, entry, live)),
       );
       fork.className = "fork-turn";
-      fork.title = live
-        ? "Fork with retained KV cache"
-        : "Fork through this reply";
+      if (live) fork.title = "Fork with retained KV cache";
       actions.append(fork);
     }
     const heading = row.firstElementChild;
@@ -972,8 +971,8 @@ async function chatBody(model, entries, user, values, signal, replay = false, se
   const history = await messages(input ? [...entries, input] : entries, signal);
   if (values.system) history.unshift({ role: "system", content: values.system });
   const body = {
-    model: model.id,
     messages: history,
+    model: model.id,
     stream: true,
     stream_options: { include_usage: true },
     ...chatSettings(values),
@@ -1047,10 +1046,12 @@ async function compactConversation(model, values, signal, summary, automatic = f
   const handoff = userEntry(summaryPrompt(values));
   const { body } = await chatBody(model, source.entries, handoff, values, signal, true);
   notice("Compacting…");
+  let capture;
   if (summary === undefined) {
     const { stream_options, max_tokens, stop, ...request } = body;
     request.stream = false;
     if (request.tools) request.tool_choice = "none";
+    capture = recordRequest(source.entries, request);
     // A separate request leaves the original chat's named KV endpoint intact.
     const result = await (await post(chat, request, signal)).json();
     const choice = result.choices?.[0];
@@ -1063,6 +1064,7 @@ async function compactConversation(model, values, signal, summary, automatic = f
   child.named = true;
   const reply = {
     compaction: true,
+    request: capture,
     message: { role: "assistant", content: summary },
     model: model.id,
     settings: values,
@@ -1148,13 +1150,14 @@ function beginReply(model, session = thread) {
   if (session === thread) appendReply(row);
   return { stats, start, activity, row };
 }
-async function generateText(session, model, signal, values, response, turn) {
+async function generateText(session, body, signal, values, response, turn) {
   const { stats, start, activity, row } = turn;
   const follow = followingLatest();
   const message = { role: "assistant", content: "" };
   const entry = {
     message,
-    model: model.id,
+    model: body.model,
+    request: recordRequest(session.entries, body),
     settings: values,
     stats,
     offeredHTML: values.htmlTool,
@@ -1218,7 +1221,7 @@ async function generateText(session, model, signal, values, response, turn) {
     }
     stats.finish = finish;
     entry.partial = calls.length > 0 && finish !== "tool_calls";
-    if (entry.partial) entry.problem = "Partial reply · " + finish + " · tool calls skipped";
+    if (entry.partial) entry.problem = "Skipped incomplete tool calls · " + finish;
   } catch (error) {
     entry.problem = signal.aborted ? "Stopped · partial answer" : error.message;
     throw error;
@@ -1232,8 +1235,8 @@ async function generateText(session, model, signal, values, response, turn) {
 }
 // A foreground chat and a delegated session publish the same assistant turn,
 // execute its granted siblings, then continue with their committed result order.
-async function textStep(session, model, values, response, turn, signal, automatic, body, pin) {
-  const entry = await generateText(session, model, signal, values, response, turn);
+async function textStep(session, values, response, turn, signal, automatic, body, pin) {
+  const entry = await generateText(session, body, signal, values, response, turn);
   if (pin) pin.release = true;
   const calls = entry.message.tool_calls;
   if (!automatic || entry.partial || !calls?.length) return false;
@@ -1283,7 +1286,7 @@ function wake(session) {
           let more;
           do {
             const response = await post(chat, body, signal, headers);
-            more = await textStep(session, model, values, response, beginReply(model, session),
+            more = await textStep(session, values, response, beginReply(model, session),
               signal, values.autoTools !== false, body);
           } while (more);
         } catch (error) {
@@ -1408,7 +1411,7 @@ async function submitTurn(mode = "send", spoken) {
         byId("auto-tools").checked && !(mode === "replay" && thread.parent?.action === "compare");
       for (;;) {
         const source = thread;
-        if (!(await textStep(source, model, values, response, turn, controller.signal, automatic, body, pin))) break;
+        if (!(await textStep(source, values, response, turn, controller.signal, automatic, body, pin))) break;
         if (thread !== source || (await autoCompact(model, values, body, controller.signal))) {
           const request = await chatBody(
             model,
@@ -1616,8 +1619,7 @@ async function dictate(file) {
 function exportChat() {
   return withStop("Preparing download…", "Export cancelled", async (signal) => {
     const link = await conversationDownload(thread, signal);
-    notice("Conversation export · ");
-    byId("notice").append(link);
+    notice(link);
     link.click();
   });
 }

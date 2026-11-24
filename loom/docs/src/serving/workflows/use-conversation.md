@@ -141,6 +141,11 @@ The import gets a fresh session identity. KV checkpoints belong to the
 original server. Remote-tool grants and credentials stay with the browser
 that granted them.
 
+New chat replies also retain the generation options and tool schemas sent
+for that turn. This includes replies interrupted with **Stop**. A developer
+can extract a native chat request from the export and post it to a server to
+investigate a response. The saved transcript supplies the previous tool results.
+
 **Incognito** keeps its chats and tool configuration in tab memory.
 Reloading or closing the page discards them. Inference still sends the
 conversation to the selected deployment, and running a remote tool sends

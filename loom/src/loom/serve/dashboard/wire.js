@@ -133,7 +133,7 @@ export function offeredTools(values) {
   const schemas = values.functions?.trim();
   if (values.mcp?.length || schemas) {
     const extra = schemas ? JSON.parse(schemas) : [];
-    if (!Array.isArray(extra)) throw Error("Function schemas must be a JSON array");
+    if (!Array.isArray(extra)) throw Error("Expected a function schema array");
     const names = new Set(tools.map((tool) => tool.function.name));
     for (const tool of [
       ...(values.mcp || []).map((b) => ({ type: "function", function: b.fn })),
@@ -141,8 +141,8 @@ export function offeredTools(values) {
     ]) {
       const name = tool?.function?.name;
       if (tool?.type !== "function" || typeof name !== "string" || !name.trim())
-        throw Error("Each function schema needs a function name");
-      if (names.has(name)) throw Error("Duplicate offered function · " + name);
+        throw Error("Expected a named function");
+      if (names.has(name)) throw Error("Duplicate function · " + name);
       names.add(name);
       tools.push(tool);
     }
@@ -218,7 +218,16 @@ export function fileURL(file, signal) {
   });
 }
 
-export async function messages(entries, signal) {
+// Turns inherit immutable transcript prefixes. Equal wire options can point
+// straight at their first entry, including across forks and tool continuations.
+// Keeping the JSON preserves the exact spelling of a uint64 seed in storage.
+export function recordRequest(entries, { messages, ...options }) {
+  const encoded = JSON.stringify(options);
+  const index = entries.findIndex((entry) => entry.request === encoded);
+  return index < 0 ? encoded : index;
+}
+
+export async function messages(entries, signal, imageURL = fileURL) {
   // A compacted fork owns the full transcript. Only the newest handoff and
   // its suffix participate in inference, token counts, and request previews.
   const start = Math.max(0, entries.findLastIndex((entry) => entry.compaction) - 1);
@@ -241,7 +250,7 @@ export async function messages(entries, signal) {
       for (const part of message.content) {
         if (part.type === "image") {
           if (part.name) text(part.name);
-          parts.push({ type: "image_url", image_url: { url: await fileURL(part.file, signal) } });
+          parts.push({ type: "image_url", image_url: { url: await imageURL(part.file, signal) } });
         } else if (part.type === "document") text(documentText(part));
         else parts.push(part);
       }
