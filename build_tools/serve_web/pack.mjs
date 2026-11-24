@@ -62,37 +62,15 @@ for (const file of values.page) {
   });
   assets.set(path.basename(file), html);
 }
-// Each page owns its ordinary element selectors. :where() adds the document
-// scope without changing their specificity relative to shared controls.
-function scopeRules(scope) {
-  return {
-    level2: {
-      block(tokens) {
-        for (const [kind, selectors] of tokens) {
-          if (kind !== "rule") continue;
-          for (const selector of selectors) {
-            const text = selector[1];
-            if (text.includes(scope)) continue; // Nested block already processed.
-            selector[1] = /^(html|:root)\b/.test(text)
-              ? text.replace(/^(html|:root)/, "$1" + scope)
-              : scope + " " + text;
-          }
-        }
-      },
-    },
-  };
-}
-
+// Nest each minified page sheet under its zero-specificity document selector.
+// Root rules use & to select the document itself.
 const sheets = [];
 for (const file of [...values.scoped, ...values.style]) {
-  const page = path.basename(file, ".css");
-  const plugins = values.scoped.includes(file) ? [scopeRules(`:where(.${page})`)] : [];
-  const css = new CleanCSS({ level: 2, rebase: false, plugins }).minify(
-    await readFile(file, "utf8"),
-  );
+  const css = new CleanCSS({ level: 2, rebase: false }).minify(await readFile(file, "utf8"));
   if (css.errors.length || css.warnings.length)
     throw new Error([...css.errors, ...css.warnings].join("\n"));
-  sheets.push(css.styles);
+  const page = path.basename(file, ".css");
+  sheets.push(values.scoped.includes(file) ? `:where(.${page}){${css.styles}}` : css.styles);
 }
 assets.set("style.css", sheets.join("\n"));
 

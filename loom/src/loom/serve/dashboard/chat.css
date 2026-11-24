@@ -1,10 +1,10 @@
 /* Copyright 2026 The IREE Authors. SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception */
-:root {
+&:root {
   font: 14px/1.5 Inter, system-ui, sans-serif;
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
-html { overflow: clip; }
+html& { overflow: clip; }
 body { margin: 0; height: 100dvh; display: grid; grid-template-rows: auto minmax(0, 1fr); overflow: clip; }
 .pickers, .toolbar, .attachments, #branch { display: flex; align-items: center; gap: .6rem; }
 a { color: var(--accent); text-decoration: none; }
