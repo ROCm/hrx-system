@@ -36,7 +36,7 @@ export function settings() {
     throw new Error("Template needs one {{input}}");
   }
   if (values.seed && !/^(0|[1-9]\d*)$/.test(values.seed))
-    throw new Error("Seed must be an unsigned decimal integer");
+    throw new Error("Seed must be unsigned decimal");
   if (values.seed && BigInt(values.seed) > 18446744073709551615n)
     throw new Error("Seed exceeds uint64");
   return values;
@@ -58,7 +58,7 @@ export function chatSettings(values) {
   if (values.seed !== undefined) {
     const seed = Number(values.seed);
     if (!Number.isSafeInteger(seed) && !JSON.rawJSON)
-      throw new Error("Browser lacks exact 64-bit JSON seeds");
+      throw new Error("Browser lacks exact 64-bit seeds");
     options.seed = Number.isSafeInteger(seed) ? seed : JSON.rawJSON(values.seed);
   }
   if (values.reasoning_effort) options.reasoning_effort = values.reasoning_effort;

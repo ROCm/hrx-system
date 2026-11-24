@@ -169,7 +169,7 @@ async function connect(legacy, signal) {
       throw Error("Unsupported MCP version · " + state.version);
     await rpc(state, "notifications/initialized", {}, signal, { notify: true });
   }
-  if (!info.capabilities?.tools) throw Error("This MCP server offers no tools");
+  if (!info.capabilities?.tools) throw Error("Server offers no tools");
   const identity = info.serverInfo || info._meta?.[prefix + "serverInfo"];
   state.title = [identity?.name || new URL(url).host, identity?.version].filter(Boolean).join(" ");
   return (connection = state);
@@ -195,7 +195,7 @@ async function dispatch(request, signal) {
           ? [b.name, b.uri].join(" · ")
           : b.type === "resource" && typeof b.resource?.text === "string"
             ? b.resource.text
-            : "[MCP " + b.type + " omitted from text output]",
+            : "[MCP " + b.type + " omitted]",
     );
     if (result.structuredContent !== undefined) {
       const structured = JSON.stringify(result.structuredContent);

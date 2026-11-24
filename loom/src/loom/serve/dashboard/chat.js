@@ -553,7 +553,7 @@ function redraw(follow = followingLatest()) {
         workspaceAction(() => startFork(count, entry, live)),
       );
       fork.className = "fork-turn";
-      if (live) fork.title = "Fork with retained KV cache";
+      if (live) fork.title = "Reuse KV cache";
       actions.append(fork);
     }
     const heading = row.firstElementChild;
@@ -769,7 +769,6 @@ function drawBranch() {
       parent.title,
       workspaceAction(() => openChat(parent.id)),
     );
-    origin.title = "Open parent chat";
     box.append("Forked from ", origin);
   } else box.append("Forked from a deleted chat");
   const first = thread.entries.find(
@@ -1079,7 +1078,7 @@ async function compactConversation(model, values, signal, summary, automatic = f
     ]);
     if (after >= before) {
       if (automatic) return false;
-      throw Error("Summary would not shorten this chat");
+      throw Error("Summary is no shorter");
     }
     receipt += " · " + before.toLocaleString() + " → " + after.toLocaleString() + " input tokens";
   }
@@ -1233,6 +1232,15 @@ async function generateText(session, body, signal, values, response, turn) {
   }
   return entry;
 }
+function postChat(session, body, signal, pin) {
+  const headers = {};
+  if (!incognito) {
+    headers["X-Loom-Session"] = session.id;
+    if (pin) headers["X-Loom-Checkpoint"] = session.id;
+  }
+  return post(chat, body, signal, headers);
+}
+
 // A foreground chat and a delegated session publish the same assistant turn,
 // execute its granted siblings, then continue with their committed result order.
 async function textStep(session, values, response, turn, signal, automatic, body, pin) {
@@ -1262,7 +1270,7 @@ function wake(session) {
   const controller = new AbortController();
   workers.set(session, controller);
   guarded(async () => {
-    const signal = controller.signal;
+    const { signal } = controller;
     try {
       while (agentPending(session)) {
         // A saved answer only needs its receipt delivered. An accepted input
@@ -1279,13 +1287,12 @@ function wake(session) {
         await remember(session);
         update(session);
         try {
-          if (!isChatModel(model)) throw Error("Chat model unavailable: " + session.model);
+          if (!isChatModel(model)) throw Error("Unknown chat model: " + session.model);
           const { body, input } = await chatBody(model, session.entries, null, values, signal, false, session);
           if (input) session.entries.push(input);
-          const headers = incognito ? {} : { "X-Loom-Session": session.id };
           let more;
           do {
-            const response = await post(chat, body, signal, headers);
+            const response = await postChat(session, body, signal);
             more = await textStep(session, values, response, beginReply(model, session),
               signal, values.autoTools !== false, body);
           } while (more);
@@ -1339,6 +1346,7 @@ async function submitTurn(mode = "send", spoken) {
   thread.settings = values;
   if (route === speech) requireVoice();
   const controller = voiceTurn ? active : new AbortController();
+  const { signal } = controller;
   inspectorToggle.ariaExpanded = "false";
   active = controller;
   controls();
@@ -1358,37 +1366,24 @@ async function submitTurn(mode = "send", spoken) {
         : route === chat
           ? composerMessage(text)
           : { role: "user", text };
-    let body, headers, response;
+    let body, response;
     if (route === chat) {
-      let request = await chatBody(
-        model,
-        thread.entries,
-        inputEntry,
-        values,
-        controller.signal,
-        mode === "replay",
-      );
+      let request = await chatBody(model, thread.entries, inputEntry, values, signal, mode === "replay");
       if (
         !pin &&
         mode !== "replay" &&
-        (await autoCompact(model, values, request.body, controller.signal))
+        (await autoCompact(model, values, request.body, signal))
       ) {
         inputEntry ??= continuationInput();
-        request = await chatBody(model, thread.entries, inputEntry, values, controller.signal);
+        request = await chatBody(model, thread.entries, inputEntry, values, signal);
       }
       body = request.body;
-      headers = incognito ? {} : { "X-Loom-Session": thread.id };
-      response = await post(
-        chat,
-        body,
-        controller.signal,
-        pin ? { ...headers, "X-Loom-Checkpoint": thread.id } : headers,
-      );
+      response = await postChat(thread, body, signal, pin);
       inputEntry = request.input;
       admitted = true;
     }
     if (inputEntry) {
-      controller.signal.throwIfAborted();
+      signal.throwIfAborted();
       thread.entries.push(inputEntry);
       if (!continuation) {
         if (draft !== text) inputEntry.draft = draft;
@@ -1411,52 +1406,36 @@ async function submitTurn(mode = "send", spoken) {
         byId("auto-tools").checked && !(mode === "replay" && thread.parent?.action === "compare");
       for (;;) {
         const source = thread;
-        if (!(await textStep(source, values, response, turn, controller.signal, automatic, body, pin))) break;
-        if (thread !== source || (await autoCompact(model, values, body, controller.signal))) {
-          const request = await chatBody(
-            model,
-            thread.entries,
-            continuationInput(),
-            values,
-            controller.signal,
-          );
+        if (!(await textStep(source, values, response, turn, signal, automatic, body, pin))) break;
+        if (thread !== source || (await autoCompact(model, values, body, signal))) {
+          const request = await chatBody(model, thread.entries, continuationInput(), values, signal);
           body = request.body;
-          headers = incognito ? {} : { "X-Loom-Session": thread.id };
           thread.entries.push(request.input);
           await remember();
           redraw();
         }
         turn = beginReply(model);
-        notice("Continuing with tool results…");
-        response = await post(chat, body, controller.signal, headers);
+        notice("Continuing…");
+        response = await postChat(thread, body, signal);
       }
-    } else if (route === images) {
-      const image = await generateImage(model.id, text, controller.signal, values);
-      thread.entries.push({
-        role: "assistant",
-        model: model.id,
-        settings: values,
-        image,
-        imagePrompt: text,
-        stats: turn.stats,
-      });
-      turn.stats.finish = "image";
     } else {
-      await speak(model.id, text, values, controller.signal, (frames) => {
-        turn.stats.frames = frames;
-      });
-      turn.stats.finish = "played";
-      thread.entries.push({
-        role: "assistant",
-        model: model.id,
-        settings: values,
-        text: "Played " + turn.stats.frames + " PCM frames",
-        stats: turn.stats,
-      });
+      const reply = { role: "assistant", model: model.id, settings: values, stats: turn.stats };
+      if (route === images) {
+        reply.image = await generateImage(model.id, text, signal, values);
+        reply.imagePrompt = text;
+        turn.stats.finish = "image";
+      } else {
+        await speak(model.id, text, values, signal, (frames) => {
+          turn.stats.frames = frames;
+        });
+        reply.text = "Played " + turn.stats.frames + " PCM frames";
+        turn.stats.finish = "played";
+      }
+      thread.entries.push(reply);
     }
     notice();
   } catch (error) {
-    let problem = controller.signal.aborted ? "Stopped waiting" : error.message;
+    let problem = signal.aborted ? "Stopped waiting" : error.message;
     if (pin && !pin.release) {
       if (!admitted && error.message.includes("does not extend the named checkpoint"))
         problem =
@@ -1489,7 +1468,7 @@ async function submitTurn(mode = "send", spoken) {
       });
       delete thread.pendingPeer;
     }
-    notice(problem, !controller.signal.aborted);
+    notice(problem, !signal.aborted);
     if (voiceTurn) {
       if (!admitted && !prompt.value) prompt.value = draft;
       throw error;
@@ -1504,7 +1483,7 @@ async function submitTurn(mode = "send", spoken) {
       await historyMenu();
     } finally {
       if (!voiceTurn) active = undefined;
-      if (!controller.signal.aborted) wake(thread);
+      if (!signal.aborted) wake(thread);
       redraw();
       showFiles();
     }
@@ -1545,10 +1524,10 @@ async function voiceChat() {
       for (;;) {
         signal.throwIfAborted();
         track.enabled = true;
-        notice("Voice chat · listening");
+        notice("Listening…");
         const recording = await record(null, signal, () => {}, { stream, context });
         track.enabled = false;
-        notice("Voice chat · transcribing");
+        notice("Transcribing…");
         const text = await transcribe(values.recognizer, recording, signal);
         if (!text.trim()) continue;
         await submitTurn("voice", text);
@@ -1557,7 +1536,7 @@ async function voiceChat() {
           notice("Voice paused · continue in chat");
           break;
         }
-        notice("Voice chat · speaking");
+        notice("Speaking…");
         await speak(values.reader, reply.message.content, values, signal, () => {}, context);
       }
     } finally {
@@ -1580,7 +1559,7 @@ async function readAloud(text) {
   const values = settings();
   return withStop("Reading aloud…", "Playback stopped", async (signal) => {
     const frames = await speak(values.reader, text, values, signal, () => {});
-    notice("Read aloud · " + frames.toLocaleString() + " frames played");
+    notice(frames.toLocaleString() + " frames played");
   });
 }
 async function dictate(file) {
@@ -1617,7 +1596,7 @@ async function dictate(file) {
   );
 }
 function exportChat() {
-  return withStop("Preparing download…", "Export cancelled", async (signal) => {
+  return withStop("Exporting…", "Export cancelled", async (signal) => {
     const link = await conversationDownload(thread, signal);
     notice(link);
     link.click();
@@ -1695,7 +1674,7 @@ async function releaseDeletedPins() {
     }
   }
   if (failures.length) {
-    notice("KV checkpoint release pending · " + failures[0] + " ", true);
+    notice("Checkpoint release pending · " + failures[0] + " ", true);
     byId("notice").append(
       button(
         "Retry release",
@@ -1812,7 +1791,7 @@ export function openConversation() {
     thread.settings = { ...thread.settings, mcp: mcpSettings().mcp };
     await remember();
     await historyMenu();
-    notice("MCP tools saved to chat");
+    notice("MCP tools saved");
   });
   byId("import-chat").onclick = () => byId("import-file").click();
   inspectorToggle.onclick = () => {
@@ -1890,7 +1869,7 @@ export function openConversation() {
   byId("new-preset").onclick = guarded(() => {
     const values = settings();
     askName(
-      "Save named preset",
+      "Save preset",
       "",
       "Save",
       workspaceAction(async (name) => {

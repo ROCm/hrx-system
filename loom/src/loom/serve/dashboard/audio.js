@@ -88,7 +88,7 @@ export async function record(finish, signal, onFrames, callAudio) {
     const port = node.port;
     finish?.then(() => port.postMessage("finish"));
     await flushed;
-    if (!frames) throw new Error("Recording is empty");
+    if (!frames) throw new Error("Empty recording");
     return new Blob(pieces, { type: "audio/pcm;rate=" + context.sampleRate + ";channels=1" });
   } finally {
     signal.removeEventListener("abort", abort);
@@ -115,7 +115,7 @@ export async function transcribe(model, audio, signal) {
 
 export async function speak(model, input, values, signal, onFrames, callContext) {
   const voice = values.voice?.trim();
-  if (!voice) throw new Error("Enter a voice ID in the Voice settings");
+  if (!voice) throw new Error("Enter a voice ID");
   const context = callContext || new AudioContext();
   try {
     await context.resume();
@@ -135,7 +135,6 @@ export async function play(response, context, signal, onRendered) {
   const type = response.headers.get("Content-Type") || "";
   if (!/^audio\/pcm\s*;\s*rate=24000\s*;\s*channels=1$/i.test(type))
     throw new Error("Unexpected speech format: " + type);
-  const reader = response.body.getReader();
   const pending = new Map();
   let next = context.currentTime,
     tail = -1,
@@ -145,9 +144,7 @@ export async function play(response, context, signal, onRendered) {
   }
   signal.addEventListener("abort", stop, { once: true });
   try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
+    for await (const value of response.body) {
       let bytes = value;
       if (tail >= 0) {
         bytes = new Uint8Array(value.length + 1);
@@ -187,13 +184,12 @@ export async function play(response, context, signal, onRendered) {
         next += count / 24000;
       }
     }
-    if (tail >= 0) throw new Error("Speech ended inside a PCM sample");
+    if (tail >= 0) throw new Error("Incomplete PCM sample");
     await Promise.all(pending.values());
     signal.throwIfAborted();
     return rendered;
   } finally {
     signal.removeEventListener("abort", stop);
     stop();
-    reader.releaseLock();
   }
 }

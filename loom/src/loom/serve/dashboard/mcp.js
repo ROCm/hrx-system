@@ -89,7 +89,7 @@ async function request(server, data, signal) {
 export async function callMcp(binding, source, signal) {
   const server = database ? await readMcp(database, binding.server) : servers.get(binding.server);
   const tool = catalogTool(server, binding);
-  if (!tool) throw Error("MCP tool changed · rediscover in Tools");
+  if (!tool) throw Error("MCP tool changed · rediscover");
   const args = JSON.parse(source);
   if (!args || typeof args !== "object" || Array.isArray(args))
     throw Error("MCP arguments must be an object");
@@ -202,9 +202,9 @@ export async function manageMcp() {
           address.password ||
           address.hash
         )
-          throw Error("Use an HTTP URL without credentials or fragment");
+          throw Error("Expected HTTP URL without credentials or fragment");
         if (!existing && [...servers.values()].some((s) => s.url === address.href))
-          throw Error("Choose the saved server above");
+          throw Error("Select the saved server");
         server = { ...server, url: address.href };
         const auth = secret.value
           ? { [kind.value]: (kind.value === "Authorization" ? "Bearer " : "") + secret.value }

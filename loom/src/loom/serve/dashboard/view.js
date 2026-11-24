@@ -71,7 +71,7 @@ const openFences = new WeakMap();
 function resizeGrip(box, layout) {
   box.tabIndex = 0;
   box.role = "group";
-  box.ariaLabel = "Resize preview with arrow keys. Home resets the size.";
+  box.ariaLabel = "Arrow keys resize. Home resets.";
   let previous = layout.size || {};
   const axes = ["width", "height"];
   for (const axis of axes) if (previous[axis]) box.style[axis] = previous[axis] + "px";
@@ -308,7 +308,7 @@ export function appendImage(
   image.src = save.href;
   const zoom = disclosure(image);
   zoom.className = "picture";
-  zoom.firstChild.title = "Toggle native size";
+  zoom.firstChild.title = "View native size";
   const actions = element("div", undefined, "turn-actions");
   actions.append(
     reference,

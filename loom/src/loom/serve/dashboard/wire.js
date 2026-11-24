@@ -91,33 +91,33 @@ function textTool(name, description, argument, ...optional) {
 }
 export const agentTools = [
   textTool("spawn_agent", "Start a peer task. Returns its URI now. End your turn to await mail.", "task", "preset", "model", "instructions"),
-  textTool("send_message", "Message a peer URI. Wakes it when idle.", ["session", "message"]),
+  textTool("send_message", "Message a peer. Wakes it if idle.", ["session", "message"]),
   textTool("read_session", "Read a transcript page by URI or Next cursor.", "session"),
 ];
 export const htmlTool = textTool(
   "present_html",
-  "Show offline HTML, CSS and JS. Use returned loom:image/… URLs for images.",
+  "Show offline HTML/CSS/JS. Use returned loom:image/… URIs.",
   "html",
 );
 export const imageTool = textTool(
   "generate_image",
-  "Show an image for this prompt. Request independent images together.",
+  "Generate an image. Batch independent calls.",
   "prompt",
 );
 export const codeTool = textTool(
   "run_javascript",
-  "Evaluate offline async JavaScript. Use return or console.log. No DOM, network or files.",
+  "Run offline async JS. Use return or console.log. No DOM, network or files.",
   "code",
 );
 export function summaryPrompt(values) {
   const instructions =
-    "Summarize for continuation. Keep goals, decisions, IDs, source URLs and open work.";
+    "Summarize goals, decisions, IDs, source URLs and open work.";
   return values.compactFocus ? instructions + "\nFocus: " + values.compactFocus : instructions;
 }
 export function compactionTool(values) {
   return textTool(
     "compact_chat",
-    "Start a shorter chat. Call alone. " + summaryPrompt(values),
+    "Compact this chat. Call alone. " + summaryPrompt(values),
     "summary",
   );
 }
@@ -183,7 +183,7 @@ export function toolArgument(call, key) {
   // catches duplicate keys which JSON.parse collapses into one property.
   const oneStringMember = /^\s*\{\s*"(?:[^"\\]|\\.)*"\s*:\s*"(?:[^"\\]|\\.)*"\s*\}\s*$/s;
   if (!oneStringMember.test(source) || !Object.hasOwn(args, key) || !args[key].trim()) {
-    throw Error(call.function.name + " requires one nonempty string named " + key);
+    throw Error(call.function.name + " needs one nonempty string: " + key);
   }
   return args[key];
 }

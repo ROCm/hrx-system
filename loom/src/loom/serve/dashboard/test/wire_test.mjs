@@ -30,6 +30,19 @@ test("bare CR, split CRLF, and adjacent events keep their line boundaries", asyn
   assert.deepEqual(await collect(events(body)), ["first", "second", "third"]);
 });
 
+test("a terminal chat event cancels the still-open response body", async () => {
+  const cancelled = Promise.withResolvers();
+  const body = new ReadableStream({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode("data: [DONE]\n\n"));
+    },
+    cancel: cancelled.resolve,
+  });
+  const response = new Response(body, { headers: { "Content-Type": "text/event-stream" } });
+  assert.deepEqual(await collect(chatChunks(response)), []);
+  await cancelled.promise;
+});
+
 test("a chat stream requires its terminal event even after a valid delta", async () => {
   const response = (text) => new Response(text, { headers: { "Content-Type": "text/event-stream" } });
   const text = 'data: {"choices":[]}\n\n';

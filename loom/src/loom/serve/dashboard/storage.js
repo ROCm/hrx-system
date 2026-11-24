@@ -185,26 +185,19 @@ export async function searchSessions(db, project, needle) {
   const rows = new Map(headers.map((row) => [row.id, row]));
   const hits = new Map();
   if (needle) {
-    await Promise.all(
-      headers.map(
-        (row) =>
-          new Promise((resolve, reject) => {
-            const request = entries.openCursor(entryRange(row.id));
-            request.onerror = () => reject(request.error);
-            request.onsuccess = () => {
-              const cursor = request.result;
-              if (!cursor) {
-                resolve();
-                return;
-              }
-              if (entryText(cursor.value.value).toLowerCase().includes(needle)) {
-                hits.set(row.id, cursor.value.position);
-                resolve();
-              } else cursor.continue();
-            };
-          }),
-      ),
-    );
+    await Promise.all(headers.map(({ id }) => new Promise((resolve, reject) => {
+      const request = entries.openCursor(entryRange(id));
+      request.onerror = () => reject(request.error);
+      request.onsuccess = () => {
+        const cursor = request.result;
+        if (cursor && !entryText(cursor.value.value).toLowerCase().includes(needle)) {
+          cursor.continue();
+        } else {
+          if (cursor) hits.set(id, cursor.value.position);
+          resolve();
+        }
+      };
+    })));
   }
   return headers.filter((row) => {
     if (row.deleted) return false;

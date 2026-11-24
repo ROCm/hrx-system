@@ -10,11 +10,11 @@ export function imageBytes(encoded) {
 
 export async function attachment(file, images) {
   if (imageTypes.includes(file.type)) {
-    if (!images) throw new Error("Select a model with image input to attach " + file.name);
+    if (!images) throw new Error(file.name + " needs image input");
     return { type: "image", file };
   }
   if (/^(image|audio|video)\//.test(file.type) || file.type === "application/pdf")
-    throw new Error(file.name + " · choose UTF-8 text or a supported image");
+    throw new Error(file.name + " · expected UTF-8 text or image");
   try {
     const text = new TextDecoder("utf-8", { fatal: true }).decode(await file.arrayBuffer());
     if (/[\x00-\x08\x0e-\x1f]/.test(text)) throw new Error("Binary file");
