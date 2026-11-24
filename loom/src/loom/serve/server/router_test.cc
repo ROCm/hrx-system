@@ -573,8 +573,9 @@ TEST_P(HttpRouterTest, ConversationConfinesExecutableToolContent) {
   EXPECT_NE(mcp.find("script-src 'self';"), std::string::npos);
   EXPECT_EQ(mcp.find("'unsafe-"), std::string::npos);
   const auto code = policy("/dashboard/code.html");
-  EXPECT_NE(code.find("sandbox allow-scripts;"), std::string::npos);
-  EXPECT_NE(code.find("worker-src blob:;"), std::string::npos);
+  EXPECT_EQ(code.find("sandbox"), std::string::npos);
+  EXPECT_NE(code.find("worker-src data:;"), std::string::npos);
+  EXPECT_NE(code.find("frame-ancestors 'self';"), std::string::npos);
   EXPECT_NE(code.find("default-src 'none';"), std::string::npos);
   EXPECT_EQ(code.find("connect-src"), std::string::npos);
   const auto preview = policy("/dashboard/preview.html");

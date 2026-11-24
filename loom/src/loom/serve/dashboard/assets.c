@@ -130,7 +130,9 @@ static const char* loom_serve_dashboard_policy(iree_string_view_t path) {
     return "default-src 'none'; script-src 'self'; connect-src https: http:";
   }
   if (iree_string_view_equal(path, IREE_SV("/dashboard/code.html"))) {
-    return "sandbox allow-scripts; default-src 'none'; worker-src blob:; "
+    // The embedding iframe owns its sandbox. Local workers inherit this
+    // policy, and a CSP sandbox with the origin restriction blocks startup.
+    return "default-src 'none'; worker-src data:; "
            "script-src 'unsafe-inline' 'unsafe-eval'; base-uri 'none'; "
            "form-action 'none'; frame-ancestors 'self'; webrtc 'block'";
   }
