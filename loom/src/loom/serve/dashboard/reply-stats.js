@@ -77,7 +77,7 @@ function meter(stats) {
     canvas = element("canvas");
   canvas.width = 184;
   canvas.height = 36;
-  canvas.setAttribute("role", "img");
+  canvas.role = "img";
   const phase = element("span", undefined, "reply-phase"),
     count = element("span", undefined, "reply-count");
   const speed = element("span", undefined, "reply-rate");
@@ -96,7 +96,7 @@ function meter(stats) {
     phase.textContent = live?.phase || "";
     phase.style.color = prefill ? chartColors.input : "";
     clock.textContent = seconds(elapsed);
-    clock.title = "Elapsed since the request started";
+    clock.title = "Time since request";
     count.textContent = prefill
       ? (prompt.cached_tokens + prompt.processed_tokens).toLocaleString() +
         " / " +
@@ -108,17 +108,17 @@ function meter(stats) {
           ? stats.frames.toLocaleString() + " frames"
           : "";
     count.title = prefill
-      ? "Cached and processed prompt tokens / total prompt tokens"
+      ? "Cached + processed / total prompt tokens"
       : "Output tokens";
     speed.textContent =
       text && (live || current != null)
         ? (current == null ? "—" : current.toFixed(1)) + (live ? " tok/s" : " tok/s avg")
         : "";
     speed.title = prefill
-      ? "Fresh prompt tokens per second between completed batches"
+      ? "Fresh prompt tok/s between batches"
       : live
-        ? "Output rate between samples"
-        : "Average output rate including prompt processing and wait time";
+        ? "Output tok/s between samples"
+        : "Average output tok/s including prefill and waits";
     const cached = usage?.prompt_tokens_details?.cached_tokens ?? prompt?.cached_tokens;
     cache.textContent = cached ? cached.toLocaleString() + " cached" : "";
     if (usage)
@@ -131,12 +131,11 @@ function meter(stats) {
     if (!text) return;
     const label =
       stats.samples?.at(-1)?.length === 3
-        ? "Fresh prompt and output tokens per second, scaled separately"
+        ? "Fresh prompt and output tok/s, scaled separately"
         : stats.samples
-          ? "Sampled output tokens per second"
-          : "Stream event arrivals over elapsed time";
-    canvas.title = label;
-    canvas.setAttribute("aria-label", label);
+          ? "Sampled output tok/s"
+          : "Stream arrivals over time";
+    canvas.title = canvas.ariaLabel = label;
     if (stats.samples) drawRates(canvas, stats.samples, live?.latest);
     else drawArrivals(canvas, stats);
   }
@@ -313,9 +312,8 @@ export function drawTurns(entries) {
       " cached / " +
       output +
       " output";
-    button.title = label;
-    button.setAttribute("aria-label", label);
-    button.setAttribute("aria-pressed", String(i === visible.length - 1));
+    button.title = button.ariaLabel = label;
+    button.ariaPressed = String(i === visible.length - 1);
     const canvas = element("canvas");
     canvas.width = 24;
     canvas.height = 60;
@@ -333,7 +331,7 @@ export function drawTurns(entries) {
     }
     button.append(canvas);
     button.onclick = () => {
-      for (const peer of bars.children) peer.setAttribute("aria-pressed", String(peer === button));
+      for (const peer of bars.children) peer.ariaPressed = String(peer === button);
       metrics(stats);
     };
     bars.append(button);

@@ -5,16 +5,16 @@ import { imageTypes } from "./content.js";
 
 export const byId = (id) => document.getElementById(id);
 
-export function element(tag, text, className) {
+export function element(tag, content, className) {
   const node = document.createElement(tag);
-  if (text !== undefined) node.textContent = text;
+  if (content != null) node.append(content);
   if (className) node.className = className;
   return node;
 }
 
-export function disclosure(label, content) {
+export function disclosure(label, ...contents) {
   const box = element("details");
-  box.append(element("summary", label), content);
+  box.append(element("summary", label), ...contents);
   return box;
 }
 
@@ -60,8 +60,8 @@ const openFences = new WeakMap();
 
 function resizeGrip(box, layout) {
   box.tabIndex = 0;
-  box.setAttribute("role", "group");
-  box.setAttribute("aria-label", "Resize preview with arrow keys. Home resets the size.");
+  box.role = "group";
+  box.ariaLabel = "Resize preview with arrow keys. Home resets the size.";
   let previous = layout.size || {};
   const axes = ["width", "height"];
   for (const axis of axes) if (previous[axis]) box.style[axis] = previous[axis] + "px";
@@ -95,7 +95,7 @@ function resizeGrip(box, layout) {
     event.preventDefault();
   };
   const grip = element("span", undefined, "preview-grip");
-  grip.setAttribute("aria-hidden", "true");
+  grip.ariaHidden = "true";
   grip.onpointerdown = (down) => {
     if (down.button !== 0 || !down.isPrimary || grip.hasAttribute("data-dragging")) return;
     down.preventDefault();
@@ -138,9 +138,9 @@ function resizeGrip(box, layout) {
 export function preview(html, layout) {
   const box = element("div", undefined, "preview-box");
   const frame = element("iframe", undefined, "preview");
-  frame.setAttribute("aria-label", "HTML preview");
+  frame.ariaLabel = "HTML preview";
   frame.referrerPolicy = "no-referrer";
-  frame.setAttribute("aria-busy", "true");
+  frame.ariaBusy = "true";
   frame.onload = () => {
     const doc = frame.contentDocument;
     if (doc?.URL !== frame.src) return;
@@ -148,7 +148,7 @@ export function preview(html, layout) {
     // receives authored content, parsed by the browser as a complete document.
     frame.onload = null;
     const app = doc.querySelector("iframe");
-    app.onload = () => frame.setAttribute("aria-busy", "false");
+    app.onload = () => (frame.ariaBusy = "false");
     app.srcdoc = html;
   };
   frame.src = "preview.html";
@@ -249,11 +249,10 @@ export function formatted(text, owner, nextPreview) {
     code.append(copyButton("Copy code", match[3]), element("code", match[3]));
     result.append(code);
     if (match[2].toLowerCase() === "html") {
-      const box = element("details");
+      const box = disclosure("Interactive preview");
       const layout = nextPreview();
       let open = openFences.get(owner);
       if (!open) openFences.set(owner, (open = new Set()));
-      box.append(element("summary", "Interactive preview"));
       box.open = open.has(match.index);
       box.ontoggle = () => {
         if (box.open) {

@@ -1,7 +1,7 @@
 // Copyright 2026 The IREE Authors
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-import { byId, element } from "./view.js";
+import { byId, button, element } from "./view.js";
 
 const dialog = byId("action-dialog");
 const form = dialog.querySelector("form"),
@@ -52,7 +52,7 @@ export function findChats(search, select, title) {
     list = element("div", undefined, "search-results");
   input.type = "search";
   input.placeholder = "Title or message text";
-  list.setAttribute("aria-live", "polite");
+  list.ariaLive = "polite";
   let generation = 0,
     timer;
   async function refresh(version) {
@@ -60,15 +60,12 @@ export function findChats(search, select, title) {
       const rows = await search(input.value.trim().toLowerCase());
       if (!dialog.open || version !== generation) return;
       list.replaceChildren(
-        ...rows.map((row) => {
-          const node = element("button", (row.pinned ? "★ " : "") + title(row));
-          node.type = "button";
-          node.onclick = () => {
+        ...rows.map((row) =>
+          button((row.pinned ? "★ " : "") + title(row), () => {
             dialog.close();
             select(row.id);
-          };
-          return node;
-        }),
+          }),
+        ),
       );
       if (!rows.length) list.textContent = "No matching chats";
     } catch (error) {

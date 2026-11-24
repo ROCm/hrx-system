@@ -141,7 +141,7 @@ export async function manageMcp() {
         ["Ask before running", "ask"],
         ["Auto-run", "auto"],
       ]);
-      mode.setAttribute("aria-label", tool.name + " permission");
+      mode.ariaLabel = tool.name + " permission";
       const choice = () =>
         draft.find((b) => b.server === server.id && b.name === tool.name && catalogTool(server, b));
       const before = choice();
@@ -236,8 +236,11 @@ export async function manageMcp() {
   picker.onchange = show;
   const actions = element("div", undefined, "row-actions");
   actions.append(discover, forget);
-  const details = disclosure("Credential · this tab", field("Token or key", secret));
-  details.insertBefore(field("Authentication", kind), details.lastChild);
+  const details = disclosure(
+    "Credential · this tab",
+    field("Authentication", kind),
+    field("Token or key", secret),
+  );
   controls.append(
     field("Server", picker),
     field("Server URL", url),

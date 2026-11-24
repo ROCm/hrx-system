@@ -1063,7 +1063,7 @@ function updateChartAxes() {
 updateChartAxes();
 $("scroll").onclick = () => {
   scrolling = !scrolling;
-  $("scroll").setAttribute("aria-pressed", String(scrolling));
+  $("scroll").ariaPressed = String(scrolling);
   $("scroll").textContent = scrolling ? "Scroll on" : "Scroll off";
   updateChartAxes();
   redraw(true);

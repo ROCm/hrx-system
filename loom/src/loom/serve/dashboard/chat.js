@@ -92,8 +92,7 @@ const selectedModel = () => catalog.get(models.value);
 
 function notice(text = "", failure = false) {
   const status = byId("notice");
-  const download = status.lastElementChild;
-  if (download?.download) URL.revokeObjectURL(download.href);
+  releaseURLs(status);
   status.textContent = text;
   status.dataset.error = String(failure);
 }
@@ -121,15 +120,10 @@ function chatTitle(row) {
   return tag ? row.title + " · #" + tag.suffix : row.title;
 }
 function indexChatTitles(rows) {
-  const groups = new Map();
-  for (const row of rows) {
-    const ids = groups.get(row.title);
-    if (ids) ids.push(row.id);
-    else groups.set(row.title, [row.id]);
-  }
   const previous = chatLabels;
   chatLabels = new Map();
-  for (const ids of groups.values()) {
+  for (const group of Map.groupBy(rows, (row) => row.title).values()) {
+    const ids = group.map((row) => row.id);
     // A surviving choice keeps its visible ID when its namesake is removed.
     if (ids.length === 1 && !previous.has(ids[0])) continue;
     const unique = new Set(ids.map((id) => id.slice(0, 6))).size === ids.length;
@@ -281,7 +275,7 @@ async function discover() {
     if (catalog.get(selected)?.loom?.endpoint === route) picker.value = selected;
   }
   if (!models.length && !byId("recognizer").length)
-    notice("No conversation models are prepared. Refresh after registration.");
+    notice("Register a model, then refresh.");
   selectModel();
   if (unfinished().size) redraw();
 }
@@ -393,7 +387,7 @@ function drawToolCalls(row, entry, pending) {
       }
       const manual = element("textarea");
       manual.rows = 2;
-      manual.setAttribute("aria-label", "Tool result");
+      manual.ariaLabel = "Tool result";
       const submit = button(
         "Return result",
         toolAction(call, () => {
@@ -471,7 +465,7 @@ function turnActions(entry, index) {
       ...versions.map((row) => [chatTitle(row), row.id]),
     ]);
     select.className = "turn-picker";
-    select.setAttribute("aria-label", "Open an alternative");
+    select.ariaLabel = "Open an alternative";
     select.disabled = !!active;
     select.onchange = workspaceAction(() => openChat(select.value));
     actions.append(select);
@@ -1225,7 +1219,7 @@ async function submitTurn(mode = "send", spoken) {
     );
     const owner = index < (thread.importedCount || 0) ? models.value : thread.entries[index]?.model;
     if (!isChatModel(catalog.get(owner)))
-      throw new Error("Select an available chat model to continue with tool results");
+      throw new Error("Select a chat model to continue with tool results");
     if (models.value !== owner) {
       models.value = owner;
       selectModel();
@@ -1235,7 +1229,7 @@ async function submitTurn(mode = "send", spoken) {
     route = model?.loom.endpoint;
   if (!modes.has(route)) throw new Error("Select a prepared model");
   if (pin && pin.model !== model.id)
-    throw new Error("The pinned model is unavailable. Choose Fork from history to change models.");
+    throw new Error("To change a pinned model, choose Fork from history.");
   const draft = voiceTurn ? spoken : prompt.value,
     input = draft.trim(),
     files = voiceTurn ? [] : attachments;
@@ -1388,7 +1382,7 @@ async function submitTurn(mode = "send", spoken) {
     if (pin && !pin.release) {
       if (!admitted && error.message.includes("does not extend the named checkpoint"))
         problem =
-          "This input changed the cached prefix. Restore the previous settings or choose Fork from history.";
+          "Cached prefix changed. Restore settings or choose Fork from history.";
       if (!admitted && error.status === 404) pin.error = problem;
       if (admitted) {
         thread.entries.length = before;
@@ -1733,10 +1727,10 @@ function askDelete(wholeProject) {
   const action = wholeProject ? "Delete project" : draft ? "Discard draft" : "Delete chat";
   const title = draft ? "Discard this draft?" : "Delete “" + name + "”?";
   let detail = wholeProject
-    ? "All chats and forks in this project will be removed from this browser."
+    ? "Removes this project’s chats and forks from this browser."
     : draft
-      ? "The unsent message and its attachments will be cleared."
-      : "Forks keep the messages they inherited from this chat.";
+      ? "Clears the draft and its attachments."
+      : "Forks keep their inherited messages.";
   if (chatLabels.get(chatId)?.shared)
     detail = "Several chats share this title. " + detail;
   const message = draft
@@ -1889,7 +1883,7 @@ guarded(async () => {
   if (missing) notice("This " + missing + " no longer exists.");
   const main = document.querySelector("main");
   main.inert = false;
-  main.setAttribute("aria-busy", "false");
+  main.ariaBusy = "false";
   if (!incognito) await releaseDeletedPins();
 })();
 window.addEventListener("pagehide", () => {
