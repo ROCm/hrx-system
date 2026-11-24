@@ -61,6 +61,7 @@ Under **Tools → MCP servers…**, enter a Streamable HTTP server URL and choos
 **Discover**. Inspect the returned descriptions and input schemas, enable the
 tools you want, and choose **Apply to chat**. Automatic execution requires an
 explicit grant for each remote tool as well as the chat's auto-run setting.
+Calls to the same endpoint share its connection and can return in any order.
 Large tool results fold in the transcript and expand on demand.
 
 MCP requests go directly from the browser to the chosen server. A

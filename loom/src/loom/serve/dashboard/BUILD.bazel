@@ -45,7 +45,7 @@ _WIRE = [
 
 filegroup(
     name = "wire_sources",
-    srcs = _WIRE,
+    srcs = _WIRE + ["mcp-worker.js"],
 )
 
 loom_generated_source_family(
