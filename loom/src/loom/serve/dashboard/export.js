@@ -36,13 +36,12 @@ function importedSizes(sizes, entries) {
   return sizes;
 }
 function importedFile(record) {
-  requireField(object(record) && imageTypes.includes(record.type) && string(record.data), "image");
-  const prefix = "data:" + record.type + ";base64,";
-  requireField(record.data.startsWith(prefix), "embedded image data");
-  const bytes = imageBytes(record.data.slice(prefix.length));
-  return record.name === undefined
-    ? new Blob([bytes], { type: record.type })
-    : new File([bytes], record.name, { type: record.type });
+  const { name, type, data } = record ?? {};
+  requireField(imageTypes.includes(type) && string(data), "image");
+  const prefix = "data:" + type + ";base64,";
+  requireField(data.startsWith(prefix), "embedded image data");
+  const bytes = imageBytes(data.slice(prefix.length));
+  return name === undefined ? new Blob([bytes], { type }) : new File([bytes], name, { type });
 }
 function importedMessage(message) {
   requireField(
@@ -52,7 +51,14 @@ function importedMessage(message) {
   const result = { role: message.role, content: message.content };
   if (Array.isArray(message.content) && message.role === "user") {
     result.content = message.content.map((part) => {
-      if (part?.type === "image") return { type: "image", file: importedFile(part.file) };
+      if (part?.type === "image") {
+        const { name } = part;
+        requireField(
+          name === undefined || (string(name) && /^\[Image [1-9]\d*\]$/.test(name)),
+          "image reference",
+        );
+        return { type: "image", name, file: importedFile(part.file) };
+      }
       requireField(object(part) && string(part.text), "message part");
       if (part.type === "document" && string(part.name))
         return { type: "document", name: part.name, text: part.text };

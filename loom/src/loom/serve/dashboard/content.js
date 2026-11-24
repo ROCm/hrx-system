@@ -24,6 +24,18 @@ export async function attachment(file, images) {
   }
 }
 export const partName = (part) => part.name ?? part.file?.name ?? "Image";
+export function namePastedImages(parts, attachments) {
+  const used = new Set(attachments.map(partName));
+  let index = 0;
+  return parts
+    .map((part) => {
+      do {
+        part.name = "[Image " + ++index + "]";
+      } while (used.has(part.name));
+      return part.name;
+    })
+    .join(" ");
+}
 export const documentText = (part) => "[File: " + part.name + "]\n" + part.text;
 export const entryContent = (entry) => entry.message?.content ?? entry.text;
 export function entryText(entry, includeImages = true) {

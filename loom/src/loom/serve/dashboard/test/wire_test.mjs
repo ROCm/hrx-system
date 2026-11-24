@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import { editable, isUserTurn } from "../content.js";
+import { attachment, editable, isUserTurn, namePastedImages } from "../content.js";
 import { events } from "../events.js";
 import { appendCalls, chatChunks, messages, offeredTools, toolArgument, toolChange } from "../wire.js";
 
@@ -131,4 +131,23 @@ test("the opt-in compaction tool carries the requested summary focus", () => {
   assert.match(toolChange({}, tools), /Enabled: compact_chat/);
   const call = { function: { name: "compact_chat", arguments: '{"summary":"Keep source S-23"}' } };
   assert.equal(toolArgument(call, "summary"), "Keep source S-23");
+});
+
+test("pasted images keep distinct prompt references across removal and edit", async () => {
+  const png = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNQj5sGAAHLARxqpKn0AAAAAElFTkSuQmCC",
+    "base64",
+  );
+  const file = new File([png], "image.png", { type: "image/png" });
+  await assert.rejects(attachment(file, false), /image input/);
+  const batch = () => Promise.all([attachment(file, true), attachment(file, true)]);
+  const first = await batch();
+  assert.equal(namePastedImages(first, []), "[Image 1] [Image 2]");
+  const more = await batch();
+  assert.equal(namePastedImages(more, [first[1]]), "[Image 1] [Image 3]");
+  const files = [first[1], ...more];
+  const text = "Compare [Image 3] and [Image 2]";
+  const message = { role: "user", content: [{ type: "text", text }, ...files] };
+  assert.deepEqual(editable({ message }, {}), { text, files });
+  assert.ok(files.every((part) => part.file === file));
 });

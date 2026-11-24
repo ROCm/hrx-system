@@ -188,11 +188,12 @@ export function fileURL(file, signal) {
     signal?.throwIfAborted();
     const reader = new FileReader();
     const abort = () => reader.abort();
-    signal?.addEventListener("abort", abort, { once: true });
-    reader.onabort = () => reject(signal.reason);
-    reader.onloadend = () => signal?.removeEventListener("abort", abort);
-    reader.onerror = () => reject(reader.error);
-    reader.onload = () => resolve(reader.result);
+    signal?.addEventListener("abort", abort);
+    reader.onloadend = () => {
+      signal?.removeEventListener("abort", abort);
+      if (reader.result === null) reject(reader.error ?? signal.reason);
+      else resolve(reader.result);
+    };
     reader.readAsDataURL(file);
   });
 }
@@ -213,15 +214,16 @@ export async function messages(entries, signal) {
                 content: message.content ? toolUpdate + "\n\n" + message.content : toolUpdate,
               }
             : message;
-        const parts = await Promise.all(
-          message.content.map(async (part) => {
-            if (part.type === "image")
-              return { type: "image_url", image_url: { url: await fileURL(part.file, signal) } };
-            if (part.type === "document") return { type: "text", text: documentText(part) };
-            return part;
-          }),
-        );
-        if (toolUpdate) parts.unshift({ type: "text", text: toolUpdate });
+        const parts = [];
+        const text = (value) => parts.push({ type: "text", text: value });
+        if (toolUpdate) text(toolUpdate);
+        for (const part of message.content) {
+          if (part.type === "image") {
+            if (part.name) text(part.name);
+            parts.push({ type: "image_url", image_url: { url: await fileURL(part.file, signal) } });
+          } else if (part.type === "document") text(documentText(part));
+          else parts.push(part);
+        }
         const content = parts.every((part) => part.type === "text")
           ? parts.map((part) => part.text).join("\n\n")
           : parts;

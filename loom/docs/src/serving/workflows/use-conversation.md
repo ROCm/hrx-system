@@ -22,10 +22,14 @@ Each option shows the deployment name followed by **Chat**, **Image**, or
 or **Speech** to speak the input. **Refresh models** picks up newly prepared
 deployments. Attach or drop UTF-8 text files into chat. A chat model
 advertising image input also accepts PNG, JPEG, WebP, and GIF attachments.
+Paste an image into the message box to attach it and insert a reference
+such as `[Image 1]` at the cursor. The model receives each reference beside
+its image. Removing its attachment also removes the reference from the draft.
 
 Click an attached or generated image to see its native size. Click it
 again to fit it back into the conversation. **Download image** saves the
-original file. **Copy image** puts PNG pixels on the clipboard.
+original file, including animation. **Copy image** puts a still PNG on
+the clipboard.
 
 Open **Inspector** on a narrow screen. **Prompts** holds system instructions
 and a user template with one `{{input}}` placeholder. The composer counts

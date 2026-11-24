@@ -25,20 +25,22 @@ import { conversationDownload, conversationImport } from "./export.js";
 import { callMcp, loadMcp, manageMcp, mcpSettings, offeredMcp, restoreMcp } from "./mcp.js";
 import { drawTurns, metrics, savedReplyStats, watchReplyStats } from "./reply-stats.js";
 import {
+  appendImage,
   byId,
   button,
   copyButton,
   disclosure,
   element,
   formatted,
-  appendImage,
   preview,
   releaseURLs,
   toolOutput,
 } from "./view.js";
 import { microphone, speak, record, transcribe } from "./audio.js";
 import { incognito, setConversationLocation } from "./topbar.js";
-import { attachment, editable, entryContent, entryText, isUserTurn, partName } from "./content.js";
+import {
+  attachment, editable, entryContent, entryText, isUserTurn, namePastedImages, partName,
+} from "./content.js";
 import { ask, askName, field, findChats, selectChoices } from "./dialog.js";
 import {
   createProject,
@@ -320,7 +322,7 @@ function drawEntry(entry, pending, position) {
   if (Array.isArray(content))
     for (const part of content) {
       if (part.type === "text") row.append(formatted(part.text, part, nextPreview));
-      if (part.type === "image") appendImage(row, part.file);
+      if (part.type === "image") appendImage(row, part.file, undefined, part.name);
       if (part.type === "document") row.append(disclosure(part.name, element("pre", part.text)));
     }
   if (entry.image) appendImage(row, entry.image, entry.imagePrompt);
@@ -885,6 +887,8 @@ function showFiles() {
     ...attachments.map((file) => {
       const remove = button(partName(file) + " ×", () => {
         attachments = attachments.filter((other) => other !== file);
+        if (file.type === "image" && file.name)
+          prompt.value = prompt.value.replaceAll(file.name, "");
         showFiles();
       });
       remove.disabled = Boolean(active);
@@ -956,6 +960,9 @@ async function chatBody(model, entries, user, values, signal, replay = false) {
   };
   if (tools.length) body.tools = tools;
   return { body, input };
+}
+function insertAtCursor(text) {
+  prompt.setRangeText(text, prompt.selectionStart, prompt.selectionEnd, "end");
 }
 function composerMessage(text) {
   if (!attachments.length) return userEntry(text);
@@ -1525,7 +1532,7 @@ async function dictate(file) {
         controls();
         notice("Transcribing…");
         const text = await transcribe(model, audio, signal);
-        prompt.setRangeText(text, prompt.selectionStart, prompt.selectionEnd, "end");
+        insertAtCursor(text);
         prompt.focus();
         notice("Dictation inserted · " + model);
       } finally {
@@ -1809,17 +1816,25 @@ byId("remove-preset").onclick = () => {
     }),
   );
 };
-const attachFiles = workspaceAction(async (files) => {
+const attachFiles = workspaceAction(async (files, paste) => {
   const model = selectedModel();
   if (!isChatModel(model)) throw new Error("Select a chat model to attach files");
   const parts = await Promise.all(
     files.map((file) => attachment(file, model.input_modalities.includes("image"))),
   );
+  if (paste) insertAtCursor(namePastedImages(parts, attachments));
   attachments = attachments.concat(parts);
   showFiles();
   notice();
 });
 chooseFiles("upload", attachFiles);
+prompt.onpaste = (event) => {
+  const files = [...event.clipboardData.files].filter((file) => file.type.startsWith("image/"));
+  if (!files.length) return;
+  event.preventDefault();
+  if (active) notice("Attach images when this turn ends", true);
+  else attachFiles(files, true);
+};
 for (const type of ["dragover", "drop"])
   byId("compose").addEventListener(type, (event) => {
     if (!event.dataTransfer.types.includes("Files")) return;

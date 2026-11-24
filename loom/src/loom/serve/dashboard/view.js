@@ -280,7 +280,9 @@ export function formatted(text, owner, nextPreview) {
 export function releaseURLs(row) {
   for (const link of row.querySelectorAll("a[download]")) URL.revokeObjectURL(link.href);
 }
-export function appendImage(row, file, description = file.name || "Conversation image") {
+export function appendImage(
+  row, file, description = file.name || "Conversation image", reference = "",
+) {
   if (!imageTypes.includes(file.type)) throw new Error("Unsupported display image");
   const image = element("img");
   image.alt = description;
@@ -291,6 +293,7 @@ export function appendImage(row, file, description = file.name || "Conversation 
   zoom.firstChild.title = "Toggle native size";
   const actions = element("div", undefined, "turn-actions");
   actions.append(
+    reference,
     save,
     copyButton("Copy image", async () => {
       if (file.type === "image/png") return file;
