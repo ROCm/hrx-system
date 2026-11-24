@@ -1,6 +1,7 @@
 // Copyright 2026 The IREE Authors
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
+import { agentTools } from "./wire.js";
 import { ask, field, selectChoices } from "./dialog.js";
 import { byId, button, disclosure, element } from "./view.js";
 import { identity, readMcp, writeMcp } from "./storage.js";
@@ -33,12 +34,12 @@ export function restoreMcp({ mcp = [] } = { mcp: selected }) {
     "MCP servers" + (selected.length ? " · " + selected.length + " enabled" : "…");
 }
 export const mcpSettings = () => (selected.length ? { mcp: selected } : {});
-export function offeredMcp(values, name) {
+export function offeredMcp(values, name, grants = selected) {
   const binding = values?.mcp?.find((b) => b.fn.name === name);
   return (
     binding &&
     catalogTool(servers.get(binding.server), binding) &&
-    selected.find(
+    grants.find(
       (b) => b.server === binding.server && b.name === binding.name && b.fn.name === name,
     )
   );
@@ -88,7 +89,7 @@ async function request(server, data, signal) {
 export async function callMcp(binding, source, signal) {
   const server = database ? await readMcp(database, binding.server) : servers.get(binding.server);
   const tool = catalogTool(server, binding);
-  if (!tool) throw Error("MCP tool changed or was removed. Rediscover it in Tools.");
+  if (!tool) throw Error("MCP tool changed · rediscover in Tools");
   const args = JSON.parse(source);
   if (!args || typeof args !== "object" || Array.isArray(args))
     throw Error("MCP arguments must be an object");
@@ -156,6 +157,7 @@ export async function manageMcp() {
             "run_javascript",
             "generate_image",
             "compact_chat",
+            ...agentTools.map((tool) => tool.function.name),
             ...draft.map((b) => b.fn.name),
           ];
           const name =
@@ -200,7 +202,7 @@ export async function manageMcp() {
           address.password ||
           address.hash
         )
-          throw Error("Enter an HTTP MCP endpoint without user information or a fragment");
+          throw Error("Use an HTTP URL without credentials or fragment");
         if (!existing && [...servers.values()].some((s) => s.url === address.href))
           throw Error("Choose the saved server above");
         server = { ...server, url: address.href };

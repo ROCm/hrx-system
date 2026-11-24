@@ -42,6 +42,15 @@ _WIRE = [
 ]
 
 filegroup(
+    name = "agent_sources",
+    srcs = [
+        "agents.js",
+        "content.js",
+        "storage.js",
+    ],
+)
+
+filegroup(
     name = "wire_sources",
     srcs = _WIRE + ["mcp-worker.js"],
 )
@@ -55,6 +64,7 @@ loom_generated_source_family(
     ],
     generator = "//build_tools/serve_web:pack",
     inputs = _ENTRIES + _PAGES + _SCOPED + _WIRE + [
+        "agents.js",
         "audio.js",
         "chat.js",
         "code.js",

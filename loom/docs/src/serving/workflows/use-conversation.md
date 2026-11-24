@@ -19,7 +19,7 @@ Behind a relay, open the same path under the relay's mount prefix.
 
 Each option shows the deployment name followed by **Chat**, **Image**, or
 **Speech**. Choose **Chat** for conversation, **Image** to generate a picture,
-or **Speech** to speak the input. **Refresh models** picks up newly prepared
+or **Speech** to speak the input. **Refresh** picks up newly prepared
 deployments. Attach or drop UTF-8 text files into chat. A chat model
 advertising image input also accepts PNG, JPEG, WebP, and GIF attachments.
 Paste an image into the message box to attach it and insert a reference
@@ -40,8 +40,8 @@ remaining context. Use **Sampling** for decoding controls, **Presets** for
 named configurations, and **Set project defaults** for new chats.
 
 Changes to the available tools take effect on the next input. Once the model
-calls a tool, its arguments and results appear in the transcript. **Auto-run
-and return results** starts enabled sibling calls together after the model
+calls a tool, its arguments and results appear in the transcript. **Auto-run tools**
+starts enabled sibling calls together after the model
 finishes its tool-call reply. Each result appears as it arrives. Conversation
 continues once every call has a result. For example, ask for two different
 images in one reply to submit both prompts to the image model together.
@@ -53,7 +53,7 @@ the image model renders.
 | Tool | What happens when it runs |
 | --- | --- |
 | HTML preview | Displays a self-contained interactive document in a sandboxed frame. Inline styles, scripts, and event handlers work there. Drag the resize handle to adjust the frame. Use the image URI returned by **Generate image** as an image source, such as `<img src="loom:image/4">`. **Download HTML** saves the document with its referenced images embedded. |
-| Code mode (JavaScript) | Runs an async function body in a fresh offline worker. The return value or console output goes back to the model. **Stop** terminates the run. |
+| Code mode (JS) | Runs an async function body in a fresh offline worker. The return value or console output goes back to the model. **Stop** terminates the run. |
 | Image generation | Sends the model's image prompt to the selected image deployment and displays the returned image. This option appears when an image deployment is available. |
 | Function schemas | Offers the supplied function definitions to the model. Enter the results for those calls in the transcript. |
 
@@ -71,6 +71,28 @@ so the browser can continue the session. Enter bearer tokens or API keys
 in **Credential · this tab**. Credentials live in tab memory. The saved
 catalog contains server addresses and tool schemas, so use the credential
 field for secrets.
+
+## Work with agent sessions
+
+Enable **Tools → Agent sessions** in a chat with a tool-capable model. For
+example, ask it to start a scout and a reviewer in the same reply, give the
+scout the reviewer's session ID, and have them agree on a recommendation.
+The **Agents** group in the chat picker lets you inspect either transcript,
+answer a pending tool call, or stop a particular agent.
+
+| Tool | What the model receives |
+| --- | --- |
+| `spawn_agent(task, preset?, model?, instructions?)` | The new chat's `loom:chat/…` URI. Work starts independently. The task becomes its first input. By default it uses the caller's model and settings. A named project preset can supply instructions, an output limit, and a model. The tool lists available presets and chat models. An explicit model overrides the preset, and instructions append to its system prompt. |
+| `send_message(session, message)` | A delivery receipt. The addressee starts a turn when idle or reads the message after its current turn. Parents and siblings can exchange the same session IDs within their conversation family. |
+| `read_session(session)` | One transcript entry, up to 2,048 UTF-16 code units. A **Next** URI continues at the next passage or entry. The agent's first report includes a short excerpt and a URI pointing directly to its answer. |
+
+An agent can end its turn while it waits. A message wakes it using the
+saved transcript. **Auto-run tools** and individual MCP grants also apply to
+delegated work. The browser tab runs the sessions. When returning after a
+reload, open a chat with an interrupted turn or queued mail and choose
+**Resume agent**. An outstanding tool call waits for your decision.
+Incognito keeps the whole family in the tab. A JSON import or history fork
+starts a separate family.
 
 ## Keep, branch, or move a chat
 
@@ -101,9 +123,9 @@ issue IDs or source URLs. The fork and its JSON export retain the full
 transcript. Subsequent requests start at the latest summary. The parent link
 opens the original chat, and an unsent draft stays available.
 
-**Let the model compact** offers `compact_chat`. Its argument is the model's
-own summary. The usual **Auto-run and return results** setting controls
-execution. **Auto-compact at % of context** starts a summary when the next
+**Offer compact tool** offers `compact_chat`. Its argument is the model's
+own summary. The usual **Auto-run tools** setting controls
+execution. **Auto-compact at context %** starts a summary when the next
 prepared request reaches the percentage you enter, including requests that
 return tool results. An empty threshold turns this off. Automatic compaction
 requires a model that advertises a context window and input-token counting.
@@ -112,9 +134,9 @@ history and write its summary. If a single tool result already exceeds the
 context window, choose a model with more context or fork at an earlier
 reply. A cancelled or failed summary leaves the original chat available.
 
-**Export chat** or `/export` downloads a conversation JSON file, including
+**Export** or `/export` downloads a conversation JSON file, including
 attachments, tool output, and preview sizes. On another server, choose
-**Import chat**, pick the file, select an available model, and continue.
+**Import**, pick the file, select an available model, and continue.
 The import gets a fresh session identity. KV checkpoints belong to the
 original server. Remote-tool grants and credentials stay with the browser
 that granted them.
@@ -131,8 +153,8 @@ its arguments to the configured MCP endpoint.
 accepts recorded audio files. To hear replies, select a speech model and
 enter a voice ID accepted by that deployment.
 
-With chat, recognition, and speech models available, choose **Start
-turn-based voice chat**. A pause ends your utterance. The workspace
+With chat, recognition, and speech models available, choose **Start voice chat**.
+A pause ends your utterance. The workspace
 transcribes it, submits the chat turn, plays the reply, then listens again.
 Microphone capture requires permission and a secure browser context such as
 HTTPS or localhost.

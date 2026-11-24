@@ -8,20 +8,23 @@ import { checked, endpoint } from "./wire.js";
 const rate = (tokens, ms) => (ms > 0 ? (1000 * tokens) / ms : null);
 const seconds = (ms) => (ms / 1000).toFixed(ms < 60000 ? 1 : 0) + " s";
 
-function drawArrivals(canvas, stats) {
-  const ctx = canvas.getContext("2d"),
-    { width, height } = canvas,
-    base = height - 4;
-  ctx.clearRect(0, 0, width, height);
+function plotContext(canvas) {
+  const ctx = canvas.getContext("2d");
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
   ctx.fillStyle = chartColors.rule;
-  ctx.fillRect(0, base, width, 2);
+  ctx.fillRect(0, canvas.height - 4, canvas.width, 2);
+  return ctx;
+}
+
+function drawArrivals(canvas, stats) {
+  const ctx = plotContext(canvas), { width, height } = canvas;
   ctx.fillStyle = chartColors.output;
   for (const time of stats.arrivals || [])
     ctx.fillRect(
       ((width - 2) * time) / Math.max(1, stats.elapsed),
       height / 3,
       2,
-      base - height / 3,
+      height - 4 - height / 3,
     );
 }
 
@@ -29,13 +32,10 @@ function drawArrivals(canvas, stats) {
 // prefill cannot flatten the output curve. A mixed interval has no phase rate.
 function drawRates(canvas, samples, latest) {
   const points = latest && latest[0] > samples.at(-1)[0] ? [...samples, latest] : samples;
-  const ctx = canvas.getContext("2d"),
+  const ctx = plotContext(canvas),
     { width, height } = canvas,
     base = height - 4;
   const time = (ms) => 1 + ((width - 4) * ms) / Math.max(1, points.at(-1)[0]);
-  ctx.clearRect(0, 0, width, height);
-  ctx.fillStyle = chartColors.rule;
-  ctx.fillRect(0, base, width, 2);
   function trace(series, field, color) {
     if (series.length < 2) return;
     const speeds = series
@@ -96,7 +96,7 @@ function meter(stats) {
     phase.textContent = live?.phase || "";
     phase.style.color = prefill ? chartColors.input : "";
     clock.textContent = seconds(elapsed);
-    clock.title = "Time since request";
+    clock.title = "Elapsed";
     count.textContent = prefill
       ? (prompt.cached_tokens + prompt.processed_tokens).toLocaleString() +
         " / " +
@@ -108,17 +108,17 @@ function meter(stats) {
           ? stats.frames.toLocaleString() + " frames"
           : "";
     count.title = prefill
-      ? "Cached + processed / total prompt tokens"
+      ? "Cached + processed / total"
       : "Output tokens";
     speed.textContent =
       text && (live || current != null)
         ? (current == null ? "—" : current.toFixed(1)) + (live ? " tok/s" : " tok/s avg")
         : "";
     speed.title = prefill
-      ? "Fresh prompt tok/s between batches"
+      ? "Fresh prompt tok/s"
       : live
-        ? "Output tok/s between samples"
-        : "Average output tok/s including prefill and waits";
+        ? "Output tok/s"
+        : "Average including prefill and waits";
     const cached = usage?.prompt_tokens_details?.cached_tokens ?? prompt?.cached_tokens;
     cache.textContent = cached ? cached.toLocaleString() + " cached" : "";
     if (usage)
@@ -126,15 +126,15 @@ function meter(stats) {
         usage.prompt_tokens.toLocaleString() +
         " prompt tokens" +
         (cached == null ? "" : " · " + cached.toLocaleString() + " cached");
-    else node.title = live?.error ? "Live token counters unavailable · " + live.error : "";
+    else node.title = live?.error ? "Counters unavailable · " + live.error : "";
     canvas.hidden = !text;
     if (!text) return;
     const label =
       stats.samples?.at(-1)?.length === 3
-        ? "Fresh prompt and output tok/s, scaled separately"
+        ? "Prompt and output tok/s · separate scales"
         : stats.samples
           ? "Sampled output tok/s"
-          : "Stream arrivals over time";
+          : "Stream arrivals";
     canvas.title = canvas.ariaLabel = label;
     if (stats.samples) drawRates(canvas, stats.samples, live?.latest);
     else drawArrivals(canvas, stats);

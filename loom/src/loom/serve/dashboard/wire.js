@@ -44,22 +44,22 @@ export async function checkpoint(method, model, name, source) {
 
 export async function* chatChunks(response) {
   if (!response.headers.get("Content-Type")?.startsWith("text/event-stream")) {
-    throw new Error("Expected a chat event stream");
+    throw Error("Expected a chat event stream");
   }
   for await (const data of events(response.body)) {
     if (data === "[DONE]") return;
     const chunk = JSON.parse(data);
-    if (chunk.error) throw new Error(chunk.error.message);
+    if (chunk.error) throw Error(chunk.error.message);
     yield chunk;
   }
-  throw new Error("Connection ended before the final chat event");
+  throw Error("Missing final chat event");
 }
 
 export function appendCalls(calls, updates) {
   for (const update of updates) {
     const index = update.index;
     if (!Number.isSafeInteger(index) || index < 0 || index > calls.length) {
-      throw new Error("Invalid tool call index");
+      throw Error("Invalid tool call index");
     }
     const call = (calls[index] ??= {
       id: "",
@@ -67,13 +67,14 @@ export function appendCalls(calls, updates) {
       function: { name: "", arguments: "" },
     });
     if (update.id) call.id = update.id;
-    if (update.type && update.type !== "function") throw new Error("Unsupported tool type");
+    if (update.type && update.type !== "function") throw Error("Unsupported tool type");
     call.function.name += update.function?.name || "";
     call.function.arguments += update.function?.arguments || "";
   }
 }
 
-function textTool(name, description, argument) {
+function textTool(name, description, argument, ...optional) {
+  const required = [argument].flat();
   return {
     type: "function",
     function: {
@@ -81,16 +82,21 @@ function textTool(name, description, argument) {
       description,
       parameters: {
         type: "object",
-        properties: { [argument]: { type: "string" } },
-        required: [argument],
+        properties: Object.fromEntries([...required, ...optional].map((key) => [key, { type: "string" }])),
+        required,
         additionalProperties: false,
       },
     },
   };
 }
+export const agentTools = [
+  textTool("spawn_agent", "Start a peer task. Returns its URI now. End your turn to await mail.", "task", "preset", "model", "instructions"),
+  textTool("send_message", "Message a peer URI. Wakes it when idle.", ["session", "message"]),
+  textTool("read_session", "Read a transcript page by URI or Next cursor.", "session"),
+];
 export const htmlTool = textTool(
   "present_html",
-  "Show offline HTML with CSS and JavaScript. Use the exact loom:image/… receipts as image src.",
+  "Show offline HTML, CSS and JS. Use returned loom:image/… URLs for images.",
   "html",
 );
 export const imageTool = textTool(
@@ -100,12 +106,12 @@ export const imageTool = textTool(
 );
 export const codeTool = textTool(
   "run_javascript",
-  "Run an offline async JavaScript function body. Return a value or use console.log. No DOM, network, files or tool results.",
+  "Evaluate offline async JavaScript. Use return or console.log. No DOM, network or files.",
   "code",
 );
 export function summaryPrompt(values) {
   const instructions =
-    "Summarize this chat for continuation. Keep goals, decisions, exact IDs, source URLs, and open work. Be concise.";
+    "Summarize for continuation. Keep goals, decisions, IDs, source URLs and open work.";
   return values.compactFocus ? instructions + "\nFocus: " + values.compactFocus : instructions;
 }
 export function compactionTool(values) {
@@ -118,6 +124,7 @@ export function compactionTool(values) {
 
 export function offeredTools(values) {
   const tools = [
+    ...(values.agents ? agentTools : []),
     values.htmlTool && htmlTool,
     values.codeTool && codeTool,
     values.compactTool && compactionTool(values),
@@ -126,7 +133,7 @@ export function offeredTools(values) {
   const schemas = values.functions?.trim();
   if (values.mcp?.length || schemas) {
     const extra = schemas ? JSON.parse(schemas) : [];
-    if (!Array.isArray(extra)) throw new Error("Function schemas must be a JSON array");
+    if (!Array.isArray(extra)) throw Error("Function schemas must be a JSON array");
     const names = new Set(tools.map((tool) => tool.function.name));
     for (const tool of [
       ...(values.mcp || []).map((b) => ({ type: "function", function: b.fn })),
@@ -134,8 +141,8 @@ export function offeredTools(values) {
     ]) {
       const name = tool?.function?.name;
       if (tool?.type !== "function" || typeof name !== "string" || !name.trim())
-        throw new Error("Each function schema needs a function name");
-      if (names.has(name)) throw new Error("Duplicate offered function · " + name);
+        throw Error("Each function schema needs a function name");
+      if (names.has(name)) throw Error("Duplicate offered function · " + name);
       names.add(name);
       tools.push(tool);
     }
@@ -160,6 +167,15 @@ export function toolChange(previous, tools) {
     .join(" ");
 }
 
+export function agentArguments(call, tool) {
+  const args = JSON.parse(call.function.arguments);
+  const { properties, required } = tool.function.parameters;
+  if (!required.every((key) => typeof args?.[key] === "string" && args[key].trim()) ||
+      !Object.keys(args).every((key) => Object.hasOwn(properties, key) && typeof args[key] === "string"))
+    throw Error("Invalid " + call.function.name + " arguments");
+  return args;
+}
+
 export function toolArgument(call, key) {
   const source = call.function.arguments;
   const args = JSON.parse(source);
@@ -167,7 +183,7 @@ export function toolArgument(call, key) {
   // catches duplicate keys which JSON.parse collapses into one property.
   const oneStringMember = /^\s*\{\s*"(?:[^"\\]|\\.)*"\s*:\s*"(?:[^"\\]|\\.)*"\s*\}\s*$/s;
   if (!oneStringMember.test(source) || !Object.hasOwn(args, key) || !args[key].trim()) {
-    throw new Error(call.function.name + " requires one nonempty string named " + key);
+    throw Error(call.function.name + " requires one nonempty string named " + key);
   }
   return args[key];
 }
@@ -183,7 +199,7 @@ export async function generateImage(model, prompt, signal, { size, seed } = {}) 
   if (seed !== undefined) request.seed = seed;
   const result = await (await post(imageEndpoint, request, signal)).json();
   const encoded = result.data?.[0]?.b64_json;
-  if (typeof encoded !== "string" || !encoded) throw new Error("No PNG returned");
+  if (typeof encoded !== "string" || !encoded) throw Error("No PNG returned");
   return new Blob([imageBytes(encoded)], { type: "image/png" });
 }
 

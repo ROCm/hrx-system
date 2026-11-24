@@ -32,6 +32,7 @@
           <option id="draft-chat" hidden>Unsaved draft</option>
           <optgroup id="pinned-chats" label="Pinned chats" hidden></optgroup>
           <optgroup id="recent-chats" label="Recent chats"></optgroup>
+          <optgroup id="agent-chats" label="Agents" hidden></optgroup>
           <optgroup label="Current chat">
             <option value="rename">Rename chat…</option>
             <option id="pin-chat" value="pin">Pin chat</option>
@@ -57,22 +58,22 @@
       </div>
       <div class="compose-status">
         <p id="notice" role="status"></p>
-        <span class="token-count" hidden title="Includes history, prompts, tools, and files">Input tokens <output id="prompt-tokens" for="prompt" aria-label="Input tokens" aria-live="off">—</output><span id="context-window" title="Model context window"></span></span>
+        <span class="token-count" hidden title="History, prompts, tools and files">Input tokens <output id="prompt-tokens" for="prompt" aria-label="Input tokens" aria-live="off">—</output><span id="context-window" title="Model context window"></span></span>
       </div>
     </form>
     <aside id="inspector" aria-label="Inspector" tabindex="0">
       <section>
-        <div class="settings-heading"><h2>Model settings</h2><button id="refresh">Refresh models</button></div>
+        <div class="settings-heading"><h2>Model settings</h2><button id="refresh">Refresh</button></div>
         <div class="options">
-          <label id="token-setting" title="Includes reasoning. Empty uses model default.">Output limit<input id="limit" name="max_tokens" type="number" min="1" step="1" placeholder="Model default"></label>
+          <label id="token-setting" title="Includes reasoning">Output limit<input id="limit" name="max_tokens" type="number" min="1" step="1" placeholder="Model default"></label>
           <label id="size-setting" hidden>Image size<input id="size" name="size" pattern="[1-9][0-9]*x[1-9][0-9]*" placeholder="WIDTHxHEIGHT"></label>
           <label>Seed<input id="seed" name="seed" inputmode="numeric" placeholder="Model default"></label>
           <label id="effort-setting" hidden>Reasoning<select id="effort" name="reasoning_effort"></select></label>
         </div>
         <details id="prompt-options"><summary>Prompts</summary>
-          <div class="prompt-label"><label for="system">System instructions</label><span class="token-count" hidden><output id="system-tokens" for="system" aria-label="System instruction tokens" aria-live="off">—</output> tok</span></div>
+          <div class="prompt-label"><label for="system">System instructions</label><span class="token-count" hidden><output id="system-tokens" for="system" aria-label="System tokens" aria-live="off">—</output> tok</span></div>
           <textarea id="system" name="system" rows="3"></textarea>
-          <div class="prompt-label"><label for="template">User prompt template</label><span class="token-count" hidden><output id="template-tokens" for="template prompt" aria-label="Expanded user prompt tokens" aria-live="off">—</output> tok</span></div>
+          <div class="prompt-label"><label for="template">User prompt template</label><span class="token-count" hidden><output id="template-tokens" for="template prompt" aria-label="Template tokens" aria-live="off">—</output> tok</span></div>
           <textarea id="template" name="template" rows="2" placeholder="{{input}}"></textarea>
         </details>
         <details id="sampling"><summary>Sampling</summary>
@@ -85,18 +86,19 @@
           </div>
           <label>Stop sequences · one per line<textarea name="stop" rows="2"></textarea></label>
         </details>
-        <details id="tools-setting"><summary title="Applies on next input">Tools</summary>
-          <label class="check"><input id="auto-tools" name="autoTools" type="checkbox" checked> Auto-run and return results</label>
+        <details id="tools-setting"><summary>Tools</summary>
+          <label class="check"><input id="auto-tools" name="autoTools" type="checkbox" checked> Auto-run tools</label>
+          <label class="check"><input id="agents" name="agents" type="checkbox"> Agent sessions</label>
           <label class="check"><input id="html-tool" name="htmlTool" type="checkbox"> HTML preview</label>
-          <label class="check"><input id="code-tool" name="codeTool" type="checkbox"> Code mode (JavaScript)</label>
+          <label class="check"><input id="code-tool" name="codeTool" type="checkbox"> Code mode (JS)</label>
           <label id="image-tool-setting" hidden>Image generation<select id="image-tool" name="imageModel"><option value="">Off</option></select></label>
           <button type="button" id="mcp">MCP servers…</button>
           <label>Function schemas · JSON<textarea id="functions" name="functions" rows="2" placeholder='[{"type":"function","function":{"name":"…"}}]'></textarea></label>
         </details>
         <details id="compact-settings"><summary>Compaction</summary>
           <button id="compact" title="Summarize in a fork · /compact">Compact now</button>
-          <label class="check"><input id="compact-tool" type="checkbox" name="compactTool"> Let the model compact</label>
-          <label>Auto-compact at % of context<input id="compact-at" name="compactAt" type="number" min="1" max="99" placeholder="Off"></label>
+          <label class="check"><input id="compact-tool" type="checkbox" name="compactTool"> Offer compact tool</label>
+          <label>Auto-compact at context %<input id="compact-at" name="compactAt" type="number" min="1" max="99" placeholder="Off"></label>
           <label>Keep in summary<input name="compactFocus"></label>
         </details>
         <details id="audio-settings"><summary>Voice</summary>
@@ -105,9 +107,9 @@
           <label id="reader-setting">Read aloud with<select id="reader" name="reader"></select></label>
           <label id="voice-setting">Voice ID<input id="voice" name="voice" autocomplete="off" placeholder="Deployment voice"></label>
           <label id="speed-setting">Speech speed<input id="speed" name="speed" type="number" min=".25" max="4" step=".05" placeholder="1.0"></label>
-          <button id="voice-chat" title="Send when you pause between replies">Start turn-based voice chat</button>
+          <button id="voice-chat" title="Send on pause">Start voice chat</button>
         </details>
-        <details id="preset-options"><summary>Presets</summary>
+        <details><summary>Presets</summary>
           <label>Apply preset<select id="presets"></select></label>
           <div class="row-actions"><button id="new-preset">Save preset…</button><button id="remove-preset" disabled>Remove preset…</button></div>
         </details>
@@ -116,14 +118,14 @@
       <section id="turn-inspector" hidden><h2>Turn inspector</h2>
         <p id="turn-model"></p>
         <dl id="metrics"></dl>
-        <canvas id="trace" width="500" height="60" aria-label="Arrival times of streamed events"></canvas>
-        <span class="caption">Stream arrivals · elapsed time</span>
+        <canvas id="trace" width="500" height="60" aria-label="Stream arrival times"></canvas>
+        <span class="caption">Stream arrivals</span>
         <div id="turn-history" hidden>
           <h2>Tokens by turn</h2><div id="turns" aria-label="Inspect a turn"></div>
           <span class="caption legend"><span>Fresh</span><span>Cached</span><span>Output</span></span>
         </div>
       </section>
-      <div class="keys"><kbd>Ctrl ↵</kbd> send <kbd>Ctrl K</kbd> find chat <kbd>Esc</kbd> stop <kbd>/export</kbd> download chat</div>
+      <div class="keys"><kbd>Ctrl ↵</kbd> send <kbd>Ctrl K</kbd> find chat <kbd>Esc</kbd> stop <kbd>/export</kbd> export</div>
     </aside>
   </main>
   <dialog id="action-dialog" aria-labelledby="action-title">

@@ -107,7 +107,10 @@ export async function openWorkspace() {
   await applyPreviewEdits(db);
   return db;
 }
-export const projects = (db) => result(readStore(db, "projects").getAll());
+export const projects = (db, id) => {
+  const store = readStore(db, "projects");
+  return result(id ? store.get(id) : store.getAll());
+};
 export function readMcp(db, id) {
   const store = readStore(db, "mcp");
   return result(id ? store.get(id) : store.getAll());
@@ -229,6 +232,7 @@ export function saveSession(db, current) {
 async function appendSession(db, current) {
   const { entries, saved, revision, previewSizes, ...fields } = current;
   const header = { ...fields, revision: revision + 1, updated: Date.now() };
+  if (current.inbox) header.inbox = current.inbox.slice();
   const end = entries.length;
   const appended = write(
     db,
@@ -237,7 +241,7 @@ async function appendSession(db, current) {
       const stored = await result(summaries.get(current.id));
       if (stored?.deleted || (stored?.revision ?? 0) !== revision) {
         throw new Error(
-          "Chat changed in another tab. /export before reopening.",
+          "Chat changed elsewhere. /export before reopening.",
         );
       }
       if (!revision) {

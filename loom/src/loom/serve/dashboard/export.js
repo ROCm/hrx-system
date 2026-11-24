@@ -233,7 +233,7 @@ function portableSettings(values, history) {
 }
 
 async function exportedEntry(entry, signal) {
-  const result = { ...entry };
+  const { mail, ...result } = entry;
   if (entry.settings) result.settings = portableSettings(entry.settings, true);
   if (entry.image) result.image = await embeddedFile(entry.image, signal);
   if (Array.isArray(entry.message?.content)) {

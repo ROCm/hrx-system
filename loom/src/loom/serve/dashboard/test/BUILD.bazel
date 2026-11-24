@@ -18,3 +18,10 @@ js_test(
     data = ["//loom/src/loom/serve/dashboard:wire_sources"],
     entry_point = "mcp_worker_test.mjs",
 )
+
+js_test(
+    name = "agents_test",
+    copy_data_to_bin = False,
+    data = ["//loom/src/loom/serve/dashboard:agent_sources"],
+    entry_point = "agents_test.mjs",
+)

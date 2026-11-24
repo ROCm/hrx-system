@@ -602,10 +602,10 @@ function createModel(model) {
     const field = state[key] = { value: element("strong", "—") };
     item.append(element("label", label), field.value);
     if (kind) field.peak = note(item, "peak",
-      "Peak this session. Rates use full 5s windows.");
+      "Peak · full 5s windows");
     if (kind === "rate") {
       field.average = note(item, "average",
-        "Lifetime rate including idle time.");
+        "Lifetime including idle");
       field.rate = new CounterRate();
     }
     state.metrics.append(item);
@@ -728,7 +728,7 @@ function summarize(time, recordHistory) {
   let totalRate = 0;
   for (const item of mix.values()) totalRate += item.rate;
   for (const [kind, values] of mix) {
-    const row = element("div", undefined, "mix-row");
+    const row = element("div");
     const labels = element("div", kind, "labels");
     labels.append(element("span", format(values.available ? values.rate : NaN) + " req/s"));
     const meter = element("meter");
@@ -781,7 +781,7 @@ function updateServer(page, time, timeNs, version, recordHistory) {
 
 function apply(frame) {
   if (frame.version !== 1 || BigInt(frame.sequence) !== sequence + 1n)
-    throw Error("Unsupported or discontinuous observation stream");
+    throw Error("Invalid observation sequence");
   sequence = BigInt(frame.sequence);
   if (serverIdentity !== frame.server) {
     serverIdentity = frame.server;
@@ -823,9 +823,9 @@ function apply(frame) {
   if (page.type === "server") {
     updateServer(page, time, timeNs, frame, recordHistory);
     if (!page.device_count)
-      $("device-grid").textContent = "No application-owned devices.";
+      $("device-grid").textContent = "No devices.";
     if (!page.pool_count)
-      $("pool-grid").textContent = "No application-owned pools.";
+      $("pool-grid").textContent = "No pools.";
   } else if (page.type === "device") {
     updateDevice(page);
   } else if (page.type === "pool") {
@@ -924,7 +924,7 @@ function connect() {
     state(paused ? "Paused" : "Disconnected");
     if (!paused) {
       $("notice").textContent =
-        "Reconnecting… Check WebSocket relay and origin.";
+        "Reconnecting… Check relay and origin.";
       $("notice").hidden = false;
       retry = setTimeout(connect, retryDelay);
       retryDelay = Math.min(retryDelay * 2, 30000);
