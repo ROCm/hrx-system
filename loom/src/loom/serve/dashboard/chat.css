@@ -6,7 +6,7 @@
 [hidden] { display: none !important; }
 html& { overflow: clip; }
 body { margin: 0; height: 100dvh; display: grid; grid-template-rows: auto minmax(0, 1fr); overflow: clip; }
-.pickers, .toolbar, .attachments, #branch { display: flex; align-items: center; gap: .6rem; }
+.threadbar, .chat-selects, .toolbar, .attachments, #branch { display: flex; align-items: center; gap: .6rem; }
 a { color: var(--accent); text-decoration: none; }
 .caption, .keys, dt, .stamp, #branch, .prompt-label .token-count { color: var(--dim); }
 main {
@@ -19,15 +19,15 @@ main {
 .threadbar, aside section, article { border-bottom: 1px solid var(--rule); }
 .threadbar { grid-area: thread; min-width: 0; }
 .threadbar, #compose, #transcript, aside { overflow: auto; overscroll-behavior: contain; }
-.chat-actions { display: flex; gap: .45rem; white-space: nowrap; }
 #inspector-toggle { display: none; }
-.pickers, #branch { flex-wrap: wrap; }
-.pickers label, .model-picker { display: flex; align-items: center; gap: .45rem; min-width: 0; color: var(--dim); font-size: .85rem; }
-.pickers select, #model { min-width: 0; color: var(--text); font-size: 1rem; }
+.threadbar, #branch { flex-wrap: wrap; }
+.chat-selects { flex: 1 1 18rem; min-width: 0; }
+.threadbar label, .model-picker { display: flex; align-items: center; gap: .45rem; min-width: 0; color: var(--dim); font-size: .85rem; }
+.threadbar select, #model { min-width: 0; color: var(--text); font-size: 1rem; }
 #projects { max-width: 12rem; }
 .chat-picker { flex: 1 1 10rem; }
 #threads { flex: 1; width: 0; }
-#branch { margin-top: .6rem; font-size: .84rem; color: var(--dim); overflow-wrap: anywhere; }
+#branch { flex-basis: 100%; font-size: .84rem; overflow-wrap: anywhere; }
 #branch button { font: inherit; border: 0; padding: 0; background: transparent; color: var(--accent); }
 a:hover, #branch button:hover { text-decoration: underline; }
 #transcript { grid-area: messages; overflow-wrap: anywhere; scrollbar-gutter: stable; }
@@ -78,7 +78,7 @@ article pre > button { float: right; font: .75rem system-ui, sans-serif; }
 .reply-stats[data-live] .reply-count { min-width: 7ch; }
 .reply-stats[data-live] .reply-rate { min-width: 10ch; }
 .reply-cache { color: var(--memory); }
-.turn-actions:empty, .reply-stats span:empty { display: none; }
+#branch:empty, .turn-actions:empty, .reply-stats span:empty { display: none; }
 .turn-actions :is(button, select, a) { font: .78rem/1.5 ui-monospace, monospace; color: var(--dim); border: 0; background: var(--bg); padding: .1rem 0; }
 .turn-actions :is(button, a):hover { color: var(--accent); text-decoration: underline; }
 .turn-actions .fork-turn { color: var(--accent); }
@@ -168,14 +168,6 @@ kbd { border: 1px solid var(--rule); padding: .06rem .25rem; margin-right: .2rem
 .options label { margin-bottom: 0; }
 .options input { min-width: 0; width: 100%; margin-top: auto; }
 aside textarea { background: var(--bg); border: 1px solid var(--rule); border-radius: 3px; padding: .3rem; }
-@media (max-width: 460px) {
-  .pickers { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .pickers:has(#project-picker:not([hidden])) .chat-picker { grid-area: 1 / 2; }
-  .chat-actions { grid-area: 2 / 1 / 3 / -1; justify-self: start; }
-  #inspector-toggle { grid-area: 2 / 2; justify-self: end; }
-  #project-picker[hidden] + .chat-picker { grid-column: 1 / -1; }
-}
-
 #turn-history { margin-top: 1rem; }
 #turn-history h2 { margin-bottom: .5rem; }
 #turns { display: flex; align-items: flex-end; gap: 2px; }

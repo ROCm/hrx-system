@@ -26,8 +26,9 @@ import {
   toolArgument,
   toolChange,
 } from "./wire.js";
-import { acceptMail, agentPending, agentReply, agentSessions } from "./agents.js";
+import { acceptMail, address, agentPending, agentReply, agentSessions } from "./agents.js";
 import { runJavaScript } from "./code.js";
+import { chatHistory } from "./history.js";
 import { conversationDownload, conversationImport } from "./export.js";
 import { callMcp, loadMcp, manageMcp, mcpSettings, offeredMcp, restoreMcp } from "./mcp.js";
 import { drawTurns, metrics, savedReplyStats, watchReplyStats } from "./reply-stats.js";
@@ -36,6 +37,7 @@ import {
   byId,
   button,
   copyButton,
+  debounce,
   disclosure,
   element,
   formatted,
@@ -71,7 +73,14 @@ import { chatSettings, restoreSettings, samplingKeys, settings, userText } from 
 
 const transcript = byId("transcript"),
   prompt = byId("prompt"),
-  models = byId("model");
+  models = byId("model"),
+  threads = byId("threads"),
+  draftChat = byId("draft-chat");
+const presetPicker = byId("presets");
+const recognizer = byId("recognizer");
+const mic = byId("mic");
+const sendButton = byId("send");
+const composer = byId("compose");
 const inspectorToggle = byId("inspector-toggle");
 const chat = "/v1/chat/completions";
 const isChatModel = (model) => model?.loom?.endpoint === chat;
@@ -92,8 +101,7 @@ let catalog = new Map(),
   project;
 const privateChats = new Map();
 const drafts = new Map();
-const alternatives = new Map();
-let chatLabels = new Map();
+let chats = chatHistory([]);
 const workspaceBusy = Symbol();
 const incompatibleFiles = "Remove incompatible files or switch model";
 let waitingForTools = false;
@@ -146,24 +154,10 @@ function update(session) {
 }
 
 function chatTitle(row) {
-  const tag = chatLabels.get(row.id);
-  return tag ? row.title + " · #" + tag.suffix : row.title;
+  const suffix = chats.labels.get(row.id)?.suffix;
+  return suffix ? row.title + " · #" + suffix : row.title;
 }
-function indexChatTitles(rows) {
-  const previous = chatLabels;
-  chatLabels = new Map();
-  for (const group of Map.groupBy(rows, (row) => row.title).values()) {
-    const ids = group.map((row) => row.id);
-    // A surviving choice keeps its visible ID when its namesake is removed.
-    if (ids.length === 1 && !previous.has(ids[0])) continue;
-    const unique = new Set(ids.map((id) => id.slice(0, 6))).size === ids.length;
-    for (const id of ids)
-      chatLabels.set(id, {
-        suffix: unique ? (previous.get(id)?.suffix ?? id.slice(0, 6)) : id,
-        shared: ids.length > 1,
-      });
-  }
-}
+const choiceTitle = (row) => (row.pinned ? "★ " : "") + chatTitle(row);
 async function historyMenu() {
   const selected = thread;
   const rows = incognito
@@ -171,29 +165,27 @@ async function historyMenu() {
     : await sessions(database, project.id);
   if (thread !== selected) return;
   rows.sort(chatOrder);
-  indexChatTitles(rows);
-  alternatives.clear();
-  const groups = ["recent-chats", "pinned-chats", "agent-chats"].map(byId);
-  for (const group of groups) group.replaceChildren();
-  const draft = byId("draft-chat");
-  draft.hidden = rows.some((row) => row.id === thread.id);
-  draft.value = draft.hidden ? "" : thread.id;
-  for (const row of rows) {
-    if (row.parent?.id === thread.id && row.parent.action) {
-      const turn = row.parent.count;
-      if (!alternatives.has(turn)) alternatives.set(turn, []);
-      alternatives.get(turn).push(row);
-    }
-    const suffix = row.checkpoint && !row.checkpoint.error ? " · KV checkpoint" : "";
-    groups[row.family ? 2 : row.pinned ? 1 : 0].append(
-      new Option((row.pinned ? "★ " : "") + chatTitle(row) + suffix, row.id),
+  chats = chatHistory(rows, thread, chats.labels);
+  const peers = byId("agent-chats");
+  peers.hidden = !chats.peers.length;
+  peers.textContent = "Agents (" + chats.peers.length + ")…";
+  draftChat.hidden = chats.labels.has(thread.id);
+  draftChat.value = draftChat.hidden ? "" : thread.id;
+  for (const group of threads.querySelectorAll("optgroup")) {
+    const rows = chats.choices.filter((row) => !!row.pinned === (group.id === "pinned-chats"));
+    selectChoices(
+      rows.map((row) => [
+        (row.family ? "Agent · " : "") + choiceTitle(row) + (row.checkpoint ? " · KV checkpoint" : ""),
+        row.id,
+      ]),
+      group,
     );
+    group.hidden = !rows.length;
   }
-  for (const group of groups) group.hidden = !group.childElementCount;
-  byId("pin-chat").textContent = thread.pinned ? "Unpin chat" : "Pin chat";
-  byId("delete-chat").textContent = draft.hidden ? "Delete chat…" : "Discard draft…";
+  byId("pin-chat").textContent = thread.pinned ? "Unpin" : "Pin";
+  byId("delete-chat").textContent = draftChat.hidden ? "Delete chat…" : "Discard draft…";
   updateDeleteAction();
-  byId("threads").value = thread.id;
+  threads.value = thread.id;
   drawBranch();
 }
 function chatOrder(a, b) {
@@ -206,7 +198,7 @@ async function projectMenu(selected) {
     options.find((item) => item.id === "local") ||
     options[0];
   options.sort((a, b) => a.name.localeCompare(b.name));
-  byId("project-list").replaceChildren(...options.map((item) => new Option(item.name, item.id)));
+  selectChoices(options.map((item) => [item.name, item.id]), byId("project-list"));
   byId("projects").value = project.id;
 }
 function unfinished(session = thread) {
@@ -227,15 +219,15 @@ function controls() {
     isChat = route === chat;
   waitingForTools = unfinished().size !== 0;
   for (const field of document.querySelectorAll(
-    "aside :is(input,textarea,select,button), #branch button, " +
-      "#transcript :is(button:not(.save-html,.copy),select.turn-picker), #files button, #model, .chat-actions button, #threads, #projects, #upload",
+    "aside :is(input,textarea,select,button), " +
+      "#transcript :is(button:not(.save-html,.copy),select.turn-picker), #files button, #model, .threadbar button:not(#inspector-toggle), #threads, #projects, #upload",
   ))
     field.disabled = busy;
-  byId("threads").disabled = !!active;
+  threads.disabled = sourceChat.disabled = !!active;
   models.disabled ||= waitingForTools || Boolean(thread.checkpoint && !thread.checkpoint.release);
   byId("undo").disabled = busy || lastUserTurn() < 0;
   const canSpeak = byId("reader").length > 0,
-    canHear = byId("recognizer").length > 0;
+    canHear = recognizer.length > 0;
   function show(visible, ...ids) {
     for (const id of ids) byId(id).hidden = !visible;
   }
@@ -253,18 +245,19 @@ function controls() {
   byId("compact-at").disabled = busy || !model?.loom.input_tokens || !model.context_length;
   draftChanged();
   byId("voice-chat").disabled = busy || waitingForTools || !!thread.checkpoint?.error;
-  byId("mic").disabled = busy && !endRecording;
-  byId("mic").textContent = endRecording ? "Finish dictation" : "Dictate";
-  byId("remove-preset").disabled = busy || !byId("presets").value;
+  mic.disabled = busy && !endRecording;
+  mic.textContent = endRecording ? "Finish dictation" : "Dictate";
+  byId("remove-preset").disabled = busy || !presetPicker.value;
 }
 function selectModel() {
   const model = selectedModel();
   const capacity = model?.context_length?.toLocaleString() || "";
   byId("context-window").textContent = capacity ? " / " + capacity : "";
   document.documentElement.style.setProperty("--count-width", Math.max(5, capacity.length) + "ch");
-  const effort = byId("effort");
-  effort.replaceChildren(new Option("Model default", ""));
-  for (const level of model?.supported_reasoning_levels || []) effort.add(new Option(level, level));
+  selectChoices(
+    [["Model default", ""], ...(model?.supported_reasoning_levels || []).map((level) => [level])],
+    byId("effort"),
+  );
   const limit = byId("limit"),
     preset = model?.limits?.default_output_tokens;
   limit.max = model?.limits?.max_output_tokens || 2147483647;
@@ -276,17 +269,14 @@ async function discover() {
   const { data } = await response.json();
   catalog = new Map(data.map((model) => [model.id, model]));
   const previous = models.value;
-  models.replaceChildren(
-    ...data
+  selectChoices(
+    data
       .filter((model) => modes.has(model.loom?.endpoint))
-      .map((model) => new Option(model.id + " · " + modes.get(model.loom.endpoint), model.id)),
+      .map((model) => [model.id + " · " + modes.get(model.loom.endpoint), model.id]),
+    models,
   );
   const preferred = [previous, thread.model, data.find(isChatModel)?.id];
-  for (const id of preferred)
-    if (modes.has(catalog.get(id)?.loom?.endpoint)) {
-      models.value = id;
-      break;
-    }
+  models.value = preferred.find((id) => modes.has(catalog.get(id)?.loom?.endpoint)) || models.value;
   for (const [id, route] of [
     ["recognizer", recognition],
     ["reader", speech],
@@ -296,12 +286,13 @@ async function discover() {
       selected = picker.value;
     const options = data
       .filter((model) => model.loom?.endpoint === route)
-      .map((model) => new Option(model.id, model.id));
-    if (route === images) options.unshift(new Option("Off", ""));
-    picker.replaceChildren(...options);
-    if (catalog.get(selected)?.loom?.endpoint === route) picker.value = selected;
+      .map((model) => [model.id]);
+    if (route === images) options.unshift(["Off", ""]);
+    selectChoices(
+      options, picker, catalog.get(selected)?.loom?.endpoint === route ? selected : undefined,
+    );
   }
-  if (!models.length && !byId("recognizer").length)
+  if (!models.length && !recognizer.length)
     notice("Register a model and refresh");
   selectModel();
   if (unfinished().size) redraw();
@@ -488,7 +479,7 @@ function turnActions(entry, index) {
         ),
       );
   }
-  const versions = alternatives.get(index);
+  const versions = chats.alternatives.get(index);
   if (versions?.length) {
     const select = selectChoices([
       ["Alternatives (" + versions.length + ")", ""],
@@ -497,7 +488,7 @@ function turnActions(entry, index) {
     select.className = "turn-picker";
     select.ariaLabel = "Open an alternative";
     select.disabled = !!active;
-    select.onchange = workspaceAction(() => openChat(select.value));
+    select.onchange = () => switchChat(select.value);
     actions.append(select);
   }
   return actions;
@@ -617,7 +608,6 @@ async function restoreChat() {
     } catch (error) {
       notice("Checkpoint release pending · " + error.message, true);
     }
-    drawBranch();
   }
   await historyMenu();
   redraw();
@@ -673,7 +663,7 @@ function compareTurn(index) {
     notice("No compatible chat model", true);
     return;
   }
-  const model = selectChoices(peers.map((peer) => [peer.id, peer.id]));
+  const model = selectChoices(peers.map((peer) => [peer.id]));
   model.value = (peers.find((peer) => peer.id !== original.model) || peers[0]).id;
   const presets = project.presets || [];
   const selection = selectChoices([
@@ -759,24 +749,24 @@ async function releaseCheckpoint() {
     throw error;
   }
 }
+const sourceChat = button("", () => switchChat(sourceChat.value));
 function drawBranch() {
   const box = byId("branch"),
     parent = thread.parent,
+    origin = parent?.id || thread.family,
     pin = thread.checkpoint;
   box.replaceChildren();
-  box.hidden = !parent;
   if (agentPending(thread) && !workers.has(thread) && !unfinished().size && thread.settings.agents) {
-    box.hidden = false;
     box.append(button("Resume agent", () => wake(thread)));
   }
+  if (!origin) return;
+  const source = chats.labels.get(origin);
+  if (source) {
+    sourceChat.textContent = chatTitle(source);
+    sourceChat.value = origin;
+    box.append(parent ? "Forked from " : "Agent of ", sourceChat);
+  } else box.append(parent ? "Fork source deleted" : "Parent chat deleted");
   if (!parent) return;
-  if ([...byId("threads").options].some((option) => option.value === parent.id)) {
-    const origin = button(
-      parent.title,
-      workspaceAction(() => openChat(parent.id)),
-    );
-    box.append("Forked from ", origin);
-  } else box.append("Fork source deleted");
   const first = thread.entries.find(
     (e, i) =>
       i >= parent.count &&
@@ -993,32 +983,28 @@ function composerMessage(text) {
 }
 function tokenReadout(id, measure) {
   const output = byId(id);
-  let owner, previous, timer, controller;
+  let owner, previous;
+  const refresh = debounce(async (signal, model, input) => {
+    try {
+      const count = await measure(model, input, signal);
+      if (!signal.aborted) output.value = count.toLocaleString();
+    } catch (error) {
+      if (signal.aborted) return;
+      const title = "Token count unavailable";
+      const detail = button("n/a", () => ask(title, [element("p", error.message)]));
+      detail.title = detail.ariaLabel = title + " · " + error.message;
+      output.replaceChildren(detail);
+    }
+  });
   return (model, input) => {
     if (model === owner && input === previous) return;
     if (model !== owner) output.parentElement.hidden = !model;
     owner = model;
     previous = input;
-    clearTimeout(timer);
-    controller?.abort();
     const placeholder = input == null ? "—" : "…";
     if (output.value !== placeholder) output.value = placeholder;
-    if (input == null) return;
-    controller = new AbortController();
-    const { signal } = controller;
-    timer = setTimeout(async () => {
-      try {
-        const count = await measure(model, input, signal);
-        if (!signal.aborted) output.value = count.toLocaleString();
-      } catch (error) {
-        if (!signal.aborted) {
-          const title = "Token count unavailable";
-          const detail = button("n/a", () => ask(title, [element("p", error.message)]));
-          detail.title = detail.ariaLabel = title + " · " + error.message;
-          output.replaceChildren(detail);
-        }
-      }
-    }, 350);
+    if (input == null) refresh();
+    else refresh(350, model, input);
   };
 }
 async function countText(model, content, signal) {
@@ -1105,7 +1091,7 @@ async function autoCompact(model, values, body, signal) {
   return compactConversation(model, values, signal, undefined, true);
 }
 function updateDeleteAction() {
-  byId("delete-chat").disabled = !byId("draft-chat").hidden && !prompt.value && !attachments.length;
+  byId("delete-chat").disabled = !draftChat.hidden && !prompt.value && !attachments.length;
 }
 function draftChanged() {
   const text = prompt.value.trim(),
@@ -1119,8 +1105,8 @@ function draftChanged() {
     acceptsFiles(model) &&
     route &&
     (text || attachments.length);
-  byId("send").disabled = Boolean(operation()) || (command ? command.disabled : !ready);
-  byId("send").textContent = command
+  sendButton.disabled = Boolean(operation()) || (command ? command.disabled : !ready);
+  sendButton.textContent = command
     ? command.firstChild.textContent
     : route === images
       ? "Generate"
@@ -1576,7 +1562,7 @@ async function dictate(file) {
     : new Promise((resolve) => {
         endRecording = resolve;
       });
-  const model = byId("recognizer").value;
+  const model = recognizer.value;
   return withStop(
     file ? "Transcribing…" : "Opening microphone…",
     "Dictation cancelled",
@@ -1619,27 +1605,30 @@ async function startChat() {
   prompt.focus();
 }
 
-const switchChat = workspaceAction((id) => (id === "+" ? startChat() : openChat(id)));
-const rename = workspaceAction(async (name) => {
-  thread.title = name;
-  thread.named = true;
+const switchChat = workspaceAction(openChat);
+async function editChat(fields, message) {
+  Object.assign(thread, fields);
   await remember();
   await historyMenu();
-});
-function findHistory() {
+  if (message) notice(message);
+}
+const changeChat = workspaceAction(editChat);
+function findHistory(peers) {
   if (active) return;
+  async function search(needle, signal) {
+    if (!needle) return peers ? chats.peers : chats.choices;
+    if (!peers && !incognito)
+      return (await searchSessions(database, project.id, needle, signal)).sort(chatOrder);
+    const matches = (text) => text.toLowerCase().includes(needle);
+    const rows = peers ? chats.peers : [...privateChats.values()].sort(chatOrder);
+    return rows.filter(
+      (row) => matches(row.title) ||
+        (peers ? matches(address(row)) : row.entries.some((entry) => matches(entryText(entry)))),
+    );
+  }
   findChats(
-    async (needle) =>
-      (incognito
-        ? [...privateChats.values()].filter(
-            (row) =>
-              row.title.toLowerCase().includes(needle) ||
-              row.entries.some((entry) => entryText(entry).toLowerCase().includes(needle)),
-          )
-        : await searchSessions(database, project.id, needle)
-      ).sort(chatOrder),
-    switchChat,
-    chatTitle,
+    peers ? "Agents" : "Find chat", peers ? "Name or ID" : "Title or message",
+    search, switchChat, choiceTitle,
   );
 }
 
@@ -1654,18 +1643,16 @@ function chooseFiles(id, accept) {
 
 async function selectProject(id) {
   await projectMenu(id);
-  selectThread(newThread());
-  await historyMenu();
+  await startChat();
 }
 const switchProject = workspaceAction(selectProject);
 
-const newProject = workspaceAction(async (name) => {
-  await selectProject((await createProject(database, name)).id);
-  prompt.focus();
-});
+const newProject = workspaceAction(async (name) =>
+  selectProject((await createProject(database, name)).id),
+);
 async function releaseDeletedPins() {
   const pending = await pendingReleases(database);
-  const failures = [];
+  let failure;
   for (const pin of pending) {
     try {
       await checkpointWork(pin.id, async () => {
@@ -1673,11 +1660,11 @@ async function releaseDeletedPins() {
         await finishRelease(database, pin.id);
       });
     } catch (error) {
-      failures.push(error.message);
+      failure ??= error.message;
     }
   }
-  if (failures.length) {
-    notice("Checkpoint release pending · " + failures[0] + " ", true);
+  if (failure !== undefined) {
+    notice("Checkpoint release pending · " + failure + " ", true);
     byId("notice").append(
       button(
         "Retry release",
@@ -1690,11 +1677,10 @@ async function releaseDeletedPins() {
   }
 }
 const deleteSelected = workspaceAction(async (projectId, chatId, message) => {
-  const listed = [
-    ...byId("threads").querySelectorAll("optgroup[id] option"),
-  ].map((option) => option.value);
-  const index = listed.indexOf(chatId);
-  const adjacent = chatId && (listed[index + 1] || listed[index - 1]);
+  const index = chats.choices.findIndex((row) => row.id === chatId);
+  const adjacent = chats.labels.has(thread.family)
+    ? thread.family
+    : (chats.choices[index + 1] || chats.choices[index - 1])?.id;
   for (const [id, session] of agents.live)
     if (chatId ? id === chatId : session.project === projectId) {
       workers.get(session)?.abort();
@@ -1705,8 +1691,8 @@ const deleteSelected = workspaceAction(async (projectId, chatId, message) => {
     await deleteFromWorkspace(database, projectId, chatId);
     await projectMenu(projectId);
   }
-  const next = adjacent && await getChat(adjacent);
-  if (next && next.title === thread.title && chatLabels.has(next.id))
+  const next = chatId && adjacent && await getChat(adjacent);
+  if (next?.title === thread.title)
     message += " · Now showing " + chatTitle(next);
   selectThread(next || newThread());
   for (const [id, draft] of drafts)
@@ -1719,16 +1705,16 @@ const deleteSelected = workspaceAction(async (projectId, chatId, message) => {
 function askDelete(wholeProject) {
   const projectId = project?.id,
     chatId = wholeProject ? undefined : thread.id;
-  const draft = !wholeProject && !byId("draft-chat").hidden;
+  const draft = !wholeProject && !draftChat.hidden;
   const name = wholeProject ? project.name : chatTitle(thread);
   const action = wholeProject ? "Delete project" : draft ? "Discard draft" : "Delete chat";
   const title = draft ? "Discard this draft?" : "Delete “" + name + "”?";
   let detail = wholeProject
-    ? "Removes all chats in this project."
+    ? "Removes every chat."
     : draft
       ? "Clears text and attachments."
-      : "Forks keep their inherited messages.";
-  if (chatLabels.get(chatId)?.shared)
+      : "Forks keep their history.";
+  if (chats.labels.get(chatId)?.shared)
     detail = "Shared chat title. " + detail;
   const message = draft
     ? "Draft discarded"
@@ -1742,12 +1728,10 @@ async function changeProject(change) {
 }
 
 function presetMenu(selected = "") {
-  const select = byId("presets");
-  select.replaceChildren(
-    new Option("Choose a preset…", ""),
-    ...(project.presets || []).map((preset) => new Option(preset.name, preset.name)),
+  selectChoices(
+    [["Choose a preset…", ""], ...(project.presets || []).map((preset) => [preset.name])],
+    presetPicker, selected,
   );
-  select.value = selected;
 }
 
 const attachFiles = workspaceAction(async (files, paste) => {
@@ -1780,7 +1764,7 @@ export function openConversation() {
       }
     });
   }
-  byId("compose").onsubmit = (event) => {
+  composer.onsubmit = (event) => {
     event.preventDefault();
     const command = commands.get(prompt.value.trim());
     if (command) command.click();
@@ -1791,10 +1775,7 @@ export function openConversation() {
     const draft = await manageMcp();
     if (!draft) return;
     restoreMcp({ mcp: draft });
-    thread.settings = { ...thread.settings, mcp: mcpSettings().mcp };
-    await remember();
-    await historyMenu();
-    notice("Tools saved");
+    await editChat({ settings: { ...thread.settings, mcp: mcpSettings().mcp } }, "Tools saved");
   });
   byId("import-chat").onclick = () => byId("import-file").click();
   inspectorToggle.onclick = () => {
@@ -1806,20 +1787,16 @@ export function openConversation() {
   document.querySelector("aside").addEventListener("input", draftChanged);
   byId("prompt-options").ontoggle = draftChanged;
   byId("new").onclick = workspaceAction(startChat);
+  byId("rename-chat").onclick = () => askName(
+    "Rename chat", thread.title, "Rename", (title) => changeChat({ title, named: true }),
+  );
+  byId("pin-chat").onclick = () => changeChat({ pinned: !thread.pinned });
   byId("undo").onclick = workspaceAction(() => editTurn(lastUserTurn()));
-  byId("threads").onchange = (event) => {
-    const choice = event.target.value;
-    event.target.value = thread.id;
+  threads.onchange = () => {
+    const choice = threads.value;
+    threads.value = thread.id;
     if (choice === "-") askDelete(false);
-    else if (choice === "find") findHistory();
-    else if (choice === "rename") askName("Rename chat", thread.title, "Rename", rename);
-    else if (choice === "pin")
-      workspaceAction(async () => {
-        thread.pinned = !thread.pinned;
-        await remember();
-        await historyMenu();
-      })();
-    else if (choice === "import") byId("import-chat").click();
+    else if (choice === "find" || choice === "agents") findHistory(choice === "agents");
     else switchChat(choice);
   };
   chooseFiles(
@@ -1840,16 +1817,11 @@ export function openConversation() {
     else if (id === "+") askName("New project", "", "Create", newProject, 90);
     else switchProject(id);
   };
-  byId("save-settings").onclick = guarded(async () => {
-    const selected = thread;
-    thread.settings = settings();
-    thread.model = models.value;
-    await remember();
-    if (thread === selected) {
-      await historyMenu();
-      notice(incognito ? "Applied" : "Settings saved");
-    }
-  });
+  byId("save-settings").onclick = guarded(() =>
+    changeChat(
+      { settings: settings(), model: models.value }, incognito ? "Applied" : "Settings saved",
+    ),
+  );
   byId("defaults").onclick = workspaceAction(async () => {
     const values = settings();
     await changeProject((row) => {
@@ -1857,8 +1829,8 @@ export function openConversation() {
     });
     notice("Defaults saved");
   });
-  byId("presets").onchange = () => {
-    const preset = project.presets?.find((item) => item.name === byId("presets").value);
+  presetPicker.onchange = () => {
+    const preset = project.presets?.find((item) => item.name === presetPicker.value);
     if (preset) {
       if (catalog.has(preset.model) && !models.disabled) {
         models.value = preset.model;
@@ -1888,7 +1860,7 @@ export function openConversation() {
     );
   });
   byId("remove-preset").onclick = () => {
-    const name = byId("presets").value;
+    const name = presetPicker.value;
     ask(
       "Remove preset “" + name + "”?",
       [],
@@ -1911,12 +1883,12 @@ export function openConversation() {
     else attachFiles(files, true);
   };
   for (const type of ["dragover", "drop"])
-    byId("compose").addEventListener(type, (event) => {
+    composer.addEventListener(type, (event) => {
       if (!event.dataTransfer.types.includes("Files")) return;
       event.preventDefault();
       if (type === "drop") attachFiles([...event.dataTransfer.files]);
     });
-  byId("mic").onclick = guarded(() => dictate());
+  mic.onclick = guarded(() => dictate());
   chooseFiles(
     "recording",
     guarded(([file]) => dictate(file)),
@@ -1935,9 +1907,9 @@ export function openConversation() {
       findHistory();
       return;
     }
-    if ((event.ctrlKey || event.metaKey) && event.key === "Enter" && !byId("send").disabled) {
+    if ((event.ctrlKey || event.metaKey) && event.key === "Enter" && !sendButton.disabled) {
       event.preventDefault();
-      byId("compose").requestSubmit();
+      composer.requestSubmit();
     } else if (event.key === "Escape") {
       if (operation()) operation().abort?.();
       else if (inspectorToggle.ariaExpanded === "true" && inspectorToggle.offsetWidth) {

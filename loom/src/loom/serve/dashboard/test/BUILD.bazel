@@ -29,6 +29,13 @@ js_test(
 js_test(
     name = "agents_test",
     copy_data_to_bin = False,
-    data = ["//loom/src/loom/serve/dashboard:agent_sources"],
+    data = ["//loom/src/loom/serve/dashboard:session_sources"],
     entry_point = "agents_test.mjs",
+)
+
+js_test(
+    name = "history_test",
+    copy_data_to_bin = False,
+    data = ["//loom/src/loom/serve/dashboard:session_sources"],
+    entry_point = "history_test.mjs",
 )

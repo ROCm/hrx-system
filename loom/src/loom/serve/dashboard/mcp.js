@@ -116,11 +116,10 @@ export async function manageMcp() {
     controls = element("fieldset");
   controls.className = "mcp-controls";
   function menu(id) {
-    picker.replaceChildren(
-      new Option("Add server…", ""),
-      ...[...servers.values()].map((s) => new Option(s.title, s.id)),
+    selectChoices(
+      [["Add server…", ""], ...[...servers.values()].map((server) => [server.title, server.id])],
+      picker, id || "",
     );
-    picker.value = id || "";
   }
   function show() {
     server = servers.get(picker.value) || {

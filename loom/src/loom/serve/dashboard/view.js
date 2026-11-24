@@ -6,6 +6,18 @@ import { fileURL } from "./wire.js";
 
 export const byId = (id) => document.getElementById(id);
 
+// A new input cancels the timer and aborts any work using the previous signal.
+export function debounce(work) {
+  let timer, controller;
+  return (delay, ...args) => {
+    clearTimeout(timer);
+    controller?.abort();
+    if (delay === undefined) return;
+    controller = new AbortController();
+    timer = setTimeout(work, delay, controller.signal, ...args);
+  };
+}
+
 export function element(tag, content, className) {
   const node = document.createElement(tag);
   if (content != null) node.append(content);

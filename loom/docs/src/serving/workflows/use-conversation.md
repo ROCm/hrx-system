@@ -90,8 +90,10 @@ Use 1–31 ASCII characters, starting with a letter or digit. Later characters
 can also be periods, underscores, or hyphens. A second spawn claiming an
 occupied name returns an error. Separate chat families can reuse names.
 Omit `id` to get an automatically generated address.
-The **Agents** group in the chat picker lets you inspect either transcript,
-answer a pending tool call, or stop a particular agent.
+Choose **Agents (N)…** in the chat picker to see this chat's agents, including
+agents they spawned. Search by name or ID and open a transcript to inspect it,
+answer a pending tool call, or stop that agent. The **Agent of** link returns
+to the family's chat. Pin an agent for direct access from the chat picker.
 Incoming messages show the sender's ID above each body, including when
 several peers report in one turn. Exports keep these labels. The model
 receives each sender's full `loom:chat/…` address so it can reply.
@@ -113,7 +115,8 @@ starts a separate family.
 ## Keep, branch, or move a chat
 
 **Project** selects a browser-local workspace. Use that picker to create or
-delete a project. **Chat** selects, renames, pins, or deletes a conversation.
+delete a project. **Chat** switches conversations and offers **Delete chat…**.
+Use **New**, **Import**, **Export**, **Rename**, or **Pin** on the chat toolbar.
 **Ctrl+K** (**⌘+K** on macOS) searches chat titles and message text in the
 current project. Projects, sessions, attachments, and preview sizes live in
 IndexedDB for this browser origin and server mount. Clearing site data

@@ -1,7 +1,7 @@
 // Copyright 2026 The IREE Authors
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-import { byId, button, element } from "./view.js";
+import { byId, debounce, element } from "./view.js";
 
 const dialog = byId("action-dialog");
 const fields = byId("action-fields");
@@ -25,9 +25,10 @@ export function ask(title, inputs, verb, accept, destructive = false) {
   dismiss.onclick = () => dialog.close();
   dialog.querySelector("form").onsubmit = (event) => {
     event.preventDefault();
-    if (!verb) return;
+    const choice = event.submitter?.value;
+    if (!verb && !choice) return;
     dialog.close();
-    accept();
+    accept(choice);
   };
   dialog.showModal();
   (fields.querySelector("input,select") || dismiss).focus();
@@ -41,56 +42,35 @@ export function askName(title, value, verb, accept, maxLength = 100) {
   ask(title, [field("Name", name)], verb, () => accept(name.value.trim()));
   name.select();
 }
-export function selectChoices(choices) {
-  const select = element("select");
-  for (const [label, value] of choices) select.add(new Option(label, value));
+export function selectChoices(choices, select = element("select"), selected) {
+  select.replaceChildren(...choices.map(([label, value = label]) => new Option(label, value)));
+  if (selected !== undefined) select.value = selected;
   return select;
 }
-export function findChats(search, select, title) {
+export function findChats(heading, label, search, select, title) {
   const input = element("input"),
     list = element("div", undefined, "search-results");
   input.type = "search";
-  input.placeholder = "Title or message";
   list.ariaLive = "polite";
-  let generation = 0,
-    timer;
-  async function refresh(version) {
+  const refresh = debounce(async (signal) => {
     try {
-      const rows = await search(input.value.trim().toLowerCase());
-      if (!dialog.open || version !== generation) return;
-      list.replaceChildren(
-        ...rows.map((row) =>
-          button((row.pinned ? "★ " : "") + title(row), () => {
-            dialog.close();
-            select(row.id);
-          }),
-        ),
-      );
+      const rows = await search(input.value.trim().toLowerCase(), signal);
+      if (!dialog.open || signal.aborted) return;
+      list.replaceChildren(...rows.map((row) => {
+        const choice = element("button", title(row));
+        choice.value = row.id;
+        return choice;
+      }));
       if (!rows.length) list.textContent = "No matches";
     } catch (error) {
-      if (version === generation) list.textContent = error.message;
+      if (!signal.aborted) list.textContent = error.message;
     }
-  }
+  });
   input.oninput = () => {
-    const version = ++generation;
-    clearTimeout(timer);
     list.textContent = "Searching…";
-    timer = setTimeout(() => refresh(version), 160);
+    refresh(160);
   };
-  input.onkeydown = (event) => {
-    if (event.key === "Enter") {
-      event.preventDefault();
-      list.querySelector("button")?.click();
-    }
-  };
-  ask("Find chat", [field("Search", input), list]);
-  dialog.addEventListener(
-    "close",
-    () => {
-      clearTimeout(timer);
-      ++generation;
-    },
-    { once: true },
-  );
-  refresh(generation);
+  ask(heading, [field(label, input), list], "", select);
+  dialog.addEventListener("close", () => refresh(), { once: true });
+  refresh(0);
 }

@@ -19,30 +19,27 @@
 </header>
   <main aria-label="Conversation" inert aria-busy="true">
     <header class="threadbar">
-      <div class="pickers">
+      <div class="chat-selects">
         <label id="project-picker">Project <select id="projects">
           <option value="+">New project…</option>
           <optgroup id="project-list" label="Projects"></optgroup>
           <hr><option value="-">Delete project…</option>
         </select></label>
         <label class="chat-picker">Chat <select id="threads">
-          <option value="+">New chat</option>
           <option value="find">Find chat…</option>
-          <option value="import">Import chat…</option>
+          <option id="agent-chats" value="agents" hidden></option>
           <option id="draft-chat" hidden>Unsaved draft</option>
           <optgroup id="pinned-chats" label="Pinned chats" hidden></optgroup>
-          <optgroup id="recent-chats" label="Recent chats"></optgroup>
-          <optgroup id="agent-chats" label="Agents" hidden></optgroup>
-          <optgroup label="Current chat">
-            <option value="rename">Rename chat…</option>
-            <option id="pin-chat" value="pin">Pin chat</option>
-            <option id="delete-chat" value="-">Delete chat…</option>
-          </optgroup>
+          <optgroup label="Recent chats"></optgroup>
+          <hr><option id="delete-chat" value="-">Delete chat…</option>
         </select></label>
-        <div class="chat-actions"><button id="new" aria-label="New chat">New</button><button id="import-chat" aria-label="Import chat">Import</button><button id="export-chat" aria-label="Export chat">Export</button></div>
+      </div>
+      <div class="toolbar">
+        <button id="new" aria-label="New chat">New</button><button id="import-chat" aria-label="Import chat">Import</button><button id="export-chat" aria-label="Export chat">Export</button>
+        <button id="rename-chat">Rename</button><button id="pin-chat">Pin</button>
         <button id="inspector-toggle" aria-controls="inspector" aria-expanded="false">Inspector</button>
       </div>
-      <div id="branch" hidden></div>
+      <div id="branch"></div>
     </header>
     <div id="transcript" role="region" aria-label="Messages" tabindex="0"></div>
     <form id="compose" autocomplete="off">
