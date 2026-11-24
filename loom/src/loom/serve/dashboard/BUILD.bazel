@@ -15,9 +15,7 @@ package(
 _ENTRIES = [
     "app.js",
     "capture.js",
-    "chat.js",
     "mcp-worker.js",
-    "topbar.js",
 ]
 
 _PAGES = [
@@ -58,6 +56,7 @@ loom_generated_source_family(
     generator = "//build_tools/serve_web:pack",
     inputs = _ENTRIES + _PAGES + _SCOPED + _WIRE + [
         "audio.js",
+        "chat.js",
         "code.js",
         "dialog.js",
         "export.js",
@@ -65,7 +64,9 @@ loom_generated_source_family(
         "reply-stats.js",
         "settings.js",
         "storage.js",
+        "telemetry.js",
         "topbar.css",
+        "topbar.js",
         "view.js",
     ],
     output_flags = ["--output=" for asset in _ASSETS] + ["--etags="],

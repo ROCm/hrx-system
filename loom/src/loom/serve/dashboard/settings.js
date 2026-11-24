@@ -33,7 +33,7 @@ export function settings() {
     else if (field.value !== "") values[field.name] = field.value;
   }
   if (values.template && values.template.split("{{input}}").length !== 2) {
-    throw new Error("The user template needs one {{input}} placeholder");
+    throw new Error("Template needs one {{input}}");
   }
   if (values.seed && !/^(0|[1-9]\d*)$/.test(values.seed))
     throw new Error("Seed must be an unsigned decimal integer");
@@ -58,7 +58,7 @@ export function chatSettings(values) {
   if (values.seed !== undefined) {
     const seed = Number(values.seed);
     if (!Number.isSafeInteger(seed) && !JSON.rawJSON)
-      throw new Error("This browser cannot encode a large exact integer for chat");
+      throw new Error("Browser lacks exact 64-bit JSON seeds");
     options.seed = Number.isSafeInteger(seed) ? seed : JSON.rawJSON(values.seed);
   }
   if (values.reasoning_effort) options.reasoning_effort = values.reasoning_effort;

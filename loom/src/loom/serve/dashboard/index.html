@@ -21,7 +21,7 @@
             id="scroll"
             type="button"
             aria-pressed="true"
-            title="Freeze charts at last activity. Counters stay live."
+            title="Freeze at last activity"
           >
             Scroll on
           </button>
@@ -42,10 +42,10 @@
       <template id="rate-summary">
         <span
           class="peak"
-          title="Session peak over full 5s windows"
+          title="Peak over full 5s windows"
           >peak <b>—</b><br /><span
             class="average"
-            title="Lifetime rate, including idle time"
+            title="Lifetime, including idle"
             >avg <b>—</b></span
           ></span
         >
@@ -54,14 +54,13 @@
         <article class="stat" data-rate="output_tokens">
           <div class="stat-label">Output throughput <span>5s avg</span></div>
           <div class="stat-value series-output">
-            <strong id="output-rate">—</strong><span>tok/s</span>
+            <strong>—</strong><span>tok/s</span>
           </div>
           <canvas
-            id="output-spark"
             data-series="output"
             aria-label="Output tok/s history"
           ></canvas>
-          <small><span id="output-total">—</span> tokens total</small>
+          <small><span>—</span> tokens total</small>
         </article>
         <article
           class="stat" data-rate="input_tokens"
@@ -69,22 +68,20 @@
         >
           <div class="stat-label">Input work <span>5s avg</span></div>
           <div class="stat-value series-input">
-            <strong id="input-rate">—</strong><span>tok/s</span>
+            <strong>—</strong><span>tok/s</span>
           </div>
           <canvas
-            id="input-spark"
             data-series="input"
             aria-label="Input tok/s history"
           ></canvas>
-          <small><span id="input-total">—</span> tokens total</small>
+          <small><span>—</span> tokens total</small>
         </article>
         <article class="stat" data-rate="completed">
           <div class="stat-label">Completions <span>5s avg</span></div>
           <div class="stat-value">
-            <strong id="request-rate">—</strong><span>req/s</span>
+            <strong>—</strong><span>req/s</span>
           </div>
           <canvas
-            id="request-spark"
             data-series="request"
             aria-label="Successful req/s history"
           ></canvas>
@@ -95,7 +92,7 @@
         </article>
         <article
           class="stat"
-          title="Arrivals per bucket (≥1s), including requests completed between samples"
+          title="Arrivals per bucket, including short requests"
         >
           <div class="stat-label">
             Requests received <span id="activity-span">~1s bucket</span>
@@ -104,19 +101,18 @@
             <strong id="activity">—</strong><span>requests</span>
             <span
               class="peak"
-              title="Session peak arrivals per bucket"
+              title="Peak arrivals per bucket"
               >peak <b id="activity-peak">—</b></span
             >
           </div>
           <canvas
-            id="activity-spark"
             data-series="arrivals"
             aria-label="Arrivals per bucket"
           ></canvas>
           <small
             ><span id="active">—</span> active ·
             <span
-              title="Sampled peak. Short requests can finish between samples."
+              title="Sampled active peak"
               >peak <span id="active-peak">—</span></span
             >
             · <span id="queued">—</span> queued ·
@@ -125,19 +121,18 @@
         </article>
         <article
           class="stat"
-          title="Resident token positions across text pools"
+          title="Resident text positions"
         >
           <div class="stat-label">KV occupancy <span>now</span></div>
           <div class="stat-value series-memory">
             <strong id="kv">—</strong><span>% resident</span>
             <span
               class="peak"
-              title="Session peak sampled KV occupancy"
+              title="Peak sampled occupancy"
               >peak <b id="kv-peak">—</b></span
             >
           </div>
           <canvas
-            id="kv-spark"
             data-series="kv"
             aria-label="Logical KV occupancy history"
           ></canvas>
@@ -153,7 +148,6 @@
             <strong id="errors" data-total="failed">—</strong><span>failed</span>
           </div>
           <canvas
-            id="error-spark"
             data-series="errors"
             aria-label="Total failed requests"
           ></canvas>
@@ -190,7 +184,6 @@
             <span class="series-input">● Successful completions</span>
           </div>
           <canvas
-            id="request-flow"
             data-series="request"
             class="chart"
             aria-label="Successful req/s history"
@@ -199,7 +192,7 @@
         </article>
         <article
           class="panel"
-          title="~1s buckets. Finished includes successes, rejections, cancellations, and failures."
+          title="Finished includes every outcome"
         >
           <div class="panel-heading">
             <h2>Request activity</h2>
@@ -210,7 +203,6 @@
             ><span class="series-input">● Finished</span>
           </div>
           <canvas
-            id="activity-flow"
             data-series="arrivals finishes"
             class="chart"
             aria-label="Received and finished requests per bucket"
@@ -223,7 +215,7 @@
           <div class="models-heading">
             <h2>Models <span id="model-count">0</span></h2>
             <span class="muted"
-              >Rates: 5s · avg: lifetime · peak: observed</span
+              >Rates · 5s / lifetime / peak</span
             >
           </div>
           <div id="model-grid" class="model-grid">
@@ -325,7 +317,7 @@
         <div class="pool-trend">
           <span>Reusable backing</span>
           <canvas aria-label="Reusable backing history" data-field="canvas"></canvas>
-          <span data-field="peak" title="Session peak reusable backing"></span>
+          <span data-field="peak" title="Peak reusable backing"></span>
         </div>
         <div class="model-facts" data-field="workspace"></div>
         <details class="slab-map" data-field="slabs">

@@ -5,7 +5,7 @@ import { checked, endpoint, post } from "./wire.js";
 
 export function microphone(signal) {
   if (!navigator.mediaDevices?.getUserMedia || !window.AudioContext) {
-    throw new Error("Microphone capture requires localhost or HTTPS and Web Audio");
+    throw new Error("Microphone needs Web Audio on localhost or HTTPS");
   }
   signal.throwIfAborted();
   const requested = navigator.mediaDevices.getUserMedia({

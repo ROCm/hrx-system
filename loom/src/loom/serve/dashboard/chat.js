@@ -1545,55 +1545,13 @@ function compactChat() {
   );
 }
 const commands = new Map();
-for (const [name, id, run] of [
-  ["/export", "export-chat", exportChat],
-  ["/compact", "compact", compactChat],
-]) {
-  const control = byId(id);
-  commands.set(name, control);
-  control.onclick = guarded(async () => {
-    const source = thread.id;
-    await run();
-    const saved = drafts.get(source);
-    if (saved?.text.trim() === name) saved.text = "";
-    if (prompt.value.trim() === name) {
-      prompt.value = "";
-      draftChanged();
-    }
-  });
-}
-byId("compose").onsubmit = (event) => {
-  event.preventDefault();
-  const command = commands.get(prompt.value.trim());
-  if (command) command.click();
-  else guarded(submitTurn)();
-};
-byId("compact-tool").onchange = () => redraw();
-byId("mcp").onclick = workspaceAction(async () => {
-  const draft = await manageMcp();
-  if (!draft) return;
-  restoreMcp({ mcp: draft });
-  thread.settings = { ...thread.settings, mcp: mcpSettings().mcp };
-  await remember();
-  await historyMenu();
-  notice("MCP tools saved to chat");
-});
-byId("import-chat").onclick = () => byId("import-file").click();
-inspectorToggle.onclick = () => {
-  const open = inspectorToggle.ariaExpanded !== "true";
-  inspectorToggle.ariaExpanded = String(open);
-  if (open) byId("inspector").focus({ preventScroll: true });
-};
-prompt.oninput = draftChanged;
-document.querySelector("aside").addEventListener("input", draftChanged);
-byId("prompt-options").ontoggle = draftChanged;
+
 async function startChat() {
   selectThread(newThread());
   await historyMenu();
   prompt.focus();
 }
-byId("new").onclick = workspaceAction(startChat);
-byId("undo").onclick = workspaceAction(() => editTurn(lastUserTurn()));
+
 const switchChat = workspaceAction((id) => (id === "+" ? startChat() : openChat(id)));
 const rename = workspaceAction(async (name) => {
   thread.title = name;
@@ -1617,21 +1575,7 @@ function findHistory() {
     chatTitle,
   );
 }
-byId("threads").onchange = (event) => {
-  const choice = event.target.value;
-  event.target.value = thread.id;
-  if (choice === "-") askDelete(false);
-  else if (choice === "find") findHistory();
-  else if (choice === "rename") askName("Rename chat", thread.title, "Rename", rename);
-  else if (choice === "pin")
-    workspaceAction(async () => {
-      thread.pinned = !thread.pinned;
-      await remember();
-      await historyMenu();
-    })();
-  else if (choice === "import") byId("import-chat").click();
-  else switchChat(choice);
-};
+
 function chooseFiles(id, accept) {
   const picker = byId(id);
   picker.onchange = () => {
@@ -1640,30 +1584,14 @@ function chooseFiles(id, accept) {
     if (files.length) accept(files);
   };
 }
-chooseFiles(
-  "import-file",
-  workspaceAction(async ([file]) => {
-    notice("Reading " + file.name + "…");
-    const session = await conversationImport(file, project.id);
-    await remember(session);
-    selectThread(session);
-    await historyMenu();
-    notice("Imported · " + session.title);
-  }),
-);
+
 async function selectProject(id) {
   await projectMenu(id);
   selectThread(newThread());
   await historyMenu();
 }
 const switchProject = workspaceAction(selectProject);
-byId("projects").onchange = (event) => {
-  const id = event.target.value;
-  event.target.value = project.id;
-  if (id === "-") askDelete(true);
-  else if (id === "+") askName("New project", "", "Create", newProject, 90);
-  else switchProject(id);
-};
+
 const newProject = workspaceAction(async (name) => {
   await selectProject((await createProject(database, name)).id);
   prompt.focus();
@@ -1735,27 +1663,12 @@ function askDelete(wholeProject) {
     : (wholeProject ? "Project deleted · " : "Chat deleted · ") + name;
   ask(title, [element("p", detail)], action, () => deleteSelected(projectId, chatId, message), true);
 }
-byId("save-settings").onclick = guarded(async () => {
-  const selected = thread;
-  thread.settings = settings();
-  thread.model = models.value;
-  await remember();
-  if (thread === selected) {
-    await historyMenu();
-    notice(incognito ? "Settings applied in memory" : "Session settings saved");
-  }
-});
+
 async function changeProject(change) {
   if (incognito) change(project);
   else project = await updateProject(database, project.id, change);
 }
-byId("defaults").onclick = workspaceAction(async () => {
-  const values = settings();
-  await changeProject((row) => {
-    row.settings = values;
-  });
-  notice("Project defaults saved");
-});
+
 function presetMenu(selected = "") {
   const select = byId("presets");
   select.replaceChildren(
@@ -1764,47 +1677,7 @@ function presetMenu(selected = "") {
   );
   select.value = selected;
 }
-byId("presets").onchange = () => {
-  const preset = project.presets?.find((item) => item.name === byId("presets").value);
-  if (preset) {
-    restoreSettings(preset.settings);
-    notice("Applied · " + preset.name);
-  }
-  controls();
-};
-byId("new-preset").onclick = guarded(() => {
-  const values = settings();
-  askName(
-    "Save named preset",
-    "",
-    "Save",
-    workspaceAction(async (name) => {
-      await changeProject((row) => {
-        const presets = (row.presets ??= []);
-        if (presets.some((item) => item.name === name))
-          throw new Error("Preset name in use");
-        presets.push({ name, settings: values });
-      });
-      presetMenu(name);
-      notice("Preset saved · " + name);
-    }),
-  );
-});
-byId("remove-preset").onclick = () => {
-  const name = byId("presets").value;
-  ask(
-    "Remove preset “" + name + "”?",
-    [],
-    "Remove",
-    workspaceAction(async () => {
-      await changeProject((row) => {
-        row.presets = (row.presets || []).filter((preset) => preset.name !== name);
-      });
-      presetMenu();
-      notice("Preset removed");
-    }),
-  );
-};
+
 const attachFiles = workspaceAction(async (files, paste) => {
   const model = selectedModel();
   if (!isChatModel(model)) throw new Error("Attachments need a chat model");
@@ -1816,87 +1689,224 @@ const attachFiles = workspaceAction(async (files, paste) => {
   showFiles();
   notice();
 });
-chooseFiles("upload", attachFiles);
-prompt.onpaste = (event) => {
-  const files = [...event.clipboardData.files].filter((file) => file.type.startsWith("image/"));
-  if (!files.length) return;
-  event.preventDefault();
-  if (active) notice("Attach images when this turn ends", true);
-  else attachFiles(files, true);
-};
-for (const type of ["dragover", "drop"])
-  byId("compose").addEventListener(type, (event) => {
-    if (!event.dataTransfer.types.includes("Files")) return;
-    event.preventDefault();
-    if (type === "drop") attachFiles([...event.dataTransfer.files]);
-  });
-byId("mic").onclick = guarded(() => dictate());
-chooseFiles(
-  "recording",
-  guarded(([file]) => dictate(file)),
-);
-byId("voice-chat").onclick = guarded(voiceChat);
-byId("refresh").onclick = guarded(discover);
-byId("stop").onclick = () => active?.abort?.();
-models.onchange = () => {
-  selectModel();
-  showFiles();
-};
-document.addEventListener("keydown", (event) => {
-  if (document.querySelector("dialog[open]")) return;
-  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
-    event.preventDefault();
-    findHistory();
-    return;
-  }
-  if ((event.ctrlKey || event.metaKey) && event.key === "Enter" && !byId("send").disabled) {
-    event.preventDefault();
-    byId("compose").requestSubmit();
-  } else if (event.key === "Escape") {
-    if (active) active.abort?.();
-    else if (inspectorToggle.ariaExpanded === "true" && inspectorToggle.offsetWidth) {
-      inspectorToggle.ariaExpanded = "false";
-      inspectorToggle.focus();
-    }
-  }
-});
 
-guarded(async () => {
-  let missing;
-  if (incognito) {
-    project = { id: "private", name: "Incognito", settings: {} };
-    document.querySelector("main").spellcheck = false;
-    for (const field of document.querySelectorAll("input, textarea")) field.autocomplete = "off";
-    for (const key of ["project-picker", "defaults"]) byId(key).hidden = true;
-    thread = newThread();
-  } else {
-    database = await openWorkspace();
-    const [kind, id] = location.hash.slice(1).split("/");
-    if (kind === "session" && id) {
-      thread = await readSession(database, id);
-      if (!thread) missing = "chat";
-    }
-    await projectMenu(thread?.project ?? (kind === "project" ? id : "local"));
-    if (kind === "project" && id && id !== project.id) missing = "project";
-    thread ??= newThread();
+export function openConversation() {
+  for (const [name, id, run] of [
+    ["/export", "export-chat", exportChat],
+    ["/compact", "compact", compactChat],
+  ]) {
+    const control = byId(id);
+    commands.set(name, control);
+    control.onclick = guarded(async () => {
+      const source = thread.id;
+      await run();
+      const saved = drafts.get(source);
+      if (saved?.text.trim() === name) saved.text = "";
+      if (prompt.value.trim() === name) {
+        prompt.value = "";
+        draftChanged();
+      }
+    });
   }
-  await loadMcp(database);
-  await discover();
-  selectThread(thread);
-  await restoreChat();
-  if (incognito) notice("Incognito · this tab only");
-  if (missing) notice("This " + missing + " no longer exists.");
-  const main = document.querySelector("main");
-  main.inert = false;
-  main.ariaBusy = "false";
-  if (!incognito) await releaseDeletedPins();
-})();
-window.addEventListener("pagehide", () => {
-  active?.abort?.();
-  for (const cancel of [promptTokens, systemTokens, templateTokens]) cancel(null, null);
-});
-window.addEventListener("pageshow", (event) => {
-  if (!event.persisted) return;
-  if (incognito) location.reload();
-  else draftChanged();
-});
+  byId("compose").onsubmit = (event) => {
+    event.preventDefault();
+    const command = commands.get(prompt.value.trim());
+    if (command) command.click();
+    else guarded(submitTurn)();
+  };
+  byId("compact-tool").onchange = () => redraw();
+  byId("mcp").onclick = workspaceAction(async () => {
+    const draft = await manageMcp();
+    if (!draft) return;
+    restoreMcp({ mcp: draft });
+    thread.settings = { ...thread.settings, mcp: mcpSettings().mcp };
+    await remember();
+    await historyMenu();
+    notice("MCP tools saved to chat");
+  });
+  byId("import-chat").onclick = () => byId("import-file").click();
+  inspectorToggle.onclick = () => {
+    const open = inspectorToggle.ariaExpanded !== "true";
+    inspectorToggle.ariaExpanded = String(open);
+    if (open) byId("inspector").focus({ preventScroll: true });
+  };
+  prompt.oninput = draftChanged;
+  document.querySelector("aside").addEventListener("input", draftChanged);
+  byId("prompt-options").ontoggle = draftChanged;
+  byId("new").onclick = workspaceAction(startChat);
+  byId("undo").onclick = workspaceAction(() => editTurn(lastUserTurn()));
+  byId("threads").onchange = (event) => {
+    const choice = event.target.value;
+    event.target.value = thread.id;
+    if (choice === "-") askDelete(false);
+    else if (choice === "find") findHistory();
+    else if (choice === "rename") askName("Rename chat", thread.title, "Rename", rename);
+    else if (choice === "pin")
+      workspaceAction(async () => {
+        thread.pinned = !thread.pinned;
+        await remember();
+        await historyMenu();
+      })();
+    else if (choice === "import") byId("import-chat").click();
+    else switchChat(choice);
+  };
+  chooseFiles(
+    "import-file",
+    workspaceAction(async ([file]) => {
+      notice("Reading " + file.name + "…");
+      const session = await conversationImport(file, project.id);
+      await remember(session);
+      selectThread(session);
+      await historyMenu();
+      notice("Imported · " + session.title);
+    }),
+  );
+  byId("projects").onchange = (event) => {
+    const id = event.target.value;
+    event.target.value = project.id;
+    if (id === "-") askDelete(true);
+    else if (id === "+") askName("New project", "", "Create", newProject, 90);
+    else switchProject(id);
+  };
+  byId("save-settings").onclick = guarded(async () => {
+    const selected = thread;
+    thread.settings = settings();
+    thread.model = models.value;
+    await remember();
+    if (thread === selected) {
+      await historyMenu();
+      notice(incognito ? "Settings applied in memory" : "Session settings saved");
+    }
+  });
+  byId("defaults").onclick = workspaceAction(async () => {
+    const values = settings();
+    await changeProject((row) => {
+      row.settings = values;
+    });
+    notice("Project defaults saved");
+  });
+  byId("presets").onchange = () => {
+    const preset = project.presets?.find((item) => item.name === byId("presets").value);
+    if (preset) {
+      restoreSettings(preset.settings);
+      notice("Applied · " + preset.name);
+    }
+    controls();
+  };
+  byId("new-preset").onclick = guarded(() => {
+    const values = settings();
+    askName(
+      "Save named preset",
+      "",
+      "Save",
+      workspaceAction(async (name) => {
+        await changeProject((row) => {
+          const presets = (row.presets ??= []);
+          if (presets.some((item) => item.name === name))
+            throw new Error("Preset name in use");
+          presets.push({ name, settings: values });
+        });
+        presetMenu(name);
+        notice("Preset saved · " + name);
+      }),
+    );
+  });
+  byId("remove-preset").onclick = () => {
+    const name = byId("presets").value;
+    ask(
+      "Remove preset “" + name + "”?",
+      [],
+      "Remove",
+      workspaceAction(async () => {
+        await changeProject((row) => {
+          row.presets = (row.presets || []).filter((preset) => preset.name !== name);
+        });
+        presetMenu();
+        notice("Preset removed");
+      }),
+    );
+  };
+  chooseFiles("upload", attachFiles);
+  prompt.onpaste = (event) => {
+    const files = [...event.clipboardData.files].filter((file) => file.type.startsWith("image/"));
+    if (!files.length) return;
+    event.preventDefault();
+    if (active) notice("Attach images when this turn ends", true);
+    else attachFiles(files, true);
+  };
+  for (const type of ["dragover", "drop"])
+    byId("compose").addEventListener(type, (event) => {
+      if (!event.dataTransfer.types.includes("Files")) return;
+      event.preventDefault();
+      if (type === "drop") attachFiles([...event.dataTransfer.files]);
+    });
+  byId("mic").onclick = guarded(() => dictate());
+  chooseFiles(
+    "recording",
+    guarded(([file]) => dictate(file)),
+  );
+  byId("voice-chat").onclick = guarded(voiceChat);
+  byId("refresh").onclick = guarded(discover);
+  byId("stop").onclick = () => active?.abort?.();
+  models.onchange = () => {
+    selectModel();
+    showFiles();
+  };
+  document.addEventListener("keydown", (event) => {
+    if (document.querySelector("dialog[open]")) return;
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+      event.preventDefault();
+      findHistory();
+      return;
+    }
+    if ((event.ctrlKey || event.metaKey) && event.key === "Enter" && !byId("send").disabled) {
+      event.preventDefault();
+      byId("compose").requestSubmit();
+    } else if (event.key === "Escape") {
+      if (active) active.abort?.();
+      else if (inspectorToggle.ariaExpanded === "true" && inspectorToggle.offsetWidth) {
+        inspectorToggle.ariaExpanded = "false";
+        inspectorToggle.focus();
+      }
+    }
+  });
+  guarded(async () => {
+    let missing;
+    if (incognito) {
+      project = { id: "private", name: "Incognito", settings: {} };
+      document.querySelector("main").spellcheck = false;
+      for (const field of document.querySelectorAll("input, textarea")) field.autocomplete = "off";
+      for (const key of ["project-picker", "defaults"]) byId(key).hidden = true;
+      thread = newThread();
+    } else {
+      database = await openWorkspace();
+      const [kind, id] = location.hash.slice(1).split("/");
+      if (kind === "session" && id) {
+        thread = await readSession(database, id);
+        if (!thread) missing = "chat";
+      }
+      await projectMenu(thread?.project ?? (kind === "project" ? id : "local"));
+      if (kind === "project" && id && id !== project.id) missing = "project";
+      thread ??= newThread();
+    }
+    await loadMcp(database);
+    await discover();
+    selectThread(thread);
+    await restoreChat();
+    if (incognito) notice("Incognito · this tab only");
+    if (missing) notice("This " + missing + " no longer exists.");
+    const main = document.querySelector("main");
+    main.inert = false;
+    main.ariaBusy = "false";
+    if (!incognito) await releaseDeletedPins();
+  })();
+  window.addEventListener("pagehide", () => {
+    active?.abort?.();
+    for (const cancel of [promptTokens, systemTokens, templateTokens]) cancel(null, null);
+  });
+  window.addEventListener("pageshow", (event) => {
+    if (!event.persisted) return;
+    if (incognito) location.reload();
+    else draftChanged();
+  });
+}

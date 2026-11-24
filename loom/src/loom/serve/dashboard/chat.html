@@ -7,7 +7,7 @@
   <meta name="color-scheme" content="dark">
   <title>Conversation · Loom Serve</title>
   <link rel="stylesheet" href="style.css">
-  <script type="module" src="chat.js"></script>
+  <script type="module" src="app.js"></script>
 </head>
 <body>
   <header class="topbar">
@@ -49,7 +49,7 @@
       <textarea id="prompt" rows="3" aria-label="Message" placeholder="Message…" autofocus></textarea>
       <div class="toolbar">
         <label class="model-picker">Model <select id="model"></select></label>
-        <label class="button" id="attach" title="Attach text or images">Attach files<input id="upload" type="file" multiple></label>
+        <label class="button" id="attach">Attach files<input id="upload" type="file" multiple></label>
         <button id="mic" type="button" hidden>Dictate</button>
         <button id="undo" type="button" disabled>Undo last turn</button>
         <button id="stop" type="button" hidden>Stop</button>
@@ -70,28 +70,28 @@
           <label id="effort-setting" hidden>Reasoning<select id="effort" name="reasoning_effort"></select></label>
         </div>
         <details id="prompt-options"><summary>Prompts</summary>
-          <div class="prompt-label"><label for="system">System instructions</label><span class="token-count" hidden title="Before formatting"><output id="system-tokens" for="system" aria-label="System instruction tokens" aria-live="off">—</output> tok</span></div>
+          <div class="prompt-label"><label for="system">System instructions</label><span class="token-count" hidden><output id="system-tokens" for="system" aria-label="System instruction tokens" aria-live="off">—</output> tok</span></div>
           <textarea id="system" name="system" rows="3"></textarea>
-          <div class="prompt-label"><label for="template">User prompt template</label><span class="token-count" hidden title="With draft"><output id="template-tokens" for="template prompt" aria-label="Expanded user prompt tokens" aria-live="off">—</output> tok</span></div>
+          <div class="prompt-label"><label for="template">User prompt template</label><span class="token-count" hidden><output id="template-tokens" for="template prompt" aria-label="Expanded user prompt tokens" aria-live="off">—</output> tok</span></div>
           <textarea id="template" name="template" rows="2" placeholder="{{input}}"></textarea>
         </details>
         <details id="sampling"><summary>Sampling</summary>
           <div class="options">
-            <label>Temperature<input id="temperature" name="temperature" type="number" min="0" step="any" placeholder="Default"></label>
-            <label>Top p<input id="top-p" name="top_p" type="number" min="0" max="1" step="any" placeholder="Default"></label>
-            <label>Top k<input id="top-k" name="top_k" type="number" min="0" step="1" placeholder="Default"></label>
-            <label>Frequency penalty<input id="frequency" name="frequency_penalty" type="number" step="any" placeholder="Default"></label>
-            <label>Presence penalty<input id="presence" name="presence_penalty" type="number" step="any" placeholder="Default"></label>
+            <label>Temperature<input name="temperature" type="number" min="0" step="any"></label>
+            <label>Top p<input name="top_p" type="number" min="0" max="1" step="any"></label>
+            <label>Top k<input name="top_k" type="number" min="0" step="1"></label>
+            <label>Frequency penalty<input name="frequency_penalty" type="number" step="any"></label>
+            <label>Presence penalty<input name="presence_penalty" type="number" step="any"></label>
           </div>
-          <label>Stop sequences · one per line<textarea id="stops" name="stop" rows="2"></textarea></label>
+          <label>Stop sequences · one per line<textarea name="stop" rows="2"></textarea></label>
         </details>
         <details id="tools-setting"><summary title="Applies on next input">Tools</summary>
           <label class="check"><input id="auto-tools" name="autoTools" type="checkbox" checked> Auto-run and return results</label>
           <label class="check"><input id="html-tool" name="htmlTool" type="checkbox"> HTML preview</label>
-          <label class="check" title="Offline JavaScript worker"><input id="code-tool" name="codeTool" type="checkbox"> Code mode (JavaScript)</label>
+          <label class="check"><input id="code-tool" name="codeTool" type="checkbox"> Code mode (JavaScript)</label>
           <label id="image-tool-setting" hidden>Image generation<select id="image-tool" name="imageModel"><option value="">Off</option></select></label>
           <button type="button" id="mcp">MCP servers…</button>
-          <label title="Return custom function results in chat">Function schemas · JSON<textarea id="functions" name="functions" rows="2" placeholder='[{"type":"function","function":{"name":"…"}}]'></textarea></label>
+          <label>Function schemas · JSON<textarea id="functions" name="functions" rows="2" placeholder='[{"type":"function","function":{"name":"…"}}]'></textarea></label>
         </details>
         <details id="compact-settings"><summary>Compaction</summary>
           <button id="compact" title="Summarize in a fork · /compact">Compact now</button>

@@ -6,7 +6,7 @@ const returnLink = document.querySelector('.topbar nav a[href="chat.html"]');
 const privacy = document.getElementById("privacy");
 export const incognito = new URLSearchParams(location.search).has("private");
 
-// Canvas gradients need literal colors. Resolve the shared CSS palette once.
+// Canvas plots need literal colors. Resolve the shared CSS palette once.
 const style = getComputedStyle(document.documentElement);
 export const chartColors = Object.fromEntries(
   ["input", "output", "memory", "active", "errors", "rule", "dim"].map((name) => [

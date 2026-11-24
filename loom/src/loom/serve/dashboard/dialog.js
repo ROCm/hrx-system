@@ -4,11 +4,9 @@
 import { byId, button, element } from "./view.js";
 
 const dialog = byId("action-dialog");
-const form = dialog.querySelector("form"),
-  fields = byId("action-fields");
+const fields = byId("action-fields");
 const apply = byId("apply"),
   dismiss = byId("dismiss");
-dismiss.onclick = () => dialog.close();
 
 export function field(label, control) {
   const node = element("label", label);
@@ -24,7 +22,8 @@ export function ask(title, inputs, verb, accept, destructive = false) {
   apply.classList.toggle("failed", destructive);
   if (destructive) dialog.setAttribute("aria-describedby", fields.id);
   else dialog.removeAttribute("aria-describedby");
-  form.onsubmit = (event) => {
+  dismiss.onclick = () => dialog.close();
+  dialog.querySelector("form").onsubmit = (event) => {
     event.preventDefault();
     if (!verb) return;
     dialog.close();

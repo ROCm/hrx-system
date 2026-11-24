@@ -12,13 +12,21 @@ function requireField(condition, name) {
 }
 const string = (value) => typeof value === "string";
 const object = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+const integer = Number.isSafeInteger;
+function copyFields(target, source, keys, valid, nullable = false) {
+  for (const key of keys.split(" ")) {
+    if (source[key] === undefined || (nullable && source[key] === null)) continue;
+    requireField(valid(source[key]), key);
+    target[key] = source[key];
+  }
+}
 function importedSizes(sizes, entries) {
   requireField(object(sizes), "preview sizes");
   for (const [key, size] of Object.entries(sizes)) {
     const address = /^(0|[1-9]\d*)\/(original\/)?(0|[1-9]\d*)$/.exec(key);
     requireField(
       address &&
-        Number.isSafeInteger(+address[3]) &&
+        integer(+address[3]) &&
         +address[1] < entries.length &&
         (!address[2] || entries[address[1]].against),
       "preview position",
@@ -28,7 +36,7 @@ function importedSizes(sizes, entries) {
         Object.keys(size).length &&
         Object.entries(size).every(
           ([axis, value]) =>
-            (axis === "width" || axis === "height") && Number.isSafeInteger(value) && value > 0,
+            (axis === "width" || axis === "height") && integer(value) && value > 0,
         ),
       "preview dimensions",
     );
@@ -70,10 +78,7 @@ function importedMessage(message) {
     requireField(string(message.tool_call_id) && message.tool_call_id, "tool result ID");
     result.tool_call_id = message.tool_call_id;
   }
-  if (message.reasoning_content !== undefined) {
-    requireField(string(message.reasoning_content), "reasoning");
-    result.reasoning_content = message.reasoning_content;
-  }
+  copyFields(result, message, "reasoning_content", string);
   if (message.tool_calls !== undefined) {
     requireField(message.role === "assistant" && Array.isArray(message.tool_calls), "tool calls");
     result.tool_calls = message.tool_calls.map((call) => {
@@ -100,8 +105,7 @@ function importedStats(stats) {
     object(stats) && Array.isArray(stats.arrivals) && stats.arrivals.every(Number.isFinite),
     "stream timings",
   );
-  for (const key of ["firstText", "firstDelta", "elapsed", "frames"])
-    requireField(stats[key] === undefined || Number.isFinite(stats[key]), key);
+  copyFields(stats, stats, "firstText firstDelta elapsed frames", Number.isFinite);
   if (stats.samples !== undefined) {
     const points = stats.samples;
     requireField(
@@ -112,7 +116,7 @@ function importedStats(stats) {
           (p, i) =>
             Array.isArray(p) &&
             (p.length === 2 || p.length === 3) &&
-            p.every((v) => Number.isSafeInteger(v) && v >= 0) &&
+            p.every((v) => integer(v) && v >= 0) &&
             (!i ||
               (p.length === points.at(-1)?.length &&
                 p[0] > points[i - 1][0] &&
@@ -126,14 +130,13 @@ function importedStats(stats) {
     const usage = stats.usage,
       cached = usage.prompt_tokens_details?.cached_tokens;
     requireField(
-      Number.isSafeInteger(usage.prompt_tokens) &&
-        Number.isSafeInteger(usage.completion_tokens) &&
-        (cached == null || Number.isSafeInteger(cached)),
+      integer(usage.prompt_tokens) &&
+        integer(usage.completion_tokens) &&
+        (cached == null || integer(cached)),
       "token usage",
     );
   }
-  for (const key of ["model", "finish"])
-    requireField(stats[key] === undefined || string(stats[key]), key);
+  copyFields(stats, stats, "model finish", string);
   return stats;
 }
 export async function conversationImport(file, project) {
@@ -172,11 +175,7 @@ export async function conversationImport(file, project) {
       );
       entry.compaction = true;
     }
-    for (const key of ["model", "imagePrompt", "imageModel", "html", "text", "problem", "draft"])
-      if (input[key] != null) {
-        requireField(string(input[key]), key);
-        entry[key] = input[key];
-      }
+    copyFields(entry, input, "model imagePrompt imageModel html text problem draft", string, true);
     if (input.toolUpdate !== undefined) {
       requireField(
         entry.message?.role === "user" && string(input.toolUpdate) && input.toolUpdate,
@@ -184,11 +183,7 @@ export async function conversationImport(file, project) {
       );
       entry.toolUpdate = input.toolUpdate;
     }
-    for (const key of ["partial", "offeredHTML", "failed", "verbatim", "automatic"])
-      if (input[key] !== undefined) {
-        requireField(typeof input[key] === "boolean", key);
-        entry[key] = input[key];
-      }
+    copyFields(entry, input, "partial offeredHTML failed verbatim automatic", (v) => typeof v === "boolean");
     if (input.settings !== undefined) {
       entry.settings = importSettings(input.settings);
       if (entry.message?.role === "assistant") offeredTools(entry.settings);
@@ -242,12 +237,8 @@ async function exportedEntry(entry, signal) {
   if (entry.settings) result.settings = portableSettings(entry.settings, true);
   if (entry.image) result.image = await embeddedFile(entry.image, signal);
   if (Array.isArray(entry.message?.content)) {
-    const content = [];
-    for (const part of entry.message.content) {
-      content.push(
-        part.type === "image" ? { ...part, file: await embeddedFile(part.file, signal) } : part,
-      );
-    }
+    const content = await Promise.all(entry.message.content.map(async part =>
+      part.type === "image" ? { ...part, file: await embeddedFile(part.file, signal) } : part));
     result.message = { ...entry.message, content };
   }
   return result;

@@ -14,13 +14,13 @@ export async function attachment(file, images) {
     return { type: "image", file };
   }
   if (/^(image|audio|video)\//.test(file.type) || file.type === "application/pdf")
-    throw new Error(file.name + " · choose UTF-8 text, source code, or a supported image");
+    throw new Error(file.name + " · choose UTF-8 text or a supported image");
   try {
     const text = new TextDecoder("utf-8", { fatal: true }).decode(await file.arrayBuffer());
     if (/[\x00-\x08\x0e-\x1f]/.test(text)) throw new Error("Binary file");
     return { type: "document", name: file.name, text };
   } catch (error) {
-    throw new Error(file.name + " · could not read as UTF-8 text (" + error.message + ")");
+    throw new Error(file.name + " · invalid UTF-8 (" + error.message + ")");
   }
 }
 export const partName = (part) => part.name ?? part.file?.name ?? "Image";
