@@ -20,6 +20,7 @@ import {
   messages,
   offeredTools,
   post,
+  postJSON,
   recordRequest,
   summaryPrompt,
   toolArgument,
@@ -305,10 +306,12 @@ async function discover() {
   selectModel();
   if (unfinished().size) redraw();
 }
-function card(role) {
+const stamp = (label) => element("span", label, "stamp");
+function card(role, model) {
   const row = element("article");
   row.dataset.role = role;
-  row.append(element("span", role.toUpperCase(), "stamp"));
+  const label = role.toUpperCase() + (model ? "  /  " + model : "");
+  row.append(element("div", stamp(label), "turn-heading"));
   return row;
 }
 function drawEntry(entry, pending, position) {
@@ -331,8 +334,8 @@ function drawEntry(entry, pending, position) {
       : entry.toolUpdate && !message.content
         ? "tools"
         : message?.role || entry.role,
+    entry.model,
   );
-  if (entry.model) row.firstChild.textContent += "  /  " + entry.model;
   if (entry.toolUpdate) row.append(element("div", entry.toolUpdate, "caption"));
   if (message?.reasoning_content)
     row.append(disclosure("Reasoning", element("div", message.reasoning_content, "prose")));
@@ -380,10 +383,20 @@ function executableTool(entry, call, session = thread) {
 }
 // A redraw can replace the controls while a tool is still running.
 const toolTimers = new WeakMap();
+function toolClock(call) {
+  let clock = toolTimers.get(call);
+  if (!clock) {
+    clock = element("span", undefined, "reply-phase");
+    clock.role = "timer";
+    toolTimers.set(call, clock);
+  }
+  return clock;
+}
 function drawToolCalls(row, entry, pending) {
   for (const call of entry.message?.tool_calls || []) {
     const box = element("div", undefined, "tool");
     const tool = executableTool(entry, call);
+    const { name } = call.function;
     let source = call.function.arguments;
     if (tool === codeTool) {
       try {
@@ -392,24 +405,15 @@ function drawToolCalls(row, entry, pending) {
         box.append(element("div", error.message, "failed"));
       }
     }
-    const details = disclosure(call.function.name + " · " + call.id, element("pre", source));
+    const details = disclosure(name + " · " + call.id, element("pre", source));
     box.append(details);
     if (pending.get(call.id) === call) {
       if (tool) {
-        const clock = toolTimers.get(call) || element("span", undefined, "reply-phase");
-        toolTimers.set(call, clock);
-        clock.role = "timer";
-        details.firstChild.append(" ", clock);
+        details.firstChild.append(" ", toolClock(call));
         details.open = tool === codeTool;
-        const label = tool.server
-          ? "Run MCP · " + tool.name
-          : tool === codeTool
-            ? "Run JavaScript"
-            : tool === htmlTool
-              ? "Show preview"
-              : tool === compactTool
-                ? "Compact chat"
-                : tool === imageTool ? "Generate image · " + entry.imageModel : call.function.name;
+        const label = tool === imageTool
+          ? "Generate · " + entry.imageModel
+          : "Run · " + (tool.name || name);
         box.append(
           button(
             label,
@@ -427,9 +431,7 @@ function drawToolCalls(row, entry, pending) {
           return toolResult(call, manual.value);
         }),
       );
-      const manualBox = element("div");
-      manualBox.append(manual, submit);
-      box.append(disclosure("Supply result", manualBox));
+      box.append(disclosure("Supply result", manual, submit));
     }
     row.insertBefore(box, row.querySelector(":scope > .reply-stats"));
   }
@@ -440,13 +442,12 @@ function followingLatest() {
 function comparisonRow(answer, stats, original, index) {
   if (!original) return answer;
   const pair = element("div", undefined, "comparison");
-  for (const [name, row] of [
-    ["Original", drawEntry(original, new Map(), index + "/original")],
-    ["Comparison", answer],
+  for (const [name, row, data] of [
+    ["Original", drawEntry(original, new Map(), index + "/original"), original.stats],
+    ["Comparison", answer, stats],
   ]) {
     const section = element("section");
-    const data = name === "Original" ? original.stats : stats, usage = data?.usage;
-    const cached = usage?.prompt_tokens_details?.cached_tokens;
+    const usage = data?.usage, cached = usage?.prompt_tokens_details?.cached_tokens;
     section.append(element("header", name), element("small",
       (data?.firstText == null ? "—" : Math.round(data.firstText) + " ms") + " first text · " +
       (cached == null ? "—" : usage.prompt_tokens - cached) + " fresh", "caption"), row);
@@ -529,10 +530,6 @@ function redraw(follow = followingLatest()) {
       }
     } else {
       row = drawEntry(entry, pending, i);
-      const heading = element("div", undefined, "turn-heading"),
-        stamp = row.firstChild;
-      stamp.replaceWith(heading);
-      heading.append(stamp);
       const next = comparisonRow(row, entry.stats, entry.against, i);
       if (current) {
         releaseURLs(current);
@@ -770,7 +767,7 @@ function drawBranch() {
       workspaceAction(() => openChat(parent.id)),
     );
     box.append("Forked from ", origin);
-  } else box.append("Forked from a deleted chat");
+  } else box.append("Fork source deleted");
   const first = thread.entries.find(
     (e, i) =>
       i >= parent.count &&
@@ -806,7 +803,7 @@ function drawBranch() {
         ? "KV checkpoint unconfirmed"
         : "KV checkpoint · " +
             pin.position.toLocaleString() +
-            (pin.position === 1 ? " token" : " tokens"),
+            " tok",
     );
   const release = button(
     pin.release ? "Release checkpoint" : "Fork from history",
@@ -836,9 +833,7 @@ async function toolResult(call, content, display = {}, session = thread) {
 }
 async function runTool(entry, call, tool, signal, session = thread) {
   signal.throwIfAborted();
-  const clock = toolTimers.get(call) || element("span"),
-    start = performance.now();
-  toolTimers.set(call, clock);
+  const clock = toolClock(call), start = performance.now();
   const tick = () => {
     clock.textContent = "Running · " + Math.floor((performance.now() - start) / 1000) + " s";
   };
@@ -872,7 +867,7 @@ async function runTool(entry, call, tool, signal, session = thread) {
     } else if (tool === compactTool) {
       if (entry.message.tool_calls.length !== 1) throw Error("Call compact_chat alone");
       summary = argument;
-      content = "Summary received.";
+      content = "Received.";
     } else {
       display.image = await generateImage(display.model, argument, signal);
       signal.throwIfAborted();
@@ -1018,7 +1013,7 @@ function tokenReadout(id, measure) {
   };
 }
 async function countText(model, content, signal) {
-  const result = await (await post("/tokenize", { model: model.id, content }, signal)).json();
+  const result = await postJSON("/tokenize", { model: model.id, content }, signal);
   return result.tokens.length;
 }
 const systemTokens = tokenReadout("system-tokens", countText);
@@ -1031,7 +1026,7 @@ const promptTokens = tokenReadout("prompt-tokens", async (model, draft, signal) 
   return inputTokens(body, signal);
 });
 async function inputTokens(body, signal) {
-  return (await (await post(chat + "/input_tokens", body, signal)).json()).input_tokens;
+  return (await postJSON(chat + "/input_tokens", body, signal)).input_tokens;
 }
 function canCompact(model) {
   return (
@@ -1052,7 +1047,7 @@ async function compactConversation(model, values, signal, summary, automatic = f
     if (request.tools) request.tool_choice = "none";
     capture = recordRequest(source.entries, request);
     // A separate request leaves the original chat's named KV endpoint intact.
-    const result = await (await post(chat, request, signal)).json();
+    const result = await postJSON(chat, request, signal);
     const choice = result.choices?.[0];
     summary = choice?.message?.content;
     if (choice?.finish_reason !== "stop" || choice.message.tool_calls?.length || !summary?.trim())
@@ -1143,8 +1138,7 @@ function beginReply(model, session = thread) {
   const activity = watchReplyStats(stats, start, kind, (...args) => {
     if (session === thread) metrics(...args);
   });
-  const row = card("assistant");
-  row.firstChild.textContent += "  /  " + model.id;
+  const row = card("assistant", model.id);
   row.append(activity.node);
   if (session === thread) appendReply(row);
   return { stats, start, activity, row };
@@ -1513,7 +1507,7 @@ async function voiceChat() {
   if (active) return;
   const values = settings();
   requireVoice();
-  return withStop("Opening microphone…", "Voice chat ended", async (signal) => {
+  return withStop("Opening microphone…", "Call ended", async (signal) => {
     inspectorToggle.ariaExpanded = "false";
     const context = new AudioContext();
     let stream;
@@ -1557,7 +1551,7 @@ async function readAloud(text) {
   if (active) return;
   requireVoice();
   const values = settings();
-  return withStop("Reading aloud…", "Playback stopped", async (signal) => {
+  return withStop("Speaking…", "Stopped", async (signal) => {
     const frames = await speak(values.reader, text, values, signal, () => {});
     notice(frames.toLocaleString() + " frames played");
   });
@@ -1588,7 +1582,7 @@ async function dictate(file) {
         const text = await transcribe(model, audio, signal);
         insertAtCursor(text);
         prompt.focus();
-        notice("Dictation inserted · " + model);
+        notice("Transcribed · " + model);
       } finally {
         endRecording = undefined;
       }
@@ -1596,7 +1590,7 @@ async function dictate(file) {
   );
 }
 function exportChat() {
-  return withStop("Exporting…", "Export cancelled", async (signal) => {
+  return withStop("Exporting…", "Cancelled", async (signal) => {
     const link = await conversationDownload(thread, signal);
     notice(link);
     link.click();
@@ -1604,7 +1598,7 @@ function exportChat() {
 }
 function compactChat() {
   const model = selectedModel();
-  return withStop("Compacting…", "Compaction stopped", (signal) =>
+  return withStop("Compacting…", "Stopped", (signal) =>
     compactConversation(model, settings(), signal),
   );
 }
@@ -1791,7 +1785,7 @@ export function openConversation() {
     thread.settings = { ...thread.settings, mcp: mcpSettings().mcp };
     await remember();
     await historyMenu();
-    notice("MCP tools saved");
+    notice("Tools saved");
   });
   byId("import-chat").onclick = () => byId("import-file").click();
   inspectorToggle.onclick = () => {
@@ -1822,7 +1816,7 @@ export function openConversation() {
   chooseFiles(
     "import-file",
     workspaceAction(async ([file]) => {
-      notice("Reading " + file.name + "…");
+      notice("Importing…");
       const session = await conversationImport(file, project.id);
       await remember(session);
       selectThread(session);
@@ -1844,7 +1838,7 @@ export function openConversation() {
     await remember();
     if (thread === selected) {
       await historyMenu();
-      notice(incognito ? "Settings applied" : "Chat settings saved");
+      notice(incognito ? "Applied" : "Settings saved");
     }
   });
   byId("defaults").onclick = workspaceAction(async () => {
@@ -1880,7 +1874,7 @@ export function openConversation() {
           presets.push({ name, model: models.value, settings: values });
         });
         presetMenu(name);
-        notice("Preset saved · " + name);
+        notice("Saved · " + name);
       }),
     );
   });
@@ -1895,7 +1889,7 @@ export function openConversation() {
           row.presets = (row.presets || []).filter((preset) => preset.name !== name);
         });
         presetMenu();
-        notice("Preset removed");
+        notice("Removed");
       }),
     );
   };

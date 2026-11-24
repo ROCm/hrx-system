@@ -295,8 +295,7 @@ export function drawTurns(entries) {
   const bars = byId("turns");
   bars.replaceChildren();
   const ceiling = Math.max(
-    1,
-    ...visible.map(({ stats }) => stats.usage.prompt_tokens + stats.usage.completion_tokens),
+    1, ...visible.map(({ stats: { usage } }) => usage.prompt_tokens + usage.completion_tokens),
   );
   for (const [i, { stats }] of visible.entries()) {
     const { prompt_tokens: input, completion_tokens: output, prompt_tokens_details } = stats.usage;
@@ -314,22 +313,16 @@ export function drawTurns(entries) {
       " output";
     button.title = button.ariaLabel = label;
     button.ariaPressed = String(i === visible.length - 1);
-    const canvas = element("canvas");
-    canvas.width = 24;
-    canvas.height = 60;
-    const context = canvas.getContext("2d");
-    let y = 60;
     for (const [value, color] of [
       [input - (cached ?? 0), cached == null ? chartColors.dim : chartColors.input],
       [cached ?? 0, chartColors.memory],
       [output, chartColors.output],
     ]) {
-      const height = (value * 60) / ceiling;
-      context.fillStyle = color;
-      context.fillRect(1, y - height, 22, height);
-      y -= height;
+      const segment = element("i");
+      segment.style.height = (100 * value / ceiling) + "%";
+      segment.style.backgroundColor = color;
+      button.append(segment);
     }
-    button.append(canvas);
     button.onclick = () => {
       for (const peer of bars.children) peer.ariaPressed = String(peer === button);
       metrics(stats);

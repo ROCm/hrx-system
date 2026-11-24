@@ -31,6 +31,10 @@ export function post(path, payload, signal, headers = {}) {
   }).then(checked);
 }
 
+export async function postJSON(path, payload, signal) {
+  return (await post(path, payload, signal)).json();
+}
+
 export async function checkpoint(method, model, name, source) {
   const headers = { "X-Loom-Model": model };
   if (source) headers["X-Loom-Session"] = source;
@@ -138,7 +142,7 @@ export function offeredTools(values) {
   const schemas = values.functions?.trim();
   if (values.mcp?.length || schemas) {
     const extra = schemas ? JSON.parse(schemas) : [];
-    if (!Array.isArray(extra)) throw Error("Expected a function schema array");
+    if (!Array.isArray(extra)) throw Error("Expected function array");
     const names = new Set(tools.map((tool) => tool.function.name));
     for (const tool of [
       ...(values.mcp || []).map((b) => ({ type: "function", function: b.fn })),
@@ -202,9 +206,9 @@ export async function generateImage(model, prompt, signal, { size, seed } = {}) 
   const request = { model, prompt, response_format: "b64_json" };
   if (size) request.size = size;
   if (seed !== undefined) request.seed = seed;
-  const result = await (await post(imageEndpoint, request, signal)).json();
+  const result = await postJSON(imageEndpoint, request, signal);
   const encoded = result.data?.[0]?.b64_json;
-  if (typeof encoded !== "string" || !encoded) throw Error("No PNG returned");
+  if (typeof encoded !== "string" || !encoded) throw Error("Missing PNG");
   return new Blob([imageBytes(encoded)], { type: "image/png" });
 }
 

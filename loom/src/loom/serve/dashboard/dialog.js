@@ -50,7 +50,7 @@ export function findChats(search, select, title) {
   const input = element("input"),
     list = element("div", undefined, "search-results");
   input.type = "search";
-  input.placeholder = "Title or message text";
+  input.placeholder = "Title or message";
   list.ariaLive = "polite";
   let generation = 0,
     timer;
@@ -66,7 +66,7 @@ export function findChats(search, select, title) {
           }),
         ),
       );
-      if (!rows.length) list.textContent = "No matching chats";
+      if (!rows.length) list.textContent = "No matches";
     } catch (error) {
       if (version === generation) list.textContent = error.message;
     }
@@ -83,7 +83,7 @@ export function findChats(search, select, title) {
       list.querySelector("button")?.click();
     }
   };
-  ask("Find chat in this project", [field("Search", input), list]);
+  ask("Find chat", [field("Search", input), list]);
   dialog.addEventListener(
     "close",
     () => {

@@ -58,14 +58,14 @@
       </div>
       <div class="compose-status">
         <p id="notice" role="status"></p>
-        <span class="token-count" hidden title="History, prompts, tools and files">Input tokens <output id="prompt-tokens" for="prompt" aria-label="Input tokens" aria-live="off">—</output><span id="context-window" title="Model context window"></span></span>
+        <span class="token-count" hidden title="Includes history and tools">Input tokens <output id="prompt-tokens" for="prompt" aria-label="Input tokens" aria-live="off">—</output><span id="context-window"></span></span>
       </div>
     </form>
     <aside id="inspector" aria-label="Inspector" tabindex="0">
       <section>
         <div class="settings-heading"><h2>Model settings</h2><button id="refresh">Refresh</button></div>
         <div class="options">
-          <label id="token-setting" title="Includes reasoning">Output limit<input id="limit" name="max_tokens" type="number" min="1" step="1" placeholder="Model default"></label>
+          <label id="token-setting" title="Includes reasoning">Output limit<input id="limit" name="max_tokens" type="number" min="1"></label>
           <label id="size-setting" hidden>Image size<input id="size" name="size" pattern="[1-9][0-9]*x[1-9][0-9]*" placeholder="WIDTHxHEIGHT"></label>
           <label>Seed<input id="seed" name="seed" inputmode="numeric" placeholder="Model default"></label>
           <label id="effort-setting" hidden>Reasoning<select id="effort" name="reasoning_effort"></select></label>
@@ -80,7 +80,7 @@
           <div class="options">
             <label>Temperature<input name="temperature" type="number" min="0" step="any"></label>
             <label>Top p<input name="top_p" type="number" min="0" max="1" step="any"></label>
-            <label>Top k<input name="top_k" type="number" min="0" step="1"></label>
+            <label>Top k<input name="top_k" type="number" min="0"></label>
             <label>Frequency penalty<input name="frequency_penalty" type="number" step="any"></label>
             <label>Presence penalty<input name="presence_penalty" type="number" step="any"></label>
           </div>
@@ -93,10 +93,10 @@
           <label class="check"><input id="code-tool" name="codeTool" type="checkbox"> Code mode (JS)</label>
           <label id="image-tool-setting" hidden>Image generation<select id="image-tool" name="imageModel"><option value="">Off</option></select></label>
           <button type="button" id="mcp">MCP servers…</button>
-          <label>Function schemas · JSON<textarea id="functions" name="functions" rows="2" placeholder='[{"type":"function","function":{"name":"…"}}]'></textarea></label>
+          <label>Function schemas · JSON<textarea id="functions" name="functions" rows="2" placeholder="[]"></textarea></label>
         </details>
         <details id="compact-settings"><summary>Compaction</summary>
-          <button id="compact" title="Summarize in a fork · /compact">Compact now</button>
+          <button id="compact" title="/compact · new fork">Compact now</button>
           <label class="check"><input id="compact-tool" type="checkbox" name="compactTool"> Offer compact tool</label>
           <label>Auto-compact at context %<input id="compact-at" name="compactAt" type="number" min="1" max="99" placeholder="Off"></label>
           <label>Keep in summary<input name="compactFocus"></label>

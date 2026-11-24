@@ -179,9 +179,8 @@ aside textarea { background: var(--bg); border: 1px solid var(--rule); border-ra
 #turn-history { margin-top: 1rem; }
 #turn-history h2 { margin-bottom: .5rem; }
 #turns { display: flex; align-items: flex-end; gap: 2px; }
-#turns button { width: 1.1rem; padding: 0; border-color: transparent; background: transparent; }
+#turns button { display: flex; flex-direction: column-reverse; height: 32px; width: 1.1rem; padding: 0; border-color: transparent; background: transparent; }
 #turns button[aria-pressed=true] { border-bottom-color: var(--text); }
-#turns canvas { width: 100%; height: 30px; margin: 0; }
 .legend { display: flex; flex-wrap: wrap; gap: .2rem .85rem; }
 .legend span { display: inline-flex; align-items: center; gap: .35rem; }
 .legend span::before { content: ""; width: .5rem; height: .5rem; background: var(--input); }
