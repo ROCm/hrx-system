@@ -74,7 +74,7 @@ article pre > button { float: right; font: .75rem system-ui, sans-serif; }
 .reply-stats span { white-space: nowrap; }
 .reply-stats span:empty { display: none; }
 .reply-phase { min-width: 10ch; max-width: 24ch; overflow: hidden; text-overflow: ellipsis; color: var(--output); }
-.reply-phase::before { content: ""; display: inline-block; width: .45em; height: .45em; margin-right: .55em; border-radius: 50%; background: currentColor; vertical-align: .12em; }
+.reply-phase:not(:empty)::before { content: ""; display: inline-block; width: .45em; height: .45em; margin-right: .55em; border-radius: 50%; background: currentColor; vertical-align: .12em; }
 .reply-stats[data-live] .reply-count { min-width: 7ch; }
 .reply-stats[data-live] .reply-rate { min-width: 10ch; }
 .reply-cache { color: var(--memory); }
@@ -146,7 +146,7 @@ textarea { background: transparent; border: 0; padding: .2rem 0; width: 100%; re
 .button input { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: pointer; }
 .compose-status { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; column-gap: .6rem; min-height: 1lh; margin-top: .45rem; color: var(--dim); font: .8rem/1.4 ui-monospace, monospace; overflow-wrap: anywhere; }
 #notice { margin: 0; }
-.token-count { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.token-count, [role=timer] { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .token-count output { display: inline-block; min-inline-size: var(--count-width, 5ch); text-align: end; }
 .token-count button { border: 0; padding: 0; background: transparent; color: var(--errors); text-decoration: underline; }
 .prompt-label { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; column-gap: .4rem; margin-top: .75rem; }

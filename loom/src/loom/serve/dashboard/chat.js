@@ -352,6 +352,8 @@ function executableTool(entry, call) {
     return imageTool;
   return offeredMcp(entry.settings, name);
 }
+// A redraw can replace the controls while a tool is still running.
+const toolTimers = new WeakMap();
 function drawToolCalls(row, entry, pending) {
   for (const call of entry.message?.tool_calls || []) {
     const box = element("div", undefined, "tool");
@@ -368,6 +370,10 @@ function drawToolCalls(row, entry, pending) {
     box.append(details);
     if (pending.get(call.id) === call) {
       if (tool) {
+        const clock = toolTimers.get(call) || element("span", undefined, "reply-phase");
+        toolTimers.set(call, clock);
+        clock.role = "timer";
+        details.firstChild.append(" ", clock);
         details.open = tool === codeTool;
         const label = tool.server
           ? "Run MCP · " + tool.name
@@ -820,6 +826,7 @@ function toolAction(call, work) {
 }
 async function toolResult(call, content, display = {}) {
   const message = { role: "tool", tool_call_id: call.id, content };
+  toolTimers.delete(call);
   thread.entries.push({ message, ...display });
   redraw();
   await remember();
@@ -827,47 +834,51 @@ async function toolResult(call, content, display = {}) {
 }
 async function runTool(entry, call, tool, signal) {
   signal.throwIfAborted();
-  if (tool.server) {
-    notice("Calling MCP · " + tool.name + "…");
-    let result;
-    try {
-      result = await callMcp(tool, call.function.arguments, signal);
-    } catch (error) {
-      result = {
-        failed: true,
-        text: signal.aborted ? "Stopped waiting for MCP · " + tool.name : "MCP · " + error.message,
-      };
-    }
-    return toolResult(call, result.text, { failed: result.failed, verbatim: true });
-  }
+  const clock = toolTimers.get(call),
+    start = performance.now();
+  const tick = () => {
+    clock.textContent = "Running · " + Math.floor((performance.now() - start) / 1000) + " s";
+  };
+  tick();
+  const timer = setInterval(tick, 1000);
   const display =
-    tool === codeTool ? { verbatim: true } : tool === imageTool ? { model: entry.imageModel } : {};
+    tool.server || tool === codeTool
+      ? { verbatim: true }
+      : tool === imageTool
+        ? { model: entry.imageModel }
+        : {};
   let content, summary;
   try {
-    const argument = toolArgument(call, tool.function.parameters.required[0]);
-    if (tool === compactTool) {
-      if (entry.message.tool_calls.length !== 1) throw Error("Call compact_chat alone");
-      summary = argument;
-      content = "Summary received.";
-    } else if (tool === codeTool) {
-      notice("Running JavaScript…");
-      const result = await runJavaScript(argument, signal);
+    notice("Running " + call.function.name);
+    const argument = tool.server
+      ? call.function.arguments
+      : toolArgument(call, tool.function.parameters.required[0]);
+    if (display.verbatim) {
+      const result = tool.server
+        ? await callMcp(tool, argument, signal)
+        : await runJavaScript(argument, signal);
       content = result.text;
       display.failed = result.failed;
     } else if (tool === htmlTool) {
       display.html = argument;
       content = "";
+    } else if (tool === compactTool) {
+      if (entry.message.tool_calls.length !== 1) throw Error("Call compact_chat alone");
+      summary = argument;
+      content = "Summary received.";
     } else {
-      notice("Generating image · " + display.model);
       display.image = await generateImage(display.model, argument, signal);
       signal.throwIfAborted();
       display.imagePrompt = argument;
       content = "Generated image with " + display.model + ".";
     }
   } catch (error) {
-    signal.throwIfAborted();
-    content = tool === imageTool ? "Image generation failed: " + error.message : String(error);
+    if (!tool.server) signal.throwIfAborted();
+    content = signal.aborted ? "Stopped waiting for MCP · " + tool.name : String(error);
     display.failed = true;
+  } finally {
+    clearInterval(timer);
+    clock.textContent = "";
   }
   const result = await toolResult(call, content, display);
   if (summary) await compactConversation(selectedModel(), settings(), signal, summary);

@@ -95,12 +95,12 @@ export const htmlTool = textTool(
 );
 export const imageTool = textTool(
   "generate_image",
-  "Generate and display an image using the user's local image model. Describe the desired image in the prompt.",
+  "Generate an image from a text prompt. The user sees the image directly.",
   "prompt",
 );
 export const codeTool = textTool(
   "run_javascript",
-  "Compute a result in a fresh, offline JavaScript worker. Supply an async function body as code. Use return for the result, or console.log for output. No DOM, network, or files.",
+  "Run an async JavaScript function body offline. Return a value or use console.log. No DOM, network, files, or access to other tool results.",
   "code",
 );
 export function summaryPrompt(values) {
@@ -117,13 +117,15 @@ export function compactionTool(values) {
 }
 
 export function offeredTools(values) {
-  const tools = [];
-  if (values.htmlTool) tools.push(htmlTool);
-  if (values.codeTool) tools.push(codeTool);
-  if (values.compactTool) tools.push(compactionTool(values));
-  if (values.imageModel) tools.push(imageTool);
-  if (values.mcp?.length || values.functions?.trim()) {
-    const extra = values.functions?.trim() ? JSON.parse(values.functions) : [];
+  const tools = [
+    values.htmlTool && htmlTool,
+    values.codeTool && codeTool,
+    values.compactTool && compactionTool(values),
+    values.imageModel && imageTool,
+  ].filter(Boolean);
+  const schemas = values.functions?.trim();
+  if (values.mcp?.length || schemas) {
+    const extra = schemas ? JSON.parse(schemas) : [];
     if (!Array.isArray(extra)) throw new Error("Function schemas must be a JSON array");
     const names = new Set(tools.map((tool) => tool.function.name));
     for (const tool of [

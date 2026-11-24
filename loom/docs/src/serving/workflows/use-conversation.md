@@ -34,7 +34,9 @@ named configurations, and **Set project defaults** for new chats.
 Changes to the available tools take effect on the next input. Once the model
 calls a tool, its arguments and results appear in the transcript. **Auto-run
 and return results** lets enabled built-ins complete the turn. Switch it off
-to inspect arguments, run a call, and choose when to continue.
+to inspect arguments, run a call, and choose when to continue. An executing
+call shows **Running** and the elapsed time beside its name, including while
+the image model renders.
 
 | Tool | What happens when it runs |
 | --- | --- |
