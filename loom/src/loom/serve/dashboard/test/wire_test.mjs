@@ -169,3 +169,16 @@ test("pasted images keep distinct prompt references across removal and edit", as
   assert.deepEqual(editable({ message }, {}), { text, files });
   assert.ok(files.every((part) => part.file === file));
 });
+
+test("generated image receipts address the same saved entry across compaction", async () => {
+  const image = {
+    model: "paint", image: new Blob(), message: {
+      role: "tool", tool_call_id: "sun", content: "Generated image with paint.",
+    },
+  };
+  const user = { message: { role: "user", content: "gallery" } };
+  const entries = [user, image, user, { message: { role: "assistant", content: "summary" }, compaction: true }, image];
+  assert.equal((await messages(entries.slice(0, 2)))[1].content, "loom:image/2");
+  assert.equal((await messages(entries)).at(-1).content, "loom:image/5");
+  assert.equal(image.message.content, "Generated image with paint.");
+});

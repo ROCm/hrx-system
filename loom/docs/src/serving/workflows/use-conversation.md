@@ -52,7 +52,7 @@ the image model renders.
 
 | Tool | What happens when it runs |
 | --- | --- |
-| HTML preview | Displays a self-contained interactive document in a sandboxed frame. Inline styles, scripts, and event handlers work there. Drag the resize handle to adjust the frame. **Download HTML** saves the document. |
+| HTML preview | Displays a self-contained interactive document in a sandboxed frame. Inline styles, scripts, and event handlers work there. Drag the resize handle to adjust the frame. Use the image URI returned by **Generate image** as an image source, such as `<img src="loom:image/4">`. **Download HTML** saves the document with its referenced images embedded. |
 | Code mode (JavaScript) | Runs an async function body in a fresh offline worker. The return value or console output goes back to the model. **Stop** terminates the run. |
 | Image generation | Sends the model's image prompt to the selected image deployment and displays the returned image. This option appears when an image deployment is available. |
 | Function schemas | Offers the supplied function definitions to the model. Enter the results for those calls in the transcript. |

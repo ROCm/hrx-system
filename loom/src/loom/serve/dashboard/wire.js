@@ -90,7 +90,7 @@ function textTool(name, description, argument) {
 }
 export const htmlTool = textTool(
   "present_html",
-  "Show self-contained HTML. Embed assets. Inline CSS, JavaScript, onclick, SVG and canvas work offline.",
+  "Show offline HTML with CSS and JavaScript. Use the exact loom:image/… receipts as image src.",
   "html",
 );
 export const imageTool = textTool(
@@ -172,6 +172,10 @@ export function toolArgument(call, key) {
   return args[key];
 }
 
+export const imageReference = (position) => "loom:image/" + position;
+export const legacyImageReceipt = (entry) =>
+  entry.image && entry.message?.content === "Generated image with " + entry.model + ".";
+
 export const imageEndpoint = "/v1/images/generations";
 export async function generateImage(model, prompt, signal, { size, seed } = {}) {
   const request = { model, prompt, response_format: "b64_json" };
@@ -201,33 +205,34 @@ export function fileURL(file, signal) {
 export async function messages(entries, signal) {
   // A compacted fork owns the full transcript. Only the newest handoff and
   // its suffix participate in inference, token counts, and request previews.
-  const start = entries.findLastIndex((entry) => entry.compaction);
-  if (start >= 0) entries = entries.slice(start - 1);
+  const start = Math.max(0, entries.findLastIndex((entry) => entry.compaction) - 1);
   return Promise.all(
-    entries
-      .filter((entry) => entry.message && !entry.partial)
-      .map(async ({ message, toolUpdate }) => {
-        if (!Array.isArray(message.content))
-          return toolUpdate
-            ? {
-                ...message,
-                content: message.content ? toolUpdate + "\n\n" + message.content : toolUpdate,
-              }
-            : message;
-        const parts = [];
-        const text = (value) => parts.push({ type: "text", text: value });
-        if (toolUpdate) text(toolUpdate);
-        for (const part of message.content) {
-          if (part.type === "image") {
-            if (part.name) text(part.name);
-            parts.push({ type: "image_url", image_url: { url: await fileURL(part.file, signal) } });
-          } else if (part.type === "document") text(documentText(part));
-          else parts.push(part);
-        }
-        const content = parts.every((part) => part.type === "text")
-          ? parts.map((part) => part.text).join("\n\n")
-          : parts;
-        return { ...message, content };
-      }),
-  );
+    entries.slice(start).map(async (entry, i) => {
+      if (!entry.message || entry.partial) return;
+      const { message, toolUpdate } = entry;
+      if (legacyImageReceipt(entry))
+        return { ...message, content: imageReference(start + i + 1) };
+      if (!Array.isArray(message.content))
+        return toolUpdate
+          ? {
+              ...message,
+              content: message.content ? toolUpdate + "\n\n" + message.content : toolUpdate,
+            }
+          : message;
+      const parts = [];
+      const text = (value) => parts.push({ type: "text", text: value });
+      if (toolUpdate) text(toolUpdate);
+      for (const part of message.content) {
+        if (part.type === "image") {
+          if (part.name) text(part.name);
+          parts.push({ type: "image_url", image_url: { url: await fileURL(part.file, signal) } });
+        } else if (part.type === "document") text(documentText(part));
+        else parts.push(part);
+      }
+      const content = parts.every((part) => part.type === "text")
+        ? parts.map((part) => part.text).join("\n\n")
+        : parts;
+      return { ...message, content };
+    }),
+  ).then((items) => items.filter(Boolean));
 }

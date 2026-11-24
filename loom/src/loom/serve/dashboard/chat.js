@@ -13,6 +13,8 @@ import {
   htmlTool,
   imageEndpoint as images,
   imageTool,
+  imageReference,
+  legacyImageReceipt,
   messages,
   offeredTools,
   post,
@@ -88,7 +90,7 @@ const drafts = new Map();
 const alternatives = new Map();
 let chatLabels = new Map();
 const workspaceBusy = Symbol();
-const incompatibleFiles = "Select a model that accepts these files, or remove them";
+const incompatibleFiles = "Remove incompatible files or switch model";
 let waitingForTools = false;
 const selectedModel = () => catalog.get(models.value);
 
@@ -276,7 +278,7 @@ async function discover() {
     if (catalog.get(selected)?.loom?.endpoint === route) picker.value = selected;
   }
   if (!models.length && !byId("recognizer").length)
-    notice("Register a model, then refresh.");
+    notice("Register a model and refresh.");
   selectModel();
   if (unfinished().size) redraw();
 }
@@ -286,7 +288,6 @@ function card(role) {
   row.append(element("span", role.toUpperCase(), "stamp"));
   return row;
 }
-const imageReceipt = (model) => "Generated image with " + model + ".";
 function drawEntry(entry, pending, position) {
   const session = thread;
   let slot = 0;
@@ -294,6 +295,7 @@ function drawEntry(entry, pending, position) {
   const nextPreview = () => {
     const key = position + "/" + slot++;
     return {
+      images: session.entries,
       size: session.previewSizes?.[key],
       save: (size) =>
         savePreviewSize(database, session, key, size).catch((error) => notice(error.message, true)),
@@ -315,7 +317,7 @@ function drawEntry(entry, pending, position) {
   if (
     typeof content === "string" &&
     !(entry.html !== undefined && content === "Displayed HTML preview.") &&
-    !(message?.role === "tool" && entry.image && content === imageReceipt(entry.model))
+    !(entry.image && (legacyImageReceipt(entry) || content === imageReference(position + 1)))
   )
     row.append(entry.verbatim ? toolOutput(content) : formatted(content, entry, nextPreview));
   if (Array.isArray(content))
@@ -537,7 +539,7 @@ function redraw(follow = followingLatest()) {
       );
       fork.className = "fork-turn";
       fork.title = live
-        ? "Fork this reply using its retained KV cache"
+        ? "Fork with retained KV cache"
         : "Fork through this reply";
       actions.append(fork);
     }
@@ -583,7 +585,7 @@ async function openChat(id) {
   const selected = await getChat(id);
   if (!selected) {
     await historyMenu();
-    throw new Error("This chat no longer exists.");
+    throw new Error("Chat deleted");
   }
   selectThread(selected);
   await restoreChat();
@@ -648,7 +650,7 @@ function compareTurn(index) {
       (!imagesInHistory || model.input_modalities.includes("image")),
   );
   if (!peers.length) {
-    notice("No prepared chat model accepts this history", true);
+    notice("No chat model accepts this history", true);
     return;
   }
   const model = selectChoices(peers.map((peer) => [peer.id, peer.id]));
@@ -797,7 +799,7 @@ function drawBranch() {
       notice();
     }),
   );
-  release.title = "Release KV cache and keep chat history";
+  release.title = "Release KV cache";
   box.append(release);
 }
 function toolAction(call, work) {
@@ -852,7 +854,7 @@ async function runTool(entry, call, tool, signal) {
       display.image = await generateImage(display.model, argument, signal);
       signal.throwIfAborted();
       display.imagePrompt = argument;
-      content = imageReceipt(display.model);
+      content = imageReference(thread.entries.length + 1);
     }
   } catch (error) {
     if (!tool.server) signal.throwIfAborted();
@@ -1209,7 +1211,7 @@ async function submitTurn(mode = "send", spoken) {
     );
     const owner = index < (thread.importedCount || 0) ? models.value : thread.entries[index]?.model;
     if (!isChatModel(catalog.get(owner)))
-      throw new Error("Select a chat model to continue with tool results");
+      throw new Error("Select a chat model to continue");
     if (models.value !== owner) {
       models.value = owner;
       selectModel();
@@ -1219,7 +1221,7 @@ async function submitTurn(mode = "send", spoken) {
     route = model?.loom.endpoint;
   if (!modes.has(route)) throw new Error("Select a prepared model");
   if (pin && pin.model !== model.id)
-    throw new Error("To change a pinned model, choose Fork from history.");
+    throw new Error("Release the checkpoint to switch models");
   const draft = voiceTurn ? spoken : prompt.value,
     input = draft.trim(),
     files = voiceTurn ? [] : attachments;
@@ -1375,7 +1377,7 @@ async function submitTurn(mode = "send", spoken) {
     if (pin && !pin.release) {
       if (!admitted && error.message.includes("does not extend the named checkpoint"))
         problem =
-          "Cached prefix changed. Restore settings or choose Fork from history.";
+          "Prefix changed · restore settings or fork from history";
       if (!admitted && error.status === 404) pin.error = problem;
       if (admitted) {
         thread.entries.length = before;
@@ -1722,12 +1724,12 @@ function askDelete(wholeProject) {
   const action = wholeProject ? "Delete project" : draft ? "Discard draft" : "Delete chat";
   const title = draft ? "Discard this draft?" : "Delete “" + name + "”?";
   let detail = wholeProject
-    ? "Removes this project’s chats and forks from this browser."
+    ? "Removes all chats in this project."
     : draft
-      ? "Clears the draft and its attachments."
+      ? "Clears text and attachments."
       : "Forks keep their inherited messages.";
   if (chatLabels.get(chatId)?.shared)
-    detail = "Several chats share this title. " + detail;
+    detail = "Shared chat title. " + detail;
   const message = draft
     ? "Draft discarded"
     : (wholeProject ? "Project deleted · " : "Chat deleted · ") + name;
@@ -1780,7 +1782,7 @@ byId("new-preset").onclick = guarded(() => {
       await changeProject((row) => {
         const presets = (row.presets ??= []);
         if (presets.some((item) => item.name === name))
-          throw new Error("This preset name is already in use");
+          throw new Error("Preset name in use");
         presets.push({ name, settings: values });
       });
       presetMenu(name);
@@ -1805,7 +1807,7 @@ byId("remove-preset").onclick = () => {
 };
 const attachFiles = workspaceAction(async (files, paste) => {
   const model = selectedModel();
-  if (!isChatModel(model)) throw new Error("Select a chat model to attach files");
+  if (!isChatModel(model)) throw new Error("Attachments need a chat model");
   const parts = await Promise.all(
     files.map((file) => attachment(file, model.input_modalities.includes("image"))),
   );
@@ -1882,7 +1884,7 @@ guarded(async () => {
   await discover();
   selectThread(thread);
   await restoreChat();
-  if (incognito) notice("Incognito · chat stays in this tab");
+  if (incognito) notice("Incognito · this tab only");
   if (missing) notice("This " + missing + " no longer exists.");
   const main = document.querySelector("main");
   main.inert = false;

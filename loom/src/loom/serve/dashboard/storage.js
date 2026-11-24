@@ -115,7 +115,7 @@ export function readMcp(db, id) {
 export function writeMcp(db, id, server) {
   return write(db, "mcp", async ({ mcp: store }) => {
     if (id && !(await result(store.getKey(id))))
-      throw Error("This MCP server was removed in another tab");
+      throw Error("MCP server removed");
     if (server) store.put(server);
     else store.delete(id);
   });
@@ -130,7 +130,7 @@ export function createProject(db, name) {
 export function updateProject(db, id, change) {
   return write(db, "projects", async ({ projects: store }) => {
     const project = await result(store.get(id));
-    if (!project) throw new Error("This project was deleted in another tab.");
+    if (!project) throw new Error("Project deleted in another tab");
     change(project);
     store.put(project);
     return project;
@@ -237,16 +237,16 @@ async function appendSession(db, current) {
       const stored = await result(summaries.get(current.id));
       if (stored?.deleted || (stored?.revision ?? 0) !== revision) {
         throw new Error(
-          "This chat changed in another tab. Use /export to keep this version before reopening it.",
+          "Chat changed in another tab. /export before reopening.",
         );
       }
       if (!revision) {
         if (!(await result(projects.getKey(current.project))))
-          throw new Error("This project was deleted in another tab.");
+          throw new Error("Project deleted in another tab");
         if (current.parent) {
           const parent = await result(summaries.get(current.parent.id));
           if (!parent || parent.deleted)
-            throw new Error("The chat you are forking was deleted in another tab.");
+            throw new Error("Fork source deleted");
         }
       }
       for (let position = saved; position < end; ++position) {

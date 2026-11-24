@@ -178,7 +178,6 @@ aside textarea { background: var(--bg); border: 1px solid var(--rule); border-ra
   .pickers { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .pickers:has(#project-picker:not([hidden])) .chat-picker { grid-area: 1 / 2; }
   .chat-actions { grid-area: 2 / 1 / 3 / -1; justify-self: start; }
-  .chat-actions span { display: none; }
   #inspector-toggle { grid-area: 2 / 2; justify-self: end; }
   #project-picker[hidden] + .chat-picker { grid-column: 1 / -1; }
 }

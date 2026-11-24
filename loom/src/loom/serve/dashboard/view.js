@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 import { imageTypes } from "./content.js";
+import { fileURL } from "./wire.js";
 
 export const byId = (id) => document.getElementById(id);
 
@@ -150,7 +151,7 @@ export function preview(html, layout) {
   frame.ariaLabel = "HTML preview";
   frame.referrerPolicy = "no-referrer";
   frame.ariaBusy = "true";
-  frame.onload = () => {
+  frame.onload = async () => {
     const doc = frame.contentDocument;
     if (doc?.URL !== frame.src) return;
     // The static shell supplies the document policy. Only its opaque child
@@ -158,7 +159,23 @@ export function preview(html, layout) {
     frame.onload = null;
     const app = doc.querySelector("iframe");
     app.onload = () => (frame.ariaBusy = "false");
-    app.srcdoc = html;
+    try {
+      // Embed only the images this document names, including in its download.
+      const parts = html.split(/\bloom:image\/([1-9]\d*)\b/g);
+      const urls = new Map();
+      for (let i = 1; i < parts.length; i += 2) {
+        const position = parts[i];
+        const image = layout.images[position - 1]?.image;
+        if (!imageTypes.includes(image?.type)) throw Error("Missing loom:image/" + position);
+        if (!urls.has(position)) urls.set(position, await fileURL(image));
+        parts[i] = urls.get(position);
+      }
+      app.srcdoc = html = parts.join("");
+      save.disabled = false;
+    } catch (error) {
+      frame.ariaBusy = "false";
+      box.append(element("p", error.message, "failed"));
+    }
   };
   frame.src = "preview.html";
   // A download-only MIME type keeps the generated HTML outside the app origin.
@@ -176,6 +193,7 @@ export function preview(html, layout) {
     }
     file.click();
   });
+  save.disabled = true;
   save.className = "save-html";
   box.append(frame, save, resizeGrip(box, layout));
   return box;

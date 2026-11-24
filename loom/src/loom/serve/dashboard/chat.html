@@ -38,7 +38,7 @@
             <option id="delete-chat" value="-">Delete chat…</option>
           </optgroup>
         </select></label>
-        <div class="chat-actions"><button id="new" aria-label="New chat">New<span> chat</span></button><button id="import-chat" aria-label="Import chat">Import<span> chat</span></button><button id="export-chat" aria-label="Export chat">Export<span> chat</span></button></div>
+        <div class="chat-actions"><button id="new" aria-label="New chat">New</button><button id="import-chat" aria-label="Import chat">Import</button><button id="export-chat" aria-label="Export chat">Export</button></div>
         <button id="inspector-toggle" aria-controls="inspector" aria-expanded="false">Inspector</button>
       </div>
       <div id="branch" hidden></div>
@@ -46,10 +46,10 @@
     <div id="transcript" role="region" aria-label="Messages" tabindex="0"></div>
     <form id="compose" autocomplete="off">
       <div id="files" class="attachments"></div>
-      <textarea id="prompt" rows="3" aria-label="Message" placeholder="Message the selected model…" autofocus></textarea>
+      <textarea id="prompt" rows="3" aria-label="Message" placeholder="Message…" autofocus></textarea>
       <div class="toolbar">
         <label class="model-picker">Model <select id="model"></select></label>
-        <label class="button" id="attach" title="Attach or drop text, code, or images">Attach files<input id="upload" type="file" multiple></label>
+        <label class="button" id="attach" title="Attach text or images">Attach files<input id="upload" type="file" multiple></label>
         <button id="mic" type="button" hidden>Dictate</button>
         <button id="undo" type="button" disabled>Undo last turn</button>
         <button id="stop" type="button" hidden>Stop</button>
@@ -64,15 +64,15 @@
       <section>
         <div class="settings-heading"><h2>Model settings</h2><button id="refresh">Refresh models</button></div>
         <div class="options">
-          <label id="token-setting" title="Includes reasoning. Auto uses the model default within remaining context.">Output limit<input id="limit" name="max_tokens" type="number" min="1" step="1" placeholder="Model default"></label>
+          <label id="token-setting" title="Includes reasoning. Empty uses model default.">Output limit<input id="limit" name="max_tokens" type="number" min="1" step="1" placeholder="Model default"></label>
           <label id="size-setting" hidden>Image size<input id="size" name="size" pattern="[1-9][0-9]*x[1-9][0-9]*" placeholder="WIDTHxHEIGHT"></label>
           <label>Seed<input id="seed" name="seed" inputmode="numeric" placeholder="Model default"></label>
           <label id="effort-setting" hidden>Reasoning<select id="effort" name="reasoning_effort"></select></label>
         </div>
         <details id="prompt-options"><summary>Prompts</summary>
-          <div class="prompt-label"><label for="system">System instructions</label><span class="token-count" hidden title="Before chat formatting"><output id="system-tokens" for="system" aria-label="System instruction tokens" aria-live="off">—</output> tok</span></div>
+          <div class="prompt-label"><label for="system">System instructions</label><span class="token-count" hidden title="Before formatting"><output id="system-tokens" for="system" aria-label="System instruction tokens" aria-live="off">—</output> tok</span></div>
           <textarea id="system" name="system" rows="3"></textarea>
-          <div class="prompt-label"><label for="template">User prompt template</label><span class="token-count" hidden title="After inserting the draft"><output id="template-tokens" for="template prompt" aria-label="Expanded user prompt tokens" aria-live="off">—</output> tok</span></div>
+          <div class="prompt-label"><label for="template">User prompt template</label><span class="token-count" hidden title="With draft"><output id="template-tokens" for="template prompt" aria-label="Expanded user prompt tokens" aria-live="off">—</output> tok</span></div>
           <textarea id="template" name="template" rows="2" placeholder="{{input}}"></textarea>
         </details>
         <details id="sampling"><summary>Sampling</summary>
@@ -85,10 +85,10 @@
           </div>
           <label>Stop sequences · one per line<textarea id="stops" name="stop" rows="2"></textarea></label>
         </details>
-        <details id="tools-setting"><summary title="Tool changes apply on the next input">Tools</summary>
+        <details id="tools-setting"><summary title="Applies on next input">Tools</summary>
           <label class="check"><input id="auto-tools" name="autoTools" type="checkbox" checked> Auto-run and return results</label>
           <label class="check"><input id="html-tool" name="htmlTool" type="checkbox"> HTML preview</label>
-          <label class="check" title="Run JavaScript in an offline browser worker"><input id="code-tool" name="codeTool" type="checkbox"> Code mode (JavaScript)</label>
+          <label class="check" title="Offline JavaScript worker"><input id="code-tool" name="codeTool" type="checkbox"> Code mode (JavaScript)</label>
           <label id="image-tool-setting" hidden>Image generation<select id="image-tool" name="imageModel"><option value="">Off</option></select></label>
           <button type="button" id="mcp">MCP servers…</button>
           <label title="Return custom function results in chat">Function schemas · JSON<textarea id="functions" name="functions" rows="2" placeholder='[{"type":"function","function":{"name":"…"}}]'></textarea></label>
