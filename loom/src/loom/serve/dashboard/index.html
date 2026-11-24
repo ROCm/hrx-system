@@ -21,7 +21,7 @@
             id="scroll"
             type="button"
             aria-pressed="true"
-            title="Follow time or freeze at the last activity. Counters stay live."
+            title="Freeze charts at last activity. Counters stay live."
           >
             Scroll on
           </button>
@@ -42,10 +42,10 @@
       <template id="rate-summary">
         <span
           class="peak"
-          title="Peak full 5s rate this session."
+          title="Session peak over full 5s windows"
           >peak <b>—</b><br /><span
             class="average"
-            title="Lifetime rate including idle time."
+            title="Lifetime rate, including idle time"
             >avg <b>—</b></span
           ></span
         >
@@ -59,13 +59,13 @@
           <canvas
             id="output-spark"
             data-series="output"
-            aria-label="Rolling output token rate"
+            aria-label="Output tok/s history"
           ></canvas>
           <small><span id="output-total">—</span> tokens total</small>
         </article>
         <article
           class="stat" data-rate="input_tokens"
-          title="Input tokens processed by completed work, including decode."
+          title="Tokens from completed work, including decode"
         >
           <div class="stat-label">Input work <span>5s avg</span></div>
           <div class="stat-value series-input">
@@ -74,7 +74,7 @@
           <canvas
             id="input-spark"
             data-series="input"
-            aria-label="Rolling input token work rate"
+            aria-label="Input tok/s history"
           ></canvas>
           <small><span id="input-total">—</span> tokens total</small>
         </article>
@@ -86,7 +86,7 @@
           <canvas
             id="request-spark"
             data-series="request"
-            aria-label="Rolling successful request rate"
+            aria-label="Successful req/s history"
           ></canvas>
           <small
             ><span id="completed">—</span> completed ·
@@ -95,7 +95,7 @@
         </article>
         <article
           class="stat"
-          title="All arrivals per observation bucket (at least 1s), including requests that finished between samples."
+          title="Arrivals per bucket (≥1s), including requests completed between samples"
         >
           <div class="stat-label">
             Requests received <span id="activity-span">~1s bucket</span>
@@ -104,19 +104,19 @@
             <strong id="activity">—</strong><span>requests</span>
             <span
               class="peak"
-              title="Most arrivals in one bucket this session."
+              title="Session peak arrivals per bucket"
               >peak <b id="activity-peak">—</b></span
             >
           </div>
           <canvas
             id="activity-spark"
             data-series="arrivals"
-            aria-label="Received requests per observation bucket"
+            aria-label="Arrivals per bucket"
           ></canvas>
           <small
             ><span id="active">—</span> active ·
             <span
-              title="Peak sampled concurrency. Short requests can finish between samples."
+              title="Sampled peak. Short requests can finish between samples."
               >peak <span id="active-peak">—</span></span
             >
             · <span id="queued">—</span> queued ·
@@ -125,14 +125,14 @@
         </article>
         <article
           class="stat"
-          title="Resident logical token positions across text pools."
+          title="Resident token positions across text pools"
         >
           <div class="stat-label">KV occupancy <span>now</span></div>
           <div class="stat-value series-memory">
             <strong id="kv">—</strong><span>% resident</span>
             <span
               class="peak"
-              title="Peak sampled KV occupancy this session."
+              title="Session peak sampled KV occupancy"
               >peak <b id="kv-peak">—</b></span
             >
           </div>
@@ -155,7 +155,7 @@
           <canvas
             id="error-spark"
             data-series="errors"
-            aria-label="Cumulative failed requests"
+            aria-label="Total failed requests"
           ></canvas>
           <small
             ><span id="rejected" data-total="rejected">—</span> rejected ·
@@ -177,7 +177,7 @@
             id="flow"
             data-series="input output"
             class="chart"
-            aria-label="Rolling input and output token throughput"
+            aria-label="Input and output tok/s history"
           ></canvas>
           <div class="chart-footer"></div>
         </article>
@@ -193,13 +193,13 @@
             id="request-flow"
             data-series="request"
             class="chart"
-            aria-label="Rolling successful request throughput"
+            aria-label="Successful req/s history"
           ></canvas>
           <div class="chart-footer"></div>
         </article>
         <article
           class="panel"
-          title="Counter changes per ~1s bucket. Finished includes successful, rejected, cancelled, and failed requests."
+          title="~1s buckets. Finished includes successes, rejections, cancellations, and failures."
         >
           <div class="panel-heading">
             <h2>Request activity</h2>
@@ -213,7 +213,7 @@
             id="activity-flow"
             data-series="arrivals finishes"
             class="chart"
-            aria-label="Received and finished requests per observation bucket"
+            aria-label="Received and finished requests per bucket"
           ></canvas>
           <div class="chart-footer"></div>
         </article>
@@ -325,7 +325,7 @@
         <div class="pool-trend">
           <span>Reusable backing</span>
           <canvas aria-label="Reusable backing history" data-field="canvas"></canvas>
-          <span data-field="peak" title="Peak reusable backing this session"></span>
+          <span data-field="peak" title="Session peak reusable backing"></span>
         </div>
         <div class="model-facts" data-field="workspace"></div>
         <details class="slab-map" data-field="slabs">

@@ -537,7 +537,7 @@ function redraw(follow = followingLatest()) {
       fork.className = "fork-turn";
       fork.title = live
         ? "Fork this reply using its retained KV cache"
-        : "Start a chat with the history through this reply";
+        : "Fork through this reply";
       actions.append(fork);
     }
     const heading = row.firstElementChild;
@@ -796,7 +796,7 @@ function drawBranch() {
       notice();
     }),
   );
-  release.title = "Release the reserved KV cache and keep the conversation history";
+  release.title = "Release KV cache and keep chat history";
   box.append(release);
 }
 function toolAction(call, work) {
@@ -1214,7 +1214,7 @@ async function submitTurn(mode = "send", spoken) {
   if ((active && !voiceTurn) || unfinished().size) return;
   const continuation = mode === "continue" || mode === "replay";
   const pin = thread.checkpoint?.release ? undefined : thread.checkpoint;
-  if (pin?.error) throw new Error("Choose Fork from history to continue this chat");
+  if (pin?.error) throw new Error("Choose Fork from history to continue");
   if (mode === "continue") {
     const index = thread.entries.findLastIndex(
       (entry) => !entry.partial && entry.message?.tool_calls?.length,
@@ -1240,8 +1240,7 @@ async function submitTurn(mode = "send", spoken) {
   const values = mode === "replay" ? { ...thread.settings, mcp: mcpSettings().mcp } : settings();
   const text = route === chat ? userText(input, values) : input;
   thread.settings = values;
-  if (route === speech && !byId("voice").value.trim())
-    throw new Error("Enter a voice ID from this deployment");
+  if (route === speech) requireVoice();
   const controller = voiceTurn ? active : new AbortController();
   inspectorToggle.ariaExpanded = "false";
   active = controller;
@@ -1452,10 +1451,7 @@ async function withStop(starting, stopped, work) {
 async function voiceChat() {
   if (active) return;
   const values = settings();
-  if (!values.voice?.trim()) {
-    byId("voice").focus();
-    throw new Error("Enter a voice ID before starting a call");
-  }
+  requireVoice();
   return withStop("Opening microphone…", "Voice chat ended", async (signal) => {
     inspectorToggle.ariaExpanded = "false";
     const context = new AudioContext();
@@ -1488,14 +1484,17 @@ async function voiceChat() {
     }
   });
 }
+function requireVoice() {
+  const voice = byId("voice");
+  if (voice.value.trim()) return;
+  byId("audio-settings").open = true;
+  if (inspectorToggle.offsetWidth) inspectorToggle.ariaExpanded = "true";
+  voice.focus();
+  throw new Error("Enter a voice ID in the Voice settings");
+}
 async function readAloud(text) {
   if (active) return;
-  if (!byId("voice").value.trim()) {
-    byId("audio-settings").open = true;
-    if (inspectorToggle.offsetWidth) inspectorToggle.ariaExpanded = "true";
-    byId("voice").focus();
-    throw new Error("Enter a voice ID, then choose Read aloud");
-  }
+  requireVoice();
   const values = settings();
   return withStop("Reading aloud…", "Playback stopped", async (signal) => {
     const frames = await speak(values.reader, text, values, signal, () => {});
@@ -1881,7 +1880,7 @@ guarded(async () => {
   await discover();
   selectThread(thread);
   await restoreChat();
-  if (incognito) notice("Incognito · this tab keeps the conversation in memory");
+  if (incognito) notice("Incognito · chat stays in this tab");
   if (missing) notice("This " + missing + " no longer exists.");
   const main = document.querySelector("main");
   main.inert = false;

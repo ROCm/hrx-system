@@ -59,7 +59,7 @@ class CounterRate {
     this.value = NaN;
   }
   push(time, raw, unchangedUntil = 0n) {
-    if (raw === undefined || raw === null) {
+    if (raw == null) {
       this.reset();
       return NaN;
     }
@@ -126,7 +126,7 @@ class CounterBucket {
     this.duration = 0n;
   }
   push(time, raw, unchangedUntil = 0n) {
-    if (raw === undefined || raw === null) {
+    if (raw == null) {
       this.reset();
       return true;
     }
@@ -159,13 +159,7 @@ class CounterBucket {
 }
 
 function lifetimeRate(time, since, raw) {
-  if (
-    since === undefined ||
-    since === null ||
-    raw === undefined ||
-    raw === null
-  )
-    return NaN;
+  if (since == null || raw == null) return NaN;
   const elapsed = time - BigInt(since);
   return elapsed > 0n ? Number(BigInt(raw)) / (Number(elapsed) / 1e9) : NaN;
 }
@@ -175,6 +169,9 @@ const format = (value) =>
   Number.isFinite(value)
     ? (value < 10 ? decimalFormat : integerFormat).format(value)
     : "—";
+function showNumber(id, value) {
+  $(id).textContent = format(value);
+}
 const formatAverage = (value) =>
   value > 0 && value < 0.1 ? value.toPrecision(2) : format(value);
 const integer = (value) => integerFormat.format(BigInt(value));
@@ -801,23 +798,23 @@ function summarize(time, recordHistory) {
     cachedPrefixes += value("prefix_cache_endpoints");
     hasCache ||= state.fields.has("text.session_cache_endpoints");
   }
-  $("active").textContent = format(active);
+  showNumber("active", active);
   activePeak = Math.max(activePeak, active);
-  $("active-peak").textContent = format(activePeak);
-  $("queued").textContent = format(queued);
-  $("held").textContent = format(held);
+  showNumber("active-peak", activePeak);
+  showNumber("queued", queued);
+  showNumber("held", held);
   const occupancy = capacity ? (100 * resident) / capacity : NaN;
-  $("kv").textContent = format(occupancy);
-  $("kv-resident").textContent = capacity ? format(resident) : "—";
-  $("kv-capacity").textContent = capacity ? format(capacity) : "—";
-  $("kv-reserved").textContent = capacity ? format(reserved) : "—";
-  $("cached-sessions").textContent = hasCache ? format(cachedSessions) : "—";
-  $("cached-prefixes").textContent = hasCache ? format(cachedPrefixes) : "—";
+  showNumber("kv", occupancy);
+  showNumber("kv-resident", capacity ? resident : NaN);
+  showNumber("kv-capacity", capacity ? capacity : NaN);
+  showNumber("kv-reserved", capacity ? reserved : NaN);
+  showNumber("cached-sessions", hasCache ? cachedSessions : NaN);
+  showNumber("cached-prefixes", hasCache ? cachedPrefixes : NaN);
   $("model-count").textContent = models.size;
   if (recordHistory) {
     history.kv.push(time, occupancy);
   }
-  $("kv-peak").textContent = format(history.kv.peak);
+  showNumber("kv-peak", history.kv.peak);
   const rows = [];
   let totalRate = 0;
   for (const item of mix.values()) totalRate += item.rate;
@@ -878,8 +875,8 @@ function updateServer(page, time, timeNs, version, recordHistory) {
     if (bucket.push(timeNs, total, unchangedUntil) && recordHistory)
       history[key].push(time, bucket.value);
   }
-  $("activity").textContent = format(serverBuckets.arrivals.value);
-  $("activity-peak").textContent = format(serverBuckets.arrivals.peak);
+  showNumber("activity", serverBuckets.arrivals.value);
+  showNumber("activity-peak", serverBuckets.arrivals.peak);
   $("activity-span").textContent = serverBuckets.arrivals.duration
     ? `${(Number(serverBuckets.arrivals.duration) / 1e9).toFixed(2)}s bucket`
     : "~1s bucket";
