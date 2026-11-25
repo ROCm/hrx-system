@@ -109,6 +109,8 @@ turn. Exports keep these labels. The model receives each sender's full
 | `wait_for_message()` | Parks the caller after its tool batch. Mail already queued or arriving later wakes it. A human can also resume it by sending a message. A child can wait and still deliver its first report to the parent when its work finishes. |
 | `read_session(session)` | A bare address opens the latest saved entry. Append `#1` to start at the beginning. Each read returns up to 2,048 UTF-16 code units, and a **Next** URI continues at the next passage or entry. The agent's first report includes an excerpt and a URI pointing directly to its answer. |
 
+The child receives its assignment, both agents' addresses, and a note
+that its first final answer goes back to the parent automatically.
 The parent can call `wait_for_message` in the same batch as its spawns.
 Parked sessions release their inference requests and wake on inbox delivery.
 **Auto-run tools** and individual MCP grants also apply to

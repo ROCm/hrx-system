@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 import { fileURL, offeredTools } from "./wire.js";
-import { imageBytes, imageTypes, mailHeader, mailPart } from "./content.js";
+import { imageBytes, imageTypes, mailEnvelope, mailPart } from "./content.js";
 import { downloadLink } from "./view.js";
 import { emptySession } from "./storage.js";
 import { importSettings } from "./settings.js";
@@ -73,7 +73,7 @@ function importedMessage(message) {
       if (!mail && part.type === "document" && string(part.name))
         return { type: "document", name: part.name, text: part.text };
       requireField(
-        part.type === "text" && (!mail || (part.mail === true && mailHeader.test(part.text))),
+        part.type === "text" && (!mail || (part.mail === true && mailEnvelope.test(part.text))),
         "message part type",
       );
       return mail ? mailPart(part.text) : { type: "text", text: part.text };

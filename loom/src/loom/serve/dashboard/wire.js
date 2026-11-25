@@ -94,14 +94,14 @@ function textTool(name, description, argument, ...optional) {
   };
 }
 export const agentId = /^[A-Za-z0-9][\w.-]{0,30}$/;
-export const waitTool = textTool("wait_for_message", "Yield until incoming mail. No polling.", []);
+export const waitTool = textTool("wait_for_message", "Wait for mail. No polling.", []);
 export const agentTools = [
   textTool(
-    "spawn_agent", "Starts immediately. task is the first message. Include peer loom:chat/<id> handoffs there.",
+    "spawn_agent", "Start now. task is the first message. Include peer loom:chat/<id> URIs.",
     "task", "id", "preset", "model", "instructions",
   ),
   textTool("send_message", "Send to a peer and wake it.", ["session", "message"]),
-  textTool("read_session", "Read the latest entry, #1 for the start, or a Next cursor.", "session"),
+  textTool("read_session", "Read latest, #1 for the start, or Next.", "session"),
   waitTool,
 ];
 agentTools[0].function.parameters.properties.id.pattern = agentId.source;

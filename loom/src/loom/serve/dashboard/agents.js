@@ -1,7 +1,7 @@
 // Copyright 2026 The IREE Authors
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-import { entryText, mailHeader, mailPart } from "./content.js";
+import { entryText, mailEnvelope, mailPart } from "./content.js";
 import { emptySession, identity } from "./storage.js";
 import { agentId, agentTools } from "./wire.js";
 
@@ -13,10 +13,13 @@ function namedId(source, name) {
   if (!agentId.test(name)) throw Error("Invalid agent ID: " + name);
   return family(source) + "." + name;
 }
-const envelope = (sender, key, text, to) => ({
-  id: sender.id + "/" + key,
-  text: "From " + address(sender) + (to ? " to loom:chat/" + to : "") + "\n" + text,
-});
+function envelope(sender, key, text, to) {
+  const from = address(sender);
+  const header = to
+    ? "Assigned by " + from + " to loom:chat/" + to + ". Your first final answer will be returned automatically.\n"
+    : "From " + from;
+  return { id: sender.id + "/" + key, text: header + "\n" + text };
+}
 
 function agentCall(call) {
   const { name, arguments: source } = call.function;
@@ -41,8 +44,8 @@ export function agentEventLabel(entry, receipt, calls = entry.message?.tool_call
     if (labels.every(Boolean)) return labels.join(" · ");
   } else if (content?.[0]?.mail) {
     return content.map(({ text }) => {
-      const [header, sender] = mailHeader.exec(text);
-      return sender + " · " + text.slice(header.length, header.length + 96);
+      const [, sender, body] = mailEnvelope.exec(text);
+      return sender + " · " + body.slice(0, 96);
     }).join(" · ");
   }
 }
@@ -157,7 +160,7 @@ export function agentSessions({ load, save, kick, presets, model }) {
       const id = args.id === undefined
         ? ((source.children ??= {})[key] ??= identity())
         : namedId(source, args.id);
-      const mail = envelope(source, key, args.task, args.id);
+      const mail = envelope(source, key, args.task, args.id ?? id);
       const open = () => openChild(source, args, id, mail);
       const pending = starting.get(id);
       const ready = pending ? pending.catch(open) : open();

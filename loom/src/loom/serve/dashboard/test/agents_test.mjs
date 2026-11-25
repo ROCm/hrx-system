@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { acceptMail, address, agentEventLabel, agentPending, agentReply, agentSessions, readPage } from "../agents.js";
-import { mailHeader, restoreMail } from "../content.js";
+import { mailEnvelope, restoreMail } from "../content.js";
 import { emptySession } from "../storage.js";
 import { messages } from "../wire.js";
 
@@ -42,6 +42,9 @@ test("siblings share addresses, stay in their family, and inherit the caller's g
   ]);
   assert.notEqual(plain, preset);
   const scout = await agents.get(plain.slice(10)), reviewer = await agents.get(preset.slice(10));
+  const [task] = await messages(scout.entries);
+  assert.equal(task.content, `Assigned by ${address(root)} to ${plain}. Your first final answer will be returned automatically.\n\nFind sources`);
+  assert.equal(agentEventLabel(scout.entries[0]), root.id + " · Find sources");
   assert.equal(scout.model, root.model);
   assert.equal(reviewer.model, "review");
   assert.equal(reviewer.settings.system, "Check the evidence.\n\nCheck units.");
@@ -91,7 +94,8 @@ test("a batch can address both named peers before their spawns return", async ()
   assert.equal(scout, "loom:chat/scout");
   assert.equal(review, "loom:chat/Review.v2");
   assert.equal(delivered, "Delivered");
-  assert.match(first, /From loom:chat\/\w{32} to loom:chat\/scout\nContact loom:chat\/Review\.v2$/);
+  assert.equal(first, "user\nAssigned by " + address(root) + " to " + scout +
+    ". Your first final answer will be returned automatically.\n\nContact loom:chat/Review.v2");
   const reviewer = await agents.get(root.id + ".Review.v2");
   assert.equal(reviewer.title, "Review.v2");
   assert.equal(reviewer.inbox[0].text, "From " + address(root) + "\nCheck units");
@@ -167,8 +171,7 @@ test("a shared input keeps each sender and its complete authored text", async ()
   const [input] = root.entries;
   assert.deepEqual(input.message.content.map((part) => {
     assert.equal(part.mail, true);
-    const [prefix, sender] = mailHeader.exec(part.text);
-    return [sender, part.text.slice(prefix.length)];
+    return mailEnvelope.exec(part.text).slice(1);
   }), [["Scout.v2", bodies[0]], ["reviewer", bodies[1]]]);
   assert.deepEqual(await messages(root.entries), [{ role: "user", content: envelopes.join("\n\n") }]);
 });

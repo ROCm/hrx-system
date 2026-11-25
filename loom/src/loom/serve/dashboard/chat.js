@@ -49,7 +49,7 @@ import {
 import { microphone, speak, record, transcribe } from "./audio.js";
 import { incognito, setConversationLocation } from "./topbar.js";
 import {
-  attachment, editable, entryContent, entryText, isUserTurn, mailHeader, namePastedImages, partName,
+  attachment, editable, entryContent, entryText, isUserTurn, mailEnvelope, namePastedImages, partName,
 } from "./content.js";
 import { ask, askName, field, findChats, selectChoices } from "./dialog.js";
 import {
@@ -369,10 +369,10 @@ function drawEntry(entry, pending, position) {
       else {
         let text = part.text;
         if (part.mail) {
-          const [prefix, sender] = mailHeader.exec(text);
+          const [, sender, body] = mailEnvelope.exec(text);
           if (part === content[0]) row.firstChild.firstChild.textContent = sender;
           else row.append(stamp(sender));
-          text = text.slice(prefix.length);
+          text = body;
         }
         row.append(formatted(text, part, nextPreview));
       }

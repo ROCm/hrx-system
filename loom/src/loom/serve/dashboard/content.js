@@ -37,7 +37,8 @@ export function namePastedImages(parts, attachments) {
     .join(" ");
 }
 export const documentText = (part) => "[File: " + part.name + "]\n" + part.text;
-export const mailHeader = /^From loom:chat\/([\w.-]+)(?: to loom:chat\/[\w.-]+)?\n/;
+// An addressed assignment can end its header with a delivery note and a blank line.
+export const mailEnvelope = /^(?:From|Assigned by) loom:chat\/([\w.-]+)(?: to loom:chat\/[\w.-]+(?:\. [^\n]+\n)?)?\n(.*)/s;
 export const mailPart = (text) => ({ type: "text", text, mail: true });
 
 // Older receipts joined a batch into one string. Recover only unambiguous
