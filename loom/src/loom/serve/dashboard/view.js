@@ -31,8 +31,8 @@ export function disclosure(label, ...contents) {
   return box;
 }
 
-export function button(label, action) {
-  const node = element("button", label);
+export function button(label, action, className) {
+  const node = element("button", label, className);
   node.type = "button";
   node.onclick = action;
   return node;
@@ -55,8 +55,7 @@ export function copyButton(label, content) {
       copy.textContent = "Copy failed";
       copy.title = error.message;
     }
-  });
-  copy.className = "copy";
+  }, "copy");
   return copy;
 }
 
@@ -204,9 +203,8 @@ export function preview(html, layout) {
       box.append(file);
     }
     file.click();
-  });
+  }, "save-html");
   save.disabled = true;
-  save.className = "save-html";
   box.append(frame, save, resizeGrip(box, layout));
   return box;
 }

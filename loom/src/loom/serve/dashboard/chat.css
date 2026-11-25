@@ -2,7 +2,6 @@
 &:root {
   font: 14px/1.5 Inter, system-ui, sans-serif;
 }
-* { box-sizing: border-box; }
 [hidden] { display: none !important; }
 html& { overflow: clip; }
 body { margin: 0; height: 100dvh; display: grid; grid-template-rows: auto minmax(0, 1fr); overflow: clip; }
@@ -28,7 +27,8 @@ main {
 .chat-picker { flex: 1 1 10rem; }
 #threads { flex: 1; width: 0; }
 #branch { flex-basis: 100%; font-size: .84rem; overflow-wrap: anywhere; }
-#branch button { font: inherit; border: 0; padding: 0; background: transparent; color: var(--accent); }
+#branch button, .agent-event, .token-count button { border: 0; padding: 0; background: transparent; }
+#branch button { color: var(--accent); }
 a:hover, #branch button:hover { text-decoration: underline; }
 #transcript { grid-area: messages; overflow-wrap: anywhere; scrollbar-gutter: stable; }
 #transcript:focus-visible, aside:focus-visible, aside summary:focus-visible { outline-offset: -2px; }
@@ -78,7 +78,7 @@ article pre > button { float: right; font: .75rem system-ui, sans-serif; }
 .reply-stats[data-live] .reply-count { min-width: 7ch; }
 .reply-stats[data-live] .reply-rate { min-width: 10ch; }
 .reply-cache { color: var(--memory); }
-.agent-event { flex: 1; min-width: 0; text-align: left; font: .8rem/1.5 ui-monospace, monospace; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; border: 0; background: transparent; padding: 0; color: inherit; }
+.agent-event { flex: 1; min-width: 0; text-align: left; font: .8rem/1.5 ui-monospace, monospace; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .agent-event::before { content: "▸ "; color: var(--accent); }
 article:has(.tool > button) > .agent-event[aria-expanded=false]::before { content: "▸ Pending · "; }
 .agent-event[aria-expanded=true]::before { content: "▾ "; }
@@ -158,7 +158,7 @@ textarea { background: transparent; border: 0; padding: .2rem 0; width: 100%; re
 #notice { margin: 0; }
 .token-count, [role=timer] { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .token-count output { display: inline-block; min-inline-size: var(--count-width, 5ch); text-align: end; }
-.token-count button { border: 0; padding: 0; background: transparent; color: var(--errors); text-decoration: underline; }
+.token-count button { color: var(--errors); text-decoration: underline; }
 .prompt-label { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; column-gap: .4rem; margin-top: .75rem; }
 .prompt-label label { margin: 0; }
 .prompt-label .token-count { color: var(--dim); font: .76rem/1.4 ui-monospace, monospace; }

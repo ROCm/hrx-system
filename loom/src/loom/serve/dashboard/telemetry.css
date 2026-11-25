@@ -1,6 +1,5 @@
-/*! Copyright 2026 The IREE Authors. SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception */
+/* Copyright 2026 The IREE Authors. SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception */
 &:root { font: 12px system-ui, sans-serif; }
-* { box-sizing: border-box; }
 body, h2, h3, dd { margin: 0; }
 main { padding: 10px 12px; }
 h2, h3 { font-size: 1rem; }

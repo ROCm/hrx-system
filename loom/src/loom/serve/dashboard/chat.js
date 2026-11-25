@@ -317,8 +317,7 @@ function foldEvent(row, entry, receipt, calls) {
       const expanded = toggle.ariaExpanded !== "true";
       expandedEvents.set(entry, expanded);
       toggle.ariaExpanded = expanded;
-    });
-    toggle.className = "agent-event";
+    }, "agent-event");
     toggle.ariaExpanded = !!expandedEvents.get(entry);
     row.prepend(toggle);
   }
@@ -576,8 +575,8 @@ function redraw(follow = followingLatest()) {
       const fork = button(
         live ? "Fork here" : "Fork from history",
         workspaceAction(() => startFork(count, entry, live)),
+        "fork-turn",
       );
-      fork.className = "fork-turn";
       if (live) fork.title = "Reuse KV cache";
       actions.append(fork);
     }
@@ -593,12 +592,11 @@ function redraw(follow = followingLatest()) {
   if (liveRows.has(thread)) transcript.append(liveRows.get(thread));
   drawBranch();
   if (thread.entries.at(-1)?.message?.role === "tool" && !pending.size && !agentWaiting(thread)) {
-    const resume = button(
+    transcript.lastChild.append(button(
       "Continue with results",
       guarded(() => submitTurn("continue")),
-    );
-    resume.className = "continue-tools";
-    transcript.lastChild.append(resume);
+      "continue-tools",
+    ));
   }
   const stats = thread.entries.findLast((entry) => entry.stats)?.stats;
   metrics(stats);
