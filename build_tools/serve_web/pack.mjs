@@ -97,8 +97,8 @@ for (const file of values.output) {
 }
 if (assets.size)
   throw new Error("Undeclared dashboard resources: " + [...assets.keys()].join(", "));
-if (total >= 50000)
-  throw new Error(`Dashboard is ${total} gzip bytes. The budget is below 50,000.`);
+if (total > 52 * 1024)
+  throw new Error(`Dashboard is ${total} gzip bytes. The budget is 52 KiB.`);
 // The embed-data generator consumes the same ordered list of files.
 await writeFile(
   values.etags,

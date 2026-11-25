@@ -7,7 +7,7 @@ Conversation and Telemetry share a document and a page module. Each route
 mounts its own HTML template and starts its own subscriptions. The document
 contains the stylesheet authorized by its content security policy's SHA-256
 hash. Workers keep their own entry points and content policies.
-The complete set must fit below 50,000 compressed bytes. The C embed-data generator puts
+The complete set has a 52 KiB gzip budget. The C embed-data generator puts
 those bytes in the executable. Running the server needs only the executable
 and its normal serving dependencies.
 

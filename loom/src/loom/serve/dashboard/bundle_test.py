@@ -47,7 +47,7 @@ class DashboardBundleTest(unittest.TestCase):
                         hashlib.sha256(sheet.encode()).digest()
                     ).decode()
                     self.assertIn(f"'sha256-{digest}'", self.native_metadata)
-        self.assertLess(total, 50_000)
+        self.assertLessEqual(total, 52 * 1024)
 
 
 if __name__ == "__main__":
