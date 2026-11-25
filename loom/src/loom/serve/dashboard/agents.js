@@ -110,7 +110,8 @@ export function readPage(session, entry = 1, offset = 0) {
   const row = session.entries[entry - 1];
   if (!row) throw Error("No entry " + entry);
   const message = row.message;
-  const text = [message?.role || row.role, row.problem, entryText(row) || row.html, message?.reasoning_content,
+  const body = entryText(row) || row.html, image = row.image && imageReference(entry);
+  const text = [message?.role || row.role, row.problem, image !== body && image, body, message?.reasoning_content,
     message?.tool_calls && JSON.stringify(message.tool_calls)].filter(Boolean).join("\n");
   if (offset >= text.length) throw Error("Offset outside entry");
   const part = excerpt(text, offset, 2048);

@@ -296,3 +296,19 @@ test("a transcript cursor cannot turn a clipped image URI into a shorter ordinal
   const offset = Number(first.match(/#1\.(\d+)$/)[1]);
   assert.equal(readPage(chat, 1, offset), "loom:image/1234.78.");
 });
+
+test("reading a generated image recovers its URI from direct and older tool entries", async () => {
+  const { root, open } = workspace(), agents = open();
+  await agents.invoke(root, "spawn_agent", { id: "painter", task: "Paint" }, "start");
+  const child = await agents.get(root.id + ".painter");
+  const image = new Blob(["swatch"], { type: "image/png" });
+  child.entries.push({ role: "assistant", imagePrompt: "red", image }, {
+    message: { role: "tool", content: "Generated image with paint." }, model: "paint", image,
+  });
+  for (const position of [2, 3]) {
+    const packet = await agents.invoke(root, "read_session", { session: "painter#" + position });
+    const receipt = {};
+    assert.match(receiveImages(packet, receipt, 1), /loom:image\/1\.1/);
+    assert.equal(await receipt.images[0].text(), "swatch");
+  }
+});
