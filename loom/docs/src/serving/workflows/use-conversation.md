@@ -90,6 +90,14 @@ Use 1–31 ASCII characters, starting with a letter or digit. Later characters
 can also be periods, underscores, or hyphens. A second spawn claiming an
 occupied name returns an error. Separate chat families can reuse names.
 Omit `id` to get an automatically generated address.
+Above the composer, each running agent in the family has a selectable row with
+its current tool or generation phase, sparkline, and token rate. Parked agents
+show **Waiting for mail**. The four most recently active idle agents stay dimmed.
+The rows share the reply's measurements. Watching an agent leaves a parked
+parent asleep. Select a row to open its conversation. During a voice turn,
+checkpoint operation, or foreground turn with compaction enabled, the workspace
+opens the selected agent when the operation finishes.
+
 Choose **Agents (N)…** in the chat picker to see this chat's agents, including
 agents they spawned. Search by name or ID and open a transcript to inspect it,
 answer a pending tool call, or stop that agent. The **Agent of** link returns

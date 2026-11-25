@@ -77,6 +77,25 @@ export function appendCalls(calls, updates) {
   }
 }
 
+export function unfinished(session, receipts) {
+  const pending = new Map();
+  for (const entry of session.entries) {
+    const { message, partial } = entry;
+    if (!message || partial) continue;
+    if (message.role === "assistant") {
+      for (const call of message.tool_calls || []) {
+        pending.set(call.id, call);
+        // A custom function may have the same name when agent tools are off.
+        if (receipts) receipts.set(call.id, entry.settings?.agents && call);
+      }
+    } else if (message.role === "tool") {
+      receipts?.set(entry, receipts.get(message.tool_call_id));
+      pending.delete(message.tool_call_id);
+    }
+  }
+  return pending;
+}
+
 function textTool(name, description, argument, ...optional) {
   const required = [argument].flat();
   return {

@@ -72,8 +72,8 @@ function drawRates(canvas, samples, latest) {
   if (first >= 0) trace(points.slice(first), 1, chartColors.output);
 }
 
-function meter(stats) {
-  const node = element("footer", undefined, "reply-stats"),
+export function meter(stats, tag = "footer") {
+  const node = element(tag, undefined, "reply-stats"),
     canvas = element("canvas");
   canvas.width = 184;
   canvas.height = 36;
@@ -191,7 +191,7 @@ export function watchReplyStats(stats, start, kind, inspect) {
   function paint() {
     stats.elapsed = performance.now() - start;
     view.paint(live);
-    inspect(stats, live.latest?.[1], live.prompt);
+    inspect(stats, live);
   }
   async function tick() {
     if (!id || sampling || performance.now() < retryAt) {
@@ -264,6 +264,7 @@ export function watchReplyStats(stats, start, kind, inspect) {
         retain(last, true);
       }
       view.paint();
+      inspect(stats);
     },
   };
 }

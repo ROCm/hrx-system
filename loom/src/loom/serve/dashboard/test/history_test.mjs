@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import { chatHistory } from "../history.js";
+import { activityRows, chatHistory } from "../history.js";
 import { emptySession, forkSession } from "../storage.js";
 
 test("the chat picker stays small as families grow", () => {
@@ -46,4 +46,14 @@ test("a surviving namesake retains the ID shown before deletion", () => {
   const last = chatHistory([rows[0]], rows[0], all.labels).labels.get(rows[0].id);
   assert.equal(last.suffix, rows[0].id);
   assert.equal(last.shared, false);
+});
+
+test("activity includes every running descendant and bounds recently idle peers", () => {
+  const root = {id: "home"}, child = {id: "child", family: root.id};
+  const peers = Array.from({length: 16}, (_, i) =>
+    ({id: String(i), family: root.id, updated: i, rank: i < 5 ? i % 3 : 3}));
+  peers.push(child, {id: "stranger", family: "other", rank: 0});
+  const result = activityRows(peers, child, (row) => row.rank);
+  assert.deepEqual(result.map(([row]) => row.id), ["3","0","4","1","2","15","14","13","12"]);
+  assert.deepEqual(activityRows(peers, {id: "empty"}, () => 0), []);
 });

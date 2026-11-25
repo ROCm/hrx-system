@@ -24,10 +24,11 @@ import {
   summaryPrompt,
   toolArgument,
   toolChange,
+  unfinished,
   waitTool,
 } from "./wire.js";
 import { acceptMail, address, agentPending, agentReply, agentSessions, agentWaiting, receiveImages, resumeWait, waitEnds, waitingMessage } from "./agents.js";
-import { foldEvent, receiptRow, showWaitClocks } from "./agent-view.js";
+import { familyActivity, foldEvent, receiptRow, showWaitClocks } from "./agent-view.js";
 import { runJavaScript } from "./code.js";
 import { chatHistory } from "./history.js";
 import { conversationDownload, conversationImport } from "./export.js";
@@ -145,6 +146,12 @@ const agents = agentSessions({
   },
 });
 const workers = new Map(), liveRows = new WeakMap();
+let requestedPeer;
+const activity = familyActivity(agents.live, (session) => workers.has(session) || (session === thread && !!active), (id) => {
+  if (!active) return switchChat(id);
+  requestedPeer = id;
+  notice("Opening agent when this operation finishes");
+});
 const getChat = agents.get;
 const operation = () => active || workers.get(thread);
 function releaseIdle(session) {
@@ -152,6 +159,7 @@ function releaseIdle(session) {
 }
 function update(session) {
   if (session === thread) redraw();
+  else activity.draw(chats.peers, thread);
 }
 
 function chatTitle(row) {
@@ -167,6 +175,7 @@ async function historyMenu() {
   if (thread !== selected) return;
   rows.sort(chatOrder);
   chats = chatHistory(rows, thread, chats.labels);
+  activity.draw(chats.peers, thread);
   const peers = byId("agent-chats");
   peers.hidden = !chats.peers.length;
   peers.textContent = "Agents (" + chats.peers.length + ")…";
@@ -202,31 +211,18 @@ async function projectMenu(selected) {
   selectChoices(options.map((item) => [item.name, item.id]), byId("project-list"));
   byId("projects").value = project.id;
 }
-function unfinished(session = thread, receipts) {
-  const pending = new Map();
-  for (const entry of session.entries) {
-    const { message, partial } = entry;
-    if (!message || partial) continue;
-    if (message.role === "assistant") {
-      for (const call of message.tool_calls || []) {
-        pending.set(call.id, call);
-        // A custom function may have the same name when agent tools are off.
-        if (receipts) receipts.set(call.id, entry.settings?.agents && call);
-      }
-    } else if (message.role === "tool") {
-      receipts?.set(entry, receipts.get(message.tool_call_id));
-      pending.delete(message.tool_call_id);
-    }
-  }
-  return pending;
-}
 const lastUserTurn = () => thread.entries.findLastIndex(isUserTurn);
 function controls() {
+  if (!active && requestedPeer) {
+    const id = requestedPeer;
+    requestedPeer = undefined;
+    queueMicrotask(() => switchChat(id));
+  }
   const model = selectedModel(),
     route = model?.loom.endpoint;
   const busy = Boolean(operation()),
     isChat = route === chat;
-  waitingForTools = unfinished().size !== 0;
+  waitingForTools = unfinished(thread).size !== 0;
   for (const field of document.querySelectorAll(
     "aside :is(input,textarea,select,button), " +
       "#transcript :is(button:not(.save-html,.copy,.agent-event),select.turn-picker), #files button, #model, .threadbar button:not(#inspector-toggle), #threads, #projects, #upload",
@@ -304,7 +300,7 @@ async function discover() {
   if (!models.length && !recognizer.length)
     notice("Register a model and refresh");
   selectModel();
-  if (unfinished().size) redraw();
+  if (unfinished(thread).size) redraw();
 }
 const stamp = (label) => element("span", label, "stamp");
 function card(role, model) {
@@ -575,6 +571,7 @@ function redraw(follow = followingLatest()) {
     stale.remove();
   }
   showWaitClocks(transcript, waitEnds(thread));
+  activity.draw(chats.peers, thread);
   if (liveRows.has(thread)) transcript.append(liveRows.get(thread));
   drawBranch();
   if (thread.entries.at(-1)?.message?.role === "tool" && !pending.size && !agentWaiting(thread)) {
@@ -768,7 +765,7 @@ function drawBranch() {
     origin = parent?.id || thread.family,
     pin = thread.checkpoint;
   box.replaceChildren();
-  if (agentPending(thread) && !workers.has(thread) && !unfinished().size && thread.settings.agents) {
+  if (agentPending(thread) && !workers.has(thread) && !unfinished(thread).size && thread.settings.agents) {
     box.append(button("Resume agent", () => wake(thread)));
   }
   if (!origin) return;
@@ -829,11 +826,11 @@ function drawBranch() {
 }
 function toolAction(call, work) {
   return guarded(async () => {
-    if (unfinished().get(call.id) !== call) return;
+    if (unfinished(thread).get(call.id) !== call) return;
     if (!(await withStop("Running " + call.function.name, "Stopped waiting", work))) return;
     notice();
     if (agentWaiting(thread)) wake(thread);
-    else if (byId("auto-tools").checked && !unfinished().size) await submitTurn("continue");
+    else if (byId("auto-tools").checked && !unfinished(thread).size) await submitTurn("continue");
   });
 }
 async function toolResult(call, content, display = {}, session = thread) {
@@ -846,6 +843,7 @@ async function toolResult(call, content, display = {}, session = thread) {
 }
 async function runTool(entry, call, tool, signal, session = thread) {
   signal.throwIfAborted();
+  activity.tool(session, call, true);
   const clock = toolClock(call), start = performance.now();
   const tick = () => {
     clock.textContent = "Running · " + Math.floor((performance.now() - start) / 1000) + " s";
@@ -898,6 +896,7 @@ async function runTool(entry, call, tool, signal, session = thread) {
     display.failed = true;
   } finally {
     clearInterval(timer);
+    activity.tool(session, call, false);
     clock.textContent = "";
   }
   await toolResult(call, content, display, session);
@@ -1149,13 +1148,14 @@ function beginReply(model, session = thread) {
     stats = { model: model.id, arrivals: [] };
   const kind =
     model.loom.endpoint === chat ? "text" : model.loom.endpoint === images ? "image" : "audio";
-  const activity = watchReplyStats(stats, start, kind, (...args) => {
-    if (session === thread) metrics(...args);
+  const observer = watchReplyStats(stats, start, kind, (stats, live) => {
+    if (session === thread) metrics(stats, live?.latest?.[1], live?.prompt);
+    activity.sample(session, stats, live);
   });
   const row = card("assistant", model.id);
-  row.append(activity.node);
+  row.append(observer.node);
   if (session === thread) appendReply(row);
-  return { stats, start, activity, row };
+  return { stats, start, activity: observer, row };
 }
 async function generateText(session, body, signal, values, response, turn) {
   const { stats, start, activity, row } = turn;
@@ -1326,7 +1326,7 @@ function wake(session) {
 }
 async function submitTurn(mode = "send", spoken) {
   const voiceTurn = mode === "voice";
-  if ((operation() && !voiceTurn) || unfinished().size) return;
+  if ((operation() && !voiceTurn) || unfinished(thread).size) return;
   const continuation = mode === "continue" || mode === "replay";
   const pin = thread.checkpoint?.release ? undefined : thread.checkpoint;
   if (pin?.error) throw Error("Choose Fork from history");
@@ -1364,8 +1364,7 @@ async function submitTurn(mode = "send", spoken) {
   showFiles();
   notice("Working…");
   showLatest();
-  let turn = beginReply(model),
-    admitted = false;
+  let turn = beginReply(model), detached, admitted = false;
   const before = thread.entries.length;
   try {
     let inputEntry = continuation
@@ -1416,19 +1415,28 @@ async function submitTurn(mode = "send", spoken) {
     if (route === chat) {
       const automatic =
         byId("auto-tools").checked && !(mode === "replay" && thread.parent?.action === "compare");
+      // Ordinary agent turns can finish under their own controller while the
+      // user visits a peer. Voice, checkpoints, and compaction own the composer
+      // or may select a new branch during the operation.
+      if (values.agents && !voiceTurn && !pin && !values.compactAt && !values.compactTool) {
+        detached = thread;
+        workers.set(detached, controller);
+        active = undefined;
+        controls();
+      }
       for (;;) {
-        const source = thread;
+        const source = detached || thread;
         if (!(await textStep(source, values, response, turn, signal, automatic, body, pin))) break;
-        if (thread !== source || (await autoCompact(model, values, body, signal))) {
+        if (!detached && (thread !== source || (await autoCompact(model, values, body, signal)))) {
           const request = await chatBody(model, thread.entries, continuationInput(), values, signal);
           body = request.body;
           thread.entries.push(request.input);
           await remember();
           redraw();
         }
-        turn = beginReply(model);
-        notice("Continuing…");
-        response = await postChat(thread, body, signal);
+        turn = beginReply(model, detached || thread);
+        if (!detached || detached === thread) notice("Continuing…");
+        response = await postChat(detached || thread, body, signal);
       }
     } else {
       const reply = { role: "assistant", model: model.id, settings: values, stats: turn.stats };
@@ -1445,8 +1453,9 @@ async function submitTurn(mode = "send", spoken) {
       }
       thread.entries.push(reply);
     }
-    notice();
+    if (!detached || detached === thread) notice();
   } catch (error) {
+    const owner = detached || thread;
     let problem = signal.aborted ? "Stopped waiting" : error.message;
     if (pin && !pin.release) {
       if (!admitted && error.message.includes("does not extend the named checkpoint"))
@@ -1468,34 +1477,38 @@ async function submitTurn(mode = "send", spoken) {
         problem,
         stats: turn.stats,
       });
-    if (mode === "replay" && thread.entries.length === before) {
-      thread.entries.push({
+    if (mode === "replay" && owner.entries.length === before) {
+      owner.entries.push({
         message: { role: "assistant", content: "" },
         model: model.id,
         settings: values,
         partial: true,
         problem,
         stats: turn.stats,
-        against: thread.pendingPeer,
+        against: owner.pendingPeer,
       });
-      delete thread.pendingPeer;
+      delete owner.pendingPeer;
     }
-    notice(problem, !signal.aborted);
+    if (owner === thread) notice(problem, !signal.aborted);
     if (voiceTurn) {
       if (!admitted && !prompt.value) prompt.value = draft;
       throw error;
     }
   } finally {
     turn.activity.end();
+    const owner = detached || thread;
     try {
-      if (thread.checkpoint?.release) await releaseCheckpoint();
-      else await remember();
-      const reply = agentReply(thread);
-      if (reply && !unfinished().size) await agents.finish(thread, reply);
+      if (owner.checkpoint?.release) await releaseCheckpoint();
+      else await remember(owner);
+      const reply = agentReply(owner);
+      if (reply && !unfinished(owner).size) await agents.finish(owner, reply);
       await historyMenu();
     } finally {
-      if (!voiceTurn) active = undefined;
-      if (!signal.aborted) wake(thread);
+      if (detached) {
+        workers.delete(owner);
+        if (owner !== thread) releaseIdle(owner);
+      } else if (!voiceTurn) active = undefined;
+      if (!signal.aborted) wake(owner);
       redraw();
       showFiles();
     }
