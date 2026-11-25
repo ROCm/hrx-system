@@ -19,7 +19,9 @@ test("waiting for mail is an opt-in agent call with an empty arguments object", 
   const wait = offeredTools({ agents: true }).find((tool) => tool.function.name === name);
   const parse = (args) => agentArguments({ function: { name, arguments: JSON.stringify(args) } }, wait);
   assert.deepEqual(parse({}), {});
-  for (const invalid of [null, true, 1, "", [], { session: "scout" }])
+  assert.deepEqual(parse({ timeout_seconds: 42 }), { timeout_seconds: 42 });
+  for (const invalid of [null, true, 1, "", [], { session: "scout" },
+    ...[0, 1.5, "60", -1, 2147484, null].map((timeout_seconds) => ({ timeout_seconds }))])
     assert.throws(() => parse(invalid), /Invalid wait_for_message arguments/);
 });
 

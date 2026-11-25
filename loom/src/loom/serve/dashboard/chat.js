@@ -27,7 +27,7 @@ import {
   unfinished,
   waitTool,
 } from "./wire.js";
-import { acceptMail, address, agentPending, agentReply, agentSessions, agentWaiting, receiveImages, resumeWait, waitEnds, waitingMessage } from "./agents.js";
+import { acceptMail, address, agentControls, agentPending, agentReply, agentSessions, agentWaiting, receiveImages, resumeWait, settleInterruption, waitEnds, waitingMessage } from "./agents.js";
 import { familyActivity, foldEvent, receiptRow, showWaitClocks } from "./agent-view.js";
 import { runJavaScript } from "./code.js";
 import { chatHistory } from "./history.js";
@@ -82,7 +82,7 @@ const viewport = byId("conversation-log"), transcript = byId("transcript"),
 const presetPicker = byId("presets");
 const recognizer = byId("recognizer");
 const mic = byId("mic");
-const sendButton = byId("send");
+const sendButton = byId("send"), stopButton = byId("stop");
 const composer = byId("compose");
 const workspace = document.querySelector("main");
 const inspectorToggle = byId("inspector-toggle");
@@ -132,6 +132,7 @@ async function remember(selected = thread) {
     selected.updated = Date.now();
     privateChats.set(selected.id, selected);
   } else await saveSession(database, selected);
+  waitControl.watch(selected);
   if (first && thread === selected && conversationLocation().id === selected.id)
     setConversationLocation(selected.id, undefined, true);
 }
@@ -142,13 +143,28 @@ async function projectPresets(session) {
 }
 const agents = agentSessions({
   load, save: remember, kick: wake, presets: projectPresets,
+  interrupt: (...args) => waitControl.interrupt(...args),
   model(id) {
     if (!isChatModel(catalog.get(id))) throw Error("Unknown chat model: " + id);
     return id;
   },
 });
 const workers = new Map(), liveRows = new WeakMap();
-let requestedPeer, traversing = false;
+const waitControl = agentControls({
+  save: remember, kick: wake,
+  controller: (session) => workers.get(session) || (session === thread && active?.abort && active),
+  async restore(id) {
+    const session = await getChat(id);
+    if (session) {
+      agents.live.set(id, session);
+      waitControl.watch(session);
+    }
+  },
+  error: (error) => notice(error.message, true),
+});
+const cancelWait = guarded(() => waitControl.cancelWait(thread, "Interrupted by user"));
+const cancelWaitButton = button("Cancel wait", cancelWait);
+let requestedPeer, deferredWake, traversing = false;
 const activity = familyActivity(agents.live, (session) => workers.has(session) || (session === thread && !!active), (id) => {
   if (!active) return switchChat(id);
   requestedPeer = id;
@@ -157,7 +173,7 @@ const activity = familyActivity(agents.live, (session) => workers.has(session) |
 const getChat = agents.get;
 const operation = () => active || workers.get(thread);
 function releaseIdle(session) {
-  if (session && !workers.has(session) && !agentPending(session)) agents.live.delete(session.id);
+  if (session && !workers.has(session) && !agentPending(session) && !session.deadline && !session.waitUntil) agents.live.delete(session.id);
 }
 function update(session) {
   if (session === thread) redraw();
@@ -169,12 +185,20 @@ function chatTitle(row) {
   return suffix ? row.title + " · #" + suffix : row.title;
 }
 const choiceTitle = (row) => (row.pinned ? "★ " : "") + chatTitle(row);
-async function historyMenu() {
+async function historyMenu(restore = false) {
   const selected = thread;
   const rows = incognito
     ? [...privateChats.values()].reverse()
     : await sessions(database, project.id);
   if (thread !== selected) return;
+  if (restore) {
+    const family = thread.family || thread.id;
+    for (const row of rows) {
+      if ((row.family || row.id) !== family) continue;
+      if (row.waitUntil || row.deadline) waitControl.watch(agents.live.get(row.id) || row);
+      if (row.interruption) wake(await getChat(row.id));
+    }
+  }
   rows.sort(chatOrder);
   chats = chatHistory(rows, thread, chats.labels);
   drawActivity();
@@ -232,6 +256,11 @@ function sizeActivity() {
 }
 const lastUserTurn = () => thread.entries.findLastIndex(isUserTurn);
 function controls() {
+  if (!active && deferredWake) {
+    const session = deferredWake;
+    deferredWake = undefined;
+    wake(session);
+  }
   // A manual tool can hand the workspace directly to its automatic reply.
   // Let that promise continuation claim its turn before consuming navigation.
   if (!active && !workspace.inert && (traversing || requestedPeer)) setTimeout(() => {
@@ -260,7 +289,10 @@ function controls() {
   function show(visible, ...ids) {
     for (const id of ids) byId(id).hidden = !visible;
   }
-  show(busy && active !== workspaceBusy, "stop");
+  const parked = agentWaiting(thread) && !waitingForTools && !thread.inbox?.length;
+  cancelWaitButton.disabled = busy || !parked;
+  stopButton.textContent = !busy && parked ? "Cancel wait" : "Stop";
+  show(busy ? active !== workspaceBusy : parked, "stop");
   show(isChat, "attach", "token-setting", "tools-setting", "compact-settings", "sampling");
   show(isChat && model.supported_reasoning_levels?.length, "effort-setting");
   show(byId("image-tool").length > 1, "image-tool-setting");
@@ -610,7 +642,7 @@ function redraw(follow = followingLatest()) {
     releaseURLs(stale);
     stale.remove();
   }
-  showWaitClocks(transcript, waitEnds(thread));
+  showWaitClocks(transcript, waitEnds(thread), cancelWaitButton);
   activity.draw(chats.peers, thread);
   if (liveRows.has(thread)) transcript.append(liveRows.get(thread));
   drawBranch();
@@ -658,7 +690,7 @@ async function restoreChat() {
       notice("Checkpoint release pending · " + error.message, true);
     }
   }
-  await historyMenu();
+  await historyMenu(true);
   redraw();
 }
 async function startFork(count, entry, live, action) {
@@ -908,6 +940,7 @@ async function runTool(entry, call, tool, signal, session = thread) {
       if (tool === waitTool) {
         session.working = false;
         display.waitedAt = Date.now();
+        if (args.timeout_seconds) session.waitUntil = Math.min(session.waitUntil ?? Infinity, display.waitedAt + 1000 * args.timeout_seconds);
         content = waitingMessage;
       } else content = await agents.invoke(session, call.function.name, args, key);
       if (tool === agentTools[0]) await historyMenu();
@@ -1272,7 +1305,7 @@ async function generateText(session, body, signal, values, response, turn) {
     entry.partial = calls.length > 0 && finish !== "tool_calls";
     if (entry.partial) entry.problem = "Skipped incomplete tool calls · " + finish;
   } catch (error) {
-    entry.problem = signal.aborted ? "Stopped · partial answer" : error.message;
+    entry.problem = signal.aborted ? session.interruption || "Stopped · partial answer" : error.message;
     throw error;
   } finally {
     cancelAnimationFrame(paint);
@@ -1315,9 +1348,14 @@ async function textStep(session, values, response, turn, signal, automatic, body
 }
 
 function wake(session) {
-  if (!session.settings.agents || !agentPending(session) || workers.has(session) ||
-      (session === thread && active) || unfinished(session).size) return;
+  if (!session || !agentPending(session) || workers.has(session) ||
+      (!session.interruption && ((!session.settings.agents && !session.working) || unfinished(session).size))) return;
+  if (session === thread && active) {
+    deferredWake = session;
+    return;
+  }
   const controller = new AbortController();
+  agents.live.set(session.id, session);
   workers.set(session, controller);
   guarded(async () => {
     const { signal } = controller;
@@ -1325,6 +1363,10 @@ function wake(session) {
       while (agentPending(session)) {
         // A saved answer only needs its receipt delivered. An accepted input
         // needs inference. Unanswered tool calls always wait for a user.
+        if (session.interruption) {
+          settleInterruption(session);
+          await remember(session);
+        }
         const reply = agentReply(session);
         if (reply) {
           await agents.finish(session, reply);
@@ -1348,12 +1390,12 @@ function wake(session) {
           } while (more);
         } catch (error) {
           if (signal.reason === "pagehide") return;
-          if (!session.entries.at(-1)?.problem)
+          if (!session.interruption && !session.entries.at(-1)?.problem)
             session.entries.push({ role: "assistant", problem: signal.aborted ? "Stopped" : error.message });
         }
         await remember(session);
         update(session);
-        if (unfinished(session).size && !agentReply(session)) break;
+        if (!session.interruption && unfinished(session).size && !agentReply(session)) break;
       }
     } finally {
       workers.delete(session);
@@ -1361,6 +1403,7 @@ function wake(session) {
       update(session);
       await historyMenu();
     }
+    if (signal.aborted && session.inbox?.length) wake(session);
   })();
 }
 async function submitTurn(mode = "send", spoken) {
@@ -1540,14 +1583,14 @@ async function submitTurn(mode = "send", spoken) {
       if (owner.checkpoint?.release) await releaseCheckpoint();
       else await remember(owner);
       const reply = agentReply(owner);
-      if (reply && !unfinished(owner).size) await agents.finish(owner, reply);
+      if (!owner.interruption && reply && !unfinished(owner).size) await agents.finish(owner, reply);
       await historyMenu();
     } finally {
       if (detached) {
         workers.delete(owner);
         if (owner !== thread) releaseIdle(owner);
       } else if (!voiceTurn) active = undefined;
-      if (!signal.aborted) wake(owner);
+      if (!signal.aborted || owner.interruption) wake(owner);
       redraw();
       showFiles();
     }
@@ -1759,6 +1802,7 @@ const deleteSelected = workspaceAction(async (projectId, chatId, message) => {
   for (const [id, session] of agents.live)
     if (chatId ? id === chatId : session.project === projectId) {
       workers.get(session)?.abort();
+      waitControl.clear(id);
       agents.live.delete(id);
     }
   if (incognito) privateChats.delete(chatId);
@@ -1993,7 +2037,7 @@ export function openConversation() {
   );
   byId("voice-chat").onclick = guarded(voiceChat);
   byId("refresh").onclick = guarded(discover);
-  byId("stop").onclick = () => operation()?.abort?.();
+  stopButton.onclick = () => operation() ? operation().abort?.() : cancelWait();
   models.onchange = () => {
     selectModel();
     showFiles();
@@ -2009,7 +2053,7 @@ export function openConversation() {
       event.preventDefault();
       composer.requestSubmit();
     } else if (event.key === "Escape") {
-      if (operation()) operation().abort?.();
+      if (!stopButton.hidden) stopButton.click();
       else if (inspectorToggle.ariaExpanded === "true" && inspectorToggle.offsetWidth) {
         inspectorToggle.ariaExpanded = "false";
         inspectorToggle.focus();
@@ -2038,6 +2082,7 @@ export function openConversation() {
     if (!incognito) await releaseDeletedPins();
   })();
   window.addEventListener("pagehide", () => {
+    waitControl.close();
     active?.abort?.();
     for (const controller of workers.values()) controller.abort("pagehide");
     for (const cancel of [promptTokens, systemTokens, templateTokens]) cancel(null, null);
@@ -2045,6 +2090,10 @@ export function openConversation() {
   window.addEventListener("pageshow", (event) => {
     if (!event.persisted) return;
     if (incognito) location.reload();
-    else draftChanged();
+    else {
+      agents.live.forEach(waitControl.watch);
+      guarded(() => historyMenu(true))();
+      draftChanged();
+    }
   });
 }

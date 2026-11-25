@@ -82,6 +82,7 @@ article pre > button { float: right; font: .75rem system-ui, sans-serif; }
 .agent-receipt { padding-block: .15rem; font: .8rem/1.5 ui-monospace, monospace; color: var(--dim); }
 .agent-receipt > span, .agent-receipt summary { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .agent-receipt summary { display: list-item; }
+.agent-receipt button { margin-inline-start: .45rem; }
 .agent-event::before { content: "▸ "; color: var(--accent); }
 article:has(.tool > button) > .agent-event[aria-expanded=false]::before { content: "▸ Pending · "; }
 .agent-event[aria-expanded=true]::before { content: "▾ "; }

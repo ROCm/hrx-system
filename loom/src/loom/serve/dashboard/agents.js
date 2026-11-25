@@ -3,7 +3,7 @@
 
 import { entryText, imagePattern, imageReference, mailEnvelope, mailPart, referencedImage } from "./content.js";
 import { emptySession, identity } from "./storage.js";
-import { agentId, agentTools } from "./wire.js";
+import { agentId, agentTools, unfinished } from "./wire.js";
 
 // A family owns a 32-hex prefix. Its native session and checkpoint names
 // allow 64 bytes, leaving 31 for a named peer after the separator.
@@ -124,12 +124,13 @@ export function readPage(session, entry = 1, offset = 0) {
   return part + (next ? "\nNext " + address(session) + "#" + next : "");
 }
 
-export const agentPending = (session) => session.working || session.inbox?.length;
+export const agentPending = (session) => session.interruption || session.working || session.inbox?.length;
 // A parked turn has acknowledged its tools and awaits its next input.
 // Incoming mail takes it through the same acceptance path as any idle chat.
 export const agentWaiting = (session) => session.working === false;
 export function resumeWait(session, input) {
   if (agentWaiting(session)) {
+    delete session.waitUntil;
     input.wokeAt = Date.now();
     session.working = true;
   }
@@ -153,10 +154,83 @@ export function agentReply(session) {
     (last?.message?.role === "assistant" && !last.message.tool_calls)) && last;
 }
 
+function waitInput(session, reason) {
+  const input = { automatic: true, message: { role: "user", content: reason } };
+  resumeWait(session, input);
+  session.entries.push(input);
+}
+
+// The worker seals interrupted calls only after their dispatchers have
+// relinquished the session. Completed sibling receipts keep their positions.
+export function settleInterruption(session) {
+  const reason = session.interruption;
+  for (const call of unfinished(session).values())
+    session.entries.push({ failed: true, message: { role: "tool", tool_call_id: call.id, content: reason } });
+  if (agentWaiting(session)) waitInput(session, reason);
+  if (session.entries.at(-1)?.problem !== reason) session.entries.push({ role: "assistant", problem: reason });
+  session.working = true;
+  delete session.interruption;
+}
+
+// Each deadline belongs to a particular session. Browser timers are hints;
+// absolute times survive suspension and are checked again on restoration.
+export function agentControls({ save, kick, controller, restore, error }) {
+  const alarms = new Map();
+  function clear(id) {
+    clearTimeout(alarms.get(id));
+    alarms.delete(id);
+  }
+  async function cancelWait(session, reason) {
+    if (!agentWaiting(session) || session.inbox?.length || unfinished(session).size) return;
+    waitInput(session, reason);
+    await save(session);
+    kick(session);
+  }
+  async function interrupt(session, reason, turn) {
+    // A replayed call from the spawner cannot cancel a later assignment.
+    if (turn !== undefined) {
+      if (session.interruptedTurn >= turn) return "Interrupt requested";
+      session.interruptedTurn = turn;
+    }
+    const active = controller(session);
+    if ((!active && !agentPending(session) && !agentWaiting(session) && !unfinished(session).size) || agentReply(session)) {
+      if (turn !== undefined) await save(session);
+      return "Already finished";
+    }
+    session.interruption ??= reason;
+    delete session.deadline;
+    delete session.waitUntil;
+    active?.abort?.(reason);
+    await save(session);
+    kick(session);
+    return "Interrupt requested";
+  }
+  function watch(session) {
+    clear(session.id);
+    const wait = session.waitUntil && !session.inbox?.length && (!session.entries || !unfinished(session).size)
+      ? session.waitUntil : Infinity;
+    const at = Math.min(session.deadline ?? Infinity, wait);
+    if (at === Infinity) return;
+    alarms.set(session.id, setTimeout(async () => {
+      alarms.delete(session.id);
+      try {
+        if (!session.entries) await restore(session.id);
+        else if (session.deadline <= Date.now()) await interrupt(session, "Assignment timed out");
+        else if (wait <= Date.now() && session.waitUntil === wait) await cancelWait(session, "Wait timed out");
+        else watch(session);
+      } catch (failure) {
+        error(failure);
+      }
+    }, Math.min(at - Date.now(), 2147483647)));
+  }
+  return { cancelWait, interrupt, watch, clear, close: () => alarms.forEach((_, id) => clear(id)) };
+}
+
 // Accept the batch into one input. saveSession commits its IDs and the drained
 // inbox in the same revision before the model can execute a tool.
 export function acceptMail(session) {
   if (session.working) return;
+  if (session.timeoutSeconds) session.deadline ??= Date.now() + 1000 * session.timeoutSeconds;
   const mail = session.inbox.splice(0);
   const input = { mail: mail.map((m) => m.id) };
   const content = mail.map((m) => mailPart(receiveImages(m, input, session.entries.length + 1)));
@@ -169,7 +243,7 @@ export function acceptMail(session) {
 // A delivery remains in the header until the receiving session commits the
 // corresponding input. The running tab owns its peers; another tab retains
 // the workspace's ordinary revision check before it can submit any tools.
-export function agentSessions({ load, save, kick, presets, model }) {
+export function agentSessions({ load, save, kick, interrupt, presets, model }) {
   const live = new Map(), starting = new Map();
   function remember(session) {
     live.set(session.id, session);
@@ -212,6 +286,7 @@ export function agentSessions({ load, save, kick, presets, model }) {
     const child = emptySession(source.project, settings, id);
     child.model = model(args.model || preset?.model || source.model);
     child.family = family(source);
+    if (args.timeout_seconds) child.timeoutSeconds = args.timeout_seconds;
     child.named = true;
     const task = args.task.trim().replace(/\s+/g, " ").slice(0, 96);
     child.title = args.id ?? task.slice(0, 64);
@@ -264,7 +339,11 @@ export function agentSessions({ load, save, kick, presets, model }) {
       const packet = imagePacket(target, readPage(target, +match[2] || target.entries.length || 1, +match[3] || 0));
       return packet.refs ? packet : packet.text;
     }
-    if (match[2]) throw Error("Send without a cursor");
+    if (match[2]) throw Error("Use a session address without a cursor");
+    if (name === "interrupt_agent") {
+      if (spawner(target) !== source.id) throw Error("Only the spawner can interrupt this agent");
+      return interrupt(remember(target), "Interrupted by " + address(source), parseInt(key, 10));
+    }
     if (target.id === source.id) throw Error("Cannot message self");
     if (!target.settings.agents) throw Error("Agent messages disabled");
     await deliver(target, source, args.message, key);
@@ -272,6 +351,7 @@ export function agentSessions({ load, save, kick, presets, model }) {
   }
 
   async function finish(session, reply) {
+    delete session.deadline;
     const owner = spawner(session);
     if (owner) {
       const position = session.entries.length;

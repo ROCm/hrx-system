@@ -46,7 +46,8 @@ export function receiptRow(entry, call) {
 // Only visible open waits need a clock. Time spent in a background tab is
 // included on the next paint without saving ticks or polling the server.
 let timer;
-export function showWaitClocks(transcript, ends) {
+export function showWaitClocks(transcript, ends, cancel) {
+  cancel.remove();
   clearInterval(timer);
   const live = [];
   const paint = (clock, duration, suffix = " s") => {
@@ -60,6 +61,7 @@ export function showWaitClocks(transcript, ends) {
     else paint(clock, end - entry.waitedAt, " s total");
   }
   if (live.length) {
+    live[0][0].after(cancel);
     const tick = () => live.forEach(([clock, start]) => paint(clock, Date.now() - start));
     tick();
     timer = setInterval(tick, 1000);

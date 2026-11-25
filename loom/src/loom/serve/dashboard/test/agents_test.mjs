@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import { acceptMail, address, agentEventLabel, agentPending, agentReceipt, agentReply, agentSessions, readPage, receiveImages, resumeWait, waitEnds } from "../agents.js";
+import { acceptMail, address, agentControls, agentEventLabel, agentPending, agentReceipt, agentReply, agentSessions, readPage, receiveImages, resumeWait, settleInterruption, waitEnds } from "../agents.js";
 import { mailEnvelope, referencedImage, restoreMail } from "../content.js";
 import { emptySession } from "../storage.js";
 import { messages } from "../wire.js";
@@ -16,11 +16,11 @@ function workspace() {
       mcp: [{ server: "search", name: "lookup", auto: true }],
     },
   }];
-  function open() {
+  function open(interrupt) {
     return agentSessions({
       load: async (id) => structuredClone(rows.get(id)),
       save: async (session) => rows.set(session.id, structuredClone(session)),
-      kick: (session) => wakes.push(session.id),
+      kick: (session) => wakes.push(session.id), interrupt,
       model: (id) => id,
       presets: () => presets,
     });
@@ -33,6 +33,93 @@ function workspace() {
   rows.set(root.id, structuredClone(root));
   return { open, root, rows, wakes };
 }
+
+test("a parked batch resumes once with a model-visible reason or its actual mail", async () => {
+  const { root, wakes } = workspace();
+  const controls = agentControls({ save: async () => {}, kick: (session) => wakes.push(session.id) });
+  const calls = ["a", "b"].map((id) => ({ id, type: "function", function: { name: "wait_for_message", arguments: "{}" } }));
+  root.entries.push({ message: { role: "assistant", tool_calls: calls } });
+  root.working = false;
+  for (const { id } of calls) {
+    await controls.cancelWait(root, "Too early");
+    root.entries.push({ waitedAt: 10, message: { role: "tool", tool_call_id: id, content: "Waiting for a message" } });
+  }
+  assert.deepEqual(wakes, []);
+  root.inbox = [{ id: "peer/2", text: "From loom:chat/peer\n\nReady" }];
+  await controls.cancelWait(root, "Lost race");
+  assert.deepEqual(wakes, []);
+  const parked = structuredClone(root);
+  acceptMail(parked);
+  assert.match((await messages(parked.entries)).at(-1).content, /Ready/);
+  root.inbox = [];
+  await Promise.all([1, 2].map(() => controls.cancelWait(root, "Interrupted by user")));
+  assert.deepEqual(wakes, [root.id]);
+  const history = await messages(root.entries);
+  assert.deepEqual(history.map((row) => row.role), ["assistant", "tool", "tool", "user"]);
+  assert.deepEqual(history.at(-1), { role: "user", content: "Interrupted by user" });
+  assert([...waitEnds(root).values()].every((end) => end === root.entries.at(-1).wokeAt));
+});
+
+test("only the spawner interrupts a child, sealing its outstanding tools and reporting the stop", async () => {
+  const { root, open, wakes } = workspace(), running = new AbortController();
+  const controls = agentControls({ controller: () => running, save: async () => {}, kick: (chat) => wakes.push(chat.id) });
+  const agents = open(controls.interrupt);
+  await agents.invoke(root, "spawn_agent", { task: "Study", id: "scout", timeout_seconds: 90 }, "1.0");
+  const scout = await agents.get(root.id + ".scout");
+  assert(scout.deadline > Date.now());
+  await agents.invoke(scout, "spawn_agent", { task: "Check", id: "leaf" }, "1.0");
+  const leaf = await agents.get(root.id + ".leaf");
+  const stop = (from, session) => agents.invoke(from, "interrupt_agent", { session }, "2.0");
+  await assert.rejects(stop(root, "leaf"), /Only the spawner/);
+  await assert.rejects(stop(leaf, "scout"), /Only the spawner/);
+  await assert.rejects(stop(root, "scout#2"), /without a cursor/);
+  const calls = ["done", "outstanding"].map((id) => ({ id, type: "function", function: { name: "run_javascript", arguments: "{}" } }));
+  scout.entries.push({ message: { role: "assistant", tool_calls: calls } },
+    { message: { role: "tool", tool_call_id: "done", content: "Kept" } });
+  assert.equal(await stop(root, "scout"), "Interrupt requested");
+  assert.equal(running.signal.reason, "Interrupted by " + address(root));
+  const resumed = structuredClone(scout);
+  settleInterruption(resumed);
+  assert.deepEqual((await messages(resumed.entries)).slice(-2).map((m) => [m.tool_call_id, m.content]),
+    [["done", "Kept"], ["outstanding", running.signal.reason]]);
+  await agents.finish(resumed, agentReply(resumed));
+  assert.equal(root.inbox.length, 1);
+  assert(root.inbox[0].text.includes(running.signal.reason));
+  assert.equal(resumed.deadline, undefined);
+  const reopened = open(controls.interrupt);
+  const restoredRoot = await reopened.get(root.id);
+  await reopened.invoke(restoredRoot, "send_message", { session: "scout", message: "Another task" }, "3.0");
+  const reused = await reopened.get(resumed.id);
+  acceptMail(reused);
+  await reopened.invoke(restoredRoot, "interrupt_agent", { session: "scout" }, "2.0");
+  assert.equal(reused.interruptedTurn, 2);
+  assert.equal(reused.interruption, undefined);
+});
+
+test("restored deadlines wake a wait or end its assignment, whichever expires first", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 5000 });
+  const { root } = workspace(), wakes = [];
+  const controls = agentControls({ controller: () => undefined, save: async () => {}, kick: (s) => wakes.push(s.id), error: assert.fail });
+  root.working = false;
+  root.waitUntil = 6000;
+  root.deadline = 8000;
+  controls.watch(root);
+  t.mock.timers.tick(1000);
+  await Promise.resolve();
+  assert.deepEqual(wakes, [root.id]);
+  assert.equal(root.entries.at(-1).message.content, "Wait timed out");
+  assert.equal(root.waitUntil, undefined);
+  const reopened = structuredClone(root);
+  reopened.working = false;
+  reopened.waitUntil = 10000;
+  controls.watch(reopened);
+  t.mock.timers.tick(2000);
+  await Promise.resolve();
+  assert.equal(reopened.interruption, "Assignment timed out");
+  settleInterruption(reopened);
+  assert.equal(agentReply(reopened).problem, "Assignment timed out");
+  controls.close();
+});
 
 test("siblings share addresses, stay in their family, and inherit the caller's grants", async () => {
   const { open, root, rows } = workspace(), agents = open();
