@@ -15,7 +15,6 @@ import {
   htmlTool,
   imageEndpoint as images,
   imageTool,
-  imageReference,
   legacyImageReceipt,
   messages,
   offeredTools,
@@ -27,7 +26,7 @@ import {
   toolChange,
   waitTool,
 } from "./wire.js";
-import { acceptMail, address, agentPending, agentReply, agentSessions, agentWaiting, resumeWait, waitEnds, waitingMessage } from "./agents.js";
+import { acceptMail, address, agentPending, agentReply, agentSessions, agentWaiting, receiveImages, resumeWait, waitEnds, waitingMessage } from "./agents.js";
 import { foldEvent, receiptRow, showWaitClocks } from "./agent-view.js";
 import { runJavaScript } from "./code.js";
 import { chatHistory } from "./history.js";
@@ -50,7 +49,7 @@ import {
 import { microphone, speak, record, transcribe } from "./audio.js";
 import { incognito, setConversationLocation } from "./topbar.js";
 import {
-  attachment, editable, entryContent, entryText, isUserTurn, mailEnvelope, namePastedImages, partName,
+  attachment, editable, entryContent, entryText, imageReference, isUserTurn, mailEnvelope, namePastedImages, partName,
 } from "./content.js";
 import { ask, askName, field, findChats, selectChoices } from "./dialog.js";
 import {
@@ -838,6 +837,7 @@ function toolAction(call, work) {
   });
 }
 async function toolResult(call, content, display = {}, session = thread) {
+  if (typeof content !== "string") content = receiveImages(content, display, session.entries.length + 1);
   const message = { role: "tool", tool_call_id: call.id, content };
   toolTimers.delete(call);
   session.entries.push({ message, ...display });

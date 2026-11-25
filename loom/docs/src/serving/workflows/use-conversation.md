@@ -112,6 +112,12 @@ turn. Exports keep these labels. The model receives each sender's full
 | `wait_for_message()` | Parks the caller after its tool batch. Mail already queued or arriving later wakes it. A human can also resume it by sending a message. A child can wait and still deliver its first report to the parent when its work finishes. |
 | `read_session(session)` | A bare address opens the latest saved entry. Append `#1` to start at the beginning. Each read returns up to 2,048 UTF-16 code units, and a **Next** URI continues at the next passage or entry. The agent's first report includes an excerpt and a URI pointing directly to its answer. |
 
+When a message, assignment, report, or transcript read mentions an image URI,
+the recipient gets a local reference such as `loom:image/24.1`. Use that URI in
+an HTML preview or forward it to another peer. The receiving chat retains the
+pixels in its history, forks, and JSON exports. Only the URI enters the model's
+text context.
+
 The child receives its assignment, both agents' addresses, and a note
 that its first final answer goes back to the parent automatically.
 The parent can call `wait_for_message` in the same batch as its spawns.

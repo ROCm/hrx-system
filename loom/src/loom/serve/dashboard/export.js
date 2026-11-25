@@ -190,6 +190,10 @@ export async function conversationImport(file, project) {
     for (const [key, role] of [["waitedAt", "tool"], ["wokeAt", "user"]])
       copyFields(entry, input, key, (value) => integer(value) && value >= 0 && entry.message?.role === role);
     if (input.image !== undefined) entry.image = importedFile(input.image);
+    if (input.images !== undefined) {
+      requireField(Array.isArray(input.images), "received images");
+      entry.images = input.images.map(importedFile);
+    }
     if (input.stats !== undefined) entry.stats = importedStats(input.stats);
     if (input.against !== undefined) {
       const source = input.against;
@@ -233,6 +237,7 @@ async function exportedEntry(entry, signal) {
   const { mail, ...result } = entry;
   if (entry.settings) result.settings = portableSettings(entry.settings, true);
   if (entry.image) result.image = await embeddedFile(entry.image, signal);
+  if (entry.images) result.images = await Promise.all(entry.images.map((image) => embeddedFile(image, signal)));
   if (Array.isArray(entry.message?.content)) {
     const content = await Promise.all(entry.message.content.map(async part =>
       part.type === "image" ? { ...part, file: await embeddedFile(part.file, signal) } : part));

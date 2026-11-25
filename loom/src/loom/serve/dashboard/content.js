@@ -3,6 +3,16 @@
 
 export const imageTypes = ["image/png", "image/jpeg", "image/webp", "image/gif"];
 
+// A bare ordinal addresses a generated image. A slot addresses an image
+// received with that entry from another conversation.
+export const imageReference = (position) => "loom:image/" + position;
+export const imagePattern = /\bloom:image\/[1-9]\d*(?:\.[1-9]\d*)?\b/g;
+export function referencedImage(entries, uri) {
+  const [position, slot] = uri.slice(imageReference("").length).split(".");
+  const entry = entries[position - 1];
+  return slot ? entry?.images?.[slot - 1] : entry?.image;
+}
+
 export function imageBytes(encoded) {
   if (Uint8Array.fromBase64) return Uint8Array.fromBase64(encoded);
   return Uint8Array.from(atob(encoded), (byte) => byte.charCodeAt(0));

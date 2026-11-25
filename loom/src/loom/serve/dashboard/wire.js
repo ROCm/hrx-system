@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 import { events } from "./events.js";
-import { documentText, imageBytes } from "./content.js";
+import { documentText, imageBytes, imageReference } from "./content.js";
 
 // Endpoint paths are resolved against the server prefix, including Unix relays.
 export function endpoint(path) {
@@ -200,7 +200,6 @@ export function toolArgument(call, key) {
   return args[key];
 }
 
-export const imageReference = (position) => "loom:image/" + position;
 export const legacyImageReceipt = (entry) =>
   entry.image && entry.message?.content === "Generated image with " + entry.model + ".";
 

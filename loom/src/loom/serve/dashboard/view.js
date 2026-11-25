@@ -1,7 +1,7 @@
 // Copyright 2026 The IREE Authors
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-import { imageTypes } from "./content.js";
+import { imagePattern, imageTypes, referencedImage } from "./content.js";
 import { fileURL } from "./wire.js";
 
 export const byId = (id) => document.getElementById(id);
@@ -172,16 +172,13 @@ export function preview(html, layout) {
     app.onload = () => (frame.ariaBusy = "false");
     try {
       // Embed only the images this document names, including in its download.
-      const parts = html.split(/\bloom:image\/([1-9]\d*)\b/g);
       const urls = new Map();
-      for (let i = 1; i < parts.length; i += 2) {
-        const position = parts[i];
-        const image = layout.images[position - 1]?.image;
-        if (!imageTypes.includes(image?.type)) throw Error("Missing loom:image/" + position);
-        if (!urls.has(position)) urls.set(position, await fileURL(image));
-        parts[i] = urls.get(position);
+      for (const uri of new Set(html.match(imagePattern))) {
+        const image = referencedImage(layout.images, uri);
+        if (!imageTypes.includes(image?.type)) throw Error("Missing " + uri);
+        urls.set(uri, await fileURL(image));
       }
-      app.srcdoc = html = parts.join("");
+      app.srcdoc = html = html.replace(imagePattern, (uri) => urls.get(uri));
       save.disabled = false;
     } catch (error) {
       frame.ariaBusy = "false";

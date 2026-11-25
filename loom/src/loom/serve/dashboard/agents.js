@@ -1,7 +1,7 @@
 // Copyright 2026 The IREE Authors
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-import { entryText, mailEnvelope, mailPart } from "./content.js";
+import { entryText, imagePattern, imageReference, mailEnvelope, mailPart, referencedImage } from "./content.js";
 import { emptySession, identity } from "./storage.js";
 import { agentId, agentTools } from "./wire.js";
 
@@ -13,12 +13,33 @@ function namedId(source, name) {
   if (!agentId.test(name)) throw Error("Invalid agent ID: " + name);
   return family(source) + "." + name;
 }
+// Capture at the sender, then assign destination ordinals only when the
+// recipient appends. Concurrent tool results can change that ordinal in flight.
+function imagePacket(session, text) {
+  const packet = {};
+  packet.text = text.replace(imagePattern, (uri) => {
+    const image = referencedImage(session.entries, uri);
+    if (!image) return "[Missing image at " + address(session) + "#" + uri.slice(imageReference("").length) + "]";
+    (packet.refs ??= {})[uri] = image;
+    return uri;
+  });
+  return packet;
+}
+export function receiveImages(packet, entry, position) {
+  if (!packet.refs) return packet.text;
+  const images = entry.images ??= [];
+  return packet.text.replace(imagePattern, (uri) => {
+    const image = packet.refs[uri];
+    const slot = images.indexOf(image);
+    return imageReference(position) + "." + (slot < 0 ? images.push(image) : slot + 1);
+  });
+}
 function envelope(sender, key, text, to) {
   const from = address(sender);
   const header = to
     ? "Assigned by " + from + " to loom:chat/" + to + ". Your first final answer will be returned automatically.\n"
     : "From " + from;
-  return { id: sender.id + "/" + key, text: header + "\n" + text };
+  return { id: sender.id + "/" + key, ...imagePacket(sender, header + "\n" + text) };
 }
 
 function agentCall(call) {
@@ -67,6 +88,22 @@ export function agentEventLabel(entry, calls = entry.message?.tool_calls) {
   }
 }
 
+// Clip excerpts on code point and image URI boundaries. A truncated ordinal
+// can name a different image. Looking one URI prefix past the cut also finds
+// a reference whose scheme starts immediately before that cut.
+function excerpt(text, offset, length) {
+  let end = Math.min(offset + length, text.length);
+  if (end < text.length) {
+    if (text.codePointAt(end - 1) > 0xffff) --end;
+    const edge = text.slice(offset, end + imageReference(1).length + 2);
+    for (const match of edge.matchAll(imagePattern)) {
+      const start = offset + match.index;
+      if (start > offset && start < end && start + match[0].length > end) end = start;
+    }
+  }
+  return text.slice(offset, end);
+}
+
 // Transcript cursors use a one-based entry and a UTF-16 offset. Image
 // attachments are represented by name, so a read never expands their bytes.
 export function readPage(session, entry = 1, offset = 0) {
@@ -76,9 +113,7 @@ export function readPage(session, entry = 1, offset = 0) {
   const text = [message?.role || row.role, row.problem, entryText(row) || row.html, message?.reasoning_content,
     message?.tool_calls && JSON.stringify(message.tool_calls)].filter(Boolean).join("\n");
   if (offset >= text.length) throw Error("Offset outside entry");
-  let end = Math.min(offset + 2048, text.length);
-  if (text.codePointAt(end - 1) > 0xffff) --end;
-  const part = text.slice(offset, end);
+  const part = excerpt(text, offset, 2048);
   const next = offset + part.length < text.length
     ? entry + "." + (offset + part.length)
     : entry < session.entries.length ? entry + 1 : 0;
@@ -119,10 +154,9 @@ export function agentReply(session) {
 export function acceptMail(session) {
   if (session.working) return;
   const mail = session.inbox.splice(0);
-  const input = {
-    message: { role: "user", content: mail.map((m) => mailPart(m.text)) },
-    mail: mail.map((m) => m.id),
-  };
+  const input = { mail: mail.map((m) => m.id) };
+  const content = mail.map((m) => mailPart(receiveImages(m, input, session.entries.length + 1)));
+  input.message = { role: "user", content };
   resumeWait(session, input);
   session.entries.push(input);
   session.working = true;
@@ -221,7 +255,10 @@ export function agentSessions({ load, save, kick, presets, model }) {
     const target = await get(/^[0-9a-f]{32}$/.test(match[1]) ? match[1] : namedId(source, match[1]));
     if (!target || target.project !== source.project || family(target) !== family(source))
       throw Error("Session outside this family");
-    if (name === "read_session") return readPage(target, +match[2] || target.entries.length || 1, +match[3] || 0);
+    if (name === "read_session") {
+      const packet = imagePacket(target, readPage(target, +match[2] || target.entries.length || 1, +match[3] || 0));
+      return packet.refs ? packet : packet.text;
+    }
     if (match[2]) throw Error("Send without a cursor");
     if (target.id === source.id) throw Error("Cannot message self");
     if (!target.settings.agents) throw Error("Agent messages disabled");
@@ -231,7 +268,7 @@ export function agentSessions({ load, save, kick, presets, model }) {
 
   async function finish(session, reply) {
     if (session.reportTo) {
-      const summary = (reply.problem || entryText(reply)).slice(0, 480);
+      const summary = excerpt(reply.problem || entryText(reply), 0, 480);
       const parent = await get(session.reportTo);
       if (parent) await deliver(parent, session, summary + "\n" + address(session) + "#" + session.entries.length, "report");
       else session.entries.push({ role: "assistant", problem: "Parent chat deleted" });

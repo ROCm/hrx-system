@@ -3,8 +3,8 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import { acceptMail, address, agentEventLabel, agentPending, agentReceipt, agentReply, agentSessions, readPage, resumeWait, waitEnds } from "../agents.js";
-import { mailEnvelope, restoreMail } from "../content.js";
+import { acceptMail, address, agentEventLabel, agentPending, agentReceipt, agentReply, agentSessions, readPage, receiveImages, resumeWait, waitEnds } from "../agents.js";
+import { mailEnvelope, referencedImage, restoreMail } from "../content.js";
 import { emptySession } from "../storage.js";
 import { messages } from "../wire.js";
 
@@ -253,4 +253,46 @@ test("parked waits end at one accepted input and retain both endpoints across hi
   resumeWait(root, human);
   assert(Number.isSafeInteger(human.wokeAt));
   assert.equal(root.working, true);
+});
+
+test("concurrent mail, read, and forwarded images use each recipient's own ordinals", async () => {
+  const { root, open } = workspace(), agents = open();
+  const children = await Promise.all(["ink", "paint"].map(async (id) => {
+    await agents.invoke(root, "spawn_agent", { id, task: "Illustrate" }, id);
+    const child = await agents.get(root.id + "." + id);
+    child.entries.push({ image: new Blob([id], { type: "image/png" }),
+      message: { role: "tool", content: "loom:image/2" } });
+    return child;
+  }));
+  const send = (sender, session, message) => agents.invoke(sender, "send_message", { session, message }, "handoff");
+  await Promise.all(children.map((c) => send(c, address(root), "loom:image/2 twice: loom:image/2.")));
+  root.entries.push({ image: new Blob(["parent"]) });
+  acceptMail(root);
+  const input = root.entries.at(-1), [request] = await messages([input]);
+  assert.equal(input.images.length, 2);
+  for (const [i, part] of input.message.content.entries()) {
+    const sender = mailEnvelope.exec(part.text)[1], uri = "loom:image/2." + (i + 1);
+    assert(part.text.endsWith(uri + " twice: " + uri + "."));
+    assert.equal(await referencedImage(root.entries, uri).text(), sender);
+  }
+  assert(!request.content.includes("data:"));
+  const read = await agents.invoke(children[0], "read_session", { session: address(root) + "#2" });
+  const receipt = {};
+  const readText = receiveImages(read, receipt, children[0].entries.push(receipt));
+  assert.match(readText, /loom:image\/3\.2/);
+  await send(root, address(children[1]), "loom:image/2.1, loom:image/999.");
+  children[1].working = false;
+  acceptMail(children[1]);
+  const forwarded = children[1].entries.at(-1);
+  assert.match(forwarded.message.content[0].text, /loom:image\/3\.1, \[Missing image at loom:chat\/.+#999\]/);
+  assert.equal(await forwarded.images[0].text(), await input.images[0].text());
+});
+
+test("a transcript cursor cannot turn a clipped image URI into a shorter ordinal", () => {
+  const chat = emptySession("local");
+  chat.entries.push({ role: "assistant", text: "x".repeat(2029) + " loom:image/1234.78." });
+  const first = readPage(chat);
+  assert(!first.includes("loom:image"));
+  const offset = Number(first.match(/#1\.(\d+)$/)[1]);
+  assert.equal(readPage(chat, 1, offset), "loom:image/1234.78.");
 });
