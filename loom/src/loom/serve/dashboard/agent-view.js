@@ -69,10 +69,10 @@ export function showWaitClocks(transcript, ends) {
 // Request sampling belongs to the turn. A visible family row paints the same
 // samples; leaving a family drops its views without retaining its transcripts.
 export function familyActivity(resident, running, open) {
-  const box = byId("family-activity"), list = box?.firstElementChild;
+  const box = byId("family-activity"), list = box?.lastElementChild;
   const visible = new Map(), sampling = new WeakMap();
   const calls = new WeakMap(), recent = new Map();
-  let firstIdle;
+  let firstInactive;
   function rank(peer) {
     const session = resident.get(peer.id);
     if (session && (running(session) || calls.get(session)?.size)) return 0;
@@ -98,13 +98,16 @@ export function familyActivity(resident, running, open) {
     row.node.classList.toggle("idle", state === 3);
   }
   return {
-    activeHeight() {
-      return firstIdle ? Math.min(list.clientHeight, Math.max(0, firstIdle.offsetTop - list.scrollTop)) : list.clientHeight;
+    list,
+    bottom(transcript) {
+      const end = (box.hidden ? transcript : list).getBoundingClientRect().bottom;
+      return firstInactive ? Math.min(end, firstInactive.getBoundingClientRect().top) : end;
     },
     draw(peers, selected) {
       const rows = activityRows(peers, selected, rank);
       const retained = new Set();
-      firstIdle = undefined;
+      firstInactive = undefined;
+      let active = 0;
       box.hidden = !rows.length;
       for (const [i, [peer, state]] of rows.entries()) {
         retained.add(peer.id);
@@ -121,10 +124,12 @@ export function familyActivity(resident, running, open) {
         row.name.textContent = peer.title;
         row.task.textContent = peer.task && peer.task !== peer.title ? " · " + peer.task : "";
         row.node.title = [peer.title, peer.task, address(peer)].filter(Boolean).join("\n");
-        if (state === 3) firstIdle ??= row.node;
+        if (state < 2) ++active;
+        else firstInactive ??= row.node;
         paint(row, resident.get(peer.id), state);
         if (list.children[i] !== row.node) list.insertBefore(row.node, list.children[i] || null);
       }
+      box.firstElementChild.textContent = "Subagents · " + active + " active";
       for (const [id, row] of visible) if (!retained.has(id)) {
         row.node.remove();
         visible.delete(id);

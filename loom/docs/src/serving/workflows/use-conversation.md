@@ -90,12 +90,16 @@ Use 1–31 ASCII characters, starting with a letter or digit. Later characters
 can also be periods, underscores, or hyphens. A second spawn claiming an
 occupied name returns an error. Separate chat families can reuse names.
 Omit `id` to get an automatically generated address.
-At the end of the transcript, each agent row shows its chat name, current
+The **Subagents** divider marks the end of the messages and shows how many
+agents are active. Each row shows its chat name, current
 activity, and a short excerpt of its assignment when available. Live replies
 share their sparkline and token rate with the row. Parked agents show
 **Waiting for mail**. New messages appear above the list. Auto-scroll follows
-the working and waiting agents. Scroll farther to see up to four recent idle
-agents. Drag the list's lower-right corner to change its height, or focus
+working and queued agents as they wake. When they park or finish, they move
+below the follow position. Scroll down to inspect waiting agents and up to
+four recent idle agents. Reading older messages or scrolling inside the list
+keeps your place. The list grows to fit active rows up to 35% of the
+transcript height. Drag its lower-right corner to set a smaller limit, or focus
 the list and use the up and down arrow keys. **Home** resets the height.
 The browser remembers your choice for this server. Incognito keeps it in the tab.
 

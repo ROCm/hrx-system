@@ -465,12 +465,15 @@ function drawToolCalls(row, entry, pending) {
     row.insertBefore(box, row.querySelector(":scope > .reply-stats"));
   }
 }
-// Follow through active agents. Idle rows are reachable by scrolling beyond
-// this point, and reading either side of it leaves the reader in control.
+// Keep following across layout changes until the reader moves. Parked and
+// idle rows remain reachable below the last active row.
+let followedTop;
 function latestPosition() {
-  return Math.max(0, transcript.offsetHeight + activity.activeHeight() - viewport.clientHeight);
+  return Math.max(0, viewport.scrollTop + activity.bottom(transcript) - viewport.getBoundingClientRect().bottom);
 }
 function followingLatest() {
+  if (activity.list.scrollTop) return false;
+  if (viewport.scrollTop === followedTop) return true;
   const distance = latestPosition() - viewport.scrollTop;
   return distance >= -1 && distance < 36;
 }
@@ -534,7 +537,9 @@ function turnActions(entry, index) {
   return actions;
 }
 function showLatest() {
+  activity.list.scrollTop = 0;
   viewport.scrollTop = latestPosition();
+  followedTop = viewport.scrollTop;
 }
 function appendReply(row, follow = followingLatest()) {
   transcript.append(row);
@@ -1837,6 +1842,9 @@ async function restoreLocation(initialize = false) {
 }
 
 export function openConversation() {
+  viewport.onscroll = () => {
+    if (viewport.scrollTop !== followedTop) followedTop = undefined;
+  };
   for (const [name, id, run] of [
     ["/export", "export-chat", exportChat],
     ["/compact", "compact", compactChat],
