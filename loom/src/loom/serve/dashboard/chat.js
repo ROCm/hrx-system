@@ -213,11 +213,14 @@ async function projectMenu(selected) {
 }
 const lastUserTurn = () => thread.entries.findLastIndex(isUserTurn);
 function controls() {
-  if (!active && requestedPeer) {
+  // A manual tool can hand the workspace directly to its automatic reply.
+  // Let that promise continuation claim its turn before consuming navigation.
+  if (!active && requestedPeer) setTimeout(() => {
+    if (active || !requestedPeer) return;
     const id = requestedPeer;
     requestedPeer = undefined;
-    queueMicrotask(() => switchChat(id));
-  }
+    switchChat(id);
+  });
   const model = selectedModel(),
     route = model?.loom.endpoint;
   const busy = Boolean(operation()),
