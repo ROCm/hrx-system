@@ -100,8 +100,9 @@ opens the selected agent when the operation finishes.
 
 Choose **Agents (N)…** in the chat picker to see this chat's agents, including
 agents they spawned. Search by name or ID and open a transcript to inspect it,
-answer a pending tool call, or stop that agent. The **Agent of** link returns
-to the family's chat. Pin an agent for direct access from the chat picker.
+answer a pending tool call, or stop that agent. Browser **Back** and **Forward**
+retrace the chats you visit. The **Agent of** link goes directly to the
+family's chat. Pin an agent for direct access from the chat picker.
 Agent calls and incoming mail each occupy one expandable line. Delivery and
 wait receipts fit on one line. A parked wait shows elapsed time until the next
 accepted input, and the completed duration stays in the transcript and export.

@@ -48,7 +48,7 @@ import {
   toolOutput,
 } from "./view.js";
 import { microphone, speak, record, transcribe } from "./audio.js";
-import { incognito, setConversationLocation } from "./topbar.js";
+import { conversationLocation, incognito, setConversationLocation } from "./topbar.js";
 import {
   attachment, editable, entryContent, entryText, imageReference, isUserTurn, mailEnvelope, namePastedImages, partName,
 } from "./content.js";
@@ -83,6 +83,7 @@ const recognizer = byId("recognizer");
 const mic = byId("mic");
 const sendButton = byId("send");
 const composer = byId("compose");
+const workspace = document.querySelector("main");
 const inspectorToggle = byId("inspector-toggle");
 const chat = "/v1/chat/completions";
 const isChatModel = (model) => model?.loom?.endpoint === chat;
@@ -121,17 +122,17 @@ function guarded(work) {
       .then(() => work(...args))
       .catch((error) => notice(error.message, true));
 }
-function newThread() {
-  return emptySession(project?.id, project?.settings);
+function newThread(id) {
+  return emptySession(project.id, project.settings, id);
 }
 async function remember(selected = thread) {
+  const first = incognito ? !privateChats.has(selected.id) : !selected.revision;
   if (incognito) {
     selected.updated = Date.now();
     privateChats.set(selected.id, selected);
-    return;
-  }
-  await saveSession(database, selected);
-  if (thread === selected) setConversationLocation("#session/" + selected.id);
+  } else await saveSession(database, selected);
+  if (first && thread === selected && conversationLocation().id === selected.id)
+    setConversationLocation(selected.id, undefined, true);
 }
 const load = (id) => incognito ? privateChats.get(id) : readSession(database, id);
 async function projectPresets(session) {
@@ -146,7 +147,7 @@ const agents = agentSessions({
   },
 });
 const workers = new Map(), liveRows = new WeakMap();
-let requestedPeer;
+let requestedPeer, traversing = false;
 const activity = familyActivity(agents.live, (session) => workers.has(session) || (session === thread && !!active), (id) => {
   if (!active) return switchChat(id);
   requestedPeer = id;
@@ -215,8 +216,10 @@ const lastUserTurn = () => thread.entries.findLastIndex(isUserTurn);
 function controls() {
   // A manual tool can hand the workspace directly to its automatic reply.
   // Let that promise continuation claim its turn before consuming navigation.
-  if (!active && requestedPeer) setTimeout(() => {
-    if (active || !requestedPeer) return;
+  if (!active && !workspace.inert && (traversing || requestedPeer)) setTimeout(() => {
+    if (active) return;
+    if (traversing) return workspaceAction(restoreLocation)();
+    if (!requestedPeer) return;
     const id = requestedPeer;
     requestedPeer = undefined;
     switchChat(id);
@@ -932,7 +935,7 @@ function acceptsFiles(model) {
 function composerDraft() {
   return { text: prompt.value, files: attachments, project: thread.project };
 }
-function selectThread(value, draft = drafts.get(value.id)) {
+function selectThread(value, draft = drafts.get(value.id), replace = false) {
   inspectorToggle.ariaExpanded = "false";
   if (thread && thread !== value && (prompt.value || attachments.length))
     drafts.set(thread.id, composerDraft());
@@ -940,9 +943,8 @@ function selectThread(value, draft = drafts.get(value.id)) {
   if (thread !== value) releaseIdle(thread);
   thread = value;
   agents.live.set(value.id, value);
-  if (!incognito) {
-    setConversationLocation(value.revision ? "#session/" + value.id : "#project/" + project.id);
-  }
+  const saved = incognito ? privateChats.has(value.id) : value.revision;
+  if (!traversing) setConversationLocation(value.id, saved ? undefined : project.id, replace);
   if (catalog.has(value.model)) models.value = value.model;
   else if (
     value.importedCount &&
@@ -1733,7 +1735,7 @@ const deleteSelected = workspaceAction(async (projectId, chatId, message) => {
   const next = chatId && adjacent && await getChat(adjacent);
   if (next?.title === thread.title)
     message += " · Now showing " + chatTitle(next);
-  selectThread(next || newThread());
+  selectThread(next || newThread(), undefined, true);
   for (const [id, draft] of drafts)
     if (chatId ? id === chatId : draft.project === projectId) drafts.delete(id);
   notice(message);
@@ -1784,6 +1786,26 @@ const attachFiles = workspaceAction(async (files, paste) => {
   showFiles();
   notice();
 });
+
+async function restoreLocation(initialize = false) {
+  traversing = false;
+  const { id, project: owner } = conversationLocation();
+  let selected = id && await getChat(id);
+  const projectId = selected?.project || owner || "local";
+  if (!incognito && project?.id !== projectId) await projectMenu(projectId);
+  const missing = owner ? owner !== project.id && "project" : id && !selected && "chat";
+  selected ||= newThread(owner === project.id ? id : undefined);
+  if (initialize) {
+    thread = selected;
+    await loadMcp(database);
+    await discover();
+  }
+  // Back can be pressed again while IndexedDB reads the previous visit.
+  if (traversing) return;
+  selectThread(selected, undefined, true);
+  await restoreChat();
+  if (missing) notice("Deleted " + missing);
+}
 
 export function openConversation() {
   for (const [name, id, run] of [
@@ -1957,34 +1979,23 @@ export function openConversation() {
       }
     }
   });
+  addEventListener("popstate", () => {
+    traversing = true;
+    requestedPeer = undefined;
+    if (!workspace.inert) controls();
+  });
   guarded(async () => {
-    let missing;
     if (incognito) {
       project = { id: "private", name: "Incognito", settings: {} };
-      document.querySelector("main").spellcheck = false;
+      workspace.spellcheck = false;
       for (const field of document.querySelectorAll("input, textarea")) field.autocomplete = "off";
       for (const key of ["project-picker", "defaults"]) byId(key).hidden = true;
-      thread = newThread();
-    } else {
-      database = await openWorkspace();
-      const [kind, id] = location.hash.slice(1).split("/");
-      if (kind === "session" && id) {
-        thread = await readSession(database, id);
-        if (!thread) missing = "chat";
-      }
-      await projectMenu(thread?.project ?? (kind === "project" ? id : "local"));
-      if (kind === "project" && id && id !== project.id) missing = "project";
-      thread ??= newThread();
-    }
-    await loadMcp(database);
-    await discover();
-    selectThread(thread);
-    await restoreChat();
+    } else database = await openWorkspace();
+    await restoreLocation(true);
     if (incognito) notice("Incognito · this tab only");
-    if (missing) notice("Deleted " + missing);
-    const main = document.querySelector("main");
-    main.inert = false;
-    main.ariaBusy = "false";
+    workspace.inert = false;
+    workspace.ariaBusy = "false";
+    if (traversing) controls();
     if (!incognito) await releaseDeletedPins();
   })();
   window.addEventListener("pagehide", () => {

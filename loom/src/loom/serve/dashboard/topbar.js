@@ -1,6 +1,8 @@
 // Copyright 2026 The IREE Authors
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
+import { identity } from "./storage.js";
+
 // Mount one trusted page before its modules bind their controls.
 export const conversation = location.pathname.endsWith("/chat.html");
 const page = conversation ? "chat" : "telemetry";
@@ -44,7 +46,27 @@ if (incognito) {
   }
 }
 
-export function setConversationLocation(fragment) {
-  history.replaceState(null, "", fragment);
+// A private visit leaves only an opaque key in browser history. Reloading
+// drops the lookup along with the transcripts and unsent composer drafts.
+const privateVisits = new Map();
+export function conversationLocation() {
+  if (incognito) return privateVisits.get(history.state) || {};
+  const [kind, id] = location.hash.slice(1).split("/");
+  if (kind === "project") return { project: id, id: history.state?.draft };
+  return kind === "session" ? { id } : {};
+}
+
+export function setConversationLocation(id, project, replace) {
+  const current = conversationLocation();
+  const method = replace ? "replaceState" : "pushState";
+  const fragment = project ? "#project/" + project : "#session/" + id;
+  if (id !== current.id || project !== current.project) {
+    if (incognito) {
+      const key = replace && privateVisits.has(history.state) ? history.state : identity();
+      privateVisits.set(key, { id, project });
+      history[method](key, "", location.pathname + location.search);
+    } else history[method](project ? { draft: id } : null, "", fragment);
+  }
+  if (incognito) return;
   for (const link of telemetryLinks) link.hash = fragment;
 }
