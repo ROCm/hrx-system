@@ -296,7 +296,7 @@ function controls() {
   show(isChat, "attach", "token-setting", "tools-setting", "compact-settings", "sampling");
   show(isChat && model.supported_reasoning_levels?.length, "effort-setting");
   show(byId("image-tool").length > 1, "image-tool-setting");
-  show(route === images, "size-setting");
+  show(route === images || (isChat && byId("image-tool").value), "size-setting", "image-options");
   show(canSpeak || canHear, "audio-settings");
   show(isChat && canSpeak, "reader-setting");
   show(route === speech || (isChat && canSpeak), "speed-setting", "voice-setting");
@@ -958,7 +958,7 @@ async function runTool(entry, call, tool, signal, session = thread) {
       summary = argument;
       content = "Received.";
     } else {
-      display.image = await generateImage(display.model, argument, signal);
+      display.image = await generateImage(display.model, argument, signal, entry.settings);
       signal.throwIfAborted();
       display.imagePrompt = argument;
       content = imageReference(session.entries.length + 1);
@@ -1523,7 +1523,7 @@ async function submitTurn(mode = "send", spoken) {
     } else {
       const reply = { role: "assistant", model: model.id, settings: values, stats: turn.stats };
       if (route === images) {
-        reply.image = await generateImage(model.id, text, signal, values);
+        reply.image = await generateImage(model.id, text, signal, values, values.seed);
         reply.imagePrompt = text;
         turn.stats.finish = "image";
       } else {
@@ -1913,6 +1913,7 @@ export function openConversation() {
     else guarded(submitTurn)();
   };
   byId("agents").onchange = byId("compact-tool").onchange = () => redraw();
+  byId("image-tool").onchange = controls;
   byId("mcp").onclick = workspaceAction(async () => {
     const draft = await manageMcp();
     if (!draft) return;

@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { attachment, editable, isUserTurn, namePastedImages } from "../content.js";
 import { events } from "../events.js";
-import { agentArguments, appendCalls, chatChunks, messages, offeredTools, toolArgument, toolChange } from "../wire.js";
+import { agentArguments, appendCalls, chatChunks, generateImage, messages, offeredTools, toolArgument, toolChange } from "../wire.js";
 
 async function collect(stream) {
   const items = [];
@@ -206,4 +206,25 @@ test("generated image receipts address the same saved entry across compaction", 
   assert.equal((await messages(entries.slice(0, 2)))[1].content, "loom:image/2");
   assert.equal((await messages(entries)).at(-1).content, "loom:image/5");
   assert.equal(image.message.content, "Generated image with paint.");
+});
+
+test("image requests preserve adapter strength and use only the image caller's seed", async (t) => {
+  const requests = [];
+  globalThis.document = { baseURI: "http://localhost/dashboard/" };
+  t.after(() => delete globalThis.document);
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    assert.equal(url.pathname, "/v1/images/generations");
+    requests.push(JSON.parse(options.body));
+    return Response.json({ data: [{ b64_json: "AAAA" }] });
+  });
+  const settings = { imageLora: "style", imageScale: "0", size: "384x384", seed: "9007199254740993" };
+  await generateImage("paint", "snow", undefined, settings, settings.seed);
+  await generateImage("paint", "snow", undefined, { ...settings, imageScale: "0.7" });
+  await generateImage("paint", "snow");
+  const base = { model: "paint", prompt: "snow", response_format: "b64_json" };
+  assert.deepEqual(requests, [
+    { ...base, size: settings.size, loras: [{ id: "style", scale: 0 }], seed: settings.seed },
+    { ...base, size: settings.size, loras: [{ id: "style", scale: 0.7 }] },
+    base,
+  ]);
 });

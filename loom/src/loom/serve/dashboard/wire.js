@@ -229,10 +229,9 @@ export const legacyImageReceipt = (entry) =>
   entry.image && entry.message?.content === "Generated image with " + entry.model + ".";
 
 export const imageEndpoint = "/v1/images/generations";
-export async function generateImage(model, prompt, signal, { size, seed } = {}) {
-  const request = { model, prompt, response_format: "b64_json" };
-  if (size) request.size = size;
-  if (seed !== undefined) request.seed = seed;
+export async function generateImage(model, prompt, signal, { size, imageLora, imageScale } = {}, seed) {
+  const request = { model, prompt, size, seed, response_format: "b64_json" };
+  if (imageLora) request.loras = [{ id: imageLora, scale: Number(imageScale ?? 1) }];
   const result = await postJSON(imageEndpoint, request, signal);
   const encoded = result.data?.[0]?.b64_json;
   if (typeof encoded !== "string" || !encoded) throw Error("Missing PNG");

@@ -31,6 +31,11 @@ again to fit it back into the conversation. **Download image** saves the
 original file, including animation. **Copy image** puts a still PNG on
 the clipboard.
 
+Select an image model in the composer or under **Tools → Image generation**
+to reveal its image settings. Enter a registered adapter ID under **Image LoRA**
+and set **LoRA strength**. A blank ID uses the base model. Image tool calls use
+the settings captured when the chat model requested the image.
+
 Open **Inspector** on a narrow screen. **Prompts** holds system instructions
 and a user template with one `{{input}}` placeholder. The composer counts
 the next request with history, attachments, and offered tools. The two
