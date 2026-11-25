@@ -1,15 +1,20 @@
 # Embedded serving dashboard
 
-The dashboard is part of the `loom-serve` executable. Edit the HTML, CSS, and
-JavaScript sources here. The `bundle` build target links ES modules, minifies
-the browser resources, and gzip-compresses each resource independently.
-Conversation and Telemetry share a document and a page module. Each route
-mounts its own HTML template and starts its own subscriptions. The document
-contains the stylesheet authorized by its content security policy's SHA-256
-hash. Workers keep their own entry points and content policies.
-The complete set has a 53 KiB gzip budget. The C embed-data generator puts
-those bytes in the executable. Running the server needs only the executable
-and its normal serving dependencies.
+The complete dashboard has a **50,000-byte** budget across its seven embedded
+gzip responses. This includes Conversation, Telemetry, the unpacker, the
+audio and MCP workers, their shared event reader, and both tool documents.
+The three dashboard page URLs share one HTML body. The server serves the
+embedded bytes directly and uses their hashes as strong HTTP validators.
+
+Edit the ordinary ES modules, stylesheets, and HTML templates here. The
+`bundle` target minifies them and packs the main module, scoped styles, and
+templates in one stream so all three share a compression history.
+The initial document contains the navigation and its theme. A small integer
+range decoder reconstructs the workspace on navigation. Both builds and the
+browser use [the same codec](../../../../../build_tools/serve_web/codec.mjs).
+The native content security policy names the exact decoded script and
+styles by SHA-256. Each page mounts its own template and subscriptions.
+Workers and tool documents keep their own URLs and policies.
 
 Bazel provides the host-side build tools. When building the dashboard with
 CMake, install Node.js and pnpm or Corepack. Both builds use the tool versions

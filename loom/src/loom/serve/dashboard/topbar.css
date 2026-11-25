@@ -20,6 +20,7 @@
   accent-color: var(--accent);
 }
 * { box-sizing: border-box; }
+body { margin: 0; }
 ::selection { background: var(--accent); color: var(--on-accent); }
 ::placeholder { color: var(--dim); opacity: 1; }
 .topbar {

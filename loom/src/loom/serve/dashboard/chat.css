@@ -4,7 +4,7 @@
 }
 [hidden] { display: none !important; }
 html& { overflow: clip; }
-body { margin: 0; height: 100dvh; display: grid; grid-template-rows: auto minmax(0, 1fr); overflow: clip; }
+body { height: 100dvh; display: grid; grid-template-rows: auto minmax(0, 1fr); overflow: clip; }
 .threadbar, .chat-selects, .toolbar, .attachments, #branch { display: flex; align-items: center; gap: .6rem; }
 a { color: var(--accent); text-decoration: none; }
 .caption, .keys, dt, .stamp, #branch, .prompt-label .token-count { color: var(--dim); }

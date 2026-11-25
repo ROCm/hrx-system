@@ -565,7 +565,12 @@ TEST_P(HttpRouterTest, ConversationConfinesExecutableToolContent) {
   };
   const auto chat = policy("/dashboard/chat.html");
   EXPECT_NE(chat.find("style-src 'sha256-"), std::string::npos);
-  EXPECT_NE(chat.find("script-src 'self';"), std::string::npos);
+  EXPECT_NE(chat.find("script-src 'self' 'sha256-"), std::string::npos);
+  for (const char* path : {"/dashboard/", "/dashboard/index.html"}) {
+    const auto telemetry = policy(path);
+    EXPECT_NE(telemetry.find("script-src 'self' 'sha256-"), std::string::npos);
+    EXPECT_EQ(telemetry.find("'unsafe-"), std::string::npos);
+  }
   EXPECT_NE(chat.find("connect-src 'self';"), std::string::npos);
   EXPECT_NE(chat.find("frame-src 'self';"), std::string::npos);
   EXPECT_EQ(chat.find("'unsafe-"), std::string::npos);

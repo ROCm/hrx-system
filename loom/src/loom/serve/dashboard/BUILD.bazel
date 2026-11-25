@@ -62,6 +62,7 @@ loom_generated_source_family(
            ["--page=$(location " + file + ")" for file in _PAGES] +
            ["--scoped=$(location " + file + ")" for file in _SCOPED] + [
         "--style=$(location topbar.css)",
+        "--templates=$(location templates.html)",
     ],
     generator = "//build_tools/serve_web:pack",
     inputs = _ENTRIES + _PAGES + _SCOPED + _WIRE + [
@@ -78,6 +79,7 @@ loom_generated_source_family(
         "settings.js",
         "storage.js",
         "telemetry.js",
+        "templates.html",
         "topbar.css",
         "topbar.js",
         "view.js",

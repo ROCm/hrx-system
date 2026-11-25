@@ -123,8 +123,18 @@ static bool loom_serve_dashboard_matches(
   return matched;
 }
 
-// Only the offline tool documents can execute model-authored content. The
-// conversation itself communicates with the serving origin.
+// Each page admits the exact decoded module, shell sheet, and page sheets.
+// Model-authored code executes only inside the separate tool documents.
+#define LOOM_SERVE_DASHBOARD_PAGE_POLICY                                      \
+  "default-src 'none'; script-src 'self' " LOOM_SERVE_DASHBOARD_SCRIPT_SOURCE \
+  "; style-src " LOOM_SERVE_DASHBOARD_STYLE_SOURCE                            \
+  " " LOOM_SERVE_DASHBOARD_PAGE_STYLE_SOURCE "; connect-src 'self'; "
+
+static const char loom_serve_dashboard_chat_policy[] =
+    LOOM_SERVE_DASHBOARD_PAGE_POLICY
+    "img-src blob:; frame-src 'self'; worker-src 'self'; "
+    "form-action 'none'; base-uri 'none'; frame-ancestors 'none'";
+
 static const char* loom_serve_dashboard_policy(iree_string_view_t path) {
   if (iree_string_view_equal(path, IREE_SV("/dashboard/mcp-worker.js"))) {
     return "default-src 'none'; script-src 'self'; connect-src https: http:";
@@ -137,12 +147,7 @@ static const char* loom_serve_dashboard_policy(iree_string_view_t path) {
            "form-action 'none'; frame-ancestors 'self'; webrtc 'block'";
   }
   if (iree_string_view_equal(path, IREE_SV("/dashboard/chat.html"))) {
-    return "default-src 'none'; script-src 'self'; "
-           "style-src " LOOM_SERVE_DASHBOARD_STYLE_SOURCE
-           "; "
-           "connect-src 'self'; img-src blob:; frame-src 'self'; worker-src "
-           "'self'; "
-           "form-action 'none'; base-uri 'none'; frame-ancestors 'none'";
+    return loom_serve_dashboard_chat_policy;
   }
   if (iree_string_view_equal(path, IREE_SV("/dashboard/preview.html"))) {
     // The shell embeds only an opaque srcdoc. That document inherits this
@@ -152,6 +157,11 @@ static const char* loom_serve_dashboard_policy(iree_string_view_t path) {
            "blob:; "
            "font-src data:; form-action 'none'; base-uri 'none'; "
            "frame-ancestors 'self'; webrtc 'block'";
+  }
+  if (iree_string_view_equal(path, IREE_SV("/dashboard/")) ||
+      iree_string_view_equal(path, IREE_SV("/dashboard/index.html"))) {
+    return LOOM_SERVE_DASHBOARD_PAGE_POLICY
+        "base-uri 'none'; frame-ancestors 'none'";
   }
   return "default-src 'none'; script-src 'self'; "
          "style-src " LOOM_SERVE_DASHBOARD_STYLE_SOURCE
