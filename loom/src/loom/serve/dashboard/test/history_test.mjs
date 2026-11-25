@@ -14,6 +14,8 @@ test("the chat picker stays small as families grow", () => {
     return { ...emptySession("local", {}, family + "." + title), family, title };
   });
   const selected = agents[0], pinned = agents.at(-1);
+  selected.title = "Tree inventory";
+  selected.task = "Count the trees";
   pinned.pinned = true;
   const fork = forkSession(selected, 0, "chat", {});
   fork.parent.action = "retry";
@@ -23,6 +25,9 @@ test("the chat picker stays small as families grow", () => {
   const home = chatHistory(rows, root);
   assert.deepEqual(ids(home.choices), ids([pinned, root, fork, other]));
   assert.deepEqual(ids(home.peers), ids(agents.slice(0, 150)));
+  const [first] = home.peers;
+  assert.equal(first.title, "Tree inventory");
+  assert.equal(first.task, "Count the trees");
   assert(!("settings" in home.peers[0] || "entries" in home.peers[0]));
   const agent = chatHistory(rows, selected);
   assert.deepEqual(ids(agent.choices), [...ids(home.choices), selected.id]);

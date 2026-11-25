@@ -211,7 +211,9 @@ export function agentSessions({ load, save, kick, presets, model }) {
     child.family = family(source);
     child.reportTo = source.id;
     child.named = true;
-    child.title = args.id ?? args.task.slice(0, 64);
+    const task = args.task.trim().replace(/\s+/g, " ").slice(0, 96);
+    child.title = args.id ?? task.slice(0, 64);
+    if (args.id && task !== child.title) child.task = task;
     child.inbox = [mail];
     acceptMail(child);
     // A generated ID needs a journal before the child can run. Named IDs

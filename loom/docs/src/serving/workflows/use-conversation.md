@@ -90,11 +90,17 @@ Use 1–31 ASCII characters, starting with a letter or digit. Later characters
 can also be periods, underscores, or hyphens. A second spawn claiming an
 occupied name returns an error. Separate chat families can reuse names.
 Omit `id` to get an automatically generated address.
-Above the composer, each running agent in the family has a selectable row with
-its current tool or generation phase, sparkline, and token rate. Parked agents
-show **Waiting for mail**. The four most recently active idle agents stay dimmed.
-The rows share the reply's measurements. Watching an agent leaves a parked
-parent asleep. Select a row to open its conversation. During a voice turn,
+At the end of the transcript, each agent row shows its chat name, current
+activity, and a short excerpt of its assignment when available. Live replies
+share their sparkline and token rate with the row. Parked agents show
+**Waiting for mail**. New messages appear above the list. Auto-scroll follows
+the working and waiting agents. Scroll farther to see up to four recent idle
+agents. Drag the list's lower-right corner to change its height, or focus
+the list and use the up and down arrow keys. **Home** resets the height.
+The browser remembers your choice for this server. Incognito keeps it in the tab.
+
+Select a row to open its conversation. Watching an agent leaves a parked
+parent asleep. During a voice turn,
 checkpoint operation, or foreground turn with compaction enabled, the workspace
 opens the selected agent when the operation finishes.
 

@@ -94,6 +94,7 @@ test("a batch can address both named peers before their spawns return", async ()
   assert.equal(scout, "loom:chat/scout");
   assert.equal(review, "loom:chat/Review.v2");
   assert.equal(delivered, "Delivered");
+  assert.equal(rows.get(root.id + ".scout").task, "Contact loom:chat/Review.v2");
   assert.equal(first, "user\nAssigned by " + address(root) + " to " + scout +
     ". Your first final answer will be returned automatically.\n\nContact loom:chat/Review.v2");
   const reviewer = await agents.get(root.id + ".Review.v2");

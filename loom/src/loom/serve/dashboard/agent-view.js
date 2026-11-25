@@ -1,7 +1,7 @@
 // Copyright 2026 The IREE Authors
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-import { agentEventLabel, agentReceipt } from "./agents.js";
+import { address, agentEventLabel, agentReceipt } from "./agents.js";
 import { activityRows, idlePeerLimit } from "./history.js";
 import { meter } from "./reply-stats.js";
 import { byId, button, copyButton, disclosure, element } from "./view.js";
@@ -69,8 +69,10 @@ export function showWaitClocks(transcript, ends) {
 // Request sampling belongs to the turn. A visible family row paints the same
 // samples; leaving a family drops its views without retaining its transcripts.
 export function familyActivity(resident, running, open) {
-  const list = byId("family-activity"), visible = new Map(), sampling = new WeakMap();
+  const box = byId("family-activity"), list = box?.firstElementChild;
+  const visible = new Map(), sampling = new WeakMap();
   const calls = new WeakMap(), recent = new Map();
+  let firstIdle;
   function rank(peer) {
     const session = resident.get(peer.id);
     if (session && (running(session) || calls.get(session)?.size)) return 0;
@@ -84,32 +86,42 @@ export function familyActivity(resident, running, open) {
     if (changed) {
       row.stats = stats;
       row.view = meter(row.stats, "span");
-      row.node.replaceChildren(row.name, row.phase, row.view.node);
+      row.node.replaceChildren(row.label, row.view.node);
     }
     const live = state === 0 ? current?.live : undefined;
     if (changed || live || row.live) row.view.paint(live);
     row.live = !!live;
     const tools = calls.get(session);
     row.phase.textContent = tools?.size
-      ? [...new Set([...tools].map((call) => call.function.name))].join(" · ")
+      ? [...new Set([...tools].map((call) => call.function.name.replaceAll("_", " ")))].join(" · ")
       : live?.phase || ["Working", "Pending", "Waiting for mail", "Idle"][state];
     row.node.classList.toggle("idle", state === 3);
   }
   return {
+    activeHeight() {
+      return firstIdle ? Math.min(list.clientHeight, Math.max(0, firstIdle.offsetTop - list.scrollTop)) : list.clientHeight;
+    },
     draw(peers, selected) {
       const rows = activityRows(peers, selected, rank);
       const retained = new Set();
+      firstIdle = undefined;
+      box.hidden = !rows.length;
       for (const [i, [peer, state]] of rows.entries()) {
         retained.add(peer.id);
         let row = visible.get(peer.id);
         if (!row) {
-          const node = button("", () => open(peer.id));
-          const name = element("b"), phase = element("span");
-          node.append(name, phase);
-          row = { id: peer.id, node, name, phase };
+          const node = button("", () => open(peer.id), "agent-peer");
+          const label = element("span", undefined, "agent-label");
+          const name = element("b"), phase = element("span"), task = element("span");
+          label.append(name, " · ", phase, task);
+          node.append(label);
+          row = { id: peer.id, node, label, name, phase, task };
           visible.set(peer.id, row);
         }
-        row.name.textContent = peer.id.slice(33) || peer.title;
+        row.name.textContent = peer.title;
+        row.task.textContent = peer.task && peer.task !== peer.title ? " · " + peer.task : "";
+        row.node.title = [peer.title, peer.task, address(peer)].filter(Boolean).join("\n");
+        if (state === 3) firstIdle ??= row.node;
         paint(row, resident.get(peer.id), state);
         if (list.children[i] !== row.node) list.insertBefore(row.node, list.children[i] || null);
       }

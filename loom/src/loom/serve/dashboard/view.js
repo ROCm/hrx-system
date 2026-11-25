@@ -79,25 +79,27 @@ export function toolOutput(text) {
 // Disclosure state belongs to this view. Opening a fenced document starts its scripts.
 const openFences = new WeakMap();
 
-function resizeGrip(box, layout) {
+// A height limit resizes a naturally sized list. Previews have two fixed axes.
+export function resizeGrip(box, layout, heightLimit) {
   box.tabIndex = 0;
-  box.role = "group";
-  box.ariaLabel = "Arrow keys resize. Home resets.";
+  box.ariaDescription = "Arrow keys resize. Home resets.";
   let previous = layout.size || {};
-  const axes = ["width", "height"];
-  for (const axis of axes) if (previous[axis]) box.style[axis] = previous[axis] + "px";
+  const axes = heightLimit ? ["height"] : ["width", "height"];
+  const get = (axis) => box.style.getPropertyValue(heightLimit || axis);
+  const set = (axis, value) => box.style.setProperty(heightLimit || axis, value);
+  for (const axis of axes) set(axis, previous[axis] ? previous[axis] + "px" : "");
   function commitSize() {
     const bounds = box.getBoundingClientRect();
     if (!bounds.width || !bounds.height) return;
     const size = {};
     for (const axis of axes)
-      if (box.style[axis]) {
+      if (get(axis)) {
         // An untouched axis keeps its preference even on a narrower display.
-        size[axis] =
-          parseFloat(box.style[axis]) === previous[axis]
-            ? previous[axis]
-            : Math.round(bounds[axis]);
-        box.style[axis] = size[axis] + "px";
+        // A list's chosen limit can also exceed its current row count.
+        const requested = parseFloat(get(axis));
+        size[axis] = requested === previous[axis] ? requested
+          : Math.round(heightLimit ? Math.max(requested, bounds[axis]) : bounds[axis]);
+        set(axis, size[axis] + "px");
       }
     if (size.width === previous.width && size.height === previous.height) return;
     previous = size;
@@ -106,11 +108,12 @@ function resizeGrip(box, layout) {
   box.onkeydown = (event) => {
     if (event.target !== box || event.ctrlKey || event.altKey || event.metaKey) return;
     const { key } = event;
-    if (key === "Home") box.style.cssText = "";
-    else if (key === "ArrowLeft" || key === "ArrowRight")
-      box.style.width = Math.max(0, box.offsetWidth + (key === "ArrowLeft" ? -32 : 32)) + "px";
+    if (key === "Home") {
+      for (const axis of axes) set(axis, "");
+    } else if (!heightLimit && (key === "ArrowLeft" || key === "ArrowRight"))
+      set("width", Math.max(0, box.offsetWidth + (key === "ArrowLeft" ? -32 : 32)) + "px");
     else if (key === "ArrowUp" || key === "ArrowDown")
-      box.style.height = Math.max(0, box.offsetHeight + (key === "ArrowUp" ? -32 : 32)) + "px";
+      set("height", Math.max(0, box.offsetHeight + (key === "ArrowUp" ? -32 : 32)) + "px");
     else return;
     commitSize();
     event.preventDefault();
@@ -124,7 +127,7 @@ function resizeGrip(box, layout) {
     const { pointerId, clientX, clientY } = down;
     const width = box.offsetWidth,
       height = box.offsetHeight;
-    const original = { width: box.style.width, height: box.style.height };
+    const originalWidth = !heightLimit && get("width"), originalHeight = get("height");
     const drag = new AbortController(),
       options = { signal: drag.signal, capture: true };
     const end = () => {
@@ -139,8 +142,8 @@ function resizeGrip(box, layout) {
       if (grip.isConnected && (released || (event.type === "pointermove" && event.buttons & 1))) {
         const dx = event.clientX - clientX,
           dy = event.clientY - clientY;
-        box.style.width = dx ? Math.max(0, width + dx) + "px" : original.width;
-        box.style.height = dy ? Math.max(0, height + dy) + "px" : original.height;
+        if (!heightLimit) set("width", dx ? Math.max(0, width + dx) + "px" : originalWidth);
+        set("height", dy ? Math.max(0, height + dy) + "px" : originalHeight);
         if (!released) return;
       }
       end();
@@ -158,6 +161,8 @@ function resizeGrip(box, layout) {
 
 export function preview(html, layout) {
   const box = element("div", undefined, "preview-box");
+  box.role = "group";
+  box.ariaLabel = "HTML preview";
   const frame = element("iframe", undefined, "preview");
   frame.ariaLabel = "HTML preview";
   frame.referrerPolicy = "no-referrer";

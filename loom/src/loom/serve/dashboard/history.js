@@ -4,8 +4,8 @@
 // The picker retains navigation fields. Model settings, queued messages, and
 // private transcripts belong to the workspace and can dwarf a fleet's titles.
 export function chatHistory(headers, { id, family = id } = {}, previous) {
-  const rows = headers.map(({ id, title, family, pinned, parent, checkpoint, working, inbox, updated }) => ({
-    id, title, family, pinned, parent, working, updated, queued: !!inbox?.length,
+  const rows = headers.map(({ id, title, task, family, pinned, parent, checkpoint, working, inbox, updated }) => ({
+    id, title, task, family, pinned, parent, working, updated, queued: !!inbox?.length,
     checkpoint: checkpoint && !checkpoint.error,
   }));
   const labels = new Map();

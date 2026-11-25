@@ -45,6 +45,7 @@ import {
   formatted,
   preview,
   releaseURLs,
+  resizeGrip,
   toolOutput,
 } from "./view.js";
 import { microphone, speak, record, transcribe } from "./audio.js";
@@ -73,7 +74,7 @@ import {
 } from "./storage.js";
 import { chatSettings, restoreSettings, samplingKeys, settings, userText } from "./settings.js";
 
-const transcript = byId("transcript"),
+const viewport = byId("conversation-log"), transcript = byId("transcript"),
   prompt = byId("prompt"),
   models = byId("model"),
   threads = byId("threads"),
@@ -160,7 +161,7 @@ function releaseIdle(session) {
 }
 function update(session) {
   if (session === thread) redraw();
-  else activity.draw(chats.peers, thread);
+  else drawActivity();
 }
 
 function chatTitle(row) {
@@ -176,7 +177,7 @@ async function historyMenu() {
   if (thread !== selected) return;
   rows.sort(chatOrder);
   chats = chatHistory(rows, thread, chats.labels);
-  activity.draw(chats.peers, thread);
+  drawActivity();
   const peers = byId("agent-chats");
   peers.hidden = !chats.peers.length;
   peers.textContent = "Agents (" + chats.peers.length + ")…";
@@ -211,6 +212,23 @@ async function projectMenu(selected) {
   options.sort((a, b) => a.name.localeCompare(b.name));
   selectChoices(options.map((item) => [item.name, item.id]), byId("project-list"));
   byId("projects").value = project.id;
+}
+function sizeActivity() {
+  const box = byId("family-activity");
+  const key = "loom-activity-height@" + endpoint("/").pathname;
+  function preference(work) {
+    if (incognito) return;
+    try {
+      return work(localStorage);
+    } catch (error) {
+      notice("Agent list size · " + error.message, true);
+    }
+  }
+  const height = Number(preference((store) => store.getItem(key)));
+  box.append(resizeGrip(box, {
+    size: { height: Number.isSafeInteger(height) && height > 0 ? height : undefined },
+    save: (size) => preference((store) => size ? store.setItem(key, size.height) : store.removeItem(key)),
+  }, "--activity-height"));
 }
 const lastUserTurn = () => thread.entries.findLastIndex(isUserTurn);
 function controls() {
@@ -447,8 +465,19 @@ function drawToolCalls(row, entry, pending) {
     row.insertBefore(box, row.querySelector(":scope > .reply-stats"));
   }
 }
+// Follow through active agents. Idle rows are reachable by scrolling beyond
+// this point, and reading either side of it leaves the reader in control.
+function latestPosition() {
+  return Math.max(0, transcript.offsetHeight + activity.activeHeight() - viewport.clientHeight);
+}
 function followingLatest() {
-  return transcript.scrollHeight - transcript.clientHeight - transcript.scrollTop < 36;
+  const distance = latestPosition() - viewport.scrollTop;
+  return distance >= -1 && distance < 36;
+}
+function drawActivity() {
+  const follow = followingLatest();
+  activity.draw(chats.peers, thread);
+  if (follow) showLatest();
 }
 function comparisonRow(answer, stats, original, index) {
   if (!original) return answer;
@@ -505,7 +534,7 @@ function turnActions(entry, index) {
   return actions;
 }
 function showLatest() {
-  transcript.scrollTop = transcript.scrollHeight;
+  viewport.scrollTop = latestPosition();
 }
 function appendReply(row, follow = followingLatest()) {
   transcript.append(row);
@@ -1992,6 +2021,8 @@ export function openConversation() {
       for (const key of ["project-picker", "defaults"]) byId(key).hidden = true;
     } else database = await openWorkspace();
     await restoreLocation(true);
+    sizeActivity();
+    showLatest();
     if (incognito) notice("Incognito · this tab only");
     workspace.inert = false;
     workspace.ariaBusy = "false";
