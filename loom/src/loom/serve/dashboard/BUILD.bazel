@@ -19,7 +19,6 @@ _ENTRIES = [
 ]
 
 _PAGES = [
-    "chat.html",
     "code.html",
     "index.html",
     "preview.html",
@@ -30,10 +29,7 @@ _SCOPED = [
     "telemetry.css",
 ]
 
-_ASSETS = _ENTRIES + _PAGES + [
-    "events.js",
-    "style.css",
-]
+_ASSETS = _ENTRIES + _PAGES + ["events.js"]
 
 _WIRE = [
     "content.js",
@@ -92,8 +88,8 @@ loom_generated_source_family(
 loom_py_test(
     name = "bundle_test",
     srcs = ["bundle_test.py"],
-    args = ["$(location :gzip/" + asset + ")" for asset in _ASSETS],
-    data = [":gzip/" + asset for asset in _ASSETS],
+    args = ["$(location :etags.h)"] + ["$(location :gzip/" + asset + ")" for asset in _ASSETS],
+    data = [":etags.h"] + [":gzip/" + asset for asset in _ASSETS],
     main = "bundle_test.py",
 )
 

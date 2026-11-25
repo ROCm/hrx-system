@@ -72,7 +72,12 @@ for (const file of [...values.scoped, ...values.style]) {
   const page = path.basename(file, ".css");
   sheets.push(values.scoped.includes(file) ? `:where(.${page}){${css.styles}}` : css.styles);
 }
-assets.set("style.css", sheets.join("\n"));
+// The two routes share one document. Its policy admits exactly this sheet.
+const style = sheets.join("\n");
+const workspace = assets.get("index.html");
+if (!workspace.includes("<style></style>")) throw new Error("Missing dashboard stylesheet slot");
+assets.set("index.html", workspace.replace("<style></style>", () => "<style>" + style + "</style>"));
+const styleHash = createHash("sha256").update(style).digest("base64");
 
 // The output list is also the native server's resource table. A new or
 // missing module must change the declared inputs to the embed action.
@@ -97,5 +102,8 @@ if (total >= 50000)
 // The embed-data generator consumes the same ordered list of files.
 await writeFile(
   values.etags,
-  ["static const char loom_serve_dashboard_etags[][23] = {", ...etags, "};", ""].join("\n"),
+  [
+    `#define LOOM_SERVE_DASHBOARD_STYLE_SOURCE "'sha256-${styleHash}'"`,
+    "static const char loom_serve_dashboard_etags[][23] = {", ...etags, "};", "",
+  ].join("\n"),
 );

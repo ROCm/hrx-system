@@ -484,7 +484,7 @@ TEST_P(HttpRouterTest, DashboardAssetsUseTheExistingCarrierAndRelativePaths) {
   for (const auto& [path, type, name] :
        {std::tuple{"/dashboard/", "text/html", "index.html"},
         std::tuple{"/dashboard/index.html", "text/html", "index.html"},
-        std::tuple{"/dashboard/style.css?v=2", "text/css", "style.css"},
+        std::tuple{"/dashboard/chat.html?v=2", "text/html", "index.html"},
         std::tuple{"/dashboard/app.js", "text/javascript", "app.js"}}) {
     SCOPED_TRACE(path);
     const auto response = Read(Send("GET", path));
@@ -564,6 +564,7 @@ TEST_P(HttpRouterTest, ConversationConfinesExecutableToolContent) {
     return response.substr(first, response.find("\r\n", first) - first);
   };
   const auto chat = policy("/dashboard/chat.html");
+  EXPECT_NE(chat.find("style-src 'sha256-"), std::string::npos);
   EXPECT_NE(chat.find("script-src 'self';"), std::string::npos);
   EXPECT_NE(chat.find("connect-src 'self';"), std::string::npos);
   EXPECT_NE(chat.find("frame-src 'self';"), std::string::npos);

@@ -1,6 +1,15 @@
 // Copyright 2026 The IREE Authors
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
+// Mount one trusted page before its modules bind their controls.
+export const conversation = location.pathname.endsWith("/chat.html");
+const page = conversation ? "chat" : "telemetry";
+document.documentElement.className = page;
+document.body.append(document.getElementById(page).content);
+const current = document.querySelectorAll(".topbar nav a")[conversation ? 0 : 1];
+current.removeAttribute("href");
+current.ariaCurrent = "page";
+document.title = current.textContent + " · Loom Serve";
 const telemetryLinks = document.querySelectorAll('.topbar a[href="./"]');
 const returnLink = document.querySelector('.topbar nav a[href="chat.html"]');
 const privacy = document.getElementById("privacy");
@@ -17,7 +26,7 @@ export const chartColors = Object.fromEntries(
 
 document.getElementById("endpoint").textContent = location.host;
 if (incognito) {
-  for (const link of document.querySelectorAll(".topbar a")) link.search = "?private";
+  for (const link of document.querySelectorAll(".topbar a[href]")) link.search = "?private";
   privacy.textContent = "Exit incognito";
   privacy.href = "chat.html";
 } else if (returnLink) {

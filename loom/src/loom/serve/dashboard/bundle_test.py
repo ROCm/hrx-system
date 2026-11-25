@@ -3,7 +3,10 @@
 
 """Checks the actual independently negotiable dashboard representations."""
 
+import base64
 import gzip
+import hashlib
+import re
 import sys
 import unittest
 from html.parser import HTMLParser
@@ -38,9 +41,16 @@ class DashboardBundleTest(unittest.TestCase):
                     resources = Resources()
                     resources.feed(source)
                     self.assertLessEqual(resources.references, names)
+                if file.name == "index.html":
+                    (sheet,) = re.findall(r"<style>(.+?)</style>", source, re.DOTALL)
+                    digest = base64.b64encode(
+                        hashlib.sha256(sheet.encode()).digest()
+                    ).decode()
+                    self.assertIn(f"'sha256-{digest}'", self.native_metadata)
         self.assertLess(total, 50_000)
 
 
 if __name__ == "__main__":
-    DashboardBundleTest.files = list(map(Path, sys.argv[1:]))
+    DashboardBundleTest.native_metadata = Path(sys.argv[1]).read_text()
+    DashboardBundleTest.files = list(map(Path, sys.argv[2:]))
     unittest.main(argv=sys.argv[:1])

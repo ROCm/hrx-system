@@ -1,43 +1,147 @@
 <!doctype html>
 <!--! Copyright 2026 The IREE Authors. SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception -->
-<html lang="en" class="telemetry">
-  <head>
-    <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="color-scheme" content="dark" />
-    <title>Telemetry · Loom Serve</title>
-    <link rel="stylesheet" href="style.css" />
-    <script type="module" src="app.js"></script>
-  </head>
-  <body>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
+  <meta name="color-scheme" content="dark">
+  <title>Loom Serve</title>
+  <style></style>
+  <script type="module" src="app.js"></script>
+</head>
+<body>
 <header class="topbar">
   <a class="brand" href="./" aria-label="Loom Serve">loom <span>/ serve</span></a>
-  <nav aria-label="Workspace"><a href="chat.html">Conversation</a><span aria-current="page">Telemetry</span></nav>
+  <nav aria-label="Workspace"><a href="chat.html">Conversation</a><a href="./">Telemetry</a></nav>
   <div class="controls">
-          <span id="connection-dot" class="dot"></span>
-          <span id="connection">Connecting</span>
-          <button id="pause" type="button">Pause</button>
-          <button
-            id="scroll"
-            type="button"
-            aria-pressed="true"
-            title="Freeze chart time"
-          >
-            Scroll on
-          </button>
-          <button
-            id="window"
-            type="button"
-            aria-label="Change chart time range"
-          >
-            30 SEC
-          </button>
-          <time id="clock">—</time>
-        </div>
+    <span id="connection-dot" class="dot"></span>
+    <span id="connection">Connecting</span>
+    <button id="pause">Pause</button>
+    <button id="scroll" aria-pressed="true" title="Freeze chart time">Scroll on</button>
+    <button id="window" aria-label="Change chart time range">30 SEC</button>
+    <time id="clock">—</time>
+  </div>
   <span id="endpoint"></span>
   <a id="privacy" href="chat.html?private">Incognito</a>
 </header>
-    <main>
+<template id="chat">
+  <main aria-label="Conversation" inert aria-busy="true">
+    <header class="threadbar">
+      <div class="chat-selects">
+        <label id="project-picker">Project <select id="projects">
+          <option value="+">New project…</option>
+          <optgroup id="project-list" label="Projects"></optgroup>
+          <hr><option value="-">Delete project…</option>
+        </select></label>
+        <label class="chat-picker">Chat <select id="threads">
+          <option value="find">Find chat…</option>
+          <option id="agent-chats" value="agents" hidden></option>
+          <option id="draft-chat" hidden>Unsaved draft</option>
+          <optgroup id="pinned-chats" label="Pinned chats" hidden></optgroup>
+          <optgroup label="Recent chats"></optgroup>
+          <hr><option id="delete-chat" value="-">Delete chat…</option>
+        </select></label>
+      </div>
+      <div class="toolbar">
+        <button id="new" aria-label="New chat">New</button><button id="import-chat" aria-label="Import chat">Import</button><button id="export-chat" aria-label="Export chat">Export</button>
+        <button id="rename-chat">Rename</button><button id="pin-chat">Pin</button>
+        <button id="inspector-toggle" aria-controls="inspector" aria-expanded="false">Inspector</button>
+      </div>
+      <div id="branch"></div>
+    </header>
+    <div id="transcript" role="region" aria-label="Messages" tabindex="0"></div>
+    <form id="compose" autocomplete="off">
+      <div id="files" class="attachments"></div>
+      <textarea id="prompt" rows="3" aria-label="Message" placeholder="Message…" autofocus></textarea>
+      <div class="toolbar">
+        <label class="model-picker">Model <select id="model"></select></label>
+        <label class="button" id="attach">Attach files<input id="upload" type="file" multiple></label>
+        <button id="mic" type="button" hidden>Dictate</button>
+        <button id="undo" type="button" disabled>Undo last turn</button>
+        <button id="stop" type="button" hidden>Stop</button>
+        <button id="send" class="primary" type="submit">Send</button>
+      </div>
+      <div class="compose-status">
+        <p id="notice" role="status"></p>
+        <span class="token-count" hidden title="Includes history and tools">Input tokens <output id="prompt-tokens" for="prompt" aria-label="Input tokens" aria-live="off">—</output><span id="context-window"></span></span>
+      </div>
+    </form>
+    <aside id="inspector" aria-label="Inspector" tabindex="0">
+      <section>
+        <div class="settings-heading"><h2>Model settings</h2><button id="refresh">Refresh</button></div>
+        <div class="options">
+          <label id="token-setting" title="Includes reasoning">Output limit<input id="limit" name="max_tokens" type="number" min="1"></label>
+          <label id="size-setting" hidden>Image size<input id="size" name="size" pattern="[1-9][0-9]*x[1-9][0-9]*" placeholder="WIDTHxHEIGHT"></label>
+          <label>Seed<input id="seed" name="seed" inputmode="numeric" placeholder="Model default"></label>
+          <label id="effort-setting" hidden>Reasoning<select id="effort" name="reasoning_effort"></select></label>
+        </div>
+        <details id="prompt-options"><summary>Prompts</summary>
+          <div class="prompt-label"><label for="system">System instructions</label><span class="token-count" hidden><output id="system-tokens" for="system" aria-label="System tokens" aria-live="off">—</output> tok</span></div>
+          <textarea id="system" name="system" rows="3"></textarea>
+          <div class="prompt-label"><label for="template">User prompt template</label><span class="token-count" hidden><output id="template-tokens" for="template prompt" aria-label="Template tokens" aria-live="off">—</output> tok</span></div>
+          <textarea id="template" name="template" rows="2" placeholder="{{input}}"></textarea>
+        </details>
+        <details id="sampling"><summary>Sampling</summary>
+          <div class="options">
+            <label>Temperature<input name="temperature" type="number" min="0" step="any"></label>
+            <label>Top p<input name="top_p" type="number" min="0" max="1" step="any"></label>
+            <label>Top k<input name="top_k" type="number" min="0"></label>
+            <label>Frequency penalty<input name="frequency_penalty" type="number" step="any"></label>
+            <label>Presence penalty<input name="presence_penalty" type="number" step="any"></label>
+          </div>
+          <label>Stop sequences · one per line<textarea name="stop" rows="2"></textarea></label>
+        </details>
+        <details id="tools-setting"><summary>Tools</summary>
+          <label class="check"><input id="auto-tools" name="autoTools" type="checkbox" checked> Auto-run tools</label>
+          <label class="check"><input id="agents" name="agents" type="checkbox"> Agent sessions</label>
+          <label class="check"><input id="html-tool" name="htmlTool" type="checkbox"> HTML preview</label>
+          <label class="check"><input id="code-tool" name="codeTool" type="checkbox"> Code mode (JS)</label>
+          <label id="image-tool-setting" hidden>Image generation<select id="image-tool" name="imageModel"><option value="">Off</option></select></label>
+          <button type="button" id="mcp">MCP servers…</button>
+          <label>Function schemas · JSON<textarea id="functions" name="functions" rows="2" placeholder="[]"></textarea></label>
+        </details>
+        <details id="compact-settings"><summary>Compaction</summary>
+          <button id="compact" title="/compact · new fork">Compact now</button>
+          <label class="check"><input id="compact-tool" type="checkbox" name="compactTool"> Offer compact tool</label>
+          <label>Auto-compact at context %<input id="compact-at" name="compactAt" type="number" min="1" max="99" placeholder="Off"></label>
+          <label>Keep in summary<input name="compactFocus"></label>
+        </details>
+        <details id="audio-settings"><summary>Voice</summary>
+          <label id="recognizer-setting" hidden>Dictation model<select id="recognizer" name="recognizer"></select></label>
+          <label class="button" id="transcribe-file">Transcribe audio file<input type="file" id="recording" accept=".wav,.mp3,.flac,audio/wav,audio/mpeg,audio/flac"></label>
+          <label id="reader-setting">Read aloud with<select id="reader" name="reader"></select></label>
+          <label id="voice-setting">Voice ID<input id="voice" name="voice" autocomplete="off"></label>
+          <label id="speed-setting">Speech speed<input id="speed" name="speed" type="number" min=".25" max="4" step=".05" placeholder="1.0"></label>
+          <button id="voice-chat" title="Send on pause">Start voice chat</button>
+        </details>
+        <details><summary>Presets</summary>
+          <label>Apply preset<select id="presets"></select></label>
+          <div class="row-actions"><button id="new-preset">Save preset…</button><button id="remove-preset" disabled>Remove preset…</button></div>
+        </details>
+        <div class="row-actions"><button id="save-settings">Save to chat</button><button id="defaults">Set project defaults</button></div>
+      </section>
+      <section id="turn-inspector" hidden><h2>Turn inspector</h2>
+        <p id="turn-model"></p>
+        <dl id="metrics"></dl>
+        <canvas id="trace" width="500" height="60" aria-label="Stream arrival times"></canvas>
+        <span class="caption">Stream arrivals</span>
+        <div id="turn-history" hidden>
+          <h2>Tokens by turn</h2><div id="turns" aria-label="Inspect a turn"></div>
+          <span class="caption legend"><span>Fresh</span><span>Cached</span><span>Output</span></span>
+        </div>
+      </section>
+      <div class="keys"><kbd>Ctrl ↵</kbd> send <kbd>Ctrl K</kbd> find chat <kbd>Esc</kbd> stop <kbd>/export</kbd> export</div>
+    </aside>
+  </main>
+  <dialog id="action-dialog" aria-labelledby="action-title">
+    <form><h2 id="action-title"></h2><div id="action-fields"></div>
+      <div class="dialog-actions"><button type="button" id="dismiss">Cancel</button><button id="apply" type="submit"></button></div>
+    </form>
+  </dialog>
+  <input type="file" id="import-file" accept=".json,application/json" hidden>
+</template>
+<template id="telemetry">
+<main>
       <div id="notice" role="status" hidden></div>
       <template id="rate-summary">
         <span
@@ -311,5 +415,6 @@
         <details><summary>All pool counters</summary><table data-field="table"></table></details>
       </article>
     </template>
-  </body>
+</template>
+</body>
 </html>

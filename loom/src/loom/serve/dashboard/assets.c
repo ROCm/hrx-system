@@ -17,7 +17,7 @@ static const iree_file_toc_t* loom_serve_dashboard_lookup(
   if (!iree_string_view_consume_prefix(&path, IREE_SV("/dashboard/"))) {
     return NULL;
   }
-  if (!path.size) {
+  if (!path.size || iree_string_view_equal(path, IREE_SV("chat.html"))) {
     path = IREE_SV("index.html");
   }
   const iree_file_toc_t* files = loom_serve_dashboard_files_create();
@@ -137,7 +137,9 @@ static const char* loom_serve_dashboard_policy(iree_string_view_t path) {
            "form-action 'none'; frame-ancestors 'self'; webrtc 'block'";
   }
   if (iree_string_view_equal(path, IREE_SV("/dashboard/chat.html"))) {
-    return "default-src 'none'; script-src 'self'; style-src 'self'; "
+    return "default-src 'none'; script-src 'self'; "
+           "style-src " LOOM_SERVE_DASHBOARD_STYLE_SOURCE
+           "; "
            "connect-src 'self'; img-src blob:; frame-src 'self'; worker-src "
            "'self'; "
            "form-action 'none'; base-uri 'none'; frame-ancestors 'none'";
@@ -151,7 +153,9 @@ static const char* loom_serve_dashboard_policy(iree_string_view_t path) {
            "font-src data:; form-action 'none'; base-uri 'none'; "
            "frame-ancestors 'self'; webrtc 'block'";
   }
-  return "default-src 'none'; script-src 'self'; style-src 'self'; "
+  return "default-src 'none'; script-src 'self'; "
+         "style-src " LOOM_SERVE_DASHBOARD_STYLE_SOURCE
+         "; "
          "connect-src 'self'; base-uri 'none'; frame-ancestors 'none'";
 }
 
@@ -201,9 +205,7 @@ bool loom_serve_dashboard_try_send(loom_serve_http_server_t* server,
     return true;
   }
   const char* content_type = "text/html; charset=utf-8";
-  if (iree_string_view_ends_with(path, IREE_SV(".css"))) {
-    content_type = "text/css; charset=utf-8";
-  } else if (iree_string_view_ends_with(path, IREE_SV(".js"))) {
+  if (iree_string_view_ends_with(path, IREE_SV(".js"))) {
     content_type = "text/javascript; charset=utf-8";
   }
   const char* etag =

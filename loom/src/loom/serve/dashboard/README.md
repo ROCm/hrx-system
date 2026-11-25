@@ -2,9 +2,11 @@
 
 The dashboard is part of the `loom-serve` executable. Edit the HTML, CSS, and
 JavaScript sources here. The `bundle` build target links ES modules, minifies
-the browser resources, and gzip-compresses each URL independently. Conversation
-and Telemetry share one cached page module. Each page starts its own controls
-and subscriptions. Workers keep their own entry points and content policies.
+the browser resources, and gzip-compresses each resource independently.
+Conversation and Telemetry share a document and a page module. Each route
+mounts its own HTML template and starts its own subscriptions. The document
+contains the stylesheet authorized by its content security policy's SHA-256
+hash. Workers keep their own entry points and content policies.
 The complete set must fit below 50,000 compressed bytes. The C embed-data generator puts
 those bytes in the executable. Running the server needs only the executable
 and its normal serving dependencies.
