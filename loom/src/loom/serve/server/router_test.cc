@@ -4,14 +4,16 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-#include <tuple>
+#include <algorithm>
 
+#include "iree/base/internal/base64.h"
 #include "iree/tokenizer/model.h"
 #include "loom/serve/dashboard/files.h"
 #include "loom/serve/server/router_test_fixture.h"
 #include "loom/serve/service/reasoning.h"
 #include "loom/serve/transport/http/multipart.h"
 #include "loom/service/telemetry/record.h"
+#include "loom/util/digest.h"
 
 namespace {
 
@@ -481,14 +483,17 @@ TEST_P(HttpRouterTest, DashboardAssetsUseTheExistingCarrierAndRelativePaths) {
     EXPECT_EQ(response.find("HTTP/1.1 302"), 0u);
     EXPECT_NE(response.find("Location: ./dashboard/\r\n"), std::string::npos);
   }
-  for (const auto& [path, type, name] :
-       {std::tuple{"/dashboard/", "text/html", "index.html"},
-        std::tuple{"/dashboard/index.html", "text/html", "index.html"},
-        std::tuple{"/dashboard/chat.html?v=2", "text/html", "index.html"},
-        std::tuple{"/dashboard/app.js", "text/javascript", "app.js"}}) {
+  const auto* files = loom_serve_dashboard_files_create();
+  for (size_t i = 0; i < loom_serve_dashboard_files_size(); ++i) {
+    const auto& file = files[i];
+    const std::string path = std::string("/dashboard/") + file.name;
     SCOPED_TRACE(path);
     const auto response = Read(Send("GET", path));
     EXPECT_EQ(response.find("HTTP/1.1 200"), 0u);
+    const auto name = iree_make_cstring_view(file.name);
+    const char* type = iree_string_view_ends_with(name, IREE_SV(".js"))
+                           ? "text/javascript"
+                           : "text/html";
     EXPECT_NE(response.find(std::string("Content-Type: ") + type),
               std::string::npos);
     EXPECT_NE(response.find("Content-Security-Policy: default-src 'none';"),
@@ -501,18 +506,34 @@ TEST_P(HttpRouterTest, DashboardAssetsUseTheExistingCarrierAndRelativePaths) {
     ASSERT_NE(separator, std::string::npos);
     const auto body = separator + 4;
     EXPECT_EQ(std::stoul(response.substr(header + 16)), response.size() - body);
-    const iree_file_toc_t* file = nullptr;
-    const auto* files = loom_serve_dashboard_files_create();
-    for (size_t i = 0; i < loom_serve_dashboard_files_size(); ++i) {
-      if (std::string(files[i].name) == name) {
-        file = &files[i];
+    EXPECT_EQ(response.substr(body), std::string(file.data, file.size));
+    EXPECT_EQ(response.substr(body, 3), std::string("\x1f\x8b\x08", 3));
+
+    // Encode the first 16 bytes of the wire hash as unpadded base64url.
+    loom_sha256_t digest;
+    loom_sha256_compute(iree_make_const_byte_span(file.data, file.size),
+                        &digest);
+    char encoded[24];
+    iree_host_size_t length = 0;
+    IREE_ASSERT_OK(iree_base64_encode(
+        iree_make_const_byte_span(digest.bytes, 16),
+        iree_make_mutable_string_view(encoded, sizeof(encoded)), &length));
+    std::string tag(encoded, length);
+    tag.erase(tag.find('='));
+    std::replace(tag.begin(), tag.end(), '+', '-');
+    std::replace(tag.begin(), tag.end(), '/', '_');
+    EXPECT_LT(response.find("\r\nETag: \"" + tag + "\"\r\n"), body);
+
+    if (iree_string_view_equal(name, IREE_SV("index.html"))) {
+      for (const char* alias : {"/dashboard/", "/dashboard/chat.html?v=2"}) {
+        SCOPED_TRACE(alias);
+        const auto page = Read(Send("GET", alias));
+        EXPECT_EQ(page.find("HTTP/1.1 200"), 0u);
+        const auto end = page.find("\r\n\r\n");
+        ASSERT_NE(end, std::string::npos);
+        EXPECT_EQ(page.substr(end + 4), response.substr(body));
       }
     }
-    ASSERT_NE(file, nullptr);
-    EXPECT_EQ(
-        response.substr(body),
-        std::string(reinterpret_cast<const char*>(file->data), file->size));
-    EXPECT_EQ(response.substr(body, 3), std::string("\x1f\x8b\x08", 3));
   }
   EXPECT_EQ(Read(Send("GET", "/dashboard/../app.js")).find("HTTP/1.1 404"), 0u);
   EXPECT_EQ(Read(Send("GET", "/healthz")).find("HTTP/1.1 200"), 0u);

@@ -1939,7 +1939,8 @@ class BuildFileFunctions(
         if self._should_skip_target(**kwargs):
             return
         name_block = self._convert_string_arg_block("NAME", name, quote=False)
-        srcs_block = self._convert_data_srcs_block(srcs)
+        # The embedder exposes these inputs as an indexed table of contents.
+        srcs_block = self._convert_data_srcs_block(srcs, sort=False)
         c_file_output_block = self._convert_string_arg_block(
             "C_FILE_OUTPUT", c_file_output
         )
