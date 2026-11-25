@@ -369,3 +369,62 @@ low.func.def public retain target<cmd.core> abi(command_program) abi_layout({ent
   cmd.dispatch.direct<%19, %20>[%21, %22, %23]()
   return
 }
+
+// ====
+
+// A fallback can erase the last target query in a kernel configuration. The
+// enclosing command can then inline the constant count even across targets.
+// RUN: emit command-program @dispatch_images
+
+test.target<low_core> @architecture
+
+test.target<low_core> @queue {execution_unit_count = 40}
+
+template.decl pure @image.groups(%units: index) -> (index)
+
+template.def<@image.groups> pure @queue_groups(%units: index) -> (index) where [range(%units, 1, 128)] {
+  template.return %units : index
+}
+
+template.def<@image.groups> pure priority(-1) @portable_groups(%units: index) -> (index) {
+  %groups = index.constant 8 : index
+  template.return %groups : index
+}
+
+kernel.def target(@architecture) @portable() {
+  %units = target.execution.unit.count : index
+  %groups = template.apply<@image.groups>(%units) pure : (index) -> (index)
+  %c1 = index.constant 1 : index
+  kernel.launch.config workgroups(%groups, %c1, %c1) workgroup_size(%c1, %c1, %c1) : index
+} launch() {
+  kernel.return
+}
+
+kernel.def target(@queue) @deployed() {
+  %units = target.execution.unit.count : index
+  %groups = template.apply<@image.groups>(%units) pure : (index) -> (index)
+  %c1 = index.constant 1 : index
+  kernel.launch.config workgroups(%groups, %c1, %c1) workgroup_size(%c1, %c1, %c1) : index
+} launch() {
+  kernel.return
+}
+
+command.def public @dispatch_images() launch() {
+  kernel.launch @portable() : ()
+  kernel.launch @deployed() : ()
+  command.return
+}
+
+// ----
+low.func.def public retain target<cmd.core> abi(command_program) abi_layout({entry_count = 2, executable_count = 2, fixed_buffer_count = 0, rebindable_binding_count = 0}) @dispatch_images() asm {
+  %28 = resource<command_input> {index = 0, source_type = index} : reg<cmd.executable>
+  %29 = resource<command_input> {index = 1, source_type = index} : reg<cmd.executable>
+  %30 = resource<command_input> {index = 0, source_type = index} : reg<cmd.entry>
+  %31 = resource<command_input> {index = 1, source_type = index} : reg<cmd.entry>
+  %32 = cmd.constant.u32 8
+  %33 = cmd.constant.u32 1
+  cmd.dispatch.direct<%28, %30>[%32, %33, %33]()
+  %34 = cmd.constant.u32 40
+  cmd.dispatch.direct.barrier<%29, %31>[%34, %33, %33]()
+  return
+}
