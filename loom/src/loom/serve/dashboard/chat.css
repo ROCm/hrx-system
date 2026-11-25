@@ -79,6 +79,9 @@ article pre > button { float: right; font: .75rem system-ui, sans-serif; }
 .reply-stats[data-live] .reply-rate { min-width: 10ch; }
 .reply-cache { color: var(--memory); }
 .agent-event { flex: 1; min-width: 0; text-align: left; font: .8rem/1.5 ui-monospace, monospace; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.agent-receipt { padding-block: .15rem; font: .8rem/1.5 ui-monospace, monospace; color: var(--dim); }
+.agent-receipt > span, .agent-receipt summary { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.agent-receipt summary { display: list-item; }
 .agent-event::before { content: "▸ "; color: var(--accent); }
 article:has(.tool > button) > .agent-event[aria-expanded=false]::before { content: "▸ Pending · "; }
 .agent-event[aria-expanded=true]::before { content: "▾ "; }

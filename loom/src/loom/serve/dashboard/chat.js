@@ -27,7 +27,8 @@ import {
   toolChange,
   waitTool,
 } from "./wire.js";
-import { acceptMail, address, agentEventLabel, agentPending, agentReply, agentSessions, agentWaiting } from "./agents.js";
+import { acceptMail, address, agentPending, agentReply, agentSessions, agentWaiting, resumeWait, waitEnds, waitingMessage } from "./agents.js";
+import { foldEvent, receiptRow, showWaitClocks } from "./agent-view.js";
 import { runJavaScript } from "./code.js";
 import { chatHistory } from "./history.js";
 import { conversationDownload, conversationImport } from "./export.js";
@@ -307,22 +308,6 @@ async function discover() {
   if (unfinished().size) redraw();
 }
 const stamp = (label) => element("span", label, "stamp");
-const expandedEvents = new WeakMap();
-function foldEvent(row, entry, receipt, calls) {
-  const label = agentEventLabel(entry, receipt, calls);
-  let toggle = row.querySelector(".agent-event");
-  if (!label) return toggle?.remove();
-  if (!toggle) {
-    toggle = button("", () => {
-      const expanded = toggle.ariaExpanded !== "true";
-      expandedEvents.set(entry, expanded);
-      toggle.ariaExpanded = expanded;
-    }, "agent-event");
-    toggle.ariaExpanded = !!expandedEvents.get(entry);
-    row.prepend(toggle);
-  }
-  toggle.textContent = label;
-}
 function card(role, model) {
   const row = element("article");
   row.dataset.role = role;
@@ -555,8 +540,8 @@ function redraw(follow = followingLatest()) {
         drawToolCalls(row, entry, pending);
       }
     } else {
-      row = drawEntry(entry, pending, i);
-      foldEvent(row, entry, receipts.get(entry));
+      row = (receipts.get(entry) && receiptRow(entry, receipts.get(entry))) || drawEntry(entry, pending, i);
+      if (!receipts.get(entry)) foldEvent(row, entry);
       const next = comparisonRow(row, entry.stats, entry.against, i);
       if (current) {
         releaseURLs(current);
@@ -564,6 +549,7 @@ function redraw(follow = followingLatest()) {
       } else transcript.append(next);
       if (!entry.partial) renderedTurns.set(next, { entry, row, session: thread });
     }
+    if (row.classList.contains("agent-receipt")) return;
     const actions = turnActions(entry, i);
     if ((entry.message?.role || entry.role) === "assistant" && !entry.partial && !entry.problem) {
       let count = i + 1;
@@ -589,6 +575,7 @@ function redraw(follow = followingLatest()) {
     releaseURLs(stale);
     stale.remove();
   }
+  showWaitClocks(transcript, waitEnds(thread));
   if (liveRows.has(thread)) transcript.append(liveRows.get(thread));
   drawBranch();
   if (thread.entries.at(-1)?.message?.role === "tool" && !pending.size && !agentWaiting(thread)) {
@@ -882,7 +869,8 @@ async function runTool(entry, call, tool, signal, session = thread) {
       const args = agentArguments(call, tool);
       if (tool === waitTool) {
         session.working = false;
-        content = "Waiting for a message";
+        display.waitedAt = Date.now();
+        content = waitingMessage;
       } else content = await agents.invoke(session, call.function.name, args, key);
       if (tool === agentTools[0]) await historyMenu();
     } else if (display.verbatim) {
@@ -1227,7 +1215,7 @@ async function generateText(session, body, signal, values, response, turn) {
       if (delta?.tool_calls) appendCalls(calls, delta.tool_calls);
       if (delta?.tool_calls?.some((part) => part.function?.name) ||
           (calls.length && delta?.content && message.content === delta.content))
-        foldEvent(row, entry, null, calls);
+        foldEvent(row, entry, calls);
       activity.stream(chunk.id, delta, calls.at(-1)?.function.name);
       if (choice?.finish_reason) finish = choice.finish_reason;
       if (!paint) paint = requestAnimationFrame(flush);
@@ -1407,7 +1395,7 @@ async function submitTurn(mode = "send", spoken) {
     }
     if (inputEntry) {
       signal.throwIfAborted();
-      if (agentWaiting(thread)) thread.working = true;
+      resumeWait(thread, inputEntry);
       thread.entries.push(inputEntry);
       if (!continuation) {
         if (draft !== text) inputEntry.draft = draft;

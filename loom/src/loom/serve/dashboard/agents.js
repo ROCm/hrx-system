@@ -33,12 +33,29 @@ function agentCall(call) {
   }
   return verb;
 }
-export function agentEventLabel(entry, receipt, calls = entry.message?.tool_calls) {
+export const waitingMessage = "Waiting for a message";
+
+const acknowledgements = {
+  wait_for_message: waitingMessage,
+  read_session: "tool\n" + waitingMessage,
+  send_message: "Delivered",
+};
+
+export function agentReceipt(entry, call) {
+  const action = agentCall(call);
+  if (!action) return;
+  const raw = entry.message.content;
+  const name = call.function.name;
+  const body = name === "read_session" ? raw.replace(/^(?:user|assistant|tool)\n/, "") : raw;
+  const brief = !entry.failed && (name === "spawn_agent"
+    ? /^loom:chat\/[\w.-]+$/.test(raw) : raw === acknowledgements[name]);
+  const label = (entry.failed ? "Failed · " : "↳ ") + action;
+  const excerpt = body.split("\n", 1)[0].slice(0, 96);
+  return { label: label + (excerpt ? " · " + excerpt : ""), body: brief ? "" : body };
+}
+
+export function agentEventLabel(entry, calls = entry.message?.tool_calls) {
   const content = entry.message?.content;
-  if (receipt) {
-    const label = agentCall(receipt);
-    if (label) return (entry.failed ? "Failed · " : "↳ ") + label + " · " + content.slice(0, 96);
-  }
   if (!content && calls?.length && entry.settings?.agents && !entry.problem) {
     const labels = calls.map(agentCall);
     if (labels.every(Boolean)) return labels.join(" · ");
@@ -72,6 +89,25 @@ export const agentPending = (session) => session.working || session.inbox?.lengt
 // A parked turn has acknowledged its tools but still owes its first report.
 // Incoming mail takes it through the same acceptance path as any idle chat.
 export const agentWaiting = (session) => session.working === false;
+export function resumeWait(session, input) {
+  if (agentWaiting(session)) {
+    input.wokeAt = Date.now();
+    session.working = true;
+  }
+}
+
+// Waits in one tool batch share the next accepted input. Both endpoints live
+// on appended records so reloads and forks never have to rewrite their prefix.
+export function waitEnds(session) {
+  const ends = new Map();
+  let end = agentWaiting(session) ? null : undefined;
+  for (let i = session.entries.length - 1; i >= 0; --i) {
+    const entry = session.entries[i];
+    if (entry.waitedAt !== undefined) ends.set(entry, end);
+    if (entry.message?.role === "user") end = entry.wokeAt;
+  }
+  return ends;
+}
 export function agentReply(session) {
   const last = session.entries.at(-1);
   return session.working && (last?.problem ||
@@ -83,10 +119,12 @@ export function agentReply(session) {
 export function acceptMail(session) {
   if (session.working) return;
   const mail = session.inbox.splice(0);
-  session.entries.push({
+  const input = {
     message: { role: "user", content: mail.map((m) => mailPart(m.text)) },
     mail: mail.map((m) => m.id),
-  });
+  };
+  resumeWait(session, input);
+  session.entries.push(input);
   session.working = true;
 }
 

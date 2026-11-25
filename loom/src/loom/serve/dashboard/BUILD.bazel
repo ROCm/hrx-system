@@ -65,6 +65,7 @@ loom_generated_source_family(
     ],
     generator = "//build_tools/serve_web:pack",
     inputs = _ENTRIES + _PAGES + _SCOPED + _WIRE + [
+        "agent-view.js",
         "agents.js",
         "audio.js",
         "chat.js",

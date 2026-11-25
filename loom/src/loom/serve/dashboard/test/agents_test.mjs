@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import { acceptMail, address, agentEventLabel, agentPending, agentReply, agentSessions, readPage } from "../agents.js";
+import { acceptMail, address, agentEventLabel, agentPending, agentReceipt, agentReply, agentSessions, readPage, resumeWait, waitEnds } from "../agents.js";
 import { mailEnvelope, restoreMail } from "../content.js";
 import { emptySession } from "../storage.js";
 import { messages } from "../wire.js";
@@ -147,11 +147,17 @@ test("compact events preserve mixed answers, external tools, and authored text",
   assert.equal(agentEventLabel(entry), "read scout#2 · wait");
   assert.equal(agentEventLabel({ ...entry, settings: {} }), undefined);
   assert.equal(agentEventLabel({ ...entry, problem: "Stopped" }), undefined);
-  assert.equal(agentEventLabel(entry, null, [read, { function: { name: "lookup" } }]), undefined);
+  assert.equal(agentEventLabel(entry, [read, { function: { name: "lookup" } }]), undefined);
   entry.message.content = "Here is what I found.";
   assert.equal(agentEventLabel(entry), undefined);
-  assert.equal(agentEventLabel({ failed: true, message: { content: "No entry 2" } }, read),
-    "Failed · read scout#2 · No entry 2");
+  const receipt = (content, failed = false) => agentReceipt({ failed, message: { content } }, read);
+  assert.deepEqual(receipt("No entry 2", true),
+    { label: "Failed · read scout#2 · No entry 2", body: "No entry 2" });
+  assert.deepEqual(receipt("tool\nWaiting for a message"),
+    { label: "↳ read scout#2 · Waiting for a message", body: "" });
+  assert.equal(receipt("assistant\nTwo owls\nDetails").body, "Two owls\nDetails");
+  assert.equal(receipt("tool\nWaiting for a message\nNext loom:chat/scout#3").body,
+    "Waiting for a message\nNext loom:chat/scout#3");
   const text = "From loom:chat/scout\nFound two owls.";
   assert.equal(agentEventLabel({ message: { content: text } }), undefined);
   assert.equal(agentEventLabel({ message: { content: [{ text, mail: true }] } }), "scout · Found two owls.");
@@ -228,4 +234,23 @@ test("transcript cursors preserve Unicode, tool text, and the following entry", 
   assert.equal(readPage(chat, 2), "assistant\nStopped");
   assert.throws(() => readPage(chat, 3), /No entry/);
   assert.throws(() => readPage(chat, 2, 90), /Offset/);
+});
+
+test("parked waits end at one accepted input and retain both endpoints across history", () => {
+  const { root } = workspace();
+  const waits = [1, 2].map((waitedAt) => ({ waitedAt, message: { role: "tool" } }));
+  root.entries.push(...waits);
+  root.working = false;
+  assert.deepEqual([...waitEnds(root).values()], [null, null]);
+  assert.deepEqual([...waitEnds({ entries: waits }).values()], [undefined, undefined]);
+  root.inbox = [{ id: "peer/1", text: "From loom:chat/peer\nReady" }];
+  acceptMail(root);
+  const end = root.entries.at(-1).wokeAt;
+  assert(Number.isSafeInteger(end));
+  assert.deepEqual([...waitEnds(structuredClone(root)).values()], [end, end]);
+  const human = { message: { role: "user", content: "Resume" } };
+  root.working = false;
+  resumeWait(root, human);
+  assert(Number.isSafeInteger(human.wokeAt));
+  assert.equal(root.working, true);
 });

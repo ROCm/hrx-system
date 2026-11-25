@@ -187,6 +187,8 @@ export async function conversationImport(file, project) {
       entry.settings = importSettings(input.settings);
       if (entry.message?.role === "assistant") offeredTools(entry.settings);
     }
+    for (const [key, role] of [["waitedAt", "tool"], ["wokeAt", "user"]])
+      copyFields(entry, input, key, (value) => integer(value) && value >= 0 && entry.message?.role === role);
     if (input.image !== undefined) entry.image = importedFile(input.image);
     if (input.stats !== undefined) entry.stats = importedStats(input.stats);
     if (input.against !== undefined) {
