@@ -124,8 +124,8 @@ turn. Exports keep these labels. The model receives each sender's full
 | --- | --- |
 | `spawn_agent(task, id?, preset?, model?, instructions?)` | The new chat's `loom:chat/…` URI. Work starts independently. The task becomes its first input. By default it uses the caller's model and settings. A project preset can supply instructions, an output limit, and a model. The tool lists available presets and chat models. An explicit model overrides the preset, and instructions append to its system prompt. |
 | `send_message(session, message)` | A delivery receipt. The addressee starts a turn when idle or reads the message after its current turn. Parents and siblings can exchange the same session IDs within their conversation family. |
-| `wait_for_message()` | Parks the caller after its tool batch. Mail already queued or arriving later wakes it. A human can also resume it by sending a message. A child can wait and still deliver its first report to the parent when its work finishes. |
-| `read_session(session)` | A bare address opens the latest saved entry. Append `#1` to start at the beginning. Each read returns up to 2,048 UTF-16 code units, and a **Next** URI continues at the next passage or entry. The agent's first report includes an excerpt and a URI pointing directly to its answer. |
+| `wait_for_message()` | Parks the caller after its tool batch. Mail already queued or arriving later wakes it. A human can also resume it by sending a message. A child can wait and still deliver its report to the parent when its work finishes. |
+| `read_session(session)` | A bare address opens the latest saved entry. Append `#1` to start at the beginning. Each read returns up to 2,048 UTF-16 code units, and a **Next** URI continues at the next passage or entry. Each report includes an excerpt and a URI pointing directly to its answer. |
 
 When a message, assignment, report, or transcript read mentions an image URI,
 the recipient gets a local reference such as `loom:image/24.1`. Use that URI in
@@ -134,7 +134,8 @@ pixels in its history, forks, and JSON exports. Only the URI enters the model's
 text context.
 
 The child receives its assignment, both agents' addresses, and a note
-that its first final answer goes back to the parent automatically.
+that its final answer goes back to its spawner after each assignment.
+To hand work to an existing named agent, send to its name or full URI.
 The parent can call `wait_for_message` in the same batch as its spawns.
 Parked sessions release their inference requests and wake on inbox delivery.
 **Auto-run tools** and individual MCP grants also apply to

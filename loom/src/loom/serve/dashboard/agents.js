@@ -9,6 +9,9 @@ import { agentId, agentTools } from "./wire.js";
 // allow 64 bytes, leaving 31 for a named peer after the separator.
 export const address = (session) => "loom:chat/" + (session.id.slice(33) || session.id);
 const family = (session) => session.family || session.id;
+// The accepted assignment keeps its sender even after a child finishes or
+// reloads. Forks and imports start separate families.
+const spawner = (session) => session.family && (session.entries[0]?.mail?.[0] || session.inbox?.[0]?.id)?.split("/")[0];
 function namedId(source, name) {
   if (!agentId.test(name)) throw Error("Invalid agent ID: " + name);
   return family(source) + "." + name;
@@ -37,7 +40,7 @@ export function receiveImages(packet, entry, position) {
 function envelope(sender, key, text, to) {
   const from = address(sender);
   const header = to
-    ? "Assigned by " + from + " to loom:chat/" + to + ". Your first final answer will be returned automatically.\n"
+    ? "Assigned by " + from + " to loom:chat/" + to + ". Message existing peers by name. Each final answer returns here.\n"
     : "From " + from;
   return { id: sender.id + "/" + key, ...imagePacket(sender, header + "\n" + text) };
 }
@@ -122,7 +125,7 @@ export function readPage(session, entry = 1, offset = 0) {
 }
 
 export const agentPending = (session) => session.working || session.inbox?.length;
-// A parked turn has acknowledged its tools but still owes its first report.
+// A parked turn has acknowledged its tools and awaits its next input.
 // Incoming mail takes it through the same acceptance path as any idle chat.
 export const agentWaiting = (session) => session.working === false;
 export function resumeWait(session, input) {
@@ -209,7 +212,6 @@ export function agentSessions({ load, save, kick, presets, model }) {
     const child = emptySession(source.project, settings, id);
     child.model = model(args.model || preset?.model || source.model);
     child.family = family(source);
-    child.reportTo = source.id;
     child.named = true;
     const task = args.task.trim().replace(/\s+/g, " ").slice(0, 96);
     child.title = args.id ?? task.slice(0, 64);
@@ -270,10 +272,15 @@ export function agentSessions({ load, save, kick, presets, model }) {
   }
 
   async function finish(session, reply) {
-    if (session.reportTo) {
+    const owner = spawner(session);
+    if (owner) {
+      const position = session.entries.length;
       const summary = excerpt(reply.problem || entryText(reply), 0, 480);
-      const parent = await get(session.reportTo);
-      if (parent) await deliver(parent, session, summary + "\n" + address(session) + "#" + session.entries.length, "report");
+      const parent = await get(owner);
+      // An earlier client may have delivered its one-shot report just before
+      // closing. Replay that receipt under its original key.
+      if (parent) await deliver(parent, session, summary + "\n" + address(session) + "#" + position,
+        session.reportTo ? "report" : "report/" + position);
       else session.entries.push({ role: "assistant", problem: "Parent chat deleted" });
       delete session.reportTo;
     }

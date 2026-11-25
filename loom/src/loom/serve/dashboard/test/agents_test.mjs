@@ -43,7 +43,7 @@ test("siblings share addresses, stay in their family, and inherit the caller's g
   assert.notEqual(plain, preset);
   const scout = await agents.get(plain.slice(10)), reviewer = await agents.get(preset.slice(10));
   const [task] = await messages(scout.entries);
-  assert.equal(task.content, `Assigned by ${address(root)} to ${plain}. Your first final answer will be returned automatically.\n\nFind sources`);
+  assert.equal(task.content, `Assigned by ${address(root)} to ${plain}. Message existing peers by name. Each final answer returns here.\n\nFind sources`);
   assert.equal(agentEventLabel(scout.entries[0]), root.id + " · Find sources");
   assert.equal(scout.model, root.model);
   assert.equal(reviewer.model, "review");
@@ -83,6 +83,37 @@ test("a reopened sender can finish an interrupted report exactly once", async ()
   assert.equal(rows.get(child.id).inbox.length, 0);
 });
 
+test("reusing a nested agent reports each final to its actual spawner exactly once", async () => {
+  const { root, open, rows } = workspace(), agents = open();
+  await agents.invoke(root, "spawn_agent", { id: "researcher", task: "Study" }, "1.0");
+  const researcher = await agents.get(root.id + ".researcher");
+  const helper = (await agents.invoke(researcher, "spawn_agent", { task: "Review" }, "2.0")).slice(10);
+  const reply = async (agent, session, text) => {
+    session.entries.push({ message: { role: "assistant", content: text } });
+    await agent.finish(session, agentReply(session));
+  };
+  const child = await agents.get(helper);
+  await reply(agents, child, "First result");
+  researcher.working = false;
+  acceptMail(researcher);
+  await reply(agents, researcher, "First report");
+  await agents.invoke(root, "send_message", { session: "researcher", message: "Study again" }, "3.0");
+  acceptMail(researcher);
+  rows.set(researcher.id, structuredClone(researcher));
+  await agents.invoke(researcher, "send_message", { session: helper, message: "Review again" }, "4.0");
+  const reopened = open(), stored = await reopened.get(helper);
+  acceptMail(stored);
+  await reply(reopened, stored, "Second result");
+  const parent = await reopened.get(researcher.id);
+  assert.deepEqual(parent.inbox.map((m) => m.text.split("\n")[1]), ["Second result"]);
+  await reopened.finish(stored, stored.entries.at(-1));
+  assert.equal(parent.inbox.length, 1);
+  parent.working = false;
+  acceptMail(parent);
+  await reply(reopened, parent, "Second report");
+  assert.deepEqual(rows.get(root.id).inbox.map((m) => m.text.split("\n")[1]), ["First report", "Second report"]);
+});
+
 test("a batch can address both named peers before their spawns return", async () => {
   const { root, rows, open } = workspace(), agents = open();
   const [scout, review, delivered, first] = await Promise.all([
@@ -96,7 +127,7 @@ test("a batch can address both named peers before their spawns return", async ()
   assert.equal(delivered, "Delivered");
   assert.equal(rows.get(root.id + ".scout").task, "Contact loom:chat/Review.v2");
   assert.equal(first, "user\nAssigned by " + address(root) + " to " + scout +
-    ". Your first final answer will be returned automatically.\n\nContact loom:chat/Review.v2");
+    ". Message existing peers by name. Each final answer returns here.\n\nContact loom:chat/Review.v2");
   const reviewer = await agents.get(root.id + ".Review.v2");
   assert.equal(reviewer.title, "Review.v2");
   assert.equal(reviewer.inbox[0].text, "From " + address(root) + "\nCheck units");
