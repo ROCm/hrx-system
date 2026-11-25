@@ -25,8 +25,9 @@ import {
   summaryPrompt,
   toolArgument,
   toolChange,
+  waitTool,
 } from "./wire.js";
-import { acceptMail, address, agentPending, agentReply, agentSessions } from "./agents.js";
+import { acceptMail, address, agentPending, agentReply, agentSessions, agentWaiting } from "./agents.js";
 import { runJavaScript } from "./code.js";
 import { chatHistory } from "./history.js";
 import { conversationDownload, conversationImport } from "./export.js";
@@ -564,7 +565,7 @@ function redraw(follow = followingLatest()) {
   }
   if (liveRows.has(thread)) transcript.append(liveRows.get(thread));
   drawBranch();
-  if (thread.entries.at(-1)?.message?.role === "tool" && !pending.size) {
+  if (thread.entries.at(-1)?.message?.role === "tool" && !pending.size && !agentWaiting(thread)) {
     const resume = button(
       "Continue with results",
       guarded(() => submitTurn("continue")),
@@ -820,7 +821,8 @@ function toolAction(call, work) {
     if (unfinished().get(call.id) !== call) return;
     if (!(await withStop("Running " + call.function.name, "Stopped waiting", work))) return;
     notice();
-    if (byId("auto-tools").checked && !unfinished().size) await submitTurn("continue");
+    if (agentWaiting(thread)) wake(thread);
+    else if (byId("auto-tools").checked && !unfinished().size) await submitTurn("continue");
   });
 }
 async function toolResult(call, content, display = {}, session = thread) {
@@ -852,7 +854,11 @@ async function runTool(entry, call, tool, signal, session = thread) {
       : toolArgument(call, tool.function.parameters.required[0]);
     if (agent) {
       const key = session.entries.indexOf(entry) + "." + entry.message.tool_calls.indexOf(call);
-      content = await agents.invoke(session, call.function.name, agentArguments(call, tool), key);
+      const args = agentArguments(call, tool);
+      if (tool === waitTool) {
+        session.working = false;
+        content = "Waiting for a message";
+      } else content = await agents.invoke(session, call.function.name, args, key);
       if (tool === agentTools[0]) await historyMenu();
     } else if (display.verbatim) {
       const result = tool.server
@@ -1248,7 +1254,7 @@ async function textStep(session, values, response, turn, signal, automatic, body
   for (const job of await Promise.allSettled(jobs))
     if (job.status === "rejected") throw job.reason;
   signal.throwIfAborted();
-  if (unfinished(session).size) return false;
+  if (unfinished(session).size || agentWaiting(session)) return false;
   body.messages.push(entry.message, ...session.entries.slice(first).map((entry) => entry.message));
   return true;
 }
@@ -1373,6 +1379,7 @@ async function submitTurn(mode = "send", spoken) {
     }
     if (inputEntry) {
       signal.throwIfAborted();
+      if (agentWaiting(thread)) thread.working = true;
       thread.entries.push(inputEntry);
       if (!continuation) {
         if (draft !== text) inputEntry.draft = draft;

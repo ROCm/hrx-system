@@ -94,13 +94,15 @@ function textTool(name, description, argument, ...optional) {
   };
 }
 export const agentId = /^[A-Za-z0-9][\w.-]{0,30}$/;
+export const waitTool = textTool("wait_for_message", "Yield until incoming mail. No polling.", []);
 export const agentTools = [
   textTool(
-    "spawn_agent", "Give siblings loom:chat/<id> in their tasks. End your turn to await their first replies.",
+    "spawn_agent", "Starts immediately. task is the first message. Include peer loom:chat/<id> handoffs there.",
     "task", "id", "preset", "model", "instructions",
   ),
   textTool("send_message", "Send to a peer and wake it.", ["session", "message"]),
-  textTool("read_session", "Read a peer URI or Next cursor.", "session"),
+  textTool("read_session", "Read the latest entry, #1 for the start, or a Next cursor.", "session"),
+  waitTool,
 ];
 agentTools[0].function.parameters.properties.id.pattern = agentId.source;
 export const htmlTool = textTool(
@@ -179,7 +181,8 @@ export function toolChange(previous, tools) {
 export function agentArguments(call, tool) {
   const args = JSON.parse(call.function.arguments);
   const { properties, required } = tool.function.parameters;
-  if (!required.every((key) => typeof args?.[key] === "string" && args[key].trim()) ||
+  if (!args || typeof args !== "object" || Array.isArray(args) ||
+      !required.every((key) => typeof args[key] === "string" && args[key].trim()) ||
       !Object.keys(args).every((key) => Object.hasOwn(properties, key) && typeof args[key] === "string"))
     throw Error("Invalid " + call.function.name + " arguments");
   return args;

@@ -122,6 +122,20 @@ test("a name belongs to one spawn call across peers, reloads, and concurrent cla
   assert.equal(rows.get(child.id).family, root.id);
 });
 
+test("a bare peer address follows its latest entry while explicit cursors remain stable", async () => {
+  const { root, open } = workspace(), agents = open();
+  const uri = await agents.invoke(root, "spawn_agent", { id: "scout", task: "Find the owls" }, "1.0");
+  const child = await agents.get(root.id + ".scout");
+  const read = (address) => agents.invoke(root, "read_session", { session: address });
+  assert.match(await read(uri), /Find the owls$/);
+  const answer = { message: { role: "assistant", content: "Two owls" } };
+  child.entries.push(answer);
+  await agents.finish(child, answer);
+  assert.equal(await read(uri), "assistant\nTwo owls");
+  assert.match(await read(uri + "#1"), /Find the owls\nNext loom:chat\/scout#2$/);
+  assert.equal(await read(uri + "#2"), await read("scout"));
+});
+
 test("a shared input keeps each sender and its complete authored text", async () => {
   const { root, open } = workspace(), agents = open();
   for (const id of ["Scout.v2", "reviewer"])

@@ -37,6 +37,9 @@ export function readPage(session, entry = 1, offset = 0) {
 }
 
 export const agentPending = (session) => session.working || session.inbox?.length;
+// A parked turn has acknowledged its tools but still owes its first report.
+// Incoming mail takes it through the same acceptance path as any idle chat.
+export const agentWaiting = (session) => session.working === false;
 export function agentReply(session) {
   const last = session.entries.at(-1);
   return session.working && (last?.problem ||
@@ -148,7 +151,7 @@ export function agentSessions({ load, save, kick, presets, model }) {
     const target = await get(/^[0-9a-f]{32}$/.test(match[1]) ? match[1] : namedId(source, match[1]));
     if (!target || target.project !== source.project || family(target) !== family(source))
       throw Error("Session outside this family");
-    if (name === "read_session") return readPage(target, +match[2] || 1, +match[3] || 0);
+    if (name === "read_session") return readPage(target, +match[2] || target.entries.length || 1, +match[3] || 0);
     if (match[2]) throw Error("Send without a cursor");
     if (target.id === source.id) throw Error("Cannot message self");
     if (!target.settings.agents) throw Error("Agent messages disabled");

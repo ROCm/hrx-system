@@ -5,13 +5,23 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { attachment, editable, isUserTurn, namePastedImages } from "../content.js";
 import { events } from "../events.js";
-import { appendCalls, chatChunks, messages, offeredTools, toolArgument, toolChange } from "../wire.js";
+import { agentArguments, appendCalls, chatChunks, messages, offeredTools, toolArgument, toolChange } from "../wire.js";
 
 async function collect(stream) {
   const items = [];
   for await (const item of stream) items.push(item);
   return items;
 }
+
+test("waiting for mail is an opt-in agent call with an empty arguments object", () => {
+  const name = "wait_for_message";
+  assert.equal(offeredTools({}).some((tool) => tool.function.name === name), false);
+  const wait = offeredTools({ agents: true }).find((tool) => tool.function.name === name);
+  const parse = (args) => agentArguments({ function: { name, arguments: JSON.stringify(args) } }, wait);
+  assert.deepEqual(parse({}), {});
+  for (const invalid of [null, true, 1, "", [], { session: "scout" }])
+    assert.throws(() => parse(invalid), /Invalid wait_for_message arguments/);
+});
 
 test("SSE preserves split Unicode, CRLF, and multiline fields", async () => {
   const bytes = new TextEncoder().encode(": idle\r\ndata: café\r\ndata: 水\r\n\r\ndata\n\ndata: incomplete");
