@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import { acceptMail, address, agentPending, agentReply, agentSessions, readPage } from "../agents.js";
+import { acceptMail, address, agentEventLabel, agentPending, agentReply, agentSessions, readPage } from "../agents.js";
 import { mailHeader, restoreMail } from "../content.js";
 import { emptySession } from "../storage.js";
 import { messages } from "../wire.js";
@@ -134,6 +134,23 @@ test("a bare peer address follows its latest entry while explicit cursors remain
   assert.equal(await read(uri), "assistant\nTwo owls");
   assert.match(await read(uri + "#1"), /Find the owls\nNext loom:chat\/scout#2$/);
   assert.equal(await read(uri + "#2"), await read("scout"));
+});
+
+test("compact events preserve mixed answers, external tools, and authored text", () => {
+  const read = { function: { name: "read_session", arguments: '{"session":"loom:chat/scout#2"}' } };
+  const wait = { function: { name: "wait_for_message", arguments: "{}" } };
+  const entry = { settings: { agents: true }, message: { content: "", tool_calls: [read, wait] } };
+  assert.equal(agentEventLabel(entry), "read scout#2 · wait");
+  assert.equal(agentEventLabel({ ...entry, settings: {} }), undefined);
+  assert.equal(agentEventLabel({ ...entry, problem: "Stopped" }), undefined);
+  assert.equal(agentEventLabel(entry, null, [read, { function: { name: "lookup" } }]), undefined);
+  entry.message.content = "Here is what I found.";
+  assert.equal(agentEventLabel(entry), undefined);
+  assert.equal(agentEventLabel({ failed: true, message: { content: "No entry 2" } }, read),
+    "Failed · read scout#2 · No entry 2");
+  const text = "From loom:chat/scout\nFound two owls.";
+  assert.equal(agentEventLabel({ message: { content: text } }), undefined);
+  assert.equal(agentEventLabel({ message: { content: [{ text, mail: true }] } }), "scout · Found two owls.");
 });
 
 test("a shared input keeps each sender and its complete authored text", async () => {

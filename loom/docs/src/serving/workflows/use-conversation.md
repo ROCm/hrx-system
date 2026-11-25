@@ -94,9 +94,13 @@ Choose **Agents (N)…** in the chat picker to see this chat's agents, including
 agents they spawned. Search by name or ID and open a transcript to inspect it,
 answer a pending tool call, or stop that agent. The **Agent of** link returns
 to the family's chat. Pin an agent for direct access from the chat picker.
-Incoming messages show the sender's ID above each body, including when
-several peers report in one turn. Exports keep these labels. The model
-receives each sender's full `loom:chat/…` address so it can reply.
+Agent calls, their receipts, and incoming mail each occupy one expandable
+line. Calls show the destination and keep the reply's token count, rate, and
+sparkline visible. Open a line to read the full message, inspect arguments,
+or run a pending tool. Replies that include prose keep their usual layout.
+Deliveries identify each sender, including when several peers report in one
+turn. Exports keep these labels. The model receives each sender's full
+`loom:chat/…` address so it can reply.
 
 | Tool | What the model receives |
 | --- | --- |

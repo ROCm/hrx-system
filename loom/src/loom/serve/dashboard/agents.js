@@ -1,9 +1,9 @@
 // Copyright 2026 The IREE Authors
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-import { entryText, mailPart } from "./content.js";
+import { entryText, mailHeader, mailPart } from "./content.js";
 import { emptySession, identity } from "./storage.js";
-import { agentId } from "./wire.js";
+import { agentId, agentTools } from "./wire.js";
 
 // A family owns a 32-hex prefix. Its native session and checkpoint names
 // allow 64 bytes, leaving 31 for a named peer after the separator.
@@ -17,6 +17,35 @@ const envelope = (sender, key, text, to) => ({
   id: sender.id + "/" + key,
   text: "From " + address(sender) + (to ? " to loom:chat/" + to : "") + "\n" + text,
 });
+
+function agentCall(call) {
+  const { name, arguments: source } = call.function;
+  if (!agentTools.some((tool) => tool.function.name === name)) return "";
+  const verb = name.split("_")[0];
+  try {
+    const args = JSON.parse(source), target = args?.session || args?.id;
+    if (typeof target === "string" && target) return verb + " " + target.replace(/^loom:chat\//, "");
+  } catch {
+    // A streaming or malformed call still has a name and an inspectable payload.
+  }
+  return verb;
+}
+export function agentEventLabel(entry, receipt, calls = entry.message?.tool_calls) {
+  const content = entry.message?.content;
+  if (receipt) {
+    const label = agentCall(receipt);
+    if (label) return (entry.failed ? "Failed · " : "↳ ") + label + " · " + content.slice(0, 96);
+  }
+  if (!content && calls?.length && entry.settings?.agents && !entry.problem) {
+    const labels = calls.map(agentCall);
+    if (labels.every(Boolean)) return labels.join(" · ");
+  } else if (content?.[0]?.mail) {
+    return content.map(({ text }) => {
+      const [header, sender] = mailHeader.exec(text);
+      return sender + " · " + text.slice(header.length, header.length + 96);
+    }).join(" · ");
+  }
+}
 
 // Transcript cursors use a one-based entry and a UTF-16 offset. Image
 // attachments are represented by name, so a read never expands their bytes.

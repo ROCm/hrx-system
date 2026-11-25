@@ -78,6 +78,18 @@ article pre > button { float: right; font: .75rem system-ui, sans-serif; }
 .reply-stats[data-live] .reply-count { min-width: 7ch; }
 .reply-stats[data-live] .reply-rate { min-width: 10ch; }
 .reply-cache { color: var(--memory); }
+.agent-event { flex: 1; min-width: 0; text-align: left; font: .8rem/1.5 ui-monospace, monospace; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; border: 0; background: transparent; padding: 0; color: inherit; }
+.agent-event::before { content: "▸ "; color: var(--accent); }
+article:has(.tool > button) > .agent-event[aria-expanded=false]::before { content: "▸ Pending · "; }
+.agent-event[aria-expanded=true]::before { content: "▾ "; }
+article:has(> .agent-event[aria-expanded=false]) { display: flex; align-items: center; gap: .6rem; padding-block: .15rem; }
+.agent-event[aria-expanded=false] ~ :not(.reply-stats,.continue-tools) { display: none; }
+.agent-event[aria-expanded=false] ~ .reply-stats { margin: 0; flex-wrap: nowrap; }
+@media (max-width: 740px) {
+  .agent-event[aria-expanded=false] ~ .reply-stats { gap: .35rem; }
+  .agent-event[aria-expanded=false] ~ .reply-stats :is(.reply-phase,.reply-cache,span:nth-last-child(2)) { display: none; }
+  .agent-event[aria-expanded=false] ~ .reply-stats canvas { width: 2rem; }
+}
 #branch:empty, .turn-actions:empty, .reply-stats span:empty { display: none; }
 .turn-actions :is(button, select, a) { font: .78rem/1.5 ui-monospace, monospace; color: var(--dim); border: 0; background: var(--bg); padding: .1rem 0; }
 .turn-actions :is(button, a):hover { color: var(--accent); text-decoration: underline; }

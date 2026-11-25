@@ -27,7 +27,7 @@ import {
   toolChange,
   waitTool,
 } from "./wire.js";
-import { acceptMail, address, agentPending, agentReply, agentSessions, agentWaiting } from "./agents.js";
+import { acceptMail, address, agentEventLabel, agentPending, agentReply, agentSessions, agentWaiting } from "./agents.js";
 import { runJavaScript } from "./code.js";
 import { chatHistory } from "./history.js";
 import { conversationDownload, conversationImport } from "./export.js";
@@ -202,13 +202,21 @@ async function projectMenu(selected) {
   selectChoices(options.map((item) => [item.name, item.id]), byId("project-list"));
   byId("projects").value = project.id;
 }
-function unfinished(session = thread) {
+function unfinished(session = thread, receipts) {
   const pending = new Map();
-  for (const { message, partial } of session.entries) {
+  for (const entry of session.entries) {
+    const { message, partial } = entry;
     if (!message || partial) continue;
     if (message.role === "assistant") {
-      for (const call of message.tool_calls || []) pending.set(call.id, call);
-    } else if (message.role === "tool") pending.delete(message.tool_call_id);
+      for (const call of message.tool_calls || []) {
+        pending.set(call.id, call);
+        // A custom function may have the same name when agent tools are off.
+        if (receipts) receipts.set(call.id, entry.settings?.agents && call);
+      }
+    } else if (message.role === "tool") {
+      receipts?.set(entry, receipts.get(message.tool_call_id));
+      pending.delete(message.tool_call_id);
+    }
   }
   return pending;
 }
@@ -221,7 +229,7 @@ function controls() {
   waitingForTools = unfinished().size !== 0;
   for (const field of document.querySelectorAll(
     "aside :is(input,textarea,select,button), " +
-      "#transcript :is(button:not(.save-html,.copy),select.turn-picker), #files button, #model, .threadbar button:not(#inspector-toggle), #threads, #projects, #upload",
+      "#transcript :is(button:not(.save-html,.copy,.agent-event),select.turn-picker), #files button, #model, .threadbar button:not(#inspector-toggle), #threads, #projects, #upload",
   ))
     field.disabled = busy;
   threads.disabled = sourceChat.disabled = !!active;
@@ -299,6 +307,23 @@ async function discover() {
   if (unfinished().size) redraw();
 }
 const stamp = (label) => element("span", label, "stamp");
+const expandedEvents = new WeakMap();
+function foldEvent(row, entry, receipt, calls) {
+  const label = agentEventLabel(entry, receipt, calls);
+  let toggle = row.querySelector(".agent-event");
+  if (!label) return toggle?.remove();
+  if (!toggle) {
+    toggle = button("", () => {
+      const expanded = toggle.ariaExpanded !== "true";
+      expandedEvents.set(entry, expanded);
+      toggle.ariaExpanded = expanded;
+    });
+    toggle.className = "agent-event";
+    toggle.ariaExpanded = !!expandedEvents.get(entry);
+    row.prepend(toggle);
+  }
+  toggle.textContent = label;
+}
 function card(role, model) {
   const row = element("article");
   row.dataset.role = role;
@@ -512,7 +537,7 @@ function peerReceipt(peer) {
 // actions in place so later turns cannot restart the user's running UI.
 const renderedTurns = new WeakMap();
 function redraw(follow = followingLatest()) {
-  const pending = unfinished();
+  const receipts = new Map(), pending = unfinished(thread, receipts);
   const heads = new Map();
   for (let i = thread.parent?.count || thread.importedCount || 0; i < thread.entries.length; ++i) {
     const entry = thread.entries[i];
@@ -525,12 +550,14 @@ function redraw(follow = followingLatest()) {
     let row;
     if (saved?.entry === entry && saved.session === thread) {
       row = saved.row;
-      if (entry.message?.tool_calls?.length) {
+      // Settled tools keep their open disclosures as other agents report.
+      if (entry.message?.tool_calls && row.querySelector(".tool textarea")) {
         for (const tool of row.querySelectorAll(":scope > .tool")) tool.remove();
         drawToolCalls(row, entry, pending);
       }
     } else {
       row = drawEntry(entry, pending, i);
+      foldEvent(row, entry, receipts.get(entry));
       const next = comparisonRow(row, entry.stats, entry.against, i);
       if (current) {
         releaseURLs(current);
@@ -554,7 +581,7 @@ function redraw(follow = followingLatest()) {
       if (live) fork.title = "Reuse KV cache";
       actions.append(fork);
     }
-    const heading = row.firstElementChild;
+    const heading = row.querySelector(".turn-heading");
     heading.children[1]?.remove();
     heading.append(actions);
   });
@@ -1200,6 +1227,9 @@ async function generateText(session, body, signal, values, response, turn) {
         message.reasoning_content = (message.reasoning_content || "") + delta.reasoning_content;
       }
       if (delta?.tool_calls) appendCalls(calls, delta.tool_calls);
+      if (delta?.tool_calls?.some((part) => part.function?.name) ||
+          (calls.length && delta?.content && message.content === delta.content))
+        foldEvent(row, entry, null, calls);
       activity.stream(chunk.id, delta, calls.at(-1)?.function.name);
       if (choice?.finish_reason) finish = choice.finish_reason;
       if (!paint) paint = requestAnimationFrame(flush);
