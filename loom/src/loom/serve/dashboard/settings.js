@@ -27,8 +27,12 @@ export function importSettings(input = {}) {
 export function settings() {
   const values = mcpSettings();
   for (const field of fields) {
-    if (!field.checkValidity())
-      throw new Error(field.labels[0].textContent.trim() + " · " + field.validationMessage);
+    if (!field.checkValidity()) {
+      const { rangeOverflow, rangeUnderflow } = field.validity;
+      const reason = rangeOverflow ? "Maximum " + field.max
+        : rangeUnderflow ? "Minimum " + field.min : field.validationMessage;
+      throw new Error(field.labels[0].textContent.trim() + " · " + reason);
+    }
     if (field.type === "checkbox") values[field.name] = field.checked;
     else if (field.value !== "") values[field.name] = field.value;
   }
