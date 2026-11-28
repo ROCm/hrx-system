@@ -5,7 +5,12 @@ main header { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
 h1 { font-size: 16px; margin: 0 auto 0 0; }
 button, .action { background: var(--control); color: inherit; font: inherit; border: 1px solid var(--rule); border-radius: 3px; padding: 3px 8px; cursor: pointer; text-decoration: none; }
 button:disabled { cursor: default; opacity: .6; }
-button:focus-visible, a:focus-visible { outline: 2px solid var(--accent); }
+:focus-visible { outline: 2px solid var(--accent); }
+#deployment-editor, #remove-model { margin-top: 10px; padding: 8px; border: 1px solid var(--rule); background: var(--panel); }
+textarea { display: block; width: 100%; margin: 4px 0 8px; padding: 5px; resize: vertical; background: var(--bg); border: 1px solid var(--rule); color: inherit; font: 13px/1.4 ui-monospace, monospace; }
+output, td small { color: var(--dim); }
+td small { display: block; }
+td button + button { margin-left: 4px; }
 .inventory { overflow-x: auto; }
 table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
 th, td { border-bottom: 1px solid var(--rule); padding: 5px 8px; text-align: left; }

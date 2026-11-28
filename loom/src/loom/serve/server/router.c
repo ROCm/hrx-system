@@ -521,7 +521,7 @@ static const char* loom_serve_router_admission_phase(
 }
 
 // This token names both the registration lifetime and the reversible gate. A
-// stale UI row therefore cannot drain a new registration reusing the name.
+// stale UI row therefore cannot modify a new registration reusing the name.
 static iree_string_view_t loom_serve_router_admission_revision(
     const loom_serve_registered_model_t* model, char storage[36]) {
   const loom_runtime_telemetry_identity_t identity =
@@ -1797,6 +1797,22 @@ static iree_status_t loom_serve_router_route(loom_serve_router_t* router,
         loom_serve_router_model_at(router, i);
     if (state->service.name.size &&
         (!has_name || iree_string_view_equal(name, state->service.name))) {
+      if (unregister || drain || undrain) {
+        iree_string_view_t expected;
+        char storage[36];
+        if (loom_serve_http_request_lookup_header(
+                request, IREE_SV("X-Loom-If-Admission"), &expected) &&
+            (!state->incarnation || state->removal ||
+             !iree_string_view_equal(
+                 expected,
+                 loom_serve_router_admission_revision(state, storage)))) {
+          return loom_serve_http_response_reject(
+              claim, LOOM_SERVE_HTTP_STATUS_PRECONDITION_FAILED,
+              IREE_SV(
+                  "registration or admission changed; refresh before retrying"),
+              output);
+        }
+      }
       if (unregister) {
         iree_status_t status = loom_serve_registry_remove(state, removal);
         if (!iree_status_is_ok(status)) {
@@ -1831,20 +1847,6 @@ static iree_status_t loom_serve_router_route(loom_serve_router_t* router,
                                             /*include_status=*/true);
       }
       if (drain || undrain) {
-        iree_string_view_t expected;
-        char storage[36];
-        if (loom_serve_http_request_lookup_header(
-                request, IREE_SV("X-Loom-If-Admission"), &expected) &&
-            (!state->incarnation || state->removal ||
-             !iree_string_view_equal(
-                 expected,
-                 loom_serve_router_admission_revision(state, storage)))) {
-          return loom_serve_http_response_reject(
-              claim, LOOM_SERVE_HTTP_STATUS_PRECONDITION_FAILED,
-              IREE_SV(
-                  "registration or admission changed; refresh before retrying"),
-              output);
-        }
         if (undrain &&
             state->parameter_operation != LOOM_SERVE_PARAMETER_OPERATION_NONE) {
           return loom_serve_http_response_reject(

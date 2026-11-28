@@ -131,13 +131,30 @@ class ServerTest(unittest.TestCase):
                 while control(operator, "GET", "/v1/status", 200)["data"]:
                     pass
                 self.post(operator, "/v1/models/register", body, expected=202)
+                for action in ("undrain", "unregister"):
+                    control(
+                        operator,
+                        "POST",
+                        "/v1/models/" + action,
+                        412,
+                        headers=headers,
+                        body=json.dumps(selector),
+                    )
+                replacement = control(operator, "GET", "/v1/status", 200)["data"][0]
+                self.assertEqual(replacement["id"], selector["model"])
+                self.assertEqual(replacement["loom"]["status"]["admission"], "drained")
                 control(
                     operator,
                     "POST",
-                    "/v1/models/undrain",
-                    412,
-                    headers=headers,
+                    "/v1/models/unregister",
+                    202,
+                    headers={
+                        "X-Loom-If-Admission": replacement["loom"]["admission_revision"]
+                    },
                     body=json.dumps(selector),
+                )
+                self.assertEqual(
+                    control(operator, "GET", "/v1/config", 200)["models"], []
                 )
 
     def test_downloaded_catalog_restarts_from_read_only_files(self):

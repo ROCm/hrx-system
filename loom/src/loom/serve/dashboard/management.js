@@ -6,13 +6,51 @@ import { checked, endpoint, post } from "./wire.js";
 
 export function openManagement() {
   const rows = byId("model-rows"), notice = byId("management-status");
-  const refresh = byId("refresh");
+  const refresh = byId("refresh"), register = byId("new-model"), editor = byId("deployment-editor");
+  const source = editor.elements.deployment, submit = editor.querySelector("button");
+  const feedback = editor.querySelector("output");
+  const removal = byId("remove-model"), [confirm, cancel] = removal.querySelectorAll("button");
   let busy = false, timer;
+  function showEditor(open) {
+    editor.hidden = !open;
+    register.setAttribute("aria-expanded", String(open));
+    (open ? source : register).focus();
+  }
+  register.onclick = () => {
+    if (!source.value) source.value = JSON.stringify({
+      name: "", admission: "drained", model: { path: "/srv/models/model.json" }, definition: { kind: "text" },
+    }, null, 2);
+    showEditor(editor.hidden);
+  };
+  editor.elements.cancel.onclick = () => showEditor(false);
+  editor.onsubmit = (event) => {
+    event.preventDefault();
+    update(async () => {
+      source.readOnly = true;
+      feedback.textContent = "";
+      try {
+        // The native deployment reader owns validation and the original numeric precision.
+        await checked(await fetch(endpoint("/v1/models/register"), {
+          method: "POST", headers: { "Content-Type": "application/json" }, body: source.value,
+        }));
+        source.value = "";
+        showEditor(false);
+      } catch (error) {
+        feedback.textContent = error.message;
+      } finally {
+        source.readOnly = false;
+      }
+    });
+  };
+  cancel.onclick = () => {
+    removal.hidden = true;
+    refresh.focus();
+  };
   async function update(action) {
     if (busy) return;
     clearTimeout(timer);
     busy = true;
-    refresh.disabled = rows.inert = true;
+    refresh.disabled = submit.disabled = confirm.disabled = rows.inert = true;
     let error;
     try {
       if (action) await action();
@@ -28,12 +66,25 @@ export function openManagement() {
         const row = element("tr");
         for (const value of [id, admission, weights ? (weights.active ? "Active" : "Cold") : "—",
           active_requests + " / " + queued_requests]) row.append(element("td", value));
+        if (loom.error || loom.registration === "preparing")
+          row.firstChild.append(element("small", loom.error?.message || loom.registration));
         const actions = element("td");
-        if (loom.admission_revision && !loom.error) {
+        if (loom.admission_revision) {
+          const change = (action) => update(() => post("/v1/models/" + action, { model: id },
+            undefined, { "X-Loom-If-Admission": loom.admission_revision }));
           const closed = admission !== "open";
-          actions.append(button(closed ? "Reopen" : "Drain", () => update(() =>
-            post("/v1/models/" + (closed ? "undrain" : "drain"), { model: id }, undefined,
-              { "X-Loom-If-Admission": loom.admission_revision }))));
+          if (!loom.error) actions.append(button(closed ? "Reopen" : "Drain", () =>
+            change(closed ? "undrain" : "drain")));
+          actions.append(button("Remove", () => {
+            byId("remove-prompt").textContent = "Remove " + id + " after active requests finish? Its sessions and checkpoints will be released.";
+            removal.hidden = false;
+            cancel.focus();
+            confirm.onclick = () => {
+              removal.hidden = true;
+              change("unregister");
+              register.focus();
+            };
+          }));
         }
         row.append(actions);
         return row;
@@ -48,7 +99,7 @@ export function openManagement() {
       notice.textContent = [error, cause.message].filter(Boolean).join(" · ");
     } finally {
       busy = false;
-      refresh.disabled = rows.inert = false;
+      refresh.disabled = submit.disabled = confirm.disabled = rows.inert = false;
     }
   }
   refresh.onclick = () => update();

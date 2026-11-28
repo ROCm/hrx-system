@@ -36,10 +36,12 @@ not measurements of device utilization.
 
 ## Register without immediately consuming model memory
 
-A model document with `"admission":"drained"` registers metadata without
-reading programs or weights or allocating model storage. It still occupies one
-registration slot and has an observation stream. This is useful for a catalog
-larger than the set of models that can be resident simultaneously.
+In **Management → Register model**, paste a deployment document or fill in the
+starter with a routing name, the path to a card on the server, and its service
+kind. The starter uses `"admission":"drained"`. A drained registration occupies
+one slot and can resolve card metadata while deferring preparation and weight
+loading. This lets the catalog exceed the number of models that fit in memory.
+**Reopen** admits requests to that model.
 
 The normal default is `"open"`. Registration returns HTTP 202 after accepting
 server-owned intent. Preparation and JIT happen asynchronously. A client
@@ -83,9 +85,10 @@ includes registrations accepted since startup and omits entries accepted for
 removal. Each declaration keeps its routing name, card and preset or direct
 programs, source options (including configured adapter bindings), authored
 device and pool selectors, limits, and startup admission. Paths keep their
-original base directory. Each entry with relative asset paths supplies an absolute
-`base_directory` as it would for HTTP registration. The file can move, and the launcher must still
-make those model and adapter files available when restoring it.
+original base directory. Each entry with relative asset paths supplies an
+absolute `base_directory` as it would for HTTP registration. The file can move,
+and the launcher must still make those model and adapter files available when
+restoring it.
 
 The launcher owns hardware, pool budgets, listeners, and access policy. Live
 drains, pinned weights, JIT execution state, and chat KV belong to the running
@@ -95,6 +98,13 @@ durable files makes it restartable. An empty managed registry exports an empty
 array. Additional `--model` arguments are accepted alongside a catalog.
 
 ## Drain, resume or remove
+
+**Management → Remove** asks for confirmation, finishes active requests, and
+releases the registration’s sessions and checkpoints. The confirmation applies
+to the displayed registration and admission state. A change in either requires
+a fresh confirmation. HTTP clients can pass the model's `loom.admission_revision`
+from `GET /v1/status` in `X-Loom-If-Admission` on drain, undrain, and
+unregister. A stale revision returns HTTP 412.
 
 ```sh
 curl --fail --silent --show-error http://127.0.0.1:8080/v1/models/drain \

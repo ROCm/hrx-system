@@ -401,7 +401,14 @@
 
 <template id="management">
   <main aria-label="Management">
-    <header><h1>Models</h1><a class="action" href="../v1/config">Download config</a><button id="refresh">Refresh</button></header>
+    <header><h1>Models</h1><button id="new-model" aria-controls="deployment-editor" aria-expanded="false">Register model</button><a class="action" href="../v1/config">Download config</a><button id="refresh">Refresh</button></header>
+    <form id="deployment-editor" hidden>
+      <label>Deployment JSON<textarea name="deployment" rows="8" required spellcheck="false"></textarea></label>
+      <button>Register</button> <button type="button" name="cancel">Cancel</button> <output></output>
+    </form>
+    <div id="remove-model" role="group" aria-labelledby="remove-prompt" hidden>
+      <span id="remove-prompt"></span> <button>Remove model</button> <button>Cancel</button>
+    </div>
     <p id="management-status" role="status"></p>
     <div class="inventory"><table>
       <thead><tr><th>Model</th><th>Admission</th><th>Weights</th><th>Active / queued</th><th scope="col">Action</th></tr></thead>
