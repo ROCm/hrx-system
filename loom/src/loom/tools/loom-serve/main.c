@@ -29,6 +29,9 @@ IREE_FLAG_LIST(
     "models. "
     "Omit to start empty. Relative arguments use the working directory; "
     "paths within each document use its directory.");
+IREE_FLAG(string, model_catalog, "",
+          "Managed deployment catalog from GET /v1/config. Read once at "
+          "startup; may be combined with --model.");
 IREE_FLAG(string, preset, "",
           "Named preset for a single --model card. Fetched cards retain their "
           "selected preset. Deployment documents select their own presets.");
@@ -146,8 +149,10 @@ static int loom_serve_main_agents_markdown(void) {
              "preset supplies the service and execution settings. A card with "
              "several presets requires `--preset=NAME` with one `--model`. "
              "Programs and weights are prepared on workers.\n\n"
-             "Repeated `--model` values register multiple cards or serving "
-             "deployments. Omitting them starts an empty server. A deployment "
+             "An operator can save `GET /v1/config` and restore it with "
+             "`--model_catalog=loom-models.json`. Keep model files mounted "
+             "and supply devices, listeners and access policy in the launcher. "
+             "Repeated `--model` values add cards or deployments. A deployment "
              "supplies routing aliases, device placement, and execution "
              "overrides. `POST /v1/models/register` accepts deployment JSON: "
              "`name`, `definition`, and optional `device`, `pool`, `admission` "
@@ -347,16 +352,26 @@ int loom_serve_main(int argc, char** argv,
     status = iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
                               "startup models exceed model_capacity");
   }
+  iree_host_size_t model_count = 0;
+  if (iree_status_is_ok(status) && FLAG_model_catalog[0]) {
+    status = loom_serve_model_catalog_load(
+        iree_make_cstring_view(FLAG_model_catalog),
+        (iree_host_size_t)FLAG_model_capacity - models.count, host_allocator,
+        &model_count, &configurations);
+  }
   if (iree_status_is_ok(status) && models.count) {
-    status = iree_allocator_malloc_array(host_allocator, models.count,
-                                         sizeof(*configurations),
-                                         (void**)&configurations);
+    status = iree_allocator_realloc_array(
+        host_allocator, model_count + models.count, sizeof(*configurations),
+        (void**)&configurations);
   }
   for (iree_host_size_t i = 0; i < models.count && iree_status_is_ok(status);
        ++i) {
-    status = loom_serve_main_load_model(models.values[i],
-                                        iree_make_cstring_view(FLAG_preset),
-                                        host_allocator, &configurations[i]);
+    status = loom_serve_main_load_model(
+        models.values[i], iree_make_cstring_view(FLAG_preset), host_allocator,
+        &configurations[model_count]);
+    if (iree_status_is_ok(status)) {
+      ++model_count;
+    }
   }
   if (iree_status_is_ok(status)) {
     status = iree_async_signal_block_default();
@@ -395,7 +410,7 @@ int loom_serve_main(int argc, char** argv,
         loom_serve_model_registration_factory(&registration_options),
         host_allocator, &registry);
   }
-  for (iree_host_size_t i = 0; i < models.count && iree_status_is_ok(status);
+  for (iree_host_size_t i = 0; i < model_count && iree_status_is_ok(status);
        ++i) {
     loom_serve_model_configuration_t* entry = &configurations[i];
     iree_host_size_t index = 0;
@@ -432,7 +447,7 @@ int loom_serve_main(int argc, char** argv,
   }
   for (iree_host_size_t i = 0; i < listener_count && iree_status_is_ok(status);
        ++i) {
-    status = loom_serve_main_ready(listeners[i], models.count);
+    status = loom_serve_main_ready(listeners[i], model_count);
   }
   if (iree_status_is_ok(status)) {
     status = loom_serve_router_run(
@@ -472,7 +487,7 @@ int loom_serve_main(int argc, char** argv,
     loom_runtime_host_release(host);
   }
   loom_serve_device_configuration_deinitialize(&devices);
-  for (iree_host_size_t i = 0; configurations && i < models.count; ++i) {
+  for (iree_host_size_t i = 0; configurations && i < model_count; ++i) {
     loom_serve_model_configuration_deinitialize(&configurations[i]);
   }
   iree_allocator_free(host_allocator, configurations);

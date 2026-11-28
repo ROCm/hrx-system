@@ -860,9 +860,11 @@ loom_py_test(
         "$(rootpath :loom-serve-test-tool)",
         "$(rootpath //loom/src/loom/serve/fixture/embedding:prepare.loom)",
         "$(rootpath //loom/src/loom/tools/loom-format)",
+        "$(rootpath //loom/src/loom/serve/fixture/embedding:card_model_text)",
     ],
     data = EMBEDDING_SOURCES + [
         ":loom-serve-test-tool",
+        "//loom/src/loom/serve/fixture/embedding:card_model_text",
         "//loom/src/loom/tools/loom-format",
     ],
     main = "server_test.py",

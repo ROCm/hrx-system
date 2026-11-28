@@ -22,6 +22,7 @@ from loom_serve_testing.http_harness import control, running_server, wait_status
 SERVER = Path(sys.argv.pop(1)).resolve()
 PACKAGE = Path(sys.argv.pop(1)).resolve().parent
 FORMAT = Path(sys.argv.pop(1)).resolve()
+CARD = Path(sys.argv.pop(1)).absolute().parent
 
 
 class ServerTest(unittest.TestCase):
@@ -70,6 +71,8 @@ class ServerTest(unittest.TestCase):
                 selector = {"model": "vectors"}
                 self.post(monitor, "/v1/models/undrain", selector, expected=403)
                 self.post(engine, "/v1/models/undrain", selector, expected=403)
+                for client in (monitor, engine):
+                    control(client, "GET", "/v1/config", 403)
                 original = control(operator, "GET", "/v1/status", 200)["data"][0][
                     "loom"
                 ]["admission_revision"]
@@ -136,6 +139,158 @@ class ServerTest(unittest.TestCase):
                     headers=headers,
                     body=json.dumps(selector),
                 )
+
+    def test_downloaded_catalog_restarts_from_read_only_files(self):
+        launcher = [
+            str(SERVER),
+            "--device=task",
+            "--pool_backing=fixed",
+            "--workers=1",
+            "--listen=conversation+management+telemetry@127.0.0.1:0",
+        ]
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            downloads = root / "downloads"
+            downloads.mkdir()
+            assets = root / 'model "files"'
+            shutil.copytree(PACKAGE, assets)
+            # A differently named card exercises the direct --model/--preset path.
+            shutil.copytree(CARD, root / "published")
+            card = root / "published" / "model.json"
+            card.rename(card.with_name("release.json"))
+            original = json.loads((assets / "model.json").read_text())
+            startup = {**original, "name": "once", "base_directory": assets.name}
+            (root / "startup.json").write_text(json.dumps(startup))
+            saved = downloads / "models.json"
+            with running_server(
+                [*launcher, "--model=startup.json", "--model=published/release.json"],
+                root / "first.log",
+                cwd=root,
+            ) as (_, bound):
+                address = urlsplit("http://" + bound)
+                first = control(address, "GET", "/v1/config", 200)
+                startup_entry = next(m for m in first["models"] if m["name"] == "once")
+                self.assertEqual(Path(startup_entry["base_directory"]), assets)
+                absolute = dict(original["definition"])
+                for key in ("prepare", "control", "assets"):
+                    absolute[key] = str(assets / absolute[key])
+                absolute["sources"] = [
+                    str(assets / path) for path in absolute["sources"]
+                ]
+                independent = {"name": "absolute", "definition": absolute}
+                self.post(address, "/v1/models/register", independent, expected=202)
+                live = {
+                    **original,
+                    "name": "live//vectors",
+                    "base_directory": str(assets),
+                }
+                live["definition"]["pending_requests"] = 7
+                live["definition"]["options"] = {"batch_units": 23}
+                # The deployment reader accepts JSONC. The download is strict JSON.
+                request = json.dumps(live).replace(
+                    '"batch_units": 23}', '"batch_units": 23, /* policy */}'
+                )
+                control(address, "POST", "/v1/models/register", 202, body=request)
+                self.post(
+                    address, "/v1/models/unregister", {"model": "once"}, expected=202
+                )
+                wait_status(address, model=live["name"], phase="idle")
+                query = {"model": live["name"], "input": ["a", "bbb"], "dimensions": 2}
+                expected = self.post(address, "/v1/embeddings", query)["data"]
+                self.post(address, "/v1/models/drain", {"model": live["name"]})
+                connection = http.client.HTTPConnection(address.hostname, address.port)
+                try:
+                    connection.request("GET", "/v1/config")
+                    response = connection.getresponse()
+                    self.assertEqual(response.status, 200)
+                    self.assertIn("no-store", response.getheader("Cache-Control"))
+                    self.assertIn(
+                        'filename="loom-models.json"',
+                        response.getheader("Content-Disposition"),
+                    )
+                    payload = response.read()
+                    self.assertEqual(
+                        int(response.getheader("Content-Length")), len(payload)
+                    )
+                    saved.write_bytes(payload)
+                finally:
+                    connection.close()
+                catalog = json.loads(saved.read_bytes())
+                self.assertEqual(set(catalog), {"schema_version", "models"})
+                self.assertEqual(catalog["schema_version"], 1)
+                entries = {x["name"]: x for x in catalog["models"]}
+                self.assertEqual(
+                    set(entries), {"loom-fixture/embedding", live["name"], "absolute"}
+                )
+                self.assertEqual(entries["absolute"], independent)
+                self.assertEqual(entries[live["name"]], live)
+                selected = entries["loom-fixture/embedding"]
+                self.assertEqual(
+                    selected["model"], {"path": "release.json", "preset": "check"}
+                )
+                self.assertEqual(Path(selected["base_directory"]), root / "published")
+
+                # A memory-only package has no locator a fresh process could reopen.
+                package = {**original, "name": "upload", "admission": "drained"}
+                parts = [
+                    "--part",
+                    'Content-Disposition: form-data; name="request"',
+                    "",
+                    json.dumps(package),
+                    "--part",
+                    'Content-Disposition: form-data; name="file"; filename="local.loom"',
+                    "",
+                    "// source",
+                    "--part--",
+                    "",
+                ]
+                control(
+                    address,
+                    "POST",
+                    "/v1/models/register",
+                    202,
+                    headers={"Content-Type": "multipart/form-data; boundary=part"},
+                    body="\r\n".join(parts),
+                )
+                error = control(address, "GET", "/v1/config", 409)
+                self.assertIn("upload", error["error"]["message"])
+
+            saved.chmod(0o444)
+            with running_server(
+                [*launcher, "--model_catalog=models.json"],
+                root / "second.log",
+                cwd=downloads,
+            ) as (_, bound):
+                address = urlsplit("http://" + bound)
+                for name in entries:
+                    wait_status(address, model=name, phase="idle")
+                    data = self.post(
+                        address, "/v1/embeddings", {**query, "model": name}
+                    )["data"]
+                    self.assertEqual(data, expected)
+                self.assertEqual(control(address, "GET", "/v1/config", 200), catalog)
+            self.assertEqual(saved.read_bytes(), payload)
+
+    def test_bad_catalog_fails_before_listening(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "models.json"
+            for contents, error in (
+                ('{"schema_version":2,"models":[]}', "schema_version"),
+                ('{"schema_version":1,"models":[],"listen":"public"}', "unknown"),
+                ('{"schema_version":1,"models":[],"models":[]}', "duplicate"),
+                ('{"schema_version":1,"models":[{}]}', "models[0]"),
+                ('{"schema_version":1,"models":[{},{}]}', "model_capacity"),
+            ):
+                with self.subTest(contents=contents):
+                    path.write_text(contents)
+                    result = subprocess.run(
+                        [str(SERVER), "--model_capacity=1", f"--model_catalog={path}"],
+                        capture_output=True,
+                        text=True,
+                    )
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(error, result.stderr)
+                    self.assertNotIn('"event":"ready"', result.stderr)
 
     def test_model_retrieval_tracks_the_published_catalog(self):
         with tempfile.TemporaryDirectory() as temporary:

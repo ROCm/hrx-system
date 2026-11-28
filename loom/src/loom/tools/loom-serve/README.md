@@ -62,6 +62,11 @@ loom-serve --device=task --pool_backing=fixed \
   --model=/srv/models/scout
 ```
 
+An operator can download the live managed deployments from `GET /v1/config`
+or **Management → Download config**, then start the next process with
+`--model_catalog=loom-models.json`. The launcher still supplies device and
+listener configuration. See [catalog export and restore](../../../../docs/src/serving/workflows/operate-model-server.md#save-the-managed-model-catalog).
+
 Each directory selects its `model.json`; an explicit JSON file path is also
 accepted.
 

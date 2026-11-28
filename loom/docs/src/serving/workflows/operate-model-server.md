@@ -65,6 +65,35 @@ The [model-document reference](../model-documents.md) applies equally
 to startup `--model` arguments and HTTP registration. HTTP changes live state;
 the client owns persistence of those changes into its launch configuration.
 
+## Save the managed model catalog
+
+**Management → Download config** and `GET /v1/config` return the same
+`loom-models.json` attachment. Either requires a listener with the `manage`
+grant. The operator chooses where to store it. The server only reads files.
+
+```sh
+curl --fail --show-error --output loom-models.json.tmp http://127.0.0.1:8081/v1/config &&
+  mv loom-models.json.tmp loom-models.json
+loom-serve --devices=/etc/loom/devices.json --model_catalog=loom-models.json \
+  --listen=management@127.0.0.1:8081 --listen=infer@unix:/run/loom/inference.sock
+```
+
+The version 1 document has a `models` array of ordinary deployments. A snapshot
+includes registrations accepted since startup and omits entries accepted for
+removal. Each declaration keeps its routing name, card and preset or direct
+programs, source options (including configured adapter bindings), authored
+device and pool selectors, limits, and startup admission. Paths keep their
+original base directory. Each entry with relative asset paths supplies an absolute
+`base_directory` as it would for HTTP registration. The file can move, and the launcher must still
+make those model and adapter files available when restoring it.
+
+The launcher owns hardware, pool budgets, listeners, and access policy. Live
+drains, pinned weights, JIT execution state, and chat KV belong to the running
+process. A registration backed by an in-memory source upload makes export
+return HTTP 409 with the affected model name. Registering that deployment from
+durable files makes it restartable. An empty managed registry exports an empty
+array. Additional `--model` arguments are accepted alongside a catalog.
+
 ## Drain, resume or remove
 
 ```sh

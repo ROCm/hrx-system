@@ -227,6 +227,40 @@ iree_host_size_t loom_serve_registry_count(
   return registry->count;
 }
 
+iree_status_t loom_serve_registry_write_catalog(
+    const loom_serve_registry_t* registry, iree_string_builder_t* output) {
+  IREE_RETURN_IF_ERROR(iree_string_builder_append_cstring(
+      output, "{\"schema_version\":1,\"models\":["));
+  bool first = true;
+  iree_status_t status = iree_ok_status();
+  for (iree_host_size_t i = 0;
+       i < registry->capacity && iree_status_is_ok(status); ++i) {
+    const loom_serve_registered_model_t* entry = &registry->models[i];
+    const loom_serve_model_configuration_t* model = &entry->configuration;
+    if (!model->name.size || entry->removal) {
+      continue;
+    }
+    if (model->sources.package || !model->document.size) {
+      status = iree_make_status(
+          IREE_STATUS_FAILED_PRECONDITION,
+          "model '%.*s' has no restartable file-backed declaration",
+          (int)model->name.size, model->name.data);
+    } else {
+      status =
+          iree_string_builder_append_cstring(output, first ? "\n  " : ",\n  ");
+      first = false;
+      if (iree_status_is_ok(status)) {
+        status = iree_string_builder_append_string(output, model->document);
+      }
+    }
+  }
+  if (iree_status_is_ok(status)) {
+    status =
+        iree_string_builder_append_cstring(output, first ? "]}\n" : "\n]}\n");
+  }
+  return status;
+}
+
 iree_time_t loom_serve_registry_counters_since_ns(
     const loom_serve_registry_t* registry) {
   return registry->counters_since_ns;

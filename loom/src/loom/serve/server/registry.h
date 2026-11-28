@@ -273,6 +273,11 @@ iree_host_size_t loom_serve_registry_capacity(
     const loom_serve_registry_t* registry);
 iree_host_size_t loom_serve_registry_count(
     const loom_serve_registry_t* registry);
+// Appends the restartable managed deployments in one serialized registry turn.
+// In-memory source packages have no durable locator and fail the whole export.
+iree_status_t loom_serve_registry_write_catalog(
+    const loom_serve_registry_t* registry, iree_string_builder_t* output);
+
 // Monotonic epoch covering aggregate work, including retired registrations and
 // borrowed services' earlier history. Fixed at construction: the earliest of
 // registry creation and borrowed stream creation. Zero if any borrowed service

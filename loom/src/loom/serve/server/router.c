@@ -1517,6 +1517,33 @@ static iree_status_t loom_serve_router_route(loom_serve_router_t* router,
   const iree_string_view_t path = request->path;
   const bool get = iree_string_view_equal(request->method, IREE_SV("GET"));
   const loom_serve_http_access_t access = loom_serve_http_claim_access(claim);
+  if (get && iree_string_view_equal(path, IREE_SV("/v1/config"))) {
+    if (!(access & LOOM_SERVE_HTTP_ACCESS_MANAGE)) {
+      return loom_serve_router_forbidden(router, claim);
+    }
+    iree_string_builder_reset(output);
+    iree_status_t status =
+        loom_serve_registry_write_catalog(router->driver.registry, output);
+    if (!iree_status_is_ok(status)) {
+      return loom_serve_http_response_error(router->server, claim, status,
+                                            output);
+    }
+    const iree_string_pair_t fields[] = {
+        {.key = IREE_SV("Content-Disposition"),
+         .value = IREE_SV("attachment; filename=\"loom-models.json\"")},
+        {.key = IREE_SV("Cache-Control"),
+         .value = IREE_SV("private, no-store")},
+        {.key = IREE_SV("X-Content-Type-Options"), .value = IREE_SV("nosniff")},
+    };
+    const loom_serve_http_response_head_t head = {
+        .status = LOOM_SERVE_HTTP_STATUS_OK,
+        .content_type = IREE_SV("application/json"),
+        .fields = {IREE_ARRAYSIZE(fields), fields},
+    };
+    bool delivered = false;
+    return loom_serve_http_response_send(
+        claim, &head, iree_string_builder_view(output), &delivered);
+  }
   if (get && iree_string_view_equal(path, IREE_SV("/v1/dashboard"))) {
     iree_string_builder_reset(output);
     iree_status_t status = iree_string_builder_append_format(
@@ -1884,7 +1911,7 @@ static iree_status_t loom_serve_router_route(loom_serve_router_t* router,
                 .request = request,
                 .service_index = i,
                 .demands_parameters = demands_parameters,
-        };
+            };
         ++state->held_count;
         state->parameter_demand_count += demands_parameters;
         return iree_ok_status();
