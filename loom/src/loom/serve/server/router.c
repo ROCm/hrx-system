@@ -1558,7 +1558,7 @@ static iree_status_t loom_serve_router_route(loom_serve_router_t* router,
     return loom_serve_router_reply_json(claim, LOOM_SERVE_HTTP_STATUS_OK, true,
                                         iree_string_builder_view(output));
   }
-  if (get && loom_serve_dashboard_try_send(router->server, claim)) {
+  if (get && loom_serve_dashboard_try_send(router->server, claim, output)) {
     return iree_ok_status();
   }
   if (get && iree_string_view_equal(path, IREE_SV("/v1/observe"))) {

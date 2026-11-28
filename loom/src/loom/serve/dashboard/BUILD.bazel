@@ -25,7 +25,7 @@ _PAGES = [
 ]
 
 _SCOPED = [
-    "chat.css",
+    "conversation.css",
     "management.css",
     "telemetry.css",
 ]

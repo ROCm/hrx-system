@@ -4,18 +4,19 @@
 import { identity } from "./storage.js";
 
 // Mount one trusted page before its modules bind their controls.
-const links = [...document.querySelectorAll(".topbar nav a")];
-const current = links.find((link) => location.pathname.endsWith("/" + link.getAttribute("href")))
-  || links.at(-1);
-export const page = current.textContent.toLowerCase();
-document.documentElement.className = page === "conversation" ? "chat" : page;
-document.body.append(document.getElementById(document.documentElement.className).content);
+const links = new Map(Array.from(document.querySelectorAll(".topbar nav a"),
+  (link) => [link.getAttribute("href"), link]));
+export const page = location.pathname.split("/").pop();
+const current = links.get(page);
+document.documentElement.className = page;
+document.body.append(document.getElementById(page).content);
 current.hidden = false;
 current.removeAttribute("href");
 current.ariaCurrent = "page";
 document.title = current.textContent + " · Loom Serve";
-const otherPages = document.querySelectorAll('.topbar a[href="./"], .topbar a[href="management.html"]');
-const returnLink = document.querySelector('.topbar nav a[href="chat.html"]');
+const conversation = links.get("conversation");
+const otherPages = [document.querySelector(".topbar .brand"), ...links.values()]
+  .filter((link) => link !== current && link !== conversation);
 const privacy = document.getElementById("privacy");
 export const incognito = new URLSearchParams(location.search).has("private");
 
@@ -24,7 +25,7 @@ export async function showPages() {
   const response = await fetch(new URL("../v1/dashboard", document.baseURI), { cache: "no-store" });
   if (!response.ok) throw Error("Dashboard access: HTTP " + response.status);
   const pages = await response.json();
-  for (const link of links) link.hidden = !pages[link.textContent.toLowerCase()];
+  for (const [name, link] of links) link.hidden = !pages[name];
   privacy.hidden = !pages.conversation;
   return pages[page];
 }
@@ -42,15 +43,15 @@ document.getElementById("endpoint").textContent = location.host;
 if (incognito) {
   for (const link of document.querySelectorAll(".topbar a[href]")) link.search = "?private";
   privacy.textContent = "Exit incognito";
-  privacy.href = "chat.html";
-} else if (returnLink) {
+  privacy.href = "conversation";
+} else if (current !== conversation) {
   // The chat fragment stays in the browser. Keep its return address across
   // telemetry's own device and memory-pool anchors, including a reload.
   const fragment = /^#(?:session|project)\//.test(location.hash)
     ? location.hash
     : history.state?.conversation;
   if (fragment) {
-    returnLink.hash = fragment;
+    conversation.hash = fragment;
     for (const link of otherPages) link.hash = fragment;
     const remember = () => history.replaceState({ conversation: fragment }, "");
     remember();

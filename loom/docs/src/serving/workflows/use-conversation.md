@@ -8,7 +8,7 @@ loom-serve --device=task --pool_backing=fixed \
   --listen=127.0.0.1:8080 --model=models/chat/model.json
 ```
 
-Open `http://127.0.0.1:8080/dashboard/chat.html`, or choose **Conversation**
+Open `http://127.0.0.1:8080/dashboard/conversation`, or choose **Conversation**
 from **Telemetry** on the same server. Select a **Model**, enter a message,
 and press **Send** or **Ctrl+Enter** (**⌘+Enter** on macOS). **Esc** stops
 the current response. The browser loads the workspace from the executable.

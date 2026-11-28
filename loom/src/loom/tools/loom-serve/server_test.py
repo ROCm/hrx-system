@@ -27,7 +27,13 @@ CARD = Path(sys.argv.pop(1)).absolute().parent
 
 class ServerTest(unittest.TestCase):
     def test_listener_grants_follow_the_accepted_connection(self):
-        grants = ("management", "telemetry", "infer")
+        grants = (
+            "management",
+            "telemetry",
+            "infer",
+            "conversation+management",
+            "conversation+management+telemetry",
+        )
         with tempfile.TemporaryDirectory() as temporary:
             with running_server(
                 [
@@ -43,13 +49,15 @@ class ServerTest(unittest.TestCase):
                 listeners = control(first, "GET", "/v1/status", 200)["server"][
                     "resources"
                 ]["listeners"]
-                operator, monitor, engine = [
+                operator, monitor, engine, editors, workstation = [
                     urlsplit("http://" + item["address"]) for item in listeners
                 ]
                 for client, pages in (
                     (operator, ["management"]),
                     (monitor, ["telemetry"]),
                     (engine, []),
+                    (editors, ["conversation", "management"]),
+                    (workstation, ["conversation", "management", "telemetry"]),
                 ):
                     capabilities = control(client, "GET", "/v1/dashboard", 200)
                     self.assertEqual(
@@ -108,12 +116,29 @@ class ServerTest(unittest.TestCase):
                     control(
                         monitor, method, path, 403, headers={"X-Loom-Model": "vectors"}
                     )
-                for client, path, expected in (
-                    (monitor, "/dashboard/", 200),
-                    (monitor, "/dashboard/chat.html", 403),
-                    (monitor, "/dashboard/management.html", 403),
-                    (operator, "/dashboard/management.html", 200),
-                    (engine, "/dashboard/app.js", 403),
+                for client, path, expected, location in (
+                    (monitor, "/dashboard/", 302, "telemetry"),
+                    (monitor, "/dashboard/telemetry", 200, None),
+                    (monitor, "/dashboard/conversation", 403, None),
+                    (monitor, "/dashboard/chat.html?private", 403, None),
+                    (monitor, "/dashboard/management.html", 403, None),
+                    (operator, "/dashboard/", 302, "management"),
+                    (
+                        operator,
+                        "/dashboard/management.html?x=%23",
+                        302,
+                        "management?x=%23",
+                    ),
+                    (operator, "/dashboard/management", 200, None),
+                    (operator, "/dashboard/telemetry", 403, None),
+                    (operator, "/dashboard/index.html", 403, None),
+                    (operator, "/dashboard/preview.html", 403, None),
+                    (editors, "/dashboard", 302, "dashboard/conversation"),
+                    (editors, "/dashboard/conversation", 200, None),
+                    (workstation, "/", 302, "dashboard/telemetry"),
+                    (engine, "/dashboard/", 403, None),
+                    (engine, "/dashboard/telemetry", 403, None),
+                    (engine, "/dashboard/app.js", 403, None),
                 ):
                     connection = http.client.HTTPConnection(
                         client.hostname, client.port
@@ -124,6 +149,7 @@ class ServerTest(unittest.TestCase):
                         )
                         response = connection.getresponse()
                         self.assertEqual(response.status, expected, path)
+                        self.assertEqual(response.getheader("Location"), location, path)
                         response.read()
                     finally:
                         connection.close()

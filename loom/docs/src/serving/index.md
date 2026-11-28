@@ -14,12 +14,12 @@ loom-serve --help
 loom-serve --agents_md
 ```
 
-Open `/dashboard/chat.html` on a running server to chat, generate images,
+Open `/dashboard/conversation` on a running server to chat, generate images,
 or use a microphone with the prepared models. Projects and conversations
 are saved in your browser. [Use Conversation](workflows/use-conversation.md)
 
 On a listener with the Management page enabled, open
-`/dashboard/management.html` to register, drain, reopen, or remove a model.
+`/dashboard/management` to register, drain, reopen, or remove a model.
 **Download config** saves the model catalog for the next launch.
 [Export and restore the catalog](workflows/operate-model-server.md#save-the-managed-model-catalog)
 

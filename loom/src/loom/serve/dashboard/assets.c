@@ -6,24 +6,15 @@
 
 #include "loom/serve/dashboard/assets.h"
 
-#include <string.h>
-
 #include "loom/serve/dashboard/etags.h"
 #include "loom/serve/dashboard/files.h"
 #include "loom/serve/server/http/response.h"
 
 static const iree_file_toc_t* loom_serve_dashboard_lookup(
-    iree_string_view_t path) {
-  if (!iree_string_view_consume_prefix(&path, IREE_SV("/dashboard/"))) {
-    return NULL;
-  }
-  if (!path.size || iree_string_view_equal(path, IREE_SV("chat.html")) ||
-      iree_string_view_equal(path, IREE_SV("management.html"))) {
-    path = IREE_SV("index.html");
-  }
+    iree_string_view_t name) {
   const iree_file_toc_t* files = loom_serve_dashboard_files_create();
   for (iree_host_size_t i = 0; i < loom_serve_dashboard_files_size(); ++i) {
-    if (iree_string_view_equal(path, iree_make_cstring_view(files[i].name))) {
+    if (iree_string_view_equal(name, iree_make_cstring_view(files[i].name))) {
       return &files[i];
     }
   }
@@ -136,21 +127,54 @@ static const char loom_serve_dashboard_chat_policy[] =
     "img-src blob:; frame-src 'self'; worker-src 'self'; "
     "form-action 'none'; base-uri 'none'; frame-ancestors 'none'";
 
-static const char* loom_serve_dashboard_policy(iree_string_view_t path) {
-  if (iree_string_view_equal(path, IREE_SV("/dashboard/mcp-worker.js"))) {
+static const char loom_serve_dashboard_page_policy[] =
+    LOOM_SERVE_DASHBOARD_PAGE_POLICY "base-uri 'none'; frame-ancestors 'none'";
+
+typedef struct loom_serve_dashboard_page_t {
+  // Canonical path component below /dashboard/.
+  const char* name;
+  // Former document name accepted for bookmarked links.
+  const char* alias;
+  // Listener grant required for both names.
+  loom_serve_http_access_t grant;
+  // Content policy for this use of the shared HTML shell.
+  const char* policy;
+} loom_serve_dashboard_page_t;
+
+static const loom_serve_dashboard_page_t* loom_serve_dashboard_find_page(
+    iree_string_view_t name, loom_serve_http_access_t access) {
+  // Landing preference is independent of the visual tab order.
+  static const loom_serve_dashboard_page_t pages[] = {
+      {"telemetry", "index.html", LOOM_SERVE_HTTP_PAGE_TELEMETRY,
+       loom_serve_dashboard_page_policy},
+      {"conversation", "chat.html", LOOM_SERVE_HTTP_PAGE_CONVERSATION,
+       loom_serve_dashboard_chat_policy},
+      {"management", "management.html", LOOM_SERVE_HTTP_PAGE_MANAGEMENT,
+       loom_serve_dashboard_page_policy},
+  };
+  for (iree_host_size_t i = 0; i < IREE_ARRAYSIZE(pages); ++i) {
+    const loom_serve_dashboard_page_t* page = &pages[i];
+    if ((!name.size && (access & page->grant)) ||
+        iree_string_view_equal(name, IREE_SV(page->name)) ||
+        iree_string_view_equal(name, IREE_SV(page->alias))) {
+      return page;
+    }
+  }
+  return NULL;
+}
+
+static const char* loom_serve_dashboard_asset_policy(iree_string_view_t name) {
+  if (iree_string_view_equal(name, IREE_SV("mcp-worker.js"))) {
     return "default-src 'none'; script-src 'self'; connect-src https: http:";
   }
-  if (iree_string_view_equal(path, IREE_SV("/dashboard/code.html"))) {
+  if (iree_string_view_equal(name, IREE_SV("code.html"))) {
     // The embedding iframe owns its sandbox. Local workers inherit this
     // policy, and a CSP sandbox with the origin restriction blocks startup.
     return "default-src 'none'; worker-src data:; "
            "script-src 'unsafe-inline' 'unsafe-eval'; base-uri 'none'; "
            "form-action 'none'; frame-ancestors 'self'; webrtc 'block'";
   }
-  if (iree_string_view_equal(path, IREE_SV("/dashboard/chat.html"))) {
-    return loom_serve_dashboard_chat_policy;
-  }
-  if (iree_string_view_equal(path, IREE_SV("/dashboard/preview.html"))) {
+  if (iree_string_view_equal(name, IREE_SV("preview.html"))) {
     // The shell embeds only an opaque srcdoc. That document inherits this
     // policy, including the closed frame and connection destinations.
     return "default-src 'none'; script-src 'unsafe-inline'; "
@@ -158,12 +182,6 @@ static const char* loom_serve_dashboard_policy(iree_string_view_t path) {
            "blob:; "
            "font-src data:; form-action 'none'; base-uri 'none'; "
            "frame-ancestors 'self'; webrtc 'block'";
-  }
-  if (iree_string_view_equal(path, IREE_SV("/dashboard/")) ||
-      iree_string_view_equal(path, IREE_SV("/dashboard/index.html")) ||
-      iree_string_view_equal(path, IREE_SV("/dashboard/management.html"))) {
-    return LOOM_SERVE_DASHBOARD_PAGE_POLICY
-        "base-uri 'none'; frame-ancestors 'none'";
   }
   return "default-src 'none'; script-src 'self'; "
          "style-src " LOOM_SERVE_DASHBOARD_STYLE_SOURCE
@@ -195,45 +213,57 @@ static bool loom_serve_dashboard_navigate(loom_serve_http_server_t* server,
 }
 
 bool loom_serve_dashboard_try_send(loom_serve_http_server_t* server,
-                                   loom_serve_http_claim_t* claim) {
+                                   loom_serve_http_claim_t* claim,
+                                   iree_string_builder_t* output) {
   const loom_serve_http_request_t* request =
       loom_serve_http_claim_request(claim);
-  const iree_string_view_t path = request->path;
+  iree_string_view_t name = request->path;
+  const bool root = iree_string_view_equal(name, IREE_SV("/")) ||
+                    iree_string_view_equal(name, IREE_SV("/dashboard"));
+  if (root) {
+    name = iree_string_view_empty();
+  } else if (!iree_string_view_consume_prefix(&name, IREE_SV("/dashboard/"))) {
+    return false;
+  }
   const loom_serve_http_access_t access = loom_serve_http_claim_access(claim);
-  if (iree_string_view_equal(path, IREE_SV("/")) ||
-      iree_string_view_equal(path, IREE_SV("/dashboard"))) {
+  const loom_serve_dashboard_page_t* page =
+      loom_serve_dashboard_find_page(name, access);
+  if (!name.size && !page) {
     return loom_serve_dashboard_navigate(server, claim,
-                                         access & LOOM_SERVE_HTTP_PAGES
-                                             ? IREE_SV("./dashboard/")
-                                             : iree_string_view_empty());
+                                         iree_string_view_empty());
   }
-  if (iree_string_view_equal(path, IREE_SV("/dashboard/")) &&
-      !(access & LOOM_SERVE_HTTP_PAGE_TELEMETRY)) {
-    iree_string_view_t location = iree_string_view_empty();
-    if (access & LOOM_SERVE_HTTP_PAGE_CONVERSATION) {
-      location = IREE_SV("chat.html");
-    } else if (access & LOOM_SERVE_HTTP_PAGE_MANAGEMENT) {
-      location = IREE_SV("management.html");
-    }
-    return loom_serve_dashboard_navigate(server, claim, location);
-  }
-  const iree_file_toc_t* file = loom_serve_dashboard_lookup(path);
+  const iree_file_toc_t* file =
+      loom_serve_dashboard_lookup(page ? IREE_SV("index.html") : name);
   if (!file) {
     return false;
   }
-  loom_serve_http_access_t audience = LOOM_SERVE_HTTP_PAGES;
-  if (iree_string_view_equal(path, IREE_SV("/dashboard/index.html"))) {
-    audience = LOOM_SERVE_HTTP_PAGE_TELEMETRY;
-  } else if (iree_string_view_equal(path,
-                                    IREE_SV("/dashboard/management.html"))) {
-    audience = LOOM_SERVE_HTTP_PAGE_MANAGEMENT;
-  } else if (!iree_string_view_equal(path, IREE_SV("/dashboard/")) &&
-             !iree_string_view_equal(path, IREE_SV("/dashboard/app.js"))) {
-    audience = LOOM_SERVE_HTTP_PAGE_CONVERSATION;
-  }
-  if (!(access & audience)) {
+  const loom_serve_http_access_t asset_grants =
+      iree_string_view_equal(name, IREE_SV("app.js"))
+          ? LOOM_SERVE_HTTP_PAGES
+          : LOOM_SERVE_HTTP_PAGE_CONVERSATION;
+  if (!(access & (page ? page->grant : asset_grants))) {
     return loom_serve_dashboard_navigate(server, claim,
                                          iree_string_view_empty());
+  }
+  iree_string_builder_reset(output);
+  if (page && !iree_string_view_equal(name, IREE_SV(page->name))) {
+    // Relative destinations retain a relay mount. The browser carries the
+    // fragment, and the original encoded query stays intact.
+    iree_status_t status = iree_string_builder_append_format(
+        output, "%s%s", root ? "dashboard/" : "", page->name);
+    if (iree_status_is_ok(status)) {
+      status = iree_string_builder_append_string(
+          output,
+          iree_string_view_remove_prefix(request->target, request->path.size));
+    }
+    if (!iree_status_is_ok(status)) {
+      loom_serve_http_claim_abort(claim);
+      loom_serve_http_server_record_error(server, status);
+      iree_status_free(status);
+      return true;
+    }
+    return loom_serve_dashboard_navigate(server, claim,
+                                         iree_string_builder_view(output));
   }
   if (!loom_serve_dashboard_accepts_gzip(request)) {
     const iree_string_pair_t fields[] = {
@@ -254,34 +284,29 @@ bool loom_serve_dashboard_try_send(loom_serve_http_server_t* server,
     return true;
   }
   const char* content_type = "text/html; charset=utf-8";
-  if (iree_string_view_ends_with(path, IREE_SV(".js"))) {
+  if (iree_string_view_ends_with(name, IREE_SV(".js"))) {
     content_type = "text/javascript; charset=utf-8";
   }
   const char* etag =
       loom_serve_dashboard_etags[file - loom_serve_dashboard_files_create()];
   const bool cached =
       loom_serve_dashboard_matches(request, iree_make_cstring_view(etag));
-  char etag_field[96];
-  iree_string_builder_t etag_builder;
-  iree_string_builder_initialize_with_storage(etag_field, sizeof(etag_field),
-                                              &etag_builder);
   iree_status_t status =
-      iree_string_builder_append_format(&etag_builder, "\"%s\"", etag);
+      iree_string_builder_append_format(output, "\"%s\"", etag);
   if (!iree_status_is_ok(status)) {
     loom_serve_http_claim_abort(claim);
     loom_serve_http_server_record_error(server, status);
     iree_status_free(status);
-    iree_string_builder_deinitialize(&etag_builder);
     return true;
   }
   iree_string_pair_t fields[] = {
-      {.key = IREE_SV("ETag"),
-       .value = iree_string_builder_view(&etag_builder)},
+      {.key = IREE_SV("ETag"), .value = iree_string_builder_view(output)},
       {.key = IREE_SV("Vary"), .value = IREE_SV("Accept-Encoding")},
       {.key = IREE_SV("Cache-Control"), .value = IREE_SV("no-cache")},
       {.key = IREE_SV("X-Content-Type-Options"), .value = IREE_SV("nosniff")},
       {.key = IREE_SV("Content-Security-Policy"),
-       .value = iree_make_cstring_view(loom_serve_dashboard_policy(path))},
+       .value = iree_make_cstring_view(
+           page ? page->policy : loom_serve_dashboard_asset_policy(name))},
       {.key = IREE_SV("Content-Encoding"), .value = IREE_SV("gzip")},
   };
   const loom_serve_http_response_head_t head = {
@@ -304,6 +329,5 @@ bool loom_serve_dashboard_try_send(loom_serve_http_server_t* server,
     loom_serve_http_server_record_error(server, status);
     iree_status_free(status);
   }
-  iree_string_builder_deinitialize(&etag_builder);
   return true;
 }

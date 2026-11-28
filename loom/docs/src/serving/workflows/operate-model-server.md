@@ -440,6 +440,12 @@ residency, and work counts. Drain lets admitted work finish. Reopen allows
 held requests to proceed. The dashboard checks the registration and its last
 observed gate when applying either action.
 
+Open a tab directly at `/dashboard/conversation`, `/dashboard/management`,
+or `/dashboard/telemetry`. Visiting `/` or `/dashboard/` opens the first
+enabled page in the order Telemetry, Conversation, Management. Existing `chat.html`,
+`management.html`, and `index.html` bookmarks redirect to their named pages,
+including private-mode queries and session fragments.
+
 ```sh
 loom-serve --device=task --pool_backing=fixed \
   --listen=conversation+management+telemetry@127.0.0.1:8080

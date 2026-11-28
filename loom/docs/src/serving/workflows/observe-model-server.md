@@ -11,8 +11,7 @@ registration, admission and residency states they describe.
 
 ## Watch the live dashboard
 
-Start the server, then visit
-`http://127.0.0.1:8080/dashboard/`:
+Start the server and open `http://127.0.0.1:8080/dashboard/telemetry`.
 
 ```sh
 loom-serve --device=task --pool_backing=fixed \

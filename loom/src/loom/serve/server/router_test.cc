@@ -478,19 +478,33 @@ loom_serve_server_latency_available 0
 }
 
 TEST_P(HttpRouterTest, DashboardAssetsUseTheExistingCarrierAndRelativePaths) {
-  for (const auto* path : {"/", "/dashboard"}) {
+  for (const auto& [path, location] : {
+           std::pair{"/", "dashboard/telemetry"},
+           std::pair{"/dashboard?", "dashboard/telemetry?"},
+           std::pair{"/dashboard/?window=30", "telemetry?window=30"},
+           std::pair{"/dashboard/index.html", "telemetry"},
+           std::pair{"/dashboard/chat.html?private&filter=a%2Fb&a=1&a=2",
+                     "conversation?private&filter=a%2Fb&a=1&a=2"},
+       }) {
+    SCOPED_TRACE(path);
     const auto response = Read(Send("GET", path));
     EXPECT_EQ(response.find("HTTP/1.1 302"), 0u);
-    EXPECT_NE(response.find("Location: ./dashboard/\r\n"), std::string::npos);
+    EXPECT_NE(response.find(std::string("\r\nLocation: ") + location + "\r\n"),
+              std::string::npos);
+    EXPECT_NE(response.find("\r\nCache-Control: no-store\r\n"),
+              std::string::npos);
+    EXPECT_EQ(response.find("\r\n\r\n") + 4, response.size());
   }
   const auto* files = loom_serve_dashboard_files_create();
   for (size_t i = 0; i < loom_serve_dashboard_files_size(); ++i) {
     const auto& file = files[i];
-    const std::string path = std::string("/dashboard/") + file.name;
+    const auto name = iree_make_cstring_view(file.name);
+    const bool shell = iree_string_view_equal(name, IREE_SV("index.html"));
+    const std::string path =
+        std::string("/dashboard/") + (shell ? "telemetry" : file.name);
     SCOPED_TRACE(path);
     const auto response = Read(Send("GET", path));
     EXPECT_EQ(response.find("HTTP/1.1 200"), 0u);
-    const auto name = iree_make_cstring_view(file.name);
     const char* type = iree_string_view_ends_with(name, IREE_SV(".js"))
                            ? "text/javascript"
                            : "text/html";
@@ -524,15 +538,12 @@ TEST_P(HttpRouterTest, DashboardAssetsUseTheExistingCarrierAndRelativePaths) {
     std::replace(tag.begin(), tag.end(), '/', '_');
     EXPECT_LT(response.find("\r\nETag: \"" + tag + "\"\r\n"), body);
 
-    if (iree_string_view_equal(name, IREE_SV("index.html"))) {
-      for (const char* alias : {"/dashboard/", "/dashboard/chat.html?v=2"}) {
-        SCOPED_TRACE(alias);
-        const auto page = Read(Send("GET", alias));
-        EXPECT_EQ(page.find("HTTP/1.1 200"), 0u);
-        const auto end = page.find("\r\n\r\n");
-        ASSERT_NE(end, std::string::npos);
-        EXPECT_EQ(page.substr(end + 4), response.substr(body));
-      }
+    if (shell) {
+      const auto page = Read(Send("GET", "/dashboard/conversation?private"));
+      EXPECT_EQ(page.find("HTTP/1.1 200"), 0u);
+      const auto end = page.find("\r\n\r\n");
+      ASSERT_NE(end, std::string::npos);
+      EXPECT_EQ(page.substr(end + 4), response.substr(body));
     }
   }
   EXPECT_EQ(Read(Send("GET", "/dashboard/../app.js")).find("HTTP/1.1 404"), 0u);
@@ -540,7 +551,7 @@ TEST_P(HttpRouterTest, DashboardAssetsUseTheExistingCarrierAndRelativePaths) {
 }
 
 TEST_P(HttpRouterTest, DashboardValidatesTheSelectedGzipRepresentation) {
-  const auto first = Read(Send("GET", "/dashboard/"));
+  const auto first = Read(Send("GET", "/dashboard/telemetry"));
   const auto header = first.find("\r\nETag: ");
   ASSERT_NE(header, std::string::npos);
   const auto start = header + 8;
@@ -556,7 +567,7 @@ TEST_P(HttpRouterTest, DashboardValidatesTheSelectedGzipRepresentation) {
   };
   for (const auto& match :
        {tag, "W/" + tag, "\"old,tag\", W/" + tag, std::string("*")}) {
-    const auto cached = conditional(match, "/dashboard/index.html");
+    const auto cached = conditional(match, "/dashboard/conversation");
     EXPECT_EQ(cached.find("HTTP/1.1 304"), 0u);
     EXPECT_NE(cached.find("\r\nETag: " + tag + "\r\n"), std::string::npos);
     EXPECT_NE(cached.find("\r\nVary: Accept-Encoding\r\n"), std::string::npos);
@@ -565,11 +576,12 @@ TEST_P(HttpRouterTest, DashboardValidatesTheSelectedGzipRepresentation) {
     EXPECT_EQ(cached.find("\r\n\r\n") + 4, cached.size());
   }
   EXPECT_EQ(conditional(tag, "/dashboard/app.js").find("HTTP/1.1 200"), 0u);
-  EXPECT_EQ(conditional(tag + " invalid", "/dashboard/").find("HTTP/1.1 200"),
+  EXPECT_EQ(conditional(tag + " invalid", "/dashboard/telemetry")
+                .find("HTTP/1.1 200"),
             0u);
-  EXPECT_EQ(
-      conditional(tag, "/dashboard/", "gzip;q=0, *;q=1").find("HTTP/1.1 406"),
-      0u);
+  EXPECT_EQ(conditional(tag, "/dashboard/telemetry", "gzip;q=0, *;q=1")
+                .find("HTTP/1.1 406"),
+            0u);
 }
 
 TEST_P(HttpRouterTest, ConversationConfinesExecutableToolContent) {
@@ -584,14 +596,13 @@ TEST_P(HttpRouterTest, ConversationConfinesExecutableToolContent) {
     const auto first = index + field.size();
     return response.substr(first, response.find("\r\n", first) - first);
   };
-  const auto chat = policy("/dashboard/chat.html");
+  const auto chat = policy("/dashboard/conversation");
   EXPECT_NE(chat.find("style-src 'sha256-"), std::string::npos);
   EXPECT_NE(chat.find("script-src 'self' 'sha256-"), std::string::npos);
-  for (const char* path : {"/dashboard/", "/dashboard/index.html"}) {
-    const auto telemetry = policy(path);
-    EXPECT_NE(telemetry.find("script-src 'self' 'sha256-"), std::string::npos);
-    EXPECT_EQ(telemetry.find("'unsafe-"), std::string::npos);
-  }
+  const auto telemetry = policy("/dashboard/telemetry");
+  EXPECT_NE(telemetry.find("script-src 'self' 'sha256-"), std::string::npos);
+  EXPECT_EQ(telemetry.find("'unsafe-"), std::string::npos);
+  EXPECT_EQ(telemetry.find("frame-src"), std::string::npos);
   EXPECT_NE(chat.find("connect-src 'self';"), std::string::npos);
   EXPECT_NE(chat.find("frame-src 'self';"), std::string::npos);
   EXPECT_EQ(chat.find("'unsafe-"), std::string::npos);
@@ -649,7 +660,7 @@ TEST_P(HttpRouterTest, DashboardNegotiatesItsCompressedRepresentation) {
        }) {
     SCOPED_TRACE(value);
     const auto response =
-        Read(Send("GET", "/dashboard/", "",
+        Read(Send("GET", "/dashboard/telemetry", "",
                   std::string("aCcEpT-eNcOdInG: ") + value + "\r\n"));
     EXPECT_EQ(response.find(accepted ? "HTTP/1.1 200" : "HTTP/1.1 406"), 0u);
     EXPECT_NE(response.find("Vary: Accept-Encoding\r\n"), std::string::npos);
