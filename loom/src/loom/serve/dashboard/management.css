@@ -1,0 +1,16 @@
+/* Copyright 2026 The IREE Authors. SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception */
+body { color: var(--text); font: 14px/1.5 Inter, system-ui, sans-serif; }
+main { padding: 12px 18px; }
+main header { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+h1 { font-size: 16px; margin: 0 auto 0 0; }
+button, .action { background: var(--control); color: inherit; font: inherit; border: 1px solid var(--rule); border-radius: 3px; padding: 3px 8px; cursor: pointer; text-decoration: none; }
+button:disabled { cursor: default; opacity: .6; }
+button:focus-visible, a:focus-visible { outline: 2px solid var(--accent); }
+.inventory { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+th, td { border-bottom: 1px solid var(--rule); padding: 5px 8px; text-align: left; }
+th, #management-status { font-weight: normal; color: var(--dim); }
+td:first-child { font-family: ui-monospace, monospace; overflow-wrap: anywhere; }
+th:last-child, td:last-child { text-align: right; }
+#management-status { min-height: 1.5em; margin: 5px 0; }
+@media (max-width: 600px) { main { padding: 8px; } th, td { padding: 4px; } }

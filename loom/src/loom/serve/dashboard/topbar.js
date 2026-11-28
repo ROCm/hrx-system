@@ -4,18 +4,30 @@
 import { identity } from "./storage.js";
 
 // Mount one trusted page before its modules bind their controls.
-export const conversation = location.pathname.endsWith("/chat.html");
-const page = conversation ? "chat" : "telemetry";
-document.documentElement.className = page;
-document.body.append(document.getElementById(page).content);
-const current = document.querySelectorAll(".topbar nav a")[conversation ? 0 : 1];
+const links = [...document.querySelectorAll(".topbar nav a")];
+const current = links.find((link) => location.pathname.endsWith("/" + link.getAttribute("href")))
+  || links.at(-1);
+export const page = current.textContent.toLowerCase();
+document.documentElement.className = page === "conversation" ? "chat" : page;
+document.body.append(document.getElementById(document.documentElement.className).content);
+current.hidden = false;
 current.removeAttribute("href");
 current.ariaCurrent = "page";
 document.title = current.textContent + " · Loom Serve";
-const telemetryLinks = document.querySelectorAll('.topbar a[href="./"]');
+const otherPages = document.querySelectorAll('.topbar a[href="./"], .topbar a[href="management.html"]');
 const returnLink = document.querySelector('.topbar nav a[href="chat.html"]');
 const privacy = document.getElementById("privacy");
 export const incognito = new URLSearchParams(location.search).has("private");
+
+// Page grants come from the API listener, including behind a shared asset relay.
+export async function showPages() {
+  const response = await fetch(new URL("../v1/dashboard", document.baseURI), { cache: "no-store" });
+  if (!response.ok) throw Error("Dashboard access: HTTP " + response.status);
+  const pages = await response.json();
+  for (const link of links) link.hidden = !pages[link.textContent.toLowerCase()];
+  privacy.hidden = !pages.conversation;
+  return pages[page];
+}
 
 // Canvas plots need literal colors. Resolve the shared CSS palette once.
 const style = getComputedStyle(document.documentElement);
@@ -39,7 +51,7 @@ if (incognito) {
     : history.state?.conversation;
   if (fragment) {
     returnLink.hash = fragment;
-    for (const link of telemetryLinks) link.hash = fragment;
+    for (const link of otherPages) link.hash = fragment;
     const remember = () => history.replaceState({ conversation: fragment }, "");
     remember();
     addEventListener("hashchange", remember);
@@ -68,5 +80,5 @@ export function setConversationLocation(id, project, replace) {
     } else history[method](project ? { draft: id } : null, "", fragment);
   }
   if (incognito) return;
-  for (const link of telemetryLinks) link.hash = fragment;
+  for (const link of otherPages) link.hash = fragment;
 }

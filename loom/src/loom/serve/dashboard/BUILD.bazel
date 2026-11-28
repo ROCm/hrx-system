@@ -26,6 +26,7 @@ _PAGES = [
 
 _SCOPED = [
     "chat.css",
+    "management.css",
     "telemetry.css",
 ]
 
@@ -74,6 +75,7 @@ loom_generated_source_family(
         "dialog.js",
         "export.js",
         "history.js",
+        "management.js",
         "mcp.js",
         "reply-stats.js",
         "settings.js",

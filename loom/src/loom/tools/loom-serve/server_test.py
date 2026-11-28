@@ -25,6 +25,118 @@ FORMAT = Path(sys.argv.pop(1)).resolve()
 
 
 class ServerTest(unittest.TestCase):
+    def test_listener_grants_follow_the_accepted_connection(self):
+        grants = ("management", "telemetry", "infer")
+        with tempfile.TemporaryDirectory() as temporary:
+            with running_server(
+                [
+                    str(SERVER),
+                    "--device=task",
+                    "--pool_backing=fixed",
+                    "--workers=1",
+                    *(f"--listen={grant}@127.0.0.1:0" for grant in grants),
+                ],
+                Path(temporary) / "listeners.log",
+            ) as (_, bound):
+                first = urlsplit(f"http://{bound}")
+                listeners = control(first, "GET", "/v1/status", 200)["server"][
+                    "resources"
+                ]["listeners"]
+                operator, monitor, engine = [
+                    urlsplit("http://" + item["address"]) for item in listeners
+                ]
+                for client, pages in (
+                    (operator, ["management"]),
+                    (monitor, ["telemetry"]),
+                    (engine, []),
+                ):
+                    capabilities = control(client, "GET", "/v1/dashboard", 200)
+                    self.assertEqual(
+                        [page for page, enabled in capabilities.items() if enabled],
+                        pages,
+                    )
+
+                body = {
+                    "name": "vectors",
+                    "admission": "drained",
+                    "base_directory": str(PACKAGE),
+                    "definition": json.loads((PACKAGE / "model.json").read_text())[
+                        "definition"
+                    ],
+                }
+                self.post(monitor, "/v1/models/register", body, expected=403)
+                self.post(engine, "/v1/models/register", body, expected=403)
+                self.post(operator, "/v1/models/register", body, expected=202)
+                selector = {"model": "vectors"}
+                self.post(monitor, "/v1/models/undrain", selector, expected=403)
+                self.post(engine, "/v1/models/undrain", selector, expected=403)
+                original = control(operator, "GET", "/v1/status", 200)["data"][0][
+                    "loom"
+                ]["admission_revision"]
+                headers = {"X-Loom-If-Admission": original}
+                control(
+                    operator,
+                    "POST",
+                    "/v1/models/undrain",
+                    200,
+                    headers=headers,
+                    body=json.dumps(selector),
+                )
+                control(
+                    operator,
+                    "POST",
+                    "/v1/models/drain",
+                    412,
+                    headers=headers,
+                    body=json.dumps(selector),
+                )
+                wait_status(operator, model="vectors", phase="idle")
+                query = {**selector, "input": ["a"], "dimensions": 2}
+                for client in (operator, monitor):
+                    self.post(client, "/v1/embeddings", query, expected=403)
+                    control(client, "DELETE", "/v1/checkpoints/example", 403)
+                result = self.post(engine, "/v1/embeddings", query)
+                self.assertEqual(result["data"][0]["embedding"], [1, 1])
+                for method, path in (
+                    ("GET", "/v1/models/variants"),
+                    ("GET", "/v1/requests"),
+                    ("POST", "/v1/pools/trim"),
+                ):
+                    control(
+                        monitor, method, path, 403, headers={"X-Loom-Model": "vectors"}
+                    )
+                for client, path, expected in (
+                    (monitor, "/dashboard/", 200),
+                    (monitor, "/dashboard/chat.html", 403),
+                    (monitor, "/dashboard/management.html", 403),
+                    (operator, "/dashboard/management.html", 200),
+                    (engine, "/dashboard/app.js", 403),
+                ):
+                    connection = http.client.HTTPConnection(
+                        client.hostname, client.port
+                    )
+                    try:
+                        connection.request(
+                            "GET", path, headers={"Accept-Encoding": "gzip"}
+                        )
+                        response = connection.getresponse()
+                        self.assertEqual(response.status, expected, path)
+                        response.read()
+                    finally:
+                        connection.close()
+                self.post(operator, "/v1/models/unregister", selector, expected=202)
+                while control(operator, "GET", "/v1/status", 200)["data"]:
+                    pass
+                self.post(operator, "/v1/models/register", body, expected=202)
+                control(
+                    operator,
+                    "POST",
+                    "/v1/models/undrain",
+                    412,
+                    headers=headers,
+                    body=json.dumps(selector),
+                )
+
     def test_model_retrieval_tracks_the_published_catalog(self):
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary)

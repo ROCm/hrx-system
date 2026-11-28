@@ -17,7 +17,8 @@ static const iree_file_toc_t* loom_serve_dashboard_lookup(
   if (!iree_string_view_consume_prefix(&path, IREE_SV("/dashboard/"))) {
     return NULL;
   }
-  if (!path.size || iree_string_view_equal(path, IREE_SV("chat.html"))) {
+  if (!path.size || iree_string_view_equal(path, IREE_SV("chat.html")) ||
+      iree_string_view_equal(path, IREE_SV("management.html"))) {
     path = IREE_SV("index.html");
   }
   const iree_file_toc_t* files = loom_serve_dashboard_files_create();
@@ -159,7 +160,8 @@ static const char* loom_serve_dashboard_policy(iree_string_view_t path) {
            "frame-ancestors 'self'; webrtc 'block'";
   }
   if (iree_string_view_equal(path, IREE_SV("/dashboard/")) ||
-      iree_string_view_equal(path, IREE_SV("/dashboard/index.html"))) {
+      iree_string_view_equal(path, IREE_SV("/dashboard/index.html")) ||
+      iree_string_view_equal(path, IREE_SV("/dashboard/management.html"))) {
     return LOOM_SERVE_DASHBOARD_PAGE_POLICY
         "base-uri 'none'; frame-ancestors 'none'";
   }
@@ -169,32 +171,69 @@ static const char* loom_serve_dashboard_policy(iree_string_view_t path) {
          "connect-src 'self'; base-uri 'none'; frame-ancestors 'none'";
 }
 
+// Navigation responses never cache a listener's page grants.
+static bool loom_serve_dashboard_navigate(loom_serve_http_server_t* server,
+                                          loom_serve_http_claim_t* claim,
+                                          iree_string_view_t location) {
+  const iree_string_pair_t fields[] = {
+      {.key = IREE_SV("Cache-Control"), .value = IREE_SV("no-store")},
+      {.key = IREE_SV("Location"), .value = location},
+  };
+  const loom_serve_http_response_head_t head = {
+      .status = location.size ? LOOM_SERVE_HTTP_STATUS_FOUND
+                              : LOOM_SERVE_HTTP_STATUS_FORBIDDEN,
+      .fields = {location.size ? 2 : 1, fields},
+  };
+  bool delivered = false;
+  iree_status_t status = loom_serve_http_response_send(
+      claim, &head, iree_string_view_empty(), &delivered);
+  if (!iree_status_is_ok(status)) {
+    loom_serve_http_server_record_error(server, status);
+    iree_status_free(status);
+  }
+  return true;
+}
+
 bool loom_serve_dashboard_try_send(loom_serve_http_server_t* server,
                                    loom_serve_http_claim_t* claim) {
   const loom_serve_http_request_t* request =
       loom_serve_http_claim_request(claim);
   const iree_string_view_t path = request->path;
+  const loom_serve_http_access_t access = loom_serve_http_claim_access(claim);
   if (iree_string_view_equal(path, IREE_SV("/")) ||
       iree_string_view_equal(path, IREE_SV("/dashboard"))) {
-    const iree_string_pair_t fields[] = {
-        {.key = IREE_SV("Location"), .value = IREE_SV("./dashboard/")},
-    };
-    const loom_serve_http_response_head_t head = {
-        .status = LOOM_SERVE_HTTP_STATUS_FOUND,
-        .fields = {IREE_ARRAYSIZE(fields), fields},
-    };
-    bool delivered = false;
-    iree_status_t status = loom_serve_http_response_send(
-        claim, &head, iree_string_view_empty(), &delivered);
-    if (!iree_status_is_ok(status)) {
-      loom_serve_http_server_record_error(server, status);
-      iree_status_free(status);
+    return loom_serve_dashboard_navigate(server, claim,
+                                         access & LOOM_SERVE_HTTP_PAGES
+                                             ? IREE_SV("./dashboard/")
+                                             : iree_string_view_empty());
+  }
+  if (iree_string_view_equal(path, IREE_SV("/dashboard/")) &&
+      !(access & LOOM_SERVE_HTTP_PAGE_TELEMETRY)) {
+    iree_string_view_t location = iree_string_view_empty();
+    if (access & LOOM_SERVE_HTTP_PAGE_CONVERSATION) {
+      location = IREE_SV("chat.html");
+    } else if (access & LOOM_SERVE_HTTP_PAGE_MANAGEMENT) {
+      location = IREE_SV("management.html");
     }
-    return true;
+    return loom_serve_dashboard_navigate(server, claim, location);
   }
   const iree_file_toc_t* file = loom_serve_dashboard_lookup(path);
   if (!file) {
     return false;
+  }
+  loom_serve_http_access_t audience = LOOM_SERVE_HTTP_PAGES;
+  if (iree_string_view_equal(path, IREE_SV("/dashboard/index.html"))) {
+    audience = LOOM_SERVE_HTTP_PAGE_TELEMETRY;
+  } else if (iree_string_view_equal(path,
+                                    IREE_SV("/dashboard/management.html"))) {
+    audience = LOOM_SERVE_HTTP_PAGE_MANAGEMENT;
+  } else if (!iree_string_view_equal(path, IREE_SV("/dashboard/")) &&
+             !iree_string_view_equal(path, IREE_SV("/dashboard/app.js"))) {
+    audience = LOOM_SERVE_HTTP_PAGE_CONVERSATION;
+  }
+  if (!(access & audience)) {
+    return loom_serve_dashboard_navigate(server, claim,
+                                         iree_string_view_empty());
   }
   if (!loom_serve_dashboard_accepts_gzip(request)) {
     const iree_string_pair_t fields[] = {

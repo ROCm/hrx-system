@@ -398,3 +398,14 @@
       </article>
     </template>
 </template>
+
+<template id="management">
+  <main aria-label="Management">
+    <header><h1>Models</h1><button id="refresh">Refresh</button></header>
+    <p id="management-status" role="status"></p>
+    <div class="inventory"><table>
+      <thead><tr><th>Model</th><th>Admission</th><th>Weights</th><th>Active / queued</th><th scope="col">Action</th></tr></thead>
+      <tbody id="model-rows"></tbody>
+    </table></div>
+  </main>
+</template>

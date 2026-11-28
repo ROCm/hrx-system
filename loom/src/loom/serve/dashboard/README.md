@@ -1,9 +1,9 @@
 # Embedded serving dashboard
 
 The complete dashboard has a **50,000-byte** budget across its seven embedded
-gzip responses. This includes Conversation, Telemetry, the unpacker, the
+gzip responses. This includes Conversation, Management, Telemetry, the unpacker, the
 audio and MCP workers, their shared event reader, and both tool documents.
-The three dashboard page URLs share one HTML body. The server serves the
+The dashboard page URLs share one HTML body. The server serves the
 embedded bytes directly and uses their hashes as strong HTTP validators.
 
 Edit the ordinary ES modules, stylesheets, and HTML templates here. The

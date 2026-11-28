@@ -393,7 +393,34 @@ registrations. A native failure affecting shared backing instead stops admission
 and drains accepted work before reporting the terminal error. Completion
 callbacks publish outcomes; they do not tear down shared devices or pools.
 
-HTTP and source loading assume a trusted deployment. TCP/Unix listeners share
-the same authority; socket permissions, tunnels or an external proxy supply
-access control. [Command options](../index.md) describe binding
+## Publish dashboard pages and API access
+
+A private workstation can publish **Conversation | Management | Telemetry** on
+one listener. Management shows registered models and their admission, weight
+residency, and work counts. Drain lets admitted work finish. Reopen allows
+held requests to proceed. The dashboard checks the registration and its last
+observed gate when applying either action.
+
+```sh
+loom-serve --device=task --pool_backing=fixed \
+  --listen=conversation+management+telemetry@127.0.0.1:8080
+```
+
+For a routing service with a separate monitor, give each listener its own
+grants. The third binding below is the operator's local Management page.
+
+```sh
+loom-serve --device=task --pool_backing=fixed \
+  --listen=infer@unix:/run/loom/inference.sock \
+  --listen=telemetry@127.0.0.1:8080 \
+  --listen=management@127.0.0.1:8081
+```
+
+The API-only grants are `infer`, `manage`, and `observe`. Each page grant also
+enables its corresponding API. A bare address retains trusted access to all
+three APIs and publishes Conversation and Telemetry. The server checks the
+accepting listener on each HTTP request, including WebSocket upgrades.
+`GET /v1/dashboard` lists the pages available to that caller. Socket
+permissions, tunnels, or an authenticating proxy control who can reach each
+binding. [Command options](../index.md) describe binding
 and resource configuration.

@@ -35,9 +35,12 @@ IREE_FLAG(string, preset, "",
 IREE_FLAG(int32_t, model_capacity, 32,
           "Maximum registered models, including drained, failed and removing "
           "entries.");
-IREE_FLAG_LIST(string, listen,
-               "HTTP binding: IPv4 host:port, [IPv6]:port, or unix:path. "
-               "Repeat for multiple listeners; default 127.0.0.1:8080.");
+IREE_FLAG_LIST(
+    string, listen,
+    "HTTP binding: IPv4 host:port, [IPv6]:port, or unix:path. "
+    "Prefix an address with grants and @, e.g. telemetry@127.0.0.1:8080. "
+    "Combine conversation, management, telemetry or API-only infer, "
+    "manage, observe with +. Repeat for independent listeners.");
 IREE_FLAG_LIST(string, http_allowed_origin,
                "Additional exact browser origin allowed for HTTP upgrades. "
                "Local same-origin dashboards and trusted Unix relays work "
@@ -171,7 +174,9 @@ static int loom_serve_main_agents_markdown(void) {
              "Drain/undrain controls admission independently of model "
              "residency. Unregister supports drain or abort; accepted device "
              "work retires before resources are released. Multiple TCP or "
-             "`unix:path` listeners share the same server. HTTP has no "
+             "`unix:path` listeners share the same server. Each can grant "
+             "specific pages and APIs with `--listen=grants@address`. HTTP has "
+             "no "
              "built-in authentication: trusted clients and model programs "
              "are required, with deployment-owned isolation or tunnels.\n\n"
              "`--help` lists serving flags; `--help=all` adds linked runtime "
@@ -284,7 +289,8 @@ int loom_serve_main(int argc, char** argv,
       "Omit --model to start empty and register models over HTTP. Startup and\n"
       "HTTP registration use the same JSON model document; .loom and .loombc\n"
       "programs are loaded at runtime. No model implementation is built in.\n"
-      "Repeated --listen bindings share one server. /v1/status reports model\n"
+      "Repeated --listen bindings can scope pages and API access. /v1/status "
+      "reports model\n"
       "readiness; /v1/models lists prepared deployments and capabilities.\n"
       "HTTP and model loading assume trusted clients and source packages.\n",
       (int)configuration->build_identity.version_length,
@@ -417,10 +423,12 @@ int loom_serve_main(int argc, char** argv,
        ++i) {
     loom_serve_http_listener_options_t options =
         loom_serve_http_listener_options_default();
-    options.address = addresses[i];
     options.backlog = FLAG_connections;
-    status = loom_serve_http_listener_allocate(server, &options, host_allocator,
-                                               &listeners[i]);
+    status = loom_serve_http_listener_parse_binding(addresses[i], &options);
+    if (iree_status_is_ok(status)) {
+      status = loom_serve_http_listener_allocate(server, &options,
+                                                 host_allocator, &listeners[i]);
+    }
   }
   for (iree_host_size_t i = 0; i < listener_count && iree_status_is_ok(status);
        ++i) {

@@ -10,6 +10,7 @@
 
 #include "iree/base/internal/json.h"
 #include "iree/base/internal/unicode.h"
+#include "iree/base/printf.h"
 #include "iree/base/threading/mutex.h"
 #include "iree/task/owner.h"
 #include "loom/runtime/device/device.h"
@@ -519,6 +520,18 @@ static const char* loom_serve_router_admission_phase(
              : "drained";
 }
 
+// This token names both the registration lifetime and the reversible gate. A
+// stale UI row therefore cannot drain a new registration reusing the name.
+static iree_string_view_t loom_serve_router_admission_revision(
+    const loom_serve_registered_model_t* model, char storage[36]) {
+  const loom_runtime_telemetry_identity_t identity =
+      loom_runtime_telemetry_stream_identity(model->stream);
+  const int length = iree_snprintf(
+      storage, 36, "%016" PRIx64 "-%016" PRIx64 "-%u", identity.created_ns,
+      identity.ordinal, model->closed ? 1u : 0u);
+  return iree_make_string_view(storage, length);
+}
+
 static iree_status_t loom_serve_router_describe_residency(
     loom_runtime_residency_snapshot_t state, iree_string_builder_t* output) {
   IREE_RETURN_IF_ERROR(iree_string_builder_append_format(
@@ -774,6 +787,14 @@ static iree_status_t loom_serve_router_describe_service(
     }
   }
   if (include_status) {
+    if (admission->incarnation && !admission->removal) {
+      char storage[36];
+      const iree_string_view_t revision =
+          loom_serve_router_admission_revision(admission, storage);
+      IREE_RETURN_IF_ERROR(iree_string_builder_append_format(
+          output, ",\"admission_revision\":\"%.*s\"", (int)revision.size,
+          revision.data));
+    }
     if (admission->incarnation) {
       static const char* const operations[] = {"idle", "waiting", "activating",
                                                "deactivating"};
@@ -1481,6 +1502,13 @@ static iree_status_t loom_serve_router_inference_readiness(
   return status;
 }
 
+static iree_status_t loom_serve_router_forbidden(
+    loom_serve_router_t* router, loom_serve_http_claim_t* claim) {
+  return loom_serve_http_response_reject(
+      claim, LOOM_SERVE_HTTP_STATUS_FORBIDDEN,
+      IREE_SV("operation is disabled on this listener"), &router->output);
+}
+
 static iree_status_t loom_serve_router_route(loom_serve_router_t* router,
                                              loom_serve_http_claim_t* claim) {
   iree_string_builder_t* output = &router->output;
@@ -1488,10 +1516,28 @@ static iree_status_t loom_serve_router_route(loom_serve_router_t* router,
       loom_serve_http_claim_request(claim);
   const iree_string_view_t path = request->path;
   const bool get = iree_string_view_equal(request->method, IREE_SV("GET"));
+  const loom_serve_http_access_t access = loom_serve_http_claim_access(claim);
+  if (get && iree_string_view_equal(path, IREE_SV("/v1/dashboard"))) {
+    iree_string_builder_reset(output);
+    iree_status_t status = iree_string_builder_append_format(
+        output, "{\"conversation\":%s,\"management\":%s,\"telemetry\":%s}",
+        access & LOOM_SERVE_HTTP_PAGE_CONVERSATION ? "true" : "false",
+        access & LOOM_SERVE_HTTP_PAGE_MANAGEMENT ? "true" : "false",
+        access & LOOM_SERVE_HTTP_PAGE_TELEMETRY ? "true" : "false");
+    if (!iree_status_is_ok(status)) {
+      loom_serve_http_claim_abort(claim);
+      return status;
+    }
+    return loom_serve_router_reply_json(claim, LOOM_SERVE_HTTP_STATUS_OK, true,
+                                        iree_string_builder_view(output));
+  }
   if (get && loom_serve_dashboard_try_send(router->server, claim)) {
     return iree_ok_status();
   }
   if (get && iree_string_view_equal(path, IREE_SV("/v1/observe"))) {
+    if (!(access & LOOM_SERVE_HTTP_ACCESS_OBSERVE)) {
+      return loom_serve_router_forbidden(router, claim);
+    }
     if (router->held.count + router->logs.count +
             loom_serve_http_live_count(router->live) +
             loom_serve_http_variants_claims(router->variants) >=
@@ -1514,6 +1560,9 @@ static iree_status_t loom_serve_router_route(loom_serve_router_t* router,
     return iree_ok_status();
   }
   if (loom_serve_http_variants_handles(request)) {
+    if (!(access & LOOM_SERVE_HTTP_ACCESS_MANAGE)) {
+      return loom_serve_router_forbidden(router, claim);
+    }
     const bool allow_wait =
         router->held.count + router->logs.count +
             loom_serve_http_live_count(router->live) +
@@ -1523,18 +1572,33 @@ static iree_status_t loom_serve_router_route(loom_serve_router_t* router,
                                            output);
   }
   if (get && iree_string_view_equal(path, IREE_SV("/v1/requests"))) {
+    if (!(access &
+          (LOOM_SERVE_HTTP_ACCESS_MANAGE | LOOM_SERVE_HTTP_ACCESS_INFER))) {
+      return loom_serve_router_forbidden(router, claim);
+    }
     return loom_serve_router_inspect(router, claim, request,
                                      LOOM_SERVE_HTTP_INSPECT_REQUESTS);
   }
   if (get && iree_string_view_equal(path, IREE_SV("/v1/sessions"))) {
+    if (!(access &
+          (LOOM_SERVE_HTTP_ACCESS_MANAGE | LOOM_SERVE_HTTP_ACCESS_INFER))) {
+      return loom_serve_router_forbidden(router, claim);
+    }
     return loom_serve_router_inspect(router, claim, request,
                                      LOOM_SERVE_HTTP_INSPECT_SESSIONS);
   }
   if (get && (iree_string_view_equal(path, IREE_SV("/logz")) ||
               iree_string_view_equal(path, IREE_SV("/logz/stream")))) {
+    if (!(access &
+          (LOOM_SERVE_HTTP_ACCESS_MANAGE | LOOM_SERVE_HTTP_ACCESS_OBSERVE))) {
+      return loom_serve_router_forbidden(router, claim);
+    }
     return loom_serve_router_logs(router, claim, request);
   }
   if (get && iree_string_view_equal(path, IREE_SV("/metrics"))) {
+    if (!(access & LOOM_SERVE_HTTP_ACCESS_OBSERVE)) {
+      return loom_serve_router_forbidden(router, claim);
+    }
     iree_status_t status =
         loom_serve_http_metrics_format(router->driver.registry, output);
     if (iree_status_is_ok(status)) {
@@ -1571,6 +1635,10 @@ static iree_status_t loom_serve_router_route(loom_serve_router_t* router,
     }
   }
   if (get && (include_status || list_models)) {
+    if (include_status && !(access & (LOOM_SERVE_HTTP_ACCESS_MANAGE |
+                                      LOOM_SERVE_HTTP_ACCESS_OBSERVE))) {
+      return loom_serve_router_forbidden(router, claim);
+    }
     iree_string_builder_reset(output);
     iree_status_t status = iree_string_builder_append_cstring(
         output, "{\"object\":\"list\",\"data\":[");
@@ -1634,6 +1702,16 @@ static iree_status_t loom_serve_router_route(loom_serve_router_t* router,
     return loom_serve_http_response_reject(
         claim, LOOM_SERVE_HTTP_STATUS_NOT_FOUND,
         IREE_SV("unknown service endpoint"), output);
+  }
+  const bool control =
+      iree_string_view_starts_with(path, IREE_SV("/v1/models/")) ||
+      iree_string_view_starts_with(path, IREE_SV("/v1/pools/")) ||
+      iree_string_view_starts_with(path, IREE_SV("/v1/devices/")) ||
+      iree_string_view_equal(path, IREE_SV("/v1/audio/voices")) ||
+      iree_string_view_equal(path, IREE_SV("/v1/audio/voices/remove"));
+  if (!(access & (control ? LOOM_SERVE_HTTP_ACCESS_MANAGE
+                          : LOOM_SERVE_HTTP_ACCESS_INFER))) {
+    return loom_serve_router_forbidden(router, claim);
   }
   if (post && iree_string_view_equal(path, IREE_SV("/v1/models/register"))) {
     return loom_serve_router_register(router, claim, request);
@@ -1726,6 +1804,20 @@ static iree_status_t loom_serve_router_route(loom_serve_router_t* router,
                                             /*include_status=*/true);
       }
       if (drain || undrain) {
+        iree_string_view_t expected;
+        char storage[36];
+        if (loom_serve_http_request_lookup_header(
+                request, IREE_SV("X-Loom-If-Admission"), &expected) &&
+            (!state->incarnation || state->removal ||
+             !iree_string_view_equal(
+                 expected,
+                 loom_serve_router_admission_revision(state, storage)))) {
+          return loom_serve_http_response_reject(
+              claim, LOOM_SERVE_HTTP_STATUS_PRECONDITION_FAILED,
+              IREE_SV(
+                  "registration or admission changed; refresh before retrying"),
+              output);
+        }
         if (undrain &&
             state->parameter_operation != LOOM_SERVE_PARAMETER_OPERATION_NONE) {
           return loom_serve_http_response_reject(
@@ -1792,7 +1884,7 @@ static iree_status_t loom_serve_router_route(loom_serve_router_t* router,
                 .request = request,
                 .service_index = i,
                 .demands_parameters = demands_parameters,
-            };
+        };
         ++state->held_count;
         state->parameter_demand_count += demands_parameters;
         return iree_ok_status();
@@ -1815,6 +1907,7 @@ static iree_status_t loom_serve_router_accept(loom_serve_router_t* router,
   const bool post = iree_string_view_equal(request->method, IREE_SV("POST"));
   const bool shared_trim =
       post &&
+      (loom_serve_http_claim_access(claim) & LOOM_SERVE_HTTP_ACCESS_MANAGE) &&
       (iree_string_view_equal(request->path, IREE_SV("/v1/pools/trim")) ||
        iree_string_view_equal(request->path, IREE_SV("/v1/devices/trim")));
   iree_status_t status = loom_serve_router_route(router, claim);

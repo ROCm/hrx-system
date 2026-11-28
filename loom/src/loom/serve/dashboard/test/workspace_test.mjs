@@ -34,7 +34,7 @@ test("the built loader reconstructs the native policy's exact script and styles"
   assert.equal(script.tag, "script");
   assert.equal(script.type, "module");
   assert.equal(templates.position, "beforeend");
-  for (const page of ["chat", "telemetry"]) {
+  for (const page of ["chat", "management", "telemetry"]) {
     assert.ok(templates.text.includes(`<template id=${page}>`));
     assert.ok(style.textContent.includes(`:where(.${page})`));
   }

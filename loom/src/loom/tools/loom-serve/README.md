@@ -90,7 +90,10 @@ when preparation completes. Multiple startup models may be supplied through
 repeated flags or an ordinary newline-separated `--flagfile`.
 
 Repeated `--listen` values bind IPv4, IPv6 or `unix:path` endpoints to the same
-logical server. Connection and request-body limits are shared across listeners.
+logical server. A binding such as `--listen=telemetry@127.0.0.1:8080` grants
+read-only observation. Use `conversation+management+telemetry@` before the
+address for all three dashboard pages. Connection and request-body limits are
+shared across listeners.
 Drain/undrain controls model admission; unregister supports graceful completion
 or abort, always retaining accepted CPU/device work until its actual retirement.
 HTTP has no built-in authentication. Clients and source packages must be
