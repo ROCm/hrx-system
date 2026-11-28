@@ -24,11 +24,9 @@
 
 IREE_FLAG_LIST(
     string, model,
-    "Model card, serving deployment JSON, or directory containing model.json; "
-    "repeat to register multiple "
-    "models. "
-    "Omit to start empty. Relative arguments use the working directory; "
-    "paths within each document use its directory.");
+    "Model card, serving deployment JSON, or directory containing model.json. "
+    "Repeat to add models alongside any --model_catalog. Relative arguments "
+    "use the working directory. Paths within each document use its directory.");
 IREE_FLAG(string, model_catalog, "",
           "Managed deployment catalog from GET /v1/config. Read once at "
           "startup; may be combined with --model.");

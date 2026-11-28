@@ -7,7 +7,7 @@ independent lifetimes.
 
 ```sh
 loom-serve --device=URI [--model=path ...] [options]
-loom-serve --devices=devices.json [--model=path/deployment.json ...] [options]
+loom-serve --devices=devices.json --model_catalog=loom-models.json [options]
 loom-serve --device=task --pool_backing=fixed --listen=127.0.0.1:8080
 loom-serve --flagfile=serve.flags
 loom-serve --help
@@ -17,6 +17,11 @@ loom-serve --agents_md
 Open `/dashboard/chat.html` on a running server to chat, generate images,
 or use a microphone with the prepared models. Projects and conversations
 are saved in your browser. [Use Conversation](workflows/use-conversation.md)
+
+On a listener with the Management page enabled, open
+`/dashboard/management.html` to register, drain, reopen, or remove a model.
+**Download config** saves the model catalog for the next launch.
+[Export and restore the catalog](workflows/operate-model-server.md#save-the-managed-model-catalog)
 
 [Fetch and serve a model](workflows/fetch-and-serve.md) installs a published
 Moonshine model and reaches an actual transcription response. The
@@ -44,9 +49,10 @@ above remain the ordinary entry point on every platform.
 | `--device=URI` | None | Shortcut constructing device `device` and pool `pool`. Mutually exclusive with `--devices`. |
 | `--devices=path` | None | Machine-local JSON declaring named devices and independent pools with their consumer membership, memory limits, and idle policy. |
 | `--wait_mode=active\|blocking` | `active` | Completion-wait policy for every device. Overrides the machine file's `wait_mode`. Requests remain asynchronous. |
-| `--model=path` | None, repeatable | A local model card, serving deployment document, or directory containing `model.json`; omission starts empty. |
+| `--model=path` | None, repeatable | A local model card, serving deployment document, or directory containing `model.json`. |
+| `--model_catalog=path` | None | Read a managed model catalog once at startup. Additional `--model` flags register alongside it. Omitting both starts an empty registry. |
 | `--preset=name` | Card selection | Select a preset when loading one card directly. Fetched cards retain the selection made during acquisition. |
-| `--listen=address` | `127.0.0.1:8080`, repeatable | Numeric IPv4 `host:port`, IPv6 `[host]:port`, or `unix:path`. |
+| `--listen=[grants@]address` | `127.0.0.1:8080`, repeatable | Numeric IPv4 `host:port`, IPv6 `[host]:port`, or `unix:path`. Join page or API grants with `+`, as in `management+telemetry@127.0.0.1:8080`. [Listener grants](workflows/operate-model-server.md#publish-dashboard-pages-and-api-access) |
 | `--workers=N` | `8` | Shared CPU workers for JIT, model scheduling and media work. |
 | `--model_capacity=N` | `32` | Registered names, including drained, failed and removing entries. |
 | `--connections=N` | `64` | Simultaneous admitted HTTP connections across all listeners. |
