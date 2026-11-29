@@ -448,6 +448,14 @@ admission, scheduler, weight residency, device, pool, executable variant, token
 limits, and request counts. Select a model name to expand its full native status
 record in place. The table updates every two seconds while visible and reads the
 latest state when you return to the tab.
+
+Each throughput sparkline covers the last minute. Text models report processed
+input and published output tokens per second, embeddings report input tokens
+per second, and other models report successful requests and batches per second.
+Rates use a rolling five-second window across all clients. The completed count
+includes short requests that finish between updates. A dash indicates a missing
+rate sample. Replacing a model starts a fresh history.
+
 Drain lets admitted work finish. Reopen allows
 held requests to proceed. The dashboard checks the registration and its last
 observed gate when applying either action.

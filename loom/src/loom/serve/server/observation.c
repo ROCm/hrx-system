@@ -110,23 +110,6 @@ static iree_status_t loom_serve_observation_update(
   return iree_ok_status();
 }
 
-static iree_status_t loom_serve_observation_counters(
-    const loom_service_telemetry_counters_t* counters,
-    iree_string_builder_t* output) {
-  if (!counters) {
-    return iree_string_builder_append_cstring(output, "null");
-  }
-  return iree_string_builder_append_format(
-      output,
-      "{\"requests\":\"%" PRIu64 "\",\"completed\":\"%" PRIu64
-      "\",\"rejected\":\"%" PRIu64 "\",\"cancelled\":\"%" PRIu64
-      "\",\"failed\":\"%" PRIu64 "\",\"input_tokens\":\"%" PRIu64
-      "\",\"output_tokens\":\"%" PRIu64 "\",\"batches\":\"%" PRIu64 "\"}",
-      counters->requests, counters->completed, counters->rejected,
-      counters->cancelled, counters->failed, counters->input_tokens,
-      counters->output_tokens, counters->batches);
-}
-
 static iree_status_t loom_serve_observation_topic(
     void* self, const loom_runtime_telemetry_topic_t* topic,
     const uint64_t* values) {
@@ -182,8 +165,8 @@ static iree_status_t loom_serve_observation_model(
       "\"counters\":",
       snapshot.queued_requests, snapshot.active_requests, model->held_count,
       model->closed ? "false" : "true"));
-  IREE_RETURN_IF_ERROR(
-      loom_serve_observation_counters(service->telemetry.counters, output));
+  IREE_RETURN_IF_ERROR(loom_serve_telemetry_counters_write_json(
+      service->telemetry.counters, output));
   IREE_RETURN_IF_ERROR(loom_serve_observation_epoch(
       service->telemetry.stream
           ? loom_runtime_telemetry_stream_identity(service->telemetry.stream)
@@ -232,8 +215,8 @@ iree_status_t loom_serve_observation_sample(
             ? loom_runtime_device_group_pool_count(
                   observation->resources->device_group)
             : 0));
-    IREE_RETURN_IF_ERROR(
-        loom_serve_observation_counters(available ? &counters : NULL, output));
+    IREE_RETURN_IF_ERROR(loom_serve_telemetry_counters_write_json(
+        available ? &counters : NULL, output));
     IREE_RETURN_IF_ERROR(loom_serve_observation_epoch(
         loom_serve_registry_counters_since_ns(registry), output));
     IREE_RETURN_IF_ERROR(iree_string_builder_append_cstring(output, "}"));

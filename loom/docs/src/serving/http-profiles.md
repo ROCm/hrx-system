@@ -40,7 +40,7 @@ the first body bytes. It routes the request after the complete body arrives.
 | `GET /ready`, `GET /v1/ready` | The same inference readiness check. Returns `{"status":"ready","model":"name"}` for a single eligible deployment and `{"status":"ready"}` for several. |
 | `GET /v1/models`, `GET /models` | Lists prepared deployments with their input/output modalities and a `loom` capability object. |
 | `GET /v1/models/{id}`, `GET /models/{id}` | Returns one deployment's catalog entry. Encode the model ID as a URL path segment, for example `team%2Fscout` for `team/scout`. |
-| `GET /v1/status` | Every registration, progress/errors, admission, scheduler state and shared server resources. |
+| `GET /v1/status` | Every registration, progress/errors, admission, scheduler state, work counters, and shared server resources. |
 | `POST /v1/models/register` | Complete model document, optionally with uploaded source files; HTTP 202 accepts registration intent. |
 | `POST /v1/models/drain`, `POST /v1/models/undrain` | `{"model":"name"}`; HTTP 200 acknowledges the gate change. |
 | `POST /v1/models/unregister` | `{"model":"name","mode":"drain"}`; mode may instead be `"abort"`; HTTP 202 accepts removal. |
@@ -76,6 +76,13 @@ budget in `limits.max_output_tokens`, and the preset in
 context window.
 `loom.input_tokens:true` advertises exact prepared-chat input counting.
 Capabilities do not establish learned quality or support for every optional field.
+
+In `/v1/status`, each model's `loom.counters` contains cumulative request
+outcomes, input and output tokens, and completed batches. Values are decimal
+strings. A model without counters reports JSON null. Use differences between
+snapshots of the same `server.identity` and model incarnation to compute rates.
+`server.time_ns` is the decimal-string timestamp of the snapshot in nanoseconds,
+and `server.identity` matches the observation stream's server ID.
 
 Prepared text models declare `reasoning` explicitly. Models with an effort
 selector also publish `supported_reasoning_levels` and

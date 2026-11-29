@@ -421,15 +421,16 @@
     </div>
     <p id="management-status" role="status"></p>
     <div class="inventory" role="region" aria-label="Registered models" tabindex="0"><table id="model-rows">
-      <thead><tr><th>Model</th><th>State</th><th>Placement</th><th>Token limits</th><th>Requests</th><th>Actions</th></tr></thead>
+      <thead><tr><th>Model</th><th>State</th><th>Placement</th><th>Token limits</th><th>Requests</th><th title="Last minute of activity across all requests · rolling 5-second rates">Throughput</th><th>Actions</th></tr></thead>
     </table></div>
     <template id="model-row"><tr>
       <th scope="row"><button class="model-name" aria-expanded="false"></button><small></small><small></small><small class="model-error"></small></th>
       <td><span></span><small></small><small></small></td>
       <td><span></span><small></small><small></small></td>
       <td><span></span><small></small><small></small></td>
-      <td><span></span><small></small></td>
+      <td><span></span><small></small><small></small></td>
+      <td class="throughput"><canvas role="img"></canvas><small></small></td>
       <td><button></button> <button>Remove</button></td>
-    </tr><tr hidden><td colspan="6" class="model-details"><pre tabindex="0"></pre></td></tr></template>
+    </tr><tr hidden><td colspan="7" class="model-details"><pre tabindex="0"></pre></td></tr></template>
   </main>
 </template>

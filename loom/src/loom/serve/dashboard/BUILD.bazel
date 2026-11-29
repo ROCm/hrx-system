@@ -39,6 +39,11 @@ _WIRE = [
 ]
 
 filegroup(
+    name = "chart_sources",
+    srcs = ["charts.js"],
+)
+
+filegroup(
     name = "session_sources",
     srcs = _WIRE + [
         "agents.js",
@@ -70,6 +75,7 @@ loom_generated_source_family(
         "agent-view.js",
         "agents.js",
         "audio.js",
+        "charts.js",
         "chat.js",
         "code.js",
         "dialog.js",

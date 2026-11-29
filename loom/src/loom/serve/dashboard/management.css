@@ -22,6 +22,8 @@ output, td small, th small { color: var(--dim); }
 .inventory small { display: block; margin-top: 2px; font-size: 12px; line-height: 1.35; }
 .inventory small:empty { display: none; }
 .inventory .model-error { color: var(--errors); }
+.throughput canvas { display: block; width: clamp(7rem, 12vw, 11rem); height: 24px; border-bottom: 1px solid var(--rule); }
+.throughput span { display: inline-block; margin-right: .65em; white-space: nowrap; }
 .inventory { margin-top: 10px; overflow-x: auto; }
 table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
 th, td { border-bottom: 1px solid var(--rule); padding: 7px 8px; text-align: left; vertical-align: top; }

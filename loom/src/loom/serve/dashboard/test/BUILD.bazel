@@ -6,6 +6,13 @@
 load("@aspect_rules_js//js:defs.bzl", "js_test")
 
 js_test(
+    name = "charts_test",
+    copy_data_to_bin = False,
+    data = ["//loom/src/loom/serve/dashboard:chart_sources"],
+    entry_point = "charts_test.mjs",
+)
+
+js_test(
     name = "workspace_test",
     data = [
         "//loom/src/loom/serve/dashboard:etags.h",

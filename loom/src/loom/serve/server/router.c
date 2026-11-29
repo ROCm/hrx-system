@@ -27,6 +27,7 @@
 #include "loom/serve/server/maintenance.h"
 #include "loom/serve/service/inspection.h"
 #include "loom/serve/service/reasoning.h"
+#include "loom/serve/telemetry/sample.h"
 #include "loom/serve/transport/http/multipart.h"
 #include "loom/service/kind.h"
 #include "loom/service/telemetry/record.h"
@@ -808,6 +809,10 @@ static iree_status_t loom_serve_router_describe_service(
       IREE_RETURN_IF_ERROR(
           loom_serve_router_describe_parameters(admission, output));
     }
+    IREE_RETURN_IF_ERROR(
+        iree_string_builder_append_cstring(output, ",\"counters\":"));
+    IREE_RETURN_IF_ERROR(loom_serve_telemetry_counters_write_json(
+        service->telemetry.counters, output));
     const loom_service_snapshot_t state =
         loom_serve_registry_snapshot(admission);
     IREE_RETURN_IF_ERROR(
@@ -832,15 +837,20 @@ static iree_status_t loom_serve_router_describe_server(
     const loom_serve_router_t* router, iree_string_builder_t* output) {
   const loom_serve_http_request_limits_t limits =
       loom_serve_http_server_request_limits(router->server);
+  const loom_runtime_telemetry_identity_t identity =
+      loom_runtime_telemetry_stream_identity(
+          loom_serve_http_server_diagnostics(router->server));
   IREE_RETURN_IF_ERROR(iree_string_builder_append_format(
       output,
-      "{\"worker_count\":%zu,\"model_capacity\":%zu,"
+      "{\"identity\":\"%" PRIu64 ":%" PRIu64 "\",\"time_ns\":\"%" PRId64
+      "\",\"worker_count\":%zu,\"model_capacity\":%zu,"
       "\"connection_capacity\":%zu,\"request_limits\":{"
       "\"header_byte_capacity\":%zu,\"body_byte_capacity\":%zu,"
       "\"header_capacity\":%zu,\"multipart_header_byte_capacity\":%zu,"
       "\"multipart_part_capacity\":%zu},\"held_request_capacity\":%zu,"
       "\"held_requests\":%zu,\"observer_capacity\":%zu,\"observers\":%zu,"
       "\"resources\":",
+      identity.created_ns, identity.ordinal, iree_time_now(),
       iree_task_executor_worker_count(router->owner.executor),
       router->driver.runtime.capacity,
       loom_serve_http_server_connection_capacity(router->server),

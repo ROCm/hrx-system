@@ -1,113 +1,12 @@
 /*! Copyright 2026 The IREE Authors. SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception */
 
-import { byId as $, element } from "./view.js";
+import { CounterRate, drawChart, format, formatRate, integer, RATE_WINDOW_NS, Ring } from "./charts.js";
 import { chartColors as COLORS } from "./topbar.js";
-const RATE_WINDOW_NS = 5000000000n;
+import { byId as $, element } from "./view.js";
+
 const ACTIVITY_BUCKET_NS = 1000000000n;
 let windowMs = 30000;
-const formatter = (digits) => new Intl.NumberFormat(undefined, {maximumFractionDigits: digits});
-let decimalFormat, integerFormat;
 let encoder;
-
-// Fixed history, independent of server uptime, counter magnitude, and traffic.
-class Ring {
-  constructor(color) {
-    this.color = color;
-    this.times = new Float64Array(512);
-    this.values = new Float64Array(512);
-    this.clear();
-  }
-  clear() {
-    this.count = 0;
-    this.next = 0;
-    this.peak = NaN;
-  }
-  push(time, value) {
-    this.times[this.next] = time;
-    this.values[this.next] = value;
-    this.next = (this.next + 1) % this.times.length;
-    this.count = Math.min(this.count + 1, this.times.length);
-    if (Number.isFinite(value)) this.peak = Math.max(this.peak || 0, value);
-  }
-  each(callback) {
-    for (let i = 0; i < this.count; ++i) {
-      const index =
-        (this.next - this.count + i + this.times.length) % this.times.length;
-      callback(this.times[index], this.values[index]);
-    }
-  }
-}
-
-// Retain exact counters, not an unweighted mean of interval rates. The oldest
-// sample brackets the five-second boundary; warm-up uses only observed time.
-// Each sample enters and leaves this fixed window once. A reset or an interval
-// longer than the window starts a new baseline instead of inventing activity.
-class CounterRate {
-  constructor() {
-    this.times = new BigUint64Array(64);
-    this.values = new BigUint64Array(64);
-    this.first = 0;
-    this.count = 0;
-    this.peak = NaN;
-    this.value = NaN;
-  }
-  reset() {
-    this.count = 0;
-    this.value = NaN;
-  }
-  push(time, raw, unchangedUntil = 0n) {
-    if (raw == null) {
-      this.reset();
-      return NaN;
-    }
-    const value = BigInt(raw);
-    if (this.count) {
-      const last = (this.first + this.count - 1) % this.times.length;
-      // A matching source revision proves the old value persisted through a
-      // sampled boundary. Bridge quiet periods, never an unobserved gap or a
-      // reconnect, so the first burst after idleness remains measurable.
-      if (
-        time - this.times[last] > RATE_WINDOW_NS &&
-        unchangedUntil >= time - RATE_WINDOW_NS &&
-        unchangedUntil > this.times[last] &&
-        value >= this.values[last]
-      ) {
-        this.first = last;
-        this.count = 1;
-        this.times[last] = time - RATE_WINDOW_NS;
-      }
-      if (
-        time <= this.times[last] ||
-        time - this.times[last] > RATE_WINDOW_NS ||
-        value < this.values[last]
-      )
-        this.reset();
-    }
-    if (this.count === this.times.length) {
-      this.first = (this.first + 1) % this.times.length;
-      --this.count;
-    }
-    const index = (this.first + this.count++) % this.times.length;
-    this.times[index] = time;
-    this.values[index] = value;
-    while (this.count > 1) {
-      const next = (this.first + 1) % this.times.length;
-      if (this.times[next] > time - RATE_WINDOW_NS) break;
-      this.first = next;
-      --this.count;
-    }
-    const elapsed = time - this.times[this.first];
-    this.value =
-      elapsed > 0n
-        ? Number(value - this.values[this.first]) / (Number(elapsed) / 1e9)
-        : NaN;
-    // A short warm-up interval is not a five-second throughput peak. Baseline
-    // resets preserve observed peaks; replacing the source replaces this object.
-    if (elapsed >= RATE_WINDOW_NS)
-      this.peak = Math.max(this.peak || 0, this.value);
-    return this.value;
-  }
-}
 
 // Nonoverlapping count intervals close on real observations, never interpolated
 // event times. The actual interval can exceed one second by the sampling delay.
@@ -161,16 +60,9 @@ function lifetimeRate(time, since, raw) {
   return elapsed > 0n ? Number(BigInt(raw)) / (Number(elapsed) / 1e9) : NaN;
 }
 
-const format = (value) =>
-  Number.isFinite(value)
-    ? (value < 10 ? decimalFormat : integerFormat).format(value)
-    : "—";
 function showNumber(id, value) {
   $(id).textContent = format(value);
 }
-const formatAverage = (value) =>
-  value > 0 && value < 0.1 ? value.toPrecision(2) : format(value);
-const integer = (value) => integerFormat.format(BigInt(value));
 const scaled = (value, base, units) => {
   if (!Number.isFinite(value)) return "—";
   let unit = 0;
@@ -215,88 +107,6 @@ function chartTime(now = performance.now()) {
     : historyTime;
 }
 
-function draw(canvas, series, now, grid = false) {
-  const width = canvas.clientWidth;
-  const height = canvas.clientHeight;
-  if (!width || !height) return;
-  const ratio = Math.min(devicePixelRatio || 1, 2);
-  const pixelWidth = Math.round(width * ratio);
-  const pixelHeight = Math.round(height * ratio);
-  if (canvas.width !== pixelWidth || canvas.height !== pixelHeight) {
-    canvas.width = pixelWidth;
-    canvas.height = pixelHeight;
-  }
-  const context = canvas.getContext("2d");
-  context.setTransform(ratio, 0, 0, ratio, 0, 0);
-  context.clearRect(0, 0, width, height);
-  const left = grid ? 35 : 0;
-  const top = grid ? 10 : 3;
-  const bottom = height - 3;
-  const extend = socket?.readyState === WebSocket.OPEN && !paused;
-  let maximum = 1;
-  for (const ring of series) {
-    let last = NaN;
-    ring.each((time, value) => {
-      if (time <= now) last = value;
-      if (time >= now - windowMs && time <= now && Number.isFinite(value))
-        maximum = Math.max(maximum, value);
-    });
-    if (extend && Number.isFinite(last)) maximum = Math.max(maximum, last);
-  }
-  maximum *= 1.15;
-  if (grid) {
-    context.font = "9px ui-monospace, monospace";
-    context.fillStyle = COLORS.dim;
-    context.strokeStyle = COLORS.rule;
-    context.lineWidth = 0.7;
-    for (let i = 0; i <= 4; ++i) {
-      const y = top + ((bottom - top) * i) / 4;
-      context.fillText(format(maximum * (1 - i / 4)), 0, y + 3);
-      context.beginPath();
-      context.moveTo(left, y);
-      context.lineTo(width, y);
-      context.stroke();
-    }
-  }
-  const x = (time) => left + ((time - now + windowMs) / windowMs) * (width - left);
-  const y = (value) => bottom - (value / maximum) * (bottom - top);
-  for (const ring of series) {
-    context.strokeStyle = ring.color;
-    context.fillStyle = ring.color;
-    context.lineWidth = grid ? 1.7 : 1.4;
-    context.beginPath();
-    let lastTime, lastValue, connected;
-    ring.each((time, value) => {
-      if (time > now) return;
-      if (time >= now - windowMs && Number.isFinite(value)) {
-        if (connected && time - lastTime <= 2000) context.lineTo(x(time), y(value));
-        else context.moveTo(x(time), y(value));
-        connected = true;
-      } else connected = false;
-      lastTime = time;
-      lastValue = value;
-    });
-    context.stroke();
-    if (!Number.isFinite(lastValue)) continue;
-    if (connected) {
-      context.beginPath();
-      context.arc(x(lastTime), y(lastValue), grid ? 2.5 : 2, 0, 2 * Math.PI);
-      context.fill();
-    }
-    // Extend the last observation visually without inventing history samples.
-    if (extend) {
-      context.beginPath();
-      context.moveTo(Math.max(left, x(lastTime)), y(lastValue));
-      context.lineTo(width, y(lastValue));
-      context.setLineDash([2, 4]);
-      context.globalAlpha = .5;
-      context.stroke();
-      context.globalAlpha = 1;
-      context.setLineDash([]);
-    }
-  }
-}
-
 function redraw(all = false) {
   if (all) {
     for (const model of models.values()) pendingPlots.add(model);
@@ -308,8 +118,11 @@ function redraw(all = false) {
     framePending = false;
     if (document.hidden) return;
     const now = chartTime();
-    for (const { canvas, series, grid } of plots) draw(canvas, series, now, grid);
-    for (const plot of pendingPlots) draw(plot.canvas, [plot.ring], now);
+    const extend = socket?.readyState === WebSocket.OPEN && !paused;
+    for (const { canvas, series, grid } of plots) {
+      drawChart(canvas, series, now, windowMs, { grid: grid && COLORS, extend });
+    }
+    for (const plot of pendingPlots) drawChart(plot.canvas, [plot.ring], now, windowMs, { extend });
     pendingPlots.clear();
   });
 }
@@ -628,7 +441,7 @@ function updateRate(field, total, timeNs, since, unchangedUntil) {
   const rate = field.rate.push(timeNs, total, unchangedUntil);
   field.value.textContent = format(rate);
   field.peak.textContent = format(field.rate.peak);
-  field.average.textContent = formatAverage(lifetimeRate(timeNs, since, total));
+  field.average.textContent = formatRate(lifetimeRate(timeNs, since, total));
   field.total.textContent = total == null ? "—" : integer(total);
   return rate;
 }
@@ -941,8 +754,6 @@ function updateChartAxes() {
 }
 
 export function openTelemetry() {
-  decimalFormat = formatter(1);
-  integerFormat = formatter(0);
   encoder = new TextEncoder();
   history = Object.fromEntries(Object.entries({
     output: "output", input: "input", request: "input", arrivals: "active",
