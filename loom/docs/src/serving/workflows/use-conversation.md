@@ -37,10 +37,13 @@ and set **LoRA strength**. A blank ID uses the base model. Image tool calls use
 the settings captured when the chat model requested the image.
 
 Open **Inspector** on a narrow screen. **Prompts** holds system instructions
-and a user template with one `{{input}}` placeholder. The composer counts
-the next request with history, attachments, and offered tools. The two
-prompt fields show their individual text counts. An ellipsis marks a pending
-count. Leaving **Output limit** blank uses the deployment default and the
+and a user template with one `{{input}}` placeholder. **Context** shows tokens
+used, the model's context window, and the percentage used. While you type,
+the count covers the next request with history, attachments, and offered
+tools. During a response it includes output generated so far. An empty
+composer shows the last turn's reported usage when available. The two prompt
+fields show their individual text counts. An ellipsis marks a pending count.
+Leaving **Output limit** blank uses the deployment default and the
 remaining context. Use **Sampling** for decoding controls, **Presets** for
 named configurations, and **Set project defaults** for new chats.
 

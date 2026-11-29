@@ -41,7 +41,7 @@
       </div>
       <div class="compose-status">
         <p id="notice" role="status"></p>
-        <span class="token-count" hidden title="Includes history and tools">Input tokens <output id="prompt-tokens" for="prompt" aria-label="Input tokens" aria-live="off">—</output><span id="context-window"></span></span>
+        <span class="token-count" hidden title="Drafts include history and tools. A running or completed turn includes its output."><span id="count-label">Input tokens</span> <output id="prompt-tokens" for="prompt" aria-labelledby="count-label" aria-live="off">—</output><span id="context-window" hidden> / <span id="context-limit"></span> (<span id="context-percent">—</span>%)</span></span>
       </div>
     </form>
     <aside id="inspector" aria-label="Inspector" tabindex="0">

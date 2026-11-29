@@ -173,6 +173,7 @@ textarea { background: transparent; border: 0; padding: .2rem 0; width: 100%; re
 #notice { margin: 0; }
 .token-count, [role=timer] { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .token-count output { display: inline-block; min-inline-size: var(--count-width, 5ch); text-align: end; }
+#context-percent { display: inline-block; min-inline-size: 4ch; text-align: end; }
 .token-count button { color: var(--errors); text-decoration: underline; }
 .prompt-label { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; column-gap: .4rem; margin-top: .75rem; }
 .prompt-label label { margin: 0; }

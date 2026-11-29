@@ -313,7 +313,9 @@ function controls() {
 function selectModel() {
   const model = selectedModel();
   const capacity = model?.context_length?.toLocaleString() || "";
-  byId("context-window").textContent = capacity ? " / " + capacity : "";
+  byId("context-window").hidden = !capacity;
+  byId("context-limit").textContent = capacity;
+  byId("count-label").textContent = capacity ? "Context" : "Input tokens";
   document.documentElement.style.setProperty("--count-width", Math.max(5, capacity.length) + "ch");
   selectChoices(
     [["Model default", ""], ...(model?.supported_reasoning_levels || []).map((level) => [level])],
@@ -1071,19 +1073,25 @@ function composerMessage(text) {
   const parts = text ? [{ type: "text", text }] : [];
   return userEntry(parts.concat(attachments));
 }
-function tokenReadout(id, measure) {
+function tokenReadout(id, measure, changed) {
   const output = byId(id);
   let owner, previous;
+  function show(value) {
+    const text = typeof value === "number" ? value.toLocaleString() : value;
+    if (output.value !== text) output.value = text;
+    changed?.(owner, value);
+  }
   const refresh = debounce(async (signal, model, input) => {
     try {
       const count = await measure(model, input, signal);
-      if (!signal.aborted) output.value = count.toLocaleString();
+      if (!signal.aborted) show(count);
     } catch (error) {
       if (signal.aborted) return;
       const title = "Token count unavailable";
       const detail = button("n/a", () => ask(title, [element("p", error.message)]));
       detail.title = detail.ariaLabel = title + " · " + error.message;
       output.replaceChildren(detail);
+      changed?.(owner, "—");
     }
   });
   return (model, input) => {
@@ -1091,10 +1099,13 @@ function tokenReadout(id, measure) {
     if (model !== owner) output.parentElement.hidden = !model;
     owner = model;
     previous = input;
-    const placeholder = input == null ? "—" : "…";
-    if (output.value !== placeholder) output.value = placeholder;
-    if (input == null) refresh();
-    else refresh(350, model, input);
+    if (input == null || typeof input === "number") {
+      refresh();
+      show(input ?? "—");
+    } else {
+      show("…");
+      refresh(350, model, input);
+    }
   };
 }
 async function countText(model, content, signal) {
@@ -1105,10 +1116,18 @@ const systemTokens = tokenReadout("system-tokens", countText);
 const templateTokens = tokenReadout("template-tokens", countText);
 const promptTokens = tokenReadout("prompt-tokens", async (model, draft, signal) => {
   const values = settings();
-  const entry = composerMessage(userText(draft.text, values));
+  const entry = draft.text || attachments.length ? composerMessage(userText(draft.text, values)) : null;
   const { body } = await chatBody(model, thread.entries, entry, values, signal);
   signal.throwIfAborted();
-  return inputTokens(body, signal);
+  return body.messages.length ? inputTokens(body, signal) : 0;
+}, (model, count) => {
+  if (!model?.context_length) return;
+  let label = count;
+  if (typeof count === "number") {
+    const percent = 100 * count / model.context_length;
+    label = percent > 0 && percent < 0.1 ? "<0.1" : (Math.round(percent * 10) / 10).toLocaleString();
+  }
+  byId("context-percent").textContent = label;
 });
 async function inputTokens(body, signal) {
   return (await postJSON(chat + "/input_tokens", body, signal)).input_tokens;
@@ -1208,8 +1227,18 @@ function draftChanged() {
   const counting = !active && !(text && [...commands.keys()].some((key) => key.startsWith(text)));
   // Any edit may change history, attachments, tools, or framing. The raw
   // fields reuse a completed or pending count when their model and text match.
-  const prepared = chatModel?.loom.input_tokens ? model : null;
-  promptTokens(prepared, prepared && counting && ready ? { text } : null);
+  const prepared = chatModel?.loom.input_tokens;
+  if (!active) {
+    const last = thread?.entries.at(-1);
+    const usage = chatModel?.context_length && last?.model === chatModel.id && !last.partial
+      ? last.stats?.usage : null;
+    let count = usage ? usage.prompt_tokens + usage.completion_tokens : null;
+    if (prepared && counting && (ready ||
+        (count == null && !text && !attachments.length && !waitingForTools && !thread?.checkpoint?.error))) {
+      count = { text };
+    }
+    promptTokens(prepared || chatModel?.context_length ? model : null, count);
+  }
   const raw = chatModel?.loom.tokenize ? model : null;
   const fields = raw && counting && byId("prompt-options").open;
   systemTokens(raw, (fields && byId("system").value) || null);
@@ -1221,7 +1250,15 @@ function beginReply(model, session = thread) {
   const kind =
     model.loom.endpoint === chat ? "text" : model.loom.endpoint === images ? "image" : "audio";
   const observer = watchReplyStats(stats, start, kind, (stats, live) => {
-    if (session === thread) metrics(stats, live?.latest?.[1], live?.prompt);
+    if (session === thread) {
+      const output = live?.latest?.[1];
+      metrics(stats, output, live?.prompt);
+      if (kind === "text" && model.context_length && model.id === selectedModel()?.id) {
+        const used = stats.usage ? stats.usage.prompt_tokens + stats.usage.completion_tokens
+          : live?.prompt ? live.prompt.total_tokens + (output ?? 0) : null;
+        promptTokens(model, used);
+      }
+    }
     activity.sample(session, stats, live);
   });
   const row = card("assistant", model.id);
