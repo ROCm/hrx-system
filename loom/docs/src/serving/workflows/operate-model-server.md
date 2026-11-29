@@ -435,8 +435,11 @@ callbacks publish outcomes; they do not tear down shared devices or pools.
 ## Publish dashboard pages and API access
 
 A private workstation can publish **Conversation | Management | Telemetry** on
-one listener. Management shows registered models and their admission, weight
-residency, and work counts. Drain lets admitted work finish. Reopen allows
+one listener. Management updates admission, weight residency, and work counts
+every two seconds while visible. Select a model name to inspect its endpoint,
+device, pool, scheduler, token limits, and executable variant. **Full status**
+shows its native status record. Returning to the tab reads the latest state.
+Drain lets admitted work finish. Reopen allows
 held requests to proceed. The dashboard checks the registration and its last
 observed gate when applying either action.
 

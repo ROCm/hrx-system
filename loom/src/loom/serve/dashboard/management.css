@@ -2,20 +2,30 @@
 body { color: var(--text); font: 14px/1.5 Inter, system-ui, sans-serif; }
 main { padding: 12px 18px; }
 main header { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
-h1 { font-size: 16px; margin: 0 auto 0 0; }
+h1 { font-size: 16px; margin: 0; }
+#inventory-state { margin-right: auto; color: var(--dim); font-size: 12px; }
 button, .action { background: var(--control); color: inherit; font: inherit; border: 1px solid var(--rule); border-radius: 3px; padding: 3px 8px; cursor: pointer; text-decoration: none; }
 button:disabled { cursor: default; opacity: .6; }
 :focus-visible { outline: 2px solid var(--accent); }
 #deployment-editor, #remove-model { margin-top: 10px; padding: 8px; border: 1px solid var(--rule); background: var(--panel); }
 textarea { display: block; width: 100%; margin: 4px 0 8px; padding: 5px; resize: vertical; background: var(--bg); border: 1px solid var(--rule); color: inherit; font: 13px/1.4 ui-monospace, monospace; }
-output, td small { color: var(--dim); }
-td small { display: block; }
-td button + button { margin-left: 4px; }
-.inventory { overflow-x: auto; }
+output, th small { color: var(--dim); }
+th small { display: block; font-weight: normal; }
+.inventory { margin-top: 10px; overflow-x: auto; }
 table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
 th, td { border-bottom: 1px solid var(--rule); padding: 5px 8px; text-align: left; }
 th, #management-status { font-weight: normal; color: var(--dim); }
-td:first-child { font-family: ui-monospace, monospace; overflow-wrap: anywhere; }
-th:last-child, td:last-child { text-align: right; }
-#management-status { min-height: 1.5em; margin: 5px 0; }
+.model-name { padding: 0; border: 0; background: none; text-align: left; font-family: ui-monospace, monospace; overflow-wrap: anywhere; }
+.model-name::before { content: "▸"; display: inline-block; margin-right: .5ch; color: var(--accent); }
+.model-name[aria-expanded=true]::before { transform: rotate(90deg); }
+.model-name:hover, summary:hover { color: var(--accent); }
+thead th:last-child, tbody tr:first-child td:last-child { text-align: right; white-space: nowrap; }
+.model-details { background: var(--panel); padding: 8px 14px; }
+.model-details dl { display: flex; flex-wrap: wrap; gap: .6rem 1.5rem; margin: 0 0 .5rem; }
+.model-details dt, summary { font-size: 12px; color: var(--dim); }
+.model-details dd { margin: 0; font-family: ui-monospace, monospace; overflow-wrap: anywhere; }
+summary { cursor: pointer; }
+pre { max-height: 18rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+#management-status { margin: .5em 0; }
+#management-status:empty { display: none; }
 @media (max-width: 600px) { main { padding: 8px; } th, td { padding: 4px; } }
