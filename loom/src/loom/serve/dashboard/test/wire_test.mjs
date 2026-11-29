@@ -5,13 +5,34 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { attachment, editable, isUserTurn, namePastedImages } from "../content.js";
 import { events } from "../events.js";
-import { agentArguments, appendCalls, chatChunks, generateImage, messages, offeredTools, toolArgument, toolChange } from "../wire.js";
+import { agentArguments, appendCalls, chatChunks, deploymentBody, generateImage, messages, offeredTools, toolArgument, toolChange } from "../wire.js";
 
 async function collect(stream) {
   const items = [];
   for await (const item of stream) items.push(item);
   return items;
 }
+
+test("registration preserves the authored deployment, package paths, and source bytes", async () => {
+  const text = '{"limit":9007199254740993}\n';
+  const path = "model/deploy.json";
+  const request = (body) => new Request("http://localhost/v1/models/register", { method: "POST", body });
+  const json = request(deploymentBody(text, path, []));
+  assert.equal(json.headers.get("Content-Type"), "application/json");
+  assert.equal(await json.text(), text);
+
+  const bytes = Uint8Array.of(0, 128, 255);
+  const files = [["model/run.loombc", new Blob([bytes])], ["shared/defs.loom", new Blob(["// shared"])]];
+  const parts = deploymentBody(text, path, files);
+  assert.match(request(parts).headers.get("Content-Type"), /^multipart\/form-data; boundary=/);
+  assert.equal(parts.get("request").name, path);
+  assert.equal(await parts.get("request").text(), text);
+  const [program, source] = parts.getAll("file");
+  assert.equal(program.name, files[0][0]);
+  assert.deepEqual(new Uint8Array(await program.arrayBuffer()), bytes);
+  assert.equal(source.name, files[1][0]);
+  assert.equal(await source.text(), "// shared");
+});
 
 test("waiting for mail is an opt-in agent call with an empty arguments object", () => {
   const name = "wait_for_message";

@@ -1,7 +1,8 @@
 // Copyright 2026 The IREE Authors
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-import { byId, debounce, element } from "./view.js";
+import { bindRegistration } from "./registration.js";
+import { byId, debounce, downloadLink, element } from "./view.js";
 import { checked, endpoint, post } from "./wire.js";
 
 function setText(node, value) {
@@ -70,37 +71,20 @@ function modelRow(id, change, remove) {
 export function openManagement() {
   const rows = byId("model-rows"), notice = byId("management-status"), state = byId("inventory-state");
   const register = byId("new-model"), editor = byId("deployment-editor");
-  const source = editor.elements.deployment, submit = editor.querySelector("button");
-  const feedback = editor.querySelector("output");
+  const download = byId("download-config");
   const removal = byId("remove-model"), [confirm, cancel] = removal.querySelectorAll("button");
   const models = new Map();
-  let busy = false, failure = "";
-  function showEditor(open) {
-    editor.hidden = !open;
-    register.setAttribute("aria-expanded", String(open));
-    (open ? source : register).focus();
-  }
-  register.onclick = () => {
-    if (!source.value) source.value = JSON.stringify({
-      name: "", admission: "drained", model: { path: "/srv/models/model.json" }, definition: { kind: "text" },
-    }, null, 2);
-    showEditor(editor.hidden);
-  };
-  editor.elements.cancel.onclick = () => showEditor(false);
-  editor.onsubmit = (event) => {
+  let busy = false, failure = "", downloadURL;
+  bindRegistration(register, editor, mutate);
+  download.onclick = async (event) => {
+    if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
     event.preventDefault();
-    mutate(async () => {
-      feedback.textContent = "";
-      try {
-        // The native reader owns validation and the original numeric precision.
-        await checked(await fetch(endpoint("/v1/models/register"), {
-          method: "POST", headers: { "Content-Type": "application/json" }, body: source.value,
-        }));
-        source.value = "";
-        showEditor(false);
-      } catch (error) {
-        feedback.textContent = error.message;
-      }
+    await mutate(async () => {
+      const response = await checked(await fetch(download.href, { cache: "no-store" }));
+      const link = downloadLink("", "loom-models.json", await response.blob());
+      if (downloadURL) URL.revokeObjectURL(downloadURL);
+      downloadURL = link.href;
+      link.click();
     });
   };
   function change(action, model) {
@@ -156,7 +140,7 @@ export function openManagement() {
   function sync() { poll(busy || document.hidden ? undefined : 0); }
   async function mutate(action) {
     if (busy) return;
-    busy = rows.inert = editor.inert = submit.disabled = confirm.disabled = true;
+    busy = rows.inert = editor.inert = confirm.disabled = true;
     poll();
     failure = "";
     try {
@@ -165,7 +149,7 @@ export function openManagement() {
       failure = error.message;
       setText(notice, failure);
     } finally {
-      busy = rows.inert = editor.inert = submit.disabled = confirm.disabled = false;
+      busy = rows.inert = editor.inert = confirm.disabled = false;
       sync();
     }
   }

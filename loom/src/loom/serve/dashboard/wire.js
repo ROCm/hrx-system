@@ -35,6 +35,17 @@ export async function postJSON(path, payload, signal) {
   return (await post(path, payload, signal)).json();
 }
 
+// Preserve the deployment's numeric literals and each source's package path.
+// Fetch supplies the JSON content type or the multipart boundary from its body.
+export function deploymentBody(text, path, files) {
+  const document = new Blob([text], { type: "application/json" });
+  if (!files.length) return document;
+  const body = new FormData();
+  body.append("request", document, path);
+  for (const [name, file] of files) body.append("file", file, name);
+  return body;
+}
+
 export async function checkpoint(method, model, name, source) {
   const headers = { "X-Loom-Model": model };
   if (source) headers["X-Loom-Session"] = source;

@@ -36,12 +36,20 @@ not measurements of device utilization.
 
 ## Register without immediately consuming model memory
 
-In **Management → Register model**, paste a deployment document or fill in the
-starter with a routing name, the path to a card on the server, and its service
-kind. The starter uses `"admission":"drained"`. A drained registration occupies
-one slot and can resolve card metadata while deferring preparation and weight
-loading. This lets the catalog exceed the number of models that fit in memory.
-**Reopen** admits requests to that model.
+In **Management → Register model**, choose **Open deployment…** to read a local
+deployment JSON file, paste a document, or edit the starter. Review the routing
+name, paths, and admission before selecting **Register**. The starter uses
+`"admission":"drained"`. A drained registration occupies one slot and can
+resolve card metadata while deferring preparation and weight loading. This lets
+the catalog exceed the number of models that fit in memory. **Reopen** admits
+requests to that model.
+
+If the deployment uses local Loom sources or metadata, **Add source files…**
+includes them in the same request. Under **Package paths**, give each file the
+path used by the deployment. For example, a deployment at `demo/model.json`
+can refer to `demo/prepare.loom` as `prepare.loom`. The server holds these
+sources in memory for the registration's lifetime. Checkpoint weights still
+use paths available to the server. See [uploaded source packages](../http-profiles.md#uploaded-source-packages).
 
 The normal default is `"open"`. Registration returns HTTP 202 after accepting
 server-owned intent. Preparation and JIT happen asynchronously. A client

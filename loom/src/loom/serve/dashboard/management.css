@@ -8,7 +8,16 @@ button, .action { background: var(--control); color: inherit; font: inherit; bor
 button:disabled { cursor: default; opacity: .6; }
 :focus-visible { outline: 2px solid var(--accent); }
 #deployment-editor, #remove-model { margin-top: 10px; padding: 8px; border: 1px solid var(--rule); background: var(--panel); }
-textarea { display: block; width: 100%; margin: 4px 0 8px; padding: 5px; resize: vertical; background: var(--bg); border: 1px solid var(--rule); color: inherit; font: 13px/1.4 ui-monospace, monospace; }
+.file-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 8px; }
+.file-picker { position: relative; overflow: hidden; }
+.file-picker:focus-within { outline: 2px solid var(--accent); }
+.file-picker input { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: pointer; }
+textarea, fieldset input { min-width: 0; padding: 5px; background: var(--bg); border: 1px solid var(--rule); color: inherit; font: 13px/1.4 ui-monospace, monospace; }
+textarea { display: block; width: 100%; margin: 4px 0 8px; resize: vertical; }
+fieldset { min-width: 0; margin: 0 0 8px; border: 1px solid var(--rule); }
+fieldset label, #source-paths > div { display: grid; grid-template-columns: minmax(6em, 1fr) minmax(8em, 2fr) auto; align-items: center; gap: 6px; margin: 3px 0; }
+#source-paths span, #document-name { overflow-wrap: anywhere; }
+fieldset small, #document-name { color: var(--dim); }
 output, th small { color: var(--dim); }
 th small { display: block; font-weight: normal; }
 .inventory { margin-top: 10px; overflow-x: auto; }
