@@ -480,7 +480,9 @@ function updateModel(model, time, timeNs, version, recordHistory) {
   }
   state.model = model;
   state.fields = fields;
-  state.phase.textContent = model.phase;
+  const admission = model.admission ?? (model.admission_open ? "open" : "closed");
+  state.phase.textContent = admission + " · " + model.phase;
+  state.phase.classList.toggle("closed", !model.admission_open);
   updateGauge(state.active, model.active);
   updateGauge(state.queued, model.queued + model.held);
   const capacity = value("text.pool_capacity");

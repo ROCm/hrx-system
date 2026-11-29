@@ -29,6 +29,7 @@ canvas { width: 100%; height: 32px; }
 .stat-value strong, .peak, .average, dd { font-variant-numeric: tabular-nums; }
 .stat-value .peak, .phase { margin-left: auto; }
 .phase { border: 1px solid var(--rule); padding: 2px 5px; border-radius: 3px; }
+.phase.closed { color: var(--input); border-color: currentColor; }
 .model-metrics strong, .pool-value, dd, table, .pool-trend, .capacity-key, #clock { font-family: ui-monospace, monospace; }
 .model-metrics strong { font-size: 16px; }
 .model-metrics :is(.peak,.average), .device-link, .models-heading h2 span { margin-left: 6px; }

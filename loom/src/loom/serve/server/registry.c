@@ -291,6 +291,21 @@ loom_service_snapshot_t loom_serve_registry_snapshot(
                                              loom_serve_registry_phase(model)};
 }
 
+const char* loom_serve_registry_admission_phase(
+    const loom_serve_registered_model_t* model,
+    const loom_service_snapshot_t* snapshot) {
+  if (model->removal) {
+    return "removing";
+  }
+  if (!model->closed) {
+    return "open";
+  }
+  return snapshot->queued_requests || snapshot->active_requests ||
+                 model->tokenizer_count
+             ? "draining"
+             : "drained";
+}
+
 static iree_status_t loom_serve_registry_find_admission(
     loom_serve_registry_t* registry, iree_string_view_t name, uint32_t kinds,
     const char* operation, bool releasing, loom_serve_service_t** out_service) {

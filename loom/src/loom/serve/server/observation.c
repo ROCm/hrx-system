@@ -162,9 +162,11 @@ static iree_status_t loom_serve_observation_model(
   IREE_RETURN_IF_ERROR(iree_string_builder_append_format(
       output,
       ",\"queued\":%zu,\"active\":%zu,\"held\":%zu,\"admission_open\":%s,"
+      "\"admission\":\"%s\","
       "\"counters\":",
       snapshot.queued_requests, snapshot.active_requests, model->held_count,
-      model->closed ? "false" : "true"));
+      model->closed ? "false" : "true",
+      loom_serve_registry_admission_phase(model, &snapshot)));
   IREE_RETURN_IF_ERROR(loom_serve_telemetry_counters_write_json(
       service->telemetry.counters, output));
   IREE_RETURN_IF_ERROR(loom_serve_observation_epoch(

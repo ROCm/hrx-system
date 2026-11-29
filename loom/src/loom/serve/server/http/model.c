@@ -21,21 +21,6 @@
 #include "loom/util/json.h"
 #include "loom/util/stream.h"
 
-static const char* loom_serve_http_model_admission_phase(
-    const loom_serve_registered_model_t* state,
-    const loom_service_snapshot_t* snapshot) {
-  if (state->removal) {
-    return "removing";
-  }
-  if (!state->closed) {
-    return "open";
-  }
-  return snapshot->queued_requests || snapshot->active_requests ||
-                 state->tokenizer_count
-             ? "draining"
-             : "drained";
-}
-
 iree_string_view_t loom_serve_http_model_admission_revision(
     const loom_serve_registered_model_t* model, char storage[36]) {
   const loom_runtime_telemetry_identity_t identity =
@@ -340,7 +325,7 @@ iree_status_t loom_serve_http_model_write_json(
         "\"tokenizer_requests\":%zu}",
         state.queued_requests, state.active_requests,
         state.oldest_queued_age / 1e9, state.oldest_active_age / 1e9,
-        loom_serve_http_model_admission_phase(admission, &state),
+        loom_serve_registry_admission_phase(admission, &state),
         admission->held_count, admission->tokenizer_count));
   }
   return iree_string_builder_append_cstring(output, "}}");

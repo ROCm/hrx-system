@@ -23,7 +23,10 @@ loom-serve --device=task --pool_backing=fixed \
 browser assets. To send a request while watching the charts, open
 **Conversation** in another tab. [Use Conversation](use-conversation.md)
 
-Models appear in Telemetry as they register.
+Models appear in Telemetry as they register. Each card shows its admission gate
+beside its scheduler phase. **Draining** means accepted work is finishing.
+**Drained · idle** means new requests are held and accepted work has finished.
+Weight residency is controlled separately.
 Token and completion rates use a five-second rolling window, with the available
 observed duration during warm-up. Lifetime averages divide cumulative work by
 elapsed source lifetime, including idle time and work before the page opened.

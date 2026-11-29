@@ -306,6 +306,13 @@ void loom_serve_registry_set_advance_observer(
 loom_service_snapshot_t loom_serve_registry_snapshot(
     const loom_serve_registered_model_t* model);
 
+// Admission as seen by new requests. Accepted model and tokenizer work keep a
+// closed gate draining; held requests wait outside it. Uses the same owner
+// snapshot as the accompanying scheduler phase.
+const char* loom_serve_registry_admission_phase(
+    const loom_serve_registered_model_t* model,
+    const loom_service_snapshot_t* snapshot);
+
 // Moves a validated declaration, including its owning allocator, into a
 // stable slot on success, zeroing the caller's value. Failure changes neither.
 // Resolves device binding before moving the declaration. Rejects unsupported
