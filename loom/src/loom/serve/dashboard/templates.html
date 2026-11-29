@@ -420,14 +420,16 @@
       <span id="remove-prompt"></span> <button>Remove model</button> <button>Cancel</button>
     </div>
     <p id="management-status" role="status"></p>
-    <div class="inventory"><table id="model-rows">
-      <thead><tr><th>Model</th><th>Admission</th><th>Weights</th><th>Active / queued</th><th>Actions</th></tr></thead>
+    <div class="inventory" role="region" aria-label="Registered models" tabindex="0"><table id="model-rows">
+      <thead><tr><th>Model</th><th>State</th><th>Placement</th><th>Token limits</th><th>Requests</th><th>Actions</th></tr></thead>
     </table></div>
     <template id="model-row"><tr>
-      <th scope="row"><button class="model-name" aria-expanded="false"></button><small></small></th>
-      <td></td><td></td><td></td><td><button></button> <button>Remove</button></td>
-    </tr><tr hidden><td colspan="5" class="model-details">
-      <dl></dl><details><summary>Full status</summary><pre></pre></details>
-    </td></tr></template>
+      <th scope="row"><button class="model-name" aria-expanded="false"></button><small></small><small></small><small class="model-error"></small></th>
+      <td><span></span><small></small><small></small></td>
+      <td><span></span><small></small><small></small></td>
+      <td><span></span><small></small><small></small></td>
+      <td><span></span><small></small></td>
+      <td><button></button> <button>Remove</button></td>
+    </tr><tr hidden><td colspan="6" class="model-details"><pre tabindex="0"></pre></td></tr></template>
   </main>
 </template>

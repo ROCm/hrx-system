@@ -443,10 +443,11 @@ callbacks publish outcomes; they do not tear down shared devices or pools.
 ## Publish dashboard pages and API access
 
 A private workstation can publish **Conversation | Management | Telemetry** on
-one listener. Management updates admission, weight residency, and work counts
-every two seconds while visible. Select a model name to inspect its endpoint,
-device, pool, scheduler, token limits, and executable variant. **Full status**
-shows its native status record. Returning to the tab reads the latest state.
+one listener. The Management table shows each model's endpoint and modalities,
+admission, scheduler, weight residency, device, pool, executable variant, token
+limits, and request counts. Select a model name to expand its full native status
+record in place. The table updates every two seconds while visible and reads the
+latest state when you return to the tab.
 Drain lets admitted work finish. Reopen allows
 held requests to proceed. The dashboard checks the registration and its last
 observed gate when applying either action.

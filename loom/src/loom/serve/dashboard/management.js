@@ -9,61 +9,56 @@ function setText(node, value) {
   if (node.textContent !== value) node.textContent = value;
 }
 
+function lines(cell, ...values) {
+  values.forEach((value, index) => setText(cell.children[index], value));
+}
+
+const fact = (label, value) => value == null ? "" : label + " " + value.toLocaleString();
+
 // Keep the disclosure, focus, and selected text attached to the routing name
 // as status changes. Each destructive action captures a specific revision.
 function modelRow(id, change, remove) {
   const group = element("tbody");
   group.append(byId("model-row").content.cloneNode(true));
   const [row, detail] = group.rows;
-  const [name, admission, weights, work, actions] = row.cells;
-  const toggle = name.firstElementChild, [gate, discard] = actions.children;
-  const facts = detail.querySelector("dl"), raw = detail.querySelector("details");
+  const [name, state, placement, limits, requests, actions] = row.cells;
+  const [toggle, service, endpoint, error] = name.children, [gate, discard] = actions.children;
+  const raw = detail.querySelector("pre");
   let model;
   toggle.textContent = id;
+  raw.id = "status-" + encodeURIComponent(id);
+  raw.ariaLabel = "Full status for " + id;
+  toggle.setAttribute("aria-controls", raw.id);
+  function showStatus() {
+    if (!detail.hidden) setText(raw, JSON.stringify(model, null, 2));
+  }
   toggle.onclick = () => {
     detail.hidden = !detail.hidden;
     toggle.ariaExpanded = String(!detail.hidden);
-    if (!detail.hidden) describe();
+    showStatus();
   };
-  function describe() {
-    const { loom, limits, context_length, supported_reasoning_levels } = model;
-    const fields = [
-      ["Service", loom.kind], ["Modalities", toggle.title], ["Endpoint", loom.endpoint],
-      ["Registration", loom.registration], ["Scheduler", loom.status.phase],
-      ["Device", loom.device], ["Pool", loom.pool], ["Held requests", loom.status.held_requests],
-      ["Context", context_length?.toLocaleString()], ["Default output", limits?.default_output_tokens?.toLocaleString()],
-      ["Maximum output", limits?.max_output_tokens?.toLocaleString()], ["Reasoning", supported_reasoning_levels?.join(", ")],
-      ["Selected variant", loom.variants?.selected],
-    ];
-    for (const [index, [label, value]] of fields.entries()) {
-      let field = facts.children[index];
-      if (!field) {
-        field = element("div");
-        field.append(element("dt", label), element("dd"));
-        facts.append(field);
-      }
-      field.hidden = value == null;
-      if (!field.hidden) setText(field.lastChild, String(value));
-    }
-    if (raw.open) setText(raw.lastElementChild, JSON.stringify(model, null, 2));
-  }
-  raw.ontoggle = () => { if (raw.open) describe(); };
   gate.onclick = () => change(model.loom.status.admission === "open" ? "drain" : "undrain", model);
   discard.onclick = () => remove(model, discard);
   function update(next) {
     model = next;
     const { loom } = model, status = loom.status, primary = loom.parameters?.primary;
-    const modalities = [model.input_modalities, model.output_modalities].map((list) => list?.join(", "));
-    const title = modalities.every(Boolean) ? modalities.join(" → ") : loom.kind;
-    if (toggle.title !== title) toggle.title = title;
-    setText(name.lastElementChild, loom.error?.message || (loom.registration === "preparing" ? loom.registration : ""));
-    setText(admission, status.admission);
-    setText(weights, primary ? (primary.active ? "Active" : "Cold") : "—");
-    setText(work, status.active_requests + " / " + status.queued_requests);
+    const modalities = [model.input_modalities, model.output_modalities].map(list => list?.join(", "));
+    setText(service, modalities.some(Boolean) ? loom.kind + " · " + modalities.map(x => x || "—").join(" → ") : loom.kind);
+    setText(endpoint, loom.endpoint || "");
+    setText(error, loom.error?.message || "");
+    lines(state, status.admission, [loom.registration, status.phase].filter(Boolean).join(" · "),
+      primary ? (primary.active ? "Weights active" : "Weights cold") : "");
+    lines(placement, fact("Device", loom.device) || "—", fact("Pool", loom.pool), fact("Variant", loom.variants?.selected));
+    const output = [fact("Default", model.limits?.default_output_tokens), fact("Max", model.limits?.max_output_tokens)]
+      .filter(Boolean).join(" · ");
+    const reasoning = model.supported_reasoning_levels?.join(", ") || (model.reasoning ? "supported" : null);
+    lines(limits, fact("Context", model.context_length) || (output || reasoning ? "" : "—"),
+      output && "Output · " + output, fact("Reasoning", reasoning));
+    lines(requests, status.active_requests + " active", status.queued_requests + " queued · " + status.held_requests + " held");
     setText(gate, status.admission === "open" ? "Drain" : "Reopen");
     gate.hidden = !loom.admission_revision || !!loom.error;
     discard.hidden = !loom.admission_revision;
-    if (!detail.hidden) describe();
+    showStatus();
   }
   return { group, update };
 }

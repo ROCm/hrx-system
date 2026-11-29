@@ -18,23 +18,21 @@ fieldset { min-width: 0; margin: 0 0 8px; border: 1px solid var(--rule); }
 fieldset label, #source-paths > div { display: grid; grid-template-columns: minmax(6em, 1fr) minmax(8em, 2fr) auto; align-items: center; gap: 6px; margin: 3px 0; }
 #source-paths span, #document-name { overflow-wrap: anywhere; }
 fieldset small, #document-name { color: var(--dim); }
-output, th small { color: var(--dim); }
-th small { display: block; font-weight: normal; }
+output, td small, th small { color: var(--dim); }
+.inventory small { display: block; margin-top: 2px; font-size: 12px; line-height: 1.35; }
+.inventory small:empty { display: none; }
+.inventory .model-error { color: var(--errors); }
 .inventory { margin-top: 10px; overflow-x: auto; }
 table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
-th, td { border-bottom: 1px solid var(--rule); padding: 5px 8px; text-align: left; }
+th, td { border-bottom: 1px solid var(--rule); padding: 7px 8px; text-align: left; vertical-align: top; }
 th, #management-status { font-weight: normal; color: var(--dim); }
 .model-name { padding: 0; border: 0; background: none; text-align: left; font-family: ui-monospace, monospace; overflow-wrap: anywhere; }
 .model-name::before { content: "▸"; display: inline-block; margin-right: .5ch; color: var(--accent); }
 .model-name[aria-expanded=true]::before { transform: rotate(90deg); }
-.model-name:hover, summary:hover { color: var(--accent); }
+.model-name:hover { color: var(--accent); }
 thead th:last-child, tbody tr:first-child td:last-child { text-align: right; white-space: nowrap; }
 .model-details { background: var(--panel); padding: 8px 14px; }
-.model-details dl { display: flex; flex-wrap: wrap; gap: .6rem 1.5rem; margin: 0 0 .5rem; }
-.model-details dt, summary { font-size: 12px; color: var(--dim); }
-.model-details dd { margin: 0; font-family: ui-monospace, monospace; overflow-wrap: anywhere; }
-summary { cursor: pointer; }
-pre { max-height: 18rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+pre { margin: 0; max-height: 24rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 #management-status { margin: .5em 0; }
 #management-status:empty { display: none; }
 @media (max-width: 600px) { main { padding: 8px; } th, td { padding: 4px; } }
