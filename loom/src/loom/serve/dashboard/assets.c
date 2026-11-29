@@ -237,10 +237,11 @@ bool loom_serve_dashboard_try_send(loom_serve_http_server_t* server,
   if (!file) {
     return false;
   }
+  // The shared application imports the event parser on every page.
+  const bool shared = iree_string_view_equal(name, IREE_SV("app.js")) ||
+                      iree_string_view_equal(name, IREE_SV("events.js"));
   const loom_serve_http_access_t asset_grants =
-      iree_string_view_equal(name, IREE_SV("app.js"))
-          ? LOOM_SERVE_HTTP_PAGES
-          : LOOM_SERVE_HTTP_PAGE_CONVERSATION;
+      shared ? LOOM_SERVE_HTTP_PAGES : LOOM_SERVE_HTTP_PAGE_CONVERSATION;
   if (!(access & (page ? page->grant : asset_grants))) {
     return loom_serve_dashboard_navigate(server, claim,
                                          iree_string_view_empty());

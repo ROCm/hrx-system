@@ -119,6 +119,9 @@ class ServerTest(unittest.TestCase):
                 for client, path, expected, location in (
                     (monitor, "/dashboard/", 302, "telemetry"),
                     (monitor, "/dashboard/telemetry", 200, None),
+                    (monitor, "/dashboard/app.js", 200, None),
+                    (monitor, "/dashboard/events.js", 200, None),
+                    (monitor, "/dashboard/mcp-worker.js", 403, None),
                     (monitor, "/dashboard/conversation", 403, None),
                     (monitor, "/dashboard/chat.html?private", 403, None),
                     (monitor, "/dashboard/management.html", 403, None),
@@ -130,6 +133,9 @@ class ServerTest(unittest.TestCase):
                         "management?x=%23",
                     ),
                     (operator, "/dashboard/management", 200, None),
+                    (operator, "/dashboard/app.js", 200, None),
+                    (operator, "/dashboard/events.js", 200, None),
+                    (operator, "/dashboard/code.html", 403, None),
                     (operator, "/dashboard/telemetry", 403, None),
                     (operator, "/dashboard/index.html", 403, None),
                     (operator, "/dashboard/preview.html", 403, None),
@@ -139,6 +145,7 @@ class ServerTest(unittest.TestCase):
                     (engine, "/dashboard/", 403, None),
                     (engine, "/dashboard/telemetry", 403, None),
                     (engine, "/dashboard/app.js", 403, None),
+                    (engine, "/dashboard/events.js", 403, None),
                 ):
                     connection = http.client.HTTPConnection(
                         client.hostname, client.port
