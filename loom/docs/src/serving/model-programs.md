@@ -481,11 +481,13 @@ identifies the primary checkpoint.
 Resident capacity grows independently of the work in each packet. Source control
 exports `resize_state(control_state, resident_capacity)`, returning replacement
 control state followed by the same five storage records used at preparation.
-Existing private views, recurrent slots, and KV planes retain their byte offsets;
-only the resident directory, its tables, and append-only storage grow. The native
-owner joins accepted model work before growth. A task evaluates source layout
-and allocates host session records, then the server owner submits native growth
-and publishes the replacement after its queue frontier completes. Other models
+Existing private views, recurrent slots, and KV planes retain their byte offsets.
+The model can extend its primary workspace along with the resident directory
+and tables. Bytes already present in that workspace survive growth, and future
+submissions see the enlarged buffer. The native owner joins accepted model work
+before growth. A task evaluates the source layout and allocates host session
+records, then the server owner submits native growth and publishes the
+replacement after its queue frontier completes. Other models
 remain schedulable throughout preparation and the asynchronous device wait.
 Programs and weights remain loaded. Virtual backing
 remaps the same physical slabs; fixed backing copies retained bytes at this cold
