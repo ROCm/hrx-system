@@ -11,6 +11,11 @@ kernel.def @subgroup_active_predicate() {
   %any_view = buffer.view %any_output[%base] : buffer -> view<32xi32>
   %all_view = buffer.view %all_output[%base] : buffer -> view<32xi32>
   %ballot_view = buffer.view %ballot_output[%base] : buffer -> view<32xi32>
+  %shared_bits = view.load %source[0] : view<64xi32> -> i32
+  %shared_value = scalar.bitcast %shared_bits : i32 to f32
+  %finite = scalar.isfinitef %shared_value : f32
+  %true = scalar.constant true : i1
+  %nonfinite = scalar.xori %finite, %true : i1
   %value = view.load %source[%lane] : view<64xi32> -> i32
   %c0 = scalar.constant 0 : i32
   %c1 = scalar.constant 1 : i32
@@ -29,6 +34,10 @@ kernel.def @subgroup_active_predicate() {
     %position = index.div %lane, %pair_width : index
     %any = kernel.subgroup.vote.any %inactive_predicate : i1
     %all = kernel.subgroup.vote.all %true_predicate : i1
+    // All active lanes classify the same input. These votes must also work
+    // as scalar conditions when the classification produced a lane mask.
+    %any_nonfinite = kernel.subgroup.vote.any %nonfinite : i1
+    %all_finite = kernel.subgroup.vote.all %finite : i1
     %mixed_any = kernel.subgroup.vote.any %mixed_predicate : i1
     %mixed_all = kernel.subgroup.vote.all %mixed_predicate : i1
     %mixed_ballot = kernel.subgroup.vote.ballot %mixed_predicate : i1 -> i64
@@ -47,8 +56,10 @@ kernel.def @subgroup_active_predicate() {
     %all_matches = scalar.cmpi eq, %mixed_all, %expected_all : i1
     %mixed_matches = scalar.andi %any_matches, %all_matches : i1
     %predicates_match = scalar.andi %ballots_match, %mixed_matches : i1
-    %any_value = scalar.extui %any : i1 to i32
-    %all_value = scalar.extui %all : i1 to i32
+    %any_word = scalar.extui %any : i1 to i32
+    %all_word = scalar.extui %all : i1 to i32
+    %any_value = scf.select %any_nonfinite, %c1, %any_word : i32
+    %all_value = scf.select %all_finite, %all_word, %c0 : i32
     %ballot_value = scalar.extui %predicates_match : i1 to i32
     view.store %any_value, %any_view[%position] : i32, view<32xi32>
     view.store %all_value, %all_view[%position] : i32, view<32xi32>

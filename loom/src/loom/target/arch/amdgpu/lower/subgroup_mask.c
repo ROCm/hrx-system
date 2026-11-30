@@ -344,6 +344,17 @@ iree_status_t loom_amdgpu_select_kernel_subgroup_ballot_plan(
           mask_bit_count / 32));
 }
 
+static iree_status_t loom_amdgpu_select_subgroup_vote_result(
+    loom_low_lower_context_t* context, loom_value_id_t result,
+    bool* out_selected) {
+  *out_selected = true;
+  return loom_low_lower_plan_value_type(
+      context, result,
+      loom_low_register_type(
+          loom_low_lower_context_descriptor_set(context)->stable_id,
+          LOOM_AMDGPU_REG_CLASS_ID_SCC, 1));
+}
+
 iree_status_t loom_amdgpu_select_kernel_subgroup_vote_any_plan(
     loom_low_lower_context_t* context, const loom_op_t* source_op,
     loom_amdgpu_subgroup_vote_any_plan_t* out_plan, bool* out_selected) {
@@ -359,10 +370,9 @@ iree_status_t loom_amdgpu_select_kernel_subgroup_vote_any_plan(
   out_plan->result = loom_kernel_subgroup_vote_any_result(source_op);
   if (loom_amdgpu_subgroup_vote_predicate_is_uniform(
           loom_low_lower_context_fact_table(context), predicate)) {
-    out_plan->result_aliases_predicate = true;
-    loom_low_lower_inherit_value_type(context, predicate, out_plan->result);
-    *out_selected = true;
-    return iree_ok_status();
+    out_plan->predicate_is_uniform = true;
+    return loom_amdgpu_select_subgroup_vote_result(context, out_plan->result,
+                                                   out_selected);
   }
 
   uint32_t wavefront_size = 0;
@@ -384,12 +394,8 @@ iree_status_t loom_amdgpu_select_kernel_subgroup_vote_any_plan(
   }
 
   out_plan->wavefront_size = wavefront_size;
-  *out_selected = true;
-  return loom_low_lower_plan_value_type(
-      context, out_plan->result,
-      loom_low_register_type(
-          loom_low_lower_context_descriptor_set(context)->stable_id,
-          LOOM_AMDGPU_REG_CLASS_ID_SCC, 1));
+  return loom_amdgpu_select_subgroup_vote_result(context, out_plan->result,
+                                                 out_selected);
 }
 
 iree_status_t loom_amdgpu_select_kernel_subgroup_vote_all_plan(
@@ -407,10 +413,9 @@ iree_status_t loom_amdgpu_select_kernel_subgroup_vote_all_plan(
   out_plan->result = loom_kernel_subgroup_vote_all_result(source_op);
   if (loom_amdgpu_subgroup_vote_predicate_is_uniform(
           loom_low_lower_context_fact_table(context), predicate)) {
-    out_plan->result_aliases_predicate = true;
-    loom_low_lower_inherit_value_type(context, predicate, out_plan->result);
-    *out_selected = true;
-    return iree_ok_status();
+    out_plan->predicate_is_uniform = true;
+    return loom_amdgpu_select_subgroup_vote_result(context, out_plan->result,
+                                                   out_selected);
   }
 
   uint32_t wavefront_size = 0;
@@ -433,12 +438,8 @@ iree_status_t loom_amdgpu_select_kernel_subgroup_vote_all_plan(
   }
 
   out_plan->wavefront_size = wavefront_size;
-  *out_selected = true;
-  return loom_low_lower_plan_value_type(
-      context, out_plan->result,
-      loom_low_register_type(
-          loom_low_lower_context_descriptor_set(context)->stable_id,
-          LOOM_AMDGPU_REG_CLASS_ID_SCC, 1));
+  return loom_amdgpu_select_subgroup_vote_result(context, out_plan->result,
+                                                 out_selected);
 }
 
 static iree_status_t loom_amdgpu_emit_subgroup_exec_mask(
@@ -587,12 +588,23 @@ iree_status_t loom_amdgpu_lower_kernel_subgroup_ballot(
       plan->wavefront_size, plan->result_in_vgpr, low_predicate);
 }
 
+static iree_status_t loom_amdgpu_bind_uniform_subgroup_vote(
+    loom_low_lower_context_t* context, const loom_op_t* source_op,
+    loom_value_id_t predicate, loom_value_id_t result) {
+  const loom_value_id_t low_predicate =
+      loom_low_lower_lookup_value(context, predicate);
+  loom_value_id_t condition = LOOM_VALUE_ID_INVALID;
+  IREE_RETURN_IF_ERROR(loom_amdgpu_materialize_uniform_i1_condition(
+      context, source_op, low_predicate, &condition));
+  return loom_low_lower_bind_value(context, result, condition);
+}
+
 iree_status_t loom_amdgpu_lower_kernel_subgroup_vote_any(
     loom_low_lower_context_t* context, const loom_op_t* source_op,
     const loom_amdgpu_subgroup_vote_any_plan_t* plan) {
-  if (plan->result_aliases_predicate) {
-    return loom_low_lower_bind_value_alias(context, plan->predicate,
-                                           plan->result);
+  if (plan->predicate_is_uniform) {
+    return loom_amdgpu_bind_uniform_subgroup_vote(
+        context, source_op, plan->predicate, plan->result);
   }
 
   loom_value_id_t low_predicate = LOOM_VALUE_ID_INVALID;
@@ -623,9 +635,9 @@ iree_status_t loom_amdgpu_lower_kernel_subgroup_vote_any(
 iree_status_t loom_amdgpu_lower_kernel_subgroup_vote_all(
     loom_low_lower_context_t* context, const loom_op_t* source_op,
     const loom_amdgpu_subgroup_vote_all_plan_t* plan) {
-  if (plan->result_aliases_predicate) {
-    return loom_low_lower_bind_value_alias(context, plan->predicate,
-                                           plan->result);
+  if (plan->predicate_is_uniform) {
+    return loom_amdgpu_bind_uniform_subgroup_vote(
+        context, source_op, plan->predicate, plan->result);
   }
 
   loom_value_id_t low_predicate = LOOM_VALUE_ID_INVALID;
