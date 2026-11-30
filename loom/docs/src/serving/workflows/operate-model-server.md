@@ -111,8 +111,8 @@ array. Additional `--model` arguments are accepted alongside a catalog.
 releases the registration’s sessions and checkpoints. The confirmation applies
 to the displayed registration and admission state. A change in either requires
 a fresh confirmation. HTTP clients can pass the model's `loom.admission_revision`
-from `GET /v1/status` in `X-Loom-If-Admission` on drain, undrain, and
-unregister. A stale revision returns HTTP 412.
+from `GET /v1/status` in `X-Loom-If-Admission` on trim, drain, undrain,
+unregister, and component residency controls. A stale revision returns HTTP 412.
 
 ```sh
 curl --fail --silent --show-error http://127.0.0.1:8080/v1/models/drain \
@@ -157,6 +157,26 @@ visible in `/v1/status` as `release_failed`, retaining the resources needed to
 retry. Another unregister explicitly retries that release.
 
 ## Control weight residency independently
+
+Click **Trim** on an idle model to release its weights for another workload.
+The primary model keeps its admission setting, compiled programs, sessions,
+and checkpoints. On an open model the next request reloads the weights it
+needs. Trim also releases an eligible image projector. A fixed-backed
+projector prepares again on the next image input. Fixed primary weights and
+weights pinned by any borrower stay resident. The table shows each component's
+committed bytes on elastic backing. The pool can reuse those pages once native
+release finishes.
+
+```sh
+curl --fail --silent --show-error http://127.0.0.1:8080/v1/models/trim \
+  -H 'Content-Type: application/json' -d '{"model":"scout"}'
+```
+
+HTTP 202 accepts the release. Follow `loom.parameter_operation` until it
+returns to `idle`. New arrivals on an open model wait through that release.
+HTTP 200 means the model was already cold. A busy model or a model with only
+protected weights returns 409. In `/v1/status`, `loom.trim_blocker` explains a
+disabled Trim button and is `null` when the action is available.
 
 Explicit activation requires a healthy registration with admission closed:
 

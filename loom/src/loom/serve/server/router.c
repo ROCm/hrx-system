@@ -863,8 +863,7 @@ static void loom_serve_router_held_collect(loom_serve_router_t* router,
       loom_serve_router_consume_request_status(
           router, loom_serve_router_reject_unavailable_model(
                       router, entry.claim, state));
-    } else if (!state->closed &&
-               state->phase == LOOM_SERVE_REGISTRATION_READY &&
+    } else if (loom_serve_registry_can_admit(state) &&
                admitted < router->request_capacity) {
       loom_serve_router_admit(router, entry.service_index, entry.claim,
                               entry.request);
@@ -1399,10 +1398,14 @@ static iree_status_t loom_serve_router_route(loom_serve_router_t* router,
       iree_string_view_equal(path, IREE_SV("/v1/models/unregister"));
   const bool deactivate =
       iree_string_view_equal(path, IREE_SV("/v1/models/deactivate"));
+  const bool trim = iree_string_view_equal(path, IREE_SV("/v1/models/trim"));
   const bool activate =
       iree_string_view_equal(path, IREE_SV("/v1/models/activate"));
   const bool pin = iree_string_view_equal(path, IREE_SV("/v1/models/pin"));
   const bool unpin = iree_string_view_equal(path, IREE_SV("/v1/models/unpin"));
+  const bool component_control = activate || deactivate || pin || unpin;
+  const bool model_control =
+      component_control || trim || drain || undrain || unregister;
   const bool post = iree_string_view_equal(request->method, IREE_SV("POST"));
   if ((!checkpoint && !post) ||
       (checkpoint && !post &&
@@ -1444,12 +1447,8 @@ static iree_status_t loom_serve_router_route(loom_serve_router_t* router,
     }
   } else {
     iree_status_t status = loom_serve_router_read_model(
-        request,
-        drain || undrain || unregister || deactivate || activate || pin ||
-            unpin,
-        unregister ? &removal : NULL,
-        activate || deactivate || pin || unpin ? &component : NULL, output,
-        &name);
+        request, model_control, unregister ? &removal : NULL,
+        component_control ? &component : NULL, output, &name);
     has_name = name.data != NULL;
     if (iree_status_is_ok(status) && !has_name) {
       const iree_host_size_t count =
@@ -1478,7 +1477,7 @@ static iree_status_t loom_serve_router_route(loom_serve_router_t* router,
         loom_serve_router_model_at(router, i);
     if (state->service.name.size &&
         (!has_name || iree_string_view_equal(name, state->service.name))) {
-      if (unregister || drain || undrain) {
+      if (model_control) {
         iree_string_view_t expected;
         char storage[36];
         if (loom_serve_http_request_lookup_header(
@@ -1494,15 +1493,20 @@ static iree_status_t loom_serve_router_route(loom_serve_router_t* router,
               output);
         }
       }
-      if (unregister) {
-        iree_status_t status = loom_serve_registry_remove(state, removal);
+      if (unregister || trim) {
+        iree_status_t status = unregister
+                                   ? loom_serve_registry_remove(state, removal)
+                                   : loom_serve_registry_trim(state);
         if (!iree_status_is_ok(status)) {
           return loom_serve_http_response_error(router->server, claim, status,
-                                                &router->output);
+                                                output);
         }
-        return loom_serve_router_send_model(router, state, claim,
-                                            LOOM_SERVE_HTTP_STATUS_ACCEPTED,
-                                            /*include_status=*/true);
+        return loom_serve_router_send_model(
+            router, state, claim,
+            unregister || state->deactivating_components
+                ? LOOM_SERVE_HTTP_STATUS_ACCEPTED
+                : LOOM_SERVE_HTTP_STATUS_OK,
+            /*include_status=*/true);
       }
       if (pin || unpin) {
         iree_status_t status =
@@ -1571,8 +1575,7 @@ static iree_status_t loom_serve_router_route(loom_serve_router_t* router,
         loom_serve_router_admit(router, i, claim, request);
         return iree_ok_status();
       }
-      if (state->closed || state->held_count ||
-          state->phase != LOOM_SERVE_REGISTRATION_READY) {
+      if (!loom_serve_registry_can_admit(state) || state->held_count) {
         if (router->held.count == router->held.capacity ||
             router->held.count + router->logs.count +
                     loom_serve_http_live_count(router->live) +

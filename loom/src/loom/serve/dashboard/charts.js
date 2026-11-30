@@ -12,6 +12,17 @@ export const format = value => Number.isFinite(value) ? formatNumber(value, valu
 export const formatRate = value => value > 0 && value < 0.1 ? value.toPrecision(2) : format(value);
 export const integer = value => formatNumber(BigInt(value), 0);
 
+export const scaled = (value, base, units) => {
+  if (!Number.isFinite(value)) return "—";
+  let unit = 0;
+  while (value >= base && unit < units.length - 1) {
+    value /= base;
+    ++unit;
+  }
+  return `${format(value)} ${units[unit]}`;
+};
+export const bytes = (value) => scaled(value, 1024, ["B", "KiB", "MiB", "GiB", "TiB"]);
+
 // Fixed history, independent of server uptime, counter magnitude, and traffic.
 export class Ring {
   constructor(color, capacity = 512) {

@@ -1,6 +1,6 @@
 /*! Copyright 2026 The IREE Authors. SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception */
 
-import { CounterRate, drawChart, format, formatRate, integer, RATE_WINDOW_NS, Ring } from "./charts.js";
+import { bytes, CounterRate, drawChart, format, formatRate, integer, RATE_WINDOW_NS, Ring, scaled } from "./charts.js";
 import { chartColors as COLORS } from "./topbar.js";
 import { byId as $, element } from "./view.js";
 
@@ -63,16 +63,6 @@ function lifetimeRate(time, since, raw) {
 function showNumber(id, value) {
   $(id).textContent = format(value);
 }
-const scaled = (value, base, units) => {
-  if (!Number.isFinite(value)) return "—";
-  let unit = 0;
-  while (value >= base && unit < units.length - 1) {
-    value /= base;
-    ++unit;
-  }
-  return `${format(value)} ${units[unit]}`;
-};
-const bytes = (value) => scaled(value, 1024, ["B", "KiB", "MiB", "GiB", "TiB"]);
 let history;
 let plots;
 const models = new Map();

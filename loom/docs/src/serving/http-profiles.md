@@ -43,6 +43,7 @@ the first body bytes. It routes the request after the complete body arrives.
 | `GET /v1/status` | Every registration, progress/errors, admission, scheduler state, work counters, and shared server resources. |
 | `POST /v1/models/register` | Complete model document, optionally with uploaded source files; HTTP 202 accepts registration intent. |
 | `POST /v1/models/drain`, `POST /v1/models/undrain` | `{"model":"name"}`; HTTP 200 acknowledges the gate change. |
+| `POST /v1/models/trim` | `{"model":"name"}` releases eligible idle weights while preserving admission and sessions. HTTP 202 begins release, 200 means already cold, and 409 describes a conflict. |
 | `POST /v1/models/unregister` | `{"model":"name","mode":"drain"}`; mode may instead be `"abort"`; HTTP 202 accepts removal. |
 | `POST /v1/models/activate`, `POST /v1/models/deactivate` | `{"model":"name","component":"primary"}`; HTTP 202 accepts a residency operation on a healthy drained registration. |
 | `POST /v1/models/pin`, `POST /v1/models/unpin` | Same component selector; HTTP 200 changes parameter eviction policy. |

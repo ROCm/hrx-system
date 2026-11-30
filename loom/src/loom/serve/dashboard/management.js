@@ -1,7 +1,7 @@
 // Copyright 2026 The IREE Authors
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-import { CounterRate, drawChart, formatRate, integer, RATE_WINDOW_NS, Ring } from "./charts.js";
+import { bytes, CounterRate, drawChart, formatRate, integer, RATE_WINDOW_NS, Ring } from "./charts.js";
 import { bindRegistration } from "./registration.js";
 import { chartColors } from "./topbar.js";
 import { byId, debounce, downloadLink, element } from "./view.js";
@@ -59,7 +59,7 @@ function modelRow(id, change, remove) {
   group.append(byId("model-row").content.cloneNode(true));
   const [row, detail] = group.rows;
   const [name, state, placement, limits, requests, throughput, actions] = row.cells;
-  const [toggle, service, endpoint, error] = name.children, [gate, discard] = actions.children;
+  const [toggle, service, endpoint, error] = name.children, [gate, trim, discard] = actions.children;
   const raw = detail.querySelector("pre");
   let model, activity;
   toggle.textContent = id;
@@ -75,19 +75,24 @@ function modelRow(id, change, remove) {
     showStatus();
   };
   gate.onclick = () => change(model.loom.status.admission === "open" ? "drain" : "undrain", model);
+  trim.onclick = () => change("trim", model);
   discard.onclick = () => remove(model, discard);
   function update(next, timeNs, serverChanged) {
     if (serverChanged || !model || model.loom.incarnation !== next.loom.incarnation || model.loom.kind !== next.loom.kind) {
       activity = modelThroughput(throughput, next);
     }
     model = next;
-    const { loom } = model, status = loom.status, primary = loom.parameters?.primary;
+    const { loom } = model, status = loom.status;
     const modalities = [model.input_modalities, model.output_modalities].map(list => list?.join(", "));
     setText(service, modalities.some(Boolean) ? loom.kind + " · " + modalities.map(x => x || "—").join(" → ") : loom.kind);
     setText(endpoint, loom.endpoint || "");
     setText(error, loom.error?.message || "");
-    lines(state, status.admission, [loom.registration, status.phase].filter(Boolean).join(" · "),
-      primary?.active == null ? "" : primary.active ? "Weights active" : "Weights cold");
+    const weights = Object.entries(loom.parameters ?? {}).flatMap(([name, part]) => {
+      if (part.active == null) return [];
+      const amount = part.committed_bytes == null ? (part.active ? "active" : "cold") + " · " + part.backing : bytes(part.committed_bytes);
+      return (name === "primary" ? "Weights " : "Projector ") + amount + (part.pinned ? " · pinned" : "");
+    });
+    lines(state, status.admission, [loom.registration, status.phase].filter(Boolean).join(" · "), weights.join(" / "));
     lines(placement, fact("Device", loom.device) || "—", fact("Pool", loom.pool), fact("Variant", loom.variants?.selected));
     const output = [fact("Default", model.limits?.default_output_tokens), fact("Max", model.limits?.max_output_tokens)]
       .filter(Boolean).join(" · ");
@@ -100,6 +105,11 @@ function modelRow(id, change, remove) {
     activity.sample(loom.counters, timeNs);
     setText(gate, status.admission === "open" ? "Drain" : "Reopen");
     gate.hidden = !loom.admission_revision || !!loom.error;
+    gate.disabled = status.admission !== "open" && loom.parameter_operation !== "idle";
+    trim.hidden = !loom.admission_revision || !("trim_blocker" in loom);
+    trim.disabled = !!loom.trim_blocker;
+    trim.title = loom.trim_blocker || "Release idle weights and keep sessions";
+    setText(trim, loom.parameter_operation === "deactivating" ? "Trimming…" : "Trim");
     discard.hidden = !loom.admission_revision;
     showStatus();
   }

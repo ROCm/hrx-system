@@ -57,8 +57,22 @@ static iree_status_t loom_serve_http_model_write_residency(
 
 static iree_status_t loom_serve_http_model_write_parameters(
     const loom_serve_registered_model_t* model, iree_string_builder_t* output) {
+  const loom_serve_parameter_inventory_t inventory =
+      loom_serve_registry_parameters(model);
   loom_output_stream_t stream;
   loom_output_stream_for_builder(output, &stream);
+  IREE_RETURN_IF_ERROR(
+      iree_string_builder_append_cstring(output, ",\"trim_blocker\":"));
+  const char* blocker = inventory.trim_blocker;
+  if (!blocker && !inventory.trimmable) {
+    blocker = "Weights already cold";
+  }
+  if (blocker) {
+    IREE_RETURN_IF_ERROR(loom_json_write_escaped_string(
+        &stream, iree_make_cstring_view(blocker)));
+  } else {
+    IREE_RETURN_IF_ERROR(iree_string_builder_append_cstring(output, "null"));
+  }
   IREE_RETURN_IF_ERROR(
       iree_string_builder_append_cstring(output, ",\"parameters\":{"));
   iree_status_t status = iree_ok_status();
@@ -69,26 +83,14 @@ static iree_status_t loom_serve_http_model_write_parameters(
     if (!loom_serve_registry_has_component(model, component)) {
       continue;
     }
-    loom_serve_registration_parameters_t state = {
-        .phase = loom_serve_registry_phase(model)};
-    bool preparation_available = false;
-    if (model->phase == LOOM_SERVE_REGISTRATION_READY &&
-        model->registration.parameters) {
-      state =
-          model->registration.parameters(model->registration.self, component);
-      preparation_available = true;
-    } else if (component == LOOM_SERVE_MODEL_COMPONENT_IMAGE &&
-               (model->phase == LOOM_SERVE_REGISTRATION_DECLARED ||
-                model->phase == LOOM_SERVE_REGISTRATION_PREPARING)) {
-      state.phase = "declared";
-      preparation_available = true;
-    }
+    const loom_serve_registration_parameters_t state =
+        inventory.components[component];
     status = iree_string_builder_append_format(
         output, "%s\"%s\":{\"phase\":\"%s\",\"pinned\":%s",
         component ? "," : "", loom_serve_model_component_name(component),
-        state.phase,
+        state.phase ? state.phase : loom_serve_registry_phase(model),
         (model->pinned_components & (1u << component)) ? "true" : "false");
-    if (iree_status_is_ok(status) && preparation_available &&
+    if (iree_status_is_ok(status) && state.phase &&
         component != LOOM_SERVE_MODEL_COMPONENT_PRIMARY) {
       status = iree_string_builder_append_format(
           output, ",\"preparation_duration_ns\":%" PRIu64,
