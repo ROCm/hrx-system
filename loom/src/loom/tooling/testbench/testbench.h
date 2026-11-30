@@ -96,6 +96,8 @@ typedef enum loom_testbench_value_source_kind_e {
   LOOM_TESTBENCH_VALUE_SOURCE_ENTROPY_FORK = 7,
   // Deterministic indexed entropy word from check.entropy.read.
   LOOM_TESTBENCH_VALUE_SOURCE_ENTROPY_READ = 8,
+  // Reflected command parameter input from original checkpoint files.
+  LOOM_TESTBENCH_VALUE_SOURCE_PARAMETER_BANK = 9,
 } loom_testbench_value_source_kind_t;
 
 typedef enum loom_testbench_invocation_kind_e {
@@ -202,6 +204,15 @@ typedef struct loom_testbench_file_source_plan_t {
   iree_string_view_t path;
 } loom_testbench_file_source_plan_t;
 
+typedef struct loom_testbench_parameter_bank_source_plan_t {
+  // Ordinal in the prepared target command's parameter-root table.
+  uint32_t root;
+  // Ordered file locators in source namespace zero, borrowed from the module.
+  loom_string_id_array_t sources;
+  // Existing prepare_weight policy, borrowed from the module.
+  iree_string_view_t policy;
+} loom_testbench_parameter_bank_source_plan_t;
+
 typedef struct loom_testbench_tensor_view_source_plan_t {
   // SSA value providing the source tensor storage.
   loom_value_id_t source_value_id;
@@ -276,6 +287,8 @@ typedef struct loom_testbench_value_source_plan_t {
     loom_testbench_random_uniform_source_plan_t random_uniform;
     // Payload for check.file.read.npy.
     loom_testbench_file_source_plan_t file;
+    // Payload for check.parameter.bank.
+    loom_testbench_parameter_bank_source_plan_t parameter_bank;
     // Payload for check.tensor.view.
     loom_testbench_tensor_view_source_plan_t tensor_view;
     // Payload for check.entropy.fork.

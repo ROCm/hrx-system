@@ -642,6 +642,73 @@ TEST_F(ScenarioExecutorTest, CleansFailedPreparationAndEarlierSharedOwners) {
   }
 }
 
+TEST_F(ScenarioExecutorTest, DecorationPreservesParameterResolverOwner) {
+  loom_module_t* module = ParseModule();
+  ASSERT_NE(module, nullptr);
+  auto plan = PlanModule(module);
+  ASSERT_EQ(plan.issue_count, 0u);
+  auto materializer = MaterializerOptions();
+  loom_testbench_scenario_configuration_values_t configuration = {};
+  IREE_ASSERT_OK(loom_testbench_scenario_configuration_values_initialize(
+      module, &plan.scenarios[0], host_allocator_, &configuration));
+  IREE_ASSERT_OK(loom_testbench_scenario_configuration_values_materialize(
+      &materializer, loom_testbench_entropy_root(1), 0, &configuration));
+  ExecutionTimeline timeline = {};
+  TestProfileState state = {.timeline = &timeline};
+  loom_testbench_scenario_execution_options_t options = {};
+  loom_testbench_scenario_execution_options_initialize(&options);
+  options.target = {IREE_SV("target"), PrepareTestProduct, &state};
+  options.oracle = {IREE_SV("oracle"), PrepareTestProduct, &state};
+  loom_testbench_prepared_scenario_configuration_t prepared = {};
+  IREE_ASSERT_OK(loom_testbench_prepare_scenario_configuration(
+      &options, &configuration, &prepared));
+
+  int parameter_owner = 0;
+  auto& product = prepared.trials[0].target;
+  product.load_parameter_bank =
+      [](void* owner, const loom_testbench_value_materializer_options_t*,
+         const loom_module_t*,
+         const loom_testbench_parameter_bank_source_plan_t*, iree_device_size_t,
+         iree_hal_buffer_view_t** view) -> iree_status_t {
+    ++*static_cast<int*>(owner);
+    *view = nullptr;
+    return iree_status_from_code(IREE_STATUS_UNIMPLEMENTED);
+  };
+  product.parameter_bank_user_data = &parameter_owner;
+  const auto original = product;
+  int execution_wrapper = 0;
+  static const loom_testbench_product_vtable_t wrapper_vtable = {
+      .execute = ExecuteTestProduct,
+  };
+  // The observer makes exactly this copy-then-wrap transformation. The copied
+  // resolver must still receive the original parameter owner, not this wrapper.
+  product = original;
+  product.vtable = &wrapper_vtable;
+  product.user_data = &execution_wrapper;
+  product.destroy = nullptr;
+  loom_testbench_scenario_trial_executor_t executor = {};
+  IREE_ASSERT_OK(loom_testbench_scenario_trial_executor_initialize(
+      &prepared, 0, LOOM_TESTBENCH_SCENARIO_EXECUTION_MODE_CORRECTNESS,
+      &materializer, 1, &executor));
+  EXPECT_EQ(executor.materializer_options.load_parameter_bank,
+            original.load_parameter_bank);
+  EXPECT_EQ(executor.materializer_options.parameter_bank_user_data,
+            &parameter_owner);
+  iree_hal_buffer_view_t* view = nullptr;
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_UNIMPLEMENTED,
+      executor.materializer_options.load_parameter_bank(
+          executor.materializer_options.parameter_bank_user_data,
+          &executor.materializer_options, module, nullptr, 0, &view));
+  EXPECT_EQ(parameter_owner, 1);
+  EXPECT_EQ(execution_wrapper, 0);
+  loom_testbench_scenario_trial_executor_deinitialize(&executor);
+  product = original;
+  loom_testbench_prepared_scenario_configuration_deinitialize(&prepared);
+  loom_testbench_scenario_configuration_values_deinitialize(&configuration);
+  loom_module_free(module);
+}
+
 TEST_F(ScenarioExecutorTest, PreparesBeforeMaterializationAndExecutesBatches) {
   loom_module_t* module = ParseModule();
   ASSERT_NE(module, nullptr);

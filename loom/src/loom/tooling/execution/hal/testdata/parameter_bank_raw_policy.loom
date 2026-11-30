@@ -1,0 +1,5 @@
+// Retain every selected tensor's original checkpoint representation.
+func.def public @prepare_weight(%key: buffer) -> (i64) {
+  %zero = scalar.constant 0 : i64
+  func.return %zero : i64
+}

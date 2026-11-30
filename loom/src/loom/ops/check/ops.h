@@ -49,7 +49,8 @@ enum {
   LOOM_OP_CHECK_GENERATE = LOOM_OP_KIND(LOOM_DIALECT_CHECK, 27),
   LOOM_OP_CHECK_EXPECT_CLOSE_SIGNED = LOOM_OP_KIND(LOOM_DIALECT_CHECK, 28),
   LOOM_OP_CHECK_EXPECT_CLOSE_UNSIGNED = LOOM_OP_KIND(LOOM_DIALECT_CHECK, 29),
-  LOOM_OP_CHECK_COUNT_ = 30,
+  LOOM_OP_CHECK_PARAMETER_BANK = LOOM_OP_KIND(LOOM_DIALECT_CHECK, 30),
+  LOOM_OP_CHECK_COUNT_ = 31,
 };
 
 // Check symbol visibility. Absent (0) means private.
@@ -656,6 +657,25 @@ iree_status_t loom_check_expect_close_unsigned_build(
     loom_location_id_t location,
     loom_op_t** out_op);
 iree_status_t loom_check_expect_close_unsigned_verify(
+    const loom_module_t* module, const loom_op_t* op,
+    iree_diagnostic_emitter_t emitter);
+
+// LOOM_OP_CHECK_PARAMETER_BANK: Loads one reflected parameter root of the current scenario target command from original checkpoint shards using the declared prepare_weight policy. Each target/oracle realization owns independent storage. Loading and preparation complete before invocation or measurement.
+// %weights = check.parameter.bank root(0) sources(["model.gguf"]) policy("weights.loom") : tensor<4096xi8>
+LOOM_DEFINE_ISA(loom_check_parameter_bank_isa, LOOM_OP_CHECK_PARAMETER_BANK)
+LOOM_DEFINE_RESULT(loom_check_parameter_bank_result, 0)
+LOOM_DEFINE_ATTR_I64(loom_check_parameter_bank_root, 0)
+LOOM_DEFINE_ATTR_STRING_ARRAY(loom_check_parameter_bank_sources, 1)
+LOOM_DEFINE_ATTR_STRING(loom_check_parameter_bank_policy, 2)
+iree_status_t loom_check_parameter_bank_build(
+    loom_builder_t* builder,
+    int64_t root,
+    loom_string_id_array_t sources,
+    loom_string_id_t policy,
+    loom_type_t result_type,
+    loom_location_id_t location,
+    loom_op_t** out_op);
+iree_status_t loom_check_parameter_bank_verify(
     const loom_module_t* module, const loom_op_t* op,
     iree_diagnostic_emitter_t emitter);
 

@@ -607,6 +607,7 @@ static bool loom_testbench_is_supported_check_body_op(
     case LOOM_OP_CHECK_GENERATE_FILL:
     case LOOM_OP_CHECK_GENERATE_RANDOM_UNIFORM:
     case LOOM_OP_CHECK_FILE_READ_NPY:
+    case LOOM_OP_CHECK_PARAMETER_BANK:
     case LOOM_OP_CHECK_FILE_WRITE_NPY:
     case LOOM_OP_CHECK_TENSOR_VIEW:
     case LOOM_OP_CHECK_ORACLE_CALL:

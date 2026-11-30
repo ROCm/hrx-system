@@ -1,0 +1,35 @@
+// Preparation touches only the first integer; source bytes remain immutable.
+kernel.def @increment_first() {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%storage: buffer) {
+  %zero = index.constant 0 : offset
+  %view = buffer.view %storage[%zero] : buffer -> view<1xi32>
+  %value = view.load %view[0] : view<1xi32> -> i32
+  %one = scalar.constant 1 : i32
+  %next = scalar.addi %value, %one : i32
+  view.store %next, %view[0] : i32, view<1xi32>
+  kernel.return
+}
+command.def public @increment() launch(%storage: buffer) {
+  kernel.launch @increment_first(%storage) : (buffer)
+  command.return
+}
+func.decl import("prepare") @stage(%root: buffer, %tag: i64) -> (i32)
+func.def public @prepare_weight(%key: buffer) -> (i64) {
+  %zero = index.constant 0 : offset
+  %letter = buffer.load.i8.u %key[%zero]
+  %a = scalar.constant 97 : i32
+  %is_alpha = scalar.cmpi eq, %letter, %a : i32
+  %bytes = scf.if %is_alpha -> (i64) {
+    %bytes = scalar.constant 12 : i64
+    scf.yield %bytes : i64
+  } else {
+    %bytes = scalar.constant 8 : i64
+    scf.yield %bytes : i64
+  }
+  %root = buffer.constant utf8("increment") : buffer
+  %tag = scalar.constant 0 : i64
+  %command = func.call @stage(%root, %tag) : (buffer, i64) -> (i32)
+  func.return %bytes : i64
+}

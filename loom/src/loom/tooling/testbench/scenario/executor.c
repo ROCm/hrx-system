@@ -551,6 +551,10 @@ iree_status_t loom_testbench_scenario_trial_executor_initialize(
               : NULL,
       .batch_capacity = batch_capacity,
   };
+  out_executor->materializer_options.load_parameter_bank =
+      prepared_trial->target.load_parameter_bank;
+  out_executor->materializer_options.parameter_bank_user_data =
+      prepared_trial->target.parameter_bank_user_data;
   iree_status_t status = loom_testbench_scenario_prepare_generators(
       prepared->function_call, prepared_trial->trial_plan,
       out_executor->host_allocator, out_executor);

@@ -623,3 +623,51 @@ check.scenario @template_subject {
   }
   check.return
 }
+
+// ====
+
+command.decl @target() launch(%weights: buffer)
+check.scenario @negative_root {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    // ERROR@+1: STRUCTURE/064 "root"
+    %weights = check.parameter.bank root(-1) sources(["weights.gguf"]) policy("weights.loom") : tensor<264xi8>
+    check.invoke<@target>(%weights) : (tensor<264xi8>) -> ()
+  }
+  check.return
+}
+
+// ====
+
+command.decl @target() launch(%weights: buffer)
+check.scenario @empty_sources {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    // ERROR@+1: STRUCTURE/014 "sources"
+    %weights = check.parameter.bank root(0) sources([]) policy("weights.loom") : tensor<264xi8>
+    check.invoke<@target>(%weights) : (tensor<264xi8>) -> ()
+  }
+  check.return
+}
+
+// ====
+
+command.decl @target() launch(%weights: buffer)
+check.scenario @empty_policy {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    // ERROR@+1: STRUCTURE/027 "policy"
+    %weights = check.parameter.bank root(0) sources(["weights.gguf"]) policy("") : tensor<264xi8>
+    check.invoke<@target>(%weights) : (tensor<264xi8>) -> ()
+  }
+  check.return
+}
+
+// ====
+
+command.decl @target() launch(%weights: buffer)
+check.scenario @wrong_type {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    // ERROR@+1: TYPE/004 "result"
+    %weights = check.parameter.bank root(0) sources(["weights.gguf"]) policy("weights.loom") : tensor<66xi32>
+    check.invoke<@target>(%weights) : (tensor<66xi32>) -> ()
+  }
+  check.return
+}

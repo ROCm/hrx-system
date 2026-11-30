@@ -83,6 +83,12 @@ typedef struct loom_testbench_prepared_product_t {
   loom_testbench_product_destroy_fn_t destroy;
   // Product-owned state passed to callbacks.
   void* user_data;
+  // Optional input resolver bound to the original compiled-layout owner.
+  // Kept separate from execution so decorators can wrap vtable/user_data while
+  // preserving parameter preparation and the original owner's lifetime.
+  loom_testbench_parameter_bank_load_fn_t load_parameter_bank;
+  // Borrowed resolver owner, retained by this product's destruction contract.
+  void* parameter_bank_user_data;
 } loom_testbench_prepared_product_t;
 
 // Prepares one executable product from static IR and configuration values.

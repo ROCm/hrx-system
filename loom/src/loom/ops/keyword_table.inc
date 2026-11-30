@@ -101,3 +101,6 @@
     [LOOM_KW_MAX_DISTANCE] = (const uint8_t*)"\x0c" "max_distance",
     [LOOM_KW_SUBNORMAL] = (const uint8_t*)"\x09" "subnormal",
     [LOOM_KW_PEERS] = (const uint8_t*)"\x05" "peers",
+    [LOOM_KW_ROOT] = (const uint8_t*)"\x04" "root",
+    [LOOM_KW_SOURCES] = (const uint8_t*)"\x07" "sources",
+    [LOOM_KW_POLICY] = (const uint8_t*)"\x06" "policy",

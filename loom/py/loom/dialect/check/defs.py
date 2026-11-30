@@ -1072,6 +1072,47 @@ check_benchmark = Op(
 )
 
 
+check_parameter_bank = Op(
+    "check.parameter.bank",
+    group=check_ops,
+    doc=(
+        "Loads one reflected parameter root of the current scenario target command "
+        "from original checkpoint shards using the declared prepare_weight policy. "
+        "Each target/oracle realization owns independent storage. Loading and "
+        "preparation complete before invocation or measurement."
+    ),
+    results=[Result("result", TENSOR)],
+    attrs=[
+        AttrDef(
+            "root",
+            "i64",
+            doc="Ordinal in the target command's reflected parameter-root table.",
+        ),
+        AttrDef(
+            "sources",
+            "string_array",
+            doc="Ordered shard locators for one checkpoint in source namespace zero.",
+        ),
+        AttrDef(
+            "policy",
+            "string",
+            doc="Source exporting prepare_weight and any declared preparation command roots.",
+        ),
+    ],
+    traits=[HasParent("check.trial")],
+    format=[
+        Clause("root", Attr("root")),
+        Clause("sources", Attr("sources")),
+        Clause("policy", Attr("policy")),
+        COLON,
+        TypeOf("result"),
+    ],
+    examples=[
+        '%weights = check.parameter.bank root(0) sources(["model.gguf"]) policy("weights.loom") : tensor<4096xi8>'
+    ],
+    verify="loom_check_parameter_bank_verify",
+)
+
 ALL_CHECK_OPS = (
     check_case,
     check_return,
@@ -1104,4 +1145,5 @@ ALL_CHECK_OPS = (
     check_generate,
     check_expect_close_signed,
     check_expect_close_unsigned,
+    check_parameter_bank,
 )

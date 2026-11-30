@@ -170,6 +170,50 @@ iree_status_t loom_check_file_path_verify(const loom_module_t* module,
               "NUL"));
 }
 
+iree_status_t loom_check_parameter_bank_verify(
+    const loom_module_t* module, const loom_op_t* op,
+    iree_diagnostic_emitter_t emitter) {
+  int64_t root = loom_check_parameter_bank_root(op);
+  if (root < 0 || (uint64_t)root > UINT32_MAX) {
+    return loom_check_emit_numeric_attr_value_error(
+        emitter, op, IREE_SV("root"), (double)root,
+        IREE_SV("a nonnegative uint32 parameter-root ordinal"));
+  }
+  loom_type_t type =
+      loom_module_value_type(module, loom_check_parameter_bank_result(op));
+  if (!loom_type_is_tensor(type) || loom_type_rank(type) != 1 ||
+      loom_type_element_type(type) != LOOM_SCALAR_TYPE_I8 ||
+      loom_type_has_encoding(type) || loom_type_dim_is_dynamic_at(type, 0) ||
+      loom_type_dim_static_size_at(type, 0) <= 0) {
+    return loom_check_emit_result_type(
+        emitter, op, IREE_SV("result"), type,
+        IREE_SV("a static nonempty rank-1 i8 tensor"));
+  }
+  loom_string_id_array_t sources = loom_check_parameter_bank_sources(op);
+  if (!sources.count) {
+    return loom_check_emit_positive_count(emitter, op, IREE_SV("sources"), 0);
+  }
+  for (iree_host_size_t i = 0; i < sources.count; ++i) {
+    iree_string_view_t path =
+        loom_string_table_get(&module->strings, sources.values[i]);
+    if (!loom_check_file_read_path_is_valid(path)) {
+      return loom_check_emit_string_attr_value_error(
+          emitter, op, loom_check_parameter_bank_sources_diagnostic_ref(),
+          IREE_SV("sources"), path,
+          IREE_SV("nonempty checkpoint file locators"));
+    }
+  }
+  iree_string_view_t policy = loom_string_table_get(
+      &module->strings, loom_check_parameter_bank_policy(op));
+  if (!loom_check_file_read_path_is_valid(policy)) {
+    return loom_check_emit_string_attr_value_error(
+        emitter, op, loom_check_parameter_bank_policy_diagnostic_ref(),
+        IREE_SV("policy"), policy,
+        IREE_SV("an explicit prepare_weight source"));
+  }
+  return iree_ok_status();
+}
+
 static iree_status_t loom_check_emit_type_mismatch(
     iree_diagnostic_emitter_t emitter, const loom_op_t* op,
     iree_string_view_t actual_field, loom_type_t actual_type,

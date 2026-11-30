@@ -48,6 +48,10 @@ typedef struct loom_runtime_compiler_options_t {
   const struct loomc_iree_hal_target_provider_t* const* target_providers;
   // Number of entries in target_providers.
   iree_host_size_t target_provider_count;
+  // Optional immutable environment already composed by an embedding tool,
+  // including VM support. Mutually exclusive with target_environment_create.
+  // Retained by the host; the caller may release its reference after creation.
+  loomc_target_environment_t* target_environment;
 } loom_runtime_compiler_options_t;
 
 // Creates up to worker_count physical-core workers with compiler-sized stacks.

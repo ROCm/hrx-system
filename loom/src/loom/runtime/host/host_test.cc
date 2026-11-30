@@ -51,6 +51,49 @@ TEST(HostTest, CompilerAdapterUsesApplicationExecutor) {
   loom_runtime_host_release(host);
 }
 
+TEST(HostTest, RetainsPrecomposedCompilerEnvironment) {
+  loomc_target_environment_t* environment = nullptr;
+  IREE_ASSERT_OK(iree_status_from_loomc(loomc_target_environment_create(
+      0, nullptr, loomc_allocator_from_iree(iree_allocator_system()),
+      &environment)));
+  const loom_runtime_compiler_options_t options = {
+      .target_environment = environment,
+  };
+  loom_runtime_host_t* host = nullptr;
+  IREE_ASSERT_OK(loom_runtime_host_create(1, nullptr, &options,
+                                          iree_allocator_system(), &host));
+  loomc_target_environment_release(environment);
+  EXPECT_EQ(loom_runtime_host_target_environment(host), environment);
+  EXPECT_NE(loom_runtime_host_compiler_workspace(host, 0), nullptr);
+  EXPECT_EQ(loomc_target_environment_artifact_format_count(
+                loom_runtime_host_target_environment(host)),
+            0u);
+  loom_runtime_host_release(host);
+}
+
+TEST(HostTest, RejectsAmbiguousCompilerEnvironment) {
+  loomc_target_environment_t* environment = nullptr;
+  IREE_ASSERT_OK(iree_status_from_loomc(loomc_target_environment_create(
+      0, nullptr, loomc_allocator_from_iree(iree_allocator_system()),
+      &environment)));
+  const loom_runtime_compiler_options_t options = {
+      .target_environment_create =
+          [](loomc_allocator_t allocator,
+             loomc_target_environment_t** result) -> loomc_status_t {
+        ADD_FAILURE() << "ambiguous factory must not run";
+        return loomc_target_environment_create(0, nullptr, allocator, result);
+      },
+      .target_environment = environment,
+  };
+  loom_runtime_host_t* host = nullptr;
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_INVALID_ARGUMENT,
+      loom_runtime_host_create(1, nullptr, &options, iree_allocator_system(),
+                               &host));
+  EXPECT_EQ(host, nullptr);
+  loomc_target_environment_release(environment);
+}
+
 TEST(HostTest, CompilerTrimUsesConfiguredAllocatorOnce) {
   struct TrimAllocator {
     // Actual storage provider for the complete host lifetime.

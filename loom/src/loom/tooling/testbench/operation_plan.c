@@ -46,7 +46,8 @@ bool loom_testbench_is_value_source_op(const loom_op_t* op) {
   return loom_check_literal_isa(op) || loom_check_generate_iota_isa(op) ||
          loom_check_generate_fill_isa(op) ||
          loom_check_generate_random_uniform_isa(op) ||
-         loom_check_file_read_npy_isa(op) || loom_check_tensor_view_isa(op) ||
+         loom_check_file_read_npy_isa(op) ||
+         loom_check_parameter_bank_isa(op) || loom_check_tensor_view_isa(op) ||
          loom_check_entropy_fork_isa(op) || loom_check_entropy_read_isa(op);
 }
 
@@ -106,6 +107,20 @@ bool loom_testbench_plan_value_source(
         loom_testbench_string_from_id(module, out_source->file.path_id);
     return out_source->value_id < module->values.count &&
            out_source->file.path_id < module->strings.count;
+  }
+  if (loom_check_parameter_bank_isa(op)) {
+    out_source->kind = LOOM_TESTBENCH_VALUE_SOURCE_PARAMETER_BANK;
+    out_source->value_id = loom_check_parameter_bank_result(op);
+    out_source->type = loom_testbench_value_type(module, out_source->value_id);
+    int64_t root = loom_check_parameter_bank_root(op);
+    out_source->parameter_bank.root = (uint32_t)root;
+    out_source->parameter_bank.sources = loom_check_parameter_bank_sources(op);
+    out_source->parameter_bank.policy = loom_testbench_string_from_id(
+        module, loom_check_parameter_bank_policy(op));
+    return out_source->value_id < module->values.count && root >= 0 &&
+           (uint64_t)root <= UINT32_MAX &&
+           out_source->parameter_bank.sources.count != 0 &&
+           !iree_string_view_is_empty(out_source->parameter_bank.policy);
   }
   if (loom_check_tensor_view_isa(op)) {
     out_source->kind = LOOM_TESTBENCH_VALUE_SOURCE_TENSOR_VIEW;

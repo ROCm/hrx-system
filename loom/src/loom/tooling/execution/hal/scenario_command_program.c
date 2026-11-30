@@ -7,6 +7,7 @@
 #include "loom/tooling/execution/hal/scenario_command_program.h"
 
 #include <inttypes.h>
+#include <stdio.h>
 #include <string.h>
 
 #include "iree/base/internal/math.h"
@@ -18,6 +19,7 @@
 #include "loom/runtime/command/program.h"
 #include "loom/tooling/execution/hal/artifact.h"
 #include "loom/tooling/execution/hal/invocation.h"
+#include "loom/tooling/execution/hal/parameter_bank.h"
 #include "loom/tooling/execution/hal/testbench_staging.h"
 #include "loomc/interop.h"
 #include "loomc/iree.h"
@@ -65,6 +67,8 @@ typedef struct loom_run_hal_command_scenario_product_t {
   iree_host_size_t executable_capacity;
   // Number of physical kernel dispatches in one complete program execution.
   iree_host_size_t dispatch_count;
+  // Cold shared loader, independent of all materialized value buffers.
+  loom_run_hal_parameter_loader_t* parameter_loader;
 } loom_run_hal_command_scenario_product_t;
 
 static iree_status_t loom_run_hal_command_scenario_allocate_array(
@@ -733,6 +737,15 @@ static void loom_run_hal_command_scenario_product_destroy(void* user_data) {
   if (product == NULL) {
     return;
   }
+  // A failed native destruction preserves ownership. Do not destroy the
+  // dependencies of a loader which still owns accepted native work.
+  iree_status_t loader_status =
+      loom_run_hal_parameter_loader_free(product->parameter_loader);
+  if (!iree_status_is_ok(loader_status)) {
+    iree_status_fprint(stderr, loader_status);
+    iree_status_free(loader_status);
+    return;
+  }
   const iree_allocator_t host_allocator = product->host_allocator;
   for (iree_host_size_t i = product->executable_count; i > 0; --i) {
     iree_hal_executable_release(product->executables[i - 1]);
@@ -1271,6 +1284,23 @@ static iree_status_t loom_run_hal_command_scenario_product_benchmark(
   return status;
 }
 
+static iree_status_t loom_run_hal_command_scenario_load_parameter_bank(
+    void* user_data, const loom_testbench_value_materializer_options_t* options,
+    const loom_module_t* module,
+    const loom_testbench_parameter_bank_source_plan_t* source,
+    iree_device_size_t byte_length, iree_hal_buffer_view_t** out_view) {
+  loom_run_hal_command_scenario_product_t* product = user_data;
+  if (!product->parameter_loader) {
+    IREE_RETURN_IF_ERROR(loom_run_hal_parameter_loader_create(
+        product->profile->provider_options.context,
+        product->profile->provider_options.sanitizer,
+        &product->parameter_loader));
+  }
+  return loom_run_hal_parameter_loader_load(product->parameter_loader,
+                                            &product->program, options, module,
+                                            source, byte_length, out_view);
+}
+
 static const loom_testbench_product_vtable_t
     loom_run_hal_command_scenario_product_vtable = {
         .execute = loom_run_hal_command_scenario_product_execute,
@@ -1492,6 +1522,9 @@ iree_status_t loom_run_hal_testbench_command_scenario_product_prepare(
         .vtable = &loom_run_hal_command_scenario_product_vtable,
         .destroy = loom_run_hal_command_scenario_product_destroy,
         .user_data = product,
+        .load_parameter_bank =
+            loom_run_hal_command_scenario_load_parameter_bank,
+        .parameter_bank_user_data = product,
     };
   } else {
     loom_run_hal_command_scenario_product_destroy(product);

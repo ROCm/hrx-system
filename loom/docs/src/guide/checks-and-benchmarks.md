@@ -166,6 +166,31 @@ the checked copy case, `%input` and `%expected` use the same sampled seed and
 therefore materialize the same values. A failed sample report carries that seed
 assignment directly; no hidden process RNG state is needed to reproduce it.
 
+## Load command parameters from an original checkpoint
+
+A command scenario can load its weights directly from GGUF files inside its
+`check.trial` body:
+
+```loom
+%weights = check.parameter.bank root(0) sources(["model.gguf"]) policy("weights.loom") : tensor<264xi8>
+```
+
+The target command supplies the reflected parameter layout. `root` selects its
+parameter-root ordinal, and the byte tensor must exactly match that root's
+required extent. It is not an ordinary launch-argument ordinal. Ordered shards
+belong in the same `sources` array. The explicit `policy` provides the existing
+`prepare_weight` function, which selects preserved checkpoint bytes or declares
+preparation commands. Preparation command roots must be exported by that policy
+source. Missing files, tensors, policies and incompatible extents fail setup.
+
+The shared runtime loader places and prepares tensors in memory; it creates no
+repacked checkpoint or NPY weight bank. Target and oracle values are loaded into
+independent allocations. Loading, preparation and the copy into the selected
+value pool finish before invocation, warmup or measurement. Alignment gaps are
+initialized to zero. Setup temporarily needs one extra reflected root plus
+preparation workspace; each retained input-ring realization still owns its own
+bank. Function, pipeline and non-trial inputs do not supply this resolver.
+
 ## Make the oracle and comparison policy explicit
 
 Expected values can be generated directly, read from a fixture, produced by an

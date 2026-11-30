@@ -171,6 +171,12 @@ iree_status_t loom_runtime_host_create(
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "host worker count is outside executor capacity");
   }
+  if (compiler_options && (!!compiler_options->target_environment_create ==
+                           !!compiler_options->target_environment)) {
+    return iree_make_status(
+        IREE_STATUS_INVALID_ARGUMENT,
+        "select exactly one compiler environment or factory");
+  }
   loom_runtime_host_t* host = NULL;
   IREE_RETURN_IF_ERROR(
       iree_allocator_malloc(host_allocator, sizeof(*host), (void**)&host));
@@ -189,15 +195,24 @@ iree_status_t loom_runtime_host_create(
 #endif  // IREE_PLATFORM_LINUX || IREE_PLATFORM_ANDROID
   if (iree_status_is_ok(status) && compiler_options) {
     host->target_provider_count = compiler_options->target_provider_count;
-    status = iree_allocator_malloc_array(
-        host_allocator, host->target_provider_count,
-        sizeof(*host->target_providers), (void**)&host->target_providers);
+    if (host->target_provider_count) {
+      status = iree_allocator_malloc_array(
+          host_allocator, host->target_provider_count,
+          sizeof(*host->target_providers), (void**)&host->target_providers);
+    }
     if (iree_status_is_ok(status)) {
-      memcpy(host->target_providers, compiler_options->target_providers,
-             host->target_provider_count * sizeof(*host->target_providers));
-      status = loom_runtime_host_create_compiler_environment(
-          compiler_options->target_environment_create, host_allocator,
-          &host->target_environment);
+      if (host->target_provider_count) {
+        memcpy(host->target_providers, compiler_options->target_providers,
+               host->target_provider_count * sizeof(*host->target_providers));
+      }
+      if (compiler_options->target_environment) {
+        host->target_environment = compiler_options->target_environment;
+        loomc_target_environment_retain(host->target_environment);
+      } else {
+        status = loom_runtime_host_create_compiler_environment(
+            compiler_options->target_environment_create, host_allocator,
+            &host->target_environment);
+      }
     }
     if (iree_status_is_ok(status)) {
       status = loom_runtime_native_cache_allocate(host_allocator,

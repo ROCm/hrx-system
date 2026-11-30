@@ -131,6 +131,18 @@ typedef struct loom_testbench_file_open_callback_t {
   void* user_data;
 } loom_testbench_file_open_callback_t;
 
+struct loom_testbench_value_materializer_options_t;
+
+// Loads a reflected parameter root into an independently owned ready view.
+// The selected product owns the resolver; returned storage belongs to the
+// value table. Implementations finish all loading/preparation before return.
+typedef iree_status_t (*loom_testbench_parameter_bank_load_fn_t)(
+    void* user_data,
+    const struct loom_testbench_value_materializer_options_t* options,
+    const loom_module_t* module,
+    const loom_testbench_parameter_bank_source_plan_t* source,
+    iree_device_size_t byte_length, iree_hal_buffer_view_t** out_view);
+
 // Runtime resources used while materializing values.
 typedef struct loom_testbench_value_materializer_options_t {
   // Borrowed pool owning final shaped generated and file-backed values.
@@ -145,9 +157,21 @@ typedef struct loom_testbench_value_materializer_options_t {
   loom_testbench_file_open_callback_t open_read_file;
   // Callback used to open check.file.write.* paths.
   loom_testbench_file_open_callback_t open_write_file;
+  // Optional prepared-command parameter resolver, absent outside a trial.
+  loom_testbench_parameter_bank_load_fn_t load_parameter_bank;
+  // Borrowed prepared product state passed to load_parameter_bank.
+  void* parameter_bank_user_data;
   // Host allocator used for transient streams and diagnostics.
   iree_allocator_t host_allocator;
 } loom_testbench_value_materializer_options_t;
+
+// Copies a ready device-compatible view into the requested target pool and
+// joins the transfer before returning. Both pools must support the configured
+// transfer queue. The returned view owns independent storage.
+iree_status_t loom_testbench_copy_buffer_view_to_target(
+    const loom_testbench_value_materializer_options_t* options,
+    iree_hal_buffer_view_t* source_buffer_view,
+    iree_hal_buffer_view_t** out_target_buffer_view);
 
 // Initializes materializer options with no file callbacks and the system host
 // allocator.

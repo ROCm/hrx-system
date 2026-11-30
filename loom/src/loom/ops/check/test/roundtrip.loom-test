@@ -139,3 +139,16 @@ check.scenario @void_comparison {
   }
   check.return
 }
+
+// ====
+
+// A parameter input names a compiled target root and ordered source shards.
+command.decl @parameter_target() launch(%weights: buffer)
+
+check.scenario @checkpoint_input {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %weights = check.parameter.bank root(0) sources(["first.gguf", "second.gguf"]) policy("weights.loom") : tensor<264xi8>
+    check.invoke<@parameter_target>(%weights) : (tensor<264xi8>) -> ()
+  }
+  check.return
+}

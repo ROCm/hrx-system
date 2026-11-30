@@ -4,6 +4,7 @@
 # See https://llvm.org/LICENSE.txt for license information.
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
+load("@rules_python//python:defs.bzl", "py_test")
 load("//build_tools/bazel:executable.bzl", "iree_executable_test")
 load("//build_tools/bazel:test_resources.bzl", "GPU_DEVICE_RESOURCE_GROUP")
 load("//build_tools/testing:build_defs.bzl", "iree_cli_test")
@@ -228,10 +229,12 @@ loom_cc_library(
 loom_cc_library(
     name = "scenario_profile",
     srcs = [
+        "parameter_bank.c",
         "scenario_command_program.c",
         "scenario_profile.c",
     ],
     hdrs = [
+        "parameter_bank.h",
         "scenario_command_program.h",
         "scenario_profile.h",
     ],
@@ -258,7 +261,13 @@ loom_cc_library(
         "//loom/src/loom/ops/view:builders",
         "//loom/src/loom/runtime/command:hal_command_buffer",
         "//loom/src/loom/runtime/command:program",
+        "//loom/src/loom/runtime/execution:workspace",
+        "//loom/src/loom/runtime/host",
+        "//loom/src/loom/runtime/parameter:sources",
+        "//loom/src/loom/runtime/parameter:weights",
+        "//loom/src/loom/runtime/program:jit",
         "//loom/src/loom/tooling/execution:benchmark",
+        "//loom/src/loom/tooling/testbench:value_materializer",
         "//loom/src/loom/tooling/testbench/scenario:executor",
         "//runtime/src/iree/base",
         "//runtime/src/iree/base/internal",
@@ -334,6 +343,63 @@ loom_cc_test(
         "//runtime/src/iree/base",
         "//runtime/src/iree/base/internal:arena",
         "//runtime/src/iree/hal/testing:mock_device",
+        "//runtime/src/iree/testing:gtest",
+        "//runtime/src/iree/testing:gtest_main",
+    ],
+)
+
+# Setup/placement assertions run through both native consumers. The tiny GGUF
+# is generated in the test's private temporary directory, never checked in.
+py_test(
+    name = "parameter_bank_cli_test",
+    srcs = ["parameter_bank_cli_test.py"],
+    args = [
+        "--test=$(rootpath //loom/src/loom/tools/loom-test)",
+        "--benchmark=$(rootpath //loom/src/loom/tools/loom-benchmark)",
+        "--link=$(rootpath //loom/src/loom/tools/loom-link)",
+        "--fixture=$(rootpath //loom/src/loom/tooling/execution/hal/testdata:parameter_bank.loom)",
+        "--policy=$(rootpath //loom/src/loom/tooling/execution/hal/testdata:parameter_bank_policy.loom)",
+    ],
+    data = [
+        "//loom/src/loom/tooling/execution/hal/testdata:parameter_bank.loom",
+        "//loom/src/loom/tooling/execution/hal/testdata:parameter_bank_policy.loom",
+        "//loom/src/loom/tools/loom-benchmark",
+        "//loom/src/loom/tools/loom-link",
+        "//loom/src/loom/tools/loom-test",
+    ],
+    target_compatible_with = _TASK_EXECUTION_COMPATIBLE_WITH,
+)
+
+loom_cc_test(
+    name = "parameter_bank_test",
+    srcs = ["parameter_bank_test.cc"],
+    args = [
+        "--bank_source=$(rootpath //runtime/src/iree/io/formats/gguf/testdata:single.gguf)",
+        "--bank_policy=$(rootpath //loom/src/loom/tooling/execution/hal/testdata:parameter_bank_raw_policy.loom)",
+    ],
+    data = [
+        "//loom/src/loom/tooling/execution/hal/testdata:parameter_bank_raw_policy.loom",
+        "//runtime/src/iree/io/formats/gguf/testdata:single.gguf",
+    ],
+    target_compatible_with = _TASK_EXECUTION_COMPATIBLE_WITH,
+    deps = [
+        ":runtime",
+        ":scenario_profile",
+        ":testbench_actual",
+        "//loom/binding/c:interop",
+        "//loom/binding/c:loomc",
+        "//loom/binding/c/target/cpu:iree_hal",
+        "//loom/binding/c/target/vm",
+        "//loom/binding/c/target/x86",
+        "//loom/src/loom/ir",
+        "//loom/src/loom/runtime/command:program",
+        "//loom/src/loom/tooling/testbench:value_materializer",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/base:core_headers",
+        "//runtime/src/iree/base/internal:arena",
+        "//runtime/src/iree/base/tooling:flags",
+        "//runtime/src/iree/hal",
+        "//runtime/src/iree/hal/memory:heap_pool",
         "//runtime/src/iree/testing:gtest",
         "//runtime/src/iree/testing:gtest_main",
     ],

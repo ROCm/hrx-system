@@ -1438,7 +1438,7 @@ static bool loom_testbench_should_stage_target_pool(
          !iree_all_bits_set(host_access.modes, IREE_HAL_MAPPING_MODE_SCOPED);
 }
 
-static iree_status_t loom_testbench_copy_buffer_view_to_target(
+iree_status_t loom_testbench_copy_buffer_view_to_target(
     const loom_testbench_value_materializer_options_t* options,
     iree_hal_buffer_view_t* source_buffer_view,
     iree_hal_buffer_view_t** out_target_buffer_view) {
@@ -1608,6 +1608,54 @@ static iree_status_t loom_testbench_validate_buffer_view_type(
                             actual_element_type, expected_element_type);
   }
   return iree_ok_status();
+}
+
+static iree_status_t loom_testbench_materialize_parameter_bank(
+    const loom_testbench_value_materializer_options_t* options,
+    const loom_testbench_value_source_plan_t* source,
+    loom_testbench_value_table_t* table) {
+  if (!options->load_parameter_bank) {
+    return iree_make_status(
+        IREE_STATUS_UNAVAILABLE,
+        "check.parameter.bank requires a prepared command scenario target");
+  }
+  if (!options->target_pool || !loom_type_is_tensor(source->type) ||
+      loom_type_rank(source->type) != 1 ||
+      loom_type_has_encoding(source->type) ||
+      loom_type_element_type(source->type) != LOOM_SCALAR_TYPE_I8 ||
+      loom_type_dim_is_dynamic_at(source->type, 0) ||
+      loom_type_dim_static_size_at(source->type, 0) <= 0) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "parameter banks require a target pool and a "
+                            "static nonempty rank-1 i8 tensor");
+  }
+  iree_hal_buffer_view_t* view = NULL;
+  iree_status_t status = options->load_parameter_bank(
+      options->parameter_bank_user_data, options, table->module,
+      &source->parameter_bank,
+      (iree_device_size_t)loom_type_dim_static_size_at(source->type, 0), &view);
+  if (iree_status_is_ok(status) && !view) {
+    status = iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
+                              "parameter provider returned no buffer");
+  }
+  if (iree_status_is_ok(status)) {
+    status =
+        loom_testbench_validate_buffer_view_type(table, source->type, view);
+  }
+  loom_testbench_value_t value = {0};
+  if (iree_status_is_ok(status)) {
+    status = loom_testbench_value_set_buffer_view_move(view, &value);
+    if (iree_status_is_ok(status)) {
+      view = NULL;
+      loom_testbench_value_set_buffer_reference(
+          source->value_id, 0, value.buffer.byte_length, &value);
+      status = loom_testbench_value_table_assign_move(table, source->value_id,
+                                                      &value);
+    }
+  }
+  iree_hal_buffer_view_release(view);
+  loom_testbench_value_deinitialize(&value);
+  return status;
 }
 
 static iree_status_t loom_testbench_materialize_file_read_npy(
@@ -1893,6 +1941,8 @@ static iree_status_t loom_testbench_materialize_value_source(
       return loom_testbench_materialize_generated_source(
           options, source, &generator_state, table);
     }
+    case LOOM_TESTBENCH_VALUE_SOURCE_PARAMETER_BANK:
+      return loom_testbench_materialize_parameter_bank(options, source, table);
     case LOOM_TESTBENCH_VALUE_SOURCE_FILE_READ_NPY:
       return loom_testbench_materialize_file_read_npy(options, source, table);
     case LOOM_TESTBENCH_VALUE_SOURCE_TENSOR_VIEW:

@@ -1,0 +1,52 @@
+// Source order deliberately differs from the checkpoint's beta/alpha order.
+kernel.def @sum_parameters() {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch(%alpha: view<3xi32>, %beta: view<2xi32>, %output: buffer) {
+  %zero = index.constant 0 : offset
+  %out = buffer.view %output[%zero] : buffer -> view<1xi32>
+  %a = view.load %alpha[0] : view<3xi32> -> i32
+  %b = view.load %beta[0] : view<2xi32> -> i32
+  %sum = scalar.addi %a, %b : i32
+  view.store %sum, %out[0] : i32, view<1xi32>
+  kernel.return
+}
+
+command.def @target() launch(%weights: buffer, %output: buffer) {
+  %alpha = command.parameter %weights, "alpha" : view<3xi32>
+  %beta = command.parameter %weights, "beta" : view<2xi32>
+  kernel.launch @sum_parameters(%alpha, %beta, %output) : (view<3xi32>, view<2xi32>, buffer)
+  command.return
+}
+
+// The oracle is independent of checkpoint loading and reflected placement.
+func.def @oracle(%weights: buffer, %output: buffer) {
+  %zero = index.constant 0 : offset
+  %out = buffer.view %output[%zero] : buffer -> view<1xi32>
+  %expected = scalar.constant 10 : i32
+  view.store %expected, %out[0] : i32, view<1xi32>
+  func.return
+}
+
+check.scenario @checkpoint {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %weights = check.parameter.bank root(0) sources(["weights.gguf"]) policy("policy.loom") : tensor<264xi8>
+    %alpha = check.tensor.view %weights offset(0) : tensor<264xi8> -> tensor<3xi32>
+    %beta = check.tensor.view %weights offset(256) : tensor<264xi8> -> tensor<2xi32>
+    %gap = check.tensor.view %weights offset(12) : tensor<264xi8> -> tensor<244xi8>
+    %expected_alpha = check.generate.iota offset(3) step(2) : tensor<3xi32>
+    %expected_beta = check.generate.iota offset(7) step(2) : tensor<2xi32>
+    %zeros = check.generate.fill value(0) : tensor<244xi8>
+    %output = check.generate.fill value(-1) : tensor<1xi32>
+    check.compare<@target, @oracle>(%weights, %output) : (tensor<264xi8>, tensor<1xi32>) -> () {
+      check.expect.bitwise actual(%alpha) expected(%expected_alpha) : tensor<3xi32>
+      check.expect.bitwise actual(%beta) expected(%expected_beta) : tensor<2xi32>
+      check.expect.bitwise actual(%gap) expected(%zeros) : tensor<244xi8>
+      check.expect.bitwise actual(%weights) expected(%weights) : tensor<264xi8>
+      check.expect.bitwise actual(%output) expected(%output) : tensor<1xi32>
+    }
+  }
+  check.return
+}
+
+check.benchmark<@checkpoint> @checkpoint_setup

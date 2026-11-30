@@ -298,3 +298,15 @@ class CheckBuilder(DialectBuilder):
         max_distance: int,
         location_id: int | None = ...,
     ) -> None: ...
+    def bank(
+        self,
+        *,
+        root: int,
+        sources: Sequence[str],
+        policy: str,
+        results: list[Type | TiedResultSpec],
+        name: str | None = ...,
+        names: Sequence[str] | None = ...,
+        result_names: Sequence[str] | None = ...,
+        location_id: int | None = ...,
+    ) -> ValueRef: ...

@@ -101,3 +101,6 @@
   LOOM_KW_MAX_DISTANCE = 92,  // "max_distance"
   LOOM_KW_SUBNORMAL = 93,  // "subnormal"
   LOOM_KW_PEERS = 94,  // "peers"
+  LOOM_KW_ROOT = 95,  // "root"
+  LOOM_KW_SOURCES = 96,  // "sources"
+  LOOM_KW_POLICY = 97,  // "policy"
