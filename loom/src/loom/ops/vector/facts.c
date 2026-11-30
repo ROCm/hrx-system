@@ -1120,19 +1120,21 @@ iree_status_t loom_vector_fragment_load_facts(
     const loom_op_t* op, const loom_value_facts_t* operand_facts,
     loom_value_facts_t* result_facts) {
   (void)operand_facts;
+  // The origin addresses the whole matrix tile. Each lane receives its own
+  // physical components even when every lane supplies the same origin.
+  result_facts[0] = loom_value_facts_unknown();
+  loom_value_facts_mark_lane_varying(&result_facts[0]);
   loom_vector_fragment_fact_t fact;
   loom_vector_fragment_fact_initialize(&fact);
   fact.role_flags =
       loom_vector_fragment_fact_role_flags(loom_vector_fragment_load_role(op));
   if (fact.role_flags == 0) {
-    result_facts[0] = loom_value_facts_unknown();
     return iree_ok_status();
   }
   if (!loom_vector_fragment_fact_set_shape(
           loom_vector_fragment_load_blocks(op),
           loom_vector_fragment_load_rows(op),
           loom_vector_fragment_load_columns(op), &fact)) {
-    result_facts[0] = loom_value_facts_unknown();
     return iree_ok_status();
   }
   fact.flags |= LOOM_VECTOR_FRAGMENT_FACT_FLAG_HAS_NATIVE_STORAGE;
@@ -1141,7 +1143,6 @@ iree_status_t loom_vector_fragment_load_facts(
   if (!loom_encoding_auxiliary_view_resolve(
           module, loom_vector_fragment_load_auxiliary(op),
           loom_vector_fragment_load_auxiliary_names(op), &auxiliary, NULL)) {
-    result_facts[0] = loom_value_facts_unknown();
     return iree_ok_status();
   }
   loom_vector_fragment_copy_present_auxiliary(auxiliary, &fact.auxiliary);
@@ -1173,8 +1174,10 @@ iree_status_t loom_vector_fragment_load_facts(
       }
     }
   }
+  loom_value_facts_t fragment_facts = {0};
   IREE_RETURN_IF_ERROR(loom_vector_fragment_fact_make_value_facts(
-      context, fact, &result_facts[0]));
+      context, fact, &fragment_facts));
+  result_facts[0].extension_id = fragment_facts.extension_id;
   loom_value_facts_t content_facts = {0};
   if (loom_encoding_query_type_storage_content_facts(
           context, module, loom_module_value_type(module, view_value_id),
