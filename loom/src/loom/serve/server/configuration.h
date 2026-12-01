@@ -110,6 +110,40 @@ typedef struct loom_serve_model_configuration_t {
   iree_string_view_t pool;
   // Resolved storage owner ordinal, assigned once by registry admission.
   iree_host_size_t pool_index;
+  // Owned machine-local key of the shard set holding this ring's exchange
+  // regions, or empty to hold them in the storage owner above.
+  //
+  // The two sets answer opposite questions and sizing them together is what
+  // forces an impossible configuration. A card's bulk - weights, caches,
+  // workspace - is read only by the card that owns it, while the partial a
+  // shard publishes is read by its successor across the link. Peer visibility
+  // is a property of the allocating scope, not of the read, so a pool whose
+  // devices list a peer is bound into that peer's address space in whole:
+  // every byte of it, not the bytes a peer touches. Naming one pool for both
+  // therefore makes the entire model bulk peer-visible to buy a peer read of
+  // tens of megabytes, and a peer binding is charged against the importing
+  // card's aperture rather than its device memory. On a machine whose aperture
+  // is half of host RAM, a model that fits device memory twice over does not
+  // fit, and the import fails as RESOURCE_EXHAUSTED on a card that has already
+  // uploaded its weights. Separating them lets the storage owner name one card
+  // and stay local while only the small exchange set spans the ring.
+  //
+  // Keyed '<prefix>.<index>' like the storage set, because each region has to
+  // live in its own publisher's memory for a successor's read to cross the
+  // link at all. Empty is the whole of the compatibility contract: the ring
+  // then resolves its exchange set from pool above and behaves as it did
+  // before this field existed.
+  iree_string_view_t ring_pool;
+  // Tensor-parallel card count this deployment is one shard of. Zero and one
+  // both describe a whole-model deployment and leave every sharded code path
+  // inert. Not a device or pool selector: the shards of one model are separate
+  // deployments, each naming its own device and storage owner.
+  iree_host_size_t shard_count;
+  // Zero-based index of the shard this deployment computes, below shard_count.
+  iree_host_size_t shard_index;
+  // Deployment assertion that its sampling decomposes over a vocabulary split.
+  // Absent is false, and false keeps the output head whole on every card.
+  bool sampling_decomposable;
   // Owned program paths, provider array/strings, local directory base, and
   // retained source package when registration supplied one.
   loom_runtime_sources_t sources;
@@ -153,6 +187,22 @@ typedef struct loom_serve_model_configuration_t {
 // Unknown, duplicate, wrong-kind and invalid fields reject before any model
 // I/O. Admission defaults to "open"; "drained" defers preparation. Device
 // selection is an application device key; membership is resolved separately.
+// sampling_decomposable is 0 or 1 and requires shards. It asserts that this
+// deployment only ever samples in modes whose result survives a vocabulary
+// split, which lets a sharded source slice its output head. Omission is the
+// safe default and is not published at all.
+// shards and shard declare a tensor-parallel identity: shards is the total
+// card count and shard this deployment's zero-based index below it. Declaring
+// shard requires shards, and omitting both is a whole-model deployment. The
+// identity is published to the source prepare program as the reserved
+// 'inkling.shards' and 'inkling.shard' members of its options object, so a
+// deployment that also authors those keys is rejected - whether or not it
+// declared shards, since authoring them without shards would hand the model
+// program a ring the service never built. A count the model program does not
+// implement is diagnosed by that program, not here.
+// ring_pool optionally names a second shard set holding only the ring's
+// exchange regions, keyed like pool and requiring shards. Omitting it keeps
+// those regions in pool, exactly as before the field existed.
 // document_directory supplies the local base for file input; a relative
 // base_directory resolves within it. HTTP passes an empty document directory:
 // relative filesystem references then require an explicit absolute base.
