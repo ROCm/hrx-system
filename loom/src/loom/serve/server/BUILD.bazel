@@ -426,6 +426,11 @@ loom_cc_test(
     ],
 )
 
+exports_files(
+    ["shard_ring_test.cc"],
+    visibility = ["//loom/src/loom/tooling/target:__subpackages__"],
+)
+
 loom_cc_library(
     name = "model_registration",
     srcs = ["model_registration.c"],
