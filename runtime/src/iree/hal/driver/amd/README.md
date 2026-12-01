@@ -483,6 +483,19 @@ establish GPU A/GPU B atomicity. Payload visibility still requires the pair's
 release/acquire actions and an execution dependency. Prepared transition keys
 use the existing fixed table lookup during recording.
 
+A system-scope atomic requirement selects a mapping policy that keeps no
+private device cache copy of the cell. System storage uses its host-coherent
+mapping, which also places the cell in the shared host serialization domain. A
+pool pinned to a physical device has no host-coherent route, so there
+`IREE_HAL_POOL_ACCESS_REQUIRE_UNCACHED` is the qualifying policy: uncached
+device-local backing admits system-scope program loads and stores, and a peer
+family's program site on that backing admits them while advertising no
+device-scope operations, because a device-scope transaction is serialized by
+the peer's own endpoint and establishes nothing about the owner's memory.
+Read-modify-write at system scope still needs the platform's PCIe AtomicOps
+route. This is the placement that lets a waiter poll a flag in its own memory
+while a peer publishes it, instead of both crossing the link to host storage.
+
 The `atomics.queue_zero_compute` pool requirement and
 `IREE_HAL_ATOMIC_FLAG_ZERO_COMPUTE` operation flag require an implementation
 that consumes no compute resources. A shader fallback cannot satisfy them.
