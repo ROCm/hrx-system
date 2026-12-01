@@ -71,16 +71,34 @@ iree_status_t loom_serve_text_admit_pending(loom_serve_text_service_t* service,
 
 // Transfers a validated receipt into a stable queue slot. Preparation begins
 // when the service owner advances, independently of request arrival.
+// A nonzero ring_sequence is a request that already belongs to a ring, which is
+// the mirrored copy a sibling shard placed here. Zero means this shard accepted
+// it from a client, and for a sharded deployment this call then mints the ring
+// identity and fans the request out itself (see patch 07).
 void loom_serve_text_pending_push(
     loom_serve_text_service_t* service, loom_serve_text_consumer_t consumer,
     iree_string_view_t body, iree_string_view_t name,
     loom_serve_text_checkpoint_entry_t* checkpoint,
     const loom_serve_text_sequence_t* sequence,
+    loom_serve_text_shard_sequence_t ring_sequence,
     loom_serve_text_receipt_t receipt);
 
 // Gathers a bounded observed queue window without changing text admission
 // order.
 iree_status_t loom_serve_text_media_lookahead(
     loom_serve_text_service_t* service, bool* out_progress);
+
+// Places an equivalent request on every OTHER shard of this service's ring and
+// returns the ring-wide sequence that identifies the logical request. Zero, and
+// a no-op, outside a ring.
+//
+// All or nothing: a failure means no row was claimed anywhere and the caller
+// must reject its own request. Admitting a request the ring only partly holds
+// would put one card's packet out of step with its peers', which is the
+// condition that makes @inkling_peer_reduce sum two different requests.
+iree_status_t loom_serve_text_shard_fan_out(
+    loom_serve_text_service_t* service, iree_string_view_t body,
+    iree_string_view_t name, iree_string_view_t checkpoint,
+    loom_serve_text_shard_sequence_t* out_sequence);
 
 #endif  // LOOM_SERVE_SERVICE_TEXT_REQUEST_ADMISSION_H_

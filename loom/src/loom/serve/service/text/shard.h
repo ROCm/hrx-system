@@ -1,0 +1,93 @@
+// Copyright 2026 The IREE Authors
+//
+// Licensed under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+#ifndef LOOM_SERVE_SERVICE_TEXT_SHARD_H_
+#define LOOM_SERVE_SERVICE_TEXT_SHARD_H_
+
+#include "iree/base/api.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+// Ring-wide identity of one logical request, minted once by the shard that
+// accepted it from a client and carried into every peer shard's arrival queue.
+// Zero means "not a ring request": an unsharded deployment never mints one and
+// every sharded path keyed on it is inert.
+//
+// This exists because nothing else in a request can serve as one. Two HTTP
+// requests for the same prompt at two shard endpoints are indistinguishable
+// from two different requests, and the handle in sequence.h is minted per
+// process from a CSPRNG. Correlation has to be created at acceptance; it
+// cannot be recovered afterwards.
+typedef uint64_t loom_serve_text_shard_sequence_t;
+
+// No row is pinned. Selection then uses identity, continuation and LRU exactly
+// as an unsharded deployment does.
+#define LOOM_SERVE_TEXT_SHARD_ROW_NONE ((iree_host_size_t) - 1)
+
+// Ring operations a sharded text service borrows from whatever owns its ring.
+// Every method runs on the one serialized application owner that advances all
+// of a ring's services (loom/runtime/driver.c:27-55 walks every published slot
+// in turn on that thread), so none of them waits, submits device work, or
+// re-enters a service's advance.
+typedef struct loom_serve_text_shard_vtable_t {
+  // Mints the next ring-wide sequence. Never returns zero.
+  loom_serve_text_shard_sequence_t (*mint)(void* self);
+  // Queues an equivalent request on every shard of the ring except |origin|,
+  // under |sequence|. body, name and checkpoint are borrowed for the call and
+  // each peer copies whatever it retains. All or nothing: on failure no peer
+  // holds a queued request and the caller rejects its own rather than admitting
+  // a half-mirrored one.
+  iree_status_t (*mirror)(void* self, iree_host_size_t origin,
+                          loom_serve_text_shard_sequence_t sequence,
+                          iree_string_view_t body, iree_string_view_t name,
+                          iree_string_view_t checkpoint);
+  // Resolves the row |sequence| occupies on every shard of the ring,
+  // establishing |candidate| if this is the first shard to ask. A later shard
+  // receives the established row even where its own idle set would have chosen
+  // another, which is the whole point: @inkling_peer_reduce pairs partials by
+  // packet position with no identity tag, so the position has to be assigned by
+  // one authority. |candidate| may be LOOM_SERVE_TEXT_SHARD_ROW_NONE when this
+  // shard has no idle row to offer; a sequence with no row yet then stays
+  // unresolved and out_row reports NONE.
+  iree_status_t (*claim_row)(void* self,
+                             loom_serve_text_shard_sequence_t sequence,
+                             iree_host_size_t shard_index,
+                             iree_host_size_t candidate,
+                             iree_host_size_t row_count,
+                             iree_host_size_t* out_row);
+  // Releases this shard's hold. The claim survives until every shard that took
+  // it has released it, so a row is never reassigned while a peer still
+  // computes in it. Releasing an unheld sequence is accepted and does nothing.
+  void (*release_row)(void* self, loom_serve_text_shard_sequence_t sequence,
+                      iree_host_size_t shard_index);
+} loom_serve_text_shard_vtable_t;
+
+// One text service's membership in a tensor-parallel ring. A count below two is
+// a whole-model deployment: self and vtable are then null and no field here is
+// read.
+typedef struct loom_serve_text_shard_t {
+  // Borrowed ring, outliving every service that joins it.
+  void* self;
+  // Immutable operations shared by every shard of every ring.
+  const loom_serve_text_shard_vtable_t* vtable;
+  // This deployment's zero-based index, below count.
+  iree_host_size_t index;
+  // Cards in the ring; zero or one is a whole-model deployment.
+  iree_host_size_t count;
+} loom_serve_text_shard_t;
+
+// Whether this service must keep its row assignment in step with peers.
+static inline bool loom_serve_text_shard_is_ringed(
+    const loom_serve_text_shard_t* shard) {
+  return shard->count > 1 && shard->vtable != NULL;
+}
+
+#ifdef __cplusplus
+}  // extern "C"
+#endif
+#endif  // LOOM_SERVE_SERVICE_TEXT_SHARD_H_

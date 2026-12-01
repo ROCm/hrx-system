@@ -4,6 +4,8 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
+#include <stdlib.h>
+#include <stdio.h>
 #include "loom/serve/service/text/request_admission.h"
 
 #include <string.h>
@@ -311,11 +313,80 @@ static iree_status_t loom_serve_text_reclaim_idle(
   return status;
 }
 
+// The row one logical request occupies on every shard of its ring.
+//
+// An unsharded deployment and a request with no ring identity both fall through
+// to ordinary selection, byte for byte. For a ring request this offers its own
+// idle choice as a candidate and then takes whatever the ring answers: the
+// first shard to ask establishes the row and every later shard adopts it. That
+// adoption is the fix. Without it each shard runs its own LRU over its own
+// arrival order, and two endpoints handed the same four requests simultaneously
+// choose different permutations - after which @inkling_peer_reduce sums one
+// request's hidden state into another's, each card arithmetically correct for
+// the request IT put in that position (ld9.25).
+//
+// out_wait distinguishes "no row for this request yet" from "no row at all".
+// Capacity pressure is the latter and the caller may evict for it; a pinned row
+// a peer still holds is the former and eviction cannot help, because the
+// occupant is that peer's view of a request that will retire on its own.
+loom_serve_text_session_t* loom_serve_text_select_row(
+    loom_serve_text_service_t* service,
+    const loom_serve_text_pending_request_t* pending,
+    const loom_serve_text_chat_t* chat, bool* out_wait) {
+  *out_wait = false;
+  if (!loom_serve_text_shard_is_ringed(&service->shard) ||
+      !pending->ring_sequence) {
+    return loom_serve_text_session_select(service->row_count,
+                                          service->sessions, pending->name,
+                                          chat,
+                                          LOOM_SERVE_TEXT_SHARD_ROW_NONE);
+  }
+  const loom_serve_text_session_t* candidate_session =
+      loom_serve_text_session_select(service->row_count, service->sessions,
+                                     pending->name, chat,
+                                     LOOM_SERVE_TEXT_SHARD_ROW_NONE);
+  const iree_host_size_t candidate =
+      candidate_session ? loom_serve_text_row_index(candidate_session->row)
+                        : LOOM_SERVE_TEXT_SHARD_ROW_NONE;
+  iree_host_size_t row = LOOM_SERVE_TEXT_SHARD_ROW_NONE;
+  iree_status_t status = service->shard.vtable->claim_row(
+      service->shard.self, pending->ring_sequence, service->shard.index,
+      candidate, service->row_count, &row);
+  if (!iree_status_is_ok(status)) {
+    // A full claim table is a configuration fault, not a request fault, and
+    // the only safe response is to stop admitting rather than to place this
+    // request at a position its peers did not agree to.
+    loom_serve_text_telemetry_fail(&service->telemetry, status);
+    iree_status_ignore(status);
+    *out_wait = true;
+    return NULL;
+  }
+  if (row == LOOM_SERVE_TEXT_SHARD_ROW_NONE) {
+    // No shard of the ring has an idle row to offer yet. This is capacity.
+    return NULL;
+  }
+  loom_serve_text_session_t* session = loom_serve_text_session_select(
+      service->row_count, service->sessions, iree_string_view_empty(), NULL,
+      row);
+  *out_wait = session == NULL;
+  return session;
+}
+
 static iree_status_t loom_serve_text_prepare_admission(void* user_data) {
   loom_serve_text_service_t* service = user_data;
+  bool wait = false;
+  const loom_serve_text_session_t* pinned = loom_serve_text_select_row(
+      service, service->pending.prepared.request,
+      service->pending.prepared.request->chat.policy &&
+              !service->pending.prepared.request->checkpoint
+          ? &service->pending.prepared.request->chat
+          : NULL,
+      &wait);
   return loom_serve_text_pending_queue_prepare(
       &service->pending, service->name, service->default_max_tokens,
-      service->row_count, service->sessions, &service->pool.geometry);
+      service->row_count, service->sessions, &service->pool.geometry,
+      pinned && !wait ? loom_serve_text_row_index(pinned->row)
+                      : LOOM_SERVE_TEXT_SHARD_ROW_NONE);
 }
 
 // The owner lends idle rows and the selected request's host storage. A running
@@ -341,9 +412,18 @@ static bool loom_serve_text_begin_preparation_at(
         pending->continuation.restored_bytes;
     return true;
   }
-  loom_serve_text_session_t* session = loom_serve_text_session_select(
-      service->row_count, service->sessions, pending->name,
-      pending->chat.policy && !pending->checkpoint ? &pending->chat : NULL);
+  bool wait = false;
+  loom_serve_text_session_t* session = loom_serve_text_select_row(
+      service, pending,
+      pending->chat.policy && !pending->checkpoint ? &pending->chat : NULL,
+      &wait);
+  if (wait) {
+    // The ring's row of record for this request is still held by a peer, or
+    // the claim table is full. Neither is capacity pressure this service can
+    // relieve, and both resolve as the occupant retires, so make no progress
+    // and let the next owner turn ask again.
+    return false;
+  }
   if (!session) {
     return loom_serve_text_service_capacity_begin(service);
   }
@@ -549,6 +629,7 @@ static iree_status_t loom_serve_text_prepare_media(
 
 static iree_status_t loom_serve_text_reject_prepared(
     loom_serve_text_service_t* service, iree_status_t status) {
+
   loom_serve_text_pending_request_t* pending =
       service->pending.prepared.request;
   const iree_host_size_t index = service->pending.prepared.index;
@@ -817,10 +898,29 @@ void loom_serve_text_pending_push(
     iree_string_view_t body, iree_string_view_t name,
     loom_serve_text_checkpoint_entry_t* checkpoint,
     const loom_serve_text_sequence_t* sequence,
+    loom_serve_text_shard_sequence_t ring_sequence,
     loom_serve_text_receipt_t receipt) {
   loom_serve_text_pending_queue_push(&service->pending, consumer, body, name,
-                                     checkpoint, sequence, receipt);
+                                     checkpoint, sequence, ring_sequence,
+                                     receipt);
   loom_serve_text_pending_observe(service);
+}
+
+iree_status_t loom_serve_text_shard_fan_out(
+    loom_serve_text_service_t* service, iree_string_view_t body,
+    iree_string_view_t name, iree_string_view_t checkpoint,
+    loom_serve_text_shard_sequence_t* out_sequence) {
+  *out_sequence = 0;
+  if (!loom_serve_text_shard_is_ringed(&service->shard)) {
+    return iree_ok_status();
+  }
+  const loom_serve_text_shard_sequence_t sequence =
+      service->shard.vtable->mint(service->shard.self);
+  IREE_RETURN_IF_ERROR(service->shard.vtable->mirror(
+      service->shard.self, service->shard.index, sequence, body, name,
+      checkpoint));
+  *out_sequence = sequence;
+  return iree_ok_status();
 }
 
 // Lookahead prepares only the already-observed queue window. It never changes
