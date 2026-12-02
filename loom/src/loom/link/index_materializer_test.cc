@@ -1933,6 +1933,46 @@ TEST_F(LinkIndexMaterializerTest, ConfigProvidersPreserveValuesAndConstraints) {
   }
 }
 
+TEST_F(LinkIndexMaterializerTest, ConfigReadRetainsItsLocalDefinition) {
+  const auto source = ConfigFixture(IREE_SV("local_default.loom"));
+  auto* reader = Parse(source, IREE_SV("local_default.loom"));
+  ASSERT_NE(reader, nullptr);
+  const auto bytecode = WriteModule(reader);
+  for (auto name : {IREE_SV("equal.loom"), IREE_SV("conflict.loom")}) {
+    const auto defaults_source = ConfigFixture(name);
+    auto* defaults = Parse(defaults_source, name);
+    ASSERT_NE(defaults, nullptr);
+    const auto defaults_bytecode = WriteModule(defaults);
+    for (auto form : {ProviderForm::kMaterialized, ProviderForm::kText,
+                      ProviderForm::kBytecode}) {
+      auto index = CreateIndex();
+      // Register defaults first so name lookup and the reader's source
+      // ordinal identify different copies of the configuration.
+      AddProvider(index.get(), form, defaults_source, defaults,
+                  defaults_bytecode, name, LOOM_LINK_PROVIDER_ROLE_INPUT);
+      AddProvider(index.get(), form, source, reader, bytecode,
+                  IREE_SV("reader"), LOOM_LINK_PROVIDER_ROLE_INPUT);
+      loom_link_index_materialization_t linked = {};
+      IREE_ASSERT_OK(TryMaterialize(index.get(), IREE_SV("entry"),
+                                    LOOM_LINK_PLAN_LINK,
+                                    LOOM_LINK_PLAN_UNRESOLVED_ERROR, &linked));
+      if (iree_string_view_equal(name, IREE_SV("equal.loom"))) {
+        ASSERT_NE(linked.product.module, nullptr);
+        Verify(linked.product.module);
+        const auto* count = FindSymbol(linked.product.module, IREE_SV("count"));
+        ASSERT_NE(count, nullptr);
+        ASSERT_TRUE(loom_config_def_isa(count->defining_op));
+        EXPECT_EQ(loom_config_def_predicates(count->defining_op).count, 2);
+        EXPECT_NE(Print(linked.product.module).find("config.get @count"),
+                  std::string::npos);
+      } else {
+        EXPECT_EQ(linked.product.module, nullptr);
+      }
+      loom_link_index_materialization_deinitialize(&linked);
+    }
+  }
+}
+
 TEST_F(LinkIndexMaterializerTest, ConfigProvidersRejectIncompatibleContracts) {
   const auto requester_source = ConfigFixture(IREE_SV("requester.loom"));
   const auto defaults_source = ConfigFixture(IREE_SV("defaults.loom"));
