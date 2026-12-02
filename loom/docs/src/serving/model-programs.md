@@ -860,6 +860,17 @@ projections into logical input spans. The
 [ordered-media contract](https://github.com/ROCm/hrx-system/blob/main/loom/src/loom/serve/service/text/media.h)
 defines these records and retained identity.
 
+The chat formatter can carry decisions from the whole request into message
+rendering. For example, a tool reply may name only the ID of a call from
+an earlier turn, while a photo in that reply needs the frame dimensions
+available to `chat_message`. To keep an index for the duration of rendering,
+return `(fragment: buffer, state: i64, context: buffer)` from `chat_begin`.
+Both `chat_message` and `chat_end` then take `context: buffer` as their last
+argument. The service lends them a read-only view of the same bytes and
+releases it when rendering ends, including on errors. An empty buffer is a
+valid context. Returning just `(fragment, state)` selects the scalar-only
+signatures. The service checks the three signatures together at registration.
+
 On a media-prefix miss, codecs realize packed RGB8/RGBA8 pixels without
 resizing or normalizing them. The projector receives an
 [image request packet](https://github.com/ROCm/hrx-system/blob/main/loom/src/loom/serve/media/image_request.h)
