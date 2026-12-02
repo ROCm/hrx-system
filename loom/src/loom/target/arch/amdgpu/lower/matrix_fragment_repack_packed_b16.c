@@ -63,9 +63,9 @@ bool loom_amdgpu_select_result_to_rhs_packed_b16_fragment_repack_plan(
   }
 
   loom_amdgpu_direct_xor_lane_recipe_t exchange = {0};
-  if (!loom_amdgpu_select_direct_xor_lane_recipe(
-          descriptor_set, layout->wave_size, projection->exchange_lane_mask,
-          &exchange)) {
+  if (!loom_amdgpu_select_subgroup_xor_lane_recipe(
+          descriptor_set, layout->wave_size, layout->wave_size,
+          projection->exchange_lane_mask, &exchange)) {
     return false;
   }
 
@@ -173,10 +173,23 @@ iree_status_t loom_amdgpu_lower_result_to_rhs_packed_b16_fragment_repack(
   // scheduler can overlap their latency behind one wait frontier.
   loom_value_id_t paired_registers[LOOM_AMDGPU_MAX_SCALARIZED_32BIT_LANES] = {
       LOOM_VALUE_ID_INVALID};
+  const loom_amdgpu_crosslane_kind_t exchange_kind =
+      plan->strategy_payload.result_to_rhs.exchange.crosslane_kind;
+  loom_amdgpu_permlanex16_selectors_t permlanex16_selectors = {
+      LOOM_VALUE_ID_INVALID, LOOM_VALUE_ID_INVALID};
+  if (exchange_kind == LOOM_AMDGPU_CROSSLANE_PERMLANEX16) {
+    IREE_RETURN_IF_ERROR(loom_amdgpu_emit_permlanex16_selectors(
+        context, source_op, &permlanex16_selectors));
+  }
   for (uint16_t i = 0; i < plan->source_register_count; ++i) {
+    if (exchange_kind == LOOM_AMDGPU_CROSSLANE_PERMLANEX16) {
+      IREE_RETURN_IF_ERROR(loom_amdgpu_emit_permlanex16_register(
+          context, source_op, &exchange_descriptor, &permlanex16_selectors,
+          source_registers[i], vgpr_type, &paired_registers[i]));
+      continue;
+    }
     IREE_RETURN_IF_ERROR(loom_amdgpu_emit_direct_crosslane_register(
-        context, source_op, &exchange_descriptor,
-        plan->strategy_payload.result_to_rhs.exchange.crosslane_kind,
+        context, source_op, &exchange_descriptor, exchange_kind,
         source_registers[i],
         plan->strategy_payload.result_to_rhs.exchange.immediate, vgpr_type,
         &paired_registers[i]));

@@ -71,6 +71,25 @@ low.func.def target<amdgpu.rdna3.core>(@rdna3_target) @rdna3_med3_numeric(%a: re
 
 // ====
 
+// RUN: emit amdgpu-assembly @cross_row_from_sgprs
+
+amdgpu.target<gfx1151> @target
+
+low.func.def target<amdgpu.gfx11.generic.core>(@target) @cross_row_from_sgprs(%value: reg<amdgpu.vgpr>, %address: reg<amdgpu.vgpr>, %output: reg<amdgpu.sgpr x2>, %low: reg<amdgpu.sgpr>, %high: reg<amdgpu.sgpr>) asm {
+  %shuffled = v_permlanex16_b32 %value, %low, %high
+  global_store_b32_saddr %address, %shuffled, %output
+  return
+}
+
+// ----
+  v_permlanex16_b32 v0, v0, s0, s1
+  global_store_b32 v1, v0, s[2:3] offset:0
+  s_waitcnt_vscnt vscnt(0)
+  s_endpgm
+
+// ====
+
+
 // RUN: emit amdgpu-assembly @rdna4_med3_numeric
 
 amdgpu.target<gfx1200> @rdna4_target

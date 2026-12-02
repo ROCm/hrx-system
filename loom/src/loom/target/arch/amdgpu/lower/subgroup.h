@@ -27,6 +27,15 @@ bool loom_amdgpu_select_direct_xor_lane_recipe(
     const loom_low_descriptor_set_t* descriptor_set, uint32_t width,
     uint32_t lane_xor, loom_amdgpu_direct_xor_lane_recipe_t* out_recipe);
 
+// Selects the cheapest direct exchange for |lane_xor| within aligned
+// |width|-lane groups of a |wavefront_size|-lane subgroup. Prefers the VALU
+// row-pair exchange for a wave32 lane XOR 16 over the LDS crossbar and
+// otherwise returns the loom_amdgpu_select_direct_xor_lane_recipe result.
+bool loom_amdgpu_select_subgroup_xor_lane_recipe(
+    const loom_low_descriptor_set_t* descriptor_set, uint32_t wavefront_size,
+    uint32_t width, uint32_t lane_xor,
+    loom_amdgpu_direct_xor_lane_recipe_t* out_recipe);
+
 // Emits one ds_bpermute_b32 cross-lane read for a 32-bit payload register.
 iree_status_t loom_amdgpu_emit_subgroup_bpermute_register(
     loom_low_lower_context_t* context, const loom_op_t* source_op,
@@ -48,6 +57,29 @@ iree_status_t loom_amdgpu_emit_subgroup_readlane_sgpr_register(
     const loom_low_lower_resolved_descriptor_t* descriptor,
     loom_value_id_t source_value, loom_value_id_t source_lane,
     loom_type_t result_type, loom_value_id_t* out_low_result);
+
+// SGPR lane-select words of one v_permlanex16_b32 lane exchange, shared by
+// every payload register of the operation being lowered.
+typedef struct loom_amdgpu_permlanex16_selectors_t {
+  // Selector for lanes 0-7 of each row.
+  loom_value_id_t low;
+  // Selector for lanes 8-15 of each row.
+  loom_value_id_t high;
+} loom_amdgpu_permlanex16_selectors_t;
+
+// Materializes the identity selectors of a lane XOR 16 exchange in SGPRs.
+iree_status_t loom_amdgpu_emit_permlanex16_selectors(
+    loom_low_lower_context_t* context, const loom_op_t* source_op,
+    loom_amdgpu_permlanex16_selectors_t* out_selectors);
+
+// Emits one v_permlanex16_b32 lane XOR 16 exchange for a 32-bit payload
+// register.
+iree_status_t loom_amdgpu_emit_permlanex16_register(
+    loom_low_lower_context_t* context, const loom_op_t* source_op,
+    const loom_low_lower_resolved_descriptor_t* descriptor,
+    const loom_amdgpu_permlanex16_selectors_t* selectors,
+    loom_value_id_t low_source_value, loom_type_t lane_type,
+    loom_value_id_t* out_low_result);
 
 // Emits one direct DPP or DS swizzle cross-lane read for a 32-bit payload
 // register.
