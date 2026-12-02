@@ -121,6 +121,12 @@ iree_status_t loom_runtime_program_service_signature(
     const loom_model_component_t* component, iree_string_view_t role,
     iree_allocator_t host_allocator, iree_vm_module_signature_t* out_signature);
 
+// Reads a linked service role's signature using its retained namespace.
+// The returned argument and result tables borrow the program's module.
+iree_status_t loom_runtime_program_lookup_service_signature(
+    loom_runtime_program_t* program, iree_string_view_t role,
+    iree_vm_module_signature_t* out_signature);
+
 // Resolves an exact authored export without invoking it.
 iree_status_t loom_runtime_program_lookup(loom_runtime_program_t* program,
                                           iree_string_view_t name,
