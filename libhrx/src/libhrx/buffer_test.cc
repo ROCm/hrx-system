@@ -163,6 +163,29 @@ TEST_F(CpuBufferTest, PublicConstructionPreservesNativePointerAccess) {
   }
 }
 
+TEST_F(CpuBufferTest, AllocationFailureLeavesTheStreamUsable) {
+  // No host can back this request; the allocation fails after it was queued.
+  hrx_buffer_t buffer = nullptr;
+  hrx_status_t status =
+      hrx_buffer_allocate(stream_, size_t{1} << 46, HRX_MEMORY_TYPE_HOST_LOCAL,
+                          HRX_BUFFER_USAGE_DEFAULT, &buffer);
+  EXPECT_EQ(HRX_STATUS_OUT_OF_MEMORY, hrx_status_code(status));
+  hrx_status_ignore(status);
+  EXPECT_EQ(nullptr, buffer);
+
+  // The failure belongs to that request only: the same stream still allocates
+  // and executes work.
+  IREE_ASSERT_OK(hrx_status_to_iree(hrx_buffer_allocate(
+      stream_, 64, HRX_MEMORY_TYPE_HOST_LOCAL | HRX_MEMORY_TYPE_DEVICE_VISIBLE,
+      HRX_BUFFER_USAGE_DEFAULT | HRX_BUFFER_USAGE_MAPPING_SCOPED, &buffer)));
+  const uint8_t pattern = 0x5A;
+  IREE_ASSERT_OK(hrx_status_to_iree(hrx_stream_fill_buffer_linear(
+      stream_, buffer, 0, 64, &pattern, sizeof(pattern))));
+  IREE_ASSERT_OK(
+      hrx_status_to_iree(hrx_stream_synchronize(stream_, HRX_WAIT_FLAG_NONE)));
+  hrx_buffer_release(buffer);
+}
+
 TEST_F(CpuBufferTest, AddressesRequireAnExactPreparedScopeAndInterface) {
   hrx_buffer_t buffer = nullptr;
   IREE_ASSERT_OK(hrx_status_to_iree(
