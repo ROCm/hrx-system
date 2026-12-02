@@ -1029,6 +1029,17 @@ static iree_status_t loom_link_plan_select_global_reference(
                                  LOOM_ERR_SYMBOL_002, referenced_symbol->name);
   }
 
+  if (selected_symbol != referenced_symbol &&
+      iree_any_bit_set(referenced_symbol->flags,
+                       LOOM_LINK_SYMBOL_FLAG_CONFIG)) {
+    // A module can carry the same configuration default as another provider.
+    // Its body still refers to its own symbol ordinal. Keep both definitions
+    // so the linker can remap that use and merge their values and predicates.
+    IREE_RETURN_IF_ERROR(loom_link_plan_select_required_symbol_facets(
+        plan, options, referenced_symbol, request, cause,
+        /*out_new_symbol_plan_ordinal=*/NULL));
+  }
+
   iree_host_size_t selected_plan_ordinal =
       LOOM_LINK_MODULE_INDEX_INVALID_ORDINAL;
   const bool selected_is_declaration =
