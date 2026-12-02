@@ -129,10 +129,16 @@ shard set at all:
 "pools": {
   "shard.0": {"devices":["gpu0"],         "placement":{"device":"gpu0"}, "memory_bytes":"18gib"},
   "shard.1": {"devices":["gpu1"],         "placement":{"device":"gpu1"}, "memory_bytes":"18gib"},
-  "ring.0":  {"devices":["gpu0","gpu1"],  "placement":{"device":"gpu0"}, "memory_bytes":"256mib"},
-  "ring.1":  {"devices":["gpu0","gpu1"],  "placement":{"device":"gpu1"}, "memory_bytes":"256mib"}
+  "ring.0":  {"devices":["gpu0","gpu1"],  "placement":{"device":"gpu0"}, "pool_backing":"fixed", "uncached":true},
+  "ring.1":  {"devices":["gpu0","gpu1"],  "placement":{"device":"gpu1"}, "pool_backing":"fixed", "uncached":true}
 }
 ```
+
+On hardware whose system-scope release does not write back L2, a ring pool
+must also declare `"uncached": true` with `"pool_backing": "fixed"` and no
+`memory_bytes`; uncached backing cannot be elastic and takes no physical
+budget, and the configuration is rejected by pool name otherwise. A pool is not
+uncached merely because of its name.
 
 `ring_pool` is keyed `<prefix>.<index>` like the storage set, because each
 region still has to live in its own publisher's memory. Omitting it keeps the

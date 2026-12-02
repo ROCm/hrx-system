@@ -49,13 +49,14 @@ typedef struct loom_serve_device_configuration_fields_t {
   // Decoder owning storage for string values in one device or pool entry.
   loom_serve_device_configuration_parser_t* parser;
   // Decoded strings or raw JSON values; null data marks omission.
-  iree_string_view_t values[9];
+  iree_string_view_t values[10];
 } loom_serve_device_configuration_fields_t;
 
 static const char* const loom_serve_device_configuration_field_names[] = {
     "devices",           "pool_backing",      "weight_slab_bytes",
     "state_slab_bytes",  "memory_bytes",      "memory_prewarm_bytes",
-    "workspace_idle_ms", "parameter_idle_ms", "placement"};
+    "workspace_idle_ms", "parameter_idle_ms", "placement",
+    "uncached"};
 
 static iree_status_t loom_serve_device_configuration_field(
     void* self, iree_string_view_t key, iree_json_value_type_t type,
@@ -77,7 +78,9 @@ static iree_status_t loom_serve_device_configuration_field(
       (type == IREE_JSON_VALUE_TYPE_ARRAY && i == 0) ||
       (type == IREE_JSON_VALUE_TYPE_STRING && i > 0 && i < 6) ||
       (type == IREE_JSON_VALUE_TYPE_NUMBER && i >= 2 && i < 8) ||
-      (type == IREE_JSON_VALUE_TYPE_OBJECT && i == 8);
+      (type == IREE_JSON_VALUE_TYPE_OBJECT && i == 8) ||
+      (i == 9 && (type == IREE_JSON_VALUE_TYPE_TRUE ||
+                  type == IREE_JSON_VALUE_TYPE_FALSE));
   if (fields->values[i].data || !type_allowed) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "duplicate or wrongly typed pool field '%s'",
@@ -345,6 +348,24 @@ static iree_status_t loom_serve_device_configuration_pool(
   options->state_slab_size = (iree_device_size_t)numbers[1];
   options->memory_limit = numbers[2];
   options->memory_prewarm_bytes = numbers[3];
+  if (fields.values[9].data) {
+    IREE_RETURN_IF_ERROR(
+        iree_json_parse_bool(fields.values[9], &options->uncached));
+  }
+  if (options->uncached && options->elastic) {
+    return iree_make_status(
+        IREE_STATUS_INVALID_ARGUMENT,
+        "pool '%.*s' is uncached and requires \"pool_backing\":\"fixed\"; "
+        "elastic backing cannot be uncached",
+        (int)pool.binding.name.size, pool.binding.name.data);
+  }
+  if (options->uncached && options->memory_limit) {
+    return iree_make_status(
+        IREE_STATUS_INVALID_ARGUMENT,
+        "pool '%.*s' is uncached and cannot set memory_bytes; uncached "
+        "backing takes no physical budget",
+        (int)pool.binding.name.size, pool.binding.name.data);
+  }
   IREE_RETURN_IF_ERROR(loom_runtime_pool_options_validate(options));
   IREE_RETURN_IF_ERROR(iree_allocator_realloc_array(
       configuration->host_allocator, index + 1, sizeof(*configuration->pools),

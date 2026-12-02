@@ -49,7 +49,11 @@ typedef struct loom_serve_device_configuration_t {
 // Parses independent nonempty "devices" and "pools" maps. Device entries
 // contain a HAL "uri". Pool entries name a nonempty "devices" array and support
 // pool_backing, weight_slab_bytes, state_slab_bytes, memory_bytes,
-// memory_prewarm_bytes, workspace_idle_ms, parameter_idle_ms, and placement.
+// memory_prewarm_bytes, workspace_idle_ms, parameter_idle_ms, placement, and
+// the boolean uncached. "uncached":true requires dispatch access to uncached
+// memory, for pools whose published data must be visible to a system-scope
+// acquire without an L2 write-back; it needs "pool_backing":"fixed" and no
+// memory_bytes, and is rejected at parse time otherwise.
 // Placement takes one selector: {"device":"key"} names a device's allocation
 // domain, or {"host_numa":N} names an OS NUMA node. Device keys
 // resolve independently of consumer membership; the sealed group later resolves

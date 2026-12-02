@@ -430,7 +430,7 @@ typedef struct loom_runtime_device_group_qualification_t {
 static iree_status_t loom_runtime_device_group_qualify(
     loom_runtime_device_group_t* group, loom_runtime_pool_binding_t binding,
     iree_hal_asan_pool_options_t requested_asan,
-    loom_runtime_pool_placement_t placement,
+    loom_runtime_pool_placement_t placement, bool uncached,
     loom_runtime_device_group_qualification_t* out_qualification) {
   memset(out_qualification, 0, sizeof(*out_qualification));
   out_qualification->scope.families = out_qualification->families;
@@ -466,10 +466,8 @@ static iree_status_t loom_runtime_device_group_qualify(
             .usage = IREE_HAL_BUFFER_USAGE_STORAGE |
                      IREE_HAL_BUFFER_USAGE_TRANSFER |
                      IREE_HAL_BUFFER_USAGE_DISPATCH_INDIRECT_PARAMETERS,
-            .requirements = iree_string_view_starts_with(binding.name,
-                                                         IREE_SV("ring"))
-                                ? IREE_HAL_POOL_ACCESS_REQUIRE_UNCACHED
-                                : 0,
+            .requirements =
+                uncached ? IREE_HAL_POOL_ACCESS_REQUIRE_UNCACHED : 0,
         };
     if (dispatch != transfer) {
       out_qualification->families[out_qualification->scope.family_count++] =
@@ -622,7 +620,8 @@ iree_status_t loom_runtime_device_group_create_pool(
       loom_runtime_device_group_validate_binding(group, binding));
   loom_runtime_device_group_qualification_t qualification;
   IREE_RETURN_IF_ERROR(loom_runtime_device_group_qualify(
-      group, binding, options->asan, options->placement, &qualification));
+      group, binding, options->asan, options->placement, options->uncached,
+      &qualification));
   return loom_runtime_device_group_publish_pool(group, binding, options,
                                                 &qualification, out_pool);
 }

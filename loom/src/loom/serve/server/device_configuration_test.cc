@@ -316,6 +316,32 @@ TEST_F(DeviceConfigurationTest, ByteSizeStringsDecodeToExactCounts) {
   EXPECT_EQ(configuration_.pools[0].options.state_slab_size, 4096u);
 }
 
+TEST_F(DeviceConfigurationTest, UncachedDefaultsToFalseAndParsesWithFixedBacking) {
+  IREE_ASSERT_OK(ParsePool(R"("devices":["gpu"])"));
+  EXPECT_FALSE(configuration_.pools[0].options.uncached);
+  IREE_ASSERT_OK(
+      ParsePool(R"("devices":["gpu"],"pool_backing":"fixed","uncached":true)"));
+  EXPECT_TRUE(configuration_.pools[0].options.uncached);
+  IREE_ASSERT_OK(ParsePool(
+      R"("devices":["gpu"],"pool_backing":"fixed","uncached":false)"));
+  EXPECT_FALSE(configuration_.pools[0].options.uncached);
+}
+
+TEST_F(DeviceConfigurationTest, UncachedRejectsElasticBackingAndBudgetByName) {
+  for (const char* fields :
+       {R"("devices":["gpu"],"uncached":true)",
+        R"("devices":["gpu"],"pool_backing":"elastic","uncached":true)",
+        R"("devices":["gpu"],"pool_backing":"fixed","uncached":true,
+           "memory_bytes":"1mib")",
+        R"("devices":["gpu"],"pool_backing":"fixed","uncached":"true")"}) {
+    SCOPED_TRACE(fields);
+    const iree::Status status(ParsePool(fields));
+    EXPECT_EQ(status.code(), iree::StatusCode::kInvalidArgument);
+    EXPECT_NE(status.ToString().find("agents"), std::string::npos);
+    ExpectEmpty();
+  }
+}
+
 TEST_F(DeviceConfigurationTest, ByteSizeErrorsNamePoolAndField) {
   const iree::Status status(
       ParsePool(R"("devices":["gpu"],"memory_bytes":"123fb")"));
