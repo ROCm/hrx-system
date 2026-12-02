@@ -15,6 +15,19 @@ extern "C" {
 
 struct iree_hal_amd_gpu_pm4_queue_t;
 
+// Minimum alignment of every independently published argument record. Shaders
+// fetch arguments through GPU caches in whole 128-byte granules, and a piece
+// without an execution join can still be fetching its granules while a later
+// piece's ACQUIRE_MEM runs: the acquire performs cache work without waiting
+// for running shaders. A later record sharing such a granule can then be read
+// as the bytes it held before the host wrote that record. Records therefore
+// own distinct granules, as AQL's IREE_HAL_AMD_GPU_AQL_ARGUMENT_ALIGNMENT and
+// libamdf's FRESH_KERNARG_ACQUIRE contract require, and a granule is reused
+// only after its previous reader retires. Larger ABI alignments remain
+// authoritative. Padding separates reservations but is never written or
+// included in the kernel ABI.
+enum { IREE_HAL_AMD_GPU_PM4_ARGUMENT_ALIGNMENT = 128 };
+
 // A publication either transfers its admitted ownership or retains a precise
 // unmet resource demand. Accepted work transfers to the retirement owner.
 typedef enum iree_hal_amd_gpu_pm4_publication_result_e {
