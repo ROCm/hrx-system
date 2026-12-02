@@ -7,6 +7,7 @@
 #include "loom/serve/server/model_registration.h"
 
 #include "loom/runtime/storage/memory.h"
+#include "loom/runtime/storage/spill_file.h"
 #include "loom/runtime/wake.h"
 #include "loom/serve/service/finite/http.h"
 #include "loom/serve/service/image/model.h"
@@ -1832,6 +1833,16 @@ static iree_status_t loom_serve_text_registration_create(
   loom_runtime_memory_pool_t* memory_pool = loom_runtime_pool_memory(pool);
   const uint64_t cache_limit_bytes =
       memory_pool ? loom_runtime_memory_pool_limit(memory_pool) : 0;
+  uint64_t host_memory_bytes = 0;
+  if (text->spill_directory.size && !text->spill_ram_bytes_set) {
+    IREE_RETURN_IF_ERROR(
+        loom_runtime_host_memory_query(&host_memory_bytes),
+        "unable to size the RAM tier; set 'spill_ram_bytes' explicitly");
+  }
+  loom_runtime_snapshot_store_options_t spill;
+  IREE_RETURN_IF_ERROR(loom_serve_text_configuration_resolve_spill(
+      text, configuration->name, configuration->shard_index, host_memory_bytes,
+      &spill));
   loom_serve_text_registration_t* registration = NULL;
   IREE_RETURN_IF_ERROR(iree_allocator_malloc(
       host_allocator, sizeof(*registration), (void**)&registration));
@@ -1881,6 +1892,7 @@ static iree_status_t loom_serve_text_registration_create(
       .shard_regions =
           sharded ? loom_serve_text_registration_shard_regions : NULL,
       .shard_user_data = registration,
+      .spill = spill,
       .cache = {.target_bytes =
                     text->cache_target_bytes == IREE_HOST_SIZE_MAX
                         ? loom_serve_text_cache_default_target(

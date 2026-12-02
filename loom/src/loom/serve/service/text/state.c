@@ -350,6 +350,9 @@ iree_status_t loom_serve_text_state_row_suspend(
   status =
       iree_status_join(status, loom_runtime_execution_drain(state->execution));
   if (iree_status_is_ok(status)) {
+    if (state->spill_store) {
+      loom_runtime_snapshot_park(state->spill_store, row->snapshot);
+    }
     loom_runtime_block_pool_release(&state->cache.pool, row->block_count,
                                     blocks);
     row->block_count = 0;
@@ -368,6 +371,7 @@ iree_status_t loom_serve_text_state_row_try_resume(
     return iree_ok_status();
   }
   loom_serve_text_state_t* state = row->owner;
+  IREE_RETURN_IF_ERROR(loom_runtime_snapshot_load(row->snapshot));
   const uint32_t needed = (uint32_t)iree_host_size_ceil_div(
       row->position, state->storage.block_size);
   bool available = false;
@@ -591,6 +595,9 @@ void loom_serve_text_state_checkpoint_complete_suspend(
     return;
   }
   loom_serve_text_state_t* state = checkpoint->owner;
+  if (state->spill_store) {
+    loom_runtime_snapshot_park(state->spill_store, checkpoint->snapshot);
+  }
   loom_runtime_block_pool_release(&state->cache.pool, checkpoint->block_count,
                                   checkpoint->blocks);
   checkpoint->block_count = 0;
@@ -624,6 +631,7 @@ static iree_status_t loom_serve_text_checkpoint_try_resume(
     const loom_serve_text_state_row_t* row, bool* out_resumed) {
   *out_resumed = false;
   loom_serve_text_state_t* state = checkpoint->owner;
+  IREE_RETURN_IF_ERROR(loom_runtime_snapshot_load(checkpoint->snapshot));
   const uint32_t needed = (uint32_t)iree_host_size_ceil_div(
       checkpoint->position, state->storage.block_size);
   bool available = false;
@@ -906,6 +914,9 @@ iree_status_t loom_serve_text_state_row_prepare_reserve(
                                        ? row->source_position
                                        : 0;
   const bool cold = checkpoint && checkpoint->snapshot;
+  if (cold) {
+    IREE_RETURN_IF_ERROR(loom_runtime_snapshot_load(checkpoint->snapshot));
+  }
   const bool pooled = state->cache.capacity != 0;
   const uint32_t prefix = pooled ? (uint32_t)iree_host_size_ceil_div(
                                        position, state->storage.block_size)

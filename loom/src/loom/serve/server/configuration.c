@@ -13,6 +13,7 @@
 #include "iree/base/internal/path.h"
 #include "iree/base/internal/unicode.h"
 #include "iree/io/file_contents.h"
+#include "loom/runtime/storage/spill_file.h"
 #include "loom/serve/service/text/cache_policy.h"
 #include "loom/service/kind.h"
 #include "loom/service/text/schedule.h"
@@ -392,6 +393,9 @@ typedef enum loom_serve_model_definition_field_e {
   DEFINITION_VARIANT_CAPACITY,
   DEFINITION_SPECIALIZATION_CACHE,
   DEFINITION_IMAGE,
+  DEFINITION_SPILL_DIRECTORY,
+  DEFINITION_SPILL_RAM_PERCENT,
+  DEFINITION_SPILL_RAM_BYTES,
 } loom_serve_model_definition_field_t;
 
 static iree_status_t loom_serve_model_configuration_text(
@@ -408,7 +412,8 @@ static iree_status_t loom_serve_model_configuration_text(
       .prefix_cache_capacity = encodes ? 0 : LOOM_SERVE_TEXT_CACHE_AUTOMATIC,
       .cache_target_bytes = IREE_HOST_SIZE_MAX,
       .max_tokens = encodes ? 0 : 512,
-      .continuation_epochs = 1};
+      .continuation_epochs = 1,
+      .spill_ram_percent = LOOM_SERVE_TEXT_SPILL_RAM_PERCENT_DEFAULT};
   if (!card) {
     IREE_RETURN_IF_ERROR(loom_serve_model_configuration_string(
         &fields[DEFINITION_WEIGHTS], host_allocator, &text->weights));
@@ -469,6 +474,25 @@ static iree_status_t loom_serve_model_configuration_text(
   IREE_RETURN_IF_ERROR(loom_serve_model_configuration_size(
       &fields[DEFINITION_CONTINUATION_EPOCHS], 1, 2,
       &text->continuation_epochs));
+  if (fields[DEFINITION_SPILL_DIRECTORY].value.data) {
+    IREE_RETURN_IF_ERROR(loom_serve_model_configuration_string(
+        &fields[DEFINITION_SPILL_DIRECTORY], host_allocator,
+        &text->spill_directory));
+  } else if (fields[DEFINITION_SPILL_RAM_PERCENT].value.data ||
+             fields[DEFINITION_SPILL_RAM_BYTES].value.data) {
+    return iree_make_status(
+        IREE_STATUS_INVALID_ARGUMENT,
+        "model fields 'spill_ram_percent' and 'spill_ram_bytes' require "
+        "'spill_directory'");
+  }
+  IREE_RETURN_IF_ERROR(loom_serve_model_configuration_size(
+      &fields[DEFINITION_SPILL_RAM_PERCENT], 0, 100, &text->spill_ram_percent));
+  iree_host_size_t spill_ram_bytes = 0;
+  IREE_RETURN_IF_ERROR(loom_serve_model_configuration_size(
+      &fields[DEFINITION_SPILL_RAM_BYTES], 0, IREE_HOST_SIZE_MAX,
+      &spill_ram_bytes));
+  text->spill_ram_bytes = spill_ram_bytes;
+  text->spill_ram_bytes_set = fields[DEFINITION_SPILL_RAM_BYTES].value.data;
   if (!pending && (text->prefill_capacity < text->draft_depth + 1 ||
                    (text->continuation_epochs == 2 && !text->draft_depth))) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
@@ -602,6 +626,15 @@ static iree_status_t loom_serve_model_configuration_definition_parse(
                                            (1u << LOOM_SERVICE_KIND_DECISION)},
       [DEFINITION_IMAGE] = {"image", IREE_JSON_VALUE_TYPE_OBJECT,
                             .kinds = (1u << LOOM_SERVICE_KIND_TEXT)},
+      [DEFINITION_SPILL_DIRECTORY] = {"spill_directory",
+                                      IREE_JSON_VALUE_TYPE_STRING,
+                                      .kinds = retained_kinds},
+      [DEFINITION_SPILL_RAM_PERCENT] = {"spill_ram_percent",
+                                        IREE_JSON_VALUE_TYPE_NUMBER,
+                                        .kinds = retained_kinds},
+      [DEFINITION_SPILL_RAM_BYTES] = {"spill_ram_bytes",
+                                      IREE_JSON_VALUE_TYPE_NUMBER,
+                                      .kinds = retained_kinds},
       [DEFINITION_SPECIALIZATION_CACHE] = {
           "specialization_cache", IREE_JSON_VALUE_TYPE_OBJECT,
           .kinds = (1u << LOOM_SERVICE_KIND_EMBEDDING) |
@@ -812,6 +845,8 @@ void loom_serve_model_configuration_deinitialize(
       model->kind == LOOM_SERVICE_KIND_SEQUENCE) {
     iree_allocator_free(host_allocator, (void*)model->text.weights.data);
     iree_allocator_free(host_allocator, (void*)model->text.tokenizer.data);
+    iree_allocator_free(host_allocator,
+                        (void*)model->text.spill_directory.data);
     iree_allocator_free(host_allocator, (void*)model->text.image.prepare.data);
     iree_allocator_free(host_allocator, (void*)model->text.image.control.data);
     iree_allocator_free(host_allocator, (void*)model->text.image.assets.data);
@@ -1219,5 +1254,31 @@ iree_status_t loom_serve_model_configuration_resolve_pool(
         (int)model->name.size, model->name.data);
   }
   *out_pool_index = index;
+  return iree_ok_status();
+}
+
+iree_status_t loom_serve_text_configuration_resolve_spill(
+    const loom_serve_text_configuration_t* text, iree_string_view_t name,
+    iree_host_size_t shard_index, uint64_t host_memory_bytes,
+    loom_runtime_snapshot_store_options_t* out_options) {
+  *out_options = (loom_runtime_snapshot_store_options_t){0};
+  if (!text->spill_directory.size) {
+    return iree_ok_status();
+  }
+  IREE_RETURN_IF_ERROR(
+      loom_runtime_spill_directory_validate(text->spill_directory));
+  const uint64_t reported_host_memory =
+      text->spill_ram_bytes_set ? 0 : host_memory_bytes;
+  uint64_t budget = 0;
+  IREE_RETURN_IF_ERROR(loom_runtime_spill_resolve_ram_budget(
+      (uint32_t)text->spill_ram_percent, text->spill_ram_bytes_set,
+      text->spill_ram_bytes, reported_host_memory, &budget));
+  *out_options = (loom_runtime_snapshot_store_options_t){
+      .directory = text->spill_directory,
+      .name = name,
+      .shard = (uint32_t)shard_index,
+      .ram_budget_bytes = budget,
+      .host_memory_bytes = reported_host_memory,
+  };
   return iree_ok_status();
 }

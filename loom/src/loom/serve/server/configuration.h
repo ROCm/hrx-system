@@ -10,6 +10,7 @@
 #include "loom/runtime/device/pool.h"
 #include "loom/runtime/program/sources.h"
 #include "loom/runtime/program/variant_pool.h"
+#include "loom/runtime/storage/snapshot.h"
 #include "loom/service/kind.h"
 
 #ifdef __cplusplus
@@ -35,6 +36,10 @@ typedef struct loom_serve_finite_component_configuration_t {
   // Idle request-code reuse, independent of checkpoint residency capacity.
   loom_runtime_variant_cache_options_t specialization_cache;
 } loom_serve_finite_component_configuration_t;
+
+// Share of host memory parked K/V may occupy before the oldest parks move to
+// the spill directory, when spill_ram_percent is not authored.
+#define LOOM_SERVE_TEXT_SPILL_RAM_PERCENT_DEFAULT 25
 
 typedef struct loom_serve_text_configuration_t {
   // Owned checkpoint file path.
@@ -63,6 +68,17 @@ typedef struct loom_serve_text_configuration_t {
   // Shared intermediate prefixes; zero disables and IREE_HOST_SIZE_MAX
   // requests automatic sizing, independently of the detached-history cache.
   iree_host_size_t prefix_cache_capacity;
+  // Owned existing writable directory for parked K/V files, or empty to keep
+  // every parked snapshot in host memory. Each process serving the same
+  // deployment name and shard needs its own directory.
+  iree_string_view_t spill_directory;
+  // Percent of host memory (0-100) parked K/V may occupy in RAM before the
+  // oldest parks are written to spill_directory. Ignored when
+  // spill_ram_bytes_set.
+  iree_host_size_t spill_ram_percent;
+  // Explicit RAM budget in bytes; overrides spill_ram_percent when set.
+  uint64_t spill_ram_bytes;
+  bool spill_ram_bytes_set;
   // Soft additional initial storage target for automatic counts, in bytes.
   // IREE_HOST_SIZE_MAX selects the default from the configured device budget.
   // Zero disables automatic counts without altering explicit endpoint counts.
@@ -253,6 +269,17 @@ iree_status_t loom_serve_model_configuration_resolve_pool(
     const loom_serve_model_configuration_t* model, iree_host_size_t pool_count,
     const loom_runtime_pool_binding_t* pools, iree_host_size_t device_index,
     iree_host_size_t* out_pool_index);
+
+// Resolves a text deployment's spill settings into the options of its snapshot
+// store. Without spill_directory the result is empty and nothing is checked.
+// Otherwise requires the directory to exist and be writable, and sets the RAM
+// budget to spill_ram_bytes when authored, else spill_ram_percent of
+// host_memory_bytes, which the caller reads from the operating system once and
+// may leave zero when spill_ram_bytes is authored. Call at registration.
+iree_status_t loom_serve_text_configuration_resolve_spill(
+    const loom_serve_text_configuration_t* text, iree_string_view_t name,
+    iree_host_size_t shard_index, uint64_t host_memory_bytes,
+    loom_runtime_snapshot_store_options_t* out_options);
 
 #ifdef __cplusplus
 }  // extern "C"

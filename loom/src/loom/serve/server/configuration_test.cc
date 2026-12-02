@@ -7,6 +7,7 @@
 #include "loom/serve/server/configuration.h"
 
 #include <algorithm>
+#include <filesystem>
 #include <string>
 
 #include "iree/io/file_contents.h"
@@ -347,6 +348,123 @@ TEST_F(ConfigurationTest, AdmissionIsAnIndependentRegistrationSetting) {
         Parse(Document("embedding", R"(,"assets":".")", field)));
     EXPECT_EQ(model_.name.data, nullptr);
   }
+}
+
+class SpillConfigurationTest : public ConfigurationTest {
+ protected:
+  void SetUp() override {
+    directory_ = std::filesystem::path(::testing::TempDir()) /
+                 "spill_configuration_test";
+    std::filesystem::remove_all(directory_);
+    std::filesystem::create_directories(directory_);
+  }
+
+  void TearDown() override {
+    ConfigurationTest::TearDown();
+    std::filesystem::remove_all(directory_);
+  }
+
+  std::string Fields(const std::string& extra = "") const {
+    return R"(,"spill_directory":")" + directory_.generic_string() + R"(")" +
+           extra;
+  }
+
+  iree_status_t Resolve(uint64_t host_memory_bytes,
+                        loom_runtime_snapshot_store_options_t* options) {
+    return loom_serve_text_configuration_resolve_spill(
+        &model_.text, model_.name, 3, host_memory_bytes, options);
+  }
+
+  std::filesystem::path directory_;
+};
+
+TEST_F(SpillConfigurationTest,
+       RamPercentDefaultsToTwentyFiveWithOnlyADirectory) {
+  IREE_ASSERT_OK(Parse(Text(Fields())));
+  EXPECT_EQ(model_.text.spill_ram_percent, 25u);
+  EXPECT_FALSE(model_.text.spill_ram_bytes_set);
+  loom_runtime_snapshot_store_options_t options;
+  IREE_ASSERT_OK(Resolve(4000000, &options));
+  EXPECT_EQ(options.ram_budget_bytes, 1000000u);
+  EXPECT_EQ(options.host_memory_bytes, 4000000u);
+  EXPECT_EQ(options.shard, 3u);
+  EXPECT_EQ(String(options.name), "scout");
+  EXPECT_EQ(String(options.directory), directory_.generic_string());
+}
+
+TEST_F(SpillConfigurationTest, AuthoredPercentScalesInjectedHostMemory) {
+  IREE_ASSERT_OK(Parse(Text(Fields(R"(,"spill_ram_percent":50)"))));
+  loom_runtime_snapshot_store_options_t options;
+  IREE_ASSERT_OK(Resolve(1000, &options));
+  EXPECT_EQ(options.ram_budget_bytes, 500u);
+}
+
+TEST_F(SpillConfigurationTest, ZeroAndHundredPercentAreAccepted) {
+  loom_runtime_snapshot_store_options_t options;
+  IREE_ASSERT_OK(Parse(Text(Fields(R"(,"spill_ram_percent":0)"))));
+  IREE_ASSERT_OK(Resolve(1000, &options));
+  EXPECT_EQ(options.ram_budget_bytes, 0u);
+  IREE_ASSERT_OK(Parse(Text(Fields(R"(,"spill_ram_percent":100)"))));
+  IREE_ASSERT_OK(Resolve(1000, &options));
+  EXPECT_EQ(options.ram_budget_bytes, 1000u);
+}
+
+TEST_F(SpillConfigurationTest, ByteBudgetOverridesPercent) {
+  IREE_ASSERT_OK(
+      Parse(Text(Fields(R"(,"spill_ram_percent":50,"spill_ram_bytes":777)"))));
+  loom_runtime_snapshot_store_options_t options;
+  IREE_ASSERT_OK(Resolve(1000, &options));
+  EXPECT_EQ(options.ram_budget_bytes, 777u);
+  EXPECT_EQ(options.host_memory_bytes, 0u);
+}
+
+TEST_F(SpillConfigurationTest, ByteBudgetNeedsNoHostMemory) {
+  IREE_ASSERT_OK(Parse(Text(Fields(R"(,"spill_ram_bytes":0)"))));
+  loom_runtime_snapshot_store_options_t options;
+  IREE_ASSERT_OK(Resolve(0, &options));
+  EXPECT_EQ(options.ram_budget_bytes, 0u);
+}
+
+TEST_F(SpillConfigurationTest, PercentAboveOneHundredIsRejected) {
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                        Parse(Text(Fields(R"(,"spill_ram_percent":101)"))));
+}
+
+TEST_F(SpillConfigurationTest, RamBudgetWithoutDirectoryNamesBothKeys) {
+  for (const char* field :
+       {R"(,"spill_ram_percent":10)", R"(,"spill_ram_bytes":1024)"}) {
+    const iree::Status status = iree::Status(Parse(Text(field)));
+    EXPECT_EQ(status.code(), iree::StatusCode::kInvalidArgument);
+    const std::string message = status.ToString();
+    EXPECT_NE(message.find("spill_ram_percent"), std::string::npos);
+    EXPECT_NE(message.find("spill_ram_bytes"), std::string::npos);
+    EXPECT_NE(message.find("spill_directory"), std::string::npos);
+  }
+}
+
+TEST_F(SpillConfigurationTest, WithoutDirectoryNothingIsResolvedOrChecked) {
+  IREE_ASSERT_OK(Parse(Text()));
+  loom_runtime_snapshot_store_options_t options;
+  IREE_ASSERT_OK(Resolve(0, &options));
+  EXPECT_EQ(options.directory.size, 0u);
+  EXPECT_EQ(options.ram_budget_bytes, 0u);
+}
+
+TEST_F(SpillConfigurationTest, MissingDirectoryIsRejectedAtRegistration) {
+  std::filesystem::remove_all(directory_);
+  IREE_ASSERT_OK(Parse(Text(Fields())));
+  loom_runtime_snapshot_store_options_t options;
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_NOT_FOUND, Resolve(1000, &options));
+}
+
+TEST_F(SpillConfigurationTest, UnknownHostMemoryRequiresAByteBudget) {
+  IREE_ASSERT_OK(Parse(Text(Fields())));
+  loom_runtime_snapshot_store_options_t options;
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_FAILED_PRECONDITION, Resolve(0, &options));
+}
+
+TEST_F(SpillConfigurationTest, SettingsApplyOnlyToRetainedKinds) {
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT, Parse(Image(Fields())));
 }
 
 TEST_F(ConfigurationTest, OptionalImageOwnsItsRootsAndOptions) {

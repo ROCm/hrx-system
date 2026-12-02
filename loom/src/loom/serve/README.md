@@ -186,3 +186,58 @@ Physical CPU, AMDGPU, Vulkan and XDNA test registrations live with target
 tooling. Source-model integration suites are compiled once beside their service
 owners; provider tests link those suites without acquiring private headers.
 Execution facilities have no transport, service, or learned-model dependency.
+
+## Parked K/V spill
+
+A text or sequence deployment can keep parked K/V in two tiers. Suspending a row
+or an explicit checkpoint stores a host snapshot, and a deployment that sets
+`spill_directory` bounds how much of that snapshot memory stays in RAM. Past the
+budget the snapshot that was parked earliest and is still in RAM is written to a
+file in the directory and its host copy is freed. Eviction is strictly first in,
+first out by park time, not by access. A snapshot read back from disk re-enters
+RAM as the newest park, which can push older ones out in turn. A snapshot larger
+than the whole budget goes straight to disk.
+
+Deployment settings, beside `pending_requests` and `rows`:
+
+- `spill_directory`: an existing writable directory. Absent keeps every parked
+  snapshot in host memory, exactly as before. Registration rejects a directory
+  that does not exist or cannot be written.
+- `spill_ram_percent`: 0-100, default 25. Share of host memory the parked
+  snapshots of this deployment may occupy. 100 never writes a file; 0 writes
+  every park. The default leaves room for a second serving process on the same
+  machine to take its own quarter.
+- `spill_ram_bytes`: an absolute RAM budget that overrides the percentage.
+
+The percentage applies to the host's total memory (`MemTotal` in
+`/proc/meminfo`), read once when the deployment registers. `MemAvailable` was
+not used because it shrinks as other processes start, so two processes sharing a
+machine would resolve different budgets depending on start order. Where the host
+size cannot be read, set `spill_ram_bytes`. Setting either RAM key without
+`spill_directory` is a configuration error.
+
+Each file holds a header (magic, version, generation, byte length, FNV-1a
+checksum) and the payload. A read verifies all of them, so a truncated,
+extended, mislabeled or corrupt file fails that wake with a data-loss error and
+no other snapshot is affected. Files are named from the deployment name, shard
+index, process id and a per-store generation, so shards and processes sharing a
+directory do not collide. Files are removed when the snapshot is released, when
+the model retires, and at startup for the same deployment shard when the process
+that wrote them is gone. Two live processes must not use the same deployment
+name and shard against one directory. The files are a local cache of parked
+state, not durable storage.
+
+Every shard writes and reads only its own files. A restore returns each card's
+own shard of K/V; it does not coordinate across cards. Sharded rings keep rows
+in step across cards, so a restore is only correct if every shard of the ring
+parks and wakes the same row at the same position. Wake loads the file before it
+claims any device state, so a failed read leaves the row suspended.
+
+Tier accounting (bytes and counts per tier, spills, restores, spill failures,
+the effective RAM budget and the host memory it was derived from) is available
+from `loom_serve_text_model_spill_stats`.
+
+[`spill_policy`](../runtime/storage/spill_policy.h) also holds pure policies for
+choosing device-resident victims to make room, anti-thrash residency, and the
+restore-versus-recompute decision. They are tested but not yet called by the
+serving path.

@@ -16,6 +16,7 @@
 #include "loom/runtime/program/sources.h"
 #include "loom/runtime/program/variant_pool.h"
 #include "loom/runtime/storage/memory.h"
+#include "loom/runtime/storage/snapshot.h"
 #include "loom/serve/service/text/cache_policy.h"
 #include "loom/serve/service/text/capture.h"
 #include "loom/serve/service/text/chat.h"
@@ -179,6 +180,10 @@ typedef struct loom_serve_text_options_t {
                                  iree_hal_buffer_t** out_flags);
   // Borrowed payload for the call above, outliving terminal advance.
   void* shard_user_data;
+  // Two-tier home for parked row and checkpoint snapshots. An empty directory
+  // keeps every parked snapshot in host memory. Strings are borrowed through
+  // load completion; the store belongs to this model's shard alone.
+  loom_runtime_snapshot_store_options_t spill;
 } loom_serve_text_options_t;
 
 // Cold declaration ordinals a tensor-parallel text model program publishes, in
@@ -842,6 +847,13 @@ iree_host_size_t loom_serve_text_checkpoint_suspended_bytes(
 // the serialized completed-call boundary; walks the fixed endpoint table.
 iree_host_size_t loom_serve_text_model_checkpoint_suspended_bytes(
     const loom_serve_text_model_t* model);
+
+// Exact tier accounting of the parked snapshots of this model. Returns false
+// and zeroes the result when no spill directory is configured. Cold
+// observation query at the serialized completed-call boundary.
+bool loom_serve_text_model_spill_stats(
+    const loom_serve_text_model_t* model,
+    loom_runtime_snapshot_store_stats_t* out_stats);
 
 // Captures an idle row's retained private/target/draft state into one DRAM
 // image, then returns its physical block IDs. Host frontier, pending prediction
