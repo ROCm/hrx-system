@@ -38,6 +38,8 @@ struct loom_serve_image_model_t {
   uint32_t command_quantum;
   // Immutable tokenizer reused by each independent request encoder.
   loom_runtime_tokenizer_t* tokenizer;
+  bool reference_image;
+  loom_runtime_tokenizer_t* secondary_tokenizer;
   // Borrowed execution device, outliving the model.
   loom_runtime_device_t* owner;
   // Borrowed storage and residency owner, independent of execution placement.
@@ -204,6 +206,7 @@ static iree_status_t loom_serve_image_model_destroy_resources(
     iree_allocator_free(model->host_allocator, (void*)model->name.data);
     loom_runtime_jit_release(model->jit);
     loom_runtime_tokenizer_release(model->tokenizer);
+    loom_runtime_tokenizer_release(model->secondary_tokenizer);
     iree_allocator_free(model->host_allocator, model->output.data);
     iree_allocator_free(model->host_allocator, model);
   }
@@ -426,10 +429,12 @@ static iree_status_t loom_serve_image_create_control(
     iree_vm_module_retain(model->control.runner);
   }
   if (iree_status_is_ok(status)) {
-    status = loom_runtime_input_module_create(
-        model->control.environment,
-        loom_runtime_tokenizer_value(model->tokenizer), host_allocator,
-        &native_modules[1]);
+    status = loom_runtime_input_module_create_dual(
+        model->control.environment, loom_runtime_tokenizer_value(model->tokenizer),
+        model->secondary_tokenizer
+            ? loom_runtime_tokenizer_value(model->secondary_tokenizer)
+            : NULL,
+        host_allocator, &native_modules[1]);
   }
   if (iree_status_is_ok(status)) {
     status = loom_runtime_json_module_create(
@@ -476,7 +481,7 @@ static iree_status_t loom_serve_image_create_control(
       .kind = IREE_VM_SIGNATURE_TYPE_KIND_SCALAR,
       .value.scalar = IREE_VM_SCALAR_TYPE_I64};
   const iree_vm_signature_type_t request_arguments[] = {buffer, i64, i64,
-                                                        buffer, i64, buffer};
+                                                        buffer, i64, buffer, buffer};
   const iree_vm_signature_type_t request_results[] = {buffer, i64, i64};
   const iree_vm_signature_type_t batch_arguments[] = {buffer, buffer, buffer,
                                                       buffer};
@@ -484,8 +489,8 @@ static iree_status_t loom_serve_image_create_control(
   const iree_vm_signature_type_t generate_arguments[] = {
       i32, i32, i32, i64, device_buffer, device_buffer, device_buffer};
   const loom_runtime_program_binding_t bindings[] = {
-      {IREE_SVL("prepare_request"),
-       {request_arguments, IREE_ARRAYSIZE(request_arguments)},
+      {model->reference_image ? IREE_SV("prepare_image_request") : IREE_SV("prepare_request"),
+       {request_arguments, model->reference_image ? 7u : 6u},
        {request_results, IREE_ARRAYSIZE(request_results)},
        &model->control.prepare_request},
       {IREE_SVL("prepare_batch"),
@@ -601,6 +606,7 @@ struct loom_serve_image_load_t {
   iree_status_t task_status;
   // Tokenizer construction overlaps control/native compilation and indexing.
   loom_runtime_tokenizer_load_t* tokenizer_load;
+  loom_runtime_tokenizer_load_t* secondary_load;
   // Terminal outcome retained until tokenizer and backing ownership retire.
   iree_status_t terminal_status;
   // Completion publication shared with workers; owner consumes under mutex.
@@ -638,6 +644,14 @@ static iree_status_t loom_serve_image_load_prepare(
   IREE_RETURN_IF_ERROR(
       loom_serve_image_prepare(model, &load->options, load->event.wake,
                                load->event.user_data, &load->tokenizer_load));
+  if (!iree_string_view_is_empty(load->options.secondary_tokenizer)) {
+    IREE_RETURN_IF_ERROR(loom_runtime_tokenizer_load_start(
+        loom_runtime_device_tokenizer_cache(model->owner),
+        loom_runtime_host_compiler_sink(loom_runtime_device_host(model->owner)),
+        &load->options.sources, load->options.checkpoint_directory,
+        load->options.secondary_tokenizer, load->event.wake,
+        load->event.user_data, host_allocator, &load->secondary_load));
+  }
   for (iree_host_size_t i = 0; i < model->stages.count; ++i) {
     if (loom_runtime_preparation_stage(model->preparation, i)->kind !=
         LOOM_RUNTIME_PREPARATION_STAGE_COMMAND) {
@@ -664,7 +678,7 @@ static iree_status_t loom_serve_image_load_prepare(
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "image parameter arenas require a binding entry");
   }
-  const iree_string_view_t roles[] = {IREE_SVL("prepare_request"),
+  const iree_string_view_t roles[] = {model->reference_image ? IREE_SV("prepare_image_request") : IREE_SV("prepare_request"),
                                       IREE_SVL("prepare_batch"),
                                       IREE_SVL("generate")};
   const iree_string_view_list_t additional_roots = {
@@ -729,6 +743,7 @@ iree_status_t loom_serve_image_load_allocate(
   iree_status_t status = iree_allocator_malloc(
       host_allocator, sizeof(*load->model), (void**)&load->model);
   if (iree_status_is_ok(status)) {
+    load->model->reference_image = options->reference_image;
     load->model->host_allocator = host_allocator;
     load->model->owner = device;
     load->model->pool = pool;
@@ -813,7 +828,10 @@ iree_status_t loom_serve_image_load_advance(loom_serve_image_load_t* load,
         break;
       case IMAGE_LOAD_LINK:
         if (!loom_runtime_tokenizer_load_take(&load->tokenizer_load, &status,
-                                              &model->tokenizer)) {
+                                              &model->tokenizer) ||
+            !loom_runtime_tokenizer_load_take(&load->secondary_load, &status,
+                                              &model->secondary_tokenizer)) {
+          load->terminal_status = status;
           return iree_ok_status();
         }
         if (iree_status_is_ok(status)) {
@@ -834,8 +852,10 @@ iree_status_t loom_serve_image_load_advance(loom_serve_image_load_t* load,
     load->phase = IMAGE_LOAD_COMPLETE;
   }
   if (load->phase == IMAGE_LOAD_COMPLETE &&
-      !loom_runtime_tokenizer_load_take(&load->tokenizer_load, &status,
-                                        &model->tokenizer)) {
+      (!loom_runtime_tokenizer_load_take(&load->tokenizer_load, &status,
+                                         &model->tokenizer) ||
+       !loom_runtime_tokenizer_load_take(&load->secondary_load, &status,
+                                         &model->secondary_tokenizer))) {
     load->terminal_status = status;
     return iree_ok_status();
   }
@@ -942,7 +962,19 @@ iree_status_t loom_serve_image_model_prepare_request(
     iree_vm_buffer_release(text);
     return status;
   }
-  iree_vm_variant_t arguments[] = {
+  iree_vm_buffer_t* image = NULL;
+  if (model->reference_image) {
+    iree_string_view_t bytes = iree_string_builder_view(&request->image);
+    status = iree_vm_buffer_wrap(IREE_VM_BUFFER_ACCESS_FLAG_READ,
+          iree_make_byte_span((void*)bytes.data, bytes.size),
+          iree_vm_buffer_release_callback_null(), model->host_allocator, &image);
+    if (!iree_status_is_ok(status)) {
+      iree_vm_buffer_release(text);
+      iree_vm_buffer_release(loras);
+      return status;
+    }
+  }
+  iree_vm_variant_t arguments[7] = {
       iree_vm_buffer_variant_from_ptr_borrowed(&model->control.vm_types,
                                                model->control.state),
       iree_vm_variant_from_i64(request->height),
@@ -951,11 +983,12 @@ iree_status_t loom_serve_image_model_prepare_request(
       iree_vm_variant_from_i64((int64_t)request->seed),
       iree_vm_buffer_variant_from_ptr_move(&model->control.vm_types, &loras),
   };
+  if (image) arguments[6] = iree_vm_buffer_variant_from_ptr_move(&model->control.vm_types, &image);
   iree_vm_variant_t results[3] = {0};
   status =
       iree_vm_invoke(loom_runtime_program_invocation(model->control.program),
                      model->control.prepare_request,
-                     iree_vm_variant_span_from_array(arguments),
+                     (iree_vm_variant_span_t){arguments, model->reference_image ? 7u : 6u},
                      iree_vm_variant_span_from_array(results));
   iree_vm_buffer_t* bytes = NULL;
   int64_t units = 0;

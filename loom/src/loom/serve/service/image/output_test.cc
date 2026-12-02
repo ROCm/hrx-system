@@ -126,4 +126,13 @@ TEST(ImageOutputTest, RejectsInvalidShapeAndDeviceOutput) {
   }
 }
 
+TEST(VideoOutputTest, CountsRgbaFramesAndMonoSamples) {
+  iree_host_size_t size = 0;
+  IREE_ASSERT_OK(loom_serve_video_size(7, 5, 3, 960, &size));
+  EXPECT_EQ(size, 2340u);
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                        loom_serve_video_size(32767, 32767, 65535, 0, &size));
+  EXPECT_EQ(size, 0u);
+}
+
 }  // namespace

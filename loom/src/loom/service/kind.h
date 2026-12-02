@@ -24,7 +24,13 @@ typedef enum loom_service_kind_e {
   LOOM_SERVICE_KIND_RECOGNITION = 6,
   LOOM_SERVICE_KIND_ACTIVITY = 7,
   LOOM_SERVICE_KIND_SEQUENCE = 8,
+  LOOM_SERVICE_KIND_VIDEO = 9,
 } loom_service_kind_t;
+
+// Staged visual services share command submission and cohort scheduling.
+static inline bool loom_service_kind_is_visual(loom_service_kind_t kind) {
+  return kind == LOOM_SERVICE_KIND_IMAGE || kind == LOOM_SERVICE_KIND_VIDEO;
+}
 
 // Parses an exact deployment spelling. Failure leaves out_kind unchanged.
 bool loom_service_kind_parse(iree_string_view_t value,

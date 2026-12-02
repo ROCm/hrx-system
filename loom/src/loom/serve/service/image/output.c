@@ -116,3 +116,116 @@ iree_status_t loom_serve_image_encode_rgba8_png(uint32_t width, uint32_t height,
   *out_png = iree_make_byte_span(png, encoded_length);
   return iree_ok_status();
 }
+
+// RIFF chunks use little-endian integers. All payloads written below are even.
+static void video_le32(uint8_t* p, uint32_t value) {
+  for (int i = 0; i < 4; ++i) p[i] = (uint8_t)(value >> (8 * i));
+}
+static uint8_t* video_chunk(uint8_t* p, const char* tag, uint32_t size) {
+  memcpy(p, tag, 4);
+  video_le32(p + 4, size);
+  return p + 8;
+}
+static uint8_t* video_list(uint8_t* p, const char* tag, uint32_t size) {
+  p = video_chunk(p, "LIST", size);
+  memcpy(p, tag, 4);
+  return p + 4;
+}
+
+iree_status_t loom_serve_video_size(uint32_t width, uint32_t height,
+                                   uint32_t frames, uint32_t samples,
+                                   iree_host_size_t* out_length) {
+  *out_length = 0;
+  if (!width || !height || !frames || width > INT16_MAX || height > INT16_MAX ||
+      frames > UINT16_MAX) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT, "unsupported AVI geometry");
+  }
+  uint64_t raw = (uint64_t)width * height * frames * 4 + (uint64_t)samples * 2;
+  if (raw + (uint64_t)frames * 16 + 512 > INT32_MAX) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT, "clip exceeds AVI size limit");
+  }
+  *out_length = (iree_host_size_t)raw;
+  return iree_ok_status();
+}
+
+static uint8_t* video_stream(uint8_t* cursor, bool audio, uint32_t rate,
+                             uint32_t length, uint32_t width, uint32_t height) {
+  uint32_t format_size = audio ? 16 : 40;
+  cursor = video_list(cursor, "strl", 4 + 64 + 8 + format_size);
+  uint8_t* stream = video_chunk(cursor, "strh", 56);
+  memcpy(stream, audio ? "auds" : "vidsDIB ", audio ? 4 : 8);
+  video_le32(stream + 20, 1);
+  video_le32(stream + 24, rate);
+  video_le32(stream + 32, length);
+  video_le32(stream + 40, UINT32_MAX);
+  video_le32(stream + 44, audio ? 2 : 0);
+  if (!audio) video_le32(stream + 52, width | (height << 16));
+  uint8_t* fmt = video_chunk(stream + 56, "strf", format_size);
+  if (audio) {
+    video_le32(fmt, 1 | (1u << 16));  // PCM, mono
+    video_le32(fmt + 4, rate);
+    video_le32(fmt + 8, rate * 2);
+    video_le32(fmt + 12, 2 | (16u << 16));
+  } else {
+    video_le32(fmt, 40);
+    video_le32(fmt + 4, width);
+    video_le32(fmt + 8, height);
+    video_le32(fmt + 12, 1 | (32u << 16));  // One plane, 32-bit BGRX.
+    video_le32(fmt + 20, width * height * 4);
+  }
+  return fmt + format_size;
+}
+
+iree_status_t loom_serve_video_encode_avi(
+    uint32_t width, uint32_t height, uint32_t frames, uint32_t fps,
+    uint32_t rate, uint32_t samples, iree_const_byte_span_t raw,
+    iree_allocator_t allocator, iree_byte_span_t* output) {
+  *output = iree_byte_span_empty();
+  iree_host_size_t raw_size = 0;
+  IREE_RETURN_IF_ERROR(loom_serve_video_size(width, height, frames, samples, &raw_size));
+  if (raw.data_length != raw_size || !fps || fps > 1000 ||
+      rate > 384000 || (!rate != !samples)) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT, "invalid video timing or clip buffer");
+  }
+  uint32_t header = 4 + 64 + 124 + (samples ? 100 : 0);
+  uint32_t movie = 4 + raw_size + frames * (samples ? 16 : 8);
+  uint32_t total = 12 + 8 + header + 8 + movie;
+  uint8_t* data = NULL;
+  IREE_RETURN_IF_ERROR(iree_allocator_malloc(allocator, total, (void**)&data));
+  uint8_t* cursor = video_chunk(data, "RIFF", total - 8);
+  memcpy(cursor, "AVI ", 4);
+  cursor = video_list(cursor + 4, "hdrl", header);
+  uint8_t* main = video_chunk(cursor, "avih", 56);
+  video_le32(main, 1000000 / fps);
+  video_le32(main + 16, frames);
+  video_le32(main + 24, samples ? 2 : 1);
+  video_le32(main + 32, width);
+  video_le32(main + 36, height);
+  cursor = video_stream(main + 56, false, fps, frames, width, height);
+  if (samples) cursor = video_stream(cursor, true, rate, samples, 0, 0);
+  cursor = video_list(cursor, "movi", movie);
+  uint32_t frame_bytes = width * height * 4;
+  const uint8_t* pcm = raw.data + frames * frame_bytes;
+  for (uint32_t i = 0; i < frames; ++i) {
+    cursor = video_chunk(cursor, "00db", frame_bytes);
+    for (uint32_t y = height; y-- > 0;) {
+      const uint8_t* row = raw.data + i * frame_bytes + y * width * 4;
+      for (uint32_t x = 0; x < width; ++x, row += 4, cursor += 4) {
+        cursor[0] = row[2];
+        cursor[1] = row[1];
+        cursor[2] = row[0];
+        cursor[3] = row[3];
+      }
+    }
+    if (samples) {
+      uint32_t first = (uint64_t)i * samples / frames;
+      uint32_t end = (uint64_t)(i + 1) * samples / frames;
+      uint32_t length = (end - first) * 2;
+      cursor = video_chunk(cursor, "01wb", length);
+      memcpy(cursor, pcm + first * 2, length);
+      cursor += length;
+    }
+  }
+  *output = iree_make_byte_span(data, total);
+  return iree_ok_status();
+}

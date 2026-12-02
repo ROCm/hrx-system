@@ -339,20 +339,22 @@ static iree_status_t loom_serve_image_reject(
 }
 
 static iree_status_t loom_serve_image_result_json(iree_string_builder_t* output,
-                                                  iree_const_byte_span_t png) {
+                                                  iree_const_byte_span_t media,
+                                                  bool video) {
   IREE_RETURN_IF_ERROR(loom_serve_image_response_begin(output, "200 OK"));
   IREE_RETURN_IF_ERROR(iree_string_builder_append_format(
-      output, "{\"created\":%" PRId64 ",\"data\":[{\"b64_json\":\"",
-      loom_runtime_clock_now_unix_seconds()));
+      output, "{\"created\":%" PRId64 ",\"data\":[{%s\"b64_json\":\"",
+      loom_runtime_clock_now_unix_seconds(),
+      video ? "\"mime_type\":\"video/x-msvideo\"," : ""));
   const iree_host_size_t encoded_size =
-      iree_base64_encoded_size(png.data_length);
+      iree_base64_encoded_size(media.data_length);
   char* encoded = NULL;
   iree_host_size_t capacity = 0;
   IREE_RETURN_IF_ERROR(iree_string_builder_reserve_for_append(
       output, encoded_size, &encoded, &capacity));
   iree_host_size_t length = 0;
   IREE_RETURN_IF_ERROR(iree_base64_encode(
-      png, iree_make_mutable_string_view(encoded, capacity), &length));
+      media, iree_make_mutable_string_view(encoded, capacity), &length));
   iree_string_builder_commit_append(output, length);
   return iree_string_builder_append_cstring(output, "\"}]}");
 }
@@ -403,22 +405,30 @@ static iree_status_t loom_serve_image_cpu_run(
   }
   loom_serve_image_job_t* job = service->cohort.jobs[service->cohort.next];
   const iree_time_t begin = iree_time_now();
-  iree_byte_span_t png = iree_byte_span_empty();
-  IREE_TRACE_ZONE_BEGIN_NAMED(z_png, "loom_serve_image_encode_png");
-  iree_status_t status = loom_serve_image_encode_rgba8_png(
-      job->request.width, job->request.height, service->cpu.rgba,
-      service->host_allocator, &png);
-  IREE_TRACE_ZONE_END(z_png);
+  iree_byte_span_t media = iree_byte_span_empty();
+  IREE_TRACE_ZONE_BEGIN_NAMED(z_media, "loom_serve_visual_encode_media");
+  iree_status_t status =
+      service->options.frames
+          ? loom_serve_video_encode_avi(
+                job->request.width, job->request.height,
+                service->options.frames, service->options.fps,
+                service->options.audio_rate, service->options.audio_samples,
+                service->cpu.rgba, service->host_allocator, &media)
+          : loom_serve_image_encode_rgba8_png(
+                job->request.width, job->request.height, service->cpu.rgba,
+                service->host_allocator, &media);
+  IREE_TRACE_ZONE_END(z_media);
   const iree_time_t encoded = iree_time_now();
   if (iree_status_is_ok(status)) {
-    job->work.png_bytes = png.data_length;
+    job->work.png_bytes = media.data_length;
     IREE_TRACE_ZONE_BEGIN_NAMED(z_json, "loom_serve_image_encode_json");
     status = loom_serve_image_result_json(
         &service->cpu.response,
-        iree_make_const_byte_span(png.data, png.data_length));
+        iree_make_const_byte_span(media.data, media.data_length),
+        service->options.frames != 0);
     IREE_TRACE_ZONE_END(z_json);
   }
-  iree_allocator_free(service->host_allocator, png.data);
+  iree_allocator_free(service->host_allocator, media.data);
   job->work.png_ns = encoded - begin;
   job->work.json_ns = iree_time_now() - encoded;
   IREE_TRACE_ZONE_END(z0);
@@ -904,9 +914,13 @@ static iree_status_t loom_serve_image_accept(
       .request = receipt.id,
       .event = &LOOM_SERVICE_TELEMETRY_REQUEST_BEGIN};
   loom_runtime_telemetry_stream_append(service->telemetry.stream, &begin);
+  const loom_service_kind_t kind = service->options.frames
+                                       ? LOOM_SERVICE_KIND_VIDEO
+                                       : LOOM_SERVICE_KIND_IMAGE;
   if (!iree_string_view_equal(request->method, IREE_SV("POST")) ||
-      !iree_string_view_equal(request->path,
-                              IREE_SV("/v1/images/generations"))) {
+      !iree_string_view_equal(
+          request->path,
+          iree_make_cstring_view(loom_serve_service_endpoint(kind)))) {
     return loom_serve_image_reject(service, connection, &receipt,
                                    "404 Not Found",
                                    IREE_SV("unknown image endpoint"));
@@ -922,9 +936,18 @@ static iree_status_t loom_serve_image_accept(
         service, connection, &receipt, "415 Unsupported Media Type",
         IREE_SV("Content-Type must be application/json"));
   }
-  iree_status_t status = loom_serve_image_request_initialize(
+  iree_status_t status = loom_serve_visual_request_initialize(
       request->body, service->options.name, service->options.width,
-      service->options.height, service->host_allocator, &receipt.request);
+      service->options.height, service->options.reference_image,
+      service->host_allocator, &receipt.request);
+  if (iree_status_is_ok(status) && service->options.frames) {
+    status = loom_serve_video_size(
+        receipt.request.width, receipt.request.height, service->options.frames,
+        service->options.audio_samples, &receipt.output_length);
+    if (!iree_status_is_ok(status)) {
+      loom_serve_image_request_deinitialize(&receipt.request);
+    }
+  }
   if (!iree_status_is_ok(status)) {
     iree_string_view_t message = iree_status_message(status);
     if (!message.size) {
@@ -951,8 +974,10 @@ static iree_status_t loom_serve_image_accept(
                                  (void**)&job);
   if (iree_status_is_ok(status)) {
     *job = receipt;
-    job->output_length =
-        (iree_host_size_t)job->request.width * job->request.height * 4;
+    if (!service->options.frames) {
+      job->output_length =
+          (iree_host_size_t)job->request.width * job->request.height * 4;
+    }
     service->pending[service->pending_count++] = job;
     ++service->count;
   } else {
@@ -1199,19 +1224,27 @@ loom_serve_service_t loom_serve_image_service_interface(
       .is_active = loom_serve_image_is_active,
       .advance = loom_serve_image_advance,
   };
-  static const iree_string_view_t input_modalities[] = {IREE_SVL("text")};
+  static const iree_string_view_t input_modalities[] = {IREE_SVL("text"),
+                                                        IREE_SVL("image")};
   static const iree_string_view_t output_modalities[] = {IREE_SVL("image")};
+  static const iree_string_view_t video_modalities[] = {IREE_SVL("video"),
+                                                        IREE_SVL("audio")};
+  const loom_service_kind_t kind = service->options.frames
+                                       ? LOOM_SERVICE_KIND_VIDEO
+                                       : LOOM_SERVICE_KIND_IMAGE;
   return (loom_serve_service_t){
       .name = service->options.name,
       .runtime = {.self = service, .vtable = &vtable},
       .accept = loom_serve_image_accept,
       .tokenizer = service->generator.tokenizer,
-      .kind = LOOM_SERVICE_KIND_IMAGE,
-      .endpoint = loom_serve_service_endpoint(LOOM_SERVICE_KIND_IMAGE),
-      .capabilities = {.input_modalities = {IREE_ARRAYSIZE(input_modalities),
-                                            input_modalities},
-                       .output_modalities = {IREE_ARRAYSIZE(output_modalities),
-                                             output_modalities}},
+      .kind = kind,
+      .endpoint = loom_serve_service_endpoint(kind),
+      .capabilities =
+          {.input_modalities = {service->options.reference_image ? 2u : 1u,
+                                input_modalities},
+           .output_modalities = {service->options.audio_samples ? 2u : 1u,
+                                 service->options.frames ? video_modalities
+                                                         : output_modalities}},
       .snapshot = loom_serve_image_snapshot,
       .inspection = {.request_at = loom_serve_image_request_at},
       .reconfiguration = loom_service_execution_reconfiguration_interface(

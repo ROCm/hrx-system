@@ -18,6 +18,8 @@ extern "C" {
 typedef struct loom_serve_image_request_t {
   // Owned decoded UTF-8 prompt, including any embedded NUL bytes.
   iree_string_builder_t prompt;
+  // Optional decoded RGB24 reference frame for a video request.
+  iree_string_builder_t image;
   // Owned, validated LoRA selections in client order. Each eight-byte-aligned
   // record is a little-endian u64 ID byte length, F32 scale, four zero bytes,
   // and the decoded UTF-8 ID padded with zeros to eight bytes. Empty means no
@@ -47,6 +49,11 @@ iree_status_t loom_serve_image_request_initialize(
     iree_string_view_t body, iree_string_view_t model, uint32_t width,
     uint32_t height, iree_allocator_t host_allocator,
     loom_serve_image_request_t* out_request);
+
+iree_status_t loom_serve_visual_request_initialize(
+    iree_string_view_t body, iree_string_view_t model, uint32_t width,
+    uint32_t height, bool reference_image, iree_allocator_t allocator,
+    loom_serve_image_request_t* request);
 
 // Releases decoded request storage. An empty value is accepted.
 void loom_serve_image_request_deinitialize(loom_serve_image_request_t* request);

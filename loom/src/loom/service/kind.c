@@ -15,6 +15,7 @@ static const char* const loom_service_kinds[] = {
     [LOOM_SERVICE_KIND_RECOGNITION] = "recognition",
     [LOOM_SERVICE_KIND_ACTIVITY] = "activity",
     [LOOM_SERVICE_KIND_SEQUENCE] = "sequence",
+    [LOOM_SERVICE_KIND_VIDEO] = "video",
 };
 
 bool loom_service_kind_parse(iree_string_view_t value,

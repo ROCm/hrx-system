@@ -181,6 +181,11 @@ static iree_status_t loom_serve_image_registration_prepare(
         .name = configuration->name,
         .width = configuration->image.width,
         .height = configuration->image.height,
+        .reference_image = configuration->image.reference_image,
+        .frames = configuration->image.frames,
+        .fps = configuration->image.fps,
+        .audio_rate = configuration->image.audio_rate,
+        .audio_samples = configuration->image.audio_samples,
         .pending_capacity = configuration->pending_requests,
         .variant_capacity = configuration->variant_capacity,
         .heartbeat_interval = registration->options->heartbeat_interval};
@@ -283,12 +288,14 @@ static iree_status_t loom_serve_image_registration_create(
   registration->stream = stream;
   const loom_serve_image_model_options_t model_options = {
       .sources = configuration->sources,
+      .reference_image = configuration->image.reference_image,
       .checkpoint_directory = configuration->image.checkpoint,
       .adapter_path = configuration->image.adapter,
       .options = configuration->options,
       .height = configuration->image.height,
       .width = configuration->image.width,
       .text_tokens = configuration->image.text_tokens,
+      .secondary_tokenizer = configuration->image.secondary_tokenizer,
       .command_quantum = configuration->image.command_quantum,
       .specialization_cache = configuration->specialization_cache};
   iree_status_t status = loom_serve_image_load_allocate(
@@ -1000,6 +1007,7 @@ static iree_status_t loom_serve_model_registration_create(
       [LOOM_SERVICE_KIND_TEXT] = loom_serve_text_registration_create,
       [LOOM_SERVICE_KIND_SEQUENCE] = loom_serve_text_registration_create,
       [LOOM_SERVICE_KIND_IMAGE] = loom_serve_image_registration_create,
+      [LOOM_SERVICE_KIND_VIDEO] = loom_serve_image_registration_create,
       [LOOM_SERVICE_KIND_EMBEDDING] = loom_serve_finite_registration_create,
       [LOOM_SERVICE_KIND_DECISION] = loom_serve_finite_registration_create,
       [LOOM_SERVICE_KIND_SPEECH] = loom_serve_speech_registration_create,
@@ -1032,7 +1040,7 @@ loom_serve_registration_factory_t loom_serve_model_registration_factory(
       .kinds =
           (1u << LOOM_SERVICE_KIND_EMBEDDING) |
           (1u << LOOM_SERVICE_KIND_DECISION) | (1u << LOOM_SERVICE_KIND_IMAGE) |
-          (1u << LOOM_SERVICE_KIND_SPEECH) |
+          (1u << LOOM_SERVICE_KIND_VIDEO) | (1u << LOOM_SERVICE_KIND_SPEECH) |
           (1u << LOOM_SERVICE_KIND_RECOGNITION) |
           (1u << LOOM_SERVICE_KIND_ACTIVITY) |
           (1u << LOOM_SERVICE_KIND_SEQUENCE) | (1u << LOOM_SERVICE_KIND_TEXT),

@@ -5,6 +5,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 #include "loom/serve/service/image/request.h"
+#include "iree/base/internal/base64.h"
 
 #include <math.h>
 #include <string.h>
@@ -116,7 +117,7 @@ static iree_status_t loom_serve_image_lora_visit(void* user_data,
 
 static iree_status_t loom_serve_image_request_decode(
     iree_string_view_t body, iree_string_view_t model, uint32_t width,
-    uint32_t height, loom_serve_image_request_t* request) {
+    uint32_t height, bool reference_image, loom_serve_image_request_t* request) {
   if (!iree_unicode_utf8_validate(body)) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "image JSON must be UTF-8");
@@ -134,8 +135,8 @@ static iree_status_t loom_serve_image_request_decode(
       {"prompt", IMAGE_STRING},         {"seed", IMAGE_STRING | IMAGE_NUMBER},
       {"loras", IMAGE_ARRAY},           {"model", IMAGE_STRING},
       {"size", IMAGE_STRING},           {"n", IMAGE_NUMBER},
-      {"response_format", IMAGE_STRING}};
-  loom_serve_image_fields_t object_fields = {fields, IREE_ARRAYSIZE(fields)};
+      {"response_format", IMAGE_STRING}, {"image", IMAGE_STRING}};
+  loom_serve_image_fields_t object_fields = {fields, IREE_ARRAYSIZE(fields) - (reference_image ? 0 : 1)};
   IREE_RETURN_IF_ERROR(iree_json_enumerate_object_typed(
       object, loom_serve_image_field_visit, &object_fields));
   if (!fields[0].value.data) {
@@ -178,6 +179,18 @@ static iree_status_t loom_serve_image_request_decode(
   iree_host_size_t encoded_length = 0;
   IREE_RETURN_IF_ERROR(loom_serve_image_rgba8_png_size(
       request->width, request->height, &encoded_length));
+  if (reference_image) {
+    iree_string_view_t encoded = fields[7].value;
+    iree_host_size_t expected = (iree_host_size_t)request->width * request->height * 3;
+    if (!encoded.data || iree_base64_decoded_size(encoded) != expected) {
+      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT, "image must be a base64 RGB24 frame matching size");
+    }
+    char* data = NULL;
+    iree_host_size_t capacity = 0, length = 0;
+    IREE_RETURN_IF_ERROR(iree_string_builder_reserve_for_append(&request->image, expected, &data, &capacity));
+    IREE_RETURN_IF_ERROR(iree_base64_decode(encoded, iree_make_byte_span(data, expected), &length));
+    iree_string_builder_commit_append(&request->image, length);
+  }
   uint64_t count = 1;
   if (fields[5].value.data) {
     IREE_RETURN_IF_ERROR(iree_json_parse_uint64(fields[5].value, &count));
@@ -206,21 +219,29 @@ static iree_status_t loom_serve_image_request_decode(
 void loom_serve_image_request_deinitialize(
     loom_serve_image_request_t* request) {
   iree_string_builder_deinitialize(&request->prompt);
+  iree_string_builder_deinitialize(&request->image);
   iree_string_builder_deinitialize(&request->loras);
   memset(request, 0, sizeof(*request));
 }
 
-iree_status_t loom_serve_image_request_initialize(
+iree_status_t loom_serve_visual_request_initialize(
     iree_string_view_t body, iree_string_view_t model, uint32_t width,
-    uint32_t height, iree_allocator_t host_allocator,
+    uint32_t height, bool reference_image, iree_allocator_t host_allocator,
     loom_serve_image_request_t* out_request) {
   memset(out_request, 0, sizeof(*out_request));
   iree_string_builder_initialize(host_allocator, &out_request->prompt);
+  iree_string_builder_initialize(host_allocator, &out_request->image);
   iree_string_builder_initialize(host_allocator, &out_request->loras);
   iree_status_t status =
-      loom_serve_image_request_decode(body, model, width, height, out_request);
+      loom_serve_image_request_decode(body, model, width, height, reference_image, out_request);
   if (!iree_status_is_ok(status)) {
     loom_serve_image_request_deinitialize(out_request);
   }
   return status;
+}
+
+iree_status_t loom_serve_image_request_initialize(
+    iree_string_view_t body, iree_string_view_t model, uint32_t width,
+    uint32_t height, iree_allocator_t host_allocator, loom_serve_image_request_t* out_request) {
+  return loom_serve_visual_request_initialize(body, model, width, height, false, host_allocator, out_request);
 }

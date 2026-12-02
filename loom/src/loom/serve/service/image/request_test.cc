@@ -207,4 +207,27 @@ TEST(ImageRequestTest, SeedOverflowPublishesNoOwnership) {
   loom_serve_image_request_deinitialize(&request);
 }
 
+TEST(VideoRequestTest, RequiresExactReferenceFrame) {
+  loom_serve_image_request_t request;
+  IREE_ASSERT_OK(loom_serve_visual_request_initialize(
+      IREE_SV(R"({"prompt":"x","image":"AQID"})"), IREE_SV("clip"), 1, 1, true,
+      iree_allocator_system(), &request));
+  const auto image = iree_string_builder_view(&request.image);
+  ASSERT_EQ(image.size, 3u);
+  EXPECT_EQ(std::string(image.data, image.size), std::string("\1\2\3", 3));
+  loom_serve_image_request_deinitialize(&request);
+  for (auto body : {R"({"prompt":"x"})", R"({"prompt":"x","image":"AQ=="})",
+                    R"({"prompt":"x","image":"$$$$"})"}) {
+    IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                          loom_serve_visual_request_initialize(
+                              iree_make_cstring_view(body), IREE_SV("clip"), 1,
+                              1, true, iree_allocator_system(), &request));
+  }
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_INVALID_ARGUMENT,
+      loom_serve_image_request_initialize(
+          IREE_SV(R"({"prompt":"x","image":"AQID"})"), IREE_SV("pixels"), 1, 1,
+          iree_allocator_system(), &request));
+}
+
 }  // namespace
