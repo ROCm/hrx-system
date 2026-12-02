@@ -207,25 +207,25 @@ command.def public @wide() launch(%storage: buffer) {
 
 // ----
 low.func.def public retain target<cmd.core> abi(command_program) abi_layout({entry_count = 1, executable_count = 1, fixed_buffer_count = 0, rebindable_binding_count = 1}) @narrow() asm {
-  %28 = resource<command_input> {index = 0, source_type = buffer} : reg<cmd.binding>
-  %29 = resource<command_input> {index = 0, source_type = index} : reg<cmd.executable>
-  %30 = resource<command_input> {index = 0, source_type = index} : reg<cmd.entry>
-  %31 = cmd.constant.u64 0
-  %32 = cmd.constant.u64 -1
-  %33 = cmd.constant.u32 1
-  cmd.dispatch.direct<%29, %30>[%33, %33, %33](%28, %31, %32)
+  %27 = resource<command_input> {index = 0, source_type = buffer} : reg<cmd.binding>
+  %28 = resource<command_input> {index = 0, source_type = index} : reg<cmd.executable>
+  %29 = resource<command_input> {index = 0, source_type = index} : reg<cmd.entry>
+  %30 = cmd.constant.u64 0
+  %31 = cmd.constant.u64 -1
+  %32 = cmd.constant.u32 1
+  cmd.dispatch.direct<%28, %29>[%32, %32, %32](%27, %30, %31)
   return
 }
 
 low.func.def public retain target<cmd.core> abi(command_program) abi_layout({entry_count = 1, executable_count = 1, fixed_buffer_count = 0, rebindable_binding_count = 1}) @wide() asm {
-  %34 = resource<command_input> {index = 0, source_type = buffer} : reg<cmd.binding>
-  %35 = resource<command_input> {index = 0, source_type = index} : reg<cmd.executable>
-  %36 = resource<command_input> {index = 0, source_type = index} : reg<cmd.entry>
-  %37 = cmd.constant.u64 0
-  %38 = cmd.constant.u64 -1
-  %39 = cmd.constant.u32 8
-  %40 = cmd.constant.u32 1
-  cmd.dispatch.direct<%35, %36>[%39, %40, %40](%34, %37, %38)
+  %33 = resource<command_input> {index = 0, source_type = buffer} : reg<cmd.binding>
+  %34 = resource<command_input> {index = 0, source_type = index} : reg<cmd.executable>
+  %35 = resource<command_input> {index = 0, source_type = index} : reg<cmd.entry>
+  %36 = cmd.constant.u64 0
+  %37 = cmd.constant.u64 -1
+  %38 = cmd.constant.u32 8
+  %39 = cmd.constant.u32 1
+  cmd.dispatch.direct<%34, %35>[%38, %39, %39](%33, %36, %37)
   return
 }
 
@@ -323,5 +323,49 @@ low.func.def public retain target<cmd.core> abi(command_program) abi_layout({ent
   %4 = resource<command_input> {index = 0, source_type = index} : reg<cmd.entry>
   %5 = cmd.constant.u32 1
   cmd.dispatch.direct<%3, %4>[%5, %5, %5]()
+  return
+}
+// ====
+
+// A helper can supply both a dispatch dimension and a template predicate.
+// Selecting the fallback before the helper folds gives the wrong Y count.
+// RUN: emit command-program @projection_grid
+
+kernel.entry.decl @project()
+
+func.def pure @paired_count(%count: index) -> (index) {
+  %twice = index.add %count, %count : index
+  func.return %twice : index
+}
+
+template.decl pure @test.rows(%panels: index) -> (index)
+
+template.def<@test.rows> pure @paired(%panels: index) -> (index) where [eq(%panels, 8)] {
+  %c1 = index.constant 1 : index
+  %rows = func.call pure @paired_count(%c1) : (index) -> (index)
+  template.return %rows : index
+}
+
+template.def<@test.rows> pure priority(-1) @single(%panels: index) -> (index) {
+  %c1 = index.constant 1 : index
+  template.return %c1 : index
+}
+
+command.def public @projection_grid() launch() {
+  %pairs = index.constant 4 : index
+  %panels = func.call pure @paired_count(%pairs) : (index) -> (index)
+  %rows = template.apply<@test.rows>(%panels) pure : (index) -> (index)
+  kernel.dispatch @project[%panels, %rows]() : [index, index]()
+  command.return
+}
+
+// ----
+low.func.def public retain target<cmd.core> abi(command_program) abi_layout({entry_count = 1, executable_count = 1, fixed_buffer_count = 0, rebindable_binding_count = 0}) @projection_grid() asm {
+  %19 = resource<command_input> {index = 0, source_type = index} : reg<cmd.executable>
+  %20 = resource<command_input> {index = 0, source_type = index} : reg<cmd.entry>
+  %21 = cmd.constant.u32 8
+  %22 = cmd.constant.u32 2
+  %23 = cmd.constant.u32 1
+  cmd.dispatch.direct<%19, %20>[%21, %22, %23]()
   return
 }
