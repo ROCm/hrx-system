@@ -131,11 +131,13 @@ TEST_F(PrefixServiceTest, SpareEndpointRetainsSharedAndLateFrontiers) {
 
 TEST_F(PrefixServiceTest, DescendantsDoNotEvictCoveredBranches) {
   Start(4);
+  // The second branch's late frontier replaces its own four-token ancestor in
+  // the full table; the first branch keeps its twelve-token frontier.
   const std::pair<std::string, size_t> cases[] = {
       {"abxabbxaxabbax", 0},
       {"baxaxabbxabbax", 0},
       {"abxabbxaxabbxx", 12},
-      {"baxaxabbxabbxx", 4},
+      {"baxaxabbxabbxx", 12},
   };
   for (const auto& [prompt, cached] : cases) {
     ExpectResponse(Read(Send(Request(Message("user", prompt), 2))), prompt, 2,
@@ -143,12 +145,15 @@ TEST_F(PrefixServiceTest, DescendantsDoNotEvictCoveredBranches) {
   }
 }
 
-TEST_F(SinglePrefixServiceTest, KeepsSharedAncestorWithoutSpareCapacity) {
+TEST_F(SinglePrefixServiceTest, DeeperFrontierReplacesAncestorWhenFull) {
   Start(4);
+  // A full table keeps the growing branch's deepest frontier instead of
+  // freezing on the first one captured (ROCm/hrx-system#3561). A request that
+  // diverges before it replays from the start.
   const std::pair<std::string, size_t> cases[] = {
       {"abxabbxaxabbax", 0},
-      {"abxabbxaxabbxx", 4},
-      {"abxaxbb", 4},
+      {"abxabbxaxabbxx", 12},
+      {"abxaxbb", 0},
   };
   for (const auto& [prompt, cached] : cases) {
     ExpectResponse(Read(Send(Request(Message("user", prompt), 2))), prompt, 2,

@@ -126,10 +126,10 @@ iree_status_t loom_serve_text_prefix_cache_submit(
   *out_evicted = false;
   *out_frontier = (loom_runtime_execution_frontier_t){0};
   // Include equality when checking ancestors; admission itself is strict.
-  const loom_serve_text_prefix_entry_t* ancestor =
+  loom_serve_text_prefix_entry_t* ancestor =
       loom_serve_text_prefix_cache_find(cache, chat, count + 1, tokens);
-  if (ancestor && (cache->count == cache->capacity || count < extension_start ||
-                   ancestor->count >= extension_start)) {
+  if (ancestor &&
+      (count < extension_start || ancestor->count >= extension_start)) {
     return iree_ok_status();
   }
   loom_serve_text_prefix_entry_t* entry = NULL;
@@ -137,6 +137,16 @@ iree_status_t loom_serve_text_prefix_cache_submit(
     if (!cache->entries[i].state) {
       entry = &cache->entries[i];
     }
+  }
+  if (!entry && ancestor) {
+    // A full table would otherwise freeze on its first branches: every later
+    // frontier of a growing conversation has an ancestor and was refused. The
+    // deeper frontier serves every prompt its ancestor serves on this branch,
+    // so it replaces that ancestor; other branches are never evicted.
+    if (!loom_serve_text_prefix_cache_eligible(ancestor, protected_entry)) {
+      return iree_ok_status();
+    }
+    entry = ancestor;
   }
   if (!entry) {
     entry = loom_serve_text_prefix_cache_oldest(cache, protected_entry);

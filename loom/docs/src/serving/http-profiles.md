@@ -465,9 +465,10 @@ intermediate input prefixes. Both remain separately configured limits.
 Prefix caching retains exact state at natural prefill boundaries. An unused
 cache slot can also retain a later boundary near the prompt's end, reducing
 replay when a client drops generated reasoning or changes a later message.
-This extension never evicts another prefix. New branches and memory pressure
-can still reclaim entries, and a one-slot cache retains its first matching
-ancestor. Reuse depends on exact token and media identity, not message labels;
+This extension never evicts another branch. In a full table, the later
+boundary replaces its own ancestor, so a growing conversation keeps its deepest
+boundary instead of the first one captured. New branches and memory pressure
+can still reclaim entries. Reuse depends on exact token and media identity, not message labels;
 `cached_tokens` reports the prefix actually used.
 
 `X-Loom-Checkpoint: NAME` requests an explicit immutable endpoint for the
