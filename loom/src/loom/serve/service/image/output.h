@@ -20,6 +20,14 @@ extern "C" {
 iree_status_t loom_serve_image_rgba8_png_size(uint32_t width, uint32_t height,
                                               iree_host_size_t* out_length);
 
+// One clip contains tightly packed RGBA frames followed by mono S16LE samples.
+iree_status_t loom_serve_video_size(uint32_t width, uint32_t height, uint32_t frames,
+                                   uint32_t samples, iree_host_size_t* out_length);
+iree_status_t loom_serve_video_encode_avi(uint32_t width, uint32_t height, uint32_t frames,
+                                         uint32_t fps, uint32_t rate, uint32_t samples,
+                                         iree_const_byte_span_t raw, iree_allocator_t allocator,
+                                         iree_byte_span_t* output);
+
 // Encodes row-major RGBA8 bytes as an RGBA8 PNG, preserving all four channels.
 // The input contains exactly width * height * 4 bytes in R, G, B, A order.
 // PNG uses filter zero and stored DEFLATE blocks: one output allocation, no

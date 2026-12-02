@@ -27,6 +27,9 @@ typedef struct loom_serve_image_model_options_t {
   iree_string_view_t checkpoint_directory;
   // Optional adapter asset, interpreted by the source bootstrap.
   iree_string_view_t adapter_path;
+  // Optional additional input tokenizer, loaded using the checkpoint namespace.
+  bool reference_image;
+  iree_string_view_t secondary_tokenizer;
   // Source-owned JSON options, borrowed through load completion; empty is {}.
   iree_string_view_t options;
   // Default output height in pixels, used for cold preparation.

@@ -17,6 +17,7 @@ TEST(ServiceEndpointTest, PrimaryRoutesPreserveSemanticRoles) {
     const char* endpoint;
   } cases[] = {
       {LOOM_SERVICE_KIND_TEXT, "/v1/chat/completions"},
+      {LOOM_SERVICE_KIND_VIDEO, "/v1/videos/generations"},
       {LOOM_SERVICE_KIND_IMAGE, "/v1/images/generations"},
       {LOOM_SERVICE_KIND_EMBEDDING, "/v1/embeddings"},
       {LOOM_SERVICE_KIND_DECISION, "/v1/systemone"},

@@ -86,6 +86,11 @@ typedef struct loom_serve_image_configuration_t {
   uint32_t height;
   // Text capacity requested from the source; its meaning is model-defined.
   uint32_t text_tokens;
+  // A nonzero frame count selects staged video with optional mono PCM16.
+  bool reference_image;
+  uint32_t frames, fps, audio_rate, audio_samples;
+  // Optional owned secondary tokenizer identity for a video request program.
+  iree_string_view_t secondary_tokenizer;
   // Soft command-count target for barrier-aligned image submissions; zero is
   // one whole-program submission. This is not a wall-clock latency bound.
   uint32_t command_quantum;

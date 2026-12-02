@@ -133,6 +133,11 @@ selected programs. Omitting `version` selects development names such as
 also runs published ABI 1 text and sequence packages from 0.2 with their
 original model cards, source or LoomBC archives, and weights.
 
+Native card execution supports service ABI 1 for text, sequence, image, video,
+embedding, decision, speech, recognition, and activity, plus their unversioned
+development contracts. Each uses its own `<kind>_<role>_v1` exports for both
+preparation and control. Selecting a different service does not rename exports.
+
 Each service and component declares its own version. Speech uses version 2.
 Image, embedding, decision, recognition, and activity use version 1. This
 chat service pairs its ABI 2 text controller with an ABI 1 image projector.
@@ -653,3 +658,20 @@ delayed preparation and final retirement.
 
 HTTP registration changes live state only. It does not rewrite model documents
 or flagfiles; persistence of operator changes belongs to the management client.
+
+## Staged video definitions
+
+A `video` service uses staged visual execution. Its mandatory execution
+fields are `frames` (1–65535) and integer `fps` (1–1000). Set `audio_rate`
+and `audio_samples` together to request a mono audio track. Program output is
+a contiguous sequence of top-down, row-major RGBA8 frames followed by
+`audio_samples` signed little-endian 16-bit values. The host muxes the
+two streams and retains their declared clocks.
+
+For source ABI 1 the exports are `video_prepare_v1`,
+`video_prepare_request_v1`, `video_prepare_batch_v1` and `video_generate_v1`.
+A deployment with `reference_format` set to `rgb24` uses
+`video_prepare_image_request_v1` for request preparation. Its final additional
+VM buffer holds the decoded reference frame. An optional `secondary_tokenizer`
+names a second tokenizer from the variant, available through
+`input.encode_secondary` in the control program.

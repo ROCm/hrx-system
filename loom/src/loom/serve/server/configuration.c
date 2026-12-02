@@ -253,6 +253,12 @@ typedef enum loom_serve_model_definition_field_e {
   DEFINITION_PREFIX_CACHE_CAPACITY,
   DEFINITION_CACHE_TARGET_BYTES,
   DEFINITION_COMMAND_QUANTUM,
+  DEFINITION_REFERENCE_FORMAT,
+  DEFINITION_FRAMES,
+  DEFINITION_FPS,
+  DEFINITION_AUDIO_RATE,
+  DEFINITION_AUDIO_SAMPLES,
+  DEFINITION_SECONDARY_TOKENIZER,
   DEFINITION_VARIANT_CAPACITY,
   DEFINITION_SPECIALIZATION_CACHE,
   DEFINITION_IMAGE,
@@ -389,9 +395,27 @@ static iree_status_t loom_serve_model_configuration_image(
 static iree_status_t loom_serve_model_configuration_definition_parse(
     iree_string_view_t value, loom_serve_model_configuration_t* model,
     iree_allocator_t host_allocator) {
+  const uint32_t staged_visual_kinds =
+      (1u << LOOM_SERVICE_KIND_IMAGE) | (1u << LOOM_SERVICE_KIND_VIDEO);
   const uint32_t retained_kinds =
       (1u << LOOM_SERVICE_KIND_TEXT) | (1u << LOOM_SERVICE_KIND_SEQUENCE);
   loom_serve_model_configuration_field_t fields[] = {
+      [DEFINITION_REFERENCE_FORMAT] = {"reference_format",
+                                       IREE_JSON_VALUE_TYPE_STRING,
+                                       .kinds = 1u << LOOM_SERVICE_KIND_VIDEO},
+      [DEFINITION_FRAMES] = {"frames", IREE_JSON_VALUE_TYPE_NUMBER,
+                             .kinds = 1u << LOOM_SERVICE_KIND_VIDEO},
+      [DEFINITION_FPS] = {"fps", IREE_JSON_VALUE_TYPE_NUMBER,
+                          .kinds = 1u << LOOM_SERVICE_KIND_VIDEO},
+      [DEFINITION_AUDIO_RATE] = {"audio_rate", IREE_JSON_VALUE_TYPE_NUMBER,
+                                 .kinds = 1u << LOOM_SERVICE_KIND_VIDEO},
+      [DEFINITION_AUDIO_SAMPLES] = {"audio_samples",
+                                    IREE_JSON_VALUE_TYPE_NUMBER,
+                                    .kinds = 1u << LOOM_SERVICE_KIND_VIDEO},
+      [DEFINITION_SECONDARY_TOKENIZER] = {"secondary_tokenizer",
+                                          IREE_JSON_VALUE_TYPE_STRING,
+                                          .kinds = 1u
+                                                   << LOOM_SERVICE_KIND_VIDEO},
       [DEFINITION_KIND] = {"kind", IREE_JSON_VALUE_TYPE_STRING},
       [DEFINITION_PREPARE] = {"prepare", IREE_JSON_VALUE_TYPE_STRING},
       [DEFINITION_CONTROL] = {"control", IREE_JSON_VALUE_TYPE_STRING},
@@ -423,15 +447,15 @@ static iree_status_t loom_serve_model_configuration_definition_parse(
                                           .kinds =
                                               (1u << LOOM_SERVICE_KIND_TEXT)},
       [DEFINITION_CHECKPOINT] = {"checkpoint", IREE_JSON_VALUE_TYPE_STRING,
-                                 .kinds = (1u << LOOM_SERVICE_KIND_IMAGE)},
+                                 .kinds = staged_visual_kinds},
       [DEFINITION_ADAPTER] = {"adapter", IREE_JSON_VALUE_TYPE_STRING,
-                              .kinds = (1u << LOOM_SERVICE_KIND_IMAGE)},
+                              .kinds = staged_visual_kinds},
       [DEFINITION_WIDTH] = {"width", IREE_JSON_VALUE_TYPE_NUMBER,
-                            .kinds = (1u << LOOM_SERVICE_KIND_IMAGE)},
+                            .kinds = staged_visual_kinds},
       [DEFINITION_HEIGHT] = {"height", IREE_JSON_VALUE_TYPE_NUMBER,
-                             .kinds = (1u << LOOM_SERVICE_KIND_IMAGE)},
+                             .kinds = staged_visual_kinds},
       [DEFINITION_TEXT_TOKENS] = {"text_tokens", IREE_JSON_VALUE_TYPE_NUMBER,
-                                  .kinds = (1u << LOOM_SERVICE_KIND_IMAGE)},
+                                  .kinds = staged_visual_kinds},
       [DEFINITION_ASSETS] = {"assets", IREE_JSON_VALUE_TYPE_STRING,
                              .kinds = (1u << LOOM_SERVICE_KIND_EMBEDDING) |
                                       (1u << LOOM_SERVICE_KIND_DECISION) |
@@ -456,12 +480,12 @@ static iree_status_t loom_serve_model_configuration_definition_parse(
                                              (1u << LOOM_SERVICE_KIND_TEXT)},
       [DEFINITION_COMMAND_QUANTUM] = {"command_quantum",
                                       IREE_JSON_VALUE_TYPE_NUMBER,
-                                      .kinds = (1u << LOOM_SERVICE_KIND_IMAGE)},
+                                      .kinds = staged_visual_kinds},
       [DEFINITION_VARIANT_CAPACITY] = {"variant_capacity",
                                        IREE_JSON_VALUE_TYPE_NUMBER,
                                        .kinds =
                                            retained_kinds |
-                                           (1u << LOOM_SERVICE_KIND_IMAGE) |
+                                           staged_visual_kinds |
                                            (1u << LOOM_SERVICE_KIND_EMBEDDING) |
                                            (1u << LOOM_SERVICE_KIND_DECISION)},
       [DEFINITION_IMAGE] = {"image", IREE_JSON_VALUE_TYPE_OBJECT,
@@ -469,8 +493,7 @@ static iree_status_t loom_serve_model_configuration_definition_parse(
       [DEFINITION_SPECIALIZATION_CACHE] = {
           "specialization_cache", IREE_JSON_VALUE_TYPE_OBJECT,
           .kinds = (1u << LOOM_SERVICE_KIND_EMBEDDING) |
-                   (1u << LOOM_SERVICE_KIND_DECISION) |
-                   (1u << LOOM_SERVICE_KIND_IMAGE)}};
+                   (1u << LOOM_SERVICE_KIND_DECISION) | staged_visual_kinds}};
   loom_serve_model_configuration_fields_t context = {IREE_ARRAYSIZE(fields),
                                                      fields};
   IREE_RETURN_IF_ERROR(iree_json_enumerate_object_typed(
@@ -618,14 +641,47 @@ static iree_status_t loom_serve_model_configuration_definition_parse(
         &model->text, host_allocator));
     return iree_ok_status();
   }
-  if (model->kind == LOOM_SERVICE_KIND_IMAGE ||
+  if (loom_service_kind_is_visual(model->kind) ||
       model->kind == LOOM_SERVICE_KIND_EMBEDDING ||
       model->kind == LOOM_SERVICE_KIND_DECISION) {
     IREE_RETURN_IF_ERROR(loom_serve_model_configuration_specialization_cache(
         fields[DEFINITION_SPECIALIZATION_CACHE].value,
         &model->specialization_cache));
   }
-  if (model->kind == LOOM_SERVICE_KIND_IMAGE) {
+  if (loom_service_kind_is_visual(model->kind)) {
+    if (model->kind == LOOM_SERVICE_KIND_VIDEO) {
+      iree_host_size_t frames = 0, fps = 0, rate = 0, samples = 0;
+      IREE_RETURN_IF_ERROR(loom_serve_model_configuration_size(
+          &fields[DEFINITION_FRAMES], 1, 65535, &frames));
+      IREE_RETURN_IF_ERROR(loom_serve_model_configuration_size(
+          &fields[DEFINITION_FPS], 1, 1000, &fps));
+      IREE_RETURN_IF_ERROR(loom_serve_model_configuration_size(
+          &fields[DEFINITION_AUDIO_RATE], 0, 384000, &rate));
+      IREE_RETURN_IF_ERROR(loom_serve_model_configuration_size(
+          &fields[DEFINITION_AUDIO_SAMPLES], 0, INT32_MAX, &samples));
+      if (!frames || !fps || (!rate != !samples)) {
+        return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                                "video requires frames and fps, and paired "
+                                "audio_rate and audio_samples");
+      }
+      if (fields[DEFINITION_SECONDARY_TOKENIZER].value.data) {
+        IREE_RETURN_IF_ERROR(loom_serve_model_configuration_string(
+            &fields[DEFINITION_SECONDARY_TOKENIZER], host_allocator,
+            &model->image.secondary_tokenizer));
+      }
+      if (fields[DEFINITION_REFERENCE_FORMAT].value.data) {
+        if (!iree_string_view_equal(fields[DEFINITION_REFERENCE_FORMAT].value,
+                                    IREE_SV("rgb24"))) {
+          return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                                  "video reference_format must be rgb24");
+        }
+        model->image.reference_image = true;
+      }
+      model->image.frames = frames;
+      model->image.fps = fps;
+      model->image.audio_rate = rate;
+      model->image.audio_samples = samples;
+    }
     return loom_serve_model_configuration_image(fields, card, &model->image,
                                                 host_allocator);
   }
@@ -679,9 +735,11 @@ void loom_serve_model_configuration_deinitialize(
     iree_allocator_free(host_allocator, (void*)model->text.image.control.data);
     iree_allocator_free(host_allocator, (void*)model->text.image.assets.data);
     iree_allocator_free(host_allocator, (void*)model->text.image.options.data);
-  } else if (model->kind == LOOM_SERVICE_KIND_IMAGE) {
+  } else if (loom_service_kind_is_visual(model->kind)) {
     iree_allocator_free(host_allocator, (void*)model->image.checkpoint.data);
     iree_allocator_free(host_allocator, (void*)model->image.adapter.data);
+    iree_allocator_free(host_allocator,
+                        (void*)model->image.secondary_tokenizer.data);
   } else {
     iree_allocator_free(host_allocator, (void*)model->assets.data);
   }
@@ -813,9 +871,10 @@ static iree_status_t loom_serve_model_configuration_model_parse(
     // checkpoint files need a local base here; source-declared parameter paths
     // are checked when their preparation declarations are consumed.
     const iree_string_view_t checkpoint =
-        retained                                     ? out_model->text.weights
-        : out_model->kind == LOOM_SERVICE_KIND_IMAGE ? out_model->image.adapter
-                                                     : iree_string_view_empty();
+        retained ? out_model->text.weights
+        : loom_service_kind_is_visual(out_model->kind)
+            ? out_model->image.adapter
+            : iree_string_view_empty();
     if (checkpoint.size && !loom_runtime_path_is_absolute(checkpoint)) {
       return iree_make_status(
           IREE_STATUS_INVALID_ARGUMENT,
@@ -829,12 +888,13 @@ static iree_status_t loom_serve_model_configuration_model_parse(
       out_model->sources.reference.path,
       out_model->sources.prepare,
       out_model->sources.control,
-      retained                                     ? out_model->text.weights
-      : out_model->kind == LOOM_SERVICE_KIND_IMAGE ? out_model->image.checkpoint
-                                                   : out_model->assets,
-      out_model->kind == LOOM_SERVICE_KIND_TEXT    ? out_model->text.tokenizer
-      : out_model->kind == LOOM_SERVICE_KIND_IMAGE ? out_model->image.adapter
-                                                   : iree_string_view_empty(),
+      retained ? out_model->text.weights
+      : loom_service_kind_is_visual(out_model->kind)
+          ? out_model->image.checkpoint
+          : out_model->assets,
+      out_model->kind == LOOM_SERVICE_KIND_TEXT      ? out_model->text.tokenizer
+      : loom_service_kind_is_visual(out_model->kind) ? out_model->image.adapter
+                                                     : iree_string_view_empty(),
       out_model->kind == LOOM_SERVICE_KIND_TEXT ? out_model->text.image.prepare
                                                 : iree_string_view_empty(),
       out_model->kind == LOOM_SERVICE_KIND_TEXT ? out_model->text.image.control

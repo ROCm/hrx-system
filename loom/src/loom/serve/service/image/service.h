@@ -23,6 +23,9 @@ typedef struct loom_serve_image_service_options_t {
   uint32_t width;
   // Default output pixel height for requests omitting size.
   uint32_t height;
+  // A nonzero frame count selects staged video with optional mono PCM16.
+  bool reference_image;
+  uint32_t frames, fps, audio_rate, audio_samples;
   // Positive additional host request credit beyond the first admitted image.
   // Queued and active cohort items share the total pending_capacity + 1 bound.
   iree_host_size_t pending_capacity;

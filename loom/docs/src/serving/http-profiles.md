@@ -897,3 +897,16 @@ tokenizer failures never return a truncated success. `with_pieces:false` is
 accepted; true rejects because this decoder contract does not expose raw token
 bytes. `prompt`,
 `add_special_tokens` and chat-tokenization fields are not aliases for this profile.
+
+## Video generation
+
+`POST /v1/videos/generations` selects a `video` deployment. Supply `model`,
+`prompt`, and an optional unsigned `seed`. The preset defines the number of
+frames, frame rate, and optional mono audio track. An image-conditioned
+deployment also requires `image`, a base64-encoded RGB24 raster with exactly
+the requested pixel dimensions. Use `size` to specify those dimensions or
+accept the preset geometry.
+
+The response contains one AVI file in `data[0].b64_json`, with MIME type
+`video/x-msvideo`. Each video frame uses uncompressed 32-bit DIB pixels.
+The audio stream, when present, contains signed 16-bit little-endian PCM.

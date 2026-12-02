@@ -52,6 +52,12 @@ iree_status_t loom_runtime_input_module_create(
     iree_vm_environment_t* environment, const iree_tokenizer_t* tokenizer,
     iree_allocator_t host_allocator, iree_vm_module_t** out_module);
 
+// The additional encode_secondary export uses the second borrowed tokenizer.
+iree_status_t loom_runtime_input_module_create_dual(
+    iree_vm_environment_t* environment, const iree_tokenizer_t* tokenizer,
+    const iree_tokenizer_t* secondary, iree_allocator_t host_allocator,
+    iree_vm_module_t** out_module);
+
 #ifdef __cplusplus
 }  // extern "C"
 #endif

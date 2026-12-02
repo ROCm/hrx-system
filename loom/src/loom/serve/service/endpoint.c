@@ -15,6 +15,7 @@ const char* loom_serve_service_endpoint(loom_service_kind_t kind) {
       [LOOM_SERVICE_KIND_RECOGNITION] = "/v1/audio/transcriptions",
       [LOOM_SERVICE_KIND_ACTIVITY] = NULL,
       [LOOM_SERVICE_KIND_SEQUENCE] = "/v1/sequences",
+      [LOOM_SERVICE_KIND_VIDEO] = "/v1/videos/generations",
   };
   return endpoints[kind];
 }

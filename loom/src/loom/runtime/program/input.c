@@ -24,6 +24,7 @@ typedef struct loom_runtime_input_module_t {
   iree_vm_ref_types_t types;
   // Optional immutable tokenizer, borrowed from the model owner.
   const iree_tokenizer_t* tokenizer;
+  const iree_tokenizer_t* secondary;
 } loom_runtime_input_module_t;
 
 enum loom_runtime_input_function_ordinal_e {
@@ -31,6 +32,7 @@ enum loom_runtime_input_function_ordinal_e {
   INPUT_FUNCTION_LOOKUP = 1,
   INPUT_FUNCTION_REQUIRE = 2,
   INPUT_FUNCTION_DECODE = 3,
+  INPUT_FUNCTION_ENCODE_SECONDARY = 4,
 };
 
 static iree_status_t loom_runtime_input_encoder_initialize(
@@ -249,7 +251,11 @@ static iree_status_t loom_runtime_input_module_start(
                                      iree_make_cstring_view(__FILE__), __LINE__,
                                      text);
   }
-  if (!module->tokenizer) {
+  const iree_tokenizer_t* tokenizer =
+      params->function_ordinal == INPUT_FUNCTION_ENCODE_SECONDARY
+          ? module->secondary
+          : module->tokenizer;
+  if (!tokenizer) {
     return iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
                             "model has no tokenizer input capability");
   }
@@ -297,7 +303,7 @@ static iree_status_t loom_runtime_input_module_start(
     IREE_TRACE_ZONE_BEGIN_NAMED(z_encode, "loom_serve_input_encode_prefix");
     IREE_TRACE_ZONE_APPEND_VALUE_I64(z_encode, text.size);
     status = loom_runtime_input_encode_prefix(
-        module->tokenizer, text, flags, (iree_host_size_t)capacity,
+        tokenizer, text, flags, (iree_host_size_t)capacity,
         module->host_allocator, (int32_t*)storage.data, &count);
     IREE_TRACE_ZONE_END(z_encode);
   }
@@ -345,6 +351,9 @@ static const iree_vm_module_export_declaration_t input_exports[] = {
     {.export_name = IREE_SVL("encode"),
      .callable_type_ordinal = 2,
      .function_ordinal = INPUT_FUNCTION_ENCODE},
+    {.export_name = IREE_SVL("encode_secondary"),
+     .callable_type_ordinal = 2,
+     .function_ordinal = INPUT_FUNCTION_ENCODE_SECONDARY},
     {.export_name = IREE_SVL("lookup"),
      .callable_type_ordinal = 0,
      .function_ordinal = INPUT_FUNCTION_LOOKUP},
@@ -394,6 +403,14 @@ static const iree_vm_module_vtable_t input_module_vtable = {
 iree_status_t loom_runtime_input_module_create(
     iree_vm_environment_t* environment, const iree_tokenizer_t* tokenizer,
     iree_allocator_t host_allocator, iree_vm_module_t** out_module) {
+  return loom_runtime_input_module_create_dual(environment, tokenizer, NULL,
+                                               host_allocator, out_module);
+}
+
+iree_status_t loom_runtime_input_module_create_dual(
+    iree_vm_environment_t* environment, const iree_tokenizer_t* tokenizer,
+    const iree_tokenizer_t* secondary, iree_allocator_t host_allocator,
+    iree_vm_module_t** out_module) {
   *out_module = NULL;
   iree_vm_ref_types_t types = {0};
   IREE_RETURN_IF_ERROR(iree_vm_ref_types_resolve(
@@ -405,11 +422,12 @@ iree_status_t loom_runtime_input_module_create(
   module->host_allocator = host_allocator;
   module->types = types;
   module->tokenizer = tokenizer;
+  module->secondary = secondary;
   module->descriptor = (iree_vm_module_descriptor_t){
       .name = IREE_SVL("input"),
       .flags = IREE_VM_MODULE_FLAG_LINKABLE,
       .ref_types = {&module->types.buffer, 1},
-      .counts = {.function_count = 4,
+      .counts = {.function_count = 5,
                  .callable_type_count = 3,
                  .export_count = IREE_ARRAYSIZE(input_exports),
                  .callable_fields = {.value_count = 5, .ref_count = 4}},

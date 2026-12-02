@@ -18,6 +18,7 @@ TEST(ServiceKindTest, DeclarationAndDiscoveryShareCanonicalRoles) {
     const char* name;
   } cases[] = {
       {LOOM_SERVICE_KIND_TEXT, "text"},
+      {LOOM_SERVICE_KIND_VIDEO, "video"},
       {LOOM_SERVICE_KIND_IMAGE, "image"},
       {LOOM_SERVICE_KIND_EMBEDDING, "embedding"},
       {LOOM_SERVICE_KIND_DECISION, "decision"},
