@@ -466,6 +466,10 @@ static iree_status_t loom_runtime_device_group_qualify(
             .usage = IREE_HAL_BUFFER_USAGE_STORAGE |
                      IREE_HAL_BUFFER_USAGE_TRANSFER |
                      IREE_HAL_BUFFER_USAGE_DISPATCH_INDIRECT_PARAMETERS,
+            .requirements = iree_string_view_starts_with(binding.name,
+                                                         IREE_SV("ring"))
+                                ? IREE_HAL_POOL_ACCESS_REQUIRE_UNCACHED
+                                : 0,
         };
     if (dispatch != transfer) {
       out_qualification->families[out_qualification->scope.family_count++] =
