@@ -21,6 +21,7 @@
 #include "loom/serve/service/text/capture.h"
 #include "loom/serve/service/text/chat.h"
 #include "loom/serve/service/text/media_input.h"
+#include "loom/serve/service/text/nonspecial_tokens.h"
 #include "loom/serve/service/text/warmup.h"
 #include "loom/service/text/schedule.h"
 #include "loomc/sanitizer.h"
@@ -142,6 +143,9 @@ typedef struct loom_serve_text_options_t {
   iree_string_view_t weights_path;
   // Hugging Face tokenizer.json loaded once during creation.
   iree_string_view_t tokenizer_path;
+  // JSON array of tokens the tokenizer marks special that decoded output keeps
+  // as text, or empty for none. Each must exist in the tokenizer vocabulary.
+  iree_string_view_t nonspecial_tokens;
   // Initial addressable resident capacity, independent of the maximum spans per
   // epoch. Service demand grows it; source-visible identities fit a positive
   // i32.
@@ -639,6 +643,10 @@ loom_serve_text_row_t* loom_serve_text_model_row(loom_serve_text_model_t* model,
                                                  iree_host_size_t index);
 const iree_tokenizer_t* loom_serve_text_model_tokenizer(
     loom_serve_text_model_t* model);
+// Special tokens the tokenizer decodes as text, resolved once the tokenizer is
+// linked and valid for generation models.
+const loom_serve_text_nonspecial_tokens_t*
+loom_serve_text_model_nonspecial_tokens(const loom_serve_text_model_t* model);
 // Borrowed source policy; uses the same serialized invocation as model work.
 const loom_serve_text_chat_policy_t* loom_serve_text_model_chat_policy(
     const loom_serve_text_model_t* model);

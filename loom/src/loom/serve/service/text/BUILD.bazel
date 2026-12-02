@@ -794,6 +794,7 @@ loom_cc_library(
         ":capture",
         ":chat",
         ":epoch_upload",
+        ":nonspecial_tokens",
         ":storage",
         ":storage_bounds",
         ":tool_xml",
@@ -840,6 +841,29 @@ loom_cc_library(
         "//runtime/src/iree/tokenizer",
         "//runtime/src/iree/tokenizer/vocab",
         "//runtime/src/iree/vm",
+    ],
+)
+
+loom_cc_library(
+    name = "nonspecial_tokens",
+    srcs = ["nonspecial_tokens.c"],
+    hdrs = ["nonspecial_tokens.h"],
+    deps = [
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/base/internal:json",
+        "//runtime/src/iree/tokenizer",
+        "//runtime/src/iree/tokenizer/vocab",
+    ],
+)
+
+loom_cc_test(
+    name = "nonspecial_tokens_test",
+    srcs = ["nonspecial_tokens_test.cc"],
+    deps = [
+        ":nonspecial_tokens",
+        "//runtime/src/iree/testing:gtest",
+        "//runtime/src/iree/testing:gtest_main",
+        "//runtime/src/iree/tokenizer/format/huggingface:tokenizer_json",
     ],
 )
 
@@ -1013,6 +1037,7 @@ loom_cc_library(
         ":consumer",
         ":media_projector",
         ":model",
+        ":nonspecial_tokens",
         ":sequence",
         ":shard",
         "//loom/src/loom/runtime/host:clock",

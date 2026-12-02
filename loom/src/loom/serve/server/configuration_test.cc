@@ -350,6 +350,22 @@ TEST_F(ConfigurationTest, AdmissionIsAnIndependentRegistrationSetting) {
   }
 }
 
+TEST_F(ConfigurationTest, NonspecialTokensAreRetainedForTextModels) {
+  IREE_ASSERT_OK(Parse(Text()));
+  EXPECT_EQ(model_.text.nonspecial_tokens.size, 0u);
+  IREE_ASSERT_OK(Parse(Text(R"(,"nonspecial_tokens":["<|a|>", "<|b|>"])")));
+  EXPECT_EQ(String(model_.text.nonspecial_tokens), R"(["<|a|>", "<|b|>"])");
+}
+
+TEST_F(ConfigurationTest, NonspecialTokensRequireATextArray) {
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_INVALID_ARGUMENT,
+      Parse(Text(R"(,"nonspecial_tokens":"<|a|>")")));
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_INVALID_ARGUMENT,
+      Parse(Image(R"(,"nonspecial_tokens":["<|a|>"])")));
+}
+
 class SpillConfigurationTest : public ConfigurationTest {
  protected:
   void SetUp() override {

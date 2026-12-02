@@ -187,6 +187,17 @@ tooling. Source-model integration suites are compiled once beside their service
 owners; provider tests link those suites without acquiring private headers.
 Execution facilities have no transport, service, or learned-model dependency.
 
+## Chat marker tokens
+
+A tokenizer marks chat markers such as `<|message_user|>` special, and decoding
+drops special tokens so the end-of-sequence terminal never reaches the client.
+A model program that parses those markers in the decoded text lists them in the
+text deployment's `nonspecial_tokens`, a JSON array of token strings. Listed
+tokens are decoded as text, and every other special token stays hidden. Absent
+keeps every special token hidden, exactly as before. Each listed token must
+exist in the tokenizer vocabulary or the model fails to load, naming the token.
+The stock `tokenizer.json` is used unchanged.
+
 ## Parked K/V spill
 
 A text or sequence deployment can keep parked K/V in two tiers. Suspending a row

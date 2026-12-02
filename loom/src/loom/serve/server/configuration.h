@@ -46,6 +46,10 @@ typedef struct loom_serve_text_configuration_t {
   iree_string_view_t weights;
   // Owned tokenizer JSON file path; empty for known-token sequence models.
   iree_string_view_t tokenizer;
+  // Owned JSON array of tokenizer-special tokens that decoded output keeps as
+  // text, such as chat message markers; empty for none. Resolved against the
+  // tokenizer vocabulary when the model links.
+  iree_string_view_t nonspecial_tokens;
   // Optional finite image component, prepared by media demand or explicit
   // component activation, independently of primary text preparation.
   loom_serve_finite_component_configuration_t image;

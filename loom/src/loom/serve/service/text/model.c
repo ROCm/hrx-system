@@ -750,7 +750,8 @@ iree_status_t loom_serve_text_load_advance(loom_serve_text_load_t* load,
         }
         if (iree_status_is_ok(status) &&
             model->source.mode == LOOM_SERVE_TEXT_MODE_GENERATE) {
-          status = loom_serve_text_source_resolve_tokenizer(&model->source);
+          status = loom_serve_text_source_resolve_tokenizer(
+              &model->source, load->options.nonspecial_tokens);
         }
         if (iree_status_is_ok(status)) {
           iree_slim_mutex_lock(&load->event.mutex);
@@ -1071,6 +1072,11 @@ iree_status_t loom_serve_text_model_deactivate(loom_serve_text_model_t* model,
 const iree_tokenizer_t* loom_serve_text_model_tokenizer(
     loom_serve_text_model_t* model) {
   return loom_runtime_tokenizer_value(model->source.tokenizer);
+}
+
+const loom_serve_text_nonspecial_tokens_t*
+loom_serve_text_model_nonspecial_tokens(const loom_serve_text_model_t* model) {
+  return &model->source.nonspecial_tokens;
 }
 
 loom_serve_text_mode_t loom_serve_text_model_mode(

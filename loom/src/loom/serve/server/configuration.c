@@ -120,17 +120,23 @@ static iree_status_t loom_serve_model_configuration_validate_name(
   return iree_ok_status();
 }
 
-static iree_status_t loom_serve_model_configuration_options(
-    const loom_serve_model_configuration_field_t* field,
-    iree_allocator_t host_allocator, iree_string_view_t* out_value) {
-  const iree_string_view_t value =
-      field->value.data ? field->value : IREE_SV("{}");
+static iree_status_t loom_serve_model_configuration_clone(
+    iree_string_view_t value, iree_allocator_t host_allocator,
+    iree_string_view_t* out_value) {
   char* data = NULL;
   IREE_RETURN_IF_ERROR(iree_allocator_clone(
       host_allocator, iree_make_const_byte_span(value.data, value.size),
       (void**)&data));
   *out_value = iree_make_string_view(data, value.size);
   return iree_ok_status();
+}
+
+static iree_status_t loom_serve_model_configuration_options(
+    const loom_serve_model_configuration_field_t* field,
+    iree_allocator_t host_allocator, iree_string_view_t* out_value) {
+  return loom_serve_model_configuration_clone(
+      field->value.data ? field->value : IREE_SV("{}"), host_allocator,
+      out_value);
 }
 
 // Members the deployment authored in its options object, counted so a shard
@@ -396,6 +402,7 @@ typedef enum loom_serve_model_definition_field_e {
   DEFINITION_SPILL_DIRECTORY,
   DEFINITION_SPILL_RAM_PERCENT,
   DEFINITION_SPILL_RAM_BYTES,
+  DEFINITION_NONSPECIAL_TOKENS,
 } loom_serve_model_definition_field_t;
 
 static iree_status_t loom_serve_model_configuration_text(
@@ -421,6 +428,11 @@ static iree_status_t loom_serve_model_configuration_text(
   if (!encodes && !card) {
     IREE_RETURN_IF_ERROR(loom_serve_model_configuration_string(
         &fields[DEFINITION_TOKENIZER], host_allocator, &text->tokenizer));
+  }
+  if (fields[DEFINITION_NONSPECIAL_TOKENS].value.data) {
+    IREE_RETURN_IF_ERROR(loom_serve_model_configuration_clone(
+        fields[DEFINITION_NONSPECIAL_TOKENS].value, host_allocator,
+        &text->nonspecial_tokens));
   }
   IREE_RETURN_IF_ERROR(loom_serve_model_configuration_size(
       &fields[DEFINITION_ROWS], 1, INT32_MAX, &text->rows));
@@ -635,6 +647,10 @@ static iree_status_t loom_serve_model_configuration_definition_parse(
       [DEFINITION_SPILL_RAM_BYTES] = {"spill_ram_bytes",
                                       IREE_JSON_VALUE_TYPE_NUMBER,
                                       .kinds = retained_kinds},
+      [DEFINITION_NONSPECIAL_TOKENS] = {"nonspecial_tokens",
+                                        IREE_JSON_VALUE_TYPE_ARRAY,
+                                        .kinds =
+                                            (1u << LOOM_SERVICE_KIND_TEXT)},
       [DEFINITION_SPECIALIZATION_CACHE] = {
           "specialization_cache", IREE_JSON_VALUE_TYPE_OBJECT,
           .kinds = (1u << LOOM_SERVICE_KIND_EMBEDDING) |
@@ -845,6 +861,8 @@ void loom_serve_model_configuration_deinitialize(
       model->kind == LOOM_SERVICE_KIND_SEQUENCE) {
     iree_allocator_free(host_allocator, (void*)model->text.weights.data);
     iree_allocator_free(host_allocator, (void*)model->text.tokenizer.data);
+    iree_allocator_free(host_allocator,
+                        (void*)model->text.nonspecial_tokens.data);
     iree_allocator_free(host_allocator,
                         (void*)model->text.spill_directory.data);
     iree_allocator_free(host_allocator, (void*)model->text.image.prepare.data);
