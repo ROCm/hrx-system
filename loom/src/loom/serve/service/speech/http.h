@@ -15,8 +15,8 @@ extern "C" {
 #endif
 
 // Creates a bounded PCM16 HTTP consumer. On success it owns the connection
-// claim through end; failure leaves the claim with the caller. Source output
-// must match the standard 24 kHz mono PCM response geometry.
+// claim through end; failure leaves the claim with the caller. The response
+// advertises the native sample rate and interleaved channel count.
 iree_status_t loom_serve_speech_http_consumer_allocate(
     loom_serve_http_connection_t* connection, loom_serve_speech_format_t format,
     iree_host_size_t block_capacity, iree_allocator_t host_allocator,

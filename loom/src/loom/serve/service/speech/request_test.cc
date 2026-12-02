@@ -73,7 +73,7 @@ TEST(SpeechRequestTest, DecodesRetainedStringsAndCustomVoice) {
   loom_serve_speech_request_t request;
   IREE_ASSERT_OK(loom_serve_speech_request_initialize(
       iree_make_string_view(json.data(), json.size()), IREE_SV("speech"),
-      iree_allocator_system(), &request));
+      iree_allocator_system(), &request, nullptr));
   json.assign(json.size(), 'x');
   EXPECT_EQ(std::string(iree_string_builder_buffer(&request.input)),
             "Good\n日");
@@ -104,7 +104,7 @@ TEST(SpeechRequestTest, RejectsAmbiguousAndUnsupportedProtocol) {
     loom_serve_speech_request_t request;
     iree_status_t status = loom_serve_speech_request_initialize(
         iree_make_cstring_view(json), IREE_SV("speech"),
-        iree_allocator_system(), &request);
+        iree_allocator_system(), &request, nullptr);
     EXPECT_EQ(iree_status_code(status), IREE_STATUS_INVALID_ARGUMENT);
     iree_status_free(status);
     loom_serve_speech_request_deinitialize(&request);
@@ -116,7 +116,7 @@ TEST(SpeechRequestTest, EscapedFieldNamesAndDefaults) {
   IREE_ASSERT_OK(loom_serve_speech_request_initialize(
       IREE_SV(
           R"({"mo\u0064el":"speech","input":"hi","voice":"alba","response_format":"pcm"})"),
-      IREE_SV("speech"), iree_allocator_system(), &request));
+      IREE_SV("speech"), iree_allocator_system(), &request, nullptr));
   EXPECT_EQ(request.speed, 1.0f);
   EXPECT_EQ(request.seed, 0u);
   EXPECT_EQ(iree_string_builder_size(&request.instructions), 0u);

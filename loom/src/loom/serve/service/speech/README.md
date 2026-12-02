@@ -122,9 +122,9 @@ after its producer retires; cancelled partial work cannot publish a valid cache
 entry.
 
 The [generator](generator.h) carries native sample rate and channel count.
-Native streams preserve that geometry. The HTTP consumer requires 24 kHz mono
-and rejects incompatible geometry before publishing audio. This wire format
-does not redefine the model ABI's geometry.
+Native streams and HTTP requests for `pcm_native` preserve that geometry.
+The default HTTP `pcm` format requires 24 kHz mono. Both formats report the
+stream's sample rate and channel count before the first audio bytes.
 
 ## Native consumers
 

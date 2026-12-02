@@ -478,16 +478,17 @@ class SpeechReadinessTest : public ::testing::Test {
     iree_hal_semaphore_release(gate_);
   }
 
-  std::string Request(uint64_t blocks = 0,
-                      const char* voice = "positive") const {
+  std::string Request(uint64_t blocks = 0, const char* voice = "positive",
+                      const char* format = "pcm") const {
     return std::string(R"({"model":"speech","input":")") +
            std::string(blocks ? blocks : blocks_, 'a') + R"(","voice":")" +
-           voice + R"(","response_format":"pcm"})";
+           voice + R"(","response_format":")" + format + R"("})";
   }
 
   iree_status_t Send(loom_serve::testing::HttpClient* client,
-                     uint64_t blocks = 0, const char* voice = "positive") {
-    const std::string body = Request(blocks, voice);
+                     uint64_t blocks = 0, const char* voice = "positive",
+                     const char* format = "pcm") {
+    const std::string body = Request(blocks, voice, format);
     return http_.Send(
         "POST /v1/audio/speech HTTP/1.1\r\nHost: local\r\n"
         "Content-Type: application/json\r\nContent-Length: " +
@@ -504,12 +505,12 @@ class SpeechReadinessTest : public ::testing::Test {
     EXPECT_EQ(response.find("HTTP/1.1 200"), 0u);
   }
 
-  static void CheckPcm(const std::string& response, size_t frames,
+  static void CheckPcm(const std::string& response, size_t samples,
                        int sign = 1) {
     ASSERT_EQ(response.find("HTTP/1.1 200"), 0u);
     const auto begin = response.find("\r\n\r\n");
     ASSERT_NE(begin, std::string::npos);
-    ASSERT_EQ(response.size() - begin - 4, frames * 2);
+    ASSERT_EQ(response.size() - begin - 4, samples * 2);
     for (size_t i = begin + 4; i < response.size(); i += 2) {
       ASSERT_EQ(iree_unaligned_load_le_u16(response.data() + i),
                 static_cast<uint16_t>(sign * 16384));
@@ -909,6 +910,15 @@ TEST_F(SpeechReadinessTest, NativeGeometryIsIndependentOfHttpPcm) {
   EXPECT_EQ(response.find("HTTP/1.1 400"), 0u);
   EXPECT_NE(response.find("24000 Hz mono"), std::string::npos);
   EXPECT_EQ(submitted_.load(), 1u);
+
+  IREE_ASSERT_OK(Send(&client, 2, "negative", "pcm_native"));
+  IREE_ASSERT_OK(http_.TakeRequest(client.get(), &connection, &request));
+  IREE_ASSERT_OK(actual_.accept(actual_.runtime.self, connection, request, 0));
+  ASSERT_NO_FATAL_FAILURE(AdvanceUntil([&] { return released_.load() == 2; }));
+  IREE_ASSERT_OK(http_.Read(client.release(), false, &response));
+  EXPECT_NE(response.find("Content-Type: audio/pcm;rate=48000;channels=2\r\n"),
+            std::string::npos);
+  CheckPcm(response, 2 * 3 * 2, -1);
 }
 
 TEST_F(SpeechReadinessTest,

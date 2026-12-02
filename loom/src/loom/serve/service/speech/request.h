@@ -39,15 +39,17 @@ iree_status_t loom_serve_speech_request_initialize_text(
 
 // Decodes one complete UTF-8 JSON/JSONC speech request. Model, nonempty input
 // and voice are required; voice accepts a string or an object containing id.
-// The binary PCM protocol requires explicit response_format="pcm" and accepts
-// omitted stream_format or "audio". Speed defaults to one. Seed is an optional
-// unsigned integer or decimal-string extension. Source preparation owns text
-// capacity, voice availability, instruction and speed support. Unknown,
+// The response format selects 24 kHz mono ("pcm") or the model geometry
+// ("pcm_native"). If provided, |out_native_pcm| receives that transport
+// selection. The stream format defaults to "audio". Speed defaults to one.
+// Seed accepts an unsigned integer or decimal string. Source preparation owns
+// text capacity, voice availability, instruction and speed support. Unknown,
 // duplicate, wrongly typed and trailing fields reject before model admission.
 // Failure releases partial storage and leaves a deinitializable empty value.
 iree_status_t loom_serve_speech_request_initialize(
     iree_string_view_t body, iree_string_view_t model,
-    iree_allocator_t host_allocator, loom_serve_speech_request_t* out_request);
+    iree_allocator_t host_allocator, loom_serve_speech_request_t* out_request,
+    bool* out_native_pcm);
 
 // Releases owned decoded strings. An empty value is accepted.
 void loom_serve_speech_request_deinitialize(

@@ -117,7 +117,7 @@ void ExerciseRequest(char family, const loom_serve_http_request_t* request) {
       loom_serve_speech_request_t speech_request;
       status = loom_serve_speech_request_initialize(
           request->body, IREE_SV("speech"), iree_allocator_system(),
-          &speech_request);
+          &speech_request, nullptr);
       loom_serve_speech_request_deinitialize(&speech_request);
       break;
     }

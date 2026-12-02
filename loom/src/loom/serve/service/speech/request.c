@@ -121,7 +121,8 @@ static iree_status_t loom_serve_speech_match_string(
 
 static iree_status_t loom_serve_speech_request_decode(
     iree_string_view_t body, iree_string_view_t model,
-    iree_allocator_t host_allocator, loom_serve_speech_request_t* request) {
+    iree_allocator_t host_allocator, loom_serve_speech_request_t* request,
+    bool* native_pcm) {
   if (!iree_unicode_utf8_validate(body)) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "speech JSON must be UTF-8");
@@ -158,11 +159,26 @@ static iree_status_t loom_serve_speech_request_decode(
       host_allocator));
   if (!values[FORMAT].value.data) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                            "select response_format='pcm'");
+                            "select response_format='pcm' or 'pcm_native'");
   }
-  IREE_RETURN_IF_ERROR(loom_serve_speech_match_string(
-      values[FORMAT].value, IREE_SV("pcm"), "select response_format='pcm'",
-      host_allocator));
+  char format[sizeof("pcm_native")];
+  iree_host_size_t format_length = 0;
+  iree_status_t format_status = iree_json_unescape_string(
+      values[FORMAT].value, sizeof(format), format, &format_length);
+  if (!iree_status_is_ok(format_status)) {
+    if (!iree_status_is_resource_exhausted(format_status)) {
+      return format_status;
+    }
+    iree_status_free(format_status);
+    format_length = 0;
+  }
+  iree_string_view_t decoded_format =
+      iree_make_string_view(format, format_length);
+  *native_pcm = iree_string_view_equal(decoded_format, IREE_SV("pcm_native"));
+  if (!*native_pcm && !iree_string_view_equal(decoded_format, IREE_SV("pcm"))) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "select response_format='pcm' or 'pcm_native'");
+  }
   if (values[STREAM].value.data) {
     IREE_RETURN_IF_ERROR(loom_serve_speech_match_string(
         values[STREAM].value, IREE_SV("audio"), "select stream_format='audio'",
@@ -250,14 +266,19 @@ iree_status_t loom_serve_speech_request_initialize_text(
 
 iree_status_t loom_serve_speech_request_initialize(
     iree_string_view_t body, iree_string_view_t model,
-    iree_allocator_t host_allocator, loom_serve_speech_request_t* out_request) {
+    iree_allocator_t host_allocator, loom_serve_speech_request_t* out_request,
+    bool* out_native_pcm) {
   memset(out_request, 0, sizeof(*out_request));
   iree_string_builder_initialize(host_allocator, &out_request->input);
   iree_string_builder_initialize(host_allocator, &out_request->voice);
   iree_string_builder_initialize(host_allocator, &out_request->instructions);
   out_request->speed = 1.0f;
+  bool native_pcm = false;
   iree_status_t status = loom_serve_speech_request_decode(
-      body, model, host_allocator, out_request);
+      body, model, host_allocator, out_request, &native_pcm);
+  if (out_native_pcm) {
+    *out_native_pcm = iree_status_is_ok(status) && native_pcm;
+  }
   if (!iree_status_is_ok(status)) {
     loom_serve_speech_request_deinitialize(out_request);
   }

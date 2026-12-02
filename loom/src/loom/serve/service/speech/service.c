@@ -1114,9 +1114,17 @@ static iree_status_t loom_serve_speech_accept(
         service, connection, &pending.job, "415 Unsupported Media Type",
         IREE_SV("Content-Type must be application/json"));
   }
+  bool native_pcm = false;
   iree_status_t status = loom_serve_speech_request_initialize(
       request->body, service->options.name, service->host_allocator,
-      &pending.job.request);
+      &pending.job.request, &native_pcm);
+  if (iree_status_is_ok(status) && !native_pcm &&
+      (service->generator.format.sample_rate != 24000 ||
+       service->generator.format.channels != 1)) {
+    status = iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                              "response_format='pcm' requires 24000 Hz mono; "
+                              "select 'pcm_native' for this model");
+  }
   if (iree_status_is_ok(status)) {
     status = loom_serve_speech_voice_capture(
         service, iree_string_builder_view(&pending.job.request.voice),

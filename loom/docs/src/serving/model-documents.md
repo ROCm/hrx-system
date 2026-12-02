@@ -576,8 +576,7 @@ changing compatible batches, and different voices or playback positions need
 not require separate registrations. A package supplies compatibility tags and
 additive work units for its next operations.
 
-The [speech HTTP profile](http-profiles.md#speech-synthesis) exposes incremental
-24 kHz mono PCM; a package producing other geometry rejects during preparation.
+The [speech HTTP profile](http-profiles.md#speech-synthesis) streams incremental PCM16. Clients select 24 kHz mono with `pcm` or the package’s native rate and channel count with `pcm_native`.
 Voice identifiers and conditioning assets belong to the package. The service
 keeps request state alive until accepted device work and output copies retire,
 allowing subsequent requests to reuse the model safely.

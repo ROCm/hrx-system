@@ -584,8 +584,7 @@ HTTP encoding.
 {"model":"speaker","input":"Good day.","voice":"alba","response_format":"pcm"}
 ```
 
-The response streams signed little-endian PCM16 at 24 kHz, mono, with
-`Content-Type: audio/pcm;rate=24000;channels=1`. Completion closes the response.
+With `"response_format":"pcm"`, the response streams signed little-endian PCM16 at 24 kHz, mono, with `Content-Type: audio/pcm;rate=24000;channels=1`. A client that can play the model's native geometry can request `"response_format":"pcm_native"`. For example, a 44.1 kHz mono model returns `Content-Type: audio/pcm;rate=44100;channels=1`. Read the rate and channel count before playback. Multichannel PCM interleaves channels within each frame. Completion closes the response.
 Network reads need not coincide with waveform blocks; consumers retain any
 partial sample between reads. Disconnection suppresses further generation
 while already accepted work retires.

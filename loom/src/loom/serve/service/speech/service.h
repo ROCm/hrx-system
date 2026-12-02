@@ -30,7 +30,7 @@ typedef struct loom_serve_speech_service_t loom_serve_speech_service_t;
 
 // Allocates a bounded streaming service without accepting asynchronous work.
 // Native streams preserve the source's F32 waveform geometry. The HTTP PCM
-// consumer requires 24 kHz mono output and rejects other geometry before audio.
+// consumer supports 24 kHz mono PCM and an explicit native-geometry format.
 // Source CPU work shares the host executor; device completion uses its
 // proactor. A non-NULL telemetry stream remains borrowed through retirement.
 iree_status_t loom_serve_speech_service_allocate(

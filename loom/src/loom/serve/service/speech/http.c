@@ -11,7 +11,9 @@
 #include "loom/util/json.h"
 
 static const char loom_serve_speech_http_headers[] =
-    "HTTP/1.1 200 OK\r\nContent-Type: audio/pcm;rate=24000;channels=1\r\n"
+    "HTTP/1.1 200 OK\r\nContent-Type: audio/pcm;rate=%" PRIu32
+    ";channels=%" PRIu32
+    "\r\n"
     "Cache-Control: no-store\r\nConnection: close\r\n\r\n";
 
 typedef struct loom_serve_speech_http_consumer_t {
@@ -19,6 +21,8 @@ typedef struct loom_serve_speech_http_consumer_t {
   iree_allocator_t host_allocator;
   // Owner-only claim; cancel relinquishes it without destroying the receipt.
   loom_serve_http_connection_t* connection;
+  // Native geometry used to label the first PCM publication.
+  loom_serve_speech_format_t format;
   // One-time registration produces a JSON receipt only after source release.
   bool voice_upload;
   // First response publication has committed the HTTP headers. CPU encoding
@@ -89,8 +93,9 @@ static iree_status_t loom_serve_speech_http_encode(
   }
   iree_string_builder_reset(&consumer->response);
   if (!consumer->header_sent && (block->frame_count || block->complete)) {
-    IREE_RETURN_IF_ERROR(iree_string_builder_append_cstring(
-        &consumer->response, loom_serve_speech_http_headers));
+    IREE_RETURN_IF_ERROR(iree_string_builder_append_format(
+        &consumer->response, loom_serve_speech_http_headers,
+        consumer->format.sample_rate, consumer->format.channels));
   }
   return loom_serve_speech_encode_pcm16(block->samples, &consumer->response);
 }
@@ -178,19 +183,18 @@ iree_status_t loom_serve_speech_http_consumer_allocate(
     iree_host_size_t block_capacity, iree_allocator_t host_allocator,
     loom_serve_speech_consumer_t* out_consumer) {
   *out_consumer = (loom_serve_speech_consumer_t){0};
-  if (format.sample_rate != 24000 || format.channels != 1) {
-    return iree_make_status(
-        IREE_STATUS_INVALID_ARGUMENT,
-        "PCM speech responses require 24000 Hz mono output");
-  }
-  if (block_capacity > (SIZE_MAX - sizeof(loom_serve_speech_http_consumer_t) -
-                        sizeof(loom_serve_speech_http_headers)) /
-                           sizeof(int16_t)) {
+  // Two uint32 values require at most ten decimal digits each.
+  const iree_host_size_t header_capacity =
+      sizeof(loom_serve_speech_http_headers) + 20;
+  const iree_host_size_t max_samples =
+      (SIZE_MAX - sizeof(loom_serve_speech_http_consumer_t) - header_capacity) /
+      sizeof(int16_t);
+  if (block_capacity > max_samples / format.channels) {
     return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
                             "HTTP speech output allocation is too large");
   }
   const iree_host_size_t capacity =
-      block_capacity * sizeof(int16_t) + sizeof(loom_serve_speech_http_headers);
+      header_capacity + block_capacity * format.channels * sizeof(int16_t);
   loom_serve_speech_http_consumer_t* consumer = NULL;
   IREE_RETURN_IF_ERROR(iree_allocator_malloc(
       host_allocator, sizeof(*consumer) + capacity, (void**)&consumer));
@@ -198,6 +202,7 @@ iree_status_t loom_serve_speech_http_consumer_allocate(
   iree_string_builder_initialize_with_storage((char*)(consumer + 1), capacity,
                                               &consumer->response);
   consumer->connection = connection;
+  consumer->format = format;
   *out_consumer = (loom_serve_speech_consumer_t){
       .self = consumer,
       .is_open = loom_serve_speech_http_open,
