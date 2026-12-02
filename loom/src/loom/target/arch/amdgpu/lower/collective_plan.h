@@ -80,6 +80,9 @@ typedef enum loom_amdgpu_crosslane_kind_e {
   LOOM_AMDGPU_CROSSLANE_DPP = 1,
   // Use DS swizzle with a bitmask permutation immediate.
   LOOM_AMDGPU_CROSSLANE_SWIZZLE = 2,
+  // Use v_permlanex16_b32 with identity selectors held in SGPRs to exchange
+  // the two 16-lane rows of a wave32 half (lane XOR 16).
+  LOOM_AMDGPU_CROSSLANE_PERMLANEX16 = 3,
 } loom_amdgpu_crosslane_kind_t;
 
 typedef struct loom_amdgpu_direct_xor_lane_recipe_t {
@@ -89,7 +92,8 @@ typedef struct loom_amdgpu_direct_xor_lane_recipe_t {
   loom_amdgpu_descriptor_ref_t conditional_ref;
   // Optional tied descriptor updating selected DPP destination banks.
   loom_amdgpu_descriptor_ref_t masked_move_ref;
-  // DPP control or DS swizzle offset interpreted by |crosslane_kind|.
+  // DPP control or DS swizzle offset interpreted by |crosslane_kind|; unused
+  // (zero) for LOOM_AMDGPU_CROSSLANE_PERMLANEX16.
   uint32_t immediate;
   // Native packet family selected for the lane exchange.
   loom_amdgpu_crosslane_kind_t crosslane_kind;
