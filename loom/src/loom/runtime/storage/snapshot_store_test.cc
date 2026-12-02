@@ -9,6 +9,7 @@
 #include <fstream>
 #include <iterator>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "iree/testing/gtest.h"
@@ -269,6 +270,57 @@ TEST_F(SnapshotStoreTest, CorruptFileFailsOnlyThatWake) {
       loom_runtime_snapshot_store_stats(store);
   EXPECT_EQ(after.disk_count, before.disk_count - 1);
   EXPECT_EQ(after.restores, before.restores + 1);
+}
+
+TEST_F(SnapshotStoreTest, TruncatedFileFailsOnlyItsOwnerAndStoreKeepsWorking) {
+  loom_runtime_snapshot_store_t* store = CreateStore(0);
+  std::vector<loom_runtime_snapshot_t*> parked;
+  for (uint8_t i = 0; i < 8; ++i) {
+    parked.push_back(Park(store, 512, i));
+  }
+  const std::vector<fs::path> files = Files();
+  ASSERT_EQ(files.size(), parked.size());
+  loom_runtime_snapshot_t* victim = parked[3];
+  for (const fs::path& file : files) {
+    if (file.filename().generic_string().find(".g4.") != std::string::npos) {
+      fs::resize_file(file, fs::file_size(file) / 2);
+    }
+  }
+
+  iree_status_t failure = loom_runtime_snapshot_load(victim);
+  EXPECT_TRUE(iree_status_is_data_loss(failure));
+  EXPECT_NE(iree::Status(std::move(failure)).ToString().find(".g4."),
+            std::string::npos);
+  EXPECT_FALSE(loom_runtime_snapshot_is_resident(victim));
+
+  for (size_t i = 0; i < parked.size(); ++i) {
+    if (parked[i] == victim) {
+      continue;
+    }
+    IREE_ASSERT_OK(loom_runtime_snapshot_load(parked[i]));
+    EXPECT_EQ(std::vector<uint8_t>(loom_runtime_snapshot_data(parked[i]),
+                                   loom_runtime_snapshot_data(parked[i]) + 512),
+              Payload(512, static_cast<uint8_t>(i)));
+  }
+  iree_status_t again = loom_runtime_snapshot_load(victim);
+  EXPECT_TRUE(iree_status_is_data_loss(again));
+  iree_status_ignore(again);
+
+  loom_runtime_snapshot_t* fresh = Park(store, 512, 99);
+  EXPECT_FALSE(loom_runtime_snapshot_is_resident(fresh));
+  IREE_ASSERT_OK(loom_runtime_snapshot_load(fresh));
+
+  for (loom_runtime_snapshot_t* snapshot : parked) {
+    if (snapshot != victim) {
+      Release(snapshot);
+    }
+  }
+  Release(victim);
+  Release(fresh);
+  const loom_runtime_snapshot_store_stats_t stats =
+      loom_runtime_snapshot_store_stats(store);
+  EXPECT_EQ(stats.ram_count + stats.disk_count, 0u);
+  EXPECT_EQ(FileCount(), 0u);
 }
 
 TEST_F(SnapshotStoreTest, MissingFileFailsCleanlyAndLeavesOthersIntact) {
