@@ -182,102 +182,251 @@ static uint32_t hrx_graph_partition_end(const hrx_graph_analysis_t* analysis,
   return end;
 }
 
-// A multi-stream join collapses the preceding prefix. Record its endpoint and
-// read earlier stream IDs as zero instead of rewriting the prefix at each join.
-// Input command kinds are consumed before their flags become stream IDs; every
-// predecessor has already been visited. One final pass publishes the
-// assignments and exact barrier decisions. Empty/disabled nodes inside a
-// recordable partition propagate their transitive predecessor frontier without
-// breaking the command buffer or emitting operations.
-static hrx_graph_partition_t hrx_graph_partition_streams(
-    hrx_graph_analysis_t* analysis, const uint32_t* ranks, uint32_t start,
-    uint32_t end, uint32_t* frontiers) {
-  uint32_t collapsed_end = start;
-  uint32_t stream_count = 1;
-  uint32_t command_mask = 0;
-  for (uint32_t position = start; position < end; ++position) {
-    const uint32_t node = analysis->order[position];
-    const bool is_empty =
-        (analysis->flags[node] & HRX_GRAPH_ANALYSIS_NODE_KIND_MASK) ==
-        HRX_GRAPH_ANALYSIS_NODE_EMPTY;
-    if (!is_empty) {
-      command_mask |= 1u << (analysis->flags[node] >>
-                             HRX_GRAPH_ANALYSIS_NODE_COMMAND_SHIFT);
-    }
-    uint32_t connected = 0;
-    uint32_t frontier = 0;
-    for (uint32_t e = analysis->offsets[node]; e < analysis->offsets[node + 1];
-         ++e) {
-      const uint32_t predecessor = analysis->dependencies[e];
-      const uint32_t rank = ranks[predecessor];
-      if (rank >= start) {
-        const bool pred_is_empty = (analysis->flags[predecessor] &
-                                    HRX_GRAPH_ANALYSIS_NODE_KIND_MASK) ==
-                                   HRX_GRAPH_ANALYSIS_NODE_EMPTY;
-        frontier = iree_max(
-            frontier, pred_is_empty ? frontiers[rank - start] : (rank + 1));
-        uint32_t stream = rank < collapsed_end
-                              ? 0
-                              : analysis->flags[predecessor] >>
-                                    HRX_GRAPH_ANALYSIS_NODE_STREAM_SHIFT;
-        connected |= 1u << stream;
-      } else {
-        frontier = iree_max(frontier, rank + 1);
-      }
-    }
-    frontiers[position - start] = frontier;
-    uint32_t stream = 0;
-    bool parallel =
-        position - start >= HRX_GRAPH_MIN_PARTITION_SIZE_FOR_STREAMS;
-    if (parallel && !connected && stream_count < HRX_GRAPH_MAX_WORKSTREAMS) {
-      if (HRX_GRAPH_MAX_PARTITION_SIZE - (position - start) >=
-          HRX_GRAPH_MIN_NODES_PER_STREAM) {
-        stream = stream_count++;
-      }
-    } else if (parallel && iree_math_count_ones_u32(connected) == 1) {
-      stream = iree_math_count_trailing_zeros_u32(connected);
-    } else if (!parallel || iree_math_count_ones_u32(connected) > 1 ||
-               analysis->offsets[node + 1] - analysis->offsets[node] >
-                   HRX_GRAPH_MAX_FAN_IN) {
-      collapsed_end = position;
-      stream_count = 1;
-    }
-    analysis->flags[node] =
-        (uint8_t)((stream << HRX_GRAPH_ANALYSIS_NODE_STREAM_SHIFT) |
-                  (is_empty ? HRX_GRAPH_ANALYSIS_NODE_EMPTY : 0));
+// Splits a contiguous recordable range [range_start, range_end) (which may
+// contain folded EMPTY nodes) into one or more partitions. Deep forks (>= 2
+// independent branches where at least one branch has >= 3 recordable nodes)
+// split cleanly around fork roots and joins so parallel multi-kernel chains
+// execute concurrently on separate queues.
+static iree_status_t hrx_graph_partition_recordable_range(
+    hrx_graph_analysis_t* analysis, const uint32_t* ranks,
+    uint32_t range_start, uint32_t range_end, iree_arena_allocator_t* arena,
+    hrx_graph_partition_t* partitions, uint32_t* inout_partition_count,
+    uint32_t* inout_block_count) {
+  const uint32_t range_len = range_end - range_start;
+  iree_arena_checkpoint_t checkpoint = iree_arena_checkpoint_save(arena);
+  uint32_t* frontiers = NULL;
+  uint32_t* in_range_indegree = NULL;
+  uint8_t* scratch_bytes = NULL;
+  IREE_RETURN_IF_ERROR(iree_arena_allocate(
+      arena, (iree_host_size_t)range_len * sizeof(uint32_t),
+      (void**)&frontiers));
+  IREE_RETURN_IF_ERROR(iree_arena_allocate(
+      arena, (iree_host_size_t)range_len * sizeof(uint32_t),
+      (void**)&in_range_indegree));
+  IREE_RETURN_IF_ERROR(iree_arena_allocate(
+      arena, (iree_host_size_t)range_len * 5u, (void**)&scratch_bytes));
+  memset(in_range_indegree, 0, (iree_host_size_t)range_len * sizeof(uint32_t));
+  memset(scratch_bytes, 0, (iree_host_size_t)range_len * 5u);
+  uint8_t* child_count = scratch_bytes;
+  uint8_t* chain_depth = scratch_bytes + range_len;
+  uint8_t* is_deep_fork_root = scratch_bytes + 2u * range_len;
+  uint8_t* assigned_stream = scratch_bytes + 3u * range_len;
+  uint8_t* node_is_empty = scratch_bytes + 4u * range_len;
+
+  for (uint32_t pos = range_start; pos < range_end; ++pos) {
+    const uint32_t node = analysis->order[pos];
+    node_is_empty[pos - range_start] =
+        ((analysis->flags[node] & HRX_GRAPH_ANALYSIS_NODE_KIND_MASK) ==
+         HRX_GRAPH_ANALYSIS_NODE_EMPTY)
+            ? 1
+            : 0;
   }
 
-  // Every in-partition dependency has been assigned to the same final stream.
-  // A barrier covers all earlier positions on that stream, so the largest
-  // predecessor rank is sufficient: no pending-node set or edge walk is needed.
-  // Earlier partitions are already ordered by their completion semaphores.
-  uint32_t boundaries[HRX_GRAPH_MAX_WORKSTREAMS];
-  for (uint32_t stream = 0; stream < stream_count; ++stream) {
-    boundaries[stream] = start;
-  }
-  for (uint32_t position = start; position < end; ++position) {
-    const uint32_t node = analysis->order[position];
-    const bool is_empty =
-        (analysis->flags[node] & HRX_GRAPH_ANALYSIS_NODE_KIND_MASK) ==
-        HRX_GRAPH_ANALYSIS_NODE_EMPTY;
-    uint32_t stream =
-        position < collapsed_end
-            ? 0
-            : analysis->flags[node] >> HRX_GRAPH_ANALYSIS_NODE_STREAM_SHIFT;
-    uint8_t flags = (uint8_t)((stream << HRX_GRAPH_ANALYSIS_NODE_STREAM_SHIFT) |
-                              (is_empty ? HRX_GRAPH_ANALYSIS_NODE_EMPTY : 0));
-    if (!is_empty && frontiers[position - start] > boundaries[stream]) {
-      flags |= HRX_GRAPH_ANALYSIS_NODE_BARRIER_BEFORE;
-      boundaries[stream] = position;
+  for (uint32_t pos = range_start; pos < range_end; ++pos) {
+    if (node_is_empty[pos - range_start]) {
+      continue;
     }
-    analysis->flags[node] = flags;
+    const uint32_t node = analysis->order[pos];
+    for (uint32_t e = analysis->offsets[node]; e < analysis->offsets[node + 1];
+         ++e) {
+      const uint32_t pred = analysis->dependencies[e];
+      const uint32_t rank = ranks[pred];
+      if (rank >= range_start && rank < range_end &&
+          !node_is_empty[rank - range_start]) {
+        ++in_range_indegree[pos - range_start];
+        if (child_count[rank - range_start] < 2) {
+          ++child_count[rank - range_start];
+        }
+      }
+    }
   }
-  return (hrx_graph_partition_t){
-      .start_index = start,
-      .count = end - start,
-      .stream_count = stream_count,
-      .command_mask = command_mask,
-  };
+  for (uint32_t i = range_len; i > 0; --i) {
+    const uint32_t pos = range_start + i - 1;
+    if (node_is_empty[pos - range_start]) {
+      continue;
+    }
+    if (chain_depth[pos - range_start] == 0) {
+      chain_depth[pos - range_start] = 1;
+    }
+    if (in_range_indegree[pos - range_start] != 1) {
+      continue;
+    }
+    const uint32_t node = analysis->order[pos];
+    for (uint32_t e = analysis->offsets[node]; e < analysis->offsets[node + 1];
+         ++e) {
+      const uint32_t pred = analysis->dependencies[e];
+      const uint32_t rank = ranks[pred];
+      if (rank >= range_start && rank < range_end &&
+          !node_is_empty[rank - range_start]) {
+        uint8_t next_depth = chain_depth[pos - range_start];
+        if (next_depth < 255) {
+          ++next_depth;
+        }
+        if (next_depth > chain_depth[rank - range_start]) {
+          chain_depth[rank - range_start] = next_depth;
+        }
+        break;
+      }
+    }
+  }
+  for (uint32_t pos = range_start; pos < range_end; ++pos) {
+    if (chain_depth[pos - range_start] < 3) {
+      continue;
+    }
+    const uint32_t node = analysis->order[pos];
+    for (uint32_t e = analysis->offsets[node]; e < analysis->offsets[node + 1];
+         ++e) {
+      const uint32_t pred = analysis->dependencies[e];
+      const uint32_t rank = ranks[pred];
+      if (rank >= range_start && rank < range_end &&
+          child_count[rank - range_start] >= 2) {
+        is_deep_fork_root[rank - range_start] = 1;
+      }
+    }
+  }
+
+  uint32_t p_start = range_start;
+  while (p_start < range_end) {
+    while (p_start < range_end && node_is_empty[p_start - range_start]) {
+      ++p_start;
+    }
+    if (p_start >= range_end) {
+      break;
+    }
+    uint32_t stream_count = 0;
+    uint32_t stream_len[HRX_GRAPH_MAX_WORKSTREAMS] = {0};
+    bool stream_has_dep[HRX_GRAPH_MAX_WORKSTREAMS] = {0};
+    uint32_t command_mask = 0;
+    uint32_t p_end = range_end;
+    for (uint32_t pos = p_start; pos < range_end; ++pos) {
+      const uint32_t node = analysis->order[pos];
+      const bool is_empty = node_is_empty[pos - range_start] != 0;
+      uint32_t connected = 0;
+      uint32_t frontier = p_start;
+      for (uint32_t e = analysis->offsets[node];
+           e < analysis->offsets[node + 1]; ++e) {
+        const uint32_t pred = analysis->dependencies[e];
+        const uint32_t rank = ranks[pred];
+        if (rank >= p_start) {
+          const bool pred_empty = node_is_empty[rank - range_start] != 0;
+          frontier = iree_max(
+              frontier, pred_empty ? frontiers[rank - p_start] : (rank + 1));
+          connected |= 1u << assigned_stream[rank - p_start];
+        }
+      }
+      if (is_empty) {
+        assigned_stream[pos - p_start] =
+            connected ? (uint8_t)iree_math_count_trailing_zeros_u32(connected)
+                      : 0;
+        frontiers[pos - p_start] = frontier;
+        continue;
+      }
+      if (!connected) {
+        const uint32_t s =
+            stream_count < HRX_GRAPH_MAX_WORKSTREAMS ? stream_count++ : 0;
+        assigned_stream[pos - p_start] = (uint8_t)s;
+        stream_len[s]++;
+        frontiers[pos - p_start] = frontier;
+        command_mask |= 1u << (analysis->flags[node] >>
+                               HRX_GRAPH_ANALYSIS_NODE_COMMAND_SHIFT);
+        if (stream_count == 1 && is_deep_fork_root[pos - range_start] &&
+            pos + 1 < range_end) {
+          p_end = pos + 1;
+          break;
+        }
+      } else if (iree_math_count_ones_u32(connected) == 1) {
+        const uint32_t s = iree_math_count_trailing_zeros_u32(connected);
+        assigned_stream[pos - p_start] = (uint8_t)s;
+        stream_len[s]++;
+        frontiers[pos - p_start] = frontier;
+        stream_has_dep[s] = true;
+        command_mask |= 1u << (analysis->flags[node] >>
+                               HRX_GRAPH_ANALYSIS_NODE_COMMAND_SHIFT);
+        if (stream_count == 1 && is_deep_fork_root[pos - range_start] &&
+            pos + 1 < range_end) {
+          p_end = pos + 1;
+          break;
+        }
+      } else {
+        bool has_deep_fork = false;
+        if (stream_count >= 2) {
+          for (uint32_t k = 0; k < stream_count; ++k) {
+            if (stream_has_dep[k] && stream_len[k] >= 3) {
+              has_deep_fork = true;
+              break;
+            }
+          }
+        }
+        if (has_deep_fork) {
+          p_end = pos;
+          break;
+        }
+        for (uint32_t k = p_start; k < pos; ++k) {
+          assigned_stream[k - p_start] = 0;
+        }
+        stream_count = 1;
+        memset(stream_len, 0, sizeof(stream_len));
+        memset(stream_has_dep, 0, sizeof(stream_has_dep));
+        stream_len[0] = (pos - p_start) + 1;
+        stream_has_dep[0] = true;
+        assigned_stream[pos - p_start] = 0;
+        frontiers[pos - p_start] = frontier;
+        command_mask |= 1u << (analysis->flags[node] >>
+                               HRX_GRAPH_ANALYSIS_NODE_COMMAND_SHIFT);
+        if (is_deep_fork_root[pos - range_start] && pos + 1 < range_end) {
+          p_end = pos + 1;
+          break;
+        }
+      }
+    }
+
+    if (stream_count == 0) {
+      stream_count = 1;
+    } else if (stream_count >= 2) {
+      bool has_deep_fork = false;
+      for (uint32_t k = 0; k < stream_count; ++k) {
+        if (stream_has_dep[k] && stream_len[k] >= 3) {
+          has_deep_fork = true;
+          break;
+        }
+      }
+      if (!has_deep_fork) {
+        for (uint32_t k = p_start; k < p_end; ++k) {
+          assigned_stream[k - p_start] = 0;
+        }
+        stream_count = 1;
+      }
+    }
+
+    uint32_t boundaries[HRX_GRAPH_MAX_WORKSTREAMS];
+    for (uint32_t k = 0; k < stream_count; ++k) {
+      boundaries[k] = p_start;
+    }
+    for (uint32_t pos = p_start; pos < p_end; ++pos) {
+      const uint32_t node = analysis->order[pos];
+      const bool is_empty = node_is_empty[pos - range_start] != 0;
+      const uint32_t s = assigned_stream[pos - p_start];
+      uint8_t flags = (uint8_t)((s << HRX_GRAPH_ANALYSIS_NODE_STREAM_SHIFT) |
+                                (is_empty ? HRX_GRAPH_ANALYSIS_NODE_EMPTY : 0));
+      if (!is_empty && frontiers[pos - p_start] > boundaries[s]) {
+        flags |= HRX_GRAPH_ANALYSIS_NODE_BARRIER_BEFORE;
+        boundaries[s] = pos;
+      }
+      analysis->flags[node] = flags;
+    }
+
+    partitions[(*inout_partition_count)++] = (hrx_graph_partition_t){
+        .start_index = p_start,
+        .count = p_end - p_start,
+        .stream_count = stream_count,
+        .command_mask = command_mask,
+    };
+    *inout_block_count += stream_count;
+    p_start = p_end;
+  }
+
+  iree_arena_checkpoint_restore(&checkpoint);
+  return iree_ok_status();
 }
 
 iree_status_t hrx_graph_analyze(hrx_graph_analysis_t* analysis,
@@ -292,50 +441,32 @@ iree_status_t hrx_graph_analyze(hrx_graph_analysis_t* analysis,
   IREE_RETURN_AND_END_ZONE_IF_ERROR(
       z0, hrx_graph_topological_sort(analysis, arena, &ranks));
 
-  // Count actual boundaries before allocation. A long recording needs a few
-  // descriptors, not a worst-case node-sized table held for its whole lifetime.
-  uint32_t partition_count = 0;
-  uint32_t maximum_partition_size = 0;
-  for (uint32_t start = hrx_graph_partition_begin(analysis, 0);
-       start < analysis->node_count;) {
-    const uint32_t end = hrx_graph_partition_end(analysis, start);
-    maximum_partition_size = iree_max(maximum_partition_size, end - start);
-    ++partition_count;
-    start = hrx_graph_partition_begin(analysis, end);
-  }
   hrx_graph_partition_t* partitions = NULL;
-  if (partition_count) {
-    IREE_RETURN_AND_END_ZONE_IF_ERROR(
-        z0, iree_arena_allocate(
-                arena, (iree_host_size_t)partition_count * sizeof(*partitions),
-                (void**)&partitions));
-  }
-  // Reused by every partition; these predecessor frontiers avoid an edge walk
-  // after workstream joins have resolved their final assignments.
-  uint32_t* frontiers = NULL;
-  if (maximum_partition_size) {
-    IREE_RETURN_AND_END_ZONE_IF_ERROR(
-        z0,
-        iree_arena_allocate(arena, maximum_partition_size * sizeof(*frontiers),
-                            (void**)&frontiers));
-  }
+  IREE_RETURN_AND_END_ZONE_IF_ERROR(
+      z0, iree_arena_allocate(
+              arena, (iree_host_size_t)analysis->node_count * sizeof(*partitions),
+              (void**)&partitions));
+
+  uint32_t partition_count = 0;
   uint32_t block_count = 0;
   uint32_t start = hrx_graph_partition_begin(analysis, 0);
-  for (uint32_t p = 0; p < partition_count; ++p) {
+  while (start < analysis->node_count) {
     const uint32_t end = hrx_graph_partition_end(analysis, start);
-    hrx_graph_partition_t partition = {
-        .start_index = start,
-        .count = end - start,
-        .stream_count = 1,
-    };
     if ((analysis->flags[analysis->order[start]] &
          HRX_GRAPH_ANALYSIS_NODE_KIND_MASK) ==
         HRX_GRAPH_ANALYSIS_NODE_RECORDABLE) {
-      partition =
-          hrx_graph_partition_streams(analysis, ranks, start, end, frontiers);
+      IREE_RETURN_AND_END_ZONE_IF_ERROR(
+          z0, hrx_graph_partition_recordable_range(
+                  analysis, ranks, start, end, arena, partitions,
+                  &partition_count, &block_count));
+    } else {
+      partitions[partition_count++] = (hrx_graph_partition_t){
+          .start_index = start,
+          .count = end - start,
+          .stream_count = 1,
+      };
+      block_count += 1;
     }
-    partitions[p] = partition;
-    block_count += partition.stream_count;
     start = hrx_graph_partition_begin(analysis, end);
   }
   *out_schedule = (hrx_graph_schedule_t){

@@ -238,12 +238,37 @@ iree_status_t hrx_graph_record_partition_with_kernargs(
       z0, iree_hal_command_buffer_begin(command_buffer));
 
   // Queue waits order external producers; this partition has no local work
-  // to drain at entry. Payload acquisition remains an explicit dependency.
-  const iree_hal_barrier_t acquire_barrier = {
-      .source_stage_mask = IREE_HAL_EXECUTION_STAGE_COMMAND_ISSUE,
-      .target_stage_mask = IREE_HAL_EXECUTION_STAGE_COMMAND_ISSUE,
-      .flags = IREE_HAL_BARRIER_FLAG_ACQUIRE_SYSTEM_SCOPE,
+  // to drain at entry. Use device (L2/agent) scope between consecutive GPU
+  // recordable partitions and system scope at graph / isolated boundaries.
+  const ptrdiff_t partition_offset = partition - schedule->partitions;
+  const bool prev_is_recordable =
+      schedule->partitions && partition_offset > 0 &&
+      (uint32_t)partition_offset < schedule->partition_count &&
+      schedule->partitions[partition_offset - 1].command_mask != 0;
+  const bool next_is_recordable =
+      schedule->partitions && partition_offset >= 0 &&
+      (uint32_t)(partition_offset + 1) < schedule->partition_count &&
+      schedule->partitions[partition_offset + 1].command_mask != 0;
+  const iree_hal_memory_barrier_t device_acquire_mem = {
+      .target_scope = IREE_HAL_ACCESS_SCOPE_CONSTANT_READ |
+                      IREE_HAL_ACCESS_SCOPE_DISPATCH_READ |
+                      IREE_HAL_ACCESS_SCOPE_DISPATCH_WRITE |
+                      IREE_HAL_ACCESS_SCOPE_TRANSFER_READ |
+                      IREE_HAL_ACCESS_SCOPE_TRANSFER_WRITE,
   };
+  const iree_hal_barrier_t acquire_barrier =
+      prev_is_recordable
+          ? (iree_hal_barrier_t){
+                .source_stage_mask = IREE_HAL_EXECUTION_STAGE_COMMAND_ISSUE,
+                .target_stage_mask = IREE_HAL_EXECUTION_STAGE_COMMAND_ISSUE,
+                .memory_barrier_count = 1,
+                .memory_barriers = &device_acquire_mem,
+            }
+          : (iree_hal_barrier_t){
+                .source_stage_mask = IREE_HAL_EXECUTION_STAGE_COMMAND_ISSUE,
+                .target_stage_mask = IREE_HAL_EXECUTION_STAGE_COMMAND_ISSUE,
+                .flags = IREE_HAL_BARRIER_FLAG_ACQUIRE_SYSTEM_SCOPE,
+            };
   IREE_RETURN_AND_END_ZONE_IF_ERROR(
       z0, iree_hal_command_buffer_barrier(command_buffer, &acquire_barrier));
 
@@ -290,10 +315,20 @@ iree_status_t hrx_graph_record_partition_with_kernargs(
       kernarg_slots, &execution_barrier, command_buffer);
 
   if (iree_status_is_ok(status)) {
-    const iree_hal_barrier_t release_barrier = {
-        .source_stage_mask = IREE_HAL_EXECUTION_STAGE_COMMAND_RETIRE,
-        .flags = IREE_HAL_BARRIER_FLAG_RELEASE_SYSTEM_SCOPE,
+    const iree_hal_memory_barrier_t device_release_mem = {
+        .source_scope = device_access,
     };
+    const iree_hal_barrier_t release_barrier =
+        next_is_recordable
+            ? (iree_hal_barrier_t){
+                  .source_stage_mask = IREE_HAL_EXECUTION_STAGE_COMMAND_RETIRE,
+                  .memory_barrier_count = 1,
+                  .memory_barriers = &device_release_mem,
+              }
+            : (iree_hal_barrier_t){
+                  .source_stage_mask = IREE_HAL_EXECUTION_STAGE_COMMAND_RETIRE,
+                  .flags = IREE_HAL_BARRIER_FLAG_RELEASE_SYSTEM_SCOPE,
+              };
     status = iree_hal_command_buffer_barrier(command_buffer, &release_barrier);
   }
   if (iree_status_is_ok(status)) {

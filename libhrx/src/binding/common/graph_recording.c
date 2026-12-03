@@ -640,6 +640,7 @@ static iree_status_t iree_hal_streaming_graph_compile_block(
                   compiler, plan->dependencies,
                   IREE_HAL_QUEUE_EXECUTE_FLAG_NONE,
                   uses_kernarg_slab ? 1 : 0, &block));
+      block->stream_index = plan->stream_index;
       IREE_RETURN_AND_END_ZONE_IF_ERROR(
           z0, hrx_graph_record_partition_with_kernargs(
                   schedule, partition, plan->stream_index,

@@ -829,12 +829,44 @@ static iree_status_t iree_hal_streaming_graph_exec_submit_blocks_locked(
       values[i] = generation;
     }
   }
+  // Distribute concurrent workstream blocks across distinct provisioned queues
+  // starting at ordinal 1 (avoiding context->queue / ordinal 0 contention).
+  iree_hal_queue_t* workstream_queues[HRX_GRAPH_MAX_WORKSTREAMS];
+  workstream_queues[0] = queue;
+  uint32_t workstream_queue_count = 1;
+  const iree_hal_queue_family_t* family = iree_hal_queue_family(queue);
+  const iree_hal_queue_family_spec_t* family_spec =
+      family ? iree_hal_queue_family_spec(family) : NULL;
+  if (family_spec && family_spec->provisioned_queue_count > 1 &&
+      exec->context && exec->context->device) {
+    const iree_hal_queue_family_ordinal_t family_ordinal =
+        iree_hal_queue_family_ordinal(family);
+    const iree_hal_queue_feature_flags_t features =
+        iree_hal_queue_features(queue);
+    const iree_hal_queue_placement_t placement =
+        iree_hal_queue_placement(queue);
+    const uint32_t provisioned = (uint32_t)family_spec->provisioned_queue_count;
+    for (uint32_t step = 0;
+         step < provisioned &&
+         workstream_queue_count < HRX_GRAPH_MAX_WORKSTREAMS;
+         ++step) {
+      const iree_hal_queue_ordinal_t ordinal = (1u + step) % provisioned;
+      iree_hal_queue_t* candidate = iree_hal_device_queue(
+          exec->context->device, family_ordinal, ordinal);
+      if (candidate && candidate != queue &&
+          iree_hal_queue_placement(candidate) == placement &&
+          iree_hal_queue_features(candidate) == features) {
+        workstream_queues[workstream_queue_count++] = candidate;
+      }
+    }
+  }
   iree_status_t status = iree_ok_status();
   uint32_t block_index = 0;
   while (iree_status_is_ok(status) &&
          block_index < exec->recording.blocks.count) {
-    status = hrx_graph_blocks_submit_with_bindings(
-        &exec->recording.blocks, queue, values, external_wait_semaphores,
+    status = hrx_graph_blocks_submit_on_queues(
+        &exec->recording.blocks, queue, workstream_queues,
+        workstream_queue_count, values, external_wait_semaphores,
         external_signal_semaphores, /*barriers=*/NULL, kernarg_binding_table,
         &block_index);
     if (!iree_status_is_ok(status) ||
