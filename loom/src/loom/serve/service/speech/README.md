@@ -23,7 +23,8 @@ the package rejects controls it cannot implement. `pcm_native` selects the model
 sample rate and channel count. `stream_format: "sse"` delivers named PCM events.
 For a model supporting portable takes, `return_take: true` adds a base64 artifact
 to the final event. A subsequent request can supply it in its ordered `history`,
-even on a fresh process. The [HTTP profile](../../../../../docs/src/serving/http-profiles.md#speech-synthesis)
+even on a fresh process. A model accepting voice references can use the same
+portable artifacts in the ordered `references` array to supply speaker conditioning. The [HTTP profile](../../../../../docs/src/serving/http-profiles.md#speech-synthesis)
 defines the event fields.
 
 The [waveform fixture](../../fixture/speech/README.md) is an executable example

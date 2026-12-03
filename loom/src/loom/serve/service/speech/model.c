@@ -671,7 +671,7 @@ static iree_status_t loom_serve_speech_create_control(
       .kind = IREE_VM_SIGNATURE_TYPE_KIND_SCALAR,
       .value.scalar = IREE_VM_SCALAR_TYPE_F32};
   const iree_vm_signature_type_t request_arguments[] = {
-      buffer, buffer, buffer, buffer, i64, f32, buffer, i32};
+      buffer, buffer, buffer, buffer, i64, f32, buffer, buffer, i32};
   const iree_vm_signature_type_t voice_arguments[] = {buffer, i64, buffer, i64,
                                                       i64};
   const iree_vm_signature_type_t voice_results[] = {buffer, buffer, buffer};
@@ -687,7 +687,7 @@ static iree_status_t loom_serve_speech_create_control(
   const iree_vm_signature_type_t complete_results[] = {i64, i64, i64, i32};
   const loom_runtime_program_binding_t bindings[] = {
       {IREE_SVL("prepare_request"),
-       {request_arguments, model->take_capacity ? 8u : 6u},
+       {request_arguments, model->take_capacity ? 9u : 6u},
        {state_pair, IREE_ARRAYSIZE(state_pair)},
        &model->control.prepare_request},
       {IREE_SVL("prepare_work"),
@@ -1251,7 +1251,7 @@ static iree_status_t loom_serve_speech_generator_prepare(
     void** out_invocation) {
   *out_invocation = NULL;
   loom_serve_speech_model_t* model = self;
-  iree_vm_variant_t arguments[8] = {iree_vm_buffer_variant_from_ptr_borrowed(
+  iree_vm_variant_t arguments[9] = {iree_vm_buffer_variant_from_ptr_borrowed(
       &model->control.vm_types, model->control.state)};
   const iree_string_view_t strings[] = {
       iree_string_builder_view(&request->input),
@@ -1282,25 +1282,29 @@ static iree_status_t loom_serve_speech_generator_prepare(
   arguments[4] = iree_vm_variant_from_i64((int64_t)request->seed);
   arguments[5] = iree_vm_variant_from_f32(request->speed);
   if (model->take_capacity && iree_status_is_ok(status)) {
-    const iree_string_view_t history =
-        iree_string_builder_view(&request->history);
-    iree_vm_buffer_t* buffer = NULL;
-    status = iree_vm_buffer_clone(
-        IREE_VM_BUFFER_ACCESS_FLAG_READ,
-        iree_make_const_byte_span(history.data, history.size), 1,
-        model->host_allocator, &buffer);
-    if (iree_status_is_ok(status)) {
-      arguments[6] = iree_vm_buffer_variant_from_ptr_move(
-          &model->control.vm_types, &buffer);
-      arguments[7] = iree_vm_variant_from_i32(request->return_take);
+    const iree_string_view_t collections[] = {
+        iree_string_builder_view(&request->references),
+        iree_string_builder_view(&request->history)};
+    for (iree_host_size_t i = 0;
+         i < IREE_ARRAYSIZE(collections) && iree_status_is_ok(status); ++i) {
+      iree_vm_buffer_t* buffer = NULL;
+      status = iree_vm_buffer_clone(
+          IREE_VM_BUFFER_ACCESS_FLAG_READ,
+          iree_make_const_byte_span(collections[i].data, collections[i].size),
+          1, model->host_allocator, &buffer);
+      if (iree_status_is_ok(status)) {
+        arguments[6 + i] = iree_vm_buffer_variant_from_ptr_move(
+            &model->control.vm_types, &buffer);
+      }
     }
+    arguments[8] = iree_vm_variant_from_i32(request->return_take);
   }
   iree_vm_variant_t results[2] = {0};
   if (iree_status_is_ok(status)) {
     status = iree_vm_invoke(
         loom_runtime_program_invocation(model->control.program),
         model->control.prepare_request,
-        (iree_vm_variant_span_t){arguments, model->take_capacity ? 8u : 6u},
+        (iree_vm_variant_span_t){arguments, model->take_capacity ? 9u : 6u},
         iree_vm_variant_span_from_array(results));
   }
   iree_vm_buffer_t* state = NULL;

@@ -123,7 +123,9 @@ iree_status_t loom_serve_speech_load_free(loom_serve_speech_load_t* load);
 // Speech ABI3 supports portable completed takes. Cold speech_prepare_v3 adds
 // a positive maximum take size in bytes after voice_audio_capacity. Both voice
 // capacities may be zero for built-in voices. Warm speech_prepare_request_v3
-// appends (history: buffer, return_take: i32) after speed. History contains
+// appends (references: buffer, history: buffer, return_take: i32) after speed.
+// References supply speaker conditioning. History contains prior synthesis
+// results in client order. Both collections contain
 // consecutive [little-endian u64 length, opaque bytes] records in client order.
 // Each take can have a different length. Source validates codec identity and
 // contents at admission and owns the interpretation of prior performances.

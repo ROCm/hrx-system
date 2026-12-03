@@ -15,7 +15,7 @@ func.decl @prepare_request(%model: buffer, %text: buffer, %voice: buffer, %instr
 
 // Each take is the waveform's next phase. Earlier takes contribute to the
 // starting phase in order, so the waveform witnesses which history was read.
-func.def public @speech_prepare_request_v3(%model: buffer, %text: buffer, %voice: buffer, %instructions: buffer, %seed: i64, %speed: f32, %history: buffer, %capture: i32) -> (buffer, buffer) {
+func.def @fold_takes(%history: buffer, %seed: i64, %phase_multiplier: i64) -> (i64) {
   %origin = index.constant 0 : offset
   %size = buffer.length %history
   %bytes = index.cast %size : offset to index
@@ -29,7 +29,6 @@ func.def public @speech_prepare_request_v3(%model: buffer, %text: buffer, %voice
   func.call @require(%valid, %diagnostic) : (i32, buffer)
   %count = index.div %bytes, %record : index
   %take_bytes = scalar.constant 4 : i64
-  %phase_multiplier = scalar.constant 3 : i64
   %phase = scf.for %i = [%c0 to %count step %c1](%p = %seed : i64) -> (i64) {
     %at = index.mul %i, %record : index
     %offset = index.cast %at : index to offset
@@ -45,6 +44,15 @@ func.def public @speech_prepare_request_v3(%model: buffer, %text: buffer, %voice
     %next = scalar.addi %scaled, %prior : i64
     scf.yield %next : i64
   }
+  func.return %phase : i64
+}
+
+func.def public @speech_prepare_request_v3(%model: buffer, %text: buffer, %voice: buffer, %instructions: buffer, %seed: i64, %speed: f32, %references: buffer, %history: buffer, %capture: i32) -> (buffer, buffer) {
+  %origin = index.constant 0 : offset
+  %reference_radix = scalar.constant 5 : i64
+  %history_radix = scalar.constant 3 : i64
+  %reference_seed = func.call @fold_takes(%references, %seed, %reference_radix) : (buffer, i64, i64) -> (i64)
+  %phase = func.call @fold_takes(%history, %reference_seed, %history_radix) : (buffer, i64, i64) -> (i64)
   %cursor, %payload = func.call @prepare_request(%model, %text, %voice, %instructions, %phase, %speed) : (buffer, buffer, buffer, buffer, i64, f32) -> (buffer, buffer)
   %state_bytes = index.constant 8 : offset
   %state = buffer.alloca<private> align(4) %state_bytes : buffer

@@ -607,7 +607,7 @@ decimal string and defaults to zero.
 
 The default `stream_format` is `"audio"`. Select `"sse"` for named events. Each `speech.audio.delta` has a zero-based frame `position`, a positive `frames` count, `sample_rate`, `channels`, and base64 PCM16 in `audio`. The final `speech.audio.done` gives the total frame count. Only a successfully completed synthesis emits that event.
 
-Speech models supporting portable takes accept `"return_take":true` with `"stream_format":"sse"`. The final event then includes a base64 `take`. A client can save that string and pass it in a later request's `history` array, in performance order. Several new lines can use the same accepted take, including after a process restart on a compatible deployment. Each model defines its take format and the voice references needed to continue. Reference recordings use the voice-registration endpoint below.
+Speech models supporting portable takes accept `"return_take":true` with `"stream_format":"sse"`. The final event then includes a base64 `take`. A client can save that string and pass it in a later request's `history` array, in performance order. Several new lines can use the same accepted take, including after a process restart on a compatible deployment. A model accepting portable voice references can also use saved takes in the ordered `references` array. The client selects the references and history for each request. The model defines the take format and how its input selects speakers. Original audio recordings use the voice-registration endpoint below.
 
 ## Voice registration
 

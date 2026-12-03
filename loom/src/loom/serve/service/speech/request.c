@@ -122,17 +122,18 @@ static iree_status_t loom_serve_speech_match_string(
 
 // The transport owns base64 and record framing. Only the model interprets a
 // take's contents, including its identity, directed text and acoustic state.
-static iree_status_t loom_serve_speech_history_visit(
-    void* user_data, iree_host_size_t index, iree_json_value_type_t type,
-    iree_string_view_t value) {
-  iree_string_builder_t* history = user_data;
+static iree_status_t loom_serve_speech_take_visit(void* user_data,
+                                                  iree_host_size_t index,
+                                                  iree_json_value_type_t type,
+                                                  iree_string_view_t value) {
+  iree_string_builder_t* takes = user_data;
   if (type != IREE_JSON_VALUE_TYPE_STRING || !value.size) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                            "history[%zu] must be a nonempty base64 take",
+                            "take at index %zu must be a nonempty base64 take",
                             index);
   }
   iree_string_builder_t unescaped;
-  iree_string_builder_initialize(history->allocator, &unescaped);
+  iree_string_builder_initialize(takes->allocator, &unescaped);
   iree_status_t status = iree_ok_status();
   if (iree_string_view_find_char(value, '\\', 0) != IREE_STRING_VIEW_NPOS) {
     status = loom_serve_speech_decode_string(value, &unescaped);
@@ -143,12 +144,13 @@ static iree_status_t loom_serve_speech_history_visit(
     iree_host_size_t record_length = 0;
     if (!size ||
         !iree_host_size_checked_add(sizeof(uint64_t), size, &record_length)) {
-      status = iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                                "history[%zu] has invalid take length", index);
+      status =
+          iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                           "take at index %zu has invalid take length", index);
     } else {
       char* record = NULL;
       iree_host_size_t capacity = 0;
-      status = iree_string_builder_reserve_for_append(history, record_length,
+      status = iree_string_builder_reserve_for_append(takes, record_length,
                                                       &record, &capacity);
       if (iree_status_is_ok(status)) {
         iree_host_size_t decoded = 0;
@@ -157,8 +159,7 @@ static iree_status_t loom_serve_speech_history_visit(
             &decoded);
         if (iree_status_is_ok(status)) {
           iree_unaligned_store_le_u64(record, decoded);
-          iree_string_builder_commit_append(history,
-                                            sizeof(uint64_t) + decoded);
+          iree_string_builder_commit_append(takes, sizeof(uint64_t) + decoded);
         }
       }
     }
@@ -193,6 +194,7 @@ static iree_status_t loom_serve_speech_request_decode(
     SEED,
     FORMAT,
     STREAM,
+    REFERENCES,
     HISTORY,
     RETURN_TAKE
   };
@@ -205,6 +207,7 @@ static iree_status_t loom_serve_speech_request_decode(
       {"seed", SPEECH_NUMBER | SPEECH_STRING},
       {"response_format", SPEECH_STRING},
       {"stream_format", SPEECH_STRING},
+      {"references", 1u << IREE_JSON_VALUE_TYPE_ARRAY},
       {"history", 1u << IREE_JSON_VALUE_TYPE_ARRAY},
       {"return_take",
        (1u << IREE_JSON_VALUE_TYPE_TRUE) | (1u << IREE_JSON_VALUE_TYPE_FALSE)}};
@@ -265,9 +268,14 @@ static iree_status_t loom_serve_speech_request_decode(
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "return_take requires stream_format='sse'");
   }
+  if (values[REFERENCES].value.data) {
+    IREE_RETURN_IF_ERROR(iree_json_enumerate_array_typed(
+        values[REFERENCES].value, loom_serve_speech_take_visit,
+        &request->references));
+  }
   if (values[HISTORY].value.data) {
     IREE_RETURN_IF_ERROR(iree_json_enumerate_array_typed(
-        values[HISTORY].value, loom_serve_speech_history_visit,
+        values[HISTORY].value, loom_serve_speech_take_visit,
         &request->history));
   }
   if (values[SPEED].value.data &&
@@ -320,6 +328,7 @@ void loom_serve_speech_request_deinitialize(
   iree_string_builder_deinitialize(&request->input);
   iree_string_builder_deinitialize(&request->voice);
   iree_string_builder_deinitialize(&request->instructions);
+  iree_string_builder_deinitialize(&request->references);
   iree_string_builder_deinitialize(&request->history);
   memset(request, 0, sizeof(*request));
 }
@@ -334,6 +343,7 @@ iree_status_t loom_serve_speech_request_initialize_text(
   iree_string_builder_initialize(host_allocator, &out_request->input);
   iree_string_builder_initialize(host_allocator, &out_request->voice);
   iree_string_builder_initialize(host_allocator, &out_request->instructions);
+  iree_string_builder_initialize(host_allocator, &out_request->references);
   iree_string_builder_initialize(host_allocator, &out_request->history);
   out_request->seed = seed;
   out_request->speed = speed;
@@ -360,6 +370,7 @@ iree_status_t loom_serve_speech_request_initialize(
   iree_string_builder_initialize(host_allocator, &out_request->input);
   iree_string_builder_initialize(host_allocator, &out_request->voice);
   iree_string_builder_initialize(host_allocator, &out_request->instructions);
+  iree_string_builder_initialize(host_allocator, &out_request->references);
   iree_string_builder_initialize(host_allocator, &out_request->history);
   out_request->speed = 1.0f;
   bool native_pcm = false;

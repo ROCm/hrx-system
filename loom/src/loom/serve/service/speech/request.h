@@ -22,6 +22,8 @@ typedef struct loom_serve_speech_request_t {
   iree_string_builder_t voice;
   // Optional decoded UTF-8 instructions, interpreted by the source model.
   iree_string_builder_t instructions;
+  // Ordered client-owned voice references in the model's portable take format.
+  iree_string_builder_t references;
   // Ordered, client-owned history. Each artifact is prefixed by its exact
   // unaligned little-endian u64 byte length. Empty for a fresh performance.
   iree_string_builder_t history;

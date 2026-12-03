@@ -922,7 +922,8 @@ static iree_status_t loom_serve_speech_validate_history(
     const loom_serve_speech_service_t* service,
     const loom_serve_speech_request_t* request) {
   if (!service->generator.take_capacity &&
-      (request->return_take || iree_string_builder_size(&request->history))) {
+      (request->return_take || iree_string_builder_size(&request->references) ||
+       iree_string_builder_size(&request->history))) {
     return iree_make_status(
         IREE_STATUS_INVALID_ARGUMENT,
         "this speech model does not support portable takes");

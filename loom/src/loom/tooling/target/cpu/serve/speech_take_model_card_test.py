@@ -19,18 +19,21 @@ from catalog_test_util import Client, check_pcm
 from loom_serve_testing.http_harness import running_server
 
 
-def synthesize(address, model, text, seed, prior=(), capture=True):
+def synthesize(address, model, text, seed, prior=(), capture=True, references=()):
     body = {
         "model": model,
         "input": text,
         "voice": "positive",
         "seed": seed,
+        "references": [base64.b64encode(take).decode() for take in references],
         "history": [base64.b64encode(take).decode() for take in prior],
         "response_format": "pcm_native",
         "stream_format": "sse",
         "return_take": capture,
     }
     phase = seed
+    for take in references:
+        phase = phase * 5 + int.from_bytes(take, "little")
     for take in prior:
         phase = phase * 3 + int.from_bytes(take, "little")
     connection = http.client.HTTPConnection(address)
@@ -111,6 +114,9 @@ def main(server, deployment):
             accepted = saved.read_bytes()
             left = synthesize(address, model, "left", 2, (accepted,))
             right = synthesize(address, model, "right", 2, (accepted,))
+            synthesize(
+                address, model, "voices", 1, (accepted,), references=(right, left)
+            )
             synthesize(address, model, "again", 0, (left, right))
             synthesize(address, model, "again", 0, (right, left), capture=False)
             bad = {
