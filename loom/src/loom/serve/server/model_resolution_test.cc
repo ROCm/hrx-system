@@ -227,7 +227,10 @@ class ServiceCardResolutionTest
  protected:
   int LatestServiceVersion() const {
     const std::string kind = GetParam();
-    return kind == "text" || kind == "sequence" || kind == "speech" ? 2 : 1;
+    if (kind == "speech") {
+      return 3;
+    }
+    return kind == "text" || kind == "sequence" ? 2 : 1;
   }
 
   void InitializeService(int version) {

@@ -6,6 +6,7 @@
 
 #include "loom/serve/service/speech/http.h"
 
+#include "iree/base/internal/base64.h"
 #include "loom/serve/service/speech/output.h"
 #include "loom/service/telemetry/record.h"
 #include "loom/util/json.h"
@@ -23,6 +24,12 @@ typedef struct loom_serve_speech_http_consumer_t {
   loom_serve_http_connection_t* connection;
   // Native geometry used to label the first PCM publication.
   loom_serve_speech_format_t format;
+  // Selects named SSE events with base64 audio and a terminal result.
+  bool event_stream;
+  // The encoded terminal event can commit after successful source release.
+  bool terminal_event;
+  // One bounded interleaved PCM16 conversion block for an event stream.
+  iree_string_builder_t pcm;
   // One-time registration produces a JSON receipt only after source release.
   bool voice_upload;
   // First response publication has committed the HTTP headers. CPU encoding
@@ -85,6 +92,58 @@ static bool loom_serve_speech_http_credit(void* self) {
          loom_serve_http_connection_can_send(consumer->connection);
 }
 
+static iree_status_t loom_serve_speech_http_base64(
+    iree_const_byte_span_t bytes, iree_string_builder_t* output) {
+  char* target = NULL;
+  iree_host_size_t capacity = 0, length = 0;
+  IREE_RETURN_IF_ERROR(iree_string_builder_reserve_for_append(
+      output, iree_base64_encoded_size(bytes.data_length), &target, &capacity));
+  IREE_RETURN_IF_ERROR(iree_base64_encode(
+      bytes, iree_make_mutable_string_view(target, capacity), &length));
+  iree_string_builder_commit_append(output, length);
+  return iree_ok_status();
+}
+
+static iree_status_t loom_serve_speech_http_encode_events(
+    loom_serve_speech_http_consumer_t* consumer,
+    const loom_serve_speech_block_t* block) {
+  if (block->frame_count) {
+    iree_string_builder_reset(&consumer->pcm);
+    IREE_RETURN_IF_ERROR(
+        loom_serve_speech_encode_pcm16(block->samples, &consumer->pcm));
+    IREE_RETURN_IF_ERROR(iree_string_builder_append_format(
+        &consumer->response,
+        "event: speech.audio.delta\ndata: {\"position\":%" PRIu64
+        ",\"frames\":%zu,\"sample_rate\":%" PRIu32 ",\"channels\":%" PRIu32
+        ",\"audio\":\"",
+        block->position, block->frame_count, consumer->format.sample_rate,
+        consumer->format.channels));
+    const iree_string_view_t pcm = iree_string_builder_view(&consumer->pcm);
+    IREE_RETURN_IF_ERROR(loom_serve_speech_http_base64(
+        iree_make_const_byte_span(pcm.data, pcm.size), &consumer->response));
+    IREE_RETURN_IF_ERROR(
+        iree_string_builder_append_cstring(&consumer->response, "\"}\n\n"));
+  }
+  if (block->complete) {
+    IREE_RETURN_IF_ERROR(iree_string_builder_append_format(
+        &consumer->response,
+        "event: speech.audio.done\ndata: {\"frames\":%" PRIu64,
+        block->position + block->frame_count));
+    if (block->take.data_length) {
+      IREE_RETURN_IF_ERROR(iree_string_builder_append_cstring(
+          &consumer->response, ",\"take\":\""));
+      IREE_RETURN_IF_ERROR(
+          loom_serve_speech_http_base64(block->take, &consumer->response));
+      IREE_RETURN_IF_ERROR(
+          iree_string_builder_append_cstring(&consumer->response, "\""));
+    }
+    IREE_RETURN_IF_ERROR(
+        iree_string_builder_append_cstring(&consumer->response, "}\n\n"));
+    consumer->terminal_event = true;
+  }
+  return iree_ok_status();
+}
+
 static iree_status_t loom_serve_speech_http_encode(
     void* self, const loom_serve_speech_block_t* block) {
   loom_serve_speech_http_consumer_t* consumer = self;
@@ -93,9 +152,19 @@ static iree_status_t loom_serve_speech_http_encode(
   }
   iree_string_builder_reset(&consumer->response);
   if (!consumer->header_sent && (block->frame_count || block->complete)) {
-    IREE_RETURN_IF_ERROR(iree_string_builder_append_format(
-        &consumer->response, loom_serve_speech_http_headers,
-        consumer->format.sample_rate, consumer->format.channels));
+    if (consumer->event_stream) {
+      IREE_RETURN_IF_ERROR(iree_string_builder_append_cstring(
+          &consumer->response,
+          "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n"
+          "Cache-Control: no-store\r\nConnection: close\r\n\r\n"));
+    } else {
+      IREE_RETURN_IF_ERROR(iree_string_builder_append_format(
+          &consumer->response, loom_serve_speech_http_headers,
+          consumer->format.sample_rate, consumer->format.channels));
+    }
+  }
+  if (consumer->event_stream) {
+    return loom_serve_speech_http_encode_events(consumer, block);
   }
   return loom_serve_speech_encode_pcm16(block->samples, &consumer->response);
 }
@@ -112,6 +181,12 @@ static iree_status_t loom_serve_speech_http_publish(void* self,
       iree_string_builder_view(&consumer->response);
   if (bytes.size) {
     if (!loom_serve_http_connection_can_send(consumer->connection)) {
+      return iree_ok_status();
+    }
+    if (consumer->terminal_event) {
+      // Reserve this publication opportunity for end. Release may still fail
+      // or the client may disconnect after the last numerical block.
+      *out_published = true;
       return iree_ok_status();
     }
     IREE_RETURN_IF_ERROR(
@@ -138,7 +213,7 @@ static iree_status_t loom_serve_speech_http_end(
   iree_status_t status = iree_ok_status();
   if (consumer->connection) {
     if (outcome == LOOM_SERVICE_TELEMETRY_COMPLETED) {
-      if (consumer->voice_upload) {
+      if (consumer->voice_upload || consumer->terminal_event) {
         status = loom_serve_http_connection_send(
             consumer->connection,
             iree_string_builder_view(&consumer->response));
@@ -173,6 +248,7 @@ static iree_status_t loom_serve_speech_http_end(
       loom_serve_http_connection_abort(consumer->connection);
     }
   }
+  iree_string_builder_deinitialize(&consumer->pcm);
   iree_string_builder_deinitialize(&consumer->response);
   iree_allocator_free(consumer->host_allocator, consumer);
   return status;
@@ -180,7 +256,8 @@ static iree_status_t loom_serve_speech_http_end(
 
 iree_status_t loom_serve_speech_http_consumer_allocate(
     loom_serve_http_connection_t* connection, loom_serve_speech_format_t format,
-    iree_host_size_t block_capacity, iree_allocator_t host_allocator,
+    iree_host_size_t block_capacity, bool event_stream,
+    iree_allocator_t host_allocator,
     loom_serve_speech_consumer_t* out_consumer) {
   *out_consumer = (loom_serve_speech_consumer_t){0};
   // Two uint32 values require at most ten decimal digits each.
@@ -199,8 +276,15 @@ iree_status_t loom_serve_speech_http_consumer_allocate(
   IREE_RETURN_IF_ERROR(iree_allocator_malloc(
       host_allocator, sizeof(*consumer) + capacity, (void**)&consumer));
   consumer->host_allocator = host_allocator;
-  iree_string_builder_initialize_with_storage((char*)(consumer + 1), capacity,
-                                              &consumer->response);
+  consumer->event_stream = event_stream;
+  if (event_stream) {
+    iree_string_builder_initialize_with_storage((char*)(consumer + 1), capacity,
+                                                &consumer->pcm);
+    iree_string_builder_initialize(host_allocator, &consumer->response);
+  } else {
+    iree_string_builder_initialize_with_storage((char*)(consumer + 1), capacity,
+                                                &consumer->response);
+  }
   consumer->connection = connection;
   consumer->format = format;
   *out_consumer = (loom_serve_speech_consumer_t){
@@ -250,6 +334,7 @@ iree_status_t loom_serve_speech_http_voice_consumer_allocate(
         .end = loom_serve_speech_http_end,
     };
   } else {
+    iree_string_builder_deinitialize(&consumer->pcm);
     iree_string_builder_deinitialize(&consumer->response);
     iree_allocator_free(host_allocator, consumer);
   }

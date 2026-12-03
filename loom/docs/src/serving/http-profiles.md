@@ -598,17 +598,16 @@ they do not add a multiplexing protocol to the client's PCM stream. The
 playback, and the [source contract](model-programs.md#stream-speech-with-independent-requests)
 explains how packages define compatible work.
 
-`model`, nonempty UTF-8 `input`, `voice` and explicit `response_format: "pcm"`
+`model`, nonempty UTF-8 `input`, `voice` and an explicit `response_format` (`"pcm"` or `"pcm_native"`)
 are required. `voice` is a package-supported identifier or an object containing
 an `id` string. Optional `instructions`, `speed` and `seed` reach source request
 preparation, which rejects controls it cannot implement. Speed defaults to 1
 and accepts 0.25–4. The seed extension accepts an unsigned 64-bit integer or
 decimal string and defaults to zero.
 
-`stream_format` may be omitted or set to `"audio"`. Encoded formats, SSE and an
-omitted response format return an input error. Uploaded reference recordings
-use the separate voice-registration endpoint below. File-based players require
-an encoded-audio profile rather than raw PCM.
+The default `stream_format` is `"audio"`. Select `"sse"` for named events. Each `speech.audio.delta` has a zero-based frame `position`, a positive `frames` count, `sample_rate`, `channels`, and base64 PCM16 in `audio`. The final `speech.audio.done` gives the total frame count. Only a successfully completed synthesis emits that event.
+
+Speech models supporting portable takes accept `"return_take":true` with `"stream_format":"sse"`. The final event then includes a base64 `take`. A client can save that string and pass it in a later request's `history` array, in performance order. Several new lines can use the same accepted take, including after a process restart on a compatible deployment. Each model defines its take format and the voice references needed to continue. Reference recordings use the voice-registration endpoint below.
 
 ## Voice registration
 

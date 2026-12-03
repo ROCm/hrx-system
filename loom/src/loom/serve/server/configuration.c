@@ -493,8 +493,9 @@ static iree_status_t loom_serve_model_configuration_definition_parse(
         iree_string_view_equal(selection->kind, IREE_SV("text")) ||
         iree_string_view_equal(selection->kind, IREE_SV("sequence"));
     const uint32_t last_version =
-        text || iree_string_view_equal(selection->kind, IREE_SV("speech")) ? 2
-                                                                           : 1;
+        iree_string_view_equal(selection->kind, IREE_SV("speech")) ? 3
+        : text                                                     ? 2
+                                                                   : 1;
     if (selection->version > last_version) {
       return iree_make_status(
           IREE_STATUS_UNIMPLEMENTED,

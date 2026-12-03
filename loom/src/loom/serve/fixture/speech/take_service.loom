@@ -1,0 +1,99 @@
+type.decl import("hal", "buffer") @HalBuffer
+
+func.decl import("input") @require(%condition: i32, %diagnostic: buffer)
+
+func.decl @prepare(%directory: buffer, %options: buffer) -> (i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, buffer, buffer, buffer, buffer)
+
+func.def public @speech_prepare_v3(%directory: buffer, %options: buffer) -> (i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, buffer, buffer, buffer, buffer) {
+  %rows, %units, %input, %conditioning, %stream, %work, %output, %feedback, %block, %rate, %channels, %tokenizer, %name, %state, %initial = func.call @prepare(%directory, %options) : (buffer, buffer) -> (i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, buffer, buffer, buffer, buffer)
+  %c0 = scalar.constant 0 : i64
+  %take_bytes = scalar.constant 4 : i64
+  func.return %rows, %units, %input, %conditioning, %stream, %work, %output, %feedback, %block, %rate, %channels, %c0, %c0, %take_bytes, %tokenizer, %name, %state, %initial : i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, buffer, buffer, buffer, buffer
+}
+
+func.decl @prepare_request(%model: buffer, %text: buffer, %voice: buffer, %instructions: buffer, %seed: i64, %speed: f32) -> (buffer, buffer)
+
+// Each take is the waveform's next phase. Earlier takes contribute to the
+// starting phase in order, so the waveform witnesses which history was read.
+func.def public @speech_prepare_request_v3(%model: buffer, %text: buffer, %voice: buffer, %instructions: buffer, %seed: i64, %speed: f32, %history: buffer, %capture: i32) -> (buffer, buffer) {
+  %origin = index.constant 0 : offset
+  %size = buffer.length %history
+  %bytes = index.cast %size : offset to index
+  %record = index.constant 12 : index
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %remainder = index.rem %bytes, %record : index
+  %whole = index.cmp eq, %remainder, %c0 : index
+  %valid = scalar.extui %whole : i1 to i32
+  %diagnostic = buffer.constant utf8("expected a four-byte speech fixture take") : buffer
+  func.call @require(%valid, %diagnostic) : (i32, buffer)
+  %count = index.div %bytes, %record : index
+  %take_bytes = scalar.constant 4 : i64
+  %phase_multiplier = scalar.constant 3 : i64
+  %phase = scf.for %i = [%c0 to %count step %c1](%p = %seed : i64) -> (i64) {
+    %at = index.mul %i, %record : index
+    %offset = index.cast %at : index to offset
+    %header = buffer.view %history[%offset] : buffer -> view<1xi64>
+    %length = view.load %header[0] : view<1xi64> -> i64
+    %exact = scalar.cmpi eq, %length, %take_bytes : i64
+    %ok = scalar.extui %exact : i1 to i32
+    func.call @require(%ok, %diagnostic) : (i32, buffer)
+    %words = buffer.view %history[%offset] : buffer -> view<3xi32>
+    %last = view.load %words[2] : view<3xi32> -> i32
+    %prior = scalar.extui %last : i32 to i64
+    %scaled = scalar.muli %p, %phase_multiplier : i64
+    %next = scalar.addi %scaled, %prior : i64
+    scf.yield %next : i64
+  }
+  %cursor, %payload = func.call @prepare_request(%model, %text, %voice, %instructions, %phase, %speed) : (buffer, buffer, buffer, buffer, i64, f32) -> (buffer, buffer)
+  %state_bytes = index.constant 8 : offset
+  %state = buffer.alloca<private> align(4) %state_bytes : buffer
+  %cursor_bytes = buffer.length %cursor
+  buffer.copy %cursor[%origin], %state[%origin], %cursor_bytes
+  %initial = scalar.trunci %phase : i64 to i32
+  %words = buffer.view %state[%origin] : buffer -> view<2xi32>
+  view.store %initial, %words[1] : i32, view<2xi32>
+  func.return %state, %payload : buffer, buffer
+}
+
+func.def public @speech_take_v3(%model: buffer, %state: buffer) -> (buffer) {
+  %origin = index.constant 0 : offset
+  %take_bytes = index.constant 4 : offset
+  %result = buffer.alloca<private> align(4) %take_bytes : buffer
+  buffer.copy %state[%take_bytes], %result[%origin], %take_bytes
+  func.return %result : buffer
+}
+
+func.decl @prepare_work(%model: buffer, %state: buffer) -> (buffer, i64, i64)
+
+func.def public @speech_prepare_work_v3(%model: buffer, %state: buffer) -> (buffer, i64, i64) {
+  %result_0, %result_1, %result_2 = func.call @prepare_work(%model, %state) : (buffer, buffer) -> (buffer, i64, i64)
+  func.return %result_0, %result_1, %result_2 : buffer, i64, i64
+}
+
+func.decl @prepare_batch(%model: buffer, %tags: buffer, %ranges: buffer, %packed: buffer) -> (buffer, buffer)
+
+func.def public @speech_prepare_batch_v3(%model: buffer, %tags: buffer, %ranges: buffer, %packed: buffer) -> (buffer, buffer) {
+  %result_0, %result_1 = func.call @prepare_batch(%model, %tags, %ranges, %packed) : (buffer, buffer, buffer, buffer) -> (buffer, buffer)
+  func.return %result_0, %result_1 : buffer, buffer
+}
+
+func.decl @generate(%plan: buffer, %work: ptr<@HalBuffer>, %request: ptr<@HalBuffer>, %conditioning: ptr<@HalBuffer>, %stream: ptr<@HalBuffer>, %output: ptr<@HalBuffer>)
+
+func.def public @speech_generate_v3(%plan: buffer, %work: ptr<@HalBuffer>, %request: ptr<@HalBuffer>, %conditioning: ptr<@HalBuffer>, %stream: ptr<@HalBuffer>, %output: ptr<@HalBuffer>) {
+  func.call @generate(%plan, %work, %request, %conditioning, %stream, %output) : (buffer, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>)
+  func.return
+}
+
+func.decl @complete(%model: buffer, %state: buffer, %plan: buffer, %ordinal: i64, %feedback: buffer) -> (i64, i64, i64, i32)
+
+func.def public @speech_complete_v3(%model: buffer, %state: buffer, %plan: buffer, %ordinal: i64, %feedback: buffer) -> (i64, i64, i64, i32) {
+  %result_0, %result_1, %result_2, %result_3 = func.call @complete(%model, %state, %plan, %ordinal, %feedback) : (buffer, buffer, buffer, i64, buffer) -> (i64, i64, i64, i32)
+  %origin = index.constant 0 : offset
+  %phase_view = buffer.view %state[%origin] : buffer -> view<2xi32>
+  %phase = view.load %phase_view[1] : view<2xi32> -> i32
+  %frames = scalar.trunci %result_2 : i64 to i32
+  %next = scalar.addi %phase, %frames : i32
+  view.store %next, %phase_view[1] : i32, view<2xi32>
+  func.return %result_0, %result_1, %result_2, %result_3 : i64, i64, i64, i32
+}

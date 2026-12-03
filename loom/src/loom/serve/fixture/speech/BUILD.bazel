@@ -38,6 +38,22 @@ exports_files(
     ]
 ]
 
+loom_model(
+    name = "take_card_model",
+    card = "take_card.json",
+    encoding = "text",
+    files = {
+        "control.loom": "control.loom",
+        "generate.loom": "generate.loom",
+        "prepare.loom": "prepare.loom",
+        "take_service.loom": "take_service.loom",
+    },
+    model_name = "speech",
+    preset = "check",
+    tags = ["skip-bazel_to_cmake"],
+    visibility = ["//loom/src/loom/tooling/target/cpu/serve:__pkg__"],
+)
+
 loom_library(
     name = "voice_numerics",
     srcs = [

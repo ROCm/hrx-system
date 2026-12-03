@@ -30,12 +30,15 @@ struct loom_serve_speech_stream_t {
   loom_serve_speech_block_t block;
   // Bounded copied F32 waveform, never a borrowed source allocation.
   uint8_t* samples;
+  // Owned completed take, allocated only when capture was requested.
+  uint8_t* take;
 };
 
 static void loom_serve_speech_stream_release(
     loom_serve_speech_stream_t* stream) {
   if (!stream->caller_open && !stream->service_open) {
     iree_status_free(stream->status);
+    iree_allocator_free(stream->host_allocator, stream->take);
     iree_allocator_free(stream->host_allocator, stream);
   }
 }
@@ -60,7 +63,13 @@ static iree_status_t loom_serve_speech_stream_encode(
                               "source produced a nonfinite waveform sample");
     }
   }
+  if (block->take.data_length) {
+    IREE_RETURN_IF_ERROR(iree_allocator_clone(
+        stream->host_allocator, block->take, (void**)&stream->take));
+  }
   stream->block = *block;
+  stream->block.take =
+      iree_make_const_byte_span(stream->take, block->take.data_length);
   if (block->samples.data_length) {
     memcpy(stream->samples, block->samples.data, block->samples.data_length);
   }
@@ -72,7 +81,8 @@ static iree_status_t loom_serve_speech_stream_encode(
 static iree_status_t loom_serve_speech_stream_publish(void* self,
                                                       bool* out_published) {
   loom_serve_speech_stream_t* stream = self;
-  stream->published = stream->block.frame_count || stream->block.complete;
+  stream->published =
+      !stream->take && (stream->block.frame_count || stream->block.complete);
   *out_published = true;
   return iree_ok_status();
 }
@@ -88,7 +98,12 @@ static iree_status_t loom_serve_speech_stream_end(
     const iree_status_t status) {
   loom_serve_speech_stream_t* stream = self;
   stream->service_open = false;
-  if (outcome != LOOM_SERVICE_TELEMETRY_COMPLETED) {
+  if (outcome == LOOM_SERVICE_TELEMETRY_COMPLETED) {
+    // The producer can still fail during release after the final PCM block.
+    if (stream->take) {
+      stream->published = true;
+    }
+  } else {
     stream->published = false;
     stream->status = iree_status_is_ok(status)
                          ? iree_status_from_code(IREE_STATUS_CANCELLED)

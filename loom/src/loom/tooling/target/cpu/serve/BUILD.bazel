@@ -698,6 +698,33 @@ loom_py_test(
     ])
 ]
 
+# A take crosses a process boundary through the public speech endpoint.
+loom_py_test(
+    name = "speech_take_model_card_test",
+    size = "small",
+    srcs = ["speech_take_model_card_test.py"],
+    args = [
+        "$(rootpath :loom-serve-test-tool)",
+        "$(rootpath //loom/src/loom/serve/fixture/speech:take_card_model)",
+    ],
+    data = [
+        ":loom-serve-test-tool",
+        "//loom/src/loom/serve/fixture/speech:take_card_model",
+    ],
+    main = "speech_take_model_card_test.py",
+    tags = ["skip-bazel_to_cmake"],
+    target_compatible_with = loom_config_compatible_with([
+        "//loom/config/execute:x86_task_hal",
+    ]) + ["@platforms//cpu:x86_64"] + select({
+        "@platforms//os:linux": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    deps = [
+        "//loom/src/loom/serve/server:catalog_test_util",
+        "//loom/src/loom/serve/testing/loom_serve_testing:http",
+    ],
+)
+
 # JITs an external source package and executes its command program through the
 # task HAL using the exact CPU serving composition.
 loom_py_test(

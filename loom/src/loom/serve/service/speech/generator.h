@@ -36,6 +36,9 @@ typedef struct loom_serve_speech_block_t {
   // Borrowed interleaved F32 bytes, exactly frame_count * channels * 4 bytes.
   // Batch release invalidates this view.
   iree_const_byte_span_t samples;
+  // Portable model-owned artifact on requested successful completion. Its
+  // bytes are borrowed through encode, under the same ownership as samples.
+  iree_const_byte_span_t take;
   // The source has no more waveform output after this block.
   bool complete;
 } loom_serve_speech_block_t;
@@ -61,6 +64,8 @@ typedef struct loom_serve_speech_generator_t {
   loom_serve_speech_format_t format;
   // Maximum live waveform frames in one block, bounding encoder storage.
   iree_host_size_t block_capacity;
+  // Maximum portable take bytes per request, zero when replay is unavailable.
+  iree_host_size_t take_capacity;
   // Number of stable resident rows, independent of executable batch shapes.
   iree_host_size_t request_capacity;
   // Maximum sum of source work units in one compatible numerical batch.

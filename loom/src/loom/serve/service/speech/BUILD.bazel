@@ -18,6 +18,7 @@ loom_cc_library(
     hdrs = ["request.h"],
     deps = [
         "//runtime/src/iree/base",
+        "//runtime/src/iree/base/internal:base64",
         "//runtime/src/iree/base/internal:json",
         "//runtime/src/iree/base/internal:unicode",
     ],
@@ -67,6 +68,20 @@ loom_cc_library(
         ":generator",
         "//loom/src/loom/service/telemetry:record",
         "//runtime/src/iree/base",
+    ],
+)
+
+loom_cc_test(
+    name = "stream_test",
+    srcs = ["stream_test.cc"],
+    deps = [
+        ":consumer",
+        ":generator",
+        ":stream",
+        "//loom/src/loom/service/telemetry:record",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/testing:gtest",
+        "//runtime/src/iree/testing:gtest_main",
     ],
 )
 
@@ -242,6 +257,7 @@ loom_cc_library(
         "//loom/src/loom/util:json",
         "//loom/src/loom/util:stream",
         "//runtime/src/iree/base",
+        "//runtime/src/iree/base/internal:base64",
     ],
 )
 

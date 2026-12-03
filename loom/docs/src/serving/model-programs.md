@@ -768,6 +768,8 @@ need neither a name table nor a second readiness protocol. The other roots use
 the same `speech_*_v2` suffix. Speech ABI 1 retains its source-defined voices and
 rejects uploads.
 
+Speech ABI 3 lets clients keep performances across requests and server restarts. Cold preparation adds a maximum size in bytes for one take. Packages with built-in voices may set both voice-upload capacities to zero. `speech_prepare_request_v3` also receives an ordered history buffer and a capture flag. Each history record is a little-endian unsigned 64-bit length followed immediately by that many model-defined bytes. At a successful final numerical completion, `speech_take_v3(model, request_state)` serializes the selected performance on demand. The model owns validation and interpretation of its format. The service transfers the bytes to the client once the request's work has retired.
+
 Consider a request A already decoding when B arrives with another voice and a
 longer prefix. B first runs its required conditioning and prefix work. At a
 retired boundary, the service queries ready requests again. If A and B offer
@@ -804,6 +806,7 @@ reuse of the released row. Compare each surviving stream with isolated execution
 and compare the model's numerical stages with an independent reference. Batch
 occupancy alone establishes neither a throughput improvement nor a playback
 deadline.
+
 
 ## Image-conditioned text
 

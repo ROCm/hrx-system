@@ -145,7 +145,7 @@ INSTANTIATE_TEST_SUITE_P(NativeServices, CardConfigurationTest,
                                            ServiceVersions{"image", 1, 1},
                                            ServiceVersions{"embedding", 1, 1},
                                            ServiceVersions{"decision", 1, 1},
-                                           ServiceVersions{"speech", 1, 2},
+                                           ServiceVersions{"speech", 1, 3},
                                            ServiceVersions{"recognition", 1, 1},
                                            ServiceVersions{"activity", 1, 1}));
 

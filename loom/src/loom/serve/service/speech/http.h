@@ -19,7 +19,8 @@ extern "C" {
 // advertises the native sample rate and interleaved channel count.
 iree_status_t loom_serve_speech_http_consumer_allocate(
     loom_serve_http_connection_t* connection, loom_serve_speech_format_t format,
-    iree_host_size_t block_capacity, iree_allocator_t host_allocator,
+    iree_host_size_t block_capacity, bool event_stream,
+    iree_allocator_t host_allocator,
     loom_serve_speech_consumer_t* out_consumer);
 
 // Creates a voice registration receipt. Preparation publishes no partial HTTP

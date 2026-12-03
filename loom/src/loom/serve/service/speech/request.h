@@ -22,6 +22,13 @@ typedef struct loom_serve_speech_request_t {
   iree_string_builder_t voice;
   // Optional decoded UTF-8 instructions, interpreted by the source model.
   iree_string_builder_t instructions;
+  // Ordered, client-owned history. Each artifact is prefixed by its exact
+  // unaligned little-endian u64 byte length. Empty for a fresh performance.
+  iree_string_builder_t history;
+  // The client requested the model's portable completed take.
+  bool return_take;
+  // The HTTP consumer emits named audio and completion events.
+  bool event_stream;
   // Native sampling key; zero when omitted. Interpretation belongs to source.
   uint64_t seed;
   // Requested speech speed in [0.25, 4], with one meaning the natural speed.
@@ -41,7 +48,8 @@ iree_status_t loom_serve_speech_request_initialize_text(
 // and voice are required; voice accepts a string or an object containing id.
 // The response format selects 24 kHz mono ("pcm") or the model geometry
 // ("pcm_native"). If provided, |out_native_pcm| receives that transport
-// selection. The stream format defaults to "audio". Speed defaults to one.
+// selection. "sse" delivers incremental PCM and an optional completed take.
+// The stream format defaults to "audio". Speed defaults to one.
 // Seed accepts an unsigned integer or decimal string. Source preparation owns
 // text capacity, voice availability, instruction and speed support. Unknown,
 // duplicate, wrongly typed and trailing fields reject before model admission.

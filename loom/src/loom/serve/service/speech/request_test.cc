@@ -85,6 +85,24 @@ TEST(SpeechRequestTest, DecodesRetainedStringsAndCustomVoice) {
   loom_serve_speech_request_deinitialize(&request);
 }
 
+TEST(SpeechRequestTest, OwnsOrderedBinaryTakesAcrossJsonEscapes) {
+  loom_serve_speech_request_t request;
+  IREE_ASSERT_OK(loom_serve_speech_request_initialize(
+      IREE_SV(
+          R"({"model":"speech","voice":"a","input":"next","response_format":"pcm_native","stream_format":"sse","return_take":true,"history":["AP8=","\u0041QI="]})"),
+      IREE_SV("speech"), iree_allocator_system(), &request, nullptr));
+  EXPECT_TRUE(request.event_stream);
+  EXPECT_TRUE(request.return_take);
+  const auto bytes = iree_string_builder_view(&request.history);
+  ASSERT_EQ(bytes.size, 20u);
+  EXPECT_EQ(iree_unaligned_load_le_u64(bytes.data), 2u);
+  EXPECT_EQ(static_cast<unsigned char>(bytes.data[9]), 255u);
+  EXPECT_EQ(iree_unaligned_load_le_u64(bytes.data + 10), 2u);
+  EXPECT_EQ(bytes.data[18], 1);
+  EXPECT_EQ(bytes.data[19], 2);
+  loom_serve_speech_request_deinitialize(&request);
+}
+
 TEST(SpeechRequestTest, RejectsAmbiguousAndUnsupportedProtocol) {
   const char* cases[] = {
       R"({"input":"hello","voice":"alba","response_format":"pcm"})",
@@ -92,7 +110,10 @@ TEST(SpeechRequestTest, RejectsAmbiguousAndUnsupportedProtocol) {
       R"({"model":"speech","input":"hi","voice":{"name":"alba"},"response_format":"pcm"})",
       R"({"model":"speech","input":"hi","voice":"a\u0000b","response_format":"pcm"})",
       R"({"model":"speech","input":"hi","voice":"alba","response_format":"pcm","speed":0})",
-      R"({"model":"speech","input":"hi","voice":"alba","response_format":"pcm","stream_format":"sse"})",
+      R"({"model":"speech","input":"hi","voice":"alba","response_format":"pcm","stream_format":"unknown"})",
+      R"({"model":"speech","input":"hi","voice":"alba","response_format":"pcm","return_take":true})",
+      R"({"model":"speech","input":"hi","voice":"alba","response_format":"pcm","history":["YQ==","?"]})",
+      R"({"model":"speech","input":"hi","voice":"alba","response_format":"pcm","history":[null]})",
       R"({"model":"speech","input":"hi","voice":"alba","response_format":"mp3"})",
       R"({"model":"speech","input":"hi","voice":"alba"})",
       R"({"model":"speech","input":"hi","voice":"alba","response_format":"pcm","v\u006fice":"other"})",

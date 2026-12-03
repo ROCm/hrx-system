@@ -918,6 +918,18 @@ static void loom_serve_speech_fill_rows(loom_serve_speech_service_t* service) {
   }
 }
 
+static iree_status_t loom_serve_speech_validate_history(
+    const loom_serve_speech_service_t* service,
+    const loom_serve_speech_request_t* request) {
+  if (!service->generator.take_capacity &&
+      (request->return_take || iree_string_builder_size(&request->history))) {
+    return iree_make_status(
+        IREE_STATUS_INVALID_ARGUMENT,
+        "this speech model does not support portable takes");
+  }
+  return iree_ok_status();
+}
+
 iree_status_t loom_serve_speech_service_try_open(
     loom_serve_speech_service_t* service, loom_serve_speech_request_t* request,
     loom_serve_speech_stream_t** out_stream) {
@@ -926,6 +938,7 @@ iree_status_t loom_serve_speech_service_try_open(
     return iree_make_status(IREE_STATUS_UNAVAILABLE,
                             "speech service is stopping");
   }
+  IREE_RETURN_IF_ERROR(loom_serve_speech_validate_history(service, request));
   loom_serve_speech_fill_rows(service);
   loom_serve_speech_row_t* row = loom_serve_speech_free_row(service);
   if (!row && service->pending_count == service->options.pending_capacity) {
@@ -1118,6 +1131,9 @@ static iree_status_t loom_serve_speech_accept(
   iree_status_t status = loom_serve_speech_request_initialize(
       request->body, service->options.name, service->host_allocator,
       &pending.job.request, &native_pcm);
+  if (iree_status_is_ok(status)) {
+    status = loom_serve_speech_validate_history(service, &pending.job.request);
+  }
   if (iree_status_is_ok(status) && !native_pcm &&
       (service->generator.format.sample_rate != 24000 ||
        service->generator.format.channels != 1)) {
@@ -1154,7 +1170,8 @@ static iree_status_t loom_serve_speech_accept(
   }
   status = loom_serve_speech_http_consumer_allocate(
       connection, service->generator.format, service->generator.block_capacity,
-      service->host_allocator, &pending.consumer);
+      pending.job.request.event_stream, service->host_allocator,
+      &pending.consumer);
   if (!iree_status_is_ok(status)) {
     loom_serve_speech_job_deinitialize(service, &pending.job);
     iree_status_t response_status = loom_serve_speech_reject(

@@ -156,6 +156,28 @@ response and returns a cached audio file; the
 [client guide](connect-model-clients.md#speech-clients) explains its media-type
 requirements and the effect on playback latency.
 
+## Save and reuse a completed take
+
+For a model with portable takes, request `return_take` with an event stream. Save the `take` string from the final `speech.audio.done` event. For example, this request writes the completed take to a client file:
+
+```sh
+curl --fail --silent --show-error --no-buffer \
+  http://127.0.0.1:8080/v1/audio/speech -H 'Content-Type: application/json' \
+  -d '{"model":"speaker","voice":"alba","input":"Are you still there?","seed":7,"response_format":"pcm_native","stream_format":"sse","return_take":true}' |
+  sed -n 's/^data: //p' | jq -r 'select(has("take")) | .take' > accepted.take
+```
+
+After restarting the same model and restoring its voice references, pass the saved take as history in a new request:
+
+```sh
+jq -n --arg take "$(cat accepted.take)" \
+  '{model:"speaker",voice:"alba",input:"I can hear you now.",history:[$take],response_format:"pcm_native"}' |
+  curl --fail --silent --show-error http://127.0.0.1:8080/v1/audio/speech \
+    -H 'Content-Type: application/json' --data-binary @- --output next.pcm
+```
+
+Two clients can reuse the same take for different next lines. Each receives its own waveform and, if requested, its own completed take.
+
 ## Keep voice weights available
 
 Speech deployments use the same residency controls as other models:

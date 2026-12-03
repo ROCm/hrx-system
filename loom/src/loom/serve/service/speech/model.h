@@ -120,6 +120,20 @@ iree_status_t loom_serve_speech_load_free(loom_serve_speech_load_t* load);
 // that its new incarnation will read. Preparing a voice never runs again during
 // synthesis.
 //
+// Speech ABI3 supports portable completed takes. Cold speech_prepare_v3 adds
+// a positive maximum take size in bytes after voice_audio_capacity. Both voice
+// capacities may be zero for built-in voices. Warm speech_prepare_request_v3
+// appends (history: buffer, return_take: i32) after speed. History contains
+// consecutive [little-endian u64 length, opaque bytes] records in client order.
+// Each take can have a different length. Source validates codec identity and
+// contents at admission and owns the interpretation of prior performances.
+//
+// speech_take_v3(model_state, request_state: buffer) -> (take: buffer) runs
+// once on request, after the final numerical unit retires. The artifact must
+// contain everything the same model needs to import this performance on a
+// fresh instance. The service publishes it only on successful completion.
+// Immutable voice assets and checkpoint weights remain model inputs.
+//
 // Request payload may be empty when source carries all request inputs in its
 // host state or subsequent work. Admission uploads only nonempty payloads and
 // conditioning, while still retiring accepted residency activation.
