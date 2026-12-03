@@ -972,9 +972,24 @@ iree_status_t loom_serve_text_shard_fan_out(
   if (!loom_serve_text_shard_is_ringed(&service->shard)) {
     return iree_ok_status();
   }
-  IREE_RETURN_IF_ERROR(loom_serve_text_checkpoint_entry_verify(
+  iree_status_t own = loom_serve_text_checkpoint_entry_verify(
       loom_serve_text_checkpoint_registry_find(&service->checkpoints,
-                                               checkpoint)));
+                                               checkpoint));
+  iree_status_t peers = service->shard.vtable->check(
+      service->shard.self, service->shard.index, name, checkpoint);
+  if (!iree_status_is_ok(own) && !iree_status_is_deferred(own)) {
+    iree_status_free(peers);
+    return own;
+  }
+  if (!iree_status_is_ok(peers) && !iree_status_is_deferred(peers)) {
+    iree_status_free(own);
+    return peers;
+  }
+  if (!iree_status_is_ok(own) || !iree_status_is_ok(peers)) {
+    iree_status_free(own);
+    iree_status_free(peers);
+    return iree_status_from_code(IREE_STATUS_DEFERRED);
+  }
   const loom_serve_text_shard_sequence_t sequence =
       service->shard.vtable->mint(service->shard.self);
   IREE_RETURN_IF_ERROR(service->shard.vtable->mirror(

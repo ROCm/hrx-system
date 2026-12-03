@@ -241,10 +241,12 @@ iree_status_t loom_serve_text_checkpoint_suspend(
   return status;
 }
 
-iree_status_t loom_serve_text_checkpoint_load(
-    const loom_serve_text_checkpoint_t* checkpoint) {
+iree_status_t loom_serve_text_checkpoint_prefetch(
+    const loom_serve_text_checkpoint_t* checkpoint, bool* out_resident) {
   loom_runtime_snapshot_t* snapshot = checkpoint->state->snapshot;
-  return snapshot ? loom_runtime_snapshot_load(snapshot) : iree_ok_status();
+  *out_resident = true;
+  return snapshot ? loom_runtime_snapshot_prefetch(snapshot, out_resident)
+                  : iree_ok_status();
 }
 
 iree_host_size_t loom_serve_text_checkpoint_suspended_bytes(
@@ -284,6 +286,14 @@ bool loom_serve_text_model_spill_stats(
   }
   *out_stats = loom_runtime_snapshot_store_stats(model->state.spill_store);
   return true;
+}
+
+void loom_serve_text_model_set_spill_observer(
+    loom_serve_text_model_t* model, loom_runtime_wake_callback_t observer) {
+  if (model->state.spill_store) {
+    loom_runtime_snapshot_store_set_observer(model->state.spill_store,
+                                             observer);
+  }
 }
 
 int32_t loom_serve_text_row_token(const loom_serve_text_row_t* row) {

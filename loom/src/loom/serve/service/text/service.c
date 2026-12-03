@@ -224,9 +224,14 @@ iree_status_t loom_serve_text_service_try_open(
   // hold an equivalent one. Fanning out first means a failure costs nothing:
   // no consumer exists yet and the caller keeps its request.
   loom_serve_text_shard_sequence_t ring_sequence = 0;
-  IREE_RETURN_IF_ERROR(loom_serve_text_shard_fan_out(
+  iree_status_t status = loom_serve_text_shard_fan_out(
       service, iree_string_builder_view(&request->body), request->session,
-      request->checkpoint, &ring_sequence));
+      request->checkpoint, &ring_sequence);
+  if (iree_status_is_deferred(status)) {
+    iree_status_ignore(status);
+    return iree_ok_status();
+  }
+  IREE_RETURN_IF_ERROR(status);
   loom_serve_text_consumer_t consumer;
   IREE_RETURN_IF_ERROR(loom_serve_text_stream_allocate(
       service->name, request, service->host_allocator, out_stream, &consumer));
@@ -467,6 +472,20 @@ static iree_status_t loom_serve_text_enqueue(
   loom_serve_text_shard_sequence_t ring_sequence = 0;
   status = loom_serve_text_shard_fan_out(service, request->body, name,
                                          checkpoint_name, &ring_sequence);
+  if (iree_status_is_deferred(status)) {
+    iree_status_ignore(status);
+    if (service->held.count == service->held.capacity) {
+      return loom_serve_text_http_reject(
+          &service->telemetry, connection, receipt, 503, "Service Unavailable",
+          iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
+                           "too many requests are waiting for checkpoints to "
+                           "be read back from disk"),
+          service->host_allocator);
+    }
+    service->held.values[service->held.count++] =
+        (loom_serve_text_held_t){connection, request, receipt};
+    return iree_ok_status();
+  }
   if (!iree_status_is_ok(status)) {
     return loom_serve_text_http_reject(&service->telemetry, connection, receipt,
                                        503, "Service Unavailable", status,
@@ -485,6 +504,35 @@ static iree_status_t loom_serve_text_enqueue(
                                checkpoint, encodes ? &sequence : NULL,
                                ring_sequence, receipt);
   return iree_ok_status();
+}
+
+// A request whose checkpoint is still being read is held again; the held
+// count never passes the entry being retried, so retrying is in place.
+static iree_status_t loom_serve_text_retry_held(
+    loom_serve_text_service_t* service, bool stopping, bool* out_progress) {
+  const iree_host_size_t count = service->held.count;
+  service->held.count = 0;
+  iree_status_t status = iree_ok_status();
+  for (iree_host_size_t i = 0; i < count; ++i) {
+    const loom_serve_text_held_t held = service->held.values[i];
+    if (stopping || service->stopping || !iree_status_is_ok(status) ||
+        loom_serve_http_connection_failed(held.connection)) {
+      loom_serve_text_telemetry_end(
+          &service->telemetry, held.receipt,
+          iree_status_is_ok(service->telemetry.failure)
+              ? LOOM_SERVICE_TELEMETRY_CANCELLED
+              : LOOM_SERVICE_TELEMETRY_FAILED,
+          0, service->telemetry.failure);
+      loom_serve_http_connection_abort(held.connection);
+      *out_progress = true;
+      continue;
+    }
+    const iree_host_size_t before = service->held.count;
+    status = loom_serve_text_enqueue(service, held.connection, held.request,
+                                     held.receipt);
+    *out_progress |= service->held.count == before;
+  }
+  return status;
 }
 
 // Delivery owns a published slot and a staging slot. An empty stage permits
@@ -933,6 +981,12 @@ static iree_status_t loom_serve_text_service_initialize(
   IREE_RETURN_IF_ERROR(loom_serve_text_input_count_initialize(
       service->pending.capacity, service->host_allocator,
       &service->input_counts));
+  service->held.capacity = service->pending.capacity;
+  if (service->held.capacity) {
+    IREE_RETURN_IF_ERROR(iree_allocator_malloc_array(
+        service->host_allocator, service->held.capacity,
+        sizeof(*service->held.values), (void**)&service->held.values));
+  }
   IREE_RETURN_IF_ERROR(loom_serve_text_checkpoint_registry_initialize(
       loom_serve_text_model_checkpoint_capacity(service->model) -
           (service->cache.capacity ? service->cache.capacity + 1 : 0) -
@@ -991,6 +1045,9 @@ static void loom_serve_text_stop(loom_serve_text_service_t* service,
   }
   loom_serve_text_input_count_cancel(&service->input_counts, false, true,
                                      &service->telemetry);
+  bool held_progress = false;
+  iree_status_ignore(
+      loom_serve_text_retry_held(service, /*stopping=*/true, &held_progress));
   loom_serve_text_ring_control_abort(&service->ring_control,
                                     &service->telemetry);
   loom_serve_text_checkpoint_request_abort(&service->control,
@@ -1043,6 +1100,7 @@ void loom_serve_text_service_free(loom_serve_text_service_t* service,
   iree_string_builder_deinitialize(&service->scratch);
   loom_serve_text_pending_queue_deinitialize(&service->pending);
   loom_serve_text_input_count_deinitialize(&service->input_counts);
+  iree_allocator_free(service->host_allocator, service->held.values);
   loom_serve_text_checkpoint_registry_deinitialize(&service->checkpoints);
   loom_serve_text_eviction_deinitialize(&service->eviction);
   loom_serve_text_session_cache_deinitialize(&service->cache);
@@ -1213,6 +1271,7 @@ static void loom_serve_text_set_observer(
       loom_serve_text_model_warmup(service->model), observer.wake,
       observer.user_data);
   loom_runtime_readiness_set_observer(&service->readiness, observer);
+  loom_serve_text_model_set_spill_observer(service->model, observer);
   loom_serve_text_media_projector_set_observer(service->projector, observer);
   loom_service_execution_reconfiguration_set_observer(service->reconfiguration,
                                                       observer);
@@ -1233,13 +1292,14 @@ static void loom_serve_text_set_observer(
 static bool loom_serve_text_has_requests(void* self) {
   loom_serve_text_service_t* service = self;
   return service->pending.count || service->input_counts.count ||
-         service->control.consumer.self || service->ring_control ||
+         service->held.count || service->control.consumer.self ||
+         service->ring_control ||
          loom_serve_text_heartbeat_read(&service->heartbeat).active_rows;
 }
 
 static bool loom_serve_text_is_pending(void* self) {
   loom_serve_text_service_t* service = self;
-  return loom_serve_text_has_work(service) ||
+  return loom_serve_text_has_work(service) || service->held.count ||
          loom_serve_text_model_is_reclaiming(service->model) ||
          loom_serve_text_warmup_is_pending(
              loom_serve_text_model_warmup(service->model)) ||
@@ -1281,6 +1341,14 @@ static iree_status_t loom_serve_text_advance_work(
   if (cancelled_counts) {
     *out_progress = true;
     loom_serve_text_pending_observe(service);
+  }
+  iree_status_t held_status = loom_serve_text_retry_held(
+      service, iree_any_bit_set(flags, LOOM_RUNTIME_SERVICE_FLAG_STOPPING),
+      out_progress);
+  if (!iree_status_is_ok(held_status)) {
+    service->stopping = true;
+    loom_serve_text_telemetry_fail(&service->telemetry, held_status);
+    return held_status;
   }
   // Preparation borrows idle rows while an accepted epoch owns active rows.
   // Start that independent CPU loan before consuming epoch readiness, even if

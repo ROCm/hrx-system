@@ -97,6 +97,10 @@ iree_status_t loom_serve_text_media_lookahead(
 // lacks or cannot read back. Admitting a request the ring only partly holds
 // would put one card's packet out of step with its peers', which is the
 // condition that makes the peer reduce sum two different requests.
+//
+// DEFERRED places nothing: some shard's snapshot of the checkpoint is still
+// being read from its spill file. The caller holds its request and asks again
+// after the spill store wakes the owner.
 iree_status_t loom_serve_text_shard_fan_out(
     loom_serve_text_service_t* service, iree_string_view_t body,
     iree_string_view_t name, iree_string_view_t checkpoint,

@@ -47,6 +47,14 @@ typedef enum loom_serve_text_cpu_work_e {
   TEXT_CPU_WORK_GROW,
 } loom_serve_text_cpu_work_t;
 
+// An HTTP request waiting for its checkpoint to be read back from disk on
+// every shard of its ring. Its connection claim and request views are retained.
+typedef struct loom_serve_text_held_t {
+  loom_serve_http_connection_t* connection;
+  const loom_serve_http_request_t* request;
+  loom_serve_text_receipt_t receipt;
+} loom_serve_text_held_t;
+
 // Serialized service ownership shared by request admission, device epochs,
 // and retirement. CPU jobs borrow only the fields described by their phase.
 struct loom_serve_text_service_t {
@@ -116,6 +124,12 @@ struct loom_serve_text_service_t {
   loom_serve_text_ring_control_t* ring_control;
   // Stateless CPU input queries, independent of generation rows and capacity.
   loom_serve_text_input_count_t input_counts;
+  // Requests asked again on each owner turn until fan-out stops deferring.
+  struct {
+    iree_host_size_t count;
+    iree_host_size_t capacity;
+    loom_serve_text_held_t* values;
+  } held;
   // Single-owner observation; CPU jobs never publish into this stream.
   loom_serve_text_telemetry_t telemetry;
   // Stable queued claims and selected-attempt bookkeeping, not device rows.

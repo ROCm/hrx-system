@@ -125,6 +125,12 @@ void loom_serve_text_checkpoint_entry_release(
 
 iree_status_t loom_serve_text_checkpoint_entry_verify(
     const loom_serve_text_checkpoint_entry_t* entry) {
-  return entry ? loom_serve_text_checkpoint_load(entry->state)
-               : iree_ok_status();
+  if (!entry) {
+    return iree_ok_status();
+  }
+  bool resident = false;
+  IREE_RETURN_IF_ERROR(
+      loom_serve_text_checkpoint_prefetch(entry->state, &resident));
+  return resident ? iree_ok_status()
+                  : iree_status_from_code(IREE_STATUS_DEFERRED);
 }

@@ -1087,12 +1087,45 @@ static uint64_t loom_serve_shard_ring_mint(void* self) {
   return sequence;
 }
 
+static iree_status_t loom_serve_shard_ring_check(void* self,
+                                                 iree_host_size_t origin,
+                                                 iree_string_view_t name,
+                                                 iree_string_view_t checkpoint) {
+  loom_serve_shard_ring_t* ring = self;
+  iree_status_t deferred = iree_ok_status();
+  for (iree_host_size_t i = 0; i < ring->shard_count; ++i) {
+    if (i == origin) {
+      continue;
+    }
+    const loom_serve_shard_ring_member_t member = ring->members[i];
+    if (!member.self) {
+      iree_status_free(deferred);
+      return iree_make_status(
+          IREE_STATUS_UNAVAILABLE,
+          "shard %" PRIhsz
+          " of this ring is not accepting requests, so a request cannot be "
+          "placed in the same row on every card",
+          i);
+    }
+    iree_status_t status = member.check(member.self, name, checkpoint);
+    if (iree_status_is_deferred(status)) {
+      iree_status_free(deferred);
+      deferred = status;
+    } else if (!iree_status_is_ok(status)) {
+      iree_status_free(deferred);
+      return iree_status_annotate_f(status, "shard %" PRIhsz
+                                    " cannot take this request", i);
+    }
+  }
+  return deferred;
+}
+
 // A fan-out is all or nothing. A peer that queued a request this call then
 // abandons would run a logical request no shard of record holds, and that card
 // would compose a packet its peers do not - the same positional mismatch this
 // whole change exists to remove. So every peer is asked first whether it can
 // take the request, which includes the named checkpoint being present and its
-// snapshot readable, and only then is any of them given it. A peer that cannot
+// snapshot resident, and only then is any of them given it. A peer that cannot
 // fails the call before the first one has queued anything.
 static iree_status_t loom_serve_shard_ring_mirror(
     void* self, iree_host_size_t origin, uint64_t sequence,
@@ -1103,23 +1136,8 @@ static iree_status_t loom_serve_shard_ring_mirror(
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "a mirrored request needs a ring sequence");
   }
-  for (iree_host_size_t i = 0; i < ring->shard_count; ++i) {
-    if (i == origin) {
-      continue;
-    }
-    const loom_serve_shard_ring_member_t member = ring->members[i];
-    if (!member.self) {
-      return iree_make_status(
-          IREE_STATUS_UNAVAILABLE,
-          "shard %" PRIhsz
-          " of this ring is not accepting requests, so a request cannot be "
-          "placed in the same row on every card",
-          i);
-    }
-    IREE_RETURN_IF_ERROR(member.check(member.self, name, checkpoint),
-                         "shard %" PRIhsz " cannot take request %" PRIu64, i,
-                         sequence);
-  }
+  IREE_RETURN_IF_ERROR(
+      loom_serve_shard_ring_check(self, origin, name, checkpoint));
   for (iree_host_size_t i = 0; i < ring->shard_count; ++i) {
     if (i == origin) {
       continue;
@@ -1308,6 +1326,7 @@ loom_serve_shard_ring_text_vtable(void) {
   static const loom_serve_text_shard_vtable_t vtable = {
       .mint = loom_serve_shard_ring_mint,
       .mirror = loom_serve_shard_ring_mirror,
+      .check = loom_serve_shard_ring_check,
       .open_checkpoint = loom_serve_shard_ring_open_checkpoint,
       .claim_row = loom_serve_shard_ring_claim_row,
       .release_row = loom_serve_shard_ring_release_row,
