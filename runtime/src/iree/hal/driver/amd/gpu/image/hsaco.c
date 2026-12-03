@@ -1174,9 +1174,13 @@ static iree_status_t iree_hal_amd_gpu_hsaco_decode_descriptor(
   kernel->compute_pgm_rsrc2 = iree_unaligned_load_le_u32(data + 52);
   kernel->code_properties = iree_unaligned_load_le_u16(data + 56);
   kernel->kernarg_preload = iree_unaligned_load_le_u16(data + 58);
+  // Zero-byte unreachable trampoline kernels (such as rocPRIM target stubs
+  // compiled out with __builtin_unreachable()) can sit at the exact end of an
+  // executable segment with zero trailing instruction bytes. Require a
+  // 256-byte-aligned entry within [start, end] of an executable segment.
   uint32_t entry_segment = 0;
   if ((kernel->entry_offset & 255) ||
-      !iree_hal_amd_gpu_hsaco_find_segment(image, kernel->entry_offset, 4, true,
+      !iree_hal_amd_gpu_hsaco_find_segment(image, kernel->entry_offset, 0, true,
                                            &entry_segment) ||
       !(image->segments[entry_segment].access &
         IREE_HAL_AMD_GPU_IMAGE_ACCESS_EXECUTE)) {
