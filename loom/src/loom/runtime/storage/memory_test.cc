@@ -2247,6 +2247,28 @@ TEST_F(MemoryTest, TrimmedArenaRangeRecyclesWhilePeerMappingIsPending) {
   CheckRetained(loom_runtime_virtual_buffer_handle(second), 0, 0x12345678);
 }
 
+TEST_F(MemoryTest, OptionalArenaRangeCanBeRetriedAfterRetirement) {
+  ASSERT_NO_FATAL_FAILURE(UseBacking(false, 2 * kSlabSize, nullptr));
+  const auto geometry = loom_runtime_pool_weight_geometry(storage_owner);
+  IREE_ASSERT_OK(loom_runtime_memory_arena_allocate(pool, geometry,
+                                                    2 * kSlabSize, &arena));
+  IREE_ASSERT_OK(loom_runtime_virtual_buffer_allocate_in_arena(
+      arena, 2 * kSlabSize, 256, &statistics[0], &first));
+  IREE_ASSERT_OK(loom_runtime_virtual_buffer_try_allocate_in_arena(
+      arena, kSlabSize, 256, &statistics[1], &second));
+  EXPECT_EQ(second, nullptr);
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_RESOURCE_EXHAUSTED,
+                        loom_runtime_virtual_buffer_allocate_in_arena(
+                            arena, kSlabSize, 256, &statistics[1], &second));
+  IREE_ASSERT_OK(loom_runtime_virtual_buffer_free(first));
+  first = nullptr;
+  IREE_ASSERT_OK(loom_runtime_virtual_buffer_try_allocate_in_arena(
+      arena, kSlabSize, 256, &statistics[1], &second));
+  ASSERT_NE(second, nullptr);
+  IREE_ASSERT_OK(loom_runtime_virtual_buffer_commit(second, 0, kSlabSize));
+  RoundTrip(loom_runtime_virtual_buffer_handle(second), 0, 17u);
+}
+
 TEST_F(MemoryTest, FailedArenaEditRequiresOwnerDetachBeforeRangeRelease) {
   mapping_queue.Initialize(loom_runtime_device_transfer_queue(device));
   ASSERT_NO_FATAL_FAILURE(UseBacking(false, 3 * kSlabSize, &mapping_queue));
@@ -2274,6 +2296,10 @@ TEST_F(MemoryTest, FailedArenaEditRequiresOwnerDetachBeforeRangeRelease) {
       loom_runtime_virtual_buffer_commit(second, 0, kSlabSize));
   IREE_EXPECT_STATUS_IS(IREE_STATUS_RESOURCE_EXHAUSTED,
                         loom_runtime_virtual_buffer_allocate_in_arena(
+                            arena, kSlabSize, 256, &statistics[2], &third));
+  // An optional consumer still observes the failed native mapping.
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_RESOURCE_EXHAUSTED,
+                        loom_runtime_virtual_buffer_try_allocate_in_arena(
                             arena, kSlabSize, 256, &statistics[2], &third));
   EXPECT_EQ(third, nullptr);
   // This injected failure rejected the edit before native mutation. The

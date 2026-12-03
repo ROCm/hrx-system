@@ -845,7 +845,7 @@ iree_hal_buffer_t* loom_runtime_memory_arena_handle(
   return arena->handle;
 }
 
-iree_status_t loom_runtime_virtual_buffer_allocate_in_arena(
+iree_status_t loom_runtime_virtual_buffer_try_allocate_in_arena(
     loom_runtime_memory_arena_t* arena, iree_device_size_t length,
     iree_device_size_t alignment, loom_runtime_storage_statistics_t* statistics,
     loom_runtime_virtual_buffer_t** out_buffer) {
@@ -857,9 +857,11 @@ iree_status_t loom_runtime_virtual_buffer_allocate_in_arena(
       arena->pool, arena->geometry, length, alignment, statistics, arena,
       &buffer));
   iree_hal_memory_tlsf_allocation_t allocation;
-  iree_status_t status = iree_hal_memory_tlsf_allocate(
-      &arena->ranges, buffer->byte_length, &allocation);
-  if (iree_status_is_ok(status)) {
+  iree_hal_memory_tlsf_allocate_result_t result =
+      IREE_HAL_MEMORY_TLSF_ALLOCATE_EXHAUSTED;
+  iree_status_t status = iree_hal_memory_tlsf_try_allocate(
+      &arena->ranges, buffer->byte_length, &allocation, &result);
+  if (iree_status_is_ok(status) && result == IREE_HAL_MEMORY_TLSF_ALLOCATE_OK) {
     buffer->block_index = allocation.block_index;
     status = iree_hal_buffer_subspan(
         arena->handle, allocation.offset, buffer->byte_length,
@@ -868,7 +870,7 @@ iree_status_t loom_runtime_virtual_buffer_allocate_in_arena(
       iree_hal_memory_tlsf_free(&arena->ranges, allocation.block_index, NULL);
     }
   }
-  if (iree_status_is_ok(status)) {
+  if (iree_status_is_ok(status) && result == IREE_HAL_MEMORY_TLSF_ALLOCATE_OK) {
     statistics->reserved_bytes += buffer->byte_length;
     *out_buffer = buffer;
   } else {
@@ -876,6 +878,18 @@ iree_status_t loom_runtime_virtual_buffer_allocate_in_arena(
     iree_allocator_free(arena->pool->host_allocator, buffer);
   }
   return status;
+}
+
+iree_status_t loom_runtime_virtual_buffer_allocate_in_arena(
+    loom_runtime_memory_arena_t* arena, iree_device_size_t length,
+    iree_device_size_t alignment, loom_runtime_storage_statistics_t* statistics,
+    loom_runtime_virtual_buffer_t** out_buffer) {
+  IREE_RETURN_IF_ERROR(loom_runtime_virtual_buffer_try_allocate_in_arena(
+      arena, length, alignment, statistics, out_buffer));
+  return *out_buffer ? iree_ok_status()
+                     : iree_make_status(
+                           IREE_STATUS_RESOURCE_EXHAUSTED,
+                           "no free arena range for %" PRIdsz " bytes", length);
 }
 
 iree_status_t loom_runtime_memory_arena_detach(

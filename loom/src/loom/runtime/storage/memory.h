@@ -249,6 +249,14 @@ iree_status_t loom_runtime_virtual_buffer_allocate_in_arena(
     iree_device_size_t alignment, loom_runtime_storage_statistics_t* statistics,
     loom_runtime_virtual_buffer_t** out_buffer);
 
+// An optional cache range can be omitted when the arena has no suitable
+// address interval. Returns OK with NULL in that case; metadata allocation
+// failures and native mapping errors propagate to the owner.
+iree_status_t loom_runtime_virtual_buffer_try_allocate_in_arena(
+    loom_runtime_memory_arena_t* arena, iree_device_size_t length,
+    iree_device_size_t alignment, loom_runtime_storage_statistics_t* statistics,
+    loom_runtime_virtual_buffer_t** out_buffer);
+
 // Terminal checked removal after every arena consumer and accepted mapping
 // has retired. Required before range cleanup following a failed shared-target
 // edit. Failure preserves all backing ownership for another cleanup attempt.
