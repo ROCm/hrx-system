@@ -195,8 +195,14 @@ iree_runtime_cc_test(
 
 iree_runtime_cc_library(
     name = "executable",
-    srcs = ["executable.c"],
-    hdrs = ["executable.h"],
+    srcs = [
+        "executable.c",
+        "profiler_code_object.c",
+    ],
+    hdrs = [
+        "executable.h",
+        "profiler_code_object.h",
+    ],
     target_compatible_with = _NATIVE_DEVICE_COMPATIBLE_WITH,
     visibility = ["//runtime/src/iree/hal/driver/amd/gpu:__subpackages__"],
     deps = [

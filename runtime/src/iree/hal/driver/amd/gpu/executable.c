@@ -16,6 +16,7 @@
 #include "iree/hal/driver/amd/fabric/memory_transition.h"
 #include "iree/hal/driver/amd/gpu/dispatch.h"
 #include "iree/hal/driver/amd/gpu/image/hsaco.h"
+#include "iree/hal/driver/amd/gpu/profiler_code_object.h"
 #include "iree/hal/driver/amd/status.h"
 
 //===----------------------------------------------------------------------===//
@@ -117,6 +118,8 @@ typedef struct iree_hal_amd_gpu_executable_t {
   iree_atomic_intptr_t profile_metadata;
   // Lazy executable-owned views in image symbol order.
   iree_hal_buffer_t** globals;
+  // Optional external profiler code-object ID (0 when no profiler is active).
+  uint64_t profiler_code_object_id;
   // Presecured native release; context teardown joins its terminal callback.
   iree_hal_amd_gpu_memory_release_t release;
 } iree_hal_amd_gpu_executable_t;
@@ -215,6 +218,11 @@ static void iree_hal_amd_gpu_executable_free(void* user_data) {
 static void iree_hal_amd_gpu_executable_destroy(
     iree_hal_executable_t* base_executable) {
   iree_hal_amd_gpu_executable_t* executable = (void*)base_executable;
+  if (executable->profiler_code_object_id != 0) {
+    iree_hal_amd_gpu_profiler_notify_code_object_unload(
+        executable->profiler_code_object_id);
+    executable->profiler_code_object_id = 0;
+  }
   iree_hal_amd_gpu_executable_release_metadata(executable);
   iree_hal_amd_gpu_context_release_memory(
       executable->context, executable->variant_count, executable->memories,
@@ -1154,6 +1162,11 @@ iree_status_t iree_hal_amd_gpu_executable_create(
   }
   iree_hal_amd_gpu_image_deinitialize(&image);
   if (iree_status_is_ok(status)) {
+    executable->profiler_code_object_id =
+        iree_hal_amd_gpu_profiler_notify_code_object_load(
+            executable->context, &executable->image,
+            executable->variants[0].bindings[1].device_address,
+            executable->host_allocator);
     *out_executable = &executable->base;
   } else if (executable) {
     iree_hal_amd_gpu_executable_release_metadata(executable);
