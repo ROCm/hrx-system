@@ -17,7 +17,8 @@ iree_status_t loom_runtime_rows_allocate(
     loom_runtime_pool_t* pool, loom_runtime_execution_t* execution,
     iree_host_size_t row_count, iree_device_size_t input_stride,
     iree_device_size_t stream_stride, iree_device_size_t conditioning_length,
-    iree_device_size_t alignment) {
+    iree_device_size_t alignment,
+    loom_runtime_memory_arena_t* conditioning_arena) {
   const iree_allocator_t host_allocator = state->host_allocator;
   state->pool = loom_runtime_pool_memory(pool);
   state->execution = execution;
@@ -40,7 +41,8 @@ iree_status_t loom_runtime_rows_allocate(
       const iree_device_size_t length =
           state->strides[i] *
           (i == LOOM_RUNTIME_ROWS_CONDITIONING ? 1 : row_count);
-      requests[i] = iree_hal_make_pool_reservation_request(length, alignment);
+      requests[i] = iree_hal_make_pool_reservation_request(iree_max(length, 1),
+                                                           alignment);
     }
     status = loom_runtime_execution_alloca_from_pool(
         execution, loom_runtime_pool_storage(pool),
@@ -52,13 +54,25 @@ iree_status_t loom_runtime_rows_allocate(
       const iree_device_size_t length =
           state->strides[i] *
           (i == LOOM_RUNTIME_ROWS_CONDITIONING ? 1 : row_count);
-      status = loom_runtime_virtual_buffer_allocate(
-          state->pool, loom_runtime_pool_state_geometry(pool), length,
-          alignment, &state->statistics, &state->reservations[i]);
-      if (iree_status_is_ok(status)) {
+      if (conditioning_arena && i == LOOM_RUNTIME_ROWS_CONDITIONING) {
+        if (length) {
+          status = loom_runtime_virtual_buffer_allocate_in_arena(
+              conditioning_arena, length, alignment, &state->statistics,
+              &state->reservations[i]);
+        }
         state->buffers[i] =
-            loom_runtime_virtual_buffer_handle(state->reservations[i]);
+            loom_runtime_memory_arena_handle(conditioning_arena);
         iree_hal_buffer_retain(state->buffers[i]);
+      } else {
+        status = loom_runtime_virtual_buffer_allocate(
+            state->pool, loom_runtime_pool_state_geometry(pool),
+            iree_max(length, 1), alignment, &state->statistics,
+            &state->reservations[i]);
+        if (iree_status_is_ok(status)) {
+          state->buffers[i] =
+              loom_runtime_virtual_buffer_handle(state->reservations[i]);
+          iree_hal_buffer_retain(state->buffers[i]);
+        }
       }
     }
     if (iree_status_is_ok(status)) {
@@ -77,17 +91,28 @@ iree_hal_buffer_t* loom_runtime_rows_buffer(const loom_runtime_rows_t* state,
 iree_status_t loom_runtime_rows_try_reserve(
     loom_runtime_rows_t* state, iree_host_size_t row_index,
     loom_runtime_residency_t* residency,
+    loom_runtime_virtual_buffer_t* checkpoint,
     loom_runtime_residency_admission_t* out_admission) {
-  loom_runtime_memory_range_t ranges[LOOM_RUNTIME_ROWS_BUFFER_COUNT];
+  loom_runtime_memory_range_t ranges[LOOM_RUNTIME_ROWS_BUFFER_COUNT + 1];
   iree_host_size_t range_count = 0;
   if (state->pool) {
     for (iree_host_size_t i = 0; i < LOOM_RUNTIME_ROWS_BUFFER_COUNT; ++i) {
+      if (!state->strides[i]) {
+        continue;
+      }
       ranges[range_count++] = (loom_runtime_memory_range_t){
           .buffer = state->reservations[i],
           .offset = i == LOOM_RUNTIME_ROWS_CONDITIONING
                         ? 0
                         : row_index * state->strides[i],
           .length = state->strides[i],
+      };
+    }
+    if (checkpoint) {
+      ranges[range_count++] = (loom_runtime_memory_range_t){
+          .buffer = checkpoint,
+          .length = iree_hal_buffer_byte_length(
+              loom_runtime_virtual_buffer_handle(checkpoint)),
       };
     }
   }

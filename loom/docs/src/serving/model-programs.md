@@ -744,33 +744,19 @@ owns the exact signatures, scalar widths and buffer layouts. `prepare_batch`
 receives the prepared stage-tag catalog separately from the packed request work;
 the source chooses its numerical stage and packing representation.
 
-Speech ABI 2 adds reusable uploaded voices. `speech_prepare_v2` appends
-`voice_capacity` and `voice_audio_capacity` to the eleven scalar preparation
-results, followed by the existing four metadata buffers. The latter capacity
-bounds decoded original F32 audio bytes. Initial conditioning can populate a
-prefix of the declared conditioning buffer; the service copies it once.
+Speech ABI 3 separates registered voice storage from concurrent synthesis capacity. The cold `speech_prepare_v3` result includes model-wide conditioning bytes, a decoded recording byte limit, and the largest supported portable take. A model can set each to zero independently. Shared constants, such as rotary tables, start at byte zero of the conditioning binding.
 
-`speech_prepare_voice_v2(model, slot, samples, rate, channels)` runs on a CPU
-worker with interleaved F32 audio at its original rate and channel count.
-The shared decoder has checked complete frames and finite normalized samples.
-The program owns model-specific mixing, resampling, trimming, and resource
-limits. It returns an opaque voice buffer, retained upload state, and immutable
-request bytes. With speech ABI 3, `speech_prepare_voice_v3(model, slot, samples, rate, channels, transcript)` also receives an owned UTF-8 buffer containing the words spoken in the recording. Multipart uploads and stock voice declarations supply the same optional `transcript` field. An omitted transcript yields an empty buffer.
+| When | What the model receives and returns |
+| --- | --- |
+| A recording arrives | `speech_prepare_voice_v3(model, samples, rate, channels, transcript)` receives finite interleaved F32 at the original rate and channel count. It returns upload state, request bytes, and the exact number of device bytes that would accelerate reuse of this voice. The model owns mixing, resampling, and encoding. |
+| Encoding finishes | The ordinary work and batch entry points retire the upload. At EOF, `speech_publish_voice_v3(model, upload_state)` returns the speaker representation captured by future requests. This is an opportunity to release the original waveform and retain only its encoding. |
+| An admitted request uses a name | `speech_bind_voice_v3(model, request_state, speaker, byte_origin, access)` returns the request state to run. With access 0 it reconstructs from the speaker in the request's row. With access 1 it also saves the reusable prefix into its range. With access 2 it restores a completed prefix from that range. The origin is a 64-bit byte offset into the conditioning binding. |
 
-Learned encoding then uses the ordinary `prepare_work`,
-`prepare_batch`, `generate`, and `complete` lifecycle. Upload completion publishes
-no audio; EOF publishes the voice only after accepted work retires.
+Uploads commit no permanent device checkpoint. On a device with elastic storage, the first synthesis can populate a range and later requests can share it. Idle ranges are eligible for eviction. A device with fixed backing uses the reconstruction path. Removing a name hides it immediately. Requests that have captured it finish with their original speaker, even if another recording is registered under the same name.
 
-`speech_prepare_request_v2` receives that opaque voice buffer in place of a
-voice-ID string. The native service maps IDs to slots and captures each voice
-at admission, including queued requests. Removing an ID hides it immediately
-but preserves conditioning for captured readers. A slot has one preparation
-writer and is reused only after that writer and every reader retire. Programs
-need neither a name table nor a second readiness protocol. The other roots use
-the same `speech_*_v2` suffix. Speech ABI 1 retains its source-defined voices and
-rejects uploads.
+Clients can save a completed synthesis result. `speech_prepare_request_v3` receives ordered references, history, and a capture flag. References supply speaker conditioning. History supplies previous results in the order the client selects. Each record is a little-endian unsigned 64-bit length followed immediately by that many model-defined bytes. When capture is requested, `speech_take_v3(model, request_state)` serializes the final performance. The client can save it and replay it after a server restart. A zero take limit disables capture and replay and lets the package omit that export.
 
-Speech ABI 3 lets clients keep performances across requests and server restarts. Cold preparation declares the maximum size in bytes for one take. A zero limit disables capture and replay and lets the package omit the take export. Packages with built-in voices may set both voice-upload capacities to zero. `speech_prepare_request_v3` also receives ordered reference and history buffers followed by a capture flag. References supply speaker conditioning. History supplies previous results in the order the client selects. Each record is a little-endian unsigned 64-bit length followed immediately by that many model-defined bytes. At a successful final numerical completion, `speech_take_v3(model, request_state)` serializes the selected performance on demand. The model owns validation and interpretation of its format. The service transfers the bytes to the client once the request's work has retired.
+External ABI 2 packages retain their declared voice capacity and receive a leased ordinal in `speech_prepare_voice_v2`. ABI 1 packages retain their source-defined voices.
 
 Consider a request A already decoding when B arrives with another voice and a
 longer prefix. B first runs its required conditioning and prefix work. At a

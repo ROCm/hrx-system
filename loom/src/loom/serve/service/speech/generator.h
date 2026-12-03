@@ -12,6 +12,7 @@
 #include "loom/runtime/parameter/residency.h"
 #include "loom/runtime/storage/memory.h"
 #include "loom/serve/media/audio_source.h"
+#include "loom/serve/service/speech/checkpoint.h"
 #include "loom/serve/service/speech/request.h"
 
 #ifdef __cplusplus
@@ -60,6 +61,8 @@ typedef struct loom_serve_speech_work_t {
 typedef struct loom_serve_speech_generator_t {
   // Borrowed model owner, outliving every request, task and completion wait.
   void* self;
+  // Optional owner-side maintenance for elastic speaker prefixes.
+  loom_serve_speech_checkpoint_cache_t* checkpoints;
   // Immutable model output geometry, independent of its internal codec.
   loom_serve_speech_format_t format;
   // Maximum live waveform frames in one block, bounding encoder storage.
@@ -83,12 +86,12 @@ typedef struct loom_serve_speech_generator_t {
   iree_status_t (*prepare)(void* self, iree_host_size_t row_index,
                            const loom_serve_speech_request_t* request,
                            const void* voice, void** out_invocation);
-  // Optional CPU preparation of an upload in a reserved voice slot. Decodes
-  // original audio and invokes model-owned processing once. The returned voice
-  // is immutable CPU metadata; numerical conditioning completes through the
-  // same request/batch lifecycle. Failure retains neither output.
-  // INVALID_ARGUMENT and UNIMPLEMENTED reject the upload without terminating
-  // the model.
+  // Optional CPU preparation of an upload. Older packages receive a reserved
+  // voice ordinal. Decodes the recording and invokes model preparation once.
+  // Enrollment fills the returned voice through the usual scheduler. At EOF
+  // the service publishes its immutable speaker. Failure retains neither
+  // output. INVALID_ARGUMENT and UNIMPLEMENTED reject the upload without
+  // terminating the model.
   iree_status_t (*prepare_voice)(void* self, iree_host_size_t row_index,
                                  iree_host_size_t voice_index,
                                  const loom_serve_audio_source_t* audio,
@@ -96,8 +99,7 @@ typedef struct loom_serve_speech_generator_t {
                                  bool return_take, void** out_invocation,
                                  void** out_voice);
   // Releases CPU voice metadata on the owner after its final capture retires.
-  // Device conditioning belongs to the slot and may be replaced by its next
-  // user.
+  // Device checkpoint leases retire independently with submitted work.
   void (*release_voice)(void* self, void* voice);
   // Releases an unadmitted request and its admission interest on the owner.
   void (*discard)(void* self, void* invocation);

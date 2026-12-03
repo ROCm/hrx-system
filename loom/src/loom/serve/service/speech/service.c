@@ -13,6 +13,7 @@
 #include "loom/runtime/host/timer.h"
 #include "loom/runtime/parameter/telemetry.h"
 #include "loom/serve/service/endpoint.h"
+#include "loom/serve/service/speech/checkpoint.h"
 #include "loom/serve/service/speech/http.h"
 #include "loom/serve/service/speech/stream.h"
 #include "loom/serve/service/speech/voice_http.h"
@@ -1217,6 +1218,10 @@ static void loom_serve_speech_set_observer(
   iree_slim_mutex_lock(&service->events.mutex);
   service->events.observer = observer;
   iree_slim_mutex_unlock(&service->events.mutex);
+  if (service->generator.checkpoints) {
+    loom_serve_speech_checkpoint_set_observer(service->generator.checkpoints,
+                                              observer);
+  }
   loom_runtime_timer_set_observer(&service->timer, observer);
 }
 
@@ -1242,7 +1247,11 @@ static bool loom_serve_speech_is_active(void* self) {
 
 static bool loom_serve_speech_is_pending(void* self) {
   loom_serve_speech_service_t* service = self;
-  return loom_serve_speech_is_active(service) ||
+  return (iree_status_is_ok(service->failure) &&
+          service->generator.checkpoints &&
+          loom_serve_speech_checkpoint_is_pending(
+              service->generator.checkpoints)) ||
+         loom_serve_speech_is_active(service) ||
          loom_runtime_timer_is_pending(&service->timer);
 }
 
@@ -1291,6 +1300,11 @@ static iree_status_t loom_serve_speech_advance(
       iree_any_bit_set(flags, LOOM_RUNTIME_SERVICE_FLAG_STOPPING)) {
     loom_serve_speech_stop(service);
     *out_progress = true;
+  }
+  if (service->generator.checkpoints && iree_status_is_ok(service->failure)) {
+    service->status = iree_status_join(
+        service->status, loom_serve_speech_checkpoint_advance(
+                             service->generator.checkpoints, out_progress));
   }
   loom_serve_speech_prune(service, out_progress);
   loom_serve_speech_collect(service, out_progress);

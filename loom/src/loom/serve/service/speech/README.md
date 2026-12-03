@@ -65,8 +65,11 @@ between -1 and 1. Both formats are little-endian and interleaved. The model
 bounds decoded recording storage and may reject recordings outside its duration
 or content requirements. The server also bounds the original HTTP body.
 
-An existing or preparing ID returns HTTP 409. When all voice slots are occupied,
-an upload returns 503. Removing a voice releases its name immediately:
+An existing or preparing ID returns HTTP 409. On speech ABI3, a registered
+voice retains its model-defined encoding. Its reusable GPU checkpoint can be
+created on first use and released under memory pressure. The number of names
+is independent of how many requests can run at once. Removing a voice releases
+its name immediately.
 
 ```sh
 curl --fail http://127.0.0.1:8080/v1/audio/voices/remove \
@@ -75,8 +78,7 @@ curl --fail http://127.0.0.1:8080/v1/audio/voices/remove \
 ```
 
 Accepted speech, including queued requests, keeps its original voice through
-completion. A replacement upload with the same name uses another free slot until
-those captures retire. Removing an unknown or unfinished voice returns 404.
+completion. A replacement upload can reuse the same name while those captures finish. Removing an unknown or unfinished voice returns 404.
 Disconnecting an upload before successful completion cancels registration;
 accepted processing still retires safely. Voice removal also works while model
 admission is drained. ABI1 models retain their package-defined voices and reject

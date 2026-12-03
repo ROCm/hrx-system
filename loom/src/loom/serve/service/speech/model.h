@@ -120,17 +120,28 @@ iree_status_t loom_serve_speech_load_free(loom_serve_speech_load_t* load);
 // that its new incarnation will read. Preparing a voice never runs again during
 // synthesis.
 //
-// Speech ABI3 adds a maximum portable take size after voice_audio_capacity.
-// Zero disables take capture and replay and omits the take export. Both voice
-// capacities may be zero for built-in voices. Warm speech_prepare_request_v3
-// appends (references: buffer, history: buffer, return_take: i32) after speed.
-// When uploads are enabled, speech_prepare_voice_v3 takes an additional UTF-8
-// transcript buffer after channels. Source validates its model-specific
-// content. References define an ordered cast. History places accepted
-// performances on the dialogue timeline. Both collections contain consecutive
-// [little-endian u64 length, opaque bytes] records in client order. Each take
-// can have a different length. Source validates codec identity and contents at
-// admission and owns the interpretation of prior performances.
+// Speech ABI3 appends (voice_audio_capacity, take_capacity: i64) to the
+// eleven cold scalar results. Either may be zero to disable that capability.
+// conditioning_capacity is the size of model-wide constants and may be zero.
+//
+// speech_prepare_voice_v3(model_state, samples: buffer, rate, channels: i64,
+//                         transcript: buffer)
+//   -> (upload_state, payload: buffer, checkpoint_bytes: i64).
+// A successful upload retires through the ordinary scheduler, then
+// speech_publish_voice_v3(model_state, upload_state) -> speaker: buffer
+// produces the compact canonical value. Its lifetime is independent of GPU
+// residency. A zero checkpoint length selects reconstruction on every use.
+//
+// speech_prepare_request_v3 appends (references, history: buffer, capture: i32)
+// to the ABI2 request arguments. Each collection contains consecutive records
+// of [little-endian u64 length, opaque bytes]. References supply speaker
+// conditioning in order. History supplies prior synthesis results in the order
+// chosen by the caller. For a named voice, speech_bind_voice_v3(model_state,
+// request_state, speaker: buffer, byte_origin: i64, access: i32) ->
+// bound_state: buffer runs once before numerical work. Access 0 reconstructs
+// from the speaker, 1 additionally saves its checkpoint, and 2 restores it. A
+// lease protects the byte range in the conditioning binding through the
+// request's last device consumer.
 //
 // speech_take_v3(model_state, request_state: buffer) -> (take: buffer) runs
 // once when requested for synthesis or voice registration, after the final

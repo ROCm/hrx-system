@@ -36,9 +36,23 @@ loom_cc_test(
 )
 
 loom_cc_library(
+    name = "checkpoint",
+    srcs = ["checkpoint.c"],
+    hdrs = ["checkpoint.h"],
+    deps = [
+        "//loom/src/loom/runtime:wake",
+        "//loom/src/loom/runtime/parameter:residency",
+        "//loom/src/loom/runtime/storage:memory",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/hal",
+    ],
+)
+
+loom_cc_library(
     name = "generator",
     hdrs = ["generator.h"],
     deps = [
+        ":checkpoint",
         ":request",
         "//loom/src/loom/runtime/execution",
         "//loom/src/loom/runtime/parameter:residency",
@@ -129,11 +143,26 @@ loom_cc_test(
 )
 
 loom_cc_library(
+    name = "speaker",
+    srcs = ["speaker.c"],
+    hdrs = ["speaker.h"],
+    deps = [
+        ":checkpoint",
+        "//loom/src/loom/serve/media:audio_recording",
+        "//loom/src/loom/serve/media:audio_source",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/vm",
+    ],
+)
+
+loom_cc_library(
     name = "model",
     srcs = ["model.c"],
     hdrs = ["model.h"],
     deps = [
+        ":checkpoint",
         ":generator",
+        ":speaker",
         "//loom/binding/c:loomc",
         "//loom/src/loom/model:card",
         "//loom/src/loom/runtime/device",
@@ -157,7 +186,6 @@ loom_cc_library(
         "//loom/src/loom/runtime/program:tokenizer_cache",
         "//loom/src/loom/runtime/program:tokenizer_load",
         "//loom/src/loom/runtime/storage:rows",
-        "//loom/src/loom/serve/media:audio_recording",
         "//loom/src/loom/serve/media:audio_source",
         "//runtime/src/iree/base",
         "//runtime/src/iree/base/threading",
@@ -173,6 +201,7 @@ loom_cc_library(
     name = "source_service_tests",
     testonly = True,
     srcs = [
+        "checkpoint_test.cc",
         "readiness_test.cc",
         "service_test.cc",
         "source_service_test.cc",
@@ -188,6 +217,7 @@ loom_cc_library(
     }),
     visibility = ["//visibility:public"],
     deps = [
+        ":checkpoint",
         ":generator",
         ":model",
         ":request",
@@ -284,6 +314,7 @@ loom_cc_library(
     srcs = ["service.c"],
     hdrs = ["service.h"],
     deps = [
+        ":checkpoint",
         ":consumer",
         ":generator",
         ":http",

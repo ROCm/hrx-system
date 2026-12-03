@@ -4,29 +4,48 @@ func.decl import("input") @require(%condition: i32, %diagnostic: buffer)
 
 func.decl @speech_prepare_v2(%directory: buffer, %options: buffer) -> (i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, buffer, buffer, buffer, buffer)
 
-func.def public @speech_prepare_v3(%directory: buffer, %options: buffer) -> (i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, buffer, buffer, buffer, buffer) {
+func.def public @speech_prepare_v3(%directory: buffer, %options: buffer) -> (i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, buffer, buffer, buffer, buffer) {
   %rows, %units, %input, %conditioning, %stream, %work, %output, %feedback, %block, %rate, %channels, %voices, %audio, %tokenizer, %name, %state, %initial = func.call @speech_prepare_v2(%directory, %options) : (buffer, buffer) -> (i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, buffer, buffer, buffer, buffer)
   %take_bytes = scalar.constant 4 : i64
-  func.return %rows, %units, %input, %conditioning, %stream, %work, %output, %feedback, %block, %rate, %channels, %voices, %audio, %take_bytes, %tokenizer, %name, %state, %initial : i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, buffer, buffer, buffer, buffer
+  func.return %rows, %units, %input, %conditioning, %stream, %work, %output, %feedback, %block, %rate, %channels, %audio, %take_bytes, %tokenizer, %name, %state, %initial : i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, buffer, buffer, buffer, buffer
 }
 
 func.decl @speech_prepare_voice_v2(%model: buffer, %slot: i64, %samples: buffer, %rate: i64, %channels: i64) -> (buffer, buffer, buffer)
 
 // The transcript selects the waveform polarity. Recognition happens at upload
 // time and later synthesis receives the retained UTF-8 bytes.
-func.def public @speech_prepare_voice_v3(%model: buffer, %slot: i64, %samples: buffer, %rate: i64, %channels: i64, %transcript: buffer) -> (buffer, buffer, buffer) {
+func.def public @speech_prepare_voice_v3(%model: buffer, %samples: buffer, %rate: i64, %channels: i64, %transcript: buffer) -> (buffer, buffer, i64) {
+  %slot = scalar.constant 0 : i64
   %unused, %state, %payload = func.call @speech_prepare_voice_v2(%model, %slot, %samples, %rate, %channels) : (buffer, i64, buffer, i64, i64) -> (buffer, buffer, buffer)
   %origin = index.constant 0 : offset
   %word = index.constant 4 : offset
-  %size = index.constant 8 : offset
+  %text_start = index.constant 8 : offset
+  %length = buffer.length %transcript
+  %size = index.add %text_start, %length : offset
   %record = buffer.alloca<private> align(4) %size : buffer
   buffer.copy %state[%origin], %record[%origin], %word
-  %length = buffer.length %transcript
+  buffer.copy %transcript[%origin], %record[%text_start], %length
   %wide = index.cast %length : offset to i64
   %phase = scalar.trunci %wide : i64 to i32
   %field = buffer.view %record[%word] : buffer -> view<1xi32>
   view.store %phase, %field[0] : i32, view<1xi32>
-  func.return %transcript, %record, %payload : buffer, buffer, buffer
+  %checkpoint_bytes = scalar.constant 0 : i64
+  func.return %record, %payload, %checkpoint_bytes : buffer, buffer, i64
+}
+
+func.def public @speech_publish_voice_v3(%model: buffer, %state: buffer) -> (buffer) {
+  %origin = index.constant 0 : offset
+  %start = index.constant 8 : offset
+  %bytes = buffer.length %state
+  %length = index.sub %bytes, %start : offset
+  %text = buffer.alloca<private> align(1) %length : buffer
+  buffer.copy %state[%start], %text[%origin], %length
+  func.return %text : buffer
+}
+
+// The transcript contains this fixture's entire conditioning state.
+func.def public @speech_bind_voice_v3(%model: buffer, %state: buffer, %voice: buffer, %origin: i64, %access: i32) -> (buffer) {
+  func.return %state : buffer
 }
 
 func.decl @prepare_request(%model: buffer, %text: buffer, %voice: buffer, %instructions: buffer, %seed: i64, %speed: f32) -> (buffer, buffer)
