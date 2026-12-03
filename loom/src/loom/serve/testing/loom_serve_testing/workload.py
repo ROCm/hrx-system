@@ -206,7 +206,12 @@ def _json_request(address, request, body):
         connection.close()
 
 
-def _execute(address, request, scheduled, start):
+def execute(address, request, scheduled, start, *, on_speech_chunk=None):
+    """Measure one validated request on the workload's performance clock.
+
+    A live speech client can observe each PCM block before request completion.
+    The returned receipt uses the same origin and failure semantics as replay.
+    """
     body = json.loads(request.body)
     request_hash = digest([request.path, body, dict(request.headers)])
     launched = time.perf_counter_ns()
@@ -248,7 +253,9 @@ def _execute(address, request, scheduled, start):
                 }
             )
         elif request.path == "/v1/audio/speech":
-            result = speech.request_body(address, body, dict(request.headers))
+            result = speech.request_body(
+                address, body, dict(request.headers), on_chunk=on_speech_chunk
+            )
             completed = result["completed_ns"]
             chunks = result["chunks"]
             arrivals = [(chunk.received_ns - launched) / 1e6 for chunk in chunks]
@@ -338,7 +345,7 @@ def replay(address, requests, concurrency, emit):
             while ready and ready[0][0] <= now and len(pending) < concurrency:
                 scheduled, index = heapq.heappop(ready)
                 future = workers.submit(
-                    _execute, address, requests[index], scheduled, start
+                    execute, address, requests[index], scheduled, start
                 )
                 pending[future] = index
             delay = None

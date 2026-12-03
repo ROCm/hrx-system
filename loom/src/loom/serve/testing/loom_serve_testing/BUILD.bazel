@@ -34,6 +34,40 @@ loom_py_library(
 )
 
 loom_py_library(
+    name = "playback",
+    testonly = True,
+    srcs = ["playback.py"],
+    imports = [".."],
+    deps = [":speech"],
+)
+
+loom_py_binary(
+    name = "speech_benchmark",
+    testonly = True,
+    srcs = ["speech_benchmark.py"],
+    main = "speech_benchmark.py",
+    deps = [
+        ":playback",
+        ":workload",
+    ],
+)
+
+loom_py_test(
+    name = "speech_benchmark_test",
+    size = "small",
+    srcs = [
+        "speech_benchmark.py",
+        "speech_benchmark_test.py",
+    ],
+    main = "speech_benchmark_test.py",
+    deps = [
+        ":playback",
+        ":speech",
+        ":workload",
+    ],
+)
+
+loom_py_library(
     name = "workload",
     testonly = True,
     srcs = ["workload.py"],

@@ -121,3 +121,53 @@ image, embedding, and decision fixtures, including a cached text continuation.
 Their timings establish no learned-model performance claim. Measured comparisons
 use optimized server builds, matched request/settings and retained-state policy,
 and an excluded measurement runner; sanitizer runs establish correctness only.
+
+## Measuring streaming speech playback
+
+A listener can hear silence even when the server produces several seconds of
+audio per wall second. The speech benchmark replays real requests against a
+running model and advances a 1× playhead from the PCM frames the client has
+received. All times come from the client clock. The playback model covers
+buffering and underruns up to delivery to an audio device.
+
+| Scenario | Requests | What the result measures |
+| --- | --- | --- |
+| `audition` | Four simultaneous variants of one line with fixed, different sampling seeds | Time until the first and fourth variants have a preview, and until all four finish |
+| `assistants` | Two equal users with independent, seeded arrival clocks and replies of different lengths | Each listener's mean and worst first-audio wait, how often the other user had work in flight, and pauses during playback |
+| `reader` | One document cursor and a sliding window of paragraphs submitted ahead of it | Initial play, silence at paragraph boundaries, stalls within paragraphs, and the time all synthesis finishes |
+| `seek` | A jump to a later paragraph after a given amount of audio has played | Wait at the new cursor, subsequent stalls, and how much finished audio the listener skips |
+
+```bash
+iree-bazel-run //loom/src/loom/serve/testing/loom_serve_testing:speech_benchmark -- \
+  --server=http://127.0.0.1:8080 --model=fishaudio/drama-3 --voice=reader \
+  --scenario=seek --start-paragraph=3 --seek-after-ms=1000 --seek-to=7 \
+  --lookahead=1 --verify-solo
+```
+
+`--voice` selects a voice already available on that server. The built-in
+document also works with `--lookahead=5`, which submits paragraphs 3–8
+together. `--document` accepts a UTF-8 file with blank lines between
+paragraphs. A prefetched paragraph keeps its original request when it becomes
+current. After a seek, already-submitted streams finish, so the result includes
+the cost of obsolete work. The benchmark records the stream's state and
+playable audio at each transition.
+
+Initial playback and seek resume when the client has received
+`--preroll-ms` of audio (150 ms by default) or the end of a shorter clip.
+Contiguous paragraphs share the running playhead. Per-paragraph records
+distinguish the startup wait, pauses after playback starts, and the earliest
+start that would have been gap-free given the entire observed stream. That
+last number is available retrospectively. Physical audio output latency is
+outside the measurement.
+
+For the assistants, `--arrival-seed` and `--mean-interval-ms` vary the
+timing while preserving the reply texts and model sampling seeds. Increasing
+`--turns` adds more samples per listener. `--concurrency` controls outstanding
+HTTP calls across all scenarios. The per-request records retain client queue
+delay separately from time spent waiting for the server.
+
+`--verify-solo` renders each input in isolation before timing the workload
+and checks PCM digests for every submitted request. Models supporting portable
+takes can also use `--return-take` to verify the conditioning data. The JSON
+result retains timings, frame counts, and digests without storing speech or
+voice recordings.
