@@ -2504,9 +2504,15 @@ HIPAPI hipError_t hipGetDeviceProperties(hipDeviceProp_t* prop, int device) {
   prop->maxThreadsDim[0] = device_obj->max_block_dim[0];
   prop->maxThreadsDim[1] = device_obj->max_block_dim[1];
   prop->maxThreadsDim[2] = device_obj->max_block_dim[2];
-  prop->maxGridSize[0] = device_obj->max_grid_dim[0];
-  prop->maxGridSize[1] = device_obj->max_grid_dim[1];
-  prop->maxGridSize[2] = device_obj->max_grid_dim[2];
+  prop->maxGridSize[0] = device_obj->max_grid_dim[0] > (uint32_t)INT_MAX
+                             ? INT_MAX
+                             : (int)device_obj->max_grid_dim[0];
+  prop->maxGridSize[1] = device_obj->max_grid_dim[1] > (uint32_t)INT_MAX
+                             ? INT_MAX
+                             : (int)device_obj->max_grid_dim[1];
+  prop->maxGridSize[2] = device_obj->max_grid_dim[2] > (uint32_t)INT_MAX
+                             ? INT_MAX
+                             : (int)device_obj->max_grid_dim[2];
   prop->clockRate =
       is_gfx942 ? 2100000 : (is_gfx1100 ? 1760000 : 1000000);  // kHz
   prop->totalConstMem = 65536;                                 // 64KB default
@@ -2729,13 +2735,19 @@ HIPAPI hipError_t hipDeviceGetAttribute(int* value, hipDeviceAttribute_t attr,
       *value = device_obj->max_block_dim[2];
       break;
     case hipDeviceAttributeMaxGridDimX:
-      *value = device_obj->max_grid_dim[0];
+      *value = device_obj->max_grid_dim[0] > (uint32_t)INT_MAX
+                   ? INT_MAX
+                   : (int)device_obj->max_grid_dim[0];
       break;
     case hipDeviceAttributeMaxGridDimY:
-      *value = device_obj->max_grid_dim[1];
+      *value = device_obj->max_grid_dim[1] > (uint32_t)INT_MAX
+                   ? INT_MAX
+                   : (int)device_obj->max_grid_dim[1];
       break;
     case hipDeviceAttributeMaxGridDimZ:
-      *value = device_obj->max_grid_dim[2];
+      *value = device_obj->max_grid_dim[2] > (uint32_t)INT_MAX
+                   ? INT_MAX
+                   : (int)device_obj->max_grid_dim[2];
       break;
     case hipDeviceAttributeWarpSize:
       *value = device_obj->warp_size;
