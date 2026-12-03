@@ -28,12 +28,22 @@ def recorded_events(record):
     yield End(round(record["completed_ms"] * 1e6))
 
 
-def play(events, wanted_ns, preroll_ms, *, selectable_ns=None, stop_after_ms=None):
+def play(
+    events,
+    wanted_ns,
+    preroll_ms,
+    *,
+    selectable_ns=None,
+    stop_after_ms=None,
+    on_buffered_until=None,
+):
     """Play up to a media position, buffering the requested duration at startup.
 
     Wall time spent stalled does not advance the media cursor. A seek inside a
     block consumes only the prefix and leaves the rest of the source independent.
     Returning the next due time lets a document carry one playhead across tracks.
+    A live observer can use the time the received audio would run out to
+    decide when to submit background work.
     """
     started = None
     frames = 0
@@ -73,6 +83,8 @@ def play(events, wanted_ns, preroll_ms, *, selectable_ns=None, stop_after_ms=Non
             buffered_at_cursor = frames
         if started is None and frames * 1000 >= preroll_ms * rate:
             started = max(earliest, arrival)
+        if started is not None and on_buffered_until is not None:
+            on_buffered_until(started + frames * 1_000_000_000 // rate + stalled_ns)
         if started is not None and stop_frame is not None and frames >= stop_frame:
             break
     else:

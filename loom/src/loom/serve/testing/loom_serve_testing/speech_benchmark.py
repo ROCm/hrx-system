@@ -125,6 +125,25 @@ def isolated(address, plan):
     return expected
 
 
+def _prefetch_before_seek(blocks, seek_ns, buffered_until, buffered, complete):
+    """Observe real arrivals while the already-received prefix is still playing."""
+    while (remaining := seek_ns - time.perf_counter_ns()) > 0:
+        try:
+            block = blocks.get(timeout=remaining / 1e9)
+        except queue.Empty:
+            return
+        if time.perf_counter_ns() >= seek_ns:
+            return
+        if block is None:
+            complete()
+            return
+        # Received audio already covers the seek position. Any additional
+        # samples arriving before the user gets there extend the same buffer.
+        buffered_until += block.frames * 1_000_000_000 // block.sample_rate
+        if buffered(buffered_until):
+            return
+
+
 def read_document(address, plan, args):
     """Prefetch actual HTTP streams, advancing one playhead on its media clock."""
     start = time.perf_counter_ns()
@@ -138,6 +157,23 @@ def read_document(address, plan, args):
         else range(len(plan))
     )
     with ThreadPoolExecutor(max_workers=min(args.concurrency, len(plan))) as clients:
+
+        def submit(index, scheduled):
+            if index in streams:
+                return
+            blocks = queue.SimpleQueue()
+            job = clients.submit(
+                workload.execute,
+                address,
+                plan[index],
+                scheduled,
+                start,
+                on_speech_chunk=blocks.put,
+            )
+            # A failed request must also wake a reader awaiting its next block.
+            job.add_done_callback(lambda _: blocks.put(None))
+            streams[index] = job, blocks
+
         for step, index in enumerate(route):
             # A paragraph finishing synthesis never advances the reader. Only
             # the end of audible playback (or an explicit seek) releases demand.
@@ -145,29 +181,42 @@ def read_document(address, plan, args):
             if remaining_ns > 0:
                 time.sleep(remaining_ns / 1e9)
             prefetched = index in streams
-            for j in range(index, min(len(plan), index + args.lookahead + 1)):
-                if j in streams:
-                    continue
-                blocks = queue.SimpleQueue()
-                job = clients.submit(
-                    workload.execute,
-                    address,
-                    plan[j],
-                    wanted,
-                    start,
-                    on_speech_chunk=blocks.put,
-                )
-                # A failed request must also wake a reader awaiting its next block.
-                job.add_done_callback(lambda _, q=blocks: q.put(None))
-                streams[j] = job, blocks
+            submit(index, wanted)
+            ahead = [
+                j
+                for j in range(index + 1, min(len(plan), index + args.lookahead + 1))
+                if j not in streams
+            ]
+            buffered_until = None
+
+            def open_window(scheduled):
+                for j in ahead:
+                    submit(j, scheduled)
+                ahead.clear()
+
+            def buffered(until):
+                nonlocal buffered_until
+                buffered_until = until
+                now = time.perf_counter_ns()
+                if until - now >= args.prefetch_buffer_ms * 1_000_000:
+                    open_window(now)
+                return not ahead
+
+            if not args.prefetch_buffer_ms:
+                open_window(wanted)
             job, blocks = streams[index]
+
+            def complete():
+                record, completed = job.result()
+                _success(record)
+                # A short paragraph can finish without ever filling the reserve.
+                open_window(time.perf_counter_ns())
+                return playback.End(completed)
 
             def events():
                 while (block := blocks.get()) is not None:
                     yield block
-                record, completed = job.result()
-                _success(record)
-                yield playback.End(completed)
+                yield complete()
 
             seeking = args.scenario == "seek"
             finished, listen = playback.play(
@@ -176,7 +225,12 @@ def read_document(address, plan, args):
                 args.preroll_ms if step == 0 or (seeking and step == 1) else 0,
                 selectable_ns=selectable,
                 stop_after_ms=args.seek_after_ms if seeking and step == 0 else None,
+                on_buffered_until=buffered if args.prefetch_buffer_ms else None,
             )
+            if seeking and step == 0 and ahead:
+                _prefetch_before_seek(
+                    blocks, finished, buffered_until, buffered, complete
+                )
             cursors.append(
                 dict(
                     id=plan[index].identity,
@@ -300,6 +354,7 @@ def measure(address, plan, args, expected=None):
         seeking = args.scenario == "seek"
         result.update(
             lookahead=args.lookahead,
+            prefetch_buffer_ms=args.prefetch_buffer_ms,
             start_paragraph=args.start_paragraph,
             initial_play_ms=cursors[0]["startup_ms"],
             boundary_silence_ms=sum(
@@ -361,8 +416,14 @@ def main(argv=None):
     parser.add_argument(
         "--lookahead",
         type=int,
-        default=5,
+        default=3,
         help="future paragraphs submitted beyond the cursor",
+    )
+    parser.add_argument(
+        "--prefetch-buffer-ms",
+        type=int,
+        default=0,
+        help="playable audio held on the current paragraph before submitting future paragraphs",
     )
     parser.add_argument(
         "--seek-to", type=int, default=7, help="one-based destination paragraph"
@@ -375,12 +436,12 @@ def main(argv=None):
     )
     args = parser.parse_args(argv)
     if (
-        min(args.preroll_ms, args.lookahead) < 0
+        min(args.preroll_ms, args.lookahead, args.prefetch_buffer_ms) < 0
         or min(args.turns, args.mean_interval_ms, args.seek_after_ms, args.concurrency)
         <= 0
     ):
         parser.error(
-            "preroll and lookahead must be nonnegative. Concurrency, turns, and time intervals must be positive."
+            "Buffering and lookahead must be nonnegative. Concurrency, turns, and time intervals must be positive."
         )
     try:
         plan = requests(args)

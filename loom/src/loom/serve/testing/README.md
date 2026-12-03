@@ -141,16 +141,27 @@ buffering and underruns up to delivery to an audio device.
 iree-bazel-run //loom/src/loom/serve/testing/loom_serve_testing:speech_benchmark -- \
   --server=http://127.0.0.1:8080 --model=fishaudio/drama-3 --voice=reader \
   --scenario=seek --start-paragraph=3 --seek-after-ms=1000 --seek-to=7 \
-  --lookahead=1 --verify-solo
+  --lookahead=3 --verify-solo
 ```
 
-`--voice` selects a voice already available on that server. The built-in
-document also works with `--lookahead=5`, which submits paragraphs 3–8
-together. `--document` accepts a UTF-8 file with blank lines between
+`--voice` selects a voice already available on that server. The default
+document window covers the current paragraph and three ahead. For an eager
+comparison, `--lookahead=5` submits paragraphs 3–8 together in the built-in
+document. `--document` accepts a UTF-8 file with blank lines between
 paragraphs. A prefetched paragraph keeps its original request when it becomes
 current. After a seek, already-submitted streams finish, so the result includes
 the cost of obsolete work. The benchmark records the stream's state and
 playable audio at each transition.
+
+A document benchmark can reserve some audible speech before it asks for more
+work. For example, `--scenario=reader --lookahead=3 --prefetch-buffer-ms=1200`
+starts the selected paragraph immediately. Once the listener has 1.2 seconds
+of unplayed audio for that paragraph, the client submits up to three paragraphs
+ahead. Playback keeps consuming that reserve while new audio arrives. Finishing
+a short paragraph also opens the window. Prefetch stays active until the
+listener reaches a seek position, even when those samples arrived earlier.
+These controls let a benchmark vary how far it reads ahead independently of
+how soon it starts that work.
 
 Initial playback and seek resume when the client has received
 `--preroll-ms` of audio (150 ms by default) or the end of a shorter clip.

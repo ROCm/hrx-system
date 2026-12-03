@@ -5,10 +5,11 @@
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 import json
+import queue
 import time
 import unittest
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from loom_serve_testing import playback, speech, speech_benchmark, workload
 
@@ -29,6 +30,7 @@ def options(scenario):
         concurrency=8,
         preroll_ms=150,
         lookahead=1,
+        prefetch_buffer_ms=0,
         document=None,
         start_paragraph=3,
         seek_to=7,
@@ -44,11 +46,13 @@ class PlaybackTest(unittest.TestCase):
             block(260, 80),
             playback.End(310_000_000),
         ]
-        end, r = playback.play(events, 0, 100)
+        buffered = []
+        end, r = playback.play(events, 0, 100, on_buffered_until=buffered.append)
         self.assertEqual(
             (r["startup_ms"], r["played_ms"], r["stalls_ms"]), (130, 190, [20])
         )
         self.assertEqual((r["gap_free_start_ms"], end), (150, 340_000_000))
+        self.assertEqual(buffered, [240_000_000, 340_000_000])
 
     def test_short_final_and_seek_into_a_prefetched_block(self):
         end, r = playback.play([block(20, 40), playback.End(50_000_000)], 0, 150)
@@ -80,6 +84,44 @@ class PlaybackTest(unittest.TestCase):
         )
         self.assertEqual((r["startup_ms"], end), (90, 125_000_000))
 
+    def test_prefetch_remains_live_until_the_seek_is_heard(self):
+        # One second of samples has already arrived. While the first second
+        # plays, later samples or a completed short clip can still open the
+        # window. At the seek the destination takes priority over further work.
+        for name, times_ms, events, buffered_ms, ended in (
+            (
+                "reached reserve",
+                [400, 450, 450, 600],
+                [block(450, 200), block(600, 500)],
+                [1200, 1700],
+                False,
+            ),
+            ("seek during wait", [400, 1000], [block(1000, 500)], [], False),
+            ("stream still open", [400], [queue.Empty()], [], False),
+            ("short stream ended", [400, 550], [None], [], True),
+            ("end after seek", [400, 1100], [None], [], False),
+        ):
+            with (
+                self.subTest(name=name),
+                patch.object(speech_benchmark, "time") as clock,
+            ):
+                clock.perf_counter_ns.side_effect = [ms * 1_000_000 for ms in times_ms]
+                blocks = Mock()
+                blocks.get.side_effect = events
+                observed = []
+                complete = Mock()
+
+                def buffered(until):
+                    observed.append(until // 1_000_000)
+                    return until >= 1_500_000_000
+
+                speech_benchmark._prefetch_before_seek(
+                    blocks, 1_000_000_000, 1_000_000_000, buffered, complete
+                )
+                self.assertEqual(observed, buffered_ms)
+                self.assertEqual(complete.called, ended)
+                self.assertEqual(blocks.get.call_args_list[0].kwargs["timeout"], 0.6)
+
     def test_random_arrivals_preserve_utterances_and_sampling_seeds(self):
         args = options("assistants")
         first = speech_benchmark.requests(args)
@@ -109,19 +151,31 @@ class PlaybackTest(unittest.TestCase):
                 take_sha256=None,
             )
 
-        with patch.object(speech, "request_body", render):
-            records, cursors = speech_benchmark.read_document(
-                workload.origin("http://localhost"), plan, args
-            )
-        self.assertCountEqual(
-            observed, [json.loads(plan[i].body)["input"] for i in (0, 1, 4, 5)]
-        )
-        self.assertEqual(
-            [c["id"] for c in cursors], ["paragraph-3", "paragraph-7", "paragraph-8"]
-        )
-        self.assertEqual([c["prefetched"] for c in cursors], [False, False, True])
-        self.assertEqual([c["played_ms"] for c in cursors], [1, 2, 2])
-        self.assertEqual(len(records), 4)
+        # Each clip finishes before the startup preroll. An immediate window
+        # and one released by the end marker both submit the same paragraphs.
+        submitted = (0, 1, 4, 5)
+        for reserve in (0, 100):
+            with (
+                self.subTest(reserve=reserve),
+                patch.object(speech, "request_body", render),
+            ):
+                observed.clear()
+                args.prefetch_buffer_ms = reserve
+                records, cursors = speech_benchmark.read_document(
+                    workload.origin("http://localhost"), plan, args
+                )
+                self.assertCountEqual(
+                    observed, [json.loads(plan[i].body)["input"] for i in submitted]
+                )
+                self.assertEqual(
+                    [c["id"] for c in cursors],
+                    ["paragraph-3", "paragraph-7", "paragraph-8"],
+                )
+                self.assertEqual(
+                    [c["prefetched"] for c in cursors], [False, False, True]
+                )
+                self.assertEqual([c["played_ms"] for c in cursors], [1, 2, 2])
+                self.assertEqual(len(records), len(submitted))
 
     def test_failed_prefetch_wakes_the_reader(self):
         args = options("reader")
