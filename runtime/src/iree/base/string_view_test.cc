@@ -26,6 +26,14 @@ static std::string ToString(iree_string_view_t value) {
   return std::string(value.data, value.size);
 }
 
+TEST(StringViewTest, CompareReadsPastEmbeddedZero) {
+  const auto first = iree_make_string_view("a\0b", 3);
+  const auto second = iree_make_string_view("a\0c", 3);
+  EXPECT_LT(iree_string_view_compare(first, second), 0);
+  EXPECT_GT(iree_string_view_compare(second, first), 0);
+  EXPECT_EQ(iree_string_view_compare(first, first), 0);
+}
+
 static uint32_t FloatBits(float value) {
   uint32_t bits = 0;
   std::memcpy(&bits, &value, sizeof(bits));
