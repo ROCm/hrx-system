@@ -17,7 +17,7 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
-from loom_serve_testing import chat
+from loom_serve_testing import chat, speech
 
 
 @dataclass(frozen=True)
@@ -41,6 +41,7 @@ def parse(lines):
     requests = []
     identities = {}
     endpoints = {
+        "/v1/audio/speech",
         "/v1/chat/completions",
         "/v1/embeddings",
         "/v1/images/generations",
@@ -84,6 +85,9 @@ def parse(lines):
                     raise ValueError(
                         "chat replay requires stream_options.include_usage"
                     )
+            elif path == "/v1/audio/speech":
+                if body.get("stream_format") != "sse":
+                    raise ValueError("speech replay requires stream_format=sse")
             elif body.get("stream", False) is not False:
                 raise ValueError(
                     "finite replay requires a JSON response, not streaming"
@@ -242,6 +246,25 @@ def _execute(address, request, scheduled, start):
                     "finish_reason": result["finish_reason"],
                     "response_sha256": digest(output),
                 }
+            )
+        elif request.path == "/v1/audio/speech":
+            result = speech.request_body(address, body, dict(request.headers))
+            completed = result["completed_ns"]
+            chunks = result["chunks"]
+            arrivals = [(chunk.received_ns - launched) / 1e6 for chunk in chunks]
+            audio = {
+                "sample_rate": chunks[0].sample_rate if chunks else None,
+                "channels": result["channels"],
+                "frames": result["frames"],
+                "pcm_sha256": result["pcm_sha256"],
+                "take_sha256": result["take_sha256"],
+            }
+            record.update(
+                first_output_ms=arrivals[0] if arrivals else None,
+                last_audio_ms=arrivals[-1] if arrivals else None,
+                output_chunk_ms=arrivals,
+                response_sha256=digest(audio),
+                audio={**audio, "chunk_frames": [chunk.frames for chunk in chunks]},
             )
         else:
             result, completed = _json_request(address, request, body)

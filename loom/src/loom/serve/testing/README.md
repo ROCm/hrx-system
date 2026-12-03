@@ -72,14 +72,18 @@ HTTP completion. These examples can be saved together as `workload.jsonl`:
 ```
 
 ```bash
-iree-bazel-run //loom/src/loom/serve/testing:replay -- \
+iree-bazel-run //loom/src/loom/serve/testing/loom_serve_testing:replay -- \
   --server=http://127.0.0.1:8080 --workload="$PWD/workload.jsonl" --concurrency=16 \
   > results.jsonl
 ```
 
 The same command is available as `python -m loom_serve_testing.replay` in an
 environment with this test package on `PYTHONPATH`. It supports streaming
-single-choice chat, embeddings, image generations, and System One JSON requests.
+single-choice chat, speech with `stream_format: "sse"`, embeddings, image
+generations, and System One JSON requests. Speech records retain each PCM
+chunk's arrival and playback frame count, its sample rate and channel count,
+and digests of the complete PCM and any returned take. These timings distinguish
+the final audio arrival from completion of the response.
 The full manifest is validated before sending anything. Bodies and policy fields
 are preserved; the replay does not replace the recorded assistant turn with a
 newly generated one. A live agent run is a different experiment.

@@ -4,7 +4,9 @@
 # See https://llvm.org/LICENSE.txt for license information.
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
+import base64
 import contextlib
+import hashlib
 import http.server
 import io
 import json
@@ -109,6 +111,63 @@ def chat_result(body, *, done=True):
 
 
 class WorkloadTest(unittest.TestCase):
+    def test_speech_measures_playback_frames_and_rejects_incomplete_output(self):
+        body = dict(model="voice", input="Hello", stream_format="sse", return_take=True)
+        inputs = plan(request("voice", path="/v1/audio/speech", body=body))
+        pcm = bytes(range(24))
+
+        def event(kind, **fields):
+            return (
+                f"event: speech.audio.{kind}\ndata: {json.dumps(fields)}\n\n".encode()
+            )
+
+        def block(position, frames, data, rate=24000):
+            return event(
+                "delta",
+                position=position,
+                frames=frames,
+                channels=2,
+                sample_rate=rate,
+                audio=base64.b64encode(data).decode(),
+            )
+
+        first = block(0, 4, pcm[:16])
+        second = block(4, 2, pcm[16:])
+        done = event("done", frames=6, take="AQI=")
+        for payload, error in (
+            (first + second + done, None),
+            (first + block(3, 2, pcm[16:]) + done, "position"),
+            (first + block(4, 2, pcm[16:], 44100) + done, "geometry"),
+            (first + block(4, 2, pcm[16:20]) + done, "byte length"),
+            (first + second, "final event"),
+            (first + done, "frame count"),
+            (first + second + event("done", frames=6), "requested speech take"),
+        ):
+            with (
+                self.subTest(error=error),
+                endpoint(lambda *_: (200, "text/event-stream", payload)) as (
+                    address,
+                    _,
+                ),
+            ):
+                records = []
+                workload.replay(address, inputs, 1, records.append)
+                (item,) = records
+                if error:
+                    self.assertEqual(item["outcome"], "failed")
+                    self.assertIn(error, item["error"])
+                else:
+                    self.assertEqual(item["outcome"], "completed")
+                    self.assertEqual(item["audio"]["chunk_frames"], [4, 2])
+                    self.assertEqual(
+                        item["audio"]["pcm_sha256"], hashlib.sha256(pcm).hexdigest()
+                    )
+                    self.assertEqual(
+                        item["audio"]["take_sha256"],
+                        hashlib.sha256(bytes([1, 2])).hexdigest(),
+                    )
+                    self.assertEqual(item["last_audio_ms"], item["output_chunk_ms"][-1])
+
     def test_preflight_rejects_invalid_plan_before_any_io(self):
         valid = request("one")
         invalid = [
@@ -128,6 +187,7 @@ class WorkloadTest(unittest.TestCase):
             {**valid, "body": {"model": "x", "stream": True}},
             {**valid, "body": {"model": "x", "temperature": float("inf")}},
             {**valid, "path": "/v1/chat/completions"},
+            {**valid, "path": "/v1/audio/speech"},
             {
                 **valid,
                 "path": "/v1/chat/completions",

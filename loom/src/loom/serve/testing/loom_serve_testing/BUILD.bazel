@@ -27,12 +27,22 @@ loom_py_test(
 )
 
 loom_py_library(
+    name = "speech",
+    testonly = True,
+    srcs = ["speech.py"],
+    imports = [".."],
+)
+
+loom_py_library(
     name = "workload",
     testonly = True,
     srcs = ["workload.py"],
     imports = [".."],
     visibility = ["//visibility:public"],
-    deps = [":chat"],
+    deps = [
+        ":chat",
+        ":speech",
+    ],
 )
 
 loom_py_binary(
