@@ -82,6 +82,12 @@ typedef struct iree_hal_streaming_graph_exec_t {
   // Immutable instantiation policy.
   unsigned long long flags;
 
+  // Enables mutable indirect kernarg slab compilation once a graph executable
+  // receives a per-node kernel parameter update. Guarded by edit_mutex.
+  bool use_mutable_kernargs;
+  // Nonzero when private graph edits are pending a deferred recording rebuild.
+  iree_atomic_int32_t recording_dirty;
+
   // Serializes mutable private descriptions and replacement preparation.
   iree_slim_mutex_t edit_mutex;
   // Serializes launch and installation of completed recordings.
@@ -102,6 +108,7 @@ iree_hal_streaming_graph_exec_compile_params(
       .flags = exec->flags,
       .execution_owner = exec->execution_owner,
       .host_allocator = exec->host_allocator,
+      .enable_mutable_kernargs = exec->use_mutable_kernargs,
   };
 }
 
@@ -137,6 +144,8 @@ iree_status_t iree_hal_streaming_graph_exec_create(
   exec->last_launch.value = 0;
   exec->last_launch.requires_independent_queue = false;
   exec->flags = flags;
+  exec->use_mutable_kernargs = false;
+  iree_atomic_store(&exec->recording_dirty, 0, iree_memory_order_relaxed);
   iree_slim_mutex_initialize(&exec->edit_mutex);
   iree_slim_mutex_initialize(&exec->launch_mutex);
 
@@ -413,9 +422,55 @@ iree_status_t iree_hal_streaming_graph_exec_rebuild_locked(
     iree_hal_streaming_graph_recording_t previous = exec->recording;
     exec->recording = edit->recording;
     edit->recording = previous;
+    iree_atomic_store(&exec->recording_dirty, 0, iree_memory_order_release);
     iree_slim_mutex_unlock(&exec->launch_mutex);
   }
   return status;
+}
+
+iree_status_t iree_hal_streaming_graph_exec_update_kernel_node_locked(
+    iree_hal_streaming_graph_exec_t* exec,
+    iree_hal_streaming_graph_node_t* node,
+    const hrx_command_dispatch_t* old_dispatch,
+    iree_hal_dispatch_config_t old_config, bool old_cooperative) {
+  const iree_hal_streaming_graph_kernel_node_attrs_t* attrs =
+      iree_hal_streaming_graph_node_kernel(node);
+  const hrx_command_dispatch_t* new_dispatch = &attrs->command.dispatch;
+  const iree_hal_dispatch_config_t new_config =
+      hrx_command_dispatch_config(new_dispatch);
+  const bool same_structure =
+      new_dispatch->executable == old_dispatch->executable &&
+      new_dispatch->export_ordinal == old_dispatch->export_ordinal &&
+      new_dispatch->flags == old_dispatch->flags &&
+      new_dispatch->bindings.count == 0 && old_dispatch->bindings.count == 0 &&
+      attrs->cooperative == old_cooperative && !attrs->cooperative &&
+      memcmp(&new_config, &old_config, sizeof(new_config)) == 0;
+
+  exec->use_mutable_kernargs = true;
+  iree_slim_mutex_lock(&exec->launch_mutex);
+  iree_hal_streaming_graph_kernarg_slab_t* slab =
+      &exec->recording.kernarg_slab;
+  if (same_structure &&
+      iree_atomic_load(&exec->recording_dirty, iree_memory_order_relaxed) ==
+          0 &&
+      node->node_index < slab->slot_count &&
+      slab->slots[node->node_index].byte_length > 0) {
+    const hrx_graph_kernarg_slot_t slot = slab->slots[node->node_index];
+    iree_status_t pack_status = iree_hal_executable_pack_indirect_arguments(
+        new_dispatch->executable,
+        iree_hal_executable_function_from_index(new_dispatch->export_ordinal),
+        new_config, new_dispatch->constants, new_dispatch->flags,
+        iree_make_byte_span(slab->host_data + slot.offset, slot.byte_length));
+    if (iree_status_is_ok(pack_status)) {
+      slab->dirty = true;
+      iree_slim_mutex_unlock(&exec->launch_mutex);
+      return iree_ok_status();
+    }
+    iree_status_ignore(pack_status);
+  }
+  iree_atomic_store(&exec->recording_dirty, 1, iree_memory_order_release);
+  iree_slim_mutex_unlock(&exec->launch_mutex);
+  return iree_ok_status();
 }
 
 iree_status_t iree_hal_streaming_graph_exec_set_event_node_event(
@@ -449,6 +504,17 @@ iree_status_t iree_hal_streaming_graph_exec_set_event_node_event(
           : IREE_HAL_STREAMING_GRAPH_BLOCK_TYPE_EVENT_WAIT;
   iree_hal_streaming_graph_exec_edit_t edit;
   node = iree_hal_streaming_graph_exec_lock_node(exec, node, &edit);
+  if (node &&
+      iree_atomic_load(&exec->recording_dirty, iree_memory_order_relaxed) !=
+          0) {
+    iree_status_t flush_status =
+        iree_hal_streaming_graph_exec_rebuild_locked(exec, &edit);
+    if (!iree_status_is_ok(flush_status)) {
+      iree_hal_streaming_graph_exec_end_edit(exec, &edit);
+      IREE_TRACE_ZONE_END(z0);
+      return flush_status;
+    }
+  }
   hrx_graph_block_t* selected_block = NULL;
   if (node) {
     for (uint32_t i = 0; i < exec->recording.blocks.count; ++i) {
@@ -574,6 +640,7 @@ static iree_status_t iree_hal_streaming_graph_exec_submit_blocks_locked(
     uint64_t launch_stream_tail_value,
     iree_hal_semaphore_list_t external_wait_semaphores,
     iree_hal_semaphore_list_t external_signal_semaphores,
+    iree_hal_buffer_binding_table_t kernarg_binding_table,
     iree_hal_streaming_dropped_graph_list_t* dropped_graphs,
     bool* inout_retirement_failed);
 
@@ -646,7 +713,8 @@ static iree_status_t iree_hal_streaming_graph_submit_block(
     // its partial prefix before the parent drains its own preceding blocks.
     return iree_hal_streaming_graph_exec_submit_blocks_locked(
         child_exec, stream, queue, cooperative_queue, launch_stream_tail_value,
-        wait_semaphores, signal_semaphores, dropped_graphs,
+        wait_semaphores, signal_semaphores,
+        iree_hal_buffer_binding_table_empty(), dropped_graphs,
         inout_retirement_failed);
   }
   // Compilation gives every block a completion, joining parallel exits before
@@ -741,6 +809,7 @@ static iree_status_t iree_hal_streaming_graph_exec_submit_blocks_locked(
     uint64_t launch_stream_tail_value,
     iree_hal_semaphore_list_t external_wait_semaphores,
     iree_hal_semaphore_list_t external_signal_semaphores,
+    iree_hal_buffer_binding_table_t kernarg_binding_table,
     iree_hal_streaming_dropped_graph_list_t* dropped_graphs,
     bool* inout_retirement_failed) {
   if (exec->recording.blocks.count == 0) {
@@ -764,9 +833,10 @@ static iree_status_t iree_hal_streaming_graph_exec_submit_blocks_locked(
   uint32_t block_index = 0;
   while (iree_status_is_ok(status) &&
          block_index < exec->recording.blocks.count) {
-    status = hrx_graph_blocks_submit(
+    status = hrx_graph_blocks_submit_with_bindings(
         &exec->recording.blocks, queue, values, external_wait_semaphores,
-        external_signal_semaphores, /*barriers=*/NULL, &block_index);
+        external_signal_semaphores, /*barriers=*/NULL, kernarg_binding_table,
+        &block_index);
     if (!iree_status_is_ok(status) ||
         block_index == exec->recording.blocks.count) {
       break;
@@ -872,6 +942,44 @@ static iree_status_t iree_hal_streaming_graph_exec_submit_blocks_locked(
   return status;
 }
 
+static iree_status_t iree_hal_streaming_graph_kernarg_slab_prepare_launch_locked(
+    iree_hal_streaming_graph_kernarg_slab_t* slab,
+    iree_hal_streaming_context_t* context,
+    iree_hal_buffer_binding_t* out_binding, uint32_t* out_slice_index) {
+  if (slab->dirty || slab->current_slice == UINT32_MAX) {
+    const uint32_t slice_index = slab->next_slice;
+    iree_hal_streaming_graph_kernarg_ring_slice_t* slice =
+        &slab->slices[slice_index];
+    if (slice->retire_semaphore) {
+      uint64_t current_value = 0;
+      IREE_RETURN_IF_ERROR(
+          iree_hal_semaphore_query(slice->retire_semaphore, &current_value));
+      if (current_value < slice->retire_value) {
+        IREE_RETURN_IF_ERROR(iree_hal_semaphore_wait(
+            slice->retire_semaphore, slice->retire_value,
+            iree_infinite_timeout(),
+            iree_hal_streaming_context_wait_flags(context)));
+      }
+      iree_hal_semaphore_release(slice->retire_semaphore);
+      slice->retire_semaphore = NULL;
+      slice->retire_value = 0;
+    }
+    memcpy(slab->ring_mapping.contents.data +
+               (iree_host_size_t)slice_index * slab->slice_stride,
+           slab->host_data, slab->byte_length);
+    slab->current_slice = slice_index;
+    slab->next_slice = (slice_index + 1) % slab->ring_capacity;
+    slab->dirty = false;
+  }
+  *out_slice_index = slab->current_slice;
+  *out_binding = (iree_hal_buffer_binding_t){
+      .buffer = slab->ring_buffer,
+      .offset = (iree_device_size_t)slab->current_slice * slab->slice_stride,
+      .length = slab->byte_length,
+  };
+  return iree_ok_status();
+}
+
 iree_status_t iree_hal_streaming_graph_exec_launch(
     iree_hal_streaming_graph_exec_t* exec, iree_hal_streaming_stream_t* stream,
     iree_hal_streaming_graph_exec_launch_result_t* out_result) {
@@ -880,6 +988,24 @@ iree_status_t iree_hal_streaming_graph_exec_launch(
   IREE_ASSERT_ARGUMENT(out_result);
   IREE_TRACE_ZONE_BEGIN(z0);
   *out_result = IREE_HAL_STREAMING_GRAPH_EXEC_LAUNCH_ERROR;
+
+  if (IREE_UNLIKELY(iree_atomic_load(&exec->recording_dirty,
+                                     iree_memory_order_acquire) != 0)) {
+    iree_hal_streaming_graph_exec_edit_t edit = {0};
+    iree_slim_mutex_lock(&exec->edit_mutex);
+    iree_status_t rebuild_status = iree_ok_status();
+    if (!exec->is_destroyed &&
+        iree_atomic_load(&exec->recording_dirty, iree_memory_order_relaxed) !=
+            0) {
+      rebuild_status =
+          iree_hal_streaming_graph_exec_rebuild_locked(exec, &edit);
+    }
+    iree_hal_streaming_graph_exec_end_edit(exec, &edit);
+    if (!iree_status_is_ok(rebuild_status)) {
+      IREE_TRACE_ZONE_END(z0);
+      return rebuild_status;
+    }
+  }
 
   // Mutex needed for launch as multiple threads can submit at once.
   // It also protects the reserved generation of this executable and its
@@ -890,6 +1016,27 @@ iree_status_t iree_hal_streaming_graph_exec_launch(
     IREE_TRACE_ZONE_END(z0);
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT);
   }
+
+  iree_hal_buffer_binding_t kernarg_binding = {0};
+  iree_hal_buffer_binding_table_t kernarg_binding_table =
+      iree_hal_buffer_binding_table_empty();
+  uint32_t published_kernarg_slice = UINT32_MAX;
+  if (exec->recording.kernarg_slab.byte_length > 0) {
+    iree_status_t slab_status =
+        iree_hal_streaming_graph_kernarg_slab_prepare_launch_locked(
+            &exec->recording.kernarg_slab, exec->context, &kernarg_binding,
+            &published_kernarg_slice);
+    if (!iree_status_is_ok(slab_status)) {
+      iree_slim_mutex_unlock(&exec->launch_mutex);
+      IREE_TRACE_ZONE_END(z0);
+      return slab_status;
+    }
+    kernarg_binding_table = (iree_hal_buffer_binding_table_t){
+        .count = 1,
+        .bindings = &kernarg_binding,
+    };
+  }
+
   // A graph may begin with a host callback. Publish preceding native writes
   // under the same stream lock that captures the graph's incoming dependency.
   iree_slim_mutex_lock(&stream->mutex);
@@ -1009,8 +1156,8 @@ iree_status_t iree_hal_streaming_graph_exec_launch(
   if (iree_status_is_ok(status)) {
     status = iree_hal_streaming_graph_exec_submit_blocks_locked(
         exec, stream, submission.queue, cooperative_queue, stream_wait_value,
-        wait_semaphores, submission.signals, &dropped_graphs,
-        &retirement_failed);
+        wait_semaphores, submission.signals, kernarg_binding_table,
+        &dropped_graphs, &retirement_failed);
   }
 
   if (retirement_failed && submission.completion) {
@@ -1025,6 +1172,16 @@ iree_status_t iree_hal_streaming_graph_exec_launch(
                                               iree_status_is_ok(status));
   if (iree_status_is_ok(status)) {
     *out_result = IREE_HAL_STREAMING_GRAPH_EXEC_LAUNCH_SUCCESS;
+    if (published_kernarg_slice != UINT32_MAX) {
+      iree_hal_streaming_graph_kernarg_ring_slice_t* slice =
+          &exec->recording.kernarg_slab.slices[published_kernarg_slice];
+      if (slice->retire_semaphore != stream->timeline_semaphore) {
+        iree_hal_semaphore_retain(stream->timeline_semaphore);
+        iree_hal_semaphore_release(slice->retire_semaphore);
+        slice->retire_semaphore = stream->timeline_semaphore;
+      }
+      slice->retire_value = stream_signal_value;
+    }
     if (exec->last_launch.semaphore != stream->timeline_semaphore) {
       iree_hal_semaphore_retain(stream->timeline_semaphore);
       iree_hal_semaphore_release(exec->last_launch.semaphore);

@@ -13,6 +13,7 @@
 #include "iree/base/internal/arena.h"
 #include "iree/hal/api.h"
 #include "iree/hal/utils/resource_set.h"
+#include "libhrx/src/libhrx/command_recording.h"
 #include "libhrx/src/libhrx/graph_replay.h"
 
 #ifdef __cplusplus
@@ -126,6 +127,47 @@ iree_hal_streaming_graph_block_memory(const hrx_graph_block_t* block) {
   return (iree_hal_streaming_graph_memory_block_attrs_t*)block->data;
 }
 
+// Retirement tracking for one slice of the mutable indirect kernarg ring.
+typedef struct iree_hal_streaming_graph_kernarg_ring_slice_t {
+  // Timeline semaphore proving the last launch using this slice completed.
+  // Retained while non-NULL.
+  iree_hal_semaphore_t* retire_semaphore;
+  // Payload value on |retire_semaphore| retiring this slice.
+  uint64_t retire_value;
+} iree_hal_streaming_graph_kernarg_ring_slice_t;
+
+// Host-staged mutable indirect kernarg slab shared by all eligible kernel
+// dispatches in one compiled recording. Protected by the owning executable's
+// launch_mutex after compilation finishes.
+typedef struct iree_hal_streaming_graph_kernarg_slab_t {
+  // Per-node slot metadata indexed by graph node_index (arena-owned).
+  // Entries with byte_length == 0 use ordinary direct arguments.
+  hrx_graph_kernarg_slot_t* slots;
+  uint32_t slot_count;
+  // Total packed byte length of one slab image (0 when inactive).
+  uint32_t byte_length;
+  // Aligned byte stride between consecutive ring slices.
+  uint32_t slice_stride;
+  // Number of slices in the GPU ring buffer.
+  uint32_t ring_capacity;
+  // Next slice ordinal to write when |dirty| is true.
+  uint32_t next_slice;
+  // Most recently published slice ordinal, or UINT32_MAX before first launch.
+  uint32_t current_slice;
+  // True when |host_data| has been updated since the last ring publication.
+  bool dirty;
+  // Host-side template image of size |byte_length| (arena-owned).
+  uint8_t* host_data;
+  // Retained allocation pool backing |ring_buffer|.
+  iree_hal_pool_t* ring_pool;
+  // Device-visible, persistently host-mapped ring buffer.
+  iree_hal_buffer_t* ring_buffer;
+  // Persistent CPU mapping of |ring_buffer|.
+  iree_hal_buffer_mapping_t ring_mapping;
+  // Per-slice retirement points (arena-owned, length |ring_capacity|).
+  iree_hal_streaming_graph_kernarg_ring_slice_t* slices;
+} iree_hal_streaming_graph_kernarg_slab_t;
+
 // Replaceable compiled state. It is embedded in an executable or temporarily
 // held by an editor; accepted queue operations retain their own resources.
 typedef struct iree_hal_streaming_graph_recording_t {
@@ -144,6 +186,8 @@ typedef struct iree_hal_streaming_graph_recording_t {
   iree_hal_resource_set_t* resource_set;
   // Arena-owned graph-allocation claims held by this recording.
   struct iree_hal_streaming_graph_memory_claim_t* memory_claims;
+  // Optional mutable indirect kernarg slab for in-place parameter updates.
+  iree_hal_streaming_graph_kernarg_slab_t kernarg_slab;
 } iree_hal_streaming_graph_recording_t;
 
 // Borrowed inputs valid for the duration of compilation. The caller serializes
@@ -163,6 +207,10 @@ typedef struct iree_hal_streaming_graph_compile_params_t {
   iree_hal_streaming_graph_exec_t* execution_owner;
   // Host allocator for owned child executables.
   iree_allocator_t host_allocator;
+  // When true, record eligible kernel dispatches against a mutable indirect
+  // kernarg slab so subsequent argument-only updates patch in place without
+  // rebuilding command buffers.
+  bool enable_mutable_kernargs;
 } iree_hal_streaming_graph_compile_params_t;
 
 // Initializes even on failure. The caller deinitializes rejected or replaced

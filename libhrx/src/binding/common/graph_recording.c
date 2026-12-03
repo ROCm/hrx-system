@@ -10,8 +10,10 @@
 #include "common/device.h"
 #include "common/event.h"
 #include "common/graph.h"
+#include "iree/base/alignment.h"
 #include "libhrx/src/libhrx/command_recording.h"
 #include "libhrx/src/libhrx/device.h"
+#include "libhrx/src/libhrx/mem_pool_backing.h"
 
 typedef struct iree_hal_streaming_graph_compiler_t {
   // Borrowed immutable compilation inputs.
@@ -319,10 +321,216 @@ static iree_status_t iree_hal_streaming_graph_allocate_dispatch_block(
   return iree_ok_status();
 }
 
+static void iree_hal_streaming_graph_kernarg_slab_deinitialize(
+    iree_hal_streaming_graph_kernarg_slab_t* slab) {
+  if (slab->slices) {
+    for (uint32_t i = 0; i < slab->ring_capacity; ++i) {
+      iree_hal_semaphore_release(slab->slices[i].retire_semaphore);
+      slab->slices[i].retire_semaphore = NULL;
+    }
+  }
+  if (slab->ring_mapping.buffer) {
+    iree_status_ignore(iree_hal_buffer_unmap_range(&slab->ring_mapping));
+    memset(&slab->ring_mapping, 0, sizeof(slab->ring_mapping));
+  }
+  iree_hal_buffer_release(slab->ring_buffer);
+  slab->ring_buffer = NULL;
+  iree_hal_pool_release(slab->ring_pool);
+  slab->ring_pool = NULL;
+  slab->slots = NULL;
+  slab->slot_count = 0;
+  slab->byte_length = 0;
+  slab->slice_stride = 0;
+  slab->ring_capacity = 0;
+  slab->next_slice = 0;
+  slab->current_slice = UINT32_MAX;
+  slab->dirty = false;
+  slab->host_data = NULL;
+  slab->slices = NULL;
+}
+
+static iree_status_t iree_hal_streaming_graph_recording_prepare_kernarg_slab(
+    iree_hal_streaming_graph_compiler_t* compiler,
+    const hrx_graph_schedule_t* schedule) {
+  if (!compiler->params->enable_mutable_kernargs || schedule->node_count == 0) {
+    return iree_ok_status();
+  }
+  iree_hal_streaming_device_t* device_entry =
+      compiler->params->context->device_entry;
+  if (!device_entry || !device_entry->hrx_device) {
+    return iree_ok_status();
+  }
+
+  hrx_graph_kernarg_slot_t* slots = NULL;
+  IREE_RETURN_IF_ERROR(iree_arena_allocate(
+      &compiler->recording->arena_allocator,
+      schedule->node_count * sizeof(*slots), (void**)&slots));
+  memset(slots, 0, schedule->node_count * sizeof(*slots));
+
+  uint32_t slab_offset = 0;
+  uint32_t max_alignment = 16;
+  for (uint32_t i = 0; i < schedule->node_count; ++i) {
+    if ((schedule->flags[i] & HRX_GRAPH_ANALYSIS_NODE_KIND_MASK) !=
+        HRX_GRAPH_ANALYSIS_NODE_RECORDABLE) {
+      continue;
+    }
+    const hrx_command_t* command = schedule->sources[i];
+    if (!command || command->kind != HRX_COMMAND_DISPATCH) {
+      continue;
+    }
+    const hrx_command_dispatch_t* dispatch = (const void*)command;
+    if (dispatch->bindings.count != 0 ||
+        !iree_any_bit_set(dispatch->flags,
+                          IREE_HAL_DISPATCH_FLAG_CUSTOM_DIRECT_ARGUMENTS) ||
+        iree_any_bit_set(dispatch->flags, IREE_HAL_DISPATCH_FLAG_COOPERATIVE)) {
+      continue;
+    }
+    iree_hal_executable_indirect_arguments_layout_t layout = {0};
+    iree_status_t query_status =
+        iree_hal_executable_query_indirect_arguments_layout(
+            dispatch->executable,
+            iree_hal_executable_function_from_index(dispatch->export_ordinal),
+            &layout);
+    if (iree_status_is_unimplemented(query_status)) {
+      iree_status_ignore(query_status);
+      continue;
+    }
+    IREE_RETURN_IF_ERROR(query_status);
+    if (layout.byte_length == 0) {
+      continue;
+    }
+    const uint32_t alignment = iree_max(layout.alignment, 16u);
+    const uint64_t aligned_offset = iree_align_uint64(slab_offset, alignment);
+    if (aligned_offset > UINT32_MAX - layout.byte_length) {
+      return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
+                              "mutable kernarg slab size overflows");
+    }
+    slots[i].offset = (uint32_t)aligned_offset;
+    slots[i].byte_length = layout.byte_length;
+    slab_offset = (uint32_t)(aligned_offset + layout.byte_length);
+    max_alignment = iree_max(max_alignment, alignment);
+  }
+  if (slab_offset == 0) {
+    return iree_ok_status();
+  }
+
+  uint8_t* host_data = NULL;
+  IREE_RETURN_IF_ERROR(iree_arena_allocate(
+      &compiler->recording->arena_allocator, slab_offset, (void**)&host_data));
+  memset(host_data, 0, slab_offset);
+
+  for (uint32_t i = 0; i < schedule->node_count; ++i) {
+    if (slots[i].byte_length == 0) {
+      continue;
+    }
+    const hrx_command_dispatch_t* dispatch =
+        (const hrx_command_dispatch_t*)schedule->sources[i];
+    IREE_RETURN_IF_ERROR(iree_hal_executable_pack_indirect_arguments(
+        dispatch->executable,
+        iree_hal_executable_function_from_index(dispatch->export_ordinal),
+        hrx_command_dispatch_config(dispatch), dispatch->constants,
+        dispatch->flags,
+        iree_make_byte_span(host_data + slots[i].offset,
+                            slots[i].byte_length)));
+  }
+
+  const uint32_t stride_alignment = iree_max(max_alignment, 64u);
+  const uint64_t aligned_stride =
+      iree_align_uint64(slab_offset, stride_alignment);
+  if (aligned_stride > UINT32_MAX) {
+    return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
+                            "mutable kernarg slice stride overflows");
+  }
+  const uint32_t slice_stride = (uint32_t)aligned_stride;
+  const uint32_t target_ring_bytes = 512u * 1024u;
+  uint32_t ring_capacity = target_ring_bytes / slice_stride;
+  if (ring_capacity < 8u) {
+    ring_capacity = 8u;
+  }
+  if (ring_capacity > 64u) {
+    ring_capacity = 64u;
+  }
+
+  iree_hal_streaming_graph_kernarg_slab_t* slab =
+      &compiler->recording->kernarg_slab;
+  const hrx_memory_type_t memory_type =
+      (hrx_memory_type_t)(IREE_HAL_MEMORY_TYPE_HOST_LOCAL |
+                          IREE_HAL_MEMORY_TYPE_DEVICE_VISIBLE);
+  iree_status_t status = hrx_mem_pool_backing_retain_allocation_source(
+      device_entry->hrx_device, memory_type, HRX_BUFFER_USAGE_DEFAULT,
+      &slab->ring_pool);
+  if (iree_status_is_ok(status)) {
+    const iree_hal_pool_reservation_request_t request =
+        iree_hal_make_pool_reservation_request(
+            (iree_device_size_t)slice_stride * ring_capacity, stride_alignment);
+    status = iree_hal_pool_allocate_buffer(
+        slab->ring_pool, request, iree_infinite_timeout(), &slab->ring_buffer);
+  }
+  if (iree_status_is_ok(status)) {
+    status = iree_hal_buffer_map_range(
+        slab->ring_buffer, IREE_HAL_MAPPING_MODE_PERSISTENT,
+        IREE_HAL_MEMORY_ACCESS_WRITE, IREE_HAL_BUFFER_MAP_FLAG_MAY_ALIAS, 0,
+        IREE_HAL_WHOLE_BUFFER, &slab->ring_mapping);
+  }
+  if (!iree_status_is_ok(status)) {
+    // Fall back cleanly to direct arguments if host-mapped coherent backing is
+    // unavailable on this device.
+    iree_hal_streaming_graph_kernarg_slab_deinitialize(slab);
+    if (iree_status_is_unimplemented(status) ||
+        iree_status_is_permission_denied(status)) {
+      iree_status_ignore(status);
+      return iree_ok_status();
+    }
+    return status;
+  }
+
+  iree_hal_streaming_graph_kernarg_ring_slice_t* slices = NULL;
+  status = iree_arena_allocate(&compiler->recording->arena_allocator,
+                               ring_capacity * sizeof(*slices),
+                               (void**)&slices);
+  if (!iree_status_is_ok(status)) {
+    iree_hal_streaming_graph_kernarg_slab_deinitialize(slab);
+    return status;
+  }
+  memset(slices, 0, ring_capacity * sizeof(*slices));
+
+  slab->slots = slots;
+  slab->slot_count = schedule->node_count;
+  slab->byte_length = slab_offset;
+  slab->slice_stride = slice_stride;
+  slab->ring_capacity = ring_capacity;
+  slab->next_slice = 0;
+  slab->current_slice = UINT32_MAX;
+  slab->dirty = true;
+  slab->host_data = host_data;
+  slab->slices = slices;
+  return iree_ok_status();
+}
+
+static bool iree_hal_streaming_graph_partition_uses_kernarg_slab(
+    const hrx_graph_schedule_t* schedule,
+    const hrx_graph_partition_t* partition, uint8_t stream_index,
+    const iree_hal_streaming_graph_kernarg_slab_t* slab) {
+  if (!slab->slots || slab->byte_length == 0) {
+    return false;
+  }
+  for (uint32_t i = 0; i < partition->count; ++i) {
+    const uint32_t index = schedule->order[partition->start_index + i];
+    const uint8_t flags = schedule->flags[index];
+    if ((flags >> HRX_GRAPH_ANALYSIS_NODE_STREAM_SHIFT) != stream_index) {
+      continue;
+    }
+    if (index < slab->slot_count && slab->slots[index].byte_length > 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
 static iree_status_t iree_hal_streaming_graph_allocate_execute_block(
     iree_hal_streaming_graph_compiler_t* compiler,
     hrx_graph_dependencies_t dependencies, iree_hal_queue_execute_flags_t flags,
-    hrx_graph_block_t** out_block) {
+    iree_host_size_t binding_capacity, hrx_graph_block_t** out_block) {
   IREE_TRACE_ZONE_BEGIN(z0);
 
   // Allocate the operation and its compact predecessor span.
@@ -348,7 +556,7 @@ static iree_status_t iree_hal_streaming_graph_allocate_execute_block(
               IREE_HAL_COMMAND_CATEGORY_TRANSFER |
                   IREE_HAL_COMMAND_CATEGORY_DISPATCH |
                   IREE_HAL_COMMAND_CATEGORY_ATOMIC,
-              /*binding_capacity=*/0, &attrs->command_buffer));
+              binding_capacity, &attrs->command_buffer));
 
   // Add to resource set for cleanup.
   iree_status_t status = iree_hal_resource_set_insert(
@@ -421,13 +629,20 @@ static iree_status_t iree_hal_streaming_graph_compile_block(
     const uint8_t kind =
         schedule->flags[first_index] & HRX_GRAPH_ANALYSIS_NODE_KIND_MASK;
     if (kind == HRX_GRAPH_ANALYSIS_NODE_RECORDABLE) {
+      const bool uses_kernarg_slab =
+          iree_hal_streaming_graph_partition_uses_kernarg_slab(
+              schedule, partition, plan->stream_index,
+              &compiler->recording->kernarg_slab);
       IREE_RETURN_AND_END_ZONE_IF_ERROR(
           z0, iree_hal_streaming_graph_allocate_execute_block(
                   compiler, plan->dependencies,
-                  IREE_HAL_QUEUE_EXECUTE_FLAG_NONE, &block));
+                  IREE_HAL_QUEUE_EXECUTE_FLAG_NONE,
+                  uses_kernarg_slab ? 1 : 0, &block));
       IREE_RETURN_AND_END_ZONE_IF_ERROR(
-          z0, hrx_graph_record_partition(
+          z0, hrx_graph_record_partition_with_kernargs(
                   schedule, partition, plan->stream_index,
+                  uses_kernarg_slab ? compiler->recording->kernarg_slab.slots
+                                    : NULL,
                   hrx_graph_block_execute(block)->command_buffer));
     } else {
       iree_hal_streaming_graph_node_t* first_node =
@@ -575,6 +790,10 @@ static iree_status_t iree_hal_streaming_graph_recording_compile(
         &schedule);
   }
   if (iree_status_is_ok(status)) {
+    status = iree_hal_streaming_graph_recording_prepare_kernarg_slab(
+        compiler, &schedule);
+  }
+  if (iree_status_is_ok(status)) {
     status = iree_hal_streaming_graph_recording_compile_schedule(compiler,
                                                                  &schedule);
   }
@@ -603,6 +822,7 @@ iree_status_t iree_hal_streaming_graph_recording_initialize(
 
 void iree_hal_streaming_graph_recording_deinitialize(
     iree_hal_streaming_graph_recording_t* recording) {
+  iree_hal_streaming_graph_kernarg_slab_deinitialize(&recording->kernarg_slab);
   iree_hal_streaming_graph_recording_release_children(recording);
   iree_hal_resource_set_free(recording->resource_set);
   iree_hal_streaming_graph_memory_release_claims(recording);

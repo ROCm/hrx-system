@@ -391,6 +391,39 @@ IREE_API_EXPORT iree_status_t iree_hal_executable_global_buffer(
     iree_hal_executable_t* executable, iree_hal_executable_global_t global,
     iree_hal_buffer_t** out_buffer);
 
+// Layout of a native indirect dispatch arguments block for one function.
+typedef struct iree_hal_executable_indirect_arguments_layout_t {
+  // Byte length of the native argument block required by |function|.
+  // Zero when the function takes no indirect arguments.
+  uint32_t byte_length;
+  // Minimum power-of-two byte alignment required for the argument block.
+  uint32_t alignment;
+} iree_hal_executable_indirect_arguments_layout_t;
+
+// Queries the native indirect-arguments layout required to dispatch |function|
+// with IREE_HAL_DISPATCH_FLAG_DYNAMIC_INDIRECT_ARGUMENTS or
+// IREE_HAL_DISPATCH_FLAG_STATIC_INDIRECT_ARGUMENTS.
+//
+// Returns IREE_STATUS_UNIMPLEMENTED when the executable backend does not
+// support host packing of indirect dispatch arguments for |function|.
+IREE_API_EXPORT iree_status_t
+iree_hal_executable_query_indirect_arguments_layout(
+    iree_hal_executable_t* executable, iree_hal_executable_function_t function,
+    iree_hal_executable_indirect_arguments_layout_t* out_layout);
+
+// Packs native dispatch arguments for |function| into |out_buffer| for use with
+// IREE_HAL_DISPATCH_FLAG_DYNAMIC_INDIRECT_ARGUMENTS or
+// IREE_HAL_DISPATCH_FLAG_STATIC_INDIRECT_ARGUMENTS.
+//
+// |flags| must specify IREE_HAL_DISPATCH_FLAG_CUSTOM_DIRECT_ARGUMENTS and must
+// not combine indirect-argument, indirect-parameter, or cooperative flags.
+// |out_buffer| must cover the byte length reported by
+// iree_hal_executable_query_indirect_arguments_layout.
+IREE_API_EXPORT iree_status_t iree_hal_executable_pack_indirect_arguments(
+    iree_hal_executable_t* executable, iree_hal_executable_function_t function,
+    iree_hal_dispatch_config_t config, iree_const_byte_span_t constants,
+    iree_hal_dispatch_flags_t flags, iree_byte_span_t out_buffer);
+
 //===----------------------------------------------------------------------===//
 // iree_hal_executable_t implementation details
 //===----------------------------------------------------------------------===//
@@ -426,6 +459,21 @@ typedef struct iree_hal_executable_vtable_t {
   iree_status_t(IREE_API_PTR* global_buffer)(
       iree_hal_executable_t* executable, iree_hal_executable_global_t global,
       iree_hal_buffer_t** out_buffer);
+
+  // Optional; NULL when the backend does not support host indirect-argument
+  // packing.
+  iree_status_t(IREE_API_PTR* query_indirect_arguments_layout)(
+      iree_hal_executable_t* executable,
+      iree_hal_executable_function_t function,
+      iree_hal_executable_indirect_arguments_layout_t* out_layout);
+
+  // Optional; NULL when the backend does not support host indirect-argument
+  // packing.
+  iree_status_t(IREE_API_PTR* pack_indirect_arguments)(
+      iree_hal_executable_t* executable,
+      iree_hal_executable_function_t function,
+      iree_hal_dispatch_config_t config, iree_const_byte_span_t constants,
+      iree_hal_dispatch_flags_t flags, iree_byte_span_t out_buffer);
 } iree_hal_executable_vtable_t;
 IREE_HAL_ASSERT_VTABLE_LAYOUT(iree_hal_executable_vtable_t);
 

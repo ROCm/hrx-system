@@ -1540,6 +1540,79 @@ static iree_status_t iree_hal_amd_gpu_executable_global_buffer(
   return status;
 }
 
+static iree_status_t
+iree_hal_amd_gpu_executable_query_indirect_arguments_layout(
+    iree_hal_executable_t* base_executable,
+    iree_hal_executable_function_t token,
+    iree_hal_executable_indirect_arguments_layout_t* out_layout) {
+  iree_hal_amd_gpu_executable_t* executable = (void*)base_executable;
+  IREE_RETURN_IF_ERROR(
+      iree_hal_amd_gpu_executable_validate_function(executable, token));
+  const iree_hal_amd_gpu_function_t* function =
+      iree_hal_amd_gpu_executable_function(executable, 0, token.value);
+  if (function->kernarg->requirements &
+      IREE_HAL_AMD_GPU_KERNARG_REQUIREMENT_GRID_SYNC) {
+    return iree_make_status(
+        IREE_STATUS_UNIMPLEMENTED,
+        "cooperative grid-sync functions cannot use static host-packed "
+        "indirect arguments");
+  }
+  *out_layout = (iree_hal_executable_indirect_arguments_layout_t){
+      .byte_length = function->kernarg->byte_length,
+      .alignment =
+          function->kernarg->alignment ? function->kernarg->alignment : 1,
+  };
+  return iree_ok_status();
+}
+
+static iree_status_t iree_hal_amd_gpu_executable_pack_indirect_arguments(
+    iree_hal_executable_t* base_executable,
+    iree_hal_executable_function_t token, iree_hal_dispatch_config_t config,
+    iree_const_byte_span_t constants, iree_hal_dispatch_flags_t flags,
+    iree_byte_span_t out_buffer) {
+  iree_hal_amd_gpu_executable_t* executable = (void*)base_executable;
+  IREE_RETURN_IF_ERROR(
+      iree_hal_amd_gpu_executable_validate_function(executable, token));
+  if (!iree_any_bit_set(flags, IREE_HAL_DISPATCH_FLAG_CUSTOM_DIRECT_ARGUMENTS) ||
+      iree_hal_dispatch_uses_indirect_arguments(flags) ||
+      iree_hal_dispatch_uses_indirect_parameters(flags) ||
+      iree_any_bit_set(flags, IREE_HAL_DISPATCH_FLAG_COOPERATIVE)) {
+    return iree_make_status(
+        IREE_STATUS_INVALID_ARGUMENT,
+        "indirect argument packing requires CUSTOM_DIRECT_ARGUMENTS without "
+        "indirect or cooperative flags");
+  }
+  const iree_hal_amd_gpu_function_t* function =
+      iree_hal_amd_gpu_executable_function(executable, 0, token.value);
+  if (function->kernarg->requirements &
+      IREE_HAL_AMD_GPU_KERNARG_REQUIREMENT_GRID_SYNC) {
+    return iree_make_status(
+        IREE_STATUS_UNIMPLEMENTED,
+        "cooperative grid-sync functions cannot use static host-packed "
+        "indirect arguments");
+  }
+  if (out_buffer.data_length < function->kernarg->byte_length) {
+    return iree_make_status(
+        IREE_STATUS_OUT_OF_RANGE,
+        "indirect argument destination buffer is smaller than native ABI");
+  }
+  if (function->kernarg->byte_length && !out_buffer.data) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "indirect argument destination pointer is NULL");
+  }
+  iree_hal_amd_gpu_dispatch_geometry_t geometry;
+  IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_dispatch_prepare(
+      function, /*maximum_group_segment_byte_length=*/UINT32_MAX,
+      /*workitem_grid=*/true, config, constants, /*binding_count=*/0, flags,
+      &geometry));
+  if (function->kernarg->byte_length) {
+    iree_hal_amd_gpu_dispatch_emplace_arguments(
+        function, &geometry, constants, /*binding_addresses=*/NULL, flags,
+        out_buffer.data);
+  }
+  return iree_ok_status();
+}
+
 static const iree_hal_executable_vtable_t iree_hal_amd_gpu_executable_vtable = {
     .destroy = iree_hal_amd_gpu_executable_destroy,
     .function_count = iree_hal_amd_gpu_executable_function_count,
@@ -1551,4 +1624,8 @@ static const iree_hal_executable_vtable_t iree_hal_amd_gpu_executable_vtable = {
         iree_hal_amd_gpu_executable_try_lookup_global_by_name,
     .global_info = iree_hal_amd_gpu_executable_global_info,
     .global_buffer = iree_hal_amd_gpu_executable_global_buffer,
+    .query_indirect_arguments_layout =
+        iree_hal_amd_gpu_executable_query_indirect_arguments_layout,
+    .pack_indirect_arguments =
+        iree_hal_amd_gpu_executable_pack_indirect_arguments,
 };

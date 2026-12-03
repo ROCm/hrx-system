@@ -23102,85 +23102,24 @@ hipGraphExecKernelNodeSetParams(hipGraphExec_t graphExec, hipGraphNode_t node,
     iree_hal_streaming_graph_exec_release(exec);
     HIP_RETURN_ERROR(hipErrorInvalidValue);
   }
-  iree_hal_streaming_graph_kernel_node_attrs_t old_attrs =
-      (*iree_hal_streaming_graph_node_kernel(stream_node));
-  // Hold the old module independently while the common setter transfers the
-  // node's ownership to the candidate module. On restore this retained
-  // reference becomes the node's ownership again.
-  iree_hal_streaming_module_retain(old_attrs.module);
-  iree_allocator_t host_allocator = stream_node->graph->host_allocator;
-  void* old_constants = NULL;
-  iree_hal_buffer_ref_t* old_bindings = NULL;
-  iree_host_size_t old_bindings_size = 0;
-  if (old_attrs.constants_capacity > 0 &&
-      old_attrs.command.dispatch.constants.data) {
-    iree_status_t status = iree_allocator_malloc(
-        host_allocator, old_attrs.constants_capacity, &old_constants);
-    if (!iree_status_is_ok(status)) {
-      iree_status_ignore(status);
-      iree_hal_streaming_module_release(old_attrs.module);
-      iree_hal_streaming_graph_exec_end_edit(exec, &edit);
-      iree_hal_streaming_graph_exec_release(exec);
-      HIP_RETURN_ERROR(hipErrorOutOfMemory);
-    }
-    memcpy(old_constants, old_attrs.command.dispatch.constants.data,
-           old_attrs.constants_capacity);
-  }
-  if (old_attrs.binding_capacity > 0 &&
-      old_attrs.command.dispatch.bindings.values) {
-    if (IREE_UNLIKELY(!iree_host_size_checked_mul(
-            old_attrs.binding_capacity,
-            sizeof(*old_attrs.command.dispatch.bindings.values),
-            &old_bindings_size))) {
-      iree_allocator_free(host_allocator, old_constants);
-      iree_hal_streaming_module_release(old_attrs.module);
-      iree_hal_streaming_graph_exec_end_edit(exec, &edit);
-      iree_hal_streaming_graph_exec_release(exec);
-      HIP_RETURN_ERROR(hipErrorOutOfMemory);
-    }
-    iree_status_t status = iree_allocator_malloc(
-        host_allocator, old_bindings_size, (void**)&old_bindings);
-    if (!iree_status_is_ok(status)) {
-      iree_status_ignore(status);
-      iree_allocator_free(host_allocator, old_constants);
-      iree_hal_streaming_module_release(old_attrs.module);
-      iree_hal_streaming_graph_exec_end_edit(exec, &edit);
-      iree_hal_streaming_graph_exec_release(exec);
-      HIP_RETURN_ERROR(hipErrorOutOfMemory);
-    }
-    memcpy(old_bindings, old_attrs.command.dispatch.bindings.values,
-           old_bindings_size);
-  }
+  const iree_hal_streaming_graph_kernel_node_attrs_t* current_attrs =
+      iree_hal_streaming_graph_node_kernel(stream_node);
+  const hrx_command_dispatch_t old_dispatch = current_attrs->command.dispatch;
+  const iree_hal_dispatch_config_t old_config =
+      hrx_command_dispatch_config(&current_attrs->command.dispatch);
+  const bool old_cooperative = current_attrs->cooperative;
 
   result =
       hipGraphKernelNodeSetParams((hipGraphNode_t)stream_node, pNodeParams);
-  if (result != hipSuccess) {
-    iree_allocator_free(host_allocator, old_bindings);
-    iree_allocator_free(host_allocator, old_constants);
-    iree_hal_streaming_module_release(old_attrs.module);
-    iree_hal_streaming_graph_exec_end_edit(exec, &edit);
-    iree_hal_streaming_graph_exec_release(exec);
-    HIP_RETURN_ERROR(result);
-  }
-  result = iree_hip_graph_exec_rebuild(exec, &edit);
-  if (result != hipSuccess) {
-    iree_hal_streaming_module_t* replacement_module =
-        iree_hal_streaming_graph_node_kernel(stream_node)->module;
-    (*iree_hal_streaming_graph_node_kernel(stream_node)) = old_attrs;
-    if (old_constants) {
-      memcpy((void*)old_attrs.command.dispatch.constants.data, old_constants,
-             old_attrs.constants_capacity);
+  if (result == hipSuccess) {
+    iree_status_t update_status =
+        iree_hal_streaming_graph_exec_update_kernel_node_locked(
+            exec, stream_node, &old_dispatch, old_config, old_cooperative);
+    if (!iree_status_is_ok(update_status)) {
+      result =
+          iree_status_to_fixed_hip_result(update_status, hipErrorInvalidValue);
     }
-    if (old_bindings) {
-      memcpy((void*)old_attrs.command.dispatch.bindings.values, old_bindings,
-             old_bindings_size);
-    }
-    iree_hal_streaming_module_release(replacement_module);
-  } else {
-    iree_hal_streaming_module_release(old_attrs.module);
   }
-  iree_allocator_free(host_allocator, old_bindings);
-  iree_allocator_free(host_allocator, old_constants);
   iree_hal_streaming_graph_exec_end_edit(exec, &edit);
   iree_hal_streaming_graph_exec_release(exec);
   HIP_RETURN_ERROR(result);

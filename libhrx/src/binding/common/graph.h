@@ -993,6 +993,16 @@ iree_status_t iree_hal_streaming_graph_exec_rebuild_locked(
     iree_hal_streaming_graph_exec_t* exec,
     iree_hal_streaming_graph_exec_edit_t* edit);
 
+// Requires the edit lock. Applies a completed kernel-node parameter edit on
+// |node| to |exec|: patches the mutable indirect kernarg slab in place when
+// only kernel argument bytes changed, or enables mutable kernargs and defers a
+// single rebuild to the next launch when structure or launch geometry changed.
+iree_status_t iree_hal_streaming_graph_exec_update_kernel_node_locked(
+    iree_hal_streaming_graph_exec_t* exec,
+    iree_hal_streaming_graph_node_t* node,
+    const hrx_command_dispatch_t* old_dispatch,
+    iree_hal_dispatch_config_t old_config, bool old_cooperative);
+
 // Replaces one executable's child description with a topology-compatible
 // snapshot. The source template and prior launches retain their parameters.
 iree_status_t iree_hal_streaming_graph_exec_set_child_graph(
