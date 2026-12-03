@@ -46,8 +46,9 @@ iree_status_t loom_serve_speech_request_initialize_text(
     iree_string_view_t instructions, uint64_t seed, float speed,
     iree_allocator_t host_allocator, loom_serve_speech_request_t* out_request);
 
-// Decodes one complete UTF-8 JSON/JSONC speech request. Model, nonempty input
-// and voice are required; voice accepts a string or an object containing id.
+// Decodes one complete UTF-8 JSON/JSONC speech request. Model and nonempty
+// input are required. Supply a voice string, an object containing its id, or a
+// nonempty collection of portable references.
 // The response format selects 24 kHz mono ("pcm") or the model geometry
 // ("pcm_native"). If provided, |out_native_pcm| receives that transport
 // selection. "sse" delivers incremental PCM and an optional completed take.

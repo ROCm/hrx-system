@@ -21,8 +21,8 @@ iree_status_t loom_serve_speech_voice_http_parse(
   }
   const loom_serve_http_part_list_t parts =
       loom_serve_http_multipart_parts(request->multipart);
-  static const char* const names[] = {"model", "id", "file"};
-  const loom_serve_http_part_t* fields[3] = {0};
+  static const char* const names[] = {"model", "id", "file", "transcript"};
+  const loom_serve_http_part_t* fields[IREE_ARRAYSIZE(names)] = {0};
   for (iree_host_size_t i = 0; i < parts.count; ++i) {
     const loom_serve_http_part_t* part = &parts.values[i];
     iree_host_size_t field = 0;
@@ -48,7 +48,9 @@ iree_status_t loom_serve_speech_voice_http_parse(
         "voice upload requires the selected model, id, and file");
   }
   return loom_serve_speech_voice_request_initialize(
-      fields[1]->contents, fields[2]->content_type,
+      fields[1]->contents,
+      fields[3] ? fields[3]->contents : iree_string_view_empty(),
+      fields[2]->content_type,
       iree_make_const_byte_span(fields[2]->contents.data,
                                 fields[2]->contents.size),
       host_allocator, out_request);

@@ -37,18 +37,19 @@ typedef struct loom_serve_speech_fields_t {
 
 static iree_status_t loom_serve_speech_request_validate(
     iree_string_view_t input, iree_string_view_t voice,
-    iree_string_view_t instructions, float speed) {
+    iree_string_view_t instructions, float speed, bool has_references) {
   if (!iree_unicode_utf8_validate(input) ||
       !iree_unicode_utf8_validate(voice) ||
       !iree_unicode_utf8_validate(instructions)) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "speech strings must be UTF-8");
   }
-  if (!input.size || !voice.size ||
+  if (!input.size || (!has_references && !voice.size) ||
       iree_string_view_find_char(voice, '\0', 0) != IREE_STRING_VIEW_NPOS) {
-    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                            "speech requires nonempty input and a nonempty "
-                            "voice identifier without NUL bytes");
+    return iree_make_status(
+        IREE_STATUS_INVALID_ARGUMENT,
+        "speech requires input and either a voice identifier "
+        "without NUL bytes or a portable reference");
   }
   if (!isfinite(speed) || speed < 0.25f || speed > 4.0f) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
@@ -214,10 +215,9 @@ static iree_status_t loom_serve_speech_request_decode(
   loom_serve_speech_fields_t fields = {IREE_ARRAYSIZE(values), values};
   IREE_RETURN_IF_ERROR(iree_json_enumerate_object_typed(
       object, loom_serve_speech_field_visit, &fields));
-  if (!values[INPUT].value.data || !values[VOICE].value.data ||
-      !values[MODEL].value.data) {
+  if (!values[INPUT].value.data || !values[MODEL].value.data) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                            "speech requires input, voice and model");
+                            "speech requires input and model");
   }
   IREE_RETURN_IF_ERROR(loom_serve_speech_match_string(
       values[MODEL].value, model, "speech model does not match this deployment",
@@ -312,7 +312,10 @@ static iree_status_t loom_serve_speech_request_decode(
   }
   IREE_RETURN_IF_ERROR(
       loom_serve_speech_decode_string(values[INPUT].value, &request->input));
-  IREE_RETURN_IF_ERROR(loom_serve_speech_decode_string(voice, &request->voice));
+  if (voice.data) {
+    IREE_RETURN_IF_ERROR(
+        loom_serve_speech_decode_string(voice, &request->voice));
+  }
   if (values[INSTRUCTIONS].value.data) {
     IREE_RETURN_IF_ERROR(loom_serve_speech_decode_string(
         values[INSTRUCTIONS].value, &request->instructions));
@@ -320,7 +323,8 @@ static iree_status_t loom_serve_speech_request_decode(
   return loom_serve_speech_request_validate(
       iree_string_builder_view(&request->input),
       iree_string_builder_view(&request->voice),
-      iree_string_builder_view(&request->instructions), request->speed);
+      iree_string_builder_view(&request->instructions), request->speed,
+      !voice.data && iree_string_builder_size(&request->references) != 0);
 }
 
 void loom_serve_speech_request_deinitialize(
@@ -338,8 +342,8 @@ iree_status_t loom_serve_speech_request_initialize_text(
     iree_string_view_t instructions, uint64_t seed, float speed,
     iree_allocator_t host_allocator, loom_serve_speech_request_t* out_request) {
   memset(out_request, 0, sizeof(*out_request));
-  IREE_RETURN_IF_ERROR(
-      loom_serve_speech_request_validate(input, voice, instructions, speed));
+  IREE_RETURN_IF_ERROR(loom_serve_speech_request_validate(
+      input, voice, instructions, speed, false));
   iree_string_builder_initialize(host_allocator, &out_request->input);
   iree_string_builder_initialize(host_allocator, &out_request->voice);
   iree_string_builder_initialize(host_allocator, &out_request->instructions);

@@ -193,6 +193,7 @@ def test_original_recording_survives_build_without_reading_its_payload(tmp_path)
                 "origin": "https://example.com/original.wav",
             },
             "content_type": "audio/wav",
+            "transcript": "Come in.",
         }
     }
     source = tmp_path / "input.json"
@@ -207,5 +208,6 @@ def test_original_recording_survives_build_without_reading_its_payload(tmp_path)
     build(plan)
     selected = ModelCard.parse((tmp_path / "model.json").read_text()).select("check")
     assert selected.voices["narrator"]["content_type"] == "audio/wav"
+    assert selected.voices["narrator"]["transcript"] == "Come in."
     assert selected.files["voice.data"].origin == "https://example.com/original.wav"
     assert not (tmp_path / "voice.data").exists()

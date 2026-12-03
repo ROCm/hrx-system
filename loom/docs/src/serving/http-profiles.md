@@ -598,9 +598,11 @@ they do not add a multiplexing protocol to the client's PCM stream. The
 playback, and the [source contract](model-programs.md#stream-speech-with-independent-requests)
 explains how packages define compatible work.
 
-`model`, nonempty UTF-8 `input`, `voice` and an explicit `response_format` (`"pcm"` or `"pcm_native"`)
-are required. `voice` is a package-supported identifier or an object containing
-an `id` string. Optional `instructions`, `speed` and `seed` reach source request
+Each request supplies `model`, nonempty UTF-8 `input`, and an explicit
+`response_format` (`"pcm"` or `"pcm_native"`). Select a voice by its identifier
+or an object containing its `id`. Models supporting portable takes also
+accept a nonempty `references` array on its own. An explicit voice identifier
+must resolve even when the request includes portable references. Optional `instructions`, `speed` and `seed` reach source request
 preparation, which rejects controls it cannot implement. Speed defaults to 1
 and accepts 0.25–4. The seed extension accepts an unsigned 64-bit integer or
 decimal string and defaults to zero.
@@ -611,8 +613,7 @@ Speech models supporting portable takes accept `"return_take":true` with `"strea
 
 ## Voice registration
 
-`POST /v1/audio/voices` registers a reference recording with a speech ABI 2
-model. Its multipart fields are `model`, a nonempty UTF-8 `id`, and `file`.
+`POST /v1/audio/voices` registers a reference recording with a speech model that accepts voice uploads. Its multipart fields are `model`, a nonempty UTF-8 `id`, and `file`. Speech ABI 3 also accepts a UTF-8 `transcript`. For a model conditioned on both sound and words, supply the words spoken in the reference using, for example, `-F 'transcript=Good evening. Come in.'`.
 The file accepts the same WAV, MP3, FLAC, and raw PCM inputs as
 [audio transcription](#audio-transcription), through the same native parser and
 decoder. The model determines which recording lengths and geometry it can use.

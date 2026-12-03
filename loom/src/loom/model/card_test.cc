@@ -165,7 +165,7 @@ TEST_F(CardTest, OriginalVoiceRecordingsOwnTheirNamesAndMediaTypes) {
       "\"config\": {\"width\": 8, \"dtype\": \"f32\"},",
       R"("voices":{"one":{"file":"voice/original.data"},)"
       R"("two":{"file":{"path":"voice/raw.data","origin":"@recordings/source"},)"
-      R"("content_type":"audio/pcm;rate=44100;channels=2;format=f32le"}},)");
+      R"("content_type":"audio/pcm;rate=44100;channels=2;format=f32le","transcript":"Come in."}},)");
   IREE_ASSERT_OK(Parse(json));
   json.assign(json.size(), 'x');
   const auto* selection = loom_model_card_selection(card_);
@@ -173,6 +173,8 @@ TEST_F(CardTest, OriginalVoiceRecordingsOwnTheirNamesAndMediaTypes) {
   EXPECT_EQ(String(selection->voices[0].name), "one");
   EXPECT_EQ(String(selection->voices[0].file.path), "voice/original.data");
   EXPECT_TRUE(iree_string_view_is_empty(selection->voices[0].content_type));
+  EXPECT_TRUE(iree_string_view_is_empty(selection->voices[0].transcript));
+  EXPECT_EQ(String(selection->voices[1].transcript), "Come in.");
   EXPECT_EQ(String(selection->voices[1].name), "two");
   EXPECT_EQ(String(selection->voices[1].file.path), "voice/raw.data");
   EXPECT_EQ(String(selection->voices[1].content_type),

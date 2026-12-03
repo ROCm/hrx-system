@@ -38,12 +38,15 @@ TEST(SpeechVoiceHttpTest, CopiesOriginalRecordingAndUsesExplicitPcmGeometry) {
   const std::string pcm("\x00\x10\x00\x20", 4);
   std::string body =
       Field("id", "my voice") + Field("model", "speech") +
+      Field("transcript", "Good evening.") +
       Field("file", pcm, "Content-Type: audio/pcm;rate=44100;channels=2\r\n") +
       "--x--\r\n";
   loom_serve_speech_voice_request_t request;
   IREE_ASSERT_OK(Upload(body, &request));
   body.assign(body.size(), 'x');
   EXPECT_EQ(std::string(iree_string_builder_buffer(&request.id)), "my voice");
+  EXPECT_EQ(std::string(iree_string_builder_buffer(&request.transcript)),
+            "Good evening.");
   EXPECT_EQ(request.audio.encoding, LOOM_SERVE_AUDIO_ENCODING_S16LE);
   EXPECT_EQ(request.audio.sample_rate, 44100u);
   EXPECT_EQ(request.audio.channels, 2u);
@@ -61,6 +64,10 @@ TEST(SpeechVoiceHttpTest, RejectsAmbiguousOrIncompleteFields) {
   for (const auto& fields :
        {id + file, model + file, model + id, model + id + file + id,
         model + id + file + model, model + id + file + file,
+        model + id + file + Field("transcript", "one") +
+            Field("transcript", "two"),
+        model + id + file + Field("transcript", std::string("x\0y", 3)),
+        model + id + file + Field("transcript", std::string("\xff", 1)),
         model + id + file + Field("path", "recording.wav"),
         Field("model", "other") + id + file, model + Field("id", "") + file,
         model + Field("id", std::string("x\0y", 3)) + file,

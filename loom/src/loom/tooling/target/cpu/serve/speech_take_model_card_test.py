@@ -23,7 +23,6 @@ def synthesize(address, model, text, seed, prior=(), capture=True, references=()
     body = {
         "model": model,
         "input": text,
-        "voice": "positive",
         "seed": seed,
         "references": [base64.b64encode(take).decode() for take in references],
         "history": [base64.b64encode(take).decode() for take in prior],
@@ -31,6 +30,8 @@ def synthesize(address, model, text, seed, prior=(), capture=True, references=()
         "stream_format": "sse",
         "return_take": capture,
     }
+    if not references:
+        body["voice"] = "reader"
     phase = seed
     for take in references:
         phase = phase * 5 + int.from_bytes(take, "little")
@@ -65,12 +66,46 @@ def synthesize(address, model, text, seed, prior=(), capture=True, references=()
             assert block["frames"] * 2 == len(audio) > 0
             assert (block["sample_rate"], block["channels"]) == (24000, 1)
             pcm.extend(audio)
-        check_pcm(pcm, text, phase)
+        check_pcm(pcm, text, phase, voice="positive" if references else "negative")
         if capture:
             take = base64.b64decode(block["take"], validate=True)
             assert take == struct.pack("<I", phase + len(pcm) // 2)
             return take
         assert "take" not in block
+    finally:
+        connection.close()
+
+
+def upload_reader(address, model):
+    # The audio selects the amplitude, and the transcript selects its polarity.
+    fields = (
+        ("model", model.encode(), ""),
+        ("id", b"reader", ""),
+        ("transcript", b"negative", ""),
+        ("file", struct.pack("<h", 4096), 'filename="voice.pcm"'),
+    )
+    body = bytearray()
+    for name, value, filename in fields:
+        body.extend(
+            f'--speech-input\r\nContent-Disposition: form-data; name="{name}"'.encode()
+        )
+        if filename:
+            body.extend(
+                f"; {filename}\r\nContent-Type: audio/pcm;rate=24000;channels=1".encode()
+            )
+        body.extend(b"\r\n\r\n" + value + b"\r\n")
+    body.extend(b"--speech-input--\r\n")
+    connection = http.client.HTTPConnection(address)
+    try:
+        connection.request(
+            "POST",
+            "/v1/audio/voices",
+            body,
+            {"Content-Type": "multipart/form-data; boundary=speech-input"},
+        )
+        response = connection.getresponse()
+        assert response.status == 200, (response.status, response.read())
+        assert json.load(response) == {"id": "reader"}
     finally:
         connection.close()
 
@@ -97,6 +132,7 @@ def main(server, deployment):
             address,
         ):
             assert address, (directory / "synthesis.log").read_text()
+            upload_reader(address, model)
             with ThreadPoolExecutor(max_workers=2) as clients:
                 readings = list(
                     clients.map(
@@ -112,6 +148,8 @@ def main(server, deployment):
         ):
             assert address, (directory / "continuation.log").read_text()
             accepted = saved.read_bytes()
+            synthesize(address, model, "fresh", 1, references=(accepted,))
+            upload_reader(address, model)
             left = synthesize(address, model, "left", 2, (accepted,))
             right = synthesize(address, model, "right", 2, (accepted,))
             synthesize(
@@ -122,7 +160,7 @@ def main(server, deployment):
             bad = {
                 "model": model,
                 "input": "bad",
-                "voice": "positive",
+                "voice": "reader",
                 "response_format": "pcm",
                 "history": ["AA=="],
             }

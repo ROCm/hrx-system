@@ -64,7 +64,7 @@ static void loom_serve_speech_voice_load_execute(
   if (iree_status_is_ok(status)) {
     const loomc_byte_span_t bytes = loomc_source_contents(contents);
     status = loom_serve_speech_voice_request_initialize(
-        voice->name, voice->content_type,
+        voice->name, voice->transcript, voice->content_type,
         iree_make_const_byte_span(bytes.data, bytes.data_length),
         load->host_allocator, &load->request);
   }

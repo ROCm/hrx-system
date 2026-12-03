@@ -10,8 +10,9 @@
 #include "loom/service/telemetry/record.h"
 
 iree_status_t loom_serve_speech_voice_request_initialize(
-    iree_string_view_t id, iree_string_view_t content_type,
-    iree_const_byte_span_t audio, iree_allocator_t host_allocator,
+    iree_string_view_t id, iree_string_view_t transcript,
+    iree_string_view_t content_type, iree_const_byte_span_t audio,
+    iree_allocator_t host_allocator,
     loom_serve_speech_voice_request_t* out_request) {
   *out_request = (loom_serve_speech_voice_request_t){0};
   if (!id.size || !iree_unicode_utf8_validate(id) ||
@@ -20,13 +21,24 @@ iree_status_t loom_serve_speech_voice_request_initialize(
         IREE_STATUS_INVALID_ARGUMENT,
         "voice ID must be nonempty UTF-8 without NUL bytes");
   }
+  if (!iree_unicode_utf8_validate(transcript) ||
+      iree_string_view_find_char(transcript, '\0', 0) !=
+          IREE_STRING_VIEW_NPOS) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "voice transcript must be UTF-8 without NUL bytes");
+  }
   loom_serve_audio_source_t source;
   IREE_RETURN_IF_ERROR(
       loom_serve_audio_source_parse(content_type, audio, &source));
   iree_string_builder_initialize(host_allocator, &out_request->id);
+  iree_string_builder_initialize(host_allocator, &out_request->transcript);
   iree_string_builder_initialize(host_allocator, &out_request->storage);
   iree_status_t status =
       iree_string_builder_append_string(&out_request->id, id);
+  if (iree_status_is_ok(status)) {
+    status =
+        iree_string_builder_append_string(&out_request->transcript, transcript);
+  }
   if (iree_status_is_ok(status)) {
     status = iree_string_builder_append_string(
         &out_request->storage,
@@ -46,6 +58,7 @@ iree_status_t loom_serve_speech_voice_request_initialize(
 void loom_serve_speech_voice_request_deinitialize(
     loom_serve_speech_voice_request_t* request) {
   iree_string_builder_deinitialize(&request->id);
+  iree_string_builder_deinitialize(&request->transcript);
   iree_string_builder_deinitialize(&request->storage);
   *request = (loom_serve_speech_voice_request_t){0};
 }

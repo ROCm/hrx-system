@@ -124,11 +124,13 @@ iree_status_t loom_serve_speech_load_free(loom_serve_speech_load_t* load);
 // a positive maximum take size in bytes after voice_audio_capacity. Both voice
 // capacities may be zero for built-in voices. Warm speech_prepare_request_v3
 // appends (references: buffer, history: buffer, return_take: i32) after speed.
-// References supply speaker conditioning. History contains prior synthesis
-// results in client order. Both collections contain
-// consecutive [little-endian u64 length, opaque bytes] records in client order.
-// Each take can have a different length. Source validates codec identity and
-// contents at admission and owns the interpretation of prior performances.
+// When uploads are enabled, speech_prepare_voice_v3 takes an additional UTF-8
+// transcript buffer after channels. Source validates its model-specific
+// content. References define an ordered cast. History places accepted
+// performances on the dialogue timeline. Both collections contain consecutive
+// [little-endian u64 length, opaque bytes] records in client order. Each take
+// can have a different length. Source validates codec identity and contents at
+// admission and owns the interpretation of prior performances.
 //
 // speech_take_v3(model_state, request_state: buffer) -> (take: buffer) runs
 // once on request, after the final numerical unit retires. The artifact must

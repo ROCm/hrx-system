@@ -865,6 +865,11 @@
           "type": "string",
           "minLength": 1,
           "description": "The same content type as a native or HTTP voice upload. Omit for encoded-container sniffing; raw PCM supplies rate, channels, and optional format=f32le."
+        },
+        "transcript": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Words spoken in the reference recording, passed to speech ABI 3 voice preparation."
         }
       },
       "patternProperties": {"^x-": {}},

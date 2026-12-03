@@ -47,6 +47,8 @@ loom_model(
         "generate.loom": "generate.loom",
         "prepare.loom": "prepare.loom",
         "take_service.loom": "take_service.loom",
+        "voice_generate.loom": "voice_generate.loom",
+        "voice_service.loom": "voice_service.loom",
     },
     model_name = "speech",
     preset = "check",

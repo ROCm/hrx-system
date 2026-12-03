@@ -2,13 +2,21 @@ type.decl import("hal", "buffer") @HalBuffer
 
 func.decl import("input") @require(%condition: i32, %diagnostic: buffer)
 
-func.decl @prepare(%directory: buffer, %options: buffer) -> (i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, buffer, buffer, buffer, buffer)
+func.decl @speech_prepare_v2(%directory: buffer, %options: buffer) -> (i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, buffer, buffer, buffer, buffer)
 
 func.def public @speech_prepare_v3(%directory: buffer, %options: buffer) -> (i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, buffer, buffer, buffer, buffer) {
-  %rows, %units, %input, %conditioning, %stream, %work, %output, %feedback, %block, %rate, %channels, %tokenizer, %name, %state, %initial = func.call @prepare(%directory, %options) : (buffer, buffer) -> (i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, buffer, buffer, buffer, buffer)
-  %c0 = scalar.constant 0 : i64
+  %rows, %units, %input, %conditioning, %stream, %work, %output, %feedback, %block, %rate, %channels, %voices, %audio, %tokenizer, %name, %state, %initial = func.call @speech_prepare_v2(%directory, %options) : (buffer, buffer) -> (i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, buffer, buffer, buffer, buffer)
   %take_bytes = scalar.constant 4 : i64
-  func.return %rows, %units, %input, %conditioning, %stream, %work, %output, %feedback, %block, %rate, %channels, %c0, %c0, %take_bytes, %tokenizer, %name, %state, %initial : i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, buffer, buffer, buffer, buffer
+  func.return %rows, %units, %input, %conditioning, %stream, %work, %output, %feedback, %block, %rate, %channels, %voices, %audio, %take_bytes, %tokenizer, %name, %state, %initial : i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, buffer, buffer, buffer, buffer
+}
+
+func.decl @speech_prepare_voice_v2(%model: buffer, %slot: i64, %samples: buffer, %rate: i64, %channels: i64) -> (buffer, buffer, buffer)
+
+// The transcript selects the waveform polarity. Recognition happens at upload
+// time and later synthesis receives the retained UTF-8 bytes.
+func.def public @speech_prepare_voice_v3(%model: buffer, %slot: i64, %samples: buffer, %rate: i64, %channels: i64, %transcript: buffer) -> (buffer, buffer, buffer) {
+  %unused, %state, %payload = func.call @speech_prepare_voice_v2(%model, %slot, %samples, %rate, %channels) : (buffer, i64, buffer, i64, i64) -> (buffer, buffer, buffer)
+  func.return %transcript, %state, %payload : buffer, buffer, buffer
 }
 
 func.decl @prepare_request(%model: buffer, %text: buffer, %voice: buffer, %instructions: buffer, %seed: i64, %speed: f32) -> (buffer, buffer)
@@ -53,7 +61,11 @@ func.def public @speech_prepare_request_v3(%model: buffer, %text: buffer, %voice
   %history_radix = scalar.constant 3 : i64
   %reference_seed = func.call @fold_takes(%references, %seed, %reference_radix) : (buffer, i64, i64) -> (i64)
   %phase = func.call @fold_takes(%history, %reference_seed, %history_radix) : (buffer, i64, i64) -> (i64)
-  %cursor, %payload = func.call @prepare_request(%model, %text, %voice, %instructions, %phase, %speed) : (buffer, buffer, buffer, buffer, i64, f32) -> (buffer, buffer)
+  %bytes = buffer.length %voice
+  %no_name = index.cmp eq, %bytes, %origin : offset
+  %default = buffer.constant utf8("positive") : buffer
+  %selection = scf.select %no_name, %default, %voice : buffer
+  %cursor, %payload = func.call @prepare_request(%model, %text, %selection, %instructions, %phase, %speed) : (buffer, buffer, buffer, buffer, i64, f32) -> (buffer, buffer)
   %state_bytes = index.constant 8 : offset
   %state = buffer.alloca<private> align(4) %state_bytes : buffer
   %cursor_bytes = buffer.length %cursor
@@ -86,22 +98,26 @@ func.def public @speech_prepare_batch_v3(%model: buffer, %tags: buffer, %ranges:
   func.return %result_0, %result_1 : buffer, buffer
 }
 
-func.decl @generate(%plan: buffer, %work: ptr<@HalBuffer>, %request: ptr<@HalBuffer>, %conditioning: ptr<@HalBuffer>, %stream: ptr<@HalBuffer>, %output: ptr<@HalBuffer>)
+func.decl @speech_generate_v2(%plan: buffer, %work: ptr<@HalBuffer>, %request: ptr<@HalBuffer>, %conditioning: ptr<@HalBuffer>, %stream: ptr<@HalBuffer>, %output: ptr<@HalBuffer>)
 
 func.def public @speech_generate_v3(%plan: buffer, %work: ptr<@HalBuffer>, %request: ptr<@HalBuffer>, %conditioning: ptr<@HalBuffer>, %stream: ptr<@HalBuffer>, %output: ptr<@HalBuffer>) {
-  func.call @generate(%plan, %work, %request, %conditioning, %stream, %output) : (buffer, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>)
+  func.call @speech_generate_v2(%plan, %work, %request, %conditioning, %stream, %output) : (buffer, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>, ptr<@HalBuffer>)
   func.return
 }
 
-func.decl @complete(%model: buffer, %state: buffer, %plan: buffer, %ordinal: i64, %feedback: buffer) -> (i64, i64, i64, i32)
+func.decl @speech_complete_v2(%model: buffer, %state: buffer, %plan: buffer, %ordinal: i64, %feedback: buffer) -> (i64, i64, i64, i32)
 
 func.def public @speech_complete_v3(%model: buffer, %state: buffer, %plan: buffer, %ordinal: i64, %feedback: buffer) -> (i64, i64, i64, i32) {
-  %result_0, %result_1, %result_2, %result_3 = func.call @complete(%model, %state, %plan, %ordinal, %feedback) : (buffer, buffer, buffer, i64, buffer) -> (i64, i64, i64, i32)
+  %result_0, %result_1, %result_2, %result_3 = func.call @speech_complete_v2(%model, %state, %plan, %ordinal, %feedback) : (buffer, buffer, buffer, i64, buffer) -> (i64, i64, i64, i32)
   %origin = index.constant 0 : offset
-  %phase_view = buffer.view %state[%origin] : buffer -> view<2xi32>
-  %phase = view.load %phase_view[1] : view<2xi32> -> i32
-  %frames = scalar.trunci %result_2 : i64 to i32
-  %next = scalar.addi %phase, %frames : i32
-  view.store %next, %phase_view[1] : i32, view<2xi32>
+  %c0_i64 = scalar.constant 0 : i64
+  %has_audio = scalar.cmpi ne, %result_2, %c0_i64 : i64
+  scf.if %has_audio {
+    %phase_view = buffer.view %state[%origin] : buffer -> view<2xi32>
+    %phase = view.load %phase_view[1] : view<2xi32> -> i32
+    %frames = scalar.trunci %result_2 : i64 to i32
+    %next = scalar.addi %phase, %frames : i32
+    view.store %next, %phase_view[1] : i32, view<2xi32>
+  }
   func.return %result_0, %result_1, %result_2, %result_3 : i64, i64, i64, i32
 }

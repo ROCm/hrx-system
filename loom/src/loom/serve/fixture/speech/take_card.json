@@ -10,10 +10,12 @@
       "inputs": [
         "prepare.loom",
         "control.loom",
+        "voice_service.loom",
         "take_service.loom"
       ],
       "libraries": [
-        "generate.loom"
+        "generate.loom",
+        "voice_generate.loom"
       ]
     }
   },

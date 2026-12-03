@@ -193,6 +193,8 @@ key is the ID used by speech requests; `file` follows the same destination and
 origin rules as other assets. Optional `content_type` uses the upload media-type
 syntax. Encoded recordings can omit it and use container detection; raw PCM
 requires its rate, channels, and optional `format=f32le` (`s16le` is the default).
+Models that condition on the words spoken in the recording receive the optional
+UTF-8 `transcript` alongside the decoded audio in speech ABI 3.
 The `file` itself has no `format`, since the media type owns that distinction:
 
 ```json
@@ -204,7 +206,7 @@ The `file` itself has no `format`, since the media type owns that distinction:
 }
 ```
 
-`loom-fetch` acquires and locks these original bytes. Speech ABI 2 prepares each
+`loom-fetch` acquires and locks these original bytes. Speech ABIs 2 and 3 prepare each
 recording through the native upload lifecycle before the model becomes ready;
 failed preparation fails model registration. Models can also accept
 [uploaded voices](http-profiles.md#voice-registration) after startup. Prepared

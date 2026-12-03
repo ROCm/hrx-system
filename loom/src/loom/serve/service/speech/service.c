@@ -244,7 +244,7 @@ static iree_status_t loom_serve_speech_voice_capture(
     loom_serve_speech_service_t* service, iree_string_view_t id,
     loom_serve_speech_voice_slot_t** out_voice) {
   *out_voice = NULL;
-  if (!service->generator.voice_capacity) {
+  if (!service->generator.voice_capacity || iree_string_view_is_empty(id)) {
     return iree_ok_status();
   }
   loom_serve_speech_voice_slot_t* voice =
@@ -411,6 +411,7 @@ static iree_status_t loom_serve_speech_cpu_run(
             ? service->generator.prepare_voice(
                   service->generator.self, row->index,
                   row->job.voice - service->voices, &row->job.upload.audio,
+                  iree_string_builder_view(&row->job.upload.transcript),
                   &row->invocation, &row->job.voice->prepared)
             : service->generator.prepare(
                   service->generator.self, row->index, &row->job.request,

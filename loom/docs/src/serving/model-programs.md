@@ -755,7 +755,9 @@ worker with interleaved F32 audio at its original rate and channel count.
 The shared decoder has checked complete frames and finite normalized samples.
 The program owns model-specific mixing, resampling, trimming, and resource
 limits. It returns an opaque voice buffer, retained upload state, and immutable
-request bytes. Learned encoding then uses the ordinary `prepare_work`,
+request bytes. With speech ABI 3, `speech_prepare_voice_v3(model, slot, samples, rate, channels, transcript)` also receives an owned UTF-8 buffer containing the words spoken in the recording. Multipart uploads and stock voice declarations supply the same optional `transcript` field. An omitted transcript yields an empty buffer.
+
+Learned encoding then uses the ordinary `prepare_work`,
 `prepare_batch`, `generate`, and `complete` lifecycle. Upload completion publishes
 no audio; EOF publishes the voice only after accepted work retires.
 

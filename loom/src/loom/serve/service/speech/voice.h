@@ -20,6 +20,8 @@ extern "C" {
 typedef struct loom_serve_speech_voice_request_t {
   // Owned UTF-8 identifier, used by subsequent synthesis requests.
   iree_string_builder_t id;
+  // Optional UTF-8 words spoken in the recording, in their original order.
+  iree_string_builder_t transcript;
   // Owned original recording bytes, retained until preparation retires.
   iree_string_builder_t storage;
   // Validated format and borrowed view into storage.
@@ -29,8 +31,9 @@ typedef struct loom_serve_speech_voice_request_t {
 // Copies caller bytes; success is independent of their lifetime. Failure leaves
 // a zeroed request. A voice ID is nonempty UTF-8 without embedded NUL bytes.
 iree_status_t loom_serve_speech_voice_request_initialize(
-    iree_string_view_t id, iree_string_view_t content_type,
-    iree_const_byte_span_t audio, iree_allocator_t host_allocator,
+    iree_string_view_t id, iree_string_view_t transcript,
+    iree_string_view_t content_type, iree_const_byte_span_t audio,
+    iree_allocator_t host_allocator,
     loom_serve_speech_voice_request_t* out_request);
 void loom_serve_speech_voice_request_deinitialize(
     loom_serve_speech_voice_request_t* request);

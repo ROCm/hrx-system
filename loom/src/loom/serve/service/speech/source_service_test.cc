@@ -1154,8 +1154,10 @@ class SourceVoiceServiceTest : public SourceSpeechServiceTest {
     ASSERT_NO_FATAL_FAILURE(StartManual());
   }
 
-  iree_status_t Upload(const char* id, float value, VoiceUpload* upload,
-                       bool floating = true, uint32_t channels = 2) {
+  iree_status_t Upload(
+      const char* id, float value, VoiceUpload* upload, bool floating = true,
+      uint32_t channels = 2,
+      iree_string_view_t transcript = iree_string_view_empty()) {
     const size_t sample_bytes = floating ? 4 : 2;
     std::vector<uint8_t> samples(7 * channels * sample_bytes);
     for (size_t i = 0; i < 7 * channels; ++i) {
@@ -1171,7 +1173,8 @@ class SourceVoiceServiceTest : public SourceSpeechServiceTest {
         (floating ? ";format=f32le" : ";format=s16le");
     loom_serve_speech_voice_request_t request;
     IREE_RETURN_IF_ERROR(loom_serve_speech_voice_request_initialize(
-        iree_make_cstring_view(id), iree_make_cstring_view(type.c_str()),
+        iree_make_cstring_view(id), transcript,
+        iree_make_cstring_view(type.c_str()),
         iree_make_const_byte_span(samples.data(), samples.size()), allocator_,
         &request));
     loom_serve_speech_voice_upload_t* raw = nullptr;
@@ -1234,6 +1237,17 @@ class SourceVoiceServiceTest : public SourceSpeechServiceTest {
     }
   }
 };
+
+TEST_P(SourceVoiceServiceTest, EarlierVoiceAbiRejectsTranscript) {
+  VoiceUpload upload(nullptr, loom_serve_speech_voice_upload_close);
+  IREE_ASSERT_OK(
+      Upload("reader", 0.125f, &upload, true, 1, IREE_SV("spoken line")));
+  ASSERT_NO_FATAL_FAILURE(AdvanceUntil([&] {
+    return loom_serve_speech_voice_upload_is_complete(upload.get());
+  }));
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                        loom_serve_speech_voice_upload_status(upload.get()));
+}
 
 TEST_P(SourceVoiceServiceTest,
        UploadRetiresBeforePublicationAndReusesConditioning) {
