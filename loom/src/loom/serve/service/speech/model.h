@@ -133,7 +133,8 @@ iree_status_t loom_serve_speech_load_free(loom_serve_speech_load_t* load);
 // admission and owns the interpretation of prior performances.
 //
 // speech_take_v3(model_state, request_state: buffer) -> (take: buffer) runs
-// once on request, after the final numerical unit retires. The artifact must
+// once when requested for synthesis or voice registration, after the final
+// numerical unit retires. The artifact must
 // contain everything the same model needs to import this performance on a
 // fresh instance. The service publishes it only on successful completion.
 // Immutable voice assets and checkpoint weights remain model inputs.

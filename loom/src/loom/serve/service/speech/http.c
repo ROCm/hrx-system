@@ -104,6 +104,17 @@ static iree_status_t loom_serve_speech_http_base64(
   return iree_ok_status();
 }
 
+static iree_status_t loom_serve_speech_http_append_take(
+    iree_const_byte_span_t take, iree_string_builder_t* response) {
+  if (!take.data_length) {
+    return iree_ok_status();
+  }
+  IREE_RETURN_IF_ERROR(
+      iree_string_builder_append_cstring(response, ",\"take\":\""));
+  IREE_RETURN_IF_ERROR(loom_serve_speech_http_base64(take, response));
+  return iree_string_builder_append_cstring(response, "\"");
+}
+
 static iree_status_t loom_serve_speech_http_encode_events(
     loom_serve_speech_http_consumer_t* consumer,
     const loom_serve_speech_block_t* block) {
@@ -129,14 +140,8 @@ static iree_status_t loom_serve_speech_http_encode_events(
         &consumer->response,
         "event: speech.audio.done\ndata: {\"frames\":%" PRIu64,
         block->position + block->frame_count));
-    if (block->take.data_length) {
-      IREE_RETURN_IF_ERROR(iree_string_builder_append_cstring(
-          &consumer->response, ",\"take\":\""));
-      IREE_RETURN_IF_ERROR(
-          loom_serve_speech_http_base64(block->take, &consumer->response));
-      IREE_RETURN_IF_ERROR(
-          iree_string_builder_append_cstring(&consumer->response, "\""));
-    }
+    IREE_RETURN_IF_ERROR(
+        loom_serve_speech_http_append_take(block->take, &consumer->response));
     IREE_RETURN_IF_ERROR(
         iree_string_builder_append_cstring(&consumer->response, "}\n\n"));
     consumer->terminal_event = true;
@@ -148,7 +153,7 @@ static iree_status_t loom_serve_speech_http_encode(
     void* self, const loom_serve_speech_block_t* block) {
   loom_serve_speech_http_consumer_t* consumer = self;
   if (consumer->voice_upload) {
-    return iree_ok_status();
+    return loom_serve_speech_http_append_take(block->take, &consumer->response);
   }
   iree_string_builder_reset(&consumer->response);
   if (!consumer->header_sent && (block->frame_count || block->complete)) {
@@ -213,7 +218,11 @@ static iree_status_t loom_serve_speech_http_end(
   iree_status_t status = iree_ok_status();
   if (consumer->connection) {
     if (outcome == LOOM_SERVICE_TELEMETRY_COMPLETED) {
-      if (consumer->voice_upload || consumer->terminal_event) {
+      if (consumer->voice_upload) {
+        status = iree_string_builder_append_cstring(&consumer->response, "}");
+      }
+      if (iree_status_is_ok(status) &&
+          (consumer->voice_upload || consumer->terminal_event)) {
         status = loom_serve_http_connection_send(
             consumer->connection,
             iree_string_builder_view(&consumer->response));
@@ -318,9 +327,6 @@ iree_status_t loom_serve_speech_http_voice_consumer_allocate(
     loom_output_stream_t output;
     loom_output_stream_for_builder(&consumer->response, &output);
     status = loom_json_write_escaped_string(&output, id);
-  }
-  if (iree_status_is_ok(status)) {
-    status = iree_string_builder_append_cstring(&consumer->response, "}");
   }
   if (iree_status_is_ok(status)) {
     consumer->connection = connection;

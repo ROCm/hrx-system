@@ -92,7 +92,8 @@ typedef struct loom_serve_speech_generator_t {
                                  iree_host_size_t voice_index,
                                  const loom_serve_audio_source_t* audio,
                                  iree_string_view_t transcript,
-                                 void** out_invocation, void** out_voice);
+                                 bool return_take, void** out_invocation,
+                                 void** out_voice);
   // Releases CPU voice metadata on the owner after its final capture retires.
   // Device conditioning belongs to the slot and may be replaced by its next
   // user.

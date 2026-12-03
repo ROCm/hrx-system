@@ -1338,13 +1338,14 @@ static void loom_serve_speech_recording_release(void* self,
 static iree_status_t loom_serve_speech_generator_prepare_voice(
     void* self, iree_host_size_t row_index, iree_host_size_t voice_index,
     const loom_serve_audio_source_t* audio, iree_string_view_t transcript,
-    void** out_invocation, void** out_voice) {
+    bool return_take, void** out_invocation, void** out_voice) {
   *out_invocation = NULL;
   *out_voice = NULL;
   loom_serve_speech_model_t* model = self;
-  if (transcript.size && !model->take_capacity) {
-    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                            "voice transcripts require speech ABI 3");
+  if ((transcript.size || return_take) && !model->take_capacity) {
+    return iree_make_status(
+        IREE_STATUS_INVALID_ARGUMENT,
+        "voice transcripts and portable takes require speech ABI 3");
   }
   loom_serve_audio_recording_t* recording = NULL;
   IREE_RETURN_IF_ERROR(loom_serve_audio_recording_allocate(
@@ -1411,7 +1412,9 @@ static iree_status_t loom_serve_speech_generator_prepare_voice(
                                                  payload, out_invocation);
   }
   if (iree_status_is_ok(status)) {
-    ((loom_serve_speech_invocation_t*)*out_invocation)->preparing_voice = true;
+    loom_serve_speech_invocation_t* invocation = *out_invocation;
+    invocation->preparing_voice = true;
+    invocation->return_take = return_take;
     iree_vm_buffer_retain(voice);
     *out_voice = voice;
   }

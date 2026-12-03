@@ -24,6 +24,8 @@ typedef struct loom_serve_speech_voice_request_t {
   iree_string_builder_t transcript;
   // Owned original recording bytes, retained until preparation retires.
   iree_string_builder_t storage;
+  // Capture a portable conditioning record in the final upload receipt.
+  bool return_take;
   // Validated format and borrowed view into storage.
   loom_serve_audio_source_t audio;
 } loom_serve_speech_voice_request_t;
@@ -56,6 +58,10 @@ iree_status_t loom_serve_speech_voice_upload_allocate(
 bool loom_serve_speech_voice_upload_is_complete(
     const loom_serve_speech_voice_upload_t* upload);
 iree_status_t loom_serve_speech_voice_upload_status(
+    const loom_serve_speech_voice_upload_t* upload);
+
+// Optional conditioning bytes owned by a successfully completed receipt.
+iree_const_byte_span_t loom_serve_speech_voice_upload_take(
     const loom_serve_speech_voice_upload_t* upload);
 
 // Consumes the caller handle without waiting. Closing before completion cancels

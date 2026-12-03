@@ -412,7 +412,8 @@ static iree_status_t loom_serve_speech_cpu_run(
                   service->generator.self, row->index,
                   row->job.voice - service->voices, &row->job.upload.audio,
                   iree_string_builder_view(&row->job.upload.transcript),
-                  &row->invocation, &row->job.voice->prepared)
+                  row->job.upload.return_take, &row->invocation,
+                  &row->job.voice->prepared)
             : service->generator.prepare(
                   service->generator.self, row->index, &row->job.request,
                   row->job.voice ? row->job.voice->prepared : NULL,

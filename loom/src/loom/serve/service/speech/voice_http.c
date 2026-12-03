@@ -21,7 +21,8 @@ iree_status_t loom_serve_speech_voice_http_parse(
   }
   const loom_serve_http_part_list_t parts =
       loom_serve_http_multipart_parts(request->multipart);
-  static const char* const names[] = {"model", "id", "file", "transcript"};
+  static const char* const names[] = {"model", "id", "file", "transcript",
+                                      "return_take"};
   const loom_serve_http_part_t* fields[IREE_ARRAYSIZE(names)] = {0};
   for (iree_host_size_t i = 0; i < parts.count; ++i) {
     const loom_serve_http_part_t* part = &parts.values[i];
@@ -47,13 +48,22 @@ iree_status_t loom_serve_speech_voice_http_parse(
         IREE_STATUS_INVALID_ARGUMENT,
         "voice upload requires the selected model, id, and file");
   }
-  return loom_serve_speech_voice_request_initialize(
+  bool capture =
+      fields[4] && iree_string_view_equal(fields[4]->contents, IREE_SV("true"));
+  if (fields[4] && !capture &&
+      !iree_string_view_equal(fields[4]->contents, IREE_SV("false"))) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "voice return_take must be true or false");
+  }
+  IREE_RETURN_IF_ERROR(loom_serve_speech_voice_request_initialize(
       fields[1]->contents,
       fields[3] ? fields[3]->contents : iree_string_view_empty(),
       fields[2]->content_type,
       iree_make_const_byte_span(fields[2]->contents.data,
                                 fields[2]->contents.size),
-      host_allocator, out_request);
+      host_allocator, out_request));
+  out_request->return_take = capture;
+  return iree_ok_status();
 }
 
 static iree_status_t loom_serve_speech_voice_remove_field(

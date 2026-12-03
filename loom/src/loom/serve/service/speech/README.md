@@ -32,7 +32,7 @@ of the model contract. It generates deterministic samples, not learned speech.
 
 ## Register a voice recording
 
-Speech ABI2 models accept a recording through `POST /v1/audio/voices`. The file
+Speech models with voice uploads accept a recording through `POST /v1/audio/voices`. The file
 uses the same audio input path as dictation: WAV, MP3, and FLAC when those codecs
 are enabled, or raw PCM with explicit sample rate and channels. Filenames are
 opaque; container metadata or the raw PCM content type identifies the format.
@@ -47,6 +47,11 @@ curl --fail http://127.0.0.1:8080/v1/audio/speech \
   -d '{"model":"speech","input":"Good day.","voice":"my-voice","response_format":"pcm"}' \
   --output speech.pcm
 ```
+
+On ABI3, a multipart `return_take=true` field includes the prepared reference
+in the registration receipt as base64 `take`. A client can save those bytes and
+supply them in `references` on another compatible server, without uploading or
+encoding the recording again. The default receipt contains the registered ID.
 
 A successful upload response means preparation has finished and the voice is
 ready. The model processes the recording once, including its channel mixing,

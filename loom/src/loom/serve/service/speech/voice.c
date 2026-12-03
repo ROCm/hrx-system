@@ -72,6 +72,8 @@ struct loom_serve_speech_voice_upload_t {
   bool service_open;
   // Irreversible withdrawal of publication interest.
   bool cancelled;
+  // Copy of the final take, owned independently of the generator invocation.
+  iree_byte_span_t take;
   // Terminal result independent of service/model lifetime.
   iree_status_t status;
 };
@@ -79,6 +81,7 @@ struct loom_serve_speech_voice_upload_t {
 static void loom_serve_speech_voice_upload_release(
     loom_serve_speech_voice_upload_t* upload) {
   if (!upload->caller_open && !upload->service_open) {
+    iree_allocator_free(upload->host_allocator, upload->take.data);
     iree_status_free(upload->status);
     iree_allocator_free(upload->host_allocator, upload);
   }
@@ -93,6 +96,12 @@ static bool loom_serve_speech_voice_upload_credit(void* self) { return true; }
 
 static iree_status_t loom_serve_speech_voice_upload_encode(
     void* self, const loom_serve_speech_block_t* block) {
+  loom_serve_speech_voice_upload_t* upload = self;
+  if (block->take.data_length) {
+    IREE_RETURN_IF_ERROR(iree_allocator_clone(
+        upload->host_allocator, block->take, (void**)&upload->take.data));
+    upload->take.data_length = block->take.data_length;
+  }
   return iree_ok_status();
 }
 
@@ -154,6 +163,14 @@ bool loom_serve_speech_voice_upload_is_complete(
 iree_status_t loom_serve_speech_voice_upload_status(
     const loom_serve_speech_voice_upload_t* upload) {
   return iree_status_clone(upload->status);
+}
+
+iree_const_byte_span_t loom_serve_speech_voice_upload_take(
+    const loom_serve_speech_voice_upload_t* upload) {
+  return !upload->service_open && iree_status_is_ok(upload->status)
+             ? iree_make_const_byte_span(upload->take.data,
+                                         upload->take.data_length)
+             : iree_const_byte_span_empty();
 }
 
 void loom_serve_speech_voice_upload_close(

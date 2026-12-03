@@ -82,6 +82,7 @@ def upload_reader(address, model):
         ("model", model.encode(), ""),
         ("id", b"reader", ""),
         ("transcript", b"negative", ""),
+        ("return_take", b"true", ""),
         ("file", struct.pack("<h", 4096), 'filename="voice.pcm"'),
     )
     body = bytearray()
@@ -105,7 +106,9 @@ def upload_reader(address, model):
         )
         response = connection.getresponse()
         assert response.status == 200, (response.status, response.read())
-        assert json.load(response) == {"id": "reader"}
+        receipt = json.load(response)
+        assert receipt["id"] == "reader"
+        return base64.b64decode(receipt["take"], validate=True)
     finally:
         connection.close()
 
@@ -132,7 +135,8 @@ def main(server, deployment):
             address,
         ):
             assert address, (directory / "synthesis.log").read_text()
-            upload_reader(address, model)
+            registered = upload_reader(address, model)
+            assert registered == struct.pack("<I", len("negative"))
             with ThreadPoolExecutor(max_workers=2) as clients:
                 readings = list(
                     clients.map(
@@ -148,7 +152,7 @@ def main(server, deployment):
         ):
             assert address, (directory / "continuation.log").read_text()
             accepted = saved.read_bytes()
-            synthesize(address, model, "fresh", 1, references=(accepted,))
+            synthesize(address, model, "fresh", 1, references=(registered, accepted))
             upload_reader(address, model)
             left = synthesize(address, model, "left", 2, (accepted,))
             right = synthesize(address, model, "right", 2, (accepted,))
