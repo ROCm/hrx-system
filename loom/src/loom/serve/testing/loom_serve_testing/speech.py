@@ -40,12 +40,12 @@ def _events(response):
             data.append(value.removeprefix(b" "))
 
 
-def request_body(address, body, headers=None, *, on_chunk=None):
+def request_body(address, body, headers=None, *, on_chunk=None, on_take=None):
     """Consume one speech SSE stream. An optional live observer receives Chunk.
 
     Frame positions and format are checked before exposing each block. Digests
     cover concatenated PCM16LE and the optional opaque take, independently of
-    chunk boundaries. The client keeps timing metadata only.
+    chunk boundaries. A caller that replays a take receives its bytes via on_take.
     """
     connection_type = (
         http.client.HTTPSConnection
@@ -83,6 +83,8 @@ def request_body(address, body, headers=None, *, on_chunk=None):
                     )
                     if body.get("return_take") and not take:
                         raise ValueError("missing requested speech take")
+                    if take is not None and on_take is not None:
+                        on_take(take)
                     return {
                         "started_ns": started,
                         "completed_ns": received,

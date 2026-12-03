@@ -34,6 +34,19 @@ loom_py_library(
 )
 
 loom_py_library(
+    name = "speech_check",
+    testonly = True,
+    srcs = ["speech_check.py"],
+    imports = [".."],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":http",
+        ":model_staging",
+        ":speech",
+    ],
+)
+
+loom_py_library(
     name = "playback",
     testonly = True,
     srcs = ["playback.py"],
