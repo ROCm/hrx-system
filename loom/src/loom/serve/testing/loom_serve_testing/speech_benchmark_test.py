@@ -6,8 +6,10 @@
 
 import json
 import queue
+import tempfile
 import time
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -121,6 +123,32 @@ class PlaybackTest(unittest.TestCase):
                 self.assertEqual(observed, buffered_ms)
                 self.assertEqual(complete.called, ended)
                 self.assertEqual(blocks.get.call_args_list[0].kwargs["timeout"], 0.6)
+
+    def test_audition_varies_lines_without_staggering_or_losing_the_voice(self):
+        args = options("audition")
+        args.voice = "reader"
+        args.return_take = True
+        with tempfile.TemporaryDirectory() as directory:
+            args.document = Path(directory) / "lines.txt"
+            args.document.write_text(
+                "[warmly] Hello.\n\nA much longer line for the same actor.\n",
+                encoding="utf-8",
+            )
+            plan = speech_benchmark.requests(args)
+            self.assertEqual([r.delay_ns for r in plan], [0, 0])
+            self.assertEqual([r.identity for r in plan], ["take-1", "take-2"])
+            bodies = [json.loads(r.body) for r in plan]
+            self.assertEqual(
+                [b["input"] for b in bodies],
+                ["[warmly] Hello.", "A much longer line for the same actor."],
+            )
+            self.assertEqual([b["seed"] for b in bodies], [7, 8])
+            self.assertTrue(
+                all(b["voice"] == "reader" and b["return_take"] for b in bodies)
+            )
+            args.document.write_text("\n", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "no lines"):
+                speech_benchmark.requests(args)
 
     def test_random_arrivals_preserve_utterances_and_sampling_seeds(self):
         args = options("assistants")

@@ -144,6 +144,11 @@ iree-bazel-run //loom/src/loom/serve/testing/loom_serve_testing:speech_benchmark
   --lookahead=3 --verify-solo
 ```
 
+For a mixed-length audition, pass `--scenario=audition --document=lines.txt`.
+Each blank-line-separated passage starts at the same time with its own fixed
+seed. Combining `--voice`, `--return-take`, and `--verify-solo` checks that
+each line produces the same audio and portable take as its isolated render.
+
 `--voice` selects a voice already available on that server. The default
 document window covers the current paragraph and three ahead. For an eager
 comparison, `--lookahead=5` submits paragraphs 3–8 together in the built-in

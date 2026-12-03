@@ -68,9 +68,17 @@ def requests(args):
             )
         )
 
+    paragraphs = None
+    if args.document is not None:
+        text = args.document.read_text(encoding="utf-8").strip()
+        if not text:
+            raise ValueError("speech document contains no lines")
+        if args.scenario == "assistants":
+            raise ValueError("--document is supported for audition, reader, and seek")
+        paragraphs = re.split(r"\n\s*\n", text)
     if args.scenario == "audition":
-        for variant in range(4):
-            add(f"take-{variant + 1}", "Good evening. Come in.", 7 + variant)
+        for variant, text in enumerate(paragraphs or ("Good evening. Come in.",) * 4):
+            add(f"take-{variant + 1}", text, 7 + variant)
     elif args.scenario == "assistants":
         for user, lines in enumerate(REPLIES):
             rng = random.Random(2 * args.arrival_seed + user)
@@ -86,11 +94,7 @@ def requests(args):
                 # tail. An overloaded server cannot slow down the input clock.
                 arrival += args.mean_interval_ms * (0.5 + rng.expovariate(2))
     else:
-        paragraphs = (
-            PARAGRAPHS
-            if args.document is None
-            else re.split(r"\n\s*\n", args.document.read_text(encoding="utf-8").strip())
-        )
+        paragraphs = paragraphs or PARAGRAPHS
         if (
             not 1 <= args.start_paragraph <= len(paragraphs)
             or not paragraphs[args.start_paragraph - 1].strip()
