@@ -765,6 +765,18 @@ static iree_status_t loom_serve_text_registration_mirror(
                                                  checkpoint);
 }
 
+static iree_status_t loom_serve_text_registration_check(
+    void* self, iree_string_view_t name, iree_string_view_t checkpoint) {
+  return loom_serve_text_service_check_mirror(self, name, checkpoint);
+}
+
+static iree_status_t loom_serve_text_registration_open_checkpoint(
+    void* self, const loom_serve_text_checkpoint_request_t* request,
+    loom_serve_text_checkpoint_control_t** out_control) {
+  return loom_serve_text_service_try_open_checkpoint(self, request,
+                                                     out_control);
+}
+
 static iree_status_t loom_serve_text_registration_shard_regions(
     void* user_data, iree_device_size_t extent, iree_device_size_t alignment,
     iree_hal_buffer_t** out_published, iree_hal_buffer_t** out_consumed,
@@ -1078,16 +1090,10 @@ static uint64_t loom_serve_shard_ring_mint(void* self) {
 // A fan-out is all or nothing. A peer that queued a request this call then
 // abandons would run a logical request no shard of record holds, and that card
 // would compose a packet its peers do not - the same positional mismatch this
-// whole change exists to remove. So a failure partway through is reported and
-// the caller rejects its own request instead of admitting half a ring's work.
-//
-// Rollback is not attempted here: loom_serve_text_service_try_open_mirror
-// either queues or does not, and the only failures it can report are
-// validation and allocation, both of which happen before any peer is touched
-// for the first peer and leave earlier peers queued for a later one. Those
-// earlier mirrors are abandoned deliberately and the hazard is recorded in
-// 90-RISKS.md; closing it needs the sequence-scoped cancellation that the
-// plan-of-record stage introduces anyway.
+// whole change exists to remove. So every peer is asked first whether it can
+// take the request, which includes the named checkpoint being present and its
+// snapshot readable, and only then is any of them given it. A peer that cannot
+// fails the call before the first one has queued anything.
 static iree_status_t loom_serve_shard_ring_mirror(
     void* self, iree_host_size_t origin, uint64_t sequence,
     iree_string_view_t body, iree_string_view_t name,
@@ -1110,6 +1116,15 @@ static iree_status_t loom_serve_shard_ring_mirror(
           "placed in the same row on every card",
           i);
     }
+    IREE_RETURN_IF_ERROR(member.check(member.self, name, checkpoint),
+                         "shard %" PRIhsz " cannot take request %" PRIu64, i,
+                         sequence);
+  }
+  for (iree_host_size_t i = 0; i < ring->shard_count; ++i) {
+    if (i == origin) {
+      continue;
+    }
+    const loom_serve_shard_ring_member_t member = ring->members[i];
     IREE_RETURN_IF_ERROR(
         member.mirror(member.self, sequence, body, name, checkpoint),
         "mirroring request %" PRIu64 " into shard %" PRIhsz, sequence, i);
@@ -1125,6 +1140,27 @@ static iree_status_t loom_serve_shard_ring_mirror(
     }
   }
   return iree_ok_status();
+}
+
+static iree_status_t loom_serve_shard_ring_open_checkpoint(
+    void* self, iree_host_size_t shard_index,
+    const loom_serve_text_checkpoint_request_t* request,
+    loom_serve_text_checkpoint_control_t** out_control) {
+  *out_control = NULL;
+  loom_serve_shard_ring_t* ring = self;
+  const loom_serve_shard_ring_member_t member =
+      shard_index < IREE_ARRAYSIZE(ring->members)
+          ? ring->members[shard_index]
+          : (loom_serve_shard_ring_member_t){0};
+  if (!member.self) {
+    return iree_make_status(
+        IREE_STATUS_UNAVAILABLE,
+        "shard %" PRIhsz
+        " of this ring is not accepting requests, so a checkpoint cannot be "
+        "held on every card",
+        shard_index);
+  }
+  return member.open_checkpoint(member.self, request, out_control);
 }
 
 static iree_status_t loom_serve_shard_ring_claim_row(
@@ -1272,6 +1308,7 @@ loom_serve_shard_ring_text_vtable(void) {
   static const loom_serve_text_shard_vtable_t vtable = {
       .mint = loom_serve_shard_ring_mint,
       .mirror = loom_serve_shard_ring_mirror,
+      .open_checkpoint = loom_serve_shard_ring_open_checkpoint,
       .claim_row = loom_serve_shard_ring_claim_row,
       .release_row = loom_serve_shard_ring_release_row,
       .placed_rows = loom_serve_shard_ring_placed_rows,
@@ -1679,7 +1716,9 @@ static iree_status_t loom_serve_text_registration_prepare(
         registration->options->shard_ring, configuration->shard_index,
         (loom_serve_shard_ring_member_t){
             .self = registration->service,
-            .mirror = loom_serve_text_registration_mirror});
+            .mirror = loom_serve_text_registration_mirror,
+            .check = loom_serve_text_registration_check,
+            .open_checkpoint = loom_serve_text_registration_open_checkpoint});
   }
   if (iree_status_is_ok(status)) {
     *out_service = loom_serve_text_service_interface(registration->service);

@@ -258,10 +258,11 @@ iree_status_t loom_serve_text_service_try_open_checkpoint(
   return iree_ok_status();
 }
 
-iree_status_t loom_serve_text_service_try_open_mirror(
-    loom_serve_text_service_t* service,
-    loom_serve_text_shard_sequence_t sequence, iree_string_view_t body,
-    iree_string_view_t name, iree_string_view_t checkpoint) {
+static iree_status_t loom_serve_text_select_mirror(
+    loom_serve_text_service_t* service, iree_string_view_t name,
+    iree_string_view_t checkpoint,
+    loom_serve_text_checkpoint_entry_t** out_entry) {
+  *out_entry = NULL;
   if (service->stopping) {
     return iree_make_status(IREE_STATUS_UNAVAILABLE,
                             "text service is stopping");
@@ -275,10 +276,9 @@ iree_status_t loom_serve_text_service_try_open_mirror(
         IREE_STATUS_UNIMPLEMENTED,
         "a known-input sequence deployment cannot be tensor-parallel");
   }
-  loom_serve_text_checkpoint_entry_t* entry = NULL;
   IREE_RETURN_IF_ERROR(loom_serve_text_pending_queue_select_request(
       &service->pending, name, checkpoint, service->row_count,
-      service->sessions, &service->checkpoints, &entry));
+      service->sessions, &service->checkpoints, out_entry));
   if (service->pending.count == service->pending.capacity) {
     return iree_make_status(
         IREE_STATUS_RESOURCE_EXHAUSTED,
@@ -286,6 +286,25 @@ iree_status_t loom_serve_text_service_try_open_mirror(
         "placed in the same row on every card of its ring",
         service->shard.index);
   }
+  return iree_ok_status();
+}
+
+iree_status_t loom_serve_text_service_check_mirror(
+    loom_serve_text_service_t* service, iree_string_view_t name,
+    iree_string_view_t checkpoint) {
+  loom_serve_text_checkpoint_entry_t* entry = NULL;
+  IREE_RETURN_IF_ERROR(
+      loom_serve_text_select_mirror(service, name, checkpoint, &entry));
+  return loom_serve_text_checkpoint_entry_verify(entry);
+}
+
+iree_status_t loom_serve_text_service_try_open_mirror(
+    loom_serve_text_service_t* service,
+    loom_serve_text_shard_sequence_t sequence, iree_string_view_t body,
+    iree_string_view_t name, iree_string_view_t checkpoint) {
+  loom_serve_text_checkpoint_entry_t* entry = NULL;
+  IREE_RETURN_IF_ERROR(
+      loom_serve_text_select_mirror(service, name, checkpoint, &entry));
   loom_serve_text_mirror_t* mirror = NULL;
   loom_serve_text_consumer_t consumer;
   IREE_RETURN_IF_ERROR(loom_serve_text_mirror_allocate(
@@ -306,7 +325,7 @@ static iree_status_t loom_serve_text_enqueue(
     loom_serve_text_receipt_t receipt) {
   if (iree_string_view_starts_with(request->path,
                                    IREE_SV("/v1/checkpoints/"))) {
-    if (service->control.consumer.self) {
+    if (service->control.consumer.self || service->ring_control) {
       return loom_serve_text_http_reject(
           &service->telemetry, connection, receipt, 503, "Service Unavailable",
           iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
@@ -320,6 +339,21 @@ static iree_status_t loom_serve_text_enqueue(
       return loom_serve_text_http_reject(&service->telemetry, connection,
                                          receipt, 400, "Bad Request", status,
                                          service->host_allocator);
+    }
+    if (loom_serve_text_shard_is_ringed(&service->shard)) {
+      status = loom_serve_text_ring_control_open(
+          &service->shard, &input,
+          loom_serve_text_checkpoint_http_consumer(connection), receipt,
+          service->host_allocator, &service->ring_control);
+      if (iree_status_is_ok(status) && !service->ring_control) {
+        status = iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
+                                  "a control queue of this ring is full");
+      }
+      return iree_status_is_ok(status)
+                 ? iree_ok_status()
+                 : loom_serve_text_http_reject(
+                       &service->telemetry, connection, receipt, 503,
+                       "Service Unavailable", status, service->host_allocator);
     }
     service->control = (loom_serve_text_checkpoint_operation_t){
         .consumer = loom_serve_text_checkpoint_http_consumer(connection),
@@ -951,6 +985,8 @@ static void loom_serve_text_stop(loom_serve_text_service_t* service,
   }
   loom_serve_text_input_count_cancel(&service->input_counts, false, true,
                                      &service->telemetry);
+  loom_serve_text_ring_control_abort(&service->ring_control,
+                                    &service->telemetry);
   loom_serve_text_checkpoint_request_abort(&service->control,
                                            &service->telemetry);
   loom_serve_text_checkpoint_registry_reset(&service->checkpoints,
@@ -1171,7 +1207,7 @@ static void loom_serve_text_set_observer(
 static bool loom_serve_text_has_requests(void* self) {
   loom_serve_text_service_t* service = self;
   return service->pending.count || service->input_counts.count ||
-         service->control.consumer.self ||
+         service->control.consumer.self || service->ring_control ||
          loom_serve_text_heartbeat_read(&service->heartbeat).active_rows;
 }
 
@@ -1195,7 +1231,8 @@ static bool loom_serve_text_is_active(void* self) {
       loom_serve_text_warmup_is_pending(
           loom_serve_text_model_warmup(service->model)) ||
       loom_serve_text_media_projector_is_pending(service->projector) ||
-      service->control.consumer.self) {
+      service->control.consumer.self ||
+      service->ring_control) {
     return true;
   }
   for (iree_host_size_t i = 0; i < service->row_count; ++i) {
@@ -1358,6 +1395,11 @@ static iree_status_t loom_serve_text_advance_work(
   }
   *out_progress |= loom_service_execution_reconfiguration_advance(
       service->reconfiguration, /*quiescent=*/true, /*stopping=*/false);
+  if (service->ring_control) {
+    IREE_RETURN_IF_ERROR(loom_serve_text_ring_control_advance(
+        &service->ring_control, &service->telemetry, &service->scratch));
+    *out_progress |= service->ring_control == NULL;
+  }
   // Release/suspend controls can free capacity for a stalled generation queue.
   // They run only after the previous epoch relinquishes its retained views.
   if (service->control.consumer.self &&

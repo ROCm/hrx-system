@@ -918,6 +918,9 @@ iree_status_t loom_serve_text_shard_fan_out(
   if (!loom_serve_text_shard_is_ringed(&service->shard)) {
     return iree_ok_status();
   }
+  IREE_RETURN_IF_ERROR(loom_serve_text_checkpoint_entry_verify(
+      loom_serve_text_checkpoint_registry_find(&service->checkpoints,
+                                               checkpoint)));
   const loom_serve_text_shard_sequence_t sequence =
       service->shard.vtable->mint(service->shard.self);
   IREE_RETURN_IF_ERROR(service->shard.vtable->mirror(

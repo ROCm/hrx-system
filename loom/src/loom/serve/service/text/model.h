@@ -845,6 +845,12 @@ void loom_serve_text_checkpoint_complete_suspend(
 iree_status_t loom_serve_text_checkpoint_suspend(
     loom_serve_text_checkpoint_t* checkpoint);
 
+// Makes the host snapshot of a suspended endpoint resident, reading and
+// verifying its spill file, so a wake can fail before any device state is
+// claimed. Succeeds without work for a resident endpoint.
+iree_status_t loom_serve_text_checkpoint_load(
+    const loom_serve_text_checkpoint_t* checkpoint);
+
 // Retained host payload bytes, separate from device pool accounting. Warm
 // restore or release destroys the image. Resident endpoints report zero.
 iree_host_size_t loom_serve_text_checkpoint_suspended_bytes(

@@ -230,6 +230,12 @@ iree_status_t loom_serve_text_checkpoint_suspend(
   return status;
 }
 
+iree_status_t loom_serve_text_checkpoint_load(
+    const loom_serve_text_checkpoint_t* checkpoint) {
+  loom_runtime_snapshot_t* snapshot = checkpoint->state->snapshot;
+  return snapshot ? loom_runtime_snapshot_load(snapshot) : iree_ok_status();
+}
+
 iree_host_size_t loom_serve_text_checkpoint_suspended_bytes(
     const loom_serve_text_checkpoint_t* checkpoint) {
   return loom_runtime_snapshot_size(checkpoint->state->snapshot);

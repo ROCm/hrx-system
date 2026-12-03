@@ -13,6 +13,9 @@
 extern "C" {
 #endif
 
+struct loom_serve_text_checkpoint_control_t;
+struct loom_serve_text_checkpoint_request_t;
+
 // Ring-wide identity of one logical request, minted once by the shard that
 // accepted it from a client and carried into every peer shard's arrival queue.
 // Zero means "not a ring request": an unsharded deployment never mints one and
@@ -39,13 +42,23 @@ typedef struct loom_serve_text_shard_vtable_t {
   loom_serve_text_shard_sequence_t (*mint)(void* self);
   // Queues an equivalent request on every shard of the ring except |origin|,
   // under |sequence|. body, name and checkpoint are borrowed for the call and
-  // each peer copies whatever it retains. All or nothing: on failure no peer
-  // holds a queued request and the caller rejects its own rather than admitting
-  // a half-mirrored one.
+  // each peer copies whatever it retains. All or nothing: every peer is asked
+  // whether it can take the request, including whether the checkpoint it names
+  // is present and its snapshot readable, before any peer queues it. On failure
+  // no peer holds a queued request and the caller rejects its own rather than
+  // admitting a half-mirrored one.
   iree_status_t (*mirror)(void* self, iree_host_size_t origin,
                           loom_serve_text_shard_sequence_t sequence,
                           iree_string_view_t body, iree_string_view_t name,
                           iree_string_view_t checkpoint);
+  // Opens |request| on shard |shard_index| of the ring, including the shard
+  // that asks. Acceptance and ownership follow try_open_text_checkpoint in
+  // service.h: a NULL control with an OK status means that shard's control slot
+  // is occupied.
+  iree_status_t (*open_checkpoint)(
+      void* self, iree_host_size_t shard_index,
+      const struct loom_serve_text_checkpoint_request_t* request,
+      struct loom_serve_text_checkpoint_control_t** out_control);
   // Resolves the row |sequence| occupies on every shard of the ring,
   // establishing |candidate| if this is the first shard to ask. A later shard
   // receives the established row even where its own idle set would have chosen
