@@ -848,6 +848,12 @@ struct loom_serve_shard_ring_t {
     // Shards that have claimed and not yet released it, as a membership set.
     uint64_t holders;
   } claims[LOOM_SERVE_SHARD_RING_MAX_CLAIMS];
+  // Rows every shard had ready as of the last closed pass, the masks each
+  // shard has published into the pass now open, and which shards have
+  // published. See the placed_rows contract in shard.h.
+  uint64_t placed_rows;
+  uint64_t pending_ready[64];
+  uint64_t pending_readers;
 };
 
 iree_status_t loom_serve_shard_ring_allocate(
@@ -1231,6 +1237,35 @@ static void loom_serve_shard_ring_release_row(void* self, uint64_t sequence,
   iree_slim_mutex_unlock(&ring->claims_mutex);
 }
 
+// See the placed_rows contract in shard.h. The intersection is closed only
+// when every shard has published, and the value handed out is the one closed by
+// the previous pass, so every shard of a pass plans against the same answer.
+static uint64_t loom_serve_shard_ring_placed_rows(void* self,
+                                                  iree_host_size_t shard_index,
+                                                  uint64_t ready) {
+  loom_serve_shard_ring_t* ring = self;
+  if (!ring->shard_count || ring->shard_count > 64 || shard_index >= 64) {
+    return UINT64_MAX;
+  }
+  const uint64_t all = ring->shard_count == 64
+                           ? UINT64_MAX
+                           : (UINT64_C(1) << ring->shard_count) - 1;
+  iree_slim_mutex_lock(&ring->claims_mutex);
+  const uint64_t placed = ring->placed_rows;
+  ring->pending_ready[shard_index] = ready;
+  ring->pending_readers |= UINT64_C(1) << shard_index;
+  if ((ring->pending_readers & all) == all) {
+    uint64_t intersection = UINT64_MAX;
+    for (iree_host_size_t i = 0; i < ring->shard_count; ++i) {
+      intersection &= ring->pending_ready[i];
+    }
+    ring->placed_rows = intersection;
+    ring->pending_readers = 0;
+  }
+  iree_slim_mutex_unlock(&ring->claims_mutex);
+  return placed;
+}
+
 const struct loom_serve_text_shard_vtable_t*
 loom_serve_shard_ring_text_vtable(void) {
   static const loom_serve_text_shard_vtable_t vtable = {
@@ -1238,6 +1273,7 @@ loom_serve_shard_ring_text_vtable(void) {
       .mirror = loom_serve_shard_ring_mirror,
       .claim_row = loom_serve_shard_ring_claim_row,
       .release_row = loom_serve_shard_ring_release_row,
+      .placed_rows = loom_serve_shard_ring_placed_rows,
   };
   return &vtable;
 }

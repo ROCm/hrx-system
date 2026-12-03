@@ -65,6 +65,27 @@ typedef struct loom_serve_text_shard_vtable_t {
   // computes in it. Releasing an unheld sequence is accepted and does nothing.
   void (*release_row)(void* self, loom_serve_text_shard_sequence_t sequence,
                       iree_host_size_t shard_index);
+  // Publishes |ready| - this shard's own ready rows as a bitmask over row
+  // indices below 64 - and answers with the rows every shard of the ring had
+  // ready as of the previous pass. Only those rows may enter a packet.
+  //
+  // Admission agrees on WHICH row a request occupies but not on WHEN each card
+  // puts it there, and the reduce pairs partials by packet POSITION with no
+  // identity tag. So a card that packs a ready its peer does not have composes
+  // a packet of a different shape for the same exchange tick, and the peer
+  // either sums across requests or waits out its bound for a publication that
+  // never comes. The claim table cannot answer this: a claim is taken while a
+  // candidate is still being prepared, so it says "placed" a pass before the
+  // row holds a live request.
+  //
+  // The answer is the PREVIOUS pass's intersection, not this one's. It has to
+  // be: the serialized owner advances the shards of a ring one after another,
+  // so an intersection closed during the pass would be visible to the shard
+  // that runs second and not to the first, which is the same disagreement in a
+  // new place. Entry therefore costs one pass, and the answer is identical for
+  // every shard of a pass by construction.
+  uint64_t (*placed_rows)(void* self, iree_host_size_t shard_index,
+                          uint64_t ready);
 } loom_serve_text_shard_vtable_t;
 
 // One text service's membership in a tensor-parallel ring. A count below two is

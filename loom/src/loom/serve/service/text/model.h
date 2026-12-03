@@ -476,6 +476,30 @@ iree_host_size_t loom_serve_text_model_row_count(
 iree_hal_buffer_t* loom_serve_text_model_shard_root(
     const loom_serve_text_model_t* model, iree_host_size_t ordinal);
 
+// Ring slots one fault read reports. A wider exchange is legal; its first
+// slots are reported and the published record stays a fixed extent.
+enum { LOOM_SERVE_TEXT_SHARD_FAULT_SLOTS = 8 };
+
+// Fault words of the ring's slots as the reduce left them.
+typedef struct loom_serve_text_shard_faults_t {
+  // Ring size, zero for a residency with no flag reservation to read.
+  iree_host_size_t shards;
+  // Slot this residency publishes its own words in.
+  iree_host_size_t shard;
+  // Slots read, bounded by LOOM_SERVE_TEXT_SHARD_FAULT_SLOTS.
+  iree_host_size_t count;
+  // Each slot's sticky fault code, which the ring never clears.
+  uint32_t sticky[LOOM_SERVE_TEXT_SHARD_FAULT_SLOTS];
+  // Each slot's fault flag for the last step that card ran.
+  uint32_t step[LOOM_SERVE_TEXT_SHARD_FAULT_SLOTS];
+} loom_serve_text_shard_faults_t;
+
+// Reads those words on the feedback branch and joins it, which orders the read
+// after accepted work without ordering later work behind it. A residency that
+// is not sharded reports no slots and submits nothing.
+iree_status_t loom_serve_text_model_read_shard_faults(
+    loom_serve_text_model_t* model, loom_serve_text_shard_faults_t* out_faults);
+
 // Owner-driven preparation on shared CPU/JIT workers and proactor waits.
 typedef struct loom_serve_text_load_t loom_serve_text_load_t;
 
