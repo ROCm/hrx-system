@@ -11967,6 +11967,30 @@ HIPAPI hipError_t hipMemsetD32Async(hipDeviceptr_t dstDevice, int i, size_t N,
 //
 // See also: hipStreamCreateWithFlags, hipStreamCreateWithPriority,
 //           hipStreamDestroy, hipStreamSynchronize.
+static iree_hal_queue_t* iree_hip_try_acquire_exclusive_stream_queue(
+    iree_hal_streaming_context_t* context, iree_hal_queue_priority_t priority) {
+  const iree_hal_queue_family_t* family = iree_hal_queue_family(context->queue);
+  const iree_hal_queue_family_spec_t* spec = iree_hal_queue_family_spec(family);
+  if (!spec ||
+      !iree_any_bit_set(spec->flags,
+                        IREE_HAL_QUEUE_FAMILY_SPEC_FLAG_DYNAMIC_ACQUISITION)) {
+    return NULL;
+  }
+  iree_hal_queue_params_t queue_params;
+  iree_hal_queue_params_initialize(&queue_params);
+  queue_params.placement = iree_hal_queue_placement(context->queue);
+  queue_params.priority = priority;
+  queue_params.execution_resources =
+      iree_hal_queue_execution_resources(context->queue);
+  iree_hal_queue_t* acquired = NULL;
+  iree_status_t status = iree_hal_queue_acquire(family, &queue_params, &acquired);
+  if (!iree_status_is_ok(status)) {
+    iree_status_ignore(status);
+    return NULL;
+  }
+  return acquired;
+}
+
 static iree_hal_queue_t* iree_hip_select_normal_stream_queue(
     iree_hal_streaming_context_t* context) {
   const iree_hal_queue_family_t* family = iree_hal_queue_family(context->queue);
@@ -12016,9 +12040,19 @@ HIPAPI hipError_t hipStreamCreate(hipStream_t* stream) {
     HIP_RETURN_ERROR(init_result);
   }
 
+  iree_hal_queue_t* acquired_queue = iree_hip_try_acquire_exclusive_stream_queue(
+      context, IREE_HAL_QUEUE_PRIORITY_NORMAL);
+  iree_hal_queue_t* queue = acquired_queue
+                                ? acquired_queue
+                                : iree_hip_select_normal_stream_queue(context);
   iree_status_t status = iree_hip_stream_create(
-      context, iree_hip_select_normal_stream_queue(context), hipStreamDefault,
+      context, queue, hipStreamDefault,
       /*priority=*/0, iree_hal_semaphore_list_empty(), stream);
+  if (iree_status_is_ok(status) && acquired_queue && *stream &&
+      (*stream)->stream) {
+    (*stream)->stream->owns_exclusive_queue = true;
+  }
+  iree_hal_queue_release(acquired_queue);
 
   hipError_t result = iree_status_to_hip_result(status);
   IREE_TRACE_ZONE_END(z0);
@@ -12085,9 +12119,19 @@ HIPAPI hipError_t hipStreamCreateWithFlags(hipStream_t* stream,
     HIP_RETURN_ERROR(init_result);
   }
 
+  iree_hal_queue_t* acquired_queue = iree_hip_try_acquire_exclusive_stream_queue(
+      context, IREE_HAL_QUEUE_PRIORITY_NORMAL);
+  iree_hal_queue_t* queue = acquired_queue
+                                ? acquired_queue
+                                : iree_hip_select_normal_stream_queue(context);
   iree_status_t status = iree_hip_stream_create(
-      context, iree_hip_select_normal_stream_queue(context), flags,
+      context, queue, flags,
       /*priority=*/0, iree_hal_semaphore_list_empty(), stream);
+  if (iree_status_is_ok(status) && acquired_queue && *stream &&
+      (*stream)->stream) {
+    (*stream)->stream->owns_exclusive_queue = true;
+  }
+  iree_hal_queue_release(acquired_queue);
 
   hipError_t result = iree_status_to_hip_result(status);
   IREE_TRACE_ZONE_END(z0);
@@ -12177,11 +12221,18 @@ HIPAPI hipError_t hipStreamCreateWithPriority(hipStream_t* stream,
                                     &queue_params, &acquired_queue);
     queue = acquired_queue;
   } else {
-    queue = iree_hip_select_normal_stream_queue(context);
+    acquired_queue = iree_hip_try_acquire_exclusive_stream_queue(
+        context, IREE_HAL_QUEUE_PRIORITY_NORMAL);
+    queue = acquired_queue ? acquired_queue
+                           : iree_hip_select_normal_stream_queue(context);
   }
   if (iree_status_is_ok(status)) {
     status = iree_hip_stream_create(context, queue, flags, hip_priority,
                                     iree_hal_semaphore_list_empty(), stream);
+    if (iree_status_is_ok(status) && acquired_queue && *stream &&
+        (*stream)->stream) {
+      (*stream)->stream->owns_exclusive_queue = true;
+    }
   }
   iree_hal_queue_release(acquired_queue);
 

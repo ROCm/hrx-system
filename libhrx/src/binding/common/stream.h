@@ -109,6 +109,9 @@ typedef struct iree_hal_streaming_stream_t {
   // Exact hardware queue retained while the stream remains attached to its
   // context.
   iree_hal_queue_t* queue;
+  // True when |queue| was acquired exclusively for this stream (not shared with
+  // context->queue or any other stream), avoiding value-wait lane leasing.
+  bool owns_exclusive_queue;
 
   // Lazily acquired cooperative realization of |queue| retaining its exact
   // family, priority, and execution-resource set. NULL until first use.

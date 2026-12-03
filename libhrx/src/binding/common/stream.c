@@ -178,6 +178,7 @@ iree_status_t iree_hal_streaming_stream_create(
   stream->completed_value = 0;
   stream->queue = queue;
   iree_hal_queue_retain(stream->queue);
+  stream->owns_exclusive_queue = false;
   stream->cooperative_queue = NULL;
   stream->value_wait_lane = NULL;
   stream->memory_reuse_dependencies = NULL;
