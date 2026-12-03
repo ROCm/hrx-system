@@ -169,9 +169,14 @@ static uint32_t hrx_graph_partition_end(const hrx_graph_analysis_t* analysis,
     const uint32_t limit = start + iree_min(analysis->node_count - start,
                                             HRX_GRAPH_MAX_PARTITION_SIZE);
     while (end < limit && (analysis->flags[analysis->order[end]] &
-                           HRX_GRAPH_ANALYSIS_NODE_KIND_MASK) ==
-                              HRX_GRAPH_ANALYSIS_NODE_RECORDABLE) {
+                           HRX_GRAPH_ANALYSIS_NODE_KIND_MASK) !=
+                              HRX_GRAPH_ANALYSIS_NODE_ISOLATED) {
       ++end;
+    }
+    while (end > start + 1 && (analysis->flags[analysis->order[end - 1]] &
+                               HRX_GRAPH_ANALYSIS_NODE_KIND_MASK) ==
+                                  HRX_GRAPH_ANALYSIS_NODE_EMPTY) {
+      --end;
     }
   }
   return end;
@@ -181,7 +186,9 @@ static uint32_t hrx_graph_partition_end(const hrx_graph_analysis_t* analysis,
 // read earlier stream IDs as zero instead of rewriting the prefix at each join.
 // Input command kinds are consumed before their flags become stream IDs; every
 // predecessor has already been visited. One final pass publishes the
-// assignments and exact barrier decisions.
+// assignments and exact barrier decisions. Empty/disabled nodes inside a
+// recordable partition propagate their transitive predecessor frontier without
+// breaking the command buffer or emitting operations.
 static hrx_graph_partition_t hrx_graph_partition_streams(
     hrx_graph_analysis_t* analysis, const uint32_t* ranks, uint32_t start,
     uint32_t end, uint32_t* frontiers) {
@@ -190,21 +197,32 @@ static hrx_graph_partition_t hrx_graph_partition_streams(
   uint32_t command_mask = 0;
   for (uint32_t position = start; position < end; ++position) {
     const uint32_t node = analysis->order[position];
-    command_mask |=
-        1u << (analysis->flags[node] >> HRX_GRAPH_ANALYSIS_NODE_COMMAND_SHIFT);
+    const bool is_empty =
+        (analysis->flags[node] & HRX_GRAPH_ANALYSIS_NODE_KIND_MASK) ==
+        HRX_GRAPH_ANALYSIS_NODE_EMPTY;
+    if (!is_empty) {
+      command_mask |= 1u << (analysis->flags[node] >>
+                             HRX_GRAPH_ANALYSIS_NODE_COMMAND_SHIFT);
+    }
     uint32_t connected = 0;
     uint32_t frontier = 0;
     for (uint32_t e = analysis->offsets[node]; e < analysis->offsets[node + 1];
          ++e) {
       const uint32_t predecessor = analysis->dependencies[e];
       const uint32_t rank = ranks[predecessor];
-      frontier = iree_max(frontier, rank + 1);
       if (rank >= start) {
+        const bool pred_is_empty = (analysis->flags[predecessor] &
+                                    HRX_GRAPH_ANALYSIS_NODE_KIND_MASK) ==
+                                   HRX_GRAPH_ANALYSIS_NODE_EMPTY;
+        frontier = iree_max(
+            frontier, pred_is_empty ? frontiers[rank - start] : (rank + 1));
         uint32_t stream = rank < collapsed_end
                               ? 0
                               : analysis->flags[predecessor] >>
                                     HRX_GRAPH_ANALYSIS_NODE_STREAM_SHIFT;
         connected |= 1u << stream;
+      } else {
+        frontier = iree_max(frontier, rank + 1);
       }
     }
     frontiers[position - start] = frontier;
@@ -225,7 +243,8 @@ static hrx_graph_partition_t hrx_graph_partition_streams(
       stream_count = 1;
     }
     analysis->flags[node] =
-        (uint8_t)(stream << HRX_GRAPH_ANALYSIS_NODE_STREAM_SHIFT);
+        (uint8_t)((stream << HRX_GRAPH_ANALYSIS_NODE_STREAM_SHIFT) |
+                  (is_empty ? HRX_GRAPH_ANALYSIS_NODE_EMPTY : 0));
   }
 
   // Every in-partition dependency has been assigned to the same final stream.
@@ -238,12 +257,16 @@ static hrx_graph_partition_t hrx_graph_partition_streams(
   }
   for (uint32_t position = start; position < end; ++position) {
     const uint32_t node = analysis->order[position];
+    const bool is_empty =
+        (analysis->flags[node] & HRX_GRAPH_ANALYSIS_NODE_KIND_MASK) ==
+        HRX_GRAPH_ANALYSIS_NODE_EMPTY;
     uint32_t stream =
         position < collapsed_end
             ? 0
             : analysis->flags[node] >> HRX_GRAPH_ANALYSIS_NODE_STREAM_SHIFT;
-    uint8_t flags = (uint8_t)(stream << HRX_GRAPH_ANALYSIS_NODE_STREAM_SHIFT);
-    if (frontiers[position - start] > boundaries[stream]) {
+    uint8_t flags = (uint8_t)((stream << HRX_GRAPH_ANALYSIS_NODE_STREAM_SHIFT) |
+                              (is_empty ? HRX_GRAPH_ANALYSIS_NODE_EMPTY : 0));
+    if (!is_empty && frontiers[position - start] > boundaries[stream]) {
       flags |= HRX_GRAPH_ANALYSIS_NODE_BARRIER_BEFORE;
       boundaries[stream] = position;
     }

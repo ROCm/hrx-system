@@ -517,7 +517,9 @@ static bool iree_hal_streaming_graph_partition_uses_kernarg_slab(
   for (uint32_t i = 0; i < partition->count; ++i) {
     const uint32_t index = schedule->order[partition->start_index + i];
     const uint8_t flags = schedule->flags[index];
-    if ((flags >> HRX_GRAPH_ANALYSIS_NODE_STREAM_SHIFT) != stream_index) {
+    if ((flags & HRX_GRAPH_ANALYSIS_NODE_KIND_MASK) ==
+            HRX_GRAPH_ANALYSIS_NODE_EMPTY ||
+        (flags >> HRX_GRAPH_ANALYSIS_NODE_STREAM_SHIFT) != stream_index) {
       continue;
     }
     if (index < slab->slot_count && slab->slots[index].byte_length > 0) {

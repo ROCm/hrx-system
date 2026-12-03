@@ -160,7 +160,9 @@ static iree_status_t hrx_graph_record_commands(
   for (uint32_t i = 0; iree_status_is_ok(status) && i < node_count; ++i) {
     const uint32_t index = schedule->order[node_start_index + i];
     const uint8_t flags = schedule->flags[index];
-    if ((flags >> HRX_GRAPH_ANALYSIS_NODE_STREAM_SHIFT) != stream_index) {
+    if ((flags & HRX_GRAPH_ANALYSIS_NODE_KIND_MASK) ==
+            HRX_GRAPH_ANALYSIS_NODE_EMPTY ||
+        (flags >> HRX_GRAPH_ANALYSIS_NODE_STREAM_SHIFT) != stream_index) {
       continue;
     }
     if (flags & HRX_GRAPH_ANALYSIS_NODE_BARRIER_BEFORE) {
