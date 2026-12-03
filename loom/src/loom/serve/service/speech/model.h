@@ -120,8 +120,8 @@ iree_status_t loom_serve_speech_load_free(loom_serve_speech_load_t* load);
 // that its new incarnation will read. Preparing a voice never runs again during
 // synthesis.
 //
-// Speech ABI3 supports portable completed takes. Cold speech_prepare_v3 adds
-// a positive maximum take size in bytes after voice_audio_capacity. Both voice
+// Speech ABI3 adds a maximum portable take size after voice_audio_capacity.
+// Zero disables take capture and replay and omits the take export. Both voice
 // capacities may be zero for built-in voices. Warm speech_prepare_request_v3
 // appends (references: buffer, history: buffer, return_take: i32) after speed.
 // When uploads are enabled, speech_prepare_voice_v3 takes an additional UTF-8
