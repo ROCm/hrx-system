@@ -3138,7 +3138,11 @@ HIPAPI hipError_t hipDeviceGetUuid(hipUUID* uuid, hipDevice_t dev) {
   if (!physical_identity ||
       !iree_all_bits_set(physical_identity->flags,
                          IREE_HAL_PHYSICAL_DEVICE_IDENTITY_FLAG_UUID)) {
-    HIP_RETURN_ERROR(hipErrorNotSupported);
+    // Match ROCm CLR on APUs without a hardware unique_id: succeed with a
+    // zeroed UUID rather than failing device enumeration in callers such as
+    // GROMACS that treat trailing zero bytes as "no UUID available".
+    memset(uuid->bytes, 0, sizeof(uuid->bytes));
+    HIP_RETURN_ERROR(hipSuccess);
   }
   iree_hip_copy_device_uuid(device, &physical_identity->uuid, uuid);
   HIP_RETURN_ERROR(hipSuccess);
