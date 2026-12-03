@@ -118,6 +118,8 @@ iree_status_t iree_hal_streaming_context_create(
   context->streams = NULL;
   context->stream_wait_frontier = NULL;
   context->event_record_timeline = (iree_hal_streaming_operation_timeline_t){0};
+  iree_atomic_store(&context->next_stream_queue_ordinal, 0,
+                    iree_memory_order_relaxed);
   context->event_record_queue = NULL;
   iree_slim_mutex_initialize(&context->event_record_mutex);
   context->transfer_queue = NULL;

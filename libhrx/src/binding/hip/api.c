@@ -11967,6 +11967,38 @@ HIPAPI hipError_t hipMemsetD32Async(hipDeviceptr_t dstDevice, int i, size_t N,
 //
 // See also: hipStreamCreateWithFlags, hipStreamCreateWithPriority,
 //           hipStreamDestroy, hipStreamSynchronize.
+static iree_hal_queue_t* iree_hip_select_normal_stream_queue(
+    iree_hal_streaming_context_t* context) {
+  const iree_hal_queue_family_t* family = iree_hal_queue_family(context->queue);
+  const iree_hal_queue_family_spec_t* spec = iree_hal_queue_family_spec(family);
+  if (!spec || spec->provisioned_queue_count <= 1) {
+    return context->queue;
+  }
+  const iree_hal_queue_family_ordinal_t family_ordinal =
+      iree_hal_queue_family_ordinal(family);
+  const iree_hal_queue_priority_t priority =
+      iree_hal_queue_priority(context->queue);
+  const iree_hal_queue_placement_t placement =
+      iree_hal_queue_placement(context->queue);
+  const iree_hal_queue_feature_flags_t features =
+      iree_hal_queue_features(context->queue);
+  const uint32_t step = iree_atomic_fetch_add(
+      &context->next_stream_queue_ordinal, 1, iree_memory_order_relaxed);
+  for (uint32_t attempt = 0; attempt < spec->provisioned_queue_count;
+       ++attempt) {
+    const uint32_t ordinal =
+        (1u + step + attempt) % (uint32_t)spec->provisioned_queue_count;
+    iree_hal_queue_t* candidate =
+        iree_hal_device_queue(context->device, family_ordinal, ordinal);
+    if (candidate && iree_hal_queue_priority(candidate) == priority &&
+        iree_hal_queue_placement(candidate) == placement &&
+        iree_hal_queue_features(candidate) == features) {
+      return candidate;
+    }
+  }
+  return context->queue;
+}
+
 HIPAPI hipError_t hipStreamCreate(hipStream_t* stream) {
   HIP_API_BEGIN();
   HIP_DEBUG_LOG("[HIP_API] hipStreamCreate(stream=%p)\n", (void*)stream);
@@ -11985,7 +12017,7 @@ HIPAPI hipError_t hipStreamCreate(hipStream_t* stream) {
   }
 
   iree_status_t status = iree_hip_stream_create(
-      context, context->queue, hipStreamDefault,
+      context, iree_hip_select_normal_stream_queue(context), hipStreamDefault,
       /*priority=*/0, iree_hal_semaphore_list_empty(), stream);
 
   hipError_t result = iree_status_to_hip_result(status);
@@ -12054,7 +12086,7 @@ HIPAPI hipError_t hipStreamCreateWithFlags(hipStream_t* stream,
   }
 
   iree_status_t status = iree_hip_stream_create(
-      context, context->queue, flags,
+      context, iree_hip_select_normal_stream_queue(context), flags,
       /*priority=*/0, iree_hal_semaphore_list_empty(), stream);
 
   hipError_t result = iree_status_to_hip_result(status);
@@ -12132,7 +12164,7 @@ HIPAPI hipError_t hipStreamCreateWithPriority(hipStream_t* stream,
       iree_hip_queue_family_select_priority(
           iree_hal_queue_family(context->queue), priority, &hip_priority);
   iree_hal_queue_t* acquired_queue = NULL;
-  iree_hal_queue_t* queue = context->queue;
+  iree_hal_queue_t* queue = NULL;
   iree_status_t status = iree_ok_status();
   if (queue_priority != IREE_HAL_QUEUE_PRIORITY_NORMAL) {
     iree_hal_queue_params_t queue_params;
@@ -12144,6 +12176,8 @@ HIPAPI hipError_t hipStreamCreateWithPriority(hipStream_t* stream,
     status = iree_hal_queue_acquire(iree_hal_queue_family(context->queue),
                                     &queue_params, &acquired_queue);
     queue = acquired_queue;
+  } else {
+    queue = iree_hip_select_normal_stream_queue(context);
   }
   if (iree_status_is_ok(status)) {
     status = iree_hip_stream_create(context, queue, flags, hip_priority,

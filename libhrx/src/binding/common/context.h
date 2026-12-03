@@ -198,6 +198,10 @@ struct iree_hal_streaming_context_t {
   // Dedicated mutex for stream list access.
   iree_slim_mutex_t stream_list_mutex;
 
+  // Round-robin counter for distributing explicit normal-priority streams
+  // across the device's provisioned compute queues.
+  iree_atomic_uint32_t next_stream_queue_ordinal;
+
   // Timeline covering context-wide event records submitted on behalf of this
   // context and every binding scheduling domain layered over it.
   iree_hal_streaming_operation_timeline_t event_record_timeline;
