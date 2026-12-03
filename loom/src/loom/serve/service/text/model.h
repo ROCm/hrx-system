@@ -305,6 +305,8 @@ typedef struct loom_serve_text_metrics_t {
 typedef struct loom_serve_text_pool_usage_t {
   // Number of positions in one indivisible cache page.
   iree_host_size_t block_size;
+  // Device bytes one cache page holds across every cache plane.
+  uint64_t page_bytes;
   // Total addressable positions in target and optional draft storage.
   iree_host_size_t capacity;
   // Positions in pages not owned by a row, checkpoint, prepared continuation,
@@ -690,6 +692,11 @@ iree_host_size_t loom_serve_text_row_pool_growth(
 // row's logical map; it belongs outside ordinary epoch scheduling.
 iree_host_size_t loom_serve_text_row_pool_reclaimable(
     const loom_serve_text_row_t* row);
+// Physical positions whose last owner is this endpoint, which a suspension
+// would release. Zero while suspended. Cold admission query walks the
+// endpoint's logical map.
+iree_host_size_t loom_serve_text_checkpoint_pool_reclaimable(
+    const loom_serve_text_checkpoint_t* checkpoint);
 // Source-declared maximum chunk accepted by row_prefill.
 iree_host_size_t loom_serve_text_model_prefill_capacity(
     const loom_serve_text_model_t* model);
@@ -854,6 +861,16 @@ iree_status_t loom_serve_text_checkpoint_load(
 // Retained host payload bytes, separate from device pool accounting. Warm
 // restore or release destroys the image. Resident endpoints report zero.
 iree_host_size_t loom_serve_text_checkpoint_suspended_bytes(
+    const loom_serve_text_checkpoint_t* checkpoint);
+
+// Whether a suspended endpoint's snapshot currently lives in the spill
+// directory rather than host memory. Resident endpoints report false.
+bool loom_serve_text_checkpoint_is_spilled(
+    const loom_serve_text_checkpoint_t* checkpoint);
+
+// Handle owners of this endpoint. More than one means another cache, pin or
+// live branch retains the same native state.
+iree_host_size_t loom_serve_text_checkpoint_references(
     const loom_serve_text_checkpoint_t* checkpoint);
 
 // Total host snapshot payload across unique native endpoints, independent of

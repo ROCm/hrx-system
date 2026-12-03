@@ -11,6 +11,7 @@
 #include <string.h>
 
 #include "iree/base/threading/mutex.h"
+#include "loom/serve/service/text/eviction.h"
 #include "loom/serve/service/text/pending_continuation.h"
 #include "loom/serve/service/text/reservation.h"
 #include "loom/serve/service/text/retention.h"
@@ -228,6 +229,26 @@ typedef enum loom_serve_text_admission_result_e {
   TEXT_ADMISSION_READY,
 } loom_serve_text_admission_result_t;
 
+// Parks the idle detached histories the eviction policy picks for this
+// request, which keeps their K/V where releasing the oldest would discard it.
+// Success without parking leaves every owner untouched and the caller to
+// release as before.
+static iree_status_t loom_serve_text_park_idle(
+    loom_serve_text_service_t* service,
+    const loom_serve_text_session_t* selected,
+    loom_serve_text_reserve_mode_t mode, iree_host_size_t extent,
+    bool* out_parked) {
+  IREE_RETURN_IF_ERROR(loom_serve_text_eviction_park(
+      &service->eviction, service->model, &service->cache,
+      service->pending.prepared.cached, selected->row, mode, extent,
+      &service->completion.frontier, out_parked));
+  if (!*out_parked) {
+    return iree_ok_status();
+  }
+  loom_serve_text_observe(service, "park");
+  return loom_serve_text_await_work(service, TEXT_WORK_PARK);
+}
+
 // Native ownership knows the source geometry and exact physical slab union;
 // the service only decides which idle histories may yield. Selected history,
 // named endpoints and active reservations remain protected on every denial.
@@ -249,6 +270,11 @@ static iree_status_t loom_serve_text_reclaim_idle(
     loom_runtime_execution_frontier_t frontier;
     loom_serve_text_pending_continuation_t* continuation =
         &service->pending.prepared.request->continuation;
+    loom_serve_text_eviction_wake_begin(
+        &service->eviction,
+        continuation->session ? continuation->reservation.checkpoint
+                              : checkpoint,
+        iree_time_now());
     status = continuation->session
                  ? loom_serve_text_reservation_submit(
                        &continuation->reservation, &admission, &frontier)
@@ -302,11 +328,18 @@ static iree_status_t loom_serve_text_reclaim_idle(
       break;
     }
     if (!loom_serve_text_prefix_cache_evict(&service->prefixes,
-                                            service->pending.prepared.prefix) &&
-        !loom_serve_text_session_cache_evict(
-            &service->cache, service->row_count, service->sessions, selected,
-            service->pending.prepared.cached, &service->telemetry)) {
-      break;
+                                            service->pending.prepared.prefix)) {
+      bool parked = false;
+      status = loom_serve_text_park_idle(service, selected, mode, reservation,
+                                         &parked);
+      if (!iree_status_is_ok(status) || parked) {
+        break;
+      }
+      if (!loom_serve_text_session_cache_evict(
+              &service->cache, service->row_count, service->sessions, selected,
+              service->pending.prepared.cached, &service->telemetry)) {
+        break;
+      }
     }
     service->pool.trim.pending = true;
   }
@@ -389,12 +422,32 @@ static iree_status_t loom_serve_text_prepare_admission(void* user_data) {
                       : LOOM_SERVE_TEXT_SHARD_ROW_NONE);
 }
 
+// The detached history a request continues. A parked one that recomputing
+// beats is released here, before any input is prepared against it, so the
+// request prefills in full instead of waking it.
+static loom_serve_text_session_cache_entry_t* loom_serve_text_select_cached(
+    loom_serve_text_service_t* service,
+    const loom_serve_text_pending_request_t* pending) {
+  loom_serve_text_session_cache_entry_t* cached =
+      loom_serve_text_session_cache_find(&service->cache, pending->name);
+  if (!cached || cached->endpoint.pending || pending->checkpoint ||
+      !loom_serve_text_eviction_recomputes_entry(&service->eviction, cached)) {
+    return cached;
+  }
+  loom_serve_text_session_cache_release(&service->cache, cached,
+                                        &service->telemetry);
+  service->pool.trim.pending = true;
+  return NULL;
+}
+
 // The owner lends idle rows and the selected request's host storage. A running
 // epoch owns active rows and independent transfer buffers; its completion
-// remains unconsumed until this job releases the shared model invocation.
+// remains unconsumed until this job releases the shared model invocation. A
+// suspension in flight holds detached histories no request may borrow yet.
 static bool loom_serve_text_begin_preparation_at(
     loom_serve_text_service_t* service, iree_host_size_t index) {
-  if (!service->pending.count || service->pending.prepared.session) {
+  if (!service->pending.count || service->pending.prepared.session ||
+      service->completion.work == TEXT_WORK_PARK) {
     return false;
   }
   loom_serve_text_pending_request_t* pending = service->pending.values[index];
@@ -434,7 +487,7 @@ static bool loom_serve_text_begin_preparation_at(
   service->pending.prepared.index = index;
   service->pending.prepared.session = session;
   service->pending.prepared.cached =
-      loom_serve_text_session_cache_find(&service->cache, pending->name);
+      loom_serve_text_select_cached(service, pending);
   const loom_serve_text_input_prefix_t prefix =
       loom_serve_text_pending_queue_prefix(&service->pending, session);
   const bool current =
@@ -699,6 +752,7 @@ static iree_status_t loom_serve_text_admit_request(
     loom_serve_text_pending_cancel(service, service->pending.prepared.index);
     return iree_ok_status();
   }
+  loom_serve_text_eviction_wake_end(&service->eviction, iree_time_now());
   // Detach obsolete media loans before moving request ownership to the row.
   loom_serve_text_media_projector_cancel(service->projector, pending->media);
   if (service->pending.prepared.prefix) {

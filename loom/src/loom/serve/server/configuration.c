@@ -402,8 +402,78 @@ typedef enum loom_serve_model_definition_field_e {
   DEFINITION_SPILL_DIRECTORY,
   DEFINITION_SPILL_RAM_PERCENT,
   DEFINITION_SPILL_RAM_BYTES,
+  DEFINITION_SPILL_MIN_RESIDENCY_MS,
+  DEFINITION_SPILL_RECENCY_WEIGHT,
+  DEFINITION_SPILL_ESTIMATE_ALPHA_PERCENT,
+  DEFINITION_SPILL_RAM_BYTES_PER_SECOND,
+  DEFINITION_SPILL_DISK_BYTES_PER_SECOND,
+  DEFINITION_SPILL_PREFILL_TOKENS_PER_SECOND,
   DEFINITION_NONSPECIAL_TOKENS,
 } loom_serve_model_definition_field_t;
+
+static iree_status_t loom_serve_model_configuration_scaled(
+    const loom_serve_model_configuration_field_t* field, uint64_t minimum,
+    uint64_t maximum, double scale, double* value) {
+  if (!field->value.data) {
+    return iree_ok_status();
+  }
+  iree_host_size_t number = 0;
+  IREE_RETURN_IF_ERROR(
+      loom_serve_model_configuration_size(field, minimum, maximum, &number));
+  *value = (double)number * scale;
+  return iree_ok_status();
+}
+
+// Authored values replace the policy defaults already in text. Any of them
+// marks the deployment as tuned, which a tensor-parallel ring refuses at
+// registration, and all of them need the spill directory the policy serves.
+static iree_status_t loom_serve_model_configuration_spill_policy(
+    const loom_serve_model_configuration_field_t* fields,
+    loom_serve_text_configuration_t* text) {
+  const loom_serve_model_definition_field_t keys[] = {
+      DEFINITION_SPILL_MIN_RESIDENCY_MS,
+      DEFINITION_SPILL_RECENCY_WEIGHT,
+      DEFINITION_SPILL_ESTIMATE_ALPHA_PERCENT,
+      DEFINITION_SPILL_RAM_BYTES_PER_SECOND,
+      DEFINITION_SPILL_DISK_BYTES_PER_SECOND,
+      DEFINITION_SPILL_PREFILL_TOKENS_PER_SECOND,
+  };
+  for (iree_host_size_t i = 0; i < IREE_ARRAYSIZE(keys); ++i) {
+    text->spill_policy_set |= fields[keys[i]].value.data != NULL;
+  }
+  if (text->spill_policy_set &&
+      !fields[DEFINITION_SPILL_DIRECTORY].value.data) {
+    return iree_make_status(
+        IREE_STATUS_INVALID_ARGUMENT,
+        "model fields 'spill_min_residency_ms', 'spill_recency_weight', "
+        "'spill_estimate_alpha_percent', 'spill_ram_bytes_per_second', "
+        "'spill_disk_bytes_per_second' and 'spill_prefill_tokens_per_second' "
+        "require 'spill_directory'");
+  }
+  double min_residency_ns = (double)text->spill_policy.min_residency_ns;
+  IREE_RETURN_IF_ERROR(loom_serve_model_configuration_scaled(
+      &fields[DEFINITION_SPILL_MIN_RESIDENCY_MS], 0, UINT64_C(3600000), 1e6,
+      &min_residency_ns));
+  text->spill_policy.min_residency_ns = (int64_t)min_residency_ns;
+  IREE_RETURN_IF_ERROR(loom_serve_model_configuration_scaled(
+      &fields[DEFINITION_SPILL_RECENCY_WEIGHT], 0, UINT64_C(1000000), 1.0,
+      &text->spill_policy.recency_weight));
+  IREE_RETURN_IF_ERROR(loom_serve_model_configuration_scaled(
+      &fields[DEFINITION_SPILL_ESTIMATE_ALPHA_PERCENT], 1, 100, 0.01,
+      &text->spill_policy.estimate_alpha));
+  IREE_RETURN_IF_ERROR(loom_serve_model_configuration_scaled(
+      &fields[DEFINITION_SPILL_RAM_BYTES_PER_SECOND], 1,
+      UINT64_C(1000000000000000), 1.0,
+      &text->spill_estimates.ram_bytes_per_second));
+  IREE_RETURN_IF_ERROR(loom_serve_model_configuration_scaled(
+      &fields[DEFINITION_SPILL_DISK_BYTES_PER_SECOND], 1,
+      UINT64_C(1000000000000000), 1.0,
+      &text->spill_estimates.disk_bytes_per_second));
+  return loom_serve_model_configuration_scaled(
+      &fields[DEFINITION_SPILL_PREFILL_TOKENS_PER_SECOND], 1,
+      UINT64_C(1000000000), 1.0,
+      &text->spill_estimates.prefill_tokens_per_second);
+}
 
 static iree_status_t loom_serve_model_configuration_text(
     const loom_serve_model_configuration_field_t* fields, bool encodes,
@@ -420,7 +490,9 @@ static iree_status_t loom_serve_model_configuration_text(
       .cache_target_bytes = IREE_HOST_SIZE_MAX,
       .max_tokens = encodes ? 0 : 512,
       .continuation_epochs = 1,
-      .spill_ram_percent = LOOM_SERVE_TEXT_SPILL_RAM_PERCENT_DEFAULT};
+      .spill_ram_percent = LOOM_SERVE_TEXT_SPILL_RAM_PERCENT_DEFAULT,
+      .spill_policy = loom_runtime_spill_policy_default_options(),
+      .spill_estimates = loom_runtime_spill_default_estimates()};
   if (!card) {
     IREE_RETURN_IF_ERROR(loom_serve_model_configuration_string(
         &fields[DEFINITION_WEIGHTS], host_allocator, &text->weights));
@@ -505,6 +577,8 @@ static iree_status_t loom_serve_model_configuration_text(
       &spill_ram_bytes));
   text->spill_ram_bytes = spill_ram_bytes;
   text->spill_ram_bytes_set = fields[DEFINITION_SPILL_RAM_BYTES].value.data;
+  IREE_RETURN_IF_ERROR(
+      loom_serve_model_configuration_spill_policy(fields, text));
   if (!pending && (text->prefill_capacity < text->draft_depth + 1 ||
                    (text->continuation_epochs == 2 && !text->draft_depth))) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
@@ -647,6 +721,24 @@ static iree_status_t loom_serve_model_configuration_definition_parse(
       [DEFINITION_SPILL_RAM_BYTES] = {"spill_ram_bytes",
                                       IREE_JSON_VALUE_TYPE_NUMBER,
                                       .kinds = retained_kinds},
+      [DEFINITION_SPILL_MIN_RESIDENCY_MS] = {"spill_min_residency_ms",
+                                             IREE_JSON_VALUE_TYPE_NUMBER,
+                                             .kinds = retained_kinds},
+      [DEFINITION_SPILL_RECENCY_WEIGHT] = {"spill_recency_weight",
+                                           IREE_JSON_VALUE_TYPE_NUMBER,
+                                           .kinds = retained_kinds},
+      [DEFINITION_SPILL_ESTIMATE_ALPHA_PERCENT] =
+          {"spill_estimate_alpha_percent", IREE_JSON_VALUE_TYPE_NUMBER,
+           .kinds = retained_kinds},
+      [DEFINITION_SPILL_RAM_BYTES_PER_SECOND] = {"spill_ram_bytes_per_second",
+                                                 IREE_JSON_VALUE_TYPE_NUMBER,
+                                                 .kinds = retained_kinds},
+      [DEFINITION_SPILL_DISK_BYTES_PER_SECOND] = {"spill_disk_bytes_per_second",
+                                                  IREE_JSON_VALUE_TYPE_NUMBER,
+                                                  .kinds = retained_kinds},
+      [DEFINITION_SPILL_PREFILL_TOKENS_PER_SECOND] =
+          {"spill_prefill_tokens_per_second", IREE_JSON_VALUE_TYPE_NUMBER,
+           .kinds = retained_kinds},
       [DEFINITION_NONSPECIAL_TOKENS] = {"nonspecial_tokens",
                                         IREE_JSON_VALUE_TYPE_ARRAY,
                                         .kinds =

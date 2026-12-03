@@ -7,6 +7,7 @@
 #ifndef LOOM_SERVE_SERVICE_TEXT_SERVICE_H_
 #define LOOM_SERVE_SERVICE_TEXT_SERVICE_H_
 
+#include "loom/runtime/storage/spill_policy.h"
 #include "loom/serve/service/service.h"
 #include "loom/serve/service/text/checkpoint_control.h"
 #include "loom/serve/service/text/model.h"
@@ -52,6 +53,13 @@ typedef struct loom_serve_text_service_options_t {
   // Exact intermediate token prefixes shared across sessions; zero disables.
   // Native endpoints are reserved separately from idle histories/explicit pins.
   iree_host_size_t prefix_cache_capacity;
+  // Tunables of the size-aware choice of which idle detached histories to park
+  // under pool pressure and whether to wake or recompute a parked one, or NULL
+  // for the policy defaults. Borrowed only during creation. Inert unless the
+  // model parks into a snapshot store on elastic backing, and always inert on a
+  // shard of a ring, whose peers would park different histories.
+  const loom_runtime_spill_policy_options_t* spill_policy;
+  const loom_runtime_spill_estimates_t* spill_estimates;
   // Reporting interval in nanoseconds; zero disables periodic heartbeats.
   iree_duration_t heartbeat_interval;
   // Execution choice; the planner and HTTP lifecycle are shared by all modes.
@@ -158,10 +166,13 @@ iree_status_t loom_serve_text_service_try_open_mirror(
 // row must be recycled. They resume automatically without a checkpoint header,
 // preserving session accounting. LRU eviction yields to the shared pool budget.
 // Explicit pins and the current preparation/reservation borrower remain
-// protected. Image requests retain their exact logical text continuation
-// before projection, without activating language parameters. The destination
-// row and source history remain protected through projection and admission;
-// cancellation returns the prepared plan. Other parked inputs retain host
+// protected. With a spill store on elastic backing, pool pressure first parks
+// the idle detached histories the size-aware spill policy picks, and a request
+// returning to a parked history wakes it unless recomputing is strictly
+// cheaper; rows and shards of a ring never park. Image requests retain their
+// exact logical text continuation before projection, without activating
+// language parameters. The destination row and source history remain protected
+// through projection and admission; cancellation returns the prepared plan. Other parked inputs retain host
 // tokens; idle history eviction invalidates their suffix and requires fresh
 // preparation. Unchanged capacity retries never tokenize again.
 // POST/DELETE /v1/checkpoints/NAME pin an idle completed X-Loom-Session or

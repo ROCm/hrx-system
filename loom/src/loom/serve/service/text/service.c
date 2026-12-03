@@ -85,6 +85,7 @@ static void loom_serve_text_request_release(
                                        session->request.ring_sequence,
                                        service->shard.index);
   }
+  session->lifetime.last_active_time = iree_time_now();
   loom_serve_text_session_release_request(session);
 }
 
@@ -142,6 +143,11 @@ static void loom_serve_text_request_finish(loom_serve_text_service_t* service,
                                             : LOOM_SERVICE_TELEMETRY_COMPLETED);
   const loom_serve_text_consumer_t consumer = session->request.consumer;
   const iree_status_code_t code = session->request.diagnostic.code;
+  if (session->request.first_token_time) {
+    loom_serve_text_eviction_observe_prefill(
+        &service->eviction, session->request.input.count,
+        session->request.first_token_time - session->request.start_time);
+  }
   loom_serve_text_request_release(service, session);
   consumer.vtable->end(consumer.self, true, code);
 }
@@ -1038,12 +1044,25 @@ void loom_serve_text_service_free(loom_serve_text_service_t* service,
   loom_serve_text_pending_queue_deinitialize(&service->pending);
   loom_serve_text_input_count_deinitialize(&service->input_counts);
   loom_serve_text_checkpoint_registry_deinitialize(&service->checkpoints);
+  loom_serve_text_eviction_deinitialize(&service->eviction);
   loom_serve_text_session_cache_deinitialize(&service->cache);
   loom_serve_text_prefix_cache_deinitialize(&service->prefixes);
   loom_serve_text_epoch_deinitialize(&service->epoch);
   loom_serve_text_heartbeat_deinitialize(&service->heartbeat);
   loom_serve_text_telemetry_deinitialize(&service->telemetry);
   iree_allocator_free_aligned(host_allocator, service);
+}
+
+// Parking needs a cache to park from, a snapshot store and elastic backing to
+// park into, and a shard that chooses alone.
+static bool loom_serve_text_service_parks(
+    const loom_serve_text_service_t* service) {
+  loom_runtime_snapshot_store_stats_t stats;
+  return service->cache.capacity &&
+         !loom_serve_text_shard_is_ringed(&service->shard) &&
+         loom_serve_text_model_spill_stats(service->model, &stats) &&
+         loom_serve_text_model_memory_statistics(service->model)
+                 .reserved_bytes != 0;
 }
 
 iree_status_t loom_serve_text_service_allocate(
@@ -1163,6 +1182,13 @@ iree_status_t loom_serve_text_service_allocate(
   if (iree_status_is_ok(status)) {
     status =
         loom_serve_text_service_initialize(service, options->row_count, stream);
+  }
+  if (iree_status_is_ok(status)) {
+    status = loom_serve_text_eviction_initialize(
+        options->spill_policy, options->spill_estimates,
+        loom_serve_text_service_parks(service) ? service->cache.capacity + 1
+                                               : 0,
+        host_allocator, &service->eviction);
   }
   if (iree_status_is_ok(status)) {
     status = loom_service_execution_reconfiguration_allocate(
@@ -1339,6 +1365,10 @@ static iree_status_t loom_serve_text_advance_work(
         break;
       case TEXT_WORK_EPOCH:
         status = loom_serve_text_complete_epoch(service, flags);
+        break;
+      case TEXT_WORK_PARK:
+        loom_serve_text_eviction_complete_park(&service->eviction);
+        service->pool.trim.pending = true;
         break;
       case TEXT_WORK_CHECKPOINT:
         status = loom_serve_text_checkpoint_request_complete(

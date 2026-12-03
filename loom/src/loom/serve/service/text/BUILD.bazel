@@ -242,6 +242,7 @@ loom_cc_library(
     testonly = True,
     srcs = [
         "checkpoint_test.cc",
+        "parking_service_test.cc",
         "reservation_test.cc",
         "retention_test.cc",
         "state_reservation_test.cc",
@@ -255,6 +256,7 @@ loom_cc_library(
         "//loom/src/loom/runtime/execution",
         "//loom/src/loom/runtime/host",
         "//loom/src/loom/runtime/storage:memory",
+        "//loom/src/loom/runtime/storage:spill_policy",
         "//loom/src/loom/runtime/testing:device",
         "//loom/src/loom/runtime/testing:native_allocator",
         "//runtime/src/iree/base",
@@ -1153,6 +1155,31 @@ loom_cc_library(
 )
 
 loom_cc_library(
+    name = "eviction",
+    srcs = ["eviction.c"],
+    hdrs = ["eviction.h"],
+    visibility = ["//visibility:private"],
+    deps = [
+        ":model",
+        ":session_cache",
+        "//loom/src/loom/runtime/execution",
+        "//loom/src/loom/runtime/storage:spill_policy",
+        "//runtime/src/iree/base",
+    ],
+)
+
+loom_cc_test(
+    name = "eviction_test",
+    srcs = ["eviction_test.cc"],
+    deps = [
+        ":eviction",
+        "//loom/src/loom/runtime/storage:spill_policy",
+        "//runtime/src/iree/testing:gtest",
+        "//runtime/src/iree/testing:gtest_main",
+    ],
+)
+
+loom_cc_library(
     name = "prefix_cache",
     srcs = ["prefix_cache.c"],
     hdrs = ["prefix_cache.h"],
@@ -1419,6 +1446,7 @@ loom_cc_library(
         ":checkpoint_request",
         ":consumer",
         ":epoch",
+        ":eviction",
         ":heartbeat",
         ":http",
         ":input",
@@ -1446,6 +1474,7 @@ loom_cc_library(
         "//loom/src/loom/runtime/host",
         "//loom/src/loom/runtime/host:readiness",
         "//loom/src/loom/runtime/host:timer",
+        "//loom/src/loom/runtime/storage:spill_policy",
         "//loom/src/loom/runtime/telemetry:sample",
         "//loom/src/loom/runtime/telemetry:stream",
         "//loom/src/loom/serve/media:image_codec",

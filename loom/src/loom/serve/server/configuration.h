@@ -11,6 +11,7 @@
 #include "loom/runtime/program/sources.h"
 #include "loom/runtime/program/variant_pool.h"
 #include "loom/runtime/storage/snapshot.h"
+#include "loom/runtime/storage/spill_policy.h"
 #include "loom/service/kind.h"
 
 #ifdef __cplusplus
@@ -83,6 +84,13 @@ typedef struct loom_serve_text_configuration_t {
   // Explicit RAM budget in bytes; overrides spill_ram_percent when set.
   uint64_t spill_ram_bytes;
   bool spill_ram_bytes_set;
+  // Which idle detached histories to park under pool pressure and when to
+  // wake rather than recompute a parked one. Policy defaults until authored,
+  // and only meaningful with spill_directory.
+  loom_runtime_spill_policy_options_t spill_policy;
+  loom_runtime_spill_estimates_t spill_estimates;
+  // Whether any of the above was authored, which a ring refuses.
+  bool spill_policy_set;
   // Soft additional initial storage target for automatic counts, in bytes.
   // IREE_HOST_SIZE_MAX selects the default from the configured device budget.
   // Zero disables automatic counts without altering explicit endpoint counts.

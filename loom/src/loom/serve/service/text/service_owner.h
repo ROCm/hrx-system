@@ -12,6 +12,7 @@
 #include "loom/runtime/host/readiness.h"
 #include "loom/serve/service/text/checkpoint_request.h"
 #include "loom/serve/service/text/epoch.h"
+#include "loom/serve/service/text/eviction.h"
 #include "loom/serve/service/text/heartbeat.h"
 #include "loom/serve/service/text/input_count.h"
 #include "loom/serve/service/text/pending_queue.h"
@@ -33,6 +34,8 @@ typedef enum loom_serve_text_work_e {
   TEXT_WORK_RETAIN,
   TEXT_WORK_PREFIX,
   TEXT_WORK_GROW,
+  // Suspension of idle detached histories chosen to make room for admission.
+  TEXT_WORK_PARK,
 } loom_serve_text_work_t;
 
 // Exclusive host/VM borrow; input preparation may overlap an accepted epoch.
@@ -137,6 +140,9 @@ struct loom_serve_text_service_t {
   loom_serve_text_checkpoint_registry_t checkpoints;
   // Evictable idle histories, independent of execution rows and explicit pins.
   loom_serve_text_session_cache_t cache;
+  // Size-aware parking of those histories under pool pressure; off unless the
+  // model parks into a snapshot store.
+  loom_serve_text_eviction_t eviction;
   // Shared consumed-token frontiers, independent of completed chat histories.
   loom_serve_text_prefix_cache_t prefixes;
   // Shared CPU encoding scratch, copied into consumer-owned staged output.

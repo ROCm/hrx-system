@@ -15,6 +15,7 @@
 #include "iree/testing/status_matchers.h"
 #include "iree/testing/temp_file.h"
 #include "loom/model/card.h"
+#include "loom/runtime/storage/spill_policy.h"
 
 namespace {
 
@@ -456,6 +457,55 @@ TEST_F(SpillConfigurationTest, RamBudgetWithoutDirectoryNamesBothKeys) {
     EXPECT_NE(message.find("spill_ram_bytes"), std::string::npos);
     EXPECT_NE(message.find("spill_directory"), std::string::npos);
   }
+}
+
+TEST_F(SpillConfigurationTest, EvictionTunablesDefaultToThePolicyDefaults) {
+  IREE_ASSERT_OK(Parse(Text(Fields())));
+  const auto policy = loom_runtime_spill_policy_default_options();
+  const auto estimates = loom_runtime_spill_default_estimates();
+  EXPECT_FALSE(model_.text.spill_policy_set);
+  EXPECT_EQ(model_.text.spill_policy.recency_weight, policy.recency_weight);
+  EXPECT_EQ(model_.text.spill_policy.min_residency_ns, policy.min_residency_ns);
+  EXPECT_EQ(model_.text.spill_policy.estimate_alpha, policy.estimate_alpha);
+  EXPECT_EQ(model_.text.spill_estimates.ram_bytes_per_second,
+            estimates.ram_bytes_per_second);
+  EXPECT_EQ(model_.text.spill_estimates.disk_bytes_per_second,
+            estimates.disk_bytes_per_second);
+  EXPECT_EQ(model_.text.spill_estimates.prefill_tokens_per_second,
+            estimates.prefill_tokens_per_second);
+}
+
+TEST_F(SpillConfigurationTest, AuthoredEvictionTunablesReplaceTheDefaults) {
+  IREE_ASSERT_OK(Parse(Text(Fields(
+      R"(,"spill_min_residency_ms":500,"spill_recency_weight":8,)"
+      R"("spill_estimate_alpha_percent":50,"spill_ram_bytes_per_second":2000,)"
+      R"("spill_disk_bytes_per_second":300,"spill_prefill_tokens_per_second":40)"))));
+  EXPECT_TRUE(model_.text.spill_policy_set);
+  EXPECT_EQ(model_.text.spill_policy.min_residency_ns, 500000000);
+  EXPECT_EQ(model_.text.spill_policy.recency_weight, 8.0);
+  EXPECT_EQ(model_.text.spill_policy.estimate_alpha, 0.5);
+  EXPECT_EQ(model_.text.spill_estimates.ram_bytes_per_second, 2000.0);
+  EXPECT_EQ(model_.text.spill_estimates.disk_bytes_per_second, 300.0);
+  EXPECT_EQ(model_.text.spill_estimates.prefill_tokens_per_second, 40.0);
+}
+
+TEST_F(SpillConfigurationTest, EvictionTunablesOutsideTheirRangeAreRejected) {
+  for (const char* field : {R"(,"spill_estimate_alpha_percent":0)",
+                            R"(,"spill_estimate_alpha_percent":101)",
+                            R"(,"spill_ram_bytes_per_second":0)",
+                            R"(,"spill_disk_bytes_per_second":0)",
+                            R"(,"spill_prefill_tokens_per_second":0)",
+                            R"(,"spill_min_residency_ms":3600001)"}) {
+    IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                          Parse(Text(Fields(field))));
+  }
+}
+
+TEST_F(SpillConfigurationTest, EvictionTunablesWithoutDirectoryAreRejected) {
+  const iree::Status status =
+      iree::Status(Parse(Text(R"(,"spill_prefill_tokens_per_second":100)")));
+  EXPECT_EQ(status.code(), iree::StatusCode::kInvalidArgument);
+  EXPECT_NE(status.ToString().find("spill_directory"), std::string::npos);
 }
 
 TEST_F(SpillConfigurationTest, WithoutDirectoryNothingIsResolvedOrChecked) {

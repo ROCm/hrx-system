@@ -248,7 +248,48 @@ Tier accounting (bytes and counts per tier, spills, restores, spill failures,
 the effective RAM budget and the host memory it was derived from) is available
 from `loom_serve_text_model_spill_stats`.
 
-[`spill_policy`](../runtime/storage/spill_policy.h) also holds pure policies for
-choosing device-resident victims to make room, anti-thrash residency, and the
-restore-versus-recompute decision. They are tested but not yet called by the
-serving path.
+### Parking and waking under pressure
+
+With `spill_directory` set, the service uses the pure
+[`spill_policy`](../runtime/storage/spill_policy.h) at two points of admission.
+Both apply to the detached histories of the session cache and need elastic
+backing; without either, admission releases the oldest idle history as before.
+
+- When a request or a wake does not fit the logical pool, the policy picks which
+  idle detached histories to park instead of releasing them. It takes the
+  cheaper of the least recently active histories that cover the shortfall and
+  the smallest single history that covers it, where a history costs its bytes
+  times `1 + recency_weight / (1 + idle seconds)`. Equal costs go to the lowest
+  cache record. Parking goes through checkpoint suspension, so the snapshot
+  lands in RAM first and moves to disk under the RAM budget. A history is never
+  parked while a queued request borrows it, while another owner such as an
+  explicit pin or a live branch shares its native state, or within
+  `spill_min_residency_ms` of its last admission. If the eligible histories
+  cannot cover the shortfall nothing is parked and admission continues exactly
+  as before, including releasing the oldest idle history.
+- When a request returns to a parked history, waking it costs its bytes over the
+  tier's bandwidth plus the tier's latency, and recomputing it costs its
+  positions over the prefill rate. The history is released and the request
+  prefills in full only when recomputing is strictly cheaper.
+
+The bandwidth of each tier is an exponentially weighted average of measured
+wakes, timed from submitting the restore to the reservation completing, and the
+prefill rate is the same average over completed requests, timed from admission
+to first output. The keys below only set the starting estimates and weights.
+
+- `spill_min_residency_ms`: 0-3600000, default 2000. A history admitted more
+  recently than this is not parked, so two large contexts cannot park each other
+  in a loop.
+- `spill_recency_weight`: 0-1000000, default 4.
+- `spill_estimate_alpha_percent`: 1-100, default 20. Weight of a new
+  measurement.
+- `spill_ram_bytes_per_second`: default 10000000000. Initial RAM wake estimate.
+- `spill_disk_bytes_per_second`: default 1000000000. Initial disk wake estimate.
+- `spill_prefill_tokens_per_second`: default 5000. Initial recompute estimate.
+
+The defaults are assumptions rather than measurements. Setting any of these keys
+without `spill_directory` is a configuration error. Parking is never used by a
+shard of a tensor-parallel ring: each shard would choose by its own clock and
+park a different history, and a ring has to keep every shard's rows in step.
+Registration therefore rejects these keys on a ring, and a ring that sets only
+`spill_directory` keeps releasing the oldest idle history.

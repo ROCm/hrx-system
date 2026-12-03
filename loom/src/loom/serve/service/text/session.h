@@ -46,6 +46,12 @@ typedef struct loom_serve_text_session_lifetime_t {
   uint32_t position;
   // Last admitted request serial, also the idle-session LRU ordering key.
   uint64_t serial;
+  // Monotonic time the last request was admitted, including a wake from a
+  // parked endpoint. Zero before first admission.
+  iree_time_t admitted_time;
+  // Monotonic time the last request admitted or finished. Zero before first
+  // admission.
+  iree_time_t last_active_time;
   // ID assigned by the first admitted request; zero before first admission.
   uint64_t id;
   // Cumulative work across retained continuations, independent of log

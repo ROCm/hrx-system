@@ -1134,6 +1134,7 @@ loom_serve_text_pool_usage_t loom_serve_text_model_pool_usage(
       model->state.cache.pool.capacity - model->state.cache.pool.available;
   loom_serve_text_pool_usage_t usage = {
       .block_size = model->state.storage.block_size,
+      .page_bytes = model->state.storage.page_bytes,
       .capacity = model->state.cache.capacity,
       .available =
           model->state.cache.capacity -
