@@ -147,8 +147,21 @@ static iree_status_t iree_hal_streaming_graph_update_dependencies_match(
 static bool iree_hal_streaming_graph_memcpy_update_is_compatible(
     const iree_hal_streaming_graph_memcpy_node_attrs_t* old_attrs,
     const iree_hal_streaming_graph_memcpy_node_attrs_t* new_attrs) {
-  return old_attrs->hip_kind == new_attrs->hip_kind &&
-         old_attrs->command.copy.strided == new_attrs->command.copy.strided &&
+  if (old_attrs->hip_kind != new_attrs->hip_kind) {
+    return false;
+  }
+  // 1D linear copies may change byte length on update (matching
+  // hipGraphExecMemcpyNodeSetParams and CUDA/HIP graph update rules).
+  const bool old_is_1d = !old_attrs->command.copy.strided &&
+                         old_attrs->command.row_count == 1 &&
+                         old_attrs->command.slice_count == 1;
+  const bool new_is_1d = !new_attrs->command.copy.strided &&
+                         new_attrs->command.row_count == 1 &&
+                         new_attrs->command.slice_count == 1;
+  if (old_is_1d && new_is_1d) {
+    return true;
+  }
+  return old_attrs->command.copy.strided == new_attrs->command.copy.strided &&
          old_attrs->command.copy.length == new_attrs->command.copy.length &&
          old_attrs->command.row_count == new_attrs->command.row_count &&
          old_attrs->command.slice_count == new_attrs->command.slice_count &&
@@ -174,6 +187,13 @@ static bool iree_hal_streaming_graph_memcpy_update_is_compatible(
 static bool iree_hal_streaming_graph_memset_update_is_compatible(
     const iree_hal_streaming_graph_memset_node_attrs_t* old_attrs,
     const iree_hal_streaming_graph_memset_node_attrs_t* new_attrs) {
+  // 1D fills may change byte length or element size on update (matching
+  // hipGraphExecMemsetNodeSetParams and CUDA/HIP graph update rules).
+  const bool old_is_2d = old_attrs->command.row_count != 1;
+  const bool new_is_2d = new_attrs->command.row_count != 1;
+  if (!old_is_2d && !new_is_2d) {
+    return true;
+  }
   return old_attrs->command.fill.pattern_size ==
              new_attrs->command.fill.pattern_size &&
          old_attrs->command.fill.target.length ==
