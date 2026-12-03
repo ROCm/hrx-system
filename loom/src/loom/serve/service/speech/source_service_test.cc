@@ -1150,7 +1150,7 @@ class SourceVoiceServiceTest : public SourceSpeechServiceTest {
         &model_);
     IREE_ASSERT_OK(status);
     generator_ = loom_serve_speech_model_generator(model_);
-    EXPECT_EQ(generator_.voice_capacity, 2u);
+    EXPECT_EQ(generator_.legacy_voice_capacity, 2u);
     ASSERT_NO_FATAL_FAILURE(StartManual());
   }
 

@@ -16,38 +16,21 @@
 #include "loom/serve/service/speech/http.h"
 #include "loom/serve/service/speech/stream.h"
 #include "loom/serve/service/speech/voice_http.h"
+#include "loom/serve/service/speech/voice_registry.h"
 #include "loom/service/kind.h"
 #include "loom/service/telemetry/latency.h"
 #include "loom/service/telemetry/record.h"
 #include "loom/service/telemetry/tracing.h"
-
-typedef enum loom_serve_speech_voice_phase_e {
-  SPEECH_VOICE_EMPTY = 0,
-  SPEECH_VOICE_PREPARING,
-  SPEECH_VOICE_READY,
-  SPEECH_VOICE_REMOVED,
-} loom_serve_speech_voice_phase_t;
-
-typedef struct loom_serve_speech_voice_slot_t {
-  // Owned identifier; a removed incarnation no longer participates in lookup.
-  iree_string_view_t id;
-  // Publication and retirement state, mutated only by the service owner.
-  loom_serve_speech_voice_phase_t phase;
-  // Accepted uploads/synthesis requests retaining this exact slot incarnation.
-  iree_host_size_t references;
-  // Immutable model-owned facts, published by CPU preparation after task join.
-  void* prepared;
-} loom_serve_speech_voice_slot_t;
 
 typedef struct loom_serve_speech_job_t {
   // Monotonic request identity within this registration.
   uint64_t id;
   // Receipt time retained across queueing, execution and retirement.
   iree_time_t arrival_time;
-  // An upload creates the captured slot; synthesis reads an already-ready slot.
+  // An upload owns enrollment; synthesis holds a published voice.
   bool uploading;
-  // Captured slot incarnation, retained through queued and accepted work.
-  loom_serve_speech_voice_slot_t* voice;
+  // Captured registration retained through queued and accepted work.
+  loom_serve_speech_voice_t* voice;
   union {
     // Owned synthesis input retained through CPU preparation.
     loom_serve_speech_request_t request;
@@ -142,8 +125,8 @@ struct loom_serve_speech_service_t {
   iree_status_t status;
   // Terminal failure retained for request results on subsequent draining turns.
   iree_status_t failure;
-  // Bounded voice identities; removed slots survive while requests retain them.
-  loom_serve_speech_voice_slot_t* voices;
+  // Voice names are independent of the number of live numerical rows.
+  loom_serve_speech_voice_registry_t voices;
   // Stable source-capacity slots, independent of output consumer ownership.
   loom_serve_speech_row_t* rows;
   // Occupied host slots, including queued and unadmitted requests.
@@ -215,94 +198,9 @@ struct loom_serve_speech_service_t {
   } telemetry;
 };
 
-static loom_serve_speech_voice_slot_t* loom_serve_speech_voice_find(
-    loom_serve_speech_service_t* service, iree_string_view_t id) {
-  for (iree_host_size_t i = 0; i < service->generator.voice_capacity; ++i) {
-    loom_serve_speech_voice_slot_t* slot = &service->voices[i];
-    if ((slot->phase == SPEECH_VOICE_PREPARING ||
-         slot->phase == SPEECH_VOICE_READY) &&
-        iree_string_view_equal(slot->id, id)) {
-      return slot;
-    }
-  }
-  return NULL;
-}
-
-static void loom_serve_speech_voice_collect(
-    loom_serve_speech_service_t* service,
-    loom_serve_speech_voice_slot_t* slot) {
-  if (slot->phase == SPEECH_VOICE_REMOVED && !slot->references) {
-    if (slot->prepared) {
-      service->generator.release_voice(service->generator.self, slot->prepared);
-    }
-    iree_allocator_free(service->host_allocator, (void*)slot->id.data);
-    *slot = (loom_serve_speech_voice_slot_t){0};
-  }
-}
-
-static iree_status_t loom_serve_speech_voice_capture(
-    loom_serve_speech_service_t* service, iree_string_view_t id,
-    loom_serve_speech_voice_slot_t** out_voice) {
-  *out_voice = NULL;
-  if (!service->generator.voice_capacity || iree_string_view_is_empty(id)) {
-    return iree_ok_status();
-  }
-  loom_serve_speech_voice_slot_t* voice =
-      loom_serve_speech_voice_find(service, id);
-  if (!voice || voice->phase != SPEECH_VOICE_READY) {
-    return iree_make_status(
-        IREE_STATUS_NOT_FOUND,
-        "voice '%.*s' is not registered; upload a recording first",
-        (int)id.size, id.data);
-  }
-  ++voice->references;
-  *out_voice = voice;
-  return iree_ok_status();
-}
-
-static iree_status_t loom_serve_speech_voice_reserve(
-    loom_serve_speech_service_t* service, iree_string_view_t id,
-    loom_serve_speech_voice_slot_t** out_voice) {
-  *out_voice = NULL;
-  if (!service->generator.voice_capacity) {
-    return iree_make_status(IREE_STATUS_UNIMPLEMENTED,
-                            "this model does not support voice uploads");
-  }
-  if (loom_serve_speech_voice_find(service, id)) {
-    return iree_make_status(IREE_STATUS_ALREADY_EXISTS,
-                            "voice '%.*s' is already registered or preparing",
-                            (int)id.size, id.data);
-  }
-  for (iree_host_size_t i = 0; i < service->generator.voice_capacity; ++i) {
-    loom_serve_speech_voice_slot_t* slot = &service->voices[i];
-    if (slot->phase != SPEECH_VOICE_EMPTY) {
-      continue;
-    }
-    char* name = NULL;
-    IREE_RETURN_IF_ERROR(iree_allocator_clone(
-        service->host_allocator, iree_make_const_byte_span(id.data, id.size),
-        (void**)&name));
-    *slot = (loom_serve_speech_voice_slot_t){
-        .id = iree_make_string_view(name, id.size),
-        .phase = SPEECH_VOICE_PREPARING,
-        .references = 1};
-    *out_voice = slot;
-    return iree_ok_status();
-  }
-  return iree_make_status(
-      IREE_STATUS_RESOURCE_EXHAUSTED,
-      "all voice slots are occupied; remove an unused voice");
-}
-
 static void loom_serve_speech_job_deinitialize(
     loom_serve_speech_service_t* service, loom_serve_speech_job_t* job) {
-  if (job->voice) {
-    if (job->uploading && job->voice->phase == SPEECH_VOICE_PREPARING) {
-      job->voice->phase = SPEECH_VOICE_REMOVED;
-    }
-    --job->voice->references;
-    loom_serve_speech_voice_collect(service, job->voice);
-  }
+  loom_serve_speech_voice_registry_release(&service->voices, job->voice);
   if (job->uploading) {
     loom_serve_speech_voice_request_deinitialize(&job->upload);
   } else {
@@ -313,14 +211,7 @@ static void loom_serve_speech_job_deinitialize(
 
 iree_status_t loom_serve_speech_service_remove_voice(
     loom_serve_speech_service_t* service, iree_string_view_t id) {
-  loom_serve_speech_voice_slot_t* voice =
-      loom_serve_speech_voice_find(service, id);
-  if (!voice || voice->phase != SPEECH_VOICE_READY) {
-    return iree_make_status(IREE_STATUS_NOT_FOUND, "voice is not registered");
-  }
-  voice->phase = SPEECH_VOICE_REMOVED;
-  loom_serve_speech_voice_collect(service, voice);
-  return iree_ok_status();
+  return loom_serve_speech_voice_registry_remove(&service->voices, id);
 }
 
 static void loom_serve_speech_event(loom_serve_speech_service_t* service,
@@ -410,7 +301,7 @@ static iree_status_t loom_serve_speech_cpu_run(
         row->job.uploading
             ? service->generator.prepare_voice(
                   service->generator.self, row->index,
-                  row->job.voice - service->voices, &row->job.upload.audio,
+                  row->job.voice->legacy_ordinal, &row->job.upload.audio,
                   iree_string_builder_view(&row->job.upload.transcript),
                   row->job.upload.return_take, &row->invocation,
                   &row->job.voice->prepared)
@@ -570,7 +461,7 @@ static void loom_serve_speech_finish(loom_serve_speech_service_t* service,
                   : LOOM_SERVICE_TELEMETRY_CANCELLED;
   }
   if (row->job.uploading && outcome == LOOM_SERVICE_TELEMETRY_COMPLETED) {
-    row->job.voice->phase = SPEECH_VOICE_READY;
+    row->job.voice->ready = true;
   }
   loom_serve_speech_request_end(service, &row->job, outcome,
                                 row_failed ? row->status : request_status);
@@ -948,8 +839,9 @@ iree_status_t loom_serve_speech_service_try_open(
     return iree_ok_status();
   }
   loom_serve_speech_pending_t pending = {0};
-  IREE_RETURN_IF_ERROR(loom_serve_speech_voice_capture(
-      service, iree_string_builder_view(&request->voice), &pending.job.voice));
+  IREE_RETURN_IF_ERROR(loom_serve_speech_voice_registry_capture(
+      &service->voices, iree_string_builder_view(&request->voice),
+      &pending.job.voice));
   const iree_status_t status = loom_serve_speech_stream_allocate(
       service->generator.format, service->generator.block_capacity,
       service->host_allocator, out_stream, &pending.consumer);
@@ -988,8 +880,9 @@ iree_status_t loom_serve_speech_service_try_upload_voice(
     return iree_ok_status();
   }
   loom_serve_speech_pending_t pending = {.job = {.uploading = true}};
-  IREE_RETURN_IF_ERROR(loom_serve_speech_voice_reserve(
-      service, iree_string_builder_view(&request->id), &pending.job.voice));
+  IREE_RETURN_IF_ERROR(loom_serve_speech_voice_registry_reserve(
+      &service->voices, iree_string_builder_view(&request->id),
+      &pending.job.voice));
   const iree_status_t status = loom_serve_speech_voice_upload_allocate(
       service->host_allocator, out_upload, &pending.consumer);
   if (!iree_status_is_ok(status)) {
@@ -1066,8 +959,8 @@ static iree_status_t loom_serve_speech_accept_voice(
                                 "speech admission queue is full");
     }
     if (iree_status_is_ok(status)) {
-      status = loom_serve_speech_voice_reserve(
-          service, iree_string_builder_view(&pending->job.upload.id),
+      status = loom_serve_speech_voice_registry_reserve(
+          &service->voices, iree_string_builder_view(&pending->job.upload.id),
           &pending->job.voice);
     }
     if (iree_status_is_ok(status)) {
@@ -1145,8 +1038,8 @@ static iree_status_t loom_serve_speech_accept(
                               "select 'pcm_native' for this model");
   }
   if (iree_status_is_ok(status)) {
-    status = loom_serve_speech_voice_capture(
-        service, iree_string_builder_view(&pending.job.request.voice),
+    status = loom_serve_speech_voice_registry_capture(
+        &service->voices, iree_string_builder_view(&pending.job.request.voice),
         &pending.job.voice);
   }
   if (!iree_status_is_ok(status)) {
@@ -1483,16 +1376,16 @@ loom_serve_service_t loom_serve_speech_service_interface(
       .runtime = {.self = service, .vtable = &vtable},
       .accept = loom_serve_speech_accept,
       .try_open_speech = loom_serve_speech_open,
-      .try_upload_voice = service->generator.voice_capacity
+      .try_upload_voice = service->generator.prepare_voice
                               ? loom_serve_speech_upload_voice
                               : NULL,
-      .remove_voice = service->generator.voice_capacity
+      .remove_voice = service->generator.prepare_voice
                           ? loom_serve_speech_remove_voice
                           : NULL,
       .tokenizer = service->generator.tokenizer,
       .kind = LOOM_SERVICE_KIND_SPEECH,
       .endpoint = loom_serve_service_endpoint(LOOM_SERVICE_KIND_SPEECH),
-      .capabilities = {.input_modalities = {service->generator.voice_capacity
+      .capabilities = {.input_modalities = {service->generator.prepare_voice
                                                 ? 2
                                                 : 1,
                                             input_modalities},
@@ -1521,12 +1414,7 @@ void loom_serve_speech_service_free(loom_serve_speech_service_t* service) {
     loom_serve_speech_heartbeat(service);
   }
   iree_status_free(service->failure);
-  for (iree_host_size_t i = 0;
-       service->voices && i < service->generator.voice_capacity; ++i) {
-    service->voices[i].phase = SPEECH_VOICE_REMOVED;
-    loom_serve_speech_voice_collect(service, &service->voices[i]);
-  }
-  iree_allocator_free(host_allocator, service->voices);
+  loom_serve_speech_voice_registry_deinitialize(&service->voices);
   iree_allocator_free(host_allocator, service->rows);
   iree_allocator_free(host_allocator, service->batch.rows);
   iree_allocator_free(host_allocator, service->batch.invocations);
@@ -1550,8 +1438,8 @@ iree_status_t loom_serve_speech_service_allocate(
       !generator.release_batch || !generator.release ||
       !generator.block_capacity || !generator.request_capacity ||
       !generator.batch_units || !generator.format.sample_rate ||
-      (generator.voice_capacity &&
-       (!generator.prepare_voice || !generator.release_voice)) ||
+      ((generator.prepare_voice == NULL) !=
+       (generator.release_voice == NULL)) ||
       !generator.format.channels ||
       generator.request_capacity > SIZE_MAX / sizeof(loom_serve_speech_row_t) ||
       generator.request_capacity > SIZE_MAX / sizeof(void*) ||
@@ -1597,10 +1485,10 @@ iree_status_t loom_serve_speech_service_allocate(
         host_allocator, options->pending_capacity, sizeof(*service->pending),
         (void**)&service->pending);
   }
-  if (iree_status_is_ok(status) && generator.voice_capacity) {
-    status = iree_allocator_malloc_array(
-        host_allocator, generator.voice_capacity, sizeof(*service->voices),
-        (void**)&service->voices);
+  if (iree_status_is_ok(status)) {
+    status = loom_serve_speech_voice_registry_initialize(
+        host_allocator, generator.self, generator.release_voice,
+        generator.legacy_voice_capacity, &service->voices);
   }
   if (iree_status_is_ok(status) && !stream) {
     status = loom_runtime_telemetry_stream_allocate(128, host_allocator,

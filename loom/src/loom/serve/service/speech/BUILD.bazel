@@ -262,6 +262,24 @@ loom_cc_library(
 )
 
 loom_cc_library(
+    name = "voice_registry",
+    srcs = ["voice_registry.c"],
+    hdrs = ["voice_registry.h"],
+    deps = ["//runtime/src/iree/base"],
+)
+
+loom_cc_test(
+    name = "voice_registry_test",
+    srcs = ["voice_registry_test.cc"],
+    deps = [
+        ":voice_registry",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/testing:gtest",
+        "//runtime/src/iree/testing:gtest_main",
+    ],
+)
+
+loom_cc_library(
     name = "service",
     srcs = ["service.c"],
     hdrs = ["service.h"],
@@ -273,6 +291,7 @@ loom_cc_library(
         ":stream",
         ":voice",
         ":voice_http",
+        ":voice_registry",
         "//loom/src/loom/runtime:wake",
         "//loom/src/loom/runtime/execution",
         "//loom/src/loom/runtime/host",

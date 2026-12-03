@@ -70,8 +70,9 @@ typedef struct loom_serve_speech_generator_t {
   iree_host_size_t request_capacity;
   // Maximum sum of source work units in one compatible numerical batch.
   uint64_t batch_units;
-  // Bounded prepared voice slots; zero selects source-owned static voice IDs.
-  iree_host_size_t voice_capacity;
+  // Older source contracts require a leased ordinal for each registration.
+  // Zero lets available storage bound the number of registered voices.
+  iree_host_size_t legacy_voice_capacity;
   // CPU preparation returns an owned request handle, with no device submission
   // or shared admission mutation. INVALID_ARGUMENT rejects a client request;
   // other failures are terminal. Failure retains no request and returns NULL.
