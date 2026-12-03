@@ -72,10 +72,11 @@ iree_status_t loom_runtime_snapshot_create_from_bytes(
 void loom_runtime_snapshot_release(loom_runtime_snapshot_t* snapshot);
 
 // Two-tier home for parked snapshots: host memory up to a byte budget, then
-// files in a spill directory. A store belongs to one deployment shard and is
-// used only from that shard's serialized execution domain. Snapshots are
-// moved to disk strictly first-in-first-out by park order. A snapshot woken
-// from disk re-enters host memory as the newest park, as if freshly parked.
+// files in a spill directory. A store belongs to one deployment shard. Its
+// operations are mutually exclusive, because a ring peer verifies a resume from
+// another shard's thread. Snapshots are moved to disk strictly first-in-first-
+// out by park order. A snapshot woken from disk re-enters host memory as the
+// newest park, as if freshly parked.
 typedef struct loom_runtime_snapshot_store_t loom_runtime_snapshot_store_t;
 
 typedef struct loom_runtime_snapshot_store_options_t {
@@ -118,7 +119,7 @@ iree_status_t loom_runtime_snapshot_store_create(
 void loom_runtime_snapshot_store_destroy(loom_runtime_snapshot_store_t* store);
 
 loom_runtime_snapshot_store_stats_t loom_runtime_snapshot_store_stats(
-    const loom_runtime_snapshot_store_t* store);
+    loom_runtime_snapshot_store_t* store);
 
 // Parks a completed, resident snapshot in store as its newest entry, then moves
 // the oldest unreferenced resident snapshots to disk until host memory fits the

@@ -188,6 +188,7 @@ loom_cc_library(
         "//loom/src/loom/runtime/execution",
         "//runtime/src/iree/base",
         "//runtime/src/iree/base/internal",
+        "//runtime/src/iree/base/threading",
         "//runtime/src/iree/hal",
     ],
 )

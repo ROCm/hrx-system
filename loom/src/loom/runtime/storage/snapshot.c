@@ -9,6 +9,7 @@
 #include <string.h>
 
 #include "iree/base/internal/atomics.h"
+#include "iree/base/threading/mutex.h"
 #include "loom/runtime/storage/spill_file.h"
 #include "loom/runtime/storage/spill_policy.h"
 
@@ -34,6 +35,9 @@ struct loom_runtime_snapshot_t {
 
 struct loom_runtime_snapshot_store_t {
   iree_allocator_t host_allocator;
+  // Guards the list, the counters and every tracked snapshot's payload
+  // pointer. Ring peers verify a resume from another shard's thread.
+  iree_slim_mutex_t mutex;
   iree_string_view_t directory;
   iree_string_view_t name;
   uint32_t shard;
@@ -178,10 +182,17 @@ iree_status_t loom_runtime_snapshot_restore(
     loom_runtime_snapshot_t* snapshot, loom_runtime_execution_t* execution,
     iree_host_size_t buffer_count, iree_hal_buffer_t* const* buffers,
     iree_host_size_t range_count, const loom_runtime_snapshot_range_t* ranges) {
-  IREE_RETURN_IF_ERROR(loom_runtime_snapshot_load(snapshot));
-  return loom_runtime_snapshot_transfer(
-      snapshot, execution, buffer_count, buffers, range_count, ranges,
-      IREE_HAL_TRANSFER_OPERATION_TYPE_UPLOAD);
+  // The extra reference keeps the payload resident from load until the
+  // transfer's views hold their own: a spill selects only unshared snapshots.
+  iree_atomic_ref_count_inc(&snapshot->ref_count);
+  iree_status_t status = loom_runtime_snapshot_load(snapshot);
+  if (iree_status_is_ok(status)) {
+    status = loom_runtime_snapshot_transfer(
+        snapshot, execution, buffer_count, buffers, range_count, ranges,
+        IREE_HAL_TRANSFER_OPERATION_TYPE_UPLOAD);
+  }
+  loom_runtime_snapshot_unref(snapshot);
+  return status;
 }
 
 iree_status_t loom_runtime_snapshot_create_from_bytes(
@@ -350,20 +361,18 @@ static void loom_runtime_snapshot_store_enforce(
 
 void loom_runtime_snapshot_park(loom_runtime_snapshot_store_t* store,
                                 loom_runtime_snapshot_t* snapshot) {
+  iree_slim_mutex_lock(&store->mutex);
   loom_runtime_snapshot_store_link_newest(store, snapshot);
   store->stats.ram_bytes += snapshot->length;
   ++store->stats.ram_count;
   loom_runtime_snapshot_store_enforce(store, NULL, snapshot);
+  iree_slim_mutex_unlock(&store->mutex);
 }
 
-iree_status_t loom_runtime_snapshot_load(loom_runtime_snapshot_t* snapshot) {
+static iree_status_t loom_runtime_snapshot_load_locked(
+    loom_runtime_snapshot_store_t* store, loom_runtime_snapshot_t* snapshot) {
   if (snapshot->data) {
     return iree_ok_status();
-  }
-  loom_runtime_snapshot_store_t* store = snapshot->store;
-  if (!store) {
-    return iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
-                            "spilled snapshot outlived its spill store");
   }
   uint8_t* data = NULL;
   IREE_RETURN_IF_ERROR(iree_allocator_malloc_uninitialized(
@@ -396,11 +405,26 @@ iree_status_t loom_runtime_snapshot_load(loom_runtime_snapshot_t* snapshot) {
   return iree_ok_status();
 }
 
+iree_status_t loom_runtime_snapshot_load(loom_runtime_snapshot_t* snapshot) {
+  loom_runtime_snapshot_store_t* store = snapshot->store;
+  if (!store) {
+    return snapshot->data
+               ? iree_ok_status()
+               : iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
+                                  "spilled snapshot outlived its spill store");
+  }
+  iree_slim_mutex_lock(&store->mutex);
+  iree_status_t status = loom_runtime_snapshot_load_locked(store, snapshot);
+  iree_slim_mutex_unlock(&store->mutex);
+  return status;
+}
+
 static void loom_runtime_snapshot_untrack(loom_runtime_snapshot_t* snapshot) {
   loom_runtime_snapshot_store_t* store = snapshot->store;
   if (!store) {
     return;
   }
+  iree_slim_mutex_lock(&store->mutex);
   loom_runtime_snapshot_store_unlink(store, snapshot);
   if (snapshot->data) {
     store->stats.ram_bytes -= snapshot->length;
@@ -411,6 +435,7 @@ static void loom_runtime_snapshot_untrack(loom_runtime_snapshot_t* snapshot) {
     loom_runtime_snapshot_remove_file(store, snapshot);
   }
   snapshot->store = NULL;
+  iree_slim_mutex_unlock(&store->mutex);
 }
 
 void loom_runtime_snapshot_release(loom_runtime_snapshot_t* snapshot) {
@@ -436,6 +461,7 @@ iree_status_t loom_runtime_snapshot_store_create(
       sizeof(*store) + options->directory.size + options->name.size,
       (void**)&store));
   store->host_allocator = host_allocator;
+  iree_slim_mutex_initialize(&store->mutex);
   char* strings = (char*)(store + 1);
   memcpy(strings, options->directory.data, options->directory.size);
   store->directory = iree_make_string_view(strings, options->directory.size);
@@ -461,10 +487,14 @@ void loom_runtime_snapshot_store_destroy(loom_runtime_snapshot_store_t* store) {
     loom_runtime_snapshot_store_unlink(store, snapshot);
     snapshot->store = NULL;
   }
+  iree_slim_mutex_deinitialize(&store->mutex);
   iree_allocator_free(store->host_allocator, store);
 }
 
 loom_runtime_snapshot_store_stats_t loom_runtime_snapshot_store_stats(
-    const loom_runtime_snapshot_store_t* store) {
-  return store->stats;
+    loom_runtime_snapshot_store_t* store) {
+  iree_slim_mutex_lock(&store->mutex);
+  const loom_runtime_snapshot_store_stats_t stats = store->stats;
+  iree_slim_mutex_unlock(&store->mutex);
+  return stats;
 }

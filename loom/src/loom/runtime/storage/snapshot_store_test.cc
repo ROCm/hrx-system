@@ -4,11 +4,13 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
+#include <atomic>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -321,6 +323,47 @@ TEST_F(SnapshotStoreTest, TruncatedFileFailsOnlyItsOwnerAndStoreKeepsWorking) {
       loom_runtime_snapshot_store_stats(store);
   EXPECT_EQ(stats.ram_count + stats.disk_count, 0u);
   EXPECT_EQ(FileCount(), 0u);
+}
+
+TEST_F(SnapshotStoreTest, ConcurrentVerifiesAndParksKeepTheStoreConsistent) {
+  loom_runtime_snapshot_store_t* store = CreateStore(0);
+  loom_runtime_snapshot_t* shared = Park(store, 4096, 5);
+  std::atomic<int> failures{0};
+  auto verify = [&] {
+    for (int i = 0; i < 3000; ++i) {
+      iree_status_t status = loom_runtime_snapshot_load(shared);
+      failures += !iree_status_is_ok(status);
+      iree_status_ignore(status);
+    }
+  };
+  auto churn = [&] {
+    for (int i = 0; i < 3000; ++i) {
+      const std::vector<uint8_t> data = Payload(1024, static_cast<uint8_t>(i));
+      loom_runtime_snapshot_t* temporary = nullptr;
+      iree_status_t status = loom_runtime_snapshot_create_from_bytes(
+          data.data(), data.size(), iree_allocator_system(), &temporary);
+      if (!iree_status_is_ok(status)) {
+        ++failures;
+        iree_status_ignore(status);
+        continue;
+      }
+      loom_runtime_snapshot_park(store, temporary);
+      loom_runtime_snapshot_release(temporary);
+    }
+  };
+  std::thread first(verify), second(verify), third(churn);
+  first.join();
+  second.join();
+  third.join();
+  EXPECT_EQ(failures.load(), 0);
+  IREE_ASSERT_OK(loom_runtime_snapshot_load(shared));
+  EXPECT_EQ(std::vector<uint8_t>(loom_runtime_snapshot_data(shared),
+                                 loom_runtime_snapshot_data(shared) + 4096),
+            Payload(4096, 5));
+  const loom_runtime_snapshot_store_stats_t stats =
+      loom_runtime_snapshot_store_stats(store);
+  EXPECT_EQ(stats.ram_count + stats.disk_count, 1u);
+  EXPECT_EQ(stats.ram_bytes + stats.disk_bytes, 4096u);
 }
 
 TEST_F(SnapshotStoreTest, MissingFileFailsCleanlyAndLeavesOthersIntact) {
