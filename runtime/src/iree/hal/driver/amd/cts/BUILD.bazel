@@ -17,6 +17,11 @@ package(
     licenses = ["notice"],
 )
 
+# The native XDNA test images are compiled from Loom sources.
+_XDNA_TEST_IMAGES_COMPATIBLE_WITH = loom_config_compatible_with([
+    "//loom/config/emit:aie2p_elf",
+])
+
 _X86_COMPATIBLE_WITH = ["@platforms//cpu:x86_64"] + loom_config_compatible_with([
     "//loom/config/arch:x86",
 ])
@@ -67,7 +72,7 @@ iree_runtime_cc_test(
         "iree-run-requirement=libamdf.resource.xdna",
         "runtime-resource=amd-xdna",
     ],
-    target_compatible_with = _CPU_EXECUTION_COMPATIBLE_WITH + select({
+    target_compatible_with = _XDNA_TEST_IMAGES_COMPATIBLE_WITH + _CPU_EXECUTION_COMPATIBLE_WITH + select({
         "//runtime/config/hal:driver_amd_xdna": [],
         "//conditions:default": ["@platforms//:incompatible"],
     }) + select({
@@ -135,7 +140,7 @@ iree_runtime_cc_test(
         "runtime-resource=amd-gpu",
         "runtime-resource=amd-xdna",
     ],
-    target_compatible_with = _EXECUTION_COMPATIBLE_WITH,
+    target_compatible_with = _XDNA_TEST_IMAGES_COMPATIBLE_WITH + _EXECUTION_COMPATIBLE_WITH,
     deps = [
         ":affine_testdata",
         ":cpu_add",
@@ -168,7 +173,7 @@ iree_runtime_cc_test(
         "runtime-resource=amd-gpu",
         "runtime-resource=amd-xdna",
     ],
-    target_compatible_with = ["@platforms//cpu:x86_64"] + select({
+    target_compatible_with = _XDNA_TEST_IMAGES_COMPATIBLE_WITH + ["@platforms//cpu:x86_64"] + select({
         "//runtime/config/hal:driver_amd_xdna": [],
         "//conditions:default": ["@platforms//:incompatible"],
     }) + select({

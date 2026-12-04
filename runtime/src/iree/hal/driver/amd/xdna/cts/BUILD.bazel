@@ -4,6 +4,7 @@
 # See https://llvm.org/LICENSE.txt for license information.
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
+load("//loom/build_tools/bazel:build_defs.bzl", "loom_config_compatible_with")
 load("//runtime/build_tools/bazel:cc.bzl", "iree_runtime_cc_library")
 load("//runtime/build_tools/bazel:cc_benchmark.bzl", "iree_runtime_cc_benchmark")
 load("//runtime/build_tools/bazel:cc_test.bzl", "iree_runtime_cc_test")
@@ -14,6 +15,11 @@ package(
     features = ["layering_check"],
     licenses = ["notice"],
 )
+
+# The native XDNA test images are compiled from Loom sources.
+_XDNA_TEST_IMAGES_COMPATIBLE_WITH = loom_config_compatible_with([
+    "//loom/config/emit:aie2p_elf",
+])
 
 iree_runtime_cc_benchmark(
     name = "transfer_chain_benchmark",
@@ -48,7 +54,7 @@ iree_runtime_cc_test(
         "native_test_base.h",
         "standalone_elf_test.cc",
     ],
-    target_compatible_with = select({
+    target_compatible_with = _XDNA_TEST_IMAGES_COMPATIBLE_WITH + select({
         "//runtime/config/hal:driver_amd_xdna": [],
         "//conditions:default": ["@platforms//:incompatible"],
     }),
@@ -81,7 +87,7 @@ iree_runtime_cc_test(
         "manual",
         "stress",
     ],
-    target_compatible_with = select({
+    target_compatible_with = _XDNA_TEST_IMAGES_COMPATIBLE_WITH + select({
         "//runtime/config/hal:driver_amd_xdna": [],
         "//conditions:default": ["@platforms//:incompatible"],
     }),
@@ -107,6 +113,7 @@ iree_runtime_cc_benchmark(
     # Exercise each harness path without running the full depth/timing matrix.
     args = ["--benchmark_filter=XdnaQueueBenchmark/(ReadyEndToEnd/|UnresolvedSubmitOnly/|RecordedSwitchingEndToEnd/6/|MeasuredRecordedStreamingEndToEnd/1/)"],
     tags = ["benchmark"],
+    target_compatible_with = _XDNA_TEST_IMAGES_COMPATIBLE_WITH,
     deps = [
         "//runtime/src/iree/async",
         "//runtime/src/iree/async/util:proactor_pool",

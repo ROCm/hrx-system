@@ -17,7 +17,11 @@ class RuntimeBuildFileFunctions(
     LoomBinaryBuildFileFunctions, bazel_to_cmake_converter.BuildFileFunctions
 ):
     def _declarative_load_bindings(self):
-        return {**super()._declarative_load_bindings(), "select": self.select}
+        return {
+            **super()._declarative_load_bindings(),
+            "select": self.select,
+            "apply_runtime_target_policy": self.apply_runtime_target_policy,
+        }
 
     def _custom_initialize(self):
         self._runtime_requirement_policy = (
@@ -61,6 +65,10 @@ class RuntimeBuildFileFunctions(
         ):
             kwargs["resource_group"] = policy.resource_group
         return kwargs
+
+    def apply_runtime_target_policy(self, kwargs, name=None):
+        del name
+        return self._apply_runtime_cmake_policy(kwargs)
 
     def iree_runtime_cc_library(self, deps=[], **kwargs):
         kwargs = self._apply_runtime_cmake_policy(kwargs)

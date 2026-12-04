@@ -4,6 +4,7 @@
 # See https://llvm.org/LICENSE.txt for license information.
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
+load("//loom/build_tools/bazel:build_defs.bzl", "loom_config_compatible_with")
 load("//runtime/build_tools/bazel:cc.bzl", "iree_runtime_cc_library")
 load("//runtime/build_tools/bazel:cc_test.bzl", "iree_runtime_cc_test")
 
@@ -12,6 +13,11 @@ package(
     features = ["layering_check"],
     licenses = ["notice"],  # Apache 2.0
 )
+
+# The native XDNA test images are compiled from Loom sources.
+_XDNA_TEST_IMAGES_COMPATIBLE_WITH = loom_config_compatible_with([
+    "//loom/config/emit:aie2p_elf",
+])
 
 iree_runtime_cc_library(
     name = "aie_full_elf",
@@ -93,6 +99,7 @@ iree_runtime_cc_test(
 iree_runtime_cc_test(
     name = "corpus_test",
     srcs = ["corpus_test.cc"],
+    target_compatible_with = _XDNA_TEST_IMAGES_COMPATIBLE_WITH,
     deps = [
         ":image",
         "//runtime/src/iree/base",
