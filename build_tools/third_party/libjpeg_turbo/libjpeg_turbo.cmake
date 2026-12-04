@@ -29,6 +29,11 @@ function(iree_configure_libjpeg_turbo)
   iree_dependency_package_discovery_allowed(_package_discovery_allowed)
   if(_package_discovery_allowed)
     find_package(libjpeg-turbo CONFIG QUIET)
+    if(NOT TARGET libjpeg-turbo::jpeg-static AND NOT TARGET JPEG::JPEG)
+      # Distribution packages commonly ship only the classic libjpeg headers
+      # and library without a CMake package configuration.
+      find_package(JPEG QUIET)
+    endif()
     foreach(_target_name
         libjpeg-turbo::jpeg-static
         JPEG::JPEG)
