@@ -212,6 +212,10 @@ iree_status_t loom_serve_text_eviction_complete_park(
   for (iree_host_size_t i = 0; i < eviction->parking_count; ++i) {
     loom_serve_text_session_cache_entry_t* entry = eviction->parking[i];
     --entry->endpoint.pending;
+    if (loom_serve_text_checkpoint_references(entry->endpoint.state) == 1) {
+      iree_status_ignore(loom_serve_text_parked_describe(
+          &entry->lifetime, &entry->endpoint, eviction->host_allocator));
+    }
     loom_serve_text_checkpoint_complete_suspend(entry->endpoint.state);
     *out_bytes +=
         loom_serve_text_checkpoint_suspended_bytes(entry->endpoint.state);

@@ -41,6 +41,10 @@ typedef struct loom_serve_finite_component_configuration_t {
 // the spill directory, when spill_ram_percent is not authored.
 #define LOOM_SERVE_TEXT_SPILL_RAM_PERCENT_DEFAULT 25
 
+// Share of the spill directory's file system parked K/V files may occupy when
+// spill_disk_percent is not authored.
+#define LOOM_SERVE_TEXT_SPILL_DISK_PERCENT_DEFAULT 50
+
 typedef struct loom_serve_text_configuration_t {
   // Owned checkpoint file path.
   iree_string_view_t weights;
@@ -73,9 +77,19 @@ typedef struct loom_serve_text_configuration_t {
   // requests automatic sizing, independently of the detached-history cache.
   iree_host_size_t prefix_cache_capacity;
   // Owned existing writable directory for parked K/V files, or empty to keep
-  // every parked snapshot in host memory. Each process serving the same
-  // deployment name and shard needs its own directory.
+  // every parked snapshot in host memory. A process owns the files of its
+  // prefix and shard there, and a later process of the same prefix recovers
+  // them.
   iree_string_view_t spill_directory;
+  // Owned prefix of this deployment's spill file names, or empty for the
+  // deployment name.
+  iree_string_view_t spill_file_prefix;
+  // Percent of the spill directory's file system (0-100) this deployment's
+  // files may occupy. Ignored when spill_disk_bytes_set.
+  iree_host_size_t spill_disk_percent;
+  // Explicit disk budget in bytes; overrides spill_disk_percent when set.
+  uint64_t spill_disk_bytes;
+  bool spill_disk_bytes_set;
   // Percent of host memory (0-100) parked K/V may occupy in RAM before the
   // oldest parks are written to spill_directory. Ignored when
   // spill_ram_bytes_set.
@@ -294,14 +308,15 @@ iree_status_t loom_serve_model_configuration_resolve_state_pool(
     iree_host_size_t* out_pool_index);
 
 // Resolves a text deployment's spill settings into the options of its snapshot
-// store. Without spill_directory the result is empty and nothing is checked.
+// store, with identity naming the files its model loads from. Without
+// spill_directory the result is empty and nothing is checked.
 // Otherwise requires the directory to exist and be writable, and sets the RAM
 // budget to spill_ram_bytes when authored, else spill_ram_percent of
 // host_memory_bytes, which the caller reads from the operating system once and
 // may leave zero when spill_ram_bytes is authored. Call at registration.
 iree_status_t loom_serve_text_configuration_resolve_spill(
     const loom_serve_text_configuration_t* text, iree_string_view_t name,
-    iree_host_size_t shard_index, uint64_t host_memory_bytes,
+    iree_host_size_t shard_index, uint64_t host_memory_bytes, uint64_t identity,
     loom_runtime_snapshot_store_options_t* out_options);
 
 #ifdef __cplusplus

@@ -42,7 +42,8 @@ class ParkingTextServiceTest : public SourceTextServiceTest {
     options.state_pool = StatePool();
     options.checkpoint_capacity = kSessions + 4;
     options.spill = {.directory = iree_make_cstring_view(directory_.c_str()),
-                     .name = IREE_SV("fixture-text"),
+                     .prefix = IREE_SV("fixture-text"),
+                     .identity = 1,
                      .ram_budget_bytes = 1 << 30};
     return options;
   }
@@ -100,9 +101,15 @@ class ParkingTextServiceTest : public SourceTextServiceTest {
   size_t SpillFileCount() const {
     size_t count = 0;
     for (const auto& entry : std::filesystem::directory_iterator(directory_)) {
-      count += entry.is_regular_file();
+      count += entry.path().extension() == ".kvspill";
     }
     return count;
+  }
+
+  uint64_t ParkedCount() const {
+    loom_runtime_snapshot_store_stats_t stats;
+    loom_serve_text_model_spill_stats(model_, &stats);
+    return stats.ram_count + stats.disk_count;
   }
 
   std::filesystem::path directory_;
@@ -160,6 +167,51 @@ TEST_F(SmallCacheParkingTextServiceTest,
   const auto replies = FillPool();
   ASSERT_GT(ParkedBytes(), 0u);
   ExpectEveryConversationRestored(replies);
+}
+
+TEST_F(SmallCacheParkingTextServiceTest,
+       ParkedConversationsAreRecoveredFromDiskAfterARestart) {
+  Start();
+  const auto replies = FillPool();
+  const uint64_t parked = ParkedCount();
+  ASSERT_GT(parked, 0u);
+  ASSERT_NO_FATAL_FAILURE(Restart());
+  EXPECT_EQ(SpillFileCount(), parked);
+  Start();
+  uint64_t restored = 0;
+  for (size_t i = 0; i < replies.size(); ++i) {
+    const auto response = SecondTurn(i, replies[i]);
+    EXPECT_EQ(Content(response),
+              Oracle::Complete("abxa" + replies[i] + "#b", 2));
+    restored += response.find(R"("cached_tokens":5})") != std::string::npos;
+  }
+  EXPECT_EQ(restored, parked);
+}
+
+class OtherPrefixParkingTextServiceTest
+    : public SmallCacheParkingTextServiceTest {
+ protected:
+  loom_serve_text_options_t ModelOptions() const override {
+    auto options = SmallCacheParkingTextServiceTest::ModelOptions();
+    if (restarted_) {
+      options.spill.prefix = IREE_SV("other");
+    }
+    return options;
+  }
+
+  bool restarted_ = false;
+};
+
+TEST_F(OtherPrefixParkingTextServiceTest,
+       AnotherPrefixNeitherRecoversNorRemovesTheFiles) {
+  Start();
+  FillPool();
+  const uint64_t parked = ParkedCount();
+  ASSERT_GT(parked, 0u);
+  restarted_ = true;
+  ASSERT_NO_FATAL_FAILURE(Restart());
+  EXPECT_EQ(ParkedCount(), 0u);
+  EXPECT_EQ(SpillFileCount(), parked);
 }
 
 class DiskParkingTextServiceTest : public ParkingTextServiceTest {

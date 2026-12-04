@@ -883,6 +883,11 @@ typedef struct loom_serve_text_parked_state_t {
   int32_t token;
 } loom_serve_text_parked_state_t;
 
+// Reads what parking a suspended endpoint keeps, without changing it.
+void loom_serve_text_checkpoint_describe(
+    const loom_serve_text_checkpoint_t* checkpoint,
+    loom_serve_text_parked_state_t* out_parked);
+
 // Takes the snapshot out of a suspended endpoint and releases the endpoint
 // record. The caller owns the only reference.
 void loom_serve_text_checkpoint_detach(loom_serve_text_checkpoint_t* checkpoint,
@@ -916,6 +921,11 @@ iree_host_size_t loom_serve_text_model_checkpoint_suspended_bytes(
 bool loom_serve_text_model_spill_stats(
     const loom_serve_text_model_t* model,
     loom_runtime_snapshot_store_stats_t* out_stats);
+
+// Hands the caller the oldest parked snapshot a previous process left in the
+// spill directory, or NULL when none remain or there is no spill directory.
+loom_runtime_snapshot_t* loom_serve_text_model_recover_snapshot(
+    loom_serve_text_model_t* model);
 
 // Wakes |observer| as spill reads finish; no-op without a spill directory.
 void loom_serve_text_model_set_spill_observer(

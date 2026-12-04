@@ -60,6 +60,19 @@ iree_status_t loom_serve_text_state_allocate(
       &state->row_records);
   state->execution = execution;
   if (state->spill.directory.size) {
+    // A parked snapshot is pages in logical order and one recurrent slot; a
+    // file of another page or slot layout cannot be restored.
+    const uint64_t layout[] = {
+        state->storage.block_size,        state->storage.page_bytes,
+        state->storage.recurrent.length,  state->storage.recurrent.stride,
+        state->storage.carry_stride,      state->storage.region_count,
+    };
+    uint64_t identity = state->spill.identity ^ 14695981039346656037ull;
+    const uint8_t* bytes = (const uint8_t*)layout;
+    for (iree_host_size_t i = 0; i < sizeof(layout); ++i) {
+      identity = (identity ^ bytes[i]) * 1099511628211ull;
+    }
+    state->spill.identity = identity;
     IREE_RETURN_IF_ERROR(loom_runtime_snapshot_store_create(
         &state->spill, state->host_allocator, &state->spill_store));
   }

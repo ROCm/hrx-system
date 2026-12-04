@@ -402,6 +402,9 @@ typedef enum loom_serve_model_definition_field_e {
   DEFINITION_SPILL_DIRECTORY,
   DEFINITION_SPILL_RAM_PERCENT,
   DEFINITION_SPILL_RAM_BYTES,
+  DEFINITION_SPILL_DISK_PERCENT,
+  DEFINITION_SPILL_DISK_BYTES,
+  DEFINITION_SPILL_FILE_PREFIX,
   DEFINITION_NONSPECIAL_TOKENS,
 } loom_serve_model_definition_field_t;
 
@@ -420,7 +423,8 @@ static iree_status_t loom_serve_model_configuration_text(
       .cache_target_bytes = IREE_HOST_SIZE_MAX,
       .max_tokens = encodes ? 0 : 512,
       .continuation_epochs = 1,
-      .spill_ram_percent = LOOM_SERVE_TEXT_SPILL_RAM_PERCENT_DEFAULT};
+      .spill_ram_percent = LOOM_SERVE_TEXT_SPILL_RAM_PERCENT_DEFAULT,
+      .spill_disk_percent = LOOM_SERVE_TEXT_SPILL_DISK_PERCENT_DEFAULT};
   if (!card) {
     IREE_RETURN_IF_ERROR(loom_serve_model_configuration_string(
         &fields[DEFINITION_WEIGHTS], host_allocator, &text->weights));
@@ -491,12 +495,33 @@ static iree_status_t loom_serve_model_configuration_text(
         &fields[DEFINITION_SPILL_DIRECTORY], host_allocator,
         &text->spill_directory));
   } else if (fields[DEFINITION_SPILL_RAM_PERCENT].value.data ||
-             fields[DEFINITION_SPILL_RAM_BYTES].value.data) {
+             fields[DEFINITION_SPILL_RAM_BYTES].value.data ||
+             fields[DEFINITION_SPILL_DISK_PERCENT].value.data ||
+             fields[DEFINITION_SPILL_DISK_BYTES].value.data ||
+             fields[DEFINITION_SPILL_FILE_PREFIX].value.data) {
     return iree_make_status(
         IREE_STATUS_INVALID_ARGUMENT,
-        "model fields 'spill_ram_percent' and 'spill_ram_bytes' require "
-        "'spill_directory'");
+        "model fields 'spill_ram_percent', 'spill_ram_bytes', "
+        "'spill_disk_percent', 'spill_disk_bytes' and 'spill_file_prefix' "
+        "require 'spill_directory'");
   }
+  if (fields[DEFINITION_SPILL_FILE_PREFIX].value.data) {
+    IREE_RETURN_IF_ERROR(loom_serve_model_configuration_string(
+        &fields[DEFINITION_SPILL_FILE_PREFIX], host_allocator,
+        &text->spill_file_prefix));
+    IREE_RETURN_IF_ERROR(
+        loom_runtime_spill_prefix_validate(text->spill_file_prefix),
+        "model field 'spill_file_prefix'");
+  }
+  IREE_RETURN_IF_ERROR(loom_serve_model_configuration_size(
+      &fields[DEFINITION_SPILL_DISK_PERCENT], 0, 100,
+      &text->spill_disk_percent));
+  iree_host_size_t spill_disk_bytes = 0;
+  IREE_RETURN_IF_ERROR(loom_serve_model_configuration_size(
+      &fields[DEFINITION_SPILL_DISK_BYTES], 0, IREE_HOST_SIZE_MAX,
+      &spill_disk_bytes));
+  text->spill_disk_bytes = spill_disk_bytes;
+  text->spill_disk_bytes_set = fields[DEFINITION_SPILL_DISK_BYTES].value.data;
   IREE_RETURN_IF_ERROR(loom_serve_model_configuration_size(
       &fields[DEFINITION_SPILL_RAM_PERCENT], 0, 100, &text->spill_ram_percent));
   iree_host_size_t spill_ram_bytes = 0;
@@ -647,6 +672,15 @@ static iree_status_t loom_serve_model_configuration_definition_parse(
       [DEFINITION_SPILL_RAM_BYTES] = {"spill_ram_bytes",
                                       IREE_JSON_VALUE_TYPE_NUMBER,
                                       .kinds = retained_kinds},
+      [DEFINITION_SPILL_DISK_PERCENT] = {"spill_disk_percent",
+                                         IREE_JSON_VALUE_TYPE_NUMBER,
+                                         .kinds = retained_kinds},
+      [DEFINITION_SPILL_DISK_BYTES] = {"spill_disk_bytes",
+                                       IREE_JSON_VALUE_TYPE_NUMBER,
+                                       .kinds = retained_kinds},
+      [DEFINITION_SPILL_FILE_PREFIX] = {"spill_file_prefix",
+                                        IREE_JSON_VALUE_TYPE_STRING,
+                                        .kinds = retained_kinds},
       [DEFINITION_NONSPECIAL_TOKENS] = {"nonspecial_tokens",
                                         IREE_JSON_VALUE_TYPE_ARRAY,
                                         .kinds =
@@ -866,6 +900,8 @@ void loom_serve_model_configuration_deinitialize(
                         (void*)model->text.nonspecial_tokens.data);
     iree_allocator_free(host_allocator,
                         (void*)model->text.spill_directory.data);
+    iree_allocator_free(host_allocator,
+                        (void*)model->text.spill_file_prefix.data);
     iree_allocator_free(host_allocator, (void*)model->text.image.prepare.data);
     iree_allocator_free(host_allocator, (void*)model->text.image.control.data);
     iree_allocator_free(host_allocator, (void*)model->text.image.assets.data);
@@ -1368,7 +1404,7 @@ iree_status_t loom_serve_model_configuration_resolve_state_pool(
 
 iree_status_t loom_serve_text_configuration_resolve_spill(
     const loom_serve_text_configuration_t* text, iree_string_view_t name,
-    iree_host_size_t shard_index, uint64_t host_memory_bytes,
+    iree_host_size_t shard_index, uint64_t host_memory_bytes, uint64_t identity,
     loom_runtime_snapshot_store_options_t* out_options) {
   *out_options = (loom_runtime_snapshot_store_options_t){0};
   if (!text->spill_directory.size) {
@@ -1382,12 +1418,31 @@ iree_status_t loom_serve_text_configuration_resolve_spill(
   IREE_RETURN_IF_ERROR(loom_runtime_spill_resolve_ram_budget(
       (uint32_t)text->spill_ram_percent, text->spill_ram_bytes_set,
       text->spill_ram_bytes, reported_host_memory, &budget));
+  uint64_t filesystem_bytes = 0;
+  if (!text->spill_disk_bytes_set) {
+    IREE_RETURN_IF_ERROR(
+        loom_runtime_spill_filesystem_query(text->spill_directory,
+                                            &filesystem_bytes),
+        "unable to size the disk budget; set 'spill_disk_bytes' explicitly");
+  }
+  uint64_t disk_budget = 0;
+  IREE_RETURN_IF_ERROR(loom_runtime_spill_resolve_ram_budget(
+      (uint32_t)text->spill_disk_percent, text->spill_disk_bytes_set,
+      text->spill_disk_bytes, filesystem_bytes, &disk_budget));
+  if (!disk_budget) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "a spill directory needs a nonzero disk budget");
+  }
   *out_options = (loom_runtime_snapshot_store_options_t){
       .directory = text->spill_directory,
-      .name = name,
+      .prefix = text->spill_file_prefix.size ? text->spill_file_prefix : name,
       .shard = (uint32_t)shard_index,
+      .identity = identity,
       .ram_budget_bytes = budget,
+      .disk_budget_bytes = disk_budget,
       .host_memory_bytes = reported_host_memory,
   };
+  IREE_RETURN_IF_ERROR(loom_runtime_spill_prefix_validate(out_options->prefix),
+                       "spill file prefix from the deployment name");
   return iree_ok_status();
 }

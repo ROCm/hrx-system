@@ -566,6 +566,7 @@ loom_cc_test(
         ":configuration",
         "//loom/src/loom/model:card",
         "//loom/src/loom/runtime/storage:snapshot",
+        "//loom/src/loom/runtime/storage:spill_file",
         "//loom/src/loom/runtime/storage:spill_policy",
         "//runtime/src/iree/base",
         "//runtime/src/iree/io:file_handle",

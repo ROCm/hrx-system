@@ -208,9 +208,10 @@ void loom_serve_text_checkpoint_release(
   checkpoint->state = NULL;
 }
 
-void loom_serve_text_checkpoint_detach(loom_serve_text_checkpoint_t* checkpoint,
-                                       loom_serve_text_parked_state_t* out_parked) {
-  loom_serve_text_state_checkpoint_t* state = checkpoint->state;
+void loom_serve_text_checkpoint_describe(
+    const loom_serve_text_checkpoint_t* checkpoint,
+    loom_serve_text_parked_state_t* out_parked) {
+  const loom_serve_text_state_checkpoint_t* state = checkpoint->state;
   *out_parked = (loom_serve_text_parked_state_t){
       .snapshot = state->snapshot,
       .position = state->position,
@@ -218,7 +219,12 @@ void loom_serve_text_checkpoint_detach(loom_serve_text_checkpoint_t* checkpoint,
       .has_prediction = checkpoint->has_prediction,
       .token = checkpoint->token,
   };
-  state->snapshot = NULL;
+}
+
+void loom_serve_text_checkpoint_detach(loom_serve_text_checkpoint_t* checkpoint,
+                                       loom_serve_text_parked_state_t* out_parked) {
+  loom_serve_text_checkpoint_describe(checkpoint, out_parked);
+  checkpoint->state->snapshot = NULL;
   loom_serve_text_checkpoint_release(checkpoint);
 }
 
@@ -314,6 +320,13 @@ iree_host_size_t loom_serve_text_model_checkpoint_suspended_bytes(
     }
   }
   return bytes;
+}
+
+loom_runtime_snapshot_t* loom_serve_text_model_recover_snapshot(
+    loom_serve_text_model_t* model) {
+  return model->state.spill_store
+             ? loom_runtime_snapshot_store_recover(model->state.spill_store)
+             : NULL;
 }
 
 bool loom_serve_text_model_spill_stats(

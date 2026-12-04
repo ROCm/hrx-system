@@ -36,12 +36,33 @@ typedef struct loom_serve_text_parked_list_t {
 void loom_serve_text_parked_list_initialize(
     iree_allocator_t host_allocator, loom_serve_text_parked_list_t* out_list);
 
-// Ends every parked lifetime and releases its snapshot and spill file.
+// Ends every parked lifetime and releases its snapshot, keeping its spill file
+// for a later process.
 void loom_serve_text_parked_list_deinitialize(
     loom_serve_text_parked_list_t* list, loom_serve_text_telemetry_t* telemetry);
 
 loom_serve_text_parked_t* loom_serve_text_parked_find(
     loom_serve_text_parked_list_t* list, iree_string_view_t name);
+
+// Describes the conversation of a suspended endpoint in its snapshot's tag, so
+// that a later process can recover it: its name, transcript and frontier. A
+// conversation without a name or with media is not described and is not
+// recovered. Requires a snapshot no store tracks yet.
+iree_status_t loom_serve_text_parked_describe(
+    const loom_serve_text_session_lifetime_t* lifetime,
+    const loom_serve_text_checkpoint_entry_t* endpoint,
+    iree_allocator_t host_allocator);
+
+// Appends the conversations a previous process parked to disk under this
+// model's spill prefix, oldest first, releasing snapshots whose tag describes
+// none. The newest of two for one name wins.
+iree_status_t loom_serve_text_parked_recover(
+    loom_serve_text_parked_list_t* list, loom_serve_text_model_t* model);
+
+// Ends a parked conversation whose K/V is gone.
+void loom_serve_text_parked_discard(loom_serve_text_parked_list_t* list,
+                                    loom_serve_text_parked_t* parked,
+                                    loom_serve_text_telemetry_t* telemetry);
 
 // Moves a suspended cache entry that alone owns its endpoint into the list,
 // releasing its cache and endpoint records. Returns false, changing nothing,

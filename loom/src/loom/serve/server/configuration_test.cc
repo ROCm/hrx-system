@@ -15,6 +15,7 @@
 #include "iree/testing/status_matchers.h"
 #include "iree/testing/temp_file.h"
 #include "loom/model/card.h"
+#include "loom/runtime/storage/spill_file.h"
 
 namespace {
 
@@ -388,7 +389,7 @@ class SpillConfigurationTest : public ConfigurationTest {
   iree_status_t Resolve(uint64_t host_memory_bytes,
                         loom_runtime_snapshot_store_options_t* options) {
     return loom_serve_text_configuration_resolve_spill(
-        &model_.text, model_.name, 3, host_memory_bytes, options);
+        &model_.text, model_.name, 3, host_memory_bytes, 99, options);
   }
 
   std::filesystem::path directory_;
@@ -404,8 +405,42 @@ TEST_F(SpillConfigurationTest,
   EXPECT_EQ(options.ram_budget_bytes, 1000000u);
   EXPECT_EQ(options.host_memory_bytes, 4000000u);
   EXPECT_EQ(options.shard, 3u);
-  EXPECT_EQ(String(options.name), "scout");
+  EXPECT_EQ(options.identity, 99u);
+  EXPECT_EQ(String(options.prefix), "scout");
   EXPECT_EQ(String(options.directory), directory_.generic_string());
+  EXPECT_EQ(model_.text.spill_disk_percent, 50u);
+  uint64_t filesystem = 0;
+  IREE_ASSERT_OK(loom_runtime_spill_filesystem_query(
+      iree_make_cstring_view(directory_.generic_string().c_str()),
+      &filesystem));
+  EXPECT_EQ(options.disk_budget_bytes, filesystem / 2);
+}
+
+TEST_F(SpillConfigurationTest, DiskBudgetAndFilePrefixAreAuthored) {
+  IREE_ASSERT_OK(Parse(Text(Fields(
+      R"(,"spill_disk_bytes":4096,"spill_disk_percent":10,"spill_file_prefix":"tp-a")"))));
+  loom_runtime_snapshot_store_options_t options;
+  IREE_ASSERT_OK(Resolve(1000, &options));
+  EXPECT_EQ(options.disk_budget_bytes, 4096u);
+  EXPECT_EQ(String(options.prefix), "tp-a");
+  IREE_ASSERT_OK(Parse(Text(Fields(R"(,"spill_disk_percent":100)"))));
+  IREE_ASSERT_OK(Resolve(1000, &options));
+  EXPECT_GT(options.disk_budget_bytes, 4096u);
+}
+
+TEST_F(SpillConfigurationTest, InvalidDiskBudgetsAndPrefixesAreRejected) {
+  for (const char* field :
+       {R"(,"spill_disk_percent":101)", R"(,"spill_disk_percent":-1)",
+        R"(,"spill_disk_bytes":-5)", R"(,"spill_file_prefix":"")",
+        R"(,"spill_file_prefix":"..")", R"(,"spill_file_prefix":"a/b")",
+        R"(,"spill_file_prefix":"a b")", R"(,"spill_file_prefix":7)"}) {
+    SCOPED_TRACE(field);
+    IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                          Parse(Text(Fields(field))));
+  }
+  IREE_ASSERT_OK(Parse(Text(Fields(R"(,"spill_disk_bytes":0)"))));
+  loom_runtime_snapshot_store_options_t options;
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT, Resolve(1000, &options));
 }
 
 TEST_F(SpillConfigurationTest, AuthoredPercentScalesInjectedHostMemory) {
@@ -448,7 +483,9 @@ TEST_F(SpillConfigurationTest, PercentAboveOneHundredIsRejected) {
 
 TEST_F(SpillConfigurationTest, RamBudgetWithoutDirectoryNamesBothKeys) {
   for (const char* field :
-       {R"(,"spill_ram_percent":10)", R"(,"spill_ram_bytes":1024)"}) {
+       {R"(,"spill_ram_percent":10)", R"(,"spill_ram_bytes":1024)",
+        R"(,"spill_disk_percent":10)", R"(,"spill_disk_bytes":1024)",
+        R"(,"spill_file_prefix":"p")"}) {
     const iree::Status status = iree::Status(Parse(Text(field)));
     EXPECT_EQ(status.code(), iree::StatusCode::kInvalidArgument);
     const std::string message = status.ToString();

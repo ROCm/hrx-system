@@ -574,11 +574,20 @@ static bool loom_serve_text_begin_preparation_at(
   if (parked) {
     // A returning conversation takes a cache record and an endpoint record
     // back once its snapshot is in RAM; a full cache parks its oldest first.
+    // One whose file the disk budget removed starts over.
     bool resident = true;
     status = loom_runtime_snapshot_prefetch(parked->state.snapshot, &resident);
-    if (iree_status_is_ok(status) && !resident) {
+    if (iree_status_is_not_found(status)) {
+      iree_status_ignore(status);
+      status = iree_ok_status();
+      loom_serve_text_parked_discard(&service->parked, parked,
+                                     &service->telemetry);
+      parked = NULL;
+    } else if (iree_status_is_ok(status) && !resident) {
       return false;
     }
+  }
+  if (parked) {
     if (iree_status_is_ok(status)) {
       status = loom_serve_text_parked_restore(
           &service->parked, parked, &service->cache, service->model, &cached);
@@ -1153,8 +1162,13 @@ iree_status_t loom_serve_text_session_verify(loom_serve_text_service_t* service,
       cached ? NULL : loom_serve_text_parked_find(&service->parked, name);
   bool resident = true;
   if (parked) {
-    IREE_RETURN_IF_ERROR(
-        loom_runtime_snapshot_prefetch(parked->state.snapshot, &resident));
+    iree_status_t status =
+        loom_runtime_snapshot_prefetch(parked->state.snapshot, &resident);
+    if (iree_status_is_not_found(status)) {
+      iree_status_ignore(status);
+      return iree_ok_status();
+    }
+    IREE_RETURN_IF_ERROR(status);
   } else if (cached && cached->endpoint.state) {
     IREE_RETURN_IF_ERROR(
         loom_serve_text_checkpoint_prefetch(cached->endpoint.state, &resident));

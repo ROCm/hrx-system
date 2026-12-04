@@ -1935,10 +1935,28 @@ static iree_status_t loom_serve_text_registration_create(
         loom_runtime_host_memory_query(&host_memory_bytes),
         "unable to size the RAM tier; set 'spill_ram_bytes' explicitly");
   }
+  uint64_t identity = 0;
+  if (text->spill_directory.size) {
+    const iree_string_view_t reference = configuration->sources.reference.path;
+    iree_string_view_t root = configuration->sources.base_directory;
+    if (reference.size) {
+      const iree_host_size_t slash = iree_string_view_find_last_of(
+          reference, IREE_SV("/"), IREE_STRING_VIEW_NPOS);
+      root = slash == IREE_STRING_VIEW_NPOS
+                 ? IREE_SV(".")
+                 : iree_string_view_substr(reference, 0, slash);
+    }
+    if (root.size) {
+      IREE_RETURN_IF_ERROR(loom_runtime_spill_identity_of_tree(root, &identity),
+                           "naming the files parked K/V belongs to");
+    }
+    identity ^= (uint64_t)configuration->shard_count << 32 |
+                (uint64_t)configuration->shard_index;
+  }
   loom_runtime_snapshot_store_options_t spill;
   IREE_RETURN_IF_ERROR(loom_serve_text_configuration_resolve_spill(
       text, configuration->name, configuration->shard_index, host_memory_bytes,
-      &spill));
+      identity, &spill));
   loom_serve_text_registration_t* registration = NULL;
   IREE_RETURN_IF_ERROR(iree_allocator_malloc(
       host_allocator, sizeof(*registration), (void**)&registration));

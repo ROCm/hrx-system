@@ -66,6 +66,10 @@ class SourceTextServiceTest : public ::testing::Test {
   // Dedicated group suites select additional independent device owners.
   virtual iree_host_size_t DeviceCount() const { return 1; }
 
+  // Stops the running service, its HTTP server and the standalone model, then
+  // loads the model again behind a new server, as a process restart does.
+  void Restart();
+
   // The fixed state pool of the first device, after one pool per device.
   loom_runtime_pool_t* StatePool() const {
     return loom_runtime_device_group_pool_at(group_, DeviceCount());
