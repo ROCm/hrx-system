@@ -13,6 +13,7 @@
 #include "loom/serve/service/text/media_projector.h"
 #include "loom/serve/service/text/pending_continuation.h"
 #include "loom/serve/service/text/sequence.h"
+#include "loom/serve/service/text/shard.h"
 #include "loom/serve/service/text/telemetry.h"
 
 #ifdef __cplusplus
@@ -49,6 +50,14 @@ typedef struct loom_serve_text_pending_request_t {
   loom_serve_text_checkpoint_entry_t* checkpoint;
   // Identity and time retained through rejection, cancellation or admission.
   loom_serve_text_receipt_t receipt;
+  // Ring-wide logical identity, or zero for an unsharded deployment's request.
+  //
+  // The receipt serial above cannot serve: it is minted per deployment at
+  // arrival, so the same logical request carries a different serial on each
+  // shard and arrival order differs between endpoints. This one is minted once
+  // for the ring and copied into every shard's queue entry, which is what lets
+  // the shards agree on a row without asking the caller to pin one.
+  loom_serve_text_shard_sequence_t ring_sequence;
 } loom_serve_text_pending_request_t;
 
 // Tokenizes an already-rendered chat under an exclusive source invocation loan.

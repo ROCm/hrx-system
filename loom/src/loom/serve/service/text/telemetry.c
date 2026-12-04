@@ -108,6 +108,22 @@ void loom_serve_text_telemetry_end(loom_serve_text_telemetry_t* telemetry,
                                            input_tokens, &diagnostic);
 }
 
+void loom_serve_text_telemetry_shard_fault(
+    loom_serve_text_telemetry_t* telemetry, uint64_t request,
+    const loom_serve_text_shard_faults_t* faults) {
+  static_assert((iree_host_size_t)LOOM_SERVE_TEXT_SHARD_FAULT_SLOTS ==
+                    (iree_host_size_t)LOOM_SERVICE_TEXT_SHARD_FAULT_SLOTS,
+                "reported slot bound");
+  loom_service_text_shard_fault_record_t value = {
+      .shards = faults->shards, .shard = faults->shard, .slots = faults->count};
+  for (iree_host_size_t i = 0; i < faults->count; ++i) {
+    value.sticky[i] = faults->sticky[i];
+    value.step[i] = faults->step[i];
+  }
+  loom_service_text_record(telemetry->stream, &LOOM_SERVICE_TEXT_SHARD_FAULT,
+                           request, &value, sizeof(value));
+}
+
 void loom_serve_text_telemetry_request_end(
     loom_serve_text_telemetry_t* telemetry, loom_serve_text_session_t* session,
     loom_service_telemetry_outcome_t outcome) {

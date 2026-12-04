@@ -695,6 +695,16 @@ static iree_status_t loom_serve_router_describe_service(
         iree_string_builder_append_cstring(output, ",\"pool\":"));
     IREE_RETURN_IF_ERROR(
         loom_serve_router_quote(output, admission->configuration.pool));
+    const char* waiting =
+        admission->registration.waiting
+            ? admission->registration.waiting(admission->registration.self)
+            : NULL;
+    if (waiting) {
+      IREE_RETURN_IF_ERROR(
+          iree_string_builder_append_cstring(output, ",\"waiting\":"));
+      IREE_RETURN_IF_ERROR(
+          loom_serve_router_quote(output, iree_make_cstring_view(waiting)));
+    }
     if (!iree_status_is_ok(admission->status)) {
       IREE_RETURN_IF_ERROR(iree_string_builder_append_format(
           output, ",\"error\":{\"code\":%d,\"message\":",
