@@ -114,7 +114,9 @@ def setup_environment():
     orig_dont_write_bytecode = sys.dont_write_bytecode
     sys.dont_write_bytecode = True  # Don't generate __pycache__ dir
     try:
-        for candidate_dir in reversed(candidate_config_dirs):
+        # The nearest declared root owns the tree. A checkout nested inside
+        # another one, such as a worktree, must not convert its host's sources.
+        for candidate_dir in candidate_config_dirs:
             candidate_cfg_path = os.path.join(candidate_dir, REPO_CFG_FILE)
             spec = importlib.util.spec_from_file_location(
                 REPO_CFG_MODULE_NAME,
