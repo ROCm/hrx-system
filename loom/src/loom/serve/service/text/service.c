@@ -4,6 +4,8 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
+#include <stdlib.h>
+#include <stdio.h>
 #include "loom/serve/service/text/service.h"
 
 #include <string.h>
@@ -29,6 +31,7 @@
 #include "loom/serve/service/text/input.h"
 #include "loom/serve/service/text/input_count.h"
 #include "loom/serve/service/text/media_projector.h"
+#include "loom/serve/service/text/mirror.h"
 #include "loom/serve/service/text/packing.h"
 #include "loom/serve/service/text/pending_continuation.h"
 #include "loom/serve/service/text/pending_queue.h"
@@ -72,6 +75,16 @@ static bool loom_serve_text_begin_input_count(
 static void loom_serve_text_request_release(
     loom_serve_text_service_t* service, loom_serve_text_session_t* session) {
   service->pool.trim.pending = true;
+  // Hand the row back to the ring before this shard's own selection can reuse
+  // it. The claim survives until every shard releases it, so a card that
+  // finishes first cannot start another request in a position a peer is still
+  // generating into.
+  if (loom_serve_text_shard_is_ringed(&service->shard) &&
+      session->request.ring_sequence) {
+    service->shard.vtable->release_row(service->shard.self,
+                                       session->request.ring_sequence,
+                                       service->shard.index);
+  }
   loom_serve_text_session_release_request(session);
 }
 
@@ -119,7 +132,8 @@ static iree_status_t loom_serve_text_submit_checkpoint(
   if (service->control.request.action ==
       LOOM_SERVE_TEXT_CHECKPOINT_ACTION_PIN) {
     source.session = loom_serve_text_session_select(
-        service->row_count, service->sessions, session_name, NULL);
+        service->row_count, service->sessions, session_name, NULL,
+        LOOM_SERVE_TEXT_SHARD_ROW_NONE);
     if (source.session &&
         !iree_string_view_equal(
             session_name,
@@ -177,6 +191,13 @@ iree_status_t loom_serve_text_service_try_open(
   if (service->pending.count == service->pending.capacity) {
     return iree_ok_status();
   }
+  // Before this shard takes the request, every other shard of its ring has to
+  // hold an equivalent one. Fanning out first means a failure costs nothing:
+  // no consumer exists yet and the caller keeps its request.
+  loom_serve_text_shard_sequence_t ring_sequence = 0;
+  IREE_RETURN_IF_ERROR(loom_serve_text_shard_fan_out(
+      service, iree_string_builder_view(&request->body), request->session,
+      request->checkpoint, &ring_sequence));
   loom_serve_text_consumer_t consumer;
   IREE_RETURN_IF_ERROR(loom_serve_text_stream_allocate(
       service->name, request, service->host_allocator, out_stream, &consumer));
@@ -186,7 +207,8 @@ iree_status_t loom_serve_text_service_try_open(
       loom_serve_text_telemetry_begin(&service->telemetry);
   loom_serve_text_pending_push(service, consumer,
                                iree_string_builder_view(&input->body),
-                               input->session, checkpoint, NULL, receipt);
+                               input->session, checkpoint, NULL, ring_sequence,
+                               receipt);
   return iree_ok_status();
 }
 
@@ -210,6 +232,47 @@ iree_status_t loom_serve_text_service_try_open_checkpoint(
       .consumer = consumer,
       .request = *loom_serve_text_checkpoint_control_request(*out_control),
       .receipt = loom_serve_text_telemetry_begin(&service->telemetry)};
+  return iree_ok_status();
+}
+
+iree_status_t loom_serve_text_service_try_open_mirror(
+    loom_serve_text_service_t* service,
+    loom_serve_text_shard_sequence_t sequence, iree_string_view_t body,
+    iree_string_view_t name, iree_string_view_t checkpoint) {
+  if (service->stopping) {
+    return iree_make_status(IREE_STATUS_UNAVAILABLE,
+                            "text service is stopping");
+  }
+  if (service->scheduling.model_mode == LOOM_SERVE_TEXT_MODE_ENCODE) {
+    // A mirror delivers nothing and so has no sequence consumer. Rather than
+    // admit a known-input deployment whose consumer cannot begin, say so: a
+    // sharded encoding deployment needs its own design and does not get one by
+    // accident here.
+    return iree_make_status(
+        IREE_STATUS_UNIMPLEMENTED,
+        "a known-input sequence deployment cannot be tensor-parallel");
+  }
+  loom_serve_text_checkpoint_entry_t* entry = NULL;
+  IREE_RETURN_IF_ERROR(loom_serve_text_pending_queue_select_request(
+      &service->pending, name, checkpoint, service->row_count,
+      service->sessions, &service->checkpoints, &entry));
+  if (service->pending.count == service->pending.capacity) {
+    return iree_make_status(
+        IREE_STATUS_RESOURCE_EXHAUSTED,
+        "shard %" PRIhsz "'s pending queue is full, so this request cannot be "
+        "placed in the same row on every card of its ring",
+        service->shard.index);
+  }
+  loom_serve_text_mirror_t* mirror = NULL;
+  loom_serve_text_consumer_t consumer;
+  IREE_RETURN_IF_ERROR(loom_serve_text_mirror_allocate(
+      body, name, checkpoint, service->host_allocator, &mirror, &consumer));
+  const loom_serve_text_receipt_t receipt =
+      loom_serve_text_telemetry_begin(&service->telemetry);
+  loom_serve_text_pending_push(service, consumer,
+                               loom_serve_text_mirror_body(mirror),
+                               loom_serve_text_mirror_name(mirror), entry, NULL,
+                               sequence, receipt);
   return iree_ok_status();
 }
 
@@ -338,6 +401,14 @@ static iree_status_t loom_serve_text_enqueue(
                          "pending request queue is full"),
         service->host_allocator);
   }
+  loom_serve_text_shard_sequence_t ring_sequence = 0;
+  status = loom_serve_text_shard_fan_out(service, request->body, name,
+                                         checkpoint_name, &ring_sequence);
+  if (!iree_status_is_ok(status)) {
+    return loom_serve_text_http_reject(&service->telemetry, connection, receipt,
+                                       503, "Service Unavailable", status,
+                                       service->host_allocator);
+  }
   loom_serve_text_consumer_t consumer;
   status = loom_serve_text_http_consumer_allocate(
       connection, &service->telemetry, receipt, encodes,
@@ -348,7 +419,8 @@ static iree_status_t loom_serve_text_enqueue(
                                        service->host_allocator);
   }
   loom_serve_text_pending_push(service, consumer, request->body, name,
-                               checkpoint, encodes ? &sequence : NULL, receipt);
+                               checkpoint, encodes ? &sequence : NULL,
+                               ring_sequence, receipt);
   return iree_ok_status();
 }
 
@@ -440,6 +512,42 @@ static void loom_serve_text_separate_ready(
   }
 }
 
+// Whether to hold this turn's epoch so arrivals still queued can join it.
+//
+// Submitting as soon as one row is ready prefills co-arriving requests in
+// separate packets and pays the per-pass cost once each; holding while the
+// queue drains puts them in one packet. Four 30-token prompts in one prefill
+// pass rather than four is the whole of the saving, and prefill is where the
+// per-pass overhead lives.
+//
+// Every term is state a ring's shards share identically - fan-out admits a
+// request on every card or none - so they decide alike without coordinating. A
+// wall-clock window could not: each shard would cut its own window by its own
+// clock and might plan a different row count, which is the disagreement the
+// row-of-record exists to prevent. Bounded because deferral needs an unadmitted
+// request, so a drained queue proceeds and a full ready set proceeds.
+static bool loom_serve_text_holds_for_arrivals(
+    const loom_serve_text_service_t* service, const loom_serve_ready_span_t* ready) {
+  if (!service->pending.count) {
+    return false;
+  }
+  iree_host_size_t ready_rows = 0;
+  for (iree_host_size_t i = 0; i < service->row_count; ++i) {
+    ready_rows += ready[i].token_count ? 1 : 0;
+  }
+  if (!ready_rows || ready_rows >= service->scheduling.span_capacity) {
+    return false;
+  }
+  // An idle row is required for a queued request to become ready at all.
+  for (iree_host_size_t i = 0; i < service->row_count; ++i) {
+    if (!service->sessions[i]->request.consumer.self &&
+        !service->sessions[i]->preparing) {
+      return true;
+    }
+  }
+  return false;
+}
+
 static iree_status_t loom_serve_text_submit_epoch(
     loom_serve_text_service_t* service, const loom_serve_packing_plan_t* plan,
     const loom_serve_packed_span_t* scheduled) {
@@ -490,6 +598,7 @@ static iree_status_t loom_serve_text_submit_epoch(
   state->epoch_spans = count;
   state->epoch_tokens = service->epoch.input_count;
   iree_slim_mutex_unlock(&service->heartbeat.mutex);
+  
   IREE_TRACE_ZONE_APPEND_VALUE_I64(z0, service->epoch.start.serial);
   loom_serve_text_capture_t* capture = NULL;
   const bool encodes =
@@ -918,6 +1027,7 @@ iree_status_t loom_serve_text_service_allocate(
       .model = model,
       .image = options->image,
       .name = options->name,
+      .shard = options->shard,
       .max_sessions = options->max_sessions,
       .default_max_tokens = options->default_max_tokens,
       .pending = {.capacity = options->pending_capacity,
@@ -934,7 +1044,8 @@ iree_status_t loom_serve_text_service_allocate(
           .continuation_epochs = options->continuation_epochs,
           .draft_depth = draft_depth,
           .token_capacity = token_capacity,
-          .span_capacity = span_capacity ? span_capacity : options->row_count}};
+          .span_capacity = span_capacity ? span_capacity : options->row_count,
+          .shards = loom_serve_text_model_shards(model)}};
   loom_serve_text_heartbeat_initialize(&service->heartbeat);
   loom_runtime_readiness_initialize(loom_runtime_host_executor(host), proactor,
                                     &service->readiness);
@@ -1238,6 +1349,12 @@ static iree_status_t loom_serve_text_advance_work(
       loom_serve_text_separate_ready(service, ready);
     }
     loom_serve_packed_span_t* spans = service->epoch.planning.scheduled;
+    if (loom_serve_text_holds_for_arrivals(service, ready)) {
+      // Admission progressed this turn, so the owner will advance again with
+      // the newly admitted row included rather than stalling here.
+      *out_progress = true;
+      return status;
+    }
     const loom_serve_packing_plan_t plan = loom_serve_pack_spans(
         service->row_count, ready, service->scheduling.token_capacity,
         service->scheduling.span_capacity, service->scheduling.chunk_size,

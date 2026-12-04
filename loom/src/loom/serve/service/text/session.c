@@ -27,7 +27,15 @@ bool loom_serve_text_session_name_valid(iree_string_view_t name) {
 
 loom_serve_text_session_t* loom_serve_text_session_select(
     iree_host_size_t count, loom_serve_text_session_t* const* sessions,
-    iree_string_view_t name, const loom_serve_text_chat_t* chat) {
+    iree_string_view_t name, const loom_serve_text_chat_t* chat,
+    iree_host_size_t pinned_row) {
+  if (pinned_row != LOOM_SERVE_TEXT_SHARD_ROW_NONE) {
+    if (pinned_row >= count) {
+      return NULL;
+    }
+    loom_serve_text_session_t* pinned = sessions[pinned_row];
+    return pinned->request.consumer.self || pinned->preparing ? NULL : pinned;
+  }
   loom_serve_text_session_t* oldest = NULL;
   loom_serve_text_session_t* continuation = NULL;
   for (iree_host_size_t i = 0; i < count; ++i) {
