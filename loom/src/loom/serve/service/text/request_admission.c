@@ -742,6 +742,27 @@ static iree_status_t loom_serve_text_prepare_media(
     service->pending.prepared.prefix = loom_serve_text_prefix_cache_find(
         &service->prefixes, &pending->chat, pending->input.count,
         pending->input.tokens);
+    // A parked frontier a returning conversation shares more of wakes into a
+    // record first; the request waits while it is read back from disk.
+    loom_serve_text_prefix_parked_t* parked =
+        loom_serve_text_prefix_cache_find_parked(
+            &service->prefixes, &pending->chat, pending->input.count,
+            pending->input.tokens,
+            service->pending.prepared.prefix
+                ? service->pending.prepared.prefix->count
+                : 0);
+    if (parked) {
+      loom_serve_text_prefix_entry_t* woken = NULL;
+      IREE_RETURN_IF_ERROR(loom_serve_text_prefix_cache_wake(
+          &service->prefixes, parked, service->pending.prepared.prefix,
+          &woken));
+      if (!woken) {
+        *out_ready = false;
+        return iree_ok_status();
+      }
+      service->pending.prepared.prefix = woken;
+      service->pool.trim.pending = true;
+    }
   }
   const iree_host_size_t consumed =
       service->pending.prepared.prefix ? service->pending.prepared.prefix->count

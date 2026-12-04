@@ -23,8 +23,26 @@ iree_status_t loom_serve_text_prefix_cache_initialize(
                                      (void**)&out_cache->entries);
 }
 
+void loom_serve_text_prefix_cache_enable_parking(
+    loom_serve_text_prefix_cache_t* cache, loom_serve_text_model_t* model) {
+  cache->model = model;
+}
+
+static void loom_serve_text_prefix_parked_free(
+    loom_serve_text_prefix_cache_t* cache,
+    loom_serve_text_prefix_parked_t* parked) {
+  loom_runtime_snapshot_release(parked->state.snapshot);
+  iree_allocator_free(cache->host_allocator, parked->tokens);
+  iree_allocator_free(cache->host_allocator, parked);
+}
+
 void loom_serve_text_prefix_cache_reset(loom_serve_text_prefix_cache_t* cache,
                                         iree_status_code_t terminal_code) {
+  while (cache->parked) {
+    loom_serve_text_prefix_parked_t* parked = cache->parked;
+    cache->parked = parked->next;
+    loom_serve_text_prefix_parked_free(cache, parked);
+  }
   for (iree_host_size_t i = 0; cache->entries && i < cache->capacity; ++i) {
     loom_serve_text_prefix_entry_t* entry = &cache->entries[i];
     if (terminal_code == IREE_STATUS_OK) {
@@ -74,6 +92,55 @@ void loom_serve_text_prefix_cache_release(
   --cache->count;
 }
 
+// Empties a record: its frontier is parked when the model has a snapshot store
+// and nothing else shares it, and released otherwise. The suspension waits for
+// the model's own queue, which is idle between epochs.
+static void loom_serve_text_prefix_cache_retire(
+    loom_serve_text_prefix_cache_t* cache,
+    loom_serve_text_prefix_entry_t* entry) {
+  loom_serve_text_prefix_parked_t* parked = NULL;
+  if (cache->model && !entry->media.count &&
+      loom_serve_text_checkpoint_references(entry->state) == 1 &&
+      iree_status_is_ok(iree_allocator_malloc(
+          cache->host_allocator, sizeof(*parked), (void**)&parked))) {
+    iree_status_t status = loom_serve_text_checkpoint_suspend(entry->state);
+    if (iree_status_is_ok(status) &&
+        loom_serve_text_checkpoint_suspended_bytes(entry->state)) {
+      loom_serve_text_checkpoint_detach(entry->state, &parked->state);
+      parked->tokens = entry->tokens;
+      parked->count = entry->count;
+      parked->next = cache->parked;
+      cache->parked = parked;
+      memset(entry, 0, sizeof(*entry));
+      --cache->count;
+      return;
+    }
+    iree_status_ignore(status);
+    iree_allocator_free(cache->host_allocator, parked);
+  }
+  loom_serve_text_prefix_cache_release(cache, entry);
+}
+
+loom_serve_text_prefix_parked_t* loom_serve_text_prefix_cache_find_parked(
+    loom_serve_text_prefix_cache_t* cache, const loom_serve_text_chat_t* chat,
+    iree_host_size_t count, const int32_t* tokens,
+    iree_host_size_t minimum_count) {
+  const loom_serve_text_chat_media_identity_t none = {0};
+  if (!loom_serve_text_chat_media_identity_equal_chat(&none, chat)) {
+    return NULL;
+  }
+  loom_serve_text_prefix_parked_t* selected = NULL;
+  for (loom_serve_text_prefix_parked_t* parked = cache->parked; parked;
+       parked = parked->next) {
+    if (parked->count > minimum_count && parked->count < count &&
+        (!selected || parked->count > selected->count) &&
+        !memcmp(parked->tokens, tokens, parked->count * sizeof(*tokens))) {
+      selected = parked;
+    }
+  }
+  return selected;
+}
+
 static bool loom_serve_text_prefix_cache_eligible(
     const loom_serve_text_prefix_entry_t* entry,
     const loom_serve_text_prefix_entry_t* protected_entry) {
@@ -113,8 +180,65 @@ bool loom_serve_text_prefix_cache_evict(
   if (!entry) {
     return false;
   }
-  loom_serve_text_prefix_cache_release(cache, entry);
+  loom_serve_text_prefix_cache_retire(cache, entry);
   return true;
+}
+
+iree_status_t loom_serve_text_prefix_cache_wake(
+    loom_serve_text_prefix_cache_t* cache,
+    loom_serve_text_prefix_parked_t* parked,
+    const loom_serve_text_prefix_entry_t* protected_entry,
+    loom_serve_text_prefix_entry_t** out_entry) {
+  *out_entry = NULL;
+  bool resident = false;
+  iree_status_t status =
+      loom_runtime_snapshot_prefetch(parked->state.snapshot, &resident);
+  if (!iree_status_is_ok(status)) {
+    // A frontier the disk budget removed, or one that cannot be read back, is
+    // forgotten; the request prefills it again.
+    iree_status_ignore(status);
+    loom_serve_text_prefix_parked_t** link = &cache->parked;
+    while (*link != parked) {
+      link = &(*link)->next;
+    }
+    *link = parked->next;
+    loom_serve_text_prefix_parked_free(cache, parked);
+    return iree_ok_status();
+  }
+  if (!resident) {
+    return iree_ok_status();
+  }
+  loom_serve_text_prefix_entry_t* entry = NULL;
+  for (iree_host_size_t i = 0; i < cache->capacity && !entry; ++i) {
+    if (!cache->entries[i].state) {
+      entry = &cache->entries[i];
+    }
+  }
+  if (!entry) {
+    entry = loom_serve_text_prefix_cache_oldest(cache, protected_entry);
+    if (!entry) {
+      return iree_ok_status();
+    }
+    loom_serve_text_prefix_cache_retire(cache, entry);
+  }
+  loom_serve_text_checkpoint_t* checkpoint = NULL;
+  IREE_RETURN_IF_ERROR(loom_serve_text_checkpoint_adopt(
+      cache->model, &parked->state, &checkpoint));
+  if (!checkpoint) {
+    return iree_ok_status();
+  }
+  loom_serve_text_prefix_parked_t** link = &cache->parked;
+  while (*link != parked) {
+    link = &(*link)->next;
+  }
+  *link = parked->next;
+  *entry = (loom_serve_text_prefix_entry_t){
+      .state = checkpoint, .tokens = parked->tokens, .count = parked->count};
+  iree_allocator_free(cache->host_allocator, parked);
+  loom_serve_text_prefix_cache_touch(cache, entry);
+  ++cache->count;
+  *out_entry = entry;
+  return iree_ok_status();
 }
 
 iree_status_t loom_serve_text_prefix_cache_submit(
@@ -157,7 +281,7 @@ iree_status_t loom_serve_text_prefix_cache_submit(
     return status;
   }
   if (entry->state) {
-    loom_serve_text_prefix_cache_release(cache, entry);
+    loom_serve_text_prefix_cache_retire(cache, entry);
     *out_evicted = true;
   }
   status = loom_serve_text_row_submit_pin(row, &entry->state, out_frontier);

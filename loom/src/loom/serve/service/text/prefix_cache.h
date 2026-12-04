@@ -32,9 +32,24 @@ typedef struct loom_serve_text_prefix_entry_t {
   iree_host_size_t pending;
 } loom_serve_text_prefix_entry_t;
 
+// A prefill frontier moved out of device memory into the snapshot store,
+// holding no endpoint record until a request that extends it wakes it.
+typedef struct loom_serve_text_prefix_parked_t {
+  struct loom_serve_text_prefix_parked_t* next;
+  // Owned token IDs that produced the frontier.
+  int32_t* tokens;
+  iree_host_size_t count;
+  loom_serve_text_parked_state_t state;
+} loom_serve_text_prefix_parked_t;
+
 typedef struct loom_serve_text_prefix_cache_t {
   // Allocator owning records and their compact token copies.
   iree_allocator_t host_allocator;
+  // Model whose snapshot store parks evicted frontiers, or NULL to release
+  // them.
+  loom_serve_text_model_t* model;
+  // Parked frontiers, newest first.
+  loom_serve_text_prefix_parked_t* parked;
   // Fixed records mutated only by the serialized service owner.
   loom_serve_text_prefix_entry_t* entries;
   // Configured endpoint bound; zero disables lookup and capture.
@@ -57,6 +72,28 @@ void loom_serve_text_prefix_cache_reset(loom_serve_text_prefix_cache_t* cache,
                                         iree_status_code_t terminal_code);
 void loom_serve_text_prefix_cache_deinitialize(
     loom_serve_text_prefix_cache_t* cache);
+
+// Parks frontiers through model's snapshot store from now on, instead of
+// releasing them, when a record is needed or under pressure.
+void loom_serve_text_prefix_cache_enable_parking(
+    loom_serve_text_prefix_cache_t* cache, loom_serve_text_model_t* model);
+
+// Finds the parked frontier of the longest exact strict token prefix longer
+// than minimum_count, or NULL. Parked frontiers carry no media.
+loom_serve_text_prefix_parked_t* loom_serve_text_prefix_cache_find_parked(
+    loom_serve_text_prefix_cache_t* cache, const loom_serve_text_chat_t* chat,
+    iree_host_size_t count, const int32_t* tokens,
+    iree_host_size_t minimum_count);
+
+// Wakes a parked frontier into a record once its snapshot is in RAM, parking
+// the oldest unprotected record first when none is free. *out_entry is NULL
+// while the snapshot is still being read from disk or no record can be had;
+// the read is queued and the caller retries.
+iree_status_t loom_serve_text_prefix_cache_wake(
+    loom_serve_text_prefix_cache_t* cache,
+    loom_serve_text_prefix_parked_t* parked,
+    const loom_serve_text_prefix_entry_t* protected_entry,
+    loom_serve_text_prefix_entry_t** out_entry);
 
 // Finds the longest exact strict token prefix with the same complete ordered
 // media identity. At least one known input remains so selection runs normally;

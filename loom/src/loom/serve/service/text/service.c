@@ -1256,6 +1256,9 @@ iree_status_t loom_serve_text_service_allocate(
                                                : 0,
         host_allocator, &service->eviction);
   }
+  if (iree_status_is_ok(status) && service->eviction.capacity) {
+    loom_serve_text_prefix_cache_enable_parking(&service->prefixes, model);
+  }
   if (iree_status_is_ok(status)) {
     status = loom_service_execution_reconfiguration_allocate(
         loom_serve_text_model_execution_update(model),
