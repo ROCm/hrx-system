@@ -126,51 +126,86 @@ iree_host_size_t loom_serve_text_eviction_collect(
   return count;
 }
 
-iree_status_t loom_serve_text_eviction_park(
+void loom_serve_text_eviction_propose(
     loom_serve_text_eviction_t* eviction, loom_serve_text_model_t* model,
-    loom_serve_text_session_cache_t* cache,
+    const loom_serve_text_session_cache_t* cache,
     const loom_serve_text_session_cache_entry_t* protected_entry,
     const loom_serve_text_row_t* row, loom_serve_text_reserve_mode_t mode,
-    iree_host_size_t extent, loom_runtime_execution_frontier_t* out_frontier,
-    bool* out_parked) {
-  *out_parked = false;
+    iree_host_size_t extent, loom_serve_text_shard_decision_t* out_proposal) {
+  out_proposal->value = 0;
   if (!eviction->capacity) {
-    return iree_ok_status();
+    return;
   }
   const loom_serve_text_pool_usage_t pool =
       loom_serve_text_model_pool_usage(model);
-  const loom_serve_text_eviction_demand_t demand =
-      loom_serve_text_eviction_demand(
-          &pool, mode, extent, loom_serve_text_row_pool_usage(row),
-          loom_serve_text_row_pool_reclaimable(row));
+  loom_serve_text_eviction_demand_t demand = loom_serve_text_eviction_demand(
+      &pool, mode, extent, loom_serve_text_row_pool_usage(row),
+      loom_serve_text_row_pool_reclaimable(row));
+  demand.free_bytes = iree_min(demand.free_bytes,
+                               loom_serve_text_model_backing_available(model));
   const iree_host_size_t count =
       loom_serve_text_eviction_collect(eviction, cache, &pool, protected_entry);
   iree_host_size_t victim_count = 0;
   if (loom_serve_text_eviction_select(eviction, count, &demand, iree_time_now(),
                                       &victim_count) !=
       LOOM_RUNTIME_SPILL_ROOM_EVICT) {
+    return;
+  }
+  victim_count =
+      iree_min(victim_count, (iree_host_size_t)IREE_ARRAYSIZE(out_proposal->names));
+  for (iree_host_size_t i = 0; i < victim_count; ++i) {
+    const char* name =
+        cache->entries[eviction->entries[eviction->victims[i]].id].lifetime.name;
+    iree_string_view_t view = iree_make_cstring_view(name);
+    view.size = iree_min(view.size, sizeof(out_proposal->names[i]) - 1);
+    memcpy(out_proposal->names[i], view.data, view.size);
+    out_proposal->names[i][view.size] = 0;
+  }
+  out_proposal->value = (uint32_t)victim_count;
+}
+
+iree_status_t loom_serve_text_eviction_park(
+    loom_serve_text_eviction_t* eviction,
+    loom_serve_text_session_cache_t* cache,
+    const loom_serve_text_session_cache_entry_t* protected_entry,
+    const loom_serve_text_shard_decision_t* decision,
+    loom_runtime_execution_frontier_t* out_frontier, bool* out_parked) {
+  *out_parked = false;
+  if (!eviction->capacity) {
     return iree_ok_status();
   }
-  for (iree_host_size_t i = 0; i < victim_count; ++i) {
+  const uint32_t count =
+      iree_min(decision->value, (uint32_t)IREE_ARRAYSIZE(decision->names));
+  for (uint32_t i = 0; i < count; ++i) {
     loom_serve_text_session_cache_entry_t* entry =
-        &cache->entries[eviction->entries[eviction->victims[i]].id];
+        loom_serve_text_session_cache_find(
+            cache, iree_make_cstring_view(decision->names[i]));
+    if (!entry || entry == protected_entry || !entry->endpoint.state ||
+        entry->endpoint.pending ||
+        loom_serve_text_checkpoint_suspended_bytes(entry->endpoint.state)) {
+      continue;
+    }
     IREE_RETURN_IF_ERROR(loom_serve_text_checkpoint_submit_suspend(
         entry->endpoint.state, out_frontier));
     ++entry->endpoint.pending;
     eviction->parking[eviction->parking_count++] = entry;
+    *out_parked = true;
   }
-  *out_parked = true;
   return iree_ok_status();
 }
 
-void loom_serve_text_eviction_complete_park(
-    loom_serve_text_eviction_t* eviction) {
+uint64_t loom_serve_text_eviction_complete_park(
+    loom_serve_text_eviction_t* eviction, iree_host_size_t* out_count) {
+  uint64_t bytes = 0;
+  *out_count = eviction->parking_count;
   for (iree_host_size_t i = 0; i < eviction->parking_count; ++i) {
     loom_serve_text_session_cache_entry_t* entry = eviction->parking[i];
     --entry->endpoint.pending;
     loom_serve_text_checkpoint_complete_suspend(entry->endpoint.state);
+    bytes += loom_serve_text_checkpoint_suspended_bytes(entry->endpoint.state);
   }
   eviction->parking_count = 0;
+  return bytes;
 }
 
 bool loom_serve_text_eviction_recomputes(
@@ -211,15 +246,17 @@ void loom_serve_text_eviction_wake_begin(
   }
 }
 
-void loom_serve_text_eviction_wake_end(loom_serve_text_eviction_t* eviction,
-                                       iree_time_t now) {
-  if (!eviction->wake.bytes) {
-    return;
+uint64_t loom_serve_text_eviction_wake_end(loom_serve_text_eviction_t* eviction,
+                                           iree_time_t now) {
+  const uint64_t bytes = eviction->wake.bytes;
+  if (!bytes) {
+    return 0;
   }
   loom_runtime_spill_estimates_observe_restore(
-      &eviction->policy, &eviction->estimates, eviction->wake.tier,
-      eviction->wake.bytes, (double)(now - eviction->wake.start_time) / 1e9);
+      &eviction->policy, &eviction->estimates, eviction->wake.tier, bytes,
+      (double)(now - eviction->wake.start_time) / 1e9);
   eviction->wake.bytes = 0;
+  return bytes;
 }
 
 void loom_serve_text_eviction_observe_prefill(

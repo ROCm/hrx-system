@@ -9,6 +9,7 @@
 
 #include "loom/runtime/storage/spill_policy.h"
 #include "loom/serve/service/text/session_cache.h"
+#include "loom/serve/service/text/shard.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -19,9 +20,9 @@ extern "C" {
 // come from the pure spill policy; this owner supplies its inputs from the
 // detached cache and applies its answers through checkpoint suspension, so a
 // parked history lands in the model's RAM-then-disk snapshot store. Only the
-// serialized service owner calls in. A shard of a tensor-parallel ring never
-// enables it: each shard would choose by its own clock and park a different
-// history, leaving the ring's rows out of step.
+// serialized service owner calls in. On a tensor-parallel ring a proposal is
+// only an offer: the ring keeps the first one made for a step and every shard
+// parks what it names.
 typedef struct loom_serve_text_eviction_t {
   // Allocator owning the scratch below.
   iree_allocator_t host_allocator;
@@ -94,22 +95,33 @@ iree_host_size_t loom_serve_text_eviction_collect(
     const loom_serve_text_pool_usage_t* pool,
     const loom_serve_text_session_cache_entry_t* protected_entry);
 
-// Selects victims for one admission and submits their suspension. out_parked
-// is false when nothing was submitted, and then no state changed. Otherwise
-// out_frontier covers the transfers; the caller awaits it and then calls
-// complete_park. The owner excludes model mutation until then.
-iree_status_t loom_serve_text_eviction_park(
+// Names the idle histories this shard would park for one admission, at most
+// LOOM_SERVE_TEXT_SHARD_DECISION_NAMES of them. A zero value parks nothing.
+void loom_serve_text_eviction_propose(
     loom_serve_text_eviction_t* eviction, loom_serve_text_model_t* model,
-    loom_serve_text_session_cache_t* cache,
+    const loom_serve_text_session_cache_t* cache,
     const loom_serve_text_session_cache_entry_t* protected_entry,
     const loom_serve_text_row_t* row, loom_serve_text_reserve_mode_t mode,
-    iree_host_size_t extent, loom_runtime_execution_frontier_t* out_frontier,
-    bool* out_parked);
+    iree_host_size_t extent, loom_serve_text_shard_decision_t* out_proposal);
+
+// Submits the suspension of the named histories that are resident and idle
+// here, except protected_entry; on a ring the names are the ring's decision,
+// not this shard's proposal.
+// out_parked is false when nothing was submitted, and then no state changed.
+// Otherwise out_frontier covers the transfers; the caller awaits it and then
+// calls complete_park. The owner excludes model mutation until then.
+iree_status_t loom_serve_text_eviction_park(
+    loom_serve_text_eviction_t* eviction,
+    loom_serve_text_session_cache_t* cache,
+    const loom_serve_text_session_cache_entry_t* protected_entry,
+    const loom_serve_text_shard_decision_t* decision,
+    loom_runtime_execution_frontier_t* out_frontier, bool* out_parked);
 
 // Consumes the readiness of submitted suspensions and releases their device
-// pages. The caller trims afterwards.
-void loom_serve_text_eviction_complete_park(
-    loom_serve_text_eviction_t* eviction);
+// pages. Returns the snapshot bytes parked and their count. The caller trims
+// afterwards.
+uint64_t loom_serve_text_eviction_complete_park(
+    loom_serve_text_eviction_t* eviction, iree_host_size_t* out_count);
 
 // Whether recomputing a returning request's history is strictly cheaper than
 // waking its parked snapshot. A device-resident history always wakes.
@@ -128,9 +140,10 @@ void loom_serve_text_eviction_wake_begin(
     loom_serve_text_eviction_t* eviction,
     const loom_serve_text_checkpoint_t* source, iree_time_t now);
 
-// Folds the outstanding wake into the bandwidth estimate of its tier.
-void loom_serve_text_eviction_wake_end(loom_serve_text_eviction_t* eviction,
-                                       iree_time_t now);
+// Folds the outstanding wake into the bandwidth estimate of its tier and
+// returns its bytes, zero when none was outstanding.
+uint64_t loom_serve_text_eviction_wake_end(loom_serve_text_eviction_t* eviction,
+                                           iree_time_t now);
 
 // Folds one completed request's appended tokens and the time from admission to
 // its first output into the prefill estimate. That is the rate recomputation

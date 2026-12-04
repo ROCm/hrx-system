@@ -18,6 +18,7 @@
 #include "loom/serve/service/speech/service.h"
 #include "loom/serve/service/speech/voice_load.h"
 #include "loom/serve/service/text/cache_policy.h"
+#include "loom/serve/service/text/ring_decision.h"
 #include "loom/serve/service/text/service.h"
 #include "loom/serve/service/text/shard.h"
 #include "loom/service/finite/component.h"
@@ -867,6 +868,8 @@ struct loom_serve_shard_ring_t {
   uint64_t placed_rows;
   uint64_t pending_ready[64];
   uint64_t pending_readers;
+  // Eviction decisions every shard applies; see decide in shard.h.
+  loom_serve_text_ring_decisions_t decisions;
 };
 
 iree_status_t loom_serve_shard_ring_allocate(
@@ -881,6 +884,7 @@ iree_status_t loom_serve_shard_ring_allocate(
   ring->flags = flags;
   iree_slim_mutex_initialize(&ring->mutex);
   iree_slim_mutex_initialize(&ring->claims_mutex);
+  loom_serve_text_ring_decisions_initialize(&ring->decisions);
   *out_ring = ring;
   return iree_ok_status();
 }
@@ -893,6 +897,7 @@ void loom_serve_shard_ring_free(loom_serve_shard_ring_t* ring) {
     iree_hal_buffer_release(ring->regions[i]);
   }
   iree_hal_buffer_release(ring->slots);
+  loom_serve_text_ring_decisions_deinitialize(&ring->decisions);
   iree_slim_mutex_deinitialize(&ring->claims_mutex);
   iree_slim_mutex_deinitialize(&ring->mutex);
   iree_allocator_free(ring->host_allocator, ring);
@@ -1274,6 +1279,7 @@ static void loom_serve_shard_ring_release_row(void* self, uint64_t sequence,
     return;
   }
   const uint64_t bit = UINT64_C(1) << shard_index;
+  bool released = false;
   iree_slim_mutex_lock(&ring->claims_mutex);
   for (iree_host_size_t i = 0; i < IREE_ARRAYSIZE(ring->claims); ++i) {
     if (ring->claims[i].sequence != sequence) {
@@ -1286,10 +1292,33 @@ static void loom_serve_shard_ring_release_row(void* self, uint64_t sequence,
     if (!ring->claims[i].holders) {
       ring->claims[i].sequence = 0;
       ring->claims[i].row = 0;
+      released = true;
     }
     break;
   }
   iree_slim_mutex_unlock(&ring->claims_mutex);
+  if (released) {
+    loom_serve_text_ring_decisions_forget(&ring->decisions, sequence);
+  }
+}
+
+static iree_status_t loom_serve_shard_ring_decide(
+    void* self, uint64_t sequence, uint32_t step, iree_host_size_t shard_index,
+    const loom_serve_text_shard_decision_t* proposal,
+    loom_serve_text_shard_decision_t* out_decision) {
+  loom_serve_shard_ring_t* ring = self;
+  return loom_serve_text_ring_decisions_decide(&ring->decisions,
+                                               ring->shard_count, sequence,
+                                               step, shard_index, proposal,
+                                               out_decision);
+}
+
+static bool loom_serve_shard_ring_catch_up(
+    void* self, iree_host_size_t shard_index,
+    loom_serve_text_shard_decision_t* out_decision) {
+  loom_serve_shard_ring_t* ring = self;
+  return loom_serve_text_ring_decisions_catch_up(&ring->decisions, shard_index,
+                                                 out_decision);
 }
 
 // See the placed_rows contract in shard.h. The intersection is closed only
@@ -1331,6 +1360,8 @@ loom_serve_shard_ring_text_vtable(void) {
       .claim_row = loom_serve_shard_ring_claim_row,
       .release_row = loom_serve_shard_ring_release_row,
       .placed_rows = loom_serve_shard_ring_placed_rows,
+      .decide = loom_serve_shard_ring_decide,
+      .catch_up = loom_serve_shard_ring_catch_up,
   };
   return &vtable;
 }
@@ -1903,14 +1934,6 @@ static iree_status_t loom_serve_text_registration_create(
   IREE_RETURN_IF_ERROR(loom_serve_text_configuration_resolve_spill(
       text, configuration->name, configuration->shard_index, host_memory_bytes,
       &spill));
-  if (configuration->shard_count > 1 && text->spill_policy_set) {
-    return iree_make_status(
-        IREE_STATUS_INVALID_ARGUMENT,
-        "model '%.*s' is a tensor-parallel ring, which does not support the "
-        "spill eviction fields: each shard would park different histories and "
-        "leave the ring's rows out of step",
-        (int)configuration->name.size, configuration->name.data);
-  }
   loom_serve_text_registration_t* registration = NULL;
   IREE_RETURN_IF_ERROR(iree_allocator_malloc(
       host_allocator, sizeof(*registration), (void**)&registration));

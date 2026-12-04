@@ -288,8 +288,7 @@ to first output. The keys below only set the starting estimates and weights.
 - `spill_prefill_tokens_per_second`: default 5000. Initial recompute estimate.
 
 The defaults are assumptions rather than measurements. Setting any of these keys
-without `spill_directory` is a configuration error. Parking is never used by a
-shard of a tensor-parallel ring: each shard would choose by its own clock and
-park a different history, and a ring has to keep every shard's rows in step.
-Registration therefore rejects these keys on a ring, and a ring that sets only
-`spill_directory` keeps releasing the oldest idle history.
+without `spill_directory` is a configuration error. On a tensor-parallel ring
+each choice is made once for the ring: the first shard to reach a request's park
+or wake step decides from its own view, and every other shard applies that
+answer, so every card keeps, parks and drops the same histories.

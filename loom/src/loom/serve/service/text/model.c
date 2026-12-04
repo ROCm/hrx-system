@@ -1151,6 +1151,17 @@ loom_serve_text_pool_usage_t loom_serve_text_model_pool_usage(
   return usage;
 }
 
+uint64_t loom_serve_text_model_backing_available(
+    const loom_serve_text_model_t* model) {
+  const loom_runtime_memory_pool_t* memory = loom_runtime_pool_memory(model->pool);
+  if (!memory) {
+    return UINT64_MAX;
+  }
+  const uint64_t limit = loom_runtime_memory_pool_limit(memory);
+  const uint64_t live = loom_runtime_memory_pool_live_bytes(memory);
+  return limit > live ? limit - live : 0;
+}
+
 iree_host_size_t loom_serve_text_model_prefill_capacity(
     const loom_serve_text_model_t* model) {
   return model->source.prefill_capacity;

@@ -306,7 +306,17 @@ iree_status_t loom_serve_text_service_check_mirror(
   loom_serve_text_checkpoint_entry_t* entry = NULL;
   IREE_RETURN_IF_ERROR(
       loom_serve_text_select_mirror(service, name, checkpoint, &entry));
-  return loom_serve_text_checkpoint_entry_verify(entry);
+  iree_status_t status = loom_serve_text_checkpoint_entry_verify(entry);
+  iree_status_t session = loom_serve_text_session_verify(service, name);
+  if (iree_status_is_ok(status) || iree_status_is_deferred(status)) {
+    if (!iree_status_is_ok(session)) {
+      iree_status_free(status);
+      return session;
+    }
+    return status;
+  }
+  iree_status_free(session);
+  return status;
 }
 
 iree_status_t loom_serve_text_service_try_open_mirror(
@@ -1111,13 +1121,12 @@ void loom_serve_text_service_free(loom_serve_text_service_t* service,
   iree_allocator_free_aligned(host_allocator, service);
 }
 
-// Parking needs a cache to park from, a snapshot store and elastic backing to
-// park into, and a shard that chooses alone.
+// Parking needs a cache to park from, and a snapshot store and elastic backing
+// to park into.
 static bool loom_serve_text_service_parks(
     const loom_serve_text_service_t* service) {
   loom_runtime_snapshot_store_stats_t stats;
   return service->cache.capacity &&
-         !loom_serve_text_shard_is_ringed(&service->shard) &&
          loom_serve_text_model_spill_stats(service->model, &stats) &&
          loom_serve_text_model_memory_statistics(service->model)
                  .reserved_bytes != 0;
@@ -1434,10 +1443,15 @@ static iree_status_t loom_serve_text_advance_work(
       case TEXT_WORK_EPOCH:
         status = loom_serve_text_complete_epoch(service, flags);
         break;
-      case TEXT_WORK_PARK:
-        loom_serve_text_eviction_complete_park(&service->eviction);
+      case TEXT_WORK_PARK: {
+        iree_host_size_t parked = 0;
+        const uint64_t bytes =
+            loom_serve_text_eviction_complete_park(&service->eviction, &parked);
+        loom_serve_text_record_spill(service, &LOOM_SERVICE_TEXT_PARK, parked,
+                                     bytes);
         service->pool.trim.pending = true;
         break;
+      }
       case TEXT_WORK_CHECKPOINT:
         status = loom_serve_text_checkpoint_request_complete(
             &service->control, &service->checkpoints,

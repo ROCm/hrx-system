@@ -8,6 +8,8 @@
 
 #include <string.h>
 
+#include "loom/serve/service/text/telemetry.h"
+
 bool loom_serve_text_has_work(const loom_serve_text_service_t* service) {
   return service->completion.work != TEXT_WORK_NONE ||
          service->cpu_work != TEXT_CPU_WORK_NONE;
@@ -99,4 +101,21 @@ void loom_serve_text_observe(loom_serve_text_service_t* service,
   state->decode_rows = decode;
   state->backpressured_rows = backpressured;
   iree_slim_mutex_unlock(&service->heartbeat.mutex);
+}
+
+void loom_serve_text_record_spill(loom_serve_text_service_t* service,
+                                  const loom_runtime_telemetry_event_t* event,
+                                  uint64_t histories, uint64_t bytes) {
+  loom_runtime_snapshot_store_stats_t stats;
+  loom_serve_text_model_spill_stats(service->model, &stats);
+  const loom_service_text_spill_record_t record = {
+      .histories = histories,
+      .bytes = bytes,
+      .ram_bytes = stats.ram_bytes,
+      .disk_bytes = stats.disk_bytes,
+      .spills = stats.spills,
+      .restores = stats.restores,
+  };
+  loom_service_text_record(service->telemetry.stream, event, 0, &record,
+                           sizeof(record));
 }

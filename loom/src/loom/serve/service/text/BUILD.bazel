@@ -1019,6 +1019,29 @@ loom_cc_library(
     ],
 )
 
+loom_cc_library(
+    name = "ring_decision",
+    srcs = ["ring_decision.c"],
+    hdrs = ["ring_decision.h"],
+    deps = [
+        ":shard",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/base/threading",
+    ],
+)
+
+loom_cc_test(
+    name = "ring_decision_test",
+    srcs = ["ring_decision_test.cc"],
+    deps = [
+        ":ring_decision",
+        ":shard",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/testing:gtest",
+        "//runtime/src/iree/testing:gtest_main",
+    ],
+)
+
 loom_cc_test(
     name = "ring_control_test",
     srcs = ["ring_control_test.cc"],
@@ -1162,6 +1185,7 @@ loom_cc_library(
     deps = [
         ":model",
         ":session_cache",
+        ":shard",
         "//loom/src/loom/runtime/execution",
         "//loom/src/loom/runtime/storage:spill_policy",
         "//runtime/src/iree/base",

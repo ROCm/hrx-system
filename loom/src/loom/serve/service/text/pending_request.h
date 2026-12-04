@@ -58,6 +58,11 @@ typedef struct loom_serve_text_pending_request_t {
   // for the ring and copied into every shard's queue entry, which is what lets
   // the shards agree on a row without asking the caller to pin one.
   loom_serve_text_shard_sequence_t ring_sequence;
+  // Next ring-wide park decision this request asks for.
+  uint32_t park_round;
+  // The ring's answer on continuing a parked history, asked once: zero until
+  // asked, then 1 to wake it and 2 to recompute it.
+  uint8_t wake_decision;
 } loom_serve_text_pending_request_t;
 
 // Tokenizes an already-rendered chat under an exclusive source invocation loan.

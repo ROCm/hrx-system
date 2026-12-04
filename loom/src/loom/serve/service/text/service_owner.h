@@ -19,6 +19,7 @@
 #include "loom/serve/service/text/ring_control.h"
 #include "loom/serve/service/text/service.h"
 #include "loom/serve/service/text/service_capacity.h"
+#include "loom/serve/service/text/telemetry.h"
 #include "loom/service/execution_reconfiguration.h"
 #include "loom/service/telemetry/tracing.h"
 
@@ -184,6 +185,12 @@ iree_status_t loom_serve_text_await_work(loom_serve_text_service_t* service,
 void loom_serve_text_schedule_cpu(loom_serve_text_service_t* service,
                                   loom_serve_text_cpu_work_t work,
                                   loom_runtime_cpu_work_fn_t run);
+
+// Records a park or wake of |histories| idle histories with the spill store's
+// totals after it.
+void loom_serve_text_record_spill(loom_serve_text_service_t* service,
+                                  const loom_runtime_telemetry_event_t* event,
+                                  uint64_t histories, uint64_t bytes);
 
 // Publishes owner-only model/session facts to the heartbeat snapshot.
 void loom_serve_text_observe(loom_serve_text_service_t* service,

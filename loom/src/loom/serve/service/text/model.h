@@ -674,6 +674,11 @@ iree_host_size_t loom_serve_text_model_checkpoint_capacity(
 // separating consumed state from assigned request-completion capacity.
 loom_serve_text_pool_usage_t loom_serve_text_model_pool_usage(
     const loom_serve_text_model_t* model);
+// Bytes the shared memory pool can still commit under its limit, or UINT64_MAX
+// without one. Weights and workspace share that limit with the cache pages, so
+// the logical page count alone overstates the room an admission has.
+uint64_t loom_serve_text_model_backing_available(
+    const loom_serve_text_model_t* model);
 // Mutable virtual state only; immutable weights and shared workspace are
 // separate allocations. Fixed backing reports zero virtual-pool statistics.
 loom_runtime_storage_statistics_t loom_serve_text_model_memory_statistics(

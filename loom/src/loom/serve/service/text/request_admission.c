@@ -238,10 +238,28 @@ static iree_status_t loom_serve_text_park_idle(
     const loom_serve_text_session_t* selected,
     loom_serve_text_reserve_mode_t mode, iree_host_size_t extent,
     bool* out_parked) {
-  IREE_RETURN_IF_ERROR(loom_serve_text_eviction_park(
+  *out_parked = false;
+  if (!service->eviction.capacity) {
+    return iree_ok_status();
+  }
+  loom_serve_text_shard_decision_t proposal;
+  loom_serve_text_eviction_propose(
       &service->eviction, service->model, &service->cache,
-      service->pending.prepared.cached, selected->row, mode, extent,
-      &service->completion.frontier, out_parked));
+      service->pending.prepared.cached, selected->row, mode, extent, &proposal);
+  loom_serve_text_shard_decision_t decision = proposal;
+  if (loom_serve_text_shard_is_ringed(&service->shard)) {
+    loom_serve_text_pending_request_t* pending =
+        service->pending.prepared.request;
+    if (!pending->ring_sequence) {
+      return iree_ok_status();
+    }
+    IREE_RETURN_IF_ERROR(service->shard.vtable->decide(
+        service->shard.self, pending->ring_sequence, pending->park_round++,
+        service->shard.index, &proposal, &decision));
+  }
+  IREE_RETURN_IF_ERROR(loom_serve_text_eviction_park(
+      &service->eviction, &service->cache, service->pending.prepared.cached,
+      &decision, &service->completion.frontier, out_parked));
   if (!*out_parked) {
     return iree_ok_status();
   }
@@ -427,11 +445,33 @@ static iree_status_t loom_serve_text_prepare_admission(void* user_data) {
 // request prefills in full instead of waking it.
 static loom_serve_text_session_cache_entry_t* loom_serve_text_select_cached(
     loom_serve_text_service_t* service,
-    const loom_serve_text_pending_request_t* pending) {
+    loom_serve_text_pending_request_t* pending) {
   loom_serve_text_session_cache_entry_t* cached =
       loom_serve_text_session_cache_find(&service->cache, pending->name);
-  if (!cached || cached->endpoint.pending || pending->checkpoint ||
-      !loom_serve_text_eviction_recomputes_entry(&service->eviction, cached)) {
+  if (!cached || cached->endpoint.pending || pending->checkpoint) {
+    return cached;
+  }
+  bool recompute =
+      loom_serve_text_eviction_recomputes_entry(&service->eviction, cached);
+  if (loom_serve_text_shard_is_ringed(&service->shard) &&
+      service->eviction.capacity) {
+    if (!pending->wake_decision && pending->ring_sequence) {
+      loom_serve_text_shard_decision_t proposal = {.value = recompute};
+      loom_serve_text_shard_decision_t decision = proposal;
+      iree_status_t status = service->shard.vtable->decide(
+          service->shard.self, pending->ring_sequence,
+          LOOM_SERVE_TEXT_SHARD_STEP_WAKE, service->shard.index, &proposal,
+          &decision);
+      if (!iree_status_is_ok(status)) {
+        loom_serve_text_telemetry_fail(&service->telemetry, status);
+        iree_status_ignore(status);
+        decision.value = 0;
+      }
+      pending->wake_decision = decision.value ? 2 : 1;
+    }
+    recompute = pending->wake_decision == 2;
+  }
+  if (!recompute) {
     return cached;
   }
   loom_serve_text_session_cache_release(&service->cache, cached,
@@ -483,11 +523,30 @@ static bool loom_serve_text_begin_preparation_at(
   if (session->preparing) {
     return false;
   }
+  loom_serve_text_session_cache_entry_t* cached =
+      loom_serve_text_select_cached(service, pending);
+  if (cached && !cached->endpoint.pending) {
+    bool resident = true;
+    iree_status_t status =
+        loom_serve_text_checkpoint_prefetch(cached->endpoint.state, &resident);
+    if (!iree_status_is_ok(status)) {
+      status = loom_serve_text_pending_request_reject(
+          pending, &service->telemetry, status, service->host_allocator);
+      loom_serve_text_pending_remove(service, index);
+      if (!iree_status_is_ok(status)) {
+        loom_serve_text_telemetry_fail(&service->telemetry, status);
+        iree_status_ignore(status);
+      }
+      return true;
+    }
+    if (!resident) {
+      return false;
+    }
+  }
   service->pending.prepared.request = pending;
   service->pending.prepared.index = index;
   service->pending.prepared.session = session;
-  service->pending.prepared.cached =
-      loom_serve_text_select_cached(service, pending);
+  service->pending.prepared.cached = cached;
   const loom_serve_text_input_prefix_t prefix =
       loom_serve_text_pending_queue_prefix(&service->pending, session);
   const bool current =
@@ -752,7 +811,11 @@ static iree_status_t loom_serve_text_admit_request(
     loom_serve_text_pending_cancel(service, service->pending.prepared.index);
     return iree_ok_status();
   }
-  loom_serve_text_eviction_wake_end(&service->eviction, iree_time_now());
+  const uint64_t woken =
+      loom_serve_text_eviction_wake_end(&service->eviction, iree_time_now());
+  if (woken) {
+    loom_serve_text_record_spill(service, &LOOM_SERVICE_TEXT_WAKE, 1, woken);
+  }
   // Detach obsolete media loans before moving request ownership to the row.
   loom_serve_text_media_projector_cancel(service->projector, pending->media);
   if (service->pending.prepared.prefix) {
@@ -771,9 +834,39 @@ iree_status_t loom_serve_text_complete_reservation(
   return loom_serve_text_admit_request(service, flags);
 }
 
+// Applies the parks peers of the ring took for requests this shard admitted
+// without pressure, so every card keeps the same idle histories resident.
+static iree_status_t loom_serve_text_catch_up_parks(
+    loom_serve_text_service_t* service, bool* out_parked) {
+  *out_parked = false;
+  if (!loom_serve_text_shard_is_ringed(&service->shard) ||
+      !service->eviction.capacity || service->pending.prepared.session ||
+      loom_serve_text_has_work(service)) {
+    return iree_ok_status();
+  }
+  loom_serve_text_shard_decision_t decision;
+  while (!*out_parked &&
+         service->shard.vtable->catch_up(service->shard.self,
+                                         service->shard.index, &decision)) {
+    IREE_RETURN_IF_ERROR(loom_serve_text_eviction_park(
+        &service->eviction, &service->cache, NULL, &decision,
+        &service->completion.frontier, out_parked));
+  }
+  if (!*out_parked) {
+    return iree_ok_status();
+  }
+  loom_serve_text_observe(service, "park");
+  return loom_serve_text_await_work(service, TEXT_WORK_PARK);
+}
+
 iree_status_t loom_serve_text_admit_pending(loom_serve_text_service_t* service,
                                             loom_runtime_service_flags_t flags,
                                             bool allow_preparation) {
+  bool caught_up = false;
+  IREE_RETURN_IF_ERROR(loom_serve_text_catch_up_parks(service, &caught_up));
+  if (caught_up) {
+    return iree_ok_status();
+  }
   // Cancellation can leave a completed full-cache exchange without its
   // incoming admission. Settle that excess here, never in terminal teardown's
   // host-only pending removal while device ownership may remain unresolved.
@@ -964,6 +1057,38 @@ void loom_serve_text_pending_push(
   loom_serve_text_pending_observe(service);
 }
 
+// A failure wins over a deferral, and a deferral over success.
+static iree_status_t loom_serve_text_join_verdicts(iree_status_t a,
+                                                   iree_status_t b) {
+  if (!iree_status_is_ok(a) && !iree_status_is_deferred(a)) {
+    iree_status_free(b);
+    return a;
+  }
+  if (!iree_status_is_ok(b) && !iree_status_is_deferred(b)) {
+    iree_status_free(a);
+    return b;
+  }
+  if (iree_status_is_ok(a)) {
+    return b;
+  }
+  iree_status_free(b);
+  return a;
+}
+
+iree_status_t loom_serve_text_session_verify(loom_serve_text_service_t* service,
+                                             iree_string_view_t name) {
+  const loom_serve_text_session_cache_entry_t* cached =
+      loom_serve_text_session_cache_find(&service->cache, name);
+  if (!cached || !cached->endpoint.state) {
+    return iree_ok_status();
+  }
+  bool resident = false;
+  IREE_RETURN_IF_ERROR(
+      loom_serve_text_checkpoint_prefetch(cached->endpoint.state, &resident));
+  return resident ? iree_ok_status()
+                  : iree_status_from_code(IREE_STATUS_DEFERRED);
+}
+
 iree_status_t loom_serve_text_shard_fan_out(
     loom_serve_text_service_t* service, iree_string_view_t body,
     iree_string_view_t name, iree_string_view_t checkpoint,
@@ -972,23 +1097,16 @@ iree_status_t loom_serve_text_shard_fan_out(
   if (!loom_serve_text_shard_is_ringed(&service->shard)) {
     return iree_ok_status();
   }
-  iree_status_t own = loom_serve_text_checkpoint_entry_verify(
-      loom_serve_text_checkpoint_registry_find(&service->checkpoints,
-                                               checkpoint));
-  iree_status_t peers = service->shard.vtable->check(
-      service->shard.self, service->shard.index, name, checkpoint);
-  if (!iree_status_is_ok(own) && !iree_status_is_deferred(own)) {
-    iree_status_free(peers);
-    return own;
-  }
-  if (!iree_status_is_ok(peers) && !iree_status_is_deferred(peers)) {
-    iree_status_free(own);
-    return peers;
-  }
-  if (!iree_status_is_ok(own) || !iree_status_is_ok(peers)) {
-    iree_status_free(own);
-    iree_status_free(peers);
-    return iree_status_from_code(IREE_STATUS_DEFERRED);
+  iree_status_t status = loom_serve_text_join_verdicts(
+      loom_serve_text_checkpoint_entry_verify(
+          loom_serve_text_checkpoint_registry_find(&service->checkpoints,
+                                                   checkpoint)),
+      loom_serve_text_session_verify(service, name));
+  status = loom_serve_text_join_verdicts(
+      status, service->shard.vtable->check(
+                  service->shard.self, service->shard.index, name, checkpoint));
+  if (!iree_status_is_ok(status)) {
+    return status;
   }
   const loom_serve_text_shard_sequence_t sequence =
       service->shard.vtable->mint(service->shard.self);

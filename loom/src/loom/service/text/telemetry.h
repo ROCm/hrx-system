@@ -183,6 +183,19 @@ typedef struct loom_service_text_prefix_record_t {
   uint64_t endpoints;
 } loom_service_text_prefix_record_t;
 
+// A park or wake of idle histories and the snapshot store after it.
+typedef struct loom_service_text_spill_record_t {
+  // Histories parked by this step, or woken.
+  uint64_t histories;
+  // Snapshot bytes parked or read back.
+  uint64_t bytes;
+  uint64_t ram_bytes;
+  uint64_t disk_bytes;
+  // Snapshots written to and read back from disk since the store was created.
+  uint64_t spills;
+  uint64_t restores;
+} loom_service_text_spill_record_t;
+
 // Ring slots a fault record carries. The payload is a fixed extent, so a
 // wider exchange reports its first slots.
 enum { LOOM_SERVICE_TEXT_SHARD_FAULT_SLOTS = 8 };
@@ -215,6 +228,8 @@ extern const loom_runtime_telemetry_event_t
 extern const loom_runtime_telemetry_event_t LOOM_SERVICE_TEXT_TRIM;
 extern const loom_runtime_telemetry_event_t LOOM_SERVICE_TEXT_PREFIX_CAPTURE;
 extern const loom_runtime_telemetry_event_t LOOM_SERVICE_TEXT_SHARD_FAULT;
+extern const loom_runtime_telemetry_event_t LOOM_SERVICE_TEXT_PARK;
+extern const loom_runtime_telemetry_event_t LOOM_SERVICE_TEXT_WAKE;
 
 // Copies a statically sized payload into the fixed record. Each schema's size
 // is checked where it is defined, not revalidated on the publication hot path.

@@ -98,9 +98,15 @@ iree_status_t loom_serve_text_media_lookahead(
 // would put one card's packet out of step with its peers', which is the
 // condition that makes the peer reduce sum two different requests.
 //
-// DEFERRED places nothing: some shard's snapshot of the checkpoint is still
-// being read from its spill file. The caller holds its request and asks again
+// DEFERRED places nothing: some shard's snapshot of the checkpoint, or of the
+// parked history the request continues, is still being read from its spill
+// file. The caller holds its request and asks again
 // after the spill store wakes the owner.
+// Starts reading back the parked history |name| continues, without waiting.
+// Returns DEFERRED until it is resident; a failed read is returned once.
+iree_status_t loom_serve_text_session_verify(loom_serve_text_service_t* service,
+                                             iree_string_view_t name);
+
 iree_status_t loom_serve_text_shard_fan_out(
     loom_serve_text_service_t* service, iree_string_view_t body,
     iree_string_view_t name, iree_string_view_t checkpoint,
