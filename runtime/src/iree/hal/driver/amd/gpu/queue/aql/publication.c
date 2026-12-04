@@ -789,21 +789,39 @@ iree_hal_amd_gpu_aql_publish_host_template(
     iree_hal_amd_gpu_aql_signal_t* samples) {
   const iree_hal_amd_gpu_aql_packet_t* packets = upload;
   if (completion_address) {
-    amdf_status_t status = AMDF_STATUS_OK;
-    if (block.packet_count > 1) {
-      status = iree_hal_amd_gpu_aql_ring_write_packets(
-          &queue->producer.ring, &queue->storage, packet_position,
-          block.packet_count - 1, packets);
-    }
-    if (amdf_status_is_ok(status)) {
-      iree_hal_amd_gpu_aql_packet_t last = packets[block.packet_count - 1];
+    if (block.packet_count == 1) {
+      iree_hal_amd_gpu_aql_packet_t last = packets[0];
       last.words[14] = (uint32_t)completion_address;
       last.words[15] = (uint32_t)(completion_address >> 32);
-      status = iree_hal_amd_gpu_aql_write_packet(
-          &queue->producer.ring, &queue->storage,
-          packet_position + block.packet_count - 1, last);
+      return iree_hal_amd_gpu_aql_write_packet(
+          &queue->producer.ring, &queue->storage, packet_position, last);
     }
-    return status;
+    iree_hal_amd_gpu_aql_ring_t* ring = &queue->producer.ring;
+    const uint32_t mask = ring->capacity - 1;
+    const uint32_t body_count = block.packet_count - 1;
+    const uint32_t first_slot = (uint32_t)(packet_position & mask);
+    const uint32_t first_count =
+        iree_min(body_count, ring->capacity - first_slot);
+    if (body_count == 1) {
+      iree_hal_amd_gpu_aql_ring_write_body(ring, packet_position, packets);
+    } else {
+      iree_memcpy_write_only(
+          ring->packets[first_slot].words + 1, packets[0].words + 1,
+          first_count * sizeof(*packets) - sizeof(uint32_t));
+      if (first_count < body_count) {
+        iree_memcpy_write_only(ring->packets, packets + first_count,
+                               (body_count - first_count) * sizeof(*packets));
+      }
+    }
+    iree_hal_amd_gpu_aql_packet_t last = packets[block.packet_count - 1];
+    last.words[14] = (uint32_t)completion_address;
+    last.words[15] = (uint32_t)(completion_address >> 32);
+    const uint32_t last_slot =
+        (uint32_t)((packet_position + block.packet_count - 1) & mask);
+    iree_memcpy_write_only(ring->packets[last_slot].words, last.words,
+                           sizeof(last));
+    return iree_hal_amd_gpu_aql_ring_publish_header(
+        ring, &queue->storage, packet_position, packets[0].words[0]);
   }
   if (program->profile) {
     if (samples) {
@@ -928,11 +946,16 @@ iree_hal_amd_gpu_aql_publish_execute_prepared(
       host_template
           ? (const void*)((const uint8_t*)(host_template + 1) + block.offset)
           : NULL;
-  // An ordered final dispatch joins the complete pure block. Profiling owns
-  // dispatch completion operands independently and therefore keeps its join.
+  // An ordered final packet (dispatch, blit, or barrier) joins the complete
+  // block when command_data and profiling are absent. Profiling owns dispatch
+  // completion operands independently and therefore keeps its join.
+  const bool bulk_host_template =
+      host_packets && !command_data &&
+      (!invocation->program->profile ||
+       block.packet_count == block.dispatches.count);
   const bool dispatch_completion =
-      host_packets && !invocation->program->profile &&
-      block.packet_count == block.dispatches.count &&
+      host_packets && !invocation->program->profile && !command_data &&
+      block.packet_count > 0 &&
       (host_packets[block.packet_count - 1].words[0] &
        IREE_HAL_AMD_GPU_AQL_HEADER_ORDERED);
   const uint32_t packet_count =
@@ -1033,7 +1056,7 @@ iree_hal_amd_gpu_aql_publish_execute_prepared(
   // consume the pre-publication facts captured above.
   if (amdf_status_is_ok(publication_status)) {
     if (host_template) {
-      if (block.packet_count == block.dispatches.count) {
+      if (bulk_host_template) {
         publication_status = iree_hal_amd_gpu_aql_publish_host_template(
             queue, invocation->program, block, packet_position, packets,
             dispatch_completion ? signal->device_address : 0, sample_address,

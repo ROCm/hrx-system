@@ -453,31 +453,50 @@ static iree_status_t iree_hal_streaming_graph_recording_prepare_kernarg_slab(
 
   iree_hal_streaming_graph_kernarg_slab_t* slab =
       &compiler->recording->kernarg_slab;
-  const hrx_memory_type_t memory_type =
+  // Prefer host-visible device-local memory (HBM over Large BAR on discrete
+  // GPUs, unified RAM on APUs) so every kernel dispatch fetches kernargs at
+  // device-local latency instead of crossing PCIe on cache invalidation.
+  // Fall back to coherent host-local memory when device-local backing is not
+  // host-mappable.
+  const hrx_memory_type_t candidate_types[2] = {
+      (hrx_memory_type_t)(IREE_HAL_MEMORY_TYPE_DEVICE_LOCAL |
+                          IREE_HAL_MEMORY_TYPE_HOST_VISIBLE),
       (hrx_memory_type_t)(IREE_HAL_MEMORY_TYPE_HOST_LOCAL |
-                          IREE_HAL_MEMORY_TYPE_DEVICE_VISIBLE);
-  iree_status_t status = hrx_mem_pool_backing_retain_allocation_source(
-      device_entry->hrx_device, memory_type, HRX_BUFFER_USAGE_DEFAULT,
-      &slab->ring_pool);
-  if (iree_status_is_ok(status)) {
-    const iree_hal_pool_reservation_request_t request =
-        iree_hal_make_pool_reservation_request(
-            (iree_device_size_t)slice_stride * ring_capacity, stride_alignment);
-    status = iree_hal_pool_allocate_buffer(
-        slab->ring_pool, request, iree_infinite_timeout(), &slab->ring_buffer);
-  }
-  if (iree_status_is_ok(status)) {
-    status = iree_hal_buffer_map_range(
-        slab->ring_buffer, IREE_HAL_MAPPING_MODE_PERSISTENT,
-        IREE_HAL_MEMORY_ACCESS_WRITE, IREE_HAL_BUFFER_MAP_FLAG_MAY_ALIAS, 0,
-        IREE_HAL_WHOLE_BUFFER, &slab->ring_mapping);
+                          IREE_HAL_MEMORY_TYPE_DEVICE_VISIBLE),
+  };
+  iree_status_t status = iree_make_status(IREE_STATUS_UNAVAILABLE);
+  for (size_t attempt = 0; attempt < IREE_ARRAYSIZE(candidate_types);
+       ++attempt) {
+    iree_status_ignore(status);
+    status = hrx_mem_pool_backing_retain_allocation_source(
+        device_entry->hrx_device, candidate_types[attempt],
+        HRX_BUFFER_USAGE_DEFAULT, &slab->ring_pool);
+    if (iree_status_is_ok(status)) {
+      const iree_hal_pool_reservation_request_t request =
+          iree_hal_make_pool_reservation_request(
+              (iree_device_size_t)slice_stride * ring_capacity,
+              stride_alignment);
+      status = iree_hal_pool_allocate_buffer(slab->ring_pool, request,
+                                             iree_infinite_timeout(),
+                                             &slab->ring_buffer);
+    }
+    if (iree_status_is_ok(status)) {
+      status = iree_hal_buffer_map_range(
+          slab->ring_buffer, IREE_HAL_MAPPING_MODE_PERSISTENT,
+          IREE_HAL_MEMORY_ACCESS_WRITE, IREE_HAL_BUFFER_MAP_FLAG_MAY_ALIAS, 0,
+          IREE_HAL_WHOLE_BUFFER, &slab->ring_mapping);
+    }
+    if (iree_status_is_ok(status)) {
+      break;
+    }
+    iree_hal_streaming_graph_kernarg_slab_deinitialize(slab);
   }
   if (!iree_status_is_ok(status)) {
-    // Fall back cleanly to direct arguments if host-mapped coherent backing is
+    // Fall back cleanly to direct arguments if host-mapped backing is
     // unavailable on this device.
-    iree_hal_streaming_graph_kernarg_slab_deinitialize(slab);
     if (iree_status_is_unimplemented(status) ||
-        iree_status_is_permission_denied(status)) {
+        iree_status_is_permission_denied(status) ||
+        iree_status_is_unavailable(status)) {
       iree_status_ignore(status);
       return iree_ok_status();
     }

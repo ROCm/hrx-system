@@ -996,9 +996,15 @@ static iree_status_t iree_hal_streaming_graph_kernarg_slab_prepare_launch_locked
       slice->retire_semaphore = NULL;
       slice->retire_value = 0;
     }
-    memcpy(slab->ring_mapping.contents.data +
-               (iree_host_size_t)slice_index * slab->slice_stride,
-           slab->host_data, slab->byte_length);
+    const iree_host_size_t slice_offset =
+        (iree_host_size_t)slice_index * slab->slice_stride;
+    memcpy(slab->ring_mapping.contents.data + slice_offset, slab->host_data,
+           slab->byte_length);
+    if (!iree_all_bits_set(iree_hal_buffer_memory_type(slab->ring_buffer),
+                           IREE_HAL_MEMORY_TYPE_HOST_COHERENT)) {
+      IREE_RETURN_IF_ERROR(iree_hal_buffer_mapping_flush_range(
+          &slab->ring_mapping, slice_offset, slab->byte_length));
+    }
     slab->current_slice = slice_index;
     slab->next_slice = (slice_index + 1) % slab->ring_capacity;
     slab->dirty = false;
