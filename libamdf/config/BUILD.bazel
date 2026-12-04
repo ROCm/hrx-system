@@ -28,3 +28,22 @@ config_setting(
     name = "enabled_setting",
     flag_values = {":enabled": "true"},
 )
+
+# Selects where product names for PCI devices come from. By default the
+# database is compiled into the library from libdrm's amdgpu.ids. Enabling this
+# reads the copy the system installs for libdrm when a name is first needed, so
+# the library carries no copy and needs no libdrm source at build time.
+bool_flag(
+    name = "system_pci_ids",
+    build_setting_default = False,
+)
+
+config_setting(
+    name = "system_pci_ids_setting",
+    flag_values = {":system_pci_ids": "true"},
+)
+
+config_setting(
+    name = "embedded_pci_ids_setting",
+    flag_values = {":system_pci_ids": "false"},
+)
