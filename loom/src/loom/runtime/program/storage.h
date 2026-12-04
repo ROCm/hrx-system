@@ -31,16 +31,60 @@ typedef struct loom_runtime_storage_t {
   iree_hal_pool_t* host_pool;
 } loom_runtime_storage_t;
 
+// One cold root whose region the hosting service supplies instead of this
+// model allocating it. The declaration is an ordinary mutable root: a model
+// program names it with storage.buffer like any other, and a stage receiving it
+// binds it through the ordinary issue-time binding table. Nothing further is
+// needed to reach another device's memory from a dispatch, because a binding
+// table entry carries no device identity - validation resolves the buffer's
+// memory contract for the family that executes the dispatch and never asks
+// which device allocated the buffer. What is load bearing is that the supplied
+// region's pool admits the reading device's dispatch family with STORAGE, which
+// a shard set qualifies for every member when it is created.
+//
+// This is how a tensor-parallel shard reads its peer's published tensor: the
+// service, which owns the shard set and therefore knows both regions, adopts
+// the peer shard's region as one of this shard's declared roots. A copy
+// exchange needs no declaration at all, since loom_runtime_exchange_t names
+// both regions itself; a peer load needs this, because the region has to arrive
+// in a binding slot and only a root can be named by the model program.
+typedef struct loom_runtime_storage_adoption_t {
+  // Cold declaration ordinal this region satisfies, below the model's declared
+  // storage count. Each ordinal is adopted at most once, and an adopted
+  // ordinal allocates nothing from the model's own pool.
+  uint32_t ordinal;
+  // Externally owned storage, borrowed through every use of the root and
+  // outliving this model's storage table. Its owner - ordinarily another
+  // shard's pool - keeps the backing alive; adoption neither allocates nor
+  // transfers ownership of the allocation.
+  iree_hal_buffer_t* buffer;
+  // Byte offset of the adopted region within buffer. A nonzero offset installs
+  // a subspan, so the root still begins at the region and a stage binding it
+  // whole binds exactly the declared extent.
+  iree_device_size_t offset;
+} loom_runtime_storage_adoption_t;
+
 // Materializes the cold declarations, batching each native allocation source
 // on execution. Host declarations use cached host backing accessible by the
 // execution's dispatch and transfer families. The group outlives storage.
 // No declarations allocate no storage. Partial ownership returned on failure
 // follows the same release, retirement join, and deinitialize sequence.
+//
+// adoptions names the declared ordinals whose regions the caller supplies;
+// zero of them materializes every declaration from pool as before. An adoption
+// is qualified before anything is allocated: its ordinal is declared and not
+// adopted twice, the declaration is a device root rather than host backing, the
+// offset honors the declared alignment, and the declared extent fits the
+// supplied buffer from that offset. Qualification does not re-check the
+// supplied region's access scope; the pool that produced it did that for every
+// member when the shard set was created.
 iree_status_t loom_runtime_storage_initialize(
     const loom_runtime_preparation_t* preparation,
     iree_hal_device_group_t* group, loom_runtime_execution_t* execution,
-    iree_hal_pool_t* pool, loom_runtime_retirement_t* retirement,
-    iree_allocator_t host_allocator, loom_runtime_storage_t* out_storage);
+    iree_hal_pool_t* pool, iree_host_size_t adoption_count,
+    const loom_runtime_storage_adoption_t* adoptions,
+    loom_runtime_retirement_t* retirement, iree_allocator_t host_allocator,
+    loom_runtime_storage_t* out_storage);
 
 // Drops owned roots before the caller joins final native retirement. Accepts
 // partial initialization and repeated release.
