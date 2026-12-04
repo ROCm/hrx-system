@@ -4,7 +4,11 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
+#include <stdlib.h>
+#include <stdio.h>
 #include "loom/serve/service/text/pending_queue.h"
+
+#include "loom/serve/service/text/mirror.h"
 
 #include <string.h>
 
@@ -71,8 +75,8 @@ iree_status_t loom_serve_text_pending_queue_select_request(
                               "checkpoint is not pinned");
     }
   }
-  const loom_serve_text_session_t* session =
-      loom_serve_text_session_select(row_count, sessions, name, NULL);
+  const loom_serve_text_session_t* session = loom_serve_text_session_select(
+      row_count, sessions, name, NULL, LOOM_SERVE_TEXT_SHARD_ROW_NONE);
   bool busy = session && session->request.consumer.self;
   for (iree_host_size_t i = 0; name.size && i < queue->count; ++i) {
     busy |= iree_string_view_equal(name, queue->values[i]->name);
@@ -89,6 +93,7 @@ void loom_serve_text_pending_queue_push(
     iree_string_view_t body, iree_string_view_t name,
     loom_serve_text_checkpoint_entry_t* checkpoint,
     const loom_serve_text_sequence_t* sequence,
+    loom_serve_text_shard_sequence_t ring_sequence,
     loom_serve_text_receipt_t receipt) {
   if (checkpoint) {
     ++checkpoint->pending;
@@ -99,6 +104,7 @@ void loom_serve_text_pending_queue_push(
       .body = body,
       .name = name,
       .checkpoint = checkpoint,
+      .ring_sequence = ring_sequence,
       .receipt = receipt,
   };
   if (sequence) {
@@ -144,7 +150,7 @@ iree_status_t loom_serve_text_pending_queue_prepare(
     loom_serve_text_pending_queue_t* queue, iree_string_view_t name,
     iree_host_size_t default_max_tokens, iree_host_size_t row_count,
     loom_serve_text_session_t* const* sessions,
-    const loom_serve_text_pool_usage_t* geometry) {
+    const loom_serve_text_pool_usage_t* geometry, iree_host_size_t pinned_row) {
   IREE_TRACE_ZONE_BEGIN(z0);
   IREE_TRACE_ZONE_APPEND_TEXT(z0, name.data, name.size);
   IREE_TRACE_ZONE_APPEND_VALUE_I64(
@@ -157,15 +163,22 @@ iree_status_t loom_serve_text_pending_queue_prepare(
   const bool encodes =
       loom_serve_text_model_mode(queue->model) == LOOM_SERVE_TEXT_MODE_ENCODE;
   if (!encodes && !pending->chat.policy) {
+    // A mirrored request carries the body of the shard that accepted it, which
+    // names that shard's model. It has already been routed, so there is no
+    // model left to select here and an empty name tells the parser to skip the
+    // check rather than reject a correctly delivered request.
+    const iree_string_view_t selecting =
+        loom_serve_text_mirror_owns(pending->consumer) ? iree_string_view_empty()
+                                                       : name;
     status = loom_serve_text_chat_initialize(
-        loom_serve_text_model_chat_policy(queue->model), name, pending->body,
-        pending->receipt.serial, default_max_tokens, queue->host_allocator,
-        &pending->chat);
+        loom_serve_text_model_chat_policy(queue->model), selecting,
+        pending->body, pending->receipt.serial, default_max_tokens,
+        queue->host_allocator, &pending->chat);
   }
   if (iree_status_is_ok(status)) {
     loom_serve_text_session_t* session = loom_serve_text_session_select(
         row_count, sessions, pending->name,
-        pending->checkpoint || encodes ? NULL : &pending->chat);
+        pending->checkpoint || encodes ? NULL : &pending->chat, pinned_row);
     queue->prepared.resolved_session = session;
     status = loom_serve_text_pending_request_prepare(
         pending, queue->model,
@@ -237,10 +250,13 @@ iree_status_t loom_serve_text_pending_queue_admit(
   session->request.sequence = request.sequence;
   session->request.media = request.media;
   session->request.phase = LOOM_SERVE_TEXT_REQUEST_PREFILL;
+  session->request.ring_sequence = request.ring_sequence;
   session->request.input.count = input_count;
   session->request.input.origin = input_origin;
   session->request.retained_count = retained_count;
   session->request.start_time = iree_time_now();
+  session->lifetime.admitted_time = session->request.start_time;
+  session->lifetime.last_active_time = session->request.start_time;
   session->request.queue_duration =
       session->request.start_time - request.receipt.arrival_time;
   session->request.reserved_tokens = reservation;
@@ -250,7 +266,8 @@ iree_status_t loom_serve_text_pending_queue_admit(
                         : request.chat.options);
   if (iree_status_is_ok(status)) {
     status = loom_serve_text_session_begin(
-        session, loom_serve_text_model_tokenizer(queue->model), model_name);
+        session, loom_serve_text_model_tokenizer(queue->model),
+        loom_serve_text_model_nonspecial_tokens(queue->model), model_name);
   }
   if (iree_status_is_ok(status)) {
     const loom_serve_text_pool_usage_t pool =

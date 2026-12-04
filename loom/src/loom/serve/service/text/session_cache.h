@@ -98,7 +98,8 @@ void loom_serve_text_session_cache_release(
     loom_serve_text_telemetry_t* telemetry);
 
 // Releases the least-recent idle logical owner across resident rows and the
-// detached cache. Explicit checkpoint references survive. The caller excludes
+// detached cache. A parked detached history holds no device pages, so it is
+// never chosen. Explicit checkpoint references survive. The caller excludes
 // CPU/device borrowers and supplies its prepared continuation's protected row
 // and endpoint, if any. True requires a subsequent model trim; logical release
 // alone does not make physical backing available. No device work is submitted.

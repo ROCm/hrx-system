@@ -51,6 +51,13 @@ static iree_status_t loom_serve_text_service_capacity_run(void* user_data) {
 
 bool loom_serve_text_service_capacity_begin(
     loom_serve_text_service_t* service) {
+  if (loom_serve_text_model_shards(service->model) > 1) {
+    // Row count is plan geometry: every shard hashes its span table into the
+    // exchange's plan digest, so a shard that doubled its pool alone would
+    // disagree with its peers and the accumulate would poison the step. Growing
+    // would have to be a decision the whole ring reaches from shared state.
+    return false;
+  }
   const iree_host_size_t maximum =
       service->max_sessions ? iree_min(service->max_sessions, INT32_MAX)
                             : INT32_MAX;

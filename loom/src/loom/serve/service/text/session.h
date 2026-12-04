@@ -13,7 +13,9 @@
 #include "loom/serve/service/text/consumer.h"
 #include "loom/serve/service/text/media_projector.h"
 #include "loom/serve/service/text/model.h"
+#include "loom/serve/service/text/nonspecial_tokens.h"
 #include "loom/serve/service/text/sequence.h"
+#include "loom/serve/service/text/shard.h"
 #include "loom/service/inspection.h"
 #include "loom/service/telemetry/record.h"
 
@@ -44,6 +46,12 @@ typedef struct loom_serve_text_session_lifetime_t {
   uint32_t position;
   // Last admitted request serial, also the idle-session LRU ordering key.
   uint64_t serial;
+  // Monotonic time the last request was admitted, including a wake from a
+  // parked endpoint. Zero before first admission.
+  iree_time_t admitted_time;
+  // Monotonic time the last request admitted or finished. Zero before first
+  // admission.
+  iree_time_t last_active_time;
   // ID assigned by the first admitted request; zero before first admission.
   uint64_t id;
   // Cumulative work across retained continuations, independent of log
@@ -73,6 +81,8 @@ typedef struct loom_serve_text_session_t {
   iree_byte_span_t decoder_storage;
   // Active decoder within decoder_storage, or null between requests.
   iree_tokenizer_decode_state_t* decoder;
+  // Special tokens decoded as text, borrowed from the model by begin.
+  const loom_serve_text_nonspecial_tokens_t* nonspecial_tokens;
   // Accumulated decoded response, preserving the original model text.
   iree_string_builder_t response;
   // Active request and its input/output receipt. A null consumer means idle.
@@ -106,6 +116,10 @@ typedef struct loom_serve_text_session_t {
     // Terminal reason: stop, length, tool_calls, or error. NULL until
     // translation establishes a terminal result.
     const char* finish_reason;
+    // Ring-wide logical identity, or zero outside a ring. Held so the row's
+    // claim is released as the request's row is, rather than at some later
+    // point a peer could already have reused the row.
+    loom_serve_text_shard_sequence_t ring_sequence;
     // Monotonic application admission time; network framing is not included.
     iree_time_t start_time;
     // Wall-clock Unix seconds at response creation, fixed across every chunk.
@@ -138,9 +152,22 @@ typedef struct loom_serve_text_session_t {
 // performs identity/LRU selection only. Completion storage stays immutable
 // through selection and the caller's preparation/admission borrow. Returns
 // null when there is neither a named match nor an idle row.
+//
+// A pinned_row other than LOOM_SERVE_TEXT_SHARD_ROW_NONE overrides all of the
+// above and returns exactly that row, or null when it is active or being
+// prepared. That is a ring's row of record: every shard of a tensor-parallel
+// ring has to place one logical request at one packet position, because
+// the peer reduce sums position r of one card with position r of the next
+// and carries no identity. Name, continuation reuse and LRU are all per
+// deployment and cannot produce that agreement - two endpoints given the same
+// four requests in different orders choose different permutations, which is
+// ld9.25. Refusing rather than displacing a pinned row is deliberate: the
+// occupant is a peer's view of an earlier logical request, and taking it would
+// reintroduce the mismatch the pin exists to prevent.
 loom_serve_text_session_t* loom_serve_text_session_select(
     iree_host_size_t count, loom_serve_text_session_t* const* sessions,
-    iree_string_view_t name, const loom_serve_text_chat_t* chat);
+    iree_string_view_t name, const loom_serve_text_chat_t* chat,
+    iree_host_size_t pinned_row);
 
 // Whether this idle row has a complete continuation under its source contract.
 bool loom_serve_text_session_has_history(
@@ -170,10 +197,13 @@ void loom_serve_text_session_deinitialize(loom_serve_text_session_t* session);
 // Starts output for the request already transferred into session->request.
 // Discards the previous canonical completion, initializes the shared-tokenizer
 // decoder for generation, and starts the consumer with admission metadata.
+// Output tokens the tokenizer marks special are dropped before decoding unless
+// |nonspecial_tokens| lists them; the set must outlive the request.
 // Failure leaves request and receipt cleanup to the owner.
-iree_status_t loom_serve_text_session_begin(loom_serve_text_session_t* session,
-                                            const iree_tokenizer_t* tokenizer,
-                                            iree_string_view_t model_name);
+iree_status_t loom_serve_text_session_begin(
+    loom_serve_text_session_t* session, const iree_tokenizer_t* tokenizer,
+    const loom_serve_text_nonspecial_tokens_t* nonspecial_tokens,
+    iree_string_view_t model_name);
 
 // Releases request-owned host state before the owner ends the consumer receipt.
 // Canonical completion and reusable host buffers survive retained continuation.

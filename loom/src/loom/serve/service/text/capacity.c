@@ -161,3 +161,70 @@ iree_host_size_t loom_serve_text_model_row_count(
     const loom_serve_text_model_t* model) {
   return model->row_count;
 }
+
+iree_hal_buffer_t* loom_serve_text_model_shard_root(
+    const loom_serve_text_model_t* model, iree_host_size_t ordinal) {
+  if (model->shards < 2 || ordinal > LOOM_SERVE_TEXT_SHARD_RECEIVED_ROOT ||
+      model->state.declared_storage.count <= ordinal) {
+    return NULL;
+  }
+  return model->state.declared_storage.buffers[ordinal];
+}
+
+enum {
+  // The reduce records a disagreement or an expired await as a sticky code in
+  // word 18 and this step's flag in word 22, and clears neither afterwards.
+  TEXT_SHARD_FAULT_STICKY_WORD = 18,
+  TEXT_SHARD_FAULT_STEP_WORD = 22,
+  // Through word 23, so each slot's read is a 16-byte multiple.
+  TEXT_SHARD_FAULT_WORD_COUNT = 24,
+};
+
+iree_status_t loom_serve_text_model_read_shard_faults(
+    loom_serve_text_model_t* model,
+    loom_serve_text_shard_faults_t* out_faults) {
+  memset(out_faults, 0, sizeof(*out_faults));
+  iree_hal_buffer_t* flags =
+      loom_serve_text_model_shard_root(model, LOOM_SERVE_TEXT_SHARD_FLAG_ROOT);
+  if (!flags) {
+    return iree_ok_status();
+  }
+  const iree_host_size_t count =
+      iree_min(model->shards, LOOM_SERVE_TEXT_SHARD_FAULT_SLOTS);
+  if (iree_hal_buffer_byte_length(flags) <
+      (iree_device_size_t)count * LOOM_RUNTIME_POOL_FLAG_STRIDE) {
+    return iree_make_status(
+        IREE_STATUS_OUT_OF_RANGE,
+        "ring flag reservation is shorter than %" PRIhsz " slots", count);
+  }
+  uint32_t words[LOOM_SERVE_TEXT_SHARD_FAULT_SLOTS]
+                [TEXT_SHARD_FAULT_WORD_COUNT];
+  const iree_hal_transfer_region_t region = {
+      .row_length = sizeof(words[0]),
+      .row_count = 1,
+      .slice_count = 1,
+  };
+  iree_hal_transfer_operation_t downloads[LOOM_SERVE_TEXT_SHARD_FAULT_SLOTS];
+  for (iree_host_size_t i = 0; i < count; ++i) {
+    downloads[i] = (iree_hal_transfer_operation_t){
+        .type = IREE_HAL_TRANSFER_OPERATION_TYPE_DOWNLOAD,
+        .download = {.source_buffer = flags,
+                     .source_offset = loom_runtime_pool_flag_offset(i),
+                     .target = words[i],
+                     .region = &region},
+    };
+  }
+  uint64_t completion = 0;
+  IREE_RETURN_IF_ERROR(loom_runtime_execution_feedback(model->execution, count,
+                                                       downloads, &completion));
+  IREE_RETURN_IF_ERROR(
+      loom_runtime_execution_feedback_wait(model->execution, completion));
+  out_faults->shards = model->shards;
+  out_faults->shard = model->shard;
+  out_faults->count = count;
+  for (iree_host_size_t i = 0; i < count; ++i) {
+    out_faults->sticky[i] = words[i][TEXT_SHARD_FAULT_STICKY_WORD];
+    out_faults->step[i] = words[i][TEXT_SHARD_FAULT_STEP_WORD];
+  }
+  return iree_ok_status();
+}
