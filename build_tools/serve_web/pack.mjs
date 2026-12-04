@@ -1,17 +1,110 @@
 // Copyright 2026 The IREE Authors
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readFile, mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { rollup } from "@rollup/wasm-node";
-import { minifySync } from "@swc/wasm";
-import zopfli from "@gfx/zopfli";
-import CleanCSS from "clean-css";
-import { minify as minifyHTML } from "html-minifier-terser";
+import { gzipSync } from "node:zlib";
 import { pack } from "./codec.mjs";
+
+// The locked tool set is installed beside this script and resolves through
+// ordinary ES module imports. Package dependency mode provides equivalent
+// distribution modules through Node's global CommonJS resolution paths, which
+// ES module resolution does not consult, so those names load with require().
+const require = createRequire(import.meta.url);
+async function load(...names) {
+  const errors = [];
+  for (const name of names) {
+    try {
+      return await import(name);
+    } catch (error) {
+      if (error.code !== "ERR_MODULE_NOT_FOUND") throw error;
+      errors.push(error.message.split("\n")[0]);
+    }
+    try {
+      return require(name);
+    } catch (error) {
+      if (error.code !== "MODULE_NOT_FOUND") throw error;
+      errors.push(error.message.split("\n")[0]);
+    }
+  }
+  throw new Error(`None of ${names.join(", ")} is available:\n${errors.join("\n")}`);
+}
+async function tryLoad(...names) {
+  try {
+    return await load(...names);
+  } catch {
+    return null;
+  }
+}
+// A CommonJS module loaded through import() places module.exports on
+// `default`; the same module loaded through require() is module.exports.
+function unwrap(module) {
+  return module && module.default !== undefined ? module.default : module;
+}
+
+const { rollup } = await load("@rollup/wasm-node", "rollup");
+const swc = unwrap(await tryLoad("@swc/wasm"));
+const terser = swc ? null : await load("terser");
+const zopfliModule = unwrap(await tryLoad("@gfx/zopfli"));
+const CleanCSS = unwrap(await load("clean-css"));
+const { minify: minifyHTML } = await load("html-minifier-terser");
+
+async function minifyJS(code) {
+  if (swc) {
+    return swc.minifySync(code, {
+      ecma: 2022,
+      module: true,
+      compress: { passes: 3 },
+      mangle: true,
+      format: { comments: "some" },
+    }).code;
+  }
+  const result = await terser.minify(code, {
+    ecma: 2022,
+    module: true,
+    compress: { passes: 3 },
+    mangle: true,
+    format: { comments: "some" },
+  });
+  return result.code;
+}
+
+function hasZopfliExecutable() {
+  try {
+    execFileSync("zopfli", ["--help"], { stdio: "ignore" });
+    return true;
+  } catch {
+    return false;
+  }
+}
+const zopfliExecutable = zopfliModule ? false : hasZopfliExecutable();
+// The size budget below guards the locked tool set's output. Substitute
+// minifiers and encoders produce slightly different sizes, so distribution
+// builds are not held to it.
+const budgeted = Boolean(swc) && Boolean(zopfliModule);
+
+async function gzip(buffer, file) {
+  if (zopfliModule) {
+    return zopfliModule.gzipAsync(buffer, { numiterations: 15 });
+  }
+  if (zopfliExecutable) {
+    const source = file + ".raw";
+    await writeFile(source, buffer);
+    try {
+      return execFileSync("zopfli", ["--i15", "-c", source], {
+        maxBuffer: 64 * 1024 * 1024,
+      });
+    } finally {
+      await rm(source, { force: true });
+    }
+  }
+  return gzipSync(buffer, { level: 9 });
+}
 
 const list = { type: "string", multiple: true, default: [] };
 const { values } = parseArgs({
@@ -26,16 +119,6 @@ const { values } = parseArgs({
   },
 });
 const assets = new Map();
-function minifyScript(code) {
-  return minifySync(code, {
-    ecma: 2022,
-    module: true,
-    compress: { passes: 3 },
-    mangle: true,
-    format: { comments: "some" },
-  }).code;
-}
-
 async function bundleScripts(input, options) {
   const bundle = await rollup({ input, preserveEntrySignatures: "allow-extension" });
   try {
@@ -50,7 +133,7 @@ for (const { fileName, code } of await bundleScripts(values.entry.map((file) => 
   chunkFileNames: "[name].js",
   minifyInternalExports: true,
   hoistTransitiveImports: false,
-})) assets.set(fileName, minifyScript(code));
+})) assets.set(fileName, await minifyJS(code));
 
 function markup(source, file) {
   return minifyHTML(source, {
@@ -90,7 +173,7 @@ const [loader] = await bundleScripts(fileURLToPath(new URL("./unpack.mjs", impor
 });
 const packed = Buffer.from(pack(workspace)).toString("base64");
 const args = [revision, packed, moduleBytes.length, styleBytes.length, workspace.length];
-assets.set("app.js", minifyScript(`${loader.code}\nmount(...${JSON.stringify(args)});`));
+assets.set("app.js", await minifyJS(`${loader.code}\nmount(...${JSON.stringify(args)});`));
 for (const file of values.page) {
   const name = path.basename(file);
   let source = await readFile(file, "utf8");
@@ -110,17 +193,17 @@ let total = 0;
 for (const file of values.output) {
   const name = path.basename(file);
   if (!assets.has(name)) throw new Error("Missing dashboard resource: " + name);
-  const encoded = await zopfli.gzipAsync(Buffer.from(assets.get(name)), { numiterations: 15 });
+  await mkdir(path.dirname(file), { recursive: true });
+  const encoded = await gzip(Buffer.from(assets.get(name)), file);
   encoded[9] = 255; // OS-independent gzip header.
   total += encoded.length;
   etags.push(`  "${digest(encoded).subarray(0, 16).toString("base64url")}",`);
-  await mkdir(path.dirname(file), { recursive: true });
   await writeFile(file, encoded);
   assets.delete(name);
 }
 if (assets.size)
   throw new Error("Undeclared dashboard resources: " + [...assets.keys()].join(", "));
-if (total > 50000)
+if (budgeted && total > 50000)
   throw new Error(`Dashboard is ${total} gzip bytes. The budget is 50,000 bytes.`);
 // The embed-data generator consumes the same ordered list of files.
 await writeFile(
