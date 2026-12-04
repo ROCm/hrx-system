@@ -149,7 +149,11 @@ TEST_F(DeviceConfigurationOptionsTest, MapsSingleDeviceValuesExactly) {
   IREE_ASSERT_OK(Initialize(options));
 
   ASSERT_EQ(configuration_.count, 1u);
-  ASSERT_EQ(configuration_.pool_count, 1u);
+  ASSERT_EQ(configuration_.pool_count, 2u);
+  EXPECT_EQ(String(configuration_.pools[1].binding.name), "state");
+  EXPECT_FALSE(configuration_.pools[1].options.elastic);
+  EXPECT_EQ(configuration_.pools[1].options.memory_limit,
+            LOOM_SERVE_DEVICE_CONFIGURATION_STATE_BYTES);
   EXPECT_EQ(String(configuration_.options[0].name), "device");
   EXPECT_EQ(String(configuration_.options[0].uri), "task");
   EXPECT_EQ(configuration_.options[0].completion_wait_flags,
@@ -262,8 +266,10 @@ TEST_F(DeviceConfigurationOptionsTest,
   ExpectFailure(options, iree::StatusCode::kInvalidArgument,
                 "prewarming requires elastic backing");
   options.memory_prewarm_bytes = IREE_SV("0");
+  options.state_bytes = IREE_SV("6gib");
   IREE_ASSERT_OK(Initialize(options));
-  ASSERT_EQ(configuration_.pool_count, 1u);
+  ASSERT_EQ(configuration_.pool_count, 2u);
+  EXPECT_EQ(configuration_.pools[1].options.memory_limit, UINT64_C(6) << 30);
   EXPECT_FALSE(configuration_.pools[0].options.elastic);
   EXPECT_EQ(configuration_.pools[0].options.memory_limit, 0u);
 }

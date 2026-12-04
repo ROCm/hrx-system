@@ -15,6 +15,7 @@
 #include "loom/serve/service/text/eviction.h"
 #include "loom/serve/service/text/heartbeat.h"
 #include "loom/serve/service/text/input_count.h"
+#include "loom/serve/service/text/parked.h"
 #include "loom/serve/service/text/pending_queue.h"
 #include "loom/serve/service/text/ring_control.h"
 #include "loom/serve/service/text/service.h"
@@ -155,6 +156,8 @@ struct loom_serve_text_service_t {
   loom_serve_text_checkpoint_registry_t checkpoints;
   // Evictable idle histories, independent of execution rows and explicit pins.
   loom_serve_text_session_cache_t cache;
+  // Conversations parked out of the cache, holding only store snapshots.
+  loom_serve_text_parked_list_t parked;
   // Size-aware parking of those histories under pool pressure; off unless the
   // model parks into a snapshot store.
   loom_serve_text_eviction_t eviction;

@@ -77,7 +77,6 @@ bool loom_serve_text_ring_decisions_catch_up(
   iree_host_size_t oldest = IREE_ARRAYSIZE(decisions->records);
   for (iree_host_size_t i = 0; i < IREE_ARRAYSIZE(decisions->records); ++i) {
     if (decisions->records[i].sequence &&
-        decisions->records[i].step != LOOM_SERVE_TEXT_SHARD_STEP_WAKE &&
         !(decisions->records[i].readers & bit) &&
         (oldest == IREE_ARRAYSIZE(decisions->records) ||
          decisions->records[i].serial < decisions->records[oldest].serial)) {

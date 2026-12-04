@@ -1178,12 +1178,30 @@ loom_cc_library(
 )
 
 loom_cc_library(
+    name = "parked",
+    srcs = ["parked.c"],
+    hdrs = ["parked.h"],
+    visibility = ["//visibility:private"],
+    deps = [
+        ":chat",
+        ":checkpoint_registry",
+        ":model",
+        ":session",
+        ":session_cache",
+        ":telemetry",
+        "//loom/src/loom/runtime/storage:snapshot",
+        "//runtime/src/iree/base",
+    ],
+)
+
+loom_cc_library(
     name = "eviction",
     srcs = ["eviction.c"],
     hdrs = ["eviction.h"],
     visibility = ["//visibility:private"],
     deps = [
         ":model",
+        ":parked",
         ":session_cache",
         ":shard",
         "//loom/src/loom/runtime/execution",
@@ -1479,6 +1497,7 @@ loom_cc_library(
         ":mirror",
         ":model",
         ":packing",
+        ":parked",
         ":pending_continuation",
         ":pending_queue",
         ":pending_request",

@@ -55,6 +55,9 @@ typedef struct loom_serve_text_pending_queue_t {
     loom_serve_text_prefix_entry_t* prefix;
     // Outgoing row pin awaiting readiness before logical ownership moves.
     loom_serve_text_session_cache_entry_t* detaching;
+    // Row whose history that pin detaches: the selected row, or an idle one
+    // whose history must become a park candidate.
+    loom_serve_text_session_t* retaining;
     // Cold image payload before the current reservation attempt.
     iree_host_size_t restored_bytes;
   } prepared;

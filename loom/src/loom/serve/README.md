@@ -155,6 +155,32 @@ client reading that endpoint tolerates the absence rather than assuming every
 pool reports one. Ordering needs a spare queue as well: a card whose dispatch
 family provisions fewer than two queues has no exchange lane and hosts no ring.
 
+### State pool
+
+A text or sequence deployment keeps its mutable state - K/V pages, recurrent
+slots, row and epoch state - in a second pool named by `state_pool`, apart
+from `pool`, which then holds only weights and command workspace. Nothing moves
+memory between the two. A state pool is a fixed region: `"pool_backing":
+"fixed"` with `memory_bytes`, committed in whole when the model loads. The K/V
+page count is the largest whose state fits it, and a full region is the only
+trigger for parking. When `state_pool` is omitted, the deployment takes the one
+such region that includes its device; a region is never chosen as `pool`.
+
+```json
+"pools": {
+  "store.0": {"devices":["gpu0"], "placement":{"device":"gpu0"}, "memory_bytes":"10gib"},
+  "state.0": {"devices":["gpu0"], "placement":{"device":"gpu0"}, "pool_backing":"fixed", "memory_bytes":"6gib"}
+}
+```
+
+Every checkpoint record and every row owns state that does not grow with the
+page count, reserved at load: `checkpoint_capacity`, `session_cache_capacity`
+plus one and `prefix_cache_capacity` together set the record count. On a ring
+that state is held whole on each card while the K/V pages are split. A region
+too small for one context fails registration with both amounts. The
+single-device `--device` shortcut adds a region named `state` of
+`--state_bytes`, 256 MiB unless set.
+
 A ring publishes all at once. Each shard reserves its regions from a preparation
 worker and never from an owner turn, because a device-pool reservation submits a
 materialize transaction that needs device progress the owner is the thread that
@@ -250,45 +276,29 @@ from `loom_serve_text_model_spill_stats`.
 
 ### Parking and waking under pressure
 
-With `spill_directory` set, the service uses the pure
-[`spill_policy`](../runtime/storage/spill_policy.h) at two points of admission.
-Both apply to the detached histories of the session cache and need elastic
-backing; without either, admission releases the oldest idle history as before.
+With `spill_directory` set and elastic backing, idle conversations move between
+tiers in one flow and their K/V is never thrown away under pressure:
 
-- When a request or a wake does not fit the logical pool, the policy picks which
-  idle detached histories to park instead of releasing them. It takes the
-  cheaper of the least recently active histories that cover the shortfall and
-  the smallest single history that covers it, where a history costs its bytes
-  times `1 + recency_weight / (1 + idle seconds)`. Equal costs go to the lowest
-  cache record. Parking goes through checkpoint suspension, so the snapshot
-  lands in RAM first and moves to disk under the RAM budget. A history is never
-  parked while a queued request borrows it, while another owner such as an
-  explicit pin or a live branch shares its native state, or within
-  `spill_min_residency_ms` of its last admission. If the eligible histories
-  cannot cover the shortfall nothing is parked and admission continues exactly
-  as before, including releasing the oldest idle history.
-- When a request returns to a parked history, waking it costs its bytes over the
-  tier's bandwidth plus the tier's latency, and recomputing it costs its
-  positions over the prefill rate. The history is released and the request
-  prefills in full only when recomputing is strictly cheaper.
+1. When a request does not fit in device memory, in the logical pool or in the
+   memory pool it shares with the model's weights and workspace, idle detached
+   histories are parked to RAM, the oldest by last activity first and whatever
+   their size, until it fits. A history is idle as soon as its request has
+   finished generating, whether it still sits in its execution row or in the
+   detached cache. One borrowed by a queued request or shared with another
+   owner, such as an explicit pin or a live branch, is never parked. A full
+   detached cache parks its oldest history rather than dropping it.
+2. When parked snapshots exceed the RAM budget, the oldest move to disk.
+3. A request continuing a parked conversation always restores it, from RAM or
+   from disk. The disk read never runs on the serving owner.
+4. When nothing idle is left to park, the request waits until a running one
+   finishes.
 
-The bandwidth of each tier is an exponentially weighted average of measured
-wakes, timed from submitting the restore to the reservation completing, and the
-prefill rate is the same average over completed requests, timed from admission
-to first output. The keys below only set the starting estimates and weights.
+A parked conversation holds no detached-cache record and no checkpoint record;
+it takes both back when it returns. The number of parked conversations is
+therefore bounded by RAM and disk alone, not by `session_cache_capacity` or
+`checkpoint_capacity`.
 
-- `spill_min_residency_ms`: 0-3600000, default 2000. A history admitted more
-  recently than this is not parked, so two large contexts cannot park each other
-  in a loop.
-- `spill_recency_weight`: 0-1000000, default 4.
-- `spill_estimate_alpha_percent`: 1-100, default 20. Weight of a new
-  measurement.
-- `spill_ram_bytes_per_second`: default 10000000000. Initial RAM wake estimate.
-- `spill_disk_bytes_per_second`: default 1000000000. Initial disk wake estimate.
-- `spill_prefill_tokens_per_second`: default 5000. Initial recompute estimate.
-
-The defaults are assumptions rather than measurements. Setting any of these keys
-without `spill_directory` is a configuration error. On a tensor-parallel ring
-each choice is made once for the ring: the first shard to reach a request's park
-or wake step decides from its own view, and every other shard applies that
-answer, so every card keeps, parks and drops the same histories.
+The model's weights and workspace are never released to make room for its own
+cache. On a tensor-parallel ring each park is decided once for the ring: the
+first shard to reach a request's park round decides from its own view, and
+every other shard parks the same histories.

@@ -283,6 +283,15 @@ void loom_serve_text_state_backing_checkpoint_changed(
 // slot. The serialized owner has observed the model's successful readiness.
 void loom_serve_text_state_complete_backing(loom_serve_text_state_t* state);
 
+// Takes a free endpoint record for a parked snapshot, as if just suspended: no
+// pages or recurrent slot are held until a cold restore. *out_checkpoint is
+// NULL when every record is in use; ownership of snapshot then stays with the
+// caller.
+iree_status_t loom_serve_text_state_checkpoint_adopt(
+    loom_serve_text_state_t* state, uint32_t position, uint32_t source_position,
+    loom_runtime_snapshot_t* snapshot,
+    loom_serve_text_state_checkpoint_t** out_checkpoint);
+
 // Retains logical placement facts for the successfully published native edits.
 // The operation remains borrowed; the serialized caller owns its completion.
 void loom_serve_text_state_backing_update(

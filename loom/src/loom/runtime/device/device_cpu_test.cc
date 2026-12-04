@@ -347,13 +347,6 @@ TEST_P(CpuDeviceTest, PoolIdentityAndMembershipAreIndependentOfDevices) {
     EXPECT_EQ(pool, nullptr);
     EXPECT_EQ(loom_runtime_device_group_pool_count(group_), 0u);
   }
-  pool_options.memory_limit = 4096;
-  IREE_EXPECT_STATUS_IS(
-      IREE_STATUS_INVALID_ARGUMENT,
-      loom_runtime_device_group_create_pool(group_, {IREE_SV("pool"), 1},
-                                            &pool_options, &pool));
-  EXPECT_EQ(pool, nullptr);
-  pool_options.memory_limit = 0;
   char name[] = "agents";
   IREE_ASSERT_OK(loom_runtime_device_group_create_pool(
       group_, {iree_make_cstring_view(name), 1}, &pool_options, &pool));
@@ -369,6 +362,12 @@ TEST_P(CpuDeviceTest, PoolIdentityAndMembershipAreIndependentOfDevices) {
       group_, {IREE_SV("images"), 1}, &pool_options, &pool));
   EXPECT_EQ(loom_runtime_device_group_pool_count(group_), 2u);
   EXPECT_NE(loom_runtime_device_group_pool_at(group_, 0), pool);
+  EXPECT_FALSE(bindings[0].region);
+  pool_options.memory_limit = 4096;
+  IREE_ASSERT_OK(loom_runtime_device_group_create_pool(
+      group_, {IREE_SV("state"), 1}, &pool_options, &pool));
+  EXPECT_EQ(loom_runtime_pool_region_bytes(pool), 4096u);
+  EXPECT_TRUE(loom_runtime_device_group_pool_bindings(group_)[2].region);
 }
 
 TEST_P(CpuDeviceTest, RequiredPlacementCannotFallBackToUnplacedHostAllocation) {

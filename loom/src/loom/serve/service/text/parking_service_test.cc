@@ -4,9 +4,10 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
+#include <chrono>
 #include <filesystem>
+#include <thread>
 
-#include "loom/runtime/storage/spill_policy.h"
 #include "loom/serve/service/text/service_test_fixture.h"
 
 namespace {
@@ -16,7 +17,7 @@ using loom_serve::testing::text::SourceTextServiceTest;
 
 constexpr size_t kSessions = 6;
 // The first sessions are detached into the cache; the last two stay in their
-// rows, which are released under pressure as before and never parked.
+// rows until pressure makes them park candidates too.
 constexpr size_t kDetached = 4;
 
 class ParkingTextServiceTest : public SourceTextServiceTest {
@@ -26,11 +27,7 @@ class ParkingTextServiceTest : public SourceTextServiceTest {
         std::filesystem::path(::testing::TempDir()) / "parking_service_test";
     std::filesystem::remove_all(directory_);
     std::filesystem::create_directories(directory_);
-    policy_.min_residency_ns = 0;
     ASSERT_NO_FATAL_FAILURE(SourceTextServiceTest::SetUp());
-    if (!loom_serve_text_model_memory_statistics(model_).reserved_bytes) {
-      GTEST_SKIP() << "parking suspends into elastic backing";
-    }
   }
 
   void TearDown() override {
@@ -42,7 +39,8 @@ class ParkingTextServiceTest : public SourceTextServiceTest {
     auto options = SourceTextServiceTest::ModelOptions();
     options.row_count = 2;
     options.pool_capacity = 40;
-    options.checkpoint_capacity = 6;
+    options.state_pool = StatePool();
+    options.checkpoint_capacity = kSessions + 4;
     options.spill = {.directory = iree_make_cstring_view(directory_.c_str()),
                      .name = IREE_SV("fixture-text"),
                      .ram_budget_bytes = 1 << 30};
@@ -52,9 +50,7 @@ class ParkingTextServiceTest : public SourceTextServiceTest {
   loom_serve_text_service_options_t ServiceOptions() const override {
     auto options = SourceTextServiceTest::ServiceOptions();
     options.row_count = 2;
-    options.session_cache_capacity = 4;
-    options.spill_policy = &policy_;
-    options.spill_estimates = &estimates_;
+    options.session_cache_capacity = kSessions + 2;
     return options;
   }
 
@@ -83,17 +79,39 @@ class ParkingTextServiceTest : public SourceTextServiceTest {
     return replies;
   }
 
+  // Second turns of every session, each of which must continue its parked or
+  // resident history rather than recompute it.
+  void ExpectEveryConversationRestored(const std::vector<std::string>& replies) {
+    for (size_t i = 0; i < replies.size(); ++i) {
+      const auto response = SecondTurn(i, replies[i]);
+      EXPECT_EQ(Content(response),
+                Oracle::Complete("abxa" + replies[i] + "#b", 2));
+      EXPECT_NE(response.find(R"("cached_tokens":5})"), std::string::npos)
+          << "session " << i << ": " << response;
+    }
+  }
+
+  uint64_t ParkedBytes() const {
+    loom_runtime_snapshot_store_stats_t stats;
+    loom_serve_text_model_spill_stats(model_, &stats);
+    return stats.ram_bytes + stats.disk_bytes;
+  }
+
+  size_t SpillFileCount() const {
+    size_t count = 0;
+    for (const auto& entry : std::filesystem::directory_iterator(directory_)) {
+      count += entry.is_regular_file();
+    }
+    return count;
+  }
+
   std::filesystem::path directory_;
-  loom_runtime_spill_policy_options_t policy_ =
-      loom_runtime_spill_policy_default_options();
-  loom_runtime_spill_estimates_t estimates_ =
-      loom_runtime_spill_default_estimates();
 };
 
 TEST_F(ParkingTextServiceTest, PressureParksIdleHistoriesAndTheyWakeIntact) {
   Start();
   const auto replies = FillPool();
-  EXPECT_GT(loom_serve_text_model_checkpoint_suspended_bytes(model_), 0u);
+  EXPECT_GT(ParkedBytes(), 0u);
   for (size_t i = 0; i < kDetached; ++i) {
     const auto response = SecondTurn(i, replies[i]);
     EXPECT_EQ(Content(response),
@@ -103,26 +121,65 @@ TEST_F(ParkingTextServiceTest, PressureParksIdleHistoriesAndTheyWakeIntact) {
   }
 }
 
-TEST_F(ParkingTextServiceTest, FasterRecomputeThanWakeDropsTheParkedHistory) {
-  estimates_.prefill_tokens_per_second = 1e12;
+TEST_F(ParkingTextServiceTest, NoConversationIsDiscardedAndEveryOneRestores) {
   Start();
   const auto replies = FillPool();
-  ASSERT_GT(loom_serve_text_model_checkpoint_suspended_bytes(model_), 0u);
-  size_t recomputed = 0;
-  for (size_t i = 0; i < kDetached; ++i) {
-    const auto response = SecondTurn(i, replies[i]);
-    EXPECT_EQ(Content(response),
-              Oracle::Complete("abxa" + replies[i] + "#b", 2));
-    recomputed += response.find(R"("cached_tokens":0})") != std::string::npos;
-  }
-  EXPECT_GT(recomputed, 0u);
+  ASSERT_GT(ParkedBytes(), 0u);
+  ExpectEveryConversationRestored(replies);
 }
 
-TEST_F(ParkingTextServiceTest, RecentlyAdmittedHistoriesAreNeverParked) {
-  policy_.min_residency_ns = 3600 * INT64_C(1000000000);
+TEST_F(ParkingTextServiceTest, StateIsCommittedOnceInItsOwnPoolAndNeverGrows) {
+  const auto state = loom_runtime_pool_statistics(StatePool()).storage;
+  EXPECT_GT(state.bytes_reserved, 0u);
   Start();
-  FillPool();
-  EXPECT_EQ(loom_serve_text_model_checkpoint_suspended_bytes(model_), 0u);
+  const auto replies = FillPool();
+  ASSERT_GT(ParkedBytes(), 0u);
+  ExpectEveryConversationRestored(replies);
+  EXPECT_EQ(loom_runtime_pool_statistics(StatePool()).storage.bytes_reserved,
+            state.bytes_reserved);
+}
+
+class SmallCacheParkingTextServiceTest : public ParkingTextServiceTest {
+ protected:
+  loom_serve_text_options_t ModelOptions() const override {
+    auto options = ParkingTextServiceTest::ModelOptions();
+    options.checkpoint_capacity = 3;
+    return options;
+  }
+
+  loom_serve_text_service_options_t ServiceOptions() const override {
+    auto options = ParkingTextServiceTest::ServiceOptions();
+    options.session_cache_capacity = 2;
+    return options;
+  }
+};
+
+TEST_F(SmallCacheParkingTextServiceTest,
+       AFullCacheParksItsOldestAndParkedHistoriesNeedNoRecords) {
+  Start();
+  const auto replies = FillPool();
+  ASSERT_GT(ParkedBytes(), 0u);
+  ExpectEveryConversationRestored(replies);
+}
+
+class DiskParkingTextServiceTest : public ParkingTextServiceTest {
+ protected:
+  loom_serve_text_options_t ModelOptions() const override {
+    auto options = ParkingTextServiceTest::ModelOptions();
+    options.spill.ram_budget_bytes = 0;
+    return options;
+  }
+};
+
+TEST_F(DiskParkingTextServiceTest, ParkedHistoriesPastTheRamBudgetGoToDisk) {
+  Start();
+  const auto replies = FillPool();
+  ASSERT_GT(ParkedBytes(), 0u);
+  for (int i = 0; i < 500 && !SpillFileCount(); ++i) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  EXPECT_GT(SpillFileCount(), 0u);
+  ExpectEveryConversationRestored(replies);
 }
 
 class UnspilledParkingTextServiceTest : public ParkingTextServiceTest {
@@ -137,7 +194,7 @@ class UnspilledParkingTextServiceTest : public ParkingTextServiceTest {
 TEST_F(UnspilledParkingTextServiceTest, WithoutASpillStoreNothingIsParked) {
   Start();
   FillPool();
-  EXPECT_EQ(loom_serve_text_model_checkpoint_suspended_bytes(model_), 0u);
+  EXPECT_EQ(ParkedBytes(), 0u);
 }
 
 }  // namespace

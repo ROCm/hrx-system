@@ -490,19 +490,26 @@ iree_status_t loom_serve_device_configuration_initialize_uri(
       iree_make_string_view(out_configuration->strings, uri.size);
   out_configuration->options[0].completion_wait_flags =
       IREE_ASYNC_WAIT_FLAG_ACTIVE;
-  iree_status_t status =
-      iree_allocator_malloc(host_allocator, sizeof(*out_configuration->pools),
-                            (void**)&out_configuration->pools);
+  iree_status_t status = iree_allocator_malloc_array(
+      host_allocator, 2, sizeof(*out_configuration->pools),
+      (void**)&out_configuration->pools);
   if (iree_status_is_ok(status)) {
-    status =
-        iree_allocator_malloc(host_allocator, sizeof(*out_configuration->idle),
-                              (void**)&out_configuration->idle);
+    status = iree_allocator_malloc_array(host_allocator, 2,
+                                         sizeof(*out_configuration->idle),
+                                         (void**)&out_configuration->idle);
   }
   if (iree_status_is_ok(status)) {
-    out_configuration->pool_count = 1;
+    out_configuration->pool_count = 2;
     out_configuration->pools[0] = (loom_serve_pool_configuration_t){
         .binding = {.name = IREE_SV("pool"), .device_mask = 1},
         .options = loom_serve_device_configuration_defaults(),
+    };
+    loom_runtime_pool_options_t state = loom_serve_device_configuration_defaults();
+    state.elastic = false;
+    state.memory_limit = LOOM_SERVE_DEVICE_CONFIGURATION_STATE_BYTES;
+    out_configuration->pools[1] = (loom_serve_pool_configuration_t){
+        .binding = {.name = IREE_SV("state"), .device_mask = 1},
+        .options = state,
     };
   } else {
     loom_serve_device_configuration_deinitialize(out_configuration);

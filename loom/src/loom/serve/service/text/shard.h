@@ -32,13 +32,10 @@ typedef uint64_t loom_serve_text_shard_sequence_t;
 // as an unsharded deployment does.
 #define LOOM_SERVE_TEXT_SHARD_ROW_NONE ((iree_host_size_t) - 1)
 
-// Steps of one request decided ring-wide. Park rounds count up from zero.
-#define LOOM_SERVE_TEXT_SHARD_STEP_WAKE UINT32_MAX
-
 #define LOOM_SERVE_TEXT_SHARD_DECISION_NAMES 16
 
-// One ring-wide answer. For a park round, value is the number of named idle
-// histories to park; for a wake, nonzero means recompute instead of waking.
+// One ring-wide park round of a request: value is the number of named idle
+// histories to park.
 typedef struct loom_serve_text_shard_decision_t {
   uint32_t value;
   char names[LOOM_SERVE_TEXT_SHARD_DECISION_NAMES][65];
@@ -117,11 +114,10 @@ typedef struct loom_serve_text_shard_vtable_t {
   // every shard of a pass by construction.
   uint64_t (*placed_rows)(void* self, iree_host_size_t shard_index,
                           uint64_t ready);
-  // Resolves decision |step| of request |sequence|: the first shard to ask
-  // establishes |proposal|, and every shard receives the same answer. Parking
-  // and wake-or-recompute depend on each card's clock, measured rates and
-  // write-back timing, so a shard that chose alone would keep a history its
-  // peers dropped and the ring's packets would no longer match.
+  // Resolves park round |step| of request |sequence|: the first shard to ask
+  // establishes |proposal|, and every shard receives the same answer. Victims
+  // depend on each card's clock and pool timing, so shards that chose alone
+  // would hold different histories resident and stop agreeing on pressure.
   iree_status_t (*decide)(void* self, loom_serve_text_shard_sequence_t sequence,
                           uint32_t step, iree_host_size_t shard_index,
                           const loom_serve_text_shard_decision_t* proposal,

@@ -324,9 +324,9 @@ void loom_serve_text_state_row_reset(loom_serve_text_state_row_t* row) {
 iree_status_t loom_serve_text_state_row_suspend(
     loom_serve_text_state_row_t* row) {
   loom_serve_text_state_t* state = row->owner;
-  if (!state->memory.buffers[1]) {
+  if (!state->cache.capacity) {
     return iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
-                            "session suspension requires elastic pooled state");
+                            "session suspension requires pooled state");
   }
   if (row->snapshot || !row->position) {
     return iree_ok_status();
@@ -527,6 +527,34 @@ iree_status_t loom_serve_text_state_row_submit_pin(
   return status;
 }
 
+iree_status_t loom_serve_text_state_checkpoint_adopt(
+    loom_serve_text_state_t* state, uint32_t position, uint32_t source_position,
+    loom_runtime_snapshot_t* snapshot,
+    loom_serve_text_state_checkpoint_t** out_checkpoint) {
+  *out_checkpoint = NULL;
+  if (!state->checkpoints.pool.available) {
+    return iree_ok_status();
+  }
+  const uint32_t block_capacity = (uint32_t)iree_max(
+      1, iree_host_size_ceil_div(position, state->storage.block_size));
+  uint32_t* blocks = NULL;
+  IREE_RETURN_IF_ERROR(iree_allocator_malloc_array_uninitialized(
+      state->host_allocator, block_capacity, sizeof(*blocks), (void**)&blocks));
+  uint32_t index = 0;
+  loom_runtime_block_pool_acquire(&state->checkpoints.pool, 1, &index);
+  loom_serve_text_state_checkpoint_t* checkpoint =
+      &state->checkpoints.values[index];
+  checkpoint->position = position;
+  checkpoint->source_position = source_position;
+  checkpoint->recurrent_slot = UINT32_MAX;
+  checkpoint->block_count = 0;
+  checkpoint->blocks = blocks;
+  checkpoint->snapshot = snapshot;
+  loom_serve_text_state_backing_checkpoint_changed(checkpoint);
+  *out_checkpoint = checkpoint;
+  return iree_ok_status();
+}
+
 void loom_serve_text_state_checkpoint_release(
     loom_serve_text_state_checkpoint_t* checkpoint) {
   loom_serve_text_state_t* state = checkpoint->owner;
@@ -566,10 +594,9 @@ static iree_status_t loom_serve_text_checkpoint_plan_snapshot(
 iree_status_t loom_serve_text_state_checkpoint_submit_suspend(
     loom_serve_text_state_checkpoint_t* checkpoint) {
   loom_serve_text_state_t* state = checkpoint->owner;
-  if (!state->memory.buffers[1]) {
-    return iree_make_status(
-        IREE_STATUS_FAILED_PRECONDITION,
-        "checkpoint suspension requires elastic pooled state");
+  if (!state->cache.capacity) {
+    return iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
+                            "checkpoint suspension requires pooled state");
   }
   if (checkpoint->snapshot) {
     return iree_ok_status();

@@ -143,11 +143,6 @@ static void loom_serve_text_request_finish(loom_serve_text_service_t* service,
                                             : LOOM_SERVICE_TELEMETRY_COMPLETED);
   const loom_serve_text_consumer_t consumer = session->request.consumer;
   const iree_status_code_t code = session->request.diagnostic.code;
-  if (session->request.first_token_time) {
-    loom_serve_text_eviction_observe_prefill(
-        &service->eviction, session->request.input.count,
-        session->request.first_token_time - session->request.start_time);
-  }
   loom_serve_text_request_release(service, session);
   consumer.vtable->end(consumer.self, true, code);
 }
@@ -1004,6 +999,8 @@ static iree_status_t loom_serve_text_service_initialize(
       service->host_allocator, &service->checkpoints));
   IREE_RETURN_IF_ERROR(loom_serve_text_session_cache_initialize(
       service->cache.capacity, service->host_allocator, &service->cache));
+  loom_serve_text_parked_list_initialize(service->host_allocator,
+                                         &service->parked);
   IREE_RETURN_IF_ERROR(loom_serve_text_prefix_cache_initialize(
       service->prefixes.capacity, service->host_allocator, &service->prefixes));
   IREE_RETURN_IF_ERROR(loom_serve_text_pending_queue_initialize(
@@ -1113,6 +1110,8 @@ void loom_serve_text_service_free(loom_serve_text_service_t* service,
   iree_allocator_free(service->host_allocator, service->held.values);
   loom_serve_text_checkpoint_registry_deinitialize(&service->checkpoints);
   loom_serve_text_eviction_deinitialize(&service->eviction);
+  loom_serve_text_parked_list_deinitialize(&service->parked,
+                                           &service->telemetry);
   loom_serve_text_session_cache_deinitialize(&service->cache);
   loom_serve_text_prefix_cache_deinitialize(&service->prefixes);
   loom_serve_text_epoch_deinitialize(&service->epoch);
@@ -1128,8 +1127,7 @@ static bool loom_serve_text_service_parks(
   loom_runtime_snapshot_store_stats_t stats;
   return service->cache.capacity &&
          loom_serve_text_model_spill_stats(service->model, &stats) &&
-         loom_serve_text_model_memory_statistics(service->model)
-                 .reserved_bytes != 0;
+         loom_serve_text_model_pool_usage(service->model).block_size != 0;
 }
 
 iree_status_t loom_serve_text_service_allocate(
@@ -1252,7 +1250,6 @@ iree_status_t loom_serve_text_service_allocate(
   }
   if (iree_status_is_ok(status)) {
     status = loom_serve_text_eviction_initialize(
-        options->spill_policy, options->spill_estimates,
         loom_serve_text_service_parks(service) ? service->cache.capacity + 1
                                                : 0,
         host_allocator, &service->eviction);
@@ -1286,7 +1283,7 @@ static void loom_serve_text_set_observer(
                                                       observer);
   loom_runtime_residency_set_reclaimer(
       loom_serve_text_model_residency(service->model),
-      observer.wake
+      observer.wake && loom_serve_text_model_state_shares_pool(service->model)
           ? (loom_runtime_residency_reclaimer_t){.self = service,
                                                  .request =
                                                      loom_serve_text_cache_reclaim_request,
@@ -1445,8 +1442,10 @@ static iree_status_t loom_serve_text_advance_work(
         break;
       case TEXT_WORK_PARK: {
         iree_host_size_t parked = 0;
-        const uint64_t bytes =
-            loom_serve_text_eviction_complete_park(&service->eviction, &parked);
+        uint64_t bytes = 0;
+        status = loom_serve_text_eviction_complete_park(
+            &service->eviction, &service->parked, &service->cache, &bytes,
+            &parked);
         loom_serve_text_record_spill(service, &LOOM_SERVICE_TEXT_PARK, parked,
                                      bytes);
         service->pool.trim.pending = true;

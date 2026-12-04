@@ -88,14 +88,28 @@ TEST_F(DeviceConfigurationTest, OwnsIndependentDeviceAndPoolInventories) {
   EXPECT_EQ(configuration_.idle[2].workspace_timeout, 0);
 }
 
-TEST_F(DeviceConfigurationTest, UriConvenienceCreatesOneExplicitPool) {
+TEST_F(DeviceConfigurationTest, FixedPoolWithMemoryBytesIsAStateRegion) {
+  IREE_ASSERT_OK(Parse(R"({"devices":{"gpu":{"uri":"task"}},
+    "pools":{"store":{"devices":["gpu"]},
+             "state":{"devices":["gpu"],"pool_backing":"fixed",
+                      "memory_bytes":"6gib"}}})"));
+  ASSERT_EQ(configuration_.pool_count, 2u);
+  EXPECT_FALSE(configuration_.pools[1].options.elastic);
+  EXPECT_EQ(configuration_.pools[1].options.memory_limit, UINT64_C(6) << 30);
+}
+
+TEST_F(DeviceConfigurationTest, UriConvenienceCreatesAModelPoolAndAStatePool) {
   IREE_ASSERT_OK(Parse(R"({"devices":{"device":{"uri":"task"}},
     "pools":{"pool":{"devices":["device"]}}})"));
   loom_serve_device_configuration_t convenience = {};
   IREE_ASSERT_OK(loom_serve_device_configuration_initialize_uri(
       IREE_SV("task"), iree_allocator_system(), &convenience));
   EXPECT_EQ(convenience.count, 1u);
-  EXPECT_EQ(convenience.pool_count, 1u);
+  EXPECT_EQ(convenience.pool_count, 2u);
+  EXPECT_EQ(String(convenience.pools[1].binding.name), "state");
+  EXPECT_FALSE(convenience.pools[1].options.elastic);
+  EXPECT_EQ(convenience.pools[1].options.memory_limit,
+            LOOM_SERVE_DEVICE_CONFIGURATION_STATE_BYTES);
   EXPECT_EQ(String(convenience.options[0].name), "device");
   EXPECT_EQ(String(convenience.options[0].uri), "task");
   EXPECT_EQ(convenience.options[0].completion_wait_flags,
@@ -360,8 +374,6 @@ TEST_F(DeviceConfigurationTest, RejectsMalformedPoolFieldsAndConsumerSets) {
       R"("devices":["missing"])",
       R"("devices":["gpu","g\u0070u"])",
       R"("devices":["gpu"],"devices":["gpu"])",
-      R"("devices":["gpu"],"memory_bytes":1,"pool_backing":"fixed")",
-      R"("devices":["gpu"],"memory_bytes":"1gib","pool_backing":"fixed")",
       R"("devices":["gpu"],"memory_prewarm_bytes":1,"pool_backing":"fixed")",
       R"("devices":["gpu"],"pool_backing":"automatic")",
       R"("devices":["gpu"],"memory_bytes":1,"memory_bytes":"4kib")",

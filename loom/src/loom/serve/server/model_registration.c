@@ -1737,8 +1737,6 @@ static iree_status_t loom_serve_text_registration_prepare(
         .pending_capacity = configuration->pending_requests,
         .session_cache_capacity = cache.session_capacity,
         .prefix_cache_capacity = cache.prefix_capacity,
-        .spill_policy = &text->spill_policy,
-        .spill_estimates = &text->spill_estimates,
         .admission_overtakes = text->admission_overtakes,
         .heartbeat_interval = registration->options->heartbeat_interval,
         .schedule_mode = LOOM_SERVICE_TEXT_SCHEDULE_PACKED,
@@ -1921,9 +1919,16 @@ static iree_status_t loom_serve_text_registration_create(
   const loom_serve_text_configuration_t* text = &configuration->text;
   loom_runtime_pool_t* pool = loom_runtime_device_group_pool_at(
       options->device_group, configuration->pool_index);
-  loom_runtime_memory_pool_t* memory_pool = loom_runtime_pool_memory(pool);
-  const uint64_t cache_limit_bytes =
-      memory_pool ? loom_runtime_memory_pool_limit(memory_pool) : 0;
+  loom_runtime_pool_t* state_pool = loom_runtime_device_group_pool_at(
+      options->device_group, configuration->state_pool_index);
+  const uint64_t state_bytes = loom_runtime_pool_region_bytes(state_pool);
+  if (loom_runtime_pool_memory(state_pool) || !state_bytes) {
+    return iree_make_status(
+        IREE_STATUS_INVALID_ARGUMENT,
+        "state_pool '%.*s' must use \"pool_backing\":\"fixed\" and set "
+        "memory_bytes, the size of the K/V region committed at load",
+        (int)configuration->state_pool.size, configuration->state_pool.data);
+  }
   uint64_t host_memory_bytes = 0;
   if (text->spill_directory.size && !text->spill_ram_bytes_set) {
     IREE_RETURN_IF_ERROR(
@@ -1966,8 +1971,8 @@ static iree_status_t loom_serve_text_registration_create(
       .sources = configuration->sources,
       .prefill_capacity = text->prefill_capacity,
       .context_capacity = text->context_capacity,
-      .pool_capacity = memory_pool ? 0 : text->context_capacity,
-      .cache_limit_bytes = cache_limit_bytes,
+      .state_pool = state_pool,
+      .state_bytes = state_bytes,
       .span_capacity = text->max_sessions ? iree_min(text->max_sessions,
                                                      text->prefill_capacity)
                                           : text->prefill_capacity,
@@ -1987,10 +1992,7 @@ static iree_status_t loom_serve_text_registration_create(
       .spill = spill,
       .cache = {.target_bytes =
                     text->cache_target_bytes == IREE_HOST_SIZE_MAX
-                        ? loom_serve_text_cache_default_target(
-                              memory_pool
-                                  ? loom_runtime_memory_pool_limit(memory_pool)
-                                  : 0)
+                        ? loom_serve_text_cache_default_target(state_bytes)
                         : text->cache_target_bytes,
                 .session_capacity = text->session_cache_capacity,
                 .prefix_capacity = text->prefix_cache_capacity},

@@ -22,7 +22,7 @@ class EvictionTest : public ::testing::Test {
  protected:
   void SetUp() override {
     IREE_ASSERT_OK(loom_serve_text_eviction_initialize(
-        nullptr, nullptr, kCapacity, iree_allocator_system(), &eviction_));
+        kCapacity, iree_allocator_system(), &eviction_));
   }
 
   void TearDown() override {
@@ -30,14 +30,12 @@ class EvictionTest : public ::testing::Test {
   }
 
   void Describe(iree_host_size_t index, uint64_t bytes, iree_time_t last_active,
-                bool pinned = false, iree_time_t admitted = 0) {
+                bool pinned = false) {
     eviction_.entries[index] = {
         .id = index,
         .bytes = bytes,
-        .tokens = bytes,
         .tier = LOOM_RUNTIME_SPILL_TIER_DEVICE_IDLE,
         .last_active_ns = last_active,
-        .last_admitted_ns = admitted,
         .pinned = pinned,
     };
   }
@@ -52,7 +50,7 @@ class EvictionTest : public ::testing::Test {
     };
     iree_host_size_t victim_count = 0;
     const loom_runtime_spill_room_t room = loom_serve_text_eviction_select(
-        &eviction_, count, &demand, kNow, &victim_count);
+        &eviction_, count, &demand, &victim_count);
     out_victims->clear();
     for (iree_host_size_t i = 0; i < victim_count; ++i) {
       out_victims->push_back(eviction_.entries[eviction_.victims[i]].id);
@@ -72,13 +70,13 @@ TEST_F(EvictionTest, ChoosesLeastRecentlyActiveFirst) {
   EXPECT_EQ(victims, (std::vector<uint64_t>{1, 2}));
 }
 
-TEST_F(EvictionTest, ColdLargeEntryCoversWithoutDisturbingWarmOnes) {
-  Describe(0, 40, 99 * kSecond);
-  Describe(1, 40, 99 * kSecond);
-  Describe(2, 100, 1 * kSecond);
+TEST_F(EvictionTest, OldestIdleIsParkedFirstRegardlessOfSize) {
+  Describe(0, 1000, 90 * kSecond);
+  Describe(1, 40, 10 * kSecond);
+  Describe(2, 40, 20 * kSecond);
   std::vector<uint64_t> victims;
-  ASSERT_EQ(Select(3, 100, 0, &victims), LOOM_RUNTIME_SPILL_ROOM_EVICT);
-  EXPECT_EQ(victims, (std::vector<uint64_t>{2}));
+  ASSERT_EQ(Select(3, 60, 0, &victims), LOOM_RUNTIME_SPILL_ROOM_EVICT);
+  EXPECT_EQ(victims, (std::vector<uint64_t>{1, 2}));
 }
 
 TEST_F(EvictionTest, PinnedEntriesAreNeverChosen) {
@@ -89,18 +87,17 @@ TEST_F(EvictionTest, PinnedEntriesAreNeverChosen) {
   EXPECT_EQ(victims, (std::vector<uint64_t>{1}));
 }
 
-TEST_F(EvictionTest, RecentlyAdmittedEntriesAreNeverChosen) {
-  Describe(0, 100, 1 * kSecond, false, kNow - kSecond);
-  Describe(1, 100, 50 * kSecond, false, kNow - 3 * kSecond);
+TEST_F(EvictionTest, AHistoryThatJustFinishedIsACandidate) {
+  Describe(0, 100, kNow);
   std::vector<uint64_t> victims;
-  ASSERT_EQ(Select(2, 100, 0, &victims), LOOM_RUNTIME_SPILL_ROOM_EVICT);
-  EXPECT_EQ(victims, (std::vector<uint64_t>{1}));
+  ASSERT_EQ(Select(1, 100, 0, &victims), LOOM_RUNTIME_SPILL_ROOM_EVICT);
+  EXPECT_EQ(victims, (std::vector<uint64_t>{0}));
 }
 
 TEST_F(EvictionTest, InsufficientSelectsNothingAndLeavesEntriesUntouched) {
   Describe(0, 100, 1 * kSecond, /*pinned=*/true);
   Describe(1, 30, 50 * kSecond);
-  Describe(2, 30, 60 * kSecond, false, kNow);
+  Describe(2, 30, 60 * kSecond);
   const std::vector<loom_runtime_spill_entry_t> before(eviction_.entries,
                                                        eviction_.entries + 3);
   std::vector<uint64_t> victims;
@@ -169,59 +166,10 @@ TEST(EvictionDemandTest, ContinuationNeverNeedsNegativeRoom) {
   EXPECT_EQ(demand.need_bytes, 0u);
 }
 
-TEST_F(EvictionTest, WakeWinsUntilRecomputeIsStrictlyCheaper) {
-  // One gigabyte from RAM at the default estimates restores in 0.10005 seconds,
-  // and 500 tokens recompute in 0.1 seconds at the default 5000 per second.
-  constexpr uint64_t kBytes = 1000000000;
-  EXPECT_TRUE(loom_serve_text_eviction_recomputes(&eviction_, kBytes, 500,
-                                                  LOOM_RUNTIME_SPILL_TIER_RAM));
-  EXPECT_FALSE(loom_serve_text_eviction_recomputes(
-      &eviction_, kBytes, 501, LOOM_RUNTIME_SPILL_TIER_RAM));
-}
-
-TEST_F(EvictionTest, SlowerDiskTierFlipsTheDecisionAtFewerTokens) {
-  constexpr uint64_t kBytes = 1000000000;
-  EXPECT_FALSE(loom_serve_text_eviction_recomputes(
-      &eviction_, kBytes, 5000, LOOM_RUNTIME_SPILL_TIER_RAM));
-  EXPECT_TRUE(loom_serve_text_eviction_recomputes(
-      &eviction_, kBytes, 5000, LOOM_RUNTIME_SPILL_TIER_DISK));
-}
-
-TEST_F(EvictionTest, DeviceResidentHistoryAlwaysWakes) {
-  EXPECT_FALSE(loom_serve_text_eviction_recomputes(
-      &eviction_, 1000000000, 1, LOOM_RUNTIME_SPILL_TIER_DEVICE_IDLE));
-}
-
-TEST_F(EvictionTest, MeasuredPrefillRateFlipsTheDecision) {
-  constexpr uint64_t kBytes = 1000000000;
-  ASSERT_FALSE(loom_serve_text_eviction_recomputes(
-      &eviction_, kBytes, 501, LOOM_RUNTIME_SPILL_TIER_RAM));
-  loom_serve_text_eviction_observe_prefill(&eviction_, 1000000, kSecond);
-  EXPECT_TRUE(loom_serve_text_eviction_recomputes(&eviction_, kBytes, 501,
-                                                  LOOM_RUNTIME_SPILL_TIER_RAM));
-}
-
-TEST_F(EvictionTest, NonPositivePrefillMeasurementsAreIgnored) {
-  const double before = eviction_.estimates.prefill_tokens_per_second;
-  loom_serve_text_eviction_observe_prefill(&eviction_, 0, kSecond);
-  loom_serve_text_eviction_observe_prefill(&eviction_, 100, 0);
-  EXPECT_EQ(eviction_.estimates.prefill_tokens_per_second, before);
-}
-
-TEST(EvictionOptionsTest, AuthoredTunablesReplaceTheDefaults) {
-  loom_runtime_spill_policy_options_t policy =
-      loom_runtime_spill_policy_default_options();
-  policy.min_residency_ns = 7 * kSecond;
-  loom_runtime_spill_estimates_t estimates =
-      loom_runtime_spill_default_estimates();
-  estimates.prefill_tokens_per_second = 123.0;
-  loom_serve_text_eviction_t eviction;
-  IREE_ASSERT_OK(loom_serve_text_eviction_initialize(
-      &policy, &estimates, 0, iree_allocator_system(), &eviction));
-  EXPECT_EQ(eviction.policy.min_residency_ns, 7 * kSecond);
-  EXPECT_EQ(eviction.estimates.prefill_tokens_per_second, 123.0);
-  EXPECT_EQ(eviction.capacity, 0u);
-  loom_serve_text_eviction_deinitialize(&eviction);
+TEST_F(EvictionTest, AWakeIsReportedOnceItsRequestIsAdmitted) {
+  EXPECT_EQ(loom_serve_text_eviction_wake_end(&eviction_), 0u);
+  loom_serve_text_eviction_wake_begin(&eviction_, nullptr);
+  EXPECT_EQ(loom_serve_text_eviction_wake_end(&eviction_), 0u);
 }
 
 }  // namespace

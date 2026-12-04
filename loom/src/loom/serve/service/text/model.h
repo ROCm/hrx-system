@@ -129,6 +129,13 @@ typedef struct loom_serve_text_options_t {
   // geometry converts this byte bound to token positions without committing
   // backing. Nonzero is mutually exclusive with pool_capacity.
   uint64_t cache_limit_bytes;
+  // Fixed pool holding every mutable state allocation, apart from the pool
+  // holding weights and command workspace. NULL keeps state in that pool.
+  loom_runtime_pool_t* state_pool;
+  // Bytes of state_pool this model commits when it loads. The K/V page count
+  // is the largest whose state fits. Nonzero requires state_pool and is
+  // mutually exclusive with pool_capacity and cache_limit_bytes.
+  uint64_t state_bytes;
   // Maximum distinct rows in a submitted epoch. Zero reserves no epoch
   // storage for a model used exclusively through its isolated row entry points.
   iree_host_size_t span_capacity;
@@ -674,10 +681,9 @@ iree_host_size_t loom_serve_text_model_checkpoint_capacity(
 // separating consumed state from assigned request-completion capacity.
 loom_serve_text_pool_usage_t loom_serve_text_model_pool_usage(
     const loom_serve_text_model_t* model);
-// Bytes the shared memory pool can still commit under its limit, or UINT64_MAX
-// without one. Weights and workspace share that limit with the cache pages, so
-// the logical page count alone overstates the room an admission has.
-uint64_t loom_serve_text_model_backing_available(
+// Whether mutable state lives in the pool holding weights and workspace, where
+// reclaiming it can make room for them.
+bool loom_serve_text_model_state_shares_pool(
     const loom_serve_text_model_t* model);
 // Mutable virtual state only; immutable weights and shared workspace are
 // separate allocations. Fixed backing reports zero virtual-pool statistics.
@@ -867,6 +873,26 @@ iree_status_t loom_serve_text_checkpoint_prefetch(
 // restore or release destroys the image. Resident endpoints report zero.
 iree_host_size_t loom_serve_text_checkpoint_suspended_bytes(
     const loom_serve_text_checkpoint_t* checkpoint);
+
+// A suspended endpoint held by one owner, reduced to what waking it needs.
+typedef struct loom_serve_text_parked_state_t {
+  loom_runtime_snapshot_t* snapshot;
+  uint32_t position;
+  uint32_t source_position;
+  bool has_prediction;
+  int32_t token;
+} loom_serve_text_parked_state_t;
+
+// Takes the snapshot out of a suspended endpoint and releases the endpoint
+// record. The caller owns the only reference.
+void loom_serve_text_checkpoint_detach(loom_serve_text_checkpoint_t* checkpoint,
+                                       loom_serve_text_parked_state_t* out_parked);
+
+// Gives a parked state a free endpoint record again, with one reference.
+// *out_checkpoint is NULL, and parked unchanged, when none is free.
+iree_status_t loom_serve_text_checkpoint_adopt(
+    loom_serve_text_model_t* model, loom_serve_text_parked_state_t* parked,
+    loom_serve_text_checkpoint_t** out_checkpoint);
 
 // Whether a suspended endpoint's snapshot currently lives in the spill
 // directory rather than host memory. Resident endpoints report false.

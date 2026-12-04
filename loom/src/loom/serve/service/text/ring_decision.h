@@ -15,9 +15,8 @@
 extern "C" {
 #endif
 
-// Decisions a ring takes once per step of one logical request and every shard
-// applies: which idle histories to park and whether a returning history is
-// woken or recomputed. The first shard to reach a step establishes its own
+// Decisions a ring takes once per park round of one logical request and every
+// shard applies: which idle histories to park. The first shard to reach a step establishes its own
 // proposal; every later shard adopts it whatever it would have chosen. No
 // shard ever waits for another. A record lives as long as its request holds a
 // row anywhere in the ring, so asking again returns the same answer.

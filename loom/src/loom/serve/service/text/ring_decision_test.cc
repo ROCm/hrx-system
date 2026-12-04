@@ -69,18 +69,15 @@ TEST_F(RingDecisionTest, StepsAndRequestsAreDecidedSeparately) {
   Decide(2, 7, 0, 0, Park({"alice"}));
   Decide(2, 7, 1, 1, Park({"bob"}));
   Decide(2, 8, 0, 1, Park({"carol"}));
-  Decide(2, 7, LOOM_SERVE_TEXT_SHARD_STEP_WAKE, 1,
-         loom_serve_text_shard_decision_t{1});
+  Decide(2, 7, 2, 1, Park({"dave"}));
   EXPECT_EQ(Names(Decide(2, 7, 0, 1, Park({}))),
             std::vector<std::string>{"alice"});
   EXPECT_EQ(Names(Decide(2, 7, 1, 0, Park({}))),
             std::vector<std::string>{"bob"});
   EXPECT_EQ(Names(Decide(2, 8, 0, 0, Park({}))),
             std::vector<std::string>{"carol"});
-  EXPECT_EQ(Decide(2, 7, LOOM_SERVE_TEXT_SHARD_STEP_WAKE, 0,
-                   loom_serve_text_shard_decision_t{0})
-                .value,
-            1u);
+  EXPECT_EQ(Names(Decide(2, 7, 2, 0, Park({}))),
+            std::vector<std::string>{"dave"});
 }
 
 TEST_F(RingDecisionTest, AskingAgainReturnsTheSameAnswer) {
@@ -103,8 +100,6 @@ TEST_F(RingDecisionTest, ForgottenRequestsFreeTheirRecords) {
 
 TEST_F(RingDecisionTest, ALaggingShardCatchesUpOnPeerParksInOrder) {
   Decide(2, 7, 0, 0, Park({"alice"}));
-  Decide(2, 8, LOOM_SERVE_TEXT_SHARD_STEP_WAKE, 0,
-         loom_serve_text_shard_decision_t{1});
   Decide(2, 9, 0, 0, Park({"bob"}));
   Decide(2, 9, 1, 1, Park({"carol"}));
   loom_serve_text_shard_decision_t decision = {};

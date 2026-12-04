@@ -16,9 +16,9 @@ extern "C" {
 #endif
 
 // Pure decisions about where parked K/V lives. Nothing here performs I/O,
-// reads a clock, or retains state: callers describe every entry and the current
-// time, and receive the entries to move or the action to take. Equal costs and
-// orderings always resolve to the lowest entry id so results are reproducible.
+// reads a clock, or retains state: callers describe every entry and receive the
+// entries to move. Equal orderings always resolve to the lowest entry id so
+// results are reproducible.
 
 // Where an entry's K/V currently lives.
 typedef enum loom_runtime_spill_tier_e {
@@ -37,36 +37,15 @@ typedef struct loom_runtime_spill_entry_t {
   uint64_t id;
   // Bytes this entry occupies in its current tier.
   uint64_t bytes;
-  // Token positions the entry covers; the cost of recomputing it.
-  uint64_t tokens;
   loom_runtime_spill_tier_t tier;
   // Monotonic counter value assigned when the entry was parked or re-parked.
   uint64_t park_seq;
   // Monotonic nanoseconds of the last request activity on this entry.
   int64_t last_active_ns;
-  // Monotonic nanoseconds of the last admission or restore into the device.
-  int64_t last_admitted_ns;
-  // True while a request is active on the entry or it is being restored. A
-  // pinned entry is never a victim.
+  // True while a request is active on the entry, borrows it, shares it or it
+  // is being restored. A pinned entry is never a victim.
   bool pinned;
 } loom_runtime_spill_entry_t;
-
-// Tunables shared by every decision.
-typedef struct loom_runtime_spill_policy_options_t {
-  // Added to 1 and scaled by 1 / (1 + idle seconds) in the eviction cost of a
-  // device-resident victim, so a recently active victim costs more than a cold
-  // one of the same size.
-  double recency_weight;
-  // An entry admitted or restored within this many nanoseconds is not a device
-  // victim, so two large contexts cannot evict each other in a loop.
-  int64_t min_residency_ns;
-  // Weight of a new measurement in an estimate, in (0, 1].
-  double estimate_alpha;
-} loom_runtime_spill_policy_options_t;
-
-// recency_weight 4, min_residency 2 seconds, estimate_alpha 0.2.
-loom_runtime_spill_policy_options_t loom_runtime_spill_policy_default_options(
-    void);
 
 // Selects entries to move from RAM to disk so RAM-resident bytes fit within
 // ram_budget_bytes. Candidates are unpinned RAM entries taken in ascending
@@ -99,78 +78,17 @@ typedef struct loom_runtime_spill_room_result_t {
   uint64_t deficit_bytes;
   // Number of leading out_victims entries to evict.
   size_t victim_count;
-  // Cost of the selected victims.
-  double cost;
-  // Cost of the pruned least-recently-used cover, or zero when none exists.
-  double multi_cost;
-  // Cost of the best single-entry cover, or zero when none exists.
-  double single_cost;
-  // True when the single-entry cover was selected over the multi-entry one.
-  bool single_cover;
 } loom_runtime_spill_room_result_t;
 
 // Chooses which unpinned device-idle entries to evict so need_bytes fit given
-// free_bytes available. Candidates exclude pinned entries and entries admitted
-// within options->min_residency_ns of now_ns. Two covers are compared and the
-// cheaper one selected: the shortest least-recently-used prefix reaching the
-// deficit with redundant members pruned, and the smallest single entry reaching
-// it. Writes entry indices to out_victims and uses out_order, each holding
-// entry_count slots. Nothing is selected unless the result is EVICT.
+// free_bytes available: the oldest idle first by last_active_ns, whatever its
+// size, until the deficit is covered. A finished history is a candidate at
+// once. Writes entry indices to out_victims, which holds entry_count slots.
+// Nothing is selected unless the result is EVICT.
 void loom_runtime_spill_select_device_victims(
-    const loom_runtime_spill_policy_options_t* options,
     const loom_runtime_spill_entry_t* entries, size_t entry_count,
     uint64_t need_bytes, uint64_t free_bytes, uint64_t device_capacity_bytes,
-    int64_t now_ns, size_t* out_victims, size_t* out_order,
-    loom_runtime_spill_room_result_t* out_result);
-
-// Measured or assumed throughput of each way back to device memory.
-typedef struct loom_runtime_spill_estimates_t {
-  double ram_bytes_per_second;
-  double ram_latency_seconds;
-  double disk_bytes_per_second;
-  double disk_latency_seconds;
-  // Prefill throughput that recomputing a dropped entry would run at.
-  double prefill_tokens_per_second;
-} loom_runtime_spill_estimates_t;
-
-// Initial estimates used until measurements arrive: 10 GB/s from RAM with 50
-// microseconds latency, 1 GB/s from disk with 1 millisecond latency, and 5000
-// prefill tokens per second. These are assumptions, not measurements.
-loom_runtime_spill_estimates_t loom_runtime_spill_default_estimates(void);
-
-// Folds one measured restore into the bandwidth estimate of tier, which must
-// be RAM or DISK. Non-positive bytes or seconds are ignored.
-void loom_runtime_spill_estimates_observe_restore(
-    const loom_runtime_spill_policy_options_t* options,
-    loom_runtime_spill_estimates_t* estimates, loom_runtime_spill_tier_t tier,
-    uint64_t bytes, double seconds);
-
-// Folds one measured prefill into the prefill throughput estimate. Non-positive
-// tokens or seconds are ignored.
-void loom_runtime_spill_estimates_observe_prefill(
-    const loom_runtime_spill_policy_options_t* options,
-    loom_runtime_spill_estimates_t* estimates, uint64_t tokens, double seconds);
-
-typedef enum loom_runtime_spill_return_action_e {
-  // Bring the snapshot back.
-  LOOM_RUNTIME_SPILL_RETURN_RESTORE = 0,
-  // Discard the snapshot and let the request prefill normally.
-  LOOM_RUNTIME_SPILL_RETURN_DROP_AND_RECOMPUTE,
-} loom_runtime_spill_return_action_t;
-
-// Outcome of a return decision, retained for logging and tests.
-typedef struct loom_runtime_spill_return_result_t {
-  loom_runtime_spill_return_action_t action;
-  double restore_seconds;
-  double recompute_seconds;
-} loom_runtime_spill_return_result_t;
-
-// Decides how a request returning to a parked entry proceeds. Drops only when
-// recomputing is strictly cheaper than restoring; ties restore. A device-idle
-// entry always restores at no cost.
-loom_runtime_spill_return_result_t loom_runtime_spill_decide_return(
-    const loom_runtime_spill_estimates_t* estimates,
-    const loom_runtime_spill_entry_t* entry);
+    size_t* out_victims, loom_runtime_spill_room_result_t* out_result);
 
 #ifdef __cplusplus
 }  // extern "C"

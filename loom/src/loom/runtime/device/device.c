@@ -577,6 +577,7 @@ static iree_status_t loom_runtime_device_group_publish_pool(
     iree_allocator_free(group->host_allocator, name);
     return status;
   }
+  binding.region = loom_runtime_pool_region_bytes(pool) != 0;
   group->pool_bindings[group->pool_count] = binding;
   group->pools[group->pool_count++] = pool;
   *out_pool = pool;
