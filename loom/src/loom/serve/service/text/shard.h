@@ -49,7 +49,7 @@ typedef struct loom_serve_text_shard_vtable_t {
   // Resolves the row |sequence| occupies on every shard of the ring,
   // establishing |candidate| if this is the first shard to ask. A later shard
   // receives the established row even where its own idle set would have chosen
-  // another, which is the whole point: @inkling_peer_reduce pairs partials by
+  // another, which is the whole point: the peer reduce pairs partials by
   // packet position with no identity tag, so the position has to be assigned by
   // one authority. |candidate| may be LOOM_SERVE_TEXT_SHARD_ROW_NONE when this
   // shard has no idle row to offer; a sequence with no row yet then stays

@@ -148,7 +148,7 @@ typedef struct loom_serve_text_session_t {
 // above and returns exactly that row, or null when it is active or being
 // prepared. That is a ring's row of record: every shard of a tensor-parallel
 // ring has to place one logical request at one packet position, because
-// @inkling_peer_reduce sums position r of one card with position r of the next
+// the peer reduce sums position r of one card with position r of the next
 // and carries no identity. Name, continuation reuse and LRU are all per
 // deployment and cannot produce that agreement - two endpoints given the same
 // four requests in different orders choose different permutations, which is

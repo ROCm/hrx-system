@@ -156,7 +156,7 @@ static int loom_serve_main_agents_markdown(void) {
              "one per card. Each adds `shards` (the total card count) and "
              "`shard` (its own zero-based index) beside its `device` and "
              "`pool`; the pair reaches the source prepare program as the "
-             "`inkling.shards` and `inkling.shard` members of its options "
+             "`loom.shards` and `loom.shard` members of its options "
              "object, which the program forwards to its stages. Omitting both "
              "is a whole-model deployment and changes nothing. Shard storage "
              "is ordinary pool placement: declare one pool per card with "

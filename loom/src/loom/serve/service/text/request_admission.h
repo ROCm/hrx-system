@@ -95,7 +95,7 @@ iree_status_t loom_serve_text_media_lookahead(
 // All or nothing: a failure means no row was claimed anywhere and the caller
 // must reject its own request. Admitting a request the ring only partly holds
 // would put one card's packet out of step with its peers', which is the
-// condition that makes @inkling_peer_reduce sum two different requests.
+// condition that makes the peer reduce sum two different requests.
 iree_status_t loom_serve_text_shard_fan_out(
     loom_serve_text_service_t* service, iree_string_view_t body,
     iree_string_view_t name, iree_string_view_t checkpoint,

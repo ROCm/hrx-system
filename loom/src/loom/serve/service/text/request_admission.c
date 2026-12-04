@@ -321,7 +321,7 @@ static iree_status_t loom_serve_text_reclaim_idle(
 // first shard to ask establishes the row and every later shard adopts it. That
 // adoption is the fix. Without it each shard runs its own LRU over its own
 // arrival order, and two endpoints handed the same four requests simultaneously
-// choose different permutations - after which @inkling_peer_reduce sums one
+// choose different permutations - after which the peer reduce sums one
 // request's hidden state into another's, each card arithmetically correct for
 // the request IT put in that position (ld9.25).
 //

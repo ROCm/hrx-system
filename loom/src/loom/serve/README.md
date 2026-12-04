@@ -89,11 +89,11 @@ A tensor-parallel model is several deployments of one definition, one per card,
 each naming its own `device` and `pool` and carrying the top-level `shards` and
 `shard` fields that [`server/configuration`](server/configuration.h) decodes.
 The service publishes that identity to the source preparation program as
-reserved `inkling.shards` and `inkling.shard` members of its options object,
+reserved `loom.shards` and `loom.shard` members of its options object,
 which is the only channel into a prepare program; a deployment that authors
 those members itself is rejected rather than left able to disagree with the
 service about its own identity. That rejection does not depend on the
-deployment having declared a ring: authoring `inkling.shards` in the options of
+deployment having declared a ring: authoring `loom.shards` in the options of
 a deployment that omits the top-level `shards` field would otherwise reach the
 model program as a sharded model while the service built no ring, reserved no
 ordering words and no partial regions, so the program's first reduce point

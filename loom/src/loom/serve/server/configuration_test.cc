@@ -621,7 +621,7 @@ TEST_F(ConfigurationTest, ShardIdentityReachesPrepareThroughSourceOptions) {
   EXPECT_EQ(model_.shard_count, 2u);
   EXPECT_EQ(model_.shard_index, 1u);
   EXPECT_EQ(String(model_.options),
-            R"({"inkling.shards":2,"inkling.shard":1})");
+            R"({"loom.shards":2,"loom.shard":1})");
   // An uneven split is a model property; four cards parse like any other count.
   IREE_ASSERT_OK(Parse(Text(R"(,"options":{"draft_weights":"draft.gguf"})",
                             R"(,"shards":4,"shard":3)")));
@@ -629,7 +629,7 @@ TEST_F(ConfigurationTest, ShardIdentityReachesPrepareThroughSourceOptions) {
   EXPECT_EQ(model_.shard_index, 3u);
   EXPECT_EQ(
       String(model_.options),
-      R"({"inkling.shards":4,"inkling.shard":3,"draft_weights":"draft.gguf"})");
+      R"({"loom.shards":4,"loom.shard":3,"draft_weights":"draft.gguf"})");
 }
 
 // Slicing the output head is only correct for sampling that survives the
@@ -639,8 +639,8 @@ TEST_F(ConfigurationTest, DecomposableSamplingIsPublishedOnlyWhenAsserted) {
   IREE_ASSERT_OK(
       Parse(Text("", R"(,"shards":2,"shard":0,"sampling_decomposable":1)")));
   EXPECT_TRUE(model_.sampling_decomposable);
-  EXPECT_EQ(String(model_.options), R"({"inkling.shards":2,"inkling.shard":0,)"
-                                    R"("inkling.sampling_decomposable":1})");
+  EXPECT_EQ(String(model_.options), R"({"loom.shards":2,"loom.shard":0,)"
+                                    R"("loom.sampling_decomposable":1})");
   // Declining it reads exactly like omitting it, on the wire and in the record.
   for (const char* envelope :
        {R"(,"shards":2,"shard":0)", R"(,"shards":2,"shard":0,)"
@@ -649,7 +649,7 @@ TEST_F(ConfigurationTest, DecomposableSamplingIsPublishedOnlyWhenAsserted) {
     IREE_ASSERT_OK(Parse(Text("", envelope)));
     EXPECT_FALSE(model_.sampling_decomposable);
     EXPECT_EQ(String(model_.options),
-              R"({"inkling.shards":2,"inkling.shard":0})");
+              R"({"loom.shards":2,"loom.shard":0})");
   }
   // A whole-model deployment has no head to slice, and the service owns the
   // member, so neither a bare assertion nor an authored member is accepted.
@@ -662,7 +662,7 @@ TEST_F(ConfigurationTest, DecomposableSamplingIsPublishedOnlyWhenAsserted) {
   }
   IREE_EXPECT_STATUS_IS(
       IREE_STATUS_INVALID_ARGUMENT,
-      Parse(Text(R"(,"options":{"inkling.sampling_decomposable":1})",
+      Parse(Text(R"(,"options":{"loom.sampling_decomposable":1})",
                  R"(,"shards":2,"shard":0)")));
 }
 
@@ -679,14 +679,14 @@ TEST_F(ConfigurationTest, InvalidShardIdentitiesRejectBeforeIo) {
   // before any program runs. The envelope is varied deliberately. The service
   // owns these keys because it owns the ring, not because a deployment asked
   // for one, and the dangerous spelling is the deployment that OMITS 'shards'
-  // and authors 'inkling.shards' in its options instead: the service then sees
+  // and authors 'loom.shards' in its options instead: the service then sees
   // a whole-model deployment and builds no ring, reserves no ordering words
   // and no partial regions, while the model program reads shards from its
   // options and enables its reduce points. Nothing fails. Registration reports
   // ready, and the first dispatch waits forever on a counter nothing advances.
   // A scan that ran only for a declared ring left exactly that door open.
   for (const char* key :
-       {"inkling.shards", "inkling.shard", "inkling.sampling_decomposable"}) {
+       {"loom.shards", "loom.shard", "loom.sampling_decomposable"}) {
     for (const char* envelope : {R"(,"shards":2,"shard":0)", ""}) {
       SCOPED_TRACE(key);
       SCOPED_TRACE(envelope);
@@ -699,8 +699,8 @@ TEST_F(ConfigurationTest, InvalidShardIdentitiesRejectBeforeIo) {
   }
   // A reserved key nested inside an authored member is a different fact and
   // stays the deployment's own, so the scan is a member scan and not a search.
-  IREE_ASSERT_OK(Parse(Text(R"(,"options":{"notes":{"inkling.shards":2}})")));
-  EXPECT_EQ(String(model_.options), R"({"notes":{"inkling.shards":2}})");
+  IREE_ASSERT_OK(Parse(Text(R"(,"options":{"notes":{"loom.shards":2}})")));
+  EXPECT_EQ(String(model_.options), R"({"notes":{"loom.shards":2}})");
 }
 
 // A ring's exchange regions may name their own storage, so a deployment's bulk

@@ -195,7 +195,7 @@ typedef struct loom_serve_model_configuration_t {
 // card count and shard this deployment's zero-based index below it. Declaring
 // shard requires shards, and omitting both is a whole-model deployment. The
 // identity is published to the source prepare program as the reserved
-// 'inkling.shards' and 'inkling.shard' members of its options object, so a
+// 'loom.shards' and 'loom.shard' members of its options object, so a
 // deployment that also authors those keys is rejected - whether or not it
 // declared shards, since authoring them without shards would hand the model
 // program a ring the service never built. A count the model program does not
