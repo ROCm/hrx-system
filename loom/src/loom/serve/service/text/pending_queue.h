@@ -90,6 +90,7 @@ void loom_serve_text_pending_queue_push(
     iree_string_view_t body, iree_string_view_t name,
     loom_serve_text_checkpoint_entry_t* checkpoint,
     const loom_serve_text_sequence_t* sequence,
+    loom_serve_text_shard_sequence_t ring_sequence,
     loom_serve_text_receipt_t receipt);
 
 // Resolves the selected request's exact completed frontier without acquiring
@@ -102,11 +103,15 @@ loom_serve_text_input_prefix_t loom_serve_text_pending_queue_prefix(
 // loan. Renders once and publishes the selected idle row only after release.
 // The supplied rows and logical geometry remain immutable during this loan;
 // no concurrent physical-pool usage or admission state is read.
+// pinned_row is the ring's row of record for this request, or
+// LOOM_SERVE_TEXT_SHARD_ROW_NONE for an unsharded deployment. The prefix this
+// resolves is a property of the row the request will actually occupy, so
+// selecting a different one here would tokenize against the wrong frontier.
 iree_status_t loom_serve_text_pending_queue_prepare(
     loom_serve_text_pending_queue_t* queue, iree_string_view_t name,
     iree_host_size_t default_max_tokens, iree_host_size_t row_count,
     loom_serve_text_session_t* const* sessions,
-    const loom_serve_text_pool_usage_t* geometry);
+    const loom_serve_text_pool_usage_t* geometry, iree_host_size_t pinned_row);
 
 // Transfers the prepared request and any cached logical history into its row
 // after successful native reservation. CPU/device/media loans have retired;

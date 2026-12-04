@@ -183,7 +183,8 @@ class ExecutablesTest : public loom_runtime::testing::WeightsTest {
           loom_runtime_parameter_bank_weights(bank_, i),
           loom_runtime_device_host(device_owner_), jit_,
           IREE_HAL_COMMAND_BUFFER_MODE_DEFAULT, &sources_,
-          &declaration->parameters[i], parameter_sources_);
+          &declaration->parameters[i], iree_string_view_empty(),
+          parameter_sources_);
     }
     IREE_RETURN_IF_ERROR(status);
     auto* group = loom_runtime_parameter_bank_group(bank_);

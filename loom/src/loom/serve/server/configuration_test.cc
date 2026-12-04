@@ -7,6 +7,7 @@
 #include "loom/serve/server/configuration.h"
 
 #include <algorithm>
+#include <filesystem>
 #include <string>
 
 #include "iree/io/file_contents.h"
@@ -24,10 +25,12 @@ std::string Document(const std::string& kind, const std::string& fields = "",
          fields + "}" + envelope + "}";
 }
 
-std::string Text(const std::string& fields = "") {
+std::string Text(const std::string& fields = "",
+                 const std::string& envelope = "") {
   return Document(
       "text",
-      R"(,"weights":"model.gguf","tokenizer":"tokenizer.json")" + fields);
+      R"(,"weights":"model.gguf","tokenizer":"tokenizer.json")" + fields,
+      envelope);
 }
 
 std::string Image(const std::string& fields = "") {
@@ -347,6 +350,123 @@ TEST_F(ConfigurationTest, AdmissionIsAnIndependentRegistrationSetting) {
   }
 }
 
+class SpillConfigurationTest : public ConfigurationTest {
+ protected:
+  void SetUp() override {
+    directory_ = std::filesystem::path(::testing::TempDir()) /
+                 "spill_configuration_test";
+    std::filesystem::remove_all(directory_);
+    std::filesystem::create_directories(directory_);
+  }
+
+  void TearDown() override {
+    ConfigurationTest::TearDown();
+    std::filesystem::remove_all(directory_);
+  }
+
+  std::string Fields(const std::string& extra = "") const {
+    return R"(,"spill_directory":")" + directory_.generic_string() + R"(")" +
+           extra;
+  }
+
+  iree_status_t Resolve(uint64_t host_memory_bytes,
+                        loom_runtime_snapshot_store_options_t* options) {
+    return loom_serve_text_configuration_resolve_spill(
+        &model_.text, model_.name, 3, host_memory_bytes, options);
+  }
+
+  std::filesystem::path directory_;
+};
+
+TEST_F(SpillConfigurationTest,
+       RamPercentDefaultsToTwentyFiveWithOnlyADirectory) {
+  IREE_ASSERT_OK(Parse(Text(Fields())));
+  EXPECT_EQ(model_.text.spill_ram_percent, 25u);
+  EXPECT_FALSE(model_.text.spill_ram_bytes_set);
+  loom_runtime_snapshot_store_options_t options;
+  IREE_ASSERT_OK(Resolve(4000000, &options));
+  EXPECT_EQ(options.ram_budget_bytes, 1000000u);
+  EXPECT_EQ(options.host_memory_bytes, 4000000u);
+  EXPECT_EQ(options.shard, 3u);
+  EXPECT_EQ(String(options.name), "scout");
+  EXPECT_EQ(String(options.directory), directory_.generic_string());
+}
+
+TEST_F(SpillConfigurationTest, AuthoredPercentScalesInjectedHostMemory) {
+  IREE_ASSERT_OK(Parse(Text(Fields(R"(,"spill_ram_percent":50)"))));
+  loom_runtime_snapshot_store_options_t options;
+  IREE_ASSERT_OK(Resolve(1000, &options));
+  EXPECT_EQ(options.ram_budget_bytes, 500u);
+}
+
+TEST_F(SpillConfigurationTest, ZeroAndHundredPercentAreAccepted) {
+  loom_runtime_snapshot_store_options_t options;
+  IREE_ASSERT_OK(Parse(Text(Fields(R"(,"spill_ram_percent":0)"))));
+  IREE_ASSERT_OK(Resolve(1000, &options));
+  EXPECT_EQ(options.ram_budget_bytes, 0u);
+  IREE_ASSERT_OK(Parse(Text(Fields(R"(,"spill_ram_percent":100)"))));
+  IREE_ASSERT_OK(Resolve(1000, &options));
+  EXPECT_EQ(options.ram_budget_bytes, 1000u);
+}
+
+TEST_F(SpillConfigurationTest, ByteBudgetOverridesPercent) {
+  IREE_ASSERT_OK(
+      Parse(Text(Fields(R"(,"spill_ram_percent":50,"spill_ram_bytes":777)"))));
+  loom_runtime_snapshot_store_options_t options;
+  IREE_ASSERT_OK(Resolve(1000, &options));
+  EXPECT_EQ(options.ram_budget_bytes, 777u);
+  EXPECT_EQ(options.host_memory_bytes, 0u);
+}
+
+TEST_F(SpillConfigurationTest, ByteBudgetNeedsNoHostMemory) {
+  IREE_ASSERT_OK(Parse(Text(Fields(R"(,"spill_ram_bytes":0)"))));
+  loom_runtime_snapshot_store_options_t options;
+  IREE_ASSERT_OK(Resolve(0, &options));
+  EXPECT_EQ(options.ram_budget_bytes, 0u);
+}
+
+TEST_F(SpillConfigurationTest, PercentAboveOneHundredIsRejected) {
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                        Parse(Text(Fields(R"(,"spill_ram_percent":101)"))));
+}
+
+TEST_F(SpillConfigurationTest, RamBudgetWithoutDirectoryNamesBothKeys) {
+  for (const char* field :
+       {R"(,"spill_ram_percent":10)", R"(,"spill_ram_bytes":1024)"}) {
+    const iree::Status status = iree::Status(Parse(Text(field)));
+    EXPECT_EQ(status.code(), iree::StatusCode::kInvalidArgument);
+    const std::string message = status.ToString();
+    EXPECT_NE(message.find("spill_ram_percent"), std::string::npos);
+    EXPECT_NE(message.find("spill_ram_bytes"), std::string::npos);
+    EXPECT_NE(message.find("spill_directory"), std::string::npos);
+  }
+}
+
+TEST_F(SpillConfigurationTest, WithoutDirectoryNothingIsResolvedOrChecked) {
+  IREE_ASSERT_OK(Parse(Text()));
+  loom_runtime_snapshot_store_options_t options;
+  IREE_ASSERT_OK(Resolve(0, &options));
+  EXPECT_EQ(options.directory.size, 0u);
+  EXPECT_EQ(options.ram_budget_bytes, 0u);
+}
+
+TEST_F(SpillConfigurationTest, MissingDirectoryIsRejectedAtRegistration) {
+  std::filesystem::remove_all(directory_);
+  IREE_ASSERT_OK(Parse(Text(Fields())));
+  loom_runtime_snapshot_store_options_t options;
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_NOT_FOUND, Resolve(1000, &options));
+}
+
+TEST_F(SpillConfigurationTest, UnknownHostMemoryRequiresAByteBudget) {
+  IREE_ASSERT_OK(Parse(Text(Fields())));
+  loom_runtime_snapshot_store_options_t options;
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_FAILED_PRECONDITION, Resolve(0, &options));
+}
+
+TEST_F(SpillConfigurationTest, SettingsApplyOnlyToRetainedKinds) {
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT, Parse(Image(Fields())));
+}
+
 TEST_F(ConfigurationTest, OptionalImageOwnsItsRootsAndOptions) {
   IREE_ASSERT_OK(Parse(Text()));
   EXPECT_EQ(model_.text.image.prepare.data, nullptr);
@@ -591,6 +711,140 @@ TEST_F(ConfigurationTest, InvalidPoolNamesRejectBeforeIo) {
     IREE_EXPECT_STATUS_IS(
         IREE_STATUS_INVALID_ARGUMENT,
         Parse(Document("embedding", R"(,"assets":".")", field)));
+    EXPECT_EQ(model_.name.data, nullptr);
+  }
+}
+
+// A whole-model deployment reaches prepare with exactly the options it
+// authored, which is what keeps every single-card deployment unchanged.
+TEST_F(ConfigurationTest, WholeModelDeploymentsCarryNoShardIdentity) {
+  for (const char* envelope :
+       {"", R"(,"shards":1)", R"(,"shards":1,"shard":0)"}) {
+    SCOPED_TRACE(envelope);
+    IREE_ASSERT_OK(Parse(Text("", envelope)));
+    EXPECT_EQ(model_.shard_index, 0u);
+    EXPECT_EQ(String(model_.options), "{}");
+    IREE_ASSERT_OK(
+        Parse(Text(R"(,"options":{"draft_weights":"draft.gguf"})", envelope)));
+    EXPECT_EQ(String(model_.options), R"({"draft_weights":"draft.gguf"})");
+  }
+  IREE_ASSERT_OK(Parse(Text("")));
+  EXPECT_EQ(model_.shard_count, 0u);
+}
+
+// The identity is a deployment fact the source prepare program reads from its
+// own options object, so it is published there rather than anywhere native.
+TEST_F(ConfigurationTest, ShardIdentityReachesPrepareThroughSourceOptions) {
+  IREE_ASSERT_OK(Parse(Text("", R"(,"shards":2,"shard":1)")));
+  EXPECT_EQ(model_.shard_count, 2u);
+  EXPECT_EQ(model_.shard_index, 1u);
+  EXPECT_EQ(String(model_.options),
+            R"({"loom.shards":2,"loom.shard":1})");
+  // An uneven split is a model property; four cards parse like any other count.
+  IREE_ASSERT_OK(Parse(Text(R"(,"options":{"draft_weights":"draft.gguf"})",
+                            R"(,"shards":4,"shard":3)")));
+  EXPECT_EQ(model_.shard_count, 4u);
+  EXPECT_EQ(model_.shard_index, 3u);
+  EXPECT_EQ(
+      String(model_.options),
+      R"({"loom.shards":4,"loom.shard":3,"draft_weights":"draft.gguf"})");
+}
+
+// Slicing the output head is only correct for sampling that survives the
+// split, so the assertion is published when a deployment makes it and is
+// absent - not zero - otherwise.
+TEST_F(ConfigurationTest, DecomposableSamplingIsPublishedOnlyWhenAsserted) {
+  IREE_ASSERT_OK(
+      Parse(Text("", R"(,"shards":2,"shard":0,"sampling_decomposable":1)")));
+  EXPECT_TRUE(model_.sampling_decomposable);
+  EXPECT_EQ(String(model_.options), R"({"loom.shards":2,"loom.shard":0,)"
+                                    R"("loom.sampling_decomposable":1})");
+  // Declining it reads exactly like omitting it, on the wire and in the record.
+  for (const char* envelope :
+       {R"(,"shards":2,"shard":0)", R"(,"shards":2,"shard":0,)"
+                                    R"("sampling_decomposable":0)"}) {
+    SCOPED_TRACE(envelope);
+    IREE_ASSERT_OK(Parse(Text("", envelope)));
+    EXPECT_FALSE(model_.sampling_decomposable);
+    EXPECT_EQ(String(model_.options),
+              R"({"loom.shards":2,"loom.shard":0})");
+  }
+  // A whole-model deployment has no head to slice, and the service owns the
+  // member, so neither a bare assertion nor an authored member is accepted.
+  for (const char* envelope : {R"(,"sampling_decomposable":1)",
+                               R"(,"shards":2,"sampling_decomposable":2)",
+                               R"(,"shards":2,"sampling_decomposable":true)"}) {
+    SCOPED_TRACE(envelope);
+    EXPECT_FALSE(iree_status_is_ok(Parse(Text("", envelope))));
+    EXPECT_EQ(model_.name.data, nullptr);
+  }
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_INVALID_ARGUMENT,
+      Parse(Text(R"(,"options":{"loom.sampling_decomposable":1})",
+                 R"(,"shards":2,"shard":0)")));
+}
+
+TEST_F(ConfigurationTest, InvalidShardIdentitiesRejectBeforeIo) {
+  for (const char* envelope :
+       {R"(,"shard":0)", R"(,"shards":0)", R"(,"shards":2,"shard":2)",
+        R"(,"shards":65)", R"(,"shards":"2")", R"(,"shards":2,"shards":2)",
+        R"(,"shards":2,"shard":-1)"}) {
+    SCOPED_TRACE(envelope);
+    EXPECT_FALSE(iree_status_is_ok(Parse(Text("", envelope))));
+    EXPECT_EQ(model_.name.data, nullptr);
+  }
+  // Both spellings of one fact would reach prepare, so the authored one loses
+  // before any program runs. The envelope is varied deliberately. The service
+  // owns these keys because it owns the ring, not because a deployment asked
+  // for one, and the dangerous spelling is the deployment that OMITS 'shards'
+  // and authors 'loom.shards' in its options instead: the service then sees
+  // a whole-model deployment and builds no ring, reserves no ordering words
+  // and no partial regions, while the model program reads shards from its
+  // options and enables its reduce points. Nothing fails. Registration reports
+  // ready, and the first dispatch waits forever on a counter nothing advances.
+  // A scan that ran only for a declared ring left exactly that door open.
+  for (const char* key :
+       {"loom.shards", "loom.shard", "loom.sampling_decomposable"}) {
+    for (const char* envelope : {R"(,"shards":2,"shard":0)", ""}) {
+      SCOPED_TRACE(key);
+      SCOPED_TRACE(envelope);
+      IREE_EXPECT_STATUS_IS(
+          IREE_STATUS_INVALID_ARGUMENT,
+          Parse(Text(R"(,"options":{")" + std::string(key) + R"(":2})",
+                     envelope)));
+      EXPECT_EQ(model_.name.data, nullptr);
+    }
+  }
+  // A reserved key nested inside an authored member is a different fact and
+  // stays the deployment's own, so the scan is a member scan and not a search.
+  IREE_ASSERT_OK(Parse(Text(R"(,"options":{"notes":{"loom.shards":2}})")));
+  EXPECT_EQ(String(model_.options), R"({"notes":{"loom.shards":2}})");
+}
+
+// A ring's exchange regions may name their own storage, so a deployment's bulk
+// does not have to be peer-visible to publish a partial. The field is resolved
+// like 'pool' and means nothing without a ring.
+TEST_F(ConfigurationTest, RingPoolIsAnOptionalSecondShardSet) {
+  IREE_ASSERT_OK(Parse(Text("", R"(,"shards":2,"shard":1,"pool":"gpu1.bulk")"
+                                R"(,"ring_pool":"ring.1")")));
+  EXPECT_EQ(String(model_.pool), "gpu1.bulk");
+  EXPECT_EQ(String(model_.ring_pool), "ring.1");
+  // Omission is the whole compatibility contract: the ring then holds its
+  // exchange regions in the storage owner, exactly as before the field.
+  IREE_ASSERT_OK(Parse(Text("", R"(,"shards":2,"shard":1,"pool":"shard.1")")));
+  EXPECT_EQ(String(model_.pool), "shard.1");
+  EXPECT_EQ(model_.ring_pool.size, 0u);
+  EXPECT_EQ(model_.ring_pool.data, nullptr);
+  // Nothing reserves from an exchange set a whole-model deployment declares,
+  // so declaring one reads as a working configuration and is not one.
+  for (const char* envelope :
+       {R"(,"ring_pool":"ring.0")", R"(,"shards":1,"ring_pool":"ring.0")",
+        R"(,"shards":2,"shard":0,"ring_pool":"")",
+        R"(,"shards":2,"shard":0,"ring_pool":0)",
+        R"(,"shards":2,"shard":0,"ring_pool":"a","ring_pool":"b")"}) {
+    SCOPED_TRACE(envelope);
+    IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                          Parse(Text("", envelope)));
     EXPECT_EQ(model_.name.data, nullptr);
   }
 }

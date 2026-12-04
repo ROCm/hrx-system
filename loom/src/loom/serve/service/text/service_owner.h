@@ -61,6 +61,8 @@ struct loom_serve_text_service_t {
   loom_service_execution_reconfiguration_t* reconfiguration;
   // Borrowed deployment name, independent of the source policy identity.
   iree_string_view_t name;
+  // Borrowed ring membership; count below two leaves every sharded path inert.
+  loom_serve_text_shard_t shard;
   // Number of allocated device/session rows.
   iree_host_size_t row_count;
   // Resident owner ceiling, independent of active epoch size; zero is
