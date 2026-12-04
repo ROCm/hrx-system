@@ -12,9 +12,11 @@
 #include "loom/runtime/host/readiness.h"
 #include "loom/serve/service/text/checkpoint_request.h"
 #include "loom/serve/service/text/epoch.h"
+#include "loom/serve/service/text/eviction.h"
 #include "loom/serve/service/text/heartbeat.h"
 #include "loom/serve/service/text/input_count.h"
 #include "loom/serve/service/text/pending_queue.h"
+#include "loom/serve/service/text/ring_control.h"
 #include "loom/serve/service/text/service.h"
 #include "loom/serve/service/text/service_capacity.h"
 #include "loom/service/execution_reconfiguration.h"
@@ -32,6 +34,8 @@ typedef enum loom_serve_text_work_e {
   TEXT_WORK_RETAIN,
   TEXT_WORK_PREFIX,
   TEXT_WORK_GROW,
+  // Suspension of idle detached histories chosen to make room for admission.
+  TEXT_WORK_PARK,
 } loom_serve_text_work_t;
 
 // Exclusive host/VM borrow; input preparation may overlap an accepted epoch.
@@ -42,6 +46,14 @@ typedef enum loom_serve_text_cpu_work_e {
   TEXT_CPU_WORK_INPUT_COUNT,
   TEXT_CPU_WORK_GROW,
 } loom_serve_text_cpu_work_t;
+
+// An HTTP request waiting for its checkpoint to be read back from disk on
+// every shard of its ring. Its connection claim and request views are retained.
+typedef struct loom_serve_text_held_t {
+  loom_serve_http_connection_t* connection;
+  const loom_serve_http_request_t* request;
+  loom_serve_text_receipt_t receipt;
+} loom_serve_text_held_t;
 
 // Serialized service ownership shared by request admission, device epochs,
 // and retirement. CPU jobs borrow only the fields described by their phase.
@@ -61,6 +73,8 @@ struct loom_serve_text_service_t {
   loom_service_execution_reconfiguration_t* reconfiguration;
   // Borrowed deployment name, independent of the source policy identity.
   iree_string_view_t name;
+  // Borrowed ring membership; count below two leaves every sharded path inert.
+  loom_serve_text_shard_t shard;
   // Number of allocated device/session rows.
   iree_host_size_t row_count;
   // Resident owner ceiling, independent of active epoch size; zero is
@@ -105,8 +119,17 @@ struct loom_serve_text_service_t {
   loom_serve_text_capture_snapshot_t* capture;
   // One delivery receipt retaining validated names through device readiness.
   loom_serve_text_checkpoint_operation_t control;
+  // Client control being applied to every shard of the ring, answered once they
+  // agree; NULL outside a ring or while none is outstanding.
+  loom_serve_text_ring_control_t* ring_control;
   // Stateless CPU input queries, independent of generation rows and capacity.
   loom_serve_text_input_count_t input_counts;
+  // Requests asked again on each owner turn until fan-out stops deferring.
+  struct {
+    iree_host_size_t count;
+    iree_host_size_t capacity;
+    loom_serve_text_held_t* values;
+  } held;
   // Single-owner observation; CPU jobs never publish into this stream.
   loom_serve_text_telemetry_t telemetry;
   // Stable queued claims and selected-attempt bookkeeping, not device rows.
@@ -131,6 +154,9 @@ struct loom_serve_text_service_t {
   loom_serve_text_checkpoint_registry_t checkpoints;
   // Evictable idle histories, independent of execution rows and explicit pins.
   loom_serve_text_session_cache_t cache;
+  // Size-aware parking of those histories under pool pressure; off unless the
+  // model parks into a snapshot store.
+  loom_serve_text_eviction_t eviction;
   // Shared consumed-token frontiers, independent of completed chat histories.
   loom_serve_text_prefix_cache_t prefixes;
   // Shared CPU encoding scratch, copied into consumer-owned staged output.

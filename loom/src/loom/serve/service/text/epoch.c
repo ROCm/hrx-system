@@ -102,7 +102,15 @@ static iree_host_size_t loom_serve_text_epoch_prepare_continuation(
       }
     }
   }
-  const iree_host_size_t cursor = plan->next_span;
+  // A sharded model's packet order must be identical on every card. The
+  // cross-card reduce pairs partials by packet POSITION, so a cursor each
+  // shard advances on its own epochs can seat the same row at different
+  // positions and sum one request's partial into another's hidden state -
+  // correct at one active row, silently wrong at two. Ascending row order is
+  // the one order every shard derives identically without communicating, and
+  // the rotation it replaces only exists for fairness between rows, so the pin
+  // is gated and an unsharded model keeps rotating exactly as before.
+  const iree_host_size_t cursor = options->shards > 1 ? 0 : plan->next_span;
   if (options->packing_mode == LOOM_SERVICE_TEXT_PACKING_SEPARATE) {
     for (iree_host_size_t i = 0; i < count; ++i) {
       const iree_host_size_t first = (cursor + i) % count;
