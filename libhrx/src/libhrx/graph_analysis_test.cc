@@ -89,9 +89,6 @@ class GraphAnalysisTest : public ::testing::Test {
           command_mask |=
               1u << (input_flags >> HRX_GRAPH_ANALYSIS_NODE_COMMAND_SHIFT);
         }
-        EXPECT_NE(schedule_.flags[schedule_.order[i]] &
-                      HRX_GRAPH_ANALYSIS_NODE_KIND_MASK,
-                  HRX_GRAPH_ANALYSIS_NODE_EMPTY);
         partitions[schedule_.order[i]] = p;
       }
       EXPECT_EQ(partition.command_mask, command_mask);
@@ -103,11 +100,6 @@ class GraphAnalysisTest : public ::testing::Test {
     }
     for (auto [from, to] : edges) {
       EXPECT_LT(ranks[from], ranks[to]);
-      if (partitions[from] != UINT32_MAX &&
-          partitions[from] == partitions[to]) {
-        EXPECT_EQ(schedule_.flags[from] >> HRX_GRAPH_ANALYSIS_NODE_STREAM_SHIFT,
-                  schedule_.flags[to] >> HRX_GRAPH_ANALYSIS_NODE_STREAM_SHIFT);
-      }
       predecessors[to].push_back(from);
     }
     for (uint32_t p = 0; p < schedule_.partition_count; ++p) {
@@ -119,15 +111,47 @@ class GraphAnalysisTest : public ::testing::Test {
         EXPECT_FALSE(Barrier(first));
         continue;
       }
+      // Track transitive recordable predecessors inside this partition across
+      // folded EMPTY nodes so stream assignment and barrier placement are
+      // verified against the actual emitted command stream.
+      std::vector<std::vector<uint32_t>> rec_preds(partition.count);
       std::array<std::vector<uint32_t>, HRX_GRAPH_MAX_WORKSTREAMS> pending;
       for (uint32_t i = partition.start_index;
            i < partition.start_index + partition.count; ++i) {
         const uint32_t node = schedule_.order[i];
+        const uint32_t local = i - partition.start_index;
+        const bool is_empty =
+            (schedule_.flags[node] & HRX_GRAPH_ANALYSIS_NODE_KIND_MASK) ==
+            HRX_GRAPH_ANALYSIS_NODE_EMPTY;
+        for (uint32_t predecessor : predecessors[node]) {
+          if (partitions[predecessor] != p) {
+            continue;
+          }
+          const bool pred_empty = (schedule_.flags[predecessor] &
+                                   HRX_GRAPH_ANALYSIS_NODE_KIND_MASK) ==
+                                  HRX_GRAPH_ANALYSIS_NODE_EMPTY;
+          if (pred_empty) {
+            const auto& pred_recs =
+                rec_preds[ranks[predecessor] - partition.start_index];
+            rec_preds[local].insert(rec_preds[local].end(), pred_recs.begin(),
+                                    pred_recs.end());
+          } else {
+            rec_preds[local].push_back(predecessor);
+          }
+        }
+        if (is_empty) {
+          EXPECT_FALSE(Barrier(node)) << "empty node " << node;
+          continue;
+        }
         const uint32_t stream =
             schedule_.flags[node] >> HRX_GRAPH_ANALYSIS_NODE_STREAM_SHIFT;
         ASSERT_LT(stream, partition.stream_count);
         bool hazard = false;
-        for (uint32_t predecessor : predecessors[node]) {
+        for (uint32_t predecessor : rec_preds[local]) {
+          EXPECT_EQ(
+              schedule_.flags[predecessor] >> HRX_GRAPH_ANALYSIS_NODE_STREAM_SHIFT,
+              stream)
+              << "edge " << predecessor << " -> " << node;
           hazard |= std::find(pending[stream].begin(), pending[stream].end(),
                               predecessor) != pending[stream].end();
         }
@@ -212,7 +236,7 @@ TEST_F(GraphAnalysisTest, EmptyDependenciesNeedNoRuntimeBlocks) {
                         Analyze(kinds.size(), edges, kinds));
 }
 
-TEST_F(GraphAnalysisTest, EmptyRunsRetainRecordingCuts) {
+TEST_F(GraphAnalysisTest, EmptyRunsFoldIntoRecordablePartitions) {
   const std::vector<uint8_t> kinds = {
       HRX_GRAPH_ANALYSIS_NODE_EMPTY,      HRX_GRAPH_ANALYSIS_NODE_RECORDABLE,
       HRX_GRAPH_ANALYSIS_NODE_EMPTY,      HRX_GRAPH_ANALYSIS_NODE_EMPTY,
@@ -220,11 +244,10 @@ TEST_F(GraphAnalysisTest, EmptyRunsRetainRecordingCuts) {
   const std::vector<Edge> edges = {{0, 1}, {1, 2}, {2, 3}, {3, 4}, {4, 5}};
   IREE_ASSERT_OK(Analyze(kinds.size(), edges, kinds));
   Check(edges);
-  ASSERT_EQ(schedule_.partition_count, 2u);
+  ASSERT_EQ(schedule_.partition_count, 1u);
   EXPECT_EQ(schedule_.partitions[0].start_index, 1u);
-  EXPECT_EQ(schedule_.partitions[0].count, 1u);
-  EXPECT_EQ(schedule_.partitions[1].start_index, 4u);
-  EXPECT_EQ(schedule_.partitions[1].count, 1u);
+  EXPECT_EQ(schedule_.partitions[0].count, 4u);
+  EXPECT_TRUE(Barrier(4u));
 }
 
 TEST_F(GraphAnalysisTest, CyclesAreRejected) {
