@@ -170,22 +170,21 @@ TEST_F(SmallCacheParkingTextServiceTest,
 }
 
 TEST_F(SmallCacheParkingTextServiceTest,
-       ParkedConversationsAreRecoveredFromDiskAfterARestart) {
+       EveryIdleConversationIsRecoveredFromDiskAfterARestart) {
   Start();
   const auto replies = FillPool();
-  const uint64_t parked = ParkedCount();
-  ASSERT_GT(parked, 0u);
+  ASSERT_GT(ParkedCount(), 0u);
+  ASSERT_LT(ParkedCount(), kSessions);
   ASSERT_NO_FATAL_FAILURE(Restart());
-  EXPECT_EQ(SpillFileCount(), parked);
+  EXPECT_EQ(SpillFileCount(), kSessions);
   Start();
-  uint64_t restored = 0;
   for (size_t i = 0; i < replies.size(); ++i) {
     const auto response = SecondTurn(i, replies[i]);
     EXPECT_EQ(Content(response),
               Oracle::Complete("abxa" + replies[i] + "#b", 2));
-    restored += response.find(R"("cached_tokens":5})") != std::string::npos;
+    EXPECT_NE(response.find(R"("cached_tokens":5})"), std::string::npos)
+        << "session " << i << ": " << response;
   }
-  EXPECT_EQ(restored, parked);
 }
 
 class OtherPrefixParkingTextServiceTest
@@ -211,7 +210,7 @@ TEST_F(OtherPrefixParkingTextServiceTest,
   restarted_ = true;
   ASSERT_NO_FATAL_FAILURE(Restart());
   EXPECT_EQ(ParkedCount(), 0u);
-  EXPECT_EQ(SpillFileCount(), parked);
+  EXPECT_EQ(SpillFileCount(), kSessions);
 }
 
 class DiskParkingTextServiceTest : public ParkingTextServiceTest {

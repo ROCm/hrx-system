@@ -1503,6 +1503,12 @@ static iree_status_t loom_serve_text_advance_work(
     for (iree_host_size_t i = 0; i < service->row_count; ++i) {
       *out_progress |= service->sessions[i]->request.consumer.self != NULL;
     }
+    bool parking = false;
+    IREE_RETURN_IF_ERROR(loom_serve_text_park_for_stop(service, &parking));
+    if (parking) {
+      *out_progress = true;
+      return iree_ok_status();
+    }
     loom_serve_text_stop(service, iree_status_code(service->telemetry.failure));
     return iree_ok_status();
   }

@@ -113,7 +113,7 @@ iree_host_size_t loom_serve_text_eviction_collect(
   return count;
 }
 
-static void loom_serve_text_eviction_name(
+void loom_serve_text_eviction_name(
     const loom_serve_text_session_cache_entry_t* entry,
     loom_serve_text_shard_decision_t* proposal) {
   char* name = proposal->names[proposal->value++];

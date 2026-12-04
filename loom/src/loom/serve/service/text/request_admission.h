@@ -55,6 +55,13 @@ bool loom_serve_text_begin_preparation(loom_serve_text_service_t* service);
 // Publishes an outgoing row's cache endpoint after successful readiness.
 void loom_serve_text_complete_retention(loom_serve_text_service_t* service);
 
+// On a clean stop, parks the idle histories still in device memory, so that
+// stopping writes them to disk with the rest: first those in the detached
+// cache, then those left in their execution rows. Starts one batch and reports
+// it in out_parking; false once nothing idle is left to park.
+iree_status_t loom_serve_text_park_for_stop(loom_serve_text_service_t* service,
+                                            bool* out_parking);
+
 // Joins CPU input preparation; request errors remain local to its receipt.
 iree_status_t loom_serve_text_complete_preparation(
     loom_serve_text_service_t* service, loom_runtime_service_flags_t flags,

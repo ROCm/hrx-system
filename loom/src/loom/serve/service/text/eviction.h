@@ -98,6 +98,11 @@ void loom_serve_text_eviction_propose(
     const loom_serve_text_row_t* row, loom_serve_text_reserve_mode_t mode,
     iree_host_size_t extent, loom_serve_text_shard_decision_t* out_proposal);
 
+// Appends entry's name to proposal, which has room for it.
+void loom_serve_text_eviction_name(
+    const loom_serve_text_session_cache_entry_t* entry,
+    loom_serve_text_shard_decision_t* proposal);
+
 // Names the oldest idle history still in device memory, other than
 // protected_entry. A zero value names nothing.
 void loom_serve_text_eviction_propose_oldest(

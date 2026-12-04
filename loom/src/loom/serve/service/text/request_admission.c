@@ -683,6 +683,38 @@ static iree_status_t loom_serve_text_retain_selected(
   return loom_serve_text_await_work(service, TEXT_WORK_RETAIN);
 }
 
+iree_status_t loom_serve_text_park_for_stop(loom_serve_text_service_t* service,
+                                            bool* out_parking) {
+  *out_parking = false;
+  if (!service->eviction.capacity || loom_serve_text_has_work(service) ||
+      service->pending.prepared.session ||
+      !iree_status_is_ok(service->telemetry.failure)) {
+    return iree_ok_status();
+  }
+  loom_serve_text_shard_decision_t decision = {0};
+  for (iree_host_size_t i = 0;
+       i < service->cache.entry_extent &&
+       decision.value < IREE_ARRAYSIZE(decision.names);
+       ++i) {
+    const loom_serve_text_session_cache_entry_t* entry =
+        &service->cache.entries[i];
+    if (entry->endpoint.state && entry->lifetime.id &&
+        entry->lifetime.name[0] && !entry->endpoint.pending &&
+        !loom_serve_text_checkpoint_suspended_bytes(entry->endpoint.state) &&
+        loom_serve_text_checkpoint_references(entry->endpoint.state) == 1) {
+      loom_serve_text_eviction_name(entry, &decision);
+    }
+  }
+  IREE_RETURN_IF_ERROR(loom_serve_text_eviction_park(
+      &service->eviction, &service->cache, NULL, &decision,
+      &service->completion.frontier, out_parking));
+  if (*out_parking) {
+    loom_serve_text_observe(service, "park");
+    return loom_serve_text_await_work(service, TEXT_WORK_PARK);
+  }
+  return loom_serve_text_retain_idle_row(service, NULL, out_parking);
+}
+
 void loom_serve_text_complete_retention(loom_serve_text_service_t* service) {
   loom_serve_text_session_t* session = service->pending.prepared.retaining;
   loom_serve_text_session_cache_publish(service->pending.prepared.detaching,
