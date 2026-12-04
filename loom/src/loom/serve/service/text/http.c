@@ -102,9 +102,11 @@ typedef struct loom_serve_text_http_consumer_t {
   iree_string_builder_t packet;
 } loom_serve_text_http_consumer_t;
 
+// A client that closes its connection cancels its generation, queued or
+// running, even while nothing has been written that would fail.
 static bool loom_serve_text_http_open(void* self) {
   const loom_serve_text_http_consumer_t* consumer = self;
-  return !loom_serve_http_connection_failed(consumer->connection);
+  return !loom_serve_http_connection_closed(consumer->connection);
 }
 
 static bool loom_serve_text_http_blocked(void* self) {

@@ -4,6 +4,9 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
+#include <sys/socket.h>
+#include <unistd.h>
+
 #include "loom/runtime/testing/native_allocator.h"
 #include "loom/serve/service/text/service_test_fixture.h"
 #include "loom/serve/service/text/session.h"
@@ -236,6 +239,31 @@ TEST_P(LimitedTextServiceCapacityTest,
 
 INSTANTIATE_TEST_SUITE_P(DeploymentLimits, LimitedTextServiceCapacityTest,
                          ::testing::Values(1, 4, 6));
+
+TEST_F(RegisteredSourceTextServiceTest,
+       AClientThatClosesItsConnectionCancelsItsQueuedRequest) {
+  StartManaged();
+  EXPECT_EQ(Read(Send(Declaration("fixture-text", directory_, "open",
+                                  R"(,"max_sessions":1,"pending_requests":1)"),
+                      "", "/v1/models/register"))
+                .find("HTTP/1.1 202"),
+            0u);
+  StalledClient stalled;
+  ASSERT_NO_FATAL_FAILURE(
+      stalled.Send(server_, Request(Message("user", "abxa"), 4)));
+  WaitModelState("fixture-text",
+                 R"("phase":"idle","queued_requests":0,"active_requests":1)");
+  const int pending = Send(Request(Message("user", "b"), 2));
+  WaitModelState("fixture-text",
+                 R"("phase":"idle","queued_requests":1,"active_requests":1)");
+  ASSERT_EQ(shutdown(pending, SHUT_WR), 0);
+  WaitModelState("fixture-text",
+                 R"("phase":"idle","queued_requests":0,"active_requests":1)");
+  ASSERT_EQ(close(pending), 0);
+  ASSERT_NO_FATAL_FAILURE(stalled.Close());
+  WaitModelState("fixture-text",
+                 R"("phase":"idle","queued_requests":0,"active_requests":0)");
+}
 
 TEST_F(RegisteredSourceTextServiceTest,
        SessionMaximumRetainsSlowOutputUntilCancellation) {
