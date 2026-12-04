@@ -108,6 +108,99 @@ bodies are decoded before relay. WebSocket upgrades are not relayed.
 pending figure, request, error and refusal counts, latest probe and models,
 and the affinity size and capacity.
 
+## Running as a service
+
+[examples](examples) runs each `loom-serve` replica and the router as systemd
+user units: the template [loom-serve@.service](examples/loom-serve@.service)
+has one instance per replica, [loom-router.service](examples/loom-router.service)
+fronts them, and [loom-service.sh](examples/loom-service.sh) starts, stops and
+inspects them in order. The layout below has two replicas, `a` and `b`, served
+by the router configured in [router.json](examples/router.json):
+
+```text
+~/.local/bin/loom-serve
+~/.local/bin/loom-router
+~/.config/systemd/user/loom-serve@.service
+~/.config/systemd/user/loom-router.service
+~/loom/router.json
+~/loom/router.log
+~/loom/a/env
+~/loom/a/devices.json
+~/loom/a/deploy-0.json
+~/loom/a/loom-serve.log
+~/loom/b/...
+```
+
+A replica is a directory under `~/loom` holding an `env` file. The unit runs
+`loom-serve` in that directory, so relative paths resolve there. The file sets
+the listen address and the remaining arguments; the address must match the
+replica's `address` in `router.json`, and its `devices.json` names devices no
+other replica uses:
+
+```sh
+LOOM_SERVE_LISTEN=127.0.0.1:8001
+LOOM_SERVE_ARGS=--devices=devices.json --model=deploy-0.json --connections=256 --held_requests=128
+```
+
+The units run the binaries from `~/.local/bin`; systemd does not expand a
+variable in the program path, so edit `ExecStart` to use another location.
+Install and enable the units, and let them run without a login session:
+
+```sh
+mkdir -p ~/.config/systemd/user
+cp loom-serve@.service loom-router.service ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable loom-serve@a loom-serve@b loom-router
+loginctl enable-linger "$USER"
+```
+
+`systemctl --user disable loom-serve@a loom-serve@b loom-router` undoes the
+enable. Run `daemon-reload` again after editing a unit.
+
+```sh
+loom-service.sh start
+loom-service.sh status
+loom-service.sh logs b
+loom-service.sh restart
+loom-service.sh stop
+```
+
+Without replica names the script acts on every directory with an `env` file;
+with names it acts on those replicas only and leaves a running router up.
+`start` first clears each unit's failed state and start-limit count, so a unit
+that exhausted its restarts can be started again. `status` prints each unit's
+`systemctl --user is-active` state, each replica's address and the model IDs its
+`/v1/models` lists, then the router's `/router/status`; it uses `curl`, or
+`wget` when `curl` is absent. `logs` prints the end of each log file.
+
+The router is last up and first down. Started after the replicas, its first
+probes find them; stopped before them, it sends nothing to a replica that is
+shutting down. Each replica unit orders itself before the router, so systemd
+keeps the same order when it starts or stops them together, and the script
+starts and stops them in that order explicitly. The router keeps conversation
+placement in memory, so restarting it places returning conversations anew.
+
+A replica's stop timeout is ten minutes. SIGTERM stops admission and lets
+accepted requests finish before `loom-serve` exits, which can take minutes with
+long requests. A deployment with a `spill_directory` also writes its parked
+conversations to disk at that point; a stop cut short by SIGKILL loses what is
+not yet written.
+
+To drain one replica, stop it alone:
+
+```sh
+loom-service.sh stop b
+```
+
+From SIGTERM on, `b` admits no new connection, so the router skips it for
+`cooloff_ms` and sends the request to `a`; once its probes fail the router sets
+`b` aside until a probe succeeds. New conversations go to `a`, and a
+conversation that returns while `b` is down is prefilled again on
+`a` and stays there. The other conversations of `b` keep their placement;
+`loom-service.sh start b` brings `b` back, and with a `spill_directory` they
+resume from the K/V it wrote to disk. Requests naming a checkpoint held by `b`
+fail with 502 until it returns.
+
 ## Implementation and tests
 
 [Configuration](configuration.h) decodes the document. [Policy](policy.h)
