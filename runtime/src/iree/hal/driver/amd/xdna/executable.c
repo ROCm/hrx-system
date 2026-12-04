@@ -240,16 +240,16 @@ enum {
 static iree_status_t iree_hal_amd_xdna_executable_initialize_entry_pdi(
     iree_hal_amd_xdna_executable_t* executable,
     iree_hal_amd_xdna_context_t* context) {
-  const iree_file_toc_t* pdi = iree_hal_amd_xdna_aie2p_empty_pdi_create();
+  iree_const_byte_span_t pdi = iree_hal_amd_xdna_aie2p_empty_pdi();
   iree_hal_amd_xdna_command_allocation_t* allocation = &executable->entry_pdi;
   IREE_RETURN_IF_ERROR(iree_hal_amd_xdna_command_arena_allocate_range(
-      executable->command_arena, pdi->size,
+      executable->command_arena, pdi.data_length,
       context->target.instruction_alignment, allocation));
-  memcpy(allocation->contents.data, pdi->data, pdi->size);
+  memcpy(allocation->contents.data, pdi.data, pdi.data_length);
   return IREE_HAL_AMD_STATUS_FROM_AMDF(
       context->api->host_mapping_cache_control(
           allocation->mapping, AMDF_HOST_CACHE_OPERATION_FLUSH,
-          allocation->memory_byte_offset, pdi->size),
+          allocation->memory_byte_offset, pdi.data_length),
       "host_mapping_cache_control(empty PDI)");
 }
 
