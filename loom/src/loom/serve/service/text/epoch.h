@@ -36,6 +36,10 @@ typedef struct loom_serve_text_epoch_options_t {
   iree_host_size_t token_capacity;
   // Maximum distinct rows the service can admit in one device epoch.
   iree_host_size_t span_capacity;
+  // Shards this model is split across; one when unsharded. Above one, packing
+  // order must be identical on every shard: the cross-card reduce pairs
+  // partials by packet position, not by token identity.
+  iree_host_size_t shards;
 } loom_serve_text_epoch_options_t;
 
 // Snapshot of a credited participant at a completed model boundary. Snapshots

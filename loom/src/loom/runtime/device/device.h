@@ -115,6 +115,62 @@ iree_status_t loom_runtime_device_group_create_pool(
     loom_runtime_device_group_t* group, loom_runtime_pool_binding_t binding,
     const loom_runtime_pool_options_t* options, loom_runtime_pool_t** out_pool);
 
+// Constructs one tensor-parallel storage set over a device set: one pool per
+// shard, each requiring its owner device's allocation domain and all sharing
+// the same exchange scope. Called during application setup like any other
+// pool, whose validation, scope qualification, naming, and ownership this
+// shares. out_pools receives options->shard_count borrowed pools in shard
+// order; the group owns them through retirement.
+//
+// A multi-member set is qualified from every member on both routes a shard is
+// reached through - moving its bytes with TRANSFER, and binding it to a
+// dispatch with STORAGE - before any shard is published, so a declaration that
+// cannot be exchanged or cannot be read by a peer fails here rather than at the
+// first copy or the first dispatch, when no recovery exists. Rejects an
+// absent or oversized key prefix, invalid membership, a zero or oversized
+// shard count, an explicit placement, and keys already in the inventory.
+// Shards published before a rejected shard remain owned by the group, like any
+// other accepted pool, and no shard is returned.
+iree_status_t loom_runtime_device_group_create_pool_shards(
+    loom_runtime_device_group_t* group,
+    const loom_runtime_pool_shard_options_t* options,
+    loom_runtime_pool_t** out_pools);
+
+// Constructs one group-owned pool of cross-device ordering flags over a device
+// set. Called during application setup like any other pool, whose naming,
+// duplicate rejection, inventory, and ownership this shares.
+//
+// A flag pool holds no payload, so every policy a shard pool exposes is fixed
+// here by what the storage has to be:
+//
+//   * Placement is AUTOMATIC. Storage whose placement is REQUIRED on one
+//     member's physical device cannot be atomically accessed by a peer; no
+//     native memory route supports that scope and creation fails outright.
+//     Payload therefore stays in each owner's own VRAM through its shard pool
+//     while ordering moves through this separate automatic pool.
+//   * Each member contributes exactly its transfer-capable family, requiring
+//     TRANSFER and STORAGE usage plus queue WAIT and STORE atomics in both the
+//     device and the system coherence domain at 32 bits. Zero-compute atomics
+//     are deliberately not requested: this flag memory advertises none even
+//     where the family does, and requiring them fails creation, so a wait is a
+//     shader spin.
+//   * Backing is fixed, unbudgeted, and unsanitized. Flag slots are a handful
+//     of pages that live as long as the exchange using them.
+//
+// Reserve storage from the returned pool with
+// loom_runtime_pool_flag_reservation so each slot owns its own page.
+iree_status_t loom_runtime_device_group_create_pool_flags(
+    loom_runtime_device_group_t* group, loom_runtime_pool_binding_t binding,
+    loom_runtime_pool_t** out_pool);
+
+// Group devices whose queues may execute against a group-owned pool's
+// storage, as qualified when that pool was created. One bit means the pool's
+// tensors are permanently local to that device. Zero means the pool is not
+// owned by this group. Exchange planning reads this instead of inferring
+// reachability from a model's execution placement.
+uint64_t loom_runtime_device_group_pool_exchange_mask(
+    const loom_runtime_device_group_t* group, const loom_runtime_pool_t* pool);
+
 // Application pool inventory; immutable after setup. Indices are resolved by
 // the caller and are independent of execution device indices.
 iree_host_size_t loom_runtime_device_group_pool_count(
@@ -124,6 +180,141 @@ loom_runtime_pool_t* loom_runtime_device_group_pool_at(
 // Borrowed immutable pool names and device membership in pool inventory order.
 const loom_runtime_pool_binding_t* loom_runtime_device_group_pool_bindings(
     const loom_runtime_device_group_t* group);
+
+//===----------------------------------------------------------------------===//
+// Cross-device shard exchange
+//===----------------------------------------------------------------------===//
+
+// One retained plan that moves every shard tensor of a storage set to the next
+// shard's owner device, ordered entirely by peer-written atomic flags.
+//
+// Ordering never uses a cross-device semaphore edge. A HAL semaphore wait whose
+// producer signalled in another device's domain cannot be promoted to a native
+// in-queue barrier, because that promotion requires one memory domain and a
+// domain is per physical device; such a wait falls back to a host-mediated
+// completion wait and costs two orders of magnitude more than the transfer it
+// orders. Every semaphore an exchange creates therefore belongs to exactly one
+// device and is only ever waited on and signalled by that device's own queues.
+// The edge that actually crosses the link is a 32-bit flag word: the producer
+// publishes it with a release store after its payload copy retires, and the
+// consumer gates its own work on an acquire wait for that value.
+//
+// One ring step is one recorded command buffer, not a sequence of separate
+// queue submissions: it holds the acquire wait for the predecessor's flag, the
+// payload copy, a release barrier publishing that copy to the system coherence
+// domain, and the store announcing it. Executing a recorded step costs one
+// submission, and the wait sits inside the same command buffer as the copy it
+// guards, so the copy can never issue ahead of the handshake that orders it.
+// The alternative shape, one queue command per edge, costs six submissions per
+// two-shard exchange and measured 2.5x the per-exchange latency of this one.
+//
+// Two placement rules are load bearing and are enforced by construction:
+//
+//   * At most one atomic waiter per physical device. Two shader waits spinning
+//     concurrently on one device collapse its exchange throughput by more than
+//     an order of magnitude and make it wildly bimodal. Each participating
+//     device executes its recorded steps on one queue, chained through that
+//     device's own semaphore, so exactly one step - and therefore exactly one
+//     wait - is ever resident on it, however many shards it owns.
+//   * The exchange owns a queue of its own. A step's wait is a shader spin that
+//     holds its queue until a peer publishes, so sharing the model's dispatch
+//     lane would stall the model behind the handshake. Each participating
+//     device therefore needs a second provisioned queue in its exchange family;
+//     one provisioned queue is rejected at creation.
+typedef struct loom_runtime_exchange_t loom_runtime_exchange_t;
+
+// One shard's published tensor and the region receiving its predecessor's.
+// Both regions belong to that shard owner's own storage; nothing in an exchange
+// reads or writes a third device's memory.
+typedef struct loom_runtime_exchange_shard_t {
+  // Group device record owning both regions below, matching the owner a shard
+  // pool assigned to this shard index.
+  uint32_t device_index;
+  // Storage published to the next shard's owner, borrowed through the
+  // exchange's destruction. Its pool's scope must admit every member's family.
+  iree_hal_buffer_t* source;
+  // Byte offset of the published tensor within source.
+  iree_device_size_t source_offset;
+  // Storage receiving the previous shard's tensor, borrowed likewise. A
+  // separate region from source: a ring step publishes and receives at once.
+  iree_hal_buffer_t* target;
+  // Byte offset of the received tensor within target.
+  iree_device_size_t target_offset;
+} loom_runtime_exchange_shard_t;
+
+// Retains one exchange over shard_count shards in ring order: shard i's source
+// is copied to shard (i+1) % shard_count's target, every copy executed by the
+// publishing shard's owner. shard_count is a model property and is never
+// derived from the group's membership; owners may repeat, and a count of one
+// degenerates to a single device-local copy.
+//
+// Qualification happens here, before any flag exists: flags must be a
+// group-owned flag pool whose exchange membership covers every named owner,
+// every owner must be a group device record provisioning a second queue in its
+// exchange family, and length must be nonzero. Creation reserves one page-
+// granular flag slot per shard from flags, then records two command buffers per
+// shard and primes the slots through a member's own queue, waiting for that
+// priming to retire so no slot can be satisfied by whatever the reservation
+// happened to contain.
+//
+// Ordering is sense reversing rather than monotonic, because a recorded command
+// buffer carries immediate values and a value recorded once cannot count. Shard
+// i's step waits for slot i-1 to hold the exchange's sense and then stores that
+// same sense into slot i, except for the last shard, which stores the opposite
+// sense and so closes the ring. Priming therefore sets slot shard_count-1 to
+// zero and every earlier slot to one, exchange k runs with sense k & 1, and the
+// whole set restores itself every two exchanges. Each wait is an exact match,
+// so a step that somehow ran ahead of its predecessor blocks instead of passing
+// on a stale value, and nothing in the scheme is reset inside a serving loop or
+// wraps after any number of exchanges.
+iree_status_t loom_runtime_exchange_create(
+    loom_runtime_device_group_t* group, loom_runtime_pool_t* flags,
+    iree_host_size_t shard_count, const loom_runtime_exchange_shard_t* shards,
+    iree_device_size_t length, loom_runtime_exchange_t** out_exchange);
+
+// Releases the exchange, its flag storage, its recorded command buffers, and
+// its semaphores. The caller first joins outstanding work with
+// loom_runtime_exchange_await; an exchange whose waits are still spinning must
+// not be destroyed. NULL is permitted.
+void loom_runtime_exchange_free(loom_runtime_exchange_t* exchange);
+
+// Enqueues one whole exchange, one submission per shard, and returns without
+// waiting for it.
+//
+// Each shard's recorded step for this exchange's sense is executed on its
+// owner's exchange queue, behind that device's own previous step. Steps are
+// enqueued in ring order, so a device owning several shards runs them in the
+// order the ring visits them and never hosts two waits at once. Returns the
+// sense this exchange ran with through out_sense; a caller verifying the
+// handshake reads loom_runtime_exchange_flag_value back from each slot.
+// Submitting again without joining is how a chain is formed: consecutive
+// exchanges are a genuine in-queue serial chain, since each device's next step
+// waits on its own semaphore and each step's copy sits behind its own wait.
+// A synchronous failure may leave earlier shards of this exchange enqueued, so
+// the caller joins or abandons the exchange rather than submitting again.
+iree_status_t loom_runtime_exchange_submit(loom_runtime_exchange_t* exchange,
+                                           uint32_t* out_sense);
+
+// Joins every submitted exchange: every participating device's recorded steps,
+// including each one's copy and its observation of its predecessor's flag. A
+// timeout expiry returns DEADLINE_EXCEEDED and leaves the work outstanding,
+// which is the only report a caller gets for a store that never became visible.
+iree_status_t loom_runtime_exchange_await(loom_runtime_exchange_t* exchange,
+                                          iree_timeout_t timeout);
+
+// Borrowed flag storage, for callers verifying the published value rather than
+// mere liveness. Slot i carries shard i's flag at
+// loom_runtime_pool_flag_offset(i).
+iree_hal_buffer_t* loom_runtime_exchange_flags(
+    const loom_runtime_exchange_t* exchange);
+
+// Value slot shard_index holds once the exchange that ran with |sense| has
+// retired. Every slot but the last carries that sense; the last carries its
+// opposite, which is what closes the ring and restores the whole set every two
+// exchanges. shard_index is less than the count the exchange was created with.
+uint32_t loom_runtime_exchange_flag_value(
+    const loom_runtime_exchange_t* exchange, iree_host_size_t shard_index,
+    uint32_t sense);
 
 // Number of immutable device records owned by the group.
 iree_host_size_t loom_runtime_device_group_count(
@@ -171,6 +362,19 @@ iree_hal_device_group_t* loom_runtime_device_group(
 iree_hal_queue_t* loom_runtime_device_dispatch_queue(
     const loom_runtime_device_t* device);
 iree_hal_queue_t* loom_runtime_device_transfer_queue(
+    const loom_runtime_device_t* device);
+// Borrowed lane carrying this device's cross-device exchange: one queue that
+// both moves bytes and executes atomic commands, so one recorded step can wait
+// for a peer's flag, copy its payload, and publish its own flag. The lane is
+// always in one of this record's own dispatch or transfer families, because an
+// exchange executes against shard storage it did not allocate and only a
+// family already in that storage's scope is admitted; a pure-transfer family
+// usually carries no atomic role, so this is ordinarily the dispatch family.
+// It is a different queue of that family from the one models dispatch on, so a
+// step's spinning wait never holds up the model. NULL when no family offers
+// both roles with that spare queue, which is the condition a flag pool and an
+// exchange reject at creation.
+iree_hal_queue_t* loom_runtime_device_exchange_queue(
     const loom_runtime_device_t* device);
 // Creates an owned model timeline over the explicitly selected pool. The
 // serialized device owner assigns the least borrowed provisioned queues;

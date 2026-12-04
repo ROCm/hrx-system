@@ -97,6 +97,12 @@ typedef struct loom_serve_registration_t {
   // registry nor the HTTP client gains a borrowed model or pool handle.
   loom_serve_registration_parameters_t (*parameters)(
       void* self, loom_serve_model_component_t component);
+  // Optional one-line reason a preparing registration has not published yet.
+  // A deployment that waits on something outside itself is indistinguishable
+  // from a slow load through the status endpoint alone, so an adapter that
+  // knows why it is held says so here. Borrowed through the caller's turn;
+  // NULL means there is nothing to add beyond the phase.
+  const char* (*waiting)(void* self);
   // Optional weight-only eviction policy. Applied on successful preparation
   // and ready policy changes, without allocation, submission or waiting.
   // Unpinning preserves operation-owned protection and all mutable state.

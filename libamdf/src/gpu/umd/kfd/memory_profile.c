@@ -56,15 +56,43 @@ static amdf_memory_atomic_capabilities_t amdf_gpu_kfd_query_program_atomics(
       .device_scope_64 = device_integer ? integer : remote_64,
   };
   // Cached GC9-11 ordinary backing deliberately has only device scope.
-  // Coherent SYSTEM accesses use the exact CPU-facing route; LOCAL can be
-  // evicted into GTT and cannot inherit a stronger permanent residency promise.
+  // Coherent SYSTEM accesses use the exact CPU-facing route; cached LOCAL can
+  // be evicted into GTT and cannot inherit a stronger permanent residency
+  // promise.
   if (profile->memory_class == AMDF_MEMORY_CLASS_SYSTEM &&
       (flags & AMDF_MEMORY_FLAG_HOST_COHERENT) != 0 &&
       (forwarded || gc->major == 12)) {
     result.system_scope_32 = remote_32;
     result.system_scope_64 = remote_64;
   }
+  // Explicit UC holds for LOCAL backing in either residency, so the selected
+  // cache policy survives the eviction that excludes cached LOCAL above. GC12
+  // selects atomic reach from the instruction scope, and an uncached mapping
+  // leaves no device cache copy for a SYSTEM-scope aligned access to bypass:
+  // the transaction reaches the owner's memory controller, where every agent
+  // holding a mapping of the same backing observes it. Read-modify-write still
+  // needs the platform's AtomicOps route, which remote_* already qualifies.
+  if (profile->memory_class == AMDF_MEMORY_CLASS_LOCAL && uncached &&
+      gc->major == 12) {
+    result.system_scope_32 = remote_32;
+    result.system_scope_64 = remote_64;
+  }
   return result;
+}
+
+// A remote LOCAL attachment reaches the backing owner's framebuffer across the
+// validated peer route, so only the SYSTEM-scope cells of the owner's shader
+// policy survive. A DEVICE-scope transaction is serialized by the consumer's
+// own endpoint and establishes nothing about the owner's memory.
+static amdf_memory_atomic_capabilities_t
+amdf_gpu_kfd_query_peer_program_atomics(
+    const amdf_memory_native_profile_t* profile, amdf_memory_flags_t flags) {
+  const amdf_memory_atomic_capabilities_t operations =
+      amdf_gpu_kfd_query_program_atomics(profile, flags);
+  return (amdf_memory_atomic_capabilities_t){
+      .system_scope_32 = operations.system_scope_32,
+      .system_scope_64 = operations.system_scope_64,
+  };
 }
 
 // Selected backing policies need no SDMA payload cache operation. Explicit
@@ -189,13 +217,16 @@ static bool amdf_gpu_kfd_query_group_access(
   profile.construction = candidate->construction;
   profile.visibility = candidate->visibility;
   // A remote LOCAL attachment has a different native route from either the
-  // owner's local access or this consumer's SYSTEM allocation profile.
-  profile.query_program_atomics = NULL;
+  // owner's local access or this consumer's SYSTEM allocation profile: the
+  // route admitted above carries this consumer's shader transactions to the
+  // owner's memory, so only the owner's system-scope cells survive it.
   if (source->gpu_id == consumer->gpu_id) {
     // A second handle for this GPU keeps the backing's LOCAL site policy;
     // its construction, address and host-policy facts remain consumer-owned.
     profile.visibility.describe_site = backing->visibility.describe_site;
     profile.query_program_atomics = backing->query_program_atomics;
+  } else {
+    profile.query_program_atomics = amdf_gpu_kfd_query_peer_program_atomics;
   }
   // The backing determines VRAM cache semantics. In particular, a consumer's
   // GTT profile must not add HOST_COHERENT to an access of local memory.

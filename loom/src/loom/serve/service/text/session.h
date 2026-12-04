@@ -14,6 +14,7 @@
 #include "loom/serve/service/text/media_projector.h"
 #include "loom/serve/service/text/model.h"
 #include "loom/serve/service/text/sequence.h"
+#include "loom/serve/service/text/shard.h"
 #include "loom/service/inspection.h"
 #include "loom/service/telemetry/record.h"
 
@@ -106,6 +107,10 @@ typedef struct loom_serve_text_session_t {
     // Terminal reason: stop, length, tool_calls, or error. NULL until
     // translation establishes a terminal result.
     const char* finish_reason;
+    // Ring-wide logical identity, or zero outside a ring. Held so the row's
+    // claim is released as the request's row is, rather than at some later
+    // point a peer could already have reused the row.
+    loom_serve_text_shard_sequence_t ring_sequence;
     // Monotonic application admission time; network framing is not included.
     iree_time_t start_time;
     // Wall-clock Unix seconds at response creation, fixed across every chunk.
@@ -138,9 +143,22 @@ typedef struct loom_serve_text_session_t {
 // performs identity/LRU selection only. Completion storage stays immutable
 // through selection and the caller's preparation/admission borrow. Returns
 // null when there is neither a named match nor an idle row.
+//
+// A pinned_row other than LOOM_SERVE_TEXT_SHARD_ROW_NONE overrides all of the
+// above and returns exactly that row, or null when it is active or being
+// prepared. That is a ring's row of record: every shard of a tensor-parallel
+// ring has to place one logical request at one packet position, because
+// the peer reduce sums position r of one card with position r of the next
+// and carries no identity. Name, continuation reuse and LRU are all per
+// deployment and cannot produce that agreement - two endpoints given the same
+// four requests in different orders choose different permutations, which is
+// ld9.25. Refusing rather than displacing a pinned row is deliberate: the
+// occupant is a peer's view of an earlier logical request, and taking it would
+// reintroduce the mismatch the pin exists to prevent.
 loom_serve_text_session_t* loom_serve_text_session_select(
     iree_host_size_t count, loom_serve_text_session_t* const* sessions,
-    iree_string_view_t name, const loom_serve_text_chat_t* chat);
+    iree_string_view_t name, const loom_serve_text_chat_t* chat,
+    iree_host_size_t pinned_row);
 
 // Whether this idle row has a complete continuation under its source contract.
 bool loom_serve_text_session_has_history(

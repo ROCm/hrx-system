@@ -1516,7 +1516,8 @@ static void loom_service_choice_advance(loom_service_executables_t* executables,
           loom_runtime_device_host(executables->options.device),
           choice->generation->jit, executables->options.recording.command_mode,
           executables->sources, &job->preparing->declaration,
-          choice->parameter_sources, loom_service_choice_prepared, job);
+          iree_string_view_empty(), choice->parameter_sources,
+          loom_service_choice_prepared, job);
       if (iree_status_is_ok(status)) {
         return;
       }
