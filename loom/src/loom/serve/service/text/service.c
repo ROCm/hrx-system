@@ -900,8 +900,14 @@ static iree_status_t loom_serve_text_capture_prefix(
         service->sessions[service->epoch.spans[i].row_index];
     const iree_host_size_t count =
         session->request.input.origin + session->request.input.offset;
+    // With parking, the frontier at the end of the whole prompt is the one a
+    // returning conversation shares most of, even after its last chunk.
+    const bool prompt_end =
+        service->eviction.capacity &&
+        count == session->request.input.origin + session->request.input.count;
     if (!service->epoch.prefill[i] ||
-        session->request.phase != LOOM_SERVE_TEXT_REQUEST_PREFILL ||
+        (session->request.phase != LOOM_SERVE_TEXT_REQUEST_PREFILL &&
+         !prompt_end) ||
         session->request.retained_count != session->request.input.origin ||
         count < service->pool.geometry.block_size ||
         !session->request.consumer.vtable->is_open(
@@ -915,7 +921,8 @@ static iree_status_t loom_serve_text_capture_prefix(
     const iree_host_size_t input_count =
         session->request.input.origin + session->request.input.count;
     const iree_host_size_t extension_start =
-        input_count - iree_min(input_count, window);
+        service->eviction.capacity ? input_count
+                                   : input_count - iree_min(input_count, window);
     bool evicted = false;
     loom_runtime_execution_frontier_t frontier;
     status = loom_serve_text_prefix_cache_submit(
@@ -1483,6 +1490,33 @@ static iree_status_t loom_serve_text_advance_work(
         loom_service_text_record(service->telemetry.stream,
                                  &LOOM_SERVICE_TEXT_PREFIX_CAPTURE, 0, &record,
                                  sizeof(record));
+        // With parking, a captured frontier leaves device memory at once and
+        // waits in the snapshot store for a request that shares it.
+        loom_serve_text_prefix_entry_t* captured = service->prefixes.captured;
+        service->prefixes.captured = NULL;
+        if (captured && service->prefixes.model &&
+            loom_serve_text_checkpoint_references(captured->state) == 1) {
+          status = loom_serve_text_checkpoint_submit_suspend(
+              captured->state, &service->completion.frontier);
+          if (iree_status_is_ok(status)) {
+            service->prefixes.captured = captured;
+            status = loom_serve_text_await_work(service, TEXT_WORK_PREFIX_PARK);
+          }
+          break;
+        }
+        if (iree_any_bit_set(flags, LOOM_RUNTIME_SERVICE_FLAG_STOPPING)) {
+          service->epoch.count = 0;
+        } else {
+          loom_serve_text_begin_output(service);
+        }
+        break;
+      }
+      case TEXT_WORK_PREFIX_PARK: {
+        loom_serve_text_prefix_entry_t* captured = service->prefixes.captured;
+        service->prefixes.captured = NULL;
+        loom_serve_text_checkpoint_complete_suspend(captured->state);
+        loom_serve_text_prefix_cache_park(&service->prefixes, captured);
+        service->pool.trim.pending = true;
         if (iree_any_bit_set(flags, LOOM_RUNTIME_SERVICE_FLAG_STOPPING)) {
           service->epoch.count = 0;
         } else {

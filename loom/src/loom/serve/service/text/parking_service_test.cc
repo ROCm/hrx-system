@@ -240,7 +240,9 @@ TEST_F(FrontierParkingTextServiceTest,
                     "," + Message("user", "b"),
                 2)));
     EXPECT_EQ(Content(response), Oracle::Complete(prompt + "xx#b", 2));
-    EXPECT_EQ(response.find(R"("cached_tokens":0})"), std::string::npos)
+    EXPECT_NE(response.find("\"cached_tokens\":" +
+                            std::to_string(prompt.size()) + "}"),
+              std::string::npos)
         << prompt << ": " << response;
   }
 }

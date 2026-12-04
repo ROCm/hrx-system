@@ -50,6 +50,8 @@ typedef struct loom_serve_text_prefix_cache_t {
   loom_serve_text_model_t* model;
   // Parked frontiers, newest first.
   loom_serve_text_prefix_parked_t* parked;
+  // Record the last successful capture went into, until it is parked.
+  loom_serve_text_prefix_entry_t* captured;
   // Fixed records mutated only by the serialized service owner.
   loom_serve_text_prefix_entry_t* entries;
   // Configured endpoint bound; zero disables lookup and capture.
@@ -73,8 +75,10 @@ void loom_serve_text_prefix_cache_reset(loom_serve_text_prefix_cache_t* cache,
 void loom_serve_text_prefix_cache_deinitialize(
     loom_serve_text_prefix_cache_t* cache);
 
-// Parks frontiers through model's snapshot store from now on, instead of
-// releasing them, when a record is needed or under pressure.
+// Parks frontiers through model's snapshot store from now on: each capture is
+// suspended as soon as it is ready and moved out of its record, and a record
+// whose frontier is already suspended is emptied the same way when it is
+// needed. Other records are released as before.
 void loom_serve_text_prefix_cache_enable_parking(
     loom_serve_text_prefix_cache_t* cache, loom_serve_text_model_t* model);
 
@@ -84,6 +88,12 @@ loom_serve_text_prefix_parked_t* loom_serve_text_prefix_cache_find_parked(
     loom_serve_text_prefix_cache_t* cache, const loom_serve_text_chat_t* chat,
     iree_host_size_t count, const int32_t* tokens,
     iree_host_size_t minimum_count);
+
+// Moves a record whose frontier is suspended and owned by the cache alone into
+// the parked frontiers, freeing the record and its endpoint. Returns false,
+// changing nothing, otherwise.
+bool loom_serve_text_prefix_cache_park(loom_serve_text_prefix_cache_t* cache,
+                                       loom_serve_text_prefix_entry_t* entry);
 
 // Wakes a parked frontier into a record once its snapshot is in RAM, parking
 // the oldest unprotected record first when none is free. *out_entry is NULL
@@ -109,7 +119,8 @@ void loom_serve_text_prefix_cache_touch(loom_serve_text_prefix_cache_t* cache,
 
 // Captures a natural intermediate prefill frontier. A matching ancestor may
 // extend into an empty record once count reaches extension_start, unless that
-// ancestor already reaches it. The caller derives extension_start from the
+// ancestor already reaches it; with parking, a full table parks its oldest
+// record for the extension instead of declining it. The caller derives extension_start from the
 // prompt length and maximum scheduled prefill window. Descendants never evict
 // an entry; new branches use ordinary LRU. The whole-request media key prevents
 // a partial frontier from aliasing differently placed media. The row has

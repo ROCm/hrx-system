@@ -67,7 +67,7 @@ loom_serve_text_prefix_entry_t* loom_serve_text_prefix_cache_find(
   loom_serve_text_prefix_entry_t* selected = NULL;
   for (iree_host_size_t i = 0; i < cache->capacity; ++i) {
     loom_serve_text_prefix_entry_t* entry = &cache->entries[i];
-    if (entry->state && entry->count < count &&
+    if (entry->state && entry != cache->captured && entry->count < count &&
         (!selected || entry->count > selected->count) &&
         loom_serve_text_chat_media_identity_equal_chat(&entry->media, chat) &&
         !memcmp(entry->tokens, tokens, entry->count * sizeof(*tokens))) {
@@ -92,33 +92,39 @@ void loom_serve_text_prefix_cache_release(
   --cache->count;
 }
 
-// Empties a record: its frontier is parked when the model has a snapshot store
-// and nothing else shares it, and released otherwise. The suspension waits for
-// the model's own queue, which is idle between epochs.
+bool loom_serve_text_prefix_cache_park(loom_serve_text_prefix_cache_t* cache,
+                                       loom_serve_text_prefix_entry_t* entry) {
+  loom_serve_text_prefix_parked_t* parked = NULL;
+  if (!cache->model || !entry->state || entry->pending || entry->media.count ||
+      loom_serve_text_checkpoint_references(entry->state) != 1 ||
+      !loom_serve_text_checkpoint_suspended_bytes(entry->state) ||
+      !iree_status_is_ok(iree_allocator_malloc(
+          cache->host_allocator, sizeof(*parked), (void**)&parked))) {
+    return false;
+  }
+  loom_serve_text_checkpoint_detach(entry->state, &parked->state);
+  parked->tokens = entry->tokens;
+  parked->count = entry->count;
+  parked->next = cache->parked;
+  cache->parked = parked;
+  if (cache->captured == entry) {
+    cache->captured = NULL;
+  }
+  memset(entry, 0, sizeof(*entry));
+  --cache->count;
+  return true;
+}
+
+// Empties a record, parking its frontier when it is already suspended.
 static void loom_serve_text_prefix_cache_retire(
     loom_serve_text_prefix_cache_t* cache,
     loom_serve_text_prefix_entry_t* entry) {
-  loom_serve_text_prefix_parked_t* parked = NULL;
-  if (cache->model && !entry->media.count &&
-      loom_serve_text_checkpoint_references(entry->state) == 1 &&
-      iree_status_is_ok(iree_allocator_malloc(
-          cache->host_allocator, sizeof(*parked), (void**)&parked))) {
-    iree_status_t status = loom_serve_text_checkpoint_suspend(entry->state);
-    if (iree_status_is_ok(status) &&
-        loom_serve_text_checkpoint_suspended_bytes(entry->state)) {
-      loom_serve_text_checkpoint_detach(entry->state, &parked->state);
-      parked->tokens = entry->tokens;
-      parked->count = entry->count;
-      parked->next = cache->parked;
-      cache->parked = parked;
-      memset(entry, 0, sizeof(*entry));
-      --cache->count;
-      return;
+  if (!loom_serve_text_prefix_cache_park(cache, entry)) {
+    if (cache->captured == entry) {
+      cache->captured = NULL;
     }
-    iree_status_ignore(status);
-    iree_allocator_free(cache->host_allocator, parked);
+    loom_serve_text_prefix_cache_release(cache, entry);
   }
-  loom_serve_text_prefix_cache_release(cache, entry);
 }
 
 loom_serve_text_prefix_parked_t* loom_serve_text_prefix_cache_find_parked(
@@ -142,9 +148,11 @@ loom_serve_text_prefix_parked_t* loom_serve_text_prefix_cache_find_parked(
 }
 
 static bool loom_serve_text_prefix_cache_eligible(
+    const loom_serve_text_prefix_cache_t* cache,
     const loom_serve_text_prefix_entry_t* entry,
     const loom_serve_text_prefix_entry_t* protected_entry) {
-  return entry->state && !entry->pending && entry != protected_entry;
+  return entry->state && !entry->pending && entry != protected_entry &&
+         entry != cache->captured;
 }
 
 void loom_serve_text_prefix_cache_select_reclaimable(
@@ -152,7 +160,7 @@ void loom_serve_text_prefix_cache_select_reclaimable(
     const loom_serve_text_prefix_entry_t* protected_entry) {
   for (iree_host_size_t i = 0; i < cache->capacity; ++i) {
     const loom_serve_text_prefix_entry_t* entry = &cache->entries[i];
-    if (loom_serve_text_prefix_cache_eligible(entry, protected_entry)) {
+    if (loom_serve_text_prefix_cache_eligible(cache, entry, protected_entry)) {
       loom_serve_text_retention_add_checkpoint(entry->state);
     }
   }
@@ -164,7 +172,7 @@ static loom_serve_text_prefix_entry_t* loom_serve_text_prefix_cache_oldest(
   loom_serve_text_prefix_entry_t* oldest = NULL;
   for (iree_host_size_t i = 0; i < cache->capacity; ++i) {
     loom_serve_text_prefix_entry_t* entry = &cache->entries[i];
-    if (loom_serve_text_prefix_cache_eligible(entry, protected_entry) &&
+    if (loom_serve_text_prefix_cache_eligible(cache, entry, protected_entry) &&
         (!oldest || entry->serial < oldest->serial)) {
       oldest = entry;
     }
@@ -252,8 +260,9 @@ iree_status_t loom_serve_text_prefix_cache_submit(
   // Include equality when checking ancestors; admission itself is strict.
   const loom_serve_text_prefix_entry_t* ancestor =
       loom_serve_text_prefix_cache_find(cache, chat, count + 1, tokens);
-  if (ancestor && (cache->count == cache->capacity || count < extension_start ||
-                   ancestor->count >= extension_start)) {
+  if (ancestor &&
+      ((cache->count == cache->capacity && !cache->model) ||
+       count < extension_start || ancestor->count >= extension_start)) {
     return iree_ok_status();
   }
   loom_serve_text_prefix_entry_t* entry = NULL;
@@ -291,6 +300,7 @@ iree_status_t loom_serve_text_prefix_cache_submit(
     entry->media = media;
     loom_serve_text_prefix_cache_touch(cache, entry);
     ++cache->count;
+    cache->captured = entry;
   } else {
     iree_allocator_free(cache->host_allocator, copy);
     loom_serve_text_chat_media_identity_deinitialize(&media);
