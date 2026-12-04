@@ -150,7 +150,7 @@ static iree_status_t loom_serve_http_connection_receive(
     return loom_serve_http_connection_send(
         connection, IREE_SV("HTTP/1.1 100 Continue\r\n\r\n"));
   }
-  if (request || upgraded) {
+  if (request || upgraded || !data.length) {
     iree_slim_mutex_lock(&connection->server->mutex);
     if (request) {
       connection->request = request;
@@ -513,6 +513,14 @@ bool loom_serve_http_connection_failed(
   const bool failed = !iree_status_is_ok(connection->failure);
   iree_slim_mutex_unlock(&connection->server->mutex);
   return failed;
+}
+
+bool loom_serve_http_connection_closed(
+    loom_serve_http_connection_t* connection) {
+  iree_slim_mutex_lock(&connection->receive_mutex);
+  const bool eof = connection->receive_eof;
+  iree_slim_mutex_unlock(&connection->receive_mutex);
+  return eof || loom_serve_http_connection_failed(connection);
 }
 
 loom_serve_http_origin_policy_t loom_serve_http_connection_origin_policy(

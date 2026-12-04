@@ -40,6 +40,12 @@ void loom_router_client_initialize(int cancel_descriptor,
   out_client->timeout = timeout;
 }
 
+void loom_router_client_watch(loom_router_client_t* client,
+                              bool (*alive)(void* user_data), void* user_data) {
+  client->alive = alive;
+  client->alive_user_data = user_data;
+}
+
 void loom_router_client_deinitialize(loom_router_client_t* client) {
   loom_router_client_close(client);
 }
@@ -58,11 +64,28 @@ static iree_status_t loom_router_client_wait(loom_router_client_t* client,
       {client->cancel_descriptor, POLLIN, 0},
   };
   const int64_t timeout_ms = client->timeout / 1000000;
+  // A watched wait is cut into slices so that a client that went away is
+  // noticed while the instance is still silent.
+  const int64_t slice_ms = client->alive ? 100 : timeout_ms;
+  int64_t waited_ms = 0;
   int result;
-  do {
-    result = poll(descriptors, client->cancel_descriptor >= 0 ? 2 : 1,
-                  timeout_ms > INT_MAX ? INT_MAX : (int)timeout_ms);
-  } while (result < 0 && errno == EINTR);
+  for (;;) {
+    const int64_t wait_ms = iree_min(slice_ms, timeout_ms - waited_ms);
+    do {
+      result = poll(descriptors, client->cancel_descriptor >= 0 ? 2 : 1,
+                    wait_ms > INT_MAX ? INT_MAX : (int)wait_ms);
+    } while (result < 0 && errno == EINTR);
+    if (result != 0) {
+      break;
+    }
+    waited_ms += wait_ms;
+    if (client->alive && !client->alive(client->alive_user_data)) {
+      return iree_make_status(IREE_STATUS_CANCELLED, "client disconnected");
+    }
+    if (waited_ms >= timeout_ms) {
+      break;
+    }
+  }
   if (result < 0) {
     return loom_router_client_errno("poll", errno);
   }

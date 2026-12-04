@@ -132,6 +132,8 @@ class MockInstance {
   std::atomic<int> delay_ms{0};
   std::atomic<int> event_delay_ms{20};
   std::atomic<int> refuse_with{0};
+  // Requests whose router connection closed while the mock was still delaying.
+  std::atomic<int> abandoned{0};
 
  private:
   void Accept() {
@@ -259,7 +261,13 @@ class MockInstance {
             "{\"backend\":\"" + name_ + "\",\"error\":\"refused\"}");
       return;
     }
-    std::this_thread::sleep_for(std::chrono::milliseconds(delay_ms));
+    pollfd peer = {descriptor, POLLIN, 0};
+    char probe = 0;
+    if (poll(&peer, 1, delay_ms) > 0 &&
+        recv(descriptor, &probe, 1, MSG_PEEK) <= 0) {
+      ++abandoned;
+      return;
+    }
     if (body.find("\"stream\":true") != std::string::npos) {
       Stream(descriptor);
     } else {
@@ -669,6 +677,41 @@ TEST_F(RouterTest, StreamChunksArriveInOrderAsProduced) {
   }
   EXPECT_EQ(response.body, expected);
   EXPECT_LT(response.first_body_ms + 500, response.total_ms);
+}
+
+// A client that goes away while its instance is still silent closes the
+// router's connection to that instance, which is what cancels the request.
+TEST_F(RouterTest, AClientThatGoesAwayClosesItsInstanceConnection) {
+  Start();
+  a_->delay_ms = b_->delay_ms = 10000;
+  for (const bool stream : {false, true}) {
+    const int before = a_->abandoned + b_->abandoned;
+    const int client = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    sockaddr_in address = {};
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    address.sin_port = htons(port_);
+    ASSERT_EQ(connect(client, reinterpret_cast<sockaddr*>(&address),
+                      sizeof(address)),
+              0);
+    const std::string body = Chat("gone", "", stream, "m");
+    SendAll(client,
+            "POST /v1/chat/completions HTTP/1.1\r\nHost: router\r\n"
+            "Content-Type: application/json\r\nContent-Length: " +
+                std::to_string(body.size()) + "\r\n\r\n" + body);
+    while (a_->hits + b_->hits == 0) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    close(client);
+    const auto begin = std::chrono::steady_clock::now();
+    while (a_->abandoned + b_->abandoned == before &&
+           std::chrono::steady_clock::now() - begin <
+               std::chrono::seconds(5)) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    EXPECT_EQ(a_->abandoned + b_->abandoned, before + 1) << stream;
+    a_->hits = b_->hits = 0;
+  }
 }
 
 TEST_F(RouterTest, GetPathsGoToAnInstanceUnchanged) {

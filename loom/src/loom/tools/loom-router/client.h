@@ -35,6 +35,10 @@ typedef struct loom_router_client_t {
   int descriptor;
   // Borrowed descriptor whose readability cancels every wait; -1 for none.
   int cancel_descriptor;
+  // Asked between waits whether the downstream client is still there; a
+  // false answer cancels the wait. NULL asks nothing.
+  bool (*alive)(void* user_data);
+  void* alive_user_data;
   // Inactivity limit applied to each socket wait.
   iree_duration_t timeout;
   // Response status code and reason phrase.
@@ -61,6 +65,10 @@ void loom_router_client_initialize(int cancel_descriptor,
 
 // Closes any open exchange.
 void loom_router_client_deinitialize(loom_router_client_t* client);
+
+// Cancels the waits of later calls once alive answers false; NULL clears it.
+void loom_router_client_watch(loom_router_client_t* client,
+                              bool (*alive)(void* user_data), void* user_data);
 
 // Connects, sends |head| and |body|, and reads the response head, skipping
 // interim 1xx responses. |head| holds the request line and headers through the
