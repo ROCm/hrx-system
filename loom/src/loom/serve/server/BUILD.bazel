@@ -434,6 +434,17 @@ exports_files(
     visibility = ["//loom/src/loom/tooling/target:__subpackages__"],
 )
 
+loom_cc_test(
+    name = "shard_ring_failure_test",
+    srcs = ["shard_ring_failure_test.cc"],
+    deps = [
+        ":model_registration",
+        "//loom/src/loom/serve/service/text:shard",
+        "//runtime/src/iree/testing:gtest",
+        "//runtime/src/iree/testing:gtest_main",
+    ],
+)
+
 loom_cc_library(
     name = "model_registration",
     srcs = ["model_registration.c"],

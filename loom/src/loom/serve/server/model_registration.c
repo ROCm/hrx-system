@@ -847,6 +847,10 @@ struct loom_serve_shard_ring_t {
   uint64_t sequence;
   // Borrowed per-shard mirrored-admission hook; a zeroed entry is detached.
   loom_serve_shard_ring_member_t members[LOOM_RUNTIME_POOL_MAX_SHARD_COUNT];
+  // First shard of the ring whose service failed, or IREE_HOST_SIZE_MAX, and
+  // its status code.
+  iree_host_size_t failed_shard;
+  iree_status_code_t failed_code;
   // Row of record per live logical request.
   //
   // A ring needs at most one entry per resident row of one shard, because a
@@ -884,6 +888,7 @@ iree_status_t loom_serve_shard_ring_allocate(
   ring->flags = flags;
   iree_slim_mutex_initialize(&ring->mutex);
   iree_slim_mutex_initialize(&ring->claims_mutex);
+  ring->failed_shard = IREE_HOST_SIZE_MAX;
   loom_serve_text_ring_decisions_initialize(&ring->decisions);
   *out_ring = ring;
   return iree_ok_status();
@@ -1081,6 +1086,14 @@ void loom_serve_shard_ring_set_member(loom_serve_shard_ring_t* ring,
   }
   iree_slim_mutex_lock(&ring->claims_mutex);
   ring->members[shard_index] = member;
+  bool attached = false;
+  for (iree_host_size_t i = 0; i < IREE_ARRAYSIZE(ring->members); ++i) {
+    attached |= ring->members[i].self != NULL;
+  }
+  if (!attached) {
+    ring->failed_shard = IREE_HOST_SIZE_MAX;
+    ring->failed_code = IREE_STATUS_OK;
+  }
   iree_slim_mutex_unlock(&ring->claims_mutex);
 }
 
@@ -1321,6 +1334,28 @@ static bool loom_serve_shard_ring_catch_up(
                                                  out_decision);
 }
 
+static void loom_serve_shard_ring_fail(void* self, iree_host_size_t shard_index,
+                                       iree_status_code_t code) {
+  loom_serve_shard_ring_t* ring = self;
+  iree_slim_mutex_lock(&ring->claims_mutex);
+  if (ring->failed_shard == IREE_HOST_SIZE_MAX) {
+    ring->failed_shard = shard_index;
+    ring->failed_code = code;
+  }
+  iree_slim_mutex_unlock(&ring->claims_mutex);
+}
+
+static bool loom_serve_shard_ring_failed(void* self,
+                                         iree_host_size_t* out_shard_index,
+                                         iree_status_code_t* out_code) {
+  loom_serve_shard_ring_t* ring = self;
+  iree_slim_mutex_lock(&ring->claims_mutex);
+  *out_shard_index = ring->failed_shard;
+  *out_code = ring->failed_code;
+  iree_slim_mutex_unlock(&ring->claims_mutex);
+  return *out_shard_index != IREE_HOST_SIZE_MAX;
+}
+
 // See the placed_rows contract in shard.h. The intersection is closed only
 // when every shard has published, and the value handed out is the one closed by
 // the previous pass, so every shard of a pass plans against the same answer.
@@ -1362,6 +1397,8 @@ loom_serve_shard_ring_text_vtable(void) {
       .placed_rows = loom_serve_shard_ring_placed_rows,
       .decide = loom_serve_shard_ring_decide,
       .catch_up = loom_serve_shard_ring_catch_up,
+      .fail = loom_serve_shard_ring_fail,
+      .failed = loom_serve_shard_ring_failed,
   };
   return &vtable;
 }

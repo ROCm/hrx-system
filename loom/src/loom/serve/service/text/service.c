@@ -1619,10 +1619,37 @@ static iree_status_t loom_serve_text_advance_work(
   return status;
 }
 
+// A ring stops together: a shard that failed takes the others down before any
+// of them submits a forward pass that would wait for its partial.
+static void loom_serve_text_ring_health(loom_serve_text_service_t* service) {
+  if (!loom_serve_text_shard_is_ringed(&service->shard)) {
+    return;
+  }
+  if (!iree_status_is_ok(service->telemetry.failure)) {
+    service->shard.vtable->fail(service->shard.self, service->shard.index,
+                                iree_status_code(service->telemetry.failure));
+    return;
+  }
+  iree_host_size_t failed = 0;
+  iree_status_code_t code = IREE_STATUS_OK;
+  if (service->shard.vtable->failed(service->shard.self, &failed, &code) &&
+      failed != service->shard.index) {
+    service->stopping = true;
+    iree_status_t status = iree_make_status(
+        IREE_STATUS_UNAVAILABLE,
+        "shard %" PRIhsz " of this ring failed with %s; every shard stops "
+        "rather than wait for a partial that will not come",
+        failed, iree_status_code_string(code));
+    loom_serve_text_telemetry_fail(&service->telemetry, status);
+    iree_status_ignore(status);
+  }
+}
+
 static iree_status_t loom_serve_text_advance(void* self,
                                              loom_runtime_service_flags_t flags,
                                              bool* out_progress) {
   loom_serve_text_service_t* service = self;
+  loom_serve_text_ring_health(service);
   service->stopping |=
       iree_any_bit_set(flags, LOOM_RUNTIME_SERVICE_FLAG_STOPPING);
   if (service->stopping) {
@@ -1676,6 +1703,7 @@ static iree_status_t loom_serve_text_advance(void* self,
     service->stopping = true;
     loom_serve_text_telemetry_fail(&service->telemetry, work_status);
   }
+  loom_serve_text_ring_health(service);
   return iree_status_join(status, work_status);
 }
 

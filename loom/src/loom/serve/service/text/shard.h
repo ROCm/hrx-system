@@ -128,6 +128,15 @@ typedef struct loom_serve_text_shard_vtable_t {
   // parks keeps every card's idle histories, and so its pressure, in step.
   bool (*catch_up)(void* self, iree_host_size_t shard_index,
                    loom_serve_text_shard_decision_t* out_decision);
+  // Records that shard |shard_index| failed with |code|. Its peers can no
+  // longer exchange with it: a peer that submitted a forward pass after the
+  // failure would wait out its bound for a partial that never comes and run on
+  // a poisoned step. The first failure of the ring is kept.
+  void (*fail)(void* self, iree_host_size_t shard_index,
+               iree_status_code_t code);
+  // Reports the first shard of the ring that failed and its code, if any.
+  bool (*failed)(void* self, iree_host_size_t* out_shard_index,
+                 iree_status_code_t* out_code);
 } loom_serve_text_shard_vtable_t;
 
 // One text service's membership in a tensor-parallel ring. A count below two is
