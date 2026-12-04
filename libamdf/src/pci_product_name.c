@@ -8,6 +8,59 @@
 
 #include <assert.h>
 
+#if defined(AMDF_SYSTEM_PCI_IDS)
+
+// The product-name database is the one the system provides for libdrm, read
+// the first time a name is requested instead of being compiled in. A host
+// without the file reports devices by their PCI identifiers.
+#include "libamdf/src/atomics.h"
+#include "libamdf/src/pci_product_ids.h"
+
+#ifndef AMDF_PCI_IDS_PATH
+#define AMDF_PCI_IDS_PATH "/usr/share/libdrm/amdgpu.ids"
+#endif  // AMDF_PCI_IDS_PATH
+
+enum {
+  AMDF_PCI_IDS_STATE_UNLOADED = 0,
+  AMDF_PCI_IDS_STATE_LOADING,
+  AMDF_PCI_IDS_STATE_READY,
+  AMDF_PCI_IDS_STATE_UNAVAILABLE,
+};
+
+// Load state of |amdf_pci_ids|. The database is published by the release store
+// that moves the state to READY and is never modified or released afterwards.
+static amdf_atomic_uint32_t amdf_pci_ids_state = {AMDF_PCI_IDS_STATE_UNLOADED};
+static amdf_pci_ids_t amdf_pci_ids;
+
+static const amdf_pci_ids_t* amdf_pci_ids_get(void) {
+  uint32_t state = amdf_atomic_uint32_load_acquire(&amdf_pci_ids_state);
+  uint32_t expected = AMDF_PCI_IDS_STATE_UNLOADED;
+  if (state == AMDF_PCI_IDS_STATE_UNLOADED &&
+      amdf_atomic_uint32_compare_exchange_acq_rel(
+          &amdf_pci_ids_state, &expected, AMDF_PCI_IDS_STATE_LOADING)) {
+    const bool loaded =
+        amdf_pci_ids_load_file(AMDF_PCI_IDS_PATH, &amdf_pci_ids);
+    state = loaded ? AMDF_PCI_IDS_STATE_READY : AMDF_PCI_IDS_STATE_UNAVAILABLE;
+    amdf_atomic_uint32_store_release(&amdf_pci_ids_state, state);
+  }
+  // Another thread may be loading. The read is brief and happens once.
+  while (state == AMDF_PCI_IDS_STATE_LOADING ||
+         state == AMDF_PCI_IDS_STATE_UNLOADED) {
+    state = amdf_atomic_uint32_load_acquire(&amdf_pci_ids_state);
+  }
+  return state == AMDF_PCI_IDS_STATE_READY ? &amdf_pci_ids : NULL;
+}
+
+const char* amdf_pci_product_name(const amdf_pci_info_t* pci) {
+  if (pci->vendor_id != 0x1002u) {
+    return NULL;
+  }
+  const amdf_pci_ids_t* ids = amdf_pci_ids_get();
+  return ids ? amdf_pci_ids_lookup(ids, pci) : NULL;
+}
+
+#else
+
 #include "pci_product_name.inl"
 
 static_assert(AMDF_PCI_PRODUCT_MAX_NAME_LENGTH < AMDF_ENDPOINT_NAME_CAPACITY,
@@ -53,3 +106,5 @@ const char* amdf_pci_product_name(const amdf_pci_info_t* pci) {
 #endif  // AMDF_PCI_PRODUCT_SUBSYSTEM_COUNT
   return amdf_pci_product_names + amdf_pci_product_device_offsets[device_index];
 }
+
+#endif  // AMDF_SYSTEM_PCI_IDS
