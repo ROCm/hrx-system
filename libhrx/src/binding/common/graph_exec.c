@@ -751,11 +751,20 @@ static iree_status_t iree_hal_streaming_graph_submit_block(
           iree_hal_streaming_graph_block_event(block)->event, stream->context,
           queue, wait_semaphores, signal_semaphores, record_point);
       break;
-    case IREE_HAL_STREAMING_GRAPH_BLOCK_TYPE_EVENT_WAIT:
+    case IREE_HAL_STREAMING_GRAPH_BLOCK_TYPE_EVENT_WAIT: {
+      // Event waits order timeline points only; recorded partitions carry their
+      // own entry/exit memory barriers. Passing NULL would force a redundant
+      // SYSTEM-scope flush+invalidate on every graph step.
+      static const iree_hal_barrier_list_t empty_list = {0};
+      static const iree_hal_queue_barriers_t empty_barriers = {
+          &empty_list,
+          &empty_list,
+      };
       status = iree_hal_queue_barrier(queue, wait_semaphores, signal_semaphores,
-                                      /*barriers=*/NULL,
+                                      &empty_barriers,
                                       IREE_HAL_QUEUE_BARRIER_FLAG_NONE);
       break;
+    }
     case IREE_HAL_STREAMING_GRAPH_BLOCK_TYPE_QUEUE_DISPATCH: {
       const iree_hal_streaming_graph_dispatch_block_attrs_t* dispatch =
           iree_hal_streaming_graph_block_dispatch(block);
@@ -860,6 +869,13 @@ static iree_status_t iree_hal_streaming_graph_exec_submit_blocks_locked(
       }
     }
   }
+  // Recorded command buffers own their own memory visibility; pure dependency
+  // join barrier blocks only order timeline points.
+  static const iree_hal_barrier_list_t empty_join_list = {0};
+  static const iree_hal_queue_barriers_t empty_join_barriers = {
+      &empty_join_list,
+      &empty_join_list,
+  };
   iree_status_t status = iree_ok_status();
   uint32_t block_index = 0;
   while (iree_status_is_ok(status) &&
@@ -867,7 +883,7 @@ static iree_status_t iree_hal_streaming_graph_exec_submit_blocks_locked(
     status = hrx_graph_blocks_submit_on_queues(
         &exec->recording.blocks, queue, workstream_queues,
         workstream_queue_count, values, external_wait_semaphores,
-        external_signal_semaphores, /*barriers=*/NULL, kernarg_binding_table,
+        external_signal_semaphores, &empty_join_barriers, kernarg_binding_table,
         &block_index);
     if (!iree_status_is_ok(status) ||
         block_index == exec->recording.blocks.count) {

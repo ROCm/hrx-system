@@ -184,9 +184,29 @@ static uint32_t hrx_graph_partition_end(const hrx_graph_analysis_t* analysis,
 
 // Splits a contiguous recordable range [range_start, range_end) (which may
 // contain folded EMPTY nodes) into one or more partitions. Deep forks (>= 2
-// independent branches where at least one branch has >= 3 recordable nodes)
-// split cleanly around fork roots and joins so parallel multi-kernel chains
-// execute concurrently on separate queues.
+// independent branches with >= 2 nodes each, where at least one branch has >= 3
+// recordable nodes with internal dependencies) split cleanly around fork roots
+// and joins so parallel multi-kernel chains execute concurrently on separate
+// queues without paying cross-queue semaphore overhead for single-node ops.
+static bool hrx_graph_has_deep_fork(uint32_t stream_count,
+                                    const uint32_t* stream_len,
+                                    const bool* stream_has_dep) {
+  if (stream_count < 2) {
+    return false;
+  }
+  bool has_deep = false;
+  uint32_t multi_node_streams = 0;
+  for (uint32_t k = 0; k < stream_count; ++k) {
+    if (stream_len[k] >= 2) {
+      ++multi_node_streams;
+    }
+    if (stream_has_dep[k] && stream_len[k] >= 3) {
+      has_deep = true;
+    }
+  }
+  return has_deep && multi_node_streams >= 2;
+}
+
 static iree_status_t hrx_graph_partition_recordable_range(
     hrx_graph_analysis_t* analysis, const uint32_t* ranks,
     uint32_t range_start, uint32_t range_end, iree_arena_allocator_t* arena,
@@ -321,16 +341,8 @@ static iree_status_t hrx_graph_partition_recordable_range(
       }
       if (is_empty) {
         if (iree_math_count_ones_u32(connected) > 1) {
-          bool has_deep_fork = false;
-          if (stream_count >= 2) {
-            for (uint32_t k = 0; k < stream_count; ++k) {
-              if (stream_has_dep[k] && stream_len[k] >= 3) {
-                has_deep_fork = true;
-                break;
-              }
-            }
-          }
-          if (has_deep_fork) {
+          if (hrx_graph_has_deep_fork(stream_count, stream_len,
+                                      stream_has_dep)) {
             p_end = pos;
             break;
           }
@@ -383,16 +395,7 @@ static iree_status_t hrx_graph_partition_recordable_range(
           break;
         }
       } else {
-        bool has_deep_fork = false;
-        if (stream_count >= 2) {
-          for (uint32_t k = 0; k < stream_count; ++k) {
-            if (stream_has_dep[k] && stream_len[k] >= 3) {
-              has_deep_fork = true;
-              break;
-            }
-          }
-        }
-        if (has_deep_fork) {
+        if (hrx_graph_has_deep_fork(stream_count, stream_len, stream_has_dep)) {
           p_end = pos;
           break;
         }
@@ -426,14 +429,7 @@ static iree_status_t hrx_graph_partition_recordable_range(
     if (stream_count == 0) {
       stream_count = 1;
     } else if (stream_count >= 2) {
-      bool has_deep_fork = false;
-      for (uint32_t k = 0; k < stream_count; ++k) {
-        if (stream_has_dep[k] && stream_len[k] >= 3) {
-          has_deep_fork = true;
-          break;
-        }
-      }
-      if (!has_deep_fork) {
+      if (!hrx_graph_has_deep_fork(stream_count, stream_len, stream_has_dep)) {
         for (uint32_t k = p_start; k < p_end; ++k) {
           assigned_stream[k - p_start] = 0;
         }
