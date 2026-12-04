@@ -21,6 +21,7 @@ class RuntimeBuildFileFunctions(
             **super()._declarative_load_bindings(),
             "select": self.select,
             "write_file": self._write_file,
+            "apply_runtime_target_policy": self.apply_runtime_target_policy,
         }
 
     def _custom_initialize(self):
@@ -65,6 +66,10 @@ class RuntimeBuildFileFunctions(
         ):
             kwargs["resource_group"] = policy.resource_group
         return kwargs
+
+    def apply_runtime_target_policy(self, kwargs, name=None):
+        del name
+        return self._apply_runtime_cmake_policy(kwargs)
 
     def iree_runtime_cc_library(self, deps=[], **kwargs):
         kwargs = self._apply_runtime_cmake_policy(kwargs)
