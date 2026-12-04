@@ -23,6 +23,7 @@ exports_files(
         "control_test.cc",
         "jit_module_test.cc",
         "jit_workspace_test.cc",
+        "peer_load_test.cc",
         "shared_jit_test.cc",
         "stage_set_test.cc",
         "stage_table_storage_benchmark.cc",
@@ -34,6 +35,9 @@ exports_files(
         "testdata/jit/preparation.loom",
         "testdata/jit/stage.loom",
         "testdata/jit/vm_helpers.loom",
+        "testdata/peer/kernels.loom",
+        "testdata/peer/model.loom",
+        "testdata/peer/prepare.loom",
     ],
     visibility = ["//visibility:public"],
 )

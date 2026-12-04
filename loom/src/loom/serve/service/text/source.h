@@ -16,6 +16,7 @@
 #include "loom/runtime/program/tokenizer_cache.h"
 #include "loom/serve/service/text/abi_v1.h"
 #include "loom/serve/service/text/model.h"
+#include "loom/serve/service/text/nonspecial_tokens.h"
 #include "loom/serve/service/text/storage.h"
 #include "loomc/target.h"
 
@@ -57,6 +58,8 @@ typedef struct loom_serve_text_source_t {
   iree_vm_buffer_t* terminal_marker;
   // Source terminal marker resolved once against the tokenizer.
   int32_t eos_token;
+  // Special tokens decoded as text, resolved with the terminal marker.
+  loom_serve_text_nonspecial_tokens_t nonspecial_tokens;
   // Effective prefill capacity selected by source preparation.
   iree_host_size_t prefill_capacity;
   // Leading direct-row stages sharing one immutable parameter placement.
@@ -90,9 +93,11 @@ iree_status_t loom_serve_text_source_compile_control(
     loom_serve_text_source_t* source);
 
 // Resolves source terminal semantics after the model owner joins tokenizer
-// construction and transfers the tokenizer into source. No device work occurs.
+// construction and transfers the tokenizer into source. The JSON array
+// nonspecial_tokens, or empty for none, names the special tokens kept in
+// decoded text; unknown names fail. No device work occurs.
 iree_status_t loom_serve_text_source_resolve_tokenizer(
-    loom_serve_text_source_t* source);
+    loom_serve_text_source_t* source, iree_string_view_t nonspecial_tokens);
 
 // Releases partial or complete construction after all native model/program
 // consumers have retired. Storage returned by initialize has its own owner.

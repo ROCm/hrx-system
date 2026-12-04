@@ -10,6 +10,7 @@
 #include "loom/runtime/device/pool.h"
 #include "loom/runtime/program/sources.h"
 #include "loom/runtime/program/variant_pool.h"
+#include "loom/runtime/storage/snapshot.h"
 #include "loom/service/kind.h"
 
 #ifdef __cplusplus
@@ -36,11 +37,19 @@ typedef struct loom_serve_finite_component_configuration_t {
   loom_runtime_variant_cache_options_t specialization_cache;
 } loom_serve_finite_component_configuration_t;
 
+// Share of host memory parked K/V may occupy before the oldest parks move to
+// the spill directory, when spill_ram_percent is not authored.
+#define LOOM_SERVE_TEXT_SPILL_RAM_PERCENT_DEFAULT 25
+
 typedef struct loom_serve_text_configuration_t {
   // Owned checkpoint file path.
   iree_string_view_t weights;
   // Owned tokenizer JSON file path; empty for known-token sequence models.
   iree_string_view_t tokenizer;
+  // Owned JSON array of tokenizer-special tokens that decoded output keeps as
+  // text, such as chat message markers; empty for none. Resolved against the
+  // tokenizer vocabulary when the model links.
+  iree_string_view_t nonspecial_tokens;
   // Optional finite image component, prepared by media demand or explicit
   // component activation, independently of primary text preparation.
   loom_serve_finite_component_configuration_t image;
@@ -63,6 +72,17 @@ typedef struct loom_serve_text_configuration_t {
   // Shared intermediate prefixes; zero disables and IREE_HOST_SIZE_MAX
   // requests automatic sizing, independently of the detached-history cache.
   iree_host_size_t prefix_cache_capacity;
+  // Owned existing writable directory for parked K/V files, or empty to keep
+  // every parked snapshot in host memory. Each process serving the same
+  // deployment name and shard needs its own directory.
+  iree_string_view_t spill_directory;
+  // Percent of host memory (0-100) parked K/V may occupy in RAM before the
+  // oldest parks are written to spill_directory. Ignored when
+  // spill_ram_bytes_set.
+  iree_host_size_t spill_ram_percent;
+  // Explicit RAM budget in bytes; overrides spill_ram_percent when set.
+  uint64_t spill_ram_bytes;
+  bool spill_ram_bytes_set;
   // Soft additional initial storage target for automatic counts, in bytes.
   // IREE_HOST_SIZE_MAX selects the default from the configured device budget.
   // Zero disables automatic counts without altering explicit endpoint counts.
@@ -110,6 +130,40 @@ typedef struct loom_serve_model_configuration_t {
   iree_string_view_t pool;
   // Resolved storage owner ordinal, assigned once by registry admission.
   iree_host_size_t pool_index;
+  // Owned machine-local key of the shard set holding this ring's exchange
+  // regions, or empty to hold them in the storage owner above.
+  //
+  // The two sets answer opposite questions and sizing them together is what
+  // forces an impossible configuration. A card's bulk - weights, caches,
+  // workspace - is read only by the card that owns it, while the partial a
+  // shard publishes is read by its successor across the link. Peer visibility
+  // is a property of the allocating scope, not of the read, so a pool whose
+  // devices list a peer is bound into that peer's address space in whole:
+  // every byte of it, not the bytes a peer touches. Naming one pool for both
+  // therefore makes the entire model bulk peer-visible to buy a peer read of
+  // tens of megabytes, and a peer binding is charged against the importing
+  // card's aperture rather than its device memory. On a machine whose aperture
+  // is half of host RAM, a model that fits device memory twice over does not
+  // fit, and the import fails as RESOURCE_EXHAUSTED on a card that has already
+  // uploaded its weights. Separating them lets the storage owner name one card
+  // and stay local while only the small exchange set spans the ring.
+  //
+  // Keyed '<prefix>.<index>' like the storage set, because each region has to
+  // live in its own publisher's memory for a successor's read to cross the
+  // link at all. Empty is the whole of the compatibility contract: the ring
+  // then resolves its exchange set from pool above and behaves as it did
+  // before this field existed.
+  iree_string_view_t ring_pool;
+  // Tensor-parallel card count this deployment is one shard of. Zero and one
+  // both describe a whole-model deployment and leave every sharded code path
+  // inert. Not a device or pool selector: the shards of one model are separate
+  // deployments, each naming its own device and storage owner.
+  iree_host_size_t shard_count;
+  // Zero-based index of the shard this deployment computes, below shard_count.
+  iree_host_size_t shard_index;
+  // Deployment assertion that its sampling decomposes over a vocabulary split.
+  // Absent is false, and false keeps the output head whole on every card.
+  bool sampling_decomposable;
   // Owned program paths, provider array/strings, local directory base, and
   // retained source package when registration supplied one.
   loom_runtime_sources_t sources;
@@ -153,6 +207,22 @@ typedef struct loom_serve_model_configuration_t {
 // Unknown, duplicate, wrong-kind and invalid fields reject before any model
 // I/O. Admission defaults to "open"; "drained" defers preparation. Device
 // selection is an application device key; membership is resolved separately.
+// sampling_decomposable is 0 or 1 and requires shards. It asserts that this
+// deployment only ever samples in modes whose result survives a vocabulary
+// split, which lets a sharded source slice its output head. Omission is the
+// safe default and is not published at all.
+// shards and shard declare a tensor-parallel identity: shards is the total
+// card count and shard this deployment's zero-based index below it. Declaring
+// shard requires shards, and omitting both is a whole-model deployment. The
+// identity is published to the source prepare program as the reserved
+// 'loom.shards' and 'loom.shard' members of its options object, so a
+// deployment that also authors those keys is rejected - whether or not it
+// declared shards, since authoring them without shards would hand the model
+// program a ring the service never built. A count the model program does not
+// implement is diagnosed by that program, not here.
+// ring_pool optionally names a second shard set holding only the ring's
+// exchange regions, keyed like pool and requiring shards. Omitting it keeps
+// those regions in pool, exactly as before the field existed.
 // document_directory supplies the local base for file input; a relative
 // base_directory resolves within it. HTTP passes an empty document directory:
 // relative filesystem references then require an explicit absolute base.
@@ -203,6 +273,17 @@ iree_status_t loom_serve_model_configuration_resolve_pool(
     const loom_serve_model_configuration_t* model, iree_host_size_t pool_count,
     const loom_runtime_pool_binding_t* pools, iree_host_size_t device_index,
     iree_host_size_t* out_pool_index);
+
+// Resolves a text deployment's spill settings into the options of its snapshot
+// store. Without spill_directory the result is empty and nothing is checked.
+// Otherwise requires the directory to exist and be writable, and sets the RAM
+// budget to spill_ram_bytes when authored, else spill_ram_percent of
+// host_memory_bytes, which the caller reads from the operating system once and
+// may leave zero when spill_ram_bytes is authored. Call at registration.
+iree_status_t loom_serve_text_configuration_resolve_spill(
+    const loom_serve_text_configuration_t* text, iree_string_view_t name,
+    iree_host_size_t shard_index, uint64_t host_memory_bytes,
+    loom_runtime_snapshot_store_options_t* out_options);
 
 #ifdef __cplusplus
 }  // extern "C"

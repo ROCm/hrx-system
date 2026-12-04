@@ -794,6 +794,7 @@ loom_cc_library(
         ":capture",
         ":chat",
         ":epoch_upload",
+        ":nonspecial_tokens",
         ":storage",
         ":storage_bounds",
         ":tool_xml",
@@ -840,6 +841,29 @@ loom_cc_library(
         "//runtime/src/iree/tokenizer",
         "//runtime/src/iree/tokenizer/vocab",
         "//runtime/src/iree/vm",
+    ],
+)
+
+loom_cc_library(
+    name = "nonspecial_tokens",
+    srcs = ["nonspecial_tokens.c"],
+    hdrs = ["nonspecial_tokens.h"],
+    deps = [
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/base/internal:json",
+        "//runtime/src/iree/tokenizer",
+        "//runtime/src/iree/tokenizer/vocab",
+    ],
+)
+
+loom_cc_test(
+    name = "nonspecial_tokens_test",
+    srcs = ["nonspecial_tokens_test.cc"],
+    deps = [
+        ":nonspecial_tokens",
+        "//runtime/src/iree/testing:gtest",
+        "//runtime/src/iree/testing:gtest_main",
+        "//runtime/src/iree/tokenizer/format/huggingface:tokenizer_json",
     ],
 )
 
@@ -961,6 +985,54 @@ loom_cc_library(
 )
 
 loom_cc_library(
+    name = "shard",
+    hdrs = ["shard.h"],
+    deps = [
+        "//runtime/src/iree/base",
+    ],
+)
+
+loom_cc_library(
+    name = "mirror",
+    srcs = ["mirror.c"],
+    hdrs = ["mirror.h"],
+    visibility = ["//visibility:private"],
+    deps = [
+        ":chat",
+        ":consumer",
+        "//runtime/src/iree/base",
+    ],
+)
+
+loom_cc_library(
+    name = "ring_control",
+    srcs = ["ring_control.c"],
+    hdrs = ["ring_control.h"],
+    visibility = ["//visibility:private"],
+    deps = [
+        ":checkpoint_control",
+        ":shard",
+        ":telemetry",
+        "//runtime/src/iree/base",
+    ],
+)
+
+loom_cc_test(
+    name = "ring_control_test",
+    srcs = ["ring_control_test.cc"],
+    deps = [
+        ":checkpoint_control",
+        ":ring_control",
+        ":shard",
+        ":telemetry",
+        "//loom/src/loom/service/telemetry:record",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/testing:gtest",
+        "//runtime/src/iree/testing:gtest_main",
+    ],
+)
+
+loom_cc_library(
     name = "stream",
     srcs = ["stream.c"],
     hdrs = ["stream.h"],
@@ -993,7 +1065,9 @@ loom_cc_library(
         ":consumer",
         ":media_projector",
         ":model",
+        ":nonspecial_tokens",
         ":sequence",
+        ":shard",
         "//loom/src/loom/runtime/host:clock",
         "//loom/src/loom/service:inspection",
         "//loom/src/loom/service/telemetry:record",
@@ -1270,6 +1344,7 @@ loom_cc_library(
         ":pending_continuation",
         ":schedule",
         ":sequence",
+        ":shard",
         ":telemetry",
         "//loom/src/loom/runtime/telemetry:stream",
         "//loom/src/loom/service/telemetry:record",
@@ -1283,6 +1358,7 @@ loom_cc_library(
     hdrs = ["pending_queue.h"],
     visibility = ["//visibility:private"],
     deps = [
+        ":mirror",
         ":admission",
         ":chat",
         ":checkpoint_registry",
@@ -1296,6 +1372,7 @@ loom_cc_library(
         ":sequence",
         ":session",
         ":session_cache",
+        ":shard",
         ":telemetry",
         "//loom/src/loom/runtime/parameter:residency",
         "//loom/src/loom/runtime/telemetry:stream",
@@ -1347,6 +1424,7 @@ loom_cc_library(
         ":input",
         ":input_count",
         ":media_projector",
+        ":mirror",
         ":model",
         ":packing",
         ":pending_continuation",
@@ -1354,9 +1432,11 @@ loom_cc_library(
         ":pending_request",
         ":prefix_cache",
         ":reconfiguration",
+        ":ring_control",
         ":sequence",
         ":session",
         ":session_cache",
+        ":shard",
         ":stream",
         ":telemetry",
         "//loom/src/loom/runtime:wake",
