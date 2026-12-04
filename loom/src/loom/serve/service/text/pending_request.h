@@ -46,6 +46,10 @@ typedef struct loom_serve_text_pending_request_t {
   iree_duration_t prepare_duration;
   // Validated local session key borrowing immutable consumer input.
   iree_string_view_t name;
+  // Name the service gives an untagged conversation, which name then views,
+  // so that its history can be detached, parked and found again by transcript.
+  // It starts with '~', which no client session name can.
+  char anonymous[33];
   // Borrowed explicit endpoint through admission or queue cancellation.
   loom_serve_text_checkpoint_entry_t* checkpoint;
   // Identity and time retained through rejection, cancellation or admission.

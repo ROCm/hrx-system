@@ -187,6 +187,28 @@ TEST_F(SmallCacheParkingTextServiceTest,
   }
 }
 
+TEST_F(SmallCacheParkingTextServiceTest,
+       UntaggedConversationsAreParkedAndFoundAgainByTheirHistory) {
+  Start();
+  std::vector<std::string> replies;
+  for (size_t i = 0; i < kSessions; ++i) {
+    replies.push_back(Content(Read(Send(Request(Message("user", "abxa"), 2)))));
+    EXPECT_EQ(replies.back(), Oracle::Complete("abxa", 2));
+  }
+  ASSERT_GT(ParkedBytes(), 0u);
+  for (size_t i = 0; i < replies.size(); ++i) {
+    const auto response = Read(Send(
+        Request(Message("user", "abxa") + "," +
+                    Message("assistant", replies[i]) + "," +
+                    Message("user", "b"),
+                2)));
+    EXPECT_EQ(Content(response),
+              Oracle::Complete("abxa" + replies[i] + "#b", 2));
+    EXPECT_NE(response.find(R"("cached_tokens":5})"), std::string::npos)
+        << "conversation " << i << ": " << response;
+  }
+}
+
 class OtherPrefixParkingTextServiceTest
     : public SmallCacheParkingTextServiceTest {
  protected:

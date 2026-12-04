@@ -860,6 +860,93 @@ static iree_status_t loom_serve_text_reject_prepared(
   return status;
 }
 
+static bool loom_serve_text_name_in_use(
+    loom_serve_text_service_t* service,
+    const loom_serve_text_pending_request_t* pending, iree_string_view_t name) {
+  for (iree_host_size_t i = 0; i < service->row_count; ++i) {
+    const loom_serve_text_session_t* session = service->sessions[i];
+    if ((session->request.consumer.self || session->preparing) &&
+        iree_string_view_equal(name,
+                               iree_make_cstring_view(session->lifetime.name))) {
+      return true;
+    }
+  }
+  for (iree_host_size_t i = 0; i < service->pending.count; ++i) {
+    const loom_serve_text_pending_request_t* other = service->pending.values[i];
+    if (other != pending && iree_string_view_equal(name, other->name)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+static void loom_serve_text_consider_history(
+    loom_serve_text_service_t* service,
+    const loom_serve_text_pending_request_t* pending, const char* name,
+    const loom_serve_text_chat_completion_t* completion, const char** best,
+    iree_host_size_t* best_length) {
+  if (name[0] != '~' || !completion->storage || !completion->reusable ||
+      (*best && completion->transcript.size <= *best_length) ||
+      !loom_serve_text_chat_completion_is_prefix(completion, &pending->chat) ||
+      loom_serve_text_name_in_use(service, pending,
+                                  iree_make_cstring_view(name))) {
+    return;
+  }
+  *best = name;
+  *best_length = completion->transcript.size;
+}
+
+// With parking, an untagged chat takes a name of its own so that its history
+// can leave its row like a named one. A returning chat takes the name of the
+// longest idle history it extends - in a row, the detached cache or parked -
+// and reports true, since it was prepared without that history.
+static bool loom_serve_text_name_untagged(
+    loom_serve_text_service_t* service,
+    loom_serve_text_pending_request_t* pending) {
+  if (!service->eviction.capacity || pending->name.size ||
+      pending->checkpoint || !pending->chat.policy ||
+      service->scheduling.model_mode == LOOM_SERVE_TEXT_MODE_ENCODE) {
+    return false;
+  }
+  const char* best = NULL;
+  iree_host_size_t best_length = 0;
+  for (iree_host_size_t i = 0; i < service->row_count; ++i) {
+    const loom_serve_text_session_t* session = service->sessions[i];
+    if (!session->request.consumer.self) {
+      loom_serve_text_consider_history(service, pending, session->lifetime.name,
+                                       &session->completion, &best,
+                                       &best_length);
+    }
+  }
+  for (iree_host_size_t i = 0; i < service->cache.entry_extent; ++i) {
+    const loom_serve_text_session_cache_entry_t* entry =
+        &service->cache.entries[i];
+    if (entry->endpoint.state && entry->lifetime.id) {
+      loom_serve_text_consider_history(service, pending, entry->lifetime.name,
+                                       &entry->endpoint.completion, &best,
+                                       &best_length);
+    }
+  }
+  for (const loom_serve_text_parked_t* parked = service->parked.first; parked;
+       parked = parked->next) {
+    loom_serve_text_consider_history(service, pending, parked->lifetime.name,
+                                     &parked->endpoint.completion, &best,
+                                     &best_length);
+  }
+  if (best) {
+    iree_string_view_t view = iree_make_cstring_view(best);
+    view.size = iree_min(view.size, sizeof(pending->anonymous) - 1);
+    memcpy(pending->anonymous, view.data, view.size);
+    pending->anonymous[view.size] = 0;
+  } else {
+    snprintf(pending->anonymous, sizeof(pending->anonymous), "~%" PRIx64,
+             pending->ring_sequence ? pending->ring_sequence
+                                    : pending->receipt.serial);
+  }
+  pending->name = iree_make_cstring_view(pending->anonymous);
+  return best != NULL;
+}
+
 iree_status_t loom_serve_text_complete_preparation(
     loom_serve_text_service_t* service, loom_runtime_service_flags_t flags,
     iree_status_t status) {
@@ -891,6 +978,11 @@ iree_status_t loom_serve_text_complete_preparation(
   }
   if (cancelled) {
     loom_serve_text_pending_cancel(service, index);
+  } else if (loom_serve_text_name_untagged(service, pending)) {
+    // Its history waits elsewhere; prepare again against that history.
+    loom_runtime_residency_cancel_admission(
+        loom_serve_text_model_residency(service->model));
+    memset(&service->pending.prepared, 0, sizeof(service->pending.prepared));
   } else {
     service->pending.prepared.session =
         service->pending.prepared.resolved_session;
