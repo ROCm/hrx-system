@@ -15,6 +15,7 @@
 #include "loom/serve/service/endpoint.h"
 #include "loom/serve/service/speech/checkpoint.h"
 #include "loom/serve/service/speech/http.h"
+#include "loom/serve/service/speech/playback.h"
 #include "loom/serve/service/speech/stream.h"
 #include "loom/serve/service/speech/voice_http.h"
 #include "loom/serve/service/speech/voice_registry.h"
@@ -41,8 +42,9 @@ typedef struct loom_serve_speech_job_t {
 
   // Completed model units, independently of waveform block count.
   uint64_t completed_parts;
-  // At least one nonempty waveform block has reached the consumer.
-  bool output_published;
+  // Earliest time published PCM can run out at its native playback rate.
+  // Zero until the first waveform block reaches the consumer.
+  iree_time_t playable_until;
 } loom_serve_speech_job_t;
 
 typedef struct loom_serve_speech_pending_t {
@@ -81,8 +83,8 @@ typedef struct loom_serve_speech_row_t {
   void* invocation;
   // CPU-published EOF for the current encoded block.
   bool last_block;
-  // The encoded block contains waveform frames, not only source progress.
-  bool has_audio;
+  // Waveform frames in the encoded block, applied once on publication.
+  iree_host_size_t block_frames;
   // Request-local source/output error retained through asynchronous release.
   // A CPU writer is joined before the owner reads this status.
   iree_status_t status;
@@ -349,7 +351,7 @@ static iree_status_t loom_serve_speech_cpu_run(
     if (iree_status_is_ok(row->status)) {
       row->status = row->consumer.encode(row->consumer.self, &block);
       row->last_block = block.complete;
-      row->has_audio = block.frame_count != 0;
+      row->block_frames = block.frame_count;
     }
     row->outcome = LOOM_SERVICE_TELEMETRY_FAILED;
   }
@@ -480,7 +482,7 @@ static void loom_serve_speech_finish(loom_serve_speech_service_t* service,
   row->invocation = NULL;
   row->phase = SPEECH_ROW_EMPTY;
   row->last_block = false;
-  row->has_audio = false;
+  row->block_frames = 0;
   if (service->admission == row) {
     service->admission = NULL;
   }
@@ -736,11 +738,15 @@ static void loom_serve_speech_deliver(loom_serve_speech_service_t* service,
     } else if (!iree_status_is_ok(status)) {
       service->status = status;
     } else if (published) {
-      if (row->has_audio && !row->job.output_published) {
-        loom_service_telemetry_latency_publish_output(
-            &service->telemetry.latency, service->telemetry.stream, row->job.id,
-            row->job.arrival_time);
-        row->job.output_published = true;
+      if (row->block_frames) {
+        if (!row->job.playable_until) {
+          loom_service_telemetry_latency_publish_output(
+              &service->telemetry.latency, service->telemetry.stream,
+              row->job.id, row->job.arrival_time);
+        }
+        row->job.playable_until = loom_serve_speech_playback_extend(
+            row->job.playable_until, iree_time_now(), row->block_frames,
+            service->generator.format.sample_rate);
       }
       row->phase = row->last_block ? SPEECH_ROW_COMPLETE : SPEECH_ROW_READY;
       *progress = true;
@@ -1267,6 +1273,8 @@ static void loom_serve_speech_schedule(loom_serve_speech_service_t* service,
     }
   }
   loom_serve_speech_row_t* queued = NULL;
+  loom_serve_speech_playback_order_t order =
+      loom_serve_speech_playback_order_empty();
   service->batch.count = 0;
   for (iree_host_size_t i = 0; i < service->generator.request_capacity; ++i) {
     const iree_host_size_t index =
@@ -1278,6 +1286,9 @@ static void loom_serve_speech_schedule(loom_serve_speech_service_t* service,
     }
     if (row->phase == SPEECH_ROW_READY && !row->cancelled &&
         row->consumer.can_write(row->consumer.self)) {
+      loom_serve_speech_playback_order_include(&order, service->batch.count,
+                                               row->job.uploading,
+                                               row->job.playable_until);
       service->batch.rows[service->batch.count++] = row;
     }
   }
@@ -1287,6 +1298,15 @@ static void loom_serve_speech_schedule(loom_serve_speech_service_t* service,
     loom_serve_speech_start(service, queued);
     *progress = true;
   } else if (service->batch.count) {
+    const iree_host_size_t first =
+        service->batch.count > 1
+            ? loom_serve_speech_playback_order_first(order, iree_time_now())
+            : 0;
+    if (first) {
+      loom_serve_speech_row_t* row = service->batch.rows[first];
+      service->batch.rows[first] = service->batch.rows[0];
+      service->batch.rows[0] = row;
+    }
     loom_serve_speech_schedule_cpu(service, SPEECH_PHASE_PREPARING_BATCH);
     *progress = true;
   }

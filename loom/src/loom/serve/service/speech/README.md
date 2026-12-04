@@ -123,6 +123,13 @@ capacity permit a cohort. Source owns phase and shape compatibility; differing
 request progress alone need not separate requests. `prepare_batch` packs the
 selected work while retaining its resident-row mapping.
 
+A synthesis waiting for first audio can lead the next batch while every
+writable speaking peer still has PCM available at its native playback rate.
+The service estimates that interval from the samples it has published to
+each consumer. When a peer runs out of audio, or an enrollment is ready,
+normal round-robin ordering resumes. This scheduling decision changes which
+stage leads. Every ready request with compatible work can still join it.
+
 `generate` executes the batch. After retirement, `complete` runs for every
 original batch ordinal, including phases without audio or readback. It returns
 an absolute frame position, byte range, live frame count and EOF. Zero frames

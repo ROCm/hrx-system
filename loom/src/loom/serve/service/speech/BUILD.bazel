@@ -310,6 +310,26 @@ loom_cc_test(
 )
 
 loom_cc_library(
+    name = "playback",
+    srcs = ["playback.c"],
+    hdrs = ["playback.h"],
+    deps = [
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/base/internal",
+    ],
+)
+
+loom_cc_test(
+    name = "playback_test",
+    srcs = ["playback_test.cc"],
+    deps = [
+        ":playback",
+        "//runtime/src/iree/testing:gtest",
+        "//runtime/src/iree/testing:gtest_main",
+    ],
+)
+
+loom_cc_library(
     name = "service",
     srcs = ["service.c"],
     hdrs = ["service.h"],
@@ -318,6 +338,7 @@ loom_cc_library(
         ":consumer",
         ":generator",
         ":http",
+        ":playback",
         ":request",
         ":stream",
         ":voice",
