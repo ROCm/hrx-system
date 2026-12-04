@@ -27,6 +27,11 @@ load(
     LIBAMDF_GPU_RESOURCE = "AMDGPU_RESOURCE",
 )
 load(
+    "//loom/requirements:defs.bzl",
+    "ARCH_AIE2P",
+    "ARTIFACT_AIE2P_ELF",
+)
+load(
     "//runtime/requirements:defs.bzl",
     "HAL_AMD",
     "HAL_AMD_GPU",
@@ -96,6 +101,11 @@ PACKAGE_POLICIES = [
         packages = ["runtime/src/iree/hal/driver/vulkan/cts/..."],
         run_requirements = [VULKAN_DEVICE_RESOURCE],
         resource_group = GPU_DEVICE_RESOURCE_GROUP,
+    ),
+    package_policy(
+        # Native XDNA test images are compiled from Loom sources.
+        packages = ["runtime/src/iree/hal/driver/amd/xdna/image/testdata"],
+        build_requirements = [ARCH_AIE2P, ARTIFACT_AIE2P_ELF],
     ),
     package_policy(
         packages = ["runtime/src/iree/hal/driver/webgpu/..."],
