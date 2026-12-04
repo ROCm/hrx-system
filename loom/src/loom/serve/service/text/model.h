@@ -16,10 +16,12 @@
 #include "loom/runtime/program/sources.h"
 #include "loom/runtime/program/variant_pool.h"
 #include "loom/runtime/storage/memory.h"
+#include "loom/runtime/storage/snapshot.h"
 #include "loom/serve/service/text/cache_policy.h"
 #include "loom/serve/service/text/capture.h"
 #include "loom/serve/service/text/chat.h"
 #include "loom/serve/service/text/media_input.h"
+#include "loom/serve/service/text/nonspecial_tokens.h"
 #include "loom/serve/service/text/warmup.h"
 #include "loom/service/text/schedule.h"
 #include "loomc/sanitizer.h"
@@ -127,6 +129,13 @@ typedef struct loom_serve_text_options_t {
   // geometry converts this byte bound to token positions without committing
   // backing. Nonzero is mutually exclusive with pool_capacity.
   uint64_t cache_limit_bytes;
+  // Fixed pool holding every mutable state allocation, apart from the pool
+  // holding weights and command workspace. NULL keeps state in that pool.
+  loom_runtime_pool_t* state_pool;
+  // Bytes of state_pool this model commits when it loads. The K/V page count
+  // is the largest whose state fits. Nonzero requires state_pool and is
+  // mutually exclusive with pool_capacity and cache_limit_bytes.
+  uint64_t state_bytes;
   // Maximum distinct rows in a submitted epoch. Zero reserves no epoch
   // storage for a model used exclusively through its isolated row entry points.
   iree_host_size_t span_capacity;
@@ -141,6 +150,9 @@ typedef struct loom_serve_text_options_t {
   iree_string_view_t weights_path;
   // Hugging Face tokenizer.json loaded once during creation.
   iree_string_view_t tokenizer_path;
+  // JSON array of tokens the tokenizer marks special that decoded output keeps
+  // as text, or empty for none. Each must exist in the tokenizer vocabulary.
+  iree_string_view_t nonspecial_tokens;
   // Initial addressable resident capacity, independent of the maximum spans per
   // epoch. Service demand grows it; source-visible identities fit a positive
   // i32.
@@ -155,7 +167,61 @@ typedef struct loom_serve_text_options_t {
   // Opaque bootstrap JSON object interpreted by source; empty means {}.
   // Borrowed through load completion, independently of per-request options.
   iree_string_view_t options;
+  // Tensor-parallel card count this residency computes one shard of. Zero and
+  // one both describe a whole-model residency, which allocates every declared
+  // root from its own storage owner exactly as an unsharded deployment does.
+  iree_host_size_t shards;
+  // Zero-based index of this residency's shard, below shards.
+  iree_host_size_t shard;
+  // Reserves this residency's three ring regions: the partial it publishes,
+  // the one it consumes, and the ring's ordering words. All three belong to the
+  // ring rather than to either shard's model, which is what removes the
+  // dependency between shards - a shard adopts them instead of allocating one
+  // and waiting for its peer to allocate the other.
+  //
+  // Called once, from a PREPARATION WORKER, as soon as the source's
+  // declarations exist. It must not be called from the serialized owner turn:
+  // reserving from a device pool submits a materialize transaction that needs
+  // device progress, and on the owner that is the very thread which would have
+  // had to make it. NULL leaves every root to this residency's own pool.
+  iree_status_t (*shard_regions)(void* user_data, iree_device_size_t extent,
+                                 iree_device_size_t alignment,
+                                 iree_hal_buffer_t** out_published,
+                                 iree_hal_buffer_t** out_consumed,
+                                 iree_hal_buffer_t** out_flags);
+  // Borrowed payload for the call above, outliving terminal advance.
+  void* shard_user_data;
+  // Two-tier home for parked row and checkpoint snapshots. An empty directory
+  // keeps every parked snapshot in host memory. Strings are borrowed through
+  // load completion; the store belongs to this model's shard alone.
+  loom_runtime_snapshot_store_options_t spill;
 } loom_serve_text_options_t;
+
+// Cold declaration ordinals a tensor-parallel text model program publishes, in
+// its own declaration order: its own partial first, then the one it consumes.
+// These name that declaration order, not a storage layout. A whole-model
+// program declares neither and they are never consulted.
+//
+// Both roots are ordinarily allocated from this residency's own storage owner
+// and a copy exchange moves each shard's published partial into its
+// successor's received root, which also supplies the ordering the consumer
+// waits on. The received root may instead be satisfied by the predecessor's
+// published region, which skips the copy and binds the peer's memory in the
+// consuming dispatch; the service adopts it in that case and allocates
+// nothing.
+enum {
+  // This shard's own partial, written here and consumed by the next shard.
+  LOOM_SERVE_TEXT_SHARD_PUBLISHED_ROOT = 0,
+  // The predecessor's partial, received by copy or adopted in place.
+  LOOM_SERVE_TEXT_SHARD_RECEIVED_ROOT = 1,
+  // The ring's whole flag reservation: one page-granular slot per shard, slot
+  // i at i * LOOM_RUNTIME_POOL_FLAG_STRIDE. A card publishes its readiness in
+  // its own slot and observes the slots it consumes from, so the ring
+  // direction stays a property of the model program rather than of the service
+  // that supplies the region. Writing another card's slot is a convention this
+  // binding cannot enforce, since a slot owns a whole page.
+  LOOM_SERVE_TEXT_SHARD_FLAG_ROOT = 2,
+};
 
 // Cold resolved cache counts retained independently of resident growth.
 loom_serve_text_cache_selection_t loom_serve_text_model_cache_selection(
@@ -246,6 +312,8 @@ typedef struct loom_serve_text_metrics_t {
 typedef struct loom_serve_text_pool_usage_t {
   // Number of positions in one indivisible cache page.
   iree_host_size_t block_size;
+  // Device bytes one cache page holds across every cache plane.
+  uint64_t page_bytes;
   // Total addressable positions in target and optional draft storage.
   iree_host_size_t capacity;
   // Positions in pages not owned by a row, checkpoint, prepared continuation,
@@ -419,6 +487,37 @@ void loom_serve_text_model_complete_resize(loom_serve_text_model_t* model);
 iree_host_size_t loom_serve_text_model_row_count(
     const loom_serve_text_model_t* model);
 
+// Borrowed cold shard root of a sharded residency, for the owner that builds
+// the ring from both of them. |ordinal| is one of the shard root ordinals
+// above. NULL until the model links its declared roots, for a residency that
+// is not sharded, and for a program that declared no such root.
+iree_hal_buffer_t* loom_serve_text_model_shard_root(
+    const loom_serve_text_model_t* model, iree_host_size_t ordinal);
+
+// Ring slots one fault read reports. A wider exchange is legal; its first
+// slots are reported and the published record stays a fixed extent.
+enum { LOOM_SERVE_TEXT_SHARD_FAULT_SLOTS = 8 };
+
+// Fault words of the ring's slots as the reduce left them.
+typedef struct loom_serve_text_shard_faults_t {
+  // Ring size, zero for a residency with no flag reservation to read.
+  iree_host_size_t shards;
+  // Slot this residency publishes its own words in.
+  iree_host_size_t shard;
+  // Slots read, bounded by LOOM_SERVE_TEXT_SHARD_FAULT_SLOTS.
+  iree_host_size_t count;
+  // Each slot's sticky fault code, which the ring never clears.
+  uint32_t sticky[LOOM_SERVE_TEXT_SHARD_FAULT_SLOTS];
+  // Each slot's fault flag for the last step that card ran.
+  uint32_t step[LOOM_SERVE_TEXT_SHARD_FAULT_SLOTS];
+} loom_serve_text_shard_faults_t;
+
+// Reads those words on the feedback branch and joins it, which orders the read
+// after accepted work without ordering later work behind it. A residency that
+// is not sharded reports no slots and submits nothing.
+iree_status_t loom_serve_text_model_read_shard_faults(
+    loom_serve_text_model_t* model, loom_serve_text_shard_faults_t* out_faults);
+
 // Owner-driven preparation on shared CPU/JIT workers and proactor waits.
 typedef struct loom_serve_text_load_t loom_serve_text_load_t;
 
@@ -553,10 +652,22 @@ loom_serve_text_row_t* loom_serve_text_model_row(loom_serve_text_model_t* model,
                                                  iree_host_size_t index);
 const iree_tokenizer_t* loom_serve_text_model_tokenizer(
     loom_serve_text_model_t* model);
+// Special tokens the tokenizer decodes as text, resolved once the tokenizer is
+// linked and valid for generation models.
+const loom_serve_text_nonspecial_tokens_t*
+loom_serve_text_model_nonspecial_tokens(const loom_serve_text_model_t* model);
 // Borrowed source policy; uses the same serialized invocation as model work.
 const loom_serve_text_chat_policy_t* loom_serve_text_model_chat_policy(
     const loom_serve_text_model_t* model);
 iree_host_size_t loom_serve_text_model_context_capacity(
+    const loom_serve_text_model_t* model);
+
+// Shards this model is split across; one when unsharded.
+iree_host_size_t loom_serve_text_model_shards(
+    const loom_serve_text_model_t* model);
+
+// This model's index within its ring; zero when unsharded.
+iree_host_size_t loom_serve_text_model_shard(
     const loom_serve_text_model_t* model);
 
 // Prepared proposal count after each anchor; zero disables drafting.
@@ -569,6 +680,10 @@ iree_host_size_t loom_serve_text_model_checkpoint_capacity(
 // Copies logical page ownership at the single owner's completed-stage boundary,
 // separating consumed state from assigned request-completion capacity.
 loom_serve_text_pool_usage_t loom_serve_text_model_pool_usage(
+    const loom_serve_text_model_t* model);
+// Whether mutable state lives in the pool holding weights and workspace, where
+// reclaiming it can make room for them.
+bool loom_serve_text_model_state_shares_pool(
     const loom_serve_text_model_t* model);
 // Mutable virtual state only; immutable weights and shared workspace are
 // separate allocations. Fixed backing reports zero virtual-pool statistics.
@@ -588,6 +703,11 @@ iree_host_size_t loom_serve_text_row_pool_growth(
 // row's logical map; it belongs outside ordinary epoch scheduling.
 iree_host_size_t loom_serve_text_row_pool_reclaimable(
     const loom_serve_text_row_t* row);
+// Physical positions whose last owner is this endpoint, which a suspension
+// would release. Zero while suspended. Cold admission query walks the
+// endpoint's logical map.
+iree_host_size_t loom_serve_text_checkpoint_pool_reclaimable(
+    const loom_serve_text_checkpoint_t* checkpoint);
 // Source-declared maximum chunk accepted by row_prefill.
 iree_host_size_t loom_serve_text_model_prefill_capacity(
     const loom_serve_text_model_t* model);
@@ -743,9 +863,50 @@ void loom_serve_text_checkpoint_complete_suspend(
 iree_status_t loom_serve_text_checkpoint_suspend(
     loom_serve_text_checkpoint_t* checkpoint);
 
+// Starts making the host snapshot of a suspended endpoint resident without
+// waiting on its spill file; see loom_runtime_snapshot_prefetch. Reports a
+// resident or warm endpoint as resident.
+iree_status_t loom_serve_text_checkpoint_prefetch(
+    const loom_serve_text_checkpoint_t* checkpoint, bool* out_resident);
+
 // Retained host payload bytes, separate from device pool accounting. Warm
 // restore or release destroys the image. Resident endpoints report zero.
 iree_host_size_t loom_serve_text_checkpoint_suspended_bytes(
+    const loom_serve_text_checkpoint_t* checkpoint);
+
+// A suspended endpoint held by one owner, reduced to what waking it needs.
+typedef struct loom_serve_text_parked_state_t {
+  loom_runtime_snapshot_t* snapshot;
+  uint32_t position;
+  uint32_t source_position;
+  bool has_prediction;
+  int32_t token;
+} loom_serve_text_parked_state_t;
+
+// Reads what parking a suspended endpoint keeps, without changing it.
+void loom_serve_text_checkpoint_describe(
+    const loom_serve_text_checkpoint_t* checkpoint,
+    loom_serve_text_parked_state_t* out_parked);
+
+// Takes the snapshot out of a suspended endpoint and releases the endpoint
+// record. The caller owns the only reference.
+void loom_serve_text_checkpoint_detach(loom_serve_text_checkpoint_t* checkpoint,
+                                       loom_serve_text_parked_state_t* out_parked);
+
+// Gives a parked state a free endpoint record again, with one reference.
+// *out_checkpoint is NULL, and parked unchanged, when none is free.
+iree_status_t loom_serve_text_checkpoint_adopt(
+    loom_serve_text_model_t* model, loom_serve_text_parked_state_t* parked,
+    loom_serve_text_checkpoint_t** out_checkpoint);
+
+// Whether a suspended endpoint's snapshot currently lives in the spill
+// directory rather than host memory. Resident endpoints report false.
+bool loom_serve_text_checkpoint_is_spilled(
+    const loom_serve_text_checkpoint_t* checkpoint);
+
+// Handle owners of this endpoint. More than one means another cache, pin or
+// live branch retains the same native state.
+iree_host_size_t loom_serve_text_checkpoint_references(
     const loom_serve_text_checkpoint_t* checkpoint);
 
 // Total host snapshot payload across unique native endpoints, independent of
@@ -753,6 +914,22 @@ iree_host_size_t loom_serve_text_checkpoint_suspended_bytes(
 // the serialized completed-call boundary; walks the fixed endpoint table.
 iree_host_size_t loom_serve_text_model_checkpoint_suspended_bytes(
     const loom_serve_text_model_t* model);
+
+// Exact tier accounting of the parked snapshots of this model. Returns false
+// and zeroes the result when no spill directory is configured. Cold
+// observation query at the serialized completed-call boundary.
+bool loom_serve_text_model_spill_stats(
+    const loom_serve_text_model_t* model,
+    loom_runtime_snapshot_store_stats_t* out_stats);
+
+// Hands the caller the oldest parked snapshot a previous process left in the
+// spill directory, or NULL when none remain or there is no spill directory.
+loom_runtime_snapshot_t* loom_serve_text_model_recover_snapshot(
+    loom_serve_text_model_t* model);
+
+// Wakes |observer| as spill reads finish; no-op without a spill directory.
+void loom_serve_text_model_set_spill_observer(
+    loom_serve_text_model_t* model, loom_runtime_wake_callback_t observer);
 
 // Captures an idle row's retained private/target/draft state into one DRAM
 // image, then returns its physical block IDs. Host frontier, pending prediction

@@ -1306,6 +1306,17 @@ static iree_status_t iree_hal_amd_fabric_slab_pool_query(
     private_host_access =
         AMDF_MEMORY_MAP_FLAG_READ | AMDF_MEMORY_MAP_FLAG_WRITE;
   }
+  // Requested topology node, borrowed for the whole query; NULL for automatic.
+  const iree_hal_topology_node_t* const placement_node =
+      options->placement.mode == IREE_HAL_POOL_PLACEMENT_AUTOMATIC
+          ? NULL
+          : iree_hal_topology_node_at(iree_hal_device_group_topology(group),
+                                      options->placement.node);
+  // A pool pinned to a physical device has already excluded host storage, so
+  // no candidate can carry a host-coherent mapping policy there.
+  const bool device_placement =
+      placement_node != NULL &&
+      placement_node->kind == IREE_HAL_TOPOLOGY_NODE_KIND_PHYSICAL_DEVICE;
   const iree_hal_amd_fabric_memory_backend_t* owner = NULL;
   iree_hal_amd_fabric_asan_t* asan = NULL;
   iree_status_t status = iree_ok_status();
@@ -1454,13 +1465,20 @@ static iree_status_t iree_hal_amd_fabric_slab_pool_query(
         requirements->flags |= AMDF_MEMORY_FLAG_HOST_ADDRESS_IDENTITY;
         requires_host_address_identity = true;
       }
-      // Native SYSTEM atomic recipes participate in the shared host
-      // serialization domain. Qualify that mapping policy before querying
-      // operations; an ordinary coarse-grained mapping cannot supply it.
-      if (requested->atomics.queue.system_scope_32 ||
-          requested->atomics.queue.system_scope_64 ||
-          requested->atomics.program.system_scope_32 ||
-          requested->atomics.program.system_scope_64) {
+      // Native SYSTEM atomic recipes need a mapping policy that keeps no
+      // private cached copy of the cell. A host-coherent mapping supplies it
+      // and additionally places the cell in the shared host serialization
+      // domain. Qualify that policy before querying operations; an ordinary
+      // coarse-grained mapping cannot supply it. Device-pinned storage has no
+      // host-coherent route at all, so there an explicitly uncached mapping is
+      // the qualifying policy and the host domain is not on offer.
+      if ((requested->atomics.queue.system_scope_32 ||
+           requested->atomics.queue.system_scope_64 ||
+           requested->atomics.program.system_scope_32 ||
+           requested->atomics.program.system_scope_64) &&
+          !(device_placement &&
+            iree_any_bit_set(requested->requirements,
+                             IREE_HAL_POOL_ACCESS_REQUIRE_UNCACHED))) {
         requirements->flags |= AMDF_MEMORY_FLAG_HOST_COHERENT;
       }
       if ((!family->program_atomics &&
@@ -1631,11 +1649,7 @@ static iree_status_t iree_hal_amd_fabric_slab_pool_query(
       .group = group,
       .scope = scope,
       .options = options,
-      .placement_node =
-          options->placement.mode == IREE_HAL_POOL_PLACEMENT_AUTOMATIC
-              ? NULL
-              : iree_hal_topology_node_at(iree_hal_device_group_topology(group),
-                                          options->placement.node),
+      .placement_node = placement_node,
       .access_count = access_count,
       .accesses = accesses,
       .family_bindings = family_bindings,

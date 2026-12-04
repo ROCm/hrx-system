@@ -13,6 +13,7 @@
 #include "loom/serve/service/text/media_projector.h"
 #include "loom/serve/service/text/pending_continuation.h"
 #include "loom/serve/service/text/sequence.h"
+#include "loom/serve/service/text/shard.h"
 #include "loom/serve/service/text/telemetry.h"
 
 #ifdef __cplusplus
@@ -45,10 +46,24 @@ typedef struct loom_serve_text_pending_request_t {
   iree_duration_t prepare_duration;
   // Validated local session key borrowing immutable consumer input.
   iree_string_view_t name;
+  // Name the service gives an untagged conversation, which name then views,
+  // so that its history can be detached, parked and found again by transcript.
+  // It starts with '~', which no client session name can.
+  char anonymous[33];
   // Borrowed explicit endpoint through admission or queue cancellation.
   loom_serve_text_checkpoint_entry_t* checkpoint;
   // Identity and time retained through rejection, cancellation or admission.
   loom_serve_text_receipt_t receipt;
+  // Ring-wide logical identity, or zero for an unsharded deployment's request.
+  //
+  // The receipt serial above cannot serve: it is minted per deployment at
+  // arrival, so the same logical request carries a different serial on each
+  // shard and arrival order differs between endpoints. This one is minted once
+  // for the ring and copied into every shard's queue entry, which is what lets
+  // the shards agree on a row without asking the caller to pin one.
+  loom_serve_text_shard_sequence_t ring_sequence;
+  // Next ring-wide park decision this request asks for.
+  uint32_t park_round;
 } loom_serve_text_pending_request_t;
 
 // Tokenizes an already-rendered chat under an exclusive source invocation loan.

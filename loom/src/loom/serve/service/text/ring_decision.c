@@ -1,0 +1,108 @@
+// Copyright 2026 The IREE Authors
+//
+// Licensed under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+#include "loom/serve/service/text/ring_decision.h"
+
+#include <inttypes.h>
+#include <string.h>
+
+void loom_serve_text_ring_decisions_initialize(
+    loom_serve_text_ring_decisions_t* out_decisions) {
+  memset(out_decisions, 0, sizeof(*out_decisions));
+  iree_slim_mutex_initialize(&out_decisions->mutex);
+}
+
+void loom_serve_text_ring_decisions_deinitialize(
+    loom_serve_text_ring_decisions_t* decisions) {
+  iree_slim_mutex_deinitialize(&decisions->mutex);
+}
+
+iree_status_t loom_serve_text_ring_decisions_decide(
+    loom_serve_text_ring_decisions_t* decisions, iree_host_size_t shard_count,
+    loom_serve_text_shard_sequence_t sequence, uint32_t step,
+    iree_host_size_t shard_index,
+    const loom_serve_text_shard_decision_t* proposal,
+    loom_serve_text_shard_decision_t* out_decision) {
+  if (!sequence || shard_index >= shard_count || shard_count > 64) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "shard %" PRIhsz
+                            " cannot decide for request %" PRIu64,
+                            shard_index, sequence);
+  }
+  const uint64_t bit = UINT64_C(1) << shard_index;
+  iree_slim_mutex_lock(&decisions->mutex);
+  iree_host_size_t free_slot = IREE_ARRAYSIZE(decisions->records);
+  for (iree_host_size_t i = 0; i < IREE_ARRAYSIZE(decisions->records); ++i) {
+    if (decisions->records[i].sequence == sequence &&
+        decisions->records[i].step == step) {
+      *out_decision = decisions->records[i].decision;
+      decisions->records[i].readers |= bit;
+      iree_slim_mutex_unlock(&decisions->mutex);
+      return iree_ok_status();
+    }
+    if (!decisions->records[i].sequence &&
+        free_slot == IREE_ARRAYSIZE(decisions->records)) {
+      free_slot = i;
+    }
+  }
+  iree_status_t status = iree_ok_status();
+  *out_decision = *proposal;
+  if (free_slot == IREE_ARRAYSIZE(decisions->records)) {
+    status = iree_make_status(
+        IREE_STATUS_RESOURCE_EXHAUSTED,
+        "this ring already holds %d live decisions",
+        LOOM_SERVE_TEXT_RING_DECISION_CAPACITY);
+  } else if (shard_count > 1) {
+    decisions->records[free_slot].sequence = sequence;
+    decisions->records[free_slot].step = step;
+    decisions->records[free_slot].readers = bit;
+    decisions->records[free_slot].serial = ++decisions->next_serial;
+    decisions->records[free_slot].decision = *proposal;
+  }
+  iree_slim_mutex_unlock(&decisions->mutex);
+  return status;
+}
+
+bool loom_serve_text_ring_decisions_catch_up(
+    loom_serve_text_ring_decisions_t* decisions, iree_host_size_t shard_index,
+    loom_serve_text_shard_decision_t* out_decision) {
+  if (shard_index >= 64) {
+    return false;
+  }
+  const uint64_t bit = UINT64_C(1) << shard_index;
+  iree_slim_mutex_lock(&decisions->mutex);
+  iree_host_size_t oldest = IREE_ARRAYSIZE(decisions->records);
+  for (iree_host_size_t i = 0; i < IREE_ARRAYSIZE(decisions->records); ++i) {
+    if (decisions->records[i].sequence &&
+        !(decisions->records[i].readers & bit) &&
+        (oldest == IREE_ARRAYSIZE(decisions->records) ||
+         decisions->records[i].serial < decisions->records[oldest].serial)) {
+      oldest = i;
+    }
+  }
+  const bool found = oldest != IREE_ARRAYSIZE(decisions->records);
+  if (found) {
+    decisions->records[oldest].readers |= bit;
+    *out_decision = decisions->records[oldest].decision;
+  }
+  iree_slim_mutex_unlock(&decisions->mutex);
+  return found;
+}
+
+void loom_serve_text_ring_decisions_forget(
+    loom_serve_text_ring_decisions_t* decisions,
+    loom_serve_text_shard_sequence_t sequence) {
+  if (!sequence) {
+    return;
+  }
+  iree_slim_mutex_lock(&decisions->mutex);
+  for (iree_host_size_t i = 0; i < IREE_ARRAYSIZE(decisions->records); ++i) {
+    if (decisions->records[i].sequence == sequence) {
+      decisions->records[i].sequence = 0;
+    }
+  }
+  iree_slim_mutex_unlock(&decisions->mutex);
+}

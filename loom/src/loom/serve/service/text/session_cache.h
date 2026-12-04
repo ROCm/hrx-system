@@ -89,6 +89,34 @@ void loom_serve_text_session_cache_publish(
     loom_serve_text_session_cache_entry_t* entry,
     loom_serve_text_session_t* session);
 
+// The least recently active unborrowed published entry whose history is still
+// in device memory and owned by this entry alone, or NULL.
+loom_serve_text_session_cache_entry_t* loom_serve_text_session_cache_oldest_idle(
+    loom_serve_text_session_cache_t* cache,
+    const loom_serve_text_session_cache_entry_t* protected_entry);
+
+// The least recently active idle named history still in its execution row,
+// other than protected_row, or NULL.
+loom_serve_text_session_t* loom_serve_text_session_cache_oldest_row(
+    loom_serve_text_session_cache_t* cache, iree_host_size_t row_count,
+    loom_serve_text_session_t* const* rows,
+    const loom_serve_text_session_t* protected_row);
+
+// Moves an unborrowed entry's endpoint and lifetime out of the cache without
+// releasing either, freeing its record.
+void loom_serve_text_session_cache_take(
+    loom_serve_text_session_cache_t* cache,
+    loom_serve_text_session_cache_entry_t* entry,
+    loom_serve_text_checkpoint_entry_t* out_endpoint,
+    loom_serve_text_session_lifetime_t* out_lifetime);
+
+// Moves an endpoint and lifetime into a free record within the configured
+// bound and returns it, or NULL when the cache is full.
+loom_serve_text_session_cache_entry_t* loom_serve_text_session_cache_insert(
+    loom_serve_text_session_cache_t* cache,
+    loom_serve_text_checkpoint_entry_t* endpoint,
+    loom_serve_text_session_lifetime_t* lifetime);
+
 // Ends an unborrowed cached lifetime and releases its endpoint at a completed
 // model boundary. To resume instead, first move lifetime into the destination
 // row and zero the entry's lifetime; release then emits no session-end event.
@@ -98,7 +126,8 @@ void loom_serve_text_session_cache_release(
     loom_serve_text_telemetry_t* telemetry);
 
 // Releases the least-recent idle logical owner across resident rows and the
-// detached cache. Explicit checkpoint references survive. The caller excludes
+// detached cache. A parked detached history holds no device pages, so it is
+// never chosen. Explicit checkpoint references survive. The caller excludes
 // CPU/device borrowers and supplies its prepared continuation's protected row
 // and endpoint, if any. True requires a subsequent model trim; logical release
 // alone does not make physical backing available. No device work is submitted.

@@ -151,6 +151,32 @@ static int loom_serve_main_agents_markdown(void) {
              "and "
              "`base_directory`. Admission defaults to `open`; `drained` "
              "registers metadata without loading programs or weights.\n\n"
+             "A tensor-parallel model is several deployments of one "
+             "definition, "
+             "one per card. Each adds `shards` (the total card count) and "
+             "`shard` (its own zero-based index) beside its `device` and "
+             "`pool`; the pair reaches the source prepare program as the "
+             "`loom.shards` and `loom.shard` members of its options "
+             "object, which the program forwards to its stages. Omitting both "
+             "is a whole-model deployment and changes nothing. Shard storage "
+             "is ordinary pool placement: declare one pool per card with "
+             "`placement` naming that card, and list every participating card "
+             "in each pool's `devices` so a shard can read its peer's "
+             "published partial. Ordering a ring also needs a spare queue: a "
+             "card whose dispatch family provisions fewer than two queues has "
+             "no exchange lane, so do not narrow a device URI below "
+             "`queue_count=2`. A sharded deployment may add "
+             "`sampling_decomposable: 1` to assert that it only samples in "
+             "modes whose result survives a vocabulary split, which lets the "
+             "source slice its output head; omitting it keeps the head whole "
+             "and every sampling mode exact.\n\n"
+             "A multi-device machine also publishes a reserved "
+             "`loom.exchange` pool carrying the cards' cross-device ordering "
+             "words. It needs no declaration and holds a handful of pages. "
+             "Because it is fixed, unbudgeted storage it reports no retained "
+             "memory, so its `/v1/status` pool entry has no "
+             "`memory.retained` object: a client reading that endpoint must "
+             "tolerate its absence rather than assume every pool has one.\n\n"
              "A definition names its modality, preparation/control programs, "
              "source providers, assets and capacities. Program inputs may "
              "be `.loom` or `.loombc`. File-document paths use the document "
@@ -366,6 +392,7 @@ int loom_serve_main(int argc, char** argv,
   loom_serve_http_listener_t** listeners = NULL;
   loom_serve_signals_t* signals = NULL;
   loom_serve_registry_t* registry = NULL;
+  loom_serve_shard_ring_t* shard_ring = NULL;
   loom_serve_model_registration_options_t registration_options = {0};
   if (iree_status_is_ok(status)) {
     status = iree_allocator_malloc_array(
@@ -381,7 +408,15 @@ int loom_serve_main(int argc, char** argv,
         &profiling);
   }
   if (iree_status_is_ok(status)) {
+    // The ring outlives every deployment that joins it and borrows the group's
+    // ordering pool, so the application owns it rather than any registration.
+    status = loom_serve_shard_ring_allocate(
+        group, loom_serve_device_group_exchange_pool(group), host_allocator,
+        &shard_ring);
+  }
+  if (iree_status_is_ok(status)) {
     registration_options.device_group = group;
+    registration_options.shard_ring = shard_ring;
     registration_options.heartbeat_interval =
         (iree_duration_t)FLAG_heartbeat_ms * 1000000;
     status = loom_serve_registry_allocate(
@@ -454,6 +489,10 @@ int loom_serve_main(int argc, char** argv,
   // A failed platform release retains its parents until process exit. It does
   // not authorize destroying a shared device or invalidating borrowed names.
   if (!retained_resources) {
+    // The plan borrows every shard's regions and owns a spinning wait, so it
+    // is released once the registrations that joined it have retired and
+    // before the group owning its flag storage and queues.
+    loom_serve_shard_ring_free(shard_ring);
     status =
         iree_status_join(status, iree_hal_end_profiling_from_flags(profiling));
     iree_status_t group_status = loom_runtime_device_group_free(group);

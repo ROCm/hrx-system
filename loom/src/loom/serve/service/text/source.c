@@ -16,7 +16,7 @@
 #include "loomc/iree.h"
 
 iree_status_t loom_serve_text_source_resolve_tokenizer(
-    loom_serve_text_source_t* source) {
+    loom_serve_text_source_t* source, iree_string_view_t nonspecial_tokens) {
   iree_const_byte_span_t bytes;
   IREE_RETURN_IF_ERROR(iree_vm_buffer_map_read(
       source->terminal_marker, 0,
@@ -28,7 +28,9 @@ iree_status_t loom_serve_text_source_resolve_tokenizer(
     return iree_make_status(IREE_STATUS_NOT_FOUND,
                             "tokenizer has no source-declared terminal marker");
   }
-  return iree_ok_status();
+  return loom_serve_text_nonspecial_tokens_resolve(
+      loom_runtime_tokenizer_value(source->tokenizer), nonspecial_tokens,
+      source->host_allocator, &source->nonspecial_tokens);
 }
 
 // Bootstrap returns ordinary source-owned references. Its temporary program
@@ -251,6 +253,82 @@ static iree_status_t loom_serve_text_source_resolve_pool_capacity(
   return iree_ok_status();
 }
 
+static uint64_t loom_serve_text_storage_state_bytes(
+    const loom_serve_text_storage_t* storage) {
+  uint64_t bytes = 0;
+  for (iree_host_size_t i = 0; i < LOOM_SERVE_TEXT_STORAGE_ALLOCATION_COUNT;
+       ++i) {
+    const loom_serve_text_allocation_t* allocation = &storage->allocations[i];
+    bytes += iree_device_align(allocation->length,
+                               iree_max(allocation->alignment, 1));
+  }
+  return bytes;
+}
+
+// Sizes the K/V pages so that every state allocation fits the fixed region.
+// State grows linearly in pages; two probes give the per-page and fixed bytes.
+static iree_status_t loom_serve_text_source_resolve_state_capacity(
+    loom_serve_text_source_sizing_t* sizing,
+    iree_host_size_t checkpoint_capacity) {
+  loom_serve_text_options_t probe = *sizing->options;
+  probe.checkpoint_capacity = checkpoint_capacity;
+  probe.state_bytes = 0;
+  uint64_t pages[2] = {0};
+  uint64_t bytes[2] = {0};
+  iree_host_size_t block_size = 0;
+  for (iree_host_size_t i = 0; i < 2; ++i) {
+    probe.pool_capacity = probe.context_capacity * (i + 1);
+    IREE_RETURN_IF_ERROR(loom_serve_text_prepare(
+        sizing->module, sizing->source, &probe, sizing->storage));
+    block_size = sizing->storage->block_size;
+    pages[i] = probe.pool_capacity / block_size;
+    bytes[i] = loom_serve_text_storage_state_bytes(sizing->storage);
+    sizing->page_bytes = sizing->storage->page_bytes;
+    loom_serve_text_source_reset_candidate(sizing->source, sizing->storage);
+  }
+  const uint64_t limit_bytes = sizing->options->state_bytes;
+  const uint64_t page_stride =
+      bytes[1] > bytes[0]
+          ? iree_host_size_ceil_div(bytes[1] - bytes[0], pages[1] - pages[0])
+          : 0;
+  if (!page_stride || limit_bytes < bytes[0]) {
+    const uint64_t page_bytes = iree_min(bytes[0], pages[0] * page_stride);
+    return iree_make_status(
+        IREE_STATUS_RESOURCE_EXHAUSTED,
+        "state_pool of %" PRIu64 " bytes cannot hold one model context, which "
+        "needs %" PRIu64 " bytes of state: %" PRIu64 " for the K/V pages of "
+        "one context and %" PRIu64 " that does not grow with pages, which "
+        "includes recurrent state for %" PRIhsz " rows and %" PRIhsz
+        " checkpoint records",
+        limit_bytes, bytes[0], page_bytes, bytes[0] - page_bytes,
+        probe.row_count, checkpoint_capacity);
+  }
+  uint64_t page_count = iree_min(
+      pages[0] + (limit_bytes - bytes[0]) / page_stride, (uint64_t)UINT32_MAX);
+  // Some state grows faster than the probes show; shrink until it fits.
+  for (iree_host_size_t attempt = 0; page_count > pages[0]; ++attempt) {
+    uint64_t pool_capacity = 0;
+    if (!iree_checked_mul_u64(page_count, block_size, &pool_capacity) ||
+        pool_capacity > IREE_HOST_SIZE_MAX || pool_capacity > INT64_MAX) {
+      return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
+                              "source cache capacity is not representable");
+    }
+    probe.pool_capacity = (iree_host_size_t)pool_capacity;
+    IREE_RETURN_IF_ERROR(loom_serve_text_prepare(
+        sizing->module, sizing->source, &probe, sizing->storage));
+    const uint64_t total = loom_serve_text_storage_state_bytes(sizing->storage);
+    loom_serve_text_source_reset_candidate(sizing->source, sizing->storage);
+    if (total <= limit_bytes || attempt == 16) {
+      break;
+    }
+    const uint64_t scaled =
+        (uint64_t)((double)page_count * ((double)limit_bytes / (double)total));
+    page_count = iree_max(pages[0], scaled ? scaled - 1 : 0);
+  }
+  sizing->pool_capacity = (iree_host_size_t)(page_count * block_size);
+  return iree_ok_status();
+}
+
 static iree_status_t loom_serve_text_source_evaluate_cache(
     void* user_data, iree_host_size_t checkpoint_capacity,
     loom_serve_text_cache_cost_t* out_cost) {
@@ -262,11 +340,25 @@ static iree_status_t loom_serve_text_source_evaluate_cache(
     IREE_RETURN_IF_ERROR(loom_serve_text_source_resolve_pool_capacity(
         sizing, checkpoint_capacity));
   }
+  if (sizing->options->state_bytes) {
+    IREE_RETURN_IF_ERROR(loom_serve_text_source_resolve_state_capacity(
+        sizing, checkpoint_capacity));
+  }
   loom_serve_text_options_t options = *sizing->options;
   options.checkpoint_capacity = checkpoint_capacity;
   options.pool_capacity = sizing->pool_capacity;
+  options.state_bytes = 0;
   IREE_RETURN_IF_ERROR(
       loom_serve_text_prepare(sizing->module, source, &options, storage));
+  if (sizing->options->state_bytes &&
+      loom_serve_text_storage_state_bytes(storage) >
+          sizing->options->state_bytes) {
+    return iree_make_status(
+        IREE_STATUS_RESOURCE_EXHAUSTED,
+        "state of %" PRIu64 " bytes exceeds its %" PRIu64 "-byte state_pool",
+        loom_serve_text_storage_state_bytes(storage),
+        sizing->options->state_bytes);
+  }
   if (sizing->page_bytes && storage->page_bytes != sizing->page_bytes) {
     return iree_make_status(
         IREE_STATUS_INVALID_ARGUMENT,
@@ -393,6 +485,7 @@ void loom_serve_text_source_deinitialize(loom_serve_text_source_t* source) {
   iree_vm_buffer_release(source->control_state);
   iree_vm_buffer_release(source->options);
   loom_runtime_tokenizer_release(source->tokenizer);
+  loom_serve_text_nonspecial_tokens_deinitialize(&source->nonspecial_tokens);
   iree_vm_buffer_release(source->terminal_marker);
   loom_serve_text_v1_free(source->v1, source->host_allocator);
   iree_vm_environment_free(source->environment);

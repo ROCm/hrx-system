@@ -49,13 +49,14 @@ typedef struct loom_serve_device_configuration_fields_t {
   // Decoder owning storage for string values in one device or pool entry.
   loom_serve_device_configuration_parser_t* parser;
   // Decoded strings or raw JSON values; null data marks omission.
-  iree_string_view_t values[9];
+  iree_string_view_t values[10];
 } loom_serve_device_configuration_fields_t;
 
 static const char* const loom_serve_device_configuration_field_names[] = {
     "devices",           "pool_backing",      "weight_slab_bytes",
     "state_slab_bytes",  "memory_bytes",      "memory_prewarm_bytes",
-    "workspace_idle_ms", "parameter_idle_ms", "placement"};
+    "workspace_idle_ms", "parameter_idle_ms", "placement",
+    "uncached"};
 
 static iree_status_t loom_serve_device_configuration_field(
     void* self, iree_string_view_t key, iree_json_value_type_t type,
@@ -77,7 +78,9 @@ static iree_status_t loom_serve_device_configuration_field(
       (type == IREE_JSON_VALUE_TYPE_ARRAY && i == 0) ||
       (type == IREE_JSON_VALUE_TYPE_STRING && i > 0 && i < 6) ||
       (type == IREE_JSON_VALUE_TYPE_NUMBER && i >= 2 && i < 8) ||
-      (type == IREE_JSON_VALUE_TYPE_OBJECT && i == 8);
+      (type == IREE_JSON_VALUE_TYPE_OBJECT && i == 8) ||
+      (i == 9 && (type == IREE_JSON_VALUE_TYPE_TRUE ||
+                  type == IREE_JSON_VALUE_TYPE_FALSE));
   if (fields->values[i].data || !type_allowed) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "duplicate or wrongly typed pool field '%s'",
@@ -118,6 +121,14 @@ static iree_status_t loom_serve_device_configuration_name(
       return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                               "device and pool keys must be visible ASCII");
     }
+  }
+  // The application owns this key, and a pool published under it would be
+  // indistinguishable from the one cross-device ordering is reserved from.
+  if (iree_string_view_equal(*out_name,
+                             IREE_SV(LOOM_SERVE_DEVICE_EXCHANGE_POOL))) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "'%s' is reserved for cross-device ordering",
+                            LOOM_SERVE_DEVICE_EXCHANGE_POOL);
   }
   return iree_ok_status();
 }
@@ -337,6 +348,24 @@ static iree_status_t loom_serve_device_configuration_pool(
   options->state_slab_size = (iree_device_size_t)numbers[1];
   options->memory_limit = numbers[2];
   options->memory_prewarm_bytes = numbers[3];
+  if (fields.values[9].data) {
+    IREE_RETURN_IF_ERROR(
+        iree_json_parse_bool(fields.values[9], &options->uncached));
+  }
+  if (options->uncached && options->elastic) {
+    return iree_make_status(
+        IREE_STATUS_INVALID_ARGUMENT,
+        "pool '%.*s' is uncached and requires \"pool_backing\":\"fixed\"; "
+        "elastic backing cannot be uncached",
+        (int)pool.binding.name.size, pool.binding.name.data);
+  }
+  if (options->uncached && options->memory_limit) {
+    return iree_make_status(
+        IREE_STATUS_INVALID_ARGUMENT,
+        "pool '%.*s' is uncached and cannot set memory_bytes; uncached "
+        "backing takes no physical budget",
+        (int)pool.binding.name.size, pool.binding.name.data);
+  }
   IREE_RETURN_IF_ERROR(loom_runtime_pool_options_validate(options));
   IREE_RETURN_IF_ERROR(iree_allocator_realloc_array(
       configuration->host_allocator, index + 1, sizeof(*configuration->pools),
@@ -461,19 +490,26 @@ iree_status_t loom_serve_device_configuration_initialize_uri(
       iree_make_string_view(out_configuration->strings, uri.size);
   out_configuration->options[0].completion_wait_flags =
       IREE_ASYNC_WAIT_FLAG_ACTIVE;
-  iree_status_t status =
-      iree_allocator_malloc(host_allocator, sizeof(*out_configuration->pools),
-                            (void**)&out_configuration->pools);
+  iree_status_t status = iree_allocator_malloc_array(
+      host_allocator, 2, sizeof(*out_configuration->pools),
+      (void**)&out_configuration->pools);
   if (iree_status_is_ok(status)) {
-    status =
-        iree_allocator_malloc(host_allocator, sizeof(*out_configuration->idle),
-                              (void**)&out_configuration->idle);
+    status = iree_allocator_malloc_array(host_allocator, 2,
+                                         sizeof(*out_configuration->idle),
+                                         (void**)&out_configuration->idle);
   }
   if (iree_status_is_ok(status)) {
-    out_configuration->pool_count = 1;
+    out_configuration->pool_count = 2;
     out_configuration->pools[0] = (loom_serve_pool_configuration_t){
         .binding = {.name = IREE_SV("pool"), .device_mask = 1},
         .options = loom_serve_device_configuration_defaults(),
+    };
+    loom_runtime_pool_options_t state = loom_serve_device_configuration_defaults();
+    state.elastic = false;
+    state.memory_limit = LOOM_SERVE_DEVICE_CONFIGURATION_STATE_BYTES;
+    out_configuration->pools[1] = (loom_serve_pool_configuration_t){
+        .binding = {.name = IREE_SV("state"), .device_mask = 1},
+        .options = state,
     };
   } else {
     loom_serve_device_configuration_deinitialize(out_configuration);
@@ -497,6 +533,21 @@ iree_status_t loom_serve_device_configuration_set_wait_mode(
     configuration->options[i].completion_wait_flags = flags;
   }
   return iree_ok_status();
+}
+
+loom_runtime_pool_t* loom_serve_device_group_exchange_pool(
+    const loom_runtime_device_group_t* group) {
+  const loom_runtime_pool_binding_t* bindings =
+      loom_runtime_device_group_pool_bindings(group);
+  const iree_host_size_t count = loom_runtime_device_group_pool_count(group);
+  for (iree_host_size_t i = 0; i < count; ++i) {
+    if (iree_string_view_equal(bindings[i].name,
+                               IREE_SV(LOOM_SERVE_DEVICE_EXCHANGE_POOL))) {
+      return loom_runtime_device_group_pool_at(
+          (loom_runtime_device_group_t*)group, i);
+    }
+  }
+  return NULL;
 }
 
 void loom_serve_device_configuration_deinitialize(

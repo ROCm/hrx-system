@@ -8,6 +8,7 @@
 #define LOOM_RUNTIME_STORAGE_SNAPSHOT_H_
 
 #include "loom/runtime/execution/execution.h"
+#include "loom/runtime/wake.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -53,15 +54,160 @@ iree_status_t loom_runtime_snapshot_restore(
     iree_host_size_t buffer_count, iree_hal_buffer_t* const* buffers,
     iree_host_size_t range_count, const loom_runtime_snapshot_range_t* ranges);
 
-// Retained host payload bytes, excluding the small ownership header. Null is
-// accepted and reports zero; these bytes are not device pool commitment.
+// Logical payload bytes whether resident in host memory or spilled to a file.
+// Null is accepted and reports zero; these bytes are not device pool
+// commitment. A nonzero size is what marks a parked owner as suspended, so it
+// does not change when a snapshot moves between tiers.
 iree_host_size_t loom_runtime_snapshot_size(
     const loom_runtime_snapshot_t* snapshot);
 
+// Creates an owned, resident snapshot holding a copy of length bytes.
+iree_status_t loom_runtime_snapshot_create_from_bytes(
+    const uint8_t* data, iree_host_size_t length,
+    iree_allocator_t host_allocator, loom_runtime_snapshot_t** out_snapshot);
+
 // Releases caller ownership without waiting for queued captures or restores.
-// The host payload is freed after its final queue/caller reference. Accepts
-// NULL.
+// The host payload is freed after its final queue/caller reference. A tracked
+// snapshot leaves its store immediately, and its spill file is removed unless
+// it was persisted, even while queued restores still read the resident
+// payload. Accepts NULL.
 void loom_runtime_snapshot_release(loom_runtime_snapshot_t* snapshot);
+
+// Copies the owner's description of a snapshot that no store tracks yet. The
+// tag is written ahead of the payload, and a later process recovers it with
+// the file. Only tagged snapshots can be persisted.
+iree_status_t loom_runtime_snapshot_set_tag(loom_runtime_snapshot_t* snapshot,
+                                            iree_const_byte_span_t tag);
+
+// The tag of a snapshot, empty when it has none.
+iree_const_byte_span_t loom_runtime_snapshot_tag(
+    const loom_runtime_snapshot_t* snapshot);
+
+// Writes a tagged snapshot's file now if it is still in host memory, waiting
+// for queued file work first, and keeps the file when the snapshot is
+// released, for a later store of the same prefix, shard and identity to
+// recover. A snapshot that does not fit the disk budget, or was lost to it,
+// is not persisted. Blocks on the disk; for shutdown only.
+iree_status_t loom_runtime_snapshot_persist(loom_runtime_snapshot_t* snapshot);
+
+// Two-tier home for parked snapshots: host memory up to a byte budget, then
+// files in a spill directory up to a disk budget. A store belongs to one file
+// prefix and shard. Its operations are mutually exclusive, because a ring peer
+// verifies a resume from another shard's thread. Snapshots are moved to disk
+// strictly first-in-first-out by park order. A snapshot woken from disk
+// re-enters host memory as the newest park, as if freshly parked. When the
+// disk budget or the file system is full, the files of the oldest parks on
+// disk are removed first; their owners find them lost on wake. That is the
+// only place parked K/V is discarded.
+//
+// File writes and prefetch reads run on the store's own thread. The serialized
+// owner of a tensor-parallel ring must never wait on a disk: a peer card that
+// is already inside a forward pass waits for this one only up to a bound, and
+// past it the ring faults.
+typedef struct loom_runtime_snapshot_store_t loom_runtime_snapshot_store_t;
+
+typedef struct loom_runtime_snapshot_store_options_t {
+  // Existing writable directory; borrowed only during creation.
+  iree_string_view_t directory;
+  // File prefix and shard index, naming every file of this store. The store
+  // owns them exclusively and touches no other files.
+  iree_string_view_t prefix;
+  uint32_t shard;
+  // Program, weights and state layout the payloads belong to. Files of
+  // another identity are removed at creation.
+  uint64_t identity;
+  // Bytes of parked snapshots kept in host memory; zero spills every park.
+  uint64_t ram_budget_bytes;
+  // Bytes of files this store may keep on disk; zero is unbounded.
+  uint64_t disk_budget_bytes;
+  // Host memory the budget was derived from, for reporting only; zero when the
+  // budget was given in bytes.
+  uint64_t host_memory_bytes;
+} loom_runtime_snapshot_store_options_t;
+
+// Exact accounting of a store at one instant.
+typedef struct loom_runtime_snapshot_store_stats_t {
+  uint64_t ram_bytes;
+  uint64_t disk_bytes;
+  uint64_t ram_count;
+  uint64_t disk_count;
+  // Snapshots written to disk and read back since creation.
+  uint64_t spills;
+  uint64_t restores;
+  // Spills that failed and left the snapshot in host memory over budget.
+  uint64_t spill_failures;
+  // Files removed to fit the disk budget or a full file system.
+  uint64_t discards;
+  uint64_t ram_budget_bytes;
+  uint64_t disk_budget_bytes;
+  uint64_t host_memory_bytes;
+} loom_runtime_snapshot_store_stats_t;
+
+// Creates a store owning its prefix and shard in the directory and indexes
+// their files: complete files of the same identity become recoverable
+// snapshots on disk, counted against the disk budget; all others are removed.
+// Fails with ALREADY_EXISTS while another process owns the prefix and shard.
+iree_status_t loom_runtime_snapshot_store_create(
+    const loom_runtime_snapshot_store_options_t* options,
+    iree_allocator_t host_allocator, loom_runtime_snapshot_store_t** out_store);
+
+// Destroys the store and removes the files of its spilled snapshots, except
+// persisted and unrecovered ones. Queued file work that has not started is
+// abandoned and leaves its snapshot in host memory. Snapshots still tracked
+// become untracked; spilled ones can no longer be loaded. Accepts NULL.
+void loom_runtime_snapshot_store_destroy(loom_runtime_snapshot_store_t* store);
+
+// Hands the caller the oldest snapshot indexed at creation and not yet
+// recovered, on disk and tracked, or NULL. The caller owns the reference and
+// its tag; released, its file is removed unless persisted again.
+loom_runtime_snapshot_t* loom_runtime_snapshot_store_recover(
+    loom_runtime_snapshot_store_t* store);
+
+// Stats count a snapshot whose file is still being written as on disk.
+loom_runtime_snapshot_store_stats_t loom_runtime_snapshot_store_stats(
+    loom_runtime_snapshot_store_t* store);
+
+// Wakes |observer| each time a prefetch read finishes, successfully or not.
+// The callback runs on the store's thread under its lock. Replacing it joins
+// any callback in progress; an empty callback detaches.
+void loom_runtime_snapshot_store_set_observer(
+    loom_runtime_snapshot_store_t* store, loom_runtime_wake_callback_t observer);
+
+// Blocks until every queued file write and read has finished.
+void loom_runtime_snapshot_store_flush(loom_runtime_snapshot_store_t* store);
+
+// Parks a completed, resident snapshot in store as its newest entry, then
+// queues the oldest unreferenced resident snapshots to be written to disk until
+// host memory fits the budget; one larger than the whole budget goes to disk
+// first. Each payload stays resident until its file is complete. A failed write
+// leaves that snapshot in host memory and is counted in the stats. Snapshots
+// with queued transfers are never spilled. The caller owns the snapshot, which
+// must not already be tracked.
+void loom_runtime_snapshot_park(loom_runtime_snapshot_store_t* store,
+                                loom_runtime_snapshot_t* snapshot);
+
+// Makes the payload resident, reading and verifying its file on the calling
+// thread if it was spilled; a write still in progress is abandoned instead. On
+// failure the snapshot stays spilled and the store is unchanged. A snapshot
+// loaded from disk becomes the newest park and may push older ones to disk.
+// Restoring requires and performs this implicitly.
+iree_status_t loom_runtime_snapshot_load(loom_runtime_snapshot_t* snapshot);
+
+// Makes the payload resident without blocking on a disk, so a wake can fail
+// before any device state is claimed. Reports whether it is resident now;
+// otherwise a read is queued on the store's thread and the observer is woken
+// when it finishes. A failed read is returned by the next call, which clears
+// it. A prefetched snapshot is never spilled again while it stays tracked.
+iree_status_t loom_runtime_snapshot_prefetch(loom_runtime_snapshot_t* snapshot,
+                                             bool* out_resident);
+
+// True while the payload is in host memory.
+bool loom_runtime_snapshot_is_resident(const loom_runtime_snapshot_t* snapshot);
+
+// The resident payload, or NULL while spilled. Valid until the snapshot is
+// spilled or released.
+const uint8_t* loom_runtime_snapshot_data(
+    const loom_runtime_snapshot_t* snapshot);
 
 #ifdef __cplusplus
 }  // extern "C"

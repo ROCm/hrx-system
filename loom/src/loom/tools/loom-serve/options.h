@@ -46,6 +46,8 @@ typedef struct loom_serve_device_configuration_options_t {
   iree_string_view_t workspace_idle_ms;
   // Optional single-device parameter idle expiry in milliseconds.
   iree_string_view_t parameter_idle_ms;
+  // Optional single-device size of the fixed pool holding text state.
+  iree_string_view_t state_bytes;
 } loom_serve_device_configuration_options_t;
 
 // Decodes command options without resolving or opening any device. Exactly one

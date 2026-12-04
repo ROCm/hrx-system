@@ -85,6 +85,29 @@ void SourceTextServiceTest::SetUp() {
   IREE_ASSERT_OK(http_.Initialize(server_, listener_));
 }
 
+void SourceTextServiceTest::Restart() {
+  loom_serve_http_server_request_stop(server_);
+  IREE_ASSERT_OK(http_.Join());
+  IREE_ASSERT_OK(loom_serve_http_listener_free(listener_));
+  listener_ = nullptr;
+  loom_serve_http_server_free(server_);
+  server_ = nullptr;
+  IREE_ASSERT_OK(loom_serve_text_model_free(model_));
+  model_ = nullptr;
+  auto options = ModelOptions();
+  IREE_ASSERT_OK(loom_serve_text_model_allocate(
+      device_, storage_owner_, &options, host_allocator_, &model_));
+  auto server_options = ServerOptions();
+  IREE_ASSERT_OK(loom_serve_http_server_allocate(
+      loom_runtime_host_proactor_pool(host_), &server_options, host_allocator_,
+      &server_));
+  auto listener_options = loom_serve_http_listener_options_default();
+  listener_options.address = IREE_SV("127.0.0.1:0");
+  IREE_ASSERT_OK(loom_serve_http_listener_allocate(
+      server_, &listener_options, host_allocator_, &listener_));
+  IREE_ASSERT_OK(http_.Initialize(server_, listener_));
+}
+
 void SourceTextServiceTest::TearDown() {
   if (http_.joinable()) {
     loom_serve_http_server_request_stop(server_);

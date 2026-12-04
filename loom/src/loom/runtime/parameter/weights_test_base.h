@@ -62,7 +62,7 @@ struct loom_runtime_test_weight_preparation_t {
     auto status = loom_runtime_weights_prepare_async(
         self->weights, self->host, self->jit,
         IREE_HAL_COMMAND_BUFFER_MODE_DEFAULT, &self->sources, &self->parameter,
-        self->indexed_sources, Complete, self);
+        self->options, self->indexed_sources, Complete, self);
     if (!iree_status_is_ok(status)) {
       Complete(self, status);
     }
@@ -112,6 +112,9 @@ struct loom_runtime_test_weight_preparation_t {
   loom_runtime_preparation_parameter_t parameter = {};
   // Borrowed immutable catalog opened by cold registration before policy work.
   loom_runtime_parameter_sources_t* indexed_sources = nullptr;
+  // Deployment configuration offered to a policy declaring a second argument.
+  // Empty is the default and reaches a one-argument policy unchanged.
+  iree_string_view_t options = iree_string_view_empty();
   // Loader's finite submitting turn, not a thread or waiting worker.
   iree_task_process_t process = {};
   // Joins both terminal callbacks with the test thread's final access.

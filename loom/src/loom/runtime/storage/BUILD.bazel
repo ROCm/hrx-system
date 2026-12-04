@@ -183,10 +183,63 @@ loom_cc_library(
     hdrs = ["snapshot.h"],
     visibility = ["//visibility:public"],
     deps = [
+        ":spill_file",
+        ":spill_policy",
+        "//loom/src/loom/runtime:wake",
         "//loom/src/loom/runtime/execution",
         "//runtime/src/iree/base",
         "//runtime/src/iree/base/internal",
+        "//runtime/src/iree/base/threading",
+        "//runtime/src/iree/base/threading:thread",
         "//runtime/src/iree/hal",
+    ],
+)
+
+loom_cc_library(
+    name = "spill_policy",
+    srcs = ["spill_policy.c"],
+    hdrs = ["spill_policy.h"],
+    visibility = ["//visibility:public"],
+)
+
+loom_cc_test(
+    name = "spill_policy_test",
+    srcs = ["spill_policy_test.cc"],
+    deps = [
+        ":spill_policy",
+        "//runtime/src/iree/testing:gtest",
+        "//runtime/src/iree/testing:gtest_main",
+    ],
+)
+
+loom_cc_library(
+    name = "spill_file",
+    srcs = ["spill_file.c"],
+    hdrs = ["spill_file.h"],
+    visibility = ["//visibility:public"],
+    deps = ["//runtime/src/iree/base"],
+)
+
+loom_cc_test(
+    name = "spill_file_test",
+    srcs = ["spill_file_test.cc"],
+    deps = [
+        ":spill_file",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/testing:gtest",
+        "//runtime/src/iree/testing:gtest_main",
+    ],
+)
+
+loom_cc_test(
+    name = "snapshot_store_test",
+    srcs = ["snapshot_store_test.cc"],
+    deps = [
+        ":snapshot",
+        ":spill_file",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/testing:gtest",
+        "//runtime/src/iree/testing:gtest_main",
     ],
 )
 

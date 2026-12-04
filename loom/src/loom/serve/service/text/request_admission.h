@@ -55,6 +55,13 @@ bool loom_serve_text_begin_preparation(loom_serve_text_service_t* service);
 // Publishes an outgoing row's cache endpoint after successful readiness.
 void loom_serve_text_complete_retention(loom_serve_text_service_t* service);
 
+// On a clean stop, parks the idle histories still in device memory, so that
+// stopping writes them to disk with the rest: first those in the detached
+// cache, then those left in their execution rows. Starts one batch and reports
+// it in out_parking; false once nothing idle is left to park.
+iree_status_t loom_serve_text_park_for_stop(loom_serve_text_service_t* service,
+                                            bool* out_parking);
+
 // Joins CPU input preparation; request errors remain local to its receipt.
 iree_status_t loom_serve_text_complete_preparation(
     loom_serve_text_service_t* service, loom_runtime_service_flags_t flags,
@@ -71,16 +78,45 @@ iree_status_t loom_serve_text_admit_pending(loom_serve_text_service_t* service,
 
 // Transfers a validated receipt into a stable queue slot. Preparation begins
 // when the service owner advances, independently of request arrival.
+// A nonzero ring_sequence is a request that already belongs to a ring, which is
+// the mirrored copy a sibling shard placed here. Zero means this shard accepted
+// it from a client, and for a sharded deployment this call then mints the ring
+// identity and fans the request out itself (see patch 07).
 void loom_serve_text_pending_push(
     loom_serve_text_service_t* service, loom_serve_text_consumer_t consumer,
     iree_string_view_t body, iree_string_view_t name,
     loom_serve_text_checkpoint_entry_t* checkpoint,
     const loom_serve_text_sequence_t* sequence,
+    loom_serve_text_shard_sequence_t ring_sequence,
     loom_serve_text_receipt_t receipt);
 
 // Gathers a bounded observed queue window without changing text admission
 // order.
 iree_status_t loom_serve_text_media_lookahead(
     loom_serve_text_service_t* service, bool* out_progress);
+
+// Places an equivalent request on every OTHER shard of this service's ring and
+// returns the ring-wide sequence that identifies the logical request. Zero, and
+// a no-op, outside a ring.
+//
+// All or nothing: a failure means no row was claimed anywhere and the caller
+// must reject its own request. That includes a named checkpoint that any shard
+// lacks or cannot read back. Admitting a request the ring only partly holds
+// would put one card's packet out of step with its peers', which is the
+// condition that makes the peer reduce sum two different requests.
+//
+// DEFERRED places nothing: some shard's snapshot of the checkpoint, or of the
+// parked history the request continues, is still being read from its spill
+// file. The caller holds its request and asks again
+// after the spill store wakes the owner.
+// Starts reading back the parked history |name| continues, without waiting.
+// Returns DEFERRED until it is resident; a failed read is returned once.
+iree_status_t loom_serve_text_session_verify(loom_serve_text_service_t* service,
+                                             iree_string_view_t name);
+
+iree_status_t loom_serve_text_shard_fan_out(
+    loom_serve_text_service_t* service, iree_string_view_t body,
+    iree_string_view_t name, iree_string_view_t checkpoint,
+    loom_serve_text_shard_sequence_t* out_sequence);
 
 #endif  // LOOM_SERVE_SERVICE_TEXT_REQUEST_ADMISSION_H_

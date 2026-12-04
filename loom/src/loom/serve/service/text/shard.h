@@ -1,0 +1,165 @@
+// Copyright 2026 The IREE Authors
+//
+// Licensed under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+#ifndef LOOM_SERVE_SERVICE_TEXT_SHARD_H_
+#define LOOM_SERVE_SERVICE_TEXT_SHARD_H_
+
+#include "iree/base/api.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+struct loom_serve_text_checkpoint_control_t;
+struct loom_serve_text_checkpoint_request_t;
+
+// Ring-wide identity of one logical request, minted once by the shard that
+// accepted it from a client and carried into every peer shard's arrival queue.
+// Zero means "not a ring request": an unsharded deployment never mints one and
+// every sharded path keyed on it is inert.
+//
+// This exists because nothing else in a request can serve as one. Two HTTP
+// requests for the same prompt at two shard endpoints are indistinguishable
+// from two different requests, and the handle in sequence.h is minted per
+// process from a CSPRNG. Correlation has to be created at acceptance; it
+// cannot be recovered afterwards.
+typedef uint64_t loom_serve_text_shard_sequence_t;
+
+// No row is pinned. Selection then uses identity, continuation and LRU exactly
+// as an unsharded deployment does.
+#define LOOM_SERVE_TEXT_SHARD_ROW_NONE ((iree_host_size_t) - 1)
+
+#define LOOM_SERVE_TEXT_SHARD_DECISION_NAMES 16
+
+// One ring-wide park round of a request: value is the number of named idle
+// histories to park.
+typedef struct loom_serve_text_shard_decision_t {
+  uint32_t value;
+  char names[LOOM_SERVE_TEXT_SHARD_DECISION_NAMES][65];
+} loom_serve_text_shard_decision_t;
+
+// Ring operations a sharded text service borrows from whatever owns its ring.
+// Every method runs on the one serialized application owner that advances all
+// of a ring's services (loom/runtime/driver.c:27-55 walks every published slot
+// in turn on that thread), so none of them waits, submits device work, or
+// re-enters a service's advance.
+typedef struct loom_serve_text_shard_vtable_t {
+  // Mints the next ring-wide sequence. Never returns zero.
+  loom_serve_text_shard_sequence_t (*mint)(void* self);
+  // Queues an equivalent request on every shard of the ring except |origin|,
+  // under |sequence|. body, name and checkpoint are borrowed for the call and
+  // each peer copies whatever it retains. All or nothing: every peer is asked
+  // whether it can take the request, including whether the checkpoint it names
+  // is present and its snapshot readable, before any peer queues it. On failure
+  // no peer holds a queued request and the caller rejects its own rather than
+  // admitting a half-mirrored one.
+  iree_status_t (*mirror)(void* self, iree_host_size_t origin,
+                          loom_serve_text_shard_sequence_t sequence,
+                          iree_string_view_t body, iree_string_view_t name,
+                          iree_string_view_t checkpoint);
+  // Asks every shard except |origin| what mirror asks, queuing nothing. Every
+  // peer is asked even after one defers, so their spill reads overlap. Returns
+  // DEFERRED while any peer's snapshot of |checkpoint| is still being read.
+  iree_status_t (*check)(void* self, iree_host_size_t origin,
+                         iree_string_view_t name,
+                         iree_string_view_t checkpoint);
+  // Opens |request| on shard |shard_index| of the ring, including the shard
+  // that asks. Acceptance and ownership follow try_open_text_checkpoint in
+  // service.h: a NULL control with an OK status means that shard's control slot
+  // is occupied.
+  iree_status_t (*open_checkpoint)(
+      void* self, iree_host_size_t shard_index,
+      const struct loom_serve_text_checkpoint_request_t* request,
+      struct loom_serve_text_checkpoint_control_t** out_control);
+  // Resolves the row |sequence| occupies on every shard of the ring,
+  // establishing |candidate| if this is the first shard to ask. A later shard
+  // receives the established row even where its own idle set would have chosen
+  // another, which is the whole point: the peer reduce pairs partials by
+  // packet position with no identity tag, so the position has to be assigned by
+  // one authority. |candidate| may be LOOM_SERVE_TEXT_SHARD_ROW_NONE when this
+  // shard has no idle row to offer; a sequence with no row yet then stays
+  // unresolved and out_row reports NONE.
+  iree_status_t (*claim_row)(void* self,
+                             loom_serve_text_shard_sequence_t sequence,
+                             iree_host_size_t shard_index,
+                             iree_host_size_t candidate,
+                             iree_host_size_t row_count,
+                             iree_host_size_t* out_row);
+  // Releases this shard's hold. The claim survives until every shard that took
+  // it has released it, so a row is never reassigned while a peer still
+  // computes in it. Releasing an unheld sequence is accepted and does nothing.
+  void (*release_row)(void* self, loom_serve_text_shard_sequence_t sequence,
+                      iree_host_size_t shard_index);
+  // Publishes |ready| - this shard's own ready rows as a bitmask over row
+  // indices below 64 - and answers with the rows every shard of the ring had
+  // ready as of the previous pass. Only those rows may enter a packet.
+  //
+  // Admission agrees on WHICH row a request occupies but not on WHEN each card
+  // puts it there, and the reduce pairs partials by packet POSITION with no
+  // identity tag. So a card that packs a ready its peer does not have composes
+  // a packet of a different shape for the same exchange tick, and the peer
+  // either sums across requests or waits out its bound for a publication that
+  // never comes. The claim table cannot answer this: a claim is taken while a
+  // candidate is still being prepared, so it says "placed" a pass before the
+  // row holds a live request.
+  //
+  // The answer is the PREVIOUS pass's intersection, not this one's. It has to
+  // be: the serialized owner advances the shards of a ring one after another,
+  // so an intersection closed during the pass would be visible to the shard
+  // that runs second and not to the first, which is the same disagreement in a
+  // new place. Entry therefore costs one pass, and the answer is identical for
+  // every shard of a pass by construction.
+  uint64_t (*placed_rows)(void* self, iree_host_size_t shard_index,
+                          uint64_t ready);
+  // Resolves park round |step| of request |sequence|: the first shard to ask
+  // establishes |proposal|, and every shard receives the same answer. Victims
+  // depend on each card's clock and pool timing, so shards that chose alone
+  // would hold different histories resident and stop agreeing on pressure.
+  iree_status_t (*decide)(void* self, loom_serve_text_shard_sequence_t sequence,
+                          uint32_t step, iree_host_size_t shard_index,
+                          const loom_serve_text_shard_decision_t* proposal,
+                          loom_serve_text_shard_decision_t* out_decision);
+  // Hands shard |shard_index| the oldest park decision a peer took that it has
+  // not read, and marks it read. A shard that admitted a request without
+  // pressure never reaches that request's park steps; applying its peers'
+  // parks keeps every card's idle histories, and so its pressure, in step.
+  bool (*catch_up)(void* self, iree_host_size_t shard_index,
+                   loom_serve_text_shard_decision_t* out_decision);
+  // Records that shard |shard_index| failed with |code|. Its peers can no
+  // longer exchange with it: a peer that submitted a forward pass after the
+  // failure would wait out its bound for a partial that never comes and run on
+  // a poisoned step. The first failure of the ring is kept.
+  void (*fail)(void* self, iree_host_size_t shard_index,
+               iree_status_code_t code);
+  // Reports the first shard of the ring that failed and its code, if any.
+  bool (*failed)(void* self, iree_host_size_t* out_shard_index,
+                 iree_status_code_t* out_code);
+} loom_serve_text_shard_vtable_t;
+
+// One text service's membership in a tensor-parallel ring. A count below two is
+// a whole-model deployment: self and vtable are then null and no field here is
+// read.
+typedef struct loom_serve_text_shard_t {
+  // Borrowed ring, outliving every service that joins it.
+  void* self;
+  // Immutable operations shared by every shard of every ring.
+  const loom_serve_text_shard_vtable_t* vtable;
+  // This deployment's zero-based index, below count.
+  iree_host_size_t index;
+  // Cards in the ring; zero or one is a whole-model deployment.
+  iree_host_size_t count;
+} loom_serve_text_shard_t;
+
+// Whether this service must keep its row assignment in step with peers.
+static inline bool loom_serve_text_shard_is_ringed(
+    const loom_serve_text_shard_t* shard) {
+  return shard->count > 1 && shard->vtable != NULL;
+}
+
+#ifdef __cplusplus
+}  // extern "C"
+#endif
+#endif  // LOOM_SERVE_SERVICE_TEXT_SHARD_H_

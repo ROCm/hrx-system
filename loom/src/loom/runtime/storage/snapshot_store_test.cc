@@ -1,0 +1,725 @@
+// Copyright 2026 The IREE Authors
+//
+// Licensed under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+#include <atomic>
+#include <cstring>
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <string>
+#include <thread>
+#include <utility>
+#include <vector>
+
+#include "iree/testing/gtest.h"
+#include "iree/testing/status_matchers.h"
+#include "loom/runtime/storage/snapshot.h"
+#include "loom/runtime/storage/spill_file.h"
+
+namespace {
+
+namespace fs = std::filesystem;
+
+constexpr uint64_t kUnlimited = UINT64_MAX;
+
+class SnapshotStoreTest : public ::testing::Test {
+ protected:
+  void SetUp() override {
+    const auto* info = ::testing::UnitTest::GetInstance()->current_test_info();
+    directory_ = fs::path(::testing::TempDir()) /
+                 (std::string("snapshot_store_") + info->name() + "_" +
+                  std::to_string(loom_runtime_spill_process_id()));
+    fs::remove_all(directory_);
+    fs::create_directories(directory_);
+  }
+
+  void TearDown() override {
+    for (loom_runtime_snapshot_t* snapshot : snapshots_) {
+      loom_runtime_snapshot_release(snapshot);
+    }
+    for (loom_runtime_snapshot_store_t* store : stores_) {
+      loom_runtime_snapshot_store_destroy(store);
+    }
+    fs::remove_all(directory_);
+  }
+
+  loom_runtime_snapshot_store_t* CreateStore(uint64_t budget,
+                                             const char* name = "model",
+                                             uint32_t shard = 0,
+                                             uint64_t disk_budget = 0,
+                                             uint64_t identity = 7) {
+    const std::string directory = directory_.generic_string();
+    loom_runtime_snapshot_store_options_t options = {};
+    options.directory =
+        iree_make_string_view(directory.data(), directory.size());
+    options.prefix = iree_make_cstring_view(name);
+    options.shard = shard;
+    options.identity = identity;
+    options.ram_budget_bytes = budget;
+    options.disk_budget_bytes = disk_budget;
+    loom_runtime_snapshot_store_t* store = nullptr;
+    IREE_CHECK_OK(loom_runtime_snapshot_store_create(
+        &options, iree_allocator_system(), &store));
+    stores_.push_back(store);
+    return store;
+  }
+
+  std::vector<uint8_t> Payload(size_t length, uint8_t seed) const {
+    std::vector<uint8_t> data(length);
+    for (size_t i = 0; i < length; ++i) {
+      data[i] = static_cast<uint8_t>(seed + i * 13);
+    }
+    return data;
+  }
+
+  loom_runtime_snapshot_t* Park(loom_runtime_snapshot_store_t* store,
+                                size_t length, uint8_t seed,
+                                const char* tag = nullptr) {
+    const std::vector<uint8_t> data = Payload(length, seed);
+    loom_runtime_snapshot_t* snapshot = nullptr;
+    IREE_CHECK_OK(loom_runtime_snapshot_create_from_bytes(
+        data.data(), data.size(), iree_allocator_system(), &snapshot));
+    if (tag) {
+      IREE_CHECK_OK(loom_runtime_snapshot_set_tag(
+          snapshot, iree_make_const_byte_span(tag, strlen(tag))));
+    }
+    snapshots_.push_back(snapshot);
+    loom_runtime_snapshot_park(store, snapshot);
+    loom_runtime_snapshot_store_flush(store);
+    return snapshot;
+  }
+
+  void Release(loom_runtime_snapshot_t* snapshot) {
+    for (auto& tracked : snapshots_) {
+      if (tracked == snapshot) {
+        tracked = nullptr;
+      }
+    }
+    loom_runtime_snapshot_release(snapshot);
+  }
+
+  size_t FileCount() const { return Files().size(); }
+
+  std::vector<fs::path> Files() const {
+    std::vector<fs::path> files;
+    for (const auto& entry : fs::directory_iterator(directory_)) {
+      if (entry.path().extension() == ".kvspill") {
+        files.push_back(entry.path());
+      }
+    }
+    return files;
+  }
+
+  void Destroy(loom_runtime_snapshot_store_t* store) {
+    for (auto& tracked : stores_) {
+      if (tracked == store) {
+        tracked = nullptr;
+      }
+    }
+    loom_runtime_snapshot_store_destroy(store);
+  }
+
+  static std::string Tag(const loom_runtime_snapshot_t* snapshot) {
+    const iree_const_byte_span_t tag = loom_runtime_snapshot_tag(snapshot);
+    return std::string(reinterpret_cast<const char*>(tag.data),
+                       tag.data_length);
+  }
+
+  fs::path directory_;
+  std::vector<loom_runtime_snapshot_t*> snapshots_;
+  std::vector<loom_runtime_snapshot_store_t*> stores_;
+};
+
+TEST_F(SnapshotStoreTest, FifoSpillsOldestParkFirst) {
+  loom_runtime_snapshot_store_t* store = CreateStore(100);
+  loom_runtime_snapshot_t* a = Park(store, 40, 1);
+  loom_runtime_snapshot_t* b = Park(store, 40, 2);
+  EXPECT_TRUE(loom_runtime_snapshot_is_resident(a));
+  loom_runtime_snapshot_t* c = Park(store, 40, 3);
+  EXPECT_FALSE(loom_runtime_snapshot_is_resident(a));
+  EXPECT_TRUE(loom_runtime_snapshot_is_resident(b));
+  EXPECT_TRUE(loom_runtime_snapshot_is_resident(c));
+  loom_runtime_snapshot_t* d = Park(store, 40, 4);
+  EXPECT_FALSE(loom_runtime_snapshot_is_resident(b));
+  EXPECT_TRUE(loom_runtime_snapshot_is_resident(c));
+  EXPECT_TRUE(loom_runtime_snapshot_is_resident(d));
+}
+
+TEST_F(SnapshotStoreTest, AccountingIsExactAndBudgetHoldsAfterEveryPark) {
+  loom_runtime_snapshot_store_t* store = CreateStore(100);
+  const size_t sizes[] = {30, 50, 10, 80, 20, 60};
+  uint64_t expected_ram = 0, expected_disk = 0;
+  for (size_t i = 0; i < std::size(sizes); ++i) {
+    Park(store, sizes[i], static_cast<uint8_t>(i));
+    const loom_runtime_snapshot_store_stats_t stats =
+        loom_runtime_snapshot_store_stats(store);
+    EXPECT_LE(stats.ram_bytes, 100u);
+    EXPECT_EQ(stats.ram_bytes + stats.disk_bytes,
+              expected_ram + expected_disk + sizes[i]);
+    EXPECT_EQ(stats.ram_count + stats.disk_count, i + 1);
+    expected_ram = stats.ram_bytes;
+    expected_disk = stats.disk_bytes;
+  }
+  const loom_runtime_snapshot_store_stats_t stats =
+      loom_runtime_snapshot_store_stats(store);
+  EXPECT_EQ(stats.ram_bytes + stats.disk_bytes, 250u);
+  EXPECT_EQ(stats.disk_count, stats.spills);
+  EXPECT_EQ(FileCount(), stats.disk_count);
+  EXPECT_EQ(stats.spill_failures, 0u);
+}
+
+TEST_F(SnapshotStoreTest, UnlimitedBudgetWritesNothing) {
+  loom_runtime_snapshot_store_t* store = CreateStore(kUnlimited);
+  for (uint8_t i = 0; i < 8; ++i) {
+    Park(store, 1000, i);
+  }
+  const loom_runtime_snapshot_store_stats_t stats =
+      loom_runtime_snapshot_store_stats(store);
+  EXPECT_EQ(stats.spills, 0u);
+  EXPECT_EQ(stats.disk_count, 0u);
+  EXPECT_EQ(stats.ram_count, 8u);
+  EXPECT_EQ(stats.ram_bytes, 8000u);
+  EXPECT_EQ(FileCount(), 0u);
+}
+
+TEST_F(SnapshotStoreTest, ZeroBudgetWritesEveryPark) {
+  loom_runtime_snapshot_store_t* store = CreateStore(0);
+  for (uint8_t i = 0; i < 5; ++i) {
+    loom_runtime_snapshot_t* snapshot = Park(store, 100, i);
+    EXPECT_FALSE(loom_runtime_snapshot_is_resident(snapshot));
+  }
+  const loom_runtime_snapshot_store_stats_t stats =
+      loom_runtime_snapshot_store_stats(store);
+  EXPECT_EQ(stats.ram_bytes, 0u);
+  EXPECT_EQ(stats.disk_count, 5u);
+  EXPECT_EQ(stats.spills, 5u);
+  EXPECT_EQ(FileCount(), 5u);
+}
+
+TEST_F(SnapshotStoreTest, OversizeSnapshotGoesStraightToDiskLeavingOthers) {
+  loom_runtime_snapshot_store_t* store = CreateStore(100);
+  loom_runtime_snapshot_t* small = Park(store, 60, 1);
+  loom_runtime_snapshot_t* large = Park(store, 500, 2);
+  EXPECT_TRUE(loom_runtime_snapshot_is_resident(small));
+  EXPECT_FALSE(loom_runtime_snapshot_is_resident(large));
+  EXPECT_EQ(loom_runtime_snapshot_size(large), 500u);
+}
+
+TEST_F(SnapshotStoreTest, LoadRestoresExactBytesAndCountsTheRestore) {
+  loom_runtime_snapshot_store_t* store = CreateStore(0);
+  loom_runtime_snapshot_t* snapshot = Park(store, 777, 9);
+  ASSERT_FALSE(loom_runtime_snapshot_is_resident(snapshot));
+  IREE_ASSERT_OK(loom_runtime_snapshot_load(snapshot));
+  ASSERT_TRUE(loom_runtime_snapshot_is_resident(snapshot));
+  const std::vector<uint8_t> expected = Payload(777, 9);
+  EXPECT_EQ(std::vector<uint8_t>(loom_runtime_snapshot_data(snapshot),
+                                 loom_runtime_snapshot_data(snapshot) + 777),
+            expected);
+  const loom_runtime_snapshot_store_stats_t stats =
+      loom_runtime_snapshot_store_stats(store);
+  EXPECT_EQ(stats.restores, 1u);
+}
+
+TEST_F(SnapshotStoreTest, LoadingResidentSnapshotIsFree) {
+  loom_runtime_snapshot_store_t* store = CreateStore(kUnlimited);
+  loom_runtime_snapshot_t* snapshot = Park(store, 10, 1);
+  IREE_ASSERT_OK(loom_runtime_snapshot_load(snapshot));
+  EXPECT_EQ(loom_runtime_snapshot_store_stats(store).restores, 0u);
+}
+
+TEST_F(SnapshotStoreTest, WokenSnapshotReentersAsNewestAndPushesOlderOut) {
+  loom_runtime_snapshot_store_t* store = CreateStore(80);
+  loom_runtime_snapshot_t* a = Park(store, 40, 1);
+  loom_runtime_snapshot_t* b = Park(store, 40, 2);
+  loom_runtime_snapshot_t* c = Park(store, 40, 3);
+  ASSERT_FALSE(loom_runtime_snapshot_is_resident(a));
+  IREE_ASSERT_OK(loom_runtime_snapshot_load(a));
+  loom_runtime_snapshot_store_flush(store);
+  EXPECT_TRUE(loom_runtime_snapshot_is_resident(a));
+  EXPECT_FALSE(loom_runtime_snapshot_is_resident(b));
+  EXPECT_TRUE(loom_runtime_snapshot_is_resident(c));
+  loom_runtime_snapshot_t* d = Park(store, 40, 4);
+  EXPECT_FALSE(loom_runtime_snapshot_is_resident(c));
+  EXPECT_TRUE(loom_runtime_snapshot_is_resident(a));
+  EXPECT_TRUE(loom_runtime_snapshot_is_resident(d));
+  EXPECT_LE(loom_runtime_snapshot_store_stats(store).ram_bytes, 80u);
+}
+
+TEST_F(SnapshotStoreTest, WokenSnapshotLargerThanBudgetStaysUntilReleased) {
+  loom_runtime_snapshot_store_t* store = CreateStore(50);
+  loom_runtime_snapshot_t* small = Park(store, 30, 1);
+  loom_runtime_snapshot_t* large = Park(store, 200, 2);
+  IREE_ASSERT_OK(loom_runtime_snapshot_load(large));
+  loom_runtime_snapshot_store_flush(store);
+  EXPECT_TRUE(loom_runtime_snapshot_is_resident(large));
+  EXPECT_FALSE(loom_runtime_snapshot_is_resident(small));
+  Release(large);
+  const loom_runtime_snapshot_store_stats_t stats =
+      loom_runtime_snapshot_store_stats(store);
+  EXPECT_EQ(stats.ram_bytes, 0u);
+  EXPECT_EQ(stats.disk_count, 1u);
+}
+
+TEST_F(SnapshotStoreTest, CorruptFileFailsOnlyThatWake) {
+  loom_runtime_snapshot_store_t* store = CreateStore(0);
+  loom_runtime_snapshot_t* a = Park(store, 256, 1);
+  loom_runtime_snapshot_t* b = Park(store, 256, 2);
+  std::vector<fs::path> files = Files();
+  ASSERT_EQ(files.size(), 2u);
+  {
+    std::fstream file(files[0],
+                      std::ios::in | std::ios::out | std::ios::binary);
+    file.seekp(-4, std::ios::end);
+    file.put('\x7f');
+  }
+  const loom_runtime_snapshot_store_stats_t before =
+      loom_runtime_snapshot_store_stats(store);
+  size_t failures = 0;
+  for (loom_runtime_snapshot_t* snapshot : {a, b}) {
+    iree_status_t status = loom_runtime_snapshot_load(snapshot);
+    if (!iree_status_is_ok(status)) {
+      EXPECT_TRUE(iree_status_is_data_loss(status));
+      EXPECT_FALSE(loom_runtime_snapshot_is_resident(snapshot));
+      ++failures;
+      iree_status_ignore(status);
+    } else {
+      EXPECT_TRUE(loom_runtime_snapshot_is_resident(snapshot));
+    }
+  }
+  EXPECT_EQ(failures, 1u);
+  const loom_runtime_snapshot_store_stats_t after =
+      loom_runtime_snapshot_store_stats(store);
+  EXPECT_EQ(after.disk_count, before.disk_count - 1);
+  EXPECT_EQ(after.restores, before.restores + 1);
+}
+
+TEST_F(SnapshotStoreTest, TruncatedFileFailsOnlyItsOwnerAndStoreKeepsWorking) {
+  loom_runtime_snapshot_store_t* store = CreateStore(0);
+  std::vector<loom_runtime_snapshot_t*> parked;
+  for (uint8_t i = 0; i < 8; ++i) {
+    parked.push_back(Park(store, 512, i));
+  }
+  const std::vector<fs::path> files = Files();
+  ASSERT_EQ(files.size(), parked.size());
+  loom_runtime_snapshot_t* victim = parked[3];
+  for (const fs::path& file : files) {
+    if (file.filename().generic_string().find(".g4.") != std::string::npos) {
+      fs::resize_file(file, fs::file_size(file) / 2);
+    }
+  }
+
+  iree_status_t failure = loom_runtime_snapshot_load(victim);
+  EXPECT_TRUE(iree_status_is_data_loss(failure));
+  EXPECT_NE(iree::Status(std::move(failure)).ToString().find(".g4."),
+            std::string::npos);
+  EXPECT_FALSE(loom_runtime_snapshot_is_resident(victim));
+
+  for (size_t i = 0; i < parked.size(); ++i) {
+    if (parked[i] == victim) {
+      continue;
+    }
+    IREE_ASSERT_OK(loom_runtime_snapshot_load(parked[i]));
+    EXPECT_EQ(std::vector<uint8_t>(loom_runtime_snapshot_data(parked[i]),
+                                   loom_runtime_snapshot_data(parked[i]) + 512),
+              Payload(512, static_cast<uint8_t>(i)));
+  }
+  iree_status_t again = loom_runtime_snapshot_load(victim);
+  EXPECT_TRUE(iree_status_is_data_loss(again));
+  iree_status_ignore(again);
+
+  loom_runtime_snapshot_t* fresh = Park(store, 512, 99);
+  EXPECT_FALSE(loom_runtime_snapshot_is_resident(fresh));
+  IREE_ASSERT_OK(loom_runtime_snapshot_load(fresh));
+
+  for (loom_runtime_snapshot_t* snapshot : parked) {
+    if (snapshot != victim) {
+      Release(snapshot);
+    }
+  }
+  Release(victim);
+  Release(fresh);
+  loom_runtime_snapshot_store_flush(store);
+  const loom_runtime_snapshot_store_stats_t stats =
+      loom_runtime_snapshot_store_stats(store);
+  EXPECT_EQ(stats.ram_count + stats.disk_count, 0u);
+  EXPECT_EQ(FileCount(), 0u);
+}
+
+TEST_F(SnapshotStoreTest, ConcurrentVerifiesAndParksKeepTheStoreConsistent) {
+  loom_runtime_snapshot_store_t* store = CreateStore(0);
+  loom_runtime_snapshot_t* shared = Park(store, 4096, 5);
+  std::atomic<int> failures{0};
+  auto verify = [&] {
+    for (int i = 0; i < 3000; ++i) {
+      iree_status_t status = loom_runtime_snapshot_load(shared);
+      failures += !iree_status_is_ok(status);
+      iree_status_ignore(status);
+    }
+  };
+  auto churn = [&] {
+    for (int i = 0; i < 3000; ++i) {
+      const std::vector<uint8_t> data = Payload(1024, static_cast<uint8_t>(i));
+      loom_runtime_snapshot_t* temporary = nullptr;
+      iree_status_t status = loom_runtime_snapshot_create_from_bytes(
+          data.data(), data.size(), iree_allocator_system(), &temporary);
+      if (!iree_status_is_ok(status)) {
+        ++failures;
+        iree_status_ignore(status);
+        continue;
+      }
+      loom_runtime_snapshot_park(store, temporary);
+      loom_runtime_snapshot_release(temporary);
+    }
+  };
+  std::thread first(verify), second(verify), third(churn);
+  first.join();
+  second.join();
+  third.join();
+  EXPECT_EQ(failures.load(), 0);
+  IREE_ASSERT_OK(loom_runtime_snapshot_load(shared));
+  EXPECT_EQ(std::vector<uint8_t>(loom_runtime_snapshot_data(shared),
+                                 loom_runtime_snapshot_data(shared) + 4096),
+            Payload(4096, 5));
+  const loom_runtime_snapshot_store_stats_t stats =
+      loom_runtime_snapshot_store_stats(store);
+  EXPECT_EQ(stats.ram_count + stats.disk_count, 1u);
+  EXPECT_EQ(stats.ram_bytes + stats.disk_bytes, 4096u);
+}
+
+TEST_F(SnapshotStoreTest, PrefetchReadsOffTheCallerAndPinsTheWake) {
+  loom_runtime_snapshot_store_t* store = CreateStore(0);
+  std::atomic<int> wakes{0};
+  loom_runtime_snapshot_store_set_observer(
+      store, {[](void* user_data) {
+                static_cast<std::atomic<int>*>(user_data)->fetch_add(1);
+              },
+              &wakes});
+  loom_runtime_snapshot_t* a = Park(store, 300, 1);
+  ASSERT_FALSE(loom_runtime_snapshot_is_resident(a));
+  bool resident = true;
+  IREE_ASSERT_OK(loom_runtime_snapshot_prefetch(a, &resident));
+  loom_runtime_snapshot_store_flush(store);
+  EXPECT_EQ(wakes.load(), 1);
+  IREE_ASSERT_OK(loom_runtime_snapshot_prefetch(a, &resident));
+  EXPECT_TRUE(resident);
+  Park(store, 300, 2);
+  Park(store, 300, 3);
+  EXPECT_TRUE(loom_runtime_snapshot_is_resident(a));
+  EXPECT_EQ(std::vector<uint8_t>(loom_runtime_snapshot_data(a),
+                                 loom_runtime_snapshot_data(a) + 300),
+            Payload(300, 1));
+  const loom_runtime_snapshot_store_stats_t stats =
+      loom_runtime_snapshot_store_stats(store);
+  EXPECT_EQ(stats.restores, 1u);
+  EXPECT_EQ(stats.ram_bytes, 300u);
+  EXPECT_EQ(stats.disk_count, 2u);
+  EXPECT_EQ(FileCount(), 2u);
+}
+
+TEST_F(SnapshotStoreTest, PrefetchReportsAFailedReadOnceThenRetries) {
+  loom_runtime_snapshot_store_t* store = CreateStore(0);
+  loom_runtime_snapshot_t* a = Park(store, 256, 1);
+  for (const fs::path& file : Files()) {
+    fs::resize_file(file, fs::file_size(file) / 2);
+  }
+  for (int attempt = 0; attempt < 2; ++attempt) {
+    bool resident = true;
+    IREE_ASSERT_OK(loom_runtime_snapshot_prefetch(a, &resident));
+    EXPECT_FALSE(resident);
+    loom_runtime_snapshot_store_flush(store);
+    iree_status_t status = loom_runtime_snapshot_prefetch(a, &resident);
+    EXPECT_TRUE(iree_status_is_data_loss(status));
+    iree_status_ignore(status);
+    EXPECT_FALSE(loom_runtime_snapshot_is_resident(a));
+  }
+  EXPECT_EQ(loom_runtime_snapshot_store_stats(store).disk_count, 1u);
+}
+
+TEST_F(SnapshotStoreTest, LoadDuringABackgroundWriteKeepsThePayload) {
+  loom_runtime_snapshot_store_t* store = CreateStore(0);
+  for (uint8_t i = 0; i < 16; ++i) {
+    const std::vector<uint8_t> data = Payload(1 << 16, i);
+    loom_runtime_snapshot_t* snapshot = nullptr;
+    IREE_ASSERT_OK(loom_runtime_snapshot_create_from_bytes(
+        data.data(), data.size(), iree_allocator_system(), &snapshot));
+    snapshots_.push_back(snapshot);
+    loom_runtime_snapshot_park(store, snapshot);
+    IREE_ASSERT_OK(loom_runtime_snapshot_load(snapshot));
+    EXPECT_EQ(std::vector<uint8_t>(loom_runtime_snapshot_data(snapshot),
+                                   loom_runtime_snapshot_data(snapshot) +
+                                       data.size()),
+              data);
+  }
+  loom_runtime_snapshot_store_flush(store);
+  const loom_runtime_snapshot_store_stats_t stats =
+      loom_runtime_snapshot_store_stats(store);
+  EXPECT_EQ(stats.ram_count + stats.disk_count, 16u);
+  EXPECT_EQ(stats.disk_count, static_cast<uint64_t>(FileCount()));
+}
+
+TEST_F(SnapshotStoreTest, ReleaseDuringABackgroundWriteLeavesNoFile) {
+  loom_runtime_snapshot_store_t* store = CreateStore(0);
+  for (uint8_t i = 0; i < 16; ++i) {
+    const std::vector<uint8_t> data = Payload(1 << 16, i);
+    loom_runtime_snapshot_t* snapshot = nullptr;
+    IREE_ASSERT_OK(loom_runtime_snapshot_create_from_bytes(
+        data.data(), data.size(), iree_allocator_system(), &snapshot));
+    loom_runtime_snapshot_park(store, snapshot);
+    loom_runtime_snapshot_release(snapshot);
+  }
+  loom_runtime_snapshot_store_flush(store);
+  const loom_runtime_snapshot_store_stats_t stats =
+      loom_runtime_snapshot_store_stats(store);
+  EXPECT_EQ(stats.ram_count + stats.disk_count, 0u);
+  EXPECT_EQ(stats.ram_bytes + stats.disk_bytes, 0u);
+  EXPECT_EQ(FileCount(), 0u);
+}
+
+TEST_F(SnapshotStoreTest, DestroyAbandonsQueuedWrites) {
+  loom_runtime_snapshot_store_t* store = CreateStore(0);
+  for (uint8_t i = 0; i < 16; ++i) {
+    const std::vector<uint8_t> data = Payload(1 << 16, i);
+    loom_runtime_snapshot_t* snapshot = nullptr;
+    IREE_ASSERT_OK(loom_runtime_snapshot_create_from_bytes(
+        data.data(), data.size(), iree_allocator_system(), &snapshot));
+    snapshots_.push_back(snapshot);
+    loom_runtime_snapshot_park(store, snapshot);
+  }
+  loom_runtime_snapshot_store_destroy(store);
+  stores_.clear();
+  EXPECT_EQ(FileCount(), 0u);
+  for (loom_runtime_snapshot_t* snapshot : snapshots_) {
+    iree_status_t status = loom_runtime_snapshot_load(snapshot);
+    EXPECT_TRUE(iree_status_is_ok(status) ||
+                iree_status_is_failed_precondition(status));
+    iree_status_ignore(status);
+  }
+}
+
+TEST_F(SnapshotStoreTest, MissingFileFailsCleanlyAndLeavesOthersIntact) {
+  loom_runtime_snapshot_store_t* store = CreateStore(0);
+  loom_runtime_snapshot_t* a = Park(store, 64, 1);
+  loom_runtime_snapshot_t* b = Park(store, 64, 2);
+  for (const fs::path& file : Files()) {
+    fs::remove(file);
+    break;
+  }
+  size_t failures = 0;
+  for (loom_runtime_snapshot_t* snapshot : {a, b}) {
+    iree_status_t status = loom_runtime_snapshot_load(snapshot);
+    failures += !iree_status_is_ok(status);
+    iree_status_ignore(status);
+  }
+  EXPECT_EQ(failures, 1u);
+  EXPECT_EQ(loom_runtime_snapshot_store_stats(store).restores, 1u);
+}
+
+TEST_F(SnapshotStoreTest, ReleaseRemovesFileAndAccounting) {
+  loom_runtime_snapshot_store_t* store = CreateStore(100);
+  loom_runtime_snapshot_t* a = Park(store, 80, 1);
+  loom_runtime_snapshot_t* b = Park(store, 80, 2);
+  ASSERT_EQ(FileCount(), 1u);
+  Release(a);
+  EXPECT_EQ(FileCount(), 0u);
+  loom_runtime_snapshot_store_stats_t stats =
+      loom_runtime_snapshot_store_stats(store);
+  EXPECT_EQ(stats.disk_count, 0u);
+  EXPECT_EQ(stats.disk_bytes, 0u);
+  Release(b);
+  stats = loom_runtime_snapshot_store_stats(store);
+  EXPECT_EQ(stats.ram_count, 0u);
+  EXPECT_EQ(stats.ram_bytes, 0u);
+}
+
+TEST_F(SnapshotStoreTest, DestroyRemovesFilesOfSpilledSnapshots) {
+  loom_runtime_snapshot_store_t* store = CreateStore(0);
+  loom_runtime_snapshot_t* snapshot = Park(store, 64, 1);
+  ASSERT_EQ(FileCount(), 1u);
+  loom_runtime_snapshot_store_destroy(store);
+  stores_.clear();
+  EXPECT_EQ(FileCount(), 0u);
+  iree_status_t status = loom_runtime_snapshot_load(snapshot);
+  EXPECT_TRUE(iree_status_is_failed_precondition(status));
+  iree_status_ignore(status);
+}
+
+TEST_F(SnapshotStoreTest, ShardsSharingADirectoryNeverCollide) {
+  loom_runtime_snapshot_store_t* shard0 = CreateStore(0, "model", 0);
+  loom_runtime_snapshot_store_t* shard1 = CreateStore(0, "model", 1);
+  loom_runtime_snapshot_t* a = Park(shard0, 128, 1);
+  loom_runtime_snapshot_t* b = Park(shard1, 128, 2);
+  EXPECT_EQ(FileCount(), 2u);
+  IREE_ASSERT_OK(loom_runtime_snapshot_load(a));
+  IREE_ASSERT_OK(loom_runtime_snapshot_load(b));
+  EXPECT_EQ(std::vector<uint8_t>(loom_runtime_snapshot_data(a),
+                                 loom_runtime_snapshot_data(a) + 128),
+            Payload(128, 1));
+  EXPECT_EQ(std::vector<uint8_t>(loom_runtime_snapshot_data(b),
+                                 loom_runtime_snapshot_data(b) + 128),
+            Payload(128, 2));
+}
+
+TEST_F(SnapshotStoreTest, PersistedSnapshotsAreRecoveredOldestFirstAfterRestart) {
+  loom_runtime_snapshot_store_t* store = CreateStore(kUnlimited);
+  loom_runtime_snapshot_t* first = Park(store, 96, 1, "first");
+  loom_runtime_snapshot_t* second = Park(store, 64, 2, "second");
+  loom_runtime_snapshot_t* untagged = Park(store, 32, 3);
+  EXPECT_EQ(FileCount(), 0u);
+  IREE_ASSERT_OK(loom_runtime_snapshot_persist(first));
+  IREE_ASSERT_OK(loom_runtime_snapshot_persist(second));
+  IREE_ASSERT_OK(loom_runtime_snapshot_persist(untagged));
+  EXPECT_EQ(FileCount(), 2u);
+  Release(first);
+  Release(second);
+  Release(untagged);
+  Destroy(store);
+  EXPECT_EQ(FileCount(), 2u);
+
+  store = CreateStore(kUnlimited);
+  loom_runtime_snapshot_store_stats_t stats =
+      loom_runtime_snapshot_store_stats(store);
+  EXPECT_EQ(stats.disk_count, 2u);
+  EXPECT_EQ(stats.disk_bytes, 160u);
+  loom_runtime_snapshot_t* a = loom_runtime_snapshot_store_recover(store);
+  loom_runtime_snapshot_t* b = loom_runtime_snapshot_store_recover(store);
+  ASSERT_NE(a, nullptr);
+  ASSERT_NE(b, nullptr);
+  snapshots_.push_back(a);
+  snapshots_.push_back(b);
+  EXPECT_EQ(loom_runtime_snapshot_store_recover(store), nullptr);
+  EXPECT_EQ(Tag(a), "first");
+  EXPECT_EQ(Tag(b), "second");
+  IREE_ASSERT_OK(loom_runtime_snapshot_load(a));
+  EXPECT_EQ(std::vector<uint8_t>(loom_runtime_snapshot_data(a),
+                                 loom_runtime_snapshot_data(a) + 96),
+            Payload(96, 1));
+  Release(a);
+  Release(b);
+  EXPECT_EQ(FileCount(), 0u);
+}
+
+TEST_F(SnapshotStoreTest, UnrecoveredFilesSurviveTheStore) {
+  loom_runtime_snapshot_store_t* store = CreateStore(0);
+  loom_runtime_snapshot_t* snapshot = Park(store, 64, 1, "kept");
+  IREE_ASSERT_OK(loom_runtime_snapshot_persist(snapshot));
+  Release(snapshot);
+  Destroy(store);
+  Destroy(CreateStore(0));
+  EXPECT_EQ(FileCount(), 1u);
+}
+
+TEST_F(SnapshotStoreTest, AnotherIdentityRemovesTheFilesAtCreation) {
+  loom_runtime_snapshot_store_t* store = CreateStore(0, "model", 0, 0, 7);
+  loom_runtime_snapshot_t* snapshot = Park(store, 64, 1, "old");
+  IREE_ASSERT_OK(loom_runtime_snapshot_persist(snapshot));
+  Release(snapshot);
+  Destroy(store);
+  ASSERT_EQ(FileCount(), 1u);
+  store = CreateStore(0, "model", 0, 0, 8);
+  EXPECT_EQ(FileCount(), 0u);
+  EXPECT_EQ(loom_runtime_snapshot_store_recover(store), nullptr);
+}
+
+TEST_F(SnapshotStoreTest, TwoPrefixesKeepTheirOwnFilesAcrossRestart) {
+  loom_runtime_snapshot_store_t* a = CreateStore(0, "alpha");
+  loom_runtime_snapshot_store_t* b = CreateStore(0, "beta");
+  loom_runtime_snapshot_t* x = Park(a, 64, 1, "x");
+  loom_runtime_snapshot_t* y = Park(b, 64, 2, "y");
+  IREE_ASSERT_OK(loom_runtime_snapshot_persist(x));
+  IREE_ASSERT_OK(loom_runtime_snapshot_persist(y));
+  Release(x);
+  Release(y);
+  Destroy(a);
+  Destroy(b);
+  b = CreateStore(0, "beta");
+  loom_runtime_snapshot_t* recovered = loom_runtime_snapshot_store_recover(b);
+  ASSERT_NE(recovered, nullptr);
+  snapshots_.push_back(recovered);
+  EXPECT_EQ(Tag(recovered), "y");
+  EXPECT_EQ(loom_runtime_snapshot_store_recover(b), nullptr);
+  EXPECT_EQ(FileCount(), 2u);
+}
+
+TEST_F(SnapshotStoreTest, OneStoreOwnsAPrefixAndShard) {
+  CreateStore(0, "model", 0);
+  const std::string directory = directory_.generic_string();
+  loom_runtime_snapshot_store_options_t options = {};
+  options.directory = iree_make_string_view(directory.data(), directory.size());
+  options.prefix = IREE_SV("model");
+  loom_runtime_snapshot_store_t* store = nullptr;
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_ALREADY_EXISTS,
+                        loom_runtime_snapshot_store_create(
+                            &options, iree_allocator_system(), &store));
+  EXPECT_EQ(store, nullptr);
+  options.prefix = IREE_SV("../model");
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                        loom_runtime_snapshot_store_create(
+                            &options, iree_allocator_system(), &store));
+}
+
+TEST_F(SnapshotStoreTest, DiskBudgetRemovesTheOldestFilesWhoseOwnersFindThemLost) {
+  loom_runtime_snapshot_store_t* store = CreateStore(0, "model", 0, 200);
+  loom_runtime_snapshot_t* a = Park(store, 80, 1);
+  loom_runtime_snapshot_t* b = Park(store, 80, 2);
+  EXPECT_EQ(FileCount(), 2u);
+  loom_runtime_snapshot_t* c = Park(store, 80, 3);
+  loom_runtime_snapshot_store_stats_t stats =
+      loom_runtime_snapshot_store_stats(store);
+  EXPECT_EQ(stats.disk_count, 2u);
+  EXPECT_EQ(stats.disk_bytes, 160u);
+  EXPECT_EQ(stats.discards, 1u);
+  EXPECT_EQ(stats.disk_budget_bytes, 200u);
+  EXPECT_EQ(FileCount(), 2u);
+  bool resident = true;
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_NOT_FOUND,
+                        loom_runtime_snapshot_prefetch(a, &resident));
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_NOT_FOUND, loom_runtime_snapshot_load(a));
+  IREE_ASSERT_OK(loom_runtime_snapshot_load(b));
+  IREE_ASSERT_OK(loom_runtime_snapshot_load(c));
+  Release(a);
+  stats = loom_runtime_snapshot_store_stats(store);
+  EXPECT_EQ(stats.disk_count + stats.ram_count, 2u);
+}
+
+TEST_F(SnapshotStoreTest, ASnapshotLargerThanTheDiskBudgetStaysInRam) {
+  loom_runtime_snapshot_store_t* store = CreateStore(0, "model", 0, 50);
+  loom_runtime_snapshot_t* snapshot = Park(store, 80, 1);
+  EXPECT_EQ(FileCount(), 0u);
+  EXPECT_TRUE(loom_runtime_snapshot_is_resident(snapshot));
+  EXPECT_EQ(loom_runtime_snapshot_store_stats(store).spill_failures, 1u);
+}
+
+TEST_F(SnapshotStoreTest, CreateRejectsMissingDirectory) {
+  const std::string missing = (directory_ / "absent").generic_string();
+  loom_runtime_snapshot_store_options_t options = {};
+  options.directory = iree_make_string_view(missing.data(), missing.size());
+  options.prefix = IREE_SV("model");
+  loom_runtime_snapshot_store_t* store = nullptr;
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_NOT_FOUND,
+                        loom_runtime_snapshot_store_create(
+                            &options, iree_allocator_system(), &store));
+  EXPECT_EQ(store, nullptr);
+}
+
+TEST_F(SnapshotStoreTest, StatsReportBudgetAndHostMemoryItWasDerivedFrom) {
+  const std::string directory = directory_.generic_string();
+  loom_runtime_snapshot_store_options_t options = {};
+  options.directory = iree_make_string_view(directory.data(), directory.size());
+  options.prefix = IREE_SV("model");
+  options.ram_budget_bytes = 250;
+  options.host_memory_bytes = 1000;
+  loom_runtime_snapshot_store_t* store = nullptr;
+  IREE_ASSERT_OK(loom_runtime_snapshot_store_create(
+      &options, iree_allocator_system(), &store));
+  stores_.push_back(store);
+  const loom_runtime_snapshot_store_stats_t stats =
+      loom_runtime_snapshot_store_stats(store);
+  EXPECT_EQ(stats.ram_budget_bytes, 250u);
+  EXPECT_EQ(stats.host_memory_bytes, 1000u);
+}
+
+}  // namespace

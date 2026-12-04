@@ -33,6 +33,9 @@ typedef struct loom_runtime_pool_binding_t {
   iree_string_view_t name;
   // Nonempty set of device records allowed to execute against this pool.
   uint64_t device_mask;
+  // Set by the group for a sized fixed pool: one consumer's state region,
+  // never a storage owner for weights and workspace.
+  bool region;
 } loom_runtime_pool_binding_t;
 
 typedef enum loom_runtime_pool_placement_kind_e {
@@ -64,6 +67,8 @@ typedef struct loom_runtime_pool_options_t {
   // Elastic physical-backing allowance in bytes; zero uses source capacity.
   // An explicit allowance can tighten that capacity, not increase it.
   // Parameters, permanent buffers, sparse state, and workspace share it.
+  // On fixed backing it is the size of the region its one consumer commits
+  // in whole when it is created.
   uint64_t memory_limit;
   // Minimum reusable state-page backing to acquire at pool creation, in bytes.
   // This one-time warmup is charged to memory_limit and remains reclaimable.
@@ -72,11 +77,87 @@ typedef struct loom_runtime_pool_options_t {
   iree_hal_asan_pool_options_t asan;
   // Required backing domain for both ordinary and elastic physical sources.
   loom_runtime_pool_placement_t placement;
+  // Requires uncached memory for dispatch access, so system-scope releases
+  // publish without an L2 write-back. Needs fixed backing and no budget.
+  bool uncached;
 } loom_runtime_pool_options_t;
 
 // Checks backing policies that can be resolved before opening the device.
 iree_status_t loom_runtime_pool_options_validate(
     const loom_runtime_pool_options_t* options);
+
+// Largest shard count accepted in one tensor-parallel storage set. A shard
+// count is a model property, not a device property: a set may place more
+// shards than its member count.
+#define LOOM_RUNTIME_POOL_MAX_SHARD_COUNT 64
+
+// Largest shard-set key prefix, in bytes. A shard pool's key is that prefix,
+// a '.', and the decimal shard index.
+#define LOOM_RUNTIME_POOL_MAX_SHARD_PREFIX 64
+
+// One tensor-parallel storage set: shard_count independent pools over one
+// device set, every one of which admits every member's execution families.
+// Exchange is a permanent property of the allocating scope, not of the copy
+// that later moves bytes: storage whose scope omits a device can never be the
+// source or target of a transfer executed there, and no host-staging fallback
+// exists. A set is therefore declared at model load, before any shard tensor
+// exists, and never at exchange time.
+//
+// Capacity is not aggregated. Each shard pool requires its own owner device's
+// allocation domain and reports that one device's capacity; the set's whole
+// storage is the sum of its owners' independent placements.
+typedef struct loom_runtime_pool_shard_options_t {
+  // Application key prefix, copied per shard. Shard i is named
+  // "<name_prefix>.<i>". Nonempty, at most LOOM_RUNTIME_POOL_MAX_SHARD_PREFIX
+  // bytes, and visible ASCII like any other pool key.
+  iree_string_view_t name_prefix;
+  // Nonempty set of application group device records participating in the
+  // exchange. Every shard pool names a transfer-capable queue family from
+  // every member, so any member's queue can execute a transfer against any
+  // shard's storage. A single member is accepted and exchanges only with
+  // itself. Device bits index the immutable application group, not native
+  // driver ordinals.
+  uint64_t device_mask;
+  // Number of shards, independent of the member count and never derived from
+  // it. Shard i is owned by the (i % member_count)-th member in ascending
+  // group order, so an equal count places one shard per device and a larger
+  // count packs several shards per device. Between 1 and
+  // LOOM_RUNTIME_POOL_MAX_SHARD_COUNT.
+  iree_host_size_t shard_count;
+  // Storage, admission, and reclamation policy shared by every shard. Slab
+  // extents and budgets apply per shard, not to the set. placement must be
+  // AUTOMATIC: each shard pool requires its own owner device's domain.
+  loom_runtime_pool_options_t options;
+} loom_runtime_pool_shard_options_t;
+
+// Page granule of one cross-device ordering flag, in bytes. Peer-visible flag
+// storage is page-granular: the native routes that export an allocation to a
+// peer device reject an extent that is not a page multiple, and distinct pages
+// also keep flags stored concurrently by different devices off one another's
+// cache lines. One flag therefore owns one page, and a flag set is reserved at
+// this alignment with this stride.
+#define LOOM_RUNTIME_POOL_FLAG_STRIDE 4096
+
+// Largest number of flag slots in one reserved flag set. Exchange uses one
+// slot per shard, so this bounds the same storage set a shard pool does.
+#define LOOM_RUNTIME_POOL_MAX_FLAG_SLOT_COUNT LOOM_RUNTIME_POOL_MAX_SHARD_COUNT
+
+// Reservation geometry of a flag set holding slot_count independent slots.
+// Slot i occupies the page beginning at i * LOOM_RUNTIME_POOL_FLAG_STRIDE of
+// the returned buffer; the request itself carries that same alignment so the
+// whole set is page-aligned at its base. Only a flag pool admits it.
+static inline iree_hal_pool_reservation_request_t
+loom_runtime_pool_flag_reservation(iree_host_size_t slot_count) {
+  return iree_hal_make_pool_reservation_request(
+      (iree_device_size_t)slot_count * LOOM_RUNTIME_POOL_FLAG_STRIDE,
+      LOOM_RUNTIME_POOL_FLAG_STRIDE);
+}
+
+// Byte offset of flag slot |index| within a flag set reserved above.
+static inline iree_device_size_t loom_runtime_pool_flag_offset(
+    iree_host_size_t index) {
+  return (iree_device_size_t)index * LOOM_RUNTIME_POOL_FLAG_STRIDE;
+}
 
 // Qualifies the complete simultaneous access scope before publishing an owner.
 // Creates native sources and any requested idle backing. All mutable pool and
@@ -164,6 +245,8 @@ loom_runtime_workspace_t* loom_runtime_pool_workspace(
     const loom_runtime_pool_t* pool);
 loom_runtime_memory_pool_t* loom_runtime_pool_memory(
     const loom_runtime_pool_t* pool);
+// Size of a fixed region, or zero for elastic backing and unsized fixed pools.
+uint64_t loom_runtime_pool_region_bytes(const loom_runtime_pool_t* pool);
 loom_runtime_memory_geometry_t loom_runtime_pool_weight_geometry(
     const loom_runtime_pool_t* pool);
 loom_runtime_memory_geometry_t loom_runtime_pool_state_geometry(

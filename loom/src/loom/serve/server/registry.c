@@ -428,6 +428,10 @@ iree_status_t loom_serve_registry_register(
   IREE_RETURN_IF_ERROR(loom_serve_model_configuration_resolve_pool(
       configuration, registry->factory.pool_count, registry->factory.pools,
       device_index, &pool_index));
+  iree_host_size_t state_pool_index = IREE_HOST_SIZE_MAX;
+  IREE_RETURN_IF_ERROR(loom_serve_model_configuration_resolve_state_pool(
+      configuration, registry->factory.pool_count, registry->factory.pools,
+      device_index, &state_pool_index));
   iree_host_size_t available = registry->capacity;
   for (iree_host_size_t i = 0; i < registry->capacity; ++i) {
     const iree_string_view_t name = registry->models[i].service.name;
@@ -473,6 +477,7 @@ iree_status_t loom_serve_registry_register(
     model->configuration = *configuration;
     model->configuration.device_index = device_index;
     model->configuration.pool_index = pool_index;
+    model->configuration.state_pool_index = state_pool_index;
     if (device_storage) {
       model->configuration.device =
           iree_make_string_view(device_storage, device_name.size);
