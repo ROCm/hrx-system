@@ -42,38 +42,17 @@ invocation completes at the output DMA wait.
 Load ranges splice shared file bytes into final command backing, and declared
 binding relocations update both invocation ranges.
 
-Regenerate from the repository root after building `loom-compile`:
-
-```sh
-iree-bazel-run //loom/src/loom/tools/loom-compile -- \
-  runtime/src/iree/hal/driver/amd/xdna/image/testdata/mul_i32.loom \
-  --root=@mul_i32 --target=amd.xdna.aie2p:amd.xdna.strix_halo.17f0_11 \
-  --format=xdna \
-  --output=runtime/src/iree/hal/driver/amd/xdna/image/testdata/mul_i32.xdna
-iree-bazel-run //loom/src/loom/tools/loom-compile -- \
-  runtime/src/iree/hal/driver/amd/xdna/image/testdata/mul_i32.loom \
-  --root=@mul_i32 --target=amd.xdna.aie2p:amd.xdna.strix.17f0_10 \
-  --format=xdna \
-  --output=runtime/src/iree/hal/driver/amd/xdna/image/testdata/mul_i32_npu4.xdna
-```
-
-Generate the addition images with the same commands, replacing `mul_i32` with
-`add_i32` in the input, root and output names. The compiler produces intact
-independent programs; the execution CTS does not patch instruction encodings.
+The build compiles each image from its `.loom` source with `loom-compile`
+(see `BUILD.bazel`); no compiled image is checked in. `mul_i32.xdna`,
+`add_i32.xdna`, and `sparse_copy_i32.xdna` target the Halo profile
+(`amd.xdna.aie2p:amd.xdna.strix_halo.17f0_11`), and the `_npu4` variants the
+Strix profile (`amd.xdna.aie2p:amd.xdna.strix.17f0_10`). The compiler produces
+intact independent programs; the execution CTS does not patch instruction
+encodings.
 
 `sparse_copy_i32.loom` is the compiler-to-loader witness for a preserved unused
 middle launch binding. Its Halo image has three dense ABI slots whose kinds are
 BUFFER, NONE and BUFFER; dynamic relocations reference only the two live slots.
-Regenerate it with:
-
-```sh
-iree-bazel-run //loom/src/loom/tools/loom-compile -- \
-  runtime/src/iree/hal/driver/amd/xdna/image/testdata/sparse_copy_i32.loom \
-  --root=@sparse_copy_i32 \
-  --target=amd.xdna.aie2p:amd.xdna.strix_halo.17f0_11 \
-  --format=xdna \
-  --output=runtime/src/iree/hal/driver/amd/xdna/image/testdata/sparse_copy_i32.xdna
-```
 
 Strix and Krackan share the NPU4 execution-profile identity; Halo uses its own
 profile. The native CTS selects the matching intact image from the endpoint,

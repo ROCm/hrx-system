@@ -5,6 +5,8 @@
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 load("//build_tools/embed_data:build_defs.bzl", "iree_c_embed_data")
+load("//loom/build_tools/bazel:defs.bzl", "loom_kernel_binary", "loom_target_profile")
+load("//runtime/requirements:package_policy.bzl", "apply_runtime_target_policy")
 
 package(
     default_visibility = ["//visibility:public"],
@@ -12,52 +14,134 @@ package(
     licenses = ["notice"],  # Apache 2.0
 )
 
+_IMAGE_POLICY = apply_runtime_target_policy({})
+
+# Strix and Krackan share the NPU4 execution profile; Halo uses NPU5.
+loom_target_profile(
+    name = "npu4",
+    family = "amd.xdna.aie2p",
+    selector = "amd.xdna.strix.17f0_10",
+    visibility = ["//visibility:private"],
+)
+
+loom_target_profile(
+    name = "npu5",
+    family = "amd.xdna.aie2p",
+    selector = "amd.xdna.strix_halo.17f0_11",
+    visibility = ["//visibility:private"],
+)
+
+loom_kernel_binary(
+    name = "add_i32_image",
+    testonly = True,
+    srcs = ["add_i32.loom"],
+    out = "add_i32.xdna",
+    roots = ["@add_i32"],
+    tags = _IMAGE_POLICY["tags"],
+    target = ":npu5",
+    target_compatible_with = _IMAGE_POLICY["target_compatible_with"],
+)
+
 iree_c_embed_data(
     name = "add_i32",
     testonly = True,
-    srcs = ["add_i32.xdna"],
+    srcs = [":add_i32_image"],
     c_file_output = "add_i32.c",
     flatten = True,
     h_file_output = "add_i32.h",
     identifier = "iree_hal_amd_xdna_test_add_i32",
+    tags = _IMAGE_POLICY["tags"],
+    target_compatible_with = _IMAGE_POLICY["target_compatible_with"],
+)
+
+loom_kernel_binary(
+    name = "add_i32_npu4_image",
+    testonly = True,
+    srcs = ["add_i32.loom"],
+    out = "add_i32_npu4.xdna",
+    roots = ["@add_i32"],
+    tags = _IMAGE_POLICY["tags"],
+    target = ":npu4",
+    target_compatible_with = _IMAGE_POLICY["target_compatible_with"],
 )
 
 iree_c_embed_data(
     name = "add_i32_npu4",
     testonly = True,
-    srcs = ["add_i32_npu4.xdna"],
+    srcs = [":add_i32_npu4_image"],
     c_file_output = "add_i32_npu4.c",
     flatten = True,
     h_file_output = "add_i32_npu4.h",
     identifier = "iree_hal_amd_xdna_test_add_i32_npu4",
+    tags = _IMAGE_POLICY["tags"],
+    target_compatible_with = _IMAGE_POLICY["target_compatible_with"],
+)
+
+loom_kernel_binary(
+    name = "mul_i32_image",
+    testonly = True,
+    srcs = ["mul_i32.loom"],
+    out = "mul_i32.xdna",
+    roots = ["@mul_i32"],
+    tags = _IMAGE_POLICY["tags"],
+    target = ":npu5",
+    target_compatible_with = _IMAGE_POLICY["target_compatible_with"],
 )
 
 iree_c_embed_data(
     name = "mul_i32",
     testonly = True,
-    srcs = ["mul_i32.xdna"],
+    srcs = [":mul_i32_image"],
     c_file_output = "mul_i32.c",
     flatten = True,
     h_file_output = "mul_i32.h",
     identifier = "iree_hal_amd_xdna_test_mul_i32",
+    tags = _IMAGE_POLICY["tags"],
+    target_compatible_with = _IMAGE_POLICY["target_compatible_with"],
+)
+
+loom_kernel_binary(
+    name = "mul_i32_npu4_image",
+    testonly = True,
+    srcs = ["mul_i32.loom"],
+    out = "mul_i32_npu4.xdna",
+    roots = ["@mul_i32"],
+    tags = _IMAGE_POLICY["tags"],
+    target = ":npu4",
+    target_compatible_with = _IMAGE_POLICY["target_compatible_with"],
 )
 
 iree_c_embed_data(
     name = "mul_i32_npu4",
     testonly = True,
-    srcs = ["mul_i32_npu4.xdna"],
+    srcs = [":mul_i32_npu4_image"],
     c_file_output = "mul_i32_npu4.c",
     flatten = True,
     h_file_output = "mul_i32_npu4.h",
     identifier = "iree_hal_amd_xdna_test_mul_i32_npu4",
+    tags = _IMAGE_POLICY["tags"],
+    target_compatible_with = _IMAGE_POLICY["target_compatible_with"],
+)
+
+loom_kernel_binary(
+    name = "sparse_copy_i32_image",
+    testonly = True,
+    srcs = ["sparse_copy_i32.loom"],
+    out = "sparse_copy_i32.xdna",
+    roots = ["@sparse_copy_i32"],
+    tags = _IMAGE_POLICY["tags"],
+    target = ":npu5",
+    target_compatible_with = _IMAGE_POLICY["target_compatible_with"],
 )
 
 iree_c_embed_data(
     name = "sparse_copy_i32",
     testonly = True,
-    srcs = ["sparse_copy_i32.xdna"],
+    srcs = [":sparse_copy_i32_image"],
     c_file_output = "sparse_copy_i32.c",
     flatten = True,
     h_file_output = "sparse_copy_i32.h",
     identifier = "iree_hal_amd_xdna_test_sparse_copy_i32",
+    tags = _IMAGE_POLICY["tags"],
+    target_compatible_with = _IMAGE_POLICY["target_compatible_with"],
 )
