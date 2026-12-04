@@ -20,6 +20,33 @@ import bazel_to_cmake
 
 
 class BazelToCMakeTest(unittest.TestCase):
+    def test_nearest_repository_root_owns_nested_checkouts(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            outer = Path(temporary).resolve()
+            inner = outer / "worktrees/nested"
+            project = inner / "project"
+            project.mkdir(parents=True)
+            for directory, name in ((outer, "outer"), (inner, "inner")):
+                (directory / bazel_to_cmake.REPO_CFG_FILE).write_text(
+                    f'BAZEL_TO_CMAKE_REPO_ROOT = True\nNAME = "{name}"\n',
+                    encoding="utf-8",
+                )
+            # Project configurations below the root do not claim the tree.
+            (project / bazel_to_cmake.REPO_CFG_FILE).write_text(
+                'NAME = "project"\n', encoding="utf-8"
+            )
+            for working_directory in (inner, project):
+                with (
+                    self.subTest(working_directory=working_directory.name),
+                    mock.patch.object(bazel_to_cmake, "repo_root", None),
+                    mock.patch.object(bazel_to_cmake, "repo_cfg", None),
+                    mock.patch.dict(sys.modules),
+                    mock.patch("os.getcwd", return_value=str(working_directory)),
+                ):
+                    bazel_to_cmake.setup_environment()
+                    self.assertEqual(bazel_to_cmake.repo_root, str(inner))
+                    self.assertEqual(bazel_to_cmake.repo_cfg.NAME, "inner")
+
     def test_build_tree_tracks_inputs_and_retires_only_generated_outputs(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
