@@ -390,8 +390,10 @@ static iree_status_t loom_serve_speech_prepare(
           ? loom_model_card_selection(options->sources.card)->version
           : 0;
   model->version = version;
-  const iree_host_size_t capacity_count = version >= 2 ? 13 : 11;
-  iree_vm_variant_t results[17] = {0};
+  const iree_host_size_t capacity_count = version >= 3   ? 14
+                                          : version == 2 ? 13
+                                                         : 11;
+  iree_vm_variant_t results[18] = {0};
   if (iree_status_is_ok(status)) {
     status = loom_runtime_preparation_allocate_cached(
         model->jit, model->control.environment, &options->sources,
@@ -402,7 +404,7 @@ static iree_status_t loom_serve_speech_prepare(
         (iree_vm_module_span_t){modules, 2}, host_allocator,
         &model->preparation);
   }
-  int64_t capacities[13] = {0};
+  int64_t capacities[14] = {0};
   for (iree_host_size_t i = 0; i < capacity_count && iree_status_is_ok(status);
        ++i) {
     status = iree_vm_i64_from_variant(results[i], &capacities[i]);
@@ -414,6 +416,15 @@ static iree_status_t loom_serve_speech_prepare(
           iree_make_status(IREE_STATUS_OUT_OF_RANGE,
                            "source capacities must be positive host sizes");
     }
+  }
+  const int64_t encoding =
+      version >= 3 ? capacities[13] : LOOM_SERVE_AUDIO_ENCODING_F32LE;
+  if (iree_status_is_ok(status) &&
+      encoding != LOOM_SERVE_AUDIO_ENCODING_S16LE &&
+      encoding != LOOM_SERVE_AUDIO_ENCODING_F32LE) {
+    status =
+        iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                         "source waveform encoding must be S16LE or F32LE");
   }
   if (iree_status_is_ok(status) &&
       (capacities[2] % LOOM_SERVE_SPEECH_BUFFER_ALIGNMENT ||
@@ -461,12 +472,15 @@ static iree_status_t loom_serve_speech_prepare(
       model->legacy_voice_capacity = (iree_host_size_t)capacities[11];
       model->voice_audio_capacity = (iree_host_size_t)capacities[12];
     }
+    model->format.encoding = (loom_serve_audio_encoding_t)encoding;
+    const uint32_t sample_bytes =
+        loom_serve_speech_sample_bytes(model->format.encoding);
     if ((uint64_t)capacities[9] > UINT32_MAX ||
         (uint64_t)capacities[10] > UINT32_MAX ||
-        (uint64_t)capacities[10] > SIZE_MAX / sizeof(float) ||
+        (uint64_t)capacities[10] > SIZE_MAX / sample_bytes ||
         (uint64_t)capacities[8] >
             (uint64_t)capacities[7] /
-                ((uint64_t)capacities[10] * sizeof(float))) {
+                ((uint64_t)capacities[10] * sample_bytes)) {
       status = iree_make_status(
           IREE_STATUS_OUT_OF_RANGE,
           "source waveform geometry exceeds its feedback capacity");
@@ -1843,7 +1857,9 @@ static iree_status_t loom_serve_speech_generator_collect(
   if (iree_status_is_ok(status)) {
     status = iree_vm_i32_from_variant(results[3], &complete);
   }
-  const uint64_t frame_bytes = model->format.channels * sizeof(float);
+  const uint64_t frame_bytes =
+      (uint64_t)model->format.channels *
+      loom_serve_speech_sample_bytes(model->format.encoding);
   if (iree_status_is_ok(status) &&
       (values[0] < 0 || (uint64_t)values[0] != invocation->frame_position ||
        values[1] < 0 || (uint64_t)values[1] > model->output.data_length ||

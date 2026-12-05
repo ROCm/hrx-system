@@ -119,9 +119,14 @@ static iree_status_t loom_serve_speech_http_encode_events(
     loom_serve_speech_http_consumer_t* consumer,
     const loom_serve_speech_block_t* block) {
   if (block->frame_count) {
-    iree_string_builder_reset(&consumer->pcm);
-    IREE_RETURN_IF_ERROR(
-        loom_serve_speech_encode_pcm16(block->samples, &consumer->pcm));
+    iree_const_byte_span_t samples = block->samples;
+    if (consumer->format.encoding == LOOM_SERVE_AUDIO_ENCODING_F32LE) {
+      iree_string_builder_reset(&consumer->pcm);
+      IREE_RETURN_IF_ERROR(
+          loom_serve_speech_encode_pcm16(samples, &consumer->pcm));
+      const iree_string_view_t pcm = iree_string_builder_view(&consumer->pcm);
+      samples = iree_make_const_byte_span(pcm.data, pcm.size);
+    }
     IREE_RETURN_IF_ERROR(iree_string_builder_append_format(
         &consumer->response,
         "event: speech.audio.delta\ndata: {\"position\":%" PRIu64
@@ -129,9 +134,8 @@ static iree_status_t loom_serve_speech_http_encode_events(
         ",\"audio\":\"",
         block->position, block->frame_count, consumer->format.sample_rate,
         consumer->format.channels));
-    const iree_string_view_t pcm = iree_string_builder_view(&consumer->pcm);
-    IREE_RETURN_IF_ERROR(loom_serve_speech_http_base64(
-        iree_make_const_byte_span(pcm.data, pcm.size), &consumer->response));
+    IREE_RETURN_IF_ERROR(
+        loom_serve_speech_http_base64(samples, &consumer->response));
     IREE_RETURN_IF_ERROR(
         iree_string_builder_append_cstring(&consumer->response, "\"}\n\n"));
   }
@@ -170,6 +174,12 @@ static iree_status_t loom_serve_speech_http_encode(
   }
   if (consumer->event_stream) {
     return loom_serve_speech_http_encode_events(consumer, block);
+  }
+  if (consumer->format.encoding == LOOM_SERVE_AUDIO_ENCODING_S16LE) {
+    return iree_string_builder_append_string(
+        &consumer->response,
+        iree_make_string_view((const char*)block->samples.data,
+                              block->samples.data_length));
   }
   return loom_serve_speech_encode_pcm16(block->samples, &consumer->response);
 }
@@ -279,16 +289,23 @@ iree_status_t loom_serve_speech_http_consumer_allocate(
     return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
                             "HTTP speech output allocation is too large");
   }
+  const iree_host_size_t pcm_bytes =
+      block_capacity * format.channels * sizeof(int16_t);
   const iree_host_size_t capacity =
-      header_capacity + block_capacity * format.channels * sizeof(int16_t);
+      event_stream
+          ? (format.encoding == LOOM_SERVE_AUDIO_ENCODING_F32LE ? pcm_bytes + 1
+                                                                : 0)
+          : header_capacity + pcm_bytes;
   loom_serve_speech_http_consumer_t* consumer = NULL;
   IREE_RETURN_IF_ERROR(iree_allocator_malloc(
       host_allocator, sizeof(*consumer) + capacity, (void**)&consumer));
   consumer->host_allocator = host_allocator;
   consumer->event_stream = event_stream;
   if (event_stream) {
-    iree_string_builder_initialize_with_storage((char*)(consumer + 1), capacity,
-                                                &consumer->pcm);
+    if (capacity) {
+      iree_string_builder_initialize_with_storage((char*)(consumer + 1),
+                                                  capacity, &consumer->pcm);
+    }
     iree_string_builder_initialize(host_allocator, &consumer->response);
   } else {
     iree_string_builder_initialize_with_storage((char*)(consumer + 1), capacity,

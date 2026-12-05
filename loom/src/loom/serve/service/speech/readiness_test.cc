@@ -63,7 +63,8 @@ class SpeechReadinessTest : public ::testing::Test {
   void Initialize(size_t frames = 3, uint64_t blocks = 4,
                   uint64_t held_block = 1, size_t capacity = 1,
                   size_t held_members = 1, bool start = true,
-                  loom_serve_speech_format_t format = {24000, 1}) {
+                  loom_serve_speech_format_t format = {
+                      24000, 1, LOOM_SERVE_AUDIO_ENCODING_F32LE}) {
     frames_ = frames;
     format_ = format;
     blocks_ = blocks;
@@ -885,7 +886,8 @@ TEST_F(SpeechReadinessTest,
 
 TEST_F(SpeechReadinessTest, NativeGeometryIsIndependentOfHttpPcm) {
   ASSERT_NO_FATAL_FAILURE(
-      Initialize(3, 1, UINT64_MAX, 1, 1, false, {48000, 2}));
+      Initialize(3, 1, UINT64_MAX, 1, 1, false,
+                 {48000, 2, LOOM_SERVE_AUDIO_ENCODING_F32LE}));
   SpeechStream stream(nullptr, loom_serve_speech_stream_close);
   IREE_ASSERT_OK(
       OpenSpeech(service_, IREE_SV("a"), IREE_SV("negative"), 0, &stream));

@@ -744,7 +744,9 @@ owns the exact signatures, scalar widths and buffer layouts. `prepare_batch`
 receives the prepared stage-tag catalog separately from the packed request work;
 the source chooses its numerical stage and packing representation.
 
-Speech ABI 3 separates registered voice storage from concurrent synthesis capacity. The cold `speech_prepare_v3` result includes model-wide conditioning bytes, a decoded recording byte limit, and the largest supported portable take. A model can set each to zero independently. Shared constants, such as rotary tables, start at byte zero of the conditioning binding.
+Speech ABI 3 separates registered voice storage from concurrent synthesis capacity. The cold `speech_prepare_v3` result includes model-wide conditioning bytes, a decoded recording byte limit, and the largest supported portable take. A model can set each capacity to zero independently. Shared constants, such as rotary tables, start at byte zero of the conditioning binding.
+
+A final integer before the four buffers identifies the interleaved waveform encoding (1 for signed little-endian PCM16, 2 for little-endian F32). Models can quantize in their waveform kernel and send two bytes per sample through device feedback and native streams. The HTTP representation is PCM16 for either source encoding.
 
 | When | What the model receives and returns |
 | --- | --- |

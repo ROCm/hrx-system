@@ -4,10 +4,11 @@ func.decl import("input") @require(%condition: i32, %diagnostic: buffer)
 
 func.decl @speech_prepare_v2(%directory: buffer, %options: buffer) -> (i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, buffer, buffer, buffer, buffer)
 
-func.def public @speech_prepare_v3(%directory: buffer, %options: buffer) -> (i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, buffer, buffer, buffer, buffer) {
+func.def public @speech_prepare_v3(%directory: buffer, %options: buffer) -> (i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, buffer, buffer, buffer, buffer) {
   %rows, %units, %input, %conditioning, %stream, %work, %output, %feedback, %block, %rate, %channels, %voices, %audio, %tokenizer, %name, %state, %initial = func.call @speech_prepare_v2(%directory, %options) : (buffer, buffer) -> (i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, buffer, buffer, buffer, buffer)
   %take_bytes = scalar.constant 4 : i64
-  func.return %rows, %units, %input, %conditioning, %stream, %work, %output, %feedback, %block, %rate, %channels, %audio, %take_bytes, %tokenizer, %name, %state, %initial : i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, buffer, buffer, buffer, buffer
+  %encoding = scalar.constant 2 : i64
+  func.return %rows, %units, %input, %conditioning, %stream, %work, %output, %feedback, %block, %rate, %channels, %audio, %take_bytes, %encoding, %tokenizer, %name, %state, %initial : i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, buffer, buffer, buffer, buffer
 }
 
 func.decl @speech_prepare_voice_v2(%model: buffer, %slot: i64, %samples: buffer, %rate: i64, %channels: i64) -> (buffer, buffer, buffer)

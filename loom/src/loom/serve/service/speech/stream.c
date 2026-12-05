@@ -56,11 +56,13 @@ static bool loom_serve_speech_stream_credit(void* self) {
 static iree_status_t loom_serve_speech_stream_encode(
     void* self, const loom_serve_speech_block_t* block) {
   loom_serve_speech_stream_t* stream = self;
-  for (iree_host_size_t i = 0; i < block->samples.data_length;
-       i += sizeof(float)) {
-    if (!isfinite(iree_unaligned_load_le_f32(block->samples.data + i))) {
-      return iree_make_status(IREE_STATUS_DATA_LOSS,
-                              "source produced a nonfinite waveform sample");
+  if (stream->format.encoding == LOOM_SERVE_AUDIO_ENCODING_F32LE) {
+    for (iree_host_size_t i = 0; i < block->samples.data_length;
+         i += sizeof(float)) {
+      if (!isfinite(iree_unaligned_load_le_f32(block->samples.data + i))) {
+        return iree_make_status(IREE_STATUS_DATA_LOSS,
+                                "source produced a nonfinite waveform sample");
+      }
     }
   }
   if (block->take.data_length) {
@@ -119,7 +121,8 @@ iree_status_t loom_serve_speech_stream_allocate(
     loom_serve_speech_consumer_t* out_consumer) {
   *out_stream = NULL;
   *out_consumer = (loom_serve_speech_consumer_t){0};
-  const uint64_t frame_bytes = (uint64_t)format.channels * sizeof(float);
+  const uint64_t frame_bytes = (uint64_t)format.channels *
+                               loom_serve_speech_sample_bytes(format.encoding);
   if (block_capacity >
       (SIZE_MAX - sizeof(loom_serve_speech_stream_t)) / frame_bytes) {
     return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
@@ -127,8 +130,7 @@ iree_status_t loom_serve_speech_stream_allocate(
   }
   loom_serve_speech_stream_t* stream = NULL;
   IREE_RETURN_IF_ERROR(iree_allocator_malloc(
-      host_allocator,
-      sizeof(*stream) + block_capacity * format.channels * sizeof(float),
+      host_allocator, sizeof(*stream) + block_capacity * frame_bytes,
       (void**)&stream));
   stream->host_allocator = host_allocator;
   stream->format = format;

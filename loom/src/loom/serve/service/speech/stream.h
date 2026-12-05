@@ -30,11 +30,12 @@ iree_status_t loom_serve_speech_stream_allocate(
 loom_serve_speech_format_t loom_serve_speech_stream_format(
     const loom_serve_speech_stream_t* stream);
 
-// Borrows one copied F32LE waveform block until consume or close. NULL means
-// no block is published. An unread block excludes only this request from new
-// source work; it never retains source feedback or another request's output.
-// A requested take is owned with its final block and becomes visible after
-// successful source release. Both can outlive the model registration.
+// Borrows one copied waveform block in the prepared format until consume or
+// close. NULL means no block is published. An unread block excludes only this
+// request from new source work; it never retains source feedback or another
+// request's output. A requested take is owned with its final block and becomes
+// visible after successful source release. Both can outlive the model
+// registration.
 const loom_serve_speech_block_t* loom_serve_speech_stream_peek(
     const loom_serve_speech_stream_t* stream);
 void loom_serve_speech_stream_consume(loom_serve_speech_stream_t* stream);

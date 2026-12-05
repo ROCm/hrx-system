@@ -120,8 +120,9 @@ iree_status_t loom_serve_speech_load_free(loom_serve_speech_load_t* load);
 // that its new incarnation will read. Preparing a voice never runs again during
 // synthesis.
 //
-// Speech ABI3 appends (voice_audio_capacity, take_capacity: i64) to the
-// eleven cold scalar results. Either may be zero to disable that capability.
+// Speech ABI3 appends (voice_audio_capacity, take_capacity, encoding: i64)
+// to the eleven cold scalar results. Either capacity may be zero. Waveform
+// samples are interleaved S16LE (1) or F32LE (2).
 // conditioning_capacity is the size of model-wide constants and may be zero.
 //
 // speech_prepare_voice_v3(model_state, samples: buffer, rate, channels: i64,
@@ -176,7 +177,7 @@ iree_status_t loom_serve_speech_load_free(loom_serve_speech_load_t* load);
 //
 // Every retired unit calls complete for each original batch ordinal, including
 // phases producing no audio or readback. Source owns generation, codec, RNG and
-// cache positions. Completion publishes continuous interleaved F32 samples and
+// cache positions. Completion publishes continuous interleaved samples and
 // explicit EOF independently of whether a unit emits samples. The CPU consumer
 // copies output before releasing the batch; request rows remain independently
 // resident. No model math is linked into the server.

@@ -19,14 +19,22 @@
 extern "C" {
 #endif
 
-// Fixed waveform geometry for one prepared model. Samples are interleaved
-// little-endian F32; a frame contains one sample from every channel.
+// Fixed waveform format for one prepared model. A frame contains one
+// interleaved sample from every channel.
 typedef struct loom_serve_speech_format_t {
   // Waveform frames per second, independent of model steps or HTTP packets.
   uint32_t sample_rate;
   // Samples in each interleaved frame.
   uint32_t channels;
+  // Representation of the retired waveform bytes, either S16LE or F32LE.
+  loom_serve_audio_encoding_t encoding;
 } loom_serve_speech_format_t;
+
+// Bytes in one sample of a prepared waveform.
+static inline uint32_t loom_serve_speech_sample_bytes(
+    loom_serve_audio_encoding_t encoding) {
+  return encoding == LOOM_SERVE_AUDIO_ENCODING_S16LE ? 2 : 4;
+}
 
 // One source-produced, retired waveform block. No VM references escape.
 typedef struct loom_serve_speech_block_t {
@@ -34,7 +42,7 @@ typedef struct loom_serve_speech_block_t {
   uint64_t position;
   // Number of live waveform frames; zero does not imply end-of-stream.
   iree_host_size_t frame_count;
-  // Borrowed interleaved F32 bytes, exactly frame_count * channels * 4 bytes.
+  // Borrowed interleaved samples in the prepared model's format.
   // Batch release invalidates this view.
   iree_const_byte_span_t samples;
   // Portable model-owned artifact on requested successful completion. Its
