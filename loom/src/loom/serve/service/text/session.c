@@ -9,6 +9,7 @@
 #include <string.h>
 
 #include "loom/runtime/host/clock.h"
+#include "loom/serve/service/endpoint.h"
 #include "loom/service/telemetry/record.h"
 
 bool loom_serve_text_session_name_valid(iree_string_view_t name) {
@@ -124,15 +125,21 @@ static loom_serve_text_chat_response_t loom_serve_text_response_metadata(
       .request_id = session->lifetime.serial,
       .created_unix_seconds = session->request.created_unix_seconds,
       .flags = session->request.chat.flags,
-      .usage = {.input_tokens = session->request.retained_count +
-                                session->request.input.count,
-                .cached_tokens = session->request.retained_count,
-                .output_tokens = session->request.output_count}};
+      .usage = {
+          .input_tokens =
+              session->request.retained_count + session->request.input.count,
+          .cached_tokens = session->request.retained_count,
+          .output_tokens = session->request.output_count,
+          .draft_proposed_tokens = session->request.draft_proposed_tokens,
+          .draft_accepted_inputs = session->request.draft_accepted_inputs}};
 }
 
 iree_status_t loom_serve_text_session_begin(loom_serve_text_session_t* session,
                                             const iree_tokenizer_t* tokenizer,
                                             iree_string_view_t model_name) {
+  const bool ignore_eos = iree_any_bit_set(
+      session->request.chat.flags, LOOM_SERVE_TEXT_CHAT_FLAG_IGNORE_EOS);
+  loom_serve_text_row_set_ignore_eos(session->row, ignore_eos);
   session->request.created_unix_seconds = loom_runtime_clock_now_unix_seconds();
   iree_string_builder_reset(&session->response);
   loom_serve_text_chat_completion_deinitialize(&session->completion);
@@ -143,7 +150,10 @@ iree_status_t loom_serve_text_session_begin(loom_serve_text_session_t* session,
         session->request.retained_count);
   }
   IREE_RETURN_IF_ERROR(iree_tokenizer_decode_state_initialize(
-      tokenizer, IREE_TOKENIZER_DECODE_FLAG_SKIP_SPECIAL_TOKENS,
+      tokenizer,
+      loom_serve_service_raw_completions()
+          ? IREE_TOKENIZER_DECODE_FLAG_NONE
+          : IREE_TOKENIZER_DECODE_FLAG_SKIP_SPECIAL_TOKENS,
       session->decoder_storage, &session->decoder));
   const loom_serve_text_chat_response_t response =
       loom_serve_text_response_metadata(session, model_name);
@@ -162,7 +172,11 @@ static iree_status_t loom_serve_text_emit_output(
     status = loom_serve_text_chat_output_next(
         &session->request.chat, iree_string_builder_view(&session->response),
         phase, scratch_allocator, &output);
-    if (iree_status_is_ok(status) && output.text.size) {
+    if (iree_status_is_ok(status) &&
+        (output.text.size || (loom_serve_service_raw_completions() &&
+                              response->usage.output_tokens &&
+                              !session->request.publication.recorded &&
+                              !session->request.publication.pending))) {
       status = session->request.consumer.vtable->append(
           session->request.consumer.self, response, &output, scratch);
       if (iree_status_is_ok(status)) {
@@ -252,8 +266,15 @@ static iree_status_t loom_serve_text_session_decode_tokens(
     session->request.first_token_time = iree_time_now();
   }
   iree_status_t status = iree_ok_status();
+  const bool raw_eos = loom_serve_service_raw_completions() &&
+                       loom_serve_text_row_is_eos(session->row);
   for (iree_host_size_t i = 0; i < count && iree_status_is_ok(status); ++i) {
     ++session->request.output_count;
+    // A verified burst ends at the selected EOS. Bill that last token but
+    // publish only preceding content, including any model channel markers.
+    if (raw_eos && i + 1 == count) {
+      continue;
+    }
     iree_host_size_t consumed = 0;
     iree_host_size_t minimum_capacity =
         IREE_TOKENIZER_DECODE_OUTPUT_RECOMMENDED_SIZE;

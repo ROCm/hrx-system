@@ -32,7 +32,10 @@ loom_cc_library(
     name = "endpoint",
     srcs = ["endpoint.c"],
     hdrs = ["endpoint.h"],
-    deps = ["//loom/src/loom/service:kind"],
+    deps = [
+        "//loom/src/loom/service:kind",
+        "//runtime/src/iree/base/tooling:flags",
+    ],
 )
 
 loom_cc_test(

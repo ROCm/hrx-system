@@ -123,6 +123,8 @@ struct loom_serve_text_row_t {
   } planning;
   // Whether the latest completed work selected a token at the current position.
   bool has_prediction;
+  // Request-local EOS policy, set at each session admission.
+  bool ignore_eos;
   // Temporary policy eligibility on a serialized cold retention query.
   bool reclaimable;
   // Completed stage counts and end-to-end host durations.

@@ -13,6 +13,7 @@
 #include "iree/base/internal/unicode.h"
 #include "iree/vm/reflection.h"
 #include "iree/vm/sync.h"
+#include "loom/serve/service/endpoint.h"
 #include "loom/serve/service/text/chat_fields.h"
 #include "loom/serve/service/text/tool_schemas.h"
 #include "loom/util/json.h"
@@ -1302,20 +1303,30 @@ static iree_status_t loom_serve_text_chat_request_render(
       {"stream_options",
        LOOM_SERVE_TEXT_CHAT_OBJECT | LOOM_SERVE_TEXT_CHAT_NULL},
       {"media_io_kwargs",
-       LOOM_SERVE_TEXT_CHAT_OBJECT | LOOM_SERVE_TEXT_CHAT_NULL}};
+       LOOM_SERVE_TEXT_CHAT_OBJECT | LOOM_SERVE_TEXT_CHAT_NULL},
+      {"prompt", LOOM_SERVE_TEXT_CHAT_STRING},
+      {"ignore_eos", LOOM_SERVE_TEXT_CHAT_BOOL}};
   // Only native transport and resource controls are decoded here. Source
   // receives the complete request and owns its model-specific options.
   IREE_RETURN_IF_ERROR(loom_serve_text_chat_request_fields(
       object, IREE_ARRAYSIZE(fields), fields));
-  IREE_RETURN_IF_ERROR(loom_serve_text_chat_required(&fields[1]));
+  const bool raw = loom_serve_service_raw_completions();
+  IREE_RETURN_IF_ERROR(
+      loom_serve_text_chat_required(raw ? &fields[8] : &fields[1]));
   IREE_RETURN_IF_ERROR(loom_serve_text_chat_required(&fields[0]));
-  iree_string_view_t messages =
-      iree_string_view_remove_prefix(fields[1].value, 1);
-  IREE_RETURN_IF_ERROR(iree_json_consume_insignificant(&messages));
-  if (iree_string_view_starts_with_char(messages, ']')) {
-    return iree_make_status(
-        IREE_STATUS_INVALID_ARGUMENT,
-        "chat field 'messages' must contain at least one message");
+  if (raw) {
+    if (fields[9].value.data && fields[9].type == IREE_JSON_VALUE_TYPE_TRUE) {
+      history->chat->flags |= LOOM_SERVE_TEXT_CHAT_FLAG_IGNORE_EOS;
+    }
+  } else {
+    iree_string_view_t messages =
+        iree_string_view_remove_prefix(fields[1].value, 1);
+    IREE_RETURN_IF_ERROR(iree_json_consume_insignificant(&messages));
+    if (iree_string_view_starts_with_char(messages, ']')) {
+      return iree_make_status(
+          IREE_STATUS_INVALID_ARGUMENT,
+          "chat field 'messages' must contain at least one message");
+    }
   }
   IREE_RETURN_IF_ERROR(loom_serve_text_chat_video_options_read(
       fields[7].value, history->chat->policy->images.maximum_count,
@@ -1360,6 +1371,12 @@ static iree_status_t loom_serve_text_chat_request_render(
       fields[3].value.data ? fields[3].value : IREE_SV("[]");
   IREE_RETURN_IF_ERROR(iree_json_enumerate_array_typed(
       history->chat->tool_schemas, loom_serve_text_chat_tool_limit, NULL));
+  if (raw) {
+    // The tokenizer receives precisely the supplied raw text, with no role,
+    // thinking, tool or generation template fragments.
+    return loom_serve_text_chat_append_decoded(&history->chat->prompt,
+                                               fields[8].value);
+  }
   const iree_string_view_t inputs[] = {body, history->chat->tool_schemas};
   IREE_TRACE_ZONE_BEGIN_NAMED(z_begin, "loom_serve_text_chat_begin");
   iree_status_t status = loom_serve_text_chat_render(
@@ -1481,6 +1498,18 @@ iree_status_t loom_serve_text_chat_output_next(
     iree_allocator_t scratch_allocator,
     loom_serve_text_chat_output_t* out_output) {
   memset(out_output, 0, sizeof(*out_output));
+  if (loom_serve_service_raw_completions()) {
+    iree_string_view_t text = iree_string_view_substr(
+        response, chat->output.cursor, IREE_HOST_SIZE_MAX);
+    IREE_RETURN_IF_ERROR(
+        iree_string_builder_append_string(&chat->output.content, text));
+    *out_output = (loom_serve_text_chat_output_t){
+        .advanced = response.size != chat->output.cursor,
+        .kind = LOOM_SERVE_TEXT_CHAT_OUTPUT_CONTENT,
+        .text = text};
+    chat->output.cursor = response.size;
+    return iree_ok_status();
+  }
   const loom_serve_text_chat_policy_t* policy = chat->policy;
   iree_vm_buffer_t* input = NULL;
   IREE_RETURN_IF_ERROR(iree_vm_buffer_wrap(
@@ -1567,6 +1596,37 @@ static iree_status_t loom_serve_text_chat_checkpoint(
     const loom_serve_text_chat_t* chat, iree_string_view_t response,
     iree_string_view_t tools, iree_allocator_t host_allocator,
     loom_serve_text_chat_completion_t* out_completion) {
+  if (loom_serve_service_raw_completions()) {
+    iree_string_builder_t transcript;
+    iree_string_builder_initialize(host_allocator, &transcript);
+    iree_status_t status = iree_string_builder_append_string(
+        &transcript, iree_string_builder_view(&chat->prompt));
+    if (iree_status_is_ok(status)) {
+      status = iree_string_builder_append_string(&transcript, response);
+    }
+    if (iree_status_is_ok(status)) {
+      const iree_string_view_t value = iree_string_builder_view(&transcript);
+      status = iree_vm_buffer_clone(
+          IREE_VM_BUFFER_ACCESS_FLAG_READ,
+          iree_make_const_byte_span(value.data, value.size), 1, host_allocator,
+          &out_completion->storage);
+    }
+    iree_string_builder_deinitialize(&transcript);
+    if (iree_status_is_ok(status)) {
+      iree_const_byte_span_t bytes;
+      status = iree_vm_buffer_map_read(
+          out_completion->storage, 0,
+          iree_vm_buffer_length(out_completion->storage), &bytes);
+      if (iree_status_is_ok(status)) {
+        out_completion->transcript =
+            iree_make_string_view((const char*)bytes.data, bytes.data_length);
+        // Raw output is not a canonical chat turn. Existing token-prefix
+        // checkpoints still provide exact prefill reuse independently.
+        out_completion->reusable = false;
+      }
+    }
+    return status;
+  }
   const loom_serve_text_chat_policy_t* policy = chat->policy;
   const iree_string_view_t inputs[] = {
       iree_string_builder_view(&chat->prompt), response,
@@ -1712,9 +1772,13 @@ iree_status_t loom_serve_text_chat_complete(
       .calls = tool_calls,
       .scratch = scratch};
   const int64_t truncated_argument = truncated;
-  iree_status_t status = loom_serve_text_chat_render(
-      chat->policy, chat->policy->parse_tools, IREE_ARRAYSIZE(inputs), inputs,
-      1, &truncated_argument, &scratch->parsed, scratch_allocator, NULL);
+  iree_status_t status =
+      loom_serve_service_raw_completions()
+          ? iree_string_builder_append_cstring(&scratch->parsed, "[]")
+          : loom_serve_text_chat_render(chat->policy, chat->policy->parse_tools,
+                                        IREE_ARRAYSIZE(inputs), inputs, 1,
+                                        &truncated_argument, &scratch->parsed,
+                                        scratch_allocator, NULL);
   if (iree_status_is_ok(status)) {
     status = iree_json_enumerate_array_typed(
         iree_string_builder_view(&scratch->parsed),
@@ -1753,13 +1817,27 @@ static iree_status_t loom_serve_text_chat_response_begin(
 static iree_status_t loom_serve_text_chat_response_usage(
     const loom_serve_text_chat_response_t* response,
     iree_string_builder_t* output) {
-  return iree_string_builder_append_format(
+  IREE_RETURN_IF_ERROR(iree_string_builder_append_format(
       output,
       "{\"prompt_tokens\":%zu,\"completion_tokens\":%zu,\"total_tokens\":%zu,"
-      "\"prompt_tokens_details\":{\"cached_tokens\":%zu}}",
+      "\"prompt_tokens_details\":{\"cached_tokens\":%zu}",
       response->usage.input_tokens, response->usage.output_tokens,
       response->usage.input_tokens + response->usage.output_tokens,
-      response->usage.cached_tokens);
+      response->usage.cached_tokens));
+  if (!loom_serve_service_raw_completions()) {
+    return iree_string_builder_append_cstring(output, "}");
+  }
+  IREE_RETURN_IF_ERROR(iree_string_builder_append_cstring(
+      output, ",\"completion_tokens_details\":{\"draft_proposed_tokens\":"));
+  if (response->usage.draft_proposed_tokens == UINT64_MAX) {
+    IREE_RETURN_IF_ERROR(iree_string_builder_append_cstring(output, "null"));
+  } else {
+    IREE_RETURN_IF_ERROR(iree_string_builder_append_format(
+        output, "%" PRIu64, response->usage.draft_proposed_tokens));
+  }
+  return iree_string_builder_append_format(
+      output, ",\"draft_accepted_inputs\":%" PRIu64 "}}",
+      response->usage.draft_accepted_inputs);
 }
 
 iree_status_t loom_serve_text_chat_event(
@@ -1767,9 +1845,14 @@ iree_status_t loom_serve_text_chat_event(
     iree_string_view_t finish_reason, iree_string_builder_t* output) {
   IREE_RETURN_IF_ERROR(iree_string_builder_append_cstring(output, "data: "));
   IREE_RETURN_IF_ERROR(loom_serve_text_chat_response_begin(
-      response, "chat.completion.chunk", output));
+      response,
+      loom_serve_service_raw_completions() ? "text_completion"
+                                           : "chat.completion.chunk",
+      output));
   IREE_RETURN_IF_ERROR(iree_string_builder_append_cstring(
-      output, ",\"choices\":[{\"index\":0,\"delta\":"));
+      output, loom_serve_service_raw_completions()
+                  ? ",\"choices\":[{\"index\":0,\"text\":"
+                  : ",\"choices\":[{\"index\":0,\"delta\":"));
   IREE_RETURN_IF_ERROR(iree_string_builder_append_string(output, delta));
   IREE_RETURN_IF_ERROR(
       iree_string_builder_append_cstring(output, ",\"finish_reason\":"));
@@ -1793,7 +1876,10 @@ iree_status_t loom_serve_text_chat_usage(
     iree_string_builder_t* output) {
   IREE_RETURN_IF_ERROR(iree_string_builder_append_cstring(output, "data: "));
   IREE_RETURN_IF_ERROR(loom_serve_text_chat_response_begin(
-      response, "chat.completion.chunk", output));
+      response,
+      loom_serve_service_raw_completions() ? "text_completion"
+                                           : "chat.completion.chunk",
+      output));
   IREE_RETURN_IF_ERROR(
       iree_string_builder_append_cstring(output, ",\"choices\":[],\"usage\":"));
   IREE_RETURN_IF_ERROR(loom_serve_text_chat_response_usage(response, output));
@@ -1805,6 +1891,20 @@ iree_status_t loom_serve_text_chat_response(
     iree_string_view_t reasoning,
     const loom_serve_text_tool_calls_t* tool_calls,
     iree_string_view_t finish_reason, iree_string_builder_t* output) {
+  if (loom_serve_service_raw_completions()) {
+    IREE_RETURN_IF_ERROR(loom_serve_text_chat_response_begin(
+        response, "text_completion", output));
+    IREE_RETURN_IF_ERROR(iree_string_builder_append_cstring(
+        output, ",\"choices\":[{\"index\":0,\"text\":"));
+    IREE_RETURN_IF_ERROR(loom_serve_text_chat_quote(output, content));
+    IREE_RETURN_IF_ERROR(
+        iree_string_builder_append_cstring(output, ",\"finish_reason\":"));
+    IREE_RETURN_IF_ERROR(loom_serve_text_chat_quote(output, finish_reason));
+    IREE_RETURN_IF_ERROR(iree_string_builder_append_cstring(
+        output, ",\"logprobs\":null}],\"usage\":"));
+    IREE_RETURN_IF_ERROR(loom_serve_text_chat_response_usage(response, output));
+    return iree_string_builder_append_cstring(output, "}");
+  }
   IREE_RETURN_IF_ERROR(
       loom_serve_text_chat_response_begin(response, "chat.completion", output));
   IREE_RETURN_IF_ERROR(iree_string_builder_append_cstring(

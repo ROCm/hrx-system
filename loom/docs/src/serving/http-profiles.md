@@ -231,6 +231,26 @@ The complete multipart body must fit `--request_body_bytes` with either
 content-length or chunked framing. This endpoint loads executable code and has
 the same trusted-network boundary as model registration.
 
+## Raw text completions
+
+Start `loom-serve` with `--raw_completions=true` to serve text models at `POST /v1/completions`. This process-wide option replaces the chat endpoint for text models; the default remains chat. Other model kinds keep their normal endpoints.
+
+```json
+{
+  "model": "scout",
+  "prompt": "Complete this text:",
+  "max_tokens": 16,
+  "stream": true,
+  "stream_options": {"include_usage": true}
+}
+```
+
+`prompt` must be a string. The server tokenizes it without adding chat roles, thinking delimiters or a generation template. Responses use `object: "text_completion"` and `choices[].text`; streaming sends text events followed by `data: [DONE]`. Empty token events are retained. `POST /v1/completions/input_tokens` counts the same unframed prompt.
+
+EOS ends generation by default. Set `ignore_eos: true` to continue until the requested token limit. Raw output preserves model channel markers; natural EOS is counted in usage but its spelling is omitted. Sampling options remain model-defined.
+
+Usage includes `prompt_tokens_details.cached_tokens` and `completion_tokens_details` with `draft_proposed_tokens` and `draft_accepted_inputs`. Proposal count is `null` when the model program does not expose it. Prefix reuse remains opportunistic; a primed request does not guarantee a cache hit.
+
 ## Chat completions
 
 `POST /v1/chat/completions` requires a registered text model ID and at least one

@@ -200,6 +200,18 @@ void loom_serve_text_telemetry_epoch(
     proposed_tokens += results[i].proposal_count;
     accepted_drafts += results[i].consumed_count - results[i].known_count -
                        results[i].verification_count;
+    // Some released program ABIs do not expose proposal attempts. Match the
+    // native telemetry's unknown sentinel rather than reporting a false zero.
+    if (session->request.draft_proposed_tokens != UINT64_MAX) {
+      session->request.draft_proposed_tokens =
+          results[i].proposal_count == UINT32_MAX
+              ? UINT64_MAX
+              : session->request.draft_proposed_tokens +
+                    results[i].proposal_count;
+    }
+    session->request.draft_accepted_inputs += results[i].consumed_count -
+                                              results[i].known_count -
+                                              results[i].verification_count;
     session->request.counters.input_tokens += results[i].consumed_count;
     session->request.counters.output_tokens += results[i].output_count;
     ++session->request.counters.batches;

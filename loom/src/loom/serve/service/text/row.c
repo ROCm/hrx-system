@@ -252,7 +252,12 @@ int32_t loom_serve_text_row_token(const loom_serve_text_row_t* row) {
 }
 
 bool loom_serve_text_row_is_eos(const loom_serve_text_row_t* row) {
-  return row->transfer.progress[7] != 0;
+  return !row->ignore_eos && row->transfer.progress[7] != 0;
+}
+
+void loom_serve_text_row_set_ignore_eos(loom_serve_text_row_t* row,
+                                        bool value) {
+  row->ignore_eos = value;
 }
 
 iree_host_size_t loom_serve_text_row_position(

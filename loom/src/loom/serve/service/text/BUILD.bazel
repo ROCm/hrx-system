@@ -555,6 +555,7 @@ loom_cc_library(
         "//loom/src/loom/runtime/program",
         "//loom/src/loom/serve/media:digest",
         "//loom/src/loom/serve/media:image",
+        "//loom/src/loom/serve/service:endpoint",
         "//loom/src/loom/serve/service:reasoning",
         "//loom/src/loom/util:digest",
         "//loom/src/loom/util:json",
@@ -582,6 +583,35 @@ loom_cc_test(
     srcs = ["chat_test.cc"],
     deps = [
         ":chat",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/testing:gtest",
+        "//runtime/src/iree/testing:gtest_main",
+    ],
+)
+
+loom_cc_test(
+    name = "raw_completions_test",
+    srcs = ["raw_completions_test.cc"],
+    args = ["--raw_completions=true"],
+    deps = [
+        ":chat",
+        "//loom/src/loom/serve/service:endpoint",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/testing:gtest",
+        "//runtime/src/iree/testing:gtest_main",
+    ],
+)
+
+loom_cc_test(
+    name = "raw_cache_test",
+    srcs = [
+        "model_instance.h",
+        "raw_cache_test.cc",
+    ],
+    args = ["--raw_completions=true"],
+    deps = [
+        ":model",
+        ":prefix_cache",
         "//runtime/src/iree/base",
         "//runtime/src/iree/testing:gtest",
         "//runtime/src/iree/testing:gtest_main",
@@ -825,6 +855,7 @@ loom_cc_library(
         "//loom/src/loom/runtime/storage:memory",
         "//loom/src/loom/runtime/storage:relocation",
         "//loom/src/loom/runtime/storage:snapshot",
+        "//loom/src/loom/serve/service:endpoint",
         "//loom/src/loom/service/finite:result",
         "//loom/src/loom/service/text:schedule",
         "//loom/src/loom/util:index_set",
@@ -995,6 +1026,7 @@ loom_cc_library(
         ":model",
         ":sequence",
         "//loom/src/loom/runtime/host:clock",
+        "//loom/src/loom/serve/service:endpoint",
         "//loom/src/loom/service:inspection",
         "//loom/src/loom/service/telemetry:record",
         "//runtime/src/iree/base",
@@ -1087,6 +1119,7 @@ loom_cc_library(
         ":chat",
         ":model",
         "//loom/src/loom/runtime/execution",
+        "//loom/src/loom/serve/service:endpoint",
         "//runtime/src/iree/base",
     ],
 )
@@ -1101,6 +1134,7 @@ loom_cc_library(
         ":consumer",
         ":sequence",
         ":telemetry",
+        "//loom/src/loom/serve/service:endpoint",
         "//loom/src/loom/serve/transport/http:server",
         "//loom/src/loom/service/telemetry:record",
         "//loom/src/loom/util:json",

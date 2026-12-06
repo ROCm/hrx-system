@@ -8,6 +8,7 @@
 
 #include <string.h>
 
+#include "loom/serve/service/endpoint.h"
 #include "loom/serve/service/text/retention.h"
 
 iree_status_t loom_serve_text_prefix_cache_initialize(
@@ -125,11 +126,19 @@ iree_status_t loom_serve_text_prefix_cache_submit(
     loom_runtime_execution_frontier_t* out_frontier) {
   *out_evicted = false;
   *out_frontier = (loom_runtime_execution_frontier_t){0};
+  // A fused final prefill may already have consumed speculative inputs. Its
+  // checkpoint cannot be indexed by the shorter prompt-only token sequence.
+  if (loom_serve_service_raw_completions() &&
+      loom_serve_text_row_position(row) != count) {
+    return iree_ok_status();
+  }
   // Include equality when checking ancestors; admission itself is strict.
   const loom_serve_text_prefix_entry_t* ancestor =
       loom_serve_text_prefix_cache_find(cache, chat, count + 1, tokens);
-  if (ancestor && (cache->count == cache->capacity || count < extension_start ||
-                   ancestor->count >= extension_start)) {
+  if (ancestor &&
+      ((!loom_serve_service_raw_completions() &&
+        cache->count == cache->capacity) ||
+       count < extension_start || ancestor->count >= extension_start)) {
     return iree_ok_status();
   }
   loom_serve_text_prefix_entry_t* entry = NULL;

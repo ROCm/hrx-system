@@ -1285,7 +1285,7 @@ iree_status_t loom_serve_text_model_submit_epoch(
       const loom_serve_text_row_t* row = model->rows[span->row_index];
       if (output_limits[i] > output_capacity || span->token_count != width ||
           !iree_any_bit_set(span->flags, LOOM_SERVICE_TEXT_SPAN_FLAG_SELECT) ||
-          !row->has_prediction || row->transfer.progress[7] ||
+          !row->has_prediction || loom_serve_text_row_is_eos(row) ||
           span->token_ids[0] != row->transfer.token) {
         return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                                 "invalid speculative text span %zu", i);

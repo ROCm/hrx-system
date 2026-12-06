@@ -6,6 +6,8 @@
 #ifndef LOOM_SERVE_SERVICE_ENDPOINT_H_
 #define LOOM_SERVE_SERVICE_ENDPOINT_H_
 
+#include <stdbool.h>
+
 #include "loom/service/kind.h"
 
 #ifdef __cplusplus
@@ -16,6 +18,12 @@ extern "C" {
 // for native-only inference. Management and modality controls are separate
 // routes.
 const char* loom_serve_service_endpoint(loom_service_kind_t kind);
+
+// Opt-in raw text protocol for an independently launched completion server.
+bool loom_serve_service_raw_completions(void);
+
+// Counting endpoint matching the selected text protocol.
+const char* loom_serve_service_text_input_tokens_endpoint(void);
 
 #ifdef __cplusplus
 }  // extern "C"

@@ -126,6 +126,8 @@ typedef struct loom_serve_text_session_t {
     } publication;
     // Owner-only completed work, independent of client output translation.
     loom_service_telemetry_counters_t counters;
+    uint64_t draft_proposed_tokens;
+    uint64_t draft_accepted_inputs;
     // CPU output failure copied before consuming its status; owner publishes
     // only after the CPU job releases the session.
     loom_service_telemetry_diagnostic_t diagnostic;

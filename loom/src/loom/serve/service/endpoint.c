@@ -5,7 +5,24 @@
 
 #include "loom/serve/service/endpoint.h"
 
+#include "iree/base/tooling/flags.h"
+
+IREE_FLAG(bool, raw_completions, false,
+          "Serve raw /v1/completions without chat framing; ignore_eos selects "
+          "fixed-length decoding.");
+
+bool loom_serve_service_raw_completions(void) { return FLAG_raw_completions; }
+
+const char* loom_serve_service_text_input_tokens_endpoint(void) {
+  return loom_serve_service_raw_completions()
+             ? "/v1/completions/input_tokens"
+             : "/v1/chat/completions/input_tokens";
+}
+
 const char* loom_serve_service_endpoint(loom_service_kind_t kind) {
+  if (kind == LOOM_SERVICE_KIND_TEXT && loom_serve_service_raw_completions()) {
+    return "/v1/completions";
+  }
   static const char* const endpoints[] = {
       [LOOM_SERVICE_KIND_TEXT] = "/v1/chat/completions",
       [LOOM_SERVICE_KIND_IMAGE] = "/v1/images/generations",

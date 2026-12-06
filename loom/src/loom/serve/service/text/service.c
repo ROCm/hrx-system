@@ -242,7 +242,8 @@ static iree_status_t loom_serve_text_enqueue(
     return iree_ok_status();
   }
   const bool input_count = iree_string_view_equal(
-      request->path, IREE_SV("/v1/chat/completions/input_tokens"));
+      request->path,
+      iree_make_cstring_view(loom_serve_service_text_input_tokens_endpoint()));
   const bool encodes =
       service->scheduling.model_mode == LOOM_SERVE_TEXT_MODE_ENCODE;
   const bool sequence_endpoint =
@@ -250,14 +251,17 @@ static iree_status_t loom_serve_text_enqueue(
   if (!iree_string_view_equal(request->method, IREE_SV("POST")) ||
       (encodes ? !sequence_endpoint
                : (!input_count &&
-                  !iree_string_view_equal(request->path,
-                                          IREE_SV("/v1/chat/completions"))))) {
+                  !iree_string_view_equal(
+                      request->path,
+                      iree_make_cstring_view(loom_serve_service_endpoint(
+                          LOOM_SERVICE_KIND_TEXT)))))) {
     return loom_serve_text_http_reject(
         &service->telemetry, connection, receipt, 404, "Not Found",
         iree_make_status(
             IREE_STATUS_NOT_FOUND,
             "use the model's declared endpoint or /v1/checkpoints/NAME; "
-            "generative models also support /v1/chat/completions/input_tokens"),
+            "generative models also support %s",
+            loom_serve_service_text_input_tokens_endpoint()),
         service->host_allocator);
   }
   iree_string_view_t content_type;
@@ -630,6 +634,7 @@ static iree_status_t loom_serve_text_capture_prefix(
       service->scheduling.model_mode == LOOM_SERVE_TEXT_MODE_ENCODE) {
     return iree_ok_status();
   }
+  const bool raw = loom_serve_service_raw_completions();
   iree_status_t status = iree_ok_status();
   for (iree_host_size_t i = 0;
        i < service->epoch.count && iree_status_is_ok(status); ++i) {
@@ -638,7 +643,7 @@ static iree_status_t loom_serve_text_capture_prefix(
     const iree_host_size_t count =
         session->request.input.origin + session->request.input.offset;
     if (!service->epoch.prefill[i] ||
-        session->request.phase != LOOM_SERVE_TEXT_REQUEST_PREFILL ||
+        (!raw && session->request.phase != LOOM_SERVE_TEXT_REQUEST_PREFILL) ||
         session->request.retained_count != session->request.input.origin ||
         count < service->pool.geometry.block_size ||
         !session->request.consumer.vtable->is_open(
@@ -651,8 +656,13 @@ static iree_status_t loom_serve_text_capture_prefix(
                                     service->scheduling.continuation_epochs;
     const iree_host_size_t input_count =
         session->request.input.origin + session->request.input.count;
+    // Preserve the full primed prefix for raw cache_prompt requests. Native
+    // chat retains its existing checkpoint-frontier policy.
+    if (raw && count != input_count) {
+      continue;
+    }
     const iree_host_size_t extension_start =
-        input_count - iree_min(input_count, window);
+        raw ? input_count : input_count - iree_min(input_count, window);
     bool evicted = false;
     loom_runtime_execution_frontier_t frontier;
     status = loom_serve_text_prefix_cache_submit(

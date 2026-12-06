@@ -818,6 +818,8 @@ iree_status_t loom_serve_text_row_decode(loom_serve_text_row_t* row);
 // a shared epoch's duration belongs to the batch, not to each constituent row.
 int32_t loom_serve_text_row_token(const loom_serve_text_row_t* row);
 bool loom_serve_text_row_is_eos(const loom_serve_text_row_t* row);
+// Bind the new request's EOS policy independently of retained prefix state.
+void loom_serve_text_row_set_ignore_eos(loom_serve_text_row_t* row, bool value);
 // Stable source-visible identity, independent of handle allocation and cohort.
 iree_host_size_t loom_serve_text_row_index(const loom_serve_text_row_t* row);
 

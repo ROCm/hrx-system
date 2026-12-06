@@ -6,6 +6,7 @@
 
 #include "loom/serve/service/text/http.h"
 
+#include "loom/serve/service/endpoint.h"
 #include "loom/serve/service/text/sequence.h"
 #include "loom/service/telemetry/record.h"
 #include "loom/util/json.h"
@@ -123,6 +124,9 @@ static iree_status_t loom_serve_text_http_begin(
         "HTTP/1.1 200 OK\r\nContent-Type: "
         "text/event-stream\r\nCache-Control: "
         "no-cache\r\nConnection: close\r\n\r\n"));
+    if (loom_serve_service_raw_completions()) {
+      return iree_ok_status();
+    }
     return loom_serve_text_chat_event(
         response, IREE_SV("{\"role\":\"assistant\"}"), iree_string_view_empty(),
         &consumer->packet);
@@ -136,6 +140,12 @@ static iree_status_t loom_serve_text_http_append(
     iree_string_builder_t* scratch) {
   loom_serve_text_http_consumer_t* consumer = self;
   iree_string_builder_reset(scratch);
+  if (loom_serve_service_raw_completions()) {
+    IREE_RETURN_IF_ERROR(loom_serve_text_http_quote(scratch, output->text));
+    return loom_serve_text_chat_event(
+        response, iree_string_builder_view(scratch), iree_string_view_empty(),
+        &consumer->packet);
+  }
   IREE_RETURN_IF_ERROR(iree_string_builder_append_cstring(
       scratch, output->kind == LOOM_SERVE_TEXT_CHAT_OUTPUT_REASONING
                    ? "{\"reasoning_content\":"
@@ -166,7 +176,9 @@ static iree_status_t loom_serve_text_http_complete(
           &consumer->packet));
     }
     IREE_RETURN_IF_ERROR(loom_serve_text_chat_event(
-        response, IREE_SV("{}"), finish_reason, &consumer->packet));
+        response,
+        loom_serve_service_raw_completions() ? IREE_SV("\"\"") : IREE_SV("{}"),
+        finish_reason, &consumer->packet));
     if (iree_any_bit_set(response->flags,
                          LOOM_SERVE_TEXT_CHAT_FLAG_INCLUDE_USAGE)) {
       IREE_RETURN_IF_ERROR(

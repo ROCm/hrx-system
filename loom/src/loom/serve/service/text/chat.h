@@ -134,6 +134,8 @@ enum loom_serve_text_chat_flag_bits_e {
   LOOM_SERVE_TEXT_CHAT_FLAG_INCLUDE_USAGE = 1u << 1,
   // The caller selected an output limit that must fit the complete input.
   LOOM_SERVE_TEXT_CHAT_FLAG_EXPLICIT_MAX_TOKENS = 1u << 2,
+  // A fixed-length raw request keeps decoding across terminal predictions.
+  LOOM_SERVE_TEXT_CHAT_FLAG_IGNORE_EOS = 1u << 3,
 };
 typedef uint32_t loom_serve_text_chat_flags_t;
 
@@ -340,6 +342,10 @@ typedef struct loom_serve_text_chat_response_t {
     iree_host_size_t cached_tokens;
     // Selected output tokens, including a terminal EOS prediction.
     iree_host_size_t output_tokens;
+    // Native per-request counters; proposals use the release metric definition
+    // (verification epochs times configured draft depth).
+    uint64_t draft_proposed_tokens;
+    uint64_t draft_accepted_inputs;
   } usage;
 } loom_serve_text_chat_response_t;
 

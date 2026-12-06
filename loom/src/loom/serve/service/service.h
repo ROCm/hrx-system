@@ -115,7 +115,8 @@ typedef struct loom_serve_service_t {
     // Output budget used when the caller omits its limit, before counting
     // input.
     iree_host_size_t default_output_tokens;
-    // Exact source-prepared counting at /v1/chat/completions/input_tokens.
+    // Exact source-prepared counting at the text endpoint's /input_tokens
+    // route.
     bool input_token_count;
     // Source-declared reasoning support and effort selection, if known.
     loom_serve_reasoning_t reasoning;
