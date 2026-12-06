@@ -24,6 +24,17 @@ iree_status_t loom_serve_text_grammar_create_json_object(
     int32_t model_vocab_size, int32_t eos_token,
     iree_allocator_t host_allocator, loom_serve_text_grammar_t** out_grammar);
 
+// Allocates a request-scoped grammar enforcing a compiled JSON Schema subset
+// (`strict: false` default or `strict: true`). Compile resource cap overflows
+// set |out_compile_cap_exceeded| (when non-NULL) and return
+// IREE_STATUS_RESOURCE_EXHAUSTED so HTTP callers can map them to 400 Bad
+// Request while preserving the resource status for direct callers.
+iree_status_t loom_serve_text_grammar_create_json_schema(
+    const loom_runtime_vocab_mask_cache_t* vocab_cache,
+    int32_t model_vocab_size, int32_t eos_token, iree_string_view_t schema_json,
+    bool strict, iree_allocator_t host_allocator,
+    bool* out_compile_cap_exceeded, loom_serve_text_grammar_t** out_grammar);
+
 // Releases all request-owned grammar and memoization storage. NULL is accepted.
 void loom_serve_text_grammar_free(loom_serve_text_grammar_t* grammar);
 
