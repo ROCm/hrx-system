@@ -528,6 +528,19 @@ func.def @vector_bf16_origin_scale(%input_buffer: buffer, %output_buffer: buffer
   func.return
 }
 
+func.def @vector_f16_widened_product(%halves: buffer, %factors: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %inputs = buffer.view %halves[%origin] : buffer -> view<4xf16>
+  %scales = buffer.view %factors[%origin] : buffer -> view<4xf32>
+  %results = buffer.view %output[%origin] : buffer -> view<4xf32>
+  %narrow = vector.load %inputs[0] : view<4xf16> -> vector<4xf16>
+  %scale = vector.load %scales[0] : view<4xf32> -> vector<4xf32>
+  %wide = vector.extf %narrow : vector<4xf16> to vector<4xf32>
+  %product = vector.mulf %wide, %scale : vector<4xf32>
+  vector.store %product, %results[0] : vector<4xf32>, view<4xf32>
+  func.return
+}
+
 func.def @f32_power_of_two_scale(%input_buffer: buffer, %output_buffer: buffer) {
   %base = index.constant 0 : offset
   %input = buffer.view %input_buffer[%base] : buffer -> view<20xf32>
@@ -739,6 +752,30 @@ check.scenario @vector_bf16_origin_scale_values {
     %output = check.generate.fill value(0.0) : tensor<16xf32>
     check.compare<@vector_bf16_origin_scale>(%input, %output) : (tensor<16xi16>, tensor<16xf32>) -> () {
       check.expect.bitwise actual(%output) expected(%output) : tensor<16xf32>
+    }
+  }
+  check.return
+}
+
+// The first four positive F16 subnormals are multiples of 2^-24. Scaling
+// by 2^25 exercises both halves of each input word and requires F32 math.
+check.scenario @widened_f16_products {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %halves = check.generate.iota offset(1) step(1) : tensor<4xi16>
+    %factors = check.generate.fill value(33554432.0) : tensor<4xf32>
+    %expected = check.generate.iota offset(2.0) step(2.0) : tensor<4xf32>
+    %output = check.generate.fill value(-1.0) : tensor<4xf32>
+    check.compare<@vector_f16_widened_product>(%halves, %factors, %output) : (tensor<4xi16>, tensor<4xf32>, tensor<4xf32>) -> () {
+      check.expect.bitwise actual(%output) expected(%expected) : tensor<4xf32>
+    }
+  }
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %halves = check.generate.fill value(0) : tensor<4xi16>
+    %factors = check.generate.fill value(-1.5) : tensor<4xf32>
+    %expected = check.generate.fill value(-0.0) : tensor<4xf32>
+    %output = check.generate.fill value(1.0) : tensor<4xf32>
+    check.compare<@vector_f16_widened_product>(%halves, %factors, %output) : (tensor<4xi16>, tensor<4xf32>, tensor<4xf32>) -> () {
+      check.expect.bitwise actual(%output) expected(%expected) : tensor<4xf32>
     }
   }
   check.return

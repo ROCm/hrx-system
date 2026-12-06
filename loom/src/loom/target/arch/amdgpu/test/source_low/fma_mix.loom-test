@@ -538,16 +538,16 @@ low.func.def target<amdgpu.gfx11.generic.core>(@gfx11_target) abi(hal_kernel) @f
 
 amdgpu.target<gfx11-generic> @gfx11_target
 
-func.def target(@gfx11_target) @f32_mulf_extf_requires_relaxed_zero_add(%a: f32, %scale_half: f16) -> (f32) {
+func.def target(@gfx11_target) @f32_mulf_extf_signed_zero(%a: f32, %scale_half: f16) -> (f32) {
   %scale = scalar.extf %scale_half : f16 to f32
+  // REMARK@+1: AMDGPU/027 {constant_form="exact_f32_negative_zero"}
   %result = scalar.mulf %a, %scale : f32
   func.return %result : f32
 }
 
 // ----
-low.func.def target<amdgpu.gfx11.generic.core>(@gfx11_target) abi(hal_kernel) @f32_mulf_extf_requires_relaxed_zero_add(%a: reg<amdgpu.vgpr>, %scale_half: reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr>) asm {
-  %scale = v_cvt_f32_f16 %scale_half
-  %result = v_mul_f32 %a, %scale
+low.func.def target<amdgpu.gfx11.generic.core>(@gfx11_target) abi(hal_kernel) @f32_mulf_extf_signed_zero(%a: reg<amdgpu.vgpr>, %scale_half: reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr>) asm {
+  %result = v_fma_mix_f32_f32_f16lo_f32_src2_lit %a, %scale_half, 2147483648
   return %result
 }
 
@@ -679,4 +679,73 @@ low.func.def target<amdgpu.gfx11.generic.core>(@gfx11_target) abi(hal_kernel) @v
   %13 = v_fma_mix_f32_f16hi_f32_f32_src2_lit %packed_scale, %12, 0
   %result = concat(%11, %13) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
   return %result
+}
+
+// ====
+
+amdgpu.target<gfx11-generic> @gpu
+
+func.def target(@gpu) @packed_products(%lhs: vector<4xf16>, %rhs: vector<4xf16>) -> (vector<4xf32>) {
+  %a = vector.extf %lhs : vector<4xf16> to vector<4xf32>
+  %b = vector.extf %rhs : vector<4xf16> to vector<4xf32>
+  // REMARK@+1: AMDGPU/027 {constant_form="exact_f32_negative_zero"}
+  %product = vector.mulf %a, %b : vector<4xf32>
+  func.return %product : vector<4xf32>
+}
+
+// ----
+low.func.def target<amdgpu.gfx11.generic.core>(@gpu) abi(hal_kernel) @packed_products(%lhs: reg<amdgpu.vgpr x2>, %rhs: reg<amdgpu.vgpr x2>) -> (reg<amdgpu.vgpr x4>) asm {
+  %9 = slice %lhs[0] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
+  %10 = slice %rhs[0] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
+  %11 = v_fma_mix_f32_f16lo_f16lo_f32_src2_lit %9, %10, 2147483648
+  %14 = v_fma_mix_f32_f16hi_f16hi_f32_src2_lit %9, %10, 2147483648
+  %15 = slice %lhs[1] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
+  %16 = slice %rhs[1] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
+  %17 = v_fma_mix_f32_f16lo_f16lo_f32_src2_lit %15, %16, 2147483648
+  %20 = v_fma_mix_f32_f16hi_f16hi_f32_src2_lit %15, %16, 2147483648
+  %product = concat(%11, %14, %17, %20) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x4>
+  return %product
+}
+
+// ====
+
+amdgpu.target<gfx11-generic> @gpu
+
+func.def target(@gpu) @scaled_window(%data: vector<4xf16>, %factor: f32) -> (vector<2xf32>) {
+  %wide = vector.extf %data : vector<4xf16> to vector<4xf32>
+  %window = vector.slice %wide[1] : vector<4xf32> -> vector<2xf32>
+  %scale = vector.splat %factor : vector<2xf32>
+  // REMARK@+1: AMDGPU/027 {constant_form="exact_f32_negative_zero"}
+  %product = vector.mulf %scale, %window : vector<2xf32>
+  func.return %product : vector<2xf32>
+}
+
+// ----
+low.func.def target<amdgpu.gfx11.generic.core>(@gpu) abi(hal_kernel) @scaled_window(%data: reg<amdgpu.vgpr x2>, %factor: reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr x2>) asm {
+  %10 = slice %data[0] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
+  %11 = v_fma_mix_f32_f32_f16hi_f32_src2_lit %factor, %10, 2147483648
+  %12 = slice %data[1] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
+  %13 = v_fma_mix_f32_f32_f16lo_f32_src2_lit %factor, %12, 2147483648
+  %product = concat(%11, %13) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  return %product
+}
+
+// ====
+
+amdgpu.target<gfx9-4-generic> @gpu
+
+func.def target(@gpu) @strict_product_without_fused_mix(%lhs: vector<2xf16>, %rhs: vector<2xf32>) -> (vector<2xf32>) {
+  %a = vector.extf %lhs : vector<2xf16> to vector<2xf32>
+  %product = vector.mulf %a, %rhs : vector<2xf32>
+  func.return %product : vector<2xf32>
+}
+
+// ----
+low.func.def target<amdgpu.gfx9_4.generic.core>(@gpu) abi(hal_kernel) @strict_product_without_fused_mix(%lhs: reg<amdgpu.vgpr>, %rhs: reg<amdgpu.vgpr x2>) -> (reg<amdgpu.vgpr x2>) asm {
+  %8 = v_cvt_f32_f16 %lhs
+  %9 = v_lshrrev_b32_src0_inline %lhs, 16
+  %10 = v_cvt_f32_f16 %9
+  %a = concat(%8, %10) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  %product = v_pk_mul_f32 %a, %rhs
+  return %product
 }

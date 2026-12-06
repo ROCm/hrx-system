@@ -319,43 +319,26 @@ bool loom_amdgpu_select_fma_mix_half_result_zero_addend_descriptor(
 
 static bool loom_amdgpu_select_fma_mix_zero_addend_descriptor(
     loom_low_lower_context_t* context,
-    const loom_amdgpu_fma_mix_source_kind_t* source_kinds,
+    const loom_amdgpu_fma_mix_source_kind_t* source_kinds, bool allow_mad,
     loom_amdgpu_descriptor_ref_t* out_descriptor_ref,
     bool* out_addend_literal_zero) {
-  *out_descriptor_ref = LOOM_AMDGPU_DESCRIPTOR_REF_NONE;
-  *out_addend_literal_zero = false;
-
-  for (uint32_t i = 0; i < LOOM_AMDGPU_FMA_MIX_SOURCE_COUNT; ++i) {
-    IREE_ASSERT(loom_amdgpu_fma_mix_source_ref_is_valid(source_kinds[i]));
+  const uint32_t a = source_kinds[0];
+  const uint32_t b = source_kinds[1];
+  const loom_amdgpu_descriptor_ref_t literal =
+      kLoomAmdgpuFmaMixF32Src2LiteralDescriptorRefs[a][b];
+  *out_addend_literal_zero =
+      loom_amdgpu_descriptor_ref_is_present(context, literal);
+  if (*out_addend_literal_zero) {
+    *out_descriptor_ref = literal;
+    return true;
   }
-
-  if (source_kinds[2] == LOOM_AMDGPU_FMA_MIX_SOURCE_F32) {
-    const loom_amdgpu_descriptor_ref_t literal_ref =
-        kLoomAmdgpuFmaMixF32Src2LiteralDescriptorRefs[source_kinds[0]]
-                                                     [source_kinds[1]];
-    if (loom_amdgpu_descriptor_ref_is_present(context, literal_ref)) {
-      *out_descriptor_ref = literal_ref;
-      *out_addend_literal_zero = true;
-      return true;
-    }
+  if (allow_mad) {
+    return loom_amdgpu_select_fma_mix_descriptor(context, source_kinds,
+                                                 out_descriptor_ref);
   }
-
-  return loom_amdgpu_select_fma_mix_descriptor(context, source_kinds,
-                                               out_descriptor_ref);
-}
-
-static void loom_amdgpu_reset_mulf_mix_plan(
-    loom_amdgpu_mulf_mix_plan_t* out_plan) {
-  *out_plan = (loom_amdgpu_mulf_mix_plan_t){
-      .sources = {LOOM_VALUE_ID_INVALID, LOOM_VALUE_ID_INVALID},
-      .source_register_offsets = {0, 0},
-      .result = LOOM_VALUE_ID_INVALID,
-      .descriptor_ref = LOOM_AMDGPU_DESCRIPTOR_REF_NONE,
-      .addend_literal_zero = false,
-      .source_kinds = {LOOM_AMDGPU_FMA_MIX_SOURCE_F32,
-                       LOOM_AMDGPU_FMA_MIX_SOURCE_F32},
-      .lane_count = 0,
-  };
+  *out_descriptor_ref =
+      kLoomAmdgpuFmaMixF32DescriptorRefs[a][b][LOOM_AMDGPU_FMA_MIX_SOURCE_F32];
+  return loom_amdgpu_descriptor_ref_is_present(context, *out_descriptor_ref);
 }
 
 void loom_amdgpu_canonicalize_mulf_mix_sources(
@@ -574,7 +557,7 @@ static iree_status_t loom_amdgpu_emit_mulf_mix_operand_form_diagnostic(
 
   loom_low_lower_resolved_descriptor_t descriptor = {0};
   IREE_RETURN_IF_ERROR(loom_amdgpu_resolve_descriptor_ref(
-      context, plan->descriptor_ref, &descriptor));
+      context, plan->descriptor_refs[0], &descriptor));
   const loom_low_descriptor_set_t* descriptor_set =
       loom_low_lower_context_descriptor_set(context);
   const iree_string_view_t descriptor_name = loom_low_descriptor_set_string(
@@ -597,7 +580,8 @@ static iree_status_t loom_amdgpu_emit_mulf_mix_operand_form_diagnostic(
       loom_param_string(descriptor_name),
       loom_param_u32(2),
       loom_param_string(descriptor_set_name),
-      loom_param_string(IREE_SV("exact_f32_positive_zero")),
+      loom_param_string(plan->addend_bits ? IREE_SV("exact_f32_negative_zero")
+                                          : IREE_SV("exact_f32_positive_zero")),
       loom_param_string(decision_key),
       loom_param_string(reason_key),
   };
@@ -971,191 +955,188 @@ iree_status_t loom_amdgpu_select_scalar_fmaf_mix_plan(
           LOOM_AMDGPU_REG_CLASS_ID_VGPR, 1));
 }
 
-iree_status_t loom_amdgpu_select_scalar_mulf_mix_plan(
+typedef struct loom_amdgpu_mulf_mix_source_t {
+  // Source SSA value with its original register packing.
+  loom_value_id_t value;
+  // Register containing the first source element.
+  uint32_t register_offset;
+  // Interpretation of the first element within that register.
+  loom_amdgpu_fma_mix_source_kind_t kind;
+  // Distance between consecutive lanes in 16-bit units, zero for a broadcast.
+  uint32_t lane_stride;
+} loom_amdgpu_mulf_mix_source_t;
+
+static loom_amdgpu_mulf_mix_source_t loom_amdgpu_mulf_mix_source(
+    const loom_module_t* module, const loom_value_fact_table_t* facts,
+    loom_value_id_t operand, bool is_vector) {
+  const loom_amdgpu_mulf_mix_source_t original = {
+      .value = operand,
+      .kind = LOOM_AMDGPU_FMA_MIX_SOURCE_F32,
+      .lane_stride = is_vector ? 2u : 0u,
+  };
+  if (is_vector) {
+    loom_value_fact_exact_lane_origin_t origin = {0};
+    if (loom_value_fact_table_query_exact_lane_origin(facts, module, operand,
+                                                      &origin)) {
+      const loom_type_t type =
+          loom_module_value_type(module, origin.source_value_id);
+      loom_amdgpu_vector_storage_t storage;
+      if (loom_type_element_type(type) == LOOM_SCALAR_TYPE_F16 &&
+          loom_amdgpu_type_vector_storage(type, &storage)) {
+        return (loom_amdgpu_mulf_mix_source_t){
+            .value = origin.source_value_id,
+            .register_offset = origin.source_lane_offset / 2,
+            .kind = (origin.source_lane_offset & 1)
+                        ? LOOM_AMDGPU_FMA_MIX_SOURCE_F16HI
+                        : LOOM_AMDGPU_FMA_MIX_SOURCE_F16LO,
+            .lane_stride = origin.source_lane_stride,
+        };
+      }
+    }
+    loom_value_id_t scalar;
+    if (!loom_value_fact_table_query_uniform_element_origin(facts, module,
+                                                            operand, &scalar)) {
+      return original;
+    }
+    operand = scalar;
+  }
+  loom_amdgpu_mulf_mix_source_t scalar = {0};
+  if (loom_amdgpu_select_fma_mix_source(module, operand, &scalar.value,
+                                        &scalar.kind,
+                                        &scalar.register_offset)) {
+    return scalar;
+  }
+  return original;
+}
+
+static iree_status_t loom_amdgpu_select_mulf_mix_plan(
     loom_low_lower_context_t* context, const loom_op_t* source_op,
-    loom_amdgpu_mulf_mix_plan_t* out_plan, bool* out_selected) {
-  loom_amdgpu_reset_mulf_mix_plan(out_plan);
+    bool is_vector, bool relaxed_zero, loom_amdgpu_mulf_mix_plan_t* out_plan,
+    bool* out_selected) {
   *out_selected = false;
-  if (!loom_scalar_mulf_isa(source_op) ||
-      !loom_amdgpu_scalar_mulf_fastmath_allows_zero_add(source_op)) {
-    return iree_ok_status();
-  }
-
   loom_module_t* module = loom_low_lower_context_module(context);
-  const loom_value_id_t operands[LOOM_AMDGPU_MULF_MIX_SOURCE_COUNT] = {
-      loom_scalar_mulf_lhs(source_op),
-      loom_scalar_mulf_rhs(source_op),
-  };
-  const loom_value_id_t result = loom_scalar_mulf_result(source_op);
-  if (!loom_amdgpu_type_is_f32(loom_module_value_type(module, result))) {
+  const loom_value_id_t result = loom_op_const_results(source_op)[0];
+  const loom_type_t type = loom_module_value_type(module, result);
+  const uint32_t lane_count = is_vector
+                                  ? loom_amdgpu_vector_f32_lane_count(type)
+                                  : loom_amdgpu_type_is_f32(type);
+  if (!lane_count) {
     return iree_ok_status();
   }
 
-  loom_value_id_t sources[LOOM_AMDGPU_MULF_MIX_SOURCE_COUNT] = {
-      LOOM_VALUE_ID_INVALID,
-      LOOM_VALUE_ID_INVALID,
-  };
-  uint32_t source_register_offsets[LOOM_AMDGPU_MULF_MIX_SOURCE_COUNT] = {0, 0};
-  loom_amdgpu_fma_mix_source_kind_t
-      source_kinds[LOOM_AMDGPU_FMA_MIX_SOURCE_COUNT] = {
-          LOOM_AMDGPU_FMA_MIX_SOURCE_F32,
-          LOOM_AMDGPU_FMA_MIX_SOURCE_F32,
-          LOOM_AMDGPU_FMA_MIX_SOURCE_F32,
-      };
-  bool has_f16_source = false;
-  for (uint32_t i = 0; i < IREE_ARRAYSIZE(operands); ++i) {
-    if (!loom_amdgpu_select_fma_mix_source(module, operands[i], &sources[i],
-                                           &source_kinds[i],
-                                           &source_register_offsets[i])) {
+  const loom_value_id_t* operands = loom_op_const_operands(source_op);
+  const loom_value_fact_table_t* facts =
+      loom_low_lower_context_fact_table(context);
+  loom_amdgpu_mulf_mix_source_t sources[LOOM_AMDGPU_MULF_MIX_SOURCE_COUNT];
+  bool has_half = false;
+  bool reads_packed_lanes = false;
+  bool removes_conversion = false;
+  for (uint32_t i = 0; i < IREE_ARRAYSIZE(sources); ++i) {
+    sources[i] =
+        loom_amdgpu_mulf_mix_source(module, facts, operands[i], is_vector);
+    if (sources[i].kind != LOOM_AMDGPU_FMA_MIX_SOURCE_F32) {
+      has_half = true;
+      reads_packed_lanes |= sources[i].lane_stride != 0;
+      // A scalar broadcast needs one conversion for the entire vector.
+      removes_conversion |=
+          (!is_vector || sources[i].lane_stride != 0) &&
+          loom_value_has_single_use(loom_module_value(module, operands[i]));
+    }
+  }
+  if (!has_half || (!relaxed_zero && !removes_conversion)) {
+    return iree_ok_status();
+  }
+
+  // The mixed instruction uses its literal for the zero addend. Keep an
+  // ordinary multiply when it can encode a constant factor in that slot.
+  if (!relaxed_zero) {
+    for (uint32_t i = 0; i < IREE_ARRAYSIZE(sources); ++i) {
+      if (sources[i].kind == LOOM_AMDGPU_FMA_MIX_SOURCE_F32 &&
+          loom_amdgpu_source_value_has_exact_f32_immediate(module, facts,
+                                                           operands[i])) {
+        return iree_ok_status();
+      }
+    }
+  }
+  if (relaxed_zero && sources[0].kind == LOOM_AMDGPU_FMA_MIX_SOURCE_F32) {
+    const loom_amdgpu_mulf_mix_source_t tmp = sources[0];
+    sources[0] = sources[1];
+    sources[1] = tmp;
+  }
+
+  loom_amdgpu_fma_mix_source_kind_t kinds[LOOM_AMDGPU_FMA_MIX_SOURCE_COUNT] = {
+      sources[0].kind, sources[1].kind, LOOM_AMDGPU_FMA_MIX_SOURCE_F32};
+  loom_amdgpu_descriptor_ref_t refs[2];
+  bool literal = false;
+  // The legacy MAD family retains its relaxed scalar and broadcast products.
+  // Packed input streams use the fused instruction's F32 rounding semantics.
+  const bool allow_mad = relaxed_zero && !reads_packed_lanes;
+  if (!loom_amdgpu_select_fma_mix_zero_addend_descriptor(
+          context, kinds, allow_mad, &refs[0], &literal)) {
+    return iree_ok_status();
+  }
+  refs[1] = refs[0];
+  if (lane_count > 1 &&
+      ((sources[0].lane_stride | sources[1].lane_stride) & 1u)) {
+    for (uint32_t i = 0; i < IREE_ARRAYSIZE(sources); ++i) {
+      if (sources[i].lane_stride & 1u) {
+        kinds[i] = kinds[i] == LOOM_AMDGPU_FMA_MIX_SOURCE_F16LO
+                       ? LOOM_AMDGPU_FMA_MIX_SOURCE_F16HI
+                       : LOOM_AMDGPU_FMA_MIX_SOURCE_F16LO;
+      }
+    }
+    bool odd_literal = false;
+    if (!loom_amdgpu_select_fma_mix_zero_addend_descriptor(
+            context, kinds, allow_mad, &refs[1], &odd_literal) ||
+        odd_literal != literal) {
       return iree_ok_status();
     }
-    has_f16_source =
-        has_f16_source || loom_amdgpu_fma_mix_source_is_f16(source_kinds[i]);
   }
-  if (!has_f16_source) {
-    return iree_ok_status();
-  }
-  loom_amdgpu_canonicalize_mulf_mix_sources(sources, source_register_offsets,
-                                            source_kinds);
-
-  loom_amdgpu_descriptor_ref_t descriptor_ref = LOOM_AMDGPU_DESCRIPTOR_REF_NONE;
-  bool addend_literal_zero = false;
-  if (!loom_amdgpu_select_fma_mix_zero_addend_descriptor(
-          context, source_kinds, &descriptor_ref, &addend_literal_zero)) {
-    return iree_ok_status();
-  }
-
+  // Under the kernel ABI's round-to-nearest mode, fma(a,b,-0) preserves
+  // either sign of a zero product and rounds a nonzero product only once.
   *out_plan = (loom_amdgpu_mulf_mix_plan_t){
-      .sources = {sources[0], sources[1]},
-      .source_register_offsets = {source_register_offsets[0],
-                                  source_register_offsets[1]},
+      .sources = {sources[0].value, sources[1].value},
       .result = result,
-      .descriptor_ref = descriptor_ref,
-      .addend_literal_zero = addend_literal_zero,
-      .source_kinds = {source_kinds[0], source_kinds[1]},
-      .lane_count = 1,
+      .descriptor_refs = {refs[0], refs[1]},
+      .addend_bits = relaxed_zero ? 0 : UINT32_C(0x80000000),
+      .lane_count = (uint8_t)lane_count,
+      .addend_literal_zero = literal,
   };
+  for (uint32_t i = 0; i < IREE_ARRAYSIZE(sources); ++i) {
+    out_plan->lanes[i] = (loom_amdgpu_mulf_mix_lanes_t){
+        .first_half =
+            (uint8_t)(2 * sources[i].register_offset +
+                      (sources[i].kind == LOOM_AMDGPU_FMA_MIX_SOURCE_F16HI)),
+        .stride = lane_count == 1 ? 0 : (uint8_t)sources[i].lane_stride,
+        .f16 = sources[i].kind != LOOM_AMDGPU_FMA_MIX_SOURCE_F32,
+    };
+  }
   *out_selected = true;
   IREE_RETURN_IF_ERROR(loom_low_lower_plan_value_type(
-      context, out_plan->result,
+      context, result,
       loom_low_register_type(
           loom_low_lower_context_descriptor_set(context)->stable_id,
-          LOOM_AMDGPU_REG_CLASS_ID_VGPR, out_plan->lane_count)));
+          LOOM_AMDGPU_REG_CLASS_ID_VGPR, lane_count)));
   return loom_amdgpu_emit_mulf_mix_operand_form_diagnostic(context, source_op,
                                                            out_plan);
 }
 
-static bool loom_amdgpu_select_vector_splatted_f16_mix_source(
-    const loom_module_t* module, const loom_value_fact_table_t* fact_table,
-    loom_value_id_t value_id, uint32_t expected_lane_count,
-    loom_value_id_t* out_source,
-    loom_amdgpu_fma_mix_source_kind_t* out_source_kind,
-    uint32_t* out_source_register_offset) {
-  *out_source = LOOM_VALUE_ID_INVALID;
-  *out_source_kind = LOOM_AMDGPU_FMA_MIX_SOURCE_F32;
-  *out_source_register_offset = 0;
-
-  const loom_type_t value_type = loom_module_value_type(module, value_id);
-  if (loom_amdgpu_vector_f32_lane_count(value_type) != expected_lane_count) {
-    return false;
-  }
-
-  loom_value_id_t scalar_source = LOOM_VALUE_ID_INVALID;
-  if (!loom_value_fact_table_query_uniform_element_origin(
-          fact_table, module, value_id, &scalar_source)) {
-    return false;
-  }
-  if (!loom_amdgpu_select_fma_mix_source(module, scalar_source, out_source,
-                                         out_source_kind,
-                                         out_source_register_offset)) {
-    return false;
-  }
-  return loom_amdgpu_fma_mix_source_is_f16(*out_source_kind);
+iree_status_t loom_amdgpu_select_scalar_mulf_mix_plan(
+    loom_low_lower_context_t* context, const loom_op_t* source_op,
+    loom_amdgpu_mulf_mix_plan_t* out_plan, bool* out_selected) {
+  return loom_amdgpu_select_mulf_mix_plan(
+      context, source_op, false,
+      loom_amdgpu_scalar_mulf_fastmath_allows_zero_add(source_op), out_plan,
+      out_selected);
 }
 
 iree_status_t loom_amdgpu_select_vector_mulf_mix_plan(
     loom_low_lower_context_t* context, const loom_op_t* source_op,
     loom_amdgpu_mulf_mix_plan_t* out_plan, bool* out_selected) {
-  loom_amdgpu_reset_mulf_mix_plan(out_plan);
-  *out_selected = false;
-  if (!loom_vector_mulf_isa(source_op) ||
-      !loom_amdgpu_vector_mulf_fastmath_allows_zero_add(source_op)) {
-    return iree_ok_status();
-  }
-
-  loom_module_t* module = loom_low_lower_context_module(context);
-  const loom_value_id_t lhs = loom_vector_mulf_lhs(source_op);
-  const loom_value_id_t rhs = loom_vector_mulf_rhs(source_op);
-  const loom_value_id_t result = loom_vector_mulf_result(source_op);
-  const loom_type_t result_type = loom_module_value_type(module, result);
-  const uint32_t lane_count = loom_amdgpu_vector_f32_lane_count(result_type);
-  if (lane_count == 0) {
-    return iree_ok_status();
-  }
-
-  loom_value_id_t vector_source = LOOM_VALUE_ID_INVALID;
-  loom_value_id_t splat_source = LOOM_VALUE_ID_INVALID;
-  uint32_t splat_source_register_offset = 0;
-  loom_amdgpu_fma_mix_source_kind_t splat_source_kind =
-      LOOM_AMDGPU_FMA_MIX_SOURCE_F32;
-  const bool lhs_is_vector =
-      loom_amdgpu_vector_f32_lane_count(loom_module_value_type(module, lhs)) ==
-      lane_count;
-  const bool rhs_is_vector =
-      loom_amdgpu_vector_f32_lane_count(loom_module_value_type(module, rhs)) ==
-      lane_count;
-  const loom_value_fact_table_t* fact_table =
-      loom_low_lower_context_fact_table(context);
-  if (lhs_is_vector && loom_amdgpu_select_vector_splatted_f16_mix_source(
-                           module, fact_table, rhs, lane_count, &splat_source,
-                           &splat_source_kind, &splat_source_register_offset)) {
-    vector_source = lhs;
-  } else if (rhs_is_vector &&
-             loom_amdgpu_select_vector_splatted_f16_mix_source(
-                 module, fact_table, lhs, lane_count, &splat_source,
-                 &splat_source_kind, &splat_source_register_offset)) {
-    vector_source = rhs;
-  } else {
-    return iree_ok_status();
-  }
-
-  loom_value_id_t sources[LOOM_AMDGPU_MULF_MIX_SOURCE_COUNT] = {
-      splat_source,
-      vector_source,
-  };
-  uint32_t source_register_offsets[LOOM_AMDGPU_MULF_MIX_SOURCE_COUNT] = {
-      splat_source_register_offset, 0};
-  loom_amdgpu_fma_mix_source_kind_t
-      source_kinds[LOOM_AMDGPU_FMA_MIX_SOURCE_COUNT] = {
-          splat_source_kind,
-          LOOM_AMDGPU_FMA_MIX_SOURCE_F32,
-          LOOM_AMDGPU_FMA_MIX_SOURCE_F32,
-      };
-  loom_amdgpu_descriptor_ref_t descriptor_ref = LOOM_AMDGPU_DESCRIPTOR_REF_NONE;
-  bool addend_literal_zero = false;
-  if (!loom_amdgpu_select_fma_mix_zero_addend_descriptor(
-          context, source_kinds, &descriptor_ref, &addend_literal_zero)) {
-    return iree_ok_status();
-  }
-
-  *out_plan = (loom_amdgpu_mulf_mix_plan_t){
-      .sources = {sources[0], sources[1]},
-      .source_register_offsets = {source_register_offsets[0],
-                                  source_register_offsets[1]},
-      .result = result,
-      .descriptor_ref = descriptor_ref,
-      .addend_literal_zero = addend_literal_zero,
-      .source_kinds = {source_kinds[0], source_kinds[1]},
-      .lane_count = lane_count,
-  };
-  *out_selected = true;
-  IREE_RETURN_IF_ERROR(loom_low_lower_plan_value_type(
-      context, out_plan->result,
-      loom_low_register_type(
-          loom_low_lower_context_descriptor_set(context)->stable_id,
-          LOOM_AMDGPU_REG_CLASS_ID_VGPR, out_plan->lane_count)));
-  return loom_amdgpu_emit_mulf_mix_operand_form_diagnostic(context, source_op,
-                                                           out_plan);
+  return loom_amdgpu_select_mulf_mix_plan(
+      context, source_op, true,
+      loom_amdgpu_vector_mulf_fastmath_allows_zero_add(source_op), out_plan,
+      out_selected);
 }
 
 static iree_status_t loom_amdgpu_extract_fma_mix_register_unit(
@@ -1432,32 +1413,15 @@ iree_status_t loom_amdgpu_lower_vector_packed_ternary(
       context, source_op, plan->result, packet_results, plan->packet_count);
 }
 
-static bool loom_amdgpu_mulf_mix_source_is_vector(
-    loom_low_lower_context_t* context, const loom_amdgpu_mulf_mix_plan_t* plan,
-    uint32_t source_index) {
-  if (plan->lane_count == 1) {
-    return false;
-  }
-  const loom_type_t type = loom_module_value_type(
-      loom_low_lower_context_module(context), plan->sources[source_index]);
-  return loom_amdgpu_vector_f32_lane_count(type) == plan->lane_count;
-}
-
 static iree_status_t loom_amdgpu_mulf_mix_lane_source(
     loom_low_lower_context_t* context, const loom_op_t* source_op,
     const loom_amdgpu_mulf_mix_plan_t* plan, const loom_value_id_t* low_sources,
-    uint32_t source_index, uint32_t lane, loom_type_t lane_type,
-    loom_value_id_t* out_source) {
-  *out_source = low_sources[source_index];
-  if (loom_amdgpu_mulf_mix_source_is_vector(context, plan, source_index)) {
-    IREE_RETURN_IF_ERROR(loom_amdgpu_emit_low_slice(
-        context, source_op, low_sources[source_index], lane, lane_type,
-        out_source));
-  }
+    uint32_t source_index, uint32_t lane, loom_value_id_t* out_source) {
+  const loom_amdgpu_mulf_mix_lanes_t mapping = plan->lanes[source_index];
+  const uint32_t offset = (mapping.first_half + lane * mapping.stride) / 2;
   IREE_RETURN_IF_ERROR(loom_amdgpu_extract_fma_mix_register_unit(
-      context, source_op, *out_source,
-      plan->source_register_offsets[source_index], out_source));
-  if (loom_amdgpu_fma_mix_source_is_f16(plan->source_kinds[source_index])) {
+      context, source_op, low_sources[source_index], offset, out_source));
+  if (mapping.f16) {
     IREE_RETURN_IF_ERROR(loom_amdgpu_materialize_low_vgpr_b32(
         context, source_op, *out_source, out_source));
   }
@@ -1485,12 +1449,12 @@ iree_status_t loom_amdgpu_lower_mulf_mix(
   if (plan->addend_literal_zero) {
     IREE_RETURN_IF_ERROR(
         loom_amdgpu_intern(context, IREE_SV("imm32"), &attrs[0].name_id));
-    attrs[0].value = loom_attr_i64(0);
+    attrs[0].value = loom_attr_i64(plan->addend_bits);
     attr_count = 1;
   } else {
     IREE_RETURN_IF_ERROR(loom_amdgpu_emit_const_u32(
-        context, source_op, LOOM_AMDGPU_DESCRIPTOR_REF_V_MOV_B32, 0, lane_type,
-        &zero));
+        context, source_op, LOOM_AMDGPU_DESCRIPTOR_REF_V_MOV_B32,
+        plan->addend_bits, lane_type, &zero));
   }
 
   loom_value_id_t lane_results[LOOM_AMDGPU_MAX_SCALARIZED_32BIT_LANES];
@@ -1502,16 +1466,16 @@ iree_status_t loom_amdgpu_lower_mulf_mix(
     };
     for (uint32_t i = 0; i < LOOM_AMDGPU_MULF_MIX_SOURCE_COUNT; ++i) {
       IREE_RETURN_IF_ERROR(loom_amdgpu_mulf_mix_lane_source(
-          context, source_op, plan, low_sources, i, lane, lane_type,
-          &operands[i]));
+          context, source_op, plan, low_sources, i, lane, &operands[i]));
     }
     const iree_host_size_t operand_count =
         plan->addend_literal_zero ? LOOM_AMDGPU_MULF_MIX_SOURCE_COUNT
                                   : IREE_ARRAYSIZE(operands);
     loom_op_t* low_op = NULL;
     IREE_RETURN_IF_ERROR(loom_amdgpu_emit_low_op(
-        context, source_op, plan->descriptor_ref, operands, operand_count,
-        loom_make_named_attr_slice(attrs, attr_count), &lane_type, 1, &low_op));
+        context, source_op, plan->descriptor_refs[lane & 1u], operands,
+        operand_count, loom_make_named_attr_slice(attrs, attr_count),
+        &lane_type, 1, &low_op));
     lane_results[lane] = loom_value_slice_get(loom_low_op_results(low_op), 0);
   }
 

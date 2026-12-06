@@ -75,8 +75,7 @@ iree_status_t loom_amdgpu_select_scalar_mulf_mix_plan(
     loom_low_lower_context_t* context, const loom_op_t* source_op,
     loom_amdgpu_mulf_mix_plan_t* out_plan, bool* out_selected);
 
-// Selects a mixed-source f32-result multiply plan for vector.mulf by a splatted
-// scalar widened from an f16 source.
+// Selects F32 vector products with exact packed or broadcast F16 sources.
 iree_status_t loom_amdgpu_select_vector_mulf_mix_plan(
     loom_low_lower_context_t* context, const loom_op_t* source_op,
     loom_amdgpu_mulf_mix_plan_t* out_plan, bool* out_selected);

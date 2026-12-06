@@ -320,7 +320,7 @@ enum loom_amdgpu_vector_scale_materialization_kind_e {
   LOOM_AMDGPU_VECTOR_SCALE_MATERIALIZATION_E8M0_F32 = 1,
 };
 static_assert(LOOM_AMDGPU_MAX_PACKED_16BIT_FLOAT_LANES <= UINT8_MAX,
-              "vector conversion lane counts must fit compact plans");
+              "packed vector lane coordinates must fit compact plans");
 static_assert(LOOM_AMDGPU_MAX_SCALARIZED_32BIT_LANES <= UINT8_MAX,
               "vector conversion register counts must fit compact plans");
 
@@ -820,22 +820,31 @@ typedef struct loom_amdgpu_packed_ternary_plan_t {
   uint32_t packet_count;
 } loom_amdgpu_packed_ternary_plan_t;
 
+// Maps result lane i to half-word first_half + i * stride of a source.
+typedef struct loom_amdgpu_mulf_mix_lanes_t {
+  // First 16-bit unit read from the source register range.
+  uint8_t first_half;
+  // Distance between lanes in 16-bit units, zero for a broadcast.
+  uint8_t stride;
+  // True for a half operand, which must occupy a VGPR.
+  bool f16;
+} loom_amdgpu_mulf_mix_lanes_t;
+
 typedef struct loom_amdgpu_mulf_mix_plan_t {
-  // Source values consumed by the selected descriptor in a, b order.
+  // Multiplicands in descriptor order, before any folded F16 extension.
   loom_value_id_t sources[LOOM_AMDGPU_MULF_MIX_SOURCE_COUNT];
-  // Source register-unit offsets consumed by the selected descriptor.
-  uint32_t source_register_offsets[LOOM_AMDGPU_MULF_MIX_SOURCE_COUNT];
-  // Scalar or vector mulf result value.
+  // Scalar or vector F32 product.
   loom_value_id_t result;
-  // Descriptor row selected for the mixed-source fma/mad packet.
-  loom_amdgpu_descriptor_ref_t descriptor_ref;
-  // True when the selected descriptor encodes source 2 as a literal zero.
+  // Even and odd lanes can select different halves of the same register.
+  loom_amdgpu_descriptor_ref_t descriptor_refs[2];
+  // Zero addend encoding that preserves the product's numerical contract.
+  uint32_t addend_bits;
+  // Placement of each multiplicand's lanes in its retained source.
+  loom_amdgpu_mulf_mix_lanes_t lanes[LOOM_AMDGPU_MULF_MIX_SOURCE_COUNT];
+  // Number of F32 products emitted.
+  uint8_t lane_count;
+  // True when the descriptor embeds the addend in the instruction.
   bool addend_literal_zero;
-  // Descriptor source interpretation for each multiplicand source value.
-  loom_amdgpu_fma_mix_source_kind_t
-      source_kinds[LOOM_AMDGPU_MULF_MIX_SOURCE_COUNT];
-  // Static f32 lane count produced by the multiply.
-  uint32_t lane_count;
 } loom_amdgpu_mulf_mix_plan_t;
 
 typedef struct loom_amdgpu_vector_bitcast_plan_t {
