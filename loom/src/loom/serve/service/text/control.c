@@ -372,6 +372,21 @@ iree_status_t loom_serve_text_control_initialize(
     control->mask_row_bytes = (iree_host_size_t)mask_row_bytes;
     control->source_supports_masks = true;
   }
+  if (generates && control->source_supports_masks && source->tokenizer) {
+    iree_tokenizer_vocab_table_view_t table_view;
+    iree_tokenizer_query_vocab_table(
+        loom_runtime_tokenizer_value(source->tokenizer), &table_view);
+    if (table_view.exact_predecoded && table_view.vocab_capacity &&
+        table_view.vocab && source->eos_token >= 0 &&
+        source->eos_token < control->model_vocab_size) {
+      control->chat_policy.constrained.supported = true;
+      control->chat_policy.constrained.tokenizer = source->tokenizer;
+      control->chat_policy.constrained.vocab_cache = NULL;
+      control->chat_policy.constrained.model_vocab_size =
+          control->model_vocab_size;
+      control->chat_policy.constrained.eos_token = source->eos_token;
+    }
+  }
   if (generates) {
     const loom_runtime_program_binding_t step = {
         IREE_SVL("step"),

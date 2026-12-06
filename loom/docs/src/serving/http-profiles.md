@@ -422,15 +422,17 @@ part of the prompt. Duplicate native fields reject, including a null followed
 by another value.
 
 Optional native controls accept null as omission. This includes `tools`, output
-limits, `stream_options`, `media_io_kwargs`, image `detail`, and optional message
-fields such as `reasoning_content` and `tool_calls`. Source-owned sampling and
-template options use the model package's defaults and validation rules.
+limits, `stream_options`, `media_io_kwargs`, image `detail`, `response_format`,
+and optional message fields such as `reasoning_content` and `tool_calls`.
+Source-owned sampling and template options use the model package's defaults and
+validation rules.
 
 | Request fields | Behavior |
 | --- | --- |
 | `model`, `messages`, `stream`, output limits, `stream_options.include_usage` | Native routing, input preparation, response framing, and resource limits. |
 | `tools`, `tool_choice`, `parallel_tool_calls`, template and sampling options | Passed to the model program; supported behavior belongs to its package. |
-| `stop`, `presence_penalty`, `frequency_penalty`, `response_format` | Passed to the model program. Native acceptance does not promise stop-string matching, penalties, or constrained output. A policy that does not consume them ignores them. |
+| `response_format` | `null` or `{"type":"text"}` runs unconstrained. `{"type":"json_object"}` enforces host bitmask constraints on packages exporting `encode_epoch_masked` (`text_encode_epoch_masked_v2`) and exact pre-decoded tokenizers (valid JSON is guaranteed only when `finish_reason` is `"stop"`, with depth <= 64 and 32-digit numeric runs); `"length"` returns a truncated valid prefix. `{"type":"json_schema",...}` (not yet supported), legacy packages, non-empty `stop`, active `tools` without `tool_choice:"none"`, and thinking without source support fail with `400`. |
+| `stop`, `presence_penalty`, `frequency_penalty` | Passed to the model program. Native acceptance does not promise stop-string matching or penalties. A policy that does not consume them ignores them (when `response_format` constrains output, non-empty `stop` rejects with `400`). |
 | `n`, `logprobs`, `top_logprobs` | Accepted and passed through. The native chat response currently contains one choice and `logprobs:null`. |
 | `user`, `metadata`, `store`, and other unconsumed extensions | Accepted without a native effect; available to model policy. `store` does not create a retrievable completion archive or control session/prefix caching. |
 

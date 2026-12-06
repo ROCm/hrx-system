@@ -89,8 +89,10 @@ static iree_host_size_t loom_serve_text_epoch_prepare_continuation(
     const iree_host_size_t remaining_input =
         row->input_count ? row->input_count - span->token_count : 0;
     if (remaining_input) {
-      ready[i] = (loom_serve_ready_span_t){remaining_input, 1};
-    } else {
+      if (!row->constrained || remaining_input > options->chunk_size) {
+        ready[i] = (loom_serve_ready_span_t){remaining_input, 1};
+      }
+    } else if (!row->constrained) {
       const iree_host_size_t minimum_consumed =
           output_limits[i] ? 1 : span->token_count;
       // The first selected result consumes at least one output. Another
@@ -178,6 +180,7 @@ iree_host_size_t loom_serve_text_epoch_prepare(
   epoch->cursor = 0;
   epoch->start.serial = 0;
   epoch->start.time = 0;
+  epoch->invalid_unmasked_constraint = false;
   memset(epoch->results, 0, count * sizeof(*epoch->results));
   memset(epoch->output_limits, 0, count * sizeof(*epoch->output_limits));
   loom_serve_text_span_t* spans = epoch->spans;
@@ -194,9 +197,12 @@ iree_host_size_t loom_serve_text_epoch_prepare(
     const loom_serve_text_epoch_row_t* input = &rows[i];
     const bool prefill = input->input_count != 0;
     epoch->prefill[i] = prefill;
-    const bool select =
-        options->model_mode == LOOM_SERVE_TEXT_MODE_GENERATE &&
-        (!prefill || scheduled[i].token_count == input->input_count);
+    const bool select = loom_serve_text_span_selects_output(
+        options->model_mode, prefill, scheduled[i].token_count,
+        input->input_count);
+    if (input->constrained && select && !input->token_mask) {
+      epoch->invalid_unmasked_constraint = true;
+    }
     positions[i] = input->position;
     if (!prefill) {
       decode_tokens[i] = input->token;
@@ -214,6 +220,7 @@ iree_host_size_t loom_serve_text_epoch_prepare(
                  (output_limits[i] ? LOOM_SERVICE_TEXT_SPAN_FLAG_PROPOSE : 0),
         .input_offset = prefill ? input->input_offset : 0,
         .media = prefill ? input->media : NULL,
+        .token_mask = select ? input->token_mask : NULL,
     };
   }
   const iree_host_size_t next_row = loom_serve_text_epoch_prepare_continuation(
@@ -242,6 +249,11 @@ iree_status_t loom_serve_text_epoch_try_submit(
     loom_runtime_residency_admission_t* out_admission,
     loom_serve_text_capture_t** out_capture,
     loom_runtime_execution_frontier_t* out_frontier) {
+  if (epoch->invalid_unmasked_constraint) {
+    return iree_make_status(
+        IREE_STATUS_INTERNAL,
+        "constrained selecting epoch span is missing its token mask");
+  }
   if (mode == LOOM_SERVICE_TEXT_SCHEDULE_PACKED) {
     const bool verifies = epoch->proposal_count || epoch->device_epochs == 2;
     return loom_serve_text_model_try_submit_epoch(

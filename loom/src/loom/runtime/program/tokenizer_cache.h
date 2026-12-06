@@ -8,6 +8,7 @@
 #define LOOM_RUNTIME_PROGRAM_TOKENIZER_CACHE_H_
 
 #include "iree/tokenizer/tokenizer.h"
+#include "loom/runtime/program/vocab_mask_cache.h"
 #include "loomc/source.h"
 
 #ifdef __cplusplus
@@ -94,6 +95,17 @@ void loom_runtime_tokenizer_release(loom_runtime_tokenizer_t* tokenizer);
 // Borrows the immutable tokenizer value through the shared reference lifetime.
 const iree_tokenizer_t* loom_runtime_tokenizer_value(
     const loom_runtime_tokenizer_t* tokenizer);
+
+// Borrows the already-built vocabulary mask cache through the shared tokenizer
+// lifetime, or NULL if it has not been lazily built yet.
+const loom_runtime_vocab_mask_cache_t* loom_runtime_tokenizer_vocab_mask_cache(
+    loom_runtime_tokenizer_t* tokenizer);
+
+// Lazily builds (at most once across concurrent callers) and returns the
+// vocabulary mask cache for |tokenizer|.
+iree_status_t loom_runtime_tokenizer_acquire_vocab_mask_cache(
+    loom_runtime_tokenizer_t* tokenizer,
+    const loom_runtime_vocab_mask_cache_t** out_cache);
 
 #ifdef __cplusplus
 }  // extern "C"
