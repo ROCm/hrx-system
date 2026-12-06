@@ -124,13 +124,17 @@ static amdf_status_t amdf_gpu_kfd_instance_prepare_signal_page(
     return amdf_make_api_status(AMDF_STATUS_CODE_OUT_OF_RANGE);
   }
   if (instance->events.handle == 0) {
-    // The native WRITABLE macro uses a signed shift; bit 31 is unsigned here.
+    // KFD can discard an interrupt if it still sees an unsignaled mailbox.
+    // COHERENT alone allows GPU caching on some targets. Request UNCACHED
+    // for the shared backing, including GPUs that map it after installation.
+    // Spell WRITABLE as an unsigned shift to avoid the signed UAPI macro.
     struct kfd_ioctl_alloc_memory_of_gpu_args allocate = {
         .va_addr = address,
         .size = instance->events.byte_length,
         .gpu_id = topology->gpu_id,
         .flags = KFD_IOC_ALLOC_MEM_FLAGS_GTT |
-                 KFD_IOC_ALLOC_MEM_FLAGS_COHERENT | (UINT32_C(1) << 31),
+                 KFD_IOC_ALLOC_MEM_FLAGS_COHERENT |
+                 KFD_IOC_ALLOC_MEM_FLAGS_UNCACHED | (UINT32_C(1) << 31),
     };
     if (amdf_gpu_kfd_instance_event_ioctl(
             instance, AMDKFD_IOC_ALLOC_MEMORY_OF_GPU, &allocate) != 0) {

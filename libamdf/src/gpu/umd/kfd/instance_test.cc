@@ -514,11 +514,12 @@ TEST_F(KfdInstanceTest, EventBackingAndFaultSourcesAreSharedAcrossGpuBindings) {
   amdf_gpu_kfd_topology_t first_topology = {};
   amdf_gpu_kfd_topology_t second_topology = {};
   ASSERT_NO_FATAL_FAILURE(PrepareEventVm(11, &first_topology));
-  ASSERT_NO_FATAL_FAILURE(PrepareEventVm(12, &second_topology));
   amdf_gpu_kfd_event_info_t first = {};
   amdf_gpu_kfd_event_info_t second = {};
   amdf_gpu_kfd_event_info_t repeated = {};
   ASSERT_EQ(CreateEvent(first_topology, &first), AMDF_STATUS_OK);
+  // A GPU bound after page installation inherits the original cache policy.
+  ASSERT_NO_FATAL_FAILURE(PrepareEventVm(12, &second_topology));
   ASSERT_EQ(CreateEvent(second_topology, &second), AMDF_STATUS_OK);
   ASSERT_EQ(CreateEvent(first_topology, &repeated), AMDF_STATUS_OK);
   EXPECT_NE(first.signal_id, second.signal_id);
@@ -527,6 +528,7 @@ TEST_F(KfdInstanceTest, EventBackingAndFaultSourcesAreSharedAcrossGpuBindings) {
   EXPECT_EQ(second.mailbox_address - first.mailbox_address, sizeof(uint64_t));
   EXPECT_EQ(native_.Count(Operation::kAllocateSignalPage), 1u);
   EXPECT_EQ(native_.Count(Operation::kMapSignalPage), 2u);
+  EXPECT_EQ(native_.events.mapped, (std::set<uint32_t>{11, 12}));
   EXPECT_EQ(native_.Count(Operation::kCreateMemoryEvent), 1u);
   EXPECT_EQ(native_.Count(Operation::kCreateHardwareEvent), 1u);
   EXPECT_EQ(native_.events.create_offsets,
@@ -785,9 +787,9 @@ int __wrap_ioctl(int descriptor, unsigned long request, ...) {
         *static_cast<kfd_ioctl_alloc_memory_of_gpu_args*>(argument);
     EXPECT_EQ(allocate.size, KFD_SIGNAL_EVENT_LIMIT * sizeof(uint64_t));
     EXPECT_EQ(allocate.va_addr % 4096, 0u);
-    EXPECT_EQ(allocate.flags, KFD_IOC_ALLOC_MEM_FLAGS_GTT |
-                                  KFD_IOC_ALLOC_MEM_FLAGS_COHERENT |
-                                  (UINT32_C(1) << 31));
+    EXPECT_EQ(allocate.flags,
+              KFD_IOC_ALLOC_MEM_FLAGS_GTT | KFD_IOC_ALLOC_MEM_FLAGS_COHERENT |
+                  KFD_IOC_ALLOC_MEM_FLAGS_UNCACHED | (UINT32_C(1) << 31));
     if (!state.Record(Operation::kAllocateSignalPage)) {
       return -1;
     }

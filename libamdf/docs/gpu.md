@@ -653,6 +653,17 @@ those facts and encodes its own command or shader notification. The
 describes the hardware mechanisms. A mailbox write alone does not wake the
 host, and another device cannot assume access to the returned address.
 
+For mailbox-based interrupts, KFD checks the slot in system memory. If it
+still looks unsignaled, a completed operation can leave the host asleep.
+libamdf requests `COHERENT | UNCACHED` for the writable GTT signal page, as
+[ROCr does for its dGPU event page](https://github.com/ROCm/rocm-systems/blob/d5e3206bfb708cbb882b6243d82d408b2e6608f4/projects/rocr-runtime/libhsakmt/src/events.c#L97-L111).
+`COHERENT` alone allows GPU caching on
+[gfx950 and some integrated CDNA configurations](https://github.com/torvalds/linux/blob/e1a93c1918306748a44cba93fdb3acc0cbfc2c68/drivers/gpu/drm/amd/amdgpu/gmc_v9_0.c#L1102-L1141)
+and [GFX12](../../docs/reference/amd/gpu/pm4/atomics.md#gfx12-cache-policy-and-explicit-scope).
+The first device to create an event allocates the backing for the entire KFD
+context. Later devices map the same backing, so the cache policy must cover
+all of them regardless of which GPU creates the first event.
+
 Application completion values remain separate from the event. A producer
 publishes its completion record with the required release ordering before
 issuing the notification. `event_wait` blocks the calling thread for the
