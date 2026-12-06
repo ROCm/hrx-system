@@ -19,7 +19,9 @@ extern "C" {
 enum {
   LOOM_SERVE_TEXT_UPLOAD_METADATA = 0,
   LOOM_SERVE_TEXT_UPLOAD_INPUT = 1,
-  LOOM_SERVE_TEXT_UPLOAD_PACKET_COUNT = 2,
+  LOOM_SERVE_TEXT_UPLOAD_MASKS = 2,
+  LOOM_SERVE_TEXT_UPLOAD_TARGET_COUNT = 2,
+  LOOM_SERVE_TEXT_UPLOAD_SOURCE_COUNT = 3,
 };
 
 // Binds a source-authored transfer plan to the epoch's host source packets and
@@ -35,8 +37,8 @@ enum {
 // return.
 iree_status_t loom_serve_text_epoch_upload(
     loom_runtime_execution_t* execution, iree_const_byte_span_t plan,
-    const iree_const_byte_span_t packets[LOOM_SERVE_TEXT_UPLOAD_PACKET_COUNT],
-    iree_hal_buffer_t* const targets[LOOM_SERVE_TEXT_UPLOAD_PACKET_COUNT]);
+    const iree_const_byte_span_t packets[LOOM_SERVE_TEXT_UPLOAD_SOURCE_COUNT],
+    iree_hal_buffer_t* const targets[LOOM_SERVE_TEXT_UPLOAD_TARGET_COUNT]);
 
 #ifdef __cplusplus
 }  // extern "C"
