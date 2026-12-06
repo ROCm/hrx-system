@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <sstream>
 #include <string>
@@ -21,6 +22,7 @@
 //   - 64-way string-union cold step (248k):       < 15 ms
 //   - Object key-string / structural fast step:   < 50 us
 //   - Cold general structural step:               < 500 us
+//   - Bound tool_prefix / delimiter patch:        < 30 us
 // Measured values are reported per-PR against Qwen3.8-27B (248,044 vocab).
 
 #include "benchmark/benchmark.h"
@@ -90,10 +92,13 @@ struct BenchEnv {
       iree_tokenizer_vocab_builder_t* vb = nullptr;
       IREE_CHECK_OK(iree_tokenizer_vocab_builder_allocate(
           kDefaultVocabSize, iree_allocator_system(), &vb));
-      const char* structural[] = {"{",  "}",    "[",     "]",    "\"",   ":",
-                                  ",",  " ",    "\n",    "\t",   "0",    "1",
-                                  "-",  "true", "false", "null", "\\\"", " {",
-                                  " }", " :",   " ,",    " \""};
+      const char* structural[] = {
+          "{",           "}",    "[",           "]",        "\"",
+          ":",           ",",    " ",           "\n",       "\t",
+          "0",           "1",    "-",           "true",     "false",
+          "null",        "\\\"", " {",          " }",       " :",
+          " ,",          " \"",  "<tool_call>", "</think>", "</think> ",
+          "</think>Here"};
       for (int32_t id = 0; id < kDefaultVocabSize; ++id) {
         if (id >= kDefaultEosToken) {
           std::string sp = "<|sp_" + std::to_string(id) + "|>";
@@ -497,6 +502,83 @@ void BM_JsonSchemaCompileAdversarialDfa(benchmark::State& state) {
   }
 }
 
+void BM_JsonSchemaToolPrefix248k(benchmark::State& state) {
+  const auto& env = GlobalEnv();
+  const iree_string_view_t kSchema = IREE_SV(
+      R"({"type":"object","properties":{"id":{"type":"integer"},"name":{"type":"string"}},"required":["id"],"additionalProperties":false})");
+  uint32_t* normal_mask = nullptr;
+  uint32_t* first_mask = nullptr;
+  IREE_CHECK_OK(loom_serve_text_grammar_build_tool_prefix_pos0_mask(
+      env.cache, env.vocab_size, env.eos_token, IREE_SV("<tool_call>"),
+      /*is_first_token=*/false, iree_allocator_system(), &normal_mask));
+  if (env.cache->position_sensitive) {
+    IREE_CHECK_OK(loom_serve_text_grammar_build_tool_prefix_pos0_mask(
+        env.cache, env.vocab_size, env.eos_token, IREE_SV("<tool_call>"),
+        /*is_first_token=*/true, iree_allocator_system(), &first_mask));
+  } else {
+    first_mask = normal_mask;
+  }
+  std::vector<double> samples_us;
+  samples_us.reserve(128);
+  for (auto _ : state) {
+    state.PauseTiming();
+    loom_serve_text_grammar_t* g = nullptr;
+    bool cap_exceeded = false;
+    IREE_CHECK_OK(loom_serve_text_grammar_create_json_schema(
+        env.cache, env.vocab_size, env.eos_token, kSchema, true,
+        iree_allocator_system(), &cap_exceeded, &g));
+    IREE_CHECK_OK(loom_serve_text_grammar_set_tool_prefix(
+        g, IREE_SV("<tool_call>"), /*allow_json=*/true));
+    loom_serve_text_grammar_bind_tool_prefix_pos0_masks(g, normal_mask,
+                                                        first_mask);
+    state.ResumeTiming();
+
+    const auto s0 = std::chrono::steady_clock::now();
+    const uint32_t* mask = loom_serve_text_grammar_compute_mask(g);
+    benchmark::DoNotOptimize(mask);
+    const auto s1 = std::chrono::steady_clock::now();
+    samples_us.push_back(
+        std::chrono::duration<double, std::micro>(s1 - s0).count());
+
+    state.PauseTiming();
+    loom_serve_text_grammar_free(g);
+    state.ResumeTiming();
+  }
+  if (first_mask && first_mask != normal_mask) {
+    iree_allocator_free(iree_allocator_system(), first_mask);
+  }
+  iree_allocator_free(iree_allocator_system(), normal_mask);
+  ReportPercentiles(state, samples_us, env);
+}
+
+void BM_ReasoningDelimiterPatch248k(benchmark::State& state) {
+  const auto& env = GlobalEnv();
+  const iree_host_size_t mask_words =
+      ((iree_host_size_t)env.vocab_size + 31u) / 32u;
+  uint32_t* static_mask = nullptr;
+  IREE_CHECK_OK(loom_serve_text_grammar_build_delimiter_mask(
+      env.cache, env.vocab_size, env.eos_token, IREE_SV("</think>"),
+      iree_allocator_system(), &static_mask));
+  uint32_t* dyn_mask =
+      static_cast<uint32_t*>(std::malloc(mask_words * sizeof(uint32_t)));
+  std::vector<double> samples_us;
+  samples_us.reserve(256);
+  for (auto _ : state) {
+    const auto s0 = std::chrono::steady_clock::now();
+    std::memcpy(dyn_mask, static_mask, mask_words * sizeof(uint32_t));
+    loom_serve_text_grammar_patch_delimiter_mask(
+        env.cache, env.vocab_size, env.eos_token, IREE_SV("</think>"),
+        IREE_SV("reasoning </thi"), false, dyn_mask);
+    benchmark::DoNotOptimize(dyn_mask);
+    const auto s1 = std::chrono::steady_clock::now();
+    samples_us.push_back(
+        std::chrono::duration<double, std::micro>(s1 - s0).count());
+  }
+  std::free(dyn_mask);
+  iree_allocator_free(iree_allocator_system(), static_mask);
+  ReportPercentiles(state, samples_us, env);
+}
+
 BENCHMARK(BM_JsonObjectColdFreeString248k)->Iterations(100);
 BENCHMARK(BM_JsonObjectColdKeyString248k)->Iterations(100);
 BENCHMARK(BM_JsonObjectStructuralKey248k)->Iterations(100);
@@ -514,5 +596,7 @@ BENCHMARK(BM_JsonSchemaStringUnion64WayCold248k)->Iterations(50);
 BENCHMARK(BM_JsonSchemaStringUnion64WayWarm248k);
 BENCHMARK(BM_JsonSchemaStringUnion64WaySameLeadCold248k)->Iterations(50);
 BENCHMARK(BM_JsonSchemaCompileAdversarialDfa)->Iterations(100);
+BENCHMARK(BM_JsonSchemaToolPrefix248k)->Iterations(100);
+BENCHMARK(BM_ReasoningDelimiterPatch248k)->Iterations(100);
 
 }  // namespace

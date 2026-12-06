@@ -233,21 +233,45 @@ static bool loom_serve_text_stage_span(
 static iree_status_t loom_serve_text_emit_output(
     loom_serve_text_session_t* session,
     const loom_serve_text_response_t* response,
-    loom_serve_text_chat_output_phase_t phase, iree_string_builder_t* scratch,
+    loom_serve_text_chat_output_phase_t phase, bool publish,
+    bool feed_transition_content, iree_string_builder_t* scratch,
     iree_allocator_t scratch_allocator) {
   iree_status_t status = iree_ok_status();
   loom_serve_text_chat_output_t output;
   do {
+    const loom_serve_text_constrained_mode_t mode_before =
+        session->request.chat.constrained.mode;
     status = loom_serve_text_chat_output_next(
         &session->request.chat, iree_string_builder_view(&session->response),
         phase, scratch_allocator, &output);
-    if (iree_status_is_ok(status) && output.text.size) {
-      if (session->request.chat.grammar &&
-          output.kind != LOOM_SERVE_TEXT_CHAT_OUTPUT_CONTENT) {
+    if (iree_status_is_ok(status) && session->request.chat.grammar &&
+        !loom_serve_text_grammar_entered_tool_call(
+            session->request.chat.grammar)) {
+      if (mode_before == LOOM_SERVE_TEXT_CONSTRAINED_CONTENT &&
+          ((output.text.size &&
+            output.kind != LOOM_SERVE_TEXT_CHAT_OUTPUT_CONTENT) ||
+           session->request.chat.constrained.mode !=
+               LOOM_SERVE_TEXT_CONSTRAINED_CONTENT)) {
         return iree_make_status(
             IREE_STATUS_INTERNAL,
             "constrained output transitioned out of content channel");
       }
+      if (feed_transition_content &&
+          session->request.chat.constrained.mode ==
+              LOOM_SERVE_TEXT_CONSTRAINED_CONTENT &&
+          output.kind == LOOM_SERVE_TEXT_CHAT_OUTPUT_CONTENT &&
+          output.text.size > 0) {
+        status = loom_serve_text_grammar_advance_bytes(
+            session->request.chat.grammar, output.text, false);
+        if (iree_status_is_ok(status) &&
+            loom_serve_text_grammar_entered_tool_call(
+                session->request.chat.grammar)) {
+          session->request.chat.constrained.mode =
+              LOOM_SERVE_TEXT_CONSTRAINED_UNMASKED;
+        }
+      }
+    }
+    if (iree_status_is_ok(status) && output.text.size && publish) {
       if (!loom_serve_text_stage_span(session, response, &output, scratch)) {
         break;
       }
@@ -309,15 +333,29 @@ static iree_status_t loom_serve_text_complete_chat(
   if (session->completion.reusable) {
     IREE_RETURN_IF_ERROR(loom_serve_text_session_save_tokens(session));
   }
-  if (!truncated && session->request.chat.grammar &&
-      (tool_calls->count != 0 ||
-       iree_string_builder_size(&session->request.chat.output.reasoning) != 0 ||
-       !loom_serve_text_grammar_matches_content(
-           session->request.chat.grammar,
-           iree_string_builder_view(&session->request.chat.output.content)))) {
-    return iree_make_status(
-        IREE_STATUS_INTERNAL,
-        "constrained output diverged from grammar-accepted content stream");
+  if (!truncated && session->request.chat.grammar) {
+    const bool entered_tool = loom_serve_text_grammar_entered_tool_call(
+        session->request.chat.grammar);
+    if (entered_tool) {
+      if (tool_calls->count == 0) {
+        return iree_make_status(
+            IREE_STATUS_INTERNAL,
+            "constrained tool-call output produced zero parsed tool calls");
+      }
+    } else if (tool_calls->count != 0 ||
+               (!session->request.chat.policy->has_constrained_state &&
+                iree_string_builder_size(
+                    &session->request.chat.output.reasoning) != 0) ||
+               !loom_serve_text_grammar_allows_eos(
+                   session->request.chat.grammar) ||
+               !loom_serve_text_grammar_matches_content(
+                   session->request.chat.grammar,
+                   iree_string_builder_view(
+                       &session->request.chat.output.content))) {
+      return iree_make_status(
+          IREE_STATUS_INTERNAL,
+          "constrained output diverged from grammar-accepted content stream");
+    }
   }
   const iree_host_size_t tool_count = tool_calls->count;
   session->request.finish_reason = truncated    ? "length"
@@ -417,10 +455,26 @@ static iree_status_t loom_serve_text_session_decode_tokens(
   const iree_host_size_t body_count = physical_eos ? count - 1 : count;
   IREE_RETURN_IF_ERROR(loom_serve_text_decoder_append(
       &session->decoder, body_count, tokens, &session->response));
-  if (!raw && session->request.chat.grammar) {
+  bool did_advance_grammar = false;
+  if (!raw && chat->grammar) {
+    if (chat->constrained.mode == LOOM_SERVE_TEXT_CONSTRAINED_CONTENT) {
+      for (iree_host_size_t i = 0; i < count; ++i) {
+        IREE_RETURN_IF_ERROR(
+            loom_serve_text_grammar_advance_token(chat->grammar, tokens[i]));
+        did_advance_grammar = true;
+        if (loom_serve_text_grammar_entered_tool_call(chat->grammar)) {
+          chat->constrained.mode = LOOM_SERVE_TEXT_CONSTRAINED_UNMASKED;
+          break;
+        }
+      }
+    } else if (physical_eos && chat->constrained.mode ==
+                                   LOOM_SERVE_TEXT_CONSTRAINED_REASONING) {
+      return iree_make_status(
+          IREE_STATUS_INTERNAL,
+          "constrained reasoning output emitted EOS before closing delimiter");
+    }
     for (iree_host_size_t i = 0; i < count; ++i) {
-      IREE_RETURN_IF_ERROR(loom_serve_text_grammar_advance_token(
-          session->request.chat.grammar, tokens[i]));
+      loom_serve_text_grammar_note_emitted_token(chat->grammar);
     }
   }
 
@@ -442,13 +496,23 @@ static iree_status_t loom_serve_text_session_decode_tokens(
   if (raw) {
     IREE_RETURN_IF_ERROR(
         loom_serve_text_stage_completion_output(session, &response, scratch));
-  } else if (iree_any_bit_set(response.flags,
-                              LOOM_SERVE_TEXT_REQUEST_FLAG_STREAM)) {
-    IREE_RETURN_IF_ERROR(loom_serve_text_emit_output(
-        session, &response,
-        complete ? LOOM_SERVE_TEXT_CHAT_OUTPUT_COMPLETE
-                 : LOOM_SERVE_TEXT_CHAT_OUTPUT_STREAMING,
-        scratch, scratch_allocator));
+  } else {
+    const bool streaming =
+        iree_any_bit_set(response.flags, LOOM_SERVE_TEXT_REQUEST_FLAG_STREAM);
+    if (complete) {
+      if (streaming) {
+        IREE_RETURN_IF_ERROR(loom_serve_text_emit_output(
+            session, &response, LOOM_SERVE_TEXT_CHAT_OUTPUT_COMPLETE,
+            /*publish=*/true, /*feed_transition_content=*/false, scratch,
+            scratch_allocator));
+      }
+    } else if (streaming || chat->grammar != NULL) {
+      IREE_RETURN_IF_ERROR(loom_serve_text_emit_output(
+          session, &response, LOOM_SERVE_TEXT_CHAT_OUTPUT_STREAMING,
+          /*publish=*/streaming,
+          /*feed_transition_content=*/!did_advance_grammar, scratch,
+          scratch_allocator));
+    }
   }
   if (!complete ||
       session->request.phase == LOOM_SERVE_TEXT_REQUEST_INTERRUPTED) {
@@ -475,6 +539,17 @@ static iree_status_t loom_serve_text_session_decode_tokens(
   return iree_ok_status();
 }
 
+void loom_serve_text_session_fail(loom_serve_text_session_t* session,
+                                  iree_status_t status) {
+  session->request.failure = iree_status_join(session->request.failure, status);
+  const iree_string_view_t explanation =
+      session->request.completion_failure.has_explanation
+          ? iree_status_message(session->request.failure)
+          : IREE_SV("response translation failed");
+  loom_serve_text_replace_output(
+      session, iree_status_code(session->request.failure), explanation);
+}
+
 void loom_serve_text_session_append_tokens(
     loom_serve_text_session_t* session, iree_string_view_t model_name,
     iree_host_size_t count, const int32_t* tokens,
@@ -485,12 +560,6 @@ void loom_serve_text_session_append_tokens(
       session, model_name, count, tokens, scratch, tool_calls,
       completion_scratch, scratch_allocator);
   if (!iree_status_is_ok(status)) {
-    session->request.failure = status;
-    const iree_string_view_t explanation =
-        session->request.completion_failure.has_explanation
-            ? iree_status_message(session->request.failure)
-            : IREE_SV("response translation failed");
-    loom_serve_text_replace_output(
-        session, iree_status_code(session->request.failure), explanation);
+    loom_serve_text_session_fail(session, status);
   }
 }

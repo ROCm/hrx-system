@@ -249,6 +249,11 @@ void loom_serve_text_session_append_tokens(
     loom_serve_text_chat_scratch_t* completion_scratch,
     iree_allocator_t scratch_allocator);
 
+// Records a translation or mask failure on the session, invalidates retained
+// continuation state, and stages an error replacement on the sink.
+void loom_serve_text_session_fail(loom_serve_text_session_t* session,
+                                  iree_status_t status);
+
 #ifdef __cplusplus
 }  // extern "C"
 #endif

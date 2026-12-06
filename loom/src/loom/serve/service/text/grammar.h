@@ -76,6 +76,59 @@ iree_status_t loom_serve_text_grammar_advance_bytes(
     loom_serve_text_grammar_t* grammar, iree_string_view_t bytes,
     bool is_byte_token);
 
+// Records that one token has been emitted (updating position-0 token-table
+// state even when grammar constraints are not yet armed inside reasoning).
+void loom_serve_text_grammar_note_emitted_token(
+    loom_serve_text_grammar_t* grammar);
+
+// Returns whether no token has been emitted yet on this request.
+bool loom_serve_text_grammar_is_first_token(
+    const loom_serve_text_grammar_t* grammar);
+
+// Enables optional_space + |tool_prefix| alternate root. When |allow_json| is
+// true (`tool_choice = "auto"`), both JSON and |tool_prefix| are permitted;
+// when |allow_json| is false (`tool_choice = "required"` or named function),
+// only |tool_prefix| is permitted until matched. Completing |tool_prefix|
+// disarms masking so tool-call syntax proceeds unconstrained.
+iree_status_t loom_serve_text_grammar_set_tool_prefix(
+    loom_serve_text_grammar_t* grammar, iree_string_view_t tool_prefix,
+    bool allow_json);
+
+// Returns whether generation committed to the alternate tool_prefix root.
+bool loom_serve_text_grammar_entered_tool_call(
+    const loom_serve_text_grammar_t* grammar);
+
+// Precomputes the position-0 bitmask for optional_space + |tool_prefix|
+// (using |is_first_token| when |vocab_cache->position_sensitive| holds).
+// Clears |eos_token| and trailing out-of-range bits.
+iree_status_t loom_serve_text_grammar_build_tool_prefix_pos0_mask(
+    const loom_runtime_vocab_mask_cache_t* vocab_cache,
+    int32_t model_vocab_size, int32_t eos_token, iree_string_view_t tool_prefix,
+    bool is_first_token, iree_allocator_t host_allocator, uint32_t** out_mask);
+
+// Binds policy-cached position-0 |tool_prefix| bitmasks (|normal_mask| for
+// ordinary tokens, |first_token_mask| for position-0 tokens on
+// position-sensitive tokenizers). Borrowed pointers must outlive |grammar|.
+void loom_serve_text_grammar_bind_tool_prefix_pos0_masks(
+    loom_serve_text_grammar_t* grammar, const uint32_t* normal_mask,
+    const uint32_t* first_token_mask);
+
+// Precomputes the static bitmask for reasoning mode: allows every non-special,
+// non-EOS token except those containing |delim| followed by non-boundary bytes
+// (anything outside "", " ", "\n", "\n\n").
+iree_status_t loom_serve_text_grammar_build_delimiter_mask(
+    const loom_runtime_vocab_mask_cache_t* vocab_cache,
+    int32_t model_vocab_size, int32_t eos_token, iree_string_view_t delim,
+    iree_allocator_t host_allocator, uint32_t** out_mask);
+
+// Patches |out_mask| (sized for |model_vocab_size| words) for the position-0
+// token table (when |is_first_token|) and any suffix of |response| that forms a
+// partial prefix of |delim|.
+void loom_serve_text_grammar_patch_delimiter_mask(
+    const loom_runtime_vocab_mask_cache_t* vocab_cache,
+    int32_t model_vocab_size, int32_t eos_token, iree_string_view_t delim,
+    iree_string_view_t response, bool is_first_token, uint32_t* out_mask);
+
 #ifdef __cplusplus
 }  // extern "C"
 #endif
