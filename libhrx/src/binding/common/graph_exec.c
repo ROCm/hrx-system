@@ -1400,6 +1400,7 @@ static bool iree_hal_streaming_graph_exec_try_patch_update_locked(
   iree_host_size_t old_pos = 0;
   iree_host_size_t new_pos = 0;
   bool has_kernel_node = false;
+  bool any_constants_changed = false;
   bool can_patch_installed_slab =
       iree_atomic_load(&exec->recording_dirty, iree_memory_order_relaxed) ==
           0 &&
@@ -1459,6 +1460,13 @@ static bool iree_hal_streaming_graph_exec_try_patch_update_locked(
     if (memcmp(&old_config, &new_config, sizeof(old_config)) != 0) {
       return false;
     }
+    if (old_dispatch->constants.data_length !=
+            new_dispatch->constants.data_length ||
+        (old_dispatch->constants.data_length > 0 &&
+         memcmp(old_dispatch->constants.data, new_dispatch->constants.data,
+                old_dispatch->constants.data_length) != 0)) {
+      any_constants_changed = true;
+    }
     const bool disabled =
         (old_node->flags & IREE_HAL_STREAMING_GRAPH_NODE_FLAG_DISABLED) != 0 ||
         (exec->node_disabled_states &&
@@ -1472,6 +1480,12 @@ static bool iree_hal_streaming_graph_exec_try_patch_update_locked(
   }
   if (!has_kernel_node) {
     return false;
+  }
+  if (!any_constants_changed) {
+    // Identical kernel arguments: preserve the existing immutable zero-fixup
+    // constants recording without rebuilding or switching to indirect kernargs.
+    *out_patched = true;
+    return true;
   }
   if (!can_patch_installed_slab) {
     // Signal to the caller that enabling mutable kernargs on this rebuild will
