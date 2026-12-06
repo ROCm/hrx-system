@@ -13,6 +13,7 @@
 #include "loom/runtime/program/input.h"
 #include "loom/runtime/program/json.h"
 #include "loom/runtime/program/program.h"
+#include "loom/serve/service/text/chat.h"
 #include "loom/serve/service/text/state.h"
 #include "loomc/iree.h"
 
@@ -552,6 +553,7 @@ iree_status_t loom_serve_text_source_compile_control(
   const iree_string_view_t masked_roles[] = {
       IREE_SVL(LOOM_SERVE_TEXT_ROLE_ENCODE_EPOCH_MASKED),
       IREE_SVL(LOOM_SERVE_TEXT_ROLE_MODEL_VOCAB_SIZE),
+      IREE_SVL(LOOM_SERVE_TEXT_ROLE_CHAT_CONSTRAINED_STATE),
   };
   const iree_string_view_list_t optional_roles =
       encodes ? (iree_string_view_list_t){0}

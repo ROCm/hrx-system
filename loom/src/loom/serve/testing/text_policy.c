@@ -100,18 +100,31 @@ iree_status_t loom_serve_test_text_policy_allocate(
       IREE_SVL("prepare_input"),     IREE_SVL("output_next"),
       IREE_SVL("complete_text"),     IREE_SVL("request_defaults"),
       IREE_SVL("request_options")};
+  const iree_string_view_t optional_roles_list[] = {
+      IREE_SVL(LOOM_SERVE_TEXT_ROLE_CHAT_CONSTRAINED_STATE),
+  };
+  const iree_string_view_list_t optional_roots = {
+      IREE_ARRAYSIZE(optional_roles_list), optional_roles_list};
   loomc_target_environment_t* target_environment = NULL;
   if (iree_status_is_ok(status)) {
     status = iree_status_from_loomc(loomc_target_environment_create_vm(
         loomc_allocator_from_iree(host_allocator), &target_environment));
   }
+  iree_vm_module_t* module = NULL;
   if (iree_status_is_ok(status)) {
-    status = loom_runtime_program_allocate_service(
+    status = loom_runtime_program_compile_service_optional(
         target_environment, policy->environment, policy->sources,
         policy->sources->control, IREE_ARRAYSIZE(roots), roots,
-        iree_vm_module_span_from_array(libraries), report, host_allocator,
+        (iree_string_view_list_t){0}, optional_roots, report, host_allocator,
+        &module);
+  }
+  if (iree_status_is_ok(status)) {
+    status = loom_runtime_program_link_service(
+        module, policy->sources->card, policy->sources->component,
+        iree_vm_module_span_from_array(libraries), host_allocator,
         &policy->program);
   }
+  iree_vm_module_release(module);
   loomc_target_environment_release(target_environment);
   for (iree_host_size_t i = 0; i < IREE_ARRAYSIZE(libraries); ++i) {
     iree_vm_module_release(libraries[i]);
@@ -138,5 +151,10 @@ iree_status_t loom_serve_test_text_policy_allocate(
 
 const loom_serve_text_chat_policy_t* loom_serve_test_text_policy_chat(
     const loom_serve_test_text_policy_t* policy) {
+  return &policy->chat;
+}
+
+loom_serve_text_chat_policy_t* loom_serve_test_text_policy_chat_mutable(
+    loom_serve_test_text_policy_t* policy) {
   return &policy->chat;
 }

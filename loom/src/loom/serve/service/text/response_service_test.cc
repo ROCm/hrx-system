@@ -389,22 +389,29 @@ class TextConstrainedServiceTest : public SourceTextServiceTest {
  protected:
   bool NeedsStandaloneModel() const override { return false; }
 
-  void AllocateWithTokenizerJson(const std::string& json_contents,
-                                 const std::string& control_override = "") {
+  iree_status_t AllocateWithTokenizerJsonStatus(
+      const std::string& json_contents,
+      const std::string& control_override = "") {
     tokenizer_path_ =
         iree::testing::MakeTempFilePath("constrained_tok", ".json");
     std::ofstream out(tokenizer_path_);
     out << json_contents;
     out.close();
-    ASSERT_TRUE(out.good());
+    EXPECT_TRUE(out.good());
     auto options = ModelOptions();
     options.tokenizer_path = iree_make_cstring_view(tokenizer_path_.c_str());
     if (!control_override.empty()) {
       options.sources.control =
           iree_make_cstring_view(control_override.c_str());
     }
-    IREE_ASSERT_OK(loom_serve_text_model_allocate(
-        device_, storage_owner_, &options, host_allocator_, &model_));
+    return loom_serve_text_model_allocate(device_, storage_owner_, &options,
+                                          host_allocator_, &model_);
+  }
+
+  void AllocateWithTokenizerJson(const std::string& json_contents,
+                                 const std::string& control_override = "") {
+    IREE_ASSERT_OK(
+        AllocateWithTokenizerJsonStatus(json_contents, control_override));
   }
 
   static std::string StreamContent(const std::string& response) {
@@ -649,6 +656,484 @@ TEST_F(TextConstrainedServiceTest,
       R"({"model":"fixture-text","stream":false,"max_tokens":8,"response_format":{"type":"json_object"},"messages":[{"role":"user","content":"a"}]})"));
   EXPECT_EQ(resp.find("HTTP/1.1 500"), 0u) << resp;
   EXPECT_EQ(resp.find(R"("finish_reason":"stop")"), std::string::npos) << resp;
+}
+
+static std::string BuildConstrainedControlFile(
+    const std::string& base_path, const std::string& tag, bool start_thinking,
+    bool with_constrained_state = true, bool buggy_post_delim_mode = false,
+    bool empty_parse_tools = false,
+    bool transition_with_reasoning_span = false) {
+  const auto out_path = iree::testing::MakeTempFilePath(tag.c_str(), ".loom");
+  std::ifstream in(base_path);
+  EXPECT_TRUE(in.good());
+  std::string src((std::istreambuf_iterator<char>(in)),
+                  std::istreambuf_iterator<char>());
+  auto replace_once = [&](const std::string& from, const std::string& to) {
+    const size_t pos = src.find(from);
+    EXPECT_NE(pos, std::string::npos) << from;
+    if (pos != std::string::npos) {
+      src.replace(pos, from.size(), to);
+    }
+  };
+  const std::string constrained_fn = !with_constrained_state ? ""
+                                     : buggy_post_delim_mode ? R"(
+
+func.def public @chat_constrained_state(%state: i64) -> (i32, buffer, buffer) {
+  %c1_i64 = scalar.constant 1 : i64
+  %c2_i64 = scalar.constant 2 : i64
+  %c0_i32 = scalar.constant 0 : i32
+  %c1_i32 = scalar.constant 1 : i32
+  %delim = buffer.constant utf8("</think>") : buffer
+  %tool = buffer.constant utf8("<tool_call>") : buffer
+  %empty = buffer.constant utf8("") : buffer
+  %is_think = scalar.cmpi eq, %state, %c1_i64 : i64
+  %is_post = scalar.cmpi eq, %state, %c2_i64 : i64
+  %reasoning = scalar.ori %is_think, %is_post : i1
+  %mode = scf.select %reasoning, %c0_i32, %c1_i32 : i32
+  %out_d = scf.select %reasoning, %delim, %empty : buffer
+  %out_t = scf.select %reasoning, %empty, %tool : buffer
+  func.return %mode, %out_d, %out_t : i32, buffer, buffer
+})"
+                                                             : R"(
+
+func.def public @chat_constrained_state(%state: i64) -> (i32, buffer, buffer) {
+  %c1_i64 = scalar.constant 1 : i64
+  %c0_i32 = scalar.constant 0 : i32
+  %c1_i32 = scalar.constant 1 : i32
+  %delim = buffer.constant utf8("</think>") : buffer
+  %tool = buffer.constant utf8("<tool_call>") : buffer
+  %empty = buffer.constant utf8("") : buffer
+  %is_think = scalar.cmpi eq, %state, %c1_i64 : i64
+  %mode = scf.select %is_think, %c0_i32, %c1_i32 : i32
+  %out_d = scf.select %is_think, %delim, %empty : buffer
+  %out_t = scf.select %is_think, %empty, %tool : buffer
+  func.return %mode, %out_d, %out_t : i32, buffer, buffer
+})";
+  replace_once(
+      R"(func.def public @chat_reasoning() -> (i32, i32, i32) {
+  %c0 = scalar.constant 0 : i32
+  func.return %c0, %c0, %c0 : i32, i32, i32
+})",
+      R"(func.def public @chat_reasoning() -> (i32, i32, i32) {
+  %c1 = scalar.constant 1 : i32
+  %c0 = scalar.constant 0 : i32
+  func.return %c1, %c0, %c0 : i32, i32, i32
+})" + constrained_fn);
+  if (start_thinking) {
+    replace_once(
+        R"(func.def public @chat_end(%state: i64) -> (buffer, i64) {
+  %empty = buffer.constant utf8("") : buffer
+  func.return %empty, %state : buffer, i64
+})",
+        R"(func.def public @chat_end(%state: i64) -> (buffer, i64) {
+  %empty = buffer.constant utf8("") : buffer
+  %c1 = scalar.constant 1 : i64
+  func.return %empty, %c1 : buffer, i64
+})");
+  }
+  replace_once(
+      R"(func.def public @render_tool(%name: buffer, %arguments: buffer, %ordinal: i64) -> (buffer, i64) {
+  %c0 = scalar.constant 0 : i32
+  %c0_i64 = scalar.constant 0 : i64
+  %error = buffer.constant utf8("text fixture accepts a/b/x messages without tools, reasoning or model options") : buffer
+  func.call @require(%c0, %error) : (i32, buffer)
+  %empty = buffer.constant utf8("") : buffer
+  func.return %empty, %c0_i64 : buffer, i64
+})",
+      R"(func.def public @render_tool(%name: buffer, %arguments: buffer, %ordinal: i64) -> (buffer, i64) {
+  %c0_i64 = scalar.constant 0 : i64
+  %empty = buffer.constant utf8("") : buffer
+  func.return %empty, %c0_i64 : buffer, i64
+})");
+  if (!empty_parse_tools) {
+    replace_once(
+        R"(func.def public @parse_tools(%schemas: buffer, %response: buffer, %truncated: i64) -> (buffer) {
+  %empty = buffer.constant utf8("[]") : buffer
+  func.return %empty : buffer
+})",
+        R"(func.def public @parse_tools(%schemas: buffer, %response: buffer, %truncated: i64) -> (buffer) {
+  %c0 = index.constant 0 : offset
+  %len = buffer.length %response
+  %nonempty = index.cmp ne, %len, %c0 : offset
+  %calls = buffer.constant utf8("[{\"type\":\"function\",\"function\":{\"name\":\"fn\",\"arguments\":\"{}\"}}]") : buffer
+  %empty = buffer.constant utf8("[]") : buffer
+  %is_tool = scf.if %nonempty -> (i1) {
+    %b0 = buffer.load.i8.u %response[%c0]
+    %lt = scalar.constant 60 : i32
+    %eq = scalar.cmpi eq, %b0, %lt : i32
+    scf.yield %eq : i1
+  } else {
+    %false = scalar.constant false : i1
+    scf.yield %false : i1
+  }
+  %out = scf.select %is_tool, %calls, %empty : buffer
+  func.return %out : buffer
+})");
+  }
+  replace_once(
+      R"(func.def public @output_next(%response: buffer, %previous: i64, %state: i64, %phase: i32) -> (i64, i64, i64, i64) {
+  %length = buffer.length %response
+  %count = index.cast %length : offset to i64
+  %content = scalar.constant 1 : i64
+  func.return %content, %previous, %count, %state : i64, i64, i64, i64
+})",
+      transition_with_reasoning_span
+          ? R"(func.def public @output_next(%response: buffer, %previous: i64, %state: i64, %phase: i32) -> (i64, i64, i64, i64) {
+  %c0 = scalar.constant 0 : i64
+  %c1 = scalar.constant 1 : i64
+  %c2 = scalar.constant 2 : i64
+  %c8 = scalar.constant 8 : i64
+  %c9 = scalar.constant 9 : i64
+  %length_off = buffer.length %response
+  %length = index.cast %length_off : offset to i64
+  %avail = scalar.cmpi ult, %previous, %length : i64
+  %is_think = scalar.cmpi eq, %state, %c1 : i64
+  %is_delim_consume = scalar.cmpi eq, %state, %c2 : i64
+  %kind, %begin, %end, %next = scf.if %avail -> (i64, i64, i64, i64) {
+    %prev_s = scalar.assume %previous [range(%previous, 0, 9223372036854775807)] : i64
+    %pos = index.cast %prev_s : i64 to offset
+    %b0 = buffer.load.i8.u %response[%pos]
+    %lt = scalar.constant 60 : i32
+    %starts_lt = scalar.cmpi eq, %b0, %lt : i32
+    %rem = scalar.subi %length, %previous : i64
+    %rk, %rb, %re, %rn = scf.if %is_think -> (i64, i64, i64, i64) {
+      %has9 = scalar.cmpi uge, %rem, %c9 : i64
+      %emit_and_transition = scf.if %has9 -> (i64) {
+        %e1 = scalar.addi %previous, %c1 : i64
+        scf.yield %e1 : i64
+      } else {
+        scf.yield %previous : i64
+      }
+      %next_s = scf.select %has9, %c2, %c1 : i64
+      scf.yield %c2, %previous, %emit_and_transition, %next_s : i64, i64, i64, i64
+    } else {
+      %ck, %cb, %ce, %cn = scf.if %is_delim_consume -> (i64, i64, i64, i64) {
+        %d_end = scalar.addi %previous, %c8 : i64
+        scf.yield %c0, %previous, %d_end, %c0 : i64, i64, i64, i64
+      } else {
+        %out_e = scf.select %starts_lt, %previous, %length : i64
+        scf.yield %c1, %previous, %out_e, %c0 : i64, i64, i64, i64
+      }
+      scf.yield %ck, %cb, %ce, %cn : i64, i64, i64, i64
+    }
+    scf.yield %rk, %rb, %re, %rn : i64, i64, i64, i64
+  } else {
+    %k_idle = scf.select %is_think, %c2, %c1 : i64
+    scf.yield %k_idle, %previous, %previous, %state : i64, i64, i64, i64
+  }
+  func.return %kind, %begin, %end, %next : i64, i64, i64, i64
+})"
+          : R"(func.def public @output_next(%response: buffer, %previous: i64, %state: i64, %phase: i32) -> (i64, i64, i64, i64) {
+  %c0 = scalar.constant 0 : i64
+  %c1 = scalar.constant 1 : i64
+  %c2 = scalar.constant 2 : i64
+  %c8 = scalar.constant 8 : i64
+  %length_off = buffer.length %response
+  %length = index.cast %length_off : offset to i64
+  %avail = scalar.cmpi ult, %previous, %length : i64
+  %is_think = scalar.cmpi eq, %state, %c1 : i64
+  %kind, %begin, %end, %next = scf.if %avail -> (i64, i64, i64, i64) {
+    %prev_s = scalar.assume %previous [range(%previous, 0, 9223372036854775807)] : i64
+    %pos = index.cast %prev_s : i64 to offset
+    %b0 = buffer.load.i8.u %response[%pos]
+    %lt = scalar.constant 60 : i32
+    %starts_lt = scalar.cmpi eq, %b0, %lt : i32
+    %rem = scalar.subi %length, %previous : i64
+    %rk, %rb, %re, %rn = scf.if %is_think -> (i64, i64, i64, i64) {
+      %has8 = scalar.cmpi uge, %rem, %c8 : i64
+      %close = scalar.andi %starts_lt, %has8 : i1
+      %close_end = scalar.addi %previous, %c8 : i64
+      %one_step = scalar.addi %previous, %c1 : i64
+      %ok_k = scf.select %close, %c0, %c2 : i64
+      %partial_e = scf.select %starts_lt, %previous, %one_step : i64
+      %wait_e = scf.select %close, %close_end, %partial_e : i64
+      %ok_n = scf.select %close, %c2, %c1 : i64
+      scf.yield %ok_k, %previous, %wait_e, %ok_n : i64, i64, i64, i64
+    } else {
+      %out_e = scf.select %starts_lt, %previous, %length : i64
+      scf.yield %c1, %previous, %out_e, %c0 : i64, i64, i64, i64
+    }
+    scf.yield %rk, %rb, %re, %rn : i64, i64, i64, i64
+  } else {
+    %k_idle = scf.select %is_think, %c2, %c1 : i64
+    scf.yield %k_idle, %previous, %previous, %state : i64, i64, i64, i64
+  }
+  func.return %kind, %begin, %end, %next : i64, i64, i64, i64
+})");
+  std::ofstream out(out_path);
+  out << src;
+  out.close();
+  EXPECT_TRUE(out.good());
+  return out_path;
+}
+
+TEST_F(TextConstrainedServiceTest,
+       ReasoningTransitionStreamingNonStreamingAndLengthInsideThink) {
+  const std::string ctrl = BuildConstrainedControlFile(
+      directory_ + "/control.loom", "think_ctrl", /*start_thinking=*/true);
+  // Prompt "aaaaaa" -> Oracle predicts 0 ("a"), then 2 ("</think>"), then
+  // grammar forces 1 ("{\"x\":1}") and 3 ("#").
+  AllocateWithTokenizerJson(
+      R"({"added_tokens":[{"id":3,"content":"#","special":true,"single_word":false,"lstrip":false,"rstrip":false,"normalized":false}],"decoder":{"type":"ByteFallback"},"model":{"type":"BPE","vocab":{"a":0,"{\"x\":1}":1,"</think>":2,"#":3},"merges":[]}})",
+      ctrl);
+  ASSERT_NO_FATAL_FAILURE(Start(3));
+
+  const std::string schema_rf =
+      R"("response_format":{"type":"json_schema","json_schema":{"name":"kv","strict":true,"schema":{"type":"object","properties":{"x":{"type":"integer","minimum":1,"maximum":1}},"required":["x"],"additionalProperties":false}}})";
+  for (bool streaming : {false, true}) {
+    SCOPED_TRACE(streaming);
+    const std::string body =
+        std::string(R"({"model":"fixture-text","stream":)") +
+        (streaming ? "true" : "false") + R"(,"max_tokens":8,)" + schema_rf +
+        R"(,"messages":[{"role":"user","content":"aaaaaa"}]})";
+    const auto resp = Read(Send(body));
+    ASSERT_EQ(resp.find("HTTP/1.1 200"), 0u) << resp;
+    EXPECT_NE(resp.find(R"("finish_reason":"stop")"), std::string::npos)
+        << resp;
+    if (streaming) {
+      EXPECT_EQ(StreamContent(resp), "{\"x\":1}");
+      EXPECT_NE(resp.find(R"("reasoning_content":"a")"), std::string::npos)
+          << resp;
+    } else {
+      EXPECT_NE(resp.find(R"("content":"{\"x\":1}")"), std::string::npos)
+          << resp;
+      EXPECT_NE(resp.find(R"("reasoning_content":"a")"), std::string::npos)
+          << resp;
+    }
+
+    // max_tokens=1 stops inside <think> -> finish_reason="length", empty
+    // content.
+    const std::string len_body =
+        std::string(R"({"model":"fixture-text","stream":)") +
+        (streaming ? "true" : "false") + R"(,"max_tokens":1,)" + schema_rf +
+        R"(,"messages":[{"role":"user","content":"aaaaaa"}]})";
+    const auto len_resp = Read(Send(len_body));
+    ASSERT_EQ(len_resp.find("HTTP/1.1 200"), 0u) << len_resp;
+    EXPECT_NE(len_resp.find(R"("finish_reason":"length")"), std::string::npos)
+        << len_resp;
+    if (streaming) {
+      EXPECT_EQ(StreamContent(len_resp), "");
+    } else {
+      EXPECT_NE(len_resp.find(R"("content":"")"), std::string::npos)
+          << len_resp;
+    }
+  }
+}
+
+TEST_F(TextConstrainedServiceTest, ReasoningDelimiterBlocksMergedTailToken) {
+  const std::string ctrl = BuildConstrainedControlFile(
+      directory_ + "/control.loom", "delim_ctrl", /*start_thinking=*/true);
+  // Prompt "a" -> Oracle prefers token 1 ("</think>Here"), which must be
+  // masked during mode == REASONING so "Here" is never emitted.
+  AllocateWithTokenizerJson(
+      R"({"added_tokens":[{"id":3,"content":"#","special":true,"single_word":false,"lstrip":false,"rstrip":false,"normalized":false}],"decoder":{"type":"ByteFallback"},"model":{"type":"BPE","vocab":{"a":0,"</think>Here":1,"</think>":2,"#":3},"merges":[]}})",
+      ctrl);
+  ASSERT_NO_FATAL_FAILURE(Start(3));
+
+  const auto resp = Read(Send(
+      R"({"model":"fixture-text","stream":false,"max_tokens":1,"response_format":{"type":"json_object"},"messages":[{"role":"user","content":"a"}]})"));
+  ASSERT_EQ(resp.find("HTTP/1.1 200"), 0u) << resp;
+  EXPECT_EQ(resp.find("Here"), std::string::npos) << resp;
+}
+
+TEST_F(TextConstrainedServiceTest, ToolsAutoAndRequiredCoexistWithJsonSchema) {
+  const std::string ctrl = BuildConstrainedControlFile(
+      directory_ + "/control.loom", "tools_ctrl", /*start_thinking=*/false);
+  // Prompt "xxxxxxxxx" (+1 tool '#' prefix) -> Oracle predicts 1
+  // ("<tool_call>"), then 3 (EOS).
+  AllocateWithTokenizerJson(
+      R"({"added_tokens":[{"id":3,"content":"#","special":true,"single_word":false,"lstrip":false,"rstrip":false,"normalized":false}],"decoder":{"type":"ByteFallback"},"model":{"type":"BPE","vocab":{"{\"x\":1}":0,"<tool_call>":1,"x":2,"#":3},"merges":[]}})",
+      ctrl);
+  ASSERT_NO_FATAL_FAILURE(Start(3));
+
+  const std::string tools_json =
+      R"("tools":[{"type":"function","function":{"name":"fn","parameters":{"type":"object"}}}])";
+  const std::string rf_json =
+      R"("response_format":{"type":"json_schema","json_schema":{"name":"kv","strict":true,"schema":{"type":"object","properties":{"x":{"type":"integer","minimum":1,"maximum":1}},"required":["x"],"additionalProperties":false}}})";
+
+  // tool_choice:"auto" allows "<tool_call>" -> transitions to UNMASKED tool
+  // parsing -> finish_reason:"tool_calls".
+  const auto auto_tool_resp =
+      Read(Send(R"({"model":"fixture-text","stream":false,"max_tokens":8,)" +
+                tools_json + R"(,"tool_choice":"auto",)" + rf_json +
+                R"(,"messages":[{"role":"user","content":"xxxxxxxxx"}]})"));
+  ASSERT_EQ(auto_tool_resp.find("HTTP/1.1 200"), 0u) << auto_tool_resp;
+  EXPECT_NE(auto_tool_resp.find(R"("finish_reason":"tool_calls")"),
+            std::string::npos)
+      << auto_tool_resp;
+  EXPECT_NE(auto_tool_resp.find(R"("function":{"name":"fn")"),
+            std::string::npos)
+      << auto_tool_resp;
+
+  // tool_choice:"none" blocks "<tool_call>" and forces token 0 ("{\"x\":1}")
+  // + EOS -> finish_reason:"stop".
+  const auto none_resp =
+      Read(Send(R"({"model":"fixture-text","stream":false,"max_tokens":8,)" +
+                tools_json + R"(,"tool_choice":"none",)" + rf_json +
+                R"(,"messages":[{"role":"user","content":"xxxxxxxxx"}]})"));
+  ASSERT_EQ(none_resp.find("HTTP/1.1 200"), 0u) << none_resp;
+  EXPECT_NE(none_resp.find(R"("finish_reason":"stop")"), std::string::npos)
+      << none_resp;
+  EXPECT_NE(none_resp.find(R"("content":"{\"x\":1}")"), std::string::npos)
+      << none_resp;
+
+  // tool_choice:"required" compile-checks the schema and forces tool_prefix
+  // (bad schema -> 400).
+  const auto req_tool_resp =
+      Read(Send(R"({"model":"fixture-text","stream":false,"max_tokens":8,)" +
+                tools_json + R"(,"tool_choice":"required",)" + rf_json +
+                R"(,"messages":[{"role":"user","content":"xxxxxxxxx"}]})"));
+  ASSERT_EQ(req_tool_resp.find("HTTP/1.1 200"), 0u) << req_tool_resp;
+  EXPECT_NE(req_tool_resp.find(R"("finish_reason":"tool_calls")"),
+            std::string::npos)
+      << req_tool_resp;
+  const auto req_bad_resp = Read(Send(
+      R"({"model":"fixture-text","stream":false,)" + tools_json +
+      R"(,"tool_choice":"required","response_format":{"type":"json_schema","json_schema":{"name":"kv","schema":false}},"messages":[{"role":"user","content":"xxxxxxxxx"}]})"));
+  EXPECT_EQ(req_bad_resp.find("HTTP/1.1 400"), 0u) << req_bad_resp;
+}
+
+TEST_F(TextConstrainedServiceTest,
+       WithoutConstrainedStateThinkingRejectsJsonSchema400) {
+  const std::string ctrl = BuildConstrainedControlFile(
+      directory_ + "/control.loom", "no_cs_ctrl",
+      /*start_thinking=*/true, /*with_constrained_state=*/false);
+  AllocateWithTokenizerJson(
+      R"({"added_tokens":[{"id":3,"content":"#","special":true,"single_word":false,"lstrip":false,"rstrip":false,"normalized":false}],"decoder":{"type":"ByteFallback"},"model":{"type":"BPE","vocab":{"a":0,"{\"x\":1}":1,"</think>":2,"#":3},"merges":[]}})",
+      ctrl);
+  ASSERT_NO_FATAL_FAILURE(Start(3));
+
+  const auto bad_resp = Read(Send(
+      R"({"model":"fixture-text","stream":false,"max_tokens":4,"enable_thinking":true,"response_format":{"type":"json_schema","json_schema":{"name":"kv","schema":{"type":"object"}}},"messages":[{"role":"user","content":"a"}]})"));
+  EXPECT_EQ(bad_resp.find("HTTP/1.1 400"), 0u) << bad_resp;
+  EXPECT_NE(bad_resp.find("disable thinking"), std::string::npos) << bad_resp;
+}
+
+TEST_F(TextConstrainedServiceTest, ToolsAutoChoosingJsonEnforcesSchemaAndStop) {
+  const std::string ctrl = BuildConstrainedControlFile(
+      directory_ + "/control.loom", "tools_json_ctrl", false);
+  // Prompt "xxxxxxxxx" (+1 tool '#' prefix) -> Oracle prefers 1 ("{\"x\":1}")
+  // over 0 ("<tool_call>") at step 0, then 3 (EOS) at step 1.
+  AllocateWithTokenizerJson(
+      R"({"added_tokens":[{"id":3,"content":"#","special":true,"single_word":false,"lstrip":false,"rstrip":false,"normalized":false}],"decoder":{"type":"ByteFallback"},"model":{"type":"BPE","vocab":{"<tool_call>":0,"{\"x\":1}":1,"x":2,"#":3},"merges":[]}})",
+      ctrl);
+  ASSERT_NO_FATAL_FAILURE(Start(3));
+
+  const auto resp = Read(Send(
+      R"({"model":"fixture-text","stream":false,"max_tokens":8,"tools":[{"type":"function","function":{"name":"fn","parameters":{"type":"object"}}}],"tool_choice":"auto","response_format":{"type":"json_schema","json_schema":{"name":"kv","strict":true,"schema":{"type":"object","properties":{"x":{"type":"integer","minimum":1,"maximum":1}},"required":["x"],"additionalProperties":false}}},"messages":[{"role":"user","content":"xxxxxxxxx"}]})"));
+  ASSERT_EQ(resp.find("HTTP/1.1 200"), 0u) << resp;
+  EXPECT_NE(resp.find(R"("finish_reason":"stop")"), std::string::npos) << resp;
+  EXPECT_NE(resp.find(R"("content":"{\"x\":1}")"), std::string::npos) << resp;
+
+  // Under tool_choice:"required" or named function selection, JSON token 1
+  // must be masked out so Oracle is forced to pick token 0 ("<tool_call>").
+  for (const char* tool_choice :
+       {R"("required")", R"({"type":"function","function":{"name":"fn"}})"}) {
+    SCOPED_TRACE(tool_choice);
+    const std::string req =
+        std::string(
+            R"({"model":"fixture-text","stream":false,"max_tokens":8,)") +
+        R"("tools":[{"type":"function","function":{"name":"fn","parameters":{"type":"object"}}}],"tool_choice":)" +
+        tool_choice +
+        R"(,"response_format":{"type":"json_schema","json_schema":{"name":"kv","strict":true,"schema":{"type":"object","properties":{"x":{"type":"integer","minimum":1,"maximum":1}},"required":["x"],"additionalProperties":false}}},"messages":[{"role":"user","content":"xxxxxxxxx"}]})";
+    const auto req_resp = Read(Send(req));
+    ASSERT_EQ(req_resp.find("HTTP/1.1 200"), 0u) << req_resp;
+    EXPECT_NE(req_resp.find(R"("finish_reason":"tool_calls")"),
+              std::string::npos)
+        << req_resp;
+    EXPECT_NE(req_resp.find(R"("function":{"name":"fn")"), std::string::npos)
+        << req_resp;
+  }
+}
+
+TEST_F(TextConstrainedServiceTest, SpecialClosingDelimiterFailsModelAllocate) {
+  const std::string ctrl = BuildConstrainedControlFile(
+      directory_ + "/control.loom", "special_delim_ctrl",
+      /*start_thinking=*/true);
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_INVALID_ARGUMENT,
+      AllocateWithTokenizerJsonStatus(
+          R"({"added_tokens":[{"id":2,"content":"</think>","special":true,"single_word":false,"lstrip":false,"rstrip":false,"normalized":false},{"id":3,"content":"#","special":true,"single_word":false,"lstrip":false,"rstrip":false,"normalized":false}],"decoder":{"type":"ByteFallback"},"model":{"type":"BPE","vocab":{"a":0,"{\"x\":1}":1,"</think>":2,"#":3},"merges":[]}})",
+          ctrl));
+}
+
+TEST_F(TextConstrainedServiceTest, PostDelimiterReasoningModeFailsClosed500) {
+  const std::string ctrl = BuildConstrainedControlFile(
+      directory_ + "/control.loom", "buggy_post_delim_ctrl",
+      /*start_thinking=*/true, /*with_constrained_state=*/true,
+      /*buggy_post_delim_mode=*/true);
+  // Prompt "aaaaaa" -> Oracle emits 0 ("a") then 2 ("</think>"), transitioning
+  // state to 2 where buggy control still reports mode == REASONING.
+  AllocateWithTokenizerJson(
+      R"({"added_tokens":[{"id":3,"content":"#","special":true,"single_word":false,"lstrip":false,"rstrip":false,"normalized":false}],"decoder":{"type":"ByteFallback"},"model":{"type":"BPE","vocab":{"a":0,"{\"x\":1}":1,"</think>":2,"#":3},"merges":[]}})",
+      ctrl);
+  ASSERT_NO_FATAL_FAILURE(Start(3));
+
+  const int bad_client = Send(
+      R"({"model":"fixture-text","stream":false,"max_tokens":8,"response_format":{"type":"json_schema","json_schema":{"name":"kv","strict":true,"schema":{"type":"object","properties":{"x":{"type":"integer","minimum":1,"maximum":1}},"required":["x"],"additionalProperties":false}}},"messages":[{"role":"user","content":"aaaaaa"}]})");
+  const int good_client = Send(
+      R"({"model":"fixture-text","stream":false,"max_tokens":1,"messages":[{"role":"user","content":"a"}]})");
+  const auto resp = Read(bad_client);
+  const auto good_resp = Read(good_client);
+  EXPECT_EQ(resp.find("HTTP/1.1 500"), 0u) << resp;
+  EXPECT_EQ(resp.find(R"("finish_reason":"stop")"), std::string::npos) << resp;
+  ASSERT_EQ(good_resp.find("HTTP/1.1 200"), 0u) << good_resp;
+  EXPECT_NE(good_resp.find(R"("finish_reason":"length")"), std::string::npos)
+      << good_resp;
+}
+
+TEST_F(TextConstrainedServiceTest,
+       ToolPrefixWithEmptyParsedToolsFailsClosed500) {
+  const std::string ctrl = BuildConstrainedControlFile(
+      directory_ + "/control.loom", "empty_tools_ctrl",
+      /*start_thinking=*/false, /*with_constrained_state=*/true,
+      /*buggy_post_delim_mode=*/false, /*empty_parse_tools=*/true);
+  // Prompt "xxxxxxxxx" -> Oracle predicts 1 ("<tool_call>") then 3 (EOS),
+  // leaving UNMASKED tool parsing with 0 parsed tool calls.
+  AllocateWithTokenizerJson(
+      R"({"added_tokens":[{"id":3,"content":"#","special":true,"single_word":false,"lstrip":false,"rstrip":false,"normalized":false}],"decoder":{"type":"ByteFallback"},"model":{"type":"BPE","vocab":{"{\"x\":1}":0,"<tool_call>":1,"x":2,"#":3},"merges":[]}})",
+      ctrl);
+  ASSERT_NO_FATAL_FAILURE(Start(3));
+
+  const auto resp = Read(Send(
+      R"({"model":"fixture-text","stream":false,"max_tokens":8,"tools":[{"type":"function","function":{"name":"fn","parameters":{"type":"object"}}}],"tool_choice":"auto","response_format":{"type":"json_object"},"messages":[{"role":"user","content":"xxxxxxxxx"}]})"));
+  EXPECT_EQ(resp.find("HTTP/1.1 500"), 0u) << resp;
+  EXPECT_EQ(resp.find(R"("finish_reason":"stop")"), std::string::npos) << resp;
+}
+
+TEST_F(TextConstrainedServiceTest,
+       ReasoningFinalSpanAndTransitionInSameOutputNextCall) {
+  const std::string ctrl = BuildConstrainedControlFile(
+      directory_ + "/control.loom", "think_span_trans_ctrl",
+      /*start_thinking=*/true, /*with_constrained_state=*/true,
+      /*buggy_post_delim_mode=*/false, /*empty_parse_tools=*/false,
+      /*transition_with_reasoning_span=*/true);
+  AllocateWithTokenizerJson(
+      R"({"added_tokens":[{"id":3,"content":"#","special":true,"single_word":false,"lstrip":false,"rstrip":false,"normalized":false}],"decoder":{"type":"ByteFallback"},"model":{"type":"BPE","vocab":{"a":0,"{\"x\":1}":1,"</think>":2,"#":3},"merges":[]}})",
+      ctrl);
+  ASSERT_NO_FATAL_FAILURE(Start(3));
+
+  for (bool streaming : {false, true}) {
+    SCOPED_TRACE(streaming);
+    const std::string body =
+        std::string(R"({"model":"fixture-text","stream":)") +
+        (streaming ? "true" : "false") +
+        R"(,"max_tokens":8,"response_format":{"type":"json_schema","json_schema":{"name":"kv","strict":true,"schema":{"type":"object","properties":{"x":{"type":"integer","minimum":1,"maximum":1}},"required":["x"],"additionalProperties":false}}},"messages":[{"role":"user","content":"aaaaaa"}]})";
+    const auto resp = Read(Send(body));
+    ASSERT_EQ(resp.find("HTTP/1.1 200"), 0u) << resp;
+    EXPECT_NE(resp.find(R"("finish_reason":"stop")"), std::string::npos)
+        << resp;
+    if (streaming) {
+      EXPECT_EQ(StreamContent(resp), "{\"x\":1}");
+      EXPECT_NE(resp.find(R"("reasoning_content":"a")"), std::string::npos)
+          << resp;
+    } else {
+      EXPECT_NE(resp.find(R"("content":"{\"x\":1}")"), std::string::npos)
+          << resp;
+      EXPECT_NE(resp.find(R"("reasoning_content":"a")"), std::string::npos)
+          << resp;
+    }
+  }
 }
 
 }  // namespace

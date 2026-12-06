@@ -1012,6 +1012,421 @@ TEST(GrammarJsonObjectTest, RealTokenizerDifferentialFastPathWhenConfigured) {
       }
     }
   }
+
+  for (const bool allow_json : {true, false}) {
+    uint32_t* normal_mask = nullptr;
+    uint32_t* first_mask = nullptr;
+    IREE_ASSERT_OK(loom_serve_text_grammar_build_tool_prefix_pos0_mask(
+        c, vocab_size, eos_id, IREE_SV("<tool_call>"), false,
+        iree_allocator_system(), &normal_mask));
+    if (c->position_sensitive) {
+      IREE_ASSERT_OK(loom_serve_text_grammar_build_tool_prefix_pos0_mask(
+          c, vocab_size, eos_id, IREE_SV("<tool_call>"), true,
+          iree_allocator_system(), &first_mask));
+    } else {
+      first_mask = normal_mask;
+    }
+    loom_serve_text_grammar_t* raw = nullptr;
+    IREE_ASSERT_OK(loom_serve_text_grammar_create_json_object(
+        c, vocab_size, eos_id, iree_allocator_system(), &raw));
+    GrammarPtr g(raw);
+    IREE_ASSERT_OK(loom_serve_text_grammar_set_tool_prefix(
+        g.get(), IREE_SV("<tool_call>"), allow_json));
+    loom_serve_text_grammar_bind_tool_prefix_pos0_masks(g.get(), normal_mask,
+                                                        first_mask);
+    const std::vector<std::string> ws_steps = {"", " ", "\n  "};
+    for (const std::string& step : ws_steps) {
+      if (!step.empty()) {
+        // Re-create from root + step so ws_phase varies independently.
+        loom_serve_text_grammar_t* step_raw = nullptr;
+        IREE_ASSERT_OK(loom_serve_text_grammar_create_json_object(
+            c, vocab_size, eos_id, iree_allocator_system(), &step_raw));
+        GrammarPtr gs(step_raw);
+        IREE_ASSERT_OK(loom_serve_text_grammar_set_tool_prefix(
+            gs.get(), IREE_SV("<tool_call>"), allow_json));
+        loom_serve_text_grammar_bind_tool_prefix_pos0_masks(
+            gs.get(), normal_mask, first_mask);
+        IREE_ASSERT_OK(loom_serve_text_grammar_advance_bytes(
+            gs.get(), iree_make_string_view(step.data(), step.size()), false));
+        const uint32_t* mask = loom_serve_text_grammar_compute_mask(gs.get());
+        for (int32_t id = 0; id < vocab_size; ++id) {
+          if (id == eos_id) {
+            EXPECT_EQ(MaskBit(mask, id),
+                      loom_serve_text_grammar_allows_eos(gs.get()));
+            continue;
+          }
+          if (c->excluded_bitmap[id >> 5] & (1u << (id & 31))) {
+            EXPECT_FALSE(MaskBit(mask, id));
+            continue;
+          }
+          const bool is_byte =
+              loom_runtime_vocab_mask_cache_is_byte_token(c, id);
+          const uint32_t begin = c->offsets[id];
+          const uint32_t end = c->offsets[id + 1];
+          const iree_string_view_t decoded = iree_make_string_view(
+              reinterpret_cast<const char*>(c->data + begin), end - begin);
+          const bool expected =
+              decoded.size > 0 &&
+              loom_serve_text_grammar_accepts_bytes(gs.get(), decoded, is_byte);
+          ASSERT_EQ(MaskBit(mask, id), expected)
+              << "tool_prefix allow_json=" << allow_json << " step=" << step
+              << " vocab id=" << id;
+        }
+      } else {
+        const uint32_t* mask = loom_serve_text_grammar_compute_mask(g.get());
+        for (int32_t id = 0; id < vocab_size; ++id) {
+          if (id == eos_id) {
+            EXPECT_EQ(MaskBit(mask, id),
+                      loom_serve_text_grammar_allows_eos(g.get()));
+            continue;
+          }
+          if (c->excluded_bitmap[id >> 5] & (1u << (id & 31))) {
+            EXPECT_FALSE(MaskBit(mask, id));
+            continue;
+          }
+          const bool is_byte =
+              loom_runtime_vocab_mask_cache_is_byte_token(c, id);
+          const iree_string_view_t decoded =
+              (c->position_sensitive && !is_byte)
+                  ? iree_tokenizer_vocab_table_first_token_text(c->tokenizer,
+                                                                id)
+                  : iree_make_string_view(
+                        reinterpret_cast<const char*>(c->data + c->offsets[id]),
+                        c->offsets[id + 1] - c->offsets[id]);
+          const bool expected =
+              decoded.size > 0 &&
+              loom_serve_text_grammar_accepts_bytes(g.get(), decoded, is_byte);
+          ASSERT_EQ(MaskBit(mask, id), expected)
+              << "tool_prefix pos0 allow_json=" << allow_json
+              << " vocab id=" << id;
+        }
+      }
+    }
+    if (first_mask && first_mask != normal_mask) {
+      iree_allocator_free(iree_allocator_system(), first_mask);
+    }
+    iree_allocator_free(iree_allocator_system(), normal_mask);
+  }
+}
+
+TEST(GrammarJsonObjectTest, ToolPrefixAlternateRootAndDelimiterMask) {
+  ScopedVocabBuilder vocab_builder;
+  vocab_builder.AddToken(0, "a");
+  vocab_builder.AddToken(1, " ");
+  vocab_builder.AddToken(2, "<tool_call>");
+  vocab_builder.AddToken(3, "</think>");
+  vocab_builder.AddToken(4, "</think>Here");
+  vocab_builder.AddToken(5, "</think> ");
+  vocab_builder.AddToken(6, "nk>Here");
+  vocab_builder.AddToken(7, "nk>\n");
+  vocab_builder.AddToken(8, "{");
+  vocab_builder.AddToken(9, "}");
+  vocab_builder.AddToken(10, "arg");
+  vocab_builder.AddToken(11, "<tool");
+  vocab_builder.AddToken(12, "_call>");
+  vocab_builder.AddToken(13, "<eos>", IREE_TOKENIZER_TOKEN_ATTR_SPECIAL);
+  auto vocab = vocab_builder.Build();
+
+  ScopedBuilder builder;
+  iree_tokenizer_builder_set_segmenter(builder.get(),
+                                       CreateWhitespaceSegmenter());
+  iree_tokenizer_builder_set_model(builder.get(),
+                                   CreateBPEModelIgnoreMerges(vocab.get()));
+  iree_tokenizer_builder_set_vocab(builder.get(), vocab.release());
+  iree_tokenizer_decoder_t* decoder = nullptr;
+  IREE_ASSERT_OK(iree_tokenizer_decoder_byte_level_allocate(
+      iree_allocator_system(), &decoder));
+  iree_tokenizer_builder_set_decoder(builder.get(), decoder);
+  CacheOwner cache(TokenizerPtr(BuildTokenizer(builder.get())));
+
+  // 1. Delimiter mask blocks "</think>Here" statically and "nk>Here" after
+  // "</thi", while permitting "</think>", "</think> ", "nk>\n", and blocking
+  // EOS.
+  uint32_t* static_mask = nullptr;
+  IREE_ASSERT_OK(loom_serve_text_grammar_build_delimiter_mask(
+      cache.get(), 14, 13, IREE_SV("</think>"), iree_allocator_system(),
+      &static_mask));
+  uint32_t dyn_mask = static_mask[0];
+  loom_serve_text_grammar_patch_delimiter_mask(
+      cache.get(), 14, 13, IREE_SV("</think>"), IREE_SV("</thi"), false,
+      &dyn_mask);
+  EXPECT_TRUE(MaskBit(&dyn_mask, 0));    // "a"
+  EXPECT_TRUE(MaskBit(&dyn_mask, 3));    // "</think>"
+  EXPECT_FALSE(MaskBit(&dyn_mask, 4));   // "</think>Here"
+  EXPECT_TRUE(MaskBit(&dyn_mask, 5));    // "</think> "
+  EXPECT_FALSE(MaskBit(&dyn_mask, 6));   // "nk>Here" after "</thi"
+  EXPECT_TRUE(MaskBit(&dyn_mask, 7));    // "nk>\n" after "</thi"
+  EXPECT_FALSE(MaskBit(&dyn_mask, 13));  // <eos>
+  iree_allocator_free(iree_allocator_system(), static_mask);
+
+  // 2. Alternate tool_prefix root ("tool_choice: auto") accepts both a single
+  // " <tool_call>" and a multi-token split " " + "<tool" + "_call>" ->
+  // entered_tool_call() + NULL mask + allows trailing "arg", while "{}" kills
+  // tool_prefix and enforces EOS.
+  {
+    loom_serve_text_grammar_t* raw = nullptr;
+    IREE_ASSERT_OK(loom_serve_text_grammar_create_json_object(
+        cache.get(), 14, 13, iree_allocator_system(), &raw));
+    GrammarPtr g(raw);
+    IREE_ASSERT_OK(loom_serve_text_grammar_set_tool_prefix(
+        g.get(), IREE_SV("<tool_call>"), /*allow_json=*/true));
+    EXPECT_TRUE(loom_serve_text_grammar_is_first_token(g.get()));
+    const uint32_t* mask0 = loom_serve_text_grammar_compute_mask(g.get());
+    ASSERT_NE(mask0, nullptr);
+    EXPECT_TRUE(MaskBit(mask0, 1));    // " "
+    EXPECT_TRUE(MaskBit(mask0, 2));    // "<tool_call>"
+    EXPECT_TRUE(MaskBit(mask0, 11));   // "<tool"
+    EXPECT_TRUE(MaskBit(mask0, 8));    // "{"
+    EXPECT_FALSE(MaskBit(mask0, 0));   // "a"
+    EXPECT_FALSE(MaskBit(mask0, 13));  // <eos>
+
+    IREE_ASSERT_OK(loom_serve_text_grammar_advance_token(g.get(), 1));  // " "
+    EXPECT_FALSE(loom_serve_text_grammar_is_first_token(g.get()));
+    EXPECT_FALSE(loom_serve_text_grammar_entered_tool_call(g.get()));
+    IREE_ASSERT_OK(
+        loom_serve_text_grammar_advance_token(g.get(), 2));  // "<tool_call>"
+    EXPECT_TRUE(loom_serve_text_grammar_entered_tool_call(g.get()));
+    EXPECT_EQ(loom_serve_text_grammar_compute_mask(g.get()), nullptr);
+    IREE_ASSERT_OK(
+        loom_serve_text_grammar_advance_token(g.get(), 10));  // "arg"
+  }
+
+  {
+    loom_serve_text_grammar_t* raw = nullptr;
+    IREE_ASSERT_OK(loom_serve_text_grammar_create_json_object(
+        cache.get(), 14, 13, iree_allocator_system(), &raw));
+    GrammarPtr g(raw);
+    IREE_ASSERT_OK(loom_serve_text_grammar_set_tool_prefix(
+        g.get(), IREE_SV("<tool_call>"), /*allow_json=*/true));
+    IREE_ASSERT_OK(loom_serve_text_grammar_advance_token(g.get(), 11));
+    EXPECT_FALSE(loom_serve_text_grammar_entered_tool_call(g.get()));
+    const uint32_t* mask_mid = loom_serve_text_grammar_compute_mask(g.get());
+    EXPECT_TRUE(MaskBit(mask_mid, 12));  // "_call>"
+    EXPECT_FALSE(MaskBit(mask_mid, 8));  // "{" invalid mid-prefix
+    IREE_ASSERT_OK(loom_serve_text_grammar_advance_token(g.get(), 12));
+    EXPECT_TRUE(loom_serve_text_grammar_entered_tool_call(g.get()));
+    EXPECT_EQ(loom_serve_text_grammar_compute_mask(g.get()), nullptr);
+    IREE_ASSERT_OK(loom_serve_text_grammar_advance_token(g.get(), 10));
+  }
+
+  {
+    loom_serve_text_grammar_t* raw = nullptr;
+    IREE_ASSERT_OK(loom_serve_text_grammar_create_json_object(
+        cache.get(), 14, 13, iree_allocator_system(), &raw));
+    GrammarPtr g(raw);
+    loom_serve_text_grammar_note_emitted_token(g.get());
+    EXPECT_FALSE(loom_serve_text_grammar_is_first_token(g.get()));
+    IREE_ASSERT_OK(loom_serve_text_grammar_set_tool_prefix(
+        g.get(), IREE_SV("<tool_call>"), /*allow_json=*/true));
+    IREE_ASSERT_OK(loom_serve_text_grammar_advance_token(g.get(), 8));  // "{"
+    EXPECT_FALSE(loom_serve_text_grammar_entered_tool_call(g.get()));
+    const uint32_t* mask_json = loom_serve_text_grammar_compute_mask(g.get());
+    EXPECT_FALSE(
+        MaskBit(mask_json, 2));  // "<tool_call>" killed once JSON chosen
+    IREE_ASSERT_OK(loom_serve_text_grammar_advance_token(g.get(), 9));  // "}"
+    EXPECT_TRUE(loom_serve_text_grammar_allows_eos(g.get()));
+    IREE_ASSERT_OK(loom_serve_text_grammar_advance_token(g.get(), 13));  // EOS
+  }
+
+  // 2b. Required-tool mode (allow_json=false) blocks JSON '{', prose 'a', and
+  // EOS until tool_prefix completes.
+  {
+    loom_serve_text_grammar_t* raw = nullptr;
+    IREE_ASSERT_OK(loom_serve_text_grammar_create_json_object(
+        cache.get(), 14, 13, iree_allocator_system(), &raw));
+    GrammarPtr g(raw);
+    IREE_ASSERT_OK(loom_serve_text_grammar_set_tool_prefix(
+        g.get(), IREE_SV("<tool_call>"), /*allow_json=*/false));
+    const uint32_t* mask_req = loom_serve_text_grammar_compute_mask(g.get());
+    ASSERT_NE(mask_req, nullptr);
+    EXPECT_TRUE(MaskBit(mask_req, 1));    // " "
+    EXPECT_TRUE(MaskBit(mask_req, 2));    // "<tool_call>"
+    EXPECT_TRUE(MaskBit(mask_req, 11));   // "<tool"
+    EXPECT_FALSE(MaskBit(mask_req, 8));   // "{" blocked under required tools
+    EXPECT_FALSE(MaskBit(mask_req, 0));   // "a" blocked
+    EXPECT_FALSE(MaskBit(mask_req, 13));  // EOS blocked until tool_prefix
+    IREE_ASSERT_OK(loom_serve_text_grammar_advance_token(g.get(), 2));
+    EXPECT_TRUE(loom_serve_text_grammar_entered_tool_call(g.get()));
+    EXPECT_EQ(loom_serve_text_grammar_compute_mask(g.get()), nullptr);
+  }
+
+  // 3. Position-0 Metaspace exclusion and delimiter mask with first_tokens.
+  {
+    ScopedVocabBuilder ms_vocab_builder;
+    ms_vocab_builder.AddToken(0, "\xE2\x96\x81");     // "" pos 0, " " pos > 0
+    ms_vocab_builder.AddToken(1, "\xE2\x96\x81<t>");  // "<t>" pos 0, " <t>" > 0
+    ms_vocab_builder.AddToken(2, "\xE2\x96\x81</r>");  // "</r>" pos 0
+    ms_vocab_builder.AddToken(3, "x");
+    ms_vocab_builder.AddToken(4, "<eos>", IREE_TOKENIZER_TOKEN_ATTR_SPECIAL);
+    auto ms_vocab = ms_vocab_builder.Build();
+
+    ScopedBuilder ms_builder;
+    iree_tokenizer_builder_set_segmenter(ms_builder.get(),
+                                         CreateWhitespaceSegmenter());
+    iree_tokenizer_builder_set_model(
+        ms_builder.get(), CreateBPEModelIgnoreMerges(ms_vocab.get()));
+    iree_tokenizer_builder_set_vocab(ms_builder.get(), ms_vocab.release());
+    iree_tokenizer_decoder_t* ms_dec = nullptr;
+    IREE_ASSERT_OK(iree_tokenizer_decoder_metaspace_allocate(
+        0, IREE_TOKENIZER_DECODER_METASPACE_PREPEND_ALWAYS,
+        iree_allocator_system(), &ms_dec));
+    iree_tokenizer_builder_set_decoder(ms_builder.get(), ms_dec);
+    CacheOwner ms_cache(TokenizerPtr(BuildTokenizer(ms_builder.get())));
+
+    loom_serve_text_grammar_t* raw = nullptr;
+    IREE_ASSERT_OK(loom_serve_text_grammar_create_json_object(
+        ms_cache.get(), 5, 4, iree_allocator_system(), &raw));
+    GrammarPtr g(raw);
+    IREE_ASSERT_OK(loom_serve_text_grammar_set_tool_prefix(
+        g.get(), IREE_SV("<t>"), /*allow_json=*/true));
+    const uint32_t* pos0_mask = loom_serve_text_grammar_compute_mask(g.get());
+    EXPECT_FALSE(MaskBit(pos0_mask, 0));  // empty "" at pos 0 excluded
+    EXPECT_TRUE(MaskBit(pos0_mask, 1));   // "<t>" at pos 0 permitted
+
+    uint32_t* ms_static = nullptr;
+    IREE_ASSERT_OK(loom_serve_text_grammar_build_delimiter_mask(
+        ms_cache.get(), 5, 4, IREE_SV("</r>"), iree_allocator_system(),
+        &ms_static));
+    uint32_t ms_dyn = ms_static[0];
+    loom_serve_text_grammar_patch_delimiter_mask(
+        ms_cache.get(), 5, 4, IREE_SV("</r>"), IREE_SV(""), true, &ms_dyn);
+    EXPECT_TRUE(MaskBit(&ms_dyn, 2));  // pos-0 "</r>" allowed
+    iree_allocator_free(iree_allocator_system(), ms_static);
+  }
+}
+
+TEST(GrammarJsonObjectTest, ToolPrefixPos0CachedMaskMatchesUnbound) {
+  // 1. ByteLevel: verify cached normal_mask matches unbound compute_mask for
+  // allow_json = true/false and falls back to ws sub-buckets after " ".
+  {
+    ScopedVocabBuilder vocab_builder;
+    vocab_builder.AddToken(0, "a");
+    vocab_builder.AddToken(1, " ");
+    vocab_builder.AddToken(2, "\n  ");
+    vocab_builder.AddToken(3, " <tool_call>");
+    vocab_builder.AddToken(4, "\n  <tool");
+    vocab_builder.AddToken(5, "<tool_call>");
+    vocab_builder.AddToken(6, "_call>");
+    vocab_builder.AddToken(7, "{");
+    vocab_builder.AddToken(8, "}");
+    vocab_builder.AddToken(9, "<eos>", IREE_TOKENIZER_TOKEN_ATTR_SPECIAL);
+    auto vocab = vocab_builder.Build();
+
+    ScopedBuilder builder;
+    iree_tokenizer_builder_set_segmenter(builder.get(),
+                                         CreateWhitespaceSegmenter());
+    iree_tokenizer_builder_set_model(builder.get(),
+                                     CreateBPEModelIgnoreMerges(vocab.get()));
+    iree_tokenizer_builder_set_vocab(builder.get(), vocab.release());
+    iree_tokenizer_decoder_t* decoder = nullptr;
+    IREE_ASSERT_OK(iree_tokenizer_decoder_byte_level_allocate(
+        iree_allocator_system(), &decoder));
+    iree_tokenizer_builder_set_decoder(builder.get(), decoder);
+    CacheOwner cache(TokenizerPtr(BuildTokenizer(builder.get())));
+
+    uint32_t* normal_mask = nullptr;
+    IREE_ASSERT_OK(loom_serve_text_grammar_build_tool_prefix_pos0_mask(
+        cache.get(), 10, 9, IREE_SV("<tool_call>"), /*is_first_token=*/false,
+        iree_allocator_system(), &normal_mask));
+
+    for (const bool allow_json : {true, false}) {
+      loom_serve_text_grammar_t* raw_bound = nullptr;
+      loom_serve_text_grammar_t* raw_unbound = nullptr;
+      IREE_ASSERT_OK(loom_serve_text_grammar_create_json_object(
+          cache.get(), 10, 9, iree_allocator_system(), &raw_bound));
+      IREE_ASSERT_OK(loom_serve_text_grammar_create_json_object(
+          cache.get(), 10, 9, iree_allocator_system(), &raw_unbound));
+      GrammarPtr bound(raw_bound);
+      GrammarPtr unbound(raw_unbound);
+      IREE_ASSERT_OK(loom_serve_text_grammar_set_tool_prefix(
+          bound.get(), IREE_SV("<tool_call>"), allow_json));
+      loom_serve_text_grammar_bind_tool_prefix_pos0_masks(
+          bound.get(), normal_mask, normal_mask);
+      IREE_ASSERT_OK(loom_serve_text_grammar_set_tool_prefix(
+          unbound.get(), IREE_SV("<tool_call>"), allow_json));
+
+      EXPECT_EQ(loom_serve_text_grammar_compute_mask(bound.get())[0],
+                loom_serve_text_grammar_compute_mask(unbound.get())[0]);
+      // Advancing " " transitions tool_ws_phase to DONE, bypassing pos-0
+      // cache while keeping exact bit equivalence.
+      IREE_ASSERT_OK(loom_serve_text_grammar_advance_token(bound.get(), 1));
+      IREE_ASSERT_OK(loom_serve_text_grammar_advance_token(unbound.get(), 1));
+      EXPECT_EQ(loom_serve_text_grammar_compute_mask(bound.get())[0],
+                loom_serve_text_grammar_compute_mask(unbound.get())[0]);
+    }
+    iree_allocator_free(iree_allocator_system(), normal_mask);
+  }
+
+  // 2. Position-sensitive Metaspace: first_mask vs normal_mask differ on
+  // tokens whose pos-0 decoded form drops the leading Metaspace.
+  {
+    ScopedVocabBuilder ms_vb;
+    ms_vb.AddToken(0, "\xE2\x96\x81");     // "" pos 0, " " > 0
+    ms_vb.AddToken(1, "\xE2\x96\x81<t>");  // "<t>" pos 0, " <t>" > 0
+    ms_vb.AddToken(2,
+                   "\xE2\x96\x81\xE2\x96\x81<t>");  // " <t>" pos 0, "  <t>" > 0
+    ms_vb.AddToken(3, "\xE2\x96\x81{");             // "{" pos 0, " {" > 0
+    ms_vb.AddToken(4, "}");
+    ms_vb.AddToken(5, "<eos>", IREE_TOKENIZER_TOKEN_ATTR_SPECIAL);
+    auto ms_vocab = ms_vb.Build();
+
+    ScopedBuilder ms_builder;
+    iree_tokenizer_builder_set_segmenter(ms_builder.get(),
+                                         CreateWhitespaceSegmenter());
+    iree_tokenizer_builder_set_model(
+        ms_builder.get(), CreateBPEModelIgnoreMerges(ms_vocab.get()));
+    iree_tokenizer_builder_set_vocab(ms_builder.get(), ms_vocab.release());
+    iree_tokenizer_decoder_t* ms_dec = nullptr;
+    IREE_ASSERT_OK(iree_tokenizer_decoder_metaspace_allocate(
+        0, IREE_TOKENIZER_DECODER_METASPACE_PREPEND_ALWAYS,
+        iree_allocator_system(), &ms_dec));
+    iree_tokenizer_builder_set_decoder(ms_builder.get(), ms_dec);
+    CacheOwner ms_cache(TokenizerPtr(BuildTokenizer(ms_builder.get())));
+
+    uint32_t* normal_mask = nullptr;
+    uint32_t* first_mask = nullptr;
+    IREE_ASSERT_OK(loom_serve_text_grammar_build_tool_prefix_pos0_mask(
+        ms_cache.get(), 6, 5, IREE_SV("<t>"), /*is_first_token=*/false,
+        iree_allocator_system(), &normal_mask));
+    IREE_ASSERT_OK(loom_serve_text_grammar_build_tool_prefix_pos0_mask(
+        ms_cache.get(), 6, 5, IREE_SV("<t>"), /*is_first_token=*/true,
+        iree_allocator_system(), &first_mask));
+
+    loom_serve_text_grammar_t* raw_bound = nullptr;
+    loom_serve_text_grammar_t* raw_unbound = nullptr;
+    IREE_ASSERT_OK(loom_serve_text_grammar_create_json_object(
+        ms_cache.get(), 6, 5, iree_allocator_system(), &raw_bound));
+    IREE_ASSERT_OK(loom_serve_text_grammar_create_json_object(
+        ms_cache.get(), 6, 5, iree_allocator_system(), &raw_unbound));
+    GrammarPtr bound(raw_bound);
+    GrammarPtr unbound(raw_unbound);
+    IREE_ASSERT_OK(loom_serve_text_grammar_set_tool_prefix(
+        bound.get(), IREE_SV("<t>"), /*allow_json=*/false));
+    loom_serve_text_grammar_bind_tool_prefix_pos0_masks(
+        bound.get(), normal_mask, first_mask);
+    IREE_ASSERT_OK(loom_serve_text_grammar_set_tool_prefix(
+        unbound.get(), IREE_SV("<t>"), /*allow_json=*/false));
+
+    const uint32_t* m0_b = loom_serve_text_grammar_compute_mask(bound.get());
+    const uint32_t* m0_u = loom_serve_text_grammar_compute_mask(unbound.get());
+    EXPECT_EQ(m0_b[0], m0_u[0]);
+    EXPECT_FALSE(MaskBit(m0_b, 0));  // "" invalid at pos 0
+    EXPECT_TRUE(MaskBit(m0_b, 1));   // "<t>" valid at pos 0
+    EXPECT_TRUE(MaskBit(m0_b, 2));   // " <t>" valid at pos 0
+
+    // After note_emitted_token (is_first_token = false), switch to normal_mask.
+    loom_serve_text_grammar_note_emitted_token(bound.get());
+    loom_serve_text_grammar_note_emitted_token(unbound.get());
+    const uint32_t* m1_b = loom_serve_text_grammar_compute_mask(bound.get());
+    const uint32_t* m1_u = loom_serve_text_grammar_compute_mask(unbound.get());
+    EXPECT_EQ(m1_b[0], m1_u[0]);
+    EXPECT_TRUE(MaskBit(m1_b, 0));   // " " valid after pos 0
+    EXPECT_TRUE(MaskBit(m1_b, 1));   // " <t>" valid after pos 0
+    EXPECT_FALSE(MaskBit(m1_b, 2));  // "  <t>" invalid from WS_NONE
+
+    iree_allocator_free(iree_allocator_system(), first_mask);
+    iree_allocator_free(iree_allocator_system(), normal_mask);
+  }
 }
 
 }  // namespace

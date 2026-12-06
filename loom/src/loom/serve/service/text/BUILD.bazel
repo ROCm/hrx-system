@@ -651,6 +651,9 @@ loom_cc_library(
         "//runtime/src/iree/base",
         "//runtime/src/iree/base/internal:json",
         "//runtime/src/iree/base/internal:unicode",
+        "//runtime/src/iree/base/threading",
+        "//runtime/src/iree/tokenizer",
+        "//runtime/src/iree/tokenizer/vocab",
         "//runtime/src/iree/vm",
     ],
 )
@@ -695,8 +698,10 @@ loom_cc_test(
         ":chat",
         ":chat_policy_data",
         ":input",
+        "//loom/binding/c:loomc",
         "//loom/src/loom/runtime/program:compilation",
         "//loom/src/loom/runtime/program:package",
+        "//loom/src/loom/runtime/program:tokenizer_cache",
         "//loom/src/loom/runtime/program:vocab_mask_cache",
         "//loom/src/loom/serve/media:image_codec",
         "//loom/src/loom/serve/media:image_codecs",
@@ -719,6 +724,7 @@ iree_c_embed_data(
     srcs = [
         "//loom/src/loom/serve/fixture/text:control.loom",
         "//loom/src/loom/serve/fixture/text:portable_chat.loom",
+        "//loom/src/loom/serve/fixture/text:service.loom",
         "//loom/src/loom/serve/fixture/text:tokenizer.json",
     ],
     c_file_output = "chat_policy_data.c",

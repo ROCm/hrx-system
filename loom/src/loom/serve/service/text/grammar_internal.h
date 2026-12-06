@@ -108,9 +108,21 @@ struct loom_serve_text_grammar_t {
   int32_t eos_token;
   iree_host_size_t mask_words;
   bool is_first_token;
+  bool json_branch_dead;
+  bool tool_branch_alive;
+  bool tool_branch_matched;
+  uint8_t tool_ws_phase;
+  uint8_t tool_ws_count;
+  uint8_t tool_prefix_pos;
+  uint8_t tool_prefix_len;
+  char tool_prefix[64];
+  const uint32_t* tool_prefix_pos0_normal_mask;
+  const uint32_t* tool_prefix_pos0_first_mask;
   uint32_t* active_mask;
-  // Exact byte count and FNV-1a checksum of all non-EOS bytes accepted into
-  // assistant JSON content (verifies final content at stop completion).
+  // Exact byte count and FNV-1a checksum of non-EOS bytes from the first
+  // non-whitespace root byte into assistant JSON content (verifies final
+  // content at stop completion even when inter-channel spacing is trimmed).
+  bool accepted_started;
   iree_host_size_t accepted_byte_count;
   uint64_t accepted_hash;
 };

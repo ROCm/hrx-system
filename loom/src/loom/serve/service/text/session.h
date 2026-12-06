@@ -221,6 +221,11 @@ void loom_serve_text_session_append_tokens(
     loom_serve_text_chat_scratch_t* completion_scratch,
     iree_allocator_t scratch_allocator);
 
+// Invalidates retained continuation state, records diagnostics, notifies the
+// consumer of failure, and moves the session to FINISHING.
+iree_status_t loom_serve_text_session_fail(loom_serve_text_session_t* session,
+                                           iree_status_t status);
+
 #ifdef __cplusplus
 }  // extern "C"
 #endif

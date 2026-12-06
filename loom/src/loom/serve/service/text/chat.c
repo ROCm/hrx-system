@@ -12,6 +12,9 @@
 
 #include "iree/base/internal/json.h"
 #include "iree/base/internal/unicode.h"
+#include "iree/base/threading/mutex.h"
+#include "iree/tokenizer/tokenizer.h"
+#include "iree/tokenizer/vocab/vocab.h"
 #include "iree/vm/reflection.h"
 #include "iree/vm/sync.h"
 #include "loom/serve/service/text/chat_fields.h"
@@ -580,11 +583,394 @@ static iree_status_t loom_serve_text_chat_ordered_content(
   return iree_ok_status();
 }
 
+typedef struct loom_serve_text_delimiter_mask_entry_t {
+  char delimiter[64];
+  uint8_t delimiter_len;
+  uint32_t* mask;
+} loom_serve_text_delimiter_mask_entry_t;
+
+typedef struct loom_serve_text_tool_prefix_mask_entry_t {
+  char prefix[64];
+  uint8_t prefix_len;
+  uint32_t* normal_mask;
+  uint32_t* first_mask;
+} loom_serve_text_tool_prefix_mask_entry_t;
+
+struct loom_serve_text_delimiter_mask_cache_t {
+  iree_slim_mutex_t mutex;
+  iree_allocator_t host_allocator;
+  loom_serve_text_delimiter_mask_entry_t* entries;
+  iree_host_size_t count;
+  iree_host_size_t capacity;
+  loom_serve_text_tool_prefix_mask_entry_t* tool_entries;
+  iree_host_size_t tool_count;
+  iree_host_size_t tool_capacity;
+};
+
+static void loom_serve_text_delimiter_mask_cache_destroy(
+    loom_serve_text_delimiter_mask_cache_t* cache) {
+  if (!cache) {
+    return;
+  }
+  for (iree_host_size_t i = 0; i < cache->count; ++i) {
+    iree_allocator_free(cache->host_allocator, cache->entries[i].mask);
+  }
+  iree_allocator_free(cache->host_allocator, cache->entries);
+  for (iree_host_size_t i = 0; i < cache->tool_count; ++i) {
+    if (cache->tool_entries[i].first_mask &&
+        cache->tool_entries[i].first_mask !=
+            cache->tool_entries[i].normal_mask) {
+      iree_allocator_free(cache->host_allocator,
+                          cache->tool_entries[i].first_mask);
+    }
+    iree_allocator_free(cache->host_allocator,
+                        cache->tool_entries[i].normal_mask);
+  }
+  iree_allocator_free(cache->host_allocator, cache->tool_entries);
+  iree_slim_mutex_deinitialize(&cache->mutex);
+  iree_allocator_free(cache->host_allocator, cache);
+}
+
+static iree_status_t loom_serve_text_delimiter_mask_cache_get(
+    loom_serve_text_delimiter_mask_cache_t* cache,
+    const loom_runtime_vocab_mask_cache_t* vocab_cache,
+    int32_t model_vocab_size, int32_t eos_token, iree_string_view_t delim,
+    const uint32_t** out_mask) {
+  *out_mask = NULL;
+  if (!cache) {
+    return iree_make_status(IREE_STATUS_INTERNAL,
+                            "delimiter static-mask cache not initialized");
+  }
+  iree_slim_mutex_lock(&cache->mutex);
+  for (iree_host_size_t i = 0; i < cache->count; ++i) {
+    if (cache->entries[i].delimiter_len == delim.size &&
+        memcmp(cache->entries[i].delimiter, delim.data, delim.size) == 0) {
+      *out_mask = cache->entries[i].mask;
+      iree_slim_mutex_unlock(&cache->mutex);
+      return iree_ok_status();
+    }
+  }
+  uint32_t* mask = NULL;
+  iree_status_t status = loom_serve_text_grammar_build_delimiter_mask(
+      vocab_cache, model_vocab_size, eos_token, delim, cache->host_allocator,
+      &mask);
+  if (iree_status_is_ok(status)) {
+    if (cache->count == cache->capacity) {
+      const iree_host_size_t next_cap =
+          cache->capacity ? cache->capacity * 2u : 4u;
+      status = iree_allocator_realloc_array(cache->host_allocator, next_cap,
+                                            sizeof(*cache->entries),
+                                            (void**)&cache->entries);
+      if (iree_status_is_ok(status)) {
+        cache->capacity = next_cap;
+      }
+    }
+    if (iree_status_is_ok(status)) {
+      loom_serve_text_delimiter_mask_entry_t* slot =
+          &cache->entries[cache->count++];
+      memset(slot, 0, sizeof(*slot));
+      slot->delimiter_len = (uint8_t)delim.size;
+      memcpy(slot->delimiter, delim.data, delim.size);
+      slot->mask = mask;
+      *out_mask = mask;
+      mask = NULL;
+    }
+  }
+  iree_slim_mutex_unlock(&cache->mutex);
+  if (mask) {
+    iree_allocator_free(cache->host_allocator, mask);
+  }
+  return status;
+}
+
+static iree_status_t loom_serve_text_tool_prefix_mask_cache_get(
+    loom_serve_text_delimiter_mask_cache_t* cache,
+    const loom_runtime_vocab_mask_cache_t* vocab_cache,
+    int32_t model_vocab_size, int32_t eos_token, iree_string_view_t tool_prefix,
+    const uint32_t** out_normal_mask, const uint32_t** out_first_mask) {
+  *out_normal_mask = NULL;
+  *out_first_mask = NULL;
+  if (!cache) {
+    return iree_make_status(IREE_STATUS_INTERNAL,
+                            "delimiter static-mask cache not initialized");
+  }
+  if (!tool_prefix.size || tool_prefix.size > 64) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "tool_prefix length must be in 1..64 bytes");
+  }
+  iree_slim_mutex_lock(&cache->mutex);
+  for (iree_host_size_t i = 0; i < cache->tool_count; ++i) {
+    if (cache->tool_entries[i].prefix_len == tool_prefix.size &&
+        memcmp(cache->tool_entries[i].prefix, tool_prefix.data,
+               tool_prefix.size) == 0) {
+      *out_normal_mask = cache->tool_entries[i].normal_mask;
+      *out_first_mask = cache->tool_entries[i].first_mask;
+      iree_slim_mutex_unlock(&cache->mutex);
+      return iree_ok_status();
+    }
+  }
+  uint32_t* normal_mask = NULL;
+  uint32_t* first_mask = NULL;
+  iree_status_t status = loom_serve_text_grammar_build_tool_prefix_pos0_mask(
+      vocab_cache, model_vocab_size, eos_token, tool_prefix,
+      /*is_first_token=*/false, cache->host_allocator, &normal_mask);
+  if (iree_status_is_ok(status)) {
+    if (vocab_cache->position_sensitive) {
+      status = loom_serve_text_grammar_build_tool_prefix_pos0_mask(
+          vocab_cache, model_vocab_size, eos_token, tool_prefix,
+          /*is_first_token=*/true, cache->host_allocator, &first_mask);
+    } else {
+      first_mask = normal_mask;
+    }
+  }
+  if (iree_status_is_ok(status)) {
+    if (cache->tool_count == cache->tool_capacity) {
+      const iree_host_size_t next_cap =
+          cache->tool_capacity ? cache->tool_capacity * 2u : 4u;
+      status = iree_allocator_realloc_array(cache->host_allocator, next_cap,
+                                            sizeof(*cache->tool_entries),
+                                            (void**)&cache->tool_entries);
+      if (iree_status_is_ok(status)) {
+        cache->tool_capacity = next_cap;
+      }
+    }
+    if (iree_status_is_ok(status)) {
+      loom_serve_text_tool_prefix_mask_entry_t* slot =
+          &cache->tool_entries[cache->tool_count++];
+      memset(slot, 0, sizeof(*slot));
+      slot->prefix_len = (uint8_t)tool_prefix.size;
+      memcpy(slot->prefix, tool_prefix.data, tool_prefix.size);
+      slot->normal_mask = normal_mask;
+      slot->first_mask = first_mask;
+      *out_normal_mask = normal_mask;
+      *out_first_mask = first_mask;
+      normal_mask = NULL;
+      first_mask = NULL;
+    }
+  }
+  iree_slim_mutex_unlock(&cache->mutex);
+  if (first_mask && first_mask != normal_mask) {
+    iree_allocator_free(cache->host_allocator, first_mask);
+  }
+  if (normal_mask) {
+    iree_allocator_free(cache->host_allocator, normal_mask);
+  }
+  return status;
+}
+
+static iree_status_t loom_serve_text_validate_constrained_marker(
+    const iree_tokenizer_t* tokenizer, int32_t model_vocab_size,
+    int32_t eos_token, iree_allocator_t host_allocator,
+    iree_string_view_t label, iree_string_view_t marker) {
+  if (!marker.size || !tokenizer) {
+    return iree_ok_status();
+  }
+  const iree_tokenizer_vocab_t* vocab = iree_tokenizer_vocab(tokenizer);
+  if (!vocab) {
+    return iree_ok_status();
+  }
+  const int32_t exact_id = iree_tokenizer_vocab_lookup(vocab, marker);
+  if (exact_id >= 0) {
+    const iree_tokenizer_token_attr_t attrs =
+        iree_tokenizer_vocab_token_attrs(vocab, exact_id);
+    if (exact_id >= model_vocab_size || exact_id == eos_token ||
+        iree_any_bit_set(attrs, IREE_TOKENIZER_TOKEN_ATTR_SPECIAL |
+                                    IREE_TOKENIZER_TOKEN_ATTR_UNUSED)) {
+      return iree_make_status(
+          IREE_STATUS_INVALID_ARGUMENT,
+          "constrained %.*s '%.*s' resolves to special or excluded token %d",
+          (int)label.size, label.data, (int)marker.size, marker.data, exact_id);
+    }
+  }
+  int32_t ids[64] = {0};
+  iree_host_size_t token_count = 0;
+  iree_status_t enc_status = iree_tokenizer_encode(
+      tokenizer, marker, IREE_TOKENIZER_ENCODE_FLAG_NONE,
+      iree_tokenizer_make_token_output(ids, NULL, NULL, IREE_ARRAYSIZE(ids)),
+      host_allocator, &token_count);
+  if (iree_status_is_ok(enc_status)) {
+    const iree_host_size_t cap = iree_tokenizer_vocab_capacity(vocab);
+    for (iree_host_size_t i = 0; i < token_count; ++i) {
+      const int32_t id = ids[i];
+      const iree_tokenizer_token_attr_t attrs =
+          (id >= 0 && (iree_host_size_t)id < cap)
+              ? iree_tokenizer_vocab_token_attrs(vocab, id)
+              : IREE_TOKENIZER_TOKEN_ATTR_UNUSED;
+      if (id < 0 || id >= model_vocab_size || id == eos_token ||
+          iree_any_bit_set(attrs, IREE_TOKENIZER_TOKEN_ATTR_SPECIAL |
+                                      IREE_TOKENIZER_TOKEN_ATTR_UNUSED)) {
+        return iree_make_status(
+            IREE_STATUS_INVALID_ARGUMENT,
+            "constrained %.*s '%.*s' encodes through special or excluded token "
+            "%d",
+            (int)label.size, label.data, (int)marker.size, marker.data, id);
+      }
+    }
+  } else {
+    iree_status_ignore(enc_status);
+  }
+  return iree_ok_status();
+}
+
 void loom_serve_text_chat_policy_deinitialize(
     loom_serve_text_chat_policy_t* policy) {
+  loom_serve_text_delimiter_mask_cache_destroy(
+      policy->constrained.delimiter_cache);
   iree_vm_buffer_release(policy->name_storage);
   iree_vm_buffer_release(policy->defaults);
   memset(policy, 0, sizeof(*policy));
+}
+
+static iree_status_t loom_serve_text_chat_query_constrained_state(
+    const loom_serve_text_chat_policy_t* policy, int64_t state,
+    loom_serve_text_constrained_mode_t* out_mode, char* out_delim,
+    uint8_t* out_delim_len, char* out_tool_prefix, uint8_t* out_tool_len) {
+  iree_vm_variant_t argument = iree_vm_variant_from_i64(state);
+  iree_vm_variant_t results[3] = {0};
+  iree_status_t status =
+      iree_vm_invoke(policy->invocation, policy->chat_constrained_state,
+                     iree_vm_variant_span_from_ptr(&argument, 1),
+                     iree_vm_variant_span_from_array(results));
+  int32_t vm_mode = 0;
+  iree_vm_buffer_t* delim_buf = NULL;
+  iree_vm_buffer_t* tool_buf = NULL;
+  if (iree_status_is_ok(status)) {
+    status = iree_vm_i32_from_variant(results[0], &vm_mode);
+  }
+  if (iree_status_is_ok(status)) {
+    status = iree_vm_buffer_ptr_from_variant_borrowed(&policy->types,
+                                                      results[1], &delim_buf);
+  }
+  if (iree_status_is_ok(status)) {
+    status = iree_vm_buffer_ptr_from_variant_borrowed(&policy->types,
+                                                      results[2], &tool_buf);
+  }
+  if (iree_status_is_ok(status) && (!delim_buf || !tool_buf)) {
+    status = iree_make_status(
+        IREE_STATUS_INVALID_ARGUMENT,
+        "chat_constrained_state returned null delimiter/tool buffer");
+  }
+  iree_const_byte_span_t delim_bytes = iree_const_byte_span_empty();
+  iree_const_byte_span_t tool_bytes = iree_const_byte_span_empty();
+  if (iree_status_is_ok(status)) {
+    status = iree_vm_buffer_map_read(
+        delim_buf, 0, iree_vm_buffer_length(delim_buf), &delim_bytes);
+  }
+  if (iree_status_is_ok(status)) {
+    status = iree_vm_buffer_map_read(
+        tool_buf, 0, iree_vm_buffer_length(tool_buf), &tool_bytes);
+  }
+  if (iree_status_is_ok(status) && (vm_mode != 0 && vm_mode != 1)) {
+    status = iree_make_status(
+        IREE_STATUS_INVALID_ARGUMENT,
+        "chat_constrained_state mode %d must be 0 (reasoning) or 1 (content)",
+        vm_mode);
+  }
+  if (iree_status_is_ok(status) &&
+      (delim_bytes.data_length > 64 || tool_bytes.data_length > 64)) {
+    status = iree_make_status(
+        IREE_STATUS_INVALID_ARGUMENT,
+        "chat_constrained_state delimiter/tool_prefix exceeds 64 bytes");
+  }
+  if (iree_status_is_ok(status) &&
+      (!iree_unicode_utf8_validate(iree_make_string_view(
+           (const char*)delim_bytes.data, delim_bytes.data_length)) ||
+       !iree_unicode_utf8_validate(iree_make_string_view(
+           (const char*)tool_bytes.data, tool_bytes.data_length)))) {
+    status = iree_make_status(
+        IREE_STATUS_INVALID_ARGUMENT,
+        "chat_constrained_state returned non-UTF-8 delimiter/tool_prefix");
+  }
+  const loom_serve_text_constrained_mode_t mapped_mode =
+      (vm_mode == 0) ? LOOM_SERVE_TEXT_CONSTRAINED_REASONING
+                     : LOOM_SERVE_TEXT_CONSTRAINED_CONTENT;
+  if (iree_status_is_ok(status) &&
+      mapped_mode == LOOM_SERVE_TEXT_CONSTRAINED_REASONING &&
+      delim_bytes.data_length == 0) {
+    status = iree_make_status(
+        IREE_STATUS_INVALID_ARGUMENT,
+        "chat_constrained_state reasoning mode requires closing_delimiter");
+  }
+  if (iree_status_is_ok(status)) {
+    *out_mode = mapped_mode;
+    if (out_delim && out_delim_len) {
+      *out_delim_len = (uint8_t)delim_bytes.data_length;
+      if (delim_bytes.data_length) {
+        memcpy(out_delim, delim_bytes.data, delim_bytes.data_length);
+      }
+    }
+    if (out_tool_prefix && out_tool_len) {
+      *out_tool_len = (uint8_t)tool_bytes.data_length;
+      if (tool_bytes.data_length) {
+        memcpy(out_tool_prefix, tool_bytes.data, tool_bytes.data_length);
+      }
+    }
+  }
+  iree_vm_variant_span_reset(iree_vm_variant_span_from_array(results));
+  return status;
+}
+
+iree_status_t loom_serve_text_chat_policy_bind_constrained(
+    loom_serve_text_chat_policy_t* policy, loom_runtime_tokenizer_t* tokenizer,
+    const loom_runtime_vocab_mask_cache_t* vocab_cache,
+    int32_t model_vocab_size, int32_t eos_token,
+    iree_allocator_t host_allocator) {
+  loom_serve_text_delimiter_mask_cache_destroy(
+      policy->constrained.delimiter_cache);
+  policy->constrained.delimiter_cache = NULL;
+  policy->constrained.supported = true;
+  policy->constrained.tokenizer = tokenizer;
+  policy->constrained.vocab_cache = vocab_cache;
+  policy->constrained.model_vocab_size = model_vocab_size;
+  policy->constrained.eos_token = eos_token;
+  policy->constrained.host_allocator = host_allocator;
+  if (policy->has_constrained_state) {
+    loom_serve_text_delimiter_mask_cache_t* cache = NULL;
+    IREE_RETURN_IF_ERROR(
+        iree_allocator_malloc(host_allocator, sizeof(*cache), (void**)&cache));
+    memset(cache, 0, sizeof(*cache));
+    iree_slim_mutex_initialize(&cache->mutex);
+    cache->host_allocator = host_allocator;
+    policy->constrained.delimiter_cache = cache;
+
+    const iree_tokenizer_t* tok =
+        tokenizer ? loom_runtime_tokenizer_value(tokenizer)
+                  : (vocab_cache ? vocab_cache->tokenizer : NULL);
+    for (int64_t probe_state = 0; probe_state <= 1; ++probe_state) {
+      loom_serve_text_constrained_mode_t mode =
+          LOOM_SERVE_TEXT_CONSTRAINED_NONE;
+      char delim[64] = {0};
+      uint8_t delim_len = 0;
+      char tool[64] = {0};
+      uint8_t tool_len = 0;
+      IREE_RETURN_IF_ERROR(loom_serve_text_chat_query_constrained_state(
+          policy, probe_state, &mode, delim, &delim_len, tool, &tool_len));
+      IREE_RETURN_IF_ERROR(loom_serve_text_validate_constrained_marker(
+          tok, model_vocab_size, eos_token, host_allocator,
+          IREE_SV("closing_delimiter"),
+          iree_make_string_view(delim, delim_len)));
+      IREE_RETURN_IF_ERROR(loom_serve_text_validate_constrained_marker(
+          tok, model_vocab_size, eos_token, host_allocator,
+          IREE_SV("tool_prefix"), iree_make_string_view(tool, tool_len)));
+      if (vocab_cache && mode == LOOM_SERVE_TEXT_CONSTRAINED_REASONING &&
+          delim_len > 0) {
+        const uint32_t* unused = NULL;
+        IREE_RETURN_IF_ERROR(loom_serve_text_delimiter_mask_cache_get(
+            cache, vocab_cache, model_vocab_size, eos_token,
+            iree_make_string_view(delim, delim_len), &unused));
+      }
+      if (vocab_cache && mode == LOOM_SERVE_TEXT_CONSTRAINED_CONTENT &&
+          tool_len > 0) {
+        const uint32_t* unused_normal = NULL;
+        const uint32_t* unused_first = NULL;
+        IREE_RETURN_IF_ERROR(loom_serve_text_tool_prefix_mask_cache_get(
+            cache, vocab_cache, model_vocab_size, eos_token,
+            iree_make_string_view(tool, tool_len), &unused_normal,
+            &unused_first));
+      }
+    }
+  }
+  return iree_ok_status();
 }
 
 iree_status_t loom_serve_text_chat_policy_initialize(
@@ -687,6 +1073,27 @@ iree_status_t loom_serve_text_chat_policy_initialize(
   };
   iree_status_t status = loom_runtime_program_bind_service(
       program, IREE_ARRAYSIZE(bindings), bindings);
+  if (iree_status_is_ok(status)) {
+    iree_vm_function_t cs_fn = {0};
+    iree_status_t lookup_st = loom_runtime_program_lookup_service(
+        program, IREE_SV(LOOM_SERVE_TEXT_ROLE_CHAT_CONSTRAINED_STATE), &cs_fn);
+    if (iree_status_is_ok(lookup_st)) {
+      const iree_vm_signature_type_t cs_results[] = {i32, buffer, buffer};
+      const loom_runtime_program_binding_t cs_binding = {
+          IREE_SVL(LOOM_SERVE_TEXT_ROLE_CHAT_CONSTRAINED_STATE),
+          {&i64, 1},
+          {cs_results, IREE_ARRAYSIZE(cs_results)},
+          &out_policy->chat_constrained_state};
+      status = loom_runtime_program_bind_service(program, 1, &cs_binding);
+      if (iree_status_is_ok(status)) {
+        out_policy->has_constrained_state = true;
+      }
+    } else if (iree_status_is_not_found(lookup_st)) {
+      iree_status_ignore(lookup_st);
+    } else {
+      status = lookup_st;
+    }
+  }
   iree_vm_variant_t result = {0};
   if (iree_status_is_ok(status)) {
     status = iree_vm_invoke(out_policy->invocation, name_function,
@@ -1289,6 +1696,117 @@ static iree_status_t loom_serve_text_chat_tool_limit(
   return iree_ok_status();
 }
 
+static iree_status_t loom_serve_text_chat_remap_transition_status(
+    iree_status_t status, bool is_initial_query) {
+  if (!is_initial_query && iree_status_is_invalid_argument(status)) {
+    const iree_string_view_t msg = iree_status_message(status);
+    iree_status_t converted =
+        iree_make_status(IREE_STATUS_INTERNAL, "%.*s", (int)msg.size, msg.data);
+    iree_status_ignore(status);
+    return converted;
+  }
+  return status;
+}
+
+static iree_status_t loom_serve_text_chat_apply_constrained_state(
+    loom_serve_text_chat_t* chat, int64_t state, bool is_initial_query) {
+  const loom_serve_text_chat_policy_t* policy = chat->policy;
+  const loom_serve_text_constrained_mode_t prev_mode = chat->constrained.mode;
+  loom_serve_text_constrained_mode_t next_mode =
+      LOOM_SERVE_TEXT_CONSTRAINED_NONE;
+  char dbuf[64] = {0};
+  uint8_t dlen = 0;
+  char tbuf[64] = {0};
+  uint8_t tlen = 0;
+  IREE_RETURN_IF_ERROR(loom_serve_text_chat_remap_transition_status(
+      loom_serve_text_chat_query_constrained_state(policy, state, &next_mode,
+                                                   dbuf, &dlen, tbuf, &tlen),
+      is_initial_query));
+  const iree_tokenizer_t* tokenizer =
+      chat->constrained.vocab_cache
+          ? chat->constrained.vocab_cache->tokenizer
+          : (policy->constrained.tokenizer
+                 ? loom_runtime_tokenizer_value(policy->constrained.tokenizer)
+                 : NULL);
+  IREE_RETURN_IF_ERROR(loom_serve_text_chat_remap_transition_status(
+      loom_serve_text_validate_constrained_marker(
+          tokenizer, policy->constrained.model_vocab_size,
+          policy->constrained.eos_token, chat->host_allocator,
+          IREE_SV("closing_delimiter"), iree_make_string_view(dbuf, dlen)),
+      is_initial_query));
+  IREE_RETURN_IF_ERROR(loom_serve_text_chat_remap_transition_status(
+      loom_serve_text_validate_constrained_marker(
+          tokenizer, policy->constrained.model_vocab_size,
+          policy->constrained.eos_token, chat->host_allocator,
+          IREE_SV("tool_prefix"), iree_make_string_view(tbuf, tlen)),
+      is_initial_query));
+  chat->constrained.mode = next_mode;
+  chat->constrained.closing_delimiter_len = dlen;
+  if (dlen) {
+    memcpy(chat->constrained.closing_delimiter, dbuf, dlen);
+  }
+  if (chat->constrained.tools_enabled &&
+      next_mode == LOOM_SERVE_TEXT_CONSTRAINED_CONTENT) {
+    if (tlen == 0) {
+      return iree_make_status(
+          is_initial_query ? IREE_STATUS_INVALID_ARGUMENT
+                           : IREE_STATUS_INTERNAL,
+          "constrained response_format cannot be combined with active tools");
+    }
+    if (is_initial_query || prev_mode != LOOM_SERVE_TEXT_CONSTRAINED_CONTENT) {
+      IREE_RETURN_IF_ERROR(loom_serve_text_chat_remap_transition_status(
+          loom_serve_text_grammar_set_tool_prefix(
+              chat->grammar, iree_make_string_view(tbuf, tlen),
+              !chat->constrained.tool_choice_required),
+          is_initial_query));
+      if (policy->constrained.delimiter_cache &&
+          chat->constrained.vocab_cache) {
+        const uint32_t* normal_mask = NULL;
+        const uint32_t* first_mask = NULL;
+        IREE_RETURN_IF_ERROR(loom_serve_text_chat_remap_transition_status(
+            loom_serve_text_tool_prefix_mask_cache_get(
+                policy->constrained.delimiter_cache,
+                chat->constrained.vocab_cache,
+                policy->constrained.model_vocab_size,
+                policy->constrained.eos_token,
+                iree_make_string_view(tbuf, tlen), &normal_mask, &first_mask),
+            is_initial_query));
+        loom_serve_text_grammar_bind_tool_prefix_pos0_masks(
+            chat->grammar, normal_mask, first_mask);
+      }
+    }
+  }
+  return iree_ok_status();
+}
+
+static bool loom_serve_text_response_ends_after_delimiter(
+    iree_string_view_t response, iree_string_view_t delim) {
+  if (!delim.size || response.size < delim.size) {
+    return false;
+  }
+  const iree_host_size_t max_tail =
+      (response.size - delim.size < 4u) ? (response.size - delim.size) : 4u;
+  for (iree_host_size_t rem = 0; rem <= max_tail; ++rem) {
+    const iree_host_size_t tail_off = response.size - rem;
+    bool all_ws = true;
+    for (iree_host_size_t j = tail_off; j < response.size; ++j) {
+      const char ch = response.data[j];
+      if (ch != ' ' && ch != '\n' && ch != '\t' && ch != '\r') {
+        all_ws = false;
+        break;
+      }
+    }
+    if (!all_ws) {
+      break;
+    }
+    if (memcmp(response.data + tail_off - delim.size, delim.data, delim.size) ==
+        0) {
+      return true;
+    }
+  }
+  return false;
+}
+
 static iree_status_t loom_serve_text_chat_request_render(
     iree_string_view_t body, loom_serve_text_chat_history_t* history) {
   if (!iree_unicode_utf8_validate(body)) {
@@ -1472,30 +1990,88 @@ static iree_status_t loom_serve_text_chat_request_render(
               "response_format");
         }
       }
+      typedef enum {
+        TOOL_CHOICE_NONE = 0,
+        TOOL_CHOICE_AUTO = 1,
+        TOOL_CHOICE_REQUIRED = 2,
+      } tool_choice_mode_t;
+      tool_choice_mode_t tool_choice_mode = TOOL_CHOICE_NONE;
+      char content_tool_prefix[64] = {0};
+      uint8_t content_tool_prefix_len = 0;
       iree_string_view_t tool_items =
           iree_string_view_remove_prefix(history->chat->tool_schemas, 1);
       IREE_RETURN_IF_ERROR(iree_json_consume_insignificant(&tool_items));
       if (!iree_string_view_starts_with_char(tool_items, ']')) {
-        bool tool_choice_none = false;
-        if (cg_fields[CONSTRAINED_FIELD_TOOL_CHOICE].value.data &&
-            cg_fields[CONSTRAINED_FIELD_TOOL_CHOICE].type ==
-                IREE_JSON_VALUE_TYPE_STRING) {
-          iree_string_builder_reset(&history->scratch);
-          IREE_RETURN_IF_ERROR(loom_serve_text_chat_append_decoded(
-              &history->scratch,
-              cg_fields[CONSTRAINED_FIELD_TOOL_CHOICE].value));
-          tool_choice_none = iree_string_view_equal(
-              iree_string_builder_view(&history->scratch), IREE_SV("none"));
+        tool_choice_mode = TOOL_CHOICE_AUTO;
+        if (cg_fields[CONSTRAINED_FIELD_TOOL_CHOICE].value.data) {
+          if (cg_fields[CONSTRAINED_FIELD_TOOL_CHOICE].type ==
+              IREE_JSON_VALUE_TYPE_STRING) {
+            iree_string_builder_reset(&history->scratch);
+            IREE_RETURN_IF_ERROR(loom_serve_text_chat_append_decoded(
+                &history->scratch,
+                cg_fields[CONSTRAINED_FIELD_TOOL_CHOICE].value));
+            const iree_string_view_t tc =
+                iree_string_builder_view(&history->scratch);
+            if (iree_string_view_equal(tc, IREE_SV("none"))) {
+              tool_choice_mode = TOOL_CHOICE_NONE;
+            } else if (iree_string_view_equal(tc, IREE_SV("auto"))) {
+              tool_choice_mode = TOOL_CHOICE_AUTO;
+            } else if (iree_string_view_equal(tc, IREE_SV("required"))) {
+              tool_choice_mode = TOOL_CHOICE_REQUIRED;
+            } else {
+              return iree_make_status(
+                  IREE_STATUS_INVALID_ARGUMENT,
+                  "unsupported tool_choice '%.*s' with constrained "
+                  "response_format",
+                  (int)tc.size, tc.data);
+            }
+          } else if (cg_fields[CONSTRAINED_FIELD_TOOL_CHOICE].type ==
+                     IREE_JSON_VALUE_TYPE_OBJECT) {
+            tool_choice_mode = TOOL_CHOICE_REQUIRED;
+          } else if (cg_fields[CONSTRAINED_FIELD_TOOL_CHOICE].type !=
+                     IREE_JSON_VALUE_TYPE_NULL) {
+            return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                                    "unsupported tool_choice type with "
+                                    "constrained response_format");
+          }
         }
-        if (!tool_choice_none) {
-          return iree_make_status(
-              IREE_STATUS_INVALID_ARGUMENT,
-              "constrained response_format cannot be combined with active "
-              "tools");
+        if (tool_choice_mode != TOOL_CHOICE_NONE) {
+          if (!history->chat->policy->has_constrained_state) {
+            return iree_make_status(
+                IREE_STATUS_INVALID_ARGUMENT,
+                "constrained response_format cannot be combined with active "
+                "tools");
+          }
+          loom_serve_text_constrained_mode_t c_mode =
+              LOOM_SERVE_TEXT_CONSTRAINED_NONE;
+          IREE_RETURN_IF_ERROR(loom_serve_text_chat_query_constrained_state(
+              history->chat->policy, 0, &c_mode, NULL, NULL,
+              content_tool_prefix, &content_tool_prefix_len));
+          if (c_mode != LOOM_SERVE_TEXT_CONSTRAINED_CONTENT ||
+              content_tool_prefix_len == 0) {
+            return iree_make_status(
+                IREE_STATUS_INVALID_ARGUMENT,
+                "constrained response_format cannot be combined with active "
+                "tools");
+          }
+          const iree_tokenizer_t* tok =
+              history->chat->policy->constrained.vocab_cache
+                  ? history->chat->policy->constrained.vocab_cache->tokenizer
+                  : (history->chat->policy->constrained.tokenizer
+                         ? loom_runtime_tokenizer_value(
+                               history->chat->policy->constrained.tokenizer)
+                         : NULL);
+          IREE_RETURN_IF_ERROR(loom_serve_text_validate_constrained_marker(
+              tok, history->chat->policy->constrained.model_vocab_size,
+              history->chat->policy->constrained.eos_token,
+              history->chat->host_allocator, IREE_SV("tool_prefix"),
+              iree_make_string_view(content_tool_prefix,
+                                    content_tool_prefix_len)));
         }
       }
-      if (history->chat->policy->reasoning.support ==
-          LOOM_SERVE_REASONING_SUPPORTED) {
+      if (!history->chat->policy->has_constrained_state &&
+          history->chat->policy->reasoning.support ==
+              LOOM_SERVE_REASONING_SUPPORTED) {
         loom_serve_text_chat_field_t kwargs_fields[] = {
             {"enable_thinking", LOOM_SERVE_TEXT_CHAT_ANY},
             {"reasoning_effort", LOOM_SERVE_TEXT_CHAT_ANY}};
@@ -1552,6 +2128,7 @@ static iree_status_t loom_serve_text_chat_request_render(
         IREE_RETURN_IF_ERROR(loom_runtime_tokenizer_acquire_vocab_mask_cache(
             history->chat->policy->constrained.tokenizer, &vocab_cache));
       }
+      history->chat->constrained.vocab_cache = vocab_cache;
       if (is_json_object) {
         IREE_RETURN_IF_ERROR(loom_serve_text_grammar_create_json_object(
             vocab_cache, history->chat->policy->constrained.model_vocab_size,
@@ -1622,6 +2199,11 @@ static iree_status_t loom_serve_text_chat_request_render(
           return schema_status;
         }
       }
+      if (history->chat->grammar && tool_choice_mode != TOOL_CHOICE_NONE) {
+        history->chat->constrained.tools_enabled = true;
+        history->chat->constrained.tool_choice_required =
+            (tool_choice_mode == TOOL_CHOICE_REQUIRED);
+      }
     } else if (iree_string_view_equal(rf_type, IREE_SV("text"))) {
       if (rf_fields[1].value.data) {
         return iree_make_status(
@@ -1659,19 +2241,26 @@ static iree_status_t loom_serve_text_chat_request_render(
   IREE_RETURN_IF_ERROR(status);
   history->chat->output.state = history->chat->output.initial_state;
   if (history->chat->grammar) {
-    loom_serve_text_chat_output_t initial_output = {0};
-    IREE_RETURN_IF_ERROR(loom_serve_text_chat_output_next(
-        history->chat, iree_string_view_empty(),
-        LOOM_SERVE_TEXT_CHAT_OUTPUT_STREAMING, history->chat->host_allocator,
-        &initial_output));
-    history->chat->output.cursor = 0;
-    history->chat->output.state = history->chat->output.initial_state;
-    if (initial_output.kind == LOOM_SERVE_TEXT_CHAT_OUTPUT_REASONING) {
-      return iree_make_status(
-          IREE_STATUS_INVALID_ARGUMENT,
-          "structured output with thinking enabled is not supported by this "
-          "model; disable thinking (enable_thinking:false or "
-          "reasoning_effort:none)");
+    if (history->chat->policy->has_constrained_state) {
+      IREE_RETURN_IF_ERROR(loom_serve_text_chat_apply_constrained_state(
+          history->chat, history->chat->output.state,
+          /*is_initial_query=*/true));
+    } else {
+      history->chat->constrained.mode = LOOM_SERVE_TEXT_CONSTRAINED_CONTENT;
+      loom_serve_text_chat_output_t initial_output = {0};
+      IREE_RETURN_IF_ERROR(loom_serve_text_chat_output_next(
+          history->chat, iree_string_view_empty(),
+          LOOM_SERVE_TEXT_CHAT_OUTPUT_STREAMING, history->chat->host_allocator,
+          &initial_output));
+      history->chat->output.cursor = 0;
+      history->chat->output.state = history->chat->output.initial_state;
+      if (initial_output.kind == LOOM_SERVE_TEXT_CHAT_OUTPUT_REASONING) {
+        return iree_make_status(
+            IREE_STATUS_INVALID_ARGUMENT,
+            "structured output with thinking enabled is not supported by this "
+            "model; disable thinking (enable_thinking:false or "
+            "reasoning_effort:none)");
+      }
     }
   }
   return iree_ok_status();
@@ -1767,6 +2356,7 @@ iree_status_t loom_serve_text_chat_initialize(
 }
 
 void loom_serve_text_chat_deinitialize(loom_serve_text_chat_t* chat) {
+  iree_allocator_free(chat->host_allocator, chat->constrained.dynamic_mask);
   loom_serve_text_grammar_free(chat->grammar);
   iree_string_builder_deinitialize(&chat->projections.metadata);
   iree_allocator_free(chat->host_allocator, chat->images.values);
@@ -1776,6 +2366,57 @@ void loom_serve_text_chat_deinitialize(loom_serve_text_chat_t* chat) {
   iree_string_builder_deinitialize(&chat->output.content);
   iree_string_builder_deinitialize(&chat->prompt);
   memset(chat, 0, sizeof(*chat));
+}
+
+iree_status_t loom_serve_text_chat_compute_token_mask(
+    loom_serve_text_chat_t* chat, iree_string_view_t response,
+    const uint32_t** out_mask) {
+  *out_mask = NULL;
+  if (!chat->grammar ||
+      chat->constrained.mode == LOOM_SERVE_TEXT_CONSTRAINED_UNMASKED) {
+    return iree_ok_status();
+  }
+  if (chat->constrained.mode == LOOM_SERVE_TEXT_CONSTRAINED_CONTENT) {
+    *out_mask = loom_serve_text_grammar_compute_mask(chat->grammar);
+    return iree_ok_status();
+  }
+  const loom_serve_text_chat_policy_t* policy = chat->policy;
+  const loom_runtime_vocab_mask_cache_t* vocab_cache =
+      chat->constrained.vocab_cache;
+  if (!policy->constrained.supported || !vocab_cache ||
+      !chat->constrained.closing_delimiter_len) {
+    return iree_make_status(IREE_STATUS_INTERNAL,
+                            "reasoning mode missing closing delimiter");
+  }
+  const iree_string_view_t delim =
+      iree_make_string_view(chat->constrained.closing_delimiter,
+                            chat->constrained.closing_delimiter_len);
+  if (loom_serve_text_response_ends_after_delimiter(response, delim)) {
+    return iree_make_status(
+        IREE_STATUS_INTERNAL,
+        "source remained in reasoning mode after closing delimiter");
+  }
+  const iree_host_size_t mask_words =
+      ((iree_host_size_t)policy->constrained.model_vocab_size + 31u) / 32u;
+  const uint32_t* static_mask = NULL;
+  IREE_RETURN_IF_ERROR(loom_serve_text_delimiter_mask_cache_get(
+      policy->constrained.delimiter_cache, vocab_cache,
+      policy->constrained.model_vocab_size, policy->constrained.eos_token,
+      delim, &static_mask));
+  if (!chat->constrained.dynamic_mask) {
+    IREE_RETURN_IF_ERROR(iree_allocator_malloc(
+        chat->host_allocator, mask_words * sizeof(uint32_t),
+        (void**)&chat->constrained.dynamic_mask));
+  }
+  memcpy(chat->constrained.dynamic_mask, static_mask,
+         mask_words * sizeof(uint32_t));
+  loom_serve_text_grammar_patch_delimiter_mask(
+      vocab_cache, policy->constrained.model_vocab_size,
+      policy->constrained.eos_token, delim, response,
+      loom_serve_text_grammar_is_first_token(chat->grammar),
+      chat->constrained.dynamic_mask);
+  *out_mask = chat->constrained.dynamic_mask;
+  return iree_ok_status();
 }
 
 iree_status_t loom_serve_text_chat_output_next(
@@ -1827,12 +2468,21 @@ iree_status_t loom_serve_text_chat_output_next(
         text);
   }
   if (iree_status_is_ok(status)) {
+    const int64_t prev_state = chat->output.state;
     *out_output = (loom_serve_text_chat_output_t){
         .advanced = (uint64_t)end != chat->output.cursor,
         .kind = (loom_serve_text_chat_output_kind_t)kind,
         .text = text};
     chat->output.cursor = (iree_host_size_t)end;
     chat->output.state = values[3];
+    if (chat->grammar && policy->has_constrained_state &&
+        phase != LOOM_SERVE_TEXT_CHAT_OUTPUT_COMPLETE &&
+        values[3] != prev_state &&
+        chat->constrained.mode != LOOM_SERVE_TEXT_CONSTRAINED_UNMASKED &&
+        !loom_serve_text_grammar_entered_tool_call(chat->grammar)) {
+      status = loom_serve_text_chat_apply_constrained_state(
+          chat, values[3], /*is_initial_query=*/false);
+    }
   }
   iree_vm_variant_span_reset(iree_vm_variant_span_from_array(results));
   iree_vm_variant_span_reset(iree_vm_variant_span_from_array(arguments));

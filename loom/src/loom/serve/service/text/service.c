@@ -435,7 +435,7 @@ static iree_status_t loom_serve_text_prepare_ready(
     // ordinary decode avoids writing speculative KV beyond allocated capacity.
     const iree_host_size_t width = service->scheduling.draft_depth + 1;
     const bool verify =
-        session->request.chat.grammar == NULL &&
+        !loom_serve_text_chat_is_constrained(&session->request.chat) &&
         service->scheduling.draft_depth &&
         session->request.chat.max_tokens - session->request.output_count > 1 &&
         service->scheduling.context_capacity -
@@ -502,6 +502,23 @@ static iree_status_t loom_serve_text_try_submit_epoch(
   return iree_ok_status();
 }
 
+static void loom_serve_text_record_request_diagnostic(
+    loom_serve_text_service_t* service, uint64_t request,
+    const loom_service_telemetry_diagnostic_t* diagnostic);
+
+static void loom_serve_text_retire_session_step(
+    loom_serve_text_service_t* service, loom_serve_text_session_t* session) {
+  loom_serve_text_record_request_diagnostic(service, session->lifetime.serial,
+                                            &session->request.diagnostic);
+  loom_serve_text_record_request_diagnostic(
+      service, session->lifetime.serial,
+      &session->request.publication.diagnostic);
+  if (session->request.phase == LOOM_SERVE_TEXT_REQUEST_FINISHING) {
+    loom_serve_text_row_release_reservation(session->row);
+    service->pool.trim.pending = true;
+  }
+}
+
 static iree_status_t loom_serve_text_submit_epoch(
     loom_serve_text_service_t* service, const loom_serve_packing_plan_t* plan,
     const loom_serve_packed_span_t* scheduled, iree_host_size_t excluded,
@@ -524,11 +541,24 @@ static iree_status_t loom_serve_text_submit_epoch(
     const iree_host_size_t remaining_input =
         prefill ? session->request.input.count - session->request.input.offset
                 : 0;
-    const bool constrained = session->request.chat.grammar != NULL;
+    const bool constrained =
+        loom_serve_text_chat_is_constrained(&session->request.chat);
     const bool needs_mask =
         constrained && loom_serve_text_span_selects_output(
                            service->scheduling.model_mode, prefill,
                            scheduled[i].token_count, remaining_input);
+    const uint32_t* token_mask = NULL;
+    if (needs_mask) {
+      iree_status_t mask_status = loom_serve_text_chat_compute_token_mask(
+          &session->request.chat, iree_string_builder_view(&session->response),
+          &token_mask);
+      if (!iree_status_is_ok(mask_status)) {
+        iree_status_t fail_status =
+            loom_serve_text_session_fail(session, mask_status);
+        loom_serve_text_retire_session_step(service, session);
+        IREE_RETURN_AND_END_ZONE(z0, fail_status);
+      }
+    }
     rows[i] = (loom_serve_text_epoch_row_t){
         .input_tokens = prefill ? tokens + session->request.input.origin +
                                       session->request.input.offset
@@ -544,9 +574,7 @@ static iree_status_t loom_serve_text_submit_epoch(
         .position = loom_serve_text_row_position(session->row),
         .token = prefill ? 0 : loom_serve_text_row_token(session->row),
         .constrained = constrained,
-        .token_mask = needs_mask ? loom_serve_text_grammar_compute_mask(
-                                       session->request.chat.grammar)
-                                 : NULL,
+        .token_mask = token_mask,
     };
   }
   loom_serve_text_continuation_t continuation;
@@ -690,15 +718,7 @@ static void loom_serve_text_complete_output(
   for (iree_host_size_t i = 0; i < service->epoch.count; ++i) {
     loom_serve_text_session_t* session =
         service->sessions[service->epoch.spans[i].row_index];
-    loom_serve_text_record_request_diagnostic(service, session->lifetime.serial,
-                                              &session->request.diagnostic);
-    loom_serve_text_record_request_diagnostic(
-        service, session->lifetime.serial,
-        &session->request.publication.diagnostic);
-    if (session->request.phase == LOOM_SERVE_TEXT_REQUEST_FINISHING) {
-      loom_serve_text_row_release_reservation(session->row);
-      service->pool.trim.pending = true;
-    }
+    loom_serve_text_retire_session_step(service, session);
   }
   service->epoch.count = 0;
 }

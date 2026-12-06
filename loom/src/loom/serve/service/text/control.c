@@ -379,12 +379,12 @@ iree_status_t loom_serve_text_control_initialize(
     if (table_view.exact_predecoded && table_view.vocab_capacity &&
         table_view.vocab && source->eos_token >= 0 &&
         source->eos_token < control->model_vocab_size) {
-      control->chat_policy.constrained.supported = true;
-      control->chat_policy.constrained.tokenizer = source->tokenizer;
-      control->chat_policy.constrained.vocab_cache = NULL;
-      control->chat_policy.constrained.model_vocab_size =
-          control->model_vocab_size;
-      control->chat_policy.constrained.eos_token = source->eos_token;
+      // Pass NULL vocab_cache at load time so unconstrained deployments avoid
+      // building vocab_mask_cache eagerly; delimiter/tool_prefix masks are
+      // populated lazily on the first constrained request.
+      IREE_RETURN_IF_ERROR(loom_serve_text_chat_policy_bind_constrained(
+          &control->chat_policy, source->tokenizer, NULL,
+          control->model_vocab_size, source->eos_token, host_allocator));
     }
   }
   if (generates) {
