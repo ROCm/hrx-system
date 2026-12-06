@@ -993,7 +993,9 @@ static iree_status_t iree_hal_streaming_graph_exec_submit_blocks_locked(
 static iree_status_t iree_hal_streaming_graph_kernarg_slab_prepare_launch_locked(
     iree_hal_streaming_graph_kernarg_slab_t* slab,
     iree_hal_streaming_context_t* context,
-    iree_hal_buffer_binding_t* out_binding, uint32_t* out_slice_index) {
+    iree_hal_buffer_binding_t* out_binding, uint32_t* out_slice_index,
+    bool* out_needs_staged_copy) {
+  *out_needs_staged_copy = false;
   if (slab->dirty || slab->current_slice == UINT32_MAX) {
     const uint32_t slice_index = slab->next_slice;
     iree_hal_streaming_graph_kernarg_ring_slice_t* slice =
@@ -1016,14 +1018,20 @@ static iree_status_t iree_hal_streaming_graph_kernarg_slab_prepare_launch_locked
         (iree_host_size_t)slice_index * slab->slice_stride;
     memcpy(slab->ring_mapping.contents.data + slice_offset, slab->host_data,
            slab->byte_length);
-    if (!iree_all_bits_set(iree_hal_buffer_memory_type(slab->ring_buffer),
+    iree_hal_buffer_t* mapped_buffer =
+        slab->staging_buffer ? slab->staging_buffer : slab->ring_buffer;
+    if (!iree_all_bits_set(iree_hal_buffer_memory_type(mapped_buffer),
                            IREE_HAL_MEMORY_TYPE_HOST_COHERENT)) {
       IREE_RETURN_IF_ERROR(iree_hal_buffer_mapping_flush_range(
           &slab->ring_mapping, slice_offset, slab->byte_length));
     }
     slab->current_slice = slice_index;
     slab->next_slice = (slice_index + 1) % slab->ring_capacity;
-    slab->dirty = false;
+    if (slab->staging_buffer != NULL) {
+      *out_needs_staged_copy = true;
+    } else {
+      slab->dirty = false;
+    }
   }
   *out_slice_index = slab->current_slice;
   *out_binding = (iree_hal_buffer_binding_t){
@@ -1075,11 +1083,12 @@ iree_status_t iree_hal_streaming_graph_exec_launch(
   iree_hal_buffer_binding_table_t kernarg_binding_table =
       iree_hal_buffer_binding_table_empty();
   uint32_t published_kernarg_slice = UINT32_MAX;
+  bool kernarg_needs_staged_copy = false;
   if (exec->recording.kernarg_slab.byte_length > 0) {
     iree_status_t slab_status =
         iree_hal_streaming_graph_kernarg_slab_prepare_launch_locked(
             &exec->recording.kernarg_slab, exec->context, &kernarg_binding,
-            &published_kernarg_slice);
+            &published_kernarg_slice, &kernarg_needs_staged_copy);
     if (!iree_status_is_ok(slab_status)) {
       iree_slim_mutex_unlock(&exec->launch_mutex);
       IREE_TRACE_ZONE_END(z0);
@@ -1207,11 +1216,72 @@ iree_status_t iree_hal_streaming_graph_exec_launch(
         &submission);
   }
   bool retirement_failed = false;
+  iree_hal_semaphore_list_t block_wait_semaphores = wait_semaphores;
+  iree_hal_semaphore_t* copy_signal_semaphore = NULL;
+  uint64_t copy_signal_value = 0;
+  bool copy_submitted = false;
+  if (iree_status_is_ok(status) && kernarg_needs_staged_copy) {
+    iree_hal_streaming_graph_kernarg_slab_t* slab =
+        &exec->recording.kernarg_slab;
+    copy_signal_semaphore = slab->copy_semaphore;
+    copy_signal_value = ++slab->copy_value;
+    const iree_hal_semaphore_list_t copy_signals = {
+        .count = 1,
+        .semaphores = &copy_signal_semaphore,
+        .payload_values = &copy_signal_value,
+    };
+    const iree_hal_transfer_region_t copy_region = {
+        .row_length = kernarg_binding.length,
+        .row_count = 1,
+        .slice_count = 1,
+    };
+    const iree_hal_transfer_operation_t copy_op = {
+        .type = IREE_HAL_TRANSFER_OPERATION_TYPE_COPY,
+        .copy =
+            {
+                .source_buffer = slab->staging_buffer,
+                .source_offset = kernarg_binding.offset,
+                .target_buffer = slab->ring_buffer,
+                .target_offset = kernarg_binding.offset,
+                .region = &copy_region,
+                .flags = IREE_HAL_COPY_FLAG_NONE,
+            },
+    };
+    static const iree_hal_barrier_t copy_release = {
+        .source_stage_mask = IREE_HAL_EXECUTION_STAGE_TRANSFER,
+        .flags = IREE_HAL_BARRIER_FLAG_NONE,
+    };
+    static const iree_hal_barrier_list_t copy_after = {
+        .count = 1,
+        .values = &copy_release,
+    };
+    static const iree_hal_queue_barriers_t copy_barriers = {
+        .after = &copy_after,
+    };
+    status = iree_hal_queue_transfer(submission.queue, wait_semaphores,
+                                     copy_signals, 1, &copy_op, &copy_barriers);
+    if (iree_status_is_ok(status)) {
+      copy_submitted = true;
+      slab->dirty = false;
+      block_wait_semaphores = copy_signals;
+    }
+  }
   if (iree_status_is_ok(status)) {
     status = iree_hal_streaming_graph_exec_submit_blocks_locked(
         exec, stream, submission.queue, cooperative_queue, stream_wait_value,
-        wait_semaphores, submission.signals, kernarg_binding_table,
+        block_wait_semaphores, submission.signals, kernarg_binding_table,
         &dropped_graphs, &retirement_failed);
+    if (!iree_status_is_ok(status) && copy_submitted) {
+      iree_status_t flush_status = iree_hal_queue_flush(submission.queue);
+      iree_status_t wait_status = iree_hal_semaphore_wait(
+          copy_signal_semaphore, copy_signal_value, iree_infinite_timeout(),
+          IREE_ASYNC_WAIT_FLAG_NONE);
+      if (!iree_status_is_ok(flush_status) || !iree_status_is_ok(wait_status)) {
+        retirement_failed = true;
+      }
+      status = iree_status_join(status,
+                                iree_status_join(flush_status, wait_status));
+    }
   }
 
   if (retirement_failed && submission.completion) {

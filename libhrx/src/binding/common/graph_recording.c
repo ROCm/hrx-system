@@ -333,6 +333,13 @@ static void iree_hal_streaming_graph_kernarg_slab_deinitialize(
     iree_status_ignore(iree_hal_buffer_unmap_range(&slab->ring_mapping));
     memset(&slab->ring_mapping, 0, sizeof(slab->ring_mapping));
   }
+  iree_hal_semaphore_release(slab->copy_semaphore);
+  slab->copy_semaphore = NULL;
+  slab->copy_value = 0;
+  iree_hal_buffer_release(slab->staging_buffer);
+  slab->staging_buffer = NULL;
+  iree_hal_pool_release(slab->staging_pool);
+  slab->staging_pool = NULL;
   iree_hal_buffer_release(slab->ring_buffer);
   slab->ring_buffer = NULL;
   iree_hal_pool_release(slab->ring_pool);
@@ -453,30 +460,78 @@ static iree_status_t iree_hal_streaming_graph_recording_prepare_kernarg_slab(
 
   iree_hal_streaming_graph_kernarg_slab_t* slab =
       &compiler->recording->kernarg_slab;
-  // Prefer host-visible device-local memory (HBM over Large BAR on discrete
+  const iree_hal_pool_reservation_request_t ring_request =
+      iree_hal_make_pool_reservation_request(
+          (iree_device_size_t)slice_stride * ring_capacity, stride_alignment);
+
+  // Strategy 1: Host-visible device-local memory (Large BAR HBM on discrete
   // GPUs, unified RAM on APUs) so every kernel dispatch fetches kernargs at
-  // device-local latency instead of crossing PCIe on cache invalidation.
-  // Fall back to coherent host-local memory when device-local backing is not
-  // host-mappable.
-  const hrx_memory_type_t candidate_types[2] = {
+  // device-local latency with direct CPU writes and no copy step.
+  iree_status_t status = hrx_mem_pool_backing_retain_allocation_source(
+      device_entry->hrx_device,
       (hrx_memory_type_t)(IREE_HAL_MEMORY_TYPE_DEVICE_LOCAL |
                           IREE_HAL_MEMORY_TYPE_HOST_VISIBLE),
-      (hrx_memory_type_t)(IREE_HAL_MEMORY_TYPE_HOST_LOCAL |
-                          IREE_HAL_MEMORY_TYPE_DEVICE_VISIBLE),
-  };
-  iree_status_t status = iree_make_status(IREE_STATUS_UNAVAILABLE);
-  for (size_t attempt = 0; attempt < IREE_ARRAYSIZE(candidate_types);
-       ++attempt) {
+      HRX_BUFFER_USAGE_DEFAULT, &slab->ring_pool);
+  if (iree_status_is_ok(status)) {
+    status = iree_hal_pool_allocate_buffer(slab->ring_pool, ring_request,
+                                           iree_infinite_timeout(),
+                                           &slab->ring_buffer);
+  }
+  if (iree_status_is_ok(status)) {
+    status = iree_hal_buffer_map_range(
+        slab->ring_buffer, IREE_HAL_MAPPING_MODE_PERSISTENT,
+        IREE_HAL_MEMORY_ACCESS_WRITE, IREE_HAL_BUFFER_MAP_FLAG_MAY_ALIAS, 0,
+        IREE_HAL_WHOLE_BUFFER, &slab->ring_mapping);
+  }
+
+  // Strategy 2: On non-ReBAR discrete GPUs where DEVICE_LOCAL VRAM cannot be
+  // mapped directly by the CPU, keep the dispatch ring in fast DEVICE_LOCAL
+  // VRAM and stage dirty CPU updates through a host-mapped ring copied via a
+  // single GPU blit before launch. Clean replays incur zero copy overhead, and
+  // dirty launches avoid N per-dispatch PCIe kernarg round-trips.
+  if (!iree_status_is_ok(status) && slab->ring_buffer != NULL &&
+      compiler->params->context->queue != NULL) {
     iree_status_ignore(status);
     status = hrx_mem_pool_backing_retain_allocation_source(
-        device_entry->hrx_device, candidate_types[attempt],
+        device_entry->hrx_device,
+        (hrx_memory_type_t)(IREE_HAL_MEMORY_TYPE_HOST_LOCAL |
+                            IREE_HAL_MEMORY_TYPE_DEVICE_VISIBLE),
+        HRX_BUFFER_USAGE_DEFAULT, &slab->staging_pool);
+    if (iree_status_is_ok(status)) {
+      status = iree_hal_pool_allocate_buffer(slab->staging_pool, ring_request,
+                                             iree_infinite_timeout(),
+                                             &slab->staging_buffer);
+    }
+    if (iree_status_is_ok(status)) {
+      status = iree_hal_buffer_map_range(
+          slab->staging_buffer, IREE_HAL_MAPPING_MODE_PERSISTENT,
+          IREE_HAL_MEMORY_ACCESS_WRITE, IREE_HAL_BUFFER_MAP_FLAG_MAY_ALIAS, 0,
+          IREE_HAL_WHOLE_BUFFER, &slab->ring_mapping);
+    }
+    if (iree_status_is_ok(status)) {
+      const iree_hal_queue_family_t* family =
+          iree_hal_queue_family(compiler->params->context->queue);
+      status = iree_hal_semaphore_create(
+          iree_hal_queue_family_device(family),
+          iree_hal_make_queue_family_affinity(
+              iree_hal_queue_family_ordinal(family)),
+          /*initial_value=*/0, IREE_HAL_SEMAPHORE_FLAG_NONE,
+          &slab->copy_semaphore);
+    }
+  }
+
+  // Strategy 3: Fall back to a direct host-local, device-visible ring when
+  // device-local allocation or staged transfer setup is unavailable.
+  if (!iree_status_is_ok(status)) {
+    iree_status_ignore(status);
+    iree_hal_streaming_graph_kernarg_slab_deinitialize(slab);
+    status = hrx_mem_pool_backing_retain_allocation_source(
+        device_entry->hrx_device,
+        (hrx_memory_type_t)(IREE_HAL_MEMORY_TYPE_HOST_LOCAL |
+                            IREE_HAL_MEMORY_TYPE_DEVICE_VISIBLE),
         HRX_BUFFER_USAGE_DEFAULT, &slab->ring_pool);
     if (iree_status_is_ok(status)) {
-      const iree_hal_pool_reservation_request_t request =
-          iree_hal_make_pool_reservation_request(
-              (iree_device_size_t)slice_stride * ring_capacity,
-              stride_alignment);
-      status = iree_hal_pool_allocate_buffer(slab->ring_pool, request,
+      status = iree_hal_pool_allocate_buffer(slab->ring_pool, ring_request,
                                              iree_infinite_timeout(),
                                              &slab->ring_buffer);
     }
@@ -486,10 +541,9 @@ static iree_status_t iree_hal_streaming_graph_recording_prepare_kernarg_slab(
           IREE_HAL_MEMORY_ACCESS_WRITE, IREE_HAL_BUFFER_MAP_FLAG_MAY_ALIAS, 0,
           IREE_HAL_WHOLE_BUFFER, &slab->ring_mapping);
     }
-    if (iree_status_is_ok(status)) {
-      break;
+    if (!iree_status_is_ok(status)) {
+      iree_hal_streaming_graph_kernarg_slab_deinitialize(slab);
     }
-    iree_hal_streaming_graph_kernarg_slab_deinitialize(slab);
   }
   if (!iree_status_is_ok(status)) {
     // Fall back cleanly to direct arguments if host-mapped backing is

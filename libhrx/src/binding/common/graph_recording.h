@@ -160,9 +160,16 @@ typedef struct iree_hal_streaming_graph_kernarg_slab_t {
   uint8_t* host_data;
   // Retained allocation pool backing |ring_buffer|.
   iree_hal_pool_t* ring_pool;
-  // Device-visible, persistently host-mapped ring buffer.
+  // Device-local (or host-visible fallback) ring buffer bound by dispatches.
   iree_hal_buffer_t* ring_buffer;
-  // Persistent CPU mapping of |ring_buffer|.
+  // Optional host-mapped staging ring used when |ring_buffer| resides in
+  // non-host-visible DEVICE_LOCAL memory (e.g. non-ReBAR discrete GPUs).
+  iree_hal_pool_t* staging_pool;
+  iree_hal_buffer_t* staging_buffer;
+  // Internal timeline ordering staged kernarg copies before graph execution.
+  iree_hal_semaphore_t* copy_semaphore;
+  uint64_t copy_value;
+  // Persistent CPU mapping of |staging_buffer| if staged, else |ring_buffer|.
   iree_hal_buffer_mapping_t ring_mapping;
   // Per-slice retirement points (arena-owned, length |ring_capacity|).
   iree_hal_streaming_graph_kernarg_ring_slice_t* slices;
