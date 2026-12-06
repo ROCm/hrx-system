@@ -34,7 +34,13 @@ enum {
   TEXT_HOST_PROPOSAL_COUNTS = 11,
   // LE u32 count followed by four LE i32 stop IDs per first-plan ordinal.
   TEXT_HOST_VERIFICATION_STOPS = 12,
-  TEXT_HOST_BUFFER_COUNT = 13,
+  // LE i32 active mask row indices (-1 = unmasked), indexed by first-plan
+  // ordinal. Allocated 0 bytes when the source lacks masked encoding.
+  TEXT_HOST_MASK_SLOTS = 13,
+  // Packed LE u32 token bitmasks (span_capacity * mask_row_bytes bytes).
+  // Allocated 0 bytes when the source lacks masked encoding.
+  TEXT_HOST_MASKS = 14,
+  TEXT_HOST_BUFFER_COUNT = 15,
 };
 
 // Linked model-wide VM control and its borrowed native capabilities. The
@@ -53,6 +59,22 @@ typedef struct loom_serve_text_control_t {
   iree_vm_function_t epoch_step;
   // Semantic spans to packets and a source-owned view of exact upload ranges.
   iree_vm_function_t encode_epoch;
+  // Masked span encoding role when source_supports_masks is true.
+  iree_vm_function_t encode_epoch_masked;
+  // Source-declared logical vocabulary width (0 when masked encoding absent).
+  // When masked encoding is enabled, source->tokenizer vocab_capacity must be
+  // <= model_vocab_size. Host callers size token masks to
+  // ceil(model_vocab_size / 32) LE uint32_t words and TEXT_HOST_MASKS row
+  // stride is mask_row_bytes = align_up(ceil(model_vocab_size / 32) * 4, 256).
+  // Masked selection kernels signal empty mask support by publishing a token
+  // ID < 0 (such as -1) or >= model_vocab_size (such as INT32_MAX).
+  int32_t model_vocab_size;
+  // 256-byte-aligned stride per active mask row (0 when masked encoding
+  // absent).
+  iree_host_size_t mask_row_bytes;
+  // True when the compiled source exports encode_epoch_masked and
+  // model_vocab_size.
+  bool source_supports_masks;
   // Retired feedback to semantic row progress.
   iree_vm_function_t publish_epoch;
   // Number of bound publisher arguments. Released publishers lack the final

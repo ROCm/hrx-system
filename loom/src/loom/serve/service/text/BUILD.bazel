@@ -365,6 +365,7 @@ loom_cc_library(
     visibility = ["//loom/src/loom/serve:implementation"],
     deps = [
         ":capture",
+        ":epoch",
         ":epoch_upload",
         ":model",
         ":session",
