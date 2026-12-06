@@ -838,35 +838,114 @@ static iree_status_t iree_hal_streaming_graph_exec_submit_blocks_locked(
       values[i] = generation;
     }
   }
-  // Distribute concurrent workstream blocks across distinct provisioned queues
-  // starting at ordinal 1 (avoiding context->queue / ordinal 0 contention).
+  // Distribute concurrent workstream blocks across distinct queues matching
+  // the launch queue's priority, placement, features, and execution resources.
+  // Mixing priorities (e.g. a high-priority primary stream with a normal-
+  // priority pre-provisioned queue) starves the lower-priority workstream on
+  // hardware schedulers (such as CDNA4 HWS) and breaks fork/join overlap.
   iree_hal_queue_t* workstream_queues[HRX_GRAPH_MAX_WORKSTREAMS];
   workstream_queues[0] = queue;
   uint32_t workstream_queue_count = 1;
+  uint32_t required_workstreams = 1;
+  for (uint32_t i = 0; i < exec->recording.blocks.count; ++i) {
+    const hrx_graph_block_t* b = exec->recording.blocks.values[i];
+    if (b->type == HRX_GRAPH_BLOCK_TYPE_QUEUE_EXECUTE &&
+        (uint32_t)b->stream_index + 1 > required_workstreams) {
+      required_workstreams = (uint32_t)b->stream_index + 1;
+    }
+  }
+  if (required_workstreams > HRX_GRAPH_MAX_WORKSTREAMS) {
+    required_workstreams = HRX_GRAPH_MAX_WORKSTREAMS;
+  }
   const iree_hal_queue_family_t* family = iree_hal_queue_family(queue);
   const iree_hal_queue_family_spec_t* family_spec =
       family ? iree_hal_queue_family_spec(family) : NULL;
-  if (family_spec && family_spec->provisioned_queue_count > 1 &&
-      exec->context && exec->context->device) {
+  if (required_workstreams > 1 && family_spec && exec->context &&
+      exec->context->device) {
     const iree_hal_queue_family_ordinal_t family_ordinal =
         iree_hal_queue_family_ordinal(family);
+    const iree_hal_queue_priority_t priority = iree_hal_queue_priority(queue);
     const iree_hal_queue_feature_flags_t features =
         iree_hal_queue_features(queue);
     const iree_hal_queue_placement_t placement =
         iree_hal_queue_placement(queue);
+    const iree_hal_queue_execution_resource_list_t resources =
+        iree_hal_queue_execution_resources(queue);
     const uint32_t provisioned = (uint32_t)family_spec->provisioned_queue_count;
     for (uint32_t step = 0;
-         step < provisioned &&
-         workstream_queue_count < HRX_GRAPH_MAX_WORKSTREAMS;
+         step < provisioned && workstream_queue_count < required_workstreams;
          ++step) {
       const iree_hal_queue_ordinal_t ordinal = (1u + step) % provisioned;
       iree_hal_queue_t* candidate = iree_hal_device_queue(
           exec->context->device, family_ordinal, ordinal);
-      if (candidate && candidate != queue &&
-          iree_hal_queue_placement(candidate) == placement &&
-          iree_hal_queue_features(candidate) == features) {
+      if (!candidate || candidate == queue ||
+          iree_hal_queue_priority(candidate) != priority ||
+          iree_hal_queue_placement(candidate) != placement ||
+          iree_hal_queue_features(candidate) != features) {
+        continue;
+      }
+      const iree_hal_queue_execution_resource_list_t candidate_resources =
+          iree_hal_queue_execution_resources(candidate);
+      if (candidate_resources.count != resources.count ||
+          (resources.count &&
+           memcmp(candidate_resources.ordinals, resources.ordinals,
+                  resources.count * sizeof(*resources.ordinals)) != 0)) {
+        continue;
+      }
+      workstream_queues[workstream_queue_count++] = candidate;
+    }
+    if (workstream_queue_count < required_workstreams &&
+        iree_any_bit_set(family_spec->flags,
+                         IREE_HAL_QUEUE_FAMILY_SPEC_FLAG_DYNAMIC_ACQUISITION)) {
+      iree_hal_streaming_context_t* ctx = exec->context;
+      iree_slim_mutex_lock(&ctx->graph_workstream_queue_mutex);
+      for (uint32_t i = 0;
+           i < ctx->graph_workstream_queue_count &&
+           workstream_queue_count < required_workstreams;
+           ++i) {
+        iree_hal_queue_t* candidate = ctx->graph_workstream_queues[i];
+        if (!candidate || candidate == queue ||
+            iree_hal_queue_family(candidate) != family ||
+            iree_hal_queue_priority(candidate) != priority ||
+            iree_hal_queue_placement(candidate) != placement ||
+            iree_hal_queue_features(candidate) != features) {
+          continue;
+        }
+        const iree_hal_queue_execution_resource_list_t candidate_resources =
+            iree_hal_queue_execution_resources(candidate);
+        if (candidate_resources.count != resources.count ||
+            (resources.count &&
+             memcmp(candidate_resources.ordinals, resources.ordinals,
+                    resources.count * sizeof(*resources.ordinals)) != 0)) {
+          continue;
+        }
         workstream_queues[workstream_queue_count++] = candidate;
       }
+      while (workstream_queue_count < required_workstreams &&
+             ctx->graph_workstream_queue_count <
+                 IREE_ARRAYSIZE(ctx->graph_workstream_queues)) {
+        const iree_hal_queue_params_t params = {
+            .priority = priority,
+            .placement = placement,
+            .features = features,
+            .execution_resources = resources,
+        };
+        iree_hal_queue_t* acquired = NULL;
+        iree_status_t acquire_status =
+            iree_hal_queue_acquire(family, &params, &acquired);
+        if (!iree_status_is_ok(acquire_status)) {
+          iree_status_ignore(acquire_status);
+          break;
+        }
+        if (!acquired || acquired == queue) {
+          iree_hal_queue_release(acquired);
+          break;
+        }
+        ctx->graph_workstream_queues[ctx->graph_workstream_queue_count++] =
+            acquired;
+        workstream_queues[workstream_queue_count++] = acquired;
+      }
+      iree_slim_mutex_unlock(&ctx->graph_workstream_queue_mutex);
     }
   }
   // Recorded command buffers own their own memory visibility; pure dependency
