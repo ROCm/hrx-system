@@ -662,7 +662,11 @@ def _arithmetic_rule(
             descriptor=descriptor,
             operands={"value": value},
             results={"dst": result},
-            result_types={"dst": DescriptorResultType()},
+            result_types=(
+                {"dst": DescriptorResultType()}
+                if result.kind is SourceValueKind.TEMPORARY
+                else None
+            ),
             immediates=immediates,
         )
     )

@@ -199,7 +199,7 @@ low.kernel.def target<spirv.logical.core> abi_layout({signature = (buffer, buffe
   %15 = OpIMul.offset64 %13, %14
   %16 = OpPtrAccessChain.storage_buffer.f32.byte_offset %input, %15
   %value = OpLoad.storage_buffer.f32 %16
-  %product = OpGroupNonUniformFMul.inclusive_scan.f32 %value : reg<spirv.id>
+  %product = OpGroupNonUniformFMul.inclusive_scan.f32 %value
   %19 = OpConstant.offset64 0
   %20 = OpPtrAccessChain.storage_buffer.f32.byte_offset %output, %19
   OpStore.storage_buffer.f32 %20, %product

@@ -99,22 +99,32 @@ check.scenario @subgroup_integer_reduction_values {
 
 kernel.def @subgroup_float_reductions() {
   %unit = index.constant 1 : index
+  %groups = index.constant 2 : index
   %items = index.constant 64 : index
-  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%items, %unit, %unit) : index
+  kernel.launch.config workgroups(%groups, %unit, %unit) workgroup_size(%items, %unit, %unit) : index
 } launch(%input: buffer, %output: buffer) {
   %base = index.constant 0 : offset
+  %c0 = index.constant 0 : index
+  %c2 = index.constant 2 : index
   %lane = kernel.workitem.id<x> : index
+  %group = kernel.workgroup.id<x> : index
   %source = buffer.view %input[%base] : buffer -> view<64x4xf32>
   %destination = buffer.view %output[%base] : buffer -> view<4x64x4xf32>
   %values = vector.load %source[%lane, 0] : view<64x4xf32> -> vector<4xf32>
-  %sum = kernel.subgroup.reduce<addf> %values {cluster_size = 32} : vector<4xf32>
-  %product = kernel.subgroup.reduce<mulf> %values {cluster_size = 32} : vector<4xf32>
-  %minimum = kernel.subgroup.reduce<minnumf> %values {cluster_size = 32} : vector<4xf32>
-  %maximum = kernel.subgroup.reduce<maxnumf> %values {cluster_size = 32} : vector<4xf32>
-  vector.store %sum, %destination[0, %lane, 0] : vector<4xf32>, view<4x64x4xf32>
-  vector.store %product, %destination[1, %lane, 0] : vector<4xf32>, view<4x64x4xf32>
-  vector.store %minimum, %destination[2, %lane, 0] : vector<4xf32>, view<4x64x4xf32>
-  vector.store %maximum, %destination[3, %lane, 0] : vector<4xf32>, view<4x64x4xf32>
+  // Both branches publish through the same floating-point result types.
+  %first = index.cmp eq, %group, %c0 : index
+  %arithmetic, %extremum = scf.if %first -> (vector<4xf32>, vector<4xf32>) {
+    %sum = kernel.subgroup.reduce<addf> %values {cluster_size = 32} : vector<4xf32>
+    %minimum = kernel.subgroup.reduce<minnumf> %values {cluster_size = 32} : vector<4xf32>
+    scf.yield %sum, %minimum : vector<4xf32>, vector<4xf32>
+  } else {
+    %product = kernel.subgroup.reduce<mulf> %values {cluster_size = 32} : vector<4xf32>
+    %maximum = kernel.subgroup.reduce<maxnumf> %values {cluster_size = 32} : vector<4xf32>
+    scf.yield %product, %maximum : vector<4xf32>, vector<4xf32>
+  }
+  %extremum_plane = index.add %group, %c2 : index
+  vector.store %arithmetic, %destination[%group, %lane, 0] : vector<4xf32>, view<4x64x4xf32>
+  vector.store %extremum, %destination[%extremum_plane, %lane, 0] : vector<4xf32>, view<4x64x4xf32>
   kernel.return
 }
 
