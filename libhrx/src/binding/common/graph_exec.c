@@ -79,6 +79,19 @@ typedef struct iree_hal_streaming_graph_exec_t {
     bool requires_independent_queue;
   } last_launch;
 
+#define IREE_HAL_STREAMING_GRAPH_MULTI_WORKSTREAM_INFLIGHT_LIMIT 6
+
+  // Bounded in-flight launch ring for multi-workstream graphs (without host
+  // callbacks or child graphs) so cross-queue fork/join pipelines stay tightly
+  // coupled without building deep skewed AQL ring backlogs. Guarded by
+  // launch_mutex.
+  struct {
+    iree_hal_semaphore_t*
+        semaphores[IREE_HAL_STREAMING_GRAPH_MULTI_WORKSTREAM_INFLIGHT_LIMIT];
+    uint64_t values[IREE_HAL_STREAMING_GRAPH_MULTI_WORKSTREAM_INFLIGHT_LIMIT];
+    uint32_t next_slot;
+  } multi_workstream_inflight;
+
   // Immutable instantiation policy.
   unsigned long long flags;
 
@@ -143,6 +156,8 @@ iree_status_t iree_hal_streaming_graph_exec_create(
   exec->last_launch.semaphore = NULL;
   exec->last_launch.value = 0;
   exec->last_launch.requires_independent_queue = false;
+  memset(&exec->multi_workstream_inflight, 0,
+         sizeof(exec->multi_workstream_inflight));
   exec->flags = flags;
   exec->use_mutable_kernargs = false;
   iree_atomic_store(&exec->recording_dirty, 0, iree_memory_order_relaxed);
@@ -216,6 +231,11 @@ static void iree_hal_streaming_graph_exec_destroy(
   iree_hal_streaming_graph_recording_deinitialize(&exec->recording);
 
   iree_hal_semaphore_release(exec->last_launch.semaphore);
+  for (uint32_t i = 0;
+       i < IREE_HAL_STREAMING_GRAPH_MULTI_WORKSTREAM_INFLIGHT_LIMIT; ++i) {
+    iree_hal_semaphore_release(exec->multi_workstream_inflight.semaphores[i]);
+    exec->multi_workstream_inflight.semaphores[i] = NULL;
+  }
 
   iree_allocator_free(exec->host_allocator, exec->node_disabled_states);
   iree_allocator_free(exec->host_allocator, exec->node_mappings);
@@ -1121,6 +1141,22 @@ static iree_status_t iree_hal_streaming_graph_kernarg_slab_prepare_launch_locked
   return iree_ok_status();
 }
 
+static bool iree_hal_streaming_graph_exec_needs_inflight_cap(
+    const iree_hal_streaming_graph_recording_t* recording) {
+  bool has_multi_workstream = false;
+  for (uint32_t i = 0; i < recording->blocks.count; ++i) {
+    const hrx_graph_block_t* b = recording->blocks.values[i];
+    if (b->type == IREE_HAL_STREAMING_GRAPH_BLOCK_TYPE_QUEUE_HOST_CALL ||
+        b->type == IREE_HAL_STREAMING_GRAPH_BLOCK_TYPE_CHILD_GRAPH) {
+      return false;
+    }
+    if (b->type == HRX_GRAPH_BLOCK_TYPE_QUEUE_EXECUTE && b->stream_index > 0) {
+      has_multi_workstream = true;
+    }
+  }
+  return has_multi_workstream;
+}
+
 iree_status_t iree_hal_streaming_graph_exec_launch(
     iree_hal_streaming_graph_exec_t* exec, iree_hal_streaming_stream_t* stream,
     iree_hal_streaming_graph_exec_launch_result_t* out_result) {
@@ -1156,6 +1192,30 @@ iree_status_t iree_hal_streaming_graph_exec_launch(
     iree_slim_mutex_unlock(&exec->launch_mutex);
     IREE_TRACE_ZONE_END(z0);
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT);
+  }
+
+  const bool cap_multi_workstream_inflight =
+      iree_hal_streaming_graph_exec_needs_inflight_cap(&exec->recording);
+  if (cap_multi_workstream_inflight) {
+    const uint32_t slot = exec->multi_workstream_inflight.next_slot;
+    iree_hal_semaphore_t* prev_sem =
+        exec->multi_workstream_inflight.semaphores[slot];
+    const uint64_t prev_val = exec->multi_workstream_inflight.values[slot];
+    if (prev_sem) {
+      uint64_t current_val = 0;
+      iree_status_t wait_status =
+          iree_hal_semaphore_query(prev_sem, &current_val);
+      if (iree_status_is_ok(wait_status) && current_val < prev_val) {
+        wait_status = iree_hal_semaphore_wait(
+            prev_sem, prev_val, iree_infinite_timeout(),
+            iree_hal_streaming_context_wait_flags(exec->context));
+      }
+      if (!iree_status_is_ok(wait_status)) {
+        iree_slim_mutex_unlock(&exec->launch_mutex);
+        IREE_TRACE_ZONE_END(z0);
+        return wait_status;
+      }
+    }
   }
 
   iree_hal_buffer_binding_t kernarg_binding = {0};
@@ -1393,6 +1453,21 @@ iree_status_t iree_hal_streaming_graph_exec_launch(
     exec->last_launch.value = stream_signal_value;
     exec->last_launch.requires_independent_queue =
         submission.queue != stream->context->queue;
+    if (cap_multi_workstream_inflight) {
+      const uint32_t slot = exec->multi_workstream_inflight.next_slot;
+      if (exec->multi_workstream_inflight.semaphores[slot] !=
+          stream->timeline_semaphore) {
+        iree_hal_semaphore_retain(stream->timeline_semaphore);
+        iree_hal_semaphore_release(
+            exec->multi_workstream_inflight.semaphores[slot]);
+        exec->multi_workstream_inflight.semaphores[slot] =
+            stream->timeline_semaphore;
+      }
+      exec->multi_workstream_inflight.values[slot] = stream_signal_value;
+      exec->multi_workstream_inflight.next_slot =
+          (slot + 1) %
+          IREE_HAL_STREAMING_GRAPH_MULTI_WORKSTREAM_INFLIGHT_LIMIT;
+    }
   }
 
   iree_slim_mutex_unlock(&stream->mutex);
