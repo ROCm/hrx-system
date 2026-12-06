@@ -475,13 +475,51 @@ TEST_F(TextConstrainedServiceTest,
 
   for (
       const char* bad_body : {
-          R"({"model":"fixture-text","response_format":{"type":"json_schema","json_schema":{"name":"s","schema":{"type":"object"}}},"messages":[{"role":"user","content":"a"}]})",
+          R"({"model":"fixture-text","response_format":{"type":"json_schema","json_schema":{"name":"bad name","schema":{"type":"object"}}},"messages":[{"role":"user","content":"a"}]})",
+          R"({"model":"fixture-text","response_format":{"type":"json_schema","json_schema":{"name":"s","schema":false}},"messages":[{"role":"user","content":"a"}]})",
           R"({"model":"fixture-text","stop":["}"],"response_format":{"type":"json_object"},"messages":[{"role":"user","content":"a"}]})",
           R"({"model":"fixture-text","tools":[{"type":"function","function":{"name":"f"}}],"response_format":{"type":"json_object"},"messages":[{"role":"user","content":"a"}]})",
       }) {
     const auto bad_resp = Read(Send(bad_body));
     EXPECT_EQ(bad_resp.find("HTTP/1.1 400"), 0u) << bad_resp;
   }
+}
+
+TEST_F(TextConstrainedServiceTest,
+       JsonSchemaStreamingNonStreamingAndCompileCap400) {
+  // Use 4 tokens (0..3) matching fixture/text logit columns: "b" for prompt,
+  // "{\"a\":1" and "}" for non-trivial strict schema output, and "#" for EOS.
+  AllocateWithTokenizerJson(R"({
+    "added_tokens":[{"id":3,"content":"#","special":true,"single_word":false,"lstrip":false,"rstrip":false,"normalized":false}],
+    "decoder":{"type":"ByteFallback"},
+    "model":{"type":"BPE","vocab":{"b":0,"{\"a\":1":1,"}":2,"#":3},"merges":[]}
+  })");
+  ASSERT_NO_FATAL_FAILURE(Start(3));
+
+  for (bool streaming : {false, true}) {
+    SCOPED_TRACE(streaming);
+    const std::string body =
+        std::string(R"({"model":"fixture-text","stream":)") +
+        (streaming ? "true" : "false") +
+        R"(,"max_tokens":16,"response_format":{"type":"json_schema","json_schema":{"name":"kv","strict":true,"schema":{"type":"object","properties":{"a":{"type":"integer","minimum":1,"maximum":1}},"required":["a"],"additionalProperties":false}}},"messages":[{"role":"user","content":"b"}]})";
+    const auto resp = Read(Send(body));
+    ASSERT_EQ(resp.find("HTTP/1.1 200"), 0u) << resp;
+    EXPECT_NE(resp.find(R"("finish_reason":"stop")"), std::string::npos)
+        << resp;
+    if (streaming) {
+      EXPECT_EQ(StreamContent(resp), "{\"a\":1}");
+    } else {
+      EXPECT_NE(resp.find(R"("content":"{\"a\":1}")"), std::string::npos)
+          << resp;
+    }
+  }
+
+  const std::string cap_pad(66000, ' ');
+  const std::string cap_body =
+      R"({"model":"fixture-text","messages":[{"role":"user","content":"b"}],"response_format":{"type":"json_schema","json_schema":{"name":"cap","schema":{"type":"object",)" +
+      cap_pad + R"("additionalProperties":false}}}})";
+  const auto cap_resp = Read(Send(cap_body));
+  EXPECT_EQ(cap_resp.find("HTTP/1.1 400"), 0u) << cap_resp;
 }
 
 TEST_F(TextConstrainedServiceTest,

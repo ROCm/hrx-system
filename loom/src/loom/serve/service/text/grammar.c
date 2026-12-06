@@ -154,3 +154,34 @@ iree_status_t loom_serve_text_grammar_advance_bytes(
   grammar->is_first_token = false;
   return iree_ok_status();
 }
+
+void loom_grammar_patch_first_tokens(const loom_serve_text_grammar_t* base,
+                                     loom_grammar_token_accept_fn_t accepts,
+                                     const void* state, uint32_t* out_mask) {
+  const loom_runtime_vocab_mask_cache_t* cache = base->vocab_cache;
+  if (!cache->position_sensitive) {
+    return;
+  }
+  const uint32_t vocab_limit =
+      (uint32_t)(cache->vocab_capacity <
+                         (iree_host_size_t)base->model_vocab_size
+                     ? cache->vocab_capacity
+                     : (iree_host_size_t)base->model_vocab_size);
+  const uint32_t* diff_ids = cache->first_token_diff_ids;
+  const iree_host_size_t diff_count = cache->first_token_diff_count;
+  for (iree_host_size_t k = 0; k < diff_count; ++k) {
+    const uint32_t id = diff_ids[k];
+    if (id >= vocab_limit ||
+        loom_runtime_vocab_mask_cache_is_byte_token(cache, id)) {
+      continue;
+    }
+    const iree_string_view_t first =
+        iree_tokenizer_vocab_table_first_token_text(cache->tokenizer,
+                                                    (int32_t)id);
+    if (accepts(state, (const uint8_t*)first.data, first.size, false)) {
+      loom_grammar_set_bit(out_mask, id);
+    } else {
+      loom_grammar_clear_bit(out_mask, id);
+    }
+  }
+}

@@ -66,6 +66,8 @@ typedef struct loom_vocab_token_class_t {
   bool string_safe_utf8;
   uint32_t ws_bytes;
   uint32_t ascii_digits;
+  uint32_t string_cp_len;
+  uint32_t needed_cp;
   loom_vocab_ws_bucket_t ws_bucket;
   uint8_t ws_kind;
   uint8_t ws_follow_byte;
@@ -84,6 +86,7 @@ static loom_vocab_token_class_t loom_vocab_classify_token(
   uint8_t utf8 = LOOM_JSON_UTF8_ACCEPT;
   uint32_t ws_bytes = 0;
   uint32_t ascii_digits = 0;
+  uint32_t safe_cp = 0;
 
   for (iree_host_size_t i = 0; i < length; ++i) {
     const uint8_t b = bytes[i];
@@ -94,6 +97,9 @@ static loom_vocab_token_class_t loom_vocab_classify_token(
       ++ascii_digits;
     }
     if (safe_utf8) {
+      if ((b & 0xC0u) != 0x80u) {
+        ++safe_cp;
+      }
       if (b < 0x20u || b == '"' || b == '\\') {
         safe_utf8 = false;
       } else {
@@ -144,6 +150,8 @@ static loom_vocab_token_class_t loom_vocab_classify_token(
   }
 
   if (safe_utf8) {
+    cls.string_cp_len = safe_cp;
+    cls.needed_cp = safe_cp;
     return cls;
   }
 
@@ -152,8 +160,11 @@ static loom_vocab_token_class_t loom_vocab_classify_token(
   loom_json_string_dfa_state_t str = {.mode = LOOM_JSON_STR_DFA_BODY,
                                       .utf8_state = LOOM_JSON_UTF8_ACCEPT};
   iree_host_size_t quote_end = 0;
+  uint32_t completed_cp = 0;
   bool hit_quote = false;
   for (iree_host_size_t i = 0; i < length; ++i) {
+    const uint8_t prev_mode = str.mode;
+    const uint8_t prev_utf8 = str.utf8_state;
     if (!loom_json_string_dfa_step(&str, bytes[i])) {
       return cls;
     }
@@ -162,14 +173,29 @@ static loom_vocab_token_class_t loom_vocab_classify_token(
       quote_end = i + 1;
       break;
     }
+    if ((prev_utf8 != LOOM_JSON_UTF8_ACCEPT &&
+         str.utf8_state == LOOM_JSON_UTF8_ACCEPT) ||
+        (prev_utf8 == LOOM_JSON_UTF8_ACCEPT &&
+         str.utf8_state == LOOM_JSON_UTF8_ACCEPT &&
+         str.mode == LOOM_JSON_STR_DFA_BODY &&
+         (prev_mode == LOOM_JSON_STR_DFA_BODY ||
+          prev_mode == LOOM_JSON_STR_DFA_ESCAPE ||
+          prev_mode == LOOM_JSON_STR_DFA_U4))) {
+      ++completed_cp;
+    }
   }
+  cls.string_cp_len = completed_cp;
   if (!hit_quote) {
     if (str.utf8_state != LOOM_JSON_UTF8_ACCEPT && !is_byte_token) {
       return cls;
     }
+    const bool has_pending = (str.mode != LOOM_JSON_STR_DFA_BODY ||
+                              str.utf8_state != LOOM_JSON_UTF8_ACCEPT);
+    cls.needed_cp = completed_cp + (has_pending ? 1u : 0u);
     cls.boundary_kind = LOOM_VOCAB_BOUNDARY_STAY;
     return cls;
   }
+  cls.needed_cp = completed_cp;
   if (quote_end == length) {
     cls.boundary_kind = LOOM_VOCAB_BOUNDARY_CLOSE_EXACT;
     return cls;
@@ -246,6 +272,7 @@ iree_status_t loom_runtime_vocab_mask_cache_create(
   iree_host_size_t first_diff_count = 0;
   uint32_t max_ws_bytes = 0;
   uint32_t max_digits = 0;
+  uint32_t max_cp = 0;
 
   // Pass 1: count CSR bucket sizes, ws sub-buckets, boundaries, and pos-0
   // diffs.
@@ -282,6 +309,11 @@ iree_status_t loom_runtime_vocab_mask_cache_create(
     if (cls.ascii_digits > max_digits) {
       max_digits = cls.ascii_digits;
     }
+    if ((cls.string_safe_utf8 ||
+         cls.boundary_kind != LOOM_VOCAB_BOUNDARY_NONE) &&
+        cls.needed_cp > max_cp) {
+      max_cp = cls.needed_cp;
+    }
     if (cls.ws_bucket == LOOM_VOCAB_WS_PURE) {
       ++ws_pure_count;
     } else if (cls.ws_bucket == LOOM_VOCAB_WS_LEAD) {
@@ -308,6 +340,7 @@ iree_status_t loom_runtime_vocab_mask_cache_create(
 
   cache->max_ws_bytes_in_token = max_ws_bytes;
   cache->max_ascii_digits_in_token = max_digits;
+  cache->max_token_codepoints = max_cp;
   cache->bucket_token_count = eligible_count;
   cache->ws_pure_count = ws_pure_count;
   cache->ws_lead_token_count = ws_lead_count;
@@ -321,6 +354,7 @@ iree_status_t loom_runtime_vocab_mask_cache_create(
   iree_host_size_t off_buckets = 0, off_ws_pure_ids = 0, off_ws_lead_ids = 0;
   iree_host_size_t off_stay = 0, off_colon = 0, off_ws = 0, off_other = 0;
   iree_host_size_t off_diffs = 0, off_ws_pure_kinds = 0, off_ws_lead_kinds = 0;
+  iree_host_size_t off_cp_len = 0;
   iree_host_size_t slab_bytes = 0;
   iree_status_t status = IREE_STRUCT_LAYOUT(
       0, &slab_bytes, IREE_STRUCT_FIELD(vocab_words, uint32_t, &off_utf8),
@@ -339,7 +373,8 @@ iree_status_t loom_runtime_vocab_mask_cache_create(
                         &off_other),
       IREE_STRUCT_FIELD(first_diff_count, uint32_t, &off_diffs),
       IREE_STRUCT_FIELD(ws_pure_count, uint8_t, &off_ws_pure_kinds),
-      IREE_STRUCT_FIELD(ws_lead_count, uint8_t, &off_ws_lead_kinds));
+      IREE_STRUCT_FIELD(ws_lead_count, uint8_t, &off_ws_lead_kinds),
+      IREE_STRUCT_FIELD(vocab_capacity, uint8_t, &off_cp_len));
   uint8_t* slab = NULL;
   if (iree_status_is_ok(status) && slab_bytes) {
     status = iree_allocator_malloc(host_allocator, slab_bytes, (void**)&slab);
@@ -353,6 +388,7 @@ iree_status_t loom_runtime_vocab_mask_cache_create(
   cache->slab = slab;
   cache->mask_string_safe_utf8 = (uint32_t*)(slab + off_utf8);
   cache->mask_string_close_exact = (uint32_t*)(slab + off_close);
+  cache->string_cp_len = (uint8_t*)(slab + off_cp_len);
   cache->excluded_bitmap = (uint32_t*)(slab + off_excl);
   cache->byte_token_bitmap = (uint32_t*)(slab + off_byte);
   cache->bucket_token_ids =
@@ -438,6 +474,8 @@ iree_status_t loom_runtime_vocab_mask_cache_create(
         loom_vocab_classify_token(bytes, length, is_byte);
     if (cls.string_safe_utf8) {
       loom_vocab_set_bit(cache->mask_string_safe_utf8, id);
+      cache->string_cp_len[id] =
+          (cls.string_cp_len >= 255u) ? 255u : (uint8_t)cls.string_cp_len;
     }
     if (cls.ws_bucket == LOOM_VOCAB_WS_PURE) {
       cache->ws_pure_token_ids[ws_pure_write] = (uint32_t)id;
@@ -454,6 +492,8 @@ iree_status_t loom_runtime_vocab_mask_cache_create(
         break;
       case LOOM_VOCAB_BOUNDARY_CLOSE_EXACT:
         loom_vocab_set_bit(cache->mask_string_close_exact, id);
+        cache->string_cp_len[id] =
+            (cls.string_cp_len >= 255u) ? 255u : (uint8_t)cls.string_cp_len;
         break;
       case LOOM_VOCAB_BOUNDARY_CLOSE_COLON:
         cache->string_close_colon[colon_write++] =
@@ -512,6 +552,7 @@ iree_host_size_t loom_runtime_vocab_mask_cache_memory_bytes(
               cache->string_close_other_count) *
              sizeof(loom_runtime_vocab_boundary_token_t);
     bytes += cache->first_token_diff_count * sizeof(uint32_t);
+    bytes += cache->vocab_capacity * sizeof(uint8_t);
   }
   return bytes;
 }

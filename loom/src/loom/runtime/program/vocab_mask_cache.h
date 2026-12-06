@@ -49,9 +49,11 @@ typedef struct loom_runtime_vocab_mask_cache_t {
   // Total tokenizer vocabulary slots and ceiling word count.
   iree_host_size_t vocab_capacity;
   iree_host_size_t vocab_words;
-  // Maximum total [ \t\n] bytes or ASCII digits across any eligible token.
+  // Maximum total [ \t\n] bytes, ASCII digits, or JSON string codepoints
+  // across any eligible token.
   uint32_t max_ws_bytes_in_token;
   uint32_t max_ascii_digits_in_token;
+  uint32_t max_token_codepoints;
   // Number of tokens whose position-0 form differs from their ordinary form.
   iree_host_size_t first_token_diff_count;
   // Number of ordinary non-special tokens in CSR first_byte_buckets.
@@ -84,6 +86,9 @@ typedef struct loom_runtime_vocab_mask_cache_t {
   // Non-empty tokens whose valid string prefix ends cleanly on '"' with 0
   // trailing bytes (e.g., "\"" or "foo\"").
   uint32_t* mask_string_close_exact;
+  // Decoded JSON content codepoint length (0..254, or 255 if >= 255) for
+  // tokens in mask_string_safe_utf8 and mask_string_close_exact.
+  uint8_t* string_cp_len;
   // Tokens excluded from all normal steps (SPECIAL | UNUSED).
   uint32_t* excluded_bitmap;
   // Tokens routed through the UTF-8 byte accumulator (ByteFallback/ByteLevel).

@@ -928,6 +928,90 @@ TEST(GrammarJsonObjectTest, RealTokenizerDifferentialFastPathWhenConfigured) {
           << "vocab id=" << id << " prefix=" << prefix;
     }
   }
+
+  // Also verify 64-way json_schema DFA string unions (both pure-DFA suffix
+  // union and mixed pattern + date-time + bounded-string union, cold and warm)
+  // across the full 248k tokenizer against accepts_bytes.
+  auto make_suffix_schema64 = []() {
+    std::string branches;
+    for (int i = 0; i < 64; ++i) {
+      if (i) {
+        branches += ",";
+      }
+      char buf[16];
+      std::snprintf(buf, sizeof(buf), "%02d", i);
+      branches +=
+          R"({"type":"string","pattern":".*-s)" + std::string(buf) + R"($"})";
+    }
+    return R"({"type":"object","properties":{"v":{"anyOf":[)" + branches +
+           R"(]}},"required":["v"],"additionalProperties":false})";
+  };
+  auto make_mixed_schema64 = []() {
+    std::string branches =
+        R"({"type":"string","format":"date-time"},{"type":"string","minLength":2,"maxLength":6})";
+    for (int i = 0; i < 62; ++i) {
+      char buf[16];
+      std::snprintf(buf, sizeof(buf), "%02d", i);
+      branches += R"(,{"type":"string","pattern":"^[a-z])" + std::string(buf) +
+                  R"(-[a-z0-9]{1,8}$"})";
+    }
+    return R"({"type":"object","properties":{"v":{"anyOf":[)" + branches +
+           R"(]}},"required":["v"],"additionalProperties":false})";
+  };
+  struct SchemaDiffCase {
+    std::string name;
+    std::string schema;
+    std::vector<std::string> prefixes;
+  };
+  const std::vector<SchemaDiffCase> schema_cases = {
+      {"suffix64",
+       make_suffix_schema64(),
+       {R"({"v":"hello )", R"({"v":"ok-s07)"}},
+      {"mixed64", make_mixed_schema64(), {R"({"v":")", R"({"v":"a12-)"}},
+  };
+  const size_t mask_words = (static_cast<size_t>(vocab_size) + 31u) / 32u;
+  for (const auto& sc : schema_cases) {
+    for (const std::string& prefix : sc.prefixes) {
+      SCOPED_TRACE(sc.name + " @ " + prefix);
+      loom_serve_text_grammar_t* raw = nullptr;
+      bool cap_exceeded = false;
+      IREE_ASSERT_OK(loom_serve_text_grammar_create_json_schema(
+          c, vocab_size, eos_id,
+          iree_make_string_view(sc.schema.data(), sc.schema.size()), true,
+          iree_allocator_system(), &cap_exceeded, &raw));
+      ASSERT_FALSE(cap_exceeded);
+      GrammarPtr g(raw);
+      IREE_ASSERT_OK(loom_serve_text_grammar_advance_bytes(
+          g.get(), iree_make_string_view(prefix.data(), prefix.size()), false));
+      const uint32_t* cold_ptr = loom_serve_text_grammar_compute_mask(g.get());
+      std::vector<uint32_t> cold_mask(cold_ptr, cold_ptr + mask_words);
+      const uint32_t* warm_ptr = loom_serve_text_grammar_compute_mask(g.get());
+      for (size_t w = 0; w < mask_words; ++w) {
+        ASSERT_EQ(cold_mask[w], warm_ptr[w]) << "word=" << w;
+      }
+      for (int32_t id = 0; id < vocab_size; ++id) {
+        if (id == eos_id) {
+          EXPECT_EQ(MaskBit(cold_mask.data(), id),
+                    loom_serve_text_grammar_allows_eos(g.get()));
+          continue;
+        }
+        if (c->excluded_bitmap[id >> 5] & (1u << (id & 31))) {
+          EXPECT_FALSE(MaskBit(cold_mask.data(), id));
+          continue;
+        }
+        const bool is_byte = loom_runtime_vocab_mask_cache_is_byte_token(c, id);
+        const uint32_t begin = c->offsets[id];
+        const uint32_t end = c->offsets[id + 1];
+        const iree_string_view_t decoded = iree_make_string_view(
+            reinterpret_cast<const char*>(c->data + begin), end - begin);
+        const bool expected =
+            decoded.size > 0 &&
+            loom_serve_text_grammar_accepts_bytes(g.get(), decoded, is_byte);
+        ASSERT_EQ(MaskBit(cold_mask.data(), id), expected)
+            << "vocab id=" << id << " case=" << sc.name << " prefix=" << prefix;
+      }
+    }
+  }
 }
 
 }  // namespace

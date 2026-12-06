@@ -15,10 +15,12 @@
 
 // Target host mask-computation latency envelope (single-row 248k ByteLevel
 // tokenizer under -c opt, without wall-clock CI gates on shared runners):
-//   - Warm 16-slot LRU memo hit:       < 1 us
-//   - Free string-body fast path:      < 35 us
-//   - Object key-string fast path:     < 35 us
-//   - Cold structural step:            < 500 us
+//   - Warm 16-slot LRU memo hit (1 / 64 threads): < 1 us / < 6 us
+//   - Free / single-DFA string fast path:         < 100 us
+//   - 3-way mixed string-union cold step:         < 1.2 ms
+//   - 64-way string-union cold step (248k):       < 15 ms
+//   - Object key-string / structural fast step:   < 50 us
+//   - Cold general structural step:               < 500 us
 // Measured values are reported per-PR against Qwen3.8-27B (248,044 vocab).
 
 #include "benchmark/benchmark.h"
@@ -300,6 +302,201 @@ void BM_JsonObjectBatch8RowsStructural248k(benchmark::State& state) {
   ReportPercentiles(state, samples_us, env);
 }
 
+void BM_JsonSchemaObjectStep248k(benchmark::State& state) {
+  const auto& env = GlobalEnv();
+  const iree_string_view_t kSchema = IREE_SV(
+      R"({"type":"object","properties":{"id":{"type":"integer","minimum":1,"maximum":99999},"name":{"type":"string","minLength":1,"maxLength":64},"tags":{"type":"array","items":{"type":"string"}}},"required":["id","name"],"additionalProperties":false})");
+  std::vector<double> samples_us;
+  samples_us.reserve(128);
+  for (auto _ : state) {
+    state.PauseTiming();
+    loom_serve_text_grammar_t* g = nullptr;
+    bool cap_exceeded = false;
+    IREE_CHECK_OK(loom_serve_text_grammar_create_json_schema(
+        env.cache, env.vocab_size, env.eos_token, kSchema, true,
+        iree_allocator_system(), &cap_exceeded, &g));
+    IREE_CHECK_OK(loom_serve_text_grammar_advance_bytes(
+        g, IREE_SV("{\"id\":42,"), false));
+    state.ResumeTiming();
+
+    const auto s0 = std::chrono::steady_clock::now();
+    const uint32_t* mask = loom_serve_text_grammar_compute_mask(g);
+    benchmark::DoNotOptimize(mask);
+    const auto s1 = std::chrono::steady_clock::now();
+    samples_us.push_back(
+        std::chrono::duration<double, std::micro>(s1 - s0).count());
+
+    state.PauseTiming();
+    loom_serve_text_grammar_free(g);
+    state.ResumeTiming();
+  }
+  ReportPercentiles(state, samples_us, env);
+}
+
+void BM_JsonSchemaFreeString248k(benchmark::State& state) {
+  const auto& env = GlobalEnv();
+  const iree_string_view_t kSchema = IREE_SV(
+      R"({"type":"object","properties":{"text":{"type":"string"}},"required":["text"],"additionalProperties":false})");
+  std::vector<double> samples_us;
+  samples_us.reserve(128);
+  for (auto _ : state) {
+    state.PauseTiming();
+    loom_serve_text_grammar_t* g = nullptr;
+    bool cap_exceeded = false;
+    IREE_CHECK_OK(loom_serve_text_grammar_create_json_schema(
+        env.cache, env.vocab_size, env.eos_token, kSchema, true,
+        iree_allocator_system(), &cap_exceeded, &g));
+    IREE_CHECK_OK(loom_serve_text_grammar_advance_bytes(
+        g, IREE_SV("{\"text\":\"prefix"), false));
+    state.ResumeTiming();
+
+    const auto s0 = std::chrono::steady_clock::now();
+    const uint32_t* mask = loom_serve_text_grammar_compute_mask(g);
+    benchmark::DoNotOptimize(mask);
+    const auto s1 = std::chrono::steady_clock::now();
+    samples_us.push_back(
+        std::chrono::duration<double, std::micro>(s1 - s0).count());
+
+    state.PauseTiming();
+    loom_serve_text_grammar_free(g);
+    state.ResumeTiming();
+  }
+  ReportPercentiles(state, samples_us, env);
+}
+
+void RunColdJsonSchemaPrefix(benchmark::State& state,
+                             iree_string_view_t schema_json,
+                             iree_string_view_t prefix) {
+  const auto& env = GlobalEnv();
+  std::vector<double> samples_us;
+  samples_us.reserve(128);
+  for (auto _ : state) {
+    state.PauseTiming();
+    loom_serve_text_grammar_t* g = nullptr;
+    bool cap_exceeded = false;
+    IREE_CHECK_OK(loom_serve_text_grammar_create_json_schema(
+        env.cache, env.vocab_size, env.eos_token, schema_json, true,
+        iree_allocator_system(), &cap_exceeded, &g));
+    IREE_CHECK_OK(loom_serve_text_grammar_advance_bytes(g, prefix, false));
+    state.ResumeTiming();
+
+    const auto s0 = std::chrono::steady_clock::now();
+    const uint32_t* mask = loom_serve_text_grammar_compute_mask(g);
+    benchmark::DoNotOptimize(mask);
+    const auto s1 = std::chrono::steady_clock::now();
+    samples_us.push_back(
+        std::chrono::duration<double, std::micro>(s1 - s0).count());
+
+    state.PauseTiming();
+    loom_serve_text_grammar_free(g);
+    state.ResumeTiming();
+  }
+  ReportPercentiles(state, samples_us, env);
+}
+
+void BM_JsonSchemaBoundedString248k(benchmark::State& state) {
+  RunColdJsonSchemaPrefix(
+      state,
+      IREE_SV(
+          R"({"type":"object","properties":{"text":{"type":"string","minLength":2,"maxLength":64}},"required":["text"],"additionalProperties":false})"),
+      IREE_SV("{\"text\":\"prefix"));
+}
+
+void BM_JsonSchemaDateTimeFormat248k(benchmark::State& state) {
+  RunColdJsonSchemaPrefix(
+      state,
+      IREE_SV(
+          R"({"type":"object","properties":{"ts":{"type":"string","format":"date-time"}},"required":["ts"],"additionalProperties":false})"),
+      IREE_SV("{\"ts\":\"2024-02-29"));
+}
+
+void BM_JsonSchemaStringUnion3Way248k(benchmark::State& state) {
+  RunColdJsonSchemaPrefix(
+      state,
+      IREE_SV(
+          R"({"type":"object","properties":{"v":{"anyOf":[{"type":"string","format":"date-time"},{"type":"string","pattern":"[a-z]{2}[0-9]+"},{"type":"string","minLength":2,"maxLength":16}]}},"required":["v"],"additionalProperties":false})"),
+      IREE_SV("{\"v\":\"20"));
+}
+
+std::string MakeSuffixUnion64Schema() {
+  std::string branches;
+  for (int i = 0; i < 64; ++i) {
+    if (i) {
+      branches += ",";
+    }
+    char buf[16];
+    std::snprintf(buf, sizeof(buf), "%02d", i);
+    branches +=
+        R"({"type":"string","pattern":".*-s)" + std::string(buf) + R"($"})";
+  }
+  return R"({"type":"object","properties":{"v":{"anyOf":[)" + branches +
+         R"(]}},"required":["v"],"additionalProperties":false})";
+}
+
+std::string MakeSameLeadUnion64Schema() {
+  std::string branches;
+  for (int i = 0; i < 64; ++i) {
+    if (i) {
+      branches += ",";
+    }
+    char buf[16];
+    std::snprintf(buf, sizeof(buf), "%02d", i);
+    branches += R"({"type":"string","pattern":"^[a-z])" + std::string(buf) +
+                R"(-[a-z]+$"})";
+  }
+  return R"({"type":"object","properties":{"v":{"anyOf":[)" + branches +
+         R"(]}},"required":["v"],"additionalProperties":false})";
+}
+
+void BM_JsonSchemaStringUnion64WayCold248k(benchmark::State& state) {
+  static const std::string* schema = new std::string(MakeSuffixUnion64Schema());
+  RunColdJsonSchemaPrefix(state,
+                          iree_make_string_view(schema->data(), schema->size()),
+                          IREE_SV("{\"v\":\"hello "));
+}
+
+void BM_JsonSchemaStringUnion64WayWarm248k(benchmark::State& state) {
+  const auto& env = GlobalEnv();
+  const std::string schema = MakeSuffixUnion64Schema();
+  loom_serve_text_grammar_t* g = nullptr;
+  bool cap_exceeded = false;
+  IREE_CHECK_OK(loom_serve_text_grammar_create_json_schema(
+      env.cache, env.vocab_size, env.eos_token,
+      iree_make_string_view(schema.data(), schema.size()), true,
+      iree_allocator_system(), &cap_exceeded, &g));
+  IREE_CHECK_OK(loom_serve_text_grammar_advance_bytes(
+      g, IREE_SV("{\"v\":\"hello "), false));
+  benchmark::DoNotOptimize(loom_serve_text_grammar_compute_mask(g));
+  for (auto _ : state) {
+    const uint32_t* mask = loom_serve_text_grammar_compute_mask(g);
+    benchmark::DoNotOptimize(mask);
+  }
+  loom_serve_text_grammar_free(g);
+}
+
+void BM_JsonSchemaStringUnion64WaySameLeadCold248k(benchmark::State& state) {
+  static const std::string* schema =
+      new std::string(MakeSameLeadUnion64Schema());
+  RunColdJsonSchemaPrefix(state,
+                          iree_make_string_view(schema->data(), schema->size()),
+                          IREE_SV("{\"v\":\""));
+}
+
+void BM_JsonSchemaCompileAdversarialDfa(benchmark::State& state) {
+  const auto& env = GlobalEnv();
+  const iree_string_view_t kSchema =
+      IREE_SV(R"({"type":"string","pattern":"^(a|b)*a(a|b){9}$"})");
+  for (auto _ : state) {
+    loom_serve_text_grammar_t* g = nullptr;
+    bool cap_exceeded = false;
+    IREE_CHECK_OK(loom_serve_text_grammar_create_json_schema(
+        env.cache, env.vocab_size, env.eos_token, kSchema, true,
+        iree_allocator_system(), &cap_exceeded, &g));
+    benchmark::DoNotOptimize(g);
+    loom_serve_text_grammar_free(g);
+  }
+}
+
 BENCHMARK(BM_JsonObjectColdFreeString248k)->Iterations(100);
 BENCHMARK(BM_JsonObjectColdKeyString248k)->Iterations(100);
 BENCHMARK(BM_JsonObjectStructuralKey248k)->Iterations(100);
@@ -308,5 +505,14 @@ BENCHMARK(BM_JsonObjectAfterValue248k)->Iterations(100);
 BENCHMARK(BM_JsonObjectWarmStructural248k);
 BENCHMARK(BM_JsonObjectFastPathFreeString248k);
 BENCHMARK(BM_JsonObjectBatch8RowsStructural248k)->Iterations(50);
+BENCHMARK(BM_JsonSchemaObjectStep248k)->Iterations(100);
+BENCHMARK(BM_JsonSchemaFreeString248k)->Iterations(100);
+BENCHMARK(BM_JsonSchemaBoundedString248k)->Iterations(100);
+BENCHMARK(BM_JsonSchemaDateTimeFormat248k)->Iterations(100);
+BENCHMARK(BM_JsonSchemaStringUnion3Way248k)->Iterations(100);
+BENCHMARK(BM_JsonSchemaStringUnion64WayCold248k)->Iterations(50);
+BENCHMARK(BM_JsonSchemaStringUnion64WayWarm248k);
+BENCHMARK(BM_JsonSchemaStringUnion64WaySameLeadCold248k)->Iterations(50);
+BENCHMARK(BM_JsonSchemaCompileAdversarialDfa)->Iterations(100);
 
 }  // namespace

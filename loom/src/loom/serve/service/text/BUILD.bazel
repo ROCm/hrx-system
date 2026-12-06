@@ -549,11 +549,14 @@ loom_cc_library(
         "grammar.c",
         "grammar_internal.h",
         "grammar_json_object.c",
+        "grammar_json_schema.c",
     ],
     hdrs = ["grammar.h"],
     deps = [
         "//loom/src/loom/runtime/program:vocab_mask_cache",
         "//runtime/src/iree/base",
+        "//runtime/src/iree/base/internal:arena",
+        "//runtime/src/iree/base/internal:json",
         "//runtime/src/iree/tokenizer",
         "//runtime/src/iree/tokenizer/vocab",
     ],
@@ -576,6 +579,23 @@ loom_cc_test(
         "//runtime/src/iree/tokenizer/decoder:sequence",
         "//runtime/src/iree/tokenizer/format/huggingface:tokenizer_json",
         "//runtime/src/iree/tokenizer/normalizer:lowercase",
+        "//runtime/src/iree/tokenizer/vocab",
+    ],
+)
+
+loom_cc_test(
+    name = "grammar_schema_test",
+    srcs = ["grammar_schema_test.cc"],
+    deps = [
+        ":grammar",
+        "//loom/src/loom/runtime/program:vocab_mask_cache",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/base/internal:json",
+        "//runtime/src/iree/testing:gtest",
+        "//runtime/src/iree/testing:gtest_main",
+        "//runtime/src/iree/tokenizer",
+        "//runtime/src/iree/tokenizer:tokenizer_test_util",
+        "//runtime/src/iree/tokenizer/decoder:byte_level",
         "//runtime/src/iree/tokenizer/vocab",
     ],
 )
@@ -721,13 +741,17 @@ loom_cc_fuzz(
     deps = [
         ":chat",
         ":chat_policy_data",
+        ":grammar",
         "//loom/src/loom/runtime/program:compilation",
         "//loom/src/loom/runtime/program:package",
         "//loom/src/loom/runtime/program:sources",
+        "//loom/src/loom/runtime/program:vocab_mask_cache",
         "//loom/src/loom/serve/testing:text_policy",
         "//loom/src/loom/util:json",
         "//runtime/src/iree/base",
         "//runtime/src/iree/base/internal:base64",
+        "//runtime/src/iree/tokenizer",
+        "//runtime/src/iree/tokenizer/format/huggingface:tokenizer_json",
     ],
 )
 

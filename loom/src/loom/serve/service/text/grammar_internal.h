@@ -32,6 +32,62 @@ static inline uint64_t loom_grammar_fnv1a_append(uint64_t h, const void* data,
   return h;
 }
 
+static inline void loom_grammar_set_bit(uint32_t* bitmap,
+                                        iree_host_size_t bit) {
+  bitmap[bit >> 5] |= (1u << (bit & 31u));
+}
+
+static inline void loom_grammar_clear_bit(uint32_t* bitmap,
+                                          iree_host_size_t bit) {
+  bitmap[bit >> 5] &= ~(1u << (bit & 31u));
+}
+
+typedef enum loom_grammar_ws_phase_e {
+  LOOM_GRAMMAR_WS_NONE = LOOM_JSON_WS_NONE,
+  LOOM_GRAMMAR_WS_DONE = LOOM_JSON_WS_DONE,
+  LOOM_GRAMMAR_WS_NL1 = LOOM_JSON_WS_NL1,
+  LOOM_GRAMMAR_WS_INDENT = LOOM_JSON_WS_INDENT,
+} loom_grammar_ws_phase_t;
+
+// Returns whether a SPACE_RULE vocab ws_kind matches (|ws_phase|, |ws_count|).
+static inline bool loom_grammar_ws_kind_matches(uint8_t kind, uint8_t ws_phase,
+                                                uint8_t ws_count) {
+  switch (ws_phase) {
+    case LOOM_GRAMMAR_WS_NONE:
+      return (kind & LOOM_VOCAB_WS_FROM_NONE) != 0;
+    case LOOM_GRAMMAR_WS_NL1:
+      return (kind & LOOM_VOCAB_WS_FROM_NL1) != 0;
+    case LOOM_GRAMMAR_WS_INDENT: {
+      const uint8_t indent = loom_runtime_vocab_ws_indent_len(kind);
+      return indent != LOOM_VOCAB_WS_INDENT_INVALID &&
+             (uint32_t)ws_count + indent <= LOOM_JSON_MAX_WS_INDENT;
+    }
+    default:
+      return false;
+  }
+}
+
+static inline bool loom_grammar_step_ws_fields(uint8_t* ws_phase,
+                                               uint8_t* ws_count, uint8_t b) {
+  return loom_json_step_ws_fields(ws_phase, ws_count, b);
+}
+
+static inline uint64_t loom_grammar_fnv1a(const void* data,
+                                          iree_host_size_t size) {
+  return loom_grammar_fnv1a_append(LOOM_GRAMMAR_FNV1A_OFFSET, data, size);
+}
+
+typedef bool (*loom_grammar_token_accept_fn_t)(const void* state,
+                                               const uint8_t* bytes,
+                                               iree_host_size_t length,
+                                               bool is_byte_token);
+
+// Patches |out_mask| for position-0 diff tokens when |base->is_first_token|
+// and |base->vocab_cache->position_sensitive| hold.
+void loom_grammar_patch_first_tokens(const loom_serve_text_grammar_t* base,
+                                     loom_grammar_token_accept_fn_t accepts,
+                                     const void* state, uint32_t* out_mask);
+
 typedef struct loom_serve_text_grammar_vtable_t {
   void (*destroy)(loom_serve_text_grammar_t* grammar);
   void (*fill_mask)(loom_serve_text_grammar_t* grammar, uint32_t* out_mask);

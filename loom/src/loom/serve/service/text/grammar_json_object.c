@@ -103,12 +103,8 @@ typedef struct loom_json_object_grammar_t {
 
 #define LOOM_JSON_MAX_NUM_DIGITS 32u
 
-static inline bool loom_json_step_ws(loom_json_object_state_t* s, uint8_t b) {
-  return loom_json_step_ws_fields(&s->ws_phase, &s->ws_count, b);
-}
-
 static inline void loom_json_reset_ws(loom_json_object_state_t* s) {
-  s->ws_phase = LOOM_JSON_WS_NONE;
+  s->ws_phase = LOOM_GRAMMAR_WS_NONE;
   s->ws_count = 0;
 }
 
@@ -198,7 +194,7 @@ static bool loom_json_step_byte(loom_json_object_state_t* s, uint8_t b) {
 
   switch (s->mode) {
     case LOOM_JSON_MODE_ROOT_BEFORE_VALUE:
-      if (loom_json_step_ws(s, b)) {
+      if (loom_grammar_step_ws_fields(&s->ws_phase, &s->ws_count, b)) {
         return true;
       }
       if (b == '{') {
@@ -210,7 +206,7 @@ static bool loom_json_step_byte(loom_json_object_state_t* s, uint8_t b) {
       return false;
 
     case LOOM_JSON_MODE_OBJ_EXPECT_KEY_OR_END:
-      if (loom_json_step_ws(s, b)) {
+      if (loom_grammar_step_ws_fields(&s->ws_phase, &s->ws_count, b)) {
         return true;
       }
       if (b == '}') {
@@ -226,7 +222,7 @@ static bool loom_json_step_byte(loom_json_object_state_t* s, uint8_t b) {
       return false;
 
     case LOOM_JSON_MODE_OBJ_EXPECT_KEY_ONLY:
-      if (loom_json_step_ws(s, b)) {
+      if (loom_grammar_step_ws_fields(&s->ws_phase, &s->ws_count, b)) {
         return true;
       }
       if (b == '"') {
@@ -238,7 +234,7 @@ static bool loom_json_step_byte(loom_json_object_state_t* s, uint8_t b) {
       return false;
 
     case LOOM_JSON_MODE_OBJ_AFTER_KEY:
-      if (loom_json_step_ws(s, b)) {
+      if (loom_grammar_step_ws_fields(&s->ws_phase, &s->ws_count, b)) {
         return true;
       }
       if (b == ':') {
@@ -249,13 +245,13 @@ static bool loom_json_step_byte(loom_json_object_state_t* s, uint8_t b) {
       return false;
 
     case LOOM_JSON_MODE_VALUE_START:
-      if (loom_json_step_ws(s, b)) {
+      if (loom_grammar_step_ws_fields(&s->ws_phase, &s->ws_count, b)) {
         return true;
       }
       return loom_json_step_value_first_byte(s, b);
 
     case LOOM_JSON_MODE_ARR_FIRST_OR_END:
-      if (loom_json_step_ws(s, b)) {
+      if (loom_grammar_step_ws_fields(&s->ws_phase, &s->ws_count, b)) {
         return true;
       }
       if (b == ']') {
@@ -265,7 +261,7 @@ static bool loom_json_step_byte(loom_json_object_state_t* s, uint8_t b) {
       return loom_json_step_value_first_byte(s, b);
 
     case LOOM_JSON_MODE_AFTER_VALUE: {
-      if (loom_json_step_ws(s, b)) {
+      if (loom_grammar_step_ws_fields(&s->ws_phase, &s->ws_count, b)) {
         return true;
       }
       const bool in_array =
@@ -538,31 +534,6 @@ static bool loom_json_step_token_bytes(const loom_json_object_state_t* initial,
   return true;
 }
 
-static inline void loom_json_set_bit(uint32_t* bitmap, uint32_t bit) {
-  bitmap[bit >> 5] |= (1u << (bit & 31u));
-}
-
-static inline void loom_json_clear_bit(uint32_t* bitmap, uint32_t bit) {
-  bitmap[bit >> 5] &= ~(1u << (bit & 31u));
-}
-
-static inline bool loom_json_ws_kind_matches(uint8_t kind, uint8_t ws_phase,
-                                             uint8_t ws_count) {
-  switch (ws_phase) {
-    case LOOM_JSON_WS_NONE:
-      return (kind & LOOM_VOCAB_WS_FROM_NONE) != 0;
-    case LOOM_JSON_WS_NL1:
-      return (kind & LOOM_VOCAB_WS_FROM_NL1) != 0;
-    case LOOM_JSON_WS_INDENT: {
-      const uint8_t indent = loom_runtime_vocab_ws_indent_len(kind);
-      return indent != LOOM_VOCAB_WS_INDENT_INVALID &&
-             (uint32_t)ws_count + indent <= LOOM_JSON_MAX_WS_INDENT;
-    }
-    default:
-      return false;
-  }
-}
-
 static loom_json_object_state_t loom_json_normalize_memo_key(
     const loom_runtime_vocab_mask_cache_t* cache,
     const loom_json_object_state_t* s) {
@@ -577,7 +548,7 @@ static loom_json_object_state_t loom_json_normalize_memo_key(
     key.u16_accum = 0;
     key.expect_low_surrogate = 0;
   }
-  if (key.ws_phase == LOOM_JSON_WS_INDENT) {
+  if (key.ws_phase == LOOM_GRAMMAR_WS_INDENT) {
     const uint32_t max_ws =
         iree_min(LOOM_JSON_MAX_WS_INDENT, cache->max_ws_bytes_in_token);
     if (key.ws_count <= LOOM_JSON_MAX_WS_INDENT - max_ws) {
@@ -599,6 +570,14 @@ static loom_json_object_state_t loom_json_normalize_memo_key(
     }
   }
   return key;
+}
+
+static bool loom_json_object_accepts_state(const void* state,
+                                           const uint8_t* bytes,
+                                           iree_host_size_t length,
+                                           bool is_byte_token) {
+  return loom_json_step_token_bytes((const loom_json_object_state_t*)state,
+                                    bytes, length, is_byte_token, NULL);
 }
 
 static void loom_json_compute_uncached(loom_json_object_grammar_t* g,
@@ -637,7 +616,7 @@ static void loom_json_compute_uncached(loom_json_object_grammar_t* g,
           loom_runtime_vocab_mask_cache_is_byte_token(cache, id);
       if (loom_json_step_token_bytes(&g->state, data + start, len, is_byte,
                                      NULL)) {
-        loom_json_set_bit(out_mask, id);
+        loom_grammar_set_bit(out_mask, id);
       }
     }
     // State immediately after closing '"' of the current string.
@@ -667,7 +646,7 @@ static void loom_json_compute_uncached(loom_json_object_grammar_t* g,
           loom_runtime_vocab_mask_cache_is_byte_token(cache, id);
       if (loom_json_step_token_bytes(&closed, data + start, end - start,
                                      is_byte, NULL)) {
-        loom_json_set_bit(out_mask, id);
+        loom_grammar_set_bit(out_mask, id);
       }
     }
     for (iree_host_size_t k = 0; k < cache->string_close_ws_count; ++k) {
@@ -682,7 +661,7 @@ static void loom_json_compute_uncached(loom_json_object_grammar_t* g,
           loom_runtime_vocab_mask_cache_is_byte_token(cache, id);
       if (loom_json_step_token_bytes(&closed, data + start, end - start,
                                      is_byte, NULL)) {
-        loom_json_set_bit(out_mask, id);
+        loom_grammar_set_bit(out_mask, id);
       }
     }
     return;
@@ -723,7 +702,7 @@ static void loom_json_compute_uncached(loom_json_object_grammar_t* g,
           loom_runtime_vocab_mask_cache_is_byte_token(cache, id);
       if (loom_json_step_token_bytes(&g->state, data + start, len, is_byte,
                                      NULL)) {
-        loom_json_set_bit(out_mask, id);
+        loom_grammar_set_bit(out_mask, id);
       }
     }
   }
@@ -734,16 +713,16 @@ static void loom_json_compute_uncached(loom_json_object_grammar_t* g,
          g->state.mode == LOOM_JSON_MODE_NUM_FRAC ||
          g->state.mode == LOOM_JSON_MODE_NUM_EXP_DIGITS);
     const uint8_t eff_ws_phase =
-        num_terminates ? LOOM_JSON_WS_NONE : g->state.ws_phase;
+        num_terminates ? LOOM_GRAMMAR_WS_NONE : g->state.ws_phase;
     const uint8_t eff_ws_count = num_terminates ? 0 : g->state.ws_count;
     for (iree_host_size_t k = 0; k < cache->ws_pure_count; ++k) {
-      if (!loom_json_ws_kind_matches(cache->ws_pure_kinds[k], eff_ws_phase,
-                                     eff_ws_count)) {
+      if (!loom_grammar_ws_kind_matches(cache->ws_pure_kinds[k], eff_ws_phase,
+                                        eff_ws_count)) {
         continue;
       }
       const uint32_t id = cache->ws_pure_token_ids[k];
       if (id < vocab_limit) {
-        loom_json_set_bit(out_mask, id);
+        loom_grammar_set_bit(out_mask, id);
       }
     }
     loom_json_object_state_t probe_ws = g->state;
@@ -759,8 +738,8 @@ static void loom_json_compute_uncached(loom_json_object_grammar_t* g,
       const uint32_t begin = cache->ws_lead_offsets[b2];
       const uint32_t end = cache->ws_lead_offsets[b2 + 1];
       for (uint32_t idx = begin; idx < end; ++idx) {
-        if (!loom_json_ws_kind_matches(cache->ws_lead_kinds[idx], eff_ws_phase,
-                                       eff_ws_count)) {
+        if (!loom_grammar_ws_kind_matches(cache->ws_lead_kinds[idx],
+                                          eff_ws_phase, eff_ws_count)) {
           continue;
         }
         const uint32_t id = cache->ws_lead_token_ids[idx];
@@ -773,35 +752,15 @@ static void loom_json_compute_uncached(loom_json_object_grammar_t* g,
             loom_runtime_vocab_mask_cache_is_byte_token(cache, id);
         if (loom_json_step_token_bytes(&g->state, data + start, len, is_byte,
                                        NULL)) {
-          loom_json_set_bit(out_mask, id);
+          loom_grammar_set_bit(out_mask, id);
         }
       }
     }
   }
 
-  if (is_first_token && cache->position_sensitive) {
-    const uint32_t* diff_ids = cache->first_token_diff_ids;
-    const iree_host_size_t diff_count = cache->first_token_diff_count;
-    for (iree_host_size_t k = 0; k < diff_count; ++k) {
-      const uint32_t id = diff_ids[k];
-      if (id >= vocab_limit) {
-        continue;
-      }
-      const bool is_byte =
-          loom_runtime_vocab_mask_cache_is_byte_token(cache, id);
-      if (is_byte) {
-        continue;
-      }
-      const iree_string_view_t first =
-          iree_tokenizer_vocab_table_first_token_text(cache->tokenizer,
-                                                      (int32_t)id);
-      if (loom_json_step_token_bytes(&g->state, (const uint8_t*)first.data,
-                                     first.size, false, NULL)) {
-        loom_json_set_bit(out_mask, id);
-      } else {
-        loom_json_clear_bit(out_mask, id);
-      }
-    }
+  if (is_first_token) {
+    loom_grammar_patch_first_tokens(&g->base, loom_json_object_accepts_state,
+                                    &g->state, out_mask);
   }
 }
 

@@ -1404,11 +1404,21 @@ static iree_status_t loom_serve_text_chat_request_render(
         &history->scratch, rf_fields[0].value));
     const iree_string_view_t rf_type =
         iree_string_builder_view(&history->scratch);
-    if (iree_string_view_equal(rf_type, IREE_SV("json_object"))) {
-      if (rf_fields[1].value.data) {
+    const bool is_json_object =
+        iree_string_view_equal(rf_type, IREE_SV("json_object"));
+    const bool is_json_schema =
+        iree_string_view_equal(rf_type, IREE_SV("json_schema"));
+    if (is_json_object || is_json_schema) {
+      if (is_json_object && rf_fields[1].value.data) {
         return iree_make_status(
             IREE_STATUS_INVALID_ARGUMENT,
             "response_format 'json_schema' object requires type 'json_schema'");
+      }
+      if (is_json_schema && !rf_fields[1].value.data) {
+        return iree_make_status(
+            IREE_STATUS_INVALID_ARGUMENT,
+            "response_format type 'json_schema' requires 'json_schema' "
+            "object");
       }
       if (!history->chat->policy->constrained.supported) {
         return iree_make_status(
@@ -1542,14 +1552,76 @@ static iree_status_t loom_serve_text_chat_request_render(
         IREE_RETURN_IF_ERROR(loom_runtime_tokenizer_acquire_vocab_mask_cache(
             history->chat->policy->constrained.tokenizer, &vocab_cache));
       }
-      IREE_RETURN_IF_ERROR(loom_serve_text_grammar_create_json_object(
-          vocab_cache, history->chat->policy->constrained.model_vocab_size,
-          history->chat->policy->constrained.eos_token,
-          history->chat->host_allocator, &history->chat->grammar));
-    } else if (iree_string_view_equal(rf_type, IREE_SV("json_schema"))) {
-      return iree_make_status(
-          IREE_STATUS_INVALID_ARGUMENT,
-          "response_format type 'json_schema' is not supported yet");
+      if (is_json_object) {
+        IREE_RETURN_IF_ERROR(loom_serve_text_grammar_create_json_object(
+            vocab_cache, history->chat->policy->constrained.model_vocab_size,
+            history->chat->policy->constrained.eos_token,
+            history->chat->host_allocator, &history->chat->grammar));
+      } else {
+        static const iree_string_view_t kAllowedSchemaKeys[] = {
+            IREE_SVL("name"),
+            IREE_SVL("description"),
+            IREE_SVL("strict"),
+            IREE_SVL("schema"),
+        };
+        IREE_RETURN_IF_ERROR(iree_json_validate_object_keys(
+            rf_fields[1].value, kAllowedSchemaKeys,
+            IREE_ARRAYSIZE(kAllowedSchemaKeys)));
+        loom_serve_text_chat_field_t js_fields[] = {
+            {"name", LOOM_SERVE_TEXT_CHAT_STRING},
+            {"description",
+             LOOM_SERVE_TEXT_CHAT_STRING | LOOM_SERVE_TEXT_CHAT_NULL},
+            {"strict", LOOM_SERVE_TEXT_CHAT_BOOL | LOOM_SERVE_TEXT_CHAT_NULL},
+            {"schema",
+             LOOM_SERVE_TEXT_CHAT_OBJECT | LOOM_SERVE_TEXT_CHAT_BOOL}};
+        IREE_RETURN_IF_ERROR(loom_serve_text_chat_request_fields(
+            rf_fields[1].value, IREE_ARRAYSIZE(js_fields), js_fields));
+        IREE_RETURN_IF_ERROR(loom_serve_text_chat_required(&js_fields[0]));
+        IREE_RETURN_IF_ERROR(loom_serve_text_chat_required(&js_fields[3]));
+        iree_string_builder_reset(&history->scratch);
+        IREE_RETURN_IF_ERROR(loom_serve_text_chat_append_decoded(
+            &history->scratch, js_fields[0].value));
+        const iree_string_view_t schema_name =
+            iree_string_builder_view(&history->scratch);
+        bool valid_name = schema_name.size >= 1 && schema_name.size <= 64;
+        for (iree_host_size_t i = 0; valid_name && i < schema_name.size; ++i) {
+          const char ch = schema_name.data[i];
+          valid_name = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+                       (ch >= '0' && ch <= '9') || ch == '_' || ch == '-';
+        }
+        if (!valid_name) {
+          return iree_make_status(
+              IREE_STATUS_INVALID_ARGUMENT,
+              "response_format.json_schema.name must be 1..64 characters of "
+              "[a-zA-Z0-9_-]");
+        }
+        const bool strict = js_fields[2].value.data &&
+                            js_fields[2].type == IREE_JSON_VALUE_TYPE_TRUE;
+        iree_string_view_t schema_json = js_fields[3].value;
+        if (js_fields[3].type == IREE_JSON_VALUE_TYPE_TRUE) {
+          schema_json = IREE_SV("true");
+        } else if (js_fields[3].type == IREE_JSON_VALUE_TYPE_FALSE) {
+          schema_json = IREE_SV("false");
+        }
+        bool compile_cap_exceeded = false;
+        iree_status_t schema_status =
+            loom_serve_text_grammar_create_json_schema(
+                vocab_cache,
+                history->chat->policy->constrained.model_vocab_size,
+                history->chat->policy->constrained.eos_token, schema_json,
+                strict, history->chat->host_allocator, &compile_cap_exceeded,
+                &history->chat->grammar);
+        if (!iree_status_is_ok(schema_status)) {
+          if (compile_cap_exceeded) {
+            iree_string_view_t msg = iree_status_message(schema_status);
+            iree_status_t converted = iree_make_status(
+                IREE_STATUS_OUT_OF_RANGE, "%.*s", (int)msg.size, msg.data);
+            iree_status_ignore(schema_status);
+            return converted;
+          }
+          return schema_status;
+        }
+      }
     } else if (iree_string_view_equal(rf_type, IREE_SV("text"))) {
       if (rf_fields[1].value.data) {
         return iree_make_status(
