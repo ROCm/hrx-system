@@ -241,9 +241,16 @@ static iree_status_t loom_serve_text_emit_output(
     status = loom_serve_text_chat_output_next(
         &session->request.chat, iree_string_builder_view(&session->response),
         phase, scratch_allocator, &output);
-    if (iree_status_is_ok(status) && output.text.size &&
-        !loom_serve_text_stage_span(session, response, &output, scratch)) {
-      break;
+    if (iree_status_is_ok(status) && output.text.size) {
+      if (session->request.chat.grammar &&
+          output.kind != LOOM_SERVE_TEXT_CHAT_OUTPUT_CONTENT) {
+        return iree_make_status(
+            IREE_STATUS_INTERNAL,
+            "constrained output transitioned out of content channel");
+      }
+      if (!loom_serve_text_stage_span(session, response, &output, scratch)) {
+        break;
+      }
     }
   } while (iree_status_is_ok(status) && output.advanced);
   return status;
@@ -301,6 +308,16 @@ static iree_status_t loom_serve_text_complete_chat(
       &session->request.completion_failure));
   if (session->completion.reusable) {
     IREE_RETURN_IF_ERROR(loom_serve_text_session_save_tokens(session));
+  }
+  if (!truncated && session->request.chat.grammar &&
+      (tool_calls->count != 0 ||
+       iree_string_builder_size(&session->request.chat.output.reasoning) != 0 ||
+       !loom_serve_text_grammar_matches_content(
+           session->request.chat.grammar,
+           iree_string_builder_view(&session->request.chat.output.content)))) {
+    return iree_make_status(
+        IREE_STATUS_INTERNAL,
+        "constrained output diverged from grammar-accepted content stream");
   }
   const iree_host_size_t tool_count = tool_calls->count;
   session->request.finish_reason = truncated    ? "length"
@@ -373,10 +390,17 @@ static iree_status_t loom_serve_text_session_decode_tokens(
     iree_allocator_t scratch_allocator) {
   for (iree_host_size_t i = 0; i < count; ++i) {
     if (tokens[i] < 0) {
-      return iree_make_status(
-          IREE_STATUS_INTERNAL,
-          "row published negative token id %d (empty constrained mask support)",
-          tokens[i]);
+      if (session->request.chat.grammar) {
+        char state_buf[128] = {0};
+        loom_serve_text_grammar_format_state(session->request.chat.grammar,
+                                             state_buf, sizeof(state_buf));
+        return iree_make_status(
+            IREE_STATUS_INTERNAL,
+            "row published negative token id %d (empty constrained mask%s%s)",
+            tokens[i], state_buf[0] ? ": " : "", state_buf);
+      }
+      return iree_make_status(IREE_STATUS_INTERNAL,
+                              "row published negative token id %d", tokens[i]);
     }
   }
   if (!session->request.output_count) {
@@ -393,6 +417,12 @@ static iree_status_t loom_serve_text_session_decode_tokens(
   const iree_host_size_t body_count = physical_eos ? count - 1 : count;
   IREE_RETURN_IF_ERROR(loom_serve_text_decoder_append(
       &session->decoder, body_count, tokens, &session->response));
+  if (!raw && session->request.chat.grammar) {
+    for (iree_host_size_t i = 0; i < count; ++i) {
+      IREE_RETURN_IF_ERROR(loom_serve_text_grammar_advance_token(
+          session->request.chat.grammar, tokens[i]));
+    }
+  }
 
   const bool ignore_eos =
       raw &&
