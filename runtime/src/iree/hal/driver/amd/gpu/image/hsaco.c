@@ -1176,14 +1176,31 @@ static iree_status_t iree_hal_amd_gpu_hsaco_decode_descriptor(
   kernel->kernarg_preload = iree_unaligned_load_le_u16(data + 58);
   // Zero-byte unreachable trampoline kernels (such as rocPRIM target stubs
   // compiled out with __builtin_unreachable()) can sit at the exact end of an
-  // executable segment with zero trailing instruction bytes. Require a
-  // 256-byte-aligned entry within [start, end] of an executable segment.
+  // executable segment with zero trailing instruction bytes. Prefer a strict
+  // non-empty match first so a kernel starting at the exact boundary between a
+  // preceding read-only segment and .text resolves to the executable segment.
   uint32_t entry_segment = 0;
-  if ((kernel->entry_offset & 255) ||
-      !iree_hal_amd_gpu_hsaco_find_segment(image, kernel->entry_offset, 0, true,
-                                           &entry_segment) ||
-      !(image->segments[entry_segment].access &
-        IREE_HAL_AMD_GPU_IMAGE_ACCESS_EXECUTE)) {
+  bool valid_entry = false;
+  if ((kernel->entry_offset & 255) == 0) {
+    if (iree_hal_amd_gpu_hsaco_find_segment(image, kernel->entry_offset, 4,
+                                            true, &entry_segment) &&
+        (image->segments[entry_segment].access &
+         IREE_HAL_AMD_GPU_IMAGE_ACCESS_EXECUTE)) {
+      valid_entry = true;
+    } else {
+      for (uint32_t i = 0; i < image->segment_count; ++i) {
+        const iree_hal_amd_gpu_image_segment_t* segment = &image->segments[i];
+        if ((segment->access & IREE_HAL_AMD_GPU_IMAGE_ACCESS_EXECUTE) &&
+            kernel->entry_offset >= segment->offset &&
+            kernel->entry_offset - segment->offset <= segment->source_length) {
+          entry_segment = i;
+          valid_entry = true;
+          break;
+        }
+      }
+    }
+  }
+  if (!valid_entry) {
     return iree_make_status(
         IREE_STATUS_INVALID_ARGUMENT,
         "HSACO kernel `%.*s` has an invalid instruction entry",
