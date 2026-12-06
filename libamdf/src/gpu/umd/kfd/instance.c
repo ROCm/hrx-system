@@ -130,7 +130,8 @@ static amdf_status_t amdf_gpu_kfd_instance_prepare_signal_page(
         .size = instance->events.byte_length,
         .gpu_id = topology->gpu_id,
         .flags = KFD_IOC_ALLOC_MEM_FLAGS_GTT |
-                 KFD_IOC_ALLOC_MEM_FLAGS_COHERENT | (UINT32_C(1) << 31),
+                 KFD_IOC_ALLOC_MEM_FLAGS_COHERENT |
+                 KFD_IOC_ALLOC_MEM_FLAGS_UNCACHED | (UINT32_C(1) << 31),
     };
     if (amdf_gpu_kfd_instance_event_ioctl(
             instance, AMDKFD_IOC_ALLOC_MEMORY_OF_GPU, &allocate) != 0) {
