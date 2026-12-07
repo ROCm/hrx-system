@@ -275,4 +275,16 @@ TEST_F(DraftedTextServiceTest, CallerProposalsStopAtFirstMismatch) {
             3u);
 }
 
+TEST_F(DraftedTextServiceTest, EpochMustFitAnchorAndAllProposals) {
+  auto options = ModelOptions();
+  options.span_capacity = 2;
+  options.prefill_capacity = 3;
+  options.draft_depth = 3;
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_INVALID_ARGUMENT,
+      loom_serve_text_model_allocate(device_, storage_owner_, &options,
+                                     host_allocator_, &model_));
+  EXPECT_EQ(model_, nullptr);
+}
+
 }  // namespace

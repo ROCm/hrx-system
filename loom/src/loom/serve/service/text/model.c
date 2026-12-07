@@ -425,6 +425,12 @@ iree_status_t loom_serve_text_load_allocate(
         "require a positive span budget, "
         "and draft depth must fit the result token capacity");
   }
+  if (options->draft_depth >= options->prefill_capacity) {
+    return iree_make_status(
+        IREE_STATUS_INVALID_ARGUMENT,
+        "prefill_capacity %zu must fit the anchor and %zu draft proposals",
+        options->prefill_capacity, options->draft_depth);
+  }
   loom_serve_text_load_t* load = NULL;
   IREE_RETURN_IF_ERROR(
       iree_allocator_malloc(host_allocator, sizeof(*load), (void**)&load));
