@@ -167,9 +167,20 @@ void amdf_xdna_umd_context_query_memory_profile(
     amdf_xdna_umd_context_t* context,
     amdf_memory_native_profile_t* out_profile) {
   const uint64_t page_size = context->device->page_size;
-  const uint64_t heap_byte_length = context->device->heap.byte_length;
+  const amdf_xdna_device_profile_t* target = context->device->profile;
   const uint64_t maximum_address =
-      (UINT64_C(1) << context->device->profile->dma.address_bit_count) - 1;
+      (UINT64_C(1) << target->dma.address_bit_count) - 1;
+  uint64_t alignment = page_size;
+  uint64_t maximum_byte_length = context->device->heap.byte_length;
+  if (context->controller_capacity != 0) {
+    // Ordinary mapped backing can contain multiple controller programs.
+    // Align its base so page zero is usable without an interior offset.
+    if (alignment < target->info->instruction.address_alignment) {
+      alignment = target->info->instruction.address_alignment;
+    }
+    maximum_byte_length =
+        (maximum_address - target->dma.byte_offset + 1) & ~(page_size - 1);
+  }
   *out_profile = (amdf_memory_native_profile_t){
       .ordinal = 0,
       .memory_class = AMDF_MEMORY_CLASS_PRIVATE,
@@ -188,24 +199,23 @@ void amdf_xdna_umd_context_query_memory_profile(
       .device_address =
           {
               .address_domain_ordinal = AMDF_ADDRESS_DOMAIN_ORDINAL_NONE,
-              .address_bit_count =
-                  context->device->profile->dma.address_bit_count,
+              .address_bit_count = target->dma.address_bit_count,
               .maximum_address = maximum_address,
-              .minimum_alignment = page_size,
+              .minimum_alignment = alignment,
           },
       .allocation =
           {
-              .maximum_byte_length = heap_byte_length,
+              .maximum_byte_length = maximum_byte_length,
               .byte_length_granularity = 1,
-              .minimum_alignment = page_size,
-              .maximum_alignment = page_size,
+              .minimum_alignment = alignment,
+              .maximum_alignment = alignment,
               .native_byte_length_granularity = page_size,
           },
       .host_mapping =
           {
               .properties = AMDF_HOST_MEMORY_PROPERTY_READ_CACHED |
                             AMDF_HOST_MEMORY_PROPERTY_WRITE_BACK,
-              .maximum_byte_length = heap_byte_length,
+              .maximum_byte_length = maximum_byte_length,
               .byte_offset_granularity = 1,
               .byte_length_granularity = 1,
               .supported_access =
@@ -240,12 +250,15 @@ amdf_status_t amdf_xdna_umd_memory_prepare_private(
   const size_t byte_length =
       (create_info->byte_length + device->page_size - 1) &
       ~(device->page_size - 1);
-  status = amdf_linux_xdna_buffer_create(device->descriptor, AMDXDNA_BO_DEV,
-                                         byte_length, &memory->buffer);
+  const bool uses_heap = context->controller_capacity == 0;
+  const size_t alignment = profile->allocation.minimum_alignment;
+  status = amdf_linux_xdna_buffer_create(
+      device->descriptor, uses_heap ? AMDXDNA_BO_DEV : AMDXDNA_BO_SHARE,
+      byte_length, &memory->buffer);
   if (amdf_status_is_ok(status)) {
-    status = amdf_linux_xdna_buffer_attach(device->descriptor,
-                                           device->page_size, device->page_size,
-                                           &device->heap, &memory->buffer);
+    status = amdf_linux_xdna_buffer_attach(
+        device->descriptor, alignment, device->page_size,
+        uses_heap ? &device->heap : NULL, &memory->buffer);
   }
   uint64_t dma_address = 0;
   if (amdf_status_is_ok(status)) {
@@ -262,7 +275,7 @@ amdf_status_t amdf_xdna_umd_memory_prepare_private(
     *out_result = (amdf_xdna_umd_memory_result_t){
         .flags = profile->guaranteed_flags,
         .byte_length = create_info->byte_length,
-        .alignment = device->page_size,
+        .alignment = alignment,
         .native_allocation_byte_length = byte_length,
         .native_allocation_granularity = device->page_size,
         .device_address = memory->buffer.device_address,
@@ -322,10 +335,20 @@ amdf_status_t amdf_xdna_umd_memory_prepare_import(
   status = amdf_linux_xdna_buffer_import_dma_buf(
       device->descriptor, descriptor, (size_t)dma_buf_info.byte_length,
       &memory->buffer);
+  const bool shared_host_address =
+      device->uses_sva && import_info->host_backing != NULL;
   if (amdf_status_is_ok(status)) {
-    status =
-        amdf_linux_xdna_buffer_attach(device->descriptor, (size_t)alignment,
-                                      device->page_size, NULL, &memory->buffer);
+    if (shared_host_address) {
+      // The DMA-BUF pins the fabric's already published pages. A second
+      // mmap through the importer registers a PFN-mapped alias with HMM,
+      // which can reject every submission when populating that alias.
+      memory->buffer.host_pointer = import_info->host_backing;
+      memory->buffer.device_address = (uintptr_t)import_info->host_backing;
+    } else {
+      status = amdf_linux_xdna_buffer_attach(
+          device->descriptor, (size_t)alignment, device->page_size, NULL,
+          &memory->buffer);
+    }
   }
   uint64_t dma_address = 0;
   if (amdf_status_is_ok(status)) {
@@ -335,7 +358,8 @@ amdf_status_t amdf_xdna_umd_memory_prepare_import(
   }
   if (amdf_status_is_ok(status)) {
     memory->host_view.base = memory->buffer.host_pointer;
-    if (import_info->origin == AMDF_MEMORY_NATIVE_IMPORT_ORIGIN_CONSTRUCTION) {
+    if (import_info->origin == AMDF_MEMORY_NATIVE_IMPORT_ORIGIN_CONSTRUCTION &&
+        !shared_host_address) {
       // A peer allocator's native initialization can leave dirty CPU lines.
       // This unpublished memory_create transaction owns their initial release
       // just as an XDNA-native allocation does. External imports instead keep

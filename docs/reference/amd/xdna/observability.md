@@ -558,12 +558,19 @@ must be nonempty, and the combined length must fit the BO. The driver admits
 one destination per buffer type per hardware context. [Slice assignment][linux-aie4-debug]
 
 A controller program can use `SAVE_REGISTER address, id` to sample an array
-register into its debug slice. Each observed record contains the 32-bit ID
-followed by the 32-bit value. Successive commands on one attachment appended
-records to the same slice. A finite readback can reserve space for its known
-record count, complete the command, synchronize the destination for host
-access, and check each ID before consuming the value.
+register into its debug slice. Each record contains the 32-bit ID followed
+by the 32-bit value. Successive commands append to the same slice. A finite
+readback reserves space for its known record count, completes the commands,
+synchronizes the destination for host access, and checks each ID before
+consuming the value.
 [Controller program example][linux-aie4-save-register]
+
+Firmware can latch the debug destination on the first command, even when
+that command produces no results. A later successful remove and assign can
+leave the controller writing at the old address and append position. For
+finite captures, configure the slices before the first command and keep
+them fixed through the last writer. Use a new context to replace the
+destination or restart at byte zero.
 
 Detach names the same type and BO. In the cited driver revision, the context
 retains the BO until successful detach or context teardown and reapplies the

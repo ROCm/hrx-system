@@ -327,6 +327,9 @@ static amdf_status_t amdf_memory_prepare_import_access(
           amdf_memory_scope_plan_required_access_flags(plan, accesses, ordinal),
       .origin = origin,
       .minimum_alignment = minimum_alignment,
+      .host_backing = plan->backing_access_ordinal == plan->access_count
+                          ? amdf_host_memory_pointer(memory)
+                          : NULL,
   };
   return accesses[ordinal].device->vtable->memory_prepare_import(
       memory, ordinal, &plan->native_profiles[ordinal], &native_info,

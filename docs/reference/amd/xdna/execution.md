@@ -301,6 +301,26 @@ this path does not export the AIE2 context timeline. [Wait implementation][aie4-
 [Context initialization][aie4-mode]
 [Returned context handles][aie4-context-handles]
 
+Each kernel packet directs the firmware completion write to its command BO's
+header. For a successful single command the full result word is `4`. For an
+ordered chain the last child carries this result. Earlier children and the
+chain envelope can remain `NEW`. A controller error can occupy a child's
+result word, while a driver abort or timeout can appear on the envelope.
+The successful driver reaper releases job references without writing the
+packet. On cancellation it can write an error and advance the consumer
+index itself. [Result address][aie4-result-address]
+[Completion and cancellation][aie4-cancel]
+
+An `EXEC_CMD` success can cover only the published prefix of a chain. The
+driver returns the sequence of the last published child, including when a
+later child failed before issuing the end-of-chain marker. With one producer,
+compare the returned sequence plus one with the previous write index plus
+the requested command count. For a fully published batch, wait until the
+read index passes that sequence, check the envelope and every child for
+errors, and require positive completion of the last child before reuse.
+Restore the entire command header on reuse. A partial publication is already
+accepted and cannot safely be replayed. [Partial publication][aie4-partial]
+
 The wait timeout remains a host duration in milliseconds, with zero meaning
 infinite. A disconnect wake with no sufficient read-index progress returns
 `EAGAIN`; expiry returns `ETIME`. Neither result cancels accepted work or
@@ -463,3 +483,6 @@ clock domain, frequency history and reset epoch.
 [aie4-context-handles]: https://github.com/amd/xdna-driver/blob/e6ae67ce22fabf8d9977036755ac3e20f15af307/drivers/accel/amdxdna/amdxdna_ctx.c#L309-L355
 [aie4-wait-uapi]: https://github.com/amd/xdna-driver/blob/e6ae67ce22fabf8d9977036755ac3e20f15af307/include/uapi/drm/amdxdna_accel.h#L343-L359
 [aie4-worker]: https://github.com/amd/xdna-driver/blob/e6ae67ce22fabf8d9977036755ac3e20f15af307/drivers/accel/amdxdna/aie4_ctx.c#L1608-L1679
+[aie4-result-address]: https://github.com/amd/xdna-driver/blob/630cc0e26a0c4f7c8d37694adf7aa5ccf0ba2d71/drivers/accel/amdxdna/aie4_ctx.c#L1443-L1453
+[aie4-cancel]: https://github.com/amd/xdna-driver/blob/630cc0e26a0c4f7c8d37694adf7aa5ccf0ba2d71/drivers/accel/amdxdna/aie4_ctx.c#L1493-L1540
+[aie4-partial]: https://github.com/amd/xdna-driver/blob/630cc0e26a0c4f7c8d37694adf7aa5ccf0ba2d71/drivers/accel/amdxdna/aie4_ctx.c#L1825-L1865

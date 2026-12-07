@@ -21,6 +21,8 @@ enum amdf_xdna_execution_capability_bits_e {
   AMDF_XDNA_EXECUTION_CAPABILITY_TRANSACTION_INTERPRETER_V1 = UINT64_C(1) << 0,
   // Native ERT ELF packet can address a transaction directly.
   AMDF_XDNA_EXECUTION_CAPABILITY_ELF_INSTRUCTIONS = UINT64_C(1) << 1,
+  // ERT_START_DPU addresses native controller pages in ordinary DRAM.
+  AMDF_XDNA_EXECUTION_CAPABILITY_CONTROLLER = UINT64_C(1) << 2,
 };
 
 // Execution profile combining target encodings and effective array layout.

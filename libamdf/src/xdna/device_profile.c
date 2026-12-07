@@ -37,6 +37,31 @@ static const amdf_xdna_device_profile_t amdf_xdna_aie2p_defaults = {
     .transaction = {.device_generation = 4},
 };
 
+static const amdf_xdna_device_info_t amdf_xdna_aie4_info = {
+    .type = AMDF_STRUCTURE_TYPE_XDNA_DEVICE_INFO,
+    .structure_size = sizeof(amdf_xdna_device_info_t),
+    .array = {.column_stride = UINT64_C(1) << 25},
+    .context = {.minimum_column_count = 1, .column_count_granularity = 1},
+    .instruction =
+        {
+            .maximum_byte_length = UINT32_MAX & ~UINT64_C(8191),
+            .address_alignment = 8192,
+            .byte_length_granularity = 8192,
+            .format = {.format = AMDF_XDNA_BINARY_FORMAT_CONTROLLER,
+                       .version = AMDF_XDNA_CONTROLLER_FORMAT_VERSION_1},
+        },
+};
+
+static const amdf_xdna_device_profile_t amdf_xdna_aie4_defaults = {
+    .info = &amdf_xdna_aie4_info,
+    .execution_capabilities = AMDF_XDNA_EXECUTION_CAPABILITY_CONTROLLER,
+    .dma = {.byte_offset = UINT32_C(0x80000000), .address_bit_count = 57},
+};
+
+static const amdf_xdna_device_target_t amdf_xdna_aie4_target = {
+    .defaults = &amdf_xdna_aie4_defaults,
+};
+
 // Both bootstraps carry a no-effects PDI. Their native context accounting
 // differs.
 static const amdf_xdna_device_target_t amdf_xdna_npu4_target = {
@@ -73,21 +98,31 @@ static const amdf_xdna_endpoint_identity_t amdf_xdna_endpoint_identities[] = {
      &amdf_xdna_npu5_target},
     {0x17f0, 0x20, AMDF_XDNA_ARCHITECTURE_AIE2P, "amd.xdna.krackan.17f0_20",
      &amdf_xdna_npu4_target},
-    {0x17f1, 0x10, AMDF_XDNA_ARCHITECTURE_AIE4, "amd.xdna.aie4.17f1_10", NULL},
-    {0x17f1, 0x13, AMDF_XDNA_ARCHITECTURE_AIE4, "amd.xdna.aie4.17f1_13", NULL},
-    {0x17f1, 0x14, AMDF_XDNA_ARCHITECTURE_AIE4, "amd.xdna.aie4.17f1_14", NULL},
-    {0x17f1, 0x15, AMDF_XDNA_ARCHITECTURE_AIE4, "amd.xdna.aie4.17f1_15", NULL},
+    {0x17f1, 0x10, AMDF_XDNA_ARCHITECTURE_AIE4, "amd.xdna.aie4.17f1_10",
+     &amdf_xdna_aie4_target},
+    {0x17f1, 0x13, AMDF_XDNA_ARCHITECTURE_AIE4, "amd.xdna.aie4.17f1_13",
+     &amdf_xdna_aie4_target},
+    {0x17f1, 0x14, AMDF_XDNA_ARCHITECTURE_AIE4, "amd.xdna.aie4.17f1_14",
+     &amdf_xdna_aie4_target},
+    {0x17f1, 0x15, AMDF_XDNA_ARCHITECTURE_AIE4, "amd.xdna.aie4.17f1_15",
+     &amdf_xdna_aie4_target},
     {0x17f2, 0x10, AMDF_XDNA_ARCHITECTURE_AIE4, "amd.xdna.aie4.17f2_10", NULL},
     {0x17f2, 0x13, AMDF_XDNA_ARCHITECTURE_AIE4, "amd.xdna.aie4.17f2_13", NULL},
     {0x17f2, 0x14, AMDF_XDNA_ARCHITECTURE_AIE4, "amd.xdna.aie4.17f2_14", NULL},
     {0x17f2, 0x15, AMDF_XDNA_ARCHITECTURE_AIE4, "amd.xdna.aie4.17f2_15", NULL},
-    {0x17f3, 0x10, AMDF_XDNA_ARCHITECTURE_AIE4, "amd.xdna.aie4.17f3_10", NULL},
-    {0x17f3, 0x13, AMDF_XDNA_ARCHITECTURE_AIE4, "amd.xdna.aie4.17f3_13", NULL},
-    {0x17f3, 0x14, AMDF_XDNA_ARCHITECTURE_AIE4, "amd.xdna.aie4.17f3_14", NULL},
-    {0x17f3, 0x15, AMDF_XDNA_ARCHITECTURE_AIE4, "amd.xdna.aie4.17f3_15", NULL},
-    {0x1b0a, 0x00, AMDF_XDNA_ARCHITECTURE_AIE4, "amd.xdna.aie4.1b0a_00", NULL},
+    {0x17f3, 0x10, AMDF_XDNA_ARCHITECTURE_AIE4, "amd.xdna.aie4.17f3_10",
+     &amdf_xdna_aie4_target},
+    {0x17f3, 0x13, AMDF_XDNA_ARCHITECTURE_AIE4, "amd.xdna.aie4.17f3_13",
+     &amdf_xdna_aie4_target},
+    {0x17f3, 0x14, AMDF_XDNA_ARCHITECTURE_AIE4, "amd.xdna.aie4.17f3_14",
+     &amdf_xdna_aie4_target},
+    {0x17f3, 0x15, AMDF_XDNA_ARCHITECTURE_AIE4, "amd.xdna.aie4.17f3_15",
+     &amdf_xdna_aie4_target},
+    {0x1b0a, 0x00, AMDF_XDNA_ARCHITECTURE_AIE4, "amd.xdna.aie4.1b0a_00",
+     &amdf_xdna_aie4_target},
     {0x1b0b, 0x00, AMDF_XDNA_ARCHITECTURE_AIE4, "amd.xdna.aie4.1b0b_00", NULL},
-    {0x1b0c, 0x00, AMDF_XDNA_ARCHITECTURE_AIE4, "amd.xdna.aie4.1b0c_00", NULL},
+    {0x1b0c, 0x00, AMDF_XDNA_ARCHITECTURE_AIE4, "amd.xdna.aie4.1b0c_00",
+     &amdf_xdna_aie4_target},
 };
 
 static const amdf_xdna_endpoint_identity_t* amdf_xdna_lookup_endpoint_identity(

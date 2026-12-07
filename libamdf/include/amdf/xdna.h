@@ -132,17 +132,23 @@ enum amdf_xdna_binary_format_e {
   AMDF_XDNA_BINARY_FORMAT_UNKNOWN = 0,
   /// A device-generation-specific AIE transaction stream.
   AMDF_XDNA_BINARY_FORMAT_TRANSACTION = 2,
+  /// An AIE program for the primary controller, starting at its first page.
+  AMDF_XDNA_BINARY_FORMAT_CONTROLLER = 3,
 };
 
 /// First public contract for AIE transaction-header version 0.1.
 #define AMDF_XDNA_TRANSACTION_FORMAT_VERSION_0_1 1u
+
+/// AIE4 controller code in 8192-byte pages. The caller supplies the page
+/// headers, jobs, descriptors and data, including any relocated addresses.
+#define AMDF_XDNA_CONTROLLER_FORMAT_VERSION_1 1u
 
 /// First XDNA kernel-published instruction-range format.
 #define AMDF_XDNA_QUEUE_FORMAT_VERSION_1 1u
 
 /// One exact public target-native byte encoding.
 typedef struct amdf_xdna_binary_format_info_t {
-  /// Transaction stream or `AMDF_XDNA_BINARY_FORMAT_UNKNOWN`.
+  /// Target-native encoding or `AMDF_XDNA_BINARY_FORMAT_UNKNOWN`.
   amdf_xdna_binary_format_t format;
   /// Version defining the complete byte encoding.
   uint32_t version;
@@ -316,7 +322,7 @@ typedef struct amdf_xdna_context_placement_info_t {
   uint32_t column_count;
 } amdf_xdna_context_placement_info_t;
 
-/// Default pending capacity for kernel-mediated XDNA queues.
+/// Default pending capacity, bounded by any smaller native queue.
 /// Native transport storage is prepared for the entire window. Work scheduled
 /// within persistent programs does not consume additional submission slots.
 #define AMDF_XDNA_KERNEL_QUEUE_DEFAULT_PENDING_SUBMISSION_COUNT 128u
@@ -332,11 +338,11 @@ typedef struct amdf_xdna_kernel_queue_create_info_t {
   /// Endpoint-local XDNA family supporting kernel publication.
   uint32_t queue_family_ordinal;
   /// Maximum accepted submissions that may remain unretired, or zero for
-  /// AMDF_XDNA_KERNEL_QUEUE_DEFAULT_PENDING_SUBMISSION_COUNT. Native
-  /// packet/result storage for this capacity is allocated before creation
-  /// returns. Arrays share that bounded storage: a submission with multiple
-  /// commands can consume multiple packet credits and return BUSY below this
-  /// submission bound. Query the created queue's maximum_command_count.
+  /// AMDF_XDNA_KERNEL_QUEUE_DEFAULT_PENDING_SUBMISSION_COUNT. A smaller
+  /// native ring bounds the effective capacity. Query the created queue for
+  /// both maximum_pending_submission_count and maximum_command_count. All
+  /// packet storage is prepared before creation returns. An array can consume
+  /// multiple packet credits and return BUSY below the pending bound.
   uint32_t maximum_pending_submission_count;
 } amdf_xdna_kernel_queue_create_info_t;
 
@@ -453,10 +459,11 @@ typedef struct amdf_xdna_api_t {
   /// ready before success; libamdf does not defer preparation to submission or
   /// wait. A live queue does not prevent native idle suspension.
   /// A missing required execution interface returns
-  /// `AMDF_STATUS_CODE_UNSUPPORTED`. On Linux, the first queue submits and
-  /// retires a provider-owned no-effect transaction to qualify the direct
-  /// instruction transport. This check is independent of optional profiling
-  /// services and is not repeated when a queue is reacquired on that context.
+  /// `AMDF_STATUS_CODE_UNSUPPORTED`. A Linux transaction queue qualifies
+  /// the direct instruction transport with one no-effect transaction per
+  /// context, independent of optional profiling services. A Linux controller
+  /// queue uses the shared ring established at context creation, performs
+  /// no bootstrap submission, and reports zero native notification types.
   /// A Windows queue requested with LOAD_PDI checks the native ELF command
   /// and its firmware result before returning the queue.
   amdf_status_t(AMDF_CALL* kernel_queue_create)(
@@ -478,11 +485,12 @@ typedef struct amdf_xdna_api_t {
   /// until retirement; libamdf neither retains nor tracks it. Native rejection
   /// accepts no prefix and leaves `out_submission` unchanged. The whole array
   /// is validated before native publication. After acceptance, execution may
-  /// fail partway through the array; its one retirement point still covers all
-  /// borrowed ranges. The caller also keeps memory reachable
-  /// through opaque device addresses live; native command retirement does not
-  /// prove that user-mode work scheduled elsewhere, such as a GPU consumer, has
-  /// stopped accessing it.
+  /// fail partway through the array. Its one retirement point still covers
+  /// all borrowed ranges. If native ownership is uncertain after failure,
+  /// retirement stops before that point and queue destruction returns BUSY.
+  /// The caller also keeps memory reachable through opaque device addresses
+  /// live. Work scheduled elsewhere, such as a GPU consumer, has its own
+  /// last use of that memory.
   ///
   /// A complete command covers the lifetime of the work using its XDNA
   /// placement. Before its controller instructions finish, the program must
@@ -645,9 +653,13 @@ typedef struct amdf_xdna_api_t {
   /// Attaches one caller-owned finite result destination to this context.
   /// The caller clears and publishes its destination beforehand, budgets every
   /// possible result byte, and maintains only one active attachment per
-  /// context. The compiler/caller supplies RECORD_TIMER/READ_REGS instructions
-  /// and the record protocol; submission neither patches commands nor tracks
-  /// results.
+  /// context. Transaction programs can use RECORD_TIMER and READ_REGS.
+  /// Controller programs can use SAVE_REGISTER on the primary controller.
+  /// Attach before the first submission to a controller context. All later
+  /// attachments return UNSUPPORTED, even after queue destruction. Size the
+  /// destination for the entire series of commands and collect as needed.
+  /// The caller supplies the instructions and record protocol. Submission
+  /// neither patches instructions nor tracks results.
   ///
   /// The caller serializes result controls with each other and queue
   /// publication. The caller retires every result writer before collection,
@@ -677,20 +689,22 @@ typedef struct amdf_xdna_api_t {
       const amdf_xdna_result_buffer_binding_t* binding);
 
   /// Removes the same active binding after writer retirement, leaving memory
-  /// allocated. Healthy native completion permits reuse or a fresh explicit
-  /// clear/publish/attach cycle. After an ambiguous native failure, a
-  /// subsequent successful control alone is not independent proof of writer
-  /// retirement. No implicit detach occurs during memory or context
-  /// destruction.
+  /// allocated. A transaction context can start a fresh clear/publish/attach
+  /// cycle. After a controller context has executed, detach ends its result
+  /// production permanently. Its later programs must contain no result
+  /// writers. Use a fresh context to start another capture.
+  /// After an ambiguous native failure, a subsequent successful control
+  /// alone does not prove writer retirement. No implicit detach occurs during
+  /// memory or context destruction.
   amdf_status_t(AMDF_CALL* context_detach_result_buffer)(
       amdf_xdna_context_t* context,
       const amdf_xdna_result_buffer_binding_t* binding);
 
   /// Queries the native-reported array rate associated with the partition-shim
-  /// RECORD_TIMER counter. This explicit query may wake the device; it
-  /// allocates no library objects, retains no state and changes no power
-  /// policy. Failure leaves out_info unchanged; absent rate metadata returns
-  /// UNSUPPORTED.
+  /// RECORD_TIMER counter. This explicit query may wake the device.
+  /// It allocates no library objects, retains no state and changes no power
+  /// policy. Failure leaves out_info unchanged. Controller programs and
+  /// absent rate metadata return UNSUPPORTED.
   ///
   /// Native metadata can retain a configured or previously sampled rate when
   /// live telemetry is unavailable; the reply supplies no freshness indicator.
