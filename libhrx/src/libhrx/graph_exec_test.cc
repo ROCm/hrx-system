@@ -261,7 +261,7 @@ class GraphKernelTest : public GraphExecSemaphoreTest,
   hrx_graph_kernel_node_attrs_t KernelAttrs(uint32_t flags) {
     return {
         .executable = &executable_,
-        .config = {{1, 1, 1}, {1, 1, 1}, 0},
+        .config = {.workgroup_count = {1, 1, 1}, .workgroup_size = {1, 1, 1}},
         .constants = &arguments_,
         .constants_size = sizeof(arguments_),
         .flags = flags,

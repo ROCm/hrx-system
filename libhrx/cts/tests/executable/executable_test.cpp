@@ -133,10 +133,9 @@ class GraphVisibilityTest : public HrxTestFixture {
     const hrx_graph_kernel_node_attrs_t attrs = {
         executable_,
         ordinal_,
-        {{1, 1, 1},
-         {info_.workgroup_size[0], info_.workgroup_size[1],
-          info_.workgroup_size[2]},
-         0},
+        {.workgroup_count = {1, 1, 1},
+         .workgroup_size = {info_.workgroup_size[0], info_.workgroup_size[1],
+                            info_.workgroup_size[2]}},
         constants.data(),
         constants.size(),
         bindings,
@@ -270,15 +269,11 @@ TEST_CASE_METHOD(HrxTestFixture, "executable_load_lookup_dispatch") {
       0, &stream));
   REQUIRE(stream != nullptr);
 
-  hrx_dispatch_config_t noop_config = {
-      /* .workgroup_count = */ {1, 1, 1},
-      /* .workgroup_size = */
-      {
-          noop_info.workgroup_size[0],
-          noop_info.workgroup_size[1],
-          noop_info.workgroup_size[2],
-      },
-      /* .subgroup_size = */ 0,
+  const hrx_dispatch_config_t noop_config = {
+      .workgroup_count = {1, 1, 1},
+      .workgroup_size = {noop_info.workgroup_size[0],
+                         noop_info.workgroup_size[1],
+                         noop_info.workgroup_size[2]},
   };
   REQUIRE_OK(hrx().stream_dispatch(stream, executable, noop_ordinal,
                                    &noop_config,
@@ -298,15 +293,11 @@ TEST_CASE_METHOD(HrxTestFixture, "executable_load_lookup_dispatch") {
       /* .offset = */ 0,
       /* .length = */ sizeof(uint32_t),
   }};
-  hrx_dispatch_config_t store_config = {
-      /* .workgroup_count = */ {1, 1, 1},
-      /* .workgroup_size = */
-      {
-          store_info.workgroup_size[0],
-          store_info.workgroup_size[1],
-          store_info.workgroup_size[2],
-      },
-      /* .subgroup_size = */ 0,
+  const hrx_dispatch_config_t store_config = {
+      .workgroup_count = {1, 1, 1},
+      .workgroup_size = {store_info.workgroup_size[0],
+                         store_info.workgroup_size[1],
+                         store_info.workgroup_size[2]},
   };
   REQUIRE_OK(hrx().stream_dispatch(
       stream, executable, store_ordinal, &store_config, &expected,
@@ -665,10 +656,9 @@ TEST_CASE_METHOD(HrxTestFixture,
     const hrx_graph_kernel_node_attrs_t attrs = {
         executable,
         ordinal,
-        {{1, 1, 1},
-         {info.workgroup_size[0], info.workgroup_size[1],
-          info.workgroup_size[2]},
-         0},
+        {.workgroup_count = {1, 1, 1},
+         .workgroup_size = {info.workgroup_size[0], info.workgroup_size[1],
+                            info.workgroup_size[2]}},
         &expected,
         sizeof(expected),
         &binding,

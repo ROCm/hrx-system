@@ -613,11 +613,13 @@ HRX_API hrx_status_t hrx_queue_barrier(
     const hrx_semaphore_list_t* signal_semaphores,
     const hrx_queue_barriers_t* barriers);
 
-// Dispatch config for kernel launch.
+// Workgroup geometry for a kernel launch. Any fixed subgroup size is a
+// property of the selected executable export.
 typedef struct hrx_dispatch_config_t {
+  // Number of workgroups along each grid axis (X, Y, Z).
   uint32_t workgroup_count[3];
+  // Number of workitems along each workgroup axis (X, Y, Z).
   uint32_t workgroup_size[3];
-  uint32_t subgroup_size;
 } hrx_dispatch_config_t;
 
 HRX_API hrx_status_t hrx_queue_dispatch(
