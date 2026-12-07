@@ -161,6 +161,50 @@ class DraftedTextServiceTest : public SourceTextServiceTest {
     ASSERT_NO_FATAL_FAILURE(
         AdvanceUntil(interface_, [&] { return Idle() || ExecutingPair(); }));
     ASSERT_TRUE(ExecutingPair());
+    // Observe the accepted pair before its owner consumes the callback.
+    if (!cancelled) {
+      ASSERT_TRUE(iree_notification_await(
+          loom_serve_http_server_notification(server_),
+          [](void* self) {
+            const auto topics =
+                Sample(*static_cast<loom_serve_service_t*>(self));
+            return topics.at("text_device_epoch").at("published") != 0;
+          },
+          &interface_, iree_infinite_timeout()));
+    }
+    const auto progress = Sample(interface_);
+    const auto& pair_cohort = progress.at("text_cohort");
+    EXPECT_EQ(pair_cohort.at("device_epochs"), 1u);
+    EXPECT_EQ(pair_cohort.at("spans"), 2u);
+    EXPECT_EQ(pair_cohort.at("verifier_spans"), 2u);
+    ASSERT_TRUE(progress.count("text_device_epoch"));
+    const auto again = Sample(interface_);
+    EXPECT_EQ(again.at("text_cohort"), pair_cohort);
+    for (auto* name : {"text_work_wait", "text_feedback_wait"}) {
+      const auto& wait = progress.at(name);
+      EXPECT_GT(wait.at("target"), 0u);
+      EXPECT_EQ(wait.at("target"), wait.at("submitted"));
+      EXPECT_EQ(wait.at("failure_code"), 0u);
+      EXPECT_EQ(again.at(name).at("target"), wait.at("target"));
+      EXPECT_GE(again.at(name).at("observed"), wait.at("observed"));
+      if (!cancelled) {
+        EXPECT_GE(wait.at("observed"), wait.at("target"));
+      }
+    }
+    if (!cancelled) {
+      EXPECT_EQ(progress.at("text_device_epoch").at("published"), 1u);
+      EXPECT_EQ(progress.at("text_device_epoch").at("failure_code"), 0u);
+      EXPECT_EQ(again.at("text_device_epoch"),
+                progress.at("text_device_epoch"));
+      bool advanced = false;
+      IREE_ASSERT_OK(interface_.runtime.vtable->advance(interface_.runtime.self,
+                                                        0, &advanced));
+      EXPECT_TRUE(advanced);
+      const auto output = Sample(interface_);
+      EXPECT_EQ(output.at("text_cohort"), pair_cohort);
+      EXPECT_FALSE(output.count("text_work_wait"));
+      EXPECT_TRUE(output.count("text_cpu_output"));
+    }
     if (cancelled) {
       ASSERT_NO_FATAL_FAILURE(Disconnect(cancelled == 1 ? first : second));
     }
@@ -205,7 +249,11 @@ class DraftedTextServiceTest : public SourceTextServiceTest {
     }
     EXPECT_GT(tail, 0u);
     EXPECT_EQ(pair, tail + 1);
+    EXPECT_EQ(pair, pair_cohort.at("epoch"));
     EXPECT_GT(successor, pair);
+    const auto idle = Sample(interface_);
+    EXPECT_EQ(idle.size(), 1u);
+    EXPECT_TRUE(idle.count("text"));
   }
 
   void CheckSeparateProgress(size_t epochs, size_t tokens, size_t spans,

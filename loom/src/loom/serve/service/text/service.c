@@ -1378,12 +1378,6 @@ static iree_status_t loom_serve_text_open_checkpoint(
                                                      out_control);
 }
 
-static iree_status_t loom_serve_text_sample(
-    void* self, loom_runtime_telemetry_sample_sink_t sink) {
-  loom_serve_text_service_t* service = self;
-  return loom_serve_text_heartbeat_sample(&service->heartbeat, sink);
-}
-
 static loom_service_snapshot_t loom_serve_text_snapshot(void* self) {
   loom_serve_text_service_t* service = self;
   const loom_service_text_statistics_t state =
