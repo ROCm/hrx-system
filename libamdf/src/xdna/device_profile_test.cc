@@ -46,8 +46,9 @@ TEST(XdnaDeviceProfileTest, SeparatesIdentityFromNativeGeometry) {
     EXPECT_STREQ(identity.target_id, target.target_id);
     amdf_xdna_device_info_t info = {};
     amdf_xdna_device_profile_t profile = {};
-    ASSERT_TRUE(
-        amdf_xdna_device_profile_initialize(&endpoint, &info, &profile));
+    const auto* device_target = amdf_xdna_lookup_device_target(&endpoint);
+    ASSERT_NE(device_target, nullptr);
+    amdf_xdna_device_profile_initialize(device_target, &info, &profile);
     EXPECT_EQ(profile.info, &info);
     // Construction has no native metadata yet and cannot invent array size.
     EXPECT_EQ(info.array.column_count, 0u);
@@ -69,11 +70,7 @@ TEST(XdnaDeviceProfileTest, IdentityDoesNotPromiseExecution) {
   ASSERT_TRUE(amdf_xdna_query_endpoint_info(&endpoint, &identity));
   EXPECT_EQ(identity.architecture, AMDF_XDNA_ARCHITECTURE_AIE2);
   EXPECT_STREQ(identity.target_id, "amd.xdna.phoenix.1502_00");
-  amdf_xdna_device_info_t info = {.reset_epoch = UINT64_MAX};
-  amdf_xdna_device_profile_t profile = {.execution_capabilities = UINT64_MAX};
-  EXPECT_FALSE(amdf_xdna_device_profile_initialize(&endpoint, &info, &profile));
-  EXPECT_EQ(info.reset_epoch, UINT64_MAX);
-  EXPECT_EQ(profile.execution_capabilities, UINT64_MAX);
+  EXPECT_EQ(amdf_xdna_lookup_device_target(&endpoint), nullptr);
 }
 
 TEST(XdnaDeviceProfileTest, DistinguishesPassiveRolesWithoutDeviceAdmission) {
@@ -86,14 +83,7 @@ TEST(XdnaDeviceProfileTest, DistinguishesPassiveRolesWithoutDeviceAdmission) {
     ASSERT_TRUE(amdf_xdna_query_endpoint_info(&endpoint, &identity));
     EXPECT_EQ(identity.architecture, AMDF_XDNA_ARCHITECTURE_AIE4);
     EXPECT_NE(identity.target_id[0], '\0');
-    // Recognition cannot construct a device with zero address-width and
-    // instruction properties. The unavailable profile preserves both outputs.
-    amdf_xdna_device_info_t info = {.reset_epoch = UINT64_MAX};
-    amdf_xdna_device_profile_t profile = {.execution_capabilities = UINT64_MAX};
-    EXPECT_FALSE(
-        amdf_xdna_device_profile_initialize(&endpoint, &info, &profile));
-    EXPECT_EQ(info.reset_epoch, UINT64_MAX);
-    EXPECT_EQ(profile.execution_capabilities, UINT64_MAX);
+    EXPECT_EQ(amdf_xdna_lookup_device_target(&endpoint), nullptr);
   }
 
   const auto classic = MakeXdnaEndpointInfo(0x17f1u, 0x13u);
@@ -111,12 +101,7 @@ TEST(XdnaDeviceProfileTest, UnknownIdentityLeavesOutputsUnchanged) {
     amdf_xdna_endpoint_info_t identity = {.architecture = UINT32_MAX};
     EXPECT_FALSE(amdf_xdna_query_endpoint_info(&endpoint, &identity));
     EXPECT_EQ(identity.architecture, UINT32_MAX);
-    amdf_xdna_device_info_t info = {.reset_epoch = UINT64_MAX};
-    amdf_xdna_device_profile_t profile = {.execution_capabilities = UINT64_MAX};
-    EXPECT_FALSE(
-        amdf_xdna_device_profile_initialize(&endpoint, &info, &profile));
-    EXPECT_EQ(info.reset_epoch, UINT64_MAX);
-    EXPECT_EQ(profile.execution_capabilities, UINT64_MAX);
+    EXPECT_EQ(amdf_xdna_lookup_device_target(&endpoint), nullptr);
   }
 }
 

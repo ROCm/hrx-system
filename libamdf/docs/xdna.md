@@ -1,9 +1,12 @@
 # XDNA execution through libamdf
 
 libamdf supplies device admission, scoped memory, addresses, and native queue
-submission. A HAL supplies instruction bytes, ELF loading and relocation, tile
-programs, and scheduling. ARRAY and CONTROL are image-layer concepts; neither
-appears in the driver API.
+submission. The calling runtime supplies instruction bytes, ELF loading and
+relocation, tile programs, and scheduling. The image loader owns ARRAY and CONTROL.
+
+[AI Engine programs and array configuration](../../docs/reference/amd/xdna/programs.md)
+maps compute code, controller code, register configuration, and native commands
+to their producers and consumers, including `aie-codegen` and AIEBU.
 
 [XDNA timing, counters, and trace](../../docs/reference/amd/xdna/observability.md) describes tile timer
 reads, event counters, trace routing, and native firmware instrumentation.
@@ -53,6 +56,38 @@ selects the host publication or invalidation operation; XDNA DMA requires no
 additional device cache transition. The caller publishes inputs before use and
 acquires outputs after the program finishes the relevant DMA and its ordering
 edge completes. The query itself neither flushes caches nor orders execution.
+
+## Preparing instruction ranges
+
+The caller combines passive `amdf_xdna_endpoint_info_t` identity with live
+`amdf_xdna_device_info_t` returned by `device_query_info`. These
+[public information structures](../include/amdf/xdna.h) supply different parts
+of the program's admission contract:
+
+| Information | Caller responsibility |
+| --- | --- |
+| Endpoint `architecture` | Select compatible tile instructions and array encodings. |
+| Device `array` and `context` | Fit the program's tile placement and resource requirements to the native geometry and admitted context. |
+| Device `instruction.format`, including format and version | Produce the exact native byte encoding advertised by the device. |
+| Device instruction address alignment, length granularity, and maximum length | Materialize a range satisfying the submission contract in context-private EXECUTE memory. |
+
+The AIE2P profiles advertise transaction streams. A loader takes a core ELF or
+an AIEBU controller ELF as input, extracts its sections, and applies relocations. For example, the
+caller can load compiled tile code through array-configuration operations,
+prepare the controller's setup-and-execution stream, and resolve its references
+to memory before publishing that stream. The [in-tree materializer flow](#program-sets-and-run-local-bindings)
+is one such caller; other loaders use the same instruction-range boundary.
+
+An ahead-of-time compiler can prepare tile code and controller operations before
+a device exists. At load time the caller checks the image's architecture,
+placement, and format against the chosen device. For AIE4, the passive family
+identity and a core ELF with architecture flag 6 identify the family. An image
+that needs a particular matrix format also carries its compute subtarget
+requirement. [Core and controller image identity](../../docs/reference/amd/xdna/programs.md#image-identity-and-compatibility)
+
+`kernel_queue_submit` validates the instruction range and publishes its native
+envelope. The caller owns the bytes' meaning, the program's DMA and worker
+dependencies, and the lifetime of indirectly addressed memory.
 
 ## Native entry and placement ownership
 
@@ -143,6 +178,10 @@ advertise a compiler implementation, memory services, or a queue. AIE4 and
 Phoenix currently have passive identities only: device creation returns
 `UNSUPPORTED` before native activation. Live device creation requires a complete
 architecture and memory profile; it cannot publish zero address-width facts.
+
+The [AIE4 native queue reference](../../docs/reference/amd/xdna/execution.md#aie4-queue-ownership-and-completion)
+describes that driver's kernel/user submission and completion mechanisms.
+Those source contracts do not extend libamdf's admitted execution profiles.
 
 The following native execution contracts apply to the admitted AIE2P profiles:
 

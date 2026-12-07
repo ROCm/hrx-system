@@ -422,9 +422,10 @@ typedef struct amdf_xdna_api_t {
   /// returned device borrows the endpoint, which must outlive it. No context
   /// placement, scheduling, executable, PDI, xclbin, transaction, or control
   /// bytes are accepted or parsed. Failure leaves `out_device` unchanged.
-  /// This cold boundary may allocate and enter the driver. It establishes
-  /// ordinary address and native ABI state instead of deferring them to a
-  /// memory query or first submission.
+  /// An endpoint without a device profile returns UNSUPPORTED before any
+  /// allocation or driver call. For an admitted target this cold boundary
+  /// may allocate and enter the driver to establish ordinary address and
+  /// native ABI state before the first memory query or submission.
   amdf_status_t(AMDF_CALL* device_create)(
       amdf_endpoint_t* endpoint,
       const amdf_xdna_device_create_info_t* create_info,

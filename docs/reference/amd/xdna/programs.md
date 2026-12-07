@@ -1,0 +1,167 @@
+# AI Engine programs and array configuration
+
+An AI Engine workload combines compute programs with a program that moves data,
+configures the array, and starts and joins its workers. Compute tiles execute
+the arithmetic instructions. A controller executes the orchestration program.
+The native driver establishes the context and submits that controller program.
+These layers have different instruction formats, address spaces, and lifetimes.
+
+## Program layers
+
+| Layer | Producer and representation | Consumer |
+| --- | --- | --- |
+| Tile compute program | A compiler or assembler produces instructions for the selected compute architecture, commonly packaged in a core ELF. | The loader places the program in tile program memory; the compute core executes it. |
+| Array configuration | Placement, DMA descriptors, locks, stream routes, core control, and memory initialization become register and memory operations. | The selected I/O backend performs those operations or records them in a controller program. |
+| Controller program | A transaction encoder or controller assembler produces jobs, register writes, transfers, task waits, and references to code or data. | Firmware or a controller interprets the selected program format. |
+| Native command | A runtime constructs the command BO or queue packet, including the controller-program address and transport-specific fields. | The native driver and firmware admit and schedule the command. |
+
+A single file can serve several of these roles. A controller image can
+carry core instructions as embedded data, and a configuration ELF can package
+multiple sections and relocation records. AIEBU selects distinct encoders for
+transaction blobs, AIE2 assembly, AIE2PS assembly, and AIE4-family assembly.
+The selection concerns the controller image; it does not translate embedded
+compute instructions between architectures. [Assembler dispatch][assemblers]
+[Core program loader][program-loader]
+
+The distinction is visible in `aie-codegen`: `isa_stubs.h` defines controller
+operations such as `UC_DMA_WRITE_DES`, `WAIT_TCTS`, and `LOAD_CORES`.
+`_XAie_LoadProgMemSection` instead receives an ELF section, checks its extent
+against the selected tile's program-memory capacity, computes its tile address,
+and writes the supplied bytes. A core ELF loader consumes already assembled
+compute code. [Controller instruction definitions][controller-isa]
+[Core program loader][program-loader]
+
+## Configuration and execution
+
+`aie-codegen` owns generation-specific DMA, lock, stream-switch, memory, and
+core-control operations. Its register definitions come from a separately pinned
+`aie-regdb` submodule. Together these sources describe how a chosen array is
+configured; register offsets and masks do not describe the arithmetic
+instructions fetched by its compute cores. [Subsystems and I/O backends][codegen]
+[Register database][regdb]
+
+An I/O operation's effect depends on the selected backend. The control-code
+backend implements `Write32` by emitting controller text and data, including
+synchronous or asynchronous controller DMA commands. A successful call means
+the operation was recorded; the eventual controller execution performs the
+device write. This permits the same array-configuration vocabulary to build a
+program without requiring a live device during generation. [Backend
+dispatch][backend] [Write emission][write-emission]
+
+The same distinction applies to privileged control. The AIE4 application-reset
+helper selects the application A or B reset field and writes it across the
+partition's columns through `XAie_Write32`. That describes the selected register
+sequence. It does not grant a host process access to those registers, nor does
+recording the sequence establish that hardware has stopped accessing memory.
+Host access, execution of the reset, and retirement of outstanding memory users
+are separate native contracts. [Application reset][application-reset]
+[Program quiescence](execution.md#placement-and-program-quiescence)
+
+## Image identity and compatibility
+
+A complete target description spans several independent choices:
+
+| Choice | Compatibility question |
+| --- | --- |
+| Compute architecture | Can the tile execute the core instructions, register assignments, and instruction packets? |
+| Array and placement | Do the selected tile kinds, memory capacities, DMA channels, locks, and routes exist in the assigned partition? |
+| Controller dialect | Does the controller implement the emitted operations, page format, waits, and relocation rules? |
+| Image format | Does the loader recognize the ELF identity and section/relocation representation? |
+| Native transport | Does the driver admit that command form and provide its address, publication, and completion contracts? |
+
+### Reading a core ELF
+
+Clang selects the compute subtarget from the triple. For example,
+`--target=aie4a-none-unknown-elf` selects architecture 40 with MX6 support.
+`--target=aie4b-none-unknown-elf` selects architecture 42 with OCP microscaling
+support. Both produce little-endian ELF32 tile objects with machine `EM_AIE`
+(264) and `e_flags & 0x7 == 0x6`. The architecture bits identify the family.
+An image that uses a subtarget-specific operation needs that requirement carried
+with the image for the loader to match. [Clang target selection][core-target]
+[Core object writer][core-writer] [ELF architecture flags][core-flags]
+
+For example, a C++ tile worker can multiply two signed INT8 8×8 blocks with
+`aie::mmul<8, 8, 8, int8, int8>`. The specialization stages the right operand
+in the matrix unit and accumulates its product with the left operand into 64
+32-bit lanes. Both targets can emit `mmac.i` for this operation. The resulting
+relocatable object holds the worker's instructions. The linker resolves core
+symbols and relocations, and an array loader places the linked segments into
+tile memory. [Matrix implementation][matrix-block] [AIE4 relocations][core-relocs]
+[Core program loader][program-loader]
+
+### Reading a controller ELF
+
+AIEBU identifies a controller image through its ELF OS/ABI. Its definitions
+include AIE2P (`0x45`), AIE2PS (`0x40`), AIE4 (`0x4b`), AIE4A (`0x56`), AIE4Z
+(`0x69`), and the legacy group identity (`0x46`). The AIE4 assembler uses
+the target directive to select the identity. The loader selects the matching
+controller dialect and resolves its references to code and data. The core
+object's architecture flag and the controller image's OS/ABI occupy different
+ELF fields and describe different execution engines. [ELF identities][elf-identities]
+[AIE4 encoder selection][aie4-assembler]
+
+Ahead-of-time generation can target an explicit architecture, controller format,
+and resource layout. The loading runtime then matches those requirements to
+the activated device and assigned partition. Native discovery supplies that
+admission information; it does not require recompiling every image or baking a
+single PCI revision into the compute program.
+
+## Preparing a finite workload
+
+For a workload that returns after its last output transfer, the complete flow
+connects the layers above:
+
+1. Select the compute architecture, controller format, and required array
+   layout. Match that layout to the native partition before programming it.
+2. Compile the tile workers and construct their loading and initialization
+   operations. Configure the DMA descriptors, locks, and stream routes required
+   by the dataflow.
+3. Build the controller program with dependencies that join the transfers and
+   workers whose final use the command promises to cover. A transfer wait covers
+   its specified task, not every user of the surrounding allocation.
+4. Resolve image references and publish instructions and input data through the
+   native memory-access contract. Submit the prepared controller program using
+   the command format admitted by the context.
+5. Observe native completion, inspect the command result, and acquire output
+   visibility. Reuse each instruction or data range only after its final
+   controller, tile, DMA, and host user has finished.
+
+The [controller wait protocols](dma.md#controller-task-wait-protocols),
+[finite host/array flow](../interop/cpu-npu.md#publishing-commands-instructions-and-payload),
+and [placement and program quiescence](execution.md#placement-and-program-quiescence)
+provide the operations and ownership rules behind these steps. Resident
+programs replace whole-command completion with an explicit per-generation
+payload protocol and a separate final drain.
+
+## Source responsibilities
+
+| Source | Useful reference surface |
+| --- | --- |
+| LLVM-AIE | Clang compute subtargets and intrinsics, instruction encoding and disassembly, and linker relocations. |
+| AIE API | C++ tile operations, supported block shapes, accumulator types, and their intrinsic implementations. |
+| `aie-codegen` | Generation-specific configuration helpers, controller emission, core ELF loading, and privileged array-control sequences. |
+| `aie-regdb` | Register names, offsets, masks, and field widths consumed by the configuration library. |
+| AIEBU | Controller assembly and transaction encoding, ELF identities, image sections, and relocation machinery. |
+| MLIR-AIE and IRON | Dataflow-to-array lowering and complete producers of DMA descriptors, routes, and task dependencies. |
+| `xdna-driver` | Native context admission, address-space integration, command envelopes, queue ownership, and completion. |
+
+The [primary-source map](../sources.md) records revisions for these complementary
+surfaces. A configuration helper is evidence for the register sequence it
+produces; a driver caller is evidence for when that sequence can execute and
+which resources remain owned around it.
+
+[assemblers]: https://github.com/Xilinx/aiebu/blob/e82e28cbb237dcfd6c3029d85dc604515367ee24/src/cpp/assembler/aiebu_assembler.cpp#L65-L109
+[aie4-assembler]: https://github.com/Xilinx/aiebu/blob/e82e28cbb237dcfd6c3029d85dc604515367ee24/src/cpp/assembler/aiebu_assembler.cpp#L100-L109
+[elf-identities]: https://github.com/Xilinx/aiebu/blob/e82e28cbb237dcfd6c3029d85dc604515367ee24/src/cpp/elf/aie_elf_constants.h#L11-L29
+[controller-isa]: https://github.com/Xilinx/aie-codegen/blob/3be6b59c8d89b9b82cf3289f4097dfdcd1a43edf/src/io_backend/ext/isa_stubs.h#L24-L92
+[program-loader]: https://github.com/Xilinx/aie-codegen/blob/3be6b59c8d89b9b82cf3289f4097dfdcd1a43edf/src/core/xaie_elfloader.c#L226-L255
+[codegen]: https://github.com/Xilinx/aie-codegen/blob/3be6b59c8d89b9b82cf3289f4097dfdcd1a43edf/README.md#repository-layout-what-each-part-is-for
+[regdb]: https://github.com/Xilinx/aie-regdb/tree/3faba137f02db4dd3f64331e3a74a9b5584df8b7
+[backend]: https://github.com/Xilinx/aie-codegen/blob/3be6b59c8d89b9b82cf3289f4097dfdcd1a43edf/src/io_backend/ext/xaie_controlcode.c#L7800-L7814
+[write-emission]: https://github.com/Xilinx/aie-codegen/blob/3be6b59c8d89b9b82cf3289f4097dfdcd1a43edf/src/io_backend/ext/xaie_controlcode.c#L2969-L3005
+[application-reset]: https://github.com/Xilinx/aie-codegen/blob/3be6b59c8d89b9b82cf3289f4097dfdcd1a43edf/src/device/xaie_device_aie4.c#L699-L744
+[core-target]: https://github.com/Xilinx/llvm-aie/blob/92ac8eebf63aef08ef055b0a309cba7dbf4a8a64/clang/lib/Driver/ToolChains/AIE.cpp#L126-L151
+[core-flags]: https://github.com/Xilinx/llvm-aie/blob/92ac8eebf63aef08ef055b0a309cba7dbf4a8a64/llvm/include/llvm/BinaryFormat/ELF.h#L504-L511
+[core-writer]: https://github.com/Xilinx/llvm-aie/blob/92ac8eebf63aef08ef055b0a309cba7dbf4a8a64/llvm/lib/Target/AIE/MCTargetDesc/AIEELFObjectWriter.cpp#L50-L55
+[core-relocs]: https://github.com/Xilinx/llvm-aie/blob/92ac8eebf63aef08ef055b0a309cba7dbf4a8a64/llvm/lib/Target/AIE/MCTargetDesc/AIEELFObjectWriter.cpp#L134-L170
+[matrix-block]: https://github.com/Xilinx/aie_api/blob/4b0abcc41499082de953a112d0ab4a389ee303b3/include/aie_api/detail/aie4/mmul_8_8.hpp#L17-L51

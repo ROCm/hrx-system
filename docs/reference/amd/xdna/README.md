@@ -8,6 +8,7 @@ command results.
 
 | Mechanism | Programming contract |
 | --- | --- |
+| [Programs and array configuration](programs.md) | Compute code, controller code, register configuration, ELF identity, and the complete program-preparation flow. |
 | [Native execution](execution.md) | Device identity, placement, instruction submission, program quiescence, memory lifetime and runtime power. |
 | [Tile DMA and task ownership](dma.md) | Descriptor fields, address generators, local locks, task queues, completion tokens, AIE2 transaction and CERT waits, and buffer reuse. |
 | [Interconnects](interconnects.md) | Circuit and packet routes, multicast, backpressure, and split/join buffer ownership. |

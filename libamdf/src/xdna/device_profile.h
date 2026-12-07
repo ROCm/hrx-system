@@ -67,13 +67,24 @@ typedef struct amdf_xdna_device_profile_t {
 bool amdf_xdna_query_endpoint_info(const amdf_endpoint_info_t* endpoint_info,
                                    amdf_xdna_endpoint_info_t* out_info);
 
-// Initializes complete architecture and memory encodings for device creation.
-// Passive recognition alone is insufficient; an unavailable device profile
-// returns false without modifying either output. Geometry and scheduling are
-// resolved by activation before the owner is published. The profile borrows
-// `device_info`, which must outlive every native child.
-bool amdf_xdna_device_profile_initialize(
-    const amdf_endpoint_info_t* endpoint_info,
+// Static device defaults for an admitted target. Geometry comes from
+// activation.
+typedef struct amdf_xdna_device_target_t {
+  // Process-lifetime architecture properties shared by compatible endpoints.
+  const amdf_xdna_device_profile_t* defaults;
+  // Interpreter bootstrap selected by this target, or NULL for other protocols.
+  const amdf_xdna_bootstrap_t* bootstrap;
+} amdf_xdna_device_target_t;
+
+// Returns the process-lifetime target for device creation. A recognized
+// endpoint can still lack an admitted device profile and then returns NULL.
+const amdf_xdna_device_target_t* amdf_xdna_lookup_device_target(
+    const amdf_endpoint_info_t* endpoint_info);
+
+// Materializes a selected target in caller-owned storage. The profile borrows
+// device_info so that native activation can fill the effective geometry.
+void amdf_xdna_device_profile_initialize(
+    const amdf_xdna_device_target_t* target,
     amdf_xdna_device_info_t* device_info,
     amdf_xdna_device_profile_t* out_profile);
 
