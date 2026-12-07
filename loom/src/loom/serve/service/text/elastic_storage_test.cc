@@ -248,6 +248,11 @@ class ElasticTextServiceTest : public SourceTextServiceTest {
       gate.WaitEntered();
       ASSERT_FALSE(http_.failed());
       ASSERT_TRUE(HasPendingBacking(Read(Send("", "", "/v1/status", "GET"))));
+      const auto metrics = Read(Send("", "", "/metrics", "GET"));
+      EXPECT_NE(metrics.find(R"(topic="text_device_reserve",schema="1",)"
+                             "field=\"published\",unit=\"results\"} 0\n"),
+                std::string::npos)
+          << metrics;
       if (cancel) {
         // A disconnected peer does not release native mapping borrowers.
         ASSERT_EQ(close(cold), 0);
@@ -531,6 +536,69 @@ TEST_F(RegisteredElasticTextServiceTest,
 TEST_F(RegisteredElasticTextServiceTest,
        UnregisterJoinsPendingStateWithoutBlockingWarmInference) {
   CheckColdStateAdmission(/*cancel=*/true);
+}
+
+class ReclaimingTextServiceTest : public ElasticTextServiceTest {
+ protected:
+  loom_serve_text_options_t ModelOptions() const override {
+    auto options = ElasticTextServiceTest::ModelOptions();
+    // One completion reservation fills an entire four-byte-per-token slab.
+    options.context_capacity =
+        loom_runtime_test_application_options_default().slab_size / 4;
+    options.pool_capacity = 2 * options.context_capacity;
+    return options;
+  }
+};
+
+TEST_F(ReclaimingTextServiceTest, AllocationWaitKeepsFullEpochEndpoints) {
+  auto options = ServiceOptions();
+  loom_serve_text_service_t* value = nullptr;
+  IREE_ASSERT_OK(loom_serve_text_service_allocate(model_, &options, nullptr,
+                                                  host_allocator_, &value));
+  const auto destroy = [](loom_serve_text_service_t* service) {
+    loom_serve_text_service_free(service, IREE_STATUS_OK);
+  };
+  const std::unique_ptr<loom_serve_text_service_t, decltype(destroy)> service(
+      value, destroy);
+  const auto owner = loom_serve_text_service_interface(value);
+  Observe(owner);
+
+  // EOS at position 11 retires the first reservation while the second
+  // prompt is still active on another slab.
+  const std::string terminal(11, 'x'), prompt(23, 'a');
+  const size_t limit = ModelOptions().context_capacity - terminal.size();
+  loom_serve_http_connection_t* connection = nullptr;
+  const int first = Send(Request(Message("user", terminal), limit));
+  ASSERT_NO_FATAL_FAILURE(Accept(first, owner, &connection));
+  const int second = Send(Request(Message("user", prompt), 4));
+  ASSERT_NO_FATAL_FAILURE(Accept(second, owner, &connection));
+  const auto idle = [&] {
+    return !owner.runtime.vtable->is_active(owner.runtime.self) &&
+           !owner.runtime.vtable->is_pending(owner.runtime.self) &&
+           !owner.snapshot(owner.runtime.self).queued_requests;
+  };
+  ASSERT_NO_FATAL_FAILURE(AdvanceUntil(owner, [&] {
+    return idle() || Sample(owner).count("text_device_epoch_allocations");
+  }));
+  const auto backing = Sample(owner);
+  ASSERT_TRUE(backing.count("text_device_epoch_allocations"));
+  const auto& work = backing.at("text_work_wait");
+  const auto& feedback = backing.at("text_feedback_wait");
+  EXPECT_LT(work.at("target"), work.at("submitted"));
+  EXPECT_EQ(feedback.at("target"), 0u);
+  EXPECT_GT(feedback.at("submitted"), 0u);
+  ASSERT_NO_FATAL_FAILURE(AdvanceUntil(owner, [&] {
+    return idle() || Sample(owner).count("text_device_epoch");
+  }));
+  const auto epoch = Sample(owner);
+  ASSERT_TRUE(epoch.count("text_device_epoch"));
+  EXPECT_EQ(epoch.at("text_cohort"), backing.at("text_cohort"));
+  EXPECT_EQ(epoch.at("text_work_wait").at("target"), work.at("submitted"));
+  EXPECT_EQ(epoch.at("text_feedback_wait").at("target"),
+            feedback.at("submitted"));
+  ASSERT_NO_FATAL_FAILURE(AdvanceUntil(owner, idle));
+  EXPECT_EQ(Content(Read(first)), Oracle::Complete(terminal, limit));
+  EXPECT_EQ(Content(Read(second)), Oracle::Complete(prompt, 4));
 }
 
 TEST_F(RegisteredElasticTextServiceTest,

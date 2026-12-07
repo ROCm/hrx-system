@@ -66,10 +66,19 @@ not resources still held by the model or its selected native module.
 
 [Packing](packing.h) treats token capacity and independently advancing span
 capacity as separate dimensions. Known prompt tokens, decode anchors and full
-speculative verifier spans can share one traversal. Each submitted packet visits readiness in rotating priority order.
+speculative verifier spans can share one traversal. Each submitted packet
+visits readiness in rotating priority order.
 Each admitted row receives its indivisible minimum first. Longer rows can use
 the remaining token budget up to their chunk limit. The model receives the
 resulting counts and chooses its own dispatch geometry.
+
+Mixed packing is the default. In separate mode the first ready resident
+chooses prefill or decode. Rotation within that phase can defer a row for
+capacity, expand a prompt, or advance again in a device-fed continuation.
+The next submission starts no later in the resident ring than the first
+credited row omitted by phase. With N resident slots, a continuously ready
+row is admitted within N cohort submissions even if peers change phase or
+lose credit. A continuation shares the first cohort's lease.
 
 [Admission](admission.h) applies bounded backfilling to a stable request queue.
 A parked request retains prepared input and may own projected image results,
