@@ -88,8 +88,10 @@ TEST_F(SourceEpochUploadTest, LivePacketsPreserveUnusedHostAndDeviceCapacity) {
     EXPECT_EQ(iree_unaligned_load_le_u32(host[0].data + 8),
               span_count * tokens_per_span);
     EXPECT_EQ(iree_unaligned_load_le_u32(host[0].data + 12), 0u);
+    EXPECT_EQ(iree_unaligned_load_le_u32(host[0].data + 16), 0u);
+    EXPECT_EQ(iree_unaligned_load_le_u32(host[0].data + 20), 0u);
     const std::array<size_t, 2> live_lengths = {
-        16 + span_count * 36, span_count * tokens_per_span * sizeof(int32_t)};
+        24 + span_count * 36, span_count * tokens_per_span * sizeof(int32_t)};
     for (size_t row = 0; row < span_count; ++row) {
       EXPECT_EQ(
           loom_serve_text_row_token(loom_serve_text_model_row(model_, row)),

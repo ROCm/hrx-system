@@ -348,6 +348,7 @@ loom_cc_library(
     testonly = True,
     srcs = [
         "capture_execution_test.cc",
+        "drafted_service_test.cc",
         "epoch_upload_test.cc",
         "model_instance.h",
         "response_service_test.cc",
@@ -376,6 +377,7 @@ loom_cc_library(
         "//loom/src/loom/runtime/testing:compiler",
         "//loom/src/loom/runtime/testing:device",
         "//loom/src/loom/runtime/testing:native_allocator",
+        "//loom/src/loom/service/text:telemetry",
         "//runtime/src/iree/testing:gtest",
         "//runtime/src/iree/vm",
         "//runtime/src/iree/vm:test_support",

@@ -4,8 +4,8 @@
   "files": [
     {
       "origin": "advance.loom",
-      "size": 14703,
-      "sha256": "3b70eaa814c5f79ec963e33e3b8b52475740e6ff9a5d37e6bdd251fc34d8b5bb"
+      "size": 26170,
+      "sha256": "4dcc51cf6fa11d5357f1458fa52ee92e3063622d0da285b0fa5c30a183e3fa23"
     },
     {
       "origin": "bias.data",
@@ -14,8 +14,8 @@
     },
     {
       "origin": "control.loom",
-      "size": 42219,
-      "sha256": "261e68b69ee56ca5928170e960fe358967f9ba5556f02034817f7b0170d6ffe9"
+      "size": 45144,
+      "sha256": "83f10a029becdd6c69e9184fe0256e8c7177fc754e8505f1aa022e61b6873530"
     },
     {
       "origin": "metadata.safetensors",
@@ -24,8 +24,8 @@
     },
     {
       "origin": "prepare.loom",
-      "size": 6017,
-      "sha256": "cb6e2c8c8806d45de20864bbd8abc37995cdade6c54769d7b7d4bf12409715f1"
+      "size": 6588,
+      "sha256": "7894215cd4f46b65ec434a5091020465066b123e7b31cf8fe768d4020e5d32a3"
     },
     {
       "origin": "service.loom",
@@ -34,8 +34,8 @@
     },
     {
       "origin": "storage.loom",
-      "size": 7268,
-      "sha256": "463ee8622163d95b98a86ca6fc1d456b6691d3b55a468063d9b47152c95942f1"
+      "size": 8226,
+      "sha256": "dfcde27339aa30cd811db8fe92089fa597b70d338fedbda3a293d8aace62bbd2"
     },
     {
       "origin": "tokenizer.json",

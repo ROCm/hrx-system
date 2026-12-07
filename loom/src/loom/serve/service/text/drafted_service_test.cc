@@ -1,0 +1,278 @@
+// Copyright 2026 The IREE Authors
+//
+// Licensed under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+#include <cstring>
+#include <map>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "loom/serve/service/text/service_test_fixture.h"
+#include "loom/service/text/telemetry.h"
+
+namespace {
+
+using loom_serve::testing::text::Oracle;
+using loom_serve::testing::text::SourceTextServiceTest;
+
+class DraftedTextServiceTest : public SourceTextServiceTest {
+ protected:
+  bool NeedsStandaloneModel() const override { return false; }
+
+  void StartOwner(size_t epochs) {
+    auto model_options = ModelOptions();
+    model_options.row_count = 2;
+    model_options.span_capacity = 2;
+    model_options.prefill_capacity = 8;
+    model_options.draft_depth = 3;
+    IREE_ASSERT_OK(loom_serve_text_model_allocate(
+        device_, storage_owner_, &model_options, host_allocator_, &model_));
+    auto options = ServiceOptions();
+    options.row_count = options.max_sessions = model_options.row_count;
+    options.chunk_size = model_options.prefill_capacity;
+    options.continuation_epochs = epochs;
+    IREE_ASSERT_OK(loom_serve_text_service_allocate(
+        model_, &options, nullptr, host_allocator_, &service_));
+    interface_ = loom_serve_text_service_interface(service_);
+    Observe(interface_);
+  }
+
+  void TearDown() override {
+    loom_serve_text_service_free(service_, IREE_STATUS_OK);
+    SourceTextServiceTest::TearDown();
+  }
+
+  bool Idle() const {
+    const auto snapshot = interface_.snapshot(interface_.runtime.self);
+    return !snapshot.active_requests && !snapshot.queued_requests &&
+           !interface_.runtime.vtable->is_pending(interface_.runtime.self);
+  }
+
+  struct Client {
+    // Owned until the reply is read or the peer disconnects.
+    int socket;
+    // Borrowed while the request is active.
+    loom_serve_http_connection_t* connection;
+  };
+
+  Client Queue(const std::string& prompt, size_t limit = 8) {
+    const int client =
+        Send(R"({"model":"fixture-text","stream":false,"max_tokens":)" +
+             std::to_string(limit) + R"(,"messages":[)" +
+             Message("user", prompt) + "]}");
+    loom_serve_http_connection_t* connection = nullptr;
+    Accept(client, interface_, &connection);
+    return {client, connection};
+  }
+
+  void CheckReply(Client client, const std::string& prompt, size_t limit = 8) {
+    const std::string reply = Read(client.socket);
+    EXPECT_EQ(reply.find("HTTP/1.1 200 "), 0u) << reply;
+    EXPECT_NE(
+        reply.find("\"content\":\"" + Oracle::Complete(prompt, limit) + "\""),
+        std::string::npos)
+        << reply;
+  }
+
+  void Disconnect(Client client) {
+    const linger reset = {1, 0};
+    ASSERT_EQ(
+        setsockopt(client.socket, SOL_SOCKET, SO_LINGER, &reset, sizeof(reset)),
+        0);
+    ASSERT_EQ(close(client.socket), 0);
+    ASSERT_TRUE(iree_notification_await(
+        loom_serve_http_server_notification(server_),
+        [](void* self) {
+          return loom_serve_http_connection_failed(
+              static_cast<loom_serve_http_connection_t*>(self));
+        },
+        client.connection, iree_infinite_timeout()));
+  }
+
+  bool ExecutingPair() const {
+    const auto snapshot = interface_.snapshot(interface_.runtime.self);
+    if (snapshot.active_requests != 2 || snapshot.queued_requests != 1 ||
+        std::strcmp(snapshot.phase, "execute") != 0) {
+      return false;
+    }
+    // Both active requests have selected an anchor. Their successor stays
+    // queued until a model row and its output borrower have retired.
+    size_t selected = 0;
+    loom_service_request_snapshot_t request;
+    for (size_t i = 0;
+         interface_.inspection.request_at(interface_.runtime.self, i, &request);
+         ++i) {
+      selected += (request.id == 1 || request.id == 2) &&
+                  request.counters.output_tokens > 0;
+    }
+    return selected == 2;
+  }
+
+  struct Cohort {
+    // Aggregate work retired in this owner turn.
+    loom_service_text_epoch_record_t epoch = {};
+    // Committed model progress by request ID, independent of packed order.
+    std::map<uint64_t, loom_service_text_span_record_t> spans;
+  };
+
+  void ReadCohorts(std::vector<Cohort>& cohorts) {
+    auto* stream = interface_.telemetry.stream;
+    const auto head = loom_runtime_telemetry_stream_head(stream);
+    uint64_t cursor = 0;
+    Cohort cohort;
+    std::map<uint64_t, uint64_t> positions;
+    while (cursor < head) {
+      loom_runtime_telemetry_record_t record;
+      ASSERT_EQ(loom_runtime_telemetry_stream_read(stream, &cursor, &record),
+                LOOM_RUNTIME_TELEMETRY_READ_RECORD);
+      if (record.event == &LOOM_SERVICE_TEXT_SPAN) {
+        loom_service_text_span_record_t span;
+        std::memcpy(&span, record.data.words, sizeof(span));
+        EXPECT_EQ(span.position, positions[record.request]);
+        positions[record.request] += span.consumed_tokens;
+        EXPECT_EQ(span.proposed_tokens, 3 * span.verification_epochs);
+        ASSERT_TRUE(cohort.spans.emplace(record.request, span).second);
+      } else if (record.event == &LOOM_SERVICE_TEXT_EPOCH) {
+        std::memcpy(&cohort.epoch, record.data.words, sizeof(cohort.epoch));
+        ASSERT_EQ(cohort.spans.size(), cohort.epoch.spans);
+        cohorts.push_back(std::move(cohort));
+        cohort = {};
+      }
+    }
+    EXPECT_TRUE(cohort.spans.empty());
+  }
+
+  void CheckTransition(uint64_t cancelled) {
+    ASSERT_NO_FATAL_FAILURE(StartOwner(1));
+    const std::string prompt(13, 'x');
+    const auto first = Queue(prompt, 10);
+    const auto second = Queue("a", 10);
+    const auto third = Queue("abxa");
+    ASSERT_FALSE(HasFatalFailure());
+    ASSERT_NO_FATAL_FAILURE(
+        AdvanceUntil(interface_, [&] { return Idle() || ExecutingPair(); }));
+    ASSERT_TRUE(ExecutingPair());
+    if (cancelled) {
+      ASSERT_NO_FATAL_FAILURE(Disconnect(cancelled == 1 ? first : second));
+    }
+    ASSERT_NO_FATAL_FAILURE(AdvanceUntil(interface_, [&] { return Idle(); }));
+    if (cancelled != 1) {
+      CheckReply(first, prompt, 10);
+    }
+    if (cancelled != 2) {
+      CheckReply(second, "a", 10);
+    }
+    CheckReply(third, "abxa");
+    EXPECT_EQ(interface_.telemetry.counters->completed, cancelled ? 2u : 3u);
+    EXPECT_EQ(interface_.telemetry.counters->cancelled, cancelled ? 1u : 0u);
+
+    std::vector<Cohort> cohorts;
+    ASSERT_NO_FATAL_FAILURE(ReadCohorts(cohorts));
+    uint64_t tail = 0, pair = 0, successor = 0;
+    const loom_service_text_span_record_t* released = nullptr;
+    for (const auto& cohort : cohorts) {
+      const auto& spans = cohort.spans;
+      if (spans.count(1) && spans.count(2)) {
+        const auto& a = spans.at(1);
+        const auto& b = spans.at(2);
+        if (a.prefill && a.select && b.verification_epochs) {
+          tail = a.epoch;
+        }
+        if (!pair && a.verification_epochs && b.verification_epochs) {
+          pair = a.epoch;
+          EXPECT_EQ(a.tokens, 4u);
+          EXPECT_EQ(b.tokens, 4u);
+          released = cancelled == 1 ? &a : &b;
+        }
+      }
+      if (!successor && spans.count(3)) {
+        successor = cohort.epoch.epoch;
+        ASSERT_NE(released, nullptr);
+        EXPECT_EQ(spans.at(3).position, 0u);
+        EXPECT_EQ(spans.at(3).row, released->row);
+        EXPECT_NE(spans.at(3).session, released->session);
+        EXPECT_TRUE(spans.count(cancelled == 1 ? 2 : 1));
+      }
+    }
+    EXPECT_GT(tail, 0u);
+    EXPECT_EQ(pair, tail + 1);
+    EXPECT_GT(successor, pair);
+  }
+
+  // Released before the underlying model and transport.
+  loom_serve_text_service_t* service_ = nullptr;
+  // The test drives the production owner at submission and retirement
+  // boundaries.
+  loom_serve_service_t interface_ = {};
+};
+
+TEST_F(DraftedTextServiceTest, MixedVerifiersCompleteAndAdmitQueuedRequest) {
+  CheckTransition(0);
+}
+
+TEST_F(DraftedTextServiceTest, CancellingLongRequestRetiresPairedVerification) {
+  CheckTransition(1);
+}
+
+TEST_F(DraftedTextServiceTest,
+       CancellingShortRequestRetiresPairedVerification) {
+  CheckTransition(2);
+}
+
+TEST_F(DraftedTextServiceTest, DeviceContinuationPreservesTargetSequence) {
+  ASSERT_NO_FATAL_FAILURE(StartOwner(2));
+  const std::string prompt(23, 'x');
+  const auto first = Queue(prompt);
+  const auto second = Queue("a");
+  ASSERT_FALSE(HasFatalFailure());
+  ASSERT_NO_FATAL_FAILURE(AdvanceUntil(interface_, [&] { return Idle(); }));
+  CheckReply(first, prompt);
+  CheckReply(second, "a");
+  std::vector<Cohort> cohorts;
+  ASSERT_NO_FATAL_FAILURE(ReadCohorts(cohorts));
+  uint64_t continued = 0, paired = 0, accepted = 0, proposed = 0;
+  for (const auto& cohort : cohorts) {
+    continued += cohort.epoch.continued_prefill_tokens;
+    accepted += cohort.epoch.accepted_draft_inputs;
+    proposed += cohort.epoch.proposed_tokens;
+    for (const auto& span : cohort.spans) {
+      paired += span.second.verification_epochs == 2;
+    }
+  }
+  EXPECT_GT(continued, 0u);
+  EXPECT_GT(paired, 0u);
+  EXPECT_GT(accepted, 0u);
+  EXPECT_GT(proposed, accepted);
+}
+
+TEST_F(DraftedTextServiceTest, CallerProposalsStopAtFirstMismatch) {
+  ASSERT_NO_FATAL_FAILURE(StartOwner(1));
+  const int32_t prompt = Oracle::Id('a');
+  const auto select = LOOM_SERVICE_TEXT_SPAN_FLAG_SELECT;
+  const loom_serve_text_span_t known = {0, 1, &prompt, select};
+  IREE_ASSERT_OK(loom_serve_text_model_epoch(model_, 1, &known));
+
+  // The target predicts b, b, a, a. Consume the anchor and the matching
+  // proposal. A later match cannot repair the gap at x.
+  const int32_t tokens[] = {Oracle::Id('b'), Oracle::Id('b'), Oracle::Id('x'),
+                            Oracle::Id('a')};
+  const loom_serve_text_span_t verifier = {0, 4, tokens, select};
+  const uint32_t limit = 4;
+  loom_serve_text_result_t result;
+  IREE_ASSERT_OK(loom_serve_text_model_verify(model_, 1, &verifier, &limit,
+                                              nullptr, &result));
+  EXPECT_EQ(result.known_count, 0u);
+  EXPECT_EQ(result.verification_count, 1u);
+  EXPECT_EQ(result.proposal_count, 3u);
+  EXPECT_EQ(result.consumed_count, 2u);
+  ASSERT_EQ(result.output_count, 2u);
+  EXPECT_EQ(result.tokens[0], Oracle::Id('b'));
+  EXPECT_EQ(result.tokens[1], Oracle::Id('a'));
+  EXPECT_EQ(loom_serve_text_row_position(loom_serve_text_model_row(model_, 0)),
+            3u);
+}
+
+}  // namespace
