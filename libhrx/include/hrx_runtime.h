@@ -27,16 +27,22 @@ typedef struct hrx_graph_exec_s* hrx_graph_exec_t;
 typedef struct hrx_graph_node_s* hrx_graph_node_t;
 
 //===----------------------------------------------------------------------===//
-// Enums and flags
-//
-// All values match their IREE counterparts. Verified by static_assert
-// in the implementation. Bitfield types use typedef + #define.
+// Dispatch flags
 //===----------------------------------------------------------------------===//
 
-// Dispatch flags (hrx-specific, no IREE equivalent).
+// Argument layout and execution options for queue, stream, and graph kernels.
 typedef enum hrx_dispatch_flags_t {
+  // Pack by-value arguments densely in |constants| and pass buffer references
+  // in |bindings|. Match the export's |constant_byte_length| and
+  // |binding_count| exactly.
   HRX_DISPATCH_FLAG_NONE = 0,
+  // On supporting targets, pack all explicit arguments, including device
+  // addresses, at their native offsets in |constants|. Pass zero bindings.
+  // Keep the addressed allocations live through completion of every launch,
+  // including graph replays. See hrx_queue_dispatch() for AMD GPU layout rules.
   HRX_DISPATCH_FLAG_CUSTOM_DIRECT_ARGUMENTS = 1 << 0,
+  // Allow a cheap dispatch to run on the submitting thread. This hint works
+  // with either argument layout and does not guarantee completion on return.
   HRX_DISPATCH_FLAG_ALLOW_INLINE_EXECUTION = 1 << 1,
 } hrx_dispatch_flags_t;
 
@@ -108,16 +114,19 @@ typedef struct hrx_fill_region_t {
   hrx_transfer_strides_t target_strides;
 } hrx_fill_region_t;
 
-// Export metadata for direct executable dispatch. |name| is owned by the
-// executable and remains valid until hrx_executable_release() drops the last
-// reference. |constant_byte_length| is the byte length of the constants buffer
-// expected by hrx_queue_dispatch()/hrx_stream_dispatch().
+// Metadata for an exported kernel.
 typedef struct hrx_executable_export_info_t {
+  // Name borrowed until the last reference to the executable is released.
   const char* name;
+  // Function flags reported by the executable.
   uint32_t flags;
+  // Size in bytes of |constants| for the dense argument layout.
   uint32_t constant_byte_length;
+  // Number of buffer references in |bindings| for the dense argument layout.
   uint32_t binding_count;
+  // Number of logical parameters, excluding runtime-supplied arguments.
   uint32_t parameter_count;
+  // Static or minimum workgroup dimensions.
   uint32_t workgroup_size[3];
 } hrx_executable_export_info_t;
 
@@ -622,6 +631,17 @@ typedef struct hrx_dispatch_config_t {
   uint32_t workgroup_size[3];
 } hrx_dispatch_config_t;
 
+// Enqueues a kernel using the argument layout selected by hrx_dispatch_flags_t.
+// The constant bytes and binding list are captured before return.
+//
+// With HRX_DISPATCH_FLAG_CUSTOM_DIRECT_ARGUMENTS on the native AMD GPU driver,
+// |constants_size| must be at least the largest `.offset + .size` among the
+// explicit arguments in the code object (zero if there are none). This
+// length check cannot detect misplaced arguments. The host buffer needs no
+// special alignment or trailing padding. HRX aligns its own storage, preserves
+// supplied padding, zeroes the omitted tail, and writes runtime-owned hidden
+// arguments even if their bytes were supplied. Bytes beyond
+// `.kernarg_segment_size` are ignored.
 HRX_API hrx_status_t hrx_queue_dispatch(
     hrx_queue_t queue, const hrx_semaphore_list_t* wait_semaphores,
     const hrx_semaphore_list_t* signal_semaphores, hrx_executable_t executable,
@@ -630,6 +650,8 @@ HRX_API hrx_status_t hrx_queue_dispatch(
     const hrx_buffer_ref_t* bindings, size_t binding_count,
     const hrx_queue_barriers_t* barriers, uint32_t flags);
 
+// Records a stream dispatch with the argument and lifetime rules of
+// hrx_queue_dispatch().
 HRX_API hrx_status_t hrx_stream_dispatch(
     hrx_stream_t stream, hrx_executable_t executable, uint32_t export_ordinal,
     const hrx_dispatch_config_t* config, const void* constants,
@@ -662,9 +684,7 @@ HRX_API hrx_status_t hrx_stream_flush_with_barrier(
 // Direct executables
 //
 // Load native executable packages and inspect export metadata for direct
-// dispatch. Kernel tensor/storage arguments should be passed as bindings;
-// scalars, strides, and sizes should be packed into the constants block.
-// Callers pass the executable artifact target family and key. The runtime
+// dispatch. Callers pass the artifact target family and key. The runtime
 // selects a compatible advertised device target using family-owned rules.
 //===----------------------------------------------------------------------===//
 
@@ -917,8 +937,8 @@ typedef struct hrx_graph_kernel_node_attrs_t {
   uint32_t export_ordinal;
   // Workgroup geometry for the dispatch.
   hrx_dispatch_config_t config;
-  // Argument bytes copied when the node is added. Embedded pointers do not
-  // imply ownership of the allocations they address.
+  // Argument bytes as described by hrx_queue_dispatch(), copied when the node
+  // is added. Allocations addressed by embedded pointers are not retained.
   const void* constants;
   // Number of bytes in |constants|.
   size_t constants_size;
