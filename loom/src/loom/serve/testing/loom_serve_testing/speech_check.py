@@ -41,17 +41,37 @@ def render(address, request, *, on_take=None, on_chunk=None):
     }
 
 
-def check_cohort(address, requests, *, clients):
-    """Compare each complete stream in isolation, while batched, and after reuse."""
+def check_cohort(address, requests, *, clients, check_blocks=None):
+    """Compare complete streams in isolation, while batched, and after reuse.
+
+    Models with adaptive delivery can check their block sizes for every render.
+    Otherwise the isolated render also gives the expected block boundaries.
+    """
+
+    def comparison(index, result):
+        if check_blocks is None:
+            return result
+        check_blocks(requests[index], result["block_frames"])
+        return {
+            field: value for field, value in result.items() if field != "block_frames"
+        }
+
     expected = [render(address, request) for request in requests]
+    controls = [comparison(index, result) for index, result in enumerate(expected)]
     # Every wave starts together. Reverse order to exercise different packed
     # positions. The final short wave reuses a row from a larger cohort.
     order = list(range(len(requests))) + list(reversed(range(len(requests)))) + [0]
 
     def replay(index, start):
         start.wait()
-        if render(address, requests[index]) != expected[index]:
-            raise AssertionError(f"playback changed for request {index} in its cohort")
+        actual = comparison(index, render(address, requests[index]))
+        if actual != controls[index]:
+            changed = [
+                field for field in actual if actual[field] != controls[index][field]
+            ]
+            raise AssertionError(
+                f"request {index} changed {', '.join(changed)} in its cohort"
+            )
 
     with ThreadPoolExecutor(max_workers=clients) as executor:
         for first in range(0, len(order), clients):
