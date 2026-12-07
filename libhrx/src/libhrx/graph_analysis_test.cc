@@ -148,9 +148,9 @@ class GraphAnalysisTest : public ::testing::Test {
         ASSERT_LT(stream, partition.stream_count);
         bool hazard = false;
         for (uint32_t predecessor : rec_preds[local]) {
-          EXPECT_EQ(
-              schedule_.flags[predecessor] >> HRX_GRAPH_ANALYSIS_NODE_STREAM_SHIFT,
-              stream)
+          EXPECT_EQ(schedule_.flags[predecessor] >>
+                        HRX_GRAPH_ANALYSIS_NODE_STREAM_SHIFT,
+                    stream)
               << "edge " << predecessor << " -> " << node;
           hazard |= std::find(pending[stream].begin(), pending[stream].end(),
                               predecessor) != pending[stream].end();
@@ -361,6 +361,67 @@ TEST_F(GraphAnalysisTest, ExhaustiveEmptyNodePlacements) {
       Check(edges);
     }
   }
+}
+
+TEST_F(GraphAnalysisTest, DeepForkJoinSplitsAcrossWorkstreams) {
+  // root(0) -> branch A (1->2->3) and branch B (4->5->6) -> join(7).
+  const std::vector<Edge> edges = {
+      {0, 1}, {1, 2}, {2, 3}, {0, 4}, {4, 5}, {5, 6}, {3, 7}, {6, 7},
+  };
+  IREE_ASSERT_OK(Analyze(8, edges));
+  Check(edges);
+  ASSERT_EQ(schedule_.partition_count, 3u);
+  EXPECT_EQ(schedule_.partitions[0].count, 1u);
+  EXPECT_EQ(schedule_.partitions[0].stream_count, 1u);
+  EXPECT_EQ(schedule_.partitions[1].count, 6u);
+  EXPECT_EQ(schedule_.partitions[1].stream_count, 2u);
+  EXPECT_EQ(schedule_.partitions[2].count, 1u);
+  EXPECT_EQ(schedule_.partitions[2].stream_count, 1u);
+  const uint32_t stream_a =
+      schedule_.flags[1] >> HRX_GRAPH_ANALYSIS_NODE_STREAM_SHIFT;
+  const uint32_t stream_b =
+      schedule_.flags[4] >> HRX_GRAPH_ANALYSIS_NODE_STREAM_SHIFT;
+  EXPECT_NE(stream_a, stream_b);
+}
+
+TEST_F(GraphAnalysisTest, ShallowSingleNodeForkStaysSingleWorkstream) {
+  // Small single-node diamond root(0) -> (1, 2) -> join(3) stays collapsed in
+  // one workstream to avoid cross-queue semaphore overhead.
+  const std::vector<Edge> edges = {{0, 1}, {0, 2}, {1, 3}, {2, 3}};
+  IREE_ASSERT_OK(Analyze(4, edges));
+  Check(edges);
+  ASSERT_EQ(schedule_.partition_count, 1u);
+  EXPECT_EQ(schedule_.partitions[0].count, 4u);
+  EXPECT_EQ(schedule_.partitions[0].stream_count, 1u);
+}
+
+TEST_F(GraphAnalysisTest, WideIndependentRootsKeepMultiWorkstreams) {
+  IREE_ASSERT_OK(Analyze(17, {}));
+  Check({});
+  ASSERT_EQ(schedule_.partition_count, 1u);
+  EXPECT_EQ(schedule_.partitions[0].stream_count, 2u);
+
+  IREE_ASSERT_OK(Analyze(64, {}));
+  Check({});
+  ASSERT_EQ(schedule_.partition_count, 1u);
+  EXPECT_EQ(schedule_.partitions[0].stream_count, 8u);
+
+  // 17 independent roots joined by an EMPTY node before a trailing node keep
+  // their two-workstream split and break cleanly at the EMPTY join.
+  std::vector<Edge> edges;
+  std::vector<uint8_t> kinds(19, HRX_GRAPH_ANALYSIS_NODE_RECORDABLE);
+  kinds[17] = HRX_GRAPH_ANALYSIS_NODE_EMPTY;
+  for (uint32_t i = 0; i < 17; ++i) {
+    edges.emplace_back(i, 17);
+  }
+  edges.emplace_back(17, 18);
+  IREE_ASSERT_OK(Analyze(19, edges, kinds));
+  Check(edges);
+  ASSERT_EQ(schedule_.partition_count, 2u);
+  EXPECT_EQ(schedule_.partitions[0].count, 17u);
+  EXPECT_EQ(schedule_.partitions[0].stream_count, 2u);
+  EXPECT_EQ(schedule_.partitions[1].count, 1u);
+  EXPECT_EQ(schedule_.partitions[1].stream_count, 1u);
 }
 
 }  // namespace

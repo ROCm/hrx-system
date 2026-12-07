@@ -11983,7 +11983,8 @@ static iree_hal_queue_t* iree_hip_try_acquire_exclusive_stream_queue(
   queue_params.execution_resources =
       iree_hal_queue_execution_resources(context->queue);
   iree_hal_queue_t* acquired = NULL;
-  iree_status_t status = iree_hal_queue_acquire(family, &queue_params, &acquired);
+  iree_status_t status =
+      iree_hal_queue_acquire(family, &queue_params, &acquired);
   if (!iree_status_is_ok(status)) {
     iree_status_ignore(status);
     return NULL;
@@ -12040,8 +12041,9 @@ HIPAPI hipError_t hipStreamCreate(hipStream_t* stream) {
     HIP_RETURN_ERROR(init_result);
   }
 
-  iree_hal_queue_t* acquired_queue = iree_hip_try_acquire_exclusive_stream_queue(
-      context, IREE_HAL_QUEUE_PRIORITY_NORMAL);
+  iree_hal_queue_t* acquired_queue =
+      iree_hip_try_acquire_exclusive_stream_queue(
+          context, IREE_HAL_QUEUE_PRIORITY_NORMAL);
   iree_hal_queue_t* queue = acquired_queue
                                 ? acquired_queue
                                 : iree_hip_select_normal_stream_queue(context);
@@ -12119,8 +12121,9 @@ HIPAPI hipError_t hipStreamCreateWithFlags(hipStream_t* stream,
     HIP_RETURN_ERROR(init_result);
   }
 
-  iree_hal_queue_t* acquired_queue = iree_hip_try_acquire_exclusive_stream_queue(
-      context, IREE_HAL_QUEUE_PRIORITY_NORMAL);
+  iree_hal_queue_t* acquired_queue =
+      iree_hip_try_acquire_exclusive_stream_queue(
+          context, IREE_HAL_QUEUE_PRIORITY_NORMAL);
   iree_hal_queue_t* queue = acquired_queue
                                 ? acquired_queue
                                 : iree_hip_select_normal_stream_queue(context);

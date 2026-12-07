@@ -1573,7 +1573,8 @@ static iree_status_t iree_hal_amd_gpu_executable_pack_indirect_arguments(
   iree_hal_amd_gpu_executable_t* executable = (void*)base_executable;
   IREE_RETURN_IF_ERROR(
       iree_hal_amd_gpu_executable_validate_function(executable, token));
-  if (!iree_any_bit_set(flags, IREE_HAL_DISPATCH_FLAG_CUSTOM_DIRECT_ARGUMENTS) ||
+  if (!iree_any_bit_set(flags,
+                        IREE_HAL_DISPATCH_FLAG_CUSTOM_DIRECT_ARGUMENTS) ||
       iree_hal_dispatch_uses_indirect_arguments(flags) ||
       iree_hal_dispatch_uses_indirect_parameters(flags) ||
       iree_any_bit_set(flags, IREE_HAL_DISPATCH_FLAG_COOPERATIVE)) {
@@ -1606,9 +1607,9 @@ static iree_status_t iree_hal_amd_gpu_executable_pack_indirect_arguments(
       /*workitem_grid=*/true, config, constants, /*binding_count=*/0, flags,
       &geometry));
   if (function->kernarg->byte_length) {
-    iree_hal_amd_gpu_dispatch_emplace_arguments(
-        function, &geometry, constants, /*binding_addresses=*/NULL, flags,
-        out_buffer.data);
+    iree_hal_amd_gpu_dispatch_emplace_arguments(function, &geometry, constants,
+                                                /*binding_addresses=*/NULL,
+                                                flags, out_buffer.data);
   }
   return iree_ok_status();
 }

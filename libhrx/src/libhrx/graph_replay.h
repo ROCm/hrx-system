@@ -88,9 +88,8 @@ static inline hrx_graph_execute_block_t* hrx_graph_block_execute(
 // bounded generation array used by hrx_graph_dependencies_resolve.
 static inline iree_status_t hrx_graph_blocks_submit_on_queues(
     const hrx_graph_block_list_t* blocks, iree_hal_queue_t* queue,
-    iree_hal_queue_t* const* workstream_queues,
-    uint32_t workstream_queue_count, uint64_t* values,
-    iree_hal_semaphore_list_t external_waits,
+    iree_hal_queue_t* const* workstream_queues, uint32_t workstream_queue_count,
+    uint64_t* values, iree_hal_semaphore_list_t external_waits,
     iree_hal_semaphore_list_t external_signals,
     const iree_hal_queue_barriers_t* barriers,
     iree_hal_buffer_binding_table_t binding_table,

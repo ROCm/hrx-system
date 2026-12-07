@@ -558,9 +558,9 @@ static iree_status_t iree_hal_streaming_graph_recording_prepare_kernarg_slab(
   }
 
   iree_hal_streaming_graph_kernarg_ring_slice_t* slices = NULL;
-  status = iree_arena_allocate(&compiler->recording->arena_allocator,
-                               ring_capacity * sizeof(*slices),
-                               (void**)&slices);
+  status =
+      iree_arena_allocate(&compiler->recording->arena_allocator,
+                          ring_capacity * sizeof(*slices), (void**)&slices);
   if (!iree_status_is_ok(status)) {
     iree_hal_streaming_graph_kernarg_slab_deinitialize(slab);
     return status;
@@ -709,10 +709,10 @@ static iree_status_t iree_hal_streaming_graph_compile_block(
               schedule, partition, plan->stream_index,
               &compiler->recording->kernarg_slab);
       IREE_RETURN_AND_END_ZONE_IF_ERROR(
-          z0, iree_hal_streaming_graph_allocate_execute_block(
-                  compiler, plan->dependencies,
-                  IREE_HAL_QUEUE_EXECUTE_FLAG_NONE,
-                  uses_kernarg_slab ? 1 : 0, &block));
+          z0,
+          iree_hal_streaming_graph_allocate_execute_block(
+              compiler, plan->dependencies, IREE_HAL_QUEUE_EXECUTE_FLAG_NONE,
+              uses_kernarg_slab ? 1 : 0, &block));
       block->stream_index = plan->stream_index;
       IREE_RETURN_AND_END_ZONE_IF_ERROR(
           z0, hrx_graph_record_partition_with_kernargs(
@@ -866,8 +866,8 @@ static iree_status_t iree_hal_streaming_graph_recording_compile(
         &schedule);
   }
   if (iree_status_is_ok(status)) {
-    status = iree_hal_streaming_graph_recording_prepare_kernarg_slab(
-        compiler, &schedule);
+    status = iree_hal_streaming_graph_recording_prepare_kernarg_slab(compiler,
+                                                                     &schedule);
   }
   if (iree_status_is_ok(status)) {
     status = iree_hal_streaming_graph_recording_compile_schedule(compiler,

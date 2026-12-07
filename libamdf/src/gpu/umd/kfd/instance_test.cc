@@ -785,10 +785,9 @@ int __wrap_ioctl(int descriptor, unsigned long request, ...) {
         *static_cast<kfd_ioctl_alloc_memory_of_gpu_args*>(argument);
     EXPECT_EQ(allocate.size, KFD_SIGNAL_EVENT_LIMIT * sizeof(uint64_t));
     EXPECT_EQ(allocate.va_addr % 4096, 0u);
-    EXPECT_EQ(allocate.flags, KFD_IOC_ALLOC_MEM_FLAGS_GTT |
-                                  KFD_IOC_ALLOC_MEM_FLAGS_COHERENT |
-                                  KFD_IOC_ALLOC_MEM_FLAGS_UNCACHED |
-                                  (UINT32_C(1) << 31));
+    EXPECT_EQ(allocate.flags,
+              KFD_IOC_ALLOC_MEM_FLAGS_GTT | KFD_IOC_ALLOC_MEM_FLAGS_COHERENT |
+                  KFD_IOC_ALLOC_MEM_FLAGS_UNCACHED | (UINT32_C(1) << 31));
     if (!state.Record(Operation::kAllocateSignalPage)) {
       return -1;
     }

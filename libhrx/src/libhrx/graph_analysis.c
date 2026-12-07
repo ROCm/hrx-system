@@ -208,8 +208,8 @@ static bool hrx_graph_has_deep_fork(uint32_t stream_count,
 }
 
 static iree_status_t hrx_graph_partition_recordable_range(
-    hrx_graph_analysis_t* analysis, const uint32_t* ranks,
-    uint32_t range_start, uint32_t range_end, iree_arena_allocator_t* arena,
+    hrx_graph_analysis_t* analysis, const uint32_t* ranks, uint32_t range_start,
+    uint32_t range_end, iree_arena_allocator_t* arena,
     hrx_graph_partition_t* partitions, uint32_t* inout_partition_count,
     uint32_t* inout_block_count) {
   const uint32_t range_len = range_end - range_start;
@@ -218,15 +218,15 @@ static iree_status_t hrx_graph_partition_recordable_range(
   uint32_t* in_range_indegree = NULL;
   uint32_t* connected_masks = NULL;
   uint8_t* scratch_bytes = NULL;
-  IREE_RETURN_IF_ERROR(iree_arena_allocate(
-      arena, (iree_host_size_t)range_len * sizeof(uint32_t),
-      (void**)&frontiers));
-  IREE_RETURN_IF_ERROR(iree_arena_allocate(
-      arena, (iree_host_size_t)range_len * sizeof(uint32_t),
-      (void**)&in_range_indegree));
-  IREE_RETURN_IF_ERROR(iree_arena_allocate(
-      arena, (iree_host_size_t)range_len * sizeof(uint32_t),
-      (void**)&connected_masks));
+  IREE_RETURN_IF_ERROR(
+      iree_arena_allocate(arena, (iree_host_size_t)range_len * sizeof(uint32_t),
+                          (void**)&frontiers));
+  IREE_RETURN_IF_ERROR(
+      iree_arena_allocate(arena, (iree_host_size_t)range_len * sizeof(uint32_t),
+                          (void**)&in_range_indegree));
+  IREE_RETURN_IF_ERROR(
+      iree_arena_allocate(arena, (iree_host_size_t)range_len * sizeof(uint32_t),
+                          (void**)&connected_masks));
   IREE_RETURN_IF_ERROR(iree_arena_allocate(
       arena, (iree_host_size_t)range_len * 5u, (void**)&scratch_bytes));
   memset(in_range_indegree, 0, (iree_host_size_t)range_len * sizeof(uint32_t));
@@ -319,6 +319,7 @@ static iree_status_t hrx_graph_partition_recordable_range(
       break;
     }
     uint32_t stream_count = 0;
+    uint32_t recordable_count = 0;
     uint32_t stream_len[HRX_GRAPH_MAX_WORKSTREAMS] = {0};
     bool stream_has_dep[HRX_GRAPH_MAX_WORKSTREAMS] = {0};
     uint32_t command_mask = 0;
@@ -342,7 +343,8 @@ static iree_status_t hrx_graph_partition_recordable_range(
       if (is_empty) {
         if (iree_math_count_ones_u32(connected) > 1) {
           if (hrx_graph_has_deep_fork(stream_count, stream_len,
-                                      stream_has_dep)) {
+                                      stream_has_dep) ||
+              recordable_count > HRX_GRAPH_MIN_PARTITION_SIZE_FOR_STREAMS) {
             p_end = pos;
             break;
           }
@@ -366,6 +368,7 @@ static iree_status_t hrx_graph_partition_recordable_range(
         frontiers[pos - p_start] = frontier;
         continue;
       }
+      ++recordable_count;
       if (!connected) {
         const uint32_t s =
             stream_count < HRX_GRAPH_MAX_WORKSTREAMS ? stream_count++ : 0;
@@ -428,12 +431,77 @@ static iree_status_t hrx_graph_partition_recordable_range(
 
     if (stream_count == 0) {
       stream_count = 1;
-    } else if (stream_count >= 2) {
-      if (!hrx_graph_has_deep_fork(stream_count, stream_len, stream_has_dep)) {
+    } else if (stream_count >= 2 &&
+               !hrx_graph_has_deep_fork(stream_count, stream_len,
+                                        stream_has_dep)) {
+      if ((p_end - p_start) <= HRX_GRAPH_MIN_PARTITION_SIZE_FOR_STREAMS) {
         for (uint32_t k = p_start; k < p_end; ++k) {
           assigned_stream[k - p_start] = 0;
         }
         stream_count = 1;
+      } else {
+        // Preserve multi-workstream splitting for wide independent root
+        // partitions (> HRX_GRAPH_MIN_PARTITION_SIZE_FOR_STREAMS) while still
+        // collapsing small shallow forks above.
+        uint32_t collapsed_end = p_start;
+        stream_count = 1;
+        for (uint32_t pos = p_start; pos < p_end; ++pos) {
+          const uint32_t node = analysis->order[pos];
+          const bool is_empty = node_is_empty[pos - range_start] != 0;
+          uint32_t connected = 0;
+          for (uint32_t e = analysis->offsets[node];
+               e < analysis->offsets[node + 1]; ++e) {
+            const uint32_t pred = analysis->dependencies[e];
+            const uint32_t rank = ranks[pred];
+            if (rank >= p_start) {
+              if (node_is_empty[rank - range_start]) {
+                connected |=
+                    (rank < collapsed_end && connected_masks[rank - p_start])
+                        ? 1u
+                        : connected_masks[rank - p_start];
+              } else {
+                const uint32_t pred_stream =
+                    rank < collapsed_end ? 0 : assigned_stream[rank - p_start];
+                connected |= 1u << pred_stream;
+              }
+            }
+          }
+          if (is_empty) {
+            if (iree_math_count_ones_u32(connected) > 1) {
+              collapsed_end = pos;
+              stream_count = 1;
+              connected = 1u;
+            }
+            connected_masks[pos - p_start] = connected;
+            assigned_stream[pos - p_start] =
+                connected
+                    ? (uint8_t)iree_math_count_trailing_zeros_u32(connected)
+                    : 0;
+            continue;
+          }
+          uint32_t s = 0;
+          const bool parallel =
+              (pos - p_start) >= HRX_GRAPH_MIN_PARTITION_SIZE_FOR_STREAMS;
+          if (parallel && !connected &&
+              stream_count < HRX_GRAPH_MAX_WORKSTREAMS) {
+            if (HRX_GRAPH_MAX_PARTITION_SIZE - (pos - p_start) >=
+                HRX_GRAPH_MIN_NODES_PER_STREAM) {
+              s = stream_count++;
+            }
+          } else if (parallel && iree_math_count_ones_u32(connected) == 1) {
+            s = iree_math_count_trailing_zeros_u32(connected);
+          } else if (!parallel || iree_math_count_ones_u32(connected) > 1 ||
+                     analysis->offsets[node + 1] - analysis->offsets[node] >
+                         HRX_GRAPH_MAX_FAN_IN) {
+            collapsed_end = pos;
+            stream_count = 1;
+          }
+          assigned_stream[pos - p_start] = (uint8_t)s;
+          connected_masks[pos - p_start] = 1u << s;
+        }
+        for (uint32_t pos = p_start; pos < collapsed_end; ++pos) {
+          assigned_stream[pos - p_start] = 0;
+        }
       }
     }
 
@@ -482,9 +550,10 @@ iree_status_t hrx_graph_analyze(hrx_graph_analysis_t* analysis,
 
   hrx_graph_partition_t* partitions = NULL;
   IREE_RETURN_AND_END_ZONE_IF_ERROR(
-      z0, iree_arena_allocate(
-              arena, (iree_host_size_t)analysis->node_count * sizeof(*partitions),
-              (void**)&partitions));
+      z0,
+      iree_arena_allocate(
+          arena, (iree_host_size_t)analysis->node_count * sizeof(*partitions),
+          (void**)&partitions));
 
   uint32_t partition_count = 0;
   uint32_t block_count = 0;

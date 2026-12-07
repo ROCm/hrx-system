@@ -805,9 +805,9 @@ iree_hal_amd_gpu_aql_publish_host_template(
     if (body_count == 1) {
       iree_hal_amd_gpu_aql_ring_write_body(ring, packet_position, packets);
     } else {
-      iree_memcpy_write_only(
-          ring->packets[first_slot].words + 1, packets[0].words + 1,
-          first_count * sizeof(*packets) - sizeof(uint32_t));
+      iree_memcpy_write_only(ring->packets[first_slot].words + 1,
+                             packets[0].words + 1,
+                             first_count * sizeof(*packets) - sizeof(uint32_t));
       if (first_count < body_count) {
         iree_memcpy_write_only(ring->packets, packets + first_count,
                                (body_count - first_count) * sizeof(*packets));
