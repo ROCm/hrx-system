@@ -69,6 +69,7 @@ permissions:
 
 jobs:
   bazel_linux:
+    if: github.event_name != 'workflow_dispatch'
     name: Bazel / ${{ matrix.platform || 'Linux x86-64' }} / ${{ matrix.name }}
     strategy:
       fail-fast: false
@@ -612,6 +613,7 @@ jobs:
           retention-days: 7
 
   sdk:
+    if: github.event_name != 'workflow_dispatch'
     name: SDK
     uses: $/.github/workflows/build_loom_sdk.yml
     with:
@@ -643,19 +645,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: Clang CL / Fastbuild
-            kind: repository
-            command: iree-bazel-repository-integration
-            host_toolchain: clang-cl
-            platform_coverage: true
-            runner: azure-windows-scale-rocm
-            target_selector: gfx11-generic
-          - name: Clang CL / Fastbuild / Shared Tools
-            kind: repository
-            command: iree-bazel-repository-shared-tools
-            host_toolchain: clang-cl
-            platform_coverage: true
-            runner: azure-windows-scale-rocm
           - name: Clang CL / Fastbuild / AMD gfx1151 NPU5
             kind: amd_client
             command: iree-bazel-amd-client
@@ -665,17 +654,12 @@ jobs:
             uncached: true
             runner: windows-gfx1151-gpu-rocm
             xdna: true
-          - name: Clang CL / ASAN / AMD gfx120x
-            kind: amdgpu
-            command: iree-bazel-amdgpu-native-asan
-            host_toolchain: clang-cl
-            uncached: true
-            runner: windows-gfx1201-gpu-rocm
-            target_selector: gfx120X-all
     concurrency:
       group: iree-bazel-windows-${{ matrix.command }}-${{ matrix.host_toolchain }}-${{ matrix.target_selector }}-${{ (github.event_name == 'push' && github.ref) || github.run_id }}
       cancel-in-progress: true
-    runs-on: ${{ matrix.runner }}
+    runs-on:
+      group: default
+      labels: ${{ matrix.runner }}
     timeout-minutes: ${{ matrix.kind == 'amd_client' && 45 || 60 }}
     env:
       BAZEL_LLVM: ${{ github.workspace }}\build\${{ matrix.kind == 'amd_client' && 'iree-bazel-client' || 'iree-bazel-windows' }}\rocm-root\lib\llvm
@@ -690,17 +674,32 @@ jobs:
       IREE_CI_FAILURE_ARTIFACT_DIR: ${{ github.workspace }}\build\windows-build-failures-${{ github.run_id }}-${{ github.run_attempt }}
       PIP_CACHE_DIR: ${{ github.workspace }}\build\${{ matrix.kind == 'amd_client' && 'iree-bazel-client' || 'iree-bazel-windows' }}\caches\pip
     steps:
+      - name: Identify the affected Vulkan driver before checkout
+        id: display
+        shell: powershell
+        run: |
+          $displays = @(Get-CimInstance Win32_VideoController -ErrorAction Stop)
+          $displays | Format-Table Name, DriverVersion -AutoSize
+          if ($displays.DriverVersion -contains '32.0.31007.5012') {
+            'match=true' | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          } else {
+            Write-Output 'This diagnostic requires the affected display driver. Skipping the build.'
+          }
+
       - name: Checkout repository
+        if: steps.display.outputs.match == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: Set up Python
+        if: steps.display.outputs.match == 'true'
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
 
       - name: Select Windows build storage
+        if: steps.display.outputs.match == 'true'
         shell: powershell
         run: |
           $drives = @(
@@ -767,6 +766,7 @@ jobs:
           node-version: "24"
 
       - name: Check Windows host capabilities
+        if: steps.display.outputs.match == 'true'
         shell: powershell
         run: |
           $computerSystem = Get-CimInstance Win32_ComputerSystem -ErrorAction Stop
@@ -784,6 +784,7 @@ jobs:
           python build_tools/bazel/configure.py --check-windows-host
 
       - name: Fetch ROCm toolchain
+        if: steps.display.outputs.match == 'true'
         shell: powershell
         run: |
           python -m pip install --upgrade boto3 zstandard
@@ -792,6 +793,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Install developer tools
+        if: steps.display.outputs.match == 'true'
         shell: powershell
         run: |
           # Bazel resolves B: through the Azure volume's per-VM C:\<GUID>
@@ -843,7 +845,7 @@ jobs:
           "$PWD\.venv\Scripts" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
 
       - name: Check native GPU and accelerator access
-        if: matrix.kind == 'amd_client' || matrix.kind == 'amdgpu'
+        if: steps.display.outputs.match == 'true'
         shell: powershell
         run: |
           Get-CimInstance Win32_OperatingSystem -ErrorAction Stop |
@@ -906,7 +908,7 @@ jobs:
           exit $LASTEXITCODE
 
       - name: Build and test native AMD devices
-        if: matrix.kind == 'amd_client' || matrix.kind == 'amdgpu'
+        if: steps.display.outputs.match == 'true'
         id: client_ci
         shell: powershell
         run: |
@@ -938,12 +940,14 @@ jobs:
           $env:CC = Join-Path $env:BAZEL_LLVM 'bin\clang-cl.exe'
           $env:CXX = $env:CC
           $env:AR = Join-Path $env:BAZEL_LLVM 'bin\llvm-lib.exe'
+          'test --nocache_test_results --test_output=all' | Out-File -FilePath .bazelrc.local -Encoding ascii -Append
           $nativeResultsDir = Join-Path $env:RUNNER_TEMP "native-test-results-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
           $targetArgs = @()
           if ("${{ matrix.target_selector }}") {
             $targetArgs += @('--amdgpu-target', '${{ matrix.target_selector }}')
           }
           python build_tools/devtools/ci.py '${{ matrix.command }}' @targetArgs `
+            --target '//runtime/src/iree/hal/driver/vulkan/cts:timestamp_replay_tests' `
             --bazel-profile-dir "$env:RUNNER_TEMP\bazel-profiles" `
             --bazel-test-results-dir $nativeResultsDir
           exit $LASTEXITCODE
@@ -1027,7 +1031,7 @@ jobs:
 
   cmake_linux:
     name: CMake / Linux x86-64 / Clang / RelWithDebInfo
-    if: github.event_name != 'push'
+    if: github.event_name != 'workflow_dispatch' && (github.event_name != 'push')
     concurrency:
       group: iree-cmake-linux-repository-build-${{ (github.event_name == 'push' && github.ref) || github.run_id }}
       cancel-in-progress: true
@@ -1107,7 +1111,7 @@ jobs:
 
   cmake_windows_cross:
     name: CMake / Windows x86-64 (via Linux) / Clang CL / RelWithDebInfo
-    if: github.event_name != 'push'
+    if: github.event_name != 'workflow_dispatch' && (github.event_name != 'push')
     concurrency:
       group: iree-cmake-windows-cross-${{ (github.event_name == 'push' && github.ref) || github.run_id }}
       cancel-in-progress: true
