@@ -4,9 +4,11 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
+#include <array>
 #include <cstring>
 #include <map>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -22,11 +24,14 @@ class DraftedTextServiceTest : public SourceTextServiceTest {
  protected:
   bool NeedsStandaloneModel() const override { return false; }
 
-  void StartOwner(size_t epochs) {
+  void StartOwner(
+      size_t epochs,
+      loom_service_text_packing_mode_t mode = LOOM_SERVICE_TEXT_PACKING_MIXED,
+      size_t rows = 2, size_t tokens = 8, size_t spans = 2) {
     auto model_options = ModelOptions();
-    model_options.row_count = 2;
-    model_options.span_capacity = 2;
-    model_options.prefill_capacity = 8;
+    model_options.row_count = rows;
+    model_options.span_capacity = spans;
+    model_options.prefill_capacity = tokens;
     model_options.draft_depth = 3;
     IREE_ASSERT_OK(loom_serve_text_model_allocate(
         device_, storage_owner_, &model_options, host_allocator_, &model_));
@@ -34,6 +39,7 @@ class DraftedTextServiceTest : public SourceTextServiceTest {
     options.row_count = options.max_sessions = model_options.row_count;
     options.chunk_size = model_options.prefill_capacity;
     options.continuation_epochs = epochs;
+    options.packing_mode = mode;
     IREE_ASSERT_OK(loom_serve_text_service_allocate(
         model_, &options, nullptr, host_allocator_, &service_));
     interface_ = loom_serve_text_service_interface(service_);
@@ -202,6 +208,61 @@ class DraftedTextServiceTest : public SourceTextServiceTest {
     EXPECT_GT(successor, pair);
   }
 
+  void CheckSeparateProgress(size_t epochs, size_t tokens, size_t spans,
+                             const std::array<std::string, 3>& prompts,
+                             size_t limit = 10) {
+    ASSERT_NO_FATAL_FAILURE(StartOwner(epochs,
+                                       LOOM_SERVICE_TEXT_PACKING_SEPARATE,
+                                       prompts.size(), tokens, spans));
+    std::array<Client, 3> clients;
+    for (size_t i = 0; i < clients.size(); ++i) {
+      clients[i] = Queue(prompts[i], limit);
+    }
+    ASSERT_FALSE(HasFatalFailure());
+    ASSERT_NO_FATAL_FAILURE(AdvanceUntil(interface_, [&] { return Idle(); }));
+    for (size_t i = 0; i < clients.size(); ++i) {
+      CheckReply(clients[i], prompts[i], limit);
+    }
+
+    // Nonstreaming clients stay eligible through final selection. Count
+    // owner turns, since a device continuation can only serve the same lease.
+    std::vector<Cohort> cohorts;
+    ASSERT_NO_FATAL_FAILURE(ReadCohorts(cohorts));
+    std::array<size_t, 3> last = {}, consumed = {}, outputs = {};
+    size_t continuations = 0;
+    for (size_t i = 0; i < cohorts.size(); ++i) {
+      const auto& cohort = cohorts[i];
+      continuations += cohort.epoch.device_epochs == 2;
+      ASSERT_FALSE(cohort.spans.empty());
+      size_t scheduled = 0;
+      for (const auto& [request, span] : cohort.spans) {
+        SCOPED_TRACE(::testing::Message()
+                     << "turn " << i + 1 << " request " << request);
+        ASSERT_GE(request, 1u);
+        ASSERT_LE(request, prompts.size());
+        const auto index = request - 1;
+        EXPECT_LE(i + 1 - last[index], prompts.size());
+        last[index] = i + 1;
+        EXPECT_EQ(span.prefill, cohort.spans.begin()->second.prefill);
+        if (!span.prefill && span.output_limit) {
+          EXPECT_EQ(span.tokens, 4u);
+        }
+        scheduled += span.tokens;
+        consumed[index] += span.consumed_tokens;
+        outputs[index] += span.output_tokens;
+      }
+      EXPECT_LE(scheduled, tokens);
+      EXPECT_LE(cohort.spans.size(), spans);
+    }
+    EXPECT_EQ(continuations != 0, epochs == 2);
+    for (size_t i = 0; i < prompts.size(); ++i) {
+      const auto reply = Oracle::Complete(prompts[i], limit);
+      const auto selected = reply.size() + (reply.size() < limit);
+      EXPECT_EQ(outputs[i], selected);
+      EXPECT_EQ(consumed[i], prompts[i].size() + selected - 1);
+    }
+  }
+
   // Released before the underlying model and transport.
   loom_serve_text_service_t* service_ = nullptr;
   // The test drives the production owner at submission and retirement
@@ -285,6 +346,136 @@ TEST_F(DraftedTextServiceTest, EpochMustFitAnchorAndAllProposals) {
       loom_serve_text_model_allocate(device_, storage_owner_, &options,
                                      host_allocator_, &model_));
   EXPECT_EQ(model_, nullptr);
+}
+
+TEST_F(DraftedTextServiceTest, SeparateVerifiersShareTokenBudgetWithPrompt) {
+  CheckSeparateProgress(1, 4, 3, {"a", "b", std::string(23, 'x')});
+}
+
+TEST_F(DraftedTextServiceTest, SeparateOneTokenTailAndFinalDecodes) {
+  // After the first four inputs, all three rows need one input position.
+  // Only the last row is still prefilling.
+  CheckSeparateProgress(1, 4, 3, {"a", "b", "xxx"}, 2);
+}
+
+TEST_F(DraftedTextServiceTest, SeparatePromptsShareSpanBudgetWithVerifier) {
+  CheckSeparateProgress(1, 8, 1,
+                        {std::string(67, 'x'), "a", std::string(69, 'b')});
+}
+
+TEST_F(DraftedTextServiceTest, ContinuingPromptsYieldToInterleavedVerifier) {
+  CheckSeparateProgress(2, 8, 3,
+                        {std::string(67, 'x'), "ab", std::string(69, 'b')});
+}
+
+TEST_F(DraftedTextServiceTest, ContinuingVerifiersYieldToInterleavedPrompt) {
+  CheckSeparateProgress(2, 8, 3, {"a", std::string(67, 'x'), "b"});
+}
+
+TEST_F(DraftedTextServiceTest, CancelledPhasePriorityIsReusedByQueuedClient) {
+  ASSERT_NO_FATAL_FAILURE(
+      StartOwner(1, LOOM_SERVICE_TEXT_PACKING_SEPARATE, 3, 4, 3));
+  const auto first = Queue("a");
+  const auto second = Queue("b");
+  const auto prompt = Queue(std::string(23, 'x'));
+  const auto successor = Queue("abxa");
+  ASSERT_FALSE(HasFatalFailure());
+  // One verifier fits per turn. During the second verifier's lease the
+  // omitted prompt has next priority, but no ownership of the next turn.
+  ASSERT_NO_FATAL_FAILURE(AdvanceUntil(interface_, [&] {
+    return Idle() ||
+           (interface_.telemetry.counters->batches == 2 &&
+            std::strcmp(interface_.snapshot(interface_.runtime.self).phase,
+                        "execute") == 0);
+  }));
+  ASSERT_EQ(interface_.snapshot(interface_.runtime.self).queued_requests, 1u);
+  ASSERT_NO_FATAL_FAILURE(Disconnect(prompt));
+  ASSERT_NO_FATAL_FAILURE(AdvanceUntil(interface_, [&] { return Idle(); }));
+  CheckReply(first, "a");
+  CheckReply(second, "b");
+  CheckReply(successor, "abxa");
+  EXPECT_EQ(interface_.telemetry.counters->cancelled, 1u);
+  EXPECT_EQ(interface_.telemetry.counters->completed, 3u);
+  std::vector<Cohort> cohorts;
+  ASSERT_NO_FATAL_FAILURE(ReadCohorts(cohorts));
+  ASSERT_GE(cohorts.size(), 4u);
+  ASSERT_TRUE(cohorts.front().spans.count(3));
+  EXPECT_EQ(cohorts[1].epoch.verifications, 1u);
+  EXPECT_EQ(cohorts[2].epoch.verifications, 1u);
+  const auto released = cohorts.front().spans.at(3).row;
+  bool reused = false;
+  for (size_t i = 1; i < cohorts.size(); ++i) {
+    EXPECT_FALSE(cohorts[i].spans.count(3));
+    if (cohorts[i].spans.count(4)) {
+      EXPECT_EQ(cohorts[i].spans.at(4).row, released);
+      reused = true;
+    }
+  }
+  EXPECT_TRUE(reused);
+}
+
+TEST_F(DraftedTextServiceTest, ReturningCreditRejoinsContinuingPrompts) {
+  ASSERT_NO_FATAL_FAILURE(
+      StartOwner(2, LOOM_SERVICE_TEXT_PACKING_SEPARATE, 3, 8, 3));
+  const std::string left(67, 'x');
+  const std::string right(69, 'b');
+  const auto first = Queue(left);
+  loom_serve::testing::text::StalledClient stalled;
+  ASSERT_NO_FATAL_FAILURE(
+      stalled.Send(server_, Request(Message("user", "ab"))));
+  loom_serve_http_connection_t* connection = nullptr;
+  ASSERT_NO_FATAL_FAILURE(AcceptLoopback(interface_, &connection));
+  const auto third = Queue(right);
+  ASSERT_FALSE(HasFatalFailure());
+
+  // The streaming headers occupy the client's only send credit. Both peers
+  // can keep prefilling after the middle row selects its first token.
+  ASSERT_NO_FATAL_FAILURE(AdvanceUntil(
+      interface_, [&] { return interface_.telemetry.counters->batches >= 4; }));
+  ASSERT_FALSE(loom_serve_http_connection_can_send(connection));
+  const auto snapshot = interface_.snapshot(interface_.runtime.self);
+  ASSERT_EQ(snapshot.active_requests, 3u);
+  ASSERT_STREQ(snapshot.phase, "execute");
+  const size_t issued = interface_.telemetry.counters->batches + 1;
+
+  // Wait for real transport credit before driving another owner turn. The
+  // already issued cohort keeps its lease through both device epochs.
+  std::string response;
+  std::thread reader([&] {
+    response = stalled.Read();
+    stalled.Close();
+  });
+  EXPECT_TRUE(iree_notification_await(
+      loom_serve_http_server_notification(server_),
+      [](void* self) {
+        return loom_serve_http_connection_can_send(
+            static_cast<loom_serve_http_connection_t*>(self));
+      },
+      connection, iree_infinite_timeout()));
+  EXPECT_NO_FATAL_FAILURE(AdvanceUntil(interface_, [&] { return Idle(); }));
+  reader.join();
+  EXPECT_EQ(Content(response), Oracle::Complete("ab", 16));
+  CheckReply(first, left);
+  CheckReply(third, right);
+
+  std::vector<Cohort> cohorts;
+  ASSERT_NO_FATAL_FAILURE(ReadCohorts(cohorts));
+  ASSERT_GT(cohorts.size(), issued);
+  ASSERT_TRUE(cohorts[0].spans.count(2));
+  EXPECT_EQ(cohorts[0].spans.at(2).output_tokens, 1u);
+  for (size_t i = 1; i < issued; ++i) {
+    EXPECT_EQ(cohorts[i].epoch.device_epochs, 2u);
+    EXPECT_TRUE(cohorts[i].spans.count(1));
+    EXPECT_FALSE(cohorts[i].spans.count(2));
+    EXPECT_TRUE(cohorts[i].spans.count(3));
+  }
+  size_t resumed = issued;
+  while (resumed < cohorts.size() && !cohorts[resumed].spans.count(2)) {
+    ++resumed;
+  }
+  ASSERT_LT(resumed, cohorts.size());
+  EXPECT_LT(resumed - issued, 3u);
+  EXPECT_GT(cohorts[resumed].spans.at(2).verification_epochs, 0u);
 }
 
 }  // namespace

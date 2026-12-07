@@ -418,31 +418,44 @@ static iree_status_t loom_serve_text_prepare_ready(
   return iree_ok_status();
 }
 
-// The rotating first ready row chooses the phase; other rows of that phase
-// can still batch together. Explicit request phase matters: a one-token prompt
-// tail is not a decode. Credit and cancellation were settled before this
-// filter.
-static void loom_serve_text_separate_ready(
+// The first credited row chooses the phase, including one-token prompt tails.
+// Return the first excluded ready row in resident order, or row_count if
+// none. Neither the packer nor the compact continuation sees that row.
+static iree_host_size_t loom_serve_text_separate_ready(
     const loom_serve_text_service_t* service, loom_serve_ready_span_t* ready) {
+  const loom_serve_text_session_t* first = NULL;
+  iree_host_size_t excluded = service->row_count;
+  iree_host_size_t row = service->cursor;
   for (iree_host_size_t i = 0; i < service->row_count; ++i) {
-    const iree_host_size_t first = (service->cursor + i) % service->row_count;
-    if (!ready[first].token_count) {
-      continue;
-    }
-    const loom_serve_text_request_phase_t phase =
-        service->sessions[first]->request.phase;
-    for (iree_host_size_t row = 0; row < service->row_count; ++row) {
-      if (service->sessions[row]->request.phase != phase) {
+    if (ready[row].token_count) {
+      const loom_serve_text_session_t* session = service->sessions[row];
+      if (!first) {
+        first = session;
+      } else if (session->request.phase != first->request.phase) {
+        if (excluded == service->row_count) {
+          excluded = row;
+        }
         ready[row] = (loom_serve_ready_span_t){0};
       }
     }
-    return;
+    row = row + 1 == service->row_count ? 0 : row + 1;
   }
+  return excluded;
+}
+
+// Respect deferred admission and expansion within the selected phase up to
+// the first excluded resident. Returning to the first admitted row after two
+// device epochs traverses the entire ring, including any gaps in the cohort.
+static iree_host_size_t loom_serve_text_limit_rotation(
+    iree_host_size_t first, iree_host_size_t next, iree_host_size_t excluded) {
+  const bool crossed = first < next ? first < excluded && excluded < next
+                                    : first < excluded || excluded < next;
+  return crossed ? excluded : next;
 }
 
 static iree_status_t loom_serve_text_submit_epoch(
     loom_serve_text_service_t* service, const loom_serve_packing_plan_t* plan,
-    const loom_serve_packed_span_t* scheduled) {
+    const loom_serve_packed_span_t* scheduled, iree_host_size_t excluded) {
   IREE_TRACE_ZONE_BEGIN(z0);
   IREE_TRACE_ZONE_APPEND_TEXT(z0, service->name.data, service->name.size);
   IREE_TRACE_ZONE_APPEND_VALUE_I64(
@@ -479,6 +492,10 @@ static iree_status_t loom_serve_text_submit_epoch(
   service->cursor = loom_serve_text_epoch_prepare(
       &service->scheduling, rows, service->row_count, plan, scheduled,
       &service->epoch, &continuation);
+  if (excluded < service->row_count) {
+    service->cursor = loom_serve_text_limit_rotation(
+        service->epoch.spans[0].row_index, service->cursor, excluded);
+  }
   loom_serve_text_observe(service, "execute");
   const iree_time_t start = iree_time_now();
   iree_slim_mutex_lock(&service->heartbeat.mutex);
@@ -1233,9 +1250,10 @@ static iree_status_t loom_serve_text_advance_work(
         loom_serve_text_model_prepare_reclaim(service->model);
   }
   if (iree_status_is_ok(status) && !loom_serve_text_has_work(service)) {
+    iree_host_size_t excluded = service->row_count;
     if (service->scheduling.packing_mode ==
         LOOM_SERVICE_TEXT_PACKING_SEPARATE) {
-      loom_serve_text_separate_ready(service, ready);
+      excluded = loom_serve_text_separate_ready(service, ready);
     }
     loom_serve_packed_span_t* spans = service->epoch.planning.scheduled;
     const loom_serve_packing_plan_t plan = loom_serve_pack_spans(
@@ -1244,7 +1262,7 @@ static iree_status_t loom_serve_text_advance_work(
         service->cursor, spans);
     if (plan.span_count) {
       *out_progress = true;
-      status = loom_serve_text_submit_epoch(service, &plan, spans);
+      status = loom_serve_text_submit_epoch(service, &plan, spans, excluded);
     } else if (yield_preparation) {
       // With no ready device work, rejection never stalls the remaining FIFO.
       *out_progress |= loom_serve_text_begin_preparation(service);
