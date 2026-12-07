@@ -61,6 +61,7 @@ provide exact search terms within the tree.
 | Decode images/video into model input or encode generated frames | [Media engines and compute handoff](gpu/media.md), [JPEG packets](gpu/media/jpeg.md), [video decode](gpu/media/video-decode.md), [video encode](gpu/media/video-encode.md), and [Windows media](gpu/media/windows.md). |
 | Reuse host input after an upload | [Source consumption, `hipMemcpySrcAccessOrder`, staging lifetime and destination completion](gpu/recipes/host-device.md#source-consumption-and-copy-completion). |
 | Replace or reuse commands and executable storage | [PM4 indirect buffers](gpu/pm4/command-buffers.md), [AQL command carriers](gpu/aql/transfers.md), [AQL executable lifetime](gpu/aql/dispatch.md#executable-publication-and-final-use), [SDMA command buffers](gpu/sdma/command-buffers.md). |
+| Prepare an NPU program for native execution | [Compute/controller programs and image identity](xdna/programs.md), [native command and completion contracts](xdna/execution.md). |
 | Configure an NPU transfer or split/join flow | [Tile DMA descriptors and task tokens](xdna/dma.md), [stream switches and multicast](xdna/interconnects.md), [pipeline ownership](interop/pipelines.md). |
 | Exchange resident GPU/NPU payloads and return credits | [GPU/NPU ready and completion edges](gpu/recipes/gpu-npu.md#resident-programs-and-per-generation-ownership), [slot generations and drain](interop/pipelines.md). |
 | Share Vulkan or D3D12 resources with a native consumer | [External memory, handle ownership and dependency objects](interop/external-memory.md). |
