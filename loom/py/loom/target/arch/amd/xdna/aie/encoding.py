@@ -136,8 +136,6 @@ def _validate_encoding(
     fixed_value: int,
     fields: Sequence[InstructionFieldEncoding | BundleFieldEncoding],
 ) -> None:
-    if not 1 <= bit_count <= 128:
-        raise ValueError(f"{context}: bit count {bit_count} is outside [1, 128]")
     encoding_mask = (1 << bit_count) - 1
     if fixed_mask & ~encoding_mask:
         raise ValueError(f"{context}: fixed mask exceeds the encoding width")
@@ -223,8 +221,10 @@ def instruction_fixed_pattern_overlaps(
 def validate_encoding_table(
     table: EncodingTable,
     slot_bit_counts: Mapping[str, int],
+    *,
+    maximum_packet_bytes: int,
 ) -> None:
-    """Validates every invariant consumed without checks by generated tables."""
+    """Validates encodings against the target's slot widths and packet capacity."""
     for slot, bit_count in slot_bit_counts.items():
         if not 1 <= bit_count <= 64:
             raise ValueError(f"{slot}: slot width {bit_count} is outside [1, 64]")
@@ -255,6 +255,11 @@ def validate_encoding_table(
 
     bundle_slot_signatures: dict[tuple[str, ...], str] = {}
     for bundle_format in table.bundle_formats:
+        if not 0 < bundle_format.bit_count <= maximum_packet_bytes * 8:
+            raise ValueError(
+                f"{bundle_format.name}: {bundle_format.bit_count}-bit bundle "
+                f"does not fit the target's {maximum_packet_bytes}-byte packet storage"
+            )
         if bundle_format.bit_count % 8:
             raise ValueError(f"{bundle_format.name}: bundle width is not byte aligned")
         for field in bundle_format.fields:

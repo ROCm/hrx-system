@@ -49,6 +49,7 @@ from loom.target.arch.amd.xdna.aie2p.core_encoding_data import (
     CORE_ENCODING_TABLE,
     CORE_ENCODING_WITNESSES,
     LLVM_AIE_SOURCE_COMMIT,
+    MAX_PACKET_BYTES,
     SLOT_BIT_COUNTS,
 )
 from loom.target.arch.amd.xdna.aie2p.core_machine_data import (
@@ -68,7 +69,6 @@ from loom.target.arch.amd.xdna.aie2p.core_stack_descriptors import (
 )
 from loom.target.low_descriptors import DescriptorFlag, OperandRole
 
-_NATIVE_MAX_PACKET_SIZE = 16
 _NATIVE_MAX_BUNDLE_SLOT_COUNT = 8
 
 _MappingKey = tuple[tuple[int, int], ...]
@@ -80,7 +80,7 @@ def _hex_u64(value: int) -> str:
 
 
 def _byte_initializer(value: int) -> str:
-    values = value.to_bytes(_NATIVE_MAX_PACKET_SIZE, "little")
+    values = value.to_bytes(MAX_PACKET_BYTES, "little")
     return "{" + ", ".join(f"0x{byte:02x}" for byte in values) + "}"
 
 
@@ -142,7 +142,7 @@ def _validate_singleton_bundle_formats(table: EncodingTable) -> None:
 
 
 def _emit_encoding_tables() -> str:
-    validate_encoding_table(CORE_ENCODING_TABLE, SLOT_BIT_COUNTS)
+    validate_encoding_table(CORE_ENCODING_TABLE, SLOT_BIT_COUNTS, maximum_packet_bytes=MAX_PACKET_BYTES)
     _validate_singleton_bundle_formats(CORE_ENCODING_TABLE)
     for witness in CORE_ENCODING_WITNESSES:
         actual_bytes = encode_witness(CORE_ENCODING_TABLE, witness)
@@ -308,7 +308,7 @@ def _emit_encoding_tables() -> str:
         f"static_assert(LOOM_AIE2P_SLOT_COUNT == {len(SLOT_BIT_COUNTS) + 1},",
         '              "AIE2P slot table must cover every public identifier");',
         "static_assert(LOOM_AIE2P_ENCODING_MAX_PACKET_SIZE ==",
-        f"                  {_NATIVE_MAX_PACKET_SIZE}u,",
+        f"                  {MAX_PACKET_BYTES}u,",
         '              "AIE2P packet storage must match generated tables");',
         "static_assert(LOOM_AIE2P_ENCODING_MAX_BUNDLE_SLOT_COUNT ==",
         f"                  {_NATIVE_MAX_BUNDLE_SLOT_COUNT}u,",

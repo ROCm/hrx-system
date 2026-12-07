@@ -52,6 +52,17 @@ iree_py_library(
 )
 
 iree_py_test(
+    name = "encoding_test",
+    srcs = [
+        "encoding_test.py",
+        "//loom/py/loom/tools:pytest_style_runner.py",
+    ],
+    args = ["loom.target.arch.amd.xdna.aie.encoding_test"],
+    main = "pytest_style_runner.py",
+    deps = [":encoding"],
+)
+
+iree_py_test(
     name = "schedule_test",
     srcs = [
         "schedule_test.py",
