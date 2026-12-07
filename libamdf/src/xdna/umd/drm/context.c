@@ -202,7 +202,10 @@ amdf_status_t amdf_xdna_umd_context_create(
   context->device = device;
   context->handle = AMDXDNA_INVALID_CTX_HANDLE;
 
-  struct amdxdna_qos_info qos = {.priority = AMDXDNA_QOS_NORMAL_PRIORITY};
+  struct amdxdna_qos_info qos = {
+      .priority = AMDXDNA_QOS_NORMAL_PRIORITY,
+      .user_start_col = USER_START_COL_NOT_REQUESTED,
+  };
   // Full-array admission establishes fixed placement independently of the
   // opaque instructions callers subsequently submit.
   struct amdxdna_drm_create_hwctx create = {

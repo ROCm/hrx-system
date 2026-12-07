@@ -251,6 +251,9 @@ extern "C" int __wrap_ioctl(int descriptor, unsigned long request, ...) {
   NativeState& native = *native_state;
   if (request == DRM_IOCTL_AMDXDNA_CREATE_HWCTX) {
     auto* create = static_cast<amdxdna_drm_create_hwctx*>(argument);
+    const auto* qos = reinterpret_cast<const amdxdna_qos_info*>(create->qos_p);
+    EXPECT_EQ(qos->user_start_col, USER_START_COL_NOT_REQUESTED);
+    EXPECT_EQ(qos->reserved, 0u);
     create->handle = 7;
     create->syncobj_handle = 8;
     return 0;
