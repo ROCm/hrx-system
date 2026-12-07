@@ -125,6 +125,9 @@ typedef struct iree_hal_vulkan_queue_params_t {
   // Host allocator used for queue-owned allocations.
   iree_allocator_t host_allocator;
 
+  // Native driver implementing this queue's Vulkan commands.
+  VkDriverId driver_id;
+
   // Maximum cached native BDA replay instances retained by this queue.
   uint32_t max_cached_bda_replay_instances;
 
