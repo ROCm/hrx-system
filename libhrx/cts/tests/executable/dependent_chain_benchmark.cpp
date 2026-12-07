@@ -261,7 +261,10 @@ class HrxRuntime {
 
  private:
   static hrx_dispatch_config_t Config(const Workload& workload) {
-    return {{workload.count / 256, 1, 1}, {256, 1, 1}, 0};
+    return {
+        .workgroup_count = {workload.count / 256, 1, 1},
+        .workgroup_size = {256, 1, 1},
+    };
   }
   std::array<hrx_buffer_ref_t, 2> Bindings(const Workload& workload,
                                            uint32_t step) const {

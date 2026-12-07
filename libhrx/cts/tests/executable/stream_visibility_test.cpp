@@ -114,7 +114,9 @@ class StreamVisibilityTest : public HrxTestFixture {
   void Dispatch(hrx_stream_t stream, size_t source, size_t target,
                 uint32_t step) {
     const hrx_dispatch_config_t config = {
-        {kElementCount / 256, 1, 1}, {256, 1, 1}, 0};
+        .workgroup_count = {kElementCount / 256, 1, 1},
+        .workgroup_size = {256, 1, 1},
+    };
     const uint32_t constants[] = {kElementCount, step};
     const hrx_buffer_ref_t bindings[] = {
         {buffers_[source], 0, kByteLength},
