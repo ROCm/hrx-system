@@ -104,6 +104,13 @@ iree_status_t iree_hal_vulkan_timestamp_state_prepare(
     uint32_t query_count, uint32_t resolve_count,
     iree_hal_vulkan_timestamp_pipeline_t* pipeline,
     iree_allocator_t host_allocator, iree_hal_vulkan_timestamp_state_t* state) {
+  if (pipeline->probe) {
+    if (resolve_count) {
+      pipeline->observed_state = state;
+    } else if (pipeline->observed_state == state) {
+      pipeline->observed_state = NULL;
+    }
+  }
   if (query_count > state->query_capacity) {
     const VkQueryPoolCreateInfo query_info = {
         .sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO,
@@ -148,7 +155,8 @@ iree_status_t iree_hal_vulkan_timestamp_state_prepare(
       .type = IREE_HAL_MEMORY_TYPE_DEVICE_VISIBLE,
       .access = IREE_HAL_MEMORY_ACCESS_ALL,
       .usage = IREE_HAL_BUFFER_USAGE_TRANSFER_TARGET |
-               IREE_HAL_BUFFER_USAGE_STORAGE_READ,
+               IREE_HAL_BUFFER_USAGE_STORAGE_READ |
+               (pipeline->probe ? IREE_HAL_BUFFER_USAGE_TRANSFER_SOURCE : 0),
       .queue_family_affinity = queue_family_affinity,
   };
   iree_hal_buffer_t* buffer = NULL;
@@ -263,8 +271,10 @@ static void iree_hal_vulkan_timestamp_record_scatter(
     uint32_t count, VkDeviceAddress target_table) {
   const VkBufferMemoryBarrier2 barrier = {
       .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2,
-      .srcStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT,
-      .srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT,
+      .srcStageMask =
+          VK_PIPELINE_STAGE_2_TRANSFER_BIT | state->pipeline->probe_stages,
+      .srcAccessMask =
+          VK_ACCESS_2_TRANSFER_WRITE_BIT | state->pipeline->probe_access,
       .dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
       .dstAccessMask = VK_ACCESS_2_SHADER_READ_BIT,
       .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,

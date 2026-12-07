@@ -21,6 +21,14 @@ typedef struct iree_hal_vulkan_timestamp_pipeline_t {
   VkPipelineLayout layout;
   // Compute pipeline scattering complete eight-byte ticks.
   VkPipeline handle;
+  // Producer stages added by the isolated query-copy experiment.
+  VkPipelineStageFlags2 probe_stages;
+  // Producer accesses added by the isolated query-copy experiment.
+  VkAccessFlags2 probe_access;
+  // True only while the experiment observes this queue between submissions.
+  bool probe;
+  // Most recent indirect query storage unless a queue clock reused the slot.
+  const struct iree_hal_vulkan_timestamp_state_t* observed_state;
 } iree_hal_vulkan_timestamp_pipeline_t;
 
 // One captured query awaiting delivery. Populated during native recording;
