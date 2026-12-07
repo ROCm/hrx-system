@@ -4,6 +4,7 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
+#include <cerrno>
 #include <cstdint>
 
 #include "amdf/amdf.h"
@@ -180,6 +181,20 @@ TEST(StatusTest, PreservesDomainAndCode) {
   EXPECT_EQ(amdf_status_code(status), 0xFEDCBA98u);
   EXPECT_TRUE(amdf_status_is_ok(AMDF_STATUS_OK));
   EXPECT_TRUE(amdf_status_is_ok(amdf_make_status(AMDF_STATUS_DOMAIN_ERRNO, 0)));
+}
+
+TEST(StatusTest, DistinguishesAccessDenialFromOtherNativeFailures) {
+  EXPECT_TRUE(amdf_status_is_permission_denied(
+      amdf_make_api_status(AMDF_STATUS_CODE_PERMISSION_DENIED)));
+  EXPECT_TRUE(amdf_status_is_permission_denied(
+      amdf_make_status(AMDF_STATUS_DOMAIN_ERRNO, EACCES)));
+  EXPECT_TRUE(amdf_status_is_permission_denied(
+      amdf_make_status(AMDF_STATUS_DOMAIN_NTSTATUS, 0xc0000022u)));
+  EXPECT_FALSE(amdf_status_is_permission_denied(
+      amdf_make_status(AMDF_STATUS_DOMAIN_FIRMWARE, EACCES)));
+  EXPECT_FALSE(amdf_status_is_permission_denied(
+      amdf_make_status(AMDF_STATUS_DOMAIN_ERRNO, EIO)));
+  EXPECT_FALSE(amdf_status_is_permission_denied(AMDF_STATUS_OK));
 }
 
 }  // namespace

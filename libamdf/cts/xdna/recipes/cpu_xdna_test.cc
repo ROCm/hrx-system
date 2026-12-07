@@ -19,6 +19,7 @@
 
 #include "libamdf/cts/xdna/programs/mul_i32.h"
 #include "libamdf/cts/xdna/programs/recurrence_i32.h"
+#include "libamdf/cts/xdna/recipes/firmware_recorder.h"
 #include "libamdf/cts/xdna/util/executable.h"
 #include "libamdf/cts/xdna/util/execution.h"
 #include "libamdf/cts/xdna/xdna_device_fixture.h"
@@ -78,60 +79,22 @@ struct FirmwareCommandInterval {
 // workload supplies execution and retirement; observation never gates its work.
 class FirmwareTraceCapture {
  public:
-  FirmwareTraceCapture(const amdf_xdna_api_t* api, amdf_device_t* device,
-                       const ObservationHostClock& host_clock,
-                       std::span<FirmwareCommandInterval> intervals = {})
-      : api_(api),
-        device_(device),
-        host_clock_(host_clock),
-        intervals_(intervals) {}
-  ~FirmwareTraceCapture() {
-    if (owns_configuration_) {
-      EXPECT_EQ(api_->device_configure_firmware_trace(device_, 0, 0),
-                AMDF_STATUS_OK);
-    }
-  }
+  explicit FirmwareTraceCapture(
+      const ObservationHostClock& host_clock,
+      std::span<FirmwareCommandInterval> intervals = {})
+      : host_clock_(host_clock), intervals_(intervals) {}
 
-  void Start(const amdf_xdna_firmware_trace_info_t& initial) {
-    ASSERT_EQ(initial.enabled, 0u) << "firmware recorder is already owned";
-    storage_.resize((initial.recommended_buffer_byte_length + 7) / 8);
-    owns_configuration_ = true;
-    ASSERT_EQ(api_->device_configure_firmware_trace(
-                  device_, 1,
-                  AMDF_XDNA_FIRMWARE_TRACE_CATEGORY_SCHEDULING |
-                      AMDF_XDNA_FIRMWARE_TRACE_CATEGORY_CLOCK_POWER),
-              AMDF_STATUS_OK);
-    amdf_xdna_firmware_trace_info_t info = {
-        .type = AMDF_STRUCTURE_TYPE_XDNA_FIRMWARE_TRACE_INFO,
-        .structure_size = sizeof(info),
-    };
-    ASSERT_EQ(api_->device_query_firmware_trace_info(device_, &info),
-              AMDF_STATUS_OK);
-    ASSERT_EQ(info.enabled, 1u);
-    format_version_ = info.format_version;
-    ASSERT_EQ(format_version_, AMDF_XDNA_FIRMWARE_TRACE_FORMAT_2_0);
-    ASSERT_EQ(info.clock.frequency_hz, UINT64_C(1000000000));
-    ASSERT_EQ(info.clock.counter_bit_count, 64u);
+  void Start(const amdf_xdna_api_t* api, amdf_device_t* device) {
+    ASSERT_NO_FATAL_FAILURE(recorder_.Start(api, device));
   }
 
   void Read() {
-    amdf_observation_read_result_t result = {};
-    ASSERT_EQ(api_->device_read_firmware_trace(
-                  device_, format_version_, position_, storage_.data(),
-                  static_cast<uint32_t>(storage_.size() * 8), &result),
-              AMDF_STATUS_OK);
-    ASSERT_EQ(result.flags, 0u);
-    ASSERT_EQ(result.lost_byte_length, 0u);
-    ASSERT_GE(result.next_position, position_);
-    position_ = result.next_position;
-    ASSERT_LE(result.byte_offset + result.byte_length, storage_.size() * 8);
-    ASSERT_EQ(result.byte_length % sizeof(amdf_xdna_firmware_trace_event_t),
-              0u);
-    const auto* bytes = reinterpret_cast<const uint8_t*>(storage_.data());
-    for (uint64_t offset = 0; offset < result.byte_length;
+    std::span<const uint8_t> bytes;
+    ASSERT_NO_FATAL_FAILURE(recorder_.Read(&bytes));
+    for (size_t offset = 0; offset < bytes.size();
          offset += sizeof(amdf_xdna_firmware_trace_event_t)) {
       amdf_xdna_firmware_trace_event_t event;
-      std::memcpy(&event, bytes + result.byte_offset + offset, sizeof(event));
+      std::memcpy(&event, bytes.data() + offset, sizeof(event));
       if (event.event_id != AMDF_XDNA_FIRMWARE_TRACE_EVENT_COMMAND_BEGIN &&
           event.event_id != AMDF_XDNA_FIRMWARE_TRACE_EVENT_COMMAND_END) {
         continue;
@@ -161,7 +124,7 @@ class FirmwareTraceCapture {
         ++end_count_;
       }
     }
-    if (result.byte_length) {
+    if (!bytes.empty()) {
       ++nonempty_reads_;
     }
   }
@@ -208,22 +171,12 @@ class FirmwareTraceCapture {
   uint32_t nonempty_reads() const { return nonempty_reads_; }
 
  private:
-  // Borrowed immutable API table.
-  const amdf_xdna_api_t* api_;
-  // Borrowed corpus device; configuration is explicitly scoped to this test.
-  amdf_device_t* device_;
+  // Owns the global recorder independently of execution resources.
+  XdnaFirmwareRecorder recorder_;
   // Borrowed common host clock, live for the entire capture.
   const ObservationHostClock& host_clock_;
   // Optional bounded caller storage for this isolated command sequence.
   std::span<FirmwareCommandInterval> intervals_;
-  // True after this caller has attempted to enable its initially idle recorder.
-  bool owns_configuration_ = false;
-  // Aligned, fixed-capacity native request and decoded-event storage.
-  std::vector<uint64_t> storage_;
-  // Queried native event schema for this capture.
-  uint32_t format_version_ = 0;
-  // Next native read position accepted by this consumer.
-  uint64_t position_ = 0;
   // Number of observed workload command beginnings.
   uint32_t begin_count_ = 0;
   // Number of observed workload command completions.
@@ -1389,20 +1342,12 @@ class FirmwareResultRecipeTest : public CpuXdnaRecipeTest {
       return;
     }
     std::array<FirmwareCommandInterval, 12> firmware_intervals;
-    FirmwareTraceCapture capture(xdna_api_, device_, host_clock_,
-                                 firmware_intervals);
+    FirmwareTraceCapture capture(host_clock_, firmware_intervals);
     if (use_firmware_clock) {
-      amdf_xdna_firmware_trace_info_t info = {
-          .type = AMDF_STRUCTURE_TYPE_XDNA_FIRMWARE_TRACE_INFO,
-          .structure_size = sizeof(info),
-      };
-      const auto status =
-          xdna_api_->device_query_firmware_trace_info(device_, &info);
-      if (status == amdf_make_api_status(AMDF_STATUS_CODE_UNSUPPORTED)) {
-        GTEST_SKIP() << "native driver supplies no independent firmware clock";
+      ASSERT_NO_FATAL_FAILURE(capture.Start(xdna_api_, device_));
+      if (IsSkipped()) {
+        return;
       }
-      ASSERT_EQ(status, AMDF_STATUS_OK);
-      ASSERT_NO_FATAL_FAILURE(capture.Start(info));
     }
     constexpr std::array<uint32_t, 3> kIterations = {1, 4096, 16384};
     for (uint32_t batch = 0; batch < kIterations.size(); ++batch) {
@@ -1624,37 +1569,23 @@ TEST_F(CpuXdnaRecipeTest, AllocatedRoundTrip) {
 }
 
 TEST_F(CpuXdnaRecipeTest, AllocatedRoundTripWithFirmwareTrace) {
-  amdf_xdna_firmware_trace_info_t info = {
-      .type = AMDF_STRUCTURE_TYPE_XDNA_FIRMWARE_TRACE_INFO,
-      .structure_size = sizeof(info),
-  };
-  const amdf_status_t status =
-      xdna_api_->device_query_firmware_trace_info(device_, &info);
-  if (status == amdf_make_api_status(AMDF_STATUS_CODE_UNSUPPORTED)) {
-    GTEST_SKIP() << "native driver does not expose firmware tracing";
+  FirmwareTraceCapture capture(host_clock_);
+  ASSERT_NO_FATAL_FAILURE(capture.Start(xdna_api_, device_));
+  if (IsSkipped()) {
+    return;
   }
-  ASSERT_EQ(status, AMDF_STATUS_OK);
-  FirmwareTraceCapture capture(xdna_api_, device_, host_clock_);
-  ASSERT_NO_FATAL_FAILURE(capture.Start(info));
   ASSERT_NO_FATAL_FAILURE(CreateBindings(AMDF_MEMORY_PROFILE_ROLE_CREATE));
   RunRoundTrips(16384, &capture);
   EXPECT_GT(capture.nonempty_reads(), 1u);
 }
 
 TEST_F(CpuXdnaRecipeTest, FirmwareDurationsAndHostClockBounds) {
-  amdf_xdna_firmware_trace_info_t info = {
-      .type = AMDF_STRUCTURE_TYPE_XDNA_FIRMWARE_TRACE_INFO,
-      .structure_size = sizeof(info),
-  };
-  const auto status =
-      xdna_api_->device_query_firmware_trace_info(device_, &info);
-  if (status == amdf_make_api_status(AMDF_STATUS_CODE_UNSUPPORTED)) {
-    GTEST_SKIP() << "native driver does not expose firmware tracing";
-  }
-  ASSERT_EQ(status, AMDF_STATUS_OK);
   std::array<FirmwareCommandInterval, 32> intervals;
-  FirmwareTraceCapture capture(xdna_api_, device_, host_clock_, intervals);
-  ASSERT_NO_FATAL_FAILURE(capture.Start(info));
+  FirmwareTraceCapture capture(host_clock_, intervals);
+  ASSERT_NO_FATAL_FAILURE(capture.Start(xdna_api_, device_));
+  if (IsSkipped()) {
+    return;
+  }
   ASSERT_NO_FATAL_FAILURE(CreateBindings(AMDF_MEMORY_PROFILE_ROLE_CREATE));
   ASSERT_NO_FATAL_FAILURE(
       RunRoundTrips(static_cast<uint32_t>(intervals.size()), &capture));

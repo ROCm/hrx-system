@@ -6,7 +6,6 @@
 
 #include "libamdf/tool/amdf-info/report.h"
 
-#include <errno.h>
 #include <inttypes.h>
 
 static const amdf_info_name_t amdf_info_status_domains[] = {
@@ -37,33 +36,14 @@ static const amdf_info_name_t amdf_info_api_codes[] = {
     {0, NULL},
 };
 
-static bool amdf_info_status_is_denied(amdf_status_t status) {
-  const uint32_t code = amdf_status_code(status);
-  switch (amdf_status_domain(status)) {
-    case AMDF_STATUS_DOMAIN_API:
-      return code == AMDF_STATUS_CODE_PERMISSION_DENIED;
-    case AMDF_STATUS_DOMAIN_ERRNO:
-      return code == EACCES || code == EPERM;
-    case AMDF_STATUS_DOMAIN_NTSTATUS:
-      // STATUS_ACCESS_DENIED, also returned by the Linux DXG provider.
-      return code == UINT32_C(0xc0000022);
-    case AMDF_STATUS_DOMAIN_WIN32:
-      return code == 5;  // ERROR_ACCESS_DENIED.
-    case AMDF_STATUS_DOMAIN_HRESULT:
-      return code == UINT32_C(0x80070005);  // E_ACCESSDENIED.
-    default:
-      return false;
-  }
-}
-
 bool amdf_info_status_is_optional(amdf_status_t status) {
-  return amdf_info_status_is_denied(status) ||
+  return amdf_status_is_permission_denied(status) ||
          (amdf_status_domain(status) == AMDF_STATUS_DOMAIN_API &&
           amdf_status_code(status) == AMDF_STATUS_CODE_UNSUPPORTED);
 }
 
 static const char* amdf_info_status_description(amdf_status_t status) {
-  if (amdf_info_status_is_denied(status)) {
+  if (amdf_status_is_permission_denied(status)) {
     return "access denied";
   }
   if (amdf_status_domain(status) == AMDF_STATUS_DOMAIN_API) {

@@ -8,11 +8,13 @@
 #include <array>
 #include <cstring>
 #include <limits>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
 
 #include "libamdf/cts/xdna/programs/mul_i32.h"
+#include "libamdf/cts/xdna/recipes/firmware_recorder.h"
 #include "libamdf/cts/xdna/util/executable.h"
 #include "libamdf/cts/xdna/util/execution.h"
 #include "libamdf/cts/xdna/xdna_device_fixture.h"
@@ -76,18 +78,6 @@ class FirmwareTraceRecipeTest : public XdnaDeviceFixture {
     ASSERT_NO_FATAL_FAILURE(XdnaDeviceFixture::SetUp());
     ASSERT_GE(xdna_api_->extension_version, AMDF_XDNA_EXTENSION_VERSION_3);
     ASSERT_NO_FATAL_FAILURE(host_clock_.Initialize(api_));
-    amdf_xdna_firmware_trace_info_t trace = {
-        .type = AMDF_STRUCTURE_TYPE_XDNA_FIRMWARE_TRACE_INFO,
-        .structure_size = sizeof(trace),
-    };
-    const auto trace_status =
-        xdna_api_->device_query_firmware_trace_info(device_, &trace);
-    if (amdf_status_code(trace_status) == AMDF_STATUS_CODE_UNSUPPORTED) {
-      GTEST_SKIP() << "native firmware recorder is unavailable";
-    }
-    ASSERT_EQ(trace_status, AMDF_STATUS_OK);
-    ASSERT_EQ(trace.enabled, 0u) << "recorder is already owned";
-    read_storage_.resize((trace.recommended_buffer_byte_length + 7) / 8);
 
     amdf_xdna_endpoint_info_t endpoint = {
         .type = AMDF_STRUCTURE_TYPE_XDNA_ENDPOINT_INFO,
@@ -135,13 +125,6 @@ class FirmwareTraceRecipeTest : public XdnaDeviceFixture {
   }
 
   void TearDown() override {
-    // Recorder ownership is independent of workload retirement. A failed
-    // resource release must not leave the device-global recorder enabled.
-    if (owns_trace_) {
-      EXPECT_EQ(xdna_api_->device_configure_firmware_trace(device_, 0, 0),
-                AMDF_STATUS_OK);
-      owns_trace_ = false;
-    }
     for (auto& work : work_) {
       if (!work.execution.Release(api_, xdna_api_)) {
         return;
@@ -154,24 +137,6 @@ class FirmwareTraceRecipeTest : public XdnaDeviceFixture {
     }
   }
 
-  void StartTrace() {
-    owns_trace_ = true;
-    ASSERT_EQ(xdna_api_->device_configure_firmware_trace(
-                  device_, 1,
-                  AMDF_XDNA_FIRMWARE_TRACE_CATEGORY_SCHEDULING |
-                      AMDF_XDNA_FIRMWARE_TRACE_CATEGORY_CLOCK_POWER),
-              AMDF_STATUS_OK);
-    amdf_xdna_firmware_trace_info_t info = {
-        .type = AMDF_STRUCTURE_TYPE_XDNA_FIRMWARE_TRACE_INFO,
-        .structure_size = sizeof(info),
-    };
-    ASSERT_EQ(xdna_api_->device_query_firmware_trace_info(device_, &info),
-              AMDF_STATUS_OK);
-    ASSERT_EQ(info.enabled, 1u);
-    ASSERT_EQ(info.format_version, AMDF_XDNA_FIRMWARE_TRACE_FORMAT_2_0);
-    ASSERT_EQ(info.clock.frequency_hz, UINT64_C(1000000000));
-  }
-
   void QueryIdentity(size_t owner, const char* phase, bool admission = false) {
     amdf_xdna_context_firmware_trace_info_t info = {
         .type = AMDF_STRUCTURE_TYPE_XDNA_CONTEXT_FIRMWARE_TRACE_INFO,
@@ -179,7 +144,8 @@ class FirmwareTraceRecipeTest : public XdnaDeviceFixture {
     };
     const auto status = xdna_api_->context_query_firmware_trace_info(
         work_[owner].execution.context, &info);
-    if (admission && amdf_status_code(status) == AMDF_STATUS_CODE_UNSUPPORTED) {
+    if (admission &&
+        status == amdf_make_api_status(AMDF_STATUS_CODE_UNSUPPORTED)) {
       GTEST_SKIP() << "native context identity query is unavailable";
     }
     ASSERT_EQ(status, AMDF_STATUS_OK);
@@ -325,25 +291,12 @@ class FirmwareTraceRecipeTest : public XdnaDeviceFixture {
   }
 
   void ReadTrace() {
-    amdf_observation_read_result_t result = {};
-    ASSERT_EQ(
-        xdna_api_->device_read_firmware_trace(
-            device_, AMDF_XDNA_FIRMWARE_TRACE_FORMAT_2_0, position_,
-            read_storage_.data(), uint32_t(read_storage_.size() * 8), &result),
-        AMDF_STATUS_OK);
-    ASSERT_EQ(result.flags, 0u);
-    ASSERT_EQ(result.lost_byte_length, 0u);
-    ASSERT_GE(result.next_position, position_);
-    position_ = result.next_position;
-    ASSERT_LE(result.byte_offset + result.byte_length,
-              read_storage_.size() * 8);
-    ASSERT_EQ(result.byte_length % sizeof(amdf_xdna_firmware_trace_event_t),
-              0u);
-    const auto* bytes = reinterpret_cast<const uint8_t*>(read_storage_.data());
-    for (uint64_t offset = 0; offset < result.byte_length;
+    std::span<const uint8_t> bytes;
+    ASSERT_NO_FATAL_FAILURE(recorder_.Read(&bytes));
+    for (size_t offset = 0; offset < bytes.size();
          offset += sizeof(amdf_xdna_firmware_trace_event_t)) {
       amdf_xdna_firmware_trace_event_t event;
-      std::memcpy(&event, bytes + result.byte_offset + offset, sizeof(event));
+      std::memcpy(&event, bytes.data() + offset, sizeof(event));
       if (last_sequence_ != 0) {
         ASSERT_EQ(event.sequence,
                   last_sequence_ == 65535 ? 1u : last_sequence_ + 1);
@@ -530,12 +483,8 @@ class FirmwareTraceRecipeTest : public XdnaDeviceFixture {
   amdf_memory_profile_t profile_ = {};
   // Native transaction queue family.
   uint32_t family_ = UINT32_MAX;
-  // Explicit recorder ownership, released independently of workload cleanup.
-  bool owns_trace_ = false;
-  // Fixed-capacity native read storage, with whole retained-window capacity.
-  std::vector<uint64_t> read_storage_;
-  // Next accepted native read position.
-  uint64_t position_ = 0;
+  // Owns the global recorder independently of workload cleanup.
+  XdnaFirmwareRecorder recorder_;
   // Last published sequence, retained across native read calls.
   uint32_t last_sequence_ = 0;
   // Bounded raw evidence; native storage is copied before reuse.
@@ -547,7 +496,10 @@ class FirmwareTraceRecipeTest : public XdnaDeviceFixture {
 };
 
 TEST_F(FirmwareTraceRecipeTest, AttributesConcurrentContextLifetimes) {
-  ASSERT_NO_FATAL_FAILURE(StartTrace());
+  ASSERT_NO_FATAL_FAILURE(recorder_.Start(xdna_api_, device_));
+  if (IsSkipped()) {
+    return;
+  }
   ASSERT_NO_FATAL_FAILURE(CreateWork(0));
   ASSERT_NO_FATAL_FAILURE(QueryIdentity(0, "created", true));
   if (IsSkipped()) {
