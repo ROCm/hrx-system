@@ -82,12 +82,13 @@ class LinuxXdnaDeviceTest : public ::testing::TestWithParam<ExecutionSupport> {
       ASSERT_EQ(
           amdf_platform_endpoint_open(instance, &summary.id, &endpoint, &info),
           AMDF_STATUS_OK);
-      if (amdf_xdna_device_profile_initialize(&info, &device_info,
-                                              &selected_profile) &&
-          profile->dma.address_bit_count != 0 &&
+      const auto* target = amdf_xdna_lookup_device_target(&info);
+      if (target && target->defaults->dma.address_bit_count != 0 &&
           (GetParam() == ExecutionSupport::kUnavailable ||
-           (profile->execution_capabilities &
+           (target->defaults->execution_capabilities &
             AMDF_XDNA_EXECUTION_CAPABILITY_ELF_INSTRUCTIONS) != 0)) {
+        amdf_xdna_device_profile_initialize(target, &device_info,
+                                            &selected_profile);
         break;
       }
       ASSERT_EQ(amdf_platform_endpoint_close(endpoint), AMDF_STATUS_OK);
