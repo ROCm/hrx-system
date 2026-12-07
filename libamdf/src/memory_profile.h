@@ -167,6 +167,9 @@ typedef struct amdf_memory_native_import_info_t {
   amdf_memory_native_import_origin_t origin;
   // Requested power-of-two minimum alignment, or zero for profile policy.
   uint64_t minimum_alignment;
+  // Byte zero of fabric-owned host backing, or NULL for a peer or external
+  // import. This published mapping outlives all device attachments.
+  void* host_backing;
 } amdf_memory_native_import_info_t;
 
 #endif  // AMDF_SRC_MEMORY_PROFILE_H_

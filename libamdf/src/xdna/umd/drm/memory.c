@@ -322,10 +322,20 @@ amdf_status_t amdf_xdna_umd_memory_prepare_import(
   status = amdf_linux_xdna_buffer_import_dma_buf(
       device->descriptor, descriptor, (size_t)dma_buf_info.byte_length,
       &memory->buffer);
+  const bool shared_host_address =
+      device->uses_sva && import_info->host_backing != NULL;
   if (amdf_status_is_ok(status)) {
-    status =
-        amdf_linux_xdna_buffer_attach(device->descriptor, (size_t)alignment,
-                                      device->page_size, NULL, &memory->buffer);
+    if (shared_host_address) {
+      // The DMA-BUF pins the fabric's already published pages. A second
+      // mmap through the importer registers a PFN-mapped alias with HMM,
+      // which can reject every submission when populating that alias.
+      memory->buffer.host_pointer = import_info->host_backing;
+      memory->buffer.device_address = (uintptr_t)import_info->host_backing;
+    } else {
+      status = amdf_linux_xdna_buffer_attach(
+          device->descriptor, (size_t)alignment, device->page_size, NULL,
+          &memory->buffer);
+    }
   }
   uint64_t dma_address = 0;
   if (amdf_status_is_ok(status)) {
@@ -335,7 +345,8 @@ amdf_status_t amdf_xdna_umd_memory_prepare_import(
   }
   if (amdf_status_is_ok(status)) {
     memory->host_view.base = memory->buffer.host_pointer;
-    if (import_info->origin == AMDF_MEMORY_NATIVE_IMPORT_ORIGIN_CONSTRUCTION) {
+    if (import_info->origin == AMDF_MEMORY_NATIVE_IMPORT_ORIGIN_CONSTRUCTION &&
+        !shared_host_address) {
       // A peer allocator's native initialization can leave dirty CPU lines.
       // This unpublished memory_create transaction owns their initial release
       // just as an XDNA-native allocation does. External imports instead keep
