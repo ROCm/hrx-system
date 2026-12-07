@@ -82,10 +82,20 @@ TEST_P(ShutdownTest, Shutdown_Write) {
 
   PollUntil(/*min_completions=*/1);
 
-  // On EOF, recv returns 0 bytes (status may be OK with 0 bytes or a specific
-  // EOF status depending on implementation).
+  IREE_EXPECT_OK(eof_tracker.ConsumeStatus());
   EXPECT_EQ(eof_tracker.call_count, 1);
   EXPECT_EQ(recv_op.bytes_received, 0u);
+
+  // Complete the other half of the exchange before tearing down either end.
+  // The kernel can forget the connection while both sockets are still live.
+  IREE_ASSERT_OK(
+      iree_async_socket_shutdown(server, IREE_ASYNC_SOCKET_SHUTDOWN_WRITE));
+  uint8_t byte = 0;
+  EXPECT_EQ(RecvAll(client, &byte, 1), 0u);
+  IREE_EXPECT_OK(
+      iree_async_socket_shutdown(client, IREE_ASYNC_SOCKET_SHUTDOWN_BOTH));
+  IREE_EXPECT_OK(
+      iree_async_socket_shutdown(server, IREE_ASYNC_SOCKET_SHUTDOWN_BOTH));
 
   iree_async_socket_release(server);
   iree_async_socket_release(client);
@@ -102,6 +112,9 @@ TEST_P(ShutdownTest, Shutdown_WriteStillReceives) {
   // Shutdown client's write direction.
   IREE_ASSERT_OK(
       iree_async_socket_shutdown(client, IREE_ASYNC_SOCKET_SHUTDOWN_WRITE));
+
+  uint8_t byte = 0;
+  ASSERT_EQ(RecvAll(server, &byte, 1), 0u);
 
   // Server can still send to client.
   const char* message = "Server to client after shutdown";
@@ -136,6 +149,11 @@ TEST_P(ShutdownTest, Shutdown_WriteStillReceives) {
   IREE_EXPECT_OK(recv_tracker.ConsumeStatus());
   EXPECT_EQ(recv_op.bytes_received, message_length);
   EXPECT_EQ(memcmp(recv_buffer, message, message_length), 0);
+
+  // The client must see EOF even while the server retains its socket.
+  IREE_ASSERT_OK(
+      iree_async_socket_shutdown(server, IREE_ASYNC_SOCKET_SHUTDOWN_BOTH));
+  EXPECT_EQ(RecvAll(client, &byte, 1), 0u);
 
   iree_async_socket_release(server);
   iree_async_socket_release(client);
@@ -221,6 +239,9 @@ TEST_P(ShutdownTest, Shutdown_Unconnected) {
   IREE_EXPECT_STATUS_IS(
       IREE_STATUS_FAILED_PRECONDITION,
       iree_async_socket_shutdown(socket, IREE_ASYNC_SOCKET_SHUTDOWN_WRITE));
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_FAILED_PRECONDITION,
+      iree_async_socket_shutdown(socket, IREE_ASYNC_SOCKET_SHUTDOWN_BOTH));
 
   iree_async_socket_release(socket);
 }
