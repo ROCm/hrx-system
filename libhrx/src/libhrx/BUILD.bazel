@@ -413,6 +413,24 @@ hrx_cc_test(
 )
 
 hrx_cc_test(
+    name = "device_trim_gpu_test",
+    srcs = ["device_trim_gpu_test.cc"],
+    env = {"HRX_GPU_DRIVER": "amdgpu"},
+    resource_group = GPU_DEVICE_RESOURCE_GROUP,
+    tags = [
+        "iree-run-requirement=libamdf.resource.amd_gpu",
+        "runtime-resource=amd-gpu",
+    ],
+    deps = [
+        ":hrx_static",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/hal",
+        "//runtime/src/iree/testing:gtest",
+        "//runtime/src/iree/testing:gtest_main",
+    ],
+)
+
+hrx_cc_test(
     name = "mem_pool_backing_uncached_gpu_test",
     srcs = ["mem_pool_backing_uncached_gpu_test.cc"],
     env = {"HRX_GPU_DRIVER": "amdgpu"},

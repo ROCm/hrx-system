@@ -1550,6 +1550,10 @@ static void iree_hal_amd_gpu_device_replace_channel_provider(
 
 static iree_status_t iree_hal_amd_gpu_device_trim(iree_hal_device_t* base) {
   iree_hal_amd_gpu_device_t* device = (void*)base;
+  // Backing released before this call (a retired slab's native free) has
+  // reached the driver when trim returns, as a synchronous free would have.
+  // Joins only the requests accepted so far; never runs on the worker.
+  iree_hal_amd_fabric_allocation_queue_drain(device->context->memory.queue);
   iree_slim_mutex_lock(&device->cooperative.mutex);
   iree_hal_queue_t* queue = device->cooperative.queue;
   if (queue && iree_atomic_ref_count_load(&queue->resource.ref_count) == 1 &&

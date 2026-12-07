@@ -286,6 +286,13 @@ void hrx_device_release(hrx_device_t device) {
   hrx_device_group_release(device->group);
 }
 
+hrx_status_t hrx_device_trim(hrx_device_t device) {
+  if (!device) {
+    return hrx_make_status(HRX_STATUS_INVALID_ARGUMENT, "device is NULL");
+  }
+  return hrx_status_from_iree(iree_hal_device_trim(device->hal_device));
+}
+
 hrx_status_t hrx_device_memory_info(hrx_device_t device, size_t* free_bytes,
                                     size_t* total_bytes) {
   if (!device || !free_bytes || !total_bytes) {

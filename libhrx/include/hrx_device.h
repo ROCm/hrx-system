@@ -351,6 +351,11 @@ HRX_API hrx_status_t hrx_device_get_type(hrx_device_t device,
 HRX_API void hrx_device_retain(hrx_device_t device);
 HRX_API void hrx_device_release(hrx_device_t device);
 
+// Returns cached device resources the device no longer needs. Memory whose
+// last buffer reference was released before this call has been handed back to
+// the driver when it returns. Must not be called from an HRX callback.
+HRX_API hrx_status_t hrx_device_trim(hrx_device_t device);
+
 #ifdef __cplusplus
 }
 #endif

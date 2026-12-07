@@ -425,4 +425,28 @@ TEST_F(CpuBufferTest, MappingPermissionsAndDiscardProduceExpectedStreamOutput) {
   hrx_buffer_release(buffer);
 }
 
+TEST_F(CpuBufferTest, DeviceTrimAfterTheLastBufferReleaseSucceeds) {
+  hrx_buffer_t buffer = nullptr;
+  IREE_ASSERT_OK(hrx_status_to_iree(
+      hrx_buffer_allocate(stream_, 1 << 20, HRX_MEMORY_TYPE_HOST_LOCAL,
+                          HRX_BUFFER_USAGE_DEFAULT, &buffer)));
+  IREE_ASSERT_OK(
+      hrx_status_to_iree(hrx_stream_synchronize(stream_, HRX_WAIT_FLAG_NONE)));
+  hrx_buffer_release(buffer);
+  IREE_ASSERT_OK(hrx_status_to_iree(hrx_device_trim(device_)));
+  // The device stays usable after a trim.
+  IREE_ASSERT_OK(hrx_status_to_iree(
+      hrx_buffer_allocate(stream_, 64, HRX_MEMORY_TYPE_HOST_LOCAL,
+                          HRX_BUFFER_USAGE_DEFAULT, &buffer)));
+  IREE_ASSERT_OK(
+      hrx_status_to_iree(hrx_stream_synchronize(stream_, HRX_WAIT_FLAG_NONE)));
+  hrx_buffer_release(buffer);
+}
+
+TEST(DeviceTrimTest, RejectsANullDevice) {
+  hrx_status_t status = hrx_device_trim(nullptr);
+  EXPECT_EQ(hrx_status_code(status), HRX_STATUS_INVALID_ARGUMENT);
+  hrx_status_ignore(status);
+}
+
 }  // namespace
