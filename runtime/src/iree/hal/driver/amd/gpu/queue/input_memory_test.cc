@@ -123,6 +123,16 @@ TEST_F(InputMemoryTest, SkipsNonWriteBackHostMapping) {
   EXPECT_EQ(memory_.options.profile.ordinal, 1u);
 }
 
+TEST_F(InputMemoryTest, SelectsCoherentUncachedBackingWhenItIsTheOnlyPolicy) {
+  flags_.fill(AMDF_MEMORY_FLAG_DEVICE_UNCACHED);
+  IREE_ASSERT_OK(Initialize());
+  EXPECT_EQ(memory_.options.profile.ordinal, 0u);
+  pair_.release.kind = AMDF_CACHE_TRANSITION_KIND_UNKNOWN;
+  memory_ = {};
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_UNAVAILABLE, Initialize());
+  EXPECT_EQ(memory_.options.scope, nullptr);
+}
+
 TEST_F(InputMemoryTest, WritableAbiKeepsTheSameHostPublicationContract) {
   device_access_ |= AMDF_MEMORY_ACCESS_WRITE;
   IREE_ASSERT_OK(Initialize());

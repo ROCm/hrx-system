@@ -111,8 +111,7 @@ iree_status_t iree_hal_amd_gpu_input_memory_initialize(
   iree_status_t status = iree_ok_status();
   bool found = false;
   for (uint32_t i = 0;
-       i < info.memory_profile_count && !found && iree_status_is_ok(status);
-       ++i) {
+       i < info.memory_profile_count && iree_status_is_ok(status); ++i) {
     amdf_memory_profile_t profile = {.type = AMDF_STRUCTURE_TYPE_MEMORY_PROFILE,
                                      .structure_size = sizeof(profile)};
     amdf_memory_access_capabilities_t capabilities = {
@@ -136,9 +135,14 @@ iree_status_t iree_hal_amd_gpu_input_memory_initialize(
         !iree_any_bit_set(profile.host_mapping.supported_access,
                           AMDF_MEMORY_MAP_FLAG_WRITE) ||
         !iree_any_bit_set(profile.host_mapping.properties,
-                          AMDF_HOST_MEMORY_PROPERTY_WRITE_BACK) ||
-        iree_any_bit_set(capabilities.guaranteed_flags,
-                         AMDF_MEMORY_FLAG_DEVICE_UNCACHED)) {
+                          AMDF_HOST_MEMORY_PROPERTY_WRITE_BACK)) {
+      continue;
+    }
+    // A coherent uncached GPU mapping can consume the same host writes.
+    // Keep the first such profile while looking for shader-cached backing.
+    const bool uncached = iree_any_bit_set(capabilities.guaranteed_flags,
+                                           AMDF_MEMORY_FLAG_DEVICE_UNCACHED);
+    if (found && uncached) {
       continue;
     }
     const amdf_memory_profile_pair_query_t query = {
@@ -179,6 +183,9 @@ iree_status_t iree_hal_amd_gpu_input_memory_initialize(
                            AMDF_CACHE_TRANSITION_KINDS_GLOBAL)))) {
       options.profile = profile;
       found = true;
+      if (!uncached) {
+        break;
+      }
     }
   }
   if (iree_status_is_ok(status)) {
@@ -189,7 +196,7 @@ iree_status_t iree_hal_amd_gpu_input_memory_initialize(
     } else {
       status = iree_make_status(
           IREE_STATUS_UNAVAILABLE,
-          "GPU queue family %u has no cached coherent shader-input backing "
+          "GPU queue family %u has no coherent shader-input backing "
           "with host write-back mapping and supported system acquisition",
           family_ordinal);
     }

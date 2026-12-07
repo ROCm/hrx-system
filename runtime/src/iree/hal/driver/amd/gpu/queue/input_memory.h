@@ -18,13 +18,14 @@ extern "C" {
 typedef struct iree_hal_amd_gpu_input_memory_t {
   // Persistent use-specific GPU attachment requirements borrowed by options.
   amdf_memory_device_access_t access;
-  // Qualified shader-cached backing and write-only CPU mapping access.
+  // Qualified backing and write-only CPU mapping access.
   iree_hal_amd_fabric_memory_options_t options;
 } iree_hal_amd_gpu_input_memory_t;
 
 // Queries passive capabilities without allocating backing. Host writes need no
 // cache maintenance; the consuming family's existing system acquire makes them
-// visible to shaders. device_access includes WRITE for ABI records with hidden
+// visible to shaders. Shader-cached mappings take precedence over coherent
+// uncached mappings. device_access includes WRITE for ABI records with hidden
 // fields patched by indirect dispatch; replay value tables require only READ.
 // Successful output is self-referencing and stays at this address through every
 // queue and native acquisition callback using the policy.
