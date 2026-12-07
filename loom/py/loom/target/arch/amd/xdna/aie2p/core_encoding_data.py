@@ -35,6 +35,9 @@ from loom.target.arch.amd.xdna.aie.encoding import (
 # target identity or compatibility key.
 LLVM_AIE_SOURCE_COMMIT = "ce8c0f8fd66bff15b347351c67e9fb4fe0a17205"
 
+# Largest encoded AIE2P bundle, in bytes. The native emitter reserves this extent.
+MAX_PACKET_BYTES = 16
+
 SLOT_BIT_COUNTS = {
     "alu": 20,
     "lda": 20,
