@@ -104,6 +104,11 @@ amdf_xdna_device_create(amdf_endpoint_t* endpoint,
   if (target == NULL) {
     return amdf_make_api_status(AMDF_STATUS_CODE_UNSUPPORTED);
   }
+  const amdf_xdna_umd_context_capabilities_t capabilities =
+      amdf_xdna_umd_query_context_capabilities(target->defaults);
+  if (capabilities.scheduling_modes == 0) {
+    return amdf_make_api_status(AMDF_STATUS_CODE_UNSUPPORTED);
+  }
 
   const amdf_allocator_t host_allocator =
       amdf_endpoint_host_allocator(endpoint);
@@ -138,8 +143,6 @@ amdf_xdna_device_create(amdf_endpoint_t* endpoint,
     device->info.id = result.id;
     device->info.reset_epoch = result.reset_epoch;
     device->info.placement_modes = result.placement_modes;
-    const amdf_xdna_umd_context_capabilities_t capabilities =
-        amdf_xdna_umd_query_context_capabilities(&device->profile);
     device->info.context.scheduling_modes = capabilities.scheduling_modes;
     device->info.instruction.features = result.instruction_features;
     *out_device = &device->base;

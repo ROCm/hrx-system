@@ -73,26 +73,38 @@ TEST(XdnaDeviceProfileTest, IdentityDoesNotPromiseExecution) {
   EXPECT_EQ(amdf_xdna_lookup_device_target(&endpoint), nullptr);
 }
 
-TEST(XdnaDeviceProfileTest, DistinguishesPassiveRolesWithoutDeviceAdmission) {
-  // Classic, management PF, and execution VF identities remain distinct even
-  // when they share an architecture. Passive queries require no native state.
-  for (uint32_t device_id : {0x17f1u, 0x17f2u, 0x17f3u}) {
-    SCOPED_TRACE(device_id);
-    const auto endpoint = MakeXdnaEndpointInfo(device_id, 0x13u);
-    amdf_xdna_endpoint_info_t identity = {};
-    ASSERT_TRUE(amdf_xdna_query_endpoint_info(&endpoint, &identity));
-    EXPECT_EQ(identity.architecture, AMDF_XDNA_ARCHITECTURE_AIE4);
-    EXPECT_NE(identity.target_id[0], '\0');
-    EXPECT_EQ(amdf_xdna_lookup_device_target(&endpoint), nullptr);
+TEST(XdnaDeviceProfileTest,
+     ManagementAndExecutionFunctionsShareAnArchitecture) {
+  // Management functions carry a compiler identity but cannot run a program.
+  constexpr uint32_t functions[][2] = {{0x17f1, 0x10},
+                                       {0x17f1, 0x13},
+                                       {0x17f1, 0x14},
+                                       {0x17f1, 0x15},
+                                       {0x1b0a, 0x00}};
+  for (const auto& [base, revision] : functions) {
+    SCOPED_TRACE(base);
+    SCOPED_TRACE(revision);
+    amdf_xdna_endpoint_info_t identities[3] = {};
+    for (uint32_t i = 0; i < 3; ++i) {
+      const auto endpoint = MakeXdnaEndpointInfo(base + i, revision);
+      ASSERT_TRUE(amdf_xdna_query_endpoint_info(&endpoint, &identities[i]));
+      EXPECT_EQ(identities[i].architecture, AMDF_XDNA_ARCHITECTURE_AIE4);
+      const auto* target = amdf_xdna_lookup_device_target(&endpoint);
+      if (i == 1) {
+        EXPECT_EQ(target, nullptr);
+      } else {
+        ASSERT_NE(target, nullptr);
+        amdf_xdna_device_info_t info = {};
+        amdf_xdna_device_profile_t profile = {};
+        amdf_xdna_device_profile_initialize(target, &info, &profile);
+        EXPECT_EQ(info.instruction.format.format,
+                  AMDF_XDNA_BINARY_FORMAT_CONTROLLER);
+        EXPECT_EQ(profile.bootstrap, nullptr);
+        EXPECT_EQ(info.array.column_count, 0u);
+      }
+    }
+    EXPECT_STRNE(identities[0].target_id, identities[2].target_id);
   }
-
-  const auto classic = MakeXdnaEndpointInfo(0x17f1u, 0x13u);
-  const auto function = MakeXdnaEndpointInfo(0x17f3u, 0x13u);
-  amdf_xdna_endpoint_info_t classic_identity = {};
-  amdf_xdna_endpoint_info_t function_identity = {};
-  ASSERT_TRUE(amdf_xdna_query_endpoint_info(&classic, &classic_identity));
-  ASSERT_TRUE(amdf_xdna_query_endpoint_info(&function, &function_identity));
-  EXPECT_STRNE(classic_identity.target_id, function_identity.target_id);
 }
 
 TEST(XdnaDeviceProfileTest, UnknownIdentityLeavesOutputsUnchanged) {

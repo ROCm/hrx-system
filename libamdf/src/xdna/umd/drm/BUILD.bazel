@@ -57,7 +57,10 @@ amdf_cc_library(
 
 amdf_cc_library(
     name = "context_state",
-    hdrs = ["context.h"],
+    hdrs = [
+        "context.h",
+        "controller_queue.h",
+    ],
     target_compatible_with = DRM_COMPATIBILITY,
     deps = [
         ":device_state",
@@ -183,6 +186,7 @@ amdf_cc_library(
         "//libamdf/src/platform:native_event",
         "//libamdf/src/platform:wait",
         "//libamdf/src/platform/linux:file",
+        "//libamdf/src/platform/linux:host_cache",
         "//libamdf/src/platform/linux:native_event",
         "//libamdf/src/xdna:elf_packet",
         "//libamdf/src/xdna/umd:kernel_queue",

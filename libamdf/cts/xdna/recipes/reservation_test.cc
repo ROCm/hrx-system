@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "libamdf/cts/xdna/programs/mul_i32.h"
+#include "libamdf/cts/xdna/util/controller_program.h"
 #include "libamdf/cts/xdna/util/executable.h"
 #include "libamdf/cts/xdna/util/execution.h"
 #include "libamdf/cts/xdna/xdna_device_fixture.h"
@@ -191,6 +192,33 @@ class XdnaReservationTest
               AMDF_STATUS_OK);
     ASSERT_EQ(xdna_api_->device_query_info(device_, &device), AMDF_STATUS_OK);
     RecordProperty("amdf_xdna_target", endpoint.target_id);
+    const std::array<uint64_t, 3> bindings = {
+        projection_.address + payload_offset_,
+        projection_.address + unit_ + payload_offset_,
+        projection_.address + 2 * unit_ + payload_offset_,
+    };
+    controller_ =
+        device.instruction.format.format == AMDF_XDNA_BINARY_FORMAT_CONTROLLER;
+    if (controller_) {
+      // The controller writes a different tag through each projection.
+      // The last writer wins if two projections alias one physical page.
+      const auto program = MakeControllerWrites(bindings, 0);
+      ASSERT_NO_FATAL_FAILURE(
+          execution_.Prepare(api_, xdna_api_, device_, family_, 1, program,
+                             device.instruction.address_alignment));
+    } else {
+      ASSERT_NO_FATAL_FAILURE(PrepareMultiply(endpoint, device, bindings));
+    }
+    ASSERT_EQ(
+        api_->host_mapping_cache_control(
+            execution_.instructions.mapping, AMDF_HOST_CACHE_OPERATION_FLUSH, 0,
+            execution_.instructions.host.byte_length),
+        AMDF_STATUS_OK);
+  }
+
+  void PrepareMultiply(const amdf_xdna_endpoint_info_t& endpoint,
+                       const amdf_xdna_device_info_t& device,
+                       const std::array<uint64_t, 3>& bindings) {
     XdnaExecutable executable;
     constexpr std::array<amdf_memory_access_t, 3> binding_access = {
         AMDF_MEMORY_ACCESS_READ, AMDF_MEMORY_ACCESS_READ,
@@ -209,21 +237,11 @@ class XdnaReservationTest
     ASSERT_TRUE(admitted) << "no compatible finite arithmetic fixture";
     std::vector<uint8_t> image_storage(executable.allocation_byte_length());
     executable.Load(image_storage);
-    const std::array<uint64_t, 3> bindings = {
-        projection_.address + payload_offset_,
-        projection_.address + unit_ + payload_offset_,
-        projection_.address + 2 * unit_ + payload_offset_,
-    };
     ASSERT_TRUE(executable.Bind(image_storage, bindings));
     ASSERT_NO_FATAL_FAILURE(
         execution_.Prepare(api_, xdna_api_, device_, family_, 1,
                            executable.ResolveInvocation(image_storage),
                            executable.allocation_alignment()));
-    ASSERT_EQ(
-        api_->host_mapping_cache_control(
-            execution_.instructions.mapping, AMDF_HOST_CACHE_OPERATION_FLUSH, 0,
-            execution_.instructions.host.byte_length),
-        AMDF_STATUS_OK);
   }
 
   amdf_memory_mapping_update_t Mapping(uint32_t slot, Binding binding) {
@@ -277,12 +295,16 @@ class XdnaReservationTest
                     sources_[i].host.byte_length),
                 AMDF_STATUS_OK);
     }
-    for (size_t i = 0; i < 16; ++i) {
-      const uint32_t product = words[0][i] * words[1][i];
-      std::memcpy(expected_[bindings[2].backing].data() +
-                      bindings[2].unit * unit_ + payload_offset_ +
-                      i * sizeof(product),
-                  &product, sizeof(product));
+    for (uint32_t slot = controller_ ? 0 : 2; slot < bindings.size(); ++slot) {
+      const auto binding = bindings[slot];
+      auto* payload = expected_[binding.backing].data() + binding.unit * unit_ +
+                      payload_offset_;
+      for (uint32_t i = 0; i < (controller_ ? kControllerWriteWords : 16);
+           ++i) {
+        const uint32_t value = controller_ ? ControllerPayloadWord(slot, i)
+                                           : words[0][i] * words[1][i];
+        std::memcpy(payload + i * sizeof(value), &value, sizeof(value));
+      }
     }
     ASSERT_NO_FATAL_FAILURE(Execute());
     // Capture the output owner first, before any neighbor or source checks.
@@ -324,6 +346,8 @@ class XdnaReservationTest
   amdf_memory_reservation_access_info_t projection_ = {};
   // One context, queue and immutable command used across all replacements.
   XdnaExecution execution_;
+  // Whether every slot receives a controller DMA payload.
+  bool controller_ = false;
 };
 
 TEST_P(XdnaReservationTest, ReplacesRetainedBackingWithImmediateExecution) {
@@ -400,11 +424,12 @@ TEST_P(XdnaReservationTest, FirstDeviceWriterNeedsNoOutputPayloadPreparation) {
                                            payload_offset_);
   auto* right = reinterpret_cast<uint32_t*>(sources_[0].bytes().data() +
                                             2 * unit_ + payload_offset_);
-  std::array<uint32_t, 16> expected;
+  std::vector<uint32_t> expected(controller_ ? kControllerWriteWords : 16);
   for (uint32_t i = 0; i < expected.size(); ++i) {
     left[i] = i + 19;
     right[i] = i * 3 + 31;
-    expected[i] = left[i] * right[i];
+    expected[i] =
+        controller_ ? ControllerPayloadWord(2, i) : left[i] * right[i];
   }
   ASSERT_EQ(api_->host_mapping_cache_control(sources_[0].mapping,
                                              AMDF_HOST_CACHE_OPERATION_FLUSH, 0,
@@ -412,13 +437,14 @@ TEST_P(XdnaReservationTest, FirstDeviceWriterNeedsNoOutputPayloadPreparation) {
             AMDF_STATUS_OK);
   // No output load/store or cache operation has occurred since allocation.
   ASSERT_NO_FATAL_FAILURE(Execute());
+  const size_t byte_length = expected.size() * sizeof(uint32_t);
   ASSERT_EQ(api_->host_mapping_cache_control(
                 sources_[1].mapping, AMDF_HOST_CACHE_OPERATION_INVALIDATE,
-                3 * unit_ + payload_offset_, sizeof(expected)),
+                3 * unit_ + payload_offset_, byte_length),
             AMDF_STATUS_OK);
   EXPECT_EQ(
       std::memcmp(sources_[1].bytes().data() + 3 * unit_ + payload_offset_,
-                  expected.data(), sizeof(expected)),
+                  expected.data(), byte_length),
       0);
   ASSERT_EQ(api_->memory_reservation_detach(reservation_, 0), AMDF_STATUS_OK);
 }
