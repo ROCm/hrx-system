@@ -1518,19 +1518,22 @@ iree_status_t iree_hal_amd_xdna_queue_create(
       .structure_size = sizeof(requirements),
       .features = AMDF_XDNA_INSTRUCTION_FEATURE_LOAD_PDI,
   };
+  const bool transactions = context->device_info.instruction.format.format ==
+                            AMDF_XDNA_BINARY_FORMAT_TRANSACTION;
   amdf_xdna_kernel_queue_create_info_t create_info = {
       .type = AMDF_STRUCTURE_TYPE_XDNA_KERNEL_QUEUE_CREATE_INFO,
       .structure_size = sizeof(create_info),
-      .next =
-          (context->device_info.instruction.features & requirements.features)
-              ? NULL
-              : &requirements,
+      .next = transactions && !(context->device_info.instruction.features &
+                                requirements.features)
+                  ? &requirements
+                  : NULL,
       .queue_family_ordinal = context->queue_family_ordinal,
       .maximum_pending_submission_count = 0,
   };
   amdf_status_t queue_status = context->xdna->kernel_queue_create(
       context->handle, &create_info, &queue->handle);
-  context->target.supports_load_pdi = amdf_status_is_ok(queue_status);
+  context->target.supports_load_pdi =
+      transactions && amdf_status_is_ok(queue_status);
   if (create_info.next != NULL &&
       queue_status == amdf_make_api_status(AMDF_STATUS_CODE_UNSUPPORTED)) {
     create_info.next = NULL;

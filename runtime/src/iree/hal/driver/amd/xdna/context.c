@@ -101,6 +101,42 @@ static iree_status_t iree_hal_amd_xdna_context_select_memory_source(
                           "no host-mappable XDNA allocation contract");
 }
 
+// The endpoint identifies the core ISA. Only the live device knows which
+// instruction stream its queue consumes and what storage it requires.
+static iree_status_t iree_hal_amd_xdna_context_select_image_target(
+    iree_hal_amd_xdna_context_t* context, uint16_t column_count) {
+  const amdf_xdna_device_info_t* device = &context->device_info;
+  const amdf_xdna_binary_format_info_t format = device->instruction.format;
+  if (device->array.row_count > UINT16_MAX) {
+    return iree_make_status(IREE_STATUS_INCOMPATIBLE,
+                            "XDNA array height %u exceeds image geometry",
+                            device->array.row_count);
+  }
+  const uint16_t rows = (uint16_t)device->array.row_count;
+  if (context->endpoint_info.architecture == AMDF_XDNA_ARCHITECTURE_AIE2P &&
+      format.format == AMDF_XDNA_BINARY_FORMAT_TRANSACTION &&
+      format.version == AMDF_XDNA_TRANSACTION_FORMAT_VERSION_0_1) {
+    context->target = iree_hal_amd_xdna_image_target_aie2p(
+        iree_make_cstring_view(context->endpoint_info.target_id), column_count);
+    context->target.context.row_count = rows;
+  } else if (context->endpoint_info.architecture ==
+                 AMDF_XDNA_ARCHITECTURE_AIE4 &&
+             format.format == AMDF_XDNA_BINARY_FORMAT_CONTROLLER &&
+             format.version == AMDF_XDNA_CONTROLLER_FORMAT_VERSION_1) {
+    context->target = iree_hal_amd_xdna_image_target_aie4(column_count, rows);
+  } else {
+    return iree_make_status(
+        IREE_STATUS_INCOMPATIBLE,
+        "no XDNA image loader for architecture %u, instruction format %u "
+        "version %u",
+        context->endpoint_info.architecture, format.format, format.version);
+  }
+  context->target.instruction_alignment = device->instruction.address_alignment;
+  context->target.instruction_granularity =
+      device->instruction.byte_length_granularity;
+  return iree_ok_status();
+}
+
 static iree_status_t iree_hal_amd_xdna_context_open(
     iree_hal_amd_xdna_context_t* context, amdf_instance_t* instance,
     amdf_memory_scope_t* system_scope, const amdf_endpoint_id_t* endpoint_id,
@@ -116,12 +152,6 @@ static iree_status_t iree_hal_amd_xdna_context_open(
       context->xdna->endpoint_query_info(context->endpoint,
                                          &context->endpoint_info),
       "xdna.endpoint_query_info"));
-  if (context->endpoint_info.architecture != AMDF_XDNA_ARCHITECTURE_AIE2P) {
-    return iree_make_status(IREE_STATUS_INCOMPATIBLE,
-                            "XDNA executable loading requires AIE2P");
-  }
-  context->target = iree_hal_amd_xdna_image_target_aie2p(
-      iree_make_cstring_view(context->endpoint_info.target_id), column_count);
   const amdf_xdna_device_create_info_t device_info = {
       .type = AMDF_STRUCTURE_TYPE_XDNA_DEVICE_CREATE_INFO,
       .structure_size = sizeof(device_info),
@@ -137,8 +167,8 @@ static iree_status_t iree_hal_amd_xdna_context_open(
   IREE_RETURN_IF_ERROR(IREE_HAL_AMD_STATUS_FROM_AMDF(
       context->xdna->device_query_info(context->device, &context->device_info),
       "xdna.device_query_info"));
-  context->target.instruction_alignment =
-      context->device_info.instruction.address_alignment;
+  IREE_RETURN_IF_ERROR(iree_hal_amd_xdna_context_select_image_target(
+      context, (uint16_t)column_count));
   amdf_endpoint_host_locality_t locality = {
       .type = AMDF_STRUCTURE_TYPE_ENDPOINT_HOST_LOCALITY,
       .structure_size = sizeof(locality),
@@ -217,9 +247,10 @@ iree_status_t iree_hal_amd_xdna_context_allocate(
           "XDNA accepts only the integer device parameter 'columns'");
     }
   }
-  if (column_count == 0 || column_count > 8) {
+  if (column_count == 0 || column_count > UINT16_MAX) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                            "XDNA context columns must be in [1, 8]");
+                            "XDNA context columns must fit the nonzero "
+                            "16-bit image width");
   }
   const void* extension = NULL;
   IREE_RETURN_IF_ERROR(IREE_HAL_AMD_STATUS_FROM_AMDF(

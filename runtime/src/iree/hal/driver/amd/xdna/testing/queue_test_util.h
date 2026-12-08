@@ -915,6 +915,9 @@ class QueueHarness {
     context->xdna = &native.xdna;
     context->handle = reinterpret_cast<amdf_xdna_context_t*>(&native);
     context->target = iree::hal::amd::xdna::testing::MakeImageTarget();
+    context->device_info.instruction.format = {
+        AMDF_XDNA_BINARY_FORMAT_TRANSACTION,
+        AMDF_XDNA_TRANSACTION_FORMAT_VERSION_0_1};
     std::strcpy(context->endpoint_info.target_id,
                 "amd.xdna.strix_halo.17f0_11");
     context->event_sink = {
