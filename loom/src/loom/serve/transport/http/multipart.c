@@ -336,7 +336,7 @@ static iree_status_t multipart_header(iree_string_view_t* cursor,
     if (end == IREE_STRING_VIEW_NPOS) {
       return iree_make_status(
           cursor->size >= *remaining_header_bytes
-              ? IREE_STATUS_RESOURCE_EXHAUSTED
+              ? IREE_STATUS_OUT_OF_RANGE
               : IREE_STATUS_INVALID_ARGUMENT,
           "multipart header is truncated or exceeds capacity");
     }
@@ -389,7 +389,7 @@ static iree_status_t multipart_parse_parts(
   iree_host_size_t remaining_header_bytes = header_byte_capacity;
   while (!delimiter.closing) {
     if (multipart->count == part_capacity) {
-      return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
+      return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
                               "multipart part capacity exhausted");
     }
     loom_serve_http_part_t part = {0};

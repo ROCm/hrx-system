@@ -30,6 +30,16 @@ typedef struct loom_serve_http_request_limits_t {
   iree_host_size_t multipart_part_capacity;
 } loom_serve_http_request_limits_t;
 
+// HTTP response class for a client-authored request parsing failure.
+// Infrastructure and API misuse failures are not client rejections.
+typedef enum loom_serve_http_request_rejection_e {
+  LOOM_SERVE_HTTP_REQUEST_REJECTION_NONE = 0,
+  LOOM_SERVE_HTTP_REQUEST_REJECTION_BAD_REQUEST,
+  LOOM_SERVE_HTTP_REQUEST_REJECTION_BODY_TOO_LARGE,
+  LOOM_SERVE_HTTP_REQUEST_REJECTION_CONTENT_TOO_LARGE,
+  LOOM_SERVE_HTTP_REQUEST_REJECTION_HEADERS_TOO_LARGE,
+} loom_serve_http_request_rejection_t;
+
 // One fully framed HTTP/1.1 request.
 typedef struct loom_serve_http_request_t {
   // Case-sensitive HTTP method token.
@@ -79,6 +89,12 @@ iree_status_t loom_serve_http_request_parser_feed(
 iree_status_t loom_serve_http_request_parser_finalize(
     loom_serve_http_request_parser_t* parser,
     const loom_serve_http_request_t** out_request);
+
+// Returns the response class for a terminal client-authored parse failure.
+// Active and completed parsers, infrastructure failures, and API misuse return
+// LOOM_SERVE_HTTP_REQUEST_REJECTION_NONE.
+loom_serve_http_request_rejection_t loom_serve_http_request_parser_rejection(
+    const loom_serve_http_request_parser_t* parser);
 
 // Looks up one completed header name using ASCII case-insensitive comparison.
 // Returns false when absent and leaves |out_value| empty.

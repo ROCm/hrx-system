@@ -7,6 +7,7 @@
 #include "loom/serve/transport/http/server.h"
 
 #include <limits.h>
+#include <stdio.h>
 #include <string.h>
 
 #include "iree/base/threading/mutex.h"
@@ -43,6 +44,8 @@ struct loom_serve_http_connection_t {
   loom_serve_http_protocol_t protocol;
   // Peer EOF observed under receive_mutex, including before an upgrade.
   bool receive_eof;
+  // Parser rejection response owns the connection until its send retires.
+  bool request_rejected;
   // Borrowed complete request, published once under the mutex.
   const loom_serve_http_request_t* request;
   // Accepted sends not yet returned by completion callbacks.
@@ -122,16 +125,96 @@ static void loom_serve_http_connection_error(void* user_data,
   loom_serve_http_connection_close(connection);
 }
 
+static iree_status_t loom_serve_http_connection_reject_request(
+    loom_serve_http_connection_t* connection,
+    loom_serve_http_request_rejection_t rejection, iree_status_t status) {
+  loom_serve_http_server_t* server = connection->server;
+  loom_serve_http_server_record_error(server, status);
+  iree_status_free(status);
+
+  int code = 400;
+  const char* reason = "Bad Request";
+  const char* body =
+      "{\"error\":{\"message\":\"malformed HTTP request\","
+      "\"code\":\"bad_request\",\"type\":\"http_request_error\"}}";
+  char body_storage[256];
+  switch (rejection) {
+    case LOOM_SERVE_HTTP_REQUEST_REJECTION_BAD_REQUEST:
+      break;
+    case LOOM_SERVE_HTTP_REQUEST_REJECTION_BODY_TOO_LARGE: {
+      code = 413;
+      reason = "Content Too Large";
+      const int body_storage_length =
+          snprintf(body_storage, sizeof(body_storage),
+                   "{\"error\":{\"message\":\"request body exceeds "
+                   "--request_body_bytes=%zu\",\"code\":"
+                   "\"request_body_too_large\",\"type\":"
+                   "\"http_request_error\"}}",
+                   (size_t)server->options.request_limits.body_byte_capacity);
+      if (body_storage_length < 0 || (iree_host_size_t)body_storage_length >=
+                                         IREE_ARRAYSIZE(body_storage)) {
+        return iree_make_status(IREE_STATUS_INTERNAL,
+                                "HTTP rejection body exceeds storage");
+      }
+      body = body_storage;
+      break;
+    }
+    case LOOM_SERVE_HTTP_REQUEST_REJECTION_CONTENT_TOO_LARGE:
+      code = 413;
+      reason = "Content Too Large";
+      body =
+          "{\"error\":{\"message\":\"request content exceeds configured "
+          "transport limits\",\"code\":\"request_content_too_large\","
+          "\"type\":\"http_request_error\"}}";
+      break;
+    case LOOM_SERVE_HTTP_REQUEST_REJECTION_HEADERS_TOO_LARGE:
+      code = 431;
+      reason = "Request Header Fields Too Large";
+      body =
+          "{\"error\":{\"message\":\"request headers exceed configured "
+          "transport limits\",\"code\":\"request_headers_too_large\","
+          "\"type\":\"http_request_error\"}}";
+      break;
+    case LOOM_SERVE_HTTP_REQUEST_REJECTION_NONE:
+      IREE_CHECK_UNREACHABLE("request rejection requires a response class");
+      break;
+  }
+
+  const iree_host_size_t body_length = strlen(body);
+  char response[512];
+  const int response_length = snprintf(
+      response, sizeof(response),
+      "HTTP/1.1 %d %s\r\nContent-Type: application/json\r\nContent-Length: "
+      "%zu\r\nConnection: close\r\n\r\n%s",
+      code, reason, (size_t)body_length, body);
+  if (response_length < 0 ||
+      (iree_host_size_t)response_length >= IREE_ARRAYSIZE(response)) {
+    return iree_make_status(IREE_STATUS_INTERNAL,
+                            "HTTP rejection response exceeds storage");
+  }
+  iree_status_t send_status = loom_serve_http_connection_send(
+      connection,
+      iree_make_string_view(response, (iree_host_size_t)response_length));
+  if (iree_status_is_ok(send_status)) {
+    loom_serve_http_connection_finish(connection);
+  }
+  return send_status;
+}
+
 static iree_status_t loom_serve_http_connection_receive(
     void* user_data, iree_async_span_t data, iree_async_buffer_lease_t* lease) {
   loom_serve_http_connection_t* connection = user_data;
   const loom_serve_http_request_t* request = NULL;
   bool send_continue = false;
+  loom_serve_http_request_rejection_t rejection =
+      LOOM_SERVE_HTTP_REQUEST_REJECTION_NONE;
   iree_slim_mutex_lock(&connection->receive_mutex);
   connection->receive_eof |= data.length == 0;
   const bool upgraded = connection->protocol.receive != NULL;
   iree_status_t status;
-  if (upgraded) {
+  if (connection->request_rejected) {
+    status = iree_ok_status();
+  } else if (upgraded) {
     status = connection->protocol.receive(connection->protocol.user_data,
                                           iree_async_span_const_data(data));
   } else if (data.length) {
@@ -142,8 +225,17 @@ static iree_status_t loom_serve_http_connection_receive(
     status =
         loom_serve_http_request_parser_finalize(connection->parser, &request);
   }
+  if (!iree_status_is_ok(status) && !upgraded) {
+    rejection = loom_serve_http_request_parser_rejection(connection->parser);
+    connection->request_rejected =
+        rejection != LOOM_SERVE_HTTP_REQUEST_REJECTION_NONE;
+  }
   iree_slim_mutex_unlock(&connection->receive_mutex);
   if (!iree_status_is_ok(status)) {
+    if (rejection != LOOM_SERVE_HTTP_REQUEST_REJECTION_NONE) {
+      return loom_serve_http_connection_reject_request(connection, rejection,
+                                                       status);
+    }
     return status;
   }
   if (send_continue) {

@@ -30,6 +30,29 @@ using HttpRequestParserPtr =
     std::unique_ptr<loom_serve_http_request_parser_t,
                     loom_serve_test_http_request_parser_deleter_t>;
 
+struct ControlledAllocator {
+  iree_allocator_t delegate = iree_allocator_system();
+  int allocations_before_failure = -1;
+
+  static iree_status_t Control(void* self, iree_allocator_command_t command,
+                               const void* parameters, void** pointer) {
+    auto* allocator = static_cast<ControlledAllocator*>(self);
+    const bool is_allocation = command == IREE_ALLOCATOR_COMMAND_MALLOC ||
+                               command == IREE_ALLOCATOR_COMMAND_CALLOC ||
+                               command == IREE_ALLOCATOR_COMMAND_REALLOC;
+    if (is_allocation && allocator->allocations_before_failure == 0) {
+      return iree_status_from_code(IREE_STATUS_RESOURCE_EXHAUSTED);
+    }
+    if (is_allocation && allocator->allocations_before_failure > 0) {
+      --allocator->allocations_before_failure;
+    }
+    return allocator->delegate.ctl(allocator->delegate.self, command,
+                                   parameters, pointer);
+  }
+
+  iree_allocator_t value() { return {.self = this, .ctl = Control}; }
+};
+
 struct loom_serve_test_http_request_snapshot_t {
   // Copied request method.
   std::string method;
@@ -141,6 +164,29 @@ iree_status_t ParseRequest(
 
 iree_const_byte_span_t StringSpan(const std::string& value) {
   return iree_make_const_byte_span(value.data(), value.size());
+}
+
+loom_serve_http_request_rejection_t ParseRejection(
+    const std::string& wire_request, loom_serve_http_request_limits_t limits,
+    iree_status_code_t expected_status) {
+  loom_serve_http_request_parser_t* parser = nullptr;
+  iree_status_t status = loom_serve_http_request_parser_allocate(
+      limits, iree_allocator_system(), &parser);
+  if (!iree_status_is_ok(status)) {
+    ADD_FAILURE() << "parser allocation failed";
+    iree_status_free(status);
+    return LOOM_SERVE_HTTP_REQUEST_REJECTION_NONE;
+  }
+  HttpRequestParserPtr parser_owner(parser);
+  const loom_serve_http_request_t* request = nullptr;
+  status = loom_serve_http_request_parser_feed(parser, StringSpan(wire_request),
+                                               &request, nullptr);
+  if (iree_status_is_ok(status)) {
+    status = loom_serve_http_request_parser_finalize(parser, &request);
+  }
+  EXPECT_EQ(iree_status_code(status), expected_status);
+  iree_status_free(status);
+  return loom_serve_http_request_parser_rejection(parser);
 }
 
 void ExpectSnapshotsEqual(
@@ -388,6 +434,74 @@ TEST(HttpRequestTest, SkipsContinueForEmptyAndOversizedBodies) {
       EXPECT_EQ(request->body.size, 0u);
     }
   }
+}
+
+TEST(HttpRequestTest, ClassifiesClientRejectionsForHttpResponses) {
+  auto limits = DefaultLimits();
+  EXPECT_EQ(ParseRejection("GET / HTTP/1.0\r\nHost: local\r\n\r\n", limits,
+                           IREE_STATUS_INVALID_ARGUMENT),
+            LOOM_SERVE_HTTP_REQUEST_REJECTION_BAD_REQUEST);
+  EXPECT_EQ(ParseRejection("GET / HTTP/1.1\r\nHost: local\r\n", limits,
+                           IREE_STATUS_DATA_LOSS),
+            LOOM_SERVE_HTTP_REQUEST_REJECTION_BAD_REQUEST);
+
+  limits.header_byte_capacity = 16;
+  EXPECT_EQ(ParseRejection(CapturedGetRequest(), limits,
+                           IREE_STATUS_RESOURCE_EXHAUSTED),
+            LOOM_SERVE_HTTP_REQUEST_REJECTION_HEADERS_TOO_LARGE);
+  limits = DefaultLimits();
+  limits.header_capacity = 1;
+  EXPECT_EQ(ParseRejection("GET / HTTP/1.1\r\nHost: local\r\nX: 1\r\n\r\n",
+                           limits, IREE_STATUS_RESOURCE_EXHAUSTED),
+            LOOM_SERVE_HTTP_REQUEST_REJECTION_HEADERS_TOO_LARGE);
+
+  limits = DefaultLimits();
+  limits.body_byte_capacity = 3;
+  EXPECT_EQ(ParseRejection("POST / HTTP/1.1\r\nHost: local\r\n"
+                           "Content-Length: 4\r\n\r\nfour",
+                           limits, IREE_STATUS_RESOURCE_EXHAUSTED),
+            LOOM_SERVE_HTTP_REQUEST_REJECTION_BODY_TOO_LARGE);
+  EXPECT_EQ(ParseRejection(ChunkedRequest("4\r\nfour\r\n0\r\n\r\n"), limits,
+                           IREE_STATUS_RESOURCE_EXHAUSTED),
+            LOOM_SERVE_HTTP_REQUEST_REJECTION_BODY_TOO_LARGE);
+
+  limits = DefaultLimits();
+  limits.header_byte_capacity = 128;
+  EXPECT_EQ(ParseRejection(ChunkedRequest("0;" + std::string(126, 'a')), limits,
+                           IREE_STATUS_RESOURCE_EXHAUSTED),
+            LOOM_SERVE_HTTP_REQUEST_REJECTION_CONTENT_TOO_LARGE);
+
+  limits = DefaultLimits();
+  limits.multipart_part_capacity = 1;
+  const std::string multipart_body =
+      "--x\r\nContent-Disposition: form-data; name=a\r\n\r\n1\r\n"
+      "--x\r\nContent-Disposition: form-data; name=b\r\n\r\n2\r\n"
+      "--x--\r\n";
+  const std::string multipart_request =
+      "POST / HTTP/1.1\r\nHost: local\r\n"
+      "Content-Type: multipart/form-data; boundary=x\r\nContent-Length: " +
+      std::to_string(multipart_body.size()) + "\r\n\r\n" + multipart_body;
+  EXPECT_EQ(ParseRejection(multipart_request, limits, IREE_STATUS_OUT_OF_RANGE),
+            LOOM_SERVE_HTTP_REQUEST_REJECTION_CONTENT_TOO_LARGE);
+}
+
+TEST(HttpRequestTest, DoesNotClassifyAllocationFailureAsClientRejection) {
+  ControlledAllocator allocator;
+  // Parser and header-record storage succeed; the first input-storage growth
+  // then fails at the allocator boundary.
+  allocator.allocations_before_failure = 2;
+  loom_serve_http_request_parser_t* parser = nullptr;
+  IREE_ASSERT_OK(loom_serve_http_request_parser_allocate(
+      DefaultLimits(), allocator.value(), &parser));
+  HttpRequestParserPtr parser_owner(parser);
+  const loom_serve_http_request_t* request = nullptr;
+  const std::string wire_request = CapturedGetRequest();
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_RESOURCE_EXHAUSTED,
+      loom_serve_http_request_parser_feed(parser, StringSpan(wire_request),
+                                          &request, nullptr));
+  EXPECT_EQ(loom_serve_http_request_parser_rejection(parser),
+            LOOM_SERVE_HTTP_REQUEST_REJECTION_NONE);
 }
 
 TEST(HttpRequestTest, RejectsAmbiguousOrUnsupportedFraming) {
