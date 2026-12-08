@@ -13,16 +13,13 @@
 #include <numeric>
 #include <span>
 #include <string>
-#include <string_view>
 #include <thread>
 #include <vector>
 
-#include "libamdf/cts/xdna/programs/mul_i32.h"
 #include "libamdf/cts/xdna/programs/recurrence_i32.h"
+#include "libamdf/cts/xdna/recipes/arithmetic_fixture.h"
 #include "libamdf/cts/xdna/recipes/firmware_recorder.h"
-#include "libamdf/cts/xdna/util/executable.h"
 #include "libamdf/cts/xdna/util/execution.h"
-#include "libamdf/cts/xdna/xdna_device_fixture.h"
 #include "util/mapped_memory.h"
 #include "util/observation.h"
 #include "util/wait.h"
@@ -194,7 +191,7 @@ class FirmwareTraceCapture {
   } pending_;
 };
 
-class CpuXdnaRecipeTest : public XdnaDeviceFixture {
+class CpuXdnaRecipeTest : public XdnaArithmeticFixture {
  protected:
   enum class RegisteredContents { kUntouched, kHostWritten };
   enum class ContextWidth { kSingleColumn, kFullArray };
@@ -202,49 +199,12 @@ class CpuXdnaRecipeTest : public XdnaDeviceFixture {
   // Portable clock used by finite markers and automatic firmware capture.
   ObservationHostClock host_clock_;
 
-  virtual const iree_file_toc_t* ProgramImages() const {
-    return amdf_cts_xdna_mul_i32_create();
-  }
-
   void SetUp() override {
-    ASSERT_NO_FATAL_FAILURE(XdnaDeviceFixture::SetUp());
+    ASSERT_NO_FATAL_FAILURE(XdnaArithmeticFixture::SetUp());
     if (IsSkipped()) {
       return;
     }
     ASSERT_NO_FATAL_FAILURE(host_clock_.Initialize(api_));
-    amdf_xdna_endpoint_info_t endpoint_info = {
-        .type = AMDF_STRUCTURE_TYPE_XDNA_ENDPOINT_INFO,
-        .structure_size = sizeof(endpoint_info),
-    };
-    ASSERT_EQ(xdna_api_->endpoint_query_info(endpoint_, &endpoint_info),
-              AMDF_STATUS_OK);
-    RecordProperty("amdf_xdna_target", endpoint_info.target_id);
-    amdf_xdna_device_info_t device_info = {
-        .type = AMDF_STRUCTURE_TYPE_XDNA_DEVICE_INFO,
-        .structure_size = sizeof(device_info),
-    };
-    ASSERT_EQ(xdna_api_->device_query_info(device_, &device_info),
-              AMDF_STATUS_OK);
-    ASSERT_TRUE(FindXdnaKernelQueueFamily(api_, endpoint_, &family_ordinal_));
-
-    const iree_file_toc_t* image = nullptr;
-    const std::string_view target = endpoint_info.target_id;
-    if (target == "amd.xdna.strix_halo.17f0_11") {
-      image = &ProgramImages()[1];
-    } else if (target == "amd.xdna.strix.17f0_10" ||
-               target == "amd.xdna.krackan.17f0_20") {
-      image = &ProgramImages()[0];
-    } else {
-      GTEST_SKIP() << "no finite arithmetic fixture for " << target;
-    }
-    constexpr std::array<amdf_memory_access_t, 3> binding_accesses = {
-        AMDF_MEMORY_ACCESS_READ, AMDF_MEMORY_ACCESS_READ,
-        AMDF_MEMORY_ACCESS_WRITE};
-    ASSERT_TRUE(executable_.Initialize(
-        {reinterpret_cast<const uint8_t*>(image->data), image->size},
-        endpoint_info, device_info, 1, binding_accesses));
-    memory_access_.requirements.address_kinds = UINT64_C(1)
-                                                << AMDF_MEMORY_ADDRESS_XDNA_DMA;
   }
 
   void TearDown() override {
@@ -533,17 +493,6 @@ class CpuXdnaRecipeTest : public XdnaDeviceFixture {
     ASSERT_EQ(pair->atomic_reach.scope_64, AMDF_ATOMIC_SCOPE_NONE);
   }
 
-  void PrepareExecution(XdnaExecution* execution, uint32_t column_count,
-                        std::span<const uint64_t> binding_addresses) {
-    std::vector<uint8_t> image_storage(executable_.allocation_byte_length());
-    executable_.Load(image_storage);
-    ASSERT_TRUE(executable_.Bind(image_storage, binding_addresses));
-    ASSERT_NO_FATAL_FAILURE(execution->Prepare(
-        api_, xdna_api_, device_, family_ordinal_, column_count,
-        executable_.ResolveInvocation(image_storage),
-        executable_.allocation_alignment()));
-  }
-
   void RunFirstDeviceWriter(
       amdf_memory_profile_roles_t role,
       RegisteredContents registered_contents = RegisteredContents::kUntouched) {
@@ -732,15 +681,9 @@ class CpuXdnaRecipeTest : public XdnaDeviceFixture {
   }
 
   void RunContextHandoffs(ContextWidth width) {
-    amdf_xdna_device_info_t device_info = {
-        .type = AMDF_STRUCTURE_TYPE_XDNA_DEVICE_INFO,
-        .structure_size = sizeof(device_info),
-    };
-    ASSERT_EQ(xdna_api_->device_query_info(device_, &device_info),
-              AMDF_STATUS_OK);
     const uint32_t column_count =
-        width == ContextWidth::kFullArray ? device_info.array.column_count : 1;
-    const auto& context = device_info.context;
+        width == ContextWidth::kFullArray ? device_info_.array.column_count : 1;
+    const auto& context = device_info_.context;
     ASSERT_GT(context.column_count_granularity, 0u);
     if (column_count < context.minimum_column_count ||
         column_count > context.maximum_column_count ||
@@ -889,10 +832,6 @@ class CpuXdnaRecipeTest : public XdnaDeviceFixture {
     }
   }
 
-  // Native family selected before allocating instructions or payloads.
-  uint32_t family_ordinal_ = UINT32_MAX;
-  // Immutable, admitted fixture borrowing build-generated Loom output.
-  XdnaExecutable executable_;
   // Private context, command backing and one native queue.
   XdnaExecution execution_;
   // Independent context and commands consuming ordinary shared payloads.
@@ -917,8 +856,14 @@ class CpuXdnaRecipeTest : public XdnaDeviceFixture {
 // its behalf. Cleanup deliberately stops if native retirement becomes unknown.
 class FirmwareResultRecipeTest : public CpuXdnaRecipeTest {
  protected:
-  const iree_file_toc_t* ProgramImages() const override {
-    return amdf_cts_xdna_recurrence_i32_create();
+  void SelectProgram(const amdf_xdna_endpoint_info_t& endpoint) override {
+    if (device_info_.instruction.format.format !=
+        AMDF_XDNA_BINARY_FORMAT_TRANSACTION) {
+      GTEST_SKIP() << "finite timer markers require transaction instructions";
+    }
+    ASSERT_NO_FATAL_FAILURE(
+        SelectTransaction(endpoint, {amdf_cts_xdna_recurrence_i32_create(),
+                                     amdf_cts_xdna_recurrence_i32_size()}));
   }
 
   void FindCoreEnable(std::span<const uint8_t> original) {

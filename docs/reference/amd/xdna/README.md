@@ -10,7 +10,7 @@ command results.
 | --- | --- |
 | [Programs and array configuration](programs.md) | Compute code, controller code, register configuration, ELF identity, and the complete program-preparation flow. |
 | [Native execution](execution.md) | Device identity, placement, instruction submission, program quiescence, memory lifetime and runtime power. |
-| [Tile DMA and task ownership](dma.md) | Descriptor fields, address generators, local locks, task queues, completion tokens, AIE2 transaction and CERT waits, and buffer reuse. |
+| [Tile DMA and task ownership](dma.md) | Descriptor fields, address generators, local locks, task queues, completion tokens, AIE2 transaction and CERT waits, [AIE4 fabric transfers](dma.md#aie4-fabric-transfers), and buffer reuse. |
 | [Interconnects](interconnects.md) | Circuit and packet routes, multicast, backpressure, and split/join buffer ownership. |
 | [CPU and array memory handoff](../interop/cpu-npu.md) | Host backing and addresses, CPU cache-maintenance extents, input publication, output completion and slot reuse. |
 | [GPU and array memory handoff](../gpu/recipes/gpu-npu.md) | Shared external backing, native addresses, shim DMA completion, resident progress and payload reuse. |

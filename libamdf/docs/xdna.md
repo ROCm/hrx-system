@@ -187,6 +187,13 @@ projection of a reservation. A single allocation can hold many independently
 addressable programs. Execution needs no transaction interpreter, PDI, or
 argument BO list.
 
+Controller and shim descriptors encode the same external DMA address in
+different word orders. The [AIE4 transfer example](../../docs/reference/amd/xdna/dma.md#aie4-fabric-transfers)
+shows how a program binds two inputs and an output, routes them through
+one column, and joins the transfers before returning the output.
+After checked retirement the host applies the acquire operation from
+`memory_query_pair_info` through the host mapping of the installed backing.
+
 Context creation requests the full physical array and supplies a shared
 queue buffer. The driver selects the submission mode and initializes the
 ring. The provider requires a kernel-owned doorbell and a readable version 1
@@ -722,8 +729,9 @@ schema, timestamp units and caller read-storage requirements. A successful
 query establishes that the native service exists; configuration and reading
 have separate permission checks. Linux uses the AMD SDK DPT interface when
 the installed driver supplies it. Windows uses the native MCDM service.
-An absent service returns `UNSUPPORTED`; permission failures remain native
-errors instead of being treated as absence.
+An absent service returns `UNSUPPORTED`. Use
+`amdf_status_is_permission_denied` to recognize an access denial while
+retaining its native domain and code.
 
 The recorder observes native scheduling, command, power and other selected
 events without modifying tile code or reserving application DMA resources.

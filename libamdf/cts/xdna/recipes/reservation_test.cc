@@ -10,11 +10,8 @@
 #include <tuple>
 #include <vector>
 
-#include "libamdf/cts/xdna/programs/mul_i32.h"
-#include "libamdf/cts/xdna/util/controller_program.h"
-#include "libamdf/cts/xdna/util/executable.h"
+#include "libamdf/cts/xdna/recipes/arithmetic_fixture.h"
 #include "libamdf/cts/xdna/util/execution.h"
-#include "libamdf/cts/xdna/xdna_device_fixture.h"
 #include "util/mapped_memory.h"
 #include "util/wait.h"
 
@@ -30,12 +27,12 @@ struct Binding {
 };
 
 class XdnaReservationTest
-    : public XdnaDeviceFixture,
+    : public XdnaArithmeticFixture,
       public ::testing::WithParamInterface<
           std::tuple<amdf_memory_profile_roles_t, uint64_t>> {
  protected:
   void SetUp() override {
-    ASSERT_NO_FATAL_FAILURE(XdnaDeviceFixture::SetUp());
+    ASSERT_NO_FATAL_FAILURE(XdnaArithmeticFixture::SetUp());
     if (IsSkipped()) {
       return;
     }
@@ -50,8 +47,6 @@ class XdnaReservationTest
     role_ = std::get<0>(GetParam());
     memory_access_.requirements.access |= capabilities_.required_access;
     memory_access_.requirements.flags |= AMDF_MEMORY_FLAG_MAPPING_SOURCE;
-    memory_access_.requirements.address_kinds = UINT64_C(1)
-                                                << AMDF_MEMORY_ADDRESS_XDNA_DMA;
     amdf_memory_scope_info_t scope = {
         .type = AMDF_STRUCTURE_TYPE_MEMORY_SCOPE_INFO,
         .structure_size = sizeof(scope),
@@ -92,7 +87,6 @@ class XdnaReservationTest
     payload_offset_ = unit_ - 128;
     ASSERT_GE(unit_, 128u);
     ASSERT_LE(6 * unit_, geometry.maximum_byte_length);
-    ASSERT_TRUE(FindXdnaKernelQueueFamily(api_, endpoint_, &family_));
   }
 
   void TearDown() override {
@@ -180,68 +174,17 @@ class XdnaReservationTest
         std::max(std::get<1>(GetParam()), capabilities_.mapping_granularity));
     ASSERT_EQ(projection_.address % unit_, 0u);
 
-    amdf_xdna_endpoint_info_t endpoint = {
-        .type = AMDF_STRUCTURE_TYPE_XDNA_ENDPOINT_INFO,
-        .structure_size = sizeof(endpoint),
-    };
-    amdf_xdna_device_info_t device = {
-        .type = AMDF_STRUCTURE_TYPE_XDNA_DEVICE_INFO,
-        .structure_size = sizeof(device),
-    };
-    ASSERT_EQ(xdna_api_->endpoint_query_info(endpoint_, &endpoint),
-              AMDF_STATUS_OK);
-    ASSERT_EQ(xdna_api_->device_query_info(device_, &device), AMDF_STATUS_OK);
-    RecordProperty("amdf_xdna_target", endpoint.target_id);
     const std::array<uint64_t, 3> bindings = {
         projection_.address + payload_offset_,
         projection_.address + unit_ + payload_offset_,
         projection_.address + 2 * unit_ + payload_offset_,
     };
-    controller_ =
-        device.instruction.format.format == AMDF_XDNA_BINARY_FORMAT_CONTROLLER;
-    if (controller_) {
-      // The controller writes a different tag through each projection.
-      // The last writer wins if two projections alias one physical page.
-      const auto program = MakeControllerWrites(bindings, 0);
-      ASSERT_NO_FATAL_FAILURE(
-          execution_.Prepare(api_, xdna_api_, device_, family_, 1, program,
-                             device.instruction.address_alignment));
-    } else {
-      ASSERT_NO_FATAL_FAILURE(PrepareMultiply(endpoint, device, bindings));
-    }
+    ASSERT_NO_FATAL_FAILURE(PrepareExecution(&execution_, 1, bindings));
     ASSERT_EQ(
         api_->host_mapping_cache_control(
             execution_.instructions.mapping, AMDF_HOST_CACHE_OPERATION_FLUSH, 0,
             execution_.instructions.host.byte_length),
         AMDF_STATUS_OK);
-  }
-
-  void PrepareMultiply(const amdf_xdna_endpoint_info_t& endpoint,
-                       const amdf_xdna_device_info_t& device,
-                       const std::array<uint64_t, 3>& bindings) {
-    XdnaExecutable executable;
-    constexpr std::array<amdf_memory_access_t, 3> binding_access = {
-        AMDF_MEMORY_ACCESS_READ, AMDF_MEMORY_ACCESS_READ,
-        AMDF_MEMORY_ACCESS_WRITE};
-    bool admitted = false;
-    const auto* images = amdf_cts_xdna_mul_i32_create();
-    for (size_t i = 0; i < amdf_cts_xdna_mul_i32_size(); ++i) {
-      const auto& image = images[i];
-      if (executable.Initialize(
-              {reinterpret_cast<const uint8_t*>(image.data), image.size},
-              endpoint, device, 1, binding_access)) {
-        admitted = true;
-        break;
-      }
-    }
-    ASSERT_TRUE(admitted) << "no compatible finite arithmetic fixture";
-    std::vector<uint8_t> image_storage(executable.allocation_byte_length());
-    executable.Load(image_storage);
-    ASSERT_TRUE(executable.Bind(image_storage, bindings));
-    ASSERT_NO_FATAL_FAILURE(
-        execution_.Prepare(api_, xdna_api_, device_, family_, 1,
-                           executable.ResolveInvocation(image_storage),
-                           executable.allocation_alignment()));
   }
 
   amdf_memory_mapping_update_t Mapping(uint32_t slot, Binding binding) {
@@ -295,16 +238,12 @@ class XdnaReservationTest
                     sources_[i].host.byte_length),
                 AMDF_STATUS_OK);
     }
-    for (uint32_t slot = controller_ ? 0 : 2; slot < bindings.size(); ++slot) {
-      const auto binding = bindings[slot];
-      auto* payload = expected_[binding.backing].data() + binding.unit * unit_ +
-                      payload_offset_;
-      for (uint32_t i = 0; i < (controller_ ? kControllerWriteWords : 16);
-           ++i) {
-        const uint32_t value = controller_ ? ControllerPayloadWord(slot, i)
-                                           : words[0][i] * words[1][i];
-        std::memcpy(payload + i * sizeof(value), &value, sizeof(value));
-      }
+    const auto output = bindings[2];
+    auto* payload = expected_[output.backing].data() + output.unit * unit_ +
+                    payload_offset_;
+    for (uint32_t i = 0; i < 16; ++i) {
+      const uint32_t value = words[0][i] * words[1][i];
+      std::memcpy(payload + i * sizeof(value), &value, sizeof(value));
     }
     ASSERT_NO_FATAL_FAILURE(Execute());
     // Capture the output owner first, before any neighbor or source checks.
@@ -331,8 +270,6 @@ class XdnaReservationTest
   uint64_t unit_ = 0;
   // Last cache-aligned payload near the end of each unit.
   uint64_t payload_offset_ = 0;
-  // Reused native queue family.
-  uint32_t family_ = 0;
   // Optional CPU owners retained through registered source destruction.
   std::array<CtsMappedMemory, 2> storage_;
   // Ordinary retained NPU sources; replacements never reconstruct these.
@@ -346,8 +283,6 @@ class XdnaReservationTest
   amdf_memory_reservation_access_info_t projection_ = {};
   // One context, queue and immutable command used across all replacements.
   XdnaExecution execution_;
-  // Whether every slot receives a controller DMA payload.
-  bool controller_ = false;
 };
 
 TEST_P(XdnaReservationTest, ReplacesRetainedBackingWithImmediateExecution) {
@@ -424,12 +359,11 @@ TEST_P(XdnaReservationTest, FirstDeviceWriterNeedsNoOutputPayloadPreparation) {
                                            payload_offset_);
   auto* right = reinterpret_cast<uint32_t*>(sources_[0].bytes().data() +
                                             2 * unit_ + payload_offset_);
-  std::vector<uint32_t> expected(controller_ ? kControllerWriteWords : 16);
+  std::array<uint32_t, 16> expected;
   for (uint32_t i = 0; i < expected.size(); ++i) {
     left[i] = i + 19;
     right[i] = i * 3 + 31;
-    expected[i] =
-        controller_ ? ControllerPayloadWord(2, i) : left[i] * right[i];
+    expected[i] = left[i] * right[i];
   }
   ASSERT_EQ(api_->host_mapping_cache_control(sources_[0].mapping,
                                              AMDF_HOST_CACHE_OPERATION_FLUSH, 0,

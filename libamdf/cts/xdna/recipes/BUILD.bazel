@@ -17,6 +17,7 @@ exports_files(["README.md"])
 amdf_cts_test_suite(
     name = "execution",
     srcs = [
+        "arithmetic_fixture.h",
         "cpu_xdna_test.cc",
         "firmware_recorder.h",
         "firmware_trace_test.cc",

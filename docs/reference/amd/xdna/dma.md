@@ -9,7 +9,11 @@ use of transferred data are separate events.
 
 ## Architecture and address spaces
 
-The descriptor and array-task descriptions use the AIE2P property tables in
+The [AIE4 transfer example](#aie4-fabric-transfers) describes the controller
+and array address formats, stream circuits, and completion conditions for a
+compute tile operating on external buffers.
+
+The AIE2P descriptor and array-task descriptions use the property tables in
 the AMD AI Engine driver and the MLIR-AIE `NPU2` target, which selects the
 `AIE2p` architecture. The Versal AIE-ML v2 Architecture Manual, AM027 revision
 1.1 (October 23, 2025),
@@ -421,6 +425,79 @@ control access and consumer acquire described in the
 The CERT synchronous-write wording does not specify the earlier AIE2P shim
 lock-release point or the Ryzen/GPU common observation point.
 
+## AIE4 fabric transfers
+
+A controller can load a complete tile program and stream its inputs and
+output through ordinary fabric memory. The host binds the external addresses
+when preparing the controller page. Repeated submissions can change the
+buffer contents without rewriting the page. Separate pages can name different
+slices of the same allocations. A reservation can keep the addresses fixed
+while the owner replaces physical backing between uses.
+
+### Binding the descriptors
+
+External descriptors contain a device-visible byte address including the
+slice offset. The controller page has its own firmware address. A pointer
+relative to that page locates the inline descriptor, which in turn supplies
+the address of the transfer destination.
+
+| Destination of the address | Field in the descriptor | Units |
+| --- | --- | --- |
+| Controller DMA to external memory | `UC_DMA_BD` sets the external bit in word 0 and places the remote address in words 2 and 3, low word first. | Byte address, transfer length in 32-bit words. |
+| Shim DMA to or from external memory | Word 0 bits 24–0 hold address bits 56–32. Word 1 bits 31–2 hold address bits 31–2. | Four-byte-aligned byte address, word 2 counts 32-bit words. |
+| Compute DMA to or from local SRAM | Word 0 bits 30–16 hold the local address and bits 14–0 hold the length. | Both fields count 32-bit words. |
+
+For a shim relocation, preserve word 0 bits 31–25 (`AxUSER` and `KeyIdx`).
+The ordinary shim BD has nine words at tile offset `0x18000 + 0x30 * id`.
+The compute BD has six at `0xac000 + 0x20 * id`. A register write by
+`UC_DMA_WRITE_DES_SYNC` can install either BD from inline controller data.
+In that case the controller BD addresses the array registers, and the bytes
+being copied contain the independently encoded payload address.
+[Controller DMA encoding][aie4-uc-bd] [Shim fields][aie4-shim-fields]
+[Descriptor sizes][aie4-bd-sizes] [Descriptor layout and channel counts][aie4-dma-tables]
+[Compute BD encoding][aie4-compute-bd]
+
+### Streaming through one column
+
+Consider a core that multiplies two vectors of sixteen 32-bit integers.
+Two 64-byte transfers reach the first compute tile, and one returns the
+64-byte result. The memory tile forwards the streams directly through its
+switch. It needs no DMA task, descriptor, or SRAM for this route.
+
+| Tile | Input circuit | Output circuit |
+| --- | --- | --- |
+| Shim | MM2S 0 → north 0 | North 0 → S2MM 0 |
+| Memory | South 0 → north 0 | North 0 → south 0 |
+| Compute | South 0 → S2MM 0 | MM2S 0 → south 0 |
+
+The first logical column has shim, memory, and first compute register
+windows at `0`, `0x100000`, and `0x600000`. The first compute tile's
+program window begins at offset `0x80000`. Within each switch the
+destination selects a source port ID. In single-application mode the input
+path above uses source IDs 0, 14, and 5 from shim to core. The return path
+uses 1, 22, and 18 from core to shim. Port IDs come from the selected
+tile and application mode. The switch registers have their own offsets.
+[Source port tables][aie4-ports] [Port selection][aie4-port-index]
+
+### Finishing the transfer
+
+Arm the receiving channel before the sender. The sending channel can finish
+while words are still in the stream. The controller joins both channels before
+enabling the core, waits for core DONE, then joins both output channels
+before ending the controller job.
+
+For finite tasks without completion tokens, the controller can poll each
+channel's status for `(status & 0x01f8003c) == 0`. This checks the queued
+task count, running bit, and lock, stream, and token stalls. The last BD
+index can remain set on an idle channel. Error fields require separate
+interpretation. A program that enables and routes completion tokens can use
+`WAIT_TCTS` with the corresponding task counts. [DMA wait predicate][aie4-wait]
+[Token-based controller example][aie4-tokens]
+
+After native command retirement, the consumer applies the acquire operation
+required for its mapping. All users of a virtual range must finish before
+the host changes its backing.
+
 ## Final use and architecture boundaries
 
 | Resource | Boundary permitting reuse |
@@ -542,3 +619,12 @@ observer requirements separately.
 [worker-loop]: https://github.com/Xilinx/mlir-aie/blob/41fa359ea1f66f7e5c572f8d0cc8c7646262adf5/python/iron/worker.py#L240-L267
 [task-applicability]: https://github.com/Xilinx/aie-codegen/blob/2855a032366e3d19dab893e7c263b14bb920cd64/src/dma/xaie_dma.c#L2460-L2483
 [aie2ps]: https://github.com/Xilinx/mlir-aie/blob/41fa359ea1f66f7e5c572f8d0cc8c7646262adf5/lib/Dialect/AIE/IR/AIETargetModel.cpp#L1623-L1645
+[aie4-uc-bd]: https://github.com/Xilinx/aiebu/blob/fe64b9dcc9cdfc7599ad400410cd467dd2ce8129/src/python/aiebu/ctrlcode/ops/serializer/ucDmaOp_serializer.py#L16-L45
+[aie4-shim-fields]: https://github.com/Xilinx/aie-regdb/blob/3faba137f02db4dd3f64331e3a74a9b5584df8b7/globalparams/xaie4gbl_params.h#L92966-L93015
+[aie4-bd-sizes]: https://github.com/Xilinx/aie-codegen/blob/3be6b59c8d89b9b82cf3289f4097dfdcd1a43edf/src/dma/xaie_dma_aie4.c#L36-L38
+[aie4-dma-tables]: https://github.com/Xilinx/aie-codegen/blob/3be6b59c8d89b9b82cf3289f4097dfdcd1a43edf/src/global/xaie4gbl_reginit.c#L671-L989
+[aie4-compute-bd]: https://github.com/Xilinx/aie-codegen/blob/3be6b59c8d89b9b82cf3289f4097dfdcd1a43edf/src/dma/xaie_dma_aie4.c#L1275-L1311
+[aie4-ports]: https://github.com/Xilinx/aie-codegen/blob/3be6b59c8d89b9b82cf3289f4097dfdcd1a43edf/src/global/xaie4gbl_reginit.c#L1104-L1724
+[aie4-port-index]: https://github.com/Xilinx/aie-codegen/blob/3be6b59c8d89b9b82cf3289f4097dfdcd1a43edf/src/stream_switch/xaie_ss.c#L227-L304
+[aie4-wait]: https://github.com/Xilinx/aie-codegen/blob/3be6b59c8d89b9b82cf3289f4097dfdcd1a43edf/src/dma/xaie_dma_aie4.c#L476-L514
+[aie4-tokens]: https://github.com/Xilinx/aiebu/blob/fe64b9dcc9cdfc7599ad400410cd467dd2ce8129/test/aie4-ctrlcode/move_ddr_to_memtile_ctrlpkt/test.asm#L12-L39

@@ -335,9 +335,8 @@ class XdnaKernelQueueTest : public XdnaContextFixture {
       uint64_t destination = 0;
       ASSERT_NO_FATAL_FAILURE(CreateDmaOutput(kOutputWords, &destination));
       constexpr uint64_t kLineBytes = kLineWords * sizeof(uint32_t);
-      first = MakeControllerWrites(std::array{destination + kLineBytes}, 0);
-      second =
-          MakeControllerWrites(std::array{destination + 2 * kLineBytes}, 1);
+      first = MakeControllerWrite(destination + kLineBytes, 0);
+      second = MakeControllerWrite(destination + 2 * kLineBytes, 1);
     } else {
       first = MakeNoOp();
       second = first;
