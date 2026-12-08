@@ -1781,8 +1781,7 @@ def _matrix_fragment_store_rules() -> tuple[DescriptorRule, ...]:
             volatile=False,
             guards=(
                 Guard.enum_attr_equals("role", "result"),
-                Guard.value_type("view", TypePattern.view(element_type, dims=(8, 8))),
-                Guard.index_list_elements_range("indices", "static_indices", 0, 0),
+                Guard.value_type("view", TypePattern.view(element_type)),
                 Guard.value_i64_range("rows", 8, 8),
                 Guard.value_i64_range("columns", 8, 8),
             ),
