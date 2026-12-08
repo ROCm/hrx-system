@@ -6,8 +6,10 @@
 
 #include "loom/serve/transport/http/multipart.h"
 
+#include <cstring>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "iree/testing/gtest.h"
@@ -23,23 +25,75 @@ struct loom_serve_test_http_multipart_deleter_t {
 using MultipartPtr = std::unique_ptr<loom_serve_http_multipart_t,
                                      loom_serve_test_http_multipart_deleter_t>;
 
+struct ByteSequenceDeleter {
+  void operator()(iree_byte_sequence_t* sequence) const {
+    iree_byte_sequence_release(sequence);
+  }
+};
+using ByteSequencePtr =
+    std::unique_ptr<iree_byte_sequence_t, ByteSequenceDeleter>;
+
 std::string Copy(iree_string_view_t value) {
   return std::string(value.data ? value.data : "", value.size);
+}
+
+std::string Copy(const iree_byte_sequence_t* sequence) {
+  const uint64_t length = iree_byte_sequence_length(sequence);
+  std::string value(static_cast<size_t>(length), '\0');
+  IREE_CHECK_OK(iree_byte_sequence_read(
+      sequence, 0,
+      iree_make_byte_span(value.data(),
+                          static_cast<iree_host_size_t>(length))));
+  return value;
+}
+
+ByteSequencePtr MakeSequence(std::string_view value) {
+  iree_byte_span_t storage = iree_byte_span_empty();
+  if (!value.empty()) {
+    IREE_CHECK_OK(
+        iree_allocator_malloc(iree_allocator_system(), value.size(),
+                              reinterpret_cast<void**>(&storage.data)));
+    storage.data_length = value.size();
+    memcpy(storage.data, value.data(), value.size());
+  }
+  iree_byte_sequence_t* sequence = nullptr;
+  IREE_CHECK_OK(iree_byte_sequence_create_from_span_move(
+      &storage, iree_allocator_system(), &sequence));
+  return ByteSequencePtr(sequence);
+}
+
+ByteSequencePtr MakeSegmentedSequence(std::string_view value, size_t split) {
+  std::vector<ByteSequencePtr> segments;
+  segments.push_back(MakeSequence(value.substr(0, split)));
+  segments.push_back(MakeSequence(value.substr(split)));
+  iree_byte_sequence_t* inputs[] = {segments[0].get(), segments[1].get()};
+  iree_byte_sequence_t* sequence = nullptr;
+  IREE_CHECK_OK(iree_byte_sequence_create_concat(
+      IREE_ARRAYSIZE(inputs), inputs, iree_allocator_system(), &sequence));
+  return ByteSequencePtr(sequence);
+}
+
+iree_status_t ParseSequence(const std::string& content_type,
+                            iree_byte_sequence_t* body, MultipartPtr* output,
+                            size_t header_capacity = 4096,
+                            size_t part_capacity = 32) {
+  loom_serve_http_multipart_t* multipart = nullptr;
+  iree_status_t status = loom_serve_http_multipart_parse(
+      iree_make_string_view(content_type.data(), content_type.size()), body,
+      header_capacity, part_capacity, iree_allocator_system(), &multipart);
+  output->reset(multipart);
+  return status;
 }
 
 iree_status_t Parse(const std::string& content_type, const std::string& body,
                     MultipartPtr* output, size_t header_capacity = 4096,
                     size_t part_capacity = 32) {
-  loom_serve_http_multipart_t* multipart = nullptr;
-  iree_status_t status = loom_serve_http_multipart_parse(
-      iree_make_string_view(content_type.data(), content_type.size()),
-      iree_make_string_view(body.data(), body.size()), header_capacity,
-      part_capacity, iree_allocator_system(), &multipart);
-  output->reset(multipart);
-  return status;
+  ByteSequencePtr sequence = MakeSequence(body);
+  return ParseSequence(content_type, sequence.get(), output, header_capacity,
+                       part_capacity);
 }
 
-TEST(HttpMultipartTest, RetainsOrderedRepeatedFieldsAndBorrowsBinaryPayload) {
+TEST(HttpMultipartTest, RetainsOrderedRepeatedFieldsAndBinaryPayload) {
   constexpr char kBinary[] = "\0\xff\r\n--x-prefix\r\n--x--suffix\n";
   const std::string binary(kBinary, sizeof(kBinary) - 1);
   const std::string body =
@@ -51,15 +105,24 @@ TEST(HttpMultipartTest, RetainsOrderedRepeatedFieldsAndBorrowsBinaryPayload) {
       "name=\"timestamp_granularities[]\"\r\n\r\nword"
       "\r\n--x\r\nContent-Disposition: form-data; "
       "name=\"timestamp_granularities[]\"\r\n\r\nsegment\r\n--x--\r\n";
+  ByteSequencePtr sequence = MakeSequence(body);
+  iree_const_byte_span_t body_span;
+  ASSERT_TRUE(
+      iree_byte_sequence_try_get_contiguous_span(sequence.get(), &body_span));
   MultipartPtr multipart;
-  IREE_ASSERT_OK(Parse("multipart/form-data; boundary=x", body, &multipart));
+  IREE_ASSERT_OK(ParseSequence("multipart/form-data; boundary=x",
+                               sequence.get(), &multipart));
+  sequence.reset();
   const auto parts = loom_serve_http_multipart_parts(multipart.get());
   ASSERT_EQ(parts.count, 4u);
   EXPECT_EQ(Copy(parts.values[0].name), "file");
   EXPECT_EQ(Copy(parts.values[0].filename), "../recording.wav");
   EXPECT_EQ(Copy(parts.values[0].content_type), "audio/wav");
   EXPECT_EQ(Copy(parts.values[0].contents), binary);
-  EXPECT_EQ(parts.values[0].contents.data, body.data() + body.find(binary));
+  iree_const_byte_span_t file_span;
+  ASSERT_TRUE(iree_byte_sequence_try_get_contiguous_span(
+      parts.values[0].contents, &file_span));
+  EXPECT_EQ(file_span.data, body_span.data + body.find(binary));
   EXPECT_EQ(Copy(parts.values[1].name), "model");
   EXPECT_EQ(Copy(parts.values[1].contents), "speech");
   EXPECT_EQ(parts.values[1].filename.data, nullptr);
@@ -67,6 +130,30 @@ TEST(HttpMultipartTest, RetainsOrderedRepeatedFieldsAndBorrowsBinaryPayload) {
   EXPECT_EQ(Copy(parts.values[3].name), "timestamp_granularities[]");
   EXPECT_EQ(Copy(parts.values[2].contents), "word");
   EXPECT_EQ(Copy(parts.values[3].contents), "segment");
+}
+
+TEST(HttpMultipartTest, ParsesEverySegmentSplitWithoutGatheringPayloads) {
+  constexpr char kPayload[] = "\0payload\r\n--boundary-prefix\r\nbytes";
+  const std::string payload(kPayload, sizeof(kPayload) - 1);
+  const std::string body =
+      "preamble\r\n--boundary\r\n"
+      "Content-Disposition: form-data; name=model\r\n\r\n"
+      "speech\r\n--boundary\r\n"
+      "Content-Disposition: form-data; name=file; filename=video.bin\r\n"
+      "Content-Type: application/octet-stream\r\n\r\n" +
+      payload + "\r\n--boundary-- \t\r\nepilogue";
+  for (size_t split = 1; split < body.size(); ++split) {
+    SCOPED_TRACE(split);
+    ByteSequencePtr sequence = MakeSegmentedSequence(body, split);
+    MultipartPtr multipart;
+    IREE_ASSERT_OK(ParseSequence("multipart/form-data; boundary=boundary",
+                                 sequence.get(), &multipart));
+    sequence.reset();
+    const auto parts = loom_serve_http_multipart_parts(multipart.get());
+    ASSERT_EQ(parts.count, 2u);
+    EXPECT_EQ(Copy(parts.values[0].contents), "speech");
+    EXPECT_EQ(Copy(parts.values[1].contents), payload);
+  }
 }
 
 TEST(HttpMultipartTest, UnquotesMetadataAndUnfoldsMimeHeaders) {
@@ -145,7 +232,8 @@ TEST(HttpMultipartTest, HeaderAndPartBudgetsAreIndependentOfPayloadLength) {
   IREE_ASSERT_OK(Parse("multipart/form-data; boundary=x", body, &multipart,
                        headers.size(), 1));
   EXPECT_EQ(
-      loom_serve_http_multipart_parts(multipart.get()).values[0].contents.size,
+      iree_byte_sequence_length(
+          loom_serve_http_multipart_parts(multipart.get()).values[0].contents),
       32768u);
   IREE_EXPECT_STATUS_IS(IREE_STATUS_OUT_OF_RANGE,
                         Parse("multipart/form-data; boundary=x", body,

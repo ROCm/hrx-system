@@ -52,7 +52,8 @@ typedef struct loom_serve_http_request_t {
   iree_string_pair_list_t headers;
   // Body after Content-Length or chunked framing, empty without either.
   // Chunk extensions and trailers are discarded, never merged into headers.
-  iree_string_view_t body;
+  // The parser owns this reference; callers may retain it.
+  iree_byte_sequence_t* body;
   // Parsed ordered form fields borrowing this request; NULL for other media.
   const loom_serve_http_multipart_t* multipart;
 } loom_serve_http_request_t;
@@ -101,6 +102,17 @@ loom_serve_http_request_rejection_t loom_serve_http_request_parser_rejection(
 bool loom_serve_http_request_lookup_header(
     const loom_serve_http_request_t* request, iree_string_view_t name,
     iree_string_view_t* out_value);
+
+// Returns the logical decoded body length. NULL returns zero.
+uint64_t loom_serve_http_request_body_length(
+    const loom_serve_http_request_t* request);
+
+// Borrows a contiguous text view of a completed non-multipart request body.
+// The HTTP parser materializes non-multipart bodies because current JSON and
+// text decoders require contiguous input. Multipart payloads remain segmented
+// and must be consumed through their byte sequences instead.
+iree_string_view_t loom_serve_http_request_body_text(
+    const loom_serve_http_request_t* request);
 
 #ifdef __cplusplus
 }  // extern "C"

@@ -6,6 +6,7 @@
 
 #include "loom/serve/server/http/package.h"
 
+#include <cstring>
 #include <string>
 
 #include "iree/testing/gtest.h"
@@ -21,7 +22,13 @@ std::string Part(const std::string& name, const std::string& filename,
 
 class HttpPackageTest : public ::testing::Test {
  protected:
-  void TearDown() override { ReleaseRequest(); }
+  void SetUp() override {
+    iree_string_builder_initialize(iree_allocator_system(), &json_storage_);
+  }
+  void TearDown() override {
+    ReleaseRequest();
+    iree_string_builder_deinitialize(&json_storage_);
+  }
 
   void ReleaseRequest() {
     loom_serve_http_request_parser_free(parser_);
@@ -53,12 +60,14 @@ class HttpPackageTest : public ::testing::Test {
         nullptr));
     IREE_RETURN_IF_ERROR(
         loom_serve_http_request_parser_finalize(parser_, &request));
-    return loom_serve_http_package_parse(request, host_allocator, json,
-                                         package);
+    return loom_serve_http_package_parse(request, host_allocator,
+                                         &json_storage_, json, package);
   }
 
-  // Parsed request owns retained metadata and JSON through package creation.
+  // Parsed request owns retained metadata through package creation.
   loom_serve_http_request_parser_t* parser_ = nullptr;
+  // Gathered multipart request JSON retained through caller parsing.
+  iree_string_builder_t json_storage_ = {};
 };
 
 TEST_F(HttpPackageTest, ArbitraryPartOrderAndOwnedBinaryPayload) {
@@ -143,13 +152,24 @@ TEST_F(HttpPackageTest, InvalidPackagePublishesNothing) {
 }
 
 TEST_F(HttpPackageTest, OrdinaryJsonHasNoPackage) {
-  const loom_serve_http_request_t request = {.body = IREE_SV("{}")};
+  iree_byte_span_t storage = iree_byte_span_empty();
+  IREE_ASSERT_OK(iree_allocator_malloc(
+      iree_allocator_system(), 2, reinterpret_cast<void**>(&storage.data)));
+  storage.data_length = 2;
+  memcpy(storage.data, "{}", 2);
+  iree_byte_sequence_t* body = nullptr;
+  IREE_ASSERT_OK(iree_byte_sequence_create_from_span_move(
+      &storage, iree_allocator_system(), &body));
+  const loom_serve_http_request_t request = {.body = body};
   iree_string_view_t json;
   loom_runtime_package_t* package = nullptr;
   IREE_ASSERT_OK(loom_serve_http_package_parse(
-      &request, iree_allocator_system(), &json, &package));
+      &request, iree_allocator_system(), &json_storage_, &json, &package));
   EXPECT_EQ(package, nullptr);
-  EXPECT_EQ(json.data, request.body.data);
+  iree_const_byte_span_t body_span;
+  ASSERT_TRUE(iree_byte_sequence_try_get_contiguous_span(body, &body_span));
+  EXPECT_EQ(json.data, reinterpret_cast<const char*>(body_span.data));
+  iree_byte_sequence_release(body);
 }
 
 }  // namespace

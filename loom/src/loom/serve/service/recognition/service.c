@@ -209,6 +209,7 @@ static void loom_serve_transcription_release(
   } else {
     loom_serve_audio_decoder_free(row->input.decoder);
   }
+  loom_serve_transcription_deinitialize(&row->request);
   iree_allocator_free(service->host_allocator, row->samples);
   if (finish) {
     loom_serve_http_connection_finish(row->connection);
@@ -451,7 +452,8 @@ static iree_status_t loom_serve_transcription_accept(
   }
   iree_status_t status = loom_serve_transcription_parse(
       loom_serve_http_multipart_parts(request->multipart),
-      service->options.name, service->generator.format, &pending.request);
+      service->options.name, service->generator.format, service->host_allocator,
+      &pending.request);
   if (iree_status_is_ok(status) &&
       pending.request.normalized_frame_count > service->generator.frame_limit) {
     status = iree_make_status(IREE_STATUS_OUT_OF_RANGE,

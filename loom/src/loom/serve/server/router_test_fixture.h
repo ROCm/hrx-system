@@ -412,12 +412,15 @@ struct loom_serve_test_model_service_t {
     auto [connection, request] = service->pending.front();
     service->pending.pop_front();
     // The borrowed body is still usable after later claims were routed.
+    const iree_host_size_t body_length =
+        (iree_host_size_t)loom_serve_http_request_body_length(request);
+    std::string body(body_length, '\0');
+    IREE_RETURN_IF_ERROR(iree_byte_sequence_read(
+        request->body, 0, iree_make_byte_span(body.data(), body_length)));
     const std::string response =
         "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n" +
         std::string(service->name) + ":" +
-        std::string(request->target.data, request->target.size) + ":" +
-        std::string(request->body.data ? request->body.data : "",
-                    request->body.size);
+        std::string(request->target.data, request->target.size) + ":" + body;
     iree_status_t status = loom_serve_http_connection_send(
         connection, iree_make_string_view(response.data(), response.size()));
     if (iree_status_is_ok(status)) {

@@ -18,9 +18,10 @@ extern "C" {
 // exactly one 'request' JSON part and repeated 'file' parts. A file's filename
 // is its portable package path. The request filename defaults to request.json
 // and establishes the document directory; payload file names are never local
-// filesystem destinations. Parts may arrive in any order. JSON bytes remain
-// borrowed from request; the returned package independently owns all files.
-// Multipart fields are already parsed and retained by the HTTP request owner.
+// filesystem destinations. Parts may arrive in any order. Ordinary JSON bytes
+// remain borrowed from request; multipart JSON is gathered into caller-owned
+// |json_storage|. The returned package independently owns all files. Multipart
+// fields are already parsed and retained by the HTTP request owner.
 //
 // Uses the transport's body, MIME-header and part budgets, with no implicit
 // larger limit or checkpoint upload path. Failure publishes no package.
@@ -28,7 +29,8 @@ extern "C" {
 // types reject.
 iree_status_t loom_serve_http_package_parse(
     const loom_serve_http_request_t* request, iree_allocator_t host_allocator,
-    iree_string_view_t* out_json, loom_runtime_package_t** out_package);
+    iree_string_builder_t* json_storage, iree_string_view_t* out_json,
+    loom_runtime_package_t** out_package);
 
 #ifdef __cplusplus
 }  // extern "C"

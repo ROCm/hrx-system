@@ -8,6 +8,10 @@
 
 #include <string.h>
 
+#include "iree/io/vec_stream.h"
+
+#define LOOM_SERVE_HTTP_BODY_BLOCK_SIZE (64 * 1024)
+
 typedef enum loom_serve_http_request_parser_phase_e {
   LOOM_SERVE_HTTP_REQUEST_PARSER_PHASE_HEADERS = 0,
   LOOM_SERVE_HTTP_REQUEST_PARSER_PHASE_BODY,
@@ -52,15 +56,19 @@ struct loom_serve_http_request_parser_t {
   loom_serve_http_request_parser_phase_t phase;
   // Client rejection established at the external request boundary.
   loom_serve_http_request_rejection_t rejection;
-  // Initial request headers followed by decoded body bytes.
-  iree_string_builder_t storage;
+  // Initial request headers retained contiguously for public string views.
+  iree_string_builder_t header_storage;
+  // Mutable segmented sink receiving transfer-decoded body bytes.
+  iree_io_stream_t* body_stream;
+  // Completed immutable body moved from |body_stream| without copying.
+  iree_byte_sequence_t* body_sequence;
   // Reused partial chunk-size or trailer line, including its CRLF.
   iree_string_builder_t framing_line;
   // Request method range established with the request line.
   loom_serve_http_request_range_t method;
   // Origin-form target range established with the request line.
   loom_serve_http_request_range_t target;
-  // Parsed header ranges retained across body-storage growth.
+  // Parsed header ranges retained for final public header pairs.
   loom_serve_http_header_record_list_t header_records;
   // Total header bytes including the terminal empty line.
   iree_host_size_t header_length;
@@ -70,7 +78,7 @@ struct loom_serve_http_request_parser_t {
   iree_host_size_t framing_length;
   // Final contiguous public header pairs.
   iree_string_pair_t* header_pairs;
-  // Parsed form metadata borrowing the final stable body storage.
+  // Parsed form metadata owning retained slices of |body_sequence|.
   loom_serve_http_multipart_t* multipart;
   // Final public request borrowing parser-owned storage.
   loom_serve_http_request_t request;
@@ -78,7 +86,7 @@ struct loom_serve_http_request_parser_t {
 
 static iree_string_view_t loom_serve_http_request_storage_view(
     const loom_serve_http_request_parser_t* parser) {
-  return iree_string_builder_view(&parser->storage);
+  return iree_string_builder_view(&parser->header_storage);
 }
 
 static iree_string_view_t loom_serve_http_request_range_view(
@@ -395,6 +403,8 @@ static iree_status_t loom_serve_http_parse_headers(
 
 static iree_status_t loom_serve_http_complete_request(
     loom_serve_http_request_parser_t* parser) {
+  IREE_RETURN_IF_ERROR(iree_io_vec_stream_move_contents(
+      parser->body_stream, &parser->body_sequence));
   const iree_host_size_t header_count = parser->header_records.count;
   iree_status_t status = iree_allocator_malloc_array(
       parser->host_allocator, header_count, sizeof(*parser->header_pairs),
@@ -410,8 +420,6 @@ static iree_status_t loom_serve_http_complete_request(
             parser, parser->header_records.values[i].value),
     };
   }
-  const iree_string_view_t storage =
-      loom_serve_http_request_storage_view(parser);
   parser->request = (loom_serve_http_request_t){
       .method = loom_serve_http_request_range_view(parser, parser->method),
       .target = loom_serve_http_request_range_view(parser, parser->target),
@@ -420,8 +428,7 @@ static iree_status_t loom_serve_http_complete_request(
               .count = header_count,
               .pairs = parser->header_pairs,
           },
-      .body = iree_make_string_view(storage.data + parser->header_length,
-                                    storage.size - parser->header_length),
+      .body = parser->body_sequence,
   };
   iree_string_view_split(parser->request.target, '?', &parser->request.path,
                          NULL);
@@ -433,6 +440,26 @@ static iree_status_t loom_serve_http_complete_request(
         parser->limits.multipart_header_byte_capacity,
         parser->limits.multipart_part_capacity, parser->host_allocator,
         &parser->multipart);
+  }
+  if (iree_status_is_ok(status) && !parser->multipart) {
+    iree_const_byte_span_t body_span;
+    if (!iree_byte_sequence_try_get_contiguous_span(parser->body_sequence,
+                                                    &body_span)) {
+      iree_byte_span_t clone = iree_byte_span_empty();
+      status = iree_byte_sequence_clone(parser->body_sequence,
+                                        parser->host_allocator, &clone);
+      iree_byte_sequence_t* contiguous_sequence = NULL;
+      if (iree_status_is_ok(status)) {
+        status = iree_byte_sequence_create_from_span_move(
+            &clone, parser->host_allocator, &contiguous_sequence);
+      }
+      iree_allocator_free(parser->host_allocator, clone.data);
+      if (iree_status_is_ok(status)) {
+        iree_byte_sequence_release(parser->body_sequence);
+        parser->body_sequence = contiguous_sequence;
+        parser->request.body = contiguous_sequence;
+      }
+    }
   }
   if (iree_status_is_ok(status)) {
     parser->request.multipart = parser->multipart;
@@ -449,9 +476,8 @@ static iree_status_t loom_serve_http_append_body_bytes(
         "HTTP request contains trailing or pipelined bytes");
   }
   if (chunk.data_length != 0) {
-    IREE_RETURN_IF_ERROR(iree_string_builder_append_string(
-        &parser->storage,
-        iree_make_string_view((const char*)chunk.data, chunk.data_length)));
+    IREE_RETURN_IF_ERROR(iree_io_stream_write(parser->body_stream,
+                                              chunk.data_length, chunk.data));
   }
   parser->body_remaining -= chunk.data_length;
   if (parser->body_remaining == 0) {
@@ -558,7 +584,7 @@ static iree_status_t loom_serve_http_parse_chunk_size(
                             "HTTP chunk size or extensions are invalid");
   }
   const iree_host_size_t body_length =
-      iree_string_builder_size(&parser->storage) - parser->header_length;
+      (iree_host_size_t)iree_io_stream_length(parser->body_stream);
   if (length > parser->limits.body_byte_capacity - body_length) {
     return loom_serve_http_request_reject(
         parser, LOOM_SERVE_HTTP_REQUEST_REJECTION_BODY_TOO_LARGE,
@@ -638,9 +664,8 @@ static iree_status_t loom_serve_http_append_chunked_bytes(
       case LOOM_SERVE_HTTP_REQUEST_PARSER_PHASE_CHUNK_DATA: {
         const iree_host_size_t length =
             iree_min(parser->body_remaining, bytes.data_length - cursor);
-        status = iree_string_builder_append_string(
-            &parser->storage,
-            iree_make_string_view((const char*)bytes.data + cursor, length));
+        status = iree_io_stream_write(parser->body_stream, length,
+                                      bytes.data + cursor);
         parser->body_remaining -= length;
         cursor += length;
         if (parser->body_remaining == 0) {
@@ -687,10 +712,12 @@ void loom_serve_http_request_parser_free(
   }
   iree_allocator_t host_allocator = parser->host_allocator;
   loom_serve_http_multipart_free(parser->multipart);
+  iree_byte_sequence_release(parser->body_sequence);
+  iree_io_stream_release(parser->body_stream);
   iree_allocator_free(host_allocator, parser->header_pairs);
   iree_allocator_free(host_allocator, parser->header_records.values);
   iree_string_builder_deinitialize(&parser->framing_line);
-  iree_string_builder_deinitialize(&parser->storage);
+  iree_string_builder_deinitialize(&parser->header_storage);
   iree_allocator_free(host_allocator, parser);
 }
 
@@ -716,8 +743,13 @@ iree_status_t loom_serve_http_request_parser_allocate(
     parser->host_allocator = host_allocator;
     parser->limits = limits;
     parser->phase = LOOM_SERVE_HTTP_REQUEST_PARSER_PHASE_HEADERS;
-    iree_string_builder_initialize(host_allocator, &parser->storage);
+    iree_string_builder_initialize(host_allocator, &parser->header_storage);
     iree_string_builder_initialize(host_allocator, &parser->framing_line);
+  }
+  if (iree_status_is_ok(status)) {
+    status = iree_io_vec_stream_create(IREE_IO_STREAM_MODE_WRITABLE,
+                                       LOOM_SERVE_HTTP_BODY_BLOCK_SIZE,
+                                       host_allocator, &parser->body_stream);
   }
   if (iree_status_is_ok(status)) {
     status =
@@ -757,14 +789,14 @@ iree_status_t loom_serve_http_request_parser_feed(
   iree_status_t status = iree_ok_status();
   if (parser->phase == LOOM_SERVE_HTTP_REQUEST_PARSER_PHASE_HEADERS) {
     const iree_host_size_t old_length =
-        iree_string_builder_size(&parser->storage);
+        iree_string_builder_size(&parser->header_storage);
     const iree_host_size_t available_length =
         parser->limits.header_byte_capacity - old_length;
     const iree_host_size_t append_length =
         iree_min(chunk.data_length, available_length);
     if (append_length != 0) {
       status = iree_string_builder_append_string(
-          &parser->storage,
+          &parser->header_storage,
           iree_make_string_view((const char*)chunk.data, append_length));
     }
     consumed_length = append_length;
@@ -778,10 +810,10 @@ iree_status_t loom_serve_http_request_parser_feed(
         parser->header_length = delimiter + 4;
         status = loom_serve_http_parse_headers(parser, &expect_continue);
         // Replay lookahead from the caller's bytes through the selected body
-        // decoder; retained storage contains only headers and decoded content.
+        // decoder; retained header storage contains only headers.
         consumed_length = parser->header_length - old_length;
-        iree_string_builder_reset(&parser->storage);
-        iree_string_builder_commit_append(&parser->storage,
+        iree_string_builder_reset(&parser->header_storage);
+        iree_string_builder_commit_append(&parser->header_storage,
                                           parser->header_length);
       } else if (storage.size == parser->limits.header_byte_capacity) {
         status = loom_serve_http_request_reject(
@@ -875,4 +907,24 @@ bool loom_serve_http_request_lookup_header(
     }
   }
   return false;
+}
+
+uint64_t loom_serve_http_request_body_length(
+    const loom_serve_http_request_t* request) {
+  return request && request->body ? iree_byte_sequence_length(request->body)
+                                  : 0;
+}
+
+iree_string_view_t loom_serve_http_request_body_text(
+    const loom_serve_http_request_t* request) {
+  if (!request || !request->body) {
+    return iree_string_view_empty();
+  }
+  IREE_ASSERT(!request->multipart);
+  iree_const_byte_span_t body_span;
+  const bool is_contiguous =
+      iree_byte_sequence_try_get_contiguous_span(request->body, &body_span);
+  IREE_ASSERT(is_contiguous);
+  return iree_make_string_view((const char*)body_span.data,
+                               body_span.data_length);
 }

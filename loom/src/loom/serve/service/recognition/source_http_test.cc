@@ -31,6 +31,15 @@ IREE_FLAG(int32_t, test_workers, 1, "Shared application worker count.");
 
 namespace {
 
+std::string CopySequence(const iree_byte_sequence_t* sequence) {
+  const iree_host_size_t length =
+      (iree_host_size_t)iree_byte_sequence_length(sequence);
+  std::string value(length, '\0');
+  IREE_CHECK_OK(iree_byte_sequence_read(
+      sequence, 0, iree_make_byte_span(value.data(), length)));
+  return value;
+}
+
 // Zero rate selects encoded WAV; other inputs declare their raw PCM encoding.
 std::string Request(uint32_t sample_rate, size_t frame_count = 0,
                     int16_t sample = 8192, bool floating = false,
@@ -306,7 +315,7 @@ TEST_P(SourceRecognitionHttpRetirementTest,
   EXPECT_FALSE(interface_.runtime.vtable->is_active(interface_.runtime.self));
   EXPECT_TRUE(interface_.runtime.vtable->is_pending(interface_.runtime.self));
   EXPECT_EQ(interface_.snapshot(interface_.runtime.self).queued_requests, 1u);
-  const std::string body(request->body.data, request->body.size);
+  const std::string body = CopySequence(request->body);
   std::vector<std::unique_ptr<loom_runtime::testing::WorkerGate>> gates;
   for (int32_t i = 0; i < FLAG_test_workers; ++i) {
     gates.push_back(std::make_unique<loom_runtime::testing::WorkerGate>(
@@ -333,7 +342,7 @@ TEST_P(SourceRecognitionHttpRetirementTest,
   EXPECT_EQ(interface_.telemetry.counters->cancelled, 0u);
   EXPECT_EQ(interface_.snapshot(interface_.runtime.self).active_requests, 1u);
   EXPECT_TRUE(interface_.runtime.vtable->is_pending(interface_.runtime.self));
-  EXPECT_EQ(std::string(request->body.data, request->body.size), body);
+  EXPECT_EQ(CopySequence(request->body), body);
   gates.clear();
   ASSERT_NO_FATAL_FAILURE(AdvanceUntil(
       [&] {

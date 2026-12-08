@@ -72,6 +72,15 @@ std::string CopyString(iree_string_view_t value) {
   return std::string(value.data ? value.data : "", value.size);
 }
 
+std::string CopyString(const iree_byte_sequence_t* sequence) {
+  const iree_host_size_t length =
+      (iree_host_size_t)iree_byte_sequence_length(sequence);
+  std::string value(length, '\0');
+  IREE_CHECK_OK(iree_byte_sequence_read(
+      sequence, 0, iree_make_byte_span(value.data(), length)));
+  return value;
+}
+
 loom_serve_http_request_limits_t DefaultLimits() {
   return {
       .header_byte_capacity = 4096,
@@ -281,6 +290,66 @@ TEST(HttpRequestTest, ParsesChunkedMultipartAcrossEverySplit) {
   ExpectEverySplit(wire_request, expected);
 }
 
+TEST(HttpRequestTest, RetainsLargeMultipartPayloadAsSegments) {
+  constexpr size_t kPayloadLength = 9 * 1024 * 1024;
+  std::string payload(kPayloadLength, '\xA5');
+  payload[0] = '\0';
+  payload[kPayloadLength / 2] = '\x7F';
+  payload[kPayloadLength - 1] = '\xFF';
+  const std::string body_prefix =
+      "--video\r\n"
+      "Content-Disposition: form-data; name=\"file\"; "
+      "filename=\"clip.mp4\"\r\n"
+      "Content-Type: video/mp4\r\n\r\n";
+  const std::string body_suffix = "\r\n--video--\r\n";
+  const size_t body_length =
+      body_prefix.size() + payload.size() + body_suffix.size();
+  const std::string headers =
+      "POST /v1/video HTTP/1.1\r\n"
+      "Host: local\r\n"
+      "Content-Type: multipart/form-data; boundary=video\r\n"
+      "Content-Length: " +
+      std::to_string(body_length) + "\r\n\r\n";
+
+  auto limits = DefaultLimits();
+  limits.body_byte_capacity = body_length;
+  loom_serve_http_request_parser_t* parser = nullptr;
+  IREE_ASSERT_OK(loom_serve_http_request_parser_allocate(
+      limits, iree_allocator_system(), &parser));
+  HttpRequestParserPtr parser_owner(parser);
+  const loom_serve_http_request_t* request = nullptr;
+  const std::string* chunks[] = {&headers, &body_prefix, &payload,
+                                 &body_suffix};
+  for (const std::string* chunk : chunks) {
+    IREE_ASSERT_OK(loom_serve_http_request_parser_feed(
+        parser, StringSpan(*chunk), &request, nullptr));
+  }
+
+  ASSERT_NE(request, nullptr);
+  EXPECT_EQ(loom_serve_http_request_body_length(request), body_length);
+  iree_const_byte_span_t contiguous_span;
+  EXPECT_FALSE(iree_byte_sequence_try_get_contiguous_span(request->body,
+                                                          &contiguous_span));
+
+  ASSERT_NE(request->multipart, nullptr);
+  const auto parts = loom_serve_http_multipart_parts(request->multipart);
+  ASSERT_EQ(parts.count, 1u);
+  EXPECT_EQ(CopyString(parts.values[0].name), "file");
+  EXPECT_EQ(CopyString(parts.values[0].filename), "clip.mp4");
+  EXPECT_EQ(CopyString(parts.values[0].content_type), "video/mp4");
+  EXPECT_EQ(iree_byte_sequence_length(parts.values[0].contents),
+            kPayloadLength);
+  EXPECT_FALSE(iree_byte_sequence_try_get_contiguous_span(
+      parts.values[0].contents, &contiguous_span));
+  const size_t sample_offsets[] = {0, kPayloadLength / 2, kPayloadLength - 1};
+  for (size_t offset : sample_offsets) {
+    uint8_t actual = 0;
+    IREE_ASSERT_OK(iree_byte_sequence_read(parts.values[0].contents, offset,
+                                           iree_make_byte_span(&actual, 1)));
+    EXPECT_EQ(actual, static_cast<uint8_t>(payload[offset]));
+  }
+}
+
 TEST(HttpRequestTest, IgnoresChunkExtensionsAndDiscardsTrailers) {
   const std::string wire_request = ChunkedRequest(
       "000a ; flag\t; value = token; quoted=\"semi;quote\\\"slash\\\\\"\r\n"
@@ -344,7 +413,7 @@ TEST(HttpRequestTest, ParsesCapturedOpenAiGetAndLooksUpHeaders) {
   ASSERT_NE(request, nullptr);
   EXPECT_TRUE(iree_string_view_equal(request->method, IREE_SV("GET")));
   EXPECT_TRUE(iree_string_view_equal(request->target, IREE_SV("/v1/models")));
-  EXPECT_TRUE(iree_string_view_is_empty(request->body));
+  EXPECT_EQ(loom_serve_http_request_body_length(request), 0u);
 
   iree_string_view_t value;
   EXPECT_TRUE(
@@ -431,7 +500,7 @@ TEST(HttpRequestTest, SkipsContinueForEmptyAndOversizedBodies) {
     } else {
       IREE_EXPECT_OK(status);
       ASSERT_NE(request, nullptr);
-      EXPECT_EQ(request->body.size, 0u);
+      EXPECT_EQ(loom_serve_http_request_body_length(request), 0u);
     }
   }
 }
@@ -487,9 +556,9 @@ TEST(HttpRequestTest, ClassifiesClientRejectionsForHttpResponses) {
 
 TEST(HttpRequestTest, DoesNotClassifyAllocationFailureAsClientRejection) {
   ControlledAllocator allocator;
-  // Parser and header-record storage succeed; the first input-storage growth
-  // then fails at the allocator boundary.
-  allocator.allocations_before_failure = 2;
+  // Parser, segmented body builder, and header-record storage succeed; the
+  // first input-storage growth then fails at the allocator boundary.
+  allocator.allocations_before_failure = 3;
   loom_serve_http_request_parser_t* parser = nullptr;
   IREE_ASSERT_OK(loom_serve_http_request_parser_allocate(
       DefaultLimits(), allocator.value(), &parser));

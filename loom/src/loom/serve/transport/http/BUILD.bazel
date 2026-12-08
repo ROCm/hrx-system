@@ -38,6 +38,7 @@ loom_cc_library(
     deps = [
         ":multipart",
         "//runtime/src/iree/base",
+        "//runtime/src/iree/io:stream",
     ],
 )
 

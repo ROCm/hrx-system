@@ -923,8 +923,9 @@ static iree_status_t loom_serve_image_accept(
         IREE_SV("Content-Type must be application/json"));
   }
   iree_status_t status = loom_serve_image_request_initialize(
-      request->body, service->options.name, service->options.width,
-      service->options.height, service->host_allocator, &receipt.request);
+      loom_serve_http_request_body_text(request), service->options.name,
+      service->options.width, service->options.height, service->host_allocator,
+      &receipt.request);
   if (!iree_status_is_ok(status)) {
     iree_string_view_t message = iree_status_message(status);
     if (!message.size) {
