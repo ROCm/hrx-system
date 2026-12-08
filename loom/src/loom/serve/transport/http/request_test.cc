@@ -6,6 +6,8 @@
 
 #include "loom/serve/transport/http/request.h"
 
+#include <algorithm>
+#include <cstring>
 #include <memory>
 #include <string>
 #include <utility>
@@ -249,6 +251,98 @@ TEST(HttpRequestTest, ParsesCapturedOpenAiPostAcrossEverySplit) {
   ExpectEverySplit(wire_request, expected);
 }
 
+TEST(HttpRequestTest, ReceivesContentLengthBodyIntoSequenceStorage) {
+  loom_serve_http_request_parser_t* parser = nullptr;
+  IREE_ASSERT_OK(loom_serve_http_request_parser_allocate(
+      DefaultLimits(), iree_allocator_system(), &parser));
+  HttpRequestParserPtr parser_owner(parser);
+  IREE_ASSERT_OK(loom_serve_http_request_parser_prepare_receive(parser));
+
+  const std::string headers =
+      "POST /upload HTTP/1.1\r\nHost: local\r\nExpect: 100-continue\r\n"
+      "Content-Length: 5\r\n\r\n";
+  iree_byte_span_t receive_buffer =
+      loom_serve_http_request_parser_receive_buffer(parser);
+  ASSERT_GE(receive_buffer.data_length, headers.size());
+  memcpy(receive_buffer.data, headers.data(), headers.size());
+  const loom_serve_http_request_t* request = nullptr;
+  bool send_continue = false;
+  IREE_ASSERT_OK(loom_serve_http_request_parser_consume_receive(
+      parser, headers.size(), &request, &send_continue));
+  EXPECT_EQ(request, nullptr);
+  EXPECT_TRUE(send_continue);
+
+  receive_buffer = loom_serve_http_request_parser_receive_buffer(parser);
+  const uint8_t* const body_storage = receive_buffer.data;
+  memcpy(receive_buffer.data, "hello", 5);
+  IREE_ASSERT_OK(loom_serve_http_request_parser_consume_receive(
+      parser, 5, &request, &send_continue));
+  ASSERT_NE(request, nullptr);
+  EXPECT_FALSE(send_continue);
+  iree_const_byte_span_t body_span;
+  ASSERT_TRUE(
+      iree_byte_sequence_try_get_contiguous_span(request->body, &body_span));
+  EXPECT_EQ(body_span.data, body_storage);
+  EXPECT_EQ(CopyString(request->body), "hello");
+}
+
+TEST(HttpRequestTest, CompactsChunkFramingWithinDirectReceiveStorage) {
+  loom_serve_http_request_parser_t* parser = nullptr;
+  IREE_ASSERT_OK(loom_serve_http_request_parser_allocate(
+      DefaultLimits(), iree_allocator_system(), &parser));
+  HttpRequestParserPtr parser_owner(parser);
+  IREE_ASSERT_OK(loom_serve_http_request_parser_prepare_receive(parser));
+
+  const std::string headers =
+      "POST /upload HTTP/1.1\r\nHost: local\r\n"
+      "Transfer-Encoding: chunked\r\n\r\n";
+  iree_byte_span_t receive_buffer =
+      loom_serve_http_request_parser_receive_buffer(parser);
+  memcpy(receive_buffer.data, headers.data(), headers.size());
+  const loom_serve_http_request_t* request = nullptr;
+  IREE_ASSERT_OK(loom_serve_http_request_parser_consume_receive(
+      parser, headers.size(), &request, nullptr));
+  EXPECT_EQ(request, nullptr);
+
+  const std::string chunked =
+      "3;first=yes\r\nabc\r\n2\r\nde\r\n0\r\nX-End: true\r\n\r\n";
+  receive_buffer = loom_serve_http_request_parser_receive_buffer(parser);
+  ASSERT_GE(receive_buffer.data_length, chunked.size());
+  const uint8_t* const body_storage = receive_buffer.data;
+  memcpy(receive_buffer.data, chunked.data(), chunked.size());
+  IREE_ASSERT_OK(loom_serve_http_request_parser_consume_receive(
+      parser, chunked.size(), &request, nullptr));
+  ASSERT_NE(request, nullptr);
+  iree_const_byte_span_t body_span;
+  ASSERT_TRUE(
+      iree_byte_sequence_try_get_contiguous_span(request->body, &body_span));
+  EXPECT_EQ(body_span.data, body_storage);
+  EXPECT_EQ(CopyString(request->body), "abcde");
+}
+
+TEST(HttpRequestTest, DirectReceiveHandlesEveryChunkBoundarySplit) {
+  loom_serve_http_request_parser_t* parser = nullptr;
+  IREE_ASSERT_OK(loom_serve_http_request_parser_allocate(
+      DefaultLimits(), iree_allocator_system(), &parser));
+  HttpRequestParserPtr parser_owner(parser);
+  IREE_ASSERT_OK(loom_serve_http_request_parser_prepare_receive(parser));
+
+  const std::string wire_request =
+      "POST /upload HTTP/1.1\r\nHost: local\r\n"
+      "Transfer-Encoding: chunked\r\n\r\n"
+      "3;first=yes\r\nabc\r\n2\r\nde\r\n0\r\nX-End: true\r\n\r\n";
+  const loom_serve_http_request_t* request = nullptr;
+  for (char byte : wire_request) {
+    const iree_byte_span_t receive_buffer =
+        loom_serve_http_request_parser_receive_buffer(parser);
+    receive_buffer.data[0] = static_cast<uint8_t>(byte);
+    IREE_ASSERT_OK(loom_serve_http_request_parser_consume_receive(
+        parser, 1, &request, nullptr));
+  }
+  ASSERT_NE(request, nullptr);
+  EXPECT_EQ(CopyString(request->body), "abcde");
+}
+
 TEST(HttpRequestTest, ParsesChunkedMultipartAcrossEverySplit) {
   // aiohttp FormData sends boundaries, field headers, values and file reads as
   // separate chunks. Binary file bytes are opaque to HTTP request framing.
@@ -317,12 +411,22 @@ TEST(HttpRequestTest, RetainsLargeMultipartPayloadAsSegments) {
   IREE_ASSERT_OK(loom_serve_http_request_parser_allocate(
       limits, iree_allocator_system(), &parser));
   HttpRequestParserPtr parser_owner(parser);
+  IREE_ASSERT_OK(loom_serve_http_request_parser_prepare_receive(parser));
   const loom_serve_http_request_t* request = nullptr;
   const std::string* chunks[] = {&headers, &body_prefix, &payload,
                                  &body_suffix};
   for (const std::string* chunk : chunks) {
-    IREE_ASSERT_OK(loom_serve_http_request_parser_feed(
-        parser, StringSpan(*chunk), &request, nullptr));
+    size_t offset = 0;
+    while (offset < chunk->size()) {
+      const iree_byte_span_t receive_buffer =
+          loom_serve_http_request_parser_receive_buffer(parser);
+      const size_t length =
+          std::min(chunk->size() - offset, receive_buffer.data_length);
+      memcpy(receive_buffer.data, chunk->data() + offset, length);
+      IREE_ASSERT_OK(loom_serve_http_request_parser_consume_receive(
+          parser, length, &request, nullptr));
+      offset += length;
+    }
   }
 
   ASSERT_NE(request, nullptr);
@@ -635,6 +739,29 @@ TEST(HttpRequestTest, ReportsTruncatedHeadersAndBodyAtEof) {
   IREE_EXPECT_STATUS_IS(
       IREE_STATUS_DATA_LOSS,
       ParseRequest({StringSpan(partial_body)}, DefaultLimits(), &ignored));
+}
+
+TEST(HttpRequestTest, EofCancelsPreparedBodyStorage) {
+  loom_serve_http_request_parser_t* parser = nullptr;
+  IREE_ASSERT_OK(loom_serve_http_request_parser_allocate(
+      DefaultLimits(), iree_allocator_system(), &parser));
+  HttpRequestParserPtr parser_owner(parser);
+  IREE_ASSERT_OK(loom_serve_http_request_parser_prepare_receive(parser));
+  const std::string headers =
+      "POST / HTTP/1.1\r\nHost: local\r\nContent-Length: 4\r\n\r\n";
+  const iree_byte_span_t receive_buffer =
+      loom_serve_http_request_parser_receive_buffer(parser);
+  memcpy(receive_buffer.data, headers.data(), headers.size());
+  const loom_serve_http_request_t* request = nullptr;
+  IREE_ASSERT_OK(loom_serve_http_request_parser_consume_receive(
+      parser, headers.size(), &request, nullptr));
+  EXPECT_EQ(request, nullptr);
+  EXPECT_FALSE(iree_byte_span_is_empty(
+      loom_serve_http_request_parser_receive_buffer(parser)));
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_DATA_LOSS,
+      loom_serve_http_request_parser_finalize(parser, &request));
+  EXPECT_EQ(request, nullptr);
 }
 
 TEST(HttpRequestTest, RejectsMalformedChunkFraming) {

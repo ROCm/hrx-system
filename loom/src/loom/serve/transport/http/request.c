@@ -11,6 +11,7 @@
 #include "iree/io/vec_stream.h"
 
 #define LOOM_SERVE_HTTP_BODY_BLOCK_SIZE (64 * 1024)
+#define LOOM_SERVE_HTTP_RECEIVE_SCRATCH_SIZE (16 * 1024)
 
 typedef enum loom_serve_http_request_parser_phase_e {
   LOOM_SERVE_HTTP_REQUEST_PARSER_PHASE_HEADERS = 0,
@@ -20,9 +21,16 @@ typedef enum loom_serve_http_request_parser_phase_e {
   LOOM_SERVE_HTTP_REQUEST_PARSER_PHASE_CHUNK_CR,
   LOOM_SERVE_HTTP_REQUEST_PARSER_PHASE_CHUNK_LF,
   LOOM_SERVE_HTTP_REQUEST_PARSER_PHASE_TRAILERS,
+  LOOM_SERVE_HTTP_REQUEST_PARSER_PHASE_BODY_COMPLETE,
   LOOM_SERVE_HTTP_REQUEST_PARSER_PHASE_COMPLETE,
   LOOM_SERVE_HTTP_REQUEST_PARSER_PHASE_FAILED,
 } loom_serve_http_request_parser_phase_t;
+
+typedef enum loom_serve_http_request_receive_target_e {
+  LOOM_SERVE_HTTP_REQUEST_RECEIVE_TARGET_NONE = 0,
+  LOOM_SERVE_HTTP_REQUEST_RECEIVE_TARGET_SCRATCH,
+  LOOM_SERVE_HTTP_REQUEST_RECEIVE_TARGET_BODY,
+} loom_serve_http_request_receive_target_t;
 
 typedef struct loom_serve_http_request_range_t {
   // Byte offset into the retained request storage.
@@ -62,6 +70,12 @@ struct loom_serve_http_request_parser_t {
   iree_io_stream_t* body_stream;
   // Completed immutable body moved from |body_stream| without copying.
   iree_byte_sequence_t* body_sequence;
+  // Already-prepared transport receive destination.
+  iree_byte_span_t receive_buffer;
+  // Kind of storage referenced by |receive_buffer|.
+  loom_serve_http_request_receive_target_t receive_target;
+  // Stable receive storage used outside active body transfer decoding.
+  uint8_t receive_scratch[LOOM_SERVE_HTTP_RECEIVE_SCRATCH_SIZE];
   // Reused partial chunk-size or trailer line, including its CRLF.
   iree_string_builder_t framing_line;
   // Request method range established with the request line.
@@ -556,7 +570,8 @@ static bool loom_serve_http_validate_chunk_extensions(iree_string_view_t line,
 }
 
 static iree_status_t loom_serve_http_parse_chunk_size(
-    loom_serve_http_request_parser_t* parser, iree_string_view_t line) {
+    loom_serve_http_request_parser_t* parser, iree_string_view_t line,
+    iree_host_size_t pending_body_length) {
   iree_host_size_t cursor = 0;
   iree_host_size_t length = 0;
   while (cursor < line.size) {
@@ -585,7 +600,9 @@ static iree_status_t loom_serve_http_parse_chunk_size(
   }
   const iree_host_size_t body_length =
       (iree_host_size_t)iree_io_stream_length(parser->body_stream);
-  if (length > parser->limits.body_byte_capacity - body_length) {
+  if (pending_body_length > parser->limits.body_byte_capacity - body_length ||
+      length > parser->limits.body_byte_capacity - body_length -
+                   pending_body_length) {
     return loom_serve_http_request_reject(
         parser, LOOM_SERVE_HTTP_REQUEST_REJECTION_BODY_TOO_LARGE,
         iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
@@ -601,7 +618,7 @@ static iree_status_t loom_serve_http_parse_chunk_size(
 // line; cumulative framing bytes bound storage and work across all chunks.
 static iree_status_t loom_serve_http_append_framing_line(
     loom_serve_http_request_parser_t* parser, iree_const_byte_span_t bytes,
-    iree_host_size_t* out_consumed) {
+    iree_host_size_t pending_body_length, iree_host_size_t* out_consumed) {
   const iree_host_size_t available =
       parser->limits.header_byte_capacity - parser->framing_length;
   const iree_host_size_t scan_length = iree_min(bytes.data_length, available);
@@ -631,9 +648,10 @@ static iree_status_t loom_serve_http_append_framing_line(
   line.size -= 2;
   iree_status_t status = iree_ok_status();
   if (parser->phase == LOOM_SERVE_HTTP_REQUEST_PARSER_PHASE_CHUNK_SIZE) {
-    status = loom_serve_http_parse_chunk_size(parser, line);
+    status =
+        loom_serve_http_parse_chunk_size(parser, line, pending_body_length);
   } else if (iree_string_view_is_empty(line)) {
-    status = loom_serve_http_complete_request(parser);
+    parser->phase = LOOM_SERVE_HTTP_REQUEST_PARSER_PHASE_BODY_COMPLETE;
   } else {
     // RFC 9112 section 7.1.2 permits discarding trailers. They cannot supply
     // authentication, routing, framing or other initial-header semantics.
@@ -644,9 +662,15 @@ static iree_status_t loom_serve_http_append_framing_line(
   return status;
 }
 
-static iree_status_t loom_serve_http_append_chunked_bytes(
-    loom_serve_http_request_parser_t* parser, iree_const_byte_span_t bytes) {
+// Decodes chunked transfer framing from |bytes|. When |direct_output| is
+// non-NULL, payload bytes are compacted into its prefix instead of copied to
+// the body stream. The caller then publishes |out_direct_length| bytes with
+// one vec-stream commit.
+static iree_status_t loom_serve_http_decode_chunked_bytes(
+    loom_serve_http_request_parser_t* parser, iree_const_byte_span_t bytes,
+    uint8_t* direct_output, iree_host_size_t* out_direct_length) {
   iree_host_size_t cursor = 0;
+  iree_host_size_t direct_length = 0;
   iree_status_t status = iree_ok_status();
   while (iree_status_is_ok(status) && cursor < bytes.data_length) {
     switch (parser->phase) {
@@ -657,15 +681,23 @@ static iree_status_t loom_serve_http_append_chunked_bytes(
             parser,
             iree_make_const_byte_span(bytes.data + cursor,
                                       bytes.data_length - cursor),
-            &consumed);
+            direct_length, &consumed);
         cursor += consumed;
         break;
       }
       case LOOM_SERVE_HTTP_REQUEST_PARSER_PHASE_CHUNK_DATA: {
         const iree_host_size_t length =
             iree_min(parser->body_remaining, bytes.data_length - cursor);
-        status = iree_io_stream_write(parser->body_stream, length,
-                                      bytes.data + cursor);
+        if (direct_output) {
+          if (length != 0 &&
+              direct_output + direct_length != bytes.data + cursor) {
+            memmove(direct_output + direct_length, bytes.data + cursor, length);
+          }
+          direct_length += length;
+        } else {
+          status = iree_io_stream_write(parser->body_stream, length,
+                                        bytes.data + cursor);
+        }
         parser->body_remaining -= length;
         cursor += length;
         if (parser->body_remaining == 0) {
@@ -694,6 +726,7 @@ static iree_status_t loom_serve_http_append_chunked_bytes(
         break;
       }
       case LOOM_SERVE_HTTP_REQUEST_PARSER_PHASE_COMPLETE:
+      case LOOM_SERVE_HTTP_REQUEST_PARSER_PHASE_BODY_COMPLETE:
         status = iree_make_status(
             IREE_STATUS_INVALID_ARGUMENT,
             "HTTP request contains trailing or pipelined bytes");
@@ -702,7 +735,56 @@ static iree_status_t loom_serve_http_append_chunked_bytes(
         IREE_CHECK_UNREACHABLE("chunk decoder requires active chunk framing");
     }
   }
+  *out_direct_length = direct_length;
   return status;
+}
+
+static iree_status_t loom_serve_http_append_chunked_bytes(
+    loom_serve_http_request_parser_t* parser, iree_const_byte_span_t bytes) {
+  iree_host_size_t ignored_direct_length = 0;
+  iree_status_t status = loom_serve_http_decode_chunked_bytes(
+      parser, bytes, /*direct_output=*/NULL, &ignored_direct_length);
+  if (iree_status_is_ok(status) &&
+      parser->phase == LOOM_SERVE_HTTP_REQUEST_PARSER_PHASE_BODY_COMPLETE) {
+    status = loom_serve_http_complete_request(parser);
+  }
+  return status;
+}
+
+static void loom_serve_http_request_parser_record_failure(
+    loom_serve_http_request_parser_t* parser, iree_status_code_t status_code) {
+  if (parser->rejection == LOOM_SERVE_HTTP_REQUEST_REJECTION_NONE) {
+    switch (status_code) {
+      case IREE_STATUS_INVALID_ARGUMENT:
+      case IREE_STATUS_DATA_LOSS:
+        parser->rejection = LOOM_SERVE_HTTP_REQUEST_REJECTION_BAD_REQUEST;
+        break;
+      case IREE_STATUS_OUT_OF_RANGE:
+        parser->rejection = LOOM_SERVE_HTTP_REQUEST_REJECTION_CONTENT_TOO_LARGE;
+        break;
+      default:
+        break;
+    }
+  }
+  parser->phase = LOOM_SERVE_HTTP_REQUEST_PARSER_PHASE_FAILED;
+}
+
+static void loom_serve_http_request_parser_prepare_scratch(
+    loom_serve_http_request_parser_t* parser) {
+  parser->receive_buffer = iree_make_byte_span(
+      parser->receive_scratch, IREE_ARRAYSIZE(parser->receive_scratch));
+  parser->receive_target = LOOM_SERVE_HTTP_REQUEST_RECEIVE_TARGET_SCRATCH;
+}
+
+static iree_status_t loom_serve_http_request_parser_cancel_receive(
+    loom_serve_http_request_parser_t* parser) {
+  const loom_serve_http_request_receive_target_t target =
+      parser->receive_target;
+  parser->receive_buffer = iree_byte_span_empty();
+  parser->receive_target = LOOM_SERVE_HTTP_REQUEST_RECEIVE_TARGET_NONE;
+  return target == LOOM_SERVE_HTTP_REQUEST_RECEIVE_TARGET_BODY
+             ? iree_io_vec_stream_commit_write(parser->body_stream, 0)
+             : iree_ok_status();
 }
 
 void loom_serve_http_request_parser_free(
@@ -764,6 +846,51 @@ iree_status_t loom_serve_http_request_parser_allocate(
     loom_serve_http_request_parser_free(parser);
   }
   return status;
+}
+
+iree_status_t loom_serve_http_request_parser_prepare_receive(
+    loom_serve_http_request_parser_t* parser) {
+  if (!parser) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "HTTP request parser is required");
+  }
+  if (parser->receive_target != LOOM_SERVE_HTTP_REQUEST_RECEIVE_TARGET_NONE) {
+    return iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
+                            "HTTP receive buffer is already prepared");
+  }
+  switch (parser->phase) {
+    case LOOM_SERVE_HTTP_REQUEST_PARSER_PHASE_HEADERS:
+    case LOOM_SERVE_HTTP_REQUEST_PARSER_PHASE_COMPLETE:
+    case LOOM_SERVE_HTTP_REQUEST_PARSER_PHASE_FAILED:
+      loom_serve_http_request_parser_prepare_scratch(parser);
+      return iree_ok_status();
+    case LOOM_SERVE_HTTP_REQUEST_PARSER_PHASE_BODY:
+    case LOOM_SERVE_HTTP_REQUEST_PARSER_PHASE_CHUNK_SIZE:
+    case LOOM_SERVE_HTTP_REQUEST_PARSER_PHASE_CHUNK_DATA:
+    case LOOM_SERVE_HTTP_REQUEST_PARSER_PHASE_CHUNK_CR:
+    case LOOM_SERVE_HTTP_REQUEST_PARSER_PHASE_CHUNK_LF:
+    case LOOM_SERVE_HTTP_REQUEST_PARSER_PHASE_TRAILERS: {
+      IREE_RETURN_IF_ERROR(iree_io_vec_stream_begin_write(
+          parser->body_stream, &parser->receive_buffer));
+      parser->receive_target = LOOM_SERVE_HTTP_REQUEST_RECEIVE_TARGET_BODY;
+      return iree_ok_status();
+    }
+    case LOOM_SERVE_HTTP_REQUEST_PARSER_PHASE_BODY_COMPLETE:
+      return iree_make_status(
+          IREE_STATUS_FAILED_PRECONDITION,
+          "HTTP body completion must retire its receive buffer");
+    default:
+      IREE_CHECK_UNREACHABLE("unknown HTTP request parser phase");
+  }
+}
+
+iree_byte_span_t loom_serve_http_request_parser_receive_buffer(
+    loom_serve_http_request_parser_t* parser) {
+  IREE_ASSERT_ARGUMENT(parser);
+  IREE_ASSERT(parser->receive_target !=
+              LOOM_SERVE_HTTP_REQUEST_RECEIVE_TARGET_NONE);
+  IREE_ASSERT(!iree_byte_span_is_empty(parser->receive_buffer));
+  return parser->receive_buffer;
 }
 
 iree_status_t loom_serve_http_request_parser_feed(
@@ -838,24 +965,99 @@ iree_status_t loom_serve_http_request_parser_feed(
       parser->phase == LOOM_SERVE_HTTP_REQUEST_PARSER_PHASE_COMPLETE) {
     *out_request = &parser->request;
   } else if (!iree_status_is_ok(status)) {
-    if (parser->rejection == LOOM_SERVE_HTTP_REQUEST_REJECTION_NONE) {
-      switch (iree_status_code(status)) {
-        case IREE_STATUS_INVALID_ARGUMENT:
-        case IREE_STATUS_DATA_LOSS:
-          parser->rejection = LOOM_SERVE_HTTP_REQUEST_REJECTION_BAD_REQUEST;
-          break;
-        case IREE_STATUS_OUT_OF_RANGE:
-          parser->rejection =
-              LOOM_SERVE_HTTP_REQUEST_REJECTION_CONTENT_TOO_LARGE;
-          break;
-        default:
-          break;
-      }
-    }
-    parser->phase = LOOM_SERVE_HTTP_REQUEST_PARSER_PHASE_FAILED;
+    loom_serve_http_request_parser_record_failure(parser,
+                                                  iree_status_code(status));
   } else if (out_send_continue) {
     *out_send_continue =
         expect_continue && consumed_length == chunk.data_length;
+  }
+  return status;
+}
+
+iree_status_t loom_serve_http_request_parser_consume_receive(
+    loom_serve_http_request_parser_t* parser, iree_host_size_t length,
+    const loom_serve_http_request_t** out_request, bool* out_send_continue) {
+  if (out_send_continue) {
+    *out_send_continue = false;
+  }
+  if (!parser || !out_request ||
+      parser->receive_target == LOOM_SERVE_HTTP_REQUEST_RECEIVE_TARGET_NONE ||
+      length > parser->receive_buffer.data_length) {
+    return iree_make_status(
+        IREE_STATUS_INVALID_ARGUMENT,
+        "prepared HTTP receive buffer, valid length, and out_request are "
+        "required");
+  }
+  *out_request = NULL;
+
+  const loom_serve_http_request_receive_target_t target =
+      parser->receive_target;
+  const iree_byte_span_t receive_buffer = parser->receive_buffer;
+  parser->receive_buffer = iree_byte_span_empty();
+  parser->receive_target = LOOM_SERVE_HTTP_REQUEST_RECEIVE_TARGET_NONE;
+
+  iree_status_t status = iree_ok_status();
+  if (target == LOOM_SERVE_HTTP_REQUEST_RECEIVE_TARGET_SCRATCH) {
+    status = loom_serve_http_request_parser_feed(
+        parser, iree_make_const_byte_span(receive_buffer.data, length),
+        out_request, out_send_continue);
+  } else if (parser->phase == LOOM_SERVE_HTTP_REQUEST_PARSER_PHASE_BODY) {
+    if (length > parser->body_remaining) {
+      status =
+          iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                           "HTTP request contains trailing or pipelined bytes");
+      status = iree_status_join(
+          status, iree_io_vec_stream_commit_write(parser->body_stream, 0));
+    } else {
+      status = iree_io_vec_stream_commit_write(parser->body_stream, length);
+      if (iree_status_is_ok(status)) {
+        parser->body_remaining -= length;
+        if (parser->body_remaining == 0) {
+          status = loom_serve_http_complete_request(parser);
+        }
+      }
+    }
+  } else {
+    iree_host_size_t decoded_length = 0;
+    status = loom_serve_http_decode_chunked_bytes(
+        parser, iree_make_const_byte_span(receive_buffer.data, length),
+        receive_buffer.data, &decoded_length);
+    if (iree_status_is_ok(status)) {
+      status =
+          iree_io_vec_stream_commit_write(parser->body_stream, decoded_length);
+      if (iree_status_is_ok(status) &&
+          parser->phase == LOOM_SERVE_HTTP_REQUEST_PARSER_PHASE_BODY_COMPLETE) {
+        status = loom_serve_http_complete_request(parser);
+      }
+    } else {
+      status = iree_status_join(
+          status, iree_io_vec_stream_commit_write(parser->body_stream, 0));
+    }
+  }
+
+  if (!iree_status_is_ok(status) &&
+      parser->phase != LOOM_SERVE_HTTP_REQUEST_PARSER_PHASE_FAILED &&
+      parser->phase != LOOM_SERVE_HTTP_REQUEST_PARSER_PHASE_COMPLETE) {
+    loom_serve_http_request_parser_record_failure(parser,
+                                                  iree_status_code(status));
+  }
+  if (!iree_status_is_ok(status)) {
+    // A rejection response or upgraded protocol may keep receiving after this
+    // callback returns. Terminal scratch is allocation-free and remains valid
+    // through carrier deactivation.
+    loom_serve_http_request_parser_prepare_scratch(parser);
+    return status;
+  }
+
+  if (parser->phase == LOOM_SERVE_HTTP_REQUEST_PARSER_PHASE_COMPLETE) {
+    *out_request = &parser->request;
+  }
+
+  status = loom_serve_http_request_parser_prepare_receive(parser);
+  if (!iree_status_is_ok(status)) {
+    loom_serve_http_request_parser_record_failure(parser,
+                                                  iree_status_code(status));
+    loom_serve_http_request_parser_prepare_scratch(parser);
   }
   return status;
 }
@@ -868,6 +1070,7 @@ iree_status_t loom_serve_http_request_parser_finalize(
                             "HTTP parser and out_request are required");
   }
   *out_request = NULL;
+  IREE_RETURN_IF_ERROR(loom_serve_http_request_parser_cancel_receive(parser));
   if (parser->phase == LOOM_SERVE_HTTP_REQUEST_PARSER_PHASE_COMPLETE) {
     *out_request = &parser->request;
     return iree_ok_status();

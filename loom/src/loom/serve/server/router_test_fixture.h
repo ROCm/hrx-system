@@ -74,7 +74,7 @@ class ObservationClient {
     uint64_t wait_value = 0;
     auto* capacity = loom_serve_http_server_capacity_semaphore(server);
     while (!loom_serve_http_server_try_accept(
-        server, peer_, LOOM_SERVE_HTTP_ORIGIN_DIRECT, {}, &wait_value)) {
+        server, peer_, LOOM_SERVE_HTTP_ORIGIN_DIRECT, &wait_value)) {
       // Like the production listener, retain the unadmitted carrier until a
       // capacity generation advances. Client EOF does not join reclamation of
       // the previous HTTP connection's server-side slot.

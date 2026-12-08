@@ -34,10 +34,10 @@ struct loom_serve_http_connection_t {
   loom_serve_http_origin_source_t origin_source;
   // Carrier owns its socket and dedicated registered receive pool.
   iree_net_carrier_t* carrier;
-  // Returns exclusive transport resources after carrier retirement/release.
-  loom_serve_http_connection_release_callback_t release_callback;
   // Parser owns the complete request bytes through application release.
   loom_serve_http_request_parser_t* parser;
+  // Carrier receives into storage prepared and owned by |parser|.
+  bool provided_receive;
   // Joins the single protocol transition with ordered receive callbacks.
   iree_slim_mutex_t receive_mutex;
   // Optional owned receiver replacing HTTP parsing after request claim.
@@ -218,9 +218,13 @@ static iree_status_t loom_serve_http_connection_receive(
     status = connection->protocol.receive(connection->protocol.user_data,
                                           iree_async_span_const_data(data));
   } else if (data.length) {
-    status = loom_serve_http_request_parser_feed(
-        connection->parser, iree_async_span_const_data(data), &request,
-        &send_continue);
+    status =
+        connection->provided_receive
+            ? loom_serve_http_request_parser_consume_receive(
+                  connection->parser, data.length, &request, &send_continue)
+            : loom_serve_http_request_parser_feed(
+                  connection->parser, iree_async_span_const_data(data),
+                  &request, &send_continue);
   } else {
     status =
         loom_serve_http_request_parser_finalize(connection->parser, &request);
@@ -255,6 +259,14 @@ static iree_status_t loom_serve_http_connection_receive(
   return iree_ok_status();
 }
 
+static iree_async_span_t loom_serve_http_connection_receive_buffer(
+    void* user_data) {
+  loom_serve_http_connection_t* connection = user_data;
+  const iree_byte_span_t buffer =
+      loom_serve_http_request_parser_receive_buffer(connection->parser);
+  return iree_async_span_from_ptr(buffer.data, buffer.data_length);
+}
+
 static void loom_serve_http_connection_send_completed(
     void* user_data, iree_status_t status, iree_host_size_t bytes_transferred) {
   loom_serve_http_connection_t* connection = user_data;
@@ -275,9 +287,7 @@ static void loom_serve_http_connection_send_completed(
 
 bool loom_serve_http_server_try_accept(
     loom_serve_http_server_t* server, iree_net_carrier_t* carrier,
-    loom_serve_http_origin_source_t origin_source,
-    loom_serve_http_connection_release_callback_t release_callback,
-    uint64_t* out_wait_value) {
+    loom_serve_http_origin_source_t origin_source, uint64_t* out_wait_value) {
   *out_wait_value = 0;
   loom_serve_http_connection_t* connection = NULL;
   iree_slim_mutex_lock(&server->mutex);
@@ -289,7 +299,6 @@ bool loom_serve_http_server_try_accept(
             HTTP_CONNECTION_OCCUPIED | HTTP_CONNECTION_INITIALIZING;
         connection->origin_source = origin_source;
         connection->carrier = carrier;
-        connection->release_callback = release_callback;
         break;
       }
     }
@@ -303,9 +312,6 @@ bool loom_serve_http_server_try_accept(
   iree_slim_mutex_unlock(&server->mutex);
   if (!connection) {
     iree_net_carrier_release(carrier);
-    if (release_callback.fn) {
-      release_callback.fn(release_callback.user_data);
-    }
     return true;
   }
 
@@ -313,6 +319,18 @@ bool loom_serve_http_server_try_accept(
   iree_status_t status = loom_serve_http_request_parser_allocate(
       server->options.request_limits, server->host_allocator,
       &connection->parser);
+  const bool can_provide_receive =
+      iree_any_bit_set(iree_net_carrier_capabilities(carrier),
+                       IREE_NET_CARRIER_CAPABILITY_PROVIDED_RX);
+  if (iree_status_is_ok(status) && can_provide_receive) {
+    status = loom_serve_http_request_parser_prepare_receive(connection->parser);
+  }
+  if (iree_status_is_ok(status) && can_provide_receive) {
+    status = iree_net_carrier_set_receive_buffer_provider(
+        carrier, (iree_net_carrier_receive_buffer_provider_t){
+                     loom_serve_http_connection_receive_buffer, connection});
+    connection->provided_receive = iree_status_is_ok(status);
+  }
   if (iree_status_is_ok(status)) {
     status = iree_net_carrier_set_handlers(
         carrier, (iree_net_carrier_handlers_t){
@@ -365,9 +383,6 @@ static void loom_serve_http_connection_reclaim(
     loom_serve_http_connection_t* connection) {
   loom_serve_http_server_t* server = connection->server;
   iree_net_carrier_release(connection->carrier);
-  if (connection->release_callback.fn) {
-    connection->release_callback.fn(connection->release_callback.user_data);
-  }
   if (connection->protocol.release) {
     connection->protocol.release(connection->protocol.user_data);
   }
