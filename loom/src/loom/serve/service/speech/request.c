@@ -36,16 +36,14 @@ typedef struct loom_serve_speech_fields_t {
 #define SPEECH_OBJECT (1u << IREE_JSON_VALUE_TYPE_OBJECT)
 
 static iree_status_t loom_serve_speech_request_validate(
-    iree_string_view_t input, iree_string_view_t voice,
-    iree_string_view_t instructions, float speed, bool has_references) {
+    iree_string_view_t input, iree_string_view_t instructions, float speed,
+    bool has_conditioning) {
   if (!iree_unicode_utf8_validate(input) ||
-      !iree_unicode_utf8_validate(voice) ||
       !iree_unicode_utf8_validate(instructions)) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "speech strings must be UTF-8");
   }
-  if (!input.size || (!has_references && !voice.size) ||
-      iree_string_view_find_char(voice, '\0', 0) != IREE_STRING_VIEW_NPOS) {
+  if (!input.size || !has_conditioning) {
     return iree_make_status(
         IREE_STATUS_INVALID_ARGUMENT,
         "speech requires input and either a voice identifier "
@@ -105,6 +103,68 @@ static iree_status_t loom_serve_speech_decode_string(
   IREE_RETURN_IF_ERROR(iree_json_unescape_string(raw, capacity, data, &length));
   iree_string_builder_commit_append(output, length);
   return iree_ok_status();
+}
+
+iree_string_view_t loom_serve_speech_voice_id(
+    const loom_serve_speech_voice_ids_t* voices, iree_host_size_t ordinal) {
+  const iree_string_view_t bytes = iree_string_builder_view(&voices->bytes);
+  const iree_host_size_t begin = ordinal ? voices->offsets[ordinal - 1] : 0;
+  const iree_host_size_t end =
+      ordinal + 1 == voices->count ? bytes.size : voices->offsets[ordinal];
+  return iree_make_string_view(bytes.data + begin, end - begin);
+}
+
+static iree_status_t loom_serve_speech_voice_id_append(
+    loom_serve_speech_voice_ids_t* voices, iree_string_view_t value,
+    bool escaped) {
+  const iree_host_size_t begin = iree_string_builder_size(&voices->bytes);
+  if (escaped) {
+    IREE_RETURN_IF_ERROR(
+        loom_serve_speech_decode_string(value, &voices->bytes));
+  } else {
+    IREE_RETURN_IF_ERROR(
+        iree_string_builder_append_string(&voices->bytes, value));
+  }
+  const iree_string_view_t id = iree_string_view_substr(
+      iree_string_builder_view(&voices->bytes), begin, IREE_STRING_VIEW_NPOS);
+  if (!id.size || !iree_unicode_utf8_validate(id) ||
+      iree_string_view_find_char(id, '\0', 0) != IREE_STRING_VIEW_NPOS) {
+    return iree_make_status(
+        IREE_STATUS_INVALID_ARGUMENT,
+        "voice at index %zu must be a nonempty UTF-8 ID without NUL bytes",
+        voices->count);
+  }
+  if (voices->count) {
+    if (voices->count > voices->offset_capacity) {
+      IREE_RETURN_IF_ERROR(iree_allocator_grow_array(
+          voices->bytes.allocator, voices->count, sizeof(*voices->offsets),
+          &voices->offset_capacity, (void**)&voices->offsets));
+    }
+    voices->offsets[voices->count - 1] = begin;
+  }
+  ++voices->count;
+  return iree_ok_status();
+}
+
+static iree_status_t loom_serve_speech_voice_id_visit(
+    void* user_data, iree_host_size_t index, iree_json_value_type_t type,
+    iree_string_view_t value) {
+  if (type == IREE_JSON_VALUE_TYPE_OBJECT) {
+    loom_serve_speech_field_t id = {"id", SPEECH_STRING};
+    loom_serve_speech_fields_t fields = {1, &id};
+    IREE_RETURN_IF_ERROR(iree_json_enumerate_object_typed(
+        value, loom_serve_speech_field_visit, &fields));
+    if (!id.value.data) {
+      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                              "voice at index %zu requires id", index);
+    }
+    value = id.value;
+  } else if (type != IREE_JSON_VALUE_TYPE_STRING) {
+    return iree_make_status(
+        IREE_STATUS_INVALID_ARGUMENT,
+        "voice at index %zu requires an ID or an object with id", index);
+  }
+  return loom_serve_speech_voice_id_append(user_data, value, true);
 }
 
 static iree_status_t loom_serve_speech_match_string(
@@ -201,7 +261,8 @@ static iree_status_t loom_serve_speech_request_decode(
   };
   loom_serve_speech_field_t values[] = {
       {"input", SPEECH_STRING},
-      {"voice", SPEECH_STRING | SPEECH_OBJECT},
+      {"voice",
+       SPEECH_STRING | SPEECH_OBJECT | (1u << IREE_JSON_VALUE_TYPE_ARRAY)},
       {"instructions", SPEECH_STRING},
       {"model", SPEECH_STRING},
       {"speed", SPEECH_NUMBER},
@@ -298,39 +359,35 @@ static iree_status_t loom_serve_speech_request_decode(
     iree_string_builder_deinitialize(&decoded);
     IREE_RETURN_IF_ERROR(status);
   }
-  iree_string_view_t voice = values[VOICE].value;
-  if (values[VOICE].type == IREE_JSON_VALUE_TYPE_OBJECT) {
-    loom_serve_speech_field_t id = {"id", SPEECH_STRING};
-    loom_serve_speech_fields_t voice_fields = {1, &id};
-    IREE_RETURN_IF_ERROR(iree_json_enumerate_object_typed(
-        voice, loom_serve_speech_field_visit, &voice_fields));
-    if (!id.value.data) {
+  if (values[VOICE].type == IREE_JSON_VALUE_TYPE_ARRAY) {
+    IREE_RETURN_IF_ERROR(iree_json_enumerate_array_typed(
+        values[VOICE].value, loom_serve_speech_voice_id_visit,
+        &request->voices));
+    if (!request->voices.count) {
       return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                              "custom voice requires id");
+                              "voice array must contain at least one ID");
     }
-    voice = id.value;
+  } else if (values[VOICE].value.data) {
+    IREE_RETURN_IF_ERROR(loom_serve_speech_voice_id_visit(
+        &request->voices, 0, values[VOICE].type, values[VOICE].value));
   }
   IREE_RETURN_IF_ERROR(
       loom_serve_speech_decode_string(values[INPUT].value, &request->input));
-  if (voice.data) {
-    IREE_RETURN_IF_ERROR(
-        loom_serve_speech_decode_string(voice, &request->voice));
-  }
   if (values[INSTRUCTIONS].value.data) {
     IREE_RETURN_IF_ERROR(loom_serve_speech_decode_string(
         values[INSTRUCTIONS].value, &request->instructions));
   }
   return loom_serve_speech_request_validate(
       iree_string_builder_view(&request->input),
-      iree_string_builder_view(&request->voice),
       iree_string_builder_view(&request->instructions), request->speed,
-      !voice.data && iree_string_builder_size(&request->references) != 0);
+      request->voices.count || iree_string_builder_size(&request->references));
 }
 
 void loom_serve_speech_request_deinitialize(
     loom_serve_speech_request_t* request) {
   iree_string_builder_deinitialize(&request->input);
-  iree_string_builder_deinitialize(&request->voice);
+  iree_allocator_free(request->voices.bytes.allocator, request->voices.offsets);
+  iree_string_builder_deinitialize(&request->voices.bytes);
   iree_string_builder_deinitialize(&request->instructions);
   iree_string_builder_deinitialize(&request->references);
   iree_string_builder_deinitialize(&request->history);
@@ -341,11 +398,20 @@ iree_status_t loom_serve_speech_request_initialize_text(
     iree_string_view_t input, iree_string_view_t voice,
     iree_string_view_t instructions, uint64_t seed, float speed,
     iree_allocator_t host_allocator, loom_serve_speech_request_t* out_request) {
+  const iree_string_view_list_t voices = {1, &voice};
+  return loom_serve_speech_request_initialize_text_voices(
+      input, voices, instructions, seed, speed, host_allocator, out_request);
+}
+
+iree_status_t loom_serve_speech_request_initialize_text_voices(
+    iree_string_view_t input, iree_string_view_list_t voices,
+    iree_string_view_t instructions, uint64_t seed, float speed,
+    iree_allocator_t host_allocator, loom_serve_speech_request_t* out_request) {
   memset(out_request, 0, sizeof(*out_request));
   IREE_RETURN_IF_ERROR(loom_serve_speech_request_validate(
-      input, voice, instructions, speed, false));
+      input, instructions, speed, voices.count && voices.values));
   iree_string_builder_initialize(host_allocator, &out_request->input);
-  iree_string_builder_initialize(host_allocator, &out_request->voice);
+  iree_string_builder_initialize(host_allocator, &out_request->voices.bytes);
   iree_string_builder_initialize(host_allocator, &out_request->instructions);
   iree_string_builder_initialize(host_allocator, &out_request->references);
   iree_string_builder_initialize(host_allocator, &out_request->history);
@@ -353,8 +419,10 @@ iree_status_t loom_serve_speech_request_initialize_text(
   out_request->speed = speed;
   iree_status_t status =
       iree_string_builder_append_string(&out_request->input, input);
-  if (iree_status_is_ok(status)) {
-    status = iree_string_builder_append_string(&out_request->voice, voice);
+  for (iree_host_size_t i = 0; i < voices.count && iree_status_is_ok(status);
+       ++i) {
+    status = loom_serve_speech_voice_id_append(&out_request->voices,
+                                               voices.values[i], false);
   }
   if (iree_status_is_ok(status)) {
     status = iree_string_builder_append_string(&out_request->instructions,
@@ -372,7 +440,7 @@ iree_status_t loom_serve_speech_request_initialize(
     bool* out_native_pcm) {
   memset(out_request, 0, sizeof(*out_request));
   iree_string_builder_initialize(host_allocator, &out_request->input);
-  iree_string_builder_initialize(host_allocator, &out_request->voice);
+  iree_string_builder_initialize(host_allocator, &out_request->voices.bytes);
   iree_string_builder_initialize(host_allocator, &out_request->instructions);
   iree_string_builder_initialize(host_allocator, &out_request->references);
   iree_string_builder_initialize(host_allocator, &out_request->history);

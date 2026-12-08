@@ -322,7 +322,7 @@ TEST(RegistryAdmissionTest, NativeSpeechRejectionsPreserveOwnedInput) {
       IREE_SV("Keep this request."), IREE_SV("voice"), IREE_SV("Quietly."), 73,
       1.0f, iree_allocator_system(), &request));
   const char* input = iree_string_builder_buffer(&request.input);
-  const char* voice = iree_string_builder_buffer(&request.voice);
+  const char* voice = loom_serve_speech_voice_id(&request.voices, 0).data;
   const char* instructions = iree_string_builder_buffer(&request.instructions);
   const struct {
     // Name resolved through the actual registry's borrowed service metadata.
@@ -341,7 +341,7 @@ TEST(RegistryAdmissionTest, NativeSpeechRejectionsPreserveOwnedInput) {
             registry, iree_make_cstring_view(test.name), &request, &stream));
     EXPECT_EQ(stream, nullptr);
     EXPECT_EQ(iree_string_builder_buffer(&request.input), input);
-    EXPECT_EQ(iree_string_builder_buffer(&request.voice), voice);
+    EXPECT_EQ(loom_serve_speech_voice_id(&request.voices, 0).data, voice);
     EXPECT_EQ(iree_string_builder_buffer(&request.instructions), instructions);
     EXPECT_STREQ(input, "Keep this request.");
     EXPECT_STREQ(voice, "voice");

@@ -36,6 +36,7 @@
 #include "loom/serve/service/speech/stream.h"
 #include "loom/serve/service/speech/voice.h"
 #include "loom/serve/service/speech/voice_load.h"
+#include "loom/serve/service/speech/voice_registry.h"
 #include "loom/serve/testing/http_harness.h"
 #include "loom/serve/testing/model.h"
 #include "loom/serve/testing/package.h"
@@ -46,6 +47,8 @@
 IREE_FLAG(string, model_source, "", "Speech fixture bootstrap source.");
 
 namespace {
+
+constexpr loom_serve_speech_voice_captures_t kBuiltInVoices = {};
 
 using loom_serve::testing::AcquireApplication;
 using loom_serve::testing::kSpeechSlabSize;
@@ -293,8 +296,8 @@ class SourceSpeechServiceTest : public ::testing::TestWithParam<bool> {
     IREE_RETURN_IF_ERROR(loom_serve_speech_request_initialize(
         iree_make_string_view(json.data(), json.size()), IREE_SV("speech"),
         allocator_, &request, nullptr));
-    iree_status_t status =
-        generator_.prepare(generator_.self, row, &request, nullptr, invocation);
+    iree_status_t status = generator_.prepare(generator_.self, row, &request,
+                                              &kBuiltInVoices, invocation);
     loom_serve_speech_request_deinitialize(&request);
     return status;
   }
@@ -517,7 +520,7 @@ TEST_P(SourceSpeechServiceTest,
       IREE_SV("speech"), allocator_, &request, nullptr));
   void* invocation = nullptr;
   iree_status_t prepared =
-      cold.prepare(cold.self, 0, &request, nullptr, &invocation);
+      cold.prepare(cold.self, 0, &request, &kBuiltInVoices, &invocation);
   loom_serve_speech_request_deinitialize(&request);
   IREE_ASSERT_OK(prepared);
   const auto hold_native = [&]() {

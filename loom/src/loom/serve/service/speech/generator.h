@@ -19,6 +19,9 @@
 extern "C" {
 #endif
 
+typedef struct loom_serve_speech_voice_captures_t
+    loom_serve_speech_voice_captures_t;
+
 // Fixed waveform format for one prepared model. A frame contains one
 // interleaved sample from every channel.
 typedef struct loom_serve_speech_format_t {
@@ -84,16 +87,18 @@ typedef struct loom_serve_speech_generator_t {
   // Older source contracts require a leased ordinal for each registration.
   // Zero lets available storage bound the number of registered voices.
   iree_host_size_t legacy_voice_capacity;
+  // Whether preparation accepts multiple ordered voices in one synthesis.
+  bool ordered_voices;
   // CPU preparation returns an owned request handle, with no device submission
   // or shared admission mutation. INVALID_ARGUMENT rejects a client request;
   // other failures are terminal. Failure retains no request and returns NULL.
   // row_index is a free service-owned slot below request_capacity and remains
-  // reserved until discard/release consumes the returned handle. voice is the
-  // captured immutable state of a published upload, or NULL for static voices.
-  // Its slot cannot be reused until the invocation is discarded or released.
+  // reserved until discard/release consumes the returned handle. voices retains
+  // the published registrations in request order through that same cut.
   iree_status_t (*prepare)(void* self, iree_host_size_t row_index,
                            const loom_serve_speech_request_t* request,
-                           const void* voice, void** out_invocation);
+                           const loom_serve_speech_voice_captures_t* voices,
+                           void** out_invocation);
   // Optional CPU preparation of an upload. Older packages receive a reserved
   // voice ordinal. Decodes the recording and invokes model preparation once.
   // Enrollment fills the returned voice through the usual scheduler. At EOF

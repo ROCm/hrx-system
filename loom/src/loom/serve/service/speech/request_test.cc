@@ -14,6 +14,11 @@
 
 namespace {
 
+std::string VoiceId(const loom_serve_speech_request_t& request, size_t index) {
+  const auto id = loom_serve_speech_voice_id(&request.voices, index);
+  return std::string(id.data, id.size);
+}
+
 TEST(SpeechRequestTest, RetainsNativeInputWithoutJsonEscaping) {
   std::string input = "A quote: \"日\"\n";
   std::string voice = "alba";
@@ -29,7 +34,7 @@ TEST(SpeechRequestTest, RetainsNativeInputWithoutJsonEscaping) {
   instructions.assign(instructions.size(), 'x');
   EXPECT_EQ(std::string(iree_string_builder_buffer(&request.input)),
             "A quote: \"日\"\n");
-  EXPECT_EQ(std::string(iree_string_builder_buffer(&request.voice)), "alba");
+  EXPECT_EQ(VoiceId(request, 0), "alba");
   EXPECT_EQ(std::string(iree_string_builder_buffer(&request.instructions)),
             "softly");
   EXPECT_EQ(request.speed, 0.25f);
@@ -77,12 +82,59 @@ TEST(SpeechRequestTest, DecodesRetainedStringsAndCustomVoice) {
   json.assign(json.size(), 'x');
   EXPECT_EQ(std::string(iree_string_builder_buffer(&request.input)),
             "Good\n日");
-  EXPECT_EQ(std::string(iree_string_builder_buffer(&request.voice)), "alba");
+  EXPECT_EQ(VoiceId(request, 0), "alba");
   EXPECT_EQ(std::string(iree_string_builder_buffer(&request.instructions)),
             "softly");
   EXPECT_EQ(request.speed, 0.5f);
   EXPECT_EQ(request.seed, UINT64_MAX);
   loom_serve_speech_request_deinitialize(&request);
+}
+
+TEST(SpeechRequestTest, NamedSelectionsSurviveTheMoveIntoTheJob) {
+  for (bool native : {false, true}) {
+    SCOPED_TRACE(native);
+    loom_serve_speech_request_t request;
+    std::string middle = "日";
+    if (native) {
+      const iree_string_view_t ids[] = {
+          IREE_SVL("alba"), iree_make_string_view(middle.data(), middle.size()),
+          IREE_SVL("alba")};
+      IREE_ASSERT_OK(loom_serve_speech_request_initialize_text_voices(
+          IREE_SV("hi"), {IREE_ARRAYSIZE(ids), ids}, {}, 0, 1.0f,
+          iree_allocator_system(), &request));
+      middle.assign(middle.size(), 'x');
+    } else {
+      IREE_ASSERT_OK(loom_serve_speech_request_initialize(
+          IREE_SV(
+              R"({"model":"speech","input":"hi","voice":["alba",{"id":"\u65e5"},"alba"],"response_format":"pcm"})"),
+          IREE_SV("speech"), iree_allocator_system(), &request, nullptr));
+    }
+    auto job = request;
+    request = {};
+    ASSERT_EQ(job.voices.count, 3u);
+    EXPECT_EQ(VoiceId(job, 0), "alba");
+    EXPECT_EQ(VoiceId(job, 1), "日");
+    EXPECT_EQ(VoiceId(job, 2), "alba");
+    loom_serve_speech_request_deinitialize(&job);
+  }
+}
+
+TEST(SpeechRequestTest, ChecksEverySelectorAtTheRequestBoundary) {
+  for (const char* selector :
+       {"[]", R"(["ok",null])", R"(["ok",""])", R"([["nested"]])",
+        R"([{"id":"ok"},{"id":"bad\u0000id"}])", R"([{"name":"other"}])"}) {
+    SCOPED_TRACE(selector);
+    const std::string json =
+        std::string(R"({"model":"speech","input":"hi","voice":)") + selector +
+        R"(,"response_format":"pcm"})";
+    loom_serve_speech_request_t request;
+    IREE_EXPECT_STATUS_IS(
+        IREE_STATUS_INVALID_ARGUMENT,
+        loom_serve_speech_request_initialize(
+            iree_make_cstring_view(json.c_str()), IREE_SV("speech"),
+            iree_allocator_system(), &request, nullptr));
+    loom_serve_speech_request_deinitialize(&request);
+  }
 }
 
 TEST(SpeechRequestTest, OwnsOrderedBinaryTakesAcrossJsonEscapes) {

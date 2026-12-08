@@ -28,6 +28,7 @@
 #include "loom/runtime/storage/rows.h"
 #include "loom/serve/service/speech/checkpoint.h"
 #include "loom/serve/service/speech/speaker.h"
+#include "loom/serve/service/speech/voice_registry.h"
 #include "loomc/iree.h"
 
 typedef struct loom_serve_speech_model_stage_t {
@@ -1330,15 +1331,17 @@ static iree_status_t loom_serve_speech_invocation_create(
 
 static iree_status_t loom_serve_speech_generator_prepare(
     void* self, iree_host_size_t row_index,
-    const loom_serve_speech_request_t* request, const void* voice,
-    void** out_invocation) {
+    const loom_serve_speech_request_t* request,
+    const loom_serve_speech_voice_captures_t* voices, void** out_invocation) {
   *out_invocation = NULL;
   loom_serve_speech_model_t* model = self;
+  void* voice = loom_serve_speech_voice_captures_at(voices, 0);
   iree_vm_variant_t arguments[9] = {iree_vm_buffer_variant_from_ptr_borrowed(
       &model->control.vm_types, model->control.state)};
   const iree_string_view_t strings[] = {
       iree_string_builder_view(&request->input),
-      iree_string_builder_view(&request->voice),
+      request->voices.count ? loom_serve_speech_voice_id(&request->voices, 0)
+                            : iree_string_view_empty(),
       iree_string_builder_view(&request->instructions)};
   iree_status_t status = iree_ok_status();
   for (iree_host_size_t i = 0;

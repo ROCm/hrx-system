@@ -14,12 +14,28 @@
 extern "C" {
 #endif
 
+// Names share one allocation and remain valid when their request moves.
+typedef struct loom_serve_speech_voice_ids_t {
+  // Consecutive UTF-8 names in request order.
+  iree_string_builder_t bytes;
+  // Number of names. A scalar selector and a singleton array both supply one.
+  iree_host_size_t count;
+  // Starting offsets of all names after the first. NULL for a single name.
+  iree_host_size_t* offsets;
+  // Allocated entries in offsets.
+  iree_host_size_t offset_capacity;
+} loom_serve_speech_voice_ids_t;
+
+// Returns one borrowed identifier for an ordinal below count.
+iree_string_view_t loom_serve_speech_voice_id(
+    const loom_serve_speech_voice_ids_t* voices, iree_host_size_t ordinal);
+
 // Owned synthesis input, independent of tokenization and voice conditioning.
 typedef struct loom_serve_speech_request_t {
   // Decoded UTF-8 text to synthesize; never borrowed from the connection.
   iree_string_builder_t input;
-  // Decoded voice selector, including custom voice objects' id field.
-  iree_string_builder_t voice;
+  // Ordered named speakers selected for this stream.
+  loom_serve_speech_voice_ids_t voices;
   // Optional decoded UTF-8 instructions, interpreted by the source model.
   iree_string_builder_t instructions;
   // Ordered client-owned voice references in the model's portable take format.
@@ -46,10 +62,17 @@ iree_status_t loom_serve_speech_request_initialize_text(
     iree_string_view_t instructions, uint64_t seed, float speed,
     iree_allocator_t host_allocator, loom_serve_speech_request_t* out_request);
 
+// Native counterpart for an ordered, nonempty list of named voices.
+iree_status_t loom_serve_speech_request_initialize_text_voices(
+    iree_string_view_t input, iree_string_view_list_t voices,
+    iree_string_view_t instructions, uint64_t seed, float speed,
+    iree_allocator_t host_allocator, loom_serve_speech_request_t* out_request);
+
 // Decodes one complete UTF-8 JSON/JSONC speech request. Model and nonempty
-// input are required. Supply a voice string, an object containing its id, or a
-// nonempty collection of portable references.
-// The response format selects 24 kHz mono ("pcm") or the model geometry
+// input are required. Supply one voice ID, an object containing its ID, an
+// ordered nonempty array of those selectors, or a nonempty collection of
+// portable references. The response format selects 24 kHz mono ("pcm") or the
+// model geometry
 // ("pcm_native"). If provided, |out_native_pcm| receives that transport
 // selection. "sse" delivers incremental PCM and an optional completed take.
 // The stream format defaults to "audio". Speed defaults to one.

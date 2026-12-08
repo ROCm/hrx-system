@@ -98,8 +98,8 @@ class SpeechReadinessTest : public ::testing::Test {
         .batch_units = capacity,
         .prepare =
             [](void* self, iree_host_size_t row,
-               const loom_serve_speech_request_t* request, const void* voice,
-               void** out) {
+               const loom_serve_speech_request_t* request,
+               const loom_serve_speech_voice_captures_t*, void** out) {
               auto* test = static_cast<SpeechReadinessTest*>(self);
               auto invocation =
                   std::make_unique<loom_serve_test_speech_invocation_t>();
@@ -110,7 +110,7 @@ class SpeechReadinessTest : public ::testing::Test {
               invocation->output.resize(invocation->input.size());
               const float sample =
                   iree_string_view_equal(
-                      iree_string_builder_view(&request->voice),
+                      loom_serve_speech_voice_id(&request->voices, 0),
                       IREE_SV("negative"))
                       ? -0.5f
                       : 0.5f;

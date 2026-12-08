@@ -10,6 +10,7 @@
 
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
+#include "loom/serve/service/speech/request.h"
 
 namespace {
 
@@ -58,6 +59,60 @@ TEST(SpeechVoiceRegistryTest, GrowthPreservesCapturedVoices) {
   EXPECT_EQ(released, 1);
   loom_serve_speech_voice_registry_deinitialize(&registry);
   EXPECT_EQ(released, 129);
+}
+
+TEST(SpeechVoiceRegistryTest,
+     ASelectionRetainsEachIncarnationAndRollsBackOnFailure) {
+  unsigned releases = 0;
+  auto release = [](void* counter, void*) {
+    ++*static_cast<unsigned*>(counter);
+  };
+  loom_serve_speech_voice_registry_t registry;
+  IREE_ASSERT_OK(loom_serve_speech_voice_registry_initialize(
+      iree_allocator_system(), &releases, release, 0, &registry));
+  auto enroll = [&](iree_string_view_t id, int* state) {
+    loom_serve_speech_voice_t* voice = nullptr;
+    IREE_ASSERT_OK(
+        loom_serve_speech_voice_registry_reserve(&registry, id, &voice));
+    voice->ready = true;
+    voice->prepared = state;
+    loom_serve_speech_voice_registry_release(&registry, voice);
+  };
+  int first = 1, second = 2, replacement = 3;
+  enroll(IREE_SV("first"), &first);
+  enroll(IREE_SV("second"), &second);
+  auto capture = [&](iree_string_view_t last,
+                     loom_serve_speech_voice_captures_t* out) {
+    const iree_string_view_t ids[] = {IREE_SVL("first"), IREE_SVL("second"),
+                                      last};
+    loom_serve_speech_request_t request;
+    IREE_RETURN_IF_ERROR(loom_serve_speech_request_initialize_text_voices(
+        IREE_SV("hi"), {IREE_ARRAYSIZE(ids), ids}, {}, 0, 1.0f,
+        iree_allocator_system(), &request));
+    auto status = loom_serve_speech_voice_registry_capture_all(
+        &registry, &request.voices, out);
+    loom_serve_speech_request_deinitialize(&request);
+    return status;
+  };
+  loom_serve_speech_voice_captures_t old, current;
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_NOT_FOUND,
+                        capture(IREE_SV("missing"), &old));
+  EXPECT_EQ(old.count, 0u);
+  IREE_ASSERT_OK(capture(IREE_SV("second"), &old));
+  IREE_ASSERT_OK(
+      loom_serve_speech_voice_registry_remove(&registry, IREE_SV("second")));
+  enroll(IREE_SV("second"), &replacement);
+  IREE_ASSERT_OK(capture(IREE_SV("first"), &current));
+  EXPECT_EQ(loom_serve_speech_voice_captures_at(&old, 1), &second);
+  EXPECT_EQ(loom_serve_speech_voice_captures_at(&old, 2), &second);
+  EXPECT_EQ(loom_serve_speech_voice_captures_at(&current, 1), &replacement);
+  EXPECT_EQ(loom_serve_speech_voice_captures_at(&current, 2), &first);
+  EXPECT_EQ(releases, 0u);
+  loom_serve_speech_voice_registry_release_all(&registry, &old);
+  EXPECT_EQ(releases, 1u);
+  loom_serve_speech_voice_registry_release_all(&registry, &current);
+  loom_serve_speech_voice_registry_deinitialize(&registry);
+  EXPECT_EQ(releases, 3u);
 }
 
 }  // namespace

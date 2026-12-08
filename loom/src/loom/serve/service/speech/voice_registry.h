@@ -9,6 +9,7 @@
 
 #include "iree/base/api.h"
 #include "iree/base/bitmap.h"
+#include "loom/serve/service/speech/request.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -27,6 +28,31 @@ typedef struct loom_serve_speech_voice_t {
   // Model-owned state published by the upload worker at its completion cut.
   void* prepared;
 } loom_serve_speech_voice_t;
+
+// Registrations retained by one accepted request. Moving this value preserves
+// every capture, including a single inline entry.
+typedef struct loom_serve_speech_voice_captures_t {
+  // Registered selections. A provider with built-in IDs has no captures.
+  iree_host_size_t count;
+  union {
+    // Inline registration when count is one.
+    loom_serve_speech_voice_t* single;
+    // Registrations in request order when count exceeds one.
+    loom_serve_speech_voice_t** entries;
+  };
+} loom_serve_speech_voice_captures_t;
+
+// Returns the model's prepared state for a named selection. Providers with
+// built-in IDs receive NULL and interpret the request's identifier themselves.
+static inline void* loom_serve_speech_voice_captures_at(
+    const loom_serve_speech_voice_captures_t* voices,
+    iree_host_size_t ordinal) {
+  if (!voices->count) {
+    return NULL;
+  }
+  return (voices->count == 1 ? voices->single : voices->entries[ordinal])
+      ->prepared;
+}
 
 typedef struct loom_serve_speech_voice_registry_t {
   // Allocator for the sorted index and stable registration objects.
@@ -69,6 +95,18 @@ iree_status_t loom_serve_speech_voice_registry_capture(
 void loom_serve_speech_voice_registry_release(
     loom_serve_speech_voice_registry_t* registry,
     loom_serve_speech_voice_t* voice);
+
+// Takes all captures on the serialized owner before accepting a request.
+// Failure releases earlier captures and leaves out_captures empty.
+iree_status_t loom_serve_speech_voice_registry_capture_all(
+    loom_serve_speech_voice_registry_t* registry,
+    const loom_serve_speech_voice_ids_t* ids,
+    loom_serve_speech_voice_captures_t* out_captures);
+
+// Releases a queued or retiring request's complete selection.
+void loom_serve_speech_voice_registry_release_all(
+    loom_serve_speech_voice_registry_t* registry,
+    loom_serve_speech_voice_captures_t* captures);
 
 // Makes the name immediately available for a new registration. Every existing
 // request keeps its captured model state until its own completion.
