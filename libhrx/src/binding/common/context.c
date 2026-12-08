@@ -118,10 +118,16 @@ iree_status_t iree_hal_streaming_context_create(
   context->streams = NULL;
   context->stream_wait_frontier = NULL;
   context->event_record_timeline = (iree_hal_streaming_operation_timeline_t){0};
+  iree_atomic_store(&context->next_stream_queue_ordinal, 0,
+                    iree_memory_order_relaxed);
   context->event_record_queue = NULL;
   iree_slim_mutex_initialize(&context->event_record_mutex);
   context->transfer_queue = NULL;
   iree_slim_mutex_initialize(&context->transfer_queue_mutex);
+  memset(context->graph_workstream_queues, 0,
+         sizeof(context->graph_workstream_queues));
+  context->graph_workstream_queue_count = 0;
+  iree_slim_mutex_initialize(&context->graph_workstream_queue_mutex);
 
   // Initialize default limits.
   // These are typical defaults matching CUDA/HIP behavior.
@@ -242,6 +248,12 @@ static void iree_hal_streaming_context_destroy(
   iree_hal_queue_release(context->transfer_queue);
   context->transfer_queue = NULL;
   iree_slim_mutex_deinitialize(&context->transfer_queue_mutex);
+  for (uint32_t i = 0; i < context->graph_workstream_queue_count; ++i) {
+    iree_hal_queue_release(context->graph_workstream_queues[i]);
+    context->graph_workstream_queues[i] = NULL;
+  }
+  context->graph_workstream_queue_count = 0;
+  iree_slim_mutex_deinitialize(&context->graph_workstream_queue_mutex);
 
   // Deinitialize symbol map and unload any statically-registered modules that
   // were on-demand loaded for this context.

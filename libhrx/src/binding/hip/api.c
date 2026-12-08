@@ -2504,9 +2504,15 @@ HIPAPI hipError_t hipGetDeviceProperties(hipDeviceProp_t* prop, int device) {
   prop->maxThreadsDim[0] = device_obj->max_block_dim[0];
   prop->maxThreadsDim[1] = device_obj->max_block_dim[1];
   prop->maxThreadsDim[2] = device_obj->max_block_dim[2];
-  prop->maxGridSize[0] = device_obj->max_grid_dim[0];
-  prop->maxGridSize[1] = device_obj->max_grid_dim[1];
-  prop->maxGridSize[2] = device_obj->max_grid_dim[2];
+  prop->maxGridSize[0] = device_obj->max_grid_dim[0] > (uint32_t)INT_MAX
+                             ? INT_MAX
+                             : (int)device_obj->max_grid_dim[0];
+  prop->maxGridSize[1] = device_obj->max_grid_dim[1] > (uint32_t)INT_MAX
+                             ? INT_MAX
+                             : (int)device_obj->max_grid_dim[1];
+  prop->maxGridSize[2] = device_obj->max_grid_dim[2] > (uint32_t)INT_MAX
+                             ? INT_MAX
+                             : (int)device_obj->max_grid_dim[2];
   prop->clockRate =
       is_gfx942 ? 2100000 : (is_gfx1100 ? 1760000 : 1000000);  // kHz
   prop->totalConstMem = 65536;                                 // 64KB default
@@ -2729,13 +2735,19 @@ HIPAPI hipError_t hipDeviceGetAttribute(int* value, hipDeviceAttribute_t attr,
       *value = device_obj->max_block_dim[2];
       break;
     case hipDeviceAttributeMaxGridDimX:
-      *value = device_obj->max_grid_dim[0];
+      *value = device_obj->max_grid_dim[0] > (uint32_t)INT_MAX
+                   ? INT_MAX
+                   : (int)device_obj->max_grid_dim[0];
       break;
     case hipDeviceAttributeMaxGridDimY:
-      *value = device_obj->max_grid_dim[1];
+      *value = device_obj->max_grid_dim[1] > (uint32_t)INT_MAX
+                   ? INT_MAX
+                   : (int)device_obj->max_grid_dim[1];
       break;
     case hipDeviceAttributeMaxGridDimZ:
-      *value = device_obj->max_grid_dim[2];
+      *value = device_obj->max_grid_dim[2] > (uint32_t)INT_MAX
+                   ? INT_MAX
+                   : (int)device_obj->max_grid_dim[2];
       break;
     case hipDeviceAttributeWarpSize:
       *value = device_obj->warp_size;
@@ -3138,7 +3150,11 @@ HIPAPI hipError_t hipDeviceGetUuid(hipUUID* uuid, hipDevice_t dev) {
   if (!physical_identity ||
       !iree_all_bits_set(physical_identity->flags,
                          IREE_HAL_PHYSICAL_DEVICE_IDENTITY_FLAG_UUID)) {
-    HIP_RETURN_ERROR(hipErrorNotSupported);
+    // Match ROCm CLR on APUs without a hardware unique_id: succeed with a
+    // zeroed UUID rather than failing device enumeration in callers such as
+    // GROMACS that treat trailing zero bytes as "no UUID available".
+    memset(uuid->bytes, 0, sizeof(uuid->bytes));
+    HIP_RETURN_ERROR(hipSuccess);
   }
   iree_hip_copy_device_uuid(device, &physical_identity->uuid, uuid);
   HIP_RETURN_ERROR(hipSuccess);
@@ -11951,6 +11967,63 @@ HIPAPI hipError_t hipMemsetD32Async(hipDeviceptr_t dstDevice, int i, size_t N,
 //
 // See also: hipStreamCreateWithFlags, hipStreamCreateWithPriority,
 //           hipStreamDestroy, hipStreamSynchronize.
+static iree_hal_queue_t* iree_hip_try_acquire_exclusive_stream_queue(
+    iree_hal_streaming_context_t* context, iree_hal_queue_priority_t priority) {
+  const iree_hal_queue_family_t* family = iree_hal_queue_family(context->queue);
+  const iree_hal_queue_family_spec_t* spec = iree_hal_queue_family_spec(family);
+  if (!spec ||
+      !iree_any_bit_set(spec->flags,
+                        IREE_HAL_QUEUE_FAMILY_SPEC_FLAG_DYNAMIC_ACQUISITION)) {
+    return NULL;
+  }
+  iree_hal_queue_params_t queue_params;
+  iree_hal_queue_params_initialize(&queue_params);
+  queue_params.placement = iree_hal_queue_placement(context->queue);
+  queue_params.priority = priority;
+  queue_params.execution_resources =
+      iree_hal_queue_execution_resources(context->queue);
+  iree_hal_queue_t* acquired = NULL;
+  iree_status_t status =
+      iree_hal_queue_acquire(family, &queue_params, &acquired);
+  if (!iree_status_is_ok(status)) {
+    iree_status_ignore(status);
+    return NULL;
+  }
+  return acquired;
+}
+
+static iree_hal_queue_t* iree_hip_select_normal_stream_queue(
+    iree_hal_streaming_context_t* context) {
+  const iree_hal_queue_family_t* family = iree_hal_queue_family(context->queue);
+  const iree_hal_queue_family_spec_t* spec = iree_hal_queue_family_spec(family);
+  if (!spec || spec->provisioned_queue_count <= 1) {
+    return context->queue;
+  }
+  const iree_hal_queue_family_ordinal_t family_ordinal =
+      iree_hal_queue_family_ordinal(family);
+  const iree_hal_queue_priority_t priority =
+      iree_hal_queue_priority(context->queue);
+  const iree_hal_queue_placement_t placement =
+      iree_hal_queue_placement(context->queue);
+  const iree_hal_queue_feature_flags_t features =
+      iree_hal_queue_features(context->queue);
+  const uint32_t step = iree_atomic_fetch_add(
+      &context->next_stream_queue_ordinal, 1, iree_memory_order_relaxed);
+  for (uint32_t attempt = 0; attempt < spec->provisioned_queue_count;
+       ++attempt) {
+    const uint32_t ordinal =
+        (1u + step + attempt) % (uint32_t)spec->provisioned_queue_count;
+    iree_hal_queue_t* candidate =
+        iree_hal_device_queue(context->device, family_ordinal, ordinal);
+    if (candidate && iree_hal_queue_priority(candidate) == priority &&
+        iree_hal_queue_placement(candidate) == placement &&
+        iree_hal_queue_features(candidate) == features) {
+      return candidate;
+    }
+  }
+  return context->queue;
+}
+
 HIPAPI hipError_t hipStreamCreate(hipStream_t* stream) {
   HIP_API_BEGIN();
   HIP_DEBUG_LOG("[HIP_API] hipStreamCreate(stream=%p)\n", (void*)stream);
@@ -11968,9 +12041,20 @@ HIPAPI hipError_t hipStreamCreate(hipStream_t* stream) {
     HIP_RETURN_ERROR(init_result);
   }
 
+  iree_hal_queue_t* acquired_queue =
+      iree_hip_try_acquire_exclusive_stream_queue(
+          context, IREE_HAL_QUEUE_PRIORITY_NORMAL);
+  iree_hal_queue_t* queue = acquired_queue
+                                ? acquired_queue
+                                : iree_hip_select_normal_stream_queue(context);
   iree_status_t status = iree_hip_stream_create(
-      context, context->queue, hipStreamDefault,
+      context, queue, hipStreamDefault,
       /*priority=*/0, iree_hal_semaphore_list_empty(), stream);
+  if (iree_status_is_ok(status) && acquired_queue && *stream &&
+      (*stream)->stream) {
+    (*stream)->stream->owns_exclusive_queue = true;
+  }
+  iree_hal_queue_release(acquired_queue);
 
   hipError_t result = iree_status_to_hip_result(status);
   IREE_TRACE_ZONE_END(z0);
@@ -12037,9 +12121,20 @@ HIPAPI hipError_t hipStreamCreateWithFlags(hipStream_t* stream,
     HIP_RETURN_ERROR(init_result);
   }
 
+  iree_hal_queue_t* acquired_queue =
+      iree_hip_try_acquire_exclusive_stream_queue(
+          context, IREE_HAL_QUEUE_PRIORITY_NORMAL);
+  iree_hal_queue_t* queue = acquired_queue
+                                ? acquired_queue
+                                : iree_hip_select_normal_stream_queue(context);
   iree_status_t status = iree_hip_stream_create(
-      context, context->queue, flags,
+      context, queue, flags,
       /*priority=*/0, iree_hal_semaphore_list_empty(), stream);
+  if (iree_status_is_ok(status) && acquired_queue && *stream &&
+      (*stream)->stream) {
+    (*stream)->stream->owns_exclusive_queue = true;
+  }
+  iree_hal_queue_release(acquired_queue);
 
   hipError_t result = iree_status_to_hip_result(status);
   IREE_TRACE_ZONE_END(z0);
@@ -12116,7 +12211,7 @@ HIPAPI hipError_t hipStreamCreateWithPriority(hipStream_t* stream,
       iree_hip_queue_family_select_priority(
           iree_hal_queue_family(context->queue), priority, &hip_priority);
   iree_hal_queue_t* acquired_queue = NULL;
-  iree_hal_queue_t* queue = context->queue;
+  iree_hal_queue_t* queue = NULL;
   iree_status_t status = iree_ok_status();
   if (queue_priority != IREE_HAL_QUEUE_PRIORITY_NORMAL) {
     iree_hal_queue_params_t queue_params;
@@ -12128,10 +12223,19 @@ HIPAPI hipError_t hipStreamCreateWithPriority(hipStream_t* stream,
     status = iree_hal_queue_acquire(iree_hal_queue_family(context->queue),
                                     &queue_params, &acquired_queue);
     queue = acquired_queue;
+  } else {
+    acquired_queue = iree_hip_try_acquire_exclusive_stream_queue(
+        context, IREE_HAL_QUEUE_PRIORITY_NORMAL);
+    queue = acquired_queue ? acquired_queue
+                           : iree_hip_select_normal_stream_queue(context);
   }
   if (iree_status_is_ok(status)) {
     status = iree_hip_stream_create(context, queue, flags, hip_priority,
                                     iree_hal_semaphore_list_empty(), stream);
+    if (iree_status_is_ok(status) && acquired_queue && *stream &&
+        (*stream)->stream) {
+      (*stream)->stream->owns_exclusive_queue = true;
+    }
   }
   iree_hal_queue_release(acquired_queue);
 
@@ -23102,85 +23206,24 @@ hipGraphExecKernelNodeSetParams(hipGraphExec_t graphExec, hipGraphNode_t node,
     iree_hal_streaming_graph_exec_release(exec);
     HIP_RETURN_ERROR(hipErrorInvalidValue);
   }
-  iree_hal_streaming_graph_kernel_node_attrs_t old_attrs =
-      (*iree_hal_streaming_graph_node_kernel(stream_node));
-  // Hold the old module independently while the common setter transfers the
-  // node's ownership to the candidate module. On restore this retained
-  // reference becomes the node's ownership again.
-  iree_hal_streaming_module_retain(old_attrs.module);
-  iree_allocator_t host_allocator = stream_node->graph->host_allocator;
-  void* old_constants = NULL;
-  iree_hal_buffer_ref_t* old_bindings = NULL;
-  iree_host_size_t old_bindings_size = 0;
-  if (old_attrs.constants_capacity > 0 &&
-      old_attrs.command.dispatch.constants.data) {
-    iree_status_t status = iree_allocator_malloc(
-        host_allocator, old_attrs.constants_capacity, &old_constants);
-    if (!iree_status_is_ok(status)) {
-      iree_status_ignore(status);
-      iree_hal_streaming_module_release(old_attrs.module);
-      iree_hal_streaming_graph_exec_end_edit(exec, &edit);
-      iree_hal_streaming_graph_exec_release(exec);
-      HIP_RETURN_ERROR(hipErrorOutOfMemory);
-    }
-    memcpy(old_constants, old_attrs.command.dispatch.constants.data,
-           old_attrs.constants_capacity);
-  }
-  if (old_attrs.binding_capacity > 0 &&
-      old_attrs.command.dispatch.bindings.values) {
-    if (IREE_UNLIKELY(!iree_host_size_checked_mul(
-            old_attrs.binding_capacity,
-            sizeof(*old_attrs.command.dispatch.bindings.values),
-            &old_bindings_size))) {
-      iree_allocator_free(host_allocator, old_constants);
-      iree_hal_streaming_module_release(old_attrs.module);
-      iree_hal_streaming_graph_exec_end_edit(exec, &edit);
-      iree_hal_streaming_graph_exec_release(exec);
-      HIP_RETURN_ERROR(hipErrorOutOfMemory);
-    }
-    iree_status_t status = iree_allocator_malloc(
-        host_allocator, old_bindings_size, (void**)&old_bindings);
-    if (!iree_status_is_ok(status)) {
-      iree_status_ignore(status);
-      iree_allocator_free(host_allocator, old_constants);
-      iree_hal_streaming_module_release(old_attrs.module);
-      iree_hal_streaming_graph_exec_end_edit(exec, &edit);
-      iree_hal_streaming_graph_exec_release(exec);
-      HIP_RETURN_ERROR(hipErrorOutOfMemory);
-    }
-    memcpy(old_bindings, old_attrs.command.dispatch.bindings.values,
-           old_bindings_size);
-  }
+  const iree_hal_streaming_graph_kernel_node_attrs_t* current_attrs =
+      iree_hal_streaming_graph_node_kernel(stream_node);
+  const hrx_command_dispatch_t old_dispatch = current_attrs->command.dispatch;
+  const iree_hal_dispatch_config_t old_config =
+      hrx_command_dispatch_config(&current_attrs->command.dispatch);
+  const bool old_cooperative = current_attrs->cooperative;
 
   result =
       hipGraphKernelNodeSetParams((hipGraphNode_t)stream_node, pNodeParams);
-  if (result != hipSuccess) {
-    iree_allocator_free(host_allocator, old_bindings);
-    iree_allocator_free(host_allocator, old_constants);
-    iree_hal_streaming_module_release(old_attrs.module);
-    iree_hal_streaming_graph_exec_end_edit(exec, &edit);
-    iree_hal_streaming_graph_exec_release(exec);
-    HIP_RETURN_ERROR(result);
-  }
-  result = iree_hip_graph_exec_rebuild(exec, &edit);
-  if (result != hipSuccess) {
-    iree_hal_streaming_module_t* replacement_module =
-        iree_hal_streaming_graph_node_kernel(stream_node)->module;
-    (*iree_hal_streaming_graph_node_kernel(stream_node)) = old_attrs;
-    if (old_constants) {
-      memcpy((void*)old_attrs.command.dispatch.constants.data, old_constants,
-             old_attrs.constants_capacity);
+  if (result == hipSuccess) {
+    iree_status_t update_status =
+        iree_hal_streaming_graph_exec_update_kernel_node_locked(
+            exec, stream_node, &old_dispatch, old_config, old_cooperative);
+    if (!iree_status_is_ok(update_status)) {
+      result =
+          iree_status_to_fixed_hip_result(update_status, hipErrorInvalidValue);
     }
-    if (old_bindings) {
-      memcpy((void*)old_attrs.command.dispatch.bindings.values, old_bindings,
-             old_bindings_size);
-    }
-    iree_hal_streaming_module_release(replacement_module);
-  } else {
-    iree_hal_streaming_module_release(old_attrs.module);
   }
-  iree_allocator_free(host_allocator, old_bindings);
-  iree_allocator_free(host_allocator, old_constants);
   iree_hal_streaming_graph_exec_end_edit(exec, &edit);
   iree_hal_streaming_graph_exec_release(exec);
   HIP_RETURN_ERROR(result);

@@ -153,13 +153,16 @@ static iree_status_t hrx_command_record_fill(
 static iree_status_t hrx_graph_record_commands(
     const hrx_graph_schedule_t* schedule, uint32_t node_start_index,
     uint32_t node_count, uint8_t stream_index,
+    const hrx_graph_kernarg_slot_t* kernarg_slots,
     const iree_hal_barrier_t* dependency_barrier,
     iree_hal_command_buffer_t* command_buffer) {
   iree_status_t status = iree_ok_status();
   for (uint32_t i = 0; iree_status_is_ok(status) && i < node_count; ++i) {
     const uint32_t index = schedule->order[node_start_index + i];
     const uint8_t flags = schedule->flags[index];
-    if ((flags >> HRX_GRAPH_ANALYSIS_NODE_STREAM_SHIFT) != stream_index) {
+    if ((flags & HRX_GRAPH_ANALYSIS_NODE_KIND_MASK) ==
+            HRX_GRAPH_ANALYSIS_NODE_EMPTY ||
+        (flags >> HRX_GRAPH_ANALYSIS_NODE_STREAM_SHIFT) != stream_index) {
       continue;
     }
     if (flags & HRX_GRAPH_ANALYSIS_NODE_BARRIER_BEFORE) {
@@ -173,11 +176,31 @@ static iree_status_t hrx_graph_record_commands(
     switch (command->kind) {
       case HRX_COMMAND_DISPATCH: {
         const hrx_command_dispatch_t* dispatch = (const void*)command;
-        status = iree_hal_command_buffer_dispatch(
-            command_buffer, dispatch->executable,
-            iree_hal_executable_function_from_index(dispatch->export_ordinal),
-            hrx_command_dispatch_config(dispatch), dispatch->constants,
-            dispatch->bindings, dispatch->flags);
+        if (kernarg_slots && kernarg_slots[index].byte_length > 0) {
+          const iree_hal_buffer_ref_t arg_ref =
+              iree_hal_make_indirect_buffer_ref(
+                  /*buffer_slot=*/0, kernarg_slots[index].offset,
+                  kernarg_slots[index].byte_length);
+          const iree_hal_dispatch_flags_t indirect_flags =
+              (dispatch->flags &
+               ~IREE_HAL_DISPATCH_FLAG_CUSTOM_DIRECT_ARGUMENTS) |
+              IREE_HAL_DISPATCH_FLAG_DYNAMIC_INDIRECT_ARGUMENTS;
+          const iree_hal_buffer_ref_list_t arg_bindings = {
+              .count = 1,
+              .values = &arg_ref,
+          };
+          status = iree_hal_command_buffer_dispatch(
+              command_buffer, dispatch->executable,
+              iree_hal_executable_function_from_index(dispatch->export_ordinal),
+              hrx_command_dispatch_config(dispatch),
+              iree_const_byte_span_empty(), arg_bindings, indirect_flags);
+        } else {
+          status = iree_hal_command_buffer_dispatch(
+              command_buffer, dispatch->executable,
+              iree_hal_executable_function_from_index(dispatch->export_ordinal),
+              hrx_command_dispatch_config(dispatch), dispatch->constants,
+              dispatch->bindings, dispatch->flags);
+        }
         break;
       }
       case HRX_COMMAND_COPY: {
@@ -204,9 +227,10 @@ static iree_status_t hrx_graph_record_commands(
   return status;
 }
 
-iree_status_t hrx_graph_record_partition(
+iree_status_t hrx_graph_record_partition_with_kernargs(
     const hrx_graph_schedule_t* schedule,
     const hrx_graph_partition_t* partition, uint8_t stream_id,
+    const hrx_graph_kernarg_slot_t* kernarg_slots,
     iree_hal_command_buffer_t* command_buffer) {
   IREE_TRACE_ZONE_BEGIN(z0);
 
@@ -214,12 +238,37 @@ iree_status_t hrx_graph_record_partition(
       z0, iree_hal_command_buffer_begin(command_buffer));
 
   // Queue waits order external producers; this partition has no local work
-  // to drain at entry. Payload acquisition remains an explicit dependency.
-  const iree_hal_barrier_t acquire_barrier = {
-      .source_stage_mask = IREE_HAL_EXECUTION_STAGE_COMMAND_ISSUE,
-      .target_stage_mask = IREE_HAL_EXECUTION_STAGE_COMMAND_ISSUE,
-      .flags = IREE_HAL_BARRIER_FLAG_ACQUIRE_SYSTEM_SCOPE,
+  // to drain at entry. Use device (L2/agent) scope between consecutive GPU
+  // recordable partitions and system scope at graph / isolated boundaries.
+  const ptrdiff_t partition_offset = partition - schedule->partitions;
+  const bool prev_is_recordable =
+      schedule->partitions && partition_offset > 0 &&
+      (uint32_t)partition_offset < schedule->partition_count &&
+      schedule->partitions[partition_offset - 1].command_mask != 0;
+  const bool next_is_recordable =
+      schedule->partitions && partition_offset >= 0 &&
+      (uint32_t)(partition_offset + 1) < schedule->partition_count &&
+      schedule->partitions[partition_offset + 1].command_mask != 0;
+  const iree_hal_memory_barrier_t device_acquire_mem = {
+      .target_scope = IREE_HAL_ACCESS_SCOPE_CONSTANT_READ |
+                      IREE_HAL_ACCESS_SCOPE_DISPATCH_READ |
+                      IREE_HAL_ACCESS_SCOPE_DISPATCH_WRITE |
+                      IREE_HAL_ACCESS_SCOPE_TRANSFER_READ |
+                      IREE_HAL_ACCESS_SCOPE_TRANSFER_WRITE,
   };
+  const iree_hal_barrier_t acquire_barrier =
+      prev_is_recordable
+          ? (iree_hal_barrier_t){
+                .source_stage_mask = IREE_HAL_EXECUTION_STAGE_COMMAND_ISSUE,
+                .target_stage_mask = IREE_HAL_EXECUTION_STAGE_COMMAND_ISSUE,
+                .memory_barrier_count = 1,
+                .memory_barriers = &device_acquire_mem,
+            }
+          : (iree_hal_barrier_t){
+                .source_stage_mask = IREE_HAL_EXECUTION_STAGE_COMMAND_ISSUE,
+                .target_stage_mask = IREE_HAL_EXECUTION_STAGE_COMMAND_ISSUE,
+                .flags = IREE_HAL_BARRIER_FLAG_ACQUIRE_SYSTEM_SCOPE,
+            };
   IREE_RETURN_AND_END_ZONE_IF_ERROR(
       z0, iree_hal_command_buffer_barrier(command_buffer, &acquire_barrier));
 
@@ -263,13 +312,23 @@ iree_status_t hrx_graph_record_partition(
   };
   iree_status_t status = hrx_graph_record_commands(
       schedule, partition->start_index, partition->count, stream_id,
-      &execution_barrier, command_buffer);
+      kernarg_slots, &execution_barrier, command_buffer);
 
   if (iree_status_is_ok(status)) {
-    const iree_hal_barrier_t release_barrier = {
-        .source_stage_mask = IREE_HAL_EXECUTION_STAGE_COMMAND_RETIRE,
-        .flags = IREE_HAL_BARRIER_FLAG_RELEASE_SYSTEM_SCOPE,
+    const iree_hal_memory_barrier_t device_release_mem = {
+        .source_scope = device_access,
     };
+    const iree_hal_barrier_t release_barrier =
+        next_is_recordable
+            ? (iree_hal_barrier_t){
+                  .source_stage_mask = IREE_HAL_EXECUTION_STAGE_COMMAND_RETIRE,
+                  .memory_barrier_count = 1,
+                  .memory_barriers = &device_release_mem,
+              }
+            : (iree_hal_barrier_t){
+                  .source_stage_mask = IREE_HAL_EXECUTION_STAGE_COMMAND_RETIRE,
+                  .flags = IREE_HAL_BARRIER_FLAG_RELEASE_SYSTEM_SCOPE,
+              };
     status = iree_hal_command_buffer_barrier(command_buffer, &release_barrier);
   }
   if (iree_status_is_ok(status)) {
@@ -281,4 +340,12 @@ iree_status_t hrx_graph_record_partition(
 
   IREE_TRACE_ZONE_END(z0);
   return status;
+}
+
+iree_status_t hrx_graph_record_partition(
+    const hrx_graph_schedule_t* schedule,
+    const hrx_graph_partition_t* partition, uint8_t stream_id,
+    iree_hal_command_buffer_t* command_buffer) {
+  return hrx_graph_record_partition_with_kernargs(
+      schedule, partition, stream_id, /*kernarg_slots=*/NULL, command_buffer);
 }

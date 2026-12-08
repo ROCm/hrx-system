@@ -249,7 +249,7 @@ void iree_hal_amd_gpu_device_options_initialize(
       .code_publication_timeout_ms = 60000,
       .failure_timeout_ms = 30000,
       .queue = {.ring_byte_length = 0,
-                .retirement_capacity = 256,
+                .retirement_capacity = 2048,
                 .argument_capacity = 65536,
                 .capture_block_size = 1024,
                 .capture_block_count = 64},

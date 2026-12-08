@@ -1402,13 +1402,18 @@ iree_status_t iree_hal_streaming_graph_set_kernel_node_params(
                             "graph kernel parameter storage overflow");
   }
 
-  // Graph parameter updates are cold operations. Keep the replacement image in
-  // temporary host storage so a failed update cannot partially change the node
-  // or consume unbounded stack space for a large reflected binding list.
-  uint8_t* temporary_storage = NULL;
-  IREE_RETURN_IF_ERROR(iree_allocator_malloc(node->graph->host_allocator,
-                                             temporary_storage_size,
-                                             (void**)&temporary_storage));
+  // Keep the replacement image in temporary storage so a failed update cannot
+  // partially change the node. Use inline stack storage for ordinary kernels
+  // and heap storage only for oversized argument/binding lists.
+  iree_alignas(iree_max_align_t) uint8_t inline_storage[512];
+  uint8_t* heap_storage = NULL;
+  uint8_t* temporary_storage = inline_storage;
+  if (temporary_storage_size > sizeof(inline_storage)) {
+    IREE_RETURN_IF_ERROR(iree_allocator_malloc(node->graph->host_allocator,
+                                               temporary_storage_size,
+                                               (void**)&heap_storage));
+    temporary_storage = heap_storage;
+  }
   uint8_t* temporary_constants = temporary_storage;
   iree_hal_buffer_ref_t* temporary_binding_values =
       attrs->binding_capacity
@@ -1484,7 +1489,9 @@ iree_status_t iree_hal_streaming_graph_set_kernel_node_params(
     }
   }
   if (!iree_status_is_ok(unpack_status)) {
-    iree_allocator_free(node->graph->host_allocator, temporary_storage);
+    if (heap_storage) {
+      iree_allocator_free(node->graph->host_allocator, heap_storage);
+    }
     return unpack_status;
   }
 
@@ -1524,7 +1531,9 @@ iree_status_t iree_hal_streaming_graph_set_kernel_node_params(
   };
   iree_hal_streaming_graph_resolve_dispatch_flags(attrs);
   iree_hal_streaming_module_release(previous_module);
-  iree_allocator_free(node->graph->host_allocator, temporary_storage);
+  if (heap_storage) {
+    iree_allocator_free(node->graph->host_allocator, heap_storage);
+  }
   return iree_ok_status();
 }
 

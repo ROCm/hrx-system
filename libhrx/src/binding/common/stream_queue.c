@@ -855,8 +855,9 @@ iree_status_t iree_hal_streaming_submission_prepare_locked(
       .payload_values = out_submission->signal_values,
   };
   if (!stream->value_wait_lane &&
-      !iree_any_bit_set(flags,
-                        IREE_HAL_STREAMING_SUBMISSION_FLAG_INDEPENDENT)) {
+      (!iree_any_bit_set(flags,
+                         IREE_HAL_STREAMING_SUBMISSION_FLAG_INDEPENDENT) ||
+       stream->owns_exclusive_queue)) {
     return iree_ok_status();
   }
 

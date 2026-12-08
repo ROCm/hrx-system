@@ -1893,4 +1893,119 @@ TEST_F(GraphExecTest,
   EXPECT_EQ(initial_timeline_value, final_timeline_value);
 }
 
+TEST_F(GraphExecTest, OneDimensionalFillAndCopyUpdateAllowsLengthChanges) {
+  constexpr size_t kCapacity = 64;
+  iree_hal_streaming_buffer_t* src = nullptr;
+  iree_hal_streaming_buffer_t* dst = nullptr;
+  iree_hal_streaming_graph_t* original = nullptr;
+  iree_hal_streaming_graph_t* replacement = nullptr;
+  iree_hal_streaming_graph_exec_t* executable = nullptr;
+  ScopeExit release_handles([&] {
+    IREE_EXPECT_OK(iree_hal_streaming_stream_synchronize(stream_));
+    iree_hal_streaming_graph_exec_release(executable);
+    iree_hal_streaming_graph_release(replacement);
+    iree_hal_streaming_graph_release(original);
+    iree_hal_streaming_memory_release_wrapped_buffer(dst);
+    iree_hal_streaming_memory_release_wrapped_buffer(src);
+  });
+  IREE_ASSERT_OK(iree_hal_streaming_memory_allocate_host_staging(
+      context_, kCapacity, &src));
+  IREE_ASSERT_OK(iree_hal_streaming_memory_allocate_host_staging(
+      context_, kCapacity, &dst));
+
+  IREE_ASSERT_OK(iree_hal_streaming_graph_create(
+      context_, IREE_HAL_STREAMING_GRAPH_FLAG_NONE, iree_allocator_system(),
+      &original));
+  iree_hal_streaming_graph_node_t* fill_node = nullptr;
+  IREE_ASSERT_OK(iree_hal_streaming_graph_add_fill_ptr_node(
+      original, nullptr, 0, src->device_ptr, 0x33u, 1, 16, &fill_node));
+  IREE_ASSERT_OK(iree_hal_streaming_graph_add_copy_ptr_node(
+      original, &fill_node, 1, dst->device_ptr, src->device_ptr, 16, nullptr));
+  IREE_ASSERT_OK(iree_hal_streaming_graph_instantiate(
+      original, IREE_HAL_STREAMING_GRAPH_INSTANTIATE_FLAG_NONE, &executable));
+
+  memset(src->host_ptr, 0, kCapacity);
+  memset(dst->host_ptr, 0, kCapacity);
+  iree_hal_streaming_graph_exec_launch_result_t launch_result;
+  IREE_ASSERT_OK(iree_hal_streaming_graph_exec_launch(executable, stream_,
+                                                      &launch_result));
+  IREE_ASSERT_OK(iree_hal_streaming_stream_synchronize(stream_));
+  const auto* dst_bytes = static_cast<const uint8_t*>(dst->host_ptr);
+  for (size_t i = 0; i < 16; ++i) {
+    EXPECT_EQ(dst_bytes[i], 0x33u);
+  }
+  EXPECT_EQ(dst_bytes[16], 0u);
+
+  // Update both 1D fill and 1D copy to a larger byte length and new pattern.
+  IREE_ASSERT_OK(iree_hal_streaming_graph_create(
+      context_, IREE_HAL_STREAMING_GRAPH_FLAG_NONE, iree_allocator_system(),
+      &replacement));
+  iree_hal_streaming_graph_node_t* updated_fill = nullptr;
+  IREE_ASSERT_OK(iree_hal_streaming_graph_add_fill_ptr_node(
+      replacement, nullptr, 0, src->device_ptr, 0x77u, 1, 48, &updated_fill));
+  IREE_ASSERT_OK(iree_hal_streaming_graph_add_copy_ptr_node(
+      replacement, &updated_fill, 1, dst->device_ptr, src->device_ptr, 48,
+      nullptr));
+
+  iree_hal_streaming_graph_node_t* error_node = nullptr;
+  iree_hal_streaming_graph_exec_update_result_t update_result =
+      IREE_HAL_STREAMING_GRAPH_EXEC_UPDATE_ERROR;
+  IREE_ASSERT_OK(iree_hal_streaming_graph_exec_update(
+      executable, replacement, &error_node, &update_result));
+  EXPECT_EQ(update_result, IREE_HAL_STREAMING_GRAPH_EXEC_UPDATE_SUCCESS);
+  EXPECT_EQ(error_node, nullptr);
+
+  memset(src->host_ptr, 0, kCapacity);
+  memset(dst->host_ptr, 0, kCapacity);
+  IREE_ASSERT_OK(iree_hal_streaming_graph_exec_launch(executable, stream_,
+                                                      &launch_result));
+  IREE_ASSERT_OK(iree_hal_streaming_stream_synchronize(stream_));
+  for (size_t i = 0; i < 48; ++i) {
+    EXPECT_EQ(dst_bytes[i], 0x77u);
+  }
+  EXPECT_EQ(dst_bytes[48], 0u);
+}
+
+TEST_F(GraphExecTest, NoOpGraphUpdatePreservesImmutableRecording) {
+  constexpr size_t kSize = 32;
+  iree_hal_streaming_buffer_t* storage = nullptr;
+  iree_hal_streaming_graph_t* graph = nullptr;
+  iree_hal_streaming_graph_exec_t* executable = nullptr;
+  ScopeExit release_handles([&] {
+    IREE_EXPECT_OK(iree_hal_streaming_stream_synchronize(stream_));
+    iree_hal_streaming_graph_exec_release(executable);
+    iree_hal_streaming_graph_release(graph);
+    iree_hal_streaming_memory_release_wrapped_buffer(storage);
+  });
+  IREE_ASSERT_OK(iree_hal_streaming_memory_allocate_host_staging(
+      context_, kSize, &storage));
+  IREE_ASSERT_OK(iree_hal_streaming_graph_create(
+      context_, IREE_HAL_STREAMING_GRAPH_FLAG_NONE, iree_allocator_system(),
+      &graph));
+  IREE_ASSERT_OK(iree_hal_streaming_graph_add_fill_ptr_node(
+      graph, nullptr, 0, storage->device_ptr, 0x5au, 1, kSize, nullptr));
+  IREE_ASSERT_OK(iree_hal_streaming_graph_instantiate(
+      graph, IREE_HAL_STREAMING_GRAPH_INSTANTIATE_FLAG_NONE, &executable));
+
+  // No-op update with identical topology and parameters must succeed without
+  // invalidating or corrupting the immutable recording.
+  iree_hal_streaming_graph_node_t* error_node = nullptr;
+  iree_hal_streaming_graph_exec_update_result_t update_result =
+      IREE_HAL_STREAMING_GRAPH_EXEC_UPDATE_ERROR;
+  IREE_ASSERT_OK(iree_hal_streaming_graph_exec_update(
+      executable, graph, &error_node, &update_result));
+  EXPECT_EQ(update_result, IREE_HAL_STREAMING_GRAPH_EXEC_UPDATE_SUCCESS);
+  EXPECT_EQ(error_node, nullptr);
+
+  memset(storage->host_ptr, 0, kSize);
+  iree_hal_streaming_graph_exec_launch_result_t launch_result;
+  IREE_ASSERT_OK(iree_hal_streaming_graph_exec_launch(executable, stream_,
+                                                      &launch_result));
+  IREE_ASSERT_OK(iree_hal_streaming_stream_synchronize(stream_));
+  const auto* bytes = static_cast<const uint8_t*>(storage->host_ptr);
+  for (size_t i = 0; i < kSize; ++i) {
+    EXPECT_EQ(bytes[i], 0x5au);
+  }
+}
+
 }  // namespace

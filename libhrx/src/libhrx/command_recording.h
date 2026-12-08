@@ -188,6 +188,17 @@ iree_status_t hrx_command_record_atomics(
     iree_hal_execution_stage_t source_stage,
     iree_hal_execution_stage_t target_stage);
 
+// Per-schedule-node indirect kernarg slot within binding-table slot 0.
+// When |byte_length| is nonzero, dispatch recording binds slot 0 at |offset|
+// with IREE_HAL_DISPATCH_FLAG_DYNAMIC_INDIRECT_ARGUMENTS instead of baking
+// direct constant bytes into the command buffer.
+typedef struct hrx_graph_kernarg_slot_t {
+  // Byte offset within binding-table slot 0.
+  uint32_t offset;
+  // Byte length of the native indirect argument block, or 0 for direct args.
+  uint32_t byte_length;
+} hrx_graph_kernarg_slot_t;
+
 // Records one scheduled workstream as a complete command buffer. The source
 // table contains resolved commands for recordable nodes and opaque frontend
 // payloads otherwise. System-scope entry/exit barriers publish payloads across
@@ -197,6 +208,14 @@ iree_status_t hrx_command_record_atomics(
 iree_status_t hrx_graph_record_partition(
     const hrx_graph_schedule_t* schedule,
     const hrx_graph_partition_t* partition, uint8_t stream_index,
+    iree_hal_command_buffer_t* command_buffer);
+
+// Variant of hrx_graph_record_partition accepting an optional per-node table of
+// indirect kernarg slots indexed by schedule node index.
+iree_status_t hrx_graph_record_partition_with_kernargs(
+    const hrx_graph_schedule_t* schedule,
+    const hrx_graph_partition_t* partition, uint8_t stream_index,
+    const hrx_graph_kernarg_slot_t* kernarg_slots,
     iree_hal_command_buffer_t* command_buffer);
 
 #ifdef __cplusplus

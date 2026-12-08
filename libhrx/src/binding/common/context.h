@@ -198,6 +198,10 @@ struct iree_hal_streaming_context_t {
   // Dedicated mutex for stream list access.
   iree_slim_mutex_t stream_list_mutex;
 
+  // Round-robin counter for distributing explicit normal-priority streams
+  // across the device's provisioned compute queues.
+  iree_atomic_uint32_t next_stream_queue_ordinal;
+
   // Timeline covering context-wide event records submitted on behalf of this
   // context and every binding scheduling domain layered over it.
   iree_hal_streaming_operation_timeline_t event_record_timeline;
@@ -214,6 +218,14 @@ struct iree_hal_streaming_context_t {
   // Guards construction and borrowing of |transfer_queue|. Native acquisition
   // happens outside stream locks; execution callbacks never take this mutex.
   iree_slim_mutex_t transfer_queue_mutex;
+
+  // Lazily acquired helper queues for concurrent graph workstreams matching
+  // non-default launch queue priorities (e.g. high-priority streams so peer
+  // workstreams are not starved by hardware scheduling). Owned until context
+  // teardown and guarded by |graph_workstream_queue_mutex|.
+  iree_hal_queue_t* graph_workstream_queues[16];
+  uint32_t graph_workstream_queue_count;
+  iree_slim_mutex_t graph_workstream_queue_mutex;
 
   // Global context list node pointers for cleanup tracking.
   // These are used to link all contexts in a global list for proper cleanup.
