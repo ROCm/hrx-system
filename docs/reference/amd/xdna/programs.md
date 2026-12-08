@@ -106,6 +106,57 @@ the activated device and assigned partition. Native discovery supplies that
 admission information; it does not require recompiling every image or baking a
 single PCI revision into the compute program.
 
+## Timing AIE4 core instructions
+
+Instructions in one packet issue together. Each instruction's *itinerary*
+specifies when it reads and writes its operands, which values it can
+forward, and which pipeline resources it occupies. Register accesses use
+cycle offsets from issue. Offset zero means an access in the issue cycle.
+
+Without forwarding, the first read of a new value must occur at least one
+cycle after its write. For a producer P and a consumer C this gives
+`issue(C) − issue(P) ≥ write_offset(P) − read_offset(C) + 1`.
+For example, [`movx`][aie4-index-move] writes an index at offset 1 and
+[`addm`][aie4-index-add] reads and updates it at offset 0. The update can
+issue two cycles after the move. Successive updates need only one cycle
+between them. [Dependency and forwarding rules][aie4-deps]
+
+### An early issue and a late read
+
+Consider the right operand of an 8×8 signed matrix multiply. The table
+follows that operand from the load to the matrix unit in dataflow order.
+Cycles are counted from the start of the worker.
+
+| Instruction | Issue cycle | Read | Write |
+| --- | ---: | --- | --- |
+| [`vldb`][aie4-vector-load] | 1 | Pointer at 2 | `x0` at 6 |
+| [`vmov.8x8 za, x0`][aie4-matrix-stage] | 6 | `x0` at 7 | `za` at 9 |
+| [`vmov zb, za`][aie4-matrix-swap] | 3 | `za` at 10 | `zb` at 10 |
+| [`mmac.i`][aie4-matrix-timing] | 9 | `zb` at 11 | Accumulator at 13 |
+
+The swap issues three cycles before the instruction that supplies its
+input. Its read occurs seven cycles after issue, so it still consumes the
+new value. Meanwhile a second `vldb`, issued at cycle 4, can write the
+left operand to `x0` at cycle 9. The old value has already been read at
+cycle 7, and `mmac.i` reads the new one at cycle 10.
+
+### Register banks and issue conflicts
+
+The physical source and destination accumulators select one of four
+[itineraries for the direct integer multiply][aie4-matrix-banks]. Consider
+a multiply using `dma0` and a store of `cmal1`, the low half of a
+different accumulator. A store issued three cycles after the multiply
+would contend for the bank 0 read-address port. A store of `cmbl1` uses
+bank 1 and avoids that conflict. A store of the multiply's own result
+also has a data dependency and must wait at least four issue cycles.
+[Accumulator stores][aie4-store-timing]
+
+Other register choices can change forwarding. For example, a
+[1024-bit move][aie4-vector-move] can forward from a vector source when
+the corresponding FIFO source has no such path. Final packet formation
+uses the itinerary selected by the assigned registers to check both operand
+dependencies and shared resources. [Itinerary selection][aie4-selection]
+
 ## Preparing a finite workload
 
 For a workload that returns after its last output transfer, the complete flow
@@ -262,6 +313,17 @@ surfaces. A configuration helper is evidence for the register sequence it
 produces; a driver caller is evidence for when that sequence can execute and
 which resources remain owned around it.
 
+[aie4-index-move]: https://github.com/Xilinx/llvm-aie/blob/92ac8eebf63aef08ef055b0a309cba7dbf4a8a64/llvm/lib/Target/AIE/aie4/AIE4GenSchedule.td#L13173
+[aie4-index-add]: https://github.com/Xilinx/llvm-aie/blob/92ac8eebf63aef08ef055b0a309cba7dbf4a8a64/llvm/lib/Target/AIE/aie4/AIE4GenSchedule.td#L11630
+[aie4-deps]: https://github.com/Xilinx/llvm-aie/blob/92ac8eebf63aef08ef055b0a309cba7dbf4a8a64/llvm/lib/Target/AIE/AIEBaseInstrInfo.cpp#L975-L1089
+[aie4-vector-load]: https://github.com/Xilinx/llvm-aie/blob/92ac8eebf63aef08ef055b0a309cba7dbf4a8a64/llvm/lib/Target/AIE/aie4/AIE4GenSchedule.td#L19610
+[aie4-matrix-stage]: https://github.com/Xilinx/llvm-aie/blob/92ac8eebf63aef08ef055b0a309cba7dbf4a8a64/llvm/lib/Target/AIE/aie4/AIE4GenSchedule.td#L21154
+[aie4-matrix-swap]: https://github.com/Xilinx/llvm-aie/blob/92ac8eebf63aef08ef055b0a309cba7dbf4a8a64/llvm/lib/Target/AIE/aie4/AIE4GenSchedule.td#L24514
+[aie4-matrix-timing]: https://github.com/Xilinx/llvm-aie/blob/92ac8eebf63aef08ef055b0a309cba7dbf4a8a64/llvm/lib/Target/AIE/aie4/AIE4GenSchedule.td#L12877-L12886
+[aie4-matrix-banks]: https://github.com/Xilinx/llvm-aie/blob/92ac8eebf63aef08ef055b0a309cba7dbf4a8a64/llvm/lib/Target/AIE/aie4/AIE4GenInstrInfo.td#L2432-L2443
+[aie4-store-timing]: https://github.com/Xilinx/llvm-aie/blob/92ac8eebf63aef08ef055b0a309cba7dbf4a8a64/llvm/lib/Target/AIE/aie4/AIE4GenSchedule.td#L28863-L28872
+[aie4-vector-move]: https://github.com/Xilinx/llvm-aie/blob/92ac8eebf63aef08ef055b0a309cba7dbf4a8a64/llvm/lib/Target/AIE/aie4/AIE4GenSchedule.td#L22546-L22552
+[aie4-selection]: https://github.com/Xilinx/llvm-aie/blob/92ac8eebf63aef08ef055b0a309cba7dbf4a8a64/llvm/lib/Target/AIE/AIEBaseInstrInfo.cpp#L1395-L1504
 [assemblers]: https://github.com/Xilinx/aiebu/blob/e82e28cbb237dcfd6c3029d85dc604515367ee24/src/cpp/assembler/aiebu_assembler.cpp#L65-L109
 [aie4-assembler]: https://github.com/Xilinx/aiebu/blob/e82e28cbb237dcfd6c3029d85dc604515367ee24/src/cpp/assembler/aiebu_assembler.cpp#L100-L109
 [elf-identities]: https://github.com/Xilinx/aiebu/blob/e82e28cbb237dcfd6c3029d85dc604515367ee24/src/cpp/elf/aie_elf_constants.h#L11-L29
