@@ -89,6 +89,23 @@ class BundleFormatEncoding:
     fixed_value: int
     fields: tuple[BundleFieldEncoding, ...]
 
+    def slot_window(self, field: BundleFieldEncoding) -> tuple[int, int]:
+        """Returns the byte offset and shift for a single 64-bit slot transfer.
+
+        The native writer uses one little-endian word per slot. Short packets
+        are zero-extended to one word. For a field near the end of a longer
+        packet, place the window entirely inside that packet.
+        """
+        origins = {bit.target_bit - bit.value_bit for bit in field.mappings}
+        if len(origins) != 1:
+            raise ValueError(f"{self.name}.{field.slot}: slot bits must be contiguous")
+        first_bit = origins.pop()
+        byte_offset = min(first_bit // 8, max(0, self.bit_count // 8 - 8))
+        shift = first_bit - byte_offset * 8
+        if shift + len(field.mappings) > 64:
+            raise ValueError(f"{self.name}.{field.slot}: slot exceeds a 64-bit window")
+        return byte_offset, shift
+
 
 @dataclass(frozen=True, slots=True)
 class EncodingTable:

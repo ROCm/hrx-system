@@ -26,8 +26,8 @@ uint8_t loom_aie2p_bundle_encoding_single_slot_byte_length(
   const loom_aie2p_instruction_info_t instruction_info =
       loom_aie2p_bundle_encoding_instruction_info(descriptor->encoding_id);
   const loom_aie2p_bundle_format_id_t format =
-      loom_aie2p_encoding_find_bundle_format_for_slots(&instruction_info.slot,
-                                                       1);
+      loom_aie2p_encoding_extend_bundle_format(
+          LOOM_AIE2P_BUNDLE_FORMAT_ID_INVALID, instruction_info.slot);
   IREE_ASSERT(format != LOOM_AIE2P_BUNDLE_FORMAT_ID_INVALID &&
               "structural AIE2P instruction must have a standalone bundle");
   loom_aie2p_bundle_format_info_t format_info;

@@ -20,7 +20,6 @@ from loom.gen.target.arch.amd.xdna.aie2p import machine_tables
 from loom.gen.target.low.compiler import compile_descriptor_set
 from loom.gen.target.low.low_descriptors import generate_descriptor_set
 from loom.target.arch.amd.xdna.aie.encoding import (
-    BundleFieldEncoding,
     EncodingTable,
     InstructionEncoding,
     InstructionFieldEncoding,
@@ -90,9 +89,7 @@ def _slot_c_id(slot: str) -> str:
     return f"LOOM_AIE2P_SLOT_{slot.upper()}"
 
 
-def _mapping_key(
-    field: InstructionFieldEncoding | BundleFieldEncoding,
-) -> _MappingKey:
+def _mapping_key(field: InstructionFieldEncoding) -> _MappingKey:
     return tuple((mapping.target_bit, mapping.value_bit) for mapping in field.mappings)
 
 
@@ -161,8 +158,7 @@ def _emit_encoding_tables() -> str:
     if len(field_names) > 0xFF:
         raise ValueError("instruction field table exceeds compact uint8 identifiers")
 
-    all_fields = tuple(field for instruction in instructions for field in instruction.fields) + tuple(field for bundle in bundle_formats for field in bundle.fields)
-    mapping_keys = tuple(sorted({_mapping_key(field) for field in all_fields}))
+    mapping_keys = tuple(sorted({_mapping_key(field) for instruction in instructions for field in instruction.fields}))
     if len(mapping_keys) > 0x100:
         raise ValueError("mapping pattern table exceeds compact uint8 identifiers")
     mapping_pattern_ids = {mapping_key: index for index, mapping_key in enumerate(mapping_keys)}
@@ -243,13 +239,21 @@ def _emit_encoding_tables() -> str:
     )
     bundle_field_lines: list[str] = []
     bundle_layout_lines = ["    {.fixed_mask = {0}},"]
-    for bundle_format in bundle_formats:
+    bundle_index_lines: list[str] = []
+    for format_id, bundle_format in enumerate(bundle_formats, start=1):
         field_offset = len(bundle_field_lines)
         if field_offset > 0xFFFF:
             raise ValueError("bundle field table exceeds uint16 offsets")
         if len(bundle_format.fields) > _NATIVE_MAX_BUNDLE_SLOT_COUNT:
             raise ValueError(f"{bundle_format.name} has {len(bundle_format.fields)} slots; native decoded-bundle capacity is {_NATIVE_MAX_BUNDLE_SLOT_COUNT}")
-        bundle_field_lines.extend((f"    {{.slot_id = {_slot_c_id(field.slot)}, .mapping_pattern_id = {mapping_pattern_ids[_mapping_key(field)]}}},") for field in bundle_format.fields)
+        slot_bits: list[str] = []
+        for field in bundle_format.fields:
+            slot_id = _slot_c_id(field.slot)
+            byte_offset, shift = bundle_format.slot_window(field)
+            bundle_field_lines.append(f"    {{.slot_id = {slot_id}, .byte_offset = {byte_offset}, .shift = {shift}}},")
+            slot_bits.append(f"(1u << ({slot_id} - 1))")
+        slot_mask = " | ".join(slot_bits)
+        bundle_index_lines.append(f"    [{slot_mask}] = {format_id},")
         name_offset, name_length = bundle_name_rows[bundle_format.name]
         bundle_layout_lines.extend(
             [
@@ -261,6 +265,7 @@ def _emit_encoding_tables() -> str:
                 f"        .name_length = {name_length},",
                 f"        .bit_count = {bundle_format.bit_count},",
                 f"        .field_count = {len(bundle_format.fields)},",
+                f"        .slot_mask = {slot_mask},",
                 "    },",
             ]
         )
@@ -367,8 +372,7 @@ def _emit_encoding_tables() -> str:
         *instruction_form_lines,
         "};",
         "",
-        "static const loom_aie2p_bundle_field_layout_t",
-        "    kLoomAie2pBundleFields[] = {",
+        "static const loom_aie_bundle_field_t kLoomAie2pBundleFields[] = {",
         *bundle_field_lines,
         "};",
         "",
@@ -376,6 +380,11 @@ def _emit_encoding_tables() -> str:
         "",
         "static const loom_aie2p_bundle_layout_t kLoomAie2pBundleLayouts[] = {",
         *bundle_layout_lines,
+        "};",
+        "",
+        f"static const uint{8 if len(bundle_formats) <= 255 else 16}_t",
+        "    kLoomAie2pBundleFormatsByMask[1u << (LOOM_AIE2P_SLOT_COUNT - 1)] = {",
+        *bundle_index_lines,
         "};",
         "",
         "static const uint16_t kLoomAie2pInstructionSearchOrder[] = {",

@@ -48,3 +48,31 @@ def test_wide_load_packet_obeys_target_capacity() -> None:
     assert encoding.encode_bundle(table, bundle) == bytes.fromhex(
         "7e00000a0100000318000000ebd2c109007f7a03"
     )
+    packed = packet.fixed_value
+    for field, (_, _, width, value) in zip(packet.fields, slots, strict=True):
+        offset, shift = packet.slot_window(field)
+        assert offset + 8 <= packet.bit_count // 8
+        assert shift + width <= 64
+        packed |= value << (offset * 8 + shift)
+    assert packed.to_bytes(20, "little") == encoding.encode_bundle(table, bundle)
+
+
+def test_slot_window_ends_at_byte_32() -> None:
+    field = encoding.BundleFieldEncoding("tail", encoding.bit_range(214, 0, 42))
+    packet = encoding.BundleFormatEncoding("wide", 256, (1 << 214) - 1, 0, (field,))
+    assert packet.slot_window(field) == (24, 22)
+
+
+def test_slot_window_requires_one_contiguous_word() -> None:
+    field = encoding.BundleFieldEncoding(
+        "split", encoding.bit_range(0, 0, 2) + encoding.bit_range(4, 2, 1)
+    )
+    packet = encoding.BundleFormatEncoding("split", 16, 0xFFEC, 0, (field,))
+    with pytest.raises(ValueError, match="slot bits must be contiguous"):
+        packet.slot_window(field)
+    field = encoding.BundleFieldEncoding("full", encoding.bit_range(1, 0, 64))
+    packet = encoding.BundleFormatEncoding(
+        "unaligned", 80, 0xFFFE0000000000000001, 0, (field,)
+    )
+    with pytest.raises(ValueError, match="slot exceeds a 64-bit window"):
+        packet.slot_window(field)
