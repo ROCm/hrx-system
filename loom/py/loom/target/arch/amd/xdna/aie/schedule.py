@@ -126,7 +126,7 @@ def pipeline_uses(itinerary: Itinerary) -> tuple[PipelineUse, ...]:
 
 
 def operand_cycle(itinerary: Itinerary, operand_index: int) -> int:
-    """Returns the issue-relative read or write cycle for an MC operand."""
+    """Returns the MC operand's read or write cycle, with zero denoting issue."""
 
     if operand_index < 0 or operand_index >= len(itinerary.operand_cycles):
         raise ValueError(
@@ -233,8 +233,8 @@ def validate_schedule_table(table: ScheduleTable) -> None:
             raise ValueError("schedule itinerary name must not be empty")
         if itinerary.micro_ops <= 0:
             raise ValueError(f"{itinerary.name}: micro-op count must be positive")
-        if any(cycle <= 0 for cycle in itinerary.operand_cycles):
-            raise ValueError(f"{itinerary.name}: operand cycles must be positive")
+        if any(cycle < 0 for cycle in itinerary.operand_cycles):
+            raise ValueError(f"{itinerary.name}: operand cycles must be nonnegative")
         if len(itinerary.bypasses) > len(itinerary.operand_cycles):
             raise ValueError(f"{itinerary.name}: too many operand bypasses")
         unknown_bypasses = set(itinerary.bypasses) - known_bypasses

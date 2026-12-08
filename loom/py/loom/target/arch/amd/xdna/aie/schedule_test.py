@@ -91,6 +91,27 @@ def test_memory_equation_uses_last_producer_and_first_consumer_cycle() -> None:
     assert memory_separation(producer, consumer) == 5
 
 
+def test_index_register_update_in_the_issue_cycle() -> None:
+    # AIE4 MOVX writes the index one cycle after issue. ADDM reads and
+    # updates it at issue, so ADDM cannot issue in the next packet.
+    move = _itinerary("MOVX", (1, 1))
+    add = _itinerary("ADDM", (0, 0, 0))
+    table = ScheduleTable(
+        oracle_source_commit="0" * 40,
+        resources=(),
+        bypasses=("NoBypass",),
+        itineraries=(add, move),
+    )
+    validate_schedule_table(table)
+    assert dependency_separation(move, 0, add, 1, DependencyKind.RAW) == 2
+    assert dependency_separation(add, 0, add, 1, DependencyKind.RAW) == 1
+
+    with pytest.raises(ValueError, match="operand cycles"):
+        validate_schedule_table(
+            replace(table, itineraries=(replace(add, operand_cycles=(0, -1, 0)),))
+        )
+
+
 def test_validation_rejects_duplicate_itinerary_names() -> None:
     itinerary = _itinerary("duplicate", ())
     table = ScheduleTable(
