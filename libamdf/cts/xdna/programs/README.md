@@ -1,4 +1,11 @@
-# Loom XDNA arithmetic fixtures
+# XDNA arithmetic fixtures
+
+The portable memory recipes use two 64-byte inputs and one 64-byte output.
+Each output word is the low 32 bits of the corresponding input product.
+The [recipe fixture](../recipes/arithmetic_fixture.h) selects the program
+from the device's instruction format and the image's compute requirements.
+
+## AIE2P transactions
 
 [mul_i32.loom](mul_i32.loom) multiplies two arrays of sixteen `i32` values,
 retaining the low 32 bits of each product. The ordinary build compiles this
@@ -21,7 +28,7 @@ libamdf dynamically and use a constrained [CTS image reader](../util/executable.
 Production libamdf has no compiler or image-loader dependency. No external AIE
 compiler, SDK, transaction generator or linker is needed.
 
-## Program and completion
+### Program and completion
 
 The pipeline has one worker lane, two input records and one output record.
 Each record contains sixteen words. The image declares three complete 64-byte
@@ -45,6 +52,56 @@ compute DMA before rewriting local state. The tests use that complete
 invocation every time, including after time sharing; they do not assume that
 resident state survives between native submissions. Normal context destruction
 releases the placement after queue retirement and command-storage release.
+
+## AIE4 controller program
+
+[`MakeControllerMultiply`](../util/controller_program.cc) builds one job in
+one 8 KiB controller page. The caller binds three DMA addresses once. The
+job resets the core and installs its program, two stream circuits, and
+matching shim and compute DMA descriptors. The memory tile only forwards
+the streams. Input reaches the core's local memory in two 16-word transfers.
+After the core reports DONE, one transfer returns the result to the bound
+output. The job joins both ends of each circuit and leaves the core disabled.
+The next invocation can reuse the page even after the inputs, physical backing,
+or placement have changed.
+
+Only the tile's 288-byte linked text is embedded in the C++ fixture. The
+program needs neither a stack nor external symbols. The three pointers are
+core-local addresses. External addresses occur only in the shim descriptors.
+
+### Regenerating the tile
+
+Use [LLVM-AIE](https://github.com/Xilinx/llvm-aie/tree/1ebbbcbdbdb35f854a2990f55d26ed4299e59562)
+for this offline step. Set `PEANO` to its installation and `OUT` to a temporary
+directory. An ordinary LLVM `llvm-objcopy` extracts the linked text. Both
+targets must produce the same code for this integer program.
+
+```sh
+cat >"$OUT/multiply.cc" <<'EOF'
+extern "C" void tile_entry() {
+  auto lhs = reinterpret_cast<const unsigned*>(0xe1000);
+  auto rhs = reinterpret_cast<const unsigned*>(0xe1100);
+  auto out = reinterpret_cast<unsigned*>(0xe1200);
+  for (unsigned i = 0; i < 16; ++i) out[i] = lhs[i] * rhs[i];
+  done();
+}
+EOF
+for target in aie4a aie4b; do
+  "$PEANO/bin/clang++" --target="$target-none-unknown-elf" -std=c++20 \
+      -O2 -fno-unroll-loops -fno-exceptions -fno-rtti \
+      -c "$OUT/multiply.cc" -o "$OUT/$target.o"
+  "$PEANO/bin/ld.lld" -e tile_entry -Ttext=0 "$OUT/$target.o" -o "$OUT/$target.elf"
+  llvm-objcopy -O binary -j .text "$OUT/$target.elf" "$OUT/$target.text"
+done
+cmp "$OUT/aie4a.text" "$OUT/aie4b.text"
+"$PEANO/bin/llvm-objdump" -d "$OUT/aie4a.elf"
+od -An -v -t x4 --endian=little "$OUT/aie4a.text"
+```
+
+The final line prints the words of `kMultiplyTile`. The loop bounds, loads,
+stores and `done` instruction are visible in the disassembly. The
+[execution corpus](../recipes/README.md) checks the products and untouched
+neighbors on hardware.
 
 ## Resident services
 
