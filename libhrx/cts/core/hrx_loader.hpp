@@ -204,6 +204,7 @@ class HrxLoader {
   decltype(&hrx_stream_update_buffer_linear) stream_update_buffer_linear;
 
   // Direct executables.
+  decltype(&hrx_queue_select_executable_target) queue_select_executable_target;
   decltype(&hrx_executable_load_data) executable_load_data;
   decltype(&hrx_executable_load_file) executable_load_file;
   decltype(&hrx_executable_retain) executable_retain;
@@ -212,6 +213,7 @@ class HrxLoader {
   decltype(&hrx_executable_export_info) executable_export_info;
   decltype(&hrx_executable_lookup_export_by_name)
       executable_lookup_export_by_name;
+  decltype(&hrx_executable_try_lookup_global) executable_try_lookup_global;
 
   // Queue ops.
   decltype(&hrx_queue_fill) queue_fill;

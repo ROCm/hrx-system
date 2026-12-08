@@ -59,6 +59,7 @@ HRX_HDRS = [
     "device.h",
     "device_group.h",
     "event_timestamp.h",
+    "executable.h",
     "graph_analysis.h",
     "graph_dependencies.h",
     "graph_exec.h",
@@ -170,6 +171,18 @@ hrx_cc_test(
 hrx_cc_test(
     name = "event_test",
     srcs = ["event_test.cc"],
+    deps = [
+        ":hrx_static",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/hal",
+        "//runtime/src/iree/testing:gtest",
+        "//runtime/src/iree/testing:gtest_main",
+    ],
+)
+
+hrx_cc_test(
+    name = "executable_test",
+    srcs = ["executable_test.cc"],
     deps = [
         ":hrx_static",
         "//runtime/src/iree/base",

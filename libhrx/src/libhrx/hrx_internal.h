@@ -362,7 +362,9 @@ typedef struct hrx_buffer_view_s {
   hrx_buffer_t buffer;
 } hrx_buffer_view_s;
 
-// HAL executable wrapper for direct queue/stream dispatch.
+typedef struct hrx_executable_export_record_t hrx_executable_export_record_t;
+
+// HRX owner for one loaded executable and its immutable metadata snapshot.
 typedef struct hrx_executable_s {
   // Reference count for the executable wrapper.
   iree_atomic_ref_count_t ref_count;
@@ -370,11 +372,10 @@ typedef struct hrx_executable_s {
   iree_hal_executable_t* hal_executable;
   // Retained device that owns the HAL executable.
   hrx_device_t device;
-  // Number of NUL-terminated export names snapshotted at load time.
+  // Number of snapshotted exports.
   iree_host_size_t export_count;
-  // Single allocation containing the export name pointer table followed by the
-  // NUL-terminated name storage.
-  const char** export_names;
+  // Export records stored in the same allocation as this owner.
+  hrx_executable_export_record_t* exports;
 } hrx_executable_s;
 
 typedef struct iree_async_proactor_pool_t iree_async_proactor_pool_t;

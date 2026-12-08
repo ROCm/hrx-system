@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -160,8 +161,22 @@ class HrxRuntime {
                                   architecture, sizeof(architecture)));
     const auto image = FindImage(architecture);
     const auto data = image.data_fn(IREE_SV("dependent_chain.bin"));
-    Check(hrx_executable_load_data(device_, data.data, data.data_length,
-                                   image.family, image.target_key, &module_));
+    const hrx_executable_load_options_t load_options = {
+        .flags = HRX_EXECUTABLE_LOAD_FLAG_ALLOW_OPTIMIZATION,
+        .target_family =
+            {
+                .data = image.family,
+                .size = std::strlen(image.family),
+            },
+        .target_key =
+            {
+                .data = image.target_key,
+                .size = std::strlen(image.target_key),
+            },
+    };
+    Check(hrx_executable_load_data(
+        queue_, {.data = data.data, .data_length = data.data_length},
+        &load_options, &module_));
     Check(hrx_executable_lookup_export_by_name(module_, "dependent_chain",
                                                &ordinal_));
     hrx_executable_export_info_t info;

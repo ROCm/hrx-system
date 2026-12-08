@@ -11,6 +11,7 @@
 #include <catch2/generators/catch_generators.hpp>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 
 #include "hrx_test_fixture.hpp"
 #include "iree/hal/cts/util/registry.h"
@@ -49,15 +50,27 @@ class StreamVisibilityTest : public HrxTestFixture {
         iree::hal::amd::gpu::cts::SelectExecutableTarget(images, identity);
     REQUIRE(image != nullptr);
     const auto data = image->data_fn(IREE_SV("dependent_chain.bin"));
-    REQUIRE_OK(hrx().executable_load_data(device_, data.data, data.data_length,
-                                          image->family, image->target_key,
-                                          &executable_));
+    hrx_queue_t queue = FindProvisionedQueue(
+        device_, HRX_QUEUE_ROLE_DISPATCH | HRX_QUEUE_ROLE_TRANSFER);
+    const hrx_executable_load_options_t load_options = {
+        .flags = HRX_EXECUTABLE_LOAD_FLAG_ALLOW_OPTIMIZATION,
+        .target_family =
+            {
+                .data = image->family,
+                .size = std::strlen(image->family),
+            },
+        .target_key =
+            {
+                .data = image->target_key,
+                .size = std::strlen(image->target_key),
+            },
+    };
+    REQUIRE_OK(hrx().executable_load_data(
+        queue, {.data = data.data, .data_length = data.data_length},
+        &load_options, &executable_));
     REQUIRE_OK(hrx().executable_lookup_export_by_name(
         executable_, "dependent_chain", &ordinal_));
-    REQUIRE_OK(hrx().stream_create(
-        FindProvisionedQueue(device_,
-                             HRX_QUEUE_ROLE_DISPATCH | HRX_QUEUE_ROLE_TRANSFER),
-        0, &streams_[0]));
+    REQUIRE_OK(hrx().stream_create(queue, 0, &streams_[0]));
     for (size_t i = 0; i < buffers_.size(); ++i) {
       const bool mapped = i != 1;
       const hrx_buffer_params_t params = {

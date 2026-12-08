@@ -48,16 +48,24 @@ class GraphVisibilityTest : public HrxTestFixture {
     if (!hsaco.file) {
       SKIP("No build-time HSACO test asset for this GPU");
     }
+    hrx_queue_t queue = FindProvisionedQueue(
+        device_, HRX_QUEUE_ROLE_DISPATCH | HRX_QUEUE_ROLE_TRANSFER);
+    const hrx_executable_load_options_t load_options = {
+        .flags = HRX_EXECUTABLE_LOAD_FLAG_ALLOW_OPTIMIZATION,
+        .target_family = {.data = "amdgpu", .size = sizeof("amdgpu") - 1},
+        .target_key =
+            {
+                .data = hsaco.target_key.data(),
+                .size = hsaco.target_key.size(),
+            },
+    };
     REQUIRE_OK(hrx().executable_load_data(
-        device_, hsaco.file->data, hsaco.file->size, "amdgpu",
-        hsaco.target_key.c_str(), &executable_));
+        queue, {.data = hsaco.file->data, .data_length = hsaco.file->size},
+        &load_options, &executable_));
     REQUIRE_OK(hrx().executable_lookup_export_by_name(
         executable_, "hrx_transform_padded_parameters", &ordinal_));
     REQUIRE_OK(hrx().executable_export_info(executable_, ordinal_, &info_));
-    REQUIRE_OK(hrx().stream_create(
-        FindProvisionedQueue(device_,
-                             HRX_QUEUE_ROLE_DISPATCH | HRX_QUEUE_ROLE_TRANSFER),
-        0, &stream_));
+    REQUIRE_OK(hrx().stream_create(queue, 0, &stream_));
     const hrx_buffer_params_t params = {
         .type = HRX_MEMORY_TYPE_HOST_LOCAL | HRX_MEMORY_TYPE_HOST_COHERENT |
                 HRX_MEMORY_TYPE_DEVICE_VISIBLE,
@@ -133,9 +141,15 @@ class GraphVisibilityTest : public HrxTestFixture {
     const hrx_graph_kernel_node_attrs_t attrs = {
         executable_,
         ordinal_,
-        {.workgroup_count = {1, 1, 1},
-         .workgroup_size = {info_.workgroup_size[0], info_.workgroup_size[1],
-                            info_.workgroup_size[2]}},
+        {
+            .workgroup_count = {1, 1, 1},
+            .workgroup_size =
+                {
+                    info_.workgroup_size[0],
+                    info_.workgroup_size[1],
+                    info_.workgroup_size[2],
+                },
+        },
         constants.data(),
         constants.size(),
         bindings,
@@ -203,9 +217,20 @@ TEST_CASE_METHOD(HrxTestFixture, "executable_load_lookup_dispatch") {
   }
 
   hrx_executable_t executable = nullptr;
-  REQUIRE_OK(hrx().executable_load_data(device_, hsaco.file->data,
-                                        hsaco.file->size, "amdgpu",
-                                        hsaco.target_key.c_str(), &executable));
+  hrx_queue_t queue = FindProvisionedQueue(
+      device_, HRX_QUEUE_ROLE_DISPATCH | HRX_QUEUE_ROLE_TRANSFER);
+  const hrx_executable_load_options_t load_options = {
+      .flags = HRX_EXECUTABLE_LOAD_FLAG_ALLOW_OPTIMIZATION,
+      .target_family = {.data = "amdgpu", .size = sizeof("amdgpu") - 1},
+      .target_key =
+          {
+              .data = hsaco.target_key.data(),
+              .size = hsaco.target_key.size(),
+          },
+  };
+  REQUIRE_OK(hrx().executable_load_data(
+      queue, {.data = hsaco.file->data, .data_length = hsaco.file->size},
+      &load_options, &executable));
   REQUIRE(executable != nullptr);
 
   hrx().executable_retain(executable);
@@ -247,6 +272,11 @@ TEST_CASE_METHOD(HrxTestFixture, "executable_load_lookup_dispatch") {
   REQUIRE(std::string(noop_info.name) == "hrx_noop");
   REQUIRE(noop_info.constant_byte_length == 0);
   REQUIRE(noop_info.binding_count == 0);
+  REQUIRE(noop_info.parameter_layout != nullptr);
+  REQUIRE(noop_info.parameter_layout->parameter_count == 0);
+  REQUIRE(noop_info.parameter_layout->minimum_native_byte_length == 0);
+  REQUIRE((noop_info.parameter_layout->flags &
+           HRX_EXECUTABLE_PARAMETER_LAYOUT_FLAG_NATIVE_OFFSETS_COMPLETE) != 0);
   REQUIRE(noop_info.workgroup_size[0] >= 1);
   REQUIRE(noop_info.workgroup_size[1] >= 1);
   REQUIRE(noop_info.workgroup_size[2] >= 1);
@@ -258,15 +288,57 @@ TEST_CASE_METHOD(HrxTestFixture, "executable_load_lookup_dispatch") {
   REQUIRE(std::string(store_info.name) == "hrx_store_output");
   REQUIRE(store_info.constant_byte_length == sizeof(uint32_t));
   REQUIRE(store_info.binding_count == 1);
+  REQUIRE(store_info.parameter_layout != nullptr);
+  const hrx_executable_parameter_layout_t& store_layout =
+      *store_info.parameter_layout;
+  REQUIRE(store_layout.parameter_count == 2);
+  REQUIRE(store_layout.packed_byte_length == 12);
+  REQUIRE(store_layout.minimum_native_byte_length == 12);
+  REQUIRE((store_layout.flags &
+           HRX_EXECUTABLE_PARAMETER_LAYOUT_FLAG_NATIVE_OFFSETS_COMPLETE) != 0);
+  REQUIRE(store_layout.parameters[0].type ==
+          HRX_EXECUTABLE_PARAMETER_TYPE_BINDING);
+  REQUIRE(store_layout.parameters[0].size == 8);
+  REQUIRE(store_layout.parameters[0].dense_offset == 0);
+  REQUIRE(store_layout.parameters[0].native_offset == 0);
+  REQUIRE(store_layout.parameters[1].type ==
+          HRX_EXECUTABLE_PARAMETER_TYPE_CONSTANT);
+  REQUIRE(store_layout.parameters[1].size == 4);
+  REQUIRE(store_layout.parameters[1].dense_offset == 0);
+  REQUIRE(store_layout.parameters[1].native_offset == 8);
   REQUIRE(store_info.workgroup_size[0] >= 1);
   REQUIRE(store_info.workgroup_size[1] >= 1);
   REQUIRE(store_info.workgroup_size[2] >= 1);
 
+  uint32_t offset_eight_ordinal = UINT32_MAX;
+  REQUIRE_OK(hrx().executable_lookup_export_by_name(
+      executable, "hrx_store_exact_workitem_indices", &offset_eight_ordinal));
+  hrx_executable_export_info_t offset_eight_info = {};
+  REQUIRE_OK(hrx().executable_export_info(executable, offset_eight_ordinal,
+                                          &offset_eight_info));
+  REQUIRE(offset_eight_info.parameter_layout != nullptr);
+  const hrx_executable_parameter_layout_t& offset_eight_layout =
+      *offset_eight_info.parameter_layout;
+  REQUIRE(offset_eight_layout.parameter_count == 2);
+  REQUIRE(offset_eight_layout.packed_byte_length == 12);
+  REQUIRE(offset_eight_layout.minimum_native_byte_length == 16);
+  REQUIRE(offset_eight_layout.parameters[0].type ==
+          HRX_EXECUTABLE_PARAMETER_TYPE_CONSTANT);
+  REQUIRE(offset_eight_layout.parameters[0].size == 4);
+  REQUIRE(offset_eight_layout.parameters[0].native_offset == 0);
+  REQUIRE(offset_eight_layout.parameters[1].type ==
+          HRX_EXECUTABLE_PARAMETER_TYPE_BINDING);
+  REQUIRE(offset_eight_layout.parameters[1].size == 8);
+  REQUIRE(offset_eight_layout.parameters[1].native_offset == 8);
+
+  hrx_executable_export_info_t rejected_info = {};
+  hrx_status_t ordinal_status = hrx().executable_export_info(
+      executable, static_cast<uint32_t>(export_count), &rejected_info);
+  REQUIRE(hrx().status_code(ordinal_status) == HRX_STATUS_OUT_OF_RANGE);
+  hrx().status_ignore(ordinal_status);
+
   hrx_stream_t stream = nullptr;
-  REQUIRE_OK(hrx().stream_create(
-      FindProvisionedQueue(device_,
-                           HRX_QUEUE_ROLE_DISPATCH | HRX_QUEUE_ROLE_TRANSFER),
-      0, &stream));
+  REQUIRE_OK(hrx().stream_create(queue, 0, &stream));
   REQUIRE(stream != nullptr);
 
   const hrx_dispatch_config_t noop_config = {
@@ -311,7 +383,8 @@ TEST_CASE_METHOD(HrxTestFixture, "executable_load_lookup_dispatch") {
 
   // The direct API targets an exact queue without joining the stream timeline.
   // The completed stream work above supplies the initial dependency boundary.
-  hrx_queue_t queue = FindProvisionedQueue(device_, HRX_QUEUE_ROLE_DISPATCH);
+  hrx_queue_t direct_queue =
+      FindProvisionedQueue(device_, HRX_QUEUE_ROLE_DISPATCH);
   hrx_semaphore_t completion = nullptr;
   REQUIRE_OK(hrx().semaphore_create(device_, 0, &completion));
   uint64_t completion_value = 1;
@@ -331,7 +404,7 @@ TEST_CASE_METHOD(HrxTestFixture, "executable_load_lookup_dispatch") {
   const hrx_barrier_list_t after = {1, &release};
   const hrx_queue_barriers_t barriers = {&no_payload_acquire, &after};
   REQUIRE_OK(hrx().queue_dispatch(
-      queue, nullptr, &signals, executable, store_ordinal, &store_config,
+      direct_queue, nullptr, &signals, executable, store_ordinal, &store_config,
       &direct_expected, sizeof(direct_expected), bindings, std::size(bindings),
       &barriers, HRX_DISPATCH_FLAG_NONE));
   REQUIRE_OK(hrx().semaphore_wait(completion, completion_value, UINT64_MAX,
@@ -617,19 +690,27 @@ TEST_CASE_METHOD(HrxTestFixture,
   }
 
   hrx_executable_t executable = nullptr;
-  REQUIRE_OK(hrx().executable_load_data(device_, hsaco.file->data,
-                                        hsaco.file->size, "amdgpu",
-                                        hsaco.target_key.c_str(), &executable));
+  hrx_queue_t queue = FindProvisionedQueue(
+      device_, HRX_QUEUE_ROLE_DISPATCH | HRX_QUEUE_ROLE_TRANSFER);
+  const hrx_executable_load_options_t load_options = {
+      .flags = HRX_EXECUTABLE_LOAD_FLAG_ALLOW_OPTIMIZATION,
+      .target_family = {.data = "amdgpu", .size = sizeof("amdgpu") - 1},
+      .target_key =
+          {
+              .data = hsaco.target_key.data(),
+              .size = hsaco.target_key.size(),
+          },
+  };
+  REQUIRE_OK(hrx().executable_load_data(
+      queue, {.data = hsaco.file->data, .data_length = hsaco.file->size},
+      &load_options, &executable));
   uint32_t ordinal = 0;
   REQUIRE_OK(hrx().executable_lookup_export_by_name(
       executable, "hrx_store_output", &ordinal));
   hrx_executable_export_info_t info = {};
   REQUIRE_OK(hrx().executable_export_info(executable, ordinal, &info));
   hrx_stream_t stream = nullptr;
-  REQUIRE_OK(hrx().stream_create(
-      FindProvisionedQueue(device_,
-                           HRX_QUEUE_ROLE_DISPATCH | HRX_QUEUE_ROLE_TRANSFER),
-      0, &stream));
+  REQUIRE_OK(hrx().stream_create(queue, 0, &stream));
 
   constexpr size_t kWordCount = 256;
   const hrx_buffer_params_t params = {
@@ -656,9 +737,15 @@ TEST_CASE_METHOD(HrxTestFixture,
     const hrx_graph_kernel_node_attrs_t attrs = {
         executable,
         ordinal,
-        {.workgroup_count = {1, 1, 1},
-         .workgroup_size = {info.workgroup_size[0], info.workgroup_size[1],
-                            info.workgroup_size[2]}},
+        {
+            .workgroup_count = {1, 1, 1},
+            .workgroup_size =
+                {
+                    info.workgroup_size[0],
+                    info.workgroup_size[1],
+                    info.workgroup_size[2],
+                },
+        },
         &expected,
         sizeof(expected),
         &binding,

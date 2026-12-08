@@ -151,9 +151,19 @@ class HrxRuntime {
              " bytes=" + std::to_string(words_per_node_ * sizeof(uint32_t));
     const auto image = hrx_cts::FindAmdgpuExecutableTestImage(architecture);
     Require(image.file != nullptr, "no configured HSACO for selected GPU");
-    Check(api_.executable_load_data(device_, image.file->data, image.file->size,
-                                    "amdgpu", image.target_key.c_str(),
-                                    &module_));
+    const hrx_executable_load_options_t load_options = {
+        .flags = HRX_EXECUTABLE_LOAD_FLAG_ALLOW_OPTIMIZATION,
+        .target_family = {.data = "amdgpu", .size = sizeof("amdgpu") - 1},
+        .target_key =
+            {
+                .data = image.target_key.data(),
+                .size = image.target_key.size(),
+            },
+    };
+    Check(api_.executable_load_data(
+        dispatch_queue_,
+        {.data = image.file->data, .data_length = image.file->size},
+        &load_options, &module_));
     Check(api_.executable_lookup_export_by_name(module_, "hrx_store_output",
                                                 &ordinal_));
     Check(api_.executable_export_info(module_, ordinal_, &info_));
@@ -314,10 +324,15 @@ class HrxRuntime {
         const hrx_graph_kernel_node_attrs_t attrs = {
             module_,
             ordinal_,
-            {.workgroup_count = {1, 1, 1},
-             .workgroup_size = {info_.workgroup_size[0],
-                                info_.workgroup_size[1],
-                                info_.workgroup_size[2]}},
+            {
+                .workgroup_count = {1, 1, 1},
+                .workgroup_size =
+                    {
+                        info_.workgroup_size[0],
+                        info_.workgroup_size[1],
+                        info_.workgroup_size[2],
+                    },
+            },
             &value,
             sizeof(value),
             &binding,
