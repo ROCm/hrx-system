@@ -140,6 +140,20 @@ IREE_API_EXPORT iree_status_t iree_byte_sequence_create_concat(
     iree_host_size_t sequence_count, iree_byte_sequence_t* const* sequences,
     iree_allocator_t host_allocator, iree_byte_sequence_t** out_sequence);
 
+// Creates a sequence containing [offset, offset + length) of |source|.
+//
+// The returned sequence retains |source| and exposes the requested logical
+// range without copying its bytes. A slice covering the complete source
+// retains and returns |source| directly. Empty ranges produce real empty
+// sequences and remain valid independently of the caller's source reference.
+//
+// On success the caller owns |out_sequence| and source ownership is unchanged.
+// An invalid range fails with OUT_OF_RANGE. On any failure |out_sequence| is
+// NULL and |source| is not retained.
+IREE_API_EXPORT iree_status_t iree_byte_sequence_create_slice(
+    iree_byte_sequence_t* source, uint64_t offset, uint64_t length,
+    iree_allocator_t host_allocator, iree_byte_sequence_t** out_sequence);
+
 // Clones |sequence| into one contiguous caller-owned allocation.
 //
 // The returned span is independent of |sequence| and must be freed with
