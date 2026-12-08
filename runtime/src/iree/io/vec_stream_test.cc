@@ -657,6 +657,153 @@ TEST(VecStreamTest, GrowthFailureLeavesInitializedContents) {
   EXPECT_EQ(allocator_state.allocation_count, allocator_state.free_count);
 }
 
+TEST(VecStreamTest, DirectWritePublishesOnlyCommittedBytes) {
+  IREE_ASSERT_OK_AND_ASSIGN(auto stream,
+                            CreateStream(IREE_IO_STREAM_MODE_READABLE |
+                                         IREE_IO_STREAM_MODE_WRITABLE));
+
+  iree_byte_span_t first_span = iree_byte_span_empty();
+  IREE_ASSERT_OK(iree_io_vec_stream_begin_write(stream.get(), &first_span));
+  ASSERT_NE(first_span.data, nullptr);
+  ASSERT_GT(first_span.data_length, 8u);
+  const iree_host_size_t block_capacity = first_span.data_length;
+  const uint8_t first_bytes[] = {1, 2, 3, 4, 5};
+  memcpy(first_span.data, first_bytes, sizeof(first_bytes));
+
+  // Reserved bytes are unpublished until commit and another reservation or
+  // operation cannot observe partially produced storage.
+  EXPECT_EQ(iree_io_stream_offset(stream.get()), 0);
+  EXPECT_EQ(iree_io_stream_length(stream.get()), 0);
+  EXPECT_THAT(
+      Status(iree_io_stream_seek(stream.get(), IREE_IO_STREAM_SEEK_SET, 0)),
+      StatusIs(StatusCode::kFailedPrecondition));
+  EXPECT_THAT(
+      Status(iree_io_stream_write(stream.get(), sizeof(uint8_t), first_bytes)),
+      StatusIs(StatusCode::kFailedPrecondition));
+  EXPECT_THAT(Status(iree_io_stream_flush(stream.get())),
+              StatusIs(StatusCode::kFailedPrecondition));
+  iree_byte_span_t nested_span = iree_make_byte_span(first_span.data, 1);
+  EXPECT_THAT(
+      Status(iree_io_vec_stream_begin_write(stream.get(), &nested_span)),
+      StatusIs(StatusCode::kFailedPrecondition));
+  EXPECT_EQ(nested_span.data, nullptr);
+  EXPECT_EQ(nested_span.data_length, 0u);
+  EXPECT_THAT(Status(iree_io_vec_stream_commit_write(
+                  stream.get(), first_span.data_length + 1)),
+              StatusIs(StatusCode::kOutOfRange));
+  EXPECT_EQ(iree_io_stream_length(stream.get()), 0);
+
+  IREE_ASSERT_OK(
+      iree_io_vec_stream_commit_write(stream.get(), sizeof(first_bytes)));
+  EXPECT_EQ(iree_io_stream_offset(stream.get()), sizeof(first_bytes));
+  EXPECT_EQ(iree_io_stream_length(stream.get()), sizeof(first_bytes));
+
+  // A short commit preserves the block's remaining capacity for the next
+  // direct write. Cancelling that reservation does not change the stream.
+  iree_byte_span_t remainder = iree_byte_span_empty();
+  IREE_ASSERT_OK(iree_io_vec_stream_begin_write(stream.get(), &remainder));
+  EXPECT_EQ(remainder.data, first_span.data + sizeof(first_bytes));
+  EXPECT_EQ(remainder.data_length, block_capacity - sizeof(first_bytes));
+  IREE_ASSERT_OK(iree_io_vec_stream_commit_write(stream.get(), 0));
+  EXPECT_EQ(iree_io_stream_offset(stream.get()), sizeof(first_bytes));
+  EXPECT_EQ(iree_io_stream_length(stream.get()), sizeof(first_bytes));
+
+  IREE_ASSERT_OK(iree_io_vec_stream_begin_write(stream.get(), &remainder));
+  memset(remainder.data, 0xA5, remainder.data_length);
+  IREE_ASSERT_OK(
+      iree_io_vec_stream_commit_write(stream.get(), remainder.data_length));
+  EXPECT_EQ(iree_io_stream_length(stream.get()), block_capacity);
+
+  // Filling the first block makes the next reservation allocate a new block.
+  iree_byte_span_t second_span = iree_byte_span_empty();
+  IREE_ASSERT_OK(iree_io_vec_stream_begin_write(stream.get(), &second_span));
+  ASSERT_NE(second_span.data, nullptr);
+  EXPECT_EQ(second_span.data_length, block_capacity);
+  const uint8_t second_bytes[] = {9, 8, 7};
+  memcpy(second_span.data, second_bytes, sizeof(second_bytes));
+  IREE_ASSERT_OK(
+      iree_io_vec_stream_commit_write(stream.get(), sizeof(second_bytes)));
+
+  iree_byte_sequence_t* sequence = NULL;
+  IREE_ASSERT_OK(iree_io_vec_stream_move_contents(stream.get(), &sequence));
+  ByteSequencePtr sequence_owner(sequence, iree_byte_sequence_release);
+  EXPECT_EQ(iree_byte_sequence_length(sequence),
+            block_capacity + sizeof(second_bytes));
+  std::vector<segment_view_t> segments;
+  iree_byte_sequence_segment_callback_t callback = {
+      collect_segment_view,
+      &segments,
+  };
+  IREE_ASSERT_OK(iree_byte_sequence_enumerate(sequence, callback));
+  ASSERT_EQ(segments.size(), 2u);
+  EXPECT_EQ(segments[0].data, first_span.data);
+  EXPECT_EQ(segments[0].data_length, block_capacity);
+  EXPECT_EQ(segments[1].data, second_span.data);
+  EXPECT_EQ(segments[1].data_length, sizeof(second_bytes));
+}
+
+TEST(VecStreamTest, DirectWriteCancelReleasesUnusedBlock) {
+  tracking_allocator_t allocator_state = {iree_allocator_system(), false, 0, 0};
+  iree_io_stream_t* raw_stream = nullptr;
+  IREE_ASSERT_OK(iree_io_vec_stream_create(
+      IREE_IO_STREAM_MODE_READABLE | IREE_IO_STREAM_MODE_WRITABLE, 1024,
+      make_tracking_allocator(&allocator_state), &raw_stream));
+  StreamPtr stream(raw_stream, iree_io_stream_release);
+
+  const iree_host_size_t allocation_count_before =
+      allocator_state.allocation_count;
+  iree_byte_span_t span = iree_byte_span_empty();
+  IREE_ASSERT_OK(iree_io_vec_stream_begin_write(stream.get(), &span));
+  EXPECT_EQ(allocator_state.allocation_count, allocation_count_before + 1);
+  IREE_ASSERT_OK(iree_io_vec_stream_commit_write(stream.get(), 0));
+  EXPECT_EQ(allocator_state.free_count, 1u);
+
+  iree_host_size_t segment_count = 0;
+  IREE_ASSERT_OK(iree_io_vec_stream_enumerate_blocks(
+      stream.get(), count_segment, &segment_count));
+  EXPECT_EQ(segment_count, 0u);
+}
+
+TEST(VecStreamTest, DirectWriteValidatesStateAndAllocation) {
+  IREE_ASSERT_OK_AND_ASSIGN(auto read_only_stream,
+                            CreateStream(IREE_IO_STREAM_MODE_READABLE));
+  iree_byte_span_t span = iree_byte_span_empty();
+  EXPECT_THAT(
+      Status(iree_io_vec_stream_begin_write(read_only_stream.get(), &span)),
+      StatusIs(StatusCode::kPermissionDenied));
+
+  IREE_ASSERT_OK_AND_ASSIGN(auto positioned_stream,
+                            CreateStream(IREE_IO_STREAM_MODE_READABLE |
+                                         IREE_IO_STREAM_MODE_WRITABLE));
+  const uint8_t contents[] = {1, 2, 3};
+  IREE_ASSERT_OK(iree_io_stream_write(positioned_stream.get(), sizeof(contents),
+                                      contents));
+  IREE_ASSERT_OK(
+      iree_io_stream_seek(positioned_stream.get(), IREE_IO_STREAM_SEEK_SET, 0));
+  EXPECT_THAT(
+      Status(iree_io_vec_stream_begin_write(positioned_stream.get(), &span)),
+      StatusIs(StatusCode::kFailedPrecondition));
+
+  tracking_allocator_t allocator_state = {iree_allocator_system(), false, 0, 0};
+  iree_io_stream_t* raw_stream = nullptr;
+  IREE_ASSERT_OK(iree_io_vec_stream_create(
+      IREE_IO_STREAM_MODE_WRITABLE, 1024,
+      make_tracking_allocator(&allocator_state), &raw_stream));
+  StreamPtr allocation_stream(raw_stream, iree_io_stream_release);
+  allocator_state.fail_allocations = true;
+  span = iree_make_byte_span(reinterpret_cast<void*>(1), 1);
+  EXPECT_THAT(
+      Status(iree_io_vec_stream_begin_write(allocation_stream.get(), &span)),
+      StatusIs(StatusCode::kResourceExhausted));
+  EXPECT_EQ(span.data, nullptr);
+  EXPECT_EQ(span.data_length, 0u);
+  EXPECT_EQ(iree_io_stream_offset(allocation_stream.get()), 0);
+  EXPECT_EQ(iree_io_stream_length(allocation_stream.get()), 0);
+  EXPECT_THAT(
+      Status(iree_io_vec_stream_commit_write(allocation_stream.get(), 0)),
+      StatusIs(StatusCode::kFailedPrecondition));
+}
+
 TEST(VecStreamTest, MoveEmptyContentsLeavesReusableStream) {
   IREE_ASSERT_OK_AND_ASSIGN(auto stream,
                             CreateStream(IREE_IO_STREAM_MODE_READABLE |
