@@ -50,8 +50,6 @@ typedef struct loom_serve_text_configuration_t {
   iree_host_size_t max_sessions;
   // Successful overtakes per blocked oldest text request; zero is FIFO.
   iree_host_size_t admission_overtakes;
-  // Logical context ceiling per row, not eagerly committed storage.
-  iree_host_size_t context_capacity;
   // Largest automatically specialized packed token shape.
   iree_host_size_t prefill_capacity;
   // Explicit pinned endpoint slots, independent of active rows.
@@ -121,6 +119,9 @@ typedef struct loom_serve_model_configuration_t {
   iree_string_view_t document;
   // Owned JSON object interpreted by the source prepare program.
   iree_string_view_t options;
+  // Maximum sequence positions in a text, sequence, or context-aware speech
+  // request.
+  iree_host_size_t context_capacity;
   // Bounded host request credit. Text/speech/recognition exclude active model
   // requests; finite vector services include the active cohort. Image service
   // shares this credit plus its first request across queued and active items.

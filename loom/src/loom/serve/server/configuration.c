@@ -266,7 +266,6 @@ static iree_status_t loom_serve_model_configuration_text(
   const bool card = sources->card || pending;
   *text = (loom_serve_text_configuration_t){
       .rows = 4,
-      .context_capacity = 16384,
       .prefill_capacity = 512,
       .session_cache_capacity = encodes ? 0 : LOOM_SERVE_TEXT_CACHE_AUTOMATIC,
       .prefix_cache_capacity = encodes ? 0 : LOOM_SERVE_TEXT_CACHE_AUTOMATIC,
@@ -292,9 +291,6 @@ static iree_status_t loom_serve_model_configuration_text(
   IREE_RETURN_IF_ERROR(loom_serve_model_configuration_size(
       &fields[DEFINITION_ADMISSION_OVERTAKES], 0, INT32_MAX,
       &text->admission_overtakes));
-  IREE_RETURN_IF_ERROR(loom_serve_model_configuration_size(
-      &fields[DEFINITION_CONTEXT_CAPACITY], 1, INT32_MAX,
-      &text->context_capacity));
   IREE_RETURN_IF_ERROR(loom_serve_model_configuration_size(
       &fields[DEFINITION_PREFILL_CAPACITY], 1, INT32_MAX,
       &text->prefill_capacity));
@@ -403,9 +399,9 @@ static iree_status_t loom_serve_model_configuration_definition_parse(
                            .kinds = retained_kinds},
       [DEFINITION_MAX_SESSIONS] = {"max_sessions", IREE_JSON_VALUE_TYPE_NUMBER,
                                    .kinds = retained_kinds},
-      [DEFINITION_CONTEXT_CAPACITY] = {"context_capacity",
-                                       IREE_JSON_VALUE_TYPE_NUMBER,
-                                       .kinds = retained_kinds},
+      [DEFINITION_CONTEXT_CAPACITY] =
+          {"context_capacity", IREE_JSON_VALUE_TYPE_NUMBER,
+           .kinds = retained_kinds | (1u << LOOM_SERVICE_KIND_SPEECH)},
       [DEFINITION_PREFILL_CAPACITY] = {"prefill_capacity",
                                        IREE_JSON_VALUE_TYPE_NUMBER,
                                        .kinds = retained_kinds},
@@ -493,7 +489,7 @@ static iree_status_t loom_serve_model_configuration_definition_parse(
         iree_string_view_equal(selection->kind, IREE_SV("text")) ||
         iree_string_view_equal(selection->kind, IREE_SV("sequence"));
     const uint32_t last_version =
-        iree_string_view_equal(selection->kind, IREE_SV("speech")) ? 3
+        iree_string_view_equal(selection->kind, IREE_SV("speech")) ? 4
         : text                                                     ? 2
                                                                    : 1;
     if (selection->version > last_version) {
@@ -605,6 +601,22 @@ static iree_status_t loom_serve_model_configuration_definition_parse(
   IREE_RETURN_IF_ERROR(loom_serve_model_configuration_size(
       &fields[DEFINITION_PENDING_REQUESTS], 1, IREE_HOST_SIZE_MAX,
       &model->pending_requests));
+  if (fields[DEFINITION_CONTEXT_CAPACITY].kinds & (1u << model->kind)) {
+    const bool supports_context =
+        model->kind != LOOM_SERVICE_KIND_SPEECH ||
+        (model->sources.card &&
+         loom_model_card_selection(model->sources.card)->version >= 4);
+    if (supports_context) {
+      model->context_capacity = 16384;
+      IREE_RETURN_IF_ERROR(loom_serve_model_configuration_size(
+          &fields[DEFINITION_CONTEXT_CAPACITY], 1, INT32_MAX,
+          &model->context_capacity));
+    } else if (fields[DEFINITION_CONTEXT_CAPACITY].value.data &&
+               (model->sources.card || !model->sources.reference.path.size)) {
+      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                              "speech context_capacity requires speech ABI 4");
+    }
+  }
   model->variant_capacity =
       fields[DEFINITION_VARIANT_CAPACITY].kinds & (1u << model->kind) ? 16 : 0;
   IREE_RETURN_IF_ERROR(loom_serve_model_configuration_size(

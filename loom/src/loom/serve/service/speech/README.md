@@ -117,6 +117,15 @@ commands lives in the stream bank; compiler-private workspace belongs to one
 complete command and is released by the shared runner. Each request retains its
 own source state, including cache positions and RNG progression.
 
+Speech models with a sequence cache accept the same deployment
+`context_capacity` setting as text models. The source translates that limit
+into a maximum byte range at load and requests its actual bytes when it knows
+the prompt length and generation allowance. The scheduler includes each
+resident request's range in the batch directory. This lets attention, prefill,
+and voice checkpoints share one stream binding across differently sized
+requests. Elastic pools back the admitted ranges and return their mappings
+when the requests retire.
+
 `prepare_work` describes the request's next operation without advancing it.
 Equal compatibility tags and additive work units within the declared batch
 capacity permit a cohort. Source owns phase and shape compatibility; differing

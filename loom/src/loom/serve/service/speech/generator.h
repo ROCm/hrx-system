@@ -82,6 +82,8 @@ typedef struct loom_serve_speech_generator_t {
   iree_host_size_t take_capacity;
   // Number of stable resident rows, independent of executable batch shapes.
   iree_host_size_t request_capacity;
+  // Configured sequence positions per request, zero for an unreported window.
+  iree_host_size_t context_capacity;
   // Maximum sum of source work units in one compatible numerical batch.
   uint64_t batch_units;
   // Older source contracts require a leased ordinal for each registration.

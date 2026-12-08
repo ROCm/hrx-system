@@ -1426,7 +1426,8 @@ loom_serve_service_t loom_serve_speech_service_interface(
       .tokenizer = service->generator.tokenizer,
       .kind = LOOM_SERVICE_KIND_SPEECH,
       .endpoint = loom_serve_service_endpoint(LOOM_SERVICE_KIND_SPEECH),
-      .capabilities = {.ordered_voices = service->generator.ordered_voices,
+      .capabilities = {.context_length = service->generator.context_capacity,
+                       .ordered_voices = service->generator.ordered_voices,
                        .input_modalities = {service->generator.prepare_voice
                                                 ? 2
                                                 : 1,

@@ -133,7 +133,7 @@ TEST_F(ModelResolutionTest, ResolvesDefaultsOnWorkerAndOwnsResult) {
   EXPECT_EQ(resolved.pool_index, 0u);
   EXPECT_EQ(std::string(resolved.pool.data, resolved.pool.size), "shared");
   EXPECT_EQ(resolved.text.rows, 2u);
-  EXPECT_EQ(resolved.text.context_capacity, 64u);
+  EXPECT_EQ(resolved.context_capacity, 64u);
   EXPECT_EQ(resolved.text.prefill_capacity, 32u);
   EXPECT_EQ(resolved.text.max_tokens, 4u);
   EXPECT_EQ(resolved.text.session_cache_capacity, IREE_HOST_SIZE_MAX);
@@ -217,7 +217,7 @@ TEST_F(ModelResolutionTest, ContextOverrideHasNoCardLocalPoolQuota) {
       loom_serve_model_resolution_take(&resolution, &status, &resolved));
   IREE_ASSERT_OK(status);
   EXPECT_EQ(resolution, nullptr);
-  EXPECT_EQ(resolved.text.context_capacity, 512u);
+  EXPECT_EQ(resolved.context_capacity, 512u);
   loom_serve_model_configuration_deinitialize(&resolved);
 }
 
@@ -228,7 +228,7 @@ class ServiceCardResolutionTest
   int LatestServiceVersion() const {
     const std::string kind = GetParam();
     if (kind == "speech") {
-      return 3;
+      return 4;
     }
     return kind == "text" || kind == "sequence" ? 2 : 1;
   }

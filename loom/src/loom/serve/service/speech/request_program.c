@@ -47,10 +47,12 @@ iree_status_t loom_serve_speech_request_program_prepare(
     const loom_serve_speech_request_t* request,
     const loom_serve_speech_voice_captures_t* captures,
     iree_allocator_t allocator, iree_vm_buffer_t** out_state,
-    iree_vm_buffer_t** out_payload, loom_serve_speech_speaker_t** out_speaker) {
+    iree_vm_buffer_t** out_payload, loom_serve_speech_speaker_t** out_speaker,
+    iree_device_size_t* out_variable_length) {
   *out_state = *out_payload = NULL;
   *out_speaker = NULL;
-  const bool ordered = program->abi == LOOM_SERVE_SPEECH_REQUEST_ABI_ORDERED;
+  *out_variable_length = 0;
+  const bool ordered = program->abi >= LOOM_SERVE_SPEECH_REQUEST_ABI_ORDERED;
   const iree_host_size_t count = request->voices.count;
   iree_vm_ref_t single = iree_vm_ref_null();
   iree_vm_ref_t* cells = &single;
@@ -101,12 +103,29 @@ iree_status_t loom_serve_speech_request_program_prepare(
     arguments[argument_count++] =
         iree_vm_variant_from_i32(request->return_take);
   }
-  iree_vm_variant_t results[3] = {0};
+  const bool variable = program->abi == LOOM_SERVE_SPEECH_REQUEST_ABI_CONTEXT;
+  iree_vm_variant_t results[4] = {0};
   if (iree_status_is_ok(status)) {
-    status =
-        iree_vm_invoke(program->invocation, program->prepare,
-                       (iree_vm_variant_span_t){arguments, argument_count},
-                       (iree_vm_variant_span_t){results, ordered ? 3u : 2u});
+    status = iree_vm_invoke(program->invocation, program->prepare,
+                            (iree_vm_variant_span_t){arguments, argument_count},
+                            (iree_vm_variant_span_t){results, variable  ? 4u
+                                                              : ordered ? 3u
+                                                                        : 2u});
+  }
+  if (variable && iree_status_is_ok(status)) {
+    int64_t length = 0;
+    status = iree_vm_i64_from_variant(results[3], &length);
+    if (iree_status_is_ok(status)) {
+      if ((uint64_t)length > program->variable_capacity) {
+        status =
+            iree_make_status(IREE_STATUS_OUT_OF_RANGE,
+                             "request needs %" PRId64
+                             " variable state bytes; package limit is %" PRIu64,
+                             length, (uint64_t)program->variable_capacity);
+      } else {
+        *out_variable_length = (iree_device_size_t)length;
+      }
+    }
   }
   int64_t checkpoint =
       program->abi == LOOM_SERVE_SPEECH_REQUEST_ABI_TAKES && captures->count

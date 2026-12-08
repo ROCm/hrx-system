@@ -22,11 +22,14 @@ typedef enum loom_serve_speech_request_abi_e {
   LOOM_SERVE_SPEECH_REQUEST_ABI_SINGLE = 0,
   LOOM_SERVE_SPEECH_REQUEST_ABI_TAKES,
   LOOM_SERVE_SPEECH_REQUEST_ABI_ORDERED,
+  LOOM_SERVE_SPEECH_REQUEST_ABI_CONTEXT,
 } loom_serve_speech_request_abi_t;
 
 typedef struct loom_serve_speech_request_program_t {
   // Storage and results accepted by the bound export.
   loom_serve_speech_request_abi_t abi;
+  // Declared upper bound for this request's variable device state.
+  iree_device_size_t variable_capacity;
   // Synchronous VM invocation borrowed from the model's control program.
   iree_vm_invocation_t* invocation;
   // Reference identities owned by the VM environment.
@@ -45,7 +48,8 @@ iree_status_t loom_serve_speech_request_program_prepare(
     const loom_serve_speech_request_t* request,
     const loom_serve_speech_voice_captures_t* captures,
     iree_allocator_t allocator, iree_vm_buffer_t** out_state,
-    iree_vm_buffer_t** out_payload, loom_serve_speech_speaker_t** out_speaker);
+    iree_vm_buffer_t** out_payload, loom_serve_speech_speaker_t** out_speaker,
+    iree_device_size_t* out_variable_length);
 
 #ifdef __cplusplus
 }  // extern "C"

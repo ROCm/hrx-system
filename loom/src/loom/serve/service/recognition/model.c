@@ -830,7 +830,7 @@ static iree_status_t loom_serve_recognition_model_link(
   IREE_RETURN_IF_ERROR(loom_runtime_rows_allocate(
       &model->state, model->owner, model->pool, model->execution,
       model->request_capacity, model->input_capacity, model->stream_capacity,
-      model->conditioning_capacity, LOOM_SERVE_RECOGNITION_BUFFER_ALIGNMENT,
+      model->conditioning_capacity, LOOM_SERVE_RECOGNITION_BUFFER_ALIGNMENT, 0,
       NULL));
   IREE_RETURN_IF_ERROR(iree_allocator_malloc_array(
       host_allocator, model->request_capacity,
@@ -1278,7 +1278,7 @@ static iree_status_t loom_serve_recognition_generator_admit(
   loom_serve_recognition_model_t* model = self;
   loom_serve_recognition_invocation_t* invocation = opaque_invocation;
   IREE_RETURN_IF_ERROR(
-      loom_runtime_rows_try_reserve(&model->state, invocation->row_index,
+      loom_runtime_rows_try_reserve(&model->state, invocation->row_index, 0,
                                     model->residency, NULL, out_admission));
   if (*out_admission != LOOM_RUNTIME_RESIDENCY_ADMISSION_ACQUIRED) {
     return iree_ok_status();

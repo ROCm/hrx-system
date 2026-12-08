@@ -491,6 +491,7 @@ static iree_status_t loom_serve_speech_registration_create(
   registration->stream = stream;
   const loom_serve_speech_model_options_t model_options = {
       .sources = configuration->sources,
+      .context_capacity = configuration->context_capacity,
       .asset_directory = configuration->assets,
       .options = configuration->options};
   iree_status_t status = loom_serve_speech_load_allocate(
@@ -929,8 +930,8 @@ static iree_status_t loom_serve_text_registration_create(
                   : LOOM_SERVE_TEXT_MODE_GENERATE,
       .sources = configuration->sources,
       .prefill_capacity = text->prefill_capacity,
-      .context_capacity = text->context_capacity,
-      .pool_capacity = memory_pool ? 0 : text->context_capacity,
+      .context_capacity = configuration->context_capacity,
+      .pool_capacity = memory_pool ? 0 : configuration->context_capacity,
       .cache_limit_bytes = cache_limit_bytes,
       .span_capacity = text->max_sessions ? iree_min(text->max_sessions,
                                                      text->prefill_capacity)

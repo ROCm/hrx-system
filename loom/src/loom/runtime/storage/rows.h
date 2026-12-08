@@ -24,8 +24,16 @@ enum {
   LOOM_RUNTIME_ROWS_BUFFER_COUNT = 3,
 };
 
-// Stable source-addressed input/history rows and shared conditioning. Batch
-// membership changes only the work packet, never these roots or row origins.
+// Device-relative location of one live request's variable state.
+typedef struct loom_runtime_row_span_t {
+  // Byte offset from the beginning of the stream binding.
+  iree_device_size_t offset;
+  // Exact byte count requested by this row.
+  iree_device_size_t length;
+} loom_runtime_row_span_t;
+
+// Stable source-addressed input/history rows and shared conditioning. A batch
+// receives each variable span's current origin after admission.
 typedef struct loom_runtime_rows_t {
   // Allocator owning the row ownership array.
   iree_allocator_t host_allocator;
@@ -52,6 +60,17 @@ typedef struct loom_runtime_rows_t {
   loom_runtime_virtual_buffer_t* reservations[LOOM_RUNTIME_ROWS_BUFFER_COUNT];
   // Input/state row strides and the complete conditioning extent.
   iree_device_size_t strides[LOOM_RUNTIME_ROWS_BUFFER_COUNT];
+  // Variable-size stream spans indexed by resident row; absent for fixed
+  // layouts.
+  loom_runtime_row_span_t* spans;
+  // Aligned end of all fixed rows and first possible variable byte.
+  iree_device_size_t span_origin;
+  // Distance between independent virtual row spans on sparse devices.
+  iree_device_size_t span_stride;
+  // Alignment of spans on fixed devices and of the stream allocation.
+  iree_device_size_t alignment;
+  // Borrowed allocator for demand-sized roots on fixed devices.
+  iree_hal_pool_t* fixed_pool;
   // Canonical row reservations, retained until release_row. The bit domain is
   // the source's addressable row capacity, independent of cohort membership.
   iree_bitmap_t rows;
@@ -63,7 +82,9 @@ void loom_runtime_rows_initialize(iree_allocator_t host_allocator,
 // Geometry is validated by the source-loading boundary. Input and stream
 // strides are positive alignment multiples; row_count * stride fits the device
 // address domain.
-// Elastic backing reserves addresses only; fixed backing allocates all rows.
+// variable_capacity bounds each row's additional stream bytes. Elastic pools
+// reserve addresses up front and back the admitted lengths. Fixed pools pack
+// live spans after the fixed rows when the next admission requires more space.
 // A conditioning arena supplies one indexed binding for immutable model bytes
 // at offset zero and independently backed checkpoints. When supplied, it is
 // newly created, outlives state, and is detached after device retirement.
@@ -74,11 +95,11 @@ iree_status_t loom_runtime_rows_allocate(
     loom_runtime_pool_t* pool, loom_runtime_execution_t* execution,
     iree_host_size_t row_count, iree_device_size_t input_stride,
     iree_device_size_t stream_stride, iree_device_size_t conditioning_length,
-    iree_device_size_t alignment,
+    iree_device_size_t alignment, iree_device_size_t variable_capacity,
     loom_runtime_memory_arena_t* conditioning_arena);
 
-// Borrows a tracked whole-arena root until state retirement. The index names
-// one of the state buffers above; row offsets remain source-owned facts.
+// Borrows the current whole-arena root. On fixed pools, admission can replace
+// the stream binding when a model uses variable spans.
 iree_hal_buffer_t* loom_runtime_rows_buffer(const loom_runtime_rows_t* state,
                                             iree_host_size_t index);
 
@@ -93,7 +114,7 @@ iree_hal_buffer_t* loom_runtime_rows_buffer(const loom_runtime_rows_t* state,
 // Actual platform failures retain any partial backing for terminal teardown.
 iree_status_t loom_runtime_rows_try_reserve(
     loom_runtime_rows_t* state, iree_host_size_t row_index,
-    loom_runtime_residency_t* residency,
+    iree_device_size_t variable_length, loom_runtime_residency_t* residency,
     loom_runtime_virtual_buffer_t* checkpoint,
     loom_runtime_residency_admission_t* out_admission);
 

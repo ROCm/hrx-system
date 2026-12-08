@@ -25,6 +25,8 @@ typedef struct loom_serve_speech_load_t loom_serve_speech_load_t;
 typedef struct loom_serve_speech_model_options_t {
   // Explicit source providers and local base, borrowed through load completion.
   loom_runtime_sources_t sources;
+  // Configured sequence window passed to context-aware source preparation.
+  iree_host_size_t context_capacity;
   // Model package assets, interpreted by its cold source program.
   iree_string_view_t asset_directory;
   // Source-owned JSON object selecting capacities, voices and model policy.
@@ -157,6 +159,18 @@ iree_status_t loom_serve_speech_load_free(loom_serve_speech_load_t* load);
 // fresh instance. The service publishes it only on successful completion.
 // Immutable voice assets and checkpoint weights remain model inputs.
 //
+// Speech ABI4 passes the deployment's context_capacity (i64, in model-defined
+// sequence positions) after the cold options. The source returns its maximum
+// variable bytes per request after encoding and before the four buffers.
+// The ordered prepare_request returns one additional i64: the bytes required
+// for this prompt and its generation allowance. Zero requests no variable
+// storage. The fixed input, stream, and checkpoint contracts still apply.
+// Each prepare_batch range carries two additional little-endian i64 values:
+// the current 16-byte-aligned origin in the stream binding and the requested
+// length in bytes.
+// Pack the origin into the work for this batch, including checkpoint transfers.
+// A fixed pool can move live spans across batches while preserving contents.
+//
 // Request payload may be empty when source carries all request inputs in its
 // host state or subsequent work. Admission uploads only nonempty payloads and
 // conditioning, while still retiring accepted residency activation.
@@ -164,8 +178,9 @@ iree_status_t loom_serve_speech_load_free(loom_serve_speech_load_t* load);
 // prepare_work is CPU-only and does not advance request progress. Offers are
 // refreshed at a retired model cut. Equal tags and additive units fitting
 // batch_units permit a cohort; different progress alone need not separate it.
-// ranges has one little-endian i64 triple (resident_row, byte_offset,
-// byte_length) per selected request, indexing packed_work. The service owns
+// ranges begins each member with (resident_row, byte_offset, byte_length),
+// indexing packed_work. ABI1 through ABI3 use these three i64 words alone.
+// The service owns
 // eligibility and selects distinct admitted rows; source owns shape/phase
 // selection and packing. Payload and plan survive accepted work and every
 // completion borrower.

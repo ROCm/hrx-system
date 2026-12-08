@@ -145,7 +145,7 @@ INSTANTIATE_TEST_SUITE_P(NativeServices, CardConfigurationTest,
                                            ServiceVersions{"image", 1, 1},
                                            ServiceVersions{"embedding", 1, 1},
                                            ServiceVersions{"decision", 1, 1},
-                                           ServiceVersions{"speech", 1, 3},
+                                           ServiceVersions{"speech", 1, 4},
                                            ServiceVersions{"recognition", 1, 1},
                                            ServiceVersions{"activity", 1, 1}));
 
@@ -229,6 +229,22 @@ TEST_F(ConfigurationTest, OwnsAuthoredPathsAndBaseSeparately) {
   loom_serve_model_configuration_deinitialize(&model_);
   EXPECT_EQ(model_.name.data, nullptr);
   EXPECT_EQ(model_.sources.values, nullptr);
+}
+
+TEST_F(ConfigurationTest, SpeechContextComesFromDeployment) {
+  IREE_ASSERT_OK(Load(Card("speech", 4)));
+  EXPECT_EQ(model_.context_capacity, 16384u);
+  for (int version : {3, 4}) {
+    auto card = Card("speech", version);
+    card.insert(card.find("\"pending_requests\":"),
+                "\"context_capacity\":262144,");
+    if (version == 4) {
+      IREE_ASSERT_OK(Load(card));
+      EXPECT_EQ(model_.context_capacity, 262144u);
+    } else {
+      IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT, Load(card));
+    }
+  }
 }
 
 TEST_F(ConfigurationTest, SpeechOwnsAssetsAndSourceOptions) {
@@ -691,7 +707,7 @@ TEST_F(ConfigurationTest,
   EXPECT_EQ(model_.text.max_sessions, 0u);
   EXPECT_EQ(model_.variant_capacity, 16u);
   EXPECT_EQ(model_.text.admission_overtakes, 4u);
-  EXPECT_EQ(model_.text.context_capacity, 16384u);
+  EXPECT_EQ(model_.context_capacity, 16384u);
   EXPECT_EQ(model_.text.prefill_capacity, 512u);
   EXPECT_EQ(model_.text.max_tokens, 512u);
   EXPECT_EQ(model_.text.draft_depth, 0u);
@@ -704,7 +720,7 @@ TEST_F(ConfigurationTest,
       R"(,"rows":8,"context_capacity":262144,"prefill_capacity":128,"draft_depth":3,"continuation_epochs":2,"checkpoint_capacity":2,"session_cache_capacity":24,"prefix_cache_capacity":4,"pending_requests":17,"max_tokens":128,"admission_overtakes":0,"options":{"draft_weights":"draft.gguf"})")));
   EXPECT_EQ(model_.text.rows, 8u);
   EXPECT_EQ(model_.text.admission_overtakes, 0u);
-  EXPECT_EQ(model_.text.context_capacity, 262144u);
+  EXPECT_EQ(model_.context_capacity, 262144u);
   EXPECT_EQ(model_.text.prefill_capacity, 128u);
   EXPECT_EQ(model_.text.checkpoint_capacity, 2u);
   EXPECT_EQ(model_.text.session_cache_capacity, 24u);
@@ -716,7 +732,7 @@ TEST_F(ConfigurationTest,
 
 TEST_F(ConfigurationTest, ContextCapacityHasNoModelLocalPoolQuota) {
   IREE_ASSERT_OK(Parse(Text(R"(,"context_capacity":131072)")));
-  EXPECT_EQ(model_.text.context_capacity, 131072u);
+  EXPECT_EQ(model_.context_capacity, 131072u);
   IREE_EXPECT_STATUS_IS(
       IREE_STATUS_INVALID_ARGUMENT,
       Parse(Text(R"(,"context_capacity":131072,"pool_capacity":32768)")));
@@ -773,7 +789,7 @@ TEST_F(ConfigurationTest, TokenCapacitiesUseSignedCoordinates) {
         IREE_ASSERT_OK(
             Parse(Document(kind, prefix + std::to_string(capacity))));
         const auto actual = std::string(field) == "context_capacity"
-                                ? model_.text.context_capacity
+                                ? model_.context_capacity
                             : std::string(field) == "prefill_capacity"
                                 ? model_.text.prefill_capacity
                                 : model_.text.max_tokens;
@@ -796,7 +812,7 @@ TEST_F(ConfigurationTest, CardTokenCapacitiesUseTheDeploymentContract) {
                 "\"context_capacity\":" + count + ",\"prefill_capacity\":" +
                     count + ",\"max_tokens\":" + count + ",");
     IREE_ASSERT_OK(Load(json));
-    EXPECT_EQ(model_.text.context_capacity, capacity);
+    EXPECT_EQ(model_.context_capacity, capacity);
     EXPECT_EQ(model_.text.prefill_capacity, capacity);
     EXPECT_EQ(model_.text.max_tokens, capacity);
   }
