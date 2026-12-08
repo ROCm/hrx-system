@@ -35,7 +35,6 @@ typedef enum loom_serve_text_work_e {
   TEXT_WORK_RESERVE,
   TEXT_WORK_RETAIN,
   TEXT_WORK_PREFIX,
-  TEXT_WORK_PREFIX_PARK,
   TEXT_WORK_GROW,
   // Suspension of idle detached histories chosen to make room for admission.
   TEXT_WORK_PARK,
