@@ -133,6 +133,118 @@ provide the operations and ownership rules behind these steps. Resident
 programs replace whole-command completion with an explicit per-generation
 payload protocol and a separate final drain.
 
+## AIE4 example with twelve matrix workers
+
+One controller can load the same worker onto twelve compute tiles, distribute
+the operands, and return a matrix in one native command. Consider the signed
+INT8 product `A[32,8] × B[8,24]` with INT32 output. Each tile computes an
+8×8 block. Tiles in a row share one block of A. Tiles in a column share one
+block of B. The host supplies three device addresses.
+
+### Placement and addresses
+
+This example uses three adjacent columns in single-application mode. Each
+has a shim, one memory tile, and four compute tiles. The assigned partition
+must provide those tiles and the east/west stream connections between them.
+The AIE4 dual-application switch exposes a different set of ports.
+[Tile model][aie4-model] [Switch connectivity][aie4-switch]
+
+An array address, a core pointer, and an external device address have
+different origins. For column `c` in the partition, the controller's tile
+base is `(c << 25) + (address_row << 20)`. A memory tile occupies five
+address rows. The first holds registers and the next four reserve an aperture
+for data. The model exposes 3 MiB of memory in that aperture.
+[Address translation][aie4-addresses] [Memory sizes][aie4-model]
+
+| Tile | Logical row | Address row | Controller access relative to tile base |
+| --- | --- | --- | --- |
+| Shim | 0 | 0 | Switch and external DMA registers |
+| Memory | 1 | 1–5 | Registers at row 1, data starting at offset `0x100000` |
+| Compute, worker row `r = 0..3` | `2 + r` | `6 + r` | 128 KiB of data at offset 0, 32 KiB of program memory at `0x80000` |
+
+For example, worker row 1 in column 2 has tile base `0x04700000`. Its
+instruction at PC 0 goes at `0x04780000`. A byte at local offset `0x1000`
+has array address `0x04701000`, core address `0xe1000` in its own east
+memory window, and word offset `0x400` in a tile DMA descriptor. The same
+core pointer and DMA offset work on every tile in the example.
+[Core-local addressing][aie4-local] [Core memory sizes][aie4-core]
+[Program memory offset][aie4-program-offset]
+
+### One copy of the worker in the image
+
+Place the worker bytes after the twelve controller DMA descriptors that
+install them. Each `UC_DMA_BD` holds the positive byte displacement from
+itself to those bytes and the array address of its destination. All twelve
+descriptors can share a single source. With each core disabled, the
+controller copies the code into that core's program memory. Placement
+changes the destination in the descriptor. The worker uses the same local
+addresses everywhere. [Controller descriptor encoding][aie4-controller-bd]
+
+The shim descriptors use the three external bindings below. Each block is
+row-major internally. B and the result C are organized in panels eight
+columns wide, with consecutive worker rows within each output panel.
+
+| Binding | Block | Byte offset from binding | Bytes per block |
+| --- | --- | --- | ---: |
+| A | Worker row `r` | `64 * r` | 64 |
+| B | Column `c` | `64 * c` | 64 |
+| C | Worker row `r`, column `c` | `256 * (4 * c + r)` | 256 |
+
+Worker row 1 in column 2 receives A from byte 64 and B from byte 128.
+Its result goes to byte 2,304 of C. Changing bindings changes the shim
+addresses. The tile instructions, switch routes, and local DMA offsets
+stay the same.
+
+### Distribution and drain
+
+The arrows show the two input phases superimposed. Each tile is labeled
+with the block of C it produces. A enters at shim 0 and travels north to
+the selected row before turning east. Each block of B enters at its own
+shim and travels north. The memory tiles forward the streams through
+their switches without staging either operand in SRAM.
+
+```text
+                 column 0     column 1     column 2
+    row 3   A3   [C3,0] ----> [C3,1] ----> [C3,2]
+                    ^            ^            ^
+    row 2   A2   [C2,0] ----> [C2,1] ----> [C2,2]
+                    ^            ^            ^
+    row 1   A1   [C1,0] ----> [C1,1] ----> [C1,2]
+                    ^            ^            ^
+    row 0   A0   [C0,0] ----> [C0,1] ----> [C0,2]
+                    ^            ^            ^
+    memory        switch       switch       switch
+                    ^            ^            ^
+    shim         A0–A3, B0       B1           B2
+```
+
+1. **Distribute A.** Start at row 0. Arm all three tile receivers before
+   starting the shim sender. Each switch feeds its local receiver and
+   forwards east if there is another column. Join the sender and all three
+   receivers. Disconnect the eastward routes and turn the switch in column 0
+   north to reach the next row.
+2. **Distribute B.** In each column, connect the input from the south to
+   the local receiver and, below the last row, to the north. Arm the twelve
+   receivers, start the three shim senders, and join both ends.
+3. **Compute.** Enable all workers. Each worker multiplies its local blocks
+   and stores 64 signed results. Wait for every core to report `DONE`.
+4. **Gather C.** Start at row 0. In each column arm the shim receiver, then
+   start the tile sender. After both finish, that tile's switch can forward
+   traffic from the north to the south for the next row. After the last
+   transfer the controller can disable the workers and end the command.
+
+The shim reads `4 × 64 + 3 × 64 = 448` input bytes and writes
+`12 × 256 = 3,072` output bytes. Reading A separately in each column would
+cost another 512 input bytes. These counts cover the matrix payload.
+Forwarding across switches and executing the controller program have their
+own costs.
+
+One native completion point covers the whole result because the controller
+joins all workers and output transfers. Reusing the routes requires the same
+[drain discipline](interconnects.md#completion-and-route-lifetime) at each
+change of direction. [Placement and program quiescence](execution.md#placement-and-program-quiescence)
+describes the entry conditions for the next program.
+
 ## Source responsibilities
 
 | Source | Useful reference surface |
@@ -165,3 +277,10 @@ which resources remain owned around it.
 [core-writer]: https://github.com/Xilinx/llvm-aie/blob/92ac8eebf63aef08ef055b0a309cba7dbf4a8a64/llvm/lib/Target/AIE/MCTargetDesc/AIEELFObjectWriter.cpp#L50-L55
 [core-relocs]: https://github.com/Xilinx/llvm-aie/blob/92ac8eebf63aef08ef055b0a309cba7dbf4a8a64/llvm/lib/Target/AIE/MCTargetDesc/AIEELFObjectWriter.cpp#L134-L170
 [matrix-block]: https://github.com/Xilinx/aie_api/blob/4b0abcc41499082de953a112d0ab4a389ee303b3/include/aie_api/detail/aie4/mmul_8_8.hpp#L17-L51
+[aie4-model]: https://github.com/Xilinx/mlir-aie/blob/0b57a9b5050108637e3e94e7b239968707ae26ab/include/aie/Dialect/AIE/IR/AIETargetModel.h#L1534-L1767
+[aie4-local]: https://github.com/Xilinx/mlir-aie/blob/0b57a9b5050108637e3e94e7b239968707ae26ab/include/aie/Dialect/AIE/IR/AIETargetModel.h#L1573-L1602
+[aie4-addresses]: https://github.com/Xilinx/mlir-aie/blob/0b57a9b5050108637e3e94e7b239968707ae26ab/lib/Dialect/AIE/IR/AIETargetModel.cpp#L1953-L1987
+[aie4-switch]: https://github.com/Xilinx/aie-codegen/blob/3be6b59c8d89b9b82cf3289f4097dfdcd1a43edf/src/stream_switch/xaie_ss_aie4.c#L170-L212
+[aie4-core]: https://github.com/Xilinx/aie-codegen/blob/3be6b59c8d89b9b82cf3289f4097dfdcd1a43edf/src/global/xaie4gbl_reginit.c#L3926-L3934
+[aie4-program-offset]: https://github.com/Xilinx/aie-regdb/blob/3faba137f02db4dd3f64331e3a74a9b5584df8b7/globalparams/xaie4gbl_params.h#L24114
+[aie4-controller-bd]: https://github.com/Xilinx/aiebu/blob/e82e28cbb237dcfd6c3029d85dc604515367ee24/src/python/aiebu/ctrlcode/ops/serializer/ucDmaOp_serializer.py#L16-L45
