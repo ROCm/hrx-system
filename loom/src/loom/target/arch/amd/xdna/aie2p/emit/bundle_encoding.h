@@ -28,10 +28,6 @@ uint8_t loom_aie2p_bundle_encoding_single_slot_byte_length(
 uint8_t loom_aie2p_bundle_encoding_format_byte_length(
     loom_aie2p_bundle_format_id_t format, iree_host_size_t slot_count);
 
-// Encodes the architectural NOP belonging to one physical bundle slot.
-loom_aie2p_encoded_slot_t loom_aie2p_bundle_encoding_encode_slot_nop(
-    loom_aie2p_slot_t slot);
-
 // Returns allocation-planned moves attached to one structural register move.
 const loom_low_allocation_packet_move_group_t*
 loom_aie2p_bundle_encoding_packet_move_group(

@@ -179,15 +179,13 @@ iree_status_t loom_aie2p_encoding_pack_instruction(
     const loom_aie2p_encoding_field_value_t* field_values,
     iree_host_size_t field_value_count, uint64_t* out_value);
 
-// Packs one compiler-verified instruction without revalidating generated
-// field joins. Register operand encoders may carry class-selector bits above a
-// field's declared width; the instruction mapping consumes only its mapped low
-// bits. Selection and descriptor generation prove that this truncation is
-// injective for every legal register domain.
-loom_aie2p_encoded_slot_t loom_aie2p_encoding_pack_verified_instruction(
-    loom_aie2p_instruction_id_t instruction,
-    const loom_aie2p_encoding_field_value_t* field_values,
-    iree_host_size_t field_value_count);
+// Returns the slot and fixed bits of a generated physical form. The compiler
+// places each resolved operand into its disjoint variable bits.
+loom_aie2p_encoded_slot_t loom_aie2p_encoding_instruction_base(
+    loom_aie2p_instruction_id_t instruction);
+
+// Returns the architectural NOP for a legal slot in a selected packet.
+loom_aie2p_encoded_slot_t loom_aie2p_encoding_slot_nop(loom_aie2p_slot_t slot);
 
 // Decodes the fields of a known instruction form. |out_field_value_count| is
 // always populated with the required count when non-NULL.

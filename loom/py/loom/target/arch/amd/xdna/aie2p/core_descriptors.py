@@ -70,6 +70,7 @@ from loom.target.low_descriptors import (
     EncodingFieldValue,
     EventSeparation,
     Immediate,
+    ImmediateEncodingSlice,
     ImmediateFlag,
     ImmediateKind,
     InstructionClass,
@@ -171,18 +172,9 @@ _INSTRUCTION_IDS = {
         start=1,
     )
 }
-_ENCODING_FIELD_IDS = {
-    name: index
-    for index, name in enumerate(
-        sorted(
-            {
-                field.name
-                for instruction in CORE_ENCODING_TABLE.instructions
-                for field in instruction.fields
-            }
-        ),
-        start=1,
-    )
+_ENCODING_FIELDS = {
+    instruction.name: {field.name: field for field in instruction.fields}
+    for instruction in CORE_ENCODING_TABLE.instructions
 }
 _ADAPTER_IDS = {
     adapter.name: index
@@ -933,12 +925,8 @@ def _low_operand(
 ) -> Operand:
     read_stage, ready_stage = _operand_stages(spec, operand)
     read_event, write_event = _operand_timing_events(spec, operand, role)
-    encoded_field_names = {
-        field.name for field in _INSTRUCTION_ENCODINGS[spec.form_name].fields
-    }
-    encoding_field_id = (
-        _ENCODING_FIELD_IDS[operand.name] if operand.name in encoded_field_names else 0
-    )
+    field = _ENCODING_FIELDS[spec.form_name].get(operand.name)
+    encoding_field_id = field.placement if field is not None else 0
     adapter_overrides = _operand_override_map(
         spec, spec.encoding_adapter_overrides, "encoding-adapter overrides"
     )
@@ -1083,8 +1071,7 @@ def _fixed_operand_encoding_field_values(
     spec: descriptor_specs._DescriptorSpec,
     operands: tuple[MachineOperand, ...],
 ) -> tuple[EncodingFieldValue, ...]:
-    instruction = _INSTRUCTION_ENCODINGS[spec.form_name]
-    fields = {field.name: field for field in instruction.fields}
+    fields = _ENCODING_FIELDS[spec.form_name]
     result = []
     for operand in operands:
         field = fields.get(operand.name)
@@ -1105,12 +1092,7 @@ def _fixed_operand_encoding_field_values(
                 f"{encoded_register} exceeds encoding field mask "
                 f"{field.value_mask:#x}"
             )
-        result.append(
-            EncodingFieldValue(
-                _ENCODING_FIELD_IDS[operand.name],
-                encoded_register,
-            )
-        )
+        result.append(EncodingFieldValue(field.placement, encoded_register))
     return tuple(result)
 
 
@@ -1220,18 +1202,26 @@ def _immediate(
         maximum = (
             1 << (immediate.encoded_width_bits + fixed_zero_bits)
         ) - immediate.step
+    field = _ENCODING_FIELDS[spec.form_name][operand.name]
+    if len(field.mappings) != immediate.encoded_width_bits:
+        raise ValueError(
+            f"{spec.form_name}.{operand.name}: immediate width differs from "
+            "the physical field"
+        )
+    slices = ()
+    if len(field.ranges) > 1:
+        slices = tuple(
+            ImmediateEncodingSlice(part.placement, part.value_bit, part.bit_count)
+            for part in field.ranges
+        )
     return Immediate(
         field_name=operand.name,
         kind=kind,
         flags=flags,
         bit_width=immediate.semantic_width_bits,
         value_step=immediate.step,
-        encoding_field_id=(
-            _ENCODING_FIELD_IDS[operand.name]
-            if operand.name
-            in {field.name for field in _INSTRUCTION_ENCODINGS[spec.form_name].fields}
-            else 0
-        ),
+        encoding_field_id=0 if slices else field.placement,
+        encoding_slices=slices,
         encoding_id=_IMMEDIATE_IDS[operand.type_name],
         signed_min=minimum,
         unsigned_max=maximum,
@@ -1689,33 +1679,31 @@ def _descriptor(spec: descriptor_specs._DescriptorSpec) -> Descriptor:
                 DescriptorFlag.IDEMPOTENT_STATE_UPDATE,
             ),
         )
-    expected_fields = {
-        field.name for field in _INSTRUCTION_ENCODINGS[spec.form_name].fields
-    }
-    encoded_field_ids = {
+    # Each variable range must have exactly one source. Implicit register
+    # dependencies and unencoded uses of a tied operand have no placement.
+    expected = sorted(
+        part.placement
+        for field in _INSTRUCTION_ENCODINGS[spec.form_name].fields
+        for part in field.ranges
+    )
+    placements = [
         row.encoding_field_id
-        for row in (*descriptor.operands, *descriptor.immediates)
-        if row.encoding_field_id
-    }
-    fixed_field_ids = {
-        row.encoding_field_id for row in descriptor.encoding_field_values
-    }
-    if encoded_field_ids & fixed_field_ids:
-        raise ValueError(f"{spec.form_name}: dynamic and fixed encoding fields overlap")
-    field_names_by_id = {
-        field_id: field_name for field_name, field_id in _ENCODING_FIELD_IDS.items()
-    }
-    encoded_fields = {
-        field_names_by_id[field_id] for field_id in encoded_field_ids | fixed_field_ids
-    }
-    if encoded_fields != expected_fields:
-        raise ValueError(
-            f"{spec.form_name}: Low descriptor fields {sorted(encoded_fields)} "
-            f"do not match instruction fields {sorted(expected_fields)}"
+        for row in (
+            *descriptor.operands,
+            *descriptor.immediates,
+            *descriptor.encoding_field_values,
         )
-    if len(expected_fields) > 16:
+        if row.encoding_field_id
+    ]
+    placements.extend(
+        part.encoding_field_id
+        for immediate in descriptor.immediates
+        for part in immediate.encoding_slices
+    )
+    if sorted(placements) != expected:
         raise ValueError(
-            f"{spec.form_name}: instruction field count exceeds native storage"
+            f"{spec.form_name}: operand placements {sorted(placements)} "
+            f"do not cover instruction ranges {expected} exactly once"
         )
     return descriptor
 

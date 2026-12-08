@@ -18,3 +18,13 @@ loom_cc_library(
     visibility = ["//loom/src/loom/target/arch/amd/xdna:__subpackages__"],
     deps = ["//runtime/src/iree/base"],
 )
+
+loom_cc_library(
+    name = "instruction",
+    hdrs = ["instruction.h"],
+    visibility = ["//loom/src/loom/target/arch/amd/xdna:__subpackages__"],
+    deps = [
+        "//loom/src/loom/codegen/low:descriptors",
+        "//runtime/src/iree/base/internal",
+    ],
+)

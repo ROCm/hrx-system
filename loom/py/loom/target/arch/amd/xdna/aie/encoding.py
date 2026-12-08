@@ -18,6 +18,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from functools import cache
+from typing import NamedTuple
 
 
 @dataclass(frozen=True, slots=True)
@@ -37,12 +38,52 @@ def bit_range(target_bit: int, value_bit: int, count: int) -> tuple[BitMapping, 
     )
 
 
+class InstructionBitRange(NamedTuple):
+    """Contiguous source and destination bits within one instruction field."""
+
+    target_bit: int
+    value_bit: int
+    bit_count: int
+
+    @property
+    def placement(self) -> int:
+        """Low encoding field ID consumed by loom_aie_instruction_bits."""
+        return (self.bit_count << 8) | self.target_bit
+
+
+@cache
+def _instruction_ranges(
+    mappings: tuple[BitMapping, ...],
+) -> tuple[InstructionBitRange, ...]:
+    ranges: list[InstructionBitRange] = []
+    for bit in mappings:
+        if ranges:
+            target, source, count = ranges[-1]
+            if bit.target_bit == target + count and bit.value_bit == source + count:
+                ranges[-1] = InstructionBitRange(target, source, count + 1)
+                continue
+        ranges.append(InstructionBitRange(bit.target_bit, bit.value_bit, 1))
+    return tuple(ranges)
+
+
 @dataclass(frozen=True, slots=True)
 class InstructionFieldEncoding:
     """One target-owned low operand field within an instruction encoding."""
 
     name: str
     mappings: tuple[BitMapping, ...]
+
+    @property
+    def ranges(self) -> tuple[InstructionBitRange, ...]:
+        return _instruction_ranges(self.mappings)
+
+    @property
+    def placement(self) -> int:
+        """Returns the Low field ID for an unsplit operand."""
+        ranges = self.ranges
+        if len(ranges) != 1 or ranges[0].value_bit != 0:
+            raise ValueError(f"{self.name}: split field requires separate slices")
+        return ranges[0].placement
 
     @property
     def value_mask(self) -> int:

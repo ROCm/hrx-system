@@ -106,7 +106,8 @@ static_assert(sizeof(loom_aie_bundle_field_t) == 3,
 static_assert(sizeof(loom_aie2p_bundle_layout_t) == 40,
               "AIE2P bundle layouts must remain compact");
 static_assert(
-    sizeof(kLoomAie2pSlotBitCounts) + sizeof(kLoomAie2pEncodingFieldNames) +
+    sizeof(kLoomAie2pSlotBitCounts) + sizeof(kLoomAie2pSlotNops) +
+            sizeof(kLoomAie2pEncodingFieldNames) +
             sizeof(kLoomAie2pEncodingBitRanges) +
             sizeof(kLoomAie2pEncodingMappingPatterns) +
             sizeof(kLoomAie2pInstructionFieldLayouts) +
@@ -407,26 +408,6 @@ iree_host_size_t loom_aie2p_encoding_query_bundle_format_slots(
   return layout->field_count;
 }
 
-static uint64_t loom_aie2p_encoding_pack_verified_instruction_fields(
-    loom_aie2p_instruction_id_t instruction,
-    const loom_aie2p_instruction_layout_t* layout,
-    const loom_aie2p_encoding_field_value_t* field_values,
-    iree_host_size_t field_value_count) {
-  uint64_t encoded_value = kLoomAie2pInstructionFixedValues[instruction];
-  for (uint8_t i = 0; i < layout->field_count; ++i) {
-    const loom_aie2p_instruction_field_layout_t* field =
-        loom_aie2p_encoding_instruction_field(layout, i);
-    const loom_aie2p_encoding_field_value_t* field_value =
-        loom_aie2p_encoding_find_field_value(field->field_id, field_values,
-                                             field_value_count);
-    IREE_ASSERT(field_value != NULL &&
-                "verified AIE2P instruction field is missing");
-    encoded_value = loom_aie2p_encoding_scatter_u64(
-        encoded_value, field->mapping_pattern_id, field_value->value);
-  }
-  return encoded_value;
-}
-
 iree_status_t loom_aie2p_encoding_pack_instruction(
     loom_aie2p_instruction_id_t instruction,
     const loom_aie2p_encoding_field_value_t* field_values,
@@ -479,6 +460,7 @@ iree_status_t loom_aie2p_encoding_pack_instruction(
     }
   }
 
+  uint64_t encoded_value = kLoomAie2pInstructionFixedValues[instruction];
   for (uint8_t i = 0; i < layout->field_count; ++i) {
     const loom_aie2p_instruction_field_layout_t* field =
         loom_aie2p_encoding_instruction_field(layout, i);
@@ -508,27 +490,28 @@ iree_status_t loom_aie2p_encoding_pack_instruction(
           (int)field_name.size, field_name.data, field_value->value,
           value_mask);
     }
+    encoded_value = loom_aie2p_encoding_scatter_u64(
+        encoded_value, field->mapping_pattern_id, field_value->value);
   }
-  *out_value = loom_aie2p_encoding_pack_verified_instruction_fields(
-      instruction, layout, field_values, field_value_count);
+  *out_value = encoded_value;
   return iree_ok_status();
 }
 
-loom_aie2p_encoded_slot_t loom_aie2p_encoding_pack_verified_instruction(
-    loom_aie2p_instruction_id_t instruction,
-    const loom_aie2p_encoding_field_value_t* field_values,
-    iree_host_size_t field_value_count) {
+loom_aie2p_encoded_slot_t loom_aie2p_encoding_instruction_base(
+    loom_aie2p_instruction_id_t instruction) {
   const loom_aie2p_instruction_form_t* form =
       &kLoomAie2pInstructionForms[instruction];
   const loom_aie2p_instruction_layout_t* layout =
       loom_aie2p_encoding_instruction_layout(form);
-  IREE_ASSERT(field_value_count == layout->field_count &&
-              "verified AIE2P instruction field count differs");
   return (loom_aie2p_encoded_slot_t){
       .slot = (loom_aie2p_slot_t)layout->slot_id,
-      .value = loom_aie2p_encoding_pack_verified_instruction_fields(
-          instruction, layout, field_values, field_value_count),
+      .value = kLoomAie2pInstructionFixedValues[instruction],
   };
+}
+
+loom_aie2p_encoded_slot_t loom_aie2p_encoding_slot_nop(loom_aie2p_slot_t slot) {
+  return (loom_aie2p_encoded_slot_t){.slot = slot,
+                                     .value = kLoomAie2pSlotNops[slot]};
 }
 
 iree_status_t loom_aie2p_encoding_unpack_instruction(

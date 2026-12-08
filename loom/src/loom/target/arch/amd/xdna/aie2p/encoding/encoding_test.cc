@@ -463,47 +463,6 @@ TEST(EncodingTest, RejectsIncompleteOrOutOfRangeInputs) {
                             IREE_ARRAYSIZE(out_of_range), &encoded_value));
 }
 
-TEST(EncodingTest, VerifiedPackingConsumesDeclaredLowFieldBits) {
-  const loom_aie2p_instruction_id_t vector_select =
-      loom_aie2p_encoding_find_instruction(IREE_SV("VSEL_16"));
-  const loom_aie2p_encoding_field_id_t d =
-      loom_aie2p_encoding_find_field(IREE_SV("d"));
-  const loom_aie2p_encoding_field_id_t s1 =
-      loom_aie2p_encoding_find_field(IREE_SV("s1"));
-  const loom_aie2p_encoding_field_id_t s2 =
-      loom_aie2p_encoding_find_field(IREE_SV("s2"));
-  const loom_aie2p_encoding_field_id_t sel =
-      loom_aie2p_encoding_find_field(IREE_SV("sel"));
-  const loom_aie2p_encoding_field_value_t source_values[] = {
-      {d, 0},
-      {s1, 0},
-      {s2, 0},
-      {sel, 31},
-  };
-  const loom_aie2p_encoded_slot_t source_slot =
-      loom_aie2p_encoding_pack_verified_instruction(
-          vector_select, source_values, IREE_ARRAYSIZE(source_values));
-  EXPECT_EQ(source_slot.slot, LOOM_AIE2P_SLOT_MV);
-
-  const loom_aie2p_encoding_field_value_t architectural_values[] = {
-      {d, 0},
-      {s1, 0},
-      {s2, 0},
-      {sel, 15},
-  };
-  uint64_t architectural_value = 0;
-  IREE_ASSERT_OK(loom_aie2p_encoding_pack_instruction(
-      vector_select, architectural_values, IREE_ARRAYSIZE(architectural_values),
-      &architectural_value));
-  EXPECT_EQ(source_slot.value, architectural_value);
-
-  uint64_t rejected_value = 0;
-  IREE_EXPECT_STATUS_IS(IREE_STATUS_OUT_OF_RANGE,
-                        loom_aie2p_encoding_pack_instruction(
-                            vector_select, source_values,
-                            IREE_ARRAYSIZE(source_values), &rejected_value));
-}
-
 TEST(EncodingTest, RetainsArchitecturalDelayWindowAndProvenance) {
   const EncodingIds ids = ResolveEncodingIds();
   loom_aie2p_instruction_info_t info;

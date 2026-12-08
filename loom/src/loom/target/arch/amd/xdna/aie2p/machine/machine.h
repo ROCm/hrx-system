@@ -281,11 +281,6 @@ iree_status_t loom_aie2p_machine_encode_immediate(
     loom_aie2p_immediate_id_t immediate_id, int64_t value,
     uint64_t* out_encoded_value);
 
-// Encodes an immediate already verified against its Low descriptor range and
-// value step. The descriptor generator keeps |immediate_id| aligned with the
-// machine table.
-uint64_t loom_aie2p_machine_encode_verified_immediate(
-    loom_aie2p_immediate_id_t immediate_id, int64_t value);
 iree_status_t loom_aie2p_machine_decode_immediate(
     loom_aie2p_immediate_id_t immediate_id, uint64_t encoded_value,
     int64_t* out_value);

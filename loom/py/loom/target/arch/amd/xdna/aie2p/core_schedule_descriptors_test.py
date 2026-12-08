@@ -93,9 +93,7 @@ def test_compact_constants_preserve_native_operand_events(
         _itinerary(specs[compact_key])
     )
     assert source.immediates[0].flags == target.immediates[0].flags == ()
-    assert (
-        source.immediates[0].encoding_field_id == target.immediates[0].encoding_field_id
-    )
+    assert source.immediates[0].field_name == target.immediates[0].field_name
     assert source.immediates[0].bit_width == 32
     assert target.immediates[0].bit_width == 11
     assert _INSTRUCTION_ENCODINGS[specs[original_key].form_name].slot == "lng"
