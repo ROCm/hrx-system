@@ -255,6 +255,25 @@ adds a final usage-only chunk when streaming; null or omission leaves it off.
 such as `include_obfuscation` are ignored. Both modes use the same generation
 and retained-session path.
 
+After sending a complete request, a client can shut down its write direction
+(`SHUT_WR`) and keep reading the response. During a quiet interval the server
+may send the HTTP version and its following space before deciding the status
+code, or a comment between events on an open SSE stream. These bytes do not
+count as model output. A listener with only one send slot reserves it for the
+response and skips the early write.
+
+These bytes can elicit a TCP reset if the client closed its socket entirely.
+After input EOF the server listens for native indications that it can no
+longer send. A transport failure removes queued work and releases an active
+row once its outstanding model work retires.
+
+FIN alone cannot establish that the reader has gone away. Windows may
+report a reset after FIN only on the next write. If the reader leaves after
+the early prefix, a non-streaming request can finish generating before the
+server learns of the loss. On any platform, a peer or proxy that keeps
+acknowledging data can hide the loss of its reader. Input EOF sets no
+deadline on the reply.
+
 `max_completion_tokens` sets the output limit. If it is absent or null,
 `max_tokens` applies. If both are absent or null, the server uses the smaller of
 the deployment default and the output that fits after the complete input,
