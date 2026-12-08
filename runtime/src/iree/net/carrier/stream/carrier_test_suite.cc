@@ -1167,11 +1167,17 @@ TEST_P(StreamCarrierTest, GracefulShutdownDrainsAcceptedSendBeforeFin) {
       {SendCompleted, &response_result},
   };
   IREE_ASSERT_OK(iree_net_carrier_send(server_carrier_, &response_params));
+  IREE_ASSERT_OK(iree_net_carrier_shutdown(server_carrier_));
   PollUntil([&] {
     return response_result.completion_count == 1 &&
-           client_context_.received_data.size() == sizeof(kResponse);
+           client_context_.eof_count == 1 &&
+           iree_net_carrier_pending_operation_count(server_carrier_) == 0;
   });
   EXPECT_EQ(response_result.status_code, IREE_STATUS_OK);
+  EXPECT_EQ(server_context_.eof_count, 1);
+  EXPECT_EQ(server_context_.error_count, 0);
+  EXPECT_EQ(client_context_.error_count, 0);
+  ASSERT_EQ(client_context_.received_data.size(), sizeof(kResponse));
   EXPECT_EQ(memcmp(client_context_.received_data.data(), kResponse,
                    sizeof(kResponse)),
             0);
@@ -1383,8 +1389,102 @@ TEST_P(StreamCarrierTest, PeerDeactivationDeliversOrderlyEof) {
   BeginDeactivation(server_carrier_, &server_deactivated_);
   PollUntil(
       [&] { return server_deactivated_ && client_context_.eof_count == 1; });
+  iree_net_carrier_release(std::exchange(server_carrier_, nullptr));
+  if (GetParam().socket_type == IREE_ASYNC_SOCKET_TYPE_UNIX_STREAM) {
+    // Local sockets expose writer loss by the time the peer closes its fd.
+    PollUntil([&] { return client_context_.error_count == 1; });
+    EXPECT_EQ(client_context_.error_code, IREE_STATUS_UNAVAILABLE);
+  } else {
+    EXPECT_EQ(client_context_.error_count, 0);
+  }
+}
 
+TEST_P(StreamCarrierTest, DeactivationAfterEofEndsReplyBeforeRelease) {
+  ASSERT_NO_FATAL_FAILURE(CreateCarrierPair());
+  IREE_ASSERT_OK(iree_net_carrier_shutdown(client_carrier_));
+  PollUntil([&] { return server_context_.eof_count == 1; });
+  BeginDeactivation(server_carrier_, &server_deactivated_);
+  // A server may keep the inactive carrier until its application claim ends.
+  PollUntil(
+      [&] { return server_deactivated_ && client_context_.eof_count == 1; });
+  EXPECT_EQ(server_context_.error_count, 0);
   EXPECT_EQ(client_context_.error_count, 0);
+}
+
+void StreamCarrierTest::CheckPeerLossAfterEof(bool read_prefix) {
+  ASSERT_NO_FATAL_FAILURE(CreateReceivePool(64, 1, &server_receive_pool_));
+  iree_async_socket_t* client_socket = nullptr;
+  iree_async_socket_t* server_socket = nullptr;
+  ASSERT_NO_FATAL_FAILURE(EstablishSockets(&client_socket, &server_socket));
+  SocketPtr client(client_socket, iree_async_socket_release);
+  SocketPtr server(server_socket, iree_async_socket_release);
+  iree_net_stream_carrier_options_t options =
+      iree_net_stream_carrier_options_default();
+  options.max_send_operations = 1;
+  options.zero_copy_min_send_size = GetParam().zero_copy_min_send_size;
+  IREE_ASSERT_OK(iree_net_stream_carrier_create(
+      proactor_, server.get(), server_receive_pool_.pool, &options,
+      iree_allocator_system(), &server_carrier_));
+  IREE_ASSERT_OK(iree_net_carrier_set_handlers(
+      server_carrier_, {Receive, Error, &server_context_}));
+  IREE_ASSERT_OK(iree_net_carrier_activate(server_carrier_));
+  IREE_ASSERT_OK(iree_async_socket_shutdown(client.get(),
+                                            IREE_ASYNC_SOCKET_SHUTDOWN_WRITE));
+  PollUntil([&] { return server_context_.eof_count == 1; });
+  EXPECT_EQ(server_context_.error_count, 0);
+  EXPECT_EQ(iree_async_buffer_pool_available(server_receive_pool_.pool), 1u);
+  EXPECT_EQ(iree_net_carrier_query_send_budget(server_carrier_).slots, 1u);
+  EXPECT_EQ(iree_net_carrier_pending_operation_count(server_carrier_), 1);
+
+  if (!read_prefix) {
+    client.reset();
+  }
+  // A FIN leaves the TCP writer open. Sending to a departed peer can elicit
+  // a later reset even when the send itself reports success.
+  if (read_prefix ||
+      GetParam().socket_type != IREE_ASYNC_SOCKET_TYPE_UNIX_STREAM) {
+    char reply[] = "HTTP/1.1 ";
+    iree_async_span_t span = iree_async_span_from_ptr(reply, sizeof(reply) - 1);
+    SendResult result;
+    iree_net_send_params_t params = {
+        iree_net_send_prefix_empty(),
+        iree_async_span_list_make(&span, 1),
+        {SendCompleted, &result},
+    };
+    IREE_ASSERT_OK(iree_net_carrier_send(server_carrier_, &params));
+    PollUntil([&] { return result.completion_count == 1; });
+    if (read_prefix) {
+      ASSERT_EQ(result.status_code, IREE_STATUS_OK);
+      // Closing with unread bytes resets the peer. No further send follows.
+      char first_byte = 0;
+      iree_async_span_t prefix = iree_async_span_from_ptr(&first_byte, 1);
+      AsyncOperationResult received;
+      iree_async_socket_recv_operation_t receive = {};
+      iree_async_operation_initialize(
+          &receive.base, IREE_ASYNC_OPERATION_TYPE_SOCKET_RECV,
+          IREE_ASYNC_OPERATION_FLAG_NONE, AsyncOperationCompleted, &received);
+      receive.socket = client.get();
+      receive.buffers = iree_async_span_list_make(&prefix, 1);
+      IREE_ASSERT_OK(iree_async_proactor_submit_one(proactor_, &receive.base));
+      PollUntil([&] { return received.completed; });
+      ASSERT_EQ(received.status_code, IREE_STATUS_OK);
+      ASSERT_EQ(first_byte, reply[0]);
+      client.reset();
+    }
+  }
+  PollUntil([&] {
+    return iree_net_carrier_pending_operation_count(server_carrier_) == 0;
+  });
+  EXPECT_EQ(server_context_.eof_count, 1);
+  EXPECT_EQ(server_context_.error_count, 1);
+  EXPECT_EQ(server_context_.error_code, IREE_STATUS_UNAVAILABLE);
+  EXPECT_EQ(iree_net_carrier_query_send_budget(server_carrier_).slots, 0u);
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_UNAVAILABLE,
+                        iree_net_carrier_clone_terminal_error(server_carrier_));
+}
+
+TEST_P(StreamCarrierTest, PeerClosesBeforeFirstReplyAfterEof) {
+  ASSERT_NO_FATAL_FAILURE(CheckPeerLossAfterEof(/*read_prefix=*/false));
 }
 
 struct CarrierReleaseResult {
@@ -1406,14 +1506,14 @@ struct CarrierReleaseResult {
 TEST_P(StreamCarrierTest,
        LastReceiveRetirementRacesWithDeactivationAndRelease) {
   ASSERT_NO_FATAL_FAILURE(CreateCarrierPair());
+  IREE_ASSERT_OK(iree_net_carrier_shutdown(server_carrier_));
   IREE_ASSERT_OK(iree_net_carrier_shutdown(client_carrier_));
   CarrierReleaseResult result;
   result.carrier = std::exchange(server_carrier_, nullptr);
   result.proactor = proactor_;
 
-  // EOF retires the final receive while the carrier remains ACTIVE. Another
-  // thread may begin deactivation as soon as that operation count reaches zero,
-  // including before the retiring callback has returned to its proactor.
+  // With writes shut down, EOF retires the final operation while still ACTIVE.
+  // Another thread may release the carrier before that callback returns.
   std::thread deactivator([&] {
     while (iree_net_carrier_pending_operation_count(result.carrier) != 0) {
       std::this_thread::yield();
@@ -1424,6 +1524,24 @@ TEST_P(StreamCarrierTest,
   PollUntil([&] { return result.released.load(); });
   deactivator.join();
   EXPECT_EQ(server_context_.eof_count, 1);
+  EXPECT_EQ(server_context_.error_count, 0);
+}
+
+TEST_P(StreamCarrierTest, OffThreadDeactivationJoinsSendClosureAndRelease) {
+  ASSERT_NO_FATAL_FAILURE(CreateCarrierPair());
+  IREE_ASSERT_OK(iree_net_carrier_shutdown(client_carrier_));
+  PollUntil([&] { return server_context_.eof_count == 1; });
+  EXPECT_EQ(iree_net_carrier_pending_operation_count(server_carrier_), 1);
+
+  CarrierReleaseResult result;
+  result.carrier = std::exchange(server_carrier_, nullptr);
+  result.proactor = proactor_;
+  std::thread deactivator([&] {
+    iree_net_carrier_deactivate(result.carrier, CarrierReleaseResult::Complete,
+                                &result);
+  });
+  PollUntil([&] { return result.released.load(); });
+  deactivator.join();
   EXPECT_EQ(server_context_.error_count, 0);
 }
 
