@@ -39,7 +39,7 @@ class HttpServerTest : public ::testing::Test {
         iree_allocator_system(), &pool_));
     auto options = loom_serve_http_server_options_default();
     options.connection_capacity = 24;
-    options.request_limits.body_byte_capacity = 2 * 1024 * 1024;
+    options.request_limits.body_byte_capacity = 10 * 1024 * 1024;
     IREE_ASSERT_OK(loom_serve_http_server_allocate(
         pool_, &options, iree_allocator_system(), &server_));
     IREE_ASSERT_OK(Listen(IREE_SV("127.0.0.1:0"), &listener_));
@@ -247,7 +247,7 @@ TEST_F(HttpServerTest, BrowserAuthorityMayUseATunnelPort) {
 TEST_F(HttpServerTest, FragmentedRequestAndOrderedStreamingResponse) {
   const auto limits = loom_serve_http_server_request_limits(server_);
   EXPECT_EQ(limits.header_byte_capacity, 16384u);
-  EXPECT_EQ(limits.body_byte_capacity, 2 * 1024 * 1024u);
+  EXPECT_EQ(limits.body_byte_capacity, 10 * 1024 * 1024u);
   EXPECT_EQ(limits.header_capacity, 64u);
   EXPECT_EQ(limits.multipart_header_byte_capacity, 64 * 1024u);
   EXPECT_EQ(limits.multipart_part_capacity, 1024u);
@@ -270,6 +270,65 @@ TEST_F(HttpServerTest, FragmentedRequestAndOrderedStreamingResponse) {
   loom_serve_http_connection_finish(connection);
   EXPECT_EQ(Read(client),
             "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nfirstsecond");
+  ASSERT_EQ(close(client), 0);
+}
+
+TEST_F(HttpServerTest, ConfiguredLargeMultipartStreamsThroughTcp) {
+  constexpr size_t kPayloadLength = 9 * 1024 * 1024;
+  std::string payload(kPayloadLength, '\xA5');
+  payload[0] = '\0';
+  payload[kPayloadLength / 2] = '\x7F';
+  payload[kPayloadLength - 1] = '\xFF';
+  const std::string body_prefix =
+      "--video\r\n"
+      "Content-Disposition: form-data; name=\"file\"; "
+      "filename=\"clip.mp4\"\r\n"
+      "Content-Type: video/mp4\r\n\r\n";
+  const std::string body_suffix = "\r\n--video--\r\n";
+  const size_t body_length =
+      body_prefix.size() + payload.size() + body_suffix.size();
+
+  const int client = Connect();
+  ASSERT_TRUE(Write(client,
+                    "POST /v1/video HTTP/1.1\r\n"
+                    "Host: local\r\n"
+                    "Content-Type: multipart/form-data; boundary=video\r\n"
+                    "Content-Length: " +
+                        std::to_string(body_length) + "\r\n\r\n"));
+  ASSERT_TRUE(Write(client, body_prefix));
+  ASSERT_TRUE(Write(client, payload));
+  ASSERT_TRUE(Write(client, body_suffix));
+  ASSERT_EQ(shutdown(client, SHUT_WR), 0);
+
+  const loom_serve_http_request_t* request = nullptr;
+  auto* connection = Take(&request);
+  ASSERT_NE(connection, nullptr);
+  EXPECT_EQ(loom_serve_http_request_body_length(request), body_length);
+  iree_const_byte_span_t contiguous_span;
+  EXPECT_FALSE(iree_byte_sequence_try_get_contiguous_span(request->body,
+                                                          &contiguous_span));
+  ASSERT_NE(request->multipart, nullptr);
+  const auto parts = loom_serve_http_multipart_parts(request->multipart);
+  ASSERT_EQ(parts.count, 1u);
+  EXPECT_TRUE(iree_string_view_equal(parts.values[0].name, IREE_SV("file")));
+  EXPECT_TRUE(
+      iree_string_view_equal(parts.values[0].filename, IREE_SV("clip.mp4")));
+  EXPECT_TRUE(iree_string_view_equal(parts.values[0].content_type,
+                                     IREE_SV("video/mp4")));
+  EXPECT_EQ(iree_byte_sequence_length(parts.values[0].contents),
+            kPayloadLength);
+  EXPECT_FALSE(iree_byte_sequence_try_get_contiguous_span(
+      parts.values[0].contents, &contiguous_span));
+  const size_t sample_offsets[] = {0, kPayloadLength / 2, kPayloadLength - 1};
+  for (size_t offset : sample_offsets) {
+    uint8_t actual = 0;
+    IREE_ASSERT_OK(iree_byte_sequence_read(parts.values[0].contents, offset,
+                                           iree_make_byte_span(&actual, 1)));
+    EXPECT_EQ(actual, static_cast<uint8_t>(payload[offset]));
+  }
+
+  loom_serve_http_connection_finish(connection);
+  EXPECT_EQ(Read(client), "");
   ASSERT_EQ(close(client), 0);
 }
 

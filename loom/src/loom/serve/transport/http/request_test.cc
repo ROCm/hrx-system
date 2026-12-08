@@ -7,9 +7,11 @@
 #include "loom/serve/transport/http/request.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -37,10 +39,14 @@ struct ControlledAllocator {
   int allocations_before_failure = -1;
   iree_host_size_t maximum_allocation_size = IREE_HOST_SIZE_MAX;
   iree_host_size_t largest_allocation_size = 0;
+  iree_host_size_t current_allocation_size = 0;
+  iree_host_size_t peak_allocation_size = 0;
+  std::unordered_map<void*, iree_host_size_t> live_allocation_sizes;
 
   static iree_status_t Control(void* self, iree_allocator_command_t command,
                                const void* parameters, void** pointer) {
     auto* allocator = static_cast<ControlledAllocator*>(self);
+    void* const old_pointer = pointer ? *pointer : nullptr;
     const bool is_allocation = command == IREE_ALLOCATOR_COMMAND_MALLOC ||
                                command == IREE_ALLOCATOR_COMMAND_CALLOC ||
                                command == IREE_ALLOCATOR_COMMAND_REALLOC;
@@ -60,8 +66,31 @@ struct ControlledAllocator {
     if (is_allocation && allocator->allocations_before_failure > 0) {
       --allocator->allocations_before_failure;
     }
-    return allocator->delegate.ctl(allocator->delegate.self, command,
-                                   parameters, pointer);
+    iree_status_t status = allocator->delegate.ctl(
+        allocator->delegate.self, command, parameters, pointer);
+    if (!iree_status_is_ok(status)) {
+      return status;
+    }
+
+    if (command == IREE_ALLOCATOR_COMMAND_FREE ||
+        (command == IREE_ALLOCATOR_COMMAND_REALLOC && old_pointer)) {
+      auto old_allocation = allocator->live_allocation_sizes.find(old_pointer);
+      if (old_allocation == allocator->live_allocation_sizes.end()) {
+        std::abort();
+      }
+      allocator->current_allocation_size -= old_allocation->second;
+      allocator->live_allocation_sizes.erase(old_allocation);
+    }
+    if (is_allocation && *pointer) {
+      const auto* allocation =
+          static_cast<const iree_allocator_alloc_params_t*>(parameters);
+      allocator->live_allocation_sizes.emplace(*pointer,
+                                               allocation->byte_length);
+      allocator->current_allocation_size += allocation->byte_length;
+      allocator->peak_allocation_size = std::max(
+          allocator->peak_allocation_size, allocator->current_allocation_size);
+    }
+    return iree_ok_status();
   }
 
   iree_allocator_t value() { return {.self = this, .ctl = Control}; }
@@ -468,6 +497,11 @@ TEST(HttpRequestTest, RetainsLargeMultipartPayloadAsSegments) {
     EXPECT_EQ(actual, static_cast<uint8_t>(payload[offset]));
   }
   EXPECT_LE(allocator.largest_allocation_size, kMaximumAllocationSize);
+  EXPECT_LE(allocator.peak_allocation_size,
+            body_length + 3 * kMaximumAllocationSize);
+  parser_owner.reset();
+  EXPECT_EQ(allocator.current_allocation_size, 0u);
+  EXPECT_TRUE(allocator.live_allocation_sizes.empty());
 }
 
 TEST(HttpRequestTest, IgnoresChunkExtensionsAndDiscardsTrailers) {
