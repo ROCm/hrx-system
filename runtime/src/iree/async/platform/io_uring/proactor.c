@@ -38,6 +38,7 @@
 #include "iree/async/platform/io_uring/relay.h"
 #include "iree/async/platform/io_uring/socket.h"
 #include "iree/async/platform/io_uring/socket_completion.h"
+#include "iree/async/posix_wait.h"
 #include "iree/async/semaphore.h"
 #include "iree/async/types.h"
 #include "iree/async/util/continuation.h"
@@ -602,22 +603,12 @@ static iree_status_t iree_async_proactor_io_uring_arm_wake(
   }
 
   iree_io_uring_ring_sq_lock(&proactor->ring);
-  iree_io_uring_sqe_t* sqe = iree_io_uring_ring_get_sqe(&proactor->ring);
-  if (!sqe) {
-    // Producers can refill capacity freed by the preceding progress turn.
-    // Keep ownership of the next freed slot until the wake poll is prepared.
-    iree_status_t status =
-        iree_io_uring_ring_submit_pending_locked(&proactor->ring);
-    if (!iree_status_is_ok(status)) {
-      iree_io_uring_ring_sq_unlock(&proactor->ring);
-      return status;
-    }
-    sqe = iree_io_uring_ring_get_sqe(&proactor->ring);
-  }
-  if (!sqe) {
+  iree_io_uring_sqe_t* sqe = NULL;
+  iree_status_t status =
+      iree_io_uring_ring_reserve_sqe_locked(&proactor->ring, &sqe);
+  if (!iree_status_is_ok(status)) {
     iree_io_uring_ring_sq_unlock(&proactor->ring);
-    return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
-                            "SQ full when arming wake");
+    return status;
   }
 
   sqe->opcode = IREE_IORING_OP_POLL_ADD;
@@ -1261,7 +1252,21 @@ iree_host_size_t iree_async_proactor_io_uring_process_cqe(
     flags = completion.flags;
   } else {
     status = iree_async_proactor_io_uring_cqe_to_status(cqe, operation);
-    if (iree_status_is_ok(status)) {
+    if (iree_status_is_ok(status) &&
+        operation->type == IREE_ASYNC_OPERATION_TYPE_SOCKET_WAIT_SEND_CLOSED) {
+      iree_async_socket_wait_send_closed_operation_t* wait =
+          (iree_async_socket_wait_send_closed_operation_t*)operation;
+      bool closed = false;
+      status = iree_async_posix_send_closed_monitor_check(
+          wait->monitor.value.fd, &closed);
+      if (iree_status_is_ok(status) && !closed) {
+        status =
+            iree_async_proactor_io_uring_rearm_send_closed(proactor, operation);
+        if (iree_status_is_ok(status)) {
+          return 0;
+        }
+      }
+    } else if (iree_status_is_ok(status)) {
       status = iree_async_proactor_io_uring_populate_result(proactor, cqe,
                                                             operation);
     } else if (operation->type == IREE_ASYNC_OPERATION_TYPE_SOCKET_RECV_POOL) {

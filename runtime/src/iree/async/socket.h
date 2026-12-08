@@ -202,6 +202,9 @@ typedef struct iree_async_socket_t {
   // Current diagnostic state.
   iree_async_socket_state_t state;
 
+  // Poll-owner claim on exclusive native send-closure event selection.
+  bool send_closed_wait_registered;
+
   // Runtime behavior flags. Immutable after creation.
   // Controls proactor behavior for operations on this socket.
   iree_async_socket_flags_t flags;
