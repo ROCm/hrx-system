@@ -684,7 +684,14 @@ necessarily the same numeric address. Both have the same
 changes their shared translations once. The GPU projection remains an
 independent mapping group.
 
-The backing is an ordinary joint GPU/NPU allocation. Its live profile must
+When KFD provides shared system memory, libamdf attaches the DMA-BUF to XDNA
+to pin the pages and derives the NPU address from the owner's permanent host
+view. This also works for an ordinary allocation without a reservation. The
+attachment needs no second GEM mapping and releases its pin before KFD releases
+the view. Construction publishes the initial CPU cache contents before the
+first device write. Query each consumer's address through its own interface.
+
+To map a joint GPU/NPU allocation into the reservation, its live profile must
 support `HOST_MAPPING_SOURCE`, and its NPU access must support `MAPPING_SOURCE`.
 Request those properties during construction: the GPU owner retains its native
 mapping source and the NPU attachment pins the same physical backing. Mapping

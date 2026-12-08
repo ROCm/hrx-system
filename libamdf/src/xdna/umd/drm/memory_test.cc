@@ -264,9 +264,14 @@ TEST_F(LinuxXdnaMemoryRollbackTest,
   EXPECT_GE(fcntl(native_.backing_descriptor, F_GETFD), 0);
 }
 
-TEST_F(LinuxXdnaMemoryRollbackTest, SvaBorrowSurvivesNativeImportRelease) {
+class LinuxXdnaBorrowedViewTest
+    : public LinuxXdnaMemoryRollbackTest,
+      public ::testing::WithParamInterface<uint32_t> {};
+
+TEST_P(LinuxXdnaBorrowedViewTest, SvaBorrowSurvivesNativeImportRelease) {
   native_.close_error = 0;
   device_.uses_sva = true;
+  device_.cache_line_size = 64;
   device_profile_.dma.byte_offset = 0x80000000u;
   const int descriptor = memfd_create("xdna-host-import", MFD_CLOEXEC);
   ASSERT_GE(descriptor, 0);
@@ -279,7 +284,7 @@ TEST_F(LinuxXdnaMemoryRollbackTest, SvaBorrowSurvivesNativeImportRelease) {
       .payload = {.file_descriptor = descriptor},
       .byte_length = device_.page_size,
   };
-  const auto profile = QueryProfile(3);
+  const auto profile = QueryProfile(GetParam());
   const amdf_memory_native_import_info_t import_info = {
       .origin = AMDF_MEMORY_NATIVE_IMPORT_ORIGIN_CONSTRUCTION,
       .host_backing = mapping,
@@ -299,6 +304,11 @@ TEST_F(LinuxXdnaMemoryRollbackTest, SvaBorrowSurvivesNativeImportRelease) {
   EXPECT_EQ(*static_cast<uint32_t*>(mapping), 71u);
   EXPECT_EQ(munmap(mapping, device_.page_size), 0);
 }
+
+// Peer DMA-BUF imports and already-published platform backing both borrow a
+// permanent view. Neither owns the mapping or needs a second DRM mmap.
+INSTANTIATE_TEST_SUITE_P(Backing, LinuxXdnaBorrowedViewTest,
+                         ::testing::Values(1u, 3u));
 
 TEST(LinuxXdnaMemoryPairTest, DescribesOnlyTheExactLocalXdnaSite) {
   const amdf_memory_access_info_t access_info = {

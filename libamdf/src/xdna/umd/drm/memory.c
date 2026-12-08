@@ -339,7 +339,7 @@ amdf_status_t amdf_xdna_umd_memory_prepare_import(
       device->uses_sva && import_info->host_backing != NULL;
   if (amdf_status_is_ok(status)) {
     if (shared_host_address) {
-      // The DMA-BUF pins the fabric's already published pages. A second
+      // The DMA-BUF pins pages in the owner's stable CPU mapping. A second
       // mmap through the importer registers a PFN-mapped alias with HMM,
       // which can reject every submission when populating that alias.
       memory->buffer.host_pointer = import_info->host_backing;
@@ -359,11 +359,11 @@ amdf_status_t amdf_xdna_umd_memory_prepare_import(
   if (amdf_status_is_ok(status)) {
     memory->host_view.base = memory->buffer.host_pointer;
     if (import_info->origin == AMDF_MEMORY_NATIVE_IMPORT_ORIGIN_CONSTRUCTION &&
-        !shared_host_address) {
+        !(profile->roles & AMDF_MEMORY_NATIVE_PROFILE_ROLE_HOST_IMPORT)) {
       // A peer allocator's native initialization can leave dirty CPU lines.
-      // This unpublished memory_create transaction owns their initial release
-      // just as an XDNA-native allocation does. External imports instead keep
-      // the producer's explicit cache-publication contract.
+      // Publish them through the owner or importer view before device use.
+      // Platform-owned pages are already clean on first export. External
+      // imports retain the producer's explicit cache-publication contract.
       amdf_linux_host_cache_transfer((uint8_t*)memory->buffer.host_pointer +
                                          external_memory->source_byte_offset,
                                      external_memory->byte_length,
