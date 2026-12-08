@@ -777,3 +777,46 @@ hrx_status_t hrx_executable_try_lookup_global(
   *out_buffer = buffer;
   return hrx_ok_status();
 }
+
+iree_status_t hrx_executable_queue_dispatch(
+    iree_hal_queue_t* queue, iree_hal_semaphore_list_t wait_semaphores,
+    iree_hal_semaphore_list_t signal_semaphores, hrx_executable_t executable,
+    uint32_t export_ordinal, iree_hal_dispatch_config_t config,
+    iree_const_byte_span_t constants, iree_hal_buffer_ref_list_t bindings,
+    const iree_hal_queue_barriers_t* barriers,
+    iree_hal_dispatch_flags_t flags) {
+  IREE_ASSERT_ARGUMENT(queue);
+  IREE_ASSERT_ARGUMENT(executable);
+  return iree_hal_queue_dispatch(
+      queue, wait_semaphores, signal_semaphores, executable->hal_executable,
+      iree_hal_executable_function_from_index(export_ordinal), config,
+      constants, bindings, barriers, flags);
+}
+
+iree_status_t hrx_executable_command_buffer_dispatch(
+    iree_hal_command_buffer_t* command_buffer, hrx_executable_t executable,
+    uint32_t export_ordinal, iree_hal_dispatch_config_t config,
+    iree_const_byte_span_t constants, iree_hal_buffer_ref_list_t bindings,
+    iree_hal_dispatch_flags_t flags) {
+  IREE_ASSERT_ARGUMENT(command_buffer);
+  IREE_ASSERT_ARGUMENT(executable);
+  return iree_hal_command_buffer_dispatch(
+      command_buffer, executable->hal_executable,
+      iree_hal_executable_function_from_index(export_ordinal), config,
+      constants, bindings, flags);
+}
+
+iree_status_t hrx_executable_query_dispatch_concurrency(
+    iree_hal_queue_t* queue, hrx_executable_t executable,
+    uint32_t export_ordinal,
+    iree_hal_queue_dispatch_concurrency_params_t params,
+    iree_hal_queue_dispatch_concurrency_flags_t flags,
+    iree_hal_queue_dispatch_concurrency_t* out_concurrency) {
+  IREE_ASSERT_ARGUMENT(queue);
+  IREE_ASSERT_ARGUMENT(executable);
+  IREE_ASSERT_ARGUMENT(out_concurrency);
+  return iree_hal_queue_query_dispatch_concurrency(
+      queue, executable->hal_executable,
+      iree_hal_executable_function_from_index(export_ordinal), params, flags,
+      out_concurrency);
+}
