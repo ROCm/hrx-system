@@ -820,7 +820,7 @@ static iree_status_t hrx_fat_describe_amdgpu_elf_view(
 }
 
 // Validates an AMDGPU ELF header, computes its complete on-disk extent, and
-// derives the AMDGPU HAL target key.
+// derives the AMDGPU executable target key.
 iree_status_t iree_hal_streaming_fat_binary_describe_amdgpu_elf(
     iree_const_byte_span_t elf, iree_host_size_t target_key_capacity,
     char* target_key, iree_host_size_t* out_size) {
@@ -1076,11 +1076,11 @@ static bool hrx_fat_triple_matches_any_target(
     const iree_hal_streaming_fat_binary_target_t* targets,
     iree_host_size_t* out_target_index) {
   for (iree_host_size_t i = 0; i < target_count; ++i) {
-    const iree_hal_executable_target_t* target = targets[i].executable_target;
-    if (target == NULL || iree_string_view_is_empty(target->target_key)) {
+    const iree_string_view_t target_key = targets[i].target_key;
+    if (iree_string_view_is_empty(target_key)) {
       continue;
     }
-    if (hrx_fat_triple_matches(triple, target->target_key)) {
+    if (hrx_fat_triple_matches(triple, target_key)) {
       *out_target_index = i;
       return true;
     }
@@ -1188,18 +1188,15 @@ static iree_status_t hrx_fat_validate_targets(
     iree_host_size_t target_count,
     const iree_hal_streaming_fat_binary_target_t* targets) {
   for (iree_host_size_t i = 0; i < target_count; ++i) {
-    const iree_hal_executable_target_t* target = targets[i].executable_target;
-    if (target == NULL ||
-        !iree_string_view_equal(target->family, IREE_SV("amdgpu")) ||
-        iree_string_view_is_empty(target->target_key)) {
-      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                              "fat-binary target candidate[%" PRIhsz
-                              "] is not a concrete AMDGPU target",
-                              i);
+    const iree_string_view_t target_key = targets[i].target_key;
+    if (iree_string_view_is_empty(target_key)) {
+      return iree_make_status(
+          IREE_STATUS_INVALID_ARGUMENT,
+          "fat-binary target candidate[%" PRIhsz "] has no target key", i);
     }
     hrx_amdgpu_target_key_t parsed_target;
     IREE_RETURN_IF_ERROR(
-        hrx_fat_parse_amdgpu_target_key(target->target_key, &parsed_target));
+        hrx_fat_parse_amdgpu_target_key(target_key, &parsed_target));
   }
   return iree_ok_status();
 }
@@ -1207,23 +1204,19 @@ static iree_status_t hrx_fat_validate_targets(
 static iree_status_t hrx_fat_find_compatible_target(
     iree_string_view_t code_object_target_key, iree_host_size_t target_count,
     const iree_hal_streaming_fat_binary_target_t* targets,
-    iree_host_size_t* out_target_index,
-    const iree_hal_executable_target_t** out_executable_target) {
+    iree_host_size_t* out_target_index) {
   *out_target_index = IREE_HOST_SIZE_MAX;
-  *out_executable_target = NULL;
 
   hrx_amdgpu_target_key_t code_object_target;
   IREE_RETURN_IF_ERROR(hrx_fat_parse_amdgpu_target_key(code_object_target_key,
                                                        &code_object_target));
   for (iree_host_size_t i = 0; i < target_count; ++i) {
-    const iree_hal_executable_target_t* target = targets[i].executable_target;
     hrx_amdgpu_target_key_t device_target;
     IREE_RETURN_IF_ERROR(
-        hrx_fat_parse_amdgpu_target_key(target->target_key, &device_target));
+        hrx_fat_parse_amdgpu_target_key(targets[i].target_key, &device_target));
     if (hrx_fat_amdgpu_target_is_compatible(&code_object_target,
                                             &device_target)) {
       *out_target_index = i;
-      *out_executable_target = target;
       break;
     }
   }
@@ -1247,8 +1240,7 @@ static void hrx_fat_extract_clear_matches(
 static iree_status_t hrx_fat_extract_push(
     iree_hal_streaming_fat_binary_extract_t* extract,
     iree_const_byte_span_t elf_data, iree_string_view_t triple,
-    iree_string_view_t code_object_target_key,
-    const iree_hal_executable_target_t* executable_target) {
+    iree_string_view_t code_object_target_key) {
   if (extract->match_count == extract->match_capacity) {
     iree_host_size_t new_capacity =
         extract->match_capacity ? extract->match_capacity * 2 : 4;
@@ -1273,7 +1265,6 @@ static iree_status_t hrx_fat_extract_push(
   memset(match, 0, sizeof(*match));
   match->data = elf_data;
   match->triple = triple;
-  match->executable_target = executable_target;
   memcpy(match->code_object_target_key, code_object_target_key.data,
          code_object_target_key.size);
   match->code_object_target_key[code_object_target_key.size] = '\0';
@@ -1349,11 +1340,11 @@ static iree_status_t hrx_fat_extract_from_bundle(
     IREE_RETURN_IF_ERROR(iree_hal_streaming_fat_binary_describe_amdgpu_elf(
         entry_bytes, sizeof(target_key), target_key, &elf_size));
     iree_host_size_t target_index = IREE_HOST_SIZE_MAX;
-    const iree_hal_executable_target_t* executable_target = NULL;
-    IREE_RETURN_IF_ERROR(hrx_fat_find_compatible_target(
-        iree_make_cstring_view(target_key), target_count, targets,
-        &target_index, &executable_target));
-    if (executable_target == NULL || target_index != triple_target_index) {
+    IREE_RETURN_IF_ERROR(
+        hrx_fat_find_compatible_target(iree_make_cstring_view(target_key),
+                                       target_count, targets, &target_index));
+    if (target_index == IREE_HOST_SIZE_MAX ||
+        target_index != triple_target_index) {
       continue;
     }
     if (target_index > selected_target_index) {
@@ -1366,8 +1357,7 @@ static iree_status_t hrx_fat_extract_from_bundle(
     iree_const_byte_span_t tight_elf =
         iree_make_const_byte_span(entry_bytes.data, elf_size);
     IREE_RETURN_IF_ERROR(hrx_fat_extract_push(
-        extract, tight_elf, triple, iree_make_cstring_view(target_key),
-        executable_target));
+        extract, tight_elf, triple, iree_make_cstring_view(target_key)));
   }
   return iree_ok_status();
 }
@@ -1386,15 +1376,13 @@ static iree_status_t hrx_fat_extract_concatenated_elves(
     IREE_RETURN_IF_ERROR(iree_hal_streaming_fat_binary_describe_amdgpu_elf(
         data, sizeof(target_key), target_key, &elf_size));
     iree_host_size_t target_index = IREE_HOST_SIZE_MAX;
-    const iree_hal_executable_target_t* executable_target = NULL;
-    IREE_RETURN_IF_ERROR(hrx_fat_find_compatible_target(
-        iree_make_cstring_view(target_key), target_count, targets,
-        &target_index, &executable_target));
-    if (executable_target != NULL) {
+    IREE_RETURN_IF_ERROR(
+        hrx_fat_find_compatible_target(iree_make_cstring_view(target_key),
+                                       target_count, targets, &target_index));
+    if (target_index != IREE_HOST_SIZE_MAX) {
       IREE_RETURN_IF_ERROR(hrx_fat_extract_push(
           extract, iree_make_const_byte_span(data.data, elf_size),
-          iree_string_view_empty(), iree_make_cstring_view(target_key),
-          executable_target));
+          iree_string_view_empty(), iree_make_cstring_view(target_key)));
     }
     return iree_ok_status();
   }
@@ -1424,19 +1412,18 @@ static iree_status_t hrx_fat_extract_concatenated_elves(
                               offset);
     }
     iree_host_size_t target_index = IREE_HOST_SIZE_MAX;
-    const iree_hal_executable_target_t* executable_target = NULL;
-    IREE_RETURN_IF_ERROR(hrx_fat_find_compatible_target(
-        iree_make_cstring_view(target_key), target_count, targets,
-        &target_index, &executable_target));
-    if (executable_target != NULL && target_index <= selected_target_index) {
+    IREE_RETURN_IF_ERROR(
+        hrx_fat_find_compatible_target(iree_make_cstring_view(target_key),
+                                       target_count, targets, &target_index));
+    if (target_index != IREE_HOST_SIZE_MAX &&
+        target_index <= selected_target_index) {
       if (target_index < selected_target_index) {
         hrx_fat_extract_clear_matches(extract);
         selected_target_index = target_index;
       }
       IREE_RETURN_IF_ERROR(hrx_fat_extract_push(
           extract, iree_make_const_byte_span(remaining.data, elf_size),
-          iree_string_view_empty(), iree_make_cstring_view(target_key),
-          executable_target));
+          iree_string_view_empty(), iree_make_cstring_view(target_key)));
     }
     offset += elf_size;
   }
@@ -1547,8 +1534,7 @@ static iree_status_t hrx_fat_extract_from_hipk(
   for (iree_host_size_t i = 0;
        i < target_count && target_arch_count < IREE_ARRAYSIZE(target_archs);
        ++i) {
-    target_archs[target_arch_count++] =
-        targets[i].executable_target->target_key;
+    target_archs[target_arch_count++] = targets[i].target_key;
   }
 
   // |reserved| holds the multi-TU code-object index (0 for single-TU binaries).
@@ -1671,12 +1657,11 @@ iree_status_t iree_hal_streaming_fat_binary_extract_for_targets(
   }
 
   if (iree_status_is_ok(status) && out_extract->match_count == 0) {
-    status = iree_make_status(
-        IREE_STATUS_NOT_FOUND,
-        "no ELF in fat binary matches any of %" PRIhsz
-        " target candidates (first '%.*s')",
-        target_count, (int)targets[0].executable_target->target_key.size,
-        targets[0].executable_target->target_key.data);
+    status = iree_make_status(IREE_STATUS_NOT_FOUND,
+                              "no ELF in fat binary matches any of %" PRIhsz
+                              " target candidates (first '%.*s')",
+                              target_count, (int)targets[0].target_key.size,
+                              targets[0].target_key.data);
   }
   if (!iree_status_is_ok(status)) {
     iree_hal_streaming_fat_binary_extract_reset(out_extract);

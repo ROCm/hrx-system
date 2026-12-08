@@ -12,6 +12,7 @@
 #include "common/completion.h"
 #include "common/event.h"
 #include "common/registry.h"
+#include "hrx_runtime.h"
 #include "iree/base/api.h"
 #include "iree/base/threading/mutex.h"
 #include "iree/base/threading/notification.h"
@@ -92,6 +93,8 @@ struct iree_hal_streaming_context_t {
   // Owned primary streaming queue, preferring host-local command storage.
   // Released after stream teardown and before the retained device.
   iree_hal_queue_t* queue;
+  // Owned HRX view of the same provisioned queue and family as |queue|.
+  hrx_queue_t hrx_queue;
 
   // HAL resources.
   iree_hal_allocator_t* device_allocator;

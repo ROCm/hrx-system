@@ -14284,8 +14284,8 @@ HIPAPI hipError_t hipModuleLoad(hipModule_t* module, const char* fname) {
 
   // Load module from file.
   iree_hal_streaming_module_t* stream_module = NULL;
-  iree_hal_executable_load_flags_t load_flags =
-      IREE_HAL_EXECUTABLE_LOAD_FLAG_ALLOW_OPTIMIZATION;
+  hrx_executable_load_flags_t load_flags =
+      HRX_EXECUTABLE_LOAD_FLAG_ALLOW_OPTIMIZATION;
   iree_status_t status = iree_hal_streaming_module_create_from_file(
       context, load_flags, iree_make_cstring_view(fname),
       context->host_allocator, &stream_module);
@@ -14343,7 +14343,7 @@ hipError_t iree_hip_module_load_data_span(iree_const_byte_span_t image,
 
   iree_hal_streaming_module_t* stream_module = NULL;
   iree_status_t status = iree_hal_streaming_module_create_from_memory(
-      context, IREE_HAL_EXECUTABLE_LOAD_FLAG_ALLOW_OPTIMIZATION, image,
+      context, HRX_EXECUTABLE_LOAD_FLAG_ALLOW_OPTIMIZATION, image,
       context->host_allocator, &stream_module);
   if (iree_status_is_ok(status)) {
     status = iree_hip_live_module_insert(stream_module);
@@ -15314,7 +15314,7 @@ static hipError_t iree_hip_validate_launch_arguments_before_events(
   } else if (iree_any_bit_set(params->flags,
                               IREE_HAL_STREAMING_DISPATCH_FLAG_ARGS_ARRAY)) {
     status = iree_hal_streaming_validate_raw_argument_list(
-        &symbol->parameters, (void**)params->buffer);
+        symbol, (void**)params->buffer);
   }
   return iree_status_to_hip_result(status);
 }
@@ -15371,7 +15371,7 @@ static hipError_t iree_hip_launch_kernel_on_stream(
         dimBlocks.x, dimBlocks.y, dimBlocks.z, sharedMemBytes);
   }
   if (result == hipSuccess && !args &&
-      !iree_hal_streaming_parameter_info_is_empty(&symbol->parameters)) {
+      symbol->export_info.parameter_count != 0) {
     result = hipErrorInvalidValue;
   }
 
@@ -15818,8 +15818,7 @@ static hipError_t iree_hip_validate_cooperative_launch_residency(
         .dynamic_workgroup_local_memory = shared_memory_bytes,
     };
     status = iree_hal_streaming_check_cooperative_dispatch_residency(
-        cooperative_queue, symbol->executable,
-        iree_hal_executable_function_from_index(symbol->export_ordinal), config,
+        cooperative_queue, symbol->executable, symbol->export_ordinal, config,
         &grid_exceeds_residency);
   }
   iree_hal_queue_release(cooperative_queue);
@@ -15960,7 +15959,7 @@ static hipError_t iree_hip_module_launch_kernel_on_resolved_stream(
     result = hipErrorInvalidValue;
   }
   if (result == hipSuccess && !kernelParams && !extra &&
-      !iree_hal_streaming_parameter_info_is_empty(&symbol->parameters)) {
+      symbol->export_info.parameter_count != 0) {
     result = hipErrorInvalidValue;
   }
 
@@ -15974,8 +15973,8 @@ static hipError_t iree_hip_module_launch_kernel_on_resolved_stream(
   }
   if (result == hipSuccess && exact_workitem_count &&
       iree_any_bit_set(
-          symbol->function_flags,
-          IREE_HAL_EXECUTABLE_FUNCTION_FLAG_REQUIRES_UNIFORM_WORKGROUPS)) {
+          symbol->export_info.flags,
+          HRX_EXECUTABLE_EXPORT_FLAG_REQUIRES_UNIFORM_WORKGROUPS)) {
     result = hipErrorInvalidValue;
   }
 
@@ -16227,8 +16226,7 @@ static hipError_t iree_hip_launch_cooperative_symbol(
   if (result != hipSuccess) {
     return result;
   }
-  if (!kernel_params &&
-      !iree_hal_streaming_parameter_info_is_empty(&symbol->parameters)) {
+  if (!kernel_params && symbol->export_info.parameter_count != 0) {
     return hipErrorInvalidValue;
   }
   result = iree_hip_validate_cooperative_launch_residency(
@@ -16654,8 +16652,7 @@ static hipError_t iree_hip_query_max_active_blocks(
 
   iree_hal_queue_dispatch_concurrency_t concurrency;
   iree_status_t status = iree_hal_streaming_query_dispatch_occupancy(
-      context->queue, symbol->executable,
-      iree_hal_executable_function_from_index(symbol->export_ordinal),
+      context->queue, symbol->executable, symbol->export_ordinal,
       (uint32_t)block_size, (uint32_t)dynamic_shared_memory_size, &concurrency);
   hipError_t result = iree_status_to_hip_result(status);
   if (result != hipSuccess) {
@@ -16682,8 +16679,7 @@ static hipError_t iree_hip_select_optimal_occupancy(
   uint32_t block_size = 0;
   uint64_t minimum_grid_size = 0;
   iree_status_t status = iree_hal_streaming_select_optimal_dispatch_occupancy(
-      context->queue, symbol->executable,
-      iree_hal_executable_function_from_index(symbol->export_ordinal),
+      context->queue, symbol->executable, symbol->export_ordinal,
       iree_hip_occupancy_maximum_block_size(context, symbol),
       iree_hip_occupancy_maximum_dynamic_memory(symbol),
       dynamic_shared_memory_size, /*dynamic_memory_fn=*/NULL,
@@ -16846,8 +16842,7 @@ HIPAPI hipError_t hipOccupancyAvailableDynamicSMemPerBlock(
   uint32_t dynamic_workgroup_local_memory = 0;
   iree_status_t status =
       iree_hal_streaming_query_available_dynamic_workgroup_local_memory(
-          context->queue, symbol->executable,
-          iree_hal_executable_function_from_index(symbol->export_ordinal),
+          context->queue, symbol->executable, symbol->export_ordinal,
           (uint32_t)blockSize, (uint32_t)numBlocks,
           iree_hip_occupancy_maximum_dynamic_memory(symbol),
           &dynamic_workgroup_local_memory);
@@ -19254,10 +19249,7 @@ hipGraphExecUpdate(hipGraphExec_t hGraphExec, hipGraph_t hGraph,
 
 static bool iree_hip_symbol_accepts_empty_kernel_params(
     const iree_hal_streaming_symbol_t* symbol) {
-  return symbol && symbol->parameters.binding_count == 0 &&
-         symbol->parameters.copy_count == 0 &&
-         symbol->parameters.constant_bytes == 0 &&
-         symbol->parameters.direct_arg_bytes == 0;
+  return symbol && symbol->export_info.parameter_count == 0;
 }
 
 // Adds a kernel execution node to a graph.
@@ -23461,8 +23453,8 @@ HIPAPI hipError_t hipGraphKernelNodeSetParams(hipGraphNode_t node,
   }
   if (preserves_exact_extent &&
       iree_any_bit_set(
-          symbol->function_flags,
-          IREE_HAL_EXECUTABLE_FUNCTION_FLAG_REQUIRES_UNIFORM_WORKGROUPS)) {
+          symbol->export_info.flags,
+          HRX_EXECUTABLE_EXPORT_FLAG_REQUIRES_UNIFORM_WORKGROUPS)) {
     iree_hal_streaming_module_release(module);
     HIP_RETURN_ERROR(hipErrorInvalidValue);
   }

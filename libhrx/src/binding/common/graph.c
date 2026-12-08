@@ -1128,16 +1128,106 @@ static iree_status_t iree_hal_streaming_graph_copy_prepacked_arguments(
 }
 
 static void iree_hal_streaming_graph_resolve_dispatch_flags(
-    iree_hal_streaming_graph_kernel_node_attrs_t* attrs) {
+    iree_hal_streaming_graph_kernel_node_attrs_t* attrs,
+    bool use_raw_arguments) {
   attrs->command.dispatch.flags =
-      attrs->command.dispatch.bindings.count
-          ? IREE_HAL_DISPATCH_FLAG_NONE
-          : IREE_HAL_DISPATCH_FLAG_CUSTOM_DIRECT_ARGUMENTS;
+      use_raw_arguments ? IREE_HAL_DISPATCH_FLAG_CUSTOM_DIRECT_ARGUMENTS
+                        : IREE_HAL_DISPATCH_FLAG_NONE;
   if (attrs->command.workitem_count[0] || attrs->command.workitem_count[1] ||
       attrs->command.workitem_count[2]) {
     attrs->command.dispatch.flags |=
         IREE_HAL_DISPATCH_FLAG_EXACT_WORKITEM_COUNT;
   }
+}
+
+static iree_status_t iree_hal_streaming_graph_kernel_storage_requirements(
+    const iree_hal_streaming_symbol_t* symbol,
+    const iree_hal_streaming_dispatch_params_t* params,
+    iree_host_size_t* out_constants_capacity,
+    iree_host_size_t* out_binding_capacity) {
+  const bool is_pre_packed = iree_any_bit_set(
+      params->flags, IREE_HAL_STREAMING_DISPATCH_FLAG_PRE_PACKED);
+  const bool is_args_array = iree_any_bit_set(
+      params->flags, IREE_HAL_STREAMING_DISPATCH_FLAG_ARGS_ARRAY);
+  const hrx_executable_export_info_t* export_info = &symbol->export_info;
+  const hrx_executable_parameter_layout_t* layout =
+      export_info->parameter_layout;
+
+  if (is_pre_packed) {
+    IREE_RETURN_IF_ERROR(
+        iree_hal_streaming_validate_prepacked_kernel_arguments(symbol, params));
+  }
+  if (is_args_array && export_info->parameter_count > 0 &&
+      (!layout ||
+       !(layout->flags &
+         HRX_EXECUTABLE_PARAMETER_LAYOUT_FLAG_NATIVE_OFFSETS_COMPLETE))) {
+    return iree_make_status(
+        IREE_STATUS_UNIMPLEMENTED,
+        "non-empty args-array graph kernel launch requires native parameter "
+        "offsets");
+  }
+  if (!is_pre_packed && !is_args_array && export_info->parameter_count > 0 &&
+      !layout) {
+    return iree_make_status(
+        IREE_STATUS_UNAVAILABLE,
+        "non-empty graph kernel launch requires parameter metadata or an "
+        "explicit native argument image");
+  }
+
+  iree_host_size_t constants_capacity = export_info->constant_byte_length;
+  constants_capacity = iree_max(constants_capacity, params->buffer_size);
+  if (is_args_array && export_info->parameter_count > 0) {
+    constants_capacity =
+        iree_max(constants_capacity, layout->minimum_native_byte_length);
+  }
+  *out_constants_capacity = constants_capacity;
+  *out_binding_capacity = export_info->binding_count;
+  return iree_ok_status();
+}
+
+static iree_status_t iree_hal_streaming_graph_prepare_kernel_arguments(
+    iree_hal_streaming_context_t* context,
+    const iree_hal_streaming_symbol_t* symbol,
+    const iree_hal_streaming_dispatch_params_t* params,
+    iree_host_size_t constants_capacity, void* constants,
+    iree_hal_buffer_ref_list_t bindings, iree_const_byte_span_t* out_constants,
+    iree_hal_buffer_ref_list_t* out_bindings, bool* out_use_raw_arguments) {
+  const bool is_pre_packed = iree_any_bit_set(
+      params->flags, IREE_HAL_STREAMING_DISPATCH_FLAG_PRE_PACKED);
+  const bool is_args_array = iree_any_bit_set(
+      params->flags, IREE_HAL_STREAMING_DISPATCH_FLAG_ARGS_ARRAY);
+  const hrx_executable_export_info_t* export_info = &symbol->export_info;
+
+  *out_constants =
+      iree_make_const_byte_span(constants, export_info->constant_byte_length);
+  *out_bindings = bindings;
+  *out_use_raw_arguments = false;
+  if (is_pre_packed) {
+    IREE_RETURN_IF_ERROR(iree_hal_streaming_graph_copy_prepacked_arguments(
+        params, constants_capacity, constants, out_constants));
+    out_bindings->count = 0;
+    *out_use_raw_arguments = true;
+  } else if (is_args_array && export_info->parameter_count == 0) {
+    // HIP host stubs may pass a {NULL} args array for no-argument kernels.
+    *out_constants = iree_make_const_byte_span(constants, 0);
+    out_bindings->count = 0;
+    *out_use_raw_arguments = true;
+  } else if (is_args_array) {
+    iree_host_size_t captured_size = 0;
+    IREE_RETURN_IF_ERROR(iree_hal_streaming_pack_raw_argument_list(
+        symbol, (void**)params->buffer, constants, &captured_size));
+    *out_constants = iree_make_const_byte_span(constants, captured_size);
+    out_bindings->count = 0;
+    *out_use_raw_arguments = true;
+  } else if (export_info->parameter_count == 0) {
+    *out_constants = iree_make_const_byte_span(constants, 0);
+    out_bindings->count = 0;
+    *out_use_raw_arguments = true;
+  } else {
+    IREE_RETURN_IF_ERROR(iree_hal_streaming_unpack_parameters(
+        context, symbol, params->buffer, constants, out_bindings));
+  }
+  return iree_ok_status();
 }
 
 iree_status_t iree_hal_streaming_graph_add_kernel_node(
@@ -1161,38 +1251,11 @@ iree_status_t iree_hal_streaming_graph_add_kernel_node(
                             "symbol is not a function (type=%d)", symbol->type);
   }
 
-  const bool is_pre_packed =
-      (params->flags & IREE_HAL_STREAMING_DISPATCH_FLAG_PRE_PACKED) != 0;
-  const bool is_args_array =
-      (params->flags & IREE_HAL_STREAMING_DISPATCH_FLAG_ARGS_ARRAY) != 0;
-  const bool is_native_kernel = symbol->parameters.binding_count == 0 &&
-                                symbol->parameters.copy_count == 0;
-  const bool is_empty_native_kernel =
-      is_native_kernel &&
-      iree_hal_streaming_parameter_info_is_empty(&symbol->parameters);
-  if (is_args_array && is_native_kernel && !is_empty_native_kernel) {
-    IREE_TRACE_ZONE_END(z0);
-    return iree_make_status(
-        IREE_STATUS_UNIMPLEMENTED,
-        "non-empty args-array graph kernel launch requires parameter metadata");
-  }
-  if (is_pre_packed) {
-    IREE_RETURN_AND_END_ZONE_IF_ERROR(
-        z0,
-        iree_hal_streaming_validate_prepacked_kernel_arguments(symbol, params));
-  }
-
-  iree_host_size_t constants_capacity = symbol->parameters.constant_bytes;
-  if (params->buffer_size > constants_capacity) {
-    constants_capacity = params->buffer_size;
-  }
-  if ((is_args_array || is_native_kernel) &&
-      symbol->parameters.direct_arg_bytes > constants_capacity) {
-    constants_capacity = symbol->parameters.direct_arg_bytes;
-  }
-  if (is_native_kernel && params->buffer_size > constants_capacity) {
-    constants_capacity = params->buffer_size;
-  }
+  iree_host_size_t constants_capacity = 0;
+  iree_host_size_t binding_capacity = 0;
+  IREE_RETURN_AND_END_ZONE_IF_ERROR(
+      z0, iree_hal_streaming_graph_kernel_storage_requirements(
+              symbol, params, &constants_capacity, &binding_capacity));
 
   // Allocate node with dependencies and params storage in a single allocation.
   iree_hal_streaming_graph_node_t* node = NULL;
@@ -1200,16 +1263,16 @@ iree_status_t iree_hal_streaming_graph_add_kernel_node(
   iree_host_size_t bindings_byte_size = 0;
   iree_host_size_t bindings_size = 0;
   iree_host_size_t extra_data_size = 0;
-  if (IREE_UNLIKELY(
-          !iree_host_size_checked_align(constants_capacity, iree_max_align_t,
-                                        &constants_size) ||
-          !iree_host_size_checked_mul(symbol->parameters.binding_count,
-                                      sizeof(iree_hal_buffer_ref_t),
-                                      &bindings_byte_size) ||
-          !iree_host_size_checked_align(bindings_byte_size, iree_max_align_t,
-                                        &bindings_size) ||
-          !iree_host_size_checked_add(constants_size, bindings_size,
-                                      &extra_data_size))) {
+  if (IREE_UNLIKELY(!iree_host_size_checked_align(constants_capacity,
+                                                  iree_max_align_t,
+                                                  &constants_size) ||
+                    !iree_host_size_checked_mul(binding_capacity,
+                                                sizeof(iree_hal_buffer_ref_t),
+                                                &bindings_byte_size) ||
+                    !iree_host_size_checked_align(
+                        bindings_byte_size, iree_max_align_t, &bindings_size) ||
+                    !iree_host_size_checked_add(constants_size, bindings_size,
+                                                &extra_data_size))) {
     IREE_TRACE_ZONE_END(z0);
     return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
                             "graph kernel node data size overflow");
@@ -1249,75 +1312,23 @@ iree_status_t iree_hal_streaming_graph_add_kernel_node(
   // argument payload, so graph nodes keep the byte image instead of retaining a
   // HAL binding list for only the reflected pointer slots.
   void* constants = extra_data;
-  attrs->command.dispatch.constants =
-      iree_make_const_byte_span(constants, symbol->parameters.constant_bytes);
+  attrs->command.dispatch.constants = iree_make_const_byte_span(
+      constants, symbol->export_info.constant_byte_length);
   attrs->constants_capacity = constants_capacity;
-  attrs->command.dispatch.bindings.count = symbol->parameters.binding_count;
+  attrs->command.dispatch.bindings.count = binding_capacity;
   attrs->command.dispatch.bindings.values =
-      symbol->parameters.binding_count
-          ? (iree_hal_buffer_ref_t*)(extra_data + constants_size)
-          : NULL;
-  attrs->binding_capacity = symbol->parameters.binding_count;
-  iree_status_t unpack_status = iree_ok_status();
-  if (is_pre_packed) {
-    unpack_status = iree_hal_streaming_graph_copy_prepacked_arguments(
-        params, constants_capacity, constants,
-        &attrs->command.dispatch.constants);
-    attrs->command.dispatch.bindings.count = 0;
-  } else if (is_args_array && is_empty_native_kernel) {
-    // HIP host stubs may pass a {NULL} args array for no-argument kernels.
-    attrs->command.dispatch.constants = iree_make_const_byte_span(constants, 0);
-    attrs->command.dispatch.bindings.count = 0;
-  } else if (is_args_array) {
-    iree_host_size_t captured_size = 0;
-    unpack_status = iree_hal_streaming_pack_raw_argument_list(
-        &symbol->parameters, (void**)params->buffer, constants, &captured_size);
-    attrs->command.dispatch.constants =
-        iree_make_const_byte_span(constants, captured_size);
-    attrs->command.dispatch.bindings.count = 0;
-  } else if (is_native_kernel && params->buffer) {
-    iree_host_size_t captured_size = symbol->parameters.direct_arg_bytes
-                                         ? symbol->parameters.direct_arg_bytes
-                                         : symbol->parameters.constant_bytes;
-    if (params->buffer_size > captured_size) {
-      captured_size = params->buffer_size;
-    }
-    if (captured_size > 0) {
-      const iree_host_size_t copy_size =
-          params->buffer_size ? params->buffer_size : captured_size;
-      memcpy(constants, params->buffer, copy_size);
-    }
-    attrs->command.dispatch.constants =
-        iree_make_const_byte_span(constants, captured_size);
-    attrs->command.dispatch.bindings.count = 0;
-  } else if (is_empty_native_kernel) {
-    const iree_host_size_t captured_size =
-        symbol->parameters.direct_arg_bytes
-            ? symbol->parameters.direct_arg_bytes
-            : symbol->parameters.constant_bytes;
-    attrs->command.dispatch.constants =
-        iree_make_const_byte_span(constants, captured_size);
-    attrs->command.dispatch.bindings.count = 0;
-  } else {
-    unpack_status = iree_hal_streaming_unpack_parameters(
-        graph->context, &symbol->parameters, params->buffer, constants,
-        &attrs->command.dispatch.bindings);
-    if (iree_status_code(unpack_status) == IREE_STATUS_NOT_FOUND) {
-      iree_status_ignore(unpack_status);
-      const iree_host_size_t captured_size =
-          params->buffer_size ? params->buffer_size : constants_capacity;
-      if (captured_size > 0) {
-        memcpy(constants, params->buffer, captured_size);
-      }
-      attrs->command.dispatch.constants =
-          iree_make_const_byte_span(constants, captured_size);
-      attrs->command.dispatch.bindings.count = 0;
-      unpack_status = iree_ok_status();
-    }
-  }
-  IREE_RETURN_AND_END_ZONE_IF_ERROR(z0, unpack_status);
+      binding_capacity ? (iree_hal_buffer_ref_t*)(extra_data + constants_size)
+                       : NULL;
+  attrs->binding_capacity = binding_capacity;
+  bool use_raw_arguments = false;
+  IREE_RETURN_AND_END_ZONE_IF_ERROR(
+      z0,
+      iree_hal_streaming_graph_prepare_kernel_arguments(
+          graph->context, symbol, params, constants_capacity, constants,
+          attrs->command.dispatch.bindings, &attrs->command.dispatch.constants,
+          &attrs->command.dispatch.bindings, &use_raw_arguments));
 
-  iree_hal_streaming_graph_resolve_dispatch_flags(attrs);
+  iree_hal_streaming_graph_resolve_dispatch_flags(attrs, use_raw_arguments);
 
   // The node does not own the module until all argument processing succeeds.
   // This keeps arena-allocated but unlinked nodes from leaking module
@@ -1347,36 +1358,13 @@ iree_status_t iree_hal_streaming_graph_set_kernel_node_params(
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT);
   }
 
-  const bool is_pre_packed =
-      (params->flags & IREE_HAL_STREAMING_DISPATCH_FLAG_PRE_PACKED) != 0;
-  const bool is_args_array =
-      (params->flags & IREE_HAL_STREAMING_DISPATCH_FLAG_ARGS_ARRAY) != 0;
-  const bool is_native_kernel = symbol->parameters.binding_count == 0 &&
-                                symbol->parameters.copy_count == 0;
-  const bool is_empty_native_kernel =
-      is_native_kernel &&
-      iree_hal_streaming_parameter_info_is_empty(&symbol->parameters);
-  if (is_args_array && is_native_kernel && !is_empty_native_kernel) {
-    return iree_make_status(
-        IREE_STATUS_UNIMPLEMENTED,
-        "non-empty args-array graph kernel launch requires parameter metadata");
-  }
-  if (is_pre_packed) {
-    IREE_RETURN_IF_ERROR(
-        iree_hal_streaming_validate_prepacked_kernel_arguments(symbol, params));
-  }
-
-  iree_host_size_t constants_capacity = symbol->parameters.constant_bytes;
-  if (params->buffer_size > constants_capacity) {
-    constants_capacity = params->buffer_size;
-  }
-  if ((is_args_array || is_native_kernel) &&
-      symbol->parameters.direct_arg_bytes > constants_capacity) {
-    constants_capacity = symbol->parameters.direct_arg_bytes;
-  }
+  iree_host_size_t constants_capacity = 0;
+  iree_host_size_t binding_capacity = 0;
+  IREE_RETURN_IF_ERROR(iree_hal_streaming_graph_kernel_storage_requirements(
+      symbol, params, &constants_capacity, &binding_capacity));
   if (constants_capacity >
           iree_hal_streaming_graph_node_kernel(node)->constants_capacity ||
-      symbol->parameters.binding_count >
+      binding_capacity >
           iree_hal_streaming_graph_node_kernel(node)->binding_capacity) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT);
   }
@@ -1419,70 +1407,18 @@ iree_status_t iree_hal_streaming_graph_set_kernel_node_params(
     memset(temporary_storage, 0, temporary_storage_size);
   }
   iree_hal_buffer_ref_list_t bindings = {
-      .count = symbol->parameters.binding_count,
+      .count = binding_capacity,
       .values = temporary_binding_values,
   };
 
   iree_const_byte_span_t constants_span = iree_make_const_byte_span(
-      temporary_constants, symbol->parameters.constant_bytes);
-  iree_status_t unpack_status = iree_ok_status();
-  if (is_pre_packed) {
-    unpack_status = iree_hal_streaming_graph_copy_prepacked_arguments(
-        params, constants_storage_capacity, temporary_constants,
-        &constants_span);
-    bindings = iree_hal_buffer_ref_list_empty();
-  } else if (is_args_array && is_empty_native_kernel) {
-    // HIP host stubs may pass a {NULL} args array for no-argument kernels.
-    constants_span = iree_make_const_byte_span(temporary_constants, 0);
-    bindings = iree_hal_buffer_ref_list_empty();
-  } else if (is_args_array) {
-    iree_host_size_t captured_size = 0;
-    unpack_status = iree_hal_streaming_pack_raw_argument_list(
-        &symbol->parameters, (void**)params->buffer, temporary_constants,
-        &captured_size);
-    constants_span =
-        iree_make_const_byte_span(temporary_constants, captured_size);
-    bindings = iree_hal_buffer_ref_list_empty();
-  } else if (is_native_kernel && params->buffer) {
-    iree_host_size_t captured_size = symbol->parameters.direct_arg_bytes
-                                         ? symbol->parameters.direct_arg_bytes
-                                         : symbol->parameters.constant_bytes;
-    if (params->buffer_size > captured_size) {
-      captured_size = params->buffer_size;
-    }
-    if (captured_size > 0) {
-      const iree_host_size_t copy_size =
-          params->buffer_size ? params->buffer_size : captured_size;
-      memcpy(temporary_constants, params->buffer, copy_size);
-    }
-    constants_span =
-        iree_make_const_byte_span(temporary_constants, captured_size);
-    bindings = iree_hal_buffer_ref_list_empty();
-  } else if (is_empty_native_kernel) {
-    const iree_host_size_t captured_size =
-        symbol->parameters.direct_arg_bytes
-            ? symbol->parameters.direct_arg_bytes
-            : symbol->parameters.constant_bytes;
-    constants_span =
-        iree_make_const_byte_span(temporary_constants, captured_size);
-    bindings = iree_hal_buffer_ref_list_empty();
-  } else {
-    unpack_status = iree_hal_streaming_unpack_parameters(
-        node->graph->context, &symbol->parameters, params->buffer,
-        temporary_constants, &bindings);
-    if (iree_status_code(unpack_status) == IREE_STATUS_NOT_FOUND) {
-      iree_status_ignore(unpack_status);
-      const iree_host_size_t captured_size =
-          params->buffer_size ? params->buffer_size : constants_capacity;
-      if (captured_size > 0) {
-        memcpy(temporary_constants, params->buffer, captured_size);
-      }
-      constants_span =
-          iree_make_const_byte_span(temporary_constants, captured_size);
-      bindings = iree_hal_buffer_ref_list_empty();
-      unpack_status = iree_ok_status();
-    }
-  }
+      temporary_constants, symbol->export_info.constant_byte_length);
+  bool use_raw_arguments = false;
+  iree_status_t unpack_status =
+      iree_hal_streaming_graph_prepare_kernel_arguments(
+          node->graph->context, symbol, params, constants_storage_capacity,
+          temporary_constants, bindings, &constants_span, &bindings,
+          &use_raw_arguments);
   if (!iree_status_is_ok(unpack_status)) {
     iree_allocator_free(node->graph->host_allocator, temporary_storage);
     return unpack_status;
@@ -1522,7 +1458,7 @@ iree_status_t iree_hal_streaming_graph_set_kernel_node_params(
       .count = bindings.count,
       .values = binding_storage,
   };
-  iree_hal_streaming_graph_resolve_dispatch_flags(attrs);
+  iree_hal_streaming_graph_resolve_dispatch_flags(attrs, use_raw_arguments);
   iree_hal_streaming_module_release(previous_module);
   iree_allocator_free(node->graph->host_allocator, temporary_storage);
   return iree_ok_status();

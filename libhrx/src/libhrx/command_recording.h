@@ -188,6 +188,12 @@ iree_status_t hrx_command_record_atomics(
     iree_hal_execution_stage_t source_stage,
     iree_hal_execution_stage_t target_stage);
 
+// Records a frontend-owned dispatch command representation. The command kind
+// has already selected dispatch; the callback owns the remaining typed cast.
+typedef iree_status_t (*hrx_command_dispatch_recorder_fn_t)(
+    void* user_data, iree_hal_command_buffer_t* command_buffer,
+    const hrx_command_t* command);
+
 // Records one scheduled workstream as a complete command buffer. The source
 // table contains resolved commands for recordable nodes and opaque frontend
 // payloads otherwise. System-scope entry/exit barriers publish payloads across
@@ -198,6 +204,15 @@ iree_status_t hrx_graph_record_partition(
     const hrx_graph_schedule_t* schedule,
     const hrx_graph_partition_t* partition, uint8_t stream_index,
     iree_hal_command_buffer_t* command_buffer);
+
+// Records a partition whose dispatch payloads are owned by another frontend.
+// Non-dispatch command representations remain the shared HRX forms.
+iree_status_t hrx_graph_record_partition_with_dispatch_recorder(
+    const hrx_graph_schedule_t* schedule,
+    const hrx_graph_partition_t* partition, uint8_t stream_index,
+    iree_hal_command_buffer_t* command_buffer,
+    hrx_command_dispatch_recorder_fn_t dispatch_recorder,
+    void* dispatch_recorder_user_data);
 
 #ifdef __cplusplus
 }  // extern "C"

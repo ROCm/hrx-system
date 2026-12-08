@@ -17,6 +17,7 @@
 #include "common/memory.h"
 #include "common/stream_queue.h"
 #include "libhrx/src/libhrx/device.h"
+#include "libhrx/src/libhrx/executable.h"
 #include "libhrx/src/libhrx/runtime.h"
 
 //===----------------------------------------------------------------------===//
@@ -1349,14 +1350,14 @@ typedef struct iree_hal_streaming_launch_arguments_t {
 static iree_status_t iree_hal_streaming_prepare_launch_arguments(
     const iree_hal_streaming_symbol_t* symbol,
     const iree_hal_streaming_dispatch_params_t* params,
-    iree_hal_streaming_context_t* context, bool is_native_kernel,
+    iree_hal_streaming_context_t* context, bool has_parameter_layout,
     bool is_empty_native_kernel, bool is_pre_packed, bool is_args_array,
     uint8_t* argument_storage, iree_host_size_t constants_storage_size,
     iree_host_size_t constants_capacity, iree_host_size_t binding_capacity,
     iree_hal_streaming_launch_arguments_t* out_arguments) {
   *out_arguments = (iree_hal_streaming_launch_arguments_t){
       .constants = constants_capacity ? argument_storage : NULL,
-      .constants_size = symbol->parameters.constant_bytes,
+      .constants_size = symbol->export_info.constant_byte_length,
       .bindings =
           {
               .count = binding_capacity,
@@ -1386,28 +1387,20 @@ static iree_status_t iree_hal_streaming_prepare_launch_arguments(
     // Pointer-array launches are converted to native kernarg bytes. This keeps
     // formal pointer arguments and pointers nested inside copied structs on the
     // same device-pointer contract.
-    out_arguments->constants_size = symbol->parameters.direct_arg_bytes
-                                        ? symbol->parameters.direct_arg_bytes
-                                        : symbol->parameters.constant_bytes;
-    if (out_arguments->constants_size == 0) {
-      out_arguments->constants_size = symbol->parameters.buffer_size;
-    }
     IREE_RETURN_IF_ERROR(iree_hal_streaming_pack_raw_argument_list(
-        &symbol->parameters, (void**)params->buffer, out_arguments->constants,
+        symbol, (void**)params->buffer, out_arguments->constants,
         &out_arguments->constants_size));
     out_arguments->bindings.count = 0;
     out_arguments->use_raw_arguments = true;
     return iree_ok_status();
   }
 
-  if (is_native_kernel && params->buffer) {
+  if (!has_parameter_layout && params->buffer) {
     // Native kernel with pre-packed buffer: pass raw arguments directly. This
     // path is only valid when the caller did not declare the buffer as a HIP
     // args array, because a void** parameter list is not a native kernarg pack.
     out_arguments->constants = params->buffer;
-    if (params->buffer_size > 0) {
-      out_arguments->constants_size = params->buffer_size;
-    }
+    out_arguments->constants_size = params->buffer_size;
     out_arguments->bindings.count = 0;
     out_arguments->use_raw_arguments = true;
     return iree_ok_status();
@@ -1419,7 +1412,7 @@ static iree_status_t iree_hal_streaming_prepare_launch_arguments(
     // pointer values are preserved without depending on reflected pointer
     // slots.
     iree_status_t status = iree_hal_streaming_unpack_parameters(
-        context, &symbol->parameters, params->buffer, out_arguments->constants,
+        context, symbol, params->buffer, out_arguments->constants,
         &out_arguments->bindings);
     if (iree_status_is_ok(status)) {
       return status;
@@ -1459,10 +1452,9 @@ static iree_status_t iree_hal_streaming_record_dispatch_locked(
     iree_hal_buffer_ref_list_t bindings, iree_hal_dispatch_flags_t flags) {
   iree_status_t status = iree_hal_streaming_stream_begin_locked(stream);
   if (iree_status_is_ok(status)) {
-    status = iree_hal_command_buffer_dispatch(
-        stream->command_buffer, symbol->executable,
-        iree_hal_executable_function_from_index(symbol->export_ordinal), config,
-        constants, bindings, flags);
+    status = hrx_executable_command_buffer_dispatch(
+        stream->command_buffer, symbol->executable, symbol->export_ordinal,
+        config, constants, bindings, flags);
   }
 
   if (iree_status_is_ok(status)) {
@@ -1493,7 +1485,7 @@ iree_status_t iree_hal_streaming_launch_kernel(
   // Verify parameter storage early for metadata-described launches. The
   // concrete branch below decides whether the storage is a native byte image,
   // a pointer array to pack, or a shared unflagged metadata buffer.
-  if (!params->buffer && symbol->parameters.buffer_size > 0) {
+  if (!params->buffer && symbol->export_info.parameter_count > 0) {
     IREE_TRACE_ZONE_END(z0);
     return iree_make_status(IREE_STATUS_UNIMPLEMENTED,
                             "direct kernel launch missing expected parameters");
@@ -1520,13 +1512,9 @@ iree_status_t iree_hal_streaming_launch_kernel(
     return iree_ok_status();
   }
 
-  // Check if this is a "native" kernel without IREE parameter metadata.
-  // Native kernels have no bindings and no copy operations.
-  const bool is_native_kernel = symbol->parameters.binding_count == 0 &&
-                                symbol->parameters.copy_count == 0;
-  const bool is_empty_native_kernel =
-      is_native_kernel &&
-      iree_hal_streaming_parameter_info_is_empty(&symbol->parameters);
+  const bool has_parameter_layout =
+      symbol->export_info.parameter_layout != NULL;
+  const bool is_empty_native_kernel = symbol->export_info.parameter_count == 0;
 
   // Check if this is a pre-packed buffer (HIP_LAUNCH_PARAM_BUFFER format).
   // Pre-packed buffers are already in the kernel's native ABI format and must
@@ -1535,7 +1523,10 @@ iree_status_t iree_hal_streaming_launch_kernel(
       (params->flags & IREE_HAL_STREAMING_DISPATCH_FLAG_PRE_PACKED) != 0;
   const bool is_args_array =
       (params->flags & IREE_HAL_STREAMING_DISPATCH_FLAG_ARGS_ARRAY) != 0;
-  if (is_args_array && is_native_kernel && !is_empty_native_kernel) {
+  if (is_args_array && !is_empty_native_kernel &&
+      (!has_parameter_layout ||
+       !(symbol->export_info.parameter_layout->flags &
+         HRX_EXECUTABLE_PARAMETER_LAYOUT_FLAG_NATIVE_OFFSETS_COMPLETE))) {
     IREE_TRACE_ZONE_END(z0);
     return iree_make_status(
         IREE_STATUS_UNIMPLEMENTED,
@@ -1554,12 +1545,11 @@ iree_status_t iree_hal_streaming_launch_kernel(
   iree_host_size_t constants_capacity = 0;
   iree_host_size_t binding_capacity = 0;
   if (is_args_array && !is_empty_native_kernel) {
-    constants_capacity = iree_max(symbol->parameters.direct_arg_bytes,
-                                  iree_max(symbol->parameters.constant_bytes,
-                                           symbol->parameters.buffer_size));
-  } else if (!is_pre_packed && !is_native_kernel) {
-    constants_capacity = symbol->parameters.constant_bytes;
-    binding_capacity = symbol->parameters.binding_count;
+    constants_capacity =
+        symbol->export_info.parameter_layout->minimum_native_byte_length;
+  } else if (!is_pre_packed && has_parameter_layout) {
+    constants_capacity = symbol->export_info.constant_byte_length;
+    binding_capacity = symbol->export_info.binding_count;
   }
   iree_host_size_t constants_storage_size = 0;
   iree_host_size_t bindings_storage_size = 0;
@@ -1599,7 +1589,7 @@ iree_status_t iree_hal_streaming_launch_kernel(
       memset(argument_storage, 0, temporary_storage_size);
     }
     status = iree_hal_streaming_prepare_launch_arguments(
-        symbol, params, stream->context, is_native_kernel,
+        symbol, params, stream->context, has_parameter_layout,
         is_empty_native_kernel, is_pre_packed, is_args_array, argument_storage,
         constants_storage_size, constants_capacity, binding_capacity,
         &arguments);
@@ -1722,11 +1712,9 @@ iree_status_t iree_hal_streaming_launch_kernel(
               IREE_HAL_STREAMING_SUBMISSION_FLAG_NONE, &submission);
         }
         if (iree_status_is_ok(status)) {
-          status = iree_hal_queue_dispatch(
+          status = hrx_executable_queue_dispatch(
               submission.queue, wait_semaphores, submission.signals,
-              symbol->executable,
-              iree_hal_executable_function_from_index(symbol->export_ordinal),
-              config,
+              symbol->executable, symbol->export_ordinal, config,
               iree_make_const_byte_span(arguments.constants,
                                         arguments.constants_size),
               arguments.bindings,
@@ -1810,27 +1798,25 @@ iree_status_t iree_hal_streaming_launch_kernel_batch(
           "kernel launch batch requires pointer-array arguments");
     }
 
-    const iree_hal_streaming_parameter_info_t* parameters =
-        &launch->symbol->parameters;
-    const bool is_native_kernel =
-        parameters->binding_count == 0 && parameters->copy_count == 0;
-    if (!launch->params.buffer && parameters->buffer_size > 0) {
+    const hrx_executable_export_info_t* export_info =
+        &launch->symbol->export_info;
+    if (!launch->params.buffer && export_info->parameter_count > 0) {
       return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                               "kernel launch is missing parameter storage");
     }
-    if (is_native_kernel && launch->params.buffer &&
-        !iree_hal_streaming_parameter_info_is_empty(parameters)) {
+    if (export_info->parameter_count > 0 &&
+        (!export_info->parameter_layout ||
+         !(export_info->parameter_layout->flags &
+           HRX_EXECUTABLE_PARAMETER_LAYOUT_FLAG_NATIVE_OFFSETS_COMPLETE))) {
       return iree_make_status(
           IREE_STATUS_UNIMPLEMENTED,
           "non-empty pointer-array launch requires parameter metadata");
     }
 
-    iree_host_size_t launch_constants_size = parameters->direct_arg_bytes
-                                                 ? parameters->direct_arg_bytes
-                                                 : parameters->constant_bytes;
-    if (launch_constants_size == 0) {
-      launch_constants_size = parameters->buffer_size;
-    }
+    const iree_host_size_t launch_constants_size =
+        export_info->parameter_count > 0
+            ? export_info->parameter_layout->minimum_native_byte_length
+            : 0;
     if (!iree_host_size_checked_add(constants_size, launch_constants_size,
                                     &constants_size)) {
       return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
@@ -1863,18 +1849,16 @@ iree_status_t iree_hal_streaming_launch_kernel_batch(
        ++i) {
     const iree_hal_streaming_kernel_launch_t* launch = &launches[i];
     lock_order[i] = launch->stream;
-    iree_host_size_t constants_capacity =
-        launch->symbol->parameters.direct_arg_bytes
-            ? launch->symbol->parameters.direct_arg_bytes
-            : launch->symbol->parameters.constant_bytes;
-    if (constants_capacity == 0) {
-      constants_capacity = launch->symbol->parameters.buffer_size;
-    }
+    const iree_host_size_t constants_capacity =
+        launch->symbol->export_info.parameter_count > 0
+            ? launch->symbol->export_info.parameter_layout
+                  ->minimum_native_byte_length
+            : 0;
     prepared[i].constants = constants_capacity ? constants : NULL;
     prepared[i].constants_size = constants_capacity;
     status = iree_hal_streaming_pack_raw_argument_list(
-        &launch->symbol->parameters, (void**)launch->params.buffer,
-        prepared[i].constants, &prepared[i].constants_size);
+        launch->symbol, (void**)launch->params.buffer, prepared[i].constants,
+        &prepared[i].constants_size);
     constants += constants_capacity;
   }
 

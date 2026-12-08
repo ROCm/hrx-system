@@ -165,27 +165,30 @@ TEST(GraphTest, ReorderedAddedDependencyUsesFinalWorkstreamIndex) {
 
 TEST(GraphTest, KernelParameterUpdateIsFailureAtomic) {
   constexpr size_t kArgumentCount = 3;
-  std::array<iree_hal_streaming_parameter_op_t, kArgumentCount> operations = {};
+  std::array<hrx_executable_parameter_t, kArgumentCount> parameters = {};
   for (uint16_t i = 0; i < kArgumentCount; ++i) {
-    operations[i].copy = {
+    parameters[i] = {
         .size = sizeof(uint32_t),
-        .native_abi_destination_offset =
-            static_cast<uint16_t>(i * sizeof(uint32_t)),
-        .source_offset = static_cast<uint16_t>(i * sizeof(uint32_t)),
-        .source_ordinal = static_cast<uint16_t>(i),
-        .constant_destination_offset =
-            static_cast<uint16_t>(i * sizeof(uint32_t)),
+        .dense_offset = static_cast<uint16_t>(i * sizeof(uint32_t)),
+        .native_offset = static_cast<uint16_t>(i * sizeof(uint32_t)),
+        .type = HRX_EXECUTABLE_PARAMETER_TYPE_CONSTANT,
+        .flags = HRX_EXECUTABLE_PARAMETER_FLAG_NATIVE_OFFSET,
     };
   }
+  const hrx_executable_parameter_layout_t layout = {
+      .parameters = parameters.data(),
+      .parameter_count = parameters.size(),
+      .packed_byte_length = kArgumentCount * sizeof(uint32_t),
+      .minimum_native_byte_length = kArgumentCount * sizeof(uint32_t),
+      .flags = HRX_EXECUTABLE_PARAMETER_LAYOUT_FLAG_NATIVE_OFFSETS_COMPLETE,
+  };
 
   iree_hal_streaming_symbol_t symbol = {
       .type = IREE_HAL_STREAMING_SYMBOL_TYPE_FUNCTION,
   };
-  symbol.parameters.buffer_size = kArgumentCount * sizeof(uint32_t);
-  symbol.parameters.constant_bytes = kArgumentCount * sizeof(uint32_t);
-  symbol.parameters.direct_arg_bytes = kArgumentCount * sizeof(uint32_t);
-  symbol.parameters.copy_count = kArgumentCount;
-  symbol.parameters.ops = operations.data();
+  symbol.export_info.parameter_layout = &layout;
+  symbol.export_info.constant_byte_length = kArgumentCount * sizeof(uint32_t);
+  symbol.export_info.parameter_count = kArgumentCount;
 
   for (size_t missing_ordinal = 0; missing_ordinal < kArgumentCount;
        ++missing_ordinal) {
@@ -319,8 +322,22 @@ TEST(GraphTest, KernelParameterUpdateRejectsShortPrepackedSpan) {
   iree_hal_streaming_symbol_t symbol = {
       .type = IREE_HAL_STREAMING_SYMBOL_TYPE_FUNCTION,
   };
-  symbol.parameters.constant_bytes = constants.size();
-  symbol.parameters.direct_arg_bytes = constants.size();
+  const hrx_executable_parameter_t parameter = {
+      .size = sizeof(uint32_t),
+      .native_offset = 12,
+      .type = HRX_EXECUTABLE_PARAMETER_TYPE_CONSTANT,
+      .flags = HRX_EXECUTABLE_PARAMETER_FLAG_NATIVE_OFFSET,
+  };
+  const hrx_executable_parameter_layout_t layout = {
+      .parameters = &parameter,
+      .parameter_count = 1,
+      .packed_byte_length = sizeof(uint32_t),
+      .minimum_native_byte_length = constants.size(),
+      .flags = HRX_EXECUTABLE_PARAMETER_LAYOUT_FLAG_NATIVE_OFFSETS_COMPLETE,
+  };
+  symbol.export_info.parameter_layout = &layout;
+  symbol.export_info.constant_byte_length = sizeof(uint32_t);
+  symbol.export_info.parameter_count = 1;
 
   const iree_hal_streaming_dispatch_params_t params = {
       .grid_dim = {},
@@ -369,8 +386,22 @@ TEST(GraphTest, KernelParameterUpdateCapturesPrepackedArgumentSpans) {
   iree_hal_streaming_symbol_t symbol = {
       .type = IREE_HAL_STREAMING_SYMBOL_TYPE_FUNCTION,
   };
-  symbol.parameters.constant_bytes = 16;
-  symbol.parameters.direct_arg_bytes = 16;
+  const hrx_executable_parameter_t parameter = {
+      .size = sizeof(uint32_t),
+      .native_offset = 12,
+      .type = HRX_EXECUTABLE_PARAMETER_TYPE_CONSTANT,
+      .flags = HRX_EXECUTABLE_PARAMETER_FLAG_NATIVE_OFFSET,
+  };
+  const hrx_executable_parameter_layout_t layout = {
+      .parameters = &parameter,
+      .parameter_count = 1,
+      .packed_byte_length = sizeof(uint32_t),
+      .minimum_native_byte_length = 16,
+      .flags = HRX_EXECUTABLE_PARAMETER_LAYOUT_FLAG_NATIVE_OFFSETS_COMPLETE,
+  };
+  symbol.export_info.parameter_layout = &layout;
+  symbol.export_info.constant_byte_length = sizeof(uint32_t);
+  symbol.export_info.parameter_count = 1;
 
   std::array<uint8_t, 16> exact_arguments = {};
   for (uint8_t i = 0; i < exact_arguments.size(); ++i) {
@@ -447,7 +478,7 @@ TEST(GraphTest, ArgsArrayPackingProducesCompleteNativeAbiImage) {
       .host_allocator = iree_allocator_system(),
   };
 
-  constexpr iree_host_size_t kNativeArgumentSize = 52;
+  constexpr iree_host_size_t kNativeArgumentSize = 48;
   std::array<uint8_t, kNativeArgumentSize> constants;
   constants.fill(0xA5);
   std::array<iree_hal_buffer_ref_t, 2> binding_storage = {};
@@ -466,44 +497,50 @@ TEST(GraphTest, ArgsArrayPackingProducesCompleteNativeAbiImage) {
   iree_hal_streaming_graph_node_kernel(&node)->binding_capacity =
       binding_storage.size();
 
-  std::array<iree_hal_streaming_parameter_op_t, 4> operations = {};
-  operations[0].copy = {
-      .size = sizeof(uint32_t),
-      .native_abi_destination_offset = 4,
-      .source_offset = 0,
-      .source_ordinal = 0,
-      .constant_destination_offset = 0,
-  };
-  operations[1].copy = {
-      .size = sizeof(uint16_t),
-      .native_abi_destination_offset = 28,
-      .source_offset = 12,
-      .source_ordinal = 2,
-      .constant_destination_offset = 4,
-  };
-  operations[2].resolve = {
-      .native_abi_destination_offset = 16,
-      .reserved = 0,
-      .source_offset = 4,
-      .source_ordinal = 1,
-      .destination_ordinal = 1,
-  };
-  operations[3].resolve = {
-      .native_abi_destination_offset = 40,
-      .reserved = 0,
-      .source_offset = 14,
-      .source_ordinal = 3,
-      .destination_ordinal = 0,
+  const std::array<hrx_executable_parameter_t, 4> parameters = {{
+      {
+          .size = sizeof(uint32_t),
+          .dense_offset = 0,
+          .native_offset = 4,
+          .type = HRX_EXECUTABLE_PARAMETER_TYPE_CONSTANT,
+          .flags = HRX_EXECUTABLE_PARAMETER_FLAG_NATIVE_OFFSET,
+      },
+      {
+          .size = sizeof(iree_hal_streaming_deviceptr_t),
+          .dense_offset = 1,
+          .native_offset = 16,
+          .type = HRX_EXECUTABLE_PARAMETER_TYPE_BINDING,
+          .flags = HRX_EXECUTABLE_PARAMETER_FLAG_NATIVE_OFFSET,
+      },
+      {
+          .size = sizeof(uint16_t),
+          .dense_offset = 4,
+          .native_offset = 28,
+          .type = HRX_EXECUTABLE_PARAMETER_TYPE_CONSTANT,
+          .flags = HRX_EXECUTABLE_PARAMETER_FLAG_NATIVE_OFFSET,
+      },
+      {
+          .size = sizeof(iree_hal_streaming_deviceptr_t),
+          .dense_offset = 0,
+          .native_offset = 40,
+          .type = HRX_EXECUTABLE_PARAMETER_TYPE_BINDING,
+          .flags = HRX_EXECUTABLE_PARAMETER_FLAG_NATIVE_OFFSET,
+      },
+  }};
+  const hrx_executable_parameter_layout_t layout = {
+      .parameters = parameters.data(),
+      .parameter_count = parameters.size(),
+      .packed_byte_length = 22,
+      .minimum_native_byte_length = kNativeArgumentSize,
+      .flags = HRX_EXECUTABLE_PARAMETER_LAYOUT_FLAG_NATIVE_OFFSETS_COMPLETE,
   };
   iree_hal_streaming_symbol_t symbol = {
       .type = IREE_HAL_STREAMING_SYMBOL_TYPE_FUNCTION,
   };
-  symbol.parameters.buffer_size = 22;
-  symbol.parameters.constant_bytes = 6;
-  symbol.parameters.direct_arg_bytes = kNativeArgumentSize;
-  symbol.parameters.binding_count = 2;
-  symbol.parameters.copy_count = 2;
-  symbol.parameters.ops = operations.data();
+  symbol.export_info.parameter_layout = &layout;
+  symbol.export_info.constant_byte_length = 6;
+  symbol.export_info.binding_count = 2;
+  symbol.export_info.parameter_count = parameters.size();
 
   uint32_t scalar0 = 0x11223344u;
   void* pointer1 = reinterpret_cast<void*>(uintptr_t{0x0102030405060708ull});
@@ -543,9 +580,27 @@ TEST(GraphTest, ArgsArrayPackingProducesCompleteNativeAbiImage) {
   EXPECT_EQ(expected, constants);
   EXPECT_EQ(0u, iree_hal_streaming_graph_node_kernel(&node)
                     ->command.dispatch.bindings.count);
+
+  // Raw dispatch hides the reflected binding list but must preserve its
+  // backing address for a later parameter replacement on the same node.
+  std::array<uint8_t, kNativeArgumentSize> replacement;
+  replacement.fill(0x5A);
+  const iree_hal_streaming_dispatch_params_t replacement_params = {
+      .grid_dim = {1, 1, 1},
+      .block_dim = {1, 1, 1},
+      .shared_memory_bytes = 0,
+      .buffer = replacement.data(),
+      .buffer_size = replacement.size(),
+      .flags = IREE_HAL_STREAMING_DISPATCH_FLAG_PRE_PACKED,
+  };
+  IREE_ASSERT_OK(iree_hal_streaming_graph_set_kernel_node_params(
+      &node, &symbol, &replacement_params));
+  EXPECT_EQ(replacement, constants);
+  EXPECT_EQ(0u, iree_hal_streaming_graph_node_kernel(&node)
+                    ->command.dispatch.bindings.count);
 }
 
-TEST(GraphTest, ArgsArrayPackingRejectsDuplicateSourceWithoutMutation) {
+TEST(GraphTest, ArgsArrayPackingRejectsMissingSourceWithoutMutation) {
   iree_hal_streaming_graph_t graph = {
       .host_allocator = iree_allocator_system(),
   };
@@ -575,33 +630,39 @@ TEST(GraphTest, ArgsArrayPackingRejectsDuplicateSourceWithoutMutation) {
   iree_hal_streaming_graph_node_kernel(&node)->binding_capacity =
       binding_storage.size();
 
-  std::array<iree_hal_streaming_parameter_op_t, 2> operations = {};
-  operations[0].copy = {
-      .size = sizeof(uint32_t),
-      .native_abi_destination_offset = 0,
-      .source_offset = 0,
-      .source_ordinal = 0,
-      .constant_destination_offset = 0,
-  };
-  operations[1].resolve = {
-      .native_abi_destination_offset = 8,
-      .reserved = 0,
-      .source_offset = 4,
-      .source_ordinal = 0,
-      .destination_ordinal = 0,
+  const std::array<hrx_executable_parameter_t, 2> parameters = {{
+      {
+          .size = sizeof(uint32_t),
+          .dense_offset = 0,
+          .native_offset = 0,
+          .type = HRX_EXECUTABLE_PARAMETER_TYPE_CONSTANT,
+          .flags = HRX_EXECUTABLE_PARAMETER_FLAG_NATIVE_OFFSET,
+      },
+      {
+          .size = sizeof(iree_hal_streaming_deviceptr_t),
+          .dense_offset = 0,
+          .native_offset = 8,
+          .type = HRX_EXECUTABLE_PARAMETER_TYPE_BINDING,
+          .flags = HRX_EXECUTABLE_PARAMETER_FLAG_NATIVE_OFFSET,
+      },
+  }};
+  const hrx_executable_parameter_layout_t layout = {
+      .parameters = parameters.data(),
+      .parameter_count = parameters.size(),
+      .packed_byte_length = 12,
+      .minimum_native_byte_length = constants.size(),
+      .flags = HRX_EXECUTABLE_PARAMETER_LAYOUT_FLAG_NATIVE_OFFSETS_COMPLETE,
   };
   iree_hal_streaming_symbol_t symbol = {
       .type = IREE_HAL_STREAMING_SYMBOL_TYPE_FUNCTION,
   };
-  symbol.parameters.buffer_size = 12;
-  symbol.parameters.constant_bytes = 4;
-  symbol.parameters.direct_arg_bytes = constants.size();
-  symbol.parameters.binding_count = 1;
-  symbol.parameters.copy_count = 1;
-  symbol.parameters.ops = operations.data();
+  symbol.export_info.parameter_layout = &layout;
+  symbol.export_info.constant_byte_length = 4;
+  symbol.export_info.binding_count = 1;
+  symbol.export_info.parameter_count = parameters.size();
 
   uint32_t value = 7;
-  std::array<void*, 1> arguments = {&value};
+  std::array<void*, 2> arguments = {&value, nullptr};
   const iree_hal_streaming_dispatch_params_t params = {
       .grid_dim = {},
       .block_dim = {},
@@ -1783,23 +1844,29 @@ TEST(GraphTest, CaptureNoOpPreservesFrontier) {
   EXPECT_EQ(1u, state.graph()->node_count);
 }
 
-void InitializeSingleCopySymbol(uint16_t direct_arg_bytes,
-                                uint16_t destination_offset,
-                                iree_hal_streaming_parameter_op_t* operation,
-                                iree_hal_streaming_symbol_t* out_symbol) {
-  operation->copy = {
+void InitializeSingleParameterSymbol(uint16_t native_argument_size,
+                                     hrx_executable_parameter_t* parameter,
+                                     hrx_executable_parameter_layout_t* layout,
+                                     iree_hal_streaming_symbol_t* out_symbol) {
+  *parameter = {
       .size = sizeof(uint32_t),
-      .native_abi_destination_offset = destination_offset,
-      .source_offset = 0,
-      .source_ordinal = 0,
-      .constant_destination_offset = 0,
+      .dense_offset = 0,
+      .native_offset =
+          static_cast<uint16_t>(native_argument_size - sizeof(uint32_t)),
+      .type = HRX_EXECUTABLE_PARAMETER_TYPE_CONSTANT,
+      .flags = HRX_EXECUTABLE_PARAMETER_FLAG_NATIVE_OFFSET,
+  };
+  *layout = {
+      .parameters = parameter,
+      .parameter_count = 1,
+      .packed_byte_length = sizeof(uint32_t),
+      .minimum_native_byte_length = native_argument_size,
+      .flags = HRX_EXECUTABLE_PARAMETER_LAYOUT_FLAG_NATIVE_OFFSETS_COMPLETE,
   };
   out_symbol->type = IREE_HAL_STREAMING_SYMBOL_TYPE_FUNCTION;
-  out_symbol->parameters.buffer_size = sizeof(uint32_t);
-  out_symbol->parameters.constant_bytes = sizeof(uint32_t);
-  out_symbol->parameters.direct_arg_bytes = direct_arg_bytes;
-  out_symbol->parameters.copy_count = 1;
-  out_symbol->parameters.ops = operation;
+  out_symbol->export_info.parameter_layout = layout;
+  out_symbol->export_info.constant_byte_length = sizeof(uint32_t);
+  out_symbol->export_info.parameter_count = 1;
 }
 
 TEST(GraphTest, LaunchUsesInlineArgumentStorageForSmallMetadata) {
@@ -1807,10 +1874,11 @@ TEST(GraphTest, LaunchUsesInlineArgumentStorageForSmallMetadata) {
   iree_hal_streaming_stream_t stream = {
       .host_allocator = allocator.AsAllocator(),
   };
-  iree_hal_streaming_parameter_op_t operation = {};
+  hrx_executable_parameter_t parameter = {};
+  hrx_executable_parameter_layout_t layout = {};
   iree_hal_streaming_symbol_t symbol = {};
-  InitializeSingleCopySymbol(/*direct_arg_bytes=*/128,
-                             /*destination_offset=*/64, &operation, &symbol);
+  InitializeSingleParameterSymbol(/*native_argument_size=*/128, &parameter,
+                                  &layout, &symbol);
   std::array<void*, 1> arguments = {nullptr};
   const iree_hal_streaming_dispatch_params_t params = {
       .grid_dim = {},
@@ -1833,10 +1901,11 @@ TEST(GraphTest, LaunchFreesHeapArgumentStorageAfterPackingFailure) {
   iree_hal_streaming_stream_t stream = {
       .host_allocator = allocator.AsAllocator(),
   };
-  iree_hal_streaming_parameter_op_t operation = {};
+  hrx_executable_parameter_t parameter = {};
+  hrx_executable_parameter_layout_t layout = {};
   iree_hal_streaming_symbol_t symbol = {};
-  InitializeSingleCopySymbol(/*direct_arg_bytes=*/512,
-                             /*destination_offset=*/256, &operation, &symbol);
+  InitializeSingleParameterSymbol(/*native_argument_size=*/512, &parameter,
+                                  &layout, &symbol);
   std::array<void*, 1> arguments = {nullptr};
   const iree_hal_streaming_dispatch_params_t params = {
       .grid_dim = {},
@@ -1861,10 +1930,11 @@ TEST(GraphTest, LaunchReportsHeapArgumentStorageAllocationFailure) {
   iree_hal_streaming_stream_t stream = {
       .host_allocator = allocator.AsAllocator(),
   };
-  iree_hal_streaming_parameter_op_t operation = {};
+  hrx_executable_parameter_t parameter = {};
+  hrx_executable_parameter_layout_t layout = {};
   iree_hal_streaming_symbol_t symbol = {};
-  InitializeSingleCopySymbol(/*direct_arg_bytes=*/512,
-                             /*destination_offset=*/256, &operation, &symbol);
+  InitializeSingleParameterSymbol(/*native_argument_size=*/512, &parameter,
+                                  &layout, &symbol);
   uint32_t value = 7;
   std::array<void*, 1> arguments = {&value};
   const iree_hal_streaming_dispatch_params_t params = {

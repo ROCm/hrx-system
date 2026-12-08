@@ -20,6 +20,7 @@
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
 #include "libhrx/src/libhrx/device.h"
+#include "libhrx/src/libhrx/executable.h"
 
 namespace {
 
@@ -263,9 +264,20 @@ class NativeStreamTest : public StreamTest {
                               &queue_params, &queue_vtable, &queue_->base);
     static const iree_hal_executable_vtable_t executable_vtable = {
         .destroy = [](iree_hal_executable_t*) {},
+        .function_count = [](iree_hal_executable_t*) -> iree_host_size_t {
+          return 1;
+        },
+        .function_info =
+            [](iree_hal_executable_t*, iree_hal_executable_function_t,
+               iree_hal_executable_function_info_t* out_info) {
+              *out_info = {};
+              return iree_ok_status();
+            },
     };
     iree_hal_executable_initialize(iree_hal_queue_family(queue_->target),
                                    &executable_vtable, &executable_);
+    IREE_ASSERT_OK(hrx_executable_create_from_hal(
+        context_->device_entry->hrx_device, &executable_, &hrx_executable_));
     IREE_ASSERT_OK(iree_hal_streaming_stream_create(
         context_, &queue_->base, IREE_HAL_STREAMING_STREAM_FLAG_NON_BLOCKING, 0,
         iree_allocator_system(), &stream_));
@@ -276,7 +288,7 @@ class NativeStreamTest : public StreamTest {
     queue_->fail_flush = false;
     IREE_EXPECT_OK(iree_hal_streaming_stream_synchronize_flushed(stream_));
     iree_hal_streaming_stream_release(stream_);
-    iree_hal_executable_release(&executable_);
+    hrx_executable_release(hrx_executable_);
     iree_hal_queue_release(&queue_->base);
     StreamTest::TearDown();
   }
@@ -284,7 +296,7 @@ class NativeStreamTest : public StreamTest {
   iree_status_t Launch() {
     iree_hal_streaming_symbol_t symbol = {
         .type = IREE_HAL_STREAMING_SYMBOL_TYPE_FUNCTION,
-        .executable = &executable_,
+        .executable = hrx_executable_,
     };
     const iree_hal_streaming_dispatch_params_t params = {
         .grid_dim = {1, 1, 1},
@@ -325,15 +337,16 @@ class NativeStreamTest : public StreamTest {
   iree_hal_streaming_stream_t* stream_ = nullptr;
   // Native function handle consumed only by the observing queue dependency.
   iree_hal_executable_t executable_;
+  // HRX owner hiding the native function from the binding dispatch path.
+  hrx_executable_t hrx_executable_ = nullptr;
 };
 
 TEST_F(NativeStreamTest, NativeLaunchesAcquireAndReleaseDeviceWrites) {
   auto* queue = queue_;
   auto* stream = stream_;
-  auto& executable = executable_;
   iree_hal_streaming_symbol_t symbol = {
       .type = IREE_HAL_STREAMING_SYMBOL_TYPE_FUNCTION,
-      .executable = &executable,
+      .executable = hrx_executable_,
   };
   iree_hal_streaming_dispatch_params_t params = {
       .grid_dim = {1, 1, 1},
@@ -347,16 +360,22 @@ TEST_F(NativeStreamTest, NativeLaunchesAcquireAndReleaseDeviceWrites) {
   params.flags = IREE_HAL_STREAMING_DISPATCH_FLAG_PRE_PACKED;
   IREE_EXPECT_OK(iree_hal_streaming_launch_kernel(&symbol, &params, stream));
 
-  iree_hal_streaming_parameter_op_t operation = {
-      .copy = {.size = sizeof(argument)},
+  hrx_executable_parameter_t parameter = {
+      .size = sizeof(argument),
+      .native_offset = 0,
+      .type = HRX_EXECUTABLE_PARAMETER_TYPE_CONSTANT,
+      .flags = HRX_EXECUTABLE_PARAMETER_FLAG_NATIVE_OFFSET,
   };
-  symbol.parameters = {
-      .buffer_size = sizeof(argument),
-      .constant_bytes = sizeof(argument),
-      .direct_arg_bytes = sizeof(argument),
-      .copy_count = 1,
-      .ops = &operation,
+  hrx_executable_parameter_layout_t layout = {
+      .parameters = &parameter,
+      .parameter_count = 1,
+      .packed_byte_length = sizeof(argument),
+      .minimum_native_byte_length = sizeof(argument),
+      .flags = HRX_EXECUTABLE_PARAMETER_LAYOUT_FLAG_NATIVE_OFFSETS_COMPLETE,
   };
+  symbol.export_info.parameter_layout = &layout;
+  symbol.export_info.constant_byte_length = sizeof(argument);
+  symbol.export_info.parameter_count = 1;
   void* arguments[] = {&argument};
   params.buffer = arguments;
   params.flags = IREE_HAL_STREAMING_DISPATCH_FLAG_ARGS_ARRAY;
@@ -367,13 +386,17 @@ TEST_F(NativeStreamTest, NativeLaunchesAcquireAndReleaseDeviceWrites) {
   IREE_ASSERT_OK(iree_hal_streaming_memory_allocate_device(
       context_, 16, IREE_HAL_STREAMING_MEMORY_FLAG_NONE, &buffer));
   iree_hal_streaming_deviceptr_t pointer = buffer->device_ptr;
-  operation = {.resolve = {}};
-  symbol.parameters = {
-      .buffer_size = sizeof(pointer),
-      .direct_arg_bytes = sizeof(pointer),
-      .binding_count = 1,
-      .ops = &operation,
+  parameter = {
+      .size = sizeof(pointer),
+      .dense_offset = 0,
+      .native_offset = 0,
+      .type = HRX_EXECUTABLE_PARAMETER_TYPE_BINDING,
+      .flags = HRX_EXECUTABLE_PARAMETER_FLAG_NATIVE_OFFSET,
   };
+  layout.packed_byte_length = sizeof(pointer);
+  layout.minimum_native_byte_length = sizeof(pointer);
+  symbol.export_info.constant_byte_length = 0;
+  symbol.export_info.binding_count = 1;
   queue->native = false;
   params.buffer = &pointer;
   params.buffer_size = sizeof(pointer);

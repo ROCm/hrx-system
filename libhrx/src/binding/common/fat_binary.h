@@ -15,7 +15,6 @@
 #define IREE_HAL_STREAMING_FAT_BINARY_H_
 
 #include "iree/base/api.h"
-#include "iree/hal/api.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -33,8 +32,6 @@ typedef struct iree_hal_streaming_fat_binary_elf_t {
   iree_const_byte_span_t data;
   // Bundle entry triple (empty for raw-ELF inputs). Borrowed.
   iree_string_view_t triple;
-  // Selected target borrowed from the source HAL device spec.
-  const iree_hal_executable_target_t* executable_target;
   // NUL-terminated AMDGPU code-object target key derived from the ELF header.
   char
       code_object_target_key[IREE_HAL_STREAMING_FAT_BINARY_TARGET_KEY_CAPACITY];
@@ -42,8 +39,8 @@ typedef struct iree_hal_streaming_fat_binary_elf_t {
 
 // Ranked fat-binary target candidate.
 typedef struct iree_hal_streaming_fat_binary_target_t {
-  // Executable target borrowed from a HAL device spec.
-  const iree_hal_executable_target_t* executable_target;
+  // Borrowed executable target key; must remain live through extraction.
+  iree_string_view_t target_key;
 } iree_hal_streaming_fat_binary_target_t;
 
 // Owns the ELFs produced by a single fat-binary unpack.

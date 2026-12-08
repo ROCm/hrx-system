@@ -26,6 +26,7 @@
 #include "iree/testing/status_matchers.h"
 #include "libhrx/src/libhrx/buffer.h"
 #include "libhrx/src/libhrx/device.h"
+#include "libhrx/src/libhrx/executable.h"
 #include "libhrx/src/libhrx/mem_pool_backing.h"
 
 namespace {
@@ -73,8 +74,15 @@ void DestroyAtomicPreflightExecutable(iree_hal_executable_t* executable) {
 
 const iree_hal_executable_vtable_t kAtomicPreflightExecutableVtable = {
     .destroy = DestroyAtomicPreflightExecutable,
-    .function_count = nullptr,
-    .function_info = nullptr,
+    .function_count = [](iree_hal_executable_t*) -> iree_host_size_t {
+      return 1;
+    },
+    .function_info =
+        [](iree_hal_executable_t*, iree_hal_executable_function_t,
+           iree_hal_executable_function_info_t* out_info) {
+          *out_info = {};
+          return iree_ok_status();
+        },
     .function_parameters = nullptr,
     .lookup_function_by_name = nullptr,
     .try_lookup_global_by_name = nullptr,
@@ -1743,9 +1751,11 @@ TEST_F(GraphExecTest,
   iree_hal_executable_initialize(iree_hal_queue_family(stream_->queue),
                                  &kAtomicPreflightExecutableVtable,
                                  &test_executable.base);
-  // The module owns the executable's initial reference, just as a loaded
-  // module does. Its final release below tears both down.
-  module->executable = &test_executable.base;
+  // The module owns the HRX executable, just as a loaded module does. Its
+  // final release below tears down the native test executable too.
+  IREE_ASSERT_OK(hrx_executable_create_from_hal(
+      context_->device_entry->hrx_device, &test_executable.base,
+      &module->executable));
 
   ScopeExit release_handles([&] {
     if (wrapper_installed) {

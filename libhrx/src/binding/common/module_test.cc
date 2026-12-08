@@ -14,9 +14,11 @@
 #include <vector>
 
 #include "common/context.h"
-#include "iree/hal/testing/mock_device.h"
+#include "common/hrx_bridge.h"
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
+#include "libhrx/src/libhrx/executable.h"
+#include "libhrx/src/libhrx/hrx_internal.h"
 
 namespace {
 
@@ -24,11 +26,11 @@ struct FakeFunction {
   std::string name;
   iree_hal_executable_function_info_t info = {};
   std::vector<iree_hal_executable_function_parameter_t> parameters;
+  bool parameters_available = true;
 };
 
-// Metadata-only executable whose storage follows the real HAL resource and
-// vtable contracts. Tests vary reflected records while the production module
-// extractor owns all parsing, validation, and allocation behavior.
+// Metadata-only native executable. HRX consumes this once to build its
+// immutable snapshot; module projection must never call back into it.
 class FakeExecutable {
  public:
   FakeExecutable() = default;
@@ -46,21 +48,26 @@ class FakeExecutable {
       std::string name, uint32_t constant_byte_length, uint16_t binding_count,
       std::vector<iree_hal_executable_function_parameter_t> parameters,
       iree_hal_executable_function_flags_t flags =
-          IREE_HAL_EXECUTABLE_FUNCTION_FLAG_NONE) {
-    ASSERT_LE(parameters.size(), UINT16_MAX);
+          IREE_HAL_EXECUTABLE_FUNCTION_FLAG_NONE,
+      bool parameters_available = true) {
     FakeFunction function;
     function.name = std::move(name);
     function.info.flags = flags;
     function.info.constant_byte_length = constant_byte_length;
     function.info.binding_count = binding_count;
     function.info.parameter_count = static_cast<uint16_t>(parameters.size());
+    function.info.maximum_workgroup_invocations = 256;
+    function.info.workgroup_size[0] = 1;
+    function.info.workgroup_size[1] = 1;
+    function.info.workgroup_size[2] = 1;
     function.parameters = std::move(parameters);
+    function.parameters_available = parameters_available;
     functions_.push_back(std::move(function));
   }
 
-  void OverrideFunctionCount(iree_host_size_t function_count) {
-    has_function_count_override_ = true;
-    function_count_override_ = function_count;
+  int function_info_call_count() const { return function_info_call_count_; }
+  int function_parameters_call_count() const {
+    return function_parameters_call_count_;
   }
 
  private:
@@ -75,10 +82,7 @@ class FakeExecutable {
 
   static iree_host_size_t FunctionCount(
       iree_hal_executable_t* base_executable) {
-    FakeExecutable* executable = Cast(base_executable);
-    return executable->has_function_count_override_
-               ? executable->function_count_override_
-               : executable->functions_.size();
+    return Cast(base_executable)->functions_.size();
   }
 
   static iree_status_t FunctionInfo(
@@ -86,6 +90,7 @@ class FakeExecutable {
       iree_hal_executable_function_t function,
       iree_hal_executable_function_info_t* out_info) {
     FakeExecutable* executable = Cast(base_executable);
+    ++executable->function_info_call_count_;
     if (!iree_hal_executable_function_is_index_in_range(
             function, executable->functions_.size())) {
       return iree_make_status(IREE_STATUS_OUT_OF_RANGE);
@@ -103,12 +108,16 @@ class FakeExecutable {
       iree_hal_executable_function_t function, iree_host_size_t capacity,
       iree_hal_executable_function_parameter_t* out_parameters) {
     FakeExecutable* executable = Cast(base_executable);
+    ++executable->function_parameters_call_count_;
     if (!iree_hal_executable_function_is_index_in_range(
             function, executable->functions_.size())) {
       return iree_make_status(IREE_STATUS_OUT_OF_RANGE);
     }
     const FakeFunction& fake_function =
         executable->functions_[iree_hal_executable_function_index(function)];
+    if (!fake_function.parameters_available) {
+      return iree_make_status(IREE_STATUS_UNAVAILABLE);
+    }
     if (capacity < fake_function.parameters.size() ||
         (!out_parameters && !fake_function.parameters.empty())) {
       return iree_make_status(IREE_STATUS_OUT_OF_RANGE);
@@ -168,11 +177,11 @@ class FakeExecutable {
 
   static const iree_hal_executable_vtable_t kVtable;
 
-  // Must be first so the HAL may cast between the base and fake executable.
+  // Must be first so HAL may cast between the base and fake executable.
   iree_hal_executable_t base_;
   std::vector<FakeFunction> functions_;
-  bool has_function_count_override_ = false;
-  iree_host_size_t function_count_override_ = 0;
+  int function_info_call_count_ = 0;
+  int function_parameters_call_count_ = 0;
 };
 
 const iree_hal_executable_vtable_t FakeExecutable::kVtable = {
@@ -188,288 +197,15 @@ const iree_hal_executable_vtable_t FakeExecutable::kVtable = {
 
 iree_hal_executable_function_parameter_t MakeParameter(
     iree_hal_executable_function_parameter_type_t type, uint16_t size,
-    uint16_t offset, uint16_t native_abi_offset) {
+    uint16_t dense_offset, uint16_t native_offset) {
   return iree_hal_executable_function_parameter_t{
       .type = type,
       .flags = IREE_HAL_EXECUTABLE_FUNCTION_PARAMETER_FLAG_NATIVE_ABI_OFFSET,
       .size = size,
-      .offset = offset,
-      .native_abi_offset = native_abi_offset,
+      .offset = dense_offset,
+      .native_abi_offset = native_offset,
       .name = iree_string_view_empty(),
   };
-}
-
-class ModuleMetadataTest : public ::testing::Test {
- protected:
-  void SetUp() override {
-    iree_hal_mock_device_options_t options;
-    iree_hal_mock_device_options_initialize(&options);
-    options.identifier = IREE_SV("module-metadata-test");
-    options.executable_loading_enabled = true;
-    IREE_ASSERT_OK(iree_hal_mock_device_create(
-        &options, iree_allocator_system(), &device_));
-    executable_.Initialize(iree_hal_device_queue_family(device_, 0));
-    second_executable_.Initialize(iree_hal_device_queue_family(device_, 0));
-    context_.device = device_;
-    module_.context = &context_;
-    module_.executable = executable_.base();
-    module_.host_allocator = iree_allocator_system();
-  }
-
-  void TearDown() override {
-    iree_allocator_free(module_.host_allocator, module_.symbols);
-    iree_hal_device_release(device_);
-  }
-
-  FakeExecutable executable_;
-  FakeExecutable second_executable_;
-  iree_hal_device_t* device_ = nullptr;
-  iree_hal_streaming_context_t context_ = {};
-  iree_hal_streaming_module_t module_ = {};
-};
-
-TEST_F(ModuleMetadataTest, AcceptsZeroSymbolsWithoutAllocatingStorage) {
-  IREE_ASSERT_OK(iree_hal_streaming_module_extract_metadata(&module_));
-  EXPECT_EQ(0u, module_.symbol_count);
-  EXPECT_EQ(nullptr, module_.symbols);
-}
-
-TEST_F(ModuleMetadataTest, MergesSymbolsFromMultipleOwnedExecutables) {
-  executable_.AddFunction(
-      "first_kernel", /*constant_byte_length=*/1, /*binding_count=*/0,
-      {MakeParameter(IREE_HAL_EXECUTABLE_FUNCTION_PARAMETER_TYPE_CONSTANT,
-                     /*size=*/1, /*offset=*/0, /*native_abi_offset=*/0)});
-  second_executable_.AddFunction(
-      "second_kernel", /*constant_byte_length=*/1, /*binding_count=*/0,
-      {MakeParameter(IREE_HAL_EXECUTABLE_FUNCTION_PARAMETER_TYPE_CONSTANT,
-                     /*size=*/1, /*offset=*/0, /*native_abi_offset=*/0)});
-  std::array<iree_hal_executable_t*, 2> executables = {
-      executable_.base(),
-      second_executable_.base(),
-  };
-  module_.executables = executables.data();
-  module_.executable_count = executables.size();
-
-  IREE_ASSERT_OK(iree_hal_streaming_module_extract_metadata(&module_));
-  ASSERT_EQ(2u, module_.symbol_count);
-  EXPECT_EQ(executable_.base(), module_.symbols[0].executable);
-  EXPECT_EQ(second_executable_.base(), module_.symbols[1].executable);
-  EXPECT_EQ(module_.symbols[0].parameters.ops + 1,
-            module_.symbols[1].parameters.ops);
-}
-
-TEST_F(ModuleMetadataTest, OwnsStableContiguousSymbolsAndOperations) {
-  executable_.AddFunction(
-      "mixed_kernel", /*constant_byte_length=*/6, /*binding_count=*/2,
-      {
-          MakeParameter(IREE_HAL_EXECUTABLE_FUNCTION_PARAMETER_TYPE_CONSTANT,
-                        /*size=*/4, /*offset=*/0, /*native_abi_offset=*/0),
-          MakeParameter(IREE_HAL_EXECUTABLE_FUNCTION_PARAMETER_TYPE_BINDING,
-                        /*size=*/8, /*offset=*/1, /*native_abi_offset=*/8),
-          MakeParameter(IREE_HAL_EXECUTABLE_FUNCTION_PARAMETER_TYPE_CONSTANT,
-                        /*size=*/2, /*offset=*/4, /*native_abi_offset=*/16),
-          MakeParameter(IREE_HAL_EXECUTABLE_FUNCTION_PARAMETER_TYPE_BINDING,
-                        /*size=*/8, /*offset=*/0, /*native_abi_offset=*/24),
-      },
-      IREE_HAL_EXECUTABLE_FUNCTION_FLAG_REQUIRES_UNIFORM_WORKGROUPS);
-  executable_.AddFunction(
-      "tail_kernel", /*constant_byte_length=*/1, /*binding_count=*/0,
-      {MakeParameter(IREE_HAL_EXECUTABLE_FUNCTION_PARAMETER_TYPE_CONSTANT,
-                     /*size=*/1, /*offset=*/0, /*native_abi_offset=*/0)});
-
-  IREE_ASSERT_OK(iree_hal_streaming_module_extract_metadata(&module_));
-  ASSERT_EQ(2u, module_.symbol_count);
-  ASSERT_NE(nullptr, module_.symbols);
-
-  const iree_hal_streaming_symbol_t& mixed = module_.symbols[0];
-  EXPECT_EQ(IREE_HAL_EXECUTABLE_FUNCTION_FLAG_REQUIRES_UNIFORM_WORKGROUPS,
-            mixed.function_flags);
-  EXPECT_EQ(-1, iree_atomic_load(&mixed.preferred_shared_memory_carveout,
-                                 iree_memory_order_relaxed));
-  EXPECT_EQ(22u, mixed.parameters.buffer_size);
-  EXPECT_EQ(6u, mixed.parameters.constant_bytes);
-  EXPECT_EQ(32u, mixed.parameters.direct_arg_bytes);
-  EXPECT_EQ(2u, mixed.parameters.copy_count);
-  EXPECT_EQ(2u, mixed.parameters.binding_count);
-
-  const iree_hal_streaming_parameter_op_t* copy_ops = mixed.parameters.ops;
-  const iree_hal_streaming_parameter_op_t* resolve_ops = copy_ops + 2;
-  EXPECT_EQ(0u, copy_ops[0].copy.source_ordinal);
-  EXPECT_EQ(2u, copy_ops[1].copy.source_ordinal);
-  EXPECT_EQ(1u, resolve_ops[0].resolve.source_ordinal);
-  EXPECT_EQ(1u, resolve_ops[0].resolve.destination_ordinal);
-  EXPECT_EQ(3u, resolve_ops[1].resolve.source_ordinal);
-  EXPECT_EQ(0u, resolve_ops[1].resolve.destination_ordinal);
-
-  iree_host_size_t expected_ops_offset = 0;
-  ASSERT_TRUE(iree_host_size_checked_align(
-      module_.symbol_count * sizeof(*module_.symbols),
-      alignof(iree_hal_streaming_parameter_op_t), &expected_ops_offset));
-  EXPECT_EQ(reinterpret_cast<uint8_t*>(module_.symbols) + expected_ops_offset,
-            reinterpret_cast<const uint8_t*>(mixed.parameters.ops));
-  EXPECT_EQ(mixed.parameters.ops + 4, module_.symbols[1].parameters.ops);
-  EXPECT_EQ(IREE_HAL_EXECUTABLE_FUNCTION_FLAG_NONE,
-            module_.symbols[1].function_flags);
-
-  iree_hal_streaming_symbol_t* found_symbol = nullptr;
-  IREE_ASSERT_OK(iree_hal_streaming_module_function(
-      &module_, "  mixed_kernel.kd  ", &found_symbol));
-  EXPECT_EQ(&module_.symbols[0], found_symbol);
-}
-
-TEST_F(ModuleMetadataTest, RejectsDuplicateBindingOrdinals) {
-  executable_.AddFunction(
-      "duplicate_binding", /*constant_byte_length=*/0, /*binding_count=*/2,
-      {
-          MakeParameter(IREE_HAL_EXECUTABLE_FUNCTION_PARAMETER_TYPE_BINDING,
-                        /*size=*/8, /*offset=*/0, /*native_abi_offset=*/0),
-          MakeParameter(IREE_HAL_EXECUTABLE_FUNCTION_PARAMETER_TYPE_BINDING,
-                        /*size=*/8, /*offset=*/0, /*native_abi_offset=*/8),
-      });
-
-  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
-                        iree_hal_streaming_module_extract_metadata(&module_));
-  // Permanent storage is module-owned as soon as allocation succeeds, even
-  // when later metadata validation rejects the module.
-  EXPECT_NE(nullptr, module_.symbols);
-}
-
-TEST_F(ModuleMetadataTest, RejectsOutOfRangeBindingOrdinal) {
-  executable_.AddFunction(
-      "out_of_range_binding", /*constant_byte_length=*/0,
-      /*binding_count=*/1,
-      {MakeParameter(IREE_HAL_EXECUTABLE_FUNCTION_PARAMETER_TYPE_BINDING,
-                     /*size=*/8, /*offset=*/1, /*native_abi_offset=*/0)});
-
-  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
-                        iree_hal_streaming_module_extract_metadata(&module_));
-}
-
-TEST_F(ModuleMetadataTest, RejectsBindingCountMismatch) {
-  executable_.AddFunction(
-      "binding_count_mismatch", /*constant_byte_length=*/0,
-      /*binding_count=*/2,
-      {MakeParameter(IREE_HAL_EXECUTABLE_FUNCTION_PARAMETER_TYPE_BINDING,
-                     /*size=*/8, /*offset=*/0, /*native_abi_offset=*/0)});
-
-  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
-                        iree_hal_streaming_module_extract_metadata(&module_));
-}
-
-TEST_F(ModuleMetadataTest, RejectsNonDevicePointerBindingWidth) {
-  executable_.AddFunction(
-      "short_binding", /*constant_byte_length=*/0, /*binding_count=*/1,
-      {MakeParameter(IREE_HAL_EXECUTABLE_FUNCTION_PARAMETER_TYPE_BINDING,
-                     /*size=*/4, /*offset=*/0, /*native_abi_offset=*/0)});
-
-  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
-                        iree_hal_streaming_module_extract_metadata(&module_));
-}
-
-TEST_F(ModuleMetadataTest, NormalizesResolveOnlyOperationsBySourceOrdinal) {
-  executable_.AddFunction(
-      "resolve_only", /*constant_byte_length=*/0, /*binding_count=*/2,
-      {
-          MakeParameter(IREE_HAL_EXECUTABLE_FUNCTION_PARAMETER_TYPE_BINDING,
-                        /*size=*/8, /*offset=*/1, /*native_abi_offset=*/0),
-          MakeParameter(IREE_HAL_EXECUTABLE_FUNCTION_PARAMETER_TYPE_BINDING,
-                        /*size=*/8, /*offset=*/0, /*native_abi_offset=*/8),
-      });
-
-  IREE_ASSERT_OK(iree_hal_streaming_module_extract_metadata(&module_));
-  const iree_hal_streaming_parameter_info_t& parameters =
-      module_.symbols[0].parameters;
-  ASSERT_EQ(0u, parameters.copy_count);
-  ASSERT_EQ(2u, parameters.binding_count);
-  EXPECT_EQ(0u, parameters.ops[0].resolve.source_ordinal);
-  EXPECT_EQ(1u, parameters.ops[0].resolve.destination_ordinal);
-  EXPECT_EQ(1u, parameters.ops[1].resolve.source_ordinal);
-  EXPECT_EQ(0u, parameters.ops[1].resolve.destination_ordinal);
-}
-
-TEST_F(ModuleMetadataTest, RejectsConstantCountBeforeNarrowing) {
-  executable_.AddFunction("wide_constants",
-                          /*constant_byte_length=*/UINT16_MAX + 1u,
-                          /*binding_count=*/0, {});
-
-  IREE_EXPECT_STATUS_IS(IREE_STATUS_OUT_OF_RANGE,
-                        iree_hal_streaming_module_extract_metadata(&module_));
-}
-
-TEST_F(ModuleMetadataTest, RejectsOverlappingNativeAbiExtents) {
-  executable_.AddFunction(
-      "overlapping_native_layout", /*constant_byte_length=*/8,
-      /*binding_count=*/0,
-      {
-          MakeParameter(IREE_HAL_EXECUTABLE_FUNCTION_PARAMETER_TYPE_CONSTANT,
-                        /*size=*/4, /*offset=*/0, /*native_abi_offset=*/8),
-          MakeParameter(IREE_HAL_EXECUTABLE_FUNCTION_PARAMETER_TYPE_CONSTANT,
-                        /*size=*/4, /*offset=*/4, /*native_abi_offset=*/10),
-      });
-
-  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
-                        iree_hal_streaming_module_extract_metadata(&module_));
-}
-
-TEST_F(ModuleMetadataTest, RejectsConstantDestinationOutsideReflectedRange) {
-  executable_.AddFunction(
-      "constant_range", /*constant_byte_length=*/4, /*binding_count=*/0,
-      {MakeParameter(IREE_HAL_EXECUTABLE_FUNCTION_PARAMETER_TYPE_CONSTANT,
-                     /*size=*/4, /*offset=*/2, /*native_abi_offset=*/0)});
-
-  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
-                        iree_hal_streaming_module_extract_metadata(&module_));
-}
-
-TEST_F(ModuleMetadataTest, RejectsSourceAndNativeLayoutOverflow) {
-  executable_.AddFunction(
-      "overflowing_layout", /*constant_byte_length=*/UINT16_MAX,
-      /*binding_count=*/0,
-      {
-          MakeParameter(IREE_HAL_EXECUTABLE_FUNCTION_PARAMETER_TYPE_CONSTANT,
-                        /*size=*/UINT16_MAX, /*offset=*/0,
-                        /*native_abi_offset=*/0),
-          MakeParameter(IREE_HAL_EXECUTABLE_FUNCTION_PARAMETER_TYPE_CONSTANT,
-                        /*size=*/1, /*offset=*/0,
-                        /*native_abi_offset=*/UINT16_MAX),
-      });
-
-  IREE_EXPECT_STATUS_IS(IREE_STATUS_OUT_OF_RANGE,
-                        iree_hal_streaming_module_extract_metadata(&module_));
-}
-
-TEST_F(ModuleMetadataTest, AcceptsMaximumRepresentableParameterCount) {
-  std::vector<iree_hal_executable_function_parameter_t> parameters;
-  parameters.reserve(UINT16_MAX);
-  for (uint32_t i = 0; i < UINT16_MAX; ++i) {
-    parameters.push_back(
-        MakeParameter(IREE_HAL_EXECUTABLE_FUNCTION_PARAMETER_TYPE_CONSTANT,
-                      /*size=*/1, /*offset=*/static_cast<uint16_t>(i),
-                      /*native_abi_offset=*/static_cast<uint16_t>(i)));
-  }
-  executable_.AddFunction("maximum_parameter_count",
-                          /*constant_byte_length=*/UINT16_MAX,
-                          /*binding_count=*/0, std::move(parameters));
-
-  IREE_ASSERT_OK(iree_hal_streaming_module_extract_metadata(&module_));
-  ASSERT_EQ(1u, module_.symbol_count);
-  EXPECT_EQ(UINT16_MAX, module_.symbols[0].parameters.buffer_size);
-  EXPECT_EQ(UINT16_MAX, module_.symbols[0].parameters.constant_bytes);
-  EXPECT_EQ(UINT16_MAX, module_.symbols[0].parameters.direct_arg_bytes);
-  EXPECT_EQ(UINT16_MAX, module_.symbols[0].parameters.copy_count);
-  EXPECT_EQ(0u, module_.symbols[0].parameters.binding_count);
-}
-
-TEST_F(ModuleMetadataTest, RejectsFunctionCountBeforeOrdinalNarrowing) {
-  if (sizeof(iree_host_size_t) <= sizeof(uint32_t)) {
-    GTEST_SKIP() << "host-size function counts cannot exceed uint32_t";
-  }
-  executable_.OverrideFunctionCount(static_cast<iree_host_size_t>(UINT32_MAX) +
-                                    1);
-
-  IREE_EXPECT_STATUS_IS(IREE_STATUS_OUT_OF_RANGE,
-                        iree_hal_streaming_module_extract_metadata(&module_));
-  EXPECT_EQ(nullptr, module_.symbols);
 }
 
 struct FailingAllocator {
@@ -504,24 +240,188 @@ struct FailingAllocator {
   }
 };
 
-TEST_F(ModuleMetadataTest, FreesScratchWhenPermanentStorageAllocationFails) {
+class ModuleMetadataTest : public ::testing::Test {
+ protected:
+  void SetUp() override {
+    hrx_runtime_t runtime = nullptr;
+    IREE_ASSERT_OK(HRX_CALL(
+        hrx_runtime_create(nullptr, hrx_host_allocator_system(), &runtime)));
+    const hrx_device_create_params_t params = {.uri = "task://"};
+    hrx_status_t status = hrx_device_group_create(runtime, 1, &params, &group_);
+    hrx_runtime_release(runtime);
+    IREE_ASSERT_OK(HRX_CALL(status));
+    device_ = hrx_device_group_get_device(group_, 0);
+    executable_.Initialize(
+        iree_hal_device_queue_family(device_->hal_device, 0));
+    second_executable_.Initialize(
+        iree_hal_device_queue_family(device_->hal_device, 0));
+    context_.device = device_->hal_device;
+    module_.context = &context_;
+    module_.host_allocator = iree_allocator_system();
+  }
+
+  void TearDown() override {
+    iree_allocator_free(module_.host_allocator, module_.symbols);
+    if (module_.executables) {
+      for (hrx_executable_t executable : owned_executables_) {
+        hrx_executable_release(executable);
+      }
+    } else {
+      hrx_executable_release(module_.executable);
+    }
+    hrx_device_group_release(group_);
+  }
+
+  hrx_executable_t Snapshot(FakeExecutable* executable) {
+    hrx_executable_t result = nullptr;
+    IREE_EXPECT_OK(
+        hrx_executable_create_from_hal(device_, executable->base(), &result));
+    return result;
+  }
+
+  void InstallPrimary() { module_.executable = Snapshot(&executable_); }
+
+  void InstallBoth() {
+    owned_executables_ = {Snapshot(&executable_),
+                          Snapshot(&second_executable_)};
+    module_.executables = owned_executables_.data();
+    module_.executable_count = owned_executables_.size();
+    module_.executable = owned_executables_[0];
+  }
+
+  FakeExecutable executable_;
+  FakeExecutable second_executable_;
+  hrx_device_group_t group_ = nullptr;
+  hrx_device_t device_ = nullptr;
+  iree_hal_streaming_context_t context_ = {};
+  iree_hal_streaming_module_t module_ = {};
+  std::vector<hrx_executable_t> owned_executables_;
+};
+
+TEST_F(ModuleMetadataTest, AcceptsZeroSymbolsWithoutAllocatingStorage) {
+  InstallPrimary();
+  FailingAllocator allocator;
+  module_.host_allocator = allocator.AsAllocator();
+
+  IREE_ASSERT_OK(iree_hal_streaming_module_extract_metadata(&module_));
+
+  EXPECT_EQ(0u, module_.symbol_count);
+  EXPECT_EQ(nullptr, module_.symbols);
+  EXPECT_EQ(0, allocator.allocation_attempt_count);
+  module_.host_allocator = iree_allocator_system();
+}
+
+TEST_F(ModuleMetadataTest,
+       ProjectsBorrowedSnapshotsWithoutNativeMetadataQueries) {
+  executable_.AddFunction(
+      "mixed_kernel", /*constant_byte_length=*/6, /*binding_count=*/1,
+      {
+          MakeParameter(IREE_HAL_EXECUTABLE_FUNCTION_PARAMETER_TYPE_CONSTANT,
+                        /*size=*/4, /*dense_offset=*/0, /*native_offset=*/0),
+          MakeParameter(IREE_HAL_EXECUTABLE_FUNCTION_PARAMETER_TYPE_BINDING,
+                        /*size=*/8, /*dense_offset=*/0, /*native_offset=*/8),
+          MakeParameter(IREE_HAL_EXECUTABLE_FUNCTION_PARAMETER_TYPE_CONSTANT,
+                        /*size=*/2, /*dense_offset=*/4, /*native_offset=*/16),
+      },
+      IREE_HAL_EXECUTABLE_FUNCTION_FLAG_REQUIRES_UNIFORM_WORKGROUPS);
+  executable_.AddFunction(
+      "tail_kernel", /*constant_byte_length=*/1, /*binding_count=*/0,
+      {MakeParameter(IREE_HAL_EXECUTABLE_FUNCTION_PARAMETER_TYPE_CONSTANT,
+                     /*size=*/1, /*dense_offset=*/0, /*native_offset=*/8)});
+  InstallPrimary();
+  const int info_calls = executable_.function_info_call_count();
+  const int parameter_calls = executable_.function_parameters_call_count();
+  hrx_executable_export_info_t expected_info = {};
+  IREE_ASSERT_OK(HRX_CALL(
+      hrx_executable_export_info(module_.executable, 0, &expected_info)));
+
+  FailingAllocator allocator;
+  module_.host_allocator = allocator.AsAllocator();
+  IREE_ASSERT_OK(iree_hal_streaming_module_extract_metadata(&module_));
+
+  ASSERT_EQ(2u, module_.symbol_count);
+  ASSERT_NE(nullptr, module_.symbols);
+  EXPECT_EQ(1, allocator.allocation_attempt_count);
+  EXPECT_EQ(info_calls, executable_.function_info_call_count());
+  EXPECT_EQ(parameter_calls, executable_.function_parameters_call_count());
+  const iree_hal_streaming_symbol_t& mixed = module_.symbols[0];
+  EXPECT_EQ(module_.executable, mixed.executable);
+  EXPECT_EQ(0u, mixed.export_ordinal);
+  EXPECT_EQ(expected_info.parameter_layout, mixed.export_info.parameter_layout);
+  EXPECT_EQ(18u,
+            mixed.export_info.parameter_layout->minimum_native_byte_length);
+  EXPECT_EQ(HRX_EXECUTABLE_EXPORT_FLAG_REQUIRES_UNIFORM_WORKGROUPS,
+            mixed.export_info.flags);
+  EXPECT_EQ(-1, iree_atomic_load(&mixed.preferred_shared_memory_carveout,
+                                 iree_memory_order_relaxed));
+  EXPECT_EQ(&module_.symbols[0] + 1, &module_.symbols[1]);
+
+  iree_hal_streaming_symbol_t* found_symbol = nullptr;
+  IREE_ASSERT_OK(iree_hal_streaming_module_function(
+      &module_, "  mixed_kernel.kd  ", &found_symbol));
+  EXPECT_EQ(&module_.symbols[0], found_symbol);
+
+  iree_allocator_free(module_.host_allocator, module_.symbols);
+  module_.symbols = nullptr;
+  EXPECT_EQ(1, allocator.free_count);
+  module_.host_allocator = iree_allocator_system();
+}
+
+TEST_F(ModuleMetadataTest, MergesSeveralExecutableSnapshotsInSourceOrder) {
+  executable_.AddFunction(
+      "first_kernel", /*constant_byte_length=*/1, /*binding_count=*/0,
+      {MakeParameter(IREE_HAL_EXECUTABLE_FUNCTION_PARAMETER_TYPE_CONSTANT,
+                     /*size=*/1, /*dense_offset=*/0, /*native_offset=*/0)});
+  second_executable_.AddFunction(
+      "second_kernel", /*constant_byte_length=*/1, /*binding_count=*/0,
+      {MakeParameter(IREE_HAL_EXECUTABLE_FUNCTION_PARAMETER_TYPE_CONSTANT,
+                     /*size=*/1, /*dense_offset=*/0, /*native_offset=*/0)});
+  InstallBoth();
+
+  IREE_ASSERT_OK(iree_hal_streaming_module_extract_metadata(&module_));
+
+  ASSERT_EQ(2u, module_.symbol_count);
+  EXPECT_EQ(owned_executables_[0], module_.symbols[0].executable);
+  EXPECT_EQ(owned_executables_[1], module_.symbols[1].executable);
+  EXPECT_TRUE(
+      iree_string_view_equal(module_.symbols[0].name, IREE_SV("first_kernel")));
+  EXPECT_TRUE(iree_string_view_equal(module_.symbols[1].name,
+                                     IREE_SV("second_kernel")));
+}
+
+TEST_F(ModuleMetadataTest, PreservesUnavailableParameterReflection) {
+  executable_.AddFunction(
+      "opaque_kernel", /*constant_byte_length=*/4, /*binding_count=*/0,
+      {MakeParameter(IREE_HAL_EXECUTABLE_FUNCTION_PARAMETER_TYPE_CONSTANT,
+                     /*size=*/4, /*dense_offset=*/0, /*native_offset=*/0)},
+      IREE_HAL_EXECUTABLE_FUNCTION_FLAG_NONE,
+      /*parameters_available=*/false);
+  InstallPrimary();
+
+  IREE_ASSERT_OK(iree_hal_streaming_module_extract_metadata(&module_));
+
+  ASSERT_EQ(1u, module_.symbol_count);
+  EXPECT_EQ(1u, module_.symbols[0].export_info.parameter_count);
+  EXPECT_EQ(nullptr, module_.symbols[0].export_info.parameter_layout);
+}
+
+TEST_F(ModuleMetadataTest, FailsTheOnlySymbolAllocationAtomically) {
   executable_.AddFunction(
       "allocation_failure", /*constant_byte_length=*/4, /*binding_count=*/0,
       {MakeParameter(IREE_HAL_EXECUTABLE_FUNCTION_PARAMETER_TYPE_CONSTANT,
-                     /*size=*/4, /*offset=*/0, /*native_abi_offset=*/0)});
+                     /*size=*/4, /*dense_offset=*/0, /*native_offset=*/0)});
+  InstallPrimary();
   FailingAllocator allocator;
-  allocator.fail_on_allocation = 3;
+  allocator.fail_on_allocation = 1;
   module_.host_allocator = allocator.AsAllocator();
 
-  iree_status_t status = iree_hal_streaming_module_extract_metadata(&module_);
-  EXPECT_EQ(IREE_STATUS_RESOURCE_EXHAUSTED, iree_status_code(status));
-  iree_status_ignore(status);
-  EXPECT_EQ(3, allocator.allocation_attempt_count);
-  EXPECT_EQ(2, allocator.successful_allocation_count);
-  EXPECT_EQ(2, allocator.free_count);
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_RESOURCE_EXHAUSTED,
+                        iree_hal_streaming_module_extract_metadata(&module_));
+  EXPECT_EQ(1, allocator.allocation_attempt_count);
+  EXPECT_EQ(0, allocator.successful_allocation_count);
+  EXPECT_EQ(0, allocator.free_count);
   EXPECT_EQ(nullptr, module_.symbols);
 
-  // The fixture teardown must never outlive allocator callback state.
   module_.host_allocator = iree_allocator_system();
 }
 
