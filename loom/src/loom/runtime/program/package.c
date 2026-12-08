@@ -25,6 +25,30 @@ struct loom_runtime_package_t {
   loomc_source_t** files;
 };
 
+typedef struct loom_runtime_package_source_storage_t {
+  // Allocator owning this record and its materialized contents.
+  iree_allocator_t host_allocator;
+  // Final contiguous source contents transferred to LoomC.
+  iree_byte_span_t contents;
+} loom_runtime_package_source_storage_t;
+
+static void loom_runtime_package_source_storage_free(
+    loom_runtime_package_source_storage_t* storage) {
+  if (!storage) {
+    return;
+  }
+  iree_allocator_t host_allocator = storage->host_allocator;
+  iree_allocator_free(host_allocator, storage->contents.data);
+  iree_allocator_free(host_allocator, storage);
+}
+
+static void loom_runtime_package_source_release(void* user_data,
+                                                loomc_byte_span_t contents) {
+  (void)contents;
+  loom_runtime_package_source_storage_free(
+      (loom_runtime_package_source_storage_t*)user_data);
+}
+
 static iree_status_t loom_runtime_package_check_path(iree_string_view_t path,
                                                      bool canonical) {
   if (!path.size || path.data[0] == '/' || !iree_unicode_utf8_validate(path)) {
@@ -85,10 +109,9 @@ static int loom_runtime_package_compare(const void* lhs, const void* rhs) {
           loomc_source_identifier(*(loomc_source_t* const*)rhs)));
 }
 
-iree_status_t loom_runtime_package_create(
+static iree_status_t loom_runtime_package_create_empty(
     iree_string_view_t document, iree_host_size_t file_count,
-    const loom_runtime_package_file_t* files, iree_allocator_t host_allocator,
-    loom_runtime_package_t** out_package) {
+    iree_allocator_t host_allocator, loom_runtime_package_t** out_package) {
   *out_package = NULL;
   IREE_RETURN_IF_ERROR(loom_runtime_package_check_path(document, true));
   loom_runtime_package_t* package = NULL;
@@ -115,6 +138,83 @@ iree_status_t loom_runtime_package_create(
                                            (void**)&package->files);
     }
   }
+  if (iree_status_is_ok(status)) {
+    *out_package = package;
+  } else {
+    loom_runtime_package_release(package);
+  }
+  return status;
+}
+
+static iree_status_t loom_runtime_package_finalize(
+    loom_runtime_package_t* package, loom_runtime_package_t** out_package) {
+  iree_status_t status = iree_ok_status();
+  if (package->count > 1) {
+    qsort(package->files, package->count, sizeof(*package->files),
+          loom_runtime_package_compare);
+    for (iree_host_size_t i = 1;
+         i < package->count && iree_status_is_ok(status); ++i) {
+      if (!loom_runtime_package_compare(&package->files[i - 1],
+                                        &package->files[i])) {
+        status = iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                                  "duplicate package filename");
+      }
+    }
+  }
+  if (iree_status_is_ok(status)) {
+    *out_package = package;
+  } else {
+    loom_runtime_package_release(package);
+  }
+  return status;
+}
+
+static iree_status_t loom_runtime_package_create_sequence_source(
+    const loom_runtime_package_sequence_file_t* file,
+    iree_allocator_t host_allocator, loomc_source_t** out_source) {
+  *out_source = NULL;
+  if (!file->contents) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "package sequence contents are required");
+  }
+  loom_runtime_package_source_storage_t* storage = NULL;
+  IREE_RETURN_IF_ERROR(iree_allocator_malloc(host_allocator, sizeof(*storage),
+                                             (void**)&storage));
+  storage->host_allocator = host_allocator;
+  iree_status_t status = iree_byte_sequence_clone(
+      file->contents, host_allocator, &storage->contents);
+  if (iree_status_is_ok(status)) {
+    const loomc_source_options_t options = {
+        .type = LOOMC_STRUCTURE_TYPE_SOURCE_OPTIONS,
+        .structure_size = sizeof(options),
+        .identifier = loomc_string_view_from_iree(file->path),
+        .contents = loomc_byte_span_from_iree(
+            iree_const_cast_byte_span(storage->contents)),
+        .storage = LOOMC_SOURCE_STORAGE_EXTERNAL,
+        .release = loom_runtime_package_source_release,
+        .release_user_data = storage,
+    };
+    status = iree_status_from_loomc(loomc_source_create(
+        &options, loomc_allocator_from_iree(host_allocator), out_source));
+  }
+  if (!iree_status_is_ok(status)) {
+    loom_runtime_package_source_storage_free(storage);
+  }
+  return status;
+}
+
+iree_status_t loom_runtime_package_create(
+    iree_string_view_t document, iree_host_size_t file_count,
+    const loom_runtime_package_file_t* files, iree_allocator_t host_allocator,
+    loom_runtime_package_t** out_package) {
+  if (!out_package || (file_count && !files)) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "package output and input files are required");
+  }
+  *out_package = NULL;
+  loom_runtime_package_t* package = NULL;
+  iree_status_t status = loom_runtime_package_create_empty(
+      document, file_count, host_allocator, &package);
   for (iree_host_size_t i = 0; i < file_count && iree_status_is_ok(status);
        ++i) {
     status = loom_runtime_package_check_path(files[i].path, true);
@@ -134,24 +234,41 @@ iree_status_t loom_runtime_package_create(
       }
     }
   }
-  if (iree_status_is_ok(status) && package->count > 1) {
-    qsort(package->files, package->count, sizeof(*package->files),
-          loom_runtime_package_compare);
-    for (iree_host_size_t i = 1;
-         i < package->count && iree_status_is_ok(status); ++i) {
-      if (!loom_runtime_package_compare(&package->files[i - 1],
-                                        &package->files[i])) {
-        status = iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                                  "duplicate package filename");
+  if (!iree_status_is_ok(status)) {
+    loom_runtime_package_release(package);
+    return status;
+  }
+  return loom_runtime_package_finalize(package, out_package);
+}
+
+iree_status_t loom_runtime_package_create_from_sequences(
+    iree_string_view_t document, iree_host_size_t file_count,
+    const loom_runtime_package_sequence_file_t* files,
+    iree_allocator_t host_allocator, loom_runtime_package_t** out_package) {
+  if (!out_package || (file_count && !files)) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "package output and input files are required");
+  }
+  *out_package = NULL;
+  loom_runtime_package_t* package = NULL;
+  iree_status_t status = loom_runtime_package_create_empty(
+      document, file_count, host_allocator, &package);
+  for (iree_host_size_t i = 0; i < file_count && iree_status_is_ok(status);
+       ++i) {
+    status = loom_runtime_package_check_path(files[i].path, true);
+    if (iree_status_is_ok(status)) {
+      status = loom_runtime_package_create_sequence_source(
+          &files[i], host_allocator, &package->files[package->count]);
+      if (iree_status_is_ok(status)) {
+        ++package->count;
       }
     }
   }
-  if (iree_status_is_ok(status)) {
-    *out_package = package;
-  } else {
+  if (!iree_status_is_ok(status)) {
     loom_runtime_package_release(package);
+    return status;
   }
-  return status;
+  return loom_runtime_package_finalize(package, out_package);
 }
 
 iree_status_t loom_runtime_package_open(loom_runtime_package_t* package,

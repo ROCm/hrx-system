@@ -6,8 +6,6 @@
 
 #include "loom/serve/server/http/package.h"
 
-#include <string.h>
-
 #include "loom/serve/transport/http/multipart.h"
 
 static iree_status_t loom_serve_http_package_gather(
@@ -55,19 +53,10 @@ iree_status_t loom_serve_http_package_parse(
   const loom_serve_http_part_list_t parts =
       loom_serve_http_multipart_parts(request->multipart);
   iree_status_t status = iree_ok_status();
-  loom_runtime_package_file_t* files = NULL;
-  iree_byte_span_t* file_storage = NULL;
+  loom_runtime_package_sequence_file_t* files = NULL;
   if (parts.count) {
     status = iree_allocator_malloc_array(host_allocator, parts.count,
                                          sizeof(*files), (void**)&files);
-  }
-  if (iree_status_is_ok(status) && parts.count) {
-    status = iree_allocator_malloc_array(host_allocator, parts.count,
-                                         sizeof(*file_storage),
-                                         (void**)&file_storage);
-    if (iree_status_is_ok(status)) {
-      memset(file_storage, 0, parts.count * sizeof(*file_storage));
-    }
   }
   iree_host_size_t count = 0;
   iree_string_view_t json = iree_string_view_empty();
@@ -89,16 +78,10 @@ iree_status_t loom_serve_http_package_parse(
       }
     } else if (iree_string_view_equal(part.name, IREE_SV("file")) &&
                part.filename.size) {
-      status = iree_byte_sequence_clone(part.contents, host_allocator,
-                                        &file_storage[count]);
-      if (iree_status_is_ok(status)) {
-        files[count] = (loom_runtime_package_file_t){
-            .path = part.filename,
-            .contents = iree_make_const_byte_span(
-                file_storage[count].data, file_storage[count].data_length),
-        };
-        ++count;
-      }
+      files[count++] = (loom_runtime_package_sequence_file_t){
+          .path = part.filename,
+          .contents = part.contents,
+      };
     } else {
       status = iree_make_status(
           IREE_STATUS_INVALID_ARGUMENT,
@@ -111,13 +94,9 @@ iree_status_t loom_serve_http_package_parse(
                          "source package requires a nonempty request part");
   }
   if (iree_status_is_ok(status)) {
-    status = loom_runtime_package_create(document, count, files, host_allocator,
-                                         out_package);
+    status = loom_runtime_package_create_from_sequences(
+        document, count, files, host_allocator, out_package);
   }
-  for (iree_host_size_t i = 0; i < count; ++i) {
-    iree_allocator_free(host_allocator, file_storage[i].data);
-  }
-  iree_allocator_free(host_allocator, file_storage);
   iree_allocator_free(host_allocator, files);
   if (iree_status_is_ok(status)) {
     *out_json = json;

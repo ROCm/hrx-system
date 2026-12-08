@@ -21,7 +21,8 @@ extern "C" {
 // filesystem destinations. Parts may arrive in any order. Ordinary JSON bytes
 // remain borrowed from request; multipart JSON is gathered into caller-owned
 // |json_storage|. The returned package independently owns all files. Multipart
-// fields are already parsed and retained by the HTTP request owner.
+// fields are already parsed and retained by the HTTP request owner. File
+// sequences are materialized once into the package's final compiler sources.
 //
 // Uses the transport's body, MIME-header and part budgets, with no implicit
 // larger limit or checkpoint upload path. Failure publishes no package.
