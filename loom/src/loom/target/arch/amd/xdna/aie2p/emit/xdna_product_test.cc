@@ -11,8 +11,8 @@
 #include <string>
 #include <vector>
 
-#include "iree/hal/driver/amd/xdna/image/aie2p/npu2.h"
 #include "iree/hal/driver/amd/xdna/image/image.h"
+#include "iree/hal/driver/amd/xdna/image/target.h"
 #include "iree/io/vec_stream.h"
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
@@ -94,9 +94,8 @@ class XdnaProductTest : public ::testing::Test {
     ASSERT_TRUE(finalized) << issue.kind;
     IREE_ASSERT_OK(loom_aie2p_xdna_product_write(native, stream_));
     iree_arena_reset(&arena_);
-    iree_hal_amd_xdna_aie2p_target_t target;
-    IREE_ASSERT_OK(iree_hal_amd_xdna_aie2p_npu2_target_initialize(
-        IREE_SV("amd.xdna.strix_halo.17f0_11"), columns, &target));
+    const auto target = iree_hal_amd_xdna_image_target_aie2p(
+        IREE_SV("amd.xdna.strix_halo.17f0_11"), columns);
     iree_byte_sequence_t* sequence = nullptr;
     IREE_ASSERT_OK(iree_io_vec_stream_move_contents(stream_, &sequence));
     iree_status_t status = iree_hal_amd_xdna_image_allocate(

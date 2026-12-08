@@ -44,8 +44,16 @@ void amdf_linux_host_cache_transfer(void* pointer, uint64_t byte_length,
 void amdf_linux_host_cache_prepare_translations(void* pointer,
                                                 uint64_t byte_length,
                                                 uint64_t page_size) {
+  if (byte_length == 0) {
+    return;
+  }
+  // A borrowed subrange can begin in the middle of its first native page.
+  const uint64_t first_page_length =
+      page_size - ((uintptr_t)pointer & (page_size - 1));
   _mm_mfence();
-  for (uint64_t offset = 0; offset < byte_length; offset += page_size) {
+  _mm_clflush(pointer);
+  for (uint64_t offset = first_page_length; offset < byte_length;
+       offset += page_size) {
     _mm_clflush((const uint8_t*)pointer + offset);
   }
   _mm_mfence();

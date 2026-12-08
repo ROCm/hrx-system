@@ -108,7 +108,7 @@ static iree_status_t iree_hal_amd_aie_signature(
 static iree_status_t iree_hal_amd_aie_group(
     const iree_hal_amd_aie_sections_t* file,
     const iree_hal_amd_aie_section_t* group,
-    const iree_hal_amd_xdna_aie2p_target_t* target,
+    const iree_hal_amd_xdna_image_target_t* target,
     iree_hal_amd_aie_resource_t* resources,
     iree_xdna_elf_header_record_t* counts) {
   if (group->size < 8 || iree_unaligned_load_le_u32(group->records) != 1) {
@@ -195,7 +195,7 @@ static iree_status_t iree_hal_amd_aie_group(
 
 static iree_status_t iree_hal_amd_aie_configuration(
     const iree_hal_amd_aie_section_t* note,
-    const iree_hal_amd_xdna_aie2p_target_t* target) {
+    const iree_hal_amd_xdna_image_target_t* target) {
   if (note->type != IREE_HAL_AMD_AIE_NOTE || note->size < 20 ||
       iree_unaligned_load_le_u32(note->records) != 4 ||
       iree_unaligned_load_le_u32(note->records + 4) != 4 ||
@@ -364,7 +364,7 @@ static iree_status_t iree_hal_amd_aie_index_patches(
 // rows in entry order and materializes only referenced sections.
 static void iree_hal_amd_aie_build_plan(
     const iree_hal_amd_aie_sections_t* file,
-    const iree_hal_amd_xdna_aie2p_target_t* target,
+    const iree_hal_amd_xdna_image_target_t* target,
     iree_hal_amd_aie_resource_t* resources,
     const iree_hal_amd_aie_patch_t* patches,
     iree_hal_amd_xdna_image_tables_t* tables) {
@@ -472,7 +472,7 @@ static void iree_hal_amd_aie_build_plan(
 
 static iree_status_t iree_hal_amd_aie_read_groups(
     const iree_hal_amd_aie_sections_t* file,
-    const iree_hal_amd_xdna_aie2p_target_t* target,
+    const iree_hal_amd_xdna_image_target_t* target,
     iree_hal_amd_aie_resource_t* resources,
     iree_xdna_elf_header_record_t* counts) {
   bool has_partition = false;
@@ -507,10 +507,16 @@ static iree_status_t iree_hal_amd_aie_read_groups(
 
 iree_status_t iree_hal_amd_xdna_image_read_aie_full_elf(
     iree_byte_sequence_t* source,
-    const iree_hal_amd_xdna_aie2p_target_t* target, iree_allocator_t allocator,
+    const iree_hal_amd_xdna_image_target_t* target, iree_allocator_t allocator,
     iree_hal_amd_xdna_image_tables_t* out_tables) {
   // The control program is opaque. Its relocation table describes address
   // fields and cannot certify the set of firmware operations it executes.
+  if (target->identity.native_encoding !=
+      IREE_XDNA_ELF_NATIVE_TRANSACTION_0_1) {
+    return iree_make_status(IREE_STATUS_INCOMPATIBLE,
+                            "standalone AIE transactions require a transaction "
+                            "queue");
+  }
   if (!target->supports_load_pdi) {
     return iree_make_status(IREE_STATUS_INCOMPATIBLE,
                             "standalone AIE execution requires a native XDNA "

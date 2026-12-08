@@ -33,6 +33,10 @@ ByteSequencePtr MakeOwnedByteSequence(const std::vector<uint8_t>& bytes);
 struct ImageFixture {
   ImageFixture();
 
+  // Two complete controller pages with a static controller address and a
+  // dynamic shim descriptor. All unused page bytes are zero-filled by load.
+  static ImageFixture Controller();
+
   // Encodes the current rows and exact source ranges into an ELF image.
   std::vector<uint8_t> Build() const;
   // Complete metadata with counts derived from the vectors during Build.
@@ -58,7 +62,7 @@ struct ImageFixture {
 };
 
 // Returns the matching one-column Halo execution contract.
-iree_hal_amd_xdna_aie2p_target_t MakeImageTarget();
+iree_hal_amd_xdna_image_target_t MakeImageTarget();
 
 }  // namespace iree::hal::amd::xdna::testing
 

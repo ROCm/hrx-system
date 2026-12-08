@@ -49,6 +49,20 @@ void amdf_xdna_umd_memory_abandon(amdf_xdna_umd_memory_t* memory) {
   amdf_free(memory->device->host_allocator, memory);
 }
 
+// Public SYSTEM and import profiles require at most native page alignment.
+// Map from byte zero even for a subrange. Some exporters ignore mmap offsets.
+static amdf_status_t amdf_linux_xdna_memory_map_exporter(
+    amdf_xdna_umd_memory_t* memory, int descriptor) {
+  void* mapping = mmap(NULL, memory->buffer.byte_length, PROT_READ | PROT_WRITE,
+                       MAP_SHARED, descriptor, 0);
+  if (mapping == MAP_FAILED) {
+    return amdf_linux_error(errno);
+  }
+  memory->host_view.base = mapping;
+  memory->host_view.mapped_length = memory->buffer.byte_length;
+  return AMDF_STATUS_OK;
+}
+
 static amdf_status_t amdf_linux_xdna_memory_prepare_host_view(
     amdf_xdna_umd_memory_t* memory, amdf_linux_dma_buf_info_t* out_info) {
   int descriptor = -1;
@@ -67,14 +81,7 @@ static amdf_status_t amdf_linux_xdna_memory_prepare_host_view(
     // pinned by ordinary kernel I/O. The owned DMA-BUF exporter installs page
     // references for this CPU alias. Both mappings name the same backing; the
     // original GEM mapping and device address remain live and unchanged.
-    void* mapping = mmap(NULL, memory->buffer.byte_length,
-                         PROT_READ | PROT_WRITE, MAP_SHARED, descriptor, 0);
-    if (mapping == MAP_FAILED) {
-      status = amdf_linux_error(errno);
-    } else {
-      memory->host_view.base = mapping;
-      memory->host_view.mapped_length = memory->buffer.byte_length;
-    }
+    status = amdf_linux_xdna_memory_map_exporter(memory, descriptor);
   }
   const amdf_status_t close_status = amdf_linux_file_close(&descriptor);
   if (!amdf_status_is_ok(close_status)) {
@@ -335,19 +342,28 @@ amdf_status_t amdf_xdna_umd_memory_prepare_import(
   status = amdf_linux_xdna_buffer_import_dma_buf(
       device->descriptor, descriptor, (size_t)dma_buf_info.byte_length,
       &memory->buffer);
-  const bool shared_host_address =
-      device->uses_sva && import_info->host_backing != NULL;
   if (amdf_status_is_ok(status)) {
-    if (shared_host_address) {
-      // The DMA-BUF pins the fabric's already published pages. A second
-      // mmap through the importer registers a PFN-mapped alias with HMM,
-      // which can reject every submission when populating that alias.
-      memory->buffer.host_pointer = import_info->host_backing;
-      memory->buffer.device_address = (uintptr_t)import_info->host_backing;
-    } else {
+    if (!device->uses_sva) {
       status = amdf_linux_xdna_buffer_attach(
           device->descriptor, (size_t)alignment, device->page_size, NULL,
           &memory->buffer);
+    } else if (import_info->host_backing) {
+      // Joint construction retains the owner's populated view and our pin.
+      memory->buffer.host_pointer = import_info->host_backing;
+      memory->buffer.device_address = (uintptr_t)import_info->host_backing;
+    } else {
+      // A GEM mmap through the importer can register a PFN range that HMM
+      // cannot populate at submission. Map the pinned exporter directly so
+      // the SVA stays valid after the producer releases its own view.
+      status = amdf_linux_xdna_memory_map_exporter(memory, descriptor);
+      if (amdf_status_is_ok(status)) {
+        memory->buffer.host_pointer = memory->host_view.base;
+        memory->buffer.device_address = (uintptr_t)memory->host_view.base;
+        amdf_linux_host_cache_prepare_translations(
+            (uint8_t*)memory->buffer.host_pointer +
+                external_memory->source_byte_offset,
+            external_memory->byte_length, device->page_size);
+      }
     }
   }
   uint64_t dma_address = 0;
@@ -359,11 +375,11 @@ amdf_status_t amdf_xdna_umd_memory_prepare_import(
   if (amdf_status_is_ok(status)) {
     memory->host_view.base = memory->buffer.host_pointer;
     if (import_info->origin == AMDF_MEMORY_NATIVE_IMPORT_ORIGIN_CONSTRUCTION &&
-        !shared_host_address) {
+        !(profile->roles & AMDF_MEMORY_NATIVE_PROFILE_ROLE_HOST_IMPORT)) {
       // A peer allocator's native initialization can leave dirty CPU lines.
-      // This unpublished memory_create transaction owns their initial release
-      // just as an XDNA-native allocation does. External imports instead keep
-      // the producer's explicit cache-publication contract.
+      // Publish them through the owner or importer view before device use.
+      // Platform-owned pages are already clean on first export. External
+      // imports retain the producer's explicit cache-publication contract.
       amdf_linux_host_cache_transfer((uint8_t*)memory->buffer.host_pointer +
                                          external_memory->source_byte_offset,
                                      external_memory->byte_length,

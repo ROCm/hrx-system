@@ -11,6 +11,7 @@
 #include "iree/async/event.h"
 #include "iree/base/threading/mutex.h"
 #include "iree/base/threading/notification.h"
+#include "iree/base/threading/thread.h"
 #include "iree/hal/driver/amd/fabric/transient_buffer_pool.h"
 #include "iree/hal/driver/amd/xdna/profile.h"
 #include "iree/hal/driver/amd/xdna/queue.h"
@@ -46,7 +47,7 @@ typedef enum iree_hal_amd_xdna_observer_state_e {
   IREE_HAL_AMD_XDNA_OBSERVER_STATE_UNINITIALIZED = 0,
   // The placed registration handoff is pending or executing.
   IREE_HAL_AMD_XDNA_OBSERVER_STATE_REGISTERING,
-  // The persistent source owns the event's borrowed native primitive.
+  // A persistent event source or a sleeping native waiter owns progress.
   IREE_HAL_AMD_XDNA_OBSERVER_STATE_REGISTERED,
   // Registration failed without creating a source.
   IREE_HAL_AMD_XDNA_OBSERVER_STATE_UNAVAILABLE,
@@ -77,14 +78,24 @@ struct iree_hal_amd_xdna_queue_t {
   amdf_kernel_queue_t* handle;
   // Maximum commands in one native array, bounded by pending ring capacity.
   uint32_t maximum_command_count;
-  // Owned native wake destination, live through every requested notification.
+  // Owned wake destination, or NULL when the queue only supports point waits.
   iree_async_event_t* event;
   // Borrowed native descriptor naming event's signal primitive.
   amdf_native_event_t native_event;
   // Persistent proactor source borrowing the event's wait primitive.
   iree_async_event_source_t* event_source;
-  // Placed cold registration handoff to the proactor owner.
-  iree_async_operation_t observer_registration;
+  // The native queue's wake capability selects one progress mechanism.
+  union {
+    // Placed registration handoff to the proactor when |event| is non-NULL.
+    iree_async_operation_t observer_registration;
+    // Waits on the existing accepted FIFO when native events are unavailable.
+    struct {
+      // Joined before terminal queue destruction.
+      iree_thread_t* thread;
+      // Wakes the idle thread on first publication or shutdown.
+      iree_notification_t notification;
+    } waiter;
+  };
   // Placed first-stage terminal shutdown handoff.
   iree_async_operation_t shutdown_operation;
   // Placed final handoff after terminal source unregistration.
@@ -142,7 +153,7 @@ struct iree_hal_amd_xdna_queue_t {
     // Atomic mirror of |count| for optimistic caller-side capacity checks.
     iree_atomic_int32_t visible_count;
   } pending;
-  // True while libamdf owes a wake for the current oldest native point.
+  // True while a native wake is owed or the waiter is draining the FIFO.
   bool notification_pending;
   // Direct-wait ownership and native-event handoff flags.
   iree_atomic_int32_t direct_wait_flags;

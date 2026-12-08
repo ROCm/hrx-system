@@ -11,7 +11,7 @@
 #include "amdf/xdna.h"
 #include "iree/hal/api.h"
 #include "iree/hal/driver/amd/fabric/fabric.h"
-#include "iree/hal/driver/amd/xdna/image/aie2p/target.h"
+#include "iree/hal/driver/amd/xdna/image/target.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -63,7 +63,7 @@ typedef struct iree_hal_amd_xdna_context_t {
   // Activated instruction and geometry limits.
   amdf_xdna_device_info_t device_info;
   // Admitted immutable image contract.
-  iree_hal_amd_xdna_aie2p_target_t target;
+  iree_hal_amd_xdna_image_target_t target;
   // Endpoint-local native kernel-publication family.
   uint32_t queue_family_ordinal;
   // Ordinary host-mappable DMA storage contract.

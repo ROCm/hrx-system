@@ -318,7 +318,7 @@ static amdf_status_t amdf_memory_prepare_import_access(
     const amdf_memory_device_access_t* accesses,
     amdf_memory_native_import_origin_t origin,
     amdf_memory_flags_t required_flags, uint64_t minimum_alignment,
-    const amdf_external_memory_t* external_memory,
+    const amdf_external_memory_t* external_memory, void* host_backing,
     amdf_memory_info_t* out_info) {
   const amdf_memory_native_import_info_t native_info = {
       .device_access = accesses[ordinal].requirements.access,
@@ -327,9 +327,7 @@ static amdf_status_t amdf_memory_prepare_import_access(
           amdf_memory_scope_plan_required_access_flags(plan, accesses, ordinal),
       .origin = origin,
       .minimum_alignment = minimum_alignment,
-      .host_backing = plan->backing_access_ordinal == plan->access_count
-                          ? amdf_host_memory_pointer(memory)
-                          : NULL,
+      .host_backing = host_backing,
   };
   return accesses[ordinal].device->vtable->memory_prepare_import(
       memory, ordinal, &plan->native_profiles[ordinal], &native_info,
@@ -339,7 +337,7 @@ static amdf_status_t amdf_memory_prepare_import_access(
 static amdf_status_t amdf_memory_prepare_access(
     amdf_memory_t* memory, uint32_t ordinal,
     const amdf_memory_scope_plan_t* plan,
-    const amdf_memory_create_info_t* create_info,
+    const amdf_memory_create_info_t* create_info, void** out_host_backing,
     amdf_memory_info_t* out_info) {
   const amdf_memory_access_requirements_t* requirements =
       &create_info->accesses[ordinal].requirements;
@@ -360,6 +358,7 @@ static amdf_status_t amdf_memory_prepare_access(
       .byte_length = create_info->byte_length,
       .minimum_alignment = create_info->minimum_alignment,
       .registered_host_pointer = create_info->registered_host_pointer,
+      .out_host_backing = out_host_backing,
   };
   if (plan->scope->kind == AMDF_MEMORY_SCOPE_KIND_PRIVATE) {
     return plan->scope->owner.private_storage.vtable->prepare(
@@ -404,12 +403,13 @@ static amdf_status_t amdf_memory_prepare(
           status = amdf_memory_prepare_import_access(
               memory, i, plan, create_info->accesses,
               AMDF_MEMORY_NATIVE_IMPORT_ORIGIN_CONSTRUCTION, 0,
-              create_info->minimum_alignment, &exported, &native_info);
+              create_info->minimum_alignment, &exported,
+              registration.registered_host_pointer, &native_info);
         }
         amdf_external_memory_release(&exported);
       } else {
         status = amdf_memory_prepare_access(memory, i, plan, &registration,
-                                            &native_info);
+                                            NULL, &native_info);
       }
       if (amdf_status_is_ok(status) &&
           native_info.alignment < memory->info.alignment) {
@@ -418,8 +418,10 @@ static amdf_status_t amdf_memory_prepare(
     }
     return status;
   }
-  amdf_status_t status = amdf_memory_prepare_access(memory, backing, plan,
-                                                    create_info, &memory->info);
+  void* host_backing = NULL;
+  amdf_status_t status = amdf_memory_prepare_access(
+      memory, backing, plan, create_info,
+      plan->shared_external_type ? &host_backing : NULL, &memory->info);
   if (amdf_status_is_ok(status)) {
     // Native allocation rounding is not an access guarantee for the other
     // consumers. Every access and export names exactly the requested range.
@@ -445,9 +447,10 @@ static amdf_status_t amdf_memory_prepare(
       status = amdf_memory_prepare_import_access(
           memory, i, plan, create_info->accesses,
           AMDF_MEMORY_NATIVE_IMPORT_ORIGIN_CONSTRUCTION, 0,
-          create_info->minimum_alignment, &shared_memory, &native_info);
+          create_info->minimum_alignment, &shared_memory, host_backing,
+          &native_info);
     } else {
-      status = amdf_memory_prepare_access(memory, i, plan, create_info,
+      status = amdf_memory_prepare_access(memory, i, plan, create_info, NULL,
                                           &native_info);
     }
     if (amdf_status_is_ok(status) &&
@@ -597,7 +600,7 @@ amdf_status_t AMDF_CALL amdf_memory_import(
     status = amdf_memory_prepare_import_access(
         memory, i, &plan, import_info->accesses,
         AMDF_MEMORY_NATIVE_IMPORT_ORIGIN_EXTERNAL, import_info->required_flags,
-        import_info->minimum_alignment, inout_external_memory,
+        import_info->minimum_alignment, inout_external_memory, NULL,
         i == 0 ? &memory->info : &native_info);
     if (amdf_status_is_ok(status) && i != 0 &&
         native_info.alignment < memory->info.alignment) {
