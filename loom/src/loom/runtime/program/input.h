@@ -17,8 +17,9 @@ extern "C" {
 
 // Synchronous model-input capabilities, with no model policy or device access.
 // The "input" module exports:
-//   require(i32 condition, buffer diagnostic)
-//   encode(buffer text, i32 flags, i64 capacity)
+//   buffer_at(index ordinal, index count, read-only
+//   view<[count]xref<vm.buffer>>) -> buffer require(i32 condition, buffer
+//   diagnostic) encode(buffer text, i32 flags, i64 capacity)
 //       -> (buffer little_endian_ids, i64 count)
 //   decode(buffer little_endian_ids, i32 flags, i64 byte_capacity)
 //       -> (buffer text, i64 byte_length)
@@ -43,9 +44,11 @@ extern "C" {
 // the vocabulary are rejected. Every call starts fresh decoder state, including
 // tokenizer-defined leading space handling. Callers pass only live IDs,
 // excluding encode's padding. lookup returns -1 for missing vocabulary tokens.
+// buffer_at retains one element of a borrowed selection, including after the
+// caller retires its array. The buffer's bytes are shared.
 // require propagates INVALID_ARGUMENT with the source diagnostic when condition
 // is zero. The environment and optional tokenizer are borrowed for the module
-// lifetime. A NULL tokenizer supports cold input validation only;
+// lifetime. buffer_at and require work without a tokenizer;
 // encode/decode/lookup then fail with FAILED_PRECONDITION. No request bytes are
 // retained after a call. On failure *out_module is NULL.
 iree_status_t loom_runtime_input_module_create(

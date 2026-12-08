@@ -143,6 +143,35 @@ TEST_F(VMReflectionTest, OwnsProviderGeneratedPresentationInCallerStorage) {
   EXPECT_LT(documentation, storage_end);
 }
 
+TEST_F(VMReflectionTest, ResolvesSpanElementsAndAccess) {
+  const uint16_t bounds[] = {0,
+                             IREE_VM_MODULE_SIGNATURE_TYPE_KIND_SPAN_READ_ONLY,
+                             IREE_VM_MODULE_SIGNATURE_TYPE_KIND_SPAN_WRITE_ONLY,
+                             IREE_VM_MODULE_SIGNATURE_TYPE_KIND_SPAN_NO_ACCESS};
+  const uint16_t elements[] = {IREE_VM_SCALAR_TYPE_F32,
+                               IREE_VM_MODULE_SIGNATURE_TYPE_KIND_REF,
+                               IREE_VM_MODULE_SIGNATURE_TYPE_KIND_PTR};
+  for (auto element : elements) {
+    for (auto bound : bounds) {
+      const auto qualifier = IREE_VM_MODULE_SIGNATURE_TYPE_KIND_SPAN | bound;
+      const auto resolved = iree_vm_module_resolve_signature_type(
+          module_, {static_cast<uint16_t>(element | qualifier), 0});
+      EXPECT_EQ(resolved.kind & IREE_VM_SIGNATURE_TYPE_SPAN_MASK, qualifier);
+      if (element == IREE_VM_SCALAR_TYPE_F32) {
+        EXPECT_EQ(iree_vm_signature_element_kind(resolved.kind),
+                  IREE_VM_SIGNATURE_TYPE_KIND_SCALAR);
+        EXPECT_EQ(resolved.value.scalar, IREE_VM_SCALAR_TYPE_F32);
+      } else {
+        EXPECT_EQ(iree_vm_signature_element_kind(resolved.kind),
+                  element == IREE_VM_MODULE_SIGNATURE_TYPE_KIND_REF
+                      ? IREE_VM_SIGNATURE_TYPE_KIND_REF
+                      : IREE_VM_SIGNATURE_TYPE_KIND_PTR);
+        EXPECT_EQ(resolved.value.ref, types_.buffer);
+      }
+    }
+  }
+}
+
 TEST_F(VMReflectionTest, ResolvesNestedCallableTypes) {
   const iree_vm_callable_type_t callable_type = {module_, 2};
   iree_host_size_t required_size = 0;

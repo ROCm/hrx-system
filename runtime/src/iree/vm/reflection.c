@@ -26,9 +26,11 @@ static iree_status_t iree_vm_module_validate_description_storage(
   return iree_ok_status();
 }
 
-static iree_vm_signature_type_t iree_vm_module_resolve_signature_type(
+IREE_API_EXPORT iree_vm_signature_type_t iree_vm_module_resolve_signature_type(
     const iree_vm_module_t* module, iree_vm_module_signature_type_t type) {
   iree_vm_signature_type_t resolved_type = {0};
+  const uint16_t span = type.kind & IREE_VM_SIGNATURE_TYPE_SPAN_MASK;
+  type.kind = iree_vm_module_signature_element_kind(type.kind);
   if (type.kind > IREE_VM_SCALAR_TYPE_NONE &&
       type.kind <= IREE_VM_SCALAR_TYPE_F64) {
     resolved_type.kind = IREE_VM_SIGNATURE_TYPE_KIND_SCALAR;
@@ -44,6 +46,7 @@ static iree_vm_signature_type_t iree_vm_module_resolve_signature_type(
     resolved_type.value.callable.module = module;
     resolved_type.value.callable.ordinal = type.type_ordinal;
   }
+  resolved_type.kind |= span;
   return resolved_type;
 }
 

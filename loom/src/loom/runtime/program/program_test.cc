@@ -71,7 +71,7 @@ class ProgramTest : public ::testing::Test {
                                                     host_allocator_, &input_));
     const iree_string_view_t roots[] = {
         IREE_SVL("scalars"), IREE_SVL("references"), IREE_SVL("empty"),
-        IREE_SVL("uppercase")};
+        IREE_SVL("uppercase"), IREE_SVL("select_input")};
     const loom_runtime_sources_t sources = {.base_directory = IREE_SV(".")};
     IREE_ASSERT_OK(loom_runtime_program_allocate(
         target_environment_, environment_, &sources,
@@ -386,6 +386,60 @@ TEST(ProgramBindingTest, PreservesDeclaredReferenceMode) {
     IREE_EXPECT_STATUS_IS(IREE_STATUS_UNIMPLEMENTED,
                           loom_runtime_program_bind(program, 1, &binding));
   }
+}
+
+TEST_F(ProgramTest, SelectsAnOwnedBufferFromABorrowedArray) {
+  auto selected = Reference(vm_types_.buffer);
+  auto span = selected;
+  span.kind |= IREE_VM_SIGNATURE_TYPE_SPAN_READ_ONLY;
+  iree_vm_signature_type_t inputs[] = {Scalar(IREE_VM_SCALAR_TYPE_I64),
+                                       Scalar(IREE_VM_SCALAR_TYPE_I64), span};
+  const auto bind = [&] {
+    return Bind(IREE_SV("select_input"), {inputs, 3}, {&selected, 1});
+  };
+  inputs[2] = selected;
+  ExpectInvalidContract(
+      bind(), "host expects single value, source declares read-only span");
+  inputs[2].kind |= IREE_VM_SIGNATURE_TYPE_SPAN_READ_WRITE;
+  ExpectInvalidContract(
+      bind(), "host expects read-write span, source declares read-only span");
+  inputs[2] = span;
+  inputs[2].value.ref = hal_types_.buffer;
+  ExpectInvalidContract(
+      bind(), "expects ref<hal.buffer>, source declares ref<vm.buffer>");
+  inputs[2] = span;
+  IREE_ASSERT_OK(bind());
+
+  iree_vm_buffer_t* second = nullptr;
+  IREE_ASSERT_OK(iree_vm_buffer_create(7, 1, host_allocator_, &second));
+  iree_vm_ref_t cells[] = {iree_vm_ref_null(), iree_vm_buffer_ref_from_ptr_move(
+                                                   &vm_types_, &second)};
+  const iree_vm_typed_span_t items = {
+      .data = cells,
+      .count = 2,
+      .access = IREE_VM_SPAN_ACCESS_READ,
+      .ref_type = vm_types_.buffer,
+  };
+  iree_vm_variant_t result = {};
+  const auto invoke = [&](int64_t ordinal) {
+    iree_vm_variant_t arguments[] = {
+        iree_vm_variant_from_i64(ordinal), iree_vm_variant_from_i64(2),
+        iree_vm_variant_from_span_borrowed(&items)};
+    auto status =
+        iree_vm_invoke(loom_runtime_program_invocation(program_), function_,
+                       iree_vm_variant_span_from_array(arguments),
+                       iree_vm_variant_span_from_ptr(&result, 1));
+    iree_vm_variant_span_reset(iree_vm_variant_span_from_array(arguments));
+    return status;
+  };
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_OUT_OF_RANGE, invoke(2));
+  IREE_ASSERT_OK(invoke(1));
+  iree_vm_ref_reset(&cells[1]);
+  iree_vm_buffer_t* buffer = nullptr;
+  IREE_ASSERT_OK(
+      iree_vm_buffer_ptr_from_variant_borrowed(&vm_types_, result, &buffer));
+  EXPECT_EQ(iree_vm_buffer_length(buffer), 7u);
+  iree_vm_variant_reset(&result);
 }
 
 TEST_F(ProgramTest, BindingDoesNotInvokeSourceAndRemainsCallable) {

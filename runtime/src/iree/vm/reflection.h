@@ -72,12 +72,34 @@ enum iree_vm_signature_type_kind_e {
   IREE_VM_SIGNATURE_TYPE_KIND_FUNCTION = 3u,
   // Borrowed managed handle with a canonical iree_vm_ref_type_t payload.
   IREE_VM_SIGNATURE_TYPE_KIND_PTR = 4u,
+  // Qualifiers on the element kind. A span borrows an array of the same
+  // scalar, owning ref, or borrowed ptr for the duration of the call.
+  IREE_VM_SIGNATURE_TYPE_SPAN_READ_WRITE =
+      IREE_VM_MODULE_SIGNATURE_TYPE_KIND_SPAN,
+  IREE_VM_SIGNATURE_TYPE_SPAN_READ_ONLY =
+      IREE_VM_MODULE_SIGNATURE_TYPE_KIND_SPAN |
+      IREE_VM_MODULE_SIGNATURE_TYPE_KIND_SPAN_READ_ONLY,
+  IREE_VM_SIGNATURE_TYPE_SPAN_WRITE_ONLY =
+      IREE_VM_MODULE_SIGNATURE_TYPE_KIND_SPAN |
+      IREE_VM_MODULE_SIGNATURE_TYPE_KIND_SPAN_WRITE_ONLY,
+  IREE_VM_SIGNATURE_TYPE_SPAN_NO_ACCESS =
+      IREE_VM_MODULE_SIGNATURE_TYPE_KIND_SPAN |
+      IREE_VM_MODULE_SIGNATURE_TYPE_KIND_SPAN_NO_ACCESS,
+  // Selects all storage qualifiers independently of element identity.
+  IREE_VM_SIGNATURE_TYPE_SPAN_MASK = IREE_VM_SIGNATURE_TYPE_SPAN_NO_ACCESS,
 };
 typedef uint32_t iree_vm_signature_type_kind_t;
+
+// Returns the single-value kind or the element kind of a borrowed span.
+static inline iree_vm_signature_type_kind_t iree_vm_signature_element_kind(
+    iree_vm_signature_type_kind_t kind) {
+  return kind & ~IREE_VM_SIGNATURE_TYPE_SPAN_MASK;
+}
 
 // Returns whether |kind| selects the canonical ref descriptor payload.
 static inline bool iree_vm_signature_type_kind_is_ref(
     iree_vm_signature_type_kind_t kind) {
+  kind = iree_vm_signature_element_kind(kind);
   return kind == IREE_VM_SIGNATURE_TYPE_KIND_REF ||
          kind == IREE_VM_SIGNATURE_TYPE_KIND_PTR;
 }
@@ -96,6 +118,11 @@ typedef struct iree_vm_signature_type_t {
     iree_vm_callable_type_t callable;
   } value;
 } iree_vm_signature_type_t;
+
+// Resolves a field from a validated module declaration. The module owns every
+// borrowed descriptor in the result.
+IREE_API_EXPORT iree_vm_signature_type_t iree_vm_module_resolve_signature_type(
+    const iree_vm_module_t* module, iree_vm_module_signature_type_t type);
 
 typedef struct iree_vm_signature_type_span_t {
   // Contiguous resolved types in caller-owned query storage.

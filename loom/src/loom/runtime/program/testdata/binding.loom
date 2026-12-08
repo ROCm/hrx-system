@@ -21,3 +21,12 @@ func.def public @empty() {
   func.call @require(%c0, %diagnostic) : (i32, buffer)
   func.return
 }
+
+type.decl import("vm", "buffer") @Buffer
+
+func.decl import("input", "buffer_at") @selected_buffer(%ordinal: index, %count: index, %items: view<[%count]xref<@Buffer>> {access = read}) -> (buffer)
+
+func.def public @select_input(%ordinal: index, %count: index, %items: view<[%count]xref<@Buffer>> {access = read}) -> (buffer) {
+  %item = func.call @selected_buffer(%ordinal, %count, %items) : (index, index, view<[%count]xref<@Buffer>>) -> (buffer)
+  func.return %item : buffer
+}

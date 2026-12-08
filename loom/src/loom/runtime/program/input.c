@@ -31,6 +31,7 @@ enum loom_runtime_input_function_ordinal_e {
   INPUT_FUNCTION_LOOKUP = 1,
   INPUT_FUNCTION_REQUIRE = 2,
   INPUT_FUNCTION_DECODE = 3,
+  INPUT_FUNCTION_BUFFER_AT = 4,
 };
 
 static iree_status_t loom_runtime_input_encoder_initialize(
@@ -227,6 +228,22 @@ static iree_status_t loom_runtime_input_module_start(
     iree_vm_execution_outcome_t* out_outcome) {
   loom_runtime_input_module_t* module = (loom_runtime_input_module_t*)base;
   const iree_vm_call_packet_t* call = &params->call;
+  if (params->function_ordinal == INPUT_FUNCTION_BUFFER_AT) {
+    const uint64_t ordinal = iree_vm_call_value_argument_load(call, 0);
+    const iree_vm_call_span_t buffers =
+        iree_vm_call_span_argument_load(call, 2);
+    if (ordinal >= buffers.count) {
+      return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
+                              "buffer index %" PRIu64
+                              " is outside a selection of %" PRIu64,
+                              ordinal, buffers.count);
+    }
+    iree_vm_ref_t buffer =
+        iree_vm_ref_retain(((const iree_vm_ref_t*)buffers.data)[ordinal]);
+    iree_vm_call_ref_result_store_move(call, 0, &buffer);
+    *out_outcome = IREE_VM_EXECUTION_OUTCOME_COMPLETED;
+    return iree_ok_status();
+  }
   if (params->function_ordinal == INPUT_FUNCTION_REQUIRE &&
       iree_vm_call_value_argument_load(call, 0)) {
     *out_outcome = IREE_VM_EXECUTION_OUTCOME_COMPLETED;
@@ -324,26 +341,39 @@ static const iree_vm_module_signature_type_t input_encode_arguments[] = {
     {IREE_VM_SCALAR_TYPE_I64, 0}};
 static const iree_vm_module_signature_type_t input_encode_results[] = {
     {IREE_VM_MODULE_SIGNATURE_TYPE_KIND_REF, 0}, {IREE_VM_SCALAR_TYPE_I64, 0}};
-static const iree_vm_module_signature_type_t input_lookup_arguments[] = {
+static const iree_vm_module_signature_type_t input_buffer_field[] = {
     {IREE_VM_MODULE_SIGNATURE_TYPE_KIND_REF, 0}};
 static const iree_vm_module_signature_type_t input_lookup_results[] = {
     {IREE_VM_SCALAR_TYPE_I32, 0}};
 static const iree_vm_module_signature_type_t input_require_arguments[] = {
     {IREE_VM_SCALAR_TYPE_I32, 0}, {IREE_VM_MODULE_SIGNATURE_TYPE_KIND_REF, 0}};
 
+static const iree_vm_module_signature_type_t input_buffer_at_arguments[] = {
+    {IREE_VM_SCALAR_TYPE_I64, 0},
+    {IREE_VM_SCALAR_TYPE_I64, 0},
+    {IREE_VM_MODULE_SIGNATURE_TYPE_KIND_SPAN |
+         IREE_VM_MODULE_SIGNATURE_TYPE_KIND_SPAN_READ_ONLY |
+         IREE_VM_MODULE_SIGNATURE_TYPE_KIND_REF,
+     0}};
+
 static const iree_vm_module_callable_type_declaration_t input_callables[] = {
-    {.signature = {.arguments = {input_lookup_arguments, 1, 0, 1, 0},
+    {.signature = {.arguments = {input_buffer_field, 1, 0, 1, 0},
                    .results = {input_lookup_results, 1, 1, 0, 0}}},
     {.signature = {.arguments = {input_require_arguments, 2, 1, 1, 0}}},
+    {.signature = {.arguments = {input_buffer_at_arguments, 3, 4, 0, 0},
+                   .results = {input_buffer_field, 1, 0, 1, 0}}},
     {.signature = {.arguments = {input_encode_arguments, 3, 2, 1, 0},
                    .results = {input_encode_results, 2, 1, 1, 0}}},
 };
 static const iree_vm_module_export_declaration_t input_exports[] = {
-    {.export_name = IREE_SVL("decode"),
+    {.export_name = IREE_SVL("buffer_at"),
      .callable_type_ordinal = 2,
+     .function_ordinal = INPUT_FUNCTION_BUFFER_AT},
+    {.export_name = IREE_SVL("decode"),
+     .callable_type_ordinal = 3,
      .function_ordinal = INPUT_FUNCTION_DECODE},
     {.export_name = IREE_SVL("encode"),
-     .callable_type_ordinal = 2,
+     .callable_type_ordinal = 3,
      .function_ordinal = INPUT_FUNCTION_ENCODE},
     {.export_name = IREE_SVL("lookup"),
      .callable_type_ordinal = 0,
@@ -409,10 +439,10 @@ iree_status_t loom_runtime_input_module_create(
       .name = IREE_SVL("input"),
       .flags = IREE_VM_MODULE_FLAG_LINKABLE,
       .ref_types = {&module->types.buffer, 1},
-      .counts = {.function_count = 4,
-                 .callable_type_count = 3,
+      .counts = {.function_count = IREE_ARRAYSIZE(input_exports),
+                 .callable_type_count = IREE_ARRAYSIZE(input_callables),
                  .export_count = IREE_ARRAYSIZE(input_exports),
-                 .callable_fields = {.value_count = 5, .ref_count = 4}},
+                 .callable_fields = {.value_count = 9, .ref_count = 5}},
   };
   iree_status_t status = iree_vm_module_initialize(
       &input_module_vtable, &module->descriptor, &module->base);
