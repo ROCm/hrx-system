@@ -10,6 +10,7 @@
 #include "iree/async/operations/scheduling.h"
 #include "iree/async/semaphore.h"
 #include "iree/base/threading/mutex.h"
+#include "iree/base/threading/thread.h"
 #include "iree/hal/driver/amd/fabric/event.h"
 #include "iree/hal/driver/amd/fabric/transient_buffer_pool.h"
 #include "iree/hal/driver/amd/status.h"
@@ -96,7 +97,8 @@ static void iree_hal_amd_xdna_queue_release_publisher(
 static bool iree_hal_amd_xdna_queue_has_publishable_dispatch(
     const iree_hal_amd_xdna_queue_t* queue) {
   return iree_status_is_ok(iree_hal_amd_xdna_queue_failure_status(queue)) &&
-         queue->observer_state == IREE_HAL_AMD_XDNA_OBSERVER_STATE_REGISTERED &&
+         iree_atomic_load(&queue->native_admission_open,
+                          iree_memory_order_acquire) &&
          !iree_atomic_load(&queue->native_publication_blocked,
                            iree_memory_order_acquire) &&
          queue->dispatch_ready.head &&
@@ -243,11 +245,16 @@ static void iree_hal_amd_xdna_queue_fail_pending(
 
 static iree_status_t iree_hal_amd_xdna_queue_arm(
     iree_hal_amd_xdna_queue_t* queue) {
-  IREE_RETURN_IF_ERROR(IREE_HAL_AMD_STATUS_FROM_AMDF(
-      queue->context->api->kernel_queue_request_notification(
-          queue->handle, queue->pending.entries[queue->pending.head].submission,
-          &queue->native_event),
-      "kernel_queue_request_notification"));
+  if (queue->event) {
+    IREE_RETURN_IF_ERROR(IREE_HAL_AMD_STATUS_FROM_AMDF(
+        queue->context->api->kernel_queue_request_notification(
+            queue->handle,
+            queue->pending.entries[queue->pending.head].submission,
+            &queue->native_event),
+        "kernel_queue_request_notification"));
+  } else {
+    iree_notification_post(&queue->waiter.notification, 1);
+  }
   queue->notification_pending = true;
   return iree_ok_status();
 }
@@ -322,7 +329,7 @@ static bool iree_hal_amd_xdna_queue_apply_checked_status(
                     (int32_t)queue->pending.count, iree_memory_order_release);
 
   if (queue->pending.count) {
-    if (checked->state != AMDF_QUEUE_STATE_ACTIVE) {
+    if (!iree_status_is_ok(iree_hal_amd_xdna_queue_failure_status(queue))) {
       iree_hal_amd_xdna_queue_abandon_pending(queue);
     } else if (!queue->notification_pending) {
       iree_status_t status = iree_hal_amd_xdna_queue_arm(queue);
@@ -853,18 +860,13 @@ static uint64_t iree_hal_amd_xdna_queue_wait_poll_duration_ns(
   return 0;
 }
 
-bool iree_hal_amd_xdna_queue_try_wait_epoch(iree_hal_queue_t* base,
-                                            iree_async_axis_t producer_axis,
-                                            uint64_t producer_epoch,
-                                            iree_timeout_t timeout,
-                                            iree_async_wait_flags_t flags,
-                                            iree_status_t* out_status) {
-  iree_hal_amd_xdna_queue_t* queue = (iree_hal_amd_xdna_queue_t*)base;
-
+static uint64_t iree_hal_amd_xdna_queue_claim_direct_wait(
+    iree_hal_amd_xdna_queue_t* queue, iree_async_axis_t producer_axis,
+    uint64_t producer_epoch) {
   // The exact producer epoch maps to a pending ring position in O(1) because
   // native epochs are assigned contiguously in physical acceptance order.
   if (!iree_slim_mutex_try_lock(&queue->state_mutex)) {
-    return false;
+    return 0;
   }
   uint64_t submission = 0;
   if (iree_status_is_ok(iree_hal_amd_xdna_queue_failure_status(queue)) &&
@@ -890,13 +892,14 @@ bool iree_hal_amd_xdna_queue_try_wait_epoch(iree_hal_queue_t* base,
     }
   }
   iree_slim_mutex_unlock(&queue->state_mutex);
-  if (!submission) {
-    return false;
-  }
+  return submission;
+}
 
-  const uint64_t timeout_ns = iree_hal_amd_xdna_queue_wait_timeout_ns(timeout);
-  const uint64_t poll_duration_ns =
-      iree_hal_amd_xdna_queue_wait_poll_duration_ns(timeout_ns, flags);
+// Both caller and queue-owned waits retire the same checked FIFO prefix.
+// No queue locks or pointers into the ring cross the native wait.
+static iree_status_t iree_hal_amd_xdna_queue_wait_and_retire(
+    iree_hal_amd_xdna_queue_t* queue, uint64_t submission, uint64_t timeout_ns,
+    uint64_t poll_duration_ns, bool direct_wait) {
   iree_status_t status = IREE_HAL_AMD_STATUS_FROM_AMDF(
       queue->context->api->kernel_queue_wait(queue->handle, submission,
                                              timeout_ns, poll_duration_ns),
@@ -918,13 +921,15 @@ bool iree_hal_amd_xdna_queue_try_wait_epoch(iree_hal_queue_t* base,
   bool should_pump = false;
   iree_slim_mutex_lock(&queue->completion_drain_mutex);
   iree_slim_mutex_lock(&queue->state_mutex);
-  const iree_hal_amd_xdna_direct_wait_flags_t direct_wait_flags =
-      (iree_hal_amd_xdna_direct_wait_flags_t)iree_atomic_exchange(
-          &queue->direct_wait_flags, IREE_HAL_AMD_XDNA_DIRECT_WAIT_FLAG_NONE,
-          iree_memory_order_acq_rel);
-  if (iree_any_bit_set(direct_wait_flags,
-                       IREE_HAL_AMD_XDNA_DIRECT_WAIT_FLAG_EVENT_OBSERVED)) {
-    queue->notification_pending = false;
+  if (direct_wait) {
+    const iree_hal_amd_xdna_direct_wait_flags_t direct_wait_flags =
+        (iree_hal_amd_xdna_direct_wait_flags_t)iree_atomic_exchange(
+            &queue->direct_wait_flags, IREE_HAL_AMD_XDNA_DIRECT_WAIT_FLAG_NONE,
+            iree_memory_order_acq_rel);
+    if (iree_any_bit_set(direct_wait_flags,
+                         IREE_HAL_AMD_XDNA_DIRECT_WAIT_FLAG_EVENT_OBSERVED)) {
+      queue->notification_pending = false;
+    }
   }
   if (!iree_status_is_ok(query_status)) {
     iree_hal_amd_xdna_queue_fail_pending(queue,
@@ -939,6 +944,13 @@ bool iree_hal_amd_xdna_queue_try_wait_epoch(iree_hal_queue_t* base,
         submission, checked.retired_submission);
     iree_hal_amd_xdna_queue_fail_pending(queue, iree_status_clone(status));
   } else {
+    // A timed caller may lose a race with completion. An infinite wait that
+    // fails without a terminal command outcome has lost the queue's only
+    // autonomous progress mechanism. Drain what is proven and fail closed.
+    if (!direct_wait && !iree_status_is_ok(status) &&
+        amdf_status_is_ok(checked.terminal_status)) {
+      iree_hal_amd_xdna_queue_record_failure(queue, iree_status_clone(status));
+    }
     should_pump =
         iree_hal_amd_xdna_queue_apply_checked_status(queue, &checked, &retired);
     if (iree_status_is_ok(status) &&
@@ -950,9 +962,65 @@ bool iree_hal_amd_xdna_queue_try_wait_epoch(iree_hal_queue_t* base,
   iree_hal_amd_xdna_queue_complete_retired_batch(&retired);
   iree_slim_mutex_unlock(&queue->completion_drain_mutex);
   iree_hal_amd_xdna_queue_pump_after_retirement(queue, should_pump);
-  *out_status = status;
   IREE_TRACE_ZONE_END(z0);
+  return status;
+}
+
+bool iree_hal_amd_xdna_queue_try_wait_epoch(iree_hal_queue_t* base,
+                                            iree_async_axis_t producer_axis,
+                                            uint64_t producer_epoch,
+                                            iree_timeout_t timeout,
+                                            iree_async_wait_flags_t flags,
+                                            iree_status_t* out_status) {
+  iree_hal_amd_xdna_queue_t* queue = (iree_hal_amd_xdna_queue_t*)base;
+  // A passive caller can sleep on the semaphore the native waiter publishes.
+  // Keep direct polling available without duplicating a blocking driver wait.
+  if (!queue->event && !iree_timeout_is_immediate(timeout) &&
+      !iree_any_bit_set(
+          flags, IREE_ASYNC_WAIT_FLAG_ACTIVE | IREE_ASYNC_WAIT_FLAG_YIELD)) {
+    return false;
+  }
+  const uint64_t submission = iree_hal_amd_xdna_queue_claim_direct_wait(
+      queue, producer_axis, producer_epoch);
+  if (!submission) {
+    return false;
+  }
+  const uint64_t timeout_ns = iree_hal_amd_xdna_queue_wait_timeout_ns(timeout);
+  const uint64_t poll_duration_ns =
+      iree_hal_amd_xdna_queue_wait_poll_duration_ns(timeout_ns, flags);
+  *out_status = iree_hal_amd_xdna_queue_wait_and_retire(
+      queue, submission, timeout_ns, poll_duration_ns, /*direct_wait=*/true);
   return true;
+}
+
+// A queue with no native event sleeps between bursts and waits on the oldest
+// pending point while busy. Publication and unrelated proactor work remain
+// independent even if one command runs for the lifetime of a resident worker.
+static int iree_hal_amd_xdna_queue_waiter_main(void* user_data) {
+  iree_hal_amd_xdna_queue_t* queue = user_data;
+  iree_slim_mutex_lock(&queue->state_mutex);
+  while (iree_atomic_load(&queue->native_admission_open,
+                          iree_memory_order_acquire)) {
+    if (queue->pending.count) {
+      const uint64_t submission =
+          queue->pending.entries[queue->pending.head].submission;
+      iree_slim_mutex_unlock(&queue->state_mutex);
+      // Failure has already propagated to the queue and its signal edges.
+      iree_status_free(iree_hal_amd_xdna_queue_wait_and_retire(
+          queue, submission, AMDF_TIMEOUT_INFINITE, 0, /*direct_wait=*/false));
+    } else {
+      // Prepare to sleep under the same lock that guards first publication.
+      queue->notification_pending = false;
+      iree_wait_token_t token =
+          iree_notification_prepare_wait(&queue->waiter.notification);
+      iree_slim_mutex_unlock(&queue->state_mutex);
+      iree_notification_commit_wait(&queue->waiter.notification, token, 0,
+                                    IREE_TIME_INFINITE_FUTURE);
+    }
+    iree_slim_mutex_lock(&queue->state_mutex);
+  }
+  iree_slim_mutex_unlock(&queue->state_mutex);
+  return 0;
 }
 
 // The final callback returns its borrow before the destroying caller frees the
@@ -1031,7 +1099,8 @@ static void iree_hal_amd_xdna_queue_shutdown_on_proactor(
     }
   }
 
-  if (queue->observer_state == IREE_HAL_AMD_XDNA_OBSERVER_STATE_UNAVAILABLE) {
+  if (!queue->event ||
+      queue->observer_state == IREE_HAL_AMD_XDNA_OBSERVER_STATE_UNAVAILABLE) {
     queue->observer_state = IREE_HAL_AMD_XDNA_OBSERVER_STATE_RETIRED;
     iree_hal_amd_xdna_queue_schedule_finalization(queue);
     return;
@@ -1339,9 +1408,16 @@ bool iree_hal_amd_xdna_queue_shutdown(iree_hal_queue_t* base) {
   iree_hal_amd_xdna_queue_service_await_idle(&queue->host_worker);
   iree_notification_t notification;
   iree_notification_initialize(&notification);
+  iree_slim_mutex_lock(&queue->state_mutex);
   queue->shutdown_notification = &notification;
   iree_atomic_store(&queue->native_admission_open, 0,
                     iree_memory_order_release);
+  iree_slim_mutex_unlock(&queue->state_mutex);
+  if (!queue->event) {
+    iree_notification_post(&queue->waiter.notification, 1);
+    iree_thread_release(queue->waiter.thread);
+    iree_notification_deinitialize(&queue->waiter.notification);
+  }
   iree_async_operation_initialize(
       &queue->shutdown_operation, IREE_ASYNC_OPERATION_TYPE_NOP,
       IREE_ASYNC_OPERATION_FLAG_NONE, iree_hal_amd_xdna_queue_shutdown_handoff,
@@ -1502,10 +1578,10 @@ iree_status_t iree_hal_amd_xdna_queue_create(
                                      (void**)&queue->pending.entries);
     }
   }
-  if (iree_status_is_ok(status)) {
+  if (iree_status_is_ok(status) && info.notification_types) {
     status = iree_async_event_create(proactor, &queue->event);
   }
-  if (iree_status_is_ok(status)) {
+  if (iree_status_is_ok(status) && queue->event) {
     queue->native_event =
         iree_hal_amd_fabric_event_native_handle(&queue->event->native);
     if (!iree_any_bit_set(info.notification_types,
@@ -1535,7 +1611,7 @@ iree_status_t iree_hal_amd_xdna_queue_create(
         IREE_SV("amd-xdna-host"), proactor, host_callbacks, queue,
         host_allocator, &queue->host_worker);
   }
-  if (iree_status_is_ok(status)) {
+  if (iree_status_is_ok(status) && queue->event) {
     queue->observer_state = IREE_HAL_AMD_XDNA_OBSERVER_STATE_REGISTERING;
     iree_async_operation_initialize(
         &queue->observer_registration, IREE_ASYNC_OPERATION_TYPE_NOP,
@@ -1545,6 +1621,21 @@ iree_status_t iree_hal_amd_xdna_queue_create(
         iree_async_proactor_submit_one(proactor, &queue->observer_registration);
     if (!iree_status_is_ok(status)) {
       queue->observer_state = IREE_HAL_AMD_XDNA_OBSERVER_STATE_UNINITIALIZED;
+    }
+  } else if (iree_status_is_ok(status)) {
+    iree_notification_initialize(&queue->waiter.notification);
+    iree_atomic_store(&queue->native_admission_open, 1,
+                      iree_memory_order_release);
+    const iree_thread_create_params_t params = {
+        .name = IREE_SV("amd-xdna-wait"),
+        .priority_class = IREE_THREAD_PRIORITY_CLASS_HIGH,
+    };
+    status = iree_thread_create(iree_hal_amd_xdna_queue_waiter_main, queue,
+                                params, host_allocator, &queue->waiter.thread);
+    if (iree_status_is_ok(status)) {
+      queue->observer_state = IREE_HAL_AMD_XDNA_OBSERVER_STATE_REGISTERED;
+    } else {
+      iree_notification_deinitialize(&queue->waiter.notification);
     }
   }
   if (iree_status_is_ok(status)) {
