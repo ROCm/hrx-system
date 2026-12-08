@@ -673,6 +673,12 @@ static iree_status_t loom_serve_router_describe_service(
   }
   IREE_RETURN_IF_ERROR(iree_string_builder_append_format(
       output, ",\"tokenize\":%s", service->tokenizer ? "true" : "false"));
+  if (admission->phase == LOOM_SERVE_REGISTRATION_READY &&
+      service->kind == LOOM_SERVICE_KIND_SPEECH) {
+    IREE_RETURN_IF_ERROR(iree_string_builder_append_format(
+        output, ",\"voice_selection\":\"%s\"",
+        service->capabilities.ordered_voices ? "ordered" : "single"));
+  }
   if (service->capabilities.input_token_count) {
     IREE_RETURN_IF_ERROR(
         iree_string_builder_append_cstring(output, ",\"input_tokens\":true"));

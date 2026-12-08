@@ -27,6 +27,7 @@
 #include "loom/runtime/program/tokenizer_load.h"
 #include "loom/runtime/storage/rows.h"
 #include "loom/serve/service/speech/checkpoint.h"
+#include "loom/serve/service/speech/request_program.h"
 #include "loom/serve/service/speech/speaker.h"
 #include "loom/serve/service/speech/voice_registry.h"
 #include "loomc/iree.h"
@@ -162,7 +163,7 @@ struct loom_serve_speech_model_t {
     // Encoding, publication, and numerical binding for model-owned speakers.
     loom_serve_speech_speaker_program_t speakers;
     // CPU request preparation entry.
-    iree_vm_function_t prepare_request;
+    loom_serve_speech_request_program_t request;
     // CPU next-work facts, evaluated before cohort selection.
     iree_vm_function_t prepare_work;
     // CPU numerical cohort packing and phase/shape selection.
@@ -721,7 +722,33 @@ static iree_status_t loom_serve_speech_create_control(
   const iree_vm_signature_type_t f32 = {
       .kind = IREE_VM_SIGNATURE_TYPE_KIND_SCALAR,
       .value.scalar = IREE_VM_SCALAR_TYPE_F32};
-  const iree_vm_signature_type_t request_arguments[] = {
+  loom_serve_speech_request_abi_t request_abi =
+      LOOM_SERVE_SPEECH_REQUEST_ABI_SINGLE;
+  if (model->version >= 3) {
+    iree_vm_module_signature_t signature = {0};
+    IREE_RETURN_IF_ERROR(loom_runtime_program_service_signature(
+        module, loom_runtime_preparation_card(model->preparation),
+        loom_runtime_preparation_component(model->preparation),
+        IREE_SV("prepare_request"), host_allocator, &signature));
+    // An ordered selection pairs its extent with a typed span. Binding below
+    // verifies every field, including access, element identity, and results.
+    const bool has_selection = signature.arguments.count > 3 &&
+                               iree_vm_module_signature_type_kind_is_span(
+                                   signature.arguments.data[3].kind);
+    request_abi = has_selection ? LOOM_SERVE_SPEECH_REQUEST_ABI_ORDERED
+                                : LOOM_SERVE_SPEECH_REQUEST_ABI_TAKES;
+  }
+  model->control.request = (loom_serve_speech_request_program_t){
+      .abi = request_abi,
+      .invocation = loom_runtime_program_invocation(model->control.program),
+      .types = &model->control.vm_types,
+      .model_state = model->control.state,
+  };
+  iree_vm_signature_type_t selection = buffer;
+  selection.kind |= IREE_VM_SIGNATURE_TYPE_SPAN_READ_ONLY;
+  const iree_vm_signature_type_t ordered_arguments[] = {
+      buffer, buffer, i64, selection, buffer, i64, f32, buffer, buffer, i32};
+  const iree_vm_signature_type_t single_arguments[] = {
       buffer, buffer, buffer, buffer, i64, f32, buffer, buffer, i32};
   const iree_vm_signature_type_t voice_arguments[] = {buffer, buffer, i64, i64,
                                                       buffer};
@@ -744,9 +771,14 @@ static iree_status_t loom_serve_speech_create_control(
   const iree_vm_signature_type_t complete_results[] = {i64, i64, i64, i32};
   const loom_runtime_program_binding_t bindings[] = {
       {IREE_SVL("prepare_request"),
-       {request_arguments, model->version >= 3 ? 9u : 6u},
-       {state_pair, IREE_ARRAYSIZE(state_pair)},
-       &model->control.prepare_request},
+       request_abi == LOOM_SERVE_SPEECH_REQUEST_ABI_ORDERED
+           ? (iree_vm_signature_type_span_t){ordered_arguments,
+                                             IREE_ARRAYSIZE(ordered_arguments)}
+           : (iree_vm_signature_type_span_t){single_arguments,
+                                             model->version >= 3 ? 9u : 6u},
+       {voice_results,
+        request_abi == LOOM_SERVE_SPEECH_REQUEST_ABI_ORDERED ? 3u : 2u},
+       &model->control.request.prepare},
       {IREE_SVL("prepare_work"),
        {state_pair, IREE_ARRAYSIZE(state_pair)},
        {work_results, IREE_ARRAYSIZE(work_results)},
@@ -1335,88 +1367,21 @@ static iree_status_t loom_serve_speech_generator_prepare(
     const loom_serve_speech_voice_captures_t* voices, void** out_invocation) {
   *out_invocation = NULL;
   loom_serve_speech_model_t* model = self;
-  void* voice = loom_serve_speech_voice_captures_at(voices, 0);
-  iree_vm_variant_t arguments[9] = {iree_vm_buffer_variant_from_ptr_borrowed(
-      &model->control.vm_types, model->control.state)};
-  const iree_string_view_t strings[] = {
-      iree_string_builder_view(&request->input),
-      request->voices.count ? loom_serve_speech_voice_id(&request->voices, 0)
-                            : iree_string_view_empty(),
-      iree_string_builder_view(&request->instructions)};
-  iree_status_t status = iree_ok_status();
-  for (iree_host_size_t i = 0;
-       i < IREE_ARRAYSIZE(strings) && iree_status_is_ok(status); ++i) {
-    if (i == 1 && voice) {
-      iree_vm_buffer_t* prepared =
-          ((const loom_serve_speech_speaker_t*)voice)->state;
-      iree_vm_buffer_retain(prepared);
-      arguments[2] = iree_vm_buffer_variant_from_ptr_move(
-          &model->control.vm_types, &prepared);
-      continue;
-    }
-    // Source request state may retain a string beyond the invocation itself.
-    // Its VM reference must own its bytes rather than borrowing the HTTP claim.
-    iree_vm_buffer_t* buffer = NULL;
-    status = iree_vm_buffer_clone(
-        IREE_VM_BUFFER_ACCESS_FLAG_READ,
-        iree_make_const_byte_span(strings[i].data, strings[i].size), 1,
-        model->host_allocator, &buffer);
-    if (iree_status_is_ok(status)) {
-      arguments[1 + i] = iree_vm_buffer_variant_from_ptr_move(
-          &model->control.vm_types, &buffer);
-    }
-  }
-  arguments[4] = iree_vm_variant_from_i64((int64_t)request->seed);
-  arguments[5] = iree_vm_variant_from_f32(request->speed);
-  if (model->version >= 3 && iree_status_is_ok(status)) {
-    const iree_string_view_t collections[] = {
-        iree_string_builder_view(&request->references),
-        iree_string_builder_view(&request->history)};
-    for (iree_host_size_t i = 0;
-         i < IREE_ARRAYSIZE(collections) && iree_status_is_ok(status); ++i) {
-      iree_vm_buffer_t* buffer = NULL;
-      status = iree_vm_buffer_clone(
-          IREE_VM_BUFFER_ACCESS_FLAG_READ,
-          iree_make_const_byte_span(collections[i].data, collections[i].size),
-          1, model->host_allocator, &buffer);
-      if (iree_status_is_ok(status)) {
-        arguments[6 + i] = iree_vm_buffer_variant_from_ptr_move(
-            &model->control.vm_types, &buffer);
-      }
-    }
-    arguments[8] = iree_vm_variant_from_i32(request->return_take);
-  }
-  iree_vm_variant_t results[2] = {0};
-  if (iree_status_is_ok(status)) {
-    status = iree_vm_invoke(
-        loom_runtime_program_invocation(model->control.program),
-        model->control.prepare_request,
-        (iree_vm_variant_span_t){arguments, model->version >= 3 ? 9u : 6u},
-        iree_vm_variant_span_from_array(results));
-  }
   iree_vm_buffer_t* state = NULL;
   iree_vm_buffer_t* payload = NULL;
+  loom_serve_speech_speaker_t* speaker = NULL;
+  IREE_RETURN_IF_ERROR(loom_serve_speech_request_program_prepare(
+      &model->control.request, request, voices, model->host_allocator, &state,
+      &payload, &speaker));
+  iree_status_t status = loom_serve_speech_invocation_create(
+      model, row_index, state, payload, out_invocation);
   if (iree_status_is_ok(status)) {
-    status = iree_vm_buffer_ptr_from_variant_borrowed(&model->control.vm_types,
-                                                      results[0], &state);
+    loom_serve_speech_invocation_t* invocation = *out_invocation;
+    invocation->return_take = request->return_take;
+    invocation->voice = speaker;
   }
-  if (iree_status_is_ok(status)) {
-    status = iree_vm_buffer_ptr_from_variant_borrowed(&model->control.vm_types,
-                                                      results[1], &payload);
-  }
-  if (iree_status_is_ok(status)) {
-    status = loom_serve_speech_invocation_create(model, row_index, state,
-                                                 payload, out_invocation);
-    if (iree_status_is_ok(status)) {
-      loom_serve_speech_invocation_t* invocation = *out_invocation;
-      invocation->return_take = request->return_take;
-      if (model->version >= 3) {
-        invocation->voice = (loom_serve_speech_speaker_t*)voice;
-      }
-    }
-  }
-  iree_vm_variant_span_reset(iree_vm_variant_span_from_array(results));
-  iree_vm_variant_span_reset(iree_vm_variant_span_from_array(arguments));
+  iree_vm_buffer_release(payload);
+  iree_vm_buffer_release(state);
   return status;
 }
 
@@ -1881,7 +1846,8 @@ static iree_status_t loom_serve_speech_generator_collect(
   if (iree_status_is_ok(status) && complete && invocation->preparing_voice &&
       invocation->voice) {
     status = loom_serve_speech_speaker_publish(
-        &model->control.speakers, invocation->state, invocation->voice);
+        &model->control.speakers, invocation->state, model->host_allocator,
+        invocation->voice);
   }
   if (iree_status_is_ok(status)) {
     *out_block = (loom_serve_speech_block_t){
@@ -1937,6 +1903,8 @@ loom_serve_speech_generator_t loom_serve_speech_model_generator(
       .batch_units = model->batch_units,
       .checkpoints = model->checkpoints.arena ? &model->checkpoints : NULL,
       .legacy_voice_capacity = model->legacy_voice_capacity,
+      .ordered_voices =
+          model->control.request.abi == LOOM_SERVE_SPEECH_REQUEST_ABI_ORDERED,
       .prepare_voice = model->voice_audio_capacity
                            ? loom_serve_speech_generator_prepare_voice
                            : NULL,

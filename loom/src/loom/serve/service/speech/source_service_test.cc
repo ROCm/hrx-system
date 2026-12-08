@@ -1137,10 +1137,10 @@ class SourceVoiceServiceTest : public SourceSpeechServiceTest {
  protected:
   bool NeedsStandaloneModel() const override { return false; }
 
-  void SetUp() override {
-    ASSERT_NO_FATAL_FAILURE(SourceSpeechServiceTest::SetUp());
+  void StartVoices(const char* card,
+                   iree_string_view_t preset = iree_string_view_empty()) {
     loom_serve::testing::ModelDocument document;
-    IREE_ASSERT_OK(document.Load(directory_ + "/voice_card.json"));
+    IREE_ASSERT_OK(document.Load(directory_ + "/" + card, preset));
     const auto& configuration = document.value();
     const loom_serve_speech_model_options_t options = {
         .sources = configuration.sources,
@@ -1153,8 +1153,14 @@ class SourceVoiceServiceTest : public SourceSpeechServiceTest {
         &model_);
     IREE_ASSERT_OK(status);
     generator_ = loom_serve_speech_model_generator(model_);
-    EXPECT_EQ(generator_.legacy_voice_capacity, 2u);
     ASSERT_NO_FATAL_FAILURE(StartManual());
+  }
+
+  void SetUp() override {
+    ASSERT_NO_FATAL_FAILURE(SourceSpeechServiceTest::SetUp());
+    ASSERT_NO_FATAL_FAILURE(StartVoices("voice_card.json"));
+    EXPECT_EQ(generator_.legacy_voice_capacity, 2u);
+    EXPECT_FALSE(generator_.ordered_voices);
   }
 
   iree_status_t Upload(
@@ -1476,6 +1482,63 @@ TEST_P(SourceVoiceServiceTest, CancelledAndMalformedUploadsNeverPublish) {
   ASSERT_NO_FATAL_FAILURE(CheckNative(speech, 0.125f));
 }
 
+class SourceOrderedVoiceServiceTest : public SourceVoiceServiceTest {
+ protected:
+  void SetUp() override {
+    ASSERT_NO_FATAL_FAILURE(SourceSpeechServiceTest::SetUp());
+    ASSERT_NO_FATAL_FAILURE(StartVoices("take_card.json", IREE_SV("waveform")));
+    ASSERT_TRUE(generator_.ordered_voices);
+    ASSERT_EQ(generator_.take_capacity, 0u);
+  }
+
+  iree_status_t OpenDialogue(SpeechStream* result) {
+    const iree_string_view_t names[] = {IREE_SVL("first"), IREE_SVL("second")};
+    loom_serve_speech_request_t request;
+    IREE_RETURN_IF_ERROR(loom_serve_speech_request_initialize_text_voices(
+        IREE_SV("hi"), {IREE_ARRAYSIZE(names), names}, {}, 3, 1.0f, allocator_,
+        &request));
+    loom_serve_speech_stream_t* stream = nullptr;
+    iree_status_t status =
+        loom_serve_speech_service_try_open(service_, &request, &stream);
+    result->reset(stream);
+    loom_serve_speech_request_deinitialize(&request);
+    return status;
+  }
+};
+
+TEST_P(SourceOrderedVoiceServiceTest,
+       QueuedDialogueRetainsReplacedSecondVoice) {
+  VoiceUpload upload(nullptr, loom_serve_speech_voice_upload_close);
+  for (const auto* name : {"first", "second"}) {
+    IREE_ASSERT_OK(Upload(name, 0.125f, &upload, true, 1, IREE_SV("positive")));
+    ASSERT_NO_FATAL_FAILURE(FinishUpload(upload));
+  }
+
+  // Four execution rows and two queued dialogues all capture the same pair.
+  std::vector<SpeechStream> old;
+  for (int i = 0; i < 6; ++i) {
+    old.emplace_back(nullptr, loom_serve_speech_stream_close);
+    IREE_ASSERT_OK(OpenDialogue(&old.back()));
+    ASSERT_NE(old.back(), nullptr);
+  }
+  IREE_ASSERT_OK(
+      loom_serve_speech_service_remove_voice(service_, IREE_SV("second")));
+  SpeechStream new_line(nullptr, loom_serve_speech_stream_close);
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_NOT_FOUND, OpenDialogue(&new_line));
+  IREE_ASSERT_OK(
+      Upload("second", 0.125f, &upload, true, 1, IREE_SV("negative")));
+  old.front().reset();
+  old.back().reset();
+  for (auto& stream : old) {
+    if (stream) {
+      ASSERT_NO_FATAL_FAILURE(CheckNative(stream, 0.125f));
+    }
+  }
+  ASSERT_NO_FATAL_FAILURE(FinishUpload(upload));
+  IREE_ASSERT_OK(OpenDialogue(&new_line));
+  ASSERT_NO_FATAL_FAILURE(CheckNative(new_line, -0.125f));
+}
+
 class SourceStockVoiceServiceTest : public SourceVoiceServiceTest {
  protected:
   void TearDown() override {
@@ -1597,6 +1660,9 @@ TEST_P(SourceStockVoiceServiceTest, MissingOriginalFailsBeforePublication) {
   EXPECT_FALSE(interface_.runtime.vtable->is_pending(interface_.runtime.self));
   EXPECT_EQ(interface_.telemetry.counters->completed, 0u);
 }
+
+INSTANTIATE_TEST_SUITE_P(Registered, SourceOrderedVoiceServiceTest,
+                         ::testing::Values(false));
 
 INSTANTIATE_TEST_SUITE_P(Originals, SourceStockVoiceServiceTest,
                          ::testing::Values(false));

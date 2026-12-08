@@ -51,10 +51,11 @@ iree_status_t loom_serve_speech_speaker_prepare(
     iree_allocator_t allocator, loom_serve_speech_speaker_t** out_speaker,
     iree_vm_buffer_t** out_state, iree_vm_buffer_t** out_payload);
 
-// Publishes only after the encoder has completed and its feedback is visible.
+// Publishes a read-only view after the encoder retires and feedback is visible.
 iree_status_t loom_serve_speech_speaker_publish(
     const loom_serve_speech_speaker_program_t* program,
-    iree_vm_buffer_t* upload_state, loom_serve_speech_speaker_t* speaker);
+    iree_vm_buffer_t* upload_state, iree_allocator_t allocator,
+    loom_serve_speech_speaker_t* speaker);
 
 // Replaces request state with the source's bound result, once per admission.
 iree_status_t loom_serve_speech_speaker_bind(

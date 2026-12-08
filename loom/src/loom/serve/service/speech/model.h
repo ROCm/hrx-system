@@ -137,7 +137,13 @@ iree_status_t loom_serve_speech_load_free(loom_serve_speech_load_t* load);
 // to the ABI2 request arguments. Each collection contains consecutive records
 // of [little-endian u64 length, opaque bytes]. References supply speaker
 // conditioning in order. History supplies prior synthesis results in the order
-// chosen by the caller. For a named voice, speech_bind_voice_v3(model_state,
+// chosen by the caller. The ordered form replaces the scalar voice buffer with
+// a count and a borrowed read-only span of VM buffer references. It returns a
+// third result naming a captured registration by its request-local index, or
+// -1 when no device checkpoint is needed. Source receives published recordings
+// as read-only buffers; built-in voices receive their UTF-8 names.
+//
+// For a selected checkpoint, speech_bind_voice_v3(model_state,
 // request_state, speaker: buffer, byte_origin: i64, access: i32) ->
 // bound_state: buffer runs once before numerical work. Access 0 reconstructs
 // from the speaker, 1 additionally saves its checkpoint, and 2 restores it. A

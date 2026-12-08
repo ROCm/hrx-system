@@ -600,12 +600,23 @@ explains how packages define compatible work.
 
 Each request supplies `model`, nonempty UTF-8 `input`, and an explicit
 `response_format` (`"pcm"` or `"pcm_native"`). Select a voice by its identifier
-or an object containing its `id`. Models supporting portable takes also
-accept a nonempty `references` array on its own. An explicit voice identifier
-must resolve even when the request includes portable references. Optional `instructions`, `speed` and `seed` reach source request
-preparation, which rejects controls it cannot implement. Speed defaults to 1
-and accepts 0.25–4. The seed extension accepts an unsigned 64-bit integer or
-decimal string and defaults to zero.
+or an object containing its `id`. A ready speech model advertises
+`loom.voice_selection` in `GET /v1/models`. A `"single"` model accepts one
+selector, including a singleton array. An `"ordered"` model also accepts a
+nonempty array such as `"voice":["narrator",{"id":"guide"}]`. The model receives
+the entries in that order, including repeated names. Its dialogue syntax
+determines which entry speaks each line. One request produces one audio stream.
+
+Admission resolves all registered names together. Removing a name and enrolling
+a new recording under it affects later requests. Queued and active requests
+finish with the recordings they selected. Clients can retire idle names with
+their own lifetime or cache policy.
+
+Models supporting portable voice references also accept a nonempty `references`
+array on its own. Every supplied name must resolve even when portable references
+are present. Optional `instructions`, `speed`, and `seed` reach source request
+preparation. Speed defaults to 1 and accepts 0.25–4. The seed extension accepts
+an unsigned 64-bit integer or decimal string and defaults to zero.
 
 The default `stream_format` is `"audio"`. Select `"sse"` for named events. Each `speech.audio.delta` has a zero-based frame `position`, a positive `frames` count, `sample_rate`, `channels`, and base64 PCM16 in `audio`. The final `speech.audio.done` gives the total frame count. Only a successfully completed synthesis emits that event.
 

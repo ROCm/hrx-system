@@ -1,12 +1,21 @@
 type.decl import("hal", "buffer") @HalBuffer
 
+type.decl import("vm", "buffer") @VmBuffer
+
+config.def @fixture.takes = true : i1
+
+func.decl import("input") @buffer_at(%ordinal: index, %count: index, %voices: view<[%count]xref<@VmBuffer>> {access = read}) -> (buffer)
+
 func.decl import("input") @require(%condition: i32, %diagnostic: buffer)
 
 func.decl @speech_prepare_v2(%directory: buffer, %options: buffer) -> (i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, buffer, buffer, buffer, buffer)
 
 func.def public @speech_prepare_v3(%directory: buffer, %options: buffer) -> (i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, buffer, buffer, buffer, buffer) {
   %rows, %units, %input, %conditioning, %stream, %work, %output, %feedback, %block, %rate, %channels, %voices, %audio, %tokenizer, %name, %state, %initial = func.call @speech_prepare_v2(%directory, %options) : (buffer, buffer) -> (i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, buffer, buffer, buffer, buffer)
-  %take_bytes = scalar.constant 4 : i64
+  %takes = config.get @fixture.takes : i1
+  %c4 = scalar.constant 4 : i64
+  %c0 = scalar.constant 0 : i64
+  %take_bytes = scf.select %takes, %c4, %c0 : i64
   %encoding = scalar.constant 2 : i64
   func.return %rows, %units, %input, %conditioning, %stream, %work, %output, %feedback, %block, %rate, %channels, %audio, %take_bytes, %encoding, %tokenizer, %name, %state, %initial : i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, buffer, buffer, buffer, buffer
 }
@@ -85,16 +94,25 @@ func.def @fold_takes(%history: buffer, %seed: i64, %phase_multiplier: i64) -> (i
   func.return %phase : i64
 }
 
-func.def public @speech_prepare_request_v3(%model: buffer, %text: buffer, %voice: buffer, %instructions: buffer, %seed: i64, %speed: f32, %references: buffer, %history: buffer, %capture: i32) -> (buffer, buffer) {
+func.def public @speech_prepare_request_v3(%model: buffer, %text: buffer, %count: index, %voices: view<[%count]xref<@VmBuffer>> {access = read}, %instructions: buffer, %seed: i64, %speed: f32, %references: buffer, %history: buffer, %capture: i32) -> (buffer, buffer, i64) {
   %origin = index.constant 0 : offset
   %reference_radix = scalar.constant 5 : i64
   %history_radix = scalar.constant 3 : i64
   %reference_seed = func.call @fold_takes(%references, %seed, %reference_radix) : (buffer, i64, i64) -> (i64)
   %phase = func.call @fold_takes(%history, %reference_seed, %history_radix) : (buffer, i64, i64) -> (i64)
-  %bytes = buffer.length %voice
-  %no_name = index.cmp eq, %bytes, %origin : offset
-  %default = buffer.constant utf8("positive") : buffer
-  %selection = scf.select %no_name, %default, %voice : buffer
+  // The last selected recording determines polarity. The model consumes the
+  // published transcript directly and needs no accelerator checkpoint.
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %named = index.cmp ne, %count, %c0 : index
+  %selection = scf.if %named -> (buffer) {
+    %last = index.sub %count, %c1 : index
+    %state = func.call @buffer_at(%last, %count, %voices) : (index, index, view<[%count]xref<@VmBuffer>>) -> (buffer)
+    scf.yield %state : buffer
+  } else {
+    %default = buffer.constant utf8("positive") : buffer
+    scf.yield %default : buffer
+  }
   %cursor, %payload = func.call @prepare_request(%model, %text, %selection, %instructions, %phase, %speed) : (buffer, buffer, buffer, buffer, i64, f32) -> (buffer, buffer)
   %state_bytes = index.constant 8 : offset
   %state = buffer.alloca<private> align(4) %state_bytes : buffer
@@ -103,7 +121,8 @@ func.def public @speech_prepare_request_v3(%model: buffer, %text: buffer, %voice
   %initial = scalar.trunci %phase : i64 to i32
   %words = buffer.view %state[%origin] : buffer -> view<2xi32>
   view.store %initial, %words[1] : i32, view<2xi32>
-  func.return %state, %payload : buffer, buffer
+  %uncached = scalar.constant -1 : i64
+  func.return %state, %payload, %uncached : buffer, buffer, i64
 }
 
 func.def public @speech_take_v3(%model: buffer, %state: buffer) -> (buffer) {

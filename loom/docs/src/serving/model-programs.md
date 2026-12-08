@@ -752,7 +752,28 @@ A final integer before the four buffers identifies the interleaved waveform enco
 | --- | --- |
 | A recording arrives | `speech_prepare_voice_v3(model, samples, rate, channels, transcript)` receives finite interleaved F32 at the original rate and channel count. It returns upload state, request bytes, and the exact number of device bytes that would accelerate reuse of this voice. The model owns mixing, resampling, and encoding. |
 | Encoding finishes | The ordinary work and batch entry points retire the upload. At EOF, `speech_publish_voice_v3(model, upload_state)` returns the speaker representation captured by future requests. This is an opportunity to release the original waveform and retain only its encoding. |
-| An admitted request uses a name | `speech_bind_voice_v3(model, request_state, speaker, byte_origin, access)` returns the request state to run. With access 0 it reconstructs from the speaker in the request's row. With access 1 it also saves the reusable prefix into its range. With access 2 it restores a completed prefix from that range. The origin is a 64-bit byte offset into the conditioning binding. |
+| The request selects a device checkpoint | `speech_bind_voice_v3(model, request_state, speaker, byte_origin, access)` returns the request state to run. With access 0 it reconstructs from the speaker in the request's row. With access 1 it also saves the reusable prefix into its range. With access 2 it restores a completed prefix from that range. The origin is a 64-bit byte offset into the conditioning binding. |
+
+A model with ordered voices can bind this form of the ABI 3 preparation role:
+
+```loom
+type.decl import("vm", "buffer") @VoiceState
+func.decl @speech_prepare_request_v3(%model: buffer, %text: buffer, %count: index, %voices: view<[%count]xref<@VoiceState>> {access = read}, %instructions: buffer, %seed: i64, %speed: f32, %references: buffer, %history: buffer, %capture: i32) -> (buffer, buffer, i64)
+```
+
+Each entry is the buffer returned by `speech_publish_voice_v3`, or a UTF-8 ID
+for a model with built-in names. Read an entry with the `input.buffer_at` import.
+The view is borrowed through preparation. Each returned buffer has its own
+reference lifetime. A request using only portable conditioning has zero named
+entries. Source returns the prepared request state, its device input, and the
+request-local index of an uploaded voice whose accelerator checkpoint it wants
+to use. Return `-1` when the request needs no checkpoint. This interface works
+with any take limit, including zero.
+
+The scalar form of `speech_prepare_request_v3` replaces the count and view
+with one voice buffer and returns the first two results. Its uploaded voice
+can supply the checkpoint. The service checks each model's declared signature
+at load and publishes the corresponding selection capability.
 
 Uploads commit no permanent device checkpoint. On a device with elastic storage, the first synthesis can populate a range and later requests can share it. Idle ranges are eligible for eviction. A device with fixed backing uses the reconstruction path. Removing a name hides it immediately. Requests that have captured it finish with their original speaker, even if another recording is registered under the same name.
 

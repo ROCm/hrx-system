@@ -156,12 +156,26 @@ loom_cc_library(
 )
 
 loom_cc_library(
+    name = "request_program",
+    srcs = ["request_program.c"],
+    hdrs = ["request_program.h"],
+    deps = [
+        ":request",
+        ":speaker",
+        ":voice_registry",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/vm",
+    ],
+)
+
+loom_cc_library(
     name = "model",
     srcs = ["model.c"],
     hdrs = ["model.h"],
     deps = [
         ":checkpoint",
         ":generator",
+        ":request_program",
         ":speaker",
         ":voice_registry",
         "//loom/binding/c:loomc",

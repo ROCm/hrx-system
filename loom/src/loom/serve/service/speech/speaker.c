@@ -128,14 +128,23 @@ static iree_status_t loom_serve_speech_speaker_invoke(
 
 iree_status_t loom_serve_speech_speaker_publish(
     const loom_serve_speech_speaker_program_t* program,
-    iree_vm_buffer_t* upload_state, loom_serve_speech_speaker_t* speaker) {
+    iree_vm_buffer_t* upload_state, iree_allocator_t allocator,
+    loom_serve_speech_speaker_t* speaker) {
   iree_vm_variant_t args[] = {
       iree_vm_buffer_variant_from_ptr_borrowed(program->types,
                                                program->model_state),
       iree_vm_buffer_variant_from_ptr_borrowed(program->types, upload_state)};
-  return loom_serve_speech_speaker_invoke(program, program->publish,
-                                          iree_vm_variant_span_from_array(args),
-                                          &speaker->state);
+  iree_vm_buffer_t* published = NULL;
+  IREE_RETURN_IF_ERROR(loom_serve_speech_speaker_invoke(
+      program, program->publish, iree_vm_variant_span_from_array(args),
+      &published));
+  // The source can publish its mutable upload storage. Hand synthesis a
+  // read-only view once, so every selection can reuse it without copying.
+  iree_status_t status = iree_vm_buffer_subspan(
+      published, 0, iree_vm_buffer_length(published),
+      IREE_VM_BUFFER_ACCESS_FLAG_READ, allocator, &speaker->state);
+  iree_vm_buffer_release(published);
+  return status;
 }
 
 iree_status_t loom_serve_speech_speaker_bind(

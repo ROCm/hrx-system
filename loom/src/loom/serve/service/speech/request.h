@@ -72,9 +72,8 @@ iree_status_t loom_serve_speech_request_initialize_text_voices(
 // input are required. Supply one voice ID, an object containing its ID, an
 // ordered nonempty array of those selectors, or a nonempty collection of
 // portable references. The response format selects 24 kHz mono ("pcm") or the
-// model geometry
-// ("pcm_native"). If provided, |out_native_pcm| receives that transport
-// selection. "sse" delivers incremental PCM and an optional completed take.
+// model geometry ("pcm_native"). If provided, |out_native_pcm| receives that
+// transport selection. "sse" delivers incremental PCM and an optional take.
 // The stream format defaults to "audio". Speed defaults to one.
 // Seed accepts an unsigned integer or decimal string. Source preparation owns
 // text capacity, voice availability, instruction and speed support. Unknown,

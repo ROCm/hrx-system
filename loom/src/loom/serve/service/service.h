@@ -117,6 +117,8 @@ typedef struct loom_serve_service_t {
     iree_host_size_t default_output_tokens;
     // Exact source-prepared counting at /v1/chat/completions/input_tokens.
     bool input_token_count;
+    // A speech request may select multiple named voices in client order.
+    bool ordered_voices;
     // Source-declared reasoning support and effort selection, if known.
     loom_serve_reasoning_t reasoning;
   } capabilities;
