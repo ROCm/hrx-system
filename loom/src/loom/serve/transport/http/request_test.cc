@@ -35,6 +35,8 @@ using HttpRequestParserPtr =
 struct ControlledAllocator {
   iree_allocator_t delegate = iree_allocator_system();
   int allocations_before_failure = -1;
+  iree_host_size_t maximum_allocation_size = IREE_HOST_SIZE_MAX;
+  iree_host_size_t largest_allocation_size = 0;
 
   static iree_status_t Control(void* self, iree_allocator_command_t command,
                                const void* parameters, void** pointer) {
@@ -42,6 +44,16 @@ struct ControlledAllocator {
     const bool is_allocation = command == IREE_ALLOCATOR_COMMAND_MALLOC ||
                                command == IREE_ALLOCATOR_COMMAND_CALLOC ||
                                command == IREE_ALLOCATOR_COMMAND_REALLOC;
+    if (is_allocation) {
+      const auto* allocation =
+          static_cast<const iree_allocator_alloc_params_t*>(parameters);
+      allocator->largest_allocation_size =
+          std::max(allocator->largest_allocation_size, allocation->byte_length);
+      if (allocation->byte_length > allocator->maximum_allocation_size) {
+        return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
+                                "test allocation exceeds maximum size");
+      }
+    }
     if (is_allocation && allocator->allocations_before_failure == 0) {
       return iree_status_from_code(IREE_STATUS_RESOURCE_EXHAUSTED);
     }
@@ -386,6 +398,7 @@ TEST(HttpRequestTest, ParsesChunkedMultipartAcrossEverySplit) {
 
 TEST(HttpRequestTest, RetainsLargeMultipartPayloadAsSegments) {
   constexpr size_t kPayloadLength = 9 * 1024 * 1024;
+  constexpr iree_host_size_t kMaximumAllocationSize = 64 * 1024;
   std::string payload(kPayloadLength, '\xA5');
   payload[0] = '\0';
   payload[kPayloadLength / 2] = '\x7F';
@@ -407,9 +420,11 @@ TEST(HttpRequestTest, RetainsLargeMultipartPayloadAsSegments) {
 
   auto limits = DefaultLimits();
   limits.body_byte_capacity = body_length;
+  ControlledAllocator allocator;
+  allocator.maximum_allocation_size = kMaximumAllocationSize;
   loom_serve_http_request_parser_t* parser = nullptr;
   IREE_ASSERT_OK(loom_serve_http_request_parser_allocate(
-      limits, iree_allocator_system(), &parser));
+      limits, allocator.value(), &parser));
   HttpRequestParserPtr parser_owner(parser);
   IREE_ASSERT_OK(loom_serve_http_request_parser_prepare_receive(parser));
   const loom_serve_http_request_t* request = nullptr;
@@ -452,6 +467,7 @@ TEST(HttpRequestTest, RetainsLargeMultipartPayloadAsSegments) {
                                            iree_make_byte_span(&actual, 1)));
     EXPECT_EQ(actual, static_cast<uint8_t>(payload[offset]));
   }
+  EXPECT_LE(allocator.largest_allocation_size, kMaximumAllocationSize);
 }
 
 TEST(HttpRequestTest, IgnoresChunkExtensionsAndDiscardsTrailers) {
