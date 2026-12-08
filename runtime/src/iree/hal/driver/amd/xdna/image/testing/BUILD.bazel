@@ -21,8 +21,7 @@ iree_runtime_cc_library(
         ":image_builder",
         "//runtime/src/iree/base",
         "//runtime/src/iree/hal/driver/amd/xdna/image",
-        "//runtime/src/iree/hal/driver/amd/xdna/image/aie2p:npu2",
-        "//runtime/src/iree/hal/driver/amd/xdna/image/aie2p:target",
+        "//runtime/src/iree/hal/driver/amd/xdna/image:target",
     ],
 )
 

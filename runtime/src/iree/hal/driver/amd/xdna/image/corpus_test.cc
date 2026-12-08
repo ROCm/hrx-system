@@ -7,8 +7,8 @@
 #include <cstring>
 #include <vector>
 
-#include "iree/hal/driver/amd/xdna/image/aie2p/npu2.h"
 #include "iree/hal/driver/amd/xdna/image/image.h"
+#include "iree/hal/driver/amd/xdna/image/target.h"
 #include "iree/hal/driver/amd/xdna/image/testdata/add_i32.h"
 #include "iree/hal/driver/amd/xdna/image/testdata/add_i32_npu4.h"
 #include "iree/hal/driver/amd/xdna/image/testdata/mul_i32.h"
@@ -69,9 +69,8 @@ TEST_P(XdnaImageCorpusTest,
       file = device == 0 ? iree_hal_amd_xdna_test_add_i32_create()
                          : iree_hal_amd_xdna_test_add_i32_npu4_create();
     }
-    iree_hal_amd_xdna_aie2p_target_t target;
-    IREE_ASSERT_OK(iree_hal_amd_xdna_aie2p_npu2_target_initialize(
-        iree_make_cstring_view(targets[device]), 1, &target));
+    const auto target = iree_hal_amd_xdna_image_target_aie2p(
+        iree_make_cstring_view(targets[device]), 1);
     std::vector<std::vector<uint8_t>> contiguous_allocations;
     const size_t segment_lengths[] = {file->size, 1, 7, 31, 257};
     for (size_t segment_length : segment_lengths) {
@@ -119,9 +118,8 @@ INSTANTIATE_TEST_SUITE_P(ArithmeticPrograms, XdnaImageCorpusTest,
 
 TEST(XdnaImageSparseBindingTest, PreservesUnusedMiddleLaunchBinding) {
   const iree_file_toc_t* file = iree_hal_amd_xdna_test_sparse_copy_i32_create();
-  iree_hal_amd_xdna_aie2p_target_t target;
-  IREE_ASSERT_OK(iree_hal_amd_xdna_aie2p_npu2_target_initialize(
-      iree_make_cstring_view("amd.xdna.strix_halo.17f0_11"), 1, &target));
+  const auto target = iree_hal_amd_xdna_image_target_aie2p(
+      iree_make_cstring_view("amd.xdna.strix_halo.17f0_11"), 1);
   SegmentedSource source = {};
   source.bytes = iree_make_const_byte_span(file->data, file->size);
   source.segment_length = 7;

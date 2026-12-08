@@ -7,7 +7,7 @@
 #include "iree/hal/driver/amd/xdna/context.h"
 
 #include "iree/hal/driver/amd/status.h"
-#include "iree/hal/driver/amd/xdna/image/aie2p/npu2.h"
+#include "iree/hal/driver/amd/xdna/image/target.h"
 
 void iree_hal_amd_xdna_context_report(
     const iree_hal_amd_xdna_context_t* context, amdf_status_t status,
@@ -120,9 +120,8 @@ static iree_status_t iree_hal_amd_xdna_context_open(
     return iree_make_status(IREE_STATUS_INCOMPATIBLE,
                             "XDNA executable loading requires AIE2P");
   }
-  IREE_RETURN_IF_ERROR(iree_hal_amd_xdna_aie2p_npu2_target_initialize(
-      iree_make_cstring_view(context->endpoint_info.target_id), column_count,
-      &context->target));
+  context->target = iree_hal_amd_xdna_image_target_aie2p(
+      iree_make_cstring_view(context->endpoint_info.target_id), column_count);
   const amdf_xdna_device_create_info_t device_info = {
       .type = AMDF_STRUCTURE_TYPE_XDNA_DEVICE_CREATE_INFO,
       .structure_size = sizeof(device_info),

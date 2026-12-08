@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <array>
+#include <utility>
 #include <vector>
 
 #include "iree/hal/driver/amd/xdna/image/testing/image_fixture.h"
@@ -74,9 +75,10 @@ class XdnaExecutableTest : public ::testing::Test {
 
   void TearDown() override { iree_hal_amd_xdna_image_free(image_); }
 
-  void ReplaceImage(const ImageFixture& fixture) {
+  void ReplaceImage(
+      const ImageFixture& fixture,
+      iree_hal_amd_xdna_image_target_t target = MakeImageTarget()) {
     auto source = MakeOwnedByteSequence(fixture.Build());
-    const auto target = MakeImageTarget();
     iree_hal_amd_xdna_image_t* image = nullptr;
     IREE_ASSERT_OK(iree_hal_amd_xdna_image_allocate(
         source.get(), &target, iree_allocator_system(), &image));
@@ -120,6 +122,49 @@ TEST_F(XdnaExecutableTest, LoadsSharedPayloadsAndOnlyExplicitZeroTails) {
             (uint32_t)catalog_address | 1u);
   EXPECT_EQ(iree_unaligned_load_le_u32(bytes_[0].data() + 4),
             UINT32_C(0xA5A50000) | (uint32_t)(catalog_address >> 32));
+}
+
+TEST_F(XdnaExecutableTest, BindsBothControllerFieldLayoutsWithoutTruncation) {
+  auto fixture = ImageFixture::Controller();
+  const auto target = iree_hal_amd_xdna_image_target_aie4(1, 6);
+  ASSERT_NO_FATAL_FAILURE(ReplaceImage(fixture, target));
+
+  // The controller address uses both complete little-endian words. The
+  // reversed shim address shares the first and last words with BD attributes.
+  storage_[1].device_address = UINT64_C(0xFEDCBA9876543210);
+  IREE_ASSERT_OK(Load());
+  const uint8_t* fields = bytes_[0].data();
+  EXPECT_EQ(iree_unaligned_load_le_u64(fields), UINT64_C(0xFEDCBA9876543214));
+  for (uint64_t base :
+       {UINT64_C(0x01FFFFFF00000004), UINT64_C(0x00001234FFFFFFFC)}) {
+    IREE_ASSERT_OK(iree_hal_amd_xdna_executable_storage_validate_relocation(
+        &fixture.relocations[1], base));
+    binding_.device_address = base;
+    Patch();
+    EXPECT_EQ(iree_unaligned_load_le_u32(fields + 8),
+              0xA4000000u | (uint32_t)((base + 4) >> 32));
+    EXPECT_EQ(iree_unaligned_load_le_u32(fields + 12),
+              (uint32_t)(base + 4) | 1u);
+    EXPECT_EQ(iree_unaligned_load_le_u64(fields), UINT64_C(0xFEDCBA9876543214));
+  }
+  IREE_EXPECT_STATUS_IS(
+      StatusCode::kOutOfRange,
+      iree_hal_amd_xdna_executable_storage_validate_relocation(
+          &fixture.relocations[1], (UINT64_C(1) << 57) - 4));
+
+  // Either layout may source a private allocation or an external binding.
+  std::swap(fixture.relocations[0].kind, fixture.relocations[1].kind);
+  std::swap(fixture.relocations[0].maximum_value,
+            fixture.relocations[1].maximum_value);
+  ASSERT_NO_FATAL_FAILURE(ReplaceImage(fixture, target));
+  storage_[1].device_address = UINT64_C(0x01000000FFFFFFFC);
+  IREE_ASSERT_OK(Load());
+  binding_.device_address = UINT64_C(0xF0000000FFFFFFFC);
+  Patch();
+  EXPECT_EQ(iree_unaligned_load_le_u32(fields), 0xA5000001u);
+  EXPECT_EQ(iree_unaligned_load_le_u32(fields + 4), 1u);
+  EXPECT_EQ(iree_unaligned_load_le_u64(fields + 8),
+            UINT64_C(0xF000000100000000));
 }
 
 TEST_F(XdnaExecutableTest, RebindsWithoutReloadingOrChangingOtherStorage) {

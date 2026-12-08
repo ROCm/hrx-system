@@ -11,8 +11,8 @@
 #include <string>
 #include <vector>
 
-#include "iree/hal/driver/amd/xdna/image/aie2p/npu2.h"
 #include "iree/hal/driver/amd/xdna/image/image.h"
+#include "iree/hal/driver/amd/xdna/image/target.h"
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
 #include "loom/codegen/low/text_asm.h"
@@ -343,9 +343,8 @@ TEST_F(XdnaArtifactTest, EmitsPrivateRetainedControlFreeResidentProduct) {
   EXPECT_TRUE(iree_string_view_equal(compile_report_.target_key,
                                      IREE_SV("amd.xdna.strix_halo.17f0_11")));
 
-  iree_hal_amd_xdna_aie2p_target_t image_target;
-  IREE_ASSERT_OK(iree_hal_amd_xdna_aie2p_npu2_target_initialize(
-      IREE_SV("amd.xdna.strix_halo.17f0_11"), 1, &image_target));
+  const auto image_target = iree_hal_amd_xdna_image_target_aie2p(
+      IREE_SV("amd.xdna.strix_halo.17f0_11"), 1);
   IREE_ASSERT_OK(iree_hal_amd_xdna_image_allocate(
       contents_, &image_target, iree_allocator_system(), &image_));
   iree_byte_sequence_release(contents_);
@@ -401,9 +400,8 @@ TEST_F(XdnaArtifactTest, CompilesSharedResidentProgramOnceForMultipleTiles) {
   EXPECT_TRUE(ContainsCString(artifact_bytes, "shared_resident$worker$0"));
   EXPECT_TRUE(ContainsCString(artifact_bytes, "shared_resident$worker$1"));
 
-  iree_hal_amd_xdna_aie2p_target_t image_target;
-  IREE_ASSERT_OK(iree_hal_amd_xdna_aie2p_npu2_target_initialize(
-      IREE_SV("amd.xdna.strix_halo.17f0_11"), 1, &image_target));
+  const auto image_target = iree_hal_amd_xdna_image_target_aie2p(
+      IREE_SV("amd.xdna.strix_halo.17f0_11"), 1);
   IREE_ASSERT_OK(iree_hal_amd_xdna_image_allocate(
       contents_, &image_target, iree_allocator_system(), &image_));
   uint32_t entry_ordinal = UINT32_MAX;
@@ -445,9 +443,8 @@ TEST_F(XdnaArtifactTest, CompilesSharedConfigurationWorkerOnce) {
   }
   EXPECT_EQ(plan_count, 2u);
 
-  iree_hal_amd_xdna_aie2p_target_t image_target;
-  IREE_ASSERT_OK(iree_hal_amd_xdna_aie2p_npu2_target_initialize(
-      IREE_SV("amd.xdna.strix_halo.17f0_11"), 1, &image_target));
+  const auto image_target = iree_hal_amd_xdna_image_target_aie2p(
+      IREE_SV("amd.xdna.strix_halo.17f0_11"), 1);
   IREE_ASSERT_OK(iree_hal_amd_xdna_image_allocate(
       contents_, &image_target, iree_allocator_system(), &image_));
   uint32_t entry_ordinal = UINT32_MAX;
