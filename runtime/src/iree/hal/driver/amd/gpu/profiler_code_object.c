@@ -33,6 +33,7 @@ typedef struct iree_hal_amd_gpu_rocprof_kernel_symbol_t {
   uint32_t sgpr_count;
   uint32_t arch_vgpr_count;
   uint32_t accum_vgpr_count;
+  uint32_t reserved;
 } iree_hal_amd_gpu_rocprof_kernel_symbol_t;
 
 typedef struct iree_hal_amd_gpu_rocprof_code_object_load_t {
@@ -45,7 +46,7 @@ typedef struct iree_hal_amd_gpu_rocprof_code_object_load_t {
   const void* memory_base;
   uint64_t memory_size;
   const char* uri;
-  const iree_hal_amd_gpu_rocprof_kernel_symbol_t* symbols;
+  const iree_hal_amd_gpu_rocprof_kernel_symbol_t** symbols;
   uint64_t symbol_count;
 } iree_hal_amd_gpu_rocprof_code_object_load_t;
 
@@ -70,6 +71,31 @@ static void iree_hal_amd_gpu_rocprof_resolve(void) {
   iree_hal_amd_gpu_rocprof_notify_unload_fn =
       (iree_hal_amd_gpu_rocprof_notify_unload_fn_t)dlsym(
           RTLD_DEFAULT, "rocprofiler_notify_code_object_unload");
+  if (!iree_hal_amd_gpu_rocprof_notify_load_fn) {
+    // Fall back to an already-resident librocprofiler-sdk DSO (e.g. loaded via
+    // dlopen(..., RTLD_LOCAL)). RTLD_NOLOAD never loads from disk on unprofiled
+    // runs.
+    static const char* const kLibNames[] = {
+        "librocprofiler-sdk.so.1",
+        "librocprofiler-sdk.so",
+    };
+    for (size_t i = 0; i < sizeof(kLibNames) / sizeof(kLibNames[0]); ++i) {
+      void* handle = dlopen(kLibNames[i], RTLD_LAZY | RTLD_NOLOAD);
+      if (!handle) continue;
+      iree_hal_amd_gpu_rocprof_notify_load_fn_t load_fn =
+          (iree_hal_amd_gpu_rocprof_notify_load_fn_t)dlsym(
+              handle, "rocprofiler_notify_code_object_load");
+      iree_hal_amd_gpu_rocprof_notify_unload_fn_t unload_fn =
+          (iree_hal_amd_gpu_rocprof_notify_unload_fn_t)dlsym(
+              handle, "rocprofiler_notify_code_object_unload");
+      if (load_fn && unload_fn) {
+        iree_hal_amd_gpu_rocprof_notify_load_fn = load_fn;
+        iree_hal_amd_gpu_rocprof_notify_unload_fn = unload_fn;
+        break;
+      }
+      dlclose(handle);
+    }
+  }
 #endif
 }
 
@@ -111,6 +137,7 @@ uint64_t iree_hal_amd_gpu_profiler_notify_code_object_load(
   }
 
   const iree_host_size_t kernel_count = image->metadata.kernel_count;
+  const iree_hal_amd_gpu_rocprof_kernel_symbol_t** symbol_ptrs = NULL;
   iree_hal_amd_gpu_rocprof_kernel_symbol_t* symbols = NULL;
   char* name_storage = NULL;
   if (kernel_count > 0) {
@@ -122,14 +149,18 @@ uint64_t iree_hal_amd_gpu_profiler_notify_code_object_load(
           meta->symbol_name.size > 0 ? meta->symbol_name : meta->name;
       total_name_bytes += sv.size + 1;
     }
+    const iree_host_size_t ptrs_bytes =
+        kernel_count * sizeof(const iree_hal_amd_gpu_rocprof_kernel_symbol_t*);
     const iree_host_size_t symbols_bytes =
         kernel_count * sizeof(iree_hal_amd_gpu_rocprof_kernel_symbol_t);
     uint8_t* scratch = NULL;
     if (iree_status_is_ok(iree_allocator_malloc(
-            host_allocator, symbols_bytes + total_name_bytes,
+            host_allocator, ptrs_bytes + symbols_bytes + total_name_bytes,
             (void**)&scratch))) {
-      symbols = (iree_hal_amd_gpu_rocprof_kernel_symbol_t*)scratch;
-      name_storage = (char*)(scratch + symbols_bytes);
+      symbol_ptrs = (const iree_hal_amd_gpu_rocprof_kernel_symbol_t**)scratch;
+      symbols =
+          (iree_hal_amd_gpu_rocprof_kernel_symbol_t*)(scratch + ptrs_bytes);
+      name_storage = (char*)(scratch + ptrs_bytes + symbols_bytes);
       char* cursor = name_storage;
       for (iree_host_size_t i = 0; i < kernel_count; ++i) {
         const iree_hal_amd_gpu_metadata_kernel_t* meta =
@@ -155,7 +186,9 @@ uint64_t iree_hal_amd_gpu_profiler_notify_code_object_load(
             .sgpr_count = meta->sgpr_count,
             .arch_vgpr_count = meta->vgpr_count,
             .accum_vgpr_count = meta->agpr_count,
+            .reserved = 0,
         };
+        symbol_ptrs[i] = &symbols[i];
         cursor += sv.size + 1;
       }
     }
@@ -172,15 +205,15 @@ uint64_t iree_hal_amd_gpu_profiler_notify_code_object_load(
       .memory_base = elf_span.data,
       .memory_size = elf_span.data_length,
       .uri = NULL,
-      .symbols = symbols,
-      .symbol_count = symbols ? kernel_count : 0,
+      .symbols = symbol_ptrs,
+      .symbol_count = symbol_ptrs ? kernel_count : 0,
   };
 
   uint64_t code_object_id = 0;
   (void)iree_hal_amd_gpu_rocprof_notify_load_fn(&load_info, &code_object_id);
 
-  if (symbols) {
-    iree_allocator_free(host_allocator, symbols);
+  if (symbol_ptrs) {
+    iree_allocator_free(host_allocator, (void*)symbol_ptrs);
   }
   if (elf_copy) {
     iree_allocator_free(host_allocator, elf_copy);
