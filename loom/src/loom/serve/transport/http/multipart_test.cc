@@ -147,16 +147,16 @@ TEST(HttpMultipartTest, HeaderAndPartBudgetsAreIndependentOfPayloadLength) {
   EXPECT_EQ(
       loom_serve_http_multipart_parts(multipart.get()).values[0].contents.size,
       32768u);
-  IREE_EXPECT_STATUS_IS(IREE_STATUS_RESOURCE_EXHAUSTED,
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_OUT_OF_RANGE,
                         Parse("multipart/form-data; boundary=x", body,
                               &multipart, headers.size() - 1, 1));
   EXPECT_EQ(multipart.get(), nullptr);
   const std::string twice =
       "--x\r\n" + headers + "a\r\n--x\r\n" + headers + "b\r\n--x--";
-  IREE_EXPECT_STATUS_IS(IREE_STATUS_RESOURCE_EXHAUSTED,
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_OUT_OF_RANGE,
                         Parse("multipart/form-data; boundary=x", twice,
                               &multipart, headers.size() * 2, 1));
-  IREE_EXPECT_STATUS_IS(IREE_STATUS_RESOURCE_EXHAUSTED,
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_OUT_OF_RANGE,
                         Parse("multipart/form-data; boundary=x", twice,
                               &multipart, headers.size() * 2 - 1, 2));
   IREE_ASSERT_OK(Parse("multipart/form-data; boundary=x", twice, &multipart,

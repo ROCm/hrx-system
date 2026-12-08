@@ -10,6 +10,7 @@
 #include <unistd.h>
 
 #include <cerrno>
+#include <charconv>
 #include <cstdlib>
 #include <cstring>
 #include <string>
@@ -265,6 +266,83 @@ TEST_F(HttpServerTest, FragmentedRequestAndOrderedStreamingResponse) {
   EXPECT_EQ(Read(client),
             "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nfirstsecond");
   ASSERT_EQ(close(client), 0);
+}
+
+TEST_F(HttpServerTest, ParserRejectionsReturnHttpErrorsAndPreserveService) {
+  const auto response = [](int code, const char* reason,
+                           const std::string& body) {
+    return "HTTP/1.1 " + std::to_string(code) + " " + reason +
+           "\r\nContent-Type: application/json\r\nContent-Length: " +
+           std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
+  };
+  const auto reject = [this](const std::string& request) {
+    const int client = Connect();
+    EXPECT_TRUE(Write(client, request));
+    std::string result = Read(client);
+    EXPECT_EQ(close(client), 0);
+    return result;
+  };
+
+  const std::string bad_body =
+      "{\"error\":{\"message\":\"malformed HTTP request\","
+      "\"code\":\"bad_request\",\"type\":\"http_request_error\"}}";
+  EXPECT_EQ(reject("GET / HTTP/1.0\r\nHost: local\r\n\r\n"),
+            response(400, "Bad Request", bad_body));
+
+  const auto limits = loom_serve_http_server_request_limits(server_);
+  const std::string large_body =
+      "{\"error\":{\"message\":\"request body exceeds "
+      "--request_body_bytes=" +
+      std::to_string(limits.body_byte_capacity) +
+      "\",\"code\":\"request_body_too_large\",\"type\":"
+      "\"http_request_error\"}}";
+  EXPECT_EQ(reject("POST / HTTP/1.1\r\nHost: local\r\nContent-Length: " +
+                   std::to_string(limits.body_byte_capacity + 1) + "\r\n\r\n"),
+            response(413, "Content Too Large", large_body));
+  char chunk_size[sizeof(iree_host_size_t) * 2];
+  const auto chunk_size_result =
+      std::to_chars(chunk_size, chunk_size + sizeof(chunk_size),
+                    limits.body_byte_capacity + 1, 16);
+  ASSERT_EQ(chunk_size_result.ec, std::errc());
+  EXPECT_EQ(reject("POST / HTTP/1.1\r\nHost: local\r\n"
+                   "Transfer-Encoding: chunked\r\n\r\n" +
+                   std::string(chunk_size, chunk_size_result.ptr) + "\r\n"),
+            response(413, "Content Too Large", large_body));
+  const std::string content_body =
+      "{\"error\":{\"message\":\"request content exceeds configured "
+      "transport limits\",\"code\":\"request_content_too_large\","
+      "\"type\":\"http_request_error\"}}";
+  EXPECT_EQ(reject("POST / HTTP/1.1\r\nHost: local\r\n"
+                   "Transfer-Encoding: chunked\r\n\r\n0;" +
+                   std::string(limits.header_byte_capacity, 'a')),
+            response(413, "Content Too Large", content_body));
+
+  std::string many_headers = "GET / HTTP/1.1\r\nHost: local\r\n";
+  for (iree_host_size_t i = 1; i <= limits.header_capacity; ++i) {
+    many_headers += "X-" + std::to_string(i) + ": value\r\n";
+  }
+  many_headers += "\r\n";
+  const std::string header_body =
+      "{\"error\":{\"message\":\"request headers exceed configured "
+      "transport limits\",\"code\":\"request_headers_too_large\","
+      "\"type\":\"http_request_error\"}}";
+  EXPECT_EQ(reject(many_headers),
+            response(431, "Request Header Fields Too Large", header_body));
+
+  const int client = Connect();
+  ASSERT_TRUE(Write(client, "GET /healthz HTTP/1.1\r\nHost: local\r\n\r\n"));
+  const loom_serve_http_request_t* request = nullptr;
+  auto* connection = Take(&request);
+  ASSERT_NE(connection, nullptr);
+  EXPECT_TRUE(iree_string_view_equal(request->target, IREE_SV("/healthz")));
+  IREE_ASSERT_OK(loom_serve_http_connection_send(
+      connection, IREE_SV("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n"
+                          "Connection: close\r\n\r\nOK")));
+  loom_serve_http_connection_finish(connection);
+  EXPECT_EQ(Read(client),
+            "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n"
+            "Connection: close\r\n\r\nOK");
+  EXPECT_EQ(close(client), 0);
 }
 
 TEST_F(HttpServerTest, ConnectionSlotsRecycleAfterDrain) {

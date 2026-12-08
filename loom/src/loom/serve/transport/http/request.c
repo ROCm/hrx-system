@@ -50,6 +50,8 @@ struct loom_serve_http_request_parser_t {
   loom_serve_http_request_limits_t limits;
   // Active framing phase or terminal lifecycle state.
   loom_serve_http_request_parser_phase_t phase;
+  // Client rejection established at the external request boundary.
+  loom_serve_http_request_rejection_t rejection;
   // Initial request headers followed by decoded body bytes.
   iree_string_builder_t storage;
   // Reused partial chunk-size or trailer line, including its CRLF.
@@ -86,6 +88,13 @@ static iree_string_view_t loom_serve_http_request_range_view(
       loom_serve_http_request_storage_view(parser);
   return iree_make_string_view(
       storage.data ? storage.data + range.offset : NULL, range.length);
+}
+
+static iree_status_t loom_serve_http_request_reject(
+    loom_serve_http_request_parser_t* parser,
+    loom_serve_http_request_rejection_t rejection, iree_status_t status) {
+  parser->rejection = rejection;
+  return status;
 }
 
 static bool loom_serve_http_is_token_character(uint8_t value) {
@@ -234,8 +243,10 @@ static iree_status_t loom_serve_http_append_header_record(
     iree_string_view_t value) {
   loom_serve_http_header_record_list_t* records = &parser->header_records;
   if (records->count == records->capacity) {
-    return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
-                            "HTTP request header capacity exhausted");
+    return loom_serve_http_request_reject(
+        parser, LOOM_SERVE_HTTP_REQUEST_REJECTION_HEADERS_TOO_LARGE,
+        iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
+                         "HTTP request header capacity exhausted"));
   }
   for (iree_host_size_t i = 0; i < records->count; ++i) {
     if (loom_serve_http_header_name_equal(parser, &records->values[i], name)) {
@@ -370,8 +381,10 @@ static iree_status_t loom_serve_http_parse_headers(
         "HTTP Content-Length and Transfer-Encoding conflict");
   }
   if (content_length > parser->limits.body_byte_capacity) {
-    return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
-                            "HTTP request body capacity exhausted");
+    return loom_serve_http_request_reject(
+        parser, LOOM_SERVE_HTTP_REQUEST_REJECTION_BODY_TOO_LARGE,
+        iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
+                         "HTTP request body capacity exhausted"));
   }
   parser->body_remaining = content_length;
   *out_expect_continue = expect_continue && (is_chunked || content_length != 0);
@@ -547,8 +560,10 @@ static iree_status_t loom_serve_http_parse_chunk_size(
   const iree_host_size_t body_length =
       iree_string_builder_size(&parser->storage) - parser->header_length;
   if (length > parser->limits.body_byte_capacity - body_length) {
-    return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
-                            "HTTP request body capacity exhausted");
+    return loom_serve_http_request_reject(
+        parser, LOOM_SERVE_HTTP_REQUEST_REJECTION_BODY_TOO_LARGE,
+        iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
+                         "HTTP request body capacity exhausted"));
   }
   parser->body_remaining = length;
   parser->phase = length ? LOOM_SERVE_HTTP_REQUEST_PARSER_PHASE_CHUNK_DATA
@@ -569,8 +584,10 @@ static iree_status_t loom_serve_http_append_framing_line(
       newline ? (iree_host_size_t)(newline - bytes.data) + 1
               : bytes.data_length;
   if (!newline && length >= available) {
-    return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
-                            "HTTP chunk framing capacity exhausted");
+    return loom_serve_http_request_reject(
+        parser, LOOM_SERVE_HTTP_REQUEST_REJECTION_CONTENT_TOO_LARGE,
+        iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
+                         "HTTP chunk framing capacity exhausted"));
   }
   IREE_RETURN_IF_ERROR(iree_string_builder_append_string(
       &parser->framing_line,
@@ -636,8 +653,10 @@ static iree_status_t loom_serve_http_append_chunked_bytes(
         const bool is_carriage_return =
             parser->phase == LOOM_SERVE_HTTP_REQUEST_PARSER_PHASE_CHUNK_CR;
         if (parser->framing_length == parser->limits.header_byte_capacity) {
-          status = iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
-                                    "HTTP chunk framing capacity exhausted");
+          status = loom_serve_http_request_reject(
+              parser, LOOM_SERVE_HTTP_REQUEST_REJECTION_CONTENT_TOO_LARGE,
+              iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
+                               "HTTP chunk framing capacity exhausted"));
         } else if (bytes.data[cursor++] != (is_carriage_return ? '\r' : '\n')) {
           status = iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                                     "HTTP chunk data requires CRLF");
@@ -765,8 +784,10 @@ iree_status_t loom_serve_http_request_parser_feed(
         iree_string_builder_commit_append(&parser->storage,
                                           parser->header_length);
       } else if (storage.size == parser->limits.header_byte_capacity) {
-        status = iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
-                                  "HTTP request header capacity exhausted");
+        status = loom_serve_http_request_reject(
+            parser, LOOM_SERVE_HTTP_REQUEST_REJECTION_HEADERS_TOO_LARGE,
+            iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
+                             "HTTP request header capacity exhausted"));
       }
     }
   }
@@ -785,6 +806,20 @@ iree_status_t loom_serve_http_request_parser_feed(
       parser->phase == LOOM_SERVE_HTTP_REQUEST_PARSER_PHASE_COMPLETE) {
     *out_request = &parser->request;
   } else if (!iree_status_is_ok(status)) {
+    if (parser->rejection == LOOM_SERVE_HTTP_REQUEST_REJECTION_NONE) {
+      switch (iree_status_code(status)) {
+        case IREE_STATUS_INVALID_ARGUMENT:
+        case IREE_STATUS_DATA_LOSS:
+          parser->rejection = LOOM_SERVE_HTTP_REQUEST_REJECTION_BAD_REQUEST;
+          break;
+        case IREE_STATUS_OUT_OF_RANGE:
+          parser->rejection =
+              LOOM_SERVE_HTTP_REQUEST_REJECTION_CONTENT_TOO_LARGE;
+          break;
+        default:
+          break;
+      }
+    }
     parser->phase = LOOM_SERVE_HTTP_REQUEST_PARSER_PHASE_FAILED;
   } else if (out_send_continue) {
     *out_send_continue =
@@ -812,10 +847,16 @@ iree_status_t loom_serve_http_request_parser_finalize(
   const bool missing_headers =
       parser->phase == LOOM_SERVE_HTTP_REQUEST_PARSER_PHASE_HEADERS;
   parser->phase = LOOM_SERVE_HTTP_REQUEST_PARSER_PHASE_FAILED;
+  parser->rejection = LOOM_SERVE_HTTP_REQUEST_REJECTION_BAD_REQUEST;
   return iree_make_status(IREE_STATUS_DATA_LOSS,
                           missing_headers
                               ? "HTTP connection ended inside the headers"
                               : "HTTP connection ended inside the body");
+}
+
+loom_serve_http_request_rejection_t loom_serve_http_request_parser_rejection(
+    const loom_serve_http_request_parser_t* parser) {
+  return parser ? parser->rejection : LOOM_SERVE_HTTP_REQUEST_REJECTION_NONE;
 }
 
 bool loom_serve_http_request_lookup_header(

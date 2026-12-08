@@ -45,7 +45,9 @@ typedef struct loom_serve_http_multipart_t loom_serve_http_multipart_t;
 // Text charsets and percent-encoded filenames are left to the application;
 // filenames never name host paths. Preamble and epilogue are discarded. The
 // caller separately bounds body bytes and keeps the original body alive until
-// multipart destruction. Failure leaves *out_multipart NULL.
+// multipart destruction. Input exceeding either structural capacity fails with
+// OUT_OF_RANGE; allocation failures remain RESOURCE_EXHAUSTED. Failure leaves
+// *out_multipart NULL.
 iree_status_t loom_serve_http_multipart_parse(
     iree_string_view_t content_type, iree_string_view_t body,
     iree_host_size_t header_byte_capacity, iree_host_size_t part_capacity,
