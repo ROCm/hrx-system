@@ -369,6 +369,37 @@ native command establishes a new entry state. Completion of an NPU invocation
 also does not join a separately scheduled GPU consumer of its output. Such a
 consumer has its own completion and memory-visibility edge.
 
+### AIE4 configuration loads and resume
+
+An AIE4 controller can write the configuration inline, as in the
+[matrix example](programs.md#aie4-example-with-twelve-matrix-workers), or
+use `LOAD_PDI` to run a named configuration section. Each controller remembers
+the last PDI ID it loaded in the hardware context, across ELF boundaries.
+Equal IDs must designate the same configuration across those images.
+[Configuration delivery][aie4-config]
+
+| Entry | What the controller executes | What the program must establish |
+| --- | --- | --- |
+| Inline configuration | The operations in the command on every dispatch. | Each resource is quiescent before reconfiguration. The command initializes the state it consumes. |
+| Same PDI ID as the last load | Skips the section, including any reset in it. | The previous dispatch leaves reusable state. Per-dispatch updates occur outside the section. |
+| Different ID, or first load after controller reset | Executes the section. `A → B → A` loads A again. | The section establishes the new configuration. The load itself does not reset the array. |
+| Resume after a cooperative `PREEMPT` | Restores memory-tile data from external memory, replays the last loaded section, then continues after `PREEMPT`. | Each participating controller has loaded a section. Replay preserves the restored data and rebuilds the state the continuation needs. |
+
+MLIR-AIE's generated reset holds cores disabled, clears switch configuration,
+and resets tile DMA channels. Data already in a switch FIFO survives those
+register writes. Tile memory, unprogrammed descriptors, and undeclared
+memory-tile locks can also retain prior contents. A producer drains its
+traffic before handing a route to another program. A consumer initializes
+the locks and descriptors it relies on. [Reset scope][aie4-config-reset]
+
+For cooperative resume, a memory-tile initializer in the replayed section
+would overwrite the data just restored. MLIR-AIE rejects such initializers
+and requires an earlier section load on each controller that can preempt.
+An inline configuration alone supplies no section to replay. A native
+queue reset that loses command ownership has a different
+[retirement boundary](#aie4-queue-ownership-and-completion).
+[Resume protocol][aie4-resume]
+
 ## A complete finite programming sequence
 
 1. Create the native context for the intended placement and obtain the address
@@ -486,3 +517,6 @@ clock domain, frequency history and reset epoch.
 [aie4-result-address]: https://github.com/amd/xdna-driver/blob/630cc0e26a0c4f7c8d37694adf7aa5ccf0ba2d71/drivers/accel/amdxdna/aie4_ctx.c#L1443-L1453
 [aie4-cancel]: https://github.com/amd/xdna-driver/blob/630cc0e26a0c4f7c8d37694adf7aa5ccf0ba2d71/drivers/accel/amdxdna/aie4_ctx.c#L1493-L1540
 [aie4-partial]: https://github.com/amd/xdna-driver/blob/630cc0e26a0c4f7c8d37694adf7aa5ccf0ba2d71/drivers/accel/amdxdna/aie4_ctx.c#L1825-L1865
+[aie4-config]: https://github.com/Xilinx/mlir-aie/blob/0b57a9b5050108637e3e94e7b239968707ae26ab/docs/AIE4ConfigurationDelivery.md#microcontroller-behaviour-the-rules-depend-on
+[aie4-config-reset]: https://github.com/Xilinx/mlir-aie/blob/0b57a9b5050108637e3e94e7b239968707ae26ab/docs/AIE4ConfigurationDelivery.md#the-reset
+[aie4-resume]: https://github.com/Xilinx/mlir-aie/blob/0b57a9b5050108637e3e94e7b239968707ae26ab/docs/AIE4ConfigurationDelivery.md#preemption

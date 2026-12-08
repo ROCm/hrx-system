@@ -50,6 +50,7 @@ specific definition, builder, caller, or resource owner that supports a claim.
 | [AI Engine binary utilities][aiebu] | `e82e28cbb237dcfd6c3029d85dc604515367ee24` | AIE2 transaction encoding, AIE2PS and AIE4 controller assembly, task-wait ownership, and ELF platform identities. |
 | [MLIR-AIE][mlir-aie] | `c69fb4c8f2fb853d5ca62d19f829796d3ae4ba34` | Array register data, trace-flow construction, and trace decoding. |
 | [MLIR-AIE and IRON dataflow][mlir-aie-dataflow] | `41fa359ea1f66f7e5c572f8d0cc8c7646262adf5` | Object FIFOs, task ownership, descriptor allocation, DMA lowering, and stream routes. |
+| [MLIR-AIE AIE4 target and configuration][mlir-aie-aie4] | `0b57a9b5050108637e3e94e7b239968707ae26ab` | Tile address windows, core memory affinity, configuration loads, partition reset, and replay on cooperative resume. |
 | [XRT runtime][xrt] | `ecad6cf22171ffec754fdd36afc2ae200af5c3a6` | Buffer synchronization delegation, ZYNQ/ZOCL GMIO channel completion, and managed external-buffer task ownership. |
 | [AMD validation-data archive][vtd] | `fa945e489497397269cbb912e3e7cce33d1935ff` | Strix firmware trace schema, nanosecond timestamps, event attribution, and record framing. |
 | [XDP][xdp] | `03ba80bf6c4942f51eebc71f7d154d9254426396` | Array profiling, trace storage and offload, and host/device timeline consumers. |
@@ -165,6 +166,7 @@ executes. The corresponding chapter identifies those boundaries.
 [aiebu]: https://github.com/Xilinx/aiebu/tree/e82e28cbb237dcfd6c3029d85dc604515367ee24
 [mlir-aie]: https://github.com/Xilinx/mlir-aie/tree/c69fb4c8f2fb853d5ca62d19f829796d3ae4ba34
 [mlir-aie-dataflow]: https://github.com/Xilinx/mlir-aie/tree/41fa359ea1f66f7e5c572f8d0cc8c7646262adf5
+[mlir-aie-aie4]: https://github.com/Xilinx/mlir-aie/tree/0b57a9b5050108637e3e94e7b239968707ae26ab
 [xrt]: https://github.com/Xilinx/XRT/tree/ecad6cf22171ffec754fdd36afc2ae200af5c3a6
 [vtd]: https://github.com/Xilinx/VTD/tree/fa945e489497397269cbb912e3e7cce33d1935ff
 [xdp]: https://github.com/Xilinx/XDP/tree/03ba80bf6c4942f51eebc71f7d154d9254426396
