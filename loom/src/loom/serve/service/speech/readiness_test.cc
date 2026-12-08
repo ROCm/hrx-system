@@ -164,8 +164,16 @@ class SpeechReadinessTest : public ::testing::Test {
               return iree_ok_status();
             },
         .submit =
-            [](void* self, loom_runtime_execution_frontier_t* out) {
-              return static_cast<SpeechReadinessTest*>(self)->Submit(out);
+            [](void* self, loom_runtime_memory_admission_t* admission,
+               loom_runtime_execution_frontier_t* out) {
+              auto* test = static_cast<SpeechReadinessTest*>(self);
+              ++test->backing_attempts_;
+              *admission = test->batch_.size() > test->backing_members_
+                               ? LOOM_RUNTIME_MEMORY_ADMISSION_CAPACITY
+                               : test->backing_;
+              return *admission == LOOM_RUNTIME_MEMORY_ADMISSION_AVAILABLE
+                         ? test->Submit(out)
+                         : iree_ok_status();
             },
         .collect =
             [](void* self, iree_host_size_t ordinal,
@@ -553,6 +561,13 @@ class SpeechReadinessTest : public ::testing::Test {
   // Dependency result changed only between manually driven owner turns.
   loom_runtime_residency_admission_t admission_ =
       LOOM_RUNTIME_RESIDENCY_ADMISSION_ACQUIRED;
+  // Shared pool result observed before accepting numerical work.
+  loom_runtime_memory_admission_t backing_ =
+      LOOM_RUNTIME_MEMORY_ADMISSION_AVAILABLE;
+  // Largest selected cohort with sufficient backing in the test pool.
+  size_t backing_members_ = SIZE_MAX;
+  // Owner attempts to back a prepared cohort before submission.
+  size_t backing_attempts_ = 0;
   // Owner-only admission attempts, including deferred capacity decisions.
   size_t admission_attempts_ = 0;
   // Owner-only completion count, including unchanged readiness frontiers.
@@ -682,6 +697,80 @@ TEST_P(SpeechOutputFailureTest, FailureBeforeFirstAudioReturnsJson) {
 
 INSTANTIATE_TEST_SUITE_P(SourceAndEncoding, SpeechOutputFailureTest,
                          ::testing::Bool());
+
+TEST_F(SpeechReadinessTest, PendingBackingRetriesWithoutAdvancingSpeech) {
+  ASSERT_NO_FATAL_FAILURE(Initialize(3, 1, UINT64_MAX, 1, 1, false));
+  backing_ = LOOM_RUNTIME_MEMORY_ADMISSION_DEFERRED;
+  loom_serve::testing::HttpClient client;
+  IREE_ASSERT_OK(Send(&client));
+  loom_serve_http_connection_t* connection = nullptr;
+  const loom_serve_http_request_t* request = nullptr;
+  IREE_ASSERT_OK(http_.TakeRequest(client.get(), &connection, &request));
+  IREE_ASSERT_OK(actual_.accept(actual_.runtime.self, connection, request, 0));
+  ASSERT_NO_FATAL_FAILURE(AdvanceUntil([&] { return backing_attempts_ != 0; }));
+  bool progress = false;
+  IREE_ASSERT_OK(
+      actual_.runtime.vtable->advance(actual_.runtime.self, 0, &progress));
+  EXPECT_FALSE(progress);
+  EXPECT_EQ(submitted_.load(), 0u);
+  backing_ = LOOM_RUNTIME_MEMORY_ADMISSION_AVAILABLE;
+  ASSERT_NO_FATAL_FAILURE(AdvanceUntil([&] { return released_.load() == 1; }));
+  std::string response;
+  IREE_ASSERT_OK(http_.Read(client.release(), false, &response));
+  CheckPcm(response, 3);
+}
+
+TEST_F(SpeechReadinessTest, SplitsAFullCohortWithoutLosingAnySpeech) {
+  constexpr size_t members = 3;
+  ASSERT_NO_FATAL_FAILURE(
+      Initialize(3, 4, UINT64_MAX, members, members, false));
+  backing_members_ = 1;
+  std::array<loom_serve::testing::HttpClient, members> clients;
+  for (auto& client : clients) {
+    IREE_ASSERT_OK(Send(&client, 4));
+    loom_serve_http_connection_t* connection = nullptr;
+    const loom_serve_http_request_t* request = nullptr;
+    IREE_ASSERT_OK(http_.TakeRequest(client.get(), &connection, &request));
+    IREE_ASSERT_OK(
+        actual_.accept(actual_.runtime.self, connection, request, 0));
+  }
+  ASSERT_NO_FATAL_FAILURE(
+      AdvanceUntil([&] { return released_.load() == members; }));
+  EXPECT_GT(backing_attempts_, submitted_.load());
+  EXPECT_EQ(largest_batch_.load(), 1u);
+  for (auto& client : clients) {
+    std::string response;
+    IREE_ASSERT_OK(http_.Read(client.release(), false, &response));
+    CheckPcm(response, 4 * 3);
+  }
+}
+
+TEST_F(SpeechReadinessTest, InsufficientBackingFailsOnlyThatRequest) {
+  ASSERT_NO_FATAL_FAILURE(Initialize(3, 1, UINT64_MAX, 1, 1, false));
+  backing_ = LOOM_RUNTIME_MEMORY_ADMISSION_CAPACITY;
+  for (unsigned request_index = 0; request_index < 2; ++request_index) {
+    loom_serve::testing::HttpClient client;
+    IREE_ASSERT_OK(Send(&client));
+    loom_serve_http_connection_t* connection = nullptr;
+    const loom_serve_http_request_t* request = nullptr;
+    IREE_ASSERT_OK(http_.TakeRequest(client.get(), &connection, &request));
+    IREE_ASSERT_OK(
+        actual_.accept(actual_.runtime.self, connection, request, 0));
+    ASSERT_NO_FATAL_FAILURE(
+        AdvanceUntil([&] { return released_.load() == request_index + 1; }));
+    std::string response;
+    IREE_ASSERT_OK(http_.Read(client.release(), false, &response));
+    if (request_index == 0) {
+      EXPECT_NE(response.find(
+                    "available device memory cannot hold the next speech step"),
+                std::string::npos);
+      EXPECT_EQ(submitted_.load(), 0u);
+      backing_ = LOOM_RUNTIME_MEMORY_ADMISSION_AVAILABLE;
+    } else {
+      CheckPcm(response, 3);
+    }
+  }
+}
 
 TEST_F(SpeechReadinessTest,
        DeferredAdmissionRetainsRequestUntilCapacityReturns) {

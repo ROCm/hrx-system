@@ -18,6 +18,7 @@ iree_status_t loom_runtime_rows_allocate(
     iree_host_size_t row_count, iree_device_size_t input_stride,
     iree_device_size_t stream_stride, iree_device_size_t conditioning_length,
     iree_device_size_t alignment, iree_device_size_t variable_capacity,
+    iree_host_size_t plane_count,
     loom_runtime_memory_arena_t* conditioning_arena) {
   const iree_allocator_t host_allocator = state->host_allocator;
   state->pool = loom_runtime_pool_memory(pool);
@@ -32,6 +33,8 @@ iree_status_t loom_runtime_rows_allocate(
   state->strides[LOOM_RUNTIME_ROWS_CONDITIONING] = conditioning_length;
   state->strides[LOOM_RUNTIME_ROWS_STREAM] = stream_stride;
   state->alignment = alignment;
+  state->variable_capacity = variable_capacity;
+  state->plane_count = plane_count;
   state->fixed_pool = loom_runtime_pool_storage(pool);
   if (variable_capacity) {
     const iree_device_size_t quantum =
@@ -44,7 +47,15 @@ iree_status_t loom_runtime_rows_allocate(
                               "stream layout exceeds device address range");
     }
     state->span_origin = iree_device_align(fixed_bytes, quantum);
-    state->span_stride = iree_device_align(variable_capacity, quantum);
+    state->plane_stride =
+        iree_device_align(variable_capacity / plane_count, quantum);
+    if (plane_count > INT64_MAX / state->plane_stride ||
+        plane_count >
+            (SIZE_MAX / sizeof(*state->growth_ranges) - 4) / row_count) {
+      return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
+                              "stream plane directory exceeds address range");
+    }
+    state->span_stride = state->plane_stride * plane_count;
     if (row_count >
         ((uint64_t)INT64_MAX - state->span_origin) / state->span_stride) {
       return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
@@ -53,6 +64,14 @@ iree_status_t loom_runtime_rows_allocate(
     IREE_RETURN_IF_ERROR(iree_allocator_malloc_array(host_allocator, row_count,
                                                      sizeof(*state->spans),
                                                      (void**)&state->spans));
+    IREE_RETURN_IF_ERROR(iree_allocator_malloc_array(
+        host_allocator, row_count, sizeof(*state->next_spans),
+        (void**)&state->next_spans));
+    if (state->pool) {
+      IREE_RETURN_IF_ERROR(iree_allocator_malloc_array(
+          host_allocator, 4 + row_count * plane_count,
+          sizeof(*state->growth_ranges), (void**)&state->growth_ranges));
+    }
   }
   iree_status_t status = iree_allocator_malloc_array(
       host_allocator, iree_bitmap_calculate_words(row_count),
@@ -115,38 +134,18 @@ iree_hal_buffer_t* loom_runtime_rows_buffer(const loom_runtime_rows_t* state,
   return state->buffers[index];
 }
 
-// Fixed allocators cannot sparsely map an address. When a new span does not
-// fit, compact only the live spans into an exactly sized replacement. The
-// batch owner reads origins after admission, and work is ordered on execution.
-static iree_status_t loom_runtime_rows_reserve_fixed_span(
-    loom_runtime_rows_t* state, iree_host_size_t row_index,
-    iree_device_size_t length) {
+// Fixed devices keep the fixed rows at stable offsets and pack the variable
+// prefixes into a single binding. In-flight copies retain the previous root.
+static iree_status_t loom_runtime_rows_replace_fixed(
+    loom_runtime_rows_t* state, iree_device_size_t length) {
   iree_hal_buffer_t** binding = &state->buffers[LOOM_RUNTIME_ROWS_STREAM];
-  const iree_device_size_t capacity =
-      *binding ? iree_hal_buffer_byte_length(*binding) : 0;
-  iree_device_size_t end = state->span_origin;
-  iree_device_size_t packed = state->span_origin;
-  for (iree_host_size_t i = 0; i < state->rows.bit_count; ++i) {
-    const loom_runtime_row_span_t span = state->spans[i];
-    if (span.length) {
-      const iree_device_size_t aligned =
-          iree_device_align(span.length, state->alignment);
-      packed += aligned;
-      end = iree_max(end, span.offset + aligned);
-    }
-  }
-  if (end <= capacity && length <= capacity - end) {
-    state->spans[row_index] = (loom_runtime_row_span_t){end, length};
-    return iree_ok_status();
-  }
   iree_hal_buffer_t* next = NULL;
   const iree_hal_pool_reservation_request_t request =
-      iree_hal_make_pool_reservation_request(packed + length, state->alignment);
+      iree_hal_make_pool_reservation_request(length, state->alignment);
   IREE_RETURN_IF_ERROR(loom_runtime_execution_alloca_from_pool(
       state->execution, state->fixed_pool, 1, &request, &next));
   iree_status_t status = loom_runtime_retirement_track(
       &state->retirement, &next, state->host_allocator);
-  iree_device_size_t cursor = state->span_origin;
   for (iree_host_size_t i = 0;
        i < state->rows.bit_count && iree_status_is_ok(status); ++i) {
     if (!iree_bitmap_test(state->rows, i)) {
@@ -156,7 +155,12 @@ static iree_status_t loom_runtime_rows_reserve_fixed_span(
     const loom_runtime_row_span_t* span = &state->spans[i];
     iree_hal_transfer_region_t regions[2] = {
         {.row_length = stride, .row_count = 1, .slice_count = 1},
-        {.row_length = span->length, .row_count = 1, .slice_count = 1}};
+        {.row_length = span->length / state->plane_count,
+         .row_count = state->plane_count,
+         .slice_count = 1,
+         .source_strides = {.row_stride = span->length / state->plane_count},
+         .target_strides = {.row_stride = state->next_spans[i].length /
+                                          state->plane_count}}};
     const iree_hal_transfer_operation_t copies[2] = {
         {.type = IREE_HAL_TRANSFER_OPERATION_TYPE_COPY,
          .copy = {.source_buffer = *binding,
@@ -168,30 +172,158 @@ static iree_status_t loom_runtime_rows_reserve_fixed_span(
          .copy = {.source_buffer = *binding,
                   .source_offset = span->offset,
                   .target_buffer = next,
-                  .target_offset = cursor,
+                  .target_offset = state->next_spans[i].offset,
                   .region = &regions[1]}}};
     uint64_t value = 0;
     status = loom_runtime_execution_transfer(
         state->execution, span->length ? 2 : 1, copies, &value);
-    cursor += iree_device_align(span->length, state->alignment);
   }
   if (iree_status_is_ok(status)) {
-    // Publish the replacement and its directory together. If a transfer was
-    // rejected, every surviving request still addresses the original binding.
-    iree_device_size_t origin = state->span_origin;
-    for (iree_host_size_t i = 0; i < state->rows.bit_count; ++i) {
-      if (iree_bitmap_test(state->rows, i)) {
-        state->spans[i].offset = origin;
-        origin += iree_device_align(state->spans[i].length, state->alignment);
-      }
-    }
     iree_hal_buffer_release(*binding);
     *binding = next;
-    state->spans[row_index] = (loom_runtime_row_span_t){cursor, length};
   } else {
     iree_hal_buffer_release(next);
   }
   return status;
+}
+
+static void loom_runtime_rows_publish(loom_runtime_rows_t* state) {
+  loom_runtime_row_span_t* old = state->spans;
+  state->spans = state->next_spans;
+  state->next_spans = old;
+  state->has_growth = false;
+}
+
+static void loom_runtime_rows_copy_directory(loom_runtime_rows_t* state) {
+  memcpy(state->next_spans, state->spans,
+         state->rows.bit_count * sizeof(*state->spans));
+}
+
+static iree_device_size_t loom_runtime_rows_pack(loom_runtime_rows_t* state) {
+  iree_device_size_t cursor = state->span_origin;
+  for (iree_host_size_t i = 0; i < state->rows.bit_count; ++i) {
+    if (state->next_spans[i].length) {
+      state->next_spans[i].offset = cursor;
+      cursor +=
+          iree_device_align(state->next_spans[i].length, state->alignment);
+    }
+  }
+  return cursor;
+}
+
+static iree_status_t loom_runtime_rows_reserve_fixed_span(
+    loom_runtime_rows_t* state, iree_host_size_t row,
+    iree_device_size_t length) {
+  iree_hal_buffer_t* buffer = state->buffers[LOOM_RUNTIME_ROWS_STREAM];
+  iree_device_size_t capacity =
+      buffer ? iree_hal_buffer_byte_length(buffer) : 0;
+  iree_device_size_t end = state->span_origin;
+  for (iree_host_size_t i = 0; i < state->rows.bit_count; ++i) {
+    if (state->spans[i].length) {
+      end = iree_max(
+          end, state->spans[i].offset +
+                   iree_device_align(state->spans[i].length, state->alignment));
+    }
+  }
+  if (end <= capacity && length <= capacity - end) {
+    state->spans[row] = (loom_runtime_row_span_t){end, length};
+    return iree_ok_status();
+  }
+  loom_runtime_rows_copy_directory(state);
+  state->next_spans[row].length = length;
+  iree_device_size_t size = loom_runtime_rows_pack(state);
+  IREE_RETURN_IF_ERROR(loom_runtime_rows_replace_fixed(state, size));
+  loom_runtime_rows_publish(state);
+  return iree_ok_status();
+}
+
+void loom_runtime_rows_request_length(loom_runtime_rows_t* state,
+                                      iree_host_size_t row,
+                                      iree_device_size_t length) {
+  if (!length || length <= state->spans[row].length) {
+    return;
+  }
+  if (!state->has_growth) {
+    loom_runtime_rows_copy_directory(state);
+    state->has_growth = true;
+  }
+  if (!state->pool) {
+    const iree_device_size_t current = state->spans[row].length;
+    length = iree_max(
+        length,
+        current + iree_min(current, state->variable_capacity - current));
+  }
+  state->next_spans[row].length = length;
+}
+
+const loom_runtime_row_span_t* loom_runtime_rows_plan(
+    loom_runtime_rows_t* state) {
+  if (!state->has_growth) {
+    return state->spans;
+  }
+  if (!state->pool) {
+    loom_runtime_rows_pack(state);
+  }
+  return state->next_spans;
+}
+
+void loom_runtime_rows_discard_plan(loom_runtime_rows_t* state) {
+  state->has_growth = false;
+}
+
+// Every plane owns complete mappings, even for a short or unaligned context.
+static iree_host_size_t loom_runtime_rows_plane_ranges(
+    const loom_runtime_rows_t* state, iree_device_size_t origin,
+    iree_device_size_t before, iree_device_size_t after,
+    loom_runtime_memory_range_t* ranges) {
+  const iree_device_size_t start = before / state->plane_count;
+  const iree_device_size_t size = (after - before) / state->plane_count;
+  for (iree_host_size_t plane = 0; plane < state->plane_count; ++plane) {
+    ranges[plane] = (loom_runtime_memory_range_t){
+        state->reservations[LOOM_RUNTIME_ROWS_STREAM],
+        origin + plane * state->plane_stride + start, size};
+  }
+  return state->plane_count;
+}
+
+iree_status_t loom_runtime_rows_try_grow(
+    loom_runtime_rows_t* state,
+    loom_runtime_memory_admission_t* out_admission) {
+  *out_admission = LOOM_RUNTIME_MEMORY_ADMISSION_AVAILABLE;
+  if (!state->has_growth) {
+    return iree_ok_status();
+  }
+  iree_host_size_t count = 0;
+  iree_device_size_t end = state->span_origin;
+  for (iree_host_size_t i = 0; i < state->rows.bit_count; ++i) {
+    const loom_runtime_row_span_t next = state->next_spans[i];
+    const iree_device_size_t before = state->spans[i].length;
+    if (state->pool && next.length > before) {
+      count += loom_runtime_rows_plane_ranges(state, next.offset, before,
+                                              next.length,
+                                              state->growth_ranges + count);
+    }
+    end = iree_max(end, next.offset + next.length);
+  }
+  if (state->pool) {
+    IREE_RETURN_IF_ERROR(loom_runtime_memory_pool_commit_async(
+        state->pool, count, state->growth_ranges, state->backing.semaphore,
+        state->backing.value + 1, out_admission, &state->backing.operation));
+    if (*out_admission != LOOM_RUNTIME_MEMORY_ADMISSION_AVAILABLE) {
+      return iree_ok_status();
+    }
+    ++state->backing.value;
+    if (state->backing.operation) {
+      IREE_RETURN_IF_ERROR(loom_runtime_execution_barrier(
+          state->execution,
+          (iree_hal_semaphore_list_t){1, &state->backing.semaphore,
+                                      &state->backing.value}));
+    }
+  } else {
+    IREE_RETURN_IF_ERROR(loom_runtime_rows_replace_fixed(state, end));
+  }
+  loom_runtime_rows_publish(state);
+  return iree_ok_status();
 }
 
 iree_status_t loom_runtime_rows_try_reserve(
@@ -199,7 +331,9 @@ iree_status_t loom_runtime_rows_try_reserve(
     iree_device_size_t variable_length, loom_runtime_residency_t* residency,
     loom_runtime_virtual_buffer_t* checkpoint,
     loom_runtime_residency_admission_t* out_admission) {
-  loom_runtime_memory_range_t ranges[LOOM_RUNTIME_ROWS_BUFFER_COUNT + 2];
+  loom_runtime_memory_range_t fixed_ranges[LOOM_RUNTIME_ROWS_BUFFER_COUNT + 1];
+  loom_runtime_memory_range_t* ranges =
+      state->growth_ranges ? state->growth_ranges : fixed_ranges;
   iree_host_size_t range_count = 0;
   if (state->pool) {
     for (iree_host_size_t i = 0; i < LOOM_RUNTIME_ROWS_BUFFER_COUNT; ++i) {
@@ -215,9 +349,9 @@ iree_status_t loom_runtime_rows_try_reserve(
       };
     }
     if (variable_length) {
-      ranges[range_count++] = (loom_runtime_memory_range_t){
-          state->reservations[LOOM_RUNTIME_ROWS_STREAM],
-          state->span_origin + row_index * state->span_stride, variable_length};
+      range_count += loom_runtime_rows_plane_ranges(
+          state, state->span_origin + row_index * state->span_stride, 0,
+          variable_length, ranges + range_count);
     }
     if (checkpoint) {
       ranges[range_count++] = (loom_runtime_memory_range_t){
@@ -286,11 +420,13 @@ iree_status_t loom_runtime_rows_release_row(loom_runtime_rows_t* state,
     return iree_ok_status();
   }
   iree_bitmap_reset(state->rows, row_index);
-  loom_runtime_memory_range_t ranges[3];
+  loom_runtime_memory_range_t fixed_ranges[2];
+  loom_runtime_memory_range_t* ranges =
+      state->growth_ranges ? state->growth_ranges : fixed_ranges;
   iree_host_size_t count = 0;
   for (iree_host_size_t i = 0;
        state->pool && i < LOOM_RUNTIME_ROWS_BUFFER_COUNT; ++i) {
-    if (i == LOOM_RUNTIME_ROWS_CONDITIONING) {
+    if (i == LOOM_RUNTIME_ROWS_CONDITIONING || !state->strides[i]) {
       continue;
     }
     loom_runtime_virtual_buffer_t* buffer = state->reservations[i];
@@ -325,11 +461,14 @@ iree_status_t loom_runtime_rows_release_row(loom_runtime_rows_t* state,
     const loom_runtime_row_span_t span = state->spans[row_index];
     state->spans[row_index] = (loom_runtime_row_span_t){0};
     if (state->pool && span.length) {
-      ranges[count++] = (loom_runtime_memory_range_t){
-          state->reservations[LOOM_RUNTIME_ROWS_STREAM], span.offset,
-          iree_device_align(
-              span.length, loom_runtime_virtual_buffer_mapping_size(
-                               state->reservations[LOOM_RUNTIME_ROWS_STREAM]))};
+      const iree_device_size_t mapping =
+          loom_runtime_virtual_buffer_mapping_size(
+              state->reservations[LOOM_RUNTIME_ROWS_STREAM]);
+      const iree_device_size_t backed =
+          iree_device_align(span.length / state->plane_count, mapping) *
+          state->plane_count;
+      count += loom_runtime_rows_plane_ranges(state, span.offset, 0, backed,
+                                              ranges + count);
     } else if (!state->pool && !loom_runtime_rows_any_reserved(
                                    state, 0, state->rows.bit_count)) {
       iree_hal_buffer_release(state->buffers[LOOM_RUNTIME_ROWS_STREAM]);
@@ -389,6 +528,8 @@ iree_status_t loom_runtime_rows_deinitialize(loom_runtime_rows_t* state) {
   }
   if (iree_status_is_ok(status)) {
     loom_runtime_retirement_deinitialize(&state->retirement);
+    iree_allocator_free(state->host_allocator, state->growth_ranges);
+    iree_allocator_free(state->host_allocator, state->next_spans);
     iree_allocator_free(state->host_allocator, state->spans);
     iree_allocator_free(state->host_allocator, state->rows.words);
     state->rows = (iree_bitmap_t){0};

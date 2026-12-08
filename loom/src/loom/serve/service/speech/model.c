@@ -95,15 +95,19 @@ struct loom_serve_speech_model_t {
   iree_host_size_t context_capacity;
   // Maximum variable state bytes per invocation, used for virtual addressing.
   iree_device_size_t variable_capacity;
-  // Maximum bytes in a completed portable artifact, zero when unavailable.
-  iree_host_size_t take_capacity;
+  // Number of equally sized planes in each variable state allocation.
+  iree_host_size_t plane_count;
+  // Legacy artifact byte limit, SIZE_MAX for sized-on-use takes, or zero when
+  // this model has no take representation.
+  iree_host_size_t take_byte_limit;
   // Number of stable resident request rows declared by source.
   iree_host_size_t request_capacity;
   // Maximum additive work in one compatible source batch.
   uint64_t batch_units;
   // Older packages encode a leased ordinal in their numerical checkpoints.
   iree_host_size_t legacy_voice_capacity;
-  // Maximum decoded original-recording bytes for one upload.
+  // Decoded recording budget, in native sample frames for ABI5 and bytes for
+  // older models.
   iree_host_size_t voice_audio_capacity;
   // Maximum immutable request upload bytes.
   iree_host_size_t input_capacity;
@@ -402,11 +406,12 @@ static iree_status_t loom_serve_speech_prepare(
     model->context_capacity = options->context_capacity;
     arguments[2] = iree_vm_variant_from_i64((int64_t)options->context_capacity);
   }
-  const iree_host_size_t capacity_count = version >= 4   ? 15
+  const iree_host_size_t capacity_count = version >= 5   ? 16
+                                          : version >= 4 ? 15
                                           : version == 3 ? 14
                                           : version == 2 ? 13
                                                          : 11;
-  iree_vm_variant_t results[19] = {0};
+  iree_vm_variant_t results[20] = {0};
   if (iree_status_is_ok(status)) {
     status = loom_runtime_preparation_allocate_cached(
         model->jit, model->control.environment, &options->sources,
@@ -417,11 +422,12 @@ static iree_status_t loom_serve_speech_prepare(
         (iree_vm_module_span_t){modules, 2}, host_allocator,
         &model->preparation);
   }
-  int64_t capacities[15] = {0};
+  int64_t capacities[16] = {0};
   for (iree_host_size_t i = 0; i < capacity_count && iree_status_is_ok(status);
        ++i) {
     status = iree_vm_i64_from_variant(results[i], &capacities[i]);
-    const bool optional_capacity = version >= 3 && (i == 3 || i >= 11);
+    const bool optional_capacity =
+        (version >= 3 && (i == 3 || i >= 11)) || (version >= 5 && i == 2);
     if (iree_status_is_ok(status) &&
         (capacities[i] < (optional_capacity ? 0 : 1) ||
          (uint64_t)capacities[i] > SIZE_MAX)) {
@@ -429,6 +435,16 @@ static iree_status_t loom_serve_speech_prepare(
           iree_make_status(IREE_STATUS_OUT_OF_RANGE,
                            "source capacities must be positive host sizes");
     }
+  }
+  if (iree_status_is_ok(status) && version >= 5 &&
+      (capacities[15] <= 0 || capacities[14] % capacities[15] ||
+       (!capacities[14] && capacities[15] != 1))) {
+    status = iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                              "variable state must contain whole equal planes");
+  }
+  if (iree_status_is_ok(status) && version >= 5 && capacities[12] > 1) {
+    status = iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                              "source portable take support must be 0 or 1");
   }
   const int64_t encoding =
       version >= 3 ? capacities[13] : LOOM_SERVE_AUDIO_ENCODING_F32LE;
@@ -442,9 +458,10 @@ static iree_status_t loom_serve_speech_prepare(
   if (iree_status_is_ok(status) &&
       (capacities[2] % LOOM_SERVE_SPEECH_BUFFER_ALIGNMENT ||
        capacities[4] % LOOM_SERVE_SPEECH_BUFFER_ALIGNMENT ||
-       capacities[0] > INT64_MAX / capacities[2] ||
+       (capacities[2] && capacities[0] > INT64_MAX / capacities[2]) ||
        capacities[0] > INT64_MAX / capacities[4] ||
-       (uint64_t)capacities[0] > SIZE_MAX / (uint64_t)capacities[2] ||
+       (capacities[2] &&
+        (uint64_t)capacities[0] > SIZE_MAX / (uint64_t)capacities[2]) ||
        (uint64_t)capacities[0] > SIZE_MAX / (uint64_t)capacities[4] ||
        (uint64_t)capacities[0] > SIZE_MAX / (version >= 4 ? 40 : 24))) {
     status = iree_make_status(IREE_STATUS_OUT_OF_RANGE,
@@ -472,6 +489,7 @@ static iree_status_t loom_serve_speech_prepare(
     model->request_capacity = (iree_host_size_t)capacities[0];
     model->batch_units = (uint64_t)capacities[1];
     model->variable_capacity = version >= 4 ? (uint64_t)capacities[14] : 0;
+    model->plane_count = version >= 5 ? (iree_host_size_t)capacities[15] : 1;
     model->input_capacity = (iree_host_size_t)capacities[2];
     model->conditioning_capacity = (iree_host_size_t)capacities[3];
     model->stream_capacity = (iree_host_size_t)capacities[4];
@@ -481,7 +499,9 @@ static iree_status_t loom_serve_speech_prepare(
     model->block_capacity = (iree_host_size_t)capacities[8];
     if (version >= 3) {
       model->voice_audio_capacity = (iree_host_size_t)capacities[11];
-      model->take_capacity = (iree_host_size_t)capacities[12];
+      model->take_byte_limit = version >= 5 && capacities[12] != 0
+                                   ? SIZE_MAX
+                                   : (iree_host_size_t)capacities[12];
     } else {
       model->legacy_voice_capacity = (iree_host_size_t)capacities[11];
       model->voice_audio_capacity = (iree_host_size_t)capacities[12];
@@ -776,7 +796,9 @@ static iree_status_t loom_serve_speech_create_control(
   const iree_vm_signature_type_t bind_voice_arguments[] = {buffer, buffer,
                                                            buffer, i64, i32};
   const iree_vm_signature_type_t state_pair[] = {buffer, buffer};
-  const iree_vm_signature_type_t work_results[] = {buffer, i64, i64};
+  const iree_vm_signature_type_t work_arguments[] = {buffer, buffer, buffer};
+  const iree_vm_signature_type_t work_results[] = {buffer, i64, i64, buffer,
+                                                   i64};
   const iree_vm_signature_type_t batch_arguments[] = {buffer, buffer, buffer,
                                                       buffer};
   const iree_vm_signature_type_t generate_arguments[] = {
@@ -784,7 +806,8 @@ static iree_status_t loom_serve_speech_create_control(
       device_buffer, device_buffer, device_buffer};
   const iree_vm_signature_type_t complete_arguments[] = {buffer, buffer, buffer,
                                                          i64, buffer};
-  const iree_vm_signature_type_t complete_results[] = {i64, i64, i64, i32};
+  const iree_vm_signature_type_t complete_results[] = {i64, i64, i64,
+                                                       i32, i64, i64};
   const loom_runtime_program_binding_t bindings[] = {
       {IREE_SVL("prepare_request"),
        request_abi >= LOOM_SERVE_SPEECH_REQUEST_ABI_ORDERED
@@ -798,8 +821,8 @@ static iree_status_t loom_serve_speech_create_control(
                                                                : 2u},
        &model->control.request.prepare},
       {IREE_SVL("prepare_work"),
-       {state_pair, IREE_ARRAYSIZE(state_pair)},
-       {work_results, IREE_ARRAYSIZE(work_results)},
+       {work_arguments, model->version >= 5 ? 3u : 2u},
+       {work_results, model->version >= 5 ? 5u : 3u},
        &model->control.prepare_work},
       {IREE_SVL("prepare_batch"),
        {batch_arguments, IREE_ARRAYSIZE(batch_arguments)},
@@ -811,7 +834,7 @@ static iree_status_t loom_serve_speech_create_control(
        &model->control.generate},
       {IREE_SVL("complete"),
        {complete_arguments, IREE_ARRAYSIZE(complete_arguments)},
-       {complete_results, IREE_ARRAYSIZE(complete_results)},
+       {complete_results, model->version >= 5 ? 6u : 4u},
        &model->control.complete},
       {IREE_SVL("prepare_voice"),
        {model->version >= 3 ? voice_arguments : legacy_voice_arguments, 5},
@@ -830,7 +853,7 @@ static iree_status_t loom_serve_speech_create_control(
       model->control.program,
       5 + (model->voice_audio_capacity ? (model->version >= 3 ? 3 : 1) : 0),
       bindings));
-  if (model->take_capacity) {
+  if (model->take_byte_limit) {
     const loom_runtime_program_binding_t take = {
         IREE_SVL("take"),
         {state_pair, IREE_ARRAYSIZE(state_pair)},
@@ -985,7 +1008,7 @@ static iree_status_t loom_serve_speech_model_link(
       &model->state, model->owner, model->pool, model->execution,
       model->request_capacity, model->input_capacity, model->stream_capacity,
       model->conditioning_capacity, LOOM_SERVE_SPEECH_BUFFER_ALIGNMENT,
-      model->variable_capacity, model->checkpoints.arena));
+      model->variable_capacity, model->plane_count, model->checkpoints.arena));
   IREE_RETURN_IF_ERROR(iree_allocator_malloc_array(
       host_allocator, model->request_capacity,
       sizeof(*model->batch.invocations), (void**)&model->batch.invocations));
@@ -1091,7 +1114,7 @@ static iree_status_t loom_serve_speech_load_prepare(
       roots[root_count++] = IREE_SV("publish_voice");
     }
   }
-  if (model->take_capacity) {
+  if (model->take_byte_limit) {
     roots[root_count++] = IREE_SV("take");
   }
   iree_status_t status = loom_runtime_program_compile_service_cached(
@@ -1357,7 +1380,8 @@ static iree_status_t loom_serve_speech_invocation_create(
     loom_serve_speech_model_t* model, iree_host_size_t row_index,
     iree_vm_buffer_t* state, iree_vm_buffer_t* payload, void** out_invocation) {
   if (!state || !payload ||
-      iree_vm_buffer_length(payload) > model->input_capacity) {
+      (model->version < 5 &&
+       iree_vm_buffer_length(payload) > model->input_capacity)) {
     return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
                             "source request exceeds declared speech storage");
   }
@@ -1392,8 +1416,12 @@ static iree_status_t loom_serve_speech_generator_prepare(
   IREE_RETURN_IF_ERROR(loom_serve_speech_request_program_prepare(
       &model->control.request, request, voices, model->host_allocator, &state,
       &payload, &speaker, &variable_length));
-  iree_status_t status = loom_serve_speech_invocation_create(
-      model, row_index, state, payload, out_invocation);
+  iree_status_t status =
+      variable_length % model->plane_count
+          ? iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                             "initial speech state contains partial planes")
+          : loom_serve_speech_invocation_create(model, row_index, state,
+                                                payload, out_invocation);
   if (iree_status_is_ok(status)) {
     loom_serve_speech_invocation_t* invocation = *out_invocation;
     invocation->variable_length = variable_length;
@@ -1416,7 +1444,7 @@ static iree_status_t loom_serve_speech_generator_prepare_voice(
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "voice transcripts require speech ABI 3");
   }
-  if (return_take && !model->take_capacity) {
+  if (return_take && !model->take_byte_limit) {
     return iree_make_status(
         IREE_STATUS_INVALID_ARGUMENT,
         "this speech model does not support portable takes");
@@ -1426,8 +1454,9 @@ static iree_status_t loom_serve_speech_generator_prepare_voice(
   iree_vm_buffer_t* payload = NULL;
   IREE_RETURN_IF_ERROR(loom_serve_speech_speaker_prepare(
       &model->control.speakers, model->version, voice_index, audio,
-      model->voice_audio_capacity, transcript, model->host_allocator, &speaker,
-      &state, &payload));
+      model->voice_audio_capacity,
+      model->version >= 5 ? model->format.sample_rate : 0, transcript,
+      model->host_allocator, &speaker, &state, &payload));
   iree_status_t status = loom_serve_speech_invocation_create(
       model, row_index, state, payload, out_invocation);
   iree_vm_buffer_release(state);
@@ -1497,14 +1526,14 @@ static iree_status_t loom_serve_speech_generator_admit(
   if (*out_admission != LOOM_RUNTIME_RESIDENCY_ADMISSION_ACQUIRED) {
     return iree_ok_status();
   }
-  iree_const_byte_span_t payload;
-  IREE_RETURN_IF_ERROR(iree_vm_buffer_map_read(
-      invocation->payload, 0, iree_vm_buffer_length(invocation->payload),
-      &payload));
   iree_hal_transfer_operation_t uploads[2];
   iree_hal_transfer_region_t uploads_regions[IREE_ARRAYSIZE(uploads)];
   iree_host_size_t upload_count = 0;
-  if (payload.data_length) {
+  if (model->version < 5 && iree_vm_buffer_length(invocation->payload)) {
+    iree_const_byte_span_t payload;
+    IREE_RETURN_IF_ERROR(iree_vm_buffer_map_read(
+        invocation->payload, 0, iree_vm_buffer_length(invocation->payload),
+        &payload));
     uploads_regions[upload_count] = (iree_hal_transfer_region_t){
         .row_length = payload.data_length, .row_count = 1, .slice_count = 1};
     uploads[upload_count] = (iree_hal_transfer_operation_t){
@@ -1570,12 +1599,15 @@ static iree_status_t loom_serve_speech_generator_prepare_work(
       iree_vm_buffer_variant_from_ptr_borrowed(&model->control.vm_types,
                                                model->control.state),
       iree_vm_buffer_variant_from_ptr_borrowed(&model->control.vm_types,
-                                               invocation->state)};
-  iree_vm_variant_t results[3] = {0};
+                                               invocation->state),
+      iree_vm_buffer_variant_from_ptr_borrowed(&model->control.vm_types,
+                                               invocation->payload)};
+  iree_vm_variant_t results[5] = {0};
   iree_status_t status = iree_vm_invoke(
       loom_runtime_program_invocation(model->control.program),
-      model->control.prepare_work, iree_vm_variant_span_from_array(arguments),
-      iree_vm_variant_span_from_array(results));
+      model->control.prepare_work,
+      (iree_vm_variant_span_t){arguments, model->version >= 5 ? 3u : 2u},
+      (iree_vm_variant_span_t){results, model->version >= 5 ? 5u : 3u});
   iree_vm_buffer_t* work = NULL;
   int64_t units = 0;
   int64_t tag = 0;
@@ -1588,6 +1620,27 @@ static iree_status_t loom_serve_speech_generator_prepare_work(
   }
   if (iree_status_is_ok(status)) {
     status = iree_vm_i64_from_variant(results[2], &tag);
+  }
+  if (iree_status_is_ok(status) && model->version >= 5) {
+    iree_vm_buffer_t* state = NULL;
+    int64_t length = 0;
+    status = iree_vm_buffer_ptr_from_variant_borrowed(&model->control.vm_types,
+                                                      results[3], &state);
+    if (iree_status_is_ok(status)) {
+      status = iree_vm_i64_from_variant(results[4], &length);
+    }
+    if (iree_status_is_ok(status) &&
+        (!state || length < 0 || (uint64_t)length > model->variable_capacity ||
+         (uint64_t)length % model->plane_count)) {
+      status = iree_make_status(IREE_STATUS_OUT_OF_RANGE,
+                                "speech work exceeds declared variable state");
+    }
+    if (iree_status_is_ok(status)) {
+      iree_vm_buffer_retain(state);
+      iree_vm_buffer_release(invocation->state);
+      invocation->state = state;
+      invocation->variable_length = (iree_device_size_t)length;
+    }
   }
   if (iree_status_is_ok(status) &&
       (!work || iree_vm_buffer_length(work) > model->batch_input_capacity ||
@@ -1608,6 +1661,7 @@ static iree_status_t loom_serve_speech_generator_prepare_work(
 
 static void loom_serve_speech_generator_release_batch(void* self) {
   loom_serve_speech_model_t* model = self;
+  loom_runtime_rows_discard_plan(&model->state);
   iree_vm_buffer_release(model->batch.payload);
   model->batch.payload = NULL;
   iree_vm_buffer_release(model->batch.plan);
@@ -1627,7 +1681,12 @@ static iree_status_t loom_serve_speech_generator_prepare_batch(
           "source speech work exceeds batch packet capacity");
     }
     length += size;
+    if (model->version >= 5) {
+      loom_runtime_rows_request_length(&model->state, invocation->row_index,
+                                       invocation->variable_length);
+    }
   }
+  const loom_runtime_row_span_t* spans = loom_runtime_rows_plan(&model->state);
   const iree_host_size_t member_bytes = model->version >= 4 ? 40 : 24;
   iree_vm_buffer_t* ranges = NULL;
   iree_vm_buffer_t* packed = NULL;
@@ -1658,12 +1717,14 @@ static iree_status_t loom_serve_speech_generator_prepare_batch(
                                   work.data_length);
       if (model->version >= 4) {
         const loom_runtime_row_span_t span =
-            model->state.spans ? model->state.spans[invocation->row_index]
-                               : (loom_runtime_row_span_t){0};
+            spans ? spans[invocation->row_index] : (loom_runtime_row_span_t){0};
         iree_unaligned_store_le_u64(records.data + i * member_bytes + 24,
                                     span.offset);
-        iree_unaligned_store_le_u64(records.data + i * member_bytes + 32,
-                                    span.length);
+        iree_unaligned_store_le_u64(
+            records.data + i * member_bytes + 32,
+            model->version >= 5 && model->state.pool && model->plane_count > 1
+                ? model->state.span_stride
+                : span.length);
       }
       memcpy(bytes.data + offset, work.data, work.data_length);
       offset += work.data_length;
@@ -1713,9 +1774,15 @@ static iree_status_t loom_serve_speech_generator_prepare_batch(
 }
 
 static iree_status_t loom_serve_speech_generator_submit(
-    void* self, loom_runtime_execution_frontier_t* out_frontier) {
+    void* self, loom_runtime_memory_admission_t* out_admission,
+    loom_runtime_execution_frontier_t* out_frontier) {
   *out_frontier = (loom_runtime_execution_frontier_t){0};
   loom_serve_speech_model_t* model = self;
+  IREE_RETURN_IF_ERROR(
+      loom_runtime_rows_try_grow(&model->state, out_admission));
+  if (*out_admission != LOOM_RUNTIME_MEMORY_ADMISSION_AVAILABLE) {
+    return iree_ok_status();
+  }
   iree_const_byte_span_t payload;
   IREE_RETURN_IF_ERROR(iree_vm_buffer_map_read(
       model->batch.payload, 0, iree_vm_buffer_length(model->batch.payload),
@@ -1820,7 +1887,7 @@ static iree_status_t loom_serve_speech_export_take(
   IREE_RETURN_IF_ERROR(status);
   const iree_host_size_t size =
       invocation->take ? iree_vm_buffer_length(invocation->take) : 0;
-  if (!size || size > model->take_capacity) {
+  if (!size || size > model->take_byte_limit) {
     return iree_make_status(
         IREE_STATUS_OUT_OF_RANGE,
         "source returned a take outside its declared capacity");
@@ -1833,6 +1900,9 @@ static iree_status_t loom_serve_speech_generator_collect(
     loom_serve_speech_block_t* out_block) {
   *out_block = (loom_serve_speech_block_t){0};
   loom_serve_speech_model_t* model = self;
+  if (ordinal == 0 && model->state.backing.operation) {
+    loom_runtime_rows_complete_backing(&model->state);
+  }
   loom_serve_speech_invocation_t* invocation =
       model->batch.invocations[ordinal];
   iree_vm_variant_t arguments[] = {
@@ -1845,11 +1915,11 @@ static iree_status_t loom_serve_speech_generator_collect(
       iree_vm_variant_from_i64((int64_t)ordinal),
       iree_vm_buffer_variant_from_ptr_borrowed(&model->control.vm_types,
                                                model->control.feedback)};
-  iree_vm_variant_t results[4] = {0};
+  iree_vm_variant_t results[6] = {0};
   iree_status_t status = iree_vm_invoke(
       loom_runtime_program_invocation(model->control.program),
       model->control.complete, iree_vm_variant_span_from_array(arguments),
-      iree_vm_variant_span_from_array(results));
+      (iree_vm_variant_span_t){results, model->version >= 5 ? 6u : 4u});
   int64_t values[3] = {0};
   for (iree_host_size_t i = 0;
        i < IREE_ARRAYSIZE(values) && iree_status_is_ok(status); ++i) {
@@ -1858,6 +1928,21 @@ static iree_status_t loom_serve_speech_generator_collect(
   int32_t complete = 0;
   if (iree_status_is_ok(status)) {
     status = iree_vm_i32_from_variant(results[3], &complete);
+  }
+  int64_t prompt = 0, generated = 0;
+  if (iree_status_is_ok(status) && complete && model->version >= 5) {
+    status = iree_vm_i64_from_variant(results[4], &prompt);
+    if (iree_status_is_ok(status)) {
+      status = iree_vm_i64_from_variant(results[5], &generated);
+    }
+    if (iree_status_is_ok(status) &&
+        (prompt < 0 || generated < 0 ||
+         (uint64_t)prompt > model->context_capacity ||
+         (uint64_t)generated > model->context_capacity - (uint64_t)prompt)) {
+      status = iree_make_status(
+          IREE_STATUS_OUT_OF_RANGE,
+          "speech completion usage exceeds configured context");
+    }
   }
   const uint64_t frame_bytes =
       (uint64_t)model->format.channels *
@@ -1868,7 +1953,8 @@ static iree_status_t loom_serve_speech_generator_collect(
        values[2] < 0 || (uint64_t)values[2] > model->block_capacity ||
        (uint64_t)values[2] >
            (model->output.data_length - (uint64_t)values[1]) / frame_bytes ||
-       values[2] > INT64_MAX - values[0] || (complete != 0 && complete != 1))) {
+       values[2] > INT64_MAX - values[0] ||
+       (complete < 0 || complete > (model->version >= 5 ? 2 : 1)))) {
     status = iree_make_status(IREE_STATUS_OUT_OF_RANGE,
                               "source waveform range or position is invalid");
   }
@@ -1890,10 +1976,15 @@ static iree_status_t loom_serve_speech_generator_collect(
         .samples = iree_make_const_byte_span(
             model->output.data + values[1],
             (iree_host_size_t)values[2] * frame_bytes),
+        .context_capacity =
+            complete && model->version >= 5 ? model->context_capacity : 0,
+        .prompt_positions = (uint64_t)prompt,
+        .generated_positions = (uint64_t)generated,
+        .context_exhausted = complete == 2,
         .complete = complete != 0};
     invocation->frame_position += (uint64_t)values[2];
     invocation->completed = complete != 0;
-    if (complete && invocation->return_take) {
+    if (complete == 1 && invocation->return_take) {
       status =
           loom_serve_speech_export_take(model, invocation, &out_block->take);
     }
@@ -1932,7 +2023,7 @@ loom_serve_speech_generator_t loom_serve_speech_model_generator(
       .self = model,
       .format = model->format,
       .block_capacity = model->block_capacity,
-      .take_capacity = model->take_capacity,
+      .portable_takes = model->take_byte_limit != 0,
       .context_capacity = model->context_capacity,
       .request_capacity = model->request_capacity,
       .batch_units = model->batch_units,

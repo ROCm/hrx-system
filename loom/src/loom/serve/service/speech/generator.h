@@ -51,6 +51,14 @@ typedef struct loom_serve_speech_block_t {
   // Portable model-owned artifact on requested successful completion. Its
   // bytes are borrowed through encode, under the same ownership as samples.
   iree_const_byte_span_t take;
+  // Configured sequence length when source reports final usage.
+  uint64_t context_capacity;
+  // Input sequence positions consumed by text, registrations, and history.
+  uint64_t prompt_positions;
+  // Generated model positions, independent of output playback speed.
+  uint64_t generated_positions;
+  // The deployment context stopped synthesis before the model emitted EOS.
+  bool context_exhausted;
   // The source has no more waveform output after this block.
   bool complete;
 } loom_serve_speech_block_t;
@@ -78,8 +86,8 @@ typedef struct loom_serve_speech_generator_t {
   loom_serve_speech_format_t format;
   // Maximum live waveform frames in one block, bounding encoder storage.
   iree_host_size_t block_capacity;
-  // Maximum portable take bytes per request, zero when replay is unavailable.
-  iree_host_size_t take_capacity;
+  // The model accepts and returns portable takes.
+  bool portable_takes;
   // Number of stable resident rows, independent of executable batch shapes.
   iree_host_size_t request_capacity;
   // Configured sequence positions per request, zero for an unreported window.
@@ -140,8 +148,11 @@ typedef struct loom_serve_speech_generator_t {
   iree_status_t (*prepare_batch)(void* self, iree_host_size_t count,
                                  void* const* invocations);
   // Queues the prepared numerical batch once. Returned frontiers and all
-  // selected requests remain retained through actual retirement.
+  // selected requests remain retained through actual retirement. If added live
+  // state cannot be backed, no numerical work is accepted: DEFERRED awaits
+  // pool progress and CAPACITY permits a smaller cohort or request failure.
   iree_status_t (*submit)(void* self,
+                          loom_runtime_memory_admission_t* out_admission,
                           loom_runtime_execution_frontier_t* out_frontier);
   // CPU-only interpretation of successfully retired feedback. Checks external
   // source metadata once, then returns a trusted block. The view remains live

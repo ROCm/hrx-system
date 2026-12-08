@@ -101,14 +101,15 @@ typedef enum loom_serve_speech_phase_e {
   SPEECH_PHASE_PREPARING,
   SPEECH_PHASE_RESERVING,
   SPEECH_PHASE_PREPARING_BATCH,
+  SPEECH_PHASE_BACKING_BATCH,
   SPEECH_PHASE_GENERATING,
   SPEECH_PHASE_ENCODING,
   SPEECH_PHASE_RELEASING,
 } loom_serve_speech_phase_t;
 
 static const char* const speech_phases[] = {
-    "idle",       "preparing", "reserving", "preparing_batch",
-    "generating", "encoding",  "releasing"};
+    "idle",          "preparing",  "reserving", "preparing_batch",
+    "backing_batch", "generating", "encoding",  "releasing"};
 
 enum { SPEECH_EVENT_CPU = 1u << 0, SPEECH_EVENT_DEVICE = 1u << 1 };
 
@@ -607,6 +608,62 @@ static void loom_serve_speech_prepared(loom_serve_speech_service_t* service,
   *progress = true;
 }
 
+// A prepared cohort owns no submission yet. A pending map in another
+// service wakes the router when it retires. A capacity denial can be split
+// without touching numerical cursors or the live device directory.
+static void loom_serve_speech_submit_prepared(
+    loom_serve_speech_service_t* service, bool* progress) {
+  bool cancelled = service->stopping;
+  for (iree_host_size_t i = 0; i < service->batch.count; ++i) {
+    cancelled |= service->batch.rows[i]->cancelled;
+  }
+  if (cancelled) {
+    service->generator.release_batch(service->generator.self);
+    service->batch.count = 0;
+    service->phase = SPEECH_PHASE_IDLE;
+    *progress = true;
+    return;
+  }
+  loom_runtime_memory_admission_t admission;
+  loom_runtime_execution_frontier_t frontier;
+  service->status =
+      service->generator.submit(service->generator.self, &admission, &frontier);
+  if (!iree_status_is_ok(service->status)) {
+    service->phase = SPEECH_PHASE_IDLE;
+    return;
+  }
+  if (admission == LOOM_RUNTIME_MEMORY_ADMISSION_DEFERRED) {
+    return;
+  }
+  *progress = true;
+  if (admission == LOOM_RUNTIME_MEMORY_ADMISSION_CAPACITY) {
+    service->generator.release_batch(service->generator.self);
+    if (service->batch.count > 1) {
+      service->batch.count = (service->batch.count + 1) / 2;
+      loom_serve_speech_schedule_cpu(service, SPEECH_PHASE_PREPARING_BATCH);
+    } else {
+      loom_serve_speech_row_t* row = service->batch.rows[0];
+      row->status = iree_make_status(
+          IREE_STATUS_RESOURCE_EXHAUSTED,
+          "available device memory cannot hold the next speech step");
+      row->outcome = LOOM_SERVICE_TELEMETRY_FAILED;
+      row->phase = SPEECH_ROW_COMPLETE;
+      service->batch.count = 0;
+      service->phase = SPEECH_PHASE_IDLE;
+    }
+    return;
+  }
+  for (iree_host_size_t i = 0; i < service->batch.count; ++i) {
+    service->batch.rows[i]->phase = SPEECH_ROW_EXECUTING;
+  }
+  service->cursor =
+      (service->batch.rows[0]->index + 1) % service->generator.request_capacity;
+  service->device.frontier = frontier;
+  loom_serve_speech_batch_event(service, &LOOM_SERVICE_TELEMETRY_BATCH_SUBMIT,
+                                service->telemetry.counters.batches + 1);
+  service->status = loom_serve_speech_wait(service, SPEECH_PHASE_GENERATING);
+}
+
 static void loom_serve_speech_collect(loom_serve_speech_service_t* service,
                                       bool* progress) {
   iree_slim_mutex_lock(&service->events.mutex);
@@ -678,31 +735,7 @@ static void loom_serve_speech_collect(loom_serve_speech_service_t* service,
                                   service->telemetry.counters.batches);
     loom_serve_speech_schedule_cpu(service, SPEECH_PHASE_ENCODING);
   } else if (phase == SPEECH_PHASE_PREPARING_BATCH) {
-    bool cancelled = service->stopping;
-    for (iree_host_size_t i = 0; i < service->batch.count; ++i) {
-      const loom_serve_speech_consumer_t consumer =
-          service->batch.rows[i]->consumer;
-      cancelled |= !consumer.is_open(consumer.self);
-    }
-    if (cancelled) {
-      service->generator.release_batch(service->generator.self);
-      service->batch.count = 0;
-    } else {
-      for (iree_host_size_t i = 0; i < service->batch.count; ++i) {
-        service->batch.rows[i]->phase = SPEECH_ROW_EXECUTING;
-      }
-      service->cursor = (service->batch.rows[0]->index + 1) %
-                        service->generator.request_capacity;
-      service->status = service->generator.submit(service->generator.self,
-                                                  &service->device.frontier);
-      if (iree_status_is_ok(service->status)) {
-        loom_serve_speech_batch_event(service,
-                                      &LOOM_SERVICE_TELEMETRY_BATCH_SUBMIT,
-                                      service->telemetry.counters.batches + 1);
-        service->status =
-            loom_serve_speech_wait(service, SPEECH_PHASE_GENERATING);
-      }
-    }
+    service->phase = SPEECH_PHASE_BACKING_BATCH;
   } else if (phase == SPEECH_PHASE_ENCODING) {
     service->generator.release_batch(service->generator.self);
     for (iree_host_size_t i = 0; i < service->batch.count; ++i) {
@@ -832,7 +865,7 @@ static iree_status_t loom_serve_speech_validate_request(
         "this speech model accepts one voice per request; received %zu",
         request->voices.count);
   }
-  if (!service->generator.take_capacity &&
+  if (!service->generator.portable_takes &&
       (request->return_take || iree_string_builder_size(&request->references) ||
        iree_string_builder_size(&request->history))) {
     return iree_make_status(
@@ -1335,6 +1368,10 @@ static iree_status_t loom_serve_speech_advance(
   }
   loom_serve_speech_prune(service, out_progress);
   loom_serve_speech_collect(service, out_progress);
+  if (service->phase == SPEECH_PHASE_BACKING_BATCH &&
+      iree_status_is_ok(service->status)) {
+    loom_serve_speech_submit_prepared(service, out_progress);
+  }
   if (!iree_status_is_ok(service->status)) {
     loom_serve_speech_stop(service);
     *out_progress = true;

@@ -16,14 +16,16 @@ static void loom_serve_speech_recording_release(void* self,
 iree_status_t loom_serve_speech_speaker_prepare(
     const loom_serve_speech_speaker_program_t* program, uint32_t version,
     iree_host_size_t ordinal, const loom_serve_audio_source_t* audio,
-    iree_host_size_t audio_capacity, iree_string_view_t transcript,
-    iree_allocator_t allocator, loom_serve_speech_speaker_t** out_speaker,
-    iree_vm_buffer_t** out_state, iree_vm_buffer_t** out_payload) {
+    iree_host_size_t audio_capacity, uint32_t native_rate,
+    iree_string_view_t transcript, iree_allocator_t allocator,
+    loom_serve_speech_speaker_t** out_speaker, iree_vm_buffer_t** out_state,
+    iree_vm_buffer_t** out_payload) {
   *out_speaker = NULL;
   *out_state = *out_payload = NULL;
   loom_serve_audio_recording_t* recording = NULL;
   IREE_RETURN_IF_ERROR(loom_serve_audio_recording_allocate(
-      audio, audio_capacity, allocator, &recording));
+      audio, (loom_serve_audio_recording_limit_t){audio_capacity, native_rate},
+      allocator, &recording));
   const loom_serve_audio_source_t decoded =
       loom_serve_audio_recording_source(recording);
   iree_vm_buffer_t* samples = NULL;

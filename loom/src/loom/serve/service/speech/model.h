@@ -171,9 +171,26 @@ iree_status_t loom_serve_speech_load_free(loom_serve_speech_load_t* load);
 // Pack the origin into the work for this batch, including checkpoint transfers.
 // A fixed pool can move live spans across batches while preserving contents.
 //
-// Request payload may be empty when source carries all request inputs in its
-// host state or subsequent work. Admission uploads only nonempty payloads and
-// conditioning, while still retiring accepted residency activation.
+// Speech ABI5 adds the number of equal variable-state planes after their
+// maximum total bytes at cold prepare. Recording capacity is measured in
+// sample frames at the source's waveform rate. The portable take field is
+// 0 or 1. A captured take is sized by the performance. Input capacity may be
+// zero: the host retains the immutable request payload for prepare_work.
+// prepare_work(model, state, payload) returns (offer, units, tag, next_state,
+// required_bytes). Source may replace its host state and stage the current
+// recording slice. The numerical cursor advances only in complete. Selected
+// offers back additional bytes before their batch executes. Each plane's
+// prefix survives growth and relocation. The final directory word describes
+// total layout extent: divide it by the plane count for the plane pitch.
+// Only the requested prefix in each plane has physical backing.
+// complete adds (prompt_positions, generated_positions: i64). Completion 0
+// continues, 1 ends a complete performance, and 2 ends audio at the context
+// limit. Only completion 1 can publish a replayable take.
+//
+// With ABI1 through ABI4 the request payload may be empty when source carries
+// all request inputs in its host state or subsequent work. Admission uploads
+// only nonempty payloads and conditioning, while still retiring accepted
+// residency activation.
 //
 // prepare_work is CPU-only and does not advance request progress. Offers are
 // refreshed at a retired model cut. Equal tags and additive units fitting

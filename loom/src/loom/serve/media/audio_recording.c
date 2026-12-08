@@ -46,9 +46,10 @@ static iree_status_t loom_serve_audio_recording_decode(
           &count, &complete);
     }
     if (iree_status_is_ok(status) && count > max_frames - length) {
-      status =
-          iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                           "decoded audio exceeds the model's upload limit");
+      status = iree_make_status(
+          IREE_STATUS_INVALID_ARGUMENT,
+          "decoded recording exceeds %zu frames at %" PRIu32 " Hz", max_frames,
+          recording->source.sample_rate);
     }
     if (iree_status_is_ok(status)) {
       length += count;
@@ -61,8 +62,8 @@ static iree_status_t loom_serve_audio_recording_decode(
 }
 
 iree_status_t loom_serve_audio_recording_allocate(
-    const loom_serve_audio_source_t* source, iree_host_size_t max_bytes,
-    iree_allocator_t host_allocator,
+    const loom_serve_audio_source_t* source,
+    loom_serve_audio_recording_limit_t limit, iree_allocator_t host_allocator,
     loom_serve_audio_recording_t** out_recording) {
   *out_recording = NULL;
   loom_serve_audio_recording_t* recording = NULL;
@@ -85,19 +86,38 @@ iree_status_t loom_serve_audio_recording_allocate(
   }
   const uint64_t frame_bytes =
       (uint64_t)recording->source.channels * sizeof(float);
-  if (iree_status_is_ok(status) && frame_bytes > max_bytes) {
-    status =
-        iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                         "one audio frame exceeds the model's upload limit");
+  iree_host_size_t max_frames = 0;
+  if (iree_status_is_ok(status)) {
+    if (limit.sample_rate) {
+      // floor(capacity * input_rate / native_rate) is the exact inverse of
+      // ceil(input_frames * native_rate / input_rate) in the model resampler.
+      uint64_t rate = recording->source.sample_rate;
+      uint64_t seconds = limit.capacity / limit.sample_rate;
+      uint64_t fraction =
+          (limit.capacity % limit.sample_rate) * rate / limit.sample_rate;
+      uint64_t addressable = SIZE_MAX / frame_bytes;
+      max_frames =
+          seconds > (addressable - iree_min(addressable, fraction)) / rate
+              ? addressable
+              : iree_min(addressable, seconds * rate + fraction);
+    } else {
+      max_frames = iree_min(limit.capacity, SIZE_MAX) / frame_bytes;
+    }
+    if (!max_frames) {
+      status = iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                                "one input audio frame at %" PRIu32
+                                " Hz exceeds the recording budget",
+                                recording->source.sample_rate);
+    }
   }
   if (iree_status_is_ok(status) && decoder) {
-    status = loom_serve_audio_recording_decode(decoder, max_bytes / frame_bytes,
-                                               recording);
+    status = loom_serve_audio_recording_decode(decoder, max_frames, recording);
   } else if (iree_status_is_ok(status)) {
-    if (source->frame_count > max_bytes / frame_bytes) {
-      status =
-          iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                           "decoded audio exceeds the model's upload limit");
+    if (source->frame_count > max_frames) {
+      status = iree_make_status(
+          IREE_STATUS_INVALID_ARGUMENT,
+          "decoded recording exceeds %zu frames at %" PRIu32 " Hz", max_frames,
+          recording->source.sample_rate);
     } else {
       float* samples = NULL;
       const iree_host_size_t length = source->frame_count * frame_bytes;

@@ -228,7 +228,7 @@ class ServiceCardResolutionTest
   int LatestServiceVersion() const {
     const std::string kind = GetParam();
     if (kind == "speech") {
-      return 4;
+      return 5;
     }
     return kind == "text" || kind == "sequence" ? 2 : 1;
   }

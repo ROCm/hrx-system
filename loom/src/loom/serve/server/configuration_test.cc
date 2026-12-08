@@ -145,7 +145,7 @@ INSTANTIATE_TEST_SUITE_P(NativeServices, CardConfigurationTest,
                                            ServiceVersions{"image", 1, 1},
                                            ServiceVersions{"embedding", 1, 1},
                                            ServiceVersions{"decision", 1, 1},
-                                           ServiceVersions{"speech", 1, 4},
+                                           ServiceVersions{"speech", 1, 5},
                                            ServiceVersions{"recognition", 1, 1},
                                            ServiceVersions{"activity", 1, 1}));
 
@@ -234,11 +234,11 @@ TEST_F(ConfigurationTest, OwnsAuthoredPathsAndBaseSeparately) {
 TEST_F(ConfigurationTest, SpeechContextComesFromDeployment) {
   IREE_ASSERT_OK(Load(Card("speech", 4)));
   EXPECT_EQ(model_.context_capacity, 16384u);
-  for (int version : {3, 4}) {
+  for (int version : {3, 4, 5}) {
     auto card = Card("speech", version);
     card.insert(card.find("\"pending_requests\":"),
                 "\"context_capacity\":262144,");
-    if (version == 4) {
+    if (version >= 4) {
       IREE_ASSERT_OK(Load(card));
       EXPECT_EQ(model_.context_capacity, 262144u);
     } else {

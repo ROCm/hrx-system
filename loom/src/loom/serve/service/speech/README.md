@@ -118,13 +118,12 @@ complete command and is released by the shared runner. Each request retains its
 own source state, including cache positions and RNG progression.
 
 Speech models with a sequence cache accept the same deployment
-`context_capacity` setting as text models. The source translates that limit
-into a maximum byte range at load and requests its actual bytes when it knows
-the prompt length and generation allowance. The scheduler includes each
-resident request's range in the batch directory. This lets attention, prefill,
-and voice checkpoints share one stream binding across differently sized
-requests. Elastic pools back the admitted ranges and return their mappings
-when the requests retire.
+`context_capacity` setting as text models. At preparation the source declares a maximum
+virtual extent and the number of cache planes. Each work unit specifies its required live
+bytes. The scheduler backs those prefixes for the selected requests and passes
+the current origin and plane pitch in the batch directory. Attention, prefill,
+and voice checkpoints can share one stream binding across differently sized
+requests. Mappings return to the pool when their requests retire.
 
 `prepare_work` describes the request's next operation without advancing it.
 Equal compatibility tags and additive work units within the declared batch

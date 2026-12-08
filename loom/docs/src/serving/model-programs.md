@@ -744,6 +744,10 @@ owns the exact signatures, scalar widths and buffer layouts. `prepare_batch`
 receives the prepared stage-tag catalog separately from the packed request work;
 the source chooses its numerical stage and packing representation.
 
+A sequence-aware speech package receives the deployment's `context_capacity` during cold preparation. In ABI 5 the package declares how many equal-sized planes its request cache needs. An attention model can use one plane per layer. On each `prepare_work`, it has access to the immutable host payload and reports the total live cache bytes its next operation needs. The service backs each selected request's prefixes before numerical work begins. It supplies the current origin and plane pitch on every batch, preserving cached positions if the device allocator moves the buffer.
+
+ABI 5 expresses the recording budget in sample frames at the model's native rate. Enrollment can stage a portion of the recording with each work unit. The package declares whether it supports portable takes with a boolean. Each completed take has its own actual size. The final completion distinguishes natural termination from a full context and reports prompt and generated position counts to streaming clients.
+
 Speech ABI 3 separates registered voice storage from concurrent synthesis capacity. The cold `speech_prepare_v3` result includes model-wide conditioning bytes, a decoded recording byte limit, and the largest supported portable take. A model can set each capacity to zero independently. Shared constants, such as rotary tables, start at byte zero of the conditioning binding.
 
 A final integer before the four buffers identifies the interleaved waveform encoding (1 for signed little-endian PCM16, 2 for little-endian F32). Models can quantize in their waveform kernel and send two bytes per sample through device feedback and native streams. The HTTP representation is PCM16 for either source encoding.

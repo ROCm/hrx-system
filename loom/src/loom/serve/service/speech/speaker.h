@@ -47,9 +47,10 @@ typedef struct loom_serve_speech_speaker_t {
 iree_status_t loom_serve_speech_speaker_prepare(
     const loom_serve_speech_speaker_program_t* program, uint32_t version,
     iree_host_size_t ordinal, const loom_serve_audio_source_t* audio,
-    iree_host_size_t audio_capacity, iree_string_view_t transcript,
-    iree_allocator_t allocator, loom_serve_speech_speaker_t** out_speaker,
-    iree_vm_buffer_t** out_state, iree_vm_buffer_t** out_payload);
+    iree_host_size_t audio_capacity, uint32_t native_rate,
+    iree_string_view_t transcript, iree_allocator_t allocator,
+    loom_serve_speech_speaker_t** out_speaker, iree_vm_buffer_t** out_state,
+    iree_vm_buffer_t** out_payload);
 
 // Publishes a read-only view after the encoder retires and feedback is visible.
 iree_status_t loom_serve_speech_speaker_publish(

@@ -126,7 +126,8 @@ void Exercise(const AudioInput& input) {
   loom_serve_audio_recording_t* recording = nullptr;
   if (iree_status_is_ok(status)) {
     status = loom_serve_audio_recording_allocate(
-        &source, kMaximumDecodedBytes, iree_allocator_system(), &recording);
+        &source, {kMaximumDecodedBytes, 0}, iree_allocator_system(),
+        &recording);
   }
   if (input.require_success && !iree_status_is_ok(status)) {
     IREE_CHECK_OK(status);

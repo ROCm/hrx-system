@@ -52,8 +52,8 @@ iree_status_t Read(const std::vector<uint8_t>& bytes, bool encoded,
               : IREE_SV("audio/pcm;format=f32le;rate=44100;channels=2"),
       payload, &source));
   loom_serve_audio_recording_t* recording = nullptr;
-  auto status = loom_serve_audio_recording_allocate(&source, limit, allocator,
-                                                    &recording);
+  auto status = loom_serve_audio_recording_allocate(&source, {limit, 0},
+                                                    allocator, &recording);
   output->reset(recording);
   return status;
 }
@@ -86,6 +86,43 @@ TEST(AudioRecordingTest, BoundedGrowthAndExactEofPreserveOriginalGeometry) {
             IREE_STATUS_INVALID_ARGUMENT,
             Read(wave, encoded, limit, iree_allocator_system(), &recording));
         EXPECT_EQ(recording, nullptr);
+      }
+    }
+  }
+}
+
+TEST(AudioRecordingTest, DurationBudgetUsesRatesIndependentlyOfChannelCount) {
+  // Eight samples at 16 kHz admit exactly 22 input frames at 44.1 kHz.
+  for (uint32_t channels : {1, 2}) {
+    for (size_t frames : {22, 23}) {
+      auto wave = Wave(frames, channels);
+      for (bool encoded : {false, true}) {
+        if (encoded && !LOOM_TEST_AUDIO_WAV) {
+          continue;
+        }
+        const auto type =
+            encoded ? IREE_SV("audio/wav")
+            : channels == 1
+                ? IREE_SV("audio/pcm;format=f32le;rate=44100;channels=1")
+                : IREE_SV("audio/pcm;format=f32le;rate=44100;channels=2");
+        const size_t start = encoded ? 0 : 44;
+        loom_serve_audio_source_t input;
+        IREE_ASSERT_OK(loom_serve_audio_source_parse(
+            type,
+            iree_make_const_byte_span(wave.data() + start, wave.size() - start),
+            &input));
+        loom_serve_audio_recording_t* result = nullptr;
+        auto status = loom_serve_audio_recording_allocate(
+            &input, {8, 16000}, iree_allocator_system(), &result);
+        Recording recording(result, loom_serve_audio_recording_free);
+        if (frames == 22) {
+          IREE_ASSERT_OK(status);
+          EXPECT_EQ(loom_serve_audio_recording_source(result).frame_count,
+                    frames);
+        } else {
+          IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT, status);
+          EXPECT_EQ(result, nullptr);
+        }
       }
     }
   }

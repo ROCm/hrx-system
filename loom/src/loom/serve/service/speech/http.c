@@ -144,6 +144,15 @@ static iree_status_t loom_serve_speech_http_encode_events(
         &consumer->response,
         "event: speech.audio.done\ndata: {\"frames\":%" PRIu64,
         block->position + block->frame_count));
+    if (block->context_capacity) {
+      IREE_RETURN_IF_ERROR(iree_string_builder_append_format(
+          &consumer->response,
+          ",\"finish_reason\":\"%s\",\"usage\":{\"prompt_positions\":%" PRIu64
+          ",\"generated_positions\":%" PRIu64 ",\"context_capacity\":%" PRIu64
+          "}",
+          block->context_exhausted ? "length" : "stop", block->prompt_positions,
+          block->generated_positions, block->context_capacity));
+    }
     IREE_RETURN_IF_ERROR(
         loom_serve_speech_http_append_take(block->take, &consumer->response));
     IREE_RETURN_IF_ERROR(

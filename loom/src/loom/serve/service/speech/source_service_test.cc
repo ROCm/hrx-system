@@ -354,7 +354,11 @@ class SourceSpeechServiceTest : public ::testing::TestWithParam<bool> {
     EXPECT_LE(units, generator_.batch_units);
     IREE_RETURN_IF_ERROR(generator_.prepare_batch(
         generator_.self, invocations.size(), invocations.data()));
-    return generator_.submit(generator_.self, frontier);
+    loom_runtime_memory_admission_t admission;
+    IREE_RETURN_IF_ERROR(
+        generator_.submit(generator_.self, &admission, frontier));
+    EXPECT_EQ(admission, LOOM_RUNTIME_MEMORY_ADMISSION_AVAILABLE);
+    return iree_ok_status();
   }
 
   iree_status_t Generate(void* invocation, size_t stop_frames,
@@ -556,7 +560,9 @@ TEST_P(SourceSpeechServiceTest,
     loom_serve_speech_work_t work;
     IREE_ASSERT_OK(cold.prepare_work(cold.self, invocation, &work));
     IREE_ASSERT_OK(cold.prepare_batch(cold.self, 1, &invocation));
-    IREE_ASSERT_OK(cold.submit(cold.self, &frontier));
+    loom_runtime_memory_admission_t backing;
+    IREE_ASSERT_OK(cold.submit(cold.self, &backing, &frontier));
+    ASSERT_EQ(backing, LOOM_RUNTIME_MEMORY_ADMISSION_AVAILABLE);
     IREE_ASSERT_OK(Wait(frontier));
     loom_serve_speech_block_t block;
     IREE_ASSERT_OK(cold.collect(cold.self, 0, &block));
@@ -1488,7 +1494,7 @@ class SourceOrderedVoiceServiceTest : public SourceVoiceServiceTest {
     ASSERT_NO_FATAL_FAILURE(SourceSpeechServiceTest::SetUp());
     ASSERT_NO_FATAL_FAILURE(StartVoices("take_card.json", IREE_SV("waveform")));
     ASSERT_TRUE(generator_.ordered_voices);
-    ASSERT_EQ(generator_.take_capacity, 0u);
+    ASSERT_FALSE(generator_.portable_takes);
   }
 
   iree_status_t OpenDialogue(SpeechStream* result) {

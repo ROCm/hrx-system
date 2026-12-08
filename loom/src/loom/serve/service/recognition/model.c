@@ -831,7 +831,7 @@ static iree_status_t loom_serve_recognition_model_link(
       &model->state, model->owner, model->pool, model->execution,
       model->request_capacity, model->input_capacity, model->stream_capacity,
       model->conditioning_capacity, LOOM_SERVE_RECOGNITION_BUFFER_ALIGNMENT, 0,
-      NULL));
+      1, NULL));
   IREE_RETURN_IF_ERROR(iree_allocator_malloc_array(
       host_allocator, model->request_capacity,
       sizeof(*model->batch.invocations), (void**)&model->batch.invocations));

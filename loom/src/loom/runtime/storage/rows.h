@@ -28,7 +28,7 @@ enum {
 typedef struct loom_runtime_row_span_t {
   // Byte offset from the beginning of the stream binding.
   iree_device_size_t offset;
-  // Exact byte count requested by this row.
+  // Total live capacity across equal-size planes, excluding virtual padding.
   iree_device_size_t length;
 } loom_runtime_row_span_t;
 
@@ -63,12 +63,25 @@ typedef struct loom_runtime_rows_t {
   // Variable-size stream spans indexed by resident row; absent for fixed
   // layouts.
   loom_runtime_row_span_t* spans;
+  // Proposed directory for one not-yet-submitted batch. Current spans stay
+  // authoritative until its backing changes have been submitted successfully.
+  loom_runtime_row_span_t* next_spans;
+  // Sparse mapping ranges for a batch growing several rows together.
+  loom_runtime_memory_range_t* growth_ranges;
+  // Largest variable byte count permitted in a row.
+  iree_device_size_t variable_capacity;
+  // A selected batch has at least one span that needs to grow.
+  bool has_growth;
   // Aligned end of all fixed rows and first possible variable byte.
   iree_device_size_t span_origin;
   // Distance between independent virtual row spans on sparse devices.
   iree_device_size_t span_stride;
   // Alignment of spans on fixed devices and of the stream allocation.
   iree_device_size_t alignment;
+  // Equally sized, independently backed planes in a variable span.
+  iree_host_size_t plane_count;
+  // Byte distance between sparse plane bases, including mapping alignment.
+  iree_device_size_t plane_stride;
   // Borrowed allocator for demand-sized roots on fixed devices.
   iree_hal_pool_t* fixed_pool;
   // Canonical row reservations, retained until release_row. The bit domain is
@@ -80,22 +93,23 @@ void loom_runtime_rows_initialize(iree_allocator_t host_allocator,
                                   loom_runtime_rows_t* out_state);
 
 // Geometry is validated by the source-loading boundary. Input and stream
-// strides are positive alignment multiples; row_count * stride fits the device
-// address domain.
-// variable_capacity bounds each row's additional stream bytes. Elastic pools
-// reserve addresses up front and back the admitted lengths. Fixed pools pack
-// live spans after the fixed rows when the next admission requires more space.
-// A conditioning arena supplies one indexed binding for immutable model bytes
-// at offset zero and independently backed checkpoints. When supplied, it is
-// newly created, outlives state, and is detached after device retirement.
-// The execution device and explicitly selected pool outlive state. On failure,
-// state owns partial construction and remains safe to retire and deinitialize.
+// strides are alignment multiples; a zero input stride stages input in offers;
+// row_count * stride fits the device address domain. variable_capacity bounds
+// each row's additional stream bytes. Elastic pools reserve a stable address
+// per plane and back only its live prefix. Fixed pools pack live spans after
+// the fixed rows when the next admission requires more space. A conditioning
+// arena supplies one indexed binding for immutable model bytes at offset zero
+// and independently backed checkpoints. When supplied, it is newly created,
+// outlives state, and is detached after device retirement. The execution device
+// and explicitly selected pool outlive state. On failure, state owns partial
+// construction and remains safe to retire and deinitialize.
 iree_status_t loom_runtime_rows_allocate(
     loom_runtime_rows_t* state, loom_runtime_device_t* device,
     loom_runtime_pool_t* pool, loom_runtime_execution_t* execution,
     iree_host_size_t row_count, iree_device_size_t input_stride,
     iree_device_size_t stream_stride, iree_device_size_t conditioning_length,
     iree_device_size_t alignment, iree_device_size_t variable_capacity,
+    iree_host_size_t plane_count,
     loom_runtime_memory_arena_t* conditioning_arena);
 
 // Borrows the current whole-arena root. On fixed pools, admission can replace
@@ -117,6 +131,29 @@ iree_status_t loom_runtime_rows_try_reserve(
     iree_device_size_t variable_length, loom_runtime_residency_t* residency,
     loom_runtime_virtual_buffer_t* checkpoint,
     loom_runtime_residency_admission_t* out_admission);
+
+// Plans a larger live prefix for an already admitted row at a retired model
+// cut. The caller validates length against the model's variable capacity.
+// Existing contents survive growth. A batch can plan several rows together.
+void loom_runtime_rows_request_length(loom_runtime_rows_t* state,
+                                      iree_host_size_t row,
+                                      iree_device_size_t length);
+
+// Finishes layout for the proposed batch and returns its borrowed directory.
+// The caller can discard an unsubmitted plan without issuing any device work.
+const loom_runtime_row_span_t* loom_runtime_rows_plan(
+    loom_runtime_rows_t* state);
+
+// Cancels the proposed directory before submission. Live mappings and data
+// remain intact.
+void loom_runtime_rows_discard_plan(loom_runtime_rows_t* state);
+
+// Submits the planned growth on the model timeline before the numerical work.
+// The caller joins complete_backing after that batch's frontier is ready.
+// DEFERRED preserves the plan until the pool publishes progress. CAPACITY
+// leaves current contents intact so the caller can select a smaller batch.
+iree_status_t loom_runtime_rows_try_grow(
+    loom_runtime_rows_t* state, loom_runtime_memory_admission_t* out_admission);
 
 // Joins a native backing change after successful model readiness, or a no-op.
 void loom_runtime_rows_complete_backing(loom_runtime_rows_t* state);
