@@ -761,6 +761,15 @@ TEST(VecStreamTest, MoveContentsTransfersBlocksWithoutCopying) {
   iree_const_byte_span_t contiguous_span = iree_const_byte_span_empty();
   EXPECT_FALSE(
       iree_byte_sequence_try_get_contiguous_span(sequence, &contiguous_span));
+  ASSERT_GT(source_segments.front().data_length, 2u);
+  EXPECT_TRUE(iree_byte_sequence_try_get_contiguous_range(sequence, 1, 2,
+                                                          &contiguous_span));
+  EXPECT_EQ(contiguous_span.data, source_segments.front().data + 1);
+  EXPECT_EQ(contiguous_span.data_length, 2u);
+  EXPECT_FALSE(iree_byte_sequence_try_get_contiguous_range(
+      sequence, source_segments.front().data_length - 1, 2, &contiguous_span));
+  EXPECT_EQ(contiguous_span.data, nullptr);
+  EXPECT_EQ(contiguous_span.data_length, 0u);
 
   stream.reset();
   segment_comparison_state_t comparison_state = {

@@ -49,7 +49,7 @@ iree_status_t EnumerateFailingSource(
 }
 
 const iree_byte_sequence_vtable_t kFailingSourceVtable = {
-    DestroyFailingSource, EnumerateFailingSource, nullptr};
+    DestroyFailingSource, EnumerateFailingSource, nullptr, nullptr};
 
 class XdnaExecutableTest : public ::testing::Test {
  protected:

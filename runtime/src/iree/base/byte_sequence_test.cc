@@ -72,6 +72,7 @@ static const iree_byte_sequence_vtable_t test_byte_sequence_vtable = {
     .destroy = test_byte_sequence_destroy,
     .enumerate = test_byte_sequence_enumerate,
     .try_get_contiguous_span = NULL,
+    .try_get_contiguous_range = NULL,
 };
 
 static void test_byte_sequence_initialize(
@@ -123,6 +124,18 @@ TEST(ByteSequenceTest, OwnedSpanMovesStorage) {
       iree_byte_sequence_try_get_contiguous_span(sequence, &contiguous_span));
   EXPECT_EQ(contiguous_span.data, source_data);
   EXPECT_EQ(contiguous_span.data_length, sizeof(expected));
+  EXPECT_TRUE(iree_byte_sequence_try_get_contiguous_range(sequence, 1, 2,
+                                                          &contiguous_span));
+  EXPECT_EQ(contiguous_span.data, source_data + 1);
+  EXPECT_EQ(contiguous_span.data_length, 2u);
+  EXPECT_TRUE(iree_byte_sequence_try_get_contiguous_range(
+      sequence, sizeof(expected), 0, &contiguous_span));
+  EXPECT_EQ(contiguous_span.data, nullptr);
+  EXPECT_EQ(contiguous_span.data_length, 0u);
+  EXPECT_FALSE(iree_byte_sequence_try_get_contiguous_range(
+      sequence, sizeof(expected), 1, &contiguous_span));
+  EXPECT_EQ(contiguous_span.data, nullptr);
+  EXPECT_EQ(contiguous_span.data_length, 0u);
   std::vector<uint8_t> actual;
   IREE_EXPECT_OK(
       iree_byte_sequence_enumerate(sequence, make_append_callback(&actual)));
@@ -462,6 +475,47 @@ TEST(ByteSequenceTest, ConcatReturnsSingleNonEmptyInputDirectly) {
   EXPECT_EQ(data_destroy_count, 1);
   iree_byte_sequence_release(&empty_sequence.base);
   EXPECT_EQ(empty_destroy_count, 1);
+}
+
+TEST(ByteSequenceTest, ConcatExposesRangesWithinOneChild) {
+  iree_byte_span_t spans[2] = {
+      iree_make_byte_span(nullptr, 3),
+      iree_make_byte_span(nullptr, 4),
+  };
+  iree_byte_sequence_t* children[2] = {};
+  for (iree_host_size_t i = 0; i < IREE_ARRAYSIZE(children); ++i) {
+    IREE_ASSERT_OK(iree_allocator_malloc_uninitialized(
+        iree_allocator_system(), spans[i].data_length,
+        reinterpret_cast<void**>(&spans[i].data)));
+    for (iree_host_size_t j = 0; j < spans[i].data_length; ++j) {
+      spans[i].data[j] = static_cast<uint8_t>(i * 10 + j);
+    }
+    IREE_ASSERT_OK(iree_byte_sequence_create_from_span_move(
+        &spans[i], iree_allocator_system(), &children[i]));
+  }
+  iree_byte_sequence_t* sequence = nullptr;
+  IREE_ASSERT_OK(iree_byte_sequence_create_concat(
+      IREE_ARRAYSIZE(children), children, iree_allocator_system(), &sequence));
+  const uint8_t* second_child_data = nullptr;
+  iree_const_byte_span_t child_span = iree_const_byte_span_empty();
+  ASSERT_TRUE(
+      iree_byte_sequence_try_get_contiguous_span(children[1], &child_span));
+  second_child_data = child_span.data;
+
+  iree_const_byte_span_t range = iree_const_byte_span_empty();
+  EXPECT_TRUE(
+      iree_byte_sequence_try_get_contiguous_range(sequence, 4, 2, &range));
+  EXPECT_EQ(range.data, second_child_data + 1);
+  EXPECT_EQ(range.data_length, 2u);
+  EXPECT_FALSE(
+      iree_byte_sequence_try_get_contiguous_range(sequence, 2, 2, &range));
+  EXPECT_EQ(range.data, nullptr);
+  EXPECT_EQ(range.data_length, 0u);
+
+  iree_byte_sequence_release(sequence);
+  for (iree_byte_sequence_t* child : children) {
+    iree_byte_sequence_release(child);
+  }
 }
 
 TEST(ByteSequenceTest, ConcatFailureDoesNotRetainInputs) {

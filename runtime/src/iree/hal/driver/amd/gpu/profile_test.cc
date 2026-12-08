@@ -270,6 +270,7 @@ struct ProfileImage {
                                                     self->bytes.size());
               return true;
             },
+        .try_get_contiguous_range = nullptr,
     };
     auto* self = new ProfileImage;
     self->destroyed = std::move(destroyed);

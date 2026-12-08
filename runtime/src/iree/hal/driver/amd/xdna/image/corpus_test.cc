@@ -45,8 +45,8 @@ iree_status_t EnumerateSource(const iree_byte_sequence_t* base,
   return iree_ok_status();
 }
 
-const iree_byte_sequence_vtable_t kSourceVtable = {DestroySource,
-                                                   EnumerateSource, nullptr};
+const iree_byte_sequence_vtable_t kSourceVtable = {
+    DestroySource, EnumerateSource, nullptr, nullptr};
 
 namespace programs = iree::hal::amd::xdna::testing;
 

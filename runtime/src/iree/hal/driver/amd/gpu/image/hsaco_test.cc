@@ -86,6 +86,7 @@ struct TestSequence {
         .destroy = Destroy,
         .enumerate = Enumerate,
         .try_get_contiguous_span = Contiguous,
+        .try_get_contiguous_range = nullptr,
     };
     auto* self = new TestSequence{};
     self->bytes = std::move(bytes);

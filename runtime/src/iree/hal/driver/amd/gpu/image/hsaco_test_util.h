@@ -43,6 +43,7 @@ struct ByteSequence {
         .destroy = Destroy,
         .enumerate = Enumerate,
         .try_get_contiguous_span = Contiguous,
+        .try_get_contiguous_range = nullptr,
     };
     auto* self = new ByteSequence{};
     self->bytes = bytes;

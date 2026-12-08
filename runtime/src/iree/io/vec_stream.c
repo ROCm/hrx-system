@@ -207,12 +207,35 @@ static bool iree_io_vec_stream_byte_sequence_try_get_contiguous_span(
   return true;
 }
 
+static bool iree_io_vec_stream_byte_sequence_try_get_contiguous_range(
+    const iree_byte_sequence_t* base_sequence, uint64_t offset, uint64_t length,
+    iree_const_byte_span_t* out_span) {
+  const iree_io_vec_stream_byte_sequence_t* sequence =
+      iree_io_vec_stream_byte_sequence_const_cast(base_sequence);
+  for (const iree_io_vec_block_t* block = sequence->block_head; block != NULL;
+       block = block->next) {
+    if (offset >= block->length) {
+      offset -= block->length;
+      continue;
+    }
+    if (length > block->length - offset) {
+      return false;
+    }
+    *out_span = iree_make_const_byte_span(
+        block->contents + (iree_host_size_t)offset, (iree_host_size_t)length);
+    return true;
+  }
+  return false;
+}
+
 static const iree_byte_sequence_vtable_t
     iree_io_vec_stream_byte_sequence_vtable = {
         .destroy = iree_io_vec_stream_byte_sequence_destroy,
         .enumerate = iree_io_vec_stream_byte_sequence_enumerate,
         .try_get_contiguous_span =
             iree_io_vec_stream_byte_sequence_try_get_contiguous_span,
+        .try_get_contiguous_range =
+            iree_io_vec_stream_byte_sequence_try_get_contiguous_range,
 };
 
 IREE_API_EXPORT iree_status_t iree_io_vec_stream_move_contents(
