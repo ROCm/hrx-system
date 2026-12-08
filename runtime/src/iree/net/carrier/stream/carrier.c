@@ -162,7 +162,7 @@ struct iree_net_stream_carrier_t {
   // Single native receive lane reused for the carrier lifetime.
   struct {
     // Optional cold-installed provider replacing pool selection.
-    iree_net_stream_receive_buffer_provider_t provider;
+    iree_net_carrier_receive_buffer_provider_t provider;
     // Last provided span, borrowed through native completion or deactivation.
     iree_async_span_t span;
     // Native operation selected by the presence of |provider.fn|.
@@ -200,6 +200,10 @@ static iree_net_stream_carrier_t* iree_net_stream_carrier_cast(
     iree_net_carrier_t* base_carrier) {
   return (iree_net_stream_carrier_t*)base_carrier;
 }
+
+static iree_status_t iree_net_stream_carrier_set_receive_buffer_provider(
+    iree_net_carrier_t* base_carrier,
+    iree_net_carrier_receive_buffer_provider_t provider);
 
 // Retirement and the lifecycle decision share the admission mutex. An active
 // carrier may reach zero operations before another thread begins deactivation;
@@ -1439,6 +1443,8 @@ static const iree_net_carrier_vtable_t iree_net_stream_carrier_vtable = {
     .destroy = iree_net_stream_carrier_destroy,
     .activate = iree_net_stream_carrier_activate,
     .deactivate = iree_net_stream_carrier_deactivate,
+    .set_receive_buffer_provider =
+        iree_net_stream_carrier_set_receive_buffer_provider,
     .query_send_budget = iree_net_stream_carrier_query_send_budget,
     .send = iree_net_stream_carrier_send,
     .shutdown = iree_net_stream_carrier_shutdown,
@@ -1577,7 +1583,8 @@ IREE_API_EXPORT iree_status_t iree_net_stream_carrier_create(
   iree_net_carrier_capabilities_t capabilities =
       IREE_NET_CARRIER_CAPABILITY_RELIABLE |
       IREE_NET_CARRIER_CAPABILITY_ORDERED |
-      IREE_NET_CARRIER_CAPABILITY_ZERO_COPY_RX;
+      IREE_NET_CARRIER_CAPABILITY_ZERO_COPY_RX |
+      IREE_NET_CARRIER_CAPABILITY_PROVIDED_RX;
   const iree_async_proactor_capabilities_t proactor_capabilities =
       iree_async_proactor_query_capabilities(proactor);
   if (options->zero_copy_min_send_size != IREE_HOST_SIZE_MAX &&
@@ -1593,16 +1600,11 @@ IREE_API_EXPORT iree_status_t iree_net_stream_carrier_create(
   return iree_ok_status();
 }
 
-IREE_API_EXPORT iree_status_t
-iree_net_stream_carrier_set_receive_buffer_provider(
+static iree_status_t iree_net_stream_carrier_set_receive_buffer_provider(
     iree_net_carrier_t* base_carrier,
-    iree_net_stream_receive_buffer_provider_t provider) {
+    iree_net_carrier_receive_buffer_provider_t provider) {
   IREE_ASSERT_ARGUMENT(base_carrier);
-  if (base_carrier->vtable != &iree_net_stream_carrier_vtable || !provider.fn) {
-    return iree_make_status(
-        IREE_STATUS_INVALID_ARGUMENT,
-        "a stream carrier and receive provider are required");
-  }
+  IREE_ASSERT_ARGUMENT(provider.fn);
   iree_net_stream_carrier_t* carrier =
       iree_net_stream_carrier_cast(base_carrier);
   iree_status_t status = iree_ok_status();

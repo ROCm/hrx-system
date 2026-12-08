@@ -164,7 +164,7 @@ class StreamCarrierTest : public ::testing::TestWithParam<StreamSendMode> {
       iree_net_carrier_handlers_t server_handlers, uint32_t max_send_operations,
       iree_host_size_t receive_buffer_size,
       iree_host_size_t receive_buffer_count,
-      iree_net_stream_receive_buffer_provider_t server_receive_provider,
+      iree_net_carrier_receive_buffer_provider_t server_receive_provider,
       iree_allocator_t server_host_allocator);
   void BeginDeactivation(iree_net_carrier_t* carrier, bool* completed);
   void DeactivatePair();
