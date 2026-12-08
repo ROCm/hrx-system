@@ -129,6 +129,26 @@ TEST_F(PrefixServiceTest, SpareEndpointRetainsSharedAndLateFrontiers) {
                  long_branch, 2, 12);
 }
 
+TEST_F(PrefixServiceTest,
+       FullCacheAdvancesLateFrontierWithoutDroppingEarlierBranch) {
+  Start(4);
+  const std::string initial = "abxabbxaxabbax";
+  ExpectResponse(Read(Send(Request(Message("user", initial), 2))), initial, 2,
+                 0);
+
+  // The first request fills both records with four- and twelve-token
+  // checkpoints. A later continuation advances the twelve-token checkpoint
+  // while the four-token checkpoint remains available to an earlier fork.
+  const std::string extended = initial + "bbxabbax";
+  ExpectResponse(Read(Send(Request(Message("user", extended), 2))), extended, 2,
+                 12);
+  const std::string early_branch = "abxaxbb";
+  ExpectResponse(Read(Send(Request(Message("user", early_branch), 2))),
+                 early_branch, 2, 4);
+  const std::string retry = extended.substr(0, 20) + "bxa";
+  ExpectResponse(Read(Send(Request(Message("user", retry), 2))), retry, 2, 20);
+}
+
 TEST_F(PrefixServiceTest, DescendantsDoNotEvictCoveredBranches) {
   Start(4);
   const std::pair<std::string, size_t> cases[] = {

@@ -126,10 +126,17 @@ iree_status_t loom_serve_text_prefix_cache_submit(
   *out_evicted = false;
   *out_frontier = (loom_runtime_execution_frontier_t){0};
   // Include equality when checking ancestors; admission itself is strict.
-  const loom_serve_text_prefix_entry_t* ancestor =
+  loom_serve_text_prefix_entry_t* ancestor =
       loom_serve_text_prefix_cache_find(cache, chat, count + 1, tokens);
-  if (ancestor && (cache->count == cache->capacity || count < extension_start ||
-                   ancestor->count >= extension_start)) {
+  // A full cache advances only when the branch retains a shallower checkpoint.
+  const loom_serve_text_prefix_entry_t* predecessor = NULL;
+  if (ancestor && cache->count == cache->capacity) {
+    predecessor =
+        loom_serve_text_prefix_cache_find(cache, chat, ancestor->count, tokens);
+  }
+  if (ancestor &&
+      ((cache->count == cache->capacity && !predecessor) ||
+       count < extension_start || ancestor->count >= extension_start)) {
     return iree_ok_status();
   }
   loom_serve_text_prefix_entry_t* entry = NULL;
@@ -137,6 +144,16 @@ iree_status_t loom_serve_text_prefix_cache_submit(
     if (!cache->entries[i].state) {
       entry = &cache->entries[i];
     }
+  }
+  if (!entry && ancestor) {
+    // Advance the deepest frontier while preserving an earlier checkpoint for
+    // shorter requests and sibling branches. A sole shared ancestor remains in
+    // place because replacing it would remove every reusable prefix on that
+    // branch.
+    if (!loom_serve_text_prefix_cache_eligible(ancestor, protected_entry)) {
+      return iree_ok_status();
+    }
+    entry = ancestor;
   }
   if (!entry) {
     entry = loom_serve_text_prefix_cache_oldest(cache, protected_entry);
