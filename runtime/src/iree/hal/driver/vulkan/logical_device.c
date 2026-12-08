@@ -1567,6 +1567,7 @@ static iree_status_t iree_hal_vulkan_logical_device_initialize_queues(
           .queue_family_index = family->native_family_index,
           .queue_index = native_queue_index,
           .host_allocator = device->host_allocator,
+          .driver_id = device->physical_device.driver_properties.driverID,
           .max_cached_bda_replay_instances =
               device->max_cached_bda_replay_instances,
           .max_cached_bda_replay_publication_bytes =
