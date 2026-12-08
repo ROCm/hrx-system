@@ -36,8 +36,8 @@ typedef enum loom_refine_boundaries_mode_e {
 } loom_refine_boundaries_mode_t;
 
 typedef struct loom_refine_boundaries_options_t {
-  // Maximum number of outer boundary fixed-point iterations. Zero selects the
-  // pass default.
+  // Limit on consecutive fact sweeps on one graph and on the number of
+  // converged graphs that may trigger rewrites. Zero selects the pass default.
   uint32_t max_iterations;
 
   // Function-body mutation policy.

@@ -75,7 +75,8 @@ LOOM_PASS_STATISTICS_DEFINE(loom_refine_boundaries_statistics,
 
 static const loom_pass_option_def_t kRefineBoundariesOptions[] = {
     {IREE_SVL("max-iterations"),
-     IREE_SVL("Maximum number of boundary fixed-point iterations.")},
+     IREE_SVL(
+         "Limit on fact sweeps per graph and on boundary rewrite rounds.")},
     {IREE_SVL("mode"),
      IREE_SVL("Refinement scope: whole functions or encoding attachments.")},
 };
@@ -1950,10 +1951,14 @@ iree_status_t loom_refine_boundaries_run_with_options(
   }
 
   bool converged = false;
-  for (uint32_t iteration = 0;
-       iree_status_is_ok(status) && !loom_pass_has_error_diagnostics(pass) &&
-       iteration < max_iterations;
-       ++iteration) {
+  // A stable graph can expose new specialized functions or narrower
+  // signatures. The next graph needs its own fact solve. Bound both axes so
+  // a genuinely cycling analysis or rewrite still fails with a diagnostic.
+  uint32_t fact_rounds = 0;
+  uint32_t rewrite_rounds = 0;
+  while (iree_status_is_ok(status) && !loom_pass_has_error_diagnostics(pass) &&
+         fact_rounds < max_iterations && rewrite_rounds < max_iterations) {
+    ++fact_rounds;
     // The previous function scope borrows an input summary from one of the
     // alternating arenas. Release it before either arena can be reused.
     loom_pass_value_fact_owner_invalidate(pass->value_facts);
@@ -2020,6 +2025,8 @@ iree_status_t loom_refine_boundaries_run_with_options(
         !loom_refine_boundaries_replacement_tables_equal(
             &current_boundary->replacements, &next_boundary->replacements);
     if (!boundary_facts_changed && !boundary_replacements_changed) {
+      fact_rounds = 0;
+      ++rewrite_rounds;
       int64_t call_result_type_changed_count = 0;
       status = loom_refine_boundaries_refine_internal_signature_types(
           pass, module, &graph, &next_boundary->facts, encodings_only,
