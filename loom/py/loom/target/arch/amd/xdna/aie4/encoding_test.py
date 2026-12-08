@@ -63,6 +63,38 @@ def test_loop_end_relative_lower_bits_follow_upper_bits() -> None:
     ) == bytes.fromhex("7cf4fbfd")
 
 
+@pytest.mark.parametrize(
+    ("transfer", "expected"),
+    [
+        (
+            "VMOV_alu_mv_mv_swapm_mv_z",
+            "9300000a01005897d0fcbf37ebd2c16d817e7a03000000000000000000000000",
+        ),
+        (
+            "VMOV_alu_mv_mv_swapm_mv_i4_z",
+            "9300000a01005897d0f8bf37ebd2c16d817e7a03000000000000000000000000",
+        ),
+    ],
+)
+def test_full_panel_activation_overlaps_last_load_and_multiply(
+    transfer: str, expected: str
+) -> None:
+    # LLVM-AIE 1ebbbcbdbdb3, identical on aie4a and aie4b. Finish loading
+    # za[i3++] from [p1, dj0]. MMAC reads the previous zb before VMOV copies
+    # the completed za into zb. Control register r8 encodes as c=0.
+    assert _packet(
+        "I256_NOP_LDA_LDB_ST_ALU_MV_VEC1_VEC2",
+        _op("NOP"),
+        _op("NOPA"),
+        _op("VLDB_dmy_ldb_zz_idx_int_idx_mI_idx_pm_E5", dst=3, ptr=1, dj=0),
+        _op("NOPS"),
+        _op("NOPX"),
+        _op(transfer),
+        _op("NOPV"),
+        _op("MMAC_i_mmac_i_X_Z_mDM_imm", acc_dst=0, acc_src=0, src1=2, c=0),
+    ) == bytes.fromhex(expected)
+
+
 def test_matrix_worker_uses_high_bank_registers() -> None:
     # LLVM-AIE 1ebbbcbdbdb3, assembled for both aie4a and aie4b. Load the
     # right and left operands through p6 into x14, then store the low and

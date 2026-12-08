@@ -131,14 +131,16 @@ Cycles are counted from the start of the worker.
 | --- | ---: | --- | --- |
 | [`vldb`][aie4-vector-load] | 1 | Pointer at 2 | `x0` at 6 |
 | [`vmov.8x8 za, x0`][aie4-matrix-stage] | 6 | `x0` at 7 | `za` at 9 |
-| [`vmov zb, za`][aie4-matrix-swap] | 3 | `za` at 10 | `zb` at 10 |
+| [`vmov zb, za`][aie4-matrix-copy] | 3 | `za` at 10 | `zb` at 10 |
 | [`mmac.i`][aie4-matrix-timing] | 9 | `zb` at 11 | Accumulator at 13 |
 
-The swap issues three cycles before the instruction that supplies its
-input. Its read occurs seven cycles after issue, so it still consumes the
-new value. Meanwhile a second `vldb`, issued at cycle 4, can write the
-left operand to `x0` at cycle 9. The old value has already been read at
-cycle 7, and `mmac.i` reads the new one at cycle 10.
+The copy from staging to the active bank issues three cycles before the
+instruction that supplies its input. Its read occurs seven cycles after
+issue, so it still consumes the new value. Meanwhile a second `vldb`,
+issued at cycle 4, can write the left operand to `x0` at cycle 9. The old
+value has already been read at cycle 7, and `mmac.i` reads the new one at
+cycle 10. The same timing lets a worker [refill a panel while using the
+previous one](matrix.md#reuse-partial-updates-and-restoration).
 
 ### Register banks and issue conflicts
 
@@ -318,7 +320,7 @@ which resources remain owned around it.
 [aie4-deps]: https://github.com/Xilinx/llvm-aie/blob/92ac8eebf63aef08ef055b0a309cba7dbf4a8a64/llvm/lib/Target/AIE/AIEBaseInstrInfo.cpp#L975-L1089
 [aie4-vector-load]: https://github.com/Xilinx/llvm-aie/blob/92ac8eebf63aef08ef055b0a309cba7dbf4a8a64/llvm/lib/Target/AIE/aie4/AIE4GenSchedule.td#L19610
 [aie4-matrix-stage]: https://github.com/Xilinx/llvm-aie/blob/92ac8eebf63aef08ef055b0a309cba7dbf4a8a64/llvm/lib/Target/AIE/aie4/AIE4GenSchedule.td#L21154
-[aie4-matrix-swap]: https://github.com/Xilinx/llvm-aie/blob/92ac8eebf63aef08ef055b0a309cba7dbf4a8a64/llvm/lib/Target/AIE/aie4/AIE4GenSchedule.td#L24514
+[aie4-matrix-copy]: https://github.com/Xilinx/llvm-aie/blob/92ac8eebf63aef08ef055b0a309cba7dbf4a8a64/llvm/lib/Target/AIE/aie4/AIE4GenSchedule.td#L24514
 [aie4-matrix-timing]: https://github.com/Xilinx/llvm-aie/blob/92ac8eebf63aef08ef055b0a309cba7dbf4a8a64/llvm/lib/Target/AIE/aie4/AIE4GenSchedule.td#L12877-L12886
 [aie4-matrix-banks]: https://github.com/Xilinx/llvm-aie/blob/92ac8eebf63aef08ef055b0a309cba7dbf4a8a64/llvm/lib/Target/AIE/aie4/AIE4GenInstrInfo.td#L2432-L2443
 [aie4-store-timing]: https://github.com/Xilinx/llvm-aie/blob/92ac8eebf63aef08ef055b0a309cba7dbf4a8a64/llvm/lib/Target/AIE/aie4/AIE4GenSchedule.td#L28863-L28872
