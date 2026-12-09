@@ -271,12 +271,10 @@ def dependency_separation(
     raise ValueError(f"unsupported dependency kind {kind!r}")
 
 
-def memory_separation(producer: Itinerary, consumer: Itinerary) -> int:
+def memory_separation(producer: MemoryCycles, consumer: MemoryCycles) -> int:
     """Evaluates the target's signed memory-dependency separation."""
 
-    if producer.memory is None or consumer.memory is None:
-        raise ValueError("both itineraries must define memory cycles")
-    return producer.memory.last_cycle - consumer.memory.first_cycle + 1
+    return producer.last_cycle - consumer.first_cycle + 1
 
 
 def validate_schedule_table(table: ScheduleTable) -> None:

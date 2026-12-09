@@ -35,6 +35,7 @@ iree_py_library(
     deps = [
         ":encoding",
         ":machine",
+        ":schedule",
         "//loom/py/loom/target:low_descriptors",
     ],
 )

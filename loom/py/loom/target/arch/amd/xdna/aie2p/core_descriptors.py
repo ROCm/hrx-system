@@ -17,7 +17,13 @@ from math import gcd
 from pathlib import Path
 from types import MappingProxyType
 
-from loom.target.arch.amd.xdna.aie.descriptor import immediate_descriptor
+from loom.target.arch.amd.xdna.aie.descriptor import (
+    RegisterEvent,
+    event_separations,
+    immediate_descriptor,
+    pipeline_issue_uses,
+    schedule_latency,
+)
 from loom.target.arch.amd.xdna.aie.encoding import EncodingTable
 from loom.target.arch.amd.xdna.aie.machine import (
     MachineForm,
@@ -30,14 +36,10 @@ from loom.target.arch.amd.xdna.aie.machine import (
 )
 from loom.target.arch.amd.xdna.aie.schedule import (
     NO_ITINERARY,
-    DependencyKind,
     Itinerary,
     MemoryCycles,
-    PipelineStageKind,
     bypass_class,
-    dependency_separation,
     itinerary_payload,
-    memory_separation,
     pipeline_uses,
 )
 from loom.target.arch.amd.xdna.aie2p import core_descriptor_specs as descriptor_specs
@@ -79,7 +81,6 @@ from loom.target.low_descriptors import (
     Immediate,
     InstructionClass,
     IssueUse,
-    IssueUseKind,
     LatencyKind,
     MemorySpace,
     ModelQuality,
@@ -770,37 +771,11 @@ def _register_event_name(
     return f"{descriptor_specs._TARGET_KEY}.operand.{access}.c{cycle}.{bypass_segment}"
 
 
-def _register_timing_event(
-    spec: descriptor_specs._DescriptorSpec,
-    operand_ordinal: int,
-    access: str,
-) -> str:
-    itinerary = spec.itinerary
-    cycle = itinerary.operand_cycles[operand_ordinal]
-    bypass = bypass_class(itinerary, operand_ordinal)
-    return _register_event_name(access, cycle, bypass)
-
-
-def _operand_stages(
-    spec: descriptor_specs._DescriptorSpec,
-    operand: MachineOperand,
-) -> tuple[int, int]:
-    form = descriptor_specs._MACHINE_FORMS[spec.form_name]
-    operand_ordinal = _operand_ordinal(form, operand)
-    cycle = spec.itinerary.operand_cycles[operand_ordinal]
-    return (0, cycle) if operand_ordinal < len(form.outputs) else (cycle, 0)
-
-
-def _operand_timing_events(
-    spec: descriptor_specs._DescriptorSpec,
-    operand: MachineOperand,
-    role: OperandRole,
-) -> tuple[str | None, str | None]:
-    form = descriptor_specs._MACHINE_FORMS[spec.form_name]
-    operand_ordinal = _operand_ordinal(form, operand)
-    if role is OperandRole.RESULT:
-        return None, _register_timing_event(spec, operand_ordinal, "write")
-    return _register_timing_event(spec, operand_ordinal, "read"), None
+def _register_timing(
+    itinerary: Itinerary, ordinal: int, access: str
+) -> tuple[int, str]:
+    cycle = itinerary.operand_cycles[ordinal]
+    return cycle, _register_event_name(access, cycle, bypass_class(itinerary, ordinal))
 
 
 def _low_operand(
@@ -808,8 +783,11 @@ def _low_operand(
     operand: MachineOperand,
     role: OperandRole,
 ) -> Operand:
-    read_stage, ready_stage = _operand_stages(spec, operand)
-    read_event, write_event = _operand_timing_events(spec, operand, role)
+    form = descriptor_specs._MACHINE_FORMS[spec.form_name]
+    write = role is OperandRole.RESULT
+    cycle, event = _register_timing(
+        spec.itinerary, _operand_ordinal(form, operand), "write" if write else "read"
+    )
     field = _ENCODING_FIELDS[spec.form_name].get(operand.name)
     encoding_field_id = field.placement if field is not None else 0
     adapter_overrides = _operand_override_map(
@@ -836,11 +814,7 @@ def _low_operand(
     # dividend from clobbering r31 before the quotient has been extracted.
     state_flags = ()
     if _operand_storage_machine_class(spec, operand) == "mR31_divs":
-        state_flags = (
-            OperandFlag.STATE_WRITE
-            if role is OperandRole.RESULT
-            else OperandFlag.STATE_READ,
-        )
+        state_flags = (OperandFlag.STATE_WRITE if write else OperandFlag.STATE_READ,)
     return Operand(
         field_name=operand.name,
         role=role,
@@ -854,10 +828,10 @@ def _low_operand(
         flags=state_flags,
         encoding_field_id=encoding_field_id,
         encoding_adapter_id=encoding_adapter_id,
-        read_stage=read_stage,
-        ready_stage=ready_stage,
-        read_event=read_event,
-        write_event=write_event,
+        read_stage=0 if write else cycle,
+        ready_stage=cycle if write else 0,
+        read_event=None if write else event,
+        write_event=event if write else None,
     )
 
 
@@ -933,10 +907,10 @@ def _fixed_operand(
     form = descriptor_specs._MACHINE_FORMS[spec.form_name]
     is_definition = operand in form.outputs
     direction = "output" if is_definition else "input"
-    operand_ordinal = _operand_ordinal(form, operand)
-    read_stage, ready_stage = _operand_stages(spec, operand)
-    event = _register_timing_event(
-        spec, operand_ordinal, "write" if is_definition else "read"
+    cycle, event = _register_timing(
+        spec.itinerary,
+        _operand_ordinal(form, operand),
+        "write" if is_definition else "read",
     )
     return Operand(
         field_name=f"implicit_{direction}_{operand.name}",
@@ -951,8 +925,8 @@ def _fixed_operand(
             OperandFlag.IMPLICIT,
             OperandFlag.STATE_WRITE if is_definition else OperandFlag.STATE_READ,
         ),
-        read_stage=read_stage,
-        ready_stage=ready_stage,
+        read_stage=0 if is_definition else cycle,
+        ready_stage=cycle if is_definition else 0,
         read_event=None if is_definition else event,
         write_event=event if is_definition else None,
     )
@@ -995,7 +969,6 @@ def _implicit_operands(spec: descriptor_specs._DescriptorSpec) -> tuple[Operand,
     for operand in CORE_IMPLICIT_OPERANDS[form.name]:
         register_name = operand.register_name
         write = operand.is_definition
-        cycle = spec.itinerary.operand_cycles[operand.ordinal]
         role = OperandRole.IMPLICIT
         field_name = f"implicit_{'def' if write else 'use'}_{register_name.lower()}"
         if spec.expose_carry and register_name == "srCarry":
@@ -1009,7 +982,7 @@ def _implicit_operands(spec: descriptor_specs._DescriptorSpec) -> tuple[Operand,
         if write and register_name in _STICKY_STATUS_REGISTERS:
             flags += (OperandFlag.COMMUTATIVE_STATE_UPDATE,)
             access = "sticky_update"
-        event = _register_timing_event(spec, operand.ordinal, access)
+        cycle, event = _register_timing(spec.itinerary, operand.ordinal, access)
         result.append(
             Operand(
                 field_name=field_name,
@@ -1590,62 +1563,44 @@ _RESOURCES = (
     ),
 )
 
-# The complete endpoint domains make descriptor growth table-selective: adding
-# a form cannot require another hand-authored dependency-timing case.
-_REGISTER_ENDPOINTS = tuple(
-    sorted(
-        {
-            (cycle, bypass_class(itinerary, operand_index))
-            for itinerary in CORE_SCHEDULE_TABLE.itineraries
-            for operand_index, cycle in enumerate(itinerary.operand_cycles)
-        },
-        key=lambda endpoint: (endpoint[0], endpoint[1] or ""),
+# Physical issue also schedules moves selected after register allocation.
+# Cover the complete itinerary table, retaining one native operand for each
+# cycle and bypass pair.
+_REGISTER_ENDPOINTS = {
+    (cycle, bypass_class(itinerary, index)): (itinerary, index)
+    for itinerary in CORE_SCHEDULE_TABLE.itineraries
+    for index, cycle in enumerate(itinerary.operand_cycles)
+}
+_STICKY_UPDATE_ENDPOINTS = {
+    (
+        spec.itinerary.operand_cycles[operand.ordinal],
+        bypass_class(spec.itinerary, operand.ordinal),
+    ): (spec.itinerary, operand.ordinal)
+    for spec in descriptor_specs._DESCRIPTOR_SPECS
+    for operand in CORE_IMPLICIT_OPERANDS[spec.form_name]
+    if operand.is_definition and operand.register_name in _STICKY_STATUS_REGISTERS
+}
+_MEMORY_EVENTS = {
+    _memory_event_name(access, memory): memory
+    for memory in {spec.itinerary.memory for spec in descriptor_specs._DESCRIPTOR_SPECS}
+    if memory is not None
+    for access in ("read", "write")
+}
+_REGISTER_EVENTS = {
+    _register_event_name(access, *endpoint): RegisterEvent(access, itinerary, index)
+    for access, endpoints in (
+        ("read", _REGISTER_ENDPOINTS),
+        ("write", _REGISTER_ENDPOINTS),
+        ("sticky_update", _STICKY_UPDATE_ENDPOINTS),
     )
-)
-_STICKY_UPDATE_ENDPOINTS = tuple(
-    sorted(
-        {
-            (
-                spec.itinerary.operand_cycles[operand.ordinal],
-                bypass_class(spec.itinerary, operand.ordinal),
-            )
-            for spec in descriptor_specs._DESCRIPTOR_SPECS
-            for operand in CORE_IMPLICIT_OPERANDS[spec.form_name]
-            if operand.is_definition
-            and operand.register_name in _STICKY_STATUS_REGISTERS
-        },
-        key=lambda endpoint: (endpoint[0], endpoint[1] or ""),
-    )
-)
-_MEMORY_ENDPOINTS = tuple(
-    sorted(
-        {
-            memory
-            for spec in descriptor_specs._DESCRIPTOR_SPECS
-            if (memory := spec.itinerary.memory) is not None
-        },
-        key=lambda memory: memory.cycles,
-    )
-)
-
+    for endpoint, (itinerary, index) in endpoints.items()
+}
 _TIMING_EVENTS = tuple(
     TimingEvent(name)
     for name in sorted(
         {
-            *(
-                _register_event_name(access, cycle, bypass)
-                for cycle, bypass in _REGISTER_ENDPOINTS
-                for access in ("read", "write")
-            ),
-            *(
-                _register_event_name("sticky_update", cycle, bypass)
-                for cycle, bypass in _STICKY_UPDATE_ENDPOINTS
-            ),
-            *(
-                _memory_event_name(access, memory)
-                for memory in _MEMORY_ENDPOINTS
-                for access in ("read", "write")
-            ),
+            *_REGISTER_EVENTS,
+            *_MEMORY_EVENTS,
             *(
                 event
                 for spec in descriptor_specs._DESCRIPTOR_SPECS
@@ -1658,146 +1613,8 @@ _TIMING_EVENTS = tuple(
 )
 
 
-def _endpoint_itinerary(endpoint: tuple[int, str | None]) -> Itinerary:
-    cycle, bypass = endpoint
-    return Itinerary(
-        name="endpoint",
-        stages=(),
-        operand_cycles=(cycle,),
-        bypasses=(bypass or "NoBypass",),
-    )
-
-
 def _event_separations() -> tuple[EventSeparation, ...]:
-    result = []
-    endpoint_itineraries = {
-        endpoint: _endpoint_itinerary(endpoint) for endpoint in _REGISTER_ENDPOINTS
-    }
-    for producer in _REGISTER_ENDPOINTS:
-        producer_itinerary = endpoint_itineraries[producer]
-        for consumer in _REGISTER_ENDPOINTS:
-            consumer_itinerary = endpoint_itineraries[consumer]
-            result.extend(
-                (
-                    EventSeparation(
-                        _register_event_name("write", *producer),
-                        _register_event_name("read", *consumer),
-                        dependency_separation(
-                            producer_itinerary,
-                            0,
-                            consumer_itinerary,
-                            0,
-                            DependencyKind.RAW,
-                        ),
-                        ModelQuality.EXACT,
-                    ),
-                    EventSeparation(
-                        _register_event_name("read", *producer),
-                        _register_event_name("write", *consumer),
-                        dependency_separation(
-                            producer_itinerary,
-                            0,
-                            consumer_itinerary,
-                            0,
-                            DependencyKind.WAR,
-                        ),
-                        ModelQuality.EXACT,
-                    ),
-                    EventSeparation(
-                        _register_event_name("write", *producer),
-                        _register_event_name("write", *consumer),
-                        dependency_separation(
-                            producer_itinerary,
-                            0,
-                            consumer_itinerary,
-                            0,
-                            DependencyKind.WAW,
-                        ),
-                        ModelQuality.EXACT,
-                    ),
-                )
-            )
-    for (
-        producer_access,
-        producer_endpoints,
-        consumer_access,
-        consumer_endpoints,
-        dependency_kind,
-    ) in (
-        (
-            "sticky_update",
-            _STICKY_UPDATE_ENDPOINTS,
-            "read",
-            _REGISTER_ENDPOINTS,
-            DependencyKind.RAW,
-        ),
-        (
-            "sticky_update",
-            _STICKY_UPDATE_ENDPOINTS,
-            "write",
-            _REGISTER_ENDPOINTS,
-            DependencyKind.WAW,
-        ),
-        (
-            "read",
-            _REGISTER_ENDPOINTS,
-            "sticky_update",
-            _STICKY_UPDATE_ENDPOINTS,
-            DependencyKind.WAR,
-        ),
-        (
-            "write",
-            _REGISTER_ENDPOINTS,
-            "sticky_update",
-            _STICKY_UPDATE_ENDPOINTS,
-            DependencyKind.WAW,
-        ),
-    ):
-        for producer, consumer in product(producer_endpoints, consumer_endpoints):
-            result.append(
-                EventSeparation(
-                    _register_event_name(producer_access, *producer),
-                    _register_event_name(consumer_access, *consumer),
-                    dependency_separation(
-                        endpoint_itineraries[producer],
-                        0,
-                        endpoint_itineraries[consumer],
-                        0,
-                        dependency_kind,
-                    ),
-                    ModelQuality.EXACT,
-                )
-            )
-    # Sticky updates accumulate commutatively. Leaving their mutual relation
-    # absent lets final physical issue order independent updates by readiness;
-    # the relations above still fence every ordinary observation or replacement.
-    for producer in _MEMORY_ENDPOINTS:
-        producer_itinerary = Itinerary(
-            name="memory_producer",
-            stages=(),
-            operand_cycles=(),
-            bypasses=(),
-            memory=producer,
-        )
-        for consumer in _MEMORY_ENDPOINTS:
-            consumer_itinerary = Itinerary(
-                name="memory_consumer",
-                stages=(),
-                operand_cycles=(),
-                bypasses=(),
-                memory=consumer,
-            )
-            cycles = memory_separation(producer_itinerary, consumer_itinerary)
-            result.extend(
-                EventSeparation(
-                    _memory_event_name(producer_access, producer),
-                    _memory_event_name(consumer_access, consumer),
-                    cycles,
-                    ModelQuality.EXACT,
-                )
-                for producer_access in ("read", "write")
-                for consumer_access in ("read", "write")
-            )
+    result = list(event_separations(_REGISTER_EVENTS | _MEMORY_EVENTS))
     # Scalar stream order is an issue constraint, not a wait for the status
     # result. Other protocols retain their own timing: cascade instructions
     # consume data at different stages, and locks order memory retirement.
@@ -1834,31 +1651,23 @@ def _event_separations() -> tuple[EventSeparation, ...]:
             ModelQuality.EXACT,
         )
     )
-    for memory in _MEMORY_ENDPOINTS:
-        lock_resume_separation = (
-            descriptor_specs._LOCK_CORE_RESUME_CYCLE - memory.first_cycle + 1
-        )
-        lock_stall_separation = (
-            memory.last_cycle - descriptor_specs._LOCK_CORE_STALL_CYCLE + 1
-        )
-        for access in ("read", "write"):
-            memory_event = _memory_event_name(access, memory)
-            result.extend(
-                (
-                    EventSeparation(
-                        lock_producer_event,
-                        memory_event,
-                        lock_resume_separation,
-                        ModelQuality.EXACT,
-                    ),
-                    EventSeparation(
-                        memory_event,
-                        lock_consumer_event,
-                        lock_stall_separation,
-                        ModelQuality.EXACT,
-                    ),
-                )
+    for event, memory in _MEMORY_EVENTS.items():
+        result.extend(
+            (
+                EventSeparation(
+                    lock_producer_event,
+                    event,
+                    descriptor_specs._LOCK_CORE_RESUME_CYCLE - memory.first_cycle + 1,
+                    ModelQuality.EXACT,
+                ),
+                EventSeparation(
+                    event,
+                    lock_consumer_event,
+                    memory.last_cycle - descriptor_specs._LOCK_CORE_STALL_CYCLE + 1,
+                    ModelQuality.EXACT,
+                ),
             )
+        )
     return tuple(
         sorted(
             result,
@@ -1900,34 +1709,15 @@ def _schedule_issue_uses(
     itinerary: Itinerary,
 ) -> tuple[IssueUse, ...]:
     slot = _INSTRUCTION_ENCODINGS[form_name].slot
-    result = [
+    return (
         IssueUse(_slot_resource_name(slot), 1, 1),
         *(
             IssueUse(_bundle_exclusion_resource_name(exclusion), 1, 1)
             for exclusion in _BUNDLE_SLOT_EXCLUSIONS
             if slot in exclusion
         ),
-    ]
-    for use in pipeline_uses(itinerary):
-        if len(use.resources) != 1:
-            raise ValueError(
-                f"{itinerary.name}: AIE2P pipeline stage must name exactly "
-                "one physical resource"
-            )
-        result.append(
-            IssueUse(
-                _pipeline_resource_name(use.resources[0]),
-                use.cycles,
-                1,
-                stage=use.start_cycle,
-                kind=(
-                    IssueUseKind.REQUIRED
-                    if use.kind is PipelineStageKind.REQUIRED
-                    else IssueUseKind.RESERVED
-                ),
-            )
-        )
-    return tuple(result)
+        *pipeline_issue_uses(itinerary, _pipeline_resource_name),
+    )
 
 
 def _schedule_class(spec: descriptor_specs._DescriptorSpec) -> ScheduleClass:
@@ -1958,13 +1748,6 @@ def _schedule_class(spec: descriptor_specs._DescriptorSpec) -> ScheduleClass:
         )
     )
     issue_uses = _schedule_issue_uses(form.name, itinerary)
-    overall_cycles = [
-        1,
-        *itinerary.operand_cycles,
-        *(use.stage + use.cycles for use in issue_uses),
-    ]
-    if itinerary.memory is not None:
-        overall_cycles.extend(itinerary.memory.cycles)
     implicit_def_start = len(form.outputs) + len(form.inputs)
     definition_cycles = (
         *itinerary.operand_cycles[: len(form.outputs)],
@@ -1976,7 +1759,7 @@ def _schedule_class(spec: descriptor_specs._DescriptorSpec) -> ScheduleClass:
         name,
         LatencyKind.EXACT,
         ModelQuality.EXACT,
-        latency_cycles=max(overall_cycles),
+        latency_cycles=schedule_latency(itinerary, issue_uses),
         minimum_issue_separation_cycles=max((1, *definition_cycles)),
         issue_uses=issue_uses,
         flags=flags,
