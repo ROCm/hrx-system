@@ -154,8 +154,10 @@ static loom_serve_recognition_job_t loom_serve_recognition_request_begin(
 
 static void loom_serve_recognition_native_end(
     void* self, loom_service_telemetry_outcome_t outcome,
+    const loom_serve_recognition_stream_statistics_t* statistics,
     const iree_status_t status) {
   loom_serve_recognition_job_t* job = self;
+  (void)statistics;
   loom_serve_recognition_request_end(job->owner, job, outcome, status);
   memset(job, 0, sizeof(*job));
 }

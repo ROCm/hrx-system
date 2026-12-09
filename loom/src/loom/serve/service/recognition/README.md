@@ -64,6 +64,16 @@ status. On success with transcripts selected, `stream_document` borrows all
 finalized segments without copying the transcript again. The caller closes its
 handle after consuming that result, including on failure or cancellation.
 
+`stream_statistics` becomes available when execution ownership ends, even when
+a final event remains unread. It retains normalized input frames, typed and
+transcript event counts, final transcript size, exact multi-cohort batch shape,
+and the host-observed preparation, admission, input-wait, submission,
+readiness, collection, output-wait, and release phases. First-transcript,
+recognition-complete, and service-complete clocks start at actual stream
+acceptance. Consuming the final retained event records the separate
+caller-visible stream completion. Input and output waits describe caller
+pressure; readiness duration is host wall time, not device execution time.
+
 ## Ownership across model changes
 
 Each stream has independent caller and execution ownership. Closing the caller
