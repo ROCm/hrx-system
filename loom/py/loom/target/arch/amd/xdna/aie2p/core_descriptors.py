@@ -347,12 +347,9 @@ def _operand_storage_machine_class(
         else _storage_unit_count(machine_class, low_class)
     )
     if unit_count == 1:
-        selected_candidates = tuple(
-            candidate
-            for candidate in source.candidates
-            if candidate in set(target.candidates)
-        )
-        if selected_candidates != target.candidates and not has_register_projection:
+        if not has_register_projection and not _is_ordered_candidate_subset(
+            machine_class, low_class
+        ):
             raise ValueError(
                 f"{spec.form_name}.{operand.name}: Low class {low_class} is not "
                 f"an ordered storage subset of {machine_class}"
@@ -486,6 +483,7 @@ _IMPLICIT_REGISTER_LAYOUTS = {
 }
 
 
+@cache
 def _selected_singleton_machine_class_name(register_name: str) -> str | None:
     matches = tuple(
         machine_class_name
@@ -933,10 +931,10 @@ def _storage_continuation_operand(
     )
 
 
-def _fixed_operand_storage(
+def _fixed_operand_register(
     spec: descriptor_specs._DescriptorSpec,
     operand: MachineOperand,
-) -> tuple[str, str]:
+) -> str:
     if operand.kind is MachineOperandKind.IMMEDIATE:
         raise ValueError(
             f"{spec.form_name}.{operand.name}: fixed operand must be a register"
@@ -948,7 +946,7 @@ def _fixed_operand_storage(
             f"{spec.form_name}.{operand.name}: fixed operand class "
             f"{machine_class_name} must name exactly one physical register"
         )
-    return machine_class_name, machine_class.candidates[0]
+    return machine_class.candidates[0]
 
 
 def _fixed_operand(
@@ -957,7 +955,9 @@ def _fixed_operand(
 ) -> Operand:
     """Models one fixed architectural register without a Low SSA value."""
 
-    machine_class_name, _ = _fixed_operand_storage(spec, operand)
+    # Before allocation, state dependencies use class IDs. A fixed field
+    # and an implicit access to the same register must use the same ID.
+    register_name = _fixed_operand_register(spec, operand)
     form = descriptor_specs._MACHINE_FORMS[spec.form_name]
     is_definition = operand in form.outputs
     direction = "output" if is_definition else "input"
@@ -971,7 +971,7 @@ def _fixed_operand(
         role=OperandRole.IMPLICIT,
         reg_alts=(
             RegClassAlt(
-                _low_register_class_name(machine_class_name),
+                _implicit_register_class_name(register_name),
                 flags=(RegClassAltFlag.PHYSICAL_ONLY,),
             ),
         ),
@@ -996,7 +996,7 @@ def _fixed_operand_encoding_field_values(
         field = fields.get(operand.name)
         if field is None:
             continue
-        _, register_name = _fixed_operand_storage(spec, operand)
+        register_name = _fixed_operand_register(spec, operand)
         if operand.kind is not MachineOperandKind.REGISTER_ADAPTER:
             raise ValueError(
                 f"{spec.form_name}.{operand.name}: encoded fixed operand must "
@@ -1411,7 +1411,7 @@ def _descriptor(spec: descriptor_specs._DescriptorSpec) -> Descriptor:
                 "explicit tied register input"
             )
         if not tuple_member:
-            _fixed_operand_storage(spec, operand)
+            _fixed_operand_register(spec, operand)
     if len(set(spec.symbolic_immediates)) != len(spec.symbolic_immediates):
         raise ValueError(f"{form.name}: symbolic immediate names must be unique")
     machine_immediate_names = {

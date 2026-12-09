@@ -589,7 +589,6 @@ def test_zero_overhead_loop_setup_owns_architectural_state() -> None:
     expected = {
         "amd.xdna.aie2p.state.loop-count.short": (
             "MOVA",
-            "aie2p.mlcacg",
             "lc",
             ImmediateKind.SIGNED,
             (),
@@ -597,7 +596,6 @@ def test_zero_overhead_loop_setup_owns_architectural_state() -> None:
         ),
         "amd.xdna.aie2p.state.loop-count.long": (
             "MOVXM",
-            "aie2p.mlcmcg",
             "lc",
             ImmediateKind.SIGNED,
             (),
@@ -605,7 +603,6 @@ def test_zero_overhead_loop_setup_owns_architectural_state() -> None:
         ),
         "amd.xdna.aie2p.state.loop-start-address": (
             "MOVXM",
-            "aie2p.mlsm",
             "ls",
             ImmediateKind.SIGNED,
             (),
@@ -613,7 +610,6 @@ def test_zero_overhead_loop_setup_owns_architectural_state() -> None:
         ),
         "amd.xdna.aie2p.state.loop-end-address": (
             "MOVXM",
-            "aie2p.mlem",
             "le",
             ImmediateKind.SIGNED,
             (),
@@ -622,7 +618,6 @@ def test_zero_overhead_loop_setup_owns_architectural_state() -> None:
     }
     for key, (
         form,
-        register_class,
         physical_register,
         immediate_kind,
         immediate_flags,
@@ -639,7 +634,7 @@ def test_zero_overhead_loop_setup_owns_architectural_state() -> None:
         assert len(descriptor.operands) == 1
         state_write = descriptor.operands[0]
         assert state_write.role is OperandRole.IMPLICIT
-        assert state_write.reg_alts[0].reg_class == register_class
+        register_class = state_write.reg_alts[0].reg_class
         assert register_classes[register_class].physical_registers == (
             physical_register,
         )

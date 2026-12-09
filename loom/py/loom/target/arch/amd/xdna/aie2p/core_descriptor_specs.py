@@ -776,14 +776,14 @@ def _loop_setup_descriptor_specs() -> tuple[_DescriptorSpec, ...]:
                 "MOVA",
                 "loop-count.short",
                 "state.write.loop-count",
-                "mLCaCg",
+                "mLCm",
                 "set.loop-count.short",
             ),
             (
                 "MOVXM",
                 "loop-count.long",
                 "state.write.loop-count",
-                "mLCmCg",
+                "mLCm",
                 "set.loop-count.long",
             ),
             (
