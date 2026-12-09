@@ -6,6 +6,21 @@
 #include <stdlib.h>
 
 #include "hrx_internal.h"
+#include "timeline_semaphore.h"
+
+iree_status_t hrx_semaphore_initialize(hrx_device_t device,
+                                       uint64_t initial_value,
+                                       hrx_semaphore_s* out_semaphore) {
+  iree_hal_semaphore_t* hal_semaphore = NULL;
+  IREE_RETURN_IF_ERROR(iree_hal_semaphore_create(
+      device->hal_device, IREE_HAL_QUEUE_FAMILY_AFFINITY_ANY, initial_value,
+      IREE_HAL_SEMAPHORE_FLAG_NONE, &hal_semaphore));
+  iree_atomic_ref_count_init(&out_semaphore->ref_count);
+  out_semaphore->hal_semaphore = hal_semaphore;
+  out_semaphore->device = device;
+  hrx_device_retain(device);
+  return iree_ok_status();
+}
 
 hrx_status_t hrx_semaphore_create(hrx_device_t device, uint64_t initial_value,
                                   hrx_semaphore_t* semaphore) {
@@ -20,17 +35,12 @@ hrx_status_t hrx_semaphore_create(hrx_device_t device, uint64_t initial_value,
                            "failed to allocate semaphore");
   }
 
-  iree_status_t status = iree_hal_semaphore_create(
-      device->hal_device, IREE_HAL_QUEUE_FAMILY_AFFINITY_ANY, initial_value,
-      IREE_HAL_SEMAPHORE_FLAG_NONE, &sem->hal_semaphore);
+  iree_status_t status = hrx_semaphore_initialize(device, initial_value, sem);
   if (!iree_status_is_ok(status)) {
     free(sem);
     return hrx_status_from_iree(status);
   }
 
-  iree_atomic_ref_count_init(&sem->ref_count);
-  sem->device = device;
-  hrx_device_retain(sem->device);
   *semaphore = sem;
   return hrx_ok_status();
 }

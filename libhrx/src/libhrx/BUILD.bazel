@@ -69,6 +69,7 @@ HRX_HDRS = [
     "queue.h",
     "runtime.h",
     "stream.h",
+    "timeline_semaphore.h",
     "transfer.h",
     "//libhrx/src:iree_hal_compat.h",
 ]

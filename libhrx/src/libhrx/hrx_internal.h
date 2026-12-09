@@ -24,6 +24,7 @@
 #include "queue.h"
 #include "runtime.h"
 #include "stream.h"
+#include "timeline_semaphore.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -204,16 +205,6 @@ typedef struct hrx_status_s {
   hrx_status_code_t code;
   char* message;
 } hrx_status_s;
-
-// Timeline semaphore.
-typedef struct hrx_semaphore_s {
-  // References to the wrapper, which owns its dependencies once.
-  iree_atomic_ref_count_t ref_count;
-  // Retained native timeline.
-  iree_hal_semaphore_t* hal_semaphore;
-  // Retained device keeping the timeline's group and services alive.
-  hrx_device_t device;
-} hrx_semaphore_s;
 
 // Event: marks a point in a stream's timeline for cross-stream sync.
 typedef struct hrx_event_s {

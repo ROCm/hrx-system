@@ -12,7 +12,21 @@
 #include "command_recording.h"
 #include "executable.h"
 #include "hrx_internal.h"
+#include "timeline_semaphore.h"
 #include "transfer.h"
+
+// One allocation backs the stream and its timeline. The semaphore is the
+// allocation base because retained event points may outlive the stream and
+// final semaphore release owns free().
+typedef struct hrx_stream_storage_t {
+  // Allocation base and independently retained stream timeline.
+  hrx_semaphore_s semaphore;
+  // Stream state destroyed before its timeline reference is released.
+  hrx_stream_s stream;
+} hrx_stream_storage_t;
+
+static_assert(offsetof(hrx_stream_storage_t, semaphore) == 0,
+              "stream semaphore must be the allocation base");
 
 // Acquire the preceding stream point before the device sequence and release
 // its writes before signaling the next point. Both submission paths use the
@@ -114,11 +128,13 @@ hrx_status_t hrx_stream_create(hrx_queue_t queue, uint32_t flags,
     return hrx_make_status(HRX_STATUS_INVALID_ARGUMENT, "queue is NULL");
   }
 
-  hrx_stream_s* s = (hrx_stream_s*)calloc(1, sizeof(hrx_stream_s));
-  if (!s) {
+  hrx_stream_storage_t* storage =
+      (hrx_stream_storage_t*)calloc(1, sizeof(*storage));
+  if (!storage) {
     return hrx_make_status(HRX_STATUS_OUT_OF_MEMORY,
                            "failed to allocate stream");
   }
+  hrx_stream_s* s = &storage->stream;
 
   iree_atomic_ref_count_init(&s->ref_count);
   s->queue = queue;
@@ -129,13 +145,14 @@ hrx_status_t hrx_stream_create(hrx_queue_t queue, uint32_t flags,
   s->flags = flags;
 
   // Create the stream's timeline semaphore.
-  hrx_status_t status =
-      hrx_semaphore_create(queue->device, /*initial_value=*/0, &s->semaphore);
-  if (!hrx_status_is_ok(status)) {
+  iree_status_t status = hrx_semaphore_initialize(
+      queue->device, /*initial_value=*/0, &storage->semaphore);
+  if (!iree_status_is_ok(status)) {
     hrx_queue_release(s->queue);
-    free(s);
-    return status;
+    free(storage);
+    return hrx_status_from_iree(status);
   }
+  s->semaphore = &storage->semaphore;
 
   *out_stream = s;
   return hrx_ok_status();
@@ -165,8 +182,9 @@ void hrx_stream_release(hrx_stream_t stream) {
     }
     hrx_device_report_failure(stream->queue->device, status);
     hrx_queue_release(stream->queue);
+    // The semaphore is the allocation base and may remain retained by event
+    // points after every stream-owned resource above has been destroyed.
     hrx_semaphore_release(stream->semaphore);
-    free(stream);
   }
 }
 
