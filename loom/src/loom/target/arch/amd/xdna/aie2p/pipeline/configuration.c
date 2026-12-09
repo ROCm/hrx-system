@@ -570,14 +570,12 @@ static iree_status_t loom_aie2p_native_config_bindings(
             NULL, 0, LOOM_LOCATION_UNKNOWN, &op));
         loom_value_id_t operands[] = {LOOM_VALUE_ID_INVALID,
                                       loom_op_results(op)[0], range[1]};
-        const uint64_t tile_address = (uint64_t)worker->tile->coordinate.column
-                                          << context->family->column_shift |
-                                      (uint64_t)worker->tile->coordinate.row
-                                          << context->family->row_shift;
         IREE_RETURN_IF_ERROR(loom_aie2p_native_config_constant(
             config,
-            tile_address + worker->tile->facts->memory.local_base +
-                relocation->storage_offset,
+            loom_xdna_array_tile_address(
+                context->family, worker->tile->coordinate,
+                worker->tile->facts->memory.local_base +
+                    relocation->storage_offset),
             &operands[0]));
         IREE_RETURN_IF_ERROR(loom_low_build_resolved_descriptor_op(
             &config->builder, config->descriptors,
@@ -738,9 +736,11 @@ static iree_status_t loom_aie2p_native_config_wait_queue(
     const loom_aie2p_native_tile_t* tile, uint16_t engine,
     loom_xdna_dma_direction_t direction) {
   const loom_aie2p_native_queue_status_t status =
-      loom_aie2p_native_queue_status(config->context->family, tile->coordinate,
-                                     tile->memory_layout, engine, direction);
-  const uint64_t values[] = {status.address, status.pending_mask, 0};
+      loom_aie2p_native_queue_status(tile->memory_layout, engine, direction);
+  const uint64_t values[] = {
+      loom_xdna_array_tile_address(config->context->family, tile->coordinate,
+                                   status.offset),
+      status.pending_mask, 0};
   return loom_aie2p_native_config_op(
       config, AIE2P_CONFIGURATION_DESCRIPTOR_REF_CONFIGURATION_WAIT_MASK32,
       values, IREE_ARRAYSIZE(values), loom_named_attr_slice_empty());
@@ -884,8 +884,13 @@ static iree_status_t loom_aie2p_native_config_communicate(
         if (channel->grant && action->lock == channel->free_lock &&
             action->expected < 0 &&
             action != channel->configuration_returns.last) {
-          IREE_RETURN_IF_ERROR(loom_aie2p_native_config_write(
-              config, channel->grant->address, channel->grant->task));
+          const loom_aie2p_native_grant_t* grant = channel->grant;
+          const uint64_t address = loom_xdna_array_tile_address(
+              config->context->family,
+              grant->distribution->sender.tile->coordinate,
+              grant->queue_offset);
+          IREE_RETURN_IF_ERROR(
+              loom_aie2p_native_config_write(config, address, grant->task));
         }
         break;
       }

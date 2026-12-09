@@ -134,12 +134,9 @@ iree_status_t loom_aie2p_program_catalog_build(
       LOOM_XDNA_REGISTER_FIELD_MEMORY_TILE_DMA_CHANNEL_MM2S_CONTROL_RESET;
   const uint32_t reset_address = (uint32_t)loom_xdna_register_field_address(
       family, reset_field, binding->memory, &engine);
-  const uint32_t status_address =
-      (uint32_t)loom_xdna_register_field_address(
-          family,
-          LOOM_XDNA_REGISTER_FIELD_CORE_TILE_CONTROL_STATUS_FIRST_HEADER_PARITY_ERROR,
-          binding->compute, NULL) &
-      ((UINT32_C(1) << family->row_shift) - 1);
+  const uint32_t status_address = loom_xdna_register_field_offset(
+      LOOM_XDNA_REGISTER_FIELD_CORE_TILE_CONTROL_STATUS_FIRST_HEADER_PARITY_ERROR,
+      NULL);
   for (iree_host_size_t i = 0; i < stream_count; ++i) {
     const loom_aie2p_program_catalog_stream_t* stream = &streams[i];
     const loom_native_section_t* section = stream->section;
@@ -172,10 +169,8 @@ iree_status_t loom_aie2p_program_catalog_build(
             binding->memory, &ordinal),
         descriptor, 8);
   }
-  const uint32_t address =
-      ((uint32_t)binding->memory.column << family->column_shift) |
-      ((uint32_t)binding->memory.row << family->row_shift) |
-      (memory->memory.local_base + (uint32_t)offset);
+  const uint32_t address = (uint32_t)loom_xdna_array_tile_address(
+      family, binding->memory, memory->memory.local_base + (uint32_t)offset);
   *out_catalog = (loom_aie2p_program_catalog_t){
       .memory = binding->memory,
       .offset = (uint32_t)offset,

@@ -1187,12 +1187,9 @@ static iree_status_t loom_aie2p_configuration_place_workers(
             LOOM_XDNA_REGISTER_FIELD_MEMORY_TILE_DMA_CHANNEL_MM2S_START_QUEUE_START_BD_ID,
             binding.first_descriptor + j);
       }
-      const uint32_t queue_address =
-          (uint32_t)loom_xdna_register_field_address(
-              plan->family,
-              LOOM_XDNA_REGISTER_FIELD_MEMORY_TILE_DMA_CHANNEL_MM2S_START_QUEUE_START_BD_ID,
-              binding.memory, &binding.engine) &
-          ((UINT32_C(1) << plan->family->row_shift) - 1);
+      const uint32_t queue_address = loom_xdna_register_field_offset(
+          LOOM_XDNA_REGISTER_FIELD_MEMORY_TILE_DMA_CHANNEL_MM2S_START_QUEUE_START_BD_ID,
+          &binding.engine);
       bool compiled = false;
       IREE_RETURN_IF_ERROR(loom_aie2p_program_replacement_compile(
           request, plan->program_sources, load->source, &worker_set->clone,

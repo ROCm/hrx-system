@@ -296,6 +296,17 @@ typedef struct loom_xdna_array_family_t {
   const char* register_database_version;
 } loom_xdna_array_family_t;
 
+// Maps a tile-relative byte offset to a partition-relative array address.
+// Physical planning has admitted the tile and the offset in its aperture.
+static inline uint64_t loom_xdna_array_tile_address(
+    const loom_xdna_array_family_t* family,
+    loom_xdna_tile_coordinate_t coordinate, uint32_t byte_offset) {
+  const uint64_t origin =
+      ((uint64_t)coordinate.column << family->column_shift) |
+      ((uint64_t)coordinate.row << family->row_shift);
+  return origin + byte_offset;
+}
+
 // Returns the number of coordinates in the family's dense physical tile
 // table. Array dimensions are uint16_t, so their product fits host size on
 // every supported host when widened before multiplication.

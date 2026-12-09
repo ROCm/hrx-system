@@ -19,9 +19,6 @@ iree_status_t loom_aie2p_native_sram_publish_helper(
       code, NULL, 0, NULL, 0, &builder, out_symbol, &function));
   const loom_aie2p_native_tile_t* tile =
       context->pool_tiles[channel->pool_index];
-  const uint64_t origin =
-      (uint64_t)tile->coordinate.column << context->family->column_shift |
-      (uint64_t)tile->coordinate.row << context->family->row_shift;
   const uint16_t locks[] = {channel->free_lock, channel->ready_lock};
   // Complete producer and consumer lifetimes alternate. Clearing the free
   // credit and publishing the full batch therefore cannot race a partial
@@ -29,11 +26,10 @@ iree_status_t loom_aie2p_native_sram_publish_helper(
   for (uint32_t i = 0; i < IREE_ARRAYSIZE(locks); ++i) {
     loom_value_id_t value;
     IREE_RETURN_IF_ERROR(loom_aie2p_worker_constant(code, &builder, i, &value));
-    const uint64_t address = loom_xdna_register_field_address(
-        context->family, tile->memory_layout->lock_value, tile->coordinate,
-        &locks[i]);
-    IREE_RETURN_IF_ERROR(loom_aie2p_worker_control_write(
-        code, &builder, packet, (uint32_t)(address - origin), &value, 1));
+    const uint32_t address = loom_xdna_register_field_offset(
+        tile->memory_layout->lock_value, &locks[i]);
+    IREE_RETURN_IF_ERROR(loom_aie2p_worker_control_write(code, &builder, packet,
+                                                         address, &value, 1));
   }
   return loom_aie2p_worker_return(&builder, NULL, 0);
 }
@@ -52,16 +48,10 @@ iree_status_t loom_aie2p_native_sram_lock(
   const iree_host_size_t tile_index = tile - context->tiles;
   const int32_t delta = acquire ? -(int32_t)credits : (int32_t)credits;
   const uint16_t indices[] = {lock, (uint16_t)delta & 127};
-  const uint64_t origin =
-      (uint64_t)tile->coordinate.column << context->family->column_shift |
-      (uint64_t)tile->coordinate.row << context->family->row_shift;
   const loom_xdna_register_field_id_t field =
       acquire ? LOOM_XDNA_REGISTER_FIELD_MEMORY_TILE_LOCK_ACQUIRE_SUCCESS
               : LOOM_XDNA_REGISTER_FIELD_MEMORY_TILE_LOCK_RELEASE_SUCCESS;
-  const uint32_t address =
-      (uint32_t)(loom_xdna_register_field_address(context->family, field,
-                                                  tile->coordinate, indices) -
-                 origin);
+  const uint32_t address = loom_xdna_register_field_offset(field, indices);
   loom_value_id_t zero;
   IREE_RETURN_IF_ERROR(loom_aie2p_worker_constant(code, builder, 0, &zero));
   loom_block_t *request, *complete;

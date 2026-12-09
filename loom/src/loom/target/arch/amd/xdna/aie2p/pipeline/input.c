@@ -314,16 +314,11 @@ iree_status_t loom_aie2p_native_route_input(
         context, declaration,
         IREE_SV("shim queues and immutable descriptors for phased input"));
   }
-  const uint64_t origin = (uint64_t)shim->coordinate.column
-                          << context->family->column_shift;
   if (!shared_path) {
     const uint16_t engine = path->input_engine;
-    path->input_queue =
-        (uint32_t)(loom_xdna_register_field_address(
-                       context->family,
-                       LOOM_XDNA_REGISTER_FIELD_SHIM_NOC_DMA_CHANNEL_MM2S_TASK_QUEUE_START_BD_ID,
-                       shim->coordinate, &engine) -
-                   origin);
+    path->input_queue = loom_xdna_register_field_offset(
+        LOOM_XDNA_REGISTER_FIELD_SHIM_NOC_DMA_CHANNEL_MM2S_TASK_QUEUE_START_BD_ID,
+        &engine);
   }
   iree_string_view_t reason;
   bool receivers_valid = false;
@@ -387,12 +382,9 @@ iree_status_t loom_aie2p_native_route_input(
                  plan->transfer->request.source.root_minimum_alignment);
     context->bindings[binding].access |= LOOM_AIE2P_ARRAY_BINDING_ACCESS_READ;
     if (input->repeat || plan->source_capture_count) {
-      phase->descriptor_register =
-          (uint32_t)(loom_xdna_register_field_address(
-                         context->family,
-                         LOOM_XDNA_REGISTER_FIELD_SHIM_NOC_DMA_BD_WORD0_BUFFER_LENGTH,
-                         shim->coordinate, &phase->descriptor) -
-                     origin);
+      phase->descriptor_register = loom_xdna_register_field_offset(
+          LOOM_XDNA_REGISTER_FIELD_SHIM_NOC_DMA_BD_WORD0_BUFFER_LENGTH,
+          &phase->descriptor);
     }
     if (plan->source_capture_count) {
       loom_aie2p_native_worker_t* owner =

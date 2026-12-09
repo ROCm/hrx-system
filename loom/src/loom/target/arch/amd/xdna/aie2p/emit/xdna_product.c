@@ -495,10 +495,8 @@ static void loom_aie2p_xdna_emit_entry(
           default:
             IREE_ASSERT_UNREACHABLE("linked section memory space");
         }
-        const uint32_t address =
-            ((uint32_t)tile->coordinate.column << family->column_shift) |
-            ((uint32_t)tile->coordinate.row << family->row_shift) |
-            local_address;
+        const uint32_t address = (uint32_t)loom_xdna_array_tile_address(
+            family, tile->coordinate, local_address);
         loom_aie2p_xdna_native_block_header(
             family, address, LOOM_AIE2P_NATIVE_HEADER_SIZE + payload_size,
             source + source_offset);

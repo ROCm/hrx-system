@@ -45,8 +45,8 @@ typedef struct loom_aie2p_native_grant_t {
   struct loom_aie2p_native_grant_t* next;
   // Geometry retaining this child's exact receiver and repetition count.
   loom_aie2p_native_distribution_t* distribution;
-  // Absolute sender task register, used by this receiver's continuation.
-  uint32_t address;
+  // Tile-relative byte offset of the sender task queue register.
+  uint32_t queue_offset;
   // One complete record task with no repeat, used for every receiver grant.
   uint32_t task;
   // Maximum granted/unreturned records, bounded by receiver slots and sender

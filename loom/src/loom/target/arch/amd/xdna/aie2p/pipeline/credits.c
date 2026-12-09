@@ -259,9 +259,6 @@ static iree_status_t loom_aie2p_native_reset_credits(
   const loom_aie2p_native_tile_t* tile =
       context->pool_tiles[channel->pool_index];
   const iree_host_size_t tile_index = tile - context->tiles;
-  const uint64_t origin =
-      (uint64_t)tile->coordinate.column << context->family->column_shift |
-      (uint64_t)tile->coordinate.row << context->family->row_shift;
   const uint16_t locks[] = {channel->free_lock, channel->ready_lock};
   const uint32_t values[] = {
       loom_aie2p_native_initial_credits(context, channel), 0};
@@ -273,10 +270,8 @@ static iree_status_t loom_aie2p_native_reset_credits(
         loom_xdna_register_field_encode(tile->memory_layout->lock_value,
                                         values[i]),
         &value));
-    address = (uint32_t)(loom_xdna_register_field_address(
-                             context->family, tile->memory_layout->lock_value,
-                             tile->coordinate, &locks[i]) -
-                         origin);
+    address = loom_xdna_register_field_offset(tile->memory_layout->lock_value,
+                                              &locks[i]);
     IREE_RETURN_IF_ERROR(loom_aie2p_worker_control_write(
         code, builder, controller->control_packets[tile_index], address, &value,
         1));
