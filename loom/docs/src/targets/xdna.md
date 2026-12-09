@@ -67,9 +67,18 @@ buffers and FIFO slots. A worker uses fixed offsets in its own tile's SRAM.
 A byte panel needs 64-byte alignment. A result occupies 256 contiguous bytes
 with 128-byte alignment.
 
-The controller runs one worker program at a time. All the slots a worker
-needs must be ready before it starts. Outputs become readable and input
-slots can be reused when the core finishes. The
+All the slots a worker needs must be ready before it starts. Workers
+on distinct tiles can run together. The controller loads their programs,
+starts every core, and waits for them to finish before releasing slots
+or reusing a tile. The
 [two-slot example](https://github.com/ROCm/hrx-system/blob/main/loom/target/amd/xdna/test/native/matrix_fifo.loom)
 holds both operands in one FIFO. A single slot would require a refill
 partway through the program.
+
+The [four-worker example](https://github.com/ROCm/hrx-system/blob/main/loom/target/amd/xdna/test/native/matrix_partition.loom)
+places four copies of one matrix worker across two columns. Save it and
+open a two-column context on either device.
+
+```sh
+loom-test matrix_partition.loom --device="xdna://0?columns=2"
+```

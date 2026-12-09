@@ -65,3 +65,19 @@ iree_hal_amd_xdna_image_target_t iree_hal_amd_xdna_image_target_aie4(
       .instruction_granularity = IREE_XDNA_ELF_CONTROLLER_PAGE_SIZE,
   };
 }
+
+iree_status_t iree_hal_amd_xdna_image_validate_partition(
+    const iree_hal_amd_xdna_image_target_t* target, uint16_t column_count,
+    uint16_t row_count) {
+  if (column_count != target->context.column_count ||
+      row_count != target->context.row_count) {
+    return iree_make_status(
+        IREE_STATUS_FAILED_PRECONDITION,
+        "XDNA image requires a %ux%u partition (columns x rows), but the "
+        "device context has %ux%u",
+        (unsigned)column_count, (unsigned)row_count,
+        (unsigned)target->context.column_count,
+        (unsigned)target->context.row_count);
+  }
+  return iree_ok_status();
+}

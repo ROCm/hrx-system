@@ -341,9 +341,10 @@ static iree_status_t loom_aie4_load_core(loom_aie4_controller_t* job,
   return iree_ok_status();
 }
 
-static iree_status_t loom_aie4_run_worker(
+static iree_status_t loom_aie4_prepare_worker(
     const loom_target_emit_request_t* request, loom_aie4_controller_t* job,
-    loom_aie4_workers_t* workers, const loom_op_t* op, bool* out_valid) {
+    loom_aie4_workers_t* workers, const loom_op_t* op, uint64_t* occupied,
+    uint32_t* out_base, bool* out_prepared) {
   const loom_xdna_array_family_t* family = job->routes.family;
   const loom_named_attr_slice_t attributes = loom_low_op_attrs(op);
   const uint32_t column =
@@ -358,6 +359,11 @@ static iree_status_t loom_aie4_run_worker(
   if (!tile || tile->kind != LOOM_XDNA_TILE_KIND_COMPUTE) {
     return loom_aie4_reject(
         request, op, IREE_SV("a compute tile in the selected partition"));
+  }
+  const uint64_t bit = loom_aie4_tile_bit(family, coord);
+  if (*occupied & bit) {
+    return loom_aie4_reject(
+        request, op, IREE_SV("distinct compute tiles in a program group"));
   }
   const loom_attribute_t entry =
       loom_aie4_array_array_program_run_entry(attributes);
@@ -377,12 +383,60 @@ static iree_status_t loom_aie4_run_worker(
   loom_aie4_reset_core(job, base);
   IREE_RETURN_IF_ERROR(loom_aie4_load_core(
       job, base + tile->memory.program_configuration_offset, image));
-  IREE_RETURN_IF_ERROR(loom_aie4_reserve(job, 64, 0));
-  loom_aie4_masked(job, AIE4_MASK_WRITE32, base + AIE4_CORE_CONTROL,
-                   AIE4_CORE_ENABLE, AIE4_CORE_ENABLE);
-  loom_aie4_masked(job, AIE4_MASK_POLL32, base + AIE4_CORE_STATUS,
-                   AIE4_CORE_DONE, AIE4_CORE_DONE);
-  loom_aie4_reset_core(job, base);
+  *occupied |= bit;
+  *out_base = base;
+  *out_prepared = true;
+  return iree_ok_status();
+}
+
+// A standalone run is a group of one. Prepare every program before
+// enabling any core. The enables and DONE polls fit on one page so page
+// loading never interrupts the launch of a group.
+static iree_status_t loom_aie4_run_workers(
+    const loom_target_emit_request_t* request, loom_aie4_controller_t* job,
+    loom_aie4_workers_t* workers, const loom_op_t** command, bool* out_valid) {
+  const loom_op_t* op = *command;
+  uint32_t count = 1;
+  uint64_t occupied = 0;
+  uint32_t bases[sizeof(occupied) * 8];
+  if (loom_low_op_descriptor(op) ==
+      AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_PROGRAM_GROUP) {
+    count = (uint32_t)loom_aie4_array_array_program_group_count(
+                loom_low_op_attrs(op))
+                .i64;
+    if (!count ||
+        count > loom_xdna_array_physical_tile_count(job->routes.family)) {
+      return loom_aie4_reject(request, op,
+                              IREE_SV("a nonempty group within the partition"));
+    }
+    op = op->next_op;
+  }
+  for (uint32_t i = 0; i < count; ++i) {
+    if (!op || !loom_low_op_isa(op) ||
+        loom_low_op_descriptor(op) !=
+            AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_PROGRAM_RUN) {
+      return loom_aie4_reject(request, *command,
+                              IREE_SV("one program.run per group member"));
+    }
+    bool prepared = false;
+    IREE_RETURN_IF_ERROR(loom_aie4_prepare_worker(
+        request, job, workers, op, &occupied, &bases[i], &prepared));
+    if (!prepared) {
+      return iree_ok_status();
+    }
+    *command = op;
+    op = op->next_op;
+  }
+  IREE_RETURN_IF_ERROR(loom_aie4_reserve(job, 64 * count, 0));
+  for (uint32_t i = 0; i < count; ++i) {
+    loom_aie4_masked(job, AIE4_MASK_WRITE32, bases[i] + AIE4_CORE_CONTROL,
+                     AIE4_CORE_ENABLE, AIE4_CORE_ENABLE);
+  }
+  for (uint32_t i = 0; i < count; ++i) {
+    loom_aie4_masked(job, AIE4_MASK_POLL32, bases[i] + AIE4_CORE_STATUS,
+                     AIE4_CORE_DONE, AIE4_CORE_DONE);
+    loom_aie4_reset_core(job, bases[i]);
+  }
   *out_valid = true;
   return iree_ok_status();
 }
@@ -429,10 +483,12 @@ iree_status_t loom_aie4_build_controller(
                               IREE_SV("a finite AIE4 controller instruction"));
     }
     if (loom_low_op_descriptor(op) ==
-        AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_PROGRAM_RUN) {
+            AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_PROGRAM_RUN ||
+        loom_low_op_descriptor(op) ==
+            AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_PROGRAM_GROUP) {
       bool valid = false;
       IREE_RETURN_IF_ERROR(
-          loom_aie4_run_worker(request, &job, workers, op, &valid));
+          loom_aie4_run_workers(request, &job, workers, &op, &valid));
       if (!valid) {
         return iree_ok_status();
       }

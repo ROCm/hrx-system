@@ -151,14 +151,14 @@ static iree_status_t iree_hal_amd_aie_group(
                             "AIE operation count exceeds the transaction");
   }
   if (header[0] != 0 || header[1] != 1 ||
-      header[2] != 4 /* XAIE_DEV_GEN_AIE2P */ ||
-      header[3] != target->context.row_count ||
-      header[4] != target->context.column_count || header[5] != 1 ||
+      header[2] != 4 /* XAIE_DEV_GEN_AIE2P */ || header[5] != 1 ||
       iree_unaligned_load_le_u32(header + 12) != command->size) {
     return iree_make_status(
         IREE_STATUS_FAILED_PRECONDITION,
         "AIE controller transaction does not match the NPU context");
   }
+  IREE_RETURN_IF_ERROR(iree_hal_amd_xdna_image_validate_partition(
+      target, /*column_count=*/header[4], /*row_count=*/header[3]));
   const uint8_t* object = NULL;
   IREE_RETURN_IF_ERROR(iree_hal_amd_aie_sections_symbol(
       file, group->link, IREE_HAL_AMD_AIE_SYMTAB, group->info,

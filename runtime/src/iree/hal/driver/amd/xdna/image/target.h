@@ -58,6 +58,11 @@ iree_hal_amd_xdna_image_target_t iree_hal_amd_xdna_image_target_aie2p(
 iree_hal_amd_xdna_image_target_t iree_hal_amd_xdna_image_target_aie4(
     uint16_t column_count, uint16_t row_count);
 
+// Requires the image to address exactly the partition admitted by the context.
+iree_status_t iree_hal_amd_xdna_image_validate_partition(
+    const iree_hal_amd_xdna_image_target_t* target, uint16_t column_count,
+    uint16_t row_count);
+
 #ifdef __cplusplus
 }  // extern "C"
 #endif  // __cplusplus

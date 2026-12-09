@@ -9,6 +9,10 @@
 Coordinates name logical rows. Addresses and lengths are in bytes. A DMA
 instruction transfers a complete dense span before the next action may use
 either endpoint. The binding index is relative to the invocation.
+
+A program.run completes on one tile. program.group N declares that the next
+N runs are independent and use distinct tiles. All their programs are loaded
+before any core starts. The group joins before the next instruction.
 """
 
 from pathlib import Path
@@ -101,6 +105,7 @@ AIE4_ARRAY_DESCRIPTOR_SET = DescriptorSet(
         _operation("dma.load", _TRANSFER),
         _operation("dma.store", _TRANSFER),
         _operation("program.run", ("entry", "column", "row")),
+        _operation("program.group", ("count",)),
     ),
     requires_explicit_asm_surface=True,
 )

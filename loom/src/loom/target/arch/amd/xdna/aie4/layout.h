@@ -17,6 +17,17 @@ extern "C" {
 // memory tile each span two banks. Engine numbers are local to their direction.
 loom_xdna_array_family_t loom_aie4_data_array(uint16_t columns);
 
+// Group membership uses the dense physical tile ordinal. All admitted
+// controller partitions fit in one word.
+static inline uint64_t loom_aie4_tile_bit(
+    const loom_xdna_array_family_t* family,
+    loom_xdna_tile_coordinate_t coordinate) {
+  const iree_host_size_t index =
+      loom_xdna_array_physical_tile_index(family, coordinate);
+  IREE_ASSERT_LT(index, 64);
+  return UINT64_C(1) << index;
+}
+
 typedef struct loom_aie4_switch_port_t {
   // Configuration register relative to this tile's first address row.
   uint32_t offset;

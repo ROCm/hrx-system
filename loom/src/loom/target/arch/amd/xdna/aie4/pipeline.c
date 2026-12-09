@@ -23,7 +23,9 @@
 
 typedef struct loom_aie4_action_t {
   // Selected native instruction.
-  uint32_t descriptor;
+  uint16_t descriptor;
+  // Number of independent runs starting here, or zero for an interior run.
+  uint16_t group_size;
   // Source effect used for diagnostics on the resulting array instruction.
   loom_location_id_t location;
   // Descriptor immediates in instruction field order.
@@ -433,21 +435,18 @@ static iree_status_t loom_aie4_select(void* user_data, loom_module_t* module,
                                                  (void**)&pipeline->actions));
   while (remaining) {
     const iree_host_size_t before = remaining;
+    // Finish all currently runnable transfers before consuming their FIFO
+    // credits. Construction order may interleave transport and core strands.
     for (iree_host_size_t i = 0; i < invocations->worker_count; ++i) {
-      loom_pipeline_worker_t* worker = &source->workers[i];
       loom_aie4_progress_t* cursor = &pipeline->workers[i];
       const iree_host_size_t next = cursor->next;
-      if (next == cursor->count) {
+      if (next == cursor->count || cursor->core_base) {
         continue;
       }
+      loom_pipeline_worker_t* worker = &source->workers[i];
       loom_local_value_domain_restore(&worker->value_domain);
-      bool valid = true;
-      if (cursor->core_base) {
-        loom_aie4_schedule_core(pipeline, source, i, cursors);
-      } else {
-        valid =
-            loom_aie4_schedule_transport(pipeline, module, source, i, cursors);
-      }
+      const bool valid =
+          loom_aie4_schedule_transport(pipeline, module, source, i, cursors);
       loom_local_value_domain_release(&worker->value_domain);
       if (!valid) {
         return loom_xdna_worker_reject(
@@ -456,6 +455,35 @@ static iree_status_t loom_aie4_select(void* user_data, loom_module_t* module,
                     "and a FIFO slot"));
       }
       remaining -= cursor->next - next;
+    }
+    // Core admission only permits storage local to the executing tile.
+    // Distinct placements cannot share a record or observe each other's
+    // publications. Reusing a tile starts a new, ordered group.
+    uint64_t occupied = 0;
+    iree_host_size_t first = pipeline->count;
+    for (iree_host_size_t i = 0; i < invocations->worker_count; ++i) {
+      loom_aie4_progress_t* cursor = &pipeline->workers[i];
+      const iree_host_size_t next = cursor->next;
+      if (next == cursor->count || !cursor->core_base) {
+        continue;
+      }
+      loom_pipeline_worker_t* worker = &source->workers[i];
+      loom_local_value_domain_restore(&worker->value_domain);
+      loom_aie4_schedule_core(pipeline, source, i, cursors);
+      loom_local_value_domain_release(&worker->value_domain);
+      remaining -= cursor->next - next;
+      if (cursor->next != cursor->count) {
+        continue;
+      }
+      const loom_xdna_tile_coordinate_t tile = {
+          (uint16_t)worker->axes[0].origin, (uint16_t)worker->axes[1].origin};
+      const uint64_t bit = loom_aie4_tile_bit(&pipeline->family, tile);
+      if (occupied & bit) {
+        first = pipeline->count - 1;
+        occupied = 0;
+      }
+      occupied |= bit;
+      ++pipeline->actions[first].group_size;
     }
     if (before == remaining) {
       return loom_xdna_worker_reject(
@@ -635,6 +663,38 @@ static iree_status_t loom_aie4_programs(
   return iree_ok_status();
 }
 
+static iree_status_t loom_aie4_emit_action(
+    loom_builder_t* builder, const loom_low_descriptor_set_t* set,
+    const loom_pipeline_realization_t* source,
+    const loom_aie4_action_t* action) {
+  loom_module_t* module = builder->module;
+  loom_op_t* op;
+  const loom_low_descriptor_t* descriptor =
+      &set->descriptors[action->descriptor];
+  const loom_low_descriptor_layout_t* fields =
+      loom_low_descriptor_layout(set, descriptor);
+  loom_named_attr_t attributes[IREE_ARRAYSIZE(action->fields)];
+  for (iree_host_size_t j = 0; j < fields->immediate_count; ++j) {
+    const loom_low_immediate_t* field =
+        &set->immediates[fields->immediate_start + j];
+    IREE_RETURN_IF_ERROR(loom_module_intern_string(
+        module,
+        loom_low_descriptor_set_string(set, field->field_name_string_ref),
+        &attributes[j].name_id));
+    if (action->descriptor == AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_PROGRAM_RUN &&
+        j == 0) {
+      attributes[j].value = loom_attr_symbol(loom_func_like_callee(
+          source->instances[action->fields[j]].channels.function));
+    } else {
+      attributes[j].value = loom_attr_i64((int64_t)action->fields[j]);
+    }
+  }
+  return loom_low_build_resolved_descriptor_op(
+      builder, set, descriptor, 0, NULL, 0,
+      loom_make_named_attr_slice(attributes, fields->immediate_count), NULL, 0,
+      NULL, 0, action->location, &op);
+}
+
 static iree_status_t loom_aie4_entry(
     void* user_data, loom_rewriter_t* rewriter,
     const loom_pipeline_realization_t* source) {
@@ -679,30 +739,15 @@ static iree_status_t loom_aie4_entry(
   loom_op_t* op;
   for (iree_host_size_t i = 0; i < pipeline->count; ++i) {
     const loom_aie4_action_t* action = &pipeline->actions[i];
-    const loom_low_descriptor_t* descriptor =
-        &set->descriptors[action->descriptor];
-    const loom_low_descriptor_layout_t* fields =
-        loom_low_descriptor_layout(set, descriptor);
-    loom_named_attr_t attributes[IREE_ARRAYSIZE(action->fields)];
-    for (iree_host_size_t j = 0; j < fields->immediate_count; ++j) {
-      const loom_low_immediate_t* field =
-          &set->immediates[fields->immediate_start + j];
-      IREE_RETURN_IF_ERROR(loom_module_intern_string(
-          module,
-          loom_low_descriptor_set_string(set, field->field_name_string_ref),
-          &attributes[j].name_id));
-      if (action->descriptor == AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_PROGRAM_RUN &&
-          j == 0) {
-        attributes[j].value = loom_attr_symbol(loom_func_like_callee(
-            source->instances[action->fields[j]].channels.function));
-      } else {
-        attributes[j].value = loom_attr_i64((int64_t)action->fields[j]);
-      }
+    if (action->group_size > 1) {
+      const loom_aie4_action_t group = {
+          .descriptor = AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_PROGRAM_GROUP,
+          .location = action->location,
+          .fields = {action->group_size}};
+      IREE_RETURN_IF_ERROR(
+          loom_aie4_emit_action(&builder, set, source, &group));
     }
-    IREE_RETURN_IF_ERROR(loom_low_build_resolved_descriptor_op(
-        &builder, set, descriptor, 0, NULL, 0,
-        loom_make_named_attr_slice(attributes, fields->immediate_count), NULL,
-        0, NULL, 0, action->location, &op));
+    IREE_RETURN_IF_ERROR(loom_aie4_emit_action(&builder, set, source, action));
   }
   IREE_RETURN_IF_ERROR(loom_low_return_build(&builder, NULL, 0, location, &op));
   loom_function_version_update(pipeline->pass->function_version,
