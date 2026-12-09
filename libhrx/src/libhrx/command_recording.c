@@ -3,6 +3,8 @@
 
 #include "command_recording.h"
 
+#include "executable.h"
+
 iree_hal_dispatch_config_t hrx_command_dispatch_config(
     const hrx_command_dispatch_t* dispatch) {
   iree_hal_dispatch_config_t config = {
@@ -154,9 +156,7 @@ static iree_status_t hrx_graph_record_commands(
     const hrx_graph_schedule_t* schedule, uint32_t node_start_index,
     uint32_t node_count, uint8_t stream_index,
     const iree_hal_barrier_t* dependency_barrier,
-    iree_hal_command_buffer_t* command_buffer,
-    hrx_command_dispatch_recorder_fn_t dispatch_recorder,
-    void* dispatch_recorder_user_data) {
+    iree_hal_command_buffer_t* command_buffer) {
   iree_status_t status = iree_ok_status();
   for (uint32_t i = 0; iree_status_is_ok(status) && i < node_count; ++i) {
     const uint32_t index = schedule->order[node_start_index + i];
@@ -174,17 +174,11 @@ static iree_status_t hrx_graph_record_commands(
     const hrx_command_t* command = schedule->sources[index];
     switch (command->kind) {
       case HRX_COMMAND_DISPATCH: {
-        if (dispatch_recorder) {
-          status = dispatch_recorder(dispatch_recorder_user_data,
-                                     command_buffer, command);
-        } else {
-          const hrx_command_dispatch_t* dispatch = (const void*)command;
-          status = iree_hal_command_buffer_dispatch(
-              command_buffer, dispatch->executable,
-              iree_hal_executable_function_from_index(dispatch->export_ordinal),
-              hrx_command_dispatch_config(dispatch), dispatch->constants,
-              dispatch->bindings, dispatch->flags);
-        }
+        const hrx_command_dispatch_t* dispatch = (const void*)command;
+        status = hrx_executable_command_buffer_dispatch(
+            command_buffer, dispatch->executable, dispatch->export_ordinal,
+            hrx_command_dispatch_config(dispatch), dispatch->constants,
+            dispatch->bindings, dispatch->flags);
         break;
       }
       case HRX_COMMAND_COPY: {
@@ -215,17 +209,6 @@ iree_status_t hrx_graph_record_partition(
     const hrx_graph_schedule_t* schedule,
     const hrx_graph_partition_t* partition, uint8_t stream_id,
     iree_hal_command_buffer_t* command_buffer) {
-  return hrx_graph_record_partition_with_dispatch_recorder(
-      schedule, partition, stream_id, command_buffer,
-      /*dispatch_recorder=*/NULL, /*dispatch_recorder_user_data=*/NULL);
-}
-
-iree_status_t hrx_graph_record_partition_with_dispatch_recorder(
-    const hrx_graph_schedule_t* schedule,
-    const hrx_graph_partition_t* partition, uint8_t stream_id,
-    iree_hal_command_buffer_t* command_buffer,
-    hrx_command_dispatch_recorder_fn_t dispatch_recorder,
-    void* dispatch_recorder_user_data) {
   IREE_TRACE_ZONE_BEGIN(z0);
 
   IREE_RETURN_AND_END_ZONE_IF_ERROR(
@@ -281,8 +264,7 @@ iree_status_t hrx_graph_record_partition_with_dispatch_recorder(
   };
   iree_status_t status = hrx_graph_record_commands(
       schedule, partition->start_index, partition->count, stream_id,
-      &execution_barrier, command_buffer, dispatch_recorder,
-      dispatch_recorder_user_data);
+      &execution_barrier, command_buffer);
 
   if (iree_status_is_ok(status)) {
     const iree_hal_barrier_t release_barrier = {

@@ -12,40 +12,6 @@
 #include "common/graph.h"
 #include "libhrx/src/libhrx/command_recording.h"
 #include "libhrx/src/libhrx/device.h"
-#include "libhrx/src/libhrx/executable.h"
-
-static iree_hal_dispatch_config_t iree_hal_streaming_graph_dispatch_config(
-    const iree_hal_streaming_graph_dispatch_command_t* dispatch) {
-  iree_hal_dispatch_config_t config = {
-      .workgroup_count = {dispatch->workgroup_count[0],
-                          dispatch->workgroup_count[1],
-                          dispatch->workgroup_count[2]},
-      .workgroup_size = {dispatch->workgroup_size[0],
-                         dispatch->workgroup_size[1],
-                         dispatch->workgroup_size[2]},
-  };
-  if (dispatch->extended_geometry) {
-    const iree_hal_streaming_graph_dispatch_command_extended_t* extended =
-        (const void*)dispatch;
-    memcpy(config.workitem_count, extended->workitem_count,
-           sizeof(config.workitem_count));
-    config.dynamic_workgroup_local_memory =
-        extended->dynamic_workgroup_local_memory;
-  }
-  return config;
-}
-
-static iree_status_t iree_hal_streaming_graph_record_dispatch(
-    void* user_data, iree_hal_command_buffer_t* command_buffer,
-    const hrx_command_t* command) {
-  (void)user_data;
-  const iree_hal_streaming_graph_dispatch_command_t* dispatch =
-      (const void*)command;
-  return hrx_executable_command_buffer_dispatch(
-      command_buffer, dispatch->executable, dispatch->export_ordinal,
-      iree_hal_streaming_graph_dispatch_config(dispatch), dispatch->constants,
-      dispatch->bindings, dispatch->flags);
-}
 
 typedef struct iree_hal_streaming_graph_compiler_t {
   // Borrowed immutable compilation inputs.
@@ -455,11 +421,9 @@ static iree_status_t iree_hal_streaming_graph_compile_block(
                   compiler, plan->dependencies,
                   IREE_HAL_QUEUE_EXECUTE_FLAG_NONE, &block));
       IREE_RETURN_AND_END_ZONE_IF_ERROR(
-          z0, hrx_graph_record_partition_with_dispatch_recorder(
+          z0, hrx_graph_record_partition(
                   schedule, partition, plan->stream_index,
-                  hrx_graph_block_execute(block)->command_buffer,
-                  iree_hal_streaming_graph_record_dispatch,
-                  /*dispatch_recorder_user_data=*/NULL));
+                  hrx_graph_block_execute(block)->command_buffer));
     } else {
       iree_hal_streaming_graph_node_t* first_node =
           schedule->sources[first_index];
@@ -477,17 +441,16 @@ static iree_status_t iree_hal_streaming_graph_compile_block(
         iree_hal_streaming_graph_node_t* node = first_node;
         const iree_hal_streaming_graph_kernel_node_attrs_t* attrs =
             iree_hal_streaming_graph_node_kernel(node);
-        const iree_hal_streaming_graph_dispatch_command_t* dispatch =
-            &attrs->command.dispatch;
+        const hrx_command_dispatch_t* dispatch = &attrs->command.dispatch;
         const iree_hal_dispatch_flags_t flags =
             dispatch->flags |
             (attrs->cooperative ? IREE_HAL_DISPATCH_FLAG_COOPERATIVE : 0);
         IREE_RETURN_AND_END_ZONE_IF_ERROR(
-            z0, iree_hal_streaming_graph_allocate_dispatch_block(
-                    compiler, plan->dependencies, dispatch->executable,
-                    dispatch->export_ordinal,
-                    iree_hal_streaming_graph_dispatch_config(dispatch),
-                    dispatch->constants, dispatch->bindings, flags, &block));
+            z0,
+            iree_hal_streaming_graph_allocate_dispatch_block(
+                compiler, plan->dependencies, dispatch->executable,
+                dispatch->export_ordinal, hrx_command_dispatch_config(dispatch),
+                dispatch->constants, dispatch->bindings, flags, &block));
       } else if (type == IREE_HAL_STREAMING_GRAPH_NODE_TYPE_GRAPH) {
         iree_hal_streaming_graph_node_t* node = first_node;
         IREE_RETURN_AND_END_ZONE_IF_ERROR(

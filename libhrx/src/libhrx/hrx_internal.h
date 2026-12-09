@@ -364,8 +364,8 @@ typedef struct hrx_buffer_view_s {
 
 // HRX owner for one loaded executable and its immutable metadata snapshot.
 typedef struct hrx_executable_s {
-  // Reference count for the executable wrapper.
-  iree_atomic_ref_count_t ref_count;
+  // Retainable resource prefix used by graph ownership sets.
+  iree_hal_resource_t resource;
   // Retained HAL executable containing the native functions.
   iree_hal_executable_t* hal_executable;
   // Retained device that owns the HAL executable.

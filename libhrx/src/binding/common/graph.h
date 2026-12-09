@@ -34,39 +34,6 @@ typedef struct iree_hal_streaming_symbol_t iree_hal_streaming_symbol_t;
 // Graph types
 //===----------------------------------------------------------------------===//
 
-// Binding-owned dispatch payload. The shared graph analyzer only inspects the
-// leading command kind; recording projects the HRX executable through the
-// libhrx bridge instead of exposing its native implementation handle.
-typedef struct iree_hal_streaming_graph_dispatch_command_t {
-  // Common first member used by graph analysis to select a typed payload.
-  hrx_command_t command;
-  // Nonzero when inline extended geometry follows this structure.
-  uint8_t extended_geometry;
-  // Export selected from |executable|.
-  uint32_t export_ordinal;
-  // Dispatch ABI and execution requirements.
-  iree_hal_dispatch_flags_t flags;
-  // HRX executable borrowed through the graph node's retained |module|.
-  hrx_executable_t executable;
-  // Graph-owned fixed argument bytes; embedded pointers remain borrowed.
-  iree_const_byte_span_t constants;
-  // Graph-owned explicit binding references.
-  iree_hal_buffer_ref_list_t bindings;
-  // Number of workgroups in each dimension.
-  uint32_t workgroup_count[3];
-  // Number of workitems in each workgroup dimension.
-  uint32_t workgroup_size[3];
-} iree_hal_streaming_graph_dispatch_command_t;
-
-typedef struct iree_hal_streaming_graph_dispatch_command_extended_t {
-  // Ordinary dispatch prefix.
-  iree_hal_streaming_graph_dispatch_command_t dispatch;
-  // Dynamic workgroup-local storage in bytes.
-  uint32_t dynamic_workgroup_local_memory;
-  // Exact workitem extent, with zeroes for complete workgroups.
-  uint32_t workitem_count[3];
-} iree_hal_streaming_graph_dispatch_command_extended_t;
-
 // Graph node types.
 enum iree_hal_streaming_graph_node_type_e {
   // Bit indicating the node type is recordable in command buffers.
@@ -111,7 +78,7 @@ static bool iree_hal_streaming_graph_node_is_recordable(
 typedef struct iree_hal_streaming_graph_kernel_node_attrs_t {
   // Resolved dispatch, including inline geometry reserved for parameter
   // updates.
-  iree_hal_streaming_graph_dispatch_command_extended_t command;
+  hrx_command_dispatch_extended_t command;
   // HIP kernel function address used for parameter query APIs.
   void* hip_function;
   // Native argument image size exposed through |hip_extra_storage|.

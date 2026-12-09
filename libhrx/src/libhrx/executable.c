@@ -97,6 +97,17 @@ static void hrx_executable_release_from_buffer(void* user_data,
   hrx_executable_release((hrx_executable_t)user_data);
 }
 
+static void hrx_executable_destroy(iree_hal_resource_t* base_resource) {
+  hrx_executable_t executable = (hrx_executable_t)base_resource;
+  iree_hal_executable_release(executable->hal_executable);
+  hrx_device_release(executable->device);
+  iree_allocator_free(iree_allocator_system(), executable);
+}
+
+static const iree_hal_resource_vtable_t hrx_executable_vtable = {
+    .destroy = hrx_executable_destroy,
+};
+
 static bool hrx_executable_storage_reserve(iree_host_size_t count,
                                            iree_host_size_t element_size,
                                            iree_host_size_t alignment,
@@ -262,7 +273,7 @@ iree_status_t hrx_executable_create_from_hal(
   }
   if (iree_status_is_ok(status)) {
     memset(value, 0, storage_layout.total_size);
-    iree_atomic_ref_count_init(&value->ref_count);
+    iree_hal_resource_initialize(&hrx_executable_vtable, &value->resource);
     value->hal_executable = hal_executable;
     value->device = device;
     value->export_count = export_count;
@@ -468,7 +479,7 @@ hrx_status_t hrx_executable_load_data(
 
 void hrx_executable_retain(hrx_executable_t executable) {
   if (executable) {
-    iree_atomic_ref_count_inc(&executable->ref_count);
+    iree_atomic_ref_count_inc(&executable->resource.ref_count);
   }
 }
 
@@ -476,12 +487,10 @@ void hrx_executable_release(hrx_executable_t executable) {
   if (!executable) {
     return;
   }
-  if (iree_atomic_ref_count_dec(&executable->ref_count) != 1) {
+  if (iree_atomic_ref_count_dec(&executable->resource.ref_count) != 1) {
     return;
   }
-  iree_hal_executable_release(executable->hal_executable);
-  hrx_device_release(executable->device);
-  iree_allocator_free(iree_allocator_system(), executable);
+  hrx_executable_destroy(&executable->resource);
 }
 
 hrx_status_t hrx_executable_export_count(hrx_executable_t executable,
