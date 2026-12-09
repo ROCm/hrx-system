@@ -576,7 +576,7 @@ loom_cc_library(
     ],
     visibility = [
         "//loom/src/loom/target/arch/amd/xdna/aie2p:implementation",
-        "//loom/src/loom/target/emit/native/aie2p:__pkg__",
+        "//loom/src/loom/target/emit/native/xdna:__pkg__",
     ],
     deps = [
         ":configuration_storage",

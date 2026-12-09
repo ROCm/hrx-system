@@ -948,15 +948,15 @@ ERR_XDNA_061 = ErrorDef(
     ),
 )
 
-# ERR_XDNA_062: An AIE2P target device profile is unavailable.
+# ERR_XDNA_062: An XDNA target device profile is unavailable.
 ERR_XDNA_062 = ErrorDef(
     domain=ErrorDomain.XDNA,
     code=62,
     severity=Severity.ERROR,
-    summary="AIE2P target device profile is unavailable.",
-    message="AIE2P target device profile '{profile}' is unavailable",
+    summary="XDNA target device profile is unavailable.",
+    message="XDNA target device profile '{profile}' is unavailable",
     params=(ErrorParam("profile", ParamKind.STRING),),
-    fix_hint="Select a device profile provided by the AIE2P target family.",
+    fix_hint="Select a device profile provided by the requested XDNA target family.",
 )
 
 # ERR_XDNA_063: A retained AIE2P call cycle has no finite stack bound.

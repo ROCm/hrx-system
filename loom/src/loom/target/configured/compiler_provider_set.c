@@ -23,14 +23,19 @@
 #ifndef LOOM_CONFIG_COMPILER_HAVE_WASM
 #define LOOM_CONFIG_COMPILER_HAVE_WASM 0
 #endif  // LOOM_CONFIG_COMPILER_HAVE_WASM
-#ifndef LOOM_CONFIG_COMPILER_HAVE_XDNA
-#define LOOM_CONFIG_COMPILER_HAVE_XDNA 0
-#endif  // LOOM_CONFIG_COMPILER_HAVE_XDNA
+#ifndef LOOM_CONFIG_COMPILER_HAVE_AIE2P
+#define LOOM_CONFIG_COMPILER_HAVE_AIE2P 0
+#endif  // LOOM_CONFIG_COMPILER_HAVE_AIE2P
+#ifndef LOOM_CONFIG_COMPILER_HAVE_AIE4
+#define LOOM_CONFIG_COMPILER_HAVE_AIE4 0
+#endif  // LOOM_CONFIG_COMPILER_HAVE_AIE4
+#define LOOM_CONFIG_COMPILER_HAVE_XDNA \
+  (LOOM_CONFIG_COMPILER_HAVE_AIE2P || LOOM_CONFIG_COMPILER_HAVE_AIE4)
 
 #define LOOM_CONFIG_COMPILER_HAVE_ANY_EMITTER                           \
   (LOOM_CONFIG_COMPILER_HAVE_X86 || LOOM_CONFIG_COMPILER_HAVE_AMDGPU || \
    LOOM_CONFIG_COMPILER_HAVE_SPIRV || LOOM_CONFIG_COMPILER_HAVE_VM ||   \
-   LOOM_CONFIG_COMPILER_HAVE_WASM || LOOM_CONFIG_COMPILER_HAVE_XDNA)
+   LOOM_CONFIG_COMPILER_HAVE_WASM || LOOM_CONFIG_COMPILER_HAVE_AIE2P)
 
 #if LOOM_CONFIG_COMPILER_HAVE_X86
 #include "loom/target/emit/native/x86/elf_compiler_provider.h"
@@ -48,7 +53,7 @@
 #include "loom/target/emit/wasm/module_compiler.h"
 #endif  // LOOM_CONFIG_COMPILER_HAVE_WASM
 #if LOOM_CONFIG_COMPILER_HAVE_XDNA
-#include "loom/target/emit/native/aie2p/elf_compiler_provider.h"
+#include "loom/target/emit/native/xdna/elf_compiler_provider.h"
 #endif  // LOOM_CONFIG_COMPILER_HAVE_XDNA
 
 #if LOOM_CONFIG_COMPILER_HAVE_ANY_EMITTER
@@ -68,9 +73,9 @@ static const loom_target_provider_t* const kConfiguredEmitterProviders[] = {
 #if LOOM_CONFIG_COMPILER_HAVE_WASM
     &loom_wasm_module_provider,
 #endif  // LOOM_CONFIG_COMPILER_HAVE_WASM
-#if LOOM_CONFIG_COMPILER_HAVE_XDNA
+#if LOOM_CONFIG_COMPILER_HAVE_AIE2P
     &loom_aie2p_xdna_artifact_provider,
-#endif  // LOOM_CONFIG_COMPILER_HAVE_XDNA
+#endif  // LOOM_CONFIG_COMPILER_HAVE_AIE2P
 };
 #endif  // LOOM_CONFIG_COMPILER_HAVE_ANY_EMITTER
 
@@ -110,8 +115,7 @@ static iree_status_t loom_configured_compiler_provider_set_initialize(void) {
 #endif  // LOOM_CONFIG_COMPILER_HAVE_WASM
 #if LOOM_CONFIG_COMPILER_HAVE_XDNA
   IREE_RETURN_IF_ERROR(loom_target_provider_set_storage_append_set(
-      &configured_compiler_provider_storage,
-      &loom_aie2p_compiler_provider_set));
+      &configured_compiler_provider_storage, &loom_xdna_compiler_provider_set));
 #endif  // LOOM_CONFIG_COMPILER_HAVE_XDNA
 #if LOOM_CONFIG_COMPILER_HAVE_X86
   IREE_RETURN_IF_ERROR(loom_target_provider_set_storage_append_set(

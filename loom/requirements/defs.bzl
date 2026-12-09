@@ -23,6 +23,18 @@ ARTIFACT_AIE2P_ELF = build_requirement(
     enabled_by = Label("//loom/config/emit:aie2p_elf"),
 )
 
+ARTIFACT_AIE4_ELF = build_requirement(
+    id = "loom.artifact.aie4_elf",
+    label = Label("//loom/requirements:artifact_aie4_elf"),
+    enabled_by = Label("//loom/config/emit:aie4_elf"),
+)
+
+ARTIFACT_XDNA_ELF = build_requirement(
+    id = "loom.artifact.xdna_elf",
+    label = Label("//loom/requirements:artifact_xdna_elf"),
+    enabled_by = Label("//loom/config/emit:xdna_elf"),
+)
+
 ARTIFACT_SPIRV_BINARY = build_requirement(
     id = "loom.artifact.spirv_binary",
     label = Label("//loom/requirements:artifact_spirv_binary"),
@@ -107,6 +119,18 @@ ARCH_AIE2P = build_requirement(
     enabled_by = Label("//loom/config/arch:aie2p"),
 )
 
+ARCH_XDNA = build_requirement(
+    id = "loom.arch.xdna",
+    label = Label("//loom/requirements:arch_xdna"),
+    enabled_by = Label("//loom/config/arch:xdna"),
+)
+
+ARCH_AIE4 = build_requirement(
+    id = "loom.arch.aie4",
+    label = Label("//loom/requirements:arch_aie4"),
+    enabled_by = Label("//loom/config/arch:aie4"),
+)
+
 ARCH_X86 = build_requirement(
     id = "loom.arch.x86",
     label = Label("//loom/requirements:arch_x86"),
@@ -115,12 +139,16 @@ ARCH_X86 = build_requirement(
 
 REQUIREMENTS = [
     ARCH_AIE2P,
+    ARCH_XDNA,
+    ARCH_AIE4,
     ARCH_AMDGPU,
     ARCH_SPIRV,
     ARCH_VM,
     ARCH_WASM,
     ARCH_X86,
     ARTIFACT_AIE2P_ELF,
+    ARTIFACT_AIE4_ELF,
+    ARTIFACT_XDNA_ELF,
     ARTIFACT_AMDGPU_ELF,
     ARTIFACT_SPIRV_BINARY,
     ARTIFACT_VM_BINARY,

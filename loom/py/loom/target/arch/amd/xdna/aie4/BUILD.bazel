@@ -12,6 +12,16 @@ package(
 )
 
 iree_py_library(
+    name = "dialect",
+    srcs = ["dialect.py"],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//loom/py/loom:core",
+        "//loom/py/loom/target/arch/amd/xdna:package_init",
+    ],
+)
+
+iree_py_library(
     name = "encoding_data",
     srcs = [
         "__init__.py",
