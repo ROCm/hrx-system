@@ -1,0 +1,51 @@
+// Stage a caller slice through one SRAM FIFO without executing a core program.
+pipeline.def<kernel> public retain @round_trip() run(%input_arg: buffer, %output_arg: buffer) {
+  %input, %output = buffer.assume.alignment %input_arg, %output_arg {minimum_alignment = 64} : buffer, buffer
+  %memory = pipeline.memory<workgroup>[0, 3] : pool
+  %origin = index.constant 0 : offset
+  %bytes = index.constant 256 : offset
+  %start = index.constant 64 : offset
+  %capacity = index.constant 1 : index
+  %storage = buffer.alloca<workgroup> pool(%memory) align(64) %bytes : buffer
+  %slots = buffer.view %storage[%origin] : buffer -> view<1x64xi32>
+  %records = channel.bind<fifo> %slots, %capacity : view<1x64xi32>, index -> channel<tile<64xi32>>
+  pipeline.strand workers([0, 2], [1, 1], [1, 1]) {
+    %source = buffer.view %input[%start] : buffer -> view<64xi32>
+    %destination = buffer.view %output[%origin] : buffer -> view<64xi32>
+    %writer, %slot = channel.reserve %records : channel<tile<64xi32>> -> (write<tile<64xi32>>, view<64xi32>)
+    %get = kernel.async.copy %source to %slot {cache_scope = workgroup, cache_temporal = regular, direction = global_to_workgroup} : view<64xi32> to view<64xi32> -> kernel.async.token
+    %ingress = kernel.async.group %get : kernel.async.token -> kernel.async.group
+    kernel.async.wait %ingress {newer_groups = 0} : kernel.async.group
+    channel.publish %writer : write<tile<64xi32>>
+    %reader, %ready = channel.acquire %records : channel<tile<64xi32>> -> (read<tile<64xi32>>, view<64xi32>)
+    %put = kernel.async.copy %ready to %destination {cache_scope = workgroup, cache_temporal = regular, direction = workgroup_to_global} : view<64xi32> to view<64xi32> -> kernel.async.token
+    %egress = kernel.async.group %put : kernel.async.token -> kernel.async.group
+    kernel.async.wait %egress {newer_groups = 0} : kernel.async.group
+    channel.release %reader : read<tile<64xi32>>
+  }
+}
+
+func.def @reference(%input: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %start = index.constant 64 : offset
+  %source = buffer.view %input[%start] : buffer -> view<64xi32>
+  %destination = buffer.view %output[%origin] : buffer -> view<64xi32>
+  %data = vector.load %source[0] : view<64xi32> -> vector<64xi32>
+  vector.store %data, %destination[0] : vector<64xi32>, view<64xi32>
+  func.return
+}
+
+check.scenario @reload_addresses {
+  check.trial[3](%trial: index, %entropy: check.entropy) {
+    %seed = check.entropy.read %entropy[%trial] : check.entropy -> i64
+    %input_storage = check.generate.random.uniform seed(%seed) range(-65535 to 65535) : tensor<112xi32>
+    %input = check.tensor.view %input_storage offset(64) : tensor<112xi32> -> tensor<80xi32>
+    %output_storage = check.generate.fill value(-1234567) : tensor<96xi32>
+    %output = check.tensor.view %output_storage offset(64) : tensor<96xi32> -> tensor<64xi32>
+    check.compare<@round_trip, @reference>(%input, %output) : (tensor<80xi32>, tensor<64xi32>) -> () {
+      check.expect.bitwise actual(%input_storage) expected(%input_storage) : tensor<112xi32>
+      check.expect.bitwise actual(%output_storage) expected(%output_storage) : tensor<96xi32>
+    }
+  }
+  check.return
+}

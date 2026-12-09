@@ -18,6 +18,7 @@ extern "C" {
 // Independent AIE instruction-set identity selected by an array family.
 typedef enum loom_xdna_architecture_e {
   LOOM_XDNA_ARCHITECTURE_AIE2P = 3,
+  LOOM_XDNA_ARCHITECTURE_AIE4 = 4,
 } loom_xdna_architecture_t;
 
 // Physical tile role.

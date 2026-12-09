@@ -1,0 +1,220 @@
+# Copyright 2026 The IREE Authors
+#
+# Licensed under the Apache License v2.0 with LLVM Exceptions.
+# See https://llvm.org/LICENSE.txt for license information.
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+load("//loom/build_tools/bazel:build_defs.bzl", "loom_cc_instance_library", "loom_cc_library", "loom_cc_test", "loom_config_compatible_with", "loom_generated_cc_library", "loom_generated_source_family")
+
+package(
+    default_visibility = ["//visibility:private"],
+    features = ["layering_check"],
+    licenses = ["notice"],
+)
+
+loom_cc_library(
+    name = "op_defs",
+    hdrs = ["ops.h"],
+    textual_hdrs = ["ops.inc"],
+    deps = [
+        "//loom/src/loom/ops:headers",
+        "//loom/src/loom/target:types",
+    ],
+)
+
+loom_cc_instance_library(
+    name = "builders",
+    srcs = ["builders.c"],
+    hdrs = ["ops.h"],
+    textual_hdrs = ["ops.inc"],
+    deps = [
+        "//loom/src/loom/ir:builders",
+        "//loom/src/loom/ops:builders",
+        "//loom/src/loom/target:types",
+    ],
+)
+
+loom_cc_library(
+    name = "profile",
+    srcs = ["profile.c"],
+    hdrs = ["profile.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":op_defs",
+        "//loom/src/loom/target:facts_builder",
+        "//loom/src/loom/target:profile",
+    ],
+)
+
+loom_generated_cc_library(
+    name = "ir_provider",
+    srcs = ["target.c"],
+    hdrs = [
+        "provider.h",
+        "target.h",
+    ],
+    args = ["--dialect=aie4"],
+    extra_output_flags = [
+        "--ops-include",
+        "--builders",
+    ],
+    extra_outputs = [
+        "ops.inc",
+        "builders.c",
+    ],
+    generated_hdr_flags = ["--ops-header"],
+    generated_hdrs = ["ops.h"],
+    generated_src_flags = ["--tables"],
+    generated_srcs = ["tables.c"],
+    generator = "//loom/py/loom/gen/ops:c_tables_aie4_generator",
+    textual_hdrs = ["ops.inc"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":builders",
+        ":profile",
+        "//loom/src/loom/error:error_defs",
+        "//loom/src/loom/error:parameter",
+        "//loom/src/loom/ir",
+        "//loom/src/loom/ops:op_defs",
+        "//loom/src/loom/ops/target",
+        "//loom/src/loom/target:provider",
+        "//loom/src/loom/target:resolved_target",
+        "//loom/src/loom/target:types",
+        "//loom/src/loom/target/arch/amd/xdna:error_defs",
+        "//runtime/src/iree/base",
+    ],
+)
+
+loom_cc_library(
+    name = "provider",
+    srcs = ["provider.c"],
+    hdrs = ["provider.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":array_descriptors",
+        ":ir_provider",
+        ":pipeline",
+        ":profile",
+        "//loom/src/loom/target:low_descriptor_registry",
+        "//loom/src/loom/target:provider",
+        "//loom/src/loom/target/arch/amd/xdna/array:verify",
+    ],
+)
+
+loom_cc_test(
+    name = "profile_test",
+    srcs = ["profile_test.cc"],
+    deps = [
+        ":profile",
+        "//runtime/src/iree/base/internal:arena",
+        "//runtime/src/iree/testing:gtest",
+        "//runtime/src/iree/testing:gtest_main",
+    ],
+)
+
+loom_cc_library(
+    name = "artifact",
+    srcs = ["artifact.c"],
+    hdrs = ["artifact.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":controller",
+        ":layout",
+        ":profile",
+        "//loom/src/loom/error:parameter",
+        "//loom/src/loom/target/arch/amd/xdna:error_defs",
+        "//loom/src/loom/target/arch/amd/xdna/array:artifact",
+        "//loom/src/loom/target/arch/amd/xdna/array:directory",
+        "//loom/src/loom/target/emit/native:elf",
+        "//loom/src/loom/target/reporting:report",
+        "//runtime/src/iree/io:stream",
+    ],
+)
+
+loom_generated_source_family(
+    name = "array_tables",
+    generator = "//loom/py/loom/gen/target/arch/amd/xdna/aie4:tables",
+    output_flags = [
+        "--header",
+        "--source",
+    ],
+    outputs = [
+        "array_descriptors.h",
+        "array_descriptors.c",
+    ],
+)
+
+loom_cc_library(
+    name = "array_descriptors",
+    srcs = [":array_descriptors.c"],
+    hdrs = [":array_descriptors.h"],
+    deps = ["//loom/src/loom/codegen/low:descriptors"],
+)
+
+loom_cc_library(
+    name = "layout",
+    srcs = ["layout.c"],
+    hdrs = ["layout.h"],
+    deps = ["//loom/src/loom/target/arch/amd/xdna/array:facts"],
+)
+
+loom_cc_library(
+    name = "pipeline",
+    srcs = ["pipeline.c"],
+    hdrs = ["pipeline.h"],
+    deps = [
+        ":array_descriptors",
+        ":layout",
+        ":profile",
+        "//loom/src/loom/codegen/low:builder",
+        "//loom/src/loom/error:parameter",
+        "//loom/src/loom/ops/kernel",
+        "//loom/src/loom/ops/pipeline",
+        "//loom/src/loom/pass:builder",
+        "//loom/src/loom/pass:registry",
+        "//loom/src/loom/target:provider",
+        "//loom/src/loom/target/arch/amd/xdna:error_defs",
+        "//loom/src/loom/target/arch/amd/xdna/array:abi_layout",
+        "//loom/src/loom/target/arch/amd/xdna/array:invocation",
+        "//loom/src/loom/target/arch/amd/xdna/array:kernel_realization",
+    ],
+)
+
+loom_cc_library(
+    name = "controller",
+    srcs = ["controller.c"],
+    hdrs = ["controller.h"],
+    deps = [
+        ":array_descriptors",
+        ":layout",
+        "//loom/src/loom/error:parameter",
+        "//loom/src/loom/ops/low",
+        "//loom/src/loom/target/arch/amd/xdna:error_defs",
+        "//loom/src/loom/target/arch/amd/xdna/array:abi_layout",
+        "//loom/src/loom/target/arch/amd/xdna/array:artifact",
+        "//loom/src/loom/target/arch/amd/xdna/array:facts",
+        "//loom/src/loom/target/arch/amd/xdna/array:route",
+        "//runtime/src/iree/schemas:xdna_executable",
+    ],
+)
+
+loom_cc_test(
+    name = "artifact_test",
+    srcs = ["artifact_test.cc"],
+    target_compatible_with = loom_config_compatible_with(["//loom/config/emit:aie4_elf"]),
+    deps = [
+        ":artifact",
+        ":provider",
+        "//loom/src/loom/codegen/low:verify",
+        "//loom/src/loom/target/arch/amd/xdna:error_defs",
+        "//loom/src/loom/target/arch/amd/xdna/array:artifact_test_base",
+        "//loom/src/loom/target/reporting:report",
+        "//loom/src/loom/testing:diagnostic_matchers",
+        "//loom/src/loom/testing:module_ptr",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/hal/driver/amd/xdna/image",
+        "//runtime/src/iree/hal/driver/amd/xdna/image:target",
+        "//runtime/src/iree/testing:gtest",
+        "//runtime/src/iree/testing:gtest_main",
+    ],
+)

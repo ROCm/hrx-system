@@ -174,10 +174,10 @@ iree_status_t loom_aie2p_native_prepare_sharing(
       continue;
     }
     const loom_aie2p_native_payload_class_t* payload = delivery->payload;
-    IREE_RETURN_IF_ERROR(loom_aie2p_array_route_sharing_initialize(
+    IREE_RETURN_IF_ERROR(loom_xdna_array_route_sharing_initialize(
         &context->routing, payload->route_first, payload->route_count,
         payload->destinations[0].tile->coordinate,
-        LOOM_AIE2P_ARRAY_ROUTE_CARRIER_GRANTED_PAYLOAD, &delivery->sharing));
+        LOOM_XDNA_ARRAY_ROUTE_CARRIER_GRANTED_PAYLOAD, &delivery->sharing));
     for (loom_aie2p_native_distribution_t* geometry =
              payload->source->distributions;
          geometry; geometry = geometry->next_on_sender) {

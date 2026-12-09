@@ -414,7 +414,7 @@ static iree_status_t loom_aie2p_program_stream_ordinal(
 
 static iree_status_t loom_aie2p_program_accumulate_stream_route(
     loom_aie2p_array_program_builder_t* builder,
-    const loom_aie2p_array_route_plan_t* route) {
+    const loom_xdna_array_route_plan_t* route) {
   const loom_xdna_tile_facts_t* tile =
       loom_xdna_array_tile_facts(builder->plan->family, route->coordinate);
   uint16_t source_ordinal = 0;
@@ -514,7 +514,7 @@ static iree_status_t loom_aie2p_program_build_completion_route(
 
 static iree_status_t loom_aie2p_program_accumulate_shim_mux_route(
     loom_aie2p_array_program_builder_t* builder,
-    const loom_aie2p_array_route_plan_t* route) {
+    const loom_xdna_array_route_plan_t* route) {
   loom_xdna_register_field_id_t field_id = LOOM_XDNA_REGISTER_FIELD_INVALID;
   if (route->source_port == LOOM_XDNA_STREAM_PORT_DMA &&
       route->destination_port == LOOM_XDNA_STREAM_PORT_NORTH) {
@@ -543,14 +543,14 @@ static iree_status_t loom_aie2p_program_accumulate_shim_mux_route(
 static iree_status_t loom_aie2p_program_build_routes(
     loom_aie2p_array_program_builder_t* builder) {
   for (iree_host_size_t i = 0; i < builder->plan->route_count; ++i) {
-    const loom_aie2p_array_route_plan_t* route = &builder->plan->routes[i];
+    const loom_xdna_array_route_plan_t* route = &builder->plan->routes[i];
     switch (route->switch_kind) {
-      case LOOM_AIE2P_ARRAY_SWITCH_KIND_STREAM_SWITCH: {
+      case LOOM_XDNA_ARRAY_SWITCH_KIND_STREAM_SWITCH: {
         IREE_RETURN_IF_ERROR(
             loom_aie2p_program_accumulate_stream_route(builder, route));
         break;
       }
-      case LOOM_AIE2P_ARRAY_SWITCH_KIND_SHIM_MUX: {
+      case LOOM_XDNA_ARRAY_SWITCH_KIND_SHIM_MUX: {
         IREE_RETURN_IF_ERROR(
             loom_aie2p_program_accumulate_shim_mux_route(builder, route));
         break;

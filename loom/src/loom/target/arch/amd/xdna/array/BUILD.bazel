@@ -56,3 +56,139 @@ loom_cc_test(
         "//runtime/src/iree/testing:gtest_main",
     ],
 )
+
+loom_cc_library(
+    name = "route",
+    srcs = ["route.c"],
+    hdrs = ["route.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":facts",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/base/internal",
+        "//runtime/src/iree/base/internal:arena",
+    ],
+)
+
+loom_cc_test(
+    name = "route_test",
+    srcs = ["route_test.cc"],
+    deps = [
+        ":facts",
+        ":route",
+        "//runtime/src/iree/base/internal:arena",
+        "//runtime/src/iree/testing:gtest",
+        "//runtime/src/iree/testing:gtest_main",
+    ],
+)
+
+loom_cc_library(
+    name = "kernel_realization",
+    srcs = ["kernel_realization.c"],
+    hdrs = ["kernel_realization.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":facts",
+        "//loom/src/loom/analysis:storage_access",
+        "//loom/src/loom/analysis:symbolic_expr",
+        "//loom/src/loom/analysis:view_regions",
+        "//loom/src/loom/error:parameter",
+        "//loom/src/loom/ir",
+        "//loom/src/loom/ops:core_type_builders",
+        "//loom/src/loom/ops/buffer",
+        "//loom/src/loom/ops/channel",
+        "//loom/src/loom/ops/index",
+        "//loom/src/loom/ops/kernel",
+        "//loom/src/loom/ops/pipeline",
+        "//loom/src/loom/pass:types",
+        "//loom/src/loom/pass:value_facts",
+        "//loom/src/loom/rewrite:rewriter",
+        "//loom/src/loom/target:function_version",
+        "//loom/src/loom/target/arch/amd/xdna:error_defs",
+        "//runtime/src/iree/base",
+    ],
+)
+
+loom_cc_library(
+    name = "artifact",
+    srcs = ["artifact.c"],
+    hdrs = ["artifact.h"],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//loom/src/loom/analysis:symbol_facts",
+        "//loom/src/loom/codegen/low:diagnostics",
+        "//loom/src/loom/codegen/low:target_binding",
+        "//loom/src/loom/ops/low",
+        "//loom/src/loom/target:function_version",
+        "//loom/src/loom/target:provider",
+        "//loom/src/loom/target/arch/amd/xdna:error_defs",
+    ],
+)
+
+loom_cc_library(
+    name = "invocation",
+    srcs = ["invocation.c"],
+    hdrs = ["invocation.h"],
+    visibility = ["//loom/src/loom/target/arch/amd/xdna:__subpackages__"],
+    deps = [
+        ":facts",
+        "//loom/src/loom/codegen/low:launch_config_program",
+        "//loom/src/loom/transforms/pipeline:realization",
+        "//loom/src/loom/util:fact_table_api",
+    ],
+)
+
+loom_cc_library(
+    name = "abi_layout",
+    srcs = ["abi_layout.c"],
+    hdrs = ["abi_layout.h"],
+    visibility = ["//loom/src/loom/target/arch/amd/xdna:__subpackages__"],
+    deps = [
+        "//loom/src/loom/ir",
+        "//loom/src/loom/ops/low",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/schemas:xdna_executable",
+    ],
+)
+
+loom_cc_library(
+    name = "directory",
+    hdrs = ["directory.h"],
+    visibility = ["//loom/src/loom/target/arch/amd/xdna:__subpackages__"],
+    deps = ["//runtime/src/iree/schemas:xdna_executable"],
+)
+
+loom_cc_library(
+    name = "verify",
+    srcs = ["verify.c"],
+    hdrs = ["verify.h"],
+    visibility = ["//loom/src/loom/target/arch/amd/xdna:__subpackages__"],
+    deps = [
+        ":abi_layout",
+        "//loom/src/loom/codegen/low:diagnostics",
+        "//loom/src/loom/codegen/low:verify",
+        "//loom/src/loom/error:error_defs",
+        "//loom/src/loom/error:parameter",
+        "//loom/src/loom/ops/low",
+        "//loom/src/loom/target/arch/amd/xdna:error_defs",
+    ],
+)
+
+loom_cc_library(
+    name = "artifact_test_base",
+    testonly = True,
+    hdrs = ["artifact_test_base.h"],
+    visibility = ["//loom/src/loom/target/arch/amd/xdna:__subpackages__"],
+    deps = [
+        ":artifact",
+        "//loom/src/loom/codegen/low:text_asm",
+        "//loom/src/loom/format/text:parser",
+        "//loom/src/loom/ir",
+        "//loom/src/loom/ops:op_registry",
+        "//loom/src/loom/target:low_descriptor_registry",
+        "//loom/src/loom/target/reporting:report",
+        "//loom/src/loom/testing:module_ptr",
+        "//runtime/src/iree/hal/driver/amd/xdna/image",
+        "//runtime/src/iree/testing:gtest",
+    ],
+)

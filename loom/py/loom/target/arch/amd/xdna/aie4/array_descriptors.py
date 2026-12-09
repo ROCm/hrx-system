@@ -1,0 +1,96 @@
+# Copyright 2026 The IREE Authors
+#
+# Licensed under the Apache License v2.0 with LLVM Exceptions.
+# See https://llvm.org/LICENSE.txt for license information.
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+"""Finite controller-v1 array instructions.
+
+Coordinates name logical rows. Addresses and lengths are in bytes. A DMA
+instruction transfers a complete dense span before the next action may use
+either endpoint. The binding index is relative to the invocation.
+"""
+
+from pathlib import Path
+
+from loom.target.low_descriptors import (
+    AsmForm,
+    AsmImmediate,
+    Descriptor,
+    DescriptorFlag,
+    DescriptorSet,
+    Effect,
+    EffectKind,
+    Immediate,
+    ImmediateKind,
+    IssueUse,
+    LatencyKind,
+    ModelQuality,
+    Resource,
+    ResourceKind,
+    ScheduleClass,
+)
+
+_KEY = "amd.xdna.aie4.array"
+_SCHEDULE = f"{_KEY}.schedule"
+_CONTROL = f"{_KEY}.control"
+
+
+def _operation(name: str, fields: tuple[str, ...]) -> Descriptor:
+    return Descriptor(
+        key=f"{_KEY}.{name}",
+        mnemonic=name,
+        semantic_tag=f"array.{name}",
+        operands=(),
+        immediates=tuple(
+            Immediate(
+                field,
+                ImmediateKind.UNSIGNED,
+                bit_width=64,
+                unsigned_max=(1 << 57) - 1 if field == "binding_offset" else 2**32 - 1,
+            )
+            for field in fields
+        ),
+        asm_forms=(
+            AsmForm(
+                mnemonic=name, immediates=tuple(AsmImmediate(field) for field in fields)
+            ),
+        ),
+        effects=(Effect(EffectKind.CALL),),
+        flags=(DescriptorFlag.SIDE_EFFECTING,),
+        schedule_class=_SCHEDULE,
+    )
+
+
+_TRANSFER = ("binding", "binding_offset", "column", "row", "tile_offset", "length")
+
+AIE4_ARRAY_DESCRIPTOR_SET = DescriptorSet(
+    key=_KEY,
+    inline_schedule_model_key=_KEY,
+    target_key="amd.xdna.aie4",
+    feature_key=f"{_KEY}.v1",
+    c_header_path=Path("loom/src/loom/target/arch/amd/xdna/aie4/array_descriptors.h"),
+    c_source_path=Path("loom/src/loom/target/arch/amd/xdna/aie4/array_descriptors.c"),
+    header_guard="LOOM_TARGET_ARCH_AMD_XDNA_AIE4_ARRAY_DESCRIPTORS_H_",
+    public_header="loom/target/arch/amd/xdna/aie4/array_descriptors.h",
+    function_name="loom_aie4_array_descriptor_set",
+    c_table_prefix="Aie4Array",
+    c_enum_prefix="AIE4_ARRAY",
+    generator_version=1,
+    reg_classes=(),
+    resources=(Resource(_CONTROL, capacity_per_cycle=1, kind=ResourceKind.CONTROL),),
+    schedule_classes=(
+        ScheduleClass(
+            _SCHEDULE,
+            latency_kind=LatencyKind.EXACT,
+            latency_cycles=1,
+            issue_uses=(IssueUse(_CONTROL, cycles=1, units=1),),
+            model_quality=ModelQuality.EXACT,
+        ),
+    ),
+    descriptors=(
+        _operation("dma.load", _TRANSFER),
+        _operation("dma.store", _TRANSFER),
+    ),
+    requires_explicit_asm_surface=True,
+)

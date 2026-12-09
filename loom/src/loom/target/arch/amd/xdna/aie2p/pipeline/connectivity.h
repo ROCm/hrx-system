@@ -42,7 +42,7 @@ typedef struct loom_aie2p_native_connectivity_t
 iree_status_t loom_aie2p_native_connectivity_allocate(
     const loom_xdna_array_family_t* family,
     const loom_aie2p_native_switch_t* switches,
-    const loom_aie2p_array_route_plan_t* routes, iree_host_size_t route_count,
+    const loom_xdna_array_route_plan_t* routes, iree_host_size_t route_count,
     iree_arena_allocator_t* arena,
     loom_aie2p_native_connectivity_t** out_connectivity);
 
@@ -61,7 +61,7 @@ loom_aie2p_native_connectivity_result_t loom_aie2p_native_connectivity_check(
 // connection mismatch terminates as a compiler invariant failure, never as
 // unsupported user IR or a recoverable route-selection result.
 iree_status_t loom_aie2p_native_connections_verify(
-    const loom_aie2p_array_route_builder_t* routing,
+    const loom_xdna_array_route_builder_t* routing,
     const loom_aie2p_native_switch_t* switches,
     const loom_aie2p_native_connections_t* connections,
     iree_arena_allocator_t* arena);

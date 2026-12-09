@@ -21,7 +21,7 @@ typedef struct loom_aie2p_native_delivery_t {
   // Independent task/reader continuations for the path's geometry variants.
   struct loom_aie2p_native_grant_t* grants;
   // Directed lanes and actual-use result owned by route admission.
-  loom_aie2p_array_route_sharing_t sharing;
+  loom_xdna_array_route_sharing_t sharing;
   // Control packet IDs assigned to terminals on this granted path.
   uint32_t command_packets;
   // Terminal identity of each packet class crossing this shared path. Empty

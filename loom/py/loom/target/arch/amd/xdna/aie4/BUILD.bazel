@@ -12,6 +12,16 @@ package(
 )
 
 iree_py_library(
+    name = "dialect",
+    srcs = ["dialect.py"],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//loom/py/loom:core",
+        "//loom/py/loom/target/arch/amd/xdna:package_init",
+    ],
+)
+
+iree_py_library(
     name = "encoding_data",
     srcs = [
         "__init__.py",
@@ -99,5 +109,15 @@ iree_py_test(
         ":machine_data",
         ":schedule_data",
         "//loom/py/loom/target/arch/amd/xdna/aie:schedule",
+    ],
+)
+
+iree_py_library(
+    name = "descriptors",
+    srcs = ["array_descriptors.py"],
+    visibility = ["//loom/py/loom/gen/target/arch/amd/xdna:__subpackages__"],
+    deps = [
+        "//loom/py/loom/target:low_descriptors",
+        "//loom/py/loom/target/arch/amd/xdna:package_init",
     ],
 )

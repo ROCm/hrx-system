@@ -13,6 +13,7 @@
 #include "loom/target/arch/amd/xdna/aie2p/pipeline/refill.h"
 #include "loom/target/arch/amd/xdna/aie2p/pipeline/semaphores.h"
 #include "loom/target/arch/amd/xdna/aie2p/pipeline/storage.h"
+#include "loom/target/arch/amd/xdna/array/invocation.h"
 #include "loom/target/arch/amd/xdna/error_catalog.h"
 #include "loom/target/function_version.h"
 #include "loom/util/fact_extensions.h"
@@ -41,17 +42,9 @@ static iree_status_t loom_aie2p_native_inventory(
   IREE_RETURN_IF_ERROR(iree_arena_allocate_array(arena, tile_count,
                                                  sizeof(*context->pool_tiles),
                                                  (void**)&context->pool_tiles));
-  loom_pipeline_resource_pool_t* pools = NULL;
-  loom_pipeline_resource_memory_t* memories = NULL;
-  uint64_t* coordinates = NULL;
-  IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
-      arena, tile_count, sizeof(*pools), (void**)&pools));
-  IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
-      arena, tile_count, sizeof(*memories), (void**)&memories));
-  IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
-      arena, tile_count, 2 * sizeof(*coordinates), (void**)&coordinates));
-  context->inventory.pools = pools;
-  context->inventory.memories = memories;
+  IREE_RETURN_IF_ERROR(
+      loom_xdna_array_inventory(family, arena, &context->inventory));
+  uint32_t next_pool = 0;
   for (uint16_t column = 0; column < family->column_count; ++column) {
     for (uint16_t row = 0; row < family->row_count; ++row) {
       loom_aie2p_native_tile_t* tile =
@@ -60,26 +53,15 @@ static iree_status_t loom_aie2p_native_inventory(
       *tile = (loom_aie2p_native_tile_t){.coordinate = {column, row},
                                          .pool_index = UINT32_MAX};
       tile->facts = loom_xdna_array_tile_facts(family, tile->coordinate);
-      if (tile->facts->kind == LOOM_XDNA_TILE_KIND_SHIM_NOC) {
+      if (!tile->facts->memory.local_capacity) {
         continue;
       }
       tile->memory_layout = tile->facts->kind == LOOM_XDNA_TILE_KIND_MEMORY
                                 ? &loom_aie2p_sram_memory
                                 : &loom_aie2p_compute_memory;
-      const uint32_t pool = (uint32_t)context->inventory.pool_count++;
+      const uint32_t pool = next_pool++;
       tile->pool_index = pool;
       context->pool_tiles[pool] = tile;
-      pools[pool] = (loom_pipeline_resource_pool_t){
-          .memory_space = LOOM_VALUE_FACT_MEMORY_SPACE_WORKGROUP,
-          .byte_capacity = tile->facts->memory.local_capacity};
-      IREE_RETURN_IF_ERROR(loom_source_storage_packing_allocate(
-          (loom_source_storage_packing_interference_callback_t){0}, NULL, 0,
-          arena, &pools[pool].packing));
-      coordinates[pool * 2] = column;
-      coordinates[pool * 2 + 1] = row;
-      memories[pool] = (loom_pipeline_resource_memory_t){
-          .coordinates = &coordinates[pool * 2], .rank = 2, .pool_index = pool};
-      ++context->inventory.memory_count;
     }
   }
   return iree_ok_status();
@@ -104,30 +86,18 @@ static iree_status_t loom_aie2p_native_select_channels(
           IREE_SV("invocation-owned on-chip channel storage"));
     }
     const loom_pipeline_channel_geometry_t* geometry = source->geometry;
-    int64_t offset = 0;
-    uint64_t extent = 0;
-    if (!geometry ||
-        !loom_value_facts_as_exact_i64(source->storage.base_byte_offset,
-                                       &offset) ||
-        offset < 0 || geometry->slot_bit_stride % 8 ||
-        geometry->record_bit_span % 8 ||
-        !iree_checked_mul_u64(source->capacity - 1,
-                              geometry->slot_bit_stride / 8, &extent) ||
-        !iree_checked_add_u64(extent, geometry->record_bit_span / 8, &extent) ||
-        (uint64_t)offset > allocation->source->byte_length ||
-        extent > allocation->source->byte_length - (uint64_t)offset ||
-        geometry->slot_bit_stride / 8 > UINT32_MAX ||
-        allocation->byte_offset > UINT32_MAX - (uint64_t)offset) {
+    loom_xdna_channel_storage_t storage;
+    if (!loom_xdna_channel_storage(occurrence, &storage)) {
       return loom_aie2p_native_reject(
           context, source->binding,
           IREE_SV("specialized byte-addressable channel slot geometry"));
     }
     context->channels[i] = (loom_aie2p_native_channel_t){
         .source = source,
-        .pool_index = allocation->source->pool_index,
-        .byte_offset = (uint32_t)(allocation->byte_offset + (uint64_t)offset),
-        .byte_stride = (uint32_t)(geometry->slot_bit_stride / 8),
-        .record_byte_length = (uint32_t)(geometry->record_bit_span / 8),
+        .pool_index = storage.pool,
+        .byte_offset = storage.offset,
+        .byte_stride = storage.stride,
+        .record_byte_length = storage.length,
         .record_dense = geometry->record_dense,
         .slots_may_alias = !geometry->slots_disjoint,
         .balance = {.worker = UINT32_MAX, .exact = true, .balanced = true},

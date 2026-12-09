@@ -12,6 +12,7 @@
 
 LOOM_ARCHITECTURES = [
     "aie2p",
+    "aie4",
     "amdgpu",
     "spirv",
     "vm",
@@ -35,6 +36,7 @@ LOOM_EXECUTION_SUBSTRATES = [
 # The ordinary build contains every production target except WebAssembly.
 LOOM_DEFAULT_ARCHITECTURES = [
     "aie2p",
+    "aie4",
     "amdgpu",
     "spirv",
     "vm",

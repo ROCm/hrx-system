@@ -266,6 +266,12 @@ def _load_aie2p_generation() -> DialectGeneration:
     )
 
 
+def _load_aie4_generation() -> DialectGeneration:
+    from loom.target.arch.amd.xdna.aie4.dialect import ALL_AIE4_OPS, aie4_ops
+
+    return DialectGeneration(aie4_ops, list(ALL_AIE4_OPS), None)
+
+
 def _load_x86_generation() -> DialectGeneration:
     from loom.target.arch.x86.dialect import ALL_X86_OPS, x86_ops
 
@@ -321,6 +327,7 @@ _DIALECT_GENERATION_LOADERS: tuple[tuple[str, DialectGenerationLoader], ...] = (
     ("sanitizer", _load_sanitizer_generation),
     ("amdgpu", _load_amdgpu_generation),
     ("aie2p", _load_aie2p_generation),
+    ("aie4", _load_aie4_generation),
     ("x86", _load_x86_generation),
     ("spirv", _load_spirv_generation),
     ("wasm", _load_wasm_generation),

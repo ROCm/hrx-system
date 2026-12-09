@@ -4,7 +4,7 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-#include "loom/target/arch/amd/xdna/aie2p/pipeline/kernel_realization.h"
+#include "loom/target/arch/amd/xdna/array/kernel_realization.h"
 
 #include <string.h>
 
@@ -24,13 +24,11 @@
 #include "loom/ops/type_builders.h"
 #include "loom/pass/value_facts.h"
 #include "loom/rewrite/rewriter.h"
-#include "loom/target/arch/amd/xdna/aie2p/facts.h"
 #include "loom/target/arch/amd/xdna/array/facts.h"
-#include "loom/target/arch/amd/xdna/device/profile.h"
 #include "loom/target/arch/amd/xdna/error_catalog.h"
 #include "loom/target/function_version.h"
 
-typedef struct loom_aie2p_kernel_binding_plan_t {
+typedef struct loom_xdna_kernel_binding_plan_t {
   // Source kernel argument replaced by invocation-local storage.
   loom_value_id_t source_argument;
 
@@ -70,13 +68,15 @@ typedef struct loom_aie2p_kernel_binding_plan_t {
   // True when the source kernel observes this binding.
   bool used;
 
-  // Typed views and channel obligations for one byte record.
+  // Typed view of one byte record.
   loom_type_t record_view_type;
+  // Channel obligation for consuming a record.
   loom_type_t read_type;
+  // Channel obligation for producing a record.
   loom_type_t write_type;
-} loom_aie2p_kernel_binding_plan_t;
+} loom_xdna_kernel_binding_plan_t;
 
-typedef struct loom_aie2p_kernel_access_binding_t {
+typedef struct loom_xdna_kernel_access_binding_t {
   // Binding referenced by this source memory operation.
   uint16_t binding_index;
 
@@ -88,9 +88,9 @@ typedef struct loom_aie2p_kernel_access_binding_t {
 
   // Borrowed complete record used for coherent egress.
   loom_value_id_t view;
-} loom_aie2p_kernel_access_binding_t;
+} loom_xdna_kernel_access_binding_t;
 
-typedef struct loom_aie2p_kernel_access_plan_t {
+typedef struct loom_xdna_kernel_access_plan_t {
   // Source memory operation surrounded by coherent transfers.
   loom_op_t* operation;
 
@@ -99,28 +99,28 @@ typedef struct loom_aie2p_kernel_access_plan_t {
 
   // Number of distinct external bindings referenced by the operation.
   uint16_t binding_count;
-} loom_aie2p_kernel_access_plan_t;
+} loom_xdna_kernel_access_plan_t;
 
-typedef enum loom_aie2p_kernel_realization_mode_e {
+typedef enum loom_xdna_kernel_realization_mode_e {
   // Bulk ingress, independent compute, and bulk egress are source-equivalent.
-  LOOM_AIE2P_KERNEL_REALIZATION_SNAPSHOT = 0,
+  LOOM_XDNA_KERNEL_REALIZATION_SNAPSHOT = 0,
 
   // Each source memory operation refreshes and flushes its local mirrors.
-  LOOM_AIE2P_KERNEL_REALIZATION_COHERENT = 1,
-} loom_aie2p_kernel_realization_mode_t;
+  LOOM_XDNA_KERNEL_REALIZATION_COHERENT = 1,
+} loom_xdna_kernel_realization_mode_t;
 
-typedef struct loom_aie2p_kernel_realization_plan_t {
+typedef struct loom_xdna_kernel_realization_plan_t {
   // Source kernel being replaced.
   loom_func_like_t function;
 
   // One plan entry per source kernel argument.
-  loom_aie2p_kernel_binding_plan_t* bindings;
+  loom_xdna_kernel_binding_plan_t* bindings;
 
   // Number of source kernel arguments and binding entries.
   uint16_t binding_count;
 
   // Source memory operations that access external kernel bindings.
-  loom_aie2p_kernel_access_plan_t* accesses;
+  loom_xdna_kernel_access_plan_t* accesses;
 
   // Number of source memory operations in accesses.
   iree_host_size_t access_count;
@@ -129,7 +129,7 @@ typedef struct loom_aie2p_kernel_realization_plan_t {
   iree_host_size_t access_capacity;
 
   // Flat per-operation binding effects in source walk order.
-  loom_aie2p_kernel_access_binding_t* access_bindings;
+  loom_xdna_kernel_access_binding_t* access_bindings;
 
   // Number of initialized rows in access_bindings.
   iree_host_size_t access_binding_count;
@@ -146,7 +146,7 @@ typedef struct loom_aie2p_kernel_realization_plan_t {
   } memory_space_refinements;
 
   // Selected alias-preserving realization mechanics.
-  loom_aie2p_kernel_realization_mode_t mode;
+  loom_xdna_kernel_realization_mode_t mode;
 
   // Rows selected from the exact physical array profile.
   uint16_t dma_row;
@@ -160,24 +160,24 @@ typedef struct loom_aie2p_kernel_realization_plan_t {
 
   // True when binding analysis emitted an admission diagnostic.
   bool rejected;
-} loom_aie2p_kernel_realization_plan_t;
+} loom_xdna_kernel_realization_plan_t;
 
-typedef struct loom_aie2p_kernel_realization_builder_t {
+typedef struct loom_xdna_kernel_realization_builder_t {
   loom_pass_t* pass;
   loom_module_t* module;
   loom_rewriter_t rewriter;
-  loom_aie2p_kernel_realization_plan_t* plan;
+  loom_xdna_kernel_realization_plan_t* plan;
   loom_location_id_t location;
   loom_value_id_t byte_origin;
   loom_value_id_t capacity;
   loom_value_id_t memory;
   loom_type_t async_token_type;
   loom_type_t async_group_type;
-} loom_aie2p_kernel_realization_builder_t;
+} loom_xdna_kernel_realization_builder_t;
 
-static iree_status_t loom_aie2p_kernel_reject(loom_pass_t* pass,
-                                              const loom_op_t* op,
-                                              iree_string_view_t requirement) {
+static iree_status_t loom_xdna_kernel_reject(loom_pass_t* pass,
+                                             const loom_op_t* op,
+                                             iree_string_view_t requirement) {
   const loom_diagnostic_param_t params[] = {loom_param_string(requirement)};
   const loom_diagnostic_emission_t emission = {
       .op = op,
@@ -188,14 +188,14 @@ static iree_status_t loom_aie2p_kernel_reject(loom_pass_t* pass,
   return iree_diagnostic_emit(pass->diagnostic_emitter, &emission);
 }
 
-static bool loom_aie2p_kernel_is_unit_launch(
+static bool loom_xdna_kernel_is_unit_launch(
     const loom_target_dispatch_workgroup_count_t* count,
     const loom_target_workgroup_size_t* size) {
   return count->x == 1 && count->y == 1 && count->z == 1 && size->x == 1 &&
          size->y == 1 && size->z == 1;
 }
 
-static loom_value_id_t loom_aie2p_kernel_access_root(
+static loom_value_id_t loom_xdna_kernel_access_root(
     const loom_value_fact_table_t* facts,
     const loom_view_region_table_t* regions, loom_value_id_t value_id) {
   const loom_view_region_t* region = NULL;
@@ -220,9 +220,9 @@ static loom_value_id_t loom_aie2p_kernel_access_root(
   return LOOM_VALUE_ID_INVALID;
 }
 
-static uint16_t loom_aie2p_kernel_find_binding(
+static uint16_t loom_xdna_kernel_find_binding(
     const loom_module_t* module,
-    const loom_aie2p_kernel_realization_plan_t* plan,
+    const loom_xdna_kernel_realization_plan_t* plan,
     loom_value_id_t root_value_id) {
   if (root_value_id == LOOM_VALUE_ID_INVALID) {
     return UINT16_MAX;
@@ -238,11 +238,11 @@ static uint16_t loom_aie2p_kernel_find_binding(
              : UINT16_MAX;
 }
 
-static iree_status_t loom_aie2p_kernel_append_access(
-    loom_pass_t* pass, loom_aie2p_kernel_realization_plan_t* plan,
+static iree_status_t loom_xdna_kernel_append_access(
+    loom_pass_t* pass, loom_xdna_kernel_realization_plan_t* plan,
     loom_op_t* operation, uint16_t binding_index,
     loom_view_access_flags_t access) {
-  loom_aie2p_kernel_access_plan_t* operation_plan = NULL;
+  loom_xdna_kernel_access_plan_t* operation_plan = NULL;
   if (plan->access_count != 0 &&
       plan->accesses[plan->access_count - 1].operation == operation) {
     operation_plan = &plan->accesses[plan->access_count - 1];
@@ -252,13 +252,13 @@ static iree_status_t loom_aie2p_kernel_append_access(
                               plan->access_count + 1, sizeof(*plan->accesses),
                               &plan->access_capacity, (void**)&plan->accesses));
     operation_plan = &plan->accesses[plan->access_count++];
-    *operation_plan = (loom_aie2p_kernel_access_plan_t){
+    *operation_plan = (loom_xdna_kernel_access_plan_t){
         .operation = operation,
         .binding_start = plan->access_binding_count,
     };
   }
   for (uint16_t i = 0; i < operation_plan->binding_count; ++i) {
-    loom_aie2p_kernel_access_binding_t* existing =
+    loom_xdna_kernel_access_binding_t* existing =
         &plan->access_bindings[operation_plan->binding_start + i];
     if (existing->binding_index == binding_index) {
       existing->access |= access;
@@ -270,7 +270,7 @@ static iree_status_t loom_aie2p_kernel_append_access(
       sizeof(*plan->access_bindings), &plan->access_binding_capacity,
       (void**)&plan->access_bindings));
   plan->access_bindings[plan->access_binding_count++] =
-      (loom_aie2p_kernel_access_binding_t){
+      (loom_xdna_kernel_access_binding_t){
           .binding_index = binding_index,
           .access = access,
       };
@@ -278,8 +278,8 @@ static iree_status_t loom_aie2p_kernel_append_access(
   return iree_ok_status();
 }
 
-static bool loom_aie2p_kernel_bindings_are_nonconflicting(
-    const loom_aie2p_kernel_realization_plan_t* plan, uint16_t left,
+static bool loom_xdna_kernel_bindings_are_nonconflicting(
+    const loom_xdna_kernel_realization_plan_t* plan, uint16_t left,
     uint16_t right) {
   const loom_view_region_observation_t left_observation = {
       .region = &plan->bindings[left].root_region,
@@ -293,8 +293,8 @@ static bool loom_aie2p_kernel_bindings_are_nonconflicting(
                                                           &right_observation);
 }
 
-static iree_status_t loom_aie2p_kernel_select_realization_mode(
-    loom_pass_t* pass, loom_aie2p_kernel_realization_plan_t* plan) {
+static iree_status_t loom_xdna_kernel_select_realization_mode(
+    loom_pass_t* pass, loom_xdna_kernel_realization_plan_t* plan) {
   bool alias_sensitive = false;
   for (uint16_t i = 0; i < plan->binding_count; ++i) {
     if (!plan->bindings[i].used) {
@@ -306,19 +306,19 @@ static iree_status_t loom_aie2p_kernel_select_realization_mode(
                             LOOM_VIEW_ACCESS_WRITE)) {
         continue;
       }
-      if (!loom_aie2p_kernel_bindings_are_nonconflicting(plan, i, j)) {
+      if (!loom_xdna_kernel_bindings_are_nonconflicting(plan, i, j)) {
         alias_sensitive = true;
       }
       if (iree_any_bit_set(plan->bindings[i].access, LOOM_VIEW_ACCESS_WRITE) &&
           iree_any_bit_set(plan->bindings[j].access, LOOM_VIEW_ACCESS_WRITE) &&
-          !loom_aie2p_kernel_bindings_are_nonconflicting(plan, i, j)) {
-        plan->mode = LOOM_AIE2P_KERNEL_REALIZATION_COHERENT;
+          !loom_xdna_kernel_bindings_are_nonconflicting(plan, i, j)) {
+        plan->mode = LOOM_XDNA_KERNEL_REALIZATION_COHERENT;
         return iree_ok_status();
       }
     }
   }
   if (!alias_sensitive) {
-    plan->mode = LOOM_AIE2P_KERNEL_REALIZATION_SNAPSHOT;
+    plan->mode = LOOM_XDNA_KERNEL_REALIZATION_SNAPSHOT;
     return iree_ok_status();
   }
 
@@ -331,41 +331,41 @@ static iree_status_t loom_aie2p_kernel_select_realization_mode(
   const loom_block_t* entry =
       loom_region_entry_block(loom_func_like_body(plan->function));
   for (iree_host_size_t i = 0; i < plan->access_count; ++i) {
-    const loom_aie2p_kernel_access_plan_t* access = &plan->accesses[i];
+    const loom_xdna_kernel_access_plan_t* access = &plan->accesses[i];
     if (access->operation->parent_block != entry) {
-      plan->mode = LOOM_AIE2P_KERNEL_REALIZATION_COHERENT;
+      plan->mode = LOOM_XDNA_KERNEL_REALIZATION_COHERENT;
       return iree_ok_status();
     }
     for (uint16_t j = 0; j < access->binding_count; ++j) {
-      const loom_aie2p_kernel_access_binding_t* binding =
+      const loom_xdna_kernel_access_binding_t* binding =
           &plan->access_bindings[access->binding_start + j];
       if (!iree_any_bit_set(binding->access, LOOM_VIEW_ACCESS_READ)) {
         continue;
       }
       for (uint16_t k = 0; k < plan->binding_count; ++k) {
         if (k != binding->binding_index && written[k] &&
-            !loom_aie2p_kernel_bindings_are_nonconflicting(
+            !loom_xdna_kernel_bindings_are_nonconflicting(
                 plan, binding->binding_index, k)) {
-          plan->mode = LOOM_AIE2P_KERNEL_REALIZATION_COHERENT;
+          plan->mode = LOOM_XDNA_KERNEL_REALIZATION_COHERENT;
           return iree_ok_status();
         }
       }
     }
     for (uint16_t j = 0; j < access->binding_count; ++j) {
-      const loom_aie2p_kernel_access_binding_t* binding =
+      const loom_xdna_kernel_access_binding_t* binding =
           &plan->access_bindings[access->binding_start + j];
       if (iree_any_bit_set(binding->access, LOOM_VIEW_ACCESS_WRITE)) {
         written[binding->binding_index] = true;
       }
     }
   }
-  plan->mode = LOOM_AIE2P_KERNEL_REALIZATION_SNAPSHOT;
+  plan->mode = LOOM_XDNA_KERNEL_REALIZATION_SNAPSHOT;
   return iree_ok_status();
 }
 
-static iree_status_t loom_aie2p_kernel_plan_bindings(
+static iree_status_t loom_xdna_kernel_plan_bindings(
     loom_pass_t* pass, loom_module_t* module,
-    loom_aie2p_kernel_realization_plan_t* plan,
+    loom_xdna_kernel_realization_plan_t* plan,
     const loom_value_fact_table_t* facts) {
   loom_region_t* body = loom_func_like_body(plan->function);
   loom_local_value_domain_t domain = {0};
@@ -385,7 +385,7 @@ static iree_status_t loom_aie2p_kernel_plan_bindings(
   for (uint16_t i = 0;
        i < plan->binding_count && iree_status_is_ok(status) && !plan->rejected;
        ++i) {
-    loom_aie2p_kernel_binding_plan_t* binding = &plan->bindings[i];
+    loom_xdna_kernel_binding_plan_t* binding = &plan->bindings[i];
     const loom_value_t* argument =
         loom_module_value(module, binding->source_argument);
     if (loom_value_has_no_uses(argument)) {
@@ -395,7 +395,7 @@ static iree_status_t loom_aie2p_kernel_plan_bindings(
                              &regions, binding->source_argument),
                          LOOM_VIEW_ROOT_USE_OPAQUE)) {
       plan->rejected = true;
-      status = loom_aie2p_kernel_reject(
+      status = loom_xdna_kernel_reject(
           pass, plan->function.op,
           IREE_SV("buffer arguments reaching only typed views through "
                   "root-preserving refinements"));
@@ -417,7 +417,7 @@ static iree_status_t loom_aie2p_kernel_plan_bindings(
           region->end_byte_offset.constant <=
               region->begin_byte_offset.constant) {
         plan->rejected = true;
-        status = loom_aie2p_kernel_reject(
+        status = loom_xdna_kernel_reject(
             pass, plan->function.op,
             IREE_SV("statically bounded nonempty typed-view footprints"));
         break;
@@ -455,7 +455,7 @@ static iree_status_t loom_aie2p_kernel_plan_bindings(
         &regions, binding->source_argument);
     if (binding->access == 0 || maximum_end == 0 || !has_region) {
       plan->rejected = true;
-      status = loom_aie2p_kernel_reject(
+      status = loom_xdna_kernel_reject(
           pass, plan->function.op,
           IREE_SV("an observable statically bounded access for each used "
                   "buffer argument"));
@@ -476,7 +476,7 @@ static iree_status_t loom_aie2p_kernel_plan_bindings(
   if (iree_status_is_ok(status) && !plan->rejected &&
       storage_access->has_unbounded_memory_access) {
     plan->rejected = true;
-    status = loom_aie2p_kernel_reject(
+    status = loom_xdna_kernel_reject(
         pass, plan->function.op,
         IREE_SV("fully described external memory effects"));
   }
@@ -484,9 +484,9 @@ static iree_status_t loom_aie2p_kernel_plan_bindings(
            storage_access && !plan->rejected ? storage_access->uses : NULL;
        use && iree_status_is_ok(status); use = use->next_in_function) {
     const loom_value_id_t root =
-        loom_aie2p_kernel_access_root(facts, &regions, use->value_id);
+        loom_xdna_kernel_access_root(facts, &regions, use->value_id);
     const uint16_t binding_index =
-        loom_aie2p_kernel_find_binding(module, plan, root);
+        loom_xdna_kernel_find_binding(module, plan, root);
     if (binding_index == UINT16_MAX) {
       continue;
     }
@@ -495,7 +495,7 @@ static iree_status_t loom_aie2p_kernel_plan_bindings(
     if (iree_any_bit_set(
             effects, LOOM_STORAGE_ACCESS_ESCAPE | LOOM_STORAGE_ACCESS_ASYNC)) {
       plan->rejected = true;
-      status = loom_aie2p_kernel_reject(
+      status = loom_xdna_kernel_reject(
           pass, plan->function.op,
           IREE_SV("synchronous nonescaping external buffer accesses"));
       break;
@@ -506,7 +506,7 @@ static iree_status_t loom_aie2p_kernel_plan_bindings(
         loom_memory_access_operation_kind_is_atomic(
             loom_memory_access_operation_kind(memory_access))) {
       plan->rejected = true;
-      status = loom_aie2p_kernel_reject(
+      status = loom_xdna_kernel_reject(
           pass, plan->function.op,
           IREE_SV("non-atomic external buffer accesses"));
       break;
@@ -519,7 +519,7 @@ static iree_status_t loom_aie2p_kernel_plan_bindings(
       access |= LOOM_VIEW_ACCESS_WRITE;
     }
     if (access) {
-      status = loom_aie2p_kernel_append_access(
+      status = loom_xdna_kernel_append_access(
           pass, plan, (loom_op_t*)use->operation, binding_index, access);
     }
   }
@@ -531,7 +531,7 @@ static iree_status_t loom_aie2p_kernel_plan_bindings(
       }
       if (plan->bindings[i].used && !found) {
         plan->rejected = true;
-        status = loom_aie2p_kernel_reject(
+        status = loom_xdna_kernel_reject(
             pass, plan->function.op,
             IREE_SV("indexed external buffer accesses"));
         break;
@@ -539,7 +539,7 @@ static iree_status_t loom_aie2p_kernel_plan_bindings(
     }
   }
   if (iree_status_is_ok(status) && !plan->rejected) {
-    status = loom_aie2p_kernel_select_realization_mode(pass, plan);
+    status = loom_xdna_kernel_select_realization_mode(pass, plan);
   }
   if (iree_status_is_ok(status) && !plan->rejected) {
     // The analysis arena outlives application. Compact its retained rows to the
@@ -550,7 +550,7 @@ static iree_status_t loom_aie2p_kernel_plan_bindings(
          ++i) {
       const loom_view_memory_space_refinement_t refinement =
           regions.memory_space_refinements.entries[i];
-      if (loom_aie2p_kernel_find_binding(
+      if (loom_xdna_kernel_find_binding(
               module, plan, refinement.root_value_id) != UINT16_MAX) {
         plan->memory_space_refinements
             .entries[plan->memory_space_refinements.count++] = refinement;
@@ -562,30 +562,23 @@ static iree_status_t loom_aie2p_kernel_plan_bindings(
   return status;
 }
 
-static iree_status_t loom_aie2p_kernel_plan(
-    loom_pass_t* pass, loom_module_t* module, loom_func_like_t function,
-    loom_aie2p_kernel_realization_plan_t* out_plan) {
-  *out_plan = (loom_aie2p_kernel_realization_plan_t){.function = function};
+static iree_status_t loom_xdna_kernel_plan(
+    const loom_xdna_array_family_t* family, loom_pass_t* pass,
+    loom_module_t* module, loom_func_like_t function,
+    loom_xdna_kernel_realization_plan_t* out_plan) {
+  *out_plan = (loom_xdna_kernel_realization_plan_t){.function = function};
   const loom_target_facts_t* function_target_facts =
       loom_target_function_version_target_facts(pass->function_version);
-  const loom_aie2p_target_facts_t* target =
-      loom_aie2p_target_facts_cast(function_target_facts);
-  if (target == NULL) {
-    return loom_aie2p_kernel_reject(pass, function.op,
-                                    IREE_SV("an AIE2P array-program target"));
+  if (!family) {
+    return loom_xdna_kernel_reject(pass, function.op,
+                                   IREE_SV("an exact deployment profile"));
   }
-  if (target->device_profile == NULL) {
-    return loom_aie2p_kernel_reject(pass, function.op,
-                                    IREE_SV("an exact deployment profile"));
-  }
-  const loom_xdna_array_family_t* family =
-      loom_xdna_device_profile_array_family(target->device_profile);
   const loom_xdna_tile_facts_t* compute_facts =
       loom_xdna_array_tile_kind_facts(family, LOOM_XDNA_TILE_KIND_COMPUTE);
   const loom_xdna_tile_facts_t* shim_facts =
       loom_xdna_array_tile_kind_facts(family, LOOM_XDNA_TILE_KIND_SHIM_NOC);
   if (family->column_count == 0 || compute_facts->row_count < 2) {
-    return loom_aie2p_kernel_reject(
+    return loom_xdna_kernel_reject(
         pass, function.op,
         IREE_SV("two compute rows in the selected array partition"));
   }
@@ -598,20 +591,20 @@ static iree_status_t loom_aie2p_kernel_plan(
   const loom_value_slice_t workload =
       loom_kernel_workload_arg_ids(module, function.op);
   if (workload.count != 0) {
-    return loom_aie2p_kernel_reject(
+    return loom_xdna_kernel_reject(
         pass, function.op, IREE_SV("a kernel without configuration arguments"));
   }
   uint8_t export_linkage = 0;
   if (loom_func_like_export_symbol(function) != LOOM_STRING_ID_INVALID ||
       loom_func_like_export_linkage(function, &export_linkage)) {
-    return loom_aie2p_kernel_reject(
+    return loom_xdna_kernel_reject(
         pass, function.op,
         IREE_SV("the default kernel export name and linkage"));
   }
   loom_region_t* body = loom_func_like_body(function);
   if (body == NULL || body->block_count != 1 ||
       !loom_kernel_return_isa(loom_region_entry_block(body)->last_op)) {
-    return loom_aie2p_kernel_reject(
+    return loom_xdna_kernel_reject(
         pass, function.op, IREE_SV("a single-block result-free kernel body"));
   }
 
@@ -627,8 +620,8 @@ static iree_status_t loom_aie2p_kernel_plan(
           module, function.op, facts, &workgroup_count) ||
       !loom_kernel_def_static_workgroup_size_from_facts(
           module, function.op, facts, &workgroup_size) ||
-      !loom_aie2p_kernel_is_unit_launch(&workgroup_count, &workgroup_size)) {
-    return loom_aie2p_kernel_reject(
+      !loom_xdna_kernel_is_unit_launch(&workgroup_count, &workgroup_size)) {
+    return loom_xdna_kernel_reject(
         pass, function.op,
         IREE_SV("a static one-workgroup, one-workitem launch"));
   }
@@ -639,8 +632,8 @@ static iree_status_t loom_aie2p_kernel_plan(
     if (!loom_kernel_def_static_workgroup_cluster_size_from_facts(
             module, function.op, facts, &cluster_size) ||
         cluster_size.x != 1 || cluster_size.y != 1 || cluster_size.z != 1) {
-      return loom_aie2p_kernel_reject(pass, function.op,
-                                      IREE_SV("a unit workgroup cluster"));
+      return loom_xdna_kernel_reject(pass, function.op,
+                                     IREE_SV("a unit workgroup cluster"));
     }
   }
 
@@ -655,21 +648,21 @@ static iree_status_t loom_aie2p_kernel_plan(
   }
   for (uint16_t i = 0; i < out_plan->binding_count; ++i) {
     if (!loom_type_is_buffer(loom_module_value_type(module, arguments[i]))) {
-      return loom_aie2p_kernel_reject(
+      return loom_xdna_kernel_reject(
           pass, function.op,
           IREE_SV("buffer-only invocation arguments after specialization"));
     }
     out_plan->bindings[i].source_argument = arguments[i];
   }
   IREE_RETURN_IF_ERROR(
-      loom_aie2p_kernel_plan_bindings(pass, module, out_plan, facts));
+      loom_xdna_kernel_plan_bindings(pass, module, out_plan, facts));
   if (out_plan->rejected) {
     return iree_ok_status();
   }
 
   uint64_t local_byte_length = 0;
   for (uint16_t i = 0; i < out_plan->binding_count; ++i) {
-    const loom_aie2p_kernel_binding_plan_t* binding = &out_plan->bindings[i];
+    const loom_xdna_kernel_binding_plan_t* binding = &out_plan->bindings[i];
     if (!binding->used) {
       continue;
     }
@@ -677,24 +670,24 @@ static iree_status_t loom_aie2p_kernel_plan(
                                 &local_byte_length) ||
         !iree_checked_add_u64(local_byte_length, (uint64_t)binding->byte_length,
                               &local_byte_length)) {
-      return loom_aie2p_kernel_reject(
+      return loom_xdna_kernel_reject(
           pass, function.op,
           IREE_SV("staged binding footprints representable in local memory"));
     }
-    if (out_plan->mode == LOOM_AIE2P_KERNEL_REALIZATION_SNAPSHOT &&
+    if (out_plan->mode == LOOM_XDNA_KERNEL_REALIZATION_SNAPSHOT &&
         iree_any_bit_set(binding->access, LOOM_VIEW_ACCESS_WRITE) &&
         (!iree_checked_align_u64(local_byte_length, binding->byte_alignment,
                                  &local_byte_length) ||
          !iree_checked_add_u64(local_byte_length,
                                (uint64_t)binding->byte_length,
                                &local_byte_length))) {
-      return loom_aie2p_kernel_reject(
+      return loom_xdna_kernel_reject(
           pass, function.op,
           IREE_SV("staged binding footprints representable in local memory"));
     }
   }
   if (local_byte_length > compute_facts->memory.local_capacity) {
-    return loom_aie2p_kernel_reject(
+    return loom_xdna_kernel_reject(
         pass, function.op,
         IREE_SV("enough tile-local memory for staged kernel bindings"));
   }
@@ -702,7 +695,7 @@ static iree_status_t loom_aie2p_kernel_plan(
   return iree_ok_status();
 }
 
-static iree_status_t loom_aie2p_kernel_build_constant(
+static iree_status_t loom_xdna_kernel_build_constant(
     loom_builder_t* builder, int64_t value, loom_type_t type,
     loom_location_id_t location, loom_value_id_t* out_value) {
   loom_op_t* op = NULL;
@@ -712,17 +705,17 @@ static iree_status_t loom_aie2p_kernel_build_constant(
   return iree_ok_status();
 }
 
-static iree_status_t loom_aie2p_kernel_make_opaque_type(loom_builder_t* builder,
-                                                        iree_string_view_t name,
-                                                        loom_type_t* out_type) {
+static iree_status_t loom_xdna_kernel_make_opaque_type(loom_builder_t* builder,
+                                                       iree_string_view_t name,
+                                                       loom_type_t* out_type) {
   loom_string_id_t name_id = LOOM_STRING_ID_INVALID;
   IREE_RETURN_IF_ERROR(loom_builder_intern_string(builder, name, &name_id));
   *out_type = loom_type_dialect_opaque(name_id);
   return loom_module_intern_type(builder->module, *out_type, out_type);
 }
 
-static iree_status_t loom_aie2p_kernel_build_async_transfer(
-    loom_aie2p_kernel_realization_builder_t* builder, loom_value_id_t source,
+static iree_status_t loom_xdna_kernel_build_async_transfer(
+    loom_xdna_kernel_realization_builder_t* builder, loom_value_id_t source,
     loom_value_id_t target, loom_kernel_direction_t direction) {
   loom_op_t* copy_op = NULL;
   IREE_RETURN_IF_ERROR(loom_kernel_async_copy_build(
@@ -740,12 +733,12 @@ static iree_status_t loom_aie2p_kernel_build_async_transfer(
                                       0, builder->location, &wait_op);
 }
 
-static iree_status_t loom_aie2p_kernel_build_local_buffer(
-    loom_aie2p_kernel_realization_builder_t* builder,
-    loom_aie2p_kernel_binding_plan_t* binding, loom_value_id_t* out_buffer) {
+static iree_status_t loom_xdna_kernel_build_local_buffer(
+    loom_xdna_kernel_realization_builder_t* builder,
+    loom_xdna_kernel_binding_plan_t* binding, loom_value_id_t* out_buffer) {
   loom_builder_t* ir = &builder->rewriter.builder;
   loom_value_id_t byte_length = LOOM_VALUE_ID_INVALID;
-  IREE_RETURN_IF_ERROR(loom_aie2p_kernel_build_constant(
+  IREE_RETURN_IF_ERROR(loom_xdna_kernel_build_constant(
       ir, binding->byte_length, loom_type_scalar(LOOM_SCALAR_TYPE_OFFSET),
       builder->location, &byte_length));
   loom_op_t* allocation_op = NULL;
@@ -762,13 +755,13 @@ static iree_status_t loom_aie2p_kernel_build_local_buffer(
                                  &binding->record_view_type);
 }
 
-static iree_status_t loom_aie2p_kernel_build_channel(
-    loom_aie2p_kernel_realization_builder_t* builder,
-    loom_aie2p_kernel_binding_plan_t* binding, bool output) {
+static iree_status_t loom_xdna_kernel_build_channel(
+    loom_xdna_kernel_realization_builder_t* builder,
+    loom_xdna_kernel_binding_plan_t* binding, bool output) {
   loom_builder_t* ir = &builder->rewriter.builder;
   loom_value_id_t buffer = LOOM_VALUE_ID_INVALID;
   IREE_RETURN_IF_ERROR(
-      loom_aie2p_kernel_build_local_buffer(builder, binding, &buffer));
+      loom_xdna_kernel_build_local_buffer(builder, binding, &buffer));
 
   const loom_type_t slot_view_type = loom_type_shaped_2d(
       LOOM_TYPE_VIEW, LOOM_SCALAR_TYPE_I8, loom_dim_pack_static(1),
@@ -791,7 +784,7 @@ static iree_status_t loom_aie2p_kernel_build_channel(
   IREE_RETURN_IF_ERROR(
       loom_channel_type_make(builder->module, payload_type_id, &channel_type));
   const bool coherent =
-      builder->plan->mode == LOOM_AIE2P_KERNEL_REALIZATION_COHERENT;
+      builder->plan->mode == LOOM_XDNA_KERNEL_REALIZATION_COHERENT;
   IREE_RETURN_IF_ERROR(loom_read_type_make(
       builder->module, coherent ? LOOM_READ_TYPE_BUILD_FLAG_HAS_MODE : 0,
       payload_type_id, coherent ? LOOM_READ_TYPE_MODE_MUTABLE : 0,
@@ -813,8 +806,8 @@ static iree_status_t loom_aie2p_kernel_build_channel(
   return iree_ok_status();
 }
 
-static iree_status_t loom_aie2p_kernel_build_storage(
-    loom_aie2p_kernel_realization_builder_t* builder,
+static iree_status_t loom_xdna_kernel_build_storage(
+    loom_xdna_kernel_realization_builder_t* builder,
     loom_block_t* pipeline_entry) {
   loom_builder_t* ir = &builder->rewriter.builder;
   const int64_t memory_coordinates[] = {0, builder->plan->compute_row};
@@ -831,13 +824,13 @@ static iree_status_t loom_aie2p_kernel_build_storage(
       loom_module_intern_type(builder->module, index_type, &index_type));
   IREE_RETURN_IF_ERROR(
       loom_module_intern_type(builder->module, offset_type, &offset_type));
-  IREE_RETURN_IF_ERROR(loom_aie2p_kernel_build_constant(
+  IREE_RETURN_IF_ERROR(loom_xdna_kernel_build_constant(
       ir, 0, offset_type, builder->location, &builder->byte_origin));
-  IREE_RETURN_IF_ERROR(loom_aie2p_kernel_build_constant(
+  IREE_RETURN_IF_ERROR(loom_xdna_kernel_build_constant(
       ir, 1, index_type, builder->location, &builder->capacity));
 
   for (uint16_t i = 0; i < builder->plan->binding_count; ++i) {
-    loom_aie2p_kernel_binding_plan_t* binding = &builder->plan->bindings[i];
+    loom_xdna_kernel_binding_plan_t* binding = &builder->plan->bindings[i];
     binding->external_binding = pipeline_entry->arg_ids[i];
     if (!binding->used) {
       continue;
@@ -849,18 +842,18 @@ static iree_status_t loom_aie2p_kernel_build_storage(
         &buffer_type, 1, builder->location, &alignment_op));
     binding->external_buffer = loom_op_results(alignment_op)[0];
     IREE_RETURN_IF_ERROR(
-        loom_aie2p_kernel_build_channel(builder, binding, false));
-    if (builder->plan->mode == LOOM_AIE2P_KERNEL_REALIZATION_SNAPSHOT &&
+        loom_xdna_kernel_build_channel(builder, binding, false));
+    if (builder->plan->mode == LOOM_XDNA_KERNEL_REALIZATION_SNAPSHOT &&
         iree_any_bit_set(binding->access, LOOM_VIEW_ACCESS_WRITE)) {
       IREE_RETURN_IF_ERROR(
-          loom_aie2p_kernel_build_channel(builder, binding, true));
+          loom_xdna_kernel_build_channel(builder, binding, true));
     }
   }
   return iree_ok_status();
 }
 
-static iree_status_t loom_aie2p_kernel_build_dma_strand(
-    loom_aie2p_kernel_realization_builder_t* builder) {
+static iree_status_t loom_xdna_kernel_build_dma_strand(
+    loom_xdna_kernel_realization_builder_t* builder) {
   loom_builder_t* ir = &builder->rewriter.builder;
   const int64_t origins[] = {0, builder->plan->dma_row};
   const int64_t counts[] = {1, 1};
@@ -876,7 +869,7 @@ static iree_status_t loom_aie2p_kernel_build_dma_strand(
   // Admit every input before waiting for any output so several bindings cannot
   // form a producer/consumer cycle across the two finite strands.
   for (uint16_t i = 0; i < builder->plan->binding_count; ++i) {
-    loom_aie2p_kernel_binding_plan_t* binding = &builder->plan->bindings[i];
+    loom_xdna_kernel_binding_plan_t* binding = &builder->plan->bindings[i];
     if (!binding->used) {
       continue;
     }
@@ -889,7 +882,7 @@ static iree_status_t loom_aie2p_kernel_build_dma_strand(
     IREE_RETURN_IF_ERROR(loom_channel_reserve_build(
         ir, binding->input_channel, binding->write_type,
         binding->record_view_type, builder->location, &reserve_op));
-    IREE_RETURN_IF_ERROR(loom_aie2p_kernel_build_async_transfer(
+    IREE_RETURN_IF_ERROR(loom_xdna_kernel_build_async_transfer(
         builder, binding->external_view, loom_channel_reserve_view(reserve_op),
         LOOM_KERNEL_DIRECTION_GLOBAL_TO_WORKGROUP));
     loom_op_t* publish_op = NULL;
@@ -899,7 +892,7 @@ static iree_status_t loom_aie2p_kernel_build_dma_strand(
   }
 
   for (uint16_t i = 0; i < builder->plan->binding_count; ++i) {
-    loom_aie2p_kernel_binding_plan_t* binding = &builder->plan->bindings[i];
+    loom_xdna_kernel_binding_plan_t* binding = &builder->plan->bindings[i];
     if (!binding->used ||
         !iree_any_bit_set(binding->access, LOOM_VIEW_ACCESS_WRITE)) {
       continue;
@@ -908,7 +901,7 @@ static iree_status_t loom_aie2p_kernel_build_dma_strand(
     IREE_RETURN_IF_ERROR(loom_channel_acquire_build(
         ir, 0, 0, binding->output_channel, binding->read_type,
         binding->record_view_type, builder->location, &acquire_op));
-    IREE_RETURN_IF_ERROR(loom_aie2p_kernel_build_async_transfer(
+    IREE_RETURN_IF_ERROR(loom_xdna_kernel_build_async_transfer(
         builder, loom_channel_acquire_view(acquire_op), binding->external_view,
         LOOM_KERNEL_DIRECTION_WORKGROUP_TO_GLOBAL));
     loom_op_t* release_op = NULL;
@@ -922,8 +915,8 @@ static iree_status_t loom_aie2p_kernel_build_dma_strand(
   return iree_ok_status();
 }
 
-static iree_status_t loom_aie2p_kernel_move_source_body(
-    loom_aie2p_kernel_realization_builder_t* builder, loom_op_t* end_op) {
+static iree_status_t loom_xdna_kernel_move_source_body(
+    loom_xdna_kernel_realization_builder_t* builder, loom_op_t* end_op) {
   loom_block_t* source_block =
       loom_region_entry_block(loom_func_like_body(builder->plan->function));
   for (loom_op_t* op = source_block->first_op; op != NULL;) {
@@ -935,12 +928,12 @@ static iree_status_t loom_aie2p_kernel_move_source_body(
     op = next_op;
   }
   for (uint16_t i = 0; i < builder->plan->binding_count; ++i) {
-    loom_aie2p_kernel_binding_plan_t* binding = &builder->plan->bindings[i];
+    loom_xdna_kernel_binding_plan_t* binding = &builder->plan->bindings[i];
     if (!binding->used) {
       continue;
     }
     const loom_value_id_t replacement =
-        builder->plan->mode == LOOM_AIE2P_KERNEL_REALIZATION_SNAPSHOT &&
+        builder->plan->mode == LOOM_XDNA_KERNEL_REALIZATION_SNAPSHOT &&
                 iree_any_bit_set(binding->access, LOOM_VIEW_ACCESS_WRITE)
             ? binding->output_buffer
             : binding->input_buffer;
@@ -962,8 +955,8 @@ static iree_status_t loom_aie2p_kernel_move_source_body(
   return iree_ok_status();
 }
 
-static iree_status_t loom_aie2p_kernel_build_compute_strand(
-    loom_aie2p_kernel_realization_builder_t* builder) {
+static iree_status_t loom_xdna_kernel_build_compute_strand(
+    loom_xdna_kernel_realization_builder_t* builder) {
   loom_builder_t* ir = &builder->rewriter.builder;
   const int64_t origins[] = {0, builder->plan->compute_row};
   const int64_t counts[] = {1, 1};
@@ -977,7 +970,7 @@ static iree_status_t loom_aie2p_kernel_build_compute_strand(
       ir, strand_op, loom_pipeline_strand_body(strand_op));
 
   for (uint16_t i = 0; i < builder->plan->binding_count; ++i) {
-    loom_aie2p_kernel_binding_plan_t* binding = &builder->plan->bindings[i];
+    loom_xdna_kernel_binding_plan_t* binding = &builder->plan->bindings[i];
     if (!binding->used) {
       continue;
     }
@@ -993,7 +986,7 @@ static iree_status_t loom_aie2p_kernel_build_compute_strand(
           binding->record_view_type, builder->location, &reserve_op));
       binding->output_write = loom_channel_reserve_write(reserve_op);
       loom_value_id_t byte_length = LOOM_VALUE_ID_INVALID;
-      IREE_RETURN_IF_ERROR(loom_aie2p_kernel_build_constant(
+      IREE_RETURN_IF_ERROR(loom_xdna_kernel_build_constant(
           ir, binding->byte_length, loom_type_scalar(LOOM_SCALAR_TYPE_OFFSET),
           builder->location, &byte_length));
       loom_op_t* copy_op = NULL;
@@ -1007,11 +1000,11 @@ static iree_status_t loom_aie2p_kernel_build_compute_strand(
   loom_op_t* end_op = NULL;
   IREE_RETURN_IF_ERROR(loom_pipeline_end_build(ir, builder->location, &end_op));
   loom_builder_restore(ir, pipeline_ip);
-  IREE_RETURN_IF_ERROR(loom_aie2p_kernel_move_source_body(builder, end_op));
+  IREE_RETURN_IF_ERROR(loom_xdna_kernel_move_source_body(builder, end_op));
 
   loom_builder_set_before(ir, end_op);
   for (uint16_t i = 0; i < builder->plan->binding_count; ++i) {
-    loom_aie2p_kernel_binding_plan_t* binding = &builder->plan->bindings[i];
+    loom_xdna_kernel_binding_plan_t* binding = &builder->plan->bindings[i];
     if (!binding->used) {
       continue;
     }
@@ -1028,8 +1021,8 @@ static iree_status_t loom_aie2p_kernel_build_compute_strand(
   return iree_ok_status();
 }
 
-static iree_status_t loom_aie2p_kernel_build_coherent_strand(
-    loom_aie2p_kernel_realization_builder_t* builder) {
+static iree_status_t loom_xdna_kernel_build_coherent_strand(
+    loom_xdna_kernel_realization_builder_t* builder) {
   loom_builder_t* ir = &builder->rewriter.builder;
   const int64_t origins[] = {0, builder->plan->compute_row};
   const int64_t counts[] = {1, 1};
@@ -1043,7 +1036,7 @@ static iree_status_t loom_aie2p_kernel_build_coherent_strand(
       ir, strand_op, loom_pipeline_strand_body(strand_op));
 
   for (uint16_t i = 0; i < builder->plan->binding_count; ++i) {
-    loom_aie2p_kernel_binding_plan_t* binding = &builder->plan->bindings[i];
+    loom_xdna_kernel_binding_plan_t* binding = &builder->plan->bindings[i];
     if (!binding->used) {
       continue;
     }
@@ -1057,21 +1050,21 @@ static iree_status_t loom_aie2p_kernel_build_coherent_strand(
   loom_op_t* end_op = NULL;
   IREE_RETURN_IF_ERROR(loom_pipeline_end_build(ir, builder->location, &end_op));
   loom_builder_restore(ir, pipeline_ip);
-  IREE_RETURN_IF_ERROR(loom_aie2p_kernel_move_source_body(builder, end_op));
+  IREE_RETURN_IF_ERROR(loom_xdna_kernel_move_source_body(builder, end_op));
 
   for (iree_host_size_t i = 0; i < builder->plan->access_count; ++i) {
-    loom_aie2p_kernel_access_plan_t* access = &builder->plan->accesses[i];
+    loom_xdna_kernel_access_plan_t* access = &builder->plan->accesses[i];
     loom_builder_set_before(ir, access->operation);
     for (uint16_t j = 0; j < access->binding_count; ++j) {
-      loom_aie2p_kernel_access_binding_t* access_binding =
+      loom_xdna_kernel_access_binding_t* access_binding =
           &builder->plan->access_bindings[access->binding_start + j];
-      loom_aie2p_kernel_binding_plan_t* binding =
+      loom_xdna_kernel_binding_plan_t* binding =
           &builder->plan->bindings[access_binding->binding_index];
       loom_op_t* reserve_op = NULL;
       IREE_RETURN_IF_ERROR(loom_channel_reserve_build(
           ir, binding->input_channel, binding->write_type,
           binding->record_view_type, builder->location, &reserve_op));
-      IREE_RETURN_IF_ERROR(loom_aie2p_kernel_build_async_transfer(
+      IREE_RETURN_IF_ERROR(loom_xdna_kernel_build_async_transfer(
           builder, binding->external_view,
           loom_channel_reserve_view(reserve_op),
           LOOM_KERNEL_DIRECTION_GLOBAL_TO_WORKGROUP));
@@ -1089,19 +1082,19 @@ static iree_status_t loom_aie2p_kernel_build_coherent_strand(
     }
     loom_builder_set_after(ir, access->operation);
     for (uint16_t j = 0; j < access->binding_count; ++j) {
-      const loom_aie2p_kernel_access_binding_t* access_binding =
+      const loom_xdna_kernel_access_binding_t* access_binding =
           &builder->plan->access_bindings[access->binding_start + j];
       if (!iree_any_bit_set(access_binding->access, LOOM_VIEW_ACCESS_WRITE)) {
         continue;
       }
-      loom_aie2p_kernel_binding_plan_t* binding =
+      loom_xdna_kernel_binding_plan_t* binding =
           &builder->plan->bindings[access_binding->binding_index];
-      IREE_RETURN_IF_ERROR(loom_aie2p_kernel_build_async_transfer(
+      IREE_RETURN_IF_ERROR(loom_xdna_kernel_build_async_transfer(
           builder, access_binding->view, binding->external_view,
           LOOM_KERNEL_DIRECTION_WORKGROUP_TO_GLOBAL));
     }
     for (uint16_t j = 0; j < access->binding_count; ++j) {
-      const loom_aie2p_kernel_access_binding_t* access_binding =
+      const loom_xdna_kernel_access_binding_t* access_binding =
           &builder->plan->access_bindings[access->binding_start + j];
       loom_op_t* release_op = NULL;
       IREE_RETURN_IF_ERROR(loom_channel_release_build(
@@ -1112,7 +1105,7 @@ static iree_status_t loom_aie2p_kernel_build_coherent_strand(
   return iree_ok_status();
 }
 
-static iree_status_t loom_aie2p_kernel_remap_predicates(
+static iree_status_t loom_xdna_kernel_remap_predicates(
     loom_module_t* module, const loom_value_id_t* source_arguments,
     const loom_value_id_t* target_arguments, uint16_t argument_count,
     loom_func_like_t target) {
@@ -1134,10 +1127,10 @@ static iree_status_t loom_aie2p_kernel_remap_predicates(
   return iree_ok_status();
 }
 
-static iree_status_t loom_aie2p_kernel_apply(
+static iree_status_t loom_xdna_kernel_apply(
     loom_pass_t* pass, loom_module_t* module,
-    loom_aie2p_kernel_realization_plan_t* plan) {
-  loom_aie2p_kernel_realization_builder_t builder = {
+    loom_xdna_kernel_realization_plan_t* plan) {
+  loom_xdna_kernel_realization_builder_t builder = {
       .pass = pass,
       .module = module,
       .plan = plan,
@@ -1195,22 +1188,15 @@ static iree_status_t loom_aie2p_kernel_apply(
         builder.location, &pipeline_op);
   }
   loom_func_like_t pipeline = {0};
-  uint16_t target_argument_count = 0;
   const loom_value_id_t* target_arguments = NULL;
   if (iree_status_is_ok(status)) {
     pipeline = loom_func_like_cast(module, pipeline_op);
-    target_arguments = loom_func_like_arg_ids(pipeline, &target_argument_count);
-  }
-  if (iree_status_is_ok(status) &&
-      target_argument_count != source_argument_count) {
-    status = iree_make_status(
-        IREE_STATUS_FAILED_PRECONDITION,
-        "generated AIE2P pipeline argument count is inconsistent");
+    target_arguments = loom_func_like_arg_ids(pipeline, &source_argument_count);
   }
   if (iree_status_is_ok(status)) {
-    status = loom_aie2p_kernel_remap_predicates(
-        module, source_arguments, target_arguments, source_argument_count,
-        pipeline);
+    status = loom_xdna_kernel_remap_predicates(module, source_arguments,
+                                               target_arguments,
+                                               source_argument_count, pipeline);
   }
 
   if (iree_status_is_ok(status)) {
@@ -1229,25 +1215,25 @@ static iree_status_t loom_aie2p_kernel_apply(
     module_ip = loom_builder_enter_region(ir, pipeline_op,
                                           loom_pipeline_def_body(pipeline_op));
     entered_pipeline = true;
-    status = loom_aie2p_kernel_make_opaque_type(
+    status = loom_xdna_kernel_make_opaque_type(
         ir, IREE_SV("kernel.async.token"), &builder.async_token_type);
   }
   if (iree_status_is_ok(status)) {
-    status = loom_aie2p_kernel_make_opaque_type(
+    status = loom_xdna_kernel_make_opaque_type(
         ir, IREE_SV("kernel.async.group"), &builder.async_group_type);
   }
   if (iree_status_is_ok(status)) {
-    status = loom_aie2p_kernel_build_storage(
+    status = loom_xdna_kernel_build_storage(
         &builder, loom_region_entry_block(loom_pipeline_def_body(pipeline_op)));
   }
   if (iree_status_is_ok(status)) {
-    if (plan->mode == LOOM_AIE2P_KERNEL_REALIZATION_SNAPSHOT) {
-      status = loom_aie2p_kernel_build_dma_strand(&builder);
+    if (plan->mode == LOOM_XDNA_KERNEL_REALIZATION_SNAPSHOT) {
+      status = loom_xdna_kernel_build_dma_strand(&builder);
       if (iree_status_is_ok(status)) {
-        status = loom_aie2p_kernel_build_compute_strand(&builder);
+        status = loom_xdna_kernel_build_compute_strand(&builder);
       }
     } else {
-      status = loom_aie2p_kernel_build_coherent_strand(&builder);
+      status = loom_xdna_kernel_build_coherent_strand(&builder);
     }
   }
   if (iree_status_is_ok(status)) {
@@ -1270,13 +1256,14 @@ static iree_status_t loom_aie2p_kernel_apply(
   return status;
 }
 
-iree_status_t loom_aie2p_kernel_realize(loom_pass_t* pass,
-                                        loom_module_t* module,
-                                        loom_func_like_t function) {
-  loom_aie2p_kernel_realization_plan_t plan;
-  IREE_RETURN_IF_ERROR(loom_aie2p_kernel_plan(pass, module, function, &plan));
+iree_status_t loom_xdna_kernel_realize(const loom_xdna_array_family_t* family,
+                                       loom_pass_t* pass, loom_module_t* module,
+                                       loom_func_like_t function) {
+  loom_xdna_kernel_realization_plan_t plan;
+  IREE_RETURN_IF_ERROR(
+      loom_xdna_kernel_plan(family, pass, module, function, &plan));
   if (!plan.admitted) {
     return iree_ok_status();
   }
-  return loom_aie2p_kernel_apply(pass, module, &plan);
+  return loom_xdna_kernel_apply(pass, module, &plan);
 }

@@ -1,0 +1,283 @@
+// Copyright 2026 The IREE Authors
+//
+// Licensed under the Apache License v2.0 with LLVM Exceptions.
+// See https://llvm.org/LICENSE.txt for license information.
+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+#include "loom/target/arch/amd/xdna/aie4/layout.h"
+
+// Single-application data circuits. Each row in kConnections is a mask of
+// dense master ordinals, indexed by slave. Physical selector IDs include holes
+// for the control and trace ports. See docs/reference/amd/xdna/dma.md.
+
+static const loom_xdna_stream_port_range_t kPorts[] = {
+    {LOOM_XDNA_TILE_KIND_SHIM_NOC, LOOM_XDNA_STREAM_DIRECTION_MASTER,
+     LOOM_XDNA_STREAM_PORT_DMA, 0, 2, 0},
+    {LOOM_XDNA_TILE_KIND_SHIM_NOC, LOOM_XDNA_STREAM_DIRECTION_MASTER,
+     LOOM_XDNA_STREAM_PORT_WEST, 2, 2, 0},
+    {LOOM_XDNA_TILE_KIND_SHIM_NOC, LOOM_XDNA_STREAM_DIRECTION_MASTER,
+     LOOM_XDNA_STREAM_PORT_NORTH, 4, 4, 0},
+    {LOOM_XDNA_TILE_KIND_SHIM_NOC, LOOM_XDNA_STREAM_DIRECTION_MASTER,
+     LOOM_XDNA_STREAM_PORT_EAST, 8, 2, 0},
+    {LOOM_XDNA_TILE_KIND_SHIM_NOC, LOOM_XDNA_STREAM_DIRECTION_SLAVE,
+     LOOM_XDNA_STREAM_PORT_DMA, 0, 4, 0},
+    {LOOM_XDNA_TILE_KIND_SHIM_NOC, LOOM_XDNA_STREAM_DIRECTION_SLAVE,
+     LOOM_XDNA_STREAM_PORT_WEST, 4, 2, 4},
+    {LOOM_XDNA_TILE_KIND_SHIM_NOC, LOOM_XDNA_STREAM_DIRECTION_SLAVE,
+     LOOM_XDNA_STREAM_PORT_NORTH, 6, 4, 6},
+    {LOOM_XDNA_TILE_KIND_SHIM_NOC, LOOM_XDNA_STREAM_DIRECTION_SLAVE,
+     LOOM_XDNA_STREAM_PORT_EAST, 10, 2, 10},
+    {LOOM_XDNA_TILE_KIND_MEMORY, LOOM_XDNA_STREAM_DIRECTION_MASTER,
+     LOOM_XDNA_STREAM_PORT_DMA, 0, 8, 0},
+    {LOOM_XDNA_TILE_KIND_MEMORY, LOOM_XDNA_STREAM_DIRECTION_MASTER,
+     LOOM_XDNA_STREAM_PORT_SOUTH, 8, 4, 0},
+    {LOOM_XDNA_TILE_KIND_MEMORY, LOOM_XDNA_STREAM_DIRECTION_MASTER,
+     LOOM_XDNA_STREAM_PORT_NORTH, 12, 8, 0},
+    {LOOM_XDNA_TILE_KIND_MEMORY, LOOM_XDNA_STREAM_DIRECTION_SLAVE,
+     LOOM_XDNA_STREAM_PORT_DMA, 0, 10, 12},
+    {LOOM_XDNA_TILE_KIND_MEMORY, LOOM_XDNA_STREAM_DIRECTION_SLAVE,
+     LOOM_XDNA_STREAM_PORT_SOUTH, 10, 4, 22},
+    {LOOM_XDNA_TILE_KIND_MEMORY, LOOM_XDNA_STREAM_DIRECTION_SLAVE,
+     LOOM_XDNA_STREAM_PORT_NORTH, 14, 4, 26},
+    {LOOM_XDNA_TILE_KIND_COMPUTE, LOOM_XDNA_STREAM_DIRECTION_MASTER,
+     LOOM_XDNA_STREAM_PORT_DMA, 0, 2, 0},
+    {LOOM_XDNA_TILE_KIND_COMPUTE, LOOM_XDNA_STREAM_DIRECTION_MASTER,
+     LOOM_XDNA_STREAM_PORT_SOUTH, 2, 4, 0},
+    {LOOM_XDNA_TILE_KIND_COMPUTE, LOOM_XDNA_STREAM_DIRECTION_MASTER,
+     LOOM_XDNA_STREAM_PORT_WEST, 6, 2, 0},
+    {LOOM_XDNA_TILE_KIND_COMPUTE, LOOM_XDNA_STREAM_DIRECTION_MASTER,
+     LOOM_XDNA_STREAM_PORT_NORTH, 8, 8, 0},
+    {LOOM_XDNA_TILE_KIND_COMPUTE, LOOM_XDNA_STREAM_DIRECTION_MASTER,
+     LOOM_XDNA_STREAM_PORT_EAST, 16, 2, 0},
+    {LOOM_XDNA_TILE_KIND_COMPUTE, LOOM_XDNA_STREAM_DIRECTION_SLAVE,
+     LOOM_XDNA_STREAM_PORT_DMA, 0, 1, 30},
+    {LOOM_XDNA_TILE_KIND_COMPUTE, LOOM_XDNA_STREAM_DIRECTION_SLAVE,
+     LOOM_XDNA_STREAM_PORT_SOUTH, 1, 8, 31},
+    {LOOM_XDNA_TILE_KIND_COMPUTE, LOOM_XDNA_STREAM_DIRECTION_SLAVE,
+     LOOM_XDNA_STREAM_PORT_WEST, 9, 2, 39},
+    {LOOM_XDNA_TILE_KIND_COMPUTE, LOOM_XDNA_STREAM_DIRECTION_SLAVE,
+     LOOM_XDNA_STREAM_PORT_NORTH, 11, 4, 41},
+    {LOOM_XDNA_TILE_KIND_COMPUTE, LOOM_XDNA_STREAM_DIRECTION_SLAVE,
+     LOOM_XDNA_STREAM_PORT_EAST, 15, 2, 45},
+};
+
+static const uint32_t kConnections[] = {
+    0x3fd,   0x3fc,   0x3fe,   0x3fc,   0x3f7,   0x3fb,   0x31f,   0x32f,
+    0x34f,   0x38f,   0x1ff,   0x2ff,   0xff101, 0xff202, 0xff104, 0xff208,
+    0x1f00,  0xff410, 0xff820, 0xff440, 0xff880, 0x10f00, 0xff10d, 0xff20e,
+    0xff4d0, 0xff8e0, 0x1f07,  0x2f0b,  0x10f73, 0x20fb3, 0x3fffd, 0x3ffc7,
+    0x3ffcb, 0x3ffc3, 0x3ffc3, 0x3ffd3, 0x3ffe3, 0x3ffc3, 0x3ffc3, 0x3ff7f,
+    0x3ffbf, 0x301ff, 0x302ff, 0x310ff, 0x320ff, 0x1ffff, 0x2ffff};
+static const loom_aie4_switch_port_t kRegisters[] = {
+    // Shim master ports.
+    {0x8000, 0},
+    {0x48000, 0},
+    {0x8018, 0},
+    {0x801c, 0},
+    {0x8020, 0},
+    {0x8024, 0},
+    {0x48020, 0},
+    {0x48024, 0},
+    {0x802c, 0},
+    {0x8030, 0},
+    // Shim slave ports.
+    {0x8040, 0},
+    {0x8044, 1},
+    {0x48040, 2},
+    {0x48044, 3},
+    {0x805c, 14},
+    {0x8060, 15},
+    {0x8064, 18},
+    {0x8068, 19},
+    {0x48064, 20},
+    {0x48068, 21},
+    {0x806c, 22},
+    {0x8070, 23},
+    // Memory master ports.
+    {0x20000, 0},
+    {0x20004, 0},
+    {0x20008, 0},
+    {0x2000c, 0},
+    {0x60000, 0},
+    {0x60004, 0},
+    {0x60008, 0},
+    {0x6000c, 0},
+    {0x20014, 0},
+    {0x20018, 0},
+    {0x60014, 0},
+    {0x60018, 0},
+    {0x20020, 0},
+    {0x20024, 0},
+    {0x20028, 0},
+    {0x2002c, 0},
+    {0x60020, 0},
+    {0x60024, 0},
+    {0x60028, 0},
+    {0x6002c, 0},
+    // Memory slave ports.
+    {0x20040, 0},
+    {0x20044, 1},
+    {0x20048, 2},
+    {0x2004c, 3},
+    {0x20050, 4},
+    {0x60040, 6},
+    {0x60044, 7},
+    {0x60048, 8},
+    {0x6004c, 9},
+    {0x60050, 10},
+    {0x2005c, 14},
+    {0x20060, 15},
+    {0x6005c, 18},
+    {0x60060, 19},
+    {0x2006c, 22},
+    {0x20070, 23},
+    {0x6006c, 25},
+    {0x60070, 26},
+    // Compute master ports.
+    {0xb4008, 0},
+    {0xb400c, 0},
+    {0xb4018, 0},
+    {0xb401c, 0},
+    {0xb4024, 0},
+    {0xb4028, 0},
+    {0xb4030, 0},
+    {0xb4034, 0},
+    {0xb4040, 0},
+    {0xb4044, 0},
+    {0xb4048, 0},
+    {0xb404c, 0},
+    {0xb4050, 0},
+    {0xb4054, 0},
+    {0xb4058, 0},
+    {0xb405c, 0},
+    {0xb4060, 0},
+    {0xb4064, 0},
+    // Compute slave ports.
+    {0xb4104, 1},
+    {0xb4114, 5},
+    {0xb4118, 6},
+    {0xb411c, 7},
+    {0xb4120, 8},
+    {0xb4124, 9},
+    {0xb4128, 10},
+    {0xb412c, 11},
+    {0xb4130, 12},
+    {0xb4134, 13},
+    {0xb4138, 14},
+    {0xb4144, 17},
+    {0xb4148, 18},
+    {0xb4150, 20},
+    {0xb4154, 21},
+    {0xb415c, 23},
+    {0xb4160, 24},
+};
+static const uint8_t kPortStarts[][2] = {{0, 10}, {22, 42}, {60, 78}};
+static const loom_xdna_tile_row_t kRows[] = {
+    {0, 0, {0, 0}},   {1, 1, {4, 2}},   {2, 6, {14, 10}},
+    {2, 7, {15, 12}}, {2, 8, {16, 14}}, {2, 9, {17, 16}},
+};
+
+static const uint8_t kLastRows[] = {0, 5, 5, 5, 5, 5, 6, 7, 8, 9};
+// Each channel has its own task queue. The compute queues share one descriptor
+// pool, each shim bank shares one pool, and memory queues have private pools.
+static const loom_aie4_dma_engine_t kEngines[] = {
+    {0x18000, 0x18550, 0x18580}, {0x18000, 0x18558, 0x18584},
+    {0x58000, 0x58550, 0x58580}, {0x58000, 0x58558, 0x58584},
+    {0x18000, 0x18540, 0x18570}, {0x58000, 0x58540, 0x58570},
+    {0x8c00, 0x9e60, 0x9f00},    {0x8f00, 0x9e68, 0x9f04},
+    {0x9200, 0x9e70, 0x9f08},    {0x9500, 0x9e78, 0x9f0c},
+    {0x9800, 0x9e80, 0x9f10},    {0x48c00, 0x49e60, 0x49f00},
+    {0x48f00, 0x49e68, 0x49f04}, {0x49200, 0x49e70, 0x49f08},
+    {0x49500, 0x49e78, 0x49f0c}, {0x49800, 0x49e80, 0x49f10},
+    {0x8000, 0x9e00, 0x9ed0},    {0x8300, 0x9e08, 0x9ed4},
+    {0x8600, 0x9e10, 0x9ed8},    {0x8900, 0x9e18, 0x9edc},
+    {0x48000, 0x49e00, 0x49ed0}, {0x48300, 0x49e08, 0x49ed4},
+    {0x48600, 0x49e10, 0x49ed8}, {0x48900, 0x49e18, 0x49edc},
+    {0xac000, 0xace10, 0xacf10}, {0xac000, 0xace00, 0xacf00},
+    {0xac000, 0xace08, 0xacf04},
+};
+
+static const loom_xdna_dma_channel_t kChannels[] = {
+    {0x1, 0},  {0x0, 1},  {0x2, 2},   {0x0, 3}, {0x1, 0},  {0x4, 1},  {0x1, 0},
+    {0x2, 1},  {0x4, 2},  {0x8, 3},   {0x0, 4}, {0x10, 5}, {0x20, 6}, {0x40, 7},
+    {0x80, 8}, {0x0, 9},  {0x1, 0},   {0x2, 1}, {0x4, 2},  {0x8, 3},  {0x20, 4},
+    {0x40, 5}, {0x80, 6}, {0x100, 7}, {0x1, 0}, {0x1, 0},  {0x0, 1}};
+static const loom_xdna_tile_facts_t kTiles[] = {
+    {.kind = LOOM_XDNA_TILE_KIND_SHIM_NOC,
+     .first_row = 0,
+     .row_count = 1,
+     .dma = {.stream_port = LOOM_XDNA_STREAM_PORT_DMA,
+             .channel_counts = {4, 2},
+             .channels = {kChannels + 0, kChannels + 4},
+             .address_maximum = UINT64_C(0x1ffffffffffffff),
+             .address_alignment = 4,
+             .address_encoding_shift = 0,
+             .maximum_encoded_transfer_length = UINT32_MAX,
+             .transfer_length_granularity = 4,
+             .buffer_descriptor_count = 32}},
+    {.kind = LOOM_XDNA_TILE_KIND_MEMORY,
+     .first_row = 1,
+     .row_count = 1,
+     .memory = {.data_configuration_offset = 0x100000,
+                .local_capacity = 3 * 1024 * 1024,
+                .local_load_base = 32 * 1024 * 1024},
+     .dma = {.stream_port = LOOM_XDNA_STREAM_PORT_DMA,
+             .channel_counts = {10, 8},
+             .channels = {kChannels + 6, kChannels + 16},
+             .address_maximum = UINT64_C(0x3ffffff),
+             .address_alignment = 4,
+             .address_encoding_shift = 2,
+             .maximum_encoded_transfer_length = 0x7fffff,
+             .transfer_length_granularity = 4,
+             .buffer_descriptor_count = 288}},
+    {.kind = LOOM_XDNA_TILE_KIND_COMPUTE,
+     .first_row = 2,
+     .row_count = 4,
+     .memory = {.local_capacity = 128 * 1024,
+                .local_load_base = 0xe0000,
+                .program_capacity = 32 * 1024,
+                .program_configuration_offset = 0x80000},
+     .dma = {.stream_port = LOOM_XDNA_STREAM_PORT_DMA,
+             .channel_counts = {1, 2},
+             .channels = {kChannels + 24, kChannels + 25},
+             .address_maximum = UINT64_C(0x1ffff),
+             .address_alignment = 4,
+             .address_encoding_shift = 2,
+             .maximum_encoded_transfer_length = 0x7fff,
+             .transfer_length_granularity = 4,
+             .buffer_descriptor_count = 16}},
+};
+
+loom_xdna_array_family_t loom_aie4_data_array(uint16_t columns) {
+  return (loom_xdna_array_family_t){
+      .key = "amd.xdna.aie4",
+      .revision = 1,
+      .architecture = LOOM_XDNA_ARCHITECTURE_AIE4,
+      .column_count = columns,
+      .row_count = IREE_ARRAYSIZE(kRows),
+      .address_row_count = IREE_ARRAYSIZE(kLastRows),
+      .column_shift = 25,
+      .row_shift = 20,
+      .dma_channels_per_column = {18, 18},
+      .rows = kRows,
+      .last_address_rows = kLastRows,
+      .tiles = kTiles,
+      .tile_count = IREE_ARRAYSIZE(kTiles),
+      .stream_ports = kPorts,
+      .stream_port_count = IREE_ARRAYSIZE(kPorts),
+      .stream_connections = kConnections};
+}
+
+loom_aie4_switch_port_t loom_aie4_switch_port(
+    const loom_xdna_stream_port_range_t* range, uint8_t channel) {
+  const uint8_t base = kPortStarts[range->tile_kind - 1][range->direction - 1];
+  return kRegisters[base + range->ordinal + channel];
+}
+
+loom_aie4_dma_engine_t loom_aie4_dma_engine(loom_xdna_tile_kind_t kind,
+                                            loom_xdna_dma_direction_t direction,
+                                            uint8_t channel) {
+  const loom_xdna_dma_channel_t* first =
+      kTiles[kind - 1].dma.channels[direction - 1];
+  return kEngines[first - kChannels + channel];
+}

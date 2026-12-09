@@ -4,7 +4,6 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-#include "loom/codegen/low/launch_config_program.h"
 #include "loom/ir/intern_table.h"
 #include "loom/ir/structural_hash.h"
 #include "loom/ops/channel/ops.h"
@@ -17,6 +16,7 @@
 #include "loom/target/arch/amd/xdna/aie2p/pipeline/refill.h"
 #include "loom/target/arch/amd/xdna/aie2p/pipeline/sharing.h"
 #include "loom/target/arch/amd/xdna/aie2p/records/target_records.h"
+#include "loom/target/arch/amd/xdna/array/invocation.h"
 #include "loom/target/arch/amd/xdna/array/registers.h"
 #include "loom/target/facts_builder.h"
 #include "loom/target/function_version.h"
@@ -240,8 +240,8 @@ static iree_status_t loom_aie2p_native_config_routes(
     }
   }
   for (iree_host_size_t i = 0; i < plan->routing.route_count; ++i) {
-    const loom_aie2p_array_route_plan_t* edge = &plan->routing.routes[i];
-    if (edge->switch_kind != LOOM_AIE2P_ARRAY_SWITCH_KIND_SHIM_MUX) {
+    const loom_xdna_array_route_plan_t* edge = &plan->routing.routes[i];
+    if (edge->switch_kind != LOOM_XDNA_ARRAY_SWITCH_KIND_SHIM_MUX) {
       continue;
     }
     const loom_xdna_register_field_id_t field =
@@ -947,25 +947,8 @@ iree_status_t loom_aie2p_native_emit_configuration(
   const loom_symbol_ref_t entry_symbol =
       loom_func_like_callee(realization->function);
   const loom_location_id_t location = realization->function.op->location;
-  loom_kernel_launch_config_program_t* launch_program =
-      loom_kernel_launch_config_program_from_pass(context->pass);
-  if (launch_program) {
-    // One invocation owns the entire spatial array. Tile storage and worker
-    // distribution are in the executable, not HAL workgroup-local storage.
-    const loom_kernel_launch_config_t launch_config = {
-        .workgroup_count = {1, 1, 1},
-        .workgroup_size = {1, 1, 1},
-        .workgroup_cluster_size = {1, 1, 1},
-        .subgroup_size = 1,
-        .workgroup_storage_bytes = 0,
-    };
-    IREE_RETURN_IF_ERROR(loom_kernel_launch_config_program_capture_static(
-        launch_program,
-        loom_string_table_get(
-            &module->strings,
-            module->symbols.entries[entry_symbol.symbol_id].name_id),
-        &launch_config));
-  }
+  IREE_RETURN_IF_ERROR(
+      loom_xdna_array_capture_launch(context->pass, module, entry_symbol));
   const uint8_t visibility = loom_func_like_visibility(realization->function);
   const uint8_t retain =
       iree_any_bit_set(module->symbols.entries[entry_symbol.symbol_id].flags,
