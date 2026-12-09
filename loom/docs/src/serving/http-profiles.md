@@ -644,10 +644,12 @@ HTTP encoding.
 ```
 
 The response streams signed little-endian PCM16 at 24 kHz, mono, with
-`Content-Type: audio/pcm;rate=24000;channels=1`. Completion closes the response.
-Network reads need not coincide with waveform blocks; consumers retain any
-partial sample between reads. Disconnection suppresses further generation
-while already accepted work retires.
+`Content-Type: audio/pcm;rate=24000;channels=1`. HTTP/1.1 chunked transfer keeps
+the waveform bounded while a terminal `Loom-Request-Metrics` trailer reports
+completed request work and host timings. Network reads and HTTP chunks need not
+coincide with waveform blocks; consumers retain any partial sample between
+reads. Disconnection suppresses further generation while already accepted work
+retires.
 
 Requests have independent voice, progress and output credit. Compatible next
 operations may share numerical batches, including requests arriving after
@@ -657,6 +659,49 @@ they do not add a multiplexing protocol to the client's PCM stream. The
 [streaming walkthrough](workflows/stream-speech.md) shows complete requests and
 playback, and the [source contract](model-programs.md#stream-speech-with-independent-requests)
 explains how packages define compatible work.
+
+The initial response declares `Trailer: Loom-Request-Metrics`. After the final
+PCM chunk, its value is one compact JSON object:
+
+```http
+Loom-Request-Metrics: {"sample_rate":24000,"channels":1,"batch_n":7,"batch_size_sum":9,"batch_size_min":1,"batch_size_max":2,"output_block_n":5,"output_frames":24000,"output_audio_ms":1000,"queue_ms":0.12,"prepare_ms":0.31,"admission_ms":0.02,"batch_queue_ms":1.4,"batch_prepare_ms":0.18,"submission_ms":0.09,"completion_wait_ms":18.7,"collection_ms":0.11,"output_prepare_ms":0.08,"output_pressure_ms":2.3,"release_ms":0.04,"first_audio_ms":21.2,"audio_complete_ms":95.6,"service_ms":96.1}
+```
+
+The numbers illustrate the schema, not performance expectations. Normal HTTP
+clients decode transfer framing before exposing the PCM body; clients that need
+the metrics read the declared trailer after body completion. A response that
+fails after audio begins terminates without the zero chunk or metrics trailer,
+so truncated media cannot masquerade as a completed request.
+
+| Field | Meaning |
+| --- | --- |
+| `sample_rate` / `channels` | Immutable output waveform geometry. |
+| `batch_n` | Completed numerical cohorts containing this request, including source steps that emit no waveform. |
+| `batch_size_sum` | Sum of request-member counts across completed cohorts. Dividing by `batch_n` gives their exact mean. |
+| `batch_size_min` / `batch_size_max` | Smallest and largest completed cohorts containing this request. |
+| `output_block_n` | Nonempty source waveform blocks accepted by the consumer, independent of HTTP chunking. |
+| `output_frames` / `output_audio_ms` | Accepted waveform frames and their exact media duration at `sample_rate`. |
+| `queue_ms` | Receipt through scheduling of source request preparation. |
+| `prepare_ms` | CPU request and voice preparation before residency admission. |
+| `admission_ms` | Preparation retirement through parameter and request-state admission. |
+| `batch_queue_ms` | Ready and consumer-writable time awaiting selection into compatible numerical cohorts. |
+| `batch_prepare_ms` | Shared source-work and cohort preparation attributed in full to this request. |
+| `submission_ms` | Host time spent submitting completed numerical cohorts. |
+| `completion_wait_ms` | Submission return through host readiness notification. It includes host scheduling gaps and is not device execution time. |
+| `collection_ms` | Source collection CPU work attributed to this request. |
+| `output_prepare_ms` | Bounded F32-to-PCM16 validation and conversion before publication. |
+| `output_pressure_ms` | Ready time excluded from new cohorts because this request had no consumer send credit. |
+| `release_ms` | Final source and model-state release, including asynchronous readiness waits. |
+| `first_audio_ms` | Direct receipt through the first accepted nonempty waveform block. Omitted when the completed request produced no audio. |
+| `audio_complete_ms` | Direct receipt through acceptance of the source-complete block, including an empty terminal block. |
+| `service_ms` | Direct receipt through completed source release, before trailer formatting, terminal send, or peer receipt. |
+
+All durations are host-observed milliseconds. Detailed phases are not summed to
+reconstruct either direct milestone: their difference preserves scheduler and
+owner-handoff gaps. Native speech streams retain the same completed record as
+soon as service ownership ends, even while the caller still holds the final
+audio block. Future device-side measurements use additive fields with explicit
+`device_*` names and do not change these host semantics.
 
 `model`, nonempty UTF-8 `input`, `voice` and explicit `response_format: "pcm"`
 are required. `voice` is a package-supported identifier or an object containing

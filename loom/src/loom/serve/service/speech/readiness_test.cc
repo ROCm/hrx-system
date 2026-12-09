@@ -27,6 +27,7 @@
 #include "loom/serve/service/speech/service_test.h"
 #include "loom/serve/service/speech/stream.h"
 #include "loom/serve/testing/http_harness.h"
+#include "loom/serve/testing/speech_response.h"
 #include "loom/serve/testing/stalled_http_client.h"
 #include "loom/serve/transport/http/listener.h"
 #include "loom/serve/transport/http/server.h"
@@ -38,6 +39,8 @@ namespace {
 using loom_serve::testing::AcquireApplication;
 using loom_serve::testing::ObservationCount;
 using loom_serve::testing::OpenSpeech;
+using loom_serve::testing::ParseSpeechHttpResponse;
+using loom_serve::testing::SpeechHttpResponse;
 using loom_serve::testing::SpeechStream;
 using loom_serve::testing::SpeechWorkerCount;
 
@@ -262,11 +265,16 @@ class SpeechReadinessTest : public ::testing::Test {
               auto* test = static_cast<SpeechReadinessTest*>(self);
               iree_status_t status = test->actual_.runtime.vtable->advance(
                   test->actual_.runtime.self, flags, progress);
-              if (iree_status_is_ok(status) &&
-                  std::string(test->actual_.snapshot(test->actual_.runtime.self)
-                                  .phase) == "delivering") {
-                test->credit_wait_.store(true, std::memory_order_release);
-                test->http_.Notify();
+              if (iree_status_is_ok(status)) {
+                const std::string phase =
+                    test->actual_.snapshot(test->actual_.runtime.self).phase;
+                if (phase == "delivering") {
+                  test->credit_wait_.store(true, std::memory_order_release);
+                  test->http_.Notify();
+                } else if (phase == "finishing") {
+                  test->terminal_wait_.store(true, std::memory_order_release);
+                  test->http_.Notify();
+                }
               }
               return status;
             },
@@ -504,15 +512,29 @@ class SpeechReadinessTest : public ::testing::Test {
     EXPECT_EQ(response.find("HTTP/1.1 200"), 0u);
   }
 
-  static void CheckPcm(const std::string& response, size_t frames,
-                       int sign = 1) {
+  static void CheckPcm(const std::string& response, size_t frames, int sign = 1,
+                       bool complete = true) {
     ASSERT_EQ(response.find("HTTP/1.1 200"), 0u);
-    const auto begin = response.find("\r\n\r\n");
-    ASSERT_NE(begin, std::string::npos);
-    ASSERT_EQ(response.size() - begin - 4, frames * 2);
-    for (size_t i = begin + 4; i < response.size(); i += 2) {
-      ASSERT_EQ(iree_unaligned_load_le_u16(response.data() + i),
+    SpeechHttpResponse parsed;
+    IREE_ASSERT_OK(ParseSpeechHttpResponse(response, !complete, &parsed));
+    EXPECT_NE(parsed.headers.find("\r\nTransfer-Encoding: chunked"),
+              std::string::npos);
+    EXPECT_NE(parsed.headers.find("\r\nTrailer: Loom-Request-Metrics"),
+              std::string::npos);
+    EXPECT_EQ(parsed.complete, complete);
+    ASSERT_EQ(parsed.audio.size(), frames * 2);
+    for (size_t i = 0; i < parsed.audio.size(); i += 2) {
+      ASSERT_EQ(iree_unaligned_load_le_u16(parsed.audio.data() + i),
                 static_cast<uint16_t>(sign * 16384));
+    }
+    if (complete) {
+      EXPECT_NE(
+          parsed.metrics.find("\"output_frames\":" + std::to_string(frames)),
+          std::string::npos);
+      EXPECT_EQ(parsed.metrics.find("\"first_audio_ms\":") != std::string::npos,
+                frames != 0);
+    } else {
+      EXPECT_TRUE(parsed.metrics.empty());
     }
   }
 
@@ -574,6 +596,8 @@ class SpeechReadinessTest : public ::testing::Test {
   std::atomic<uint64_t> released_{0};
   // An owner turn observed exhausted carrier send credit.
   std::atomic<bool> credit_wait_{false};
+  // Source release completed while successful terminal output lacked credit.
+  std::atomic<bool> terminal_wait_{false};
   // HTTP owner outliving service, listener and client operations.
   loom_serve_http_server_t* server_ = nullptr;
   // Loopback listener borrowing the shared host network resources.
@@ -642,7 +666,7 @@ TEST_P(SpeechOutputFailureTest, RetiredFailurePreservesPeersAndRetirement) {
   }
   std::string response;
   IREE_ASSERT_OK(http_.Read(clients[0].release(), true, &response));
-  CheckPcm(response, prefix_frames);
+  CheckPcm(response, prefix_frames, 1, false);
   for (size_t i : {2u, 3u}) {
     IREE_ASSERT_OK(http_.Read(clients[i].release(), false, &response));
     CheckPcm(response, 3 * (4 + i));
@@ -999,6 +1023,21 @@ TEST_F(SpeechReadinessTest, SlowReaderResumesFromBoundedSendCredit) {
   EXPECT_EQ(submitted_.load(), 1u);
   CheckPcm(stalled.Read(), 12);
   EXPECT_EQ(submitted_.load(), 4u);
+  EXPECT_EQ(released_.load(), 1u);
+}
+
+TEST_F(SpeechReadinessTest, TerminalMetricsWaitAfterSourceRelease) {
+  ASSERT_NO_FATAL_FAILURE(Initialize(3, 1, UINT64_MAX));
+  loom_serve::testing::StalledHttpClient stalled;
+  ASSERT_NO_FATAL_FAILURE(stalled.Send(server_, "/v1/audio/speech", Request()));
+  stalled.WaitUntilSendCreditExhausted();
+  IREE_ASSERT_OK(http_.Await(
+      -1, [&] { return terminal_wait_.load(std::memory_order_acquire); }));
+  EXPECT_EQ(submitted_.load(), 1u);
+  EXPECT_EQ(released_.load(), 1u);
+  EXPECT_TRUE(actual_.runtime.vtable->is_pending(actual_.runtime.self));
+  ASSERT_NO_FATAL_FAILURE(CheckHealth());
+  CheckPcm(stalled.Read(), 3);
   EXPECT_EQ(released_.load(), 1u);
 }
 
