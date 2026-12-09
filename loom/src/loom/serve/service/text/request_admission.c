@@ -553,10 +553,10 @@ static iree_status_t loom_serve_text_reject_prepared(
       service->pending.prepared.request;
   const iree_host_size_t index = service->pending.prepared.index;
   loom_serve_text_media_projector_cancel(service->projector, pending->media);
-  status = loom_serve_text_pending_request_reject(
-      pending, &service->telemetry, status, service->host_allocator);
+  loom_serve_text_pending_request_reject(pending, &service->telemetry, status,
+                                         service->host_allocator);
   loom_serve_text_pending_remove(service, index);
-  return status;
+  return iree_ok_status();
 }
 
 iree_status_t loom_serve_text_complete_preparation(

@@ -51,7 +51,7 @@ void loom_serve_text_input_count_deinitialize(
 
 // The owner has validated the route and JSON content type. Takes the claim,
 // including immediate rejection of stateful headers or a full queue.
-iree_status_t loom_serve_text_input_count_enqueue(
+void loom_serve_text_input_count_enqueue(
     loom_serve_text_input_count_t* queue, loom_serve_http_claim_t* claim,
     loom_serve_text_receipt_t receipt, loom_serve_text_telemetry_t* telemetry);
 
@@ -66,7 +66,8 @@ iree_status_t loom_serve_text_input_count_run(
 
 // Consumes the released head's outcome and relinquishes its claim. Telemetry
 // counts the utility request, not inference tokens that were never executed.
-// Unexpected source failures propagate even after client cancellation or stop.
+// Unexpected source failures propagate even after client cancellation or stop;
+// response construction and delivery failures remain request-local.
 iree_status_t loom_serve_text_input_count_complete(
     loom_serve_text_input_count_t* queue, bool stopping, iree_status_t status,
     loom_serve_text_telemetry_t* telemetry, iree_string_builder_t* scratch);

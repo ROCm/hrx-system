@@ -317,12 +317,12 @@ class InputCountOutcomeTest : public SourceTextServiceTest {
 
   void Enqueue(int* out_client) {
     *out_client = Send(Request(Message("user", "a")), "", kInputTokens);
-    loom_serve_http_claim_t* connection = nullptr;
+    loom_serve_http_claim_t* claim = nullptr;
     const loom_serve_http_request_t* request = nullptr;
-    IREE_ASSERT_OK(http_.TakeRequest(*out_client, &connection, &request));
-    IREE_ASSERT_OK(loom_serve_text_input_count_enqueue(
-        &queries_, connection, loom_serve_text_telemetry_begin(&telemetry_),
-        &telemetry_));
+    IREE_ASSERT_OK(http_.TakeRequest(*out_client, &claim, &request));
+    loom_serve_text_input_count_enqueue(
+        &queries_, claim, loom_serve_text_telemetry_begin(&telemetry_),
+        &telemetry_);
   }
 
   // Real HTTP claims retained until their task outcomes are consumed.
@@ -438,6 +438,30 @@ TEST_F(InputCountOutcomeTest, ValidationFailuresRemainRequestLocal) {
   EXPECT_EQ(telemetry_.counters.rejected, 4u);
   EXPECT_EQ(telemetry_.counters.failed, 0u);
   EXPECT_EQ(telemetry_.counters.cancelled, 0u);
+}
+
+TEST_F(InputCountOutcomeTest, ResponseEncodingFailureRemainsRequestLocal) {
+  int failed = -1;
+  ASSERT_NO_FATAL_FAILURE(Enqueue(&failed));
+  iree_string_builder_deinitialize(&scratch_);
+  char constrained_response[1];
+  iree_string_builder_initialize_with_storage(
+      constrained_response, sizeof(constrained_response), &scratch_);
+  IREE_ASSERT_OK(loom_serve_text_input_count_complete(
+      &queries_, false, iree_ok_status(), &telemetry_, &scratch_));
+  EXPECT_TRUE(Read(failed, /*allow_empty=*/true).empty());
+  EXPECT_EQ(telemetry_.counters.failed, 1u);
+
+  iree_string_builder_deinitialize(&scratch_);
+  iree_string_builder_initialize(host_allocator_, &scratch_);
+  int subsequent = -1;
+  ASSERT_NO_FATAL_FAILURE(Enqueue(&subsequent));
+  queries_.input_tokens = 3;
+  IREE_ASSERT_OK(loom_serve_text_input_count_complete(
+      &queries_, false, iree_ok_status(), &telemetry_, &scratch_));
+  ExpectInputTokens(Read(subsequent), 3);
+  EXPECT_EQ(telemetry_.counters.failed, 1u);
+  EXPECT_EQ(telemetry_.counters.completed, 1u);
 }
 
 }  // namespace
