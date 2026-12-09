@@ -77,11 +77,6 @@ static iree_status_t hrx_event_enqueue_timestamp(
     return iree_make_status(IREE_STATUS_UNAVAILABLE,
                             "recording queue family has no timestamp clock");
   }
-  if (IREE_UNLIKELY(stream->timepoint >= IREE_HAL_SEMAPHORE_MAX_VALUE)) {
-    return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
-                            "stream timeline value exhausted");
-  }
-
   hrx_device_t device = stream->queue->device;
   if (!event->timestamp_slot || event->semaphore->device != device) {
     // The prior timed record proves this device's source is already installed.
@@ -96,27 +91,25 @@ static iree_status_t hrx_event_enqueue_timestamp(
   hrx_event_timestamp_slot_t* slot = NULL;
   IREE_RETURN_IF_ERROR(
       hrx_event_timestamp_pool_acquire(&device->event_timestamps, &slot));
-  iree_hal_semaphore_t* semaphore = stream->semaphore->hal_semaphore;
-  uint64_t wait_value = stream->timepoint;
-  uint64_t signal_value = wait_value + 1;
-  const iree_hal_semaphore_list_t waits = {
-      .count = wait_value > 0 ? 1 : 0,
-      .semaphores = &semaphore,
-      .payload_values = &wait_value,
-  };
-  const iree_hal_semaphore_list_t signals = {
-      .count = 1,
-      .semaphores = &semaphore,
-      .payload_values = &signal_value,
-  };
-  iree_status_t status = iree_hal_queue_timestamp(
+  hrx_stream_submission_t submission;
+  iree_status_t status = hrx_stream_submission_prepare(stream, &submission);
+  if (!iree_status_is_ok(status)) {
+    hrx_event_timestamp_slot_release(slot, NULL, 0);
+    return status;
+  }
+  const iree_hal_semaphore_list_t waits =
+      hrx_stream_submission_waits(&submission);
+  const iree_hal_semaphore_list_t signals =
+      hrx_stream_submission_signals(&submission);
+  status = iree_hal_queue_timestamp(
       stream->hal_queue, waits, signals, hrx_event_timestamp_slot_buffer(slot),
       hrx_event_timestamp_slot_offset(slot), /*barriers=*/NULL,
       IREE_HAL_TIMESTAMP_FLAG_NONE);
   if (iree_status_is_ok(status)) {
-    stream->timepoint = signal_value;
+    hrx_stream_submission_publish(stream, &submission);
     *out_slot = slot;
   } else {
+    hrx_stream_submission_reject(stream, &submission);
     hrx_event_timestamp_slot_release(slot, NULL, 0);
   }
   return status;
