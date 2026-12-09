@@ -289,6 +289,44 @@ context returns HTTP 400. The combined-budget diagnostic reports input tokens,
 token does not need another stored position. A source input check may reject
 earlier, before the full input count is available.
 
+### Usage and request timings
+
+Every successful nonstreaming completion includes `usage` and `timings`.
+Streaming reports them together on the final usage-only chunk when
+`stream_options.include_usage:true`; intermediate chunks contain no timings.
+SSE events, data fields, writes, and decoded text fragments are transport
+boundaries, not token boundaries.
+
+The compatibility timing fields are host-observed model-service intervals in
+milliseconds. They are not device kernel durations. They include batching and
+scheduling gaps while the request owns service capacity, but exclude final
+response encoding and transport publication. Queueing before admission is
+reported separately.
+
+| Field | Meaning |
+| --- | --- |
+| `queue_ms` | Time from model-protocol receipt until service admission. |
+| `cache_n` | Prompt tokens reused from retained device state. |
+| `prompt_n` | Uncached prompt tokens consumed by completed prefill work. `prompt_n + cache_n` equals `usage.prompt_tokens`. |
+| `prompt_ms` | Service admission through the first host-observed completion group containing selected output. |
+| `prompt_per_second` | `1000 * prompt_n / prompt_ms`, or zero when the interval or token count is zero. |
+| `predicted_n` | All selected output tokens, using the same EOS-inclusive count as `usage.completion_tokens`. |
+| `predicted_ms` | First through last distinct host-observed selected-output group. |
+| `predicted_per_second` | `1000` times the selected outputs after the initial observed group divided by `predicted_ms`, or zero when no measured decode interval exists. |
+| `draft_n` | Source-reported speculative candidates, present with `draft_n_accepted` only when nonzero and known for the whole request. |
+| `draft_n_accepted` | Candidate inputs accepted by target verification. |
+
+The initial completion group can contain several selected tokens when the model
+pre-issues continued work before host observation. All of those tokens share
+the prompt boundary and are excluded from the decode-rate numerator. Therefore
+`predicted_per_second` is deliberately not `predicted_n / predicted_ms`. A
+request completing in one group reports zero `predicted_ms` and zero decode
+rate. Unknown speculative proposal counts omit both draft fields instead of
+reporting zero.
+
+Future device-side observability uses additional fields with explicit device
+semantics. It does not redefine these request-observed compatibility values.
+
 `temperature`, `top_p`, `top_k` and `seed` are numeric request fields interpreted
 by the model's source policy. Omission uses source-defined deployment defaults;
 unsupported values reject before admission. The server carries the validated

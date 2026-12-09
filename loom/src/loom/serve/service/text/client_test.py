@@ -8,6 +8,7 @@
 
 import http.client
 import json
+import math
 import shutil
 import struct
 import sys
@@ -82,6 +83,45 @@ class ClientTest(unittest.TestCase):
         self.assertEqual(usage["completion_tokens"], outputs)
         self.assertEqual(usage["total_tokens"], inputs + outputs)
         self.assertLessEqual(usage["prompt_tokens_details"]["cached_tokens"], inputs)
+        self.check_timings(result["timings"], usage)
+
+    def check_timings(self, timings, usage):
+        count_fields = ("cache_n", "prompt_n", "predicted_n")
+        duration_fields = (
+            "queue_ms",
+            "prompt_ms",
+            "prompt_per_second",
+            "predicted_ms",
+            "predicted_per_second",
+        )
+        for name in count_fields:
+            self.assertIs(type(timings[name]), int)
+            self.assertGreaterEqual(timings[name], 0)
+        for name in duration_fields:
+            self.assertIn(type(timings[name]), (int, float))
+            self.assertTrue(math.isfinite(timings[name]))
+            self.assertGreaterEqual(timings[name], 0)
+        self.assertEqual(
+            timings["cache_n"] + timings["prompt_n"], usage["prompt_tokens"]
+        )
+        self.assertEqual(timings["predicted_n"], usage["completion_tokens"])
+        if timings["prompt_ms"] > 0:
+            self.assertAlmostEqual(
+                timings["prompt_per_second"],
+                timings["prompt_n"] * 1000 / timings["prompt_ms"],
+                places=4,
+            )
+        else:
+            self.assertEqual(timings["prompt_per_second"], 0)
+        if timings["predicted_ms"] == 0:
+            self.assertEqual(timings["predicted_per_second"], 0)
+        self.assertEqual("draft_n" in timings, "draft_n_accepted" in timings)
+        if "draft_n" in timings:
+            self.assertIs(type(timings["draft_n"]), int)
+            self.assertIs(type(timings["draft_n_accepted"]), int)
+            self.assertGreater(timings["draft_n"], 0)
+            self.assertGreaterEqual(timings["draft_n_accepted"], 0)
+            self.assertLessEqual(timings["draft_n_accepted"], timings["draft_n"])
 
     def check_stream(self, events, *, include_usage):
         chunks = events[:-1] if include_usage else events
@@ -94,6 +134,7 @@ class ClientTest(unittest.TestCase):
             self.assertEqual(event["model"], "text")
             self.assertEqual(event["object"], "chat.completion.chunk")
         for chunk in chunks:
+            self.assertNotIn("timings", chunk)
             if include_usage:
                 self.assertIsNone(chunk["usage"])
             else:
@@ -101,6 +142,7 @@ class ClientTest(unittest.TestCase):
         if include_usage:
             self.assertEqual(events[-1]["choices"], [])
             self.assertEqual(events[-1]["usage"]["completion_tokens"], 2)
+            self.check_timings(events[-1]["timings"], events[-1]["usage"])
         return "".join(
             chunk["choices"][0]["delta"].get("content", "") for chunk in chunks
         )
@@ -647,6 +689,9 @@ class ClientTest(unittest.TestCase):
                                 if streaming:
                                     self.assertEqual(result[-1]["choices"], [])
                                     usage = result[-1]["usage"]
+                                    timings = result[-1]["timings"]
+                                    for event in result[:-1]:
+                                        self.assertNotIn("timings", event)
                                     chunks = [
                                         event["choices"][0] for event in result[:-1]
                                     ]
@@ -660,6 +705,7 @@ class ClientTest(unittest.TestCase):
                                     ]
                                 else:
                                     usage = result["usage"]
+                                    timings = result["timings"]
                                     choice = result["choices"][0]
                                     self.assertEqual(choice["finish_reason"], finish)
                                     returned = choice["message"]["tool_calls"]
@@ -674,6 +720,7 @@ class ClientTest(unittest.TestCase):
                                 self.assertEqual(usage["prompt_tokens"], 5)
                                 self.assertEqual(usage["completion_tokens"], outputs)
                                 self.assertEqual(usage["total_tokens"], 5 + outputs)
+                                self.check_timings(timings, usage)
                     result = self.request(address, self.body())
                     self.check_completion(result, "bx", "length", 4, 2)
                 self.assertEqual(process.returncode, 0, log.read_text())
