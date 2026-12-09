@@ -172,6 +172,21 @@ enum loom_serve_text_span_flag_bits_e {
 };
 typedef uint32_t loom_serve_text_span_flags_t;
 
+// Number of distinct token IDs that a capable source can recognize as
+// speculative-verification boundaries for one span.
+enum { LOOM_SERVE_TEXT_VERIFICATION_STOP_CAPACITY = 4 };
+
+// Per-first-span speculative-verification boundaries. The selected stop token
+// remains the final pending output and is not consumed into retained model
+// state. Empty records preserve ordinary greedy acceptance. Token IDs are
+// distinct, nonnegative, and different from the source terminal token.
+typedef struct loom_serve_text_verification_stops_t {
+  // Number of active token IDs in token_ids.
+  uint32_t count;
+  // Fixed-capacity token IDs; entries at and beyond count are ignored.
+  int32_t token_ids[LOOM_SERVE_TEXT_VERIFICATION_STOP_CAPACITY];
+} loom_serve_text_verification_stops_t;
+
 // One ready input span. Decode is an ordinary length-one span containing the
 // row's previously selected token; model math does not distinguish its source.
 typedef struct loom_serve_text_span_t {
@@ -562,6 +577,10 @@ iree_host_size_t loom_serve_text_model_context_capacity(
 // Prepared proposal count after each anchor; zero disables drafting.
 iree_host_size_t loom_serve_text_model_draft_depth(
     const loom_serve_text_model_t* model);
+// Maximum verification-stop IDs accepted for each speculative span. Zero
+// means the selected source package exposes only ordinary greedy acceptance.
+iree_host_size_t loom_serve_text_model_verification_stop_capacity(
+    const loom_serve_text_model_t* model);
 // Number of distinct native endpoints reserved at model creation. Several
 // logical owners may retain one endpoint without consuming additional slots.
 iree_host_size_t loom_serve_text_model_checkpoint_capacity(
@@ -644,6 +663,21 @@ iree_status_t loom_serve_text_model_submit_epoch(
     loom_serve_text_capture_t** out_capture,
     loom_runtime_execution_frontier_t* out_frontier);
 
+// Stop-aware speculative submission. verification_stops is indexed by the
+// first-plan spans; NULL or all-empty records are exactly submit_epoch. A
+// nonempty record requires speculative work owned by that first-plan span and
+// a capable source package. If the pending anchor is already a stop, submission
+// fails before mutation so the caller can enter its controlled path directly.
+// Continuations inherit the first span's record and do not run after a stop is
+// selected.
+iree_status_t loom_serve_text_model_submit_epoch_with_verification_stops(
+    loom_serve_text_model_t* model, iree_host_size_t span_count,
+    const loom_serve_text_span_t* spans, const uint32_t* output_limits,
+    const loom_serve_text_verification_stops_t* verification_stops,
+    const loom_serve_text_continuation_t* continuation,
+    loom_serve_text_capture_t** out_capture,
+    loom_runtime_execution_frontier_t* out_frontier);
+
 // Consumes one successfully completed epoch after both submitted frontiers
 // signal success. Source VM publication commits row positions, returns rejected
 // state, and releases the invocation's parameter pin. Optional out_results has
@@ -663,6 +697,12 @@ iree_status_t loom_serve_text_model_epoch(loom_serve_text_model_t* model,
 iree_status_t loom_serve_text_model_verify(
     loom_serve_text_model_t* model, iree_host_size_t span_count,
     const loom_serve_text_span_t* spans, const uint32_t* output_limits,
+    const loom_serve_text_continuation_t* continuation,
+    loom_serve_text_result_t* out_results);
+iree_status_t loom_serve_text_model_verify_with_verification_stops(
+    loom_serve_text_model_t* model, iree_host_size_t span_count,
+    const loom_serve_text_span_t* spans, const uint32_t* output_limits,
+    const loom_serve_text_verification_stops_t* verification_stops,
     const loom_serve_text_continuation_t* continuation,
     loom_serve_text_result_t* out_results);
 
