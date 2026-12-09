@@ -235,9 +235,10 @@ iree_status_t hrx_executable_create_from_hal(
     } else if (scratch_allocation) {
       iree_host_size_t parameter_scratch_offset = 0;
       iree_host_size_t scratch_size = export_infos_size;
-      if (!iree_host_size_checked_align(scratch_size,
-                                        iree_alignof(*hal_parameters),
-                                        &parameter_scratch_offset) ||
+      if (!iree_host_size_checked_align(
+              scratch_size,
+              iree_alignof(iree_hal_executable_function_parameter_t),
+              &parameter_scratch_offset) ||
           !iree_host_size_checked_add(parameter_scratch_offset,
                                       parameter_scratch_size, &scratch_size)) {
         status = iree_make_status(
