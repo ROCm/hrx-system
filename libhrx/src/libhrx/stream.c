@@ -9,6 +9,7 @@
 #include <stdlib.h>
 
 #include "barrier.h"
+#include "executable.h"
 #include "hrx_internal.h"
 #include "transfer.h"
 
@@ -644,10 +645,9 @@ hrx_status_t hrx_stream_dispatch(hrx_stream_t stream,
   iree_status_t iree_status = hrx_stream_prepare_recording(
       stream, IREE_HAL_COMMAND_CATEGORY_DISPATCH, &command_buffer);
   if (iree_status_is_ok(iree_status)) {
-    iree_status = iree_hal_command_buffer_dispatch(
-        command_buffer, executable->hal_executable,
-        iree_hal_executable_function_from_index(export_ordinal), hal_config,
-        hal_constants, hal_binding_list, hal_flags);
+    iree_status = hrx_executable_command_buffer_dispatch(
+        command_buffer, executable, export_ordinal, hal_config, hal_constants,
+        hal_binding_list, hal_flags);
   }
   free(hal_bindings);
   hrx_stream_finish_command(stream, command_buffer,

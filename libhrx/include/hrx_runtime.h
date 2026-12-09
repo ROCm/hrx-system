@@ -20,6 +20,7 @@ typedef struct hrx_semaphore_s* hrx_semaphore_t;
 typedef struct hrx_stream_s* hrx_stream_t;
 typedef struct hrx_fence_s* hrx_fence_t;
 typedef struct hrx_buffer_view_s* hrx_buffer_view_t;
+typedef const struct hrx_executable_target_s* hrx_executable_target_t;
 typedef struct hrx_executable_s* hrx_executable_t;
 typedef struct hrx_event_s* hrx_event_t;
 typedef struct hrx_graph_s* hrx_graph_t;
@@ -114,21 +115,138 @@ typedef struct hrx_fill_region_t {
   hrx_transfer_strides_t target_strides;
 } hrx_fill_region_t;
 
+// Optional behavior selected while loading a native executable.
+typedef uint32_t hrx_executable_load_flags_t;
+#define HRX_EXECUTABLE_LOAD_FLAG_NONE 0u
+#define HRX_EXECUTABLE_LOAD_FLAG_ALLOW_OPTIMIZATION (1u << 0)
+#define HRX_EXECUTABLE_LOAD_FLAG_ENABLE_DEBUGGING (1u << 1)
+#define HRX_EXECUTABLE_LOAD_FLAG_DISABLE_VERIFICATION (1u << 2)
+
+// One queue-compatible native executable target advertised by a device.
+typedef uint32_t hrx_executable_target_kind_t;
+#define HRX_EXECUTABLE_TARGET_KIND_EXACT 0u
+#define HRX_EXECUTABLE_TARGET_KIND_GENERIC 1u
+#define HRX_EXECUTABLE_TARGET_KIND_VIRTUAL 2u
+#define HRX_EXECUTABLE_TARGET_KIND_SIMULATOR 3u
+#define HRX_EXECUTABLE_TARGET_KIND_COMPOSITE 4u
+
+// Target kinds accepted by hrx_queue_select_executable_target().
+typedef uint32_t hrx_executable_target_kind_flags_t;
+#define HRX_EXECUTABLE_TARGET_KIND_FLAG_NONE 0u
+#define HRX_EXECUTABLE_TARGET_KIND_FLAG_EXACT \
+  (1u << HRX_EXECUTABLE_TARGET_KIND_EXACT)
+#define HRX_EXECUTABLE_TARGET_KIND_FLAG_GENERIC \
+  (1u << HRX_EXECUTABLE_TARGET_KIND_GENERIC)
+#define HRX_EXECUTABLE_TARGET_KIND_FLAG_VIRTUAL \
+  (1u << HRX_EXECUTABLE_TARGET_KIND_VIRTUAL)
+#define HRX_EXECUTABLE_TARGET_KIND_FLAG_SIMULATOR \
+  (1u << HRX_EXECUTABLE_TARGET_KIND_SIMULATOR)
+#define HRX_EXECUTABLE_TARGET_KIND_FLAG_COMPOSITE \
+  (1u << HRX_EXECUTABLE_TARGET_KIND_COMPOSITE)
+
+typedef struct hrx_executable_target_info_t {
+  // Opaque target borrowed from the queue's device for the device lifetime.
+  hrx_executable_target_t target;
+  // Canonical family-owned target identity.
+  hrx_string_view_t target_key;
+} hrx_executable_target_info_t;
+
+typedef struct hrx_executable_load_options_t {
+  // Optional loading behavior.
+  hrx_executable_load_flags_t flags;
+  // Number of executable-level specialization constants.
+  size_t constant_count;
+  // Compiler-defined specialization constants borrowed through the load call.
+  const uint32_t* constants;
+} hrx_executable_load_options_t;
+
+// Behavior flags reported for an exported kernel.
+typedef uint64_t hrx_executable_export_flags_t;
+#define HRX_EXECUTABLE_EXPORT_FLAG_NONE UINT64_C(0)
+#define HRX_EXECUTABLE_EXPORT_FLAG_SEQUENTIAL (UINT64_C(1) << 0)
+#define HRX_EXECUTABLE_EXPORT_FLAG_WORKGROUP_SIZE_DYNAMIC (UINT64_C(1) << 1)
+#define HRX_EXECUTABLE_EXPORT_FLAG_REQUIRES_UNIFORM_WORKGROUPS \
+  (UINT64_C(1) << 2)
+
+// Resource fields available in hrx_executable_resource_usage_t.
+typedef uint32_t hrx_executable_resource_flags_t;
+#define HRX_EXECUTABLE_RESOURCE_FLAG_NONE 0u
+#define HRX_EXECUTABLE_RESOURCE_FLAG_WORKGROUP_LOCAL_MEMORY (1u << 0)
+#define HRX_EXECUTABLE_RESOURCE_FLAG_PRIVATE_MEMORY (1u << 1)
+#define HRX_EXECUTABLE_RESOURCE_FLAG_INVOCATION_REGISTERS (1u << 2)
+
+typedef struct hrx_executable_resource_usage_t {
+  // Resource fields populated for this export.
+  hrx_executable_resource_flags_t provided_flags;
+  // Fixed workgroup-local memory required per workgroup, in bytes.
+  uint32_t fixed_workgroup_local_memory_size;
+  // Fixed private memory required per invocation, in bytes.
+  uint32_t fixed_private_memory_size;
+  // Number of 32-bit register units used per invocation.
+  uint32_t invocation_register_count;
+} hrx_executable_resource_usage_t;
+
+// Semantic role of one explicit kernel parameter.
+typedef uint8_t hrx_executable_parameter_type_t;
+#define HRX_EXECUTABLE_PARAMETER_TYPE_CONSTANT 0u
+#define HRX_EXECUTABLE_PARAMETER_TYPE_BINDING 1u
+#define HRX_EXECUTABLE_PARAMETER_TYPE_BUFFER_POINTER 2u
+
+// Facts available for one explicit kernel parameter.
+typedef uint8_t hrx_executable_parameter_flags_t;
+#define HRX_EXECUTABLE_PARAMETER_FLAG_NONE 0u
+#define HRX_EXECUTABLE_PARAMETER_FLAG_NATIVE_OFFSET (1u << 0)
+
+// Compact source-order description of one explicit kernel parameter.
+typedef struct hrx_executable_parameter_t {
+  // Unpadded parameter width in bytes.
+  uint16_t size;
+  // Dense constant byte offset or binding ordinal, selected by |type|.
+  uint16_t dense_offset;
+  // Native argument byte offset when NATIVE_OFFSET is present in |flags|.
+  uint16_t native_offset;
+  // Parameter semantic role.
+  hrx_executable_parameter_type_t type;
+  // Available parameter facts.
+  hrx_executable_parameter_flags_t flags;
+} hrx_executable_parameter_t;
+
+// Summary facts available for one source-order parameter layout.
+typedef uint32_t hrx_executable_parameter_layout_flags_t;
+#define HRX_EXECUTABLE_PARAMETER_LAYOUT_FLAG_NONE 0u
+#define HRX_EXECUTABLE_PARAMETER_LAYOUT_FLAG_NATIVE_OFFSETS_COMPLETE (1u << 0)
+
 // Metadata for an exported kernel.
 typedef struct hrx_executable_export_info_t {
-  // Name borrowed until the last reference to the executable is released.
-  const char* name;
-  // Function flags reported by the executable.
-  uint32_t flags;
+  // Name borrowed until final executable release.
+  hrx_string_view_t name;
+  // Function behavior flags.
+  hrx_executable_export_flags_t flags;
+  // Compact parameter rows in explicit source order. NULL with a nonzero
+  // |parameter_count| indicates that parameter reflection is unavailable.
+  const hrx_executable_parameter_t* parameters;
+  // Summary facts about |parameters|. Empty layouts have complete offsets.
+  hrx_executable_parameter_layout_flags_t parameter_layout_flags;
   // Size in bytes of |constants| for the dense argument layout.
   uint32_t constant_byte_length;
   // Number of buffer references in |bindings| for the dense argument layout.
   uint32_t binding_count;
   // Number of logical parameters, excluding runtime-supplied arguments.
   uint32_t parameter_count;
+  // Maximum invocations accepted in one workgroup, or zero when unspecified.
+  uint32_t maximum_workgroup_invocations;
   // Static or minimum workgroup dimensions.
   uint32_t workgroup_size[3];
+  // Immutable resource usage for the loaded export.
+  hrx_executable_resource_usage_t resource_usage;
 } hrx_executable_export_info_t;
+
+typedef struct hrx_executable_global_info_t {
+  // Executable-local global name borrowed through final executable release.
+  hrx_string_view_t name;
+  // Total global storage length in bytes.
+  uint64_t byte_length;
+} hrx_executable_global_info_t;
 
 //===----------------------------------------------------------------------===//
 // Exact queues
@@ -684,22 +802,28 @@ HRX_API hrx_status_t hrx_stream_flush_with_barrier(
 // Direct executables
 //
 // Load native executable packages and inspect export metadata for direct
-// dispatch. Callers pass the artifact target family and key. The runtime
-// selects a compatible advertised device target using family-owned rules.
+// dispatch. Loading is bound to the exact queue family and device target
+// selected by the caller.
 //===----------------------------------------------------------------------===//
 
-HRX_API hrx_status_t hrx_executable_load_data(hrx_device_t device,
-                                              const void* executable_data,
-                                              size_t executable_data_size,
-                                              const char* target_family,
-                                              const char* target_key,
-                                              hrx_executable_t* executable);
+// Selects the unique target of an accepted kind for |queue|'s physical-device
+// set. The target and key are borrowed from the queue's device. No match
+// returns HRX_STATUS_NOT_FOUND and equal-ranked matches return
+// HRX_STATUS_FAILED_PRECONDITION.
+HRX_API hrx_status_t hrx_queue_select_executable_target(
+    hrx_queue_t queue, hrx_string_view_t family,
+    hrx_executable_target_kind_flags_t kind_flags,
+    hrx_executable_target_info_t* out_info);
 
-HRX_API hrx_status_t hrx_executable_load_file(hrx_device_t device,
-                                              const char* path,
-                                              const char* target_family,
-                                              const char* target_key,
-                                              hrx_executable_t* executable);
+// Loads one executable for an exact target selected from |queue|'s device.
+// |target| must remain live through the call and must cover the queue family's
+// physical-device affinity. The executable data and options are captured before
+// return.
+HRX_API hrx_status_t
+hrx_executable_load_data(hrx_queue_t queue, hrx_executable_target_t target,
+                         hrx_const_byte_span_t executable_data,
+                         const hrx_executable_load_options_t* options,
+                         hrx_executable_t* out_executable);
 
 HRX_API void hrx_executable_retain(hrx_executable_t executable);
 HRX_API void hrx_executable_release(hrx_executable_t executable);
@@ -707,12 +831,20 @@ HRX_API void hrx_executable_release(hrx_executable_t executable);
 HRX_API hrx_status_t hrx_executable_export_count(hrx_executable_t executable,
                                                  size_t* count);
 
+// Returns immutable metadata borrowed until final |executable| release.
 HRX_API hrx_status_t
 hrx_executable_export_info(hrx_executable_t executable, uint32_t export_ordinal,
-                           hrx_executable_export_info_t* out_info);
+                           const hrx_executable_export_info_t** out_info);
 
 HRX_API hrx_status_t hrx_executable_lookup_export_by_name(
     hrx_executable_t executable, const char* name, uint32_t* export_ordinal);
+
+// Resolves one executable global and returns an owning HRX buffer reference.
+// When no global matches, |out_found| is false, |out_info| is zeroed, and
+// |out_buffer| is NULL. The caller releases a returned buffer normally.
+HRX_API hrx_status_t hrx_executable_try_lookup_global(
+    hrx_executable_t executable, hrx_string_view_t name, bool* out_found,
+    hrx_executable_global_info_t* out_info, hrx_buffer_t* out_buffer);
 
 //===----------------------------------------------------------------------===//
 // Fences

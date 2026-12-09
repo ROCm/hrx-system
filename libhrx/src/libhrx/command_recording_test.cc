@@ -274,8 +274,12 @@ TEST_F(CommandRecordingTest,
   static const iree_hal_executable_vtable_t executable_vtable = {
       .destroy = +[](iree_hal_executable_t*) {},
   };
-  iree_hal_executable_t executable;
-  iree_hal_executable_initialize(family, &executable_vtable, &executable);
+  iree_hal_executable_t native_executable;
+  iree_hal_executable_initialize(family, &executable_vtable,
+                                 &native_executable);
+  hrx_executable_s executable = {
+      .hal_executable = &native_executable,
+  };
   hrx_command_dispatch_t dispatch = {
       .command = {HRX_COMMAND_DISPATCH},
       .executable = &executable,
@@ -361,7 +365,7 @@ TEST_F(CommandRecordingTest,
       iree_arena_reset(&analysis_arena_);
     }
   }
-  iree_hal_executable_release(&executable);
+  iree_hal_executable_release(&native_executable);
 }
 
 TEST_F(CommandRecordingTest, StridedFillRecordsOneOperation) {

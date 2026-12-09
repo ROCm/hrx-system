@@ -336,7 +336,11 @@ IREE_API_EXPORT const iree_hal_queue_family_t* iree_hal_executable_queue_family(
 IREE_API_EXPORT iree_host_size_t
 iree_hal_executable_function_count(iree_hal_executable_t* executable);
 
-// Returns information about the given |function|.
+// Returns immutable information about the given |function|.
+//
+// Returned string storage is owned by the executable and remains valid while
+// the executable remains live.
+//
 // |out_info| is unchanged on failure.
 IREE_API_EXPORT iree_status_t iree_hal_executable_function_info(
     iree_hal_executable_t* executable, iree_hal_executable_function_t function,

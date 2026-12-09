@@ -19,6 +19,7 @@
 #include "iree/base/api.h"
 #include "iree/hal/utils/resource_set.h"
 #include "libhrx/src/libhrx/device.h"
+#include "libhrx/src/libhrx/executable.h"
 #include "libhrx/src/libhrx/graph_dependencies.h"
 
 //===----------------------------------------------------------------------===//
@@ -613,9 +614,7 @@ iree_hal_streaming_graph_exec_preflight_cooperative_dispatches_locked(
     }
     IREE_RETURN_IF_ERROR(
         iree_hal_streaming_check_cooperative_dispatch_residency(
-            cooperative_queue, dispatch->executable,
-            iree_hal_executable_function_from_index(
-                (uint32_t)dispatch->entry_point),
+            cooperative_queue, dispatch->executable, dispatch->export_ordinal,
             dispatch->config, out_exceeds_residency));
     if (*out_exceeds_residency) {
       return iree_ok_status();
@@ -697,13 +696,11 @@ static iree_status_t iree_hal_streaming_graph_submit_block(
         IREE_ASSERT(cooperative_queue);
         dispatch_queue = cooperative_queue;
       }
-      status = iree_hal_queue_dispatch(dispatch_queue, wait_semaphores,
-                                       signal_semaphores, dispatch->executable,
-                                       iree_hal_executable_function_from_index(
-                                           (uint32_t)dispatch->entry_point),
-                                       dispatch->config, dispatch->constants,
-                                       dispatch->bindings,
-                                       /*barriers=*/NULL, dispatch->flags);
+      status = hrx_executable_queue_dispatch(
+          dispatch_queue, wait_semaphores, signal_semaphores,
+          dispatch->executable, dispatch->export_ordinal, dispatch->config,
+          dispatch->constants, dispatch->bindings,
+          /*barriers=*/NULL, dispatch->flags);
       break;
     }
     case IREE_HAL_STREAMING_GRAPH_BLOCK_TYPE_QUEUE_HOST_CALL: {

@@ -298,7 +298,7 @@ hrx_status_t hrx_graph_add_kernel_node(
 
   hrx_command_dispatch_t* k = (void*)node->payload;
   k->command.kind = HRX_COMMAND_DISPATCH;
-  k->executable = attrs->executable->hal_executable;
+  k->executable = attrs->executable;
   k->export_ordinal = attrs->export_ordinal;
   memcpy(k->workgroup_count, attrs->config.workgroup_count,
          sizeof(k->workgroup_count));
@@ -326,7 +326,7 @@ hrx_status_t hrx_graph_add_kernel_node(
   k->bindings.count = attrs->binding_count;
   k->bindings.values = bindings_data;
 
-  void* executable_resource = k->executable;
+  hrx_executable_t executable_resource = k->executable;
   iree_status_t status = iree_hal_resource_set_insert(graph->node_resource_set,
                                                       1, &executable_resource);
   for (size_t i = 0; i < attrs->binding_count && iree_status_is_ok(status);

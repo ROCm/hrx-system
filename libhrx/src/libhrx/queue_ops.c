@@ -8,6 +8,7 @@
 
 #include "barrier.h"
 #include "device_group.h"
+#include "executable.h"
 #include "hrx_internal.h"
 #include "mem_pool.h"
 #include "transfer.h"
@@ -601,10 +602,9 @@ hrx_status_t hrx_queue_dispatch(
       status = hrx_barrier_storage_initialize(barriers, &storage);
     }
     if (iree_status_is_ok(status)) {
-      status = iree_hal_queue_dispatch(
+      status = hrx_executable_queue_dispatch(
           queue->hal_queue, semaphore_lists.wait.list,
-          semaphore_lists.signal.list, executable->hal_executable,
-          iree_hal_executable_function_from_index(export_ordinal), hal_config,
+          semaphore_lists.signal.list, executable, export_ordinal, hal_config,
           hal_constants, hal_binding_list, barriers ? &storage.barriers : NULL,
           hal_flags);
     }

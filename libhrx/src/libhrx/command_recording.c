@@ -3,6 +3,8 @@
 
 #include "command_recording.h"
 
+#include "executable.h"
+
 iree_hal_dispatch_config_t hrx_command_dispatch_config(
     const hrx_command_dispatch_t* dispatch) {
   iree_hal_dispatch_config_t config = {
@@ -173,9 +175,8 @@ static iree_status_t hrx_graph_record_commands(
     switch (command->kind) {
       case HRX_COMMAND_DISPATCH: {
         const hrx_command_dispatch_t* dispatch = (const void*)command;
-        status = iree_hal_command_buffer_dispatch(
-            command_buffer, dispatch->executable,
-            iree_hal_executable_function_from_index(dispatch->export_ordinal),
+        status = hrx_executable_command_buffer_dispatch(
+            command_buffer, dispatch->executable, dispatch->export_ordinal,
             hrx_command_dispatch_config(dispatch), dispatch->constants,
             dispatch->bindings, dispatch->flags);
         break;

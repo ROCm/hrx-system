@@ -3,6 +3,7 @@
 
 #include <array>
 #include <cstdint>
+#include <cstring>
 #include <initializer_list>
 #include <vector>
 
@@ -170,12 +171,20 @@ TEST_CASE("CPU NPU GPU work shares storage and explicit queue dependencies",
                                        architecture, sizeof(architecture)));
   INFO("NPU architecture: " << architecture);
   const auto* images = iree_hal_amd_xdna_test_mul_i32_create();
+  hrx_executable_target_info_t target_info = {};
+  REQUIRE_OK(hrx().queue_select_executable_target(
+      queues[2], {.data = "xdna", .size = sizeof("xdna") - 1},
+      HRX_EXECUTABLE_TARGET_KIND_FLAG_EXACT, &target_info));
   hrx_status_t load_status = hrx_ok_status();
   for (size_t i = 0; i < iree_hal_amd_xdna_test_mul_i32_size(); ++i) {
     hrx().status_ignore(load_status);
-    load_status =
-        hrx().executable_load_data(devices[2], images[i].data, images[i].size,
-                                   "xdna", architecture, &resources.executable);
+    const hrx_executable_load_options_t load_options = {
+        .flags = HRX_EXECUTABLE_LOAD_FLAG_ALLOW_OPTIMIZATION,
+    };
+    load_status = hrx().executable_load_data(
+        queues[2], target_info.target,
+        {.data = images[i].data, .data_length = images[i].size}, &load_options,
+        &resources.executable);
     if (hrx().status_code(load_status) != HRX_STATUS_FAILED_PRECONDITION) {
       break;
     }

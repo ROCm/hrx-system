@@ -5,6 +5,7 @@
 #define LIBHRX_SRC_LIBHRX_COMMAND_RECORDING_H_
 
 #include "graph_analysis.h"
+#include "hrx_runtime.h"
 #include "iree/hal/api.h"
 
 #ifdef __cplusplus
@@ -40,8 +41,8 @@ typedef struct hrx_command_dispatch_t {
   uint32_t export_ordinal;
   // Already translated HAL dispatch flags; no truncation.
   iree_hal_dispatch_flags_t flags;
-  // Executable retained by the existing graph/module and recorded commands.
-  iree_hal_executable_t* executable;
+  // Executable retained by the existing graph/module ownership machinery.
+  hrx_executable_t executable;
   // Graph-owned fixed argument bytes; embedded pointers remain borrowed.
   iree_const_byte_span_t constants;
   // Graph-owned explicit binding references.

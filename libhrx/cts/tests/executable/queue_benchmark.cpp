@@ -122,17 +122,25 @@ class Environment {
                                     architecture, sizeof(architecture)));
       const auto image = hrx_cts::FindAmdgpuExecutableTestImage(architecture);
       Require(image.file != nullptr, "no configured image for selected GPU");
+      hrx_executable_target_info_t target_info = {};
+      Check(hrx_queue_select_executable_target(
+          queue_, {.data = "amdgpu", .size = sizeof("amdgpu") - 1},
+          HRX_EXECUTABLE_TARGET_KIND_FLAG_EXACT, &target_info));
+      const hrx_executable_load_options_t load_options = {
+          .flags = HRX_EXECUTABLE_LOAD_FLAG_ALLOW_OPTIMIZATION,
+      };
       Check(hrx_executable_load_data(
-          device_, image.file->data, image.file->size, "amdgpu",
-          image.target_key.c_str(), executable_.for_output()));
+          queue_, target_info.target,
+          {.data = image.file->data, .data_length = image.file->size},
+          &load_options, executable_.for_output()));
       Check(hrx_executable_lookup_export_by_name(
           executable_, "hrx_store_output", &ordinal_));
-      hrx_executable_export_info_t info;
+      const hrx_executable_export_info_t* info = nullptr;
       Check(hrx_executable_export_info(executable_, ordinal_, &info));
       config_ = {
           .workgroup_count = {1, 1, 1},
-          .workgroup_size = {info.workgroup_size[0], info.workgroup_size[1],
-                             info.workgroup_size[2]},
+          .workgroup_size = {info->workgroup_size[0], info->workgroup_size[1],
+                             info->workgroup_size[2]},
       };
       label_ += std::string(" ") + architecture;
     }
