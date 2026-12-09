@@ -345,10 +345,11 @@ TEST_CASE_METHOD(HrxTestFixture, "executable_load_lookup_dispatch") {
                                    /*bindings=*/nullptr, /*binding_count=*/0,
                                    HRX_DISPATCH_FLAG_CUSTOM_DIRECT_ARGUMENTS));
 
+  constexpr size_t kDispatchWordCount = 128;
   hrx_buffer_t output = nullptr;
-  REQUIRE_OK(hrx().buffer_allocate(stream, sizeof(uint32_t),
-                                   HRX_MEMORY_TYPE_DEVICE_LOCAL,
-                                   HRX_BUFFER_USAGE_DEFAULT, &output));
+  REQUIRE_OK(hrx().buffer_allocate(
+      stream, kDispatchWordCount * sizeof(uint32_t),
+      HRX_MEMORY_TYPE_DEVICE_LOCAL, HRX_BUFFER_USAGE_DEFAULT, &output));
   REQUIRE(output != nullptr);
 
   const uint32_t expected = 0xFEED1234u;
@@ -405,8 +406,223 @@ TEST_CASE_METHOD(HrxTestFixture, "executable_load_lookup_dispatch") {
                                           sizeof(actual)));
   REQUIRE(actual == direct_expected);
 
+  // Exact extents are derived from workitem_count instead of rounding the
+  // final workgroup up. Exercise both a complete and a partial final group
+  // through immediate recording, direct submission, and reusable graphs.
+  constexpr uint32_t kExactWorkgroupSize = 64;
+  const hrx_buffer_ref_t exact_binding = {
+      output, 0, kDispatchWordCount * sizeof(uint32_t)};
+  std::array<uint32_t, kDispatchWordCount> exact_words;
+  const auto reset_exact_output = [&] {
+    exact_words.fill(UINT32_MAX);
+    REQUIRE_OK(hrx().synchronous_h2d_linear(
+        transfer_queue_, exact_words.data(), output, 0,
+        exact_words.size() * sizeof(uint32_t)));
+  };
+  const auto check_exact_output = [&](uint32_t workitem_count) {
+    exact_words.fill(0);
+    REQUIRE_OK(hrx().synchronous_d2h_linear(
+        transfer_queue_, output, 0, exact_words.data(),
+        exact_words.size() * sizeof(uint32_t)));
+    for (uint32_t i = 0; i < exact_words.size(); ++i) {
+      CAPTURE(workitem_count, i);
+      REQUIRE(exact_words[i] == (i < workitem_count ? i + 1 : UINT32_MAX));
+    }
+  };
+  for (uint32_t workitem_count : {uint32_t{128}, uint32_t{100}}) {
+    CAPTURE(workitem_count);
+    const hrx_dispatch_config_t exact_config = {
+        .workgroup_count = {(workitem_count + kExactWorkgroupSize - 1) /
+                                kExactWorkgroupSize,
+                            1, 1},
+        .workgroup_size = {kExactWorkgroupSize, 1, 1},
+        .workitem_count = {workitem_count, 1, 1},
+    };
+
+    reset_exact_output();
+    REQUIRE_OK(hrx().stream_dispatch(
+        stream, executable, offset_eight_ordinal, &exact_config,
+        &kExactWorkgroupSize, sizeof(kExactWorkgroupSize), &exact_binding, 1,
+        HRX_DISPATCH_FLAG_NONE));
+    REQUIRE_OK(hrx().stream_synchronize(stream, HRX_WAIT_FLAG_NONE));
+    check_exact_output(workitem_count);
+
+    reset_exact_output();
+    ++completion_value;
+    REQUIRE_OK(hrx().queue_dispatch(
+        direct_queue, nullptr, &signals, executable, offset_eight_ordinal,
+        &exact_config, &kExactWorkgroupSize, sizeof(kExactWorkgroupSize),
+        &exact_binding, 1, &barriers, HRX_DISPATCH_FLAG_NONE));
+    REQUIRE_OK(hrx().semaphore_wait(completion, completion_value, UINT64_MAX,
+                                    HRX_WAIT_FLAG_NONE));
+    check_exact_output(workitem_count);
+
+    reset_exact_output();
+    hrx_graph_t exact_graph = nullptr;
+    REQUIRE_OK(hrx().graph_create(device_, 0, &exact_graph));
+    const hrx_graph_kernel_node_attrs_t exact_attrs = {
+        .executable = executable,
+        .export_ordinal = offset_eight_ordinal,
+        .config = exact_config,
+        .constants = &kExactWorkgroupSize,
+        .constants_size = sizeof(kExactWorkgroupSize),
+        .bindings = &exact_binding,
+        .binding_count = 1,
+        .flags = HRX_DISPATCH_FLAG_NONE,
+    };
+    REQUIRE_OK(hrx().graph_add_kernel_node(exact_graph, nullptr, 0,
+                                           &exact_attrs, nullptr));
+    hrx_graph_exec_t exact_exec = nullptr;
+    REQUIRE_OK(hrx().graph_instantiate(
+        exact_graph, hrx().stream_get_queue(stream), 0, &exact_exec));
+    REQUIRE_OK(hrx().graph_exec_launch(exact_exec, stream));
+    REQUIRE_OK(hrx().stream_synchronize(stream, HRX_WAIT_FLAG_NONE));
+    check_exact_output(workitem_count);
+    hrx().graph_exec_release(exact_exec);
+    hrx().graph_release(exact_graph);
+  }
+
+  // A valid nonzero request must be admitted, while an impossible request
+  // proves each public path actually forwards the byte count to the backend.
+  hrx_dispatch_config_t dynamic_config = noop_config;
+  dynamic_config.dynamic_workgroup_local_memory_bytes = 256;
+  REQUIRE_OK(hrx().stream_dispatch(stream, executable, noop_ordinal,
+                                   &dynamic_config, nullptr, 0, nullptr, 0,
+                                   HRX_DISPATCH_FLAG_CUSTOM_DIRECT_ARGUMENTS));
+  REQUIRE_OK(hrx().stream_synchronize(stream, HRX_WAIT_FLAG_NONE));
+  ++completion_value;
+  REQUIRE_OK(hrx().queue_dispatch(direct_queue, nullptr, &signals, executable,
+                                  noop_ordinal, &dynamic_config, nullptr, 0,
+                                  nullptr, 0, nullptr,
+                                  HRX_DISPATCH_FLAG_CUSTOM_DIRECT_ARGUMENTS));
+  REQUIRE_OK(hrx().semaphore_wait(completion, completion_value, UINT64_MAX,
+                                  HRX_WAIT_FLAG_NONE));
+  hrx_graph_t dynamic_graph = nullptr;
+  REQUIRE_OK(hrx().graph_create(device_, 0, &dynamic_graph));
+  hrx_graph_kernel_node_attrs_t dynamic_attrs = {
+      .executable = executable,
+      .export_ordinal = noop_ordinal,
+      .config = dynamic_config,
+      .flags = HRX_DISPATCH_FLAG_CUSTOM_DIRECT_ARGUMENTS,
+  };
+  REQUIRE_OK(hrx().graph_add_kernel_node(dynamic_graph, nullptr, 0,
+                                         &dynamic_attrs, nullptr));
+  hrx_graph_exec_t dynamic_exec = nullptr;
+  REQUIRE_OK(hrx().graph_instantiate(
+      dynamic_graph, hrx().stream_get_queue(stream), 0, &dynamic_exec));
+  REQUIRE_OK(hrx().graph_exec_launch(dynamic_exec, stream));
+  REQUIRE_OK(hrx().stream_synchronize(stream, HRX_WAIT_FLAG_NONE));
+  hrx().graph_exec_release(dynamic_exec);
+  hrx().graph_release(dynamic_graph);
+
+  dynamic_config.dynamic_workgroup_local_memory_bytes = UINT32_MAX;
+  hrx_status_t oversized_status = hrx().stream_dispatch(
+      stream, executable, noop_ordinal, &dynamic_config, nullptr, 0, nullptr, 0,
+      HRX_DISPATCH_FLAG_CUSTOM_DIRECT_ARGUMENTS);
+  hrx_status_code_t oversized_code = hrx().status_code(oversized_status);
+  hrx().status_ignore(oversized_status);
+  REQUIRE(oversized_code == HRX_STATUS_OUT_OF_MEMORY);
+  ++completion_value;
+  oversized_status = hrx().queue_dispatch(
+      direct_queue, nullptr, &signals, executable, noop_ordinal,
+      &dynamic_config, nullptr, 0, nullptr, 0, nullptr,
+      HRX_DISPATCH_FLAG_CUSTOM_DIRECT_ARGUMENTS);
+  oversized_code = hrx().status_code(oversized_status);
+  hrx().status_ignore(oversized_status);
+  REQUIRE(oversized_code == HRX_STATUS_OUT_OF_MEMORY);
+  --completion_value;
+  dynamic_graph = nullptr;
+  REQUIRE_OK(hrx().graph_create(device_, 0, &dynamic_graph));
+  dynamic_attrs.config = dynamic_config;
+  REQUIRE_OK(hrx().graph_add_kernel_node(dynamic_graph, nullptr, 0,
+                                         &dynamic_attrs, nullptr));
+  dynamic_exec = nullptr;
+  oversized_status = hrx().graph_instantiate(
+      dynamic_graph, hrx().stream_get_queue(stream), 0, &dynamic_exec);
+  oversized_code = hrx().status_code(oversized_status);
+  hrx().status_ignore(oversized_status);
+  REQUIRE(oversized_code == HRX_STATUS_OUT_OF_MEMORY);
+  REQUIRE(dynamic_exec == nullptr);
+  hrx().graph_release(dynamic_graph);
+
+  // A feature-specific queue must carry cooperative execution through all
+  // public dispatch forms. The store kernel makes each accepted launch
+  // observable without depending on grid-synchronization implementation data.
+  const uint32_t dispatch_family = hrx().queue_get_family_ordinal(queue);
+  hrx_queue_family_info_t dispatch_family_info = {};
+  REQUIRE_OK(hrx().device_query_queue_family(device_, dispatch_family,
+                                             &dispatch_family_info));
+  if (dispatch_family_info.features & HRX_QUEUE_FEATURE_COOPERATIVE_DISPATCH) {
+    const hrx_queue_params_t cooperative_params = {
+        .features = HRX_QUEUE_FEATURE_COOPERATIVE_DISPATCH,
+    };
+    hrx_queue_t cooperative_queue = nullptr;
+    REQUIRE_OK(hrx().queue_acquire(device_, dispatch_family,
+                                   &cooperative_params, &cooperative_queue));
+    hrx_queue_params_t acquired_params = {};
+    REQUIRE_OK(hrx().queue_query_params(cooperative_queue, &acquired_params));
+    REQUIRE(acquired_params.features == HRX_QUEUE_FEATURE_COOPERATIVE_DISPATCH);
+    hrx_stream_t cooperative_stream = nullptr;
+    REQUIRE_OK(hrx().stream_create(cooperative_queue, 0, &cooperative_stream));
+
+    const uint32_t cooperative_stream_value = 0xC0011234u;
+    REQUIRE_OK(hrx().stream_dispatch(
+        cooperative_stream, executable, store_ordinal, &store_config,
+        &cooperative_stream_value, sizeof(cooperative_stream_value), bindings,
+        std::size(bindings), HRX_DISPATCH_FLAG_COOPERATIVE));
+    REQUIRE_OK(
+        hrx().stream_synchronize(cooperative_stream, HRX_WAIT_FLAG_NONE));
+    REQUIRE_OK(hrx().synchronous_d2h_linear(transfer_queue_, output, 0, &actual,
+                                            sizeof(actual)));
+    REQUIRE(actual == cooperative_stream_value);
+
+    const uint32_t cooperative_queue_value = 0xC0021234u;
+    ++completion_value;
+    REQUIRE_OK(hrx().queue_dispatch(
+        cooperative_queue, nullptr, &signals, executable, store_ordinal,
+        &store_config, &cooperative_queue_value,
+        sizeof(cooperative_queue_value), bindings, std::size(bindings),
+        &barriers, HRX_DISPATCH_FLAG_COOPERATIVE));
+    REQUIRE_OK(hrx().semaphore_wait(completion, completion_value, UINT64_MAX,
+                                    HRX_WAIT_FLAG_NONE));
+    REQUIRE_OK(hrx().synchronous_d2h_linear(transfer_queue_, output, 0, &actual,
+                                            sizeof(actual)));
+    REQUIRE(actual == cooperative_queue_value);
+
+    const uint32_t cooperative_graph_value = 0xC0031234u;
+    const hrx_graph_kernel_node_attrs_t cooperative_attrs = {
+        .executable = executable,
+        .export_ordinal = store_ordinal,
+        .config = store_config,
+        .constants = &cooperative_graph_value,
+        .constants_size = sizeof(cooperative_graph_value),
+        .bindings = bindings,
+        .binding_count = std::size(bindings),
+        .flags = HRX_DISPATCH_FLAG_COOPERATIVE,
+    };
+    hrx_graph_t cooperative_graph = nullptr;
+    REQUIRE_OK(hrx().graph_create(device_, 0, &cooperative_graph));
+    REQUIRE_OK(hrx().graph_add_kernel_node(cooperative_graph, nullptr, 0,
+                                           &cooperative_attrs, nullptr));
+    hrx_graph_exec_t cooperative_exec = nullptr;
+    REQUIRE_OK(hrx().graph_instantiate(cooperative_graph, cooperative_queue, 0,
+                                       &cooperative_exec));
+    REQUIRE_OK(hrx().graph_exec_launch(cooperative_exec, cooperative_stream));
+    REQUIRE_OK(
+        hrx().stream_synchronize(cooperative_stream, HRX_WAIT_FLAG_NONE));
+    REQUIRE_OK(hrx().synchronous_d2h_linear(transfer_queue_, output, 0, &actual,
+                                            sizeof(actual)));
+    REQUIRE(actual == cooperative_graph_value);
+
+    hrx().graph_exec_release(cooperative_exec);
+    hrx().graph_release(cooperative_graph);
+    hrx().stream_release(cooperative_stream);
+    hrx().queue_release(cooperative_queue);
+  }
+
   // Invalid public bindings must unwind both inline and overflow translation
   // storage before native acceptance, without advancing the caller's timeline.
+  const uint64_t completed_before_rejections = completion_value;
   ++completion_value;
   for (size_t binding_count : {size_t{1}, size_t{16}, size_t{17}}) {
     CAPTURE(binding_count);
@@ -427,7 +643,7 @@ TEST_CASE_METHOD(HrxTestFixture, "executable_load_lookup_dispatch") {
     CHECK(code == HRX_STATUS_INVALID_ARGUMENT);
     uint64_t current_value = 0;
     REQUIRE_OK(hrx().semaphore_query(completion, &current_value));
-    CHECK(current_value == 1);
+    CHECK(current_value == completed_before_rejections);
   }
   hrx().semaphore_release(completion);
 

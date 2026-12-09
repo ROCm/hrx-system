@@ -1,6 +1,7 @@
 // Copyright 2026 The HRX Authors
 // SPDX-License-Identifier: Apache-2.0
 
+#include "command_recording.h"
 #include "hrx_internal.h"
 #include "transfer.h"
 
@@ -154,6 +155,7 @@ hrx_status_t hrx_graph_create(hrx_device_t device, uint32_t flags,
   graph->node_count = 0;
   graph->additional_edges = NULL;
   graph->additional_edge_count = 0;
+  graph->required_queue_features = IREE_HAL_QUEUE_FEATURE_FLAG_NONE;
   graph->flags = flags;
 
   iree_status_t status = iree_hal_resource_set_allocate(
@@ -258,11 +260,12 @@ hrx_status_t hrx_graph_add_kernel_node(
   IREE_ASSERT_ARGUMENT(attrs->executable);
   IREE_TRACE_ZONE_BEGIN(z0);
 
-  iree_hal_dispatch_flags_t hal_flags = IREE_HAL_DISPATCH_FLAG_NONE;
-  hrx_status_t flag_status =
-      hrx_iree_dispatch_flags_from_hrx(attrs->flags, &hal_flags);
-  if (!hrx_status_is_ok(flag_status)) {
-    HRX_RETURN_AND_END_ZONE(z0, flag_status);
+  hrx_command_dispatch_extended_t dispatch;
+  iree_status_t prepare_status =
+      hrx_command_dispatch_initialize(attrs->executable, attrs->export_ordinal,
+                                      &attrs->config, attrs->flags, &dispatch);
+  if (!iree_status_is_ok(prepare_status)) {
+    HRX_RETURN_AND_END_ZONE(z0, hrx_status_from_iree(prepare_status));
   }
 
   if ((attrs->constants_size && !attrs->constants) ||
@@ -289,22 +292,17 @@ hrx_status_t hrx_graph_add_kernel_node(
   }
   uint8_t* extra_data = NULL;
   hrx_graph_node_s* node = NULL;
+  const uint32_t payload_size = dispatch.dispatch.extended_geometry
+                                    ? sizeof(hrx_command_dispatch_extended_t)
+                                    : sizeof(hrx_command_dispatch_t);
   HRX_RETURN_AND_END_ZONE_IF_IREE_ERROR(
-      z0, hrx_graph_allocate_node(graph->arena_allocator,
-                                  sizeof(hrx_command_dispatch_t), deps,
+      z0, hrx_graph_allocate_node(graph->arena_allocator, payload_size, deps,
                                   dep_count, extra_size, &node, &extra_data));
 
   node->type = HRX_GRAPH_NODE_TYPE_INTERNAL_KERNEL;
 
   hrx_command_dispatch_t* k = (void*)node->payload;
-  k->command.kind = HRX_COMMAND_DISPATCH;
-  k->executable = attrs->executable;
-  k->export_ordinal = attrs->export_ordinal;
-  memcpy(k->workgroup_count, attrs->config.workgroup_count,
-         sizeof(k->workgroup_count));
-  memcpy(k->workgroup_size, attrs->config.workgroup_size,
-         sizeof(k->workgroup_size));
-  k->flags = hal_flags;
+  memcpy(k, &dispatch, payload_size);
 
   void* constants_copy = extra_data;
   if (attrs->constants_size > 0) {
@@ -335,6 +333,10 @@ hrx_status_t hrx_graph_add_kernel_node(
   }
   if (iree_status_is_ok(status)) {
     status = hrx_graph_add_node_internal(graph, node);
+  }
+  if (iree_status_is_ok(status)) {
+    graph->required_queue_features |=
+        hrx_command_dispatch_required_queue_features(k->flags);
   }
   if (iree_status_is_ok(status) && out_node) {
     *out_node = node;

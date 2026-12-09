@@ -5,6 +5,79 @@
 
 #include "executable.h"
 
+iree_status_t hrx_command_dispatch_initialize(
+    hrx_executable_t executable, uint32_t export_ordinal,
+    const hrx_dispatch_config_t* config, uint32_t flags,
+    hrx_command_dispatch_extended_t* out_dispatch) {
+  const uint32_t supported_flags = HRX_DISPATCH_FLAG_CUSTOM_DIRECT_ARGUMENTS |
+                                   HRX_DISPATCH_FLAG_ALLOW_INLINE_EXECUTION |
+                                   HRX_DISPATCH_FLAG_COOPERATIVE;
+  if (IREE_UNLIKELY(flags & ~supported_flags)) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "unsupported HRX dispatch flags");
+  }
+
+  const bool any_exact_dimension = config->workitem_count[0] ||
+                                   config->workitem_count[1] ||
+                                   config->workitem_count[2];
+  const bool all_exact_dimensions = config->workitem_count[0] &&
+                                    config->workitem_count[1] &&
+                                    config->workitem_count[2];
+  if (IREE_UNLIKELY(any_exact_dimension != all_exact_dimensions)) {
+    return iree_make_status(
+        IREE_STATUS_INVALID_ARGUMENT,
+        "exact workitem extents require three nonzero dimensions");
+  }
+
+  iree_hal_dispatch_flags_t hal_flags = IREE_HAL_DISPATCH_FLAG_NONE;
+  if (flags & HRX_DISPATCH_FLAG_CUSTOM_DIRECT_ARGUMENTS) {
+    hal_flags |= IREE_HAL_DISPATCH_FLAG_CUSTOM_DIRECT_ARGUMENTS;
+  }
+  if (flags & HRX_DISPATCH_FLAG_ALLOW_INLINE_EXECUTION) {
+    hal_flags |= IREE_HAL_DISPATCH_FLAG_ALLOW_INLINE_EXECUTION;
+  }
+  if (flags & HRX_DISPATCH_FLAG_COOPERATIVE) {
+    hal_flags |= IREE_HAL_DISPATCH_FLAG_COOPERATIVE;
+  }
+  if (any_exact_dimension) {
+    hal_flags |= IREE_HAL_DISPATCH_FLAG_EXACT_WORKITEM_COUNT;
+  }
+
+  *out_dispatch = (hrx_command_dispatch_extended_t){
+      .dispatch =
+          {
+              .command.kind = HRX_COMMAND_DISPATCH,
+              .extended_geometry =
+                  any_exact_dimension ||
+                  config->dynamic_workgroup_local_memory_bytes != 0,
+              .export_ordinal = export_ordinal,
+              .flags = hal_flags,
+              .executable = executable,
+              .workgroup_count =
+                  {
+                      config->workgroup_count[0],
+                      config->workgroup_count[1],
+                      config->workgroup_count[2],
+                  },
+              .workgroup_size =
+                  {
+                      config->workgroup_size[0],
+                      config->workgroup_size[1],
+                      config->workgroup_size[2],
+                  },
+          },
+      .dynamic_workgroup_local_memory =
+          config->dynamic_workgroup_local_memory_bytes,
+      .workitem_count =
+          {
+              config->workitem_count[0],
+              config->workitem_count[1],
+              config->workitem_count[2],
+          },
+  };
+  return iree_ok_status();
+}
+
 iree_hal_dispatch_config_t hrx_command_dispatch_config(
     const hrx_command_dispatch_t* dispatch) {
   iree_hal_dispatch_config_t config = {
