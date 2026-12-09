@@ -224,7 +224,6 @@ static loom_aie2p_native_input_path_t* loom_aie2p_native_find_input_path(
     const loom_aie2p_native_context_t* context,
     const loom_pipeline_invocations_t* invocations,
     const loom_aie2p_native_worker_t* owner,
-    const loom_aie2p_native_tile_t* shim,
     const loom_aie2p_native_input_t* input) {
   // The list is bounded by physical shim queues, not worker occurrences.
   // Common execution admission already proved nonoverlap on this engine.
@@ -234,7 +233,8 @@ static loom_aie2p_native_input_path_t* loom_aie2p_native_find_input_path(
        path = path->next) {
     const loom_aie2p_native_input_t* first = path->first;
     const loom_aie2p_native_input_t* last = path->last;
-    if (path->shim != shim || path->input_engine != input->path->input_engine ||
+    if (path->shim != input->path->shim ||
+        path->input_engine != input->path->input_engine ||
         (first->window_capacity != 0) != (input->window_capacity != 0) ||
         first->source->phase_count != input->source->phase_count ||
         last->controller == input->controller ||
@@ -285,15 +285,12 @@ iree_status_t loom_aie2p_native_route_input(
   *out_valid = false;
   const loom_pipeline_worker_t* source = &realization->workers[input->worker];
   const loom_op_t* declaration = source->source->declaration;
-  loom_aie2p_native_tile_t* shim =
-      &context->tiles[context->workers[input->worker].tile->coordinate.column *
-                      context->family->row_count];
   loom_aie2p_native_worker_t* owner =
       &context->workers[context->execution
                             .workers[context->core_engines[input->controller]]];
   const uint32_t window = input->window_capacity;
   loom_aie2p_native_input_path_t* path = loom_aie2p_native_find_input_path(
-      context, &realization->invocations, owner, shim, input);
+      context, &realization->invocations, owner, input);
   if (path) {
     input->path = path;
     path->last = input;
@@ -303,6 +300,8 @@ iree_status_t loom_aie2p_native_route_input(
     owner->input_paths = path;
   }
   const bool shared_path = path->first != input;
+  // Queue placement may move the sender away from its worker's column.
+  loom_aie2p_native_tile_t* shim = path->shim;
   const loom_xdna_dma_facts_t* dma = &shim->facts->dma;
   const uint64_t descriptors = input->source->phase_count;
   uint16_t descriptor_base, descriptor_count;
