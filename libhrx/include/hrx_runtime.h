@@ -45,6 +45,10 @@ typedef enum hrx_dispatch_flags_t {
   // Allow a cheap dispatch to run on the submitting thread. This hint works
   // with either argument layout and does not guarantee completion on return.
   HRX_DISPATCH_FLAG_ALLOW_INLINE_EXECUTION = 1 << 1,
+  // Require cooperative grid synchronization. The exact queue executing the
+  // dispatch must advertise HRX_QUEUE_FEATURE_COOPERATIVE_DISPATCH. Graphs
+  // retain this requirement through instantiation, updates, and launch.
+  HRX_DISPATCH_FLAG_COOPERATIVE = 1 << 2,
 } hrx_dispatch_flags_t;
 
 //===----------------------------------------------------------------------===//

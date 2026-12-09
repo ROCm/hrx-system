@@ -312,6 +312,9 @@ typedef struct hrx_graph_s {
   hrx_graph_edge_t* additional_edges;
   iree_host_size_t additional_edge_count;
 
+  // Union of exact queue features required by accepted kernel nodes.
+  iree_hal_queue_feature_flags_t required_queue_features;
+
   uint32_t flags;
 } hrx_graph_s;
 

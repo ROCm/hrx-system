@@ -599,6 +599,12 @@ hrx_status_t hrx_stream_dispatch(hrx_stream_t stream,
   if (!iree_status_is_ok(prepare_status)) {
     HRX_RETURN_AND_END_ZONE(z0, hrx_status_from_iree(prepare_status));
   }
+  prepare_status = hrx_queue_validate_features(
+      stream->queue,
+      hrx_command_dispatch_required_queue_features(dispatch.dispatch.flags));
+  if (!iree_status_is_ok(prepare_status)) {
+    HRX_RETURN_AND_END_ZONE(z0, hrx_status_from_iree(prepare_status));
+  }
 
   iree_hal_buffer_ref_t* hal_bindings = NULL;
   if (binding_count > 0) {

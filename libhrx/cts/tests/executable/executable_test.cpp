@@ -545,6 +545,81 @@ TEST_CASE_METHOD(HrxTestFixture, "executable_load_lookup_dispatch") {
   REQUIRE(dynamic_exec == nullptr);
   hrx().graph_release(dynamic_graph);
 
+  // A feature-specific queue must carry cooperative execution through all
+  // public dispatch forms. The store kernel makes each accepted launch
+  // observable without depending on grid-synchronization implementation data.
+  const uint32_t dispatch_family = hrx().queue_get_family_ordinal(queue);
+  hrx_queue_family_info_t dispatch_family_info = {};
+  REQUIRE_OK(hrx().device_query_queue_family(device_, dispatch_family,
+                                             &dispatch_family_info));
+  if (dispatch_family_info.features & HRX_QUEUE_FEATURE_COOPERATIVE_DISPATCH) {
+    const hrx_queue_params_t cooperative_params = {
+        .features = HRX_QUEUE_FEATURE_COOPERATIVE_DISPATCH,
+    };
+    hrx_queue_t cooperative_queue = nullptr;
+    REQUIRE_OK(hrx().queue_acquire(device_, dispatch_family,
+                                   &cooperative_params, &cooperative_queue));
+    hrx_queue_params_t acquired_params = {};
+    REQUIRE_OK(hrx().queue_query_params(cooperative_queue, &acquired_params));
+    REQUIRE(acquired_params.features == HRX_QUEUE_FEATURE_COOPERATIVE_DISPATCH);
+    hrx_stream_t cooperative_stream = nullptr;
+    REQUIRE_OK(hrx().stream_create(cooperative_queue, 0, &cooperative_stream));
+
+    const uint32_t cooperative_stream_value = 0xC0011234u;
+    REQUIRE_OK(hrx().stream_dispatch(
+        cooperative_stream, executable, store_ordinal, &store_config,
+        &cooperative_stream_value, sizeof(cooperative_stream_value), bindings,
+        std::size(bindings), HRX_DISPATCH_FLAG_COOPERATIVE));
+    REQUIRE_OK(
+        hrx().stream_synchronize(cooperative_stream, HRX_WAIT_FLAG_NONE));
+    REQUIRE_OK(hrx().synchronous_d2h_linear(transfer_queue_, output, 0, &actual,
+                                            sizeof(actual)));
+    REQUIRE(actual == cooperative_stream_value);
+
+    const uint32_t cooperative_queue_value = 0xC0021234u;
+    ++completion_value;
+    REQUIRE_OK(hrx().queue_dispatch(
+        cooperative_queue, nullptr, &signals, executable, store_ordinal,
+        &store_config, &cooperative_queue_value,
+        sizeof(cooperative_queue_value), bindings, std::size(bindings),
+        &barriers, HRX_DISPATCH_FLAG_COOPERATIVE));
+    REQUIRE_OK(hrx().semaphore_wait(completion, completion_value, UINT64_MAX,
+                                    HRX_WAIT_FLAG_NONE));
+    REQUIRE_OK(hrx().synchronous_d2h_linear(transfer_queue_, output, 0, &actual,
+                                            sizeof(actual)));
+    REQUIRE(actual == cooperative_queue_value);
+
+    const uint32_t cooperative_graph_value = 0xC0031234u;
+    const hrx_graph_kernel_node_attrs_t cooperative_attrs = {
+        .executable = executable,
+        .export_ordinal = store_ordinal,
+        .config = store_config,
+        .constants = &cooperative_graph_value,
+        .constants_size = sizeof(cooperative_graph_value),
+        .bindings = bindings,
+        .binding_count = std::size(bindings),
+        .flags = HRX_DISPATCH_FLAG_COOPERATIVE,
+    };
+    hrx_graph_t cooperative_graph = nullptr;
+    REQUIRE_OK(hrx().graph_create(device_, 0, &cooperative_graph));
+    REQUIRE_OK(hrx().graph_add_kernel_node(cooperative_graph, nullptr, 0,
+                                           &cooperative_attrs, nullptr));
+    hrx_graph_exec_t cooperative_exec = nullptr;
+    REQUIRE_OK(hrx().graph_instantiate(cooperative_graph, cooperative_queue, 0,
+                                       &cooperative_exec));
+    REQUIRE_OK(hrx().graph_exec_launch(cooperative_exec, cooperative_stream));
+    REQUIRE_OK(
+        hrx().stream_synchronize(cooperative_stream, HRX_WAIT_FLAG_NONE));
+    REQUIRE_OK(hrx().synchronous_d2h_linear(transfer_queue_, output, 0, &actual,
+                                            sizeof(actual)));
+    REQUIRE(actual == cooperative_graph_value);
+
+    hrx().graph_exec_release(cooperative_exec);
+    hrx().graph_release(cooperative_graph);
+    hrx().stream_release(cooperative_stream);
+    hrx().queue_release(cooperative_queue);
+  }
+
   // Invalid public bindings must unwind both inline and overflow translation
   // storage before native acceptance, without advancing the caller's timeline.
   const uint64_t completed_before_rejections = completion_value;

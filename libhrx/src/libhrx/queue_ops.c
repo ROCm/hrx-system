@@ -541,6 +541,12 @@ hrx_status_t hrx_queue_dispatch(
   if (!iree_status_is_ok(status)) {
     HRX_RETURN_AND_END_ZONE(z0, hrx_status_from_iree(status));
   }
+  status = hrx_queue_validate_features(
+      queue,
+      hrx_command_dispatch_required_queue_features(dispatch.dispatch.flags));
+  if (!iree_status_is_ok(status)) {
+    HRX_RETURN_AND_END_ZONE(z0, hrx_status_from_iree(status));
+  }
 
   // Binding translation lives only through native acceptance. Ordinary
   // dispatches need no temporary allocation; larger public lists remain valid.

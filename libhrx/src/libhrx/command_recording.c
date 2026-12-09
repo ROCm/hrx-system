@@ -10,7 +10,8 @@ iree_status_t hrx_command_dispatch_initialize(
     const hrx_dispatch_config_t* config, uint32_t flags,
     hrx_command_dispatch_extended_t* out_dispatch) {
   const uint32_t supported_flags = HRX_DISPATCH_FLAG_CUSTOM_DIRECT_ARGUMENTS |
-                                   HRX_DISPATCH_FLAG_ALLOW_INLINE_EXECUTION;
+                                   HRX_DISPATCH_FLAG_ALLOW_INLINE_EXECUTION |
+                                   HRX_DISPATCH_FLAG_COOPERATIVE;
   if (IREE_UNLIKELY(flags & ~supported_flags)) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "unsupported HRX dispatch flags");
@@ -34,6 +35,9 @@ iree_status_t hrx_command_dispatch_initialize(
   }
   if (flags & HRX_DISPATCH_FLAG_ALLOW_INLINE_EXECUTION) {
     hal_flags |= IREE_HAL_DISPATCH_FLAG_ALLOW_INLINE_EXECUTION;
+  }
+  if (flags & HRX_DISPATCH_FLAG_COOPERATIVE) {
+    hal_flags |= IREE_HAL_DISPATCH_FLAG_COOPERATIVE;
   }
   if (any_exact_dimension) {
     hal_flags |= IREE_HAL_DISPATCH_FLAG_EXACT_WORKITEM_COUNT;

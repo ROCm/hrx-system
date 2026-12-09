@@ -162,7 +162,8 @@ TEST(CommandDispatchTest, InitializesOrdinaryPublicGeometryAndFlags) {
   IREE_ASSERT_OK(hrx_command_dispatch_initialize(
       /*executable=*/nullptr, /*export_ordinal=*/17, &source,
       HRX_DISPATCH_FLAG_CUSTOM_DIRECT_ARGUMENTS |
-          HRX_DISPATCH_FLAG_ALLOW_INLINE_EXECUTION,
+          HRX_DISPATCH_FLAG_ALLOW_INLINE_EXECUTION |
+          HRX_DISPATCH_FLAG_COOPERATIVE,
       &dispatch));
 
   EXPECT_EQ(dispatch.dispatch.command.kind, HRX_COMMAND_DISPATCH);
@@ -176,7 +177,11 @@ TEST(CommandDispatchTest, InitializesOrdinaryPublicGeometryAndFlags) {
   EXPECT_EQ(dispatch.dispatch.workgroup_size[2], 1u);
   EXPECT_EQ(dispatch.dispatch.flags,
             IREE_HAL_DISPATCH_FLAG_CUSTOM_DIRECT_ARGUMENTS |
-                IREE_HAL_DISPATCH_FLAG_ALLOW_INLINE_EXECUTION);
+                IREE_HAL_DISPATCH_FLAG_ALLOW_INLINE_EXECUTION |
+                IREE_HAL_DISPATCH_FLAG_COOPERATIVE);
+  EXPECT_EQ(
+      hrx_command_dispatch_required_queue_features(dispatch.dispatch.flags),
+      IREE_HAL_QUEUE_FEATURE_FLAG_COOPERATIVE_DISPATCH);
   const iree_hal_dispatch_config_t config =
       hrx_command_dispatch_config(&dispatch.dispatch);
   EXPECT_EQ(config.workitem_count[0], 0u);
@@ -200,6 +205,9 @@ TEST(CommandDispatchTest, InitializesEveryExtendedGeometryField) {
   EXPECT_TRUE(dispatch.dispatch.extended_geometry);
   EXPECT_EQ(dispatch.dispatch.flags,
             IREE_HAL_DISPATCH_FLAG_EXACT_WORKITEM_COUNT);
+  EXPECT_EQ(
+      hrx_command_dispatch_required_queue_features(dispatch.dispatch.flags),
+      IREE_HAL_QUEUE_FEATURE_FLAG_NONE);
   const iree_hal_dispatch_config_t config =
       hrx_command_dispatch_config(&dispatch.dispatch);
   EXPECT_EQ(config.workitem_count[0], 65u);

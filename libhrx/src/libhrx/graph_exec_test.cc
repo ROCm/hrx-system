@@ -409,6 +409,52 @@ TEST_P(GraphKernelTest, ExtendedGeometryDoesNotEnlargeOrdinaryNodes) {
                                 IREE_HAL_DISPATCH_FLAG_EXACT_WORKITEM_COUNT));
 }
 
+TEST_P(GraphKernelTest, CooperativeDispatchRejectsUnsupportedQueue) {
+  auto attrs = KernelAttrs(GetParam() | HRX_DISPATCH_FLAG_COOPERATIVE);
+  hrx_queue_t queue = hrx_stream_get_queue(stream_);
+
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_FAILED_PRECONDITION,
+      hrx_status_to_iree(hrx_stream_dispatch(
+          stream_, attrs.executable, attrs.export_ordinal, &attrs.config,
+          attrs.constants, attrs.constants_size, attrs.bindings,
+          attrs.binding_count, attrs.flags)));
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_FAILED_PRECONDITION,
+      hrx_status_to_iree(hrx_queue_dispatch(
+          queue, nullptr, nullptr, attrs.executable, attrs.export_ordinal,
+          &attrs.config, attrs.constants, attrs.constants_size, attrs.bindings,
+          attrs.binding_count, nullptr, attrs.flags)));
+
+  IREE_ASSERT_OK(hrx_status_to_iree(
+      hrx_graph_add_kernel_node(graph_, nullptr, 0, &attrs, nullptr)));
+  EXPECT_EQ(graph_->required_queue_features,
+            IREE_HAL_QUEUE_FEATURE_FLAG_COOPERATIVE_DISPATCH);
+  hrx_graph_exec_t rejected_exec = nullptr;
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_FAILED_PRECONDITION,
+                        hrx_status_to_iree(hrx_graph_instantiate(
+                            graph_, queue, 0, &rejected_exec)));
+  EXPECT_EQ(rejected_exec, nullptr);
+}
+
+TEST_P(GraphKernelTest, GraphUpdateRejectsUnsupportedCooperativeRequirement) {
+  InstantiateOriginal();
+  Graph replacement;
+  IREE_ASSERT_OK(hrx_status_to_iree(
+      hrx_graph_create(device_, 0, replacement.for_output())));
+  auto attrs = KernelAttrs(GetParam() | HRX_DISPATCH_FLAG_COOPERATIVE);
+  IREE_ASSERT_OK(hrx_status_to_iree(
+      hrx_graph_add_kernel_node(replacement, nullptr, 0, &attrs, nullptr)));
+
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_FAILED_PRECONDITION,
+      hrx_status_to_iree(hrx_graph_exec_update(exec_, replacement)));
+  IREE_ASSERT_OK(hrx_status_to_iree(hrx_graph_exec_launch(exec_, stream_)));
+  IREE_ASSERT_OK(
+      hrx_status_to_iree(hrx_stream_synchronize(stream_, HRX_WAIT_FLAG_NONE)));
+  EXPECT_EQ(result_, arguments_.value);
+}
+
 TEST_P(GraphKernelTest, ReorderedBranchesJoinAcrossHostAndDeviceOperations) {
   // Create consumers before their producers; all edges are attached afterward.
   hrx_graph_node_t tail = nullptr;

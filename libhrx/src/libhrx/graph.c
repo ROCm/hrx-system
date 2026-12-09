@@ -155,6 +155,7 @@ hrx_status_t hrx_graph_create(hrx_device_t device, uint32_t flags,
   graph->node_count = 0;
   graph->additional_edges = NULL;
   graph->additional_edge_count = 0;
+  graph->required_queue_features = IREE_HAL_QUEUE_FEATURE_FLAG_NONE;
   graph->flags = flags;
 
   iree_status_t status = iree_hal_resource_set_allocate(
@@ -332,6 +333,10 @@ hrx_status_t hrx_graph_add_kernel_node(
   }
   if (iree_status_is_ok(status)) {
     status = hrx_graph_add_node_internal(graph, node);
+  }
+  if (iree_status_is_ok(status)) {
+    graph->required_queue_features |=
+        hrx_command_dispatch_required_queue_features(k->flags);
   }
   if (iree_status_is_ok(status) && out_node) {
     *out_node = node;
