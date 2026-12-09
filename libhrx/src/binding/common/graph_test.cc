@@ -1863,11 +1863,9 @@ void InitializeSingleParameterSymbol(uint16_t native_argument_size,
       .constant_byte_length = sizeof(uint32_t),
       .parameter_count = 1,
   };
-  *out_symbol = {
-      .type = IREE_HAL_STREAMING_SYMBOL_TYPE_FUNCTION,
-      .export_info = export_info,
-      .native_argument_byte_length = native_argument_size,
-  };
+  out_symbol->type = IREE_HAL_STREAMING_SYMBOL_TYPE_FUNCTION;
+  out_symbol->export_info = export_info;
+  out_symbol->native_argument_byte_length = native_argument_size;
 }
 
 TEST(GraphTest, LaunchUsesInlineArgumentStorageForSmallMetadata) {
