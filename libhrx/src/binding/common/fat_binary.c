@@ -1229,27 +1229,36 @@ static iree_status_t hrx_fat_find_compatible_target(
 
 static void hrx_fat_extract_clear_matches(
     iree_hal_streaming_fat_binary_extract_t* extract) {
-  if (extract->matches) {
+  if (extract->matches && extract->matches != extract->inline_matches) {
     iree_allocator_free(extract->host_allocator, extract->matches);
   }
-  extract->matches = NULL;
+  extract->matches = extract->inline_matches;
   extract->match_count = 0;
-  extract->match_capacity = 0;
+  extract->match_capacity = IREE_ARRAYSIZE(extract->inline_matches);
 }
 
 static iree_status_t hrx_fat_extract_push(
     iree_hal_streaming_fat_binary_extract_t* extract,
     iree_const_byte_span_t elf_data, iree_string_view_t triple) {
   if (extract->match_count == extract->match_capacity) {
-    iree_host_size_t new_capacity =
-        extract->match_capacity ? extract->match_capacity * 2 : 4;
+    iree_host_size_t new_capacity = 0;
+    iree_host_size_t new_matches_size = 0;
+    if (IREE_UNLIKELY(!iree_host_size_checked_mul(extract->match_capacity, 2,
+                                                  &new_capacity) ||
+                      !iree_host_size_checked_mul(new_capacity,
+                                                  sizeof(*extract->matches),
+                                                  &new_matches_size))) {
+      return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
+                              "fat-binary match table size overflow");
+    }
     void* new_matches = NULL;
-    IREE_RETURN_IF_ERROR(iree_allocator_malloc(
-        extract->host_allocator, new_capacity * sizeof(*extract->matches),
-        &new_matches));
-    if (extract->matches) {
+    IREE_RETURN_IF_ERROR(iree_allocator_malloc(extract->host_allocator,
+                                               new_matches_size, &new_matches));
+    if (extract->match_count > 0) {
       memcpy(new_matches, extract->matches,
              extract->match_count * sizeof(*extract->matches));
+    }
+    if (extract->matches != extract->inline_matches) {
       iree_allocator_free(extract->host_allocator, extract->matches);
     }
     extract->matches = (iree_hal_streaming_fat_binary_elf_t*)new_matches;
@@ -1574,7 +1583,7 @@ void iree_hal_streaming_fat_binary_extract_reset(
   if (extract->owned_buffer) {
     iree_allocator_free(extract->host_allocator, extract->owned_buffer);
   }
-  if (extract->matches) {
+  if (extract->matches && extract->matches != extract->inline_matches) {
     iree_allocator_free(extract->host_allocator, extract->matches);
   }
   memset(extract, 0, sizeof(*extract));
@@ -1588,6 +1597,8 @@ iree_status_t iree_hal_streaming_fat_binary_extract_for_targets(
   IREE_ASSERT_ARGUMENT(out_extract);
   memset(out_extract, 0, sizeof(*out_extract));
   out_extract->host_allocator = host_allocator;
+  out_extract->matches = out_extract->inline_matches;
+  out_extract->match_capacity = IREE_ARRAYSIZE(out_extract->inline_matches);
 
   if (!target_count || !targets) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,

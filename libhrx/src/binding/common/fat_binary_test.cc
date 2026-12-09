@@ -38,6 +38,31 @@ struct HipFatBinaryHeader {
 static_assert(sizeof(HipFatBinaryHeader) == 24,
               "HIP fat-binary wrapper must be 24 bytes");
 
+struct ProbedAllocator {
+  // Backing allocator that performs the requested operation.
+  iree_allocator_t delegate = iree_allocator_system();
+  // Number of allocation commands forwarded to |delegate|.
+  size_t allocation_count = 0;
+  // Number of free commands forwarded to |delegate|.
+  size_t free_count = 0;
+
+  static iree_status_t Control(void* self, iree_allocator_command_t command,
+                               const void* params, void** inout_ptr) {
+    auto* allocator = static_cast<ProbedAllocator*>(self);
+    if (command == IREE_ALLOCATOR_COMMAND_MALLOC ||
+        command == IREE_ALLOCATOR_COMMAND_CALLOC ||
+        command == IREE_ALLOCATOR_COMMAND_REALLOC) {
+      ++allocator->allocation_count;
+    } else if (command == IREE_ALLOCATOR_COMMAND_FREE) {
+      ++allocator->free_count;
+    }
+    return allocator->delegate.ctl(allocator->delegate.self, command, params,
+                                   inout_ptr);
+  }
+
+  iree_allocator_t AsAllocator() { return {this, &Control}; }
+};
+
 struct Elf64Header {
   uint8_t magic[4];
   uint8_t elf_class;
@@ -641,6 +666,56 @@ TEST(FatBinaryTest, SelectsExactTargetBeforeGeneric) {
   EXPECT_EQ(TripleString(extract.matches[0]),
             "hipv4-amdgcn-amd-amdhsa--gfx1100");
   iree_hal_streaming_fat_binary_extract_reset(&extract);
+}
+
+TEST(FatBinaryTest, RetainsCommonMatchSetsInlineWithoutAllocating) {
+  const auto elf = MakeMinimalAmdgpuElf(/*machine=*/0x041);
+  const std::vector<uint8_t> bundle =
+      MakeBundle({{"hipv4-amdgcn-amd-amdhsa--gfx1100", elf}});
+  const iree_hal_streaming_fat_binary_target_t target =
+      MakeExecutableTarget(IREE_SV("gfx1100"));
+  ProbedAllocator allocator;
+
+  for (const iree_const_byte_span_t image : {
+           iree_make_const_byte_span(elf.data(), elf.size()),
+           iree_make_const_byte_span(bundle.data(), bundle.size()),
+       }) {
+    iree_hal_streaming_fat_binary_extract_t extract = {};
+    IREE_ASSERT_OK(iree_hal_streaming_fat_binary_extract_for_targets(
+        image, 1, &target, allocator.AsAllocator(), &extract));
+    ASSERT_EQ(1u, extract.match_count);
+    EXPECT_EQ(extract.inline_matches, extract.matches);
+    iree_hal_streaming_fat_binary_extract_reset(&extract);
+  }
+
+  EXPECT_EQ(0u, allocator.allocation_count);
+  EXPECT_EQ(0u, allocator.free_count);
+}
+
+TEST(FatBinaryTest, GrowsMatchStorageOnlyPastInlineCapacity) {
+  const auto elf = MakeMinimalAmdgpuElf(/*machine=*/0x041);
+  std::vector<std::pair<std::string, std::vector<uint8_t>>> entries;
+  for (size_t i = 0;
+       i < IREE_HAL_STREAMING_FAT_BINARY_INLINE_MATCH_CAPACITY + 1; ++i) {
+    entries.emplace_back("hipv4-amdgcn-amd-amdhsa--gfx1100", elf);
+  }
+  const std::vector<uint8_t> bundle = MakeBundle(std::move(entries));
+  const iree_hal_streaming_fat_binary_target_t target =
+      MakeExecutableTarget(IREE_SV("gfx1100"));
+  ProbedAllocator allocator;
+
+  iree_hal_streaming_fat_binary_extract_t extract = {};
+  IREE_ASSERT_OK(iree_hal_streaming_fat_binary_extract_for_targets(
+      iree_make_const_byte_span(bundle.data(), bundle.size()), 1, &target,
+      allocator.AsAllocator(), &extract));
+  EXPECT_EQ(IREE_HAL_STREAMING_FAT_BINARY_INLINE_MATCH_CAPACITY + 1,
+            extract.match_count);
+  EXPECT_NE(extract.inline_matches, extract.matches);
+  EXPECT_EQ(1u, allocator.allocation_count);
+  EXPECT_EQ(0u, allocator.free_count);
+
+  iree_hal_streaming_fat_binary_extract_reset(&extract);
+  EXPECT_EQ(1u, allocator.free_count);
 }
 
 TEST(FatBinaryTest, VisitsDefinedGlobalObjects) {

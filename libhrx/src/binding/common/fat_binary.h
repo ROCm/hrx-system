@@ -40,6 +40,9 @@ typedef struct iree_hal_streaming_fat_binary_target_t {
   iree_string_view_t target_key;
 } iree_hal_streaming_fat_binary_target_t;
 
+// Number of matched ELFs retained without allocating auxiliary storage.
+enum { IREE_HAL_STREAMING_FAT_BINARY_INLINE_MATCH_CAPACITY = 4 };
+
 // Owns the ELFs produced by a single fat-binary unpack.
 // Must be reset with iree_hal_streaming_fat_binary_extract_reset when the
 // contained ELF spans are no longer in use. ELF spans may alias either the
@@ -55,12 +58,15 @@ typedef struct iree_hal_streaming_fat_binary_extract_t {
   // Size of |owned_buffer| in bytes.
   iree_host_size_t owned_buffer_size;
 
-  // Heap-allocated array of matched ELFs.
+  // Active array of matched ELFs, initially backed by |inline_matches|.
   iree_hal_streaming_fat_binary_elf_t* matches;
   // Number of populated entries in |matches|.
   iree_host_size_t match_count;
-  // Allocated entry capacity of |matches|.
+  // Entry capacity of |matches|.
   iree_host_size_t match_capacity;
+  // Inline storage covering raw and ordinary single-image containers.
+  iree_hal_streaming_fat_binary_elf_t
+      inline_matches[IREE_HAL_STREAMING_FAT_BINARY_INLINE_MATCH_CAPACITY];
 } iree_hal_streaming_fat_binary_extract_t;
 
 // Cheap sniff: returns true iff |data| starts with a magic that the
