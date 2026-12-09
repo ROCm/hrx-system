@@ -366,6 +366,25 @@ class SourceImageServiceTest : public ::testing::TestWithParam<uint32_t> {
     return result;
   }
 
+  static double Decimal(const std::string& response, const char* field,
+                        const char* object = nullptr) {
+    double result = 0;
+    [&] {
+      const auto start = response.find("\r\n\r\n");
+      ASSERT_NE(start, std::string::npos) << response;
+      auto value = iree_make_string_view(response.data() + start + 4,
+                                         response.size() - start - 4);
+      if (object) {
+        IREE_ASSERT_OK(iree_json_lookup_object_value(
+            value, iree_make_cstring_view(object), &value));
+      }
+      IREE_ASSERT_OK(iree_json_lookup_object_value(
+          value, iree_make_cstring_view(field), &value));
+      IREE_ASSERT_OK(iree_json_parse_double(value, &result));
+    }();
+    return result;
+  }
+
   std::string SelectVariant(uint64_t variant, uint64_t expected,
                             const char* name = "fixture-image") {
     return Read(Send("POST", "/v1/models/variants/select",
@@ -573,18 +592,23 @@ class SourceImageServiceTest : public ::testing::TestWithParam<uint32_t> {
              3;
     }));
     if (!reset_phase) {
-      EXPECT_NE(Read(clients[0].release())
-                    .find("\"b64_json\":\"" +
-                          EncodedPixels(2, 0, 7, 5, 0.25f, 0.5f) + "\""),
+      const std::string response = Read(clients[0].release());
+      EXPECT_NE(response.find("\"b64_json\":\"" +
+                              EncodedPixels(2, 0, 7, 5, 0.25f, 0.5f) + "\""),
                 std::string::npos);
+      EXPECT_EQ(Number(response, "batch_size", "timings"), 2u);
     }
-    EXPECT_NE(Read(clients[2].release())
-                  .find("\"b64_json\":\"" +
-                        EncodedPixels(3, 1, 5, 7, -0.5f, 0.75f) + "\""),
+    const std::string compatible_response = Read(clients[2].release());
+    EXPECT_NE(
+        compatible_response.find(
+            "\"b64_json\":\"" + EncodedPixels(3, 1, 5, 7, -0.5f, 0.75f) + "\""),
+        std::string::npos);
+    EXPECT_EQ(Number(compatible_response, "batch_size", "timings"), 2u);
+    const std::string independent_response = Read(clients[1].release());
+    EXPECT_NE(independent_response.find("\"b64_json\":\"" +
+                                        EncodedPixels(2, 2, 6, 6) + "\""),
               std::string::npos);
-    EXPECT_NE(Read(clients[1].release())
-                  .find("\"b64_json\":\"" + EncodedPixels(2, 2, 6, 6) + "\""),
-              std::string::npos);
+    EXPECT_EQ(Number(independent_response, "batch_size", "timings"), 1u);
     EXPECT_EQ(interface.telemetry.counters->completed, reset_phase ? 2u : 3u);
     EXPECT_EQ(interface.telemetry.counters->cancelled, reset_phase ? 1u : 0u);
     EXPECT_EQ(interface.telemetry.counters->failed, 0u);
@@ -1175,6 +1199,43 @@ TEST_P(SourceImageServiceTest, RequestGeometryOwnsPixelsAndPreservesDefault) {
   const uint64_t recorded_pixels =
       std::stoull(events.substr(position + pixel_count.size()));
   EXPECT_EQ(recorded_pixels, generated_pixels);
+}
+
+TEST_P(SourceImageServiceTest, ResponseReportsCompletedHostWork) {
+  ASSERT_NO_FATAL_FAILURE(CreateStandaloneModel());
+  Start();
+  const std::string encoded = EncodedPixels(3, 1);
+  const std::string response =
+      Read(Send("POST", "/v1/images/generations",
+                R"({"model":"fixture-image","prompt":"aba","seed":1})"));
+  ASSERT_EQ(response.find("HTTP/1.1 200 OK\r\n"), 0u) << response;
+  EXPECT_NE(response.find("\"b64_json\":\"" + encoded + "\""),
+            std::string::npos);
+
+  iree_host_size_t png_bytes = 0;
+  IREE_ASSERT_OK(loom_serve_image_rgba8_png_size(kWidth, kHeight, &png_bytes));
+  EXPECT_EQ(Number(response, "batch_size", "timings"), 1u);
+  EXPECT_GT(Number(response, "submission_n", "timings"), 0u);
+  EXPECT_EQ(Number(response, "pixels", "timings"), kPixels);
+  EXPECT_EQ(Number(response, "png_bytes", "timings"), png_bytes);
+  EXPECT_EQ(Number(response, "base64_bytes", "timings"), encoded.size());
+
+  const char* const phases[] = {
+      "queue_ms",      "prepare_ms",       "specialization_ms",
+      "admission_ms",  "submission_ms",    "completion_wait_ms",
+      "png_encode_ms", "base64_encode_ms", "image_ready_ms",
+      "service_ms",
+  };
+  for (const char* phase : phases) {
+    EXPECT_GE(Decimal(response, phase, "timings"), 0.0) << phase;
+  }
+  const double image_ready_ms = Decimal(response, "image_ready_ms", "timings");
+  const double service_ms = Decimal(response, "service_ms", "timings");
+  EXPECT_GE(service_ms + 0.001, image_ready_ms);
+  EXPECT_GE(service_ms + 0.001,
+            Decimal(response, "base64_encode_ms", "timings"));
+  EXPECT_EQ(response.find("\"execution_ms\""), std::string::npos);
+  EXPECT_EQ(response.find("\"json_ms\""), std::string::npos);
 }
 
 TEST_P(SourceImageServiceTest, ClosedTransportTerminatesModelPolling) {

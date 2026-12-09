@@ -828,6 +828,63 @@ limits. Larger images require more work and memory, and a first request can
 include compilation time. Request sizes do not change the deployment default.
 `seed` defaults to zero and accepts an unsigned integer or decimal string.
 
+Every successful response also has a top-level `timings` object:
+
+```json
+{
+  "created": 1796855400,
+  "data": [{"b64_json": "iVBORw0KGgo..."}],
+  "timings": {
+    "batch_size": 1,
+    "submission_n": 4,
+    "pixels": 1572864,
+    "png_bytes": 6293028,
+    "base64_bytes": 8390704,
+    "queue_ms": 0.18,
+    "prepare_ms": 1.4,
+    "specialization_ms": 42.7,
+    "admission_ms": 0.03,
+    "submission_ms": 0.21,
+    "completion_wait_ms": 118.6,
+    "png_encode_ms": 16.2,
+    "base64_encode_ms": 8.7,
+    "image_ready_ms": 179.9,
+    "service_ms": 188.7
+  }
+}
+```
+
+The numbers above illustrate the schema, not performance expectations. All
+durations are host-observed milliseconds. They describe the request's service
+lifecycle and are not device or kernel timings.
+
+| Field | Meaning |
+| --- | --- |
+| `batch_size` | Compatible requests generated in the same cohort. |
+| `submission_n` | Source-controlled model command parts completed for this request. |
+| `pixels` | Completed output width times height. |
+| `png_bytes` | Encoded PNG bytes before base64 and HTTP framing. |
+| `base64_bytes` | Bytes in the base64 payload in `data[0].b64_json`. |
+| `queue_ms` | Receipt through cohort selection, excluding this request's CPU preparation. |
+| `prepare_ms` | Request preparation plus shared cohort capture. |
+| `specialization_ms` | Source specialization and executable resolution before parameter admission. A first shape can compile here. |
+| `admission_ms` | Wait for parameter admission after specialization. |
+| `submission_ms` | Host time spent submitting all model command parts. |
+| `completion_wait_ms` | Submission return through host readiness collection, summed over command parts. This includes host scheduling gaps and is not device execution time. |
+| `png_encode_ms` | CPU RGBA8-to-PNG encoding. |
+| `base64_encode_ms` | Response-buffer growth and PNG-to-base64 conversion. |
+| `image_ready_ms` | Direct receipt-to-PNG-ready wall time, including scheduler and handoff gaps. |
+| `service_ms` | Direct receipt-to-base64-payload-ready wall time. It excludes terminal timing-object formatting, transport send, and peer receipt. |
+
+The phase fields retain shared cohort work as latency for every participating
+request. The two direct wall clocks are measured independently instead of
+being reconstructed from the phase sum, so scheduling and handoff gaps remain
+visible. Full JSON serialization completes after its own timing object is
+written and is therefore available only through service telemetry, not inside
+the response it would claim to measure. Future device-side measurements use
+additional fields with explicit `device_*` names and do not change these host
+semantics.
+
 Optional `loras` selects adapters registered with the deployment, with an
 independent strength for each:
 

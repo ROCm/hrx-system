@@ -338,12 +338,19 @@ static iree_status_t loom_serve_image_reject(
   return status;
 }
 
+static double loom_serve_image_duration_ms(uint64_t duration_ns) {
+  return (double)duration_ns / 1000000.0;
+}
+
 static iree_status_t loom_serve_image_result_json(iree_string_builder_t* output,
+                                                  loom_serve_image_job_t* job,
+                                                  iree_host_size_t batch_size,
                                                   iree_const_byte_span_t png) {
   IREE_RETURN_IF_ERROR(loom_serve_image_response_begin(output, "200 OK"));
   IREE_RETURN_IF_ERROR(iree_string_builder_append_format(
       output, "{\"created\":%" PRId64 ",\"data\":[{\"b64_json\":\"",
       loom_runtime_clock_now_unix_seconds()));
+  const iree_time_t base64_begin = iree_time_now();
   const iree_host_size_t encoded_size =
       iree_base64_encoded_size(png.data_length);
   char* encoded = NULL;
@@ -354,7 +361,30 @@ static iree_status_t loom_serve_image_result_json(iree_string_builder_t* output,
   IREE_RETURN_IF_ERROR(iree_base64_encode(
       png, iree_make_mutable_string_view(encoded, capacity), &length));
   iree_string_builder_commit_append(output, length);
-  return iree_string_builder_append_cstring(output, "\"}]}");
+  const iree_time_t base64_end = iree_time_now();
+  job->work.base64_ns = base64_end - base64_begin;
+  job->work.service_ns = base64_end - job->arrival_time;
+  const uint64_t pixels = (uint64_t)job->request.width * job->request.height;
+  return iree_string_builder_append_format(
+      output,
+      "\"}],\"timings\":{\"batch_size\":%zu,\"submission_n\":%" PRIu64
+      ",\"pixels\":%" PRIu64 ",\"png_bytes\":%" PRIu64
+      ",\"base64_bytes\":%zu,\"queue_ms\":%.9g,\"prepare_ms\":%.9g,"
+      "\"specialization_ms\":%.9g,\"admission_ms\":%.9g,"
+      "\"submission_ms\":%.9g,\"completion_wait_ms\":%.9g,"
+      "\"png_encode_ms\":%.9g,\"base64_encode_ms\":%.9g,"
+      "\"image_ready_ms\":%.9g,\"service_ms\":%.9g}}",
+      batch_size, job->completed_parts, pixels, job->work.png_bytes, length,
+      loom_serve_image_duration_ms(job->work.queue_ns),
+      loom_serve_image_duration_ms(job->work.prepare_ns),
+      loom_serve_image_duration_ms(job->work.specialization_ns),
+      loom_serve_image_duration_ms(job->work.admission_ns),
+      loom_serve_image_duration_ms(job->work.submit_ns),
+      loom_serve_image_duration_ms(job->work.execution_ns),
+      loom_serve_image_duration_ms(job->work.png_ns),
+      loom_serve_image_duration_ms(job->work.base64_ns),
+      loom_serve_image_duration_ms(job->work.image_ready_ns),
+      loom_serve_image_duration_ms(job->work.service_ns));
 }
 
 static iree_status_t loom_serve_image_cpu_run(
@@ -410,16 +440,17 @@ static iree_status_t loom_serve_image_cpu_run(
       service->host_allocator, &png);
   IREE_TRACE_ZONE_END(z_png);
   const iree_time_t encoded = iree_time_now();
+  job->work.png_ns = encoded - begin;
+  job->work.image_ready_ns = encoded - job->arrival_time;
   if (iree_status_is_ok(status)) {
     job->work.png_bytes = png.data_length;
     IREE_TRACE_ZONE_BEGIN_NAMED(z_json, "loom_serve_image_encode_json");
     status = loom_serve_image_result_json(
-        &service->cpu.response,
+        &service->cpu.response, job, service->cohort.count,
         iree_make_const_byte_span(png.data, png.data_length));
     IREE_TRACE_ZONE_END(z_json);
   }
   iree_allocator_free(service->host_allocator, png.data);
-  job->work.png_ns = encoded - begin;
   job->work.json_ns = iree_time_now() - encoded;
   IREE_TRACE_ZONE_END(z0);
   return status;
@@ -778,6 +809,9 @@ static void loom_serve_image_collect(loom_serve_image_service_t* service,
       const loom_service_image_work_t* work =
           &service->cohort.jobs[service->cohort.next]->work;
       service->telemetry.totals.work.png_ns += work->png_ns;
+      service->telemetry.totals.work.base64_ns += work->base64_ns;
+      service->telemetry.totals.work.image_ready_ns += work->image_ready_ns;
+      service->telemetry.totals.work.service_ns += work->service_ns;
       service->telemetry.totals.work.json_ns += work->json_ns;
       service->telemetry.totals.work.png_bytes += work->png_bytes;
     }
@@ -1137,8 +1171,14 @@ static iree_status_t loom_serve_image_advance(
         service->generator.discard_batch(service->generator.self);
         loom_serve_image_finish(service, LOOM_SERVICE_TELEMETRY_CANCELLED);
       } else {
+        const iree_time_t now = iree_time_now();
+        const iree_duration_t specialization_ns = now - service->phase_start;
+        for (iree_host_size_t i = 0; i < service->cohort.count; ++i) {
+          service->cohort.jobs[i]->work.specialization_ns = specialization_ns;
+        }
+        service->telemetry.totals.work.specialization_ns += specialization_ns;
         service->phase = IMAGE_PHASE_WAITING;
-        service->phase_start = iree_time_now();
+        service->phase_start = now;
       }
       *out_progress = true;
     }
