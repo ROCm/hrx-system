@@ -175,27 +175,6 @@ static iree_host_size_t loom_aie2p_array_create_route_node(
   return node_index;
 }
 
-static iree_host_size_t loom_aie2p_array_route_source(
-    loom_aie2p_array_route_builder_t* builder,
-    loom_aie2p_array_route_tree_t* tree, loom_xdna_tile_coordinate_t coordinate,
-    loom_xdna_stream_port_t port, uint8_t channel) {
-  if (!tree->root_index) {
-    tree->root_index =
-        loom_aie2p_array_create_route_node(builder, coordinate, port, channel) +
-        1;
-  } else {
-    // Reusing another sender's prefix would silently wire a legal path to
-    // the wrong source. Destination labels never participate in this identity.
-    const loom_aie2p_array_route_node_t* root =
-        &builder->prefixes.nodes[tree->root_index - 1];
-    IREE_ASSERT(root->coordinate.column == coordinate.column &&
-                root->coordinate.row == coordinate.row &&
-                root->incoming_port == port &&
-                root->incoming_channel == channel);
-  }
-  return tree->root_index - 1;
-}
-
 static const loom_xdna_stream_port_range_t* loom_aie2p_array_port_range(
     const loom_aie2p_array_route_builder_t* builder,
     loom_xdna_tile_coordinate_t coordinate,
@@ -228,19 +207,37 @@ static void loom_aie2p_array_append_route(
       builder->family, coordinate)];
 }
 
-static uint8_t loom_aie2p_array_dma_stream_channel(
-    const loom_aie2p_array_route_builder_t* builder,
-    loom_xdna_tile_coordinate_t coordinate, loom_xdna_dma_direction_t direction,
-    uint8_t dma_channel) {
-  const loom_xdna_tile_facts_t* tile_facts =
-      loom_xdna_array_tile_facts(builder->family, coordinate);
-  const uint8_t base = direction == LOOM_XDNA_DMA_DIRECTION_MEMORY_TO_STREAM
-                           ? tile_facts->dma.memory_to_stream_port_base
-                           : tile_facts->dma.stream_to_memory_port_base;
-  const uint8_t stride = direction == LOOM_XDNA_DMA_DIRECTION_MEMORY_TO_STREAM
-                             ? tile_facts->dma.memory_to_stream_port_stride
-                             : tile_facts->dma.stream_to_memory_port_stride;
-  return base + dma_channel * stride;
+static iree_host_size_t loom_aie2p_array_route_source(
+    loom_aie2p_array_route_builder_t* builder, uint32_t channel_index,
+    loom_aie2p_array_route_tree_t* tree, loom_xdna_tile_coordinate_t coordinate,
+    loom_xdna_stream_port_t port, uint8_t channel) {
+  if (port == LOOM_XDNA_STREAM_PORT_DMA) {
+    const loom_xdna_dma_facts_t* dma =
+        &loom_xdna_array_tile_facts(builder->family, coordinate)->dma;
+    const uint8_t lane = dma->channels[0][channel].stream_channel;
+    if (dma->stream_port == LOOM_XDNA_STREAM_PORT_SOUTH && !tree->root_index) {
+      loom_aie2p_array_append_route(builder, channel_index, coordinate,
+                                    LOOM_AIE2P_ARRAY_SWITCH_KIND_SHIM_MUX, port,
+                                    channel, LOOM_XDNA_STREAM_PORT_NORTH, lane);
+    }
+    port = dma->stream_port;
+    channel = lane;
+  }
+  if (!tree->root_index) {
+    tree->root_index =
+        loom_aie2p_array_create_route_node(builder, coordinate, port, channel) +
+        1;
+  } else {
+    // Reusing another sender's prefix would silently wire a legal path to
+    // the wrong source. Destination labels never participate in this identity.
+    const loom_aie2p_array_route_node_t* root =
+        &builder->prefixes.nodes[tree->root_index - 1];
+    IREE_ASSERT(root->coordinate.column == coordinate.column &&
+                root->coordinate.row == coordinate.row &&
+                root->incoming_port == port &&
+                root->incoming_channel == channel);
+  }
+  return tree->root_index - 1;
 }
 
 static iree_host_size_t loom_aie2p_array_vertical_link_index(
@@ -522,72 +519,6 @@ static bool loom_aie2p_array_plan_route(
   return true;
 }
 
-static iree_host_size_t loom_aie2p_array_route_shim_source(
-    loom_aie2p_array_route_builder_t* builder, uint32_t channel_index,
-    loom_aie2p_array_route_tree_t* tree,
-    loom_xdna_tile_coordinate_t shim_coordinate, uint8_t shim_dma_channel) {
-  const uint8_t current_channel = loom_aie2p_array_dma_stream_channel(
-      builder, shim_coordinate, LOOM_XDNA_DMA_DIRECTION_MEMORY_TO_STREAM,
-      shim_dma_channel);
-  if (!tree->root_index) {
-    loom_aie2p_array_append_route(builder, channel_index, shim_coordinate,
-                                  LOOM_AIE2P_ARRAY_SWITCH_KIND_SHIM_MUX,
-                                  LOOM_XDNA_STREAM_PORT_DMA, shim_dma_channel,
-                                  LOOM_XDNA_STREAM_PORT_NORTH, current_channel);
-  }
-  return loom_aie2p_array_route_source(builder, tree, shim_coordinate,
-                                       LOOM_XDNA_STREAM_PORT_SOUTH,
-                                       current_channel);
-}
-
-bool loom_aie2p_array_route_ingress(
-    loom_aie2p_array_route_builder_t* builder, uint32_t channel_index,
-    loom_aie2p_array_route_tree_t* tree,
-    loom_xdna_tile_coordinate_t shim_coordinate, uint8_t shim_dma_channel,
-    loom_xdna_tile_coordinate_t worker_coordinate, uint8_t worker_dma_channel) {
-  const iree_host_size_t root = loom_aie2p_array_route_shim_source(
-      builder, channel_index, tree, shim_coordinate, shim_dma_channel);
-  return loom_aie2p_array_plan_route(
-      builder, channel_index, root, worker_coordinate,
-      LOOM_XDNA_STREAM_PORT_DMA, worker_dma_channel, shim_coordinate.row, false,
-      NULL, NULL);
-}
-
-static iree_host_size_t loom_aie2p_array_route_worker_source(
-    loom_aie2p_array_route_builder_t* builder,
-    loom_aie2p_array_route_tree_t* tree, loom_xdna_tile_coordinate_t coordinate,
-    uint8_t dma_channel) {
-  const uint8_t stream_channel = loom_aie2p_array_dma_stream_channel(
-      builder, coordinate, LOOM_XDNA_DMA_DIRECTION_MEMORY_TO_STREAM,
-      dma_channel);
-  return loom_aie2p_array_route_source(
-      builder, tree, coordinate, LOOM_XDNA_STREAM_PORT_DMA, stream_channel);
-}
-
-bool loom_aie2p_array_route_egress(
-    loom_aie2p_array_route_builder_t* builder, uint32_t channel_index,
-    loom_aie2p_array_route_tree_t* tree,
-    loom_xdna_tile_coordinate_t worker_coordinate, uint8_t worker_dma_channel,
-    loom_xdna_tile_coordinate_t shim_coordinate, uint8_t shim_dma_channel) {
-  iree_host_size_t node_index = loom_aie2p_array_route_worker_source(
-      builder, tree, worker_coordinate, worker_dma_channel);
-  const uint8_t shim_link_channel = loom_aie2p_array_dma_stream_channel(
-      builder, shim_coordinate, LOOM_XDNA_DMA_DIRECTION_STREAM_TO_MEMORY,
-      shim_dma_channel);
-  if (!loom_aie2p_array_plan_route(builder, channel_index, node_index,
-                                   shim_coordinate, LOOM_XDNA_STREAM_PORT_SOUTH,
-                                   shim_link_channel, shim_coordinate.row,
-                                   false, NULL, NULL)) {
-    return false;
-  }
-  builder->routes[builder->route_count - 1].dma_destination = true;
-  loom_aie2p_array_append_route(builder, channel_index, shim_coordinate,
-                                LOOM_AIE2P_ARRAY_SWITCH_KIND_SHIM_MUX,
-                                LOOM_XDNA_STREAM_PORT_NORTH, shim_link_channel,
-                                LOOM_XDNA_STREAM_PORT_DMA, shim_dma_channel);
-  return true;
-}
-
 bool loom_aie2p_array_route_stream(loom_aie2p_array_route_builder_t* builder,
                                    uint32_t channel_index,
                                    loom_aie2p_array_route_tree_t* tree,
@@ -599,17 +530,11 @@ bool loom_aie2p_array_route_stream(loom_aie2p_array_route_builder_t* builder,
                                    uint8_t destination_channel, bool packet) {
   const loom_xdna_tile_kind_t source_kind =
       loom_xdna_array_tile_facts(builder->family, source)->kind;
-  const loom_xdna_tile_kind_t destination_kind =
-      loom_xdna_array_tile_facts(builder->family, destination)->kind;
-  iree_host_size_t root;
-  if (source_kind == LOOM_XDNA_TILE_KIND_SHIM_NOC &&
-      source_port == LOOM_XDNA_STREAM_PORT_DMA) {
-    root = loom_aie2p_array_route_shim_source(builder, channel_index, tree,
-                                              source, source_channel);
-  } else {
-    root = loom_aie2p_array_route_source(builder, tree, source, source_port,
-                                         source_channel);
-  }
+  const loom_xdna_tile_facts_t* sink =
+      loom_xdna_array_tile_facts(builder->family, destination);
+  const loom_xdna_tile_kind_t destination_kind = sink->kind;
+  const iree_host_size_t root = loom_aie2p_array_route_source(
+      builder, channel_index, tree, source, source_port, source_channel);
   const bool shim_dma = destination_kind == LOOM_XDNA_TILE_KIND_SHIM_NOC &&
                         destination_port == LOOM_XDNA_STREAM_PORT_DMA;
   // External writes prefer the shim row, preserving compute-row lanes for
@@ -644,17 +569,14 @@ bool loom_aie2p_array_route_stream(loom_aie2p_array_route_builder_t* builder,
       destination_port == LOOM_XDNA_STREAM_PORT_CORE) {
     horizontal_row = destination.row;
   }
-  const uint8_t shim_channel =
-      shim_dma
-          ? loom_aie2p_array_dma_stream_channel(
-                builder, destination, LOOM_XDNA_DMA_DIRECTION_STREAM_TO_MEMORY,
-                destination_channel)
-          : 0;
-  if (!loom_aie2p_array_plan_route(
-          builder, channel_index, root, destination,
-          shim_dma ? LOOM_XDNA_STREAM_PORT_SOUTH : destination_port,
-          shim_dma ? shim_channel : destination_channel, horizontal_row, packet,
-          NULL, NULL)) {
+  const uint8_t receiver = destination_channel;
+  if (destination_port == LOOM_XDNA_STREAM_PORT_DMA) {
+    destination_port = sink->dma.stream_port;
+    destination_channel = sink->dma.channels[1][receiver].stream_channel;
+  }
+  if (!loom_aie2p_array_plan_route(builder, channel_index, root, destination,
+                                   destination_port, destination_channel,
+                                   horizontal_row, packet, NULL, NULL)) {
     // The other orthogonal turn order may avoid a saturated row or column.
     // Both choices have the same hop count; the failed admission above leaves
     // physical reservations unchanged and discards tentative packet filters.
@@ -664,20 +586,18 @@ bool loom_aie2p_array_route_stream(loom_aie2p_array_route_builder_t* builder,
         (!shim_dma && destination_kind != LOOM_XDNA_TILE_KIND_COMPUTE) ||
         source.column == destination.column ||
         horizontal_row == alternate_row ||
-        !loom_aie2p_array_plan_route(
-            builder, channel_index, root, destination,
-            shim_dma ? LOOM_XDNA_STREAM_PORT_SOUTH : destination_port,
-            shim_dma ? shim_channel : destination_channel, alternate_row,
-            packet, NULL, NULL)) {
+        !loom_aie2p_array_plan_route(builder, channel_index, root, destination,
+                                     destination_port, destination_channel,
+                                     alternate_row, packet, NULL, NULL)) {
       return false;
     }
   }
-  if (shim_dma) {
+  if (shim_dma && destination_port == LOOM_XDNA_STREAM_PORT_SOUTH) {
     builder->routes[builder->route_count - 1].dma_destination = true;
     loom_aie2p_array_append_route(
         builder, channel_index, destination,
         LOOM_AIE2P_ARRAY_SWITCH_KIND_SHIM_MUX, LOOM_XDNA_STREAM_PORT_NORTH,
-        shim_channel, LOOM_XDNA_STREAM_PORT_DMA, destination_channel);
+        destination_channel, LOOM_XDNA_STREAM_PORT_DMA, receiver);
   }
   return true;
 }
@@ -694,15 +614,16 @@ bool loom_aie2p_array_route_multicast(
     uint8_t source_channel, loom_xdna_tile_coordinate_t destination,
     uint8_t destination_channel,
     loom_aie2p_array_route_multicast_t* multicast) {
-  const iree_host_size_t root = loom_aie2p_array_route_worker_source(
-      builder, tree, source, source_channel);
+  const iree_host_size_t root =
+      loom_aie2p_array_route_source(builder, channel_index, tree, source,
+                                    LOOM_XDNA_STREAM_PORT_DMA, source_channel);
+  const loom_xdna_dma_facts_t* receiver =
+      &loom_xdna_array_tile_facts(builder->family, destination)->dma;
   const loom_xdna_tile_facts_t* compute = loom_xdna_array_tile_kind_facts(
       builder->family, LOOM_XDNA_TILE_KIND_COMPUTE);
   return loom_aie2p_array_plan_route(
-      builder, channel_index, root, destination, LOOM_XDNA_STREAM_PORT_DMA,
-      loom_aie2p_array_dma_stream_channel(
-          builder, destination, LOOM_XDNA_DMA_DIRECTION_STREAM_TO_MEMORY,
-          destination_channel),
+      builder, channel_index, root, destination, receiver->stream_port,
+      receiver->channels[1][destination_channel].stream_channel,
       compute->first_row + compute->row_count - 1, true, NULL, multicast);
 }
 
@@ -762,13 +683,8 @@ bool loom_aie2p_array_route_control(loom_aie2p_array_route_builder_t* builder,
                                     loom_aie2p_array_route_sharing_t* sharing) {
   const loom_xdna_tile_kind_t source_kind =
       loom_xdna_array_tile_facts(builder->family, source)->kind;
-  const iree_host_size_t root =
-      source_kind == LOOM_XDNA_TILE_KIND_SHIM_NOC &&
-              source_port == LOOM_XDNA_STREAM_PORT_DMA
-          ? loom_aie2p_array_route_shim_source(builder, channel_index, tree,
-                                               source, source_channel)
-          : loom_aie2p_array_route_source(builder, tree, source, source_port,
-                                          source_channel);
+  const iree_host_size_t root = loom_aie2p_array_route_source(
+      builder, channel_index, tree, source, source_port, source_channel);
   uint16_t horizontal_row = source.row;
   if (source.column != destination.column &&
       source_kind == LOOM_XDNA_TILE_KIND_MEMORY) {
@@ -785,20 +701,15 @@ bool loom_aie2p_array_route_control(loom_aie2p_array_route_builder_t* builder,
                                      horizontal_row, true, sharing, NULL);
 }
 
-bool loom_aie2p_array_route_workers(
-    loom_aie2p_array_route_builder_t* builder, uint32_t channel_index,
-    loom_aie2p_array_route_tree_t* tree,
-    loom_xdna_tile_coordinate_t sender_coordinate, uint8_t sender_dma_channel,
-    loom_xdna_tile_coordinate_t receiver_coordinate,
-    uint8_t receiver_dma_channel, bool packet) {
-  const uint8_t sender_stream_channel = loom_aie2p_array_dma_stream_channel(
-      builder, sender_coordinate, LOOM_XDNA_DMA_DIRECTION_MEMORY_TO_STREAM,
-      sender_dma_channel);
-  const uint8_t receiver_stream_channel = loom_aie2p_array_dma_stream_channel(
-      builder, receiver_coordinate, LOOM_XDNA_DMA_DIRECTION_STREAM_TO_MEMORY,
-      receiver_dma_channel);
+bool loom_aie2p_array_route_dma(loom_aie2p_array_route_builder_t* builder,
+                                uint32_t channel_index,
+                                loom_aie2p_array_route_tree_t* tree,
+                                loom_xdna_tile_coordinate_t sender_coordinate,
+                                uint8_t sender_dma_channel,
+                                loom_xdna_tile_coordinate_t receiver_coordinate,
+                                uint8_t receiver_dma_channel, bool packet) {
   return loom_aie2p_array_route_stream(
       builder, channel_index, tree, sender_coordinate,
-      LOOM_XDNA_STREAM_PORT_DMA, sender_stream_channel, receiver_coordinate,
-      LOOM_XDNA_STREAM_PORT_DMA, receiver_stream_channel, packet);
+      LOOM_XDNA_STREAM_PORT_DMA, sender_dma_channel, receiver_coordinate,
+      LOOM_XDNA_STREAM_PORT_DMA, receiver_dma_channel, packet);
 }

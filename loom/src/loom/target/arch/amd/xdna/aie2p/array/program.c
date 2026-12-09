@@ -32,11 +32,11 @@ typedef enum loom_aie2p_compute_dma_reset_state_e {
   LOOM_AIE2P_COMPUTE_DMA_RESET_ASSERTED = 1,
 } loom_aie2p_compute_dma_reset_state_t;
 
-// Compute-memory DMA reset fields in architectural register order.
+// Compute-memory DMA reset fields indexed by transfer direction minus one.
 static const loom_xdna_register_field_id_t
     loom_aie2p_compute_dma_reset_fields[] = {
-        LOOM_XDNA_REGISTER_FIELD_COMPUTE_MEMORY_DMA_CHANNEL_S2MM_CONTROL_RESET,
         LOOM_XDNA_REGISTER_FIELD_COMPUTE_MEMORY_DMA_CHANNEL_MM2S_CONTROL_RESET,
+        LOOM_XDNA_REGISTER_FIELD_COMPUTE_MEMORY_DMA_CHANNEL_S2MM_CONTROL_RESET,
 };
 
 typedef struct loom_aie2p_program_record_builder_t {
@@ -368,15 +368,16 @@ static void loom_aie2p_program_append_compute_dma_reset(
     loom_aie2p_compute_dma_reset_state_t reset_state) {
   const loom_xdna_tile_facts_t* tile =
       loom_xdna_array_tile_facts(builder->plan->family, coordinate);
-  for (iree_host_size_t i = 0;
-       i < IREE_ARRAYSIZE(loom_aie2p_compute_dma_reset_fields); ++i) {
-    for (uint16_t channel = 0; channel < tile->dma.channel_count_per_direction;
-         ++channel) {
+  // Reset receivers before senders, in register address order.
+  for (unsigned direction = LOOM_XDNA_DMA_DIRECTION_STREAM_TO_MEMORY;
+       direction >= LOOM_XDNA_DMA_DIRECTION_MEMORY_TO_STREAM; --direction) {
+    const uint8_t count = tile->dma.channel_counts[direction - 1];
+    for (uint16_t channel = 0; channel < count; ++channel) {
       const uint16_t indices[] = {channel};
       loom_aie2p_program_append_masked_field(
           builder->plan, &builder->array,
-          loom_aie2p_compute_dma_reset_fields[i], coordinate, indices,
-          reset_state);
+          loom_aie2p_compute_dma_reset_fields[direction - 1], coordinate,
+          indices, reset_state);
     }
   }
 }
@@ -914,8 +915,7 @@ static iree_status_t loom_aie2p_program_count_storage(
         const loom_xdna_tile_facts_t* tile =
             loom_xdna_array_tile_facts(plan->family, dma->coordinate);
         IREE_RETURN_IF_ERROR(loom_aie2p_program_add_scaled_capacity(
-            tile->dma.channel_count_per_direction,
-            2 * IREE_ARRAYSIZE(loom_aie2p_compute_dma_reset_fields),
+            tile->dma.channel_counts[0] + tile->dma.channel_counts[1], 2,
             &compute_dma_lifecycle_record_count));
       }
     }
@@ -925,8 +925,7 @@ static iree_status_t loom_aie2p_program_count_storage(
         plan->family, plan->worker_plans[i].coordinate);
     // Each reset field is emitted once to assert and once to release reset.
     IREE_RETURN_IF_ERROR(loom_aie2p_program_add_scaled_capacity(
-        tile->dma.channel_count_per_direction,
-        2 * IREE_ARRAYSIZE(loom_aie2p_compute_dma_reset_fields),
+        tile->dma.channel_counts[0] + tile->dma.channel_counts[1], 2,
         &compute_dma_lifecycle_record_count));
   }
   iree_host_size_t array_record_capacity = 0;

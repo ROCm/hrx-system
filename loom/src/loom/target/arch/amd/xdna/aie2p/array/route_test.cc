@@ -69,8 +69,8 @@ TEST_P(Aie2pRouteTest, SharedSourceUsesOneLaneAndRetainsPacketPrefixes) {
   uint16_t frontier = source.row;
   for (uint32_t branch = 0; branch < 3; ++branch) {
     const size_t begin = routing.route_count;
-    ASSERT_TRUE(loom_aie2p_array_route_workers(
-        &routing, branch, &trees[0], source, 0, {0, rows[branch]}, 0, packet));
+    ASSERT_TRUE(loom_aie2p_array_route_dma(&routing, branch, &trees[0], source,
+                                           0, {0, rows[branch]}, 0, packet));
     // Packets need a filter at every hop for each class. Circuits only need
     // the newly allocated suffix and the new endpoint connection.
     const uint16_t first_row = packet ? source.row : frontier;
@@ -190,7 +190,7 @@ TEST(Aie2pRouteTest, CompletionRepliesShareTheirSourceColumnPrefix) {
   IREE_ASSERT_OK(
       loom_aie2p_array_route_builder_initialize(family, 64, &arena, &routing));
   for (uint16_t i = 0; i < IREE_ARRAYSIZE(payloads); ++i) {
-    ASSERT_TRUE(loom_aie2p_array_route_workers(
+    ASSERT_TRUE(loom_aie2p_array_route_dma(
         &routing, i, &payloads[i], {1, 1}, i,
         {1, static_cast<uint16_t>(2 + i / 2)}, i % 2, false));
   }
@@ -250,8 +250,8 @@ TEST_F(Aie2pComputeRouteTest, CommandSenderExtendsItsBorrowedDeliveryPrefix) {
       loom_aie2p_array_route_builder_initialize(family, 32, &arena, &routing));
   const loom_xdna_tile_coordinate_t memory = {1, 1};
   loom_aie2p_array_route_tree_t payload = {};
-  ASSERT_TRUE(loom_aie2p_array_route_workers(&routing, 0, &payload, memory, 0,
-                                             {1, 5}, 0, false));
+  ASSERT_TRUE(loom_aie2p_array_route_dma(&routing, 0, &payload, memory, 0,
+                                         {1, 5}, 0, false));
   loom_aie2p_array_route_sharing_t delivery;
   IREE_ASSERT_OK(loom_aie2p_array_route_sharing_initialize(
       &routing, 0, 0, memory, LOOM_AIE2P_ARRAY_ROUTE_CARRIER_HARDWARE_COMMAND,
@@ -297,8 +297,7 @@ TEST_F(Aie2pComputeRouteTest, CompleteCommandsShareAcrossSenderPorts) {
         IREE_ASSERT_OK(loom_aie2p_array_route_builder_initialize(
             family, 128, &arena, &routing));
         const auto* facts = loom_xdna_array_tile_facts(family, {0, row});
-        const size_t source_count =
-            dma ? facts->dma.channel_count_per_direction : 2;
+        const size_t source_count = dma ? facts->dma.channel_counts[0] : 2;
         std::vector<loom_aie2p_array_route_tree_t> trees(source_count);
         loom_aie2p_array_route_sharing_t sharing;
         IREE_ASSERT_OK(loom_aie2p_array_route_sharing_initialize(
@@ -385,7 +384,7 @@ TEST_F(Aie2pComputeRouteTest,
           const loom_xdna_tile_coordinate_t memory = {column, 1};
           const loom_xdna_tile_coordinate_t core = {
               column, static_cast<uint16_t>(3 + i / 2)};
-          ASSERT_TRUE(loom_aie2p_array_route_workers(
+          ASSERT_TRUE(loom_aie2p_array_route_dma(
               &routing, 1 + column * 6 + i, &payloads[column][i],
               north ? memory : core, north ? i : i % 2, north ? core : memory,
               north ? i % 2 : i, false));
@@ -414,7 +413,7 @@ TEST_F(Aie2pComputeRouteTest, CorePacketsAvoidSaturatedSourceColumns) {
         const loom_xdna_tile_coordinate_t memory = {source_column, 1};
         const loom_xdna_tile_coordinate_t core = {
             source_column, static_cast<uint16_t>(3 + i / 2)};
-        ASSERT_TRUE(loom_aie2p_array_route_workers(
+        ASSERT_TRUE(loom_aie2p_array_route_dma(
             &routing, i, &payloads[i], north ? memory : core, north ? i : i % 2,
             north ? core : memory, north ? i % 2 : i, false));
       }
@@ -468,7 +467,7 @@ TEST_F(Aie2pComputeRouteTest, BranchesAvoidSaturatedDestinationColumns) {
           const loom_xdna_tile_coordinate_t memory = {destination_column, 1};
           const loom_xdna_tile_coordinate_t core = {
               destination_column, static_cast<uint16_t>(3 + i / 2)};
-          ASSERT_TRUE(loom_aie2p_array_route_workers(
+          ASSERT_TRUE(loom_aie2p_array_route_dma(
               &routing, i, &payloads[i], north ? memory : core,
               north ? i : i % 2, north ? core : memory, north ? i % 2 : i,
               false));
@@ -541,14 +540,14 @@ TEST_F(Aie2pComputeRouteTest, PayloadsAvoidSaturatedSourceRows) {
         const uint16_t source_row = north ? 2 : 5;
         const uint16_t destination_row = north ? 3 : 2;
         for (uint16_t i = 0; i < 4; ++i) {
-          ASSERT_TRUE(loom_aie2p_array_route_workers(
+          ASSERT_TRUE(loom_aie2p_array_route_dma(
               &routing, i, &payloads[i], {column, 1}, i,
               {static_cast<uint16_t>(west ? column - i - 1 : column + i + 1),
                source_row},
               0, false));
         }
         const size_t begin = routing.route_count;
-        ASSERT_TRUE(loom_aie2p_array_route_workers(
+        ASSERT_TRUE(loom_aie2p_array_route_dma(
             &routing, 4, &payloads[4], {column, source_row}, 0,
             {static_cast<uint16_t>(west ? column - 2 : column + 2),
              destination_row},
@@ -579,7 +578,7 @@ TEST_F(Aie2pComputeRouteTest, BothBlockedTurnOrdersLeaveNoReservations) {
       loom_aie2p_array_route_builder_initialize(family, 128, &arena, &routing));
   for (uint16_t column : {0, 2}) {
     for (uint16_t i = 0; i < 6; ++i) {
-      ASSERT_TRUE(loom_aie2p_array_route_workers(
+      ASSERT_TRUE(loom_aie2p_array_route_dma(
           &routing, column * 3 + i, &payloads[column * 3 + i], {column, 1}, i,
           {column, static_cast<uint16_t>(3 + i / 2)}, i % 2, false));
     }
@@ -623,20 +622,20 @@ TEST(Aie2pRouteTest, FailedSuffixDiscardsTentativePacketPrefix) {
   IREE_ASSERT_OK(
       loom_aie2p_array_route_builder_initialize(family, 64, &arena, &routing));
   for (uint16_t worker = 0; worker < 4; ++worker) {
-    ASSERT_TRUE(loom_aie2p_array_route_workers(
+    ASSERT_TRUE(loom_aie2p_array_route_dma(
         &routing, worker, &trees[worker],
         {0, static_cast<uint16_t>(worker + 2)}, 0, {0, 1}, worker, false));
   }
   // Reusing this horizontal prefix is legal, but extending it to SRAM would
   // need a fifth southbound lane. Rejection must not leave its new filter.
-  ASSERT_TRUE(loom_aie2p_array_route_workers(&routing, 4, &trees[4], {1, 3}, 0,
-                                             {0, 3}, 0, true));
+  ASSERT_TRUE(loom_aie2p_array_route_dma(&routing, 4, &trees[4], {1, 3}, 0,
+                                         {0, 3}, 0, true));
   const size_t first = routing.route_count;
   const size_t source_tile = family->row_count + 3;
   const auto prefix_count = routing.tile_route_counts[source_tile];
   const auto node_count = routing.prefixes.node_count;
-  EXPECT_FALSE(loom_aie2p_array_route_workers(&routing, 5, &trees[4], {1, 3}, 0,
-                                              {0, 1}, 4, true));
+  EXPECT_FALSE(loom_aie2p_array_route_dma(&routing, 5, &trees[4], {1, 3}, 0,
+                                          {0, 1}, 4, true));
   EXPECT_EQ(routing.route_count, first);
   EXPECT_EQ(routing.tile_route_counts[source_tile], prefix_count);
   EXPECT_EQ(routing.prefixes.node_count, node_count);
@@ -673,8 +672,8 @@ TEST(Aie2pRouteTest, EveryMemoryAndCorePairUsesLegalConnectedSwitches) {
         IREE_ASSERT_OK(loom_aie2p_array_route_builder_initialize(
             family, family->column_count + family->row_count, &arena,
             &routing));
-        ASSERT_TRUE(loom_aie2p_array_route_workers(
-            &routing, 0, &trees[0], source, 0, destination, 0, packet));
+        ASSERT_TRUE(loom_aie2p_array_route_dma(&routing, 0, &trees[0], source,
+                                               0, destination, 0, packet));
         // The SRAM detour remains within the existing array-wide bound; no
         // extra scratch, route capacity, or arbitrary graph search is needed.
         ASSERT_LE(routing.route_count,
@@ -750,9 +749,9 @@ TEST(Aie2pRouteTest, SramMulticastSharesNorthAndHorizontalPrefixes) {
     const uint16_t columns[] = {7, 2, 5};
     for (uint32_t branch = 0; branch < 3; ++branch) {
       const size_t begin = routing.route_count;
-      ASSERT_TRUE(
-          loom_aie2p_array_route_workers(&routing, branch, &trees[0], {0, 1}, 0,
-                                         {columns[branch], 3}, 0, packet));
+      ASSERT_TRUE(loom_aie2p_array_route_dma(&routing, branch, &trees[0],
+                                             {0, 1}, 0, {columns[branch], 3}, 0,
+                                             packet));
       EXPECT_EQ(routing.route_count - begin,
                 packet || branch == 0 ? columns[branch] + 3u : 1u);
       const auto& endpoint = routing.routes[routing.route_count - 1];
@@ -787,12 +786,12 @@ TEST(Aie2pRouteTest, SramRoutesRejectExhaustedHorizontalLinks) {
     IREE_ASSERT_OK(loom_aie2p_array_route_builder_initialize(
         loom_xdna_npu2_array_family(), 64, &arena, &routing));
     for (uint8_t stream = 0; stream < 4; ++stream) {
-      ASSERT_TRUE(loom_aie2p_array_route_workers(
+      ASSERT_TRUE(loom_aie2p_array_route_dma(
           &routing, stream, &trees[stream], {0, 1}, stream,
           {static_cast<uint16_t>(stream + 1), 2}, 0, packet));
     }
-    EXPECT_FALSE(loom_aie2p_array_route_workers(&routing, 4, &trees[4], {0, 1},
-                                                4, {5, 2}, 0, packet));
+    EXPECT_FALSE(loom_aie2p_array_route_dma(&routing, 4, &trees[4], {0, 1}, 4,
+                                            {5, 2}, 0, packet));
   }
   iree_arena_deinitialize(&arena);
   iree_arena_block_pool_deinitialize(&blocks);
@@ -807,10 +806,10 @@ TEST(Aie2pRouteTest, MemoryMulticastBranchesInTheReceivingComputeRow) {
   for (uint16_t column = 0; column < family->column_count; ++column) {
     for (uint16_t row = compute->first_row;
          row < compute->first_row + compute->row_count; ++row) {
-      for (uint8_t source_dma = 0;
-           source_dma < memory->dma.channel_count_per_direction; ++source_dma) {
+      for (uint8_t source_dma = 0; source_dma < memory->dma.channel_counts[0];
+           ++source_dma) {
         for (uint8_t destination_dma = 0;
-             destination_dma < compute->dma.channel_count_per_direction;
+             destination_dma < compute->dma.channel_counts[1];
              ++destination_dma) {
           for (bool packet : {false, true}) {
             SCOPED_TRACE(::testing::Message()
@@ -829,7 +828,7 @@ TEST(Aie2pRouteTest, MemoryMulticastBranchesInTheReceivingComputeRow) {
             for (uint32_t destination = 0; destination < family->column_count;
                  ++destination) {
               const size_t begin = routing.route_count;
-              ASSERT_TRUE(loom_aie2p_array_route_workers(
+              ASSERT_TRUE(loom_aie2p_array_route_dma(
                   &routing, destination, &trees[0], {column, memory->first_row},
                   source_dma, {static_cast<uint16_t>(destination), row},
                   destination_dma, packet));
@@ -890,8 +889,8 @@ TEST(Aie2pRouteTest, ShimDmaSharesPayloadAndQueryRoutesWithCoreCreditReturn) {
             destination, static_cast<uint16_t>(row < core_facts->first_row
                                                    ? core_facts->first_row
                                                    : row)};
-        for (uint8_t engine = 0;
-             engine < shim_facts->dma.channel_count_per_direction; ++engine) {
+        for (uint8_t engine = 0; engine < shim_facts->dma.channel_counts[0];
+             ++engine) {
           SCOPED_TRACE(::testing::Message()
                        << column << ":" << unsigned(engine) << " -> "
                        << destination << "," << row);
@@ -911,8 +910,7 @@ TEST(Aie2pRouteTest, ShimDmaSharesPayloadAndQueryRoutesWithCoreCreditReturn) {
           EXPECT_EQ(source_mux.source_channel, engine);
           EXPECT_EQ(source_mux.destination_port, LOOM_XDNA_STREAM_PORT_NORTH);
           EXPECT_EQ(source_mux.destination_channel,
-                    shim_facts->dma.memory_to_stream_port_base +
-                        engine * shim_facts->dma.memory_to_stream_port_stride);
+                    shim_facts->dma.channels[0][engine].stream_channel);
           const size_t query_begin = routing.route_count;
           ASSERT_TRUE(loom_aie2p_array_route_stream(
               &routing, 1, &trees[0], shim, LOOM_XDNA_STREAM_PORT_DMA, engine,
@@ -940,8 +938,7 @@ TEST(Aie2pRouteTest, ShimDmaSharesPayloadAndQueryRoutesWithCoreCreditReturn) {
           EXPECT_EQ(credit_switch.destination_channel,
                     credit_mux.source_channel);
           EXPECT_EQ(credit_mux.source_channel,
-                    shim_facts->dma.stream_to_memory_port_base +
-                        engine * shim_facts->dma.stream_to_memory_port_stride);
+                    shim_facts->dma.channels[1][engine].stream_channel);
           for (size_t i = 0; i < routing.route_count; ++i) {
             const auto& edge = routing.routes[i];
             if (edge.switch_kind == LOOM_AIE2P_ARRAY_SWITCH_KIND_SHIM_MUX) {
@@ -984,8 +981,8 @@ TEST(Aie2pRouteTest, ReceiverGrantSharesOnlyItsPayloadSuffix) {
   const uint8_t engines[] = {0, 1, 0, 0};
   size_t carrier_count = 0;
   for (uint32_t i = 0; i < 4; ++i) {
-    ASSERT_TRUE(loom_aie2p_array_route_workers(
-        &routing, i, &trees[i], sources[i], engines[i], {0, 1}, i, false));
+    ASSERT_TRUE(loom_aie2p_array_route_dma(&routing, i, &trees[i], sources[i],
+                                           engines[i], {0, 1}, i, false));
     if (!i) {
       carrier_count = routing.route_count;
     }
@@ -1043,8 +1040,8 @@ TEST(Aie2pRouteTest, AvailableControlLaneKeepsPayloadUnshared) {
   loom_aie2p_array_route_tree_t trees[8] = {};
   IREE_ASSERT_OK(loom_aie2p_array_route_builder_initialize(
       loom_xdna_npu2_array_family(), 16, &arena, &routing));
-  ASSERT_TRUE(loom_aie2p_array_route_workers(&routing, 0, &trees[0], {0, 2}, 0,
-                                             {0, 1}, 0, false));
+  ASSERT_TRUE(loom_aie2p_array_route_dma(&routing, 0, &trees[0], {0, 2}, 0,
+                                         {0, 1}, 0, false));
   loom_aie2p_array_route_sharing_t sharing;
   IREE_ASSERT_OK(loom_aie2p_array_route_sharing_initialize(
       &routing, 0, routing.route_count, {0, 1},
@@ -1073,9 +1070,9 @@ TEST(Aie2pRouteTest, GrantedControlContinuesBeyondPayloadReceiver) {
                                                              &routing));
     size_t carrier_count = 0;
     for (uint32_t i = 0; i < 4; ++i) {
-      ASSERT_TRUE(loom_aie2p_array_route_workers(
-          &routing, i, &trees[i], {0, static_cast<uint16_t>(i + 2)}, 0, {0, 1},
-          i, false));
+      ASSERT_TRUE(loom_aie2p_array_route_dma(&routing, i, &trees[i],
+                                             {0, static_cast<uint16_t>(i + 2)},
+                                             0, {0, 1}, i, false));
       if (!i) {
         carrier_count = routing.route_count;
       }
@@ -1144,9 +1141,9 @@ TEST(Aie2pRouteTest, GrantedControlRequiresFreeContinuationBeyondReceiver) {
       loom_xdna_npu2_array_family(), 64, &arena, &routing));
   size_t carrier_count = 0;
   for (uint32_t i = 0; i < 4; ++i) {
-    ASSERT_TRUE(loom_aie2p_array_route_workers(
-        &routing, i, &trees[i], {0, static_cast<uint16_t>(i + 2)}, 0, {0, 1}, i,
-        false));
+    ASSERT_TRUE(loom_aie2p_array_route_dma(&routing, i, &trees[i],
+                                           {0, static_cast<uint16_t>(i + 2)}, 0,
+                                           {0, 1}, i, false));
     if (!i) {
       carrier_count = routing.route_count;
     }
@@ -1184,7 +1181,7 @@ TEST(Aie2pRouteTest, CommandCarrierRetainsEachUpstreamExtension) {
     IREE_ASSERT_OK(loom_aie2p_array_route_builder_initialize(
         loom_xdna_npu2_array_family(), 128, &arena, &routing));
     for (uint8_t i = 0; i < 3; ++i) {
-      ASSERT_TRUE(loom_aie2p_array_route_workers(
+      ASSERT_TRUE(loom_aie2p_array_route_dma(
           &routing, i, &payloads[i], {0, static_cast<uint16_t>(i < 2 ? 5 : 4)},
           i % 2, {0, 1}, i, false));
     }
@@ -1230,9 +1227,9 @@ TEST(Aie2pRouteTest, SharingIdentitySurvivesOwnerRetirement) {
       loom_xdna_npu2_array_family(), 64, &arena, &routing));
   size_t carrier_count = 0;
   for (uint32_t i = 0; i < 4; ++i) {
-    ASSERT_TRUE(loom_aie2p_array_route_workers(
-        &routing, i, &trees[i], {0, static_cast<uint16_t>(i + 2)}, 0, {0, 1}, i,
-        false));
+    ASSERT_TRUE(loom_aie2p_array_route_dma(&routing, i, &trees[i],
+                                           {0, static_cast<uint16_t>(i + 2)}, 0,
+                                           {0, 1}, i, false));
     if (!i) {
       carrier_count = routing.route_count;
     }

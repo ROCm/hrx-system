@@ -28,8 +28,6 @@ typedef struct loom_aie2p_native_payload_multicast_t {
 } loom_aie2p_native_payload_multicast_t;
 
 typedef struct loom_aie2p_native_payload_inventory_t {
-  // Dense physical queue offsets indexed by tile ordinal.
-  iree_host_size_t* bases;
   // Canonical sender at each memory-to-stream slot.
   loom_aie2p_native_payload_source_t** sources;
   // First sender reaching each stream-to-memory slot, for framing admission.
@@ -99,8 +97,9 @@ static iree_status_t loom_aie2p_native_intern_payload(
     iree_host_size_t lifetime, const loom_op_t* op,
     loom_aie2p_native_payload_class_t** out_payload) {
   *out_payload = NULL;
-  const iree_host_size_t slot =
-      inventory->bases[sender.tile - context->tiles] + sender.engine;
+  const iree_host_size_t slot = loom_xdna_array_dma_channel_index(
+      context->family, sender.tile->coordinate,
+      LOOM_XDNA_DMA_DIRECTION_MEMORY_TO_STREAM, sender.engine);
   loom_aie2p_native_payload_source_t* source = inventory->sources[slot];
   if (!source) {
     IREE_RETURN_IF_ERROR(iree_arena_allocate(context->pass->arena,
@@ -204,9 +203,9 @@ static iree_status_t loom_aie2p_native_intern_payload(
   *insertion = *out_payload = payload;
   source->framed |= source->class_count > 1;
   for (iree_host_size_t i = 0; i < destination_count; ++i) {
-    const iree_host_size_t destination_slot =
-        inventory->bases[destinations[i].tile - context->tiles] +
-        destinations[i].engine;
+    const iree_host_size_t destination_slot = loom_xdna_array_dma_channel_index(
+        context->family, destinations[i].tile->coordinate,
+        LOOM_XDNA_DMA_DIRECTION_STREAM_TO_MEMORY, destinations[i].engine);
     if (payload->multicast) {
       payload->multicast->receivers[destination_slot / 64] |=
           UINT64_C(1) << (destination_slot % 64);
@@ -280,25 +279,21 @@ iree_status_t loom_aie2p_native_form_payloads(
     loom_aie2p_native_context_t* context,
     const loom_pipeline_realization_t* realization, bool* out_valid) {
   *out_valid = false;
-  const iree_host_size_t tile_count =
-      loom_xdna_array_physical_tile_count(context->family);
+  const loom_xdna_array_family_t* family = context->family;
+  const iree_host_size_t senders = (iree_host_size_t)family->column_count *
+                                   family->dma_channels_per_column[0];
+  const iree_host_size_t receivers = (iree_host_size_t)family->column_count *
+                                     family->dma_channels_per_column[1];
   loom_aie2p_native_payload_inventory_t inventory = {
       .tail = &context->payload_sources,
-      .has_serial = realization->invocations.lifetimes.has_serial};
+      .has_serial = realization->invocations.lifetimes.has_serial,
+      .receiver_words = (receivers + 63) / 64};
   IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
-      context->pass->arena, tile_count, sizeof(*inventory.bases),
-      (void**)&inventory.bases));
-  iree_host_size_t slots = 0;
-  for (iree_host_size_t i = 0; i < tile_count; ++i) {
-    inventory.bases[i] = slots;
-    slots += context->tiles[i].facts->dma.channel_count_per_direction;
-  }
-  inventory.receiver_words = (slots + 63) / 64;
-  IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
-      context->pass->arena, slots * 2, sizeof(*inventory.sources),
+      context->pass->arena, senders + receivers, sizeof(*inventory.sources),
       (void**)&inventory.sources));
-  memset(inventory.sources, 0, slots * 2 * sizeof(*inventory.sources));
-  inventory.arrivals = inventory.sources + slots;
+  memset(inventory.sources, 0,
+         (senders + receivers) * sizeof(*inventory.sources));
+  inventory.arrivals = inventory.sources + senders;
   loom_aie2p_native_payload_endpoint_t* destinations;
   IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
       context->pass->arena, realization->invocations.channel_count + 1,

@@ -90,7 +90,7 @@ TEST_F(ExecutionPlanTest, SourceRetirementPreservesRoutesAndPhysicalOwnership) {
   };
   payload_source.classes = &payload;
   for (const auto& receiver : receivers) {
-    ASSERT_TRUE(loom_aie2p_array_route_workers(
+    ASSERT_TRUE(loom_aie2p_array_route_dma(
         &context.routing, 1, &payload_source.tree,
         payload_source.endpoint.tile->coordinate, 0, receiver.tile->coordinate,
         receiver.engine, true));
@@ -450,9 +450,9 @@ TEST_F(ExecutionPlanTest, CodeRequestsShareCommandsOnASaturatedColumn) {
         .routed = true,
     };
     const size_t first = context.routing.route_count;
-    ASSERT_TRUE(loom_aie2p_array_route_egress(
+    ASSERT_TRUE(loom_aie2p_array_route_dma(
         &context.routing, next_source++, &payload_source.tree,
-        payload_source.endpoint.tile->coordinate, 0, {0, 0}, i));
+        payload_source.endpoint.tile->coordinate, 0, {0, 0}, i, false));
     loom_aie2p_native_route_label(&context, first, UINT8_MAX, false,
                                   UINT32_MAX);
   }
@@ -559,8 +559,8 @@ TEST_F(ExecutionPlanTest, CodeRequestsJoinACreditedPayloadWithoutAPrivatePath) {
     const uint8_t packet =
         channel == 0 ? LOOM_AIE2P_NATIVE_DELIVERY_PACKET_ID : UINT8_MAX;
     loom_aie2p_array_route_tree_t tree = {};
-    ASSERT_TRUE(loom_aie2p_array_route_workers(
-        &routing, channel, &tree, sender, 0, memory, channel, channel == 0));
+    ASSERT_TRUE(loom_aie2p_array_route_dma(&routing, channel, &tree, sender, 0,
+                                           memory, channel, channel == 0));
     for (size_t i = routes.size(); i < routing.route_count; ++i) {
       routes.push_back({&routing.routes[i], packet, false, UINT32_MAX});
     }

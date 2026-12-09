@@ -791,10 +791,10 @@ static iree_status_t loom_aie2p_configuration_phase_emit(
           const loom_xdna_tile_facts_t* covered = &emitter->family->tiles[j];
           if (covered->first_row < SCALAR(1) + SCALAR(5) &&
               covered->first_row + covered->row_count > SCALAR(1) &&
-              SCALAR(3) >= covered->dma.channel_count_per_direction) {
+              SCALAR(3) >= covered->dma.channel_counts[SCALAR(2) - 1]) {
             IREE_RETURN_IF_ERROR(loom_aie2p_configuration_check_scalar(
                 emitter, op, IREE_SV("channel"), SCALAR(3), 0,
-                covered->dma.channel_count_per_direction - 1));
+                covered->dma.channel_counts[SCALAR(2) - 1] - 1));
           }
         }
         record.type = LOOM_AIE2P_PROGRAM_RECORD_DMA_TASK_WAIT;

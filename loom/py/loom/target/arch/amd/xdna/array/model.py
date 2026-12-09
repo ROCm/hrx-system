@@ -117,8 +117,12 @@ class DmaEngineFacts:
 
     buffer_descriptor_count: int
     maximum_task_repeat_count: int
-    channel_count_per_direction: int
-    loopback_channel_count: int
+    # Switch port through which the data channels reach the array.
+    stream_port: StreamPort
+    # Source port channel indexed by MM2S engine.
+    memory_to_stream_channels: tuple[int, ...]
+    # Destination port channel indexed by S2MM engine.
+    stream_to_memory_channels: tuple[int, ...]
     address_dimension_count: int
     address_maximum: int
     address_alignment: int
@@ -126,10 +130,6 @@ class DmaEngineFacts:
     transfer_length_granularity: int
     transfer_length_offset: int
     transfer_length_field: RegisterField
-    memory_to_stream_port_base: int
-    memory_to_stream_port_stride: int
-    stream_to_memory_port_base: int
-    stream_to_memory_port_stride: int
     step_size_bits: int
     wrap_bits: int
     iteration_bits: int
@@ -166,7 +166,7 @@ class TileResourceTotals:
 
     physical_tile_count: int
     lock_count: int
-    dma_channel_count_per_direction: int
+    dma_channel_counts: tuple[int, int]
     dma_buffer_descriptor_count: int
 
 
@@ -258,9 +258,12 @@ def tile_resource_totals(family: ArrayFamily, tile: TileFacts) -> TileResourceTo
     return TileResourceTotals(
         physical_tile_count=physical_tile_count,
         lock_count=physical_tile_count * tile.lock_count,
-        dma_channel_count_per_direction=(
-            physical_tile_count * dma.channel_count_per_direction if dma else 0
-        ),
+        dma_channel_counts=(
+            physical_tile_count * len(dma.memory_to_stream_channels),
+            physical_tile_count * len(dma.stream_to_memory_channels),
+        )
+        if dma
+        else (0, 0),
         dma_buffer_descriptor_count=(
             physical_tile_count * dma.buffer_descriptor_count if dma else 0
         ),
@@ -448,13 +451,10 @@ def _validate_dma(tile: TileFacts) -> None:
     positive_values = (
         dma.buffer_descriptor_count,
         dma.maximum_task_repeat_count,
-        dma.channel_count_per_direction,
         dma.address_dimension_count,
         dma.address_maximum,
         dma.address_alignment,
         dma.transfer_length_granularity,
-        dma.memory_to_stream_port_stride,
-        dma.stream_to_memory_port_stride,
         dma.step_size_bits,
         dma.wrap_bits,
         dma.iteration_bits,
@@ -469,20 +469,12 @@ def _validate_dma(tile: TileFacts) -> None:
         or dma.maximum_task_repeat_count > (1 << 16) - 1
     ):
         raise ValueError(f"{tile.kind.value}: DMA u16 resource limit overflows")
-    if not 0 <= dma.loopback_channel_count <= dma.channel_count_per_direction:
-        raise ValueError(f"{tile.kind.value}: invalid DMA loopback channel range")
     byte_values = (
-        dma.channel_count_per_direction,
-        dma.loopback_channel_count,
         dma.address_dimension_count,
         dma.address_alignment,
         dma.address_encoding_shift,
         dma.transfer_length_granularity,
         dma.transfer_length_offset,
-        dma.memory_to_stream_port_base,
-        dma.memory_to_stream_port_stride,
-        dma.stream_to_memory_port_base,
-        dma.stream_to_memory_port_stride,
         dma.step_size_bits,
         dma.wrap_bits,
         dma.iteration_bits,
@@ -506,12 +498,36 @@ def _validate_dma(tile: TileFacts) -> None:
         )
     if dma.transfer_length_offset < 0:
         raise ValueError(f"{tile.kind.value}: invalid DMA length encoding offset")
-    for base, stride in (
-        (dma.memory_to_stream_port_base, dma.memory_to_stream_port_stride),
-        (dma.stream_to_memory_port_base, dma.stream_to_memory_port_stride),
+    if dma.stream_port is not StreamPort.DMA and not (
+        tile.kind is TileKind.SHIM_NOC and dma.stream_port is StreamPort.SOUTH
     ):
-        if base < 0 or base + (dma.channel_count_per_direction - 1) * stride > 255:
-            raise ValueError(f"{tile.kind.value}: invalid DMA stream-port mapping")
+        raise ValueError(f"{tile.kind.value}: invalid DMA stream port")
+    for channels in (dma.memory_to_stream_channels, dma.stream_to_memory_channels):
+        if not channels or len(channels) > 32 or len(channels) != len(set(channels)):
+            raise ValueError(f"{tile.kind.value}: invalid DMA stream channels")
+
+
+def dma_loopbacks(
+    family: ArrayFamily, tile: TileFacts
+) -> tuple[tuple[int, ...], tuple[int, ...]]:
+    """Projects direct switch connections onto direction-local DMA engines."""
+    dma = tile.dma
+    assert dma is not None
+    sources = [0] * len(dma.memory_to_stream_channels)
+    destinations = [0] * len(dma.stream_to_memory_channels)
+    if dma.stream_port is StreamPort.DMA:
+        ports = {
+            row.direction: row
+            for row in family.stream_ports
+            if row.tile_kind is tile.kind and row.port is StreamPort.DMA
+        }
+        for sender, source in enumerate(dma.memory_to_stream_channels):
+            mask = ports[StreamDirection.SLAVE].connections[source]
+            for receiver, destination in enumerate(dma.stream_to_memory_channels):
+                if mask & (1 << (ports[StreamDirection.MASTER].ordinal + destination)):
+                    sources[sender] |= 1 << receiver
+                    destinations[receiver] |= 1 << sender
+    return tuple(sources), tuple(destinations)
 
 
 def _validate_stream_ports(family: ArrayFamily) -> None:
@@ -554,7 +570,9 @@ def _validate_stream_ports(family: ArrayFamily) -> None:
         (row.tile_kind, row.direction, row.port): row for row in family.stream_ports
     }
     for tile in family.tiles:
-        routing_ports = (StreamPort.NORTH, StreamPort.SOUTH)
+        routing_ports = (StreamPort.NORTH,)
+        if tile.first_row != 0:
+            routing_ports += (StreamPort.SOUTH,)
         if tile.kind is not TileKind.MEMORY:
             routing_ports += (StreamPort.WEST, StreamPort.EAST)
         for direction in StreamDirection:
@@ -567,27 +585,17 @@ def _validate_stream_ports(family: ArrayFamily) -> None:
         dma = tile.dma
         if dma is None:
             continue
-        port = StreamPort.SOUTH if tile.kind is TileKind.SHIM_NOC else StreamPort.DMA
-        for direction, base, stride in (
-            (
-                StreamDirection.SLAVE,
-                dma.memory_to_stream_port_base,
-                dma.memory_to_stream_port_stride,
-            ),
-            (
-                StreamDirection.MASTER,
-                dma.stream_to_memory_port_base,
-                dma.stream_to_memory_port_stride,
-            ),
+        for direction, channels in (
+            (StreamDirection.SLAVE, dma.memory_to_stream_channels),
+            (StreamDirection.MASTER, dma.stream_to_memory_channels),
         ):
-            row = ranges.get((tile.kind, direction, port))
-            if (
-                row is None
-                or base + (dma.channel_count_per_direction - 1) * stride >= row.count
+            row = ranges.get((tile.kind, direction, dma.stream_port))
+            if row is None or any(
+                channel < 0 or channel >= row.count for channel in channels
             ):
                 raise ValueError(
                     f"{tile.kind.value}.{direction.value}: DMA mapping exceeds "
-                    f"stream port {port.value}"
+                    f"stream port {dma.stream_port.value}"
                 )
     for row in family.stream_ports:
         expected_count = row.count if row.direction is StreamDirection.SLAVE else 0
@@ -773,7 +781,15 @@ def _validate_dma_register_fields(family: ArrayFamily, tile: TileFacts) -> None:
     )
     if len(queue_patterns) != 2:
         raise ValueError(f"{tile.kind.value}: DMA queue directions are incomplete")
+    directions = {
+        "mm2s": dma.memory_to_stream_channels,
+        "s2mm": dma.stream_to_memory_channels,
+    }
     for queue_pattern in queue_patterns:
+        components = queue_pattern.key.rsplit(".", 2)
+        if len(components) < 2 or components[-2] not in directions:
+            raise ValueError(f"{tile.kind.value}: DMA queue directions are incomplete")
+        channels = directions.pop(components[-2])
         queue_fields = {field.name: field for field in queue_pattern.fields}
         start_field = queue_fields.get("start_bd_id")
         repeat_field = queue_fields.get("repeat_count")
@@ -791,7 +807,7 @@ def _validate_dma_register_fields(family: ArrayFamily, tile: TileFacts) -> None:
             or repeat_field.is_signed
             or token_field.is_signed
             or len(channel_dimensions) != 1
-            or channel_dimensions[0].count != dma.channel_count_per_direction
+            or channel_dimensions[0].count != len(channels)
         ):
             raise ValueError(
                 f"{tile.kind.value}: DMA queue fields disagree with resources"
@@ -882,7 +898,7 @@ def validate_array_family(family: ArrayFamily) -> None:
         for value in (
             totals.physical_tile_count,
             totals.lock_count,
-            totals.dma_channel_count_per_direction,
+            *totals.dma_channel_counts,
             totals.dma_buffer_descriptor_count,
         )
     ):
@@ -893,7 +909,7 @@ def validate_array_family(family: ArrayFamily) -> None:
     # planner-policy-independent upper bound for all result-table carriers.
     maximum_channel_capacity = max(tile.lock_value_maximum for tile in family.tiles)
     maximum_dma_endpoint_count = sum(
-        totals.dma_channel_count_per_direction * 2 for totals in resource_totals
+        sum(totals.dma_channel_counts) for totals in resource_totals
     )
     maximum_lock_pair_count = sum(totals.lock_count // 2 for totals in resource_totals)
     maximum_channel_count = maximum_dma_endpoint_count + maximum_lock_pair_count

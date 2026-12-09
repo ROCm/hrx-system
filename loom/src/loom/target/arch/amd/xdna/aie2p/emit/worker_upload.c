@@ -47,7 +47,7 @@ static loom_aie2p_program_record_t* loom_aie2p_worker_initialize(
     loom_aie2p_program_record_t* next) {
   const loom_xdna_register_field_id_t mux =
       loom_xdna_shim_dma_mux_field(LOOM_XDNA_DMA_DIRECTION_MEMORY_TO_STREAM,
-                                   shim->dma.memory_to_stream_port_base);
+                                   shim->dma.channels[0][0].stream_channel);
   for (uint16_t column = 0; column < family->column_count; ++column) {
     if (!upload->senders[column]) {
       continue;

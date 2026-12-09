@@ -747,11 +747,11 @@ static iree_status_t loom_aie2p_native_select_packet_distribution(
                   "capacity"));
     }
     receiver->wait_for_idle = true;
-    if (tile == receiver->tile &&
-        (engine >= dma->loopback_channel_count || engine != receiver->engine)) {
+    if (tile == receiver->tile && !(dma->channels[0][engine].loopbacks &
+                                    (UINT32_C(1) << receiver->engine))) {
       return loom_aie2p_native_reject(
           context, first->admission->op,
-          IREE_SV("matching same-tile DMA channels"));
+          IREE_SV("a direct switch circuit between same-tile DMA channels"));
     }
   }
   const uint16_t range_count = program->range_count;
@@ -1418,13 +1418,12 @@ iree_status_t loom_aie2p_native_select_worker_distributions(
                   distribution->repetitions);
           distribution->sender.wait_for_idle |= receiver->wait_for_idle;
           if (sender->tile == receiver->tile &&
-              (sender->engine >=
-                   sender->tile->facts->dma.loopback_channel_count ||
-               sender->engine != receiver->engine)) {
+              !(sender->tile->facts->dma.channels[0][sender->engine].loopbacks &
+                (UINT32_C(1) << receiver->engine))) {
             return loom_aie2p_native_reject(
                 context, destination->copy,
                 IREE_SV(
-                    "matching DMA channel indices for same-tile channel copy"));
+                    "a direct switch circuit between same-tile DMA channels"));
           }
         }
         IREE_RETURN_IF_ERROR(loom_aie2p_native_route_payload(

@@ -285,9 +285,9 @@ class Aie2pControlSwitchTest : public Aie2pSwitchTest {
       loom_aie2p_array_route_tree_t tree = {};
       // The first DMA path carries packets; the others occupy the remaining
       // southbound lanes without sharing them with control traffic.
-      ASSERT_TRUE(loom_aie2p_array_route_workers(&context_.routing, source,
-                                                 &tree, sources[i], engines[i],
-                                                 {0, 1}, i, i == 0));
+      ASSERT_TRUE(loom_aie2p_array_route_dma(&context_.routing, source, &tree,
+                                             sources[i], engines[i], {0, 1}, i,
+                                             i == 0));
       loom_aie2p_native_route_label(&context_, first, i == 0 ? 16 : UINT8_MAX,
                                     false, UINT32_MAX);
       if (i == 0) {

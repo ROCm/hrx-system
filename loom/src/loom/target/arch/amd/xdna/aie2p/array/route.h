@@ -116,45 +116,25 @@ iree_status_t loom_aie2p_array_route_builder_clone(
     iree_host_size_t route_capacity, iree_arena_allocator_t* arena,
     loom_aie2p_array_route_builder_t* out_builder);
 
-// Connects one shim memory-to-stream DMA channel to a worker
-// stream-to-memory DMA channel. |tree| belongs to the physical shim sender;
-// its shared prefixes are established by the first branch.
-// Returns false when no legal route has free channels. The builder is
-// construction state and must be discarded on failure; only complete plans are
-// published.
-bool loom_aie2p_array_route_ingress(
-    loom_aie2p_array_route_builder_t* builder, uint32_t channel_index,
-    loom_aie2p_array_route_tree_t* tree,
-    loom_xdna_tile_coordinate_t shim_coordinate, uint8_t shim_dma_channel,
-    loom_xdna_tile_coordinate_t worker_coordinate, uint8_t worker_dma_channel);
-
-// Connects one worker memory-to-stream DMA channel to a shim
-// stream-to-memory DMA channel, reusing the physical sender's |tree|.
-// Returns false on link exhaustion, invalidating the builder.
-bool loom_aie2p_array_route_egress(
-    loom_aie2p_array_route_builder_t* builder, uint32_t channel_index,
-    loom_aie2p_array_route_tree_t* tree,
-    loom_xdna_tile_coordinate_t worker_coordinate, uint8_t worker_dma_channel,
-    loom_xdna_tile_coordinate_t shim_coordinate, uint8_t shim_dma_channel);
-
-// Connects memory-to-stream and stream-to-memory DMA channels on two workers,
-// reusing the physical sender's |tree|.
+// Connects a sending DMA engine to a receiving DMA engine. |tree| retains
+// shared prefixes for all branches from the same physical sender.
 // Packet classes share that physical tree and retain complete paths for their
 // filters; circuits retain only newly allocated edges.
 // Returns false on link exhaustion, invalidating the builder.
-bool loom_aie2p_array_route_workers(
-    loom_aie2p_array_route_builder_t* builder, uint32_t channel_index,
-    loom_aie2p_array_route_tree_t* tree,
-    loom_xdna_tile_coordinate_t sender_coordinate, uint8_t sender_dma_channel,
-    loom_xdna_tile_coordinate_t receiver_coordinate,
-    uint8_t receiver_dma_channel, bool packet);
+bool loom_aie2p_array_route_dma(loom_aie2p_array_route_builder_t* builder,
+                                uint32_t channel_index,
+                                loom_aie2p_array_route_tree_t* tree,
+                                loom_xdna_tile_coordinate_t sender_coordinate,
+                                uint8_t sender_dma_channel,
+                                loom_xdna_tile_coordinate_t receiver_coordinate,
+                                uint8_t receiver_dma_channel, bool packet);
 
 // Connects two programmable stream-switch endpoints. The same physical link
 // allocator is used for DMA payload, core control packets, and task completion
 // streams. The caller owns packet filtering where endpoints multiplex traffic.
 // Packet routes include reused prefixes so each class can install its filters.
-// Shim DMA endpoints include the physical shim mux connection; their channels
-// name DMA engines, while other endpoints name stream-switch channels.
+// DMA channels name engines. The plan projects them to switch channels and
+// includes any intervening shim mux. Other channels name switch lanes.
 bool loom_aie2p_array_route_stream(loom_aie2p_array_route_builder_t* builder,
                                    uint32_t channel_index,
                                    loom_aie2p_array_route_tree_t* tree,

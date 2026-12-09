@@ -17,6 +17,7 @@ from loom.target.arch.amd.xdna.array.model import (
     StreamDirection,
     StreamPort,
     TileKind,
+    dma_loopbacks,
     maximum_encoded_dma_transfer_length,
     tile_address_rows,
     tile_resource_totals,
@@ -39,8 +40,17 @@ def test_validator_rejects_dma_mapping_outside_stream_ports(
         and row.port is port
     )
     tiles = tuple(
-        replace(tile, dma=replace(tile.dma, memory_to_stream_port_base=capacity))
-        if tile.kind is tile_kind
+        replace(
+            tile,
+            dma=replace(
+                tile.dma,
+                memory_to_stream_channels=(
+                    capacity,
+                    *tile.dma.memory_to_stream_channels[1:],
+                ),
+            ),
+        )
+        if tile.kind is tile_kind and tile.dma is not None
         else tile
         for tile in family.tiles
     )
@@ -93,14 +103,14 @@ def test_npu2_topology_and_resource_domains_are_complete() -> None:
         (
             totals.physical_tile_count,
             totals.lock_count,
-            totals.dma_channel_count_per_direction,
+            totals.dma_channel_counts,
             totals.dma_buffer_descriptor_count,
         )
         for totals in (tile_resource_totals(family, tile) for tile in family.tiles)
     ) == (
-        (8, 128, 16, 128),
-        (8, 512, 48, 384),
-        (32, 512, 64, 512),
+        (8, 128, (16, 16), 128),
+        (8, 512, (48, 48), 384),
+        (32, 512, (64, 64), 512),
     )
 
 
@@ -494,19 +504,11 @@ def test_npu2_dma_encoding_and_stream_port_mappings_are_exact() -> None:
         shim.transfer_length_offset,
         shim.maximum_task_repeat_count,
     ) == (0, 4, 0, 256)
-    assert (
-        shim.memory_to_stream_port_base,
-        shim.memory_to_stream_port_stride,
-        shim.stream_to_memory_port_base,
-        shim.stream_to_memory_port_stride,
-    ) == (3, 4, 2, 1)
-    assert (
-        compute.address_encoding_shift,
-        compute.memory_to_stream_port_base,
-        compute.memory_to_stream_port_stride,
-        compute.stream_to_memory_port_base,
-        compute.stream_to_memory_port_stride,
-    ) == (2, 0, 1, 0, 1)
+    assert shim.memory_to_stream_channels == (3, 7)
+    assert shim.stream_to_memory_channels == (2, 3)
+    assert compute.address_encoding_shift == 2
+    assert compute.memory_to_stream_channels == (0, 1)
+    assert compute.stream_to_memory_channels == (0, 1)
 
     assert {
         tile.kind: (
@@ -689,33 +691,37 @@ def test_validator_rejects_dma_repeat_fact_outside_queue_field() -> None:
         )
 
 
-def test_npu2_direct_dma_loopback_pairs_match_the_stream_switch() -> None:
-    # The pinned aie-rt compute and memory validators permit DMA-to-DMA only
-    # with matching indices. Shim DMA uses a separate mux and south ports.
-    assert {
-        tile.kind: tile.dma.loopback_channel_count
-        for tile in NPU2_ARRAY_FAMILY.tiles
-        if tile.dma is not None
-    } == {TileKind.SHIM_NOC: 0, TileKind.MEMORY: 6, TileKind.COMPUTE: 2}
+def test_dma_loopbacks_follow_switch_lanes_in_both_directions() -> None:
+    family = NPU2_ARRAY_FAMILY
+    shim, memory, _ = family.tiles
+    assert dma_loopbacks(family, shim) == ((0, 0), (0, 0))
 
-
-@pytest.mark.parametrize("loopback_channel_count", [-1, 3])
-def test_validator_rejects_loopback_pairs_outside_dma_channels(
-    loopback_channel_count: int,
-) -> None:
-    compute = NPU2_ARRAY_FAMILY.tiles[-1]
-    assert compute.dma is not None
-    invalid_compute = replace(
-        compute,
-        dma=replace(compute.dma, loopback_channel_count=loopback_channel_count),
+    # Project three senders and two receivers onto the actual memory switch.
+    # Lane 5 connects sender 0 to receiver 1. Lane 0 has no receiver.
+    assert memory.dma is not None
+    memory = replace(
+        memory,
+        dma=replace(
+            memory.dma,
+            memory_to_stream_channels=(5, 0, 3),
+            stream_to_memory_channels=(3, 5),
+        ),
     )
-    with pytest.raises(ValueError, match="invalid DMA loopback channel range"):
-        validate_array_family(
-            replace(
-                NPU2_ARRAY_FAMILY,
-                tiles=(*NPU2_ARRAY_FAMILY.tiles[:-1], invalid_compute),
-            )
-        )
+    assert dma_loopbacks(family, memory) == ((2, 0, 1), (4, 1))
+
+
+@pytest.mark.parametrize("mapping", [(0, 0), ()])
+def test_validator_rejects_duplicate_or_missing_dma_lanes(
+    mapping: tuple[int, ...],
+) -> None:
+    family = NPU2_ARRAY_FAMILY
+    compute = family.tiles[-1]
+    assert compute.dma is not None
+    compute = replace(
+        compute, dma=replace(compute.dma, stream_to_memory_channels=mapping)
+    )
+    with pytest.raises(ValueError, match="invalid DMA stream channels"):
+        validate_array_family(replace(family, tiles=(*family.tiles[:-1], compute)))
 
 
 @pytest.mark.parametrize(

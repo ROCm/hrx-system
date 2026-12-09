@@ -73,7 +73,7 @@ class Aie2pSharingTest
     IREE_ASSERT_OK(loom_aie2p_array_route_builder_initialize(
         context_.family, 8, &arena_, &context_.routing));
     loom_aie2p_array_route_tree_t tree = {};
-    ASSERT_TRUE(loom_aie2p_array_route_workers(
+    ASSERT_TRUE(loom_aie2p_array_route_dma(
         &context_.routing, 0, &tree, tiles_[sender_index_].coordinate, 0,
         tiles_[receiver_index_].coordinate, 0, false));
     payload_.route_count = context_.routing.route_count;

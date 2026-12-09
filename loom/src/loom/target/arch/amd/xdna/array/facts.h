@@ -137,6 +137,14 @@ typedef enum loom_xdna_dma_feature_bit_e {
 } loom_xdna_dma_feature_bit_t;
 typedef uint8_t loom_xdna_dma_feature_bits_t;
 
+// One physical channel in a tile-local DMA direction.
+typedef struct loom_xdna_dma_channel_t {
+  // Engines in the opposite direction reachable by a direct switch circuit.
+  uint32_t loopbacks;
+  // Switch channel in the tile's DMA port or shim mux.
+  uint8_t stream_channel;
+} loom_xdna_dma_channel_t;
+
 // Resource and field-width limits for one tile DMA engine.
 typedef struct loom_xdna_dma_facts_t {
   // Exclusive maximum byte address accepted by the DMA engine.
@@ -147,12 +155,12 @@ typedef struct loom_xdna_dma_facts_t {
   uint16_t buffer_descriptor_count;
   // Maximum actual execution count for one queued DMA task.
   uint16_t maximum_task_repeat_count;
-  // Number of channels in each transfer direction.
-  uint8_t channel_count_per_direction;
-  // Number of DMA port pairs supporting direct, same-index stream-switch
-  // loopback. Cross-index loopback is unavailable; zero excludes direct DMA
-  // loopback on tiles whose DMA connects through a separate mux.
-  uint8_t loopback_channel_count;
+  // Data port on the stream switch. SOUTH connects through the shim mux.
+  loom_xdna_stream_port_t stream_port;
+  // Direction-local engine counts in MM2S, S2MM order.
+  uint8_t channel_counts[2];
+  // Physical channel facts indexed by direction minus one, then engine.
+  const loom_xdna_dma_channel_t* channels[2];
   // Number of address dimensions.
   uint8_t address_dimension_count;
   // Required byte-address alignment.
@@ -163,14 +171,6 @@ typedef struct loom_xdna_dma_facts_t {
   uint8_t transfer_length_granularity;
   // Value subtracted after scaling a transfer length to encoded units.
   uint8_t transfer_length_offset;
-  // Stream-switch port channel selected by memory-to-stream DMA channel zero.
-  uint8_t memory_to_stream_port_base;
-  // Stream-switch port-channel stride between memory-to-stream DMA channels.
-  uint8_t memory_to_stream_port_stride;
-  // Stream-switch port channel selected by stream-to-memory DMA channel zero.
-  uint8_t stream_to_memory_port_base;
-  // Stream-switch port-channel stride between stream-to-memory DMA channels.
-  uint8_t stream_to_memory_port_stride;
   // Encoded step-size field width.
   uint8_t step_size_bits;
   // Encoded wrap field width.
@@ -190,7 +190,7 @@ typedef struct loom_xdna_tile_resource_totals_t {
   // Total number of hardware locks across the tiles.
   uint32_t lock_count;
   // Total DMA channels in each transfer direction across the tiles.
-  uint32_t dma_channel_count_per_direction;
+  uint32_t dma_channel_counts[2];
   // Total DMA buffer descriptors across the tiles.
   uint32_t dma_buffer_descriptor_count;
 } loom_xdna_tile_resource_totals_t;
@@ -256,6 +256,8 @@ typedef struct loom_xdna_tile_row_t {
   uint8_t tile_index;
   // First configuration address row occupied by one tile in this row.
   uint8_t first_address_row;
+  // First DMA engine in this physical row within a column, MM2S then S2MM.
+  uint16_t dma_channel_starts[2];
 } loom_xdna_tile_row_t;
 
 // Complete materialized physical-array facts shared by device profiles.
@@ -272,6 +274,8 @@ typedef struct loom_xdna_array_family_t {
   uint16_t row_count;
   // Configuration address rows occupied by one column.
   uint16_t address_row_count;
+  // Number of data channels in a whole column, MM2S then S2MM.
+  uint16_t dma_channels_per_column[2];
   // Column shift in absolute register addresses.
   uint8_t column_shift;
   // Row shift in absolute register addresses.
@@ -342,6 +346,17 @@ static inline iree_host_size_t loom_xdna_array_physical_tile_index(
     loom_xdna_tile_coordinate_t coordinate) {
   return (iree_host_size_t)coordinate.column * family->row_count +
          coordinate.row;
+}
+
+// Dense index of an assigned DMA channel among all channels of its direction.
+static inline iree_host_size_t loom_xdna_array_dma_channel_index(
+    const loom_xdna_array_family_t* family,
+    loom_xdna_tile_coordinate_t coordinate, loom_xdna_dma_direction_t direction,
+    uint8_t channel) {
+  return (iree_host_size_t)coordinate.column *
+             family->dma_channels_per_column[direction - 1] +
+         family->rows[coordinate.row].dma_channel_starts[direction - 1] +
+         channel;
 }
 
 // Returns the complete immutable NPU2 physical-array family.

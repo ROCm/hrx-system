@@ -52,6 +52,28 @@ TEST(XdnaArrayFactsTest, FlattensFullWidthPhysicalGeometry) {
             (iree_host_size_t)UINT32_C(0xFFFE0000));
 }
 
+TEST(XdnaArrayFactsTest, IndexesAllDmaQueuesDenselyInEachDirection) {
+  const auto* family = loom_xdna_npu2_array_family();
+  for (auto direction : {LOOM_XDNA_DMA_DIRECTION_MEMORY_TO_STREAM,
+                         LOOM_XDNA_DMA_DIRECTION_STREAM_TO_MEMORY}) {
+    iree_host_size_t next = 0;
+    for (uint16_t column = 0; column < family->column_count; ++column) {
+      for (uint16_t row = 0; row < family->row_count; ++row) {
+        const loom_xdna_tile_coordinate_t tile = {column, row};
+        const auto* facts = loom_xdna_array_tile_facts(family, tile);
+        for (uint8_t engine = 0;
+             engine < facts->dma.channel_counts[direction - 1]; ++engine) {
+          EXPECT_EQ(loom_xdna_array_dma_channel_index(family, tile, direction,
+                                                      engine),
+                    next++);
+        }
+      }
+    }
+    EXPECT_EQ(next, family->column_count *
+                        family->dma_channels_per_column[direction - 1]);
+  }
+}
+
 TEST(XdnaArrayFactsTest, ExposesCompleteNpu2Topology) {
   const loom_xdna_array_family_t* family = loom_xdna_npu2_array_family();
   EXPECT_STREQ(family->key, "amd.xdna.npu2");
@@ -70,10 +92,10 @@ TEST(XdnaArrayFactsTest, ExposesCompleteNpu2Topology) {
   EXPECT_EQ(tile->dma.maximum_encoded_transfer_length, UINT32_MAX);
   EXPECT_EQ(tile->dma.transfer_length_granularity, 4u);
   EXPECT_EQ(tile->dma.transfer_length_offset, 0u);
-  EXPECT_EQ(tile->dma.memory_to_stream_port_base, 3u);
-  EXPECT_EQ(tile->dma.memory_to_stream_port_stride, 4u);
-  EXPECT_EQ(tile->dma.stream_to_memory_port_base, 2u);
-  EXPECT_EQ(tile->dma.stream_to_memory_port_stride, 1u);
+  EXPECT_EQ(tile->dma.channels[0][0].stream_channel, 3u);
+  EXPECT_EQ(tile->dma.channels[0][1].stream_channel, 7u);
+  EXPECT_EQ(tile->dma.channels[1][0].stream_channel, 2u);
+  EXPECT_EQ(tile->dma.channels[1][1].stream_channel, 3u);
   tile = loom_xdna_array_tile_facts(family, {7, 1});
   EXPECT_EQ(tile->kind, LOOM_XDNA_TILE_KIND_MEMORY);
   EXPECT_EQ(tile->memory.local_capacity, 512u * 1024u);
@@ -87,17 +109,18 @@ TEST(XdnaArrayFactsTest, ExposesCompleteNpu2Topology) {
   EXPECT_EQ(tile->memory.program_capacity, 16u * 1024u);
   EXPECT_EQ(tile->dma.address_encoding_shift, 2u);
   EXPECT_EQ(tile->dma.maximum_encoded_transfer_length, 0x3FFFu);
-  EXPECT_EQ(tile->dma.memory_to_stream_port_base, 0u);
-  EXPECT_EQ(tile->dma.memory_to_stream_port_stride, 1u);
-  EXPECT_EQ(tile->dma.stream_to_memory_port_base, 0u);
-  EXPECT_EQ(tile->dma.stream_to_memory_port_stride, 1u);
+  EXPECT_EQ(tile->dma.channels[0][0].stream_channel, 0u);
+  EXPECT_EQ(tile->dma.channels[0][1].stream_channel, 1u);
+  EXPECT_EQ(tile->dma.channels[1][0].stream_channel, 0u);
+  EXPECT_EQ(tile->dma.channels[1][1].stream_channel, 1u);
 
   tile = loom_xdna_array_tile_kind_facts(family, LOOM_XDNA_TILE_KIND_SHIM_NOC);
   EXPECT_EQ(tile->kind, LOOM_XDNA_TILE_KIND_SHIM_NOC);
   EXPECT_EQ(tile->first_row, 0u);
   EXPECT_EQ(tile->array_resources.physical_tile_count, 8u);
   EXPECT_EQ(tile->array_resources.lock_count, 128u);
-  EXPECT_EQ(tile->array_resources.dma_channel_count_per_direction, 16u);
+  EXPECT_EQ(tile->array_resources.dma_channel_counts[0], 16u);
+  EXPECT_EQ(tile->array_resources.dma_channel_counts[1], 16u);
   EXPECT_EQ(tile->array_resources.dma_buffer_descriptor_count, 128u);
   tile = loom_xdna_array_tile_kind_facts(family, LOOM_XDNA_TILE_KIND_MEMORY);
   EXPECT_EQ(tile->kind, LOOM_XDNA_TILE_KIND_MEMORY);
@@ -107,7 +130,8 @@ TEST(XdnaArrayFactsTest, ExposesCompleteNpu2Topology) {
   EXPECT_EQ(tile->first_row, 2u);
   EXPECT_EQ(tile->array_resources.physical_tile_count, 32u);
   EXPECT_EQ(tile->array_resources.lock_count, 512u);
-  EXPECT_EQ(tile->array_resources.dma_channel_count_per_direction, 64u);
+  EXPECT_EQ(tile->array_resources.dma_channel_counts[0], 64u);
+  EXPECT_EQ(tile->array_resources.dma_channel_counts[1], 64u);
   EXPECT_EQ(tile->array_resources.dma_buffer_descriptor_count, 512u);
 }
 
