@@ -377,13 +377,13 @@ iree_status_t iree_hal_amd_xdna_image_validate(
       header->device_profile_revision !=
           target->identity.device_profile_revision ||
       header->device_profile_id != target->identity.device_profile_id ||
-      header->firmware_abi_id != target->identity.firmware_abi_id ||
-      header->column_count != target->context.column_count ||
-      header->row_count != target->context.row_count) {
+      header->firmware_abi_id != target->identity.firmware_abi_id) {
     return iree_make_status(
         IREE_STATUS_FAILED_PRECONDITION,
         "XDNA image does not match the admitted native context");
   }
+  IREE_RETURN_IF_ERROR(iree_hal_amd_xdna_image_validate_partition(
+      target, header->column_count, header->row_count));
   if (header->allocation_count == 0 || header->entry_count == 0) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "XDNA image has no executable storage or entries");

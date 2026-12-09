@@ -36,6 +36,10 @@ TEST(ImageTest, RequiresCompatibleControllerPagesAndAddressFields) {
   const auto target = iree_hal_amd_xdna_image_target_aie4(1, 6);
   const auto controller = ImageFixture::Controller();
   IREE_ASSERT_OK(Admit(controller.Build(), target));
+  // A wider context is also incompatible with a partition-specific image.
+  IREE_EXPECT_STATUS_IS(
+      StatusCode::kFailedPrecondition,
+      Admit(controller.Build(), iree_hal_amd_xdna_image_target_aie4(2, 6)));
   IREE_EXPECT_STATUS_IS(StatusCode::kFailedPrecondition,
                         Admit(controller.Build()));
   IREE_EXPECT_STATUS_IS(StatusCode::kFailedPrecondition,
