@@ -26,16 +26,15 @@ from loom.target.arch.amd.xdna.aie.descriptor import (
 )
 from loom.target.arch.amd.xdna.aie.machine import MachineOperandKind
 from loom.target.arch.amd.xdna.aie4.core_encoding_data import CORE_ENCODING_TABLE
-from loom.target.arch.amd.xdna.aie4.core_machine_data import CORE_MACHINE_TABLE
+from loom.target.arch.amd.xdna.aie4.core_machine_data import (
+    CORE_MACHINE_TABLE,
+    CORE_REGISTER_ENCODINGS,
+)
 from loom.target.arch.amd.xdna.aie4.core_schedule_data import register_schedule
 
 _KEY = "amd.xdna.aie4.core"
 _REGISTERS = {r.name: r for r in CORE_MACHINE_TABLE.physical_registers}
 _CLASSES = {c.name: c for c in CORE_MACHINE_TABLE.register_classes}
-_ADAPTERS = {
-    a.name: dict(a.effective_register_encodings)
-    for a in CORE_MACHINE_TABLE.register_adapters
-}
 _IMMEDIATES = {
     i.name: (ordinal, i) for ordinal, i in enumerate(CORE_MACHINE_TABLE.immediates, 1)
 }
@@ -165,16 +164,19 @@ def _project(op: Operation):
         names = _BANKS[reg.bank][1]
         ports_for_field = port_values.pop(field.name, None)
         cells = []
+        mask = field.value_mask
         for name in names:
             physical = reg.project(name)
             if argument.kind is MachineOperandKind.REGISTER_ADAPTER:
-                code = _ADAPTERS[argument.type_name][physical]
+                code = CORE_REGISTER_ENCODINGS.adapter_value(
+                    argument.type_name, physical
+                )
             else:
                 if physical not in _CLASSES[argument.type_name].candidates:
                     raise ValueError(f"{op.form}.{field.name} cannot encode {physical}")
                 code = _REGISTERS[physical].hardware_encoding
             port = ports_for_field[physical] if ports_for_field else 0
-            cells.append((code & ((1 << len(field.mappings)) - 1), port))
+            cells.append((code & mask, port))
         fields.append(Field(field.placement, owner, names[0], tuple(cells)))
     if port_values:
         raise ValueError(f"{op.form} has unprojected ports: {port_values.keys()}")

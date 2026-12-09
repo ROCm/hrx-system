@@ -948,9 +948,9 @@ def _fixed_operand_encoding_field_values(
                 f"{spec.form_name}.{operand.name}: encoded fixed operand must "
                 "use a register adapter"
             )
-        adapter = _MACHINE_ADAPTERS[operand.type_name]
-        register_encodings = dict(adapter.effective_register_encodings)
-        encoded_register = register_encodings[register_name]
+        encoded_register = CORE_REGISTER_ENCODINGS.adapter_value(
+            operand.type_name, register_name
+        )
         if encoded_register & ~field.value_mask:
             raise ValueError(
                 f"{spec.form_name}.{operand.name}: adapted register value "

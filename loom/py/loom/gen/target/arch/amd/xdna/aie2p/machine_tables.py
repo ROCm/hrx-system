@@ -78,7 +78,7 @@ def _operand_key(
 def emit_tables(table: MachineTable, encoding_table: EncodingTable, encodings: RegisterEncodings) -> str:
     """Emits all native tables from one validated materialized machine model."""
     registers = table.physical_registers
-    register_ids = {row.name: index for index, row in enumerate(registers)}
+    register_ids = encodings.register_ids
     register_classes = tuple(sorted(table.register_classes, key=lambda row: row.name))
     class_ids = {row.name: index for index, row in enumerate(register_classes, start=1)}
     adapters = tuple(sorted(table.register_adapters, key=lambda row: row.name))

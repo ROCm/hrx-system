@@ -6,7 +6,6 @@
 
 #include "loom/target/arch/amd/xdna/aie4/worker.h"
 
-#include "loom/codegen/low/allocation/storage.h"
 #include "loom/codegen/low/frame.h"
 #include "loom/codegen/low/packet.h"
 #include "loom/codegen/low/schedule/physical_issue.h"
@@ -94,13 +93,9 @@ static uint64_t loom_aie4_instruction(
             ? loom_low_packet_result_assignment(&frame->allocation, packet, i)
             : loom_low_packet_operand_assignment(&frame->allocation, packet,
                                                  i - results);
-    uint32_t id = 0;
-    const bool physical =
-        loom_low_allocation_storage_assignment_unit_physical_register(
-            set, assignment, 0, &id);
-    IREE_ASSERT(physical);
-    (void)physical;
-    registers[i] = (uint16_t)id;
+    // Each class allocates whole, explicit registers. Both the port tables
+    // and physical issue index the assigned register by this same Low ID.
+    registers[i] = (uint16_t)assignment->location_base;
   }
   const loom_aie4_form_t form = kForms[packet->descriptor_ordinal];
   uint64_t bits = form.fixed;

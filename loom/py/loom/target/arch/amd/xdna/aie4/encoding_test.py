@@ -28,9 +28,6 @@ from loom.target.arch.amd.xdna.aie4.core_machine_data import (
 
 _FORMS = {form.name: form for form in CORE_MACHINE_TABLE.forms}
 _ENCODINGS = {row.name: row for row in CORE_ENCODING_TABLE.instructions}
-_REGISTERS = {
-    register.name: i for i, register in enumerate(CORE_MACHINE_TABLE.physical_registers)
-}
 _IMMEDIATES = {row.name: row for row in CORE_MACHINE_TABLE.immediates}
 _CANDIDATES = {row.name: row.candidates for row in CORE_MACHINE_TABLE.register_classes}
 
@@ -47,14 +44,14 @@ def _op(name: str, **fields: str | int) -> InstructionInstance:
             encoded = encode_immediate(_IMMEDIATES[operand.type_name], value)
         else:
             assert isinstance(value, str)
-            index = _REGISTERS[value]
             if operand.kind == MachineOperandKind.REGISTER_ADAPTER:
-                owner = CORE_REGISTER_ENCODINGS.adapter_map_ids[operand.type_name]
-                index += CORE_REGISTER_ENCODINGS.bases[owner]
-                assert CORE_REGISTER_ENCODINGS.owners[index] == owner
+                encoded = CORE_REGISTER_ENCODINGS.adapter_value(
+                    operand.type_name, value
+                )
             else:
                 assert value in _CANDIDATES[operand.type_name]
-            encoded = CORE_REGISTER_ENCODINGS.values[index]
+                index = CORE_REGISTER_ENCODINGS.register_ids[value]
+                encoded = CORE_REGISTER_ENCODINGS.values[index]
         values.append((field.name, encoded & field.value_mask))
     assert not fields
     return InstructionInstance(name, tuple(values))
