@@ -49,6 +49,8 @@ typedef struct hrx_graph_exec_s {
   iree_hal_semaphore_t* last_launch_semaphore;
   // Accepted value on |last_launch_semaphore|, never an observed payload.
   uint64_t last_launch_value;
+  // Sticky accepted-prefix failure, protected by |launch_mutex|.
+  iree_status_t terminal_status;
   // Installed compiled state, read and exchanged under |launch_mutex|.
   hrx_graph_recording_t recording;
   // Serializes edit preparation. Launch never takes this lock. Its own cache
