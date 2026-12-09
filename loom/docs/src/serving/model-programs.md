@@ -672,6 +672,31 @@ tokens and zero spans. Mixed input stores projected feature data after the
 records for both submitted packets. The device may subsequently accept fewer
 tokens during verification. The reservation keeps those feature offsets valid.
 
+A generative package can accept per-span speculative-verification boundaries by
+setting `"llm.verification_stops": 4` in its selected variant configuration and
+exporting `text_encode_epoch_stops` and `text_encode_epoch_stops_v2`. This role
+has the `encode_epoch` arguments followed by a `stops` buffer. The package
+should continue to export the corresponding `encode_epoch` roles for older
+runtimes. A current runtime selects the stop-aware role only when the package
+declares the fixed capacity of four; an absent declaration selects the legacy
+role, and any other declared capacity is invalid.
+
+The `stops` buffer contains one 20-byte record for each first-plan span. Each
+record is five little-endian u32 fields: a count followed by four token IDs.
+Counts range from zero through four; active IDs are distinct, nonnegative, and
+different from the model's terminal token. No additional records describe a
+continuation: it inherits the record of its original first-plan span. A zero
+count preserves ordinary greedy verification.
+
+A nonempty record applies only when that first-plan span owns speculative work,
+either directly or through its continuation. If its pending anchor is already a
+stop, submission rejects before changing retained state so the caller can enter
+its controlled path directly. When verification selects a stop, that token
+remains the final pending output and is not consumed into retained model state;
+later candidates and the continuation do not advance. This contract bounds
+acceptance of already proposed IDs. It does not constrain which IDs a drafter,
+sampler, or future constrained decoder may produce.
+
 `encode_epoch` writes metadata and input packets, then returns
 `(output_count, transfer_plan, byte_offset, byte_length)`. The plan view contains
 little-endian u64 records

@@ -317,6 +317,24 @@ writes the source's control metadata and input records. It returns
 `(output_count, transfer_plan, byte_offset, byte_length)`. The plan view contains
 little-endian u64 records
 `{source_binding, source_offset, target_binding, target_offset, length}`.
+
+Packages that advertise `llm.verification_stops: 4` use
+`encode_epoch_stops`, whose final buffer contains one little-endian
+`{count, token_id[4]}` record for each first-plan span. Continuations inherit
+their first span's record. Package authors retain `encode_epoch` for older
+runtimes; packages without the capability continue to use it unchanged.
+
+Native callers query
+`loom_serve_text_model_verification_stop_capacity` before supplying nonempty
+records to `loom_serve_text_model_submit_epoch_with_verification_stops` or its
+synchronous verification sibling. `NULL` and all-empty records are exactly the
+legacy submission behavior. A nonempty record for an incapable package returns
+`FAILED_PRECONDITION`; invalid IDs, duplicates, ordinary work, and an anchor
+that is already a stop reject before retained state changes. A selected stop
+remains pending output rather than becoming retained input, and suppresses
+further speculative advancement owned by that first span. These boundaries
+limit acceptance; they do not choose or filter the proposed token IDs.
+
 Source and target binding tables each name metadata at ordinal zero and the
 input packet at ordinal one. Independent offsets allow compact source bytes to
 populate sparse destination storage. Capacity describes available storage, not
