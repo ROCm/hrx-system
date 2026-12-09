@@ -949,28 +949,39 @@ low.func.def target<amdgpu.gfx11.generic.core>(@target) abi(hal_kernel) @scalar_
 
 amdgpu.target<gfx11-generic> @target
 
-// The caller selects both operands at runtime. Every combination has a
-// normal positive base and a normal result, so the native magnitude suffices.
-func.def target(@target) @bounded_power(%choose_base: i1, %choose_exponent: i1) -> (f32) {
+// Numeric clamp bounds every exponent, including a NaN input. Every power
+// is normal, so the magnitude needs only log2, multiply, and exp2.
+func.def target(@target) @bounded_power(%choose_base: i1, %input: f32) -> (f32) {
   %small = scalar.constant 256.0 : f32
   %large = scalar.constant 10000.0 : f32
   %base = scf.select %choose_base, %small, %large : f32
   %low = scalar.constant -1.0 : f32
-  %high = scalar.constant -0.5 : f32
-  %exponent = scf.select %choose_exponent, %low, %high : f32
+  %high = scalar.constant 0.0 : f32
+  %exponent = scalar.clampf<number> %input, %low, %high : f32
   %power = scalar.powf<afn> %base, %exponent : f32
   func.return %power : f32
 }
 
 // ----
-low.func.def target<amdgpu.gfx11.generic.core>(@target) abi(hal_kernel) @bounded_power(%choose_base: reg<amdgpu.sgpr x2>, %choose_exponent: reg<amdgpu.sgpr x2>) -> (reg<amdgpu.vgpr>) asm {
+low.func.def target<amdgpu.gfx11.generic.core>(@target) abi(hal_kernel) @bounded_power(%choose_base: reg<amdgpu.sgpr x2>, %input: reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr>) asm {
   %small = v_mov_b32 1132462080
   %base = v_cndmask_b32_src0_lit %small, %choose_base, 1176256512
-  %low = v_mov_b32 3212836864
-  %exponent = v_cndmask_b32_src0_lit %low, %choose_exponent, 3204448256
-  %22 = v_log_f32 %base
-  %23 = v_mul_f32 %22, %exponent
-  %power = v_exp_f32 %23
+  %52 = v_and_b32_lit %input, 3212836864
+  %53 = v_cmp_gt_f32_src1_inline %input {rhs = "f32_n1_0"}
+  %54 = v_cmp_gt_f32_src0_inline %input {lhs = "f32_n1_0"}
+  %55 = v_cndmask_b32_src1_lit %52, %54, 3212836864
+  %56 = v_cndmask_b32 %55, %input, %53
+  %57 = v_cmp_neq_f32 %input, %input
+  %58 = v_cndmask_b32_src1_lit %56, %57, 3212836864
+  %59 = v_cmp_lt_f32_src1_inline %58 {rhs = "f32_0_0"}
+  %60 = v_cmp_lt_f32_src0_inline %58 {lhs = "f32_0_0"}
+  %61 = v_cndmask_b32_src1_inline %58, %60 {true_value = 0}
+  %62 = v_cndmask_b32 %61, %58, %59
+  %63 = v_cmp_neq_f32 %58, %58
+  %exponent = v_cndmask_b32_src1_inline %62, %63 {true_value = 0}
+  %65 = v_log_f32 %base
+  %66 = v_mul_f32 %65, %exponent
+  %power = v_exp_f32 %66
   return %power
 }
 

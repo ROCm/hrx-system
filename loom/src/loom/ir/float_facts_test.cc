@@ -1842,6 +1842,71 @@ TEST(FloatFacts, MinnumSkipsOneNanAndCanonicalizesTwo) {
   EXPECT_TRUE(loom_value_facts_is_exact(two_nans));
 }
 
+TEST(FloatFacts, ExtremaSelectBothIntervalEndpoints) {
+  for (auto type :
+       {LOOM_SCALAR_TYPE_F8E4M3, LOOM_SCALAR_TYPE_F8E5M2, LOOM_SCALAR_TYPE_F16,
+        LOOM_SCALAR_TYPE_BF16, LOOM_SCALAR_TYPE_F32, LOOM_SCALAR_TYPE_F64}) {
+    auto lhs = loom_value_facts_make_float_range(type, -4.0, 2.0);
+    auto rhs = loom_value_facts_make_float_range(type, -1.0, 3.0);
+    auto unknown = loom_value_facts_unknown();
+    loom_value_facts_mark_lane_varying(&lhs);
+    for (auto kind : {LOOM_FLOAT_MINMAX_MINIMUM, LOOM_FLOAT_MINMAX_MAXIMUM,
+                      LOOM_FLOAT_MINMAX_MINNUM, LOOM_FLOAT_MINMAX_MAXNUM}) {
+      const bool minimum =
+          kind == LOOM_FLOAT_MINMAX_MINIMUM || kind == LOOM_FLOAT_MINMAX_MINNUM;
+      loom_value_facts_t result;
+      loom_value_facts_eval_float_minmax(type, kind, &lhs, &rhs, &result);
+      ExpectFloatRange(type, result, minimum ? -4.0 : -1.0,
+                       minimum ? 2.0 : 3.0);
+      EXPECT_TRUE(loom_value_facts_is_lane_varying(result));
+      loom_value_facts_eval_float_minmax(type, kind, &unknown, &rhs, &result);
+      EXPECT_EQ(
+          loom_value_facts_is_not_nan(result),
+          kind == LOOM_FLOAT_MINMAX_MINNUM || kind == LOOM_FLOAT_MINMAX_MAXNUM);
+      EXPECT_FALSE(loom_value_facts_is_finite(result));
+    }
+  }
+}
+
+TEST(FloatFacts, ClampBoundsRespectNanPolicyAndZeroSigns) {
+  const auto type = LOOM_SCALAR_TYPE_F32;
+  const auto lower = loom_value_facts_make_float_range(type, -3.0, -2.0);
+  const auto upper = loom_value_facts_make_float_range(type, 2.0, 3.0);
+  const auto inside = loom_value_facts_make_float_range(type, -1.0, 1.0);
+  const auto zero = loom_value_facts_exact_float(type, 0.0);
+  auto unknown = loom_value_facts_unknown();
+  auto numeric = unknown;
+  loom_value_facts_assume_float_class(&numeric, true, false);
+  for (auto kind : {LOOM_FLOAT_CLAMP_ORDERED, LOOM_FLOAT_CLAMP_NUMBER,
+                    LOOM_FLOAT_CLAMP_IEEE}) {
+    loom_value_facts_t result;
+    loom_value_facts_eval_float_clamp(type, kind, &unknown, &lower, &upper,
+                                      &result);
+    if (kind == LOOM_FLOAT_CLAMP_NUMBER) {
+      ExpectFloatRange(type, result, -3.0, 3.0);
+    } else {
+      EXPECT_FALSE(loom_value_facts_is_not_nan(result));
+      EXPECT_FALSE(loom_value_facts_is_finite(result));
+    }
+    loom_value_facts_eval_float_clamp(type, kind, &numeric, &lower, &upper,
+                                      &result);
+    ExpectFloatRange(type, result, -3.0, 3.0);
+    loom_value_facts_eval_float_clamp(type, kind, &inside, &lower, &upper,
+                                      &result);
+    ExpectFloatRange(type, result, -1.0, 1.0);
+    loom_value_facts_eval_float_clamp(type, kind, &numeric, &upper, &lower,
+                                      &result);
+    ExpectFloatRange(type, result, -3.0, -2.0);
+  }
+  // Strict comparisons preserve the input's sign when it compares equal to
+  // either bound, even when both bounds are positive zero.
+  loom_value_facts_t result;
+  loom_value_facts_eval_float_clamp(type, LOOM_FLOAT_CLAMP_ORDERED, &numeric,
+                                    &zero, &zero, &result);
+  ExpectFloatRange(type, result, -0.0, 0.0);
+  EXPECT_FALSE(loom_value_facts_is_exact(result));
+}
+
 TEST(FloatFacts, ClampModesHaveDistinctNanSemantics) {
   loom_value_facts_t value =
       loom_value_facts_exact_float(LOOM_SCALAR_TYPE_F32, 2.0);
