@@ -434,6 +434,34 @@ buffer contents without rewriting the page. Separate pages can name different
 slices of the same allocations. A reservation can keep the addresses fixed
 while the owner replaces physical backing between uses.
 
+### Channels and descriptor pools
+
+Each channel starts a task by selecting a slot in its descriptor pool.
+In single-application mode the ordinary data channels share storage as
+follows. Slot numbers run from 0 to 15 in every pool.
+
+| Tile | MM2S senders | S2MM receivers | Descriptor ownership |
+| --- | --- | --- | --- |
+| Compute | 0 | 0–1 | All three channels share 16 slots. |
+| Memory | 0–9 | 0–7 | Each channel in each direction has 16 private slots, 288 in all. |
+| Shim | 0–3 | 0–1 | MM2S 0–1 and S2MM 0 share the lower 16 slots. MM2S 2–3 and S2MM 1 share the upper 16. |
+
+Two live descriptors need distinct slots when they share a pool. For
+example, shim MM2S 0 and MM2S 2 can both start at slot 0, which selects
+registers named `BD0` and `BD16`, respectively. Shim S2MM 1 also selects
+`BD16` with slot 0. To run it alongside MM2S 2 with a different descriptor,
+use another slot in the upper pool. The two control senders each have eight
+private slots and the trace receiver has four. These serve separate protocols.
+[Pool ownership][aie4-pools] [Shim task selector][aie4-shim-task]
+
+The stream switch selects a source port independently of the task's slot.
+On a memory tile, MM2S 0–3 connect directly to S2MM 0–3 and MM2S 5–8
+connect to S2MM 4–7, in order. MM2S 4 and 9 have no local DMA receiver.
+For example, to copy between two SRAM ranges using MM2S 5 and S2MM 4,
+program the receiver's switch port to select source **6**. Both channels
+can use slot 0. Their descriptors reside at different addresses.
+[Memory-tile circuits][aie4-memory-circuits] [Physical source ports][aie4-memory-ports]
+
 ### Binding the descriptors
 
 External descriptors contain a device-visible byte address including the
@@ -445,17 +473,33 @@ the address of the transfer destination.
 | --- | --- | --- |
 | Controller DMA to external memory | `UC_DMA_BD` sets the external bit in word 0 and places the remote address in words 2 and 3, low word first. | Byte address, transfer length in 32-bit words. |
 | Shim DMA to or from external memory | Word 0 bits 24–0 hold address bits 56–32. Word 1 bits 31–2 hold address bits 31–2. | Four-byte-aligned byte address, word 2 counts 32-bit words. |
+| Memory-tile DMA to or from SRAM | Word 0 bits 23–0 hold the address in the [owner's DMA window](programs.md#placement-and-addresses). Word 1 bits 22–0 hold the length. | Both fields count 32-bit words. |
 | Compute DMA to or from local SRAM | Word 0 bits 30–16 hold the local address and bits 14–0 hold the length. | Both fields count 32-bit words. |
 
 For a shim relocation, preserve word 0 bits 31–25 (`AxUSER` and `KeyIdx`).
-The ordinary shim BD has nine words at tile offset `0x18000 + 0x30 * id`.
-The compute BD has six at `0xac000 + 0x20 * id`. A register write by
-`UC_DMA_WRITE_DES_SYNC` can install either BD from inline controller data.
-In that case the controller BD addresses the array registers, and the bytes
-being copied contain the independently encoded payload address.
 [Controller DMA encoding][aie4-uc-bd] [Shim fields][aie4-shim-fields]
-[Descriptor sizes][aie4-bd-sizes] [Descriptor layout and channel counts][aie4-dma-tables]
+[Memory-tile fields][aie4-memory-fields]
 [Compute BD encoding][aie4-compute-bd]
+
+To install a descriptor, add `pool_base + slot * stride` to the tile's
+register address. In the table, `c` is the channel number in its direction.
+
+| Pool | Tile-relative base in bytes | Slot stride in bytes | Words to write |
+| --- | --- | --- | --- |
+| Compute | `0xac000` | `0x20` | 6 |
+| Memory, MM2S 0–4 | `0x8c00 + 0x300 * c` | `0x30` | 11 |
+| Memory, MM2S 5–9 | `0x48c00 + 0x300 * (c - 5)` | `0x30` | 11 |
+| Memory, S2MM 0–3 | `0x8000 + 0x300 * c` | `0x30` | 11 |
+| Memory, S2MM 4–7 | `0x48000 + 0x300 * (c - 4)` | `0x30` | 11 |
+| Shim, lower | `0x18000` | `0x30` | 9 |
+| Shim, upper | `0x58000` | `0x30` | 9 |
+
+In the SRAM copy above, slot 0 of MM2S 5 starts at offset `0x48c00`
+and slot 0 of S2MM 4 at `0x48000`. A controller `UC_DMA_WRITE_DES_SYNC`
+can install each descriptor from inline data. The controller descriptor
+addresses the array registers. The words it copies encode the payload address.
+[Descriptor sizes][aie4-bd-sizes] [DMA register layout][aie4-dma-tables]
+[Upper shim bank][aie4-shim-upper]
 
 ### Streaming through one column
 
@@ -621,8 +665,14 @@ observer requirements separately.
 [aie2ps]: https://github.com/Xilinx/mlir-aie/blob/41fa359ea1f66f7e5c572f8d0cc8c7646262adf5/lib/Dialect/AIE/IR/AIETargetModel.cpp#L1623-L1645
 [aie4-uc-bd]: https://github.com/Xilinx/aiebu/blob/fe64b9dcc9cdfc7599ad400410cd467dd2ce8129/src/python/aiebu/ctrlcode/ops/serializer/ucDmaOp_serializer.py#L16-L45
 [aie4-shim-fields]: https://github.com/Xilinx/aie-regdb/blob/3faba137f02db4dd3f64331e3a74a9b5584df8b7/globalparams/xaie4gbl_params.h#L92966-L93015
+[aie4-shim-upper]: https://github.com/Xilinx/aie-regdb/blob/3faba137f02db4dd3f64331e3a74a9b5584df8b7/globalparams/xaie4gbl_params.h#L97896
+[aie4-shim-task]: https://github.com/Xilinx/aie-regdb/blob/3faba137f02db4dd3f64331e3a74a9b5584df8b7/globalparams/xaie4gbl_params.h#L101604-L101607
+[aie4-memory-fields]: https://github.com/Xilinx/aie-regdb/blob/3faba137f02db4dd3f64331e3a74a9b5584df8b7/globalparams/xaie4gbl_params.h#L36210-L36229
+[aie4-pools]: https://github.com/Xilinx/mlir-aie/blob/0b57a9b5050108637e3e94e7b239968707ae26ab/include/aie/Dialect/AIE/IR/AIETargetModel.h#L1627-L1657
+[aie4-memory-circuits]: https://github.com/Xilinx/aie-codegen/blob/3be6b59c8d89b9b82cf3289f4097dfdcd1a43edf/src/stream_switch/xaie_ss_aie4.c#L209-L222
+[aie4-memory-ports]: https://github.com/Xilinx/aie-codegen/blob/3be6b59c8d89b9b82cf3289f4097dfdcd1a43edf/src/global/xaie4gbl_reginit.c#L2846-L2902
 [aie4-bd-sizes]: https://github.com/Xilinx/aie-codegen/blob/3be6b59c8d89b9b82cf3289f4097dfdcd1a43edf/src/dma/xaie_dma_aie4.c#L36-L38
-[aie4-dma-tables]: https://github.com/Xilinx/aie-codegen/blob/3be6b59c8d89b9b82cf3289f4097dfdcd1a43edf/src/global/xaie4gbl_reginit.c#L671-L989
+[aie4-dma-tables]: https://github.com/Xilinx/aie-codegen/blob/3be6b59c8d89b9b82cf3289f4097dfdcd1a43edf/src/global/xaie4gbl_reginit.c#L371-L989
 [aie4-compute-bd]: https://github.com/Xilinx/aie-codegen/blob/3be6b59c8d89b9b82cf3289f4097dfdcd1a43edf/src/dma/xaie_dma_aie4.c#L1275-L1311
 [aie4-ports]: https://github.com/Xilinx/aie-codegen/blob/3be6b59c8d89b9b82cf3289f4097dfdcd1a43edf/src/global/xaie4gbl_reginit.c#L1104-L1724
 [aie4-port-index]: https://github.com/Xilinx/aie-codegen/blob/3be6b59c8d89b9b82cf3289f4097dfdcd1a43edf/src/stream_switch/xaie_ss.c#L227-L304
