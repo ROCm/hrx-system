@@ -417,8 +417,15 @@ error followed by `[DONE]` after streaming has begun. This is distinct from
 `OUT_OF_RANGE`, or `UNAVAILABLE`. Admission and checkpoint failures distinguish
 temporary unavailability (503) from internal failure (500).
 Broken model framing, including an unterminated XML parameter at EOS, is a
-translation error; its diagnostic identifies the call ordinal and byte offset.
-A failed tool-call list publishes no partial structured calls.
+translation error. The generic host identifies the source root and the absolute
+start of the response suffix passed to `parse_tools`; that suffix start is not
+the offending byte. Once `parse_tools` has returned records, host validation and
+`render_tool` failures identify the zero-based call ordinal. A source parser
+such as the optional native XML codec can provide an exact call ordinal and
+inner byte offset because it owns the grammar cursor. Other source programs
+must provide their own exact parser coordinates rather than relying on the host
+to reconstruct them. A failed tool-call list publishes no partial structured
+calls.
 Earlier successful tool results remain the client's conversation history;
 resuming an unfinished turn preserves those results and any created artifacts
 rather than repeating their side effects. The server does not automatically

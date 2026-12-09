@@ -288,6 +288,31 @@ typedef struct loom_serve_text_chat_scratch_t {
   iree_string_builder_t arguments;
 } loom_serve_text_chat_scratch_t;
 
+// Owner of a failed generated-response translation step. Coordinates are
+// meaningful only for the stages that name them and never reference response
+// bytes. This record is safe to retain after the source status is consumed.
+typedef enum loom_serve_text_chat_completion_failure_stage_e {
+  LOOM_SERVE_TEXT_CHAT_COMPLETION_FAILURE_NONE = 0,
+  LOOM_SERVE_TEXT_CHAT_COMPLETION_FAILURE_OUTPUT_NEXT,
+  LOOM_SERVE_TEXT_CHAT_COMPLETION_FAILURE_PARSE_TOOLS,
+  LOOM_SERVE_TEXT_CHAT_COMPLETION_FAILURE_TOOL_RECORDS,
+  LOOM_SERVE_TEXT_CHAT_COMPLETION_FAILURE_TOOL_RECORD,
+  LOOM_SERVE_TEXT_CHAT_COMPLETION_FAILURE_RENDER_TOOL,
+  LOOM_SERVE_TEXT_CHAT_COMPLETION_FAILURE_COMPLETE_TEXT,
+  LOOM_SERVE_TEXT_CHAT_COMPLETION_FAILURE_MEDIA_IDENTITY,
+} loom_serve_text_chat_completion_failure_stage_t;
+
+typedef struct loom_serve_text_chat_completion_failure_t {
+  // Native failure code, independent of the source-authored status message.
+  iree_status_code_t code;
+  // Translation owner that produced or received the failure.
+  loom_serve_text_chat_completion_failure_stage_t stage;
+  // Absolute beginning of the suffix passed to parse_tools.
+  iree_host_size_t response_offset;
+  // Zero-based returned call ordinal for record-local failures.
+  iree_host_size_t call_ordinal;
+} loom_serve_text_chat_completion_failure_t;
+
 // Initializes empty builders; backing grows lazily and is reused by completion.
 void loom_serve_text_chat_scratch_initialize(
     iree_allocator_t host_allocator,
@@ -307,9 +332,10 @@ void loom_serve_text_chat_scratch_deinitialize(
 // reusability.
 //
 // Replaces completion only on success, releasing its prior storage. Failure
-// leaves completion unchanged and tool_calls empty. The checkpoint validates
-// subsequent client history; it does not replace original generated tokens in
-// device state.
+// leaves completion unchanged and tool_calls empty. out_failure receives the
+// content-free owning stage and only coordinates available at that boundary;
+// it is empty on success. The checkpoint validates subsequent client history;
+// it does not replace original generated tokens in device state.
 //
 // scratch_allocator owns call-local argument wrappers only. Retained history
 // uses the request's host allocator, independent of temporary formatting work.
@@ -318,7 +344,8 @@ iree_status_t loom_serve_text_chat_complete(
     loom_serve_text_chat_t* chat, iree_string_view_t response, bool truncated,
     uint64_t request_id, loom_serve_text_tool_calls_t* tool_calls,
     loom_serve_text_chat_scratch_t* scratch, iree_allocator_t scratch_allocator,
-    loom_serve_text_chat_completion_t* completion);
+    loom_serve_text_chat_completion_t* inout_completion,
+    loom_serve_text_chat_completion_failure_t* out_failure);
 
 // Completed model work and host-observed request intervals. Durations exclude
 // transport publication and are copied through every service consumer. Partial
