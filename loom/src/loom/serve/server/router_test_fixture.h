@@ -464,6 +464,15 @@ struct loom_serve_test_model_service_t {
 
 class HttpRouterTest : public ::testing::TestWithParam<int> {
  protected:
+  // Creates the primary model tokenizer used by router admissions.
+  virtual iree_status_t CreatePrimaryTokenizer(
+      iree_tokenizer_t** out_tokenizer) {
+    return iree_tokenizer_from_huggingface_json(
+        IREE_SV(R"({"model":{"type":"BPE","vocab":{"a":0,"b":1},
+                              "merges":[]},"decoder":{"type":"ByteFallback"}})"),
+        iree_allocator_system(), out_tokenizer);
+  }
+
   void SetUp() override {
     IREE_ASSERT_OK(iree_async_proactor_pool_create(
         1, nullptr, iree_async_proactor_pool_options_default(),
@@ -488,10 +497,7 @@ class HttpRouterTest : public ::testing::TestWithParam<int> {
     listener_options.address = IREE_SV("127.0.0.1:0");
     IREE_ASSERT_OK(loom_serve_http_listener_allocate(
         server_, &listener_options, iree_allocator_system(), &listener_));
-    IREE_ASSERT_OK(iree_tokenizer_from_huggingface_json(
-        IREE_SV(R"({"model":{"type":"BPE","vocab":{"a":0,"b":1},
-                              "merges":[]},"decoder":{"type":"ByteFallback"}})"),
-        iree_allocator_system(), &tokenizer_a_));
+    IREE_ASSERT_OK(CreatePrimaryTokenizer(&tokenizer_a_));
     iree_tokenizer_builder_t builder;
     iree_tokenizer_builder_initialize(iree_allocator_system(), &builder);
     iree_status_t tokenizer_status = iree_tokenizer_parse_huggingface_json(

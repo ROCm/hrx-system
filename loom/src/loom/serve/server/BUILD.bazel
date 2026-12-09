@@ -286,6 +286,7 @@ ROUTER_TEST_DEPS = [
     "//runtime/src/iree/testing:gtest",
     "//runtime/src/iree/testing:gtest_main",
     "//runtime/src/iree/tokenizer",
+    "//runtime/src/iree/tokenizer:model",
     "//runtime/src/iree/tokenizer/format/huggingface:tokenizer_json",
 ]
 

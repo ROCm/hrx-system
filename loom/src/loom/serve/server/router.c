@@ -40,10 +40,10 @@ typedef struct loom_serve_router_tokenization_t {
   const iree_tokenizer_t* tokenizer;
   // Selected service whose tokenizer remains borrowed through task release.
   iree_host_size_t service_index;
-  // Claim keeping the request JSON alive while CPU work uses its views.
+  // Owner-only response claim; peer loss may retire it before CPU release.
   loom_serve_http_connection_t* connection;
-  // Borrowed immutable request, live until the owner sends or aborts.
-  const loom_serve_http_request_t* request;
+  // Route and request body independent of parser-owned request metadata.
+  loom_serve_http_tokenization_input_t input;
   // Completed HTTP bytes copied by transport before this job is freed.
   iree_string_builder_t output;
   // Allocator owning this job and independent tokenizer scratch.
@@ -129,7 +129,7 @@ typedef struct loom_serve_router_t {
   } logs;
   // Routing response scratch, used only by the exclusive turn owner.
   iree_string_builder_t output;
-  // Accepted utility jobs, each holding one transport claim until CPU release.
+  // Accepted utilities; input and response ownership may retire independently.
   loom_serve_router_tokenization_t* tokenizations;
 } loom_serve_router_t;
 
@@ -155,8 +155,7 @@ static iree_status_t loom_serve_router_tokenization_run(
     iree_task_process_drain_result_t* result) {
   loom_serve_router_tokenization_t* job = process->user_data;
   IREE_TRACE_ZONE_BEGIN(z0);
-  IREE_TRACE_ZONE_APPEND_TEXT(z0, job->request->path.data,
-                              job->request->path.size);
+  IREE_TRACE_ZONE_APPEND_VALUE_I64(z0, job->input.operation);
   IREE_TRACE_ZONE_APPEND_VALUE_I64(z0, job->service_index);
   result->did_work = true;
   result->completed = true;
@@ -165,15 +164,8 @@ static iree_status_t loom_serve_router_tokenization_run(
               &job->output,
               "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
               "Connection: close\r\n\r\n"));
-  if (iree_string_view_equal(job->request->path, IREE_SV("/tokenize"))) {
-    const iree_status_t status = loom_serve_http_tokenize(
-        job->tokenizer, loom_serve_http_request_body_text(job->request),
-        &job->output, job->host_allocator);
-    IREE_RETURN_AND_END_ZONE(z0, status);
-  }
-  const iree_status_t status = loom_serve_http_detokenize(
-      job->tokenizer, loom_serve_http_request_body_text(job->request),
-      &job->output, job->host_allocator);
+  const iree_status_t status = loom_serve_http_tokenization_execute(
+      &job->input, job->tokenizer, &job->output, job->host_allocator);
   IREE_RETURN_AND_END_ZONE(z0, status);
 }
 
@@ -197,7 +189,8 @@ static void loom_serve_router_tokenization_released(
 static iree_status_t loom_serve_router_tokenization_accept(
     loom_serve_router_t* router, iree_host_size_t service_index,
     loom_serve_http_connection_t* connection,
-    const loom_serve_http_request_t* request) {
+    const loom_serve_http_request_t* request,
+    loom_serve_http_tokenization_operation_t operation) {
   const iree_tokenizer_t* tokenizer =
       loom_serve_router_model_at(router, service_index)->service.tokenizer;
   if (!tokenizer) {
@@ -217,7 +210,8 @@ static iree_status_t loom_serve_router_tokenization_accept(
   job->tokenizer = tokenizer;
   job->service_index = service_index;
   job->connection = connection;
-  job->request = request;
+  loom_serve_http_tokenization_input_initialize(request, operation,
+                                                &job->input);
   job->observer =
       (loom_runtime_wake_callback_t){loom_serve_router_wake, router};
   iree_slim_mutex_initialize(&job->mutex);
@@ -239,6 +233,11 @@ static void loom_serve_router_tokenizations_collect(loom_serve_router_t* router,
   loom_serve_router_tokenization_t** link = &router->tokenizations;
   while (*link) {
     loom_serve_router_tokenization_t* job = *link;
+    if (job->connection && loom_serve_http_connection_failed(job->connection)) {
+      loom_serve_http_connection_abort(job->connection);
+      job->connection = NULL;
+      *out_progress = true;
+    }
     iree_slim_mutex_lock(&job->mutex);
     const bool released = job->released;
     iree_slim_mutex_unlock(&job->mutex);
@@ -262,7 +261,9 @@ static void loom_serve_router_tokenizations_collect(loom_serve_router_t* router,
         message = IREE_SV("tokenization failed");
       }
       iree_status_t response_status = iree_ok_status();
-      if (cancelled) {
+      if (!job->connection) {
+        response_status = iree_ok_status();
+      } else if (cancelled) {
         loom_serve_http_connection_abort(job->connection);
       } else {
         response_status =
@@ -280,6 +281,8 @@ static void loom_serve_router_tokenizations_collect(loom_serve_router_t* router,
       loom_serve_http_server_record_error(router->server, status);
       iree_status_free(status);
       status = response_status;
+    } else if (!job->connection) {
+      status = iree_ok_status();
     } else if (cancelled) {
       loom_serve_http_connection_abort(job->connection);
     } else {
@@ -290,6 +293,7 @@ static void loom_serve_router_tokenizations_collect(loom_serve_router_t* router,
         iree_status_join(router->driver.runtime.status, status);
     router->driver.runtime.stopping |=
         !iree_status_is_ok(router->driver.runtime.status);
+    loom_serve_http_tokenization_input_deinitialize(&job->input);
     iree_string_builder_deinitialize(&job->output);
     iree_slim_mutex_deinitialize(&job->mutex);
     iree_allocator_free_aligned(router->host_allocator, job);
@@ -1026,10 +1030,17 @@ static iree_status_t loom_serve_router_admit(
     loom_serve_router_t* router, iree_host_size_t service_index,
     loom_serve_http_connection_t* connection,
     const loom_serve_http_request_t* request) {
-  if (iree_string_view_equal(request->method, IREE_SV("POST")) &&
-      loom_serve_router_is_tokenization(request->path)) {
-    return loom_serve_router_tokenization_accept(router, service_index,
-                                                 connection, request);
+  if (iree_string_view_equal(request->method, IREE_SV("POST"))) {
+    if (iree_string_view_equal(request->path, IREE_SV("/tokenize"))) {
+      return loom_serve_router_tokenization_accept(
+          router, service_index, connection, request,
+          LOOM_SERVE_HTTP_TOKENIZATION_ENCODE);
+    }
+    if (iree_string_view_equal(request->path, IREE_SV("/detokenize"))) {
+      return loom_serve_router_tokenization_accept(
+          router, service_index, connection, request,
+          LOOM_SERVE_HTTP_TOKENIZATION_DECODE);
+    }
   }
   const loom_serve_service_t* service =
       &loom_serve_router_model_at(router, service_index)->service;
