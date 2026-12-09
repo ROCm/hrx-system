@@ -43,7 +43,9 @@ def test_address_add_forms_write_rematerializable_indices_without_carry() -> Non
         descriptor = descriptors[key]
         specification = specifications[key]
         assert specification.form_name == form
-        assert specification.itinerary == f"II_{form}_eDJ"
+        assert any(
+            "DJ_WM_PORT" in stage.resources for stage in specification.itinerary.stages
+        )
         assert [
             (operand.field_name, operand.reg_alts[0].reg_class)
             for operand in descriptor.operands

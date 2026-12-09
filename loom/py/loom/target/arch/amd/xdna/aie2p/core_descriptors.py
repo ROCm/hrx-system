@@ -832,30 +832,6 @@ def _register_packing_resources() -> tuple[RegisterPackingResource, ...]:
     )
 
 
-_ITINERARIES = {
-    NO_ITINERARY.name: NO_ITINERARY,
-    **{itinerary.name: itinerary for itinerary in CORE_SCHEDULE_TABLE.itineraries},
-}
-
-
-def _itinerary(spec: descriptor_specs._DescriptorSpec) -> Itinerary:
-    form = descriptor_specs._MACHINE_FORMS[spec.form_name]
-    itinerary = _ITINERARIES[spec.itinerary]
-    expected_count = (
-        len(form.outputs)
-        + len(form.inputs)
-        + len(form.implicit_defs)
-        + len(form.implicit_uses)
-    )
-    if len(itinerary.operand_cycles) != expected_count:
-        raise ValueError(
-            f"{spec.form_name}: itinerary {spec.itinerary} has "
-            f"{len(itinerary.operand_cycles)} operand cycles for "
-            f"{expected_count} machine operands"
-        )
-    return itinerary
-
-
 def _operand_ordinal(form: MachineForm, operand: MachineOperand) -> int:
     return (*form.outputs, *form.inputs).index(operand)
 
@@ -874,7 +850,7 @@ def _register_timing_event(
     operand_ordinal: int,
     access: str,
 ) -> str:
-    itinerary = _itinerary(spec)
+    itinerary = spec.itinerary
     cycle = itinerary.operand_cycles[operand_ordinal]
     bypass = bypass_class(itinerary, operand_ordinal)
     return _register_event_name(access, cycle, bypass)
@@ -886,7 +862,7 @@ def _operand_stages(
 ) -> tuple[int, int]:
     form = descriptor_specs._MACHINE_FORMS[spec.form_name]
     operand_ordinal = _operand_ordinal(form, operand)
-    cycle = _itinerary(spec).operand_cycles[operand_ordinal]
+    cycle = spec.itinerary.operand_cycles[operand_ordinal]
     return (0, cycle) if operand_ordinal < len(form.outputs) else (cycle, 0)
 
 
@@ -910,7 +886,7 @@ def _implicit_operand_stage(
             + len(form.implicit_defs)
             + form.implicit_uses.index(register_name)
         )
-    cycle = _itinerary(spec).operand_cycles[ordinal]
+    cycle = spec.itinerary.operand_cycles[ordinal]
     return (0, cycle) if is_definition else (cycle, 0)
 
 
@@ -1244,11 +1220,11 @@ def _memory_event_name(access: str, memory: MemoryCycles) -> str:
 
 
 def _memory_timing_event(spec: descriptor_specs._DescriptorSpec, access: str) -> str:
-    memory = _itinerary(spec).memory
+    memory = spec.itinerary.memory
     if memory is None:
         raise ValueError(
             f"{spec.form_name}: memory operation uses non-memory itinerary "
-            f"{spec.itinerary}"
+            f"{spec.itinerary.name}"
         )
     return _memory_event_name(access, memory)
 
@@ -1262,7 +1238,7 @@ def _lock_issue_separation() -> int:
             continue
         lock_form_count += 1
         lock_uses = tuple(
-            use for use in pipeline_uses(_itinerary(spec)) if "LCKREQ" in use.resources
+            use for use in pipeline_uses(spec.itinerary) if "LCKREQ" in use.resources
         )
         if len(lock_uses) != 1:
             raise ValueError(
@@ -1460,13 +1436,6 @@ def _instruction_classes(
 
 def _descriptor(spec: descriptor_specs._DescriptorSpec) -> Descriptor:
     form = descriptor_specs._MACHINE_FORMS[spec.form_name]
-    if spec.form_name != form.name:
-        raise ValueError(f"descriptor spec selected the wrong machine form {form.name}")
-    if spec.itinerary != form.itinerary and not spec.storage_overrides:
-        raise ValueError(
-            f"{form.name}: itinerary override {spec.itinerary} requires a storage "
-            "specialization"
-        )
     if len(set(spec.implicit_outputs)) != len(spec.implicit_outputs):
         raise ValueError(f"{form.name}: implicit output names must be unique")
     machine_output_names = {operand.name for operand in form.outputs}
@@ -1629,7 +1598,7 @@ def _descriptor(spec: descriptor_specs._DescriptorSpec) -> Descriptor:
         encoding_field_values=_fixed_operand_encoding_field_values(
             spec, (*implicit_outputs, *implicit_inputs)
         ),
-        schedule_class=_SCHEDULE_CLASS_NAMES[(spec.form_name, spec.itinerary)],
+        schedule_class=_SCHEDULE_CLASS_NAMES[(spec.form_name, spec.itinerary.name)],
         schedule_alternatives=spec.schedule_alternatives,
         op_kind=spec.op_kind,
         asm_forms=(
@@ -1818,7 +1787,7 @@ _STICKY_UPDATE_ENDPOINTS = tuple(
             )
             for spec in descriptor_specs._DESCRIPTOR_SPECS
             for form in (descriptor_specs._MACHINE_FORMS[spec.form_name],)
-            for itinerary in (_itinerary(spec),)
+            for itinerary in (spec.itinerary,)
             for implicit_index, register_name in enumerate(form.implicit_defs)
             if register_name in _STICKY_STATUS_REGISTERS
             for operand_ordinal in (
@@ -1833,7 +1802,7 @@ _MEMORY_ENDPOINTS = tuple(
         {
             memory
             for spec in descriptor_specs._DESCRIPTOR_SPECS
-            if (memory := _itinerary(spec).memory) is not None
+            if (memory := spec.itinerary.memory) is not None
         },
         key=lambda memory: memory.cycles,
     )
@@ -2107,10 +2076,10 @@ def _schedule_flags(form: MachineForm) -> tuple[ScheduleClassFlag, ...]:
 
 
 def _schedule_issue_uses(
-    spec: descriptor_specs._DescriptorSpec,
+    form_name: str,
     itinerary: Itinerary,
 ) -> tuple[IssueUse, ...]:
-    slot = _INSTRUCTION_ENCODINGS[spec.form_name].slot
+    slot = _INSTRUCTION_ENCODINGS[form_name].slot
     result = [
         IssueUse(_slot_resource_name(slot), 1, 1),
         *(
@@ -2143,7 +2112,7 @@ def _schedule_issue_uses(
 
 def _schedule_class(spec: descriptor_specs._DescriptorSpec) -> ScheduleClass:
     form = descriptor_specs._MACHINE_FORMS[spec.form_name]
-    itinerary = _itinerary(spec)
+    itinerary = spec.itinerary
     has_memory_effect = has_property(form, "mayLoad") or has_property(form, "mayStore")
     if has_memory_effect != (itinerary.memory is not None):
         raise ValueError(
@@ -2168,7 +2137,7 @@ def _schedule_class(spec: descriptor_specs._DescriptorSpec) -> ScheduleClass:
             *qualifiers,
         )
     )
-    issue_uses = _schedule_issue_uses(spec, itinerary)
+    issue_uses = _schedule_issue_uses(form.name, itinerary)
     overall_cycles = [
         1,
         *itinerary.operand_cycles,
@@ -2200,14 +2169,12 @@ _NON_SCALAR_NATIVE_MOVE_SCHEDULE_SPECS = (
         "VMOV_alu_mv_mv_cm",
         f"{descriptor_specs._TARGET_KEY}.native-move.accumulator1024",
         "register.move.native.accumulator1024",
-        "II_VMOV_alu_mv_mv_cm",
         storage_overrides=(("dst", "eCML"), ("src", "eCML")),
     ),
     descriptor_specs._DescriptorSpec(
         "VMOV_alu_mv_mv_x",
         f"{descriptor_specs._TARGET_KEY}.native-move.fifo512",
         "register.move.native.fifo512",
-        "II_VMOV_alu_mv_mv_x_eLdFifoLReg_eLdFifoLReg",
         storage_overrides=(
             ("dst", "eLdFifoLReg"),
             ("src", "eLdFifoLReg"),
@@ -2224,24 +2191,12 @@ def _schedule_classes() -> tuple[
     classes = {}
     for spec in descriptor_specs._DESCRIPTOR_SPECS:
         schedule_class = _schedule_class(spec)
-        key = (spec.form_name, spec.itinerary)
+        key = (spec.form_name, spec.itinerary.name)
         names[key] = schedule_class.name
         previous = classes.setdefault(schedule_class.name, schedule_class)
         if previous != schedule_class:
             raise ValueError(f"{schedule_class.name}: schedule-class name collision")
     return names, tuple(classes[name] for name in sorted(classes))
-
-
-def _scalar_move_schedule_class(itinerary_name: str) -> ScheduleClass:
-    return _schedule_class(
-        descriptor_specs._DescriptorSpec(
-            "MOV_alu_mv_mv_mv_scl",
-            f"{descriptor_specs._TARGET_KEY}.native-move.scalar",
-            "register.move.native.scalar",
-            itinerary_name,
-            storage_overrides=(("dst", "eR"), ("src", "eR")),
-        )
-    )
 
 
 def _intersect_issue_uses(
@@ -2295,10 +2250,10 @@ def _native_move_schedule_classes(
 
     specialized_rows = tuple(
         tuple(
-            Counter(_scalar_move_schedule_class(itinerary).issue_uses)
+            Counter(_schedule_issue_uses("MOV_alu_mv_mv_mv_scl", itinerary))
             for itinerary in row[:-1]
         )
-        for row in SCALAR_MOVE_TOPOLOGY.itinerary_names
+        for row in SCALAR_MOVE_TOPOLOGY.itineraries
     )
     common_uses = _intersect_issue_uses(
         tuple(uses for row in specialized_rows for uses in row)
@@ -2354,10 +2309,10 @@ def _native_move_schedule_classes(
                 )
                 for source in sources
             ),
-            (schedule_class_names[("MOV_alu_mv_mv_mv_scl", itineraries[-1])],),
+            (schedule_class_names[("MOV_alu_mv_mv_mv_scl", itineraries[-1].name)],),
         )
         for itineraries, destination in zip(
-            SCALAR_MOVE_TOPOLOGY.itinerary_names, destinations, strict=True
+            SCALAR_MOVE_TOPOLOGY.itineraries, destinations, strict=True
         )
     )
 

@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from itertools import product
 
 import pytest
 
@@ -16,9 +17,11 @@ from loom.target.arch.amd.xdna.aie.schedule import (
     MemoryCycles,
     PipelineStage,
     PipelineStageKind,
+    RegisterPartition,
     ScheduleTable,
     bypass_class,
     dependency_separation,
+    factor_register_schedule,
     memory_separation,
     pipeline_uses,
     validate_schedule_table,
@@ -110,6 +113,42 @@ def test_index_register_update_in_the_issue_cycle() -> None:
         validate_schedule_table(
             replace(table, itineraries=(replace(add, operand_cycles=(0, -1, 0)),))
         )
+
+
+def test_register_schedule_preserves_conditional_forwarding() -> None:
+    partitions = (
+        RegisterPartition(0, (("a",), ("b",), ("c",))),
+        RegisterPartition(2, (("x",), ("y",))),
+        RegisterPartition(3, (("p",), ("q",))),
+    )
+    # Only one destination/source combination changes the forwarding path.
+    # Operand 2 and the distinction between destinations a and c disappear.
+    rows = tuple(
+        _itinerary(
+            dst + modifier + src,
+            (2, 1, 1, 1),
+            ("MV_Bypass",) if (dst, src) == ("b", "q") else (),
+        )
+        for dst, modifier, src in product("abc", "xy", "pq")
+    )
+    schedule = factor_register_schedule(partitions, rows)
+    assert schedule.partitions == (
+        RegisterPartition(0, (("a", "c"), ("b",))),
+        RegisterPartition(3, (("p",), ("q",))),
+    )
+    consumer = _itinerary("read", (1,), ("MV_Bypass",))
+    assert tuple(
+        dependency_separation(row, 0, consumer, 0, DependencyKind.RAW)
+        for row in schedule.itineraries
+    ) == (2, 2, 2, 1)
+
+    # Narrowing the destination to the first bank gives a fixed schedule.
+    fixed = factor_register_schedule(partitions[1:], rows[:4])
+    assert not fixed.partitions
+    assert fixed.itineraries == (rows[0],)
+
+    with pytest.raises(ValueError, match="operand product"):
+        factor_register_schedule(partitions, rows[:-1])
 
 
 def test_validation_rejects_duplicate_itinerary_names() -> None:

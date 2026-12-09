@@ -23,7 +23,6 @@ INTEGER_EXTREMA_DESCRIPTOR_SPECS = (
             f"V{operation.upper()}_{comparison}_{width}_vaddSign{sign_bit}",
             f"{_TARGET_KEY}.{operation}.{signedness}.i{width}x{512 // width}",
             f"integer.{operation}.{signedness}.i{width}x{512 // width}",
-            f"II_V{operation.upper()}_{comparison}_{width}_vaddSign{sign_bit}",
             implicit_outputs=("cmp",),
             asm_mnemonic=(
                 f"{operation}.{'s' if signedness == 'signed' else 'u'}"
@@ -44,7 +43,6 @@ PREDICATE_DESCRIPTOR_SPECS = (
         "MOVXM",
         f"{_TARGET_KEY}.constant.i32.predicate.low32",
         "integer.const.i32.predicate.low32",
-        "II_MOVXM_eR",
         storage_overrides=(("dst", "eLPredicate"),),
         op_kind=DescriptorOpKind.CONST,
         asm_mnemonic="predicate.constant.low32",
@@ -55,7 +53,6 @@ PREDICATE_DESCRIPTOR_SPECS = (
         "MOVXM",
         f"{_TARGET_KEY}.predicate.complete.constant.high32",
         "integer.predicate.complete.constant.high32",
-        "II_MOVXM_eR",
         storage_overrides=(("dst", "eLPredicate"),),
         asm_mnemonic="predicate.complete.constant.high32",
         operand_register_parts=(("dst", _EL_HIGH32_PART),),
@@ -71,7 +68,6 @@ PREDICATE_DESCRIPTOR_SPECS = (
         "OR",
         f"{_TARGET_KEY}.predicate.copy.scalar.to.low32",
         "integer.predicate.copy.scalar.to.low32",
-        "II_OR",
         storage_overrides=(("d0", "eLPredicate"),),
         asm_mnemonic="predicate.copy.scalar.to.low32",
         operand_register_parts=(("d0", _EL_LOW32_PART),),
@@ -81,7 +77,6 @@ PREDICATE_DESCRIPTOR_SPECS = (
         "OR",
         f"{_TARGET_KEY}.predicate.copy.scalar.to.high32",
         "integer.predicate.copy.scalar.to.high32",
-        "II_OR",
         storage_overrides=(("d0", "eLPredicate"),),
         asm_mnemonic="predicate.copy.scalar.to.high32",
         operand_register_parts=(("d0", _EL_HIGH32_PART),),
@@ -94,7 +89,6 @@ PREDICATE_DESCRIPTOR_SPECS = (
             "AND",
             f"{_TARGET_KEY}.predicate.mask.{word}",
             f"integer.predicate.mask.{word}",
-            "II_AND",
             storage_overrides=(("s0", "eLPredicate"),),
             asm_mnemonic=f"predicate.mask.{word}",
             operand_register_parts=(("s0", register_part),),
@@ -112,7 +106,6 @@ PREDICATE_DESCRIPTOR_SPECS = (
             "AND",
             f"{_TARGET_KEY}.predicate.mask.{word}.to.low32",
             f"integer.predicate.mask.{word}",
-            "II_AND",
             storage_overrides=(
                 ("d0", "eLPredicate"),
                 ("s0", "eLPredicate"),
@@ -140,7 +133,6 @@ PREDICATE_DESCRIPTOR_SPECS = (
             "LSHL",
             f"{_TARGET_KEY}.predicate.shift.{word}",
             "integer.lshl.i32",
-            "II_LSHL",
             storage_overrides=(
                 ("d0", "eLPredicate"),
                 ("s0", "eLPredicate"),
@@ -168,7 +160,6 @@ PREDICATE_DESCRIPTOR_SPECS = (
             "LSHL",
             f"{_TARGET_KEY}.predicate.shift.{word}.to.high32",
             "integer.lshl.i32",
-            "II_LSHL",
             storage_overrides=(
                 ("d0", "eLPredicate"),
                 ("s0", "eLPredicate"),
@@ -195,7 +186,6 @@ PREDICATE_DESCRIPTOR_SPECS = (
         "OR",
         f"{_TARGET_KEY}.predicate.or.low32.to.high32",
         "integer.predicate.or.low32.to.high32",
-        "II_OR",
         storage_overrides=(
             ("d0", "eLPredicate"),
             ("s0", "eLPredicate"),
@@ -218,7 +208,6 @@ PREDICATE_DESCRIPTOR_SPECS = (
         "VEQZ_8",
         f"{_TARGET_KEY}.cmp.eqz.i8x64",
         "integer.cmp.eq.i8x64",
-        "II_VEQZ_8",
         storage_overrides=(("cmp", "eLPredicate"),),
         rematerializable=True,
     ),
@@ -227,7 +216,6 @@ PREDICATE_DESCRIPTOR_SPECS = (
             f"VEQZ_{width}",
             f"{_TARGET_KEY}.cmp.eqz.i{width}x{512 // width}.el.low32",
             f"integer.cmp.eq.i{width}x{512 // width}.low32",
-            f"II_VEQZ_{width}",
             storage_overrides=(("cmp", "eLPredicate"),),
             asm_mnemonic=f"veqz.{width}.el.low32",
             operand_register_parts=(("cmp", _EL_LOW32_PART),),
@@ -249,7 +237,6 @@ PREDICATE_DESCRIPTOR_SPECS = (
                 f"i{width}x{512 // width}"
                 f"{'.low32' if width != 8 else ''}"
             ),
-            f"II_V{relation.upper()}_{width}_vaddSign{sign_bit}",
             storage_overrides=(("cmp", "eLPredicate"),),
             asm_mnemonic=(
                 f"v{relation}.{'s' if signedness == 'signed' else 'u'}"
@@ -270,21 +257,18 @@ PREDICATE_DESCRIPTOR_SPECS = (
         "VSEL_8",
         f"{_TARGET_KEY}.select.i8x64",
         "integer.select.i8x64",
-        "II_VSEL_8",
         storage_overrides=(("sel", "eLPredicate"),),
     ),
     _DescriptorSpec(
         "VSEL_32",
         f"{_TARGET_KEY}.select.i32x16",
         "integer.select.i32x16",
-        "II_VSEL_32",
     ),
     *(
         _DescriptorSpec(
             f"VSEL_{width}",
             f"{_TARGET_KEY}.select.i{width}x{512 // width}.mask64",
             f"integer.select.i{width}x{512 // width}.mask64",
-            f"II_VSEL_{width}",
             storage_overrides=(("sel", "eLPredicate"),),
             asm_mnemonic=f"vsel.{width}.mask64",
             operand_register_parts=(("sel", _EL_LOW32_PART),),
@@ -297,7 +281,6 @@ PREDICATE_DESCRIPTOR_SPECS = (
             operation.upper(),
             f"{_TARGET_KEY}.predicate.{operation}.low32",
             f"integer.predicate.{operation}.low32",
-            f"II_{operation.upper()}",
             storage_overrides=(
                 ("d0", "eLPredicate"),
                 ("s0", "eLPredicate"),
@@ -322,7 +305,6 @@ PREDICATE_DESCRIPTOR_SPECS = (
             operation.upper(),
             f"{_TARGET_KEY}.predicate.{operation}.low32.rhs_tied",
             f"integer.predicate.{operation}.low32",
-            f"II_{operation.upper()}",
             storage_overrides=(
                 ("d0", "eLPredicate"),
                 ("s0", "eLPredicate"),
@@ -348,7 +330,6 @@ PREDICATE_DESCRIPTOR_SPECS = (
             operation.upper(),
             f"{_TARGET_KEY}.predicate.{operation}.high32",
             f"integer.predicate.{operation}.high32",
-            f"II_{operation.upper()}",
             storage_overrides=(
                 ("d0", "eLPredicate"),
                 ("s0", "eLPredicate"),
@@ -374,7 +355,6 @@ PREDICATE_DESCRIPTOR_SPECS = (
             operation.upper(),
             f"{_TARGET_KEY}.predicate.{operation}.high32.rhs_tied",
             f"integer.predicate.{operation}.high32",
-            f"II_{operation.upper()}",
             storage_overrides=(
                 ("d0", "eLPredicate"),
                 ("s0", "eLPredicate"),
@@ -399,7 +379,6 @@ PREDICATE_DESCRIPTOR_SPECS = (
         "MOVA",
         f"{_TARGET_KEY}.predicate.complete.zero.high32",
         "integer.predicate.complete.zero.high32",
-        "II_MOVA_eR",
         storage_overrides=(("dst", "eLPredicate"),),
         asm_mnemonic="predicate.complete.zero.high32",
         operand_register_parts=(("dst", _EL_HIGH32_PART),),
@@ -418,7 +397,6 @@ BF16_COMPARISON_DESCRIPTOR_SPECS = tuple(
         form,
         f"{_TARGET_KEY}.{semantic}.bf16x32.native",
         f"floating.{semantic}.bf16x32.native",
-        f"II_{form}",
     )
     for form, semantic in (
         ("VLT_bf16", "cmp.lt"),
@@ -437,7 +415,6 @@ INTEGER_COMPARISON_DESCRIPTOR_SPECS = (
             f"VEQZ_{width}",
             f"{_TARGET_KEY}.cmp.eqz.i{width}x{512 // width}.native",
             f"integer.cmp.eqz.i{width}x{512 // width}.native",
-            f"II_VEQZ_{width}",
             asm_mnemonic=f"veqz.{width}.native",
         )
         for width in (8, 16, 32)
@@ -447,7 +424,6 @@ INTEGER_COMPARISON_DESCRIPTOR_SPECS = (
             f"V{relation.upper()}_{width}_vaddSign{sign_bit}",
             f"{_TARGET_KEY}.cmp.{relation}.{signedness}.i{width}x{512 // width}.native",
             f"integer.cmp.{relation}.{signedness}.i{width}x{512 // width}.native",
-            f"II_V{relation.upper()}_{width}_vaddSign{sign_bit}",
             asm_mnemonic=f"v{relation}.{sign}{width}x{512 // width}.native",
         )
         for width in (8, 16, 32)
@@ -459,7 +435,6 @@ INTEGER_COMPARISON_DESCRIPTOR_SPECS = (
             f"VSEL_{width}",
             f"{_TARGET_KEY}.select.i{width}x{512 // width}.native",
             f"integer.select.i{width}x{512 // width}.native",
-            f"II_VSEL_{width}",
             asm_mnemonic=f"vsel.{width}.native",
         )
         for width in (8, 16)
@@ -475,7 +450,6 @@ INTEGER_COMPARISON_DESCRIPTOR_SPECS = (
                 f"integer.{operation}.{relation}.{signedness}."
                 f"i{width}x{512 // width}.native"
             ),
-            f"II_V{operation.upper()}_{relation.upper()}_{width}_vaddSign{sign_bit}",
             asm_mnemonic=f"v{operation}_{relation}.{sign}{width}x{512 // width}",
         )
         for width in (8, 16, 32)
@@ -494,7 +468,6 @@ INTEGER_COMPARISON_DESCRIPTOR_SPECS = (
             form.format(width=width),
             f"{_TARGET_KEY}.{operation}.{relation}.i{width}x{512 // width}.native",
             f"integer.{operation}.{relation}.i{width}x{512 // width}.native",
-            f"II_{form.format(width=width)}",
         )
         for width in (8, 16, 32)
         for form, operation, relation in (
