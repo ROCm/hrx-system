@@ -1427,6 +1427,126 @@ func.def public export("provider_identity") @identity(%x: i32) -> (i32) {
   loom_link_index_materialization_deinitialize(&materialization);
 }
 
+TEST_F(LinkIndexMaterializerTest,
+       PlainDeclarationDoesNotOwnResolvedRootSurface) {
+  loom_module_t* requester = Parse(IREE_SV(R"(
+func.decl pure @limits() -> (i32)
+
+func.def public @user() -> (i32) {
+  %count = func.call pure @limits() : () -> (i32)
+  func.return %count : i32
+}
+)"),
+                                   IREE_SV("requester.loom"));
+  loom_module_t* definition = Parse(IREE_SV(R"(
+func.def public pure @limits() -> (i32) {
+  %four = scalar.constant 4 : i32
+  func.return %four : i32
+}
+)"),
+                                    IREE_SV("definition.loom"));
+
+  for (bool definition_first : {false, true}) {
+    for (bool limits_first : {false, true}) {
+      SCOPED_TRACE(definition_first ? "definition-first" : "declaration-first");
+      SCOPED_TRACE(limits_first ? "limits-first" : "user-first");
+      IndexPtr index = CreateIndex();
+      iree_host_size_t requester_provider =
+          LOOM_LINK_MODULE_INDEX_INVALID_ORDINAL;
+      iree_host_size_t definition_provider =
+          LOOM_LINK_MODULE_INDEX_INVALID_ORDINAL;
+      if (definition_first) {
+        definition_provider =
+            AddMaterialized(index.get(), definition, IREE_SV("definition"),
+                            LOOM_LINK_PROVIDER_ROLE_INPUT);
+        requester_provider =
+            AddMaterialized(index.get(), requester, IREE_SV("requester"),
+                            LOOM_LINK_PROVIDER_ROLE_INPUT);
+      } else {
+        requester_provider =
+            AddMaterialized(index.get(), requester, IREE_SV("requester"),
+                            LOOM_LINK_PROVIDER_ROLE_INPUT);
+        definition_provider =
+            AddMaterialized(index.get(), definition, IREE_SV("definition"),
+                            LOOM_LINK_PROVIDER_ROLE_INPUT);
+      }
+
+      const iree_string_view_t limits_first_roots[] = {
+          IREE_SV("@limits"),
+          IREE_SV("@user"),
+      };
+      const iree_string_view_t user_first_roots[] = {
+          IREE_SV("@user"),
+          IREE_SV("@limits"),
+      };
+      const loom_link_plan_options_t options = {
+          .mode = LOOM_LINK_PLAN_LINK,
+          .root_symbols =
+              {
+                  .count = IREE_ARRAYSIZE(limits_first_roots),
+                  .values =
+                      limits_first ? limits_first_roots : user_first_roots,
+              },
+      };
+      loom_link_index_materialization_t materialization = {};
+      IREE_ASSERT_OK(
+          TryMaterializeWithOptions(index.get(), &options, &materialization));
+      Verify(materialization.product.module);
+
+      const loom_symbol_t* limits =
+          FindSymbol(materialization.product.module, IREE_SV("limits"));
+      const loom_symbol_t* user =
+          FindSymbol(materialization.product.module, IREE_SV("user"));
+      ASSERT_NE(limits, nullptr);
+      ASSERT_NE(user, nullptr);
+      EXPECT_TRUE(iree_all_bits_set(
+          limits->flags, LOOM_SYMBOL_FLAG_PUBLIC | LOOM_SYMBOL_FLAG_RETAIN));
+      EXPECT_TRUE(iree_all_bits_set(
+          user->flags, LOOM_SYMBOL_FLAG_PUBLIC | LOOM_SYMBOL_FLAG_RETAIN));
+      EXPECT_FALSE(loom_symbol_definition_is_declaration(limits->definition));
+
+      const loom_link_module_index_symbol_t* indexed_declaration =
+          FindIndexedProviderSymbol(index.get(), requester_provider,
+                                    IREE_SV("limits"));
+      const loom_link_module_index_symbol_t* indexed_definition =
+          FindIndexedProviderSymbol(index.get(), definition_provider,
+                                    IREE_SV("limits"));
+      ASSERT_NE(indexed_declaration, nullptr);
+      ASSERT_NE(indexed_definition, nullptr);
+      const loom_link_plan_symbol_t* planned_declaration = nullptr;
+      const loom_link_plan_symbol_t* planned_definition = nullptr;
+      for (iree_host_size_t i = 0;
+           i < loom_link_plan_symbol_count(materialization.plan); ++i) {
+        const loom_link_plan_symbol_t* planned_symbol =
+            loom_link_plan_symbol_at(materialization.plan, i);
+        if (planned_symbol->symbol_ordinal == indexed_declaration->ordinal) {
+          planned_declaration = planned_symbol;
+        } else if (planned_symbol->symbol_ordinal ==
+                   indexed_definition->ordinal) {
+          planned_definition = planned_symbol;
+        }
+      }
+      ASSERT_NE(planned_declaration, nullptr);
+      ASSERT_NE(planned_definition, nullptr);
+      EXPECT_EQ(planned_declaration->reason, LOOM_LINK_PLAN_LIVE_DEPENDENCY);
+      EXPECT_EQ(planned_definition->reason, LOOM_LINK_PLAN_LIVE_ROOT);
+
+      loom_link_index_materialization_deinitialize(&materialization);
+
+      loom_link_index_materialization_t user_materialization =
+          Materialize(index.get(), IREE_SV("@user"));
+      Verify(user_materialization.product.module);
+      const loom_symbol_t* hidden_limits =
+          FindSymbol(user_materialization.product.module, IREE_SV("limits"));
+      ASSERT_NE(hidden_limits, nullptr);
+      EXPECT_FALSE(
+          iree_any_bit_set(hidden_limits->flags,
+                           LOOM_SYMBOL_FLAG_PUBLIC | LOOM_SYMBOL_FLAG_RETAIN));
+      loom_link_index_materialization_deinitialize(&user_materialization);
+    }
+  }
+}
+
 TEST_F(LinkIndexMaterializerTest, UnresolvedRootPreservesImportSurface) {
   loom_module_t* requester = Parse(IREE_SV(R"(
 func.decl public import("upstream", "identity") export("request_identity") @identity(%x: i32) -> (i32)

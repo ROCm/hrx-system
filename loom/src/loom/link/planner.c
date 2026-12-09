@@ -473,6 +473,17 @@ static bool loom_link_plan_symbol_is_exact_declaration(
              LOOM_LINK_TEMPLATE_FAMILY_ORDINAL_INVALID;
 }
 
+// Returns true when a declaration deliberately defines the outward surface of
+// a named root. A plain peer declaration contributes its callable contract but
+// does not override the visibility or export authored by the definition.
+static bool loom_link_plan_declaration_owns_root_surface(
+    const loom_link_module_index_symbol_t* declaration) {
+  return loom_link_plan_symbol_is_declaration_like(declaration) &&
+         iree_any_bit_set(declaration->flags, LOOM_LINK_SYMBOL_FLAG_PUBLIC |
+                                                  LOOM_LINK_SYMBOL_FLAG_IMPORT |
+                                                  LOOM_LINK_SYMBOL_FLAG_EXPORT);
+}
+
 // Returns true when |candidate| can structurally provide |declaration|. This
 // broad index-level filter avoids materializing unrelated same-name symbol
 // families; full contract compatibility is checked while merging the selected
@@ -1497,14 +1508,64 @@ static iree_status_t loom_link_plan_select_root(
       .root_name = root_name,
   };
   if (root) {
+    const loom_link_plan_facet_request_t request = {
+        .mode = LOOM_LINK_PLAN_FACET_REQUEST_COMPLETE,
+    };
+    if (loom_link_plan_symbol_is_exact_declaration(root) &&
+        !loom_link_plan_declaration_owns_root_surface(root)) {
+      const loom_link_module_index_symbol_t* definition = NULL;
+      IREE_RETURN_IF_ERROR(loom_link_plan_find_exact_definition_for_declaration(
+          plan, options, root, request, &definition));
+      if (plan->rejected) {
+        return iree_ok_status();
+      }
+      if (definition) {
+        IREE_RETURN_IF_ERROR(
+            loom_link_plan_check_root_definition_ambiguity(plan, definition));
+        if (plan->rejected) {
+          return iree_ok_status();
+        }
+        iree_host_size_t definition_plan_ordinal =
+            LOOM_LINK_MODULE_INDEX_INVALID_ORDINAL;
+        IREE_RETURN_IF_ERROR(loom_link_plan_select_required_symbol_facets(
+            plan, options, definition, request, cause,
+            &definition_plan_ordinal));
+        if (definition_plan_ordinal == LOOM_LINK_MODULE_INDEX_INVALID_ORDINAL) {
+          IREE_RETURN_IF_ERROR(loom_link_plan_lookup_symbol_ordinal(
+              plan, definition->ordinal, &definition_plan_ordinal));
+        }
+        const loom_link_plan_symbol_t* definition_selection =
+            &plan->symbols.values[definition_plan_ordinal].selection;
+        const loom_link_plan_live_cause_t declaration_cause = {
+            .reason = LOOM_LINK_PLAN_LIVE_DEPENDENCY,
+            .symbol_plan_ordinal = definition_plan_ordinal,
+            .facet_plan_ordinal = definition_selection->primary_facet_ordinal,
+            .root_name = iree_string_view_empty(),
+        };
+        const loom_link_plan_facet_request_t declaration_request = {
+            .mode = LOOM_LINK_PLAN_FACET_REQUEST_PRIMARY,
+        };
+        iree_host_size_t declaration_plan_ordinal =
+            LOOM_LINK_MODULE_INDEX_INVALID_ORDINAL;
+        IREE_RETURN_IF_ERROR(loom_link_plan_select_required_symbol_facets(
+            plan, options, root, declaration_request, declaration_cause,
+            &declaration_plan_ordinal));
+        if (declaration_plan_ordinal ==
+            LOOM_LINK_MODULE_INDEX_INVALID_ORDINAL) {
+          IREE_RETURN_IF_ERROR(loom_link_plan_lookup_symbol_ordinal(
+              plan, root->ordinal, &declaration_plan_ordinal));
+        }
+        plan->symbols.values[declaration_plan_ordinal]
+            .resolved_definition_symbol_ordinal = definition->ordinal;
+        return loom_link_plan_resolve_declaration(
+            plan, options, root, declaration_plan_ordinal, request);
+      }
+    }
     IREE_RETURN_IF_ERROR(
         loom_link_plan_check_root_definition_ambiguity(plan, root));
     if (plan->rejected) {
       return iree_ok_status();
     }
-    const loom_link_plan_facet_request_t request = {
-        .mode = LOOM_LINK_PLAN_FACET_REQUEST_COMPLETE,
-    };
     return loom_link_plan_select_global_reference(plan, options, root, request,
                                                   cause);
   }
