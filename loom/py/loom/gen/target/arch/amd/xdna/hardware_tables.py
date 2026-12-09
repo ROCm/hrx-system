@@ -164,6 +164,8 @@ def emit_array_facts() -> str:
                 f"            .window_start = {window_start},",
                 f"            .window_count = {len(tile.memory.load_windows)},",
                 f"            .bank_count = {tile.memory.bank_count},",
+                f"            .vector_alignment = {tile.memory.vector_alignment},",
+                f"            .accumulator_alignment = {tile.memory.accumulator_alignment},",
                 "        },",
                 "        .dma = {",
                 f"            .address_maximum = UINT64_C(0x{dma.address_maximum:016x}),",

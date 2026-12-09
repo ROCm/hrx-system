@@ -14,6 +14,7 @@
 #include "loom/ops/index/ops.h"
 #include "loom/ops/type_registry.h"
 #include "loom/pass/types.h"
+#include "loom/target/arch/amd/xdna/array/invocation.h"
 #include "loom/util/fact_extensions.h"
 
 namespace {
@@ -41,11 +42,19 @@ class NativeStorageTest : public ::testing::Test {
     context_.family = loom_xdna_npu2_array_family();
     context_.pass = &pass_;
     pass_.arena = &arena_;
-    owner_.coordinate = {0, 2};
-    owner_.facts =
-        loom_xdna_array_tile_facts(context_.family, owner_.coordinate);
-    context_.pool_tiles = pools_;
-    consumer_ = owner_;
+    IREE_ASSERT_OK(loom_xdna_array_inventory(context_.family, &arena_,
+                                             &context_.inventory));
+    consumer_.coordinate = {0, 2};
+    uint32_t pool = UINT32_MAX;
+    for (iree_host_size_t i = 0; i < context_.inventory.memory_count; ++i) {
+      const auto& memory = context_.inventory.memories[i];
+      if (memory.coordinates[0] == consumer_.coordinate.column &&
+          memory.coordinates[1] == consumer_.coordinate.row) {
+        pool = memory.pool_index;
+        break;
+      }
+    }
+    ASSERT_NE(pool, UINT32_MAX);
     worker_.tile = &consumer_;
 
     loom_string_id_t name, strides_name;
@@ -79,7 +88,7 @@ class NativeStorageTest : public ::testing::Test {
     arguments_ = loom_func_like_arg_ids(source_.function, &count);
     allocation_ = {
         .root_value_id = arguments_[0],
-        .pool_index = 0,
+        .pool_index = pool,
         .byte_length = 64,
         .byte_alignment = 64,
     };
@@ -192,12 +201,8 @@ class NativeStorageTest : public ::testing::Test {
   loom_pipeline_realization_t realization_ = {};
   // One nullable function-version entry for the consuming worker.
   loom_target_function_version_t* versions_[1] = {};
-  // Physical owner of the shared allocation.
-  loom_aie2p_native_tile_t owner_ = {};
   // Local or adjacent consuming core.
   loom_aie2p_native_tile_t consumer_ = {};
-  // Native pool-to-tile inventory.
-  loom_aie2p_native_tile_t* pools_[1] = {&owner_};
   // Selected capture records.
   loom_aie2p_native_worker_t worker_ = {};
   // Shared owner of source arguments and already inferred facts.

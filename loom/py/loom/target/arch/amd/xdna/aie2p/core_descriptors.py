@@ -17,6 +17,7 @@ from math import gcd
 from pathlib import Path
 from types import MappingProxyType
 
+from loom.target.arch.amd.xdna.aie.descriptor import immediate_descriptor
 from loom.target.arch.amd.xdna.aie.encoding import EncodingTable
 from loom.target.arch.amd.xdna.aie.machine import (
     MachineForm,
@@ -76,9 +77,6 @@ from loom.target.low_descriptors import (
     EncodingFieldValue,
     EventSeparation,
     Immediate,
-    ImmediateEncodingSlice,
-    ImmediateFlag,
-    ImmediateKind,
     InstructionClass,
     IssueUse,
     IssueUseKind,
@@ -1035,55 +1033,13 @@ def _implicit_operands(spec: descriptor_specs._DescriptorSpec) -> tuple[Operand,
 def _immediate(
     spec: descriptor_specs._DescriptorSpec, operand: MachineOperand
 ) -> Immediate:
-    immediate = _MACHINE_IMMEDIATES[operand.type_name]
-    source_symbolic = operand.name in spec.symbolic_immediates
-    if immediate.allows_symbol_reference or source_symbolic:
-        kind = ImmediateKind.ORDINAL
-        flags = (ImmediateFlag.SYMBOLIC,) if source_symbolic else ()
-    elif immediate.is_signed:
-        kind = ImmediateKind.SIGNED
-        flags = ()
-    else:
-        kind = ImmediateKind.UNSIGNED
-        flags = ()
-    if operand.name in spec.read_only_data_immediates:
-        flags = (*flags, ImmediateFlag.READ_ONLY_DATA)
-    fixed_zero_bits = immediate.step.bit_length() - 1
-    if immediate.is_negative:
-        minimum = -(1 << (immediate.encoded_width_bits + fixed_zero_bits))
-        maximum = -immediate.step
-    elif immediate.is_signed:
-        semantic_bits = immediate.encoded_width_bits + fixed_zero_bits
-        minimum = -(1 << (semantic_bits - 1))
-        maximum = (1 << (semantic_bits - 1)) - immediate.step
-    else:
-        minimum = 0
-        maximum = (
-            1 << (immediate.encoded_width_bits + fixed_zero_bits)
-        ) - immediate.step
-    field = _ENCODING_FIELDS[spec.form_name][operand.name]
-    if len(field.mappings) != immediate.encoded_width_bits:
-        raise ValueError(
-            f"{spec.form_name}.{operand.name}: immediate width differs from "
-            "the physical field"
-        )
-    slices = ()
-    if len(field.ranges) > 1:
-        slices = tuple(
-            ImmediateEncodingSlice(part.placement, part.value_bit, part.bit_count)
-            for part in field.ranges
-        )
-    return Immediate(
-        field_name=operand.name,
-        kind=kind,
-        flags=flags,
-        bit_width=immediate.semantic_width_bits,
-        value_step=immediate.step,
-        encoding_field_id=0 if slices else field.placement,
-        encoding_slices=slices,
-        encoding_id=_IMMEDIATE_IDS[operand.type_name],
-        signed_min=minimum,
-        unsigned_max=maximum,
+    return immediate_descriptor(
+        spec.form_name,
+        _ENCODING_FIELDS[spec.form_name][operand.name],
+        _MACHINE_IMMEDIATES[operand.type_name],
+        _IMMEDIATE_IDS[operand.type_name],
+        source_symbolic=operand.name in spec.symbolic_immediates,
+        read_only_data=operand.name in spec.read_only_data_immediates,
     )
 
 

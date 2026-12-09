@@ -120,6 +120,10 @@ typedef struct loom_xdna_tile_memory_facts_t {
   uint8_t window_count;
   // Number of independently addressable local-memory banks.
   uint8_t bank_count;
+  // Byte alignment of one full-width vector SRAM access.
+  uint8_t vector_alignment;
+  // Byte alignment of a native accumulator SRAM access.
+  uint8_t accumulator_alignment;
 } loom_xdna_tile_memory_facts_t;
 
 // DMA transfer direction relative to local memory.

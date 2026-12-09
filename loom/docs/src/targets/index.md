@@ -73,49 +73,21 @@ instead; Vulkan features and driver support determine its available operations.
 
 ## AMD XDNA NPUs
 
-Loom emits native AIE2P tile programs and their array configuration, packaged in
-an XDNA executable. Execution uses the system's NPU driver through libamdf on
-Linux or Windows, selected with `--device=xdna`.
+Select `--device=xdna` to run through libamdf. AIE2P runs on Linux and
+Windows. AIE4 runs on Linux.
 
 <div class="loom-target-matrix" markdown>
 
 | Target family | Compilation | Execution | Kernels | Pipelines | Correctness | Performance |
 | --- | --- | --- | --- | --- | --- | --- |
 | **XDNA 2 / AIE2P**<br>Strix, Strix Halo, Krackan | XDNA ELF | Native | Array entries | Partial | Focused | Baseline |
-| **AIE4** | XDNA ELF | Linux kernel queue | Controller entries | Finite DMA | Focused | — |
+| **AIE4** | XDNA ELF | Linux kernel queue | Integer matrix products | Finite DMA and compute | Focused | — |
 
 </div>
 
-Array entries own the device configuration and worker programs; they are not
-the GPU work-item execution model. The current resident pipeline path supports
-explicit worker placement, specialized storage, and bounded channel protocols.
-Worker code must fit the tile instruction budget. The
-[resident pipelines walkthrough](xdna-pipelines.md) follows a complete program
-and explains these boundaries.
-
-Use an exact deployment profile after the `amd.xdna.aie2p:` family prefix:
-
-| Device | Profile |
-| --- | --- |
-| Strix / NPU4 | `amd.xdna.strix.17f0_10` |
-| Strix Halo / NPU5 | `amd.xdna.strix_halo.17f0_11` |
-| Krackan / NPU6 | `amd.xdna.krackan.17f0_20` |
-
-On AIE4, the deployment target describes the assigned partition. The HAL
-selects it for the JIT when it opens the device. For offline compilation,
-match the number of columns to the context that will load the image.
-
-| Context | Compiler target | HAL device |
-| --- | --- | --- |
-| One column | `amd.xdna.aie4:1x6` | `xdna://0?columns=1` |
-| Two columns | `amd.xdna.aie4:2x6` | `xdna://0?columns=2` |
-| Three columns | `amd.xdna.aie4:3x6` | `xdna://0?columns=3` |
-
-An AIE4 controller-v1 entry can move dense, word-aligned slices of invocation
-buffers through FIFOs in tile SRAM. The compiler selects stream routes, emits
-both endpoints of each transfer, and waits for them to drain before reusing
-their resources. The ELF records each address to relocate from the caller's
-bindings. The same executable can run repeatedly with new buffers.
+See [Compiling for XDNA](xdna.md) for device profiles, partition sizes,
+and a matrix kernel, or [Resident pipelines on XDNA](xdna-pipelines.md)
+for a complete AIE2P pipeline.
 
 ## x86 CPUs
 

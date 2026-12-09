@@ -28,3 +28,18 @@ loom_cc_library(
         "//runtime/src/iree/base/internal",
     ],
 )
+
+loom_cc_library(
+    name = "matrix",
+    srcs = ["matrix.c"],
+    hdrs = ["matrix.h"],
+    visibility = ["//loom/src/loom/target/arch/amd/xdna:__subpackages__"],
+    deps = [
+        "//loom/src/loom/analysis:contract_vector",
+        "//loom/src/loom/codegen/low/lower",
+        "//loom/src/loom/ir",
+        "//loom/src/loom/ops/low",
+        "//loom/src/loom/ops/vector",
+        "//runtime/src/iree/base",
+    ],
+)

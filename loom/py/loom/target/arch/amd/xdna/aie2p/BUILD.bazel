@@ -92,6 +92,7 @@ iree_py_library(
         ":schedule_data",
         "//loom/py/loom/dialect:shared",
         "//loom/py/loom/target:low_descriptors",
+        "//loom/py/loom/target/arch/amd/xdna/aie:descriptor",
         "//loom/py/loom/target/arch/amd/xdna/aie:machine",
         "//loom/py/loom/target/arch/amd/xdna/aie:schedule",
     ],

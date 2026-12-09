@@ -15,6 +15,7 @@
 #include "loom/target/arch/amd/xdna/aie2p/pipeline/worker.h"
 #include "loom/target/arch/amd/xdna/array/registers.h"
 #include "loom/target/arch/amd/xdna/array/route.h"
+#include "loom/target/arch/amd/xdna/array/worker.h"
 #include "loom/transforms/pipeline/realization.h"
 
 #ifdef __cplusplus
@@ -147,18 +148,6 @@ typedef struct loom_aie2p_native_channel_access_t {
     uint16_t ready;
   } locks;
 } loom_aie2p_native_channel_access_t;
-
-// One buffer or view formal bound to a pipeline-owned local allocation.
-typedef struct loom_aie2p_native_storage_access_t {
-  // Worker entry argument whose uses consume this address.
-  loom_value_id_t argument;
-  // Allocation base load address as seen by this worker.
-  uint32_t address;
-  // Minimum alignment guaranteed at the allocation base.
-  uint64_t alignment;
-  // View displacement from the allocation base, or zero for buffer captures.
-  uint32_t byte_offset;
-} loom_aie2p_native_storage_access_t;
 
 // Explicit caller buffer contract, shared by every borrowing DMA operation.
 typedef struct loom_aie2p_native_binding_t {
@@ -697,12 +686,7 @@ typedef struct loom_aie2p_native_worker_t {
   // Worker-visible selector of its completion semaphore.
   uint16_t completion_selector;
   // Pipeline-owned buffer and view captures selected for this worker.
-  struct {
-    // Access records in worker argument order.
-    loom_aie2p_native_storage_access_t* accesses;
-    // Number of retained storage accesses.
-    iree_host_size_t count;
-  } storage;
+  loom_xdna_worker_storage_t storage;
   // Admitted channel access windows in private cursor-state order.
   struct {
     // Access records owned by this worker occurrence.

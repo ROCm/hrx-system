@@ -92,6 +92,7 @@ loom_cc_library(
         "//loom/src/loom/analysis:storage_access",
         "//loom/src/loom/analysis:symbolic_expr",
         "//loom/src/loom/analysis:view_regions",
+        "//loom/src/loom/codegen/low:source_memory_plan",
         "//loom/src/loom/error:parameter",
         "//loom/src/loom/ir",
         "//loom/src/loom/ops:core_type_builders",
@@ -100,6 +101,7 @@ loom_cc_library(
         "//loom/src/loom/ops/index",
         "//loom/src/loom/ops/kernel",
         "//loom/src/loom/ops/pipeline",
+        "//loom/src/loom/ops/vector",
         "//loom/src/loom/pass:types",
         "//loom/src/loom/pass:value_facts",
         "//loom/src/loom/rewrite:rewriter",
@@ -190,5 +192,23 @@ loom_cc_library(
         "//loom/src/loom/testing:module_ptr",
         "//runtime/src/iree/hal/driver/amd/xdna/image",
         "//runtime/src/iree/testing:gtest",
+    ],
+)
+
+loom_cc_library(
+    name = "worker",
+    srcs = ["worker.c"],
+    hdrs = ["worker.h"],
+    visibility = ["//loom/src/loom/target/arch/amd/xdna:__subpackages__"],
+    deps = [
+        ":facts",
+        "//loom/src/loom/error:parameter",
+        "//loom/src/loom/ops:type_registry",
+        "//loom/src/loom/ops/buffer",
+        "//loom/src/loom/ops/index",
+        "//loom/src/loom/ops/low",
+        "//loom/src/loom/target/arch/amd/xdna:error_defs",
+        "//loom/src/loom/transforms/pipeline:realization",
+        "//loom/src/loom/util:fact_table",
     ],
 )

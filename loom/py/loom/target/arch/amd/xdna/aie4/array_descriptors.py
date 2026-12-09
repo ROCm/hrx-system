@@ -22,6 +22,7 @@ from loom.target.low_descriptors import (
     Effect,
     EffectKind,
     Immediate,
+    ImmediateFlag,
     ImmediateKind,
     IssueUse,
     LatencyKind,
@@ -44,6 +45,14 @@ def _operation(name: str, fields: tuple[str, ...]) -> Descriptor:
         operands=(),
         immediates=tuple(
             Immediate(
+                field,
+                ImmediateKind.ORDINAL,
+                bit_width=32,
+                unsigned_max=2**32 - 1,
+                flags=(ImmediateFlag.SYMBOLIC,),
+            )
+            if field == "entry"
+            else Immediate(
                 field,
                 ImmediateKind.UNSIGNED,
                 bit_width=64,
@@ -91,6 +100,7 @@ AIE4_ARRAY_DESCRIPTOR_SET = DescriptorSet(
     descriptors=(
         _operation("dma.load", _TRANSFER),
         _operation("dma.store", _TRANSFER),
+        _operation("program.run", ("entry", "column", "row")),
     ),
     requires_explicit_asm_surface=True,
 )

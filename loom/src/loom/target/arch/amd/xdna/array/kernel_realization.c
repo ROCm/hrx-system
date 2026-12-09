@@ -11,6 +11,7 @@
 #include "loom/analysis/storage_access.h"
 #include "loom/analysis/symbolic_expr.h"
 #include "loom/analysis/view_regions.h"
+#include "loom/codegen/low/source_memory_plan.h"
 #include "loom/error/parameter.h"
 #include "loom/ir/context.h"
 #include "loom/ir/local_value_domain.h"
@@ -22,6 +23,7 @@
 #include "loom/ops/kernel/ops.h"
 #include "loom/ops/pipeline/ops.h"
 #include "loom/ops/type_builders.h"
+#include "loom/ops/vector/ops.h"
 #include "loom/pass/value_facts.h"
 #include "loom/rewrite/rewriter.h"
 #include "loom/target/arch/amd/xdna/array/facts.h"
@@ -38,23 +40,27 @@ typedef struct loom_xdna_kernel_binding_plan_t {
   // External binding after applying the array ABI alignment contract.
   loom_value_id_t external_buffer;
 
-  // Local ingress allocation and channel.
-  loom_value_id_t input_buffer;
+  // One local snapshot. Ordinary kernels consume it once, then hand any
+  // modified record back to the transfer strand through a second protocol.
+  loom_value_id_t local_buffer;
+
+  // Ingress credits, or INVALID when the kernel overwrites the whole record.
   loom_value_id_t input_channel;
 
-  // Local egress allocation and channel for writable bindings.
-  loom_value_id_t output_buffer;
+  // Single-slot protocol for return of a writable record.
   loom_value_id_t output_channel;
 
-  // Channel obligations materialized inside the compute strand.
-  loom_value_id_t input_read;
-  loom_value_id_t output_write;
+  // Read or write obligation held by the compute strand.
+  loom_value_id_t obligation;
 
   // External view used by both halves of the DMA strand.
   loom_value_id_t external_view;
 
   // Complete staged footprint in bytes.
   int64_t byte_length;
+
+  // Contiguous prefix of a write-only binding initialized unconditionally.
+  int64_t initialized_length;
 
   // Required alignment of each invocation-local staging allocation.
   uint64_t byte_alignment;
@@ -363,10 +369,65 @@ static iree_status_t loom_xdna_kernel_select_realization_mode(
   return iree_ok_status();
 }
 
+// Extend one contiguous prefix in source order. A strided, masked, dynamic,
+// or out-of-order write need not advance it. Unless the whole conservative
+// footprint is covered, DMA imports the old contents (including every gap).
+static void loom_xdna_kernel_record_overwrite(
+    loom_xdna_kernel_binding_plan_t* binding,
+    const loom_view_region_table_t* regions,
+    const loom_value_fact_table_t* facts, loom_memory_access_t access,
+    const loom_op_t* op) {
+  if (!loom_memory_access_isa(access) ||
+      loom_memory_access_operation_kind(access) !=
+          LOOM_MEMORY_ACCESS_OPERATION_STORE ||
+      loom_memory_access_mask(access) != LOOM_VALUE_ID_INVALID) {
+    return;
+  }
+  const bool fragment = loom_vector_fragment_store_isa(op);
+  loom_low_source_memory_axis_byte_stride_t strides[LOOM_TYPE_MAX_RANK];
+  loom_low_source_memory_access_plan_t store;
+  loom_low_source_memory_access_diagnostic_t diagnostic;
+  if (!loom_low_source_memory_access_plan_build(
+          regions, op, fragment ? strides : NULL, &store, &diagnostic) ||
+      store.byte_origin_value_id != binding->source_argument ||
+      store.materialized_base_region || store.dynamic_term_count ||
+      store.vector_offset_kind != LOOM_LOW_SOURCE_MEMORY_VECTOR_OFFSET_NONE ||
+      store.vector_lane_byte_stride != store.element_byte_count ||
+      store.static_byte_offset < 0 ||
+      store.static_byte_offset > binding->initialized_length) {
+    return;
+  }
+  int64_t element_count = store.vector_lane_count;
+  if (fragment) {
+    int64_t rows, columns;
+    if (store.address_layout !=
+            LOOM_LOW_SOURCE_MEMORY_ADDRESS_LAYOUT_COMPACT_ROW_MAJOR ||
+        !loom_value_facts_as_exact_i64(
+            loom_value_fact_table_lookup(facts,
+                                         loom_vector_fragment_store_rows(op)),
+            &rows) ||
+        !loom_value_facts_as_exact_i64(
+            loom_value_fact_table_lookup(
+                facts, loom_vector_fragment_store_columns(op)),
+            &columns) ||
+        !iree_checked_mul_i64(rows, columns, &element_count)) {
+      return;
+    }
+  }
+  int64_t byte_length;
+  if (iree_checked_mul_i64(element_count, store.element_byte_count,
+                           &byte_length) &&
+      byte_length <= binding->byte_length - store.static_byte_offset) {
+    binding->initialized_length = iree_max(
+        binding->initialized_length, store.static_byte_offset + byte_length);
+  }
+}
+
 static iree_status_t loom_xdna_kernel_plan_bindings(
     loom_pass_t* pass, loom_module_t* module,
     loom_xdna_kernel_realization_plan_t* plan,
-    const loom_value_fact_table_t* facts) {
+    const loom_value_fact_table_t* facts,
+    const loom_xdna_tile_memory_facts_t* memory) {
   loom_region_t* body = loom_func_like_body(plan->function);
   loom_local_value_domain_t domain = {0};
   IREE_RETURN_IF_ERROR(loom_local_value_domain_acquire_for_region_tree(
@@ -511,12 +572,40 @@ static iree_status_t loom_xdna_kernel_plan_bindings(
           IREE_SV("non-atomic external buffer accesses"));
       break;
     }
+    // Tile placement can satisfy a wider instruction alignment than the
+    // caller's DMA buffer. Padding belongs between allocations, never in
+    // the logical footprint transferred over the shim.
+    loom_xdna_kernel_binding_plan_t* binding = &plan->bindings[binding_index];
+    if (loom_vector_fragment_store_isa(use->operation)) {
+      binding->byte_alignment =
+          iree_max(binding->byte_alignment, memory->accumulator_alignment);
+    } else if (binding->byte_alignment < memory->vector_alignment &&
+               loom_vector_load_isa(use->operation)) {
+      // Only a whole native vector requires this alignment. A large buffer
+      // can also carry narrow or partial vectors with other lowering plans.
+      const loom_type_t type = loom_module_value_type(
+          module, loom_vector_load_result(use->operation));
+      const int32_t bits =
+          loom_scalar_type_bitwidth(loom_type_element_type(type));
+      uint64_t lanes, width;
+      if (bits > 0 && loom_type_static_element_count(type, &lanes) &&
+          iree_checked_mul_u64(lanes, (uint32_t)bits, &width) &&
+          width == 8u * memory->vector_alignment) {
+        binding->byte_alignment = memory->vector_alignment;
+      }
+    }
     loom_view_access_flags_t access = 0;
     if (iree_any_bit_set(effects, LOOM_STORAGE_ACCESS_READ)) {
       access |= LOOM_VIEW_ACCESS_READ;
     }
     if (iree_any_bit_set(effects, LOOM_STORAGE_ACCESS_WRITE)) {
       access |= LOOM_VIEW_ACCESS_WRITE;
+      if (binding->access == LOOM_VIEW_ACCESS_WRITE &&
+          use->operation->parent_block == loom_region_entry_block(body) &&
+          binding->initialized_length != binding->byte_length) {
+        loom_xdna_kernel_record_overwrite(binding, &regions, facts,
+                                          memory_access, use->operation);
+      }
     }
     if (access) {
       status = loom_xdna_kernel_append_access(
@@ -654,8 +743,8 @@ static iree_status_t loom_xdna_kernel_plan(
     }
     out_plan->bindings[i].source_argument = arguments[i];
   }
-  IREE_RETURN_IF_ERROR(
-      loom_xdna_kernel_plan_bindings(pass, module, out_plan, facts));
+  IREE_RETURN_IF_ERROR(loom_xdna_kernel_plan_bindings(
+      pass, module, out_plan, facts, &compute_facts->memory));
   if (out_plan->rejected) {
     return iree_ok_status();
   }
@@ -670,17 +759,6 @@ static iree_status_t loom_xdna_kernel_plan(
                                 &local_byte_length) ||
         !iree_checked_add_u64(local_byte_length, (uint64_t)binding->byte_length,
                               &local_byte_length)) {
-      return loom_xdna_kernel_reject(
-          pass, function.op,
-          IREE_SV("staged binding footprints representable in local memory"));
-    }
-    if (out_plan->mode == LOOM_XDNA_KERNEL_REALIZATION_SNAPSHOT &&
-        iree_any_bit_set(binding->access, LOOM_VIEW_ACCESS_WRITE) &&
-        (!iree_checked_align_u64(local_byte_length, binding->byte_alignment,
-                                 &local_byte_length) ||
-         !iree_checked_add_u64(local_byte_length,
-                               (uint64_t)binding->byte_length,
-                               &local_byte_length))) {
       return loom_xdna_kernel_reject(
           pass, function.op,
           IREE_SV("staged binding footprints representable in local memory"));
@@ -755,13 +833,12 @@ static iree_status_t loom_xdna_kernel_build_local_buffer(
                                  &binding->record_view_type);
 }
 
-static iree_status_t loom_xdna_kernel_build_channel(
+static iree_status_t loom_xdna_kernel_build_channels(
     loom_xdna_kernel_realization_builder_t* builder,
-    loom_xdna_kernel_binding_plan_t* binding, bool output) {
+    loom_xdna_kernel_binding_plan_t* binding) {
   loom_builder_t* ir = &builder->rewriter.builder;
-  loom_value_id_t buffer = LOOM_VALUE_ID_INVALID;
-  IREE_RETURN_IF_ERROR(
-      loom_xdna_kernel_build_local_buffer(builder, binding, &buffer));
+  IREE_RETURN_IF_ERROR(loom_xdna_kernel_build_local_buffer(
+      builder, binding, &binding->local_buffer));
 
   const loom_type_t slot_view_type = loom_type_shaped_2d(
       LOOM_TYPE_VIEW, LOOM_SCALAR_TYPE_I8, loom_dim_pack_static(1),
@@ -770,9 +847,9 @@ static iree_status_t loom_xdna_kernel_build_channel(
   IREE_RETURN_IF_ERROR(loom_module_intern_type(builder->module, slot_view_type,
                                                &interned_slot_view_type));
   loom_op_t* slots_op = NULL;
-  IREE_RETURN_IF_ERROR(loom_buffer_view_build(ir, buffer, builder->byte_origin,
-                                              interned_slot_view_type,
-                                              builder->location, &slots_op));
+  IREE_RETURN_IF_ERROR(loom_buffer_view_build(
+      ir, binding->local_buffer, builder->byte_origin, interned_slot_view_type,
+      builder->location, &slots_op));
 
   const loom_type_t payload_type =
       loom_type_shaped_1d(LOOM_TYPE_TILE, LOOM_SCALAR_TYPE_I8,
@@ -793,15 +870,20 @@ static iree_status_t loom_xdna_kernel_build_channel(
                                             &binding->write_type));
 
   loom_op_t* channel_op = NULL;
-  IREE_RETURN_IF_ERROR(loom_channel_bind_build(
-      ir, LOOM_CHANNEL_BIND_DISCIPLINE_FIFO, loom_buffer_view_result(slots_op),
-      builder->capacity, channel_type, builder->location, &channel_op));
-  if (output) {
-    binding->output_buffer = buffer;
-    binding->output_channel = loom_channel_bind_result(channel_op);
-  } else {
-    binding->input_buffer = buffer;
+  binding->input_channel = LOOM_VALUE_ID_INVALID;
+  if (coherent || binding->initialized_length != binding->byte_length) {
+    IREE_RETURN_IF_ERROR(loom_channel_bind_build(
+        ir, LOOM_CHANNEL_BIND_DISCIPLINE_FIFO,
+        loom_buffer_view_result(slots_op), builder->capacity, channel_type,
+        builder->location, &channel_op));
     binding->input_channel = loom_channel_bind_result(channel_op);
+  }
+  if (!coherent && iree_any_bit_set(binding->access, LOOM_VIEW_ACCESS_WRITE)) {
+    IREE_RETURN_IF_ERROR(loom_channel_bind_build(
+        ir, LOOM_CHANNEL_BIND_DISCIPLINE_FIFO,
+        loom_buffer_view_result(slots_op), builder->capacity, channel_type,
+        builder->location, &channel_op));
+    binding->output_channel = loom_channel_bind_result(channel_op);
   }
   return iree_ok_status();
 }
@@ -841,13 +923,7 @@ static iree_status_t loom_xdna_kernel_build_storage(
         ir, &binding->external_binding, 1, builder->plan->byte_alignment,
         &buffer_type, 1, builder->location, &alignment_op));
     binding->external_buffer = loom_op_results(alignment_op)[0];
-    IREE_RETURN_IF_ERROR(
-        loom_xdna_kernel_build_channel(builder, binding, false));
-    if (builder->plan->mode == LOOM_XDNA_KERNEL_REALIZATION_SNAPSHOT &&
-        iree_any_bit_set(binding->access, LOOM_VIEW_ACCESS_WRITE)) {
-      IREE_RETURN_IF_ERROR(
-          loom_xdna_kernel_build_channel(builder, binding, true));
-    }
+    IREE_RETURN_IF_ERROR(loom_xdna_kernel_build_channels(builder, binding));
   }
   return iree_ok_status();
 }
@@ -878,6 +954,9 @@ static iree_status_t loom_xdna_kernel_build_dma_strand(
         ir, binding->external_buffer, builder->byte_origin,
         binding->record_view_type, builder->location, &external_view_op));
     binding->external_view = loom_buffer_view_result(external_view_op);
+    if (binding->input_channel == LOOM_VALUE_ID_INVALID) {
+      continue;
+    }
     loom_op_t* reserve_op = NULL;
     IREE_RETURN_IF_ERROR(loom_channel_reserve_build(
         ir, binding->input_channel, binding->write_type,
@@ -932,13 +1011,8 @@ static iree_status_t loom_xdna_kernel_move_source_body(
     if (!binding->used) {
       continue;
     }
-    const loom_value_id_t replacement =
-        builder->plan->mode == LOOM_XDNA_KERNEL_REALIZATION_SNAPSHOT &&
-                iree_any_bit_set(binding->access, LOOM_VIEW_ACCESS_WRITE)
-            ? binding->output_buffer
-            : binding->input_buffer;
     IREE_RETURN_IF_ERROR(loom_rewriter_replace_all_uses_except(
-        &builder->rewriter, binding->source_argument, replacement,
+        &builder->rewriter, binding->source_argument, binding->local_buffer,
         builder->plan->function.op));
   }
   // Original spaces have already informed alias and transfer planning. The
@@ -974,26 +1048,29 @@ static iree_status_t loom_xdna_kernel_build_compute_strand(
     if (!binding->used) {
       continue;
     }
-    loom_op_t* acquire_op = NULL;
-    IREE_RETURN_IF_ERROR(loom_channel_acquire_build(
-        ir, 0, 0, binding->input_channel, binding->read_type,
-        binding->record_view_type, builder->location, &acquire_op));
-    binding->input_read = loom_channel_acquire_read(acquire_op);
-    if (iree_any_bit_set(binding->access, LOOM_VIEW_ACCESS_WRITE)) {
+    const bool writes =
+        iree_any_bit_set(binding->access, LOOM_VIEW_ACCESS_WRITE);
+    if (binding->input_channel != LOOM_VALUE_ID_INVALID) {
+      loom_op_t* acquire_op = NULL;
+      IREE_RETURN_IF_ERROR(loom_channel_acquire_build(
+          ir, 0, 0, binding->input_channel, binding->read_type,
+          binding->record_view_type, builder->location, &acquire_op));
+      binding->obligation = loom_channel_acquire_read(acquire_op);
+      if (writes) {
+        // Ingress publishes exactly once per invocation. End that immutable
+        // borrow before granting write access to the same slot. Egress has
+        // its own credits and cannot read the slot until we publish it.
+        loom_op_t* release_op = NULL;
+        IREE_RETURN_IF_ERROR(loom_channel_release_build(
+            ir, binding->obligation, builder->location, &release_op));
+      }
+    }
+    if (writes) {
       loom_op_t* reserve_op = NULL;
       IREE_RETURN_IF_ERROR(loom_channel_reserve_build(
           ir, binding->output_channel, binding->write_type,
           binding->record_view_type, builder->location, &reserve_op));
-      binding->output_write = loom_channel_reserve_write(reserve_op);
-      loom_value_id_t byte_length = LOOM_VALUE_ID_INVALID;
-      IREE_RETURN_IF_ERROR(loom_xdna_kernel_build_constant(
-          ir, binding->byte_length, loom_type_scalar(LOOM_SCALAR_TYPE_OFFSET),
-          builder->location, &byte_length));
-      loom_op_t* copy_op = NULL;
-      IREE_RETURN_IF_ERROR(loom_buffer_copy_build(
-          ir, binding->input_buffer, builder->byte_origin,
-          binding->output_buffer, builder->byte_origin, byte_length,
-          builder->location, &copy_op));
+      binding->obligation = loom_channel_reserve_write(reserve_op);
     }
   }
 
@@ -1011,11 +1088,12 @@ static iree_status_t loom_xdna_kernel_build_compute_strand(
     if (iree_any_bit_set(binding->access, LOOM_VIEW_ACCESS_WRITE)) {
       loom_op_t* publish_op = NULL;
       IREE_RETURN_IF_ERROR(loom_channel_publish_build(
-          ir, binding->output_write, builder->location, &publish_op));
+          ir, binding->obligation, builder->location, &publish_op));
+    } else {
+      loom_op_t* release_op = NULL;
+      IREE_RETURN_IF_ERROR(loom_channel_release_build(
+          ir, binding->obligation, builder->location, &release_op));
     }
-    loom_op_t* release_op = NULL;
-    IREE_RETURN_IF_ERROR(loom_channel_release_build(
-        ir, binding->input_read, builder->location, &release_op));
   }
   loom_builder_restore(ir, pipeline_ip);
   return iree_ok_status();
