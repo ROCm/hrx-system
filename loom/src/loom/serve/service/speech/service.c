@@ -1115,8 +1115,8 @@ static iree_status_t loom_serve_speech_accept(
         IREE_SV("Content-Type must be application/json"));
   }
   iree_status_t status = loom_serve_speech_request_initialize(
-      request->body, service->options.name, service->host_allocator,
-      &pending.job.request);
+      loom_serve_http_request_body_text(request), service->options.name,
+      service->host_allocator, &pending.job.request);
   if (iree_status_is_ok(status)) {
     status = loom_serve_speech_voice_capture(
         service, iree_string_builder_view(&pending.job.request.voice),

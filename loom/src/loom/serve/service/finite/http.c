@@ -174,7 +174,7 @@ static iree_status_t loom_serve_finite_http_accept(
   }
   bool accepted = false;
   iree_status_t status = loom_service_finite_service_try_accept(
-      service, request->body, arrival_time,
+      service, loom_serve_http_request_body_text(request), arrival_time,
       loom_serve_finite_http_consumer(connection), &accepted);
   if (!iree_status_is_ok(status)) {
     loom_serve_http_connection_abort(connection);

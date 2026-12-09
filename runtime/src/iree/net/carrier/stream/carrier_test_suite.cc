@@ -406,7 +406,7 @@ void StreamCarrierTest::CreateCarrierPairWithHandlers(
     iree_net_carrier_handlers_t client_handlers,
     iree_net_carrier_handlers_t server_handlers, uint32_t max_send_operations,
     iree_host_size_t receive_buffer_size, iree_host_size_t receive_buffer_count,
-    iree_net_stream_receive_buffer_provider_t server_receive_provider,
+    iree_net_carrier_receive_buffer_provider_t server_receive_provider,
     iree_allocator_t server_host_allocator) {
   ASSERT_NO_FATAL_FAILURE(CreateReceivePool(
       receive_buffer_size, receive_buffer_count, &client_receive_pool_));
@@ -433,7 +433,7 @@ void StreamCarrierTest::CreateCarrierPairWithHandlers(
   IREE_ASSERT_OK(
       iree_net_carrier_set_handlers(server_carrier_, server_handlers));
   if (server_receive_provider.fn) {
-    IREE_ASSERT_OK(iree_net_stream_carrier_set_receive_buffer_provider(
+    IREE_ASSERT_OK(iree_net_carrier_set_receive_buffer_provider(
         server_carrier_, server_receive_provider));
   }
   IREE_ASSERT_OK(iree_net_carrier_activate(client_carrier_));
@@ -526,8 +526,10 @@ TEST_P(StreamCarrierTest, ReceivesIntoChangingProvidedSpansWithoutLeases) {
       {Receive, Error, &client_context_},
       {ReceiveProvidedBuffer, ProvidedReceiveError, &context}, 4, 64, 1,
       {ProvideReceiveBuffer, &context}, iree_allocator_system()));
+  EXPECT_TRUE(iree_any_bit_set(iree_net_carrier_capabilities(server_carrier_),
+                               IREE_NET_CARRIER_CAPABILITY_PROVIDED_RX));
   IREE_EXPECT_STATUS_IS(IREE_STATUS_FAILED_PRECONDITION,
-                        iree_net_stream_carrier_set_receive_buffer_provider(
+                        iree_net_carrier_set_receive_buffer_provider(
                             server_carrier_, {ProvideReceiveBuffer, &context}));
 
   // An explicit first send makes the current destination complete in pieces.

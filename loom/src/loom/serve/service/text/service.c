@@ -289,7 +289,8 @@ static iree_status_t loom_serve_text_enqueue(
         named ? iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                                  "sequences use a body session handle, not "
                                  "X-Loom-Session")
-              : loom_serve_text_sequence_parse(request->body, &sequence);
+              : loom_serve_text_sequence_parse(
+                    loom_serve_http_request_body_text(request), &sequence);
     if (!iree_status_is_ok(status)) {
       return loom_serve_text_http_reject(&service->telemetry, connection,
                                          receipt, 400, "Bad Request", status,
@@ -347,7 +348,8 @@ static iree_status_t loom_serve_text_enqueue(
                                        503, "Service Unavailable", status,
                                        service->host_allocator);
   }
-  loom_serve_text_pending_push(service, consumer, request->body, name,
+  loom_serve_text_pending_push(service, consumer,
+                               loom_serve_http_request_body_text(request), name,
                                checkpoint, encodes ? &sequence : NULL, receipt);
   return iree_ok_status();
 }
