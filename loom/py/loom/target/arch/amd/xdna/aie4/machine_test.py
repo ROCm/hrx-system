@@ -14,10 +14,12 @@ from loom.target.arch.amd.xdna.aie.machine import (
     aggregate_register_units,
     decode_immediate,
     encode_immediate,
+    implicit_register_operands,
     validate_machine_table,
 )
 from loom.target.arch.amd.xdna.aie4.core_encoding_data import CORE_ENCODING_TABLE
 from loom.target.arch.amd.xdna.aie4.core_machine_data import (
+    CORE_IMPLICIT_OPERANDS,
     CORE_MACHINE_TABLE,
     CORE_REGISTER_ENCODINGS,
 )
@@ -74,16 +76,48 @@ def test_panel_copies_clobber_the_active_planes(slot: str) -> None:
         ("qf_z", ("z", "zs", "zq", "n")),
         ("q", ("zq",)),
     ):
-        copy = _FORMS[slot + mode]
-        writes = _cover(*copy.implicit_defs)
-        reads = _cover(*copy.implicit_uses)
-        assert writes == _cover(*(plane + "b" for plane in planes))
-        assert reads == _cover(*(plane + "a" for plane in planes))
-        assert writes.isdisjoint(reads)
+        copy = CORE_IMPLICIT_OPERANDS[slot + mode]
+        writes = {op.register_name for op in copy if op.is_definition}
+        reads = {op.register_name for op in copy if not op.is_definition}
+        assert writes == {plane + "b" for plane in planes}
+        assert reads == {plane + "a" for plane in planes}
+        assert _cover(*writes).isdisjoint(_cover(*reads))
         # A later integer consumer must observe a replacement by a floating
         # or sparse data copy. Copying only sparsity leaves its data intact.
-        multiply = _FORMS["MMAC_i_mmac_i_X_Z_mDM_imm"]
-        assert bool(writes & _cover(*multiply.implicit_uses)) == (mode != "q")
+        multiply = CORE_IMPLICIT_OPERANDS["MMAC_i_mmac_i_X_Z_mDM_imm"]
+        consumed = {op.register_name for op in multiply if not op.is_definition}
+        assert bool(writes & consumed) == (mode != "q")
+
+
+def test_implicit_dependencies_preserve_storage_and_operand_timing() -> None:
+    # Each unit must have the same state identity wherever it appears.
+    # Splitting a composite must not shift the timing of later operands.
+    owners = {}
+    for form in CORE_MACHINE_TABLE.forms:
+        covered = {}
+        for op in CORE_IMPLICIT_OPERANDS[form.name]:
+            units = covered.setdefault((op.ordinal, op.is_definition), set())
+            for unit in _REGISTERS[op.register_name].atomic_units:
+                assert owners.setdefault(unit, op.register_name) == op.register_name
+                assert unit not in units
+                units.add(unit)
+        ordinal = len(form.outputs) + len(form.inputs)
+        for write, registers in (
+            (True, form.implicit_defs),
+            (False, form.implicit_uses),
+        ):
+            for name in registers:
+                assert covered.pop((ordinal, write)) == _cover(name)
+                ordinal += 1
+        assert not covered
+
+
+def test_partial_state_overlap_requires_a_name_for_each_component() -> None:
+    # One addressed slice alone cannot represent the rest of a staging bank.
+    copy = _FORMS["VMOVX_swapx_mv_z"]
+    partial = replace(copy, implicit_uses=("za0",))
+    with pytest.raises(ValueError, match="za: implicit register partially overlaps"):
+        implicit_register_operands(replace(CORE_MACHINE_TABLE, forms=(copy, partial)))
 
 
 def test_sparsity_rows_and_slices_cover_the_same_storage() -> None:

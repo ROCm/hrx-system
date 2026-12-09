@@ -13,6 +13,7 @@ Only operands with a custom field encoding require a register adapter.
 
 from loom.target.arch.amd.xdna.aie.machine import (
     MachineTable,
+    implicit_register_operands,
     pack_register_encodings,
     validate_machine_table,
 )
@@ -55,3 +56,4 @@ def _machine_table() -> MachineTable:
 CORE_MACHINE_TABLE = _machine_table()
 validate_machine_table(CORE_MACHINE_TABLE, CORE_ENCODING_TABLE)
 CORE_REGISTER_ENCODINGS = pack_register_encodings(CORE_MACHINE_TABLE)
+CORE_IMPLICIT_OPERANDS = implicit_register_operands(CORE_MACHINE_TABLE)

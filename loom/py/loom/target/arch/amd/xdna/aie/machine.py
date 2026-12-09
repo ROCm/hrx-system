@@ -17,6 +17,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
+from functools import cache
 
 from loom.target.arch.amd.xdna.aie.encoding import EncodingTable
 
@@ -198,6 +199,65 @@ class MachineTable:
     register_adapters: tuple[RegisterAdapter, ...]
     immediates: tuple[ImmediateEncoding, ...]
     forms: tuple[MachineForm, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class ImplicitRegisterOperand:
+    """A disjoint part of an architectural register read or write."""
+
+    # Physical name used for state dependencies before register allocation.
+    register_name: str
+    # Original machine operand supplying the timing and forwarding rules.
+    ordinal: int
+    # A definition writes the register and a use reads it.
+    is_definition: bool
+
+
+def implicit_register_operands(
+    table: MachineTable,
+) -> dict[str, tuple[ImplicitRegisterOperand, ...]]:
+    """Projects hidden operands onto independently observable registers.
+
+    A composite such as f_zb writes both zb and zsb. Each must have the
+    same identity as an independent access to that field. Only names used
+    for implicit effects participate. Subregisters exposed for allocation
+    or indexed addressing alone need no additional state identities.
+    """
+    names = {
+        name
+        for form in table.forms
+        for name in (*form.implicit_defs, *form.implicit_uses)
+    }
+    units = {
+        r.name: r.atomic_units for r in table.physical_registers if r.name in names
+    }
+    owner: dict[int, str] = {}
+    components: dict[str, tuple[str, ...]] = {}
+    # The smallest named registers claim their units first. An overlapping
+    # name must be a union of whole components. A partial overlap would
+    # impose dependencies on fields that the instruction never accesses.
+    for name in sorted(units, key=lambda name: len(units[name])):
+        parts = tuple(dict.fromkeys(owner.setdefault(u, name) for u in units[name]))
+        if sum(len(units[part]) for part in parts) != len(units[name]):
+            raise ValueError(f"{name}: implicit register partially overlaps {parts}")
+        components[name] = parts
+
+    @cache
+    def operands(
+        first: int, definitions: tuple[str, ...], uses: tuple[str, ...]
+    ) -> tuple[ImplicitRegisterOperand, ...]:
+        return tuple(
+            ImplicitRegisterOperand(part, first + index, index < len(definitions))
+            for index, name in enumerate(definitions + uses)
+            for part in components[name]
+        )
+
+    return {
+        form.name: operands(
+            len(form.outputs) + len(form.inputs), form.implicit_defs, form.implicit_uses
+        )
+        for form in table.forms
+    }
 
 
 @dataclass(frozen=True, slots=True)

@@ -47,6 +47,7 @@ from loom.target.arch.amd.xdna.aie2p.core_descriptor_constraints import (
 )
 from loom.target.arch.amd.xdna.aie2p.core_encoding_data import CORE_ENCODING_TABLE
 from loom.target.arch.amd.xdna.aie2p.core_machine_data import (
+    CORE_IMPLICIT_OPERANDS,
     CORE_MACHINE_TABLE,
     CORE_REGISTER_ENCODINGS,
 )
@@ -581,12 +582,9 @@ def _reg_classes() -> tuple[RegClass, ...]:
     next_bank_id = len(result) + 1
     selected_implicit_registers = sorted(
         {
-            register_name
+            operand.register_name
             for spec in descriptor_specs._DESCRIPTOR_SPECS
-            for register_name in (
-                *descriptor_specs._MACHINE_FORMS[spec.form_name].implicit_defs,
-                *descriptor_specs._MACHINE_FORMS[spec.form_name].implicit_uses,
-            )
+            for operand in CORE_IMPLICIT_OPERANDS[spec.form_name]
         }
     )
     for register_name in selected_implicit_registers:
@@ -795,30 +793,6 @@ def _operand_stages(
     return (0, cycle) if operand_ordinal < len(form.outputs) else (cycle, 0)
 
 
-def _implicit_operand_stage(
-    spec: descriptor_specs._DescriptorSpec,
-    register_name: str,
-    *,
-    is_definition: bool,
-) -> tuple[int, int]:
-    form = descriptor_specs._MACHINE_FORMS[spec.form_name]
-    if is_definition:
-        ordinal = (
-            len(form.outputs)
-            + len(form.inputs)
-            + form.implicit_defs.index(register_name)
-        )
-    else:
-        ordinal = (
-            len(form.outputs)
-            + len(form.inputs)
-            + len(form.implicit_defs)
-            + form.implicit_uses.index(register_name)
-        )
-    cycle = spec.itinerary.operand_cycles[ordinal]
-    return (0, cycle) if is_definition else (cycle, 0)
-
-
 def _operand_timing_events(
     spec: descriptor_specs._DescriptorSpec,
     operand: MachineOperand,
@@ -1020,32 +994,28 @@ def _implicit_operands(spec: descriptor_specs._DescriptorSpec) -> tuple[Operand,
     if spec.expose_carry and "srCarry" not in form.implicit_defs:
         raise ValueError(f"{form.name}: explicit carry requires a native srCarry write")
     result: list[Operand] = []
-    for register_name in form.implicit_defs:
-        explicit_carry = spec.expose_carry and register_name == "srCarry"
-        operand_ordinal = (
-            len(form.outputs)
-            + len(form.inputs)
-            + form.implicit_defs.index(register_name)
+    for operand in CORE_IMPLICIT_OPERANDS[form.name]:
+        register_name = operand.register_name
+        write = operand.is_definition
+        cycle = spec.itinerary.operand_cycles[operand.ordinal]
+        role = OperandRole.IMPLICIT
+        field_name = f"implicit_{'def' if write else 'use'}_{register_name.lower()}"
+        if spec.expose_carry and register_name == "srCarry":
+            field_name = "carry_out" if write else "carry_in"
+            role = OperandRole.RESULT if write else OperandRole.OPERAND
+        flags = (
+            OperandFlag.IMPLICIT,
+            OperandFlag.STATE_WRITE if write else OperandFlag.STATE_READ,
         )
-        read_stage, ready_stage = _implicit_operand_stage(
-            spec, register_name, is_definition=True
-        )
-        flags = (OperandFlag.IMPLICIT, OperandFlag.STATE_WRITE)
-        if register_name in _STICKY_STATUS_REGISTERS:
+        access = "write" if write else "read"
+        if write and register_name in _STICKY_STATUS_REGISTERS:
             flags += (OperandFlag.COMMUTATIVE_STATE_UPDATE,)
-        write_event = _register_timing_event(
-            spec,
-            operand_ordinal,
-            ("sticky_update" if register_name in _STICKY_STATUS_REGISTERS else "write"),
-        )
+            access = "sticky_update"
+        event = _register_timing_event(spec, operand.ordinal, access)
         result.append(
             Operand(
-                field_name=(
-                    "carry_out"
-                    if explicit_carry
-                    else f"implicit_def_{register_name.lower()}"
-                ),
-                role=OperandRole.RESULT if explicit_carry else OperandRole.IMPLICIT,
+                field_name=field_name,
+                role=role,
                 reg_alts=(
                     RegClassAlt(
                         _implicit_register_class_name(register_name),
@@ -1053,40 +1023,10 @@ def _implicit_operands(spec: descriptor_specs._DescriptorSpec) -> tuple[Operand,
                     ),
                 ),
                 flags=flags,
-                read_stage=read_stage,
-                ready_stage=ready_stage,
-                write_event=write_event,
-            )
-        )
-    for register_name in form.implicit_uses:
-        explicit_carry = spec.expose_carry and register_name == "srCarry"
-        operand_ordinal = (
-            len(form.outputs)
-            + len(form.inputs)
-            + len(form.implicit_defs)
-            + form.implicit_uses.index(register_name)
-        )
-        read_stage, ready_stage = _implicit_operand_stage(
-            spec, register_name, is_definition=False
-        )
-        result.append(
-            Operand(
-                field_name=(
-                    "carry_in"
-                    if explicit_carry
-                    else f"implicit_use_{register_name.lower()}"
-                ),
-                role=OperandRole.OPERAND if explicit_carry else OperandRole.IMPLICIT,
-                reg_alts=(
-                    RegClassAlt(
-                        _implicit_register_class_name(register_name),
-                        flags=(RegClassAltFlag.PHYSICAL_ONLY,),
-                    ),
-                ),
-                flags=(OperandFlag.IMPLICIT, OperandFlag.STATE_READ),
-                read_stage=read_stage,
-                ready_stage=ready_stage,
-                read_event=_register_timing_event(spec, operand_ordinal, "read"),
+                read_stage=0 if write else cycle,
+                ready_stage=cycle if write else 0,
+                read_event=None if write else event,
+                write_event=event if write else None,
             )
         )
     return tuple(result)
@@ -1710,17 +1650,13 @@ _STICKY_UPDATE_ENDPOINTS = tuple(
     sorted(
         {
             (
-                itinerary.operand_cycles[operand_ordinal],
-                bypass_class(itinerary, operand_ordinal),
+                spec.itinerary.operand_cycles[operand.ordinal],
+                bypass_class(spec.itinerary, operand.ordinal),
             )
             for spec in descriptor_specs._DESCRIPTOR_SPECS
-            for form in (descriptor_specs._MACHINE_FORMS[spec.form_name],)
-            for itinerary in (spec.itinerary,)
-            for implicit_index, register_name in enumerate(form.implicit_defs)
-            if register_name in _STICKY_STATUS_REGISTERS
-            for operand_ordinal in (
-                len(form.outputs) + len(form.inputs) + implicit_index,
-            )
+            for operand in CORE_IMPLICIT_OPERANDS[spec.form_name]
+            if operand.is_definition
+            and operand.register_name in _STICKY_STATUS_REGISTERS
         },
         key=lambda endpoint: (endpoint[0], endpoint[1] or ""),
     )

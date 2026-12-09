@@ -22,6 +22,7 @@ from loom.target.arch.amd.xdna.aie.machine import (
     PhysicalRegister,
     RegisterAdapter,
     RegisterClass,
+    implicit_register_operands,
     pack_register_encodings,
     validate_machine_table,
 )
@@ -1576,3 +1577,4 @@ CORE_MACHINE_TABLE = MachineTable(
 
 validate_machine_table(CORE_MACHINE_TABLE, CORE_ENCODING_TABLE)
 CORE_REGISTER_ENCODINGS = pack_register_encodings(CORE_MACHINE_TABLE)
+CORE_IMPLICIT_OPERANDS = implicit_register_operands(CORE_MACHINE_TABLE)
