@@ -8,10 +8,11 @@
 
 #include "loom/service/finite/protocol.h"
 #include "loom/service/finite/result.h"
+#include "loom/service/finite/statistics.h"
 
 // One accepted request's interest, input ownership, and output destination.
-// Owner operations never run concurrently. encode alone runs on a CPU loan,
-// disjoint from interest queries; end follows the final loan's release.
+// Owner operations never run concurrently. prepare_output alone runs on a CPU
+// loan, disjoint from interest queries; end follows the final loan's release.
 typedef struct loom_service_finite_consumer_vtable_t {
   // Owner-only interest query. Once false, it never becomes true again.
   bool (*is_open)(void* self);
@@ -26,27 +27,25 @@ typedef struct loom_service_finite_consumer_vtable_t {
   // retirement.
   void (*publish)(void* self, loom_service_finite_result_t* result,
                   iree_host_size_t request_index, iree_host_size_t row_count);
-  // Optional host output on a finite CPU loan. Its presence requests shared
-  // cohort downloads, retained until all logical rows are available;
-  // device-only consumers leave it null. No row borrow escapes this call.
-  // Input and output storage stay live until end.
-  iree_status_t (*encode)(void* self,
-                          const loom_service_finite_protocol_t* protocol,
-                          const loom_service_finite_request_t* request,
-                          iree_string_view_t name,
-                          const iree_const_byte_span_t* rows,
-                          uint64_t input_tokens, iree_string_builder_t* output);
+  // Optional host-output preparation on a finite CPU loan. Its presence
+  // requests shared cohort downloads, retained until all logical rows are
+  // available; device-only consumers leave it null. Implementations reset the
+  // output and may add transport framing. The service then encodes the semantic
+  // response once. Input and output storage stay live until end.
+  iree_status_t (*prepare_output)(void* self, iree_string_builder_t* output);
   // Consumes the receipt after source/CPU borrowers retire. status is borrowed;
   // CANCELLED drops interest, rejected identifies a request-scoped rejection.
-  // Output contains successful encoding or is available for an error response.
-  // A consumer may move its owning builder, leaving it initialized and empty;
-  // otherwise storage remains borrowed through this call. out_delivered reports
+  // statistics is nonnull only for completed successful work. Output contains
+  // successful encoding or is available for an error response. A consumer may
+  // move its owning builder, leaving it initialized and empty; otherwise
+  // storage remains borrowed through this call. out_delivered reports
   // acceptance by a still-interested consumer, not physical I/O completion.
   // Delivery failures are request-local and never fail the model's peers.
-  iree_status_t (*end)(void* self,
-                       const loom_service_finite_protocol_t* protocol,
-                       const iree_status_t status, bool rejected,
-                       iree_string_builder_t* output, bool* out_delivered);
+  iree_status_t (*end)(
+      void* self, const loom_service_finite_protocol_t* protocol,
+      const iree_status_t status, bool rejected,
+      const loom_service_finite_request_statistics_t* statistics,
+      iree_string_builder_t* output, bool* out_delivered);
 } loom_service_finite_consumer_vtable_t;
 
 typedef struct loom_service_finite_consumer_t {

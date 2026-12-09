@@ -75,19 +75,16 @@ static iree_status_t loom_serve_finite_http_reject(
   return status;
 }
 
-static iree_status_t loom_serve_finite_http_encode(
-    void* self, const loom_service_finite_protocol_t* protocol,
-    const loom_service_finite_request_t* request, iree_string_view_t name,
-    const iree_const_byte_span_t* rows, uint64_t input_tokens,
-    iree_string_builder_t* output) {
-  IREE_RETURN_IF_ERROR(loom_serve_finite_http_begin(output, "200 OK"));
-  return protocol->response(request, name, rows, input_tokens, output);
+static iree_status_t loom_serve_finite_http_prepare_output(
+    void* self, iree_string_builder_t* output) {
+  return loom_serve_finite_http_begin(output, "200 OK");
 }
 
 static iree_status_t loom_serve_finite_http_end(
     void* self, const loom_service_finite_protocol_t* protocol,
-    const iree_status_t status, bool rejected, iree_string_builder_t* output,
-    bool* out_delivered) {
+    const iree_status_t status, bool rejected,
+    const loom_service_finite_request_statistics_t* statistics,
+    iree_string_builder_t* output, bool* out_delivered) {
   *out_delivered = false;
   if (iree_status_is_cancelled(status) ||
       loom_serve_http_connection_failed(self)) {
@@ -121,7 +118,7 @@ static loom_service_finite_consumer_t loom_serve_finite_http_consumer(
   static const loom_service_finite_consumer_vtable_t vtable = {
       .is_open = loom_serve_finite_http_open,
       .cancel = loom_serve_finite_http_cancel,
-      .encode = loom_serve_finite_http_encode,
+      .prepare_output = loom_serve_finite_http_prepare_output,
       .end = loom_serve_finite_http_end,
   };
   return (loom_service_finite_consumer_t){.self = connection,

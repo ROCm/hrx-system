@@ -129,6 +129,10 @@ static bool loom_serve_speech_voice_upload_open(void* self) {
 
 static bool loom_serve_speech_voice_upload_credit(void* self) { return true; }
 
+static bool loom_serve_speech_voice_upload_end_credit(void* self) {
+  return true;
+}
+
 static iree_status_t loom_serve_speech_voice_upload_encode(
     void* self, const loom_serve_speech_block_t* block) {
   return iree_ok_status();
@@ -147,7 +151,9 @@ static void loom_serve_speech_voice_upload_cancel(void* self) {
 
 static iree_status_t loom_serve_speech_voice_upload_end(
     void* self, loom_service_telemetry_outcome_t outcome,
+    const loom_serve_speech_request_statistics_t* statistics,
     const iree_status_t status) {
+  (void)statistics;
   loom_serve_speech_voice_upload_t* upload = self;
   upload->service_open = false;
   if (outcome != LOOM_SERVICE_TELEMETRY_COMPLETED) {
@@ -176,6 +182,7 @@ iree_status_t loom_serve_speech_voice_upload_allocate(
       .self = upload,
       .is_open = loom_serve_speech_voice_upload_open,
       .can_write = loom_serve_speech_voice_upload_credit,
+      .can_end = loom_serve_speech_voice_upload_end_credit,
       .encode = loom_serve_speech_voice_upload_encode,
       .publish = loom_serve_speech_voice_upload_publish,
       .cancel = loom_serve_speech_voice_upload_cancel,
