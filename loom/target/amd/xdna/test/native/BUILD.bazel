@@ -57,6 +57,7 @@ _VM_REFERENCE_COMPATIBLE_WITH = loom_config_compatible_with([
         "hardware_loop",
         "helper_results",
         "matrix_panel_reuse",
+        "matrix_saturation",
         "packed_matrix_groups",
         "radian_trigonometry",
         "source_owned_accumulation",

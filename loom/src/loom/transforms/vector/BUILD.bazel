@@ -134,6 +134,8 @@ loom_cc_library(
 loom_cc_library(
     name = "to_scalar",
     srcs = [
+        "mma_saturation.c",
+        "mma_saturation.h",
         "to_scalar.c",
         "to_scalar_aggregates.c",
         "to_scalar_aggregates.h",

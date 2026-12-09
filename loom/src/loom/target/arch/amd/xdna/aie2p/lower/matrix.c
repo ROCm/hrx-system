@@ -9,13 +9,10 @@
 #include <stdint.h>
 
 #include "iree/base/api.h"
-#include "loom/ir/facts.h"
 #include "loom/ir/module.h"
 #include "loom/ops/low/ops.h"
-#include "loom/ops/vector/fragment.h"
 #include "loom/ops/vector/ops.h"
 #include "loom/target/arch/amd/xdna/aie2p/descriptors/core_descriptors.h"
-#include "loom/util/fact_table.h"
 
 typedef enum loom_aie2p_matrix_operation_e {
   LOOM_AIE2P_MATRIX_OPERATION_MULTIPLY = 0,
@@ -36,6 +33,7 @@ typedef enum loom_aie2p_matrix_rejection_bit_e {
   LOOM_AIE2P_MATRIX_REJECTION_SHAPE = 1u << 0,
   LOOM_AIE2P_MATRIX_REJECTION_PAYLOAD = 1u << 1,
   LOOM_AIE2P_MATRIX_REJECTION_FRAGMENT = 1u << 2,
+  LOOM_AIE2P_MATRIX_REJECTION_CLAMP = 1u << 3,
 } loom_aie2p_matrix_rejection_bit_t;
 
 typedef struct loom_aie2p_matrix_mma_plan_t {
@@ -232,6 +230,13 @@ static loom_aie2p_matrix_rejection_bit_t loom_aie2p_matrix_request_rejection(
       request->fragment.subgroup_size != 0) {
     return LOOM_AIE2P_MATRIX_REJECTION_FRAGMENT;
   }
+  // Eight byte products fit in i32 for every admitted signedness pair.
+  // A nonzero addend can still overflow the wrapping VMAC.
+  if (!request->accumulator_payload_is_zero &&
+      iree_any_bit_set(request->result.encoded.required_capability_flags,
+                       LOOM_CONTRACT_CAPABILITY_CLAMP)) {
+    return LOOM_AIE2P_MATRIX_REJECTION_CLAMP;
+  }
   return 0;
 }
 
@@ -244,20 +249,17 @@ static iree_string_view_t loom_aie2p_matrix_rejection_constraint(
       return IREE_SV("aie2p.matrix.payload");
     case LOOM_AIE2P_MATRIX_REJECTION_FRAGMENT:
       return IREE_SV("aie2p.matrix.fragment");
+    case LOOM_AIE2P_MATRIX_REJECTION_CLAMP:
+      return IREE_SV("aie2p.matrix.clamp");
   }
   return IREE_SV("aie2p.matrix.contract");
 }
 
-static bool loom_aie2p_matrix_init_is_zero(
-    const loom_value_fact_table_t* fact_table, const loom_op_t* source_op) {
-  loom_vector_fragment_fact_t fragment;
-  return loom_vector_fragment_fact_query_value_facts(
-             &fact_table->context,
-             loom_value_fact_table_lookup(fact_table,
-                                          loom_vector_mma_init(source_op)),
-             &fragment) &&
-         iree_any_bit_set(fragment.flags,
-                          LOOM_VECTOR_FRAGMENT_FACT_FLAG_ALL_ZERO);
+static loom_aie2p_matrix_operation_t loom_aie2p_matrix_operation(
+    const loom_contract_request_t* request) {
+  return request->accumulator_payload_is_zero
+             ? LOOM_AIE2P_MATRIX_OPERATION_MULTIPLY
+             : LOOM_AIE2P_MATRIX_OPERATION_ACCUMULATE;
 }
 
 static loom_contract_vector_mma_options_t loom_aie2p_matrix_options(void) {
@@ -308,9 +310,7 @@ iree_status_t loom_aie2p_descriptor_matrix_query(
   }
 
   const loom_aie2p_matrix_operation_t operation =
-      loom_aie2p_matrix_init_is_zero(environment->fact_table, source_op)
-          ? LOOM_AIE2P_MATRIX_OPERATION_MULTIPLY
-          : LOOM_AIE2P_MATRIX_OPERATION_ACCUMULATE;
+      loom_aie2p_matrix_operation(request);
   out_result->outcome = LOOM_TARGET_CONTRACT_QUERY_LEGAL;
   out_result->selected_descriptor =
       loom_aie2p_matrix_descriptor(
@@ -336,10 +336,7 @@ static iree_status_t loom_aie2p_select_matrix_mma(
   }
 
   const loom_aie2p_matrix_operation_t operation =
-      loom_aie2p_matrix_init_is_zero(loom_low_lower_context_fact_table(context),
-                                     source_op)
-          ? LOOM_AIE2P_MATRIX_OPERATION_MULTIPLY
-          : LOOM_AIE2P_MATRIX_OPERATION_ACCUMULATE;
+      loom_aie2p_matrix_operation(&request);
   loom_aie2p_matrix_mma_plan_t* plan = NULL;
   IREE_RETURN_IF_ERROR(
       loom_low_lower_allocate_plan_data(context, sizeof(*plan), (void**)&plan));
