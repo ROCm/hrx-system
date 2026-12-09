@@ -372,6 +372,17 @@ static void loom_serve_speech_diagnose(loom_serve_speech_service_t* service,
   loom_runtime_telemetry_stream_append(service->telemetry.stream, &record);
 }
 
+static iree_status_t loom_serve_speech_consumer_end(
+    loom_serve_speech_consumer_t* consumer,
+    loom_service_telemetry_outcome_t outcome,
+    const loom_serve_speech_request_statistics_t* statistics,
+    const iree_status_t status) {
+  iree_status_t delivery_status =
+      consumer->end(consumer->self, outcome, statistics, status);
+  *consumer = (loom_serve_speech_consumer_t){0};
+  return delivery_status;
+}
+
 static void loom_serve_speech_request_end(
     loom_serve_speech_service_t* service, const loom_serve_speech_job_t* job,
     loom_service_telemetry_outcome_t outcome,
@@ -630,13 +641,24 @@ static void loom_serve_speech_finish(loom_serve_speech_service_t* service,
       outcome == LOOM_SERVICE_TELEMETRY_COMPLETED && !row->job.uploading
           ? &row->job.statistics
           : NULL;
-  loom_serve_speech_request_end(service, &row->job, outcome,
-                                row_failed ? row->status : request_status);
-  service->status = iree_status_join(
-      service->status,
-      row->consumer.end(row->consumer.self, outcome, statistics,
-                        row_failed ? row->status : request_status));
-  row->consumer = (loom_serve_speech_consumer_t){0};
+  iree_status_t delivery_status =
+      loom_serve_speech_consumer_end(&row->consumer, outcome, statistics,
+                                     row_failed ? row->status : request_status);
+  const bool delivery_failed = !iree_status_is_ok(delivery_status);
+  const bool request_failed = outcome == LOOM_SERVICE_TELEMETRY_FAILED;
+  if (delivery_failed) {
+    loom_serve_speech_diagnose(service, row->job.id, delivery_status);
+    if (!request_failed) {
+      outcome = LOOM_SERVICE_TELEMETRY_FAILED;
+    }
+  }
+  if (delivery_failed && !request_failed) {
+    loom_serve_speech_request_end(service, &row->job, outcome, delivery_status);
+  } else {
+    loom_serve_speech_request_end(service, &row->job, outcome,
+                                  row_failed ? row->status : request_status);
+  }
+  iree_status_free(delivery_status);
   row->cancelled = false;
   iree_status_free(row->status);
   row->status = iree_ok_status();
@@ -960,15 +982,13 @@ static void loom_serve_speech_deliver(loom_serve_speech_service_t* service,
     bool published = false;
     iree_status_t status =
         row->consumer.publish(row->consumer.self, &published);
-    if (iree_status_is_cancelled(status) ||
-        iree_status_is_unavailable(status)) {
+    if (!iree_status_is_ok(status)) {
       loom_serve_speech_diagnose(service, row->job.id, status);
-      iree_status_free(status);
+      row->status = status;
+      row->outcome = LOOM_SERVICE_TELEMETRY_FAILED;
       row->consumer.cancel(row->consumer.self);
       row->cancelled = true;
       *progress = true;
-    } else if (!iree_status_is_ok(status)) {
-      service->status = status;
     } else if (!published && !row->consumer.is_open(row->consumer.self)) {
       // Interest may close after the turn's initial prune but during
       // authoritative publication. Retire it here without counting the block
@@ -1016,14 +1036,19 @@ static void loom_serve_speech_prune(loom_serve_speech_service_t* service,
   for (iree_host_size_t i = 0; i < service->pending_count; ++i) {
     loom_serve_speech_pending_t pending = service->pending[i];
     if (!pending.consumer.is_open(pending.consumer.self)) {
+      iree_status_t delivery_status = loom_serve_speech_consumer_end(
+          &pending.consumer, LOOM_SERVICE_TELEMETRY_CANCELLED, NULL,
+          iree_ok_status());
+      const bool delivery_failed = !iree_status_is_ok(delivery_status);
+      if (delivery_failed) {
+        loom_serve_speech_diagnose(service, pending.job.id, delivery_status);
+      }
       loom_serve_speech_request_end(service, &pending.job,
-                                    LOOM_SERVICE_TELEMETRY_CANCELLED,
-                                    iree_ok_status());
-      service->status = iree_status_join(
-          service->status,
-          pending.consumer.end(pending.consumer.self,
-                               LOOM_SERVICE_TELEMETRY_CANCELLED, NULL,
-                               iree_ok_status()));
+                                    delivery_failed
+                                        ? LOOM_SERVICE_TELEMETRY_FAILED
+                                        : LOOM_SERVICE_TELEMETRY_CANCELLED,
+                                    delivery_status);
+      iree_status_free(delivery_status);
       loom_serve_speech_job_deinitialize(service, &pending.job);
       *progress = true;
     } else {
@@ -1180,16 +1205,18 @@ static void loom_serve_speech_accept_voice(
     }
     iree_string_builder_deinitialize(&id);
     if (iree_status_is_ok(status)) {
-      loom_serve_speech_request_end(service, &pending->job,
-                                    LOOM_SERVICE_TELEMETRY_COMPLETED, status);
-      iree_status_t response_status =
-          pending->consumer.end(pending->consumer.self,
-                                LOOM_SERVICE_TELEMETRY_COMPLETED, NULL, status);
-      if (!iree_status_is_ok(response_status)) {
-        loom_serve_speech_diagnose(service, pending->job.id, response_status);
+      iree_status_t delivery_status = loom_serve_speech_consumer_end(
+          &pending->consumer, LOOM_SERVICE_TELEMETRY_COMPLETED, NULL, status);
+      const bool delivery_failed = !iree_status_is_ok(delivery_status);
+      if (delivery_failed) {
+        loom_serve_speech_diagnose(service, pending->job.id, delivery_status);
       }
-      iree_status_free(response_status);
-      iree_status_free(status);
+      loom_serve_speech_request_end(service, &pending->job,
+                                    delivery_failed
+                                        ? LOOM_SERVICE_TELEMETRY_FAILED
+                                        : LOOM_SERVICE_TELEMETRY_COMPLETED,
+                                    delivery_status);
+      iree_status_free(delivery_status);
       return;
     }
   } else {
@@ -1427,13 +1454,25 @@ static void loom_serve_speech_stop(loom_serve_speech_service_t* service) {
   const loom_service_telemetry_outcome_t outcome =
       !iree_status_is_ok(service->failure) ? LOOM_SERVICE_TELEMETRY_FAILED
                                            : LOOM_SERVICE_TELEMETRY_CANCELLED;
+  const iree_status_t request_status =
+      !iree_status_is_ok(service->failure) ? service->failure : service->status;
   for (iree_host_size_t i = 0; i < service->pending_count; ++i) {
     loom_serve_speech_pending_t* pending = &service->pending[i];
-    loom_serve_speech_request_end(service, &pending->job, outcome,
-                                  service->status);
-    service->status = iree_status_join(
-        service->status, pending->consumer.end(pending->consumer.self, outcome,
-                                               NULL, service->status));
+    iree_status_t delivery_status = loom_serve_speech_consumer_end(
+        &pending->consumer, outcome, NULL, request_status);
+    const bool delivery_failed = !iree_status_is_ok(delivery_status);
+    if (delivery_failed) {
+      loom_serve_speech_diagnose(service, pending->job.id, delivery_status);
+    }
+    loom_serve_speech_request_end(
+        service, &pending->job,
+        delivery_failed && outcome != LOOM_SERVICE_TELEMETRY_FAILED
+            ? LOOM_SERVICE_TELEMETRY_FAILED
+            : outcome,
+        delivery_failed && outcome != LOOM_SERVICE_TELEMETRY_FAILED
+            ? delivery_status
+            : request_status);
+    iree_status_free(delivery_status);
     loom_serve_speech_job_deinitialize(service, &pending->job);
   }
   service->pending_count = 0;
