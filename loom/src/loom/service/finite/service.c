@@ -330,8 +330,8 @@ static iree_status_t loom_service_finite_cpu_run(void* user_data) {
         service->generator.self, service->cohort_count, service->prepared,
         service->result);
     service->cpu.collect_ns = iree_time_now() - collect_begin;
-    for (iree_host_size_t i = 0;
-         i < service->cohort_count && iree_status_is_ok(status); ++i) {
+    IREE_RETURN_AND_END_ZONE_IF_ERROR(z0, status);
+    for (iree_host_size_t i = 0; i < service->cohort_count; ++i) {
       loom_service_finite_job_t* job = service->cohort[i];
       if (service->prepared[i].units || !job->host_output) {
         continue;
@@ -344,19 +344,24 @@ static iree_status_t loom_service_finite_cpu_run(void* user_data) {
         }
         rows = job->rows;
       }
-      status = job->consumer.vtable->prepare_output(job->consumer.self,
-                                                    &job->response);
-      if (iree_status_is_ok(status)) {
+      iree_status_t output_status = job->consumer.vtable->prepare_output(
+          job->consumer.self, &job->response);
+      if (iree_status_is_ok(output_status)) {
         const iree_time_t encode_begin = iree_time_now();
-        status = service->protocol->response(
+        output_status = service->protocol->response(
             job->request, service->name, rows,
             job->statistics.input_tokens +
                 loom_service_finite_result_input_tokens(service->result, i),
             &job->response);
         job->statistics.response_encode_ns += iree_time_now() - encode_begin;
       }
+      if (!iree_status_is_ok(output_status)) {
+        job->status = output_status;
+        job->outcome = LOOM_SERVICE_TELEMETRY_FAILED;
+      }
     }
-    IREE_RETURN_AND_END_ZONE(z0, status);
+    IREE_TRACE_ZONE_END(z0);
+    return iree_ok_status();
   }
   iree_status_t status = iree_ok_status();
   for (iree_host_size_t i = 0;
@@ -712,12 +717,13 @@ static void loom_service_finite_complete_execution(
     job->prepared = service->prepared[i];
     const bool wanted =
         !service->stopping && job->consumer.vtable->is_open(job->consumer.self);
-    if (wanted && job->prepared.units) {
+    if (!iree_status_is_ok(job->status)) {
+      loom_service_finite_error(service, job->id, job->status);
+    } else if (wanted && job->prepared.units) {
       job->queue_start = now;
       service->pending[service->pending_count++] = job;
       continue;
-    }
-    if (wanted) {
+    } else if (wanted) {
       job->outcome = LOOM_SERVICE_TELEMETRY_COMPLETED;
       job->statistics.service_ns = now - job->arrival_time;
     }
