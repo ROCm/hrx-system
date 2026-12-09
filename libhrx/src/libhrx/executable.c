@@ -72,22 +72,11 @@ enum {
   HRX_EXECUTABLE_STACK_PARAMETER_CAPACITY = 32,
 };
 
-struct hrx_executable_export_record_t {
-  // Public export facts copied out by hrx_executable_export_info().
-  hrx_executable_export_info_t info;
-  // Borrowed parameter tables owned by the containing executable allocation.
-  hrx_executable_parameter_layout_t parameter_layout;
-};
-
 typedef struct hrx_executable_storage_layout_t {
-  // Byte offset of hrx_executable_export_record_t storage.
+  // Byte offset of hrx_executable_export_info_t storage.
   iree_host_size_t exports_offset;
   // Byte offset of hrx_executable_parameter_t storage.
   iree_host_size_t parameters_offset;
-  // Byte offset of parallel parameter name views.
-  iree_host_size_t parameter_names_offset;
-  // Byte offset of copied NUL-terminated export names.
-  iree_host_size_t export_names_offset;
   // Total allocation size.
   iree_host_size_t total_size;
 } hrx_executable_storage_layout_t;
@@ -129,24 +118,16 @@ static bool hrx_executable_storage_reserve(iree_host_size_t count,
 
 static iree_status_t hrx_executable_calculate_storage_layout(
     iree_host_size_t export_count, iree_host_size_t parameter_count,
-    iree_host_size_t export_name_storage_size,
     hrx_executable_storage_layout_t* out_layout) {
   iree_host_size_t offset = sizeof(hrx_executable_s);
   if (!hrx_executable_storage_reserve(
-          export_count, sizeof(hrx_executable_export_record_t),
-          iree_alignof(hrx_executable_export_record_t), &offset,
+          export_count, sizeof(hrx_executable_export_info_t),
+          iree_alignof(hrx_executable_export_info_t), &offset,
           &out_layout->exports_offset) ||
       !hrx_executable_storage_reserve(
           parameter_count, sizeof(hrx_executable_parameter_t),
           iree_alignof(hrx_executable_parameter_t), &offset,
-          &out_layout->parameters_offset) ||
-      !hrx_executable_storage_reserve(parameter_count,
-                                      sizeof(hrx_string_view_t),
-                                      iree_alignof(hrx_string_view_t), &offset,
-                                      &out_layout->parameter_names_offset) ||
-      !hrx_executable_storage_reserve(export_name_storage_size, sizeof(char),
-                                      iree_alignof(char), &offset,
-                                      &out_layout->export_names_offset)) {
+          &out_layout->parameters_offset)) {
     return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
                             "executable metadata storage size overflow");
   }
@@ -209,7 +190,6 @@ iree_status_t hrx_executable_create_from_hal(
 
   iree_host_size_t total_parameter_count = 0;
   iree_host_size_t maximum_parameter_count = 0;
-  iree_host_size_t export_name_storage_size = 0;
   for (iree_host_size_t i = 0; iree_status_is_ok(status) && i < export_count;
        ++i) {
     status = iree_hal_executable_function_info(
@@ -218,16 +198,7 @@ iree_status_t hrx_executable_create_from_hal(
     if (!iree_status_is_ok(status)) {
       break;
     }
-    if (export_infos[i].name.size != 0 && !export_infos[i].name.data) {
-      status = iree_make_status(IREE_STATUS_INTERNAL,
-                                "executable export name has no storage");
-      break;
-    }
-    iree_host_size_t name_size = 0;
-    if (!iree_host_size_checked_add(export_infos[i].name.size, 1, &name_size) ||
-        !iree_host_size_checked_add(export_name_storage_size, name_size,
-                                    &export_name_storage_size) ||
-        !iree_host_size_checked_add(total_parameter_count,
+    if (!iree_host_size_checked_add(total_parameter_count,
                                     export_infos[i].parameter_count,
                                     &total_parameter_count)) {
       status = iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
@@ -281,8 +252,7 @@ iree_status_t hrx_executable_create_from_hal(
   hrx_executable_storage_layout_t storage_layout = {0};
   if (iree_status_is_ok(status)) {
     status = hrx_executable_calculate_storage_layout(
-        export_count, total_parameter_count, export_name_storage_size,
-        &storage_layout);
+        export_count, total_parameter_count, &storage_layout);
   }
 
   hrx_executable_t value = NULL;
@@ -298,8 +268,8 @@ iree_status_t hrx_executable_create_from_hal(
     value->export_count = export_count;
     value->exports =
         export_count
-            ? (hrx_executable_export_record_t*)((uint8_t*)value +
-                                                storage_layout.exports_offset)
+            ? (hrx_executable_export_info_t*)((uint8_t*)value +
+                                              storage_layout.exports_offset)
             : NULL;
   }
 
@@ -308,34 +278,21 @@ iree_status_t hrx_executable_create_from_hal(
           ? (hrx_executable_parameter_t*)((uint8_t*)value +
                                           storage_layout.parameters_offset)
           : NULL;
-  hrx_string_view_t* parameter_name_cursor =
-      value && total_parameter_count
-          ? (hrx_string_view_t*)((uint8_t*)value +
-                                 storage_layout.parameter_names_offset)
-          : NULL;
-  char* export_name_cursor =
-      value ? (char*)value + storage_layout.export_names_offset : NULL;
 
   for (iree_host_size_t i = 0; iree_status_is_ok(status) && i < export_count;
        ++i) {
     const iree_hal_executable_function_info_t* hal_info = &export_infos[i];
-    hrx_executable_export_record_t* record = &value->exports[i];
-    record->info.name = export_name_cursor;
-    if (hal_info->name.size != 0) {
-      memcpy(export_name_cursor, hal_info->name.data, hal_info->name.size);
-    }
-    export_name_cursor[hal_info->name.size] = '\0';
-    export_name_cursor += hal_info->name.size + 1;
-
-    record->info.flags = hal_info->flags;
-    record->info.constant_byte_length = hal_info->constant_byte_length;
-    record->info.binding_count = hal_info->binding_count;
-    record->info.parameter_count = hal_info->parameter_count;
-    record->info.maximum_workgroup_invocations =
+    hrx_executable_export_info_t* info = &value->exports[i];
+    info->name = hrx_executable_from_iree_string_view(hal_info->name);
+    info->flags = hal_info->flags;
+    info->constant_byte_length = hal_info->constant_byte_length;
+    info->binding_count = hal_info->binding_count;
+    info->parameter_count = hal_info->parameter_count;
+    info->maximum_workgroup_invocations =
         hal_info->maximum_workgroup_invocations;
-    memcpy(record->info.workgroup_size, hal_info->workgroup_size,
-           sizeof(record->info.workgroup_size));
-    record->info.resource_usage = (hrx_executable_resource_usage_t){
+    memcpy(info->workgroup_size, hal_info->workgroup_size,
+           sizeof(info->workgroup_size));
+    info->resource_usage = (hrx_executable_resource_usage_t){
         .provided_flags = hal_info->resource_usage.provided_flags,
         .fixed_workgroup_local_memory_size =
             hal_info->resource_usage.fixed_workgroup_local_memory_size,
@@ -346,12 +303,7 @@ iree_status_t hrx_executable_create_from_hal(
     };
 
     const uint32_t parameter_count = hal_info->parameter_count;
-    hrx_executable_parameter_layout_t* parameter_layout =
-        &record->parameter_layout;
-    parameter_layout->parameters = parameter_count ? parameter_cursor : NULL;
-    parameter_layout->names = parameter_count ? parameter_name_cursor : NULL;
-    parameter_layout->parameter_count = parameter_count;
-    record->info.parameter_layout = parameter_layout;
+    info->parameters = parameter_count ? parameter_cursor : NULL;
 
     if (parameter_count != 0) {
       status = iree_hal_executable_function_parameters(
@@ -361,11 +313,8 @@ iree_status_t hrx_executable_create_from_hal(
           iree_status_code(status) == IREE_STATUS_UNAVAILABLE) {
         iree_status_ignore(status);
         status = iree_ok_status();
-        record->info.parameter_layout = NULL;
-        parameter_layout->parameters = NULL;
-        parameter_layout->names = NULL;
+        info->parameters = NULL;
         parameter_cursor += parameter_count;
-        parameter_name_cursor += parameter_count;
         continue;
       }
       if (!iree_status_is_ok(status)) {
@@ -373,10 +322,7 @@ iree_status_t hrx_executable_create_from_hal(
       }
     }
 
-    uint64_t packed_byte_length = 0;
-    uint32_t minimum_native_byte_length = 0;
     bool native_offsets_complete = true;
-    bool has_parameter_names = false;
     for (uint32_t j = 0; j < parameter_count; ++j) {
       const iree_hal_executable_function_parameter_t* hal_parameter =
           &hal_parameters[j];
@@ -396,11 +342,6 @@ iree_status_t hrx_executable_create_from_hal(
                              (unsigned)hal_parameter->flags);
         break;
       }
-      if (hal_parameter->name.size != 0 && !hal_parameter->name.data) {
-        status = iree_make_status(IREE_STATUS_INTERNAL,
-                                  "executable parameter name has no storage");
-        break;
-      }
 
       hrx_executable_parameter_t* parameter = &parameter_cursor[j];
       parameter->size = hal_parameter->size;
@@ -412,23 +353,7 @@ iree_status_t hrx_executable_create_from_hal(
            IREE_HAL_EXECUTABLE_FUNCTION_PARAMETER_FLAG_NATIVE_ABI_OFFSET)
               ? HRX_EXECUTABLE_PARAMETER_FLAG_NATIVE_OFFSET
               : HRX_EXECUTABLE_PARAMETER_FLAG_NONE;
-      parameter_name_cursor[j] =
-          hrx_executable_from_iree_string_view(hal_parameter->name);
-      has_parameter_names |= hal_parameter->name.size != 0;
-
-      packed_byte_length += hal_parameter->size;
-      if (packed_byte_length > UINT32_MAX) {
-        status = iree_make_status(
-            IREE_STATUS_OUT_OF_RANGE,
-            "packed executable parameter layout exceeds 32-bit size");
-        break;
-      }
-      if (parameter->flags & HRX_EXECUTABLE_PARAMETER_FLAG_NATIVE_OFFSET) {
-        const uint32_t native_extent =
-            (uint32_t)parameter->native_offset + parameter->size;
-        minimum_native_byte_length =
-            iree_max(minimum_native_byte_length, native_extent);
-      } else {
+      if (!(parameter->flags & HRX_EXECUTABLE_PARAMETER_FLAG_NATIVE_OFFSET)) {
         native_offsets_complete = false;
       }
     }
@@ -436,17 +361,11 @@ iree_status_t hrx_executable_create_from_hal(
       break;
     }
 
-    parameter_layout->packed_byte_length = (uint32_t)packed_byte_length;
-    parameter_layout->minimum_native_byte_length = minimum_native_byte_length;
-    parameter_layout->flags =
+    info->parameter_layout_flags =
         native_offsets_complete
             ? HRX_EXECUTABLE_PARAMETER_LAYOUT_FLAG_NATIVE_OFFSETS_COMPLETE
             : HRX_EXECUTABLE_PARAMETER_LAYOUT_FLAG_NONE;
-    if (!has_parameter_names) {
-      parameter_layout->names = NULL;
-    }
     parameter_cursor += parameter_count;
-    parameter_name_cursor += parameter_count;
   }
 
   iree_allocator_free(iree_allocator_system(), scratch_allocation);
@@ -577,7 +496,10 @@ hrx_status_t hrx_executable_export_count(hrx_executable_t executable,
 
 hrx_status_t hrx_executable_export_info(
     hrx_executable_t executable, uint32_t export_ordinal,
-    hrx_executable_export_info_t* out_info) {
+    const hrx_executable_export_info_t** out_info) {
+  if (out_info) {
+    *out_info = NULL;
+  }
   if (!executable || !out_info) {
     return hrx_make_status(HRX_STATUS_INVALID_ARGUMENT,
                            "executable and output are required");
@@ -586,7 +508,7 @@ hrx_status_t hrx_executable_export_info(
     return hrx_make_status(HRX_STATUS_OUT_OF_RANGE,
                            "executable export ordinal is out of range");
   }
-  *out_info = executable->exports[export_ordinal].info;
+  *out_info = &executable->exports[export_ordinal];
   return hrx_ok_status();
 }
 
@@ -597,8 +519,11 @@ hrx_status_t hrx_executable_lookup_export_by_name(hrx_executable_t executable,
     return hrx_make_status(HRX_STATUS_INVALID_ARGUMENT,
                            "executable, name, and ordinal are required");
   }
+  const iree_string_view_t query = iree_make_cstring_view(name);
   for (iree_host_size_t i = 0; i < executable->export_count; ++i) {
-    if (strcmp(executable->exports[i].info.name, name) == 0) {
+    if (iree_string_view_equal(
+            hrx_executable_to_iree_string_view(executable->exports[i].name),
+            query)) {
       *export_ordinal = (uint32_t)i;
       return hrx_ok_status();
     }

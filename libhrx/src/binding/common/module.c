@@ -84,6 +84,22 @@ static iree_status_t iree_hal_streaming_fat_binary_targets_from_queue(
   return iree_ok_status();
 }
 
+static uint32_t iree_hal_streaming_native_argument_byte_length(
+    const hrx_executable_export_info_t* export_info) {
+  if (!iree_all_bits_set(
+          export_info->parameter_layout_flags,
+          HRX_EXECUTABLE_PARAMETER_LAYOUT_FLAG_NATIVE_OFFSETS_COMPLETE)) {
+    return 0;
+  }
+  uint32_t byte_length = 0;
+  for (uint32_t i = 0; i < export_info->parameter_count; ++i) {
+    const hrx_executable_parameter_t* parameter = &export_info->parameters[i];
+    byte_length = iree_max(
+        byte_length, (uint32_t)parameter->native_offset + parameter->size);
+  }
+  return byte_length;
+}
+
 iree_status_t iree_hal_streaming_module_extract_metadata(
     iree_hal_streaming_module_t* module) {
   IREE_ASSERT_ARGUMENT(module);
@@ -119,8 +135,8 @@ iree_status_t iree_hal_streaming_module_extract_metadata(
     return iree_ok_status();
   }
 
-  // Symbols are the only module-owned executable metadata. Parameter rows and
-  // names stay borrowed from their executable's single load-time snapshot.
+  // Symbols own only compatibility-specific caches. Export records, parameter
+  // rows, and names stay borrowed from the executable's load-time snapshot.
   iree_host_size_t symbols_size = 0;
   if (IREE_UNLIKELY(!iree_host_size_checked_mul(
           module->symbol_count, sizeof(*module->symbols), &symbols_size))) {
@@ -157,9 +173,12 @@ iree_status_t iree_hal_streaming_module_extract_metadata(
       if (!iree_status_is_ok(status)) {
         break;
       }
-      symbol->name = iree_make_cstring_view(symbol->export_info.name);
+      symbol->native_argument_byte_length =
+          iree_hal_streaming_native_argument_byte_length(symbol->export_info);
+      symbol->name = iree_make_string_view(symbol->export_info->name.data,
+                                           symbol->export_info->name.size);
       status = iree_hal_streaming_function_attributes_initialize(
-          device_spec, &symbol->export_info, &symbol->function_attributes);
+          device_spec, symbol->export_info, &symbol->function_attributes);
       iree_atomic_store(&symbol->preferred_shared_memory_carveout, -1,
                         iree_memory_order_relaxed);
     }

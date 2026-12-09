@@ -331,7 +331,7 @@ TEST_F(ModuleMetadataTest,
   InstallPrimary();
   const int info_calls = executable_.function_info_call_count();
   const int parameter_calls = executable_.function_parameters_call_count();
-  hrx_executable_export_info_t expected_info = {};
+  const hrx_executable_export_info_t* expected_info = nullptr;
   IREE_ASSERT_OK(HRX_CALL(
       hrx_executable_export_info(module_.executable, 0, &expected_info)));
 
@@ -347,11 +347,10 @@ TEST_F(ModuleMetadataTest,
   const iree_hal_streaming_symbol_t& mixed = module_.symbols[0];
   EXPECT_EQ(module_.executable, mixed.executable);
   EXPECT_EQ(0u, mixed.export_ordinal);
-  EXPECT_EQ(expected_info.parameter_layout, mixed.export_info.parameter_layout);
-  EXPECT_EQ(18u,
-            mixed.export_info.parameter_layout->minimum_native_byte_length);
+  EXPECT_EQ(expected_info, mixed.export_info);
+  EXPECT_EQ(18u, mixed.native_argument_byte_length);
   EXPECT_EQ(HRX_EXECUTABLE_EXPORT_FLAG_REQUIRES_UNIFORM_WORKGROUPS,
-            mixed.export_info.flags);
+            mixed.export_info->flags);
   EXPECT_EQ(-1, iree_atomic_load(&mixed.preferred_shared_memory_carveout,
                                  iree_memory_order_relaxed));
   EXPECT_EQ(&module_.symbols[0] + 1, &module_.symbols[1]);
@@ -401,8 +400,9 @@ TEST_F(ModuleMetadataTest, PreservesUnavailableParameterReflection) {
   IREE_ASSERT_OK(iree_hal_streaming_module_extract_metadata(&module_));
 
   ASSERT_EQ(1u, module_.symbol_count);
-  EXPECT_EQ(1u, module_.symbols[0].export_info.parameter_count);
-  EXPECT_EQ(nullptr, module_.symbols[0].export_info.parameter_layout);
+  EXPECT_EQ(1u, module_.symbols[0].export_info->parameter_count);
+  EXPECT_EQ(nullptr, module_.symbols[0].export_info->parameters);
+  EXPECT_EQ(0u, module_.symbols[0].native_argument_byte_length);
 }
 
 TEST_F(ModuleMetadataTest, FailsTheOnlySymbolAllocationAtomically) {

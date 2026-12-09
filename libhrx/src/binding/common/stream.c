@@ -1350,14 +1350,14 @@ typedef struct iree_hal_streaming_launch_arguments_t {
 static iree_status_t iree_hal_streaming_prepare_launch_arguments(
     const iree_hal_streaming_symbol_t* symbol,
     const iree_hal_streaming_dispatch_params_t* params,
-    iree_hal_streaming_context_t* context, bool has_parameter_layout,
+    iree_hal_streaming_context_t* context, bool has_parameter_metadata,
     bool is_empty_native_kernel, bool is_pre_packed, bool is_args_array,
     uint8_t* argument_storage, iree_host_size_t constants_storage_size,
     iree_host_size_t constants_capacity, iree_host_size_t binding_capacity,
     iree_hal_streaming_launch_arguments_t* out_arguments) {
   *out_arguments = (iree_hal_streaming_launch_arguments_t){
       .constants = constants_capacity ? argument_storage : NULL,
-      .constants_size = symbol->export_info.constant_byte_length,
+      .constants_size = symbol->export_info->constant_byte_length,
       .bindings =
           {
               .count = binding_capacity,
@@ -1395,7 +1395,7 @@ static iree_status_t iree_hal_streaming_prepare_launch_arguments(
     return iree_ok_status();
   }
 
-  if (!has_parameter_layout && params->buffer) {
+  if (!has_parameter_metadata && params->buffer) {
     // Native kernel with pre-packed buffer: pass raw arguments directly. This
     // path is only valid when the caller did not declare the buffer as a HIP
     // args array, because a void** parameter list is not a native kernarg pack.
@@ -1485,7 +1485,8 @@ iree_status_t iree_hal_streaming_launch_kernel(
   // Verify parameter storage early for metadata-described launches. The
   // concrete branch below decides whether the storage is a native byte image,
   // a pointer array to pack, or a shared unflagged metadata buffer.
-  if (!params->buffer && symbol->export_info.parameter_count > 0) {
+  const hrx_executable_export_info_t* export_info = symbol->export_info;
+  if (!params->buffer && export_info->parameter_count > 0) {
     IREE_TRACE_ZONE_END(z0);
     return iree_make_status(IREE_STATUS_UNIMPLEMENTED,
                             "direct kernel launch missing expected parameters");
@@ -1512,9 +1513,9 @@ iree_status_t iree_hal_streaming_launch_kernel(
     return iree_ok_status();
   }
 
-  const bool has_parameter_layout =
-      symbol->export_info.parameter_layout != NULL;
-  const bool is_empty_native_kernel = symbol->export_info.parameter_count == 0;
+  const bool has_parameter_metadata =
+      export_info->parameters != NULL || export_info->parameter_count == 0;
+  const bool is_empty_native_kernel = export_info->parameter_count == 0;
 
   // Check if this is a pre-packed buffer (HIP_LAUNCH_PARAM_BUFFER format).
   // Pre-packed buffers are already in the kernel's native ABI format and must
@@ -1524,8 +1525,8 @@ iree_status_t iree_hal_streaming_launch_kernel(
   const bool is_args_array =
       (params->flags & IREE_HAL_STREAMING_DISPATCH_FLAG_ARGS_ARRAY) != 0;
   if (is_args_array && !is_empty_native_kernel &&
-      (!has_parameter_layout ||
-       !(symbol->export_info.parameter_layout->flags &
+      (!has_parameter_metadata ||
+       !(export_info->parameter_layout_flags &
          HRX_EXECUTABLE_PARAMETER_LAYOUT_FLAG_NATIVE_OFFSETS_COMPLETE))) {
     IREE_TRACE_ZONE_END(z0);
     return iree_make_status(
@@ -1545,11 +1546,10 @@ iree_status_t iree_hal_streaming_launch_kernel(
   iree_host_size_t constants_capacity = 0;
   iree_host_size_t binding_capacity = 0;
   if (is_args_array && !is_empty_native_kernel) {
-    constants_capacity =
-        symbol->export_info.parameter_layout->minimum_native_byte_length;
-  } else if (!is_pre_packed && has_parameter_layout) {
-    constants_capacity = symbol->export_info.constant_byte_length;
-    binding_capacity = symbol->export_info.binding_count;
+    constants_capacity = symbol->native_argument_byte_length;
+  } else if (!is_pre_packed && has_parameter_metadata) {
+    constants_capacity = export_info->constant_byte_length;
+    binding_capacity = export_info->binding_count;
   }
   iree_host_size_t constants_storage_size = 0;
   iree_host_size_t bindings_storage_size = 0;
@@ -1589,7 +1589,7 @@ iree_status_t iree_hal_streaming_launch_kernel(
       memset(argument_storage, 0, temporary_storage_size);
     }
     status = iree_hal_streaming_prepare_launch_arguments(
-        symbol, params, stream->context, has_parameter_layout,
+        symbol, params, stream->context, has_parameter_metadata,
         is_empty_native_kernel, is_pre_packed, is_args_array, argument_storage,
         constants_storage_size, constants_capacity, binding_capacity,
         &arguments);
@@ -1799,14 +1799,14 @@ iree_status_t iree_hal_streaming_launch_kernel_batch(
     }
 
     const hrx_executable_export_info_t* export_info =
-        &launch->symbol->export_info;
+        launch->symbol->export_info;
     if (!launch->params.buffer && export_info->parameter_count > 0) {
       return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                               "kernel launch is missing parameter storage");
     }
     if (export_info->parameter_count > 0 &&
-        (!export_info->parameter_layout ||
-         !(export_info->parameter_layout->flags &
+        (!export_info->parameters ||
+         !(export_info->parameter_layout_flags &
            HRX_EXECUTABLE_PARAMETER_LAYOUT_FLAG_NATIVE_OFFSETS_COMPLETE))) {
       return iree_make_status(
           IREE_STATUS_UNIMPLEMENTED,
@@ -1815,7 +1815,7 @@ iree_status_t iree_hal_streaming_launch_kernel_batch(
 
     const iree_host_size_t launch_constants_size =
         export_info->parameter_count > 0
-            ? export_info->parameter_layout->minimum_native_byte_length
+            ? launch->symbol->native_argument_byte_length
             : 0;
     if (!iree_host_size_checked_add(constants_size, launch_constants_size,
                                     &constants_size)) {
@@ -1850,9 +1850,8 @@ iree_status_t iree_hal_streaming_launch_kernel_batch(
     const iree_hal_streaming_kernel_launch_t* launch = &launches[i];
     lock_order[i] = launch->stream;
     const iree_host_size_t constants_capacity =
-        launch->symbol->export_info.parameter_count > 0
-            ? launch->symbol->export_info.parameter_layout
-                  ->minimum_native_byte_length
+        launch->symbol->export_info->parameter_count > 0
+            ? launch->symbol->native_argument_byte_length
             : 0;
     prepared[i].constants = constants_capacity ? constants : NULL;
     prepared[i].constants_size = constants_capacity;

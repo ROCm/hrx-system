@@ -23,17 +23,16 @@ iree_status_t iree_hal_streaming_validate_prepacked_kernel_arguments(
         "pre-packed kernel arguments require storage when length is non-zero");
   }
 
-  const hrx_executable_parameter_layout_t* layout =
-      symbol->export_info.parameter_layout;
-  if (layout &&
-      (layout->flags &
-       HRX_EXECUTABLE_PARAMETER_LAYOUT_FLAG_NATIVE_OFFSETS_COMPLETE) &&
-      params->buffer_size < layout->minimum_native_byte_length) {
+  const hrx_executable_export_info_t* export_info = symbol->export_info;
+  if (iree_all_bits_set(
+          export_info->parameter_layout_flags,
+          HRX_EXECUTABLE_PARAMETER_LAYOUT_FLAG_NATIVE_OFFSETS_COMPLETE) &&
+      params->buffer_size < symbol->native_argument_byte_length) {
     return iree_make_status(
         IREE_STATUS_INVALID_ARGUMENT,
         "pre-packed kernel arguments are shorter than the reflected native "
         "argument extent (%" PRIhsz " < %" PRIu32 ")",
-        params->buffer_size, layout->minimum_native_byte_length);
+        params->buffer_size, symbol->native_argument_byte_length);
   }
   return iree_ok_status();
 }
@@ -104,13 +103,11 @@ iree_status_t iree_hal_streaming_unpack_parameters(
     void* out_constants, iree_hal_buffer_ref_list_t* out_bindings) {
   IREE_ASSERT_ARGUMENT(context);
   IREE_ASSERT_ARGUMENT(symbol);
-  const hrx_executable_export_info_t* export_info = &symbol->export_info;
+  const hrx_executable_export_info_t* export_info = symbol->export_info;
   if (export_info->parameter_count == 0) {
     return iree_ok_status();
   }
-  const hrx_executable_parameter_layout_t* layout =
-      export_info->parameter_layout;
-  if (!layout) {
+  if (!export_info->parameters) {
     return iree_make_status(
         IREE_STATUS_UNAVAILABLE,
         "kernel parameter layout is unavailable for dense argument unpacking");
@@ -134,8 +131,8 @@ iree_status_t iree_hal_streaming_unpack_parameters(
   iree_hal_buffer_ref_t* bindings =
       out_bindings ? (iree_hal_buffer_ref_t*)out_bindings->values : NULL;
   iree_host_size_t source_offset = 0;
-  for (uint32_t i = 0; i < layout->parameter_count; ++i) {
-    const hrx_executable_parameter_t* parameter = &layout->parameters[i];
+  for (uint32_t i = 0; i < export_info->parameter_count; ++i) {
+    const hrx_executable_parameter_t* parameter = &export_info->parameters[i];
     if (parameter->type != HRX_EXECUTABLE_PARAMETER_TYPE_BINDING) {
       if (parameter->size > 0) {
         memcpy(constants + parameter->dense_offset,
@@ -167,16 +164,14 @@ static iree_status_t iree_hal_streaming_process_raw_argument_list(
     void* out_constants, iree_host_size_t* out_constants_size) {
   IREE_ASSERT_ARGUMENT(symbol);
   IREE_ASSERT_ARGUMENT(out_constants_size);
-  const hrx_executable_export_info_t* export_info = &symbol->export_info;
+  const hrx_executable_export_info_t* export_info = symbol->export_info;
   if (export_info->parameter_count == 0) {
     *out_constants_size = 0;
     return iree_ok_status();
   }
 
-  const hrx_executable_parameter_layout_t* layout =
-      export_info->parameter_layout;
-  if (!layout ||
-      !(layout->flags &
+  if (!export_info->parameters ||
+      !(export_info->parameter_layout_flags &
         HRX_EXECUTABLE_PARAMETER_LAYOUT_FLAG_NATIVE_OFFSETS_COMPLETE)) {
     return iree_make_status(IREE_STATUS_UNAVAILABLE,
                             "kernel native parameter offsets are unavailable");
@@ -186,19 +181,19 @@ static iree_status_t iree_hal_streaming_process_raw_argument_list(
                             "raw kernel arguments require parameter storage");
   }
 
-  *out_constants_size = layout->minimum_native_byte_length;
+  *out_constants_size = symbol->native_argument_byte_length;
   uint8_t* constants = (uint8_t*)out_constants;
   if (constants) {
     memset(constants, 0, *out_constants_size);
   }
-  for (uint32_t i = 0; i < layout->parameter_count; ++i) {
+  for (uint32_t i = 0; i < export_info->parameter_count; ++i) {
     const void* argument = parameter_list[i];
     if (!argument) {
       return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                               "kernel argument %" PRIu32 " is NULL", i);
     }
     if (constants) {
-      const hrx_executable_parameter_t* parameter = &layout->parameters[i];
+      const hrx_executable_parameter_t* parameter = &export_info->parameters[i];
       memcpy(constants + parameter->native_offset, argument, parameter->size);
     }
   }
@@ -218,7 +213,7 @@ iree_status_t iree_hal_streaming_pack_raw_argument_list(
     void* out_constants, iree_host_size_t* out_constants_size) {
   IREE_ASSERT_ARGUMENT(symbol);
   IREE_ASSERT_ARGUMENT(out_constants_size);
-  if (symbol->export_info.parameter_count != 0 && !out_constants) {
+  if (symbol->export_info->parameter_count != 0 && !out_constants) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "raw kernel argument output storage is required");
   }

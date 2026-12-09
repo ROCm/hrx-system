@@ -294,9 +294,14 @@ class NativeStreamTest : public StreamTest {
   }
 
   iree_status_t Launch() {
+    const hrx_executable_export_info_t export_info = {
+        .parameter_layout_flags =
+            HRX_EXECUTABLE_PARAMETER_LAYOUT_FLAG_NATIVE_OFFSETS_COMPLETE,
+    };
     iree_hal_streaming_symbol_t symbol = {
         .type = IREE_HAL_STREAMING_SYMBOL_TYPE_FUNCTION,
         .executable = hrx_executable_,
+        .export_info = &export_info,
     };
     const iree_hal_streaming_dispatch_params_t params = {
         .grid_dim = {1, 1, 1},
@@ -344,9 +349,14 @@ class NativeStreamTest : public StreamTest {
 TEST_F(NativeStreamTest, NativeLaunchesAcquireAndReleaseDeviceWrites) {
   auto* queue = queue_;
   auto* stream = stream_;
+  hrx_executable_export_info_t export_info = {
+      .parameter_layout_flags =
+          HRX_EXECUTABLE_PARAMETER_LAYOUT_FLAG_NATIVE_OFFSETS_COMPLETE,
+  };
   iree_hal_streaming_symbol_t symbol = {
       .type = IREE_HAL_STREAMING_SYMBOL_TYPE_FUNCTION,
       .executable = hrx_executable_,
+      .export_info = &export_info,
   };
   iree_hal_streaming_dispatch_params_t params = {
       .grid_dim = {1, 1, 1},
@@ -366,16 +376,14 @@ TEST_F(NativeStreamTest, NativeLaunchesAcquireAndReleaseDeviceWrites) {
       .type = HRX_EXECUTABLE_PARAMETER_TYPE_CONSTANT,
       .flags = HRX_EXECUTABLE_PARAMETER_FLAG_NATIVE_OFFSET,
   };
-  hrx_executable_parameter_layout_t layout = {
+  export_info = {
       .parameters = &parameter,
+      .parameter_layout_flags =
+          HRX_EXECUTABLE_PARAMETER_LAYOUT_FLAG_NATIVE_OFFSETS_COMPLETE,
+      .constant_byte_length = sizeof(argument),
       .parameter_count = 1,
-      .packed_byte_length = sizeof(argument),
-      .minimum_native_byte_length = sizeof(argument),
-      .flags = HRX_EXECUTABLE_PARAMETER_LAYOUT_FLAG_NATIVE_OFFSETS_COMPLETE,
   };
-  symbol.export_info.parameter_layout = &layout;
-  symbol.export_info.constant_byte_length = sizeof(argument);
-  symbol.export_info.parameter_count = 1;
+  symbol.native_argument_byte_length = sizeof(argument);
   void* arguments[] = {&argument};
   params.buffer = arguments;
   params.flags = IREE_HAL_STREAMING_DISPATCH_FLAG_ARGS_ARRAY;
@@ -393,10 +401,9 @@ TEST_F(NativeStreamTest, NativeLaunchesAcquireAndReleaseDeviceWrites) {
       .type = HRX_EXECUTABLE_PARAMETER_TYPE_BINDING,
       .flags = HRX_EXECUTABLE_PARAMETER_FLAG_NATIVE_OFFSET,
   };
-  layout.packed_byte_length = sizeof(pointer);
-  layout.minimum_native_byte_length = sizeof(pointer);
-  symbol.export_info.constant_byte_length = 0;
-  symbol.export_info.binding_count = 1;
+  export_info.constant_byte_length = 0;
+  export_info.binding_count = 1;
+  symbol.native_argument_byte_length = sizeof(pointer);
   queue->native = false;
   params.buffer = &pointer;
   params.buffer_size = sizeof(pointer);

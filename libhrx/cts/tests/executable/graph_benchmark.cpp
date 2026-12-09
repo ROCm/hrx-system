@@ -326,9 +326,9 @@ class HrxRuntime {
                 .workgroup_count = {1, 1, 1},
                 .workgroup_size =
                     {
-                        info_.workgroup_size[0],
-                        info_.workgroup_size[1],
-                        info_.workgroup_size[2],
+                        info_->workgroup_size[0],
+                        info_->workgroup_size[1],
+                        info_->workgroup_size[2],
                     },
             },
             &value,
@@ -374,7 +374,7 @@ class HrxRuntime {
   // Reflected store export index.
   uint32_t ordinal_ = 0;
   // Reflected dimensions used by every dispatch.
-  hrx_executable_export_info_t info_ = {};
+  const hrx_executable_export_info_t* info_ = nullptr;
   // Row-local graph retained through its last completion.
   hrx_graph_t graph_ = nullptr;
   // Second template with changed constants for alternating updates.

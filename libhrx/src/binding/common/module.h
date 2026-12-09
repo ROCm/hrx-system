@@ -55,7 +55,9 @@ typedef struct iree_hal_streaming_symbol_t {
   uint32_t export_ordinal;
 
   // Immutable export metadata borrowed from |executable|'s load snapshot.
-  hrx_executable_export_info_t export_info;
+  const hrx_executable_export_info_t* export_info;
+  // Native argument image extent derived once for compatibility launches.
+  uint32_t native_argument_byte_length;
   // Cached generic facts and mutable compatibility limits for functions.
   iree_hal_streaming_function_attributes_t function_attributes;
   // Preferred workgroup-local memory carveout percentage, or -1 when unset.

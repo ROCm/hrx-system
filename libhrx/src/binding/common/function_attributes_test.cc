@@ -56,7 +56,7 @@ iree_hal_device_spec_t* CreateDeviceSpec(
 
 hrx_executable_export_info_t MakeFunctionInfo() {
   return hrx_executable_export_info_t{
-      .name = "test_kernel",
+      .name = {.data = "test_kernel", .size = sizeof("test_kernel") - 1},
       .flags = HRX_EXECUTABLE_EXPORT_FLAG_NONE,
       .constant_byte_length = 0,
       .binding_count = 0,

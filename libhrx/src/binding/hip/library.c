@@ -842,12 +842,12 @@ HIPAPI hipError_t hipKernelGetParamInfo(hipKernel_t kernel,
     HIP_RETURN_ERROR(result);
   }
 
-  const hrx_executable_parameter_layout_t* layout =
-      symbol->export_info.parameter_layout;
+  const hrx_executable_export_info_t* export_info = symbol->export_info;
   result = hipErrorInvalidValue;
-  if (layout && parameter_index < layout->parameter_count) {
+  if (export_info->parameters &&
+      parameter_index < export_info->parameter_count) {
     const hrx_executable_parameter_t* parameter =
-        &layout->parameters[parameter_index];
+        &export_info->parameters[parameter_index];
     if (parameter->flags & HRX_EXECUTABLE_PARAMETER_FLAG_NATIVE_OFFSET) {
       *parameter_offset = parameter->native_offset;
       if (parameter_size) {

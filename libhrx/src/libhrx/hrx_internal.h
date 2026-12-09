@@ -362,8 +362,6 @@ typedef struct hrx_buffer_view_s {
   hrx_buffer_t buffer;
 } hrx_buffer_view_s;
 
-typedef struct hrx_executable_export_record_t hrx_executable_export_record_t;
-
 // HRX owner for one loaded executable and its immutable metadata snapshot.
 typedef struct hrx_executable_s {
   // Reference count for the executable wrapper.
@@ -374,8 +372,8 @@ typedef struct hrx_executable_s {
   hrx_device_t device;
   // Number of snapshotted exports.
   iree_host_size_t export_count;
-  // Export records stored in the same allocation as this owner.
-  hrx_executable_export_record_t* exports;
+  // Export metadata stored in the same allocation as this owner.
+  hrx_executable_export_info_t* exports;
 } hrx_executable_s;
 
 typedef struct iree_async_proactor_pool_t iree_async_proactor_pool_t;

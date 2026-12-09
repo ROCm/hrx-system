@@ -33,8 +33,11 @@ iree_status_t iree_hal_streaming_function_attributes_initialize(
       dispatch ? &dispatch->launch : NULL;
   const iree_hal_device_execution_spec_t* execution =
       dispatch ? &dispatch->execution : NULL;
-  const iree_string_view_t function_name =
-      iree_make_cstring_view(function_info->name);
+  iree_string_view_t function_name =
+      iree_make_string_view(function_info->name.data, function_info->name.size);
+  if (iree_string_view_is_empty(function_name)) {
+    function_name = IREE_SV("<unnamed>");
+  }
 
   const uint32_t device_maximum_threads =
       launch ? launch->maximum_workgroup_invocations : 0;

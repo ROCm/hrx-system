@@ -135,12 +135,12 @@ class Environment {
           &load_options, executable_.for_output()));
       Check(hrx_executable_lookup_export_by_name(
           executable_, "hrx_store_output", &ordinal_));
-      hrx_executable_export_info_t info;
+      const hrx_executable_export_info_t* info = nullptr;
       Check(hrx_executable_export_info(executable_, ordinal_, &info));
       config_ = {
           .workgroup_count = {1, 1, 1},
-          .workgroup_size = {info.workgroup_size[0], info.workgroup_size[1],
-                             info.workgroup_size[2]},
+          .workgroup_size = {info->workgroup_size[0], info->workgroup_size[1],
+                             info->workgroup_size[2]},
       };
       label_ += std::string(" ") + architecture;
     }

@@ -16,18 +16,26 @@
 
 namespace {
 
-iree_hal_streaming_symbol_t MakeSymbol(
-    const hrx_executable_parameter_layout_t* layout,
+hrx_executable_export_info_t MakeExportInfo(
+    const hrx_executable_parameter_t* parameters, uint32_t parameter_count,
+    hrx_executable_parameter_layout_flags_t parameter_layout_flags,
     uint32_t constant_byte_length = 0, uint32_t binding_count = 0) {
   return {
+      .parameters = parameters,
+      .parameter_layout_flags = parameter_layout_flags,
+      .constant_byte_length = constant_byte_length,
+      .binding_count = binding_count,
+      .parameter_count = parameter_count,
+  };
+}
+
+iree_hal_streaming_symbol_t MakeSymbol(
+    const hrx_executable_export_info_t* export_info,
+    uint32_t native_argument_byte_length) {
+  return {
       .type = IREE_HAL_STREAMING_SYMBOL_TYPE_FUNCTION,
-      .export_info =
-          {
-              .parameter_layout = layout,
-              .constant_byte_length = constant_byte_length,
-              .binding_count = binding_count,
-              .parameter_count = layout ? layout->parameter_count : 1,
-          },
+      .export_info = export_info,
+      .native_argument_byte_length = native_argument_byte_length,
   };
 }
 
@@ -46,14 +54,10 @@ TEST(KernelArgumentsTest, PacksReflectedTwelveByteNativeExtent) {
           .flags = HRX_EXECUTABLE_PARAMETER_FLAG_NATIVE_OFFSET,
       },
   }};
-  const hrx_executable_parameter_layout_t layout = {
-      .parameters = parameters.data(),
-      .parameter_count = parameters.size(),
-      .packed_byte_length = 12,
-      .minimum_native_byte_length = 12,
-      .flags = HRX_EXECUTABLE_PARAMETER_LAYOUT_FLAG_NATIVE_OFFSETS_COMPLETE,
-  };
-  const iree_hal_streaming_symbol_t symbol = MakeSymbol(&layout);
+  const hrx_executable_export_info_t export_info = MakeExportInfo(
+      parameters.data(), parameters.size(),
+      HRX_EXECUTABLE_PARAMETER_LAYOUT_FLAG_NATIVE_OFFSETS_COMPLETE);
+  const iree_hal_streaming_symbol_t symbol = MakeSymbol(&export_info, 12);
 
   uint32_t scalar = 0x11223344u;
   const uint64_t pointer = UINT64_C(0x0102030405060708);
@@ -81,14 +85,10 @@ TEST(KernelArgumentsTest, InitializesPaddingThroughSixteenByteExtent) {
       .type = HRX_EXECUTABLE_PARAMETER_TYPE_CONSTANT,
       .flags = HRX_EXECUTABLE_PARAMETER_FLAG_NATIVE_OFFSET,
   };
-  const hrx_executable_parameter_layout_t layout = {
-      .parameters = &parameter,
-      .parameter_count = 1,
-      .packed_byte_length = 8,
-      .minimum_native_byte_length = 16,
-      .flags = HRX_EXECUTABLE_PARAMETER_LAYOUT_FLAG_NATIVE_OFFSETS_COMPLETE,
-  };
-  const iree_hal_streaming_symbol_t symbol = MakeSymbol(&layout);
+  const hrx_executable_export_info_t export_info = MakeExportInfo(
+      &parameter, 1,
+      HRX_EXECUTABLE_PARAMETER_LAYOUT_FLAG_NATIVE_OFFSETS_COMPLETE);
+  const iree_hal_streaming_symbol_t symbol = MakeSymbol(&export_info, 16);
   const uint64_t value = UINT64_C(0x8899AABBCCDDEEFF);
   void* arguments[] = {const_cast<uint64_t*>(&value)};
   std::array<uint8_t, 16> output;
@@ -111,14 +111,10 @@ TEST(KernelArgumentsTest, ReportsNineByteNativeTailExtent) {
       .type = HRX_EXECUTABLE_PARAMETER_TYPE_CONSTANT,
       .flags = HRX_EXECUTABLE_PARAMETER_FLAG_NATIVE_OFFSET,
   };
-  const hrx_executable_parameter_layout_t layout = {
-      .parameters = &parameter,
-      .parameter_count = 1,
-      .packed_byte_length = 1,
-      .minimum_native_byte_length = 9,
-      .flags = HRX_EXECUTABLE_PARAMETER_LAYOUT_FLAG_NATIVE_OFFSETS_COMPLETE,
-  };
-  const iree_hal_streaming_symbol_t symbol = MakeSymbol(&layout);
+  const hrx_executable_export_info_t export_info = MakeExportInfo(
+      &parameter, 1,
+      HRX_EXECUTABLE_PARAMETER_LAYOUT_FLAG_NATIVE_OFFSETS_COMPLETE);
+  const iree_hal_streaming_symbol_t symbol = MakeSymbol(&export_info, 9);
   uint8_t value = 0x7B;
   void* arguments[] = {&value};
   std::array<uint8_t, 9> output = {};
@@ -138,14 +134,10 @@ TEST(KernelArgumentsTest, RequiresArgumentStorageButAcceptsZeroPointerValue) {
       .type = HRX_EXECUTABLE_PARAMETER_TYPE_BINDING,
       .flags = HRX_EXECUTABLE_PARAMETER_FLAG_NATIVE_OFFSET,
   };
-  const hrx_executable_parameter_layout_t layout = {
-      .parameters = &parameter,
-      .parameter_count = 1,
-      .packed_byte_length = 8,
-      .minimum_native_byte_length = 8,
-      .flags = HRX_EXECUTABLE_PARAMETER_LAYOUT_FLAG_NATIVE_OFFSETS_COMPLETE,
-  };
-  const iree_hal_streaming_symbol_t symbol = MakeSymbol(&layout);
+  const hrx_executable_export_info_t export_info = MakeExportInfo(
+      &parameter, 1,
+      HRX_EXECUTABLE_PARAMETER_LAYOUT_FLAG_NATIVE_OFFSETS_COMPLETE);
+  const iree_hal_streaming_symbol_t symbol = MakeSymbol(&export_info, 8);
   uint64_t null_pointer = 0;
   void* valid_arguments[] = {&null_pointer};
   void* missing_arguments[] = {nullptr};
@@ -169,14 +161,10 @@ TEST(KernelArgumentsTest, PrepackedValidationKeepsCallerDeclaredExtent) {
       .type = HRX_EXECUTABLE_PARAMETER_TYPE_CONSTANT,
       .flags = HRX_EXECUTABLE_PARAMETER_FLAG_NATIVE_OFFSET,
   };
-  const hrx_executable_parameter_layout_t layout = {
-      .parameters = &parameter,
-      .parameter_count = 1,
-      .packed_byte_length = 4,
-      .minimum_native_byte_length = 12,
-      .flags = HRX_EXECUTABLE_PARAMETER_LAYOUT_FLAG_NATIVE_OFFSETS_COMPLETE,
-  };
-  const iree_hal_streaming_symbol_t symbol = MakeSymbol(&layout);
+  const hrx_executable_export_info_t export_info = MakeExportInfo(
+      &parameter, 1,
+      HRX_EXECUTABLE_PARAMETER_LAYOUT_FLAG_NATIVE_OFFSETS_COMPLETE);
+  const iree_hal_streaming_symbol_t symbol = MakeSymbol(&export_info, 12);
   std::array<uint8_t, 16> bytes = {};
   iree_hal_streaming_dispatch_params_t params = {
       .buffer = bytes.data(),
@@ -191,7 +179,9 @@ TEST(KernelArgumentsTest, PrepackedValidationKeepsCallerDeclaredExtent) {
       IREE_STATUS_INVALID_ARGUMENT,
       iree_hal_streaming_validate_prepacked_kernel_arguments(&symbol, &params));
 
-  iree_hal_streaming_symbol_t opaque_symbol = MakeSymbol(nullptr);
+  const hrx_executable_export_info_t opaque_info =
+      MakeExportInfo(nullptr, 1, HRX_EXECUTABLE_PARAMETER_LAYOUT_FLAG_NONE);
+  iree_hal_streaming_symbol_t opaque_symbol = MakeSymbol(&opaque_info, 0);
   params.buffer_size = 1;
   IREE_EXPECT_OK(iree_hal_streaming_validate_prepacked_kernel_arguments(
       &opaque_symbol, &params));
@@ -215,13 +205,11 @@ TEST(KernelArgumentsTest, UnpacksDenseLayoutInSourceOrder) {
           .type = HRX_EXECUTABLE_PARAMETER_TYPE_BUFFER_POINTER,
       },
   }};
-  const hrx_executable_parameter_layout_t layout = {
-      .parameters = parameters.data(),
-      .parameter_count = parameters.size(),
-      .packed_byte_length = 20,
-  };
-  const iree_hal_streaming_symbol_t symbol =
-      MakeSymbol(&layout, /*constant_byte_length=*/12, /*binding_count=*/1);
+  const hrx_executable_export_info_t export_info =
+      MakeExportInfo(parameters.data(), parameters.size(),
+                     HRX_EXECUTABLE_PARAMETER_LAYOUT_FLAG_NONE,
+                     /*constant_byte_length=*/12, /*binding_count=*/1);
+  const iree_hal_streaming_symbol_t symbol = MakeSymbol(&export_info, 0);
   const uint32_t scalar = 0x11223344u;
   const uint64_t null_pointer = 0;
   const uint64_t opaque_pointer = UINT64_C(0x0102030405060708);

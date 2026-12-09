@@ -174,9 +174,9 @@ class HrxRuntime {
         &module_));
     Check(hrx_executable_lookup_export_by_name(module_, "dependent_chain",
                                                &ordinal_));
-    hrx_executable_export_info_t info;
+    const hrx_executable_export_info_t* info = nullptr;
     Check(hrx_executable_export_info(module_, ordinal_, &info));
-    Require(info.binding_count == 2 && info.constant_byte_length == 8,
+    Require(info->binding_count == 2 && info->constant_byte_length == 8,
             "unexpected dependent-chain kernel ABI");
     label_ = std::string("HRX ") + architecture + " " + FLAG_chain_device +
              " worker_wait=" + FLAG_chain_completion_wait_mode;

@@ -321,72 +321,72 @@ TEST_F(ExecutableMetadataTest, SnapshotsSourceAndNativeLayoutsExactlyOnce) {
       hrx_executable_export_count(executable, &export_count)));
   EXPECT_EQ(6u, export_count);
 
-  hrx_executable_export_info_t empty = {};
+  const hrx_executable_export_info_t* empty = nullptr;
   IREE_ASSERT_OK(
       hrx_status_to_iree(hrx_executable_export_info(executable, 0, &empty)));
-  ASSERT_NE(nullptr, empty.parameter_layout);
-  EXPECT_EQ(0u, empty.parameter_layout->parameter_count);
-  EXPECT_EQ(0u, empty.parameter_layout->packed_byte_length);
-  EXPECT_EQ(0u, empty.parameter_layout->minimum_native_byte_length);
+  ASSERT_NE(nullptr, empty);
+  EXPECT_EQ(0u, empty->parameter_count);
+  EXPECT_EQ(nullptr, empty->parameters);
   EXPECT_EQ(HRX_EXECUTABLE_PARAMETER_LAYOUT_FLAG_NATIVE_OFFSETS_COMPLETE,
-            empty.parameter_layout->flags);
+            empty->parameter_layout_flags);
 
-  hrx_executable_export_info_t native_12 = {};
+  const hrx_executable_export_info_t* native_12 = nullptr;
   IREE_ASSERT_OK(hrx_status_to_iree(
       hrx_executable_export_info(executable, 1, &native_12)));
-  ASSERT_NE(nullptr, native_12.parameter_layout);
-  ASSERT_EQ(2u, native_12.parameter_layout->parameter_count);
-  EXPECT_EQ(12u, native_12.parameter_layout->packed_byte_length);
-  EXPECT_EQ(12u, native_12.parameter_layout->minimum_native_byte_length);
+  ASSERT_NE(nullptr, native_12);
+  ASSERT_EQ(2u, native_12->parameter_count);
+  ASSERT_NE(nullptr, native_12->parameters);
+  EXPECT_EQ(HRX_EXECUTABLE_PARAMETER_LAYOUT_FLAG_NATIVE_OFFSETS_COMPLETE,
+            native_12->parameter_layout_flags);
   EXPECT_EQ(HRX_EXECUTABLE_PARAMETER_TYPE_BINDING,
-            native_12.parameter_layout->parameters[0].type);
-  EXPECT_EQ(8u, native_12.parameter_layout->parameters[0].size);
-  EXPECT_EQ(0u, native_12.parameter_layout->parameters[0].dense_offset);
-  EXPECT_EQ(0u, native_12.parameter_layout->parameters[0].native_offset);
+            native_12->parameters[0].type);
+  EXPECT_EQ(8u, native_12->parameters[0].size);
+  EXPECT_EQ(0u, native_12->parameters[0].dense_offset);
+  EXPECT_EQ(0u, native_12->parameters[0].native_offset);
   EXPECT_EQ(HRX_EXECUTABLE_PARAMETER_TYPE_CONSTANT,
-            native_12.parameter_layout->parameters[1].type);
-  EXPECT_EQ(4u, native_12.parameter_layout->parameters[1].size);
-  EXPECT_EQ(0u, native_12.parameter_layout->parameters[1].dense_offset);
-  EXPECT_EQ(8u, native_12.parameter_layout->parameters[1].native_offset);
-  EXPECT_EQ(nullptr, native_12.parameter_layout->names);
+            native_12->parameters[1].type);
+  EXPECT_EQ(4u, native_12->parameters[1].size);
+  EXPECT_EQ(0u, native_12->parameters[1].dense_offset);
+  EXPECT_EQ(8u, native_12->parameters[1].native_offset);
 
-  hrx_executable_export_info_t native_16 = {};
+  const hrx_executable_export_info_t* native_16 = nullptr;
   IREE_ASSERT_OK(hrx_status_to_iree(
       hrx_executable_export_info(executable, 2, &native_16)));
-  ASSERT_NE(nullptr, native_16.parameter_layout);
-  EXPECT_EQ(12u, native_16.parameter_layout->packed_byte_length);
-  EXPECT_EQ(16u, native_16.parameter_layout->minimum_native_byte_length);
-  EXPECT_EQ(8u, native_16.parameter_layout->parameters[1].native_offset);
-  EXPECT_EQ(8u, native_16.parameter_layout->parameters[1].size);
+  ASSERT_NE(nullptr, native_16);
+  ASSERT_NE(nullptr, native_16->parameters);
+  EXPECT_EQ(8u, native_16->parameters[1].native_offset);
+  EXPECT_EQ(8u, native_16->parameters[1].size);
 
-  hrx_executable_export_info_t native_9 = {};
+  const hrx_executable_export_info_t* native_9 = nullptr;
   IREE_ASSERT_OK(
       hrx_status_to_iree(hrx_executable_export_info(executable, 3, &native_9)));
-  ASSERT_NE(nullptr, native_9.parameter_layout);
-  EXPECT_EQ(9u, native_9.parameter_layout->packed_byte_length);
-  EXPECT_EQ(9u, native_9.parameter_layout->minimum_native_byte_length);
+  ASSERT_NE(nullptr, native_9);
+  ASSERT_NE(nullptr, native_9->parameters);
+  EXPECT_EQ(8u, native_9->parameters[0].size);
+  EXPECT_EQ(1u, native_9->parameters[1].size);
 
-  hrx_executable_export_info_t partial = {};
+  const hrx_executable_export_info_t* partial = nullptr;
   IREE_ASSERT_OK(
       hrx_status_to_iree(hrx_executable_export_info(executable, 4, &partial)));
-  ASSERT_NE(nullptr, partial.parameter_layout);
-  EXPECT_EQ(5u, partial.parameter_layout->packed_byte_length);
-  EXPECT_EQ(4u, partial.parameter_layout->minimum_native_byte_length);
+  ASSERT_NE(nullptr, partial);
+  ASSERT_NE(nullptr, partial->parameters);
   EXPECT_EQ(HRX_EXECUTABLE_PARAMETER_LAYOUT_FLAG_NONE,
-            partial.parameter_layout->flags);
-  EXPECT_EQ(HRX_EXECUTABLE_PARAMETER_FLAG_NONE,
-            partial.parameter_layout->parameters[1].flags);
+            partial->parameter_layout_flags);
+  EXPECT_EQ(HRX_EXECUTABLE_PARAMETER_FLAG_NONE, partial->parameters[1].flags);
 
-  hrx_executable_export_info_t unavailable = {};
+  const hrx_executable_export_info_t* unavailable = nullptr;
   IREE_ASSERT_OK(hrx_status_to_iree(
       hrx_executable_export_info(executable, 5, &unavailable)));
-  EXPECT_EQ(1u, unavailable.parameter_count);
-  EXPECT_EQ(nullptr, unavailable.parameter_layout);
+  ASSERT_NE(nullptr, unavailable);
+  EXPECT_EQ(1u, unavailable->parameter_count);
+  EXPECT_EQ(nullptr, unavailable->parameters);
+  EXPECT_EQ(HRX_EXECUTABLE_PARAMETER_LAYOUT_FLAG_NONE,
+            unavailable->parameter_layout_flags);
 
-  hrx_executable_export_info_t repeated = {};
+  const hrx_executable_export_info_t* repeated = nullptr;
   IREE_ASSERT_OK(
       hrx_status_to_iree(hrx_executable_export_info(executable, 1, &repeated)));
-  EXPECT_EQ(native_12.parameter_layout, repeated.parameter_layout);
+  EXPECT_EQ(native_12, repeated);
   EXPECT_EQ(6, executable_.function_info_call_count());
   EXPECT_EQ(5, executable_.function_parameters_call_count());
 
@@ -394,6 +394,7 @@ TEST_F(ExecutableMetadataTest, SnapshotsSourceAndNativeLayoutsExactlyOnce) {
       hrx_status_to_iree(hrx_executable_export_info(executable, 6, &repeated));
   EXPECT_EQ(IREE_STATUS_OUT_OF_RANGE, iree_status_code(status));
   iree_status_ignore(status);
+  EXPECT_EQ(nullptr, repeated);
 
   hrx_executable_release(executable);
   EXPECT_EQ(1, executable_.destroy_call_count());

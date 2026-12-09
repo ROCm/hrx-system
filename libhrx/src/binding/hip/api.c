@@ -15371,7 +15371,7 @@ static hipError_t iree_hip_launch_kernel_on_stream(
         dimBlocks.x, dimBlocks.y, dimBlocks.z, sharedMemBytes);
   }
   if (result == hipSuccess && !args &&
-      symbol->export_info.parameter_count != 0) {
+      symbol->export_info->parameter_count != 0) {
     result = hipErrorInvalidValue;
   }
 
@@ -15959,7 +15959,7 @@ static hipError_t iree_hip_module_launch_kernel_on_resolved_stream(
     result = hipErrorInvalidValue;
   }
   if (result == hipSuccess && !kernelParams && !extra &&
-      symbol->export_info.parameter_count != 0) {
+      symbol->export_info->parameter_count != 0) {
     result = hipErrorInvalidValue;
   }
 
@@ -15973,7 +15973,7 @@ static hipError_t iree_hip_module_launch_kernel_on_resolved_stream(
   }
   if (result == hipSuccess && exact_workitem_count &&
       iree_any_bit_set(
-          symbol->export_info.flags,
+          symbol->export_info->flags,
           HRX_EXECUTABLE_EXPORT_FLAG_REQUIRES_UNIFORM_WORKGROUPS)) {
     result = hipErrorInvalidValue;
   }
@@ -16226,7 +16226,7 @@ static hipError_t iree_hip_launch_cooperative_symbol(
   if (result != hipSuccess) {
     return result;
   }
-  if (!kernel_params && symbol->export_info.parameter_count != 0) {
+  if (!kernel_params && symbol->export_info->parameter_count != 0) {
     return hipErrorInvalidValue;
   }
   result = iree_hip_validate_cooperative_launch_residency(
@@ -19249,7 +19249,7 @@ hipGraphExecUpdate(hipGraphExec_t hGraphExec, hipGraph_t hGraph,
 
 static bool iree_hip_symbol_accepts_empty_kernel_params(
     const iree_hal_streaming_symbol_t* symbol) {
-  return symbol && symbol->export_info.parameter_count == 0;
+  return symbol && symbol->export_info->parameter_count == 0;
 }
 
 // Adds a kernel execution node to a graph.
@@ -23453,7 +23453,7 @@ HIPAPI hipError_t hipGraphKernelNodeSetParams(hipGraphNode_t node,
   }
   if (preserves_exact_extent &&
       iree_any_bit_set(
-          symbol->export_info.flags,
+          symbol->export_info->flags,
           HRX_EXECUTABLE_EXPORT_FLAG_REQUIRES_UNIFORM_WORKGROUPS)) {
     iree_hal_streaming_module_release(module);
     HIP_RETURN_ERROR(hipErrorInvalidValue);

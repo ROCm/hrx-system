@@ -1149,17 +1149,15 @@ static iree_status_t iree_hal_streaming_graph_kernel_storage_requirements(
       params->flags, IREE_HAL_STREAMING_DISPATCH_FLAG_PRE_PACKED);
   const bool is_args_array = iree_any_bit_set(
       params->flags, IREE_HAL_STREAMING_DISPATCH_FLAG_ARGS_ARRAY);
-  const hrx_executable_export_info_t* export_info = &symbol->export_info;
-  const hrx_executable_parameter_layout_t* layout =
-      export_info->parameter_layout;
+  const hrx_executable_export_info_t* export_info = symbol->export_info;
 
   if (is_pre_packed) {
     IREE_RETURN_IF_ERROR(
         iree_hal_streaming_validate_prepacked_kernel_arguments(symbol, params));
   }
   if (is_args_array && export_info->parameter_count > 0 &&
-      (!layout ||
-       !(layout->flags &
+      (!export_info->parameters ||
+       !(export_info->parameter_layout_flags &
          HRX_EXECUTABLE_PARAMETER_LAYOUT_FLAG_NATIVE_OFFSETS_COMPLETE))) {
     return iree_make_status(
         IREE_STATUS_UNIMPLEMENTED,
@@ -1167,7 +1165,7 @@ static iree_status_t iree_hal_streaming_graph_kernel_storage_requirements(
         "offsets");
   }
   if (!is_pre_packed && !is_args_array && export_info->parameter_count > 0 &&
-      !layout) {
+      !export_info->parameters) {
     return iree_make_status(
         IREE_STATUS_UNAVAILABLE,
         "non-empty graph kernel launch requires parameter metadata or an "
@@ -1178,7 +1176,7 @@ static iree_status_t iree_hal_streaming_graph_kernel_storage_requirements(
   constants_capacity = iree_max(constants_capacity, params->buffer_size);
   if (is_args_array && export_info->parameter_count > 0) {
     constants_capacity =
-        iree_max(constants_capacity, layout->minimum_native_byte_length);
+        iree_max(constants_capacity, symbol->native_argument_byte_length);
   }
   *out_constants_capacity = constants_capacity;
   *out_binding_capacity = export_info->binding_count;
@@ -1196,7 +1194,7 @@ static iree_status_t iree_hal_streaming_graph_prepare_kernel_arguments(
       params->flags, IREE_HAL_STREAMING_DISPATCH_FLAG_PRE_PACKED);
   const bool is_args_array = iree_any_bit_set(
       params->flags, IREE_HAL_STREAMING_DISPATCH_FLAG_ARGS_ARRAY);
-  const hrx_executable_export_info_t* export_info = &symbol->export_info;
+  const hrx_executable_export_info_t* export_info = symbol->export_info;
 
   *out_constants =
       iree_make_const_byte_span(constants, export_info->constant_byte_length);
@@ -1313,7 +1311,7 @@ iree_status_t iree_hal_streaming_graph_add_kernel_node(
   // HAL binding list for only the reflected pointer slots.
   void* constants = extra_data;
   attrs->command.dispatch.constants = iree_make_const_byte_span(
-      constants, symbol->export_info.constant_byte_length);
+      constants, symbol->export_info->constant_byte_length);
   attrs->constants_capacity = constants_capacity;
   attrs->command.dispatch.bindings.count = binding_capacity;
   attrs->command.dispatch.bindings.values =
@@ -1412,7 +1410,7 @@ iree_status_t iree_hal_streaming_graph_set_kernel_node_params(
   };
 
   iree_const_byte_span_t constants_span = iree_make_const_byte_span(
-      temporary_constants, symbol->export_info.constant_byte_length);
+      temporary_constants, symbol->export_info->constant_byte_length);
   bool use_raw_arguments = false;
   iree_status_t unpack_status =
       iree_hal_streaming_graph_prepare_kernel_arguments(

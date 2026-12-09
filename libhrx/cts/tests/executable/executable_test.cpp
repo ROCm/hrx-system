@@ -144,9 +144,9 @@ class GraphVisibilityTest : public HrxTestFixture {
             .workgroup_count = {1, 1, 1},
             .workgroup_size =
                 {
-                    info_.workgroup_size[0],
-                    info_.workgroup_size[1],
-                    info_.workgroup_size[2],
+                    info_->workgroup_size[0],
+                    info_->workgroup_size[1],
+                    info_->workgroup_size[2],
                 },
         },
         constants.data(),
@@ -168,7 +168,7 @@ class GraphVisibilityTest : public HrxTestFixture {
   // Export computing output = input * 3 + 7.
   uint32_t ordinal_ = 0;
   // Reflected workgroup dimensions for the loaded export.
-  hrx_executable_export_info_t info_ = {};
+  const hrx_executable_export_info_t* info_ = nullptr;
   // Timeline joined before inspecting or releasing mapped storage.
   hrx_stream_t stream_ = nullptr;
   // Optional independent stream exercising executable reuse across timelines.
@@ -263,73 +263,67 @@ TEST_CASE_METHOD(HrxTestFixture, "executable_load_lookup_dispatch") {
   REQUIRE(store_ordinal < export_count);
   REQUIRE(store_ordinal != noop_ordinal);
 
-  hrx_executable_export_info_t noop_info = {};
+  const hrx_executable_export_info_t* noop_info = nullptr;
   REQUIRE_OK(
       hrx().executable_export_info(executable, noop_ordinal, &noop_info));
-  REQUIRE(noop_info.name != nullptr);
-  REQUIRE(std::string(noop_info.name) == "hrx_noop");
-  REQUIRE(noop_info.constant_byte_length == 0);
-  REQUIRE(noop_info.binding_count == 0);
-  REQUIRE(noop_info.parameter_layout != nullptr);
-  REQUIRE(noop_info.parameter_layout->parameter_count == 0);
-  REQUIRE(noop_info.parameter_layout->minimum_native_byte_length == 0);
-  REQUIRE((noop_info.parameter_layout->flags &
+  REQUIRE(noop_info != nullptr);
+  REQUIRE(std::string(noop_info->name.data, noop_info->name.size) ==
+          "hrx_noop");
+  REQUIRE(noop_info->constant_byte_length == 0);
+  REQUIRE(noop_info->binding_count == 0);
+  REQUIRE(noop_info->parameter_count == 0);
+  REQUIRE(noop_info->parameters == nullptr);
+  REQUIRE((noop_info->parameter_layout_flags &
            HRX_EXECUTABLE_PARAMETER_LAYOUT_FLAG_NATIVE_OFFSETS_COMPLETE) != 0);
-  REQUIRE(noop_info.workgroup_size[0] >= 1);
-  REQUIRE(noop_info.workgroup_size[1] >= 1);
-  REQUIRE(noop_info.workgroup_size[2] >= 1);
+  REQUIRE(noop_info->workgroup_size[0] >= 1);
+  REQUIRE(noop_info->workgroup_size[1] >= 1);
+  REQUIRE(noop_info->workgroup_size[2] >= 1);
 
-  hrx_executable_export_info_t store_info = {};
+  const hrx_executable_export_info_t* store_info = nullptr;
   REQUIRE_OK(
       hrx().executable_export_info(executable, store_ordinal, &store_info));
-  REQUIRE(store_info.name != nullptr);
-  REQUIRE(std::string(store_info.name) == "hrx_store_output");
-  REQUIRE(store_info.constant_byte_length == sizeof(uint32_t));
-  REQUIRE(store_info.binding_count == 1);
-  REQUIRE(store_info.parameter_layout != nullptr);
-  const hrx_executable_parameter_layout_t& store_layout =
-      *store_info.parameter_layout;
-  REQUIRE(store_layout.parameter_count == 2);
-  REQUIRE(store_layout.packed_byte_length == 12);
-  REQUIRE(store_layout.minimum_native_byte_length == 12);
-  REQUIRE((store_layout.flags &
+  REQUIRE(store_info != nullptr);
+  REQUIRE(std::string(store_info->name.data, store_info->name.size) ==
+          "hrx_store_output");
+  REQUIRE(store_info->constant_byte_length == sizeof(uint32_t));
+  REQUIRE(store_info->binding_count == 1);
+  REQUIRE(store_info->parameter_count == 2);
+  REQUIRE(store_info->parameters != nullptr);
+  REQUIRE((store_info->parameter_layout_flags &
            HRX_EXECUTABLE_PARAMETER_LAYOUT_FLAG_NATIVE_OFFSETS_COMPLETE) != 0);
-  REQUIRE(store_layout.parameters[0].type ==
+  REQUIRE(store_info->parameters[0].type ==
           HRX_EXECUTABLE_PARAMETER_TYPE_BINDING);
-  REQUIRE(store_layout.parameters[0].size == 8);
-  REQUIRE(store_layout.parameters[0].dense_offset == 0);
-  REQUIRE(store_layout.parameters[0].native_offset == 0);
-  REQUIRE(store_layout.parameters[1].type ==
+  REQUIRE(store_info->parameters[0].size == 8);
+  REQUIRE(store_info->parameters[0].dense_offset == 0);
+  REQUIRE(store_info->parameters[0].native_offset == 0);
+  REQUIRE(store_info->parameters[1].type ==
           HRX_EXECUTABLE_PARAMETER_TYPE_CONSTANT);
-  REQUIRE(store_layout.parameters[1].size == 4);
-  REQUIRE(store_layout.parameters[1].dense_offset == 0);
-  REQUIRE(store_layout.parameters[1].native_offset == 8);
-  REQUIRE(store_info.workgroup_size[0] >= 1);
-  REQUIRE(store_info.workgroup_size[1] >= 1);
-  REQUIRE(store_info.workgroup_size[2] >= 1);
+  REQUIRE(store_info->parameters[1].size == 4);
+  REQUIRE(store_info->parameters[1].dense_offset == 0);
+  REQUIRE(store_info->parameters[1].native_offset == 8);
+  REQUIRE(store_info->workgroup_size[0] >= 1);
+  REQUIRE(store_info->workgroup_size[1] >= 1);
+  REQUIRE(store_info->workgroup_size[2] >= 1);
 
   uint32_t offset_eight_ordinal = UINT32_MAX;
   REQUIRE_OK(hrx().executable_lookup_export_by_name(
       executable, "hrx_store_exact_workitem_indices", &offset_eight_ordinal));
-  hrx_executable_export_info_t offset_eight_info = {};
+  const hrx_executable_export_info_t* offset_eight_info = nullptr;
   REQUIRE_OK(hrx().executable_export_info(executable, offset_eight_ordinal,
                                           &offset_eight_info));
-  REQUIRE(offset_eight_info.parameter_layout != nullptr);
-  const hrx_executable_parameter_layout_t& offset_eight_layout =
-      *offset_eight_info.parameter_layout;
-  REQUIRE(offset_eight_layout.parameter_count == 2);
-  REQUIRE(offset_eight_layout.packed_byte_length == 12);
-  REQUIRE(offset_eight_layout.minimum_native_byte_length == 16);
-  REQUIRE(offset_eight_layout.parameters[0].type ==
+  REQUIRE(offset_eight_info != nullptr);
+  REQUIRE(offset_eight_info->parameter_count == 2);
+  REQUIRE(offset_eight_info->parameters != nullptr);
+  REQUIRE(offset_eight_info->parameters[0].type ==
           HRX_EXECUTABLE_PARAMETER_TYPE_CONSTANT);
-  REQUIRE(offset_eight_layout.parameters[0].size == 4);
-  REQUIRE(offset_eight_layout.parameters[0].native_offset == 0);
-  REQUIRE(offset_eight_layout.parameters[1].type ==
+  REQUIRE(offset_eight_info->parameters[0].size == 4);
+  REQUIRE(offset_eight_info->parameters[0].native_offset == 0);
+  REQUIRE(offset_eight_info->parameters[1].type ==
           HRX_EXECUTABLE_PARAMETER_TYPE_BINDING);
-  REQUIRE(offset_eight_layout.parameters[1].size == 8);
-  REQUIRE(offset_eight_layout.parameters[1].native_offset == 8);
+  REQUIRE(offset_eight_info->parameters[1].size == 8);
+  REQUIRE(offset_eight_info->parameters[1].native_offset == 8);
 
-  hrx_executable_export_info_t rejected_info = {};
+  const hrx_executable_export_info_t* rejected_info = nullptr;
   hrx_status_t ordinal_status = hrx().executable_export_info(
       executable, static_cast<uint32_t>(export_count), &rejected_info);
   REQUIRE(hrx().status_code(ordinal_status) == HRX_STATUS_OUT_OF_RANGE);
@@ -341,9 +335,9 @@ TEST_CASE_METHOD(HrxTestFixture, "executable_load_lookup_dispatch") {
 
   const hrx_dispatch_config_t noop_config = {
       .workgroup_count = {1, 1, 1},
-      .workgroup_size = {noop_info.workgroup_size[0],
-                         noop_info.workgroup_size[1],
-                         noop_info.workgroup_size[2]},
+      .workgroup_size = {noop_info->workgroup_size[0],
+                         noop_info->workgroup_size[1],
+                         noop_info->workgroup_size[2]},
   };
   REQUIRE_OK(hrx().stream_dispatch(stream, executable, noop_ordinal,
                                    &noop_config,
@@ -365,9 +359,9 @@ TEST_CASE_METHOD(HrxTestFixture, "executable_load_lookup_dispatch") {
   }};
   const hrx_dispatch_config_t store_config = {
       .workgroup_count = {1, 1, 1},
-      .workgroup_size = {store_info.workgroup_size[0],
-                         store_info.workgroup_size[1],
-                         store_info.workgroup_size[2]},
+      .workgroup_size = {store_info->workgroup_size[0],
+                         store_info->workgroup_size[1],
+                         store_info->workgroup_size[2]},
   };
   REQUIRE_OK(hrx().stream_dispatch(
       stream, executable, store_ordinal, &store_config, &expected,
@@ -704,7 +698,7 @@ TEST_CASE_METHOD(HrxTestFixture,
   uint32_t ordinal = 0;
   REQUIRE_OK(hrx().executable_lookup_export_by_name(
       executable, "hrx_store_output", &ordinal));
-  hrx_executable_export_info_t info = {};
+  const hrx_executable_export_info_t* info = nullptr;
   REQUIRE_OK(hrx().executable_export_info(executable, ordinal, &info));
   hrx_stream_t stream = nullptr;
   REQUIRE_OK(hrx().stream_create(queue, 0, &stream));
@@ -738,9 +732,9 @@ TEST_CASE_METHOD(HrxTestFixture,
             .workgroup_count = {1, 1, 1},
             .workgroup_size =
                 {
-                    info.workgroup_size[0],
-                    info.workgroup_size[1],
-                    info.workgroup_size[2],
+                    info->workgroup_size[0],
+                    info->workgroup_size[1],
+                    info->workgroup_size[2],
                 },
         },
         &expected,

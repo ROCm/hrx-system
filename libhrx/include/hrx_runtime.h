@@ -216,29 +216,17 @@ typedef uint32_t hrx_executable_parameter_layout_flags_t;
 #define HRX_EXECUTABLE_PARAMETER_LAYOUT_FLAG_NONE 0u
 #define HRX_EXECUTABLE_PARAMETER_LAYOUT_FLAG_NATIVE_OFFSETS_COMPLETE (1u << 0)
 
-typedef struct hrx_executable_parameter_layout_t {
-  // Compact parameter rows in explicit source order.
-  const hrx_executable_parameter_t* parameters;
-  // Optional names parallel to |parameters|, or NULL when all are absent.
-  const hrx_string_view_t* names;
-  // Number of entries in |parameters| and, when present, |names|.
-  uint32_t parameter_count;
-  // Byte length of the tightly packed source-order argument buffer.
-  uint32_t packed_byte_length;
-  // Greatest known native offset plus its parameter width.
-  uint32_t minimum_native_byte_length;
-  // Summary facts about the layout.
-  hrx_executable_parameter_layout_flags_t flags;
-} hrx_executable_parameter_layout_t;
-
 // Metadata for an exported kernel.
 typedef struct hrx_executable_export_info_t {
-  // NUL-terminated name borrowed until final executable release.
-  const char* name;
+  // Name borrowed until final executable release.
+  hrx_string_view_t name;
   // Function behavior flags.
   hrx_executable_export_flags_t flags;
-  // Source-order parameter layout, or NULL when reflection is unavailable.
-  const hrx_executable_parameter_layout_t* parameter_layout;
+  // Compact parameter rows in explicit source order. NULL with a nonzero
+  // |parameter_count| indicates that parameter reflection is unavailable.
+  const hrx_executable_parameter_t* parameters;
+  // Summary facts about |parameters|. Empty layouts have complete offsets.
+  hrx_executable_parameter_layout_flags_t parameter_layout_flags;
   // Size in bytes of |constants| for the dense argument layout.
   uint32_t constant_byte_length;
   // Number of buffer references in |bindings| for the dense argument layout.
@@ -843,9 +831,10 @@ HRX_API void hrx_executable_release(hrx_executable_t executable);
 HRX_API hrx_status_t hrx_executable_export_count(hrx_executable_t executable,
                                                  size_t* count);
 
+// Returns immutable metadata borrowed until final |executable| release.
 HRX_API hrx_status_t
 hrx_executable_export_info(hrx_executable_t executable, uint32_t export_ordinal,
-                           hrx_executable_export_info_t* out_info);
+                           const hrx_executable_export_info_t** out_info);
 
 HRX_API hrx_status_t hrx_executable_lookup_export_by_name(
     hrx_executable_t executable, const char* name, uint32_t* export_ordinal);

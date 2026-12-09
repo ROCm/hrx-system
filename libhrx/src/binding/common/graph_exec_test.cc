@@ -1756,6 +1756,9 @@ TEST_F(GraphExecTest,
   IREE_ASSERT_OK(hrx_executable_create_from_hal(
       context_->device_entry->hrx_device, &test_executable.base,
       &module->executable));
+  const hrx_executable_export_info_t* export_info = nullptr;
+  IREE_ASSERT_OK(HRX_CALL(
+      hrx_executable_export_info(module->executable, 0, &export_info)));
 
   ScopeExit release_handles([&] {
     if (wrapper_installed) {
@@ -1777,6 +1780,7 @@ TEST_F(GraphExecTest,
       .type = IREE_HAL_STREAMING_SYMBOL_TYPE_FUNCTION,
       .executable = module->executable,
       .export_ordinal = 0,
+      .export_info = export_info,
   };
 
   const iree_hal_streaming_dispatch_params_t original_dispatch = {
