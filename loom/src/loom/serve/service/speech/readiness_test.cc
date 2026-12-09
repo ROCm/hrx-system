@@ -272,6 +272,10 @@ class SpeechReadinessTest : public ::testing::Test {
                   test->credit_wait_.store(true, std::memory_order_release);
                   test->http_.Notify();
                 } else if (phase == "finishing") {
+                  test->terminal_pending_.store(
+                      test->actual_.runtime.vtable->is_pending(
+                          test->actual_.runtime.self),
+                      std::memory_order_relaxed);
                   test->terminal_wait_.store(true, std::memory_order_release);
                   test->http_.Notify();
                 }
@@ -598,6 +602,8 @@ class SpeechReadinessTest : public ::testing::Test {
   std::atomic<bool> credit_wait_{false};
   // Source release completed while successful terminal output lacked credit.
   std::atomic<bool> terminal_wait_{false};
+  // Owner-thread pending state published before terminal_wait_.
+  std::atomic<bool> terminal_pending_{false};
   // HTTP owner outliving service, listener and client operations.
   loom_serve_http_server_t* server_ = nullptr;
   // Loopback listener borrowing the shared host network resources.
@@ -1035,7 +1041,7 @@ TEST_F(SpeechReadinessTest, TerminalMetricsWaitAfterSourceRelease) {
       -1, [&] { return terminal_wait_.load(std::memory_order_acquire); }));
   EXPECT_EQ(submitted_.load(), 1u);
   EXPECT_EQ(released_.load(), 1u);
-  EXPECT_TRUE(actual_.runtime.vtable->is_pending(actual_.runtime.self));
+  EXPECT_TRUE(terminal_pending_.load(std::memory_order_relaxed));
   ASSERT_NO_FATAL_FAILURE(CheckHealth());
   CheckPcm(stalled.Read(), 3);
   EXPECT_EQ(released_.load(), 1u);
