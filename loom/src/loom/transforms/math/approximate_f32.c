@@ -287,10 +287,12 @@ enum loom_math_approximate_f32_pow_value_e {
 
 // Rejects forward references at build time. The evaluator can consequently
 // consume the checked-in programs as trusted compiler data.
-#define LOOM_MATH_APPROXIMATE_F32_VALIDATE_OPERAND(result, operand) \
-  static_assert(LOOM_MATH_APPROXIMATE_F32_VALUE(operand) <          \
-                    LOOM_MATH_APPROXIMATE_F32_VALUE(result),        \
-                #operand " must precede " #result)
+#define LOOM_MATH_APPROXIMATE_F32_INPUT_AVAILABLE(result, operand) 1
+#define LOOM_MATH_APPROXIMATE_F32_VALIDATE_OPERAND(result, operand)           \
+  static_assert(LOOM_MATH_APPROXIMATE_F32_INPUT_AVAILABLE(result, operand) && \
+                    LOOM_MATH_APPROXIMATE_F32_VALUE(operand) <                \
+                        LOOM_MATH_APPROXIMATE_F32_VALUE(result),              \
+                #operand " must be available when emitting " #result)
 #define LOOM_MATH_APPROXIMATE_F32_CONSTANT(result, type, constant)
 #define LOOM_MATH_APPROXIMATE_F32_UNARY(result, opcode, input) \
   LOOM_MATH_APPROXIMATE_F32_VALIDATE_OPERAND(result, input);
@@ -318,10 +320,23 @@ enum loom_math_approximate_f32_pow_value_e {
   LOOM_MATH_APPROXIMATE_F32_COS_VALUE_##name
 #include "loom/transforms/math/approximate_f32_cos_turns.inl"
 #undef LOOM_MATH_APPROXIMATE_F32_VALUE
+#undef LOOM_MATH_APPROXIMATE_F32_INPUT_AVAILABLE
+// The standalone scaled exponential supplies PRODUCT and ZERO. Other operands
+// in this range must be defined inside the subprogram.
+#define LOOM_MATH_APPROXIMATE_F32_INPUT_AVAILABLE(result, operand) \
+  (LOOM_MATH_APPROXIMATE_F32_VALUE(result) <                       \
+       LOOM_MATH_APPROXIMATE_F32_VALUE(MIN_EXPONENT) ||            \
+   LOOM_MATH_APPROXIMATE_F32_VALUE(result) >                       \
+       LOOM_MATH_APPROXIMATE_F32_VALUE(MAGNITUDE) ||               \
+   LOOM_MATH_APPROXIMATE_F32_VALUE(operand) ==                     \
+       LOOM_MATH_APPROXIMATE_F32_VALUE(ZERO) ||                    \
+   LOOM_MATH_APPROXIMATE_F32_VALUE(operand) >=                     \
+       LOOM_MATH_APPROXIMATE_F32_VALUE(PRODUCT))
 #define LOOM_MATH_APPROXIMATE_F32_VALUE(name) \
   LOOM_MATH_APPROXIMATE_F32_POW_VALUE_##name
 #include "loom/transforms/math/approximate_f32_power.inl"
 #undef LOOM_MATH_APPROXIMATE_F32_VALUE
+#undef LOOM_MATH_APPROXIMATE_F32_INPUT_AVAILABLE
 
 #undef LOOM_MATH_APPROXIMATE_F32_COMPARE
 #undef LOOM_MATH_APPROXIMATE_F32_TERNARY
@@ -523,24 +538,17 @@ static loom_attribute_t loom_math_approximate_f32_instruction_attribute(
   IREE_BUILTIN_UNREACHABLE();
 }
 
-iree_status_t loom_math_approximate_f32_build(
-    loom_math_evaluation_t* evaluation, loom_math_approximate_f32_op_t op,
+static iree_status_t loom_math_approximate_f32_emit(
+    loom_math_evaluation_t* evaluation,
+    const loom_math_approximate_f32_instruction_t* instructions,
+    uint8_t instruction_count, uint8_t first_result, loom_value_id_t* values,
     loom_math_evaluation_value_t* out_value) {
-  const loom_math_approximate_f32_program_t* program =
-      &kApproximateF32Programs[op];
   const bool is_vector = loom_type_is_vector(evaluation->value_type);
   loom_builder_t* builder = &evaluation->rewriter->builder;
-  loom_value_id_t values[LOOM_MATH_APPROXIMATE_F32_VALUE_CAPACITY];
-  values[0] = evaluation->input.accumulator;
-  values[1] = evaluation->secondary_input.accumulator;
-  uint8_t next_value = program->input_count;
-
-  for (uint8_t instruction_ordinal = 0;
-       instruction_ordinal < program->instruction_count;
+  for (uint8_t instruction_ordinal = 0; instruction_ordinal < instruction_count;
        ++instruction_ordinal) {
     const loom_math_approximate_f32_instruction_t* instruction =
-        &kApproximateF32Instructions[program->instruction_offset +
-                                     instruction_ordinal];
+        &instructions[instruction_ordinal];
     const loom_math_approximate_f32_instruction_descriptor_t* descriptor =
         &kApproximateF32InstructionDescriptors[instruction->opcode];
     const loom_op_kind_t op_kind =
@@ -570,9 +578,42 @@ iree_status_t loom_math_approximate_f32_build(
     IREE_RETURN_IF_ERROR(loom_builder_define_result(
         builder, result_type, &loom_op_results(emitted_op)[0]));
     IREE_RETURN_IF_ERROR(loom_builder_finalize_op(builder, emitted_op));
-    values[next_value++] = loom_op_results(emitted_op)[0];
+    values[first_result + instruction_ordinal] = loom_op_results(emitted_op)[0];
   }
-
-  *out_value = loom_math_evaluation_value_from_id(values[next_value - 1]);
+  *out_value = loom_math_evaluation_value_from_id(
+      values[first_result + instruction_count - 1]);
   return iree_ok_status();
+}
+
+iree_status_t loom_math_approximate_f32_build(
+    loom_math_evaluation_t* evaluation, loom_math_approximate_f32_op_t op,
+    loom_math_evaluation_value_t* out_value) {
+  const loom_math_approximate_f32_program_t* program =
+      &kApproximateF32Programs[op];
+  loom_value_id_t values[LOOM_MATH_APPROXIMATE_F32_VALUE_CAPACITY];
+  values[0] = evaluation->input.accumulator;
+  values[1] = evaluation->secondary_input.accumulator;
+  return loom_math_approximate_f32_emit(
+      evaluation, &kApproximateF32Instructions[program->instruction_offset],
+      program->instruction_count, program->input_count, values, out_value);
+}
+
+iree_status_t loom_math_approximate_f32_build_scaled_native_exp2(
+    loom_math_evaluation_t* evaluation, loom_math_evaluation_value_t exponent,
+    loom_math_evaluation_value_t* out_value) {
+  const loom_math_approximate_f32_program_t* power =
+      &kApproximateF32Programs[LOOM_MATH_APPROXIMATE_F32_OP_POWER];
+  const uint8_t first = LOOM_MATH_APPROXIMATE_F32_POW_VALUE_MIN_EXPONENT;
+  const uint8_t last = LOOM_MATH_APPROXIMATE_F32_POW_VALUE_MAGNITUDE;
+  loom_value_id_t values[LOOM_MATH_APPROXIMATE_F32_POW_VALUE_MAGNITUDE + 1];
+  loom_math_evaluation_value_t zero = loom_math_evaluation_value_invalid();
+  IREE_RETURN_IF_ERROR(
+      loom_math_evaluation_build_constant(evaluation, 0.0, &zero));
+  values[LOOM_MATH_APPROXIMATE_F32_POW_VALUE_ZERO] = zero.accumulator;
+  values[LOOM_MATH_APPROXIMATE_F32_POW_VALUE_PRODUCT] = exponent.accumulator;
+  return loom_math_approximate_f32_emit(
+      evaluation,
+      &kApproximateF32Instructions[power->instruction_offset + first -
+                                   power->input_count],
+      last - first + 1, first, values, out_value);
 }

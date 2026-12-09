@@ -500,16 +500,14 @@ static iree_status_t loom_math_legalize_build_logistic_tanh(
                                          &half, &shifted, out_value);
 }
 
-// Finite interval shared by all elements of the operand. Per-lane ranges
-// already exist in the fact table for small nonuniform vectors.
-static bool loom_math_legalize_operand_f32_range(
-    const loom_math_legalize_source_t* source, loom_value_id_t operand,
-    double* out_lo, double* out_hi) {
+// Facts shared by every lane of the operand.
+static loom_value_facts_t loom_math_legalize_power_operand_facts(
+    const loom_math_legalize_source_t* source, loom_value_id_t operand) {
   loom_value_facts_t facts =
       loom_rewriter_value_facts(source->rewriter, operand);
   if (loom_type_is_vector(source->value_type)) {
     if (!source->rewriter->fact_table) {
-      return false;
+      return loom_value_facts_unknown();
     }
     const loom_fact_context_t* context = &source->rewriter->fact_table->context;
     loom_value_fact_uniform_element_t uniform = {0};
@@ -519,7 +517,7 @@ static bool loom_math_legalize_operand_f32_range(
       loom_value_fact_small_static_lanes_t lanes = {0};
       if (!loom_value_facts_query_small_static_lanes(context, facts, &lanes) ||
           !lanes.count) {
-        return false;
+        return loom_value_facts_unknown();
       }
       facts = lanes.lanes[0];
       for (iree_host_size_t i = 1; i < lanes.count; ++i) {
@@ -527,32 +525,37 @@ static bool loom_math_legalize_operand_f32_range(
       }
     }
   }
-  return loom_value_facts_as_float_range(LOOM_SCALAR_TYPE_F32, facts, out_lo,
-                                         out_hi);
+  return facts;
 }
 
-static bool loom_math_legalize_power_has_native_range(
-    const loom_math_legalize_source_t* source) {
-  double base_lo = 0.0, base_hi = 0.0;
-  double exponent_lo = 0.0, exponent_hi = 0.0;
-  if (!loom_math_legalize_operand_f32_range(source, source->input.accumulator,
-                                            &base_lo, &base_hi) ||
-      base_lo < 0x1p-126 ||
-      !loom_math_legalize_operand_f32_range(source,
-                                            source->secondary_input.accumulator,
-                                            &exponent_lo, &exponent_hi) ||
-      (exponent_lo <= 1.0 && exponent_hi >= 1.0)) {
-    return false;
-  }
-  // For b in [2^(lo-1), 2^hi), this bounds |y*log2(b)| without evaluating
-  // a logarithm in the JIT. One binade of headroom keeps both approximate
-  // native instructions away from the normal range limits. y=1 uses the
-  // exact identity even for bases that do not round-trip through log2/exp2.
+// Only a negative logarithmic product can produce a subnormal magnitude.
+// Bound it using the endpoint binades, with one binade of headroom for the
+// rounded native log2 and multiply. An overflowing positive product needs
+// no correction.
+static bool loom_math_legalize_power_needs_scaled_exp2(double base_lo,
+                                                       double base_hi,
+                                                       double exponent_lo,
+                                                       double exponent_hi) {
   int32_t lo_exponent = 0, hi_exponent = 0;
   iree_math_frexp_f64(base_lo, &lo_exponent);
-  iree_math_frexp_f64(base_hi, &hi_exponent);
-  const int32_t log_bound = iree_max(1 - lo_exponent, hi_exponent);
-  return log_bound * iree_max(-exponent_lo, exponent_hi) <= 125.0;
+  const double hi_fraction = iree_math_frexp_f64(base_hi, &hi_exponent);
+  const int32_t log_lo = lo_exponent - 1;
+  const int32_t log_hi = hi_exponent - (hi_fraction == 0.5);
+  return (log_lo < 0 && log_lo * exponent_hi < -125.0) ||
+         (log_hi > 0 && log_hi * exponent_lo < -125.0);
+}
+
+// Both unit identities return the original positive base: x^1 = x and
+// 1^y = 1, even when y is NaN or infinite.
+static iree_status_t loom_math_legalize_select_power_identity(
+    loom_math_legalize_source_t* source,
+    const loom_math_legalize_value_t* operand,
+    const loom_math_legalize_value_t* one, loom_math_legalize_value_t* result) {
+  loom_value_id_t is_one = LOOM_VALUE_ID_INVALID;
+  IREE_RETURN_IF_ERROR(
+      loom_math_evaluation_build_ordered_equal(source, operand, one, &is_one));
+  return loom_math_evaluation_build_select(source, is_one, &source->input,
+                                           result, result);
 }
 
 static iree_status_t loom_math_legalize_build_power(
@@ -560,10 +563,25 @@ static iree_status_t loom_math_legalize_build_power(
     loom_math_legalize_value_t* out_value) {
   // Internal products and logarithms can be infinite for a finite power.
   source->fastmath_flags &= LOOM_TARGET_MATH_FASTMATH_FLAG_AFN;
-  if (!loom_math_legalize_power_has_native_range(source)) {
+  const loom_value_facts_t base =
+      loom_math_legalize_power_operand_facts(source, source->input.accumulator);
+  double base_lo = 0x1p-126, base_hi = 0x1.fffffep+127;
+  const bool normal_base = loom_value_facts_as_float_range(
+                               LOOM_SCALAR_TYPE_F32, base, &base_lo, &base_hi)
+                               ? base_lo >= 0x1p-126
+                               : loom_value_facts_is_positive(base) &&
+                                     loom_value_facts_is_finite(base) &&
+                                     loom_value_facts_is_not_subnormal(base);
+  if (!normal_base) {
     return loom_math_approximate_f32_build(
         source, LOOM_MATH_APPROXIMATE_F32_OP_POWER, out_value);
   }
+
+  const loom_value_facts_t exponent = loom_math_legalize_power_operand_facts(
+      source, source->secondary_input.accumulator);
+  double exponent_lo = 0.0, exponent_hi = 0.0;
+  const bool bounded_exponent = loom_value_facts_as_float_range(
+      LOOM_SCALAR_TYPE_F32, exponent, &exponent_lo, &exponent_hi);
   loom_math_legalize_value_t logarithm = loom_math_evaluation_value_invalid();
   loom_math_legalize_value_t product = loom_math_evaluation_value_invalid();
   IREE_RETURN_IF_ERROR(loom_math_evaluation_build_unary(
@@ -571,8 +589,33 @@ static iree_status_t loom_math_legalize_build_power(
   IREE_RETURN_IF_ERROR(loom_math_evaluation_build_binary(
       source, LOOM_MATH_EVALUATION_BINARY_MULF, &logarithm,
       &source->secondary_input, &product));
-  return loom_math_evaluation_build_unary(
-      source, LOOM_MATH_EVALUATION_UNARY_EXP2F, &product, out_value);
+  if (!bounded_exponent || loom_math_legalize_power_needs_scaled_exp2(
+                               base_lo, base_hi, exponent_lo, exponent_hi)) {
+    IREE_RETURN_IF_ERROR(loom_math_approximate_f32_build_scaled_native_exp2(
+        source, product, out_value));
+  } else {
+    IREE_RETURN_IF_ERROR(loom_math_evaluation_build_unary(
+        source, LOOM_MATH_EVALUATION_UNARY_EXP2F, &product, out_value));
+  }
+
+  const bool unit_base =
+      base_lo <= 1.0 && base_hi >= 1.0 && !loom_value_facts_is_finite(exponent);
+  const bool unit_exponent =
+      !bounded_exponent || (exponent_lo <= 1.0 && exponent_hi >= 1.0);
+  if (unit_base || unit_exponent) {
+    loom_math_legalize_value_t one = loom_math_evaluation_value_invalid();
+    IREE_RETURN_IF_ERROR(
+        loom_math_evaluation_build_constant(source, 1.0, &one));
+    if (unit_base) {
+      IREE_RETURN_IF_ERROR(loom_math_legalize_select_power_identity(
+          source, &source->input, &one, out_value));
+    }
+    if (unit_exponent) {
+      IREE_RETURN_IF_ERROR(loom_math_legalize_select_power_identity(
+          source, &source->secondary_input, &one, out_value));
+    }
+  }
+  return iree_ok_status();
 }
 
 static iree_status_t loom_math_legalize_build_silu_logistic(

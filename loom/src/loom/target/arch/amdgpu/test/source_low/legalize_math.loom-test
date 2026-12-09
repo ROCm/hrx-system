@@ -989,11 +989,12 @@ low.func.def target<amdgpu.gfx11.generic.core>(@target) abi(hal_kernel) @bounded
 
 amdgpu.target<gfx11-generic> @target
 
-// A nonuniform vector supplies a range per lane and the exponent is a splat.
+// An exponent interval containing one needs the exact base identity. The
+// two positive normal lanes still use native magnitude instructions.
 func.def target(@target) @bounded_vector_power(%choose_exponent: i1) -> (vector<2xf32>) {
-  %bases = vector.constantf [8.0, 32.0] : vector<2xf32>
+  %bases = vector.constantf [3.0, 10000.25] : vector<2xf32>
   %low = scalar.constant -1.0 : f32
-  %high = scalar.constant -0.5 : f32
+  %high = scalar.constant 1.0 : f32
   %choice = scf.select %choose_exponent, %low, %high : f32
   %exponents = vector.splat %choice : vector<2xf32>
   %power = vector.powf<afn> %bases, %exponents : vector<2xf32>
@@ -1001,17 +1002,20 @@ func.def target(@target) @bounded_vector_power(%choose_exponent: i1) -> (vector<
 }
 // ----
 low.func.def target<amdgpu.gfx11.generic.core>(@target) abi(hal_kernel) @bounded_vector_power(%choose_exponent: reg<amdgpu.sgpr x2>) -> (reg<amdgpu.vgpr x2>) asm {
-  %16 = v_mov_b32 1090519040
-  %17 = v_mov_b32 1107296256
+  %19 = v_mov_b32 1077936128
+  %20 = v_mov_b32 1176256768
   %low = v_mov_b32 3212836864
-  %choice = v_cndmask_b32_src0_lit %low, %choose_exponent, 3204448256
-  %24 = v_log_f32 %16
-  %26 = v_log_f32 %17
-  %30 = v_mul_f32 %24, %choice
-  %33 = v_mul_f32 %26, %choice
-  %36 = v_exp_f32 %30
-  %38 = v_exp_f32 %33
-  %power = concat(%36, %38) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  %choice = v_cndmask_b32_src0_lit %low, %choose_exponent, 1065353216
+  %27 = v_log_f32 %19
+  %29 = v_log_f32 %20
+  %33 = v_mul_f32 %27, %choice
+  %36 = v_mul_f32 %29, %choice
+  %39 = v_exp_f32 %33
+  %41 = v_exp_f32 %36
+  %47 = v_cmp_eq_f32_src1_inline %choice {rhs = "f32_1_0"}
+  %53 = v_cndmask_b32_src1_lit %39, %47, 1077936128
+  %56 = v_cndmask_b32_src1_lit %41, %47, 1176256768
+  %power = concat(%53, %56) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
   return %power
 }
 

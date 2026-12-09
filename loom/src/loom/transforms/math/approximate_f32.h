@@ -33,6 +33,11 @@ iree_status_t loom_math_approximate_f32_build(
     loom_math_evaluation_t* evaluation, loom_math_approximate_f32_op_t op,
     loom_math_evaluation_value_t* out_value);
 
+// Builds native exp2 with the same gradual underflow as the full power recipe.
+iree_status_t loom_math_approximate_f32_build_scaled_native_exp2(
+    loom_math_evaluation_t* evaluation, loom_math_evaluation_value_t exponent,
+    loom_math_evaluation_value_t* out_value);
+
 #ifdef __cplusplus
 }  // extern "C"
 #endif
