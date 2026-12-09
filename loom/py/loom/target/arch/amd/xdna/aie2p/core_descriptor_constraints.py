@@ -19,14 +19,12 @@ from loom.target.arch.amd.xdna.aie.schedule import bypass_class
 from loom.target.arch.amd.xdna.aie2p.core_descriptor_spec import _DescriptorSpec
 from loom.target.arch.amd.xdna.aie2p.core_encoding_data import CORE_ENCODING_TABLE
 from loom.target.arch.amd.xdna.aie2p.core_machine_data import CORE_MACHINE_TABLE
-from loom.target.arch.amd.xdna.aie2p.core_schedule_data import CORE_SCHEDULE_TABLE
 from loom.target.low_descriptors import Constraint, ConstraintKind
 
 _MACHINE_CLASSES = {row.name: row for row in CORE_MACHINE_TABLE.register_classes}
 _MACHINE_REGISTERS = {row.name: row for row in CORE_MACHINE_TABLE.physical_registers}
 _MACHINE_ADAPTERS = {row.name: row for row in CORE_MACHINE_TABLE.register_adapters}
 _INSTRUCTION_ENCODINGS = {row.name: row for row in CORE_ENCODING_TABLE.instructions}
-_ITINERARIES = {row.name: row for row in CORE_SCHEDULE_TABLE.itineraries}
 
 _LOAD_FIFO_UPDATE = ("ptr", "fifo_reg", "pos")
 
@@ -174,7 +172,7 @@ def descriptor_register_outputs(
         storage = _MACHINE_CLASSES[
             storage_overrides.get(leader.name, _native_class(leader))
         ]
-        itinerary = _ITINERARIES[spec.itinerary]
+        itinerary = spec.itinerary
         leader_index = form.outputs.index(leader)
         leader_timing = (
             itinerary.operand_cycles[leader_index],
