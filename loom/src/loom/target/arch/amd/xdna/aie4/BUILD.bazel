@@ -92,6 +92,7 @@ loom_cc_library(
     visibility = ["//visibility:public"],
     deps = [
         ":array_descriptors",
+        ":core_descriptors",
         ":ir_provider",
         ":pipeline",
         ":profile",
@@ -151,6 +152,28 @@ loom_cc_library(
     deps = ["//loom/src/loom/codegen/low:descriptors"],
 )
 
+loom_generated_source_family(
+    name = "core_tables",
+    generator = "//loom/py/loom/gen/target/arch/amd/xdna/aie4:core",
+    output_flags = [
+        "--header",
+        "--source",
+        "--encoding",
+    ],
+    outputs = [
+        "core_descriptors.h",
+        "core_descriptors.c",
+        "core_encoding.inl",
+    ],
+)
+
+loom_cc_library(
+    name = "core_descriptors",
+    srcs = [":core_descriptors.c"],
+    hdrs = [":core_descriptors.h"],
+    deps = ["//loom/src/loom/codegen/low:descriptors"],
+)
+
 loom_cc_library(
     name = "layout",
     srcs = ["layout.c"],
@@ -181,12 +204,34 @@ loom_cc_library(
 )
 
 loom_cc_library(
+    name = "worker",
+    srcs = ["worker.c"],
+    hdrs = ["worker.h"],
+    textual_hdrs = [":core_encoding.inl"],
+    deps = [
+        ":core_descriptors",
+        "//loom/src/loom/codegen/low:frame",
+        "//loom/src/loom/codegen/low:packet",
+        "//loom/src/loom/codegen/low:target_binding",
+        "//loom/src/loom/codegen/low/allocation:storage",
+        "//loom/src/loom/codegen/low/schedule:physical_issue",
+        "//loom/src/loom/error:parameter",
+        "//loom/src/loom/ops/low",
+        "//loom/src/loom/target/arch/amd/xdna:error_defs",
+        "//loom/src/loom/target/arch/amd/xdna/aie:bundle",
+        "//loom/src/loom/target/arch/amd/xdna/aie:instruction",
+        "//loom/src/loom/target/arch/amd/xdna/array:artifact",
+    ],
+)
+
+loom_cc_library(
     name = "controller",
     srcs = ["controller.c"],
     hdrs = ["controller.h"],
     deps = [
         ":array_descriptors",
         ":layout",
+        ":worker",
         "//loom/src/loom/error:parameter",
         "//loom/src/loom/ops/low",
         "//loom/src/loom/target/arch/amd/xdna:error_defs",

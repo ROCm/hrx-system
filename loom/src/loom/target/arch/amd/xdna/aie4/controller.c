@@ -27,6 +27,11 @@ enum {
   AIE4_UC_DMA_WRITE_DES_SYNC = 0x09,
   AIE4_MASK_POLL32 = 0x14,
   AIE4_EOF = 0xff,
+  AIE4_CORE_CONTROL = 0xa3000,
+  AIE4_CORE_STATUS = 0xa3004,
+  AIE4_CORE_ENABLE = 1u,
+  AIE4_CORE_RESET = 2u,
+  AIE4_CORE_DONE = 1u << 20,
 };
 
 typedef struct loom_aie4_controller_t {
@@ -309,10 +314,84 @@ static iree_status_t loom_aie4_reject(const loom_target_emit_request_t* request,
   return iree_diagnostic_emit(request->diagnostic_emitter, &error);
 }
 
+static void loom_aie4_reset_core(loom_aie4_controller_t* job, uint32_t base) {
+  loom_aie4_masked(job, AIE4_MASK_WRITE32, base + AIE4_CORE_CONTROL,
+                   AIE4_CORE_ENABLE | AIE4_CORE_RESET, AIE4_CORE_RESET);
+  loom_aie4_masked(job, AIE4_MASK_WRITE32, base + AIE4_CORE_CONTROL,
+                   AIE4_CORE_RESET, 0);
+}
+
+// Each synchronous descriptor addresses data on its own page. Continue a
+// large image at the corresponding program-memory offset on the next page.
+static iree_status_t loom_aie4_load_core(loom_aie4_controller_t* job,
+                                         uint32_t address,
+                                         iree_const_byte_span_t image) {
+  for (uint32_t offset = 0; offset < image.data_length;) {
+    IREE_RETURN_IF_ERROR(loom_aie4_reserve(job, 4, 16 + 32));
+    const uint32_t start =
+        (uint32_t)iree_host_align(job->text_size + 4 + AIE4_TRAILER_BYTES, 16);
+    const uint32_t available =
+        (AIE4_PAGE_BYTES - start - job->data_size - 16) & ~31u;
+    const uint32_t length =
+        iree_min(available, (uint32_t)image.data_length - offset);
+    memcpy(loom_aie4_inline(job, address + offset, length), image.data + offset,
+           length);
+    offset += length;
+  }
+  return iree_ok_status();
+}
+
+static iree_status_t loom_aie4_run_worker(
+    const loom_target_emit_request_t* request, loom_aie4_controller_t* job,
+    loom_aie4_workers_t* workers, const loom_op_t* op, bool* out_valid) {
+  const loom_xdna_array_family_t* family = job->routes.family;
+  const loom_named_attr_slice_t attributes = loom_low_op_attrs(op);
+  const uint32_t column =
+      (uint32_t)loom_aie4_array_array_program_run_column(attributes).i64;
+  const uint32_t row =
+      (uint32_t)loom_aie4_array_array_program_run_row(attributes).i64;
+  const loom_xdna_tile_coordinate_t coord = {(uint16_t)column, (uint16_t)row};
+  const loom_xdna_tile_facts_t* tile =
+      column < family->column_count && row < family->row_count
+          ? loom_xdna_array_tile_facts(family, coord)
+          : NULL;
+  if (!tile || tile->kind != LOOM_XDNA_TILE_KIND_COMPUTE) {
+    return loom_aie4_reject(
+        request, op, IREE_SV("a compute tile in the selected partition"));
+  }
+  const loom_attribute_t entry =
+      loom_aie4_array_array_program_run_entry(attributes);
+  if (entry.kind != LOOM_ATTR_SYMBOL) {
+    return loom_aie4_reject(request, op,
+                            IREE_SV("a symbolic core worker reference"));
+  }
+  iree_const_byte_span_t image;
+  IREE_RETURN_IF_ERROR(
+      loom_aie4_worker_image(request, workers, op, loom_attr_as_symbol(entry),
+                             tile->memory.program_capacity, &image));
+  if (!image.data_length) {
+    return iree_ok_status();
+  }
+  const uint32_t base = loom_xdna_array_tile_address(family, coord, 0);
+  IREE_RETURN_IF_ERROR(loom_aie4_reserve(job, 32, 0));
+  loom_aie4_reset_core(job, base);
+  IREE_RETURN_IF_ERROR(loom_aie4_load_core(
+      job, base + tile->memory.program_configuration_offset, image));
+  IREE_RETURN_IF_ERROR(loom_aie4_reserve(job, 64, 0));
+  loom_aie4_masked(job, AIE4_MASK_WRITE32, base + AIE4_CORE_CONTROL,
+                   AIE4_CORE_ENABLE, AIE4_CORE_ENABLE);
+  loom_aie4_masked(job, AIE4_MASK_POLL32, base + AIE4_CORE_STATUS,
+                   AIE4_CORE_DONE, AIE4_CORE_DONE);
+  loom_aie4_reset_core(job, base);
+  *out_valid = true;
+  return iree_ok_status();
+}
+
 iree_status_t loom_aie4_build_controller(
     const loom_target_emit_request_t* request,
-    const loom_xdna_array_family_t* family, const loom_xdna_entry_t* entry,
-    loom_aie4_program_t* program, bool* out_valid) {
+    const loom_xdna_array_family_t* family, loom_aie4_workers_t* workers,
+    const loom_xdna_entry_t* entry, loom_aie4_program_t* program,
+    bool* out_valid) {
   *out_valid = false;
   *program = (loom_aie4_program_t){0};
   iree_arena_allocator_t* arena = request->scratch_arena;
@@ -348,6 +427,16 @@ iree_status_t loom_aie4_build_controller(
     if (!loom_low_op_isa(op)) {
       return loom_aie4_reject(request, op,
                               IREE_SV("a finite AIE4 controller instruction"));
+    }
+    if (loom_low_op_descriptor(op) ==
+        AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_PROGRAM_RUN) {
+      bool valid = false;
+      IREE_RETURN_IF_ERROR(
+          loom_aie4_run_worker(request, &job, workers, op, &valid));
+      if (!valid) {
+        return iree_ok_status();
+      }
+      continue;
     }
     const bool ingress =
         loom_low_op_descriptor(op) == AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_DMA_LOAD;

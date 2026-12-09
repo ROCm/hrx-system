@@ -202,6 +202,7 @@ static iree_status_t loom_aie4_compile_entries(
   loom_aie4_program_t* programs = NULL;
   IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
       request->scratch_arena, count, sizeof(*programs), (void**)&programs));
+  loom_aie4_workers_t workers = {.sources = sources};
   uint32_t page_count = 0;
   for (uint32_t i = 0; i < count; ++i) {
     const loom_xdna_entry_t* entry = &sources->entries[i];
@@ -211,8 +212,8 @@ static iree_status_t loom_aie4_compile_entries(
                              IREE_XDNA_ELF_MAX_ENTRY_NAME_LENGTH);
     }
     bool valid = false;
-    IREE_RETURN_IF_ERROR(loom_aie4_build_controller(request, &family, entry,
-                                                    &programs[i], &valid));
+    IREE_RETURN_IF_ERROR(loom_aie4_build_controller(
+        request, &family, &workers, entry, &programs[i], &valid));
     if (!valid) {
       return iree_ok_status();
     }

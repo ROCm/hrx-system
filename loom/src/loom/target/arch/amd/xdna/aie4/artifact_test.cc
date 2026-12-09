@@ -103,6 +103,98 @@ low.func.def retain target<amd.xdna.aie4.array>(@device) abi(array_program) abi_
   }
 }
 
+// Load the same assembled program at two placements, including a split
+// across a controller page boundary. The byte oracle is the complete worker
+// reassembled with llvm-aie, including delay slots and fetch padding.
+TEST_F(ControllerTest, LoadsScheduledWorkerAcrossPages) {
+  std::string source = std::string(kTarget) + "@many() asm {\n";
+  for (int i = 0; i < 64; ++i) {
+    source += "  program.run @tile, " + std::to_string(i % 2) + ", 2\n";
+  }
+  source += R"(  return
+}
+aie4.target<core> @core
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @tile() asm {
+  %base = mov.p 917504
+  %left = load.x %base, 0
+  %right = load.x %base, 64
+  %state = broadcast.za %right
+  %active = activate.zb %state
+  %control = mov.rv8 777
+  %result = mmul.i %left, %control, %active
+  store.dm.low %result, %base, 256
+  store.dm.high %result, %base, 384
+  return
+}
+)";
+  ModulePtr module;
+  IREE_ASSERT_OK(ParseModule(iree_make_cstring_view(source.c_str()), &module));
+  bool emitted = false;
+  IREE_ASSERT_OK(
+      Compile(module.get(), {}, nullptr, iree_allocator_system(), &emitted));
+  ASSERT_TRUE(emitted);
+  const auto target = iree_hal_amd_xdna_image_target_aie4(3, 6);
+  IREE_ASSERT_OK(iree_hal_amd_xdna_image_allocate(
+      artifact_.contents, &target, iree_allocator_system(), &image_));
+  const auto* tables = iree_hal_amd_xdna_image_tables(image_);
+  ASSERT_EQ(tables->header.entry_count, 1u);
+  const auto& allocation = tables->allocations[0];
+  std::vector<uint8_t> bytes(allocation.byte_length);
+  IREE_ASSERT_OK(
+      iree_hal_amd_xdna_image_load_allocation(image_, 0, bytes.data()));
+
+  constexpr uint8_t kWorker[] = {
+      0xf8, 0x00, 0x00, 0x30, 0x00, 0x07, 0x00, 0x6a, 0x20, 0x61, 0xbc, 0xe6,
+      0x04, 0x84, 0xbc, 0xe6, 0x0c, 0x80, 0x0c, 0x00, 0x0c, 0x00, 0x0c, 0x00,
+      0x7c, 0xea, 0xe2, 0x0f, 0x7c, 0xea, 0x12, 0x9a, 0x0c, 0x00, 0x0c, 0x00,
+      0x0c, 0x00, 0x0c, 0x00, 0x0c, 0x00, 0x7c, 0x29, 0x00, 0x00, 0x0c, 0x00,
+      0x0c, 0x00, 0x0c, 0x00, 0xbc, 0x5c, 0x00, 0x88, 0xbc, 0x5c, 0x02, 0x8c,
+      0x0c, 0x00, 0x0c, 0x00, 0x0c, 0x00, 0x0c, 0x00, 0xbc, 0xfa, 0xbf, 0x17,
+      0x0c, 0x00, 0x0c, 0x00, 0x0c, 0x00, 0x0c, 0x00, 0x0c, 0x00, 0x0c, 0x00,
+      0xbc, 0xfa, 0xbf, 0x07, 0x0c, 0x00, 0x0c, 0x00, 0x0c, 0x00, 0x0c, 0x00,
+      0x0c, 0x00, 0x0c, 0x00, 0x0c, 0x00, 0x0c, 0x00, 0x0c, 0x00, 0x0c, 0x00,
+      0x0c, 0x00, 0x0c, 0x00, 0x0c, 0x00, 0x0c, 0x00, 0x0c, 0x00, 0x0c, 0x00,
+      0x0c, 0x00, 0x0c, 0x00, 0x0c, 0x00, 0x0c, 0x00,
+  };
+  uint32_t loaded = 0, cursor = 0, splits = 0;
+  for (uint32_t page = 0; page < allocation.load_count; ++page) {
+    const auto* base = bytes.data() + page * IREE_XDNA_ELF_CONTROLLER_PAGE_SIZE;
+    const uint32_t length = iree_unaligned_load_le_u16(base + 8);
+    for (uint32_t i = 24; i < length;) {
+      const uint32_t command = iree_unaligned_load_le_u32(base + i);
+      if (command == 7) {
+        break;
+      }
+      if ((command & 0xff) == 9) {
+        const uint32_t descriptor = 16 + (command >> 16);
+        ASSERT_LE(descriptor + 16, length);
+        const uint32_t address =
+            iree_unaligned_load_le_u32(base + descriptor + 8);
+        EXPECT_EQ(address, 0x680000u + (loaded % 2) * 0x2000000u + cursor);
+        const uint32_t size =
+            (iree_unaligned_load_le_u32(base + descriptor) & 0xffff) * 4;
+        ASSERT_LE(descriptor + 16 + size, length);
+        ASSERT_LE(cursor + size, sizeof(kWorker));
+        EXPECT_EQ(memcmp(base + descriptor + 16, kWorker + cursor, size), 0);
+        cursor += size;
+        if (cursor == sizeof(kWorker)) {
+          cursor = 0;
+          ++loaded;
+        } else {
+          ++splits;
+        }
+        i += 4;
+      } else {
+        ASSERT_TRUE(command == 3 || command == 0x14);
+        i += 16;
+      }
+    }
+  }
+  EXPECT_EQ(loaded, 64u);
+  EXPECT_EQ(cursor, 0u);
+  EXPECT_GT(splits, 0u);
+}
+
 TEST_F(ControllerTest, RejectsUnknownLayoutBeforeEmission) {
   const std::string source =
       std::string(kTarget) +
@@ -123,11 +215,14 @@ TEST_F(ControllerTest, RejectsUnknownLayoutBeforeEmission) {
   EXPECT_EQ(capture.emissions[0].error, LOOM_ERR_XDNA_030);
 }
 
-TEST_F(ControllerTest, RejectsOutOfPartitionAndOutOfBoundsTransfers) {
+TEST_F(ControllerTest, RejectsInvalidTransfersAndCoreReferences) {
   for (const char* instruction : {
            "dma.load 0, 0, 3, 2, 0, 4",
            "dma.store 0, 0, 1, 5, 131068, 8",
            "dma.load 1, 0, 0, 2, 0, 4",
+           "program.run 0, 0, 2",
+           "program.run @invalid, 0, 1",
+           "program.run @invalid, 0, 2",
        }) {
     SCOPED_TRACE(instruction);
     const std::string source =

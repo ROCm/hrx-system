@@ -8,7 +8,7 @@
 #define LOOM_TARGET_ARCH_AMD_XDNA_AIE4_CONTROLLER_H_
 
 #include "iree/schemas/xdna_executable.h"
-#include "loom/target/arch/amd/xdna/array/artifact.h"
+#include "loom/target/arch/amd/xdna/aie4/worker.h"
 #include "loom/target/arch/amd/xdna/array/facts.h"
 
 #ifdef __cplusplus
@@ -41,8 +41,9 @@ typedef struct loom_aie4_program_t {
 // to the request arena. A semantic rejection leaves |out_valid| false.
 iree_status_t loom_aie4_build_controller(
     const loom_target_emit_request_t* request,
-    const loom_xdna_array_family_t* family, const loom_xdna_entry_t* entry,
-    loom_aie4_program_t* program, bool* out_valid);
+    const loom_xdna_array_family_t* family, loom_aie4_workers_t* workers,
+    const loom_xdna_entry_t* entry, loom_aie4_program_t* program,
+    bool* out_valid);
 
 #ifdef __cplusplus
 }  // extern "C"

@@ -7,6 +7,7 @@
 #include "loom/target/arch/amd/xdna/aie4/provider.h"
 
 #include "loom/target/arch/amd/xdna/aie4/array_descriptors.h"
+#include "loom/target/arch/amd/xdna/aie4/core_descriptors.h"
 #include "loom/target/arch/amd/xdna/aie4/pipeline.h"
 #include "loom/target/arch/amd/xdna/aie4/profile.h"
 #include "loom/target/arch/amd/xdna/aie4/target.h"
@@ -16,7 +17,7 @@
 static void loom_aie4_initialize_descriptors(
     loom_target_low_descriptor_registry_t* out_registry) {
   static const loom_low_descriptor_set_provider_t kSets[] = {
-      loom_aie4_array_descriptor_set};
+      loom_aie4_core_descriptor_set, loom_aie4_array_descriptor_set};
   loom_target_low_descriptor_registry_initialize_from_tables(
       kSets, IREE_ARRAYSIZE(kSets), out_registry);
 }

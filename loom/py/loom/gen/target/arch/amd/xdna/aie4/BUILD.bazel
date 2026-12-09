@@ -26,3 +26,18 @@ iree_py_binary(
         "//loom/py/loom/target/arch/amd/xdna/aie4:descriptors",
     ],
 )
+
+iree_py_binary(
+    name = "core",
+    srcs = ["core.py"],
+    main = "core.py",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//loom/py/loom/gen/support",
+        "//loom/py/loom/gen/target/arch/amd/xdna:package",
+        "//loom/py/loom/gen/target/low:low_descriptors",
+        "//loom/py/loom/target/arch/amd/xdna/aie:encoding",
+        "//loom/py/loom/target/arch/amd/xdna/aie4:core_descriptors",
+        "//loom/py/loom/target/arch/amd/xdna/aie4:encoding_data",
+    ],
+)
