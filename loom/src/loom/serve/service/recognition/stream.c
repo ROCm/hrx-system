@@ -901,6 +901,11 @@ loom_serve_recognition_format_t loom_serve_recognition_stream_format(
   return stream->format;
 }
 
+iree_time_t loom_serve_recognition_stream_acceptance_time(
+    const loom_serve_recognition_stream_t* stream) {
+  return stream->arrival_time;
+}
+
 iree_host_size_t loom_serve_recognition_stream_input_capacity(
     const loom_serve_recognition_stream_t* stream) {
   return stream->input_capacity;

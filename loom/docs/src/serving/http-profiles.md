@@ -835,6 +835,94 @@ preserves revisions and optional alignment/diarization evidence for typed
 consumers. A chunked HTTP upload still completes before recognition begins;
 it is not an appendable microphone session.
 
+Every successful JSON response includes a top-level `timings` object. The
+ordinary `Loom-Request-Metrics` response header contains the identical compact
+JSON object. `response_format=text` leaves the transcript body unchanged and
+provides the record through that header only.
+
+```json
+{
+  "text": "Recognized speech.",
+  "timings": {
+    "sample_rate": 16000,
+    "channels": 1,
+    "uploaded_bytes": 320044,
+    "input_frames": 160000,
+    "input_audio_ms": 10000,
+    "event_n": 14,
+    "transcript_event_n": 14,
+    "transcript_segment_n": 3,
+    "transcript_bytes": 18,
+    "batch_n": 12,
+    "batch_size_sum": 18,
+    "batch_size_min": 1,
+    "batch_size_max": 2,
+    "request_queue_ms": 0.18,
+    "decode_ms": 3.2,
+    "input_backpressure_ms": 0.7,
+    "queue_ms": 0.04,
+    "prepare_ms": 0.31,
+    "admission_ms": 0.02,
+    "input_wait_ms": 1.1,
+    "batch_prepare_ms": 0.26,
+    "submission_ms": 0.15,
+    "completion_wait_ms": 72.4,
+    "collection_ms": 0.21,
+    "output_wait_ms": 0.08,
+    "release_ms": 0.04,
+    "first_transcript_ms": 18.6,
+    "recognition_complete_ms": 84.1,
+    "stream_service_ms": 84.3,
+    "response_encode_ms": 0.03,
+    "service_ms": 84.5,
+    "service_realtime_factor": 0.00845
+  }
+}
+```
+
+The numbers above illustrate the schema, not performance expectations.
+Durations are host-observed milliseconds. Input and output waits include caller
+or finite-adapter pressure, and completion wait includes host scheduling gaps;
+none is a device or kernel execution measurement.
+
+| Field | Meaning |
+| --- | --- |
+| `sample_rate` / `channels` | Normalized F32 stream geometry accepted by the recognition model. |
+| `uploaded_bytes` | Multipart file payload bytes before container decode or PCM conversion. |
+| `input_frames` | Whole normalized frames accepted by the recognition stream. |
+| `input_audio_ms` | Accepted normalized frames divided by sample rate; this is media duration, not compute time. |
+| `event_n` | Typed source events published by successful collection. |
+| `transcript_event_n` | Transcript events, including revisions of an existing segment. |
+| `transcript_segment_n` | Distinct finalized segments in the completed document. |
+| `transcript_bytes` | UTF-8 bytes in the final text, including inserted inter-segment newlines. |
+| `batch_n` | Completed numerical cohorts containing this request. |
+| `batch_size_sum` | Sum of request-member counts across those cohorts. |
+| `batch_size_min` / `batch_size_max` | Smallest and largest completed cohort containing this request. |
+| `request_queue_ms` | HTTP receipt through acceptance of the bounded native stream, including parsing and admission queue residence. |
+| `decode_ms` | CPU container decode, PCM conversion, resampling, and F32LE normalization. |
+| `input_backpressure_ms` | Time decoded staging remains nonempty because the stream has no input credit. |
+| `queue_ms` | Native stream acceptance through scheduling of source preparation. |
+| `prepare_ms` | CPU source-request preparation before residency admission. |
+| `admission_ms` | Preparation retirement through parameter and state admission. |
+| `input_wait_ms` | Time the source awaits a changed input snapshot or explicit end-of-input. |
+| `batch_prepare_ms` | Shared source-work and batch preparation attributed to this request. |
+| `submission_ms` | Host time spent submitting completed numerical cohorts. |
+| `completion_wait_ms` | Submission return through host readiness notification, summed across cohorts. |
+| `collection_ms` | Source collection and typed document application CPU work. |
+| `output_wait_ms` | Time unread typed events exclude this stream from further model work. |
+| `release_ms` | Final source and model-state release, including readiness waits. |
+| `first_transcript_ms` | HTTP receipt through publication of the first transcript event; omitted when no transcript event is produced. |
+| `recognition_complete_ms` | HTTP receipt through source completion and final document publication. |
+| `stream_service_ms` | Native stream acceptance through source/model ownership release. |
+| `response_encode_ms` | Final transcript text or semantic JSON encoding, excluding the timing object and HTTP framing. |
+| `service_ms` | HTTP receipt through the completed semantic response body, before timing metadata and transport send. |
+| `service_realtime_factor` | `service_ms / input_audio_ms`; omitted when the accepted input duration is zero. |
+
+The phase values retain shared cohort work as request latency, while direct
+milestones are measured independently and expose scheduler or handoff gaps.
+Future device-side measurements use additional fields with explicit
+`device_*` names instead of changing these host meanings.
+
 ## Embeddings
 
 `POST /v1/embeddings` accepts:

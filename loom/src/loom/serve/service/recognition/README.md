@@ -143,4 +143,10 @@ No service worker waits for a device or socket. The model package determines
 its input quantum, lookahead, revision cadence, and numerical phases. Native
 admission exposes those continuing-input semantics to an in-process caller;
 the finite HTTP upload endpoint selects transcript output and returns a finalized
-JSON or text document. Its response does not expose activity events.
+JSON or text document. Its response does not expose activity events. Successful
+JSON responses include a top-level `timings` object and carry the identical
+compact object in the `Loom-Request-Metrics` header. Plain-text responses keep
+the transcript body unchanged and expose the record through that header only.
+The finite record composes upload queueing, bounded decode and input pressure,
+and response encoding with the stream-owned work record; it does not recover
+model facts from multipart, HTTP, or event packet boundaries.

@@ -140,6 +140,12 @@ iree_status_t loom_serve_recognition_stream_service_try_open(
 loom_serve_recognition_format_t loom_serve_recognition_stream_format(
     const loom_serve_recognition_stream_t* stream);
 
+// Process-monotonic time at which the service accepted this stream. Adapters
+// use the value only to compose an enclosing request clock from the same host;
+// it is not a portable timestamp or a device observation.
+iree_time_t loom_serve_recognition_stream_acceptance_time(
+    const loom_serve_recognition_stream_t* stream);
+
 // Immutable source input-window capacity, including lookahead. This is not
 // current write credit and remains available after execution/model retirement.
 iree_host_size_t loom_serve_recognition_stream_input_capacity(
