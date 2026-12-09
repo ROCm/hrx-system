@@ -21,8 +21,8 @@
 #include "loom/serve/server/configuration.h"
 #include "loom/serve/server/model_registration.h"
 #include "loom/serve/server/registry.h"
+#include "loom/serve/service/recognition/http.h"
 #include "loom/serve/service/recognition/stream.h"
-#include "loom/serve/service/recognition/transcription.h"
 #include "loom/serve/testing/http_harness.h"
 #include "loom/serve/transport/http/listener.h"
 #include "loom/serve/transport/http/server.h"
@@ -281,7 +281,8 @@ class RegistryRecognitionTest : public ::testing::Test {
     ASSERT_GT(document->count, 0u);
     iree_string_builder_t output;
     iree_string_builder_initialize(allocator_, &output);
-    auto status = loom_serve_transcription_format(document, true, &output);
+    auto status = loom_serve_transcription_format(
+        document, LOOM_SERVE_TRANSCRIPTION_RESPONSE_FORMAT_TEXT, &output);
     if (iree_status_is_ok(status)) {
       text->assign(iree_string_builder_buffer(&output),
                    iree_string_builder_size(&output));

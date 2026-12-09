@@ -11,6 +11,7 @@
 #include "loom/serve/service/finite/http.h"
 #include "loom/serve/service/image/model.h"
 #include "loom/serve/service/image/service.h"
+#include "loom/serve/service/recognition/http.h"
 #include "loom/serve/service/recognition/model.h"
 #include "loom/serve/service/recognition/service.h"
 #include "loom/serve/service/speech/model.h"
@@ -579,7 +580,9 @@ static iree_status_t loom_serve_recognition_registration_prepare(
   }
   if (iree_status_is_ok(status)) {
     *out_service =
-        loom_serve_recognition_service_interface(registration->service);
+        registration->configuration->kind == LOOM_SERVICE_KIND_RECOGNITION
+            ? loom_serve_recognition_http_interface(registration->service)
+            : loom_serve_recognition_service_interface(registration->service);
   }
   return status;
 }

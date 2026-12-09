@@ -11,7 +11,7 @@
 #include "iree/base/api.h"
 #include "iree/base/string_builder.h"
 #include "loom/serve/service/image/request.h"
-#include "loom/serve/service/recognition/transcription.h"
+#include "loom/serve/service/recognition/http.h"
 #include "loom/serve/service/speech/request.h"
 #include "loom/serve/service/speech/voice.h"
 #include "loom/serve/service/speech/voice_http.h"
@@ -140,11 +140,15 @@ void ExerciseRequest(char family, const loom_serve_http_request_t* request) {
     }
     case 't': {
       loom_serve_transcription_t transcription;
+      loom_serve_transcription_response_format_t response_format;
+      const loom_serve_transcription_options_t options = {
+          .model = IREE_SV("recognition"),
+          .format = {.sample_rate = 16000, .channels = 1},
+          .host_allocator = iree_allocator_system(),
+      };
       status = loom_serve_transcription_parse(
-          loom_serve_http_multipart_parts(request->multipart),
-          IREE_SV("recognition"),
-          loom_serve_recognition_format_t{.sample_rate = 16000, .channels = 1},
-          iree_allocator_system(), &transcription);
+          loom_serve_http_multipart_parts(request->multipart), &options,
+          &transcription, &response_format);
       loom_serve_transcription_deinitialize(&transcription);
       break;
     }
