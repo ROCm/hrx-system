@@ -56,6 +56,17 @@ iree_py_library(
 )
 
 iree_py_library(
+    name = "memory",
+    srcs = ["memory.py"],
+    visibility = ["//loom/py/loom/target/arch/amd/xdna:__subpackages__"],
+    deps = [
+        ":package_init",
+        "//loom/py/loom/target:low_descriptors",
+        "//loom/py/loom/target/contracts",
+    ],
+)
+
+iree_py_library(
     name = "schedule",
     srcs = [
         "itineraries.py",
