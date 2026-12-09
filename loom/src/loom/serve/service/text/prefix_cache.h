@@ -75,8 +75,9 @@ void loom_serve_text_prefix_cache_reset(loom_serve_text_prefix_cache_t* cache,
 void loom_serve_text_prefix_cache_deinitialize(
     loom_serve_text_prefix_cache_t* cache);
 
-// Lets pressure park records through model's snapshot store from now on. A
-// record needed for another frontier is still released, never parked.
+// Lets pressure park records through model's snapshot store from now on: a
+// record evicted for room or displaced by a wake is parked when nothing else
+// holds it. A record displaced by a new capture is released.
 void loom_serve_text_prefix_cache_enable_parking(
     loom_serve_text_prefix_cache_t* cache, loom_serve_text_model_t* model);
 
@@ -109,7 +110,7 @@ loom_serve_text_prefix_parked_t* loom_serve_text_prefix_cache_find_parked(
     iree_host_size_t count, const int32_t* tokens,
     iree_host_size_t minimum_count);
 
-// Wakes a parked frontier into a record once its snapshot is in RAM, releasing
+// Wakes a parked frontier into a record once its snapshot is in RAM, retiring
 // the oldest unprotected record first when none is free. *out_entry is NULL
 // while the snapshot is still being read from disk or no record can be had;
 // the read is queued and the caller retries.

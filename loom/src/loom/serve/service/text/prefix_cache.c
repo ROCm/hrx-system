@@ -147,6 +147,23 @@ bool loom_serve_text_prefix_cache_park(loom_serve_text_prefix_cache_t* cache,
   return true;
 }
 
+// Empties a record for pressure or a wake: its frontier is parked when nothing
+// else holds it, and released otherwise. The suspension waits for the model's
+// own queue, which is idle between epochs.
+static void loom_serve_text_prefix_cache_retire(
+    loom_serve_text_prefix_cache_t* cache,
+    loom_serve_text_prefix_entry_t* entry) {
+  if (loom_serve_text_prefix_cache_is_parkable(cache, entry, NULL)) {
+    iree_status_t status = loom_serve_text_checkpoint_suspend(entry->state);
+    if (iree_status_is_ok(status) &&
+        loom_serve_text_prefix_cache_park(cache, entry)) {
+      return;
+    }
+    iree_status_ignore(status);
+  }
+  loom_serve_text_prefix_cache_release(cache, entry);
+}
+
 loom_serve_text_prefix_parked_t* loom_serve_text_prefix_cache_find_parked(
     loom_serve_text_prefix_cache_t* cache, const loom_serve_text_chat_t* chat,
     iree_host_size_t count, const int32_t* tokens,
@@ -206,7 +223,7 @@ bool loom_serve_text_prefix_cache_evict(
   if (!entry) {
     return false;
   }
-  loom_serve_text_prefix_cache_release(cache, entry);
+  loom_serve_text_prefix_cache_retire(cache, entry);
   return true;
 }
 
@@ -245,7 +262,7 @@ iree_status_t loom_serve_text_prefix_cache_wake(
     if (!entry) {
       return iree_ok_status();
     }
-    loom_serve_text_prefix_cache_release(cache, entry);
+    loom_serve_text_prefix_cache_retire(cache, entry);
   }
   loom_serve_text_checkpoint_t* checkpoint = NULL;
   IREE_RETURN_IF_ERROR(loom_serve_text_checkpoint_adopt(
