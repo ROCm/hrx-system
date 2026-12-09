@@ -8,13 +8,13 @@
 #define LOOM_TARGET_ARCH_AMD_XDNA_AIE2P_PIPELINE_NATIVE_H_
 
 #include "loom/analysis/pipeline/execution.h"
-#include "loom/target/arch/amd/xdna/aie2p/array/route.h"
 #include "loom/target/arch/amd/xdna/aie2p/facts.h"
 #include "loom/target/arch/amd/xdna/aie2p/pipeline/dma_plan.h"
 #include "loom/target/arch/amd/xdna/aie2p/pipeline/join.h"
 #include "loom/target/arch/amd/xdna/aie2p/pipeline/switch.h"
 #include "loom/target/arch/amd/xdna/aie2p/pipeline/worker.h"
 #include "loom/target/arch/amd/xdna/array/registers.h"
+#include "loom/target/arch/amd/xdna/array/route.h"
 #include "loom/transforms/pipeline/realization.h"
 
 #ifdef __cplusplus
@@ -872,7 +872,7 @@ typedef struct loom_aie2p_native_context_t {
   // Number of caller buffer contracts.
   iree_host_size_t binding_count;
   // Physical interconnect allocation shared by payload and control routes.
-  loom_aie2p_array_route_builder_t routing;
+  loom_xdna_array_route_builder_t routing;
   // Packet identity for every physical route edge.
   loom_aie2p_native_route_t* routes;
   // Sparse payload uses in the common lifetime tree, with index zero reserved.
@@ -1047,7 +1047,7 @@ bool loom_aie2p_native_packet_route(loom_aie2p_native_context_t* context,
                                     loom_xdna_tile_coordinate_t destination,
                                     loom_xdna_stream_port_t destination_port,
                                     uint8_t packet,
-                                    loom_aie2p_array_route_sharing_t* sharing);
+                                    loom_xdna_array_route_sharing_t* sharing);
 
 // Selects and retains a regular ingress stream's external descriptor geometry.
 // Stable-source and exact consumer-completion admission precede this query.

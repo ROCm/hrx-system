@@ -23,9 +23,9 @@
 #include "loom/target/arch/amd/xdna/aie2p/array/channel_resources.h"
 #include "loom/target/arch/amd/xdna/aie2p/array/local_memory.h"
 #include "loom/target/arch/amd/xdna/aie2p/array/resident_plan.h"
-#include "loom/target/arch/amd/xdna/aie2p/array/route.h"
 #include "loom/target/arch/amd/xdna/aie2p/array/topology.h"
 #include "loom/target/arch/amd/xdna/aie2p/descriptors/array_descriptors.h"
+#include "loom/target/arch/amd/xdna/array/route.h"
 #include "loom/target/arch/amd/xdna/error_catalog.h"
 #include "loom/util/fact_table.h"
 
@@ -153,8 +153,8 @@ typedef struct loom_aie2p_array_plan_builder_t {
   // Retained completion resources sharing the binding-plan allocation.
   loom_aie2p_array_completion_route_t* completion_routes;
   // Physical sender prefixes indexed by the topology's canonical channel.
-  loom_aie2p_array_route_tree_t* route_trees;
-  loom_aie2p_array_route_builder_t route_builder;
+  loom_xdna_array_route_tree_t* route_trees;
+  loom_xdna_array_route_builder_t route_builder;
 
   iree_host_size_t group_cursor;
   iree_host_size_t binding_cursor;
@@ -1938,7 +1938,7 @@ static iree_status_t loom_aie2p_array_plan_external_channel(
       ingress ? shim_dma : compute_dma;
   const loom_aie2p_array_dma_plan_t* destination_dma =
       ingress ? compute_dma : shim_dma;
-  if (!loom_aie2p_array_route_dma(
+  if (!loom_xdna_array_route_dma(
           &builder->route_builder, channel_index,
           &builder->route_trees[channel->source_channel_index],
           source_dma->coordinate, source_dma->dma_channel,
@@ -2076,7 +2076,7 @@ static iree_status_t loom_aie2p_array_plan_routed_channel(
   loom_aie2p_array_plan_channel_slots(
       builder, channel_index, sender, receiver,
       owns_sender_dma ? &sender_proposal.ring : NULL, &receiver_proposal.ring);
-  if (!loom_aie2p_array_route_dma(
+  if (!loom_xdna_array_route_dma(
           &builder->route_builder, channel_index,
           &builder->route_trees[channel->source_channel_index],
           sender_dma->coordinate, sender_dma->dma_channel,
@@ -2330,7 +2330,7 @@ static iree_status_t loom_aie2p_array_allocate_physical_plan(
   IREE_RETURN_IF_ERROR(loom_aie2p_array_allocate_array(
       builder->arena, builder->plan->dma_channel_count,
       sizeof(*builder->dma_channels), (void**)&builder->dma_channels));
-  IREE_RETURN_IF_ERROR(loom_aie2p_array_route_builder_initialize(
+  IREE_RETURN_IF_ERROR(loom_xdna_array_route_builder_initialize(
       builder->family, builder->plan->route_count, builder->arena,
       &builder->route_builder));
   IREE_RETURN_IF_ERROR(loom_aie2p_array_allocate_array(

@@ -24,7 +24,7 @@ typedef struct loom_aie2p_native_payload_multicast_t {
   // Number of compatible physical senders, populated only on the first member.
   iree_host_size_t member_count;
   // Shared packet lanes, initialized only for groups with several senders.
-  loom_aie2p_array_route_multicast_t routes;
+  loom_xdna_array_route_multicast_t routes;
 } loom_aie2p_native_payload_multicast_t;
 
 typedef struct loom_aie2p_native_payload_inventory_t {
@@ -253,7 +253,7 @@ static iree_status_t loom_aie2p_native_share_payloads(
   for (loom_aie2p_native_payload_multicast_t* group = groups; group;
        group = group->next_group) {
     if (group->member_count > 1) {
-      IREE_RETURN_IF_ERROR(loom_aie2p_array_route_multicast_initialize(
+      IREE_RETURN_IF_ERROR(loom_xdna_array_route_multicast_initialize(
           &context->routing, &group->routes));
     }
   }
@@ -403,7 +403,7 @@ static iree_status_t loom_aie2p_native_route_payload_class(
     uint32_t* next_source, bool* out_valid) {
   *out_valid = false;
   loom_aie2p_native_payload_source_t* source = payload->source;
-  loom_aie2p_array_route_multicast_t* multicast =
+  loom_xdna_array_route_multicast_t* multicast =
       payload->multicast && payload->multicast->group &&
               payload->multicast->group->member_count > 1
           ? &payload->multicast->group->routes
@@ -416,11 +416,11 @@ static iree_status_t loom_aie2p_native_route_payload_class(
     const uint32_t label = (*next_source)++;
     const bool routed =
         multicast
-            ? loom_aie2p_array_route_multicast(
+            ? loom_xdna_array_route_multicast(
                   &context->routing, label, &source->tree,
                   source->endpoint.tile->coordinate, source->endpoint.engine,
                   destination->tile->coordinate, destination->engine, multicast)
-            : loom_aie2p_array_route_stream(
+            : loom_xdna_array_route_stream(
                   &context->routing, label, &source->tree,
                   source->endpoint.tile->coordinate, LOOM_XDNA_STREAM_PORT_DMA,
                   source->endpoint.engine, destination->tile->coordinate,

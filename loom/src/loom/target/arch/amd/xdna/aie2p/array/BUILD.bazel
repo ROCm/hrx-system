@@ -43,7 +43,6 @@ loom_cc_library(
         "plan.c",
         "resident_plan.c",
         "resident_plan.h",
-        "route.c",
         "topology.c",
         "topology.h",
     ],
@@ -51,7 +50,6 @@ loom_cc_library(
         "binding.h",
         "channel_resources.h",
         "plan.h",
-        "route.h",
     ],
     visibility = ["//loom/src/loom/target/arch/amd/xdna/aie2p:implementation"],
     deps = [
@@ -77,6 +75,7 @@ loom_cc_library(
         "//loom/src/loom/target/arch/amd/xdna/aie2p:program_source",
         "//loom/src/loom/target/arch/amd/xdna/aie2p/descriptors:array",
         "//loom/src/loom/target/arch/amd/xdna/array:facts",
+        "//loom/src/loom/target/arch/amd/xdna/array:route",
         "//loom/src/loom/util:fact_table",
         "//runtime/src/iree/base",
         "//runtime/src/iree/base/internal",
@@ -147,18 +146,6 @@ loom_cc_test(
     deps = [
         ":program",
         "//loom/src/loom/codegen/low:function_requirements",
-        "//runtime/src/iree/base/internal:arena",
-        "//runtime/src/iree/testing:gtest",
-        "//runtime/src/iree/testing:gtest_main",
-    ],
-)
-
-loom_cc_test(
-    name = "route_test",
-    srcs = ["route_test.cc"],
-    deps = [
-        ":plan",
-        "//loom/src/loom/target/arch/amd/xdna/array:facts",
         "//runtime/src/iree/base/internal:arena",
         "//runtime/src/iree/testing:gtest",
         "//runtime/src/iree/testing:gtest_main",

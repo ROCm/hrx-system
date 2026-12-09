@@ -40,7 +40,7 @@ class ConnectivityTest : public ::testing::Test {
       }
     }
     context_.tiles = tiles_.data();
-    IREE_ASSERT_OK(loom_aie2p_array_route_builder_initialize(
+    IREE_ASSERT_OK(loom_xdna_array_route_builder_initialize(
         context_.family, 256, &arena_, &context_.routing));
     routes_.resize(256);
     context_.routes = routes_.data();
@@ -56,7 +56,7 @@ class ConnectivityTest : public ::testing::Test {
     auto& tree = trees_[{source.coordinate.column, source.coordinate.row,
                          source.port, source.channel}];
     const size_t first = context_.routing.route_count;
-    ASSERT_TRUE(loom_aie2p_array_route_stream(
+    ASSERT_TRUE(loom_xdna_array_route_stream(
         &context_.routing, next_label_++, &tree, source.coordinate, source.port,
         source.channel, destination.coordinate, destination.port,
         destination.channel, packet != UINT8_MAX));
@@ -101,7 +101,7 @@ class ConnectivityTest : public ::testing::Test {
   std::vector<loom_aie2p_native_route_t> routes_;
   // Stable route ownership per physical sender.
   std::map<std::tuple<uint16_t, uint16_t, loom_xdna_stream_port_t, uint8_t>,
-           loom_aie2p_array_route_tree_t>
+           loom_xdna_array_route_tree_t>
       trees_;
   // Destination labels carry no route-tree ownership.
   uint32_t next_label_ = 0;

@@ -67,7 +67,7 @@ static loom_aie2p_native_connectivity_tile_t* loom_aie2p_connectivity_tile(
 iree_status_t loom_aie2p_native_connectivity_allocate(
     const loom_xdna_array_family_t* family,
     const loom_aie2p_native_switch_t* switches,
-    const loom_aie2p_array_route_plan_t* routes, iree_host_size_t route_count,
+    const loom_xdna_array_route_plan_t* routes, iree_host_size_t route_count,
     iree_arena_allocator_t* arena,
     loom_aie2p_native_connectivity_t** out_connectivity) {
   loom_aie2p_native_connectivity_t* connectivity;
@@ -120,8 +120,8 @@ iree_status_t loom_aie2p_native_connectivity_allocate(
   // These selected mux edges are the configuration emitter's input. Stream
   // edges are deliberately ignored: their realized banks are the oracle here.
   for (iree_host_size_t i = 0; i < route_count; ++i) {
-    const loom_aie2p_array_route_plan_t* edge = &routes[i];
-    if (edge->switch_kind != LOOM_AIE2P_ARRAY_SWITCH_KIND_SHIM_MUX) {
+    const loom_xdna_array_route_plan_t* edge = &routes[i];
+    if (edge->switch_kind != LOOM_XDNA_ARRAY_SWITCH_KIND_SHIM_MUX) {
       continue;
     }
     loom_aie2p_native_connectivity_tile_t* tile =
@@ -450,7 +450,7 @@ static void loom_aie2p_connectivity_verify_delivery(
 }
 
 iree_status_t loom_aie2p_native_connections_verify(
-    const loom_aie2p_array_route_builder_t* routing,
+    const loom_xdna_array_route_builder_t* routing,
     const loom_aie2p_native_switch_t* switches,
     const loom_aie2p_native_connections_t* connections,
     iree_arena_allocator_t* arena) {

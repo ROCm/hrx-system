@@ -240,8 +240,8 @@ static iree_status_t loom_aie2p_native_config_routes(
     }
   }
   for (iree_host_size_t i = 0; i < plan->routing.route_count; ++i) {
-    const loom_aie2p_array_route_plan_t* edge = &plan->routing.routes[i];
-    if (edge->switch_kind != LOOM_AIE2P_ARRAY_SWITCH_KIND_SHIM_MUX) {
+    const loom_xdna_array_route_plan_t* edge = &plan->routing.routes[i];
+    if (edge->switch_kind != LOOM_XDNA_ARRAY_SWITCH_KIND_SHIM_MUX) {
       continue;
     }
     const loom_xdna_register_field_id_t field =

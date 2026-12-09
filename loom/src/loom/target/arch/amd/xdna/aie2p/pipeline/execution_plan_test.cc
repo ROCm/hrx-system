@@ -53,7 +53,7 @@ TEST_F(ExecutionPlanTest, SourceRetirementPreservesRoutesAndPhysicalOwnership) {
       .family = family,
       .tiles = tiles.data(),
   };
-  IREE_ASSERT_OK(loom_aie2p_array_route_builder_initialize(
+  IREE_ASSERT_OK(loom_xdna_array_route_builder_initialize(
       family, 64, &source_arena_, &context.routing));
   std::vector<loom_aie2p_native_control_source_t> sources(tile_count * 2);
   std::vector<uint32_t> destinations(tile_count * 2, UINT32_MAX);
@@ -69,7 +69,7 @@ TEST_F(ExecutionPlanTest, SourceRetirementPreservesRoutesAndPhysicalOwnership) {
   };
   sources[4].destination = 3;
   destinations[3] = 4;
-  ASSERT_TRUE(loom_aie2p_array_route_stream(
+  ASSERT_TRUE(loom_xdna_array_route_stream(
       &context.routing, 0, &sources[4].tree, connection.source.coordinate,
       connection.source.port, 0, connection.destination.coordinate,
       connection.destination.port, 0, true));
@@ -90,7 +90,7 @@ TEST_F(ExecutionPlanTest, SourceRetirementPreservesRoutesAndPhysicalOwnership) {
   };
   payload_source.classes = &payload;
   for (const auto& receiver : receivers) {
-    ASSERT_TRUE(loom_aie2p_array_route_dma(
+    ASSERT_TRUE(loom_xdna_array_route_dma(
         &context.routing, 1, &payload_source.tree,
         payload_source.endpoint.tile->coordinate, 0, receiver.tile->coordinate,
         receiver.engine, true));
@@ -322,12 +322,12 @@ TEST_F(ExecutionPlanTest, SourceRetirementPreservesRoutesAndPhysicalOwnership) {
       &code_transport, &retained_arena_, &requirement));
   ASSERT_TRUE(iree_string_view_is_empty(requirement));
 
-  loom_aie2p_array_route_builder_t extended;
-  IREE_ASSERT_OK(loom_aie2p_array_route_builder_clone(
+  loom_xdna_array_route_builder_t extended;
+  IREE_ASSERT_OK(loom_xdna_array_route_builder_clone(
       &retained->routing, retained->routing.route_count + 8, &retained_arena_,
       &extended));
   auto sender = retained->control_sources[4].tree;
-  EXPECT_TRUE(loom_aie2p_array_route_stream(
+  EXPECT_TRUE(loom_xdna_array_route_stream(
       &extended, 1, &sender, intended.source.coordinate, intended.source.port,
       0, {0, 0}, LOOM_XDNA_STREAM_PORT_TILE_CONTROL, 0, true));
   EXPECT_GT(extended.route_count, retained->routing.route_count);
@@ -403,7 +403,7 @@ TEST_F(ExecutionPlanTest, CodeRequestsShareCommandsOnASaturatedColumn) {
       .control_paths = paths.data(),
       .control_connections = controls.data(),
   };
-  IREE_ASSERT_OK(loom_aie2p_array_route_builder_initialize(
+  IREE_ASSERT_OK(loom_xdna_array_route_builder_initialize(
       family, routes.size(), &source_arena_, &context.routing));
   uint32_t next_source = 0;
   auto command = [&](uint16_t row, uint16_t destination, uint8_t packet) {
@@ -450,7 +450,7 @@ TEST_F(ExecutionPlanTest, CodeRequestsShareCommandsOnASaturatedColumn) {
         .routed = true,
     };
     const size_t first = context.routing.route_count;
-    ASSERT_TRUE(loom_aie2p_array_route_dma(
+    ASSERT_TRUE(loom_xdna_array_route_dma(
         &context.routing, next_source++, &payload_source.tree,
         payload_source.endpoint.tile->coordinate, 0, {0, 0}, i, false));
     loom_aie2p_native_route_label(&context, first, UINT8_MAX, false,
@@ -548,8 +548,8 @@ TEST_F(ExecutionPlanTest, CodeRequestsJoinACreditedPayloadWithoutAPrivatePath) {
   std::vector<loom_aie2p_native_route_t> routes;
   std::vector<loom_aie2p_native_connection_t> groups;
   std::vector<loom_aie2p_native_connection_endpoint_t> destinations;
-  loom_aie2p_array_route_builder_t routing;
-  IREE_ASSERT_OK(loom_aie2p_array_route_builder_initialize(
+  loom_xdna_array_route_builder_t routing;
+  IREE_ASSERT_OK(loom_xdna_array_route_builder_initialize(
       family, 32, &source_arena_, &routing));
   // Four simultaneous DMA streams occupy every southbound lane. The first
   // receiver grants complete records, so only its stream can carry commands.
@@ -558,9 +558,9 @@ TEST_F(ExecutionPlanTest, CodeRequestsJoinACreditedPayloadWithoutAPrivatePath) {
         0, static_cast<uint16_t>(2 + channel)};
     const uint8_t packet =
         channel == 0 ? LOOM_AIE2P_NATIVE_DELIVERY_PACKET_ID : UINT8_MAX;
-    loom_aie2p_array_route_tree_t tree = {};
-    ASSERT_TRUE(loom_aie2p_array_route_dma(&routing, channel, &tree, sender, 0,
-                                           memory, channel, channel == 0));
+    loom_xdna_array_route_tree_t tree = {};
+    ASSERT_TRUE(loom_xdna_array_route_dma(&routing, channel, &tree, sender, 0,
+                                          memory, channel, channel == 0));
     for (size_t i = routes.size(); i < routing.route_count; ++i) {
       routes.push_back({&routing.routes[i], packet, false, UINT32_MAX});
     }
@@ -568,9 +568,9 @@ TEST_F(ExecutionPlanTest, CodeRequestsJoinACreditedPayloadWithoutAPrivatePath) {
         {{sender, LOOM_XDNA_STREAM_PORT_DMA, 0}, packet, false, channel, 1});
     destinations.push_back({memory, LOOM_XDNA_STREAM_PORT_DMA, channel});
     if (channel == 0) {
-      IREE_ASSERT_OK(loom_aie2p_array_route_sharing_initialize(
+      IREE_ASSERT_OK(loom_xdna_array_route_sharing_initialize(
           &routing, 0, routing.route_count, memory,
-          LOOM_AIE2P_ARRAY_ROUTE_CARRIER_GRANTED_PAYLOAD, &paths[0].sharing));
+          LOOM_XDNA_ARRAY_ROUTE_CARRIER_GRANTED_PAYLOAD, &paths[0].sharing));
     }
   }
   // An earlier core command already shares the first stream. Its ID zero
@@ -579,7 +579,7 @@ TEST_F(ExecutionPlanTest, CodeRequestsJoinACreditedPayloadWithoutAPrivatePath) {
   const loom_xdna_tile_coordinate_t controller = {0, 2};
   const uint32_t source =
       2 * loom_xdna_array_physical_tile_index(family, controller);
-  ASSERT_TRUE(loom_aie2p_array_route_control(
+  ASSERT_TRUE(loom_xdna_array_route_control(
       &routing, 4, &sources[source].tree, controller,
       LOOM_XDNA_STREAM_PORT_CORE, 0, shim, &paths[0].sharing));
   ASSERT_TRUE(paths[0].sharing.used);
