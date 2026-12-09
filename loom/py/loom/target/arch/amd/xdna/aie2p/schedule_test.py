@@ -37,6 +37,21 @@ def test_unrestricted_scalar_move_requires_physical_placement() -> None:
         static_itinerary("MOV_alu_mv_mv_mv_scl", (), ())
 
 
+def test_split_vector_move_needs_both_halves_of_the_encoded_register() -> None:
+    form = "VMOV_alu_mv_mv_x"
+    adapters = (
+        ("dst", "LOOM_mXm_OP_mMvBMXDst"),
+        ("src", "LOOM_mXm_OP_mMvBMXSrc"),
+    )
+    whole = (("dst", "mXm"), ("src", "mXm"))
+    split = (("dst", "VEC256"), ("src", "VEC256"))
+    assert static_itinerary(form, split, adapters) == static_itinerary(
+        form, whole, adapters
+    )
+    with pytest.raises(ValueError, match="no complete register in eWH"):
+        register_schedule(form, (("dst", "eWH"),), adapters)
+
+
 @pytest.mark.parametrize("form", ["VEXP2", "VTANH"])
 def test_both_w_halves_forward_into_bf16_conversion(form: str) -> None:
     writer = static_itinerary(form, (), ())

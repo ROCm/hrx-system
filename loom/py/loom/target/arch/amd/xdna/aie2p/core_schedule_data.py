@@ -13,11 +13,12 @@ builds have no dependency on its source tree, TableGen, or compiler binaries.
 
 from __future__ import annotations
 
+from loom.target.arch.amd.xdna.aie.itineraries import (
+    stages_from_record,
+    timing_from_records,
+)
 from loom.target.arch.amd.xdna.aie.schedule import (
     Itinerary,
-    MemoryCycles,
-    PipelineStage,
-    PipelineStageKind,
     ScheduleTable,
     validate_schedule_table,
 )
@@ -1314,52 +1315,6 @@ II_VUPS_4x_mv_ups_x2d_upsSign0,II_VUPS_4x_mv_ups_x2d_upsSign1
 """
 
 
-def _parse_ints(value: str) -> tuple[int, ...]:
-    return () if value == "-" else tuple(int(item) for item in value.split(","))
-
-
-def _parse_payload(
-    record: str,
-) -> tuple[
-    tuple[PipelineStage, ...],
-    tuple[int, ...],
-    tuple[str, ...],
-    MemoryCycles | None,
-    int,
-]:
-    operand_record, bypass_record, stage_record, memory_record, micro_ops = (
-        record.split("|")
-    )
-    stages = []
-    if stage_record != "-":
-        for encoded_stage in stage_record.split(";"):
-            resources, cycles, time_increment, kind = encoded_stage.split(":")
-            stages.append(
-                PipelineStage(
-                    resources=tuple(
-                        _RESOURCE_NAMES[int(resource_id)]
-                        for resource_id in resources.split("+")
-                    ),
-                    cycles=int(cycles),
-                    time_increment=int(time_increment),
-                    kind=PipelineStageKind(int(kind)),
-                )
-            )
-    bypasses = (
-        ()
-        if bypass_record == "-"
-        else tuple(_BYPASS_NAMES[int(item)] for item in bypass_record.split(","))
-    )
-    memory_cycles = _parse_ints(memory_record)
-    return (
-        tuple(stages),
-        _parse_ints(operand_record),
-        bypasses,
-        MemoryCycles(memory_cycles) if memory_cycles else None,
-        int(micro_ops),
-    )
-
-
 def _parse_itineraries() -> tuple[Itinerary, ...]:
     payload_records = _PAYLOAD_RECORDS.splitlines()
     group_records = _ITINERARY_GROUP_RECORDS.splitlines()
@@ -1369,19 +1324,13 @@ def _parse_itineraries() -> tuple[Itinerary, ...]:
     for payload_record, group_record in zip(
         payload_records, group_records, strict=True
     ):
-        stages, operand_cycles, bypasses, memory, micro_ops = _parse_payload(
-            payload_record
+        operands, bypasses, pipeline, memory, micro_ops = payload_record.split("|")
+        stages = stages_from_record(pipeline, _RESOURCE_NAMES)
+        timing = timing_from_records(
+            operands, bypasses, memory, micro_ops, _BYPASS_NAMES
         )
         itineraries.extend(
-            Itinerary(
-                name=name,
-                stages=stages,
-                operand_cycles=operand_cycles,
-                bypasses=bypasses,
-                memory=memory,
-                micro_ops=micro_ops,
-            )
-            for name in group_record.split(",")
+            Itinerary(name, stages, *timing) for name in group_record.split(",")
         )
     return tuple(sorted(itineraries, key=lambda row: row.name))
 
