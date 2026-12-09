@@ -304,6 +304,9 @@ def _descriptors():
                 key=f"{_KEY}.{op.name}",
                 mnemonic=op.name,
                 semantic_tag=None,
+                op_kind=d.DescriptorOpKind.CONST
+                if op.results and not op.sources
+                else d.DescriptorOpKind.OP,
                 instruction_classes=()
                 if effects
                 else (

@@ -194,3 +194,21 @@ loom_cc_library(
         "//runtime/src/iree/testing:gtest",
     ],
 )
+
+loom_cc_library(
+    name = "worker",
+    srcs = ["worker.c"],
+    hdrs = ["worker.h"],
+    visibility = ["//loom/src/loom/target/arch/amd/xdna:__subpackages__"],
+    deps = [
+        ":facts",
+        "//loom/src/loom/error:parameter",
+        "//loom/src/loom/ops:type_registry",
+        "//loom/src/loom/ops/buffer",
+        "//loom/src/loom/ops/index",
+        "//loom/src/loom/ops/low",
+        "//loom/src/loom/target/arch/amd/xdna:error_defs",
+        "//loom/src/loom/transforms/pipeline:realization",
+        "//loom/src/loom/util:fact_table",
+    ],
+)

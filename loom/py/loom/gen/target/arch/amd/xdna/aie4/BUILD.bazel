@@ -41,3 +41,13 @@ iree_py_binary(
         "//loom/py/loom/target/arch/amd/xdna/aie4:encoding_data",
     ],
 )
+
+iree_py_binary(
+    name = "core_contract",
+    main_module = "loom.gen.target.contracts.contract_table_family",
+    visibility = ["//loom/src/loom/target/arch/amd/xdna/aie4:__pkg__"],
+    deps = [
+        "//loom/py/loom/gen/target/contracts:contract_table_family",
+        "//loom/py/loom/target/arch/amd/xdna/aie4:core_contract",
+    ],
+)

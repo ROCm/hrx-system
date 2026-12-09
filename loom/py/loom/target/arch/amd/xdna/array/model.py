@@ -109,6 +109,9 @@ class TileMemoryFacts:
     program_capacity: int
     program_configuration_offset: int
     load_windows: tuple[AddressWindow, ...]
+    # Full-width native core access alignment in bytes.
+    vector_alignment: int = 1
+    accumulator_alignment: int = 1
 
 
 @dataclass(frozen=True, slots=True)
@@ -303,6 +306,9 @@ def _validate_tile_memory(tile: TileFacts, family: ArrayFamily) -> None:
         or len(memory.load_windows) > _UINT8_MAXIMUM
     ):
         raise ValueError(f"{tile.kind.value}: local-memory native carrier overflows")
+    for alignment in (memory.vector_alignment, memory.accumulator_alignment):
+        if not 0 < alignment <= _UINT8_MAXIMUM or alignment & (alignment - 1):
+            raise ValueError(f"{tile.kind.value}: invalid core access alignment")
     if memory.data_configuration_offset + memory.local_capacity > aperture:
         raise ValueError(f"{tile.kind.value}: data SRAM exceeds configuration aperture")
     if memory.local_capacity == 0 and memory.bank_count != 0:

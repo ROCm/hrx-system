@@ -57,8 +57,6 @@ _VM_REFERENCE_COMPATIBLE_WITH = loom_config_compatible_with([
         "hardware_loop",
         "helper_results",
         "integer_state",
-        "matrix_panel_reuse",
-        "matrix_partial_output",
         "matrix_saturation",
         "packed_matrix_groups",
         "radian_trigonometry",
@@ -68,12 +66,20 @@ _VM_REFERENCE_COMPATIBLE_WITH = loom_config_compatible_with([
     ]
 ]
 
-loom_test(
-    name = "dma_round_trip_execution_test",
-    srcs = ["dma_round_trip.loom"],
-    benchmark_smoke = False,
-    execution_profiles = [XDNA_PORTABLE_HARDWARE_PROFILE],
-)
+[
+    loom_test(
+        name = name + "_execution_test",
+        srcs = [name + ".loom"],
+        benchmark_smoke = False,
+        execution_profiles = [XDNA_PORTABLE_HARDWARE_PROFILE],
+    )
+    for name in [
+        "dma_round_trip",
+        "matrix_fifo",
+        "matrix_panel_reuse",
+        "matrix_partial_output",
+    ]
+]
 
 # This topology reserves all eight columns of the Strix Halo array.
 _XDNA_EIGHT_COLUMN_PROFILE = loom_execution_profile(

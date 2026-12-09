@@ -4,7 +4,8 @@
 # See https://llvm.org/LICENSE.txt for license information.
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-load("//loom/build_tools/bazel:build_defs.bzl", "loom_cc_instance_library", "loom_cc_library", "loom_cc_test", "loom_config_compatible_with", "loom_generated_cc_library", "loom_generated_source_family")
+load("//loom/build_tools/bazel:build_defs.bzl", "loom_cc_instance_library", "loom_cc_library", "loom_cc_test", "loom_config_compatible_with", "loom_generated_cc_library", "loom_generated_source_family", "loom_target_contract_table_cc_libraries")
+load("//loom/build_tools/bazel:loom_check.bzl", "loom_check_test_suite")
 
 package(
     default_visibility = ["//visibility:private"],
@@ -94,6 +95,7 @@ loom_cc_library(
         ":array_descriptors",
         ":core_descriptors",
         ":ir_provider",
+        ":lower",
         ":pipeline",
         ":profile",
         "//loom/src/loom/target:low_descriptor_registry",
@@ -174,6 +176,37 @@ loom_cc_library(
     deps = ["//loom/src/loom/codegen/low:descriptors"],
 )
 
+loom_target_contract_table_cc_libraries(
+    name = "core_contract",
+    args = [
+        "--contract-fragment=amd.xdna.aie4.core",
+        "--contract-index=LOOM_AIE4_CORE_CONTRACT:amd.xdna.aie4.core",
+    ],
+    contract_deps = ["//loom/src/loom/target:contract"],
+    generator = "//loom/py/loom/gen/target/arch/amd/xdna/aie4:core_contract",
+    index_output = "core_index.inl",
+    lower_rule_deps = [
+        "//loom/src/loom/codegen/low/lower",
+        "//loom/src/loom/ops/vector",
+    ],
+)
+
+loom_cc_library(
+    name = "lower",
+    srcs = ["lower.c"],
+    hdrs = ["lower.h"],
+    textual_hdrs = [":core_index.inl"],
+    deps = [
+        ":core_contract",
+        ":core_contract_lower_rules",
+        ":core_descriptors",
+        "//loom/src/loom/codegen/low/lower",
+        "//loom/src/loom/ops/vector",
+        "//loom/src/loom/target/arch/amd/xdna:error_defs",
+        "//loom/src/loom/target/arch/amd/xdna/aie:matrix",
+    ],
+)
+
 loom_cc_library(
     name = "layout",
     srcs = ["layout.c"],
@@ -187,10 +220,13 @@ loom_cc_library(
     hdrs = ["pipeline.h"],
     deps = [
         ":array_descriptors",
+        ":core_descriptors",
         ":layout",
         ":profile",
         "//loom/src/loom/codegen/low:builder",
         "//loom/src/loom/error:parameter",
+        "//loom/src/loom/ops/buffer",
+        "//loom/src/loom/ops/index",
         "//loom/src/loom/ops/kernel",
         "//loom/src/loom/ops/pipeline",
         "//loom/src/loom/pass:builder",
@@ -200,6 +236,7 @@ loom_cc_library(
         "//loom/src/loom/target/arch/amd/xdna/array:abi_layout",
         "//loom/src/loom/target/arch/amd/xdna/array:invocation",
         "//loom/src/loom/target/arch/amd/xdna/array:kernel_realization",
+        "//loom/src/loom/target/arch/amd/xdna/array:worker",
     ],
 )
 
@@ -262,4 +299,10 @@ loom_cc_test(
         "//runtime/src/iree/testing:gtest",
         "//runtime/src/iree/testing:gtest_main",
     ],
+)
+
+loom_check_test_suite(
+    name = "lower_test",
+    srcs = ["matrix.loom-test"],
+    target_compatible_with = loom_config_compatible_with(["//loom/config/emit:aie4_elf"]),
 )

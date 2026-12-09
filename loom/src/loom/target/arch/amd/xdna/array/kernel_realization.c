@@ -426,7 +426,8 @@ static void loom_xdna_kernel_record_overwrite(
 static iree_status_t loom_xdna_kernel_plan_bindings(
     loom_pass_t* pass, loom_module_t* module,
     loom_xdna_kernel_realization_plan_t* plan,
-    const loom_value_fact_table_t* facts) {
+    const loom_value_fact_table_t* facts,
+    const loom_xdna_tile_memory_facts_t* memory) {
   loom_region_t* body = loom_func_like_body(plan->function);
   loom_local_value_domain_t domain = {0};
   IREE_RETURN_IF_ERROR(loom_local_value_domain_acquire_for_region_tree(
@@ -571,13 +572,34 @@ static iree_status_t loom_xdna_kernel_plan_bindings(
           IREE_SV("non-atomic external buffer accesses"));
       break;
     }
+    // Tile placement can satisfy a wider instruction alignment than the
+    // caller's DMA buffer. Padding belongs between allocations, never in
+    // the logical footprint transferred over the shim.
+    loom_xdna_kernel_binding_plan_t* binding = &plan->bindings[binding_index];
+    if (loom_vector_fragment_store_isa(use->operation)) {
+      binding->byte_alignment =
+          iree_max(binding->byte_alignment, memory->accumulator_alignment);
+    } else if (binding->byte_alignment < memory->vector_alignment &&
+               loom_vector_load_isa(use->operation)) {
+      // Only a whole native vector requires this alignment. A large buffer
+      // can also carry narrow or partial vectors with other lowering plans.
+      const loom_type_t type = loom_module_value_type(
+          module, loom_vector_load_result(use->operation));
+      const int32_t bits =
+          loom_scalar_type_bitwidth(loom_type_element_type(type));
+      uint64_t lanes, width;
+      if (bits > 0 && loom_type_static_element_count(type, &lanes) &&
+          iree_checked_mul_u64(lanes, (uint32_t)bits, &width) &&
+          width == 8u * memory->vector_alignment) {
+        binding->byte_alignment = memory->vector_alignment;
+      }
+    }
     loom_view_access_flags_t access = 0;
     if (iree_any_bit_set(effects, LOOM_STORAGE_ACCESS_READ)) {
       access |= LOOM_VIEW_ACCESS_READ;
     }
     if (iree_any_bit_set(effects, LOOM_STORAGE_ACCESS_WRITE)) {
       access |= LOOM_VIEW_ACCESS_WRITE;
-      loom_xdna_kernel_binding_plan_t* binding = &plan->bindings[binding_index];
       if (binding->access == LOOM_VIEW_ACCESS_WRITE &&
           use->operation->parent_block == loom_region_entry_block(body) &&
           binding->initialized_length != binding->byte_length) {
@@ -721,8 +743,8 @@ static iree_status_t loom_xdna_kernel_plan(
     }
     out_plan->bindings[i].source_argument = arguments[i];
   }
-  IREE_RETURN_IF_ERROR(
-      loom_xdna_kernel_plan_bindings(pass, module, out_plan, facts));
+  IREE_RETURN_IF_ERROR(loom_xdna_kernel_plan_bindings(
+      pass, module, out_plan, facts, &compute_facts->memory));
   if (out_plan->rejected) {
     return iree_ok_status();
   }

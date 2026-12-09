@@ -115,10 +115,10 @@ static uint64_t loom_aie4_instruction(
   const loom_low_descriptor_layout_t* layout =
       loom_low_descriptor_layout(set, packet->descriptor);
   for (uint16_t i = 0; i < layout->immediate_count; ++i) {
-    const int64_t value =
-        loom_low_immediate_attr(loom_low_op_attrs(packet->node->op), i).i64;
+    const loom_low_immediate_t* immediate =
+        &set->immediates[layout->immediate_start + i];
     bits |= loom_aie_instruction_immediate_bits(
-        set, &set->immediates[layout->immediate_start + i], value);
+        set, immediate, loom_low_packet_immediate_i64(packet, immediate));
   }
   *instruction = (loom_low_physical_instruction_t){
       .descriptor_ordinal = packet->descriptor_ordinal,
@@ -280,9 +280,11 @@ iree_status_t loom_aie4_worker_image(const loom_target_emit_request_t* request,
       return iree_ok_status();
     }
     const loom_region_t* body = loom_low_func_def_body(function);
-    const loom_func_like_t worker = loom_func_like_const_cast(module, function);
+    // Outlined core workers have no export ABI. Explicitly exported Low
+    // functions must use the core object ABI and the same empty signature.
     if (target.descriptor_set->stable_id != AIE4_CORE_DESCRIPTOR_SET_ID ||
-        loom_func_like_abi(worker) != LOOM_TARGET_ABI_OBJECT_FUNCTION ||
+        (loom_low_func_def_has_abi(function) &&
+         loom_low_func_def_abi(function) != LOOM_TARGET_ABI_OBJECT_FUNCTION) ||
         body->block_count != 1 ||
         loom_region_const_entry_block(body)->arg_count ||
         function->result_count) {

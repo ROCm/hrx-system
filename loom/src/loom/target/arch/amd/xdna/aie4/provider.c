@@ -8,6 +8,7 @@
 
 #include "loom/target/arch/amd/xdna/aie4/array_descriptors.h"
 #include "loom/target/arch/amd/xdna/aie4/core_descriptors.h"
+#include "loom/target/arch/amd/xdna/aie4/lower.h"
 #include "loom/target/arch/amd/xdna/aie4/pipeline.h"
 #include "loom/target/arch/amd/xdna/aie4/profile.h"
 #include "loom/target/arch/amd/xdna/aie4/target.h"
@@ -48,6 +49,8 @@ const loom_target_provider_t loom_aie4_target_provider = {
             .count = IREE_ARRAYSIZE(kVerifiers),
         },
     .initialize_low_descriptor_registry = loom_aie4_initialize_descriptors,
+    .initialize_low_lower_policy_registry =
+        loom_aie4_low_lower_policy_registry_initialize,
     .pass_registry = &loom_aie4_pipeline_pass_registry,
     .contribute_pipeline = loom_aie4_contribute_pipeline,
     .requires_lexical_worker_preparation = true,

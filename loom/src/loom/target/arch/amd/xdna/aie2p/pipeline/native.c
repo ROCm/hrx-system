@@ -21,14 +21,7 @@
 iree_status_t loom_aie2p_native_reject(
     const loom_aie2p_native_context_t* context, const loom_op_t* op,
     iree_string_view_t requirement) {
-  const loom_diagnostic_param_t params[] = {loom_param_string(requirement)};
-  const loom_diagnostic_emission_t emission = {
-      .op = op,
-      .error = LOOM_ERR_XDNA_051,
-      .params = params,
-      .param_count = IREE_ARRAYSIZE(params),
-  };
-  return iree_diagnostic_emit(context->pass->diagnostic_emitter, &emission);
+  return loom_xdna_worker_reject(context->pass, op, requirement);
 }
 
 static iree_status_t loom_aie2p_native_inventory(

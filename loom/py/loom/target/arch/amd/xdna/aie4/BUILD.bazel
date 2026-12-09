@@ -128,6 +128,17 @@ iree_py_library(
 )
 
 iree_py_library(
+    name = "core_contract",
+    srcs = ["core_contract.py"],
+    visibility = ["//loom/py/loom/gen/target/arch/amd/xdna:__subpackages__"],
+    deps = [
+        ":core_descriptors",
+        "//loom/py/loom/dialect/vector",
+        "//loom/py/loom/target/contracts",
+    ],
+)
+
+iree_py_library(
     name = "descriptors",
     srcs = ["array_descriptors.py"],
     visibility = ["//loom/py/loom/gen/target/arch/amd/xdna:__subpackages__"],
