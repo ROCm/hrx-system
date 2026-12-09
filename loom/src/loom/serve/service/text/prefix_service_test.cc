@@ -149,8 +149,40 @@ TEST_F(PrefixServiceTest,
   ExpectResponse(Read(Send(Request(Message("user", retry), 2))), retry, 2, 20);
 }
 
+TEST_F(PrefixServiceTest, FullCacheFollowsBranchFromRestoredSharedRoot) {
+  Start(4);
+  const std::string initial = "abxabbxaxabbax";
+  ExpectResponse(Read(Send(Request(Message("user", initial), 2))), initial, 2,
+                 0);
+
+  // Each sibling restores the shared four-token root. Its late frontier
+  // replaces the prior leaf, while the root remains available to the next
+  // branch. Consecutive branches diverge immediately after the root.
+  for (size_t ordinal = 0; ordinal < 12; ++ordinal) {
+    std::string sibling = "abxa";
+    sibling.push_back("xba"[ordinal % 3]);
+    size_t value = ordinal;
+    for (size_t position = 0; position < 9; ++position) {
+      sibling.push_back("abx"[value % 3]);
+      value /= 3;
+    }
+    ExpectResponse(Read(Send(Request(Message("user", sibling), 2))), sibling, 2,
+                   4);
+    ExpectResponse(Read(Send(Request(Message("user", sibling), 2))), sibling, 2,
+                   12);
+  }
+  const std::string short_branch = "abxaxbb";
+  ExpectResponse(Read(Send(Request(Message("user", short_branch), 2))),
+                 short_branch, 2, 4);
+  ExpectResponse(Read(Send(Request(Message("user", initial), 2))), initial, 2,
+                 4);
+}
+
 TEST_F(PrefixServiceTest, DescendantsDoNotEvictCoveredBranches) {
   Start(4);
+  // A cold unrelated request receives its first natural frontier but does not
+  // evict the other root's late frontier for a second checkpoint in the same
+  // request.
   const std::pair<std::string, size_t> cases[] = {
       {"abxabbxaxabbax", 0},
       {"baxaxabbxabbax", 0},
