@@ -28,8 +28,9 @@ uint32_t loom_aie2p_descriptor_select_constant_encoding(
 // Encodes one compiler-verified descriptor after register allocation.
 // Assignment pointers correspond positionally to descriptor operand rows,
 // including results. Immediate values correspond positionally to descriptor
-// immediates and symbolic values have already been resolved. Low verification,
-// allocation, and generated target tables prove every join consumed here.
+// immediates and symbolic values have already been resolved. Generated field
+// placements permit one pass over these inputs without a temporary list or
+// field lookup. Unencoded operands do not require an assignment pointer.
 loom_aie2p_encoded_slot_t loom_aie2p_descriptor_encode(
     const loom_low_descriptor_set_t* descriptor_set,
     uint32_t descriptor_ordinal,

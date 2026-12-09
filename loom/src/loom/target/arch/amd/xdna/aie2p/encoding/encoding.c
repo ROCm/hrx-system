@@ -8,11 +8,13 @@
 
 #include <inttypes.h>
 
-// One contiguous mapping range shared by instruction and bundle fields.
+#include "loom/target/arch/amd/xdna/aie/bundle.h"
+
+// One contiguous mapping range of an instruction operand.
 typedef struct loom_aie2p_encoding_bit_range_t {
-  // First destination bit in the instruction or bundle.
+  // First destination bit in the instruction.
   uint8_t target_bit;
-  // First source bit in the field or slot value.
+  // First source bit in the operand value.
   uint8_t value_bit;
   // Number of contiguous bits in the range.
   uint8_t bit_count;
@@ -58,14 +60,6 @@ typedef struct loom_aie2p_instruction_form_t {
   uint8_t delay_slot_count;
 } loom_aie2p_instruction_form_t;
 
-// One physical slot within a bundle format.
-typedef struct loom_aie2p_bundle_field_layout_t {
-  // Physical slot identifier.
-  uint8_t slot_id;
-  // Mapping pattern scattering the slot value into bundle bits.
-  uint8_t mapping_pattern_id;
-} loom_aie2p_bundle_field_layout_t;
-
 // Concrete variable-width bundle format.
 typedef struct loom_aie2p_bundle_layout_t {
   // Per-byte bits fixed by the bundle format discriminator.
@@ -82,6 +76,8 @@ typedef struct loom_aie2p_bundle_layout_t {
   uint8_t bit_count;
   // Number of physical slot fields.
   uint8_t field_count;
+  // Occupied physical slots, with bit zero for slot ID one.
+  uint8_t slot_mask;
 } loom_aie2p_bundle_layout_t;
 
 // Contiguous search range for instruction forms in one physical slot.
@@ -104,12 +100,14 @@ static_assert(sizeof(loom_aie2p_instruction_layout_t) == 4,
               "AIE2P instruction layouts must remain compact");
 static_assert(sizeof(loom_aie2p_instruction_form_t) == 6,
               "AIE2P instruction forms must remain compact");
-static_assert(sizeof(loom_aie2p_bundle_field_layout_t) == 2,
+static_assert(LOOM_AIE2P_SLOT_COUNT - 1 <= 8, "slot mask must fit in uint8_t");
+static_assert(sizeof(loom_aie_bundle_field_t) == 3,
               "AIE2P bundle fields must remain compact");
 static_assert(sizeof(loom_aie2p_bundle_layout_t) == 40,
               "AIE2P bundle layouts must remain compact");
 static_assert(
-    sizeof(kLoomAie2pSlotBitCounts) + sizeof(kLoomAie2pEncodingFieldNames) +
+    sizeof(kLoomAie2pSlotBitCounts) + sizeof(kLoomAie2pSlotNops) +
+            sizeof(kLoomAie2pEncodingFieldNames) +
             sizeof(kLoomAie2pEncodingBitRanges) +
             sizeof(kLoomAie2pEncodingMappingPatterns) +
             sizeof(kLoomAie2pInstructionFieldLayouts) +
@@ -121,6 +119,7 @@ static_assert(
             sizeof(kLoomAie2pInstructionForms) +
             sizeof(kLoomAie2pBundleFields) + sizeof(kLoomAie2pBundleNames) +
             sizeof(kLoomAie2pBundleLayouts) +
+            sizeof(kLoomAie2pBundleFormatsByMask) +
             sizeof(kLoomAie2pInstructionSearchOrder) +
             sizeof(kLoomAie2pInstructionSearchRanges) <=
         64 * 1024,
@@ -201,47 +200,6 @@ static uint64_t loom_aie2p_encoding_gather_u64(uint64_t container,
   return value;
 }
 
-static void loom_aie2p_encoding_scatter_bytes(uint8_t* data,
-                                              uint8_t mapping_pattern_id,
-                                              uint64_t value) {
-  const loom_aie2p_encoding_mapping_pattern_t* pattern =
-      &kLoomAie2pEncodingMappingPatterns[mapping_pattern_id];
-  for (uint8_t i = 0; i < pattern->bit_range_count; ++i) {
-    const loom_aie2p_encoding_bit_range_t* range =
-        &kLoomAie2pEncodingBitRanges[pattern->bit_range_offset + i];
-    for (uint8_t j = 0; j < range->bit_count; ++j) {
-      const uint8_t target_bit = range->target_bit + j;
-      const uint8_t byte_index = target_bit / 8;
-      const uint8_t byte_mask = (uint8_t)(1u << (target_bit % 8));
-      if (value & (UINT64_C(1) << (range->value_bit + j))) {
-        data[byte_index] |= byte_mask;
-      } else {
-        data[byte_index] &= (uint8_t)~byte_mask;
-      }
-    }
-  }
-}
-
-static uint64_t loom_aie2p_encoding_gather_bytes(const uint8_t* data,
-                                                 uint8_t mapping_pattern_id) {
-  const loom_aie2p_encoding_mapping_pattern_t* pattern =
-      &kLoomAie2pEncodingMappingPatterns[mapping_pattern_id];
-  uint64_t value = 0;
-  for (uint8_t i = 0; i < pattern->bit_range_count; ++i) {
-    const loom_aie2p_encoding_bit_range_t* range =
-        &kLoomAie2pEncodingBitRanges[pattern->bit_range_offset + i];
-    for (uint8_t j = 0; j < range->bit_count; ++j) {
-      const uint8_t target_bit = range->target_bit + j;
-      const uint8_t byte_index = target_bit / 8;
-      const uint8_t byte_mask = (uint8_t)(1u << (target_bit % 8));
-      if (data[byte_index] & byte_mask) {
-        value |= UINT64_C(1) << (range->value_bit + j);
-      }
-    }
-  }
-  return value;
-}
-
 static const loom_aie2p_encoding_field_value_t*
 loom_aie2p_encoding_find_field_value(
     uint8_t field_id, const loom_aie2p_encoding_field_value_t* field_values,
@@ -249,17 +207,6 @@ loom_aie2p_encoding_find_field_value(
   for (iree_host_size_t i = 0; i < field_value_count; ++i) {
     if ((uint16_t)field_values[i].field_id == field_id) {
       return &field_values[i];
-    }
-  }
-  return NULL;
-}
-
-static const loom_aie2p_encoded_slot_t* loom_aie2p_encoding_find_slot(
-    uint8_t slot_id, const loom_aie2p_encoded_slot_t* encoded_slots,
-    iree_host_size_t encoded_slot_count) {
-  for (iree_host_size_t i = 0; i < encoded_slot_count; ++i) {
-    if ((uint16_t)encoded_slots[i].slot == slot_id) {
-      return &encoded_slots[i];
     }
   }
   return NULL;
@@ -350,36 +297,29 @@ loom_aie2p_bundle_format_id_t loom_aie2p_encoding_find_bundle_format_for_slots(
       slot_count > LOOM_AIE2P_ENCODING_MAX_BUNDLE_SLOT_COUNT || slots == NULL) {
     return LOOM_AIE2P_BUNDLE_FORMAT_ID_INVALID;
   }
-  uint16_t requested_slot_mask = 0;
+  unsigned slot_mask = 0;
   for (iree_host_size_t i = 0; i < slot_count; ++i) {
     if (slots[i] <= LOOM_AIE2P_SLOT_INVALID ||
         slots[i] >= LOOM_AIE2P_SLOT_COUNT) {
       return LOOM_AIE2P_BUNDLE_FORMAT_ID_INVALID;
     }
-    const uint16_t slot_bit = (uint16_t)(1u << slots[i]);
-    if (requested_slot_mask & slot_bit) {
+    const unsigned slot_bit = 1u << (slots[i] - 1);
+    if (slot_mask & slot_bit) {
       return LOOM_AIE2P_BUNDLE_FORMAT_ID_INVALID;
     }
-    requested_slot_mask |= slot_bit;
+    slot_mask |= slot_bit;
   }
+  return kLoomAie2pBundleFormatsByMask[slot_mask];
+}
 
-  for (iree_host_size_t format = 1;
-       format < IREE_ARRAYSIZE(kLoomAie2pBundleLayouts); ++format) {
-    const loom_aie2p_bundle_layout_t* layout = &kLoomAie2pBundleLayouts[format];
-    if (layout->field_count != slot_count) {
-      continue;
-    }
-    uint16_t format_slot_mask = 0;
-    for (uint8_t i = 0; i < layout->field_count; ++i) {
-      const loom_aie2p_bundle_field_layout_t* field =
-          &kLoomAie2pBundleFields[layout->field_offset + i];
-      format_slot_mask |= (uint16_t)(1u << field->slot_id);
-    }
-    if (format_slot_mask == requested_slot_mask) {
-      return (loom_aie2p_bundle_format_id_t)format;
-    }
+loom_aie2p_bundle_format_id_t loom_aie2p_encoding_extend_bundle_format(
+    loom_aie2p_bundle_format_id_t format, loom_aie2p_slot_t slot) {
+  const unsigned occupied = kLoomAie2pBundleLayouts[format].slot_mask;
+  const unsigned slot_bit = 1u << (slot - 1);
+  if (occupied & slot_bit) {
+    return LOOM_AIE2P_BUNDLE_FORMAT_ID_INVALID;
   }
-  return LOOM_AIE2P_BUNDLE_FORMAT_ID_INVALID;
+  return kLoomAie2pBundleFormatsByMask[occupied | slot_bit];
 }
 
 iree_string_view_t loom_aie2p_encoding_field_name(
@@ -468,26 +408,6 @@ iree_host_size_t loom_aie2p_encoding_query_bundle_format_slots(
   return layout->field_count;
 }
 
-static uint64_t loom_aie2p_encoding_pack_verified_instruction_fields(
-    loom_aie2p_instruction_id_t instruction,
-    const loom_aie2p_instruction_layout_t* layout,
-    const loom_aie2p_encoding_field_value_t* field_values,
-    iree_host_size_t field_value_count) {
-  uint64_t encoded_value = kLoomAie2pInstructionFixedValues[instruction];
-  for (uint8_t i = 0; i < layout->field_count; ++i) {
-    const loom_aie2p_instruction_field_layout_t* field =
-        loom_aie2p_encoding_instruction_field(layout, i);
-    const loom_aie2p_encoding_field_value_t* field_value =
-        loom_aie2p_encoding_find_field_value(field->field_id, field_values,
-                                             field_value_count);
-    IREE_ASSERT(field_value != NULL &&
-                "verified AIE2P instruction field is missing");
-    encoded_value = loom_aie2p_encoding_scatter_u64(
-        encoded_value, field->mapping_pattern_id, field_value->value);
-  }
-  return encoded_value;
-}
-
 iree_status_t loom_aie2p_encoding_pack_instruction(
     loom_aie2p_instruction_id_t instruction,
     const loom_aie2p_encoding_field_value_t* field_values,
@@ -540,6 +460,7 @@ iree_status_t loom_aie2p_encoding_pack_instruction(
     }
   }
 
+  uint64_t encoded_value = kLoomAie2pInstructionFixedValues[instruction];
   for (uint8_t i = 0; i < layout->field_count; ++i) {
     const loom_aie2p_instruction_field_layout_t* field =
         loom_aie2p_encoding_instruction_field(layout, i);
@@ -569,27 +490,28 @@ iree_status_t loom_aie2p_encoding_pack_instruction(
           (int)field_name.size, field_name.data, field_value->value,
           value_mask);
     }
+    encoded_value = loom_aie2p_encoding_scatter_u64(
+        encoded_value, field->mapping_pattern_id, field_value->value);
   }
-  *out_value = loom_aie2p_encoding_pack_verified_instruction_fields(
-      instruction, layout, field_values, field_value_count);
+  *out_value = encoded_value;
   return iree_ok_status();
 }
 
-loom_aie2p_encoded_slot_t loom_aie2p_encoding_pack_verified_instruction(
-    loom_aie2p_instruction_id_t instruction,
-    const loom_aie2p_encoding_field_value_t* field_values,
-    iree_host_size_t field_value_count) {
+loom_aie2p_encoded_slot_t loom_aie2p_encoding_instruction_base(
+    loom_aie2p_instruction_id_t instruction) {
   const loom_aie2p_instruction_form_t* form =
       &kLoomAie2pInstructionForms[instruction];
   const loom_aie2p_instruction_layout_t* layout =
       loom_aie2p_encoding_instruction_layout(form);
-  IREE_ASSERT(field_value_count == layout->field_count &&
-              "verified AIE2P instruction field count differs");
   return (loom_aie2p_encoded_slot_t){
       .slot = (loom_aie2p_slot_t)layout->slot_id,
-      .value = loom_aie2p_encoding_pack_verified_instruction_fields(
-          instruction, layout, field_values, field_value_count),
+      .value = kLoomAie2pInstructionFixedValues[instruction],
   };
+}
+
+loom_aie2p_encoded_slot_t loom_aie2p_encoding_slot_nop(loom_aie2p_slot_t slot) {
+  return (loom_aie2p_encoded_slot_t){.slot = slot,
+                                     .value = kLoomAie2pSlotNops[slot]};
 }
 
 iree_status_t loom_aie2p_encoding_unpack_instruction(
@@ -707,58 +629,55 @@ iree_status_t loom_aie2p_encoding_pack_bundle(
   const iree_string_view_t bundle_name =
       loom_aie2p_encoding_bundle_name(layout);
 
+  if (encoded_slot_count != layout->field_count) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "AIE2P bundle %.*s requires %u slots, got %" PRIhsz,
+                            (int)bundle_name.size, bundle_name.data,
+                            layout->field_count, encoded_slot_count);
+  }
+  uint64_t slot_values[LOOM_AIE2P_SLOT_COUNT];
+  unsigned remaining = layout->slot_mask;
   for (iree_host_size_t i = 0; i < encoded_slot_count; ++i) {
-    bool expected_slot = false;
-    for (uint8_t j = 0; j < layout->field_count; ++j) {
-      const loom_aie2p_bundle_field_layout_t* field =
-          &kLoomAie2pBundleFields[layout->field_offset + j];
-      expected_slot |= field->slot_id == (uint16_t)encoded_slots[i].slot;
-    }
-    if (!expected_slot) {
+    const loom_aie2p_slot_t slot = encoded_slots[i].slot;
+    if (slot <= LOOM_AIE2P_SLOT_INVALID || slot >= LOOM_AIE2P_SLOT_COUNT ||
+        !(layout->slot_mask & (1u << (slot - 1)))) {
       return iree_make_status(
           IREE_STATUS_INVALID_ARGUMENT,
           "AIE2P bundle %.*s does not contain physical slot %d",
-          (int)bundle_name.size, bundle_name.data, encoded_slots[i].slot);
+          (int)bundle_name.size, bundle_name.data, slot);
     }
-    for (iree_host_size_t j = 0; j < i; ++j) {
-      if (encoded_slots[j].slot == encoded_slots[i].slot) {
-        return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                                "AIE2P bundle %.*s repeats physical slot %d",
-                                (int)bundle_name.size, bundle_name.data,
-                                encoded_slots[i].slot);
-      }
-    }
-  }
-
-  out_packet->data_length = layout->bit_count / 8;
-  memcpy(out_packet->data, layout->fixed_value, out_packet->data_length);
-  for (uint8_t i = 0; i < layout->field_count; ++i) {
-    const loom_aie2p_bundle_field_layout_t* field =
-        &kLoomAie2pBundleFields[layout->field_offset + i];
-    const loom_aie2p_encoded_slot_t* encoded_slot =
-        loom_aie2p_encoding_find_slot(field->slot_id, encoded_slots,
-                                      encoded_slot_count);
-    if (encoded_slot == NULL) {
+    const unsigned slot_bit = 1u << (slot - 1);
+    if (!(remaining & slot_bit)) {
       return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                              "AIE2P bundle %.*s is missing physical slot %u",
-                              (int)bundle_name.size, bundle_name.data,
-                              field->slot_id);
+                              "AIE2P bundle %.*s repeats physical slot %d",
+                              (int)bundle_name.size, bundle_name.data, slot);
     }
-    const loom_aie2p_encoding_mapping_pattern_t* pattern =
-        &kLoomAie2pEncodingMappingPatterns[field->mapping_pattern_id];
+    remaining &= ~slot_bit;
+    const uint64_t value = encoded_slots[i].value;
     const uint64_t value_mask =
-        loom_aie2p_encoding_low_bit_mask(pattern->value_bit_count);
-    if (encoded_slot->value & ~value_mask) {
+        loom_aie2p_encoding_low_bit_mask(kLoomAie2pSlotBitCounts[slot]);
+    if (value & ~value_mask) {
       return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
-                              "AIE2P bundle %.*s slot %u value 0x%" PRIx64
+                              "AIE2P bundle %.*s slot %d value 0x%" PRIx64
                               " exceeds mask 0x%" PRIx64,
-                              (int)bundle_name.size, bundle_name.data,
-                              field->slot_id, encoded_slot->value, value_mask);
+                              (int)bundle_name.size, bundle_name.data, slot,
+                              value, value_mask);
     }
-    loom_aie2p_encoding_scatter_bytes(
-        out_packet->data, field->mapping_pattern_id, encoded_slot->value);
+    slot_values[slot] = value;
   }
+  loom_aie2p_encoding_pack_verified_bundle(format, slot_values, out_packet);
   return iree_ok_status();
+}
+
+void loom_aie2p_encoding_pack_verified_bundle(
+    loom_aie2p_bundle_format_id_t format, const uint64_t* slot_values,
+    loom_aie2p_encoding_packet_t* out_packet) {
+  const loom_aie2p_bundle_layout_t* layout = &kLoomAie2pBundleLayouts[format];
+  out_packet->data_length = layout->bit_count / 8;
+  memcpy(out_packet->data, layout->fixed_value, sizeof(out_packet->data));
+  loom_aie_bundle_pack_fields(kLoomAie2pBundleFields + layout->field_offset,
+                              layout->field_count, slot_values,
+                              out_packet->data);
 }
 
 static bool loom_aie2p_encoding_bundle_layout_matches(
@@ -783,13 +702,18 @@ static void loom_aie2p_encoding_decode_bundle_layout(
       .format = format,
       .slot_count = layout->field_count,
   };
+  uint8_t short_packet[sizeof(uint64_t)] = {0};
+  if (layout->bit_count < 64) {
+    memcpy(short_packet, packet_data, layout->bit_count / 8);
+    packet_data = short_packet;
+  }
   for (uint8_t i = 0; i < layout->field_count; ++i) {
-    const loom_aie2p_bundle_field_layout_t* field =
-        &kLoomAie2pBundleFields[layout->field_offset + i];
+    const loom_aie_bundle_field_t field =
+        kLoomAie2pBundleFields[layout->field_offset + i];
     out_bundle->slots[i] = (loom_aie2p_encoded_slot_t){
-        .slot = (loom_aie2p_slot_t)field->slot_id,
-        .value = loom_aie2p_encoding_gather_bytes(packet_data,
-                                                  field->mapping_pattern_id),
+        .slot = (loom_aie2p_slot_t)field.slot_id,
+        .value = loom_aie_bundle_read_field(
+            packet_data, field, kLoomAie2pSlotBitCounts[field.slot_id]),
     };
   }
 }

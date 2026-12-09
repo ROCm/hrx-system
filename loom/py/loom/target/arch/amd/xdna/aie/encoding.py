@@ -17,6 +17,8 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from functools import cache
+from typing import NamedTuple
 
 
 @dataclass(frozen=True, slots=True)
@@ -36,12 +38,52 @@ def bit_range(target_bit: int, value_bit: int, count: int) -> tuple[BitMapping, 
     )
 
 
+class InstructionBitRange(NamedTuple):
+    """Contiguous source and destination bits within one instruction field."""
+
+    target_bit: int
+    value_bit: int
+    bit_count: int
+
+    @property
+    def placement(self) -> int:
+        """Low encoding field ID consumed by loom_aie_instruction_bits."""
+        return (self.bit_count << 8) | self.target_bit
+
+
+@cache
+def _instruction_ranges(
+    mappings: tuple[BitMapping, ...],
+) -> tuple[InstructionBitRange, ...]:
+    ranges: list[InstructionBitRange] = []
+    for bit in mappings:
+        if ranges:
+            target, source, count = ranges[-1]
+            if bit.target_bit == target + count and bit.value_bit == source + count:
+                ranges[-1] = InstructionBitRange(target, source, count + 1)
+                continue
+        ranges.append(InstructionBitRange(bit.target_bit, bit.value_bit, 1))
+    return tuple(ranges)
+
+
 @dataclass(frozen=True, slots=True)
 class InstructionFieldEncoding:
     """One target-owned low operand field within an instruction encoding."""
 
     name: str
     mappings: tuple[BitMapping, ...]
+
+    @property
+    def ranges(self) -> tuple[InstructionBitRange, ...]:
+        return _instruction_ranges(self.mappings)
+
+    @property
+    def placement(self) -> int:
+        """Returns the Low field ID for an unsplit operand."""
+        ranges = self.ranges
+        if len(ranges) != 1 or ranges[0].value_bit != 0:
+            raise ValueError(f"{self.name}: split field requires separate slices")
+        return ranges[0].placement
 
     @property
     def value_mask(self) -> int:
@@ -89,6 +131,23 @@ class BundleFormatEncoding:
     fixed_value: int
     fields: tuple[BundleFieldEncoding, ...]
 
+    def slot_window(self, field: BundleFieldEncoding) -> tuple[int, int]:
+        """Returns the byte offset and shift for a single 64-bit slot transfer.
+
+        The native writer uses one little-endian word per slot. Short packets
+        are zero-extended to one word. For a field near the end of a longer
+        packet, place the window entirely inside that packet.
+        """
+        origins = {bit.target_bit - bit.value_bit for bit in field.mappings}
+        if len(origins) != 1:
+            raise ValueError(f"{self.name}.{field.slot}: slot bits must be contiguous")
+        first_bit = origins.pop()
+        byte_offset = min(first_bit // 8, max(0, self.bit_count // 8 - 8))
+        shift = first_bit - byte_offset * 8
+        if shift + len(field.mappings) > 64:
+            raise ValueError(f"{self.name}.{field.slot}: slot exceeds a 64-bit window")
+        return byte_offset, shift
+
 
 @dataclass(frozen=True, slots=True)
 class EncodingTable:
@@ -121,6 +180,74 @@ class EncodingWitness:
     symbol: str
     expected_bytes: bytes
     bundles: tuple[BundleInstance, ...]
+
+
+def encoding_table_from_records(
+    slot_bit_counts: Mapping[str, int],
+    instruction_records: str,
+    bundle_records: str,
+) -> EncodingTable:
+    """Expands physical forms, sharing repeated layouts within one target.
+
+    Instructions name a slot, fixed bits, delay count, and operand fields.
+    Bundles name a width, fixed bits, and slot fields. Each field is a list
+    of target:value:count ranges. All remaining bits are fixed.
+    """
+
+    @cache
+    def mappings(encoded: str) -> tuple[BitMapping, ...]:
+        result = []
+        for segment in encoded.split(","):
+            target, value, count = map(int, segment.split(":"))
+            result.extend(bit_range(target, value, count))
+        return tuple(result)
+
+    def fields(encoded: str) -> tuple[tuple[str, tuple[BitMapping, ...]], ...]:
+        if encoded == "-":
+            return ()
+        return tuple(
+            (name, mappings(ranges))
+            for field in encoded.split(";")
+            for name, ranges in (field.split("@"),)
+        )
+
+    def fixed_mask(
+        width: int, layout: Sequence[InstructionFieldEncoding | BundleFieldEncoding]
+    ) -> int:
+        mask = (1 << width) - 1
+        for field in layout:
+            for mapping in field.mappings:
+                mask &= ~(1 << mapping.target_bit)
+        return mask
+
+    @cache
+    def instruction_layout(
+        width: int, encoded: str
+    ) -> tuple[int, tuple[InstructionFieldEncoding, ...]]:
+        layout = tuple(InstructionFieldEncoding(*field) for field in fields(encoded))
+        return fixed_mask(width, layout), layout
+
+    instructions = []
+    for row in instruction_records.splitlines():
+        name, slot, fixed, delay, encoded = row.split("|")
+        width = slot_bit_counts[slot]
+        mask, operands = instruction_layout(width, encoded)
+        instructions.append(
+            InstructionEncoding(
+                name, slot, width, mask, int(fixed, 16), operands, int(delay)
+            )
+        )
+    formats = []
+    for row in bundle_records.splitlines():
+        name, size, fixed, encoded = row.split("|")
+        width = int(size)
+        slots = tuple(BundleFieldEncoding(*field) for field in fields(encoded))
+        formats.append(
+            BundleFormatEncoding(
+                name, width, fixed_mask(width, slots), int(fixed, 16), slots
+            )
+        )
+    return EncodingTable(tuple(instructions), tuple(formats))
 
 
 def _validate_unique(values: Sequence[str], context: str) -> None:

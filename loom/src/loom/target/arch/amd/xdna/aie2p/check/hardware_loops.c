@@ -10,7 +10,6 @@
 
 #include "loom/target/arch/amd/xdna/aie2p/descriptors/core_descriptors.h"
 #include "loom/target/arch/amd/xdna/aie2p/descriptors/encoding.h"
-#include "loom/target/arch/amd/xdna/aie2p/emit/bundle_encoding.h"
 #include "loom/target/arch/amd/xdna/aie2p/encoding/encoding.h"
 #include "loom/target/arch/amd/xdna/aie2p/machine/machine.h"
 #include "loom/tools/loom-check/compile.h"
@@ -191,7 +190,7 @@ static bool loom_aie2p_hardware_loops_bundle_is_nop(
   for (uint8_t i = 0; i < bundle->slot_count; ++i) {
     const loom_aie2p_encoded_slot_t* slot = &bundle->slots[i];
     const loom_aie2p_encoded_slot_t nop =
-        loom_aie2p_bundle_encoding_encode_slot_nop(slot->slot);
+        loom_aie2p_encoding_slot_nop(slot->slot);
     if (slot->value != nop.value) {
       return false;
     }

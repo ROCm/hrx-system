@@ -595,16 +595,9 @@ iree_status_t loom_aie2p_machine_encode_immediate(
                             "AIE2P immediate is outside its encoded domain");
   }
   *out_encoded_value =
-      loom_aie2p_machine_encode_verified_immediate(immediate_id, value);
+      ((uint64_t)value >> fixed_zero_bits) &
+      loom_aie2p_machine_low_bit_mask(immediate->encoded_width_bits);
   return iree_ok_status();
-}
-
-uint64_t loom_aie2p_machine_encode_verified_immediate(
-    loom_aie2p_immediate_id_t immediate_id, int64_t value) {
-  const loom_aie2p_immediate_t* immediate = &kLoomAie2pImmediates[immediate_id];
-  const int64_t scaled_value = value / immediate->step;
-  return (uint64_t)scaled_value &
-         loom_aie2p_machine_low_bit_mask(immediate->encoded_width_bits);
 }
 
 iree_status_t loom_aie2p_machine_decode_immediate(
