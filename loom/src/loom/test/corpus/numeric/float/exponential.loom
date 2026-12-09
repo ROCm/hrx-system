@@ -276,6 +276,83 @@ check.scenario @power_values {
   check.return
 }
 
+// Columns share a row order. The first 40 pairs have exact binary32 answers,
+// including signed zeros, infinities, subnormals, and parity at 2^24. The
+// final eight exercise NaN classification and nonintegral finite results.
+func.def @approximate_power_inputs(%bases: buffer, %exponents: buffer, %expected: buffer) {
+  %origin = index.constant 0 : offset
+  %x = buffer.view %bases[%origin] : buffer -> view<48xf32>
+  %y = buffer.view %exponents[%origin] : buffer -> view<48xf32>
+  %values = buffer.view %expected[%origin] : buffer -> view<48xf32>
+  %base_values = vector.constantf [-0.0, -0.0, 0.0, -inf, -0.0, -inf, -2.0, 2.0, -2.0, -2.0, -2.0, -1.0, -1.0, -1.0, -1.0, -1.0, 0.0, nan, 1.0, -1.0, 2.0, 0.5, -2.0, -0.5, 2.0, -2.0, 1.4012984643248171e-45, -1.4012984643248171e-45, 0.0, 0.0, inf, -inf, 3.4028234663852886e+38, -3.4028234663852886e+38, 1.1754942106924411e-38, -1.1754942106924411e-38, -0.0, -0.0, -inf, -inf, -2.0, -2.0, nan, inf, 2.0, 9.0, 0.0, -inf] : vector<48xf32>
+  %exponent_values = vector.constantf [3.0, 2.0, 0.5, -3.0, 0.5, -2.0, -151.0, -151.0, 3.0, 2.0, -3.0, -inf, 16777215.0, 16777216.0, 16777218.0, -16777215.0, -0.0, 0.0, nan, inf, inf, inf, -inf, -inf, -149.0, -149.0, 1.0, 1.0, 1.4012984643248171e-45, -1.4012984643248171e-45, 1.4012984643248171e-45, -1.4012984643248171e-45, 1.0, 1.0, 1.0, 1.0, -3.0, -0.5, 3.0, 0.5, 0.5, 1.4012984643248171e-45, 3.0, nan, 0.5, -0.5, nan, nan] : vector<48xf32>
+  %expected_values = vector.constantf [-0.0, 0.0, 0.0, -0.0, 0.0, 0.0, -0.0, 0.0, -8.0, 4.0, -0.125, 1.0, -1.0, 1.0, 1.0, -1.0, 1.0, 1.0, 1.0, 1.0, inf, 0.0, 0.0, inf, 1.4012984643248171e-45, -1.4012984643248171e-45, 1.4012984643248171e-45, -1.4012984643248171e-45, 0.0, inf, inf, 0.0, 3.4028234663852886e+38, -3.4028234663852886e+38, 1.1754942106924411e-38, -1.1754942106924411e-38, -inf, inf, -inf, inf, nan, nan, nan, nan, 1.4142135623730951, 0.33333333333333331, nan, nan] : vector<48xf32>
+  vector.store %base_values, %x[0] : vector<48xf32>, view<48xf32>
+  vector.store %exponent_values, %y[0] : vector<48xf32>, view<48xf32>
+  vector.store %expected_values, %values[0] : vector<48xf32>, view<48xf32>
+  func.return
+}
+
+func.def @approximate_power_observations(%bases: buffer, %exponents: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %x = buffer.view %bases[%origin] : buffer -> view<48xf32>
+  %y = buffer.view %exponents[%origin] : buffer -> view<48xf32>
+  %results = buffer.view %output[%origin] : buffer -> view<2x48xf32>
+  %begin = index.constant 0 : index
+  %end = index.constant 48 : index
+  %packet = index.constant 4 : index
+  %scalar_step = index.constant 1 : index
+  scf.for %i = [%begin to %end step %packet] {
+    %base = vector.load %x[%i] : view<48xf32> -> vector<4xf32>
+    %exponent = vector.load %y[%i] : view<48xf32> -> vector<4xf32>
+    %value = vector.powf<afn> %base, %exponent : vector<4xf32>
+    vector.store %value, %results[0, %i] : vector<4xf32>, view<2x48xf32>
+  }
+  scf.for %j = [%begin to %end step %scalar_step] {
+    %scalar_base = view.load %x[%j] : view<48xf32> -> f32
+    %scalar_exponent = view.load %y[%j] : view<48xf32> -> f32
+    %scalar_value = scalar.powf<afn> %scalar_base, %scalar_exponent : f32
+    view.store %scalar_value, %results[1, %j] : f32, view<2x48xf32>
+  }
+  func.return
+}
+
+check.scenario @approximate_power_domains {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %bases = check.generate.fill value(0.0) : tensor<48xf32>
+    %exponents = check.generate.fill value(0.0) : tensor<48xf32>
+    %expected = check.generate.fill value(0.0) : tensor<48xf32>
+    check.generate<@approximate_power_inputs>(%bases, %exponents, %expected) : (tensor<48xf32>, tensor<48xf32>, tensor<48xf32>) -> ()
+    %output = check.generate.fill value(-99.0) : tensor<2x48xf32>
+    %vector_values = check.tensor.view %output offset(0) : tensor<2x48xf32> -> tensor<48xf32>
+    %scalar_values = check.tensor.view %output offset(192) : tensor<2x48xf32> -> tensor<48xf32>
+    %vector_exact = check.tensor.view %output offset(0) : tensor<2x48xf32> -> tensor<40xi32>
+    %scalar_exact = check.tensor.view %output offset(192) : tensor<2x48xf32> -> tensor<40xi32>
+    %expected_exact = check.tensor.view %expected offset(0) : tensor<48xf32> -> tensor<40xi32>
+    check.compare<@approximate_power_observations>(%bases, %exponents, %output) : (tensor<48xf32>, tensor<48xf32>, tensor<2x48xf32>) -> () {
+      check.expect.approximate actual(%vector_values) expected(%expected) atol(0.0) rtol(1.0000000000000001e-05) nan(same) : tensor<48xf32>, tensor<48xf32>
+      check.expect.approximate actual(%scalar_values) expected(%expected) atol(0.0) rtol(1.0000000000000001e-05) nan(same) : tensor<48xf32>, tensor<48xf32>
+      check.expect.bitwise actual(%vector_exact) expected(%expected_exact) : tensor<40xi32>
+      check.expect.bitwise actual(%scalar_exact) expected(%expected_exact) : tensor<40xi32>
+    }
+  }
+  // Independent runtime draws exercise ordinary finite magnitudes against
+  // the VM reference, with fractional exponents on both signs of the base.
+  check.trial[16](%trial: index, %entropy: check.entropy) {
+    %base_source = check.entropy.fork %entropy name("base") : check.entropy
+    %exponent_source = check.entropy.fork %entropy name("exponent") : check.entropy
+    %base_seed = check.entropy.read %base_source[%trial] : check.entropy -> i64
+    %exponent_seed = check.entropy.read %exponent_source[%trial] : check.entropy -> i64
+    %bases = check.generate.random.uniform seed(%base_seed) range(-8.0 to 8.0) : tensor<48xf32>
+    %exponents = check.generate.random.uniform seed(%exponent_seed) range(-4.0 to 4.0) : tensor<48xf32>
+    %output = check.generate.fill value(-99.0) : tensor<2x48xf32>
+    check.compare<@approximate_power_observations>(%bases, %exponents, %output) : (tensor<48xf32>, tensor<48xf32>, tensor<2x48xf32>) -> () {
+      check.expect.approximate actual(%output) expected(%output) atol(0.0) rtol(1.0000000000000001e-05) nan(same) : tensor<2x48xf32>, tensor<2x48xf32>
+    }
+  }
+  check.return
+}
+
 // Scalar and packet evaluations consume the same runtime values. The VM
 // reference uses the independent stable exponential mappings.
 func.def @exponential_f32_family(%input: buffer, %output: buffer) {

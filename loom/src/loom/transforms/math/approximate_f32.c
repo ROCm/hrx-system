@@ -77,13 +77,13 @@ typedef struct loom_math_approximate_f32_program_t {
   uint16_t instruction_offset;
   // Number of instructions in this program.
   uint8_t instruction_count;
-  // Local SSA value index returned by this program.
-  uint8_t result_value;
+  // Input slots precede instruction results. The last result is returned.
+  uint8_t input_count;
 } loom_math_approximate_f32_program_t;
 static_assert(sizeof(loom_math_approximate_f32_program_t) == 4,
               "approximate F32 programs must remain compact");
 
-// Shared exact bit patterns referenced by the three recipe programs.
+// Shared exact bit patterns referenced by the recipe programs.
 #define LOOM_MATH_APPROXIMATE_F32_CONSTANTS(_) \
   _(ZERO_BITS, 0x00000000)                     \
   _(I32_ONE, 0x00000001)                       \
@@ -95,6 +95,10 @@ static_assert(sizeof(loom_math_approximate_f32_program_t) == 4,
   _(SIGN_SHIFT, 0x0000001F)                    \
   _(SIGNIFICAND_FRACTION_MASK, 0x007FFFFF)     \
   _(SIGNIFICAND_HIDDEN_BIT, 0x00800000)        \
+  _(F32_MINUS_149, 0xC3150000)                 \
+  _(F32_MINUS_126, 0xC2FC0000)                 \
+  _(F32_64, 0x42800000)                        \
+  _(F32_TWO_TO_MINUS_64, 0x1F800000)           \
   _(EXP2_COEFFICIENT_0, 0x3AACCBBD)            \
   _(EXP2_COEFFICIENT_1, 0x3C1E74F2)            \
   _(EXP2_COEFFICIENT_2, 0x3D635E99)            \
@@ -151,6 +155,16 @@ static const uint32_t
   _(ABSF, LOOM_OP_SCALAR_ABSF, LOOM_OP_VECTOR_ABSF, 1, LOOM_SCALAR_TYPE_F32,   \
     LOOM_MATH_APPROXIMATE_F32_ATTRIBUTE_NONE,                                  \
     LOOM_TARGET_MATH_FASTMATH_FLAG_FAST)                                       \
+  _(TRUNCF, LOOM_OP_SCALAR_TRUNCF, LOOM_OP_VECTOR_TRUNCF, 1,                   \
+    LOOM_SCALAR_TYPE_F32, LOOM_MATH_APPROXIMATE_F32_ATTRIBUTE_NONE, 0)         \
+  _(SITOFP, LOOM_OP_SCALAR_SITOFP, LOOM_OP_VECTOR_SITOFP, 1,                   \
+    LOOM_SCALAR_TYPE_F32, LOOM_MATH_APPROXIMATE_F32_ATTRIBUTE_NONE, 0)         \
+  _(LOG2F, LOOM_OP_SCALAR_LOG2F, LOOM_OP_VECTOR_LOG2F, 1,                      \
+    LOOM_SCALAR_TYPE_F32, LOOM_MATH_APPROXIMATE_F32_ATTRIBUTE_NONE,            \
+    LOOM_TARGET_MATH_FASTMATH_FLAG_AFN)                                        \
+  _(EXP2F, LOOM_OP_SCALAR_EXP2F, LOOM_OP_VECTOR_EXP2F, 1,                      \
+    LOOM_SCALAR_TYPE_F32, LOOM_MATH_APPROXIMATE_F32_ATTRIBUTE_NONE,            \
+    LOOM_TARGET_MATH_FASTMATH_FLAG_AFN)                                        \
   _(ADDF, LOOM_OP_SCALAR_ADDF, LOOM_OP_VECTOR_ADDF, 2, LOOM_SCALAR_TYPE_F32,   \
     LOOM_MATH_APPROXIMATE_F32_ATTRIBUTE_NONE,                                  \
     LOOM_TARGET_MATH_FASTMATH_FLAG_FAST)                                       \
@@ -255,6 +269,16 @@ enum loom_math_approximate_f32_cos_value_e {
 };
 #undef LOOM_MATH_APPROXIMATE_F32_VALUE
 
+#define LOOM_MATH_APPROXIMATE_F32_VALUE(result, ...) \
+  LOOM_MATH_APPROXIMATE_F32_POW_VALUE_##result,
+enum loom_math_approximate_f32_pow_value_e {
+  LOOM_MATH_APPROXIMATE_F32_POW_VALUE_BASE = 0,
+  LOOM_MATH_APPROXIMATE_F32_POW_VALUE_EXPONENT,
+#include "loom/transforms/math/approximate_f32_power.inl"
+  LOOM_MATH_APPROXIMATE_F32_POW_VALUE_COUNT_,
+};
+#undef LOOM_MATH_APPROXIMATE_F32_VALUE
+
 #undef LOOM_MATH_APPROXIMATE_F32_COMPARE
 #undef LOOM_MATH_APPROXIMATE_F32_TERNARY
 #undef LOOM_MATH_APPROXIMATE_F32_BINARY
@@ -294,6 +318,10 @@ enum loom_math_approximate_f32_cos_value_e {
   LOOM_MATH_APPROXIMATE_F32_COS_VALUE_##name
 #include "loom/transforms/math/approximate_f32_cos_turns.inl"
 #undef LOOM_MATH_APPROXIMATE_F32_VALUE
+#define LOOM_MATH_APPROXIMATE_F32_VALUE(name) \
+  LOOM_MATH_APPROXIMATE_F32_POW_VALUE_##name
+#include "loom/transforms/math/approximate_f32_power.inl"
+#undef LOOM_MATH_APPROXIMATE_F32_VALUE
 
 #undef LOOM_MATH_APPROXIMATE_F32_COMPARE
 #undef LOOM_MATH_APPROXIMATE_F32_TERNARY
@@ -309,22 +337,39 @@ enum {
       LOOM_MATH_APPROXIMATE_F32_SIN_VALUE_COUNT_ - 1,
   LOOM_MATH_APPROXIMATE_F32_COS_INSTRUCTION_COUNT =
       LOOM_MATH_APPROXIMATE_F32_COS_VALUE_COUNT_ - 1,
+  LOOM_MATH_APPROXIMATE_F32_POW_INSTRUCTION_COUNT =
+      LOOM_MATH_APPROXIMATE_F32_POW_VALUE_COUNT_ - 2,
   LOOM_MATH_APPROXIMATE_F32_EXP2_INSTRUCTION_OFFSET = 0,
   LOOM_MATH_APPROXIMATE_F32_SIN_INSTRUCTION_OFFSET =
       LOOM_MATH_APPROXIMATE_F32_EXP2_INSTRUCTION_COUNT,
   LOOM_MATH_APPROXIMATE_F32_COS_INSTRUCTION_OFFSET =
       LOOM_MATH_APPROXIMATE_F32_SIN_INSTRUCTION_OFFSET +
       LOOM_MATH_APPROXIMATE_F32_SIN_INSTRUCTION_COUNT,
-  LOOM_MATH_APPROXIMATE_F32_INSTRUCTION_COUNT =
+  LOOM_MATH_APPROXIMATE_F32_POW_INSTRUCTION_OFFSET =
       LOOM_MATH_APPROXIMATE_F32_COS_INSTRUCTION_OFFSET +
       LOOM_MATH_APPROXIMATE_F32_COS_INSTRUCTION_COUNT,
+  LOOM_MATH_APPROXIMATE_F32_INSTRUCTION_COUNT =
+      LOOM_MATH_APPROXIMATE_F32_POW_INSTRUCTION_OFFSET +
+      LOOM_MATH_APPROXIMATE_F32_POW_INSTRUCTION_COUNT,
   LOOM_MATH_APPROXIMATE_F32_VALUE_CAPACITY =
       LOOM_MATH_APPROXIMATE_F32_SIN_VALUE_COUNT_,
 };
+#define LOOM_MATH_APPROXIMATE_F32_FINAL_RESULT(program)                   \
+  static_assert(LOOM_MATH_APPROXIMATE_F32_##program##_VALUE_RESULT + 1 == \
+                    LOOM_MATH_APPROXIMATE_F32_##program##_VALUE_COUNT_,   \
+                #program " must end with its result")
+LOOM_MATH_APPROXIMATE_F32_FINAL_RESULT(EXP2);
+LOOM_MATH_APPROXIMATE_F32_FINAL_RESULT(SIN);
+LOOM_MATH_APPROXIMATE_F32_FINAL_RESULT(COS);
+LOOM_MATH_APPROXIMATE_F32_FINAL_RESULT(POW);
+#undef LOOM_MATH_APPROXIMATE_F32_FINAL_RESULT
+
 static_assert((LOOM_MATH_APPROXIMATE_F32_SIN_VALUE_COUNT_ + 0) >=
                       (LOOM_MATH_APPROXIMATE_F32_EXP2_VALUE_COUNT_ + 0) &&
                   (LOOM_MATH_APPROXIMATE_F32_SIN_VALUE_COUNT_ + 0) >=
-                      (LOOM_MATH_APPROXIMATE_F32_COS_VALUE_COUNT_ + 0),
+                      (LOOM_MATH_APPROXIMATE_F32_COS_VALUE_COUNT_ + 0) &&
+                  (LOOM_MATH_APPROXIMATE_F32_SIN_VALUE_COUNT_ + 0) >=
+                      (LOOM_MATH_APPROXIMATE_F32_POW_VALUE_COUNT_ + 0),
               "sine recipe must define the maximum value capacity");
 static_assert(LOOM_MATH_APPROXIMATE_F32_VALUE_CAPACITY <= UINT8_MAX,
               "approximate F32 value indices must fit in one byte");
@@ -381,6 +426,10 @@ static const loom_math_approximate_f32_instruction_t
   LOOM_MATH_APPROXIMATE_F32_COS_VALUE_##name
 #include "loom/transforms/math/approximate_f32_cos_turns.inl"
 #undef LOOM_MATH_APPROXIMATE_F32_VALUE
+#define LOOM_MATH_APPROXIMATE_F32_VALUE(name) \
+  LOOM_MATH_APPROXIMATE_F32_POW_VALUE_##name
+#include "loom/transforms/math/approximate_f32_power.inl"
+#undef LOOM_MATH_APPROXIMATE_F32_VALUE
 };
 
 #undef LOOM_MATH_APPROXIMATE_F32_COMPARE
@@ -406,7 +455,7 @@ static const loom_math_approximate_f32_program_t
                     LOOM_MATH_APPROXIMATE_F32_EXP2_INSTRUCTION_OFFSET,
                 .instruction_count =
                     LOOM_MATH_APPROXIMATE_F32_EXP2_INSTRUCTION_COUNT,
-                .result_value = LOOM_MATH_APPROXIMATE_F32_EXP2_VALUE_RESULT,
+                .input_count = 1,
             },
         [LOOM_MATH_APPROXIMATE_F32_OP_SIN_TURNS] =
             {
@@ -414,7 +463,7 @@ static const loom_math_approximate_f32_program_t
                     LOOM_MATH_APPROXIMATE_F32_SIN_INSTRUCTION_OFFSET,
                 .instruction_count =
                     LOOM_MATH_APPROXIMATE_F32_SIN_INSTRUCTION_COUNT,
-                .result_value = LOOM_MATH_APPROXIMATE_F32_SIN_VALUE_RESULT,
+                .input_count = 1,
             },
         [LOOM_MATH_APPROXIMATE_F32_OP_COS_TURNS] =
             {
@@ -422,7 +471,15 @@ static const loom_math_approximate_f32_program_t
                     LOOM_MATH_APPROXIMATE_F32_COS_INSTRUCTION_OFFSET,
                 .instruction_count =
                     LOOM_MATH_APPROXIMATE_F32_COS_INSTRUCTION_COUNT,
-                .result_value = LOOM_MATH_APPROXIMATE_F32_COS_VALUE_RESULT,
+                .input_count = 1,
+            },
+        [LOOM_MATH_APPROXIMATE_F32_OP_POWER] =
+            {
+                .instruction_offset =
+                    LOOM_MATH_APPROXIMATE_F32_POW_INSTRUCTION_OFFSET,
+                .instruction_count =
+                    LOOM_MATH_APPROXIMATE_F32_POW_INSTRUCTION_COUNT,
+                .input_count = 2,
             },
 };
 
@@ -468,14 +525,15 @@ static loom_attribute_t loom_math_approximate_f32_instruction_attribute(
 
 iree_status_t loom_math_approximate_f32_build(
     loom_math_evaluation_t* evaluation, loom_math_approximate_f32_op_t op,
-    const loom_math_evaluation_value_t* input,
     loom_math_evaluation_value_t* out_value) {
   const loom_math_approximate_f32_program_t* program =
       &kApproximateF32Programs[op];
   const bool is_vector = loom_type_is_vector(evaluation->value_type);
   loom_builder_t* builder = &evaluation->rewriter->builder;
   loom_value_id_t values[LOOM_MATH_APPROXIMATE_F32_VALUE_CAPACITY];
-  values[0] = loom_math_evaluation_value_id(input);
+  values[0] = evaluation->input.accumulator;
+  values[1] = evaluation->secondary_input.accumulator;
+  uint8_t next_value = program->input_count;
 
   for (uint8_t instruction_ordinal = 0;
        instruction_ordinal < program->instruction_count;
@@ -512,10 +570,9 @@ iree_status_t loom_math_approximate_f32_build(
     IREE_RETURN_IF_ERROR(loom_builder_define_result(
         builder, result_type, &loom_op_results(emitted_op)[0]));
     IREE_RETURN_IF_ERROR(loom_builder_finalize_op(builder, emitted_op));
-    values[instruction_ordinal + 1] = loom_op_results(emitted_op)[0];
+    values[next_value++] = loom_op_results(emitted_op)[0];
   }
 
-  *out_value =
-      loom_math_evaluation_value_from_id(values[program->result_value]);
+  *out_value = loom_math_evaluation_value_from_id(values[next_value - 1]);
   return iree_ok_status();
 }

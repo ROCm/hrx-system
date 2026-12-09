@@ -6,6 +6,7 @@
 
 #include <string.h>
 
+#include "iree/math/scaling.h"
 #include "loom/ir/float_facts.h"
 #include "loom/ir/module.h"
 #include "loom/ops/scalar/ops.h"
@@ -499,19 +500,79 @@ static iree_status_t loom_math_legalize_build_logistic_tanh(
                                          &half, &shifted, out_value);
 }
 
-static iree_status_t loom_math_legalize_build_pow_log2_exp2(
-    loom_builder_t* builder, loom_math_legalize_source_t* source,
+// Finite interval shared by all elements of the operand. Per-lane ranges
+// already exist in the fact table for small nonuniform vectors.
+static bool loom_math_legalize_operand_f32_range(
+    const loom_math_legalize_source_t* source, loom_value_id_t operand,
+    double* out_lo, double* out_hi) {
+  loom_value_facts_t facts =
+      loom_rewriter_value_facts(source->rewriter, operand);
+  if (loom_type_is_vector(source->value_type)) {
+    if (!source->rewriter->fact_table) {
+      return false;
+    }
+    const loom_fact_context_t* context = &source->rewriter->fact_table->context;
+    loom_value_fact_uniform_element_t uniform = {0};
+    if (loom_value_facts_query_uniform_element(context, facts, &uniform)) {
+      facts = uniform.element;
+    } else {
+      loom_value_fact_small_static_lanes_t lanes = {0};
+      if (!loom_value_facts_query_small_static_lanes(context, facts, &lanes) ||
+          !lanes.count) {
+        return false;
+      }
+      facts = lanes.lanes[0];
+      for (iree_host_size_t i = 1; i < lanes.count; ++i) {
+        loom_value_facts_meet_float(&facts, &lanes.lanes[i], &facts);
+      }
+    }
+  }
+  return loom_value_facts_as_float_range(LOOM_SCALAR_TYPE_F32, facts, out_lo,
+                                         out_hi);
+}
+
+static bool loom_math_legalize_power_has_native_range(
+    const loom_math_legalize_source_t* source) {
+  double base_lo = 0.0, base_hi = 0.0;
+  double exponent_lo = 0.0, exponent_hi = 0.0;
+  if (!loom_math_legalize_operand_f32_range(source, source->input.accumulator,
+                                            &base_lo, &base_hi) ||
+      base_lo < 0x1p-126 ||
+      !loom_math_legalize_operand_f32_range(source,
+                                            source->secondary_input.accumulator,
+                                            &exponent_lo, &exponent_hi) ||
+      (exponent_lo <= 1.0 && exponent_hi >= 1.0)) {
+    return false;
+  }
+  // For b in [2^(lo-1), 2^hi), this bounds |y*log2(b)| without evaluating
+  // a logarithm in the JIT. One binade of headroom keeps both approximate
+  // native instructions away from the normal range limits. y=1 uses the
+  // exact identity even for bases that do not round-trip through log2/exp2.
+  int32_t lo_exponent = 0, hi_exponent = 0;
+  iree_math_frexp_f64(base_lo, &lo_exponent);
+  iree_math_frexp_f64(base_hi, &hi_exponent);
+  const int32_t log_bound = iree_max(1 - lo_exponent, hi_exponent);
+  return log_bound * iree_max(-exponent_lo, exponent_hi) <= 125.0;
+}
+
+static iree_status_t loom_math_legalize_build_power(
+    loom_math_legalize_source_t* source,
     loom_math_legalize_value_t* out_value) {
-  loom_math_legalize_value_t log2_base = loom_math_evaluation_value_invalid();
-  loom_math_legalize_value_t exponent = loom_math_evaluation_value_invalid();
-  IREE_RETURN_IF_ERROR(loom_math_legalize_build_unary(
-      builder, source, LOOM_MATH_EVALUATION_UNARY_LOG2F, &source->input,
-      &log2_base));
-  IREE_RETURN_IF_ERROR(loom_math_legalize_build_binary(
-      builder, source, LOOM_MATH_EVALUATION_BINARY_MULF, &log2_base,
-      &source->secondary_input, &exponent));
-  return loom_math_legalize_build_unary(
-      builder, source, LOOM_MATH_EVALUATION_UNARY_EXP2F, &exponent, out_value);
+  // Internal products and logarithms can be infinite for a finite power.
+  source->fastmath_flags &= LOOM_TARGET_MATH_FASTMATH_FLAG_AFN;
+  if (!loom_math_legalize_power_has_native_range(source)) {
+    return loom_math_approximate_f32_build(
+        source, LOOM_MATH_APPROXIMATE_F32_OP_POWER, out_value);
+  }
+  loom_math_legalize_value_t logarithm = loom_math_evaluation_value_invalid();
+  loom_math_legalize_value_t product = loom_math_evaluation_value_invalid();
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_unary(
+      source, LOOM_MATH_EVALUATION_UNARY_LOG2F, &source->input, &logarithm));
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_binary(
+      source, LOOM_MATH_EVALUATION_BINARY_MULF, &logarithm,
+      &source->secondary_input, &product));
+  return loom_math_evaluation_build_unary(
+      source, LOOM_MATH_EVALUATION_UNARY_EXP2F, &product, out_value);
 }
 
 static iree_status_t loom_math_legalize_build_silu_logistic(
@@ -958,8 +1019,7 @@ static iree_status_t loom_math_legalize_build_evaluated_recipe(
       return loom_math_legalize_build_logistic_tanh(&rewriter->builder, source,
                                                     out_value);
     case LOOM_TARGET_MATH_RECIPE_POW_LOG2_EXP2_F32:
-      return loom_math_legalize_build_pow_log2_exp2(&rewriter->builder, source,
-                                                    out_value);
+      return loom_math_legalize_build_power(source, out_value);
     case LOOM_TARGET_MATH_RECIPE_ROUND_AWAY:
       return loom_math_legalize_build_round_away(&rewriter->builder, source,
                                                  out_value);
@@ -1001,15 +1061,13 @@ static iree_status_t loom_math_legalize_build_evaluated_recipe(
                                                    2, out_value);
     case LOOM_TARGET_MATH_RECIPE_APPROXIMATE_EXP2_F32:
       return loom_math_approximate_f32_build(
-          source, LOOM_MATH_APPROXIMATE_F32_OP_EXP2, &source->input, out_value);
+          source, LOOM_MATH_APPROXIMATE_F32_OP_EXP2, out_value);
     case LOOM_TARGET_MATH_RECIPE_APPROXIMATE_SIN_TURNS_F32:
       return loom_math_approximate_f32_build(
-          source, LOOM_MATH_APPROXIMATE_F32_OP_SIN_TURNS, &source->input,
-          out_value);
+          source, LOOM_MATH_APPROXIMATE_F32_OP_SIN_TURNS, out_value);
     case LOOM_TARGET_MATH_RECIPE_APPROXIMATE_COS_TURNS_F32:
       return loom_math_approximate_f32_build(
-          source, LOOM_MATH_APPROXIMATE_F32_OP_COS_TURNS, &source->input,
-          out_value);
+          source, LOOM_MATH_APPROXIMATE_F32_OP_COS_TURNS, out_value);
     case LOOM_TARGET_MATH_RECIPE_WIDEN_F32_ROUND:
       IREE_ASSERT_UNREACHABLE("recipe is not elementwise math legalization");
       IREE_BUILTIN_UNREACHABLE();

@@ -23,13 +23,14 @@ typedef enum loom_math_approximate_f32_op_e {
   LOOM_MATH_APPROXIMATE_F32_OP_SIN_TURNS = 1,
   // Full-domain approximation of cos(2*pi*x).
   LOOM_MATH_APPROXIMATE_F32_OP_COS_TURNS = 2,
-  LOOM_MATH_APPROXIMATE_F32_OP_COUNT_ = 3,
+  // Real powers with a signed base and an independent floating exponent.
+  LOOM_MATH_APPROXIMATE_F32_OP_POWER = 3,
+  LOOM_MATH_APPROXIMATE_F32_OP_COUNT_ = 4,
 } loom_math_approximate_f32_op_t;
 
 // Builds one approximation in the scalar or vector evaluation lane domain.
 iree_status_t loom_math_approximate_f32_build(
     loom_math_evaluation_t* evaluation, loom_math_approximate_f32_op_t op,
-    const loom_math_evaluation_value_t* input,
     loom_math_evaluation_value_t* out_value);
 
 #ifdef __cplusplus
