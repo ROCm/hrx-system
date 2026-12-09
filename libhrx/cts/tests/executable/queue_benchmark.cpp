@@ -122,17 +122,16 @@ class Environment {
                                     architecture, sizeof(architecture)));
       const auto image = hrx_cts::FindAmdgpuExecutableTestImage(architecture);
       Require(image.file != nullptr, "no configured image for selected GPU");
+      hrx_executable_target_info_t target_info = {};
+      Check(hrx_queue_select_executable_target(
+          queue_, {.data = "amdgpu", .size = sizeof("amdgpu") - 1},
+          HRX_EXECUTABLE_TARGET_KIND_FLAG_EXACT, &target_info));
       const hrx_executable_load_options_t load_options = {
           .flags = HRX_EXECUTABLE_LOAD_FLAG_ALLOW_OPTIMIZATION,
-          .target_family = {.data = "amdgpu", .size = sizeof("amdgpu") - 1},
-          .target_key =
-              {
-                  .data = image.target_key.data(),
-                  .size = image.target_key.size(),
-              },
       };
       Check(hrx_executable_load_data(
-          queue_, {.data = image.file->data, .data_length = image.file->size},
+          queue_, target_info.target,
+          {.data = image.file->data, .data_length = image.file->size},
           &load_options, executable_.for_output()));
       Check(hrx_executable_lookup_export_by_name(
           executable_, "hrx_store_output", &ordinal_));

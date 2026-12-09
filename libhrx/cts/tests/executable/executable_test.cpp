@@ -50,17 +50,16 @@ class GraphVisibilityTest : public HrxTestFixture {
     }
     hrx_queue_t queue = FindProvisionedQueue(
         device_, HRX_QUEUE_ROLE_DISPATCH | HRX_QUEUE_ROLE_TRANSFER);
+    hrx_executable_target_info_t target_info = {};
+    REQUIRE_OK(hrx().queue_select_executable_target(
+        queue, {.data = "amdgpu", .size = sizeof("amdgpu") - 1},
+        HRX_EXECUTABLE_TARGET_KIND_FLAG_EXACT, &target_info));
     const hrx_executable_load_options_t load_options = {
         .flags = HRX_EXECUTABLE_LOAD_FLAG_ALLOW_OPTIMIZATION,
-        .target_family = {.data = "amdgpu", .size = sizeof("amdgpu") - 1},
-        .target_key =
-            {
-                .data = hsaco.target_key.data(),
-                .size = hsaco.target_key.size(),
-            },
     };
     REQUIRE_OK(hrx().executable_load_data(
-        queue, {.data = hsaco.file->data, .data_length = hsaco.file->size},
+        queue, target_info.target,
+        {.data = hsaco.file->data, .data_length = hsaco.file->size},
         &load_options, &executable_));
     REQUIRE_OK(hrx().executable_lookup_export_by_name(
         executable_, "hrx_transform_padded_parameters", &ordinal_));
@@ -219,17 +218,16 @@ TEST_CASE_METHOD(HrxTestFixture, "executable_load_lookup_dispatch") {
   hrx_executable_t executable = nullptr;
   hrx_queue_t queue = FindProvisionedQueue(
       device_, HRX_QUEUE_ROLE_DISPATCH | HRX_QUEUE_ROLE_TRANSFER);
+  hrx_executable_target_info_t target_info = {};
+  REQUIRE_OK(hrx().queue_select_executable_target(
+      queue, {.data = "amdgpu", .size = sizeof("amdgpu") - 1},
+      HRX_EXECUTABLE_TARGET_KIND_FLAG_EXACT, &target_info));
   const hrx_executable_load_options_t load_options = {
       .flags = HRX_EXECUTABLE_LOAD_FLAG_ALLOW_OPTIMIZATION,
-      .target_family = {.data = "amdgpu", .size = sizeof("amdgpu") - 1},
-      .target_key =
-          {
-              .data = hsaco.target_key.data(),
-              .size = hsaco.target_key.size(),
-          },
   };
   REQUIRE_OK(hrx().executable_load_data(
-      queue, {.data = hsaco.file->data, .data_length = hsaco.file->size},
+      queue, target_info.target,
+      {.data = hsaco.file->data, .data_length = hsaco.file->size},
       &load_options, &executable));
   REQUIRE(executable != nullptr);
 
@@ -692,17 +690,16 @@ TEST_CASE_METHOD(HrxTestFixture,
   hrx_executable_t executable = nullptr;
   hrx_queue_t queue = FindProvisionedQueue(
       device_, HRX_QUEUE_ROLE_DISPATCH | HRX_QUEUE_ROLE_TRANSFER);
+  hrx_executable_target_info_t target_info = {};
+  REQUIRE_OK(hrx().queue_select_executable_target(
+      queue, {.data = "amdgpu", .size = sizeof("amdgpu") - 1},
+      HRX_EXECUTABLE_TARGET_KIND_FLAG_EXACT, &target_info));
   const hrx_executable_load_options_t load_options = {
       .flags = HRX_EXECUTABLE_LOAD_FLAG_ALLOW_OPTIMIZATION,
-      .target_family = {.data = "amdgpu", .size = sizeof("amdgpu") - 1},
-      .target_key =
-          {
-              .data = hsaco.target_key.data(),
-              .size = hsaco.target_key.size(),
-          },
   };
   REQUIRE_OK(hrx().executable_load_data(
-      queue, {.data = hsaco.file->data, .data_length = hsaco.file->size},
+      queue, target_info.target,
+      {.data = hsaco.file->data, .data_length = hsaco.file->size},
       &load_options, &executable));
   uint32_t ordinal = 0;
   REQUIRE_OK(hrx().executable_lookup_export_by_name(

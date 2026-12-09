@@ -430,7 +430,6 @@ TEST(FatBinaryTest, ExtractsEveryCanonicalCcobVersion) {
     ASSERT_EQ(extract.match_count, 1);
     EXPECT_EQ(TripleString(extract.matches[0]),
               "hipv4-amdgcn-amd-amdhsa--gfx1100");
-    EXPECT_STREQ(extract.matches[0].code_object_target_key, "gfx1100");
     iree_hal_streaming_fat_binary_extract_reset(&extract);
   }
 }
@@ -641,7 +640,6 @@ TEST(FatBinaryTest, SelectsExactTargetBeforeGeneric) {
   EXPECT_EQ(extract.match_count, 1);
   EXPECT_EQ(TripleString(extract.matches[0]),
             "hipv4-amdgcn-amd-amdhsa--gfx1100");
-  EXPECT_STREQ(extract.matches[0].code_object_target_key, "gfx1100");
   iree_hal_streaming_fat_binary_extract_reset(&extract);
 }
 
@@ -766,7 +764,6 @@ TEST(FatBinaryTest, FallsBackToGenericTarget) {
   EXPECT_EQ(extract.match_count, 1);
   EXPECT_EQ(TripleString(extract.matches[0]),
             "hipv4-amdgcn-amd-amdhsa--gfx11-generic");
-  EXPECT_STREQ(extract.matches[0].code_object_target_key, "gfx11-generic");
   iree_hal_streaming_fat_binary_extract_reset(&extract);
 }
 
@@ -789,7 +786,6 @@ TEST(FatBinaryTest, MatchesBareGenericTarget) {
 
   EXPECT_EQ(extract.match_count, 1);
   EXPECT_EQ(TripleString(extract.matches[0]), "gfx11-generic");
-  EXPECT_STREQ(extract.matches[0].code_object_target_key, "gfx11-generic");
   iree_hal_streaming_fat_binary_extract_reset(&extract);
 }
 
@@ -832,8 +828,6 @@ TEST(FatBinaryTest, SelectsRawElfWithCompatibleFeatures) {
       iree_allocator_system(), &extract));
 
   ASSERT_EQ(extract.match_count, 1);
-  EXPECT_STREQ(extract.matches[0].code_object_target_key,
-               "gfx942:sramecc+:xnack-");
   iree_hal_streaming_fat_binary_extract_reset(&extract);
 }
 
@@ -927,8 +921,6 @@ TEST(FatBinaryTest, FiltersIncompatibleConcatenatedElfFeatures) {
   ASSERT_EQ(extract.match_count, 1);
   EXPECT_EQ(extract.matches[0].data.data,
             concatenated.data() + xnack_on_elf.size());
-  EXPECT_STREQ(extract.matches[0].code_object_target_key,
-               "gfx942:sramecc+:xnack-");
   iree_hal_streaming_fat_binary_extract_reset(&extract);
 }
 

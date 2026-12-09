@@ -1239,8 +1239,7 @@ static void hrx_fat_extract_clear_matches(
 
 static iree_status_t hrx_fat_extract_push(
     iree_hal_streaming_fat_binary_extract_t* extract,
-    iree_const_byte_span_t elf_data, iree_string_view_t triple,
-    iree_string_view_t code_object_target_key) {
+    iree_const_byte_span_t elf_data, iree_string_view_t triple) {
   if (extract->match_count == extract->match_capacity) {
     iree_host_size_t new_capacity =
         extract->match_capacity ? extract->match_capacity * 2 : 4;
@@ -1256,18 +1255,11 @@ static iree_status_t hrx_fat_extract_push(
     extract->matches = (iree_hal_streaming_fat_binary_elf_t*)new_matches;
     extract->match_capacity = new_capacity;
   }
-  if (code_object_target_key.size >= HRX_FAT_TARGET_KEY_CAPACITY) {
-    return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
-                            "AMDGPU code-object target key is too long");
-  }
   iree_hal_streaming_fat_binary_elf_t* match =
       &extract->matches[extract->match_count];
   memset(match, 0, sizeof(*match));
   match->data = elf_data;
   match->triple = triple;
-  memcpy(match->code_object_target_key, code_object_target_key.data,
-         code_object_target_key.size);
-  match->code_object_target_key[code_object_target_key.size] = '\0';
   extract->match_count++;
   return iree_ok_status();
 }
@@ -1356,8 +1348,7 @@ static iree_status_t hrx_fat_extract_from_bundle(
     }
     iree_const_byte_span_t tight_elf =
         iree_make_const_byte_span(entry_bytes.data, elf_size);
-    IREE_RETURN_IF_ERROR(hrx_fat_extract_push(
-        extract, tight_elf, triple, iree_make_cstring_view(target_key)));
+    IREE_RETURN_IF_ERROR(hrx_fat_extract_push(extract, tight_elf, triple));
   }
   return iree_ok_status();
 }
@@ -1382,7 +1373,7 @@ static iree_status_t hrx_fat_extract_concatenated_elves(
     if (target_index != IREE_HOST_SIZE_MAX) {
       IREE_RETURN_IF_ERROR(hrx_fat_extract_push(
           extract, iree_make_const_byte_span(data.data, elf_size),
-          iree_string_view_empty(), iree_make_cstring_view(target_key)));
+          iree_string_view_empty()));
     }
     return iree_ok_status();
   }
@@ -1423,7 +1414,7 @@ static iree_status_t hrx_fat_extract_concatenated_elves(
       }
       IREE_RETURN_IF_ERROR(hrx_fat_extract_push(
           extract, iree_make_const_byte_span(remaining.data, elf_size),
-          iree_string_view_empty(), iree_make_cstring_view(target_key)));
+          iree_string_view_empty()));
     }
     offset += elf_size;
   }

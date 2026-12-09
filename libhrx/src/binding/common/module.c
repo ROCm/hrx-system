@@ -45,28 +45,34 @@ static iree_status_t iree_hal_streaming_fat_binary_target_append_unique(
 static iree_status_t iree_hal_streaming_fat_binary_targets_from_queue(
     hrx_queue_t queue, iree_host_size_t target_capacity,
     iree_hal_streaming_fat_binary_target_t* targets,
-    iree_host_size_t* out_target_count) {
+    iree_host_size_t* out_target_count,
+    hrx_executable_target_t* out_load_target) {
   IREE_ASSERT_ARGUMENT(queue);
   IREE_ASSERT_ARGUMENT(targets);
   IREE_ASSERT_ARGUMENT(out_target_count);
+  IREE_ASSERT_ARGUMENT(out_load_target);
+  *out_load_target = NULL;
 
   iree_host_size_t target_count = 0;
   const hrx_string_view_t family = {.data = "amdgpu", .size = 6};
-  hrx_executable_target_info_t target_info;
+  hrx_executable_target_info_t exact_target_info;
   IREE_RETURN_IF_ERROR(HRX_CALL(hrx_queue_select_executable_target(
-      queue, family, HRX_EXECUTABLE_TARGET_KIND_FLAG_EXACT, &target_info)));
+      queue, family, HRX_EXECUTABLE_TARGET_KIND_FLAG_EXACT,
+      &exact_target_info)));
   IREE_RETURN_IF_ERROR(iree_hal_streaming_fat_binary_target_append_unique(
       targets, target_capacity, &target_count,
-      iree_make_string_view(target_info.target_key.data,
-                            target_info.target_key.size)));
+      iree_make_string_view(exact_target_info.target_key.data,
+                            exact_target_info.target_key.size)));
 
+  hrx_executable_target_info_t generic_target_info;
   hrx_status_t generic_status = hrx_queue_select_executable_target(
-      queue, family, HRX_EXECUTABLE_TARGET_KIND_FLAG_GENERIC, &target_info);
+      queue, family, HRX_EXECUTABLE_TARGET_KIND_FLAG_GENERIC,
+      &generic_target_info);
   if (hrx_status_is_ok(generic_status)) {
     IREE_RETURN_IF_ERROR(iree_hal_streaming_fat_binary_target_append_unique(
         targets, target_capacity, &target_count,
-        iree_make_string_view(target_info.target_key.data,
-                              target_info.target_key.size)));
+        iree_make_string_view(generic_target_info.target_key.data,
+                              generic_target_info.target_key.size)));
   } else if (hrx_status_code(generic_status) == HRX_STATUS_NOT_FOUND) {
     hrx_status_ignore(generic_status);
   } else {
@@ -74,6 +80,7 @@ static iree_status_t iree_hal_streaming_fat_binary_targets_from_queue(
   }
 
   *out_target_count = target_count;
+  *out_load_target = exact_target_info.target;
   return iree_ok_status();
 }
 
@@ -168,21 +175,17 @@ static iree_status_t iree_hal_streaming_module_initialize_managed_globals(
     const iree_hal_streaming_fat_binary_extract_t* fat_extract);
 
 static iree_status_t iree_hal_streaming_module_load_executable(
-    iree_hal_streaming_context_t* context,
+    iree_hal_streaming_context_t* context, hrx_executable_target_t target,
     hrx_executable_load_flags_t load_flags,
-    iree_string_view_t code_object_target_key,
     iree_const_byte_span_t executable_data, hrx_executable_t* out_executable) {
   const hrx_executable_load_options_t load_options = {
       .flags = load_flags,
-      .target_family = {.data = "amdgpu", .size = 6},
-      .target_key = {.data = code_object_target_key.data,
-                     .size = code_object_target_key.size},
   };
   const hrx_const_byte_span_t data = {
       .data = executable_data.data,
       .data_length = executable_data.data_length,
   };
-  return HRX_CALL(hrx_executable_load_data(context->hrx_queue, data,
+  return HRX_CALL(hrx_executable_load_data(context->hrx_queue, target, data,
                                            &load_options, out_executable));
 }
 
@@ -217,6 +220,7 @@ static iree_status_t iree_hal_streaming_module_create_from_memory_impl(
   // __hipFatBinaryWrapper-wrapped combinations of those. Unwrap everything here
   // and only forward raw ELF plus its selected target to HRX.
   iree_hal_streaming_fat_binary_extract_t fat_extract = {0};
+  hrx_executable_target_t load_target = NULL;
   const bool try_fat_unwrap = context->device_entry != NULL &&
                               iree_hal_streaming_fat_binary_is_supported(image);
   iree_status_t status = iree_ok_status();
@@ -224,7 +228,8 @@ static iree_status_t iree_hal_streaming_module_create_from_memory_impl(
     iree_hal_streaming_fat_binary_target_t targets[2] = {0};
     iree_host_size_t target_count = 0;
     status = iree_hal_streaming_fat_binary_targets_from_queue(
-        context->hrx_queue, IREE_ARRAYSIZE(targets), targets, &target_count);
+        context->hrx_queue, IREE_ARRAYSIZE(targets), targets, &target_count,
+        &load_target);
     if (iree_status_is_ok(status)) {
       status = iree_hal_streaming_fat_binary_extract_for_targets(
           image, target_count, targets, host_allocator, &fat_extract);
@@ -239,9 +244,8 @@ static iree_status_t iree_hal_streaming_module_create_from_memory_impl(
   // snapshot while creating the native executable.
   if (iree_status_is_ok(status)) {
     status = iree_hal_streaming_module_load_executable(
-        context, load_flags,
-        iree_make_cstring_view(fat_extract.matches[0].code_object_target_key),
-        fat_extract.matches[0].data, &module->executable);
+        context, load_target, load_flags, fat_extract.matches[0].data,
+        &module->executable);
   }
 
   // If the fat binary had multiple matching HSACO entries, prepare all of
@@ -267,9 +271,8 @@ static iree_status_t iree_hal_streaming_module_create_from_memory_impl(
     for (iree_host_size_t i = 1;
          iree_status_is_ok(status) && i < module->executable_count; ++i) {
       status = iree_hal_streaming_module_load_executable(
-          context, load_flags,
-          iree_make_cstring_view(fat_extract.matches[i].code_object_target_key),
-          fat_extract.matches[i].data, &module->executables[i]);
+          context, load_target, load_flags, fat_extract.matches[i].data,
+          &module->executables[i]);
     }
   }
 

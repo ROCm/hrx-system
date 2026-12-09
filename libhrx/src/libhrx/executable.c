@@ -3,13 +3,9 @@
 
 #include "executable.h"
 
-#include <stdio.h>
 #include <string.h>
 
 #include "hrx_internal.h"
-#ifdef HRX_HAS_IREE_AMD_GPU_DRIVER
-#include "iree/hal/driver/amd/gpu/target/selection.h"
-#endif  // HRX_HAS_IREE_AMD_GPU_DRIVER
 
 IREE_STATIC_ASSERT_ENUM_EQ(HRX_EXECUTABLE_LOAD_FLAG_ALLOW_OPTIMIZATION,
                            IREE_HAL_EXECUTABLE_LOAD_FLAG_ALLOW_OPTIMIZATION,
@@ -112,31 +108,6 @@ static void hrx_executable_release_from_buffer(void* user_data,
   hrx_executable_release((hrx_executable_t)user_data);
 }
 
-static iree_status_t hrx_executable_select_target(
-    const iree_hal_device_spec_t* device_spec, iree_string_view_t target_family,
-    iree_string_view_t artifact_target_key,
-    iree_hal_physical_device_affinity_t physical_device_affinity,
-    iree_hal_executable_target_selection_result_t* out_result) {
-#ifdef HRX_HAS_IREE_AMD_GPU_DRIVER
-  if (iree_string_view_equal(target_family, IREE_SV("amdgpu")) &&
-      iree_string_view_equal(
-          iree_hal_device_spec_identity(device_spec)->driver_id,
-          IREE_SV("amd"))) {
-    return iree_hal_amd_gpu_device_spec_select_executable_target(
-        device_spec, artifact_target_key, physical_device_affinity, out_result);
-  }
-#endif  // HRX_HAS_IREE_AMD_GPU_DRIVER
-
-  const iree_hal_executable_target_selection_t selection = {
-      .family = target_family,
-      .target_key = artifact_target_key,
-      .physical_device_affinity = physical_device_affinity,
-  };
-  *out_result =
-      iree_hal_device_spec_select_executable_target(device_spec, &selection);
-  return iree_ok_status();
-}
-
 static bool hrx_executable_storage_reserve(iree_host_size_t count,
                                            iree_host_size_t element_size,
                                            iree_host_size_t alignment,
@@ -189,9 +160,7 @@ static iree_status_t hrx_executable_validate_load_options(
       HRX_EXECUTABLE_LOAD_FLAG_ALLOW_OPTIMIZATION |
       HRX_EXECUTABLE_LOAD_FLAG_ENABLE_DEBUGGING |
       HRX_EXECUTABLE_LOAD_FLAG_DISABLE_VERIFICATION;
-  if (!options || !options->target_family.data ||
-      options->target_family.size == 0 || !options->target_key.data ||
-      options->target_key.size == 0 || (options->flags & ~known_flags) != 0 ||
+  if (!options || (options->flags & ~known_flags) != 0 ||
       (options->constant_count != 0 && !options->constants)) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "invalid executable load options");
@@ -533,48 +502,31 @@ hrx_status_t hrx_queue_select_executable_target(
   }
 
   *out_info = (hrx_executable_target_info_t){
-      .family = hrx_executable_from_iree_string_view(result.target->family),
+      .target = (hrx_executable_target_t)result.target,
       .target_key =
           hrx_executable_from_iree_string_view(result.target->target_key),
-      .kind = result.target->kind,
-      .priority = result.target->priority,
   };
   return hrx_ok_status();
 }
 
 hrx_status_t hrx_executable_load_data(
-    hrx_queue_t queue, hrx_const_byte_span_t executable_data,
+    hrx_queue_t queue, hrx_executable_target_t target,
+    hrx_const_byte_span_t executable_data,
     const hrx_executable_load_options_t* options,
     hrx_executable_t* out_executable) {
   if (out_executable) {
     *out_executable = NULL;
   }
-  if (!queue || !out_executable || !executable_data.data ||
+  if (!queue || !target || !out_executable || !executable_data.data ||
       executable_data.data_length == 0) {
     return hrx_make_status(HRX_STATUS_INVALID_ARGUMENT,
-                           "queue, executable data, and output are required");
+                           "queue, target, executable data, and output are "
+                           "required");
   }
   HRX_RETURN_IF_IREE_ERROR(hrx_executable_validate_load_options(options));
 
   const iree_hal_queue_family_t* queue_family =
       iree_hal_queue_family(queue->hal_queue);
-  iree_hal_executable_target_selection_result_t selection_result;
-  HRX_RETURN_IF_IREE_ERROR(hrx_executable_select_target(
-      iree_hal_device_spec(queue->device->hal_device),
-      hrx_executable_to_iree_string_view(options->target_family),
-      hrx_executable_to_iree_string_view(options->target_key),
-      iree_hal_queue_family_spec(queue_family)->physical_device_affinity,
-      &selection_result));
-  if (selection_result.outcome ==
-      IREE_HAL_EXECUTABLE_TARGET_SELECTION_OUTCOME_NO_MATCH) {
-    return hrx_make_status(HRX_STATUS_INVALID_ARGUMENT,
-                           "executable target is not supported by the queue");
-  }
-  if (selection_result.outcome ==
-      IREE_HAL_EXECUTABLE_TARGET_SELECTION_OUTCOME_AMBIGUOUS) {
-    return hrx_make_status(HRX_STATUS_FAILED_PRECONDITION,
-                           "executable target is ambiguous for the queue");
-  }
 
   iree_hal_executable_load_params_t load_params;
   iree_hal_executable_load_params_initialize(&load_params);
@@ -586,71 +538,13 @@ hrx_status_t hrx_executable_load_data(
 
   iree_hal_executable_t* hal_executable = NULL;
   iree_status_t status = iree_hal_executable_load(
-      queue_family, selection_result.target, &load_params, &hal_executable);
+      queue_family, (const iree_hal_executable_target_t*)target, &load_params,
+      &hal_executable);
   if (iree_status_is_ok(status)) {
     status = hrx_executable_create_from_hal(queue->device, hal_executable,
                                             out_executable);
   }
   return hrx_status_from_iree(status);
-}
-
-hrx_status_t hrx_executable_load_file(
-    hrx_queue_t queue, const char* path,
-    const hrx_executable_load_options_t* options,
-    hrx_executable_t* out_executable) {
-  if (out_executable) {
-    *out_executable = NULL;
-  }
-  if (!queue || !path || !out_executable) {
-    return hrx_make_status(HRX_STATUS_INVALID_ARGUMENT,
-                           "queue, path, and output are required");
-  }
-  HRX_RETURN_IF_IREE_ERROR(hrx_executable_validate_load_options(options));
-
-  FILE* file = fopen(path, "rb");
-  if (!file) {
-    return hrx_make_status(HRX_STATUS_NOT_FOUND,
-                           "failed to open executable file");
-  }
-  if (fseek(file, 0, SEEK_END) != 0) {
-    fclose(file);
-    return hrx_make_status(HRX_STATUS_INTERNAL,
-                           "failed to seek executable file");
-  }
-  const long file_size = ftell(file);
-  if (file_size <= 0) {
-    fclose(file);
-    return hrx_make_status(HRX_STATUS_INVALID_ARGUMENT,
-                           "executable file is empty");
-  }
-  if (fseek(file, 0, SEEK_SET) != 0) {
-    fclose(file);
-    return hrx_make_status(HRX_STATUS_INTERNAL,
-                           "failed to rewind executable file");
-  }
-
-  void* file_data = NULL;
-  hrx_status_t status = hrx_host_allocator_malloc_uninitialized(
-      hrx_host_allocator_system(), (size_t)file_size, &file_data);
-  if (!hrx_status_is_ok(status)) {
-    fclose(file);
-    return status;
-  }
-  const size_t read_size = fread(file_data, 1, (size_t)file_size, file);
-  fclose(file);
-  if (read_size != (size_t)file_size) {
-    hrx_host_allocator_free(hrx_host_allocator_system(), file_data);
-    return hrx_make_status(HRX_STATUS_DATA_LOSS,
-                           "short read while loading executable file");
-  }
-
-  const hrx_const_byte_span_t data = {
-      .data = file_data,
-      .data_length = (size_t)file_size,
-  };
-  status = hrx_executable_load_data(queue, data, options, out_executable);
-  hrx_host_allocator_free(hrx_host_allocator_system(), file_data);
-  return status;
 }
 
 void hrx_executable_retain(hrx_executable_t executable) {

@@ -20,6 +20,7 @@ typedef struct hrx_semaphore_s* hrx_semaphore_t;
 typedef struct hrx_stream_s* hrx_stream_t;
 typedef struct hrx_fence_s* hrx_fence_t;
 typedef struct hrx_buffer_view_s* hrx_buffer_view_t;
+typedef const struct hrx_executable_target_s* hrx_executable_target_t;
 typedef struct hrx_executable_s* hrx_executable_t;
 typedef struct hrx_event_s* hrx_event_t;
 typedef struct hrx_graph_s* hrx_graph_t;
@@ -144,23 +145,15 @@ typedef uint32_t hrx_executable_target_kind_flags_t;
   (1u << HRX_EXECUTABLE_TARGET_KIND_COMPOSITE)
 
 typedef struct hrx_executable_target_info_t {
-  // Namespace owning the target key grammar.
-  hrx_string_view_t family;
+  // Opaque target borrowed from the queue's device for the device lifetime.
+  hrx_executable_target_t target;
   // Canonical family-owned target identity.
   hrx_string_view_t target_key;
-  // Concrete target kind.
-  hrx_executable_target_kind_t kind;
-  // Selection priority, where larger values are preferred.
-  uint32_t priority;
 } hrx_executable_target_info_t;
 
 typedef struct hrx_executable_load_options_t {
   // Optional loading behavior.
   hrx_executable_load_flags_t flags;
-  // Namespace owning |target_key|.
-  hrx_string_view_t target_family;
-  // Artifact target identity used for compatibility selection.
-  hrx_string_view_t target_key;
   // Number of executable-level specialization constants.
   size_t constant_count;
   // Compiler-defined specialization constants borrowed through the load call.
@@ -821,27 +814,26 @@ HRX_API hrx_status_t hrx_stream_flush_with_barrier(
 // Direct executables
 //
 // Load native executable packages and inspect export metadata for direct
-// dispatch. Loading is bound to the exact queue family supplied by the caller.
-// The runtime selects a compatible advertised device target using the
-// artifact's family-owned target key.
+// dispatch. Loading is bound to the exact queue family and device target
+// selected by the caller.
 //===----------------------------------------------------------------------===//
 
 // Selects the unique target of an accepted kind for |queue|'s physical-device
-// set. Returned strings are borrowed from the queue's device. No match returns
-// HRX_STATUS_NOT_FOUND and equal-ranked matches return
+// set. The target and key are borrowed from the queue's device. No match
+// returns HRX_STATUS_NOT_FOUND and equal-ranked matches return
 // HRX_STATUS_FAILED_PRECONDITION.
 HRX_API hrx_status_t hrx_queue_select_executable_target(
     hrx_queue_t queue, hrx_string_view_t family,
     hrx_executable_target_kind_flags_t kind_flags,
     hrx_executable_target_info_t* out_info);
 
-HRX_API hrx_status_t hrx_executable_load_data(
-    hrx_queue_t queue, hrx_const_byte_span_t executable_data,
-    const hrx_executable_load_options_t* options,
-    hrx_executable_t* out_executable);
-
+// Loads one executable for an exact target selected from |queue|'s device.
+// |target| must remain live through the call and must cover the queue family's
+// physical-device affinity. The executable data and options are captured before
+// return.
 HRX_API hrx_status_t
-hrx_executable_load_file(hrx_queue_t queue, const char* path,
+hrx_executable_load_data(hrx_queue_t queue, hrx_executable_target_t target,
+                         hrx_const_byte_span_t executable_data,
                          const hrx_executable_load_options_t* options,
                          hrx_executable_t* out_executable);
 

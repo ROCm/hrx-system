@@ -32,9 +32,6 @@ typedef struct iree_hal_streaming_fat_binary_elf_t {
   iree_const_byte_span_t data;
   // Bundle entry triple (empty for raw-ELF inputs). Borrowed.
   iree_string_view_t triple;
-  // NUL-terminated AMDGPU code-object target key derived from the ELF header.
-  char
-      code_object_target_key[IREE_HAL_STREAMING_FAT_BINARY_TARGET_KEY_CAPACITY];
 } iree_hal_streaming_fat_binary_elf_t;
 
 // Ranked fat-binary target candidate.

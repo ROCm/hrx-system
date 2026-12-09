@@ -2349,7 +2349,6 @@ TEST(KpackIntegration, HipkWrapperResolvesToElf) {
       iree_make_const_byte_span(&header, sizeof(header)),
       IREE_ARRAYSIZE(targets), targets, iree_allocator_system(), &extract));
   ASSERT_EQ(extract.match_count, 1u);
-  EXPECT_STREQ(extract.matches[0].code_object_target_key, "gfx1100");
   EXPECT_EQ(extract.matches[0].data.data_length, elf.size());
   iree_hal_streaming_fat_binary_extract_reset(&extract);
 }
@@ -2407,7 +2406,6 @@ TEST(KpackIntegration, HipkResolvesBundleCodeObject) {
       iree_make_const_byte_span(&header, sizeof(header)),
       IREE_ARRAYSIZE(targets), targets, iree_allocator_system(), &extract));
   ASSERT_EQ(extract.match_count, 1u);
-  EXPECT_STREQ(extract.matches[0].code_object_target_key, "gfx1100");
   EXPECT_EQ(extract.matches[0].data.data_length, elf.size());
   iree_hal_streaming_fat_binary_extract_reset(&extract);
 }

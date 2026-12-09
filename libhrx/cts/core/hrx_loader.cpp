@@ -236,7 +236,6 @@ void HrxLoader::load(const std::string& path) {
 
   LOAD(queue_select_executable_target);
   LOAD(executable_load_data);
-  LOAD(executable_load_file);
   LOAD(executable_retain);
   LOAD(executable_release);
   LOAD(executable_export_count);

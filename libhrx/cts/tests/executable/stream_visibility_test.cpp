@@ -52,22 +52,17 @@ class StreamVisibilityTest : public HrxTestFixture {
     const auto data = image->data_fn(IREE_SV("dependent_chain.bin"));
     hrx_queue_t queue = FindProvisionedQueue(
         device_, HRX_QUEUE_ROLE_DISPATCH | HRX_QUEUE_ROLE_TRANSFER);
+    hrx_executable_target_info_t target_info = {};
+    REQUIRE_OK(hrx().queue_select_executable_target(
+        queue, {.data = image->family, .size = std::strlen(image->family)},
+        HRX_EXECUTABLE_TARGET_KIND_FLAG_EXACT, &target_info));
     const hrx_executable_load_options_t load_options = {
         .flags = HRX_EXECUTABLE_LOAD_FLAG_ALLOW_OPTIMIZATION,
-        .target_family =
-            {
-                .data = image->family,
-                .size = std::strlen(image->family),
-            },
-        .target_key =
-            {
-                .data = image->target_key,
-                .size = std::strlen(image->target_key),
-            },
     };
     REQUIRE_OK(hrx().executable_load_data(
-        queue, {.data = data.data, .data_length = data.data_length},
-        &load_options, &executable_));
+        queue, target_info.target,
+        {.data = data.data, .data_length = data.data_length}, &load_options,
+        &executable_));
     REQUIRE_OK(hrx().executable_lookup_export_by_name(
         executable_, "dependent_chain", &ordinal_));
     REQUIRE_OK(hrx().stream_create(queue, 0, &streams_[0]));

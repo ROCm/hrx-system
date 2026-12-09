@@ -231,6 +231,44 @@ class ExecutableMetadataTest : public ::testing::Test {
   hrx_device_t device_ = nullptr;
 };
 
+TEST_F(ExecutableMetadataTest, SelectsBorrowedExecutableTarget) {
+  hrx_queue_t dispatch_queue = nullptr;
+  for (uint32_t family_ordinal = 0;
+       family_ordinal < hrx_device_queue_family_count(device_);
+       ++family_ordinal) {
+    hrx_queue_family_info_t family_info = {};
+    IREE_ASSERT_OK(hrx_status_to_iree(
+        hrx_device_query_queue_family(device_, family_ordinal, &family_info)));
+    if (family_info.provisioned_queue_count != 0 &&
+        (family_info.roles & HRX_QUEUE_ROLE_DISPATCH) != 0) {
+      dispatch_queue = hrx_device_get_queue(device_, family_ordinal, 0);
+      break;
+    }
+  }
+  ASSERT_NE(nullptr, dispatch_queue);
+
+  hrx_executable_target_info_t target_info = {};
+  IREE_ASSERT_OK(hrx_status_to_iree(hrx_queue_select_executable_target(
+      dispatch_queue, {.data = "cpu", .size = sizeof("cpu") - 1},
+      HRX_EXECUTABLE_TARGET_KIND_FLAG_EXACT, &target_info)));
+  EXPECT_NE(nullptr, target_info.target);
+  EXPECT_NE(nullptr, target_info.target_key.data);
+  EXPECT_NE(0u, target_info.target_key.size);
+
+  const uint8_t invalid_executable_data = 0;
+  const hrx_executable_load_options_t load_options = {
+      .flags = HRX_EXECUTABLE_LOAD_FLAG_NONE,
+  };
+  hrx_executable_t executable = nullptr;
+  iree_status_t status = hrx_status_to_iree(hrx_executable_load_data(
+      dispatch_queue, /*target=*/nullptr,
+      {.data = &invalid_executable_data, .data_length = 1}, &load_options,
+      &executable));
+  EXPECT_EQ(IREE_STATUS_INVALID_ARGUMENT, iree_status_code(status));
+  iree_status_ignore(status);
+  EXPECT_EQ(nullptr, executable);
+}
+
 TEST_F(ExecutableMetadataTest, SnapshotsSourceAndNativeLayoutsExactlyOnce) {
   executable_.AddFunction("empty", /*constant_byte_length=*/0,
                           /*binding_count=*/0, {});

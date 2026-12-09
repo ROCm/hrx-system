@@ -151,17 +151,15 @@ class HrxRuntime {
              " bytes=" + std::to_string(words_per_node_ * sizeof(uint32_t));
     const auto image = hrx_cts::FindAmdgpuExecutableTestImage(architecture);
     Require(image.file != nullptr, "no configured HSACO for selected GPU");
+    hrx_executable_target_info_t target_info = {};
+    Check(api_.queue_select_executable_target(
+        dispatch_queue_, {.data = "amdgpu", .size = sizeof("amdgpu") - 1},
+        HRX_EXECUTABLE_TARGET_KIND_FLAG_EXACT, &target_info));
     const hrx_executable_load_options_t load_options = {
         .flags = HRX_EXECUTABLE_LOAD_FLAG_ALLOW_OPTIMIZATION,
-        .target_family = {.data = "amdgpu", .size = sizeof("amdgpu") - 1},
-        .target_key =
-            {
-                .data = image.target_key.data(),
-                .size = image.target_key.size(),
-            },
     };
     Check(api_.executable_load_data(
-        dispatch_queue_,
+        dispatch_queue_, target_info.target,
         {.data = image.file->data, .data_length = image.file->size},
         &load_options, &module_));
     Check(api_.executable_lookup_export_by_name(module_, "hrx_store_output",

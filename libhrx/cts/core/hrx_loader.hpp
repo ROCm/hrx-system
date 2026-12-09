@@ -206,7 +206,6 @@ class HrxLoader {
   // Direct executables.
   decltype(&hrx_queue_select_executable_target) queue_select_executable_target;
   decltype(&hrx_executable_load_data) executable_load_data;
-  decltype(&hrx_executable_load_file) executable_load_file;
   decltype(&hrx_executable_retain) executable_retain;
   decltype(&hrx_executable_release) executable_release;
   decltype(&hrx_executable_export_count) executable_export_count;
