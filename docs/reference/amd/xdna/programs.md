@@ -221,6 +221,20 @@ core pointer and DMA offset work on every tile in the example.
 [Core-local addressing][aie4-local] [Core memory sizes][aie4-core]
 [Program memory offset][aie4-program-offset]
 
+In column 2 the memory tile starts at `0x04100000`. SRAM byte zero is
+at array address `0x04200000`. Both the tile base and the SRAM offset
+set bit 20, so the address calculation requires addition. A contiguous
+write to that SRAM can cross an address-row boundary within the tile.
+Storage placement and bank occupancy count from byte zero.
+
+Memory-tile DMA selects a window by the displacement from the DMA
+engine's column to the column that owns the SRAM. With 3 MiB per tile
+the window starts at `(32 + 3 * (owner - accessor)) MiB`. The DMA engine
+in column 2 reads and writes its own SRAM starting at `0x02000000`. The
+engine in column 1 sees the same bytes starting at `0x02300000`. The
+owner must be within the assigned partition and reachable by the selected
+channel. [Memory-tile windows][aie4-windows]
+
 ### One copy of the worker in the image
 
 Place the worker bytes after the twelve controller DMA descriptors that
@@ -342,6 +356,7 @@ which resources remain owned around it.
 [aie4-model]: https://github.com/Xilinx/mlir-aie/blob/0b57a9b5050108637e3e94e7b239968707ae26ab/include/aie/Dialect/AIE/IR/AIETargetModel.h#L1534-L1767
 [aie4-local]: https://github.com/Xilinx/mlir-aie/blob/0b57a9b5050108637e3e94e7b239968707ae26ab/include/aie/Dialect/AIE/IR/AIETargetModel.h#L1573-L1602
 [aie4-addresses]: https://github.com/Xilinx/mlir-aie/blob/0b57a9b5050108637e3e94e7b239968707ae26ab/lib/Dialect/AIE/IR/AIETargetModel.cpp#L1953-L1987
+[aie4-windows]: https://github.com/Xilinx/mlir-aie/blob/0b57a9b5050108637e3e94e7b239968707ae26ab/lib/Dialect/AIE/IR/AIETargetModel.cpp#L2353-L2392
 [aie4-switch]: https://github.com/Xilinx/aie-codegen/blob/3be6b59c8d89b9b82cf3289f4097dfdcd1a43edf/src/stream_switch/xaie_ss_aie4.c#L170-L212
 [aie4-core]: https://github.com/Xilinx/aie-codegen/blob/3be6b59c8d89b9b82cf3289f4097dfdcd1a43edf/src/global/xaie4gbl_reginit.c#L3926-L3934
 [aie4-program-offset]: https://github.com/Xilinx/aie-regdb/blob/3faba137f02db4dd3f64331e3a74a9b5584df8b7/globalparams/xaie4gbl_params.h#L24114

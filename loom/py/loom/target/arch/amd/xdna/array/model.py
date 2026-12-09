@@ -99,13 +99,15 @@ class AddressWindow:
 class TileMemoryFacts:
     """Allocation geometry and load apertures for one tile kind."""
 
-    local_base: int
+    # Byte offsets for configuration commands are relative to the tile.
+    data_configuration_offset: int
     local_capacity: int
+    # Address of SRAM byte zero seen by the core or memory-tile DMA.
     local_load_base: int
     bank_count: int
     program_base: int
     program_capacity: int
-    program_load_base: int
+    program_configuration_offset: int
     load_windows: tuple[AddressWindow, ...]
 
 
@@ -146,6 +148,8 @@ class TileFacts:
     kind: TileKind
     first_row: int
     row_count: int
+    # Consecutive configuration address rows occupied by each physical tile.
+    address_row_span: int
     memory: TileMemoryFacts
     lock_count: int
     lock_value_minimum: int
@@ -237,6 +241,8 @@ class ArrayFamily:
     row_count: int
     column_shift: int
     row_shift: int
+    # Width of a compute core's data pointer, independent of the array bus.
+    core_data_address_bits: int
     address_generation_granularity_bits: int
     tiles: tuple[TileFacts, ...]
     events: tuple[EventModuleFacts, ...]
@@ -261,26 +267,41 @@ def tile_resource_totals(family: ArrayFamily, tile: TileFacts) -> TileResourceTo
     )
 
 
-def _validate_tile_memory(tile: TileFacts, row_shift: int) -> None:
+def tile_address_rows(family: ArrayFamily) -> tuple[tuple[int, range], ...]:
+    """Returns the tile index and address rows for each admitted physical row."""
+    rows = []
+    start = 0
+    for tile_index, tile in sorted(
+        enumerate(family.tiles), key=lambda item: item[1].first_row
+    ):
+        for _ in range(tile.row_count):
+            end = start + tile.address_row_span
+            rows.append((tile_index, range(start, end)))
+            start = end
+    return tuple(rows)
+
+
+def _validate_tile_memory(tile: TileFacts, family: ArrayFamily) -> None:
     memory = tile.memory
+    aperture = tile.address_row_span << family.row_shift
     if (
-        memory.local_base < 0
+        memory.data_configuration_offset < 0
         or memory.local_capacity < 0
         or memory.local_load_base < 0
         or memory.bank_count < 0
     ):
         raise ValueError(f"{tile.kind.value}: invalid local-memory geometry")
     if (
-        memory.local_base > _UINT32_MAXIMUM
+        memory.data_configuration_offset > _UINT32_MAXIMUM
         or memory.local_capacity > _UINT32_MAXIMUM
         or memory.local_load_base > _UINT32_MAXIMUM
-        or memory.local_base + memory.local_capacity > 1 << 32
         or memory.local_load_base + memory.local_capacity > 1 << 32
-        or memory.local_load_base + memory.local_capacity > 1 << row_shift
         or memory.bank_count > _UINT8_MAXIMUM
         or len(memory.load_windows) > _UINT8_MAXIMUM
     ):
         raise ValueError(f"{tile.kind.value}: local-memory native carrier overflows")
+    if memory.data_configuration_offset + memory.local_capacity > aperture:
+        raise ValueError(f"{tile.kind.value}: data SRAM exceeds configuration aperture")
     if memory.local_capacity == 0 and memory.bank_count != 0:
         raise ValueError(f"{tile.kind.value}: empty local memory declares banks")
     if memory.local_capacity and (
@@ -290,17 +311,27 @@ def _validate_tile_memory(tile: TileFacts, row_shift: int) -> None:
     if (
         memory.program_base < 0
         or memory.program_capacity < 0
-        or memory.program_load_base < 0
+        or memory.program_configuration_offset < 0
         or memory.program_base > _UINT32_MAXIMUM
         or memory.program_capacity > _UINT32_MAXIMUM
-        or memory.program_load_base > _UINT32_MAXIMUM
+        or memory.program_configuration_offset > _UINT32_MAXIMUM
         or memory.program_base + memory.program_capacity > 1 << 32
-        or memory.program_load_base + memory.program_capacity > 1 << 32
-        or memory.program_load_base + memory.program_capacity > 1 << row_shift
+        or memory.program_configuration_offset + memory.program_capacity > aperture
     ):
         raise ValueError(f"{tile.kind.value}: invalid program-memory geometry")
     if tile.kind is not TileKind.COMPUTE and memory.program_capacity != 0:
         raise ValueError(f"{tile.kind.value}: non-compute tile has program memory")
+    if (
+        memory.local_capacity
+        and memory.program_capacity
+        and (
+            memory.data_configuration_offset
+            < memory.program_configuration_offset + memory.program_capacity
+            and memory.program_configuration_offset
+            < memory.data_configuration_offset + memory.local_capacity
+        )
+    ):
+        raise ValueError(f"{tile.kind.value}: data and program apertures overlap")
     names = [window.name for window in memory.load_windows]
     if len(names) != len(set(names)):
         raise ValueError(f"{tile.kind.value}: duplicate load-window name")
@@ -348,6 +379,14 @@ def _validate_tile_memory(tile: TileFacts, row_shift: int) -> None:
         end = window.base + window.capacity
         if end > 1 << 32:
             raise ValueError(f"{tile.kind.value}.{window.name}: address overflow")
+        if tile.kind is TileKind.COMPUTE and end > 1 << family.core_data_address_bits:
+            raise ValueError(
+                f"{tile.kind.value}.{window.name}: exceeds core data address space"
+            )
+        if tile.kind is TileKind.MEMORY and tile.dma and end > tile.dma.address_maximum:
+            raise ValueError(
+                f"{tile.kind.value}.{window.name}: exceeds DMA address space"
+            )
         for other in memory.load_windows[index + 1 :]:
             other_end = other.base + other.capacity
             if window.base < other_end and other.base < end:
@@ -583,16 +622,18 @@ def _validate_registers(family: ArrayFamily) -> None:
     pattern_keys = [pattern.key for pattern in family.registers]
     if len(pattern_keys) != len(set(pattern_keys)):
         raise ValueError("duplicate register-pattern key")
-    available_modules = {
-        module for tile in family.tiles for module in tile.register_modules
-    }
+    apertures: dict[RegisterModule, int] = {}
+    for tile in family.tiles:
+        aperture = tile.address_row_span << family.row_shift
+        for module in tile.register_modules:
+            apertures[module] = min(aperture, apertures.get(module, aperture))
     occupied_offsets: dict[RegisterModule, dict[int, str]] = {
-        module: {} for module in available_modules
+        module: {} for module in apertures
     }
     field_keys: set[str] = set()
     required_provenance = Provenance.AIE_RT | Provenance.REGISTER_DATABASE
     for pattern in family.registers:
-        if not pattern.key or pattern.module not in available_modules:
+        if not pattern.key or pattern.module not in apertures:
             raise ValueError(f"{pattern.key!r}: unavailable register module")
         if pattern.base_offset < 0 or pattern.base_offset % 4:
             raise ValueError(f"{pattern.key}: invalid register base offset")
@@ -609,7 +650,7 @@ def _validate_registers(family: ArrayFamily) -> None:
         offsets = _register_offsets(pattern)
         if len(offsets) != len(set(offsets)) or max(offsets) > 0xFFFFFFFF - 3:
             raise ValueError(f"{pattern.key}: register offsets collide or overflow")
-        if max(offsets) + 4 > 1 << family.row_shift:
+        if max(offsets) + 4 > apertures[pattern.module]:
             raise ValueError(f"{pattern.key}: register offset exceeds tile aperture")
         module_offsets = occupied_offsets[pattern.module]
         for offset in offsets:
@@ -787,8 +828,10 @@ def validate_array_family(family: ArrayFamily) -> None:
         or int(family.provenance) > _UINT32_MAXIMUM
     ):
         raise ValueError(f"{family.key}: array native carrier overflows")
-    if not 0 < family.row_shift < family.column_shift < 64:
+    if not 0 < family.row_shift < family.column_shift < 32:
         raise ValueError(f"{family.key}: invalid tile address shifts")
+    if not 0 < family.core_data_address_bits <= 32:
+        raise ValueError(f"{family.key}: invalid core data address width")
     if family.address_generation_granularity_bits <= 0:
         raise ValueError(f"{family.key}: invalid address-generation granularity")
     tile_kinds = [tile.kind for tile in family.tiles]
@@ -804,6 +847,8 @@ def validate_array_family(family: ArrayFamily) -> None:
             or tile.row_count > _UINT8_MAXIMUM
         ):
             raise ValueError(f"{tile.kind.value}: invalid tile rows")
+        if tile.address_row_span <= 0:
+            raise ValueError(f"{tile.kind.value}: empty configuration aperture")
         rows = set(range(tile.first_row, tile.first_row + tile.row_count))
         if max(rows) >= family.row_count or covered_rows & rows:
             raise ValueError(f"{tile.kind.value}: tile rows overlap or overflow")
@@ -825,9 +870,9 @@ def validate_array_family(family: ArrayFamily) -> None:
             or not 0 < tile.packet_master_select_count <= 4
         ):
             raise ValueError(f"{tile.kind.value}: invalid packet-switch resources")
-        _validate_tile_memory(tile, family.row_shift)
-        _validate_load_window_resources(family, tile)
         _validate_dma(tile)
+        _validate_tile_memory(tile, family)
+        _validate_load_window_resources(family, tile)
     if covered_rows != set(range(family.row_count)):
         raise ValueError(f"{family.key}: tile rows do not cover the array")
     resource_totals = tuple(tile_resource_totals(family, tile) for tile in family.tiles)
@@ -869,6 +914,14 @@ def validate_array_family(family: ArrayFamily) -> None:
         )
     ):
         raise ValueError(f"{family.key}: physical-plan carrier overflows")
+    address_rows = sum(tile.row_count * tile.address_row_span for tile in family.tiles)
+    if address_rows > 1 << (family.column_shift - family.row_shift):
+        raise ValueError(f"{family.key}: tile apertures overlap the next column")
+    if (
+        address_rows - 1 > _UINT8_MAXIMUM
+        or family.column_count << family.column_shift > 1 << 32
+    ):
+        raise ValueError(f"{family.key}: configuration address overflows")
     event_modules = [event.module for event in family.events]
     if not set(event_modules).issubset(modules) or len(event_modules) != len(
         set(event_modules)

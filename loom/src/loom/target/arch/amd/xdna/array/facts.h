@@ -101,18 +101,18 @@ typedef struct loom_xdna_address_window_t {
 
 // Allocation geometry and load apertures for one tile kind.
 typedef struct loom_xdna_tile_memory_facts_t {
-  // First address in the tile's local allocation space.
-  uint32_t local_base;
-  // Addressable bytes in the tile's local allocation space.
+  // Tile-relative configuration offset of byte zero of data SRAM.
+  uint32_t data_configuration_offset;
+  // Allocatable bytes in data SRAM.
   uint32_t local_capacity;
-  // Tile-relative base used to load the tile's own local allocation space.
+  // Address of data SRAM byte zero seen by the core or memory-tile DMA.
   uint32_t local_load_base;
-  // Core startup address in program memory.
+  // Core address of program memory byte zero.
   uint32_t program_base;
   // Addressable program-memory bytes.
   uint32_t program_capacity;
-  // Tile-relative host aperture used to initialize program memory.
-  uint32_t program_load_base;
+  // Tile-relative configuration offset of byte zero of program memory.
+  uint32_t program_configuration_offset;
   // First load-window row in the owning array family.
   uint16_t window_start;
   // Number of load-window rows.
@@ -250,6 +250,14 @@ typedef struct loom_xdna_stream_port_range_t {
   uint16_t connection_offset;
 } loom_xdna_stream_port_range_t;
 
+// One physical row of tiles, indexed by the row in an array coordinate.
+typedef struct loom_xdna_tile_row_t {
+  // Index of this row's resource description in the family's tiles.
+  uint8_t tile_index;
+  // First configuration address row occupied by one tile in this row.
+  uint8_t first_address_row;
+} loom_xdna_tile_row_t;
+
 // Complete materialized physical-array facts shared by device profiles.
 typedef struct loom_xdna_array_family_t {
   // Stable semantic family key.
@@ -262,6 +270,8 @@ typedef struct loom_xdna_array_family_t {
   uint16_t column_count;
   // Physical row count.
   uint16_t row_count;
+  // Configuration address rows occupied by one column.
+  uint16_t address_row_count;
   // Column shift in absolute register addresses.
   uint8_t column_shift;
   // Row shift in absolute register addresses.
@@ -270,6 +280,10 @@ typedef struct loom_xdna_array_family_t {
   uint8_t address_generation_granularity_bits;
   // Independent sources supporting the family.
   loom_xdna_provenance_bits_t provenance_bits;
+  // Maps each physical row to its tile kind and configuration aperture.
+  const loom_xdna_tile_row_t* rows;
+  // Last address row of the same tile, indexed by configuration address row.
+  const uint8_t* last_address_rows;
   // Flattened load-aperture rows.
   const loom_xdna_address_window_t* address_windows;
   // Number of load-aperture rows.
@@ -301,11 +315,17 @@ typedef struct loom_xdna_array_family_t {
 static inline uint64_t loom_xdna_array_tile_address(
     const loom_xdna_array_family_t* family,
     loom_xdna_tile_coordinate_t coordinate, uint32_t byte_offset) {
-  const uint64_t origin =
-      ((uint64_t)coordinate.column << family->column_shift) |
-      ((uint64_t)coordinate.row << family->row_shift);
-  return origin + byte_offset;
+  const uint64_t row = family->rows[coordinate.row].first_address_row;
+  return ((uint64_t)coordinate.column << family->column_shift) +
+         (row << family->row_shift) + byte_offset;
 }
+
+// Number of bytes from |address| to the end of its configuration aperture.
+// Zero denotes an unoccupied address row or a column outside the partition.
+// The aperture may span several address rows and include reserved addresses.
+uint64_t loom_xdna_array_tile_address_extent(
+    const loom_xdna_array_family_t* family, uint16_t column_count,
+    uint32_t address);
 
 // Returns the number of coordinates in the family's dense physical tile
 // table. Array dimensions are uint16_t, so their product fits host size on

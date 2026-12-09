@@ -549,19 +549,14 @@ TEST_F(XdnaProductTest, StreamedEntryPreservesOtherSectionAndWorkerLoads) {
             iree_unaligned_load_le_u32(source));
   EXPECT_EQ(iree_unaligned_load_le_u32(commands.data() + third + 16),
             iree_unaligned_load_le_u32(table));
-  const auto* family =
-      loom_xdna_device_profile_array_family(product.device_profile);
-  const uint32_t first_row = static_cast<uint32_t>(tiles[0].coordinate.row)
-                             << family->row_shift;
-  const uint32_t second_row = static_cast<uint32_t>(tiles[1].coordinate.row)
-                              << family->row_shift;
-  const auto* facts = loom_xdna_array_tile_facts(family, tiles[0].coordinate);
+  // Worker (0, 2) streams its code. Its data and both sections on
+  // worker (0, 3) still need the original AIE2P array destinations.
   EXPECT_EQ(iree_unaligned_load_le_u32(commands.data() + first + 8),
-            first_row | facts->memory.local_base);
+            0x00200000u);
   EXPECT_EQ(iree_unaligned_load_le_u32(commands.data() + second + 8),
-            second_row | facts->memory.program_load_base);
+            0x00320000u);
   EXPECT_EQ(iree_unaligned_load_le_u32(commands.data() + third + 8),
-            second_row | facts->memory.local_base);
+            0x00300000u);
   EXPECT_EQ(tables->relocations[0].byte_offset, third + 20 + 16 + 4);
 }
 
@@ -626,18 +621,6 @@ TEST_F(XdnaProductTest, LoadsInitializedTileSectionsBeforeActivation) {
   const loom_xdna_device_profile_t* profile =
       loom_xdna_device_profile_lookup(IREE_SV("amd.xdna.strix_halo.17f0_11"));
   ASSERT_NE(profile, nullptr);
-  const loom_xdna_array_family_t* family =
-      loom_xdna_device_profile_array_family(profile);
-  ASSERT_NE(family, nullptr);
-
-  uint32_t program_load_base = 0;
-  for (uint8_t i = 0; i < family->tile_count; ++i) {
-    if (family->tiles[i].kind == LOOM_XDNA_TILE_KIND_COMPUTE) {
-      program_load_base = family->tiles[i].memory.program_load_base;
-    }
-  }
-  ASSERT_NE(program_load_base, 0u);
-
   constexpr loom_xdna_tile_coordinate_t kCoordinate = {1, 2};
   constexpr uint32_t kDataOwnerOffset = 0x4020;
   const std::array<uint8_t, 6> code = {
@@ -831,13 +814,10 @@ TEST_F(XdnaProductTest, LoadsInitializedTileSectionsBeforeActivation) {
   EXPECT_EQ(load_offsets[4], 64u);
   EXPECT_EQ(iree_unaligned_load_le_u32(transaction.data() + 8), 5u);
 
-  const uint32_t coordinate_address =
-      ((uint32_t)kCoordinate.column << family->column_shift) |
-      ((uint32_t)kCoordinate.row << family->row_shift);
+  // Column 1, row 2. Program and data occupy distinct apertures.
   const uint8_t* code_load = transaction.data() + 16;
   EXPECT_EQ(code_load[0], 1u);
-  EXPECT_EQ(iree_unaligned_load_le_u32(code_load + 8),
-            coordinate_address | program_load_base);
+  EXPECT_EQ(iree_unaligned_load_le_u32(code_load + 8), 0x02220000u);
   EXPECT_EQ(iree_unaligned_load_le_u32(code_load + 12), 24u);
   EXPECT_EQ(0, std::memcmp(transaction.data() + 32, code.data(), code.size()));
   EXPECT_EQ(transaction[38], 0u);
@@ -845,8 +825,7 @@ TEST_F(XdnaProductTest, LoadsInitializedTileSectionsBeforeActivation) {
 
   const uint8_t* data_load = transaction.data() + 40;
   EXPECT_EQ(data_load[0], 1u);
-  EXPECT_EQ(iree_unaligned_load_le_u32(data_load + 8),
-            coordinate_address | kDataOwnerOffset);
+  EXPECT_EQ(iree_unaligned_load_le_u32(data_load + 8), 0x02204020u);
   EXPECT_EQ(iree_unaligned_load_le_u32(data_load + 12), 24u);
   EXPECT_EQ(0,
             std::memcmp(transaction.data() + 56, table.data(), table.size()));

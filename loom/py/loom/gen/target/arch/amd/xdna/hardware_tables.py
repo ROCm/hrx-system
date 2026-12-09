@@ -26,6 +26,7 @@ from loom.target.arch.amd.xdna.array.model import (
     StreamPort,
     TileKind,
     maximum_encoded_dma_transfer_length,
+    tile_address_rows,
     tile_resource_totals,
     validate_array_family,
 )
@@ -93,6 +94,9 @@ def emit_array_facts() -> str:
     family = NPU2_ARRAY_FAMILY
     validate_array_family(family)
 
+    rows = tile_address_rows(family)
+    row_lines = [f"    {{.tile_index = {index}, .first_address_row = {span.start}}}," for index, span in rows]
+    last_rows = [str(span.stop - 1) for _, span in rows for _ in span]
     window_lines: list[str] = []
     tile_lines: list[str] = []
     for tile in family.tiles:
@@ -138,12 +142,12 @@ def emit_array_facts() -> str:
                 f"            .dma_buffer_descriptor_count = {resource_totals.dma_buffer_descriptor_count},",
                 "        },",
                 "        .memory = {",
-                f"            .local_base = UINT32_C(0x{tile.memory.local_base:08x}),",
+                f"            .data_configuration_offset = UINT32_C(0x{tile.memory.data_configuration_offset:08x}),",
                 f"            .local_capacity = UINT32_C(0x{tile.memory.local_capacity:08x}),",
                 f"            .local_load_base = UINT32_C(0x{tile.memory.local_load_base:08x}),",
                 f"            .program_base = UINT32_C(0x{tile.memory.program_base:08x}),",
                 f"            .program_capacity = UINT32_C(0x{tile.memory.program_capacity:08x}),",
-                f"            .program_load_base = UINT32_C(0x{tile.memory.program_load_base:08x}),",
+                f"            .program_configuration_offset = UINT32_C(0x{tile.memory.program_configuration_offset:08x}),",
                 f"            .window_start = {window_start},",
                 f"            .window_count = {len(tile.memory.load_windows)},",
                 f"            .bank_count = {tile.memory.bank_count},",
@@ -191,6 +195,14 @@ def emit_array_facts() -> str:
         )
     lines = [
         *_header(),
+        "static const loom_xdna_tile_row_t kLoomXdnaNpu2Rows[] = {",
+        *row_lines,
+        "};",
+        "",
+        "static const uint8_t kLoomXdnaNpu2LastAddressRows[] = {",
+        f"    {', '.join(last_rows)},",
+        "};",
+        "",
         "static const loom_xdna_address_window_t kLoomXdnaNpu2AddressWindows[] = {",
         *window_lines,
         "};",
@@ -217,10 +229,13 @@ def emit_array_facts() -> str:
         "    .architecture = LOOM_XDNA_ARCHITECTURE_AIE2P,",
         f"    .column_count = {family.column_count},",
         f"    .row_count = {family.row_count},",
+        f"    .address_row_count = {len(last_rows)},",
         f"    .column_shift = {family.column_shift},",
         f"    .row_shift = {family.row_shift},",
         f"    .address_generation_granularity_bits = {family.address_generation_granularity_bits},",
         f"    .provenance_bits = UINT32_C(0x{int(family.provenance):08x}),",
+        "    .rows = kLoomXdnaNpu2Rows,",
+        "    .last_address_rows = kLoomXdnaNpu2LastAddressRows,",
         "    .address_windows = kLoomXdnaNpu2AddressWindows,",
         f"    .address_window_count = {len(window_lines)},",
         "    .tiles = kLoomXdnaNpu2TileFacts,",

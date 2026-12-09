@@ -574,7 +574,7 @@ static iree_status_t loom_aie2p_native_config_bindings(
             config,
             loom_xdna_array_tile_address(
                 context->family, worker->tile->coordinate,
-                worker->tile->facts->memory.local_base +
+                worker->tile->facts->memory.data_configuration_offset +
                     relocation->storage_offset),
             &operands[0]));
         IREE_RETURN_IF_ERROR(loom_low_build_resolved_descriptor_op(

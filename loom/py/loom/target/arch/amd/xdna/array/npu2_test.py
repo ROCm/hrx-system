@@ -18,6 +18,7 @@ from loom.target.arch.amd.xdna.array.model import (
     StreamPort,
     TileKind,
     maximum_encoded_dma_transfer_length,
+    tile_address_rows,
     tile_resource_totals,
     validate_array_family,
 )
@@ -139,7 +140,7 @@ def test_npu2_memory_distinguishes_local_storage_from_load_apertures() -> None:
     )
 
     assert (
-        compute.memory.local_base,
+        compute.memory.data_configuration_offset,
         compute.memory.local_capacity,
         compute.memory.local_load_base,
     ) == (0, 64 * 1024, 0x70000)
@@ -208,10 +209,12 @@ def test_validator_requires_canonical_self_load_base() -> None:
         )
 
 
-def test_validator_rejects_self_load_range_outside_tile_address() -> None:
+def test_validator_rejects_self_load_range_outside_core_address_space() -> None:
     compute = NPU2_ARRAY_FAMILY.tiles[-1]
     *other_windows, self_window = compute.memory.load_windows
-    overflowing_base = (1 << NPU2_ARRAY_FAMILY.row_shift) - 64 * 1024 + 1
+    overflowing_base = (
+        (1 << NPU2_ARRAY_FAMILY.core_data_address_bits) - self_window.capacity + 1
+    )
     invalid_compute = replace(
         compute,
         memory=replace(
@@ -221,13 +224,89 @@ def test_validator_rejects_self_load_range_outside_tile_address() -> None:
         ),
     )
 
-    with pytest.raises(ValueError, match="local-memory native carrier overflows"):
+    with pytest.raises(ValueError, match="exceeds core data address space"):
         validate_array_family(
             replace(
                 NPU2_ARRAY_FAMILY,
                 tiles=(*NPU2_ARRAY_FAMILY.tiles[:-1], invalid_compute),
             )
         )
+
+
+def test_address_rows_follow_placement_and_tile_span() -> None:
+    shim, memory, compute = NPU2_ARRAY_FAMILY.tiles
+    # Two memory rows in a deliberately reordered resource table. A memory
+    # tile's SRAM and registers share one five-row configuration aperture.
+    memory = replace(
+        memory,
+        row_count=2,
+        address_row_span=5,
+        memory=replace(memory.memory, data_configuration_offset=1 << 20),
+    )
+    compute = replace(compute, first_row=3)
+    family = replace(NPU2_ARRAY_FAMILY, row_count=7, tiles=(compute, shim, memory))
+    validate_array_family(family)
+    assert tile_address_rows(family) == (
+        (1, range(1)),
+        (2, range(1, 6)),
+        (2, range(6, 11)),
+        (0, range(11, 12)),
+        (0, range(12, 13)),
+        (0, range(13, 14)),
+        (0, range(14, 15)),
+    )
+
+
+def test_validator_bounds_configuration_and_dma_independently() -> None:
+    shim, memory, compute = NPU2_ARRAY_FAMILY.tiles
+    dma = memory.dma
+    assert dma is not None
+    # Swap the local and east DMA windows. Local data now lies entirely
+    # outside the configuration address range when addressed by DMA.
+    west, own, east = memory.memory.load_windows
+    shifted = replace(
+        memory.memory,
+        local_load_base=east.base,
+        load_windows=(west, replace(own, base=east.base), replace(east, base=own.base)),
+    )
+    memory = replace(memory, memory=shifted)
+    family = replace(NPU2_ARRAY_FAMILY, tiles=(shim, memory, compute))
+    validate_array_family(family)
+
+    narrow = replace(dma, address_maximum=dma.address_maximum - 4)
+    invalid = replace(memory, dma=narrow)
+    with pytest.raises(ValueError, match="exceeds DMA address space"):
+        validate_array_family(replace(family, tiles=(shim, invalid, compute)))
+
+    last_base = (1 << family.row_shift) - shifted.local_capacity
+    data = replace(shifted, data_configuration_offset=last_base + 4)
+    invalid = replace(memory, memory=data)
+    with pytest.raises(ValueError, match="data SRAM exceeds configuration aperture"):
+        validate_array_family(replace(family, tiles=(shim, invalid, compute)))
+
+    data = replace(
+        compute.memory, program_configuration_offset=compute.memory.local_capacity - 4
+    )
+    invalid = replace(compute, memory=data)
+    with pytest.raises(ValueError, match="data and program apertures overlap"):
+        validate_array_family(replace(family, tiles=(shim, memory, invalid)))
+
+
+def test_validator_bounds_the_partition_address_space() -> None:
+    shim, memory, compute = NPU2_ARRAY_FAMILY.tiles
+    for span, reason in (
+        (0, "empty configuration aperture"),
+        (28, "overlap the next column"),
+    ):
+        with pytest.raises(ValueError, match=reason):
+            validate_array_family(
+                replace(
+                    NPU2_ARRAY_FAMILY,
+                    tiles=(shim, replace(memory, address_row_span=span), compute),
+                )
+            )
+    with pytest.raises(ValueError, match="configuration address overflows"):
+        validate_array_family(replace(NPU2_ARRAY_FAMILY, column_shift=30))
 
 
 def test_validator_rejects_load_window_displacement_outside_native_carrier() -> None:

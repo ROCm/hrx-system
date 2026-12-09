@@ -883,20 +883,22 @@ NPU2_ARRAY_FAMILY = ArrayFamily(
     row_count=6,
     column_shift=25,
     row_shift=20,
+    core_data_address_bits=20,
     address_generation_granularity_bits=32,
     tiles=(
         TileFacts(
             kind=TileKind.SHIM_NOC,
             first_row=0,
             row_count=1,
+            address_row_span=1,
             memory=TileMemoryFacts(
-                local_base=0,
+                data_configuration_offset=0,
                 local_capacity=0,
                 local_load_base=0,
                 bank_count=0,
                 program_base=0,
                 program_capacity=0,
-                program_load_base=0,
+                program_configuration_offset=0,
                 load_windows=(),
             ),
             lock_count=16,
@@ -936,14 +938,15 @@ NPU2_ARRAY_FAMILY = ArrayFamily(
             kind=TileKind.MEMORY,
             first_row=1,
             row_count=1,
+            address_row_span=1,
             memory=TileMemoryFacts(
-                local_base=0,
+                data_configuration_offset=0,
                 local_capacity=512 * 1024,
                 local_load_base=0x80000,
                 bank_count=8,
                 program_base=0,
                 program_capacity=0,
-                program_load_base=0,
+                program_configuration_offset=0,
                 load_windows=(
                     AddressWindow(
                         "west", 0x00000, 512 * 1024, 0, -1, 0, TileKind.MEMORY
@@ -994,14 +997,15 @@ NPU2_ARRAY_FAMILY = ArrayFamily(
             kind=TileKind.COMPUTE,
             first_row=2,
             row_count=4,
+            address_row_span=1,
             memory=TileMemoryFacts(
-                local_base=0,
+                data_configuration_offset=0,
                 local_capacity=64 * 1024,
                 local_load_base=0x70000,
                 bank_count=4,
                 program_base=0,
                 program_capacity=16 * 1024,
-                program_load_base=0x20000,
+                program_configuration_offset=0x20000,
                 load_windows=(
                     AddressWindow(
                         "south", 0x40000, 64 * 1024, 0, 0, -1, TileKind.COMPUTE

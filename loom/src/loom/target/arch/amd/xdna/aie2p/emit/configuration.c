@@ -411,15 +411,11 @@ static iree_status_t loom_aie2p_configuration_link(
 static iree_status_t loom_aie2p_configuration_check_address(
     loom_aie2p_configuration_plan_t* emitter, const loom_op_t* op,
     uint32_t address, iree_host_size_t word_count) {
-  const loom_xdna_array_family_t* family = emitter->family;
-  const uint64_t aperture = UINT64_C(1) << family->row_shift;
-  const uint32_t row_mask =
-      (UINT32_C(1) << (family->column_shift - family->row_shift)) - 1;
   IREE_RETURN_IF_ERROR(loom_aie2p_configuration_check_alignment(
       emitter, op, IREE_SV("address"), address, 4));
-  if ((address >> family->column_shift) >= emitter->entry->column_count ||
-      ((address >> family->row_shift) & row_mask) >= family->row_count ||
-      word_count > (aperture - (address & (aperture - 1))) / 4) {
+  const uint64_t available = loom_xdna_array_tile_address_extent(
+      emitter->family, emitter->entry->column_count, address);
+  if (available == 0 || word_count > available / sizeof(uint32_t)) {
     const loom_diagnostic_param_t params[] = {
         loom_param_u32(address),
         loom_param_u64(word_count),

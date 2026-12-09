@@ -10,6 +10,35 @@
 
 namespace {
 
+TEST(XdnaArrayFactsTest, ResolvesWholeTileAcrossAddressRows) {
+  // The middle tile has a register row followed by four SRAM address rows.
+  const loom_xdna_tile_row_t rows[] = {{0, 0}, {1, 1}, {2, 6}};
+  const uint8_t last_rows[] = {0, 5, 5, 5, 5, 5, 6};
+  const loom_xdna_array_family_t family = {
+      .column_count = 3,
+      .row_count = IREE_ARRAYSIZE(rows),
+      .address_row_count = IREE_ARRAYSIZE(last_rows),
+      .column_shift = 25,
+      .row_shift = 20,
+      .rows = rows,
+      .last_address_rows = last_rows,
+  };
+  // The SRAM offset and tile origin both set bit 20. They must add.
+  EXPECT_EQ(loom_xdna_array_tile_address(&family, {1, 1}, 0x100000),
+            0x02200000u);
+  EXPECT_EQ(loom_xdna_array_tile_address(&family, {1, 2}, 0x80000),
+            0x02680000u);
+  for (uint32_t row = 1; row <= 5; ++row) {
+    const uint32_t last_word = 0x02000000 + ((row + 1) << 20) - 4;
+    EXPECT_EQ(loom_xdna_array_tile_address_extent(&family, 2, last_word),
+              0x02600000 - last_word);
+  }
+  EXPECT_EQ(loom_xdna_array_tile_address_extent(&family, 2, 0x020ffffc), 4u);
+  EXPECT_EQ(loom_xdna_array_tile_address_extent(&family, 2, 0x026ffffc), 4u);
+  EXPECT_EQ(loom_xdna_array_tile_address_extent(&family, 2, 0x02700000), 0u);
+  EXPECT_EQ(loom_xdna_array_tile_address_extent(&family, 2, 0x04000000), 0u);
+}
+
 TEST(XdnaArrayFactsTest, FlattensFullWidthPhysicalGeometry) {
   loom_xdna_array_family_t family = {
       .column_count = UINT16_MAX,
