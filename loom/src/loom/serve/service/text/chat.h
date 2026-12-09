@@ -320,6 +320,29 @@ iree_status_t loom_serve_text_chat_complete(
     loom_serve_text_chat_scratch_t* scratch, iree_allocator_t scratch_allocator,
     loom_serve_text_chat_completion_t* completion);
 
+// Completed model work and host-observed request intervals. Durations exclude
+// transport publication and are copied through every service consumer. Partial
+// response publications contain the completed work observed so far; the final
+// response is immutable.
+typedef struct loom_serve_text_chat_timings_t {
+  // Time awaiting service admission before model request processing began.
+  iree_duration_t queue_duration;
+  // Admission through the first host-observed selected-output group.
+  iree_duration_t prompt_duration;
+  // First through last distinct host-observed selected-output group.
+  iree_duration_t decode_duration;
+  // Uncached caller input tokens consumed by completed prefill work.
+  iree_host_size_t processed_input_tokens;
+  // Selected outputs after the initial group with observable decode time.
+  iree_host_size_t timed_output_tokens;
+  // Source-reported speculative candidates; valid only when counts are known.
+  iree_host_size_t proposed_draft_tokens;
+  // Candidate inputs accepted by target verification.
+  iree_host_size_t accepted_draft_tokens;
+  // True when every contributing source result reported its proposal count.
+  bool draft_counts_known;
+} loom_serve_text_chat_timings_t;
+
 // Borrowed output metadata copied from a session at each publication. Identity
 // and creation time remain fixed across a response; counters include only
 // committed tokens, never rejected speculative predictions.
@@ -341,6 +364,8 @@ typedef struct loom_serve_text_chat_response_t {
     // Selected output tokens, including a terminal EOS prediction.
     iree_host_size_t output_tokens;
   } usage;
+  // Completed work and request-observed model intervals.
+  loom_serve_text_chat_timings_t timings;
 } loom_serve_text_chat_response_t;
 
 // Appends one SSE chat event. Delta is already serialized JSON; finish_reason

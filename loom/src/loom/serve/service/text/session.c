@@ -127,7 +127,29 @@ static loom_serve_text_chat_response_t loom_serve_text_response_metadata(
       .usage = {.input_tokens = session->request.retained_count +
                                 session->request.input.count,
                 .cached_tokens = session->request.retained_count,
-                .output_tokens = session->request.output_count}};
+                .output_tokens = session->request.output_count},
+      .timings = {
+          .queue_duration = session->request.queue_duration,
+          .prompt_duration =
+              session->request.completed.first_output_time
+                  ? session->request.completed.first_output_time -
+                        session->request.start_time
+                  : 0,
+          .decode_duration =
+              session->request.completed.last_output_time
+                  ? session->request.completed.last_output_time -
+                        session->request.completed.first_output_time
+                  : 0,
+          .processed_input_tokens =
+              session->request.completed.processed_input_tokens,
+          .timed_output_tokens = session->request.completed.timed_output_tokens,
+          .proposed_draft_tokens =
+              session->request.completed.proposed_draft_tokens,
+          .accepted_draft_tokens =
+              session->request.completed.accepted_draft_tokens,
+          .draft_counts_known =
+              !session->request.completed.draft_counts_unknown,
+      }};
 }
 
 iree_status_t loom_serve_text_session_begin(loom_serve_text_session_t* session,
