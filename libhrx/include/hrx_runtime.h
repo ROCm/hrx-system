@@ -426,8 +426,9 @@ HRX_API hrx_status_t hrx_slab_pool_signal_releases(hrx_mem_pool_t source_pool,
 // Each stream owns a timeline and a pending batch. Streams may share a
 // queue deliberately; dependencies between streams remain explicit, and queue
 // sharing does not promise concurrent execution. Stream mutation requires
-// external synchronization. Direct queue calls participate in a stream's
-// ordering only when they explicitly use its timeline points.
+// external synchronization. Direct queue calls use their own completion point
+// and join stream ordering through hrx_stream_wait_on(); only stream operations
+// publish the stream-owned timeline.
 //===----------------------------------------------------------------------===//
 
 // Retains |queue| and its parent device for the stream's lifetime. No native
@@ -464,6 +465,8 @@ HRX_API hrx_status_t hrx_stream_query(hrx_stream_t stream, bool* complete);
 // leaves the accepted timeline unchanged; callers may record a new batch.
 HRX_API hrx_status_t hrx_stream_flush(hrx_stream_t stream);
 
+// Borrows the stream-owned timeline for observation. Callers must not signal
+// or fail it; out-of-band work uses its own semaphore and hrx_stream_wait_on().
 HRX_API hrx_status_t hrx_stream_get_semaphore(hrx_stream_t stream,
                                               hrx_semaphore_t* semaphore);
 
@@ -473,14 +476,10 @@ HRX_API hrx_status_t hrx_stream_get_semaphore(hrx_stream_t stream,
 HRX_API hrx_status_t hrx_stream_get_device(hrx_stream_t stream,
                                            hrx_device_t* device);
 
+// Returns the last accepted stream point. The semaphore is borrowed and is
+// valid while |stream| is retained; retain it to keep the point independently.
 HRX_API hrx_status_t hrx_stream_get_timeline_position(
     hrx_stream_t stream, hrx_timeline_point_t* position);
-
-// Advances the stream's owned timeline to the next value and returns it.
-// Use when out-of-band work (e.g. an external queue submission) will
-// eventually signal the stream semaphore at the returned timepoint.
-HRX_API hrx_status_t hrx_stream_advance_timeline(hrx_stream_t stream,
-                                                 uint64_t* value);
 
 HRX_API hrx_status_t hrx_stream_wait_on(hrx_stream_t stream,
                                         hrx_timeline_point_t position);

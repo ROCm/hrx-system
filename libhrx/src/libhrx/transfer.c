@@ -50,29 +50,24 @@ static hrx_status_t hrx_stream_transfer(
   if (!hrx_status_is_ok(status)) {
     return status;
   }
-  if (IREE_UNLIKELY(stream->timepoint >= IREE_HAL_SEMAPHORE_MAX_VALUE)) {
-    return hrx_make_status(HRX_STATUS_OUT_OF_RANGE,
-                           "stream timeline value exhausted");
-  }
 
-  uint64_t wait_value = stream->timepoint;
-  uint64_t signal_value = wait_value + 1;
-  iree_hal_semaphore_t* semaphore = stream->semaphore->hal_semaphore;
-  const iree_hal_semaphore_list_t wait_semaphores = {
-      .count = wait_value > 0 ? 1 : 0,
-      .semaphores = &semaphore,
-      .payload_values = &wait_value,
-  };
-  const iree_hal_semaphore_list_t signal_semaphores = {
-      .count = 1,
-      .semaphores = &semaphore,
-      .payload_values = &signal_value,
-  };
-  iree_status_t iree_status = iree_hal_queue_transfer(
+  hrx_stream_submission_t submission;
+  iree_status_t iree_status =
+      hrx_stream_submission_prepare(stream, &submission);
+  if (!iree_status_is_ok(iree_status)) {
+    return hrx_status_from_iree(iree_status);
+  }
+  const iree_hal_semaphore_list_t wait_semaphores =
+      hrx_stream_submission_waits(&submission);
+  const iree_hal_semaphore_list_t signal_semaphores =
+      hrx_stream_submission_signals(&submission);
+  iree_status = iree_hal_queue_transfer(
       stream->hal_queue, wait_semaphores, signal_semaphores,
       /*operation_count=*/1, operation, /*barriers=*/NULL);
   if (iree_status_is_ok(iree_status)) {
-    stream->timepoint = signal_value;
+    hrx_stream_submission_publish(stream, &submission);
+  } else {
+    hrx_stream_submission_reject(stream, &submission);
   }
   return hrx_status_from_iree(iree_status);
 }

@@ -100,22 +100,19 @@ hrx_status_t hrx_buffer_allocate(hrx_stream_t stream, size_t size,
     HRX_RETURN_AND_END_ZONE(z0, flush_status);
   }
 
-  uint64_t wait_value = stream->timepoint;
-  uint64_t signal_value = stream->timepoint + 1;
-  iree_hal_semaphore_t* sem = stream->semaphore->hal_semaphore;
-  iree_hal_semaphore_list_t wait_list = {
-      .count = (stream->timepoint > 0) ? 1 : 0,
-      .semaphores = &sem,
-      .payload_values = &wait_value,
-  };
-  iree_hal_semaphore_list_t signal_list = {
-      .count = 1,
-      .semaphores = &sem,
-      .payload_values = &signal_value,
-  };
+  hrx_stream_submission_t submission;
+  iree_status_t status = hrx_stream_submission_prepare(stream, &submission);
+  if (!iree_status_is_ok(status)) {
+    iree_allocator_free(iree_allocator_system(), buf);
+    HRX_RETURN_AND_END_ZONE(z0, hrx_status_from_iree(status));
+  }
+  iree_hal_semaphore_list_t wait_list =
+      hrx_stream_submission_waits(&submission);
+  iree_hal_semaphore_list_t signal_list =
+      hrx_stream_submission_signals(&submission);
 
   iree_hal_pool_t* pool = NULL;
-  iree_status_t status = hrx_mem_pool_backing_retain_allocation_source(
+  status = hrx_mem_pool_backing_retain_allocation_source(
       stream->queue->device, mem_type, usage, &pool);
   if (iree_status_is_ok(status)) {
     const iree_hal_pool_reservation_request_t request =
@@ -126,10 +123,14 @@ hrx_status_t hrx_buffer_allocate(hrx_stream_t stream, size_t size,
                               /*request_count=*/1, &request, &buf->hal_buffer);
   }
   if (iree_status_is_ok(status)) {
+    hrx_stream_submission_publish(stream, &submission);
     // The returned buffer is immediately available for mapping and native
     // address queries, which require the queued backing to be committed.
-    status = iree_hal_semaphore_wait(sem, signal_value, iree_infinite_timeout(),
-                                     /*flags=*/0);
+    status = iree_hal_semaphore_wait(
+        submission.timeline, submission.signal_value, iree_infinite_timeout(),
+        /*flags=*/0);
+  } else {
+    hrx_stream_submission_reject(stream, &submission);
   }
   // The device owns convenience sources until group teardown. Buffers retain
   // the group, so no additional per-buffer pool reference is needed.
@@ -145,7 +146,6 @@ hrx_status_t hrx_buffer_allocate(hrx_stream_t stream, size_t size,
   hrx_device_group_retain(buf->group);
   buf->mem_type = mem_type;
   buf->size = size;
-  stream->timepoint = signal_value;
 
   *buffer = buf;
   HRX_RETURN_AND_END_ZONE(z0, hrx_ok_status());

@@ -56,7 +56,6 @@ _hrx_stream_flush
 _hrx_stream_get_semaphore
 _hrx_stream_get_device
 _hrx_stream_get_timeline_position
-_hrx_stream_advance_timeline
 _hrx_stream_wait_on
 _hrx_buffer_allocate
 _hrx_buffer_retain

@@ -303,6 +303,25 @@ TEST_F(StreamTest, FullBarrierStaysPendingUntilFlushOrFinalRelease) {
   EXPECT_EQ(completed, 2u);
 }
 
+TEST_F(StreamTest, TimelineExhaustionPreservesPendingWork) {
+  hrx::runtime::stream_ptr stream;
+  IREE_ASSERT_OK(hrx_status_to_iree(hrx_stream_create(
+      hrx_device_get_queue(device_, 0, 0), 0, stream.for_output())));
+  IREE_ASSERT_OK(hrx_status_to_iree(hrx_stream_barrier(stream.get(), nullptr)));
+  stream.get()->timepoint = IREE_HAL_SEMAPHORE_MAX_VALUE;
+
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_OUT_OF_RANGE,
+                        hrx_status_to_iree(hrx_stream_flush(stream.get())));
+  EXPECT_EQ(stream.get()->timepoint, IREE_HAL_SEMAPHORE_MAX_VALUE);
+  EXPECT_TRUE(stream.get()->pending_full_barrier);
+
+  // Restore a representable predecessor and prove the rejected preparation
+  // left the pending operation available to a later accepted submission.
+  stream.get()->timepoint = 0;
+  IREE_ASSERT_OK(hrx_status_to_iree(hrx_stream_flush(stream.get())));
+  EXPECT_EQ(stream.get()->timepoint, 1u);
+}
+
 TEST_F(StreamTest, InvalidCreationClearsOutput) {
   hrx_stream_t stream = reinterpret_cast<hrx_stream_t>(uintptr_t{1});
   IREE_EXPECT_STATUS_IS(
@@ -371,16 +390,15 @@ TEST_F(StreamTest, FinalReleaseReportsFailedTimeline) {
   hrx::runtime::stream_ptr stream;
   IREE_ASSERT_OK(hrx_status_to_iree(hrx_stream_create(
       hrx_device_get_queue(device_, 0, 0), 0, stream.for_output())));
-  hrx_semaphore_t semaphore = nullptr;
+  hrx::runtime::semaphore_ptr gate;
   IREE_ASSERT_OK(
-      hrx_status_to_iree(hrx_stream_get_semaphore(stream.get(), &semaphore)));
-  uint64_t value = 0;
+      hrx_status_to_iree(hrx_semaphore_create(device_, 0, gate.for_output())));
   IREE_ASSERT_OK(
-      hrx_status_to_iree(hrx_stream_advance_timeline(stream.get(), &value)));
-  // The external producer fails before any native work is accepted. This is
-  // an ordinary failed timeline, not a simulated loss of in-flight hardware.
+      hrx_status_to_iree(hrx_stream_wait_on(stream.get(), {gate.get(), 1})));
+  // The dependent barrier is accepted before its external producer fails, so
+  // the canonical stream point carries that failure to final release.
   iree_hal_semaphore_fail(
-      semaphore->hal_semaphore,
+      gate.get()->hal_semaphore,
       iree_make_status(IREE_STATUS_ABORTED, "external producer failed"));
   const uint32_t previous_failure_count =
       failure_count_.load(std::memory_order_relaxed);
