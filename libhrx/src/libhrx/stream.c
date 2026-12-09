@@ -80,6 +80,9 @@ static iree_status_t hrx_stream_prepare_recording(
     hrx_stream_t stream, iree_hal_command_category_t categories,
     iree_hal_command_buffer_t** out_command_buffer) {
   *out_command_buffer = NULL;
+  if (!iree_status_is_ok(stream->terminal_status)) {
+    return iree_status_clone(stream->terminal_status);
+  }
   if (!iree_all_bits_set(stream->command_categories, categories)) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "stream queue does not support this operation");
@@ -119,6 +122,9 @@ static void hrx_stream_finish_command(hrx_stream_t stream,
 
 iree_status_t hrx_stream_submission_prepare(
     hrx_stream_t stream, hrx_stream_submission_t* out_submission) {
+  if (!iree_status_is_ok(stream->terminal_status)) {
+    return iree_status_clone(stream->terminal_status);
+  }
   if (IREE_UNLIKELY(stream->timepoint >= IREE_HAL_SEMAPHORE_MAX_VALUE)) {
     return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
                             "stream timeline value exhausted");
@@ -138,6 +144,16 @@ void hrx_stream_submission_reject(hrx_stream_t stream,
                                   const hrx_stream_submission_t* submission) {
   (void)stream;
   (void)submission;
+}
+
+void hrx_stream_submission_fail(hrx_stream_t stream,
+                                const hrx_stream_submission_t* submission,
+                                const iree_status_t status) {
+  hrx_stream_submission_publish(stream, submission);
+  if (iree_status_is_ok(stream->terminal_status)) {
+    stream->terminal_status = iree_status_clone(status);
+  }
+  iree_hal_semaphore_fail(submission->timeline, iree_status_clone(status));
 }
 
 hrx_status_t hrx_stream_create(hrx_queue_t queue, uint32_t flags,
@@ -204,6 +220,7 @@ void hrx_stream_release(hrx_stream_t stream) {
                                        UINT64_MAX, HRX_WAIT_FLAG_NONE)));
     }
     hrx_device_report_failure(stream->queue->device, status);
+    iree_status_free(stream->terminal_status);
     hrx_queue_release(stream->queue);
     // The semaphore is the allocation base and may remain retained by event
     // points after every stream-owned resource above has been destroyed.
@@ -270,6 +287,9 @@ static iree_status_t hrx_stream_submit_barrier(
 
 static iree_status_t hrx_stream_flush_pending(
     hrx_stream_t stream, const iree_hal_barrier_t* terminal) {
+  if (!iree_status_is_ok(stream->terminal_status)) {
+    return iree_status_clone(stream->terminal_status);
+  }
   if (!stream->pending_cb && !stream->pending_full_barrier && !terminal) {
     return iree_ok_status();
   }
@@ -692,6 +712,9 @@ static hrx_status_t hrx_stream_apply_barrier(hrx_stream_t stream,
                                              bool flush) {
   if (!stream) {
     return hrx_make_status(HRX_STATUS_INVALID_ARGUMENT, "stream is NULL");
+  }
+  if (!iree_status_is_ok(stream->terminal_status)) {
+    return hrx_status_from_iree(iree_status_clone(stream->terminal_status));
   }
   if (!flush && !barrier && !stream->pending_cb) {
     // Full barriers have no borrowed operands and are idempotent until the

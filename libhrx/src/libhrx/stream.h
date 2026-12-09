@@ -25,8 +25,10 @@ typedef struct hrx_stream_s {
   iree_hal_queue_t* hal_queue;
   // Owned timeline, which also retains the queue's parent device.
   hrx_semaphore_t semaphore;
-  // Last reserved point, including externally published work.
+  // Last published point, including a terminal failed reservation.
   uint64_t timepoint;
+  // Sticky accepted-prefix failure; OK while the stream accepts new work.
+  iree_status_t terminal_status;
   // Owned one-shot recording with at least one accepted command.
   iree_hal_command_buffer_t* pending_cb;
   // A leading full barrier waiting for a command or a standalone flush.
@@ -81,6 +83,12 @@ void hrx_stream_submission_publish(hrx_stream_t stream,
 // Rejects a prepared transition after no queue operation was accepted.
 void hrx_stream_submission_reject(hrx_stream_t stream,
                                   const hrx_stream_submission_t* submission);
+
+// Publishes and fails a prepared transition after a compound operation
+// accepted a prefix but rejected its final signal. |status| is borrowed.
+void hrx_stream_submission_fail(hrx_stream_t stream,
+                                const hrx_stream_submission_t* submission,
+                                const iree_status_t status);
 
 #ifdef __cplusplus
 }  // extern "C"

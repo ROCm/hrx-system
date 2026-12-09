@@ -522,6 +522,70 @@ TEST_F(GraphOrderingTest, ConcurrentStreamsReserveOrderedLaunches) {
   VerifyContents(17);
 }
 
+TEST_F(GraphOrderingTest, RejectedFirstBlockPreservesStreamAndExecutable) {
+  AddFills(17);
+  Instantiate();
+  const uint64_t initial_position = streams_[0]->timepoint;
+  const uint64_t initial_generation = exec_->launch_generation;
+  queue_.reject_at = 0;
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_RESOURCE_EXHAUSTED,
+      hrx_status_to_iree(hrx_graph_exec_launch(exec_, streams_[0])));
+  EXPECT_TRUE(queue_.submissions.empty());
+  EXPECT_EQ(streams_[0]->timepoint, initial_position);
+  EXPECT_EQ(exec_->launch_generation, initial_generation);
+
+  queue_.reject_at = SIZE_MAX;
+  IREE_ASSERT_OK(hrx_status_to_iree(hrx_graph_exec_launch(exec_, streams_[0])));
+  ASSERT_EQ(queue_.submissions.size(), 3u);
+  EXPECT_EQ(exec_->launch_generation, initial_generation + 1);
+  SubmitReverse();
+  IREE_ASSERT_OK(hrx_status_to_iree(
+      hrx_stream_synchronize(streams_[0], HRX_WAIT_FLAG_NONE)));
+  VerifyContents(17);
+}
+
+TEST_F(GraphOrderingTest, ExhaustedGenerationPreservesStreamPosition) {
+  AddFills(1);
+  Instantiate();
+  exec_->launch_generation = IREE_HAL_SEMAPHORE_MAX_VALUE;
+  const uint64_t initial_position = streams_[0]->timepoint;
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_OUT_OF_RANGE,
+      hrx_status_to_iree(hrx_graph_exec_launch(exec_, streams_[0])));
+  EXPECT_TRUE(queue_.submissions.empty());
+  EXPECT_EQ(streams_[0]->timepoint, initial_position);
+}
+
+TEST_F(GraphOrderingTest, RejectedEmptyCrossStreamJoinPreservesBothTails) {
+  AddFills(1);
+  Instantiate();
+  IREE_ASSERT_OK(hrx_status_to_iree(hrx_graph_exec_launch(exec_, streams_[0])));
+  const uint64_t first_position = streams_[0]->timepoint;
+
+  hrx_graph_release(graph_);
+  graph_ = nullptr;
+  IREE_ASSERT_OK(hrx_status_to_iree(hrx_graph_create(device_, 0, &graph_)));
+  IREE_ASSERT_OK(hrx_status_to_iree(hrx_graph_exec_update(exec_, graph_)));
+  const uint64_t second_position = streams_[1]->timepoint;
+  queue_.reject_at = queue_.submissions.size();
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_RESOURCE_EXHAUSTED,
+      hrx_status_to_iree(hrx_graph_exec_launch(exec_, streams_[1])));
+  ASSERT_EQ(queue_.submissions.size(), 1u);
+  EXPECT_EQ(streams_[0]->timepoint, first_position);
+  EXPECT_EQ(streams_[1]->timepoint, second_position);
+
+  queue_.reject_at = SIZE_MAX;
+  IREE_ASSERT_OK(hrx_status_to_iree(hrx_graph_exec_launch(exec_, streams_[1])));
+  ASSERT_EQ(queue_.submissions.size(), 2u);
+  EXPECT_EQ(streams_[1]->timepoint, second_position + 1);
+  SubmitReverse();
+  IREE_ASSERT_OK(hrx_status_to_iree(
+      hrx_stream_synchronize(streams_[1], HRX_WAIT_FLAG_NONE)));
+  VerifyContents(1);
+}
+
 TEST_F(GraphOrderingTest, RejectedSuffixFailsReservedCompletion) {
   AddFills(17);
   Instantiate();
@@ -538,6 +602,15 @@ TEST_F(GraphOrderingTest, RejectedSuffixFailsReservedCompletion) {
       IREE_STATUS_RESOURCE_EXHAUSTED,
       iree_hal_semaphore_query(queue_.submissions[0]->signals.semaphores[0],
                                &value));
+  const uint64_t healthy_stream_position = streams_[1]->timepoint;
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_RESOURCE_EXHAUSTED,
+      hrx_status_to_iree(hrx_graph_exec_launch(exec_, streams_[1])));
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_RESOURCE_EXHAUSTED,
+      hrx_status_to_iree(hrx_graph_exec_update(exec_, graph_)));
+  EXPECT_EQ(queue_.submissions.size(), 1u);
+  EXPECT_EQ(streams_[1]->timepoint, healthy_stream_position);
   // The dependency rejected this launch before any captured operation was
   // forwarded. No device retirement claim is made from the failed semaphore.
   queue_.submissions.clear();

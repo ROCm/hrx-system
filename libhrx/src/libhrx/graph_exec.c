@@ -206,6 +206,7 @@ hrx_status_t hrx_graph_instantiate(hrx_graph_t graph, hrx_queue_t queue,
 
 static void hrx_graph_exec_destroy(hrx_graph_exec_s* exec) {
   IREE_TRACE_ZONE_BEGIN(z0);
+  iree_status_free(exec->terminal_status);
   iree_hal_semaphore_release(exec->last_launch_semaphore);
   hrx_graph_recording_deinitialize(&exec->recording);
   iree_slim_mutex_deinitialize(&exec->update_mutex);
@@ -243,9 +244,13 @@ hrx_status_t hrx_graph_exec_update(hrx_graph_exec_t exec, hrx_graph_t graph) {
       hrx_graph_recording_initialize(graph, exec->queue_family, &candidate);
   if (iree_status_is_ok(status)) {
     iree_slim_mutex_lock(&exec->launch_mutex);
-    hrx_graph_recording_t previous = exec->recording;
-    exec->recording = candidate;
-    candidate = previous;
+    if (iree_status_is_ok(exec->terminal_status)) {
+      hrx_graph_recording_t previous = exec->recording;
+      exec->recording = candidate;
+      candidate = previous;
+    } else {
+      status = iree_status_clone(exec->terminal_status);
+    }
     iree_slim_mutex_unlock(&exec->launch_mutex);
   }
   iree_slim_mutex_unlock(&exec->update_mutex);
@@ -269,29 +274,31 @@ static iree_status_t hrx_graph_host_callback(
   return status;
 }
 
-// Records a reserved point even on rejection after an accepted prefix. Failure
-// is terminal, not permission to reuse points or leave a missing exit pending.
-// Returns any detached reference for release outside submission serialization.
-static iree_hal_semaphore_t* hrx_graph_exec_publish_launch(
-    hrx_graph_exec_t exec, hrx_stream_t stream, uint64_t signal_value,
-    iree_status_t status) {
-  iree_hal_semaphore_t* stream_semaphore = stream->semaphore->hal_semaphore;
-  stream->timepoint = signal_value;
+// Records an accepted launch point. Returns any detached reference for release
+// outside submission serialization.
+static iree_hal_semaphore_t* hrx_graph_exec_record_launch(
+    hrx_graph_exec_t exec, iree_hal_semaphore_t* semaphore, uint64_t value) {
   iree_hal_semaphore_t* previous_semaphore = NULL;
-  if (exec->last_launch_semaphore != stream_semaphore) {
-    iree_hal_semaphore_retain(stream_semaphore);
+  if (exec->last_launch_semaphore != semaphore) {
+    iree_hal_semaphore_retain(semaphore);
     previous_semaphore = exec->last_launch_semaphore;
-    exec->last_launch_semaphore = stream_semaphore;
+    exec->last_launch_semaphore = semaphore;
   }
-  exec->last_launch_value = signal_value;
-  if (!iree_status_is_ok(status)) {
-    for (uint32_t i = 0; i < exec->recording.blocks.semaphore_count; ++i) {
-      iree_hal_semaphore_fail(exec->recording.blocks.semaphores[i],
-                              iree_status_clone(status));
-    }
-    iree_hal_semaphore_fail(stream_semaphore, iree_status_clone(status));
-  }
+  exec->last_launch_value = value;
   return previous_semaphore;
+}
+
+// Makes a partially accepted launch terminal. No failed completion point is
+// interpreted as proof that the accepted prefix retired.
+static void hrx_graph_exec_fail_launch(
+    hrx_graph_exec_t exec, hrx_stream_t stream,
+    const hrx_stream_submission_t* submission, const iree_status_t status) {
+  exec->terminal_status = iree_status_clone(status);
+  for (uint32_t i = 0; i < exec->recording.blocks.semaphore_count; ++i) {
+    iree_hal_semaphore_fail(exec->recording.blocks.semaphores[i],
+                            iree_status_clone(status));
+  }
+  hrx_stream_submission_fail(stream, submission, status);
 }
 
 // An empty replacement has no payload, but a different stream must still join
@@ -305,27 +312,31 @@ static iree_status_t hrx_graph_exec_launch_empty(
       exec->last_launch_semaphore == stream_semaphore) {
     return iree_ok_status();
   }
+  hrx_stream_submission_t submission;
+  IREE_RETURN_IF_ERROR(hrx_stream_submission_prepare(stream, &submission));
   iree_hal_semaphore_t* wait_semaphores[] = {exec->last_launch_semaphore,
-                                             stream_semaphore};
-  uint64_t wait_values[] = {exec->last_launch_value, stream->timepoint};
-  uint64_t signal_value = stream->timepoint + 1;
+                                             submission.timeline};
+  uint64_t wait_values[] = {exec->last_launch_value,
+                            submission.predecessor_value};
   const iree_hal_semaphore_list_t waits = {
-      .count = stream->timepoint ? 2 : 1,
+      .count = submission.predecessor_value ? 2 : 1,
       .semaphores = wait_semaphores,
       .payload_values = wait_values,
   };
-  const iree_hal_semaphore_list_t signals = {
-      .count = 1,
-      .semaphores = &stream_semaphore,
-      .payload_values = &signal_value,
-  };
+  const iree_hal_semaphore_list_t signals =
+      hrx_stream_submission_signals(&submission);
   const iree_hal_barrier_list_t empty_list = {0};
   const iree_hal_queue_barriers_t barriers = {&empty_list, &empty_list};
   iree_status_t status =
       iree_hal_queue_barrier(stream->hal_queue, waits, signals, &barriers,
                              IREE_HAL_QUEUE_BARRIER_FLAG_NONE);
-  *out_previous_semaphore =
-      hrx_graph_exec_publish_launch(exec, stream, signal_value, status);
+  if (iree_status_is_ok(status)) {
+    hrx_stream_submission_publish(stream, &submission);
+    *out_previous_semaphore = hrx_graph_exec_record_launch(
+        exec, submission.timeline, submission.signal_value);
+  } else {
+    hrx_stream_submission_reject(stream, &submission);
+  }
   return status;
 }
 
@@ -351,8 +362,11 @@ hrx_status_t hrx_graph_exec_launch(hrx_graph_exec_t exec, hrx_stream_t stream) {
   // producer can publish the next generation and satisfy an earlier reader.
   iree_slim_mutex_lock(&exec->launch_mutex);
   const hrx_graph_recording_t* recording = &exec->recording;
-  iree_status_t status = hrx_queue_validate_features(
-      stream->queue, recording->required_queue_features);
+  iree_status_t status = iree_status_clone(exec->terminal_status);
+  if (iree_status_is_ok(status)) {
+    status = hrx_queue_validate_features(stream->queue,
+                                         recording->required_queue_features);
+  }
   if (!iree_status_is_ok(status)) {
     iree_slim_mutex_unlock(&exec->launch_mutex);
     IREE_TRACE_ZONE_END(z0);
@@ -366,10 +380,21 @@ hrx_status_t hrx_graph_exec_launch(hrx_graph_exec_t exec, hrx_stream_t stream) {
     IREE_TRACE_ZONE_END(z0);
     return hrx_status_from_iree(status);
   }
-  const uint64_t generation = ++exec->launch_generation;
-  iree_hal_semaphore_t* stream_semaphore = stream->semaphore->hal_semaphore;
-  const uint64_t stream_wait_value = stream->timepoint;
-  uint64_t stream_signal_value = stream_wait_value + 1;
+  hrx_stream_submission_t submission;
+  status = hrx_stream_submission_prepare(stream, &submission);
+  if (!iree_status_is_ok(status)) {
+    iree_slim_mutex_unlock(&exec->launch_mutex);
+    IREE_TRACE_ZONE_END(z0);
+    return hrx_status_from_iree(status);
+  }
+  if (IREE_UNLIKELY(exec->launch_generation >= IREE_HAL_SEMAPHORE_MAX_VALUE)) {
+    hrx_stream_submission_reject(stream, &submission);
+    iree_slim_mutex_unlock(&exec->launch_mutex);
+    IREE_TRACE_ZONE_END(z0);
+    return hrx_make_status(HRX_STATUS_OUT_OF_RANGE,
+                           "graph launch generation exhausted");
+  }
+  const uint64_t generation = exec->launch_generation + 1;
 
   iree_hal_semaphore_t* entry_semaphores[2];
   uint64_t entry_values[2];
@@ -377,21 +402,18 @@ hrx_status_t hrx_graph_exec_launch(hrx_graph_exec_t exec, hrx_stream_t stream) {
       .semaphores = entry_semaphores,
       .payload_values = entry_values,
   };
-  if (stream_wait_value > 0) {
-    entry_semaphores[entry_waits.count] = stream_semaphore;
-    entry_values[entry_waits.count++] = stream_wait_value;
+  if (submission.predecessor_value > 0) {
+    entry_semaphores[entry_waits.count] = submission.timeline;
+    entry_values[entry_waits.count++] = submission.predecessor_value;
   }
   // On the same stream its tail already includes the preceding launch.
   if (exec->last_launch_semaphore &&
-      exec->last_launch_semaphore != stream_semaphore) {
+      exec->last_launch_semaphore != submission.timeline) {
     entry_semaphores[entry_waits.count] = exec->last_launch_semaphore;
     entry_values[entry_waits.count++] = exec->last_launch_value;
   }
-  const iree_hal_semaphore_list_t exit_signals = {
-      .count = 1,
-      .semaphores = &stream_semaphore,
-      .payload_values = &stream_signal_value,
-  };
+  const iree_hal_semaphore_list_t exit_signals =
+      hrx_stream_submission_signals(&submission);
   uint64_t values[HRX_GRAPH_MAX_WORKSTREAMS];
   if (recording->blocks.semaphore_count) {
     for (uint32_t i = 0; i < IREE_ARRAYSIZE(values); ++i) {
@@ -434,8 +456,20 @@ hrx_status_t hrx_graph_exec_launch(hrx_graph_exec_t exec, hrx_stream_t stream) {
     }
   }
 
-  iree_hal_semaphore_t* previous_semaphore =
-      hrx_graph_exec_publish_launch(exec, stream, stream_signal_value, status);
+  iree_hal_semaphore_t* previous_semaphore = NULL;
+  if (iree_status_is_ok(status)) {
+    exec->launch_generation = generation;
+    hrx_stream_submission_publish(stream, &submission);
+    previous_semaphore = hrx_graph_exec_record_launch(exec, submission.timeline,
+                                                      submission.signal_value);
+  } else if (block_index > 0) {
+    exec->launch_generation = generation;
+    hrx_graph_exec_fail_launch(exec, stream, &submission, status);
+    previous_semaphore = hrx_graph_exec_record_launch(exec, submission.timeline,
+                                                      submission.signal_value);
+  } else {
+    hrx_stream_submission_reject(stream, &submission);
+  }
   iree_slim_mutex_unlock(&exec->launch_mutex);
   iree_hal_semaphore_release(previous_semaphore);
   IREE_TRACE_ZONE_END(z0);
