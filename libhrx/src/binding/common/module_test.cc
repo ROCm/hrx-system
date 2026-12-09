@@ -49,14 +49,15 @@ class FakeExecutable {
       std::vector<iree_hal_executable_function_parameter_t> parameters,
       iree_hal_executable_function_flags_t flags =
           IREE_HAL_EXECUTABLE_FUNCTION_FLAG_NONE,
-      bool parameters_available = true) {
+      bool parameters_available = true,
+      uint32_t maximum_workgroup_invocations = 256) {
     FakeFunction function;
     function.name = std::move(name);
     function.info.flags = flags;
     function.info.constant_byte_length = constant_byte_length;
     function.info.binding_count = binding_count;
     function.info.parameter_count = static_cast<uint16_t>(parameters.size());
-    function.info.maximum_workgroup_invocations = 256;
+    function.info.maximum_workgroup_invocations = maximum_workgroup_invocations;
     function.info.workgroup_size[0] = 1;
     function.info.workgroup_size[1] = 1;
     function.info.workgroup_size[2] = 1;
@@ -209,10 +210,15 @@ iree_hal_executable_function_parameter_t MakeParameter(
 }
 
 struct FailingAllocator {
+  // Backing allocator that performs accepted operations.
   iree_allocator_t delegate = iree_allocator_system();
+  // One-based allocation attempt to reject, or zero to accept all attempts.
   int fail_on_allocation = 0;
+  // Number of allocation operations presented to this allocator.
   int allocation_attempt_count = 0;
+  // Number of allocation operations forwarded successfully.
   int successful_allocation_count = 0;
+  // Number of frees forwarded to the backing allocator.
   int free_count = 0;
 
   static iree_status_t Control(void* self, iree_allocator_command_t command,
@@ -240,7 +246,7 @@ struct FailingAllocator {
   }
 };
 
-class ModuleMetadataTest : public ::testing::Test {
+class ModuleConstructionTest : public ::testing::Test {
  protected:
   void SetUp() override {
     hrx_runtime_t runtime = nullptr;
@@ -256,18 +262,13 @@ class ModuleMetadataTest : public ::testing::Test {
     second_executable_.Initialize(
         iree_hal_device_queue_family(device_->hal_device, 0));
     context_.device = device_->hal_device;
-    module_.context = &context_;
-    module_.host_allocator = iree_allocator_system();
   }
 
   void TearDown() override {
-    iree_allocator_free(module_.host_allocator, module_.symbols);
-    if (module_.executables) {
-      for (hrx_executable_t executable : owned_executables_) {
-        hrx_executable_release(executable);
-      }
-    } else {
-      hrx_executable_release(module_.executable);
+    iree_hal_streaming_module_release(module_);
+    for (const iree_hal_streaming_loaded_executable_t& loaded :
+         loaded_executables_) {
+      hrx_executable_release(loaded.executable);
     }
     hrx_device_group_release(group_);
   }
@@ -279,14 +280,26 @@ class ModuleMetadataTest : public ::testing::Test {
     return result;
   }
 
-  void InstallPrimary() { module_.executable = Snapshot(&executable_); }
+  iree_hal_streaming_loaded_executable_t Load(FakeExecutable* executable) {
+    iree_hal_streaming_loaded_executable_t loaded = {
+        .executable = Snapshot(executable),
+    };
+    IREE_EXPECT_OK(HRX_CALL(
+        hrx_executable_export_count(loaded.executable, &loaded.export_count)));
+    return loaded;
+  }
+
+  void InstallPrimary() { loaded_executables_.push_back(Load(&executable_)); }
 
   void InstallBoth() {
-    owned_executables_ = {Snapshot(&executable_),
-                          Snapshot(&second_executable_)};
-    module_.executables = owned_executables_.data();
-    module_.executable_count = owned_executables_.size();
-    module_.executable = owned_executables_[0];
+    loaded_executables_.push_back(Load(&executable_));
+    loaded_executables_.push_back(Load(&second_executable_));
+  }
+
+  iree_status_t CreateModule() {
+    return iree_hal_streaming_module_create_from_loaded_executables(
+        &context_, /*retain_context=*/false, loaded_executables_.size(),
+        loaded_executables_.data(), allocator_.AsAllocator(), &module_);
   }
 
   FakeExecutable executable_;
@@ -294,24 +307,30 @@ class ModuleMetadataTest : public ::testing::Test {
   hrx_device_group_t group_ = nullptr;
   hrx_device_t device_ = nullptr;
   iree_hal_streaming_context_t context_ = {};
-  iree_hal_streaming_module_t module_ = {};
-  std::vector<hrx_executable_t> owned_executables_;
+  FailingAllocator allocator_;
+  iree_hal_streaming_module_t* module_ = nullptr;
+  std::vector<iree_hal_streaming_loaded_executable_t> loaded_executables_;
 };
 
-TEST_F(ModuleMetadataTest, AcceptsZeroSymbolsWithoutAllocatingStorage) {
+TEST_F(ModuleConstructionTest, CoallocatesAnEmptySymbolTable) {
   InstallPrimary();
-  FailingAllocator allocator;
-  module_.host_allocator = allocator.AsAllocator();
 
-  IREE_ASSERT_OK(iree_hal_streaming_module_extract_metadata(&module_));
+  IREE_ASSERT_OK(CreateModule());
 
-  EXPECT_EQ(0u, module_.symbol_count);
-  EXPECT_EQ(nullptr, module_.symbols);
-  EXPECT_EQ(0, allocator.allocation_attempt_count);
-  module_.host_allocator = iree_allocator_system();
+  EXPECT_EQ(1u, module_->executable_count);
+  EXPECT_EQ(0u, module_->symbol_count);
+  EXPECT_EQ(nullptr, module_->symbols);
+  EXPECT_EQ(nullptr, loaded_executables_[0].executable);
+  EXPECT_EQ(1, allocator_.allocation_attempt_count);
+  EXPECT_EQ(1, allocator_.successful_allocation_count);
+  EXPECT_EQ(0, allocator_.free_count);
+
+  iree_hal_streaming_module_release(module_);
+  module_ = nullptr;
+  EXPECT_EQ(1, allocator_.free_count);
 }
 
-TEST_F(ModuleMetadataTest,
+TEST_F(ModuleConstructionTest,
        ProjectsBorrowedSnapshotsWithoutNativeMetadataQueries) {
   executable_.AddFunction(
       "mixed_kernel", /*constant_byte_length=*/6, /*binding_count=*/1,
@@ -332,20 +351,18 @@ TEST_F(ModuleMetadataTest,
   const int info_calls = executable_.function_info_call_count();
   const int parameter_calls = executable_.function_parameters_call_count();
   const hrx_executable_export_info_t* expected_info = nullptr;
-  IREE_ASSERT_OK(HRX_CALL(
-      hrx_executable_export_info(module_.executable, 0, &expected_info)));
+  IREE_ASSERT_OK(HRX_CALL(hrx_executable_export_info(
+      loaded_executables_[0].executable, 0, &expected_info)));
 
-  FailingAllocator allocator;
-  module_.host_allocator = allocator.AsAllocator();
-  IREE_ASSERT_OK(iree_hal_streaming_module_extract_metadata(&module_));
+  IREE_ASSERT_OK(CreateModule());
 
-  ASSERT_EQ(2u, module_.symbol_count);
-  ASSERT_NE(nullptr, module_.symbols);
-  EXPECT_EQ(1, allocator.allocation_attempt_count);
+  ASSERT_EQ(2u, module_->symbol_count);
+  ASSERT_NE(nullptr, module_->symbols);
+  EXPECT_EQ(1, allocator_.allocation_attempt_count);
   EXPECT_EQ(info_calls, executable_.function_info_call_count());
   EXPECT_EQ(parameter_calls, executable_.function_parameters_call_count());
-  const iree_hal_streaming_symbol_t& mixed = module_.symbols[0];
-  EXPECT_EQ(module_.executable, mixed.executable);
+  const iree_hal_streaming_symbol_t& mixed = module_->symbols[0];
+  EXPECT_EQ(module_->executables[0], mixed.executable);
   EXPECT_EQ(0u, mixed.export_ordinal);
   EXPECT_EQ(expected_info, mixed.export_info);
   EXPECT_EQ(18u, mixed.native_argument_byte_length);
@@ -353,20 +370,16 @@ TEST_F(ModuleMetadataTest,
             mixed.export_info->flags);
   EXPECT_EQ(-1, iree_atomic_load(&mixed.preferred_shared_memory_carveout,
                                  iree_memory_order_relaxed));
-  EXPECT_EQ(&module_.symbols[0] + 1, &module_.symbols[1]);
+  EXPECT_EQ(&module_->symbols[0] + 1, &module_->symbols[1]);
 
   iree_hal_streaming_symbol_t* found_symbol = nullptr;
   IREE_ASSERT_OK(iree_hal_streaming_module_function(
-      &module_, "  mixed_kernel.kd  ", &found_symbol));
-  EXPECT_EQ(&module_.symbols[0], found_symbol);
-
-  iree_allocator_free(module_.host_allocator, module_.symbols);
-  module_.symbols = nullptr;
-  EXPECT_EQ(1, allocator.free_count);
-  module_.host_allocator = iree_allocator_system();
+      module_, "  mixed_kernel.kd  ", &found_symbol));
+  EXPECT_EQ(&module_->symbols[0], found_symbol);
 }
 
-TEST_F(ModuleMetadataTest, MergesSeveralExecutableSnapshotsInSourceOrder) {
+TEST_F(ModuleConstructionTest,
+       CoallocatesSeveralExecutableSnapshotsInSourceOrder) {
   executable_.AddFunction(
       "first_kernel", /*constant_byte_length=*/1, /*binding_count=*/0,
       {MakeParameter(IREE_HAL_EXECUTABLE_FUNCTION_PARAMETER_TYPE_CONSTANT,
@@ -377,18 +390,28 @@ TEST_F(ModuleMetadataTest, MergesSeveralExecutableSnapshotsInSourceOrder) {
                      /*size=*/1, /*dense_offset=*/0, /*native_offset=*/0)});
   InstallBoth();
 
-  IREE_ASSERT_OK(iree_hal_streaming_module_extract_metadata(&module_));
+  const hrx_executable_t first_executable = loaded_executables_[0].executable;
+  const hrx_executable_t second_executable = loaded_executables_[1].executable;
+  IREE_ASSERT_OK(CreateModule());
 
-  ASSERT_EQ(2u, module_.symbol_count);
-  EXPECT_EQ(owned_executables_[0], module_.symbols[0].executable);
-  EXPECT_EQ(owned_executables_[1], module_.symbols[1].executable);
-  EXPECT_TRUE(
-      iree_string_view_equal(module_.symbols[0].name, IREE_SV("first_kernel")));
-  EXPECT_TRUE(iree_string_view_equal(module_.symbols[1].name,
+  ASSERT_EQ(2u, module_->executable_count);
+  ASSERT_EQ(2u, module_->symbol_count);
+  EXPECT_EQ(nullptr, loaded_executables_[0].executable);
+  EXPECT_EQ(nullptr, loaded_executables_[1].executable);
+  EXPECT_EQ(first_executable, module_->symbols[0].executable);
+  EXPECT_EQ(second_executable, module_->symbols[1].executable);
+  EXPECT_TRUE(iree_string_view_equal(module_->symbols[0].name,
+                                     IREE_SV("first_kernel")));
+  EXPECT_TRUE(iree_string_view_equal(module_->symbols[1].name,
                                      IREE_SV("second_kernel")));
+  EXPECT_GT(reinterpret_cast<uintptr_t>(module_->executables),
+            reinterpret_cast<uintptr_t>(module_));
+  EXPECT_GT(reinterpret_cast<uintptr_t>(module_->symbols),
+            reinterpret_cast<uintptr_t>(module_->executables));
+  EXPECT_EQ(1, allocator_.allocation_attempt_count);
 }
 
-TEST_F(ModuleMetadataTest, PreservesUnavailableParameterReflection) {
+TEST_F(ModuleConstructionTest, PreservesUnavailableParameterReflection) {
   executable_.AddFunction(
       "opaque_kernel", /*constant_byte_length=*/4, /*binding_count=*/0,
       {MakeParameter(IREE_HAL_EXECUTABLE_FUNCTION_PARAMETER_TYPE_CONSTANT,
@@ -397,32 +420,47 @@ TEST_F(ModuleMetadataTest, PreservesUnavailableParameterReflection) {
       /*parameters_available=*/false);
   InstallPrimary();
 
-  IREE_ASSERT_OK(iree_hal_streaming_module_extract_metadata(&module_));
+  IREE_ASSERT_OK(CreateModule());
 
-  ASSERT_EQ(1u, module_.symbol_count);
-  EXPECT_EQ(1u, module_.symbols[0].export_info->parameter_count);
-  EXPECT_EQ(nullptr, module_.symbols[0].export_info->parameters);
-  EXPECT_EQ(0u, module_.symbols[0].native_argument_byte_length);
+  ASSERT_EQ(1u, module_->symbol_count);
+  EXPECT_EQ(1u, module_->symbols[0].export_info->parameter_count);
+  EXPECT_EQ(nullptr, module_->symbols[0].export_info->parameters);
+  EXPECT_EQ(0u, module_->symbols[0].native_argument_byte_length);
 }
 
-TEST_F(ModuleMetadataTest, FailsTheOnlySymbolAllocationAtomically) {
+TEST_F(ModuleConstructionTest, LeavesExecutableOwnershipOnAllocationFailure) {
   executable_.AddFunction(
       "allocation_failure", /*constant_byte_length=*/4, /*binding_count=*/0,
       {MakeParameter(IREE_HAL_EXECUTABLE_FUNCTION_PARAMETER_TYPE_CONSTANT,
                      /*size=*/4, /*dense_offset=*/0, /*native_offset=*/0)});
   InstallPrimary();
-  FailingAllocator allocator;
-  allocator.fail_on_allocation = 1;
-  module_.host_allocator = allocator.AsAllocator();
+  const hrx_executable_t executable = loaded_executables_[0].executable;
+  allocator_.fail_on_allocation = 1;
 
-  IREE_EXPECT_STATUS_IS(IREE_STATUS_RESOURCE_EXHAUSTED,
-                        iree_hal_streaming_module_extract_metadata(&module_));
-  EXPECT_EQ(1, allocator.allocation_attempt_count);
-  EXPECT_EQ(0, allocator.successful_allocation_count);
-  EXPECT_EQ(0, allocator.free_count);
-  EXPECT_EQ(nullptr, module_.symbols);
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_RESOURCE_EXHAUSTED, CreateModule());
+  EXPECT_EQ(1, allocator_.allocation_attempt_count);
+  EXPECT_EQ(0, allocator_.successful_allocation_count);
+  EXPECT_EQ(0, allocator_.free_count);
+  EXPECT_EQ(nullptr, module_);
+  EXPECT_EQ(executable, loaded_executables_[0].executable);
+}
 
-  module_.host_allocator = iree_allocator_system();
+TEST_F(ModuleConstructionTest,
+       ReleasesSlabAndPreservesOwnershipOnMetadataFailure) {
+  executable_.AddFunction(
+      "unrepresentable_attributes", /*constant_byte_length=*/0,
+      /*binding_count=*/0, {}, IREE_HAL_EXECUTABLE_FUNCTION_FLAG_NONE,
+      /*parameters_available=*/true,
+      /*maximum_workgroup_invocations=*/UINT32_MAX);
+  InstallPrimary();
+  const hrx_executable_t executable = loaded_executables_[0].executable;
+
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_OUT_OF_RANGE, CreateModule());
+  EXPECT_EQ(1, allocator_.allocation_attempt_count);
+  EXPECT_EQ(1, allocator_.successful_allocation_count);
+  EXPECT_EQ(1, allocator_.free_count);
+  EXPECT_EQ(nullptr, module_);
+  EXPECT_EQ(executable, loaded_executables_[0].executable);
 }
 
 }  // namespace

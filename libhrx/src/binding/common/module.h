@@ -78,20 +78,27 @@ typedef struct iree_hal_streaming_symbol_t {
   iree_device_size_t size_bytes;
 } iree_hal_streaming_symbol_t;
 
+// One executable staged between loading and canonical module construction.
+typedef struct iree_hal_streaming_loaded_executable_t {
+  // Owned executable reference transferred to the module on success.
+  hrx_executable_t executable;
+  // Immutable export count queried once immediately after loading.
+  iree_host_size_t export_count;
+} iree_hal_streaming_loaded_executable_t;
+
 // Module containing compiled kernels.
 typedef struct iree_hal_streaming_module_t {
   // Reference counting.
   iree_atomic_ref_count_t ref_count;
 
-  // Single loaded executable when |executables| is NULL.
-  hrx_executable_t executable;
-  // Optional owned table of loaded executables for multi-image modules.
+  // Owned trailing table of loaded executables.
   hrx_executable_t* executables;
-  // Number of entries in |executables|, or zero for |executable|.
+  // Actual nonzero number of entries in |executables|.
   iree_host_size_t executable_count;
 
-  // Symbol metadata.
+  // Trailing function-symbol table, or NULL when empty.
   iree_hal_streaming_symbol_t* symbols;
+  // Number of entries in |symbols|.
   iree_host_size_t symbol_count;
 
   // Synchronizes lazy executable global resolution and cache access.
@@ -117,6 +124,16 @@ typedef struct iree_hal_streaming_module_t {
 //===----------------------------------------------------------------------===//
 // Module management
 //===----------------------------------------------------------------------===//
+
+// Constructs the canonical module representation from loaded executables and
+// their already-queried export counts. On success the module consumes every
+// executable reference and clears the corresponding input field. On failure
+// the input rows remain untouched. Synchronization: none.
+iree_status_t iree_hal_streaming_module_create_from_loaded_executables(
+    iree_hal_streaming_context_t* context, bool retain_context,
+    iree_host_size_t executable_count,
+    iree_hal_streaming_loaded_executable_t* loaded_executables,
+    iree_allocator_t host_allocator, iree_hal_streaming_module_t** out_module);
 
 // Loads module from a binary image in memory.
 // Synchronization: none (creates new module).
@@ -175,12 +192,6 @@ iree_status_t iree_hal_streaming_module_global(
     iree_hal_streaming_module_t* module, const char* name,
     iree_hal_streaming_deviceptr_t* out_device_ptr,
     iree_device_size_t* out_size);
-
-// Projects the immutable metadata snapshots from executables already owned by
-// |module| into one symbol array owned until module destruction.
-// Synchronization: none (module must not yet be published).
-iree_status_t iree_hal_streaming_module_extract_metadata(
-    iree_hal_streaming_module_t* module);
 
 // Resolves a managed global represented by a pointer slot and initializer
 // storage in the same executable. The module owns the managed allocation until

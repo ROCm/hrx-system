@@ -100,66 +100,73 @@ static uint32_t iree_hal_streaming_native_argument_byte_length(
   return byte_length;
 }
 
-iree_status_t iree_hal_streaming_module_extract_metadata(
-    iree_hal_streaming_module_t* module) {
-  IREE_ASSERT_ARGUMENT(module);
+iree_status_t iree_hal_streaming_module_create_from_loaded_executables(
+    iree_hal_streaming_context_t* context, bool retain_context,
+    iree_host_size_t executable_count,
+    iree_hal_streaming_loaded_executable_t* loaded_executables,
+    iree_allocator_t host_allocator, iree_hal_streaming_module_t** out_module) {
+  IREE_ASSERT_ARGUMENT(context);
+  IREE_ASSERT(executable_count > 0);
+  IREE_ASSERT_ARGUMENT(loaded_executables);
+  IREE_ASSERT_ARGUMENT(out_module);
+  *out_module = NULL;
   IREE_TRACE_ZONE_BEGIN(z0);
 
-  // Count exports from the immutable HRX snapshots. Each query is O(1) and
-  // performs no driver metadata access.
-  const iree_host_size_t executable_count =
-      module->executable_count ? module->executable_count : 1;
-  iree_status_t status = iree_ok_status();
-  module->symbol_count = 0;
-  for (iree_host_size_t executable_ordinal = 0;
-       iree_status_is_ok(status) && executable_ordinal < executable_count;
-       ++executable_ordinal) {
-    hrx_executable_t executable = module->executables
-                                      ? module->executables[executable_ordinal]
-                                      : module->executable;
-    size_t export_count = 0;
-    status = HRX_CALL(hrx_executable_export_count(executable, &export_count));
-    if (iree_status_is_ok(status) &&
-        IREE_UNLIKELY(!iree_host_size_checked_add(
-            module->symbol_count, export_count, &module->symbol_count))) {
-      status = iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
-                                "module export count overflow");
+  iree_host_size_t symbol_count = 0;
+  for (iree_host_size_t i = 0; i < executable_count; ++i) {
+    if (IREE_UNLIKELY(!iree_host_size_checked_add(
+            symbol_count, loaded_executables[i].export_count, &symbol_count))) {
+      IREE_TRACE_ZONE_END(z0);
+      return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
+                              "module export count overflow");
     }
   }
-  if (!iree_status_is_ok(status)) {
-    IREE_TRACE_ZONE_END(z0);
-    return status;
-  }
-  if (module->symbol_count == 0) {
-    IREE_TRACE_ZONE_END(z0);
-    return iree_ok_status();
-  }
 
-  // Symbols own only compatibility-specific caches. Export records, parameter
-  // rows, and names stay borrowed from the executable's load-time snapshot.
-  iree_host_size_t symbols_size = 0;
-  if (IREE_UNLIKELY(!iree_host_size_checked_mul(
-          module->symbol_count, sizeof(*module->symbols), &symbols_size))) {
-    IREE_TRACE_ZONE_END(z0);
-    return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
-                            "module symbol storage size overflow");
-  }
+  iree_host_size_t executables_offset = 0;
+  iree_host_size_t symbols_offset = 0;
+  iree_host_size_t allocation_size = 0;
   IREE_RETURN_AND_END_ZONE_IF_ERROR(
-      z0, iree_allocator_malloc(module->host_allocator, symbols_size,
-                                (void**)&module->symbols));
-  memset(module->symbols, 0, symbols_size);
+      z0, IREE_STRUCT_LAYOUT(
+              sizeof(iree_hal_streaming_module_t), &allocation_size,
+              IREE_STRUCT_FIELD_ALIGNED(executable_count, hrx_executable_t,
+                                        iree_alignof(hrx_executable_t),
+                                        &executables_offset),
+              IREE_STRUCT_FIELD_ALIGNED(
+                  symbol_count, iree_hal_streaming_symbol_t,
+                  iree_alignof(iree_hal_streaming_symbol_t), &symbols_offset)));
+
+  iree_hal_streaming_module_t* module = NULL;
+  IREE_RETURN_AND_END_ZONE_IF_ERROR(
+      z0, iree_allocator_malloc_uninitialized(host_allocator, allocation_size,
+                                              (void**)&module));
+  memset(module, 0, allocation_size);
+  uint8_t* module_storage = (uint8_t*)module;
+  module->executables =
+      (hrx_executable_t*)(module_storage + executables_offset);
+  module->executable_count = executable_count;
+  module->symbols =
+      symbol_count
+          ? (iree_hal_streaming_symbol_t*)(module_storage + symbols_offset)
+          : NULL;
+  module->symbol_count = symbol_count;
+  module->context = context;
+  module->retains_context = retain_context;
+  module->host_allocator = host_allocator;
+
+  for (iree_host_size_t i = 0; i < executable_count; ++i) {
+    module->executables[i] = loaded_executables[i].executable;
+  }
 
   const iree_hal_device_spec_t* device_spec =
-      iree_hal_device_spec(module->context->device);
+      iree_hal_device_spec(context->device);
+  iree_status_t status = iree_ok_status();
   iree_host_size_t symbol_index = 0;
   for (iree_host_size_t executable_ordinal = 0;
        iree_status_is_ok(status) && executable_ordinal < executable_count;
        ++executable_ordinal) {
-    hrx_executable_t executable = module->executables
-                                      ? module->executables[executable_ordinal]
-                                      : module->executable;
-    size_t export_count = 0;
-    status = HRX_CALL(hrx_executable_export_count(executable, &export_count));
+    hrx_executable_t executable = module->executables[executable_ordinal];
+    const iree_host_size_t export_count =
+        loaded_executables[executable_ordinal].export_count;
     for (uint32_t export_ordinal = 0;
          iree_status_is_ok(status) && export_ordinal < export_count;
          ++export_ordinal) {
@@ -183,8 +190,24 @@ iree_status_t iree_hal_streaming_module_extract_metadata(
                         iree_memory_order_relaxed);
     }
   }
+
+  if (!iree_status_is_ok(status)) {
+    iree_allocator_free(host_allocator, module);
+    IREE_TRACE_ZONE_END(z0);
+    return status;
+  }
+
+  iree_atomic_ref_count_init(&module->ref_count);
+  iree_slim_mutex_initialize(&module->global_mutex);
+  if (retain_context) {
+    iree_hal_streaming_context_retain(context);
+  }
+  for (iree_host_size_t i = 0; i < executable_count; ++i) {
+    loaded_executables[i].executable = NULL;
+  }
+  *out_module = module;
   IREE_TRACE_ZONE_END(z0);
-  return status;
+  return iree_ok_status();
 }
 
 static void iree_hal_streaming_module_destroy(
@@ -219,21 +242,6 @@ static iree_status_t iree_hal_streaming_module_create_from_memory_impl(
   *out_module = NULL;
   IREE_TRACE_ZONE_BEGIN(z0);
 
-  // Allocate the module structure up-front for terminal cleanup.
-  iree_hal_streaming_module_t* module = NULL;
-  IREE_RETURN_AND_END_ZONE_IF_ERROR(
-      z0,
-      iree_allocator_malloc(host_allocator, sizeof(*module), (void**)&module));
-  memset(module, 0, sizeof(*module));
-  iree_atomic_ref_count_init(&module->ref_count);
-  iree_slim_mutex_initialize(&module->global_mutex);
-  module->context = context;
-  module->retains_context = retain_context;
-  if (retain_context) {
-    iree_hal_streaming_context_retain(context);
-  }
-  module->host_allocator = host_allocator;
-
   // HIP toolchains hand us several container formats: raw AMDGPU ELFs,
   // __CLANG_OFFLOAD_BUNDLE__ archives, CCOB (zstd-compressed bundles), and
   // __hipFatBinaryWrapper-wrapped combinations of those. Unwrap everything here
@@ -259,45 +267,49 @@ static iree_status_t iree_hal_streaming_module_create_from_memory_impl(
                               "ELF, offload bundle, CCOB, or HIP fat binary");
   }
 
-  // Load the selected image exactly once. HRX captures its immutable metadata
-  // snapshot while creating the native executable.
-  if (iree_status_is_ok(status)) {
-    status = iree_hal_streaming_module_load_executable(
-        context, load_target, load_flags, fat_extract.matches[0].data,
-        &module->executable);
-  }
-
-  // If the fat binary had multiple matching HSACO entries, prepare all of
-  // them and expose their exports through the same hipModule_t. Native HIP lets
-  // libraries such as hipBLAS/Tensile probe one module handle for a kernel that
-  // may live in a later matching code object.
-  if (iree_status_is_ok(status) && fat_extract.match_count > 1) {
-    module->executable_count = fat_extract.match_count;
-    iree_host_size_t executables_size = 0;
-    if (IREE_UNLIKELY(!iree_host_size_checked_mul(module->executable_count,
-                                                  sizeof(*module->executables),
-                                                  &executables_size))) {
-      status = iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
-                                "module executable table size overflow");
-    } else {
-      status = iree_allocator_malloc(host_allocator, executables_size,
-                                     (void**)&module->executables);
-    }
+  // Stage loaded executables inline for ordinary modules. Unusually large
+  // bundles use one temporary checked allocation that is discarded after the
+  // canonical module allocation has consumed the handles.
+  iree_hal_streaming_loaded_executable_t inline_loaded_executables
+      [IREE_HAL_STREAMING_FAT_BINARY_INLINE_MATCH_CAPACITY] = {0};
+  iree_hal_streaming_loaded_executable_t* loaded_executables =
+      inline_loaded_executables;
+  iree_host_size_t loaded_executable_count = 0;
+  if (iree_status_is_ok(status) &&
+      fat_extract.match_count > IREE_ARRAYSIZE(inline_loaded_executables)) {
+    iree_hal_streaming_loaded_executable_t* allocated_executables = NULL;
+    status = iree_allocator_malloc_array(
+        host_allocator, fat_extract.match_count, sizeof(*loaded_executables),
+        (void**)&allocated_executables);
     if (iree_status_is_ok(status)) {
-      memset(module->executables, 0, executables_size);
-      module->executables[0] = module->executable;
+      loaded_executables = allocated_executables;
     }
-    for (iree_host_size_t i = 1;
-         iree_status_is_ok(status) && i < module->executable_count; ++i) {
-      status = iree_hal_streaming_module_load_executable(
-          context, load_target, load_flags, fat_extract.matches[i].data,
-          &module->executables[i]);
+  }
+  if (iree_status_is_ok(status)) {
+    loaded_executable_count = fat_extract.match_count;
+  }
+
+  // Load and reflect each selected image exactly once. HRX captures immutable
+  // metadata while loading; the count query below reads that snapshot in O(1).
+  for (iree_host_size_t i = 0;
+       iree_status_is_ok(status) && i < loaded_executable_count; ++i) {
+    iree_hal_streaming_loaded_executable_t* loaded = &loaded_executables[i];
+    status = iree_hal_streaming_module_load_executable(
+        context, load_target, load_flags, fat_extract.matches[i].data,
+        &loaded->executable);
+    if (iree_status_is_ok(status)) {
+      status = HRX_CALL(hrx_executable_export_count(loaded->executable,
+                                                    &loaded->export_count));
     }
   }
 
-  // Extract kernel metadata.
+  // Materialize one canonical module allocation containing both the handle
+  // table and every immutable function symbol.
+  iree_hal_streaming_module_t* module = NULL;
   if (iree_status_is_ok(status)) {
-    status = iree_hal_streaming_module_extract_metadata(module);
+    status = iree_hal_streaming_module_create_from_loaded_executables(
+        context, retain_context, loaded_executable_count, loaded_executables,
+        host_allocator, &module);
   }
 
   // Managed pointer slots must be valid before callers can launch a kernel.
@@ -308,9 +320,15 @@ static iree_status_t iree_hal_streaming_module_create_from_memory_impl(
   }
 
   iree_hal_streaming_fat_binary_extract_reset(&fat_extract);
+  for (iree_host_size_t i = 0; i < loaded_executable_count; ++i) {
+    hrx_executable_release(loaded_executables[i].executable);
+  }
+  if (loaded_executables != inline_loaded_executables) {
+    iree_allocator_free(host_allocator, loaded_executables);
+  }
   if (iree_status_is_ok(status)) {
     *out_module = module;
-  } else {
+  } else if (module) {
     iree_hal_streaming_module_destroy(module);
   }
   IREE_TRACE_ZONE_END(z0);
@@ -387,9 +405,6 @@ static void iree_hal_streaming_module_destroy(
   IREE_TRACE_ZONE_BEGIN(z0);
   iree_allocator_t host_allocator = module->host_allocator;
 
-  // Release symbol metadata.
-  iree_allocator_free(module->host_allocator, module->symbols);
-
   // Release cached executable globals while both the context pointer map and
   // executable-owned global buffers are still live.
   for (iree_host_size_t i = 0; i < module->global_count; ++i) {
@@ -405,13 +420,8 @@ static void iree_hal_streaming_module_destroy(
   iree_slim_mutex_deinitialize(&module->global_mutex);
 
   // Release loaded executables.
-  if (module->executables) {
-    for (iree_host_size_t i = 0; i < module->executable_count; ++i) {
-      hrx_executable_release(module->executables[i]);
-    }
-    iree_allocator_free(host_allocator, module->executables);
-  } else {
-    hrx_executable_release(module->executable);
+  for (iree_host_size_t i = 0; i < module->executable_count; ++i) {
+    hrx_executable_release(module->executables[i]);
   }
 
   // Release context.
@@ -653,13 +663,9 @@ iree_status_t iree_hal_streaming_module_try_lookup_global_symbol(
     *out_found = true;
     *out_global = cached_symbol;
   } else {
-    const iree_host_size_t executable_count =
-        module->executable_count ? module->executable_count : 1;
     for (iree_host_size_t executable_ordinal = 0;
-         executable_ordinal < executable_count; ++executable_ordinal) {
-      hrx_executable_t executable =
-          module->executables ? module->executables[executable_ordinal]
-                              : module->executable;
+         executable_ordinal < module->executable_count; ++executable_ordinal) {
+      hrx_executable_t executable = module->executables[executable_ordinal];
       const hrx_string_view_t global_name = {
           .data = name_view.data,
           .size = name_view.size,
@@ -865,16 +871,8 @@ static iree_status_t iree_hal_streaming_module_initialize_managed_globals(
     iree_hal_streaming_module_t* module,
     const iree_hal_streaming_fat_binary_extract_t* fat_extract) {
   IREE_ASSERT_ARGUMENT(fat_extract);
-  const iree_host_size_t executable_count =
-      module->executable_count ? module->executable_count : 1;
-  if (IREE_UNLIKELY(fat_extract->match_count != executable_count)) {
-    return iree_make_status(
-        IREE_STATUS_FAILED_PRECONDITION,
-        "loaded executable and selected ELF counts do not match");
-  }
-  for (iree_host_size_t i = 0; i < executable_count; ++i) {
-    hrx_executable_t executable =
-        module->executables ? module->executables[i] : module->executable;
+  for (iree_host_size_t i = 0; i < module->executable_count; ++i) {
+    hrx_executable_t executable = module->executables[i];
     iree_hal_streaming_managed_global_visitor_t visitor = {
         .module = module,
         .executable = executable,
