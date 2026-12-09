@@ -750,6 +750,16 @@ static void loom_serve_image_collect(loom_serve_image_service_t* service,
     iree_status_free(cpu_status);
     return;
   }
+  if (service->phase == IMAGE_PHASE_ENCODING &&
+      !iree_status_is_ok(cpu_status) && iree_status_is_ok(service->status)) {
+    loom_serve_image_job_t* job = service->cohort.jobs[service->cohort.next++];
+    job->status = cpu_status;
+    loom_serve_image_diagnose(service, job->id, job->status);
+    loom_serve_image_job_finish(
+        service, job, LOOM_SERVE_IMAGE_RESULT_GENERATION_FAILED, job->status);
+    loom_serve_image_encode_next(service);
+    return;
+  }
   service->status = iree_status_join(service->status, cpu_status);
   if (!iree_status_is_ok(service->status)) {
     loom_serve_image_finish(service, LOOM_SERVE_IMAGE_RESULT_GENERATION_FAILED,
