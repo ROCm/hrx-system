@@ -1414,17 +1414,13 @@ def _instruction_classes(
         return (InstructionClass.CONTROL,)
     if form.name == "NOP":
         return (InstructionClass.CONTROL,)
-    register_operands = tuple(
-        operand
+    # A wide carrier can expose a scalar field, e.g. the inner stride of a
+    # 3D address or a BFP exponent. Classify the component accessed by the ISA.
+    is_vector = any(
+        _MACHINE_CLASSES[_operand_machine_class(operand)].layout.register_size_bits
+        >= 128
         for operand in (*form.outputs, *form.inputs)
         if operand.kind is not MachineOperandKind.IMMEDIATE
-    )
-    is_vector = any(
-        _MACHINE_CLASSES[
-            _operand_storage_machine_class(spec, operand)
-        ].layout.register_size_bits
-        >= 128
-        for operand in register_operands
     )
     result = [InstructionClass.VECTOR_ALU if is_vector else InstructionClass.SCALAR_ALU]
     if has_property(form, "isMoveImm") or spec.semantic_tag.startswith(
@@ -1589,6 +1585,7 @@ def _descriptor(spec: descriptor_specs._DescriptorSpec) -> Descriptor:
             key=lambda immediate: immediate.field_name,
         )
     )
+    schedule = _DESCRIPTOR_SCHEDULES[spec.key]
     descriptor = Descriptor(
         key=spec.key,
         mnemonic=mnemonic,
@@ -1598,7 +1595,7 @@ def _descriptor(spec: descriptor_specs._DescriptorSpec) -> Descriptor:
         encoding_field_values=_fixed_operand_encoding_field_values(
             spec, (*implicit_outputs, *implicit_inputs)
         ),
-        schedule_class=_SCHEDULE_CLASS_NAMES[(spec.form_name, spec.itinerary.name)],
+        schedule_class=schedule.name,
         schedule_alternatives=spec.schedule_alternatives,
         op_kind=spec.op_kind,
         asm_forms=(
@@ -1648,7 +1645,7 @@ def _descriptor(spec: descriptor_specs._DescriptorSpec) -> Descriptor:
             form,
             owns_implicit_state=bool(implicit_outputs) and not register_outputs,
         ),
-        instruction_classes=_instruction_classes(spec, form),
+        instruction_classes=schedule.instruction_classes,
     )
     if _descriptor_has_idempotent_sticky_updates(descriptor):
         descriptor = replace(
@@ -2183,20 +2180,18 @@ _NON_SCALAR_NATIVE_MOVE_SCHEDULE_SPECS = (
 )
 
 
-def _schedule_classes() -> tuple[
-    dict[tuple[str, str], str],
-    tuple[ScheduleClass, ...],
-]:
-    names = {}
+def _schedule_classes() -> tuple[dict[str, ScheduleClass], tuple[ScheduleClass, ...]]:
+    schedules = {}
     classes = {}
     for spec in descriptor_specs._DESCRIPTOR_SPECS:
         schedule_class = _schedule_class(spec)
-        key = (spec.form_name, spec.itinerary.name)
-        names[key] = schedule_class.name
         previous = classes.setdefault(schedule_class.name, schedule_class)
         if previous != schedule_class:
             raise ValueError(f"{schedule_class.name}: schedule-class name collision")
-    return names, tuple(classes[name] for name in sorted(classes))
+        # A whole copy and a partial write can share the form and timing but
+        # differ in whether the scheduler can treat them as a register move.
+        schedules[spec.key] = previous
+    return schedules, tuple(classes[name] for name in sorted(classes))
 
 
 def _intersect_issue_uses(
@@ -2243,9 +2238,7 @@ class _NativeMoveScheduleClasses:
     rows: tuple[ScheduleClass, ...]
 
 
-def _native_move_schedule_classes(
-    schedule_class_names: dict[tuple[str, str], str],
-) -> _NativeMoveScheduleClasses:
+def _native_move_schedule_classes(core_id_schedule: str) -> _NativeMoveScheduleClasses:
     """Factors exact move resources without retaining the full product matrix."""
 
     specialized_rows = tuple(
@@ -2309,11 +2302,9 @@ def _native_move_schedule_classes(
                 )
                 for source in sources
             ),
-            (schedule_class_names[("MOV_alu_mv_mv_mv_scl", itineraries[-1].name)],),
+            (core_id_schedule,),
         )
-        for itineraries, destination in zip(
-            SCALAR_MOVE_TOPOLOGY.itineraries, destinations, strict=True
-        )
+        for destination in destinations
     )
 
     non_scalar_classes = tuple(
@@ -2330,15 +2321,17 @@ def _native_move_schedule_classes(
             row.name if row is not None else None for row in destinations
         ),
         scalar_sources=tuple(row.name if row is not None else None for row in sources),
-        scalar_core_id=scalar_schedule_class_names[0][-1][0],
+        scalar_core_id=core_id_schedule,
         accumulator_1024=accumulator_name,
         fifo_512=fifo_name,
         rows=tuple(classes),
     )
 
 
-_SCHEDULE_CLASS_NAMES, _BASE_SCHEDULE_CLASSES = _schedule_classes()
-_NATIVE_MOVE_SCHEDULE_TOPOLOGY = _native_move_schedule_classes(_SCHEDULE_CLASS_NAMES)
+_DESCRIPTOR_SCHEDULES, _BASE_SCHEDULE_CLASSES = _schedule_classes()
+_NATIVE_MOVE_SCHEDULE_TOPOLOGY = _native_move_schedule_classes(
+    _DESCRIPTOR_SCHEDULES[f"{descriptor_specs._TARGET_KEY}.read.core.id"].name
+)
 AIE2P_SCALAR_MOVE_SCHEDULE_CLASS_NAMES = _NATIVE_MOVE_SCHEDULE_TOPOLOGY.scalar_cells
 AIE2P_SCALAR_MOVE_COMMON_SCHEDULE_CLASS_NAME = (
     _NATIVE_MOVE_SCHEDULE_TOPOLOGY.scalar_common

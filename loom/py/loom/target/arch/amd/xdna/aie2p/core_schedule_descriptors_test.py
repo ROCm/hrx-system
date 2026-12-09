@@ -33,7 +33,6 @@ from loom.target.arch.amd.xdna.aie2p.core_descriptors import (
     _BUNDLE_SLOT_EXCLUSIONS,
     _INSTRUCTION_ENCODINGS,
     _REGISTER_ENDPOINTS,
-    _SCHEDULE_CLASS_NAMES,
     _SLOT_RESOURCE_KINDS,
     _STICKY_UPDATE_ENDPOINTS,
     AIE2P_CORE_DESCRIPTOR_SET,
@@ -269,10 +268,10 @@ def test_complete_schedule_domain_drives_selected_low_descriptors() -> None:
         schedule_class.name: schedule_class
         for schedule_class in descriptor_set.schedule_classes
     }
-    for spec in _DESCRIPTOR_SPECS:
-        schedule_class = schedule_classes[
-            _SCHEDULE_CLASS_NAMES[(spec.form_name, spec.itinerary.name)]
-        ]
+    for spec, descriptor in zip(
+        _DESCRIPTOR_SPECS, descriptor_set.descriptors, strict=True
+    ):
+        schedule_class = schedule_classes[descriptor.schedule_class]
         slot = _INSTRUCTION_ENCODINGS[spec.form_name].slot
         assert schedule_class.issue_uses[0].resource == _slot_resource_name(slot)
         assert schedule_class.issue_uses[0].stage == 0
@@ -424,6 +423,33 @@ def test_vector_move_reverse_bypass_prevents_early_overwrite() -> None:
     # nominal read/write endpoints therefore do not permit earlier writer issue.
     assert dependency_separation(reader, 1, writer, 0, DependencyKind.WAR) == 0
     assert dependency_separation(writer, 0, reader, 1, DependencyKind.RAW) == 1
+
+
+def test_whole_moves_and_component_writes_share_timing_and_keep_their_roles() -> None:
+    descriptors = {row.key: row for row in AIE2P_CORE_DESCRIPTOR_SET.descriptors}
+    schedules = {row.name: row for row in AIE2P_CORE_DESCRIPTOR_SET.schedule_classes}
+    for full, part, unit in (
+        ("move.er.to.em", "dimension.3d.mov.inner.wrap", InstructionClass.SCALAR_ALU),
+        ("move.vector512", "bfp.mantissas.from.vector512", InstructionClass.VECTOR_ALU),
+    ):
+        copy = descriptors[f"amd.xdna.aie2p.{full}"]
+        update = descriptors[f"amd.xdna.aie2p.{part}"]
+        copy_schedule = schedules[copy.schedule_class]
+        partial_schedule = schedules[update.schedule_class]
+        assert copy_schedule.issue_uses == partial_schedule.issue_uses
+        assert (
+            copy_schedule.instruction_classes
+            == copy.instruction_classes
+            == (unit, InstructionClass.REGISTER_MOVE)
+        )
+        assert (
+            partial_schedule.instruction_classes
+            == update.instruction_classes
+            == (unit,)
+        )
+    for half in ("low32", "high32"):
+        update = descriptors[f"amd.xdna.aie2p.bfp.exponents.{half}.from.scalar"]
+        assert update.instruction_classes == (InstructionClass.SCALAR_ALU,)
 
 
 def test_scalar_memory_forms_use_storage_specialized_itineraries() -> None:
