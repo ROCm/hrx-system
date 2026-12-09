@@ -945,6 +945,63 @@ autoregressive generation. Schema/source-input failures return 422. Strict JSON
 is required; comments, trailing commas, malformed Unicode, duplicate decoded
 IDs, unknown fields and image-input extensions reject.
 
+Every successful embedding and finite-decision response also has a top-level
+`timings` object:
+
+```json
+{
+  "timings": {
+    "batch_n": 3,
+    "batch_size_sum": 7,
+    "batch_size_min": 2,
+    "batch_size_max": 3,
+    "input_tokens": 18,
+    "output_rows": 3,
+    "output_bytes": 3072,
+    "queue_ms": 0.12,
+    "prepare_ms": 0.31,
+    "specialization_ms": 4.7,
+    "admission_ms": 0.02,
+    "submission_ms": 0.19,
+    "completion_wait_ms": 2.8,
+    "collection_ms": 0.08,
+    "response_encode_ms": 0.04,
+    "service_ms": 8.6
+  }
+}
+```
+
+The numbers above illustrate the schema, not performance expectations. A
+logical request can require several numerical cohorts and can share each one
+with different peers. The response preserves that shape instead of reporting a
+misleading single batch size:
+
+| Field | Meaning |
+| --- | --- |
+| `batch_n` | Completed numerical cohorts containing this request. |
+| `batch_size_sum` | Sum of request-member counts across those cohorts. Dividing by `batch_n` gives their exact mean. |
+| `batch_size_min` | Smallest completed cohort containing this request. |
+| `batch_size_max` | Largest completed cohort containing this request. |
+| `input_tokens` | Source-reported input tokens summed across completed cohorts. |
+| `output_rows` | Logical F32 result rows published for the request. |
+| `output_bytes` | Live F32 row bytes before JSON/base64 and HTTP framing. |
+| `queue_ms` | Time physically pending before CPU preparation snapshots, summed across initial admission and continuation requeues. |
+| `prepare_ms` | Request parsing/source preparation plus capacity probes and shared cohort capture. |
+| `specialization_ms` | Source specialization and executable resolution, including first-use compilation when required. |
+| `admission_ms` | Parameter-residency admission wait after specialization. |
+| `submission_ms` | Host result planning, submission, download planning, and readiness registration. |
+| `completion_wait_ms` | Submission return through host readiness collection, including requested host materialization. This is not device execution time. |
+| `collection_ms` | Shared source result collection attributed in full to this request. |
+| `response_encode_ms` | Modality semantic JSON encoding, excluding this timing object and HTTP framing. |
+| `service_ms` | Direct receipt-to-completed-source-collection wall time, excluding timing-object formatting, transport send, and peer receipt. |
+
+All durations are host-observed milliseconds. Successful responses contain
+every field, including measured zero. The detailed phases are not used to
+reconstruct `service_ms`; their difference leaves CPU scheduling and owner
+handoff gaps visible. Native finite calls retain the same completed record
+after call completion even when they request device rows and no JSON. Future
+device-side measurements use additive fields with explicit `device_*` names.
+
 ## Count a chat before generating
 
 `POST /v1/chat/completions/input_tokens` accepts the same JSON body as chat
