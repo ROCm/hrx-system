@@ -131,6 +131,13 @@ class BundleFormatEncoding:
     fixed_value: int
     fields: tuple[BundleFieldEncoding, ...]
 
+    @property
+    def fixed_prefix(self) -> bytes:
+        """Little-endian fixed bits to copy into a zeroed issue packet."""
+        return self.fixed_value.to_bytes(
+            max(1, (self.fixed_value.bit_length() + 7) // 8), "little"
+        )
+
     def slot_window(self, field: BundleFieldEncoding) -> tuple[int, int]:
         """Returns the byte offset and shift for a single 64-bit slot transfer.
 
@@ -155,6 +162,25 @@ class EncodingTable:
 
     instructions: tuple[InstructionEncoding, ...]
     bundle_formats: tuple[BundleFormatEncoding, ...]
+
+    def index_bundle_formats(self) -> dict[frozenset[str], BundleFormatEncoding]:
+        """Indexes exact packets and proves any instruction can start a cycle."""
+        formats = {}
+        for packet in self.bundle_formats:
+            slots = frozenset(field.slot for field in packet.fields)
+            if slots in formats:
+                raise ValueError(
+                    f"bundle slot signature {tuple(sorted(slots))} is shared by "
+                    f"{formats[slots].name} and {packet.name}"
+                )
+            formats[slots] = packet
+        # A subset of a legal packet need not be encodable on its own.
+        for slot in sorted({row.slot for row in self.instructions}):
+            if frozenset((slot,)) not in formats:
+                raise ValueError(
+                    f"instruction slot '{slot}' has no exact singleton bundle format"
+                )
+        return formats
 
 
 @dataclass(frozen=True, slots=True)
@@ -380,7 +406,6 @@ def validate_encoding_table(
             instruction.fields,
         )
 
-    bundle_slot_signatures: dict[tuple[str, ...], str] = {}
     for bundle_format in table.bundle_formats:
         if not 0 < bundle_format.bit_count <= maximum_packet_bytes * 8:
             raise ValueError(
@@ -407,14 +432,7 @@ def validate_encoding_table(
             bundle_format.fixed_value,
             bundle_format.fields,
         )
-        slot_signature = tuple(sorted(field.slot for field in bundle_format.fields))
-        previous_format = bundle_slot_signatures.get(slot_signature)
-        if previous_format is not None:
-            raise ValueError(
-                f"bundle slot signature {slot_signature} is shared by "
-                f"{previous_format} and {bundle_format.name}"
-            )
-        bundle_slot_signatures[slot_signature] = bundle_format.name
+    table.index_bundle_formats()
 
     for left_index, left in enumerate(table.bundle_formats):
         for right in table.bundle_formats[left_index + 1 :]:

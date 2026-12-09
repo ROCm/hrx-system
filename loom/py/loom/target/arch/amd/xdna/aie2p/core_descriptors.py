@@ -1511,12 +1511,8 @@ def _bundle_exclusion_resource_name(slots: tuple[str, ...]) -> str:
 def _bundle_slot_exclusions() -> tuple[tuple[str, ...], ...]:
     """Derives minimal slot sets no physical bundle can contain."""
 
-    legal_signatures = {
-        frozenset(field.slot for field in bundle_format.fields)
-        for bundle_format in CORE_ENCODING_TABLE.bundle_formats
-    }
     extendable_signatures: set[frozenset[str]] = set()
-    for signature in legal_signatures:
+    for signature in CORE_ENCODING_TABLE.index_bundle_formats():
         ordered_signature = tuple(sorted(signature))
         for subset_count in range(1, len(ordered_signature) + 1):
             for subset in combinations(ordered_signature, subset_count):

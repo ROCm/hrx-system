@@ -61,15 +61,22 @@ def _packet(name: str, *instructions: InstructionInstance) -> bytes:
     return encode_bundle(CORE_ENCODING_TABLE, BundleInstance(name, instructions))
 
 
-def test_complete_formats_use_invertible_fields_and_unique_packet_prefixes() -> None:
+def test_native_packet_windows_and_prefixes_match_the_bit_encoder() -> None:
     validate_encoding_table(
         CORE_ENCODING_TABLE, SLOT_BIT_COUNTS, maximum_packet_bytes=MAX_PACKET_BYTES
     )
+    nops = {op.slot: op for op in _ENCODINGS.values() if op.name.startswith("NOP")}
     for packet in CORE_ENCODING_TABLE.bundle_formats:
+        bits = int.from_bytes(packet.fixed_prefix, "little")
         for field in packet.fields:
             offset, shift = packet.slot_window(field)
             for bit in field.mappings:
                 assert offset * 8 + shift + bit.value_bit == bit.target_bit
+            bits |= nops[field.slot].fixed_value << (offset * 8 + shift)
+        expected = _packet(
+            packet.name, *(_op(nops[field.slot].name) for field in packet.fields)
+        )
+        assert bits.to_bytes(packet.bit_count // 8, "little") == expected
 
 
 def test_full_width_nop_bundle() -> None:

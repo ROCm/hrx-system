@@ -20,12 +20,16 @@ typedef struct loom_aie_bundle_field_t {
   uint8_t shift;
 } loom_aie_bundle_field_t;
 
-// Inserts the width-limited instructions in |slot_values| into |packet|, which
-// initially contains only the fixed bits. Packets shorter than eight bytes use
-// eight bytes of backing for both packing and reading.
-static inline void loom_aie_bundle_pack_fields(
-    const loom_aie_bundle_field_t* fields, uint8_t field_count,
-    const uint64_t* slot_values, uint8_t* packet) {
+// Seeds the packet with its little-endian fixed bits, then inserts the
+// width-limited instructions. Bytes beyond |fixed_length| are initially zero.
+// Short packets need backing for the prefix and at least one 64-bit window.
+static inline void loom_aie_bundle_pack(const uint8_t* fixed,
+                                        iree_host_size_t fixed_length,
+                                        const loom_aie_bundle_field_t* fields,
+                                        uint8_t field_count,
+                                        const uint64_t* slot_values,
+                                        uint8_t* packet) {
+  memcpy(packet, fixed, fixed_length);
   for (uint8_t i = 0; i < field_count; ++i) {
     const loom_aie_bundle_field_t field = fields[i];
     uint8_t* window = packet + field.byte_offset;

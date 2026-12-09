@@ -674,10 +674,9 @@ void loom_aie2p_encoding_pack_verified_bundle(
     loom_aie2p_encoding_packet_t* out_packet) {
   const loom_aie2p_bundle_layout_t* layout = &kLoomAie2pBundleLayouts[format];
   out_packet->data_length = layout->bit_count / 8;
-  memcpy(out_packet->data, layout->fixed_value, sizeof(out_packet->data));
-  loom_aie_bundle_pack_fields(kLoomAie2pBundleFields + layout->field_offset,
-                              layout->field_count, slot_values,
-                              out_packet->data);
+  loom_aie_bundle_pack(layout->fixed_value, sizeof(layout->fixed_value),
+                       kLoomAie2pBundleFields + layout->field_offset,
+                       layout->field_count, slot_values, out_packet->data);
 }
 
 static bool loom_aie2p_encoding_bundle_layout_matches(

@@ -15,6 +15,7 @@
 #include "loom/target/arch/amd/xdna/aie/bundle.h"
 #include "loom/target/arch/amd/xdna/aie/instruction.h"
 #include "loom/target/arch/amd/xdna/aie4/core_descriptors.h"
+#include "loom/target/arch/amd/xdna/aie4/core_encoding_types.inl"
 #include "loom/target/arch/amd/xdna/error_catalog.h"
 
 typedef struct loom_aie4_form_t {
@@ -41,14 +42,14 @@ typedef struct loom_aie4_field_t {
 
 typedef struct loom_aie4_register_t {
   // Encoded value after adapter or subregister selection.
-  uint8_t code;
+  loom_aie4_register_code_t code;
   // Contribution to the schedule choice for this physical instruction.
-  uint8_t port;
+  loom_aie4_register_port_t port;
 } loom_aie4_register_t;
 
 typedef struct loom_aie4_format_t {
-  // Fixed bits in the first halfword of the packet.
-  uint16_t prefix;
+  // Zero-extended prefix containing all fixed bits in little-endian order.
+  uint8_t fixed[LOOM_AIE4_PACKET_FIXED_BYTES];
   // First packed slot in kWindows.
   uint16_t start;
   // Number of occupied slots.
@@ -58,6 +59,12 @@ typedef struct loom_aie4_format_t {
 } loom_aie4_format_t;
 
 #include "loom/target/arch/amd/xdna/aie4/core_encoding.inl"
+
+// A short packet can touch the next packet's empty storage. The reserved tail
+// provides the same space for the last packet before DONE.
+static_assert(sizeof(kTail) >= LOOM_AIE4_PACKET_FIXED_BYTES &&
+                  sizeof(kTail) >= sizeof(uint64_t),
+              "the worker tail must back the final packet's prefix and window");
 
 typedef struct loom_aie4_cycle_t {
   // Native bits in each occupied slot.
@@ -221,10 +228,9 @@ static iree_status_t loom_aie4_encode(const loom_target_emit_request_t* request,
       continue;
     }
     const loom_aie4_format_t format = kFormats[kBundleIDs[cycles[i].mask]];
-    iree_unaligned_store_le_u16(cursor, format.prefix);
-    // Even the last slot's 64-bit window has room in the reserved tail.
-    loom_aie_bundle_pack_fields(&kWindows[format.start], format.count,
-                                cycles[i].slots, cursor);
+    loom_aie_bundle_pack(format.fixed, sizeof(format.fixed),
+                         &kWindows[format.start], format.count, cycles[i].slots,
+                         cursor);
     cursor += format.length;
   }
   memcpy(cursor, kTail, sizeof(kTail));
