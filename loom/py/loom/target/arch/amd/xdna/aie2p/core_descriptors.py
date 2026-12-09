@@ -23,7 +23,9 @@ from loom.target.arch.amd.xdna.aie.machine import (
     MachineOperand,
     MachineOperandKind,
     RegisterLayout,
+    aggregate_register_units,
     has_property,
+    storage_unit_count,
 )
 from loom.target.arch.amd.xdna.aie.schedule import (
     NO_ITINERARY,
@@ -44,7 +46,11 @@ from loom.target.arch.amd.xdna.aie2p.core_descriptor_constraints import (
     load_fifo_tuple_inputs,
 )
 from loom.target.arch.amd.xdna.aie2p.core_encoding_data import CORE_ENCODING_TABLE
-from loom.target.arch.amd.xdna.aie2p.core_machine_data import CORE_MACHINE_TABLE
+from loom.target.arch.amd.xdna.aie2p.core_machine_data import (
+    CORE_IMPLICIT_OPERANDS,
+    CORE_MACHINE_TABLE,
+    CORE_REGISTER_ENCODINGS,
+)
 from loom.target.arch.amd.xdna.aie2p.core_move_topology import (
     SCALAR_MOVE_TOPOLOGY,
 )
@@ -176,13 +182,6 @@ _ENCODING_FIELDS = {
     instruction.name: {field.name: field for field in instruction.fields}
     for instruction in CORE_ENCODING_TABLE.instructions
 }
-_ADAPTER_IDS = {
-    adapter.name: index
-    for index, adapter in enumerate(
-        sorted(CORE_MACHINE_TABLE.register_adapters, key=lambda row: row.name),
-        start=1,
-    )
-}
 _IMMEDIATE_IDS = {
     immediate.name: index
     for index, immediate in enumerate(
@@ -264,24 +263,16 @@ def _operand_encoding_machine_class(
 
 @cache
 def _storage_unit_count(source: str, target: str) -> int:
-    source_bits = _MACHINE_CLASSES[source].layout.register_size_bits
-    target_bits = _MACHINE_CLASSES[target].layout.register_size_bits
-    if source_bits < target_bits or source_bits % target_bits:
-        raise ValueError(
-            f"{source}: {source_bits}-bit native storage cannot use "
-            f"{target_bits}-bit Low units from {target}"
-        )
-    return source_bits // target_bits
+    return storage_unit_count(_MACHINE_CLASSES[source], _MACHINE_CLASSES[target])
 
 
 @cache
 def _is_ordered_candidate_subset(source: str, target: str) -> bool:
     source_candidates = _MACHINE_CLASSES[source].candidates
     target_candidates = _MACHINE_CLASSES[target].candidates
+    candidate_set = set(target_candidates)
     selected_candidates = tuple(
-        candidate
-        for candidate in source_candidates
-        if candidate in set(target_candidates)
+        candidate for candidate in source_candidates if candidate in candidate_set
     )
     return selected_candidates == target_candidates
 
@@ -292,63 +283,12 @@ def _aggregate_register_units(
     target_class_name: str,
     register_name: str,
 ) -> tuple[str, ...]:
-    unit_count = _storage_unit_count(source_class_name, target_class_name)
-    target_candidates = set(_MACHINE_CLASSES[target_class_name].candidates)
-
-    def collect_units(name: str) -> tuple[str, ...]:
-        if name in target_candidates:
-            return (name,)
-        register = _MACHINE_REGISTERS[name]
-        if not register.subregisters:
-            raise ValueError(
-                f"{register_name}: {name} cannot be decomposed into storage "
-                f"class {target_class_name}"
-            )
-        units = tuple(
-            unit
-            for subregister_name in register.subregisters
-            for unit in collect_units(subregister_name)
-        )
-        covered_atomic_units = tuple(
-            sorted(
-                atomic_unit
-                for unit_name in units
-                for atomic_unit in _MACHINE_REGISTERS[unit_name].atomic_units
-            )
-        )
-        if covered_atomic_units != register.atomic_units:
-            raise ValueError(
-                f"{register_name}: recursive subregisters do not exactly cover "
-                f"{name} atomic storage"
-            )
-        return units
-
-    units = collect_units(register_name)
-    if len(units) != unit_count:
-        raise ValueError(
-            f"{register_name}: expected {unit_count} named subregister units for "
-            f"{source_class_name} as {target_class_name}, found "
-            f"{len(units)}"
-        )
-    if len(units) != len(set(units)) or not set(units) <= target_candidates:
-        raise ValueError(
-            f"{register_name}: subregisters {units} are outside "
-            f"storage class {target_class_name}"
-        )
-    register = _MACHINE_REGISTERS[register_name]
-    covered_units = tuple(
-        sorted(
-            atomic_unit
-            for unit_name in units
-            for atomic_unit in _MACHINE_REGISTERS[unit_name].atomic_units
-        )
+    return aggregate_register_units(
+        _MACHINE_REGISTERS,
+        _MACHINE_CLASSES[source_class_name],
+        _MACHINE_CLASSES[target_class_name],
+        register_name,
     )
-    if covered_units != register.atomic_units:
-        raise ValueError(
-            f"{register_name}: named subregisters do not exactly cover aggregate "
-            "atomic storage"
-        )
-    return units
 
 
 @cache
@@ -408,12 +348,9 @@ def _operand_storage_machine_class(
         else _storage_unit_count(machine_class, low_class)
     )
     if unit_count == 1:
-        selected_candidates = tuple(
-            candidate
-            for candidate in source.candidates
-            if candidate in set(target.candidates)
-        )
-        if selected_candidates != target.candidates and not has_register_projection:
+        if not has_register_projection and not _is_ordered_candidate_subset(
+            machine_class, low_class
+        ):
             raise ValueError(
                 f"{spec.form_name}.{operand.name}: Low class {low_class} is not "
                 f"an ordered storage subset of {machine_class}"
@@ -547,6 +484,7 @@ _IMPLICIT_REGISTER_LAYOUTS = {
 }
 
 
+@cache
 def _selected_singleton_machine_class_name(register_name: str) -> str | None:
     matches = tuple(
         machine_class_name
@@ -644,12 +582,9 @@ def _reg_classes() -> tuple[RegClass, ...]:
     next_bank_id = len(result) + 1
     selected_implicit_registers = sorted(
         {
-            register_name
+            operand.register_name
             for spec in descriptor_specs._DESCRIPTOR_SPECS
-            for register_name in (
-                *descriptor_specs._MACHINE_FORMS[spec.form_name].implicit_defs,
-                *descriptor_specs._MACHINE_FORMS[spec.form_name].implicit_uses,
-            )
+            for operand in CORE_IMPLICIT_OPERANDS[spec.form_name]
         }
     )
     for register_name in selected_implicit_registers:
@@ -858,30 +793,6 @@ def _operand_stages(
     return (0, cycle) if operand_ordinal < len(form.outputs) else (cycle, 0)
 
 
-def _implicit_operand_stage(
-    spec: descriptor_specs._DescriptorSpec,
-    register_name: str,
-    *,
-    is_definition: bool,
-) -> tuple[int, int]:
-    form = descriptor_specs._MACHINE_FORMS[spec.form_name]
-    if is_definition:
-        ordinal = (
-            len(form.outputs)
-            + len(form.inputs)
-            + form.implicit_defs.index(register_name)
-        )
-    else:
-        ordinal = (
-            len(form.outputs)
-            + len(form.inputs)
-            + len(form.implicit_defs)
-            + form.implicit_uses.index(register_name)
-        )
-    cycle = spec.itinerary.operand_cycles[ordinal]
-    return (0, cycle) if is_definition else (cycle, 0)
-
-
 def _operand_timing_events(
     spec: descriptor_specs._DescriptorSpec,
     operand: MachineOperand,
@@ -912,8 +823,12 @@ def _low_operand(
         if operand.kind is MachineOperandKind.REGISTER_ADAPTER
         else None,
     )
+    # Low retains the physical map base. The named adapter ID belongs to the
+    # checked machine interface, which also verifies domain membership.
     encoding_adapter_id = (
-        _ADAPTER_IDS[adapter_name] if encoding_field_id and adapter_name else 0
+        CORE_REGISTER_ENCODINGS.base(adapter_name)
+        if encoding_field_id and adapter_name
+        else 0
     )
     register_parts = _operand_override_map(
         spec, spec.operand_register_parts, "register-part overrides"
@@ -990,10 +905,10 @@ def _storage_continuation_operand(
     )
 
 
-def _fixed_operand_storage(
+def _fixed_operand_register(
     spec: descriptor_specs._DescriptorSpec,
     operand: MachineOperand,
-) -> tuple[str, str]:
+) -> str:
     if operand.kind is MachineOperandKind.IMMEDIATE:
         raise ValueError(
             f"{spec.form_name}.{operand.name}: fixed operand must be a register"
@@ -1005,7 +920,7 @@ def _fixed_operand_storage(
             f"{spec.form_name}.{operand.name}: fixed operand class "
             f"{machine_class_name} must name exactly one physical register"
         )
-    return machine_class_name, machine_class.candidates[0]
+    return machine_class.candidates[0]
 
 
 def _fixed_operand(
@@ -1014,7 +929,9 @@ def _fixed_operand(
 ) -> Operand:
     """Models one fixed architectural register without a Low SSA value."""
 
-    machine_class_name, _ = _fixed_operand_storage(spec, operand)
+    # Before allocation, state dependencies use class IDs. A fixed field
+    # and an implicit access to the same register must use the same ID.
+    register_name = _fixed_operand_register(spec, operand)
     form = descriptor_specs._MACHINE_FORMS[spec.form_name]
     is_definition = operand in form.outputs
     direction = "output" if is_definition else "input"
@@ -1028,7 +945,7 @@ def _fixed_operand(
         role=OperandRole.IMPLICIT,
         reg_alts=(
             RegClassAlt(
-                _low_register_class_name(machine_class_name),
+                _implicit_register_class_name(register_name),
                 flags=(RegClassAltFlag.PHYSICAL_ONLY,),
             ),
         ),
@@ -1053,7 +970,7 @@ def _fixed_operand_encoding_field_values(
         field = fields.get(operand.name)
         if field is None:
             continue
-        _, register_name = _fixed_operand_storage(spec, operand)
+        register_name = _fixed_operand_register(spec, operand)
         if operand.kind is not MachineOperandKind.REGISTER_ADAPTER:
             raise ValueError(
                 f"{spec.form_name}.{operand.name}: encoded fixed operand must "
@@ -1077,32 +994,28 @@ def _implicit_operands(spec: descriptor_specs._DescriptorSpec) -> tuple[Operand,
     if spec.expose_carry and "srCarry" not in form.implicit_defs:
         raise ValueError(f"{form.name}: explicit carry requires a native srCarry write")
     result: list[Operand] = []
-    for register_name in form.implicit_defs:
-        explicit_carry = spec.expose_carry and register_name == "srCarry"
-        operand_ordinal = (
-            len(form.outputs)
-            + len(form.inputs)
-            + form.implicit_defs.index(register_name)
+    for operand in CORE_IMPLICIT_OPERANDS[form.name]:
+        register_name = operand.register_name
+        write = operand.is_definition
+        cycle = spec.itinerary.operand_cycles[operand.ordinal]
+        role = OperandRole.IMPLICIT
+        field_name = f"implicit_{'def' if write else 'use'}_{register_name.lower()}"
+        if spec.expose_carry and register_name == "srCarry":
+            field_name = "carry_out" if write else "carry_in"
+            role = OperandRole.RESULT if write else OperandRole.OPERAND
+        flags = (
+            OperandFlag.IMPLICIT,
+            OperandFlag.STATE_WRITE if write else OperandFlag.STATE_READ,
         )
-        read_stage, ready_stage = _implicit_operand_stage(
-            spec, register_name, is_definition=True
-        )
-        flags = (OperandFlag.IMPLICIT, OperandFlag.STATE_WRITE)
-        if register_name in _STICKY_STATUS_REGISTERS:
+        access = "write" if write else "read"
+        if write and register_name in _STICKY_STATUS_REGISTERS:
             flags += (OperandFlag.COMMUTATIVE_STATE_UPDATE,)
-        write_event = _register_timing_event(
-            spec,
-            operand_ordinal,
-            ("sticky_update" if register_name in _STICKY_STATUS_REGISTERS else "write"),
-        )
+            access = "sticky_update"
+        event = _register_timing_event(spec, operand.ordinal, access)
         result.append(
             Operand(
-                field_name=(
-                    "carry_out"
-                    if explicit_carry
-                    else f"implicit_def_{register_name.lower()}"
-                ),
-                role=OperandRole.RESULT if explicit_carry else OperandRole.IMPLICIT,
+                field_name=field_name,
+                role=role,
                 reg_alts=(
                     RegClassAlt(
                         _implicit_register_class_name(register_name),
@@ -1110,40 +1023,10 @@ def _implicit_operands(spec: descriptor_specs._DescriptorSpec) -> tuple[Operand,
                     ),
                 ),
                 flags=flags,
-                read_stage=read_stage,
-                ready_stage=ready_stage,
-                write_event=write_event,
-            )
-        )
-    for register_name in form.implicit_uses:
-        explicit_carry = spec.expose_carry and register_name == "srCarry"
-        operand_ordinal = (
-            len(form.outputs)
-            + len(form.inputs)
-            + len(form.implicit_defs)
-            + form.implicit_uses.index(register_name)
-        )
-        read_stage, ready_stage = _implicit_operand_stage(
-            spec, register_name, is_definition=False
-        )
-        result.append(
-            Operand(
-                field_name=(
-                    "carry_in"
-                    if explicit_carry
-                    else f"implicit_use_{register_name.lower()}"
-                ),
-                role=OperandRole.OPERAND if explicit_carry else OperandRole.IMPLICIT,
-                reg_alts=(
-                    RegClassAlt(
-                        _implicit_register_class_name(register_name),
-                        flags=(RegClassAltFlag.PHYSICAL_ONLY,),
-                    ),
-                ),
-                flags=(OperandFlag.IMPLICIT, OperandFlag.STATE_READ),
-                read_stage=read_stage,
-                ready_stage=ready_stage,
-                read_event=_register_timing_event(spec, operand_ordinal, "read"),
+                read_stage=0 if write else cycle,
+                ready_stage=cycle if write else 0,
+                read_event=None if write else event,
+                write_event=event if write else None,
             )
         )
     return tuple(result)
@@ -1468,7 +1351,7 @@ def _descriptor(spec: descriptor_specs._DescriptorSpec) -> Descriptor:
                 "explicit tied register input"
             )
         if not tuple_member:
-            _fixed_operand_storage(spec, operand)
+            _fixed_operand_register(spec, operand)
     if len(set(spec.symbolic_immediates)) != len(spec.symbolic_immediates):
         raise ValueError(f"{form.name}: symbolic immediate names must be unique")
     machine_immediate_names = {
@@ -1767,17 +1650,13 @@ _STICKY_UPDATE_ENDPOINTS = tuple(
     sorted(
         {
             (
-                itinerary.operand_cycles[operand_ordinal],
-                bypass_class(itinerary, operand_ordinal),
+                spec.itinerary.operand_cycles[operand.ordinal],
+                bypass_class(spec.itinerary, operand.ordinal),
             )
             for spec in descriptor_specs._DESCRIPTOR_SPECS
-            for form in (descriptor_specs._MACHINE_FORMS[spec.form_name],)
-            for itinerary in (spec.itinerary,)
-            for implicit_index, register_name in enumerate(form.implicit_defs)
-            if register_name in _STICKY_STATUS_REGISTERS
-            for operand_ordinal in (
-                len(form.outputs) + len(form.inputs) + implicit_index,
-            )
+            for operand in CORE_IMPLICIT_OPERANDS[spec.form_name]
+            if operand.is_definition
+            and operand.register_name in _STICKY_STATUS_REGISTERS
         },
         key=lambda endpoint: (endpoint[0], endpoint[1] or ""),
     )

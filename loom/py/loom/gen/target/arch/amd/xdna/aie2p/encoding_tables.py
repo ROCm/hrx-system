@@ -53,6 +53,7 @@ from loom.target.arch.amd.xdna.aie2p.core_encoding_data import (
 from loom.target.arch.amd.xdna.aie2p.core_machine_data import (
     BFP_STORAGE_FIELDS,
     CORE_MACHINE_TABLE,
+    CORE_REGISTER_ENCODINGS,
     DIMENSION_FIELDS,
     STACK_COMPOSITE_FIELDS,
 )
@@ -573,14 +574,6 @@ def _emit_register_tables() -> str:
     instructions = tuple(sorted(CORE_ENCODING_TABLE.instructions, key=lambda row: row.name))
     instruction_ids = {instruction.name: index for index, instruction in enumerate(instructions, start=1)}
     forms = {form.name: form for form in CORE_MACHINE_TABLE.forms}
-    adapter_ids = {
-        adapter.name: index
-        for index, adapter in enumerate(
-            sorted(CORE_MACHINE_TABLE.register_adapters, key=lambda row: row.name),
-            start=1,
-        )
-    }
-
     aggregate_encoding_infos = []
     for recipe in AGGREGATE_MOVE_RECIPES:
         if recipe.component_kind == "scalar":
@@ -605,8 +598,8 @@ def _emit_register_tables() -> str:
                 instruction_ids[form_name],
                 placements["dst"],
                 placements["src"],
-                adapter_ids[form.outputs[0].type_name],
-                adapter_ids[form.inputs[0].type_name],
+                CORE_REGISTER_ENCODINGS.base(form.outputs[0].type_name),
+                CORE_REGISTER_ENCODINGS.base(form.inputs[0].type_name),
             )
         )
     lines.extend(
@@ -632,8 +625,8 @@ def _emit_register_tables() -> str:
             "static const loom_aie2p_move_step_encoding_info_t",
             "    kMoveAggregateEncodingInfos[] = {",
             *(
-                f"    {{{instruction_id}, {destination_field_id}, {source_field_id}, {destination_adapter_id}, {source_adapter_id}}},"
-                for instruction_id, destination_field_id, source_field_id, destination_adapter_id, source_adapter_id in aggregate_encoding_infos
+                f"    {{{instruction_id}, {destination_field_id}, {source_field_id}, {destination_base}, {source_base}}},"
+                for instruction_id, destination_field_id, source_field_id, destination_base, source_base in aggregate_encoding_infos
             ),
             "};",
             "",
@@ -804,7 +797,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     for path, generate in (
         (args.encoding_output, _emit_encoding_tables),
-        (args.machine_output, lambda: machine_tables.emit_tables(CORE_MACHINE_TABLE, CORE_ENCODING_TABLE)),
+        (args.machine_output, lambda: machine_tables.emit_tables(CORE_MACHINE_TABLE, CORE_ENCODING_TABLE, CORE_REGISTER_ENCODINGS)),
         (args.register_output, _emit_register_tables),
         (args.spill_output, _emit_spill_tables),
     ):

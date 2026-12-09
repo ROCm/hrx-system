@@ -6,12 +6,10 @@
 
 """Physical-register and machine-form schema shared by AMD AIE targets.
 
-The schema deliberately models arbitrary physical-register unit sets. A
-register class is an ordered color domain whose candidates are pairwise
-disjoint, while registers in different classes may alias through their atomic
-units. Register adapters remain distinct from register hardware encodings:
-each instruction operand can map the same physical register differently before
-the instruction field consumes its declared low bits.
+Registers alias through atomic storage units. Each allocatable class supplies
+pairwise-disjoint candidates. An encoding-only class can name overlapping
+views of the same storage. An operand adapter can encode a given physical
+register differently in each instruction field.
 """
 
 from __future__ import annotations
@@ -19,6 +17,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
+from functools import cache
 
 from loom.target.arch.amd.xdna.aie.encoding import EncodingTable
 
@@ -51,11 +50,13 @@ class PhysicalRegister:
     atomic_units: tuple[int, ...]
     subregisters: tuple[str, ...] = ()
     subregister_indices: tuple[str, ...] = ()
+    # A bank has both named parts and a view in hardware index order.
+    indexed_members: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
 class RegisterClass:
-    """One ordered, pairwise-disjoint physical-register color domain."""
+    """An ordered domain of physical registers for an operand."""
 
     name: str
     layout: RegisterLayout
@@ -64,6 +65,60 @@ class RegisterClass:
     is_allocatable: bool = True
     consider_in_pre_ra_scheduling: bool = True
     generate_pressure_set: bool = True
+
+
+def storage_unit_count(source: RegisterClass, target: RegisterClass) -> int:
+    """Returns the number of Low allocation units in one native operand."""
+    source_bits = source.layout.register_size_bits
+    target_bits = target.layout.register_size_bits
+    if source_bits < target_bits or source_bits % target_bits:
+        raise ValueError(
+            f"{source.name}: {source_bits}-bit native storage cannot use "
+            f"{target_bits}-bit Low units from {target.name}"
+        )
+    return source_bits // target_bits
+
+
+def aggregate_register_units(
+    registers: Mapping[str, PhysicalRegister],
+    source: RegisterClass,
+    target: RegisterClass,
+    register_name: str,
+) -> tuple[str, ...]:
+    """Projects a register onto a sequence of named allocation units.
+
+    An indexed bank lists elements in index order. Its named subregisters
+    can instead denote entire planes, such as all the low halves followed
+    by all the high halves. Use the named parts for whole planes. For units
+    within a bank element, split each element before moving to the next.
+    """
+    count = storage_unit_count(source, target)
+    candidates = set(target.candidates)
+    units: list[str] = []
+
+    def collect(name: str) -> None:
+        if name in candidates:
+            units.append(name)
+            return
+        register = registers[name]
+        members = register.subregisters
+        if register.indexed_members and count >= len(register.indexed_members):
+            members = register.indexed_members
+        if not members:
+            raise ValueError(
+                f"{register_name}: {name} cannot be decomposed into storage "
+                f"class {target.name}"
+            )
+        for member in members:
+            collect(member)
+
+    collect(register_name)
+    if len(units) != count:
+        raise ValueError(
+            f"{register_name}: expected {count} units for "
+            f"{source.name} as {target.name}, found {len(units)}"
+        )
+    return tuple(units)
 
 
 @dataclass(frozen=True, slots=True)
@@ -144,6 +199,126 @@ class MachineTable:
     register_adapters: tuple[RegisterAdapter, ...]
     immediates: tuple[ImmediateEncoding, ...]
     forms: tuple[MachineForm, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class ImplicitRegisterOperand:
+    """A disjoint part of an architectural register read or write."""
+
+    # Physical name used for state dependencies before register allocation.
+    register_name: str
+    # Original machine operand supplying the timing and forwarding rules.
+    ordinal: int
+    # A definition writes the register and a use reads it.
+    is_definition: bool
+
+
+def implicit_register_operands(
+    table: MachineTable,
+) -> dict[str, tuple[ImplicitRegisterOperand, ...]]:
+    """Projects hidden operands onto independently observable registers.
+
+    A composite such as f_zb writes both zb and zsb. Each must have the
+    same identity as an independent access to that field. Only names used
+    for implicit effects participate. Subregisters exposed for allocation
+    or indexed addressing alone need no additional state identities.
+    """
+    names = {
+        name
+        for form in table.forms
+        for name in (*form.implicit_defs, *form.implicit_uses)
+    }
+    units = {
+        r.name: r.atomic_units for r in table.physical_registers if r.name in names
+    }
+    owner: dict[int, str] = {}
+    components: dict[str, tuple[str, ...]] = {}
+    # The smallest named registers claim their units first. An overlapping
+    # name must be a union of whole components. A partial overlap would
+    # impose dependencies on fields that the instruction never accesses.
+    for name in sorted(units, key=lambda name: len(units[name])):
+        parts = tuple(dict.fromkeys(owner.setdefault(u, name) for u in units[name]))
+        if sum(len(units[part]) for part in parts) != len(units[name]):
+            raise ValueError(f"{name}: implicit register partially overlaps {parts}")
+        components[name] = parts
+
+    @cache
+    def operands(
+        first: int, definitions: tuple[str, ...], uses: tuple[str, ...]
+    ) -> tuple[ImplicitRegisterOperand, ...]:
+        return tuple(
+            ImplicitRegisterOperand(part, first + index, index < len(definitions))
+            for index, name in enumerate(definitions + uses)
+            for part in components[name]
+        )
+
+    return {
+        form.name: operands(
+            len(form.outputs) + len(form.inputs), form.implicit_defs, form.implicit_uses
+        )
+        for form in table.forms
+    }
+
+
+@dataclass(frozen=True, slots=True)
+class RegisterEncodings:
+    """Operand-local register values indexed by map base plus physical ID."""
+
+    # Named adapters with identical domains and encodings share a map.
+    adapter_map_ids: Mapping[str, int]
+    # Map zero supplies direct hardware encodings for all physical registers.
+    bases: tuple[int, ...]
+    # Nonzero map IDs distinguish valid entries from holes in checked queries.
+    owners: tuple[int, ...]
+    # Allocated operands need only this array and their precomputed base.
+    values: tuple[int, ...]
+
+    def base(self, adapter_name: str) -> int:
+        return self.bases[self.adapter_map_ids[adapter_name]]
+
+
+def pack_register_encodings(table: MachineTable) -> RegisterEncodings:
+    """Overlays disjoint entries of sparse maps in physical-register order."""
+    register_ids = {
+        register.name: index for index, register in enumerate(table.physical_registers)
+    }
+    rows = {
+        adapter.name: tuple(
+            sorted(
+                (register_ids[name], value)
+                for name, value in adapter.effective_register_encodings
+            )
+        )
+        for adapter in table.register_adapters
+    }
+    values = [register.hardware_encoding for register in table.physical_registers]
+    owners = [0] * len(values)
+    bases = [0]
+    occupied = (1 << len(values)) - 1
+    map_ids = {}
+    # Place the most populated domains first. A bitset tests a proposed
+    # displacement against every occupied cell at once.
+    for row in sorted(set(rows.values()), key=lambda row: (-len(row), row)):
+        domain = sum(1 << register_id for register_id, _ in row)
+        base = len(register_ids) - row[0][0]
+        while (domain << base) & occupied:
+            base += 1
+        occupied |= domain << base
+        map_id = len(bases)
+        map_ids[row] = map_id
+        bases.append(base)
+        growth = occupied.bit_length() - len(values)
+        values.extend([0] * growth)
+        owners.extend([0] * growth)
+        for register_id, value in row:
+            owners[base + register_id] = map_id
+            values[base + register_id] = value
+    return RegisterEncodings(
+        adapter_map_ids={name: map_ids[row] for name, row in rows.items()},
+        bases=tuple(bases),
+        owners=tuple(owners),
+        values=tuple(values),
+    )
 
 
 MACHINE_PROPERTY_NAMES = (
@@ -265,20 +440,21 @@ def _validate_registers(table: MachineTable) -> dict[str, PhysicalRegister]:
             raise ValueError(f"{register.name}: atomic unit is out of range")
         if len(register.subregisters) != len(register.subregister_indices):
             raise ValueError(f"{register.name}: subregister and index counts differ")
-        unknown_subregisters = set(register.subregisters) - registers.keys()
-        if unknown_subregisters:
-            raise ValueError(
-                f"{register.name}: unknown subregisters {sorted(unknown_subregisters)}"
+        for view, members in (
+            ("subregisters", register.subregisters),
+            ("indexed members", register.indexed_members),
+        ):
+            if not members:
+                continue
+            unknown = set(members) - registers.keys()
+            if unknown:
+                raise ValueError(f"{register.name}: unknown {view} {sorted(unknown)}")
+            covered_units = sorted(
+                unit for member in members for unit in registers[member].atomic_units
             )
-        if register.subregisters:
-            covered_units = {
-                atomic_unit
-                for subregister in register.subregisters
-                for atomic_unit in registers[subregister].atomic_units
-            }
-            if covered_units != set(register.atomic_units):
+            if tuple(covered_units) != register.atomic_units:
                 raise ValueError(
-                    f"{register.name}: subregisters do not cover its atomic units"
+                    f"{register.name}: {view} must cover each atomic unit exactly once"
                 )
     return registers
 
@@ -302,9 +478,9 @@ def _validate_register_classes(
             (layout.spill_size_bits, "spill size"),
             (layout.spill_alignment_bits, "spill alignment"),
         ):
-            if value <= 0 or value > 0xFFFF:
+            if value <= 0:
                 raise ValueError(
-                    f"{register_class.name}: {description} does not fit uint16"
+                    f"{register_class.name}: {description} must be positive"
                 )
         if not register_class.candidates:
             raise ValueError(f"{register_class.name}: candidate set is empty")
@@ -324,6 +500,8 @@ def _validate_register_classes(
                 f"{register_class.name}: unknown candidates "
                 f"{sorted(unknown_candidates)}"
             )
+        if not register_class.is_allocatable:
+            continue
         occupied_units: dict[int, str] = {}
         for candidate in register_class.candidates:
             for atomic_unit in registers[candidate].atomic_units:
@@ -356,7 +534,7 @@ def _validate_adapters(
             ("source", adapter.register_encodings),
             ("architectural", adapter.architectural_encodings),
         ):
-            if not register_encodings:
+            if map_name == "architectural" and not register_encodings:
                 continue
             encoded_registers = tuple(
                 register_name for register_name, _ in register_encodings
@@ -372,11 +550,9 @@ def _validate_adapters(
             encoded_values = [value for _, value in register_encodings]
             if len(encoded_values) != len(set(encoded_values)):
                 raise ValueError(f"{adapter.name}: {map_name} encoded values collide")
-            if encoded_values and (
-                min(encoded_values) < 0 or max(encoded_values) > 127
-            ):
+            if min(encoded_values) < 0 or max(encoded_values) > 0xFFFF:
                 raise ValueError(
-                    f"{adapter.name}: {map_name} encoded value exceeds seven bits"
+                    f"{adapter.name}: {map_name} encoded value does not fit uint16"
                 )
     return adapters
 

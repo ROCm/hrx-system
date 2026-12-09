@@ -17,7 +17,7 @@ from loom.target.arch.amd.xdna.aie.machine import (
     MachineOperand,
     MachineOperandKind,
     MachineTable,
-    validate_machine_table,
+    RegisterEncodings,
 )
 
 
@@ -75,11 +75,9 @@ def _operand_key(
     return operand.name, kind, type_id
 
 
-def emit_tables(table: MachineTable, encoding_table: EncodingTable) -> str:
+def emit_tables(table: MachineTable, encoding_table: EncodingTable, encodings: RegisterEncodings) -> str:
     """Emits all native tables from one validated materialized machine model."""
-    validate_machine_table(table, encoding_table)
-
-    registers = tuple(sorted(table.physical_registers, key=lambda row: row.name))
+    registers = table.physical_registers
     register_ids = {row.name: index for index, row in enumerate(registers)}
     register_classes = tuple(sorted(table.register_classes, key=lambda row: row.name))
     class_ids = {row.name: index for index, row in enumerate(register_classes, start=1)}
@@ -94,8 +92,10 @@ def emit_tables(table: MachineTable, encoding_table: EncodingTable) -> str:
 
     if len(table.atomic_unit_names) > 0x100:
         raise ValueError("AIE2P atomic unit IDs exceed uint8")
-    if max(register.hardware_encoding for register in registers) > 0xFF:
-        raise ValueError("AIE2P direct register encoding exceeds uint8")
+    if max(encodings.values) > 0xFF:
+        raise ValueError("AIE2P register encoding exceeds uint8")
+    if max(encodings.bases) > 0xFFFF or len(encodings.bases) > 0x100:
+        raise ValueError("AIE2P register encoding maps exceed uint16 bases or uint8 IDs")
     if any(immediate.encoded_width_bits >= 63 for immediate in immediates):
         raise ValueError("native AIE2P immediate arithmetic requires widths below 63")
 
@@ -124,7 +124,6 @@ def emit_tables(table: MachineTable, encoding_table: EncodingTable) -> str:
             f"UINT16_C({string_offsets[register.assembly_name]}), "
             f".atomic_unit_start = UINT16_C({atomic_start}), "
             f".subregister_start = UINT16_C({subregister_start}), "
-            f".hardware_encoding = UINT16_C({register.hardware_encoding}), "
             f".atomic_unit_count = {len(register.atomic_units)}, "
             f".subregister_count = {len(register.subregisters)}"
             "},"
@@ -133,6 +132,9 @@ def emit_tables(table: MachineTable, encoding_table: EncodingTable) -> str:
         raise ValueError("AIE2P register relation tables exceed uint16 offsets")
 
     layouts = tuple(sorted({row.layout for row in register_classes}, key=repr))
+    for layout in layouts:
+        if max(layout.register_size_bits, layout.alignment_bits, layout.spill_size_bits, layout.spill_alignment_bits) > 0xFFFF:
+            raise ValueError(f"AIE2P register layout exceeds uint16: {layout}")
     layout_ids = {layout: index for index, layout in enumerate(layouts)}
     layout_lines = [
         "    {"
@@ -173,28 +175,13 @@ def emit_tables(table: MachineTable, encoding_table: EncodingTable) -> str:
     if len(candidate_lines) > 0xFFFF:
         raise ValueError("AIE2P register-class candidates exceed uint16 offsets")
 
-    encoding_maps = tuple(sorted({tuple(sorted((register_ids[register], value) for register, value in adapter.effective_register_encodings)) for adapter in adapters}))
-    if len(encoding_maps) > 0x100:
-        raise ValueError("AIE2P register encoding maps exceed uint8 IDs")
-    encoding_map_ids = {encoding_map: index for index, encoding_map in enumerate(encoding_maps)}
-    encoding_map_lines: list[str] = []
-    encoding_map_register_lines: list[str] = []
-    encoding_map_value_lines: list[str] = []
-    for encoding_map in encoding_maps:
-        start = len(encoding_map_register_lines)
-        encoding_map_lines.append(f"    {{.entry_start = UINT16_C({start}), .entry_count = {len(encoding_map)}}},")
-        for register_id, value in encoding_map:
-            encoding_map_register_lines.append(f"    UINT16_C({register_id}),")
-            encoding_map_value_lines.append(f"    {value},")
-    if len(encoding_map_register_lines) > 0xFFFF:
-        raise ValueError("AIE2P register encoding entries exceed uint16 offsets")
-
     adapter_lines = ["    {0},"]
-    for adapter in adapters:
-        encoding_map = tuple(sorted((register_ids[register], value) for register, value in adapter.effective_register_encodings))
-        adapter_lines.append(
-            f"    {{.name_offset = UINT16_C({string_offsets[adapter.name]}), .register_class_id = UINT16_C({class_ids[adapter.register_class]}), .encoding_map_id = {encoding_map_ids[encoding_map]}}},"
-        )
+    adapter_lines.extend(
+        f"    {{.name_offset = UINT16_C({string_offsets[adapter.name]}), "
+        f".register_class_id = UINT16_C({class_ids[adapter.register_class]}), "
+        f".encoding_map_id = {encodings.adapter_map_ids[adapter.name]}}},"
+        for adapter in adapters
+    )
 
     immediate_lines = ["    {0},"]
     for immediate in immediates:
@@ -344,17 +331,16 @@ def emit_tables(table: MachineTable, encoding_table: EncodingTable) -> str:
         *candidate_lines,
         "};",
         "",
-        "static const loom_aie2p_register_encoding_map_t",
-        "    kLoomAie2pRegisterEncodingMaps[] = {",
-        *encoding_map_lines,
+        "static const uint16_t kLoomAie2pRegisterEncodingBases[] = {",
+        *(f"    {base}," for base in encodings.bases),
         "};",
         "",
-        "static const uint16_t kLoomAie2pRegisterEncodingMapRegisterIds[] = {",
-        *encoding_map_register_lines,
+        "static const uint8_t kLoomAie2pRegisterEncodingOwners[] = {",
+        *(f"    {owner}," for owner in encodings.owners),
         "};",
         "",
-        "static const uint8_t kLoomAie2pRegisterEncodingMapValues[] = {",
-        *encoding_map_value_lines,
+        "static const uint8_t kLoomAie2pRegisterEncodingValues[] = {",
+        *(f"    {value}," for value in encodings.values),
         "};",
         "",
         "static const loom_aie2p_register_adapter_t",

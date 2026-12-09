@@ -11,19 +11,17 @@ from __future__ import annotations
 from functools import cache
 from itertools import product
 
+from loom.target.arch.amd.xdna.aie.itineraries import RegisterBanks
 from loom.target.arch.amd.xdna.aie.schedule import (
     NO_ITINERARY,
     Itinerary,
-    RegisterPartition,
     RegisterSchedule,
-    factor_register_schedule,
 )
 from loom.target.arch.amd.xdna.aie2p.core_machine_data import CORE_MACHINE_TABLE
 from loom.target.arch.amd.xdna.aie2p.core_schedule_data import CORE_SCHEDULE_TABLE
 
 _FORMS = {row.name: row for row in CORE_MACHINE_TABLE.forms}
 _CLASSES = {row.name: row for row in CORE_MACHINE_TABLE.register_classes}
-_ADAPTERS = {row.name: row for row in CORE_MACHINE_TABLE.register_adapters}
 _ITINERARIES = {row.name: row for row in CORE_SCHEDULE_TABLE.itineraries}
 _ITINERARIES[NO_ITINERARY.name] = NO_ITINERARY
 
@@ -81,7 +79,7 @@ _MOVE = (
 )
 _FIFO = ("eLdFifoHReg", "eLdFifoLReg", "mFifoExtra", "mStFifoh", "mStFifol")
 _VECTOR_MOVE = (*_FIFO, "eBMHH", "eBMHL", "eBMLH", "eBMLL", "eXe", "eXo")
-_BANKS = {
+_BANK_CLASSES = {
     "OP_mAguDst": _AGU,
     "OP_mAguSrc": _SCALAR,
     "OP_mSclMS": _SCALAR,
@@ -98,45 +96,28 @@ _BANKS = {
 }
 
 
-@cache
-def _bank_by_encoding(operand_type: str) -> dict[int, str]:
-    encodings = dict(_ADAPTERS[operand_type].effective_register_encodings)
-    banks = {}
-    for bank in _BANKS[operand_type]:
-        for register in _CLASSES[bank].candidates:
-            value = encodings[register]
-            if value in banks:
-                raise ValueError(f"{operand_type}: overlapping banks at {register}")
-            banks[value] = bank
-    if len(banks) != len(encodings):
-        raise ValueError(f"{operand_type}: incomplete register bank partition")
-    return banks
+# CORE_ID is the only unrefined scalar source. Keep the generic row last
+# so the other rows can share per-source and per-destination resources.
+_BANKS = {
+    operand_type: tuple(
+        sorted(banks, key=lambda b: (b == "mCoreID", sorted(_CLASSES[b].candidates)))
+    )
+    for operand_type, banks in _BANK_CLASSES.items()
+}
+_REGISTERS = RegisterBanks(CORE_MACHINE_TABLE, _BANKS)
 
 
 @cache
-def _register_groups(
-    operand_type: str, storage: str | None, projection: str | None
-) -> tuple[tuple[str, tuple[str, ...]], ...]:
-    banks = _bank_by_encoding(operand_type)
-    adapter = _ADAPTERS[projection or operand_type]
-    encodings = dict(adapter.effective_register_encodings)
-    domain = _CLASSES[adapter.register_class]
-    # An aggregate operand encodes a whole register even when Low allocates
-    # it in smaller units. A partial write encodes the selected component
-    # through the projection adapter of the enclosing storage class.
-    if storage and encodings.keys() >= set(_CLASSES[storage].candidates):
-        domain = _CLASSES[storage]
-    groups = {}
-    for register in domain.candidates:
-        bank = banks[encodings[register]]
-        groups.setdefault(bank, []).append(register)
-    # CORE_ID is the only unrefined scalar source. Keep the generic row last
-    # so the other rows can share per-source and per-destination resources.
-    return tuple(
-        sorted(
-            ((bank, tuple(sorted(names))) for bank, names in groups.items()),
-            key=lambda group: (group[0] == "mCoreID", group[1]),
-        )
+def _choices(form_name: str) -> tuple[tuple[int, ...], tuple[Itinerary, ...]]:
+    form = _FORMS[form_name]
+    operands = (*form.outputs, *form.inputs)
+    indices = tuple(i for i, op in enumerate(operands) if op.type_name in _BANKS)
+    choices = product(*(_BANKS[operands[i].type_name] for i in indices))
+    return indices, tuple(
+        _ITINERARIES[
+            form.itinerary if "mCoreID" in banks else "_".join((form.itinerary, *banks))
+        ]
+        for banks in choices
     )
 
 
@@ -146,28 +127,14 @@ def register_schedule(
     encoding_adapter_overrides: tuple[tuple[str, str], ...] = (),
 ) -> RegisterSchedule:
     """Returns the timing choices remaining in the allowed storage domain."""
-
-    form = _FORMS[form_name]
-    storage = dict(storage_overrides)
-    projections = dict(encoding_adapter_overrides)
-    partitions = []
-    axes = []
-    for index, operand in enumerate((*form.outputs, *form.inputs)):
-        if operand.type_name not in _BANKS:
-            continue
-        groups = _register_groups(
-            operand.type_name, storage.get(operand.name), projections.get(operand.name)
-        )
-        axes.append(tuple(bank for bank, _ in groups))
-        partitions.append(RegisterPartition(index, tuple(names for _, names in groups)))
-
-    itineraries = tuple(
-        _ITINERARIES[
-            form.itinerary if "mCoreID" in banks else "_".join((form.itinerary, *banks))
-        ]
-        for banks in product(*axes)
+    indices, itineraries = _choices(form_name)
+    return _REGISTERS.schedule(
+        _FORMS[form_name],
+        indices,
+        itineraries,
+        storage_overrides,
+        encoding_adapter_overrides,
     )
-    return factor_register_schedule(tuple(partitions), itineraries)
 
 
 @cache

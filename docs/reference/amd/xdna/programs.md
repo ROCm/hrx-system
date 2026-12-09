@@ -153,11 +153,25 @@ bank 1 and avoids that conflict. A store of the multiply's own result
 also has a data dependency and must wait at least four issue cycles.
 [Accumulator stores][aie4-store-timing]
 
+An indexed multiply chooses the element at run time. The bank is still
+encoded in the instruction. For a source of `dma[i0]` and a destination
+of `dmb[i1]`, bank A supplies the read port and bank B supplies the write
+port. Both address ports are occupied at cycle 3 and both data ports at
+cycle 4, just as for a direct multiply from `dma0` to `dmb31`.
+
 Other register choices can change forwarding. For example, a
 [1024-bit move][aie4-vector-move] can forward from a vector source when
-the corresponding FIFO source has no such path. Final packet formation
-uses the itinerary selected by the assigned registers to check both operand
-dependencies and shared resources. [Itinerary selection][aie4-selection]
+the corresponding FIFO source has no such path. For back-to-back moves,
+the consumer can issue one cycle after the producer through a Y register.
+Passing the value through a FIFO register takes two cycles.
+
+Loom's [AIE2P][loom-aie2p-timing] and [AIE4][loom-aie4-timing] instruction
+tables expose these choices through `register_schedule`. A single itinerary
+means all allowed placements have the same timing and resource use.
+Otherwise the returned partitions name the operands and the groups of
+registers that select each itinerary. Final packet formation checks both
+dependencies and shared resources for the assigned registers.
+[Itinerary selection][aie4-selection]
 
 ## Preparing a finite workload
 
@@ -330,6 +344,8 @@ produces; a driver caller is evidence for when that sequence can execute and
 which resources remain owned around it.
 
 [aie4-index-move]: https://github.com/Xilinx/llvm-aie/blob/92ac8eebf63aef08ef055b0a309cba7dbf4a8a64/llvm/lib/Target/AIE/aie4/AIE4GenSchedule.td#L13173
+[loom-aie2p-timing]: ../../../../loom/py/loom/target/arch/amd/xdna/aie2p/core_itineraries.py
+[loom-aie4-timing]: ../../../../loom/py/loom/target/arch/amd/xdna/aie4/core_schedule_data.py
 [aie4-index-add]: https://github.com/Xilinx/llvm-aie/blob/92ac8eebf63aef08ef055b0a309cba7dbf4a8a64/llvm/lib/Target/AIE/aie4/AIE4GenSchedule.td#L11630
 [aie4-deps]: https://github.com/Xilinx/llvm-aie/blob/92ac8eebf63aef08ef055b0a309cba7dbf4a8a64/llvm/lib/Target/AIE/AIEBaseInstrInfo.cpp#L975-L1089
 [aie4-vector-load]: https://github.com/Xilinx/llvm-aie/blob/92ac8eebf63aef08ef055b0a309cba7dbf4a8a64/llvm/lib/Target/AIE/aie4/AIE4GenSchedule.td#L19610
