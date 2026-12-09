@@ -217,9 +217,8 @@ void loom_aie2p_native_commit_sharing(loom_aie2p_native_context_t* context) {
       const loom_aie2p_native_memory_layout_t* layout =
           sender->tile->memory_layout;
       const uint16_t engine = sender->engine;
-      grant->address = loom_xdna_register_field_address(
-          context->family, layout->directions[0].start,
-          sender->tile->coordinate, &engine);
+      grant->queue_offset =
+          loom_xdna_register_field_offset(layout->directions[0].start, &engine);
       grant->task = loom_xdna_register_field_encode(
           layout->directions[0].start, sender->sequence.descriptor);
       // Each startup record owns an initially free receiver slot. Subsequent
@@ -294,14 +293,10 @@ iree_status_t loom_aie2p_native_prepare_grant(
   loom_op_t* function;
   IREE_RETURN_IF_ERROR(loom_aie2p_worker_helper(
       code, NULL, 0, NULL, 0, &builder, out_symbol, &function));
-  const loom_xdna_tile_coordinate_t sender =
-      grant->distribution->sender.tile->coordinate;
-  const uint32_t origin = sender.column << context->family->column_shift |
-                          sender.row << context->family->row_shift;
   loom_value_id_t task;
   IREE_RETURN_IF_ERROR(
       loom_aie2p_worker_constant(code, &builder, grant->task, &task));
   IREE_RETURN_IF_ERROR(loom_aie2p_worker_control_write(
-      code, &builder, grant->packet, grant->address - origin, &task, 1));
+      code, &builder, grant->packet, grant->queue_offset, &task, 1));
   return loom_aie2p_worker_return(&builder, NULL, 0);
 }

@@ -1020,7 +1020,7 @@ static iree_status_t loom_aie2p_array_admit_compute_endpoint_cardinality(
       direction == LOOM_XDNA_DMA_DIRECTION_MEMORY_TO_STREAM
           ? &demands->compute_memory_to_stream_channels
           : &demands->compute_stream_to_memory_channels;
-  if (*directional_channel_count == totals->dma_channel_count_per_direction) {
+  if (*directional_channel_count == totals->dma_channel_counts[direction - 1]) {
     const iree_string_view_t reason =
         direction == LOOM_XDNA_DMA_DIRECTION_MEMORY_TO_STREAM
             ? IREE_SV(
@@ -1068,7 +1068,7 @@ static iree_status_t loom_aie2p_array_admit_shim_endpoint_cardinality(
       direction == LOOM_XDNA_DMA_DIRECTION_MEMORY_TO_STREAM
           ? &demands->shim_memory_to_stream_channels
           : &demands->shim_stream_to_memory_channels;
-  if (*directional_channel_count == totals->dma_channel_count_per_direction) {
+  if (*directional_channel_count == totals->dma_channel_counts[direction - 1]) {
     const iree_string_view_t reason =
         direction == LOOM_XDNA_DMA_DIRECTION_MEMORY_TO_STREAM
             ? IREE_SV(
@@ -1927,29 +1927,22 @@ static iree_status_t loom_aie2p_array_plan_external_channel(
       &builder->dma_channels[committed_compute.dma_index];
   loom_aie2p_array_dma_plan_t* shim_dma =
       &builder->dma_channels[shim_dma_index];
-  if (!ingress) {
-    channel->sender_dma_index = committed_compute.dma_index;
-  }
-  if (ingress) {
-    channel->sender_dma_index = shim_dma_index;
-  }
+  channel->sender_dma_index =
+      ingress ? shim_dma_index : committed_compute.dma_index;
   loom_aie2p_array_plan_channel_slots(
       builder, channel_index, sender, receiver,
       owns_compute_dma && !ingress ? &compute_proposal.ring : NULL,
       owns_compute_dma && ingress ? &compute_proposal.ring : NULL);
 
-  const bool routed =
-      ingress ? loom_aie2p_array_route_ingress(
-                    &builder->route_builder, channel_index,
-                    &builder->route_trees[channel->source_channel_index],
-                    shim_dma->coordinate, shim_dma->dma_channel,
-                    compute_dma->coordinate, compute_dma->dma_channel)
-              : loom_aie2p_array_route_egress(
-                    &builder->route_builder, channel_index,
-                    &builder->route_trees[channel->source_channel_index],
-                    compute_dma->coordinate, compute_dma->dma_channel,
-                    shim_dma->coordinate, shim_dma->dma_channel);
-  if (!routed) {
+  const loom_aie2p_array_dma_plan_t* source_dma =
+      ingress ? shim_dma : compute_dma;
+  const loom_aie2p_array_dma_plan_t* destination_dma =
+      ingress ? compute_dma : shim_dma;
+  if (!loom_aie2p_array_route_dma(
+          &builder->route_builder, channel_index,
+          &builder->route_trees[channel->source_channel_index],
+          source_dma->coordinate, source_dma->dma_channel,
+          destination_dma->coordinate, destination_dma->dma_channel, false)) {
     return loom_aie2p_array_diagnose_route_capacity(builder, channel_index);
   }
 
@@ -2083,7 +2076,7 @@ static iree_status_t loom_aie2p_array_plan_routed_channel(
   loom_aie2p_array_plan_channel_slots(
       builder, channel_index, sender, receiver,
       owns_sender_dma ? &sender_proposal.ring : NULL, &receiver_proposal.ring);
-  if (!loom_aie2p_array_route_workers(
+  if (!loom_aie2p_array_route_dma(
           &builder->route_builder, channel_index,
           &builder->route_trees[channel->source_channel_index],
           sender_dma->coordinate, sender_dma->dma_channel,

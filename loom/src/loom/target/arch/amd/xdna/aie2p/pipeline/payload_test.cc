@@ -409,7 +409,7 @@ TEST_F(PayloadTest, SRAMDistributionLeavesPassthroughForShimCommands) {
   loom_aie2p_array_route_tree_t returns[4] = {};
   const size_t first = context_.routing.route_count;
   for (uint8_t i = 0; i < 4; ++i) {
-    ASSERT_TRUE(loom_aie2p_array_route_workers(
+    ASSERT_TRUE(loom_aie2p_array_route_dma(
         &context_.routing, next_source++, &returns[i],
         {0, static_cast<uint16_t>(2 + i)}, 0, {0, 1}, i, i == 0));
   }

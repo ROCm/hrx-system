@@ -99,13 +99,15 @@ class AddressWindow:
 class TileMemoryFacts:
     """Allocation geometry and load apertures for one tile kind."""
 
-    local_base: int
+    # Byte offsets for configuration commands are relative to the tile.
+    data_configuration_offset: int
     local_capacity: int
+    # Address of SRAM byte zero seen by the core or memory-tile DMA.
     local_load_base: int
     bank_count: int
     program_base: int
     program_capacity: int
-    program_load_base: int
+    program_configuration_offset: int
     load_windows: tuple[AddressWindow, ...]
 
 
@@ -115,8 +117,12 @@ class DmaEngineFacts:
 
     buffer_descriptor_count: int
     maximum_task_repeat_count: int
-    channel_count_per_direction: int
-    loopback_channel_count: int
+    # Switch port through which the data channels reach the array.
+    stream_port: StreamPort
+    # Source port channel indexed by MM2S engine.
+    memory_to_stream_channels: tuple[int, ...]
+    # Destination port channel indexed by S2MM engine.
+    stream_to_memory_channels: tuple[int, ...]
     address_dimension_count: int
     address_maximum: int
     address_alignment: int
@@ -124,10 +130,6 @@ class DmaEngineFacts:
     transfer_length_granularity: int
     transfer_length_offset: int
     transfer_length_field: RegisterField
-    memory_to_stream_port_base: int
-    memory_to_stream_port_stride: int
-    stream_to_memory_port_base: int
-    stream_to_memory_port_stride: int
     step_size_bits: int
     wrap_bits: int
     iteration_bits: int
@@ -146,6 +148,8 @@ class TileFacts:
     kind: TileKind
     first_row: int
     row_count: int
+    # Consecutive configuration address rows occupied by each physical tile.
+    address_row_span: int
     memory: TileMemoryFacts
     lock_count: int
     lock_value_minimum: int
@@ -162,7 +166,7 @@ class TileResourceTotals:
 
     physical_tile_count: int
     lock_count: int
-    dma_channel_count_per_direction: int
+    dma_channel_counts: tuple[int, int]
     dma_buffer_descriptor_count: int
 
 
@@ -237,6 +241,8 @@ class ArrayFamily:
     row_count: int
     column_shift: int
     row_shift: int
+    # Width of a compute core's data pointer, independent of the array bus.
+    core_data_address_bits: int
     address_generation_granularity_bits: int
     tiles: tuple[TileFacts, ...]
     events: tuple[EventModuleFacts, ...]
@@ -252,35 +258,53 @@ def tile_resource_totals(family: ArrayFamily, tile: TileFacts) -> TileResourceTo
     return TileResourceTotals(
         physical_tile_count=physical_tile_count,
         lock_count=physical_tile_count * tile.lock_count,
-        dma_channel_count_per_direction=(
-            physical_tile_count * dma.channel_count_per_direction if dma else 0
-        ),
+        dma_channel_counts=(
+            physical_tile_count * len(dma.memory_to_stream_channels),
+            physical_tile_count * len(dma.stream_to_memory_channels),
+        )
+        if dma
+        else (0, 0),
         dma_buffer_descriptor_count=(
             physical_tile_count * dma.buffer_descriptor_count if dma else 0
         ),
     )
 
 
-def _validate_tile_memory(tile: TileFacts, row_shift: int) -> None:
+def tile_address_rows(family: ArrayFamily) -> tuple[tuple[int, range], ...]:
+    """Returns the tile index and address rows for each admitted physical row."""
+    rows = []
+    start = 0
+    for tile_index, tile in sorted(
+        enumerate(family.tiles), key=lambda item: item[1].first_row
+    ):
+        for _ in range(tile.row_count):
+            end = start + tile.address_row_span
+            rows.append((tile_index, range(start, end)))
+            start = end
+    return tuple(rows)
+
+
+def _validate_tile_memory(tile: TileFacts, family: ArrayFamily) -> None:
     memory = tile.memory
+    aperture = tile.address_row_span << family.row_shift
     if (
-        memory.local_base < 0
+        memory.data_configuration_offset < 0
         or memory.local_capacity < 0
         or memory.local_load_base < 0
         or memory.bank_count < 0
     ):
         raise ValueError(f"{tile.kind.value}: invalid local-memory geometry")
     if (
-        memory.local_base > _UINT32_MAXIMUM
+        memory.data_configuration_offset > _UINT32_MAXIMUM
         or memory.local_capacity > _UINT32_MAXIMUM
         or memory.local_load_base > _UINT32_MAXIMUM
-        or memory.local_base + memory.local_capacity > 1 << 32
         or memory.local_load_base + memory.local_capacity > 1 << 32
-        or memory.local_load_base + memory.local_capacity > 1 << row_shift
         or memory.bank_count > _UINT8_MAXIMUM
         or len(memory.load_windows) > _UINT8_MAXIMUM
     ):
         raise ValueError(f"{tile.kind.value}: local-memory native carrier overflows")
+    if memory.data_configuration_offset + memory.local_capacity > aperture:
+        raise ValueError(f"{tile.kind.value}: data SRAM exceeds configuration aperture")
     if memory.local_capacity == 0 and memory.bank_count != 0:
         raise ValueError(f"{tile.kind.value}: empty local memory declares banks")
     if memory.local_capacity and (
@@ -290,17 +314,27 @@ def _validate_tile_memory(tile: TileFacts, row_shift: int) -> None:
     if (
         memory.program_base < 0
         or memory.program_capacity < 0
-        or memory.program_load_base < 0
+        or memory.program_configuration_offset < 0
         or memory.program_base > _UINT32_MAXIMUM
         or memory.program_capacity > _UINT32_MAXIMUM
-        or memory.program_load_base > _UINT32_MAXIMUM
+        or memory.program_configuration_offset > _UINT32_MAXIMUM
         or memory.program_base + memory.program_capacity > 1 << 32
-        or memory.program_load_base + memory.program_capacity > 1 << 32
-        or memory.program_load_base + memory.program_capacity > 1 << row_shift
+        or memory.program_configuration_offset + memory.program_capacity > aperture
     ):
         raise ValueError(f"{tile.kind.value}: invalid program-memory geometry")
     if tile.kind is not TileKind.COMPUTE and memory.program_capacity != 0:
         raise ValueError(f"{tile.kind.value}: non-compute tile has program memory")
+    if (
+        memory.local_capacity
+        and memory.program_capacity
+        and (
+            memory.data_configuration_offset
+            < memory.program_configuration_offset + memory.program_capacity
+            and memory.program_configuration_offset
+            < memory.data_configuration_offset + memory.local_capacity
+        )
+    ):
+        raise ValueError(f"{tile.kind.value}: data and program apertures overlap")
     names = [window.name for window in memory.load_windows]
     if len(names) != len(set(names)):
         raise ValueError(f"{tile.kind.value}: duplicate load-window name")
@@ -348,6 +382,14 @@ def _validate_tile_memory(tile: TileFacts, row_shift: int) -> None:
         end = window.base + window.capacity
         if end > 1 << 32:
             raise ValueError(f"{tile.kind.value}.{window.name}: address overflow")
+        if tile.kind is TileKind.COMPUTE and end > 1 << family.core_data_address_bits:
+            raise ValueError(
+                f"{tile.kind.value}.{window.name}: exceeds core data address space"
+            )
+        if tile.kind is TileKind.MEMORY and tile.dma and end > tile.dma.address_maximum:
+            raise ValueError(
+                f"{tile.kind.value}.{window.name}: exceeds DMA address space"
+            )
         for other in memory.load_windows[index + 1 :]:
             other_end = other.base + other.capacity
             if window.base < other_end and other.base < end:
@@ -409,13 +451,10 @@ def _validate_dma(tile: TileFacts) -> None:
     positive_values = (
         dma.buffer_descriptor_count,
         dma.maximum_task_repeat_count,
-        dma.channel_count_per_direction,
         dma.address_dimension_count,
         dma.address_maximum,
         dma.address_alignment,
         dma.transfer_length_granularity,
-        dma.memory_to_stream_port_stride,
-        dma.stream_to_memory_port_stride,
         dma.step_size_bits,
         dma.wrap_bits,
         dma.iteration_bits,
@@ -430,20 +469,12 @@ def _validate_dma(tile: TileFacts) -> None:
         or dma.maximum_task_repeat_count > (1 << 16) - 1
     ):
         raise ValueError(f"{tile.kind.value}: DMA u16 resource limit overflows")
-    if not 0 <= dma.loopback_channel_count <= dma.channel_count_per_direction:
-        raise ValueError(f"{tile.kind.value}: invalid DMA loopback channel range")
     byte_values = (
-        dma.channel_count_per_direction,
-        dma.loopback_channel_count,
         dma.address_dimension_count,
         dma.address_alignment,
         dma.address_encoding_shift,
         dma.transfer_length_granularity,
         dma.transfer_length_offset,
-        dma.memory_to_stream_port_base,
-        dma.memory_to_stream_port_stride,
-        dma.stream_to_memory_port_base,
-        dma.stream_to_memory_port_stride,
         dma.step_size_bits,
         dma.wrap_bits,
         dma.iteration_bits,
@@ -467,12 +498,36 @@ def _validate_dma(tile: TileFacts) -> None:
         )
     if dma.transfer_length_offset < 0:
         raise ValueError(f"{tile.kind.value}: invalid DMA length encoding offset")
-    for base, stride in (
-        (dma.memory_to_stream_port_base, dma.memory_to_stream_port_stride),
-        (dma.stream_to_memory_port_base, dma.stream_to_memory_port_stride),
+    if dma.stream_port is not StreamPort.DMA and not (
+        tile.kind is TileKind.SHIM_NOC and dma.stream_port is StreamPort.SOUTH
     ):
-        if base < 0 or base + (dma.channel_count_per_direction - 1) * stride > 255:
-            raise ValueError(f"{tile.kind.value}: invalid DMA stream-port mapping")
+        raise ValueError(f"{tile.kind.value}: invalid DMA stream port")
+    for channels in (dma.memory_to_stream_channels, dma.stream_to_memory_channels):
+        if not channels or len(channels) > 32 or len(channels) != len(set(channels)):
+            raise ValueError(f"{tile.kind.value}: invalid DMA stream channels")
+
+
+def dma_loopbacks(
+    family: ArrayFamily, tile: TileFacts
+) -> tuple[tuple[int, ...], tuple[int, ...]]:
+    """Projects direct switch connections onto direction-local DMA engines."""
+    dma = tile.dma
+    assert dma is not None
+    sources = [0] * len(dma.memory_to_stream_channels)
+    destinations = [0] * len(dma.stream_to_memory_channels)
+    if dma.stream_port is StreamPort.DMA:
+        ports = {
+            row.direction: row
+            for row in family.stream_ports
+            if row.tile_kind is tile.kind and row.port is StreamPort.DMA
+        }
+        for sender, source in enumerate(dma.memory_to_stream_channels):
+            mask = ports[StreamDirection.SLAVE].connections[source]
+            for receiver, destination in enumerate(dma.stream_to_memory_channels):
+                if mask & (1 << (ports[StreamDirection.MASTER].ordinal + destination)):
+                    sources[sender] |= 1 << receiver
+                    destinations[receiver] |= 1 << sender
+    return tuple(sources), tuple(destinations)
 
 
 def _validate_stream_ports(family: ArrayFamily) -> None:
@@ -515,7 +570,9 @@ def _validate_stream_ports(family: ArrayFamily) -> None:
         (row.tile_kind, row.direction, row.port): row for row in family.stream_ports
     }
     for tile in family.tiles:
-        routing_ports = (StreamPort.NORTH, StreamPort.SOUTH)
+        routing_ports = (StreamPort.NORTH,)
+        if tile.first_row != 0:
+            routing_ports += (StreamPort.SOUTH,)
         if tile.kind is not TileKind.MEMORY:
             routing_ports += (StreamPort.WEST, StreamPort.EAST)
         for direction in StreamDirection:
@@ -528,27 +585,17 @@ def _validate_stream_ports(family: ArrayFamily) -> None:
         dma = tile.dma
         if dma is None:
             continue
-        port = StreamPort.SOUTH if tile.kind is TileKind.SHIM_NOC else StreamPort.DMA
-        for direction, base, stride in (
-            (
-                StreamDirection.SLAVE,
-                dma.memory_to_stream_port_base,
-                dma.memory_to_stream_port_stride,
-            ),
-            (
-                StreamDirection.MASTER,
-                dma.stream_to_memory_port_base,
-                dma.stream_to_memory_port_stride,
-            ),
+        for direction, channels in (
+            (StreamDirection.SLAVE, dma.memory_to_stream_channels),
+            (StreamDirection.MASTER, dma.stream_to_memory_channels),
         ):
-            row = ranges.get((tile.kind, direction, port))
-            if (
-                row is None
-                or base + (dma.channel_count_per_direction - 1) * stride >= row.count
+            row = ranges.get((tile.kind, direction, dma.stream_port))
+            if row is None or any(
+                channel < 0 or channel >= row.count for channel in channels
             ):
                 raise ValueError(
                     f"{tile.kind.value}.{direction.value}: DMA mapping exceeds "
-                    f"stream port {port.value}"
+                    f"stream port {dma.stream_port.value}"
                 )
     for row in family.stream_ports:
         expected_count = row.count if row.direction is StreamDirection.SLAVE else 0
@@ -583,16 +630,18 @@ def _validate_registers(family: ArrayFamily) -> None:
     pattern_keys = [pattern.key for pattern in family.registers]
     if len(pattern_keys) != len(set(pattern_keys)):
         raise ValueError("duplicate register-pattern key")
-    available_modules = {
-        module for tile in family.tiles for module in tile.register_modules
-    }
+    apertures: dict[RegisterModule, int] = {}
+    for tile in family.tiles:
+        aperture = tile.address_row_span << family.row_shift
+        for module in tile.register_modules:
+            apertures[module] = min(aperture, apertures.get(module, aperture))
     occupied_offsets: dict[RegisterModule, dict[int, str]] = {
-        module: {} for module in available_modules
+        module: {} for module in apertures
     }
     field_keys: set[str] = set()
     required_provenance = Provenance.AIE_RT | Provenance.REGISTER_DATABASE
     for pattern in family.registers:
-        if not pattern.key or pattern.module not in available_modules:
+        if not pattern.key or pattern.module not in apertures:
             raise ValueError(f"{pattern.key!r}: unavailable register module")
         if pattern.base_offset < 0 or pattern.base_offset % 4:
             raise ValueError(f"{pattern.key}: invalid register base offset")
@@ -609,7 +658,7 @@ def _validate_registers(family: ArrayFamily) -> None:
         offsets = _register_offsets(pattern)
         if len(offsets) != len(set(offsets)) or max(offsets) > 0xFFFFFFFF - 3:
             raise ValueError(f"{pattern.key}: register offsets collide or overflow")
-        if max(offsets) + 4 > 1 << family.row_shift:
+        if max(offsets) + 4 > apertures[pattern.module]:
             raise ValueError(f"{pattern.key}: register offset exceeds tile aperture")
         module_offsets = occupied_offsets[pattern.module]
         for offset in offsets:
@@ -732,7 +781,15 @@ def _validate_dma_register_fields(family: ArrayFamily, tile: TileFacts) -> None:
     )
     if len(queue_patterns) != 2:
         raise ValueError(f"{tile.kind.value}: DMA queue directions are incomplete")
+    directions = {
+        "mm2s": dma.memory_to_stream_channels,
+        "s2mm": dma.stream_to_memory_channels,
+    }
     for queue_pattern in queue_patterns:
+        components = queue_pattern.key.rsplit(".", 2)
+        if len(components) < 2 or components[-2] not in directions:
+            raise ValueError(f"{tile.kind.value}: DMA queue directions are incomplete")
+        channels = directions.pop(components[-2])
         queue_fields = {field.name: field for field in queue_pattern.fields}
         start_field = queue_fields.get("start_bd_id")
         repeat_field = queue_fields.get("repeat_count")
@@ -750,7 +807,7 @@ def _validate_dma_register_fields(family: ArrayFamily, tile: TileFacts) -> None:
             or repeat_field.is_signed
             or token_field.is_signed
             or len(channel_dimensions) != 1
-            or channel_dimensions[0].count != dma.channel_count_per_direction
+            or channel_dimensions[0].count != len(channels)
         ):
             raise ValueError(
                 f"{tile.kind.value}: DMA queue fields disagree with resources"
@@ -787,8 +844,10 @@ def validate_array_family(family: ArrayFamily) -> None:
         or int(family.provenance) > _UINT32_MAXIMUM
     ):
         raise ValueError(f"{family.key}: array native carrier overflows")
-    if not 0 < family.row_shift < family.column_shift < 64:
+    if not 0 < family.row_shift < family.column_shift < 32:
         raise ValueError(f"{family.key}: invalid tile address shifts")
+    if not 0 < family.core_data_address_bits <= 32:
+        raise ValueError(f"{family.key}: invalid core data address width")
     if family.address_generation_granularity_bits <= 0:
         raise ValueError(f"{family.key}: invalid address-generation granularity")
     tile_kinds = [tile.kind for tile in family.tiles]
@@ -804,6 +863,8 @@ def validate_array_family(family: ArrayFamily) -> None:
             or tile.row_count > _UINT8_MAXIMUM
         ):
             raise ValueError(f"{tile.kind.value}: invalid tile rows")
+        if tile.address_row_span <= 0:
+            raise ValueError(f"{tile.kind.value}: empty configuration aperture")
         rows = set(range(tile.first_row, tile.first_row + tile.row_count))
         if max(rows) >= family.row_count or covered_rows & rows:
             raise ValueError(f"{tile.kind.value}: tile rows overlap or overflow")
@@ -825,9 +886,9 @@ def validate_array_family(family: ArrayFamily) -> None:
             or not 0 < tile.packet_master_select_count <= 4
         ):
             raise ValueError(f"{tile.kind.value}: invalid packet-switch resources")
-        _validate_tile_memory(tile, family.row_shift)
-        _validate_load_window_resources(family, tile)
         _validate_dma(tile)
+        _validate_tile_memory(tile, family)
+        _validate_load_window_resources(family, tile)
     if covered_rows != set(range(family.row_count)):
         raise ValueError(f"{family.key}: tile rows do not cover the array")
     resource_totals = tuple(tile_resource_totals(family, tile) for tile in family.tiles)
@@ -837,7 +898,7 @@ def validate_array_family(family: ArrayFamily) -> None:
         for value in (
             totals.physical_tile_count,
             totals.lock_count,
-            totals.dma_channel_count_per_direction,
+            *totals.dma_channel_counts,
             totals.dma_buffer_descriptor_count,
         )
     ):
@@ -848,7 +909,7 @@ def validate_array_family(family: ArrayFamily) -> None:
     # planner-policy-independent upper bound for all result-table carriers.
     maximum_channel_capacity = max(tile.lock_value_maximum for tile in family.tiles)
     maximum_dma_endpoint_count = sum(
-        totals.dma_channel_count_per_direction * 2 for totals in resource_totals
+        sum(totals.dma_channel_counts) for totals in resource_totals
     )
     maximum_lock_pair_count = sum(totals.lock_count // 2 for totals in resource_totals)
     maximum_channel_count = maximum_dma_endpoint_count + maximum_lock_pair_count
@@ -869,6 +930,14 @@ def validate_array_family(family: ArrayFamily) -> None:
         )
     ):
         raise ValueError(f"{family.key}: physical-plan carrier overflows")
+    address_rows = sum(tile.row_count * tile.address_row_span for tile in family.tiles)
+    if address_rows > 1 << (family.column_shift - family.row_shift):
+        raise ValueError(f"{family.key}: tile apertures overlap the next column")
+    if (
+        address_rows - 1 > _UINT8_MAXIMUM
+        or family.column_count << family.column_shift > 1 << 32
+    ):
+        raise ValueError(f"{family.key}: configuration address overflows")
     event_modules = [event.module for event in family.events]
     if not set(event_modules).issubset(modules) or len(event_modules) != len(
         set(event_modules)

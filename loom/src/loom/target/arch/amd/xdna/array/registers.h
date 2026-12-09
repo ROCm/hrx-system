@@ -89,8 +89,12 @@ loom_xdna_register_field_id_t loom_xdna_shim_dma_mux_field(
 uint32_t loom_xdna_register_field_encode(loom_xdna_register_field_id_t field_id,
                                          int64_t value);
 
-// Forms an address from coordinates and indices admitted by physical planning.
-// |indices| contains the generated field's complete in-range dimension tuple.
+// Selects the tile-relative register byte offset used by routed control
+// packets. |indices| is the complete admitted dimension tuple for |field_id|.
+uint32_t loom_xdna_register_field_offset(loom_xdna_register_field_id_t field_id,
+                                         const uint16_t* indices);
+
+// Forms the partition-relative byte address for a placed field and indices.
 uint64_t loom_xdna_register_field_address(
     const loom_xdna_array_family_t* family,
     loom_xdna_register_field_id_t field_id,

@@ -179,7 +179,7 @@ void loom_aie2p_code_transport_select(
       sender->worker_count == 32 ||
       descriptor_count >
           bank_capacity - occupancy->descriptor_counts[sender->engine & 1]) {
-    if (occupancy->mm2s_count == facts->dma.channel_count_per_direction) {
+    if (occupancy->mm2s_count == facts->dma.channel_counts[0]) {
       *out_requirement =
           IREE_SV("a free SRAM memory-to-stream engine for code delivery");
       return;
@@ -189,7 +189,7 @@ void loom_aie2p_code_transport_select(
     // engine. A code-only sender can start on the other bank directly.
     if (descriptor_count >
             bank_capacity - occupancy->descriptor_counts[engine & 1] &&
-        engine + 1 < facts->dma.channel_count_per_direction &&
+        engine + 1 < facts->dma.channel_counts[0] &&
         descriptor_count <=
             bank_capacity - occupancy->descriptor_counts[(engine + 1) & 1]) {
       ++engine;
