@@ -103,12 +103,15 @@ low.func.def retain target<amd.xdna.aie4.array>(@device) abi(array_program) abi_
   }
 }
 
-// Load the same assembled program at two placements, including a split
-// across a controller page boundary. The byte oracle is the complete worker
-// reassembled with llvm-aie, including delay slots and fetch padding.
+// Each four runs start as a pair and two sequential singles. All programs
+// in the pair must be loaded before the first enable and both enabled before
+// either DONE poll. The byte oracle includes delay slots and fetch padding.
 TEST_F(ControllerTest, LoadsScheduledWorkerAcrossPages) {
   std::string source = std::string(kTarget) + "@many() asm {\n";
   for (int i = 0; i < 64; ++i) {
+    if (i % 4 == 0) {
+      source += "  program.group 2\n";
+    }
     source += "  program.run @tile, " + std::to_string(i % 2) + ", 2\n";
   }
   source += R"(  return
@@ -157,6 +160,7 @@ low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @tile() asm 
       0x0c, 0x00, 0x0c, 0x00, 0x0c, 0x00, 0x0c, 0x00,
   };
   uint32_t loaded = 0, cursor = 0, splits = 0;
+  uint32_t enabled = 0, drained = 0, group_end = 2;
   for (uint32_t page = 0; page < allocation.load_count; ++page) {
     const auto* base = bytes.data() + page * IREE_XDNA_ELF_CONTROLLER_PAGE_SIZE;
     const uint32_t length = iree_unaligned_load_le_u16(base + 8);
@@ -166,6 +170,8 @@ low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @tile() asm 
         break;
       }
       if ((command & 0xff) == 9) {
+        EXPECT_EQ(enabled, drained);
+        EXPECT_LT(loaded, group_end);
         const uint32_t descriptor = 16 + (command >> 16);
         ASSERT_LE(descriptor + 16, length);
         const uint32_t address =
@@ -186,11 +192,33 @@ low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @tile() asm 
         i += 4;
       } else {
         ASSERT_TRUE(command == 3 || command == 0x14);
+        ASSERT_LE(i + 16, length);
+        const uint32_t address = iree_unaligned_load_le_u32(base + i + 4);
+        const uint32_t mask = iree_unaligned_load_le_u32(base + i + 8);
+        const uint32_t value = iree_unaligned_load_le_u32(base + i + 12);
+        if (command == 3 && mask == 1) {
+          EXPECT_EQ(loaded, group_end);
+          EXPECT_LT(enabled, group_end);
+          EXPECT_EQ(address, 0x6a3000u + (enabled % 2) * 0x2000000u);
+          EXPECT_EQ(value, 1u);
+          ++enabled;
+        } else if (command == 0x14) {
+          EXPECT_EQ(enabled, group_end);
+          EXPECT_EQ(address, 0x6a3004u + (drained % 2) * 0x2000000u);
+          EXPECT_EQ(mask, 1u << 20);
+          EXPECT_EQ(value, mask);
+          if (++drained == group_end) {
+            group_end += drained % 4 == 0 ? 2 : 1;
+          }
+        }
         i += 16;
       }
     }
+    // No page transition can split the enables or waits of a group.
+    EXPECT_EQ(enabled, drained);
   }
   EXPECT_EQ(loaded, 64u);
+  EXPECT_EQ(drained, loaded);
   EXPECT_EQ(cursor, 0u);
   EXPECT_GT(splits, 0u);
 }
@@ -223,12 +251,24 @@ TEST_F(ControllerTest, RejectsInvalidTransfersAndCoreReferences) {
            "program.run 0, 0, 2",
            "program.run @invalid, 0, 1",
            "program.run @invalid, 0, 2",
+           "program.group 0",
+           "program.group 4294967295",
+           "program.group 2\nprogram.run @tile, 0, 2",
+           "program.group 2\nprogram.run @tile, 0, 2\nprogram.run @tile, 0, 2",
+           "program.group 2\ndma.load 0, 0, 0, 1, 0, 4",
        }) {
     SCOPED_TRACE(instruction);
     const std::string source =
         std::string(kTarget) +
         "abi_layout({binding_count = 1}) @invalid() asm {\n" + instruction +
-        "\nreturn\n}\n";
+        R"(
+  return
+}
+aie4.target<core> @core
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @tile() asm {
+  return
+}
+)";
     ModulePtr module;
     IREE_ASSERT_OK(
         ParseModule(iree_make_cstring_view(source.c_str()), &module));
