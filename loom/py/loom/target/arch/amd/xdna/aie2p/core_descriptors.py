@@ -44,7 +44,10 @@ from loom.target.arch.amd.xdna.aie2p.core_descriptor_constraints import (
     load_fifo_tuple_inputs,
 )
 from loom.target.arch.amd.xdna.aie2p.core_encoding_data import CORE_ENCODING_TABLE
-from loom.target.arch.amd.xdna.aie2p.core_machine_data import CORE_MACHINE_TABLE
+from loom.target.arch.amd.xdna.aie2p.core_machine_data import (
+    CORE_MACHINE_TABLE,
+    CORE_REGISTER_ENCODINGS,
+)
 from loom.target.arch.amd.xdna.aie2p.core_move_topology import (
     SCALAR_MOVE_TOPOLOGY,
 )
@@ -175,13 +178,6 @@ _INSTRUCTION_IDS = {
 _ENCODING_FIELDS = {
     instruction.name: {field.name: field for field in instruction.fields}
     for instruction in CORE_ENCODING_TABLE.instructions
-}
-_ADAPTER_IDS = {
-    adapter.name: index
-    for index, adapter in enumerate(
-        sorted(CORE_MACHINE_TABLE.register_adapters, key=lambda row: row.name),
-        start=1,
-    )
 }
 _IMMEDIATE_IDS = {
     immediate.name: index
@@ -912,8 +908,12 @@ def _low_operand(
         if operand.kind is MachineOperandKind.REGISTER_ADAPTER
         else None,
     )
+    # Low retains the physical map base. The named adapter ID belongs to the
+    # checked machine interface, which also verifies domain membership.
     encoding_adapter_id = (
-        _ADAPTER_IDS[adapter_name] if encoding_field_id and adapter_name else 0
+        CORE_REGISTER_ENCODINGS.base(adapter_name)
+        if encoding_field_id and adapter_name
+        else 0
     )
     register_parts = _operand_override_map(
         spec, spec.operand_register_parts, "register-part overrides"

@@ -267,13 +267,12 @@ bool loom_aie2p_machine_encode_register(
     loom_aie2p_register_adapter_id_t adapter_id,
     loom_aie2p_physical_register_id_t register_id, uint8_t* out_value);
 
-// Adapts one allocator-produced physical register to its operand-encoder value.
-// Generation proves that |adapter_id| covers the operand register class and
-// allocation proves that |register_id| is a candidate in that class. Final
-// instruction packing consumes the field's declared low bits.
-uint8_t loom_aie2p_machine_adapt_allocated_register(
-    loom_aie2p_register_adapter_id_t adapter_id,
-    loom_aie2p_physical_register_id_t register_id);
+// Reads the encoding for an allocated operand with a single table access.
+// Low's encoding_adapter_id supplies |encoding_base|, the displacement of the
+// operand's register map. A zero base gives the direct hardware encoding.
+// Allocation guarantees that |register_id| belongs to the selected domain.
+uint8_t loom_aie2p_machine_encode_allocated_register(
+    uint16_t encoding_base, loom_aie2p_physical_register_id_t register_id);
 
 bool loom_aie2p_machine_query_immediate(loom_aie2p_immediate_id_t immediate_id,
                                         loom_aie2p_immediate_info_t* out_info);

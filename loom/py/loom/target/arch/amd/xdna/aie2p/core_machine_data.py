@@ -30,6 +30,7 @@ from loom.target.arch.amd.xdna.aie.machine import (
     RegisterAdapter,
     RegisterClass,
     RegisterLayout,
+    pack_register_encodings,
     validate_machine_table,
 )
 from loom.target.arch.amd.xdna.aie2p.core_encoding_data import (
@@ -1698,3 +1699,4 @@ CORE_MACHINE_TABLE = MachineTable(
 )
 
 validate_machine_table(CORE_MACHINE_TABLE, CORE_ENCODING_TABLE)
+CORE_REGISTER_ENCODINGS = pack_register_encodings(CORE_MACHINE_TABLE)

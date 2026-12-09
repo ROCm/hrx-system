@@ -146,6 +146,67 @@ class MachineTable:
     forms: tuple[MachineForm, ...]
 
 
+@dataclass(frozen=True, slots=True)
+class RegisterEncodings:
+    """Operand-local register values indexed by map base plus physical ID."""
+
+    # Named adapters with identical domains and encodings share a map.
+    adapter_map_ids: Mapping[str, int]
+    # Map zero supplies direct hardware encodings for all physical registers.
+    bases: tuple[int, ...]
+    # Nonzero map IDs distinguish valid entries from holes in checked queries.
+    owners: tuple[int, ...]
+    # Allocated operands need only this array and their precomputed base.
+    values: tuple[int, ...]
+
+    def base(self, adapter_name: str) -> int:
+        return self.bases[self.adapter_map_ids[adapter_name]]
+
+
+def pack_register_encodings(table: MachineTable) -> RegisterEncodings:
+    """Overlays disjoint entries of sparse maps in physical-register order."""
+    register_ids = {
+        register.name: index for index, register in enumerate(table.physical_registers)
+    }
+    rows = {
+        adapter.name: tuple(
+            sorted(
+                (register_ids[name], value)
+                for name, value in adapter.effective_register_encodings
+            )
+        )
+        for adapter in table.register_adapters
+    }
+    values = [register.hardware_encoding for register in table.physical_registers]
+    owners = [0] * len(values)
+    bases = [0]
+    occupied = (1 << len(values)) - 1
+    map_ids = {}
+    # Place the most populated domains first. A bitset tests a proposed
+    # displacement against every occupied cell at once.
+    for row in sorted(set(rows.values()), key=lambda row: (-len(row), row)):
+        domain = sum(1 << register_id for register_id, _ in row)
+        base = len(register_ids) - row[0][0]
+        while (domain << base) & occupied:
+            base += 1
+        occupied |= domain << base
+        map_id = len(bases)
+        map_ids[row] = map_id
+        bases.append(base)
+        growth = occupied.bit_length() - len(values)
+        values.extend([0] * growth)
+        owners.extend([0] * growth)
+        for register_id, value in row:
+            owners[base + register_id] = map_id
+            values[base + register_id] = value
+    return RegisterEncodings(
+        adapter_map_ids={name: map_ids[row] for name, row in rows.items()},
+        bases=tuple(bases),
+        owners=tuple(owners),
+        values=tuple(values),
+    )
+
+
 MACHINE_PROPERTY_NAMES = (
     "hasDelaySlot",
     "hasExtraDefRegAllocReq",
@@ -356,7 +417,7 @@ def _validate_adapters(
             ("source", adapter.register_encodings),
             ("architectural", adapter.architectural_encodings),
         ):
-            if not register_encodings:
+            if map_name == "architectural" and not register_encodings:
                 continue
             encoded_registers = tuple(
                 register_name for register_name, _ in register_encodings
@@ -372,11 +433,9 @@ def _validate_adapters(
             encoded_values = [value for _, value in register_encodings]
             if len(encoded_values) != len(set(encoded_values)):
                 raise ValueError(f"{adapter.name}: {map_name} encoded values collide")
-            if encoded_values and (
-                min(encoded_values) < 0 or max(encoded_values) > 127
-            ):
+            if min(encoded_values) < 0 or max(encoded_values) > 0xFFFF:
                 raise ValueError(
-                    f"{adapter.name}: {map_name} encoded value exceeds seven bits"
+                    f"{adapter.name}: {map_name} encoded value does not fit uint16"
                 )
     return adapters
 

@@ -29,10 +29,10 @@ typedef struct loom_aie2p_move_step_encoding_info_t {
   uint16_t destination_placement;
   // Instruction bit range receiving the source register encoding.
   uint16_t source_placement;
-  // Machine adapter mapping the destination physical register.
-  loom_aie2p_register_adapter_id_t destination_adapter_id;
-  // Machine adapter mapping the source physical register.
-  loom_aie2p_register_adapter_id_t source_adapter_id;
+  // Register encoding map base for the destination.
+  uint16_t destination_base;
+  // Register encoding map base for the source.
+  uint16_t source_base;
 } loom_aie2p_move_step_encoding_info_t;
 
 // Allocation move membership and register-part projections are resolved from
@@ -249,7 +249,7 @@ loom_aie2p_encoded_slot_t loom_aie2p_descriptor_encode(
     }
     const loom_low_allocation_assignment_t* assignment = operand_assignments[i];
     const uint8_t encoded_register =
-        loom_aie2p_machine_adapt_allocated_register(
+        loom_aie2p_machine_encode_allocated_register(
             operand->encoding_adapter_id,
             (loom_aie2p_physical_register_id_t)assignment->location_base);
     slot.value |=
@@ -301,11 +301,10 @@ loom_aie2p_encoded_slot_t loom_aie2p_descriptor_encode_move_step(
       loom_aie2p_encoding_instruction_base(encoding->instruction_id);
   slot.value |= loom_aie_instruction_bits(
       encoding->destination_placement,
-      loom_aie2p_machine_adapt_allocated_register(
-          encoding->destination_adapter_id, step.move.destination));
+      loom_aie2p_machine_encode_allocated_register(encoding->destination_base,
+                                                   step.move.destination));
   slot.value |= loom_aie_instruction_bits(
-      encoding->source_placement,
-      loom_aie2p_machine_adapt_allocated_register(encoding->source_adapter_id,
-                                                  step.move.source));
+      encoding->source_placement, loom_aie2p_machine_encode_allocated_register(
+                                      encoding->source_base, step.move.source));
   return slot;
 }
