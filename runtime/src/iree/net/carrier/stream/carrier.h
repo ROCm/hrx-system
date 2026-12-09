@@ -22,6 +22,12 @@
 // native buffer is delivered without a movable lease so retained data cannot
 // block later control messages. A framing layer may instead supply the next
 // writable span, receiving directly into its selected storage.
+//
+// Receive EOF ends input and leaves replies enabled. Where the proactor
+// supports it, the receive operation then waits for native send closure and
+// reports terminal loss through on_error. A peer can disappear without an
+// observable error until a later send. Local shutdown drains accepted sends
+// and withdraws observation. Deactivation joins all outstanding callbacks.
 
 #ifndef IREE_NET_CARRIER_STREAM_CARRIER_H_
 #define IREE_NET_CARRIER_STREAM_CARRIER_H_

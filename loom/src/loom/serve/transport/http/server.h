@@ -139,9 +139,10 @@ bool loom_serve_http_server_try_accept(
     loom_serve_http_server_t* server, iree_net_carrier_t* carrier,
     loom_serve_http_origin_source_t origin_source, uint64_t* out_wait_value);
 
-// Collects retired connections and claims one completed request, or returns
-// null. The request and connection are borrowed until finish or abort. The
-// application owns each claimed connection through serialized scheduler turns.
+// Collects retired connections, advances half-closed deferred responses and
+// claims one completed request, or returns null. The request and connection
+// are borrowed until finish or abort. The application owns each claimed
+// connection through serialized scheduler turns.
 loom_serve_http_connection_t* loom_serve_http_server_take_request(
     loom_serve_http_server_t* server,
     const loom_serve_http_request_t** out_request);
@@ -169,6 +170,22 @@ bool loom_serve_http_connection_failed(
 // a slow client therefore pauses only the application row using that peer.
 bool loom_serve_http_connection_can_send(
     loom_serve_http_connection_t* connection);
+
+// Declares a delayed HTTP/1.1 response before the first application send.
+// On peer EOF the owner may send the invariant version prefix early. A lost
+// reader can then produce a transport failure during otherwise quiet work.
+// The application retains the choice of status and must use send_response
+// for the entire reply, including admission errors.
+void loom_serve_http_connection_defer_response(
+    loom_serve_http_connection_t* connection);
+
+// Sends the complete status line and response, or one packet of an event
+// stream. The first packet includes the HTTP/1.1 status line even when the
+// transport has already sent its version. |event_stream| permits a comment
+// between packets after EOF and requires complete SSE events in each packet.
+iree_status_t loom_serve_http_connection_send_response(
+    loom_serve_http_connection_t* connection, iree_string_view_t bytes,
+    bool event_stream);
 
 // Copies bytes during admission; caller storage is not borrowed afterward.
 // The single application producer checks can_send before calling. Failure

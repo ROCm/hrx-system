@@ -166,6 +166,8 @@ class StreamCarrierTest : public ::testing::TestWithParam<StreamSendMode> {
       iree_host_size_t receive_buffer_count,
       iree_net_carrier_receive_buffer_provider_t server_receive_provider,
       iree_allocator_t server_host_allocator);
+  // Drops a raw peer either before the first reply or after reading a prefix.
+  void CheckPeerLossAfterEof(bool read_prefix);
   void BeginDeactivation(iree_net_carrier_t* carrier, bool* completed);
   void DeactivatePair();
 

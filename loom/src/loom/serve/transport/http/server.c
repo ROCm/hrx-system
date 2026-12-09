@@ -22,8 +22,18 @@ typedef enum loom_serve_http_connection_flag_bits_e {
   HTTP_CONNECTION_DEACTIVATING = 1u << 4,
   HTTP_CONNECTION_DRAINED = 1u << 5,
   HTTP_CONNECTION_INITIALIZING = 1u << 6,
+  HTTP_CONNECTION_EOF_PENDING = 1u << 7,
 } loom_serve_http_connection_flag_bits_t;
 typedef uint32_t loom_serve_http_connection_flags_t;
+
+typedef enum loom_serve_http_response_phase_e {
+  HTTP_RESPONSE_NONE = 0,
+  HTTP_RESPONSE_DEFERRED,
+  HTTP_RESPONSE_VERSION_SENT,
+  HTTP_RESPONSE_EVENT_STREAM,
+} loom_serve_http_response_phase_t;
+
+static const char loom_serve_http_version_prefix[] = "HTTP/1.1 ";
 
 struct loom_serve_http_connection_t {
   // Borrowed server outliving all callbacks and application claims.
@@ -46,6 +56,8 @@ struct loom_serve_http_connection_t {
   bool receive_eof;
   // Parser rejection response owns the connection until its send retires.
   bool request_rejected;
+  // Reply framing owned by the serialized application producer.
+  loom_serve_http_response_phase_t response_phase;
   // Borrowed complete request, published once under the mutex.
   const loom_serve_http_request_t* request;
   // Accepted sends not yet returned by completion callbacks.
@@ -251,6 +263,9 @@ static iree_status_t loom_serve_http_connection_receive(
     if (request) {
       connection->request = request;
       connection->flags |= HTTP_CONNECTION_REQUEST_READY;
+      if (!data.length) {
+        connection->flags |= HTTP_CONNECTION_EOF_PENDING;
+      }
     }
     loom_serve_http_notify_locked(connection->server);
     iree_slim_mutex_unlock(&connection->server->mutex);
@@ -568,6 +583,29 @@ iree_async_semaphore_t* loom_serve_http_server_capacity_semaphore(
   return server->capacity_semaphore;
 }
 
+// FIN cannot distinguish a client waiting for its response from one that
+// closed the socket. Sending ordinary response bytes can elicit a reset from
+// the latter. The single application producer orders this write with headers
+// and events and leaves one slot free for an immediate admission rejection.
+static void loom_serve_http_connection_write_after_eof(
+    loom_serve_http_connection_t* connection) {
+  const bool deferred = connection->response_phase == HTTP_RESPONSE_DEFERRED;
+  const iree_string_view_t bytes = deferred
+                                       ? IREE_SV(loom_serve_http_version_prefix)
+                                       : IREE_SV(": keep-alive\n\n");
+  const iree_net_carrier_send_budget_t budget =
+      iree_net_carrier_query_send_budget(connection->carrier);
+  if (budget.slots < 2 || budget.bytes < bytes.size) {
+    return;
+  }
+  iree_status_t status = loom_serve_http_connection_send(connection, bytes);
+  if (!iree_status_is_ok(status)) {
+    loom_serve_http_connection_error(connection, status);
+  } else if (deferred) {
+    connection->response_phase = HTTP_RESPONSE_VERSION_SENT;
+  }
+}
+
 loom_serve_http_connection_t* loom_serve_http_server_take_request(
     loom_serve_http_server_t* server,
     const loom_serve_http_request_t** out_request) {
@@ -581,6 +619,14 @@ loom_serve_http_connection_t* loom_serve_http_server_take_request(
         iree_any_bit_set(flags, HTTP_CONNECTION_DRAINED) &&
         !iree_any_bit_set(
             flags, HTTP_CONNECTION_CLAIMED | HTTP_CONNECTION_INITIALIZING);
+    const bool write_after_eof =
+        iree_all_bits_set(
+            flags, HTTP_CONNECTION_CLAIMED | HTTP_CONNECTION_EOF_PENDING) &&
+        connection->response_phase != HTTP_RESPONSE_NONE &&
+        !connection->pending_sends && iree_status_is_ok(connection->failure);
+    if (write_after_eof) {
+      connection->flags &= ~HTTP_CONNECTION_EOF_PENDING;
+    }
     if (!selected && iree_any_bit_set(flags, HTTP_CONNECTION_REQUEST_READY) &&
         !iree_any_bit_set(
             flags, HTTP_CONNECTION_CLAIMED | HTTP_CONNECTION_FINISHED |
@@ -594,6 +640,8 @@ loom_serve_http_connection_t* loom_serve_http_server_take_request(
     iree_slim_mutex_unlock(&server->mutex);
     if (reclaim) {
       loom_serve_http_connection_reclaim(connection);
+    } else if (write_after_eof) {
+      loom_serve_http_connection_write_after_eof(connection);
     }
   }
   return selected;
@@ -632,6 +680,25 @@ loom_serve_http_origin_policy_t loom_serve_http_connection_origin_policy(
 bool loom_serve_http_connection_can_send(
     loom_serve_http_connection_t* connection) {
   return iree_net_carrier_query_send_budget(connection->carrier).slots != 0;
+}
+
+void loom_serve_http_connection_defer_response(
+    loom_serve_http_connection_t* connection) {
+  connection->response_phase = HTTP_RESPONSE_DEFERRED;
+}
+
+iree_status_t loom_serve_http_connection_send_response(
+    loom_serve_http_connection_t* connection, iree_string_view_t bytes,
+    bool event_stream) {
+  if (connection->response_phase == HTTP_RESPONSE_VERSION_SENT) {
+    const iree_string_view_t version = IREE_SV(loom_serve_http_version_prefix);
+    IREE_ASSERT(iree_string_view_starts_with(bytes, version));
+    bytes = iree_string_view_remove_prefix(bytes, version.size);
+  }
+  IREE_RETURN_IF_ERROR(loom_serve_http_connection_send(connection, bytes));
+  connection->response_phase =
+      event_stream ? HTTP_RESPONSE_EVENT_STREAM : HTTP_RESPONSE_NONE;
+  return iree_ok_status();
 }
 
 iree_status_t loom_serve_http_connection_send(

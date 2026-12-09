@@ -6,6 +6,7 @@
 
 #include "loom/serve/transport/http/server.h"
 
+#include <fcntl.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -84,8 +85,9 @@ class HttpServerTest : public ::testing::Test {
     const auto* address =
         loom_serve_http_listener_address(listener ? listener : listener_);
     const auto* native = reinterpret_cast<const sockaddr*>(address->storage);
-    int client = socket(native->sa_family, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    int client = socket(native->sa_family, SOCK_STREAM, 0);
     EXPECT_GE(client, 0);
+    EXPECT_EQ(fcntl(client, F_SETFD, FD_CLOEXEC), 0);
     EXPECT_EQ(
         connect(client, reinterpret_cast<const sockaddr*>(address->storage),
                 address->length),
@@ -450,6 +452,72 @@ TEST_F(HttpServerTest, ChunkedUploadSurvivesPeerHalfClose) {
   EXPECT_EQ(Read(client),
             "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nuploaded");
   ASSERT_EQ(close(client), 0);
+}
+
+TEST_F(HttpServerTest, HalfCloseLeavesTheLastSendSlotForAnImmediateResponse) {
+  auto options = loom_serve_http_listener_options_default();
+  options.address = IREE_SV("127.0.0.1:0");
+  options.send.max_send_operations = 1;
+  loom_serve_http_listener_t* listener = nullptr;
+  IREE_ASSERT_OK(loom_serve_http_listener_allocate(
+      server_, &options, iree_allocator_system(), &listener));
+  additional_listeners_.push_back(listener);
+  const int client = Connect(listener);
+  ASSERT_TRUE(Write(client, "GET /held HTTP/1.1\r\nHost: local\r\n\r\n"));
+  const loom_serve_http_request_t* request = nullptr;
+  auto* connection = Take(&request);
+  ASSERT_NE(connection, nullptr);
+  loom_serve_http_connection_defer_response(connection);
+
+  // This claim is the only outstanding HTTP work. Join its EOF wake and
+  // collect it on the producer before publishing the selected status.
+  auto* notification = loom_serve_http_server_notification(server_);
+  const auto ticket = iree_notification_prepare_wait(notification);
+  ASSERT_EQ(shutdown(client, SHUT_WR), 0);
+  iree_notification_commit_wait(notification, ticket, IREE_DURATION_ZERO,
+                                IREE_TIME_INFINITE_FUTURE);
+  EXPECT_EQ(loom_serve_http_server_take_request(server_, &request), nullptr);
+  ASSERT_TRUE(loom_serve_http_connection_can_send(connection));
+  char byte;
+  EXPECT_EQ(recv(client, &byte, 1, MSG_DONTWAIT), -1);
+  EXPECT_TRUE(errno == EAGAIN || errno == EWOULDBLOCK);
+
+  constexpr char kResponse[] =
+      "HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\nbusy";
+  IREE_ASSERT_OK(loom_serve_http_connection_send_response(
+      connection, IREE_SV(kResponse), /*event_stream=*/false));
+  loom_serve_http_connection_finish(connection);
+  EXPECT_EQ(Read(client), kResponse);
+  ASSERT_EQ(close(client), 0);
+}
+
+TEST_F(HttpServerTest, OrdinaryCloseDuringDeferredReplyPreservesClaimedInput) {
+  const int client = Connect();
+  ASSERT_TRUE(Write(client,
+                    "POST /held HTTP/1.1\r\nHost: local\r\n"
+                    "Content-Length: 5\r\n\r\ninput"));
+  const loom_serve_http_request_t* request = nullptr;
+  auto* connection = Take(&request);
+  ASSERT_NE(connection, nullptr);
+  loom_serve_http_connection_defer_response(connection);
+  ASSERT_EQ(close(client), 0);
+
+  // Drive only the HTTP producer. No status or payload is ready to send.
+  auto* notification = loom_serve_http_server_notification(server_);
+  while (!loom_serve_http_connection_failed(connection)) {
+    auto ticket = iree_notification_prepare_wait(notification);
+    const loom_serve_http_request_t* next = nullptr;
+    EXPECT_EQ(loom_serve_http_server_take_request(server_, &next), nullptr);
+    if (loom_serve_http_connection_failed(connection)) {
+      iree_notification_cancel_wait(notification);
+    } else {
+      iree_notification_commit_wait(notification, ticket, IREE_DURATION_ZERO,
+                                    IREE_TIME_INFINITE_FUTURE);
+    }
+  }
+  EXPECT_TRUE(iree_string_view_equal(loom_serve_http_request_body_text(request),
+                                     IREE_SV("input")));
+  loom_serve_http_connection_abort(connection);
 }
 
 TEST_F(HttpServerTest, CapacityWaitReturnsTheOriginalRequestAfterRetirement) {

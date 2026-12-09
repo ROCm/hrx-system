@@ -83,7 +83,24 @@ typedef enum iree_net_stream_receive_state_e {
   IREE_NET_STREAM_RECEIVE_STATE_SUBMITTED = 1,
   IREE_NET_STREAM_RECEIVE_STATE_CANCELLING = 2,
   IREE_NET_STREAM_RECEIVE_STATE_COMPLETING = 3,
+  // EOF transferred the receive lane to a wait for send closure.
+  IREE_NET_STREAM_RECEIVE_STATE_WATCHING_SEND = 4,
 } iree_net_stream_receive_state_t;
+
+// Reuses the receive lane after its final buffer has been returned.
+typedef struct iree_net_stream_send_closed_wait_t {
+  // Borrows the lane's pending operation until its terminal callback.
+  iree_async_socket_wait_send_closed_operation_t operation;
+  // An intentional write shutdown owns one additional pending operation.
+  union {
+    // Marshals withdrawal from any thread to the poll owner.
+    iree_async_nop_operation_t control;
+    // Borrows the target identity after the control callback begins.
+    iree_async_cancel_request_t cancellation;
+  } stop;
+  // Poll-owner-only marker for an outstanding cancellation receipt.
+  bool cancellation_pending;
+} iree_net_stream_send_closed_wait_t;
 
 typedef enum iree_net_stream_receive_lease_state_e {
   IREE_NET_STREAM_RECEIVE_LEASE_STATE_RELEASED = 0,
@@ -165,12 +182,14 @@ struct iree_net_stream_carrier_t {
     iree_net_carrier_receive_buffer_provider_t provider;
     // Last provided span, borrowed through native completion or deactivation.
     iree_async_span_t span;
-    // Native operation selected by the presence of |provider.fn|.
+    // Receive storage is available to the writer once input has ended.
     union {
       // Default pool-backed receive.
       iree_async_socket_recv_pool_operation_t pool;
       // Receive directly into |span|.
       iree_async_socket_recv_operation_t provided;
+      // Observe native loss of the remaining direction after receive EOF.
+      iree_net_stream_send_closed_wait_t send_closed;
     } operation;
   } receive;
 
@@ -424,19 +443,79 @@ static iree_status_t iree_net_stream_request_send_cancellation_locked(
   return status;
 }
 
+static void iree_net_stream_send_closed_cancel_complete(void* user_data) {
+  iree_net_stream_carrier_t* carrier = (iree_net_stream_carrier_t*)user_data;
+  carrier->receive.operation.send_closed.cancellation_pending = false;
+  iree_net_stream_carrier_retire_pending_operation(carrier);
+}
+
+static void iree_net_stream_withdraw_send_closed(
+    void* user_data, iree_async_operation_t* operation, iree_status_t status,
+    iree_async_completion_flags_t flags) {
+  (void)operation;
+  (void)flags;
+  iree_net_stream_carrier_t* carrier = (iree_net_stream_carrier_t*)user_data;
+  IREE_CHECK_OK(status);
+  iree_slim_mutex_lock(&carrier->mutex);
+  const bool pending =
+      carrier->receive_state == IREE_NET_STREAM_RECEIVE_STATE_WATCHING_SEND;
+  iree_slim_mutex_unlock(&carrier->mutex);
+  if (!pending) {
+    // The terminal callback won before the control reached the poll owner.
+    iree_net_stream_carrier_retire_pending_operation(carrier);
+    return;
+  }
+  // Only this poll owner can complete the target. Transfer the control's
+  // pending operation to the receipt for this private, unlinked wait.
+  iree_net_stream_send_closed_wait_t* wait =
+      &carrier->receive.operation.send_closed;
+  wait->cancellation_pending = true;
+  iree_async_cancel_request_initialize(
+      (iree_async_cancel_callback_t){
+          .fn = iree_net_stream_send_closed_cancel_complete,
+          .user_data = carrier,
+      },
+      &wait->stop.cancellation);
+  IREE_CHECK_OK(iree_async_proactor_request_cancel(
+      carrier->proactor, &wait->operation.base, &wait->stop.cancellation));
+}
+
+// Claim local shutdown before touching the socket. Some providers publish
+// their own hangup on shutdown and others leave the wait pending indefinitely.
+static bool iree_net_stream_end_writes_locked(
+    iree_net_stream_carrier_t* carrier) {
+  if (iree_any_bit_set(
+          carrier->flags,
+          IREE_NET_STREAM_CARRIER_FLAG_SOCKET_WRITE_SHUTDOWN_ISSUED)) {
+    return false;
+  }
+  carrier->flags |= IREE_NET_STREAM_CARRIER_FLAG_SEND_SHUTDOWN_INITIATED |
+                    IREE_NET_STREAM_CARRIER_FLAG_SOCKET_WRITE_SHUTDOWN_ISSUED;
+  if (carrier->receive_state == IREE_NET_STREAM_RECEIVE_STATE_WATCHING_SEND) {
+    iree_atomic_fetch_add(&carrier->base.pending_operations, 1,
+                          iree_memory_order_acq_rel);
+    iree_async_nop_operation_t* control =
+        &carrier->receive.operation.send_closed.stop.control;
+    iree_async_operation_initialize(
+        &control->base, IREE_ASYNC_OPERATION_TYPE_NOP,
+        IREE_ASYNC_OPERATION_FLAG_NONE, iree_net_stream_withdraw_send_closed,
+        carrier);
+    // Standalone NOP admission needs no allocation or native queue capacity.
+    IREE_CHECK_OK(
+        iree_async_proactor_submit_one(carrier->proactor, &control->base));
+  }
+  return true;
+}
+
 static bool iree_net_stream_claim_write_shutdown_locked(
     iree_net_stream_carrier_t* carrier) {
   if (!iree_any_bit_set(carrier->flags,
                         IREE_NET_STREAM_CARRIER_FLAG_SEND_SHUTDOWN_INITIATED) ||
-      iree_any_bit_set(
-          carrier->flags,
-          IREE_NET_STREAM_CARRIER_FLAG_SOCKET_WRITE_SHUTDOWN_ISSUED) ||
       carrier->send_slots_in_use != 0 ||
       iree_net_carrier_state(&carrier->base) != IREE_NET_CARRIER_STATE_ACTIVE) {
     return false;
   }
-  carrier->flags |= IREE_NET_STREAM_CARRIER_FLAG_SOCKET_WRITE_SHUTDOWN_ISSUED;
-  return true;
+  return iree_net_stream_end_writes_locked(carrier);
 }
 
 static void iree_net_stream_complete_detached_sends(
@@ -476,8 +555,7 @@ static void iree_net_stream_publish_failure(iree_net_stream_carrier_t* carrier,
   iree_status_t send_cancel_status = iree_ok_status();
 
   iree_slim_mutex_lock(&carrier->mutex);
-  carrier->flags |= IREE_NET_STREAM_CARRIER_FLAG_SEND_SHUTDOWN_INITIATED |
-                    IREE_NET_STREAM_CARRIER_FLAG_SOCKET_WRITE_SHUTDOWN_ISSUED;
+  iree_net_stream_end_writes_locked(carrier);
   // Accepted sends stay on their single dispatch lane so only its proactor
   // callback can deliver their terminal completions.
   receive_cancel_status =
@@ -1009,6 +1087,80 @@ static void iree_net_stream_retire_completing_receive(
   iree_net_stream_carrier_retire_pending_operation(carrier);
 }
 
+static void iree_net_stream_send_closed_completed(
+    void* user_data, iree_async_operation_t* operation, iree_status_t status,
+    iree_async_completion_flags_t flags) {
+  (void)operation;
+  (void)flags;
+  iree_net_stream_carrier_t* carrier = (iree_net_stream_carrier_t*)user_data;
+  iree_slim_mutex_lock(&carrier->mutex);
+  const bool local_shutdown = iree_any_bit_set(
+      carrier->flags,
+      IREE_NET_STREAM_CARRIER_FLAG_SOCKET_WRITE_SHUTDOWN_ISSUED);
+  carrier->receive_state = IREE_NET_STREAM_RECEIVE_STATE_RETIRED;
+  iree_slim_mutex_unlock(&carrier->mutex);
+
+  if (local_shutdown &&
+      (iree_status_is_ok(status) || iree_status_is_cancelled(status))) {
+    iree_status_free(status);
+  } else {
+    if (iree_status_is_ok(status)) {
+      status =
+          iree_make_status(IREE_STATUS_UNAVAILABLE,
+                           "stream send direction closed after receive EOF");
+    }
+    iree_net_stream_publish_failure(carrier, status);
+  }
+
+  // An outstanding receipt owns its own pending operation. Withdrawing the
+  // request may invoke that receipt inline and release the entire carrier.
+  iree_net_stream_send_closed_wait_t* wait =
+      &carrier->receive.operation.send_closed;
+  iree_async_cancel_request_t* request =
+      wait->cancellation_pending ? &wait->stop.cancellation : NULL;
+  iree_async_proactor_t* proactor = carrier->proactor;
+  iree_net_stream_carrier_retire_pending_operation(carrier);
+  if (request) {
+    iree_async_proactor_cancel_request_target_retired(proactor, request);
+  }
+}
+
+// The EOF handler may still send, shut down, or deactivate the carrier.
+// Transfer the receive lane only while the socket writer remains open.
+static void iree_net_stream_receive_eof(iree_net_stream_carrier_t* carrier) {
+  iree_status_t status = carrier->base.handlers.on_receive(
+      carrier->base.handlers.user_data, iree_async_span_empty(), NULL);
+  bool retire_receive = true;
+  iree_slim_mutex_lock(&carrier->mutex);
+  if (iree_status_is_ok(status) &&
+      !iree_any_bit_set(
+          carrier->flags,
+          IREE_NET_STREAM_CARRIER_FLAG_SOCKET_WRITE_SHUTDOWN_ISSUED)) {
+    iree_net_stream_send_closed_wait_t* wait =
+        &carrier->receive.operation.send_closed;
+    wait->cancellation_pending = false;
+    iree_async_operation_initialize(
+        &wait->operation.base,
+        IREE_ASYNC_OPERATION_TYPE_SOCKET_WAIT_SEND_CLOSED,
+        IREE_ASYNC_OPERATION_FLAG_NONE, iree_net_stream_send_closed_completed,
+        carrier);
+    wait->operation.socket = carrier->socket;
+    status = iree_async_proactor_submit_one(carrier->proactor,
+                                            &wait->operation.base);
+    if (iree_status_is_ok(status)) {
+      retire_receive = false;
+    } else if (iree_status_is_unimplemented(status)) {
+      // Without native observation only a send can establish writer loss.
+      status = iree_status_ignore(status);
+    }
+  }
+  carrier->receive_state = retire_receive
+                               ? IREE_NET_STREAM_RECEIVE_STATE_RETIRED
+                               : IREE_NET_STREAM_RECEIVE_STATE_WATCHING_SEND;
+  iree_slim_mutex_unlock(&carrier->mutex);
+  iree_net_stream_finish_receive_transition(carrier, status, retire_receive);
+}
+
 static void iree_net_stream_socket_receive_completed(
     void* user_data, iree_async_operation_t* operation, iree_status_t status,
     iree_async_completion_flags_t flags) {
@@ -1057,12 +1209,7 @@ static void iree_net_stream_socket_receive_completed(
     if (lease) {
       iree_async_buffer_lease_release(lease);
     }
-    iree_status_t handler_status = carrier->base.handlers.on_receive(
-        carrier->base.handlers.user_data, iree_async_span_empty(), NULL);
-    if (!iree_status_is_ok(handler_status)) {
-      iree_net_stream_publish_failure(carrier, handler_status);
-    }
-    iree_net_stream_retire_completing_receive(carrier);
+    iree_net_stream_receive_eof(carrier);
     return;
   }
 
@@ -1188,8 +1335,7 @@ static void iree_net_stream_carrier_deactivate(
                           iree_memory_order_acq_rel);
     carrier->deactivate_callback.fn = callback;
     carrier->deactivate_callback.user_data = user_data;
-    carrier->flags |= IREE_NET_STREAM_CARRIER_FLAG_SEND_SHUTDOWN_INITIATED |
-                      IREE_NET_STREAM_CARRIER_FLAG_SOCKET_WRITE_SHUTDOWN_ISSUED;
+    iree_net_stream_end_writes_locked(carrier);
     iree_net_carrier_set_state(base_carrier, IREE_NET_CARRIER_STATE_DRAINING);
     cleanup_status =
         iree_net_stream_request_receive_cancellation_locked(carrier);

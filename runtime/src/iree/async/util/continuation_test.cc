@@ -188,6 +188,17 @@ TEST_F(ContinuationTest, PrepareBatchRejectsLinkedFinalOperation) {
   EXPECT_EQ(operations_[0].linked_next, &operations_[2]);
 }
 
+TEST_F(ContinuationTest, PrepareBatchRejectsLinkedSendClosureWait) {
+  operations_[0].flags = IREE_ASYNC_OPERATION_FLAG_LINKED;
+  operations_[1].type = IREE_ASYNC_OPERATION_TYPE_SOCKET_WAIT_SEND_CLOSED;
+  iree_async_operation_t* operation_ptrs[] = {&operations_[0], &operations_[1]};
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_INVALID_ARGUMENT,
+      iree_async_continuation_prepare_batch(iree_async_operation_list_make(
+          operation_ptrs, IREE_ARRAYSIZE(operation_ptrs))));
+  EXPECT_EQ(operations_[0].linked_next, nullptr);
+}
+
 TEST_F(ContinuationTest, TakeDetachesChain) {
   Link(0, 1);
   EXPECT_EQ(iree_async_continuation_take(&operations_[0]), &operations_[1]);

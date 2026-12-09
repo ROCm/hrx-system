@@ -48,6 +48,12 @@ void iree_async_operation_acquire_resources(iree_async_operation_t* operation) {
       iree_async_socket_retain(connect_op->socket);
       break;
     }
+    case IREE_ASYNC_OPERATION_TYPE_SOCKET_WAIT_SEND_CLOSED: {
+      iree_async_socket_wait_send_closed_operation_t* wait =
+          (iree_async_socket_wait_send_closed_operation_t*)operation;
+      iree_async_socket_retain(wait->socket);
+      break;
+    }
     case IREE_ASYNC_OPERATION_TYPE_SOCKET_RECV: {
       iree_async_socket_recv_operation_t* recv =
           (iree_async_socket_recv_operation_t*)operation;
@@ -186,6 +192,13 @@ uint8_t iree_async_operation_release_resources(
       iree_async_socket_connect_operation_t* connect_op =
           (iree_async_socket_connect_operation_t*)operation;
       iree_async_socket_release(connect_op->socket);
+      break;
+    }
+    case IREE_ASYNC_OPERATION_TYPE_SOCKET_WAIT_SEND_CLOSED: {
+      iree_async_socket_wait_send_closed_operation_t* wait =
+          (iree_async_socket_wait_send_closed_operation_t*)operation;
+      iree_async_primitive_close(&wait->monitor);
+      iree_async_socket_release(wait->socket);
       break;
     }
     case IREE_ASYNC_OPERATION_TYPE_SOCKET_RECV: {
