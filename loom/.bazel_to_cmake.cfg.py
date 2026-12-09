@@ -976,8 +976,14 @@ class LoomBuildFileFunctions(
         self._converter.requires_native_scope = True
         self._loom_generated_external_repositories[repo_name] = source_dir
         urls_block = self._convert_string_list_block("URL", urls)
+        # The archive follows the shared dependency policy: package mode
+        # requires a caller-provided FETCHCONTENT_SOURCE_DIR_<NAME> instead of
+        # a download. Consumers address the files through the declared source
+        # directory, so a provided directory is linked there.
         self._converter.header += self._guard_cmake_text(
             "include(FetchContent)\n"
+            "include(iree_third_party_helpers)\n"
+            f'iree_dependency_require_pinned_source_allowed("{archive_name}")\n'
             f"FetchContent_Declare({archive_name}\n"
             f"{urls_block}"
             f'  URL_HASH "SHA256={sha256}"\n'
@@ -985,7 +991,16 @@ class LoomBuildFileFunctions(
             "  DOWNLOAD_NO_PROGRESS TRUE\n"
             "  DOWNLOAD_EXTRACT_TIMESTAMP FALSE\n"
             ")\n"
-            f"FetchContent_MakeAvailable({archive_name})\n",
+            f"FetchContent_MakeAvailable({archive_name})\n"
+            f'if(NOT "${{{archive_name}_SOURCE_DIR}}" STREQUAL "{source_dir}" AND\n'
+            f'   NOT EXISTS "{source_dir}")\n'
+            "  if(POLICY CMP0205)\n"
+            "    cmake_policy(SET CMP0205 NEW)\n"
+            "  endif()\n"
+            f'  file(MAKE_DIRECTORY "${{IREE_BINARY_DIR}}/_deps")\n'
+            f'  file(CREATE_LINK "${{{archive_name}_SOURCE_DIR}}" "{source_dir}"\n'
+            "    COPY_ON_ERROR SYMBOLIC)\n"
+            "endif()\n",
             target_compatible_with,
         )
 
