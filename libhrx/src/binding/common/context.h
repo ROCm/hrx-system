@@ -93,7 +93,8 @@ struct iree_hal_streaming_context_t {
   // Owned primary streaming queue, preferring host-local command storage.
   // Released after stream teardown and before the retained device.
   iree_hal_queue_t* queue;
-  // Owned HRX view of the same provisioned queue and family as |queue|.
+  // Borrowed HRX view of the same provisioned family and queue ordinal as
+  // |queue|. The registry-owned device group outlives every context.
   hrx_queue_t hrx_queue;
 
   // HAL resources.

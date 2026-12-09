@@ -163,8 +163,6 @@ iree_status_t iree_hal_streaming_context_create(
       status = iree_make_status(
           IREE_STATUS_FAILED_PRECONDITION,
           "primary queue has no matching provisioned HRX queue");
-    } else {
-      hrx_queue_retain(context->hrx_queue);
     }
   }
   if (iree_status_is_ok(status)) {
@@ -351,7 +349,6 @@ static void iree_hal_streaming_context_destroy(
 
   iree_status_ignore(context->loop_status);
   iree_hal_allocator_release(context->device_allocator);
-  hrx_queue_release(context->hrx_queue);
   iree_hal_queue_release(context->queue);
   iree_hal_device_release(context->device);
 
