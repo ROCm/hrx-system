@@ -744,9 +744,17 @@ HRX_API hrx_status_t hrx_queue_barrier(
 // property of the selected executable export.
 typedef struct hrx_dispatch_config_t {
   // Number of workgroups along each grid axis (X, Y, Z).
+  // Ignored when |workitem_count| selects an exact workitem extent.
   uint32_t workgroup_count[3];
   // Number of workitems along each workgroup axis (X, Y, Z).
   uint32_t workgroup_size[3];
+  // Exact workitem extent along each grid axis (X, Y, Z). Leave all three
+  // dimensions zero to use |workgroup_count|; otherwise every dimension must
+  // be nonzero and the final workgroup may be only partially populated.
+  uint32_t workitem_count[3];
+  // Additional dynamically sized workgroup-local storage in bytes. This is
+  // added to any fixed workgroup-local storage declared by the executable.
+  uint32_t dynamic_workgroup_local_memory_bytes;
 } hrx_dispatch_config_t;
 
 // Enqueues a kernel using the argument layout selected by hrx_dispatch_flags_t.

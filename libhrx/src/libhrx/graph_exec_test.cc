@@ -357,6 +357,58 @@ TEST_P(GraphKernelTest, ConstantsWithoutBindingsUseNormalArguments) {
   EXPECT_EQ(result_, expected);
 }
 
+TEST_P(GraphKernelTest, ExtendedGeometryDoesNotEnlargeOrdinaryNodes) {
+  auto ordinary_attrs = KernelAttrs(GetParam());
+  hrx_graph_node_t ordinary_node = nullptr;
+  IREE_ASSERT_OK(hrx_status_to_iree(hrx_graph_add_kernel_node(
+      graph_, nullptr, 0, &ordinary_attrs, &ordinary_node)));
+  ASSERT_NE(ordinary_node, nullptr);
+  EXPECT_EQ(ordinary_node->payload_size, sizeof(hrx_command_dispatch_t));
+  const auto* ordinary_dispatch =
+      reinterpret_cast<const hrx_command_dispatch_t*>(ordinary_node->payload);
+  EXPECT_FALSE(ordinary_dispatch->extended_geometry);
+  EXPECT_FALSE(iree_any_bit_set(ordinary_dispatch->flags,
+                                IREE_HAL_DISPATCH_FLAG_EXACT_WORKITEM_COUNT));
+
+  auto dynamic_attrs = KernelAttrs(GetParam());
+  dynamic_attrs.config.dynamic_workgroup_local_memory_bytes = 384;
+  hrx_graph_node_t dynamic_node = nullptr;
+  IREE_ASSERT_OK(hrx_status_to_iree(hrx_graph_add_kernel_node(
+      graph_, nullptr, 0, &dynamic_attrs, &dynamic_node)));
+  ASSERT_NE(dynamic_node, nullptr);
+  EXPECT_EQ(dynamic_node->payload_size,
+            sizeof(hrx_command_dispatch_extended_t));
+  const auto* dynamic_dispatch =
+      reinterpret_cast<const hrx_command_dispatch_t*>(dynamic_node->payload);
+  EXPECT_TRUE(dynamic_dispatch->extended_geometry);
+  const iree_hal_dispatch_config_t dynamic_config =
+      hrx_command_dispatch_config(dynamic_dispatch);
+  EXPECT_EQ(dynamic_config.dynamic_workgroup_local_memory, 384u);
+  EXPECT_EQ(dynamic_config.workitem_count[0], 0u);
+  EXPECT_FALSE(iree_any_bit_set(dynamic_dispatch->flags,
+                                IREE_HAL_DISPATCH_FLAG_EXACT_WORKITEM_COUNT));
+
+  auto exact_attrs = KernelAttrs(GetParam());
+  exact_attrs.config.workitem_count[0] = 65;
+  exact_attrs.config.workitem_count[1] = 1;
+  exact_attrs.config.workitem_count[2] = 1;
+  hrx_graph_node_t exact_node = nullptr;
+  IREE_ASSERT_OK(hrx_status_to_iree(hrx_graph_add_kernel_node(
+      graph_, nullptr, 0, &exact_attrs, &exact_node)));
+  ASSERT_NE(exact_node, nullptr);
+  EXPECT_EQ(exact_node->payload_size, sizeof(hrx_command_dispatch_extended_t));
+  const auto* exact_dispatch =
+      reinterpret_cast<const hrx_command_dispatch_t*>(exact_node->payload);
+  EXPECT_TRUE(exact_dispatch->extended_geometry);
+  const iree_hal_dispatch_config_t exact_config =
+      hrx_command_dispatch_config(exact_dispatch);
+  EXPECT_EQ(exact_config.workitem_count[0], 65u);
+  EXPECT_EQ(exact_config.workitem_count[1], 1u);
+  EXPECT_EQ(exact_config.workitem_count[2], 1u);
+  EXPECT_TRUE(iree_all_bits_set(exact_dispatch->flags,
+                                IREE_HAL_DISPATCH_FLAG_EXACT_WORKITEM_COUNT));
+}
+
 TEST_P(GraphKernelTest, ReorderedBranchesJoinAcrossHostAndDeviceOperations) {
   // Create consumers before their producers; all edges are attached afterward.
   hrx_graph_node_t tail = nullptr;

@@ -9,6 +9,7 @@
 #include <stdlib.h>
 
 #include "barrier.h"
+#include "command_recording.h"
 #include "executable.h"
 #include "hrx_internal.h"
 #include "transfer.h"
@@ -592,10 +593,11 @@ hrx_status_t hrx_stream_dispatch(hrx_stream_t stream,
             "stream, executable, config, constants, or bindings are invalid"));
   }
 
-  iree_hal_dispatch_flags_t hal_flags = IREE_HAL_DISPATCH_FLAG_NONE;
-  hrx_status_t status = hrx_iree_dispatch_flags_from_hrx(flags, &hal_flags);
-  if (!hrx_status_is_ok(status)) {
-    HRX_RETURN_AND_END_ZONE(z0, status);
+  hrx_command_dispatch_extended_t dispatch;
+  iree_status_t prepare_status = hrx_command_dispatch_initialize(
+      executable, export_ordinal, config, flags, &dispatch);
+  if (!iree_status_is_ok(prepare_status)) {
+    HRX_RETURN_AND_END_ZONE(z0, hrx_status_from_iree(prepare_status));
   }
 
   iree_hal_buffer_ref_t* hal_bindings = NULL;
@@ -620,23 +622,9 @@ hrx_status_t hrx_stream_dispatch(hrx_stream_t stream,
     }
   }
 
-  iree_hal_dispatch_config_t hal_config = {
-      .workgroup_size =
-          {
-              config->workgroup_size[0],
-              config->workgroup_size[1],
-              config->workgroup_size[2],
-          },
-      .workgroup_count =
-          {
-              config->workgroup_count[0],
-              config->workgroup_count[1],
-              config->workgroup_count[2],
-          },
-  };
-  iree_const_byte_span_t hal_constants =
+  dispatch.dispatch.constants =
       iree_make_const_byte_span((const uint8_t*)constants, constants_size);
-  iree_hal_buffer_ref_list_t hal_binding_list = {
+  dispatch.dispatch.bindings = (iree_hal_buffer_ref_list_t){
       .count = (iree_host_size_t)binding_count,
       .values = hal_bindings,
   };
@@ -646,8 +634,11 @@ hrx_status_t hrx_stream_dispatch(hrx_stream_t stream,
       stream, IREE_HAL_COMMAND_CATEGORY_DISPATCH, &command_buffer);
   if (iree_status_is_ok(iree_status)) {
     iree_status = hrx_executable_command_buffer_dispatch(
-        command_buffer, executable, export_ordinal, hal_config, hal_constants,
-        hal_binding_list, hal_flags);
+        command_buffer, dispatch.dispatch.executable,
+        dispatch.dispatch.export_ordinal,
+        hrx_command_dispatch_config(&dispatch.dispatch),
+        dispatch.dispatch.constants, dispatch.dispatch.bindings,
+        dispatch.dispatch.flags);
   }
   free(hal_bindings);
   hrx_stream_finish_command(stream, command_buffer,

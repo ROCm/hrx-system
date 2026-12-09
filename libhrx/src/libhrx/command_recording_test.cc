@@ -153,6 +153,86 @@ struct RecordingCommandBuffer {
   std::vector<RecordedFill> fills;
 };
 
+TEST(CommandDispatchTest, InitializesOrdinaryPublicGeometryAndFlags) {
+  const hrx_dispatch_config_t source = {
+      .workgroup_count = {7, 5, 3},
+      .workgroup_size = {32, 4, 1},
+  };
+  hrx_command_dispatch_extended_t dispatch;
+  IREE_ASSERT_OK(hrx_command_dispatch_initialize(
+      /*executable=*/nullptr, /*export_ordinal=*/17, &source,
+      HRX_DISPATCH_FLAG_CUSTOM_DIRECT_ARGUMENTS |
+          HRX_DISPATCH_FLAG_ALLOW_INLINE_EXECUTION,
+      &dispatch));
+
+  EXPECT_EQ(dispatch.dispatch.command.kind, HRX_COMMAND_DISPATCH);
+  EXPECT_FALSE(dispatch.dispatch.extended_geometry);
+  EXPECT_EQ(dispatch.dispatch.export_ordinal, 17u);
+  EXPECT_EQ(dispatch.dispatch.workgroup_count[0], 7u);
+  EXPECT_EQ(dispatch.dispatch.workgroup_count[1], 5u);
+  EXPECT_EQ(dispatch.dispatch.workgroup_count[2], 3u);
+  EXPECT_EQ(dispatch.dispatch.workgroup_size[0], 32u);
+  EXPECT_EQ(dispatch.dispatch.workgroup_size[1], 4u);
+  EXPECT_EQ(dispatch.dispatch.workgroup_size[2], 1u);
+  EXPECT_EQ(dispatch.dispatch.flags,
+            IREE_HAL_DISPATCH_FLAG_CUSTOM_DIRECT_ARGUMENTS |
+                IREE_HAL_DISPATCH_FLAG_ALLOW_INLINE_EXECUTION);
+  const iree_hal_dispatch_config_t config =
+      hrx_command_dispatch_config(&dispatch.dispatch);
+  EXPECT_EQ(config.workitem_count[0], 0u);
+  EXPECT_EQ(config.workitem_count[1], 0u);
+  EXPECT_EQ(config.workitem_count[2], 0u);
+  EXPECT_EQ(config.dynamic_workgroup_local_memory, 0u);
+}
+
+TEST(CommandDispatchTest, InitializesEveryExtendedGeometryField) {
+  const hrx_dispatch_config_t source = {
+      .workgroup_count = {3, 2, 1},
+      .workgroup_size = {32, 4, 1},
+      .workitem_count = {65, 7, 1},
+      .dynamic_workgroup_local_memory_bytes = 384,
+  };
+  hrx_command_dispatch_extended_t dispatch;
+  IREE_ASSERT_OK(hrx_command_dispatch_initialize(
+      /*executable=*/nullptr, /*export_ordinal=*/0, &source,
+      HRX_DISPATCH_FLAG_NONE, &dispatch));
+
+  EXPECT_TRUE(dispatch.dispatch.extended_geometry);
+  EXPECT_EQ(dispatch.dispatch.flags,
+            IREE_HAL_DISPATCH_FLAG_EXACT_WORKITEM_COUNT);
+  const iree_hal_dispatch_config_t config =
+      hrx_command_dispatch_config(&dispatch.dispatch);
+  EXPECT_EQ(config.workitem_count[0], 65u);
+  EXPECT_EQ(config.workitem_count[1], 7u);
+  EXPECT_EQ(config.workitem_count[2], 1u);
+  EXPECT_EQ(config.dynamic_workgroup_local_memory, 384u);
+}
+
+TEST(CommandDispatchTest, RejectsIncompleteExtentAndUnknownFlags) {
+  hrx_dispatch_config_t source = {
+      .workgroup_count = {1, 1, 1},
+      .workgroup_size = {1, 1, 1},
+  };
+  hrx_command_dispatch_extended_t dispatch;
+  for (const std::array<uint32_t, 3>& workitem_count : {
+           std::array<uint32_t, 3>{1, 0, 0},
+           std::array<uint32_t, 3>{1, 1, 0},
+           std::array<uint32_t, 3>{0, 1, 1},
+       }) {
+    memcpy(source.workitem_count, workitem_count.data(),
+           sizeof(source.workitem_count));
+    IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                          hrx_command_dispatch_initialize(
+                              /*executable=*/nullptr, /*export_ordinal=*/0,
+                              &source, HRX_DISPATCH_FLAG_NONE, &dispatch));
+  }
+  memset(source.workitem_count, 0, sizeof(source.workitem_count));
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                        hrx_command_dispatch_initialize(
+                            /*executable=*/nullptr, /*export_ordinal=*/0,
+                            &source, 1u << 31, &dispatch));
+}
+
 class CommandRecordingTest : public ::testing::Test {
  protected:
   void SetUp() override {

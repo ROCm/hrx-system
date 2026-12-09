@@ -58,9 +58,18 @@ typedef struct hrx_command_dispatch_extended_t {
   hrx_command_dispatch_t dispatch;
   // Dynamic workgroup-local storage in bytes.
   uint32_t dynamic_workgroup_local_memory;
-  // Exact workitem extent, with zeroes for complete workgroups.
+  // Exact workitem extent, or all zeroes for workgroup-derived extents.
   uint32_t workitem_count[3];
 } hrx_command_dispatch_extended_t;
+
+// Validates public dispatch geometry and flags and initializes the shared
+// producer-resolved form. Callers resolve argument storage independently under
+// their own capture or submission lifetime. Ordinary dispatches use only the
+// |dispatch| prefix even though preparation always receives extended storage.
+iree_status_t hrx_command_dispatch_initialize(
+    hrx_executable_t executable, uint32_t export_ordinal,
+    const hrx_dispatch_config_t* config, uint32_t flags,
+    hrx_command_dispatch_extended_t* out_dispatch);
 
 typedef struct hrx_command_copy_t {
   // Common first member used by the recorder to select a typed payload.
