@@ -75,8 +75,10 @@ loom_cc_library(
     srcs = ["connection.c"],
     hdrs = ["connection.h"],
     deps = [
+        ":handshake",
         "//loom/src/loom/serve/transport/http:server",
         "//runtime/src/iree/base",
+        "//runtime/src/iree/base:core_headers",
         "//runtime/src/iree/base/internal:unicode",
         "//runtime/src/iree/base/threading",
         "//runtime/src/iree/net:carrier",

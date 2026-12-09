@@ -15,11 +15,6 @@ namespace {
 
 class WebSocketHandshakeTest : public ::testing::Test {
  protected:
-  void SetUp() override {
-    iree_string_builder_initialize(iree_allocator_system(), &response_);
-  }
-  void TearDown() override { iree_string_builder_deinitialize(&response_); }
-
   iree_status_t Handshake(
       const std::string& headers,
       iree_string_view_list_t origins = iree_string_view_list_empty(),
@@ -33,16 +28,15 @@ class WebSocketHandshakeTest : public ::testing::Test {
         parser, iree_make_const_byte_span(headers.data(), headers.size()),
         &request, nullptr);
     if (iree_status_is_ok(status)) {
-      status = loom_serve_websocket_handshake(
-          request, {.allowed_origins = origins}, subprotocol, &response_);
+      status = loom_serve_websocket_handshake_prepare(
+          request, {.allowed_origins = origins}, subprotocol, &handshake_);
     }
     loom_serve_http_request_parser_free(parser);
     return status;
   }
 
-  std::string Response() const {
-    const auto value = iree_string_builder_view(&response_);
-    return std::string(value.data ? value.data : "", value.size);
+  std::string Accept() const {
+    return std::string(handshake_.accept, sizeof(handshake_.accept));
   }
 
   static std::string Request(const std::string& extra = "") {
@@ -53,8 +47,8 @@ class WebSocketHandshakeTest : public ::testing::Test {
            extra + "\r\n";
   }
 
-  // Owned handshake output reused only after explicit clear between cases.
-  iree_string_builder_t response_;
+  // Prepared fixed protocol data, overwritten atomically by each validation.
+  loom_serve_websocket_handshake_t handshake_ = {};
 };
 
 TEST_F(WebSocketHandshakeTest, RfcChallengeAndOfferedSubprotocol) {
@@ -62,26 +56,21 @@ TEST_F(WebSocketHandshakeTest, RfcChallengeAndOfferedSubprotocol) {
       Handshake(Request("Sec-WebSocket-Protocol: other, realtime\r\n"
                         "Sec-WebSocket-Extensions: permessage-deflate\r\n"),
                 iree_string_view_list_empty(), IREE_SV("realtime")));
-  EXPECT_EQ(Response(),
-            "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n"
-            "Connection: Upgrade\r\n"
-            "Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n"
-            "Sec-WebSocket-Protocol: realtime\r\n\r\n");
+  EXPECT_EQ(Accept(), "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=");
+  EXPECT_TRUE(
+      iree_string_view_equal(handshake_.subprotocol, IREE_SV("realtime")));
 }
 
 TEST_F(WebSocketHandshakeTest,
        AdditionalBrowserOriginsAreExplicitAndSubprotocolIsOptional) {
   IREE_EXPECT_STATUS_IS(IREE_STATUS_PERMISSION_DENIED,
                         Handshake(Request("Origin: https://chat.example\r\n")));
-  EXPECT_EQ(Response(), "");
+  EXPECT_EQ(handshake_.accept[0], '\0');
   const iree_string_view_t origins[] = {IREE_SV("https://chat.example")};
   IREE_ASSERT_OK(Handshake(Request("Origin: https://chat.example\r\n"),
                            {1, origins}, IREE_SV("realtime")));
-  EXPECT_EQ(Response(),
-            "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n"
-            "Connection: Upgrade\r\n"
-            "Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n");
-  iree_string_builder_reset(&response_);
+  EXPECT_EQ(Accept(), "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=");
+  EXPECT_TRUE(iree_string_view_is_empty(handshake_.subprotocol));
   IREE_EXPECT_STATUS_IS(
       IREE_STATUS_PERMISSION_DENIED,
       Handshake(Request("Origin: https://chat.example.attacker\r\n"),
@@ -92,10 +81,8 @@ TEST_F(WebSocketHandshakeTest, SameOriginBrowserNeedsNoAllowlist) {
   IREE_ASSERT_OK(
       Handshake(Request("Origin: http://localhost\r\n"
                         "Sec-Fetch-Site: same-origin\r\n")));
-  EXPECT_EQ(Response(),
-            "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n"
-            "Connection: Upgrade\r\n"
-            "Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n");
+  EXPECT_EQ(Accept(), "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=");
+  EXPECT_TRUE(iree_string_view_is_empty(handshake_.subprotocol));
 }
 
 TEST_F(WebSocketHandshakeTest, RejectsInvalidUpgradeBeforeWritingResponse) {
@@ -113,7 +100,8 @@ TEST_F(WebSocketHandshakeTest, RejectsInvalidUpgradeBeforeWritingResponse) {
     std::string request = Request();
     request.replace(request.find(from), from.size(), to);
     IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT, Handshake(request));
-    EXPECT_EQ(Response(), "");
+    EXPECT_EQ(handshake_.accept[0], '\0');
+    EXPECT_TRUE(iree_string_view_is_empty(handshake_.subprotocol));
   }
   IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
                         Handshake(Request("Content-Length: 1\r\n") + "x"));

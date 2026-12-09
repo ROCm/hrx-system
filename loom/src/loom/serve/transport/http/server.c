@@ -54,11 +54,13 @@ struct loom_serve_http_connection_t {
   loom_serve_http_protocol_t protocol;
   // Peer EOF observed under receive_mutex, including before an upgrade.
   bool receive_eof;
+  // Completed request may transfer to a protocol; owned by receive_mutex.
+  bool protocol_candidate;
   // Parser rejection response owns the connection until its send retires.
   bool request_rejected;
   // Reply framing owned by the serialized application producer.
   loom_serve_http_response_phase_t response_phase;
-  // Borrowed complete request, published once under the mutex.
+  // Borrowed complete request, protected and published by the server mutex.
   const loom_serve_http_request_t* request;
   // Accepted sends not yet returned by completion callbacks.
   uint32_t pending_sends;
@@ -223,12 +225,20 @@ static iree_status_t loom_serve_http_connection_receive(
   iree_slim_mutex_lock(&connection->receive_mutex);
   connection->receive_eof |= data.length == 0;
   const bool upgraded = connection->protocol.receive != NULL;
+  const bool awaiting_upgrade = !upgraded && connection->protocol_candidate;
   iree_status_t status;
   if (connection->request_rejected) {
     status = iree_ok_status();
   } else if (upgraded) {
     status = connection->protocol.receive(connection->protocol.user_data,
                                           iree_async_span_const_data(data));
+  } else if (awaiting_upgrade) {
+    status = !data.length ? iree_ok_status()
+             : connection->provided_receive
+                 ? loom_serve_http_request_parser_retain_protocol_receive(
+                       connection->parser, data.length)
+                 : loom_serve_http_request_parser_append_protocol_receive(
+                       connection->parser, iree_async_span_const_data(data));
   } else if (data.length) {
     status =
         connection->provided_receive
@@ -240,6 +250,12 @@ static iree_status_t loom_serve_http_connection_receive(
   } else {
     status =
         loom_serve_http_request_parser_finalize(connection->parser, &request);
+  }
+  if (request) {
+    // Subsequent ordered receives need only the protocol-transition fact. The
+    // request pointer itself remains owned and published by the server mutex.
+    connection->protocol_candidate =
+        loom_serve_http_request_may_upgrade(request);
   }
   if (!iree_status_is_ok(status) && !upgraded) {
     rejection = loom_serve_http_request_parser_rejection(connection->parser);
@@ -258,7 +274,7 @@ static iree_status_t loom_serve_http_connection_receive(
     return loom_serve_http_connection_send(
         connection, IREE_SV("HTTP/1.1 100 Continue\r\n\r\n"));
   }
-  if (request || upgraded) {
+  if (request || upgraded || awaiting_upgrade) {
     iree_slim_mutex_lock(&connection->server->mutex);
     if (request) {
       connection->request = request;
@@ -266,6 +282,8 @@ static iree_status_t loom_serve_http_connection_receive(
       if (!data.length) {
         connection->flags |= HTTP_CONNECTION_EOF_PENDING;
       }
+    } else if (awaiting_upgrade && !data.length) {
+      connection->flags |= HTTP_CONNECTION_EOF_PENDING;
     }
     loom_serve_http_notify_locked(connection->server);
     iree_slim_mutex_unlock(&connection->server->mutex);
@@ -277,8 +295,10 @@ static iree_status_t loom_serve_http_connection_receive(
 static iree_async_span_t loom_serve_http_connection_receive_buffer(
     void* user_data) {
   loom_serve_http_connection_t* connection = user_data;
+  iree_slim_mutex_lock(&connection->receive_mutex);
   const iree_byte_span_t buffer =
       loom_serve_http_request_parser_receive_buffer(connection->parser);
+  iree_slim_mutex_unlock(&connection->receive_mutex);
   return iree_async_span_from_ptr(buffer.data, buffer.data_length);
 }
 
@@ -647,19 +667,31 @@ loom_serve_http_connection_t* loom_serve_http_server_take_request(
   return selected;
 }
 
-void loom_serve_http_connection_upgrade(
+bool loom_serve_http_connection_upgrade(
     loom_serve_http_connection_t* connection,
     loom_serve_http_protocol_t protocol) {
   iree_slim_mutex_lock(&connection->receive_mutex);
   connection->protocol = protocol;
-  iree_status_t status =
-      connection->receive_eof
-          ? protocol.receive(protocol.user_data, iree_const_byte_span_empty())
-          : iree_ok_status();
+  const iree_const_byte_span_t retained =
+      loom_serve_http_request_parser_take_protocol_receive(connection->parser);
+  const bool receive_eof = connection->receive_eof;
+  iree_status_t status = retained.data_length
+                             ? protocol.receive(protocol.user_data, retained)
+                             : iree_ok_status();
+  if (iree_status_is_ok(status) && receive_eof) {
+    status = protocol.receive(protocol.user_data, iree_const_byte_span_empty());
+  }
   iree_slim_mutex_unlock(&connection->receive_mutex);
   if (!iree_status_is_ok(status)) {
     loom_serve_http_connection_error(connection, status);
+    return false;
   }
+  if (retained.data_length || receive_eof) {
+    iree_slim_mutex_lock(&connection->server->mutex);
+    loom_serve_http_notify_locked(connection->server);
+    iree_slim_mutex_unlock(&connection->server->mutex);
+  }
+  return true;
 }
 
 bool loom_serve_http_connection_failed(
@@ -680,6 +712,13 @@ loom_serve_http_origin_policy_t loom_serve_http_connection_origin_policy(
 bool loom_serve_http_connection_can_send(
     loom_serve_http_connection_t* connection) {
   return iree_net_carrier_query_send_budget(connection->carrier).slots != 0;
+}
+
+bool loom_serve_http_connection_can_send_bytes(
+    loom_serve_http_connection_t* connection, iree_host_size_t byte_length) {
+  const iree_net_carrier_send_budget_t budget =
+      iree_net_carrier_query_send_budget(connection->carrier);
+  return budget.slots != 0 && budget.bytes >= byte_length;
 }
 
 void loom_serve_http_connection_defer_response(

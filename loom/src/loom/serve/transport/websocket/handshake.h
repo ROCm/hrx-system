@@ -13,16 +13,24 @@
 extern "C" {
 #endif
 
-// Validates an RFC 6455 server upgrade and appends its 101 response. HTTP has
+typedef struct loom_serve_websocket_handshake_t {
+  // Base64 RFC 6455 challenge response, always completely initialized.
+  char accept[28];
+  // Borrowed offered application subprotocol selected by validation, or empty.
+  iree_string_view_t subprotocol;
+} loom_serve_websocket_handshake_t;
+
+// Validates an RFC 6455 server upgrade into fixed protocol data. HTTP has
 // already established HTTP/1.1 framing and unique headers. Browser admission
 // uses the HTTP owner's origin policy; absence permits non-browser clients.
 // Selects |subprotocol| only when nonempty and present in the client's offer.
-// No compression or extensions are negotiated. This does not install a
-// receiver or send bytes.
-iree_status_t loom_serve_websocket_handshake(
+// No compression or extensions are negotiated. Failure leaves an empty value
+// and the HTTP owner available for a normal rejection.
+iree_status_t loom_serve_websocket_handshake_prepare(
     const loom_serve_http_request_t* request,
     loom_serve_http_origin_policy_t origin_policy,
-    iree_string_view_t subprotocol, iree_string_builder_t* response);
+    iree_string_view_t subprotocol,
+    loom_serve_websocket_handshake_t* out_handshake);
 
 #ifdef __cplusplus
 }  // extern "C"

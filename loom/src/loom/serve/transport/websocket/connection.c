@@ -8,6 +8,7 @@
 
 #include <string.h>
 
+#include "iree/base/checked_math.h"
 #include "iree/base/internal/unicode.h"
 #include "iree/base/threading/mutex.h"
 
@@ -20,14 +21,18 @@ struct loom_serve_websocket_message_t {
   iree_host_size_t length;
   // Allocated payload bytes charged against the connection's retained budget.
   iree_host_size_t capacity;
+  // Retained owner after take, or NULL while queued or incomplete.
+  struct loom_serve_websocket_t* socket;
   // Owned payload; published records never resize or change.
   uint8_t data[];
 };
 
 struct loom_serve_websocket_t {
-  // Allocator owning all receiver storage through HTTP reclamation.
+  // Application, installed protocol, and taken receipts retire independently.
+  iree_atomic_ref_count_t ref_count;
+  // Allocator owning the session and all message records.
   iree_allocator_t host_allocator;
-  // Borrowed connection retaining this receiver and all accepted network work.
+  // Private HTTP bridge, cleared after carrier and parser retirement.
   loom_serve_http_connection_t* connection;
   // Immutable payload and record bounds.
   loom_serve_websocket_limits_t limits;
@@ -57,6 +62,8 @@ struct loom_serve_websocket_t {
   iree_host_size_t frame_position;
   // A valid close prohibits subsequent peer messages; EOF after it is orderly.
   bool peer_closed;
+  // The sole local close frame was accepted; no later frame may be sent.
+  bool local_closed;
 };
 
 loom_serve_websocket_limits_t loom_serve_websocket_limits_default(void) {
@@ -67,16 +74,45 @@ loom_serve_websocket_limits_t loom_serve_websocket_limits_default(void) {
   };
 }
 
+static void loom_serve_websocket_retain(loom_serve_websocket_t* socket) {
+  if (!socket) {
+    return;
+  }
+  iree_atomic_ref_count_inc(&socket->ref_count);
+}
+
+static void loom_serve_websocket_release_ref(loom_serve_websocket_t* socket) {
+  if (iree_atomic_ref_count_dec(&socket->ref_count) != 1) {
+    return;
+  }
+  IREE_ASSERT(socket->connection == NULL);
+  IREE_ASSERT(socket->message_count == 0);
+  iree_slim_mutex_deinitialize(&socket->mutex);
+  iree_allocator_free(socket->host_allocator, socket);
+}
+
+static bool loom_serve_websocket_close_code_is_valid(uint16_t code) {
+  return (code >= 1000 && code <= 1014 && code != 1004 && code != 1005 &&
+          code != 1006) ||
+         (code >= 3000 && code <= 4999);
+}
+
+static iree_host_size_t loom_serve_websocket_frame_header_length(
+    iree_host_size_t payload_length) {
+  return payload_length < 126 ? 2 : payload_length <= 65535 ? 4 : 10;
+}
+
 static iree_status_t loom_serve_websocket_message_allocate(
     loom_serve_websocket_t* socket, loom_serve_websocket_message_type_t type,
     loom_serve_websocket_message_t** out_message) {
+  *out_message = NULL;
   if (socket->message_count == socket->limits.message_capacity) {
     return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
                             "WebSocket receive message capacity exhausted");
   }
   IREE_RETURN_IF_ERROR(iree_allocator_malloc(
       socket->host_allocator, sizeof(**out_message), (void**)out_message));
-  (*out_message)->type = type;
+  **out_message = (loom_serve_websocket_message_t){.type = type};
   ++socket->message_count;
   return iree_ok_status();
 }
@@ -181,10 +217,7 @@ static iree_status_t loom_serve_websocket_frame_end(
       if (message->length >= 2) {
         const uint16_t code =
             ((uint16_t)message->data[0] << 8) | message->data[1];
-        const bool valid_code = (code >= 1000 && code <= 1014 && code != 1004 &&
-                                 code != 1005 && code != 1006) ||
-                                (code >= 3000 && code <= 4999);
-        if (!valid_code ||
+        if (!loom_serve_websocket_close_code_is_valid(code) ||
             !iree_unicode_utf8_validate(iree_make_string_view(
                 (const char*)message->data + 2, message->length - 2))) {
           return iree_make_status(
@@ -293,49 +326,194 @@ static iree_status_t loom_serve_websocket_receive(
   return status;
 }
 
-static void loom_serve_websocket_release(void* user_data) {
+static void loom_serve_websocket_message_free_locked(
+    loom_serve_websocket_t* socket, loom_serve_websocket_message_t* message) {
+  --socket->message_count;
+  socket->retained_bytes -= message->capacity;
+  iree_allocator_free(socket->host_allocator, message);
+}
+
+static void loom_serve_websocket_protocol_release(void* user_data) {
   loom_serve_websocket_t* socket = user_data;
+  iree_slim_mutex_lock(&socket->mutex);
+  socket->connection = NULL;
   loom_serve_websocket_message_t* message = socket->head;
   while (message) {
     loom_serve_websocket_message_t* next = message->next;
-    iree_allocator_free(socket->host_allocator, message);
+    loom_serve_websocket_message_free_locked(socket, message);
     message = next;
   }
-  if (socket->current != socket->fragment) {
-    iree_allocator_free(socket->host_allocator, socket->current);
+  socket->head = NULL;
+  socket->tail = NULL;
+  if (socket->current && socket->current != socket->fragment) {
+    loom_serve_websocket_message_free_locked(socket, socket->current);
   }
-  iree_allocator_free(socket->host_allocator, socket->fragment);
-  iree_slim_mutex_deinitialize(&socket->mutex);
-  iree_allocator_free(socket->host_allocator, socket);
+  if (socket->fragment) {
+    loom_serve_websocket_message_free_locked(socket, socket->fragment);
+  }
+  socket->current = NULL;
+  socket->fragment = NULL;
+  iree_slim_mutex_unlock(&socket->mutex);
+  loom_serve_websocket_release_ref(socket);
 }
 
-iree_status_t loom_serve_websocket_upgrade(
+static const char loom_serve_websocket_accept_prefix[] =
+    "HTTP/1.1 101 Switching Protocols\r\n"
+    "Upgrade: websocket\r\n"
+    "Connection: Upgrade\r\n"
+    "Sec-WebSocket-Accept: ";
+static const char loom_serve_websocket_subprotocol_prefix[] =
+    "Sec-WebSocket-Protocol: ";
+
+typedef struct loom_serve_websocket_accept_response_t {
+  // Prepared fixed challenge and optional selected application protocol.
+  const loom_serve_websocket_handshake_t* handshake;
+} loom_serve_websocket_accept_response_t;
+
+static uint8_t* loom_serve_websocket_copy_bytes(uint8_t* cursor,
+                                                const void* source,
+                                                iree_host_size_t length) {
+  memcpy(cursor, source, length);
+  return cursor + length;
+}
+
+static iree_status_t loom_serve_websocket_accept_write(
+    void* user_data, iree_byte_span_t target) {
+  const loom_serve_websocket_accept_response_t* response = user_data;
+  const loom_serve_websocket_handshake_t* handshake = response->handshake;
+  uint8_t* cursor = target.data;
+  cursor = loom_serve_websocket_copy_bytes(
+      cursor, loom_serve_websocket_accept_prefix,
+      sizeof(loom_serve_websocket_accept_prefix) - 1);
+  cursor = loom_serve_websocket_copy_bytes(cursor, handshake->accept,
+                                           sizeof(handshake->accept));
+  cursor = loom_serve_websocket_copy_bytes(cursor, "\r\n", 2);
+  if (!iree_string_view_is_empty(handshake->subprotocol)) {
+    cursor = loom_serve_websocket_copy_bytes(
+        cursor, loom_serve_websocket_subprotocol_prefix,
+        sizeof(loom_serve_websocket_subprotocol_prefix) - 1);
+    cursor = loom_serve_websocket_copy_bytes(
+        cursor, handshake->subprotocol.data, handshake->subprotocol.size);
+    cursor = loom_serve_websocket_copy_bytes(cursor, "\r\n", 2);
+  }
+  cursor = loom_serve_websocket_copy_bytes(cursor, "\r\n", 2);
+  IREE_ASSERT((iree_host_size_t)(cursor - target.data) == target.data_length);
+  return iree_ok_status();
+}
+
+static iree_status_t loom_serve_websocket_accept_response_length(
+    const loom_serve_websocket_handshake_t* handshake,
+    iree_host_size_t* out_length) {
+  iree_host_size_t length = sizeof(loom_serve_websocket_accept_prefix) - 1 +
+                            sizeof(handshake->accept) + 4;
+  if (!iree_string_view_is_empty(handshake->subprotocol) &&
+      (!iree_host_size_checked_add(
+           length, sizeof(loom_serve_websocket_subprotocol_prefix) - 1,
+           &length) ||
+       !iree_host_size_checked_add(length, handshake->subprotocol.size,
+                                   &length) ||
+       !iree_host_size_checked_add(length, 2, &length))) {
+    return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
+                            "WebSocket handshake response is too large");
+  }
+  *out_length = length;
+  return iree_ok_status();
+}
+
+iree_status_t loom_serve_websocket_accept(
     loom_serve_http_connection_t* connection,
+    const loom_serve_websocket_handshake_t* handshake,
     loom_serve_websocket_limits_t limits, iree_allocator_t host_allocator,
     loom_serve_websocket_t** out_socket) {
   *out_socket = NULL;
+  iree_status_t status = iree_ok_status();
   if (limits.message_byte_capacity < 125 ||
       limits.message_byte_capacity >
           IREE_HOST_SIZE_MAX - sizeof(loom_serve_websocket_message_t) ||
       limits.retained_byte_capacity < limits.message_byte_capacity ||
       limits.message_capacity < 2) {
-    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                            "WebSocket limits must hold a message and an "
-                            "interleaved control record");
+    status = iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                              "WebSocket limits must hold a message and an "
+                              "interleaved control record");
   }
   loom_serve_websocket_t* socket = NULL;
-  IREE_RETURN_IF_ERROR(
-      iree_allocator_malloc(host_allocator, sizeof(*socket), (void**)&socket));
-  socket->host_allocator = host_allocator;
-  socket->connection = connection;
-  socket->limits = limits;
-  iree_slim_mutex_initialize(&socket->mutex);
-  loom_serve_http_connection_upgrade(
-      connection,
-      (loom_serve_http_protocol_t){loom_serve_websocket_receive,
-                                   loom_serve_websocket_release, socket});
+  if (iree_status_is_ok(status)) {
+    status =
+        iree_allocator_malloc(host_allocator, sizeof(*socket), (void**)&socket);
+  }
+  if (iree_status_is_ok(status)) {
+    memset(socket, 0, sizeof(*socket));
+    iree_atomic_ref_count_init(&socket->ref_count);
+    socket->host_allocator = host_allocator;
+    socket->connection = connection;
+    socket->limits = limits;
+    iree_slim_mutex_initialize(&socket->mutex);
+    // HTTP and the application retire independently after installation.
+    loom_serve_websocket_retain(socket);
+    if (!loom_serve_http_connection_upgrade(
+            connection, (loom_serve_http_protocol_t){
+                            loom_serve_websocket_receive,
+                            loom_serve_websocket_protocol_release, socket})) {
+      loom_serve_http_connection_abort(connection);
+      loom_serve_websocket_release_ref(socket);
+      return iree_ok_status();
+    }
+    if (!loom_serve_websocket_is_open(socket)) {
+      loom_serve_http_connection_abort(connection);
+      loom_serve_websocket_release_ref(socket);
+      return iree_ok_status();
+    }
+  }
+  iree_host_size_t response_length = 0;
+  if (iree_status_is_ok(status)) {
+    status = loom_serve_websocket_accept_response_length(handshake,
+                                                         &response_length);
+  }
+  if (iree_status_is_ok(status)) {
+    const loom_serve_websocket_accept_response_t response = {handshake};
+    status = loom_serve_http_connection_send_generated(
+        connection, (iree_net_send_prefix_t){response_length,
+                                             loom_serve_websocket_accept_write,
+                                             (void*)&response});
+  }
+  if (!iree_status_is_ok(status)) {
+    loom_serve_http_connection_abort(connection);
+    if (socket) {
+      loom_serve_websocket_release_ref(socket);
+    }
+    return status;
+  }
   *out_socket = socket;
-  return iree_ok_status();
+  return status;
+}
+
+bool loom_serve_websocket_is_open(loom_serve_websocket_t* socket) {
+  iree_slim_mutex_lock(&socket->mutex);
+  loom_serve_http_connection_t* connection = socket->connection;
+  iree_slim_mutex_unlock(&socket->mutex);
+  return connection && !loom_serve_http_connection_failed(connection);
+}
+
+bool loom_serve_websocket_peer_closed(loom_serve_websocket_t* socket) {
+  iree_slim_mutex_lock(&socket->mutex);
+  const bool closed = socket->peer_closed;
+  iree_slim_mutex_unlock(&socket->mutex);
+  return closed;
+}
+
+bool loom_serve_websocket_can_send(loom_serve_websocket_t* socket,
+                                   iree_host_size_t payload_length) {
+  iree_slim_mutex_lock(&socket->mutex);
+  const bool protocol_can_send =
+      !socket->local_closed && socket->connection != NULL &&
+      payload_length <= socket->limits.message_byte_capacity;
+  loom_serve_http_connection_t* connection = socket->connection;
+  iree_slim_mutex_unlock(&socket->mutex);
+  return protocol_can_send &&
+         loom_serve_http_connection_can_send_bytes(
+             connection,
+             loom_serve_websocket_frame_header_length(payload_length) +
+                 payload_length);
 }
 
 loom_serve_websocket_message_t* loom_serve_websocket_take(
@@ -350,6 +528,8 @@ loom_serve_websocket_message_t* loom_serve_websocket_take(
       socket->tail = NULL;
     }
     message->next = NULL;
+    message->socket = socket;
+    loom_serve_websocket_retain(socket);
   }
   *out_type = message ? message->type : 0;
   *out_payload = message
@@ -360,20 +540,12 @@ loom_serve_websocket_message_t* loom_serve_websocket_take(
 }
 
 void loom_serve_websocket_message_release(
-    loom_serve_websocket_t* socket, loom_serve_websocket_message_t* message) {
+    loom_serve_websocket_message_t* message) {
+  loom_serve_websocket_t* socket = message->socket;
   iree_slim_mutex_lock(&socket->mutex);
-  const iree_host_size_t capacity = message->capacity;
-  iree_allocator_free(socket->host_allocator, message);
-  --socket->message_count;
-  socket->retained_bytes -= capacity;
+  loom_serve_websocket_message_free_locked(socket, message);
   iree_slim_mutex_unlock(&socket->mutex);
-}
-
-bool loom_serve_websocket_peer_closed(loom_serve_websocket_t* socket) {
-  iree_slim_mutex_lock(&socket->mutex);
-  const bool closed = socket->peer_closed;
-  iree_slim_mutex_unlock(&socket->mutex);
-  return closed;
+  loom_serve_websocket_release_ref(socket);
 }
 
 typedef struct loom_serve_websocket_send_t {
@@ -396,14 +568,32 @@ static iree_status_t loom_serve_websocket_write(void* user_data,
   return iree_ok_status();
 }
 
-iree_status_t loom_serve_websocket_send(
+static iree_status_t loom_serve_websocket_send_frame(
     loom_serve_websocket_t* socket, loom_serve_websocket_message_type_t type,
     iree_const_byte_span_t payload) {
-  if (payload.data_length > socket->limits.message_byte_capacity ||
-      ((type & 8) && payload.data_length > 125)) {
-    return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
-                            "WebSocket output exceeds message byte capacity");
+  loom_serve_http_connection_t* connection = NULL;
+  iree_slim_mutex_lock(&socket->mutex);
+  if (socket->local_closed) {
+    iree_slim_mutex_unlock(&socket->mutex);
+    return iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
+                            "WebSocket local close was already sent");
   }
+  if (socket->peer_closed && (type == LOOM_SERVE_WEBSOCKET_TEXT ||
+                              type == LOOM_SERVE_WEBSOCKET_BINARY)) {
+    iree_slim_mutex_unlock(&socket->mutex);
+    return iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
+                            "WebSocket peer close prohibits more data");
+  }
+  if (!socket->connection) {
+    iree_slim_mutex_unlock(&socket->mutex);
+    return iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
+                            "WebSocket session is not open");
+  }
+  connection = socket->connection;
+  const bool closing = type == LOOM_SERVE_WEBSOCKET_CLOSE;
+  socket->local_closed |= closing;
+  iree_slim_mutex_unlock(&socket->mutex);
+
   loom_serve_websocket_send_t frame = {
       .header = {0x80 | (uint8_t)type, (uint8_t)payload.data_length},
       .header_length = 2,
@@ -418,8 +608,111 @@ iree_status_t loom_serve_websocket_send(
           (uint8_t)((uint64_t)payload.data_length >> (8 * (width - i - 1)));
     }
   }
-  return loom_serve_http_connection_send_generated(
-      socket->connection,
+  iree_status_t status = loom_serve_http_connection_send_generated(
+      connection,
       (iree_net_send_prefix_t){frame.header_length + payload.data_length,
                                loom_serve_websocket_write, &frame});
+  if (!iree_status_is_ok(status) && closing) {
+    // Application sends are serialized. A rejected transport submission never
+    // commits the local close transition and may therefore be retried.
+    iree_slim_mutex_lock(&socket->mutex);
+    socket->local_closed = false;
+    iree_slim_mutex_unlock(&socket->mutex);
+  }
+  return status;
+}
+
+iree_status_t loom_serve_websocket_send(
+    loom_serve_websocket_t* socket, loom_serve_websocket_message_type_t type,
+    iree_const_byte_span_t payload) {
+  if (type != LOOM_SERVE_WEBSOCKET_TEXT &&
+      type != LOOM_SERVE_WEBSOCKET_BINARY &&
+      type != LOOM_SERVE_WEBSOCKET_PING && type != LOOM_SERVE_WEBSOCKET_PONG) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "WebSocket send requires text, binary, ping, or "
+                            "pong; close uses its structured operation");
+  }
+  if (payload.data_length > socket->limits.message_byte_capacity) {
+    return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
+                            "WebSocket output exceeds message byte capacity");
+  }
+  if ((type == LOOM_SERVE_WEBSOCKET_PING ||
+       type == LOOM_SERVE_WEBSOCKET_PONG) &&
+      payload.data_length > 125) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "WebSocket control payload exceeds 125 bytes");
+  }
+  if (type == LOOM_SERVE_WEBSOCKET_TEXT &&
+      !iree_unicode_utf8_validate(iree_make_string_view(
+          (const char*)payload.data, payload.data_length))) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "WebSocket text is not valid UTF-8");
+  }
+  return loom_serve_websocket_send_frame(socket, type, payload);
+}
+
+iree_status_t loom_serve_websocket_close(loom_serve_websocket_t* socket,
+                                         uint16_t code,
+                                         iree_string_view_t reason) {
+  if ((!code && !iree_string_view_is_empty(reason)) ||
+      (code && !loom_serve_websocket_close_code_is_valid(code))) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "WebSocket close code and reason are inconsistent");
+  }
+  if (reason.size > 123) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "WebSocket close reason exceeds 123 bytes");
+  }
+  if (!iree_unicode_utf8_validate(reason)) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "WebSocket close reason is not valid UTF-8");
+  }
+  uint8_t payload_storage[125];
+  iree_const_byte_span_t payload = iree_const_byte_span_empty();
+  if (code) {
+    payload_storage[0] = (uint8_t)(code >> 8);
+    payload_storage[1] = (uint8_t)code;
+    if (reason.size) {
+      memcpy(payload_storage + 2, reason.data, reason.size);
+    }
+    payload = iree_make_const_byte_span(payload_storage, reason.size + 2);
+  }
+  return loom_serve_websocket_send_frame(socket, LOOM_SERVE_WEBSOCKET_CLOSE,
+                                         payload);
+}
+
+iree_status_t loom_serve_websocket_reply_close(
+    loom_serve_websocket_t* socket,
+    const loom_serve_websocket_message_t* peer_close) {
+  if (!peer_close || peer_close->socket != socket ||
+      peer_close->type != LOOM_SERVE_WEBSOCKET_CLOSE) {
+    return iree_make_status(
+        IREE_STATUS_INVALID_ARGUMENT,
+        "WebSocket close reply requires this session's peer-close receipt");
+  }
+  return loom_serve_websocket_send_frame(
+      socket, LOOM_SERVE_WEBSOCKET_CLOSE,
+      iree_make_const_byte_span(peer_close->data, peer_close->length));
+}
+
+void loom_serve_websocket_finish(loom_serve_websocket_t* socket) {
+  iree_slim_mutex_lock(&socket->mutex);
+  IREE_ASSERT(socket->peer_closed);
+  IREE_ASSERT(socket->local_closed);
+  loom_serve_http_connection_t* connection = socket->connection;
+  iree_slim_mutex_unlock(&socket->mutex);
+  if (connection) {
+    loom_serve_http_connection_finish(connection);
+  }
+  loom_serve_websocket_release_ref(socket);
+}
+
+void loom_serve_websocket_abort(loom_serve_websocket_t* socket) {
+  iree_slim_mutex_lock(&socket->mutex);
+  loom_serve_http_connection_t* connection = socket->connection;
+  iree_slim_mutex_unlock(&socket->mutex);
+  if (connection) {
+    loom_serve_http_connection_abort(connection);
+  }
+  loom_serve_websocket_release_ref(socket);
 }

@@ -153,11 +153,13 @@ loom_serve_http_origin_policy_t loom_serve_http_connection_origin_policy(
     const loom_serve_http_connection_t* connection);
 
 // Transfers |protocol| to this claimed connection, once, before sending the
-// upgrade response. Joins any previous HTTP receive callback without replacing
-// active carrier handlers. The request stays borrowed until finish/abort. Each
-// successful protocol receive posts the ordinary application wake; errors use
-// the existing peer failure path. A peer failure does not revoke ownership.
-void loom_serve_http_connection_upgrade(
+// upgrade response. Joins any previous HTTP receive callback, replays bounded
+// post-request bytes retained in parser scratch, and preserves that scratch for
+// active native receives through deactivation. The request stays borrowed
+// until finish/abort. Each successful protocol receive posts the ordinary
+// application wake. False means retained input or EOF failed the protocol and
+// terminal peer handling has begun; protocol ownership was still transferred.
+bool loom_serve_http_connection_upgrade(
     loom_serve_http_connection_t* connection,
     loom_serve_http_protocol_t protocol);
 
@@ -170,6 +172,12 @@ bool loom_serve_http_connection_failed(
 // a slow client therefore pauses only the application row using that peer.
 bool loom_serve_http_connection_can_send(
     loom_serve_http_connection_t* connection);
+
+// True when one send slot and at least |byte_length| bytes are available.
+// Upgraded protocols use this to project their framing into carrier credit
+// without exposing the carrier outside the HTTP owner.
+bool loom_serve_http_connection_can_send_bytes(
+    loom_serve_http_connection_t* connection, iree_host_size_t byte_length);
 
 // Declares a delayed HTTP/1.1 response before the first application send.
 // On peer EOF the owner may send the invariant version prefix early. A lost

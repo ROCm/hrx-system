@@ -15,9 +15,7 @@
 #include "loom/serve/transport/websocket/handshake.h"
 
 typedef struct loom_serve_http_live_reader_t {
-  // Owned claim, cleared when this reader retires.
-  loom_serve_http_connection_t* connection;
-  // Protocol storage borrowed through the connection claim.
+  // Sole application owner after the HTTP claim transfers during acceptance.
   loom_serve_websocket_t* socket;
   // Next current-state page; never a pointer into a model or event stream.
   iree_host_size_t cursor;
@@ -97,24 +95,25 @@ iree_status_t loom_serve_http_live_allocate(
   return status;
 }
 
-static void loom_serve_http_live_failure(
-    loom_serve_http_live_t* live, loom_serve_http_connection_t* connection,
-    iree_status_t status) {
+static void loom_serve_http_live_failure(loom_serve_http_live_t* live,
+                                         loom_serve_websocket_t* socket,
+                                         iree_status_t status) {
   loom_serve_http_server_record_error(live->server, status);
   iree_status_free(status);
-  loom_serve_http_connection_abort(connection);
+  loom_serve_websocket_abort(socket);
 }
 
 void loom_serve_http_live_accept(loom_serve_http_live_t* live,
                                  loom_serve_http_connection_t* connection,
                                  const loom_serve_http_request_t* request) {
-  iree_string_builder_t output;
-  iree_string_builder_initialize_with_storage(live->storage,
-                                              sizeof(live->storage), &output);
-  iree_status_t status = loom_serve_websocket_handshake(
+  loom_serve_websocket_handshake_t handshake;
+  iree_status_t status = loom_serve_websocket_handshake_prepare(
       request, loom_serve_http_connection_origin_policy(connection),
-      IREE_SV("loom.observe.v1"), &output);
+      IREE_SV("loom.observe.v1"), &handshake);
   if (!iree_status_is_ok(status)) {
+    iree_string_builder_t output;
+    iree_string_builder_initialize_with_storage(live->storage,
+                                                sizeof(live->storage), &output);
     const bool denied = iree_status_is_permission_denied(status);
     iree_status_t response = loom_serve_http_response_reject(
         live->server, connection, denied ? 403 : 400,
@@ -126,33 +125,31 @@ void loom_serve_http_live_accept(loom_serve_http_live_t* live,
       loom_serve_http_server_record_error(live->server, response);
       iree_status_free(response);
     }
+    iree_string_builder_deinitialize(&output);
   } else {
     loom_serve_websocket_t* socket = NULL;
-    status = loom_serve_websocket_upgrade(
-        connection,
+    status = loom_serve_websocket_accept(
+        connection, &handshake,
         (loom_serve_websocket_limits_t){
             .message_byte_capacity = sizeof(live->storage),
             .retained_byte_capacity = sizeof(live->storage),
             .message_capacity = 4},
         live->host_allocator, &socket);
-    if (iree_status_is_ok(status)) {
-      status = loom_serve_http_connection_send(
-          connection, iree_string_builder_view(&output));
-    }
-    if (iree_status_is_ok(status)) {
+    if (iree_status_is_ok(status) && socket) {
       // The router admits this claim within the shared control-reserving bound.
-      live->readers[live->count++] = (loom_serve_http_live_reader_t){
-          .connection = connection, .socket = socket};
+      live->readers[live->count++] =
+          (loom_serve_http_live_reader_t){.socket = socket};
       // A new reader's baseline must not predate its admission, even when
       // another reader kept the shared cache alive through disconnection.
       live->sample_cursor = 0;
       live->sampling = true;
       live->sample_start_ns = iree_time_now();
-    } else {
-      loom_serve_http_live_failure(live, connection, status);
+    } else if (!iree_status_is_ok(status)) {
+      // Acceptance consumed and retired the lower HTTP owner on failure.
+      loom_serve_http_server_record_error(live->server, status);
+      iree_status_free(status);
     }
   }
-  iree_string_builder_deinitialize(&output);
 }
 
 static iree_status_t loom_serve_http_live_receive(
@@ -184,16 +181,15 @@ static iree_status_t loom_serve_http_live_receive(
     status = loom_serve_websocket_send(reader->socket,
                                        LOOM_SERVE_WEBSOCKET_PONG, payload);
   } else if (type == LOOM_SERVE_WEBSOCKET_CLOSE) {
-    status = loom_serve_websocket_send(reader->socket,
-                                       LOOM_SERVE_WEBSOCKET_CLOSE, payload);
+    status = loom_serve_websocket_reply_close(reader->socket, message);
   } else if (type != LOOM_SERVE_WEBSOCKET_PONG) {
     status = iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                               "observation acknowledgements must be text");
   }
-  loom_serve_websocket_message_release(reader->socket, message);
+  loom_serve_websocket_message_release(message);
   if (closing && iree_status_is_ok(status)) {
-    loom_serve_http_connection_finish(reader->connection);
-    reader->connection = NULL;
+    loom_serve_websocket_finish(reader->socket);
+    reader->socket = NULL;
   }
   return status;
 }
@@ -254,13 +250,15 @@ iree_status_t loom_serve_http_live_advance(loom_serve_http_live_t* live,
       index = 0;
     }
     loom_serve_http_live_reader_t* reader = &live->readers[index];
-    if (stopping || loom_serve_http_connection_failed(reader->connection)) {
-      loom_serve_http_connection_abort(reader->connection);
+    if (stopping || !loom_serve_websocket_is_open(reader->socket)) {
+      loom_serve_websocket_abort(reader->socket);
       *reader = live->readers[--live->count];
       *out_progress = true;
       continue;
     }
-    if (!quota || !loom_serve_http_connection_can_send(reader->connection)) {
+    // Incoming ping and close handling can require one maximum control reply;
+    // page-sized credit is relevant only when a page is actually emitted.
+    if (!quota || !loom_serve_websocket_can_send(reader->socket, 125)) {
       ++index;
       continue;
     }
@@ -272,9 +270,10 @@ iree_status_t loom_serve_http_live_advance(loom_serve_http_live_t* live,
         reader->cursor || !reader->sequence || reader->generation != generation;
     const iree_duration_t interval = iree_make_duration_ms(
         reader->sent_ns <= reader->settle_until_ns ? 1000 : 60000);
-    if (reader->connection && iree_status_is_ok(status) && !live->sampling &&
+    if (reader->socket && iree_status_is_ok(status) &&
+        !loom_serve_websocket_peer_closed(reader->socket) && !live->sampling &&
         !reader->awaiting_ack && generation &&
-        loom_serve_http_connection_can_send(reader->connection) &&
+        loom_serve_websocket_can_send(reader->socket, sizeof(live->storage)) &&
         (sweep || now - reader->sent_ns >= interval)) {
       if (sweep && !reader->cursor) {
         reader->generation = generation;
@@ -321,10 +320,10 @@ iree_status_t loom_serve_http_live_advance(loom_serve_http_live_t* live,
       *out_progress = true;
     }
     if (!iree_status_is_ok(status)) {
-      loom_serve_http_live_failure(live, reader->connection, status);
-      reader->connection = NULL;
+      loom_serve_http_live_failure(live, reader->socket, status);
+      reader->socket = NULL;
     }
-    if (!reader->connection) {
+    if (!reader->socket) {
       // No callback borrows a reader's table address. Keep active records dense
       // without moving protocol storage or allocating a separate ready list.
       *reader = live->readers[--live->count];

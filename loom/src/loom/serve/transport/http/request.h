@@ -78,7 +78,8 @@ void loom_serve_http_request_parser_free(
 // When supplied, |out_send_continue| is true only for the feed that accepts
 // Expect: 100-continue headers while the peer still owes the entire body.
 // Trailing bytes are rejected because this parser owns one request per
-// connection.
+// connection, except that a body-free protocol-upgrade candidate retains its
+// bounded suffix for transfer to the selected protocol receiver.
 iree_status_t loom_serve_http_request_parser_feed(
     loom_serve_http_request_parser_t* parser, iree_const_byte_span_t chunk,
     const loom_serve_http_request_t** out_request, bool* out_send_continue);
@@ -96,6 +97,26 @@ iree_status_t loom_serve_http_request_parser_prepare_receive(
 // The buffer is nonempty after successful preparation and may be written by
 // the transport. The parser retains ownership of the backing storage.
 iree_byte_span_t loom_serve_http_request_parser_receive_buffer(
+    loom_serve_http_request_parser_t* parser);
+
+// Commits bytes written directly into the current terminal scratch cursor
+// without parsing them as a second HTTP request. The retained prefix remains
+// stable for a possible protocol transition. One byte of cursor capacity stays
+// available so a provided-receive carrier can continue until the transition.
+iree_status_t loom_serve_http_request_parser_retain_protocol_receive(
+    loom_serve_http_request_parser_t* parser, iree_host_size_t length);
+
+// Copies post-request bytes into the same bounded transition prefix. The input
+// may overlap parser scratch when a body-free request and the first protocol
+// packet share one provided receive. No storage is allocated.
+iree_status_t loom_serve_http_request_parser_append_protocol_receive(
+    loom_serve_http_request_parser_t* parser, iree_const_byte_span_t bytes);
+
+// Takes the retained transition prefix and resets provided scratch for future
+// protocol receives. The returned span remains parser-owned through carrier
+// deactivation and is consumed synchronously while receive callbacks are
+// joined.
+iree_const_byte_span_t loom_serve_http_request_parser_take_protocol_receive(
     loom_serve_http_request_parser_t* parser);
 
 // Consumes bytes written into the prefix of the prepared receive buffer.
@@ -128,6 +149,12 @@ loom_serve_http_request_rejection_t loom_serve_http_request_parser_rejection(
 bool loom_serve_http_request_lookup_header(
     const loom_serve_http_request_t* request, iree_string_view_t name,
     iree_string_view_t* out_value);
+
+// True when a completed request carries a nonempty Upgrade field and the
+// corresponding Connection token. This identifies a possible protocol
+// transition; the selected protocol still validates its complete handshake.
+bool loom_serve_http_request_may_upgrade(
+    const loom_serve_http_request_t* request);
 
 // Returns the logical decoded body length. NULL returns zero.
 uint64_t loom_serve_http_request_body_length(

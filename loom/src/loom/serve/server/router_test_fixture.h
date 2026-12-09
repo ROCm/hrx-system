@@ -141,6 +141,8 @@ class ObservationClient {
     const auto end = received_.find("\r\n\r\n");
     ASSERT_NE(end, std::string::npos);
     EXPECT_EQ(received_.find("HTTP/1.1 101 "), 0u);
+    EXPECT_NE(received_.find("Sec-WebSocket-Protocol: loom.observe.v1\r\n"),
+              std::string::npos);
     received_.erase(0, end + 4);
   }
   std::string ReadBytes(size_t count) {

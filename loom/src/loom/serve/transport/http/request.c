@@ -74,6 +74,9 @@ struct loom_serve_http_request_parser_t {
   iree_byte_span_t receive_buffer;
   // Kind of storage referenced by |receive_buffer|.
   loom_serve_http_request_receive_target_t receive_target;
+  // Complete post-request bytes retained at the start of receive_scratch for a
+  // possible protocol transition.
+  iree_host_size_t protocol_receive_length;
   // Stable receive storage used outside active body transfer decoding.
   uint8_t receive_scratch[LOOM_SERVE_HTTP_RECEIVE_SCRATCH_SIZE];
   // Reused partial chunk-size or trailer line, including its CRLF.
@@ -772,7 +775,9 @@ static void loom_serve_http_request_parser_record_failure(
 static void loom_serve_http_request_parser_prepare_scratch(
     loom_serve_http_request_parser_t* parser) {
   parser->receive_buffer = iree_make_byte_span(
-      parser->receive_scratch, IREE_ARRAYSIZE(parser->receive_scratch));
+      parser->receive_scratch + parser->protocol_receive_length,
+      IREE_ARRAYSIZE(parser->receive_scratch) -
+          parser->protocol_receive_length);
   parser->receive_target = LOOM_SERVE_HTTP_REQUEST_RECEIVE_TARGET_SCRATCH;
 }
 
@@ -893,6 +898,77 @@ iree_byte_span_t loom_serve_http_request_parser_receive_buffer(
   return parser->receive_buffer;
 }
 
+iree_status_t loom_serve_http_request_parser_retain_protocol_receive(
+    loom_serve_http_request_parser_t* parser, iree_host_size_t length) {
+  IREE_ASSERT_ARGUMENT(parser);
+  IREE_ASSERT(parser->phase == LOOM_SERVE_HTTP_REQUEST_PARSER_PHASE_COMPLETE);
+  IREE_ASSERT(parser->receive_target ==
+              LOOM_SERVE_HTTP_REQUEST_RECEIVE_TARGET_SCRATCH);
+  if (length >= parser->receive_buffer.data_length) {
+    return iree_make_status(
+        IREE_STATUS_RESOURCE_EXHAUSTED,
+        "post-request protocol bytes exceed retained HTTP receive scratch");
+  }
+  parser->protocol_receive_length += length;
+  parser->receive_buffer =
+      iree_make_byte_span(parser->receive_buffer.data + length,
+                          parser->receive_buffer.data_length - length);
+  return iree_ok_status();
+}
+
+iree_status_t loom_serve_http_request_parser_append_protocol_receive(
+    loom_serve_http_request_parser_t* parser, iree_const_byte_span_t bytes) {
+  IREE_ASSERT_ARGUMENT(parser);
+  IREE_ASSERT(parser->phase == LOOM_SERVE_HTTP_REQUEST_PARSER_PHASE_COMPLETE);
+  if (bytes.data_length > IREE_ARRAYSIZE(parser->receive_scratch) -
+                              parser->protocol_receive_length) {
+    return iree_make_status(
+        IREE_STATUS_RESOURCE_EXHAUSTED,
+        "post-request protocol bytes exceed retained HTTP receive scratch");
+  }
+  memmove(parser->receive_scratch + parser->protocol_receive_length, bytes.data,
+          bytes.data_length);
+  parser->protocol_receive_length += bytes.data_length;
+  return iree_ok_status();
+}
+
+iree_const_byte_span_t loom_serve_http_request_parser_take_protocol_receive(
+    loom_serve_http_request_parser_t* parser) {
+  IREE_ASSERT_ARGUMENT(parser);
+  IREE_ASSERT(parser->phase == LOOM_SERVE_HTTP_REQUEST_PARSER_PHASE_COMPLETE);
+  const iree_const_byte_span_t bytes = iree_make_const_byte_span(
+      parser->receive_scratch, parser->protocol_receive_length);
+  parser->protocol_receive_length = 0;
+  if (parser->receive_target ==
+      LOOM_SERVE_HTTP_REQUEST_RECEIVE_TARGET_SCRATCH) {
+    parser->receive_buffer = iree_make_byte_span(
+        parser->receive_scratch, IREE_ARRAYSIZE(parser->receive_scratch));
+  }
+  return bytes;
+}
+
+bool loom_serve_http_request_may_upgrade(
+    const loom_serve_http_request_t* request) {
+  iree_string_view_t upgrade;
+  iree_string_view_t connection;
+  if (!loom_serve_http_request_lookup_header(request, IREE_SV("Upgrade"),
+                                             &upgrade) ||
+      iree_string_view_is_empty(upgrade) ||
+      !loom_serve_http_request_lookup_header(request, IREE_SV("Connection"),
+                                             &connection)) {
+    return false;
+  }
+  while (!iree_string_view_is_empty(connection)) {
+    iree_string_view_t token;
+    iree_string_view_split(connection, ',', &token, &connection);
+    if (iree_string_view_equal_case(iree_string_view_trim(token),
+                                    IREE_SV("upgrade"))) {
+      return true;
+    }
+  }
+  return false;
+}
+
 iree_status_t loom_serve_http_request_parser_feed(
     loom_serve_http_request_parser_t* parser, iree_const_byte_span_t chunk,
     const loom_serve_http_request_t** out_request, bool* out_send_continue) {
@@ -955,7 +1031,26 @@ iree_status_t loom_serve_http_request_parser_feed(
     const iree_const_byte_span_t body_bytes = iree_make_const_byte_span(
         chunk.data ? chunk.data + consumed_length : NULL,
         chunk.data_length - consumed_length);
-    if (parser->phase == LOOM_SERVE_HTTP_REQUEST_PARSER_PHASE_BODY) {
+    if (parser->phase == LOOM_SERVE_HTTP_REQUEST_PARSER_PHASE_BODY &&
+        parser->body_remaining == 0) {
+      status = loom_serve_http_complete_request(parser);
+      if (iree_status_is_ok(status) && body_bytes.data_length) {
+        status = loom_serve_http_request_may_upgrade(&parser->request)
+                     ? loom_serve_http_request_parser_append_protocol_receive(
+                           parser, body_bytes)
+                     : iree_make_status(
+                           IREE_STATUS_INVALID_ARGUMENT,
+                           "HTTP request contains trailing or pipelined bytes");
+      }
+    } else if (parser->phase == LOOM_SERVE_HTTP_REQUEST_PARSER_PHASE_COMPLETE &&
+               loom_serve_http_request_may_upgrade(&parser->request)) {
+      // A body-free upgrade request and its first protocol packet commonly
+      // share one native receive. Preserve that suffix until the application
+      // either installs a protocol receiver or closes its one-request HTTP
+      // connection. This server never interprets it as a pipelined request.
+      status = loom_serve_http_request_parser_append_protocol_receive(
+          parser, body_bytes);
+    } else if (parser->phase == LOOM_SERVE_HTTP_REQUEST_PARSER_PHASE_BODY) {
       status = loom_serve_http_append_body_bytes(parser, body_bytes);
     } else {
       status = loom_serve_http_append_chunked_bytes(parser, body_bytes);
