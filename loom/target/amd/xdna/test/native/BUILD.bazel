@@ -58,6 +58,7 @@ _VM_REFERENCE_COMPATIBLE_WITH = loom_config_compatible_with([
         "helper_results",
         "integer_state",
         "matrix_panel_reuse",
+        "matrix_partial_output",
         "matrix_saturation",
         "packed_matrix_groups",
         "radian_trigonometry",
