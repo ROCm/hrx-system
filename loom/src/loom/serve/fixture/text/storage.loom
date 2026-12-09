@@ -63,7 +63,10 @@ func.def public @fixture_storage(%maximum: i64, %span_capacity: i64, %context: i
   %packets = scalar.muli %epochs, %span_capacity : i64
   %input_bytes = scalar.muli %epochs, %token_bytes : i64
   %plan_bytes = scalar.muli %packets, %record_bytes : i64
-  %metadata_bytes = scalar.addi %header_bytes, %plan_bytes : i64
+  %stop_record_bytes = scalar.constant 20 : i64
+  %stop_bytes = scalar.muli %span_capacity, %stop_record_bytes : i64
+  %metadata_prefix_bytes = scalar.addi %header_bytes, %plan_bytes : i64
+  %metadata_bytes = scalar.addi %metadata_prefix_bytes, %stop_bytes : i64
   %c2 = index.constant 2 : index
   %c3 = index.constant 3 : index
   %c4 = index.constant 4 : index
@@ -75,14 +78,18 @@ func.def public @fixture_storage(%maximum: i64, %span_capacity: i64, %context: i
   func.call @allocation(%allocations, %c4, %input_bytes, %c0_i64) : (buffer, index, i64, i64)
   func.call @allocation(%allocations, %c5, %residual_bytes, %c0_i64) : (buffer, index, i64, i64)
   // One pending prediction and a cumulative 21-word progress record per
-  // first span. Both device epochs contribute to the same feedback bank.
+  // first span. The adjacent stop flag prevents a second device epoch from
+  // advancing a prediction selected at a verification boundary. Both device
+  // epochs contribute to the same feedback bank.
   %feedback_split = scf.if %drafting -> (i64) {
     %committed = index.constant 7 : index
     %results = index.constant 8 : index
+    %committed_record_bytes = scalar.constant 8 : i64
+    %committed_bytes = scalar.muli %span_capacity, %committed_record_bytes : i64
     %stride = scalar.constant 84 : i64
     %bank = scalar.muli %span_capacity, %stride : i64
     %banks = scalar.muli %bank, %c2_i64 : i64
-    func.call @allocation(%allocations, %committed, %residual_bytes, %c0_i64) : (buffer, index, i64, i64)
+    func.call @allocation(%allocations, %committed, %committed_bytes, %c0_i64) : (buffer, index, i64, i64)
     func.call @allocation(%allocations, %results, %banks, %c0_i64) : (buffer, index, i64, i64)
     scf.yield %bank : i64
   } else {

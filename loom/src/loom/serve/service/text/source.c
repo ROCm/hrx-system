@@ -294,13 +294,19 @@ static iree_status_t loom_serve_text_source_evaluate_cache(
   return iree_ok_status();
 }
 
-// Versioned packages opt into the additive role explicitly. Missing capability
-// data denotes the released encode_epoch contract; malformed or differently
-// sized declarations cannot be interpreted as this fixed wire format.
+// Versioned packages opt into the additive role explicitly. Unversioned direct
+// sources use the current development contract. Missing package capability data
+// denotes the released encode_epoch contract; malformed or differently sized
+// declarations cannot be interpreted as this fixed wire format.
 static iree_status_t loom_serve_text_source_resolve_verification_stops(
     const loom_serve_text_options_t* options,
     loom_serve_text_source_t* source) {
-  if (source->mode != LOOM_SERVE_TEXT_MODE_GENERATE || !options->sources.card) {
+  if (source->mode != LOOM_SERVE_TEXT_MODE_GENERATE) {
+    return iree_ok_status();
+  }
+  if (!options->sources.card) {
+    source->verification_stop_capacity =
+        LOOM_SERVE_TEXT_VERIFICATION_STOP_CAPACITY;
     return iree_ok_status();
   }
   const loom_model_selection_t* selection =
