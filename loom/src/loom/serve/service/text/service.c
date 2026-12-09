@@ -1252,12 +1252,16 @@ iree_status_t loom_serve_text_service_allocate(
   }
   if (iree_status_is_ok(status)) {
     status = loom_serve_text_eviction_initialize(
-        loom_serve_text_service_parks(service) ? service->cache.capacity + 1
-                                               : 0,
+        loom_serve_text_service_parks(service)
+            ? service->cache.capacity + 1 + service->prefixes.capacity
+            : 0,
         host_allocator, &service->eviction);
   }
   if (iree_status_is_ok(status) && service->eviction.capacity) {
     loom_serve_text_prefix_cache_enable_parking(&service->prefixes, model);
+    loom_serve_text_eviction_include_prefixes(
+        &service->eviction, &service->prefixes,
+        &service->pending.prepared.prefix);
   }
   if (iree_status_is_ok(status)) {
     status = loom_service_execution_reconfiguration_allocate(

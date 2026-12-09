@@ -1202,6 +1202,7 @@ loom_cc_library(
     deps = [
         ":model",
         ":parked",
+        ":prefix_cache",
         ":session_cache",
         ":shard",
         "//loom/src/loom/runtime/execution",
@@ -1231,6 +1232,16 @@ loom_cc_library(
         ":model",
         "//loom/src/loom/runtime/execution",
         "//runtime/src/iree/base",
+    ],
+)
+
+loom_cc_test(
+    name = "prefix_cache_test",
+    srcs = ["prefix_cache_test.cc"],
+    deps = [
+        ":prefix_cache",
+        "//runtime/src/iree/testing:gtest",
+        "//runtime/src/iree/testing:gtest_main",
     ],
 )
 

@@ -413,7 +413,10 @@ static iree_status_t loom_serve_text_reclaim_idle(
       *out_result = TEXT_ADMISSION_QUEUED;
       break;
     }
-    if (!loom_serve_text_prefix_cache_evict(&service->prefixes,
+    // With parking, prefix records wait their turn with idle histories,
+    // oldest first, and are parked rather than dropped.
+    if (service->eviction.capacity ||
+        !loom_serve_text_prefix_cache_evict(&service->prefixes,
                                             service->pending.prepared.prefix)) {
       bool parked = false;
       status = loom_serve_text_park_idle(service, selected, mode, reservation,
@@ -421,12 +424,16 @@ static iree_status_t loom_serve_text_reclaim_idle(
       if (iree_status_is_ok(status) && !parked) {
         status = loom_serve_text_retain_idle_row(service, selected, &parked);
       }
-      if (!iree_status_is_ok(status) || parked || service->eviction.capacity) {
+      if (!iree_status_is_ok(status) || parked) {
         break;
       }
-      if (!loom_serve_text_session_cache_evict(
-              &service->cache, service->row_count, service->sessions, selected,
-              service->pending.prepared.cached, &service->telemetry)) {
+      if (service->eviction.capacity
+              ? !loom_serve_text_prefix_cache_evict(
+                    &service->prefixes, service->pending.prepared.prefix)
+              : !loom_serve_text_session_cache_evict(
+                    &service->cache, service->row_count, service->sessions,
+                    selected, service->pending.prepared.cached,
+                    &service->telemetry)) {
         break;
       }
     }

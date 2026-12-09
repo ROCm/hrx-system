@@ -209,40 +209,80 @@ TEST_F(SmallCacheParkingTextServiceTest,
   }
 }
 
+// Each prompt below captures its first frontier and one near its end.
+constexpr size_t kFrontiers = 8;
+
 class FrontierParkingTextServiceTest : public ParkingTextServiceTest {
  protected:
   loom_serve_text_options_t ModelOptions() const override {
     auto options = ParkingTextServiceTest::ModelOptions();
-    options.checkpoint_capacity = kSessions + 6;
+    options.checkpoint_capacity = kSessions + kFrontiers + 5;
     return options;
   }
 
   loom_serve_text_service_options_t ServiceOptions() const override {
     auto options = ParkingTextServiceTest::ServiceOptions();
-    options.prefix_cache_capacity = 1;
+    options.prefix_cache_capacity = kFrontiers;
     return options;
+  }
+
+  // Sends every prompt, then returns to each with a history it shares only up
+  // to its own prompt, expecting the prompt's frontier to be reused.
+  void ExpectReturnsShareTheirFrontiers() {
+    const std::vector<std::string> prompts = {"abxabbxa", "baxabbxa",
+                                              "bbxaabxa", "xabbaxab"};
+    for (const auto& prompt : prompts) {
+      EXPECT_EQ(Content(Read(Send(Request(Message("user", prompt), 2)))),
+                Oracle::Complete(prompt, 2));
+    }
+    for (const auto& prompt : prompts) {
+      const auto response = Read(Send(Request(Message("user", prompt) + "," +
+                                                  Message("assistant", "xx") +
+                                                  "," + Message("user", "b"),
+                                              2)));
+      EXPECT_EQ(Content(response), Oracle::Complete(prompt + "xx#b", 2));
+      EXPECT_EQ(response.find(R"("cached_tokens":0})"), std::string::npos)
+          << prompt << ": " << response;
+    }
   }
 };
 
 TEST_F(FrontierParkingTextServiceTest,
-       AReturnThatDropsPartOfItsHistoryWakesTheFrontierItShares) {
+       UnderPressureIdleStateParksAndFrontiersStillServeTheirReturns) {
   Start();
-  const std::vector<std::string> prompts = {"abxabbxa", "baxabbxa",
-                                            "bbxaabxa", "xabbaxab"};
-  for (const auto& prompt : prompts) {
-    EXPECT_EQ(Content(Read(Send(Request(Message("user", prompt), 2)))),
-              Oracle::Complete(prompt, 2));
+  FillPool();
+  ExpectReturnsShareTheirFrontiers();
+  EXPECT_GT(ParkedBytes(), 0u);
+}
+
+// The pool and the detached cache hold every history and frontier, so nothing
+// leaves the device.
+class RoomyFrontierParkingTextServiceTest
+    : public FrontierParkingTextServiceTest {
+ protected:
+  static constexpr size_t kHistories = 16;
+
+  loom_serve_text_options_t ModelOptions() const override {
+    auto options = FrontierParkingTextServiceTest::ModelOptions();
+    options.pool_capacity = 256;
+    options.checkpoint_capacity = kHistories + kFrontiers + 3;
+    return options;
   }
-  ASSERT_GT(ParkedBytes(), 0u);
-  for (const auto& prompt : prompts) {
-    const auto response = Read(Send(
-        Request(Message("user", prompt) + "," + Message("assistant", "xx") +
-                    "," + Message("user", "b"),
-                2)));
-    EXPECT_EQ(Content(response), Oracle::Complete(prompt + "xx#b", 2));
-    EXPECT_EQ(response.find(R"("cached_tokens":0})"), std::string::npos)
-        << prompt << ": " << response;
+
+  loom_serve_text_service_options_t ServiceOptions() const override {
+    auto options = FrontierParkingTextServiceTest::ServiceOptions();
+    options.session_cache_capacity = kHistories;
+    return options;
   }
+};
+
+TEST_F(RoomyFrontierParkingTextServiceTest,
+       WithoutPressureNothingIsSnapshottedOrParked) {
+  Start();
+  ExpectReturnsShareTheirFrontiers();
+  EXPECT_EQ(ParkedCount(), 0u);
+  EXPECT_EQ(ParkedBytes(), 0u);
+  EXPECT_EQ(SpillFileCount(), 0u);
 }
 
 class OtherPrefixParkingTextServiceTest

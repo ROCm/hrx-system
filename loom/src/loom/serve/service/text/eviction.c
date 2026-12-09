@@ -6,6 +6,9 @@
 
 #include "loom/serve/service/text/eviction.h"
 
+#include <inttypes.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 iree_status_t loom_serve_text_eviction_initialize(
@@ -31,6 +34,11 @@ iree_status_t loom_serve_text_eviction_initialize(
                                          (void**)&out_eviction->parking);
   }
   if (iree_status_is_ok(status)) {
+    status = iree_allocator_malloc_array(
+        host_allocator, capacity, sizeof(*out_eviction->parking_prefixes),
+        (void**)&out_eviction->parking_prefixes);
+  }
+  if (iree_status_is_ok(status)) {
     out_eviction->capacity = capacity;
   }
   return status;
@@ -41,7 +49,22 @@ void loom_serve_text_eviction_deinitialize(
   iree_allocator_free(eviction->host_allocator, eviction->entries);
   iree_allocator_free(eviction->host_allocator, eviction->victims);
   iree_allocator_free(eviction->host_allocator, eviction->parking);
+  iree_allocator_free(eviction->host_allocator, eviction->parking_prefixes);
   memset(eviction, 0, sizeof(*eviction));
+}
+
+void loom_serve_text_eviction_include_prefixes(
+    loom_serve_text_eviction_t* eviction,
+    loom_serve_text_prefix_cache_t* prefixes,
+    loom_serve_text_prefix_entry_t* const* protected_prefix) {
+  eviction->prefixes = prefixes;
+  eviction->protected_prefix = protected_prefix;
+}
+
+static const loom_serve_text_prefix_entry_t*
+loom_serve_text_eviction_protected_prefix(
+    const loom_serve_text_eviction_t* eviction) {
+  return eviction->protected_prefix ? *eviction->protected_prefix : NULL;
 }
 
 static uint64_t loom_serve_text_eviction_bytes(
@@ -110,7 +133,44 @@ iree_host_size_t loom_serve_text_eviction_collect(
                   loom_serve_text_checkpoint_references(checkpoint) > 1,
     };
   }
+  const loom_serve_text_prefix_cache_t* prefixes = eviction->prefixes;
+  for (iree_host_size_t i = 0;
+       prefixes && i < prefixes->capacity && count < eviction->capacity; ++i) {
+    const loom_serve_text_prefix_entry_t* entry = &prefixes->entries[i];
+    if (!loom_serve_text_prefix_cache_is_parkable(
+            prefixes, entry,
+            loom_serve_text_eviction_protected_prefix(eviction))) {
+      continue;
+    }
+    const uint64_t bytes = loom_serve_text_eviction_bytes(
+        pool, loom_serve_text_checkpoint_pool_reclaimable(entry->state));
+    if (!bytes) {
+      continue;
+    }
+    eviction->entries[count++] = (loom_runtime_spill_entry_t){
+        .id = LOOM_SERVE_TEXT_EVICTION_PREFIX | i,
+        .bytes = bytes,
+        .tier = LOOM_RUNTIME_SPILL_TIER_DEVICE_IDLE,
+        .last_active_ns = entry->last_active_time,
+    };
+  }
   return count;
+}
+
+static void loom_serve_text_eviction_name_prefix(
+    const loom_serve_text_prefix_entry_t* entry,
+    loom_serve_text_shard_decision_t* proposal) {
+  snprintf(proposal->names[proposal->value++], sizeof(proposal->names[0]),
+           "%c%" PRIu64, LOOM_SERVE_TEXT_EVICTION_PREFIX_NAME, entry->serial);
+}
+
+static loom_serve_text_prefix_entry_t* loom_serve_text_eviction_named_prefix(
+    loom_serve_text_eviction_t* eviction, const char* name) {
+  if (!eviction->prefixes || name[0] != LOOM_SERVE_TEXT_EVICTION_PREFIX_NAME) {
+    return NULL;
+  }
+  return loom_serve_text_prefix_cache_find_serial(eviction->prefixes,
+                                                  strtoull(name + 1, NULL, 10));
 }
 
 void loom_serve_text_eviction_name(
@@ -166,9 +226,14 @@ void loom_serve_text_eviction_propose(
   victim_count =
       iree_min(victim_count, (iree_host_size_t)IREE_ARRAYSIZE(out_proposal->names));
   for (iree_host_size_t i = 0; i < victim_count; ++i) {
-    loom_serve_text_eviction_name(
-        &cache->entries[eviction->entries[eviction->victims[i]].id],
-        out_proposal);
+    const uint64_t id = eviction->entries[eviction->victims[i]].id;
+    if (id & LOOM_SERVE_TEXT_EVICTION_PREFIX) {
+      loom_serve_text_eviction_name_prefix(
+          &eviction->prefixes->entries[id & ~LOOM_SERVE_TEXT_EVICTION_PREFIX],
+          out_proposal);
+    } else {
+      loom_serve_text_eviction_name(&cache->entries[id], out_proposal);
+    }
   }
 }
 
@@ -185,6 +250,21 @@ iree_status_t loom_serve_text_eviction_park(
   const uint32_t count =
       iree_min(decision->value, (uint32_t)IREE_ARRAYSIZE(decision->names));
   for (uint32_t i = 0; i < count; ++i) {
+    loom_serve_text_prefix_entry_t* prefix =
+        loom_serve_text_eviction_named_prefix(eviction, decision->names[i]);
+    if (prefix) {
+      if (!loom_serve_text_prefix_cache_is_parkable(
+              eviction->prefixes, prefix,
+              loom_serve_text_eviction_protected_prefix(eviction))) {
+        continue;
+      }
+      IREE_RETURN_IF_ERROR(loom_serve_text_checkpoint_submit_suspend(
+          prefix->state, out_frontier));
+      ++prefix->pending;
+      eviction->parking_prefixes[eviction->parking_prefix_count++] = prefix;
+      *out_parked = true;
+      continue;
+    }
     loom_serve_text_session_cache_entry_t* entry =
         loom_serve_text_session_cache_find(
             cache, iree_make_cstring_view(decision->names[i]));
@@ -207,7 +287,15 @@ iree_status_t loom_serve_text_eviction_complete_park(
     loom_serve_text_session_cache_t* cache, uint64_t* out_bytes,
     iree_host_size_t* out_count) {
   *out_bytes = 0;
-  *out_count = eviction->parking_count;
+  *out_count = eviction->parking_count + eviction->parking_prefix_count;
+  for (iree_host_size_t i = 0; i < eviction->parking_prefix_count; ++i) {
+    loom_serve_text_prefix_entry_t* entry = eviction->parking_prefixes[i];
+    --entry->pending;
+    loom_serve_text_checkpoint_complete_suspend(entry->state);
+    *out_bytes += loom_serve_text_checkpoint_suspended_bytes(entry->state);
+    loom_serve_text_prefix_cache_park(eviction->prefixes, entry);
+  }
+  eviction->parking_prefix_count = 0;
   iree_status_t status = iree_ok_status();
   for (iree_host_size_t i = 0; i < eviction->parking_count; ++i) {
     loom_serve_text_session_cache_entry_t* entry = eviction->parking[i];

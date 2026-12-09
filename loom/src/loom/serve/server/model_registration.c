@@ -2050,12 +2050,7 @@ static iree_status_t loom_serve_text_registration_create(
                         ? loom_serve_text_cache_default_target(state_bytes)
                         : text->cache_target_bytes,
                 .session_capacity = text->session_cache_capacity,
-                // Parked frontiers wake into these records, so parking keeps
-                // a few even when no resident prefix cache was asked for.
-                .prefix_capacity = text->spill_directory.size &&
-                                           !text->prefix_cache_capacity
-                                       ? 2
-                                       : text->prefix_cache_capacity},
+                .prefix_capacity = text->prefix_cache_capacity},
       .options = configuration->options};
   iree_status_t status = iree_ok_status();
   if (text->image.contract || text->image.prepare.size) {

@@ -9,6 +9,7 @@
 
 #include "loom/runtime/storage/spill_policy.h"
 #include "loom/serve/service/text/parked.h"
+#include "loom/serve/service/text/prefix_cache.h"
 #include "loom/serve/service/text/session_cache.h"
 #include "loom/serve/service/text/shard.h"
 
@@ -16,19 +17,24 @@
 extern "C" {
 #endif
 
-// Parking of detached idle histories under admission pressure, oldest idle
-// first. The choice comes from the pure spill policy; this owner supplies its
-// inputs from the detached cache and applies the answer through checkpoint
-// suspension, so a parked history lands in the model's RAM-then-disk snapshot
-// store. A parked history is always woken when its conversation returns. Only the
-// serialized service owner calls in. On a tensor-parallel ring a proposal is
-// only an offer: the ring keeps the first one made for a step and every shard
-// parks what it names.
+// Parking of detached idle histories and prefix frontiers under admission
+// pressure, oldest idle first. The choice comes from the pure spill policy;
+// this owner supplies its inputs from both caches and applies the answer
+// through checkpoint suspension, so a parked history lands in the model's
+// RAM-then-disk snapshot store. A parked history is always woken when its
+// conversation returns. Only the serialized service owner calls in. On a
+// tensor-parallel ring a proposal is only an offer: the ring keeps the first
+// one made for a step and every shard parks what it names.
 typedef struct loom_serve_text_eviction_t {
   // Allocator owning the scratch below.
   iree_allocator_t host_allocator;
-  // Detached histories the scratch can describe; zero leaves eviction off.
+  // Detached histories and prefix records the scratch can describe; zero
+  // leaves eviction off.
   iree_host_size_t capacity;
+  // Borrowed prefix records parked alongside detached histories, or NULL.
+  loom_serve_text_prefix_cache_t* prefixes;
+  // Borrowed slot holding the prefix record admission has selected, or NULL.
+  loom_serve_text_prefix_entry_t* const* protected_prefix;
   // One entry per detached history a park could release, filled by collect.
   loom_runtime_spill_entry_t* entries;
   // Selection results indexing entries, in eviction order.
@@ -37,6 +43,9 @@ typedef struct loom_serve_text_eviction_t {
   // consumed.
   loom_serve_text_session_cache_entry_t** parking;
   iree_host_size_t parking_count;
+  // Prefix records whose suspension is in flight, protected the same way.
+  loom_serve_text_prefix_entry_t** parking_prefixes;
+  iree_host_size_t parking_prefix_count;
   // Snapshot bytes of the wake being admitted, or zero.
   uint64_t waking_bytes;
 } loom_serve_text_eviction_t;
@@ -48,11 +57,18 @@ typedef struct loom_serve_text_eviction_demand_t {
   uint64_t capacity_bytes;
 } loom_serve_text_eviction_demand_t;
 
-// Allocates scratch for up to capacity detached histories. Zero capacity leaves
-// eviction off and allocates nothing.
+// Allocates scratch for up to capacity detached histories and prefix records.
+// Zero capacity leaves eviction off and allocates nothing.
 iree_status_t loom_serve_text_eviction_initialize(
     iree_host_size_t capacity, iree_allocator_t host_allocator,
     loom_serve_text_eviction_t* out_eviction);
+
+// Makes the records of prefixes candidates from now on, except the one
+// *protected_prefix names. Both are borrowed for the life of eviction.
+void loom_serve_text_eviction_include_prefixes(
+    loom_serve_text_eviction_t* eviction,
+    loom_serve_text_prefix_cache_t* prefixes,
+    loom_serve_text_prefix_entry_t* const* protected_prefix);
 void loom_serve_text_eviction_deinitialize(
     loom_serve_text_eviction_t* eviction);
 
@@ -79,8 +95,10 @@ loom_runtime_spill_room_t loom_serve_text_eviction_select(
 // Describes every device-resident detached history whose suspension would
 // release pages; parked histories release none and are omitted. A history
 // sharing native state with another owner, borrowed by a queued continuation or
-// equal to protected_entry is described as pinned and never chosen. Returns the
-// number of entries written. Identity is the record's index in the cache.
+// equal to protected_entry is described as pinned and never chosen. Parkable
+// prefix records follow. Returns the number of entries written. Identity is the
+// record's index in its cache, with LOOM_SERVE_TEXT_EVICTION_PREFIX set for a
+// prefix record.
 iree_host_size_t loom_serve_text_eviction_collect(
     loom_serve_text_eviction_t* eviction,
     const loom_serve_text_session_cache_t* cache,
@@ -97,6 +115,10 @@ void loom_serve_text_eviction_propose(
     const loom_serve_text_session_cache_entry_t* protected_entry,
     const loom_serve_text_row_t* row, loom_serve_text_reserve_mode_t mode,
     iree_host_size_t extent, loom_serve_text_shard_decision_t* out_proposal);
+
+// Names of prefix records start with this byte, which no session name holds.
+#define LOOM_SERVE_TEXT_EVICTION_PREFIX_NAME '\x01'
+#define LOOM_SERVE_TEXT_EVICTION_PREFIX (UINT64_C(1) << 63)
 
 // Appends entry's name to proposal, which has room for it.
 void loom_serve_text_eviction_name(
@@ -125,8 +147,9 @@ iree_status_t loom_serve_text_eviction_park(
 
 // Consumes the readiness of submitted suspensions, releases their device pages
 // and moves each history that alone owns its endpoint into parked, freeing its
-// cache and endpoint records. Reports the snapshot bytes parked and their
-// count. The caller trims afterwards.
+// cache and endpoint records; each prefix record moves into its cache's parked
+// frontiers. Reports the snapshot bytes parked and their count. The caller
+// trims afterwards.
 iree_status_t loom_serve_text_eviction_complete_park(
     loom_serve_text_eviction_t* eviction, loom_serve_text_parked_list_t* parked,
     loom_serve_text_session_cache_t* cache, uint64_t* out_bytes,

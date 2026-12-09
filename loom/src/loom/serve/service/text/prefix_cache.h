@@ -28,6 +28,8 @@ typedef struct loom_serve_text_prefix_entry_t {
   loom_serve_text_chat_media_identity_t media;
   // Monotonic last successful admission or capture, for cold LRU eviction.
   uint64_t serial;
+  // Time of that admission or capture, for oldest-idle-first parking.
+  iree_time_t last_active_time;
   // Prepared requests borrowing this immutable record across media work.
   iree_host_size_t pending;
 } loom_serve_text_prefix_entry_t;
@@ -48,7 +50,7 @@ typedef struct loom_serve_text_prefix_cache_t {
   // Model whose snapshot store parks evicted frontiers, or NULL to release
   // them.
   loom_serve_text_model_t* model;
-  // Parked frontiers, newest first.
+  // Parked frontiers, newest first, at most capacity of them.
   loom_serve_text_prefix_parked_t* parked;
   // Fixed records mutated only by the serialized service owner.
   loom_serve_text_prefix_entry_t* entries;
@@ -73,10 +75,32 @@ void loom_serve_text_prefix_cache_reset(loom_serve_text_prefix_cache_t* cache,
 void loom_serve_text_prefix_cache_deinitialize(
     loom_serve_text_prefix_cache_t* cache);
 
-// Parks frontiers through model's snapshot store from now on, instead of
-// releasing them, when a record is needed or under pressure.
+// Lets pressure park records through model's snapshot store from now on. A
+// record needed for another frontier is still released, never parked.
 void loom_serve_text_prefix_cache_enable_parking(
     loom_serve_text_prefix_cache_t* cache, loom_serve_text_model_t* model);
+
+// Whether pressure may suspend entry and park it: a resident frontier without
+// media that nothing else references, borrows or protects.
+bool loom_serve_text_prefix_cache_is_parkable(
+    const loom_serve_text_prefix_cache_t* cache,
+    const loom_serve_text_prefix_entry_t* entry,
+    const loom_serve_text_prefix_entry_t* protected_entry);
+
+// Finds the record with serial, or NULL.
+loom_serve_text_prefix_entry_t* loom_serve_text_prefix_cache_find_serial(
+    loom_serve_text_prefix_cache_t* cache, uint64_t serial);
+
+// Releases the oldest parked frontiers past capacity: their snapshots, files
+// and token copies.
+void loom_serve_text_prefix_cache_trim_parked(
+    loom_serve_text_prefix_cache_t* cache);
+
+// Moves a record whose suspension completed into the parked frontiers, freeing
+// the record, then trims the parked frontiers. A record that is not parkable is
+// left unchanged and false is returned.
+bool loom_serve_text_prefix_cache_park(loom_serve_text_prefix_cache_t* cache,
+                                       loom_serve_text_prefix_entry_t* entry);
 
 // Finds the parked frontier of the longest exact strict token prefix longer
 // than minimum_count, or NULL. Parked frontiers carry no media.
@@ -85,7 +109,7 @@ loom_serve_text_prefix_parked_t* loom_serve_text_prefix_cache_find_parked(
     iree_host_size_t count, const int32_t* tokens,
     iree_host_size_t minimum_count);
 
-// Wakes a parked frontier into a record once its snapshot is in RAM, parking
+// Wakes a parked frontier into a record once its snapshot is in RAM, releasing
 // the oldest unprotected record first when none is free. *out_entry is NULL
 // while the snapshot is still being read from disk or no record can be had;
 // the read is queued and the caller retries.
@@ -107,17 +131,18 @@ loom_serve_text_prefix_entry_t* loom_serve_text_prefix_cache_find(
 void loom_serve_text_prefix_cache_touch(loom_serve_text_prefix_cache_t* cache,
                                         loom_serve_text_prefix_entry_t* entry);
 
-// Captures a natural intermediate prefill frontier. A matching ancestor may
-// extend into an empty record once count reaches extension_start, unless that
-// ancestor already reaches it. The caller derives extension_start from the
-// prompt length and maximum scheduled prefill window. Descendants never evict
-// an entry; new branches use ordinary LRU. The whole-request media key prevents
-// a partial frontier from aliasing differently placed media. The row has
-// completed accepted work; its active completion reservation survives capture.
-// A new branch in a full table evicts its oldest unprotected entry. Capacity
-// denial is ordinary: a zero frontier means no submitted pin. Any frontier must
-// retire before lookup, eviction or further model mutation. Failure leaves
-// accepted native ownership with the outer model.
+// Captures a natural intermediate prefill frontier. A matching ancestor,
+// resident or parked, may extend into an empty record once count reaches
+// extension_start, unless that ancestor already reaches it. The caller derives
+// extension_start from the prompt length and maximum scheduled prefill window.
+// Descendants never evict an entry; new branches use ordinary LRU. The
+// whole-request media key prevents a partial frontier from aliasing differently
+// placed media. The row has completed accepted work; its active completion
+// reservation survives capture. A new branch in a full table evicts its oldest
+// unprotected entry. Capacity denial is ordinary: a zero frontier means no
+// submitted pin. Any frontier must retire before lookup, eviction or further
+// model mutation. Failure leaves accepted native ownership with the outer
+// model.
 iree_status_t loom_serve_text_prefix_cache_submit(
     loom_serve_text_prefix_cache_t* cache, const loom_serve_text_chat_t* chat,
     loom_serve_text_row_t* row, iree_host_size_t count, const int32_t* tokens,
