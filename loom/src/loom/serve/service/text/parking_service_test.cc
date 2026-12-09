@@ -209,13 +209,15 @@ TEST_F(SmallCacheParkingTextServiceTest,
   }
 }
 
-// Each prompt below captures its first frontier and one near its end.
+// Each prompt below captures one frontier and each of its returns one more.
 constexpr size_t kFrontiers = 8;
 
 class FrontierParkingTextServiceTest : public ParkingTextServiceTest {
  protected:
+  // The prompts and their frontiers fit; the pool fills only after them.
   loom_serve_text_options_t ModelOptions() const override {
     auto options = ParkingTextServiceTest::ModelOptions();
+    options.pool_capacity = 96;
     options.checkpoint_capacity = kSessions + kFrontiers + 5;
     return options;
   }
@@ -226,16 +228,20 @@ class FrontierParkingTextServiceTest : public ParkingTextServiceTest {
     return options;
   }
 
-  // Sends every prompt, then returns to each with a history it shares only up
-  // to its own prompt, expecting the prompt's frontier to be reused.
-  void ExpectReturnsShareTheirFrontiers() {
-    const std::vector<std::string> prompts = {"abxabbxa", "baxabbxa",
-                                              "bbxaabxa", "xabbaxab"};
-    for (const auto& prompt : prompts) {
+  const std::vector<std::string> prompts_ = {"abxabbxa", "baxabbxa", "bbxaabxa",
+                                             "xabbaxab"};
+
+  void SendPrompts() {
+    for (const auto& prompt : prompts_) {
       EXPECT_EQ(Content(Read(Send(Request(Message("user", prompt), 2)))),
                 Oracle::Complete(prompt, 2));
     }
-    for (const auto& prompt : prompts) {
+  }
+
+  // Returns to each prompt with a history it shares only up to the prompt,
+  // expecting the prompt's frontier to be reused.
+  void ExpectReturnsShareTheirFrontiers() {
+    for (const auto& prompt : prompts_) {
       const auto response = Read(Send(Request(Message("user", prompt) + "," +
                                                   Message("assistant", "xx") +
                                                   "," + Message("user", "b"),
@@ -247,12 +253,16 @@ class FrontierParkingTextServiceTest : public ParkingTextServiceTest {
   }
 };
 
+// A row that cannot pin under pressure captures nothing, so the frontiers are
+// captured first; the pressure that follows parks the oldest idle state,
+// frontiers included.
 TEST_F(FrontierParkingTextServiceTest,
        UnderPressureIdleStateParksAndFrontiersStillServeTheirReturns) {
   Start();
+  SendPrompts();
   FillPool();
+  ASSERT_GT(ParkedBytes(), 0u);
   ExpectReturnsShareTheirFrontiers();
-  EXPECT_GT(ParkedBytes(), 0u);
 }
 
 // The pool and the detached cache hold every history and frontier, so nothing
@@ -279,6 +289,7 @@ class RoomyFrontierParkingTextServiceTest
 TEST_F(RoomyFrontierParkingTextServiceTest,
        WithoutPressureNothingIsSnapshottedOrParked) {
   Start();
+  SendPrompts();
   ExpectReturnsShareTheirFrontiers();
   EXPECT_EQ(ParkedCount(), 0u);
   EXPECT_EQ(ParkedBytes(), 0u);
