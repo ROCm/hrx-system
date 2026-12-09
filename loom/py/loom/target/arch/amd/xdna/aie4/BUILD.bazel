@@ -111,3 +111,13 @@ iree_py_test(
         "//loom/py/loom/target/arch/amd/xdna/aie:schedule",
     ],
 )
+
+iree_py_library(
+    name = "descriptors",
+    srcs = ["array_descriptors.py"],
+    visibility = ["//loom/py/loom/gen/target/arch/amd/xdna:__subpackages__"],
+    deps = [
+        "//loom/py/loom/target:low_descriptors",
+        "//loom/py/loom/target/arch/amd/xdna:package_init",
+    ],
+)

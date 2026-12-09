@@ -1,0 +1,28 @@
+# Copyright 2026 The IREE Authors
+#
+# Licensed under the Apache License v2.0 with LLVM Exceptions.
+# See https://llvm.org/LICENSE.txt for license information.
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+load("//build_tools/bazel:python.bzl", "iree_py_binary")
+
+package(
+    default_visibility = ["//visibility:private"],
+    licenses = ["notice"],
+)
+
+iree_py_binary(
+    name = "tables",
+    srcs = [
+        "__init__.py",
+        "tables.py",
+    ],
+    main = "tables.py",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//loom/py/loom/gen/support",
+        "//loom/py/loom/gen/target/arch/amd/xdna:package",
+        "//loom/py/loom/gen/target/low:low_descriptors",
+        "//loom/py/loom/target/arch/amd/xdna/aie4:descriptors",
+    ],
+)

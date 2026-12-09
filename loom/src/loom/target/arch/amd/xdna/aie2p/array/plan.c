@@ -18,13 +18,13 @@
 #include "loom/ir/module.h"
 #include "loom/ops/low/ops.h"
 #include "loom/ops/op_defs.h"
-#include "loom/target/arch/amd/xdna/aie2p/array/abi_layout.h"
 #include "loom/target/arch/amd/xdna/aie2p/array/binding.h"
 #include "loom/target/arch/amd/xdna/aie2p/array/channel_resources.h"
 #include "loom/target/arch/amd/xdna/aie2p/array/local_memory.h"
 #include "loom/target/arch/amd/xdna/aie2p/array/resident_plan.h"
 #include "loom/target/arch/amd/xdna/aie2p/array/topology.h"
 #include "loom/target/arch/amd/xdna/aie2p/descriptors/array_descriptors.h"
+#include "loom/target/arch/amd/xdna/array/abi_layout.h"
 #include "loom/target/arch/amd/xdna/array/route.h"
 #include "loom/target/arch/amd/xdna/error_catalog.h"
 #include "loom/util/fact_table.h"
@@ -364,7 +364,7 @@ static void loom_aie2p_array_extract_binding(
     builder->plan->binding_slot_count = iree_max(
         builder->plan->binding_slot_count,
         (uint32_t)iree_min(required_slot_count,
-                           (uint64_t)LOOM_AIE2P_ARRAY_MAX_BINDING_SLOT_COUNT));
+                           (uint64_t)LOOM_XDNA_ARRAY_MAX_BINDING_SLOT_COUNT));
   }
   loom_aie2p_array_define_entity(builder, binding->value_id,
                                  LOOM_AIE2P_ARRAY_ENTITY_BINDING,
@@ -2429,8 +2429,8 @@ iree_status_t loom_aie2p_array_plan_build(
       .family = loom_xdna_npu2_array_family(),
       .program_sources = program_sources,
   };
-  const loom_aie2p_array_abi_layout_t abi_layout =
-      loom_aie2p_array_abi_layout_from_verified(function_op);
+  const loom_xdna_array_abi_layout_t abi_layout =
+      loom_xdna_array_abi_layout_from_verified(function_op);
   plan.binding_slot_count = abi_layout.binding_slot_count;
   loom_aie2p_array_plan_builder_t builder = {
       .module = module,

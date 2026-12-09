@@ -35,7 +35,7 @@
 #define LOOM_CONFIG_COMPILER_HAVE_ANY_EMITTER                           \
   (LOOM_CONFIG_COMPILER_HAVE_X86 || LOOM_CONFIG_COMPILER_HAVE_AMDGPU || \
    LOOM_CONFIG_COMPILER_HAVE_SPIRV || LOOM_CONFIG_COMPILER_HAVE_VM ||   \
-   LOOM_CONFIG_COMPILER_HAVE_WASM || LOOM_CONFIG_COMPILER_HAVE_AIE2P)
+   LOOM_CONFIG_COMPILER_HAVE_WASM || LOOM_CONFIG_COMPILER_HAVE_XDNA)
 
 #if LOOM_CONFIG_COMPILER_HAVE_X86
 #include "loom/target/emit/native/x86/elf_compiler_provider.h"
@@ -76,6 +76,9 @@ static const loom_target_provider_t* const kConfiguredEmitterProviders[] = {
 #if LOOM_CONFIG_COMPILER_HAVE_AIE2P
     &loom_aie2p_xdna_artifact_provider,
 #endif  // LOOM_CONFIG_COMPILER_HAVE_AIE2P
+#if LOOM_CONFIG_COMPILER_HAVE_AIE4
+    &loom_aie4_xdna_artifact_provider,
+#endif  // LOOM_CONFIG_COMPILER_HAVE_AIE4
 };
 #endif  // LOOM_CONFIG_COMPILER_HAVE_ANY_EMITTER
 

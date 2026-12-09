@@ -134,6 +134,11 @@ iree_status_t loom_xdna_array_route_builder_initialize(
     iree_arena_allocator_t* arena,
     loom_xdna_array_route_builder_t* out_builder);
 
+// Starts a disjoint set of circuits after all of the old circuits have
+// drained. Existing trees and sharing handles must be discarded.
+void loom_xdna_array_route_builder_reset(
+    loom_xdna_array_route_builder_t* builder);
+
 // Copies selected routes, occupied lanes, sender prefixes, and sharing domains
 // into an independent owner. Source and sharing handles retain their indexed
 // identities in the copy. No route selection or source traversal is repeated;

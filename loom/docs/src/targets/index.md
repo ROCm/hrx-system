@@ -82,6 +82,7 @@ Linux or Windows, selected with `--device=xdna`.
 | Target family | Compilation | Execution | Kernels | Pipelines | Correctness | Performance |
 | --- | --- | --- | --- | --- | --- | --- |
 | **XDNA 2 / AIE2P**<br>Strix, Strix Halo, Krackan | XDNA ELF | Native | Array entries | Partial | Focused | Baseline |
+| **AIE4** | XDNA ELF | Linux kernel queue | Controller entries | Finite DMA | Focused | — |
 
 </div>
 
@@ -100,7 +101,21 @@ Use an exact deployment profile after the `amd.xdna.aie2p:` family prefix:
 | Strix Halo / NPU5 | `amd.xdna.strix_halo.17f0_11` |
 | Krackan / NPU6 | `amd.xdna.krackan.17f0_20` |
 
-These profiles describe XDNA 2 devices. First-generation XDNA is not covered.
+On AIE4, the deployment target describes the assigned partition. The HAL
+selects it for the JIT when it opens the device. For offline compilation,
+match the number of columns to the context that will load the image.
+
+| Context | Compiler target | HAL device |
+| --- | --- | --- |
+| One column | `amd.xdna.aie4:1x6` | `xdna://0?columns=1` |
+| Two columns | `amd.xdna.aie4:2x6` | `xdna://0?columns=2` |
+| Three columns | `amd.xdna.aie4:3x6` | `xdna://0?columns=3` |
+
+An AIE4 controller-v1 entry can move dense, word-aligned slices of invocation
+buffers through FIFOs in tile SRAM. The compiler selects stream routes, emits
+both endpoints of each transfer, and waits for them to drain before reusing
+their resources. The ELF records each address to relocate from the caller's
+bindings. The same executable can run repeatedly with new buffers.
 
 ## x86 CPUs
 

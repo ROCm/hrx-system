@@ -18,6 +18,9 @@ extern "C" {
 // Canonical XDNA ELF emission for AIE2P target environments.
 extern const loom_target_provider_t loom_aie2p_xdna_artifact_provider;
 
+// Canonical XDNA ELF emission for AIE4 target environments.
+extern const loom_target_provider_t loom_aie4_xdna_artifact_provider;
+
 // Target identities and ELF providers compiled into the XDNA backend.
 extern const loom_target_provider_set_t loom_xdna_compiler_provider_set;
 

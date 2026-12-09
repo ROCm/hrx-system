@@ -6,7 +6,9 @@
 
 #include "loom/target/emit/native/xdna/elf_compiler_provider.h"
 
+#include "loom/target/arch/amd/xdna/array/artifact.h"
 #if LOOM_XDNA_HAVE_AIE4
+#include "loom/target/arch/amd/xdna/aie4/artifact.h"
 #include "loom/target/arch/amd/xdna/aie4/profile.h"
 #include "loom/target/arch/amd/xdna/aie4/provider.h"
 #endif  // LOOM_XDNA_HAVE_AIE4
@@ -15,22 +17,47 @@
 #include "loom/target/arch/amd/xdna/aie2p/facts.h"
 #include "loom/target/arch/amd/xdna/aie2p/profile.h"
 #include "loom/target/arch/amd/xdna/aie2p/provider.h"
+#endif  // LOOM_XDNA_HAVE_AIE2P
 
-static const loom_target_emitter_t* const kAie2pXdnaArtifactEmitters[] = {
-    &loom_aie2p_xdna_artifact_emitter,
+static iree_status_t loom_xdna_emit(const loom_target_emit_request_t* request,
+                                    bool* out_emitted,
+                                    loom_target_emit_artifact_t* out_artifact) {
+  static const loom_xdna_artifact_backend_t* const kBackends[] = {
+#if LOOM_XDNA_HAVE_AIE2P
+      &loom_aie2p_artifact_backend,
+#endif  // LOOM_XDNA_HAVE_AIE2P
+#if LOOM_XDNA_HAVE_AIE4
+      &loom_aie4_artifact_backend,
+#endif  // LOOM_XDNA_HAVE_AIE4
+  };
+  return loom_xdna_emit_artifact(request, kBackends, IREE_ARRAYSIZE(kBackends),
+                                 out_emitted, out_artifact);
+}
+
+static const loom_target_emitter_t kEmitter = {
+    .name = IREE_SVL("xdna"),
+    .public_artifact_format = IREE_SVL("xdna"),
+    .default_identifier = IREE_SVL("module.xdna"),
+    .target_artifact_format = LOOM_TARGET_ARTIFACT_FORMAT_ELF,
+    .emit = loom_xdna_emit,
 };
+static const loom_target_emitter_t* const kEmitters[] = {&kEmitter};
 
+#if LOOM_XDNA_HAVE_AIE2P
 const loom_target_provider_t loom_aie2p_xdna_artifact_provider = {
-    .emitter_list =
-        {
-            .values = kAie2pXdnaArtifactEmitters,
-            .count = IREE_ARRAYSIZE(kAie2pXdnaArtifactEmitters),
-        },
-    .canonical_kernel_emitter = &loom_aie2p_xdna_artifact_emitter,
+    .emitter_list = {.values = kEmitters, .count = IREE_ARRAYSIZE(kEmitters)},
+    .canonical_kernel_emitter = &kEmitter,
     .canonical_kernel_fact_type = &loom_aie2p_target_fact_type,
 };
-
 #endif  // LOOM_XDNA_HAVE_AIE2P
+
+#if LOOM_XDNA_HAVE_AIE4
+const loom_target_provider_t loom_aie4_xdna_artifact_provider = {
+    .emitter_list = {.values = kEmitters, .count = IREE_ARRAYSIZE(kEmitters)},
+    .canonical_kernel_emitter = &kEmitter,
+    .canonical_kernel_fact_type = &loom_aie4_target_fact_type,
+};
+#endif  // LOOM_XDNA_HAVE_AIE4
 
 static const loom_target_provider_t* const kXdnaCompilerProviders[] = {
 #if LOOM_XDNA_HAVE_AIE2P
@@ -39,6 +66,7 @@ static const loom_target_provider_t* const kXdnaCompilerProviders[] = {
 #endif  // LOOM_XDNA_HAVE_AIE2P
 #if LOOM_XDNA_HAVE_AIE4
     &loom_aie4_target_provider,
+    &loom_aie4_xdna_artifact_provider,
 #endif  // LOOM_XDNA_HAVE_AIE4
 };
 

@@ -101,6 +101,21 @@ iree_status_t loom_xdna_array_route_builder_initialize(
   return iree_ok_status();
 }
 
+void loom_xdna_array_route_builder_reset(
+    loom_xdna_array_route_builder_t* builder) {
+  if (builder->route_count) {
+    const iree_host_size_t count =
+        loom_xdna_array_physical_tile_count(builder->family);
+    memset(builder->tile_route_counts, 0,
+           count * sizeof(*builder->tile_route_counts));
+    memset(builder->link_channels.northbound, 0,
+           count * LOOM_XDNA_ARRAY_ROUTE_DIRECTION_COUNT * sizeof(uint32_t));
+  }
+  builder->route_count = 0;
+  builder->prefixes.node_count = 0;
+  builder->domain_count = 0;
+}
+
 static iree_status_t loom_xdna_array_route_domain_create(
     loom_xdna_array_route_builder_t* builder, iree_host_size_t* out_domain) {
   IREE_RETURN_IF_ERROR(iree_arena_grow_array(
