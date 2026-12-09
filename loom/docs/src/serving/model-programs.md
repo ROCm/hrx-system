@@ -577,6 +577,12 @@ needed for its own prompt, sampling, and output representation.
 `render_tool` must preserve the call data when formatting the next turn, and
 `complete_text` can authorize retained state reuse only when its canonical
 bytes match the generated history.
+Opacity begins after `parse_tools` returns a record. It does not require a
+source parser to accept every malformed spelling, nor can the host turn a
+source parse failure into a record. A source that returns malformed argument
+JSON must also represent those exact bytes through `render_tool` and its
+checkpoint policy; strict parsing or canonicalization at either boundary means
+that spelling is not a lossless source contract.
 `truncated` is one when generation reaches its token limit without EOS, and zero
 after EOS. A truncated response can retain complete calls while omitting an
 unfinished final call; its finish reason remains `length`, not `tool_calls`.
@@ -603,8 +609,10 @@ on each side of a parameter is removed; other string whitespace, JSON-looking
 text, and XML entities remain literal. With `truncated=1`, an unfinished grammar
 prefix at the end is omitted, and preceding complete calls are retained. No
 closing syntax or argument data is invented. Malformed framing still fails the
-complete call list without publishing a prefix; with `truncated=0`, unfinished
-framing fails too. Missing required arguments, unknown names,
+complete call list without publishing a prefix. Its diagnostic names the
+expected marker and source-owned ordinal/offset without echoing generated
+bytes. With `truncated=0`, unfinished framing fails too. Missing required
+arguments, unknown names,
 and schema-invalid values are representable calls for the harness to handle.
 Other grammars can return argument strings directly, including malformed JSON,
 provided their source history formatter can retain those strings faithfully.

@@ -309,6 +309,12 @@ ring capacity. `partial:true` means this is not a complete view from the start.
 A `gap` gives the skipped absolute position interval when publication has
 overwritten unread history.
 
+Generated tool-call completion keeps its client error separate from the shared
+text telemetry record. The client can receive the source-authored failure with
+the host-owned stage and available coordinate. `/logz` retains only that
+content-free stage, response-suffix start, or call ordinal; it does not copy the
+source message, generated response bytes, tool names, or arguments.
+
 The last `cursor` record's `value` is an opaque resume token. Pass it unchanged
 as `X-Loom-Cursor` on the next poll. Each reader owns its cursor independently;
 polling does not consume or clear records for another reader. A malformed or
