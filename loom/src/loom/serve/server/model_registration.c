@@ -9,6 +9,7 @@
 #include "loom/runtime/storage/memory.h"
 #include "loom/runtime/wake.h"
 #include "loom/serve/service/finite/http.h"
+#include "loom/serve/service/image/http.h"
 #include "loom/serve/service/image/model.h"
 #include "loom/serve/service/image/service.h"
 #include "loom/serve/service/recognition/http.h"
@@ -192,7 +193,7 @@ static iree_status_t loom_serve_image_registration_prepare(
         &registration->service);
   }
   if (iree_status_is_ok(status)) {
-    *out_service = loom_serve_image_service_interface(registration->service);
+    *out_service = loom_serve_image_http_interface(registration->service);
   }
   return status;
 }

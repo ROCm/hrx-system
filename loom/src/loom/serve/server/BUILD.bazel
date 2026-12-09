@@ -443,6 +443,7 @@ loom_cc_library(
         "//loom/src/loom/runtime/storage:memory",
         "//loom/src/loom/serve/service",
         "//loom/src/loom/serve/service/finite:http",
+        "//loom/src/loom/serve/service/image:http",
         "//loom/src/loom/serve/service/image:model",
         "//loom/src/loom/serve/service/image:service",
         "//loom/src/loom/serve/service/recognition:http",

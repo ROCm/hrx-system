@@ -57,7 +57,7 @@ loom_cc_fuzz(
     ],
     data = REQUEST_SCHEMA_FUZZ_SEEDS,
     deps = [
-        "//loom/src/loom/serve/service/image:request",
+        "//loom/src/loom/serve/service/image:http",
         "//loom/src/loom/serve/service/recognition:http",
         "//loom/src/loom/serve/service/speech:request",
         "//loom/src/loom/serve/service/speech:voice",

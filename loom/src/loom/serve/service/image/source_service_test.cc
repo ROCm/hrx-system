@@ -35,8 +35,10 @@
 #include "loom/runtime/telemetry/stream.h"
 #include "loom/runtime/testing/application.h"
 #include "loom/runtime/testing/stalled_stderr.h"
+#include "loom/runtime/testing/worker_gate.h"
 #include "loom/serve/server/model_registration.h"
 #include "loom/serve/server/router.h"
+#include "loom/serve/service/image/http.h"
 #include "loom/serve/service/image/model.h"
 #include "loom/serve/service/image/output.h"
 #include "loom/serve/service/image/service.h"
@@ -54,9 +56,13 @@ struct ImageRequest {
 
   iree_status_t Initialize(iree_string_view_t body, uint32_t width,
                            uint32_t height) {
-    return loom_serve_image_request_initialize(body, IREE_SV("fixture-image"),
-                                               width, height,
-                                               iree_allocator_system(), &value);
+    const loom_serve_image_request_options_t options = {
+        .model = IREE_SV("fixture-image"),
+        .width = width,
+        .height = height,
+        .host_allocator = iree_allocator_system(),
+    };
+    return loom_serve_image_http_parse(body, &options, &value);
   }
 
   // Decoded input remains live until source cohort capture has finished.
@@ -89,6 +95,9 @@ class SourceImageServiceTest : public ::testing::TestWithParam<uint32_t> {
     const std::string source = source_path;
     directory_ = source.substr(0, source.find_last_of('/'));
     auto options = loom_serve_http_server_options_default();
+    // Six-way geometry coverage requires six slots. The seventh makes delivery
+    // retirement observable while four accepted image claims remain live.
+    options.connection_capacity = 7;
     IREE_ASSERT_OK(
         loom_serve_http_server_allocate(loom_runtime_host_proactor_pool(host_),
                                         &options, host_allocator_, &server_));
@@ -160,7 +169,7 @@ class SourceImageServiceTest : public ::testing::TestWithParam<uint32_t> {
       iree_status_t status = loom_serve_image_service_allocate(
           host_, generator, &options, nullptr, host_allocator_, &service);
       if (iree_status_is_ok(status)) {
-        const auto interface = loom_serve_image_service_interface(service);
+        const auto interface = loom_serve_image_http_interface(service);
         loom_serve_registry_t* registry = nullptr;
         status = loom_serve_registry_allocate(1, &interface, 0, {},
                                               host_allocator_, &registry);
@@ -222,7 +231,8 @@ class SourceImageServiceTest : public ::testing::TestWithParam<uint32_t> {
           loom_runtime_host_executor(host_), server_, registry,
           {
               .request_quota = 16,
-              .holding_capacity = 8,
+              .holding_capacity =
+                  loom_serve_http_server_connection_capacity(server_) - 1,
               .resources = {.device_group = group_},
           },
           host_allocator_);
@@ -413,7 +423,7 @@ class SourceImageServiceTest : public ::testing::TestWithParam<uint32_t> {
           host_, loom_serve_image_model_generator(model_), &options, nullptr,
           host_allocator_, &value));
       service.reset(value);
-      interface = loom_serve_image_service_interface(value);
+      interface = loom_serve_image_http_interface(value);
       Observe(interface);
     };
     ASSERT_NO_FATAL_FAILURE(create_service());
@@ -501,7 +511,7 @@ class SourceImageServiceTest : public ::testing::TestWithParam<uint32_t> {
     IREE_ASSERT_OK(loom_serve_image_service_allocate(
         host_, loom_serve_image_model_generator(model_), &options, nullptr,
         host_allocator_, &value));
-    const auto interface = loom_serve_image_service_interface(value);
+    const auto interface = loom_serve_image_http_interface(value);
     auto* notification = loom_serve_http_server_notification(server_);
     Observe(interface);
 
@@ -547,12 +557,59 @@ class SourceImageServiceTest : public ::testing::TestWithParam<uint32_t> {
     loom_serve_http_connection_t* overflow_connection = nullptr;
     ASSERT_NO_FATAL_FAILURE(accept(overflow.get(), &overflow_connection));
     EXPECT_EQ(Read(overflow.release()).find("HTTP/1.1 503"), 0u);
+    std::unique_ptr<loom_runtime::testing::WorkerGate> preparation_gate;
+    if (reset_phase && std::strcmp(reset_phase, "preparing") == 0) {
+      preparation_gate = std::make_unique<loom_runtime::testing::WorkerGate>(
+          loom_runtime_host_executor(host_));
+      ASSERT_NO_FATAL_FAILURE(AdvanceUntil(interface, [&] {
+        return std::string(interface.snapshot(interface.runtime.self).phase) ==
+               "preparing";
+      }));
+      const linger reset = {1, 0};
+      ASSERT_EQ(setsockopt(clients[0].get(), SOL_SOCKET, SO_LINGER, &reset,
+                           sizeof(reset)),
+                0);
+      ASSERT_EQ(close(clients[0].release()), 0);
+      iree_notification_await(
+          notification,
+          [](void* self) {
+            return loom_serve_http_connection_failed(
+                static_cast<loom_serve_http_connection_t*>(self));
+          },
+          connections[0], iree_infinite_timeout());
+      bool progress = false;
+      IREE_ASSERT_OK(interface.runtime.vtable->advance(interface.runtime.self,
+                                                       0, &progress));
+      EXPECT_TRUE(progress);
+      EXPECT_EQ(interface.snapshot(interface.runtime.self).active_requests, 4u);
+      EXPECT_EQ(interface.telemetry.counters->cancelled, 0u);
+
+      // Three surviving original claims plus four new claimed requests exactly
+      // fill the transport. The fourth successor cannot publish unless the
+      // dead delivery receipt retired while the preparation process is still
+      // queued behind the worker gate.
+      std::array<loom_serve::testing::HttpClient, 4> successors;
+      std::array<loom_serve_http_connection_t*, 4> successor_connections = {};
+      for (size_t i = 0; i < successors.size(); ++i) {
+        *successors[i].put() = Send("GET", "/healthz");
+        const loom_serve_http_request_t* successor_request = nullptr;
+        IREE_ASSERT_OK(http_.TakeRequest(successors[i].get(),
+                                         &successor_connections[i],
+                                         &successor_request));
+      }
+      for (auto* successor : successor_connections) {
+        loom_serve_http_connection_abort(successor);
+      }
+      preparation_gate.reset();
+    }
     ASSERT_NO_FATAL_FAILURE(AdvanceUntil(interface, [&] {
       return std::string(interface.snapshot(interface.runtime.self).phase) ==
              "generating";
     }));
     const auto snapshot = interface.snapshot(interface.runtime.self);
-    EXPECT_EQ(snapshot.active_requests, 2u);
+    EXPECT_EQ(
+        snapshot.active_requests,
+        reset_phase && std::strcmp(reset_phase, "preparing") == 0 ? 1u : 2u);
     EXPECT_EQ(snapshot.queued_requests, 1u);
     EXPECT_EQ(interface.telemetry.counters->rejected, 2u);
     EXPECT_EQ(Read(clients[3].release()).find("HTTP/1.1 400"), 0u);
@@ -561,14 +618,20 @@ class SourceImageServiceTest : public ::testing::TestWithParam<uint32_t> {
     loom_service_request_snapshot_t request;
     ASSERT_TRUE(
         interface.inspection.request_at(interface.runtime.self, 0, &request));
-    EXPECT_EQ(request.id, 2u);
+    EXPECT_EQ(
+        request.id,
+        reset_phase && std::strcmp(reset_phase, "preparing") == 0 ? 3u : 2u);
     ASSERT_TRUE(
         interface.inspection.request_at(interface.runtime.self, 1, &request));
-    EXPECT_EQ(request.id, 1u);
-    ASSERT_TRUE(
-        interface.inspection.request_at(interface.runtime.self, 2, &request));
-    EXPECT_EQ(request.id, 3u);
-    if (reset_phase) {
+    EXPECT_EQ(
+        request.id,
+        reset_phase && std::strcmp(reset_phase, "preparing") == 0 ? 2u : 1u);
+    if (!reset_phase || std::strcmp(reset_phase, "preparing") != 0) {
+      ASSERT_TRUE(
+          interface.inspection.request_at(interface.runtime.self, 2, &request));
+      EXPECT_EQ(request.id, 3u);
+    }
+    if (reset_phase && std::strcmp(reset_phase, "preparing") != 0) {
       ASSERT_NO_FATAL_FAILURE(AdvanceUntil(interface, [&] {
         return std::string(interface.snapshot(interface.runtime.self).phase) ==
                reset_phase;
@@ -603,7 +666,9 @@ class SourceImageServiceTest : public ::testing::TestWithParam<uint32_t> {
         compatible_response.find(
             "\"b64_json\":\"" + EncodedPixels(3, 1, 5, 7, -0.5f, 0.75f) + "\""),
         std::string::npos);
-    EXPECT_EQ(Number(compatible_response, "batch_size", "timings"), 2u);
+    EXPECT_EQ(
+        Number(compatible_response, "batch_size", "timings"),
+        reset_phase && std::strcmp(reset_phase, "preparing") == 0 ? 1u : 2u);
     const std::string independent_response = Read(clients[1].release());
     EXPECT_NE(independent_response.find("\"b64_json\":\"" +
                                         EncodedPixels(2, 2, 6, 6) + "\""),
@@ -631,7 +696,11 @@ class SourceImageServiceTest : public ::testing::TestWithParam<uint32_t> {
     service.reset();
     IREE_ASSERT_OK(loom_serve_image_model_free(model_));
     model_ = nullptr;
-    ASSERT_EQ(prepared_records.size(), 3u);
+    // The disconnected slot retires after the gated CPU loan, before source
+    // batch capture. Only the two surviving jobs publish prepared events.
+    ASSERT_EQ(
+        prepared_records.size(),
+        reset_phase && std::strcmp(reset_phase, "preparing") == 0 ? 2u : 3u);
     for (const auto& record : prepared_records) {
       loom_service_image_prepared_t expected;
       std::memcpy(&expected, record.data.words, sizeof(expected));
@@ -946,7 +1015,7 @@ TEST_P(SourceImageServiceTest, SelectionWaitsForWholeImageAndEncoderRelease) {
   std::unique_ptr<loom_serve_image_service_t,
                   decltype(&loom_serve_image_service_free)>
       service(value, loom_serve_image_service_free);
-  const auto interface = loom_serve_image_service_interface(value);
+  const auto interface = loom_serve_image_http_interface(value);
   Observe(interface);
 
   loom_serve::testing::ModelDocument document;
@@ -1648,6 +1717,11 @@ TEST_P(SourceImageServiceTest, CompatibleCohortPreservesHttpOutputs) {
 
 TEST_P(SourceImageServiceTest, CohortPeerResetPreservesSurvivingHttpOutput) {
   CheckHttpCohort("generating");
+}
+
+TEST_P(SourceImageServiceTest,
+       CohortPeerResetDuringPreparationPreservesNextOutput) {
+  CheckHttpCohort("preparing");
 }
 
 TEST_P(SourceImageServiceTest,
