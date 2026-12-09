@@ -15,15 +15,49 @@ from loom.target.arch.amd.xdna.aie.encoding import (
     encode_bundle,
     validate_encoding_table,
 )
+from loom.target.arch.amd.xdna.aie.machine import MachineOperandKind, encode_immediate
 from loom.target.arch.amd.xdna.aie4.core_encoding_data import (
     CORE_ENCODING_TABLE,
     MAX_PACKET_BYTES,
     SLOT_BIT_COUNTS,
 )
+from loom.target.arch.amd.xdna.aie4.core_machine_data import (
+    CORE_MACHINE_TABLE,
+    CORE_REGISTER_ENCODINGS,
+)
+
+_FORMS = {form.name: form for form in CORE_MACHINE_TABLE.forms}
+_ENCODINGS = {row.name: row for row in CORE_ENCODING_TABLE.instructions}
+_REGISTERS = {
+    register.name: i for i, register in enumerate(CORE_MACHINE_TABLE.physical_registers)
+}
+_IMMEDIATES = {row.name: row for row in CORE_MACHINE_TABLE.immediates}
+_CANDIDATES = {row.name: row.candidates for row in CORE_MACHINE_TABLE.register_classes}
 
 
-def _op(name: str, **fields: int) -> InstructionInstance:
-    return InstructionInstance(name, tuple(fields.items()))
+def _op(name: str, **fields: str | int) -> InstructionInstance:
+    form = _FORMS[name]
+    operands = {row.name: row for row in (*form.outputs, *form.inputs)}
+    values = []
+    for field in _ENCODINGS[name].fields:
+        operand = operands[field.name]
+        value = fields.pop(field.name)
+        if operand.kind == MachineOperandKind.IMMEDIATE:
+            assert isinstance(value, int)
+            encoded = encode_immediate(_IMMEDIATES[operand.type_name], value)
+        else:
+            assert isinstance(value, str)
+            index = _REGISTERS[value]
+            if operand.kind == MachineOperandKind.REGISTER_ADAPTER:
+                owner = CORE_REGISTER_ENCODINGS.adapter_map_ids[operand.type_name]
+                index += CORE_REGISTER_ENCODINGS.bases[owner]
+                assert CORE_REGISTER_ENCODINGS.owners[index] == owner
+            else:
+                assert value in _CANDIDATES[operand.type_name]
+            encoded = CORE_REGISTER_ENCODINGS.values[index]
+        values.append((field.name, encoded & field.value_mask))
+    assert not fields
+    return InstructionInstance(name, tuple(values))
 
 
 def _packet(name: str, *instructions: InstructionInstance) -> bytes:
@@ -86,12 +120,18 @@ def test_full_panel_activation_overlaps_last_load_and_multiply(
         "I256_NOP_LDA_LDB_ST_ALU_MV_VEC1_VEC2",
         _op("NOP"),
         _op("NOPA"),
-        _op("VLDB_dmy_ldb_zz_idx_int_idx_mI_idx_pm_E5", dst=3, ptr=1, dj=0),
+        _op("VLDB_dmy_ldb_zz_idx_int_idx_mI_idx_pm_E5", dst="idx3", ptr="p1", dj="dj0"),
         _op("NOPS"),
         _op("NOPX"),
         _op(transfer),
         _op("NOPV"),
-        _op("MMAC_i_mmac_i_X_Z_mDM_imm", acc_dst=0, acc_src=0, src1=2, c=0),
+        _op(
+            "MMAC_i_mmac_i_X_Z_mDM_imm",
+            acc_dst="dma0",
+            acc_src="dma0",
+            src1="x2",
+            c="r8",
+        ),
     ) == bytes.fromhex(expected)
 
 
@@ -100,13 +140,14 @@ def test_matrix_worker_uses_high_bank_registers() -> None:
     # right and left operands through p6 into x14, then store the low and
     # high halves of dmb31. The return delay slots restore r12.
     nop = _packet("I16_NOP", _op("NOP"))
-    load = _op("VLDB_dmx_ldb_x_idx_imm", dst=14, ptr=6, imm=0)
+    load = _op("VLDB_dmx_ldb_x_idx_imm", dst="x14", ptr="p6", imm=0)
     move = "MOV_alu_mv_mv_mv_scl"
     store = "VST_dmy_sts_cm_st_idx_imm_mCM_imm"
     transfer = next(i for i in CORE_ENCODING_TABLE.instructions if i.name == "RET")
+    local_base = -0x20000
     code = b"".join(
         (
-            _packet("I64_LNG", _op("MOVXM_lng_cg", dst=102, i=0xFFFE1100)),
+            _packet("I64_LNG", _op("MOVXM_lng_cg", dst="p6", i=local_base + 0x1100)),
             _packet(
                 "I160_LDA_LDB_ST_LNG_VEC1_VEC2",
                 _op("NOPA"),
@@ -116,33 +157,41 @@ def test_matrix_worker_uses_high_bank_registers() -> None:
                 _op("NOPV"),
                 _op("NOPV2"),
             ),
-            _packet("I64_LNG", _op("MOVXM_lng_cg", dst=102, i=0xFFFE1000)),
+            _packet("I64_LNG", _op("MOVXM_lng_cg", dst="p6", i=local_base + 0x1000)),
             _packet("I32_MV", _op("VMOV_alu_mv_mv_swapm_mv_z")),
             _packet("I32_LDB", load),
             nop,
-            _packet("I32_MV", _op("VMOV_8x8_mv_exp_x2iz", src=14)),
+            _packet("I32_MV", _op("VMOV_8x8_mv_exp_x2iz", src="x14")),
             nop,
             _packet(
-                "I64_LDA_MV", _op("MOVA", dst=48, i=0x309), _op(move, dst=17, src=49)
+                "I64_LDA_MV",
+                _op("MOVA", dst="r12", i=0x309),
+                _op(move, dst="r4", src="r12"),
             ),
             _packet(
                 "I32_VEC2",
-                _op("MMAC_i_mmac_i_X_Z_mDM_imm", acc_dst=63, acc_src=63, src1=14, c=4),
+                _op(
+                    "MMAC_i_mmac_i_X_Z_mDM_imm",
+                    acc_dst="dmb31",
+                    acc_src="dmb31",
+                    src1="x14",
+                    c="r12",
+                ),
             ),
             nop * 2,
-            _packet("I64_LNG", _op("MOVXM_lng_cg", dst=102, i=0xFFFE1200)),
+            _packet("I64_LNG", _op("MOVXM_lng_cg", dst="p6", i=local_base + 0x1200)),
             _packet(
                 "I80_ST_LNG",
-                _op(store, src=125, ptr=6, imm=0),
-                _op("MOVXM_lng_cg", dst=118, i=0xFFFE1280),
+                _op(store, src="cmbl31", ptr="p6", imm=0),
+                _op("MOVXM_lng_cg", dst="p7", i=local_base + 0x1280),
             ),
-            _packet("I32_ST", _op(store, src=127, ptr=7, imm=0)),
+            _packet("I32_ST", _op(store, src="cmbh31", ptr="p7", imm=0)),
             nop * 3,
             _packet("I32_ALU", _op("DONE")),
             nop * 6,
             _packet("I32_ALU", _op(transfer.name)),
             nop * (transfer.delay_slot_count - 2),
-            _packet("I32_MV", _op(move, dst=49, src=17)),
+            _packet("I32_MV", _op(move, dst="r12", src="r4")),
             nop,
         )
     )
@@ -151,4 +200,39 @@ def test_matrix_worker_uses_high_bank_registers() -> None:
         "6016feff7cea129abce674830c007ceae2ef0c00e400cac7226a30617cc9ff9f"
         "0c000c00f40000006416fefff80180b20bff7f5c7d83bc5cff830c000c000c00"
         "bcfabf170c000c000c000c000c000c00bcfabf070c000c000c007cca47620c00"
+    )
+
+
+def test_indexed_operands_and_wide_register_encodings() -> None:
+    # LLVM-AIE BinaryOutput. x15 has the nine-bit source encoding 483.
+    assert _packet(
+        "I32_MV",
+        _op(
+            "VMOV_alu_mv_mv_mv_512_mv_512_bm_x_idx_mBM_idx_mI_idx_pm_E2",
+            dst="idx0",
+            src="x15",
+            dst_acc="bmahh",
+        ),
+    ) == bytes.fromhex("7cd4f80c")
+    assert _packet(
+        "I32_VEC2",
+        _op(
+            "MMAC_i_mmac_i_X_Z_idx_idx_mDM_idx_mI_idx_raw_E3",
+            acc_dst="idx3",
+            acc_src="idx3",
+            src1="x11",
+            c="r15",
+            acc_dst_acc="dma",
+            acc_src_acc="dmb",
+        ),
+    ) == bytes.fromhex("7c6b3dee")
+
+
+def test_overlapping_destinations_and_negative_spill_offset() -> None:
+    for dst, expected in (("xe0", "3cfa0659"), ("ye0", "3cfa1659")):
+        assert _packet(
+            "I32_LDA", _op("LDA_dms_lda_scalar_ld_idx", dst=dst, ptr="p2", dj="dj6")
+        ) == bytes.fromhex(expected)
+    assert _packet("I32_ST", _op("VST_128_spill", src="wh3", imm=-16)) == bytes.fromhex(
+        "bc649fff"
     )

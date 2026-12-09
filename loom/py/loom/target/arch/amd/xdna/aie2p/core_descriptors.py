@@ -23,7 +23,9 @@ from loom.target.arch.amd.xdna.aie.machine import (
     MachineOperand,
     MachineOperandKind,
     RegisterLayout,
+    aggregate_register_units,
     has_property,
+    storage_unit_count,
 )
 from loom.target.arch.amd.xdna.aie.schedule import (
     NO_ITINERARY,
@@ -260,24 +262,16 @@ def _operand_encoding_machine_class(
 
 @cache
 def _storage_unit_count(source: str, target: str) -> int:
-    source_bits = _MACHINE_CLASSES[source].layout.register_size_bits
-    target_bits = _MACHINE_CLASSES[target].layout.register_size_bits
-    if source_bits < target_bits or source_bits % target_bits:
-        raise ValueError(
-            f"{source}: {source_bits}-bit native storage cannot use "
-            f"{target_bits}-bit Low units from {target}"
-        )
-    return source_bits // target_bits
+    return storage_unit_count(_MACHINE_CLASSES[source], _MACHINE_CLASSES[target])
 
 
 @cache
 def _is_ordered_candidate_subset(source: str, target: str) -> bool:
     source_candidates = _MACHINE_CLASSES[source].candidates
     target_candidates = _MACHINE_CLASSES[target].candidates
+    candidate_set = set(target_candidates)
     selected_candidates = tuple(
-        candidate
-        for candidate in source_candidates
-        if candidate in set(target_candidates)
+        candidate for candidate in source_candidates if candidate in candidate_set
     )
     return selected_candidates == target_candidates
 
@@ -288,63 +282,12 @@ def _aggregate_register_units(
     target_class_name: str,
     register_name: str,
 ) -> tuple[str, ...]:
-    unit_count = _storage_unit_count(source_class_name, target_class_name)
-    target_candidates = set(_MACHINE_CLASSES[target_class_name].candidates)
-
-    def collect_units(name: str) -> tuple[str, ...]:
-        if name in target_candidates:
-            return (name,)
-        register = _MACHINE_REGISTERS[name]
-        if not register.subregisters:
-            raise ValueError(
-                f"{register_name}: {name} cannot be decomposed into storage "
-                f"class {target_class_name}"
-            )
-        units = tuple(
-            unit
-            for subregister_name in register.subregisters
-            for unit in collect_units(subregister_name)
-        )
-        covered_atomic_units = tuple(
-            sorted(
-                atomic_unit
-                for unit_name in units
-                for atomic_unit in _MACHINE_REGISTERS[unit_name].atomic_units
-            )
-        )
-        if covered_atomic_units != register.atomic_units:
-            raise ValueError(
-                f"{register_name}: recursive subregisters do not exactly cover "
-                f"{name} atomic storage"
-            )
-        return units
-
-    units = collect_units(register_name)
-    if len(units) != unit_count:
-        raise ValueError(
-            f"{register_name}: expected {unit_count} named subregister units for "
-            f"{source_class_name} as {target_class_name}, found "
-            f"{len(units)}"
-        )
-    if len(units) != len(set(units)) or not set(units) <= target_candidates:
-        raise ValueError(
-            f"{register_name}: subregisters {units} are outside "
-            f"storage class {target_class_name}"
-        )
-    register = _MACHINE_REGISTERS[register_name]
-    covered_units = tuple(
-        sorted(
-            atomic_unit
-            for unit_name in units
-            for atomic_unit in _MACHINE_REGISTERS[unit_name].atomic_units
-        )
+    return aggregate_register_units(
+        _MACHINE_REGISTERS,
+        _MACHINE_CLASSES[source_class_name],
+        _MACHINE_CLASSES[target_class_name],
+        register_name,
     )
-    if covered_units != register.atomic_units:
-        raise ValueError(
-            f"{register_name}: named subregisters do not exactly cover aggregate "
-            "atomic storage"
-        )
-    return units
 
 
 @cache

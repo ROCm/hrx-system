@@ -132,6 +132,9 @@ def emit_tables(table: MachineTable, encoding_table: EncodingTable, encodings: R
         raise ValueError("AIE2P register relation tables exceed uint16 offsets")
 
     layouts = tuple(sorted({row.layout for row in register_classes}, key=repr))
+    for layout in layouts:
+        if max(layout.register_size_bits, layout.alignment_bits, layout.spill_size_bits, layout.spill_alignment_bits) > 0xFFFF:
+            raise ValueError(f"AIE2P register layout exceeds uint16: {layout}")
     layout_ids = {layout: index for index, layout in enumerate(layouts)}
     layout_lines = [
         "    {"

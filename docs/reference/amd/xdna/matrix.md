@@ -92,6 +92,42 @@ The next multiply must read the bank after that write. The
 [core timing rules](programs.md#timing-aie4-core-instructions) also account
 for register forwarding and conflicts between accumulator banks.
 
+### Which copies replace B?
+
+The integer, floating-point, block-scaled, and sparse instructions share
+weight storage. For example, after `vmov f_zb, f_za`, an integer multiply
+reads the new weight bytes. To use the original integer panel again, restore
+it. A copy of sparsity metadata alone preserves the bytes.
+
+The [copy forms][planes] below have the same effects in the `vmov` and
+`vmovx` slots. Each copies the listed fields from their staging counterparts.
+
+| Destination spelling | Active fields replaced |
+| --- | --- |
+| `zb` | `zb` |
+| `i4_zb` | `zb`, `zsb`, `ztb` |
+| `f_zb` | `zb`, `zsb`, `nb` |
+| `mxi_zb` | `zb`, `zeb`, `zgb` |
+| `mxf_zb` | `zb`, `zsb`, `zeb`, `nb` |
+| `q_zb` | `zb`, `zqb` |
+| `qf_zb` | `zb`, `zsb`, `zqb`, `nb` |
+| `zqb` | `zqb` |
+
+## Keeping several results in an accumulator bank
+
+An AIE4 worker can address each of the 32 accumulators in bank A by name
+(`dma0` through `dma31`) or select the element at run time with `dma[i0]`.
+Bank B offers the same choices independently. These banks contain the
+**products**. Activating a panel changes the **weights** without disturbing
+the accumulators.
+
+Each [DM register][banks] holds 64 32-bit results. For example, two stores
+from `cmbl31` and `cmbh31` write the first and last 128 bytes of `dmb31`.
+The indexed versions `cmbl[i0]` and `cmbh[i0]` select those same halves
+when `i0` contains 31. A worker can update a different element and store
+element 31 later. A live value kept in `dmb31` overlaps a dynamically
+indexed write to `dmb` unless the index is known to exclude 31.
+
 ## Source and execution
 
 In Loom, [a worker that reuses two sets of weights][worker] names the
@@ -113,4 +149,6 @@ requires no host operation or change to the command's bindings.
 [copy]: https://github.com/Xilinx/llvm-aie/blob/92ac8eebf63aef08ef055b0a309cba7dbf4a8a64/clang/lib/Headers/aie4/aie4_mmac_copy.h
 [control]: https://github.com/Xilinx/llvm-aie/blob/92ac8eebf63aef08ef055b0a309cba7dbf4a8a64/clang/lib/Headers/aie4/aie4_mmac.h#L16-L26
 [copy-timing]: https://github.com/Xilinx/llvm-aie/blob/92ac8eebf63aef08ef055b0a309cba7dbf4a8a64/llvm/lib/Target/AIE/aie4/AIE4GenSchedule.td#L24496-L24514
+[planes]: https://github.com/Xilinx/llvm-aie/blob/92ac8eebf63aef08ef055b0a309cba7dbf4a8a64/llvm/lib/Target/AIE/aie4/AIE4GenInstrInfo.td#L22206-L22261
+[banks]: https://github.com/Xilinx/llvm-aie/blob/92ac8eebf63aef08ef055b0a309cba7dbf4a8a64/llvm/lib/Target/AIE/aie4/AIE4RegisterInfo.td#L482-L555
 [worker]: ../../../../loom/target/amd/xdna/test/native/matrix_panel_reuse.loom

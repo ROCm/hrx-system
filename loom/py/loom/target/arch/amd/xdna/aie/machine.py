@@ -6,12 +6,10 @@
 
 """Physical-register and machine-form schema shared by AMD AIE targets.
 
-The schema deliberately models arbitrary physical-register unit sets. A
-register class is an ordered color domain whose candidates are pairwise
-disjoint, while registers in different classes may alias through their atomic
-units. Register adapters remain distinct from register hardware encodings:
-each instruction operand can map the same physical register differently before
-the instruction field consumes its declared low bits.
+Registers alias through atomic storage units. Each allocatable class supplies
+pairwise-disjoint candidates. An encoding-only class can name overlapping
+views of the same storage. An operand adapter can encode a given physical
+register differently in each instruction field.
 """
 
 from __future__ import annotations
@@ -51,11 +49,13 @@ class PhysicalRegister:
     atomic_units: tuple[int, ...]
     subregisters: tuple[str, ...] = ()
     subregister_indices: tuple[str, ...] = ()
+    # A bank has both named parts and a view in hardware index order.
+    indexed_members: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
 class RegisterClass:
-    """One ordered, pairwise-disjoint physical-register color domain."""
+    """An ordered domain of physical registers for an operand."""
 
     name: str
     layout: RegisterLayout
@@ -64,6 +64,60 @@ class RegisterClass:
     is_allocatable: bool = True
     consider_in_pre_ra_scheduling: bool = True
     generate_pressure_set: bool = True
+
+
+def storage_unit_count(source: RegisterClass, target: RegisterClass) -> int:
+    """Returns the number of Low allocation units in one native operand."""
+    source_bits = source.layout.register_size_bits
+    target_bits = target.layout.register_size_bits
+    if source_bits < target_bits or source_bits % target_bits:
+        raise ValueError(
+            f"{source.name}: {source_bits}-bit native storage cannot use "
+            f"{target_bits}-bit Low units from {target.name}"
+        )
+    return source_bits // target_bits
+
+
+def aggregate_register_units(
+    registers: Mapping[str, PhysicalRegister],
+    source: RegisterClass,
+    target: RegisterClass,
+    register_name: str,
+) -> tuple[str, ...]:
+    """Projects a register onto a sequence of named allocation units.
+
+    An indexed bank lists elements in index order. Its named subregisters
+    can instead denote entire planes, such as all the low halves followed
+    by all the high halves. Use the named parts for whole planes. For units
+    within a bank element, split each element before moving to the next.
+    """
+    count = storage_unit_count(source, target)
+    candidates = set(target.candidates)
+    units: list[str] = []
+
+    def collect(name: str) -> None:
+        if name in candidates:
+            units.append(name)
+            return
+        register = registers[name]
+        members = register.subregisters
+        if register.indexed_members and count >= len(register.indexed_members):
+            members = register.indexed_members
+        if not members:
+            raise ValueError(
+                f"{register_name}: {name} cannot be decomposed into storage "
+                f"class {target.name}"
+            )
+        for member in members:
+            collect(member)
+
+    collect(register_name)
+    if len(units) != count:
+        raise ValueError(
+            f"{register_name}: expected {count} units for "
+            f"{source.name} as {target.name}, found {len(units)}"
+        )
+    return tuple(units)
 
 
 @dataclass(frozen=True, slots=True)
@@ -326,20 +380,21 @@ def _validate_registers(table: MachineTable) -> dict[str, PhysicalRegister]:
             raise ValueError(f"{register.name}: atomic unit is out of range")
         if len(register.subregisters) != len(register.subregister_indices):
             raise ValueError(f"{register.name}: subregister and index counts differ")
-        unknown_subregisters = set(register.subregisters) - registers.keys()
-        if unknown_subregisters:
-            raise ValueError(
-                f"{register.name}: unknown subregisters {sorted(unknown_subregisters)}"
+        for view, members in (
+            ("subregisters", register.subregisters),
+            ("indexed members", register.indexed_members),
+        ):
+            if not members:
+                continue
+            unknown = set(members) - registers.keys()
+            if unknown:
+                raise ValueError(f"{register.name}: unknown {view} {sorted(unknown)}")
+            covered_units = sorted(
+                unit for member in members for unit in registers[member].atomic_units
             )
-        if register.subregisters:
-            covered_units = {
-                atomic_unit
-                for subregister in register.subregisters
-                for atomic_unit in registers[subregister].atomic_units
-            }
-            if covered_units != set(register.atomic_units):
+            if tuple(covered_units) != register.atomic_units:
                 raise ValueError(
-                    f"{register.name}: subregisters do not cover its atomic units"
+                    f"{register.name}: {view} must cover each atomic unit exactly once"
                 )
     return registers
 
@@ -363,9 +418,9 @@ def _validate_register_classes(
             (layout.spill_size_bits, "spill size"),
             (layout.spill_alignment_bits, "spill alignment"),
         ):
-            if value <= 0 or value > 0xFFFF:
+            if value <= 0:
                 raise ValueError(
-                    f"{register_class.name}: {description} does not fit uint16"
+                    f"{register_class.name}: {description} must be positive"
                 )
         if not register_class.candidates:
             raise ValueError(f"{register_class.name}: candidate set is empty")
@@ -385,6 +440,8 @@ def _validate_register_classes(
                 f"{register_class.name}: unknown candidates "
                 f"{sorted(unknown_candidates)}"
             )
+        if not register_class.is_allocatable:
+            continue
         occupied_units: dict[int, str] = {}
         for candidate in register_class.candidates:
             for atomic_unit in registers[candidate].atomic_units:
