@@ -6,6 +6,8 @@
 
 #include "loom/serve/service/text/preemption.h"
 
+#include <string.h>
+
 #include "loom/serve/service/text/eviction.h"
 #include "loom/serve/service/text/request_admission.h"
 #include "loom/serve/service/text/reservation.h"
@@ -66,6 +68,39 @@ static uint64_t loom_serve_text_pending_key(
     const loom_serve_text_pending_request_t* pending) {
   return loom_serve_text_preemption_ringed(service) ? pending->ring_sequence
                                                     : pending->receipt.serial;
+}
+
+// Ring key of the rounds that resume the request from suspension |cycle|.
+// Ring sequences stay below 2^40.
+static loom_serve_text_shard_sequence_t loom_serve_text_resume_key(
+    const loom_serve_text_session_t* session, uint32_t cycle) {
+  return (UINT64_C(1) << 63) | ((uint64_t)cycle << 40) |
+         (session->request.ring_sequence & ((UINT64_C(1) << 40) - 1));
+}
+
+iree_host_size_t loom_serve_text_preemption_held(
+    loom_serve_text_service_t* service) {
+  const iree_host_size_t queued =
+      loom_serve_text_pending_queue_held(&service->pending);
+  memcpy(service->preemption.held, service->pending.held,
+         queued * sizeof(*service->preemption.held));
+  iree_host_size_t count = queued;
+  for (iree_host_size_t i = 0; i < service->row_count; ++i) {
+    const loom_serve_text_session_t* session = service->sessions[i];
+    if (!session->request.consumer.self || !session->request.ring_sequence) {
+      continue;
+    }
+    const uint32_t cycle = session->request.suspension.cycle;
+    service->preemption.held[count++] =
+        loom_serve_text_resume_key(session, cycle + 1);
+    if (cycle && (loom_serve_text_preemption_is_parked(session) ||
+                  session->request.suspension.phase ==
+                      LOOM_SERVE_TEXT_SUSPENSION_SCHEDULED)) {
+      service->preemption.held[count++] =
+          loom_serve_text_resume_key(session, cycle);
+    }
+  }
+  return count;
 }
 
 static uint64_t loom_serve_text_positions_bytes(
@@ -132,6 +167,8 @@ bool loom_serve_text_preemption_holds(loom_serve_text_service_t* service,
     *phase = LOOM_SERVE_TEXT_SUSPENSION_SCHEDULED;
     session->request.suspension.submission = submission;
     session->request.suspension.beneficiary = beneficiary;
+    ++session->request.suspension.cycle;
+    session->request.suspension.round = 0;
   }
   if (*phase == LOOM_SERVE_TEXT_SUSPENSION_SCHEDULED &&
       service->ring_submissions + 1 >= session->request.suspension.submission) {
@@ -281,11 +318,12 @@ bool loom_serve_text_preemption_apply_decision(
 
 // Suspends the youngest eligible requests that cover |demand| for the request
 // keyed |beneficiary|, other than |exclude| and no older than |younger_than|.
+// On a ring the choice is round |*round| of |round_key|.
 static iree_status_t loom_serve_text_preemption_suspend_for(
     loom_serve_text_service_t* service, uint64_t beneficiary,
-    uint32_t* park_round, const loom_serve_text_session_t* exclude,
-    uint64_t younger_than, loom_serve_text_eviction_demand_t demand,
-    bool* out_suspending) {
+    loom_serve_text_shard_sequence_t round_key, uint32_t* round,
+    const loom_serve_text_session_t* exclude, uint64_t younger_than,
+    loom_serve_text_eviction_demand_t demand, bool* out_suspending) {
   *out_suspending = false;
   if (!beneficiary || !loom_serve_text_preemption_enabled(service) ||
       service->completion.work != TEXT_WORK_NONE) {
@@ -374,7 +412,7 @@ static iree_status_t loom_serve_text_preemption_suspend_for(
   }
   loom_serve_text_shard_decision_t decision;
   IREE_RETURN_IF_ERROR(service->shard.vtable->decide(
-      service->shard.self, beneficiary, (*park_round)++, service->shard.index,
+      service->shard.self, round_key, (*round)++, service->shard.index,
       &proposal, &decision));
   *out_suspending = loom_serve_text_preemption_apply_decision(
       service, beneficiary, &decision);
@@ -392,7 +430,7 @@ iree_status_t loom_serve_text_preemption_make_room(
       loom_serve_text_model_pool_usage(service->model);
   return loom_serve_text_preemption_suspend_for(
       service, loom_serve_text_pending_key(service, pending),
-      &pending->park_round, selected, 0,
+      pending->ring_sequence, &pending->park_round, selected, 0,
       loom_serve_text_eviction_demand(
           &pool, mode, extent, loom_serve_text_row_pool_usage(selected->row),
           loom_serve_text_row_pool_reclaimable(selected->row)),
@@ -479,11 +517,14 @@ static iree_status_t loom_serve_text_preemption_make_resume_room(
         loom_serve_text_propose_one(LOOM_SERVE_TEXT_EVICTION_RETAIN_NAME,
                                     row->lifetime.name, &decision);
       }
-      if (decision.value) {
+      if (decision.value &&
+          head->request.suspension.round < LOOM_SERVE_TEXT_SHARD_ROUNDS) {
         const loom_serve_text_shard_decision_t proposal = decision;
         IREE_RETURN_IF_ERROR(service->shard.vtable->decide(
-            service->shard.self, key, head->request.park_round++,
-            service->shard.index, &proposal, &decision));
+            service->shard.self,
+            loom_serve_text_resume_key(head, head->request.suspension.cycle),
+            head->request.suspension.round++, service->shard.index, &proposal,
+            &decision));
         loom_serve_text_preemption_apply_decision(service, key, &decision);
         bool acted = false;
         IREE_RETURN_IF_ERROR(
@@ -529,7 +570,9 @@ static iree_status_t loom_serve_text_preemption_make_resume_room(
       loom_serve_text_model_pool_usage(service->model);
   bool suspending = false;
   return loom_serve_text_preemption_suspend_for(
-      service, key, &head->request.park_round, head, key,
+      service, key,
+      loom_serve_text_resume_key(head, head->request.suspension.cycle),
+      &head->request.suspension.round, head, key,
       loom_serve_text_eviction_demand(
           &pool, mode, extent, loom_serve_text_row_pool_usage(head->row),
           loom_serve_text_row_pool_reclaimable(head->row)),

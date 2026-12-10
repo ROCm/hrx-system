@@ -402,11 +402,10 @@ static bool loom_serve_text_ring_parks_unread(
   if (service->ring_owed.value) {
     return true;
   }
-  const iree_host_size_t held =
-      loom_serve_text_pending_queue_held(&service->pending);
+  const iree_host_size_t held = loom_serve_text_preemption_held(service);
   return service->shard.vtable->catch_up(service->shard.self,
                                          service->shard.index,
-                                         service->pending.held, held, NULL);
+                                         service->preemption.held, held, NULL);
 }
 
 // Off a ring parks the proposal itself. On one, takes round park_round of the
@@ -1414,9 +1413,8 @@ static iree_status_t loom_serve_text_catch_up_parks(
       service->ring_owed.value = 0;
     } else if (!service->shard.vtable->catch_up(
                    service->shard.self, service->shard.index,
-                   service->pending.held,
-                   loom_serve_text_pending_queue_held(&service->pending),
-                   &decision)) {
+                   service->preemption.held,
+                   loom_serve_text_preemption_held(service), &decision)) {
       break;
     }
     IREE_RETURN_IF_ERROR(loom_serve_text_follow(

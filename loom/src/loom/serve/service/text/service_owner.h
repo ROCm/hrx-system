@@ -197,6 +197,9 @@ struct loom_serve_text_service_t {
     iree_host_size_t capacity;
     loom_runtime_spill_entry_t* entries;
     size_t* victims;
+    // Rounds catch_up skips, with pending capacity plus two per row; see
+    // loom_serve_text_preemption_held.
+    loom_serve_text_shard_sequence_t* held;
   } preemption;
 };
 

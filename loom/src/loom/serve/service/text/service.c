@@ -1224,6 +1224,7 @@ void loom_serve_text_service_free(loom_serve_text_service_t* service,
   iree_allocator_free(host_allocator, service->ready);
   iree_allocator_free(host_allocator, service->preemption.entries);
   iree_allocator_free(host_allocator, service->preemption.victims);
+  iree_allocator_free(host_allocator, service->preemption.held);
   loom_runtime_readiness_deinitialize(&service->readiness);
   loom_serve_text_tool_calls_deinitialize(&service->tool_calls);
   loom_serve_text_chat_scratch_deinitialize(&service->completion_scratch);
@@ -1366,6 +1367,11 @@ iree_status_t loom_serve_text_service_allocate(
     status = iree_allocator_malloc_array(host_allocator, options->row_count,
                                          sizeof(*service->ready),
                                          (void**)&service->ready);
+  }
+  if (iree_status_is_ok(status)) {
+    status = iree_allocator_malloc_array(
+        host_allocator, options->pending_capacity + 2 * options->row_count,
+        sizeof(*service->preemption.held), (void**)&service->preemption.held);
   }
   if (iree_status_is_ok(status)) {
     status =

@@ -149,6 +149,11 @@ typedef struct loom_serve_text_session_t {
       // Request the suspension makes room for: its ring sequence, or its
       // receipt serial off a ring.
       uint64_t beneficiary;
+      // Suspensions entered, and the next ring round of the latest one's
+      // resume, which key its rounds apart from admission's and every other
+      // suspension's.
+      uint32_t cycle;
+      uint32_t round;
     } suspension;
     // Monotonic application admission time; network framing is not included.
     iree_time_t start_time;

@@ -61,6 +61,13 @@ iree_status_t loom_serve_text_preemption_resume(
 void loom_serve_text_preemption_complete_resume(
     loom_serve_text_service_t* service);
 
+// Fills service->preemption.held with what catch_up in shard.h must skip and
+// returns the count: every queued request, and the resume rounds of every
+// running request whose suspension this shard has not resumed from or may not
+// have seen yet. A shard catches up a resume's rounds once past it.
+iree_host_size_t loom_serve_text_preemption_held(
+    loom_serve_text_service_t* service);
+
 // Suspends the youngest running requests that make room for a queued request
 // denied K/V capacity, given the room it needs. out_suspending reports a
 // suspension the request should wait for.
