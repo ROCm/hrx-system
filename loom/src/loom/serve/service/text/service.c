@@ -540,8 +540,9 @@ static iree_host_size_t loom_serve_text_limit_rotation(
 // request on every card or none - so they decide alike without coordinating. A
 // wall-clock window could not: each shard would cut its own window by its own
 // clock and might plan a different row count, which is the disagreement the
-// row-of-record exists to prevent. Bounded because deferral needs an unadmitted
-// request, so a drained queue proceeds and a full ready set proceeds.
+// row-of-record exists to prevent. The caller holds only on a turn in which
+// admission took a request: a queue that cannot be admitted until running rows
+// finish and release their K/V must not stop the epochs that would finish them.
 static bool loom_serve_text_holds_for_arrivals(
     const loom_serve_text_service_t* service, const loom_serve_ready_span_t* ready) {
   if (!service->pending.count) {
@@ -1372,9 +1373,8 @@ static iree_status_t loom_serve_text_advance_work(
       excluded = loom_serve_text_separate_ready(service, ready);
     }
     loom_serve_packed_span_t* spans = service->epoch.planning.scheduled;
-    if (loom_serve_text_holds_for_arrivals(service, ready)) {
-      // Admission progressed this turn, so the owner will advance again with
-      // the newly admitted row included rather than stalling here.
+    if (pending_count != service->pending.count &&
+        loom_serve_text_holds_for_arrivals(service, ready)) {
       *out_progress = true;
       return status;
     }
