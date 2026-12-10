@@ -1004,6 +1004,7 @@ loom_cc_library(
     deps = [
         ":chat",
         ":consumer",
+        ":shard",
         "//runtime/src/iree/base",
     ],
 )
