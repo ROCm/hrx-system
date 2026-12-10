@@ -1350,8 +1350,7 @@ iree_status_t loom_serve_text_service_allocate(
   if (iree_status_is_ok(status) && service->eviction.capacity) {
     loom_serve_text_prefix_cache_enable_parking(&service->prefixes, model);
   }
-  if (iree_status_is_ok(status) && service->eviction.capacity &&
-      !loom_serve_text_shard_is_ringed(&service->shard)) {
+  if (iree_status_is_ok(status) && service->eviction.capacity) {
     loom_serve_text_eviction_include_prefixes(
         &service->eviction, &service->prefixes,
         &service->pending.prepared.prefix);

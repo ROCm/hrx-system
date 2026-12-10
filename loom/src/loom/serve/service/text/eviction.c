@@ -392,16 +392,23 @@ iree_status_t loom_serve_text_eviction_unfollowable(const char* name) {
       name[0] > LOOM_SERVE_TEXT_EVICTION_RELEASE_NAME ? name : name + 1);
 }
 
+// A frontier is only a copy of state its prompt can rebuild, so a shard that
+// is missing it or still borrowing it follows by keeping what it has.
 static loom_serve_text_eviction_standing_t loom_serve_text_eviction_standing(
     loom_serve_text_eviction_t* eviction,
     loom_serve_text_session_cache_t* cache,
     loom_serve_text_parked_list_t* parked,
     const loom_serve_text_session_cache_entry_t* protected_entry,
     const char* name) {
-  return name[0] == LOOM_SERVE_TEXT_EVICTION_PREFIX_NAME
-             ? loom_serve_text_eviction_prefix_standing(eviction, name)
-             : loom_serve_text_eviction_classify(cache, parked,
-                                                 protected_entry, name);
+  if (name[0] != LOOM_SERVE_TEXT_EVICTION_PREFIX_NAME) {
+    return loom_serve_text_eviction_classify(cache, parked, protected_entry,
+                                             name);
+  }
+  const loom_serve_text_eviction_standing_t standing =
+      loom_serve_text_eviction_prefix_standing(eviction, name);
+  return standing == LOOM_SERVE_TEXT_EVICTION_UNPARKABLE
+             ? LOOM_SERVE_TEXT_EVICTION_PARKED
+             : standing;
 }
 
 bool loom_serve_text_eviction_followable(
@@ -448,12 +455,16 @@ iree_status_t loom_serve_text_eviction_apply(
     loom_serve_text_prefix_entry_t* prefix =
         loom_serve_text_eviction_named_prefix(eviction, decision->names[i]);
     if (prefix) {
-      if (!prefix->pending &&
-          !loom_serve_text_checkpoint_suspended_bytes(prefix->state)) {
+      if (loom_serve_text_prefix_cache_is_parkable(
+              eviction->prefixes, prefix,
+              loom_serve_text_eviction_protected_prefix(eviction))) {
         IREE_RETURN_IF_ERROR(loom_serve_text_eviction_suspend_prefix(
             eviction, prefix, out_frontier));
         *out_parked = true;
       }
+      continue;
+    }
+    if (decision->names[i][0] == LOOM_SERVE_TEXT_EVICTION_PREFIX_NAME) {
       continue;
     }
     loom_serve_text_session_cache_entry_t* entry =

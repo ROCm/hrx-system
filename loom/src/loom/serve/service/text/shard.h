@@ -37,6 +37,10 @@ typedef uint64_t loom_serve_text_shard_sequence_t;
 // The step of a request's ring-wide name, as opposed to its park rounds.
 #define LOOM_SERVE_TEXT_SHARD_NAME_STEP UINT32_MAX
 
+// Bytes kept of the message a shard rejects a ring request with, its NUL
+// included.
+#define LOOM_SERVE_TEXT_SHARD_REASON_CAPACITY 256
+
 // Park rounds one request may take. Every round is a record each shard must
 // read, so a request that keeps failing to fit stops asking rather than fill
 // its ring's table.
@@ -169,11 +173,21 @@ typedef struct loom_serve_text_shard_vtable_t {
   // dropped it, rejected or cancelled, before admitting it. That shard never
   // published its row ready, so no shard can have placed it in a packet, and a
   // shard that admitted it drops it at once. A shard calls it before it
-  // releases the request's claim. Repeating it changes nothing.
-  void (*reject)(void* self, loom_serve_text_shard_sequence_t sequence);
+  // releases the request's claim. code and message say why a rejecting shard
+  // refused it, for the client of the shard it arrived on; a shard that drops
+  // it for any other reason passes IREE_STATUS_OK. The first reason given is
+  // kept, and message is truncated to LOOM_SERVE_TEXT_SHARD_REASON_CAPACITY.
+  // Repeating it changes nothing else.
+  void (*reject)(void* self, loom_serve_text_shard_sequence_t sequence,
+                 iree_status_code_t code, iree_string_view_t message);
   // Whether |sequence| is cancelled, and the first submission without it.
   bool (*cancelled)(void* self, loom_serve_text_shard_sequence_t sequence,
                     uint64_t* out_submission);
+  // Whether a shard rejected |sequence| with a reason, and that reason. The
+  // message is NUL-terminated in a buffer of
+  // LOOM_SERVE_TEXT_SHARD_REASON_CAPACITY bytes.
+  bool (*rejection)(void* self, loom_serve_text_shard_sequence_t sequence,
+                    iree_status_code_t* out_code, char* out_message);
   // Publishes how many epochs shard |shard_index| has submitted.
   void (*submitted)(void* self, iree_host_size_t shard_index, uint64_t count);
 } loom_serve_text_shard_vtable_t;

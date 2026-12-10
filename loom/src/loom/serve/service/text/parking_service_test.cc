@@ -464,9 +464,15 @@ class FakeRing {
     return Self(self)->failed_;
   }
   static void Cancel(void*, uint64_t) {}
-  static void Reject(void*, uint64_t) {}
+  static void Reject(void*, uint64_t, iree_status_code_t, iree_string_view_t) {}
   static bool Cancelled(void*, uint64_t, uint64_t* out_submission) {
     *out_submission = 0;
+    return false;
+  }
+  static bool Rejection(void*, uint64_t, iree_status_code_t* out_code,
+                        char* out_message) {
+    *out_code = IREE_STATUS_OK;
+    out_message[0] = 0;
     return false;
   }
   static void Submitted(void*, iree_host_size_t, uint64_t) {}
@@ -485,6 +491,7 @@ class FakeRing {
       .cancel = Cancel,
       .reject = Reject,
       .cancelled = Cancelled,
+      .rejection = Rejection,
       .submitted = Submitted,
   };
 
@@ -662,6 +669,8 @@ class TwoShardRing {
   struct Cancellation {
     uint64_t submission;
     uint64_t released;
+    iree_status_code_t code = IREE_STATUS_OK;
+    std::string message;
   };
 
   static TwoShardRing* Self(void* self) {
@@ -797,13 +806,31 @@ class TwoShardRing {
     std::lock_guard<std::mutex> lock(ring->mutex_);
     if (!ring->cancels_.count(sequence)) {
       ring->cancels_[sequence] = {
-          std::max(ring->submitted_[0], ring->submitted_[1]) + 2, 0};
+          std::max(ring->submitted_[0], ring->submitted_[1]) + 2, 0,
+          IREE_STATUS_OK, {}};
     }
   }
-  static void Reject(void* self, uint64_t sequence) {
+  static void Reject(void* self, uint64_t sequence, iree_status_code_t code,
+                     iree_string_view_t message) {
     TwoShardRing* ring = Self(self);
     std::lock_guard<std::mutex> lock(ring->mutex_);
-    ring->cancels_[sequence].submission = 0;
+    Cancellation& cancellation = ring->cancels_[sequence];
+    cancellation.submission = 0;
+    if (code && !cancellation.code) {
+      cancellation.code = code;
+      cancellation.message.assign(message.data, message.size);
+    }
+  }
+  static bool Rejection(void* self, uint64_t sequence,
+                        iree_status_code_t* out_code, char* out_message) {
+    TwoShardRing* ring = Self(self);
+    std::lock_guard<std::mutex> lock(ring->mutex_);
+    auto found = ring->cancels_.find(sequence);
+    *out_code = found == ring->cancels_.end() ? IREE_STATUS_OK
+                                              : found->second.code;
+    snprintf(out_message, LOOM_SERVE_TEXT_SHARD_REASON_CAPACITY, "%s",
+             *out_code ? found->second.message.c_str() : "");
+    return *out_code != IREE_STATUS_OK;
   }
   static bool Cancelled(void* self, uint64_t sequence,
                         uint64_t* out_submission) {
@@ -835,6 +862,7 @@ class TwoShardRing {
       .cancel = Cancel,
       .reject = Reject,
       .cancelled = Cancelled,
+      .rejection = Rejection,
       .submitted = Submitted,
   };
 
@@ -857,6 +885,8 @@ class RingedPairParkingTextServiceTest : public ParkingTextServiceTest {
  protected:
   static constexpr const char* kShards[2] = {"fixture-text",
                                              "fixture-text-shard1"};
+  // Characters of the longest prompt an empty pool admits.
+  static constexpr size_t kLongPrompt = 30;
 
   void SetUp() override {
     ASSERT_NO_FATAL_FAILURE(ParkingTextServiceTest::SetUp());
@@ -1067,6 +1097,30 @@ TEST_F(RingedPairParkingTextServiceTest,
   EXPECT_GT(ParkedCount(0), 0u);
 }
 
+// Idle prefix frontiers hold pool pages a long new prompt needs; the ring
+// parks them with the idle histories instead of refusing the prompt.
+TEST_F(RingedPairParkingTextServiceTest,
+       ALongPromptParksIdleFrontiersOnEveryCardAndIsServed) {
+  StartPair();
+  for (size_t i = 0; i < 4; ++i) {
+    const std::string prompt = Prompt(10, 50 + i);
+    EXPECT_EQ(Content(Read(Send(Request(Message("user", prompt), 2)))),
+              Oracle::Complete(prompt, 2));
+  }
+  auto metrics = IdleMetrics();
+  ExpectShardsAgree(metrics);
+  ASSERT_GT(Metric(metrics, "loom_serve_model_observation", 0,
+                   "prefix_cache_endpoints"),
+            0);
+  const std::string prompt = Prompt(kLongPrompt, 99);
+  const auto response =
+      Read(Send(Request(Message("user", prompt), 2)), /*allow_empty=*/true);
+  EXPECT_EQ(Content(response), Oracle::Complete(prompt, 2)) << response;
+  metrics = IdleMetrics();
+  ExpectShardsAgree(metrics);
+  EXPECT_GT(ParkedCount(0), 0u);
+}
+
 TEST_F(RingedPairParkingTextServiceTest,
        EveryRingDecisionIsReadAndFreedOnceTheRingIsAtRest) {
   StartPair();
@@ -1086,6 +1140,9 @@ TEST_F(RingedPairParkingTextServiceTest,
     // A turn the ring rejects for capacity is asked again next turn.
     auto take = [&](size_t i, const std::string& response) {
       if (response.find("HTTP/1.1 200") != 0) {
+        EXPECT_NE(response.find("\"error\":{\"message\":"),
+                  std::string::npos)
+            << "conversation " << i << " turn " << turn << ": " << response;
         ++refused;
         return;
       }
@@ -1164,6 +1221,48 @@ TEST_F(LopsidedRingedPairParkingTextServiceTest,
               0);
   }
   EXPECT_EQ(Metric(metrics, "loom_serve_model_rejected_total", 0), 1);
+  EXPECT_EQ(ring_.failed_shard(), TwoShardRing::kNone);
+  const std::string fits = Prompt(8, 3);
+  EXPECT_EQ(Content(Read(Send(Request(Message("user", fits), 2)))),
+            Oracle::Complete(fits, 2));
+}
+
+// The origin's card has room the mirror's lacks.
+class MirrorRefusesRingedPairParkingTextServiceTest
+    : public RingedPairParkingTextServiceTest {
+ protected:
+  loom_serve_text_options_t ModelOptions() const override {
+    auto options = RingedPairParkingTextServiceTest::ModelOptions();
+    options.pool_capacity = 96;
+    return options;
+  }
+  loom_serve_text_options_t PeerModelOptions() const override {
+    auto options = RingedPairParkingTextServiceTest::PeerModelOptions();
+    options.pool_capacity = 40;
+    return options;
+  }
+};
+
+TEST_F(MirrorRefusesRingedPairParkingTextServiceTest,
+       ARequestThePeerRefusesGetsThePeersErrorResponse) {
+  StartPair();
+  const auto response =
+      Read(Send(Request(Message("user", Prompt(60, 7)), 2)),
+           /*allow_empty=*/true);
+  EXPECT_EQ(response.find("HTTP/1.1 400 Bad Request"), 0u) << response;
+  EXPECT_NE(response.find("\"code\":\"OUT_OF_RANGE\""), std::string::npos)
+      << response;
+  EXPECT_NE(response.find("the shared pool holds 40;"), std::string::npos)
+      << response;
+  const auto metrics = IdleMetrics();
+  EXPECT_EQ(Metric(metrics, "loom_serve_model_rejected_total", 1), 1);
+  for (size_t shard = 0; shard < 2; ++shard) {
+    SCOPED_TRACE(kShards[shard]);
+    EXPECT_EQ(Metric(metrics, "loom_serve_model_active_requests", shard), 0);
+    EXPECT_EQ(Metric(metrics, "loom_serve_model_observation", shard,
+                     "pool_reserved"),
+              0);
+  }
   EXPECT_EQ(ring_.failed_shard(), TwoShardRing::kNone);
   const std::string fits = Prompt(8, 3);
   EXPECT_EQ(Content(Read(Send(Request(Message("user", fits), 2)))),
