@@ -99,8 +99,15 @@ loom_serve_text_input_prefix_t loom_serve_text_pending_queue_prefix(
     const loom_serve_text_pending_queue_t* queue,
     const loom_serve_text_session_t* session);
 
+// Renders the selected request's chat once, before its row is chosen, so
+// selection can find the row holding its transcript. Encoding has no chat.
+iree_status_t loom_serve_text_pending_queue_parse(
+    loom_serve_text_pending_queue_t* queue, iree_string_view_t name,
+    iree_host_size_t default_max_tokens);
+
 // Finite CPU preparation under the scheduler's exclusive source invocation
-// loan. Renders once and publishes the selected idle row only after release.
+// loan, after the chat is rendered. Publishes the selected idle row only after
+// release.
 // The supplied rows and logical geometry remain immutable during this loan;
 // no concurrent physical-pool usage or admission state is read.
 // pinned_row is the ring's row of record for this request, or
@@ -109,8 +116,7 @@ loom_serve_text_input_prefix_t loom_serve_text_pending_queue_prefix(
 // selecting a different one here would tokenize against the wrong frontier.
 iree_status_t loom_serve_text_pending_queue_prepare(
     loom_serve_text_pending_queue_t* queue, iree_string_view_t name,
-    iree_host_size_t default_max_tokens, iree_host_size_t row_count,
-    loom_serve_text_session_t* const* sessions,
+    iree_host_size_t row_count, loom_serve_text_session_t* const* sessions,
     const loom_serve_text_pool_usage_t* geometry, iree_host_size_t pinned_row);
 
 // Transfers the prepared request and any cached logical history into its row
