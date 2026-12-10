@@ -38,7 +38,8 @@ iree_status_t iree_hal_amd_xdna_queue_assign_frontier(
 // Attempts a checked wait for an exact epoch owned by |queue|. Returns true
 // after consuming the wait and setting |out_status|. Returns false without
 // modifying |out_status| when the epoch is not currently mapped to a pending
-// native submission or queue-state ownership is contended.
+// native submission, queue-state ownership is contended, or the queue
+// already supplies a blocking native wait for a passive caller.
 bool iree_hal_amd_xdna_queue_try_wait_epoch(iree_hal_queue_t* queue,
                                             iree_async_axis_t producer_axis,
                                             uint64_t producer_epoch,

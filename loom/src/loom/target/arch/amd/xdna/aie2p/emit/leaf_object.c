@@ -466,12 +466,11 @@ iree_status_t loom_aie2p_leaf_object_emit(
   iree_host_size_t code_offset = 0;
   for (iree_host_size_t i = 0; i < plan->bundle_count; ++i) {
     const loom_aie2p_planned_bundle_t* bundle = &plan->bundles[i];
-    loom_aie2p_encoded_slot_t
-        encoded_slots[LOOM_AIE2P_ENCODING_MAX_BUNDLE_SLOT_COUNT];
+    uint64_t slot_values[LOOM_AIE2P_SLOT_COUNT];
     for (uint8_t j = 0; j < bundle->slot_count; ++j) {
       const loom_aie2p_planned_slot_t* slot =
           &plan->slots[bundle->slot_start + j];
-      encoded_slots[j] = slot->encoded_slot;
+      slot_values[slot->encoded_slot.slot] = slot->encoded_slot.value;
       if (iree_any_bit_set(slot->flags,
                            LOOM_AIE2P_PLANNED_SLOT_FLAG_STACK_INITIALIZATION)) {
         fixups[stack_fixup_index] = (loom_native_object_fixup_t){
@@ -523,8 +522,8 @@ iree_status_t loom_aie2p_leaf_object_emit(
           LOOM_AIE2P_NATIVE_RELOCATION_KIND_LOCAL_ADDRESS_ABSOLUTE;
     }
     loom_aie2p_encoding_packet_t packet;
-    IREE_RETURN_IF_ERROR(loom_aie2p_encoding_pack_bundle(
-        bundle->format, encoded_slots, bundle->slot_count, &packet));
+    loom_aie2p_encoding_pack_verified_bundle(bundle->format, slot_values,
+                                             &packet);
     // The shortest AIE2P NOP is the all-zero 16-bit bundle. Timing gaps stay
     // sparse in the plan and become these words directly in the code section.
     memset(code + code_offset, 0, bundle->byte_offset - code_offset);

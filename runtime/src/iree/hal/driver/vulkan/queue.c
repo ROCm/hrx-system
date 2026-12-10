@@ -5567,6 +5567,8 @@ iree_status_t iree_hal_vulkan_queue_initialize(
   out_queue->queue = params->queue;
   out_queue->queue_flags = params->queue_flags;
   out_queue->timestamp_valid_bits = params->timestamp_valid_bits;
+  iree_hal_vulkan_timestamp_pipeline_initialize(params->driver_id,
+                                                &out_queue->timestamp_pipeline);
   out_queue->proactor = params->proactor;
   out_queue->queue_family_index = params->queue_family_index;
   out_queue->queue_index = params->queue_index;

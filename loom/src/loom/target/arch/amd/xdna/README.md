@@ -20,6 +20,7 @@ worker coordinates and memory pools select placement before native emission.
 | Task | Entry point |
 | --- | --- |
 | Write a streamed program or author AIE2P Low | [Source lowering examples](aie2p/test/source_low/) and [Low descriptor fixtures](aie2p/test/descriptors/) |
+| Plan integer matrix layouts and reuse | [AIE2P and AIE4 matrix operands](../../../../../../../docs/reference/amd/xdna/matrix.md) |
 | Embed the compiler | [Public XDNA C binding](../../../../../../binding/c/include/loomc/target/amd/xdna.h) |
 | Understand the executable contract | [Native image format and lifecycle](../../../../../../../runtime/src/iree/hal/driver/amd/xdna/image/README.md) |
 | Load and execute a compiled image | [XDNA HAL and normal Loom test workflow](../../../../../../../runtime/src/iree/hal/driver/amd/xdna/README.md) |

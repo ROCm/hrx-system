@@ -507,6 +507,7 @@ loom_cc_library(
         "//loom/src/loom/serve/service/speech:request",
         "//loom/src/loom/serve/service/speech:stream",
         "//loom/src/loom/serve/testing:http_harness",
+        "//loom/src/loom/serve/testing:speech_response",
         "//loom/src/loom/serve/transport/http:listener",
         "//loom/src/loom/serve/transport/http:server",
         "//loom/src/loom/service/telemetry:record",

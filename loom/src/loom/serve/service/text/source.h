@@ -57,6 +57,9 @@ typedef struct loom_serve_text_source_t {
   iree_vm_buffer_t* terminal_marker;
   // Source terminal marker resolved once against the tokenizer.
   int32_t eos_token;
+  // Per-span speculative verification-stop capacity negotiated from the
+  // package contract. Zero selects the released encode_epoch role.
+  iree_host_size_t verification_stop_capacity;
   // Effective prefill capacity selected by source preparation.
   iree_host_size_t prefill_capacity;
   // Leading direct-row stages sharing one immutable parameter placement.

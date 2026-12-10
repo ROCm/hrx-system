@@ -6,6 +6,7 @@
 
 #include "loom/serve/service/recognition/transcription.h"
 
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -13,11 +14,6 @@
 #include "iree/testing/status_matchers.h"
 
 namespace {
-
-loom_serve_http_part_t Field(iree_string_view_t name,
-                             iree_string_view_t contents) {
-  return {.name = name, .contents = contents};
-}
 
 class TranscriptionTest : public ::testing::Test {
  protected:
@@ -27,13 +23,37 @@ class TranscriptionTest : public ::testing::Test {
     iree_string_builder_initialize(iree_allocator_system(), &output_);
   }
   void TearDown() override {
+    loom_serve_transcription_deinitialize(&request_);
+    for (iree_byte_sequence_t* sequence : sequences_) {
+      iree_byte_sequence_release(sequence);
+    }
     iree_string_builder_deinitialize(&output_);
     loom_serve_recognition_document_deinitialize(&document_);
   }
+  iree_byte_sequence_t* Sequence(iree_string_view_t contents) {
+    iree_byte_span_t storage = iree_byte_span_empty();
+    if (contents.size) {
+      IREE_CHECK_OK(
+          iree_allocator_malloc(iree_allocator_system(), contents.size,
+                                reinterpret_cast<void**>(&storage.data)));
+      storage.data_length = contents.size;
+      memcpy(storage.data, contents.data, contents.size);
+    }
+    iree_byte_sequence_t* sequence = nullptr;
+    IREE_CHECK_OK(iree_byte_sequence_create_from_span_move(
+        &storage, iree_allocator_system(), &sequence));
+    sequences_.push_back(sequence);
+    return sequence;
+  }
+  loom_serve_http_part_t Field(iree_string_view_t name,
+                               iree_string_view_t contents) {
+    return {.name = name, .contents = Sequence(contents)};
+  }
   iree_status_t Parse(const std::vector<loom_serve_http_part_t>& fields) {
+    loom_serve_transcription_deinitialize(&request_);
     return loom_serve_transcription_parse({fields.size(), fields.data()},
                                           IREE_SV("recognition"), {16000, 1},
-                                          &request_);
+                                          iree_allocator_system(), &request_);
   }
   iree_status_t Apply(uint64_t segment, uint64_t begin,
                       iree_string_view_t text) {
@@ -56,6 +76,8 @@ class TranscriptionTest : public ::testing::Test {
 
   // Parsed views borrow each test's input parts.
   loom_serve_transcription_t request_ = {};
+  // Immutable part payload owners used by each test case.
+  std::vector<iree_byte_sequence_t*> sequences_;
   // Latest source-checked hypotheses to format.
   loom_serve_recognition_document_t document_ = {};
   // Response body accumulator.
@@ -73,7 +95,7 @@ TEST_F(TranscriptionTest, BorrowsAudioAndSourceOptionsIndependentOfPartOrder) {
                         Field(IREE_SV("model"), IREE_SV("recognition")),
                         Field(IREE_SV("response_format"), IREE_SV("text")),
                         Field(IREE_SV("stream"), IREE_SV("false"))}));
-  EXPECT_EQ(request_.audio.data.data, reinterpret_cast<const uint8_t*>(audio));
+  EXPECT_EQ(request_.audio.data.data, request_.audio_storage.data);
   EXPECT_EQ(request_.audio.data.data_length, sizeof(audio));
   EXPECT_EQ(request_.audio.sample_rate, 16000u);
   EXPECT_EQ(request_.normalized_frame_count, 2u);
@@ -105,8 +127,7 @@ TEST_F(TranscriptionTest,
        }) {
     file.content_type = content_type;
     IREE_ASSERT_OK(Parse({file, model}));
-    EXPECT_EQ(request_.audio.data.data,
-              reinterpret_cast<const uint8_t*>(file.contents.data));
+    EXPECT_EQ(request_.audio.data.data, request_.audio_storage.data);
     EXPECT_EQ(request_.audio.sample_rate, 16000u);
     EXPECT_EQ(request_.normalized_frame_count, 2u);
   }
@@ -127,20 +148,24 @@ TEST_F(TranscriptionTest,
     EXPECT_EQ(request_.audio.data.data, nullptr);
   }
   file.content_type = IREE_SV("audio/pcm;rate=16000;channels=1");
-  file.contents.size = 3;
-  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT, Parse({file, model}));
+  auto partial_file = file;
+  partial_file.contents = Sequence({audio, 3});
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                        Parse({partial_file, model}));
 
   // Whole samples are insufficient when the model requires a stereo frame.
   file.content_type = IREE_SV("audio/pcm;rate=16000;channels=2");
-  file.contents.size = sizeof(audio);
   loom_serve_http_part_t parts[] = {file, model};
+  loom_serve_transcription_deinitialize(&request_);
   IREE_ASSERT_OK(loom_serve_transcription_parse(
-      {2, parts}, IREE_SV("recognition"), {16000, 2}, &request_));
-  parts[0].contents.size = 2;
-  IREE_EXPECT_STATUS_IS(
-      IREE_STATUS_INVALID_ARGUMENT,
-      loom_serve_transcription_parse({2, parts}, IREE_SV("recognition"),
-                                     {16000, 2}, &request_));
+      {2, parts}, IREE_SV("recognition"), {16000, 2}, iree_allocator_system(),
+      &request_));
+  loom_serve_transcription_deinitialize(&request_);
+  parts[0].contents = Sequence({audio, 2});
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                        loom_serve_transcription_parse(
+                            {2, parts}, IREE_SV("recognition"), {16000, 2},
+                            iree_allocator_system(), &request_));
 }
 
 TEST_F(TranscriptionTest, FloatingPcmRetainsExplicitEncodingAndDuration) {
@@ -189,9 +214,9 @@ TEST_F(TranscriptionTest, EncodedAudioDefersFormatSelectionToContainerBytes) {
     IREE_ASSERT_OK(Parse({file, model}));
     EXPECT_EQ(request_.audio.sample_rate, 0u);
     EXPECT_EQ(request_.normalized_frame_count, 0u);
-    EXPECT_EQ(request_.audio.data.data,
-              reinterpret_cast<const uint8_t*>(file.contents.data));
-    EXPECT_EQ(request_.audio.data.data_length, file.contents.size);
+    EXPECT_EQ(request_.audio.data.data, request_.audio_storage.data);
+    EXPECT_EQ(request_.audio.data.data_length,
+              iree_byte_sequence_length(file.contents));
   }
 }
 

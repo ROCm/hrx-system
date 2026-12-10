@@ -165,9 +165,12 @@ iree_status_t iree_async_proactor_io_uring_probe_buffer_clone(
     result = iree_io_uring_ring_register(
         ring, IREE_IORING_REGISTER_CLONE_BUFFERS, &clone, 1);
   }
+  // Linux 6.12 supports CLONE_BUFFERS but returns EBUSY when the destination
+  // already has the sparse table this probe intentionally replaces. Native
+  // destination replacement is therefore unavailable on those kernels.
   const bool unavailable = result == -EINVAL || result == -ENOSYS ||
                            result == -EOPNOTSUPP || result == -EPERM ||
-                           result == -EACCES;
+                           result == -EACCES || result == -EBUSY;
   if (result >= 0) {
     bool preserves_suffix = false;
     result = iree_async_proactor_io_uring_probe_clone_suffix(

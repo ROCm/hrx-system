@@ -9,7 +9,6 @@
 
 #include "loom/codegen/low/builder.h"
 #include "loom/ir/module.h"
-#include "loom/ir/symbol_map.h"
 #include "loom/target/arch/amd/xdna/aie2p/descriptors/core_descriptors.h"
 #include "loom/transforms/pipeline/realization.h"
 
@@ -22,7 +21,7 @@ extern "C" {
 typedef struct loom_aie2p_worker_builder_t {
   // Source module receiving generated ordinary callables.
   loom_module_t* module;
-  // Scratch storage for collision-free symbols and descriptors.
+  // Scratch storage for helper operands and descriptors.
   iree_arena_allocator_t* arena;
   // Owning compilation occurrence for helper target-context registration.
   const loom_pipeline_realization_t* realization;
@@ -30,8 +29,6 @@ typedef struct loom_aie2p_worker_builder_t {
   iree_host_size_t worker_index;
   // Compiler diagnostic sink used by helper function-contract refinement.
   iree_diagnostic_emitter_t diagnostic_emitter;
-  // Module symbol inventory extended as helpers are emitted.
-  loom_symbol_map_t names;
   // Next candidate suffix for a helper name.
   uint32_t next_name;
   // Canonical core descriptor vocabulary.

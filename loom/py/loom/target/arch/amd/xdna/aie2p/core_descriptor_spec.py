@@ -10,6 +10,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from loom.target.arch.amd.xdna.aie.schedule import Itinerary
+from loom.target.arch.amd.xdna.aie2p.core_itineraries import static_itinerary
 from loom.target.low_descriptors import DescriptorFlag, DescriptorOpKind, Effect
 
 
@@ -23,8 +25,6 @@ class _DescriptorSpec:
     key: str
     # Semantic operation selected by source lowering and equivalent aliases.
     semantic_tag: str
-    # Owned scheduling itinerary, specialized for the selected register banks.
-    itinerary: str
     # Operand-local storage domains within the native encoding domains.
     storage_overrides: tuple[tuple[str, str], ...] = ()
     # Structural Low operation carrying the descriptor.
@@ -72,3 +72,10 @@ class _DescriptorSpec:
     rematerializable: bool = False
     # Exposes native srCarry reads and writes as fixed-register SSA values.
     expose_carry: bool = False
+
+    @property
+    def itinerary(self) -> Itinerary:
+        """Machine timing of every register assignment this descriptor allows."""
+        return static_itinerary(
+            self.form_name, self.storage_overrides, self.encoding_adapter_overrides
+        )

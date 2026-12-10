@@ -24,7 +24,8 @@ extern "C" {
 typedef enum loom_low_source_memory_address_layout_e {
   // The source layout is not proven to match a target-independent class.
   LOOM_LOW_SOURCE_MEMORY_ADDRESS_LAYOUT_UNPROVEN = 0,
-  // Consecutive columns and rows use compact row-major element strides.
+  // A fragment addresses one tightly packed row-major matrix. Other accesses
+  // have a tightly packed row-major view.
   LOOM_LOW_SOURCE_MEMORY_ADDRESS_LAYOUT_COMPACT_ROW_MAJOR = 1,
 } loom_low_source_memory_address_layout_t;
 
@@ -76,6 +77,15 @@ void loom_low_source_memory_query_axis_byte_stride(
 loom_low_source_memory_address_layout_t
 loom_low_source_memory_classify_address_layout(
     const loom_vector_memory_access_t* vector_access);
+
+// Classifies one logical matrix using its physical row and column strides.
+// Leading coordinates contribute to the origin only. An origin-only plan
+// without |axis_byte_strides| makes no claim about the matrix footprint.
+loom_low_source_memory_address_layout_t
+loom_low_source_memory_classify_fragment_layout(
+    const loom_value_fact_table_t* fact_table, const loom_op_t* fragment_op,
+    const loom_vector_memory_access_t* vector_access,
+    const loom_low_source_memory_axis_byte_stride_t* axis_byte_strides);
 
 #ifdef __cplusplus
 }  // extern "C"

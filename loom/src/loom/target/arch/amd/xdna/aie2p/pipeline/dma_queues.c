@@ -91,7 +91,7 @@ static loom_aie2p_native_tile_t* loom_aie2p_native_find_shim_queue(
               context->family,
               (loom_xdna_tile_coordinate_t){(uint16_t)column, 0})];
       const uint8_t count = receive ? tile->s2mm_count : tile->mm2s_count;
-      if (count >= tile->facts->dma.channel_count_per_direction) {
+      if (count >= tile->facts->dma.channel_counts[receive]) {
         continue;
       }
       iree_host_size_t demand = tile->s2mm_count + receive;
@@ -115,7 +115,7 @@ static loom_aie2p_native_tile_t* loom_aie2p_native_find_shim_queue(
 static void loom_aie2p_native_remap_shim_queue(
     loom_aie2p_native_shim_queue_t* const* remaps,
     loom_aie2p_native_tile_t** shim, bool receive, uint8_t* engine) {
-  const uint8_t capacity = (*shim)->facts->dma.channel_count_per_direction;
+  const uint8_t capacity = (*shim)->facts->dma.channel_counts[receive];
   if (*engine < capacity) {
     return;
   }
@@ -208,8 +208,7 @@ iree_status_t loom_aie2p_native_assign_dma_queues(
   for (iree_host_size_t i = 0; i < tile_count; ++i) {
     const loom_aie2p_native_tile_t* tile = &context->tiles[i];
     if (tile->facts->kind != LOOM_XDNA_TILE_KIND_SHIM_NOC &&
-        extents[0][i * 2].length >
-            tile->facts->dma.channel_count_per_direction) {
+        extents[0][i * 2].length > tile->facts->dma.channel_counts[0]) {
       return loom_aie2p_native_reject(
           context, realization->function.op,
           IREE_SV(
@@ -297,21 +296,23 @@ iree_status_t loom_aie2p_native_assign_dma_queues(
   iree_host_size_t overflow_count = 0;
   for (iree_host_size_t i = 0; i < tile_count; ++i) {
     loom_aie2p_native_tile_t* tile = &context->tiles[i];
-    const uint8_t capacity = tile->facts->dma.channel_count_per_direction;
+    const uint8_t* capacity = tile->facts->dma.channel_counts;
     if (tile->facts->kind == LOOM_XDNA_TILE_KIND_SHIM_NOC) {
       for (unsigned direction = 0; direction < 2; ++direction) {
         const uint64_t required = extents[direction][i * 2 + direction].length;
-        overflow_count += required > capacity ? required - capacity : 0;
+        if (required > capacity[direction]) {
+          overflow_count += required - capacity[direction];
+        }
       }
-    } else if (extents[1][i * 2 + 1].length > capacity) {
+    } else if (extents[1][i * 2 + 1].length > capacity[1]) {
       return loom_aie2p_native_reject(
           context, realization->function.op,
           IREE_SV(
               "available DMA queues for simultaneous construction lifetimes"));
     }
-    tile->mm2s_count = (uint8_t)iree_min(extents[0][i * 2].length, capacity);
+    tile->mm2s_count = (uint8_t)iree_min(extents[0][i * 2].length, capacity[0]);
     tile->s2mm_count =
-        (uint8_t)iree_min(extents[1][i * 2 + 1].length, capacity);
+        (uint8_t)iree_min(extents[1][i * 2 + 1].length, capacity[1]);
   }
   loom_aie2p_native_shim_queue_t** remaps = NULL;
   if (overflow_count) {
@@ -327,9 +328,9 @@ iree_status_t loom_aie2p_native_assign_dma_queues(
          ++column) {
       const iree_host_size_t tile_index = loom_xdna_array_physical_tile_index(
           context->family, (loom_xdna_tile_coordinate_t){column, 0});
-      const uint8_t capacity =
-          context->tiles[tile_index].facts->dma.channel_count_per_direction;
       for (unsigned direction = 0; direction < 2; ++direction) {
+        const uint8_t capacity =
+            context->tiles[tile_index].facts->dma.channel_counts[direction];
         remaps[column * 2 + direction] = next;
         const uint64_t required =
             extents[direction][tile_index * 2 + direction].length;
@@ -354,7 +355,8 @@ iree_status_t loom_aie2p_native_assign_dma_queues(
       }
       const loom_pipeline_lifetime_request_t* request = &requests[i];
       const loom_aie2p_native_tile_t* shim = &context->tiles[request->pool / 2];
-      const uint8_t capacity = shim->facts->dma.channel_count_per_direction;
+      const uint8_t capacity =
+          shim->facts->dma.channel_counts[request->pool % 2];
       uint64_t* mask = controllers + shim->coordinate.column * word_count;
       if (request->offset >= capacity) {
         const loom_aie2p_native_shim_queue_t* queue =
@@ -378,9 +380,9 @@ iree_status_t loom_aie2p_native_assign_dma_queues(
          ++column) {
       const iree_host_size_t tile_index = loom_xdna_array_physical_tile_index(
           context->family, (loom_xdna_tile_coordinate_t){column, 0});
-      const uint8_t capacity =
-          context->tiles[tile_index].facts->dma.channel_count_per_direction;
       for (unsigned direction = 0; direction < 2; ++direction) {
+        const uint8_t capacity =
+            context->tiles[tile_index].facts->dma.channel_counts[direction];
         next = remaps[column * 2 + direction];
         const uint64_t required =
             extents[direction][tile_index * 2 + direction].length;

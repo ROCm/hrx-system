@@ -9,6 +9,7 @@
 
 #include "loom/runtime/telemetry/field.h"
 #include "loom/runtime/testing/worker_gate.h"
+#include "loom/serve/server/http/logs.h"
 #include "loom/serve/service/text/service_test_fixture.h"
 #include "loom/service/telemetry/latency.h"
 #include "loom/service/telemetry/record.h"
@@ -40,13 +41,16 @@ class FailedTextDiagnosticsTest : public SourceTextServiceTest {
     const std::string original =
         publication
             ? "buffer.fill %c0_i32, %progress[%origin], %progress_bytes : i32"
-            : "%content = scalar.constant 1 : i64";
+            : "%empty = buffer.constant utf8(\"[]\") : buffer";
+    const std::string diagnostic =
+        publication ? "source boundary failed" : "generated-private-canary";
     ASSERT_NO_FATAL_FAILURE(EditNativeProvider(
         directory_ + "/control.loom", control, original,
         "%failure = scalar.constant 0 : i32\n"
-        "  %diagnostic = buffer.constant utf8(\"source boundary failed\") : "
-        "buffer\n"
-        "  func.call @require(%failure, %diagnostic) : (i32, buffer)\n  " +
+        "  %diagnostic = buffer.constant utf8(\"" +
+            diagnostic +
+            "\") : buffer\n"
+            "  func.call @require(%failure, %diagnostic) : (i32, buffer)\n  " +
             original));
     auto model_options = ModelOptions();
     model_options.row_count = 1;
@@ -76,7 +80,8 @@ class FailedTextDiagnosticsTest : public SourceTextServiceTest {
            !snapshot.active_requests && !snapshot.queued_requests;
   }
 
-  void ExpectFailedEnds(size_t expected_count) {
+  void ExpectFailedEnds(size_t expected_count,
+                        const std::string& expected_message) {
     uint64_t cursor = 0;
     size_t count = 0;
     const auto head = loom_runtime_telemetry_stream_head(stream_);
@@ -93,12 +98,14 @@ class FailedTextDiagnosticsTest : public SourceTextServiceTest {
       EXPECT_EQ(end.outcome, LOOM_SERVICE_TELEMETRY_FAILED);
       EXPECT_EQ(end.diagnostic.code, IREE_STATUS_INVALID_ARGUMENT);
       EXPECT_EQ(std::string(end.diagnostic.message, end.diagnostic.length),
-                "source boundary failed");
+                expected_message);
       EXPECT_FALSE(end.diagnostic.truncated);
       IREE_ASSERT_OK(record.event->read_fields(
           &record,
-          {nullptr, [](void*, iree_host_size_t field_count,
-                       const loom_runtime_telemetry_field_t* fields) {
+          {const_cast<std::string*>(&expected_message),
+           [](void* self, iree_host_size_t field_count,
+              const loom_runtime_telemetry_field_t* fields) {
+             const auto& expected = *static_cast<std::string*>(self);
              EXPECT_EQ(field_count, 6u);
              if (field_count == 6) {
                EXPECT_EQ(fields[0].kind, LOOM_RUNTIME_TELEMETRY_FIELD_STRING);
@@ -108,14 +115,25 @@ class FailedTextDiagnosticsTest : public SourceTextServiceTest {
                          IREE_STATUS_INVALID_ARGUMENT);
                EXPECT_EQ(fields[4].kind, LOOM_RUNTIME_TELEMETRY_FIELD_BOOL);
                EXPECT_FALSE(fields[4].value.bool_value);
-               EXPECT_TRUE(
-                   iree_string_view_equal(fields[5].value.string_value,
-                                          IREE_SV("source boundary failed")));
+               EXPECT_EQ(std::string(fields[5].value.string_value.data,
+                                     fields[5].value.string_value.size),
+                         expected);
              }
              return iree_ok_status();
            }}));
     }
     EXPECT_EQ(count, expected_count);
+  }
+
+  std::string Logs() {
+    iree_string_builder_t output;
+    iree_string_builder_initialize(host_allocator_, &output);
+    IREE_EXPECT_OK(loom_serve_http_logs(stream_, interface_.telemetry.counters,
+                                        IREE_SV("fixture-text"), {}, &output));
+    const iree_string_view_t value = iree_string_builder_view(&output);
+    const std::string result(value.data, value.size);
+    iree_string_builder_deinitialize(&output);
+    return result;
   }
 
   // Model-borrowing service, retired before the fixture releases its model.
@@ -128,24 +146,36 @@ class FailedTextDiagnosticsTest : public SourceTextServiceTest {
 
 TEST_F(FailedTextDiagnosticsTest, OutputFailureRetainsRequestDiagnostic) {
   ASSERT_NO_FATAL_FAILURE(Prepare(false));
+  const std::string response_offset =
+      std::to_string(Oracle::Complete("ab", 16).size());
+  const std::string client_diagnostic =
+      "source parse_tools failed for response suffix beginning at byte " +
+      response_offset;
+  const std::string telemetry_diagnostic =
+      "parse_tools failed; response suffix begins at byte " + response_offset;
   for (size_t i = 0; i < 2; ++i) {
     const int client = Send(Request(Message("user", "ab")));
     loom_serve_http_connection_t* connection = nullptr;
     ASSERT_NO_FATAL_FAILURE(Accept(client, interface_, &connection));
     ASSERT_NO_FATAL_FAILURE(AdvanceUntil(interface_, [&] { return Idle(); }));
     const std::string response = Read(client);
-    EXPECT_NE(response.find("source boundary failed"), std::string::npos);
+    EXPECT_NE(response.find(client_diagnostic + ": generated-private-canary"),
+              std::string::npos);
     EXPECT_NE(response.find("loom_output_error"), std::string::npos);
     EXPECT_EQ(interface_.telemetry.counters->failed, i + 1);
     EXPECT_EQ(interface_.telemetry.counters->cancelled, 0u);
   }
+  const std::string logs = Logs();
+  EXPECT_NE(logs.find(telemetry_diagnostic), std::string::npos);
+  EXPECT_EQ(logs.find(client_diagnostic), std::string::npos);
+  EXPECT_EQ(logs.find("generated-private-canary"), std::string::npos);
   // The second request is accepted: translation failure belongs to its request,
   // not the model. Its captured diagnostic survives request storage reuse.
   loom_serve_text_service_free(service_, IREE_STATUS_OK);
   service_ = nullptr;
   IREE_ASSERT_OK(loom_serve_text_model_free(model_));
   model_ = nullptr;
-  ExpectFailedEnds(2);
+  ExpectFailedEnds(2, telemetry_diagnostic);
 }
 
 TEST_F(FailedTextDiagnosticsTest, ModelFailureReachesActiveQueuedAndControl) {
@@ -205,7 +235,7 @@ TEST_F(FailedTextDiagnosticsTest, ModelFailureReachesActiveQueuedAndControl) {
   EXPECT_TRUE(loom_serve_text_checkpoint_control_is_complete(control));
   loom_serve_text_service_free(service_, IREE_STATUS_OK);
   service_ = nullptr;
-  ExpectFailedEnds(3);
+  ExpectFailedEnds(3, "source boundary failed");
   iree_status_t status = loom_serve_text_checkpoint_control_status(control);
   EXPECT_EQ(iree_status_code(status), IREE_STATUS_INVALID_ARGUMENT);
   EXPECT_TRUE(iree_string_view_equal(iree_status_message(status),

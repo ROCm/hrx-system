@@ -6,6 +6,7 @@
 
 #include "loom/analysis/storage_geometry.h"
 #include "loom/ops/channel/ops.h"
+#include "loom/target/arch/amd/xdna/aie2p/array/plan.h"
 #include "loom/target/arch/amd/xdna/aie2p/pipeline/channel_state.h"
 #include "loom/target/arch/amd/xdna/aie2p/pipeline/connectivity.h"
 #include "loom/target/arch/amd/xdna/aie2p/pipeline/credits.h"
@@ -145,7 +146,7 @@ bool loom_aie2p_native_packet_route(loom_aie2p_native_context_t* context,
                                     loom_xdna_tile_coordinate_t destination,
                                     loom_xdna_stream_port_t destination_port,
                                     uint8_t packet,
-                                    loom_aie2p_array_route_sharing_t* sharing) {
+                                    loom_xdna_array_route_sharing_t* sharing) {
   const iree_host_size_t first = context->routing.route_count;
   const uint32_t index = *next_source;
   const iree_host_size_t tile =
@@ -162,10 +163,10 @@ bool loom_aie2p_native_packet_route(loom_aie2p_native_context_t* context,
                 (destination_port == LOOM_XDNA_STREAM_PORT_TILE_CONTROL)
           : UINT32_MAX;
   const bool routed =
-      sharing ? loom_aie2p_array_route_control(
+      sharing ? loom_xdna_array_route_control(
                     &context->routing, index, &control->tree, source,
                     source_port, 0, destination, sharing)
-              : loom_aie2p_array_route_stream(
+              : loom_xdna_array_route_stream(
                     &context->routing, index, &control->tree, source,
                     source_port, 0, destination, destination_port, 0, true);
   if (!routed) {
@@ -279,14 +280,14 @@ static iree_status_t loom_aie2p_native_select_packet_route(
     // The payload grant covers its own lanes. A command may have reached
     // those lanes through a private approach. Only the same packet and
     // complete terminal can follow that approach to the already framed wire.
-    loom_aie2p_array_route_sharing_t repeat = {
+    loom_xdna_array_route_sharing_t repeat = {
         .domain = suffix->domain,
-        .carrier = LOOM_AIE2P_ARRAY_ROUTE_CARRIER_HARDWARE_COMMAND,
+        .carrier = LOOM_XDNA_ARRAY_ROUTE_CARRIER_HARDWARE_COMMAND,
         .destination = tile->coordinate};
     if (!repeat.domain) {
-      IREE_RETURN_IF_ERROR(loom_aie2p_array_route_sharing_initialize(
+      IREE_RETURN_IF_ERROR(loom_xdna_array_route_sharing_initialize(
           &context->routing, suffix->first, suffix->count, tile->coordinate,
-          LOOM_AIE2P_ARRAY_ROUTE_CARRIER_HARDWARE_COMMAND, &repeat));
+          LOOM_XDNA_ARRAY_ROUTE_CARRIER_HARDWARE_COMMAND, &repeat));
       suffix->domain = repeat.domain;
     }
     if (!loom_aie2p_native_packet_route(
@@ -354,10 +355,10 @@ iree_status_t loom_aie2p_native_select_control_route(
           &context->control_paths[source.column];
       if (path->count) {
         if (!path->sharing.domain) {
-          IREE_RETURN_IF_ERROR(loom_aie2p_array_route_sharing_initialize(
+          IREE_RETURN_IF_ERROR(loom_xdna_array_route_sharing_initialize(
               &context->routing, path->first, path->count,
               (loom_xdna_tile_coordinate_t){source.column, memory_row},
-              LOOM_AIE2P_ARRAY_ROUTE_CARRIER_HARDWARE_COMMAND, &path->sharing));
+              LOOM_XDNA_ARRAY_ROUTE_CARRIER_HARDWARE_COMMAND, &path->sharing));
         }
         path->packets |= context->control_sources[path->source].packet_mask;
         commands = path;
@@ -1245,7 +1246,7 @@ iree_status_t loom_aie2p_native_select_transfers(
   IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
       arena, source_count, sizeof(*context->control_connections),
       (void**)&context->control_connections));
-  IREE_RETURN_IF_ERROR(loom_aie2p_array_route_builder_initialize(
+  IREE_RETURN_IF_ERROR(loom_xdna_array_route_builder_initialize(
       context->family, route_capacity, arena, &context->routing));
   IREE_RETURN_IF_ERROR(iree_arena_allocate_array(arena, route_capacity,
                                                  sizeof(*context->routes),

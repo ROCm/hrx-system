@@ -161,10 +161,9 @@ owners:
 | Cascade | Accumulator data uses a separate core cascade connection. MLIR-AIE lowers cascade flows separately and programs accumulator-control routing. |
 
 AM020 describes the neighboring-memory and cascade paths separately from its
-stream crossbar. The driver port table makes a useful distinction concrete:
-memory tiles have north/south stream ports but no east/west stream ports,
-even where their DMA engines can address neighboring memory tiles. The
-MLIR-AIE backend's cascade configuration invokes
+stream crossbar. AIE2P memory tiles have only north/south stream links to
+other tiles, even where their DMA engines can address memory to the east
+or west. The MLIR-AIE backend's cascade configuration invokes
 `XAie_CoreConfigAccumulatorControl`, separately from stream-switch connects.
 [Architecture paths][am020-array] [Memory-tile communication][am020-memory]
 [Memory-tile stream ports][aie2p-memory-ports]
@@ -174,6 +173,12 @@ A compiler can also lower a reachable object-fifo edge to shared memory
 instead of DMA. Its source checks placement, consumer count, transforms and
 explicit route choices. A high-level FIFO edge therefore does not by itself
 prove that the program uses a stream link. [Shared-memory versus DMA selection][fifo-dma-selection]
+
+On AIE4 a core's east data window addresses its own SRAM. An east stream
+output connects to the next column. The
+[twelve-tile matrix example](programs.md#aie4-example-with-twelve-matrix-workers)
+uses that connection to give each core a local copy of an operand from one
+external read. The cores all use the same local pointer.
 
 ## A split, compute and join flow
 

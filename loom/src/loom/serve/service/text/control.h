@@ -32,7 +32,9 @@ enum {
   TEXT_HOST_CONTINUATIONS = 10,
   // LE u32 actual candidate counts, indexed by first-plan ordinal.
   TEXT_HOST_PROPOSAL_COUNTS = 11,
-  TEXT_HOST_BUFFER_COUNT = 12,
+  // LE u32 count followed by four LE i32 stop IDs per first-plan ordinal.
+  TEXT_HOST_VERIFICATION_STOPS = 12,
+  TEXT_HOST_BUFFER_COUNT = 13,
 };
 
 // Linked model-wide VM control and its borrowed native capabilities. The

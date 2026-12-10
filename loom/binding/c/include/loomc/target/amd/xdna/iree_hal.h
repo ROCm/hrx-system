@@ -13,7 +13,7 @@
 /// AMD XDNA target selection for IREE HAL devices.
 ///
 /// The provider pairs an exact XDNA executable target advertised by an IREE
-/// HAL device with Loom's immutable AIE2P array profile for the same device
+/// HAL device with Loom's immutable XDNA array profile for the same device
 /// key. Compilation and loading therefore share one physical deployment
 /// contract.
 

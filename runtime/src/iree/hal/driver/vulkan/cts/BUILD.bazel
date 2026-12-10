@@ -67,6 +67,23 @@ iree_runtime_cc_library(
 )
 
 iree_runtime_cc_test(
+    name = "device_initialization_test",
+    srcs = ["device_initialization_test.cc"],
+    deps = [
+        "//runtime/src/iree/async/util:proactor_pool",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/base:core_headers",
+        "//runtime/src/iree/base/internal:dynamic_library",
+        "//runtime/src/iree/hal",
+        "//runtime/src/iree/hal/driver/vulkan",
+        "//runtime/src/iree/hal/driver/vulkan:api",
+        "//runtime/src/iree/testing:gtest",
+        "//runtime/src/iree/testing:gtest_main",
+        "//third_party:vulkan_headers",
+    ],
+)
+
+iree_runtime_cc_test(
     name = "core_driver_tests",
     deps = [
         ":backends",

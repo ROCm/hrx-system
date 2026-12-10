@@ -16,6 +16,13 @@ package(
 )
 
 amdf_cc_library(
+    name = "controller_program",
+    testonly = True,
+    srcs = ["controller_program.cc"],
+    hdrs = ["controller_program.h"],
+)
+
+amdf_cc_library(
     name = "executable",
     testonly = True,
     srcs = ["executable.cc"],
