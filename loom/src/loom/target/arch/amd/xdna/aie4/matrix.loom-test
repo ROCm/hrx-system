@@ -109,6 +109,25 @@ aie4.target<core> @__loom_target_context_0_1 {device_profile = "amd.xdna.aie4:1x
 
 // RUN: emit source-low output=none
 
+aie4.target<core> @core
+
+// Reading the first eight columns of a wider matrix would require packing.
+func.def target(@core) @padded_rows(%input: buffer, %output: buffer) {
+  %a, %b = buffer.assume.alignment %input, %output {minimum_alignment = 64} : buffer, buffer
+  %base = index.constant 0 : offset
+  %extent = index.constant 8 : index
+  %panels = buffer.view %a[%base] : buffer -> view<8x16xi8>
+  %result = buffer.view %b[%base] : buffer -> view<64xi8>
+  // ERROR@+1: TARGET/003 {constraint_key="source_memory.address_layout"}
+  %value = vector.fragment.load<lhs> %panels[0, 0] shape [%extent, %extent] : view<8x16xi8> -> vector<64xi8>
+  vector.store %value, %result[0] : vector<64xi8>, view<64xi8>
+  func.return
+}
+
+// ====
+
+// RUN: emit source-low output=none
+
 aie4.target<array> @device {device_profile = "amd.xdna.aie4:1x6"}
 
 // The second write requires the reader to run between two publications
