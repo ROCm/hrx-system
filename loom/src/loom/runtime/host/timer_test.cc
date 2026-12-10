@@ -7,6 +7,8 @@
 #include "loom/runtime/host/timer.h"
 
 #include <atomic>
+#include <thread>
+#include <vector>
 
 #include "iree/async/util/proactor_pool.h"
 #include "iree/base/threading/notification.h"
@@ -94,6 +96,92 @@ class TimerTest : public ::testing::Test {
   // Callback count for explicit readiness, independent of wall-clock sleeps.
   std::atomic<uint32_t> wake_count_{0};
 };
+
+struct PollOwnerGate {
+  iree_notification_t notification;
+  std::atomic<bool> entered{false};
+  std::atomic<bool> released{false};
+};
+
+static bool PollOwnerEntered(void* arg) {
+  return static_cast<PollOwnerGate*>(arg)->entered.load();
+}
+
+static bool PollOwnerReleased(void* arg) {
+  return static_cast<PollOwnerGate*>(arg)->released.load();
+}
+
+static void HoldPollOwner(void* user_data, iree_async_operation_t* operation,
+                          iree_status_t status,
+                          iree_async_completion_flags_t flags) {
+  iree_status_ignore(status);
+  auto* gate = static_cast<PollOwnerGate*>(user_data);
+  gate->entered.store(true);
+  iree_notification_post(&gate->notification, IREE_ALL_WAITERS);
+  iree_notification_await(&gate->notification, PollOwnerReleased, gate,
+                          iree_infinite_timeout());
+}
+
+static void FillerRetired(void* user_data, iree_async_operation_t* operation,
+                          iree_status_t status,
+                          iree_async_completion_flags_t flags) {
+  iree_status_ignore(status);
+  static_cast<std::atomic<size_t>*>(user_data)->fetch_add(1);
+}
+
+TEST_F(TimerTest, FullSubmissionQueueDelaysTheDeadlineWithoutFailing) {
+  Configure(iree_make_duration_ms(1));
+  PollOwnerGate gate;
+  iree_notification_initialize(&gate.notification);
+  iree_async_nop_operation_t hold = {};
+  iree_async_operation_initialize(&hold.base, IREE_ASYNC_OPERATION_TYPE_NOP,
+                                  IREE_ASYNC_OPERATION_FLAG_NONE,
+                                  HoldPollOwner, &gate);
+  IREE_ASSERT_OK(iree_async_proactor_submit_one(proactor_, &hold.base));
+  iree_notification_await(&gate.notification, PollOwnerEntered, &gate,
+                          iree_infinite_timeout());
+
+  std::vector<iree_async_timer_operation_t> fillers(16384);
+  std::atomic<size_t> retired{0};
+  size_t submitted = 0;
+  bool full = false;
+  for (auto& filler : fillers) {
+    filler = {};
+    iree_async_operation_initialize(
+        &filler.base, IREE_ASYNC_OPERATION_TYPE_TIMER,
+        IREE_ASYNC_OPERATION_FLAG_NONE, FillerRetired, &retired);
+    filler.deadline_ns =
+        iree_relative_timeout_to_deadline_ns(iree_make_duration_ms(1));
+    iree_status_t status =
+        iree_async_proactor_submit_one(proactor_, &filler.base);
+    if (iree_status_is_resource_exhausted(status)) {
+      iree_status_ignore(status);
+      full = true;
+      break;
+    }
+    IREE_EXPECT_OK(status);
+    ++submitted;
+  }
+  EXPECT_TRUE(full);
+
+  const uint32_t previous_count = wake_count_.load(std::memory_order_acquire);
+  bool progress = false;
+  bool tick = false;
+  IREE_EXPECT_OK(
+      loom_runtime_timer_advance(&timer_, false, true, &progress, &tick));
+  EXPECT_TRUE(tick);
+
+  gate.released.store(true);
+  iree_notification_post(&gate.notification, IREE_ALL_WAITERS);
+  AwaitWake(previous_count);
+  IREE_EXPECT_OK(
+      loom_runtime_timer_advance(&timer_, false, true, &progress, &tick));
+  EXPECT_TRUE(progress);
+  while (retired.load() < submitted) {
+    std::this_thread::yield();
+  }
+  iree_notification_deinitialize(&gate.notification);
+}
 
 TEST_F(TimerTest, DisabledReportingAcceptsNoWork) {
   Configure(IREE_DURATION_ZERO);
