@@ -130,7 +130,7 @@ void loom_serve_text_eviction_propose(
 
 // Names of running requests a ring suspends start with this byte, followed by
 // the request's ring sequence in 16 hexadecimal digits. Parking ignores them.
-#define LOOM_SERVE_TEXT_EVICTION_ROW_NAME '\x02'
+#define LOOM_SERVE_TEXT_EVICTION_ROW_NAME '\x04'
 
 // Appends the name of running request |sequence| to proposal, which has room
 // for it.
