@@ -6,9 +6,14 @@
 
 #include "loom/transforms/cleanup/configured.h"
 
+#include "loom/ops/elementwise_fold.h"
 #include "loom/ops/index/ops.h"
+#include "loom/ops/power.h"
+#include "loom/ops/scalar/canonicalize.h"
 #include "loom/ops/scalar/ops.h"
+#include "loom/ops/scf/ops.h"
 #include "loom/ops/special_values.h"
+#include "loom/ops/vector/ops.h"
 #include "loom/ops/view/ops.h"
 #include "loom/transforms/cleanup/fact_refinement_policy.h"
 #include "loom/transforms/cleanup/special_value_policy.h"
@@ -146,6 +151,32 @@ static const loom_rewrite_pattern_provider_t* const
         &loom_vector_universal_pre_fold_pattern_provider,
 };
 
+static iree_status_t loom_configured_build_select(loom_op_t* op,
+                                                  loom_rewriter_t* rewriter,
+                                                  loom_value_id_t* out_value) {
+  *out_value = loom_select_forwarded_value(op, rewriter);
+  return iree_ok_status();
+}
+
+static loom_cleanup_build_value_fn_t loom_configured_lookup_value_builder(
+    loom_op_kind_t kind) {
+  switch (kind) {
+    case LOOM_OP_SCF_SELECT:
+    case LOOM_OP_VECTOR_SELECT:
+      return loom_configured_build_select;
+    case LOOM_OP_SCALAR_SUBI:
+      return loom_scalar_subi_build_value;
+    case LOOM_OP_SCALAR_ADDF:
+    case LOOM_OP_VECTOR_ADDF:
+      return loom_addf_build_contraction;
+    case LOOM_OP_SCALAR_POWF:
+    case LOOM_OP_VECTOR_POWF:
+      return loom_powf_build_value;
+    default:
+      return NULL;
+  }
+}
+
 static const loom_rewrite_pattern_provider_t* const
     kConfiguredUniversalPostTypePatternProviders[] = {
         &loom_index_universal_post_type_pattern_provider,
@@ -195,6 +226,7 @@ static const loom_cleanup_pattern_provider_set_t kConfiguredPatternProviders = {
             .count = IREE_ARRAYSIZE(kConfiguredSourceCombinePatternProviders),
             .values = kConfiguredSourceCombinePatternProviders,
         },
+    .lookup_value_builder = loom_configured_lookup_value_builder,
     .special_value_policy = &kConfiguredSpecialValuePolicy,
     .fact_refinement_policy = &kConfiguredFactRefinementPolicy,
 };

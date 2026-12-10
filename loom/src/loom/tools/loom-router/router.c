@@ -51,8 +51,7 @@ typedef struct loom_router_instance_t {
 } loom_router_instance_t;
 
 typedef struct loom_router_job_t {
-  loom_serve_http_connection_t* connection;
-  const loom_serve_http_request_t* request;
+  loom_serve_http_claim_t* claim;
 } loom_router_job_t;
 
 typedef struct loom_router_worker_t {
@@ -65,7 +64,19 @@ typedef struct loom_router_worker_t {
   iree_string_builder_t conversation;
   iree_string_builder_t session;
   iree_string_builder_t checkpoint;
-  // Complete last refusal response, relayed if every instance refuses.
+  // Response owner of the current request: its claim until a body stream
+  // starts, then the stream.
+  loom_serve_http_claim_t* claim;
+  loom_serve_http_stream_t* stream;
+  // Fields of a response head being relayed, borrowing the instance's head or
+  // |refusal_fields|.
+  iree_host_size_t field_count;
+  iree_string_pair_t fields[LOOM_ROUTER_CLIENT_HEADER_CAPACITY];
+  // Last refusal, relayed if every instance refuses: its status, its content
+  // type and field bytes in |refusal_fields| and its body in |refusal|.
+  loom_serve_http_status_t refusal_status;
+  iree_host_size_t refusal_content_type_length;
+  iree_string_builder_t refusal_fields;
   iree_string_builder_t refusal;
   iree_string_builder_t failures;
   iree_host_size_t* order;
@@ -78,6 +89,9 @@ struct loom_router_t {
   iree_allocator_t host_allocator;
   const loom_router_configuration_t* configuration;
   loom_serve_http_server_t* server;
+  // Serializes claim and stream operations with take_request, which writes to
+  // claimed connections whose peer has half-closed.
+  iree_slim_mutex_t transport_mutex;
   // Protects instances, affinity, jobs and stopping.
   iree_slim_mutex_t mutex;
   // Wakes workers for jobs and the prober for shutdown.
@@ -372,76 +386,208 @@ static void loom_router_record_served(loom_router_worker_t* worker,
   loom_router_record_error(router, status);
 }
 
-typedef struct loom_router_send_wait_t {
-  loom_router_t* router;
-  loom_serve_http_connection_t* connection;
-} loom_router_send_wait_t;
+static bool loom_router_response_status(int code,
+                                        loom_serve_http_status_t* out_status) {
+  static const loom_serve_http_status_t statuses[] = {
+      LOOM_SERVE_HTTP_STATUS_OK,
+      LOOM_SERVE_HTTP_STATUS_CREATED,
+      LOOM_SERVE_HTTP_STATUS_ACCEPTED,
+      LOOM_SERVE_HTTP_STATUS_FOUND,
+      LOOM_SERVE_HTTP_STATUS_NOT_MODIFIED,
+      LOOM_SERVE_HTTP_STATUS_BAD_REQUEST,
+      LOOM_SERVE_HTTP_STATUS_FORBIDDEN,
+      LOOM_SERVE_HTTP_STATUS_NOT_FOUND,
+      LOOM_SERVE_HTTP_STATUS_METHOD_NOT_ALLOWED,
+      LOOM_SERVE_HTTP_STATUS_NOT_ACCEPTABLE,
+      LOOM_SERVE_HTTP_STATUS_CONFLICT,
+      LOOM_SERVE_HTTP_STATUS_GONE,
+      LOOM_SERVE_HTTP_STATUS_CONTENT_TOO_LARGE,
+      LOOM_SERVE_HTTP_STATUS_UNSUPPORTED_MEDIA_TYPE,
+      LOOM_SERVE_HTTP_STATUS_UNPROCESSABLE_ENTITY,
+      LOOM_SERVE_HTTP_STATUS_TOO_MANY_REQUESTS,
+      LOOM_SERVE_HTTP_STATUS_INTERNAL_SERVER_ERROR,
+      LOOM_SERVE_HTTP_STATUS_NOT_IMPLEMENTED,
+      LOOM_SERVE_HTTP_STATUS_BAD_GATEWAY,
+      LOOM_SERVE_HTTP_STATUS_SERVICE_UNAVAILABLE,
+  };
+  for (iree_host_size_t i = 0; i < IREE_ARRAYSIZE(statuses); ++i) {
+    if (code == (int)statuses[i]) {
+      *out_status = statuses[i];
+      return true;
+    }
+  }
+  return false;
+}
+
+static bool loom_router_response_open(const loom_router_worker_t* worker) {
+  return worker->stream ? loom_serve_http_stream_is_open(worker->stream)
+                        : worker->claim &&
+                              loom_serve_http_claim_is_open(worker->claim);
+}
+
+// Ends the current response: finishes a started stream when |complete|, and
+// otherwise abandons whichever of the claim or stream still owns it.
+static void loom_router_response_end(loom_router_worker_t* worker,
+                                     bool complete) {
+  loom_router_t* router = worker->router;
+  iree_slim_mutex_lock(&router->transport_mutex);
+  if (worker->stream) {
+    if (complete) {
+      loom_serve_http_stream_finish(worker->stream);
+    } else {
+      loom_serve_http_stream_abort(worker->stream);
+    }
+  } else if (worker->claim) {
+    loom_serve_http_claim_abort(worker->claim);
+  }
+  iree_slim_mutex_unlock(&router->transport_mutex);
+  worker->stream = NULL;
+  worker->claim = NULL;
+}
+
+// Replies once with a complete response, consuming the claim.
+static iree_status_t loom_router_reply(
+    loom_router_worker_t* worker, const loom_serve_http_response_head_t* head,
+    iree_string_view_t body) {
+  loom_router_t* router = worker->router;
+  bool delivered = false;
+  iree_slim_mutex_lock(&router->transport_mutex);
+  iree_status_t status =
+      loom_serve_http_response_send(worker->claim, head, body, &delivered);
+  iree_slim_mutex_unlock(&router->transport_mutex);
+  worker->claim = NULL;
+  return status;
+}
+
+static iree_status_t loom_router_reject(loom_router_worker_t* worker,
+                                        loom_serve_http_status_t status,
+                                        iree_string_view_t message) {
+  loom_router_t* router = worker->router;
+  iree_slim_mutex_lock(&router->transport_mutex);
+  iree_status_t result = loom_serve_http_response_reject(
+      worker->claim, status, message, &worker->head);
+  iree_slim_mutex_unlock(&router->transport_mutex);
+  worker->claim = NULL;
+  return result;
+}
+
+static iree_status_t loom_router_error(loom_router_worker_t* worker,
+                                       iree_status_t failure) {
+  loom_router_t* router = worker->router;
+  iree_slim_mutex_lock(&router->transport_mutex);
+  iree_status_t result = loom_serve_http_response_error(
+      router->server, worker->claim, failure, &worker->head);
+  iree_slim_mutex_unlock(&router->transport_mutex);
+  worker->claim = NULL;
+  return result;
+}
 
 static bool loom_router_client_alive(void* user_data) {
-  return !loom_serve_http_connection_failed(user_data);
+  return loom_router_response_open(user_data);
 }
+
+typedef struct loom_router_send_wait_t {
+  loom_router_worker_t* worker;
+  // Head of a stream the claim has not started yet; NULL once it has.
+  const loom_serve_http_response_head_t* head;
+  iree_host_size_t length;
+} loom_router_send_wait_t;
 
 static bool loom_router_send_ready(void* user_data) {
   loom_router_send_wait_t* wait = user_data;
-  return loom_serve_http_connection_failed(wait->connection) ||
-         loom_serve_http_connection_can_send(wait->connection) ||
-         loom_router_is_stopping(wait->router);
-}
-
-static iree_status_t loom_router_send(loom_router_t* router,
-                                      loom_serve_http_connection_t* connection,
-                                      iree_string_view_t bytes) {
-  loom_router_send_wait_t wait = {router, connection};
-  if (!iree_notification_await(
-          loom_serve_http_server_notification(router->server),
-          loom_router_send_ready, &wait,
-          iree_make_timeout_ns(router->configuration->timeout))) {
-    return iree_make_status(IREE_STATUS_DEADLINE_EXCEEDED,
-                            "client accepted no output within the timeout");
-  }
-  if (loom_serve_http_connection_failed(connection)) {
-    return iree_make_status(IREE_STATUS_CANCELLED, "client disconnected");
-  }
+  loom_router_worker_t* worker = wait->worker;
+  loom_router_t* router = worker->router;
   if (loom_router_is_stopping(router)) {
-    return iree_make_status(IREE_STATUS_CANCELLED, "router is stopping");
+    return true;
   }
-  return loom_serve_http_connection_send(connection, bytes);
+  iree_slim_mutex_lock(&router->transport_mutex);
+  const bool ready =
+      !loom_router_response_open(worker) ||
+      (worker->stream ? loom_serve_http_stream_can_send(worker->stream,
+                                                        wait->length)
+                      : loom_serve_http_claim_can_start_stream(
+                            worker->claim, wait->head, wait->length));
+  iree_slim_mutex_unlock(&router->transport_mutex);
+  return ready;
 }
 
-static iree_status_t loom_router_format_response_head(
-    loom_router_client_t* client, iree_string_builder_t* builder) {
-  IREE_RETURN_IF_ERROR(iree_string_builder_append_format(
-      builder, "HTTP/1.1 %d %.*s\r\n", client->status_code,
-      (int)client->reason.size, client->reason.data));
+// Sends |bytes| on the response's body stream, first starting it with |head|
+// while the claim still owns the response.
+static iree_status_t loom_router_send(
+    loom_router_worker_t* worker, const loom_serve_http_response_head_t* head,
+    iree_string_view_t bytes) {
+  loom_router_t* router = worker->router;
+  const loom_serve_http_packet_t packet =
+      loom_serve_http_packet_from_bytes(bytes);
+  for (;;) {
+    loom_router_send_wait_t wait = {worker, head, bytes.size};
+    if (!iree_notification_await(
+            loom_serve_http_server_notification(router->server),
+            loom_router_send_ready, &wait,
+            iree_make_timeout_ns(router->configuration->timeout))) {
+      return iree_make_status(IREE_STATUS_DEADLINE_EXCEEDED,
+                              "client accepted no output within the timeout");
+    }
+    if (loom_router_is_stopping(router)) {
+      return iree_make_status(IREE_STATUS_CANCELLED, "router is stopping");
+    }
+    loom_serve_transport_delivery_t delivery =
+        LOOM_SERVE_TRANSPORT_DELIVERY_CLOSED;
+    iree_status_t status = iree_ok_status();
+    iree_slim_mutex_lock(&router->transport_mutex);
+    if (!loom_router_response_open(worker)) {
+    } else if (worker->stream) {
+      status = loom_serve_http_stream_send(worker->stream, &packet, &delivery);
+    } else {
+      loom_serve_http_stream_t* stream = NULL;
+      status = loom_serve_http_claim_start_body_stream(
+          worker->claim, head, bytes.size ? &packet : NULL, &stream,
+          &delivery);
+      if (iree_status_is_ok(status) &&
+          delivery == LOOM_SERVE_TRANSPORT_DELIVERY_ACCEPTED) {
+        worker->claim = NULL;
+        worker->stream = stream;
+      }
+    }
+    iree_slim_mutex_unlock(&router->transport_mutex);
+    IREE_RETURN_IF_ERROR(status);
+    if (delivery == LOOM_SERVE_TRANSPORT_DELIVERY_ACCEPTED) {
+      return iree_ok_status();
+    }
+    if (delivery == LOOM_SERVE_TRANSPORT_DELIVERY_CLOSED) {
+      return iree_make_status(IREE_STATUS_CANCELLED, "client disconnected");
+    }
+  }
+}
+
+// Builds a response head from the instance's, borrowing its header views.
+static loom_serve_http_response_head_t loom_router_response_head(
+    loom_router_worker_t* worker, loom_serve_http_status_t status) {
+  loom_router_client_t* client = &worker->client;
+  loom_serve_http_response_head_t head = {.status = status};
+  worker->field_count = 0;
   for (iree_host_size_t i = 0; i < client->header_count; ++i) {
     const iree_string_pair_t* header = &client->headers[i];
-    if (loom_router_hop_by_hop(header->key)) {
-      continue;
+    if (iree_string_view_equal_case(header->key, IREE_SV("Content-Type"))) {
+      head.content_type = header->value;
+    } else if (!loom_router_hop_by_hop(header->key)) {
+      worker->fields[worker->field_count++] = *header;
     }
-    IREE_RETURN_IF_ERROR(iree_string_builder_append_format(
-        builder, "%.*s: %.*s\r\n", (int)header->key.size, header->key.data,
-        (int)header->value.size, header->value.data));
   }
-  return iree_ok_status();
+  head.fields =
+      (iree_string_pair_list_t){worker->field_count, worker->fields};
+  return head;
 }
 
-static iree_status_t loom_router_relay(
-    loom_router_worker_t* worker, loom_serve_http_connection_t* connection) {
+static iree_status_t loom_router_relay(loom_router_worker_t* worker,
+                                       loom_serve_http_status_t status) {
   loom_router_client_t* client = &worker->client;
-  iree_string_builder_t* head = &worker->head;
-  iree_string_builder_reset(head);
-  IREE_RETURN_IF_ERROR(loom_router_format_response_head(client, head));
-  iree_string_view_t length;
-  if (client->framing != LOOM_ROUTER_CLIENT_FRAMING_CHUNKED &&
-      loom_router_client_lookup_header(client, IREE_SV("Content-Length"),
-                                       &length)) {
-    IREE_RETURN_IF_ERROR(iree_string_builder_append_format(
-        head, "Content-Length: %.*s\r\n", (int)length.size, length.data));
+  const loom_serve_http_response_head_t head =
+      loom_router_response_head(worker, status);
+  if (status == LOOM_SERVE_HTTP_STATUS_NOT_MODIFIED) {
+    return loom_router_reply(worker, &head, iree_string_view_empty());
   }
-  IREE_RETURN_IF_ERROR(
-      iree_string_builder_append_cstring(head, "Connection: close\r\n\r\n"));
-  IREE_RETURN_IF_ERROR(loom_router_send(worker->router, connection,
-                                        iree_string_builder_view(head)));
+  IREE_RETURN_IF_ERROR(loom_router_send(worker, &head, iree_string_view_empty()));
   for (;;) {
     iree_host_size_t count = 0;
     IREE_RETURN_IF_ERROR(loom_router_client_read(client, worker->body,
@@ -450,24 +596,37 @@ static iree_status_t loom_router_relay(
       return iree_ok_status();
     }
     IREE_RETURN_IF_ERROR(
-        loom_router_send(worker->router, connection,
-                         iree_make_string_view(worker->body, count)));
+        loom_router_send(worker, NULL, iree_make_string_view(worker->body, count)));
   }
 }
 
-static iree_status_t loom_router_capture_refusal(loom_router_worker_t* worker) {
+static iree_status_t loom_router_capture_refusal(
+    loom_router_worker_t* worker, loom_serve_http_status_t status) {
   loom_router_client_t* client = &worker->client;
-  iree_string_builder_t* refusal = &worker->refusal;
-  iree_string_builder_t* body = &worker->head;
-  iree_string_builder_reset(refusal);
+  iree_string_builder_t* fields = &worker->refusal_fields;
+  iree_string_builder_t* body = &worker->refusal;
+  iree_string_builder_reset(fields);
   iree_string_builder_reset(body);
-  IREE_RETURN_IF_ERROR(loom_router_format_response_head(client, refusal));
+  const loom_serve_http_response_head_t head =
+      loom_router_response_head(worker, status);
+  worker->refusal_status = status;
+  worker->refusal_content_type_length = head.content_type.size;
+  IREE_RETURN_IF_ERROR(
+      iree_string_builder_append_string(fields, head.content_type));
+  for (iree_host_size_t i = 0; i < worker->field_count; ++i) {
+    IREE_RETURN_IF_ERROR(
+        iree_string_builder_append_string(fields, worker->fields[i].key));
+    IREE_RETURN_IF_ERROR(
+        iree_string_builder_append_string(fields, worker->fields[i].value));
+    worker->fields[i].key.data = NULL;
+    worker->fields[i].value.data = NULL;
+  }
   for (;;) {
     iree_host_size_t count = 0;
     IREE_RETURN_IF_ERROR(loom_router_client_read(client, worker->body,
                                                  sizeof(worker->body), &count));
     if (!count) {
-      break;
+      return iree_ok_status();
     }
     if (iree_string_builder_size(body) + count >
         LOOM_ROUTER_REFUSAL_BODY_CAPACITY) {
@@ -478,11 +637,27 @@ static iree_status_t loom_router_capture_refusal(loom_router_worker_t* worker) {
     IREE_RETURN_IF_ERROR(iree_string_builder_append_string(
         body, iree_make_string_view(worker->body, count)));
   }
-  IREE_RETURN_IF_ERROR(iree_string_builder_append_format(
-      refusal, "Content-Length: %zu\r\nConnection: close\r\n\r\n",
-      iree_string_builder_size(body)));
-  return iree_string_builder_append_string(refusal,
-                                           iree_string_builder_view(body));
+}
+
+// Relays the captured refusal. Its fields are rebuilt over the refusal storage,
+// which no longer grows.
+static iree_status_t loom_router_reply_refusal(loom_router_worker_t* worker) {
+  const char* cursor = iree_string_builder_buffer(&worker->refusal_fields);
+  loom_serve_http_response_head_t head = {
+      .status = worker->refusal_status,
+      .content_type = iree_make_string_view(
+          cursor, worker->refusal_content_type_length),
+      .fields = {worker->field_count, worker->fields},
+  };
+  cursor += worker->refusal_content_type_length;
+  for (iree_host_size_t i = 0; i < worker->field_count; ++i) {
+    worker->fields[i].key.data = cursor;
+    cursor += worker->fields[i].key.size;
+    worker->fields[i].value.data = cursor;
+    cursor += worker->fields[i].value.size;
+  }
+  return loom_router_reply(worker, &head,
+                           iree_string_builder_view(&worker->refusal));
 }
 
 static iree_status_t loom_router_format_request(
@@ -539,9 +714,8 @@ typedef enum loom_router_attempt_e {
 } loom_router_attempt_t;
 
 static loom_router_attempt_t loom_router_attempt(
-    loom_router_worker_t* worker, loom_serve_http_connection_t* connection,
-    const loom_serve_http_request_t* request, const loom_router_route_t* route,
-    iree_host_size_t index) {
+    loom_router_worker_t* worker, const loom_serve_http_request_t* request,
+    const loom_router_route_t* route, iree_host_size_t index) {
   loom_router_t* router = worker->router;
   const loom_router_instance_t* instance = &router->instances[index];
   const loom_router_instance_configuration_t* configuration =
@@ -570,11 +744,13 @@ static loom_router_attempt_t loom_router_attempt(
     return LOOM_ROUTER_ATTEMPT_FAILED;
   }
   const int code = client->status_code;
+  loom_serve_http_status_t response_status = LOOM_SERVE_HTTP_STATUS_OK;
+  const bool relayable = loom_router_response_status(code, &response_status);
   if (code == 429 || code == 503) {
     iree_slim_mutex_lock(&router->mutex);
     ++router->instances[index].refusals;
     iree_slim_mutex_unlock(&router->mutex);
-    status = loom_router_capture_refusal(worker);
+    status = loom_router_capture_refusal(worker, response_status);
     loom_router_client_close(client);
     if (iree_status_is_ok(status)) {
       return LOOM_ROUTER_ATTEMPT_REFUSED;
@@ -588,9 +764,11 @@ static loom_router_attempt_t loom_router_attempt(
     loom_router_record_error(router, append);
     return LOOM_ROUTER_ATTEMPT_FAILED;
   }
-  if (code >= 500) {
+  if (code >= 500 || !relayable) {
     loom_router_client_close(client);
-    loom_router_record_failure(router, index);
+    if (code >= 500) {
+      loom_router_record_failure(router, index);
+    }
     char reason[16];
     snprintf(reason, sizeof(reason), "HTTP %d", code);
     loom_router_record_error(
@@ -599,23 +777,19 @@ static loom_router_attempt_t loom_router_attempt(
     return LOOM_ROUTER_ATTEMPT_FAILED;
   }
   loom_router_record_served(worker, route, index, code);
-  status = loom_router_relay(worker, connection);
+  status = loom_router_relay(worker, response_status);
   loom_router_client_close(client);
-  if (iree_status_is_ok(status)) {
-    loom_serve_http_connection_finish(connection);
-  } else {
-    loom_router_record_error(router, status);
-    loom_serve_http_connection_abort(connection);
-  }
+  loom_router_response_end(worker, iree_status_is_ok(status));
+  loom_router_record_error(router, status);
   return LOOM_ROUTER_ATTEMPT_SERVED;
 }
 
 static void loom_router_forward(loom_router_worker_t* worker,
-                                loom_serve_http_connection_t* connection,
                                 const loom_serve_http_request_t* request,
                                 const loom_router_route_t* route,
                                 iree_host_size_t count) {
   loom_router_t* router = worker->router;
+  worker->refusal_status = 0;
   iree_string_builder_reset(&worker->refusal);
   iree_string_builder_reset(&worker->failures);
   for (iree_host_size_t i = 0; i < count; ++i) {
@@ -624,22 +798,21 @@ static void loom_router_forward(loom_router_worker_t* worker,
     // Resetting the instance connection is how a client that went away cancels
     // its request there, so every wait on the instance watches the client.
     loom_router_client_watch(&worker->client, loom_router_client_alive,
-                             connection);
+                             worker);
     const loom_router_attempt_t attempt =
-        loom_router_attempt(worker, connection, request, route, index);
+        loom_router_attempt(worker, request, route, index);
     loom_router_client_watch(&worker->client, NULL, NULL);
     loom_router_end(router, index, route->tokens, epoch);
     if (attempt == LOOM_ROUTER_ATTEMPT_CANCELLED) {
-      loom_serve_http_connection_abort(connection);
+      loom_router_response_end(worker, false);
       return;
     }
     if (attempt == LOOM_ROUTER_ATTEMPT_SERVED) {
       return;
     }
   }
-  if (iree_string_builder_size(&worker->refusal)) {
-    loom_serve_http_response_send(router->server, connection,
-                                  iree_string_builder_view(&worker->refusal));
+  if (worker->refusal_status) {
+    loom_router_record_error(router, loom_router_reply_refusal(worker));
     return;
   }
   iree_string_builder_t* message = &worker->refusal;
@@ -650,11 +823,10 @@ static void loom_router_forward(loom_router_worker_t* worker,
         message, iree_string_builder_view(&worker->failures));
   }
   if (iree_status_is_ok(status)) {
-    status = loom_serve_http_response_reject(
-        router->server, connection, 502, "Bad Gateway",
-        iree_string_builder_view(message), &worker->head);
+    status = loom_router_reject(worker, LOOM_SERVE_HTTP_STATUS_BAD_GATEWAY,
+                                iree_string_builder_view(message));
   } else {
-    loom_serve_http_connection_abort(connection);
+    loom_router_response_end(worker, false);
   }
   loom_router_record_error(router, status);
 }
@@ -663,10 +835,8 @@ static iree_status_t loom_router_format_status(loom_router_t* router,
                                                iree_string_builder_t* output) {
   loom_output_stream_t stream;
   loom_output_stream_for_builder(output, &stream);
-  IREE_RETURN_IF_ERROR(iree_string_builder_append_cstring(
-      output,
-      "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
-      "Connection: close\r\n\r\n{\"instances\":["));
+  IREE_RETURN_IF_ERROR(
+      iree_string_builder_append_cstring(output, "{\"instances\":["));
   const iree_time_t now = iree_time_now();
   for (iree_host_size_t i = 0; i < router->configuration->instance_count; ++i) {
     const loom_router_instance_t* instance = &router->instances[i];
@@ -721,9 +891,12 @@ static iree_status_t loom_router_format_status(loom_router_t* router,
 }
 
 static void loom_router_handle(loom_router_worker_t* worker,
-                               loom_serve_http_connection_t* connection,
-                               const loom_serve_http_request_t* request) {
+                               loom_serve_http_claim_t* claim) {
   loom_router_t* router = worker->router;
+  worker->claim = claim;
+  worker->stream = NULL;
+  const loom_serve_http_request_t* request =
+      loom_serve_http_claim_request(claim);
   if (iree_string_view_equal(request->method, IREE_SV("GET")) &&
       iree_string_view_equal(request->path, IREE_SV("/router/status"))) {
     iree_string_builder_reset(&worker->head);
@@ -731,32 +904,36 @@ static void loom_router_handle(loom_router_worker_t* worker,
     iree_status_t status = loom_router_format_status(router, &worker->head);
     iree_slim_mutex_unlock(&router->mutex);
     if (iree_status_is_ok(status)) {
-      loom_serve_http_response_send(router->server, connection,
-                                    iree_string_builder_view(&worker->head));
+      const loom_serve_http_response_head_t head = {
+          .status = LOOM_SERVE_HTTP_STATUS_OK,
+          .content_type = IREE_SV("application/json"),
+      };
+      status = loom_router_reply(worker, &head,
+                                 iree_string_builder_view(&worker->head));
     } else {
-      loom_router_record_error(
-          router, loom_serve_http_response_error(router->server, connection,
-                                                 status, &worker->head));
+      status = loom_router_error(worker, status);
     }
+    loom_router_record_error(router, status);
     return;
   }
   loom_router_route_t route;
   iree_status_t status = loom_router_classify(worker, request, &route);
   if (!iree_status_is_ok(status)) {
-    loom_router_record_error(
-        router, loom_serve_http_response_error(router->server, connection,
-                                               status, &worker->head));
+    loom_router_record_error(router, loom_router_error(worker, status));
     return;
   }
   const iree_host_size_t count = loom_router_plan(worker, &route);
   if (!count) {
-    loom_router_record_error(
-        router, loom_serve_http_response_model_not_found(
-                    router->server, connection,
-                    iree_string_builder_view(&worker->model), &worker->head));
+    iree_slim_mutex_lock(&router->transport_mutex);
+    status = loom_serve_http_response_model_not_found(
+        router->server, worker->claim,
+        iree_string_builder_view(&worker->model), &worker->head);
+    iree_slim_mutex_unlock(&router->transport_mutex);
+    worker->claim = NULL;
+    loom_router_record_error(router, status);
     return;
   }
-  loom_router_forward(worker, connection, request, &route, count);
+  loom_router_forward(worker, request, &route, count);
 }
 
 static bool loom_router_job_ready(void* user_data) {
@@ -792,7 +969,7 @@ static int loom_router_worker_main(void* user_data) {
   loom_router_worker_t* worker = user_data;
   loom_router_job_t job;
   while (loom_router_next_job(worker->router, &job)) {
-    loom_router_handle(worker, job.connection, job.request);
+    loom_router_handle(worker, job.claim);
   }
   return 0;
 }
@@ -896,6 +1073,7 @@ static void loom_router_worker_free(loom_router_t* router,
   iree_string_builder_deinitialize(&worker->conversation);
   iree_string_builder_deinitialize(&worker->session);
   iree_string_builder_deinitialize(&worker->checkpoint);
+  iree_string_builder_deinitialize(&worker->refusal_fields);
   iree_string_builder_deinitialize(&worker->refusal);
   iree_string_builder_deinitialize(&worker->failures);
   iree_allocator_free(router->host_allocator, worker->order);
@@ -918,6 +1096,7 @@ static iree_status_t loom_router_worker_allocate(
   iree_string_builder_initialize(allocator, &worker->conversation);
   iree_string_builder_initialize(allocator, &worker->session);
   iree_string_builder_initialize(allocator, &worker->checkpoint);
+  iree_string_builder_initialize(allocator, &worker->refusal_fields);
   iree_string_builder_initialize(allocator, &worker->refusal);
   iree_string_builder_initialize(allocator, &worker->failures);
   iree_status_t status = iree_allocator_malloc_array(
@@ -947,6 +1126,7 @@ iree_status_t loom_router_allocate(
   router->server = server;
   router->cancel_pipe[0] = router->cancel_pipe[1] = -1;
   router->worker_count = loom_serve_http_server_connection_capacity(server);
+  iree_slim_mutex_initialize(&router->transport_mutex);
   iree_slim_mutex_initialize(&router->mutex);
   iree_slim_mutex_initialize(&router->probe_mutex);
   iree_notification_initialize(&router->notification);
@@ -1040,15 +1220,15 @@ void loom_router_free(loom_router_t* router) {
   iree_notification_deinitialize(&router->notification);
   iree_slim_mutex_deinitialize(&router->probe_mutex);
   iree_slim_mutex_deinitialize(&router->mutex);
+  iree_slim_mutex_deinitialize(&router->transport_mutex);
   iree_allocator_free(allocator, router);
 }
 
 static void loom_router_enqueue(loom_router_t* router,
-                                loom_serve_http_connection_t* connection,
-                                const loom_serve_http_request_t* request) {
+                                loom_serve_http_claim_t* claim) {
   iree_slim_mutex_lock(&router->mutex);
   router->jobs[(router->job_head + router->job_count) % router->worker_count] =
-      (loom_router_job_t){connection, request};
+      (loom_router_job_t){claim};
   ++router->job_count;
   iree_slim_mutex_unlock(&router->mutex);
   iree_notification_post(&router->notification, IREE_ALL_WAITERS);
@@ -1094,12 +1274,12 @@ iree_status_t loom_router_run(loom_router_t* router) {
   while (iree_status_is_ok(status)) {
     const iree_wait_token_t token =
         iree_notification_prepare_wait(notification);
-    const loom_serve_http_request_t* request = NULL;
-    loom_serve_http_connection_t* connection =
-        loom_serve_http_server_take_request(server, &request);
-    if (connection) {
+    iree_slim_mutex_lock(&router->transport_mutex);
+    loom_serve_http_claim_t* claim = loom_serve_http_server_take_request(server);
+    iree_slim_mutex_unlock(&router->transport_mutex);
+    if (claim) {
       iree_notification_cancel_wait(notification);
-      loom_router_enqueue(router, connection, request);
+      loom_router_enqueue(router, claim);
       continue;
     }
     if (loom_serve_http_server_is_stopping(server)) {
@@ -1118,12 +1298,10 @@ iree_status_t loom_router_run(loom_router_t* router) {
   for (;;) {
     const iree_wait_token_t token =
         iree_notification_prepare_wait(notification);
-    const loom_serve_http_request_t* request = NULL;
-    loom_serve_http_connection_t* connection =
-        loom_serve_http_server_take_request(server, &request);
-    if (connection) {
+    loom_serve_http_claim_t* claim = loom_serve_http_server_take_request(server);
+    if (claim) {
       iree_notification_cancel_wait(notification);
-      loom_serve_http_connection_abort(connection);
+      loom_serve_http_claim_abort(claim);
       continue;
     }
     if (!loom_serve_http_server_has_pending_responses(server)) {

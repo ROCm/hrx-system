@@ -30,10 +30,6 @@ typedef struct loom_xdna_device_limits_t {
   bool temporal_contexts_only;
 } loom_xdna_device_limits_t;
 
-// Resolves the immutable array family selected by one device profile.
-typedef const loom_xdna_array_family_t*(
-    IREE_API_PTR* loom_xdna_array_family_resolver_t)(void);
-
 // Complete reproducible deployment profile selected by device identity.
 typedef struct loom_xdna_device_profile_t {
   // Stable semantic profile key.
@@ -46,8 +42,8 @@ typedef struct loom_xdna_device_profile_t {
   uint64_t firmware_abi_identity;
   // Bit set of physical columns available to partitions.
   uint64_t available_column_mask;
-  // Function resolving the selected immutable array family.
-  loom_xdna_array_family_resolver_t array_family_resolver;
+  // Complete physical inventory available to offline partition planning.
+  const loom_xdna_array_family_t* array_family;
   // Incompatible device-profile revision.
   uint32_t revision;
   // Independent sources supporting the profile.
@@ -89,10 +85,6 @@ iree_status_t loom_xdna_device_profile_resolve_identity(
     uint64_t profile_identity, uint32_t profile_revision,
     uint64_t firmware_abi_identity,
     const loom_xdna_device_profile_t** out_profile);
-
-// Returns the immutable array family selected by |profile|.
-const loom_xdna_array_family_t* loom_xdna_device_profile_array_family(
-    const loom_xdna_device_profile_t* profile);
 
 // Validates one contiguous physical-column partition against |profile|.
 iree_status_t loom_xdna_device_profile_validate_partition(

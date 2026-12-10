@@ -87,34 +87,33 @@ hipError_t iree_hip_parse_launch_attributes(
   return hipSuccess;
 }
 
-hipError_t iree_hip_validate_launch_block_configuration(
+// Zero limits mean the device exposes no bound for that axis.
+static bool iree_hip_launch_dimensions_valid(const uint32_t dimensions[3],
+                                             const uint32_t limits[3]) {
+  bool valid = true;
+  for (iree_host_size_t i = 0; i < 3; ++i) {
+    valid &=
+        dimensions[i] != 0 && (limits[i] == 0 || dimensions[i] <= limits[i]);
+  }
+  return valid;
+}
+
+static hipError_t iree_hip_validate_launch_geometry(
     iree_hal_streaming_device_t* device, iree_hal_streaming_symbol_t* symbol,
-    unsigned int block_dim_x, unsigned int block_dim_y,
-    unsigned int block_dim_z, size_t shared_memory_bytes) {
+    const uint32_t grid_dim[3], const uint32_t block_dim[3],
+    size_t shared_memory_bytes) {
   if (!device) {
     return hipErrorInvalidDevice;
   }
-  if (shared_memory_bytes > UINT32_MAX) {
+  if (shared_memory_bytes > UINT32_MAX ||
+      !iree_hip_launch_dimensions_valid(grid_dim, device->max_grid_dim) ||
+      !iree_hip_launch_dimensions_valid(block_dim, device->max_block_dim)) {
     return hipErrorInvalidConfiguration;
   }
 
-  const unsigned int block_dim[3] = {block_dim_x, block_dim_y, block_dim_z};
-  for (iree_host_size_t i = 0; i < IREE_ARRAYSIZE(block_dim); ++i) {
-    if (block_dim[i] == 0) {
-      return hipErrorInvalidConfiguration;
-    }
-    if (device->max_block_dim[i] != 0 &&
-        block_dim[i] > device->max_block_dim[i]) {
-      return hipErrorInvalidConfiguration;
-    }
-  }
-
-  uint64_t threads_per_block = block_dim[0];
-  if (block_dim[1] != 0 && threads_per_block > UINT64_MAX / block_dim[1]) {
-    return hipErrorInvalidConfiguration;
-  }
-  threads_per_block *= block_dim[1];
-  if (block_dim[2] != 0 && threads_per_block > UINT64_MAX / block_dim[2]) {
+  // The product of two 32-bit axes fits in 64 bits. All axes are nonzero.
+  uint64_t threads_per_block = (uint64_t)block_dim[0] * block_dim[1];
+  if (threads_per_block > UINT64_MAX / block_dim[2]) {
     return hipErrorInvalidConfiguration;
   }
   threads_per_block *= block_dim[2];
@@ -148,19 +147,47 @@ hipError_t iree_hip_validate_launch_configuration(
     unsigned int grid_dim_x, unsigned int grid_dim_y, unsigned int grid_dim_z,
     unsigned int block_dim_x, unsigned int block_dim_y,
     unsigned int block_dim_z, size_t shared_memory_bytes) {
-  if (!device) {
-    return hipErrorInvalidDevice;
+  const uint32_t grid_dim[3] = {grid_dim_x, grid_dim_y, grid_dim_z};
+  const uint32_t block_dim[3] = {block_dim_x, block_dim_y, block_dim_z};
+  return iree_hip_validate_launch_geometry(device, symbol, grid_dim, block_dim,
+                                           shared_memory_bytes);
+}
+
+hipError_t iree_hip_prepare_kernel_launch(
+    iree_hal_streaming_device_t* device, iree_hal_streaming_symbol_t* symbol,
+    const uint32_t validation_block_dim[3], void** kernel_params, void** extra,
+    iree_hal_streaming_dispatch_params_t* params) {
+  if ((kernel_params && extra) ||
+      (!kernel_params && !extra && symbol->export_info->parameter_count != 0)) {
+    return hipErrorInvalidValue;
+  }
+  const uint32_t* block_dim =
+      validation_block_dim ? validation_block_dim : params->block_dim;
+  hipError_t result = iree_hip_validate_launch_geometry(
+      device, symbol, params->grid_dim, block_dim, params->shared_memory_bytes);
+  if (result != hipSuccess) {
+    return result;
+  }
+  // HIP supplies all three exact dimensions for a partial final workgroup.
+  if (params->workitem_count[0] &&
+      iree_any_bit_set(
+          symbol->export_info->flags,
+          HRX_EXECUTABLE_EXPORT_FLAG_REQUIRES_UNIFORM_WORKGROUPS)) {
+    return hipErrorInvalidValue;
   }
 
-  const unsigned int grid_dim[3] = {grid_dim_x, grid_dim_y, grid_dim_z};
-  for (iree_host_size_t i = 0; i < IREE_ARRAYSIZE(grid_dim); ++i) {
-    if (grid_dim[i] == 0 || (device->max_grid_dim[i] != 0 &&
-                             grid_dim[i] > device->max_grid_dim[i])) {
-      return hipErrorInvalidConfiguration;
+  if (extra) {
+    // The native byte image may contain device addresses even in opaque
+    // by-value arguments. Preserve the caller's full span.
+    result = iree_hip_parse_launch_extra(extra, &params->buffer,
+                                         &params->buffer_size);
+    if (result != hipSuccess) {
+      return result;
     }
+    params->flags |= IREE_HAL_STREAMING_DISPATCH_FLAG_PRE_PACKED;
+  } else if (kernel_params) {
+    params->buffer = kernel_params;
+    params->flags |= IREE_HAL_STREAMING_DISPATCH_FLAG_ARGS_ARRAY;
   }
-
-  return iree_hip_validate_launch_block_configuration(
-      device, symbol, block_dim_x, block_dim_y, block_dim_z,
-      shared_memory_bytes);
+  return hipSuccess;
 }

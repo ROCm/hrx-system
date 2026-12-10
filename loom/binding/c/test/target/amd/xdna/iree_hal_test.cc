@@ -42,6 +42,8 @@ typedef struct TestTarget {
   iree_hal_physical_device_affinity_t physical_device_affinity;
   // Advertised executable target kind.
   iree_hal_executable_target_kind_t kind;
+  // Preference among compatible targets.
+  uint32_t priority = 0;
 } TestTarget;
 
 static const iree_hal_device_spec_t* FakeHalDeviceSpec(
@@ -79,7 +81,7 @@ iree_status_t CreateXdnaDeviceSpec(const TestTarget* targets,
         .family = IREE_SV("xdna"),
         .target_key = targets[i].target_key,
         .kind = targets[i].kind,
-        .priority = 0,
+        .priority = targets[i].priority,
         .physical_device_affinity = targets[i].physical_device_affinity,
         .flags = IREE_HAL_EXECUTABLE_TARGET_FLAG_NONE,
     };
@@ -162,7 +164,8 @@ TargetProfilePtr SelectTargetFromHal(
 }
 
 TEST(LoomcXdnaIreeHalTargetTest, SelectsKnownExactTarget) {
-  const iree_string_view_t kTargetKey = IREE_SV("amd.xdna.strix_halo.17f0_11");
+  const iree_string_view_t kTargetKey =
+      IREE_SV("amd.xdna.strix_halo.17f0_11:1x6");
   const TestTarget targets[] = {
       {kTargetKey, 1, IREE_HAL_EXECUTABLE_TARGET_KIND_EXACT},
   };
@@ -188,9 +191,9 @@ TEST(LoomcXdnaIreeHalTargetTest, SelectsKnownExactTarget) {
 
 TEST(LoomcXdnaIreeHalTargetTest, PhysicalAffinityDisambiguatesExactTargets) {
   const TestTarget targets[] = {
-      {IREE_SV("amd.xdna.strix_halo.17f0_11"), 1,
+      {IREE_SV("amd.xdna.strix_halo.17f0_11:1x6"), 1,
        IREE_HAL_EXECUTABLE_TARGET_KIND_EXACT},
-      {IREE_SV("amd.xdna.strix.17f0_10"), 2,
+      {IREE_SV("amd.xdna.strix.17f0_10:2x6"), 2,
        IREE_HAL_EXECUTABLE_TARGET_KIND_EXACT},
   };
   DeviceSpecPtr device_spec;
@@ -218,33 +221,35 @@ TEST(LoomcXdnaIreeHalTargetTest, PhysicalAffinityDisambiguatesExactTargets) {
   ASSERT_NE(executable_target, nullptr);
   EXPECT_EQ(executable_target->physical_device_affinity, 2u);
   EXPECT_TRUE(iree_string_view_equal(executable_target->target_key,
-                                     IREE_SV("amd.xdna.strix.17f0_10")));
+                                     IREE_SV("amd.xdna.strix.17f0_10:2x6")));
   ExpectSucceededResult(selected_result_ptr.get());
 }
 
-TEST(LoomcXdnaIreeHalTargetTest, RejectsUnknownExactTarget) {
-  const TestTarget targets[] = {
-      {IREE_SV("amd.xdna.unknown"), 1, IREE_HAL_EXECUTABLE_TARGET_KIND_EXACT},
-  };
-  DeviceSpecPtr device_spec;
-  IREE_ASSERT_OK(
-      CreateXdnaDeviceSpec(targets, IREE_ARRAYSIZE(targets), &device_spec));
-  FakeHalDevice device = {};
-  InitializeFakeDevice(device_spec.get(), &device);
+TEST(LoomcXdnaIreeHalTargetTest, RejectsUnknownOrIncompleteLivePlacement) {
   TargetEnvironmentPtr target_environment = CreateXdnaTargetEnvironment();
-  loomc_result_t* result = nullptr;
-  TargetProfilePtr profile = SelectTargetFromHal(
-      target_environment.get(), &device, /*physical_device_affinity=*/0,
-      /*requested_profile=*/nullptr, &result);
-  ResultPtr result_ptr(result);
-
-  EXPECT_EQ(profile.get(), nullptr);
-  ExpectFailedAdapterResult(result_ptr.get());
+  for (const char* key : {"amd.xdna.unknown:1x6", "amd.xdna.strix_halo.17f0_11",
+                          "amd.xdna.strix_halo.17f0_11:1x8"}) {
+    SCOPED_TRACE(key);
+    const TestTarget target = {iree_make_cstring_view(key), 1,
+                               IREE_HAL_EXECUTABLE_TARGET_KIND_EXACT};
+    DeviceSpecPtr device_spec;
+    IREE_ASSERT_OK(CreateXdnaDeviceSpec(&target, 1, &device_spec));
+    FakeHalDevice device = {};
+    InitializeFakeDevice(device_spec.get(), &device);
+    loomc_result_t* result = nullptr;
+    TargetProfilePtr profile = SelectTargetFromHal(
+        target_environment.get(), &device, /*physical_device_affinity=*/0,
+        /*requested_profile=*/nullptr, &result);
+    ResultPtr result_ptr(result);
+    EXPECT_EQ(profile.get(), nullptr);
+    ExpectFailedAdapterResult(result_ptr.get());
+  }
 }
 
 TEST(LoomcXdnaIreeHalTargetTest, ForcedProfileMustBeLoadableByDevice) {
   const TestTarget targets[] = {
-      {IREE_SV("amd.xdna.unknown"), 1, IREE_HAL_EXECUTABLE_TARGET_KIND_EXACT},
+      {IREE_SV("amd.xdna.strix_halo.17f0_11:1x6"), 1,
+       IREE_HAL_EXECUTABLE_TARGET_KIND_EXACT},
   };
   DeviceSpecPtr device_spec;
   IREE_ASSERT_OK(
@@ -255,7 +260,7 @@ TEST(LoomcXdnaIreeHalTargetTest, ForcedProfileMustBeLoadableByDevice) {
   loomc_target_profile_t* requested_profile = nullptr;
   LOOMC_ASSERT_OK(loomc_target_profile_create_xdna(
       target_environment.get(),
-      loomc_make_cstring_view("amd.xdna.strix_halo.17f0_11"),
+      loomc_make_cstring_view("amd.xdna.strix_halo.17f0_11:2x6"),
       loomc_allocator_system(), &requested_profile));
   TargetProfilePtr requested_profile_ptr(requested_profile);
   loomc_result_t* result = nullptr;
@@ -268,8 +273,49 @@ TEST(LoomcXdnaIreeHalTargetTest, ForcedProfileMustBeLoadableByDevice) {
   ExpectFailedAdapterResult(result_ptr.get());
 }
 
+TEST(LoomcXdnaIreeHalTargetTest, RefinesEndpointBeforeRankingPartitions) {
+  const TestTarget targets[] = {
+      {IREE_SV("amd.xdna.krackan.17f0_20:2x6"), 1,
+       IREE_HAL_EXECUTABLE_TARGET_KIND_EXACT, 3},
+      {IREE_SV("amd.xdna.strix.17f0_10:1x6"), 2,
+       IREE_HAL_EXECUTABLE_TARGET_KIND_EXACT, 1},
+      {IREE_SV("amd.xdna.strix.17f0_10:2x6"), 4,
+       IREE_HAL_EXECUTABLE_TARGET_KIND_EXACT, 2},
+  };
+  DeviceSpecPtr device_spec;
+  IREE_ASSERT_OK(
+      CreateXdnaDeviceSpec(targets, IREE_ARRAYSIZE(targets), &device_spec));
+  FakeHalDevice device = {};
+  InitializeFakeDevice(device_spec.get(), &device);
+  TargetEnvironmentPtr environment = CreateXdnaTargetEnvironment();
+  loomc_target_profile_t* endpoint = nullptr;
+  LOOMC_ASSERT_OK(loomc_target_profile_create_xdna(
+      environment.get(), loomc_make_cstring_view("amd.xdna.strix.17f0_10"),
+      loomc_allocator_system(), &endpoint));
+  TargetProfilePtr requirement(endpoint);
+
+  // An explicit endpoint still matters when two devices share an image ABI.
+  loomc_result_t* result = nullptr;
+  const iree_hal_executable_target_t* target = nullptr;
+  TargetProfilePtr refined = SelectTargetFromHal(environment.get(), &device, 0,
+                                                 endpoint, &result, &target);
+  ResultPtr success(result);
+  ExpectSucceededResult(success.get());
+  ASSERT_NE(refined.get(), nullptr);
+  ASSERT_NE(target, nullptr);
+  EXPECT_EQ(target->physical_device_affinity, 4u);
+
+  // Reusing the selected profile on the one-column device must now fail.
+  TargetProfilePtr wrong_width = SelectTargetFromHal(environment.get(), &device,
+                                                     2, refined.get(), &result);
+  ResultPtr failure(result);
+  EXPECT_EQ(wrong_width.get(), nullptr);
+  ExpectFailedAdapterResult(failure.get());
+}
+
 TEST(LoomcXdnaIreeHalTargetTest, ForcedProfilePreservesExactPair) {
-  const iree_string_view_t kTargetKey = IREE_SV("amd.xdna.strix_halo.17f0_11");
+  const iree_string_view_t kTargetKey =
+      IREE_SV("amd.xdna.strix_halo.17f0_11:1x6");
   const TestTarget targets[] = {
       {kTargetKey, 1, IREE_HAL_EXECUTABLE_TARGET_KIND_EXACT},
   };

@@ -84,9 +84,13 @@ loom_cc_library(
     deps = [
         ":fact_refinement_policy",
         ":patterns",
+        "//loom/src/loom/ops:elementwise_fold",
+        "//loom/src/loom/ops:power",
         "//loom/src/loom/ops:special_values",
         "//loom/src/loom/ops/index",
         "//loom/src/loom/ops/scalar",
+        "//loom/src/loom/ops/scf:op_defs",
+        "//loom/src/loom/ops/vector:op_defs",
         "//loom/src/loom/ops/view",
         "//loom/src/loom/transforms/index:cleanup_patterns",
         "//loom/src/loom/transforms/index:combine_patterns",

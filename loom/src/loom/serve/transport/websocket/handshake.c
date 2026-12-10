@@ -88,18 +88,17 @@ static bool loom_serve_websocket_has_token(iree_string_view_t list,
   return false;
 }
 
-iree_status_t loom_serve_websocket_handshake(
-    const loom_serve_http_request_t* request,
-    loom_serve_http_origin_policy_t origin_policy,
-    iree_string_view_t subprotocol, iree_string_builder_t* response) {
+iree_status_t loom_serve_websocket_handshake_prepare(
+    const loom_serve_http_claim_t* claim, iree_string_view_t subprotocol,
+    loom_serve_websocket_handshake_t* out_handshake) {
+  memset(out_handshake, 0, sizeof(*out_handshake));
+  const loom_serve_http_request_t* request =
+      loom_serve_http_claim_request(claim);
   iree_string_view_t value = iree_string_view_empty();
   if (!iree_string_view_equal(request->method, IREE_SV("GET")) ||
-      loom_serve_http_request_body_length(request) != 0 ||
-      !loom_serve_http_request_lookup_header(request, IREE_SV("Host"),
-                                             &value) ||
-      iree_string_view_is_empty(value)) {
+      loom_serve_http_request_body_length(request) != 0) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                            "WebSocket requires a body-free GET with Host");
+                            "WebSocket requires a body-free GET");
   }
   if (!loom_serve_http_request_lookup_header(request, IREE_SV("Upgrade"),
                                              &value) ||
@@ -116,7 +115,8 @@ iree_status_t loom_serve_websocket_handshake(
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "WebSocket requires version 13");
   }
-  IREE_RETURN_IF_ERROR(loom_serve_http_origin_check(request, origin_policy));
+  IREE_RETURN_IF_ERROR(loom_serve_http_origin_check(
+      request, loom_serve_http_claim_origin_policy(claim)));
   iree_string_view_t key;
   if (!loom_serve_http_request_lookup_header(
           request, IREE_SV("Sec-WebSocket-Key"), &key) ||
@@ -133,23 +133,18 @@ iree_status_t loom_serve_websocket_handshake(
                             "WebSocket key must encode a 16-byte nonce");
   }
   uint8_t digest[20];
-  char accept[28];
   loom_serve_websocket_challenge(key, digest);
   IREE_RETURN_IF_ERROR(iree_base64_encode(
       iree_make_const_byte_span(digest, sizeof(digest)),
-      iree_make_mutable_string_view(accept, sizeof(accept)), &length));
-  IREE_RETURN_IF_ERROR(iree_string_builder_append_format(
-      response,
-      "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n"
-      "Connection: Upgrade\r\nSec-WebSocket-Accept: %.*s\r\n",
-      (int)length, accept));
+      iree_make_mutable_string_view(out_handshake->accept,
+                                    sizeof(out_handshake->accept)),
+      &length));
+  IREE_ASSERT(length == sizeof(out_handshake->accept));
   if (!iree_string_view_is_empty(subprotocol) &&
       loom_serve_http_request_lookup_header(
           request, IREE_SV("Sec-WebSocket-Protocol"), &value) &&
       loom_serve_websocket_has_token(value, subprotocol, true)) {
-    IREE_RETURN_IF_ERROR(iree_string_builder_append_format(
-        response, "Sec-WebSocket-Protocol: %.*s\r\n", (int)subprotocol.size,
-        subprotocol.data));
+    out_handshake->subprotocol = subprotocol;
   }
-  return iree_string_builder_append_cstring(response, "\r\n");
+  return iree_ok_status();
 }

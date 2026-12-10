@@ -259,11 +259,32 @@ loom_cc_library(
         ":generator",
         ":output",
         ":statistics",
+        "//loom/src/loom/serve/http:json_error",
         "//loom/src/loom/serve/transport/http:server",
         "//loom/src/loom/service/telemetry:record",
         "//loom/src/loom/util:json",
         "//loom/src/loom/util:stream",
         "//runtime/src/iree/base",
+    ],
+)
+
+loom_cc_test(
+    name = "http_test",
+    srcs = ["http_test.cc"],
+    target_compatible_with = select({
+        "@platforms//os:linux": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    deps = [
+        ":http",
+        "//loom/src/loom/serve/testing:http_harness",
+        "//loom/src/loom/serve/transport/http:listener",
+        "//loom/src/loom/serve/transport/http:server",
+        "//runtime/src/iree/async/util:proactor_pool",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/base/threading",
+        "//runtime/src/iree/testing:gtest",
+        "//runtime/src/iree/testing:gtest_main",
     ],
 )
 

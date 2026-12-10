@@ -17,8 +17,8 @@ extern "C" {
 // A stateless input query owns only its transport claim, never a session, KV
 // reservation, parameter pin, or projected media. The claim retains the body.
 typedef struct loom_serve_text_input_count_request_t {
-  // Claimed connection, relinquished once by completion or cancellation.
-  loom_serve_http_connection_t* connection;
+  // Claimed request, relinquished once by completion or cancellation.
+  loom_serve_http_claim_t* claim;
   // Immutable JSON borrowing the claimed request storage.
   iree_string_view_t body;
   // Original receipt retained across CPU queueing and completion.
@@ -52,10 +52,8 @@ void loom_serve_text_input_count_deinitialize(
 // The owner has validated the route and JSON content type. Takes the claim,
 // including immediate rejection of stateful headers or a full queue.
 iree_status_t loom_serve_text_input_count_enqueue(
-    loom_serve_text_input_count_t* queue,
-    loom_serve_http_connection_t* connection,
-    const loom_serve_http_request_t* request, loom_serve_text_receipt_t receipt,
-    loom_serve_text_telemetry_t* telemetry);
+    loom_serve_text_input_count_t* queue, loom_serve_http_claim_t* claim,
+    loom_serve_text_receipt_t receipt, loom_serve_text_telemetry_t* telemetry);
 
 // Finite CPU work with the model's exclusive source invocation loan. Counts
 // full fresh input, including source-measured positions beyond

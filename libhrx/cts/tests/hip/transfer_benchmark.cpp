@@ -290,11 +290,22 @@ CONTIGUOUS_STORAGE(Device);
 #undef CONTIGUOUS_STORAGE
 #undef CONTIGUOUS_CASE
 
+enum class GeometryOperation {
+  kCopy,
+  kFill,
+  kRegisteredUpload,
+  kPageableUpload,
+};
+
 // One public operation retains the full rectangle or volume. Captured variants
 // measure replay only; graph construction, allocation, and byte verification
 // remain outside both the submit-only and completed-transfer intervals.
-template <bool complete, bool fill, bool graph>
+template <bool complete, GeometryOperation operation, bool graph>
 void GeometryTransfer(benchmark::State& state) {
+  constexpr bool fill = operation == GeometryOperation::kFill;
+  constexpr hipMemcpyKind kind = operation == GeometryOperation::kCopy
+                                     ? hipMemcpyDeviceToDevice
+                                     : hipMemcpyHostToDevice;
   auto& runtime = Runtime();
   const auto copy = runtime.Resolve<decltype(&hipMemcpy)>("hipMemcpy");
   const auto copy_2d =
@@ -324,16 +335,22 @@ void GeometryTransfer(benchmark::State& state) {
   for (size_t i = 0; i < source.size(); ++i) {
     source[i] = static_cast<uint8_t>(i * 13 + i / 32);
   }
-  void* source_device = nullptr;
+  void* source_base = source.data();
   void* target_device = nullptr;
-  Check(allocate(&source_device, source.size()));
+  if constexpr (operation == GeometryOperation::kCopy) {
+    Check(allocate(&source_base, source.size()));
+    Check(
+        copy(source_base, source.data(), source.size(), hipMemcpyHostToDevice));
+  } else if constexpr (operation == GeometryOperation::kRegisteredUpload) {
+    Check(runtime.Resolve<decltype(&hipHostAlloc)>("hipHostMalloc")(
+        &source_base, source.size(), hipHostMallocDefault));
+    std::memcpy(source_base, source.data(), source.size());
+  }
   Check(allocate(&target_device, target.size()));
-  Check(
-      copy(source_device, source.data(), source.size(), hipMemcpyHostToDevice));
   Check(
       copy(target_device, target.data(), target.size(), hipMemcpyHostToDevice));
   const hipPitchedPtr source_pointer = {
-      static_cast<uint8_t*>(source_device) + kSourceOffset, source_pitch, width,
+      static_cast<uint8_t*>(source_base) + kSourceOffset, source_pitch, width,
       rows_per_slice};
   const hipPitchedPtr target_pointer = {
       static_cast<uint8_t*>(target_device) + kTargetOffset, target_pitch, width,
@@ -342,7 +359,7 @@ void GeometryTransfer(benchmark::State& state) {
       .srcPtr = source_pointer,
       .dstPtr = target_pointer,
       .extent = {width, height, depth},
-      .kind = hipMemcpyDeviceToDevice,
+      .kind = kind,
   };
   const auto issue = [&] {
     for (int64_t i = 0; i < operation_count; ++i) {
@@ -356,8 +373,7 @@ void GeometryTransfer(benchmark::State& state) {
         }
       } else if (depth == 1) {
         Check(copy_2d(target_pointer.ptr, target_pitch, source_pointer.ptr,
-                      source_pitch, width, height, hipMemcpyDeviceToDevice,
-                      runtime.stream()));
+                      source_pitch, width, height, kind, runtime.stream()));
       } else {
         Check(copy_3d(&parameters, runtime.stream()));
       }
@@ -417,15 +433,20 @@ void GeometryTransfer(benchmark::State& state) {
         graph_handle));
   }
   Check(release(target_device));
-  Check(release(source_device));
+  if constexpr (operation == GeometryOperation::kCopy) {
+    Check(release(source_base));
+  } else if constexpr (operation == GeometryOperation::kRegisteredUpload) {
+    Check(runtime.Resolve<decltype(&hipFreeHost)>("hipHostFree")(source_base));
+  }
   state.SetLabel(runtime.label());
   state.SetItemsProcessed(state.iterations() * operation_count);
   state.SetBytesProcessed(state.iterations() * operation_count * width *
                           height * depth);
 }
 
-#define GEOMETRY_CASE(name, complete, fill, graph, timing)      \
-  BENCHMARK_TEMPLATE(GeometryTransfer, complete, fill, graph)   \
+#define GEOMETRY_CASE(name, complete, operation, graph, timing) \
+  BENCHMARK_TEMPLATE(GeometryTransfer, complete,                \
+                     GeometryOperation::k##operation, graph)    \
       ->Name("HIP/Geometry/" #name "/" #timing)                 \
       ->ArgNames({"row_bytes", "rows", "slices", "operations"}) \
       ->Args({64, 1, 1, 1})                                     \
@@ -435,14 +456,26 @@ void GeometryTransfer(benchmark::State& state) {
       ->Args({64, 1, 1, 32})                                    \
       ->Args({64, 32, 1, 32})                                   \
       ->UseRealTime()
-#define GEOMETRY_VARIANT(name, fill, graph)        \
-  GEOMETRY_CASE(name, false, fill, graph, Submit); \
-  GEOMETRY_CASE(name, true, fill, graph, Complete)
-GEOMETRY_VARIANT(Copy, false, false);
-GEOMETRY_VARIANT(Fill, true, false);
-GEOMETRY_VARIANT(GraphCopy, false, true);
-GEOMETRY_VARIANT(GraphFill, true, true);
+#define GEOMETRY_VARIANT(name, operation, graph)        \
+  GEOMETRY_CASE(name, false, operation, graph, Submit); \
+  GEOMETRY_CASE(name, true, operation, graph, Complete)
+GEOMETRY_VARIANT(Copy, Copy, false);
+GEOMETRY_VARIANT(Fill, Fill, false);
+GEOMETRY_VARIANT(GraphCopy, Copy, true);
+GEOMETRY_VARIANT(GraphFill, Fill, true);
 #undef GEOMETRY_VARIANT
+
+// Count worker CPU time for completed uploads, including any host preparation.
+#define GEOMETRY_UPLOAD(name, operation, graph)         \
+  GEOMETRY_CASE(name, false, operation, graph, Submit)  \
+      ->Args({4096, 256, 1, 1});                        \
+  GEOMETRY_CASE(name, true, operation, graph, Complete) \
+      ->Args({4096, 256, 1, 1})                         \
+      ->MeasureProcessCPUTime()
+GEOMETRY_UPLOAD(RegisteredUpload, RegisteredUpload, false);
+GEOMETRY_UPLOAD(GraphRegisteredUpload, RegisteredUpload, true);
+GEOMETRY_UPLOAD(GraphPageableUpload, PageableUpload, true);
+#undef GEOMETRY_UPLOAD
 #undef GEOMETRY_CASE
 
 // Enclose one asynchronous transfer in device events. The interval includes

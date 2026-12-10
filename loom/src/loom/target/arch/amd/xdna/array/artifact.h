@@ -8,6 +8,7 @@
 #define LOOM_TARGET_ARCH_AMD_XDNA_ARRAY_ARTIFACT_H_
 
 #include "loom/analysis/symbol_facts.h"
+#include "loom/target/arch/amd/xdna/device/deployment.h"
 #include "loom/target/function_version.h"
 #include "loom/target/provider.h"
 
@@ -29,8 +30,8 @@ typedef struct loom_xdna_sources_t {
   loom_symbol_fact_table_t symbols;
   // Indexed compiler versions for the invocation.
   loom_target_function_version_snapshot_t versions;
-  // Exact deployment established by an entry and shared by all entries.
-  const loom_target_facts_t* deployment;
+  // Most specific compatible deployment selected across retained entries.
+  const loom_xdna_deployment_t* deployment;
   // Entries selected from this module.
   loom_xdna_entry_t* entries;
   // Number of populated entries.
@@ -43,8 +44,8 @@ typedef struct loom_xdna_artifact_backend_t {
   const loom_target_bundle_t* const* contracts;
   // Number of accepted entry contracts.
   iree_host_size_t contract_count;
-  // Exact deployment key, or an empty string for a generic entry.
-  iree_string_view_t (*deployment_key)(const loom_target_facts_t* facts);
+  // Canonical deployment constraint, or NULL for a generic entry.
+  const loom_xdna_deployment_t* (*deployment)(const loom_target_facts_t* facts);
   // Builds one ELF, borrowing the invocation and its indexed workers.
   iree_status_t (*compile)(const loom_target_emit_request_t* request,
                            loom_xdna_sources_t* sources, bool* out_emitted,

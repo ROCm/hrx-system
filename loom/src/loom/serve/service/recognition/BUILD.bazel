@@ -22,12 +22,40 @@ loom_cc_library(
     srcs = ["transcription.c"],
     hdrs = ["transcription.h"],
     deps = [
-        ":document",
         ":input",
         ":request",
-        ":transcript",
         "//loom/src/loom/serve/media:audio_source",
+        "//runtime/src/iree/base",
+    ],
+)
+
+loom_cc_library(
+    name = "consumer",
+    hdrs = ["consumer.h"],
+    deps = [
+        ":document",
+        "//loom/src/loom/service/telemetry:record",
+        "//runtime/src/iree/base",
+    ],
+)
+
+loom_cc_library(
+    name = "http",
+    srcs = ["http.c"],
+    hdrs = ["http.h"],
+    deps = [
+        ":consumer",
+        ":document",
+        ":service",
+        ":transcription",
+        "//loom/src/loom/serve/http:json_error",
+        "//loom/src/loom/serve/media:audio_source",
+        "//loom/src/loom/serve/service:endpoint",
         "//loom/src/loom/serve/transport/http:multipart",
+        "//loom/src/loom/serve/transport/http:request",
+        "//loom/src/loom/serve/transport/http:server",
+        "//loom/src/loom/service:kind",
+        "//loom/src/loom/service/telemetry:record",
         "//loom/src/loom/util:json",
         "//loom/src/loom/util:stream",
         "//runtime/src/iree/base",
@@ -40,6 +68,7 @@ loom_cc_library(
     srcs = ["service.c"],
     hdrs = ["service.h"],
     deps = [
+        ":consumer",
         ":generator",
         ":stream",
         ":transcription",
@@ -51,15 +80,9 @@ loom_cc_library(
         "//loom/src/loom/serve/media:audio_resampler",
         "//loom/src/loom/serve/media:audio_source",
         "//loom/src/loom/serve/service",
-        "//loom/src/loom/serve/service:endpoint",
-        "//loom/src/loom/serve/transport/http:multipart",
-        "//loom/src/loom/serve/transport/http:request",
-        "//loom/src/loom/serve/transport/http:server",
         "//loom/src/loom/service:kind",
         "//loom/src/loom/service/telemetry:latency",
         "//loom/src/loom/service/telemetry:record",
-        "//loom/src/loom/util:json",
-        "//loom/src/loom/util:stream",
         "//runtime/src/iree/base",
         "//runtime/src/iree/base/threading",
         "//runtime/src/iree/task",
@@ -80,6 +103,7 @@ loom_cc_library(
     }),
     visibility = ["//visibility:public"],
     deps = [
+        ":http",
         ":model",
         ":service",
         "//loom/src/loom/runtime/device",
@@ -100,12 +124,12 @@ loom_cc_library(
 )
 
 loom_cc_test(
-    name = "transcription_test",
-    srcs = ["transcription_test.cc"],
+    name = "http_test",
+    srcs = ["http_test.cc"],
     deps = [
         ":document",
+        ":http",
         ":transcript",
-        ":transcription",
         "//loom/src/loom/serve/transport/http:multipart",
         "//runtime/src/iree/base",
         "//runtime/src/iree/testing:gtest",

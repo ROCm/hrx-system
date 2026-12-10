@@ -16,6 +16,7 @@
 #include "iree/io/vec_stream.h"
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
+#include "loom/target/arch/amd/xdna/aie2p/profile.h"
 
 namespace loom {
 namespace {
@@ -60,9 +61,9 @@ class XdnaProductTest : public ::testing::Test {
   void InitializeSourceKnownProduct(loom_aie2p_array_program_t* out_program,
                                     loom_aie2p_xdna_entry_t* out_entry,
                                     loom_aie2p_xdna_product_t* out_product) {
-    const loom_xdna_device_profile_t* profile =
-        loom_xdna_device_profile_lookup(IREE_SV("amd.xdna.strix_halo.17f0_11"));
-    IREE_ASSERT(profile != nullptr);
+    const loom_xdna_deployment_t* deployment =
+        loom_aie2p_deployment(IREE_SV("amd.xdna.strix_halo.17f0_11"));
+    IREE_ASSERT(deployment != nullptr);
     *out_program = (loom_aie2p_array_program_t){0};
     *out_entry = loom_aie2p_xdna_entry_t{
         .name = IREE_SV("entry"),
@@ -74,7 +75,7 @@ class XdnaProductTest : public ::testing::Test {
         .tile_count = 0,
     };
     *out_product = loom_aie2p_xdna_product_t{
-        .device_profile = profile,
+        .deployment = deployment,
         .entries = out_entry,
         .entry_count = 1,
     };
@@ -220,9 +221,8 @@ TEST_F(XdnaProductTest, PreservesRequirementsIndependentOfWorkerTopology) {
       {IREE_SV("egress"), 8, &bindings[1], 1, &programs[1], nullptr, 0},
   };
   const auto profile_key = IREE_SV("amd.xdna.strix_halo.17f0_11");
-  const loom_aie2p_xdna_product_t product = {
-      loom_xdna_device_profile_lookup(profile_key), entries,
-      IREE_ARRAYSIZE(entries)};
+  const loom_aie2p_xdna_product_t product = {loom_aie2p_deployment(profile_key),
+                                             entries, IREE_ARRAYSIZE(entries)};
   ASSERT_NO_FATAL_FAILURE(LoadOnNpu2(product, 8));
   const auto* tables = iree_hal_amd_xdna_image_tables(image_);
   const auto& header = tables->header;
@@ -259,10 +259,9 @@ class SyntheticXdnaProduct {
  public:
   SyntheticXdnaProduct(iree_host_size_t entry_count,
                        iree_host_size_t tile_count) {
-    profile_ =
-        loom_xdna_device_profile_lookup(IREE_SV("amd.xdna.strix_halo.17f0_11"));
-    IREE_ASSERT(profile_ != nullptr);
-    family_ = loom_xdna_device_profile_array_family(profile_);
+    deployment_ = loom_aie2p_deployment(IREE_SV("amd.xdna.strix_halo.17f0_11"));
+    IREE_ASSERT(deployment_ != nullptr);
+    family_ = loom_aie2p_deployment_array(deployment_);
     IREE_ASSERT(family_ != nullptr);
     const loom_xdna_tile_facts_t* compute = nullptr;
     for (uint8_t i = 0; i < family_->tile_count; ++i) {
@@ -367,7 +366,7 @@ class SyntheticXdnaProduct {
       };
     }
     product_ = loom_aie2p_xdna_product_t{
-        .device_profile = profile_,
+        .deployment = deployment_,
         .entries = entries_.data(),
         .entry_count = entries_.size(),
     };
@@ -376,7 +375,7 @@ class SyntheticXdnaProduct {
   const loom_aie2p_xdna_product_t* product() const { return &product_; }
 
  private:
-  const loom_xdna_device_profile_t* profile_ = nullptr;
+  const loom_xdna_deployment_t* deployment_ = nullptr;
   const loom_xdna_array_family_t* family_ = nullptr;
   std::array<uint8_t, 4> code_ = {0x44, 0x20, 0xc1, 0x20};
   std::array<loom_native_section_t, 3> sections_ = {};
@@ -618,9 +617,9 @@ TEST_F(XdnaProductTest, InlineLoaderFitsDirectoryAtProgramHeaderLimit) {
 }
 
 TEST_F(XdnaProductTest, LoadsInitializedTileSectionsBeforeActivation) {
-  const loom_xdna_device_profile_t* profile =
-      loom_xdna_device_profile_lookup(IREE_SV("amd.xdna.strix_halo.17f0_11"));
-  ASSERT_NE(profile, nullptr);
+  const loom_xdna_deployment_t* deployment =
+      loom_aie2p_deployment(IREE_SV("amd.xdna.strix_halo.17f0_11"));
+  ASSERT_NE(deployment, nullptr);
   constexpr loom_xdna_tile_coordinate_t kCoordinate = {1, 2};
   constexpr uint32_t kDataOwnerOffset = 0x4020;
   const std::array<uint8_t, 6> code = {
@@ -733,7 +732,7 @@ TEST_F(XdnaProductTest, LoadsInitializedTileSectionsBeforeActivation) {
       .tile_count = 1,
   };
   const loom_aie2p_xdna_product_t product = {
-      .device_profile = profile,
+      .deployment = deployment,
       .entries = &entry,
       .entry_count = 1,
   };
@@ -897,9 +896,9 @@ TEST(Aie2pXdnaProductTest, DeduplicatesSharedSectionsBeforeDirectoryAdmission) {
 }
 
 TEST_F(XdnaProductTest, RejectsExactSectionHeaderOverflow) {
-  const loom_xdna_device_profile_t* profile =
-      loom_xdna_device_profile_lookup(IREE_SV("amd.xdna.strix_halo.17f0_11"));
-  ASSERT_NE(profile, nullptr);
+  const loom_xdna_deployment_t* deployment =
+      loom_aie2p_deployment(IREE_SV("amd.xdna.strix_halo.17f0_11"));
+  ASSERT_NE(deployment, nullptr);
 
   // Five fixed sections and two command fragments leave room for 4,089
   // resident sections. Access-free sections remain distinct by contract, so
@@ -987,7 +986,7 @@ TEST_F(XdnaProductTest, RejectsExactSectionHeaderOverflow) {
       .tile_count = 1,
   };
   const loom_aie2p_xdna_product_t product = {
-      .device_profile = profile,
+      .deployment = deployment,
       .entries = &entry,
       .entry_count = 1,
   };

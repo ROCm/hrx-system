@@ -137,8 +137,7 @@ struct loom_serve_test_registration_dependency_t {
     *service = dependency->service.Interface(nullptr);
     service->kind = dependency->kind;
     if (service->kind == LOOM_SERVICE_KIND_ACTIVITY) {
-      service->endpoint = nullptr;
-      service->accept = nullptr;
+      service->http = {};
     }
     service->telemetry.stream = dependency->stream;
     return iree_ok_status();

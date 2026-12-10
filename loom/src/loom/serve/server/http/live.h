@@ -28,13 +28,12 @@ iree_status_t loom_serve_http_live_allocate(
     loom_serve_http_live_t** out_live);
 
 // Upgrades a validated route within the router's shared claim bound, consuming
-// the connection on every path. Browser admission uses the HTTP origin policy;
+// the claim on every path. Browser admission uses the HTTP origin policy;
 // loom.observe.v1 is negotiated when offered. Native clients may omit Origin.
 // Allocation/handshake failures affect only this peer and are recorded through
 // the HTTP diagnostic stream.
 void loom_serve_http_live_accept(loom_serve_http_live_t* live,
-                                 loom_serve_http_connection_t* connection,
-                                 const loom_serve_http_request_t* request);
+                                 loom_serve_http_claim_t* claim);
 
 // Advances at most quota sample pages/reader messages, after ordinary service
 // work.
