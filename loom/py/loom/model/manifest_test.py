@@ -210,7 +210,11 @@ def test_native_selected_closure():
     document = _document()
     selected = ModelCard(document).select("check")
     assert selected.service == document["services"]["chat"]
-    assert selected.config == {"fixture.card": True, "fixture.bias_delta": 1}
+    assert selected.config == {
+        "fixture.card": True,
+        "fixture.bias_delta": 1,
+        "llm.verification_stops": 4,
+    }
     assert selected.settings["execution"]["rows"] == 4
     assert set(selected.files) == {
         "prepare.loom",

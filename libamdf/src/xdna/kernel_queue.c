@@ -68,7 +68,9 @@ static uint64_t amdf_xdna_kernel_queue_refresh_retirement(
         progress) {
       break;
     }
-    amdf_xdna_umd_kernel_queue_retire_command(queue->umd, slot);
+    if (!amdf_xdna_umd_kernel_queue_retire_command(queue->umd, slot)) {
+      break;
+    }
     ++retired;
   }
   amdf_atomic_uint64_store_release(&queue->retired, retired);
@@ -261,10 +263,11 @@ amdf_status_t AMDF_CALL amdf_xdna_kernel_queue_create(
 
   const amdf_allocator_t host_allocator = amdf_device_host_allocator(device);
   amdf_xdna_kernel_queue_t* queue = NULL;
-  const uint32_t capacity =
+  const uint32_t capacity = amdf_xdna_umd_kernel_queue_capacity(
+      amdf_xdna_context_get_umd(context),
       create_info->maximum_pending_submission_count != 0
           ? create_info->maximum_pending_submission_count
-          : AMDF_XDNA_KERNEL_QUEUE_DEFAULT_PENDING_SUBMISSION_COUNT;
+          : AMDF_XDNA_KERNEL_QUEUE_DEFAULT_PENDING_SUBMISSION_COUNT);
   const size_t slot_count = capacity;
   if (slot_count >
       (SIZE_MAX - sizeof(*queue)) / sizeof(queue->native_submissions[0])) {

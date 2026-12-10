@@ -16,21 +16,6 @@
 #ifndef LOOM_CONFIG_COMPILER_HAVE_X86
 #define LOOM_CONFIG_COMPILER_HAVE_X86 0
 #endif  // LOOM_CONFIG_COMPILER_HAVE_X86
-#ifndef LOOM_CONFIG_COMPILER_HAVE_AMDGPU
-#define LOOM_CONFIG_COMPILER_HAVE_AMDGPU 0
-#endif  // LOOM_CONFIG_COMPILER_HAVE_AMDGPU
-#ifndef LOOM_CONFIG_COMPILER_HAVE_SPIRV
-#define LOOM_CONFIG_COMPILER_HAVE_SPIRV 0
-#endif  // LOOM_CONFIG_COMPILER_HAVE_SPIRV
-#ifndef LOOM_CONFIG_COMPILER_HAVE_VM
-#define LOOM_CONFIG_COMPILER_HAVE_VM 0
-#endif  // LOOM_CONFIG_COMPILER_HAVE_VM
-#ifndef LOOM_CONFIG_COMPILER_HAVE_WASM
-#define LOOM_CONFIG_COMPILER_HAVE_WASM 0
-#endif  // LOOM_CONFIG_COMPILER_HAVE_WASM
-#ifndef LOOM_CONFIG_COMPILER_HAVE_XDNA
-#define LOOM_CONFIG_COMPILER_HAVE_XDNA 0
-#endif  // LOOM_CONFIG_COMPILER_HAVE_XDNA
 
 namespace loom {
 namespace {
@@ -136,8 +121,6 @@ TEST(ConfiguredCompilerProviderSetTest, ComposesSelectedTargetCompilers) {
   const loom_target_provider_set_t* compiler_provider_set =
       loom_configured_compiler_provider_set();
   EXPECT_EQ(compiler_provider_set, loom_configured_compiler_provider_set());
-  ASSERT_EQ(compiler_provider_set->provider_count,
-            2 * emitter_provider_set->provider_count);
   for (iree_host_size_t i = 0; i < emitter_provider_set->provider_count; ++i) {
     bool found = false;
     for (iree_host_size_t j = 0; j < compiler_provider_set->provider_count;
@@ -151,24 +134,15 @@ TEST(ConfiguredCompilerProviderSetTest, ComposesSelectedTargetCompilers) {
   loom_target_environment_t environment;
   IREE_ASSERT_OK(
       loom_target_environment_initialize(compiler_provider_set, &environment));
-  EXPECT_EQ(loom_target_environment_lookup_emitter(&environment,
-                                                   IREE_SV("x86-elf")) != NULL,
-            static_cast<bool>(LOOM_CONFIG_COMPILER_HAVE_X86));
-  EXPECT_EQ(loom_target_environment_lookup_emitter(
-                &environment, IREE_SV("amdgpu-hsaco")) != NULL,
-            static_cast<bool>(LOOM_CONFIG_COMPILER_HAVE_AMDGPU));
-  EXPECT_EQ(loom_target_environment_lookup_emitter(&environment,
-                                                   IREE_SV("spirv")) != NULL,
-            static_cast<bool>(LOOM_CONFIG_COMPILER_HAVE_SPIRV));
-  EXPECT_EQ(loom_target_environment_lookup_emitter(&environment,
-                                                   IREE_SV("vm")) != NULL,
-            static_cast<bool>(LOOM_CONFIG_COMPILER_HAVE_VM));
-  EXPECT_EQ(loom_target_environment_lookup_emitter(
-                &environment, IREE_SV("wasm-binary")) != NULL,
-            static_cast<bool>(LOOM_CONFIG_COMPILER_HAVE_WASM));
-  EXPECT_EQ(loom_target_environment_lookup_emitter(&environment,
-                                                   IREE_SV("xdna")) != NULL,
-            static_cast<bool>(LOOM_CONFIG_COMPILER_HAVE_XDNA));
+  for (iree_host_size_t i = 0; i < emitter_provider_set->provider_count; ++i) {
+    const auto* provider = emitter_provider_set->providers[i];
+    for (iree_host_size_t j = 0; j < provider->emitter_list.count; ++j) {
+      const auto* emitter = provider->emitter_list.values[j];
+      EXPECT_EQ(loom_target_environment_lookup_emitter(
+                    &environment, emitter->public_artifact_format),
+                emitter);
+    }
+  }
   loom_target_environment_deinitialize(&environment);
 }
 

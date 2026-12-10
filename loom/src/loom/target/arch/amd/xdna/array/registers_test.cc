@@ -26,11 +26,14 @@ TEST(XdnaRegisterFactsTest, AddressesAtomicSramCreditRequests) {
     for (uint16_t lock = 0; lock < 64; ++lock) {
       for (uint16_t delta = 0; delta < 128; ++delta) {
         const uint16_t indices[] = {lock, delta};
+        const uint32_t offset =
+            UINT32_C(0xD0000) | (lock << 10) | (operation << 9) | (delta << 2);
+        EXPECT_EQ(loom_xdna_register_field_offset(fields[operation], indices),
+                  offset);
         EXPECT_EQ(loom_xdna_register_field_address(
                       loom_xdna_npu2_array_family(), fields[operation], {7, 1},
                       indices),
-                  UINT64_C(0xE1D0000) | (lock << 10) | (operation << 9) |
-                      (delta << 2));
+                  UINT64_C(0xE100000) + offset);
       }
     }
   }

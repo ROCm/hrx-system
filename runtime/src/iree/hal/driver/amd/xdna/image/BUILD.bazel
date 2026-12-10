@@ -23,8 +23,8 @@ iree_runtime_cc_library(
     hdrs = ["aie_full_elf.h"],
     deps = [
         ":tables",
+        ":target",
         "//runtime/src/iree/base",
-        "//runtime/src/iree/hal/driver/amd/xdna/image/aie2p:target",
         "//runtime/src/iree/schemas:xdna_executable",
     ],
 )
@@ -47,9 +47,9 @@ iree_runtime_cc_library(
         ":aie_full_elf",
         ":directory",
         ":tables",
+        ":target",
         ":validation",
         "//runtime/src/iree/base",
-        "//runtime/src/iree/hal/driver/amd/xdna/image/aie2p:target",
     ],
 )
 
@@ -64,14 +64,24 @@ iree_runtime_cc_library(
 )
 
 iree_runtime_cc_library(
+    name = "target",
+    srcs = ["target.c"],
+    hdrs = ["target.h"],
+    deps = [
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/schemas:xdna_executable",
+    ],
+)
+
+iree_runtime_cc_library(
     name = "validation",
     srcs = ["validation.c"],
     hdrs = ["validation.h"],
     deps = [
         ":directory",
         ":tables",
+        ":target",
         "//runtime/src/iree/base",
-        "//runtime/src/iree/hal/driver/amd/xdna/image/aie2p:target",
         "//runtime/src/iree/schemas:xdna_executable",
     ],
 )
@@ -81,8 +91,8 @@ iree_runtime_cc_test(
     srcs = ["aie_full_elf_test.cc"],
     deps = [
         ":image",
+        ":target",
         "//runtime/src/iree/base",
-        "//runtime/src/iree/hal/driver/amd/xdna/image/aie2p:npu2",
         "//runtime/src/iree/hal/driver/amd/xdna/image/testdata/aie:full_elf_42",
         "//runtime/src/iree/hal/driver/amd/xdna/image/testing:image_fixture",
         "//runtime/src/iree/testing:gtest",
@@ -95,12 +105,9 @@ iree_runtime_cc_test(
     srcs = ["corpus_test.cc"],
     deps = [
         ":image",
+        ":target",
         "//runtime/src/iree/base",
-        "//runtime/src/iree/hal/driver/amd/xdna/image/aie2p:npu2",
-        "//runtime/src/iree/hal/driver/amd/xdna/image/testdata:add_i32",
-        "//runtime/src/iree/hal/driver/amd/xdna/image/testdata:add_i32_npu4",
-        "//runtime/src/iree/hal/driver/amd/xdna/image/testdata:mul_i32",
-        "//runtime/src/iree/hal/driver/amd/xdna/image/testdata:mul_i32_npu4",
+        "//runtime/src/iree/hal/driver/amd/xdna/image/testdata:arithmetic",
         "//runtime/src/iree/hal/driver/amd/xdna/image/testdata:sparse_copy_i32",
         "//runtime/src/iree/testing:gtest",
         "//runtime/src/iree/testing:gtest_main",
@@ -125,8 +132,8 @@ iree_runtime_cc_test(
     srcs = ["image_test.cc"],
     deps = [
         ":image",
+        ":target",
         "//runtime/src/iree/base",
-        "//runtime/src/iree/hal/driver/amd/xdna/image/aie2p:target",
         "//runtime/src/iree/hal/driver/amd/xdna/image/testing:image_fixture",
         "//runtime/src/iree/testing:gtest",
         "//runtime/src/iree/testing:gtest_main",

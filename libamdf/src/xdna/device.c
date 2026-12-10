@@ -99,6 +99,17 @@ amdf_xdna_device_create(amdf_endpoint_t* endpoint,
     return status;
   }
 
+  const amdf_xdna_device_target_t* target =
+      amdf_xdna_lookup_device_target(amdf_endpoint_get_cached_info(endpoint));
+  if (target == NULL) {
+    return amdf_make_api_status(AMDF_STATUS_CODE_UNSUPPORTED);
+  }
+  const amdf_xdna_umd_context_capabilities_t capabilities =
+      amdf_xdna_umd_query_context_capabilities(target->defaults);
+  if (capabilities.scheduling_modes == 0) {
+    return amdf_make_api_status(AMDF_STATUS_CODE_UNSUPPORTED);
+  }
+
   const amdf_allocator_t host_allocator =
       amdf_endpoint_host_allocator(endpoint);
   amdf_xdna_device_t* device = NULL;
@@ -109,14 +120,10 @@ amdf_xdna_device_create(amdf_endpoint_t* endpoint,
   }
   status = amdf_device_initialize(&device->base, &amdf_xdna_device_vtable,
                                   endpoint, AMDF_ENGINE_KIND_XDNA);
-  if (amdf_status_is_ok(status) && !amdf_xdna_device_profile_initialize(
-                                       amdf_endpoint_get_cached_info(endpoint),
-                                       &device->info, &device->profile)) {
-    status = amdf_make_api_status(AMDF_STATUS_CODE_UNSUPPORTED);
-  }
-
   amdf_xdna_umd_device_result_t result = {0};
   if (amdf_status_is_ok(status)) {
+    amdf_xdna_device_profile_initialize(target, &device->info,
+                                        &device->profile);
     status = amdf_xdna_umd_device_create(amdf_endpoint_get_platform(endpoint),
                                          &device->profile, host_allocator,
                                          &device->umd, &result);
@@ -136,8 +143,6 @@ amdf_xdna_device_create(amdf_endpoint_t* endpoint,
     device->info.id = result.id;
     device->info.reset_epoch = result.reset_epoch;
     device->info.placement_modes = result.placement_modes;
-    const amdf_xdna_umd_context_capabilities_t capabilities =
-        amdf_xdna_umd_query_context_capabilities(&device->profile);
     device->info.context.scheduling_modes = capabilities.scheduling_modes;
     device->info.instruction.features = result.instruction_features;
     *out_device = &device->base;

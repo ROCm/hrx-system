@@ -237,6 +237,7 @@ static const iree_byte_sequence_vtable_t test_segmented_sequence_vtable = {
     .destroy = test_segmented_sequence_destroy,
     .enumerate = test_segmented_sequence_enumerate,
     .try_get_contiguous_span = nullptr,
+    .try_get_contiguous_range = nullptr,
 };
 
 TEST(ImageDirectoryTest, ReadsFieldsAndPayloadAcrossArbitrarySegments) {

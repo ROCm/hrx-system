@@ -842,37 +842,18 @@ HIPAPI hipError_t hipKernelGetParamInfo(hipKernel_t kernel,
     HIP_RETURN_ERROR(result);
   }
 
-  const iree_hal_streaming_parameter_info_t* parameters = &symbol->parameters;
-  const size_t parameter_count =
-      (size_t)parameters->copy_count + (size_t)parameters->binding_count;
+  const hrx_executable_export_info_t* export_info = symbol->export_info;
   result = hipErrorInvalidValue;
-  if (parameter_index < parameter_count) {
-    for (uint16_t i = 0; i < parameters->copy_count; ++i) {
-      const iree_hal_streaming_parameter_copy_op_t* op =
-          &parameters->ops[i].copy;
-      if (op->source_ordinal != parameter_index) {
-        continue;
-      }
-      *parameter_offset = op->native_abi_destination_offset;
+  if (export_info->parameters &&
+      parameter_index < export_info->parameter_count) {
+    const hrx_executable_parameter_t* parameter =
+        &export_info->parameters[parameter_index];
+    if (parameter->flags & HRX_EXECUTABLE_PARAMETER_FLAG_NATIVE_OFFSET) {
+      *parameter_offset = parameter->native_offset;
       if (parameter_size) {
-        *parameter_size = op->size;
+        *parameter_size = parameter->size;
       }
       result = hipSuccess;
-      break;
-    }
-    for (uint16_t i = 0; result != hipSuccess && i < parameters->binding_count;
-         ++i) {
-      const iree_hal_streaming_parameter_resolve_op_t* op =
-          &parameters->ops[parameters->copy_count + i].resolve;
-      if (op->source_ordinal != parameter_index) {
-        continue;
-      }
-      *parameter_offset = op->native_abi_destination_offset;
-      if (parameter_size) {
-        *parameter_size = sizeof(void*);
-      }
-      result = hipSuccess;
-      break;
     }
   }
   iree_hip_library_release(library);

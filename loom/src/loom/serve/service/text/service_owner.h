@@ -10,6 +10,7 @@
 #include "iree/base/internal/arena.h"
 #include "loom/runtime/execution/wait.h"
 #include "loom/runtime/host/readiness.h"
+#include "loom/runtime/telemetry/sample.h"
 #include "loom/serve/service/text/checkpoint_request.h"
 #include "loom/serve/service/text/epoch.h"
 #include "loom/serve/service/text/heartbeat.h"
@@ -158,6 +159,10 @@ iree_status_t loom_serve_text_await_work(loom_serve_text_service_t* service,
 void loom_serve_text_schedule_cpu(loom_serve_text_service_t* service,
                                   loom_serve_text_cpu_work_t work,
                                   loom_runtime_cpu_work_fn_t run);
+
+// Samples published counters and retained operations on the serialized owner.
+iree_status_t loom_serve_text_sample(void* self,
+                                     loom_runtime_telemetry_sample_sink_t sink);
 
 // Publishes owner-only model/session facts to the heartbeat snapshot.
 void loom_serve_text_observe(loom_serve_text_service_t* service,

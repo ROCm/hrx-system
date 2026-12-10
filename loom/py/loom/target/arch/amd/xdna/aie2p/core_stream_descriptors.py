@@ -41,7 +41,6 @@ def _scalar_stream_descriptor_specs() -> tuple[_DescriptorSpec, ...]:
                 f"MOV_{form_infix}lda",
                 f"{_TARGET_KEY}.stream.read{key_suffix}.i32",
                 f"stream.read{key_suffix}.i32",
-                f"II_MOV_{form_infix}lda",
                 asm_mnemonic=f"mov.ss{mnemonic_suffix}",
                 effects=effects,
                 flags=(DescriptorFlag.BARRIER,),
@@ -65,7 +64,6 @@ def _scalar_stream_descriptor_specs() -> tuple[_DescriptorSpec, ...]:
                         form,
                         f"{_TARGET_KEY}.{key}",
                         key,
-                        f"II_{form}_{register_class}",
                         storage_overrides=(("src", register_class),),
                         asm_mnemonic=f"mov.ms{mnemonic_suffix}{last_mnemonic}{storage_mnemonic}",
                         effects=effects,
@@ -80,7 +78,6 @@ def _scalar_stream_descriptor_specs() -> tuple[_DescriptorSpec, ...]:
                         form,
                         f"{_TARGET_KEY}.{key}",
                         key,
-                        f"II_{form}",
                         asm_mnemonic=f"mov.{header.lower()}{mnemonic_suffix}{last_mnemonic}",
                         effects=effects,
                         flags=(DescriptorFlag.BARRIER,),
@@ -95,7 +92,6 @@ def _scalar_stream_descriptor_specs() -> tuple[_DescriptorSpec, ...]:
                 "MOV_alu_mv_mv_mv_scl",
                 f"{_TARGET_KEY}.stream.{direction}.status",
                 f"stream.{direction}.status",
-                f"II_MOV_alu_mv_mv_mv_scl_eR_{register_class}",
                 storage_overrides=(("dst", "eR"), ("src", register_class)),
                 implicit_inputs=("src",),
                 asm_mnemonic=f"mov.{port}.status",
@@ -117,7 +113,6 @@ def _cascade_descriptor_specs() -> tuple[_DescriptorSpec, ...]:
                 "MOV_alu_mv_mv_mv_cg",
                 f"{_TARGET_KEY}.state.{port}-enable.immediate",
                 f"state.write.{port}-enable",
-                f"II_MOV_alu_mv_mv_mv_cg_{register_class}",
                 storage_overrides=(("dst", register_class),),
                 implicit_outputs=("dst",),
                 asm_mnemonic=f"set.{port}-enable",
@@ -134,7 +129,6 @@ def _cascade_descriptor_specs() -> tuple[_DescriptorSpec, ...]:
                     form,
                     f"{_TARGET_KEY}.{key}",
                     key,
-                    f"II_{form}",
                     storage_overrides=(
                         (("dst", "mBMs"),)
                         if direction == "read" and payload == "accumulator"
@@ -167,7 +161,6 @@ def _cascade_descriptor_specs() -> tuple[_DescriptorSpec, ...]:
                 form,
                 f"{_TARGET_KEY}.{key}",
                 key,
-                f"II_{form}",
                 storage_overrides=(("dst", "mBMs"),),
                 asm_mnemonic=f"vmov.scd.expand.{suffix}",
                 effects=(Effect(EffectKind.BARRIER),),
@@ -187,7 +180,6 @@ def _cascade_descriptor_specs() -> tuple[_DescriptorSpec, ...]:
                         form,
                         f"{_TARGET_KEY}.{key}",
                         key,
-                        f"II_{form}",
                         storage_overrides=(("dst", "mBMs"), ("acc1", "mBMs")),
                         asm_mnemonic=f"v{operation}.acc.{payload}.scd{suffix}",
                         effects=(Effect(EffectKind.BARRIER),),
@@ -215,7 +207,6 @@ def _cascade_matrix_descriptor_specs(
                 replace(
                     spec,
                     form_name=form,
-                    itinerary=f"II_{form}",
                     key=spec.key.replace(".matrix.", ".cascade.matrix.") + suffix,
                     semantic_tag="cascade." + spec.semantic_tag + suffix,
                     storage_overrides=tuple(

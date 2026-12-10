@@ -83,7 +83,7 @@ def _dimension_descriptor_specs() -> tuple[_DescriptorSpec, ...]:
     for dimension, register_class in ((2, "eD"), (3, "eDS")):
         fields = DIMENSION_FIELDS[register_class]
         part_prefix = f"aie2p.{register_class.lower()}"
-        for index, (component, _, machine_class) in enumerate(fields):
+        for index, (component, _, _) in enumerate(fields):
             # Prefix continuations support construction and later field updates:
             # ties preserve every already-defined part, including later fields.
             continuations = [
@@ -102,7 +102,6 @@ def _dimension_descriptor_specs() -> tuple[_DescriptorSpec, ...]:
                             form,
                             f"{_TARGET_KEY}.dimension.{dimension}d.{mnemonic}.{component}{suffix}",
                             f"dimension.{dimension}d.set.{component}{suffix}",
-                            f"II_{form}_{machine_class}{'_eR' if inputs else ''}",
                             storage_overrides=(("dst", register_class), *inputs),
                             operand_register_parts=(
                                 ("dst", f"{part_prefix}.{component}"),
@@ -123,7 +122,6 @@ def _dimension_descriptor_specs() -> tuple[_DescriptorSpec, ...]:
                     "MOV_alu_mv_mv_mv_scl",
                     f"{_TARGET_KEY}.dimension.{dimension}d.read.{component}",
                     f"dimension.{dimension}d.read.{component}",
-                    f"II_MOV_alu_mv_mv_mv_scl_eR_{machine_class}",
                     storage_overrides=(("dst", "eR"), ("src", register_class)),
                     operand_register_parts=(("src", f"{part_prefix}.{component}"),),
                     encoding_adapter_overrides=(
@@ -141,7 +139,6 @@ def _dimension_descriptor_specs() -> tuple[_DescriptorSpec, ...]:
                         form,
                         f"{_TARGET_KEY}.{operation}.scalar.{shape}.{dimension}d",
                         f"memory.{operation}.{dimension}d.{shape}",
-                        f"II_{form}{'_eR' if width == 32 else ''}",
                         storage_overrides=((operand, "eR"),),
                         asm_mnemonic=f"{mnemonic}.{shape}.{dimension}d",
                         memory_width_bits=width,
@@ -159,7 +156,6 @@ def _dimension_descriptor_specs() -> tuple[_DescriptorSpec, ...]:
                         form,
                         f"{_TARGET_KEY}.address.add.{lane}.{dimension}d",
                         f"address.add.{dimension}d.i20",
-                        f"II_{form}",
                         asm_mnemonic=f"padd{lane}.{dimension}d",
                         schedule_alternatives=tuple(
                             f"{_TARGET_KEY}.address.add.{alternate}.{dimension}d"
@@ -186,7 +182,6 @@ def _address_descriptor_specs() -> tuple[_DescriptorSpec, ...]:
                 form,
                 f"{_TARGET_KEY}.address.index.add.{addressing}",
                 "address.index.add.i20",
-                f"II_{form}_eDJ",
                 storage_overrides=(("dst", "eDJ"),),
                 asm_mnemonic=mnemonic,
                 flags=(DescriptorFlag.SAFE_TO_SPECULATE,),
@@ -202,7 +197,6 @@ def _address_descriptor_specs() -> tuple[_DescriptorSpec, ...]:
                 form,
                 f"{_TARGET_KEY}.constant.modifier.{form.lower()}",
                 "integer.const.i20",
-                f"II_{form}_eM",
                 storage_overrides=(("dst", "eM"),),
                 op_kind=DescriptorOpKind.CONST,
                 asm_mnemonic=mnemonic,
@@ -218,7 +212,6 @@ def _address_descriptor_specs() -> tuple[_DescriptorSpec, ...]:
                 "MOV_alu_mv_mv_mv_scl",
                 f"{_TARGET_KEY}.move.{source.lower()}.to.{destination.lower()}",
                 f"register.move.{source.lower()}.to.{destination.lower()}",
-                f"II_MOV_alu_mv_mv_mv_scl_{destination}_{source}",
                 storage_overrides=(("dst", destination), ("src", source)),
                 asm_mnemonic=mnemonic,
                 allocation_move=destination == source,
@@ -237,7 +230,6 @@ def _address_descriptor_specs() -> tuple[_DescriptorSpec, ...]:
                     form,
                     f"{_TARGET_KEY}.{operation}.scalar.{shape}.postincrement.{addressing}",
                     f"memory.{operation}.postincrement.{shape}",
-                    f"II_{form}{'_eR' if width == 32 else ''}",
                     storage_overrides=((operand, "eR"),),
                     asm_mnemonic=f"{mnemonic}.{shape}.post{mnemonic_suffix}",
                     memory_width_bits=width,
@@ -250,7 +242,6 @@ def _address_descriptor_specs() -> tuple[_DescriptorSpec, ...]:
                     form,
                     f"{_TARGET_KEY}.address.add.{lane}.{addressing}",
                     "address.add.i20",
-                    f"II_{form}",
                     asm_mnemonic=f"padd{lane}{mnemonic_suffix}",
                     flags=(DescriptorFlag.SAFE_TO_SPECULATE,),
                     rematerializable=True,

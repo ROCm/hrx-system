@@ -47,6 +47,8 @@ struct loom_serve_recognition_stream_t {
   bool cancelled;
   // Monotonic arrival order used for bounded host admission.
   uint64_t arrival;
+  // Monotonic acceptance time retained through caller-visible completion.
+  iree_time_t arrival_time;
   // Request options borrowing strings in this handle's trailing allocation.
   loom_serve_recognition_request_t request;
   // Source request, released only at a retired model-wide cut.
@@ -65,6 +67,16 @@ struct loom_serve_recognition_stream_t {
   iree_status_t status;
   // Producer-established terminal classification, independent of status codes.
   loom_service_telemetry_outcome_t outcome;
+  // Completed and partial work retained independently of model lifetime.
+  loom_serve_recognition_stream_statistics_t statistics;
+  // Start of residency admission after source preparation retires.
+  iree_time_t admission_start;
+  // Active source-input starvation interval, or zero when not waiting.
+  iree_time_t input_wait_start;
+  // Active unread-event pressure interval, or zero when not blocked.
+  iree_time_t output_wait_start;
+  // First owner entry into final source/model-state release, or zero.
+  iree_time_t release_start;
   // Optional recipient retained through execution ownership, never by results.
   loom_serve_recognition_completion_t completion;
   // CPU-published offer, read only after its task's final release callback.
@@ -105,6 +117,8 @@ struct loom_serve_recognition_stream_service_t {
   iree_async_proactor_t* proactor;
   // One active CPU/device borrow, independent of individual stream phases.
   loom_serve_recognition_phase_t phase;
+  // Start of the active shared CPU or host-readiness phase.
+  iree_time_t phase_start;
   // Stops new source work while accepted callbacks drain.
   bool stopping;
   // Owned terminal service failure, copied into affected stream results.
@@ -258,6 +272,7 @@ static void loom_serve_recognition_schedule_cpu(
     loom_serve_recognition_stream_service_t* service,
     loom_serve_recognition_phase_t phase) {
   service->phase = phase;
+  service->phase_start = iree_time_now();
   service->cpu.phase = phase;
   iree_task_process_initialize(loom_serve_recognition_cpu_run, 0, 1,
                                &service->cpu.process);
@@ -298,6 +313,7 @@ static iree_status_t loom_serve_recognition_wait(
   IREE_RETURN_IF_ERROR(
       iree_async_proactor_submit_one(service->proactor, &wait->base));
   service->phase = phase;
+  service->phase_start = iree_time_now();
   IREE_TRACE({
     if (phase == RECOGNITION_PHASE_EXECUTING) {
       service->device.section = loom_service_trace_section_enter(
@@ -325,8 +341,49 @@ static bool loom_serve_recognition_row_is_complete(
          (row->phase == RECOGNITION_ROW_PUBLISHING && row->result.complete);
 }
 
+static void loom_serve_recognition_end_interval(iree_time_t now,
+                                                iree_time_t* start,
+                                                uint64_t* total) {
+  if (*start) {
+    *total += now - *start;
+    *start = 0;
+  }
+}
+
+static void loom_serve_recognition_record_document(
+    loom_serve_recognition_stream_t* stream) {
+  stream->statistics.transcript_segment_count = stream->document.count;
+  uint64_t bytes = 0;
+  bool has_text = false;
+  for (iree_host_size_t i = 0; i < stream->document.count; ++i) {
+    const loom_serve_recognition_transcript_t* transcript =
+        loom_serve_recognition_document_at(&stream->document, i);
+    if (!transcript->text.size) {
+      continue;
+    }
+    bytes += transcript->text.size + (has_text ? 1 : 0);
+    has_text = true;
+  }
+  stream->statistics.transcript_bytes = bytes;
+}
+
+static void loom_serve_recognition_record_stream_complete(
+    loom_serve_recognition_stream_t* stream, iree_time_t now) {
+  if (!stream->service_open && !stream->pending_count &&
+      !stream->statistics.has_stream_complete) {
+    stream->statistics.has_stream_complete = true;
+    stream->statistics.stream_complete_ns = now - stream->arrival_time;
+  }
+}
+
 static void loom_serve_recognition_stream_end(
     loom_serve_recognition_stream_t* stream) {
+  const iree_time_t now = iree_time_now();
+  loom_serve_recognition_end_interval(now, &stream->input_wait_start,
+                                      &stream->statistics.input_wait_ns);
+  loom_serve_recognition_end_interval(now, &stream->output_wait_start,
+                                      &stream->statistics.output_wait_ns);
+  stream->statistics.service_ns = now - stream->arrival_time;
   stream->service_open = false;
   loom_serve_recognition_input_deinitialize(&stream->input);
   if (stream->cancelled && iree_status_is_ok(stream->status)) {
@@ -336,9 +393,10 @@ static void loom_serve_recognition_stream_end(
   if (!iree_status_is_ok(stream->status)) {
     stream->pending_count = 0;
   }
+  loom_serve_recognition_record_stream_complete(stream, now);
   if (stream->completion.end) {
     stream->completion.end(stream->completion.self, stream->outcome,
-                           stream->status);
+                           &stream->statistics, stream->status);
   }
   stream->completion = (loom_serve_recognition_completion_t){0};
   loom_serve_recognition_stream_release(stream);
@@ -349,6 +407,9 @@ static void loom_serve_recognition_stream_end(
 static iree_status_t loom_serve_recognition_release(
     loom_serve_recognition_stream_service_t* service,
     loom_serve_recognition_stream_t* row) {
+  if (!row->release_start) {
+    row->release_start = iree_time_now();
+  }
   bool complete = false;
   iree_status_t status =
       service->generator.release(service->generator.self, row->invocation,
@@ -361,6 +422,8 @@ static iree_status_t loom_serve_recognition_release(
     }
   }
   if (!iree_status_is_ok(status) || complete) {
+    loom_serve_recognition_end_interval(iree_time_now(), &row->release_start,
+                                        &row->statistics.release_ns);
     row->invocation = NULL;
   }
   return status;
@@ -383,7 +446,11 @@ static iree_status_t loom_serve_recognition_release_finished(
     if (row->invocation) {
       if (iree_status_is_ok(service->failure)) {
         if (row->phase == RECOGNITION_ROW_WAITING) {
+          row->release_start = iree_time_now();
           service->generator.discard(service->generator.self, row->invocation);
+          loom_serve_recognition_end_interval(iree_time_now(),
+                                              &row->release_start,
+                                              &row->statistics.release_ns);
         } else {
           status = loom_serve_recognition_release(service, row);
           if (service->phase != RECOGNITION_PHASE_IDLE) {
@@ -451,6 +518,7 @@ static iree_status_t loom_serve_recognition_admit(
       return loom_serve_recognition_wait(service, RECOGNITION_PHASE_RESERVING);
     }
     service->generator.complete_admit(service->generator.self, row->invocation);
+    row->statistics.admission_ns += iree_time_now() - row->admission_start;
     row->phase = RECOGNITION_ROW_READY;
     service->admission = NULL;
     *progress = true;
@@ -458,7 +526,10 @@ static iree_status_t loom_serve_recognition_admit(
   }
   if (admission == LOOM_RUNTIME_RESIDENCY_ADMISSION_CAPACITY &&
       !loom_serve_recognition_stream_service_is_active(service)) {
+    row->release_start = iree_time_now();
     service->generator.discard(service->generator.self, row->invocation);
+    loom_serve_recognition_end_interval(iree_time_now(), &row->release_start,
+                                        &row->statistics.release_ns);
     row->invocation = NULL;
     row->status = iree_make_status(
         IREE_STATUS_RESOURCE_EXHAUSTED,
@@ -489,9 +560,14 @@ static iree_status_t loom_serve_recognition_collect(
   }
   *progress = true;
   const loom_serve_recognition_phase_t phase = service->phase;
+  const iree_time_t now = iree_time_now();
+  const uint64_t phase_ns = now - service->phase_start;
   service->phase = RECOGNITION_PHASE_IDLE;
   IREE_TRACE_SECTION_LEAVE(service->device.section);
   IREE_TRACE(service->device.section = 0);
+  if (phase == RECOGNITION_PHASE_PREPARING) {
+    service->admission->statistics.prepare_ns += phase_ns;
+  }
   if (phase == RECOGNITION_PHASE_PREPARING &&
       iree_status_is_invalid_argument(cpu_status) &&
       iree_status_is_ok(status)) {
@@ -507,6 +583,9 @@ static iree_status_t loom_serve_recognition_collect(
     service->retiring = NULL;
     return status;
   }
+  if (phase == RECOGNITION_PHASE_PREPARING) {
+    service->admission->admission_start = now;
+  }
   if (phase == RECOGNITION_PHASE_RELEASING) {
     loom_serve_recognition_stream_t* row = service->retiring;
     service->retiring = NULL;
@@ -514,15 +593,23 @@ static iree_status_t loom_serve_recognition_collect(
   } else if (phase == RECOGNITION_PHASE_RESERVING) {
     loom_serve_recognition_stream_t* row = service->admission;
     service->generator.complete_admit(service->generator.self, row->invocation);
+    row->statistics.admission_ns += now - row->admission_start;
     row->phase = RECOGNITION_ROW_READY;
     service->admission = NULL;
   } else if (phase == RECOGNITION_PHASE_OFFERING) {
     for (iree_host_size_t i = 0; i < service->batch.candidate_count; ++i) {
       loom_serve_recognition_stream_t* row = service->batch.candidates[i];
-      row->phase =
-          row->work.units ? RECOGNITION_ROW_READY : RECOGNITION_ROW_AWAIT_INPUT;
+      if (row->work.units) {
+        row->phase = RECOGNITION_ROW_READY;
+      } else {
+        row->phase = RECOGNITION_ROW_AWAIT_INPUT;
+        row->input_wait_start = now;
+      }
     }
     service->batch.candidate_count = 0;
+    for (iree_host_size_t i = 0; i < service->batch.count; ++i) {
+      service->batch.rows[i]->statistics.batch_prepare_ns += phase_ns;
+    }
     bool cancelled = service->stopping;
     for (iree_host_size_t i = 0; i < service->batch.count; ++i) {
       cancelled |= !service->batch.rows[i]->caller_open;
@@ -536,19 +623,62 @@ static iree_status_t loom_serve_recognition_collect(
       }
       service->cursor = (service->batch.rows[0]->index + 1) %
                         service->generator.request_capacity;
-      IREE_RETURN_IF_ERROR(service->generator.submit(
-          service->generator.self, &service->device.frontier));
+      const iree_time_t submit_start = iree_time_now();
+      status = service->generator.submit(service->generator.self,
+                                         &service->device.frontier);
+      const uint64_t submit_ns = iree_time_now() - submit_start;
+      for (iree_host_size_t i = 0; i < service->batch.count; ++i) {
+        service->batch.rows[i]->statistics.submit_ns += submit_ns;
+      }
+      IREE_RETURN_IF_ERROR(status);
       return loom_serve_recognition_wait(service, RECOGNITION_PHASE_EXECUTING);
     }
   } else if (phase == RECOGNITION_PHASE_EXECUTING) {
+    const uint64_t batch_size = service->batch.count;
+    for (iree_host_size_t i = 0; i < service->batch.count; ++i) {
+      loom_serve_recognition_stream_statistics_t* statistics =
+          &service->batch.rows[i]->statistics;
+      ++statistics->batch_count;
+      statistics->batch_size_sum += batch_size;
+      if (!statistics->batch_size_min ||
+          batch_size < statistics->batch_size_min) {
+        statistics->batch_size_min = batch_size;
+      }
+      if (batch_size > statistics->batch_size_max) {
+        statistics->batch_size_max = batch_size;
+      }
+      statistics->completion_wait_ns += phase_ns;
+    }
     // Collection is part of accepted work, including during cancellation and
     // shutdown. It releases source feedback and acknowledges each original row.
     loom_serve_recognition_schedule_cpu(service, RECOGNITION_PHASE_COLLECTING);
   } else if (phase == RECOGNITION_PHASE_COLLECTING) {
     for (iree_host_size_t i = 0; i < service->batch.count; ++i) {
       loom_serve_recognition_stream_t* row = service->batch.rows[i];
+      row->statistics.collect_ns += phase_ns;
       loom_serve_recognition_input_consume(&row->input,
                                            row->result.consumed_frames);
+      if (iree_status_is_ok(row->result.status)) {
+        const iree_host_size_t event_count =
+            loom_serve_recognition_events_count(row->output);
+        iree_host_size_t transcript_count = 0;
+        for (iree_host_size_t j = 0; j < event_count; ++j) {
+          transcript_count +=
+              loom_serve_recognition_events_at(row->output, j)->kind ==
+              LOOM_SERVE_RECOGNITION_EVENT_TRANSCRIPT;
+        }
+        row->statistics.event_count += event_count;
+        row->statistics.transcript_event_count += transcript_count;
+        if (transcript_count && !row->statistics.has_first_transcript) {
+          row->statistics.has_first_transcript = true;
+          row->statistics.first_transcript_ns = now - row->arrival_time;
+        }
+        if (row->result.complete) {
+          row->statistics.has_recognition_complete = true;
+          row->statistics.recognition_complete_ns = now - row->arrival_time;
+          loom_serve_recognition_record_document(row);
+        }
+      }
       if (!iree_status_is_ok(row->result.status) &&
           iree_status_is_ok(row->status)) {
         row->outcome = LOOM_SERVICE_TELEMETRY_FAILED;
@@ -559,6 +689,9 @@ static iree_status_t loom_serve_recognition_collect(
           iree_status_is_ok(row->status)
               ? loom_serve_recognition_events_count(row->output)
               : 0;
+      if (row->pending_count) {
+        row->output_wait_start = now;
+      }
       row->phase = row->pending_count ? RECOGNITION_ROW_PUBLISHING
                    : row->result.complete || !iree_status_is_ok(row->status)
                        ? RECOGNITION_ROW_COMPLETE
@@ -596,6 +729,9 @@ static iree_status_t loom_serve_recognition_schedule(
         (row->input.received !=
              row->snapshot.position + row->snapshot.frame_count ||
          row->input.complete != row->snapshot.complete)) {
+      loom_serve_recognition_end_interval(iree_time_now(),
+                                          &row->input_wait_start,
+                                          &row->statistics.input_wait_ns);
       row->phase = RECOGNITION_ROW_READY;
     }
     if (row->phase == RECOGNITION_ROW_READY && row->caller_open) {
@@ -608,6 +744,7 @@ static iree_status_t loom_serve_recognition_schedule(
     queued->phase = RECOGNITION_ROW_WAITING;
     service->admission = queued;
     service->admit_next = false;
+    queued->statistics.queue_ns = iree_time_now() - queued->arrival_time;
     loom_serve_recognition_schedule_cpu(service, RECOGNITION_PHASE_PREPARING);
     *progress = true;
   } else if (service->batch.candidate_count) {
@@ -742,8 +879,12 @@ iree_status_t loom_serve_recognition_stream_service_try_open(
                                                service->host_allocator,
                                                &row->document);
     row->arrival = ++service->next_arrival;
+    row->arrival_time = iree_time_now();
     row->caller_open = true;
     row->service_open = true;
+    row->statistics = (loom_serve_recognition_stream_statistics_t){
+        .sample_rate = service->generator.format.sample_rate,
+        .channels = service->generator.format.channels};
     row->completion = completion;
     row->phase = RECOGNITION_ROW_QUEUED;
     service->rows[index] = row;
@@ -758,6 +899,11 @@ iree_status_t loom_serve_recognition_stream_service_try_open(
 loom_serve_recognition_format_t loom_serve_recognition_stream_format(
     const loom_serve_recognition_stream_t* stream) {
   return stream->format;
+}
+
+iree_time_t loom_serve_recognition_stream_acceptance_time(
+    const loom_serve_recognition_stream_t* stream) {
+  return stream->arrival_time;
 }
 
 iree_host_size_t loom_serve_recognition_stream_input_capacity(
@@ -789,6 +935,7 @@ iree_status_t loom_serve_recognition_stream_write(
   }
   *out_frame_count =
       loom_serve_recognition_input_append(&stream->input, samples);
+  stream->statistics.input_frames += *out_frame_count;
   return iree_ok_status();
 }
 
@@ -822,14 +969,24 @@ const loom_serve_recognition_event_t* loom_serve_recognition_stream_peek(
 void loom_serve_recognition_stream_consume(
     loom_serve_recognition_stream_t* stream) {
   if (--stream->pending_count == 0) {
+    const iree_time_t now = iree_time_now();
+    loom_serve_recognition_end_interval(now, &stream->output_wait_start,
+                                        &stream->statistics.output_wait_ns);
     stream->phase = stream->result.complete ? RECOGNITION_ROW_COMPLETE
                                             : RECOGNITION_ROW_READY;
+    loom_serve_recognition_record_stream_complete(stream, now);
   }
 }
 
 bool loom_serve_recognition_stream_is_complete(
     const loom_serve_recognition_stream_t* stream) {
   return !stream->service_open && !stream->pending_count;
+}
+
+const loom_serve_recognition_stream_statistics_t*
+loom_serve_recognition_stream_statistics(
+    const loom_serve_recognition_stream_t* stream) {
+  return stream->service_open ? NULL : &stream->statistics;
 }
 
 iree_status_t loom_serve_recognition_stream_status(

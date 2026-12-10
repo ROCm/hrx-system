@@ -6,6 +6,7 @@
 
 #include "libamdf/src/xdna/umd/firmware_trace.h"
 
+#include <drm/amdxdna_accel.h>
 #include <errno.h>
 #include <sys/ioctl.h>
 
@@ -22,7 +23,7 @@ struct NativeTraceState {
   // Native error; ESTALE also publishes restart metadata.
   int error = 0;
   // Returned native configuration.
-  std::array<uint32_t, 4> configuration = {0x200, 1, 5, 0};
+  amdxdna_drm_get_dpt_state configuration = {0x200, 1, 5, 0};
   // End of the native read, not the producer limit.
   uint64_t position = 128;
   // Bytes copied into the destination.
@@ -40,42 +41,41 @@ extern "C" int __wrap_ioctl(int descriptor, unsigned long operation, ...) {
   ++state->calls;
   va_list arguments;
   va_start(arguments, operation);
-  auto* request = va_arg(arguments, uint32_t*);
+  void* argument = va_arg(arguments, void*);
   va_end(arguments);
   if (state->error != 0 && state->error != ESTALE) {
     errno = state->error;
     return -1;
   }
-  if (_IOC_NR(operation) == 0x48) {
-    EXPECT_EQ(request[0], 6u);
-    EXPECT_EQ(request[1], 16u);
-    uint64_t address;
-    std::memcpy(&address, request + 2, 8);
-    const auto* configuration = reinterpret_cast<const uint32_t*>(address);
-    EXPECT_EQ(configuration[0], 1u);
-    EXPECT_EQ(configuration[1], 5u);
-  } else {
-    if (_IOC_NR(operation) != 0x4a) {
-      ADD_FAILURE() << "unexpected ioctl " << operation;
-      errno = EINVAL;
-      return -1;
-    }
-    EXPECT_EQ(_IOC_NR(operation), 0x4au);
-    EXPECT_EQ(_IOC_SIZE(operation), 24u);
-    EXPECT_EQ(request[2], 1u);
-    uint64_t address;
-    std::memcpy(&address, request + 4, 8);
-    auto* buffer = reinterpret_cast<uint8_t*>(address);
-    if (request[0] == 8) {
-      EXPECT_EQ(request[1], 16u);
-      std::memcpy(buffer, state->configuration.data(), 16);
+  if (operation == DRM_IOCTL_AMDXDNA_SET_STATE) {
+    auto* request = static_cast<amdxdna_drm_set_state*>(argument);
+    EXPECT_EQ(request->param, DRM_AMDXDNA_SET_FW_TRACE_STATE);
+    const auto* configuration =
+        reinterpret_cast<const amdxdna_drm_set_dpt_state*>(request->buffer);
+    EXPECT_EQ(request->buffer_size, sizeof(*configuration));
+    EXPECT_EQ(configuration->action, 1u);
+    EXPECT_EQ(configuration->config, 5u);
+  } else if (operation == DRM_IOCTL_AMDXDNA_GET_ARRAY) {
+    auto* request = static_cast<amdxdna_drm_get_array*>(argument);
+    EXPECT_EQ(request->num_element, 1u);
+    auto* buffer = reinterpret_cast<uint8_t*>(request->buffer);
+    if (request->param == DRM_AMDXDNA_FW_TRACE_CONFIG) {
+      EXPECT_EQ(request->element_size, sizeof(state->configuration));
+      std::memcpy(buffer, &state->configuration, sizeof(state->configuration));
     } else {
-      EXPECT_EQ(request[0], 4u);
-      auto* metadata = buffer + request[1] - 16;
-      EXPECT_EQ(metadata[12], 0u);
-      std::memcpy(metadata, &state->position, 8);
-      std::memcpy(metadata + 8, &state->size, 4);
+      EXPECT_EQ(request->param, DRM_AMDXDNA_FW_TRACE);
+      amdxdna_dpt_metadata metadata;
+      auto* trailer = buffer + request->element_size - sizeof(metadata);
+      std::memcpy(&metadata, trailer, sizeof(metadata));
+      EXPECT_EQ(metadata.watch, 0u);
+      metadata.offset = state->position;
+      metadata.size = state->size;
+      std::memcpy(trailer, &metadata, sizeof(metadata));
     }
+  } else {
+    ADD_FAILURE() << "unexpected ioctl " << operation;
+    errno = EINVAL;
+    return -1;
   }
   errno = state->error;
   return state->error == 0 ? 0 : -1;

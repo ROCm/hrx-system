@@ -282,16 +282,16 @@ See [`platform/posix/`](platform/posix/) for implementation details.
 
 ### Windows IOCP
 
-IOCP is planned but not yet implemented. It's closer in behavior to io_uring
-than the polling-based POSIX backend.
+The [IOCP backend](platform/iocp/) delivers overlapped socket and file I/O
+and waits on kernel handles through a completion port. Create it with
+`iree_async_proactor_create_iocp()` or the platform selector.
 
 ### Platform Selection
 
-`iree_async_proactor_create_platform()` (from `proactor_platform.h`) selects the
-best available backend:
-- **Linux**: io_uring (kernel 5.7+), falls back to POSIX
-- **macOS/BSD**: POSIX with kqueue
-- **Other POSIX**: POSIX with poll()
+`iree_async_proactor_create_platform()` (from `proactor_platform.h`) tries
+io_uring on Linux and uses POSIX if io_uring is unavailable. It selects
+IOCP on Windows, JS on WebAssembly, and the default POSIX event backend
+on Android, macOS, and BSD.
 
 ---
 
@@ -395,11 +395,15 @@ receive the failure status.
 
 Proactor-managed handles wrapping platform primitives. All are ref-counted.
 
-- **Sockets**: TCP (v4/v6), UDP (v4/v6), Unix stream, Unix dgram. Created with
-  immutable options (REUSE_ADDR, REUSE_PORT, NO_DELAY, KEEPALIVE, ZERO_COPY,
-  etc.), then configured with bind/listen (synchronous). Async operations:
-  accept, connect, recv, recv_pool, send, sendto, recvfrom, close. Imported
-  sockets (pre-existing fds) supported via `import_socket`.
+- **Sockets** support TCP and UDP over IPv4 and IPv6, plus Unix streams and
+  datagrams on POSIX. Immutable creation options include REUSE_ADDR,
+  REUSE_PORT, NO_DELAY, KEEPALIVE, and ZERO_COPY. Bind and listen are
+  synchronous. Accept, connect, receive, send, and close are asynchronous.
+  After receive EOF, `SOCKET_WAIT_SEND_CLOSED` watches for a native indication
+  that the remaining writer has closed. A peer that only shuts down writes
+  may keep reading. Withdraw the wait when local writes end. Winsock can
+  defer reporting an abort until a subsequent nonempty send. Existing
+  platform sockets can be imported with `iree_async_socket_import()`.
 - **Files**: Positioned I/O (pread/pwrite semantics). Imported via
   `import_file` from existing fds. Async operations: open, read, write, close.
 - **Events**: Lightweight signaling primitive for cross-thread wakeup. `set()`

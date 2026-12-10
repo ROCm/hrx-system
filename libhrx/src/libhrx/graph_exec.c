@@ -158,6 +158,14 @@ static iree_status_t hrx_graph_recording_initialize(
   hrx_graph_retain(graph);
   iree_arena_initialize(&graph->device->block_pool,
                         &out_recording->arena_allocator);
+  out_recording->required_queue_features = graph->required_queue_features;
+  if (!iree_all_bits_set(
+          iree_hal_queue_family_spec(queue_family)->supported_queue_features,
+          out_recording->required_queue_features)) {
+    return iree_make_status(
+        IREE_STATUS_FAILED_PRECONDITION,
+        "graph requires queue features unsupported by the recording family");
+  }
   IREE_RETURN_IF_ERROR(iree_hal_resource_set_allocate(
       &graph->device->block_pool, &out_recording->resource_set));
   return hrx_graph_recording_compile(queue_family, out_recording);
@@ -343,10 +351,16 @@ hrx_status_t hrx_graph_exec_launch(hrx_graph_exec_t exec, hrx_stream_t stream) {
   // producer can publish the next generation and satisfy an earlier reader.
   iree_slim_mutex_lock(&exec->launch_mutex);
   const hrx_graph_recording_t* recording = &exec->recording;
+  iree_status_t status = hrx_queue_validate_features(
+      stream->queue, recording->required_queue_features);
+  if (!iree_status_is_ok(status)) {
+    iree_slim_mutex_unlock(&exec->launch_mutex);
+    IREE_TRACE_ZONE_END(z0);
+    return hrx_status_from_iree(status);
+  }
   if (recording->blocks.count == 0) {
     iree_hal_semaphore_t* previous_semaphore = NULL;
-    iree_status_t status =
-        hrx_graph_exec_launch_empty(exec, stream, &previous_semaphore);
+    status = hrx_graph_exec_launch_empty(exec, stream, &previous_semaphore);
     iree_slim_mutex_unlock(&exec->launch_mutex);
     iree_hal_semaphore_release(previous_semaphore);
     IREE_TRACE_ZONE_END(z0);
@@ -388,7 +402,7 @@ hrx_status_t hrx_graph_exec_launch(hrx_graph_exec_t exec, hrx_stream_t stream) {
   static const iree_hal_barrier_list_t empty_list = {0};
   static const iree_hal_queue_barriers_t barriers = {&empty_list, &empty_list};
   uint32_t block_index = 0;
-  iree_status_t status = iree_ok_status();
+  status = iree_ok_status();
   while (iree_status_is_ok(status) && block_index < recording->blocks.count) {
     status = hrx_graph_blocks_submit(&recording->blocks, stream->hal_queue,
                                      values, entry_waits, exit_signals,

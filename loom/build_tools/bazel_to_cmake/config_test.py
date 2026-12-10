@@ -78,7 +78,7 @@ class ConfigTest(unittest.TestCase):
             ),
             (
                 "//loom/config/emit:native_object",
-                "LOOM_ARTIFACT_AIE2P_ELF OR LOOM_ARTIFACT_X86_ELF",
+                "LOOM_ARTIFACT_XDNA_ELF OR LOOM_ARTIFACT_X86_ELF",
             ),
             (
                 "//loom/config/arch/amdgpu:descriptor_set_gfx11_generic_core",

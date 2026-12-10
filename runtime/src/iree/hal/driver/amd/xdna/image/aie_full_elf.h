@@ -8,8 +8,8 @@
 #define IREE_HAL_DRIVER_AMD_XDNA_IMAGE_AIE_FULL_ELF_H_
 
 #include "iree/base/byte_sequence.h"
-#include "iree/hal/driver/amd/xdna/image/aie2p/target.h"
 #include "iree/hal/driver/amd/xdna/image/tables.h"
+#include "iree/hal/driver/amd/xdna/image/target.h"
 
 // AIEBU OS ABI for AIE2P transaction programs.
 enum { IREE_HAL_AMD_AIE_OS_ABI = 0x45 };
@@ -19,7 +19,7 @@ enum { IREE_HAL_AMD_AIE_OS_ABI = 0x45 };
 // retains the source for their load ranges.
 iree_status_t iree_hal_amd_xdna_image_read_aie_full_elf(
     iree_byte_sequence_t* source,
-    const iree_hal_amd_xdna_aie2p_target_t* target, iree_allocator_t allocator,
+    const iree_hal_amd_xdna_image_target_t* target, iree_allocator_t allocator,
     iree_hal_amd_xdna_image_tables_t* out_tables);
 
 #endif  // IREE_HAL_DRIVER_AMD_XDNA_IMAGE_AIE_FULL_ELF_H_

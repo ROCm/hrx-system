@@ -21,7 +21,7 @@ typedef struct loom_aie2p_native_delivery_t {
   // Independent task/reader continuations for the path's geometry variants.
   struct loom_aie2p_native_grant_t* grants;
   // Directed lanes and actual-use result owned by route admission.
-  loom_aie2p_array_route_sharing_t sharing;
+  loom_xdna_array_route_sharing_t sharing;
   // Control packet IDs assigned to terminals on this granted path.
   uint32_t command_packets;
   // Terminal identity of each packet class crossing this shared path. Empty
@@ -45,8 +45,8 @@ typedef struct loom_aie2p_native_grant_t {
   struct loom_aie2p_native_grant_t* next;
   // Geometry retaining this child's exact receiver and repetition count.
   loom_aie2p_native_distribution_t* distribution;
-  // Absolute sender task register, used by this receiver's continuation.
-  uint32_t address;
+  // Tile-relative byte offset of the sender task queue register.
+  uint32_t queue_offset;
   // One complete record task with no repeat, used for every receiver grant.
   uint32_t task;
   // Maximum granted/unreturned records, bounded by receiver slots and sender

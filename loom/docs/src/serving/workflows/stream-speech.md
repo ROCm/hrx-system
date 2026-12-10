@@ -67,7 +67,9 @@ PY
 
 Audio starts when the model first publishes samples, without waiting for its
 final block. Some numerical steps may produce no samples; an empty intermediate
-block is not completion. The response closes when the request finishes.
+block is not completion. The chunked response ends with the declared
+`Loom-Request-Metrics` trailer when the request finishes; `curl --output` writes
+only the decoded PCM body.
 
 HTTP reads may split a sample or combine several model blocks. An audio client
 retains an incomplete two-byte sample across reads and feeds complete samples

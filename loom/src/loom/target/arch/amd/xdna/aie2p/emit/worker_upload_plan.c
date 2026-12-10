@@ -119,7 +119,7 @@ iree_status_t loom_aie2p_worker_upload_plan(
       const loom_aie2p_linked_tile_t* linked = tile->linked_tile;
       const iree_host_size_t entry = linked->entry_section_index;
       sections[count] = (loom_aie2p_worker_code_t){
-          compute->memory.program_load_base +
+          compute->memory.program_configuration_offset +
               linked->section_placements[entry].owner_offset,
           linked->assembly.sections[entry].contents};
       targets[count++] = (loom_aie2p_native_connection_endpoint_t){
