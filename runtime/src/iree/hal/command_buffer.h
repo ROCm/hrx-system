@@ -803,19 +803,18 @@ IREE_API_EXPORT iree_status_t iree_hal_command_buffer_copy_buffer_linear(
 // destroyed and otherwise substituted with binding table values provided during
 // submission.
 //
-// By default the IREE HAL ABI is used to pass |constants| and |bindings| to the
-// target function. If IREE_HAL_DISPATCH_FLAG_CUSTOM_DIRECT_ARGUMENTS is set
-// then the |bindings| are ignored and |constants| are passed directly to the
-// dispatch function without modification. When
-// IREE_HAL_DISPATCH_FLAG_STATIC_INDIRECT_ARGUMENTS or
-// IREE_HAL_DISPATCH_FLAG_DYNAMIC_INDIRECT_ARGUMENTS are specified |constants|
-// are ignored and |bindings| must be a single binding referencing the argument
-// data that is fetched from device visible memory. Targets may have specific
-// requirements on alignment and padding. Only the argument buffer will be
-// retained and any buffer references inside the arguments are not tracked. The
-// argument buffer must have been allocated with
-// IREE_HAL_BUFFER_USAGE_DISPATCH_INDIRECT_PARAMETERS and be of
-// IREE_HAL_MEMORY_TYPE_DEVICE_VISIBLE.
+// By default |constants| and |bindings| use the dense HAL argument layout.
+// With IREE_HAL_DISPATCH_FLAG_CUSTOM_DIRECT_ARGUMENTS, pack the explicit
+// arguments in |constants| using the target ABI and pass empty |bindings|.
+// The target may supply additional implicit arguments.
+//
+// With IREE_HAL_DISPATCH_FLAG_STATIC_INDIRECT_ARGUMENTS or
+// IREE_HAL_DISPATCH_FLAG_DYNAMIC_INDIRECT_ARGUMENTS, pass empty |constants|
+// and a single binding containing the native argument block. This buffer
+// requires IREE_HAL_BUFFER_USAGE_DISPATCH_INDIRECT_PARAMETERS and
+// IREE_HAL_MEMORY_TYPE_DEVICE_VISIBLE. In both direct and indirect native
+// layouts, allocations addressed by embedded pointers are not retained and
+// must remain live through completion of every execution.
 //
 // Fails if the queue does not support dispatch operations or
 // IREE_HAL_COMMAND_CATEGORY_DISPATCH was not set.

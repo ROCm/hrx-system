@@ -88,11 +88,13 @@ subject to the native memory scope and address lifetime. Exact file-range
 aliases let one stored payload initialize multiple destinations without
 replicating it in the file. This does not itself imply shared device backing.
 
-Native Loom image admission compares the exact device-profile identity and revision,
-firmware ABI, instruction generation, and context geometry. Strix NPU4 and
-Strix Halo NPU5 share an array family but have distinct execution profiles.
-The loader does not guess compatibility from a family name or patch an image
-to fit another endpoint.
+Native image admission compares the execution profile and revision, firmware
+ABI, core architecture, command format, and context geometry. Strix NPU4 and
+Strix Halo NPU5 have distinct AIE2P profiles. The common AIE4 profile
+(`0x4149453400000001`, revision 1) uses the primary controller page protocol
+(`0x4345525400000001`). Programs declaring that profile use instructions
+shared by both AIE4 core variants. The architecture bits alone do not
+distinguish their optional numeric instructions.
 
 `iree_hal_amd_xdna_image_allocate` retains the source byte sequence, decodes the
 load directory, and owns the decoded table rows. It does not flatten or copy the
@@ -166,7 +168,7 @@ and contains no precompiled bootstrap PDI; family bootstrap belongs to libamdf.
 | [tables.h](tables.h) | Decoded host rows, source ranges, and indexed, allocation-free queries. |
 | [validation.h](validation.h) | Admission of row relationships, ranges, and exact target requirements. |
 | [image.h](image.h) | Immutable owner and export lookup. |
-| [aie2p/target.h](aie2p/target.h) | Admitted context identity, geometry, and instruction alignment. |
+| [target.h](target.h) | Execution profile, placement geometry, instruction alignment and length granularity. |
 | [Shared schema](../../../../../schemas/xdna_executable.h) | Wire constants and fixed-width codecs used by producer and consumer. |
 | [Native storage materializer](../executable_storage.h) | Loading, relocation, external binding, and native command resolution. |
 
@@ -186,7 +188,8 @@ bits outside the sets below are rejected.
 
 The envelope is ELF32, little endian, current ELF version, OSABI zero, ABI
 version zero, with zero identity padding. `e_type = ET_EXEC (2)`,
-`e_machine = EM_AIE (264)`, `e_entry = 0`, and AIE2P `e_flags = 3`.
+`e_machine = EM_AIE (264)`, `e_entry = 0`, and `e_flags` identifies the core
+architecture (`3` for AIE2P, `6` for AIE4).
 The ELF header is 52 bytes. Its program-header directory starts at byte 52,
 has 32-byte rows, and contains between 1 and 4,096 rows.
 
@@ -235,8 +238,8 @@ extent is at most 16 MiB. Name bytes have no implicit terminators.
 | --- | --- | --- | --- |
 | 0 | u32 | magic | `0x414E4458`, bytes `XDNA`. |
 | 4 | u16 | version | `3`. |
-| 6 | u16 | native_encoding | `1`, native transaction protocol 0.1. |
-| 8 | u32 | target_generation | `3`, AIE2P. |
+| 6 | u16 | native_encoding | `1` for transaction 0.1 or `2` for controller v1. |
+| 8 | u32 | target_generation | Core architecture, matching `e_flags`. |
 | 12 | u32 | device_profile_revision | Exact incompatible profile revision. |
 | 16 | u64 | device_profile_id | Exact execution-profile identity. |
 | 24 | u64 | firmware_abi_id | Exact native firmware protocol identity. |
@@ -317,10 +320,10 @@ executable backing allocations.
 | 0 | u32 | destination_use | Entry-relative allocation use receiving the patch. |
 | 4 | u32 | source_ordinal | Allocation use for static fixups; external binding for dynamic fixups. |
 | 8 | u32 | byte_offset | Four-byte-aligned offset of the eight-byte destination field. |
-| 12 | u32 | kind | `SHIM_ADDRESS = 1`. |
+| 12 | u32 | kind | Native address layout from the table below. |
 | 16 | i64 | addend | Signed addition to the resolved source address. |
 | 24 | u64 | minimum_value | Inclusive lower bound on the resulting address. |
-| 32 | u64 | maximum_value | Inclusive upper bound, no greater than `0xFFFFFFFFFFFF`. |
+| 32 | u64 | maximum_value | Inclusive upper bound within the address width for this layout. |
 | 40 | u64 | alignment | Required result alignment, a power of two at least four. |
 
 The eight-byte destination lies entirely in initialized storage, including
@@ -329,16 +332,21 @@ explicit zero-fill tails. Each relocation slice is ordered by
 dynamic fields also cannot overlap. Static sources are DMA-domain allocations;
 dynamic destinations are mutable allocations.
 
-After checked signed addition, bounds and alignment checks, the shim-address
-patch writes two little-endian words:
+Each field consists of two little-endian words. The loader checks the
+signed addition, bounds and alignment, then replaces only the indicated
+bits. Either a static or a dynamic relocation can supply the address.
 
-```text
-low  = (old_low  & 0x00000003) | uint32(address)
-high = (old_high & 0xFFFF0000) | uint32(address >> 32)
-```
+| Encoding | Kind | First word | Second word |
+| --- | --- | --- | --- |
+| Transaction | `SHIM_ADDRESS = 1` | Bits 31–2 hold address bits 31–2 | Bits 15–0 hold address bits 47–32 |
+| Controller | `SHIM_ADDRESS_57 = 3` | Bits 24–0 hold address bits 56–32 | Bits 31–2 hold address bits 31–2 |
+| Controller | `CONTROLLER_ADDRESS_64 = 4` | Address bits 31–0 | Address bits 63–32 |
 
-This preserves the adjacent control bits. The loader patches only the declared
-field; it does not search or decode native command streams.
+A controller can copy an inline shim descriptor into array registers. The
+external payload address inside that descriptor uses `SHIM_ADDRESS_57`. A
+controller transfer directly to external memory uses `CONTROLLER_ADDRESS_64`
+in its own descriptor. The producer assigns the kind and byte offset. The
+loader never searches or decodes command streams.
 
 ### Invocation rows
 
@@ -346,12 +354,13 @@ field; it does not search or decode native command streams.
 | --- | --- | --- | --- |
 | 0 | u32 | allocation_use | Entry-relative COMMAND allocation use. |
 | 4 | u32 | byte_offset | Command range offset, aligned to the target's instruction requirement. |
-| 8 | u32 | byte_length | Nonzero byte length, a multiple of four. |
+| 8 | u32 | byte_length | Nonzero length in complete command units, four bytes for transactions or 8 KiB for controller pages. |
 | 12 | u32 | next_invocation | Valid entry-relative continuation ordinal. |
 | 16 | u32 | measurement.begin | Optional command-relative timer insertion boundary. |
 | 20 | u32 | measurement.end | Optional command-relative timer insertion boundary. |
 
-Both measurement offsets are zero when no timer interval is declared. Otherwise
+Controller images leave both measurement offsets zero. Transaction images
+can declare a timer interval by setting both offsets, with
 `16 <= begin <= end <= byte_length`, with four-byte alignment. These are
 instruction boundaries established by the compiler, enclosing work in one
 partition-shim timer epoch. The interval contains no timer reset, and the whole

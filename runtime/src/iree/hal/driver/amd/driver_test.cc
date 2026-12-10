@@ -69,6 +69,8 @@ struct NativeEndpoint {
   amdf_endpoint_native_identity_t native_identity = {};
   // Architecture facts copied through the GPU extension.
   amdf_gpu_endpoint_info_t gpu = {};
+  // GPU profile query result for this passively enumerated endpoint.
+  amdf_status_t gpu_status = AMDF_STATUS_OK;
   // Cached family descriptors, independent of any active device.
   std::vector<amdf_queue_family_info_t> families;
 };
@@ -243,9 +245,12 @@ amdf_status_t AMDF_CALL QueryEndpoint(amdf_endpoint_t* endpoint,
 
 amdf_status_t AMDF_CALL QueryGpu(amdf_endpoint_t* endpoint,
                                  amdf_gpu_endpoint_info_t* out_info) {
-  out_info->gfx_ip = reinterpret_cast<NativeEndpoint*>(endpoint)->gpu.gfx_ip;
-  out_info->unique_id =
-      reinterpret_cast<NativeEndpoint*>(endpoint)->gpu.unique_id;
+  auto* native_endpoint = reinterpret_cast<NativeEndpoint*>(endpoint);
+  if (!amdf_status_is_ok(native_endpoint->gpu_status)) {
+    return native_endpoint->gpu_status;
+  }
+  out_info->gfx_ip = native_endpoint->gpu.gfx_ip;
+  out_info->unique_id = native_endpoint->gpu.unique_id;
   return AMDF_STATUS_OK;
 }
 
@@ -404,6 +409,26 @@ TEST_F(DriverTest, EnumerationQualifiesComputeBeforeAdvertisingEndpoints) {
   EXPECT_EQ(Enumerate(IREE_SV("cdna")), (std::vector<iree_hal_device_id_t>{6}));
   EXPECT_EQ(native_.query_count, query_count);
   EXPECT_EQ(native_.extension_query_count, 1u);
+}
+
+TEST_F(DriverTest, UnsupportedGpuProfileDoesNotHideAssignedSibling) {
+  native_.endpoints[0].gpu_status =
+      amdf_make_api_status(AMDF_STATUS_CODE_UNSUPPORTED);
+  gpu_assignment_.Set("linux_device:226:129");
+  IREE_ASSERT_OK(CreateDriver());
+  EXPECT_EQ(Enumerate(IREE_SV("amdgpu")),
+            (std::vector<iree_hal_device_id_t>{2}));
+  EXPECT_EQ(native_.open_count, 0u);
+  CreatePath(IREE_SV(""), IREE_STATUS_RESOURCE_EXHAUSTED, 2);
+}
+
+TEST_F(DriverTest, GpuProfileFailureEndsDiscovery) {
+  native_.endpoints[0].gpu_status =
+      amdf_make_api_status(AMDF_STATUS_CODE_PERMISSION_DENIED);
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_PERMISSION_DENIED, CreateDriver());
+  EXPECT_EQ(driver_, nullptr);
+  EXPECT_EQ(native_.open_count, 0u);
+  EXPECT_EQ(native_.activation_count, 0u);
 }
 
 TEST_F(DriverTest, DefaultOrdinalAndIdentityUseTheSameExecutableSet) {

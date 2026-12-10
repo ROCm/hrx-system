@@ -22,6 +22,19 @@ typedef struct loom_spirv_cooperative_arithmetic_row_t {
   uint32_t descriptors[25];
 } loom_spirv_cooperative_arithmetic_row_t;
 
+typedef struct loom_spirv_cooperative_arithmetic_match_t {
+  // Native descriptor row when every value has one compatible matrix type.
+  const loom_spirv_cooperative_arithmetic_row_t* row;
+  // Whether at least one operand or result is a native matrix fragment.
+  bool has_native_value;
+  // First value incompatible with the other native matrix values, if any.
+  loom_value_id_t incompatible_value;
+  // Position of incompatible_value among operands followed by the result.
+  uint16_t incompatible_value_index;
+  // Stable explanation of why incompatible_value cannot participate.
+  iree_string_view_t incompatible_reason;
+} loom_spirv_cooperative_arithmetic_match_t;
+
 #include "loom/target/arch/spirv/lower/cooperative_arithmetic_rows.inl"
 
 enum { LOOM_SPIRV_COOPERATIVE_ARITHMETIC_PLAN = 0x434d };
@@ -33,12 +46,26 @@ static uint8_t loom_spirv_cooperative_arithmetic_slot(const loom_op_t* op) {
              : 0;
 }
 
-static const loom_spirv_cooperative_arithmetic_row_t*
+static void loom_spirv_cooperative_arithmetic_record_incompatible_value(
+    loom_value_id_t value, uint16_t value_index, iree_string_view_t reason,
+    loom_spirv_cooperative_arithmetic_match_t* match) {
+  if (match->incompatible_value != LOOM_VALUE_ID_INVALID) {
+    return;
+  }
+  match->incompatible_value = value;
+  match->incompatible_value_index = value_index;
+  match->incompatible_reason = reason;
+}
+
+static loom_spirv_cooperative_arithmetic_match_t
 loom_spirv_cooperative_arithmetic_match(const loom_module_t* module,
                                         const loom_value_fact_table_t* facts,
-                                        const loom_op_t* op, bool* out_native) {
-  *out_native = false;
+                                        const loom_op_t* op) {
+  loom_spirv_cooperative_arithmetic_match_t match = {
+      .incompatible_value = LOOM_VALUE_ID_INVALID,
+  };
   loom_spirv_value_type_t type = {0};
+  bool has_type = false;
   bool compatible = true;
   for (uint16_t i = 0; i <= op->operand_count; ++i) {
     const loom_value_id_t value = i == op->operand_count
@@ -47,26 +74,61 @@ loom_spirv_cooperative_arithmetic_match(const loom_module_t* module,
     loom_vector_fragment_fact_t fragment;
     loom_spirv_value_type_t operand_type;
     const bool native = loom_spirv_matrix_fragment(facts, value, &fragment);
-    *out_native |= native;
-    if (!native || !loom_spirv_matrix_fragment_type(module, facts, value,
-                                                    fragment, &operand_type)) {
+    match.has_native_value |= native;
+    if (!native) {
       compatible = false;
-    } else if (i == 0) {
+      loom_spirv_cooperative_arithmetic_record_incompatible_value(
+          value, i,
+          IREE_SV("is an ordinary per-thread vector rather than an opaque "
+                  "cooperative matrix"),
+          &match);
+    } else if (!loom_spirv_matrix_fragment_type(module, facts, value, fragment,
+                                                &operand_type)) {
+      compatible = false;
+      loom_spirv_cooperative_arithmetic_record_incompatible_value(
+          value, i,
+          IREE_SV("has no native Vulkan cooperative matrix representation"),
+          &match);
+    } else if (!has_type) {
       type = operand_type;
+      has_type = true;
     } else if (!loom_spirv_value_type_equal(type, operand_type)) {
       compatible = false;
+      loom_spirv_cooperative_arithmetic_record_incompatible_value(
+          value, i,
+          IREE_SV("uses a different cooperative matrix role, shape, or "
+                  "numeric type"),
+          &match);
     }
   }
   if (!compatible) {
-    return NULL;
+    return match;
   }
   for (iree_host_size_t i = 0; i < IREE_ARRAYSIZE(kCooperativeArithmeticRows);
        ++i) {
     if (loom_spirv_value_type_equal(type, kCooperativeArithmeticRows[i].type)) {
-      return &kCooperativeArithmeticRows[i];
+      match.row = &kCooperativeArithmeticRows[i];
+      return match;
     }
   }
-  return NULL;
+  return match;
+}
+
+static iree_string_view_t loom_spirv_cooperative_arithmetic_value_role(
+    uint16_t value_index, uint16_t operand_count) {
+  if (value_index == operand_count) {
+    return IREE_SV("result");
+  }
+  if (operand_count == 1) {
+    return IREE_SV("operand");
+  }
+  if (value_index == 0) {
+    return IREE_SV("left operand");
+  }
+  if (value_index == 1) {
+    return IREE_SV("right operand");
+  }
+  return IREE_SV("operand");
 }
 
 iree_status_t loom_spirv_query_cooperative_arithmetic(
@@ -80,11 +142,10 @@ iree_status_t loom_spirv_query_cooperative_arithmetic(
   if (slot == 0) {
     return iree_ok_status();
   }
-  bool native = false;
-  const loom_spirv_cooperative_arithmetic_row_t* row =
+  const loom_spirv_cooperative_arithmetic_match_t match =
       loom_spirv_cooperative_arithmetic_match(
-          environment->module, environment->fact_table, source_op, &native);
-  if (!native) {
+          environment->module, environment->fact_table, source_op);
+  if (!match.has_native_value) {
     return iree_ok_status();
   }
   if (environment->vector_lane_projection.source_lane_count != 0) {
@@ -100,10 +161,18 @@ iree_status_t loom_spirv_query_cooperative_arithmetic(
     out_result->outcome = LOOM_TARGET_CONTRACT_QUERY_TERMINAL_REJECTION;
     return iree_ok_status();
   }
+  if (match.incompatible_value != LOOM_VALUE_ID_INVALID) {
+    return loom_spirv_matrix_contract_query_reject_incompatible_value(
+        environment, source_op,
+        loom_spirv_cooperative_arithmetic_value_role(
+            match.incompatible_value_index, source_op->operand_count),
+        match.incompatible_value, match.incompatible_reason, out_result);
+  }
   const loom_low_descriptor_t* descriptor =
-      row != NULL && row->descriptors[slot - 1] != 0
+      match.row != NULL && match.row->descriptors[slot - 1] != 0
           ? loom_low_descriptor_set_descriptor_at(
-                environment->descriptor_set, row->descriptors[slot - 1] - 1)
+                environment->descriptor_set,
+                match.row->descriptors[slot - 1] - 1)
           : NULL;
   uint64_t missing_features = 0;
   if (descriptor != NULL) {
@@ -143,11 +212,11 @@ iree_status_t loom_spirv_select_cooperative_arithmetic(
   if (slot == 0) {
     return iree_ok_status();
   }
-  bool native = false;
-  const loom_spirv_cooperative_arithmetic_row_t* row =
+  const loom_spirv_cooperative_arithmetic_match_t match =
       loom_spirv_cooperative_arithmetic_match(
           loom_low_lower_context_module(context),
-          loom_low_lower_context_fact_table(context), source_op, &native);
+          loom_low_lower_context_fact_table(context), source_op);
+  const loom_spirv_cooperative_arithmetic_row_t* row = match.row;
   if (row == NULL || row->descriptors[slot - 1] == 0) {
     return iree_ok_status();
   }

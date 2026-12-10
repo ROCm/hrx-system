@@ -16,7 +16,6 @@
 #include "loom/codegen/low/schedule/diagnostics.h"
 #include "loom/codegen/low/schedule/run.h"
 #include "loom/ops/low/ops.h"
-#include "loom/target/arch/amd/xdna/aie2p/array/abi_layout.h"
 #include "loom/target/arch/amd/xdna/aie2p/descriptors/configuration_descriptors.h"
 #include "loom/target/arch/amd/xdna/aie2p/emit/configuration_report.h"
 #include "loom/target/arch/amd/xdna/aie2p/emit/configuration_storage.h"
@@ -27,6 +26,7 @@
 #include "loom/target/arch/amd/xdna/aie2p/emit/worker_upload.h"
 #include "loom/target/arch/amd/xdna/aie2p/pipeline/code_banks.h"
 #include "loom/target/arch/amd/xdna/aie2p/pipeline/control_packet.h"
+#include "loom/target/arch/amd/xdna/array/abi_layout.h"
 #include "loom/target/arch/amd/xdna/array/registers.h"
 #include "loom/target/arch/amd/xdna/error_catalog.h"
 #include "loom/target/reporting/low.h"
@@ -81,7 +81,7 @@ typedef struct loom_aie2p_configuration_load_t {
 
 struct loom_aie2p_configuration_plan_t {
   // Enclosing immutable compilation request.
-  const loom_aie2p_xdna_artifact_request_t* request;
+  const loom_target_emit_request_t* request;
   // Entry-time symbol index borrowing versions from the compilation request.
   loom_target_function_version_snapshot_t versions;
   // Artifact-scoped source-function index shared across configuration plans.
@@ -132,7 +132,7 @@ static iree_status_t loom_aie2p_configuration_diagnose(
 static iree_status_t loom_aie2p_configuration_schedule(
     loom_aie2p_configuration_plan_t* emitter, const loom_op_t* function,
     loom_low_schedule_table_t* out_schedule) {
-  const loom_aie2p_xdna_artifact_request_t* request = emitter->request;
+  const loom_target_emit_request_t* request = emitter->request;
   const loom_symbol_ref_t symbol = loom_func_like_callee(
       loom_func_like_const_cast(request->module, function));
   const loom_target_function_version_t* version =
@@ -253,7 +253,7 @@ static iree_status_t loom_aie2p_configuration_compile_worker(
     loom_aie2p_configuration_worker_set_t* worker_set,
     const loom_aie2p_program_source_function_t* source,
     loom_aie2p_program_object_t** out_worker) {
-  const loom_aie2p_xdna_artifact_request_t* request = emitter->request;
+  const loom_target_emit_request_t* request = emitter->request;
   const loom_symbol_ref_t symbol = source->symbol;
   loom_aie2p_program_object_t* worker =
       worker_set->programs_by_symbol[symbol.symbol_id];
@@ -411,15 +411,11 @@ static iree_status_t loom_aie2p_configuration_link(
 static iree_status_t loom_aie2p_configuration_check_address(
     loom_aie2p_configuration_plan_t* emitter, const loom_op_t* op,
     uint32_t address, iree_host_size_t word_count) {
-  const loom_xdna_array_family_t* family = emitter->family;
-  const uint64_t aperture = UINT64_C(1) << family->row_shift;
-  const uint32_t row_mask =
-      (UINT32_C(1) << (family->column_shift - family->row_shift)) - 1;
   IREE_RETURN_IF_ERROR(loom_aie2p_configuration_check_alignment(
       emitter, op, IREE_SV("address"), address, 4));
-  if ((address >> family->column_shift) >= emitter->entry->column_count ||
-      ((address >> family->row_shift) & row_mask) >= family->row_count ||
-      word_count > (aperture - (address & (aperture - 1))) / 4) {
+  const uint64_t available = loom_xdna_array_tile_address_extent(
+      emitter->family, emitter->entry->column_count, address);
+  if (available == 0 || word_count > available / sizeof(uint32_t)) {
     const loom_diagnostic_param_t params[] = {
         loom_param_u32(address),
         loom_param_u64(word_count),
@@ -434,7 +430,7 @@ static iree_status_t loom_aie2p_configuration_check_address(
 static iree_status_t loom_aie2p_configuration_phase_emit(
     loom_aie2p_configuration_plan_t* emitter, const loom_op_t* function,
     loom_aie2p_configuration_phase_t phase) {
-  const loom_aie2p_xdna_artifact_request_t* request = emitter->request;
+  const loom_target_emit_request_t* request = emitter->request;
   iree_arena_allocator_t* arena = request->scratch_arena;
   loom_low_schedule_table_t schedule = {0};
   IREE_RETURN_IF_ERROR(
@@ -795,10 +791,10 @@ static iree_status_t loom_aie2p_configuration_phase_emit(
           const loom_xdna_tile_facts_t* covered = &emitter->family->tiles[j];
           if (covered->first_row < SCALAR(1) + SCALAR(5) &&
               covered->first_row + covered->row_count > SCALAR(1) &&
-              SCALAR(3) >= covered->dma.channel_count_per_direction) {
+              SCALAR(3) >= covered->dma.channel_counts[SCALAR(2) - 1]) {
             IREE_RETURN_IF_ERROR(loom_aie2p_configuration_check_scalar(
                 emitter, op, IREE_SV("channel"), SCALAR(3), 0,
-                covered->dma.channel_count_per_direction - 1));
+                covered->dma.channel_counts[SCALAR(2) - 1] - 1));
           }
         }
         record.type = LOOM_AIE2P_PROGRAM_RECORD_DMA_TASK_WAIT;
@@ -857,7 +853,7 @@ static iree_status_t loom_aie2p_configuration_phase_emit(
 }
 
 iree_status_t loom_aie2p_configuration_plan_build(
-    const loom_aie2p_xdna_artifact_request_t* request,
+    const loom_target_emit_request_t* request,
     const loom_target_function_version_snapshot_t* versions,
     loom_aie2p_program_source_table_t* program_sources,
     const loom_op_t* entry_op, const loom_xdna_device_profile_t* device_profile,
@@ -910,8 +906,8 @@ iree_status_t loom_aie2p_configuration_plan_build(
     *out_entry = (loom_aie2p_xdna_entry_t){0};
     return iree_ok_status();
   }
-  const loom_aie2p_array_abi_layout_t layout =
-      loom_aie2p_array_abi_layout_from_verified(entry_op);
+  const loom_xdna_array_abi_layout_t layout =
+      loom_xdna_array_abi_layout_from_verified(entry_op);
   if (layout.has_binding_slot_count &&
       out_entry->binding_count != layout.binding_slot_count) {
     const bool missing = out_entry->binding_count < layout.binding_slot_count;
@@ -1107,7 +1103,7 @@ static iree_status_t loom_aie2p_configuration_place_workers(
     bool provisional, loom_target_compile_report_t* pending_reports,
     loom_aie2p_catalog_rejection_t* out_rejection, bool* out_materialized) {
   *out_materialized = false;
-  const loom_aie2p_xdna_artifact_request_t* request = plan->request;
+  const loom_target_emit_request_t* request = plan->request;
   loom_aie2p_xdna_tile_t* tiles = NULL;
   loom_aie2p_code_transport_t transport = {0};
   loom_aie2p_program_catalog_t* catalogs = NULL;
@@ -1187,12 +1183,9 @@ static iree_status_t loom_aie2p_configuration_place_workers(
             LOOM_XDNA_REGISTER_FIELD_MEMORY_TILE_DMA_CHANNEL_MM2S_START_QUEUE_START_BD_ID,
             binding.first_descriptor + j);
       }
-      const uint32_t queue_address =
-          (uint32_t)loom_xdna_register_field_address(
-              plan->family,
-              LOOM_XDNA_REGISTER_FIELD_MEMORY_TILE_DMA_CHANNEL_MM2S_START_QUEUE_START_BD_ID,
-              binding.memory, &binding.engine) &
-          ((UINT32_C(1) << plan->family->row_shift) - 1);
+      const uint32_t queue_address = loom_xdna_register_field_offset(
+          LOOM_XDNA_REGISTER_FIELD_MEMORY_TILE_DMA_CHANNEL_MM2S_START_QUEUE_START_BD_ID,
+          &binding.engine);
       bool compiled = false;
       IREE_RETURN_IF_ERROR(loom_aie2p_program_replacement_compile(
           request, plan->program_sources, load->source, &worker_set->clone,
@@ -1301,7 +1294,7 @@ static iree_status_t loom_aie2p_configuration_try_placement(
     bool provisional, loom_aie2p_catalog_rejection_t* out_rejection,
     bool* out_materialized) {
   *out_rejection = (loom_aie2p_catalog_rejection_t){0};
-  const loom_aie2p_xdna_artifact_request_t* request = plan->request;
+  const loom_target_emit_request_t* request = plan->request;
   const iree_arena_checkpoint_t checkpoint =
       iree_arena_checkpoint_save(request->scratch_arena);
   const iree_host_size_t count = plan->entry->tile_count;
@@ -1462,7 +1455,7 @@ iree_status_t loom_aie2p_configuration_plan_materialize(
     loom_aie2p_program_compiler_t* compiler,
     loom_aie2p_configuration_worker_set_t* worker_set, bool* out_materialized) {
   *out_materialized = false;
-  const loom_aie2p_xdna_artifact_request_t* request = plan->request;
+  const loom_target_emit_request_t* request = plan->request;
   if (plan->entry->tile_count && !worker_set->programs_by_symbol) {
     IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
         request->scratch_arena, request->module->symbols.count,

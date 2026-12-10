@@ -202,7 +202,7 @@ static iree_status_t loom_runtime_weight_resolve_root(
         root.required_byte_length > UINT64_MAX - origin) {
       return iree_make_status(
           IREE_STATUS_INVALID_ARGUMENT,
-          "shared parameter root offset %" PRIu64
+          "shared parameter root offset %" PRIdsz
           " cannot satisfy alignment %" PRIu64 " and length %" PRIu64,
           origin, root.minimum_alignment, root.required_byte_length);
     }

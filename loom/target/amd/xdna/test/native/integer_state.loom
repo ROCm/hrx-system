@@ -1,0 +1,57 @@
+// The first quotient crosses another r31 update. Wide arithmetic exposes
+// srCarry, which must be read before the next operation overwrites it.
+kernel.def @integer_state() {
+  %c1 = index.constant 1 : index
+  kernel.launch.config workgroups(%c1, %c1, %c1) workgroup_size(%c1, %c1, %c1) : index
+} launch(%input_arg: buffer, %output_arg: buffer) {
+  %input, %output = buffer.assume.alignment %input_arg, %output_arg {minimum_alignment = 64} : buffer, buffer
+  func.call @evaluate(%input, %output) : (buffer, buffer)
+  kernel.return
+}
+
+func.def inline @evaluate(%input: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %values = buffer.view %input[%origin] : buffer -> view<8x2xi32>
+  %results = buffer.view %output[%origin] : buffer -> view<8x8xi32>
+  %begin = index.constant 0 : index
+  %end = index.constant 8 : index
+  %step = index.constant 1 : index
+  %c1 = scalar.constant 1 : i32
+  scf.for %i = [%begin to %end step %step] {
+    %a = view.load %values[%i, 0] : view<8x2xi32> -> i32
+    %b = view.load %values[%i, 1] : view<8x2xi32> -> i32
+    %d = scalar.ori %b, %c1 : i32
+    %q, %r = scalar.divremui %a, %d : i32
+    %wide_a = scalar.extsi %a : i32 to i64
+    %wide_b = scalar.extsi %b : i32 to i64
+    %wide_sum, %carry = scalar.addcarryui %wide_a, %wide_b : i64
+    %wide_difference, %borrow = scalar.subborrowui %wide_a, %wide_b : i64
+    %sum = scalar.trunci %wide_sum : i64 to i32
+    %difference = scalar.trunci %wide_difference : i64 to i32
+    %other = scalar.ori %a, %c1 : i32
+    %next, %rest = scalar.divremui %sum, %other : i32
+    %c = scalar.extui %carry : i1 to i32
+    %s = scalar.extui %borrow : i1 to i32
+    view.store %q, %results[%i, 0] : i32, view<8x8xi32>
+    view.store %r, %results[%i, 1] : i32, view<8x8xi32>
+    view.store %sum, %results[%i, 2] : i32, view<8x8xi32>
+    view.store %c, %results[%i, 3] : i32, view<8x8xi32>
+    view.store %difference, %results[%i, 4] : i32, view<8x8xi32>
+    view.store %s, %results[%i, 5] : i32, view<8x8xi32>
+    view.store %next, %results[%i, 6] : i32, view<8x8xi32>
+    view.store %rest, %results[%i, 7] : i32, view<8x8xi32>
+  }
+  func.return
+}
+
+check.scenario @fixed_registers_with_live_results {
+  check.trial[3](%trial: index, %entropy: check.entropy) {
+    %seed = check.entropy.read %entropy[%trial] : check.entropy -> i64
+    %input = check.generate.random.uniform seed(%seed) range(-2147483648 to 2147483647) : tensor<16xi32>
+    %output = check.generate.fill value(-1) : tensor<64xi32>
+    check.compare<@integer_state, @evaluate>(%input, %output) : (tensor<16xi32>, tensor<64xi32>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<64xi32>
+    }
+  }
+  check.return
+}

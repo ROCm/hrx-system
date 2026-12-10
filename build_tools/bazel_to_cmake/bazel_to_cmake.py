@@ -114,7 +114,13 @@ def setup_environment():
     orig_dont_write_bytecode = sys.dont_write_bytecode
     sys.dont_write_bytecode = True  # Don't generate __pycache__ dir
     try:
-        for candidate_dir in reversed(candidate_config_dirs):
+        selected_root = None
+        selected_cfg = None
+        # The nearest declared root owns the tree. A checkout nested inside
+        # another one, such as a worktree, must not convert its host's sources.
+        # Without an explicit root marker the outermost config remains the
+        # compatibility fallback.
+        for candidate_dir in candidate_config_dirs:
             candidate_cfg_path = os.path.join(candidate_dir, REPO_CFG_FILE)
             spec = importlib.util.spec_from_file_location(
                 REPO_CFG_MODULE_NAME,
@@ -128,23 +134,12 @@ def setup_environment():
             candidate_cfg = importlib.util.module_from_spec(spec)
             sys.modules[REPO_CFG_MODULE_NAME] = candidate_cfg
             spec.loader.exec_module(candidate_cfg)
+            selected_root = candidate_dir
+            selected_cfg = candidate_cfg
             if getattr(candidate_cfg, "BAZEL_TO_CMAKE_REPO_ROOT", False):
-                repo_root = candidate_dir
-                repo_cfg = candidate_cfg
                 break
-        if repo_cfg is None:
-            repo_root = candidate_config_dirs[-1]
-            repo_cfg_path = os.path.join(repo_root, REPO_CFG_FILE)
-            spec = importlib.util.spec_from_file_location(
-                REPO_CFG_MODULE_NAME,
-                repo_cfg_path,
-            )
-            if not spec or not spec.loader:
-                print(f"INTERNAL ERROR: Could not evaluate {repo_cfg_path} as module")
-                sys.exit(1)
-            repo_cfg = importlib.util.module_from_spec(spec)
-            sys.modules[REPO_CFG_MODULE_NAME] = repo_cfg
-            spec.loader.exec_module(repo_cfg)
+        repo_root = selected_root
+        repo_cfg = selected_cfg
     finally:
         sys.dont_write_bytecode = orig_dont_write_bytecode
 

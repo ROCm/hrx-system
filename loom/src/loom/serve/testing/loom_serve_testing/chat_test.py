@@ -57,13 +57,15 @@ def endpoint(payload, status=200, *, after_body=None):
             thread.join()
 
 
-def event(delta=None, reason=None, *, model="reviewer", usage=None):
+def event(delta=None, reason=None, *, model="reviewer", usage=None, timings=None):
     result = {
         "model": model,
         "choices": [{"index": 0, "delta": delta or {}, "finish_reason": reason}],
     }
     if usage is not None:
         result["usage"] = usage
+    if timings is not None:
+        result["timings"] = timings
     return result
 
 
@@ -77,13 +79,28 @@ def stream(*events, done=True):
 class ChatTest(unittest.TestCase):
     def test_complete_text_and_route_are_copied_with_timestamps(self):
         usage = {"prompt_tokens": 17, "completion_tokens": 4, "total_tokens": 21}
+        timings = {
+            "cache_n": 3,
+            "prompt_n": 14,
+            "prompt_ms": 7.5,
+            "prompt_per_second": 1866.66667,
+            "predicted_n": 4,
+            "predicted_ms": 2.5,
+            "predicted_per_second": 1200,
+            "queue_ms": 0.25,
+        }
         messages = [{"role": "user", "content": "Read this code."}]
         payload = stream(
             event({"role": "assistant"}),
             event({"content": "héllo\n"}),
             event({"content": "world"}),
             event(reason="stop"),
-            {"model": "reviewer", "choices": [], "usage": usage},
+            {
+                "model": "reviewer",
+                "choices": [],
+                "usage": usage,
+                "timings": timings,
+            },
         )
         with endpoint(payload) as (address, requests):
             result = request(
@@ -93,6 +110,7 @@ class ChatTest(unittest.TestCase):
         self.assertEqual(result["tool_calls"], [])
         self.assertEqual(result["finish_reason"], "stop")
         self.assertEqual(result["usage"], usage)
+        self.assertEqual(result["timings"], timings)
         self.assertEqual(len(result["output_chunk_ms"]), 2)
         self.assertLessEqual(result["first_text_ms"], result["request_ms"])
         self.assertEqual(
@@ -284,6 +302,17 @@ class ChatTest(unittest.TestCase):
             (
                 stream(event({"content": "partial"}, "stop")),
                 "Incomplete successful SSE",
+            ),
+            (
+                stream(
+                    event(
+                        {"content": "partial"},
+                        "stop",
+                        usage=usage,
+                        timings=[],
+                    )
+                ),
+                "timings must be an object",
             ),
             (
                 stream(event({"content": "partial"}, usage=usage)),

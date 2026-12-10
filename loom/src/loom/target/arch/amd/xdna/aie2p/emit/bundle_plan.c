@@ -607,7 +607,8 @@ static iree_status_t loom_aie2p_bundle_plan_append_single_slot(
   const loom_aie2p_slot_t physical_slot =
       builder->slots[slot_start].encoded_slot.slot;
   const loom_aie2p_bundle_format_id_t format =
-      loom_aie2p_encoding_find_bundle_format_for_slots(&physical_slot, 1);
+      loom_aie2p_encoding_extend_bundle_format(
+          LOOM_AIE2P_BUNDLE_FORMAT_ID_INVALID, physical_slot);
   loom_aie2p_bundle_plan_instruction_group(builder, slot_start, 1);
   loom_aie2p_bundle_plan_complete_instruction_group(builder, 1);
   const uint32_t issue_cycle = loom_aie2p_bundle_plan_find_earliest_issue_cycle(
@@ -760,8 +761,9 @@ static iree_status_t loom_aie2p_bundle_plan_flush_pending(
         format = pending->format;
       }
     }
+    pending->slot_count = 0;
+    pending->format = LOOM_AIE2P_BUNDLE_FORMAT_ID_INVALID;
     if (retained_slot_count == 0) {
-      pending->slot_count = 0;
       IREE_RETURN_IF_ERROR(loom_aie2p_bundle_plan_advance(builder, cycle + 1));
       continue;
     }
@@ -775,7 +777,6 @@ static iree_status_t loom_aie2p_bundle_plan_flush_pending(
     IREE_RETURN_IF_ERROR(loom_aie2p_bundle_plan_append_bundle(
         builder, pending->logical_issue_cycle, slot_start, retained_slot_count,
         format, cycle));
-    pending->slot_count = 0;
   }
   return loom_aie2p_bundle_plan_advance(builder, end_cycle);
 }
@@ -806,16 +807,8 @@ static iree_status_t loom_aie2p_bundle_plan_admit_instruction(
     IREE_RETURN_IF_ERROR(loom_aie2p_bundle_plan_flush_pending(
         builder, cycle > lookback ? cycle - lookback : 0));
     pending = &builder->pending.bundles[cycle % builder->pending.capacity];
-    loom_aie2p_slot_t slots[LOOM_AIE2P_ENCODING_MAX_BUNDLE_SLOT_COUNT];
-    format = LOOM_AIE2P_BUNDLE_FORMAT_ID_INVALID;
-    if (pending->slot_count < LOOM_AIE2P_ENCODING_MAX_BUNDLE_SLOT_COUNT) {
-      for (uint8_t i = 0; i < pending->slot_count; ++i) {
-        slots[i] = pending->slots[i].encoded_slot.slot;
-      }
-      slots[pending->slot_count] = slot.encoded_slot.slot;
-      format = loom_aie2p_encoding_find_bundle_format_for_slots(
-          slots, pending->slot_count + 1);
-    }
+    format = loom_aie2p_encoding_extend_bundle_format(pending->format,
+                                                      slot.encoded_slot.slot);
     if (format == LOOM_AIE2P_BUNDLE_FORMAT_ID_INVALID) {
       cycle = loom_aie2p_bundle_plan_find_earliest_issue_cycle(builder, 1,
                                                                cycle + 1);
@@ -876,7 +869,6 @@ static iree_status_t loom_aie2p_bundle_plan_try_place_control(
       .scheduled_packet_index = slot_packet_index,
       .flags = LOOM_AIE2P_PLANNED_SLOT_FLAG_STRUCTURAL_CONTROL,
   };
-  loom_aie2p_slot_t physical_slots[LOOM_AIE2P_ENCODING_MAX_BUNDLE_SLOT_COUNT];
   const iree_host_size_t candidate_slot_start =
       candidate_bundle != NULL ? candidate_bundle->slot_start
                                : builder->slot_count;
@@ -886,18 +878,13 @@ static iree_status_t loom_aie2p_bundle_plan_try_place_control(
                        LOOM_AIE2P_PLANNED_SLOT_FLAG_SYNTHETIC_NOP);
   const iree_host_size_t retained_slot_count =
       inserts_bundle || replaces_nop ? 0 : candidate_bundle->slot_count;
-  if (retained_slot_count == LOOM_AIE2P_ENCODING_MAX_BUNDLE_SLOT_COUNT) {
-    return iree_ok_status();
-  }
-  for (iree_host_size_t i = 0; i < retained_slot_count; ++i) {
-    physical_slots[i] =
-        builder->slots[candidate_slot_start + i].encoded_slot.slot;
-  }
-  physical_slots[retained_slot_count] = control_slot.encoded_slot.slot;
   const iree_host_size_t candidate_slot_count = retained_slot_count + 1;
+  const loom_aie2p_bundle_format_id_t retained_format =
+      retained_slot_count ? candidate_bundle->format
+                          : LOOM_AIE2P_BUNDLE_FORMAT_ID_INVALID;
   const loom_aie2p_bundle_format_id_t format =
-      loom_aie2p_encoding_find_bundle_format_for_slots(physical_slots,
-                                                       candidate_slot_count);
+      loom_aie2p_encoding_extend_bundle_format(retained_format,
+                                               control_slot.encoded_slot.slot);
   if (format == LOOM_AIE2P_BUNDLE_FORMAT_ID_INVALID) {
     return iree_ok_status();
   }

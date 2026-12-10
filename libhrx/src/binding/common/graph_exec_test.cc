@@ -26,6 +26,7 @@
 #include "iree/testing/status_matchers.h"
 #include "libhrx/src/libhrx/buffer.h"
 #include "libhrx/src/libhrx/device.h"
+#include "libhrx/src/libhrx/executable.h"
 #include "libhrx/src/libhrx/mem_pool_backing.h"
 
 namespace {
@@ -73,8 +74,17 @@ void DestroyAtomicPreflightExecutable(iree_hal_executable_t* executable) {
 
 const iree_hal_executable_vtable_t kAtomicPreflightExecutableVtable = {
     .destroy = DestroyAtomicPreflightExecutable,
-    .function_count = nullptr,
-    .function_info = nullptr,
+    .function_count = [](iree_hal_executable_t*) -> iree_host_size_t {
+      return 1;
+    },
+    .function_info =
+        [](iree_hal_executable_t*, iree_hal_executable_function_t,
+           iree_hal_executable_function_info_t* out_info) {
+          *out_info = {
+              .maximum_workgroup_invocations = 1,
+          };
+          return iree_ok_status();
+        },
     .function_parameters = nullptr,
     .lookup_function_by_name = nullptr,
     .try_lookup_global_by_name = nullptr,
@@ -1732,21 +1742,7 @@ TEST_F(GraphExecTest,
   iree_hal_queue_t* original_queue = nullptr;
   bool wrapper_installed = false;
 
-  void* module_storage = nullptr;
-  IREE_ASSERT_OK(iree_allocator_malloc(iree_allocator_system(), sizeof(*module),
-                                       &module_storage));
-  module = static_cast<iree_hal_streaming_module_t*>(module_storage);
-  memset(module, 0, sizeof(*module));
-  iree_atomic_ref_count_init(&module->ref_count);
-  iree_slim_mutex_initialize(&module->global_mutex);
-  module->host_allocator = iree_allocator_system();
-  iree_hal_executable_initialize(iree_hal_queue_family(stream_->queue),
-                                 &kAtomicPreflightExecutableVtable,
-                                 &test_executable.base);
-  // The module owns the executable's initial reference, just as a loaded
-  // module does. Its final release below tears both down.
-  module->executable = &test_executable.base;
-
+  iree_hal_streaming_loaded_executable_t loaded_executable = {};
   ScopeExit release_handles([&] {
     if (wrapper_installed) {
       iree_hal_queue_retain(original_queue);
@@ -1760,14 +1756,22 @@ TEST_F(GraphExecTest,
     iree_hal_streaming_graph_release(original_parent_graph);
     iree_hal_streaming_graph_release(original_child_graph);
     iree_hal_streaming_module_release(module);
+    hrx_executable_release(loaded_executable.executable);
   });
 
-  iree_hal_streaming_symbol_t symbol = {
-      .module = module,
-      .type = IREE_HAL_STREAMING_SYMBOL_TYPE_FUNCTION,
-      .executable = module->executable,
-      .export_ordinal = 0,
-  };
+  iree_hal_executable_initialize(iree_hal_queue_family(stream_->queue),
+                                 &kAtomicPreflightExecutableVtable,
+                                 &test_executable.base);
+  IREE_ASSERT_OK(hrx_executable_create_from_hal(
+      context_->device_entry->hrx_device, &test_executable.base,
+      &loaded_executable.executable));
+  IREE_ASSERT_OK(HRX_CALL(hrx_executable_export_count(
+      loaded_executable.executable, &loaded_executable.export_count)));
+  IREE_ASSERT_OK(iree_hal_streaming_module_create_from_loaded_executables(
+      context_, /*retain_context=*/false, 1, &loaded_executable,
+      iree_allocator_system(), &module));
+  ASSERT_EQ(1u, module->symbol_count);
+  iree_hal_streaming_symbol_t* symbol = &module->symbols[0];
 
   const iree_hal_streaming_dispatch_params_t original_dispatch = {
       .grid_dim = {1, 1, 1},
@@ -1788,7 +1792,7 @@ TEST_F(GraphExecTest,
   iree_hal_streaming_graph_node_t* original_kernel_node = nullptr;
   IREE_ASSERT_OK(iree_hal_streaming_graph_add_kernel_node(
       original_child_graph, /*dependencies=*/nullptr, /*dependency_count=*/0,
-      &symbol, &original_dispatch, &original_kernel_node));
+      symbol, &original_dispatch, &original_kernel_node));
   IREE_ASSERT_OK(iree_hal_streaming_graph_create(
       context_, IREE_HAL_STREAMING_GRAPH_FLAG_NONE, iree_allocator_system(),
       &original_parent_graph));
@@ -1807,7 +1811,7 @@ TEST_F(GraphExecTest,
   iree_hal_streaming_graph_node_t* updated_kernel_node = nullptr;
   IREE_ASSERT_OK(iree_hal_streaming_graph_add_kernel_node(
       updated_child_graph, /*dependencies=*/nullptr, /*dependency_count=*/0,
-      &symbol, &updated_dispatch, &updated_kernel_node));
+      symbol, &updated_dispatch, &updated_kernel_node));
   IREE_ASSERT_OK(iree_hal_streaming_graph_create(
       context_, IREE_HAL_STREAMING_GRAPH_FLAG_NONE, iree_allocator_system(),
       &updated_parent_graph));

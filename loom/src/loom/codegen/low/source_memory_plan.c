@@ -1227,12 +1227,6 @@ bool loom_low_source_memory_operation_kind_from_access(
 static loom_type_t loom_low_source_memory_access_payload_vector_type(
     const loom_module_t* module, const loom_op_t* source_op,
     loom_memory_access_t access) {
-  if (loom_vector_memory_op_footprint_kind(module, source_op) ==
-      LOOM_VECTOR_MEMORY_FOOTPRINT_FRAGMENT) {
-    // The source address is the logical origin. The target's fragment layout
-    // supplies each lane's physical footprint, not the payload vector shape.
-    return loom_type_none();
-  }
   const loom_value_id_t value_id = loom_memory_access_value(access);
   if (value_id != LOOM_VALUE_ID_INVALID && value_id < module->values.count) {
     const loom_type_t value_type = loom_module_value_type(module, value_id);
@@ -1257,7 +1251,7 @@ static bool loom_low_source_memory_access_plan_from_components(
     loom_low_source_memory_operation_kind_t operation_kind,
     loom_value_id_t view_value_id, loom_value_slice_t dynamic_indices,
     loom_attribute_t static_indices, loom_type_t view_type,
-    loom_type_t vector_type, bool whole_view,
+    loom_type_t vector_type, const loom_op_t* fragment_op, bool whole_view,
     loom_vector_memory_cache_policy_t cache_policy,
     loom_low_source_memory_axis_byte_stride_t* axis_byte_strides,
     loom_low_source_memory_access_plan_t* out_plan,
@@ -1296,8 +1290,6 @@ static bool loom_low_source_memory_access_plan_from_components(
           LOOM_LOW_SOURCE_MEMORY_ACCESS_REJECTION_LAYOUT;
       return false;
   }
-  out_plan->address_layout =
-      loom_low_source_memory_classify_address_layout(&vector_access);
   out_plan->view_rank = vector_access.view_rank;
   out_plan->axis_byte_strides = axis_byte_strides;
   if (axis_byte_strides != NULL) {
@@ -1306,6 +1298,11 @@ static bool loom_low_source_memory_access_plan_from_components(
           fact_table, &vector_access, axis, &axis_byte_strides[axis]);
     }
   }
+  out_plan->address_layout =
+      fragment_op
+          ? loom_low_source_memory_classify_fragment_layout(
+                fact_table, fragment_op, &vector_access, axis_byte_strides)
+          : loom_low_source_memory_classify_address_layout(&vector_access);
   if (operation_kind == LOOM_LOW_SOURCE_MEMORY_OPERATION_VIEW_CARRIER) {
     // A view carrier represents its byte-addressed origin, independently of
     // the semantic element type. Canonical byte geometry keeps target rows
@@ -1695,28 +1692,6 @@ static bool loom_low_source_memory_access_plan_from_components(
   return true;
 }
 
-static bool loom_low_source_memory_access_plan_build_indexed_impl(
-    const loom_view_region_table_t* view_regions,
-    loom_low_source_memory_operation_kind_t operation_kind,
-    loom_value_id_t view_value_id, loom_value_slice_t dynamic_indices,
-    loom_attribute_t static_indices, loom_type_t vector_type,
-    loom_vector_memory_cache_policy_t cache_policy,
-    loom_low_source_memory_axis_byte_stride_t* axis_byte_strides,
-    loom_low_source_memory_access_plan_t* out_plan,
-    loom_low_source_memory_access_diagnostic_t* out_diagnostic) {
-  const loom_module_t* module = view_regions->expression_context->module;
-  if (view_value_id >= module->values.count) {
-    out_diagnostic->rejection_bits |=
-        LOOM_LOW_SOURCE_MEMORY_ACCESS_REJECTION_VIEW_SOURCE;
-    return false;
-  }
-  const loom_type_t view_type = loom_module_value_type(module, view_value_id);
-  return loom_low_source_memory_access_plan_from_components(
-      view_regions, operation_kind, view_value_id, dynamic_indices,
-      static_indices, view_type, vector_type, /*whole_view=*/false,
-      cache_policy, axis_byte_strides, out_plan, out_diagnostic);
-}
-
 static bool loom_low_source_memory_access_plan_build_byte_offset_impl(
     const loom_view_region_table_t* view_regions,
     loom_low_source_memory_operation_kind_t operation_kind,
@@ -1934,13 +1909,21 @@ bool loom_low_source_memory_access_plan_build(
     return built;
   }
 
+  // A fragment addresses one origin. Its logical shape determines the
+  // footprint and the target distributes that footprint across payload lanes.
+  const bool is_fragment =
+      loom_vector_memory_op_footprint_kind(module, source_op) ==
+      LOOM_VECTOR_MEMORY_FOOTPRINT_FRAGMENT;
   const loom_type_t vector_type =
-      loom_low_source_memory_access_payload_vector_type(module, source_op,
-                                                        access);
-  const bool built = loom_low_source_memory_access_plan_build_indexed_impl(
+      is_fragment ? loom_type_none()
+                  : loom_low_source_memory_access_payload_vector_type(
+                        module, source_op, access);
+  const bool built = loom_low_source_memory_access_plan_from_components(
       view_regions, operation_kind, view_value_id,
       loom_memory_access_dynamic_indices(access),
-      loom_memory_access_static_indices(access), vector_type, cache_policy,
+      loom_memory_access_static_indices(access),
+      loom_module_value_type(module, view_value_id), vector_type,
+      is_fragment ? source_op : NULL, /*whole_view=*/false, cache_policy,
       axis_byte_strides, out_plan, out_diagnostic);
   if (built) {
     loom_low_source_memory_access_retain_semantics(view_regions, access,
@@ -1964,10 +1947,17 @@ bool loom_low_source_memory_access_plan_build_indexed(
     loom_low_source_memory_access_diagnostic_t* out_diagnostic) {
   *out_plan = (loom_low_source_memory_access_plan_t){0};
   *out_diagnostic = (loom_low_source_memory_access_diagnostic_t){0};
-  return loom_low_source_memory_access_plan_build_indexed_impl(
+  const loom_module_t* module = view_regions->expression_context->module;
+  if (view_value_id >= module->values.count) {
+    out_diagnostic->rejection_bits |=
+        LOOM_LOW_SOURCE_MEMORY_ACCESS_REJECTION_VIEW_SOURCE;
+    return false;
+  }
+  return loom_low_source_memory_access_plan_from_components(
       view_regions, operation_kind, view_value_id, dynamic_indices,
-      static_indices, vector_type, cache_policy, axis_byte_strides, out_plan,
-      out_diagnostic);
+      static_indices, loom_module_value_type(module, view_value_id),
+      vector_type, /*fragment_op=*/NULL, /*whole_view=*/false, cache_policy,
+      axis_byte_strides, out_plan, out_diagnostic);
 }
 
 bool loom_low_source_memory_access_plan_build_view_origin(
@@ -1996,7 +1986,8 @@ bool loom_low_source_memory_access_plan_build_view_origin(
   return loom_low_source_memory_access_plan_from_components(
       view_regions, LOOM_LOW_SOURCE_MEMORY_OPERATION_VIEW_CARRIER,
       view_value_id, (loom_value_slice_t){0}, static_indices, view_type,
-      loom_type_none(), /*whole_view=*/false, cache_policy,
+      loom_type_none(), /*fragment_op=*/NULL, /*whole_view=*/false,
+      cache_policy,
       /*axis_byte_strides=*/NULL, out_plan, out_diagnostic);
 }
 
@@ -2032,8 +2023,9 @@ bool loom_low_source_memory_access_plan_build_view(
 
   return loom_low_source_memory_access_plan_from_components(
       view_regions, operation_kind, access_view_id, dynamic_indices,
-      static_indices, result_view_type, vector_type, /*whole_view=*/true,
-      cache_policy, /*axis_byte_strides=*/NULL, out_plan, out_diagnostic);
+      static_indices, result_view_type, vector_type, /*fragment_op=*/NULL,
+      /*whole_view=*/true, cache_policy, /*axis_byte_strides=*/NULL, out_plan,
+      out_diagnostic);
 }
 
 loom_low_source_memory_rejection_reason_t

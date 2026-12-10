@@ -69,6 +69,8 @@ struct amdf_xdna_umd_kernel_queue_t {
   } action = WaitAction::kComplete;
   // Native execution result consumed after completion proves retirement.
   amdf_status_t completion_status = AMDF_STATUS_OK;
+  // Point for which the native dependency cannot prove end of ownership.
+  uint64_t uncertain_submission = 0;
   // Number of explicit native wait/poll calls.
   std::atomic<size_t> wait_count{0};
   // Native rejection selected before publication.
@@ -497,6 +499,28 @@ TEST_F(XdnaKernelQueueTest, ZeroTimeoutRefreshesNativeProgress) {
   EXPECT_EQ(amdf_kernel_queue_wait(queue, submission, 0, 0), AMDF_STATUS_OK);
   EXPECT_EQ(context.native.queue.wait_count.load(), 1u);
   EXPECT_EQ(Query().retired_submission, submission);
+}
+
+TEST_F(XdnaKernelQueueTest, LossOfOwnershipProofStopsRetirementAndTeardown) {
+  ASSERT_EQ(CreateQueue(3), AMDF_STATUS_OK);
+  uint64_t points[3] = {};
+  for (auto& point : points) {
+    ASSERT_EQ(SubmitCommand(&point), AMDF_STATUS_OK);
+  }
+  auto& native = context.native.queue;
+  native.available_progress = native.submitted;
+  native.uncertain_submission = points[1];
+  const auto status = Refresh();
+  EXPECT_EQ(status.state, AMDF_QUEUE_STATE_DEVICE_LOST);
+  EXPECT_EQ(status.retired_submission, points[0]);
+  EXPECT_NE(status.terminal_status, AMDF_STATUS_OK);
+  EXPECT_EQ(amdf_kernel_queue_wait(queue, points[2], 0, 0),
+            status.terminal_status);
+  EXPECT_EQ(amdf_kernel_queue_destroy(queue),
+            amdf_make_api_status(AMDF_STATUS_CODE_BUSY));
+  EXPECT_EQ(Query().retired_submission, points[0]);
+  // Release the simulated native borrow for fixture teardown.
+  native.uncertain_submission = 0;
 }
 
 TEST_F(XdnaKernelQueueTest, RefreshChecksAvailablePrefixWithoutWaiting) {
@@ -1056,6 +1080,10 @@ amdf_memory_scope_t* amdf_xdna_context_get_memory_scope(
     amdf_xdna_context_t* context) {
   return &reinterpret_cast<Context*>(context)->memory_scope;
 }
+uint32_t amdf_xdna_umd_kernel_queue_capacity(const amdf_xdna_umd_context_t*,
+                                             uint32_t requested) {
+  return requested;
+}
 amdf_status_t amdf_xdna_umd_kernel_queue_create(
     amdf_xdna_umd_context_t* context, uint32_t capacity,
     amdf_xdna_instruction_features_t required_features,
@@ -1135,10 +1163,14 @@ amdf_status_t amdf_xdna_umd_kernel_queue_refresh_progress(
   }
   return AMDF_STATUS_OK;
 }
-void amdf_xdna_umd_kernel_queue_retire_command(
+bool amdf_xdna_umd_kernel_queue_retire_command(
     amdf_xdna_umd_kernel_queue_t* queue, uint32_t slot) {
   EXPECT_NE(queue->slots[slot].native_submission, 0u);
   EXPECT_LE(queue->slots[slot].native_submission, queue->progress.load());
+  if (queue->slots[slot].native_submission == queue->uncertain_submission) {
+    queue->terminal_status = amdf_make_status(AMDF_STATUS_DOMAIN_FIRMWARE, 6);
+    return false;
+  }
   std::unique_lock<std::mutex> lock(queue->mutex);
   if (queue->phase == amdf_xdna_umd_kernel_queue_t::Phase::kPauseRequested) {
     queue->phase = amdf_xdna_umd_kernel_queue_t::Phase::kPaused;
@@ -1153,6 +1185,7 @@ void amdf_xdna_umd_kernel_queue_retire_command(
   queue->slots[slot].native_submission = 0;
   ++queue->slots[slot].retirement_count;
   queue->retired_packets += queue->slots[slot].packet_count;
+  return true;
 }
 amdf_status_t amdf_xdna_umd_kernel_queue_query_terminal_status(
     const amdf_xdna_umd_kernel_queue_t* queue) {
