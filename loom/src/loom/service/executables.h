@@ -15,6 +15,7 @@
 #include "loom/runtime/program/preparation.h"
 #include "loom/runtime/program/stage_table.h"
 #include "loom/service/execution_reconfiguration.h"
+#include "loom/service/specialization.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -123,11 +124,16 @@ void loom_service_executables_set_observer(
 // Resolves request declarations and binds the captured table before parameter
 // admission. A miss submits compilation without waiting; completion schedules
 // another owner turn. Cancellation skips unstarted work but joins accepted
-// producers. Terminal failure retains the invocation until release. New banks
-// reserve their final storage and prepare source plans; checkpoint payload I/O
-// and execution admission remain separate.
+// producers. A failed captured choice leaves the shared executable owner
+// reusable and returns its diagnostic in out_result. Shared cache/parameter
+// retirement failure returns through the function result. Either failure
+// retains the invocation until release. New banks reserve their final storage
+// and prepare source plans; checkpoint payload I/O and execution admission
+// remain separate.
 iree_status_t loom_service_executables_advance(
-    loom_service_executables_t* executables, bool cancel, bool* out_complete);
+    loom_service_executables_t* executables,
+    loom_service_specialization_flags_t flags,
+    loom_service_specialization_result_t* out_result);
 
 // Resolved arena-relative byte offsets in capture-ordinal order, encoded as
 // little-endian u64 values. Borrowed after successful advance until invocation
