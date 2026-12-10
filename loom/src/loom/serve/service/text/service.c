@@ -1269,8 +1269,9 @@ void loom_serve_text_service_free(loom_serve_text_service_t* service,
   iree_allocator_free(service->host_allocator, service->held.values);
   loom_serve_text_checkpoint_registry_deinitialize(&service->checkpoints);
   loom_serve_text_eviction_deinitialize(&service->eviction);
-  loom_serve_text_parked_list_deinitialize(&service->parked,
-                                           &service->telemetry);
+  loom_serve_text_parked_list_deinitialize(
+      &service->parked, &service->telemetry,
+      !loom_serve_text_shard_is_ringed(&service->shard));
   loom_serve_text_session_cache_deinitialize(&service->cache);
   loom_serve_text_prefix_cache_deinitialize(&service->prefixes);
   loom_serve_text_epoch_deinitialize(&service->epoch);

@@ -29,14 +29,16 @@ static void loom_serve_text_parked_unlink(loom_serve_text_parked_list_t* list,
 }
 
 void loom_serve_text_parked_list_deinitialize(
-    loom_serve_text_parked_list_t* list,
-    loom_serve_text_telemetry_t* telemetry) {
+    loom_serve_text_parked_list_t* list, loom_serve_text_telemetry_t* telemetry,
+    bool persist) {
   while (list->first) {
     loom_serve_text_parked_t* parked = list->first;
     loom_serve_text_parked_unlink(list, parked);
     loom_serve_text_telemetry_session_end(telemetry, &parked->lifetime);
     loom_serve_text_chat_completion_deinitialize(&parked->endpoint.completion);
-    iree_status_ignore(loom_runtime_snapshot_persist(parked->state.snapshot));
+    if (persist) {
+      iree_status_ignore(loom_runtime_snapshot_persist(parked->state.snapshot));
+    }
     loom_runtime_snapshot_release(parked->state.snapshot);
     iree_allocator_free(list->host_allocator, parked);
   }
