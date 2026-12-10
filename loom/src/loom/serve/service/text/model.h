@@ -660,7 +660,20 @@ iree_host_size_t loom_serve_text_model_span_capacity(
 // destruction; it never waits or releases pins from this call. Weights,
 // commands and VM state are reused. Elastic backing grows only when activating
 // new row/page ranges; ordinary resident text work allocates no physical
-// memory. A media epoch uses one exact transient workspace root.
+// memory. A media epoch uses one exact transient workspace root. try_submit
+// reports accepted-work capacity arbitration explicitly: ACQUIRED owns the
+// invocation described above, while CAPACITY and DEFERRED submit no work and
+// acquire no model or row ownership. Reusable planning payloads may be
+// overwritten and are safe to replace on retry. The ordinary submit entry maps
+// both refusals to a terminal capacity error for callers without a scheduler.
+iree_status_t loom_serve_text_model_try_submit_epoch(
+    loom_serve_text_model_t* model, iree_host_size_t span_count,
+    const loom_serve_text_span_t* spans, const uint32_t* output_limits,
+    const loom_serve_text_continuation_t* continuation,
+    loom_runtime_residency_admission_t* out_admission,
+    loom_serve_text_capture_t** out_capture,
+    loom_runtime_execution_frontier_t* out_frontier);
+
 iree_status_t loom_serve_text_model_submit_epoch(
     loom_serve_text_model_t* model, iree_host_size_t span_count,
     const loom_serve_text_span_t* spans, const uint32_t* output_limits,
@@ -675,6 +688,15 @@ iree_status_t loom_serve_text_model_submit_epoch(
 // fails before mutation so the caller can enter its controlled path directly.
 // Continuations inherit the first span's record and do not run after a stop is
 // selected.
+iree_status_t loom_serve_text_model_try_submit_epoch_with_verification_stops(
+    loom_serve_text_model_t* model, iree_host_size_t span_count,
+    const loom_serve_text_span_t* spans, const uint32_t* output_limits,
+    const loom_serve_text_verification_stops_t* verification_stops,
+    const loom_serve_text_continuation_t* continuation,
+    loom_runtime_residency_admission_t* out_admission,
+    loom_serve_text_capture_t** out_capture,
+    loom_runtime_execution_frontier_t* out_frontier);
+
 iree_status_t loom_serve_text_model_submit_epoch_with_verification_stops(
     loom_serve_text_model_t* model, iree_host_size_t span_count,
     const loom_serve_text_span_t* spans, const uint32_t* output_limits,
@@ -830,8 +852,16 @@ iree_host_size_t loom_serve_text_row_suspended_bytes(
 // The owner excludes model mutation and prediction queries until completion.
 // Position and metrics remain at their last completed boundary. Failure
 // retains accepted ownership for outer model destruction, never worker waits.
+// try_submit reports capacity arbitration explicitly and changes no row
+// submission facts on refusal. The ordinary submit entry maps either refusal
+// to a terminal capacity error.
 // The selected token is not consumed into KV/recurrent state. A later prefill
 // may discard that prediction; decode consumes it.
+iree_status_t loom_serve_text_row_try_submit_prefill(
+    loom_serve_text_row_t* row, iree_host_size_t count,
+    const int32_t* token_ids, loom_runtime_residency_admission_t* out_admission,
+    loom_runtime_execution_frontier_t* out_frontier);
+
 iree_status_t loom_serve_text_row_submit_prefill(
     loom_serve_text_row_t* row, iree_host_size_t count,
     const int32_t* token_ids, loom_runtime_execution_frontier_t* out_frontier);
@@ -840,6 +870,11 @@ iree_status_t loom_serve_text_row_submit_prefill(
 // same ownership contract as submit_prefill. The caller has consumed successful
 // completion and chosen to continue; EOS policy belongs to it. Dense storage
 // uses the source's isolated decode command, not a one-token prefill.
+iree_status_t loom_serve_text_row_try_submit_decode(
+    loom_serve_text_row_t* row,
+    loom_runtime_residency_admission_t* out_admission,
+    loom_runtime_execution_frontier_t* out_frontier);
+
 iree_status_t loom_serve_text_row_submit_decode(
     loom_serve_text_row_t* row,
     loom_runtime_execution_frontier_t* out_frontier);

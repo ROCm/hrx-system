@@ -151,6 +151,7 @@ loom_cc_library(
         "//loom/src/loom/runtime/telemetry:sample",
         "//loom/src/loom/runtime/telemetry:stream",
         "//loom/src/loom/runtime/testing:application",
+        "//loom/src/loom/runtime/testing:native_allocator",
         "//loom/src/loom/runtime/testing:stalled_stderr",
         "//loom/src/loom/serve/server:model_registration",
         "//loom/src/loom/serve/server:registry",

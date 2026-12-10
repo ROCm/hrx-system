@@ -238,7 +238,7 @@ TEST_P(WeightsTest, OneWorkerActivatesAndConsumesThroughAsyncTimelineWait) {
   }
   iree_hal_semaphore_release(activation.gate);
   IREE_ASSERT_OK(status);
-  ASSERT_TRUE(activation.admitted);
+  ASSERT_EQ(activation.admission, LOOM_RUNTIME_RESIDENCY_ADMISSION_ACQUIRED);
   for (int32_t i = 0; i < 8; ++i) {
     EXPECT_EQ(output_[i], 70 + 3 * i);
   }
@@ -980,18 +980,18 @@ TEST_P(WeightsTest, CheckpointGroupsAdmitAtomicallyAndRetentionPinsNest) {
   check_activity(0, 0);
   IREE_ASSERT_OK(loom_runtime_residency_acquire(residencies_[0]));
   ASSERT_NO_FATAL_FAILURE(RunPinned(0, 90));
-  bool admitted = false;
+  loom_runtime_residency_admission_t admission;
   IREE_ASSERT_OK(
-      loom_runtime_residency_try_acquire(residencies_[1], &admitted));
+      loom_runtime_residency_try_acquire(residencies_[1], &admission));
   if (!GetParam()) {
-    ASSERT_TRUE(admitted);
+    ASSERT_EQ(admission, LOOM_RUNTIME_RESIDENCY_ADMISSION_ACQUIRED);
     check_activity(2, 0);
     ASSERT_NO_FATAL_FAILURE(Run(1, 290));
     loom_runtime_residency_release(residencies_[1]);
     loom_runtime_residency_release(residencies_[0]);
     return;
   }
-  EXPECT_FALSE(admitted);
+  EXPECT_NE(admission, LOOM_RUNTIME_RESIDENCY_ADMISSION_ACQUIRED);
   check_activity(0, 0);
   EXPECT_EQ(loom_runtime_weights_statistics(plans_[1]).peak_bytes, 0u);
   EXPECT_EQ(loom_runtime_weights_statistics(plans_[2]).peak_bytes, 0u);
@@ -1524,10 +1524,10 @@ TEST_P(WeightsTest, MutableGrowthReclaimsIdleParametersWithoutDiscardingState) {
   IREE_ASSERT_OK(
       loom_runtime_execution_transfer(execution_, 1, &fill, &completion));
   IREE_ASSERT_OK(loom_runtime_execution_wait(execution_, completion));
-  bool admitted = true;
+  loom_runtime_residency_admission_t admission;
   IREE_ASSERT_OK(
-      loom_runtime_residency_try_acquire(residencies_[0], &admitted));
-  EXPECT_FALSE(admitted);
+      loom_runtime_residency_try_acquire(residencies_[0], &admission));
+  EXPECT_NE(admission, LOOM_RUNTIME_RESIDENCY_ADMISSION_ACQUIRED);
   IREE_ASSERT_OK(loom_runtime_residency_cache_trim(ResidencyCache(), 0));
   EXPECT_EQ(state_statistics_.committed_bytes, 2 * kSlabBytes);
   const iree_hal_transfer_region_t download_region = {
