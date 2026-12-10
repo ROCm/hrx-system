@@ -311,6 +311,7 @@ loom_cc_test(
 loom_check_test_suite(
     name = "lower_test",
     srcs = [
+        "floating.loom-test",
         "matrix.loom-test",
         "transport.loom-test",
     ],

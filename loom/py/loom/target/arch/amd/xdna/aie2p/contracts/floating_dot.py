@@ -8,10 +8,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from typing import Literal
 
 from loom.dialect.vector import defs as vector
+from loom.target.arch.amd.xdna.aie.floating_dot import constant, dot_terms, register_op
 from loom.target.arch.amd.xdna.aie2p.contracts.data_path import (
     BF16_CONVERSION_ROUNDING,
     vector_data_path_control,
@@ -25,14 +25,10 @@ from loom.target.arch.amd.xdna.aie2p.core_descriptors import (
 )
 from loom.target.contracts import (
     ContractEmit,
-    DescriptorEmitForm,
-    DescriptorResultType,
     DescriptorRule,
-    EmitDescriptorOp,
     EmitRegisterCopy,
     EmitRegisterSlice,
     Guard,
-    ResultTypeBinding,
     SourceNode,
     TypePattern,
     ValueRef,
@@ -58,43 +54,12 @@ _BF16_ELEMENTWISE_MULTIPLY_CONTROL = vector_data_path_control(
 )
 
 # AIE2P T16_32x2_lo/hi select the even and odd BF16 lanes from a 512-bit
-# source. Two ordered VMACs over those streams implement vector.dot2f's two
-# sequential fused accumulations without weakening its native grouped contract.
+# source. The two ordered products contribute to the same F32 lanes.
 _BF16_DOT2_DEINTERLEAVE_CONTROLS = (2, 3)
 
 
 def _descriptor(key: str) -> Descriptor:
     return descriptor_by_key(AIE2P_CORE_DESCRIPTOR_SET, key)
-
-
-def _op_emit(
-    descriptor: Descriptor,
-    *,
-    operands: Mapping[str, ValueRef] | None = None,
-    results: Mapping[str, ValueRef] | None = None,
-    result_types: Mapping[str, ResultTypeBinding] | None = None,
-) -> EmitDescriptorOp:
-    return EmitDescriptorOp(
-        descriptor=descriptor,
-        operands={} if operands is None else operands,
-        results={} if results is None else results,
-        result_types=result_types,
-        form=DescriptorEmitForm.OP,
-    )
-
-
-def _constant_emit(
-    descriptor: Descriptor,
-    result: ValueRef,
-    value: int,
-) -> EmitDescriptorOp:
-    return EmitDescriptorOp(
-        descriptor=descriptor,
-        results={"dst": result},
-        result_types={"dst": DescriptorResultType()},
-        immediates={"i": value},
-        form=DescriptorEmitForm.CONST,
-    )
 
 
 def _convert_f16_to_bf16(
@@ -182,42 +147,6 @@ def _vector_dot2f_bf16_rule(
         "amd.xdna.aie2p.move.accumulator512.to.vector512"
     )
 
-    emits: list[ContractEmit] = []
-    input_values = {
-        operand_name: ValueRef.operand(operand_name) for operand_name in ("lhs", "rhs")
-    }
-    for lane_group, control in zip(
-        ("even", "odd"), _BF16_DOT2_DEINTERLEAVE_CONTROLS, strict=True
-    ):
-        control_value = ValueRef.temporary(f"{lane_group}_control")
-        emits.append(_constant_emit(config_constant, control_value, control))
-        emits.extend(
-            _op_emit(
-                shuffle,
-                operands={
-                    "s1": input_values[operand_name],
-                    "s2": input_values[operand_name],
-                    "mod": control_value,
-                },
-                results={"dst": ValueRef.temporary(f"{operand_name}_{lane_group}")},
-                result_types={"dst": DescriptorResultType()},
-            )
-            for operand_name in (
-                ("lhs",) if rhs_form == "interleaved" else ("lhs", "rhs")
-            )
-        )
-
-    # An interleave supplies the low sixteen even/odd lanes directly. Only
-    # those accumulator lanes belong to the source result; carrier padding
-    # does not participate in the returned dot product.
-    rhs_values = {
-        lane_group: (
-            ValueRef.operand(lane_group, source_node="interleave")
-            if rhs_form == "interleaved"
-            else ValueRef.temporary(f"rhs_{lane_group}")
-        )
-        for lane_group in ("even", "odd")
-    }
     accumulator = ValueRef.temporary(
         "zero_accumulator" if initial_accumulator == "zero" else "initial_accumulator"
     )
@@ -235,62 +164,46 @@ def _vector_dot2f_bf16_rule(
             "aie2p.ebmll" if result_in_accumulator else "aie2p.vec256",
         ),
     )
+    setup: list[ContractEmit] = []
     if initial_accumulator == "zero":
         # Exact floating facts distinguish positive zero from negative zero.
         guards += (Guard.value_float_equals("acc", 0.0),)
-        emits.append(
-            _op_emit(
-                clear,
-                results={"dst": accumulator},
-                result_types={"dst": DescriptorResultType()},
-            )
-        )
+        setup.append(register_op(clear, accumulator))
     elif accumulator_in_accumulator:
         accumulator = ValueRef.operand("acc")
     else:
-        emits.append(
-            _op_emit(
-                move_to_accumulator,
-                operands={"src": ValueRef.operand("acc")},
-                results={"dst": accumulator},
-                result_types={"dst": DescriptorResultType()},
-            )
+        setup.append(
+            register_op(move_to_accumulator, accumulator, ValueRef.operand("acc"))
         )
-    emits.extend(
-        (
-            _constant_emit(
-                config_constant,
-                ValueRef.temporary("accumulate_control"),
-                _BF16_ELEMENTWISE_MULTIPLY_CONTROL,
-            ),
-            _op_emit(
-                first_accumulate,
-                operands={
-                    "acc1": accumulator,
-                    "s1": ValueRef.temporary("lhs_even"),
-                    "s2": rhs_values["even"],
-                    "acc": ValueRef.temporary("accumulate_control"),
-                },
-                results={"dst": ValueRef.temporary("even_accumulator")},
-                result_types={"dst": DescriptorResultType()},
-            ),
-            _op_emit(
-                accumulate,
-                operands={
-                    "acc1": ValueRef.temporary("even_accumulator"),
-                    "s1": ValueRef.temporary("lhs_odd"),
-                    "s2": rhs_values["odd"],
-                    "acc": ValueRef.temporary("accumulate_control"),
-                },
-                results={"dst": ValueRef.temporary("result_accumulator")},
-                result_types={"dst": DescriptorResultType()},
-            ),
-        )
+
+    mode = ValueRef.temporary("accumulate_control")
+    result = ValueRef.temporary("result_accumulator")
+    lhs, rhs = ValueRef.operand("lhs"), ValueRef.operand("rhs")
+    even, odd = dot_terms(
+        config_constant,
+        shuffle,
+        _BF16_DOT2_DEINTERLEAVE_CONTROLS,
+        (first_accumulate, accumulate),
+        mode,
+        accumulator,
+        result,
+        lhs=(lhs, lhs),
+        rhs=None if rhs_form == "interleaved" else (rhs, rhs),
     )
+    emits: list[ContractEmit] = [
+        even.selector,
+        *even.gathers,
+        odd.selector,
+        *odd.gathers,
+        *setup,
+        constant(config_constant, mode, _BF16_ELEMENTWISE_MULTIPLY_CONTROL),
+        even.product,
+        odd.product,
+    ]
     result_accumulator_unit = ValueRef.temporary("result_accumulator_unit")
     emits.append(
         EmitRegisterSlice(
-            source=ValueRef.temporary("result_accumulator"),
+            source=result,
             result=result_accumulator_unit,
             unit_count=1,
         )
@@ -304,10 +217,10 @@ def _vector_dot2f_bf16_rule(
         )
     else:
         emits.append(
-            _op_emit(
+            register_op(
                 move_from_accumulator,
-                operands={"src": result_accumulator_unit},
-                results={"dst": ValueRef.result("result")},
+                ValueRef.result("result"),
+                result_accumulator_unit,
             )
         )
     return DescriptorRule(
@@ -365,82 +278,36 @@ def _vector_dot2f_f16_rule() -> DescriptorRule:
             source,
             operand_name,
         )
-    emits: list[ContractEmit] = [*program.emits]
-
-    lane_controls: dict[str, ValueRef] = {}
-    for lane_group, control in zip(
-        ("even", "odd"), _BF16_DOT2_DEINTERLEAVE_CONTROLS, strict=True
-    ):
-        control_value = ValueRef.temporary(f"f16_dot_{lane_group}_control")
-        emits.append(_constant_emit(config_constant, control_value, control))
-        lane_controls[lane_group] = control_value
-
-    accumulator = ValueRef.temporary("f16_dot_initial_accumulator")
-    emits.append(
-        _op_emit(
-            move_to_accumulator,
-            operands={"src": ValueRef.operand("acc")},
-            results={"dst": accumulator},
-            result_types={"dst": DescriptorResultType()},
-        )
+    accumulator = ValueRef.temporary("initial_accumulator")
+    mode = ValueRef.temporary("accumulate_control")
+    result = ValueRef.temporary("result_accumulator")
+    even, odd = dot_terms(
+        config_constant,
+        shuffle,
+        _BF16_DOT2_DEINTERLEAVE_CONTROLS,
+        (first_accumulate, accumulate),
+        mode,
+        accumulator,
+        result,
+        lhs=(converted["lhs"], converted["lhs"]),
+        rhs=(converted["rhs"], converted["rhs"]),
     )
-    accumulate_control = ValueRef.temporary("f16_dot_accumulate_control")
-    emits.append(
-        _constant_emit(
-            config_constant,
-            accumulate_control,
-            _BF16_ELEMENTWISE_MULTIPLY_CONTROL,
-        )
-    )
-
-    for lane_index, lane_group in enumerate(("even", "odd")):
-        grouped_operands: dict[str, ValueRef] = {}
-        for operand_name in ("lhs", "rhs"):
-            grouped = ValueRef.temporary(f"f16_dot_{operand_name}_{lane_group}")
-            emits.append(
-                _op_emit(
-                    shuffle,
-                    operands={
-                        "s1": converted[operand_name],
-                        "s2": converted[operand_name],
-                        "mod": lane_controls[lane_group],
-                    },
-                    results={"dst": grouped},
-                    result_types={"dst": DescriptorResultType()},
-                )
-            )
-            grouped_operands[operand_name] = grouped
-        next_accumulator = ValueRef.temporary(f"f16_dot_accumulator_{lane_group}")
-        emits.append(
-            _op_emit(
-                first_accumulate if lane_index == 0 else accumulate,
-                operands={
-                    "acc1": accumulator,
-                    "s1": grouped_operands["lhs"],
-                    "s2": grouped_operands["rhs"],
-                    "acc": accumulate_control,
-                },
-                results={"dst": next_accumulator},
-                result_types={"dst": DescriptorResultType()},
-            )
-        )
-        accumulator = next_accumulator
-
-    result_accumulator_unit = ValueRef.temporary("f16_dot_result_accumulator_unit")
-    emits.extend(
-        (
-            EmitRegisterSlice(
-                source=accumulator,
-                result=result_accumulator_unit,
-                unit_count=1,
-            ),
-            _op_emit(
-                move_from_accumulator,
-                operands={"src": result_accumulator_unit},
-                results={"dst": ValueRef.result("result")},
-            ),
-        )
-    )
+    # The conversion already occupies several vector registers. Gather each
+    # term immediately before its multiply so the earlier streams can retire.
+    unit = ValueRef.temporary("result_accumulator_unit")
+    emits: list[ContractEmit] = [
+        *program.emits,
+        even.selector,
+        odd.selector,
+        register_op(move_to_accumulator, accumulator, ValueRef.operand("acc")),
+        constant(config_constant, mode, _BF16_ELEMENTWISE_MULTIPLY_CONTROL),
+        *even.gathers,
+        even.product,
+        *odd.gathers,
+        odd.product,
+        EmitRegisterSlice(source=result, result=unit, unit_count=1),
+        register_op(move_from_accumulator, ValueRef.result("result"), unit),
+    ]
     return DescriptorRule(
         source_op=vector.vector_dot2f,
         descriptor=accumulate,

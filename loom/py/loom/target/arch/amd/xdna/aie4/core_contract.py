@@ -10,6 +10,7 @@ from dataclasses import replace
 
 from loom.dialect.vector import ALL_VECTOR_OPS
 from loom.dialect.vector import defs as vector
+from loom.target.arch.amd.xdna.aie.floating_dot import constant, dot_terms
 from loom.target.arch.amd.xdna.aie.memory import (
     access_guards,
     indexed_memory,
@@ -28,6 +29,8 @@ from loom.target.contracts import (
     ContractFragment,
     DescriptorMatrixRule,
     DescriptorRule,
+    EmitRegisterSlice,
+    Guard,
     SourceMemoryAddressLayout,
     SourceMemoryOperation,
     ValueAliasRule,
@@ -145,6 +148,66 @@ def _transfers(operation: SourceMemoryOperation, register_offset: bool):
         )
 
 
+def _dot2f(element: str, *, wide: bool, zero: bool) -> DescriptorRule:
+    # T16_32x2_lo/hi gather the even and odd halfwords of two X registers.
+    # A single X supplies both ports when only the low 16 sums are live.
+    slices = []
+
+    def chunks(field: str) -> tuple[ValueRef, ValueRef]:
+        source = ValueRef.operand(field)
+        if not wide:
+            return source, source
+        low, high = (
+            ValueRef.temporary(f"{field}_low"),
+            ValueRef.temporary(f"{field}_high"),
+        )
+        for offset, half in enumerate((low, high)):
+            slices.append(
+                EmitRegisterSlice(source, half, unit_offset=offset, unit_count=1)
+            )
+        return low, high
+
+    move = _descriptor("mov.rv8")
+    accumulate = _descriptor("vmac.f")
+    control = ValueRef.temporary("accumulate_control")
+    # Signed X and Y, floating accumulator, 16x16 products. Bits 5 and 6
+    # independently select BF16 over FP16 for the two factors.
+    formats = (3 << 5) if element == "bf16" else 0
+    mode = (3 << 8) | formats | (1 << 3) | (1 << 1)
+    even, odd = dot_terms(
+        move,
+        _descriptor("vshuffle.x"),
+        (26, 27),
+        (_descriptor("vmul.f") if zero else accumulate, accumulate),
+        control,
+        None if zero else ValueRef.operand("acc"),
+        ValueRef.result("result"),
+        lhs=chunks("lhs"),
+        rhs=chunks("rhs"),
+    )
+    inputs = Vector(
+        element,
+        minimum_static_elements=34 if wide else 2,
+        maximum_static_elements=64 if wide else 32,
+    )
+    return DescriptorRule(
+        source_op=vector.vector_dot2f,
+        descriptor=accumulate,
+        guards=(Guard.value_type("lhs", inputs),)
+        + ((Guard.value_float_equals("acc", 0.0),) if zero else ()),
+        emit=(
+            *slices,
+            even.selector,
+            *even.gathers,
+            odd.selector,
+            *odd.gathers,
+            constant(move, control, mode),
+            even.product,
+            odd.product,
+        ),
+    )
+
+
 AIE4_CORE_CONTRACT_FRAGMENT = ContractFragment(
     name="amd.xdna.aie4.core",
     descriptor_set=AIE4_CORE_DESCRIPTOR_SET,
@@ -156,6 +219,12 @@ AIE4_CORE_CONTRACT_FRAGMENT = ContractFragment(
             result=ValueRef.result("result"),
         ),
         DescriptorMatrixRule(source_op=vector.vector_mma, source="vector_mma"),
+        *(
+            _dot2f(element, wide=wide, zero=zero)
+            for element in ("bf16", "f16")
+            for wide in (False, True)
+            for zero in (True, False)
+        ),
         *(
             rule
             # Prefer immediates whenever all parts of a transfer fit.

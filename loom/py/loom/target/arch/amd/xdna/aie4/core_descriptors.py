@@ -194,6 +194,21 @@ _OPERATIONS = (
     *_transfers(register_offset=False),
     *_transfers(register_offset=True),
     Operation(
+        "vshuffle.x",
+        "VSHUFFLE_vec_shuffle_x",
+        (Register("dst", "x"),),
+        (Register("s1", "x"), Register("s2", "x"), Register("mod", "rv8")),
+    ),
+    *(
+        Operation(
+            f"{name}.f",
+            f"{name.upper()}_f_{name}_f16_X_X_Y",
+            (Register("dst", "y"),),
+            (*seed, Register("srcx", "x"), Register("srcy", "x"), Register("c", "rv8")),
+        )
+        for name, seed in (("vmul", ()), ("vmac", (Register("srca", "y"),)))
+    ),
+    Operation(
         "broadcast.za",
         "VMOV_8x8_mv_exp_x2iz",
         (Register("za", "za"),),
