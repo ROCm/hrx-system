@@ -43,7 +43,7 @@ class LogsTest : public ::testing::Test {
   loom_runtime_telemetry_stream_t* stream_ = nullptr;
   // Owner-only cumulative state, deliberately independent of event history.
   loom_service_telemetry_counters_t counters_ = {};
-  // Consumer-owned copied HTTP bytes.
+  // Consumer-owned copied response body.
   iree_string_builder_t output_;
   // Current stream incarnation in the HTTP cursor representation.
   std::string prefix_;
@@ -143,15 +143,11 @@ TEST_F(LogsTest, SsePreservesJsonRecordsAndOpaqueResumeBoundary) {
   uint64_t position = 0;
   IREE_ASSERT_OK(loom_serve_http_logs_resume(stream_, IREE_SV(""), &position));
   IREE_ASSERT_OK(loom_serve_http_logs_format(
-      stream_, nullptr, IREE_SV("fixture"),
-      LOOM_SERVE_HTTP_LOGS_FLAG_SSE | LOOM_SERVE_HTTP_LOGS_FLAG_HEADERS,
+      stream_, nullptr, IREE_SV("fixture"), LOOM_SERVE_HTTP_LOGS_FLAG_SSE,
       &position, &output_));
   EXPECT_EQ(position, 64u);
   const auto first = Output();
-  EXPECT_EQ(
-      first.find("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n"), 0u);
-  EXPECT_NE(first.find("\r\n\r\nevent: telemetry\ndata: {\"event\":\"stream\""),
-            std::string::npos);
+  EXPECT_EQ(first.find("event: telemetry\ndata: {\"event\":\"stream\""), 0u);
   EXPECT_NE(first.find("data: {\"event\":\"request_begin\",\"sequence\":63,"),
             std::string::npos);
   EXPECT_EQ(first.find("\"sequence\":64,"), std::string::npos);

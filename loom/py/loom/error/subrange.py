@@ -437,6 +437,73 @@ ERR_SUBRANGE_026 = ErrorDef(
     fix_hint="Prove the access remains within the root or increase the allocation",
 )
 
+# ERR_SUBRANGE_027: Vector memory launch-argument upper bound is not proven.
+ERR_SUBRANGE_027 = ErrorDef(
+    domain=ErrorDomain.SUBRANGE,
+    code=27,
+    severity=Severity.ERROR,
+    summary="Vector memory upper bound from a kernel launch argument is not proven.",
+    message=(
+        "{op_name} footprint upper bound is not proven on view axis "
+        "{view_axis} (vector axis {vector_axis}); view_bound {view_bound} for "
+        "view {view} derives from kernel launch argument {launch_argument} "
+        "(device argument index {launch_argument_index}); its runtime value "
+        "does not prove origin {origin} + vector_extent {vector_extent} <= "
+        "view_bound"
+    ),
+    params=(
+        ErrorParam("op_name", ParamKind.STRING),
+        ErrorParam("view_axis", ParamKind.I64),
+        ErrorParam("vector_axis", ParamKind.I64),
+        ErrorParam("view", ParamKind.STRING),
+        ErrorParam("origin", ParamKind.STRING),
+        ErrorParam("vector_extent", ParamKind.STRING),
+        ErrorParam("view_bound", ParamKind.STRING),
+        ErrorParam("launch_argument", ParamKind.STRING),
+        ErrorParam("launch_argument_index", ParamKind.U32),
+        ErrorParam("constraint_key", ParamKind.STRING),
+    ),
+    fix_hint=(
+        "If this bound is fixed for the artifact variant, declare it with "
+        "config.decl, bind it exactly, and read it with config.get (or use a "
+        "literal in a target-specific kernel); otherwise guard or "
+        "index.assume the runtime relation proving {constraint_key}"
+    ),
+)
+
+# ERR_SUBRANGE_028: Scalar memory launch-argument upper bound is not proven.
+ERR_SUBRANGE_028 = ErrorDef(
+    domain=ErrorDomain.SUBRANGE,
+    code=28,
+    severity=Severity.ERROR,
+    summary=(
+        "Scalar view memory upper bound from a kernel launch argument is not proven."
+    ),
+    message=(
+        "{op_name} scalar footprint upper bound is not proven on view axis "
+        "{view_axis}; view_bound {view_bound} for view {view} derives from "
+        "kernel launch argument {launch_argument} (device argument index "
+        "{launch_argument_index}); its runtime value does not prove origin "
+        "{origin} + 1 <= view_bound"
+    ),
+    params=(
+        ErrorParam("op_name", ParamKind.STRING),
+        ErrorParam("view_axis", ParamKind.I64),
+        ErrorParam("view", ParamKind.STRING),
+        ErrorParam("origin", ParamKind.STRING),
+        ErrorParam("view_bound", ParamKind.STRING),
+        ErrorParam("launch_argument", ParamKind.STRING),
+        ErrorParam("launch_argument_index", ParamKind.U32),
+        ErrorParam("constraint_key", ParamKind.STRING),
+    ),
+    fix_hint=(
+        "If this bound is fixed for the artifact variant, declare it with "
+        "config.decl, bind it exactly, and read it with config.get (or use a "
+        "literal in a target-specific kernel); otherwise guard or "
+        "index.assume the runtime relation proving {constraint_key}"
+    ),
+)
+
 ALL_SUBRANGE_ERRORS: tuple[ErrorDef, ...] = (
     ERR_SUBRANGE_001,
     ERR_SUBRANGE_002,
@@ -462,4 +529,6 @@ ALL_SUBRANGE_ERRORS: tuple[ErrorDef, ...] = (
     ERR_SUBRANGE_024,
     ERR_SUBRANGE_025,
     ERR_SUBRANGE_026,
+    ERR_SUBRANGE_027,
+    ERR_SUBRANGE_028,
 )

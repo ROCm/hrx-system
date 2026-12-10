@@ -284,12 +284,11 @@ class SpeechReadinessTest : public ::testing::Test {
             },
     };
     wrapped.runtime.vtable = &vtable;
-    wrapped.accept = [](void* self, loom_serve_http_connection_t* connection,
-                        const loom_serve_http_request_t* request,
-                        loom_runtime_service_flags_t flags) {
+    wrapped.http.self = this;
+    wrapped.http.accept = [](void* self, loom_serve_http_claim_t* connection,
+                             loom_runtime_service_flags_t flags) {
       auto* test = static_cast<SpeechReadinessTest*>(self);
-      return test->actual_.accept(test->actual_.runtime.self, connection,
-                                  request, flags);
+      test->actual_.http.accept(test->actual_.http.self, connection, flags);
     };
     wrapped.snapshot = [](void* self) {
       auto* test = static_cast<SpeechReadinessTest*>(self);
@@ -518,7 +517,7 @@ class SpeechReadinessTest : public ::testing::Test {
 
   static void CheckPcm(const std::string& response, size_t frames, int sign = 1,
                        bool complete = true) {
-    ASSERT_EQ(response.find("HTTP/1.1 200"), 0u);
+    ASSERT_EQ(response.find("HTTP/1.1 200"), 0u) << response;
     SpeechHttpResponse parsed;
     IREE_ASSERT_OK(ParseSpeechHttpResponse(response, !complete, &parsed));
     EXPECT_NE(parsed.headers.find("\r\nTransfer-Encoding: chunked"),
@@ -624,14 +623,13 @@ class SpeechOutputFailureTest : public SpeechReadinessTest,
 TEST_P(SpeechOutputFailureTest, RetiredFailurePreservesPeersAndRetirement) {
   ASSERT_NO_FATAL_FAILURE(Initialize(3, 4, 1, 4, 4, false));
   std::array<loom_serve::testing::HttpClient, 4> clients;
-  std::array<loom_serve_http_connection_t*, 4> connections = {};
+  std::array<loom_serve_http_claim_t*, 4> connections = {};
   for (size_t i = 0; i < clients.size(); ++i) {
     IREE_ASSERT_OK(Send(&clients[i], 4 + i));
     const loom_serve_http_request_t* request = nullptr;
     IREE_ASSERT_OK(
         http_.TakeRequest(clients[i].get(), &connections[i], &request));
-    IREE_ASSERT_OK(
-        actual_.accept(actual_.runtime.self, connections[i], request, 0));
+    actual_.http.accept(actual_.http.self, connections[i], 0);
   }
   ASSERT_NO_FATAL_FAILURE(
       AdvanceUntil([&] { return held_.load(std::memory_order_acquire); }));
@@ -651,8 +649,8 @@ TEST_P(SpeechOutputFailureTest, RetiredFailurePreservesPeersAndRetirement) {
   iree_notification_await(
       loom_serve_http_server_notification(server_),
       [](void* self) {
-        return loom_serve_http_connection_failed(
-            static_cast<loom_serve_http_connection_t*>(self));
+        return !loom_serve_http_claim_is_open(
+            static_cast<loom_serve_http_claim_t*>(self));
       },
       connections[1], iree_infinite_timeout());
   bool progress = false;
@@ -717,10 +715,10 @@ TEST_F(SpeechReadinessTest,
   admission_ = LOOM_RUNTIME_RESIDENCY_ADMISSION_DEFERRED;
   loom_serve::testing::HttpClient client;
   IREE_ASSERT_OK(Send(&client));
-  loom_serve_http_connection_t* connection = nullptr;
+  loom_serve_http_claim_t* connection = nullptr;
   const loom_serve_http_request_t* request = nullptr;
   IREE_ASSERT_OK(http_.TakeRequest(client.get(), &connection, &request));
-  IREE_ASSERT_OK(actual_.accept(actual_.runtime.self, connection, request, 0));
+  actual_.http.accept(actual_.http.self, connection, 0);
 
   // Deferred admission retains preparation without accepting any activation
   // or waiting on a frontier. A retry waits for the capacity owner's wake.
@@ -930,10 +928,10 @@ TEST_F(SpeechReadinessTest, NativeGeometryIsIndependentOfHttpPcm) {
   }
   loom_serve::testing::HttpClient client;
   IREE_ASSERT_OK(Send(&client));
-  loom_serve_http_connection_t* connection = nullptr;
+  loom_serve_http_claim_t* connection = nullptr;
   const loom_serve_http_request_t* request = nullptr;
   IREE_ASSERT_OK(http_.TakeRequest(client.get(), &connection, &request));
-  IREE_ASSERT_OK(actual_.accept(actual_.runtime.self, connection, request, 0));
+  actual_.http.accept(actual_.http.self, connection, 0);
   std::string response;
   IREE_ASSERT_OK(http_.Read(client.release(), false, &response));
   EXPECT_EQ(response.find("HTTP/1.1 400"), 0u);
@@ -1050,14 +1048,13 @@ TEST_F(SpeechReadinessTest, TerminalMetricsWaitAfterSourceRelease) {
 TEST_F(SpeechReadinessTest, CancelledBatchMemberRetiresWithOriginalCohort) {
   ASSERT_NO_FATAL_FAILURE(Initialize(3, 16, 1, 4, 4, false));
   std::array<loom_serve::testing::HttpClient, 4> clients;
-  std::array<loom_serve_http_connection_t*, 4> connections = {};
+  std::array<loom_serve_http_claim_t*, 4> connections = {};
   for (size_t i = 0; i < clients.size(); ++i) {
     IREE_ASSERT_OK(Send(&clients[i], 16 + i, i % 2 ? "negative" : "positive"));
     const loom_serve_http_request_t* request = nullptr;
     IREE_ASSERT_OK(
         http_.TakeRequest(clients[i].get(), &connections[i], &request));
-    IREE_ASSERT_OK(
-        actual_.accept(actual_.runtime.self, connections[i], request, 0));
+    actual_.http.accept(actual_.http.self, connections[i], 0);
   }
   ASSERT_NO_FATAL_FAILURE(
       AdvanceUntil([&] { return held_.load(std::memory_order_acquire); }));
@@ -1071,8 +1068,8 @@ TEST_F(SpeechReadinessTest, CancelledBatchMemberRetiresWithOriginalCohort) {
   iree_notification_await(
       loom_serve_http_server_notification(server_),
       [](void* self) {
-        return loom_serve_http_connection_failed(
-            static_cast<loom_serve_http_connection_t*>(self));
+        return !loom_serve_http_claim_is_open(
+            static_cast<loom_serve_http_claim_t*>(self));
       },
       connections[1], iree_infinite_timeout());
   bool progress = false;

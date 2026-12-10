@@ -15,15 +15,15 @@ extern "C" {
 #endif
 
 // Parses the checkpoint route, method, body, and identifiers without accessing
-// a model. The validated output borrows the connection's immutable request.
+// a model. The validated output borrows the claim's immutable request.
 iree_status_t loom_serve_text_checkpoint_http_parse(
     const loom_serve_http_request_t* request,
     loom_serve_text_checkpoint_request_t* out_request);
 
-// Takes a connection claim without allocating. The service owns its validated
+// Takes a request claim without allocating. The service owns its validated
 // request views and this consumer until terminal delivery or abort.
 loom_serve_text_checkpoint_consumer_t loom_serve_text_checkpoint_http_consumer(
-    loom_serve_http_connection_t* connection);
+    loom_serve_http_claim_t* claim);
 
 #ifdef __cplusplus
 }  // extern "C"

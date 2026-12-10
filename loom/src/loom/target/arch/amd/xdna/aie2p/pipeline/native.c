@@ -956,12 +956,11 @@ iree_status_t loom_aie2p_pipeline_realize(loom_pass_t* pass,
   const loom_aie2p_target_facts_t* target = loom_aie2p_target_facts_cast(
       loom_target_function_version_target_facts(pass->function_version));
   loom_aie2p_native_context_t context = {.pass = pass, .target = target};
-  if (!target || !target->device_profile) {
+  if (!target || !target->deployment) {
     return loom_aie2p_native_reject(&context, function.op,
                                     IREE_SV("an exact deployment profile"));
   }
-  context.family =
-      loom_xdna_device_profile_array_family(target->device_profile);
+  context.family = loom_aie2p_deployment_array(target->deployment);
   IREE_RETURN_IF_ERROR(loom_aie2p_native_inventory(&context));
   IREE_RETURN_IF_ERROR(
       loom_aie2p_worker_builder_initialize(module, pass->arena, &context.code));

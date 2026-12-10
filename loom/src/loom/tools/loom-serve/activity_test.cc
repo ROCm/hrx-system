@@ -25,8 +25,8 @@
 #include "loom/serve/server/configuration.h"
 #include "loom/serve/server/model_registration.h"
 #include "loom/serve/server/registry.h"
+#include "loom/serve/service/recognition/http.h"
 #include "loom/serve/service/recognition/stream.h"
-#include "loom/serve/service/recognition/transcription.h"
 #include "loom/tools/loom-serve/options.h"
 
 IREE_FLAG(string, model, "", "Activity model document.");
@@ -390,7 +390,8 @@ class NativeActivityTest : public ::testing::Test {
     }
     iree_string_builder_t output;
     iree_string_builder_initialize(allocator_, &output);
-    auto status = loom_serve_transcription_format(document, true, &output);
+    auto status = loom_serve_transcription_format(
+        document, LOOM_SERVE_TRANSCRIPTION_RESPONSE_FORMAT_TEXT, &output);
     if (iree_status_is_ok(status)) {
       text->assign(iree_string_builder_buffer(&output),
                    iree_string_builder_size(&output));

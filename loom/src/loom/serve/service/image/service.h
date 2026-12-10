@@ -8,6 +8,7 @@
 #define LOOM_SERVE_SERVICE_IMAGE_SERVICE_H_
 
 #include "loom/runtime/host/host.h"
+#include "loom/serve/service/image/consumer.h"
 #include "loom/serve/service/image/generator.h"
 #include "loom/serve/service/service.h"
 
@@ -16,8 +17,8 @@ extern "C" {
 #endif
 
 typedef struct loom_serve_image_service_options_t {
-  // Borrowed deployment route name, outliving the service. Source identity
-  // remains owned by the generator independently of this HTTP selector.
+  // Borrowed deployment name, outliving the service. Source identity remains
+  // owned by the generator independently of semantic request selection.
   iree_string_view_t name;
   // Default output pixel width for requests omitting size.
   uint32_t width;
@@ -47,19 +48,33 @@ iree_status_t loom_serve_image_service_allocate(
     loom_runtime_telemetry_stream_t* stream, iree_allocator_t host_allocator,
     loom_serve_image_service_t** out_service);
 
-// Borrows callbacks for the common HTTP owner. Prepared requests wait for
-// shared admission without retaining device pins; waiting alone is not activity
-// that can release shared capacity. Successful model readiness releases pins
-// before CPU encoding, whose borrowed output remains exclusive until
-// retirement. POST /v1/images/generations returns one base64 PNG selected by
-// its model field. Compatible prepared requests share one command cohort.
-// Peer reset removes queued work but preserves captured slots until retirement;
-// only loss of all peers stops submissions after the active part retires.
-// One PNG encoder borrows each surviving RGB range in turn. Slow readers own
-// copied response bytes, never model output or workspace. Bounded observation
-// records omit prompts and never wait on log sinks.
+// Borrows the transport-neutral runtime and native capabilities. Prepared
+// requests wait for shared admission without retaining device pins; compatible
+// requests share one command cohort. One PNG encoder borrows each surviving
+// RGBA range in turn, and delivery never retains model output or workspace.
 loom_serve_service_t loom_serve_image_service_interface(
     loom_serve_image_service_t* service);
+
+// Copies stable model/default parameters needed to decode owned request input.
+loom_serve_image_request_options_t loom_serve_image_service_request_options(
+    const loom_serve_image_service_t* service);
+
+// Bounded semantic admission on the serialized owner. Acceptance moves both
+// initialized values and clears them. Pressure leaves both untouched and
+// succeeds with out_accepted false. Failure also preserves caller ownership.
+iree_status_t loom_serve_image_service_try_accept(
+    loom_serve_image_service_t* service, loom_serve_image_request_t* request,
+    iree_time_t arrival_time, loom_serve_image_consumer_t* consumer,
+    bool* out_accepted);
+
+// Delivers and records a frontend rejection that did not transfer either
+// owning value to the service. Consumes consumer and leaves it empty. Delivery
+// failures remain request-local and are recorded before this returns.
+void loom_serve_image_service_decline(loom_serve_image_service_t* service,
+                                      iree_time_t arrival_time,
+                                      loom_serve_image_consumer_t* consumer,
+                                      loom_serve_image_result_t result,
+                                      const iree_status_t request_status);
 
 // Relinquishes host requests after CPU/device callbacks and timer receipts
 // retire. Failed readiness leaves device ownership for outer model destruction;
