@@ -124,13 +124,29 @@ static void loom_serve_text_report_shard_faults(
     return;
   }
   bool faulted = false;
+  bool latched = false;
   for (iree_host_size_t i = 0; i < faults.count; ++i) {
     faulted |= faults.sticky[i] || faults.step[i];
+    latched |= faults.sticky[i] != 0;
   }
   if (faulted) {
     loom_serve_text_telemetry_shard_fault(&service->telemetry,
                                           session->lifetime.serial, &faults);
   }
+  if (!latched) {
+    return;
+  }
+  // A latched exchange fault stops every later await from waiting, so each
+  // step after it runs on poisoned partials until the process restarts.
+  status = iree_make_status(
+      IREE_STATUS_DATA_LOSS,
+      "the ring exchange latched a fault; this shard's output is invalid and "
+      "it stops serving");
+  loom_service_telemetry_diagnostic_capture(status,
+                                            &session->request.diagnostic);
+  service->stopping = true;
+  loom_serve_text_telemetry_fail(&service->telemetry, status);
+  iree_status_ignore(status);
 }
 
 static void loom_serve_text_request_finish(loom_serve_text_service_t* service,
