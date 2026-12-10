@@ -20,6 +20,10 @@
 bool loom_serve_text_preemption_is_parked(
     const loom_serve_text_session_t* session);
 
+// Whether the request was resumed on a ring and is not yet placed again.
+bool loom_serve_text_preemption_is_unplaced(
+    const loom_serve_text_session_t* session);
+
 // Whether the request holds K/V in device memory and will run again without a
 // resume: anything but suspended.
 bool loom_serve_text_preemption_is_active(

@@ -24,6 +24,14 @@ bool loom_serve_text_preemption_is_parked(
          phase == LOOM_SERVE_TEXT_SUSPENSION_RESUMING;
 }
 
+bool loom_serve_text_preemption_is_unplaced(
+    const loom_serve_text_session_t* session) {
+  const loom_serve_text_suspension_phase_t phase =
+      session->request.suspension.phase;
+  return phase == LOOM_SERVE_TEXT_SUSPENSION_UNPLACED ||
+         phase == LOOM_SERVE_TEXT_SUSPENSION_PLACING;
+}
+
 bool loom_serve_text_preemption_is_active(
     const loom_serve_text_session_t* session) {
   return session->request.consumer.self &&

@@ -619,11 +619,19 @@ static iree_status_t loom_serve_text_prepare_ready(
   // A suspended row is in no shard's packets, so it leaves at once.
   if (!consumer.vtable->is_open(consumer.self) &&
       (loom_serve_text_preemption_is_parked(session) ||
+       session->request.suspension.phase ==
+           LOOM_SERVE_TEXT_SUSPENSION_ABANDONED ||
        !loom_serve_text_ring_keeps_row(service, session))) {
     loom_serve_text_request_cancel(service, session);
     *out_progress = true;
     loom_serve_text_row_reset_retired(session->row);
     return iree_ok_status();
+  }
+  // An idle ring submits nothing, so a closed unplaced row cannot wait for the
+  // submission at which every shard drops it.
+  if (!consumer.vtable->is_open(consumer.self) &&
+      loom_serve_text_preemption_is_unplaced(session)) {
+    *out_progress = true;
   }
   const bool held =
       loom_serve_text_preemption_holds(service, session, out_progress);
@@ -770,8 +778,15 @@ static void loom_serve_text_withhold_unplaced(
     return;
   }
   uint64_t mine = 0;
+  uint64_t closed = 0;
   for (iree_host_size_t i = 0; i < service->row_count && i < 64; ++i) {
-    if (ready[i].token_count) {
+    const loom_serve_text_session_t* session = service->sessions[i];
+    if (session->request.consumer.self &&
+        loom_serve_text_preemption_is_unplaced(session) &&
+        !session->request.consumer.vtable->is_open(
+            session->request.consumer.self)) {
+      closed |= UINT64_C(1) << i;
+    } else if (ready[i].token_count) {
       mine |= UINT64_C(1) << i;
     }
   }
@@ -779,6 +794,11 @@ static void loom_serve_text_withhold_unplaced(
       service->shard.self, service->shard.index, mine);
   loom_serve_text_preemption_withhold(service, placed, ready);
   for (iree_host_size_t i = 0; i < service->row_count && i < 64; ++i) {
+    if ((closed & ~placed & (UINT64_C(1) << i)) &&
+        loom_serve_text_preemption_is_unplaced(service->sessions[i])) {
+      service->sessions[i]->request.suspension.phase =
+          LOOM_SERVE_TEXT_SUSPENSION_ABANDONED;
+    }
     if (!ready[i].token_count || (placed & (UINT64_C(1) << i))) {
       continue;
     }

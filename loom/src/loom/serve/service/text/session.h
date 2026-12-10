@@ -51,6 +51,9 @@ typedef enum loom_serve_text_suspension_phase_e {
   // unplaced and then placed again.
   LOOM_SERVE_TEXT_SUSPENSION_UNPLACED,
   LOOM_SERVE_TEXT_SUSPENSION_PLACING,
+  // Closed while unplaced, and shown unplaced after this shard stopped
+  // offering it, so no shard can place it again; it leaves at once.
+  LOOM_SERVE_TEXT_SUSPENSION_ABANDONED,
 } loom_serve_text_suspension_phase_t;
 
 // Logical identity and accounting owned by the serialized model service. This
