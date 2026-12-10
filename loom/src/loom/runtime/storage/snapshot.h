@@ -67,10 +67,10 @@ iree_status_t loom_runtime_snapshot_create_from_bytes(
     iree_allocator_t host_allocator, loom_runtime_snapshot_t** out_snapshot);
 
 // Releases caller ownership without waiting for queued captures or restores.
-// The host payload is freed after its final queue/caller reference. A tracked
-// snapshot leaves its store immediately, and its spill file is removed unless
-// it was persisted, even while queued restores still read the resident
-// payload. Accepts NULL.
+// The host payload is freed after its final queue/caller reference, and only
+// then is its RAM budget charge returned. A tracked snapshot leaves its store
+// immediately, and its spill file is removed unless it was persisted, even
+// while queued restores still read the resident payload. Accepts NULL.
 void loom_runtime_snapshot_release(loom_runtime_snapshot_t* snapshot);
 
 // Copies the owner's description of a snapshot that no store tracks yet. The
@@ -193,7 +193,8 @@ loom_runtime_snapshot_store_stats_t loom_runtime_snapshot_store_stats(
     loom_runtime_snapshot_store_t* store);
 
 // Wakes |observer| each time a prefetch read finishes, successfully or not,
-// and each time a disk write finishes, which returns budget a deferred capture
+// and each time a disk write finishes or a finished job drops the last
+// reference to a released snapshot, which returns budget a deferred capture
 // may be waiting for.
 // The callback runs on the store's thread under its lock. Replacing it joins
 // any callback in progress; an empty callback detaches.
@@ -246,9 +247,10 @@ void loom_runtime_snapshot_park(loom_runtime_snapshot_store_t* store,
 // Makes the payload resident, reading and verifying its file on the calling
 // thread if it was spilled; a write still in progress is abandoned instead.
 // A read the budget cannot hold first waits for queued writes to return
-// budget, and fails with RESOURCE_EXHAUSTED when none can. On
-// failure the snapshot stays spilled and the store is unchanged. A snapshot
-// loaded from disk becomes the newest park and may push older ones to disk.
+// budget, and fails with RESOURCE_EXHAUSTED when none can. On failure the
+// snapshot stays spilled, but older parks queued to disk to make room for the
+// read stay queued and are written. A snapshot loaded from disk becomes the
+// newest park and may push older ones to disk.
 // Restoring requires and performs this implicitly.
 iree_status_t loom_runtime_snapshot_load(loom_runtime_snapshot_t* snapshot);
 
