@@ -46,6 +46,15 @@ static inline int64_t loom_low_lower_rule_source_memory_static_byte_offset(
               : 0);
 }
 
+// Maps a matrix-layout axis to its retained source-view axis. Row-major and
+// column-major source-memory contracts describe the trailing two view axes;
+// leading axes contribute to the selected tile origin without changing its
+// matrix layout.
+static inline uint8_t loom_low_lower_rule_source_memory_matrix_view_axis(
+    const loom_low_source_memory_access_plan_t* access, uint8_t matrix_axis) {
+  return (uint8_t)(access->view_rank - 2 + matrix_axis);
+}
+
 typedef struct loom_low_lower_rule_source_memory_state_t {
   // Source op whose canonical access is retained in this state.
   const loom_op_t* source_op;
@@ -202,13 +211,14 @@ iree_status_t loom_low_lower_rule_materialize_source_memory_address(
     const loom_low_source_memory_access_plan_t* source_memory_access,
     loom_type_t coordinate_type, loom_value_id_t* out_value_id);
 
-// Materializes a selected view-axis stride in element units, using the same
-// integer carrier and conversions as its source-memory address recipe.
+// Materializes a selected matrix-axis stride in element units, using the same
+// integer carrier and conversions as its source-memory address recipe. Matrix
+// axes zero and one refer to the trailing two source-view axes.
 iree_status_t loom_low_lower_rule_materialize_source_memory_element_stride(
     loom_low_lower_context_t* context,
     const loom_low_lower_rule_set_t* rule_set, const loom_op_t* source_op,
     const loom_low_lower_source_memory_t* source_memory,
-    const loom_low_source_memory_access_plan_t* access, uint8_t axis,
+    const loom_low_source_memory_access_plan_t* access, uint8_t matrix_axis,
     loom_type_t coordinate_type, loom_value_id_t* out_value_id);
 
 #ifdef __cplusplus

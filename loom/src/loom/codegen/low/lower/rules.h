@@ -561,9 +561,9 @@ typedef enum loom_low_lower_source_memory_address_layout_e {
   LOOM_LOW_LOWER_SOURCE_MEMORY_ADDRESS_LAYOUT_ANY = 0,
   // The source-memory row requires a proven compact row-major layout.
   LOOM_LOW_LOWER_SOURCE_MEMORY_ADDRESS_LAYOUT_COMPACT_ROW_MAJOR = 1,
-  // Two-dimensional layout with contiguous columns and a leading row stride.
+  // Trailing matrix axes have contiguous columns and a leading row stride.
   LOOM_LOW_LOWER_SOURCE_MEMORY_ADDRESS_LAYOUT_ROW_MAJOR = 2,
-  // Two-dimensional layout with contiguous rows and a leading column stride.
+  // Trailing matrix axes have contiguous rows and a leading column stride.
   LOOM_LOW_LOWER_SOURCE_MEMORY_ADDRESS_LAYOUT_COLUMN_MAJOR = 3,
 } loom_low_lower_source_memory_address_layout_t;
 

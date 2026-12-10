@@ -22,7 +22,7 @@ bool loom_amdgpu_fragment_memory_compile_address_layout(
     loom_contract_operand_role_t role,
     const loom_matrix_fragment_role_layout_t* role_layout,
     loom_amdgpu_matrix_result_representation_flags_t representation_flags,
-    uint8_t view_rank,
+    uint8_t view_rank, uint8_t fragment_rank,
     const loom_low_source_memory_axis_byte_stride_t* axis_byte_strides,
     loom_amdgpu_fragment_memory_address_layout_t* out_address_layout,
     loom_amdgpu_fragment_memory_runtime_axis_t* out_runtime_axes,

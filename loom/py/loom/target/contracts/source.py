@@ -143,7 +143,12 @@ class ValueRef:
 
     @classmethod
     def source_memory_element_stride(cls, *, axis: int) -> Self:
-        """Returns one retained view-axis stride in source element units."""
+        """Returns a trailing matrix-axis stride in source element units.
+
+        Axes zero and one name the trailing two axes of a row-major or
+        column-major source-memory layout. Leading source-view axes contribute
+        to the tile origin but do not change the matrix stride contract.
+        """
         return cls(
             kind=SourceValueKind.SOURCE_MEMORY_ELEMENT_STRIDE,
             field="",

@@ -61,6 +61,7 @@ loom_amdgpu_fragment_memory_plan_t TransposedPlan(
           static_cast<loom_amdgpu_matrix_fragment_layout_kind_t>(layout->kind),
       .dynamic_base_is_subgroup_uniform = true,
       .view_rank = 2,
+      .fragment_rank = 2,
       .register_count = role_layout->register_count,
       .payload_register_count = role_layout->register_count,
       .element_byte_count = element_byte_count,

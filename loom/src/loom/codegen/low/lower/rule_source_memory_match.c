@@ -199,7 +199,7 @@ loom_low_lower_rule_source_memory_layout_rejection_reason(
                  : LOOM_LOW_SOURCE_MEMORY_REJECTION_REASON_ADDRESS_LAYOUT;
     case LOOM_LOW_LOWER_SOURCE_MEMORY_ADDRESS_LAYOUT_ROW_MAJOR:
     case LOOM_LOW_LOWER_SOURCE_MEMORY_ADDRESS_LAYOUT_COLUMN_MAJOR: {
-      if (access->view_rank != 2 || access->axis_byte_strides == NULL) {
+      if (access->view_rank < 2 || access->axis_byte_strides == NULL) {
         return LOOM_LOW_SOURCE_MEMORY_REJECTION_REASON_ADDRESS_LAYOUT;
       }
       const uint8_t leading_axis =
@@ -207,10 +207,16 @@ loom_low_lower_rule_source_memory_layout_rejection_reason(
                   LOOM_LOW_LOWER_SOURCE_MEMORY_ADDRESS_LAYOUT_ROW_MAJOR
               ? 0
               : 1;
+      const uint8_t contiguous_view_axis =
+          loom_low_lower_rule_source_memory_matrix_view_axis(
+              access, (uint8_t)(1 - leading_axis));
+      const uint8_t leading_view_axis =
+          loom_low_lower_rule_source_memory_matrix_view_axis(access,
+                                                             leading_axis);
       const loom_low_source_memory_axis_byte_stride_t* contiguous =
-          &access->axis_byte_strides[1 - leading_axis];
+          &access->axis_byte_strides[contiguous_view_axis];
       const loom_low_source_memory_axis_byte_stride_t* leading =
-          &access->axis_byte_strides[leading_axis];
+          &access->axis_byte_strides[leading_view_axis];
       if (contiguous->kind != LOOM_LOW_SOURCE_MEMORY_AXIS_BYTE_STRIDE_STATIC ||
           contiguous->static_byte_coefficient != access->element_byte_count ||
           (leading->kind != LOOM_LOW_SOURCE_MEMORY_AXIS_BYTE_STRIDE_STATIC &&
@@ -470,8 +476,11 @@ static bool loom_low_lower_rule_source_memory_address_matches(
         LOOM_LOW_LOWER_VALUE_REF_SOURCE_MEMORY_ELEMENT_STRIDE) {
       continue;
     }
+    const uint8_t view_axis =
+        loom_low_lower_rule_source_memory_matrix_view_axis(
+            access, (uint8_t)value_ref->index);
     const loom_low_source_memory_axis_byte_stride_t* stride =
-        &access->axis_byte_strides[value_ref->index];
+        &access->axis_byte_strides[view_axis];
     for (uint8_t factor = 0; factor < stride->dynamic_factor_count; ++factor) {
       if (!loom_low_lower_rule_source_memory_address_input_matches(
               match_context, address_materializer,

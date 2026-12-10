@@ -82,7 +82,7 @@ bool loom_amdgpu_matrix_fragment_role_is_result_like(
 // transposed result representations exchange M/N while input roles retain
 // their source coordinates.
 uint8_t loom_amdgpu_matrix_fragment_role_view_axis(
-    loom_contract_operand_role_t role, uint8_t view_rank,
+    loom_contract_operand_role_t role, uint8_t view_rank, uint8_t fragment_rank,
     loom_amdgpu_matrix_result_representation_flags_t representation_flags,
     loom_matrix_fragment_axis_t native_axis);
 

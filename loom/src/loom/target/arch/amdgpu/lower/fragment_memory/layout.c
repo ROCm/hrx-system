@@ -177,7 +177,7 @@ bool loom_amdgpu_fragment_memory_compile_address_layout(
     loom_contract_operand_role_t role,
     const loom_matrix_fragment_role_layout_t* role_layout,
     loom_amdgpu_matrix_result_representation_flags_t representation_flags,
-    uint8_t view_rank,
+    uint8_t view_rank, uint8_t fragment_rank,
     const loom_low_source_memory_axis_byte_stride_t* axis_byte_strides,
     loom_amdgpu_fragment_memory_address_layout_t* out_address_layout,
     loom_amdgpu_fragment_memory_runtime_axis_t* out_runtime_axes,
@@ -232,7 +232,7 @@ bool loom_amdgpu_fragment_memory_compile_address_layout(
                 term->destination_dimension);
     IREE_ASSERT_NE(axis, LOOM_MATRIX_FRAGMENT_AXIS_COUNT);
     const uint8_t view_axis = loom_amdgpu_matrix_fragment_role_view_axis(
-        role, view_rank, representation_flags, axis);
+        role, view_rank, fragment_rank, representation_flags, axis);
     IREE_ASSERT_NE(view_axis, UINT8_MAX);
     const loom_low_source_memory_axis_byte_stride_t* axis_stride =
         &axis_byte_strides[view_axis];
@@ -279,7 +279,7 @@ bool loom_amdgpu_fragment_memory_compile_address_layout(
     for (iree_host_size_t i = 0; i < LOOM_MATRIX_FRAGMENT_AXIS_COUNT; ++i) {
       const loom_matrix_fragment_axis_t axis = (loom_matrix_fragment_axis_t)i;
       const uint8_t view_axis = loom_amdgpu_matrix_fragment_role_view_axis(
-          role, view_rank, representation_flags, axis);
+          role, view_rank, fragment_rank, representation_flags, axis);
       if (view_axis == UINT8_MAX) {
         continue;
       }
@@ -309,7 +309,7 @@ bool loom_amdgpu_fragment_memory_compile_address_layout(
 
   if (role_layout->packed_element_axis != LOOM_MATRIX_FRAGMENT_AXIS_COUNT) {
     const uint8_t packed_view_axis = loom_amdgpu_matrix_fragment_role_view_axis(
-        role, view_rank, representation_flags,
+        role, view_rank, fragment_rank, representation_flags,
         role_layout->packed_element_axis);
     IREE_ASSERT_NE(packed_view_axis, UINT8_MAX);
     IREE_ASSERT_LT(packed_view_axis, view_rank);

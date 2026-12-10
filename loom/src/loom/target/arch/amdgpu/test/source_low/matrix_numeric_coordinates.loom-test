@@ -534,11 +534,13 @@ kernel.def target(@target) @uniform_scaled_mma_coordinates() {
   %lhs_view = buffer.view %lhs_buffer[%buffer_origin] : buffer -> view<16x16xbf16>
   %rhs_view = buffer.view %rhs_buffer[%buffer_origin] : buffer -> view<16x16xbf16, %layout>
   %output_view = buffer.view %output[%buffer_origin] : buffer -> view<16x16xbf16, %layout>
-  %lhs = vector.fragment.load<lhs> %lhs_view[0, 0] shape [%tile, %tile] : view<16x16xbf16> -> vector<16xbf16>
-  %rhs = vector.fragment.load<rhs> %rhs_view[0, 0] shape [%tile, %tile] : view<16x16xbf16, %layout> -> vector<16xbf16>
+  // Logical carriers contain each operand element once. Target lowering owns
+  // the duplicated native payload consumed by this matrix instruction.
+  %lhs = vector.fragment.load<lhs> %lhs_view[0, 0] shape [%tile, %tile] : view<16x16xbf16> -> vector<8xbf16>
+  %rhs = vector.fragment.load<rhs> %rhs_view[0, 0] shape [%tile, %tile] : view<16x16xbf16, %layout> -> vector<8xbf16>
   %initial_values = vector.splatf 0.0 : vector<8xf32>
   %initial = vector.fragment<init> %initial_values shape [%tile, %tile] : vector<8xf32>
-  %product = vector.mma %lhs, %rhs, %initial : vector<16xbf16>, vector<16xbf16>, vector<8xf32>
+  %product = vector.mma %lhs, %rhs, %initial : vector<8xbf16>, vector<8xbf16>, vector<8xf32>
   %scales = vector.splat %scale : vector<8xf32>
   %scaled = vector.mulf %product, %scales : vector<8xf32>
   %rounded = vector.fptrunc %scaled : vector<8xf32> to vector<8xbf16>

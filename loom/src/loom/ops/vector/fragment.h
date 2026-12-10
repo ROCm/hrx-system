@@ -58,6 +58,10 @@ typedef enum loom_vector_fragment_fact_flag_bits_e {
   LOOM_VECTOR_FRAGMENT_FACT_FLAG_HAS_SOURCE_STATIC_SCHEMA = 1u << 4,
   // Every payload element is integer zero or floating-point positive zero.
   LOOM_VECTOR_FRAGMENT_FACT_FLAG_ALL_ZERO = 1u << 5,
+  // Target lowering owns the physical payload realization. The source vector
+  // is a logical carrier and does not constrain target register duplication,
+  // packing, or opaque cooperative-matrix storage.
+  LOOM_VECTOR_FRAGMENT_FACT_FLAG_TARGET_OWNED_STORAGE = 1u << 6,
 } loom_vector_fragment_fact_flag_bits_t;
 
 typedef uint32_t loom_vector_fragment_fact_flags_t;

@@ -419,7 +419,9 @@ bool loom_contract_vector_operand_from_fragment(
     *out_rejection_bits = LOOM_CONTRACT_REJECTION_NUMERIC;
     return false;
   }
-  if (!loom_contract_vector_assign_dense_payload(type, out_operand,
+  if (!iree_any_bit_set(fact.flags,
+                        LOOM_VECTOR_FRAGMENT_FACT_FLAG_TARGET_OWNED_STORAGE) &&
+      !loom_contract_vector_assign_dense_payload(type, out_operand,
                                                  out_rejection_bits)) {
     return false;
   }

@@ -498,8 +498,11 @@ static void loom_low_lower_mark_rule_storage_demands(
       }
       if (value_ref->kind ==
           LOOM_LOW_LOWER_VALUE_REF_SOURCE_MEMORY_ELEMENT_STRIDE) {
+        const uint8_t view_axis =
+            loom_low_lower_rule_source_memory_matrix_view_axis(
+                source_memory_access, (uint8_t)value_ref->index);
         const loom_low_source_memory_axis_byte_stride_t* stride =
-            &source_memory_access->axis_byte_strides[value_ref->index];
+            &source_memory_access->axis_byte_strides[view_axis];
         for (uint8_t i = 0; i < stride->dynamic_factor_count; ++i) {
           loom_low_lower_mark_value_storage_required(
               context, stride->dynamic_factors[i]);

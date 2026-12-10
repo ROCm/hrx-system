@@ -1364,6 +1364,8 @@ typedef struct loom_amdgpu_fragment_memory_plan_t {
       runtime_axes[LOOM_AMDGPU_FRAGMENT_MEMORY_VIEW_RANK_CAPACITY];
   // Rank of the typed view.
   uint8_t view_rank;
+  // Rank of the logical fragment mapped to the trailing view axes.
+  uint8_t fragment_rank;
   // Source-to-native coordinate interpretation for the selected result
   // representation.
   loom_amdgpu_matrix_result_representation_flags_t representation_flags;

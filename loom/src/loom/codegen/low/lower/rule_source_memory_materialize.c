@@ -862,10 +862,12 @@ iree_status_t loom_low_lower_rule_materialize_source_memory_element_stride(
     loom_low_lower_context_t* context,
     const loom_low_lower_rule_set_t* rule_set, const loom_op_t* source_op,
     const loom_low_lower_source_memory_t* source_memory,
-    const loom_low_source_memory_access_plan_t* access, uint8_t axis,
+    const loom_low_source_memory_access_plan_t* access, uint8_t matrix_axis,
     loom_type_t coordinate_type, loom_value_id_t* out_value_id) {
+  const uint8_t view_axis =
+      loom_low_lower_rule_source_memory_matrix_view_axis(access, matrix_axis);
   const loom_low_source_memory_axis_byte_stride_t* stride =
-      &access->axis_byte_strides[axis];
+      &access->axis_byte_strides[view_axis];
   const loom_low_lower_source_memory_address_materializer_t* materializer =
       loom_low_lower_rule_set_source_memory_address_materializer(rule_set,
                                                                  source_memory);

@@ -251,7 +251,7 @@ TEST(AmdgpuFragmentMemoryPacketTest,
   loom_amdgpu_fragment_memory_runtime_axis_t runtime_axes[3] = {};
   ASSERT_TRUE(loom_amdgpu_fragment_memory_compile_address_layout(
       LOOM_CONTRACT_OPERAND_ROLE_RESULT, layout->result, representation->flags,
-      2, axis_strides, &address_layout, runtime_axes, nullptr));
+      2, 2, axis_strides, &address_layout, runtime_axes, nullptr));
   const uint32_t static_axis_byte_strides[2] = {32, 2};
   const loom_low_schedule_model_t* schedule_model =
       loom_low_descriptor_set_lookup_schedule_model_by_id(
@@ -272,6 +272,7 @@ TEST(AmdgpuFragmentMemoryPacketTest,
       .register_count = layout->result->register_count,
       .element_byte_count = 2,
       .view_rank = 2,
+      .fragment_rank = 2,
       .source_flags = LOOM_AMDGPU_FRAGMENT_PUBLICATION_SOURCE_FLAG_NONE,
   };
   loom_amdgpu_fragment_memory_publication_choice_t choice = {};
@@ -285,6 +286,7 @@ TEST(AmdgpuFragmentMemoryPacketTest,
   };
   plan.source.memory_space = LOOM_VALUE_FACT_MEMORY_SPACE_WORKGROUP;
   plan.view_rank = 2;
+  plan.fragment_rank = 2;
   plan.representation_flags = representation->flags;
   plan.register_count = layout->result->register_count;
   plan.element_byte_count = 2;
@@ -403,6 +405,7 @@ TEST(AmdgpuFragmentMemoryPacketTest, BroadcastReadsPreserveLogicalCoordinates) {
                         .element_byte_count = element_bytes,
                     },
                 .view_rank = rank,
+                .fragment_rank = rank,
                 .register_count = role_layout->register_count,
                 .payload_register_count = role_layout->register_count,
                 .element_byte_count = element_bytes,
@@ -412,7 +415,7 @@ TEST(AmdgpuFragmentMemoryPacketTest, BroadcastReadsPreserveLogicalCoordinates) {
                         : LOOM_AMDGPU_FRAGMENT_MEMORY_PAYLOAD_FORM_LOAD_FP8_TO_BF16,
             };
             ASSERT_TRUE(loom_amdgpu_fragment_memory_compile_address_layout(
-                role, role_layout, 0, rank, strides, &plan.address_layout,
+                role, role_layout, 0, rank, rank, strides, &plan.address_layout,
                 plan.runtime_axes, nullptr));
             ASSERT_TRUE(loom_amdgpu_fragment_memory_select_packetization(
                 role, role_layout, plan.payload_form, element_bytes,

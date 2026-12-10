@@ -267,6 +267,75 @@ low.kernel.def target<spirv.logical.core> abi_layout({signature = (buffer, buffe
 
 // ====
 
+// Leading view axes select independent matrix tiles without becoming part of
+// the cooperative matrix's row-major layout or emitted element stride.
+// RUN: emit spirv-low target=spirv:vulkan1.3+bda+hal features=WORKGROUP_MEMORY_EXPLICIT_LAYOUT_KHR,WORKGROUP_MEMORY_EXPLICIT_LAYOUT_16BIT_ACCESS_KHR,FLOAT16,STORAGE_BUFFER_16BIT_ACCESS,COOPERATIVE_MATRIX_KHR
+
+kernel.def @cooperative_matrix_leading_batch_axis() {
+  %unit = index.constant 1 : index
+  %width = index.constant 64 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%width, %unit, %unit) : index
+} launch(%input: buffer, %output: buffer) {
+  %base = index.constant 0 : offset
+  %tile = index.constant 16 : index
+  %bytes = index.constant 1024 : offset
+  %input_aligned = buffer.assume.alignment %input {minimum_alignment = 16} : buffer
+  %output_aligned = buffer.assume.alignment %output {minimum_alignment = 16} : buffer
+  %storage = buffer.alloca<workgroup> align(16) %bytes : buffer
+  %source = buffer.view %input_aligned[%base] : buffer -> view<2x16x16xf16>
+  %stage = buffer.view %storage[%base] : buffer -> view<2x16x16xf16>
+  %destination = buffer.view %output_aligned[%base] : buffer -> view<2x16x16xf16>
+  %batch0 = kernel.subgroup.id : index
+  %batch = index.assume %batch0 [range(%batch0, 0, 1)] : index
+  %stored = vector.fragment.load<lhs> %source[%batch, 0, 0] shape [%tile, %tile] : view<2x16x16xf16> -> vector<1xf16>
+  vector.fragment.store<lhs> %stored, %stage[%batch, 0, 0] shape [%tile, %tile] : vector<1xf16>, view<2x16x16xf16>
+  kernel.barrier<workgroup> scope(subgroup) ordering(acq_rel)
+  %loaded = vector.fragment.load<lhs> %stage[%batch, 0, 0] shape [%tile, %tile] : view<2x16x16xf16> -> vector<1xf16>
+  vector.fragment.store<lhs> %loaded, %destination[%batch, 0, 0] shape [%tile, %tile] : vector<1xf16>, view<2x16x16xf16>
+  kernel.return
+}
+
+// ----
+low.kernel.def target<spirv.logical.core> abi_layout({signature = (buffer, buffer) -> ()}) workgroup_size(64, 1, 1) workgroup_count(1, 1, 1) @cooperative_matrix_leading_batch_axis() asm {
+  %input_aligned = resource<hal_binding> {index = 0, source_type = hal.buffer} : reg<spirv.ptr.storage_buffer>
+  %output_aligned = resource<hal_binding> {index = 1, source_type = hal.buffer} : reg<spirv.ptr.storage_buffer>
+  %storage = storage {byte_alignment = 16, byte_length = 1024} : low.storage<workgroup>
+  %stage = storage_address %storage : low.storage<workgroup> -> reg<spirv.ptr.workgroup.array.f16>
+  %batch = OpLoadBuiltin.subgroup_id
+  %22 = OpConstant.offset64 16
+  %23 = OpUConvert.offset64.u32 %22
+  %24 = OpSConvert.i32.offset64 %batch
+  %25 = OpConstant.offset64 512
+  %26 = OpIMul.offset64 %24, %25
+  %27 = OpPtrAccessChain.storage_buffer.f16.byte_offset %input_aligned, %26
+  %stored = OpCooperativeMatrixLoadKHR.lhs.f16.16x16.subgroup.storage_buffer %27, %23, 0 : reg<spirv.id : spirv.cooperative_matrix<16x16xf16, subgroup, matrix_a>>
+  %29 = OpConstant.offset64 16
+  %30 = OpUConvert.offset64.u32 %29
+  %31 = OpSConvert.i32.offset64 %batch
+  %32 = OpConstant.offset64 512
+  %33 = OpIMul.offset64 %31, %32
+  %34 = OpAccessChain.workgroup.f16.byte_offset %stage, %33
+  OpCooperativeMatrixStoreKHR.lhs.f16.16x16.subgroup.workgroup %34, %stored, %30, 0
+  OpControlBarrier.subgroup.workgroup.acq_rel
+  %35 = OpConstant.offset64 16
+  %36 = OpUConvert.offset64.u32 %35
+  %37 = OpSConvert.i32.offset64 %batch
+  %38 = OpConstant.offset64 512
+  %39 = OpIMul.offset64 %37, %38
+  %40 = OpAccessChain.workgroup.f16.byte_offset %stage, %39
+  %loaded = OpCooperativeMatrixLoadKHR.lhs.f16.16x16.subgroup.workgroup %40, %36, 0 : reg<spirv.id : spirv.cooperative_matrix<16x16xf16, subgroup, matrix_a>>
+  %42 = OpConstant.offset64 16
+  %43 = OpUConvert.offset64.u32 %42
+  %44 = OpSConvert.i32.offset64 %batch
+  %45 = OpConstant.offset64 512
+  %46 = OpIMul.offset64 %44, %45
+  %47 = OpPtrAccessChain.storage_buffer.f16.byte_offset %output_aligned, %46
+  OpCooperativeMatrixStoreKHR.lhs.f16.16x16.subgroup.storage_buffer %47, %loaded, %43, 0
+  return
+}
+
+// ====
+
 // RUN: emit spirv-low target=spirv:vulkan1.3+bda+hal features=COOPERATIVE_MATRIX_KHR
 
 kernel.def @cooperative_matrix_rejects_gapped_storage_layout() {

@@ -585,11 +585,11 @@ loom_amdgpu_fragment_memory_crosslane_packed_b16_store_publication(
 
   const loom_matrix_fragment_packed_b16_publication_t* publication = NULL;
   const uint8_t row_view_axis = loom_amdgpu_matrix_fragment_role_view_axis(
-      query->role, query->view_rank, query->representation_flags,
-      LOOM_MATRIX_FRAGMENT_AXIS_ROW);
+      query->role, query->view_rank, query->fragment_rank,
+      query->representation_flags, LOOM_MATRIX_FRAGMENT_AXIS_ROW);
   const uint8_t column_view_axis = loom_amdgpu_matrix_fragment_role_view_axis(
-      query->role, query->view_rank, query->representation_flags,
-      LOOM_MATRIX_FRAGMENT_AXIS_COLUMN);
+      query->role, query->view_rank, query->fragment_rank,
+      query->representation_flags, LOOM_MATRIX_FRAGMENT_AXIS_COLUMN);
   if (row_view_axis != UINT8_MAX &&
       query->static_axis_byte_strides[row_view_axis] ==
           query->element_byte_count &&

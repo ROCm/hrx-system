@@ -466,6 +466,7 @@ static bool loom_vector_fragment_facts_match_contract_except_value_flags(
     loom_vector_fragment_fact_t lhs, loom_vector_fragment_fact_t rhs) {
   const loom_vector_fragment_fact_flags_t value_flags =
       LOOM_VECTOR_FRAGMENT_FACT_FLAG_HAS_NATIVE_STORAGE |
+      LOOM_VECTOR_FRAGMENT_FACT_FLAG_TARGET_OWNED_STORAGE |
       LOOM_VECTOR_FRAGMENT_FACT_FLAG_ALL_ZERO;
   lhs.flags &= ~value_flags;
   rhs.flags &= ~value_flags;
@@ -497,9 +498,13 @@ static iree_status_t loom_vector_make_accumulator_join_fragment(
     loom_vector_fragment_fact_t rhs, loom_value_facts_t* inout_facts) {
   const loom_vector_fragment_fact_flags_t value_flags =
       LOOM_VECTOR_FRAGMENT_FACT_FLAG_HAS_NATIVE_STORAGE |
+      LOOM_VECTOR_FRAGMENT_FACT_FLAG_TARGET_OWNED_STORAGE |
+      LOOM_VECTOR_FRAGMENT_FACT_FLAG_ALL_ZERO;
+  const loom_vector_fragment_fact_flags_t accumulator_value_flags =
+      LOOM_VECTOR_FRAGMENT_FACT_FLAG_HAS_NATIVE_STORAGE |
       LOOM_VECTOR_FRAGMENT_FACT_FLAG_ALL_ZERO;
   const loom_vector_fragment_fact_flags_t common_flags =
-      lhs.flags & rhs.flags & value_flags;
+      lhs.flags & rhs.flags & accumulator_value_flags;
   lhs.role_flags = LOOM_VECTOR_FRAGMENT_ROLE_FLAG_INIT |
                    LOOM_VECTOR_FRAGMENT_ROLE_FLAG_RESULT;
   lhs.flags = (lhs.flags & ~value_flags) | common_flags;
@@ -1071,7 +1076,9 @@ iree_status_t loom_vector_fragment_facts(
                         LOOM_VECTOR_FRAGMENT_FACT_FLAG_HAS_NATIVE_STORAGE) &&
       loom_vector_fragment_facts_have_compatible_native_storage(
           fact, data_fragment)) {
-    fact.flags |= LOOM_VECTOR_FRAGMENT_FACT_FLAG_HAS_NATIVE_STORAGE;
+    fact.flags |= data_fragment.flags &
+                  (LOOM_VECTOR_FRAGMENT_FACT_FLAG_HAS_NATIVE_STORAGE |
+                   LOOM_VECTOR_FRAGMENT_FACT_FLAG_TARGET_OWNED_STORAGE);
   }
 
   loom_value_facts_t fragment_facts = loom_value_facts_unknown();
@@ -1173,6 +1180,12 @@ iree_status_t loom_vector_fragment_load_facts(
         fact.static_schema_encoding_id = storage_schema.static_spec_encoding_id;
       }
     }
+  }
+  const loom_vector_role_t role = loom_vector_fragment_load_role(op);
+  if (!iree_any_bit_set(fact.flags,
+                        LOOM_VECTOR_FRAGMENT_FACT_FLAG_HAS_SCHEMA) &&
+      (role == LOOM_VECTOR_ROLE_LHS || role == LOOM_VECTOR_ROLE_RHS)) {
+    fact.flags |= LOOM_VECTOR_FRAGMENT_FACT_FLAG_TARGET_OWNED_STORAGE;
   }
   loom_value_facts_t fragment_facts = {0};
   IREE_RETURN_IF_ERROR(loom_vector_fragment_fact_make_value_facts(
