@@ -27,8 +27,8 @@ static const loom_aie_matrix_assignment_t kAssignments[] = {
 static const loom_aie_matrix_rules_t kMatrix = {
     .constant = AIE4_CORE_DESCRIPTOR_REF_CORE_MOV_RV8,
     .control_class = AIE4_CORE_REG_CLASS_ID_AIE4_RV8,
-    .accumulator_class = AIE4_CORE_REG_CLASS_ID_AIE4_DM,
-    .accumulator_units = 1,
+    .accumulator_class = AIE4_CORE_REG_CLASS_ID_AIE4_CM,
+    .accumulator_units = 2,
     .assignments = kAssignments,
     .operations =
         {
@@ -49,7 +49,7 @@ static uint16_t loom_aie4_vector_class(loom_type_t type) {
       case LOOM_SCALAR_TYPE_I8:
         return AIE4_CORE_REG_CLASS_ID_AIE4_X;
       case LOOM_SCALAR_TYPE_I32:
-        return AIE4_CORE_REG_CLASS_ID_AIE4_DM;
+        return kMatrix.accumulator_class;
       default:
         break;
     }
@@ -86,7 +86,9 @@ static iree_status_t loom_aie4_map_type(void* user_data,
     return loom_low_lower_emit_source_type_unsupported(context, source_op,
                                                        IREE_SV("source"), type);
   }
-  return loom_low_lower_make_register_type(context, reg_class, 1, out_type);
+  const uint16_t units =
+      reg_class == kMatrix.accumulator_class ? kMatrix.accumulator_units : 1;
+  return loom_low_lower_make_register_type(context, reg_class, units, out_type);
 }
 
 static iree_status_t loom_aie4_preselect(void* user_data,

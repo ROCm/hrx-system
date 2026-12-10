@@ -51,9 +51,23 @@ alignment.
 
 Both cores accept 8 × 8 byte panels as the left and right operands of
 `vector.mma`. Choose signed or unsigned interpretation independently for
-each panel. Start an 8 × 8 i32 result at zero or accumulate into a previous
-result with wrapping arithmetic. On AIE4, consecutive products can reuse the
-active right-hand panel even when its signedness changes.
+each panel. The 8 × 8 i32 accumulator can start at zero, take a previous
+product, or come from memory. Ordinary multiply-accumulate wraps at 32 bits.
+On AIE4, consecutive products can reuse the active right-hand panel even
+when its signedness changes.
+
+For a compact row-major tile, use `vector.fragment.load` and
+`vector.fragment.store` with an 8 × 8 shape and the same element type in
+the view and payload. Each row must contain eight consecutive elements
+with no padding between rows. A flat `vector<64xi8>` or `vector<64xi32>`
+uses the same element order. Each tile may start at a nonzero aligned
+offset within a larger buffer.
+
+The [in-place example](https://github.com/ROCm/hrx-system/blob/main/loom/target/amd/xdna/test/native/matrix_tile_update.loom)
+swaps two byte panels, computes with their original values, and adds the
+product to a tile in the output buffer. The worker can read back the
+updated words immediately. The example uses `buffer.assume.noalias`
+because the two writable buffers occupy disjoint memory.
 
 ## Explicit pipelines
 
@@ -64,8 +78,9 @@ and DMA make independent progress.
 
 On AIE4, the controller moves dense, word-aligned slices between invocation
 buffers and FIFO slots. A worker uses fixed offsets in its own tile's SRAM.
-A byte panel needs 64-byte alignment. A result occupies 256 contiguous bytes
-with 128-byte alignment.
+In tile SRAM a byte panel needs 64-byte alignment. An i32 accumulator
+occupies 256 contiguous bytes with 128-byte alignment on AIE4 and 64-byte
+alignment on AIE2P.
 
 All the slots a worker needs must be ready before it starts. Workers
 on distinct tiles can run together. The controller loads their programs,

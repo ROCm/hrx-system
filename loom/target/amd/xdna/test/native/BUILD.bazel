@@ -78,6 +78,7 @@ _VM_REFERENCE_COMPATIBLE_WITH = loom_config_compatible_with([
         "matrix_fifo",
         "matrix_panel_reuse",
         "matrix_partial_output",
+        "matrix_tile_update",
     ]
 ]
 
