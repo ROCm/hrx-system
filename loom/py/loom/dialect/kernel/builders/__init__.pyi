@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from typing import Any
 
 from loom.builder import TiedResultSpec, ValueRef
 from loom.builders import DialectBuilder
@@ -17,6 +18,7 @@ class KernelBuilder(DialectBuilder):
         linkage: str | None = ...,
         retain: str | None = ...,
         target: str | None = ...,
+        requires: Any | None = ...,
         export_symbol: str | None = ...,
         export_linkage: str | None = ...,
         callee: str,
@@ -523,6 +525,7 @@ class KernelBuilder(DialectBuilder):
         *,
         retain: str | None = ...,
         target: str | None = ...,
+        requires: Any | None = ...,
         export_symbol: str | None = ...,
         export_linkage: str | None = ...,
         callee: str,

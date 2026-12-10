@@ -8,10 +8,12 @@
 
 #include "loom/analysis/symbol_facts.h"
 #include "loom/error/error_catalog.h"
+#include "loom/ir/context.h"
 #include "loom/ir/module.h"
 #include "loom/ops/func_symbol_facts.h"
 #include "loom/ops/op_defs.h"
 #include "loom/ops/target/facts.h"
+#include "loom/target/condition.h"
 #include "loom/target/facts_builder.h"
 #include "loom/target/function_contract.h"
 #include "loom/target/provider.h"
@@ -31,17 +33,6 @@ typedef struct loom_target_resolved_specialization_t {
 
   // Profile facts projected once for all requests sharing |target_profile|.
   const loom_target_facts_t* projected_profile_facts;
-
-  // First request sharing |target_profile| and its projected facts.
-  iree_host_size_t projected_profile_owner_ordinal;
-
-  // Context ordinal assigned to a targetless use of the projected profile.
-  // Only the projected-profile owner stores this shared value.
-  loom_target_context_ordinal_t targetless_context_ordinal;
-
-  // Selected facts for targetless uses, independent of the owner's own
-  // authored requirements. Only the projected-profile owner stores this value.
-  const loom_target_facts_t* targetless_context_facts;
 
   // Context ordinal retained by the produced function version.
   loom_target_context_ordinal_t target_context_ordinal;
@@ -120,7 +111,6 @@ static iree_status_t loom_target_specialization_resolve_function_symbol(
       .function_facts = function_facts,
       .authored_target_name = authored_target_name,
       .target_requirement_symbol_facts = target_requirement_symbol_facts,
-      .targetless_context_ordinal = LOOM_TARGET_CONTEXT_ORDINAL_INVALID,
       .target_context_ordinal = LOOM_TARGET_CONTEXT_ORDINAL_INVALID,
   };
   return iree_ok_status();
@@ -164,6 +154,63 @@ static iree_status_t loom_target_specialization_emit_conflict(
   return iree_diagnostic_emit(diagnostic_emitter, &emission);
 }
 
+static iree_status_t loom_target_specialization_emit_condition_conflict(
+    iree_diagnostic_emitter_t diagnostic_emitter, const loom_module_t* module,
+    const loom_target_resolved_specialization_t* specialization,
+    const loom_target_condition_t* condition,
+    iree_string_view_t effective_target_name) {
+  const loom_parameterized_attr_kind_t family_kind =
+      loom_attr_as_parameterized_kind(condition->value);
+  const loom_parameterized_attr_descriptor_t* family =
+      loom_context_resolve_parameterized_attr(module->context, family_kind);
+  IREE_ASSERT(family != NULL);
+  const iree_string_view_t function_name =
+      loom_string_table_get(&module->strings, specialization->function_name_id);
+  const loom_diagnostic_param_t params[] = {
+      loom_param_string(function_name),
+      loom_param_string(loom_bstring_view(family->name)),
+      loom_param_string(effective_target_name),
+  };
+  const loom_diagnostic_emission_t emission = {
+      .op = specialization->function.op,
+      .error = LOOM_ERR_TARGET_098,
+      .params = params,
+      .param_count = IREE_ARRAYSIZE(params),
+  };
+  return iree_diagnostic_emit(diagnostic_emitter, &emission);
+}
+
+static iree_status_t loom_target_specialization_apply_root_conditions(
+    const loom_module_t* module,
+    const loom_target_resolved_specialization_t* specialization,
+    iree_diagnostic_emitter_t diagnostic_emitter, iree_arena_allocator_t* arena,
+    const loom_target_facts_t** inout_facts, bool* out_valid) {
+  *out_valid = true;
+  if (!loom_func_like_is_kernel_entry(specialization->function)) {
+    return iree_ok_status();
+  }
+  const loom_func_symbol_facts_t* function_facts =
+      specialization->function_facts;
+  for (uint16_t i = 0; i < function_facts->target_condition_count; ++i) {
+    const loom_target_condition_t* condition =
+        &function_facts->target_conditions[i];
+    const loom_target_facts_t* refined_facts = NULL;
+    IREE_RETURN_IF_ERROR(loom_target_condition_specialize(
+        condition->descriptor, condition->value, *inout_facts, arena,
+        &refined_facts));
+    if (refined_facts != NULL) {
+      *inout_facts = refined_facts;
+      continue;
+    }
+    IREE_RETURN_IF_ERROR(loom_target_specialization_emit_condition_conflict(
+        diagnostic_emitter, module, specialization, condition,
+        loom_target_facts_identity_name(*inout_facts)));
+    *out_valid = false;
+    return iree_ok_status();
+  }
+  return iree_ok_status();
+}
+
 static iree_status_t loom_target_specialization_prepare_versions(
     const loom_module_t* module,
     loom_target_resolved_specialization_t* specializations,
@@ -174,14 +221,11 @@ static iree_status_t loom_target_specialization_prepare_versions(
 
   for (iree_host_size_t i = 0; i < specialization_count; ++i) {
     loom_target_resolved_specialization_t* specialization = &specializations[i];
-    specialization->projected_profile_owner_ordinal = i;
     for (iree_host_size_t j = 0; j < i; ++j) {
       const loom_target_resolved_specialization_t* prior = &specializations[j];
       if (prior->target_profile == specialization->target_profile) {
         specialization->projected_profile_facts =
             prior->projected_profile_facts;
-        specialization->projected_profile_owner_ordinal =
-            prior->projected_profile_owner_ordinal;
         break;
       }
     }
@@ -213,42 +257,42 @@ static iree_status_t loom_target_specialization_prepare_versions(
 
     const loom_target_facts_t* resolved_facts = projected_profile_facts;
     if (specialization->target_requirement_symbol_facts != NULL) {
-      for (iree_host_size_t j = 0; j < i; ++j) {
-        const loom_target_resolved_specialization_t* prior =
-            &specializations[j];
-        if (prior->projected_profile_facts == projected_profile_facts &&
-            prior->target_requirement_symbol_facts ==
-                specialization->target_requirement_symbol_facts &&
-            prior->resolved_target.facts != NULL) {
-          resolved_facts = prior->resolved_target.facts;
-          specialization->target_context_ordinal =
-              prior->target_context_ordinal;
-          break;
-        }
+      loom_target_facts_t* refined_context_facts = NULL;
+      IREE_RETURN_IF_ERROR(loom_target_facts_builder_clone(
+          projected_profile_facts, arena, &refined_context_facts));
+      loom_target_facts_builder_apply_requirement(
+          specialization->target_requirement_symbol_facts->projection,
+          refined_context_facts);
+      resolved_facts = refined_context_facts;
+    }
+    bool conditions_valid = false;
+    IREE_RETURN_IF_ERROR(loom_target_specialization_apply_root_conditions(
+        module, specialization, diagnostic_emitter, arena, &resolved_facts,
+        &conditions_valid));
+    if (!conditions_valid) {
+      if (*out_error_count != UINT32_MAX) {
+        ++*out_error_count;
       }
-      if (resolved_facts == projected_profile_facts) {
-        loom_target_facts_t* refined_context_facts = NULL;
-        IREE_RETURN_IF_ERROR(loom_target_facts_builder_clone(
-            projected_profile_facts, arena, &refined_context_facts));
-        loom_target_facts_builder_apply_requirement(
-            specialization->target_requirement_symbol_facts->projection,
-            refined_context_facts);
-        resolved_facts = refined_context_facts;
-      }
-    } else {
-      loom_target_resolved_specialization_t* profile_owner =
-          &specializations[specialization->projected_profile_owner_ordinal];
-      specialization->target_context_ordinal =
-          profile_owner->targetless_context_ordinal;
-      if (specialization->target_context_ordinal !=
-          LOOM_TARGET_CONTEXT_ORDINAL_INVALID) {
-        resolved_facts = profile_owner->targetless_context_facts;
+      continue;
+    }
+    IREE_RETURN_IF_ERROR(loom_target_facts_builder_select_execution(
+        resolved_facts, arena, &resolved_facts));
+
+    for (iree_host_size_t j = 0; j < i; ++j) {
+      const loom_target_resolved_specialization_t* prior = &specializations[j];
+      if (prior->projected_profile_facts == projected_profile_facts &&
+          prior->target_requirement_symbol_facts ==
+              specialization->target_requirement_symbol_facts &&
+          prior->resolved_target.facts != NULL &&
+          loom_target_facts_are_equivalent(prior->resolved_target.facts,
+                                           resolved_facts)) {
+        resolved_facts = prior->resolved_target.facts;
+        specialization->target_context_ordinal = prior->target_context_ordinal;
+        break;
       }
     }
     if (specialization->target_context_ordinal ==
         LOOM_TARGET_CONTEXT_ORDINAL_INVALID) {
-      IREE_RETURN_IF_ERROR(loom_target_facts_builder_select_execution(
-          resolved_facts, arena, &resolved_facts));
       if (next_target_context_ordinal >= LOOM_TARGET_CONTEXT_ORDINAL_INVALID) {
         return iree_make_status(
             IREE_STATUS_RESOURCE_EXHAUSTED,
@@ -257,13 +301,6 @@ static iree_status_t loom_target_specialization_prepare_versions(
       }
       specialization->target_context_ordinal =
           (loom_target_context_ordinal_t)next_target_context_ordinal++;
-      if (specialization->target_requirement_symbol_facts == NULL) {
-        loom_target_resolved_specialization_t* profile_owner =
-            &specializations[specialization->projected_profile_owner_ordinal];
-        profile_owner->targetless_context_ordinal =
-            specialization->target_context_ordinal;
-        profile_owner->targetless_context_facts = resolved_facts;
-      }
     }
     specialization->resolved_target = (loom_resolved_target_t){
         .provider = specialization->resolved_target.provider,

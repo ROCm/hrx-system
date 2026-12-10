@@ -218,6 +218,7 @@ loom_cc_library(
         "//loom/src/loom/analysis:symbol_facts",
         "//loom/src/loom/error:emitter",
         "//loom/src/loom/ir",
+        "//loom/src/loom/ops:func_symbol_facts",
         "//loom/src/loom/ops:op_defs",
         "//loom/src/loom/ops/target",
         "//runtime/src/iree/base",
@@ -432,6 +433,7 @@ loom_cc_library(
     srcs = ["specialization.c"],
     hdrs = ["specialization.h"],
     deps = [
+        ":condition",
         ":facts_builder",
         ":function_contract",
         ":function_version",
@@ -460,6 +462,7 @@ loom_cc_test(
         "//loom/src/loom/format/text:parser",
         "//loom/src/loom/ir",
         "//loom/src/loom/ops/func",
+        "//loom/src/loom/ops/kernel",
         "//loom/src/loom/ops/target",
         "//loom/src/loom/ops/test",
         "//loom/src/loom/target/test:target_record_table",

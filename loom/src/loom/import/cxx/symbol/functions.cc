@@ -2516,10 +2516,10 @@ DefinedFunction Functions::define(FunctionInstance instance, Types& types,
                                 : LOOM_KERNEL_DEF_BUILD_FLAG_HAS_PREDICATES),
         link_once ? LOOM_SYMBOL_LINKAGE_LINK_ONCE : 0,
         annotated(symbol, "retain") ? LOOM_KERNEL_RETAIN_RETAIN : 0, target,
-        LOOM_STRING_ID_INVALID, /*export_linkage=*/0, callee,
-        configuration_arguments.data(), configuration_arguments.size(),
-        arguments.data(), arguments.size(), predicates.data(),
-        predicates.size(), locations.get(definition), &op));
+        loom_parameterized_attr_array_empty(), LOOM_STRING_ID_INVALID,
+        /*export_linkage=*/0, callee, configuration_arguments.data(),
+        configuration_arguments.size(), arguments.data(), arguments.size(),
+        predicates.data(), predicates.size(), locations.get(definition), &op));
     auto saved =
         loom_builder_enter_region(builder, op, loom_kernel_def_config(op));
     auto spelling = loom_string_table_get(&module_->strings, name_id);
