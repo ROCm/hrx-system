@@ -30,9 +30,15 @@ class DecisionProtocolTest : public ::testing::Test {
   }
   iree_status_t Parse(const std::string& json) {
     protocol_->deinitialize(request_);
-    return protocol_->initialize(
-        iree_make_string_view(json.data(), json.size()), host_allocator_,
-        request_);
+    iree_status_t rejection = iree_ok_status();
+    iree_status_t status =
+        protocol_->initialize(iree_make_string_view(json.data(), json.size()),
+                              host_allocator_, request_, &rejection);
+    if (!iree_status_is_ok(status)) {
+      iree_status_free(rejection);
+      return status;
+    }
+    return rejection;
   }
   iree_status_t Encode(const std::vector<std::vector<float>>& probabilities) {
     std::vector<std::vector<uint8_t>> storage(probabilities.size());

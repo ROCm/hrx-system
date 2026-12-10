@@ -138,9 +138,12 @@ void loom_serve_text_telemetry_request_end(
                                   value.counters.input_tokens,
                                   telemetry->failure);
   } else {
-    loom_serve_text_telemetry_end_diagnostic(telemetry, receipt, outcome,
-                                             value.counters.input_tokens,
-                                             &session->request.diagnostic);
+    const loom_service_telemetry_diagnostic_t* diagnostic =
+        session->request.publication.diagnostic.code
+            ? &session->request.publication.diagnostic
+            : &session->request.diagnostic;
+    loom_serve_text_telemetry_end_diagnostic(
+        telemetry, receipt, outcome, value.counters.input_tokens, diagnostic);
   }
 }
 

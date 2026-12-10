@@ -240,18 +240,22 @@ bool loom_service_finite_model_is_pending(
     const loom_service_finite_model_t* model);
 
 // CPU-only calls, serialized with other model calls; suitable for finite task
-// processes. Input errors originate in source input.require. Preparation does
-// not acquire residency or submit device work. Successful requests are retained
-// by their owner while admission waits, without repeated preparation.
+// processes. Source input.require failures transfer through out_rejection while
+// the function returns OK; terminal VM/host failures return through the
+// function result. Preparation does not acquire residency or submit device
+// work. Successful requests are retained by their owner while admission waits,
+// without repeated preparation.
 iree_status_t loom_service_finite_model_prepare_request(
     loom_service_finite_model_t* model, iree_vm_buffer_t* input,
-    loom_service_prepared_request_t* out_prepared);
+    loom_service_prepared_request_t* out_prepared,
+    iree_status_t* out_rejection);
 
 // Reserves source-requested retained capacity before cohort selection. A
 // capacity miss leaves the request pending while admitted continuations run.
 iree_status_t loom_service_finite_model_try_admit_request(
     loom_service_finite_model_t* model,
-    loom_service_prepared_request_t* request, bool* out_acquired);
+    loom_service_prepared_request_t* request, bool* out_acquired,
+    iree_status_t* out_rejection);
 uint64_t loom_service_finite_model_capacity_generation(
     loom_service_finite_model_t* model);
 
@@ -283,11 +287,15 @@ void loom_service_finite_model_set_observer(
 
 // Resolves and binds the prepared batch's captured executable choice before
 // parameter admission. A cache miss compiles asynchronously and wakes the
-// owner. Call again until complete, including after cancellation. A terminal
-// result permits release_batch; success without cancellation permits
-// admission/submit. No worker/device wait or checkpoint admission occurs here.
+// owner. Call again until the result is complete, including after cancellation.
+// Rejection permits release_batch and leaves the model reusable; function
+// failure identifies shared model failure. Successful completion without
+// cancellation permits admission/submit. No worker/device wait or checkpoint
+// admission occurs here.
 iree_status_t loom_service_finite_model_advance_batch(
-    loom_service_finite_model_t* model, bool cancel, bool* out_complete);
+    loom_service_finite_model_t* model,
+    loom_service_specialization_flags_t flags,
+    loom_service_specialization_result_t* out_result);
 
 // Scheduler-only submission after residency_try_admit/acquire succeeds. Ends
 // this cohort's admission interest without releasing its parameter pin.

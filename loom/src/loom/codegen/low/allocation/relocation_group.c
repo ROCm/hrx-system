@@ -43,6 +43,16 @@ iree_status_t loom_low_allocation_relocation_groups_initialize(
     out_groups->next_members[i] = (uint32_t)i;
   }
 
+  if (iree_any_bit_set(placement->storage.flags,
+                       LOOM_LOW_PLACEMENT_STORAGE_FLAG_OPTIONAL_ALIASES)) {
+    const iree_host_size_t word_count = iree_bitmap_calculate_words(count);
+    out_groups->coalesced_scalar_slices.bit_count = count;
+    IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+        arena, word_count, sizeof(uint64_t),
+        (void**)&out_groups->coalesced_scalar_slices.words));
+    memset(out_groups->coalesced_scalar_slices.words, 0,
+           word_count * sizeof(uint64_t));
+  }
   const iree_arena_checkpoint_t checkpoint = iree_arena_checkpoint_save(arena);
   uint8_t* ranks = NULL;
   IREE_RETURN_IF_ERROR(
@@ -68,6 +78,14 @@ iree_status_t loom_low_allocation_relocation_groups_initialize(
         !loom_low_allocation_storage_placement_relation_satisfied(
             descriptor_set, relation, result, source)) {
       continue;
+    }
+    if (relation->cause == LOOM_LOW_PLACEMENT_CAUSE_LOW_SLICE &&
+        result->unit_count == 1 && result->location_count == 1 &&
+        result->location_kind ==
+            LOOM_LOW_ALLOCATION_LOCATION_PHYSICAL_REGISTER &&
+        !loom_low_allocation_storage_assignment_uses_explicit_physical_register(
+            descriptor_set, result)) {
+      iree_bitmap_set(out_groups->coalesced_scalar_slices, result_index);
     }
     uint32_t result_root = loom_low_allocation_relocation_group_find(
         out_groups->representatives, result_index);

@@ -282,29 +282,16 @@ static bool loom_low_source_invocation_is_return(
   if (function->source.op->result_count == 0) {
     return false;
   }
-  if (loom_func_like_op_is_body_exit(work->module, function->source, op)) {
-    return true;
-  }
-  if (!context->parent_op || !context->block ||
-      loom_block_const_last_op(context->block) != op) {
+  if (loom_block_const_last_op(context->block) != op) {
     return false;
   }
-  const loom_region_descriptor_t* body_descriptor =
+  const loom_region_descriptor_t* descriptor =
       loom_func_like_body_region_descriptor(work->module, function->source);
-  const loom_op_vtable_t* parent_vtable =
-      loom_op_vtable(work->module, context->parent_op);
-  loom_region_t* const* regions = loom_op_regions(context->parent_op);
-  for (uint8_t i = 0; i < context->parent_op->region_count; ++i) {
-    if (regions[i] != context->region) {
-      continue;
-    }
-    const loom_region_descriptor_t* descriptor =
-        loom_op_vtable_region_descriptor(parent_vtable, i);
-    return descriptor && descriptor->execution == LOOM_REGION_EXECUTION_EXIT &&
-           body_descriptor &&
-           loom_region_descriptor_matches_terminator(body_descriptor, op->kind);
-  }
-  return false;
+  return descriptor &&
+         loom_region_descriptor_matches_terminator(descriptor, op->kind) &&
+         loom_func_like_is_return_region(work->module,
+                                         loom_func_like_body(function->source),
+                                         context->region);
 }
 
 static iree_status_t loom_low_source_invocation_collect_operation(

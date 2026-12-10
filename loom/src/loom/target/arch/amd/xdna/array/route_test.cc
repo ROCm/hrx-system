@@ -643,6 +643,41 @@ TEST(Aie2pRouteTest, FailedSuffixDiscardsTentativePacketPrefix) {
   iree_arena_block_pool_deinitialize(&blocks);
 }
 
+TEST(Aie2pRouteTest, ExhaustedLinkAllowsAnotherShimSender) {
+  iree_arena_block_pool_t blocks;
+  iree_arena_block_pool_initialize(4096, iree_allocator_system(), &blocks);
+  iree_arena_allocator_t arena;
+  iree_arena_initialize(&blocks, &arena);
+  for (bool packet : {false, true}) {
+    iree_arena_reset(&arena);
+    loom_xdna_array_route_builder_t routing;
+    IREE_ASSERT_OK(loom_xdna_array_route_builder_initialize(
+        loom_xdna_npu2_array_family(), 64, &arena, &routing));
+    // All four shim-row lanes from column 2 to column 3 are in use.
+    for (uint16_t i = 0; i < 4; ++i) {
+      loom_xdna_array_route_tree_t tree = {};
+      ASSERT_TRUE(loom_xdna_array_route_dma(
+          &routing, i, &tree, {static_cast<uint16_t>(1 + i / 2), 0}, i % 2,
+          {static_cast<uint16_t>(3 + i), 2}, 0, packet));
+    }
+    const auto first = routing.route_count;
+    const auto roots = routing.prefixes.node_count;
+    loom_xdna_array_route_tree_t tree = {};
+    EXPECT_FALSE(loom_xdna_array_route_dma(&routing, 4, &tree, {0, 0}, 0,
+                                           {3, 3}, 0, packet));
+    EXPECT_EQ(routing.route_count, first);
+    EXPECT_EQ(routing.prefixes.node_count, roots);
+    ASSERT_EQ(tree.root_index, 0u);
+    ASSERT_TRUE(loom_xdna_array_route_dma(&routing, 4, &tree, {3, 0}, 1, {3, 3},
+                                          0, packet));
+    EXPECT_EQ(routing.routes[first].switch_kind,
+              LOOM_XDNA_ARRAY_SWITCH_KIND_SHIM_MUX);
+    EXPECT_EQ(routing.routes[first].coordinate.column, 3u);
+  }
+  iree_arena_deinitialize(&arena);
+  iree_arena_block_pool_deinitialize(&blocks);
+}
+
 TEST(Aie2pRouteTest, EveryMemoryAndCorePairUsesLegalConnectedSwitches) {
   iree_arena_block_pool_t blocks;
   iree_arena_block_pool_initialize(4096, iree_allocator_system(), &blocks);

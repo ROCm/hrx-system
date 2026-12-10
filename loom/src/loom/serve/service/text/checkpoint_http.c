@@ -54,7 +54,7 @@ static void loom_serve_text_checkpoint_http_abort(
   loom_serve_http_claim_abort(self);
 }
 
-static iree_status_t loom_serve_text_checkpoint_http_end(
+static void loom_serve_text_checkpoint_http_end(
     void* self, const loom_serve_text_checkpoint_request_t* request,
     const loom_serve_text_checkpoint_result_t* result,
     const iree_status_t failure, loom_serve_text_telemetry_t* telemetry,
@@ -78,9 +78,9 @@ static iree_status_t loom_serve_text_checkpoint_http_end(
                iree_status_is_cancelled(failure)) {
       response_status = LOOM_SERVE_HTTP_STATUS_SERVICE_UNAVAILABLE;
     }
-    return loom_serve_text_http_reject(
-        telemetry, self, *receipt, response_status, iree_status_clone(failure),
-        scratch->allocator);
+    loom_serve_text_http_reject(telemetry, self, *receipt, response_status,
+                                iree_status_clone(failure), scratch->allocator);
+    return;
   }
   iree_string_builder_reset(scratch);
   iree_status_t status = iree_string_builder_append_format(
@@ -92,7 +92,8 @@ static iree_status_t loom_serve_text_checkpoint_http_end(
   if (!iree_status_is_ok(status)) {
     loom_serve_text_checkpoint_http_abort(self, LOOM_SERVICE_TELEMETRY_FAILED,
                                           status, telemetry, receipt);
-    return status;
+    iree_status_free(status);
+    return;
   }
   const loom_serve_http_response_head_t head = {
       .status =
@@ -109,7 +110,7 @@ static iree_status_t loom_serve_text_checkpoint_http_end(
                                     ? LOOM_SERVICE_TELEMETRY_COMPLETED
                                     : LOOM_SERVICE_TELEMETRY_CANCELLED,
                                 0, sent);
-  return sent;
+  iree_status_free(sent);
 }
 
 loom_serve_text_checkpoint_consumer_t loom_serve_text_checkpoint_http_consumer(
