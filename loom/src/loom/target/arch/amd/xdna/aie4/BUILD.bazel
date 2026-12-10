@@ -292,6 +292,7 @@ loom_cc_test(
     target_compatible_with = loom_config_compatible_with(["//loom/config/emit:aie4_elf"]),
     deps = [
         ":artifact",
+        ":layout",
         ":provider",
         "//loom/src/loom/codegen/low:verify",
         "//loom/src/loom/target/arch/amd/xdna:error_defs",
@@ -309,6 +310,9 @@ loom_cc_test(
 
 loom_check_test_suite(
     name = "lower_test",
-    srcs = ["matrix.loom-test"],
+    srcs = [
+        "matrix.loom-test",
+        "transport.loom-test",
+    ],
     target_compatible_with = loom_config_compatible_with(["//loom/config/emit:aie4_elf"]),
 )
