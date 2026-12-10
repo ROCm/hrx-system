@@ -180,8 +180,9 @@ static iree_status_t loom_aie2p_array_plan_check_format(
       " locks=%" PRIhsz " dma=%" PRIhsz " routes=%" PRIhsz "\n",
       (int)function_name.size, function_name.data, plan->family->key,
       plan->group_count, plan->worker_count, plan->binding_slot_count,
-      plan->channel_count, plan->channel_slot_count, plan->lock_count,
-      plan->dma_channel_count, plan->route_count));
+      plan->channel_count, plan->channel_slot_count,
+      plan->lock_count + plan->source_lock_count, plan->dma_channel_count,
+      plan->route_count));
 
   for (iree_host_size_t i = 0; i < plan->binding_count; ++i) {
     const loom_aie2p_array_binding_t* binding = &plan->bindings[i];
@@ -202,6 +203,11 @@ static iree_status_t loom_aie2p_array_plan_check_format(
         " entry=@%.*s tile=(%u,%u)",
         i, worker->group_index, worker->lane, (int)entry_name.size,
         entry_name.data, worker->coordinate.column, worker->coordinate.row));
+    if (worker->source_record_count != 0) {
+      IREE_RETURN_IF_ERROR(iree_string_builder_append_format(
+          builder, " source-records=%" PRIu32 " source-lock=%u",
+          worker->source_record_count, plan->worker_plans[i].source_lock));
+    }
     if (worker->fold_record_count != 0) {
       IREE_RETURN_IF_ERROR(iree_string_builder_append_format(
           builder,

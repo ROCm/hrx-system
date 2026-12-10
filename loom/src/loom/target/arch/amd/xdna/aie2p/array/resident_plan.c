@@ -90,6 +90,8 @@ static bool loom_aie2p_array_worker_program_equal(
   const loom_aie2p_array_worker_plan_t* rhs_plan =
       &plan->worker_plans[rhs_worker_index];
   if (lhs_worker->source != rhs_worker->source ||
+      lhs_worker->source_record_count != rhs_worker->source_record_count ||
+      lhs_plan->source_lock_selector != rhs_plan->source_lock_selector ||
       lhs_worker->fold_record_count != rhs_worker->fold_record_count ||
       lhs_worker->fold_output_port != rhs_worker->fold_output_port ||
       lhs_worker->fold_output_count != rhs_worker->fold_output_count ||
