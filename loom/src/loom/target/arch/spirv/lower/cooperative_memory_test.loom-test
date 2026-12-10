@@ -508,3 +508,91 @@ low.kernel.def target<spirv.logical.core> abi_layout({signature = (buffer, f16, 
   OpControlBarrier.subgroup.workgroup.acq_rel
   return
 }
+
+// ====
+
+// Without a BF16 cooperative accumulator, a full publication to BF16 cannot
+// use the cooperative store contract. It uses the same staging realization as
+// clipped publication, without destination bounds guards.
+// RUN: emit spirv-low control-flow=structured-low target=spirv:vulkan1.3+bda+subgroup32+reductions+hal features=FLOAT16,BFLOAT16_TYPE_KHR,COOPERATIVE_MATRIX_KHR,WORKGROUP_MEMORY_EXPLICIT_LAYOUT_KHR
+
+kernel.def @narrow_matrix_product() {
+  %unit = index.constant 1 : index
+  %width = target.subgroup.size : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%width, %unit, %unit) : index
+} launch(%output: buffer, %left: f16, %right: f16, %initial: f32) {
+  %base = index.constant 0 : offset
+  %aligned = buffer.assume.alignment %output {minimum_alignment = 16} : buffer
+  %destination = buffer.view %aligned[%base] : buffer -> view<16x16xbf16>
+  %m = index.constant 16 : index
+  %n = index.constant 16 : index
+  %k = index.constant 16 : index
+  %lhs_data = vector.splat %left : vector<16xf16>
+  %rhs_data = vector.splat %right : vector<16xf16>
+  %init_data = vector.splat %initial : vector<8xf32>
+  %lhs = vector.fragment<lhs> %lhs_data shape [%m, %k] : vector<16xf16>
+  %rhs = vector.fragment<rhs> %rhs_data shape [%k, %n] : vector<16xf16>
+  %init = vector.fragment<init> %init_data shape [%m, %n] : vector<8xf32>
+  %result = vector.mma %lhs, %rhs, %init : vector<16xf16>, vector<16xf16>, vector<8xf32>
+  vector.fragment.store<result> %result, %destination[0, 0] shape [%m, %n] : vector<8xf32>, view<16x16xbf16>
+  kernel.return
+}
+
+// ----
+low.kernel.def target<spirv.logical.core> abi_layout({signature = (buffer, f16, f16, f32) -> ()}) workgroup_size(32, 1, 1) workgroup_count(1, 1, 1) @narrow_matrix_product(%left: reg<spirv.id : f16>, %right: reg<spirv.id : f16>, %initial: reg<spirv.id : f32>) asm {
+  %aligned = resource<hal_binding> {index = 0, source_type = hal.buffer} : reg<spirv.ptr.storage_buffer>
+  %60 = storage {byte_alignment = 16, byte_length = 1024} : low.storage<workgroup>
+  %lhs = OpCompositeConstruct.cooperative.f16.16x16.lhs %left : reg<spirv.id : spirv.cooperative_matrix<16x16xf16, subgroup, matrix_a>>
+  %rhs = OpCompositeConstruct.cooperative.f16.16x16.rhs %right : reg<spirv.id : spirv.cooperative_matrix<16x16xf16, subgroup, matrix_b>>
+  %init = OpCompositeConstruct.cooperative.f32.16x16.accumulator %initial : reg<spirv.id : spirv.cooperative_matrix<16x16xf32, subgroup, matrix_accumulator>>
+  %result = OpCooperativeMatrixMulAddKHR.f16.16x16x16.f32.subgroup %lhs, %rhs, %init : reg<spirv.id : spirv.cooperative_matrix<16x16xf32, subgroup, matrix_accumulator>>
+  %65 = storage_address %60 : low.storage<workgroup> -> reg<spirv.ptr.workgroup.array.f32>
+  %67 = OpConstant.offset64 16
+  %68 = OpUConvert.offset64.u32 %67
+  %69 = OpConstant.offset64 0
+  %70 = OpAccessChain.workgroup.f32.byte_offset %65, %69
+  OpCooperativeMatrixStoreKHR.accumulator.f32.16x16.subgroup.workgroup %70, %result, %68, 0
+  OpControlBarrier.subgroup.workgroup.acq_rel
+  %71 = OpLoadBuiltin.subgroup_local_invocation_id
+  %72 = OpConstant.i32 32 : reg<spirv.id : index>
+  %73 = OpConstant.i32 256 : reg<spirv.id : index>
+  %74 = OpConstant.i32 4 : reg<spirv.id : index>
+  %75 = OpConstant.i32 15 : reg<spirv.id : index>
+  low.scf.for signed [%71 to %73 step %72] do(%76: reg<spirv.id : index>) {
+    %77 = OpShiftRightLogical %76, %74 : reg<spirv.id : index>
+    %78 = OpBitwiseAnd %76, %75 : reg<spirv.id : index>
+    %80 = OpShiftLeftLogical %77, %74 : reg<spirv.id : index>
+    %81 = OpIAdd %78, %80 : reg<spirv.id : index>
+    %82 = OpAccessChain.workgroup.f32.element_index %65, %81
+    %83 = OpLoad.workgroup.f32 %82
+    %84 = OpBitcast.f32.i32 %83 : reg<spirv.id>
+    %85 = OpConstant.i32 16 : reg<spirv.id>
+    %86 = OpShiftRightLogical %84, %85 : reg<spirv.id>
+    %87 = OpConstant.i32 1 : reg<spirv.id>
+    %88 = OpBitwiseAnd %86, %87 : reg<spirv.id>
+    %89 = OpConstant.i32 32767 : reg<spirv.id>
+    %90 = OpIAdd %89, %88 : reg<spirv.id>
+    %91 = OpIAdd %84, %90 : reg<spirv.id>
+    %92 = OpShiftRightLogical %91, %85 : reg<spirv.id>
+    %93 = OpConstant.i32 2147483647 : reg<spirv.id>
+    %94 = OpBitwiseAnd %84, %93 : reg<spirv.id>
+    %95 = OpConstant.i32 2139095040 : reg<spirv.id>
+    %96 = OpSGreaterThan %94, %95 : reg<spirv.id>
+    %97 = OpConstant.i32 64 : reg<spirv.id>
+    %98 = OpBitwiseOr %86, %97 : reg<spirv.id>
+    %99 = OpSelect %96, %98, %92 : reg<spirv.id>
+    %100 = OpBitcast.i32.v2bf16 %99 : reg<spirv.id>
+    %101 = OpCompositeExtract.v2bf16.bf16 %100, 0
+    %102 = OpSConvert.i32.offset64 %78
+    %103 = OpConstant.offset64 2
+    %104 = OpIMul.offset64 %102, %103
+    %105 = OpSConvert.i32.offset64 %77
+    %106 = OpConstant.offset64 32
+    %107 = OpIMul.offset64 %105, %106
+    %108 = OpIAdd.offset64 %104, %107
+    %109 = OpPtrAccessChain.storage_buffer.bf16.byte_offset %aligned, %108
+    OpStore.storage_buffer.bf16 %109, %101
+  }
+  OpControlBarrier.subgroup.workgroup.acq_rel
+  return
+}

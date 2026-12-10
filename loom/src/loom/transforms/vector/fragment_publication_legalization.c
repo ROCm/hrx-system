@@ -66,6 +66,58 @@ typedef struct loom_vector_fragment_publication_layout_t {
   loom_type_t destination_element_type;
 } loom_vector_fragment_publication_layout_t;
 
+static bool loom_vector_fragment_publication_is_clipped(const loom_op_t* op) {
+  return loom_vector_fragment_store_clip_isa(op);
+}
+
+static bool loom_vector_fragment_publication_has_blocks(const loom_op_t* op) {
+  return loom_vector_fragment_publication_is_clipped(op)
+             ? loom_vector_fragment_store_clip_blocks_is_present(op)
+             : loom_vector_fragment_store_blocks_is_present(op);
+}
+
+static loom_value_id_t loom_vector_fragment_publication_value(
+    const loom_op_t* op) {
+  return loom_vector_fragment_publication_is_clipped(op)
+             ? loom_vector_fragment_store_clip_value(op)
+             : loom_vector_fragment_store_value(op);
+}
+
+static loom_value_id_t loom_vector_fragment_publication_view(
+    const loom_op_t* op) {
+  return loom_vector_fragment_publication_is_clipped(op)
+             ? loom_vector_fragment_store_clip_view(op)
+             : loom_vector_fragment_store_view(op);
+}
+
+static loom_value_id_t loom_vector_fragment_publication_blocks(
+    const loom_op_t* op) {
+  return loom_vector_fragment_publication_is_clipped(op)
+             ? loom_vector_fragment_store_clip_blocks(op)
+             : loom_vector_fragment_store_blocks(op);
+}
+
+static loom_value_id_t loom_vector_fragment_publication_rows(
+    const loom_op_t* op) {
+  return loom_vector_fragment_publication_is_clipped(op)
+             ? loom_vector_fragment_store_clip_rows(op)
+             : loom_vector_fragment_store_rows(op);
+}
+
+static loom_value_id_t loom_vector_fragment_publication_columns(
+    const loom_op_t* op) {
+  return loom_vector_fragment_publication_is_clipped(op)
+             ? loom_vector_fragment_store_clip_columns(op)
+             : loom_vector_fragment_store_columns(op);
+}
+
+static loom_vector_role_t loom_vector_fragment_publication_role(
+    const loom_op_t* op) {
+  return loom_vector_fragment_publication_is_clipped(op)
+             ? loom_vector_fragment_store_clip_role(op)
+             : loom_vector_fragment_store_role(op);
+}
+
 static bool loom_vector_fragment_publication_exact_positive_value(
     loom_rewriter_t* rewriter, loom_value_id_t value, int64_t* out_value) {
   return loom_value_facts_as_exact_i64(
@@ -77,19 +129,19 @@ static bool loom_vector_fragment_publication_shape(
     loom_target_legalization_context_t* context, const loom_op_t* op,
     loom_vector_fragment_publication_shape_t* out_shape) {
   *out_shape = (loom_vector_fragment_publication_shape_t){0};
-  const bool has_blocks = loom_vector_fragment_store_clip_blocks_is_present(op);
+  const bool has_blocks = loom_vector_fragment_publication_has_blocks(op);
   int64_t block_count = 1;
   int64_t row_count = 0;
   int64_t column_count = 0;
   if ((has_blocks &&
        !loom_vector_fragment_publication_exact_positive_value(
-           context->rewriter, loom_vector_fragment_store_clip_blocks(op),
+           context->rewriter, loom_vector_fragment_publication_blocks(op),
            &block_count)) ||
       !loom_vector_fragment_publication_exact_positive_value(
-          context->rewriter, loom_vector_fragment_store_clip_rows(op),
+          context->rewriter, loom_vector_fragment_publication_rows(op),
           &row_count) ||
       !loom_vector_fragment_publication_exact_positive_value(
-          context->rewriter, loom_vector_fragment_store_clip_columns(op),
+          context->rewriter, loom_vector_fragment_publication_columns(op),
           &column_count)) {
     return false;
   }
@@ -183,9 +235,9 @@ static bool loom_vector_fragment_publication_layout(
   }
 
   const loom_type_t source_type = loom_module_value_type(
-      context->module, loom_vector_fragment_store_clip_value(op));
+      context->module, loom_vector_fragment_publication_value(op));
   const loom_type_t destination_view_type = loom_module_value_type(
-      context->module, loom_vector_fragment_store_clip_view(op));
+      context->module, loom_vector_fragment_publication_view(op));
   if (!loom_type_is_vector(source_type) ||
       !loom_type_is_view(destination_view_type)) {
     return false;
@@ -353,7 +405,7 @@ static iree_status_t loom_vector_fragment_publication_build_full_store(
     loom_target_legalization_context_t* context, const loom_op_t* op,
     loom_value_id_t scratch_view, loom_value_id_t zero_index,
     loom_value_id_t subgroup_column_base) {
-  const bool has_blocks = loom_vector_fragment_store_clip_blocks_is_present(op);
+  const bool has_blocks = loom_vector_fragment_publication_has_blocks(op);
   const loom_vector_fragment_store_build_flags_t build_flags =
       has_blocks ? LOOM_VECTOR_FRAGMENT_STORE_BUILD_FLAG_HAS_BLOCKS : 0;
   const loom_value_id_t indices[3] = {zero_index, zero_index,
@@ -363,13 +415,13 @@ static iree_status_t loom_vector_fragment_publication_build_full_store(
   loom_op_t* store_op = NULL;
   return loom_vector_fragment_store_build(
       &context->rewriter->builder, build_flags,
-      loom_vector_fragment_store_clip_role(op), /*instance_flags=*/0,
-      loom_vector_fragment_store_clip_value(op), scratch_view,
+      loom_vector_fragment_publication_role(op), /*instance_flags=*/0,
+      loom_vector_fragment_publication_value(op), scratch_view,
       has_blocks ? indices : &indices[1], index_count,
       has_blocks ? static_indices : &static_indices[1], index_count,
-      loom_vector_fragment_store_clip_blocks(op),
-      loom_vector_fragment_store_clip_rows(op),
-      loom_vector_fragment_store_clip_columns(op), /*cache_scope=*/0,
+      loom_vector_fragment_publication_blocks(op),
+      loom_vector_fragment_publication_rows(op),
+      loom_vector_fragment_publication_columns(op), /*cache_scope=*/0,
       /*cache_temporal=*/0, op->location, &store_op);
 }
 
@@ -442,7 +494,7 @@ static iree_status_t loom_vector_fragment_publication_build_destination_indices(
     loom_value_id_t* out_condition) {
   loom_builder_t* builder = &context->rewriter->builder;
   const loom_type_t view_type = loom_module_value_type(
-      context->module, loom_vector_fragment_store_clip_view(op));
+      context->module, loom_vector_fragment_publication_view(op));
   const uint8_t view_rank = loom_type_rank(view_type);
   loom_value_id_t* indices = NULL;
   IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
@@ -461,24 +513,26 @@ static iree_status_t loom_vector_fragment_publication_build_destination_indices(
   }
 
   loom_value_id_t condition = LOOM_VALUE_ID_INVALID;
-  for (uint8_t axis = 0; axis < view_rank; ++axis) {
-    loom_value_id_t bound = LOOM_VALUE_ID_INVALID;
-    IREE_RETURN_IF_ERROR(loom_vector_fragment_publication_build_view_bound(
-        builder, view_type, axis, op->location, &bound));
-    loom_op_t* compare_op = NULL;
-    IREE_RETURN_IF_ERROR(
-        loom_index_cmp_build(builder, LOOM_INDEX_CMP_PREDICATE_ULT,
-                             indices[axis], bound, op->location, &compare_op));
-    const loom_value_id_t axis_condition = loom_index_cmp_result(compare_op);
-    if (condition == LOOM_VALUE_ID_INVALID) {
-      condition = axis_condition;
-      continue;
+  if (loom_vector_fragment_publication_is_clipped(op)) {
+    for (uint8_t axis = 0; axis < view_rank; ++axis) {
+      loom_value_id_t bound = LOOM_VALUE_ID_INVALID;
+      IREE_RETURN_IF_ERROR(loom_vector_fragment_publication_build_view_bound(
+          builder, view_type, axis, op->location, &bound));
+      loom_op_t* compare_op = NULL;
+      IREE_RETURN_IF_ERROR(loom_index_cmp_build(
+          builder, LOOM_INDEX_CMP_PREDICATE_ULT, indices[axis], bound,
+          op->location, &compare_op));
+      const loom_value_id_t axis_condition = loom_index_cmp_result(compare_op);
+      if (condition == LOOM_VALUE_ID_INVALID) {
+        condition = axis_condition;
+        continue;
+      }
+      loom_op_t* and_op = NULL;
+      IREE_RETURN_IF_ERROR(loom_scalar_andi_build(
+          builder, condition, axis_condition,
+          loom_type_scalar(LOOM_SCALAR_TYPE_I1), op->location, &and_op));
+      condition = loom_scalar_andi_result(and_op);
     }
-    loom_op_t* and_op = NULL;
-    IREE_RETURN_IF_ERROR(loom_scalar_andi_build(
-        builder, condition, axis_condition,
-        loom_type_scalar(LOOM_SCALAR_TYPE_I1), op->location, &and_op));
-    condition = loom_scalar_andi_result(and_op);
   }
   *out_indices = indices;
   *out_condition = condition;
@@ -534,11 +588,14 @@ static iree_status_t loom_vector_fragment_publication_build_scalar_copy(
           context, op, layout, origin_indices, block, row, column,
           &destination_indices, &condition));
   loom_op_t* if_op = NULL;
-  IREE_RETURN_IF_ERROR(loom_scf_if_build(
-      builder, /*build_flags=*/0, condition, /*result_types=*/NULL, 0,
-      /*tied_results=*/NULL, 0, op->location, &if_op));
-  const loom_builder_ip_t saved_ip =
-      loom_builder_enter_region(builder, if_op, loom_scf_if_then_region(if_op));
+  loom_builder_ip_t saved_ip = {0};
+  if (condition != LOOM_VALUE_ID_INVALID) {
+    IREE_RETURN_IF_ERROR(loom_scf_if_build(
+        builder, /*build_flags=*/0, condition, /*result_types=*/NULL, 0,
+        /*tied_results=*/NULL, 0, op->location, &if_op));
+    saved_ip = loom_builder_enter_region(builder, if_op,
+                                         loom_scf_if_then_region(if_op));
+  }
 
   loom_op_t* load_op = NULL;
   iree_status_t status = loom_view_load_build(
@@ -554,7 +611,7 @@ static iree_status_t loom_vector_fragment_publication_build_scalar_copy(
         layout->destination_element_type, op->location, &value);
   }
   const loom_type_t destination_view_type = loom_module_value_type(
-      context->module, loom_vector_fragment_store_clip_view(op));
+      context->module, loom_vector_fragment_publication_view(op));
   const uint8_t destination_rank = loom_type_rank(destination_view_type);
   int64_t* destination_static_indices = NULL;
   if (iree_status_is_ok(status)) {
@@ -578,17 +635,19 @@ static iree_status_t loom_vector_fragment_publication_build_scalar_copy(
         loom_memory_access_cast(context->module, op);
     status = loom_view_store_build(
         builder, cache_policy.build_flags, loom_memory_access_flags(access),
-        value, loom_vector_fragment_store_clip_view(op), destination_indices,
+        value, loom_vector_fragment_publication_view(op), destination_indices,
         destination_rank, destination_static_indices, destination_rank,
         cache_policy.cache_scope, cache_policy.cache_temporal, op->location,
         &store_op);
   }
-  if (iree_status_is_ok(status)) {
+  if (iree_status_is_ok(status) && if_op != NULL) {
     loom_op_t* yield_op = NULL;
     status = loom_scf_yield_build(builder, /*values=*/NULL, 0, op->location,
                                   &yield_op);
   }
-  loom_builder_restore(builder, saved_ip);
+  if (if_op != NULL) {
+    loom_builder_restore(builder, saved_ip);
+  }
   return status;
 }
 
@@ -706,7 +765,7 @@ static iree_status_t loom_vector_legalize_fragment_publication(
       &context->rewriter->builder, op->location));
 
   const loom_type_t destination_view_type = loom_module_value_type(
-      context->module, loom_vector_fragment_store_clip_view(op));
+      context->module, loom_vector_fragment_publication_view(op));
   loom_value_id_t* origin_indices = NULL;
   IREE_RETURN_IF_ERROR(loom_vector_fragment_publication_build_origin_indices(
       context, op, destination_view_type, &origin_indices));
@@ -722,6 +781,12 @@ static iree_status_t loom_vector_legalize_fragment_publication(
 
 static const loom_target_legalizer_rule_t
     kVectorFragmentPublicationLegalizerRules[] = {
+        {
+            .root_kind = LOOM_OP_VECTOR_FRAGMENT_STORE,
+            .flags =
+                LOOM_TARGET_LEGALIZER_ENTRY_FLAG_REQUIRE_CONTRACT_REJECTION,
+            .legalize = loom_vector_legalize_fragment_publication,
+        },
         {
             .root_kind = LOOM_OP_VECTOR_FRAGMENT_STORE_CLIP,
             .flags =

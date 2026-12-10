@@ -16,8 +16,8 @@ extern "C" {
 #endif
 
 // Returns the shared target-strategy provider for fragment publication. It is
-// composed after target-owned providers so direct logical-coordinate stores
-// win before staged publication through an admitted full-fragment store.
+// composed after target-owned providers so admitted full or clipped stores win
+// before staged publication through an admitted full-fragment store.
 const loom_target_legalizer_provider_t*
 loom_vector_fragment_publication_legalizer_provider(void);
 
