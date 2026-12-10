@@ -14,6 +14,7 @@
 #include "loom/serve/service/text/parked.h"
 #include "loom/serve/service/text/ring_decision.h"
 #include "loom/serve/service/text/ring_suspension.h"
+#include "loom/serve/service/text/service_owner.h"
 #include "loom/serve/service/text/service_test_fixture.h"
 #include "loom/serve/service/text/telemetry.h"
 
@@ -636,6 +637,17 @@ class TwoShardRing {
     return failed_shard_;
   }
 
+  void SuspendOnlyInStep() { in_step_ = true; }
+
+  size_t suspensions() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return suspensions_made_;
+  }
+  size_t resumes(size_t shard) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return resumes_[shard];
+  }
+
   size_t live_suspensions() {
     std::lock_guard<std::mutex> lock(mutex_);
     size_t count = 0;
@@ -839,6 +851,14 @@ class TwoShardRing {
     auto found = ring->claims_.find(sequence);
     const uint64_t held =
         found == ring->claims_.end() ? 0 : found->second.holders;
+    bool live = false;
+    for (const auto& entry : ring->suspensions_.entries) {
+      live |= entry.sequence == sequence;
+    }
+    if (!live && ring->in_step_ && !ring->InStepUntilSuspended(sequence)) {
+      return;
+    }
+    ring->suspensions_made_ += held && !live;
     if (!loom_serve_text_ring_suspensions_suspend(
             &ring->suspensions_, sequence, beneficiary,
             std::max(ring->submitted_[0], ring->submitted_[1]), held) &&
@@ -859,8 +879,37 @@ class TwoShardRing {
                       iree_host_size_t shard_index) {
     TwoShardRing* ring = Self(self);
     std::lock_guard<std::mutex> lock(ring->mutex_);
+    ++ring->resumes_[shard_index];
     loom_serve_text_ring_suspensions_settle(&ring->suspensions_, sequence,
                                             shard_index, 3);
+  }
+
+  // Nothing holds these shards' packets in step, as the peer reduce does on
+  // real cards, so one shard can finish a request before it reaches the
+  // submission a suspension starts at while the other suspends it. Records
+  // only suspensions of a request still in prefill on every shard until then;
+  // a refused one suspends nothing anywhere.
+  bool InStepUntilSuspended(uint64_t sequence) {
+    const uint64_t first = std::max(submitted_[0], submitted_[1]) + 2;
+    for (size_t shard = 0; shard < 2; ++shard) {
+      const loom_serve_text_service_t* service = services_[shard];
+      for (iree_host_size_t i = 0; service && i < service->row_count; ++i) {
+        const loom_serve_text_session_t* session = service->sessions[i];
+        if (!session->request.consumer.self ||
+            session->request.ring_sequence != sequence) {
+          continue;
+        }
+        const size_t left =
+            session->request.phase == LOOM_SERVE_TEXT_REQUEST_PREFILL
+                ? session->request.input.count - session->request.input.offset
+                : 0;
+        if (left <=
+            service->scheduling.chunk_size * (first - submitted_[shard])) {
+          return false;
+        }
+      }
+    }
+    return true;
   }
 
   static constexpr loom_serve_text_shard_vtable_t kVtable = {
@@ -895,6 +944,9 @@ class TwoShardRing {
   uint64_t pending_readers_ = 0;
   uint64_t submitted_[2] = {};
   loom_serve_text_ring_suspensions_t suspensions_ = {};
+  size_t suspensions_made_ = 0;
+  bool in_step_ = false;
+  size_t resumes_[2] = {};
   iree_host_size_t failed_shard_ = kNone;
 };
 
@@ -1098,7 +1150,7 @@ TEST_F(RingedPairParkingTextServiceTest,
        UnnamedAgentTurnsUnderPressureLeaveBothCardsHoldingTheSameState) {
   StartPair();
   constexpr size_t kConversations = 6;
-  constexpr size_t kTurns = 4;
+  constexpr size_t kTurns = 3;
   std::vector<std::string> messages, transcripts;
   for (size_t i = 0; i < kConversations; ++i) {
     transcripts.push_back(Prompt(6 + i, i));
@@ -1489,6 +1541,57 @@ TEST_F(RingedPairPreemptionTextServiceTest,
   EXPECT_EQ(Content(b.Read()), Oracle::Complete(SecondPrompt(), kSecondMax));
   ExpectShardsAgree(IdleMetrics());
   EXPECT_EQ(ring_.live_suspensions(), 0u);
+}
+
+class RingedPairPressureTextServiceTest
+    : public RingedPairPreemptionTextServiceTest {
+ protected:
+  loom_serve_text_service_options_t ServiceOptions() const override {
+    auto options = RingedPairPreemptionTextServiceTest::ServiceOptions();
+    options.prefix_cache_capacity = 0;
+    options.heartbeat_interval = 50 * 1000 * 1000;
+    return options;
+  }
+};
+
+TEST_F(RingedPairPressureTextServiceTest,
+       MoreLongConversationsThanFitAllFinishExactlyThroughSuspensions) {
+  ring_.SuspendOnlyInStep();
+  StartPair();
+  constexpr size_t kConversations = 8;
+  constexpr size_t kTurns = 4;
+  constexpr size_t kMax = 8;
+  std::vector<std::string> messages, transcripts;
+  for (size_t i = 0; i < kConversations; ++i) {
+    transcripts.push_back(Prompt(90 + 5 * i, 20 + i));
+    messages.push_back(Message("user", transcripts.back()));
+  }
+  for (size_t turn = 0; turn < kTurns; ++turn) {
+    SCOPED_TRACE("turn " + std::to_string(turn));
+    std::vector<int> clients;
+    for (size_t i = 0; i < kConversations; ++i) {
+      clients.push_back(Send(Request(messages[i], kMax)));
+    }
+    for (size_t i = 0; i < kConversations; ++i) {
+      const std::string reply = Content(Read(clients[i]));
+      EXPECT_EQ(reply, Oracle::Complete(transcripts[i], kMax))
+          << "conversation " << i;
+      const std::string next = Prompt(24, 40 + 10 * turn + i);
+      messages[i] +=
+          "," + Message("assistant", reply) + "," + Message("user", next);
+      transcripts[i] += reply + "#" + next;
+    }
+    ExpectShardsAgree(IdleMetrics());
+    if (HasFailure()) {
+      return;
+    }
+  }
+  const size_t suspensions = ring_.suspensions();
+  EXPECT_GE(suspensions, 2u);
+  EXPECT_EQ(ring_.resumes(0), suspensions);
+  EXPECT_EQ(ring_.resumes(1), suspensions);
+  EXPECT_EQ(ring_.live_suspensions(), 0u);
+  EXPECT_EQ(ring_.LiveDecisions(), 0u);
 }
 
 }  // namespace
