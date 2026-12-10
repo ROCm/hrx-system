@@ -28,9 +28,6 @@ from loom.target.arch.amd.xdna.aie4.core_machine_data import (
 
 _FORMS = {form.name: form for form in CORE_MACHINE_TABLE.forms}
 _ENCODINGS = {row.name: row for row in CORE_ENCODING_TABLE.instructions}
-_REGISTERS = {
-    register.name: i for i, register in enumerate(CORE_MACHINE_TABLE.physical_registers)
-}
 _IMMEDIATES = {row.name: row for row in CORE_MACHINE_TABLE.immediates}
 _CANDIDATES = {row.name: row.candidates for row in CORE_MACHINE_TABLE.register_classes}
 
@@ -47,14 +44,14 @@ def _op(name: str, **fields: str | int) -> InstructionInstance:
             encoded = encode_immediate(_IMMEDIATES[operand.type_name], value)
         else:
             assert isinstance(value, str)
-            index = _REGISTERS[value]
             if operand.kind == MachineOperandKind.REGISTER_ADAPTER:
-                owner = CORE_REGISTER_ENCODINGS.adapter_map_ids[operand.type_name]
-                index += CORE_REGISTER_ENCODINGS.bases[owner]
-                assert CORE_REGISTER_ENCODINGS.owners[index] == owner
+                encoded = CORE_REGISTER_ENCODINGS.adapter_value(
+                    operand.type_name, value
+                )
             else:
                 assert value in _CANDIDATES[operand.type_name]
-            encoded = CORE_REGISTER_ENCODINGS.values[index]
+                index = CORE_REGISTER_ENCODINGS.register_ids[value]
+                encoded = CORE_REGISTER_ENCODINGS.values[index]
         values.append((field.name, encoded & field.value_mask))
     assert not fields
     return InstructionInstance(name, tuple(values))
@@ -64,15 +61,22 @@ def _packet(name: str, *instructions: InstructionInstance) -> bytes:
     return encode_bundle(CORE_ENCODING_TABLE, BundleInstance(name, instructions))
 
 
-def test_complete_formats_use_invertible_fields_and_unique_packet_prefixes() -> None:
+def test_native_packet_windows_and_prefixes_match_the_bit_encoder() -> None:
     validate_encoding_table(
         CORE_ENCODING_TABLE, SLOT_BIT_COUNTS, maximum_packet_bytes=MAX_PACKET_BYTES
     )
+    nops = {op.slot: op for op in _ENCODINGS.values() if op.name.startswith("NOP")}
     for packet in CORE_ENCODING_TABLE.bundle_formats:
+        bits = int.from_bytes(packet.fixed_prefix, "little")
         for field in packet.fields:
             offset, shift = packet.slot_window(field)
             for bit in field.mappings:
                 assert offset * 8 + shift + bit.value_bit == bit.target_bit
+            bits |= nops[field.slot].fixed_value << (offset * 8 + shift)
+        expected = _packet(
+            packet.name, *(_op(nops[field.slot].name) for field in packet.fields)
+        )
+        assert bits.to_bytes(packet.bit_count // 8, "little") == expected
 
 
 def test_full_width_nop_bundle() -> None:

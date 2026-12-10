@@ -152,7 +152,14 @@ def test_sparse_maps_preserve_membership_and_unmasked_values() -> None:
             present = i < len(maps.owners) and maps.owners[i] == owner
             assert present == (register.name in expected)
             if present:
-                assert maps.values[i] == expected[register.name]
+                value = maps.adapter_value(adapter.name, register.name)
+                assert value == expected[register.name]
+
+    # An AGU can read r0 but cannot write it. A displaced lookup may land
+    # in another adapter's cells or beyond the last populated cell.
+    for name in ("r0", "za"):
+        with pytest.raises(ValueError, match="cannot encode"):
+            maps.adapter_value("OP_mAguDst", name)
 
 
 def test_immediate_domains_at_sign_and_scale_boundaries() -> None:

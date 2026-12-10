@@ -17,19 +17,24 @@ from pathlib import Path
 
 from loom.target import low_descriptors as d
 from loom.target.arch.amd.xdna.aie import schedule
-from loom.target.arch.amd.xdna.aie.descriptor import immediate_descriptor
+from loom.target.arch.amd.xdna.aie.descriptor import (
+    RegisterEvent,
+    event_separations,
+    immediate_descriptor,
+    pipeline_issue_uses,
+    schedule_latency,
+)
 from loom.target.arch.amd.xdna.aie.machine import MachineOperandKind
 from loom.target.arch.amd.xdna.aie4.core_encoding_data import CORE_ENCODING_TABLE
-from loom.target.arch.amd.xdna.aie4.core_machine_data import CORE_MACHINE_TABLE
+from loom.target.arch.amd.xdna.aie4.core_machine_data import (
+    CORE_MACHINE_TABLE,
+    CORE_REGISTER_ENCODINGS,
+)
 from loom.target.arch.amd.xdna.aie4.core_schedule_data import register_schedule
 
 _KEY = "amd.xdna.aie4.core"
 _REGISTERS = {r.name: r for r in CORE_MACHINE_TABLE.physical_registers}
 _CLASSES = {c.name: c for c in CORE_MACHINE_TABLE.register_classes}
-_ADAPTERS = {
-    a.name: dict(a.effective_register_encodings)
-    for a in CORE_MACHINE_TABLE.register_adapters
-}
 _IMMEDIATES = {
     i.name: (ordinal, i) for ordinal, i in enumerate(CORE_MACHINE_TABLE.immediates, 1)
 }
@@ -159,16 +164,19 @@ def _project(op: Operation):
         names = _BANKS[reg.bank][1]
         ports_for_field = port_values.pop(field.name, None)
         cells = []
+        mask = field.value_mask
         for name in names:
             physical = reg.project(name)
             if argument.kind is MachineOperandKind.REGISTER_ADAPTER:
-                code = _ADAPTERS[argument.type_name][physical]
+                code = CORE_REGISTER_ENCODINGS.adapter_value(
+                    argument.type_name, physical
+                )
             else:
                 if physical not in _CLASSES[argument.type_name].candidates:
                     raise ValueError(f"{op.form}.{field.name} cannot encode {physical}")
                 code = _REGISTERS[physical].hardware_encoding
             port = ports_for_field[physical] if ports_for_field else 0
-            cells.append((code & ((1 << len(field.mappings)) - 1), port))
+            cells.append((code & mask, port))
         fields.append(Field(field.placement, owner, names[0], tuple(cells)))
     if port_values:
         raise ValueError(f"{op.form} has unprojected ports: {port_values.keys()}")
@@ -191,58 +199,22 @@ def _project(op: Operation):
 def _schedule_class(
     itinerary: schedule.Itinerary, memory_flags: tuple
 ) -> d.ScheduleClass:
-    uses = tuple(
-        d.IssueUse(
-            unit.lower(),
-            stage.cycles,
-            1,
-            stage.start_cycle,
-            d.IssueUseKind[stage.kind.name],
-        )
-        for stage in schedule.pipeline_uses(itinerary)
-        for unit in stage.resources
-    )
+    uses = pipeline_issue_uses(itinerary, str.lower)
     return d.ScheduleClass(
         itinerary.name.lower(),
         d.LatencyKind.EXACT,
         d.ModelQuality.EXACT,
-        latency_cycles=max(
-            1,
-            itinerary.memory.last_cycle if itinerary.memory else 0,
-            *itinerary.operand_cycles,
-            *(u.stage + u.cycles for u in uses),
-        ),
+        latency_cycles=schedule_latency(itinerary, uses),
         issue_uses=uses,
         flags=memory_flags,
     )
-
-
-def _separations(events):
-    kinds = {
-        "wr": schedule.DependencyKind.RAW,
-        "rw": schedule.DependencyKind.WAR,
-        "ww": schedule.DependencyKind.WAW,
-    }
-    for before, after in product(events, repeat=2):
-        producer, write = events[before]
-        consumer, read = events[after]
-        pair = before[0] + after[0]
-        if pair == "mm":
-            distance = schedule.memory_separation(producer, consumer)
-        elif pair in kinds:
-            distance = schedule.dependency_separation(
-                producer, write, consumer, read, kinds[pair]
-            )
-        else:
-            continue
-        yield d.EventSeparation(before, after, distance, d.ModelQuality.EXACT)
 
 
 def _descriptors():
     instructions = []
     descriptors = []
     classes = {}
-    events = {}
+    events: dict[str, RegisterEvent | schedule.MemoryCycles] = {}
     for op in _OPERATIONS:
         order, immediates, fields, choices = _project(op)
         timing = next(iter(choices.values()))
@@ -253,7 +225,7 @@ def _descriptors():
             stage = timing.operand_cycles[index]
             bypass = schedule.bypass_class(timing, index) or "none"
             event = f"{'w' if result else 'r'}{stage}_{bypass.lower()}"
-            events[event] = (timing, index)
+            events[event] = RegisterEvent("write" if result else "read", timing, index)
             state = reg.bank in ("za", "zb")
             kind = d.OperandFlag.STATE_WRITE if result else d.OperandFlag.STATE_READ
             operands.append(
@@ -272,7 +244,7 @@ def _descriptors():
         memory_flags = ()
         if timing.memory:
             event = f"mem{timing.memory.first_cycle}_{timing.memory.last_cycle}"
-            events[event] = (timing, 0)
+            events[event] = timing.memory
             load = bool(op.results)
             effects = (
                 d.Effect(
@@ -377,7 +349,7 @@ def _descriptors():
         schedule_classes=tuple(classes.values()),
         descriptors=tuple(descriptors),
         timing_events=tuple(d.TimingEvent(ev) for ev in events),
-        event_separations=tuple(_separations(events)),
+        event_separations=tuple(event_separations(events)),
         supports_native_scheduling=True,
         requires_explicit_asm_surface=True,
     )

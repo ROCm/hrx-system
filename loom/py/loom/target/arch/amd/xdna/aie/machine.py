@@ -264,6 +264,8 @@ def implicit_register_operands(
 class RegisterEncodings:
     """Operand-local register values indexed by map base plus physical ID."""
 
+    # Physical IDs in machine order, shared with the native register tables.
+    register_ids: Mapping[str, int]
     # Named adapters with identical domains and encodings share a map.
     adapter_map_ids: Mapping[str, int]
     # Map zero supplies direct hardware encodings for all physical registers.
@@ -275,6 +277,14 @@ class RegisterEncodings:
 
     def base(self, adapter_name: str) -> int:
         return self.bases[self.adapter_map_ids[adapter_name]]
+
+    def adapter_value(self, adapter_name: str, register: str) -> int:
+        """Resolves a generator-selected register before field truncation."""
+        owner = self.adapter_map_ids[adapter_name]
+        index = self.bases[owner] + self.register_ids[register]
+        if index >= len(self.owners) or self.owners[index] != owner:
+            raise ValueError(f"{adapter_name} cannot encode {register}")
+        return self.values[index]
 
 
 def pack_register_encodings(table: MachineTable) -> RegisterEncodings:
@@ -314,6 +324,7 @@ def pack_register_encodings(table: MachineTable) -> RegisterEncodings:
             owners[base + register_id] = map_id
             values[base + register_id] = value
     return RegisterEncodings(
+        register_ids=register_ids,
         adapter_map_ids={name: map_ids[row] for name, row in rows.items()},
         bases=tuple(bases),
         owners=tuple(owners),

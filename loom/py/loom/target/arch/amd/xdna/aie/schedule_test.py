@@ -89,8 +89,8 @@ def test_dependency_equations_preserve_signed_separations() -> None:
 
 
 def test_memory_equation_uses_last_producer_and_first_consumer_cycle() -> None:
-    producer = replace(_itinerary("producer", ()), memory=MemoryCycles((5, 11)))
-    consumer = replace(_itinerary("consumer", ()), memory=MemoryCycles((7,)))
+    producer = MemoryCycles((5, 11))
+    consumer = MemoryCycles((7,))
     assert memory_separation(producer, consumer) == 5
 
 

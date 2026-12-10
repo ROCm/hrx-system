@@ -160,11 +160,13 @@ loom_generated_source_family(
     output_flags = [
         "--header",
         "--source",
+        "--encoding-types",
         "--encoding",
     ],
     outputs = [
         "core_descriptors.h",
         "core_descriptors.c",
+        "core_encoding_types.inl",
         "core_encoding.inl",
     ],
 )
@@ -244,13 +246,15 @@ loom_cc_library(
     name = "worker",
     srcs = ["worker.c"],
     hdrs = ["worker.h"],
-    textual_hdrs = [":core_encoding.inl"],
+    textual_hdrs = [
+        ":core_encoding.inl",
+        ":core_encoding_types.inl",
+    ],
     deps = [
         ":core_descriptors",
         "//loom/src/loom/codegen/low:frame",
         "//loom/src/loom/codegen/low:packet",
         "//loom/src/loom/codegen/low:target_binding",
-        "//loom/src/loom/codegen/low/allocation:storage",
         "//loom/src/loom/codegen/low/schedule:physical_issue",
         "//loom/src/loom/error:parameter",
         "//loom/src/loom/ops/low",
