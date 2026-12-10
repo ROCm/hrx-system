@@ -1843,7 +1843,8 @@ static iree_status_t loom_amdgpu_finalize_plan(
       return iree_ok_status();
     }
     case LOOM_OP_VECTOR_FRAGMENT_LOAD:
-    case LOOM_OP_VECTOR_FRAGMENT_STORE: {
+    case LOOM_OP_VECTOR_FRAGMENT_STORE:
+    case LOOM_OP_VECTOR_FRAGMENT_STORE_CLIP: {
       loom_amdgpu_fragment_memory_plan_t* fragment =
           (loom_amdgpu_fragment_memory_plan_t*)plan.target_data;
       if (fragment->source.memory_space ==

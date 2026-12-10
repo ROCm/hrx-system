@@ -9,6 +9,7 @@
 #ifndef LOOM_TARGET_ARCH_AMDGPU_LOWER_FRAGMENT_MEMORY_PLAN_H_
 #define LOOM_TARGET_ARCH_AMDGPU_LOWER_FRAGMENT_MEMORY_PLAN_H_
 
+#include "loom/codegen/low/descriptors.h"
 #include "loom/codegen/low/representation_plan.h"
 #include "loom/target/arch/amdgpu/lower/matrix_fragment_state.h"
 #include "loom/target/low_legality.h"
@@ -16,6 +17,12 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+// Returns whether the active target can realize the complete clipped-fragment
+// publication sequence. Source legalization and Low planning share this
+// capability gate so an unavailable sequence takes the reference lowering.
+bool loom_amdgpu_fragment_store_clip_descriptors_available(
+    const loom_low_descriptor_set_t* descriptor_set);
 
 // Publishes the actual canonical coordinates of an accumulator load or costed
 // exact publication choices for a RESULT store. Packed numeric carriers retain

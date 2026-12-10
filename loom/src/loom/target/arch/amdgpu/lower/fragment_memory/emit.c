@@ -43,6 +43,19 @@ typedef struct loom_amdgpu_fragment_memory_pending_store_t {
   loom_value_id_t low_paired_source_register;
 } loom_amdgpu_fragment_memory_pending_store_t;
 
+typedef struct loom_amdgpu_fragment_memory_clip_axis_state_t {
+  // Per-lane logical origin before register and packed-element offsets.
+  loom_value_id_t low_base_coordinate;
+  // Destination-view dimension bound for this logical axis.
+  loom_value_id_t low_bound;
+} loom_amdgpu_fragment_memory_clip_axis_state_t;
+
+typedef struct loom_amdgpu_fragment_memory_clip_state_t {
+  // Materialized clipping state indexed by physical destination-view axis.
+  loom_amdgpu_fragment_memory_clip_axis_state_t
+      axes[LOOM_AMDGPU_FRAGMENT_MEMORY_VIEW_RANK_CAPACITY];
+} loom_amdgpu_fragment_memory_clip_state_t;
+
 static iree_status_t
 loom_amdgpu_emit_fragment_memory_packed_16bit_result_load_packet(
     loom_low_lower_context_t* context, const loom_op_t* source_op,
@@ -137,6 +150,142 @@ static iree_status_t loom_amdgpu_emit_fragment_memory_restore_exec(
       context, source_op, LOOM_AMDGPU_DESCRIPTOR_REF_S_MOV_B64_EXEC,
       &low_saved_exec, 1, loom_named_attr_slice_empty(),
       /*result_types=*/NULL, /*result_count=*/0, &low_op);
+}
+
+static iree_status_t loom_amdgpu_emit_fragment_memory_clip_operand(
+    loom_low_lower_context_t* context, const loom_op_t* source_op,
+    loom_condition_integer_operand_t operand, loom_type_t vgpr_type,
+    loom_value_id_t* out_low_operand) {
+  if (operand.kind == LOOM_CONDITION_INTEGER_OPERAND_CONSTANT) {
+    IREE_ASSERT_GE(operand.constant, 0);
+    IREE_ASSERT_LE((uint64_t)operand.constant, UINT32_MAX);
+    return loom_amdgpu_emit_const_u32(
+        context, source_op, LOOM_AMDGPU_DESCRIPTOR_REF_V_MOV_B32,
+        (uint32_t)operand.constant, vgpr_type, out_low_operand);
+  }
+
+  loom_value_id_t low_operand =
+      loom_low_lower_lookup_value(context, operand.value_id);
+  const loom_module_t* module = loom_low_lower_context_module(context);
+  const loom_type_t low_type = loom_module_value_type(module, low_operand);
+  const uint32_t unit_count = loom_low_register_type_unit_count(low_type);
+  if (unit_count == 2) {
+    loom_type_t lane_type = loom_type_none();
+    if (loom_amdgpu_low_type_is_register_class(context, low_type,
+                                               LOOM_AMDGPU_REG_CLASS_ID_SGPR)) {
+      IREE_RETURN_IF_ERROR(loom_amdgpu_make_sgpr_type(context, &lane_type));
+    } else {
+      IREE_ASSERT_TRUE(loom_amdgpu_low_type_is_register_class(
+          context, low_type, LOOM_AMDGPU_REG_CLASS_ID_VGPR));
+      lane_type = vgpr_type;
+    }
+    IREE_RETURN_IF_ERROR(loom_amdgpu_emit_low_slice(context, source_op,
+                                                    low_operand, /*offset=*/0,
+                                                    lane_type, &low_operand));
+  } else {
+    IREE_ASSERT_EQ(unit_count, 1u);
+  }
+  return loom_amdgpu_materialize_full_low_vgpr_b32(
+      context, source_op, low_operand, out_low_operand);
+}
+
+static iree_status_t loom_amdgpu_initialize_fragment_memory_clip_state(
+    loom_low_lower_context_t* context, const loom_op_t* source_op,
+    const loom_amdgpu_fragment_memory_plan_t* plan,
+    loom_amdgpu_matrix_fragment_lane_ids_t* lane_ids, loom_type_t vgpr_type,
+    loom_amdgpu_fragment_memory_clip_state_t* out_state) {
+  *out_state = (loom_amdgpu_fragment_memory_clip_state_t){0};
+  if (!plan->clips_to_view) {
+    return iree_ok_status();
+  }
+  for (uint8_t axis = 0; axis < plan->view_rank; ++axis) {
+    loom_amdgpu_fragment_memory_clip_axis_state_t* axis_state =
+        &out_state->axes[axis];
+    IREE_RETURN_IF_ERROR(loom_amdgpu_emit_fragment_memory_clip_operand(
+        context, source_op, plan->clip_axes[axis].origin, vgpr_type,
+        &axis_state->low_base_coordinate));
+    IREE_RETURN_IF_ERROR(loom_amdgpu_emit_fragment_memory_lane_coordinate(
+        context, source_op, &plan->coordinate_axes[axis],
+        plan->address_layout.primary_lane_divisor, lane_ids, vgpr_type,
+        axis_state->low_base_coordinate, &axis_state->low_base_coordinate));
+    IREE_RETURN_IF_ERROR(loom_amdgpu_emit_fragment_memory_clip_operand(
+        context, source_op, plan->clip_axes[axis].bound, vgpr_type,
+        &axis_state->low_bound));
+  }
+  return iree_ok_status();
+}
+
+static iree_status_t loom_amdgpu_emit_fragment_memory_clip_mask(
+    loom_low_lower_context_t* context, const loom_op_t* source_op,
+    const loom_amdgpu_fragment_memory_plan_t* plan,
+    const loom_amdgpu_fragment_memory_clip_state_t* clip_state,
+    const loom_amdgpu_fragment_memory_issued_access_t* access,
+    loom_type_t vgpr_type, loom_type_t mask_type,
+    loom_value_id_t* out_low_mask) {
+  *out_low_mask = LOOM_VALUE_ID_INVALID;
+  for (uint8_t axis = 0; axis < plan->view_rank; ++axis) {
+    const loom_amdgpu_fragment_memory_coordinate_axis_t* coordinate_axis =
+        &plan->coordinate_axes[axis];
+    const uint64_t static_coordinate =
+        (uint64_t)
+            coordinate_axis->register_coordinates[access->register_index] +
+        (uint64_t)access->element_index *
+            coordinate_axis->packed_element_coordinate_stride;
+    IREE_ASSERT_LE(static_coordinate, UINT32_MAX);
+    loom_value_id_t low_coordinate = clip_state->axes[axis].low_base_coordinate;
+    if (static_coordinate != 0) {
+      IREE_RETURN_IF_ERROR(loom_amdgpu_emit_vgpr_binary_immediate(
+          context, source_op, LOOM_AMDGPU_DESCRIPTOR_REF_V_ADD_U32_LIT,
+          low_coordinate, (uint32_t)static_coordinate, vgpr_type,
+          &low_coordinate));
+    }
+    loom_value_id_t low_axis_mask = LOOM_VALUE_ID_INVALID;
+    IREE_RETURN_IF_ERROR(loom_amdgpu_emit_binary(
+        context, source_op, LOOM_AMDGPU_DESCRIPTOR_REF_V_CMP_ULT_U32,
+        low_coordinate, clip_state->axes[axis].low_bound, mask_type,
+        &low_axis_mask));
+    if (*out_low_mask == LOOM_VALUE_ID_INVALID) {
+      *out_low_mask = low_axis_mask;
+    } else {
+      IREE_RETURN_IF_ERROR(loom_amdgpu_emit_binary(
+          context, source_op, LOOM_AMDGPU_DESCRIPTOR_REF_S_AND_B64,
+          *out_low_mask, low_axis_mask, mask_type, out_low_mask));
+    }
+  }
+  IREE_ASSERT_NE(*out_low_mask, LOOM_VALUE_ID_INVALID);
+  return iree_ok_status();
+}
+
+static iree_status_t loom_amdgpu_emit_fragment_memory_store_access(
+    loom_low_lower_context_t* context, const loom_op_t* source_op,
+    const loom_amdgpu_fragment_memory_plan_t* plan,
+    const loom_amdgpu_fragment_memory_packet_plan_t* packet,
+    const loom_amdgpu_fragment_memory_issued_access_t* access,
+    const loom_amdgpu_fragment_memory_address_t* address,
+    const loom_amdgpu_fragment_memory_clip_state_t* clip_state,
+    loom_value_id_t low_payload, loom_value_id_t low_resource,
+    loom_value_id_t low_soffset, loom_type_t vgpr_type, loom_type_t mask_type) {
+  if (!plan->clips_to_view) {
+    return loom_amdgpu_emit_fragment_store_packet(
+        context, source_op, plan, packet, access->element_index,
+        access->element_count, address, low_payload, low_resource, low_soffset);
+  }
+
+  IREE_ASSERT_EQ(access->element_count, 1u);
+  // Packet byte bounds cannot express logical per-axis clipping: a column
+  // beyond its row may still name an in-allocation byte in the following row.
+  loom_value_id_t low_clip_mask = LOOM_VALUE_ID_INVALID;
+  IREE_RETURN_IF_ERROR(loom_amdgpu_emit_fragment_memory_clip_mask(
+      context, source_op, plan, clip_state, access, vgpr_type, mask_type,
+      &low_clip_mask));
+  loom_value_id_t low_saved_exec = LOOM_VALUE_ID_INVALID;
+  IREE_RETURN_IF_ERROR(loom_amdgpu_emit_fragment_memory_saveexec(
+      context, source_op, low_clip_mask, mask_type, &low_saved_exec));
+  const iree_status_t status = loom_amdgpu_emit_fragment_store_packet(
+      context, source_op, plan, packet, access->element_index,
+      access->element_count, address, low_payload, low_resource, low_soffset);
+  return iree_status_join(status, loom_amdgpu_emit_fragment_memory_restore_exec(
+                                      context, source_op, low_saved_exec));
 }
 
 iree_status_t loom_amdgpu_emit_fragment_memory_publishing_lane_mask(
@@ -269,6 +418,7 @@ loom_amdgpu_emit_fragment_memory_flush_crosslane_packed_b16_stores(
   if (pending_store_count == 0) {
     return iree_ok_status();
   }
+  IREE_ASSERT_FALSE(plan->clips_to_view);
   const loom_low_lower_resolved_descriptor_t* pack_u16_descriptor =
       iree_any_bit_set(float16_pack_descriptors->flags,
                        LOOM_AMDGPU_FLOAT16_PACK_DESCRIPTOR_FLAG_HAS_PACK_U16)
@@ -365,8 +515,9 @@ static iree_status_t loom_amdgpu_emit_fragment_memory_packed_store_packet(
     const loom_amdgpu_fragment_memory_plan_t* plan,
     const loom_amdgpu_fragment_memory_packet_plan_t* packet,
     loom_amdgpu_fragment_memory_address_state_t* address_state,
+    const loom_amdgpu_fragment_memory_clip_state_t* clip_state,
     loom_value_id_t low_payload, loom_value_id_t low_packet_resource,
-    loom_type_t vgpr_type, loom_value_id_t low_soffset) {
+    loom_type_t vgpr_type, loom_type_t mask_type, loom_value_id_t low_soffset) {
   loom_value_id_t low_payload_register = low_payload;
   if (plan->register_count != 1) {
     IREE_RETURN_IF_ERROR(loom_amdgpu_emit_low_slice(
@@ -390,10 +541,9 @@ static iree_status_t loom_amdgpu_emit_fragment_memory_packed_store_packet(
     IREE_RETURN_IF_ERROR(loom_amdgpu_emit_fragment_memory_vaddr(
         context, source_op, plan, access->register_index, access->element_index,
         access->descriptor_ref, address_state, vgpr_type, &address));
-    IREE_RETURN_IF_ERROR(loom_amdgpu_emit_fragment_store_packet(
-        context, source_op, plan, packet, access->element_index,
-        access->element_count, &address, low_element, low_packet_resource,
-        low_soffset));
+    IREE_RETURN_IF_ERROR(loom_amdgpu_emit_fragment_memory_store_access(
+        context, source_op, plan, packet, access, &address, clip_state,
+        low_element, low_packet_resource, low_soffset, vgpr_type, mask_type));
   }
   return iree_ok_status();
 }
@@ -504,6 +654,14 @@ iree_status_t loom_amdgpu_lower_vector_fragment_store(
   loom_amdgpu_fragment_memory_address_state_t address_state;
   IREE_RETURN_IF_ERROR(loom_amdgpu_initialize_fragment_memory_address_state(
       context, source_op, plan, &lane_ids, vgpr_type, &address_state));
+  loom_type_t clip_mask_type = loom_type_none();
+  if (plan->clips_to_view) {
+    IREE_RETURN_IF_ERROR(
+        loom_amdgpu_make_sgpr_range_type(context, 2, &clip_mask_type));
+  }
+  loom_amdgpu_fragment_memory_clip_state_t clip_state;
+  IREE_RETURN_IF_ERROR(loom_amdgpu_initialize_fragment_memory_clip_state(
+      context, source_op, plan, &lane_ids, vgpr_type, &clip_state));
 
   if (loom_amdgpu_fragment_memory_payload_form_is_store_narrow_f32_to_16bit(
           plan->payload_form)) {
@@ -515,6 +673,7 @@ iree_status_t loom_amdgpu_lower_vector_fragment_store(
     const bool has_crosslane_packed_b16_store =
         loom_amdgpu_fragment_memory_epilogue_strategy_is_crosslane_packed_b16(
             plan->epilogue_strategy);
+    IREE_ASSERT_TRUE(!plan->clips_to_view || !has_crosslane_packed_b16_store);
     const loom_matrix_fragment_packed_b16_publication_t* publication =
         plan->packed_b16_publication;
     IREE_ASSERT_TRUE(!has_crosslane_packed_b16_store ||
@@ -644,10 +803,10 @@ iree_status_t loom_amdgpu_lower_vector_fragment_store(
           context, source_op, plan, access->register_index,
           access->element_index, access->descriptor_ref, &address_state,
           vgpr_type, &address));
-      IREE_RETURN_IF_ERROR(loom_amdgpu_emit_fragment_store_packet(
-          context, source_op, plan, packet, access->element_index,
-          access->element_count, &address, low_payload_packet,
-          low_packet_resource, low_soffset));
+      IREE_RETURN_IF_ERROR(loom_amdgpu_emit_fragment_memory_store_access(
+          context, source_op, plan, packet, access, &address, &clip_state,
+          low_payload_packet, low_packet_resource, low_soffset, vgpr_type,
+          plan->clips_to_view ? clip_mask_type : mask_type));
     }
     IREE_RETURN_IF_ERROR(
         loom_amdgpu_emit_fragment_memory_flush_crosslane_packed_b16_stores(
@@ -668,8 +827,9 @@ iree_status_t loom_amdgpu_lower_vector_fragment_store(
       const loom_amdgpu_fragment_memory_packet_plan_t* packet =
           &plan->packets[packet_index];
       IREE_RETURN_IF_ERROR(loom_amdgpu_emit_fragment_memory_packed_store_packet(
-          context, source_op, plan, packet, &address_state, low_payload,
-          low_packet_resource, vgpr_type, low_soffset));
+          context, source_op, plan, packet, &address_state, &clip_state,
+          low_payload, low_packet_resource, vgpr_type, clip_mask_type,
+          low_soffset));
     }
     return iree_ok_status();
   }
@@ -704,10 +864,10 @@ iree_status_t loom_amdgpu_lower_vector_fragment_store(
     IREE_RETURN_IF_ERROR(loom_amdgpu_emit_fragment_memory_vaddr(
         context, source_op, plan, access->register_index, access->element_index,
         access->descriptor_ref, &address_state, vgpr_type, &address));
-    IREE_RETURN_IF_ERROR(loom_amdgpu_emit_fragment_store_packet(
-        context, source_op, plan, packet, access->element_index,
-        access->element_count, &address, low_payload_packet,
-        low_packet_resource, low_soffset));
+    IREE_RETURN_IF_ERROR(loom_amdgpu_emit_fragment_memory_store_access(
+        context, source_op, plan, packet, access, &address, &clip_state,
+        low_payload_packet, low_packet_resource, low_soffset, vgpr_type,
+        clip_mask_type));
   }
   return iree_ok_status();
 }
@@ -756,6 +916,20 @@ void loom_amdgpu_mark_fragment_memory_plan_storage_demands(
     const loom_amdgpu_fragment_memory_plan_t* plan) {
   (void)source_op;
   loom_amdgpu_mark_fragment_memory_address_storage_demands(context, plan);
+  if (plan->clips_to_view) {
+    for (uint8_t axis = 0; axis < plan->view_rank; ++axis) {
+      const loom_amdgpu_fragment_memory_clip_axis_t* clip_axis =
+          &plan->clip_axes[axis];
+      if (clip_axis->origin.kind == LOOM_CONDITION_INTEGER_OPERAND_VALUE) {
+        loom_low_lower_require_source_value_storage(context,
+                                                    clip_axis->origin.value_id);
+      }
+      if (clip_axis->bound.kind == LOOM_CONDITION_INTEGER_OPERAND_VALUE) {
+        loom_low_lower_require_source_value_storage(context,
+                                                    clip_axis->bound.value_id);
+      }
+    }
+  }
 
   if (plan->operation_kind == LOOM_LOW_SOURCE_MEMORY_OPERATION_LOAD) {
     if (plan->fp8_load_scale_source != LOOM_VALUE_ID_INVALID) {

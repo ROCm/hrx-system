@@ -47,6 +47,7 @@ loom_cc_library(
     ],
     visibility = ["//loom/src/loom/target/arch/amdgpu/lower:implementation"],
     deps = [
+        "//loom/src/loom/codegen/low:descriptors",
         "//loom/src/loom/codegen/low:representation_plan",
         "//loom/src/loom/target:low_legality",
         "//loom/src/loom/target/arch/amdgpu/lower:component_api",

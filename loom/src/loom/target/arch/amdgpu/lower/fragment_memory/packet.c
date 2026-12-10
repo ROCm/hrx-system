@@ -622,6 +622,8 @@ static bool loom_amdgpu_fragment_memory_select_packet(
        i < IREE_ARRAYSIZE(kLoomAmdgpuFragmentMemoryPacketCandidates); ++i) {
     const uint16_t candidate = kLoomAmdgpuFragmentMemoryPacketCandidates[i];
     if (candidate > remaining ||
+        (plan->clips_to_view &&
+         candidate != plan->address_layout.payload_registers_per_element) ||
         (candidate % plan->address_layout.payload_registers_per_element) != 0 ||
         (register_index % plan->address_layout.payload_registers_per_element) !=
             0) {
@@ -872,9 +874,9 @@ static bool loom_amdgpu_fragment_memory_build_packed_direct_publication(
 bool loom_amdgpu_fragment_memory_select_publication(
     const loom_amdgpu_fragment_memory_publication_query_t* query,
     loom_amdgpu_fragment_memory_publication_choice_t* out_choice) {
-  out_choice->packed_b16_publication = NULL;
-  out_choice->strategy = LOOM_AMDGPU_FRAGMENT_MEMORY_EPILOGUE_STRATEGY_NONE;
-  out_choice->packet_count = 0;
+  *out_choice = (loom_amdgpu_fragment_memory_publication_choice_t){
+      .strategy = LOOM_AMDGPU_FRAGMENT_MEMORY_EPILOGUE_STRATEGY_NONE,
+  };
 
   loom_amdgpu_descriptor_ref_t scalar_descriptor_ref =
       LOOM_AMDGPU_DESCRIPTOR_REF_NONE;
@@ -896,6 +898,10 @@ bool loom_amdgpu_fragment_memory_select_publication(
           LOOM_AMDGPU_FRAGMENT_MEMORY_EPILOGUE_STRATEGY_SCALAR_B16_STORE;
       out_choice->packet_count = 1;
     }
+  }
+  if (query->requires_independent_accesses) {
+    return out_choice->strategy ==
+           LOOM_AMDGPU_FRAGMENT_MEMORY_EPILOGUE_STRATEGY_SCALAR_B16_STORE;
   }
 
   loom_amdgpu_fragment_memory_publication_choice_t candidate = {0};

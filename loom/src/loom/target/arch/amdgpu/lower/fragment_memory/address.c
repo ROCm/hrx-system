@@ -564,6 +564,33 @@ static iree_status_t loom_amdgpu_emit_fragment_memory_lane_terms(
   return iree_ok_status();
 }
 
+iree_status_t loom_amdgpu_emit_fragment_memory_lane_coordinate(
+    loom_low_lower_context_t* context, const loom_op_t* source_op,
+    const loom_amdgpu_fragment_memory_coordinate_axis_t* coordinate_axis,
+    uint16_t primary_lane_divisor,
+    loom_amdgpu_matrix_fragment_lane_ids_t* lane_ids, loom_type_t vgpr_type,
+    loom_value_id_t base, loom_value_id_t* out_value) {
+  loom_type_t sgpr_type = loom_type_none();
+  IREE_RETURN_IF_ERROR(loom_amdgpu_make_sgpr_type(context, &sgpr_type));
+  loom_amdgpu_fragment_memory_address_accumulator_t accumulator = {
+      .value = base,
+      .register_kind = LOOM_AMDGPU_FRAGMENT_MEMORY_ADDRESS_REGISTER_VGPR,
+  };
+  for (uint8_t i = 0; i < coordinate_axis->lane_projection.count; ++i) {
+    const loom_matrix_fragment_coordinate_projection_term_t* term =
+        &coordinate_axis->lane_projection.terms[i];
+    loom_value_id_t low_digit = LOOM_VALUE_ID_INVALID;
+    IREE_RETURN_IF_ERROR(loom_amdgpu_emit_fragment_memory_lane_digit(
+        context, source_op, term->source_divisor, term->source_modulus,
+        primary_lane_divisor, lane_ids, vgpr_type, &low_digit));
+    IREE_RETURN_IF_ERROR(loom_amdgpu_emit_fragment_memory_scaled_lane_term(
+        context, source_op, low_digit, term->destination_multiplier, sgpr_type,
+        vgpr_type, &accumulator));
+  }
+  *out_value = accumulator.value;
+  return iree_ok_status();
+}
+
 iree_status_t loom_amdgpu_emit_fragment_memory_lane_offset(
     loom_low_lower_context_t* context, const loom_op_t* source_op,
     const loom_amdgpu_fragment_memory_address_layout_t* layout,

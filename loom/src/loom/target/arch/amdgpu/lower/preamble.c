@@ -1166,7 +1166,8 @@ iree_status_t loom_amdgpu_emit_preamble(void* user_data,
     }
     switch (plan.id) {
       case LOOM_OP_VECTOR_FRAGMENT_LOAD:
-      case LOOM_OP_VECTOR_FRAGMENT_STORE: {
+      case LOOM_OP_VECTOR_FRAGMENT_STORE:
+      case LOOM_OP_VECTOR_FRAGMENT_STORE_CLIP: {
         loom_amdgpu_mark_subgroup_lane_id_live_ins(context, source_op,
                                                    first_workitem_id_ops);
         break;

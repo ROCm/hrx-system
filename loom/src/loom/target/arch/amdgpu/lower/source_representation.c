@@ -598,16 +598,22 @@ static void loom_amdgpu_matrix_representation_observe_memory(
     loom_low_lower_context_t* context, const loom_op_t* source_op,
     loom_low_lower_representation_recorder_t* recorder) {
   const bool is_load = source_op->kind == LOOM_OP_VECTOR_FRAGMENT_LOAD;
+  const bool is_clipped_store =
+      source_op->kind == LOOM_OP_VECTOR_FRAGMENT_STORE_CLIP;
   const loom_value_id_t payload =
-      is_load ? loom_vector_fragment_load_result(source_op)
-              : loom_vector_fragment_store_value(source_op);
+      is_load            ? loom_vector_fragment_load_result(source_op)
+      : is_clipped_store ? loom_vector_fragment_store_clip_value(source_op)
+                         : loom_vector_fragment_store_value(source_op);
   loom_vector_fragment_fact_t fragment;
   if (!loom_amdgpu_matrix_representation_accumulator_fact(context, payload,
                                                           &fragment)) {
     return;
   }
-  if (!is_load &&
-      loom_vector_fragment_store_role(source_op) != LOOM_VECTOR_ROLE_RESULT) {
+  const loom_vector_role_t role =
+      is_load            ? loom_vector_fragment_load_role(source_op)
+      : is_clipped_store ? loom_vector_fragment_store_clip_role(source_op)
+                         : loom_vector_fragment_store_role(source_op);
+  if (!is_load && role != LOOM_VECTOR_ROLE_RESULT) {
     loom_amdgpu_matrix_representation_constrain_canonical(context, payload,
                                                           fragment, recorder);
     return;
@@ -700,7 +706,8 @@ static void loom_amdgpu_source_representation_observe_boundary(
     case LOOM_AMDGPU_MATRIX_REPRESENTATION_ACTION_MEMORY:
       loom_amdgpu_matrix_representation_observe_memory(context, source_op,
                                                        recorder);
-      if (source_op->kind == LOOM_OP_VECTOR_FRAGMENT_STORE) {
+      if (source_op->kind == LOOM_OP_VECTOR_FRAGMENT_STORE ||
+          source_op->kind == LOOM_OP_VECTOR_FRAGMENT_STORE_CLIP) {
         loom_low_lower_representation_claim_operand(recorder, 0);
       }
       return;
@@ -873,6 +880,9 @@ static const loom_low_lower_representation_boundary_t
          LOOM_AMDGPU_MATRIX_REPRESENTATION_ACTION_PIN_VALUE,
          LOOM_LOW_LOWER_REPRESENTATION_BOUNDARY_FLAG_OPERANDS |
              LOOM_LOW_LOWER_REPRESENTATION_BOUNDARY_FLAG_RESULTS},
+        {LOOM_OP_VECTOR_FRAGMENT_STORE_CLIP,
+         LOOM_AMDGPU_MATRIX_REPRESENTATION_ACTION_MEMORY,
+         LOOM_LOW_LOWER_REPRESENTATION_BOUNDARY_FLAG_NONE},
         {LOOM_OP_INDEX_CAST,
          LOOM_AMDGPU_SOURCE_REPRESENTATION_ACTION_ADDRESS_CAST,
          LOOM_LOW_LOWER_REPRESENTATION_BOUNDARY_FLAG_RESULTS},
@@ -940,11 +950,11 @@ static const loom_low_lower_representation_boundary_span_t
         [LOOM_DIALECT_SCALAR - LOOM_DIALECT_SCALAR] = {0, 9},
         [LOOM_DIALECT_SCF - LOOM_DIALECT_SCALAR] = {9, 2},
         [LOOM_DIALECT_VIEW - LOOM_DIALECT_SCALAR] = {11, 3},
-        [LOOM_DIALECT_VECTOR - LOOM_DIALECT_SCALAR] = {14, 13},
-        [LOOM_DIALECT_INDEX - LOOM_DIALECT_SCALAR] = {27, 17},
-        [LOOM_DIALECT_KERNEL - LOOM_DIALECT_SCALAR] = {44, 3},
+        [LOOM_DIALECT_VECTOR - LOOM_DIALECT_SCALAR] = {14, 14},
+        [LOOM_DIALECT_INDEX - LOOM_DIALECT_SCALAR] = {28, 17},
+        [LOOM_DIALECT_KERNEL - LOOM_DIALECT_SCALAR] = {45, 3},
 };
-static_assert(9 + 2 + 3 + 13 + 17 + 3 ==
+static_assert(9 + 2 + 3 + 14 + 17 + 3 ==
                   IREE_ARRAYSIZE(kAmdgpuSourceRepresentationBoundaries),
               "AMDGPU representation spans must cover every boundary");
 static_assert((loom_op_kind_t)LOOM_OP_SCALAR_SITOFP <
@@ -1000,6 +1010,8 @@ static_assert((loom_op_kind_t)LOOM_OP_SCALAR_SITOFP <
                   (loom_op_kind_t)LOOM_OP_VECTOR_FRAGMENT <
                       (loom_op_kind_t)LOOM_OP_VECTOR_FRAGMENT_REPACK &&
                   (loom_op_kind_t)LOOM_OP_VECTOR_FRAGMENT_REPACK <
+                      (loom_op_kind_t)LOOM_OP_VECTOR_FRAGMENT_STORE_CLIP &&
+                  (loom_op_kind_t)LOOM_OP_VECTOR_FRAGMENT_STORE_CLIP <
                       (loom_op_kind_t)LOOM_OP_INDEX_CAST &&
                   (loom_op_kind_t)LOOM_OP_INDEX_CAST <
                       (loom_op_kind_t)LOOM_OP_INDEX_ANDI &&

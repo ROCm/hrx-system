@@ -15,6 +15,7 @@
 
 #include <stdint.h>
 
+#include "loom/analysis/condition_derivation.h"
 #include "loom/codegen/low/lower/lower.h"
 #include "loom/codegen/low/representation_plan.h"
 #include "loom/codegen/low/source_memory_plan.h"
@@ -1305,6 +1306,13 @@ typedef struct loom_amdgpu_fragment_memory_runtime_axis_t {
   loom_low_source_memory_axis_byte_stride_t byte_stride;
 } loom_amdgpu_fragment_memory_runtime_axis_t;
 
+typedef struct loom_amdgpu_fragment_memory_clip_axis_t {
+  // Full-rank logical origin authored for this destination view axis.
+  loom_condition_integer_operand_t origin;
+  // Logical destination-view dimension bounding this axis.
+  loom_condition_integer_operand_t bound;
+} loom_amdgpu_fragment_memory_clip_axis_t;
+
 #define LOOM_AMDGPU_FRAGMENT_MEMORY_UNIFORM_BIT_PATTERN_INVALID UINT32_MAX
 
 typedef struct loom_amdgpu_fragment_memory_narrowed_result_plan_t {
@@ -1368,6 +1376,9 @@ typedef struct loom_amdgpu_fragment_memory_plan_t {
   // byte stride kind is UNAVAILABLE have no runtime contribution.
   loom_amdgpu_fragment_memory_runtime_axis_t
       runtime_axes[LOOM_AMDGPU_FRAGMENT_MEMORY_VIEW_RANK_CAPACITY];
+  // Logical clipping operands indexed by physical view axis.
+  loom_amdgpu_fragment_memory_clip_axis_t
+      clip_axes[LOOM_AMDGPU_FRAGMENT_MEMORY_VIEW_RANK_CAPACITY];
   // Rank of the typed view.
   uint8_t view_rank;
   // Rank of the logical fragment mapped to the trailing view axes.
@@ -1394,6 +1405,8 @@ typedef struct loom_amdgpu_fragment_memory_plan_t {
       packets[LOOM_AMDGPU_MAX_MATRIX_FRAGMENT_32BIT_REGISTERS];
   // Number of populated packet plans.
   uint16_t packet_count;
+  // Whether stores publish only logical cells inside the destination view.
+  bool clips_to_view;
   // Whether every selected packet consumes its address source at issue.
   bool packet_address_sources_consumed_at_issue;
   // High-half D16 load selected to complete packed B16 payload registers.

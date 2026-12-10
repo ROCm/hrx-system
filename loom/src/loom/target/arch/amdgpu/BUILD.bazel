@@ -400,6 +400,7 @@ loom_cc_library(
         "//loom/src/loom/target/arch/amdgpu/lower:component_api",
         "//loom/src/loom/target/arch/amdgpu/lower:kinds",
         "//loom/src/loom/target/arch/amdgpu/lower/encoding",
+        "//loom/src/loom/target/arch/amdgpu/lower/fragment_memory:types",
         "//loom/src/loom/target/arch/amdgpu/lower/value",
         "//loom/src/loom/target/arch/amdgpu/matrix:contract",
         "//loom/src/loom/target/arch/amdgpu/refs:target_refs",

@@ -101,6 +101,8 @@ typedef struct loom_amdgpu_fragment_memory_publication_query_t {
   uint8_t view_rank;
   // Logical fragment rank mapped to the trailing destination view axes.
   uint8_t fragment_rank;
+  // Whether every physical access must represent one logical fragment cell.
+  bool requires_independent_accesses;
   // Optional narrowed-result source forms available to the publication.
   loom_amdgpu_fragment_publication_source_flags_t source_flags;
 } loom_amdgpu_fragment_memory_publication_query_t;
