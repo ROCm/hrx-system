@@ -351,21 +351,32 @@ static iree_status_t loom_target_environment_append_emitters(
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "target emitter list has no storage");
   }
-  if (environment->emitter_count + provider->emitter_list.count >
-      IREE_ARRAYSIZE(environment->emitters)) {
-    return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
-                            "target emitter capacity exceeded");
-  }
   for (iree_host_size_t i = 0; i < provider->emitter_list.count; ++i) {
     const loom_target_emitter_t* emitter = provider->emitter_list.values[i];
     if (emitter == NULL || iree_string_view_is_empty(emitter->name) ||
         iree_string_view_is_empty(emitter->public_artifact_format) ||
-        emitter->emit == NULL ||
-        loom_target_environment_lookup_emitter(
-            environment, emitter->public_artifact_format) != NULL) {
-      return iree_make_status(
-          IREE_STATUS_INVALID_ARGUMENT,
-          "target emitter must have a name, unique format, and emit function");
+        emitter->emit == NULL) {
+      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                              "target emitter requires a name, public format, "
+                              "and emit function");
+    }
+    // Several instruction sets can share a single canonical image writer.
+    // Distinct writers must still have distinct public format names.
+    const loom_target_emitter_t* registered =
+        loom_target_environment_lookup_emitter(environment,
+                                               emitter->public_artifact_format);
+    if (registered == emitter) {
+      continue;
+    }
+    if (registered) {
+      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                              "multiple target emitters for format '%.*s'",
+                              (int)emitter->public_artifact_format.size,
+                              emitter->public_artifact_format.data);
+    }
+    if (environment->emitter_count == IREE_ARRAYSIZE(environment->emitters)) {
+      return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
+                              "target emitter capacity exceeded");
     }
     const iree_host_size_t index = environment->emitter_count++;
     environment->emitters[index] = emitter;

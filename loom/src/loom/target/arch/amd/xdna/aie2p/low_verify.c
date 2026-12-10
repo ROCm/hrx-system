@@ -16,11 +16,11 @@
 #include "loom/ops/func/ops.h"
 #include "loom/ops/low/ops.h"
 #include "loom/ops/op_defs.h"
-#include "loom/target/arch/amd/xdna/aie2p/array/abi_layout.h"
 #include "loom/target/arch/amd/xdna/aie2p/core_structure.h"
 #include "loom/target/arch/amd/xdna/aie2p/descriptors/array_descriptors.h"
 #include "loom/target/arch/amd/xdna/aie2p/descriptors/configuration_descriptors.h"
 #include "loom/target/arch/amd/xdna/aie2p/descriptors/core_descriptors.h"
+#include "loom/target/arch/amd/xdna/array/verify.h"
 #include "loom/target/arch/amd/xdna/error_catalog.h"
 #include "loom/target/projection.h"
 
@@ -126,84 +126,6 @@ static iree_status_t loom_aie2p_low_emit_target_context_error(
       LOOM_AIE2P_LOW_TARGET_CONTEXT_PARAM_COUNT + extra_param_count);
 }
 
-static loom_diagnostic_param_t loom_aie2p_low_abi_layout_field_param(
-    iree_string_view_t value) {
-  return loom_param_with_field_ref(
-      loom_param_string(value), loom_low_func_def_abi_layout_diagnostic_ref());
-}
-
-static iree_status_t loom_aie2p_low_verify_array_abi_layout(
-    loom_low_verify_context_t* context, loom_aie2p_low_verify_state_t* state,
-    const loom_op_t* function_op) {
-  loom_aie2p_array_abi_layout_issue_t issue = {0};
-  if (loom_aie2p_array_abi_layout_validate(
-          state->module, loom_low_func_def_abi_layout(function_op), &issue)) {
-    return iree_ok_status();
-  }
-
-  state->abi_layout_valid = false;
-  switch (issue.kind) {
-    case LOOM_AIE2P_ARRAY_ABI_LAYOUT_ISSUE_UNEXPECTED_FIELD: {
-      const loom_diagnostic_param_t params[] = {
-          loom_param_string(state->function_name),
-          loom_aie2p_low_abi_layout_field_param(issue.field_name),
-      };
-      return loom_low_verify_context_emit(context, function_op,
-                                          LOOM_ERR_XDNA_030, params,
-                                          IREE_ARRAYSIZE(params));
-    }
-    case LOOM_AIE2P_ARRAY_ABI_LAYOUT_ISSUE_BINDING_COUNT_KIND: {
-      const loom_diagnostic_param_t params[] = {
-          loom_aie2p_low_abi_layout_field_param(
-              IREE_SV("abi_layout.binding_count")),
-          loom_param_u32(issue.attribute.kind),
-          loom_param_u32(LOOM_ATTR_I64),
-      };
-      return loom_low_verify_context_emit(context, function_op,
-                                          LOOM_ERR_TYPE_005, params,
-                                          IREE_ARRAYSIZE(params));
-    }
-    case LOOM_AIE2P_ARRAY_ABI_LAYOUT_ISSUE_BINDING_COUNT_RANGE: {
-      const loom_diagnostic_param_t params[] = {
-          loom_aie2p_low_abi_layout_field_param(
-              IREE_SV("abi_layout.binding_count")),
-          loom_param_i64(issue.attribute.i64),
-          loom_param_string(IREE_SV("an integer in [0, 65535]")),
-      };
-      return loom_low_verify_context_emit(context, function_op,
-                                          LOOM_ERR_STRUCTURE_014, params,
-                                          IREE_ARRAYSIZE(params));
-    }
-    case LOOM_AIE2P_ARRAY_ABI_LAYOUT_ISSUE_NONE:
-      break;
-  }
-  IREE_ASSERT_UNREACHABLE("array ABI layout issue kind");
-  return iree_ok_status();
-}
-
-static iree_status_t loom_aie2p_low_verify_empty_signature(
-    loom_low_verify_context_t* context, const loom_module_t* module,
-    const loom_op_t* function_op, iree_string_view_t emitter_key) {
-  const loom_func_like_t function =
-      loom_func_like_const_cast(module, function_op);
-  uint16_t argument_count = 0;
-  loom_func_like_arg_ids(function, &argument_count);
-  const uint16_t result_count = function_op->result_count;
-  if (argument_count == 0 && result_count == 0) {
-    return iree_ok_status();
-  }
-  const loom_diagnostic_param_t params[] = {
-      loom_param_string(loom_low_diagnostic_function_name(module, function_op)),
-      loom_param_string(emitter_key),
-      loom_param_string(argument_count != 0 ? IREE_SV("register argument")
-                                            : IREE_SV("register result")),
-      loom_param_u32(argument_count != 0 ? argument_count : result_count),
-      loom_param_u32(0),
-  };
-  return loom_low_verify_context_emit(context, function_op, LOOM_ERR_TARGET_054,
-                                      params, IREE_ARRAYSIZE(params));
-}
-
 static iree_status_t loom_aie2p_low_verify_begin_function(
     const loom_low_verify_provider_t* provider,
     loom_low_verify_context_t* context, void** out_provider_state) {
@@ -242,17 +164,17 @@ static iree_status_t loom_aie2p_low_verify_begin_function(
   *out_provider_state = state;
   if (target->descriptor_set->stable_id == AIE2P_ARRAY_DESCRIPTOR_SET_ID) {
     IREE_RETURN_IF_ERROR(
-        loom_aie2p_low_verify_array_abi_layout(context, state, function));
+        loom_xdna_array_verify_abi_layout(context, &state->abi_layout_valid));
     if (!state->abi_layout_valid) {
       return iree_ok_status();
     }
-    return loom_aie2p_low_verify_empty_signature(
-        context, state->module, function, IREE_SV("aie2p-array-plan"));
+    return loom_xdna_array_verify_empty_signature(context,
+                                                  IREE_SV("aie2p-array-plan"));
   }
   if (target->descriptor_set->stable_id ==
       AIE2P_CONFIGURATION_DESCRIPTOR_SET_ID) {
     IREE_RETURN_IF_ERROR(
-        loom_aie2p_low_verify_array_abi_layout(context, state, function));
+        loom_xdna_array_verify_abi_layout(context, &state->abi_layout_valid));
     if (!state->abi_layout_valid) {
       return iree_ok_status();
     }

@@ -395,7 +395,7 @@ def check_workload_replay(client):
             {
                 name: value
                 for name, value in result.items()
-                if name not in ("id", "created", "model", "usage")
+                if name not in ("id", "created", "model", "usage", "timings")
             }
         )
         records.append({"id": identity, "at_ms": 0, "path": path, "body": body})

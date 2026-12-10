@@ -20,17 +20,20 @@ load(
 load(
     "//loom/requirements:defs.bzl",
     "ARCH_AIE2P",
+    "ARCH_AIE4",
     "ARCH_AMDGPU",
     "ARCH_SPIRV",
     "ARCH_VM",
     "ARCH_WASM",
     "ARCH_X86",
+    "ARCH_XDNA",
     "ARTIFACT_AIE2P_ELF",
     "ARTIFACT_AMDGPU_ELF",
     "ARTIFACT_SPIRV_BINARY",
     "ARTIFACT_VM_BINARY",
     "ARTIFACT_WASM_BINARY",
     "ARTIFACT_X86_ELF",
+    "ARTIFACT_XDNA_ELF",
     "IMPORT_CXX",
     "NATIVE_EMISSION",
 )
@@ -72,7 +75,19 @@ PACKAGE_POLICIES = [
     ),
     package_policy(
         packages = ["loom/src/loom/target/arch/amd/xdna/..."],
+        build_requirements = [ARCH_XDNA],
+    ),
+    package_policy(
+        packages = ["loom/src/loom/target/arch/amd/xdna/aie2p/..."],
         build_requirements = [ARCH_AIE2P],
+    ),
+    package_policy(
+        packages = ["loom/src/loom/target/arch/amd/xdna/aie4/..."],
+        build_requirements = [ARCH_AIE4],
+    ),
+    package_policy(
+        packages = ["loom/src/loom/target/emit/native/xdna/..."],
+        build_requirements = [ARTIFACT_XDNA_ELF],
     ),
     package_policy(
         packages = ["loom/src/loom/target/arch/amdgpu/..."],

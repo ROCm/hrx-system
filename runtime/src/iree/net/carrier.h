@@ -83,6 +83,9 @@ typedef enum iree_net_carrier_capability_bits_e {
   // Carrier supports zero-copy receive.
   // Receive handlers can move the delivered lease to retain transport storage.
   IREE_NET_CARRIER_CAPABILITY_ZERO_COPY_RX = 1u << 3,
+
+  // Carrier can receive directly into caller-provided writable spans.
+  IREE_NET_CARRIER_CAPABILITY_PROVIDED_RX = 1u << 4,
 } iree_net_carrier_capability_bits_t;
 typedef uint32_t iree_net_carrier_capabilities_t;
 
@@ -248,6 +251,31 @@ typedef struct iree_net_carrier_handlers_t {
   void* user_data;
 } iree_net_carrier_handlers_t;
 
+// Returns the next writable receive span from a caller-owned cursor.
+//
+// The callback is invoked before each native receive, including activation,
+// under carrier-internal synchronization. It only queries already-constructed
+// state: it must not allocate, block, or call into the carrier. The span must
+// be nonempty and valid for native reception by the carrier's owning proactor.
+// Short reads are delivered through on_receive, which may advance the cursor
+// before the next query.
+//
+// Storage remains borrowed until on_receive for that span, or until carrier
+// deactivation completes if reception fails or is cancelled. on_receive gets
+// the written subspan with no movable lease. An error callback alone does not
+// return native receive ownership.
+typedef iree_async_span_t(
+    IREE_API_PTR* iree_net_carrier_receive_buffer_provider_fn_t)(
+    void* user_data);
+
+// Caller-owned receive cursor queried before native reads.
+typedef struct iree_net_carrier_receive_buffer_provider_t {
+  // Infallible query returning the next writable span.
+  iree_net_carrier_receive_buffer_provider_fn_t fn;
+  // Opaque value passed to |fn|, valid through completed deactivation.
+  void* user_data;
+} iree_net_carrier_receive_buffer_provider_t;
+
 // Callback invoked when carrier deactivation completes (all operations
 // drained). After this callback, the carrier is in DEACTIVATED state and safe
 // to release.
@@ -275,6 +303,11 @@ struct iree_net_carrier_vtable_t {
   void (*deactivate)(iree_net_carrier_t* carrier,
                      iree_net_carrier_deactivate_callback_fn_t callback,
                      void* user_data);
+
+  // Installs a caller-provided receive cursor before activation.
+  iree_status_t (*set_receive_buffer_provider)(
+      iree_net_carrier_t* carrier,
+      iree_net_carrier_receive_buffer_provider_t provider);
 
   // Queries current send admission capacity.
   iree_net_carrier_send_budget_t (*query_send_budget)(
@@ -337,6 +370,10 @@ static inline void iree_net_carrier_initialize(
   IREE_ASSERT_ARGUMENT(vtable);
   IREE_ASSERT_ARGUMENT(out_carrier);
   IREE_ASSERT(max_send_spans > 0, "carrier must accept at least one send span");
+  IREE_ASSERT(!iree_any_bit_set(capabilities,
+                                IREE_NET_CARRIER_CAPABILITY_PROVIDED_RX) ||
+                  vtable->set_receive_buffer_provider,
+              "provided-receive capability requires a provider implementation");
   iree_atomic_ref_count_init(&out_carrier->ref_count);
   out_carrier->vtable = vtable;
   iree_atomic_store(&out_carrier->state, IREE_NET_CARRIER_STATE_CREATED,
@@ -441,6 +478,37 @@ static inline iree_status_t iree_net_carrier_set_handlers(
   }
   carrier->handlers = handlers;
   return iree_ok_status();
+}
+
+// Installs a caller-owned receive cursor on a carrier in CREATED state.
+//
+// The provider replaces transport receive-buffer selection for the lifetime of
+// the carrier. It remains fixed after activation, and its user data and
+// returned spans must remain valid through completed deactivation. Receive
+// callbacks get written subspans with no movable lease.
+//
+// Returns UNIMPLEMENTED unless PROVIDED_RX is advertised, INVALID_ARGUMENT for
+// an empty provider, and FAILED_PRECONDITION after activation.
+static inline iree_status_t iree_net_carrier_set_receive_buffer_provider(
+    iree_net_carrier_t* carrier,
+    iree_net_carrier_receive_buffer_provider_t provider) {
+  if (!provider.fn) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "receive buffer provider is required");
+  }
+  if (!iree_any_bit_set(carrier->capabilities,
+                        IREE_NET_CARRIER_CAPABILITY_PROVIDED_RX)) {
+    return iree_make_status(
+        IREE_STATUS_UNIMPLEMENTED,
+        "carrier does not support caller-provided receive buffers");
+  }
+  if (iree_net_carrier_state(carrier) != IREE_NET_CARRIER_STATE_CREATED) {
+    return iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
+                            "receive provider must precede activation");
+  }
+  IREE_ASSERT(carrier->vtable->set_receive_buffer_provider,
+              "provided-receive capability has no implementation");
+  return carrier->vtable->set_receive_buffer_provider(carrier, provider);
 }
 
 // Returns true when the carrier has recorded a terminal error.

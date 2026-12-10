@@ -25,7 +25,10 @@ loom_cc_library(
     hdrs = ["encoding.h"],
     textual_hdrs = [":encoding_tables.inl"],
     visibility = ["//visibility:public"],
-    deps = ["//runtime/src/iree/base"],
+    deps = [
+        "//loom/src/loom/target/arch/amd/xdna/aie:bundle",
+        "//runtime/src/iree/base",
+    ],
 )
 
 loom_cc_test(

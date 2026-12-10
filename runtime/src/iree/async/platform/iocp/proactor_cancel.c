@@ -164,7 +164,9 @@ iree_status_t iree_async_proactor_iocp_drain_cancel_requests(
           IREE_ASYNC_COMPLETION_FLAG_NONE, completed_count);
       continue;
     }
-    bool is_wait = target->type == IREE_ASYNC_OPERATION_TYPE_HANDLE_POLL;
+    bool is_wait =
+        target->type == IREE_ASYNC_OPERATION_TYPE_HANDLE_POLL ||
+        target->type == IREE_ASYNC_OPERATION_TYPE_SOCKET_WAIT_SEND_CLOSED;
     if (is_wait &&
         !iree_any_bit_set(iree_async_operation_load_internal_flags(target),
                           IREE_ASYNC_IOCP_INTERNAL_FLAG_WAIT_REGISTERED)) {
@@ -202,9 +204,9 @@ iree_status_t iree_async_proactor_iocp_drain_cancel_requests(
       }
     }
     if (iree_status_is_ok(status)) {
-      // This also suppresses emulated multishot rearm when an already-posted
-      // accept completion won the native CancelIoEx race.
-      if (!is_wait) {
+      // A published accept or graceful FD_CLOSE can still rearm. Suppress
+      // that rearm before returning the cancellation receipt.
+      if (target->type != IREE_ASYNC_OPERATION_TYPE_HANDLE_POLL) {
         iree_async_operation_set_internal_flags(
             target, IREE_ASYNC_IOCP_INTERNAL_FLAG_CANCELLED);
       }

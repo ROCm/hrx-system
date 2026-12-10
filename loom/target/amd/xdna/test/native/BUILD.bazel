@@ -12,8 +12,8 @@ load(
     "loom_config_compatible_with",
     "loom_generated_file",
 )
-load("//loom/build_tools/bazel:defs.bzl", "loom_execution_profile", "loom_test")
-load("//loom/target/amd/xdna:execution_profiles.bzl", "XDNA_HARDWARE_PROFILE")
+load("//loom/build_tools/bazel:defs.bzl", "loom_test")
+load("//loom/target/amd/xdna:execution_profiles.bzl", "XDNA_HARDWARE_PROFILE", "XDNA_PORTABLE_HARDWARE_PROFILE", "xdna_hardware_profile")
 
 package(
     default_visibility = ["//visibility:public"],
@@ -56,6 +56,8 @@ _VM_REFERENCE_COMPATIBLE_WITH = loom_config_compatible_with([
         "grouped_dma",
         "hardware_loop",
         "helper_results",
+        "integer_state",
+        "matrix_saturation",
         "packed_matrix_groups",
         "radian_trigonometry",
         "source_owned_accumulation",
@@ -64,16 +66,36 @@ _VM_REFERENCE_COMPATIBLE_WITH = loom_config_compatible_with([
     ]
 ]
 
+[
+    loom_test(
+        name = name + "_execution_test",
+        srcs = [name + ".loom"],
+        benchmark_smoke = False,
+        execution_profiles = [XDNA_PORTABLE_HARDWARE_PROFILE],
+    )
+    for name in [
+        "dma_round_trip",
+        "matrix_fifo",
+        "matrix_panel_reuse",
+        "matrix_partial_output",
+    ]
+]
+
+loom_test(
+    name = "matrix_partition_execution_test",
+    srcs = ["matrix_partition.loom"],
+    benchmark_smoke = False,
+    execution_profiles = [xdna_hardware_profile(
+        "xdna_hardware",
+        columns = 2,
+        portable = True,
+    )],
+)
+
 # This topology reserves all eight columns of the Strix Halo array.
-_XDNA_EIGHT_COLUMN_PROFILE = loom_execution_profile(
-    name = "xdna_eight_columns",
-    build_requirements = XDNA_HARDWARE_PROFILE.build_requirements,
-    executor = XDNA_HARDWARE_PROFILE.executor,
-    resource_group = XDNA_HARDWARE_PROFILE.resource_group,
-    run_requirements = XDNA_HARDWARE_PROFILE.run_requirements,
-    runner_args = ["--device=xdna://0?columns=8"],
-    target_class = XDNA_HARDWARE_PROFILE.target_class,
-    target_family = XDNA_HARDWARE_PROFILE.target_family,
+_XDNA_EIGHT_COLUMN_PROFILE = xdna_hardware_profile(
+    "xdna_eight_columns",
+    columns = 8,
 )
 
 loom_test(

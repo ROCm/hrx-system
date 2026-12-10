@@ -8,6 +8,7 @@
 
 #include "loom/runtime/wake.h"
 #include "loom/service/finite/consumer.h"
+#include "loom/service/finite/statistics.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -69,6 +70,12 @@ const loom_service_finite_call_output_t* loom_service_finite_call_output(
 // headers or correlation envelope are included; framing belongs to the caller.
 iree_string_view_t loom_service_finite_call_response(
     const loom_service_finite_call_t* call);
+
+// Immutable completed work after successful call completion. The record is
+// retained through call_close for both device and JSON output calls. Returns
+// NULL before completion or after a failed, rejected, or cancelled call.
+const loom_service_finite_request_statistics_t*
+loom_service_finite_call_statistics(const loom_service_finite_call_t* call);
 
 bool loom_service_finite_call_is_complete(
     const loom_service_finite_call_t* call);

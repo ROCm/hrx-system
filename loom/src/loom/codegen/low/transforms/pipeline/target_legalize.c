@@ -918,6 +918,8 @@ static iree_string_view_t loom_low_target_legalize_reference_constraint_key(
       return IREE_SV("reference.init_fragment_ownership");
     case LOOM_CONTRACT_REJECTION_DETAIL_MATRIX_RESULT_FRAGMENT_PAYLOAD:
       return IREE_SV("reference.result_fragment_payload");
+    case LOOM_CONTRACT_REJECTION_DETAIL_MATRIX_SATURATION_RANGE:
+      return IREE_SV("reference.matrix_saturation_range");
     case LOOM_CONTRACT_REJECTION_DETAIL_NONE:
     default:
       break;

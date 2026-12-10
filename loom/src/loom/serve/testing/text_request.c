@@ -223,6 +223,7 @@ static iree_status_t loom_serve_text_request_check_run(
   loom_serve_text_chat_scratch_initialize(host_allocator, &scratch);
   loom_serve_text_tool_calls_t calls;
   loom_serve_text_tool_calls_initialize(host_allocator, &calls);
+  loom_serve_text_chat_completion_failure_t completion_failure;
   loom_serve_text_chat_completion_t completion = {0};
   iree_arena_block_pool_t block_pool;
   iree_arena_block_pool_initialize(64 * 1024, host_allocator, &block_pool);
@@ -249,7 +250,7 @@ static iree_status_t loom_serve_text_request_check_run(
     status = loom_serve_text_chat_complete(
         &chat, loom_serve_text_request_check_file_text(response),
         FLAG_response_truncated, 1, &calls, &scratch,
-        iree_arena_allocator(&arena), &completion);
+        iree_arena_allocator(&arena), &completion, &completion_failure);
   }
   if (iree_status_is_ok(status) && response) {
     status = loom_serve_text_tool_calls_write_json(

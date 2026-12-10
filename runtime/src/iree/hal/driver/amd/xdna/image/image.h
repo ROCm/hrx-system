@@ -10,8 +10,8 @@
 #define IREE_HAL_DRIVER_AMD_XDNA_IMAGE_IMAGE_H_
 
 #include "iree/base/byte_sequence.h"
-#include "iree/hal/driver/amd/xdna/image/aie2p/target.h"
 #include "iree/hal/driver/amd/xdna/image/tables.h"
+#include "iree/hal/driver/amd/xdna/image/target.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -26,7 +26,7 @@ typedef struct iree_hal_amd_xdna_image_t iree_hal_amd_xdna_image_t;
 // Native instruction bytes are opaque executable code, not sandboxed input.
 iree_status_t iree_hal_amd_xdna_image_allocate(
     iree_byte_sequence_t* source_sequence,
-    const iree_hal_amd_xdna_aie2p_target_t* target,
+    const iree_hal_amd_xdna_image_target_t* target,
     iree_allocator_t host_allocator, iree_hal_amd_xdna_image_t** out_image);
 
 // Releases the description and retained source; performs no device operation.

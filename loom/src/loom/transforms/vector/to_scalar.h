@@ -110,10 +110,10 @@ iree_status_t loom_vector_decode_to_scalar_rewrite_op(loom_pass_t* pass,
 uint32_t loom_vector_decode_to_scalar_reference_rejection_bits(
     loom_pass_t* pass, loom_rewriter_t* rewriter, loom_op_t* op);
 
-// Rewrites one vector.mma op using scalar reference semantics. Dense logical
-// fragments lower directly; target-shaped physical fragments require options
-// that provide the selected matrix-fragment layout and permit subgroup
-// communication in the current source placement.
+// Rewrites one vector.mma using reference semantics. Saturation first
+// expands to a wrapping matrix operation and a final clamp. For scalar
+// evaluation, dense logical fragments lower directly. Distributed fragments
+// require a selected layout and permission to emit subgroup communication.
 iree_status_t loom_vector_mma_to_scalar_rewrite_op(
     loom_pass_t* pass, loom_rewriter_t* rewriter, loom_op_t* op,
     loom_vector_mma_to_scalar_options_t options, bool* out_rewritten);

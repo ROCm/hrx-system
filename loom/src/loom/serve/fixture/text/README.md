@@ -1,7 +1,7 @@
 # A tiny retained-text model
 
-This package implements the pooled autoregressive serving ABI with two
-tiny device kernels and a real four-byte checkpoint parameter. It uses ordinary
+This package implements the pooled autoregressive serving ABI with scalar
+device kernels and a four-byte checkpoint parameter. It uses ordinary
 source-JIT VM programs, page ownership, recurrent slots, named checkpoints and
 HTTP streaming. There is no native mock model or canned response path.
 
@@ -58,6 +58,19 @@ With `bias=2`, prompt `abxa` generates `bxaaaxb` followed by EOS, or `bx` with
 `max_tokens=2`. The latter leaves consumed position 5 and pending token `x`:
 a deliberately partial four-token page for checkpoint tests.
 
+Set `draft_depth` to a positive value to exercise speculative decoding.
+The device proposes `a` at every draft position. Verification consumes the
+pending anchor and the matching prefix of the proposals, leaving the last
+target prediction pending. It obeys the same EOS rule and output limit as
+ordinary decoding, so the dense oracle checks both paths. The native model
+API can also supply explicit proposals.
+
+With `continuation_epochs` set to 2, a second command can consume the next
+prompt chunk or verify the device's pending prediction before host readback.
+The continuation names the first span of each participating row, even when
+its order or membership changes. Both commands accumulate progress in that
+span's publication record.
+
 ## Source boundaries
 
 [prepare.loom](prepare.loom) declares a text command and a media command that
@@ -65,7 +78,8 @@ share a checkpoint. The text command consumes input and selects output. For
 media, the control program dispatches the selection kernel after the command.
 Preparation sizes packet storage from the deployment's token and span limits.
 Each submission supplies its live counts and reuses the prepared stages.
-This fixture requires pooled capacity, packed epochs, and disabled drafting.
+This fixture requires pooled capacity and packed epochs. Preparation adds
+the verifier commands and their storage only when drafting is enabled.
 
 Each row has private views, four-token pages, and an independent four-byte
 recurrent slot. The runner uses signed 32-bit logical token coordinates.
@@ -75,11 +89,12 @@ produce wide byte offsets across sessions. Tests exercise 513-, 1024-, and
 history reuse against the dense oracle.
 
 [advance.loom](advance.loom) consumes known spans, then selects output. The
-command has one parameter root and the text ABI's six dynamic bindings. Its
-numerical helper receives dimensions as arguments; configuration is read at
-kernel entry points. A restored row reads its shared recurrent anchor at the
-fork frontier, writes its assigned slot, and uses the writer thereafter.
-Logical positions resolve through the host-owned physical page map.
+command has one parameter root and the text ABI's six dynamic bindings.
+Ordinary and speculative selection share the paged recurrence. Each accepted
+draft extends the running history sum. A restored row reads its shared
+recurrent anchor at the fork frontier, writes its assigned slot, and uses the
+writer thereafter. Logical positions resolve through the host-owned physical
+page map.
 
 [control.loom](control.loom) owns packets, feedback and chat framing. It
 concatenates system/user content and terminates supplied assistant messages
@@ -90,9 +105,9 @@ retained execution therefore consume identical histories. Tool and reasoning
 features are rejected.
 
 The integration test uses fixed physical backing while exercising the actual
-logical pool and copy-on-write sharing. It does not establish live virtual
-remapping, offload, MTP, neural accuracy or NPU execution. Those contracts have
-separate real-model/backend witnesses.
+logical pool and copy-on-write sharing. Live virtual remapping, offload,
+learned draft models, neural accuracy, and NPU execution have separate
+real-model and backend tests.
 
 ## First output without a download
 
@@ -185,10 +200,13 @@ The native CPU, AMDGPU and Vulkan service tests use one and four shared workers.
 They compare full and chunked input, row identities, simultaneous branch writers,
 pinned prefixes, final pool credit, HTTP rewind/continuation, input rejection recovery, EOS
 framing, queued cancellation and changed checkpoint weights against independent
-dense arithmetic. Elastic virtual-memory cases run separately on AMDGPU; the
-CPU and Vulkan suites exercise fixed-backed logical pooling. The CPU-only
-request test exercises source framing, exact token IDs and rejection before any
-device or checkpoint is needed.
+dense arithmetic. The drafted HTTP cases follow a prompt finishing alongside
+a verifier into paired verification. They check both replies, disconnect
+either client during the paired submission, and check the queued client's
+first span on the released row. Elastic virtual-memory cases run separately
+on AMDGPU. The CPU and Vulkan suites exercise fixed-backed logical pooling.
+The CPU-only request test exercises source framing, exact token IDs, and
+rejection before any device or checkpoint is needed.
 
 The independent [portable chat policy](portable_chat.loom) uses plain role
 labels and JSON function records. It checks complete tool transactions,

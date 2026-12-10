@@ -7,6 +7,7 @@
 #ifndef LIBHRX_SRC_BINDING_COMMON_OCCUPANCY_H_
 #define LIBHRX_SRC_BINDING_COMMON_OCCUPANCY_H_
 
+#include "hrx_runtime.h"
 #include "iree/base/api.h"
 #include "iree/hal/api.h"
 
@@ -23,18 +24,18 @@ typedef iree_host_size_t (
 // |queue|. The query enqueues no work and |out_concurrency| is unchanged on
 // failure.
 iree_status_t iree_hal_streaming_query_dispatch_occupancy(
-    iree_hal_queue_t* queue, iree_hal_executable_t* executable,
-    iree_hal_executable_function_t function, uint32_t block_size,
+    iree_hal_queue_t* queue, hrx_executable_t executable,
+    uint32_t export_ordinal, uint32_t block_size,
     uint32_t dynamic_workgroup_local_memory,
     iree_hal_queue_dispatch_concurrency_t* out_concurrency);
 
 // Checks whether |config| fits the concurrent residency of |queue|.
 // Workgroup and grid products are computed with checked arithmetic and the
-// occupancy query is issued against the exact queue and executable entry point.
+// occupancy query is issued against the exact queue and executable export.
 // |out_exceeds_residency| is unchanged on failure.
 iree_status_t iree_hal_streaming_check_cooperative_dispatch_residency(
-    iree_hal_queue_t* queue, iree_hal_executable_t* executable,
-    iree_hal_executable_function_t function, iree_hal_dispatch_config_t config,
+    iree_hal_queue_t* queue, hrx_executable_t executable,
+    uint32_t export_ordinal, iree_hal_dispatch_config_t config,
     bool* out_exceeds_residency);
 
 // Selects the block size with the greatest resident invocation count per
@@ -48,8 +49,8 @@ iree_status_t iree_hal_streaming_check_cooperative_dispatch_residency(
 // |fixed_dynamic_workgroup_local_memory| when provided. Both outputs are
 // unchanged on failure.
 iree_status_t iree_hal_streaming_select_optimal_dispatch_occupancy(
-    iree_hal_queue_t* queue, iree_hal_executable_t* executable,
-    iree_hal_executable_function_t function, uint32_t maximum_block_size,
+    iree_hal_queue_t* queue, hrx_executable_t executable,
+    uint32_t export_ordinal, uint32_t maximum_block_size,
     uint32_t maximum_dynamic_workgroup_local_memory,
     iree_host_size_t fixed_dynamic_workgroup_local_memory,
     iree_hal_streaming_block_size_to_dynamic_memory_fn_t dynamic_memory_fn,
@@ -62,8 +63,8 @@ iree_status_t iree_hal_streaming_select_optimal_dispatch_occupancy(
 // without dynamic memory. |out_dynamic_workgroup_local_memory| is unchanged on
 // failure.
 iree_status_t iree_hal_streaming_query_available_dynamic_workgroup_local_memory(
-    iree_hal_queue_t* queue, iree_hal_executable_t* executable,
-    iree_hal_executable_function_t function, uint32_t block_size,
+    iree_hal_queue_t* queue, hrx_executable_t executable,
+    uint32_t export_ordinal, uint32_t block_size,
     uint32_t required_workgroup_count_per_domain,
     uint32_t maximum_dynamic_workgroup_local_memory,
     uint32_t* out_dynamic_workgroup_local_memory);

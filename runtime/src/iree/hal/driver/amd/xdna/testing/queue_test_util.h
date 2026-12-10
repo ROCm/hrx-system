@@ -493,13 +493,11 @@ struct NativeProvider {
   }
   static amdf_status_t AMDF_CALL QueueInfo(amdf_kernel_queue_t* queue,
                                            amdf_kernel_queue_info_t* info) {
+    auto* self = reinterpret_cast<NativeProvider*>(queue);
     info->command_type = AMDF_QUEUE_COMMAND_TYPE_XDNA;
-    info->maximum_pending_submission_count =
-        reinterpret_cast<NativeProvider*>(queue)->pending_capacity;
-    info->maximum_command_count =
-        reinterpret_cast<NativeProvider*>(queue)->maximum_command_count;
-    info->notification_types = AMDF_NATIVE_EVENT_TYPE_BIT_EVENTFD |
-                               AMDF_NATIVE_EVENT_TYPE_BIT_WIN32_EVENT;
+    info->maximum_pending_submission_count = self->pending_capacity;
+    info->maximum_command_count = self->maximum_command_count;
+    info->notification_types = self->notification_types;
     return AMDF_STATUS_OK;
   }
   static amdf_status_t AMDF_CALL
@@ -669,7 +667,8 @@ struct NativeProvider {
                                       uint64_t poll_duration_nanoseconds) {
     auto* self = reinterpret_cast<NativeProvider*>(queue);
     ++self->wait_count;
-    if (self->block_wait.load(std::memory_order_acquire)) {
+    if (timeout_nanoseconds &&
+        self->block_wait.load(std::memory_order_acquire)) {
       self->wait_entered.store(true, std::memory_order_release);
       iree_notification_post(&self->submission_notification, IREE_ALL_WAITERS);
       iree_notification_await(
@@ -692,7 +691,6 @@ struct NativeProvider {
         !amdf_status_is_ok(checked.terminal_status)) {
       return checked.terminal_status;
     }
-    (void)timeout_nanoseconds;
     (void)poll_duration_nanoseconds;
     return amdf_make_api_status(AMDF_STATUS_CODE_DEADLINE_EXCEEDED);
   }
@@ -743,6 +741,10 @@ struct NativeProvider {
   uint32_t pending_capacity = 1;
   // Maximum number of commands accepted as one ordered native array.
   uint32_t maximum_command_count = 1;
+  // Native wake destinations accepted in addition to blocking point waits.
+  amdf_native_event_types_t notification_types =
+      AMDF_NATIVE_EVENT_TYPE_BIT_EVENTFD |
+      AMDF_NATIVE_EVENT_TYPE_BIT_WIN32_EVENT;
   // Fails cache publication when this nonzero countdown reaches zero.
   uint32_t fail_cache_publication_countdown = 0;
   // Nonunit stride verifies that the HAL does not derive ring slots from
@@ -837,9 +839,9 @@ struct NativeProvider {
   // Number of one-shot wake requests.
   size_t notification_count = 0;
   // Number of checked native observation calls.
-  size_t refresh_count = 0;
-  // Number of checked waits issued directly by a semaphore waiter.
-  size_t wait_count = 0;
+  std::atomic<size_t> refresh_count{0};
+  // Number of checked waits issued by the queue or a semaphore waiter.
+  std::atomic<size_t> wait_count{0};
   // Greatest native point established by refresh or wait.
   std::atomic<uint64_t> checked_retired_submission{0};
   // Cached queue state established by refresh or wait.
@@ -913,6 +915,9 @@ class QueueHarness {
     context->xdna = &native.xdna;
     context->handle = reinterpret_cast<amdf_xdna_context_t*>(&native);
     context->target = iree::hal::amd::xdna::testing::MakeImageTarget();
+    context->device_info.instruction.format = {
+        AMDF_XDNA_BINARY_FORMAT_TRANSACTION,
+        AMDF_XDNA_TRANSACTION_FORMAT_VERSION_0_1};
     std::strcpy(context->endpoint_info.target_id,
                 "amd.xdna.strix_halo.17f0_11");
     context->event_sink = {
@@ -1255,7 +1260,8 @@ class QueueHarness {
     }
   }
 
-  void PollUntilValue(iree_hal_semaphore_t* semaphore, uint64_t target_value) {
+  void PollUntilValue(iree_hal_semaphore_t* semaphore, uint64_t target_value,
+                      iree_status_code_t expected = IREE_STATUS_OK) {
     struct Wait {
       // Poll owner to wake when another thread publishes the semaphore.
       iree_async_proactor_t* proactor;
@@ -1283,7 +1289,7 @@ class QueueHarness {
       IREE_CHECK_OK(
           iree_async_proactor_poll(proactor, iree_infinite_timeout(), nullptr));
     }
-    IREE_ASSERT_OK(wait.status);
+    IREE_ASSERT_STATUS_IS(expected, wait.status);
   }
 
   void ReleaseDevice() {

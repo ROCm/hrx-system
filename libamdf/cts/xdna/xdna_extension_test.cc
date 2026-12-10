@@ -444,6 +444,14 @@ TEST_F(XdnaEndpointTest, RejectsGpuEndpointWithoutMutation) {
   EXPECT_EQ(amdf_status_domain(status), AMDF_STATUS_DOMAIN_API);
   EXPECT_EQ(amdf_status_code(status), AMDF_STATUS_CODE_UNSUPPORTED);
   EXPECT_EQ(info.architecture, UINT32_MAX);
+
+  const auto create_info = MakeDeviceCreateInfo();
+  auto* const sentinel = reinterpret_cast<amdf_device_t*>(uintptr_t{1});
+  amdf_device_t* device = sentinel;
+  EXPECT_EQ(amdf_status_code(
+                xdna_api_->device_create(endpoint_, &create_info, &device)),
+            AMDF_STATUS_CODE_UNSUPPORTED);
+  EXPECT_EQ(device, sentinel);
 }
 
 TEST_F(XdnaEndpointTest, ValidatesDeviceCreationArgumentsWithoutNativeWork) {

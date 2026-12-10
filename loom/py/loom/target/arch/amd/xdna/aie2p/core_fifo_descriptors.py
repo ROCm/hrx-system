@@ -16,8 +16,8 @@ from loom.target.low_descriptors import RegisterPart
 
 _TARGET_KEY = "amd.xdna.aie2p"
 _FIFO_STORAGE_CLASSES = (
-    ("eLdFifoReg", "load", ("eLdFifoLReg", "eLdFifoHReg")),
-    ("mStFifo", "store", ("mStFifol", "mStFifoh")),
+    ("eLdFifoReg", "load"),
+    ("mStFifo", "store"),
 )
 FIFO_REGISTER_PARTS = tuple(
     RegisterPart(
@@ -25,7 +25,7 @@ FIFO_REGISTER_PARTS = tuple(
         f"aie2p.{register_class.lower()}",
         1 << ordinal,
     )
-    for register_class, _, _ in _FIFO_STORAGE_CLASSES
+    for register_class, _ in _FIFO_STORAGE_CLASSES
     for ordinal, half in enumerate(("low", "high"))
 )
 
@@ -47,7 +47,6 @@ def _fifo_address_variants(
             form_name=form,
             key=spec.key + suffix,
             semantic_tag=spec.semantic_tag + suffix,
-            itinerary=f"II_{form}",
             asm_mnemonic=spec.asm_mnemonic + mnemonic_suffix,
             schedule_alternatives=tuple(
                 key + suffix for key in spec.schedule_alternatives
@@ -70,7 +69,6 @@ def _fifo_load_descriptor_specs(
             f"VLD{lane.upper()}_FILL_512",
             fill_keys[lane],
             "memory.load.fifo.fill.512",
-            f"II_VLD{lane.upper()}_FILL_512",
             asm_mnemonic=f"vld{lane}.fill.512",
             schedule_alternatives=(fill_keys["b"],) if lane == "a" else (),
             memory_width_bits=512,
@@ -108,7 +106,6 @@ def _fifo_load_descriptor_specs(
                 f"VLD{lane.upper()}_POP_{width_bits}_normal_pop",
                 pop_keys[lane],
                 f"memory.load.fifo.pop.{shape}",
-                f"II_VLD{lane.upper()}_POP_{width_bits}_normal_pop",
                 storage_overrides=(("dst", "mEXa"),) if width_bits != 512 else (),
                 asm_mnemonic=f"vld{lane}.pop.{mnemonic_shape}",
                 schedule_alternatives=(pop_keys["b"],) if lane == "a" else (),
@@ -147,7 +144,6 @@ def _fifo_store_descriptor_specs(
             "VST_FLUSH_512_normal_flush",
             f"{_TARGET_KEY}.store.fifo.flush.512",
             "memory.store.fifo.flush.512",
-            "II_VST_FLUSH_512_normal_flush",
             asm_mnemonic="vst.flush.512",
             memory_width_bits=512,
         ),
@@ -155,7 +151,6 @@ def _fifo_store_descriptor_specs(
             "VST_FLUSH_512_CONV_normal_flush",
             f"{_TARGET_KEY}.store.fifo.flush.convert.512",
             "memory.store.fifo.flush.convert.512",
-            "II_VST_FLUSH_512_CONV_normal_flush",
             asm_mnemonic="vst.flush.convert.512",
             memory_width_bits=512,
         ),
@@ -172,7 +167,6 @@ def _fifo_store_descriptor_specs(
                 "VST_PUSH_512",
                 f"{_TARGET_KEY}.store.{shape}.fifo.push",
                 f"memory.store.fifo.push.{shape}",
-                "II_VST_PUSH_512",
                 asm_mnemonic=f"vst.push.512.{shape}",
                 memory_width_bits=512,
             )
@@ -193,7 +187,6 @@ def _fifo_store_descriptor_specs(
                 form,
                 f"{_TARGET_KEY}.store.{shape}.fifo.push{conversion_suffix}",
                 f"memory.store.fifo.push.{shape}{conversion_suffix}",
-                f"II_{form}",
                 storage_overrides=(("src", source_class),),
                 asm_mnemonic=f"vst.push.{shape}{conversion_suffix}",
                 memory_width_bits=512,
@@ -220,8 +213,8 @@ def _fifo_storage_descriptor_specs() -> tuple[_DescriptorSpec, ...]:
     """Exposes partial FIFO storage and moves into its constrained state banks."""
 
     result = []
-    for register_class, fifo_kind, half_classes in _FIFO_STORAGE_CLASSES:
-        for half, half_class in zip(("low", "high"), half_classes, strict=True):
+    for register_class, fifo_kind in _FIFO_STORAGE_CLASSES:
+        for half in ("low", "high"):
             part = f"aie2p.{register_class.lower()}.{half}512"
             for operation, prefix, mnemonic, operand in (
                 ("load", "VLDA_dmx_lda", "vlda", "dst"),
@@ -234,7 +227,6 @@ def _fifo_storage_descriptor_specs() -> tuple[_DescriptorSpec, ...]:
                             form,
                             f"{_TARGET_KEY}.{operation}.{fifo_kind}-fifo.{half}512{suffix}",
                             f"memory.{operation}.{fifo_kind}-fifo.{half}512",
-                            f"II_{form}_{half_class}",
                             storage_overrides=((operand, register_class),),
                             asm_mnemonic=(
                                 f"{mnemonic}.{fifo_kind}-fifo.{half}512{suffix}"
@@ -256,7 +248,6 @@ def _fifo_storage_descriptor_specs() -> tuple[_DescriptorSpec, ...]:
             "MOVS",
             f"{_TARGET_KEY}.move.store-fifo.pointer",
             "register.move.store-fifo.pointer",
-            "II_MOVS_eP_eP",
             storage_overrides=(("dst", "mPfs"), ("src", "eP")),
             asm_mnemonic="mov.store-fifo.pointer",
         )
@@ -266,7 +257,6 @@ def _fifo_storage_descriptor_specs() -> tuple[_DescriptorSpec, ...]:
             "MOVS",
             f"{_TARGET_KEY}.move.load-fifo.pointer",
             "register.move.load-fifo.pointer",
-            "II_MOVS_eP_eP",
             storage_overrides=(("dst", "ePS"), ("src", "eP")),
             asm_mnemonic="mov.load-fifo.pointer",
         )

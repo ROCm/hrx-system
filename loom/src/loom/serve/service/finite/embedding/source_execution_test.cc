@@ -145,10 +145,22 @@ TEST_F(SourceEmbeddingServiceTest,
             std::string::npos);
   EXPECT_NE(result_a.find(R"("prompt_tokens":4,"total_tokens":4)"),
             std::string::npos);
+  EXPECT_EQ(Number(result_a, "batch_n", "timings"), 1u);
+  EXPECT_EQ(Number(result_a, "batch_size_sum", "timings"), 3u);
+  EXPECT_EQ(Number(result_a, "batch_size_min", "timings"), 3u);
+  EXPECT_EQ(Number(result_a, "batch_size_max", "timings"), 3u);
+  EXPECT_EQ(Number(result_a, "input_tokens", "timings"), 4u);
+  EXPECT_EQ(Number(result_a, "output_rows", "timings"), 2u);
+  EXPECT_EQ(Number(result_a, "output_bytes", "timings"), 32u);
   const std::string result_c = Read(c);
   EXPECT_NE(result_c.find(R"("index":0,"embedding":[4,2])"), std::string::npos);
   EXPECT_NE(result_c.find(R"("prompt_tokens":2,"total_tokens":2)"),
             std::string::npos);
+  EXPECT_EQ(Number(result_c, "batch_n", "timings"), 1u);
+  EXPECT_EQ(Number(result_c, "batch_size_sum", "timings"), 3u);
+  EXPECT_EQ(Number(result_c, "input_tokens", "timings"), 2u);
+  EXPECT_EQ(Number(result_c, "output_rows", "timings"), 1u);
+  EXPECT_EQ(Number(result_c, "output_bytes", "timings"), 8u);
   EXPECT_EQ(Read(bad).find("HTTP/1.1 400"), 0u);
   // The same source/queue/pool is reusable after feedback and CPU release.
   const int next = Send(R"({"model":"fixture","input":[0]})");

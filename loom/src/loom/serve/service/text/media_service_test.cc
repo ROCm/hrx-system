@@ -14,6 +14,11 @@
 
 namespace {
 
+std::string HttpBody(const loom_serve_http_request_t* request) {
+  const iree_string_view_t body = loom_serve_http_request_body_text(request);
+  return std::string(body.data ? body.data : "", body.size);
+}
+
 using loom_serve::testing::text::Oracle;
 using loom_serve::testing::text::OwnerTurn;
 using loom_serve::testing::text::SourceTextServiceTest;
@@ -115,8 +120,7 @@ class MediaServiceTest : public SourceTextServiceTest {
       (*out_clients)[i] = Send(bodies[i]);
       IREE_ASSERT_OK(
           http_.TakeRequest((*out_clients)[i], &connections[i], &requests[i]));
-      ASSERT_EQ(std::string(requests[i]->body.data, requests[i]->body.size),
-                bodies[i]);
+      ASSERT_EQ(HttpBody(requests[i]), bodies[i]);
     }
     OwnerTurn::Run(loom_runtime_host_executor(host_), [&] {
       for (size_t i = 0; i < bodies.size(); ++i) {
@@ -506,8 +510,7 @@ TEST_F(MediaServiceTest, CancelledMiddlePeerPreservesPreparedCohortOrdinals) {
     clients[i] = Send(bodies[i]);
     IREE_ASSERT_OK(
         http_.TakeRequest(clients[i], &connections[i], &requests[i]));
-    EXPECT_EQ(std::string(requests[i]->body.data, requests[i]->body.size),
-              bodies[i]);
+    EXPECT_EQ(HttpBody(requests[i]), bodies[i]);
   }
   OwnerTurn::Run(loom_runtime_host_executor(host_), [&] {
     for (size_t i = 0; i < clients.size(); ++i) {
@@ -563,8 +566,7 @@ TEST_F(MediaServiceTest, CrossRequestImagesConditionTextAndRetainedFollowup) {
     clients[i] = Send(bodies[i], !i ? "X-Loom-Session: images\r\n" : "");
     IREE_ASSERT_OK(
         http_.TakeRequest(clients[i], &connections[i], &requests[i]));
-    EXPECT_EQ(std::string(requests[i]->body.data, requests[i]->body.size),
-              bodies[i]);
+    EXPECT_EQ(HttpBody(requests[i]), bodies[i]);
   }
   // All three real HTTP claims arrive in one owner turn. The single shared
   // worker cannot run the first queued CPU preparation until this returns.

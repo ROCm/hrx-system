@@ -16,8 +16,7 @@
 #include "iree/hal/driver/amd/gpu/cts/testdata.h"
 #include "iree/hal/driver/amd/gpu/target/identity.h"
 #include "iree/hal/driver/amd/registration/driver_module.h"
-#include "iree/hal/driver/amd/xdna/image/testdata/mul_i32.h"
-#include "iree/hal/driver/amd/xdna/image/testdata/mul_i32_npu4.h"
+#include "iree/hal/driver/amd/xdna/image/testdata/arithmetic.h"
 #include "iree/hal/driver/task/device.h"
 #include "iree/hal/driver/task/executable/loaders/embedded_elf_loader.h"
 #include "iree/hal/memory/fixed_block_pool.h"
@@ -335,15 +334,10 @@ class ExecutionTest
     const auto* npu_targets = iree_hal_device_spec_executables(
         iree_hal_device_spec(participants_[kNpu].device));
     ASSERT_EQ(npu_targets->target_count, 1u);
-    const bool halo =
-        iree_string_view_equal(npu_targets->targets[0].target_key,
-                               IREE_SV("amd.xdna.strix_halo.17f0_11"));
-    const auto* npu_image = halo ? iree_hal_amd_xdna_test_mul_i32_create()
-                                 : iree_hal_amd_xdna_test_mul_i32_npu4_create();
-    ASSERT_NO_FATAL_FAILURE(LoadExecutable(
-        kNpu, &npu_targets->targets[0],
-        iree_make_const_byte_span(npu_image[0].data, npu_image[0].size),
-        IREE_SV("mul_i32")));
+    auto& npu = participants_[kNpu];
+    IREE_ASSERT_OK(xdna::testing::LoadProgram(
+        iree_hal_queue_family(npu.queue), &npu_targets->targets[0],
+        xdna::testing::MultiplyI32(), npu.executable.out(), &npu.function));
     const iree_hal_executable_target_selection_t selection = {
         .family = IREE_SV("amdgpu"),
         .kind_flags = IREE_HAL_EXECUTABLE_TARGET_KIND_FLAG_EXACT,

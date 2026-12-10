@@ -173,7 +173,6 @@ TEST(VulkanTimestampTest, CaptureOrdersOnlyRequestedStagesAndNeverDelivers) {
 
 TEST(VulkanTimestampTest, DeliveryBatchesContiguousQueriesAndPreservesHoles) {
   const auto syms = Capture::Syms();
-  const iree_hal_vulkan_timestamp_pipeline_t pipeline = {};
   // Native handles are opaque to the recording-only Vulkan dependency.
   const auto handle = reinterpret_cast<VkBuffer>(uintptr_t{1});
   std::array<uint8_t, 64> storage = {};
@@ -196,8 +195,21 @@ TEST(VulkanTimestampTest, DeliveryBatchesContiguousQueriesAndPreservesHoles) {
       iree_make_byte_span(storage.data() + 8, 32),
       iree_hal_buffer_release_callback_null(), iree_allocator_system(),
       &imported_alias));
-  for (bool indirect : {false, true}) {
+  // Direct delivery needs no scatter or private dependency, even on XGL.
+  constexpr VkPipelineStageFlags2 kXglCopyStages =
+      VK_PIPELINE_STAGE_2_TRANSFER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+  const std::pair<VkDriverId, VkPipelineStageFlags2> deliveries[] = {
+      {VK_DRIVER_ID_AMD_PROPRIETARY, 0},
+      {VK_DRIVER_ID_MESA_RADV, VK_PIPELINE_STAGE_2_TRANSFER_BIT},
+      {VK_DRIVER_ID_AMD_PROPRIETARY, kXglCopyStages},
+      {VK_DRIVER_ID_AMD_OPEN_SOURCE, kXglCopyStages},
+  };
+  for (auto [driver_id, scatter_source_stages] : deliveries) {
+    SCOPED_TRACE(driver_id);
+    const bool indirect = scatter_source_stages != 0;
     SCOPED_TRACE(indirect);
+    iree_hal_vulkan_timestamp_pipeline_t pipeline;
+    iree_hal_vulkan_timestamp_pipeline_initialize(driver_id, &pipeline);
     std::array<iree_hal_vulkan_timestamp_pending_t, 4> pending = {};
     for (uint32_t i = 0; i < pending.size(); ++i) {
       pending[i] = {
@@ -208,6 +220,7 @@ TEST(VulkanTimestampTest, DeliveryBatchesContiguousQueriesAndPreservesHoles) {
       };
     }
     const iree_hal_vulkan_timestamp_state_t state = {
+        .resolve_handle = handle,
         .resolve_offset = 64,
         .resolve_address = 0x1000,
         .pipeline = &pipeline,
@@ -237,8 +250,12 @@ TEST(VulkanTimestampTest, DeliveryBatchesContiguousQueriesAndPreservesHoles) {
       EXPECT_EQ(capture.constants,
                 (std::array<uint64_t, 3>{0x1008, 0x2008, 2}));
       ASSERT_EQ(capture.memory.size(), 1u);
+      EXPECT_EQ(capture.memory[0].buffer, handle);
       EXPECT_EQ(capture.memory[0].offset, 72u);
       EXPECT_EQ(capture.memory[0].size, 16u);
+      EXPECT_EQ(capture.memory[0].srcStageMask, scatter_source_stages);
+      EXPECT_EQ(capture.memory[0].dstStageMask,
+                VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT);
       EXPECT_EQ(capture.memory[0].srcAccessMask,
                 VK_ACCESS_2_TRANSFER_WRITE_BIT);
       EXPECT_EQ(capture.memory[0].dstAccessMask, VK_ACCESS_2_SHADER_READ_BIT);
@@ -282,6 +299,7 @@ TEST(VulkanTimestampTest, DeliveryBatchesContiguousQueriesAndPreservesHoles) {
 
   // Mixed recordings use separate query and indirect-result ordinals. The
   // indirect batch starts at query 2 but private result/address-table slot 0.
+  const iree_hal_vulkan_timestamp_pipeline_t pipeline = {};
   std::array<iree_hal_vulkan_timestamp_pending_t, 4> pending = {};
   for (uint32_t i = 0; i < pending.size(); ++i) {
     pending[i] = {

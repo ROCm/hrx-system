@@ -294,6 +294,11 @@ iree_status_t iree_io_uring_ring_submit(iree_io_uring_ring_t* ring,
 iree_status_t iree_io_uring_ring_submit_pending_locked(
     iree_io_uring_ring_t* ring);
 
+// Reserves one poll-owner SQE. A full queue is submitted without waiting for
+// completion. The caller holds the SQ lock until the new entry is prepared.
+iree_status_t iree_io_uring_ring_reserve_sqe_locked(
+    iree_io_uring_ring_t* ring, iree_io_uring_sqe_t** out_sqe);
+
 //===----------------------------------------------------------------------===//
 // Completion queue operations
 //===----------------------------------------------------------------------===//

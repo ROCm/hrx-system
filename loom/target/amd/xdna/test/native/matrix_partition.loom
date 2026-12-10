@@ -1,0 +1,132 @@
+// Four matrices span two columns and all four compute rows. Each core loads its
+// matrix once and uses it on both sides of the product.
+func.def inline @allocate_pair(%memory: pool) -> (channel<tile<64xi8>>, channel<tile<8x8xi32>>) {
+  %origin = index.constant 0 : offset
+  %capacity = index.constant 1 : index
+  %input_size = index.constant 64 : offset
+  %result_size = index.constant 256 : offset
+  %input = buffer.alloca<workgroup> pool(%memory) align(64) %input_size : buffer
+  %result = buffer.alloca<workgroup> pool(%memory) align(128) %result_size : buffer
+  %source = buffer.view %input[%origin] : buffer -> view<1x64xi8>
+  %target = buffer.view %result[%origin] : buffer -> view<1x8x8xi32>
+  %panels = channel.bind<fifo> %source, %capacity : view<1x64xi8>, index -> channel<tile<64xi8>>
+  %products = channel.bind<fifo> %target, %capacity : view<1x8x8xi32>, index -> channel<tile<8x8xi32>>
+  func.return %panels, %products : channel<tile<64xi8>>, channel<tile<8x8xi32>>
+}
+
+func.def inline @load(%input: buffer, %tile: index, %channel: channel<tile<64xi8>>) {
+  %stride = index.constant 64 : index
+  %index = index.mul %tile, %stride : index
+  %offset = index.cast %index : index to offset
+  %source = buffer.view %input[%offset] : buffer -> view<64xi8>
+  %write, %target = channel.reserve %channel : channel<tile<64xi8>> -> (write<tile<64xi8>>, view<64xi8>)
+  %copy = kernel.async.copy %source to %target {cache_scope = workgroup, cache_temporal = regular, direction = global_to_workgroup} : view<64xi8> to view<64xi8> -> kernel.async.token
+  %group = kernel.async.group %copy : kernel.async.token -> kernel.async.group
+  kernel.async.wait %group {newer_groups = 0} : kernel.async.group
+  channel.publish %write : write<tile<64xi8>>
+  func.return
+}
+
+func.def inline @store(%output: buffer, %tile: index, %channel: channel<tile<8x8xi32>>) {
+  %stride = index.constant 256 : index
+  %index = index.mul %tile, %stride : index
+  %offset = index.cast %index : index to offset
+  %target = buffer.view %output[%offset] : buffer -> view<8x8xi32>
+  %read, %source = channel.acquire %channel : channel<tile<8x8xi32>> -> (read<tile<8x8xi32>>, view<8x8xi32>)
+  %copy = kernel.async.copy %source to %target {cache_scope = workgroup, cache_temporal = regular, direction = workgroup_to_global} : view<8x8xi32> to view<8x8xi32> -> kernel.async.token
+  %group = kernel.async.group %copy : kernel.async.token -> kernel.async.group
+  kernel.async.wait %group {newer_groups = 0} : kernel.async.group
+  channel.release %read : read<tile<8x8xi32>>
+  func.return
+}
+
+pipeline.def<kernel> @square(%column: index, %row: index) run(%panels: channel<tile<64xi8>>, %products: channel<tile<8x8xi32>>) {
+  pipeline.strand workers([%column, %row], [1, 1], [1, 1]) {
+    %read, %panel = channel.acquire %panels : channel<tile<64xi8>> -> (read<tile<64xi8>>, view<64xi8>)
+    %write, %target = channel.reserve %products : channel<tile<8x8xi32>> -> (write<tile<8x8xi32>>, view<8x8xi32>)
+    %size = index.constant 8 : index
+    %matrix = vector.load %panel[0] : view<64xi8> -> vector<64xi8>
+    %lhs = vector.fragment<lhs> %matrix shape [%size, %size] : vector<64xi8>
+    %rhs = vector.fragment<rhs> %matrix shape [%size, %size] : vector<64xi8>
+    %initial = vector.splati 0 : vector<64xi32>
+    %init = vector.fragment<init> %initial shape [%size, %size] : vector<64xi32>
+    %product = vector.mma %lhs, %rhs, %init : vector<64xi8>, vector<64xi8>, vector<64xi32>
+    vector.fragment.store<result> %product, %target[0, 0] shape [%size, %size] : vector<64xi32>, view<8x8xi32>
+    channel.release %read : read<tile<64xi8>>
+    channel.publish %write : write<tile<8x8xi32>>
+  }
+}
+
+pipeline.def<kernel> public retain @squares() run(%input_arg: buffer, %output_arg: buffer) {
+  %input, %output = buffer.assume.alignment %input_arg, %output_arg {minimum_alignment = 64} : buffer, buffer
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c2 = index.constant 2 : index
+  %c3 = index.constant 3 : index
+  %c4 = index.constant 4 : index
+  %c5 = index.constant 5 : index
+  %memory0 = pipeline.memory<workgroup>[0, 2] : pool
+  %in0, %out0 = func.call @allocate_pair(%memory0) : (pool) -> (channel<tile<64xi8>>, channel<tile<8x8xi32>>)
+  pipeline.compose @square[%c0, %c2](%in0, %out0) : [index, index](channel<tile<64xi8>>, channel<tile<8x8xi32>>)
+  %memory1 = pipeline.memory<workgroup>[0, 3] : pool
+  %in1, %out1 = func.call @allocate_pair(%memory1) : (pool) -> (channel<tile<64xi8>>, channel<tile<8x8xi32>>)
+  pipeline.compose @square[%c0, %c3](%in1, %out1) : [index, index](channel<tile<64xi8>>, channel<tile<8x8xi32>>)
+  %memory2 = pipeline.memory<workgroup>[1, 4] : pool
+  %in2, %out2 = func.call @allocate_pair(%memory2) : (pool) -> (channel<tile<64xi8>>, channel<tile<8x8xi32>>)
+  pipeline.compose @square[%c1, %c4](%in2, %out2) : [index, index](channel<tile<64xi8>>, channel<tile<8x8xi32>>)
+  %memory3 = pipeline.memory<workgroup>[1, 5] : pool
+  %in3, %out3 = func.call @allocate_pair(%memory3) : (pool) -> (channel<tile<64xi8>>, channel<tile<8x8xi32>>)
+  pipeline.compose @square[%c1, %c5](%in3, %out3) : [index, index](channel<tile<64xi8>>, channel<tile<8x8xi32>>)
+  pipeline.strand workers([0, 2], [1, 1], [1, 1]) {
+    func.call @load(%input, %c0, %in0) : (buffer, index, channel<tile<64xi8>>)
+    func.call @load(%input, %c1, %in1) : (buffer, index, channel<tile<64xi8>>)
+    func.call @load(%input, %c2, %in2) : (buffer, index, channel<tile<64xi8>>)
+    func.call @load(%input, %c3, %in3) : (buffer, index, channel<tile<64xi8>>)
+    func.call @store(%output, %c0, %out0) : (buffer, index, channel<tile<8x8xi32>>)
+    func.call @store(%output, %c1, %out1) : (buffer, index, channel<tile<8x8xi32>>)
+    func.call @store(%output, %c2, %out2) : (buffer, index, channel<tile<8x8xi32>>)
+    func.call @store(%output, %c3, %out3) : (buffer, index, channel<tile<8x8xi32>>)
+  }
+}
+
+func.def @reference(%input: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %matrices = buffer.view %input[%origin] : buffer -> view<4x8x8xi8>
+  %products = buffer.view %output[%origin] : buffer -> view<4x8x8xi32>
+  %begin = index.constant 0 : index
+  %step = index.constant 1 : index
+  %count = index.constant 4 : index
+  %extent = index.constant 8 : index
+  %initial = scalar.constant 0 : i32
+  scf.for %tile = [%begin to %count step %step] {
+    scf.for %row = [%begin to %extent step %step] {
+      scf.for %column = [%begin to %extent step %step] {
+        %value = scf.for %k = [%begin to %extent step %step](%sum = %initial : i32) -> (i32) {
+          %left = view.load %matrices[%tile, %row, %k] : view<4x8x8xi8> -> i8
+          %right = view.load %matrices[%tile, %k, %column] : view<4x8x8xi8> -> i8
+          %a = scalar.extsi %left : i8 to i32
+          %b = scalar.extsi %right : i8 to i32
+          %next = scalar.fmai %a, %b, %sum : i32
+          scf.yield %next : i32
+        }
+        view.store %value, %products[%tile, %row, %column] : i32, view<4x8x8xi32>
+      }
+    }
+  }
+  func.return
+}
+
+check.scenario @independent_workers {
+  check.trial[3](%trial: index, %entropy: check.entropy) {
+    %seed = check.entropy.read %entropy[%trial] : check.entropy -> i64
+    %input_storage = check.generate.random.uniform seed(%seed) range(-128 to 127) : tensor<384xi8>
+    %input = check.tensor.view %input_storage offset(64) : tensor<384xi8> -> tensor<256xi8>
+    %output_storage = check.generate.fill value(-1234567) : tensor<288xi32>
+    %output = check.tensor.view %output_storage offset(64) : tensor<288xi32> -> tensor<256xi32>
+    check.compare<@squares, @reference>(%input, %output) : (tensor<256xi8>, tensor<256xi32>) -> () {
+      check.expect.bitwise actual(%input_storage) expected(%input_storage) : tensor<384xi8>
+      check.expect.bitwise actual(%output_storage) expected(%output_storage) : tensor<288xi32>
+    }
+  }
+  check.return
+}
