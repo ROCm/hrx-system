@@ -80,6 +80,40 @@ iree_status_t loom_serve_text_row_suspend(loom_serve_text_row_t* row) {
   return loom_serve_text_state_row_suspend(row->state);
 }
 
+iree_status_t loom_serve_text_row_submit_suspend(
+    loom_serve_text_row_t* row,
+    loom_runtime_execution_frontier_t* out_frontier) {
+  loom_serve_text_row_release_reservation(row);
+  IREE_RETURN_IF_ERROR(loom_serve_text_state_row_submit_suspend(row->state));
+  *out_frontier = loom_runtime_execution_frontier(row->model->execution);
+  return iree_ok_status();
+}
+
+void loom_serve_text_row_complete_suspend(loom_serve_text_row_t* row) {
+  loom_serve_text_state_row_complete_suspend(row->state);
+}
+
+iree_status_t loom_serve_text_row_submit_resume(
+    loom_serve_text_row_t* row, bool* out_submitted,
+    loom_runtime_execution_frontier_t* out_frontier) {
+  IREE_RETURN_IF_ERROR(
+      loom_serve_text_state_row_submit_resume(row->state, out_submitted));
+  *out_frontier = loom_runtime_execution_frontier(row->model->execution);
+  return iree_ok_status();
+}
+
+void loom_serve_text_row_complete_resume(loom_serve_text_row_t* row) {
+  loom_serve_text_state_row_complete_resume(row->state);
+}
+
+iree_status_t loom_serve_text_row_prefetch(const loom_serve_text_row_t* row,
+                                           bool* out_resident) {
+  loom_runtime_snapshot_t* snapshot = row->state->snapshot;
+  *out_resident = true;
+  return snapshot ? loom_runtime_snapshot_prefetch(snapshot, out_resident)
+                  : iree_ok_status();
+}
+
 iree_status_t loom_serve_text_row_try_resume(loom_serve_text_row_t* row,
                                              bool* out_resumed) {
   return loom_serve_text_state_row_try_resume(row->state, out_resumed);

@@ -982,6 +982,26 @@ void loom_serve_text_model_set_spill_observer(
 // there as live, so the disk budget never discards it.
 iree_status_t loom_serve_text_row_suspend(loom_serve_text_row_t* row);
 
+// Halves of row_suspend for the service owner, which awaits the returned
+// frontier and then completes. The row stays out of every packet between them.
+iree_status_t loom_serve_text_row_submit_suspend(
+    loom_serve_text_row_t* row,
+    loom_runtime_execution_frontier_t* out_frontier);
+void loom_serve_text_row_complete_suspend(loom_serve_text_row_t* row);
+
+// Halves of row_try_resume for the service owner. out_submitted false is
+// capacity backpressure, as for try_resume; the snapshot must be resident.
+iree_status_t loom_serve_text_row_submit_resume(
+    loom_serve_text_row_t* row, bool* out_submitted,
+    loom_runtime_execution_frontier_t* out_frontier);
+void loom_serve_text_row_complete_resume(loom_serve_text_row_t* row);
+
+// Starts making a suspended row's snapshot resident without blocking on a
+// disk, and reports whether it is resident now. A resident or unsuspended row
+// reports true without work; a snapshot the store lost is NOT_FOUND.
+iree_status_t loom_serve_text_row_prefetch(const loom_serve_text_row_t* row,
+                                           bool* out_resident);
+
 // Admits fresh logical IDs and physical slabs, restores logical-order contents
 // and publishes the maps before making the row runnable. False is ordinary
 // capacity backpressure and preserves the image, frontier and prediction.

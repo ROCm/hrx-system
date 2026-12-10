@@ -361,6 +361,16 @@ iree_status_t loom_serve_text_state_row_suspend(
     loom_serve_text_state_row_t* row);
 iree_status_t loom_serve_text_state_row_try_resume(
     loom_serve_text_state_row_t* row, bool* out_resumed);
+// Halves of suspend and try_resume for an owner that awaits the execution
+// frontier between them rather than draining.
+iree_status_t loom_serve_text_state_row_submit_suspend(
+    loom_serve_text_state_row_t* row);
+void loom_serve_text_state_row_complete_suspend(
+    loom_serve_text_state_row_t* row);
+iree_status_t loom_serve_text_state_row_submit_resume(
+    loom_serve_text_state_row_t* row, bool* out_submitted);
+void loom_serve_text_state_row_complete_resume(
+    loom_serve_text_state_row_t* row);
 // Retains the retired row's exact endpoint and queues its optional carry copy.
 // An active reservation admits its private continuation before sharing state;
 // unused completion pages remain private to the row. The owner excludes

@@ -321,7 +321,7 @@ void loom_serve_text_state_row_reset(loom_serve_text_state_row_t* row) {
   loom_serve_text_state_backing_row_changed(row);
 }
 
-iree_status_t loom_serve_text_state_row_suspend(
+iree_status_t loom_serve_text_state_row_submit_suspend(
     loom_serve_text_state_row_t* row) {
   loom_serve_text_state_t* state = row->owner;
   if (!state->cache.capacity) {
@@ -331,7 +331,6 @@ iree_status_t loom_serve_text_state_row_suspend(
   if (row->snapshot || !row->position) {
     return iree_ok_status();
   }
-  IREE_RETURN_IF_ERROR(loom_runtime_execution_drain(state->execution));
   const iree_host_size_t index = row->index;
   uint32_t* blocks = state->cache.maps + index * state->storage.blocks_per_row;
   iree_host_size_t range_count = 0;
@@ -347,28 +346,45 @@ iree_status_t loom_serve_text_state_row_suspend(
   iree_status_t status = loom_runtime_snapshot_capture(
       state->execution, IREE_ARRAYSIZE(buffers), buffers, range_count, ranges,
       state->host_allocator, &row->snapshot);
-  status =
-      iree_status_join(status, loom_runtime_execution_drain(state->execution));
-  if (iree_status_is_ok(status)) {
-    loom_runtime_snapshot_set_live(row->snapshot, true);
-    if (state->spill_store) {
-      loom_runtime_snapshot_park(state->spill_store, row->snapshot);
-    }
-    loom_runtime_block_pool_release(&state->cache.pool, row->block_count,
-                                    blocks);
-    row->block_count = 0;
-    loom_serve_text_row_release_recurrent(row);
-    loom_serve_text_state_backing_row_changed(row);
-  }
   iree_allocator_free(state->host_allocator, ranges);
   return status;
 }
 
-iree_status_t loom_serve_text_state_row_try_resume(
-    loom_serve_text_state_row_t* row, bool* out_resumed) {
-  *out_resumed = false;
+void loom_serve_text_state_row_complete_suspend(
+    loom_serve_text_state_row_t* row) {
+  if (!row->snapshot || !row->block_count) {
+    return;
+  }
+  loom_serve_text_state_t* state = row->owner;
+  loom_runtime_snapshot_set_live(row->snapshot, true);
+  if (state->spill_store) {
+    loom_runtime_snapshot_park(state->spill_store, row->snapshot);
+  }
+  loom_runtime_block_pool_release(
+      &state->cache.pool, row->block_count,
+      state->cache.maps + row->index * state->storage.blocks_per_row);
+  row->block_count = 0;
+  loom_serve_text_row_release_recurrent(row);
+  loom_serve_text_state_backing_row_changed(row);
+}
+
+iree_status_t loom_serve_text_state_row_suspend(
+    loom_serve_text_state_row_t* row) {
+  loom_serve_text_state_t* state = row->owner;
+  IREE_RETURN_IF_ERROR(loom_runtime_execution_drain(state->execution));
+  iree_status_t status = loom_serve_text_state_row_submit_suspend(row);
+  status =
+      iree_status_join(status, loom_runtime_execution_drain(state->execution));
+  if (iree_status_is_ok(status)) {
+    loom_serve_text_state_row_complete_suspend(row);
+  }
+  return status;
+}
+
+iree_status_t loom_serve_text_state_row_submit_resume(
+    loom_serve_text_state_row_t* row, bool* out_submitted) {
+  *out_submitted = false;
   if (!row->snapshot) {
-    *out_resumed = true;
     return iree_ok_status();
   }
   loom_serve_text_state_t* state = row->owner;
@@ -381,7 +397,6 @@ iree_status_t loom_serve_text_state_row_try_resume(
   if (!available) {
     return iree_ok_status();
   }
-  IREE_RETURN_IF_ERROR(loom_runtime_execution_drain(state->execution));
   const iree_host_size_t index = row->index;
   const iree_host_size_t map_index = index * state->storage.blocks_per_row;
   uint32_t* blocks = state->cache.maps + map_index;
@@ -429,13 +444,9 @@ iree_status_t loom_serve_text_state_row_try_resume(
     uint64_t completion = 0;
     status = loom_runtime_execution_transfer(
         state->execution, state->draft.row_table ? 2 : 1, uploads, &completion);
-    status = iree_status_join(status,
-                              loom_runtime_execution_drain(state->execution));
   }
   if (iree_status_is_ok(status) && admitted) {
-    loom_runtime_snapshot_release(row->snapshot);
-    row->snapshot = NULL;
-    *out_resumed = true;
+    *out_submitted = true;
   } else if (iree_status_is_ok(status)) {
     loom_runtime_block_pool_release(&state->cache.pool, needed, blocks);
     row->block_count = 0;
@@ -443,6 +454,34 @@ iree_status_t loom_serve_text_state_row_try_resume(
     loom_serve_text_state_backing_row_changed(row);
   }
   iree_allocator_free(state->host_allocator, ranges);
+  return status;
+}
+
+void loom_serve_text_state_row_complete_resume(
+    loom_serve_text_state_row_t* row) {
+  loom_runtime_snapshot_release(row->snapshot);
+  row->snapshot = NULL;
+}
+
+iree_status_t loom_serve_text_state_row_try_resume(
+    loom_serve_text_state_row_t* row, bool* out_resumed) {
+  *out_resumed = !row->snapshot;
+  if (*out_resumed) {
+    return iree_ok_status();
+  }
+  loom_serve_text_state_t* state = row->owner;
+  IREE_RETURN_IF_ERROR(loom_runtime_execution_drain(state->execution));
+  bool submitted = false;
+  iree_status_t status =
+      loom_serve_text_state_row_submit_resume(row, &submitted);
+  if (submitted) {
+    status = iree_status_join(status,
+                              loom_runtime_execution_drain(state->execution));
+  }
+  if (iree_status_is_ok(status) && submitted) {
+    loom_serve_text_state_row_complete_resume(row);
+    *out_resumed = true;
+  }
   return status;
 }
 
