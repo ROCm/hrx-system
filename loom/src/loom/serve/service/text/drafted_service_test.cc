@@ -61,7 +61,7 @@ class DraftedTextServiceTest : public SourceTextServiceTest {
     // Owned until the reply is read or the peer disconnects.
     int socket;
     // Borrowed while the request is active.
-    loom_serve_http_connection_t* connection;
+    loom_serve_http_claim_t* connection;
   };
 
   Client Queue(const std::string& prompt, size_t limit = 8) {
@@ -69,7 +69,7 @@ class DraftedTextServiceTest : public SourceTextServiceTest {
         Send(R"({"model":"fixture-text","stream":false,"max_tokens":)" +
              std::to_string(limit) + R"(,"messages":[)" +
              Message("user", prompt) + "]}");
-    loom_serve_http_connection_t* connection = nullptr;
+    loom_serve_http_claim_t* connection = nullptr;
     Accept(client, interface_, &connection);
     return {client, connection};
   }
@@ -92,8 +92,8 @@ class DraftedTextServiceTest : public SourceTextServiceTest {
     ASSERT_TRUE(iree_notification_await(
         loom_serve_http_server_notification(server_),
         [](void* self) {
-          return loom_serve_http_connection_failed(
-              static_cast<loom_serve_http_connection_t*>(self));
+          return !loom_serve_http_claim_is_open(
+              static_cast<loom_serve_http_claim_t*>(self));
         },
         client.connection, iree_infinite_timeout()));
   }
@@ -672,7 +672,7 @@ TEST_F(DraftedTextServiceTest, ReturningCreditRejoinsContinuingPrompts) {
   loom_serve::testing::text::StalledClient stalled;
   ASSERT_NO_FATAL_FAILURE(
       stalled.Send(server_, Request(Message("user", "ab"))));
-  loom_serve_http_connection_t* connection = nullptr;
+  loom_serve_http_claim_t* connection = nullptr;
   ASSERT_NO_FATAL_FAILURE(AcceptLoopback(interface_, &connection));
   const auto third = Queue(right);
   ASSERT_FALSE(HasFatalFailure());
@@ -681,7 +681,7 @@ TEST_F(DraftedTextServiceTest, ReturningCreditRejoinsContinuingPrompts) {
   // can keep prefilling after the middle row selects its first token.
   ASSERT_NO_FATAL_FAILURE(AdvanceUntil(
       interface_, [&] { return interface_.telemetry.counters->batches >= 4; }));
-  ASSERT_FALSE(loom_serve_http_connection_can_send(connection));
+  stalled.WaitUntilSendCreditExhausted();
   const auto snapshot = interface_.snapshot(interface_.runtime.self);
   ASSERT_EQ(snapshot.active_requests, 3u);
   ASSERT_STREQ(snapshot.phase, "execute");
@@ -694,13 +694,7 @@ TEST_F(DraftedTextServiceTest, ReturningCreditRejoinsContinuingPrompts) {
     response = stalled.Read();
     stalled.Close();
   });
-  EXPECT_TRUE(iree_notification_await(
-      loom_serve_http_server_notification(server_),
-      [](void* self) {
-        return loom_serve_http_connection_can_send(
-            static_cast<loom_serve_http_connection_t*>(self));
-      },
-      connection, iree_infinite_timeout()));
+  stalled.WaitUntilSendCreditAvailable();
   EXPECT_NO_FATAL_FAILURE(AdvanceUntil(interface_, [&] { return Idle(); }));
   reader.join();
   EXPECT_EQ(Content(response), Oracle::Complete("ab", 16));

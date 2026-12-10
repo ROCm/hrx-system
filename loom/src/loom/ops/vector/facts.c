@@ -3445,7 +3445,10 @@ static iree_status_t loom_vector_float_unary_summary_facts(
   loom_value_fact_small_static_lanes_t input_lanes = {0};
   if (!loom_vector_facts_query_small_lanes(context, operand_facts[0],
                                            &input_lanes)) {
-    result_facts[0] = loom_value_facts_unknown();
+    // The operation can establish facts even on arbitrary lanes, such as
+    // the sign of abs or the range of an integer-to-float conversion.
+    const loom_value_facts_t unknown = loom_value_facts_unknown();
+    transfer_fn(scalar_type, &unknown, user_data, &result_facts[0]);
     loom_vector_assume_fast_math_facts(fast_math_flags, &result_facts[0]);
     return iree_ok_status();
   }
@@ -4416,6 +4419,10 @@ static iree_status_t loom_vector_conversion_summary_facts(
   IREE_RETURN_IF_ERROR(loom_vector_float_unary_summary_facts(
       context, result_type, operand_facts, result_facts, transfer_fn, user_data,
       /*fast_math_flags=*/0));
+  if (operand_facts[0].extension_id == LOOM_VALUE_FACT_EXTENSION_ID_NONE &&
+      result_facts[0].extension_id == LOOM_VALUE_FACT_EXTENSION_ID_NONE) {
+    return iree_ok_status();
+  }
   loom_value_facts_t source = operand_facts[0];
   (void)loom_vector_facts_query_uniform_element(context, source, &source);
   source = loom_vector_numeric_element_facts(source);

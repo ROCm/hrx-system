@@ -28,13 +28,9 @@
 #include "loom/target/function_version.h"
 #include "loom/target/reporting/low.h"
 
-static iree_string_view_t loom_aie2p_entry_key(
-    const loom_target_facts_t* base) {
-  const loom_aie2p_target_facts_t* facts =
-      (const loom_aie2p_target_facts_t*)base;
-  return facts->device_profile
-             ? iree_make_cstring_view(facts->device_profile->key)
-             : iree_string_view_empty();
+static const loom_xdna_deployment_t* loom_aie2p_entry_deployment(
+    const loom_target_facts_t* facts) {
+  return ((const loom_aie2p_target_facts_t*)facts)->deployment;
 }
 
 static iree_string_view_t loom_aie2p_xdna_product_issue_quantity(
@@ -649,8 +645,7 @@ static iree_status_t loom_aie2p_xdna_compile_entries(
       request->module, &sources->symbols, &sources->versions,
       request->low_descriptor_registry, request->diagnostic_emitter,
       request->scratch_arena, &program_sources));
-  const loom_xdna_device_profile_t* device_profile =
-      ((const loom_aie2p_target_facts_t*)sources->deployment)->device_profile;
+  const loom_xdna_deployment_t* deployment = sources->deployment;
   if (request->compile_report != NULL) {
     loom_target_compile_report_initialize_if_empty(request->compile_report,
                                                    request->allocator);
@@ -658,19 +653,14 @@ static iree_status_t loom_aie2p_xdna_compile_entries(
         LOOM_TARGET_COMPILE_ARTIFACT_KIND_HAL_EXECUTABLE;
     request->compile_report->target_family_name =
         loom_aie2p_target_profile_type.name;
-    request->compile_report->target_key =
-        iree_make_cstring_view(device_profile->key);
+    request->compile_report->target_key = deployment->key;
   }
 
   const loom_xdna_array_family_t* family =
-      loom_xdna_device_profile_array_family(device_profile);
-  uint32_t binding_alignment = 1;
-  for (uint8_t i = 0; i < family->tile_count; ++i) {
-    const loom_xdna_tile_facts_t* tile = &family->tiles[i];
-    if (tile->kind == LOOM_XDNA_TILE_KIND_SHIM_NOC) {
-      binding_alignment = tile->dma.address_alignment;
-    }
-  }
+      loom_aie2p_deployment_array(deployment);
+  const uint32_t binding_alignment =
+      loom_xdna_array_tile_kind_facts(family, LOOM_XDNA_TILE_KIND_SHIM_NOC)
+          ->dma.address_alignment;
 
   loom_aie2p_array_plan_t* array_plans = NULL;
   IREE_RETURN_IF_ERROR(
@@ -698,7 +688,7 @@ static iree_status_t loom_aie2p_xdna_compile_entries(
       bool valid = false;
       IREE_RETURN_IF_ERROR(loom_aie2p_configuration_plan_build(
           request, &sources->versions, &program_sources,
-          source_entry->function_op, device_profile, &configuration_plans[i],
+          source_entry->function_op, family, &configuration_plans[i],
           &product_entries[i], &valid));
       if (!valid) {
         return iree_ok_status();
@@ -712,7 +702,7 @@ static iree_status_t loom_aie2p_xdna_compile_entries(
     }
     bool valid = false;
     IREE_RETURN_IF_ERROR(loom_aie2p_array_plan_build(
-        request->module, source_entry->function_op, &program_sources,
+        request->module, source_entry->function_op, family, &program_sources,
         request->diagnostic_emitter, request->scratch_arena, &array_plans[i],
         &valid));
     if (!valid) {
@@ -728,7 +718,10 @@ static iree_status_t loom_aie2p_xdna_compile_entries(
                                           bindings);
     product_entries[i] = (loom_aie2p_xdna_entry_t){
         .name = source_entry->name,
-        .column_count = loom_aie2p_xdna_measure_partition(&array_plans[i]),
+        .column_count =
+            deployment->partition
+                ? family->column_count
+                : loom_aie2p_xdna_measure_partition(&array_plans[i]),
         .bindings = bindings,
         .binding_count = array_plans[i].binding_slot_count,
         .array_program = &array_programs[i],
@@ -738,7 +731,7 @@ static iree_status_t loom_aie2p_xdna_compile_entries(
   }
 
   const loom_aie2p_xdna_product_t product = {
-      .device_profile = device_profile,
+      .deployment = deployment,
       .entries = product_entries,
       .entry_count = entry_count,
   };
@@ -839,6 +832,6 @@ static const loom_target_bundle_t* const kEntryContracts[] = {
 const loom_xdna_artifact_backend_t loom_aie2p_artifact_backend = {
     .contracts = kEntryContracts,
     .contract_count = IREE_ARRAYSIZE(kEntryContracts),
-    .deployment_key = loom_aie2p_entry_key,
+    .deployment = loom_aie2p_entry_deployment,
     .compile = loom_aie2p_xdna_compile_entries,
 };

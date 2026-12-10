@@ -117,22 +117,26 @@ TEST(XdnaArrayFactsTest, ExposesCompleteNpu2Topology) {
   tile = loom_xdna_array_tile_kind_facts(family, LOOM_XDNA_TILE_KIND_SHIM_NOC);
   EXPECT_EQ(tile->kind, LOOM_XDNA_TILE_KIND_SHIM_NOC);
   EXPECT_EQ(tile->first_row, 0u);
-  EXPECT_EQ(tile->array_resources.physical_tile_count, 8u);
-  EXPECT_EQ(tile->array_resources.lock_count, 128u);
-  EXPECT_EQ(tile->array_resources.dma_channel_counts[0], 16u);
-  EXPECT_EQ(tile->array_resources.dma_channel_counts[1], 16u);
-  EXPECT_EQ(tile->array_resources.dma_buffer_descriptor_count, 128u);
   tile = loom_xdna_array_tile_kind_facts(family, LOOM_XDNA_TILE_KIND_MEMORY);
   EXPECT_EQ(tile->kind, LOOM_XDNA_TILE_KIND_MEMORY);
   EXPECT_EQ(tile->first_row, 1u);
   tile = loom_xdna_array_tile_kind_facts(family, LOOM_XDNA_TILE_KIND_COMPUTE);
   EXPECT_EQ(tile->kind, LOOM_XDNA_TILE_KIND_COMPUTE);
   EXPECT_EQ(tile->first_row, 2u);
-  EXPECT_EQ(tile->array_resources.physical_tile_count, 32u);
-  EXPECT_EQ(tile->array_resources.lock_count, 512u);
-  EXPECT_EQ(tile->array_resources.dma_channel_counts[0], 64u);
-  EXPECT_EQ(tile->array_resources.dma_channel_counts[1], 64u);
-  EXPECT_EQ(tile->array_resources.dma_buffer_descriptor_count, 512u);
+}
+
+TEST(XdnaArrayFactsTest, CountsOnlyResourcesInThePartition) {
+  const auto* partition = &loom_xdna_npu2_partitions[1];
+  const auto shims =
+      loom_xdna_array_resource_totals(partition, LOOM_XDNA_TILE_KIND_SHIM_NOC);
+  EXPECT_EQ(shims.physical_tile_count, 2u);
+  EXPECT_EQ(shims.dma_channel_counts[0], 4u);
+  EXPECT_EQ(shims.dma_channel_counts[1], 4u);
+  const auto compute =
+      loom_xdna_array_resource_totals(partition, LOOM_XDNA_TILE_KIND_COMPUTE);
+  EXPECT_EQ(compute.physical_tile_count, 8u);
+  EXPECT_EQ(compute.lock_count, 128u);
+  EXPECT_EQ(compute.dma_buffer_descriptor_count, 128u);
 }
 
 TEST(XdnaArrayFactsTest, ExposesTraceInputsForEachTileKind) {

@@ -24,10 +24,8 @@ iree_status_t loom_serve_http_logs_resume(
 
 typedef enum loom_serve_http_logs_flag_bits_e {
   LOOM_SERVE_HTTP_LOGS_FLAG_NONE = 0,
-  // Includes HTTP response headers before the first batch.
-  LOOM_SERVE_HTTP_LOGS_FLAG_HEADERS = 1u << 0,
   // One SSE telemetry event, with JSONL data lines and the next cursor as id.
-  LOOM_SERVE_HTTP_LOGS_FLAG_SSE = 1u << 1,
+  LOOM_SERVE_HTTP_LOGS_FLAG_SSE = 1u << 0,
 } loom_serve_http_logs_flag_bits_t;
 typedef uint32_t loom_serve_http_logs_flags_t;
 
@@ -47,8 +45,8 @@ iree_status_t loom_serve_http_logs_format(
 // opaque cursor. Malformed/ahead cursors return INVALID_ARGUMENT; a different
 // stream incarnation returns FAILED_PRECONDITION. The caller owns the model's
 // serialized turn while copying counters; counters are not replayed from
-// events. On success output contains a complete HTTP response with at most 64
-// retained events plus stream/gap/current-counter/cursor records.
+// events. On success output contains at most 64 retained events plus
+// stream/gap/current-counter/cursor records.
 // An empty model name selects server scope. A NULL counters pointer omits the
 // current snapshot and reports counters_available=false, not invented zeros.
 iree_status_t loom_serve_http_logs(

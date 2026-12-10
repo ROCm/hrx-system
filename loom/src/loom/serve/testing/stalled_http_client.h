@@ -107,6 +107,17 @@ class StalledHttpClient {
     }
   }
 
+  bool HasSendCredit() const {
+    return iree_net_carrier_state(peer_) == IREE_NET_CARRIER_STATE_ACTIVE &&
+           iree_net_carrier_query_send_budget(peer_).slots != 0;
+  }
+
+  void WaitUntilSendCreditAvailable() {
+    while (!HasSendCredit()) {
+      std::this_thread::yield();
+    }
+  }
+
   void Close() {
     if (carrier_) {
       bool drained = false;

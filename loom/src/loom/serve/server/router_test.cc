@@ -6,6 +6,7 @@
 
 #include <tuple>
 
+#include "iree/tokenizer/model.h"
 #include "loom/serve/dashboard/files.h"
 #include "loom/serve/server/router_test_fixture.h"
 #include "loom/serve/service/reasoning.h"
@@ -26,6 +27,163 @@ std::string CopySequence(const iree_byte_sequence_t* sequence) {
 using loom_serve::testing::HttpRouterTest;
 using loom_serve::testing::loom_serve_test_model_service_t;
 using loom_serve::testing::ObservationClient;
+
+// Test tokenizer dependency that holds real tokenization CPU work at its model
+// boundary. The router and HTTP ownership under test remain unmodified.
+struct BlockingTokenizerGate {
+  // Serializes entry publication and the explicit dependency release.
+  std::mutex mutex;
+  // Wakes the test owner and blocked tokenizer dependencies.
+  std::condition_variable condition;
+  // Number of independent tokenizer states inside their model call.
+  size_t entered_count = 0;
+  // True after every blocked model call may return.
+  bool released = false;
+
+  void EnterAndWait() {
+    std::unique_lock<std::mutex> lock(mutex);
+    ++entered_count;
+    condition.notify_all();
+    condition.wait(lock, [this] { return released; });
+  }
+  void AwaitEntered(size_t count) {
+    std::unique_lock<std::mutex> lock(mutex);
+    condition.wait(lock, [this, count] { return entered_count >= count; });
+  }
+  void Release() {
+    std::lock_guard<std::mutex> lock(mutex);
+    released = true;
+    condition.notify_all();
+  }
+};
+
+struct BlockingTokenizerModel {
+  // Tokenizer model interface transferred into the production tokenizer.
+  iree_tokenizer_model_t base;
+  // Allocator owning this test dependency.
+  iree_allocator_t host_allocator;
+  // Borrowed synchronization owner outliving the tokenizer.
+  BlockingTokenizerGate* gate;
+};
+
+struct BlockingTokenizerState {
+  // Per-request tokenizer state initialized in caller-owned storage.
+  iree_tokenizer_model_state_t base;
+  // Borrowed synchronization owner outliving this state.
+  BlockingTokenizerGate* gate;
+  // Whether this state has published its one dependency wait.
+  bool entered;
+};
+
+void BlockingTokenizerDestroy(iree_tokenizer_model_t* base_model) {
+  auto* model = reinterpret_cast<BlockingTokenizerModel*>(base_model);
+  iree_allocator_free(model->host_allocator, model);
+}
+
+void BlockingTokenizerInitialize(const iree_tokenizer_model_t* base_model,
+                                 void* storage,
+                                 iree_allocator_t workspace_allocator,
+                                 iree_tokenizer_model_state_t** out_state) {
+  const auto* model =
+      reinterpret_cast<const BlockingTokenizerModel*>(base_model);
+  auto* state = static_cast<BlockingTokenizerState*>(storage);
+  *state = {};
+  state->base.model = base_model;
+  state->gate = model->gate;
+  *out_state = &state->base;
+}
+
+void BlockingTokenizerReset(iree_tokenizer_model_state_t* base_state) {
+  auto* state = reinterpret_cast<BlockingTokenizerState*>(base_state);
+  state->entered = false;
+}
+
+void BlockingTokenizerDeinitialize(iree_tokenizer_model_state_t* base_state) {}
+
+iree_status_t BlockingTokenizerEncode(iree_tokenizer_model_state_t* base_state,
+                                      iree_const_byte_span_t transform_buffer,
+                                      iree_tokenizer_segment_list_t segments,
+                                      iree_tokenizer_token_output_t output,
+                                      iree_host_size_t* out_segments_consumed,
+                                      iree_host_size_t* out_token_count) {
+  auto* state = reinterpret_cast<BlockingTokenizerState*>(base_state);
+  *out_segments_consumed = 0;
+  *out_token_count = 0;
+  if (!segments.count || !output.capacity) {
+    return iree_ok_status();
+  }
+  if (!state->entered) {
+    state->entered = true;
+    state->gate->EnterAndWait();
+  }
+  output.token_ids[0] = 0;
+  if (output.token_offsets) {
+    output.token_offsets[0] = {segments.values[0].start,
+                               segments.values[0].end};
+  }
+  *out_segments_consumed = 1;
+  *out_token_count = 1;
+  return iree_ok_status();
+}
+
+iree_status_t BlockingTokenizerFinalize(
+    iree_tokenizer_model_state_t* base_state,
+    iree_tokenizer_token_output_t output, iree_host_size_t* out_token_count) {
+  *out_token_count = 0;
+  return iree_ok_status();
+}
+
+bool BlockingTokenizerHasPending(
+    const iree_tokenizer_model_state_t* base_state) {
+  return false;
+}
+
+iree_host_size_t BlockingTokenizerReclaim(
+    iree_tokenizer_model_state_t* base_state) {
+  return 0;
+}
+
+iree_status_t BlockingTokenizerGetTokenString(
+    const iree_tokenizer_model_t* base_model,
+    iree_tokenizer_token_id_t token_id, iree_string_view_t* out_string) {
+  if (token_id != 0) {
+    *out_string = iree_string_view_empty();
+    return iree_status_from_code(IREE_STATUS_NOT_FOUND);
+  }
+  *out_string = IREE_SV("a");
+  return iree_ok_status();
+}
+
+const iree_tokenizer_model_vtable_t kBlockingTokenizerVtable = {
+    .destroy = BlockingTokenizerDestroy,
+    .state_initialize = BlockingTokenizerInitialize,
+    .state_reset = BlockingTokenizerReset,
+    .state_deinitialize = BlockingTokenizerDeinitialize,
+    .state_encode = BlockingTokenizerEncode,
+    .state_finalize = BlockingTokenizerFinalize,
+    .state_has_pending = BlockingTokenizerHasPending,
+    .state_reclaim = BlockingTokenizerReclaim,
+    .get_token_string = BlockingTokenizerGetTokenString,
+};
+
+iree_status_t CreateBlockingTokenizer(BlockingTokenizerGate* gate,
+                                      iree_tokenizer_t** out_tokenizer) {
+  const iree_allocator_t host_allocator = iree_allocator_system();
+  BlockingTokenizerModel* model = nullptr;
+  IREE_RETURN_IF_ERROR(iree_allocator_malloc(host_allocator, sizeof(*model),
+                                             reinterpret_cast<void**>(&model)));
+  model->host_allocator = host_allocator;
+  model->gate = gate;
+  iree_tokenizer_model_initialize(&model->base, &kBlockingTokenizerVtable,
+                                  sizeof(BlockingTokenizerState),
+                                  IREE_SV("blocking-test"));
+  iree_tokenizer_builder_t builder;
+  iree_tokenizer_builder_initialize(host_allocator, &builder);
+  iree_tokenizer_builder_set_model(&builder, &model->base);
+  iree_status_t status = iree_tokenizer_builder_build(&builder, out_tokenizer);
+  iree_tokenizer_builder_deinitialize(&builder);
+  return status;
+}
 
 TEST_P(HttpRouterTest, MultipartSelectorFollowsFileAndRetainsFieldsWhileHeld) {
   const std::string body =
@@ -192,6 +350,7 @@ TEST_P(HttpRouterTest, MetricsCopyHeldAndQueuedOwnershipWithEscapedLabels) {
       metrics,
       "HTTP/1.1 200 OK\r\n"
       "Content-Type: text/plain; version=0.0.4; charset=utf-8\r\n"
+      "Content-Length: 6590\r\n"
       "Connection: close\r\n\r\n"
       R"(# HELP loom_serve_model_queued_requests Requests outside the active invocation or cohort.
 # TYPE loom_serve_model_queued_requests gauge
@@ -699,15 +858,10 @@ TEST_P(HttpRouterTest, RawUtilitiesProgressWhileTheSelectedModelIsHeld) {
   const auto decoded =
       Read(Send("POST", "/detokenize", R"({"model":"held","tokens":[1,0,0]})"));
   // No utility reached the model dependency or required its device frontier.
-  held_.Release();
+  EXPECT_EQ(decoded.find("HTTP/1.1 200"), 0u);
   EXPECT_NE(decoded.find(R"({"content":"baa"})"), std::string::npos);
-  if (decoded.find("HTTP/1.1 200") == 0) {
-    EXPECT_NE(Read(held).find("held:/v1/test:"), std::string::npos);
-  } else {
-    // A broken utility may stop the owner; release its held claim in teardown
-    // instead of circularly waiting for a response after that failure.
-    EXPECT_EQ(close(held), 0);
-  }
+  held_.Release();
+  EXPECT_NE(Read(held).find("held:/v1/test:"), std::string::npos);
 }
 
 TEST_P(HttpRouterTest, UtilityRejectionsAndResetPeersPreserveTheOwner) {
@@ -742,6 +896,63 @@ TEST_P(HttpRouterTest, UtilityRejectionsAndResetPeersPreserveTheOwner) {
   EXPECT_NE(
       Read(Send("POST", "/v1/test", R"({"model":"b"})")).find("b:/v1/test:"),
       std::string::npos);
+}
+
+class HttpRouterTokenizationOwnershipTest : public HttpRouterTest {
+ protected:
+  iree_status_t CreatePrimaryTokenizer(
+      iree_tokenizer_t** out_tokenizer) override {
+    return CreateBlockingTokenizer(&gate_, out_tokenizer);
+  }
+  void SetUp() override {
+    connection_capacity_ = 2;
+    holding_capacity_ = 0;
+    HttpRouterTest::SetUp();
+  }
+  void TearDown() override {
+    gate_.Release();
+    HttpRouterTest::TearDown();
+  }
+
+  // Explicit model dependency retaining the real CPU task during peer loss.
+  BlockingTokenizerGate gate_;
+};
+
+TEST_P(HttpRouterTokenizationOwnershipTest,
+       DeadResponseRetiresWhileCpuInputRemainsLive) {
+  const std::string body = R"({"model":"a","content":"ab"})";
+  const int abandoned = Send("POST", "/tokenize", body);
+  const int reader = Send("POST", "/tokenize", body);
+  ASSERT_EQ(shutdown(reader, SHUT_WR), 0);
+  gate_.AwaitEntered(2);
+
+  const linger reset = {1, 0};
+  ASSERT_EQ(setsockopt(abandoned, SOL_SOCKET, SO_LINGER, &reset, sizeof(reset)),
+            0);
+  ASSERT_EQ(close(abandoned), 0);
+
+  // Both CPU jobs remain inside their real tokenizer dependency. With both
+  // connection slots occupied, this response proves that the dead receipt and
+  // its parser retired independently of the first job's retained input.
+  EXPECT_NE(Read(Send("GET", "/healthz")).find(R"({"status":"ready"})"),
+            std::string::npos);
+
+  gate_.Release();
+  EXPECT_EQ(Read(reader),
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+            "Content-Length: 14\r\n"
+            "Connection: close\r\n\r\n{\"tokens\":[0]}");
+
+  for (;;) {
+    const std::string status = Read(Send("GET", "/v1/status"));
+    const size_t row = status.find(R"("id":"a")");
+    const size_t next_row = status.find(R"("id":"b")", row);
+    const size_t retired = status.find(R"("tokenizer_requests":0)", row);
+    if (retired != std::string::npos &&
+        (next_row == std::string::npos || retired < next_row)) {
+      break;
+    }
+  }
 }
 
 TEST_P(HttpRouterTest, RawUtilitiesCarryLongContextRequests) {
@@ -1383,6 +1594,8 @@ TEST_P(HttpRouterCountersTest, LiveCountersPreservePrecisionOnTheWire) {
 INSTANTIATE_TEST_SUITE_P(Workers, HttpRouterTest, ::testing::Values(4));
 INSTANTIATE_TEST_SUITE_P(Workers, HttpRouterSingleWorkerSchedulingTest,
                          ::testing::Values(1));
+INSTANTIATE_TEST_SUITE_P(Workers, HttpRouterTokenizationOwnershipTest,
+                         ::testing::Values(4));
 INSTANTIATE_TEST_SUITE_P(Workers, HttpRouterReasoningTest,
                          ::testing::Values(4));
 INSTANTIATE_TEST_SUITE_P(Workers, HttpRouterCountersTest, ::testing::Values(4));
