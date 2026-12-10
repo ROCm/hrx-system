@@ -20073,9 +20073,7 @@ static hipError_t iree_hip_graph_record_memcpy_node(
     IREE_TRACE_ZONE_END(z0);
     return hipErrorInvalidValue;
   }
-  if (kind == hipMemcpyHostToDevice &&
-      (!local_source || geometry->extent.height != 1 ||
-       geometry->extent.depth != 1)) {
+  if (kind == hipMemcpyHostToDevice && !local_source) {
     iree_status_t status = iree_ok_status();
 
     iree_hip_graph_memcpy_callback_data_t* callback_data = NULL;
@@ -22188,6 +22186,32 @@ static hipError_t iree_hip_graph_add_hidden_memcpy_callback(
   return hipSuccess;
 }
 
+// HIP can reuse its staging helpers across edits. A dormant helper stays in
+// the dependency graph but is omitted from the compiled recording.
+static void iree_hip_graph_enable_memcpy_helper(
+    iree_hal_streaming_graph_node_t* helper, bool enabled) {
+  if (!helper) {
+    return;
+  }
+  if (enabled) {
+    helper->flags &= ~IREE_HAL_STREAMING_GRAPH_NODE_FLAG_DISABLED;
+  } else {
+    helper->flags |= IREE_HAL_STREAMING_GRAPH_NODE_FLAG_DISABLED;
+  }
+}
+
+static void iree_hip_graph_apply_memcpy_attrs(
+    iree_hal_streaming_graph_node_t* node,
+    const iree_hal_streaming_graph_memcpy_node_attrs_t* attrs) {
+  *iree_hal_streaming_graph_node_memcpy(node) = *attrs;
+  iree_hip_graph_enable_memcpy_helper(
+      attrs->pre_callback,
+      attrs->staging.direction == IREE_HAL_STREAMING_GRAPH_STAGING_UPLOAD);
+  iree_hip_graph_enable_memcpy_helper(
+      attrs->post_callback,
+      attrs->staging.direction == IREE_HAL_STREAMING_GRAPH_STAGING_DOWNLOAD);
+}
+
 static void iree_hip_graph_rollback_memcpy_node_update(
     iree_hal_streaming_graph_node_t* node,
     const iree_hip_graph_memcpy_node_update_t* update) {
@@ -22206,8 +22230,8 @@ static void iree_hip_graph_rollback_memcpy_node_update(
     if (update->old_memcpy_attrs.pre_callback) {
       *callback_data = update->old_pre_callback_data;
     } else {
-      // The helper was created by this rejected template update. Removing
-      // this known-active node only unlinks graph metadata; it cannot fail.
+      // Unlink the helper appended by this edit. All earlier node indices,
+      // including the executable's public node mappings, remain unchanged.
       iree_status_ignore(
           iree_hal_streaming_graph_destroy_node(update->pre_callback_node));
     }
@@ -22231,7 +22255,7 @@ static void iree_hip_graph_rollback_memcpy_node_update(
           iree_hal_streaming_graph_destroy_node(update->post_callback_node));
     }
   }
-  (*iree_hal_streaming_graph_node_memcpy(node)) = update->old_memcpy_attrs;
+  iree_hip_graph_apply_memcpy_attrs(node, &update->old_memcpy_attrs);
 }
 
 static void iree_hip_graph_commit_memcpy_node_update(
@@ -22270,7 +22294,7 @@ typedef struct iree_hip_graph_memcpy_node_plan_t {
 
 static hipError_t iree_hip_graph_prepare_memcpy_node_params(
     iree_hal_streaming_graph_node_t* node, const hipMemcpy3DParms* params,
-    const iree_hip_prepared_memcpy_t* copy, bool allow_hidden_callbacks,
+    const iree_hip_prepared_memcpy_t* copy,
     iree_hip_graph_memcpy_node_plan_t* plan) {
   const iree_hip_copy_geometry_t* geometry = &copy->geometry;
   const iree_hip_copy_layout_t compact =
@@ -22297,9 +22321,11 @@ static hipError_t iree_hip_graph_prepare_memcpy_node_params(
     // endpoints use a public host-operation node with its own parameter setter.
     result = hipErrorInvalidValue;
   }
-  if (result == hipSuccess && !allow_hidden_callbacks &&
-      ((!local_src && !plan->attrs.pre_callback) ||
-       (!local_dst && !plan->attrs.post_callback))) {
+  // A pageable host endpoint has no context. An executable edit can add
+  // staging for it without changing devices or any public node index.
+  if (result == hipSuccess && graph->is_executable_snapshot &&
+      ((!local_src && src_context && !plan->attrs.pre_callback) ||
+       (!local_dst && dst_context && !plan->attrs.post_callback))) {
     result = hipErrorInvalidValue;
   }
 
@@ -22384,8 +22410,7 @@ static hipError_t iree_hip_graph_set_memcpy_node_params(
   }
 
   iree_hip_graph_memcpy_node_plan_t plan = {0};
-  result = iree_hip_graph_prepare_memcpy_node_params(
-      node, params, copy, /*allow_hidden_callbacks=*/out_update == NULL, &plan);
+  result = iree_hip_graph_prepare_memcpy_node_params(node, params, copy, &plan);
   // Helper creation is the final fallible preparation step. Its constructor
   // either publishes a complete helper or leaves the original graph unchanged.
   if (result == hipSuccess &&
@@ -22439,7 +22464,7 @@ static hipError_t iree_hip_graph_set_memcpy_node_params(
             : NULL;
     *data = plan.post_callback;
   }
-  (*iree_hal_streaming_graph_node_memcpy(node)) = plan.attrs;
+  iree_hip_graph_apply_memcpy_attrs(node, &plan.attrs);
   iree_hip_graph_store_memcpy_query_metadata(node, params);
   if (out_update) {
     *out_update = update;
