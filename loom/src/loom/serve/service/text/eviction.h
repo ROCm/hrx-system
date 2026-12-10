@@ -120,6 +120,20 @@ void loom_serve_text_eviction_propose(
 #define LOOM_SERVE_TEXT_EVICTION_PREFIX_NAME '\x01'
 #define LOOM_SERVE_TEXT_EVICTION_PREFIX (UINT64_C(1) << 63)
 
+// Names of running requests a ring suspends start with this byte, followed by
+// the request's ring sequence in 16 hexadecimal digits. Parking ignores them.
+#define LOOM_SERVE_TEXT_EVICTION_ROW_NAME '\x02'
+
+// Appends the name of running request |sequence| to proposal, which has room
+// for it.
+void loom_serve_text_eviction_name_row(
+    loom_serve_text_shard_sequence_t sequence,
+    loom_serve_text_shard_decision_t* proposal);
+
+// The running request |name| names, or zero when it names none.
+loom_serve_text_shard_sequence_t loom_serve_text_eviction_named_row(
+    const char* name);
+
 // Appends entry's name to proposal, which has room for it.
 void loom_serve_text_eviction_name(
     const loom_serve_text_session_cache_entry_t* entry,

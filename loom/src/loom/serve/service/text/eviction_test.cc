@@ -7,6 +7,7 @@
 #include "loom/serve/service/text/eviction.h"
 
 #include <cstring>
+#include <string>
 #include <vector>
 
 #include "iree/testing/gtest.h"
@@ -164,6 +165,38 @@ TEST(EvictionDemandTest, ContinuationNeverNeedsNegativeRoom) {
   const auto demand = loom_serve_text_eviction_demand(
       &pool, LOOM_SERVE_TEXT_RESERVE_CONTINUE, 8, 12, 12);
   EXPECT_EQ(demand.need_bytes, 0u);
+}
+
+TEST(EvictionRowNameTest, ARunningRequestsNameCarriesItsSequence) {
+  loom_serve_text_shard_decision_t decision = {};
+  loom_serve_text_eviction_name_row(UINT64_C(0x1234abcd5678ef90), &decision);
+  loom_serve_text_eviction_name_row(7, &decision);
+  ASSERT_EQ(decision.value, 2u);
+  EXPECT_EQ(decision.names[0][0], LOOM_SERVE_TEXT_EVICTION_ROW_NAME);
+  EXPECT_EQ(loom_serve_text_eviction_named_row(decision.names[0]),
+            UINT64_C(0x1234abcd5678ef90));
+  EXPECT_EQ(loom_serve_text_eviction_named_row(decision.names[1]), 7u);
+  EXPECT_EQ(loom_serve_text_eviction_named_row("s-1"), 0u);
+  EXPECT_EQ(loom_serve_text_eviction_named_row(
+                std::string("\x02").append("12").c_str()),
+            0u);
+}
+
+// A ring hands every shard the same decision, through decide or catch_up,
+// whichever kind of proposal established it. Running requests in it are
+// suspended through the ring's table, never parked.
+TEST_F(EvictionTest, ParkingIgnoresTheRunningRequestsADecisionNames) {
+  loom_serve_text_session_cache_t cache = {};
+  loom_serve_text_shard_decision_t decision = {};
+  loom_serve_text_eviction_name_row(3, &decision);
+  loom_serve_text_eviction_name_row(4, &decision);
+  loom_runtime_execution_frontier_t frontier = {};
+  bool parked = true;
+  IREE_ASSERT_OK(loom_serve_text_eviction_park(&eviction_, &cache, nullptr,
+                                               &decision, &frontier, &parked));
+  EXPECT_FALSE(parked);
+  EXPECT_EQ(eviction_.parking_count, 0u);
+  EXPECT_EQ(eviction_.parking_prefix_count, 0u);
 }
 
 TEST_F(EvictionTest, AWakeIsReportedOnceItsRequestIsAdmitted) {

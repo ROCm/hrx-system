@@ -173,6 +173,21 @@ static loom_serve_text_prefix_entry_t* loom_serve_text_eviction_named_prefix(
                                                   strtoull(name + 1, NULL, 10));
 }
 
+void loom_serve_text_eviction_name_row(
+    loom_serve_text_shard_sequence_t sequence,
+    loom_serve_text_shard_decision_t* proposal) {
+  snprintf(proposal->names[proposal->value++], sizeof(proposal->names[0]),
+           "%c%016" PRIx64, LOOM_SERVE_TEXT_EVICTION_ROW_NAME, sequence);
+}
+
+loom_serve_text_shard_sequence_t loom_serve_text_eviction_named_row(
+    const char* name) {
+  if (name[0] != LOOM_SERVE_TEXT_EVICTION_ROW_NAME || strlen(name) != 17) {
+    return 0;
+  }
+  return strtoull(name + 1, NULL, 16);
+}
+
 void loom_serve_text_eviction_name(
     const loom_serve_text_session_cache_entry_t* entry,
     loom_serve_text_shard_decision_t* proposal) {

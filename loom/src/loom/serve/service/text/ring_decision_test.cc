@@ -65,6 +65,19 @@ TEST_F(RingDecisionTest, FirstShardToAskDecidesForEveryShard) {
   EXPECT_EQ(Names(Decide(3, 7, 0, 1, Park({}))), Names(lead));
 }
 
+// A suspension round names running requests rather than idle histories; a
+// shard catching up receives those names unchanged, and parking ignores them.
+TEST_F(RingDecisionTest, ASuspensionRoundCatchesUpUnchanged) {
+  const std::string victim = std::string("\x02") + "000000000000002a";
+  Decide(2, 7, 3, 0, Park({victim}));
+  loom_serve_text_shard_decision_t decision = {};
+  ASSERT_TRUE(
+      loom_serve_text_ring_decisions_catch_up(decisions_.get(), 1, &decision));
+  EXPECT_EQ(Names(decision), std::vector<std::string>{victim});
+  EXPECT_FALSE(
+      loom_serve_text_ring_decisions_catch_up(decisions_.get(), 1, &decision));
+}
+
 TEST_F(RingDecisionTest, StepsAndRequestsAreDecidedSeparately) {
   Decide(2, 7, 0, 0, Park({"alice"}));
   Decide(2, 7, 1, 1, Park({"bob"}));
