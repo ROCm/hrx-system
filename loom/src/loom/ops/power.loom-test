@@ -43,11 +43,11 @@ func.def @negative_cube(%x: vector<4xf64>) -> (vector<4xf64>) {
 // ====
 
 // A power of sixteen takes four squares. Eleven needs a longer chain, and
-// fractional exponents are a different operation.
+// a fitted exponent cannot be expressed with a bounded number of roots.
 func.def @bounded_products(%x: f32) -> (f32, f32, f32) {
   %c16 = scalar.constant 16.0 : f32
   %c11 = scalar.constant 11.0 : f32
-  %fraction = scalar.constant 3.25 : f32
+  %fraction = scalar.constant 1.915 : f32
   %four_squares = scalar.powf<afn> %x, %c16 : f32
   %general_integer = scalar.powf<afn> %x, %c11 : f32
   %general_fraction = scalar.powf<afn> %x, %fraction : f32
@@ -57,7 +57,7 @@ func.def @bounded_products(%x: f32) -> (f32, f32, f32) {
 // ----
 func.def @bounded_products(%x: f32) -> (f32, f32, f32) {
   %c11 = scalar.constant 11.0 : f32
-  %fraction = scalar.constant 3.25 : f32
+  %fraction = scalar.constant 1.915 : f32
   %10 = scalar.mulf<afn> %x, %x : f32
   %11 = scalar.mulf<afn> %10, %10 : f32
   %12 = scalar.mulf<afn> %11, %11 : f32
@@ -85,4 +85,64 @@ func.def @lane_exponents(%x: vector<2xf16>) -> (vector<2xf16>, vector<2xf16>) {
   %square = vector.mulf %x, %x : vector<2xf16>
   %general = vector.powf<afn> %x, %different : vector<2xf16>
   func.return %square, %general : vector<2xf16>, vector<2xf16>
+}
+
+// ====
+
+// A head dimension converted from an unsigned integer is nonnegative. A
+// fractional power needs no sign or infinity tests in this domain.
+func.def @head_scale(%width: i16) -> (f32) {
+  %dimension = scalar.uitofp %width : i16 to f32
+  %inverse_quarter = scalar.constant -0.25 : f32
+  %scale = scalar.powf<afn> %dimension, %inverse_quarter : f32
+  func.return %scale : f32
+}
+
+// ----
+func.def @head_scale(%width: i16) -> (f32) {
+  %dimension = scalar.uitofp %width : i16 to f32
+  %5 = scalar.sqrtf<afn> %dimension : f32
+  %scale = scalar.rsqrtf<afn> %5 : f32
+  func.return %scale : f32
+}
+
+// ====
+
+// Reuse the radicand in a positive half-integral power. The ordinary operation
+// has a single final rounding which the multiply sequence cannot promise.
+func.def @conductivity(%x: f64) -> (f64, f64) {
+  %magnitude = scalar.absf %x : f64
+  %p = scalar.constant 2.5 : f64
+  %relaxed = scalar.powf<afn> %magnitude, %p : f64
+  %ordinary = scalar.powf %magnitude, %p : f64
+  func.return %relaxed, %ordinary : f64, f64
+}
+
+// ----
+func.def @conductivity(%x: f64) -> (f64, f64) {
+  %magnitude = scalar.absf %x : f64
+  %p = scalar.constant 2.5 : f64
+  %7 = scalar.sqrtf %magnitude : f64
+  %8 = scalar.mulf<afn> %magnitude, %magnitude : f64
+  %relaxed = scalar.mulf<afn> %8, %7 : f64
+  %ordinary = scalar.powf %magnitude, %p : f64
+  func.return %relaxed, %ordinary : f64, f64
+}
+
+// ====
+
+// Each lane handles its own signed zero, negative finite value, or infinity.
+func.def @signed_roots(%x: vector<4xf32>) -> (vector<4xf32>) {
+  %half = vector.splatf 0.5 : vector<4xf32>
+  %root = vector.powf %x, %half : vector<4xf32>
+  func.return %root : vector<4xf32>
+}
+
+// ----
+func.def @signed_roots(%x: vector<4xf32>) -> (vector<4xf32>) {
+  %5 = vector.sqrtf %x : vector<4xf32>
+  %6 = vector.isinff %x : vector<4xf32> -> vector<4xi1>
+  %7 = vector.select %6, %x, %5 : vector<4xf32>
+  %root = vector.absf %7 : vector<4xf32>
+  func.return %root : vector<4xf32>
 }

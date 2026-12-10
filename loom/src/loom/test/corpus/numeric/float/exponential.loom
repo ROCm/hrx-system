@@ -329,6 +329,92 @@ check.scenario @fixed_cube_gradual_underflow {
   check.return
 }
 
+// The finite positive inputs are powers of sixteen with exact fourth roots.
+func.def @fixed_root_input(%i: index) -> (f32) {
+  %bases = vector.constantf [-inf, -16.0, -2.8025969286496341e-45, -0.0, 0.0, 2.8025969286496341e-45, 0.0625, 16.0, inf, nan] : vector<10xf32>
+  %base = vector.extract %bases[%i] : vector<10xf32> -> f32
+  func.return %base : f32
+}
+
+// The ordinary binary64 power implementation rounds once before narrowing.
+func.def @fixed_root_oracle(%x: f32) -> (f32, f32, f32, f32) {
+  %wide = scalar.extf %x : f32 to f64
+  %inverse_quarter = scalar.constant -0.25 : f64
+  %five_halves = scalar.constant 2.5 : f64
+  %q = scalar.powf %wide, %inverse_quarter : f64
+  %p = scalar.powf %wide, %five_halves : f64
+  %three_quarters = scalar.constant 0.75 : f64
+  %f = scalar.powf %wide, %three_quarters : f64
+  %negative_three_halves = scalar.constant -1.5 : f64
+  %n = scalar.powf %wide, %negative_three_halves : f64
+  %q32 = scalar.fptrunc %q : f64 to f32
+  %p32 = scalar.fptrunc %p : f64 to f32
+  %f32 = scalar.fptrunc %f : f64 to f32
+  %n32 = scalar.fptrunc %n : f64 to f32
+  func.return %q32, %p32, %f32, %n32 : f32, f32, f32, f32
+}
+
+func.def @fixed_root_values(%x: f32) -> (f32, f32, f32, f32) {
+  %inverse_quarter = scalar.constant -0.25 : f32
+  %five_halves = scalar.constant 2.5 : f32
+  %q = scalar.powf<afn> %x, %inverse_quarter : f32
+  %p = scalar.powf<afn> %x, %five_halves : f32
+  %three_quarters = scalar.constant 0.75 : f32
+  %f = scalar.powf<afn> %x, %three_quarters : f32
+  %negative_three_halves = scalar.constant -1.5 : f32
+  %n = scalar.powf<afn> %x, %negative_three_halves : f32
+  func.return %q, %p, %f, %n : f32, f32, f32, f32
+}
+
+check.scenario @fixed_root_powers {
+  check.trial[10](%trial: index, %entropy: check.entropy) {
+    %base = check.generate<@fixed_root_input>(%trial) : (index) -> (f32)
+    check.compare<@fixed_root_values, @fixed_root_oracle>(%base) : (f32) -> [actual(%inverse_quarter: f32, %five_halves: f32, %three_quarters: f32, %negative_three_halves: f32), expected(%ref_q: f32, %ref_p: f32, %ref_f: f32, %ref_n: f32)] {
+      check.expect.approximate actual(%inverse_quarter) expected(%ref_q) atol(0.0) rtol(9.9999999999999995e-07) nan(same) : f32, f32
+      check.expect.approximate actual(%five_halves) expected(%ref_p) atol(0.0) rtol(0.0) nan(same) : f32, f32
+      check.expect.approximate actual(%three_quarters) expected(%ref_f) atol(0.0) rtol(9.9999999999999995e-07) nan(same) : f32, f32
+      check.expect.approximate actual(%negative_three_halves) expected(%ref_n) atol(0.0) rtol(9.9999999999999995e-07) nan(same) : f32, f32
+    }
+  }
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %negative_zero = check.literal value(-0.0) : f32
+    check.compare<@fixed_root_values, @fixed_root_oracle>(%negative_zero) : (f32) -> [actual(%q: f32, %p: f32, %f: f32, %n: f32), expected(%ref_q: f32, %ref_p: f32, %ref_f: f32, %ref_n: f32)] {
+      check.expect.bitwise actual(%q) expected(%ref_q) : f32
+      check.expect.bitwise actual(%p) expected(%ref_p) : f32
+      check.expect.bitwise actual(%f) expected(%ref_f) : f32
+      check.expect.bitwise actual(%n) expected(%ref_n) : f32
+    }
+  }
+  check.return
+}
+
+// Model attention scales a head width, which is an integer before conversion.
+func.def @head_width_scale(%dimension: index) -> (f32) {
+  %width = index.cast %dimension : index to i32
+  %x = scalar.uitofp %width : i32 to f32
+  %exponent = scalar.constant -0.25 : f32
+  %scale = scalar.powf<afn> %x, %exponent : f32
+  func.return %scale : f32
+}
+
+func.def @head_width_scale_oracle(%dimension: index) -> (f32) {
+  %width = index.cast %dimension : index to i32
+  %x = scalar.uitofp %width : i32 to f64
+  %exponent = scalar.constant -0.25 : f64
+  %wide = scalar.powf %x, %exponent : f64
+  %scale = scalar.fptrunc %wide : f64 to f32
+  func.return %scale : f32
+}
+
+check.scenario @head_width_scales {
+  check.trial[65](%trial: index, %entropy: check.entropy) {
+    check.compare<@head_width_scale, @head_width_scale_oracle>(%trial) : (index) -> [actual(%scale: f32), expected(%reference: f32)] {
+      check.expect.approximate actual(%scale) expected(%reference) atol(0.0) rtol(9.9999999999999995e-07) nan(same) : f32, f32
+    }
+  }
+  check.return
+}
+
 // Columns share a row order. The first 40 pairs have exact binary32 answers,
 // including signed zeros, infinities, subnormals, and parity at 2^24. The
 // final eight exercise NaN classification and nonintegral finite results.

@@ -112,6 +112,7 @@ loom_cc_library(
         "//loom/src/loom/ir",
         "//loom/src/loom/ir:facts",
         "//loom/src/loom/ops/scalar:builders",
+        "//loom/src/loom/ops/scf:builders",
         "//loom/src/loom/ops/vector:builders",
         "//loom/src/loom/rewrite:rewriter",
         "//loom/src/loom/util:fact_table",

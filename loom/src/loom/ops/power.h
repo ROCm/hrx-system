@@ -14,7 +14,7 @@ extern "C" {
 #endif
 
 // Rewrites scalar and lanewise powers with exact unit identities or a common
-// small integer exponent. Multiple rounded products require AFN permission.
+// small integer or dyadic exponent. Multiple roundings require AFN permission.
 iree_status_t loom_powf_canonicalize(loom_op_t* op, loom_rewriter_t* rewriter);
 
 #ifdef __cplusplus

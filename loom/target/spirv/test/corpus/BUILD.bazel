@@ -538,6 +538,8 @@ _SPIRV_EXECUTION_XFAILS = {
     "numeric/float/exponential.loom:@approximate_power_domains": "LOWERING/036",
     "numeric/float/exponential.loom:@exponential_difference_values": "LOWERING/036",
     "numeric/float/exponential.loom:@fixed_cube_gradual_underflow": "EXPECT/002",
+    # The first root of an unrestricted base must preserve subnormal inputs.
+    "numeric/float/exponential.loom:@fixed_root_powers": "LOWERING/036",
     "numeric/float/exponential.loom:@power_values": "LOWERING/036",
     "numeric/float/hyperbolic.loom:@ordinary_hyperbolic": "LOWERING/036",
     "numeric/float/inverse_trigonometry.loom:@ordinary_inverse_trigonometry": "LOWERING/036",
