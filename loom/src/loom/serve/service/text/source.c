@@ -306,8 +306,14 @@ static iree_status_t loom_serve_text_source_resolve_state_capacity(
   }
   uint64_t page_count = iree_min(
       pages[0] + (limit_bytes - bytes[0]) / page_stride, (uint64_t)UINT32_MAX);
-  // Some state grows faster than the probes show; shrink until it fits.
-  for (iree_host_size_t attempt = 0; page_count > pages[0]; ++attempt) {
+  // Some state grows faster than the probes show; shrink until it fits. The
+  // proportional step can stall on allocation alignment, so after 16 attempts
+  // the largest fitting count is bisected between a fit and an overrun.
+  uint64_t fit = pages[0];
+  uint64_t over = UINT64_MAX;
+  bool bisecting = false;
+  for (iree_host_size_t attempt = 0; page_count > fit && page_count < over;
+       ++attempt) {
     uint64_t pool_capacity = 0;
     if (!iree_checked_mul_u64(page_count, block_size, &pool_capacity) ||
         pool_capacity > IREE_HOST_SIZE_MAX || pool_capacity > INT64_MAX) {
@@ -319,14 +325,24 @@ static iree_status_t loom_serve_text_source_resolve_state_capacity(
         sizing->module, sizing->source, &probe, sizing->storage));
     const uint64_t total = loom_serve_text_storage_state_bytes(sizing->storage);
     loom_serve_text_source_reset_candidate(sizing->source, sizing->storage);
-    if (total <= limit_bytes || attempt == 16) {
-      break;
+    if (total <= limit_bytes) {
+      fit = page_count;
+      if (!bisecting) {
+        break;
+      }
+    } else {
+      over = page_count;
     }
-    const uint64_t scaled =
-        (uint64_t)((double)page_count * ((double)limit_bytes / (double)total));
-    page_count = iree_max(pages[0], scaled ? scaled - 1 : 0);
+    bisecting = bisecting || attempt == 16;
+    if (bisecting) {
+      page_count = fit + (over - fit) / 2;
+    } else {
+      const uint64_t scaled = (uint64_t)((double)page_count *
+                                         ((double)limit_bytes / (double)total));
+      page_count = iree_max(fit, scaled ? scaled - 1 : 0);
+    }
   }
-  sizing->pool_capacity = (iree_host_size_t)(page_count * block_size);
+  sizing->pool_capacity = (iree_host_size_t)(fit * block_size);
   return iree_ok_status();
 }
 
