@@ -1,20 +1,24 @@
 // RUN: pass canonicalize
 
 // An integral-valued float buys a multiply chain even with a signed base.
-func.def @cube(%x: f32) -> (f32, f32) {
+func.def @cube(%x: f32) -> (f32, f32, f32) {
   %c3 = scalar.constant 3.0 : f32
   %approx = scalar.powf<afn> %x, %c3 : f32
   %ordinary = scalar.powf %x, %c3 : f32
-  func.return %approx, %ordinary : f32, f32
+  %cm1 = scalar.constant -1.0 : f32
+  %reciprocal = scalar.powf %x, %cm1 : f32
+  func.return %approx, %ordinary, %reciprocal : f32, f32, f32
 }
 
 // ----
-func.def @cube(%x: f32) -> (f32, f32) {
+func.def @cube(%x: f32) -> (f32, f32, f32) {
   %c3 = scalar.constant 3.0 : f32
-  %6 = scalar.mulf<afn> %x, %x : f32
-  %approx = scalar.mulf<afn> %6, %x : f32
+  %11 = scalar.mulf<afn> %x, %x : f32
+  %approx = scalar.mulf<afn> %11, %x : f32
   %ordinary = scalar.powf %x, %c3 : f32
-  func.return %approx, %ordinary : f32, f32
+  %9 = scalar.constant 1.0 : f32
+  %reciprocal = scalar.divf %9, %x : f32
+  func.return %approx, %ordinary, %reciprocal : f32, f32, f32
 }
 
 // ====
@@ -30,7 +34,7 @@ func.def @negative_cube(%x: vector<4xf64>) -> (vector<4xf64>) {
 // ----
 func.def @negative_cube(%x: vector<4xf64>) -> (vector<4xf64>) {
   %4 = vector.splatf 1.0 : vector<4xf64>
-  %5 = vector.divf<afn> %4, %x : vector<4xf64>
+  %5 = vector.divf<arcp|afn> %4, %x : vector<4xf64>
   %6 = vector.mulf<afn> %5, %5 : vector<4xf64>
   %inverse_cube = vector.mulf<afn> %6, %5 : vector<4xf64>
   func.return %inverse_cube : vector<4xf64>

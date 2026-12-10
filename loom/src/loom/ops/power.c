@@ -52,10 +52,11 @@ iree_status_t loom_powf_canonicalize(loom_op_t* op, loom_rewriter_t* rewriter) {
   const int integer = (int)exponent;
   const uint32_t magnitude = (uint32_t)(integer < 0 ? -integer : integer);
   const int squares = 31 - iree_math_count_leading_zeros_u32(magnitude | 1u);
-  const int products = squares + iree_math_count_ones_u32(magnitude) - 1;
+  const int products =
+      magnitude ? squares + iree_math_count_ones_u32(magnitude) - 1 : 0;
   if (exponent != integer || products > max_products ||
       (!(op->instance_flags & LOOM_SCALAR_FASTMATHFLAGS_AFN) &&
-       (integer < 0 || integer > 2))) {
+       (integer < -1 || integer > 2))) {
     return iree_ok_status();
   }
   loom_builder_t* builder = &rewriter->builder;
@@ -74,10 +75,17 @@ iree_status_t loom_powf_canonicalize(loom_op_t* op, loom_rewriter_t* rewriter) {
     factor = loom_op_results(unit)[0];
     if (exponent < 0.0) {
       // Invert first: x^n can overflow even when x^-n is representable.
+      // For |n| >= 2 a subnormal reciprocal already rounds to zero in the
+      // final product. A subnormal base likewise produces overflow. AFN can
+      // therefore use a native reciprocal for this intermediate, including
+      // targets whose reciprocal flushes subnormals.
+      const uint8_t division_flags =
+          op->instance_flags |
+          (magnitude >= 2 ? LOOM_SCALAR_FASTMATHFLAGS_ARCP : 0);
       loom_op_t* reciprocal = NULL;
       IREE_RETURN_IF_ERROR(loom_builder_build_binary_op(
           builder, vector ? LOOM_OP_VECTOR_DIVF : LOOM_OP_SCALAR_DIVF,
-          op->instance_flags, factor, base, type, op->location, &reciprocal));
+          division_flags, factor, base, type, op->location, &reciprocal));
       factor = loom_op_results(reciprocal)[0];
     }
   }

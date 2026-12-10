@@ -117,6 +117,9 @@ static_assert(sizeof(loom_math_approximate_f32_program_t) == 4,
   _(TRIG_UPPER_BOUND_BITS, 0x4B000000)         \
   _(MAGIC_ROUND_BIAS, 0x4B400000)              \
   _(EXP2_SPLIT_BIAS_BITS, 0x7F000000)          \
+  _(F32_TWO_TO_24, 0x4B800000)                 \
+  _(F32_NEGATIVE_MIN_SUBNORMAL, 0x80000001)    \
+  _(F32_MAX_FINITE, 0x7F7FFFFF)                \
   _(F32_INFINITY_BITS, 0x7F800000)             \
   _(F32_QUIET_NAN_BITS, 0x7FC00000)            \
   _(F32_MAGNITUDE_MASK, 0x7FFFFFFF)            \
@@ -155,10 +158,12 @@ static const uint32_t
   _(ABSF, LOOM_OP_SCALAR_ABSF, LOOM_OP_VECTOR_ABSF, 1, LOOM_SCALAR_TYPE_F32,   \
     LOOM_MATH_APPROXIMATE_F32_ATTRIBUTE_NONE,                                  \
     LOOM_TARGET_MATH_FASTMATH_FLAG_FAST)                                       \
-  _(TRUNCF, LOOM_OP_SCALAR_TRUNCF, LOOM_OP_VECTOR_TRUNCF, 1,                   \
-    LOOM_SCALAR_TYPE_F32, LOOM_MATH_APPROXIMATE_F32_ATTRIBUTE_NONE, 0)         \
   _(SITOFP, LOOM_OP_SCALAR_SITOFP, LOOM_OP_VECTOR_SITOFP, 1,                   \
     LOOM_SCALAR_TYPE_F32, LOOM_MATH_APPROXIMATE_F32_ATTRIBUTE_NONE, 0)         \
+  _(FPTOSI, LOOM_OP_SCALAR_FPTOSI, LOOM_OP_VECTOR_FPTOSI, 1,                   \
+    LOOM_SCALAR_TYPE_I32, LOOM_MATH_APPROXIMATE_F32_ATTRIBUTE_NONE, 0)         \
+  _(MINUI, LOOM_OP_SCALAR_MINUI, LOOM_OP_VECTOR_MINUI, 2,                      \
+    LOOM_SCALAR_TYPE_I32, LOOM_MATH_APPROXIMATE_F32_ATTRIBUTE_NONE, 0)         \
   _(LOG2F, LOOM_OP_SCALAR_LOG2F, LOOM_OP_VECTOR_LOG2F, 1,                      \
     LOOM_SCALAR_TYPE_F32, LOOM_MATH_APPROXIMATE_F32_ATTRIBUTE_NONE,            \
     LOOM_TARGET_MATH_FASTMATH_FLAG_AFN)                                        \
@@ -598,22 +603,75 @@ iree_status_t loom_math_approximate_f32_build(
       program->instruction_count, program->input_count, values, out_value);
 }
 
-iree_status_t loom_math_approximate_f32_build_scaled_native_exp2(
-    loom_math_evaluation_t* evaluation, loom_math_evaluation_value_t exponent,
-    loom_math_evaluation_value_t* out_value) {
+// Each range consumes earlier values in the same power recipe. Omitted
+// ranges forward the corresponding result slot directly to their consumers.
+#define POW_VALUE(name) LOOM_MATH_APPROXIMATE_F32_POW_VALUE_##name
+static iree_status_t loom_math_approximate_f32_emit_power_range(
+    loom_math_evaluation_t* evaluation, uint8_t first, uint8_t last,
+    loom_value_id_t* values, loom_math_evaluation_value_t* out_value) {
   const loom_math_approximate_f32_program_t* power =
       &kApproximateF32Programs[LOOM_MATH_APPROXIMATE_F32_OP_POWER];
-  const uint8_t first = LOOM_MATH_APPROXIMATE_F32_POW_VALUE_MIN_EXPONENT;
-  const uint8_t last = LOOM_MATH_APPROXIMATE_F32_POW_VALUE_MAGNITUDE;
-  loom_value_id_t values[LOOM_MATH_APPROXIMATE_F32_POW_VALUE_MAGNITUDE + 1];
-  loom_math_evaluation_value_t zero = loom_math_evaluation_value_invalid();
-  IREE_RETURN_IF_ERROR(
-      loom_math_evaluation_build_constant(evaluation, 0.0, &zero));
-  values[LOOM_MATH_APPROXIMATE_F32_POW_VALUE_ZERO] = zero.accumulator;
-  values[LOOM_MATH_APPROXIMATE_F32_POW_VALUE_PRODUCT] = exponent.accumulator;
   return loom_math_approximate_f32_emit(
       evaluation,
       &kApproximateF32Instructions[power->instruction_offset + first -
                                    power->input_count],
       last - first + 1, first, values, out_value);
 }
+
+iree_status_t loom_math_approximate_f32_build_power(
+    loom_math_evaluation_t* evaluation, uint8_t permissions,
+    bool finite_exponent, loom_math_evaluation_value_t* out_value) {
+  const bool may_produce_nan =
+      !(permissions & LOOM_TARGET_MATH_FASTMATH_FLAG_NNAN);
+  if (may_produce_nan && !finite_exponent) {
+    return loom_math_approximate_f32_build(
+        evaluation, LOOM_MATH_APPROXIMATE_F32_OP_POWER, out_value);
+  }
+  loom_value_id_t values[POW_VALUE(COUNT_)];
+  values[POW_VALUE(BASE)] = evaluation->input.accumulator;
+  values[POW_VALUE(EXPONENT)] = evaluation->secondary_input.accumulator;
+  IREE_RETURN_IF_ERROR(loom_math_approximate_f32_emit_power_range(
+      evaluation, POW_VALUE(BASE_BITS),
+      may_produce_nan ? POW_VALUE(FRACTIONAL_RESULT)
+                      : POW_VALUE(INTEGRAL_RESULT),
+      values, out_value));
+  if (!may_produce_nan) {
+    values[POW_VALUE(FRACTIONAL_RESULT)] = values[POW_VALUE(ABS_RESULT)];
+  }
+  // A fractional power of a negative finite nonzero base would be NaN.
+  // The remaining negative bases are -0 and -infinity. Their fractional
+  // results are zero or infinite, so a finite-result, signed-zero-insensitive
+  // caller can use the truncated integer's low bit directly.
+  const uint8_t finite_no_zero_sign = LOOM_TARGET_MATH_FASTMATH_FLAG_NNAN |
+                                      LOOM_TARGET_MATH_FASTMATH_FLAG_NINF |
+                                      LOOM_TARGET_MATH_FASTMATH_FLAG_NSZ;
+  if (iree_all_bits_set(permissions, finite_no_zero_sign)) {
+    values[POW_VALUE(SIGNED_RESULT)] = values[POW_VALUE(INTEGRAL_RESULT)];
+  } else {
+    IREE_RETURN_IF_ERROR(loom_math_approximate_f32_emit_power_range(
+        evaluation, POW_VALUE(TRUNCATED), POW_VALUE(SIGNED_RESULT), values,
+        out_value));
+  }
+  if (finite_exponent) {
+    values[POW_VALUE(UNIT_RESULT)] = values[POW_VALUE(SIGNED_RESULT)];
+  }
+  return loom_math_approximate_f32_emit_power_range(
+      evaluation,
+      finite_exponent ? POW_VALUE(ZERO_EXPONENT) : POW_VALUE(INFINITY_BITS),
+      POW_VALUE(RESULT), values, out_value);
+}
+
+iree_status_t loom_math_approximate_f32_build_scaled_native_exp2(
+    loom_math_evaluation_t* evaluation, loom_math_evaluation_value_t exponent,
+    loom_math_evaluation_value_t* out_value) {
+  loom_value_id_t values[POW_VALUE(MAGNITUDE) + 1];
+  loom_math_evaluation_value_t zero = loom_math_evaluation_value_invalid();
+  IREE_RETURN_IF_ERROR(
+      loom_math_evaluation_build_constant(evaluation, 0.0, &zero));
+  values[POW_VALUE(ZERO)] = zero.accumulator;
+  values[POW_VALUE(PRODUCT)] = exponent.accumulator;
+  return loom_math_approximate_f32_emit_power_range(
+      evaluation, POW_VALUE(MIN_EXPONENT), POW_VALUE(MAGNITUDE), values,
+      out_value);
+}
+#undef POW_VALUE

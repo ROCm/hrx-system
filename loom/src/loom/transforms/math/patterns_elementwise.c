@@ -562,6 +562,7 @@ static iree_status_t loom_math_legalize_build_power(
     loom_math_legalize_source_t* source,
     loom_math_legalize_value_t* out_value) {
   // Internal products and logarithms can be infinite for a finite power.
+  const uint8_t permissions = source->fastmath_flags;
   source->fastmath_flags &= LOOM_TARGET_MATH_FASTMATH_FLAG_AFN;
   const loom_value_facts_t base =
       loom_math_legalize_power_operand_facts(source, source->input.accumulator);
@@ -572,13 +573,17 @@ static iree_status_t loom_math_legalize_build_power(
                                : loom_value_facts_is_positive(base) &&
                                      loom_value_facts_is_finite(base) &&
                                      loom_value_facts_is_not_subnormal(base);
-  if (!normal_base) {
-    return loom_math_approximate_f32_build(
-        source, LOOM_MATH_APPROXIMATE_F32_OP_POWER, out_value);
-  }
-
   const loom_value_facts_t exponent = loom_math_legalize_power_operand_facts(
       source, source->secondary_input.accumulator);
+  const bool finite_exponent =
+      ((permissions & LOOM_TARGET_MATH_FASTMATH_FLAG_NNAN) ||
+       loom_value_facts_is_not_nan(exponent)) &&
+      ((permissions & LOOM_TARGET_MATH_FASTMATH_FLAG_NINF) ||
+       loom_value_facts_is_not_inf(exponent));
+  if (!normal_base) {
+    return loom_math_approximate_f32_build_power(source, permissions,
+                                                 finite_exponent, out_value);
+  }
   double exponent_lo = 0.0, exponent_hi = 0.0;
   const bool bounded_exponent = loom_value_facts_as_float_range(
       LOOM_SCALAR_TYPE_F32, exponent, &exponent_lo, &exponent_hi);
@@ -598,8 +603,7 @@ static iree_status_t loom_math_legalize_build_power(
         source, LOOM_MATH_EVALUATION_UNARY_EXP2F, &product, out_value));
   }
 
-  const bool unit_base =
-      base_lo <= 1.0 && base_hi >= 1.0 && !loom_value_facts_is_finite(exponent);
+  const bool unit_base = base_lo <= 1.0 && base_hi >= 1.0 && !finite_exponent;
   const bool unit_exponent =
       !bounded_exponent || (exponent_lo <= 1.0 && exponent_hi >= 1.0);
   if (unit_base || unit_exponent) {

@@ -302,13 +302,13 @@ func.def @fixed_cube_oracle(%base: f32) -> (i32, i32) {
 }
 
 func.def @fixed_cube_input(%trial: index) -> (f32) {
-  %bases = vector.constantf [-2.0, -0.0, -inf] : vector<3xf32>
-  %base = vector.extract %bases[%trial] : vector<3xf32> -> f32
+  %bases = vector.constantf [-2.0, -0.0, -inf, -1.1754942106924411e-38, 3.4028234663852886e+38] : vector<5xf32>
+  %base = vector.extract %bases[%trial] : vector<5xf32> -> f32
   func.return %base : f32
 }
 
 check.scenario @fixed_cube_values {
-  check.trial[3](%trial: index, %entropy: check.entropy) {
+  check.trial[5](%trial: index, %entropy: check.entropy) {
     %base = check.generate<@fixed_cube_input>(%trial) : (index) -> (f32)
     check.compare<@fixed_cube_bits, @fixed_cube_oracle>(%base) : (f32) -> [actual(%cube: i32, %inverse: i32), expected(%reference_cube: i32, %reference_inverse: i32)] {
       check.expect.bitwise actual(%cube) expected(%reference_cube) : i32
@@ -387,6 +387,37 @@ func.def @positive_base_power_bits(%input: f32, %exponent: f32) -> (i32) {
   func.return %bits : i32
 }
 
+// Every pair and result is finite. A fractional exponent of -0 has a
+// positive zero result even when its truncated exponent is odd.
+func.def @finite_power_inputs(%i: index) -> (f32, f32) {
+  %bases = vector.constantf [-0.0, -0.0, -2.0, -2.0, -2.0, -1.0, -1.0, 2.0, -1.4012984643248171e-45, 0.0] : vector<10xf32>
+  %exponents = vector.constantf [1.5, 3.0, 3.0, 2.0, -3.0, 16777215.0, 16777216.0, -149.0, 1.0, -0.0] : vector<10xf32>
+  %base = vector.extract %bases[%i] : vector<10xf32> -> f32
+  %exponent = vector.extract %exponents[%i] : vector<10xf32> -> f32
+  func.return %base, %exponent : f32, f32
+}
+
+func.def @finite_power_values(%base: f32, %exponent: f32) -> (i32, f32) {
+  %signed = scalar.powf<nnan|ninf|afn> %base, %exponent : f32
+  %fast = scalar.powf<reassoc|nnan|ninf|nsz|arcp|contract|afn> %base, %exponent : f32
+  %bits = scalar.bitcast %signed : f32 to i32
+  func.return %bits, %fast : i32, f32
+}
+
+func.def @non_nan_power_inputs(%i: index) -> (f32, f32) {
+  %bases = vector.constantf [-inf, -inf, -1.0, -0.0] : vector<4xf32>
+  %exponents = vector.constantf [1.5, -3.0, inf, -1.5] : vector<4xf32>
+  %base = vector.extract %bases[%i] : vector<4xf32> -> f32
+  %exponent = vector.extract %exponents[%i] : vector<4xf32> -> f32
+  func.return %base, %exponent : f32, f32
+}
+
+func.def @non_nan_power_bits(%base: f32, %exponent: f32) -> (i32) {
+  %result = scalar.powf<nnan|afn> %base, %exponent : f32
+  %bits = scalar.bitcast %result : f32 to i32
+  func.return %bits : i32
+}
+
 check.scenario @approximate_power_domains {
   check.trial[1](%trial: index, %entropy: check.entropy) {
     %bases = check.generate.fill value(0.0) : tensor<48xf32>
@@ -412,6 +443,19 @@ check.scenario @approximate_power_domains {
     %base, %exponent = check.generate<@bounded_power_inputs>(%trial) : (index) -> (f32, f32)
     check.compare<@positive_base_power_bits>(%base, %exponent) : (f32, f32) -> [actual(%actual: i32), expected(%expected: i32)] {
       check.expect.bitwise actual(%actual) expected(%expected) : i32
+    }
+  }
+  check.trial[10](%trial: index, %entropy: check.entropy) {
+    %base, %exponent = check.generate<@finite_power_inputs>(%trial) : (index) -> (f32, f32)
+    check.compare<@finite_power_values>(%base, %exponent) : (f32, f32) -> [actual(%bits: i32, %fast: f32), expected(%expected_bits: i32, %expected_fast: f32)] {
+      check.expect.bitwise actual(%bits) expected(%expected_bits) : i32
+      check.expect.approximate actual(%fast) expected(%expected_fast) atol(0.0) rtol(0.0) nan(same) : f32, f32
+    }
+  }
+  check.trial[4](%trial: index, %entropy: check.entropy) {
+    %base, %exponent = check.generate<@non_nan_power_inputs>(%trial) : (index) -> (f32, f32)
+    check.compare<@non_nan_power_bits>(%base, %exponent) : (f32, f32) -> [actual(%bits: i32), expected(%expected_bits: i32)] {
+      check.expect.bitwise actual(%bits) expected(%expected_bits) : i32
     }
   }
   // Independent runtime draws exercise ordinary finite magnitudes against

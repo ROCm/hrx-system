@@ -399,47 +399,46 @@ func.def target(@target) @scalar_pow_afn(%base: f32, %exponent: f32) -> (f32) {
 }
 // ----
 low.func.def target<amdgpu.gfx11.generic.core>(@target) abi(hal_kernel) @scalar_pow_afn(%base: reg<amdgpu.vgpr>, %exponent: reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr>) asm {
-  %64 = v_and_b32_lit %base, 2147483647
-  %65 = s_mov_b32 8388608
-  %66 = v_cmp_lt_u32 %64, %65
-  %67 = v_cvt_f32_i32 %64
-  %68 = v_cndmask_b32 %64, %67, %66
-  %69 = v_log_f32 %68
-  %72 = v_cndmask_b32_src1_lit_src0_inline %66 {imm32 = 3272933376, false_value = 0}
-  %73 = v_add_f32 %69, %72
-  %74 = v_mul_f32 %exponent, %73
-  %75 = v_mov_b32 3271294976
-  %76 = v_cmp_lt_f32 %74, %75
-  %78 = v_cndmask_b32_src1_lit_src0_inline %76 {imm32 = 1115684864, false_value = 0}
-  %79 = v_add_f32 %74, %78
-  %80 = v_exp_f32 %79
-  %82 = v_mov_b32 528482304
-  %83 = v_cndmask_b32_src0_lit %82, %76, 1065353216
-  %84 = v_mul_f32 %80, %83
-  %85 = v_and_b32_lit %exponent, 2147483647
-  %86 = v_trunc_f32 %exponent
-  %87 = v_cmp_eq_i32 %86, %exponent
-  %88 = v_mul_f32_src0_inline %exponent, "f32_0_5"
-  %89 = v_trunc_f32 %88
-  %90 = v_cmp_eq_f32 %89, %88
-  %92 = s_mov_b32 2139095040
-  %93 = s_mov_b32 2147483648
-  %94 = v_cmp_eq_i32 %64, %92
-  %95 = v_and_b32_lit %base, 2147483648
-  %96 = v_cndmask_b32_src1_inline %95, %90 {true_value = 0}
-  %97 = v_or_b32 %84, %96
-  %99 = v_cmp_gt_u32 %base, %93
-  %100 = v_cndmask_b32_src1_lit %84, %99, 2143289344
-  %101 = v_cndmask_b32 %100, %84, %94
-  %102 = v_cndmask_b32 %101, %97, %87
-  %103 = s_mov_b32 1065353216
-  %104 = v_cmp_eq_i32 %85, %92
-  %105 = v_cndmask_b32 %base, %64, %104
-  %106 = v_cmp_eq_i32 %105, %103
+  %66 = s_mov_b32 2147483647
+  %67 = v_and_b32_lit %base, 2147483647
+  %68 = s_mov_b32 8388608
+  %69 = v_cmp_lt_u32 %67, %68
+  %70 = v_cvt_f32_i32 %67
+  %71 = v_cndmask_b32 %67, %70, %69
+  %72 = v_log_f32 %71
+  %75 = v_cndmask_b32_src1_lit_src0_inline %69 {imm32 = 3272933376, false_value = 0}
+  %76 = v_add_f32 %72, %75
+  %77 = v_mul_f32 %exponent, %76
+  %78 = v_mov_b32 3271294976
+  %79 = v_cmp_lt_f32 %77, %78
+  %81 = v_cndmask_b32_src1_lit_src0_inline %79 {imm32 = 1115684864, false_value = 0}
+  %82 = v_add_f32 %77, %81
+  %83 = v_exp_f32 %82
+  %85 = v_mov_b32 528482304
+  %86 = v_cndmask_b32_src0_lit %85, %79, 1065353216
+  %87 = v_mul_f32 %83, %86
+  %88 = v_and_b32_lit %exponent, 2147483647
+  %89 = s_mov_b32 1065353216
+  %90 = v_min_u32_lit %88, 1266679808
+  %91 = v_cvt_i32_f32 %90
+  %92 = v_lshlrev_b32_src0_inline %91, 31
+  %93 = v_and_b32 %base, %92
+  %94 = v_or_b32 %87, %93
+  %95 = v_add_u32 %66, %base
+  %96 = s_mov_b32 2139095039
+  %97 = v_cmp_lt_u32 %95, %96
+  %99 = v_cndmask_b32_src1_lit %87, %97, 2143289344
+  %100 = v_cvt_f32_i32 %91
+  %101 = v_cmp_eq_i32 %100, %90
+  %102 = v_cndmask_b32 %99, %94, %101
+  %103 = s_mov_b32 2139095040
+  %104 = v_cmp_eq_i32 %88, %103
+  %105 = v_cndmask_b32 %base, %67, %104
+  %106 = v_cmp_eq_i32 %105, %89
   %107 = v_cndmask_b32_src1_lit %102, %106, 1065353216
-  %108 = v_cmp_eq_i32_src1_inline %85 {rhs = 0}
+  %108 = v_cmp_eq_i32_src1_inline %88 {rhs = 0}
   %109 = v_cndmask_b32_src1_lit %107, %108, 1065353216
-  %110 = v_cmp_eq_i32 %exponent, %103
+  %110 = v_cmp_eq_i32 %exponent, %89
   %result = v_cndmask_b32 %109, %base, %110
   return %result
 }
