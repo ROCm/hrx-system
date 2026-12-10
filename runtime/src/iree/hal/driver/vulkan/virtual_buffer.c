@@ -279,17 +279,53 @@ iree_status_t iree_hal_vulkan_virtual_buffer_create(
       options->mapping_granularity, plan.capabilities.mapping_granularity);
   // Sparse addresses already satisfy the native alignment. Larger requested
   // alignments use an interior view without committing any physical storage.
-  iree_device_size_t native_length = 0;
-  if (options->byte_length % plan.capabilities.reservation_granularity ||
-      alignment > plan.capabilities.max_alignment ||
-      !iree_device_size_checked_add(
-          options->byte_length,
-          alignment - plan.capabilities.reservation_granularity,
-          &native_length) ||
-      native_length > plan.capabilities.max_byte_length) {
+  if (options->byte_length % plan.capabilities.reservation_granularity) {
+    iree_hal_memory_contract_release(plan.contract);
+    return iree_make_status(
+        IREE_STATUS_OUT_OF_RANGE,
+        "Vulkan reservation byte length %" PRIu64
+        " is not aligned to the native reservation granularity %" PRIu64,
+        (uint64_t)options->byte_length,
+        (uint64_t)plan.capabilities.reservation_granularity);
+  }
+  if (alignment > plan.capabilities.max_alignment) {
     iree_hal_memory_contract_release(plan.contract);
     return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
-                            "reservation exceeds Vulkan address geometry");
+                            "Vulkan reservation alignment %" PRIu64
+                            " exceeds the maximum alignment %" PRIu64
+                            " (requested minimum alignment=%" PRIu64 ")",
+                            (uint64_t)alignment,
+                            (uint64_t)plan.capabilities.max_alignment,
+                            (uint64_t)options->min_alignment);
+  }
+  iree_device_size_t native_length = 0;
+  if (!iree_device_size_checked_add(
+          options->byte_length,
+          alignment - plan.capabilities.reservation_granularity,
+          &native_length)) {
+    iree_hal_memory_contract_release(plan.contract);
+    return iree_make_status(
+        IREE_STATUS_OUT_OF_RANGE,
+        "Vulkan reservation length overflows adding alignment slack to %" PRIu64
+        " logical bytes (requested minimum alignment=%" PRIu64
+        ", effective alignment=%" PRIu64 ")",
+        (uint64_t)options->byte_length, (uint64_t)options->min_alignment,
+        (uint64_t)alignment);
+  }
+  if (native_length > plan.capabilities.max_byte_length) {
+    iree_hal_memory_contract_release(plan.contract);
+    return iree_make_status(
+        IREE_STATUS_OUT_OF_RANGE,
+        "Vulkan reservation requires %" PRIu64 " native bytes for %" PRIu64
+        " logical bytes but the maximum is %" PRIu64
+        " (requested minimum alignment=%" PRIu64
+        ", effective alignment=%" PRIu64
+        ", requested mapping granularity=%" PRIu64
+        ", effective mapping granularity=%" PRIu64 ")",
+        (uint64_t)native_length, (uint64_t)options->byte_length,
+        (uint64_t)plan.capabilities.max_byte_length,
+        (uint64_t)options->min_alignment, (uint64_t)alignment,
+        (uint64_t)options->mapping_granularity, (uint64_t)granularity);
   }
 
   const uint32_t scope_count = iree_hal_device_group_memory_scope_count(group);

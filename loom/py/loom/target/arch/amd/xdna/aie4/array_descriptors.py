@@ -6,9 +6,13 @@
 
 """Finite controller-v1 array instructions.
 
-Coordinates name logical rows. Addresses and lengths are in bytes. A DMA
-instruction transfers a complete dense span before the next action may use
-either endpoint. The binding index is relative to the invocation.
+Coordinates name logical rows. Addresses and lengths are in bytes. A binding
+index selects an invocation argument. A standalone dma.load or dma.store
+moves a dense span and completes before the next instruction.
+
+dma.group N declares that the next N transfers are independent. They may
+share reads. A written range must be disjoint from every other access in
+the group. All members complete before the next instruction.
 
 A program.run completes on one tile. program.group N declares that the next
 N runs are independent and use distinct tiles. All their programs are loaded
@@ -106,6 +110,7 @@ AIE4_ARRAY_DESCRIPTOR_SET = DescriptorSet(
         _operation("dma.store", _TRANSFER),
         _operation("program.run", ("entry", "column", "row")),
         _operation("program.group", ("count",)),
+        _operation("dma.group", ("count",)),
     ),
     requires_explicit_asm_surface=True,
 )

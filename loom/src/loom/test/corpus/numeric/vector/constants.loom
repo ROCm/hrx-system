@@ -260,6 +260,42 @@ check.scenario @vector_f64_constant_selection_values {
   check.return
 }
 
+// The two edges carry the same singleton vector, produced by a memory load
+// on one edge and an immediate on the other.
+func.def @singleton_float_join(%input: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c2 = index.constant 2 : index
+  %threshold = scalar.constant 0.0 : f32
+  %src = buffer.view %input[%origin] : buffer -> view<3xf32>
+  %dst = buffer.view %output[%origin] : buffer -> view<3xf32>
+  scf.for %i = [%c0 to %c2 step %c1] {
+    %sign = view.load %src[%i] : view<3xf32> -> f32
+    %from_input = scalar.cmpf ogt, %sign, %threshold : f32
+    %value = scf.if %from_input -> (vector<1xf32>) {
+      %loaded = vector.load %src[2] : view<3xf32> -> vector<1xf32>
+      scf.yield %loaded : vector<1xf32>
+    } else {
+      %empty = vector.splatf -inf : vector<1xf32>
+      scf.yield %empty : vector<1xf32>
+    }
+    vector.store %value, %dst[%i] : vector<1xf32>, view<3xf32>
+  }
+  func.return
+}
+
+check.scenario @singleton_float_join_values {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %input = check.generate.iota offset(-3.5) step(5.0) : tensor<3xf32>
+    %output = check.generate.fill value(23.0) : tensor<3xf32>
+    check.compare<@singleton_float_join>(%input, %output) : (tensor<3xf32>, tensor<3xf32>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<3xf32>
+    }
+  }
+  check.return
+}
+
 // Constant coordinate arithmetic wraps in its declared carrier before the
 // range comparison. Both iotas and the masks reach observable memory.
 func.def @vector_coordinate_constants(%payload_bits: i64, %coordinates: buffer, %selected: buffer) {

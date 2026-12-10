@@ -39,7 +39,7 @@ typedef struct loom_refine_boundaries_function_t {
   // Function body region.
   loom_region_t* body;
 
-  // Declared exit operation kind for direct blocks in |body|.
+  // Declared callable return terminator kind.
   loom_op_kind_t body_exit_kind;
 
   // Canonical logical argument ids from the body entry block.
@@ -84,6 +84,15 @@ typedef struct loom_refine_boundaries_function_t {
   // sentinel.
   int32_t* return_forward_result_indices;
 } loom_refine_boundaries_function_t;
+
+// Return summaries and signature edits cover the same set of terminators.
+static inline bool loom_refine_boundaries_is_return(
+    const loom_module_t* module,
+    const loom_refine_boundaries_function_t* function, const loom_op_t* op) {
+  return op->kind == function->body_exit_kind &&
+         loom_func_like_is_return_region(module, function->body,
+                                         op->parent_block->parent_region);
+}
 
 // Per-iteration graph and return summaries for direct-call refinement. The
 // graph borrows the module and its signature identities; signature mutations
