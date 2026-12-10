@@ -55,9 +55,12 @@ iree_status_t loom_serve_text_parked_describe(
 
 // Appends the conversations a previous process parked to disk under this
 // model's spill prefix, oldest first, releasing snapshots whose tag describes
-// none. The newest of two for one name wins.
+// none. The newest of two for one name wins. Without |adopt| every snapshot is
+// released and its file removed: a ring shard recovers its own files alone,
+// and its peers may have persisted a different set.
 iree_status_t loom_serve_text_parked_recover(
-    loom_serve_text_parked_list_t* list, loom_serve_text_model_t* model);
+    loom_serve_text_parked_list_t* list, loom_serve_text_model_t* model,
+    bool adopt);
 
 // Ends a parked conversation whose K/V is gone.
 void loom_serve_text_parked_discard(loom_serve_text_parked_list_t* list,

@@ -5,9 +5,14 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 #include <chrono>
+#include <cstring>
 #include <filesystem>
+#include <map>
+#include <mutex>
 #include <thread>
 
+#include "loom/serve/service/text/parked.h"
+#include "loom/serve/service/text/ring_decision.h"
 #include "loom/serve/service/text/service_test_fixture.h"
 
 namespace {
@@ -320,6 +325,220 @@ TEST_F(OtherPrefixParkingTextServiceTest,
   ASSERT_NO_FATAL_FAILURE(Restart());
   EXPECT_EQ(ParkedCount(), 0u);
   EXPECT_EQ(SpillFileCount(), kSessions);
+}
+
+TEST_F(SmallCacheParkingTextServiceTest,
+       ARingShardReleasesWhatAPreviousProcessParkedInsteadOfAdoptingIt) {
+  Start();
+  const auto replies = FillPool();
+  ASSERT_GT(ParkedCount(), 0u);
+  ASSERT_NO_FATAL_FAILURE(Restart());
+  ASSERT_EQ(SpillFileCount(), kSessions);
+  loom_serve_text_parked_list_t parked;
+  loom_serve_text_parked_list_initialize(iree_allocator_system(), &parked);
+  IREE_ASSERT_OK(loom_serve_text_parked_recover(&parked, model_,
+                                                /*adopt=*/false));
+  EXPECT_EQ(parked.count, 0u);
+  EXPECT_EQ(SpillFileCount(), 0u);
+  loom_serve_text_parked_list_deinitialize(&parked, nullptr);
+  Start();
+  for (size_t i = 0; i < replies.size(); ++i) {
+    EXPECT_EQ(Content(SecondTurn(i, replies[i])),
+              Oracle::Complete("abxa" + replies[i] + "#b", 2));
+  }
+}
+
+// One shard of a two-card ring whose peer exists only as the decisions it
+// records, so a test can stand in for it.
+class FakeRing {
+ public:
+  FakeRing() { loom_serve_text_ring_decisions_initialize(&decisions_); }
+  ~FakeRing() { loom_serve_text_ring_decisions_deinitialize(&decisions_); }
+
+  loom_serve_text_shard_t Shard() { return {this, &kVtable, 0, 2}; }
+
+  // Records a park the peer decided for a request of its own.
+  void PeerParks(const char* name) {
+    loom_serve_text_shard_decision_t proposal = {};
+    std::strcpy(proposal.names[proposal.value++], name);
+    loom_serve_text_shard_decision_t decision = {};
+    IREE_CHECK_OK(loom_serve_text_ring_decisions_decide(
+        &decisions_, 2, 1u << 20 | ++peer_sequence_, 0, 1, &proposal,
+        &decision));
+  }
+
+  bool Unread() {
+    return loom_serve_text_ring_decisions_catch_up(&decisions_, 0, nullptr);
+  }
+
+  bool failed() const { return failed_; }
+  iree_status_code_t failed_code() const { return failed_code_; }
+  bool claimed_with_unread_parks() const { return claimed_with_unread_; }
+
+ private:
+  static FakeRing* Self(void* self) { return static_cast<FakeRing*>(self); }
+
+  static uint64_t Mint(void* self) {
+    std::lock_guard<std::mutex> lock(Self(self)->mutex_);
+    return ++Self(self)->sequence_;
+  }
+  static iree_status_t Mirror(void*, iree_host_size_t, uint64_t,
+                              iree_string_view_t, iree_string_view_t,
+                              iree_string_view_t) {
+    return iree_ok_status();
+  }
+  static iree_status_t Check(void*, iree_host_size_t, iree_string_view_t,
+                             iree_string_view_t) {
+    return iree_ok_status();
+  }
+  static iree_status_t ClaimRow(void* self, uint64_t sequence, iree_host_size_t,
+                                iree_host_size_t candidate,
+                                iree_host_size_t row_count,
+                                iree_host_size_t* out_row) {
+    FakeRing* ring = Self(self);
+    std::lock_guard<std::mutex> lock(ring->mutex_);
+    ring->claimed_with_unread_ |= ring->Unread();
+    auto found = ring->claims_.find(sequence);
+    if (found != ring->claims_.end()) {
+      *out_row = found->second;
+      return iree_ok_status();
+    }
+    auto taken = [&](iree_host_size_t row) {
+      for (const auto& claim : ring->claims_) {
+        if (claim.second == row) return true;
+      }
+      return false;
+    };
+    *out_row = LOOM_SERVE_TEXT_SHARD_ROW_NONE;
+    if (candidate != LOOM_SERVE_TEXT_SHARD_ROW_NONE && !taken(candidate)) {
+      *out_row = candidate;
+    }
+    for (iree_host_size_t row = 0;
+         *out_row == LOOM_SERVE_TEXT_SHARD_ROW_NONE && row < row_count; ++row) {
+      if (!taken(row)) *out_row = row;
+    }
+    if (*out_row != LOOM_SERVE_TEXT_SHARD_ROW_NONE) {
+      ring->claims_[sequence] = *out_row;
+    }
+    return iree_ok_status();
+  }
+  static void ReleaseRow(void* self, uint64_t sequence, iree_host_size_t) {
+    std::lock_guard<std::mutex> lock(Self(self)->mutex_);
+    Self(self)->claims_.erase(sequence);
+  }
+  static uint64_t PlacedRows(void*, iree_host_size_t, uint64_t ready) {
+    return ready;
+  }
+  static iree_status_t Decide(void* self, uint64_t sequence, uint32_t step,
+                              iree_host_size_t shard_index,
+                              const loom_serve_text_shard_decision_t* proposal,
+                              loom_serve_text_shard_decision_t* out_decision) {
+    FakeRing* ring = Self(self);
+    IREE_RETURN_IF_ERROR(loom_serve_text_ring_decisions_decide(
+        &ring->decisions_, 2, sequence, step, shard_index, proposal,
+        out_decision));
+    loom_serve_text_shard_decision_t ignored;
+    while (loom_serve_text_ring_decisions_catch_up(&ring->decisions_, 1,
+                                                   &ignored)) {
+    }
+    return iree_ok_status();
+  }
+  static bool CatchUp(void* self, iree_host_size_t shard_index,
+                      loom_serve_text_shard_decision_t* out_decision) {
+    return loom_serve_text_ring_decisions_catch_up(&Self(self)->decisions_,
+                                                   shard_index, out_decision);
+  }
+  static void Fail(void* self, iree_host_size_t, iree_status_code_t code) {
+    FakeRing* ring = Self(self);
+    if (!ring->failed_) {
+      ring->failed_ = true;
+      ring->failed_code_ = code;
+    }
+  }
+  static bool Failed(void* self, iree_host_size_t* out_shard_index,
+                     iree_status_code_t* out_code) {
+    *out_shard_index = 0;
+    *out_code = Self(self)->failed_code_;
+    return Self(self)->failed_;
+  }
+  static void Cancel(void*, uint64_t) {}
+  static bool Cancelled(void*, uint64_t, uint64_t* out_submission) {
+    *out_submission = 0;
+    return false;
+  }
+  static void Submitted(void*, iree_host_size_t, uint64_t) {}
+
+  static constexpr loom_serve_text_shard_vtable_t kVtable = {
+      .mint = Mint,
+      .mirror = Mirror,
+      .check = Check,
+      .claim_row = ClaimRow,
+      .release_row = ReleaseRow,
+      .placed_rows = PlacedRows,
+      .decide = Decide,
+      .catch_up = CatchUp,
+      .fail = Fail,
+      .failed = Failed,
+      .cancel = Cancel,
+      .cancelled = Cancelled,
+      .submitted = Submitted,
+  };
+
+  std::mutex mutex_;
+  loom_serve_text_ring_decisions_t decisions_;
+  uint64_t sequence_ = 0;
+  uint64_t peer_sequence_ = 0;
+  std::map<uint64_t, iree_host_size_t> claims_;
+  bool claimed_with_unread_ = false;
+  bool failed_ = false;
+  iree_status_code_t failed_code_ = IREE_STATUS_OK;
+};
+
+class RingedParkingTextServiceTest : public ParkingTextServiceTest {
+ protected:
+  loom_serve_text_service_options_t ServiceOptions() const override {
+    auto options = ParkingTextServiceTest::ServiceOptions();
+    options.shard = ring_->Shard();
+    return options;
+  }
+
+  std::unique_ptr<FakeRing> ring_ = std::make_unique<FakeRing>();
+};
+
+TEST_F(RingedParkingTextServiceTest,
+       APeerParkIsAppliedBeforeTheNextAdmissionAndWakesIntact) {
+  Start();
+  std::vector<std::string> replies;
+  for (size_t i = 0; i < 3; ++i) {
+    replies.push_back(FirstTurn(i));
+    ASSERT_EQ(replies.back(), Oracle::Complete("abxa", 2));
+  }
+  ASSERT_EQ(ParkedCount(), 0u);
+  ring_->PeerParks("s-0");
+  EXPECT_EQ(Content(SecondTurn(1, replies[1])),
+            Oracle::Complete("abxa" + replies[1] + "#b", 2));
+  EXPECT_FALSE(ring_->Unread());
+  EXPECT_FALSE(ring_->claimed_with_unread_parks());
+  EXPECT_EQ(ParkedCount(), 1u);
+  const auto response = SecondTurn(0, replies[0]);
+  EXPECT_EQ(Content(response),
+            Oracle::Complete("abxa" + replies[0] + "#b", 2));
+  EXPECT_NE(response.find(R"("cached_tokens":5})"), std::string::npos)
+      << response;
+  EXPECT_FALSE(ring_->failed());
+}
+
+TEST_F(RingedParkingTextServiceTest,
+       APeerParkThisShardCannotFollowFailsTheRingInsteadOfDiverging) {
+  Start();
+  ASSERT_EQ(FirstTurn(0), Oracle::Complete("abxa", 2));
+  ring_->PeerParks("s-missing");
+  const int client =
+      Send(Request(Message("user", "abxa"), 2), "X-Loom-Session: s-1\r\n");
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INTERNAL, http_.Join());
+  EXPECT_EQ(close(client), 0);
+  EXPECT_TRUE(ring_->failed());
+  EXPECT_EQ(ring_->failed_code(), IREE_STATUS_INTERNAL);
 }
 
 class DiskParkingTextServiceTest : public ParkingTextServiceTest {

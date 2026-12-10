@@ -196,14 +196,15 @@ static iree_status_t loom_serve_text_parked_decode(
 }
 
 iree_status_t loom_serve_text_parked_recover(
-    loom_serve_text_parked_list_t* list, loom_serve_text_model_t* model) {
+    loom_serve_text_parked_list_t* list, loom_serve_text_model_t* model,
+    bool adopt) {
   iree_status_t status = iree_ok_status();
   uint64_t id = UINT64_C(1) << 62;
   for (loom_runtime_snapshot_t* snapshot =
            loom_serve_text_model_recover_snapshot(model);
        snapshot; snapshot = loom_serve_text_model_recover_snapshot(model)) {
     loom_serve_text_parked_t* parked = NULL;
-    if (iree_status_is_ok(status)) {
+    if (adopt && iree_status_is_ok(status)) {
       status = loom_serve_text_parked_decode(list, snapshot, ++id, &parked);
     }
     if (!parked) {

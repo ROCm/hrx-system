@@ -1090,8 +1090,9 @@ static iree_status_t loom_serve_text_service_initialize(
       service->cache.capacity, service->host_allocator, &service->cache));
   loom_serve_text_parked_list_initialize(service->host_allocator,
                                          &service->parked);
-  IREE_RETURN_IF_ERROR(
-      loom_serve_text_parked_recover(&service->parked, service->model));
+  IREE_RETURN_IF_ERROR(loom_serve_text_parked_recover(
+      &service->parked, service->model,
+      !loom_serve_text_shard_is_ringed(&service->shard)));
   IREE_RETURN_IF_ERROR(loom_serve_text_prefix_cache_initialize(
       service->prefixes.capacity, service->host_allocator, &service->prefixes));
   IREE_RETURN_IF_ERROR(loom_serve_text_pending_queue_initialize(
@@ -1348,6 +1349,9 @@ iree_status_t loom_serve_text_service_allocate(
   }
   if (iree_status_is_ok(status) && service->eviction.capacity) {
     loom_serve_text_prefix_cache_enable_parking(&service->prefixes, model);
+  }
+  if (iree_status_is_ok(status) && service->eviction.capacity &&
+      !loom_serve_text_shard_is_ringed(&service->shard)) {
     loom_serve_text_eviction_include_prefixes(
         &service->eviction, &service->prefixes,
         &service->pending.prepared.prefix);

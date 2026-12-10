@@ -105,13 +105,60 @@ TEST_F(RingDecisionTest, ARoundEveryShardHasReadFreesItsRecord) {
       loom_serve_text_ring_decisions_catch_up(decisions_.get(), 1, &decision));
 }
 
-TEST_F(RingDecisionTest, ForgottenRequestsFreeTheirRecords) {
+TEST_F(RingDecisionTest, ADecisionOutlivesItsRequestUntilEveryShardReadsIt) {
   for (uint64_t sequence = 1;
-       sequence <= 4 * LOOM_SERVE_TEXT_RING_DECISION_CAPACITY; ++sequence) {
+       sequence < LOOM_SERVE_TEXT_RING_DECISION_CAPACITY; ++sequence) {
     Decide(2, sequence, 0, 0, Park({"alice"}));
-    Decide(2, sequence, 0, 1, Park({"bob"}));
-    loom_serve_text_ring_decisions_forget(decisions_.get(), sequence);
   }
+  loom_serve_text_shard_decision_t decision = {};
+  for (uint64_t sequence = 1;
+       sequence < LOOM_SERVE_TEXT_RING_DECISION_CAPACITY; ++sequence) {
+    ASSERT_TRUE(loom_serve_text_ring_decisions_catch_up(decisions_.get(), 1,
+                                                        &decision));
+    EXPECT_EQ(Names(decision), std::vector<std::string>{"alice"});
+  }
+  EXPECT_FALSE(
+      loom_serve_text_ring_decisions_catch_up(decisions_.get(), 1, &decision));
+  EXPECT_FALSE(
+      loom_serve_text_ring_decisions_catch_up(decisions_.get(), 0, &decision));
+}
+
+TEST_F(RingDecisionTest, AskingWhetherOneIsUnreadReadsNothing) {
+  EXPECT_FALSE(
+      loom_serve_text_ring_decisions_catch_up(decisions_.get(), 1, nullptr));
+  Decide(2, 7, 0, 0, Park({"alice"}));
+  EXPECT_FALSE(
+      loom_serve_text_ring_decisions_catch_up(decisions_.get(), 0, nullptr));
+  EXPECT_TRUE(
+      loom_serve_text_ring_decisions_catch_up(decisions_.get(), 1, nullptr));
+  EXPECT_TRUE(
+      loom_serve_text_ring_decisions_catch_up(decisions_.get(), 1, nullptr));
+  loom_serve_text_shard_decision_t decision = {};
+  ASSERT_TRUE(
+      loom_serve_text_ring_decisions_catch_up(decisions_.get(), 1, &decision));
+  EXPECT_EQ(Names(decision), std::vector<std::string>{"alice"});
+  EXPECT_FALSE(
+      loom_serve_text_ring_decisions_catch_up(decisions_.get(), 1, nullptr));
+}
+
+TEST_F(RingDecisionTest, AnEmptyProposalRecordsNothing) {
+  EXPECT_TRUE(Names(Decide(2, 7, 0, 0, Park({}))).empty());
+  EXPECT_FALSE(
+      loom_serve_text_ring_decisions_catch_up(decisions_.get(), 1, nullptr));
+  EXPECT_EQ(Names(Decide(2, 7, 0, 1, Park({"bob"}))),
+            std::vector<std::string>{"bob"});
+}
+
+TEST_F(RingDecisionTest, ClearingDropsEveryUnreadDecision) {
+  Decide(2, 7, 0, 0, Park({"alice"}));
+  Decide(2, 8, 0, 1, Park({"bob"}));
+  loom_serve_text_ring_decisions_clear(decisions_.get());
+  EXPECT_FALSE(
+      loom_serve_text_ring_decisions_catch_up(decisions_.get(), 0, nullptr));
+  EXPECT_FALSE(
+      loom_serve_text_ring_decisions_catch_up(decisions_.get(), 1, nullptr));
+  EXPECT_EQ(Names(Decide(2, 7, 0, 1, Park({"carol"}))),
+            std::vector<std::string>{"carol"});
 }
 
 TEST_F(RingDecisionTest, ALaggingShardCatchesUpOnPeerParksInOrder) {
@@ -163,14 +210,6 @@ TEST_F(RingDecisionTest, UndeliveredDecisionsAreNeverForgottenSilently) {
                                             &proposal, &decision));
   EXPECT_EQ(Names(Decide(2, 1, 0, 1, Park({}))),
             std::vector<std::string>{"alice"});
-}
-
-TEST_F(RingDecisionTest, ForgettingARequestDropsAllItsSteps) {
-  Decide(2, 7, 0, 0, Park({"alice"}));
-  Decide(2, 7, 1, 0, Park({"bob"}));
-  loom_serve_text_ring_decisions_forget(decisions_.get(), 7);
-  EXPECT_EQ(Names(Decide(2, 7, 0, 1, Park({"carol"}))),
-            std::vector<std::string>{"carol"});
 }
 
 TEST_F(RingDecisionTest, RejectsRequestsWithoutRingIdentity) {

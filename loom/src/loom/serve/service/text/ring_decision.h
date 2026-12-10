@@ -18,10 +18,9 @@ extern "C" {
 // Decisions a ring takes once per park round of one logical request and every
 // shard applies: which idle histories to park. The first shard to reach a step establishes its own
 // proposal; every later shard adopts it whatever it would have chosen. No
-// shard ever waits for another. A record lives until every shard has read it
-// or its request leaves the ring: a request queued behind running rows takes a
-// park round on every admission turn, and records kept for the whole request
-// would fill the table.
+// shard ever waits for another. A record lives until every shard has read it,
+// whether or not its request is still in the ring: a shard that never read a
+// park would keep a history resident that its peers parked.
 #define LOOM_SERVE_TEXT_RING_DECISION_CAPACITY 256
 
 typedef struct loom_serve_text_ring_decisions_t {
@@ -48,7 +47,8 @@ void loom_serve_text_ring_decisions_deinitialize(
     loom_serve_text_ring_decisions_t* decisions);
 
 // See decide in shard.h. Exhaustion of the table is reported rather than
-// resolved by forgetting a decision some shard has not read yet.
+// resolved by forgetting a decision some shard has not read yet. An empty
+// proposal records nothing.
 iree_status_t loom_serve_text_ring_decisions_decide(
     loom_serve_text_ring_decisions_t* decisions, iree_host_size_t shard_count,
     loom_serve_text_shard_sequence_t sequence, uint32_t step,
@@ -56,15 +56,15 @@ iree_status_t loom_serve_text_ring_decisions_decide(
     const loom_serve_text_shard_decision_t* proposal,
     loom_serve_text_shard_decision_t* out_decision);
 
-// See catch_up in shard.h.
+// See catch_up in shard.h. A NULL out_decision reports whether one is
+// unread without reading it.
 bool loom_serve_text_ring_decisions_catch_up(
     loom_serve_text_ring_decisions_t* decisions, iree_host_size_t shard_index,
     loom_serve_text_shard_decision_t* out_decision);
 
-// Drops every record of |sequence|, once no shard holds its request.
-void loom_serve_text_ring_decisions_forget(
-    loom_serve_text_ring_decisions_t* decisions,
-    loom_serve_text_shard_sequence_t sequence);
+// Drops every record, once no shard of the ring is left to read one.
+void loom_serve_text_ring_decisions_clear(
+    loom_serve_text_ring_decisions_t* decisions);
 
 #ifdef __cplusplus
 }  // extern "C"

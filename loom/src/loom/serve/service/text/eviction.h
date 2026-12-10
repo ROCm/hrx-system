@@ -145,6 +145,36 @@ iree_status_t loom_serve_text_eviction_park(
     const loom_serve_text_shard_decision_t* decision,
     loom_runtime_execution_frontier_t* out_frontier, bool* out_parked);
 
+// Where a named history stands on this shard against a ring's decision to
+// park it.
+typedef enum loom_serve_text_eviction_standing_e {
+  // Missing, or held by something parking would take it from: the selected
+  // request, a borrower, an in-flight transfer or a second owner of its state.
+  LOOM_SERVE_TEXT_EVICTION_UNPARKABLE = 0,
+  // Resident, idle and owned by its cache record alone, so parking it always
+  // ends in parked.
+  LOOM_SERVE_TEXT_EVICTION_PARKABLE,
+  // Its K/V is already out of device memory here.
+  LOOM_SERVE_TEXT_EVICTION_PARKED,
+} loom_serve_text_eviction_standing_t;
+
+loom_serve_text_eviction_standing_t loom_serve_text_eviction_classify(
+    loom_serve_text_session_cache_t* cache,
+    loom_serve_text_parked_list_t* parked,
+    const loom_serve_text_session_cache_entry_t* protected_entry,
+    const char* name);
+
+// Applies a ring's decision: submits the suspension of every named history
+// that is parkable here, as park does. A name that is unparkable here fails
+// with INTERNAL and submits nothing, since its peers park it regardless.
+iree_status_t loom_serve_text_eviction_apply(
+    loom_serve_text_eviction_t* eviction,
+    loom_serve_text_session_cache_t* cache,
+    loom_serve_text_parked_list_t* parked,
+    const loom_serve_text_session_cache_entry_t* protected_entry,
+    const loom_serve_text_shard_decision_t* decision,
+    loom_runtime_execution_frontier_t* out_frontier, bool* out_parked);
+
 // Consumes the readiness of submitted suspensions, releases their device pages
 // and moves each history that alone owns its endpoint into parked, freeing its
 // cache and endpoint records; each prefix record moves into its cache's parked

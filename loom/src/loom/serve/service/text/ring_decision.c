@@ -62,12 +62,12 @@ iree_status_t loom_serve_text_ring_decisions_decide(
   }
   iree_status_t status = iree_ok_status();
   *out_decision = *proposal;
-  if (free_slot == IREE_ARRAYSIZE(decisions->records)) {
+  if (proposal->value && free_slot == IREE_ARRAYSIZE(decisions->records)) {
     status = iree_make_status(
         IREE_STATUS_RESOURCE_EXHAUSTED,
         "this ring already holds %d live decisions",
         LOOM_SERVE_TEXT_RING_DECISION_CAPACITY);
-  } else if (shard_count > 1) {
+  } else if (proposal->value && shard_count > 1) {
     decisions->records[free_slot].sequence = sequence;
     decisions->records[free_slot].step = step;
     decisions->records[free_slot].readers = bit;
@@ -96,7 +96,7 @@ bool loom_serve_text_ring_decisions_catch_up(
     }
   }
   const bool found = oldest != IREE_ARRAYSIZE(decisions->records);
-  if (found) {
+  if (found && out_decision) {
     *out_decision = decisions->records[oldest].decision;
     loom_serve_text_ring_decisions_read(decisions, oldest, bit);
   }
@@ -104,17 +104,9 @@ bool loom_serve_text_ring_decisions_catch_up(
   return found;
 }
 
-void loom_serve_text_ring_decisions_forget(
-    loom_serve_text_ring_decisions_t* decisions,
-    loom_serve_text_shard_sequence_t sequence) {
-  if (!sequence) {
-    return;
-  }
+void loom_serve_text_ring_decisions_clear(
+    loom_serve_text_ring_decisions_t* decisions) {
   iree_slim_mutex_lock(&decisions->mutex);
-  for (iree_host_size_t i = 0; i < IREE_ARRAYSIZE(decisions->records); ++i) {
-    if (decisions->records[i].sequence == sequence) {
-      decisions->records[i].sequence = 0;
-    }
-  }
+  memset(decisions->records, 0, sizeof(decisions->records));
   iree_slim_mutex_unlock(&decisions->mutex);
 }

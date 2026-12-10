@@ -166,6 +166,71 @@ TEST(EvictionDemandTest, ContinuationNeverNeedsNegativeRoom) {
   EXPECT_EQ(demand.need_bytes, 0u);
 }
 
+class RingParkTest : public EvictionTest {
+ protected:
+  void SetUp() override {
+    EvictionTest::SetUp();
+    IREE_ASSERT_OK(loom_serve_text_session_cache_initialize(
+        kCapacity, iree_allocator_system(), &cache_));
+    std::strcpy(cache_.entries[0].lifetime.name, "held");
+    cache_.entries[0].lifetime.id = 1;
+    cache_.entry_extent = 1;
+    loom_serve_text_parked_list_initialize(iree_allocator_system(), &parked_);
+    std::strcpy(gone_.lifetime.name, "gone");
+    parked_.first = parked_.last = &gone_;
+    parked_.count = 1;
+  }
+
+  void TearDown() override {
+    loom_serve_text_session_cache_deinitialize(&cache_);
+    EvictionTest::TearDown();
+  }
+
+  iree_status_t Apply(std::vector<const char*> names, bool* out_parked) {
+    loom_serve_text_shard_decision_t decision = {};
+    for (const char* name : names) {
+      std::strcpy(decision.names[decision.value++], name);
+    }
+    loom_runtime_execution_frontier_t frontier = {};
+    return loom_serve_text_eviction_apply(&eviction_, &cache_, &parked_,
+                                          nullptr, &decision, &frontier,
+                                          out_parked);
+  }
+
+  loom_serve_text_session_cache_t cache_ = {};
+  loom_serve_text_parked_list_t parked_ = {};
+  loom_serve_text_parked_t gone_ = {};
+};
+
+TEST_F(RingParkTest, ClassifiesEachStandingOfANamedHistory) {
+  EXPECT_EQ(loom_serve_text_eviction_classify(&cache_, &parked_, nullptr,
+                                              "gone"),
+            LOOM_SERVE_TEXT_EVICTION_PARKED);
+  EXPECT_EQ(loom_serve_text_eviction_classify(&cache_, &parked_, nullptr,
+                                              "held"),
+            LOOM_SERVE_TEXT_EVICTION_UNPARKABLE);
+  EXPECT_EQ(loom_serve_text_eviction_classify(&cache_, &parked_, nullptr,
+                                              "missing"),
+            LOOM_SERVE_TEXT_EVICTION_UNPARKABLE);
+}
+
+TEST_F(RingParkTest, AnAlreadyParkedNameIsFollowedWithoutWork) {
+  bool parked = true;
+  IREE_EXPECT_OK(Apply({"gone"}, &parked));
+  EXPECT_FALSE(parked);
+  EXPECT_EQ(eviction_.parking_count, 0u);
+}
+
+TEST_F(RingParkTest, ANameThisShardCannotParkFailsAndSubmitsNothing) {
+  bool parked = true;
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INTERNAL,
+                        Apply({"gone", "missing"}, &parked));
+  EXPECT_FALSE(parked);
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INTERNAL, Apply({"held"}, &parked));
+  EXPECT_FALSE(parked);
+  EXPECT_EQ(eviction_.parking_count, 0u);
+}
+
 TEST_F(EvictionTest, AWakeIsReportedOnceItsRequestIsAdmitted) {
   EXPECT_EQ(loom_serve_text_eviction_wake_end(&eviction_), 0u);
   loom_serve_text_eviction_wake_begin(&eviction_, nullptr);
