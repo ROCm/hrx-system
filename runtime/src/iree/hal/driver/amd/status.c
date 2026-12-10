@@ -88,9 +88,10 @@ iree_status_t iree_hal_amd_status_from_amdf_status(const char* file,
       iree_hal_amd_status_domain_string(domain), code);
 }
 
-void iree_hal_amd_report_failure(iree_hal_device_event_sink_t event_sink,
-                                 iree_string_view_t driver_id,
-                                 amdf_status_t status, const char* operation) {
+void iree_hal_amd_report_failure_with_source(
+    iree_hal_device_event_sink_t event_sink,
+    const iree_hal_device_event_source_t* source, amdf_status_t status,
+    const char* operation) {
   const iree_hal_device_driver_failure_event_t payload = {
       .record_length = sizeof(payload),
       .abi_version = IREE_HAL_DEVICE_DRIVER_FAILURE_EVENT_ABI_VERSION_0,
@@ -101,7 +102,17 @@ void iree_hal_amd_report_failure(iree_hal_device_event_sink_t event_sink,
   iree_hal_device_event_t event = iree_hal_device_event_default();
   event.type = IREE_HAL_DEVICE_EVENT_TYPE_DRIVER_FAILURE;
   event.severity = IREE_HAL_DEVICE_EVENT_SEVERITY_ERROR;
-  event.source.driver_id = driver_id;
+  event.source = *source;
   event.payload = iree_make_const_byte_span(&payload, sizeof(payload));
   iree_hal_device_event_sink_publish(event_sink, &event);
+}
+
+void iree_hal_amd_report_failure(iree_hal_device_event_sink_t event_sink,
+                                 iree_string_view_t driver_id,
+                                 amdf_status_t status, const char* operation) {
+  iree_hal_device_event_source_t source =
+      iree_hal_device_event_source_default();
+  source.driver_id = driver_id;
+  iree_hal_amd_report_failure_with_source(event_sink, &source, status,
+                                          operation);
 }
