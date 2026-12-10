@@ -113,36 +113,50 @@ static void loom_serve_text_request_cancel(loom_serve_text_service_t* service,
 }
 
 // Once the accumulate has poisoned a disagreeing step with a quiet NaN, these
-// words are the only record of which card disagreed.
-static void loom_serve_text_report_shard_faults(
-    loom_serve_text_service_t* service, loom_serve_text_session_t* session) {
+// words are the only record of which card disagreed. A latched fault stops
+// every later await from waiting, so each step after it runs on poisoned
+// partials until the process restarts.
+static bool loom_serve_text_check_shard_faults(
+    loom_serve_text_service_t* service, uint64_t request,
+    iree_status_t* out_status) {
+  *out_status = iree_ok_status();
   loom_serve_text_shard_faults_t faults;
   iree_status_t status =
       loom_serve_text_model_read_shard_faults(service->model, &faults);
   if (!iree_status_is_ok(status)) {
-    loom_serve_text_telemetry_diagnose(&service->telemetry,
-                                       session->lifetime.serial, status);
-    return;
+    loom_serve_text_telemetry_diagnose(&service->telemetry, request, status);
+    return false;
   }
   bool faulted = false;
-  bool latched = false;
+  iree_host_size_t latched = faults.count;
   for (iree_host_size_t i = 0; i < faults.count; ++i) {
     faulted |= faults.sticky[i] || faults.step[i];
-    latched |= faults.sticky[i] != 0;
+    if (faults.sticky[i] && latched == faults.count) {
+      latched = i;
+    }
   }
   if (faulted) {
-    loom_serve_text_telemetry_shard_fault(&service->telemetry,
-                                          session->lifetime.serial, &faults);
+    loom_serve_text_telemetry_shard_fault(&service->telemetry, request,
+                                          &faults);
   }
-  if (!latched) {
+  if (latched == faults.count) {
+    return false;
+  }
+  *out_status = iree_make_status(
+      IREE_STATUS_DATA_LOSS,
+      "the ring exchange latched fault %u on shard %" PRIhsz
+      "; this shard's output is invalid and it stops serving",
+      faults.sticky[latched], latched);
+  return true;
+}
+
+static void loom_serve_text_report_shard_faults(
+    loom_serve_text_service_t* service, loom_serve_text_session_t* session) {
+  iree_status_t status = iree_ok_status();
+  if (!loom_serve_text_check_shard_faults(service, session->lifetime.serial,
+                                          &status)) {
     return;
   }
-  // A latched exchange fault stops every later await from waiting, so each
-  // step after it runs on poisoned partials until the process restarts.
-  status = iree_make_status(
-      IREE_STATUS_DATA_LOSS,
-      "the ring exchange latched a fault; this shard's output is invalid and "
-      "it stops serving");
   loom_service_telemetry_diagnostic_capture(status,
                                             &session->request.diagnostic);
   service->stopping = true;
@@ -727,6 +741,49 @@ static void loom_serve_text_withhold_unplaced(
   }
 }
 
+static uint64_t loom_serve_text_plan_mix(uint64_t hash, uint64_t value) {
+  hash ^= value + UINT64_C(0x9e3779b97f4a7c15) + (hash << 6) + (hash >> 2);
+  hash *= UINT64_C(0xbf58476d1ce4e5b9);
+  return hash ^ (hash >> 31);
+}
+
+// Everything a card is fed for one submission, in packet order: each span's
+// row and request, position, length, flags, output credit and known inputs,
+// and every continuation span.
+static uint64_t loom_serve_text_plan_identity(
+    const loom_serve_text_service_t* service,
+    const loom_serve_text_continuation_t* continuation) {
+  const loom_serve_text_epoch_t* epoch = &service->epoch;
+  uint64_t hash = loom_serve_text_plan_mix(epoch->count, epoch->device_epochs);
+  hash = loom_serve_text_plan_mix(hash, epoch->proposal_count);
+  for (iree_host_size_t i = 0; i < epoch->count; ++i) {
+    const loom_serve_text_span_t* span = &epoch->spans[i];
+    hash = loom_serve_text_plan_mix(hash, span->row_index);
+    hash = loom_serve_text_plan_mix(
+        hash, service->sessions[span->row_index]->request.ring_sequence);
+    hash = loom_serve_text_plan_mix(hash, epoch->positions[i]);
+    hash = loom_serve_text_plan_mix(hash, span->token_count);
+    hash = loom_serve_text_plan_mix(hash, span->flags);
+    hash = loom_serve_text_plan_mix(hash, epoch->output_limits[i]);
+    const iree_host_size_t known =
+        !span->token_ids ? 0 : epoch->prefill[i] ? span->token_count : 1;
+    for (iree_host_size_t j = 0; j < known; ++j) {
+      hash = loom_serve_text_plan_mix(hash, (uint32_t)span->token_ids[j]);
+    }
+  }
+  hash = loom_serve_text_plan_mix(hash, continuation->span_count);
+  for (iree_host_size_t i = 0; i < continuation->span_count; ++i) {
+    const loom_serve_text_span_t* span = &continuation->spans[i];
+    hash = loom_serve_text_plan_mix(hash, span->row_index);
+    hash = loom_serve_text_plan_mix(hash, span->token_count);
+    hash = loom_serve_text_plan_mix(hash, span->flags);
+    hash = loom_serve_text_plan_mix(
+        hash,
+        continuation->output_limits ? continuation->output_limits[i] : 0);
+  }
+  return hash;
+}
+
 static iree_status_t loom_serve_text_submit_epoch(
     loom_serve_text_service_t* service, const loom_serve_packing_plan_t* plan,
     const loom_serve_packed_span_t* scheduled, iree_host_size_t excluded) {
@@ -770,6 +827,9 @@ static iree_status_t loom_serve_text_submit_epoch(
   if (excluded < service->row_count) {
     service->cursor = loom_serve_text_limit_rotation(
         service->epoch.spans[0].row_index, service->cursor, excluded);
+  }
+  if (loom_serve_text_shard_is_ringed(&service->shard)) {
+    service->ring_plan = loom_serve_text_plan_identity(service, &continuation);
   }
   loom_serve_text_observe(service, "execute");
   const iree_time_t start = iree_time_now();
@@ -980,6 +1040,13 @@ static iree_status_t loom_serve_text_complete_epoch(
       z0,
       loom_serve_text_epoch_complete(
           service->model, service->scheduling.schedule_mode, &service->epoch));
+  iree_status_t latched = iree_ok_status();
+  if (loom_serve_text_shard_is_ringed(&service->shard) &&
+      loom_serve_text_check_shard_faults(service, service->epoch.start.serial,
+                                         &latched)) {
+    service->epoch.count = 0;
+    IREE_RETURN_AND_END_ZONE(z0, latched);
+  }
   if (iree_any_bit_set(flags, LOOM_RUNTIME_SERVICE_FLAG_STOPPING)) {
     if (service->scheduling.schedule_mode !=
         LOOM_SERVICE_TEXT_SCHEDULE_PACKED) {
@@ -1604,10 +1671,16 @@ static iree_status_t loom_serve_text_advance_work(
         iree_status_ignore(status);
         status = iree_ok_status();
       } else if (iree_status_is_ok(status) &&
-                 loom_serve_text_shard_is_ringed(&service->shard)) {
-        service->shard.vtable->submitted(service->shard.self,
-                                         service->shard.index,
-                                         ++service->ring_submissions);
+                 loom_serve_text_shard_is_ringed(&service->shard) &&
+                 !service->shard.vtable->submitted(
+                     service->shard.self, service->shard.index,
+                     ++service->ring_submissions, service->ring_plan)) {
+        status = iree_make_status(
+            IREE_STATUS_DATA_LOSS,
+            "submission %" PRIu64 " holds a different packet on another "
+            "shard of this ring; its reduce would sum partials of different "
+            "requests, so the ring stops",
+            service->ring_submissions);
       }
     } else if (yield_preparation) {
       // With no ready device work, rejection never stalls the remaining FIFO.
