@@ -276,6 +276,325 @@ check.scenario @power_values {
   check.return
 }
 
+// Positive and negative cubes retain the sign of a runtime base. At 2^47
+// the positive cube overflows while the inverse cube is exactly 2^-141.
+func.def @fixed_cube_bits(%base: f32) -> (i32, i32) {
+  %c3 = scalar.constant 3.0 : f32
+  %cm3 = scalar.constant -3.0 : f32
+  %cube = scalar.powf<afn> %base, %c3 : f32
+  %inverse = scalar.powf<afn> %base, %cm3 : f32
+  %cube_bits = scalar.bitcast %cube : f32 to i32
+  %inverse_bits = scalar.bitcast %inverse : f32 to i32
+  func.return %cube_bits, %inverse_bits : i32, i32
+}
+
+func.def @fixed_cube_oracle(%base: f32) -> (i32, i32) {
+  %wide = scalar.extf %base : f32 to f64
+  %square = scalar.mulf %wide, %wide : f64
+  %cube = scalar.mulf %square, %wide : f64
+  %unit = scalar.constant 1.0 : f64
+  %inverse = scalar.divf %unit, %cube : f64
+  %rounded_cube = scalar.fptrunc %cube : f64 to f32
+  %rounded_inverse = scalar.fptrunc %inverse : f64 to f32
+  %cube_bits = scalar.bitcast %rounded_cube : f32 to i32
+  %inverse_bits = scalar.bitcast %rounded_inverse : f32 to i32
+  func.return %cube_bits, %inverse_bits : i32, i32
+}
+
+func.def @fixed_cube_input(%trial: index) -> (f32) {
+  %bases = vector.constantf [-2.0, -0.0, -inf, -1.1754942106924411e-38, 3.4028234663852886e+38] : vector<5xf32>
+  %base = vector.extract %bases[%trial] : vector<5xf32> -> f32
+  func.return %base : f32
+}
+
+check.scenario @fixed_cube_values {
+  check.trial[5](%trial: index, %entropy: check.entropy) {
+    %base = check.generate<@fixed_cube_input>(%trial) : (index) -> (f32)
+    check.compare<@fixed_cube_bits, @fixed_cube_oracle>(%base) : (f32) -> [actual(%cube: i32, %inverse: i32), expected(%reference_cube: i32, %reference_inverse: i32)] {
+      check.expect.bitwise actual(%cube) expected(%reference_cube) : i32
+      check.expect.bitwise actual(%inverse) expected(%reference_inverse) : i32
+    }
+  }
+  check.return
+}
+
+check.scenario @fixed_cube_gradual_underflow {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %base = check.literal value(140737488355328.0) : f32
+    check.compare<@fixed_cube_bits, @fixed_cube_oracle>(%base) : (f32) -> [actual(%cube: i32, %inverse: i32), expected(%reference_cube: i32, %reference_inverse: i32)] {
+      check.expect.bitwise actual(%cube) expected(%reference_cube) : i32
+      check.expect.bitwise actual(%inverse) expected(%reference_inverse) : i32
+    }
+  }
+  check.return
+}
+
+// The finite positive inputs are powers of sixteen with exact fourth roots.
+func.def @fixed_root_input(%i: index) -> (f32) {
+  %bases = vector.constantf [-inf, -16.0, -2.8025969286496341e-45, -0.0, 0.0, 2.8025969286496341e-45, 0.0625, 16.0, inf, nan] : vector<10xf32>
+  %base = vector.extract %bases[%i] : vector<10xf32> -> f32
+  func.return %base : f32
+}
+
+// The ordinary binary64 power implementation rounds once before narrowing.
+func.def @fixed_root_oracle(%x: f32) -> (f32, f32, f32, f32) {
+  %wide = scalar.extf %x : f32 to f64
+  %inverse_quarter = scalar.constant -0.25 : f64
+  %five_halves = scalar.constant 2.5 : f64
+  %q = scalar.powf %wide, %inverse_quarter : f64
+  %p = scalar.powf %wide, %five_halves : f64
+  %three_quarters = scalar.constant 0.75 : f64
+  %f = scalar.powf %wide, %three_quarters : f64
+  %negative_three_halves = scalar.constant -1.5 : f64
+  %n = scalar.powf %wide, %negative_three_halves : f64
+  %q32 = scalar.fptrunc %q : f64 to f32
+  %p32 = scalar.fptrunc %p : f64 to f32
+  %f32 = scalar.fptrunc %f : f64 to f32
+  %n32 = scalar.fptrunc %n : f64 to f32
+  func.return %q32, %p32, %f32, %n32 : f32, f32, f32, f32
+}
+
+func.def @fixed_root_values(%x: f32) -> (f32, f32, f32, f32) {
+  %inverse_quarter = scalar.constant -0.25 : f32
+  %five_halves = scalar.constant 2.5 : f32
+  %q = scalar.powf<afn> %x, %inverse_quarter : f32
+  %p = scalar.powf<afn> %x, %five_halves : f32
+  %three_quarters = scalar.constant 0.75 : f32
+  %f = scalar.powf<afn> %x, %three_quarters : f32
+  %negative_three_halves = scalar.constant -1.5 : f32
+  %n = scalar.powf<afn> %x, %negative_three_halves : f32
+  func.return %q, %p, %f, %n : f32, f32, f32, f32
+}
+
+check.scenario @fixed_root_powers {
+  check.trial[10](%trial: index, %entropy: check.entropy) {
+    %base = check.generate<@fixed_root_input>(%trial) : (index) -> (f32)
+    check.compare<@fixed_root_values, @fixed_root_oracle>(%base) : (f32) -> [actual(%inverse_quarter: f32, %five_halves: f32, %three_quarters: f32, %negative_three_halves: f32), expected(%ref_q: f32, %ref_p: f32, %ref_f: f32, %ref_n: f32)] {
+      check.expect.approximate actual(%inverse_quarter) expected(%ref_q) atol(0.0) rtol(9.9999999999999995e-07) nan(same) : f32, f32
+      check.expect.approximate actual(%five_halves) expected(%ref_p) atol(0.0) rtol(0.0) nan(same) : f32, f32
+      check.expect.approximate actual(%three_quarters) expected(%ref_f) atol(0.0) rtol(9.9999999999999995e-07) nan(same) : f32, f32
+      check.expect.approximate actual(%negative_three_halves) expected(%ref_n) atol(0.0) rtol(9.9999999999999995e-07) nan(same) : f32, f32
+    }
+  }
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %negative_zero = check.literal value(-0.0) : f32
+    check.compare<@fixed_root_values, @fixed_root_oracle>(%negative_zero) : (f32) -> [actual(%q: f32, %p: f32, %f: f32, %n: f32), expected(%ref_q: f32, %ref_p: f32, %ref_f: f32, %ref_n: f32)] {
+      check.expect.bitwise actual(%q) expected(%ref_q) : f32
+      check.expect.bitwise actual(%p) expected(%ref_p) : f32
+      check.expect.bitwise actual(%f) expected(%ref_f) : f32
+      check.expect.bitwise actual(%n) expected(%ref_n) : f32
+    }
+  }
+  check.return
+}
+
+// Model attention scales a head width, which is an integer before conversion.
+func.def @head_width_scale(%dimension: index) -> (f32) {
+  %width = index.cast %dimension : index to i32
+  %x = scalar.uitofp %width : i32 to f32
+  %exponent = scalar.constant -0.25 : f32
+  %scale = scalar.powf<afn> %x, %exponent : f32
+  func.return %scale : f32
+}
+
+func.def @head_width_scale_oracle(%dimension: index) -> (f32) {
+  %width = index.cast %dimension : index to i32
+  %x = scalar.uitofp %width : i32 to f64
+  %exponent = scalar.constant -0.25 : f64
+  %wide = scalar.powf %x, %exponent : f64
+  %scale = scalar.fptrunc %wide : f64 to f32
+  func.return %scale : f32
+}
+
+check.scenario @head_width_scales {
+  check.trial[65](%trial: index, %entropy: check.entropy) {
+    check.compare<@head_width_scale, @head_width_scale_oracle>(%trial) : (index) -> [actual(%scale: f32), expected(%reference: f32)] {
+      check.expect.approximate actual(%scale) expected(%reference) atol(0.0) rtol(9.9999999999999995e-07) nan(same) : f32, f32
+    }
+  }
+  check.return
+}
+
+// Columns share a row order. The first 40 pairs have exact binary32 answers,
+// including signed zeros, infinities, subnormals, and parity at 2^24. The
+// final eight exercise NaN classification and nonintegral finite results.
+func.def @approximate_power_inputs(%bases: buffer, %exponents: buffer, %expected: buffer) {
+  %origin = index.constant 0 : offset
+  %x = buffer.view %bases[%origin] : buffer -> view<48xf32>
+  %y = buffer.view %exponents[%origin] : buffer -> view<48xf32>
+  %values = buffer.view %expected[%origin] : buffer -> view<48xf32>
+  %base_values = vector.constantf [-0.0, -0.0, 0.0, -inf, -0.0, -inf, -2.0, 2.0, -2.0, -2.0, -2.0, -1.0, -1.0, -1.0, -1.0, -1.0, 0.0, nan, 1.0, -1.0, 2.0, 0.5, -2.0, -0.5, 2.0, -2.0, 1.4012984643248171e-45, -1.4012984643248171e-45, 0.0, 0.0, inf, -inf, 3.4028234663852886e+38, -3.4028234663852886e+38, 1.1754942106924411e-38, -1.1754942106924411e-38, -0.0, -0.0, -inf, -inf, -2.0, -2.0, nan, inf, 2.0, 9.0, 0.0, -inf] : vector<48xf32>
+  %exponent_values = vector.constantf [3.0, 2.0, 0.5, -3.0, 0.5, -2.0, -151.0, -151.0, 3.0, 2.0, -3.0, -inf, 16777215.0, 16777216.0, 16777218.0, -16777215.0, -0.0, 0.0, nan, inf, inf, inf, -inf, -inf, -149.0, -149.0, 1.0, 1.0, 1.4012984643248171e-45, -1.4012984643248171e-45, 1.4012984643248171e-45, -1.4012984643248171e-45, 1.0, 1.0, 1.0, 1.0, -3.0, -0.5, 3.0, 0.5, 0.5, 1.4012984643248171e-45, 3.0, nan, 0.5, -0.5, nan, nan] : vector<48xf32>
+  %expected_values = vector.constantf [-0.0, 0.0, 0.0, -0.0, 0.0, 0.0, -0.0, 0.0, -8.0, 4.0, -0.125, 1.0, -1.0, 1.0, 1.0, -1.0, 1.0, 1.0, 1.0, 1.0, inf, 0.0, 0.0, inf, 1.4012984643248171e-45, -1.4012984643248171e-45, 1.4012984643248171e-45, -1.4012984643248171e-45, 0.0, inf, inf, 0.0, 3.4028234663852886e+38, -3.4028234663852886e+38, 1.1754942106924411e-38, -1.1754942106924411e-38, -inf, inf, -inf, inf, nan, nan, nan, nan, 1.4142135623730951, 0.33333333333333331, nan, nan] : vector<48xf32>
+  vector.store %base_values, %x[0] : vector<48xf32>, view<48xf32>
+  vector.store %exponent_values, %y[0] : vector<48xf32>, view<48xf32>
+  vector.store %expected_values, %values[0] : vector<48xf32>, view<48xf32>
+  func.return
+}
+
+func.def @approximate_power_observations(%bases: buffer, %exponents: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %x = buffer.view %bases[%origin] : buffer -> view<48xf32>
+  %y = buffer.view %exponents[%origin] : buffer -> view<48xf32>
+  %results = buffer.view %output[%origin] : buffer -> view<2x48xf32>
+  %begin = index.constant 0 : index
+  %end = index.constant 48 : index
+  %packet = index.constant 4 : index
+  %scalar_step = index.constant 1 : index
+  scf.for %i = [%begin to %end step %packet] {
+    %base = vector.load %x[%i] : view<48xf32> -> vector<4xf32>
+    %exponent = vector.load %y[%i] : view<48xf32> -> vector<4xf32>
+    %value = vector.powf<afn> %base, %exponent : vector<4xf32>
+    vector.store %value, %results[0, %i] : vector<4xf32>, view<2x48xf32>
+  }
+  scf.for %j = [%begin to %end step %scalar_step] {
+    %scalar_base = view.load %x[%j] : view<48xf32> -> f32
+    %scalar_exponent = view.load %y[%j] : view<48xf32> -> f32
+    %scalar_value = scalar.powf<afn> %scalar_base, %scalar_exponent : f32
+    view.store %scalar_value, %results[1, %j] : f32, view<2x48xf32>
+  }
+  func.return
+}
+
+func.def @bounded_power_inputs(%i: index) -> (f32, f32) {
+  %bases = vector.constantf [1.0, 1.0, 2.0, 10000.25] : vector<4xf32>
+  %exponents = vector.constantf [nan, inf, -149.0, 1.0] : vector<4xf32>
+  %base = vector.extract %bases[%i] : vector<4xf32> -> f32
+  %exponent = vector.extract %exponents[%i] : vector<4xf32> -> f32
+  func.return %base, %exponent : f32, f32
+}
+
+func.def @positive_base_power_bits(%input: f32, %exponent: f32) -> (i32) {
+  %lower = scalar.constant 1.0 : f32
+  %upper = scalar.constant 10000.25 : f32
+  %base = scalar.clampf<number> %input, %lower, %upper : f32
+  %power = scalar.powf<afn> %base, %exponent : f32
+  %bits = scalar.bitcast %power : f32 to i32
+  func.return %bits : i32
+}
+
+// Every pair and result is finite. A fractional exponent of -0 has a
+// positive zero result even when its truncated exponent is odd.
+func.def @finite_power_inputs(%i: index) -> (f32, f32) {
+  %bases = vector.constantf [-0.0, -0.0, -2.0, -2.0, -2.0, -1.0, -1.0, 2.0, -1.4012984643248171e-45, 0.0] : vector<10xf32>
+  %exponents = vector.constantf [1.5, 3.0, 3.0, 2.0, -3.0, 16777215.0, 16777216.0, -149.0, 1.0, -0.0] : vector<10xf32>
+  %base = vector.extract %bases[%i] : vector<10xf32> -> f32
+  %exponent = vector.extract %exponents[%i] : vector<10xf32> -> f32
+  func.return %base, %exponent : f32, f32
+}
+
+func.def @finite_power_values(%base: f32, %exponent: f32) -> (i32, f32, i32) {
+  %signed = scalar.powf<nnan|ninf|afn> %base, %exponent : f32
+  %fast = scalar.powf<reassoc|nnan|ninf|nsz|arcp|contract|afn> %base, %exponent : f32
+  %bits = scalar.bitcast %signed : f32 to i32
+  %magnitude = scalar.absf %base : f32
+  %positive = scalar.powf<afn> %magnitude, %exponent : f32
+  %positive_bits = scalar.bitcast %positive : f32 to i32
+  func.return %bits, %fast, %positive_bits : i32, f32, i32
+}
+
+func.def @non_nan_power_inputs(%i: index) -> (f32, f32) {
+  %bases = vector.constantf [-inf, -inf, -1.0, -0.0] : vector<4xf32>
+  %exponents = vector.constantf [1.5, -3.0, inf, -1.5] : vector<4xf32>
+  %base = vector.extract %bases[%i] : vector<4xf32> -> f32
+  %exponent = vector.extract %exponents[%i] : vector<4xf32> -> f32
+  func.return %base, %exponent : f32, f32
+}
+
+func.def @non_nan_power_bits(%base: f32, %exponent: f32) -> (i32) {
+  %result = scalar.powf<nnan|afn> %base, %exponent : f32
+  %bits = scalar.bitcast %result : f32 to i32
+  func.return %bits : i32
+}
+
+// The fitted exponents distinguish two ways of avoiding subnormal work.
+// For ±1.915 a subnormal radicand already rounds to zero or infinity, while
+// a 0.3 power of the smallest positive base still has a normal result.
+func.def @fitted_powers(%base: f32) -> (f32, f32, f32, i32, i32) {
+  %growth = scalar.constant 1.915 : f32
+  %decay = scalar.constant -1.915 : f32
+  %small = scalar.constant 0.29999999999999999 : f32
+  %odd = scalar.constant 31.0 : f32
+  %even = scalar.constant 32.0 : f32
+  %a = scalar.powf<afn> %base, %growth : f32
+  %b = scalar.powf<afn> %base, %decay : f32
+  %c = scalar.powf<afn> %base, %small : f32
+  %odd_power = scalar.powf<afn> %base, %odd : f32
+  %even_power = scalar.powf<afn> %base, %even : f32
+  %odd_bits = scalar.bitcast %odd_power : f32 to i32
+  %even_bits = scalar.bitcast %even_power : f32 to i32
+  func.return %a, %b, %c, %odd_bits, %even_bits : f32, f32, f32, i32, i32
+}
+
+check.scenario @approximate_power_domains {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %bases = check.generate.fill value(0.0) : tensor<48xf32>
+    %exponents = check.generate.fill value(0.0) : tensor<48xf32>
+    %expected = check.generate.fill value(0.0) : tensor<48xf32>
+    check.generate<@approximate_power_inputs>(%bases, %exponents, %expected) : (tensor<48xf32>, tensor<48xf32>, tensor<48xf32>) -> ()
+    %output = check.generate.fill value(-99.0) : tensor<2x48xf32>
+    %vector_values = check.tensor.view %output offset(0) : tensor<2x48xf32> -> tensor<48xf32>
+    %scalar_values = check.tensor.view %output offset(192) : tensor<2x48xf32> -> tensor<48xf32>
+    %vector_exact = check.tensor.view %output offset(0) : tensor<2x48xf32> -> tensor<40xi32>
+    %scalar_exact = check.tensor.view %output offset(192) : tensor<2x48xf32> -> tensor<40xi32>
+    %expected_exact = check.tensor.view %expected offset(0) : tensor<48xf32> -> tensor<40xi32>
+    check.compare<@approximate_power_observations>(%bases, %exponents, %output) : (tensor<48xf32>, tensor<48xf32>, tensor<2x48xf32>) -> () {
+      check.expect.approximate actual(%vector_values) expected(%expected) atol(0.0) rtol(1.0000000000000001e-05) nan(same) : tensor<48xf32>, tensor<48xf32>
+      check.expect.approximate actual(%scalar_values) expected(%expected) atol(0.0) rtol(1.0000000000000001e-05) nan(same) : tensor<48xf32>, tensor<48xf32>
+      check.expect.bitwise actual(%vector_exact) expected(%expected_exact) : tensor<40xi32>
+      check.expect.bitwise actual(%scalar_exact) expected(%expected_exact) : tensor<40xi32>
+    }
+  }
+  // A positive normal base eliminates sign and input normalization. Unit
+  // identities and a subnormal output remain possible with a runtime exponent.
+  check.trial[4](%trial: index, %entropy: check.entropy) {
+    %base, %exponent = check.generate<@bounded_power_inputs>(%trial) : (index) -> (f32, f32)
+    check.compare<@positive_base_power_bits>(%base, %exponent) : (f32, f32) -> [actual(%actual: i32), expected(%expected: i32)] {
+      check.expect.bitwise actual(%actual) expected(%expected) : i32
+    }
+  }
+  check.trial[10](%trial: index, %entropy: check.entropy) {
+    %base, %exponent = check.generate<@finite_power_inputs>(%trial) : (index) -> (f32, f32)
+    check.compare<@finite_power_values>(%base, %exponent) : (f32, f32) -> [actual(%bits: i32, %fast: f32, %positive: i32), expected(%expected_bits: i32, %expected_fast: f32, %expected_positive: i32)] {
+      check.expect.bitwise actual(%bits) expected(%expected_bits) : i32
+      check.expect.approximate actual(%fast) expected(%expected_fast) atol(0.0) rtol(0.0) nan(same) : f32, f32
+      check.expect.bitwise actual(%positive) expected(%expected_positive) : i32
+    }
+  }
+  check.trial[4](%trial: index, %entropy: check.entropy) {
+    %base, %exponent = check.generate<@non_nan_power_inputs>(%trial) : (index) -> (f32, f32)
+    check.compare<@non_nan_power_bits>(%base, %exponent) : (f32, f32) -> [actual(%bits: i32), expected(%expected_bits: i32)] {
+      check.expect.bitwise actual(%bits) expected(%expected_bits) : i32
+    }
+  }
+  // The first nine bases admit bitwise integer results. NaN payloads vary.
+  check.trial[9](%trial: index, %entropy: check.entropy) {
+    %base = check.generate<@fixed_root_input>(%trial) : (index) -> (f32)
+    check.compare<@fitted_powers>(%base) : (f32) -> [actual(%growth: f32, %decay: f32, %small: f32, %odd: i32, %even: i32), expected(%reference_growth: f32, %reference_decay: f32, %reference_small: f32, %reference_odd: i32, %reference_even: i32)] {
+      check.expect.approximate actual(%growth) expected(%reference_growth) atol(0.0) rtol(1.0000000000000001e-05) nan(same) : f32, f32
+      check.expect.approximate actual(%decay) expected(%reference_decay) atol(0.0) rtol(1.0000000000000001e-05) nan(same) : f32, f32
+      check.expect.approximate actual(%small) expected(%reference_small) atol(0.0) rtol(1.0000000000000001e-05) nan(same) : f32, f32
+      check.expect.bitwise actual(%odd) expected(%reference_odd) : i32
+      check.expect.bitwise actual(%even) expected(%reference_even) : i32
+    }
+  }
+  // Independent runtime draws exercise ordinary finite magnitudes against
+  // the VM reference, with fractional exponents on both signs of the base.
+  check.trial[16](%trial: index, %entropy: check.entropy) {
+    %base_source = check.entropy.fork %entropy name("base") : check.entropy
+    %exponent_source = check.entropy.fork %entropy name("exponent") : check.entropy
+    %base_seed = check.entropy.read %base_source[%trial] : check.entropy -> i64
+    %exponent_seed = check.entropy.read %exponent_source[%trial] : check.entropy -> i64
+    %bases = check.generate.random.uniform seed(%base_seed) range(-8.0 to 8.0) : tensor<48xf32>
+    %exponents = check.generate.random.uniform seed(%exponent_seed) range(-4.0 to 4.0) : tensor<48xf32>
+    %output = check.generate.fill value(-99.0) : tensor<2x48xf32>
+    check.compare<@approximate_power_observations>(%bases, %exponents, %output) : (tensor<48xf32>, tensor<48xf32>, tensor<2x48xf32>) -> () {
+      check.expect.approximate actual(%output) expected(%output) atol(0.0) rtol(1.0000000000000001e-05) nan(same) : tensor<2x48xf32>, tensor<2x48xf32>
+    }
+  }
+  check.return
+}
+
 // Scalar and packet evaluations consume the same runtime values. The VM
 // reference uses the independent stable exponential mappings.
 func.def @exponential_f32_family(%input: buffer, %output: buffer) {

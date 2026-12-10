@@ -430,7 +430,7 @@ TEST_F(ReconfigurationTextServiceTest,
   const std::string prompt = "abxabba";
   const int first =
       Send(Request(Message("user", prompt), 4), "X-Loom-Session: first\r\n");
-  loom_serve_http_connection_t* connection = nullptr;
+  loom_serve_http_claim_t* connection = nullptr;
   ASSERT_NO_FATAL_FAILURE(Accept(first, interface_, &connection));
   ASSERT_NO_FATAL_FAILURE(AdvanceUntil(interface_, [&] {
     return std::string(interface_.snapshot(interface_.runtime.self).phase) ==
@@ -447,8 +447,7 @@ TEST_F(ReconfigurationTextServiceTest,
   IREE_ASSERT_OK(http_.TakeRequest(second, &connection, &request));
   loom_serve::testing::text::OwnerTurn::Run(
       loom_runtime_host_executor(host_), [&] {
-        IREE_ASSERT_OK(
-            interface_.accept(interface_.runtime.self, connection, request, 0));
+        interface_.http.accept(interface_.http.self, connection, 0);
         EXPECT_EQ(interface_.snapshot(interface_.runtime.self).queued_requests,
                   1u);
         ASSERT_NO_FATAL_FAILURE(Select(id));
@@ -536,7 +535,7 @@ TEST_F(ReconfigurationTextServiceTest,
   EXPECT_FALSE(selection_.called);
   // A request after failed JIT/reflection still executes the unchanged model.
   const int baseline = Send(Request(Message("user", "baxab"), 3));
-  loom_serve_http_connection_t* connection = nullptr;
+  loom_serve_http_claim_t* connection = nullptr;
   ASSERT_NO_FATAL_FAILURE(Accept(baseline, interface_, &connection));
   ASSERT_NO_FATAL_FAILURE(AdvanceUntil(interface_, [&] { return Idle(); }));
   EXPECT_EQ(Content(Read(baseline)), Oracle::Complete("baxab", 3));
@@ -572,13 +571,12 @@ TEST_F(ReconfigurationTextServiceTest,
   ASSERT_NO_FATAL_FAILURE(AwaitCandidates());
   const int client = Send(Request(Message("user", "abxa")), "",
                           "/v1/chat/completions/input_tokens");
-  loom_serve_http_connection_t* connection = nullptr;
+  loom_serve_http_claim_t* connection = nullptr;
   const loom_serve_http_request_t* request = nullptr;
   IREE_ASSERT_OK(http_.TakeRequest(client, &connection, &request));
   loom_serve::testing::text::OwnerTurn::Run(
       loom_runtime_host_executor(host_), [&] {
-        IREE_ASSERT_OK(
-            interface_.accept(interface_.runtime.self, connection, request, 0));
+        interface_.http.accept(interface_.http.self, connection, 0);
         bool progress = false;
         IREE_ASSERT_OK(interface_.runtime.vtable->advance(
             interface_.runtime.self, 0, &progress));

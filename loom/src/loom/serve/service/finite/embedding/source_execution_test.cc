@@ -81,7 +81,7 @@ TEST_F(SourceEmbeddingServiceTest,
   const int a = Send(R"({"model":"fixture","input":["a","bbb"]})");
   ASSERT_NO_FATAL_FAILURE(Accept(a));
   const int b = Send(R"({"model":"fixture","input":[2]})");
-  loom_serve_http_connection_t* cancelled = nullptr;
+  loom_serve_http_claim_t* cancelled = nullptr;
   ASSERT_NO_FATAL_FAILURE(Accept(b, &cancelled));
   const int c = Send(R"({"model":"fixture","input":[[2,0]],"dimensions":2})");
   ASSERT_NO_FATAL_FAILURE(Accept(c));
@@ -122,8 +122,8 @@ TEST_F(SourceEmbeddingServiceTest,
   iree_notification_await(
       loom_serve_http_server_notification(server_),
       [](void* value) {
-        return loom_serve_http_connection_failed(
-            static_cast<loom_serve_http_connection_t*>(value));
+        return !loom_serve_http_claim_is_open(
+            static_cast<loom_serve_http_claim_t*>(value));
       },
       cancelled, iree_infinite_timeout());
   EXPECT_TRUE(Step());  // Collect source progress and encode live results.

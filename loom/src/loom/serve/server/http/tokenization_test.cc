@@ -101,6 +101,39 @@ TEST_F(TokenizationTest, DefaultsSpecialFlagsAndIndependentStates) {
   EXPECT_EQ(Output(), R"({"content":""})");
 }
 
+TEST_F(TokenizationTest, RetainedHttpInputOutlivesRequestParser) {
+  const std::string body = R"({"model":"m","content":"azzb"})";
+  const std::string wire =
+      "POST /tokenize HTTP/1.1\r\nHost: local\r\nContent-Length: " +
+      std::to_string(body.size()) + "\r\n\r\n" + body;
+  const loom_serve_http_request_limits_t limits = {
+      .header_byte_capacity = 4096,
+      .body_byte_capacity = 4096,
+      .header_capacity = 16,
+      .multipart_header_byte_capacity = 4096,
+      .multipart_part_capacity = 16,
+  };
+  loom_serve_http_request_parser_t* parser = nullptr;
+  IREE_ASSERT_OK(loom_serve_http_request_parser_allocate(
+      limits, host_allocator_, &parser));
+  const loom_serve_http_request_t* request = nullptr;
+  IREE_ASSERT_OK(loom_serve_http_request_parser_feed(
+      parser, iree_make_const_byte_span(wire.data(), wire.size()), &request,
+      nullptr));
+  ASSERT_NE(request, nullptr);
+
+  loom_serve_http_tokenization_input_t input;
+  loom_serve_http_tokenization_input_initialize(
+      request, LOOM_SERVE_HTTP_TOKENIZATION_ENCODE, &input);
+  loom_serve_http_request_parser_free(parser);
+
+  iree_string_builder_reset(&output_);
+  IREE_ASSERT_OK(loom_serve_http_tokenization_execute(
+      &input, tokenizer_, &output_, host_allocator_));
+  EXPECT_EQ(Output(), R"({"tokens":[0,3,1]})");
+  loom_serve_http_tokenization_input_deinitialize(&input);
+}
+
 TEST_F(TokenizationTest, MillionTokenRoundTripPreservesEveryPosition) {
   const size_t count = 1024 * 1024 + 3;
   std::string text;

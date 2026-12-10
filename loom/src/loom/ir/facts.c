@@ -65,6 +65,10 @@ loom_value_facts_t loom_value_facts_narrow(loom_scalar_type_t scalar_type,
     result = has_interval && !loom_value_facts_is_exact(next) ? previous : next;
     result.flags |=
         (previous.flags | next.flags) & LOOM_VALUE_FACT_FLOAT_PREDICATE_MASK;
+    if (loom_value_facts_float_sign_clear(previous) ||
+        loom_value_facts_float_sign_clear(next)) {
+      result.flags |= LOOM_VALUE_FACT_FLOAT_SIGN_CLEAR;
+    }
   } else {
     int64_t lower = INT64_MIN;
     int64_t upper = INT64_MAX;
@@ -186,9 +190,10 @@ void loom_value_facts_meet_float(const loom_value_facts_t* a,
   if (loom_value_facts_is_float(lhs) && loom_value_facts_is_float(rhs)) {
     out->flags = LOOM_VALUE_FACT_FLOAT |
                  (lhs.flags & rhs.flags &
-                  (LOOM_VALUE_FACT_NAN | LOOM_VALUE_FACT_INF |
-                   LOOM_VALUE_FACT_NOT_NAN | LOOM_VALUE_FACT_NOT_INF |
-                   LOOM_VALUE_FACT_FINITE | LOOM_VALUE_FACT_NOT_SUBNORMAL |
+                  (LOOM_VALUE_FACT_FLOAT_SIGN_CLEAR | LOOM_VALUE_FACT_NAN |
+                   LOOM_VALUE_FACT_INF | LOOM_VALUE_FACT_NOT_NAN |
+                   LOOM_VALUE_FACT_NOT_INF | LOOM_VALUE_FACT_FINITE |
+                   LOOM_VALUE_FACT_NOT_SUBNORMAL |
                    LOOM_VALUE_FACT_EXACT_FLOAT_TYPE_MASK));
 
     double lhs_lo = 0.0;

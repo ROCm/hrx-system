@@ -916,6 +916,7 @@ loom_cc_test(
         "//loom/src/loom/runtime/testing:device",
         "//loom/src/loom/serve/server:registry",
         "//loom/src/loom/serve/server:router",
+        "//loom/src/loom/serve/service/image:http",
         "//loom/src/loom/serve/service/image:service",
         "//loom/src/loom/serve/telemetry:record",
         "//loom/src/loom/serve/testing:http_harness",

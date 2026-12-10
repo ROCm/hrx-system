@@ -527,8 +527,8 @@ typedef struct loom_aie2p_array_plan_t {
 // Every worker entry must resolve through |program_sources|, which must outlive
 // plan materialization. The planner maps external binding channels through shim
 // DMA and compute endpoints whose storage and locks are visible to the worker.
-// The worker tile is
-// preferred, with adjacent compute tiles providing additional physical DMA
+// The plan borrows |family| with the available partition bounds. The worker
+// tile is preferred, with adjacent compute tiles providing additional DMA
 // channels without changing the logical port topology. Vertically adjacent
 // workers communicate through neighbor-visible memory; all other worker
 // channels use compute DMA and the stream network.
@@ -541,6 +541,7 @@ typedef struct loom_aie2p_array_plan_t {
 // failures.
 iree_status_t loom_aie2p_array_plan_build(
     const loom_module_t* module, const loom_op_t* function_op,
+    const loom_xdna_array_family_t* family,
     loom_aie2p_program_source_table_t* program_sources,
     iree_diagnostic_emitter_t diagnostic_emitter, iree_arena_allocator_t* arena,
     loom_aie2p_array_plan_t* out_plan, bool* out_valid);
