@@ -16,12 +16,6 @@
 extern "C" {
 #endif
 
-typedef enum loom_aie_matrix_operation_e {
-  LOOM_AIE_MATRIX_OPERATION_MULTIPLY = 0,
-  LOOM_AIE_MATRIX_OPERATION_ACCUMULATE = 1,
-  LOOM_AIE_MATRIX_OPERATION_COUNT_ = 2,
-} loom_aie_matrix_operation_t;
-
 typedef enum loom_aie_matrix_numeric_mode_e {
   LOOM_AIE_MATRIX_NUMERIC_S8S8 = 0,
   LOOM_AIE_MATRIX_NUMERIC_U8S8 = 1,
@@ -39,6 +33,13 @@ typedef struct loom_aie_matrix_assignment_t {
   uint16_t result_class;
 } loom_aie_matrix_assignment_t;
 
+typedef struct loom_aie_matrix_instructions_t {
+  // Descriptor for a product starting at zero, or UINT32_MAX if unsupported.
+  uint32_t multiply;
+  // Descriptor for extending a live accumulator.
+  uint32_t accumulate;
+} loom_aie_matrix_instructions_t;
+
 typedef struct loom_aie_matrix_rules_t {
   // Descriptor that materializes the numeric control word.
   uint32_t constant;
@@ -50,11 +51,24 @@ typedef struct loom_aie_matrix_rules_t {
   uint16_t accumulator_units;
   // Two RHS assignments (stage and activate), or NULL for direct operands.
   const loom_aie_matrix_assignment_t* assignments;
-  // Multiply and accumulate descriptors by numeric mode. An absent mode
-  // has UINT32_MAX as its first ordinal.
-  uint32_t operations[LOOM_AIE_MATRIX_NUMERIC_COUNT_]
-                     [LOOM_AIE_MATRIX_OPERATION_COUNT_];
+  // Optional signed i32 clamp after a complete byte product. Without this
+  // primitive, the vector legalizer expands initialized saturating sums.
+  iree_status_t (*emit_saturating_add)(loom_low_lower_context_t* context,
+                                       loom_location_id_t location,
+                                       loom_value_id_t product,
+                                       loom_value_id_t init,
+                                       loom_type_t result_type,
+                                       loom_value_id_t* out_result);
+  // Native instructions by input and accumulator format.
+  loom_aie_matrix_instructions_t operations[LOOM_AIE_MATRIX_NUMERIC_COUNT_];
 } loom_aie_matrix_rules_t;
+
+// Materializes a control register with a single immediate field.
+iree_status_t loom_aie_emit_matrix_control(loom_low_lower_context_t* context,
+                                           loom_location_id_t location,
+                                           uint32_t descriptor,
+                                           uint16_t reg_class, uint16_t value,
+                                           loom_value_id_t* out_control);
 
 // Supplies AIE options for the shared vector.mma contract adapter.
 iree_status_t loom_aie_descriptor_matrix_options(

@@ -77,8 +77,11 @@ Both cores accept 8 × 8 byte panels as the left and right operands of
 `vector.mma`. Choose signed or unsigned interpretation independently for
 each panel. The 8 × 8 i32 accumulator can start at zero, take a previous
 product, or come from memory. Ordinary multiply-accumulate wraps at 32 bits.
-On AIE4, consecutive products can reuse the active right-hand panel even
-when its signedness changes.
+With `vector.mma<saturate>`, each output is clamped to the signed i32
+range after adding the complete dot product. Opposite-signed terms can
+cancel even at the limits. The [saturation example](https://github.com/ROCm/hrx-system/blob/main/loom/target/amd/xdna/test/native/matrix_saturation.loom)
+chains four such products. On AIE4, consecutive products can reuse the
+active right-hand panel even when its signedness changes.
 
 For a compact row-major tile, use `vector.fragment.load` and
 `vector.fragment.store` with an 8 × 8 shape and the same element type in
