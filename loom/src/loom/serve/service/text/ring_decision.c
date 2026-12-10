@@ -15,6 +15,16 @@ void loom_serve_text_ring_decisions_initialize(
   iree_slim_mutex_initialize(&out_decisions->mutex);
 }
 
+static void loom_serve_text_ring_decisions_read(
+    loom_serve_text_ring_decisions_t* decisions, iree_host_size_t index,
+    uint64_t bit) {
+  decisions->records[index].readers |= bit;
+  if (decisions->shards &&
+      decisions->records[index].readers == decisions->shards) {
+    decisions->records[index].sequence = 0;
+  }
+}
+
 void loom_serve_text_ring_decisions_deinitialize(
     loom_serve_text_ring_decisions_t* decisions) {
   iree_slim_mutex_deinitialize(&decisions->mutex);
@@ -34,12 +44,14 @@ iree_status_t loom_serve_text_ring_decisions_decide(
   }
   const uint64_t bit = UINT64_C(1) << shard_index;
   iree_slim_mutex_lock(&decisions->mutex);
+  decisions->shards =
+      shard_count == 64 ? UINT64_MAX : (UINT64_C(1) << shard_count) - 1;
   iree_host_size_t free_slot = IREE_ARRAYSIZE(decisions->records);
   for (iree_host_size_t i = 0; i < IREE_ARRAYSIZE(decisions->records); ++i) {
     if (decisions->records[i].sequence == sequence &&
         decisions->records[i].step == step) {
       *out_decision = decisions->records[i].decision;
-      decisions->records[i].readers |= bit;
+      loom_serve_text_ring_decisions_read(decisions, i, bit);
       iree_slim_mutex_unlock(&decisions->mutex);
       return iree_ok_status();
     }
@@ -85,8 +97,8 @@ bool loom_serve_text_ring_decisions_catch_up(
   }
   const bool found = oldest != IREE_ARRAYSIZE(decisions->records);
   if (found) {
-    decisions->records[oldest].readers |= bit;
     *out_decision = decisions->records[oldest].decision;
+    loom_serve_text_ring_decisions_read(decisions, oldest, bit);
   }
   iree_slim_mutex_unlock(&decisions->mutex);
   return found;

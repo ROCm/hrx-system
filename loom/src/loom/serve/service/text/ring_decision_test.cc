@@ -81,12 +81,28 @@ TEST_F(RingDecisionTest, StepsAndRequestsAreDecidedSeparately) {
 }
 
 TEST_F(RingDecisionTest, AskingAgainReturnsTheSameAnswer) {
-  Decide(2, 7, 0, 1, Park({"alice"}));
-  Decide(2, 7, 0, 0, Park({"bob"}));
-  EXPECT_EQ(Names(Decide(2, 7, 0, 0, Park({"carol"}))),
+  Decide(3, 7, 0, 1, Park({"alice"}));
+  Decide(3, 7, 0, 0, Park({"bob"}));
+  EXPECT_EQ(Names(Decide(3, 7, 0, 0, Park({"carol"}))),
             std::vector<std::string>{"alice"});
-  EXPECT_EQ(Names(Decide(2, 7, 0, 1, Park({"carol"}))),
+  EXPECT_EQ(Names(Decide(3, 7, 0, 1, Park({"carol"}))),
             std::vector<std::string>{"alice"});
+  EXPECT_EQ(Names(Decide(3, 7, 0, 2, Park({"carol"}))),
+            std::vector<std::string>{"alice"});
+}
+
+TEST_F(RingDecisionTest, ARoundEveryShardHasReadFreesItsRecord) {
+  for (uint32_t step = 0; step < 4 * LOOM_SERVE_TEXT_RING_DECISION_CAPACITY;
+       ++step) {
+    Decide(2, 7, step, step % 2, Park({"alice"}));
+    EXPECT_EQ(Names(Decide(2, 7, step, 1 - step % 2, Park({"bob"}))),
+              std::vector<std::string>{"alice"});
+  }
+  loom_serve_text_shard_decision_t decision = {};
+  EXPECT_FALSE(
+      loom_serve_text_ring_decisions_catch_up(decisions_.get(), 0, &decision));
+  EXPECT_FALSE(
+      loom_serve_text_ring_decisions_catch_up(decisions_.get(), 1, &decision));
 }
 
 TEST_F(RingDecisionTest, ForgottenRequestsFreeTheirRecords) {
@@ -117,7 +133,10 @@ TEST_F(RingDecisionTest, ALaggingShardCatchesUpOnPeerParksInOrder) {
   EXPECT_FALSE(
       loom_serve_text_ring_decisions_catch_up(decisions_.get(), 0, &decision));
   EXPECT_EQ(Names(Decide(2, 7, 0, 1, Park({"dave"}))),
-            std::vector<std::string>{"alice"});
+            std::vector<std::string>{"dave"});
+  ASSERT_TRUE(
+      loom_serve_text_ring_decisions_catch_up(decisions_.get(), 0, &decision));
+  EXPECT_EQ(Names(decision), std::vector<std::string>{"dave"});
 }
 
 TEST_F(RingDecisionTest, ASingleShardKeepsNoRecords) {

@@ -18,8 +18,10 @@ extern "C" {
 // Decisions a ring takes once per park round of one logical request and every
 // shard applies: which idle histories to park. The first shard to reach a step establishes its own
 // proposal; every later shard adopts it whatever it would have chosen. No
-// shard ever waits for another. A record lives as long as its request holds a
-// row anywhere in the ring, so asking again returns the same answer.
+// shard ever waits for another. A record lives until every shard has read it
+// or its request leaves the ring: a request queued behind running rows takes a
+// park round on every admission turn, and records kept for the whole request
+// would fill the table.
 #define LOOM_SERVE_TEXT_RING_DECISION_CAPACITY 256
 
 typedef struct loom_serve_text_ring_decisions_t {
@@ -36,6 +38,8 @@ typedef struct loom_serve_text_ring_decisions_t {
     loom_serve_text_shard_decision_t decision;
   } records[LOOM_SERVE_TEXT_RING_DECISION_CAPACITY];
   uint64_t next_serial;
+  // Every shard of the ring, as a membership set.
+  uint64_t shards;
 } loom_serve_text_ring_decisions_t;
 
 void loom_serve_text_ring_decisions_initialize(
