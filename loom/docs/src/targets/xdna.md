@@ -1,7 +1,8 @@
 # Compiling for XDNA
 
 Use `--device=xdna` to compile and run a kernel on the local NPU. The
-device selects its compiler target. For example, save
+device selects its compiler target and opens one column by default.
+For example, save
 [matrix_panel_reuse.loom](https://github.com/ROCm/hrx-system/blob/main/loom/target/amd/xdna/test/native/matrix_panel_reuse.loom)
 and run it on AIE2P or AIE4.
 
@@ -12,6 +13,17 @@ loom-test matrix_panel_reuse.loom --device=xdna
 The example computes four integer matrix products, reusing the same input
 panels with different signedness. It compares every result with scalar
 arithmetic and checks the bytes around the input and output.
+
+To give the program two columns, select a wider partition.
+
+```sh
+loom-test matrix_panel_reuse.loom --device='xdna://0?columns=2'
+```
+
+Loom compiles for the columns and physical rows granted to the context.
+It places workers and routes transfers within those bounds. An image for
+a wider context can leave tiles unused. Its partition dimensions still
+have to match the context exactly when the HAL loads it.
 
 ## Choose an offline target
 
@@ -32,8 +44,20 @@ the program.
 | Strix Halo / NPU5 | `amd.xdna.aie2p:amd.xdna.strix_halo.17f0_11` |
 | Krackan / NPU6 | `amd.xdna.aie2p:amd.xdna.krackan.17f0_20` |
 
-For AIE4, choose the size of the partition you will open. The default
-`--device=xdna` opens one column.
+An AIE2P endpoint alone lets the compiler infer the width from the
+workers, storage, and transfer routes used by all exports. Append
+`:<columns>x6` to compile for a specific context. These devices admit
+one through eight columns. For example, a one-tile kernel and a
+two-column pipeline can share a two-column context when both are
+compiled for `amd.xdna.aie2p:amd.xdna.strix.17f0_10:2x6`.
+
+A shim carries transfers between system memory and the array. On
+AIE2P, simultaneous transfers can need a neighboring shim even if the
+workers fit in one column. If the planner runs out of DMA queues, it
+reports the tile, direction, demand, and local capacity. A wider
+partition can provide additional shims.
+
+For AIE4, the controller target always specifies the partition size.
 
 | Partition | Compiler target | HAL device |
 | --- | --- | --- |

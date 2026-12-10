@@ -103,22 +103,19 @@ static iree_status_t iree_hal_amd_xdna_device_build_spec(
               .maximum_workgroup_count = {1, 1, 1},
           },
   };
-  // A primary controller addresses a context-relative partition. Its ELF
-  // must name exactly these physical rows and columns. PCI identity stays
-  // in the device spec and does not select optional core instructions.
-  iree_string_view_t target_key =
-      iree_make_cstring_view(context->endpoint_info.target_id);
-  char controller_key[sizeof("amd.xdna.aie4:65535x65535")];
-  if (context->device_info.instruction.format.format ==
-      AMDF_XDNA_BINARY_FORMAT_CONTROLLER) {
-    iree_snprintf(controller_key, sizeof(controller_key), "amd.xdna.aie4:%ux%u",
-                  (unsigned)context->target.context.column_count,
-                  (unsigned)context->target.context.row_count);
-    target_key = iree_make_cstring_view(controller_key);
-  }
+  // Both image formats name the logical columns and physical rows available
+  // to this context. Transactions also identify the endpoint configuration ABI.
+  const char* target_id = context->device_info.instruction.format.format ==
+                                  AMDF_XDNA_BINARY_FORMAT_CONTROLLER
+                              ? "amd.xdna.aie4"
+                              : context->endpoint_info.target_id;
+  char target_key[AMDF_XDNA_TARGET_ID_CAPACITY + sizeof(":65535x65535") - 1];
+  iree_snprintf(target_key, sizeof(target_key), "%s:%ux%u", target_id,
+                (unsigned)context->target.context.column_count,
+                (unsigned)context->target.context.row_count);
   const iree_hal_executable_target_t target = {
       .family = IREE_SV("xdna"),
-      .target_key = target_key,
+      .target_key = iree_make_cstring_view(target_key),
       .kind = IREE_HAL_EXECUTABLE_TARGET_KIND_EXACT,
       .physical_device_affinity = 1,
   };

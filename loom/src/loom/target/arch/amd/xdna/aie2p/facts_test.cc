@@ -42,20 +42,19 @@ class Aie2pFactsTest : public ::testing::Test {
     iree_arena_block_pool_deinitialize(&pool_);
   }
   void Project(const char* key, loom_target_facts_t** facts) {
-    const loom_aie2p_target_profile_t* profile = nullptr;
-    IREE_ASSERT_OK(loom_aie2p_target_profile_select(iree_make_cstring_view(key),
-                                                    &profile));
+    const loom_target_profile_t* profile = nullptr;
     IREE_ASSERT_OK(
-        loom_target_profile_project_facts(&profile->base, &arena_, facts));
+        loom_aie2p_select_profile(iree_make_cstring_view(key), &profile));
+    IREE_ASSERT_OK(loom_target_profile_project_facts(profile, &arena_, facts));
   }
   void Requirement(const Contract& contract,
-                   const loom_xdna_device_profile_t* device,
+                   const loom_xdna_deployment_t* device,
                    loom_aie2p_target_facts_t* facts) {
     *facts = {};
     loom_target_facts_builder_initialize(&loom_aie2p_target_fact_type,
                                          contract.bundle, &facts->base);
     facts->base.selector = contract.kind;
-    facts->device_profile = device;
+    facts->deployment = device;
   }
   // Shared backing storage for projected and selected facts.
   iree_arena_block_pool_t pool_;
@@ -69,20 +68,17 @@ TEST_F(Aie2pFactsTest, DeviceProfilesSelectOnlyMatchingWholeArrayContracts) {
     loom_target_facts_t* available = nullptr;
     Project(key, &available);
     ASSERT_NE(available, nullptr);
-    const auto* device =
-        loom_aie2p_target_facts_cast(available)->device_profile;
+    const auto* device = loom_aie2p_target_facts_cast(available)->deployment;
     ASSERT_TRUE(
         loom_aie2p_target_facts_cast(available)->array_contract_unselected);
-    const loom_xdna_device_profile_t* requirements[] = {
-        nullptr,
-        loom_xdna_device_profile_lookup(iree_make_cstring_view(kDeviceKeys[0])),
-        loom_xdna_device_profile_lookup(iree_make_cstring_view(kDeviceKeys[1])),
-        loom_xdna_device_profile_lookup(
-            iree_make_cstring_view(kDeviceKeys[2]))};
+    const loom_xdna_deployment_t* requirements[] = {
+        nullptr, loom_aie2p_deployment(iree_make_cstring_view(kDeviceKeys[0])),
+        loom_aie2p_deployment(iree_make_cstring_view(kDeviceKeys[1])),
+        loom_aie2p_deployment(iree_make_cstring_view(kDeviceKeys[2]))};
     for (const auto& contract : kContracts) {
       SCOPED_TRACE(contract.kind);
       for (const auto* required_device : requirements) {
-        SCOPED_TRACE(required_device ? required_device->key : "generic");
+        SCOPED_TRACE(required_device ? required_device->key.data : "generic");
         loom_aie2p_target_facts_t requirement;
         Requirement(contract, required_device, &requirement);
         const bool accepted = contract.kind != LOOM_AIE2P_TARGET_KIND_CORE &&
@@ -102,8 +98,7 @@ TEST_F(Aie2pFactsTest, DeviceProfilesSelectOnlyMatchingWholeArrayContracts) {
         EXPECT_EQ(selected->storage.config.contract_set.stable_id,
                   contract.bundle->config->contract_set.stable_id);
         EXPECT_EQ(selected->storage.bundle.config, &selected->storage.config);
-        EXPECT_EQ(loom_aie2p_target_facts_cast(selected)->device_profile,
-                  device);
+        EXPECT_EQ(loom_aie2p_target_facts_cast(selected)->deployment, device);
         EXPECT_FALSE(
             loom_aie2p_target_facts_cast(selected)->array_contract_unselected);
         EXPECT_FALSE(loom_target_facts_are_equivalent(available, selected));
@@ -121,6 +116,35 @@ TEST_F(Aie2pFactsTest, DeviceProfilesSelectOnlyMatchingWholeArrayContracts) {
       }
     }
   }
+}
+
+TEST_F(Aie2pFactsTest, ExactPlacementRefinesOnlyMatchingEndpoint) {
+  loom_target_facts_t* endpoint = nullptr;
+  loom_target_facts_t* one = nullptr;
+  loom_target_facts_t* two = nullptr;
+  ASSERT_NO_FATAL_FAILURE(Project("amd.xdna.strix.17f0_10", &endpoint));
+  ASSERT_NO_FATAL_FAILURE(Project("amd.xdna.strix.17f0_10:1x6", &one));
+  ASSERT_NO_FATAL_FAILURE(Project("amd.xdna.strix.17f0_10:2x6", &two));
+  EXPECT_TRUE(
+      loom_target_facts_satisfy_specialization_requirement(two, endpoint));
+  EXPECT_FALSE(
+      loom_target_facts_satisfy_specialization_requirement(endpoint, two));
+  EXPECT_FALSE(loom_target_facts_satisfy_specialization_requirement(two, one));
+  EXPECT_FALSE(loom_target_facts_are_equivalent(one, two));
+
+  const loom_target_facts_t* worker = nullptr;
+  IREE_ASSERT_OK(
+      loom_target_facts_builder_project_worker(two, &arena_, &worker));
+  EXPECT_EQ(loom_aie2p_target_facts_cast(worker)->deployment,
+            loom_aie2p_target_facts_cast(two)->deployment);
+
+  // A configuration aperture may span several address rows of one tile.
+  // Selectors count physical rows.
+  const loom_target_profile_t* profile = nullptr;
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                        loom_aie2p_select_profile(
+                            IREE_SV("amd.xdna.strix.17f0_10:2x8"), &profile));
+  EXPECT_EQ(profile, nullptr);
 }
 
 TEST_F(Aie2pFactsTest, DefaultSelectionAndWorkerProjectionCloseContractChoice) {
@@ -141,8 +165,8 @@ TEST_F(Aie2pFactsTest, DefaultSelectionAndWorkerProjectionCloseContractChoice) {
     EXPECT_EQ(worker->selector, LOOM_AIE2P_TARGET_KIND_CORE);
     EXPECT_FALSE(
         loom_aie2p_target_facts_cast(worker)->array_contract_unselected);
-    EXPECT_EQ(loom_aie2p_target_facts_cast(worker)->device_profile,
-              loom_aie2p_target_facts_cast(available)->device_profile);
+    EXPECT_EQ(loom_aie2p_target_facts_cast(worker)->deployment,
+              loom_aie2p_target_facts_cast(available)->deployment);
     const loom_target_facts_t* same_worker = nullptr;
     IREE_ASSERT_OK(loom_target_facts_builder_project_worker(worker, &arena_,
                                                             &same_worker));
