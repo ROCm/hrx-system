@@ -73,6 +73,8 @@ article pre > button { float: right; font: .75rem system-ui, sans-serif; }
 }
 .reply-stats canvas { width: 5.75rem; height: 1.125rem; margin: 0; }
 .reply-stats span { white-space: nowrap; }
+button.timing-link { font: inherit; color: var(--accent); background: none; border: 0; padding: 0; }
+.timing-link:hover { text-decoration: underline; }
 .reply-phase { min-width: 10ch; max-width: 24ch; overflow: hidden; text-overflow: ellipsis; color: var(--output); }
 .reply-phase:not(:empty)::before { content: ""; display: inline-block; width: .45em; height: .45em; margin-right: .55em; border-radius: 50%; background: currentColor; vertical-align: .12em; }
 .reply-stats[data-live] .reply-count { min-width: 7ch; }
@@ -125,6 +127,8 @@ h2 { font: 600 .79rem ui-monospace, monospace; letter-spacing: .02em; margin: 0 
 #turn-model { margin: 0 0 .6rem; overflow-wrap: anywhere; }
 dl { display: grid; grid-template-columns: auto 1fr; margin: 0; gap: .28rem .75rem; font: .82rem/1.5 ui-monospace, monospace; }
 dd { margin: 0; text-align: right; overflow-wrap: anywhere; }
+#server-measurements { margin-top: .6rem; }
+#timing-fields { grid-template-columns: minmax(0, 1fr) auto; overflow-wrap: anywhere; }
 canvas { width: 100%; height: 30px; margin-top: .9rem; display: block; }
 .caption, .keys { font-size: .78rem; }
 aside label { display: flex; flex-direction: column; gap: .25rem; font-size: .85rem; color: var(--dim); margin: .75rem 0; }

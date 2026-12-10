@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 import { events } from "./events.js";
+import { requestTimings } from "./timings.js";
 import { documentText, imageBytes, imageReference } from "./content.js";
 
 // Endpoint paths are resolved against the server prefix, including Unix relays.
@@ -65,6 +66,7 @@ export async function* chatChunks(response) {
     if (data === "[DONE]") return;
     const chunk = JSON.parse(data);
     if (chunk.error) throw Error(chunk.error.message);
+    if (chunk.timings != null) requestTimings(chunk.timings);
     yield chunk;
   }
   throw Error("Missing final chat event");
@@ -246,7 +248,8 @@ export async function generateImage(model, prompt, signal, { size, imageLora, im
   const result = await postJSON(imageEndpoint, request, signal);
   const encoded = result.data?.[0]?.b64_json;
   if (typeof encoded !== "string" || !encoded) throw Error("Missing PNG");
-  return new Blob([imageBytes(encoded)], { type: "image/png" });
+  return { image: new Blob([imageBytes(encoded)], { type: "image/png" }),
+    timings: requestTimings(result.timings) };
 }
 
 export function fileURL(file, signal) {

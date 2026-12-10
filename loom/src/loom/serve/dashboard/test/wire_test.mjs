@@ -3,8 +3,10 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
+import { transcribe } from "../audio.js";
 import { attachment, editable, isUserTurn, namePastedImages } from "../content.js";
 import { events } from "../events.js";
+import { timingLabel, timingRows } from "../timings.js";
 import { agentArguments, appendCalls, chatChunks, deploymentBody, generateImage, messages, offeredTools, toolArgument, toolChange } from "../wire.js";
 
 async function collect(stream) {
@@ -81,6 +83,23 @@ test("a chat stream requires its terminal event even after a valid delta", async
   const text = 'data: {"choices":[]}\n\n';
   assert.deepEqual(await collect(chatChunks(response(text + "data: [DONE]\n\n"))), [{ choices: [] }]);
   await assert.rejects(collect(chatChunks(response(text))), /final chat event/);
+});
+
+test("the usage-only event preserves measured decode and optional speculation", async () => {
+  const timings = { queue_ms: 0, prompt_n: 4, prompt_ms: 2, prompt_per_second: 2000,
+    predicted_n: 8, predicted_ms: 100, predicted_per_second: 50, draft_n: 6, draft_n_accepted: 0 };
+  const receipt = { choices: [], usage: { completion_tokens: 8 }, timings };
+  const response = new Response("data: " + JSON.stringify(receipt) + "\n\ndata: [DONE]\n\n",
+    { headers: { "Content-Type": "text/event-stream" } });
+  const [chunk] = await collect(chatChunks(response));
+  assert.deepEqual(chunk, receipt);
+  assert.equal(timingLabel(chunk.timings), "50.0 tok/s decode");
+  assert.deepEqual(timingRows(chunk.timings), [
+    ["Server queue", "0 ms"], ["Prefill", "2 ms · 2000.0 tok/s"], ["Decode", "100 ms · 50.0 tok/s"],
+    ["Draft accepted", "0 / 6 · 0%"],
+  ]);
+  assert.equal(timingLabel({ predicted_ms: 0, predicted_per_second: 0 }), "No decode interval");
+  assert.deepEqual(timingRows({ predicted_ms: 0, predicted_per_second: 0 }), [["Decode", "0 ms"]]);
 });
 
 test("fragmented tool arguments are complete before the call runs", () => {
@@ -236,16 +255,34 @@ test("image requests preserve adapter strength and use only the image caller's s
   t.mock.method(globalThis, "fetch", async (url, options) => {
     assert.equal(url.pathname, "/v1/images/generations");
     requests.push(JSON.parse(options.body));
-    return Response.json({ data: [{ b64_json: "AAAA" }] });
+    return Response.json({ data: [{ b64_json: "AAAA" }],
+      timings: requests.length === 1 ? { image_ready_ms: 17, service_ms: 19 } : undefined });
   });
   const settings = { imageLora: "style", imageScale: "0", size: "384x384", seed: "9007199254740993" };
-  await generateImage("paint", "snow", undefined, settings, settings.seed);
+  const { image, timings } = await generateImage("paint", "snow", undefined, settings, settings.seed);
+  assert.deepEqual(new Uint8Array(await image.arrayBuffer()), new Uint8Array(3));
+  assert.equal(timingLabel(timings), "17 ms to image");
   await generateImage("paint", "snow", undefined, { ...settings, imageScale: "0.7" });
-  await generateImage("paint", "snow");
+  assert.equal((await generateImage("paint", "snow")).timings, undefined);
   const base = { model: "paint", prompt: "snow", response_format: "b64_json" };
   assert.deepEqual(requests, [
     { ...base, size: settings.size, loras: [{ id: "style", scale: 0 }], seed: settings.seed },
     { ...base, size: settings.size, loras: [{ id: "style", scale: 0.7 }] },
     base,
   ]);
+});
+
+test("dictation keeps recognition measurements separate from the transcript", async (t) => {
+  globalThis.document = { baseURI: "http://localhost/dashboard/" };
+  t.after(() => delete globalThis.document);
+  const timings = { first_transcript_ms: 4, service_ms: 50, service_realtime_factor: 0.05 };
+  t.mock.method(globalThis, "fetch", async (url, { body }) => {
+    assert.equal(url.pathname, "/v1/audio/transcriptions");
+    assert.equal(body.get("model"), "ears");
+    return Response.json({ text: "hello", timings });
+  });
+  const { text, stats } = await transcribe("ears", new Blob(["pcm"]));
+  assert.equal(text, "hello");
+  assert.deepEqual(stats.timings, timings);
+  assert.equal(timingLabel(stats.timings), "0.05 RTF");
 });

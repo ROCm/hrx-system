@@ -105,8 +105,9 @@
       <section id="turn-inspector" hidden><h2>Turn inspector</h2>
         <p id="turn-model"></p>
         <dl id="metrics"></dl>
-        <canvas id="trace" width="500" height="60" aria-label="Stream arrival times"></canvas>
-        <span class="caption">Stream arrivals</span>
+        <details id="server-measurements" hidden><summary>All server measurements</summary><dl id="timing-fields"></dl></details>
+        <div><canvas id="trace" width="500" height="60" aria-label="Stream arrival times"></canvas>
+        <span class="caption">Stream arrivals</span></div>
         <div id="turn-history" hidden>
           <h2>Tokens by turn</h2><div id="turns" aria-label="Inspect a turn"></div>
           <span class="caption legend"><span>Fresh</span><span>Cached</span><span>Output</span></span>

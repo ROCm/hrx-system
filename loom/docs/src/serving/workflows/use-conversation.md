@@ -236,6 +236,20 @@ HTTPS or localhost.
 Each streamed reply shows activity, including prefill progress when the
 server reports it and tool arguments while they arrive. Select a bar under
 **Tokens by turn** to inspect an earlier turn's prompt, cache, output, and
-latency figures. Open **Telemetry** in a second tab for server-wide activity.
-An open background tab retains up to 512 samples per chart and draws them
+latency figures.
+On a completed reply, select its decode rate to open **Turn inspector**. The
+server measures queue time, fresh-prompt throughput, and decode throughput.
+Decode starts after the first observed output group. A single group has no
+decode interval. Speculative runs with reported draft counts show the fraction
+accepted. **Browser elapsed** includes transport and streaming. Servers that
+omit timing measurements show the end-to-end average on the reply.
+
+Image replies and image tool results link to time-to-image. Dictation and
+voice input report the recognition service time and real-time factor (service
+time divided by audio duration). **All server measurements** includes native
+phase timings and batch counts. Conversation exports retain the measurements
+attached to each turn.
+
+Open **Telemetry** in a second tab for server-wide activity. An open
+background tab retains up to 512 samples per chart and draws them
 when you return. [Read the telemetry graphs](observe-model-server.md#watch-the-live-dashboard)

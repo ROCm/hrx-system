@@ -35,6 +35,7 @@ _ASSETS = _ENTRIES + _PAGES + ["events.js"]
 _WIRE = [
     "content.js",
     "events.js",
+    "timings.js",
     "wire.js",
 ]
 
@@ -54,7 +55,10 @@ filegroup(
 
 filegroup(
     name = "wire_sources",
-    srcs = _WIRE + ["mcp-worker.js"],
+    srcs = _WIRE + [
+        "audio.js",
+        "mcp-worker.js",
+    ],
 )
 
 filegroup(

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 import { checked, endpoint, post } from "./wire.js";
+import { requestTimings } from "./timings.js";
 
 export function microphone(signal) {
   if (!navigator.mediaDevices?.getUserMedia || !window.AudioContext) {
@@ -102,15 +103,19 @@ export async function record(finish, signal, onFrames, callAudio) {
 }
 
 export async function transcribe(model, audio, signal) {
+  const start = performance.now();
   const form = new FormData();
   form.set("model", model);
   form.set("file", audio, audio.name || "recording.pcm");
   const response = await checked(
     await fetch(endpoint("/v1/audio/transcriptions"), { method: "POST", body: form, signal }),
   );
-  const { text } = await response.json();
+  const { text, timings } = await response.json();
   if (typeof text !== "string") throw new Error("Missing transcript");
-  return text;
+  const stats = requestTimings(timings) && {
+    model, timings, elapsed: performance.now() - start, arrivals: [], finish: "transcribed",
+  };
+  return { text, stats };
 }
 
 export async function speak(model, input, values, signal, onFrames, callContext) {

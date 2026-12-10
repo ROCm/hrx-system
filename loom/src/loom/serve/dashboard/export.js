@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 import { fileURL, offeredTools } from "./wire.js";
+import { requestTimings } from "./timings.js";
 import { imageBytes, imageTypes, mailEnvelope, mailPart } from "./content.js";
 import { downloadLink } from "./view.js";
 import { emptySession } from "./storage.js";
@@ -103,6 +104,7 @@ function importedStats(stats) {
     "stream timings",
   );
   copyFields(stats, stats, "firstText firstDelta elapsed frames", Number.isFinite);
+  requestTimings(stats.timings);
   if (stats.samples !== undefined) {
     const points = stats.samples;
     requireField(

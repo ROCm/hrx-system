@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 import { chartColors } from "./topbar.js";
-import { byId, element } from "./view.js";
+import { button, byId, element } from "./view.js";
 import { checked, endpoint } from "./wire.js";
+import { timingLabel, timingRows } from "./timings.js";
 
 const rate = (tokens, ms) => (ms > 0 ? (1000 * tokens) / ms : null);
 const seconds = (ms) => (ms / 1000).toFixed(ms < 60000 ? 1 : 0) + " s";
@@ -72,6 +73,16 @@ function drawRates(canvas, samples, latest) {
   if (first >= 0) trace(points.slice(first), 1, chartColors.output);
 }
 
+export function timingButton(stats) {
+  const link = button(timingLabel(stats.timings), () => {
+    metrics(stats);
+    byId("inspector-toggle").ariaExpanded = "true";
+    byId("turn-inspector").scrollIntoView({ block: "nearest" });
+  }, "timing-link");
+  link.title = "Inspect server timings for " + stats.model;
+  return link;
+}
+
 export function meter(stats, tag = "footer") {
   const node = element(tag, undefined, "reply-stats"),
     canvas = element("canvas");
@@ -119,6 +130,11 @@ export function meter(stats, tag = "footer") {
       : live
         ? "Output tok/s"
         : "Average including prefill and waits";
+    if (!live && stats.timings) {
+      speed.removeAttribute("title");
+      // The compact peer meter already lives inside its chat navigation link.
+      speed.replaceChildren(tag === "footer" ? timingButton(stats) : timingLabel(stats.timings));
+    }
     const cached = usage?.prompt_tokens_details?.cached_tokens ?? prompt?.cached_tokens;
     cache.textContent = cached ? cached.toLocaleString() + " cached" : "";
     if (usage)
@@ -275,19 +291,26 @@ export function metrics(stats, liveOutput, promptProgress) {
   byId("turn-model").textContent = stats.model ?? "—";
   const ms = (value) => (value == null ? "—" : Math.round(value) + " ms");
   const usage = stats.usage;
-  const rows = [
-    ["First output delta", ms(stats.firstDelta ?? stats.firstText)],
-    ["Elapsed", ms(stats.elapsed)],
-    ["Prompt tokens", usage?.prompt_tokens ?? promptProgress?.total_tokens],
-    ["Cached prompt", usage?.prompt_tokens_details?.cached_tokens ?? promptProgress?.cached_tokens],
-    ["Output tokens", usage?.completion_tokens ?? liveOutput ?? stats.samples?.at(-1)?.[1]],
-    ["Finish", stats.finish],
-  ];
+  const rows = [["Browser elapsed", ms(stats.elapsed)]];
+  if (usage || promptProgress || stats.arrivals?.length || liveOutput != null || stats.samples)
+    rows.push(
+      ["First stream delta", ms(stats.firstDelta ?? stats.firstText)],
+      ["Prompt tokens", usage?.prompt_tokens ?? promptProgress?.total_tokens],
+      ["Cached prompt", usage?.prompt_tokens_details?.cached_tokens ?? promptProgress?.cached_tokens],
+      ["Output tokens", usage?.completion_tokens ?? liveOutput ?? stats.samples?.at(-1)?.[1]],
+    );
   if (stats.frames != null) rows.push(["Playback frames", stats.frames]);
-  byId("metrics").replaceChildren(
-    ...rows.flatMap(([name, value]) => [element("dt", name), element("dd", value ?? "—")]),
-  );
-  drawArrivals(byId("trace"), stats);
+  if (stats.finish) rows.push(["Finish", stats.finish]);
+  const timings = stats.timings;
+  const table = (id, entries) => byId(id).replaceChildren(...entries.flatMap(
+    ([name, value]) => [element("dt", name), element("dd", value ?? "—")],
+  ));
+  table("metrics", timings ? rows.concat(timingRows(timings)) : rows);
+  byId("server-measurements").hidden = !timings;
+  if (timings) table("timing-fields", Object.entries(timings));
+  const trace = byId("trace");
+  trace.parentElement.hidden = !stats.arrivals?.length;
+  if (!trace.parentElement.hidden) drawArrivals(trace, stats);
 }
 export function drawTurns(entries) {
   const turns = entries.filter((entry) => entry.stats?.usage);

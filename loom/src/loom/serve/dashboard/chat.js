@@ -33,7 +33,7 @@ import { runJavaScript } from "./code.js";
 import { chatHistory } from "./history.js";
 import { conversationDownload, conversationImport } from "./export.js";
 import { callMcp, loadMcp, manageMcp, mcpSettings, offeredMcp, restoreMcp } from "./mcp.js";
-import { drawTurns, metrics, savedReplyStats, watchReplyStats } from "./reply-stats.js";
+import { drawTurns, metrics, savedReplyStats, timingButton, watchReplyStats } from "./reply-stats.js";
 import {
   appendImage,
   byId,
@@ -422,7 +422,7 @@ function drawEntry(entry, pending, position) {
     row.append(element("p", "Output limit reached", "caption"));
   if (entry.failed) row.classList.add("failed");
   drawToolCalls(row, entry, pending);
-  if (entry.stats && (message?.role || entry.role) === "assistant")
+  if (entry.stats && ((message?.role || entry.role) === "assistant" || entry.stats.timings))
     row.append(savedReplyStats(entry.stats));
   return row;
 }
@@ -960,8 +960,12 @@ async function runTool(entry, call, tool, signal, session = thread) {
       summary = argument;
       content = "Received.";
     } else {
-      display.image = await generateImage(display.model, argument, signal, entry.settings);
+      const { image, timings } = await generateImage(display.model, argument, signal, entry.settings);
       signal.throwIfAborted();
+      display.image = image;
+      if (timings) display.stats = {
+        model: display.model, timings, elapsed: performance.now() - start, arrivals: [], finish: "image",
+      };
       display.imagePrompt = argument;
       content = imageReference(session.entries.length + 1);
     }
@@ -1310,6 +1314,7 @@ async function generateText(session, body, signal, values, response, turn) {
       if (stats.arrivals.length === 128) stats.arrivals.shift();
       stats.arrivals.push(elapsed);
       if (chunk.usage) stats.usage = chunk.usage;
+      if (chunk.timings) stats.timings = chunk.timings;
       const choice = chunk.choices[0];
       const delta = choice?.delta;
       if (delta?.content || delta?.reasoning_content || delta?.tool_calls?.length)
@@ -1466,7 +1471,7 @@ async function submitTurn(mode = "send", spoken) {
   if (!modes.has(route)) throw Error("Select a model");
   if (pin && pin.model !== model.id)
     throw Error("Release checkpoint to switch models");
-  const draft = voiceTurn ? spoken : prompt.value,
+  const draft = voiceTurn ? spoken.text : prompt.value,
     input = draft.trim(),
     files = voiceTurn ? [] : attachments;
   if (!continuation && !input && !files.length) return;
@@ -1491,7 +1496,7 @@ async function submitTurn(mode = "send", spoken) {
         ? continuationInput()
         : null
       : voiceTurn
-        ? userEntry(text)
+        ? { ...userEntry(text), stats: spoken.stats }
         : route === chat
           ? composerMessage(text)
           : { role: "user", text };
@@ -1560,7 +1565,9 @@ async function submitTurn(mode = "send", spoken) {
     } else {
       const reply = { role: "assistant", model: model.id, settings: values, stats: turn.stats };
       if (route === images) {
-        reply.image = await generateImage(model.id, text, signal, values, values.seed);
+        const { image, timings } = await generateImage(model.id, text, signal, values, values.seed);
+        reply.image = image;
+        if (timings) turn.stats.timings = timings;
         reply.imagePrompt = text;
         turn.stats.finish = "image";
       } else {
@@ -1672,9 +1679,9 @@ async function voiceChat() {
         const recording = await record(null, signal, () => {}, { stream, context });
         track.enabled = false;
         notice("Transcribing…");
-        const text = await transcribe(values.recognizer, recording, signal);
-        if (!text.trim()) continue;
-        await submitTurn("voice", text);
+        const transcript = await transcribe(values.recognizer, recording, signal);
+        if (!transcript.text.trim()) continue;
+        await submitTurn("voice", transcript);
         const reply = thread.entries.findLast((entry) => entry.message?.role === "assistant");
         if (reply?.message.tool_calls?.length || !reply?.message.content) {
           notice("Voice paused · continue in chat");
@@ -1729,10 +1736,11 @@ async function dictate(file) {
         endRecording = undefined;
         controls();
         notice("Transcribing…");
-        const text = await transcribe(model, audio, signal);
+        const { text, stats } = await transcribe(model, audio, signal);
         insertAtCursor(text);
         prompt.focus();
         notice("Transcribed · " + model);
+        if (stats) byId("notice").append(" · ", timingButton(stats));
       } finally {
         endRecording = undefined;
       }
