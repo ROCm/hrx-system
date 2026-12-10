@@ -153,32 +153,27 @@ static const char* loom_serve_dashboard_policy(iree_string_view_t path) {
          "connect-src 'self'; base-uri 'none'; frame-ancestors 'none'";
 }
 
-typedef struct loom_serve_dashboard_response_t {
-  // Stack header borrowed by the synchronous generated-send writer.
-  iree_string_view_t header;
-  // Immutable encoded representation. A validated GET has an empty body.
-  iree_const_byte_span_t body;
-} loom_serve_dashboard_response_t;
-
-static iree_status_t loom_serve_dashboard_write(void* self,
-                                                iree_byte_span_t storage) {
-  const loom_serve_dashboard_response_t* response = self;
-  memcpy(storage.data, response->header.data, response->header.size);
-  memcpy(storage.data + response->header.size, response->body.data,
-         response->body.data_length);
-  return iree_ok_status();
-}
-
 bool loom_serve_dashboard_try_send(loom_serve_http_server_t* server,
-                                   loom_serve_http_connection_t* connection,
-                                   const loom_serve_http_request_t* request) {
+                                   loom_serve_http_claim_t* claim) {
+  const loom_serve_http_request_t* request =
+      loom_serve_http_claim_request(claim);
   const iree_string_view_t path = request->path;
   if (iree_string_view_equal(path, IREE_SV("/")) ||
       iree_string_view_equal(path, IREE_SV("/dashboard"))) {
-    loom_serve_http_response_send(
-        server, connection,
-        IREE_SV("HTTP/1.1 302 Found\r\nLocation: ./dashboard/\r\n"
-                "Content-Length: 0\r\nConnection: close\r\n\r\n"));
+    const iree_string_pair_t fields[] = {
+        {.key = IREE_SV("Location"), .value = IREE_SV("./dashboard/")},
+    };
+    const loom_serve_http_response_head_t head = {
+        .status = LOOM_SERVE_HTTP_STATUS_FOUND,
+        .fields = {IREE_ARRAYSIZE(fields), fields},
+    };
+    bool delivered = false;
+    iree_status_t status = loom_serve_http_response_send(
+        claim, &head, iree_string_view_empty(), &delivered);
+    if (!iree_status_is_ok(status)) {
+      loom_serve_http_server_record_error(server, status);
+      iree_status_free(status);
+    }
     return true;
   }
   const iree_file_toc_t* file = loom_serve_dashboard_lookup(path);
@@ -186,11 +181,21 @@ bool loom_serve_dashboard_try_send(loom_serve_http_server_t* server,
     return false;
   }
   if (!loom_serve_dashboard_accepts_gzip(request)) {
-    loom_serve_http_response_send(
-        server, connection,
-        IREE_SV("HTTP/1.1 406 Not Acceptable\r\nContent-Length: 0\r\n"
-                "Vary: Accept-Encoding\r\nCache-Control: no-cache\r\n"
-                "Connection: close\r\n\r\n"));
+    const iree_string_pair_t fields[] = {
+        {.key = IREE_SV("Vary"), .value = IREE_SV("Accept-Encoding")},
+        {.key = IREE_SV("Cache-Control"), .value = IREE_SV("no-cache")},
+    };
+    const loom_serve_http_response_head_t head = {
+        .status = LOOM_SERVE_HTTP_STATUS_NOT_ACCEPTABLE,
+        .fields = {IREE_ARRAYSIZE(fields), fields},
+    };
+    bool delivered = false;
+    iree_status_t status = loom_serve_http_response_send(
+        claim, &head, iree_string_view_empty(), &delivered);
+    if (!iree_status_is_ok(status)) {
+      loom_serve_http_server_record_error(server, status);
+      iree_status_free(status);
+    }
     return true;
   }
   const char* content_type = "text/html; charset=utf-8";
@@ -199,51 +204,53 @@ bool loom_serve_dashboard_try_send(loom_serve_http_server_t* server,
   } else if (iree_string_view_ends_with(path, IREE_SV(".js"))) {
     content_type = "text/javascript; charset=utf-8";
   }
-  char header[512];
-  iree_string_builder_t output;
-  iree_string_builder_initialize_with_storage(header, sizeof(header), &output);
   const char* etag =
       loom_serve_dashboard_etags[file - loom_serve_dashboard_files_create()];
   const bool cached =
       loom_serve_dashboard_matches(request, iree_make_cstring_view(etag));
+  char etag_field[96];
+  iree_string_builder_t etag_builder;
+  iree_string_builder_initialize_with_storage(etag_field, sizeof(etag_field),
+                                              &etag_builder);
   iree_status_t status =
-      cached
-          ? iree_string_builder_append_cstring(&output,
-                                               "HTTP/1.1 304 Not Modified\r\n")
-          : iree_string_builder_append_format(
-                &output,
-                "HTTP/1.1 200 OK\r\nContent-Type: %s\r\nContent-Length: %zu\r\n"
-                "Content-Encoding: gzip\r\n",
-                content_type, file->size);
-  if (iree_status_is_ok(status)) {
-    status = iree_string_builder_append_format(
-        &output,
-        "ETag: \"%s\"\r\nVary: Accept-Encoding\r\nCache-Control: no-cache\r\n"
-        "X-Content-Type-Options: nosniff\r\nContent-Security-Policy: %s\r\n"
-        "Connection: close\r\n\r\n",
-        etag, loom_serve_dashboard_policy(path));
-  }
-  if (iree_status_is_ok(status) &&
-      loom_serve_http_connection_can_send(connection)) {
-    const loom_serve_dashboard_response_t response = {
-        iree_string_builder_view(&output),
-        iree_make_const_byte_span(file->data, cached ? 0 : file->size)};
-    status = loom_serve_http_connection_send_generated(
-        connection, (iree_net_send_prefix_t){
-                        response.header.size + response.body.data_length,
-                        loom_serve_dashboard_write, (void*)&response});
-  } else if (iree_status_is_ok(status)) {
-    loom_serve_http_connection_abort(connection);
-    iree_string_builder_deinitialize(&output);
-    return true;
-  }
-  iree_string_builder_deinitialize(&output);
-  if (iree_status_is_ok(status)) {
-    loom_serve_http_connection_finish(connection);
-  } else {
+      iree_string_builder_append_format(&etag_builder, "\"%s\"", etag);
+  if (!iree_status_is_ok(status)) {
+    loom_serve_http_claim_abort(claim);
     loom_serve_http_server_record_error(server, status);
     iree_status_free(status);
-    loom_serve_http_connection_abort(connection);
+    iree_string_builder_deinitialize(&etag_builder);
+    return true;
   }
+  iree_string_pair_t fields[] = {
+      {.key = IREE_SV("ETag"),
+       .value = iree_string_builder_view(&etag_builder)},
+      {.key = IREE_SV("Vary"), .value = IREE_SV("Accept-Encoding")},
+      {.key = IREE_SV("Cache-Control"), .value = IREE_SV("no-cache")},
+      {.key = IREE_SV("X-Content-Type-Options"), .value = IREE_SV("nosniff")},
+      {.key = IREE_SV("Content-Security-Policy"),
+       .value = iree_make_cstring_view(loom_serve_dashboard_policy(path))},
+      {.key = IREE_SV("Content-Encoding"), .value = IREE_SV("gzip")},
+  };
+  const loom_serve_http_response_head_t head = {
+      .status = cached ? LOOM_SERVE_HTTP_STATUS_NOT_MODIFIED
+                       : LOOM_SERVE_HTTP_STATUS_OK,
+      .content_type = cached ? iree_string_view_empty()
+                             : iree_make_cstring_view(content_type),
+      .fields = {cached ? IREE_ARRAYSIZE(fields) - 1 : IREE_ARRAYSIZE(fields),
+                 fields},
+  };
+  iree_async_span_t body_span =
+      iree_async_span_from_ptr((void*)file->data, cached ? 0 : file->size);
+  const loom_serve_http_packet_t body = {
+      .borrowed_data = cached ? iree_async_span_list_empty()
+                              : iree_async_span_list_make(&body_span, 1),
+  };
+  bool delivered = false;
+  status = loom_serve_http_claim_reply(claim, &head, &body, &delivered);
+  if (!iree_status_is_ok(status)) {
+    loom_serve_http_server_record_error(server, status);
+    iree_status_free(status);
+  }
+  iree_string_builder_deinitialize(&etag_builder);
   return true;
 }

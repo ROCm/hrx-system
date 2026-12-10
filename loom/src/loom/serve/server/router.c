@@ -40,10 +40,10 @@ typedef struct loom_serve_router_tokenization_t {
   const iree_tokenizer_t* tokenizer;
   // Selected service whose tokenizer remains borrowed through task release.
   iree_host_size_t service_index;
-  // Claim keeping the request JSON alive while CPU work uses its views.
-  loom_serve_http_connection_t* connection;
-  // Borrowed immutable request, live until the owner sends or aborts.
-  const loom_serve_http_request_t* request;
+  // Owner-only response claim; peer loss may retire it before CPU release.
+  loom_serve_http_claim_t* claim;
+  // Route and request body independent of parser-owned request metadata.
+  loom_serve_http_tokenization_input_t input;
   // Completed HTTP bytes copied by transport before this job is freed.
   iree_string_builder_t output;
   // Allocator owning this job and independent tokenizer scratch.
@@ -60,7 +60,7 @@ typedef struct loom_serve_router_tokenization_t {
 
 typedef struct loom_serve_router_held_request_t {
   // Claim retaining completed request bytes until admission or cancellation.
-  loom_serve_http_connection_t* connection;
+  loom_serve_http_claim_t* claim;
   // Borrowed immutable body and headers protected by the connection claim.
   const loom_serve_http_request_t* request;
   // Stable registration slot, not reusable while this claim remains held.
@@ -70,18 +70,16 @@ typedef struct loom_serve_router_held_request_t {
 } loom_serve_router_held_request_t;
 
 typedef struct loom_serve_router_log_reader_t {
-  // Retained transport claim; NULL marks an available observation slot.
-  loom_serve_http_connection_t* connection;
-  // Selector borrowed from the retained request, never model storage.
-  iree_string_view_t model;
+  // Retained request before the first event is accepted.
+  loom_serve_http_claim_t* claim;
+  // Event stream after the initial response and event are accepted.
+  loom_serve_http_stream_t* stream;
   // Stable registry slot, or router capacity for the server stream.
   iree_host_size_t service_index;
   // Original stream lifetime, compared before borrowing current storage.
   loom_runtime_telemetry_identity_t identity;
   // Next absolute record position; send admission never retains a ring slot.
   uint64_t position;
-  // The initial HTTP headers and telemetry batch have been copied to transport.
-  bool started;
   // Whether the last emitted snapshot had complete counter ownership.
   bool counters_available;
   // Last emitted owner snapshot; unchanged counters do not sustain a send loop.
@@ -129,9 +127,49 @@ typedef struct loom_serve_router_t {
   } logs;
   // Routing response scratch, used only by the exclusive turn owner.
   iree_string_builder_t output;
-  // Accepted utility jobs, each holding one transport claim until CPU release.
+  // Accepted utilities; input and response ownership may retire independently.
   loom_serve_router_tokenization_t* tokenizations;
 } loom_serve_router_t;
+
+static const iree_string_pair_t loom_serve_router_no_store[] = {
+    {.key = IREE_SVL("Cache-Control"), .value = IREE_SVL("no-store")},
+};
+
+static iree_status_t loom_serve_router_reply(loom_serve_http_claim_t* claim,
+                                             loom_serve_http_status_t status,
+                                             iree_string_view_t content_type,
+                                             bool no_store,
+                                             iree_string_view_t body) {
+  const loom_serve_http_response_head_t head = {
+      .status = status,
+      .content_type = content_type,
+      .fields = no_store
+                    ? (iree_string_pair_list_t){IREE_ARRAYSIZE(
+                                                    loom_serve_router_no_store),
+                                                loom_serve_router_no_store}
+                    : iree_string_pair_list_empty(),
+  };
+  bool delivered = false;
+  return loom_serve_http_response_send(claim, &head, body, &delivered);
+}
+
+static iree_status_t loom_serve_router_reply_json(
+    loom_serve_http_claim_t* claim, loom_serve_http_status_t status,
+    bool no_store, iree_string_view_t body) {
+  return loom_serve_router_reply(claim, status, IREE_SV("application/json"),
+                                 no_store, body);
+}
+
+// Diagnoses and consumes a request-local failure without changing shared
+// service state. The claim or session owner has already retired its transport
+// ownership before returning a failure here.
+static void loom_serve_router_consume_request_status(
+    loom_serve_router_t* router, iree_status_t status) {
+  if (!iree_status_is_ok(status)) {
+    loom_serve_http_server_record_error(router->server, status);
+  }
+  iree_status_free(status);
+}
 
 static loom_serve_registered_model_t* loom_serve_router_model_at(
     const loom_serve_router_t* router, iree_host_size_t index) {
@@ -155,25 +193,12 @@ static iree_status_t loom_serve_router_tokenization_run(
     iree_task_process_drain_result_t* result) {
   loom_serve_router_tokenization_t* job = process->user_data;
   IREE_TRACE_ZONE_BEGIN(z0);
-  IREE_TRACE_ZONE_APPEND_TEXT(z0, job->request->path.data,
-                              job->request->path.size);
+  IREE_TRACE_ZONE_APPEND_VALUE_I64(z0, job->input.operation);
   IREE_TRACE_ZONE_APPEND_VALUE_I64(z0, job->service_index);
   result->did_work = true;
   result->completed = true;
-  IREE_RETURN_AND_END_ZONE_IF_ERROR(
-      z0, iree_string_builder_append_cstring(
-              &job->output,
-              "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
-              "Connection: close\r\n\r\n"));
-  if (iree_string_view_equal(job->request->path, IREE_SV("/tokenize"))) {
-    const iree_status_t status = loom_serve_http_tokenize(
-        job->tokenizer, loom_serve_http_request_body_text(job->request),
-        &job->output, job->host_allocator);
-    IREE_RETURN_AND_END_ZONE(z0, status);
-  }
-  const iree_status_t status = loom_serve_http_detokenize(
-      job->tokenizer, loom_serve_http_request_body_text(job->request),
-      &job->output, job->host_allocator);
+  const iree_status_t status = loom_serve_http_tokenization_execute(
+      &job->input, job->tokenizer, &job->output, job->host_allocator);
   IREE_RETURN_AND_END_ZONE(z0, status);
 }
 
@@ -194,30 +219,37 @@ static void loom_serve_router_tokenization_released(
   iree_slim_mutex_unlock(&job->mutex);
 }
 
-static iree_status_t loom_serve_router_tokenization_accept(
+static void loom_serve_router_tokenization_accept(
     loom_serve_router_t* router, iree_host_size_t service_index,
-    loom_serve_http_connection_t* connection,
-    const loom_serve_http_request_t* request) {
+    loom_serve_http_claim_t* claim, const loom_serve_http_request_t* request,
+    loom_serve_http_tokenization_operation_t operation) {
   const iree_tokenizer_t* tokenizer =
       loom_serve_router_model_at(router, service_index)->service.tokenizer;
   if (!tokenizer) {
-    return loom_serve_http_response_reject(
-        router->server, connection, 404, "Not Found",
-        IREE_SV("model has no tokenizer capability"), &router->output);
+    loom_serve_router_consume_request_status(
+        router,
+        loom_serve_http_response_reject(
+            claim, LOOM_SERVE_HTTP_STATUS_NOT_FOUND,
+            IREE_SV("model has no tokenizer capability"), &router->output));
+    return;
   }
   loom_serve_router_tokenization_t* job = NULL;
   iree_status_t status = iree_allocator_malloc_aligned(
       router->host_allocator, sizeof(*job),
       iree_alignof(loom_serve_router_tokenization_t), 0, (void**)&job);
   if (!iree_status_is_ok(status)) {
-    loom_serve_http_connection_abort(connection);
-    return status;
+    loom_serve_http_claim_abort(claim);
+    loom_serve_router_consume_request_status(router, status);
+    return;
   }
+  iree_status_free(status);
+  *job = (loom_serve_router_tokenization_t){0};
   job->host_allocator = router->host_allocator;
   job->tokenizer = tokenizer;
   job->service_index = service_index;
-  job->connection = connection;
-  job->request = request;
+  job->claim = claim;
+  loom_serve_http_tokenization_input_initialize(request, operation,
+                                                &job->input);
   job->observer =
       (loom_runtime_wake_callback_t){loom_serve_router_wake, router};
   iree_slim_mutex_initialize(&job->mutex);
@@ -231,7 +263,6 @@ static iree_status_t loom_serve_router_tokenization_accept(
   router->tokenizations = job;
   ++loom_serve_router_model_at(router, service_index)->tokenizer_count;
   iree_task_executor_schedule_process(router->owner.executor, &job->process);
-  return iree_ok_status();
 }
 
 static void loom_serve_router_tokenizations_collect(loom_serve_router_t* router,
@@ -239,6 +270,11 @@ static void loom_serve_router_tokenizations_collect(loom_serve_router_t* router,
   loom_serve_router_tokenization_t** link = &router->tokenizations;
   while (*link) {
     loom_serve_router_tokenization_t* job = *link;
+    if (job->claim && !loom_serve_http_claim_is_open(job->claim)) {
+      loom_serve_http_claim_abort(job->claim);
+      job->claim = NULL;
+      *out_progress = true;
+    }
     iree_slim_mutex_lock(&job->mutex);
     const bool released = job->released;
     iree_slim_mutex_unlock(&job->mutex);
@@ -262,34 +298,34 @@ static void loom_serve_router_tokenizations_collect(loom_serve_router_t* router,
         message = IREE_SV("tokenization failed");
       }
       iree_status_t response_status = iree_ok_status();
-      if (cancelled) {
-        loom_serve_http_connection_abort(job->connection);
+      if (!job->claim) {
+        response_status = iree_ok_status();
+      } else if (cancelled) {
+        loom_serve_http_claim_abort(job->claim);
       } else {
-        response_status =
-            loom_serve_http_response_reject(router->server, job->connection,
-                                            too_large ? 413
-                                            : invalid ? 400
-                                                      : 500,
-                                            too_large ? "Content Too Large"
-                                            : invalid ? "Bad Request"
-                                                      : "Internal Server Error",
-                                            message, &job->output);
+        response_status = loom_serve_http_response_reject(
+            job->claim,
+            too_large ? LOOM_SERVE_HTTP_STATUS_CONTENT_TOO_LARGE
+            : invalid ? LOOM_SERVE_HTTP_STATUS_BAD_REQUEST
+                      : LOOM_SERVE_HTTP_STATUS_INTERNAL_SERVER_ERROR,
+            message, &job->output);
       }
       // A utility owns only independent CPU state. Its failure cannot poison
       // a model timeline or authorize cancellation of another request.
       loom_serve_http_server_record_error(router->server, status);
       iree_status_free(status);
       status = response_status;
+    } else if (!job->claim) {
+      status = iree_ok_status();
     } else if (cancelled) {
-      loom_serve_http_connection_abort(job->connection);
+      loom_serve_http_claim_abort(job->claim);
     } else {
-      loom_serve_http_response_send(router->server, job->connection,
-                                    iree_string_builder_view(&job->output));
+      status = loom_serve_router_reply_json(
+          job->claim, LOOM_SERVE_HTTP_STATUS_OK, false,
+          iree_string_builder_view(&job->output));
     }
-    router->driver.runtime.status =
-        iree_status_join(router->driver.runtime.status, status);
-    router->driver.runtime.stopping |=
-        !iree_status_is_ok(router->driver.runtime.status);
+    loom_serve_router_consume_request_status(router, status);
+    loom_serve_http_tokenization_input_deinitialize(&job->input);
     iree_string_builder_deinitialize(&job->output);
     iree_slim_mutex_deinitialize(&job->mutex);
     iree_allocator_free_aligned(router->host_allocator, job);
@@ -684,11 +720,11 @@ static iree_status_t loom_serve_router_describe_service(
       iree_string_builder_append_cstring(output, ",\"loom\":{\"kind\":"));
   IREE_RETURN_IF_ERROR(loom_serve_router_quote(
       output, iree_make_cstring_view(loom_service_kind_name(service->kind))));
-  if (service->endpoint) {
+  if (service->http.endpoint) {
     IREE_RETURN_IF_ERROR(
         iree_string_builder_append_cstring(output, ",\"endpoint\":"));
     IREE_RETURN_IF_ERROR(loom_serve_router_quote(
-        output, iree_make_cstring_view(service->endpoint)));
+        output, iree_make_cstring_view(service->http.endpoint)));
   }
   IREE_RETURN_IF_ERROR(iree_string_builder_append_format(
       output, ",\"tokenize\":%s", service->tokenizer ? "true" : "false"));
@@ -800,7 +836,7 @@ static iree_status_t loom_serve_router_describe_server(
 }
 
 static iree_status_t loom_serve_router_logs(
-    loom_serve_router_t* router, loom_serve_http_connection_t* connection,
+    loom_serve_router_t* router, loom_serve_http_claim_t* claim,
     const loom_serve_http_request_t* request) {
   const bool streaming =
       iree_string_view_equal(request->path, IREE_SV("/logz/stream"));
@@ -824,12 +860,12 @@ static iree_status_t loom_serve_router_logs(
       }
     }
     if (!service) {
-      return loom_serve_http_response_model_not_found(
-          router->server, connection, name, &router->output);
+      return loom_serve_http_response_model_not_found(router->server, claim,
+                                                      name, &router->output);
     }
     if (!service->telemetry.stream) {
       return loom_serve_http_response_reject(
-          router->server, connection, 501, "Not Implemented",
+          claim, LOOM_SERVE_HTTP_STATUS_NOT_IMPLEMENTED,
           IREE_SV("model service has no telemetry stream"), &router->output);
     }
     stream = service->telemetry.stream;
@@ -847,7 +883,7 @@ static iree_status_t loom_serve_router_logs(
     if (cursor.size && previous.size &&
         !iree_string_view_equal(cursor, previous)) {
       return loom_serve_http_response_reject(
-          router->server, connection, 400, "Bad Request",
+          claim, LOOM_SERVE_HTTP_STATUS_BAD_REQUEST,
           IREE_SV("conflicting telemetry resume cursors"), &router->output);
     }
     if (previous.size) {
@@ -859,9 +895,10 @@ static iree_status_t loom_serve_router_logs(
   if (!iree_status_is_ok(status)) {
     const bool stale = iree_status_is_failed_precondition(status);
     iree_status_t response_status = loom_serve_http_response_reject(
-        router->server, connection, stale ? 409 : 400,
-        stale ? "Conflict" : "Bad Request", iree_status_message(status),
-        &router->output);
+        claim,
+        stale ? LOOM_SERVE_HTTP_STATUS_CONFLICT
+              : LOOM_SERVE_HTTP_STATUS_BAD_REQUEST,
+        iree_status_message(status), &router->output);
     // The HTTP error owns the copied diagnostic before this status retires.
     iree_status_free(status);
     return response_status;
@@ -872,14 +909,13 @@ static iree_status_t loom_serve_router_logs(
             loom_serve_http_variants_claims(router->variants) ==
         router->logs.capacity) {
       return loom_serve_http_response_reject(
-          router->server, connection, 429, "Too Many Requests",
+          claim, LOOM_SERVE_HTTP_STATUS_TOO_MANY_REQUESTS,
           IREE_SV("observation and holding capacity is full"), &router->output);
     }
     for (iree_host_size_t i = 0; i < router->logs.capacity; ++i) {
-      if (!router->logs.values[i].connection) {
+      if (!router->logs.values[i].claim && !router->logs.values[i].stream) {
         router->logs.values[i] = (loom_serve_router_log_reader_t){
-            .connection = connection,
-            .model = name,
+            .claim = claim,
             .service_index = service_index,
             .identity = loom_runtime_telemetry_stream_identity(stream),
             .position = position};
@@ -890,24 +926,43 @@ static iree_status_t loom_serve_router_logs(
     return iree_ok_status();
   }
   status = loom_serve_http_logs_format(stream, counters, name,
-                                       LOOM_SERVE_HTTP_LOGS_FLAG_HEADERS,
+                                       LOOM_SERVE_HTTP_LOGS_FLAG_NONE,
                                        &position, &router->output);
   if (iree_status_is_ok(status)) {
-    loom_serve_http_response_send(router->server, connection,
-                                  iree_string_builder_view(&router->output));
+    status = loom_serve_router_reply(claim, LOOM_SERVE_HTTP_STATUS_OK,
+                                     IREE_SV("application/x-ndjson"), true,
+                                     iree_string_builder_view(&router->output));
   } else {
-    loom_serve_http_connection_abort(connection);
+    loom_serve_http_claim_abort(claim);
   }
   return status;
 }
 
-// Observation never owns a model or stream across turns. Native removal may
-// reclaim and reuse the recorded registry slot while this peer has no credit.
+static void loom_serve_router_log_abort(
+    loom_serve_router_log_reader_t* reader) {
+  if (reader->claim) {
+    loom_serve_http_claim_abort(reader->claim);
+  }
+  if (reader->stream) {
+    loom_serve_http_stream_abort(reader->stream);
+  }
+  *reader = (loom_serve_router_log_reader_t){0};
+}
+
+// Observation never owns a model or telemetry stream across turns. Native
+// removal may reclaim and reuse the recorded registry slot while the HTTP
+// event stream has no credit.
 static iree_status_t loom_serve_router_logs_advance(loom_serve_router_t* router,
                                                     bool* out_progress) {
   if (!router->logs.count) {
     return iree_ok_status();
   }
+  const loom_serve_http_response_head_t head = {
+      .status = LOOM_SERVE_HTTP_STATUS_OK,
+      .content_type = IREE_SV("text/event-stream"),
+      .fields = {IREE_ARRAYSIZE(loom_serve_router_no_store),
+                 loom_serve_router_no_store},
+  };
   loom_service_telemetry_counters_t total;
   const bool total_available =
       loom_serve_registry_counters(router->driver.registry, &total);
@@ -918,99 +973,128 @@ static iree_status_t loom_serve_router_logs_advance(loom_serve_router_t* router,
        i < router->logs.capacity && iree_status_is_ok(status); ++i) {
     const iree_host_size_t index = (start + i) % router->logs.capacity;
     loom_serve_router_log_reader_t* reader = &router->logs.values[index];
-    if (!reader->connection) {
+    if (!reader->claim && !reader->stream) {
       continue;
     }
-    if (router->driver.runtime.stopping ||
-        loom_serve_http_connection_failed(reader->connection)) {
-      loom_serve_http_connection_abort(reader->connection);
-      reader->connection = NULL;
+    const bool open = reader->claim
+                          ? loom_serve_http_claim_is_open(reader->claim)
+                          : loom_serve_http_stream_is_open(reader->stream);
+    if (router->driver.runtime.stopping || !open) {
+      loom_serve_router_log_abort(reader);
       --router->logs.count;
       *out_progress = true;
       continue;
     }
-    if (!quota || !loom_serve_http_connection_can_send(reader->connection)) {
+    if (!quota) {
       continue;
     }
-    const loom_runtime_telemetry_stream_t* stream =
+    const loom_runtime_telemetry_stream_t* telemetry =
         loom_serve_http_server_diagnostics(router->server);
     const loom_service_telemetry_counters_t* counters =
         total_available ? &total : NULL;
+    iree_string_view_t model = iree_string_view_empty();
     if (reader->service_index < router->driver.runtime.capacity) {
       const loom_serve_service_t* service =
           &loom_serve_router_model_at(router, reader->service_index)->service;
-      stream = service->telemetry.stream;
+      telemetry = service->telemetry.stream;
       counters = service->telemetry.counters;
+      model = service->name;
     }
     const loom_runtime_telemetry_identity_t identity =
-        stream ? loom_runtime_telemetry_stream_identity(stream)
-               : (loom_runtime_telemetry_identity_t){0};
-    const bool ended = identity.created_ns != reader->identity.created_ns ||
+        telemetry ? loom_runtime_telemetry_stream_identity(telemetry)
+                  : (loom_runtime_telemetry_identity_t){0};
+    const bool ended = !telemetry ||
+                       identity.created_ns != reader->identity.created_ns ||
                        identity.ordinal != reader->identity.ordinal;
     const bool counters_changed =
         !ended &&
         (reader->counters_available != (counters != NULL) ||
          (counters && memcmp(&reader->counters, counters, sizeof(*counters))));
-    if (!ended && reader->started && !counters_changed &&
-        reader->position == loom_runtime_telemetry_stream_head(stream)) {
+    if (!ended && reader->stream && !counters_changed &&
+        reader->position == loom_runtime_telemetry_stream_head(telemetry)) {
       continue;
     }
-    // Charge formatting attempts, including a concurrent busy read that emits
-    // no bytes. Other readers retain rotating priority on the next wake.
+
+    // Formatting uses tentative state. A pressured delivery must replay the
+    // same telemetry range and counter snapshot on the next owner turn.
     --quota;
     router->logs.cursor = (index + 1) % router->logs.capacity;
+    uint64_t next_position = reader->position;
     if (ended) {
       iree_string_builder_reset(&router->output);
       status = iree_string_builder_append_format(
           &router->output,
-          "%sevent: stream_end\ndata: {\"identity\":\"%" PRIu64 ":%" PRIu64
+          "event: stream_end\ndata: {\"identity\":\"%" PRIu64 ":%" PRIu64
           "\",\"reason\":\"model_unregistered\"}\n\n",
-          reader->started
-              ? ""
-              : "HTTP/1.1 200 OK\r\n"
-                "Content-Type: text/event-stream\r\nCache-Control: no-store\r\n"
-                "Connection: close\r\n\r\n",
           reader->identity.created_ns, reader->identity.ordinal);
     } else {
-      const uint64_t previous_position = reader->position;
-      status = loom_serve_http_logs_format(
-          stream, counters, reader->model,
-          LOOM_SERVE_HTTP_LOGS_FLAG_SSE |
-              (reader->started ? 0 : LOOM_SERVE_HTTP_LOGS_FLAG_HEADERS),
-          &reader->position, &router->output);
-      if (iree_status_is_ok(status)) {
+      status = loom_serve_http_logs_format(telemetry, counters, model,
+                                           LOOM_SERVE_HTTP_LOGS_FLAG_SSE,
+                                           &next_position, &router->output);
+      if (iree_status_is_ok(status) && reader->stream && !counters_changed &&
+          next_position == reader->position) {
         // Concurrent overwrite can make a read attempt busy without advancing
-        // its cursor. The producer's publication wake retries it, not an empty
-        // send/completion cycle.
-        if (reader->started && !counters_changed &&
-            reader->position == previous_position) {
-          continue;
-        }
-        reader->counters_available = counters != NULL;
-        if (counters) {
-          reader->counters = *counters;
-        }
-        reader->started = true;
+        // its cursor. The producer publication will retry it.
+        continue;
       }
     }
-    if (iree_status_is_ok(status)) {
-      iree_status_t send_status = loom_serve_http_connection_send(
-          reader->connection, iree_string_builder_view(&router->output));
-      if (!iree_status_is_ok(send_status)) {
-        loom_serve_http_server_record_error(router->server, send_status);
-        iree_status_free(send_status);
-        loom_serve_http_connection_abort(reader->connection);
-        reader->connection = NULL;
-      } else if (ended) {
-        loom_serve_http_connection_finish(reader->connection);
-        reader->connection = NULL;
+    if (!iree_status_is_ok(status)) {
+      loom_serve_router_log_abort(reader);
+      --router->logs.count;
+      *out_progress = true;
+      continue;
+    }
+
+    const iree_string_view_t body = iree_string_builder_view(&router->output);
+    const loom_serve_http_packet_t packet =
+        loom_serve_http_packet_from_bytes(body);
+    loom_serve_transport_delivery_t delivery =
+        LOOM_SERVE_TRANSPORT_DELIVERY_BACKPRESSURED;
+    if (reader->claim) {
+      if (!loom_serve_http_claim_can_start_stream(reader->claim, &head,
+                                                  body.size)) {
+        continue;
+      }
+      loom_serve_http_stream_t* stream = NULL;
+      status = loom_serve_http_claim_start_event_stream(
+          reader->claim, &head, &packet, &stream, &delivery);
+      if (iree_status_is_ok(status) &&
+          delivery == LOOM_SERVE_TRANSPORT_DELIVERY_ACCEPTED) {
+        reader->claim = NULL;
+        reader->stream = stream;
       }
     } else {
-      loom_serve_http_connection_abort(reader->connection);
-      reader->connection = NULL;
+      if (!loom_serve_http_stream_can_send(reader->stream, body.size)) {
+        continue;
+      }
+      status = loom_serve_http_stream_send(reader->stream, &packet, &delivery);
     }
-    if (!reader->connection) {
+    if (!iree_status_is_ok(status)) {
+      loom_serve_router_log_abort(reader);
       --router->logs.count;
+      *out_progress = true;
+      continue;
+    }
+    if (delivery == LOOM_SERVE_TRANSPORT_DELIVERY_CLOSED) {
+      loom_serve_router_log_abort(reader);
+      --router->logs.count;
+      *out_progress = true;
+      continue;
+    }
+    if (delivery == LOOM_SERVE_TRANSPORT_DELIVERY_BACKPRESSURED) {
+      continue;
+    }
+
+    if (ended) {
+      loom_serve_http_stream_finish(reader->stream);
+      *reader = (loom_serve_router_log_reader_t){0};
+      --router->logs.count;
+    } else {
+      reader->position = next_position;
+      reader->counters_available = counters != NULL;
+      if (counters) {
+        reader->counters = *counters;
+      }
     }
     *out_progress = true;
   }
@@ -1022,40 +1106,44 @@ static bool loom_serve_router_is_tokenization(iree_string_view_t path) {
          iree_string_view_equal(path, IREE_SV("/detokenize"));
 }
 
-static iree_status_t loom_serve_router_admit(
-    loom_serve_router_t* router, iree_host_size_t service_index,
-    loom_serve_http_connection_t* connection,
-    const loom_serve_http_request_t* request) {
-  if (iree_string_view_equal(request->method, IREE_SV("POST")) &&
-      loom_serve_router_is_tokenization(request->path)) {
-    return loom_serve_router_tokenization_accept(router, service_index,
-                                                 connection, request);
+static void loom_serve_router_admit(loom_serve_router_t* router,
+                                    iree_host_size_t service_index,
+                                    loom_serve_http_claim_t* claim,
+                                    const loom_serve_http_request_t* request) {
+  if (iree_string_view_equal(request->method, IREE_SV("POST"))) {
+    if (iree_string_view_equal(request->path, IREE_SV("/tokenize"))) {
+      loom_serve_router_tokenization_accept(
+          router, service_index, claim, request,
+          LOOM_SERVE_HTTP_TOKENIZATION_ENCODE);
+      return;
+    }
+    if (iree_string_view_equal(request->path, IREE_SV("/detokenize"))) {
+      loom_serve_router_tokenization_accept(
+          router, service_index, claim, request,
+          LOOM_SERVE_HTTP_TOKENIZATION_DECODE);
+      return;
+    }
   }
   const loom_serve_service_t* service =
       &loom_serve_router_model_at(router, service_index)->service;
-  iree_status_t status =
-      service->accept(service->runtime.self, connection, request, 0);
-  return iree_status_is_ok(status)
-             ? status
-             : loom_serve_registry_fail(router->driver.registry, service_index,
-                                        status);
+  service->http.accept(service->http.self, claim, 0);
 }
 
 static iree_status_t loom_serve_router_reject_unavailable_model(
-    loom_serve_router_t* router, loom_serve_http_connection_t* connection,
+    loom_serve_router_t* router, loom_serve_http_claim_t* claim,
     const loom_serve_registered_model_t* model) {
   if (model->removal) {
     return loom_serve_http_response_reject(
-        router->server, connection, 410, "Gone",
+        claim, LOOM_SERVE_HTTP_STATUS_GONE,
         IREE_SV("model is being unregistered"), &router->output);
   }
   iree_string_view_t message = iree_status_message(model->status);
   if (iree_string_view_is_empty(message)) {
     message = IREE_SV("model is unavailable; inspect /v1/status");
   }
-  return loom_serve_http_response_reject(router->server, connection, 503,
-                                         "Service Unavailable", message,
-                                         &router->output);
+  return loom_serve_http_response_reject(
+      claim, LOOM_SERVE_HTTP_STATUS_SERVICE_UNAVAILABLE, message,
+      &router->output);
 }
 
 static void loom_serve_router_held_collect(loom_serve_router_t* router,
@@ -1067,24 +1155,17 @@ static void loom_serve_router_held_collect(loom_serve_router_t* router,
     loom_serve_registered_model_t* state =
         loom_serve_router_model_at(router, entry.service_index);
     if (router->driver.runtime.stopping ||
-        loom_serve_http_connection_failed(entry.connection)) {
-      loom_serve_http_connection_abort(entry.connection);
+        !loom_serve_http_claim_is_open(entry.claim)) {
+      loom_serve_http_claim_abort(entry.claim);
     } else if (state->removal || !iree_status_is_ok(state->status)) {
-      router->driver.runtime.status =
-          iree_status_join(router->driver.runtime.status,
-                           loom_serve_router_reject_unavailable_model(
-                               router, entry.connection, state));
-      router->driver.runtime.stopping |=
-          !iree_status_is_ok(router->driver.runtime.status);
+      loom_serve_router_consume_request_status(
+          router, loom_serve_router_reject_unavailable_model(
+                      router, entry.claim, state));
     } else if (!state->closed &&
                state->phase == LOOM_SERVE_REGISTRATION_READY &&
                admitted < router->request_capacity) {
-      router->driver.runtime.status = iree_status_join(
-          router->driver.runtime.status,
-          loom_serve_router_admit(router, entry.service_index, entry.connection,
-                                  entry.request));
-      router->driver.runtime.stopping |=
-          !iree_status_is_ok(router->driver.runtime.status);
+      loom_serve_router_admit(router, entry.service_index, entry.claim,
+                              entry.request);
       ++admitted;
     } else {
       router->held.values[remaining++] = entry;
@@ -1099,28 +1180,23 @@ static void loom_serve_router_held_collect(loom_serve_router_t* router,
 
 static iree_status_t loom_serve_router_send_model(
     loom_serve_router_t* router, const loom_serve_registered_model_t* model,
-    loom_serve_http_connection_t* connection, int code, bool include_status) {
+    loom_serve_http_claim_t* claim, loom_serve_http_status_t response_status,
+    bool include_status) {
   iree_string_builder_t* output = &router->output;
   iree_string_builder_reset(output);
-  iree_status_t status = iree_string_builder_append_format(
-      output,
-      "HTTP/1.1 %d %s\r\nContent-Type: application/json\r\n"
-      "Connection: close\r\n\r\n",
-      code, code == 202 ? "Accepted" : "OK");
+  iree_status_t status =
+      loom_serve_router_describe_service(model, include_status, output);
   if (iree_status_is_ok(status)) {
-    status = loom_serve_router_describe_service(model, include_status, output);
-  }
-  if (iree_status_is_ok(status)) {
-    loom_serve_http_response_send(router->server, connection,
-                                  iree_string_builder_view(output));
+    status = loom_serve_router_reply_json(claim, response_status, false,
+                                          iree_string_builder_view(output));
   } else {
-    loom_serve_http_connection_abort(connection);
+    loom_serve_http_claim_abort(claim);
   }
   return status;
 }
 
 static iree_status_t loom_serve_router_register(
-    loom_serve_router_t* router, loom_serve_http_connection_t* connection,
+    loom_serve_router_t* router, loom_serve_http_claim_t* claim,
     const loom_serve_http_request_t* request) {
   loom_serve_model_configuration_t configuration = {0};
   iree_string_view_t json;
@@ -1140,16 +1216,17 @@ static iree_status_t loom_serve_router_register(
   }
   loom_serve_model_configuration_deinitialize(&configuration);
   if (!iree_status_is_ok(status)) {
-    return loom_serve_http_response_error(router->server, connection, status,
+    return loom_serve_http_response_error(router->server, claim, status,
                                           &router->output);
   }
   return loom_serve_router_send_model(router,
                                       loom_serve_router_model_at(router, index),
-                                      connection, 202, /*include_status=*/true);
+                                      claim, LOOM_SERVE_HTTP_STATUS_ACCEPTED,
+                                      /*include_status=*/true);
 }
 
 static iree_status_t loom_serve_router_trim(
-    loom_serve_router_t* router, loom_serve_http_connection_t* connection,
+    loom_serve_router_t* router, loom_serve_http_claim_t* claim,
     const loom_serve_http_request_t* request, bool programs) {
   iree_host_size_t resource_index = 0;
   uint64_t target_bytes = 0;
@@ -1163,36 +1240,35 @@ static iree_status_t loom_serve_router_trim(
                                             router->host_allocator,
                                             &resource_index, &target_bytes);
   if (!iree_status_is_ok(status)) {
-    return loom_serve_http_response_error(router->server, connection, status,
-                                          &router->output);
+    loom_serve_router_consume_request_status(
+        router, loom_serve_http_response_error(router->server, claim, status,
+                                               &router->output));
+    return iree_ok_status();
   }
   iree_string_builder_reset(&router->output);
-  status = iree_string_builder_append_cstring(
-      &router->output,
-      "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
-      "Cache-Control: no-store\r\nConnection: close\r\n\r\n");
+  loom_output_stream_t output;
+  loom_output_stream_for_builder(&router->output, &output);
+  status = programs
+               ? loom_serve_resources_trim_programs(&router->resources,
+                                                    resource_index, &output)
+               : loom_serve_resources_trim(&router->resources, resource_index,
+                                           target_bytes, &output);
   if (iree_status_is_ok(status)) {
-    loom_output_stream_t output;
-    loom_output_stream_for_builder(&router->output, &output);
-    status = programs
-                 ? loom_serve_resources_trim_programs(&router->resources,
-                                                      resource_index, &output)
-                 : loom_serve_resources_trim(&router->resources, resource_index,
-                                             target_bytes, &output);
+    iree_status_free(status);
+    loom_serve_router_consume_request_status(
+        router, loom_serve_router_reply_json(
+                    claim, LOOM_SERVE_HTTP_STATUS_OK, true,
+                    iree_string_builder_view(&router->output)));
+    return iree_ok_status();
   }
-  if (iree_status_is_ok(status)) {
-    loom_serve_http_response_send(router->server, connection,
-                                  iree_string_builder_view(&router->output));
-  } else {
-    // A partial physical release is terminal for shared backing, not just this
-    // request. Propagate to ordinary owner draining before admitting more work.
-    loom_serve_http_connection_abort(connection);
-  }
+  // A partial physical release is terminal for shared backing, not just this
+  // request. Propagate to ordinary owner draining before admitting more work.
+  loom_serve_http_claim_abort(claim);
   return status;
 }
 
 static iree_status_t loom_serve_router_inspect(
-    loom_serve_router_t* router, loom_serve_http_connection_t* connection,
+    loom_serve_router_t* router, loom_serve_http_claim_t* claim,
     const loom_serve_http_request_t* request,
     loom_serve_http_inspection_kind_t kind) {
   iree_string_view_t name;
@@ -1200,7 +1276,7 @@ static iree_status_t loom_serve_router_inspect(
                                              &name) ||
       !name.size || loom_serve_http_request_body_length(request)) {
     return loom_serve_http_response_reject(
-        router->server, connection, 400, "Bad Request",
+        claim, LOOM_SERVE_HTTP_STATUS_BAD_REQUEST,
         IREE_SV("inspection requires X-Loom-Model and no body"),
         &router->output);
   }
@@ -1210,7 +1286,7 @@ static iree_status_t loom_serve_router_inspect(
                                             &offset_value) &&
       !loom_serve_http_inspection_offset(offset_value, &offset)) {
     return loom_serve_http_response_reject(
-        router->server, connection, 400, "Bad Request",
+        claim, LOOM_SERVE_HTTP_STATUS_BAD_REQUEST,
         IREE_SV("X-Loom-Offset must be an unsigned decimal index"),
         &router->output);
   }
@@ -1224,12 +1300,12 @@ static iree_status_t loom_serve_router_inspect(
     }
   }
   if (!model) {
-    return loom_serve_http_response_model_not_found(router->server, connection,
-                                                    name, &router->output);
+    return loom_serve_http_response_model_not_found(router->server, claim, name,
+                                                    &router->output);
   }
   if (model->phase != LOOM_SERVE_REGISTRATION_READY) {
     return loom_serve_http_response_reject(
-        router->server, connection, 409, "Conflict",
+        claim, LOOM_SERVE_HTTP_STATUS_CONFLICT,
         IREE_SV("model has no live service; inspect /v1/status"),
         &router->output);
   }
@@ -1237,7 +1313,7 @@ static iree_status_t loom_serve_router_inspect(
   if (kind == LOOM_SERVE_HTTP_INSPECT_REQUESTS ? !inspection->request_at
                                                : !inspection->session_at) {
     return loom_serve_http_response_reject(
-        router->server, connection, 501, "Not Implemented",
+        claim, LOOM_SERVE_HTTP_STATUS_NOT_IMPLEMENTED,
         IREE_SV("model service does not expose this inventory"),
         &router->output);
   }
@@ -1245,10 +1321,7 @@ static iree_status_t loom_serve_router_inspect(
   iree_string_builder_reset(output);
   const iree_time_t now = iree_time_now();
   iree_status_t status = iree_string_builder_append_cstring(
-      output,
-      "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
-      "Cache-Control: no-store\r\nConnection: close\r\n\r\n"
-      "{\"object\":\"list\",\"model\":");
+      output, "{\"object\":\"list\",\"model\":");
   if (iree_status_is_ok(status)) {
     status = loom_serve_router_quote(output, name);
   }
@@ -1280,10 +1353,11 @@ static iree_status_t loom_serve_router_inspect(
     status = iree_string_builder_append_cstring(output, "}");
   }
   if (iree_status_is_ok(status)) {
-    loom_serve_http_response_send(router->server, connection,
-                                  iree_string_builder_view(output));
+    status =
+        loom_serve_router_reply_json(claim, LOOM_SERVE_HTTP_STATUS_OK, true,
+                                     iree_string_builder_view(output));
   } else {
-    loom_serve_http_connection_abort(connection);
+    loom_serve_http_claim_abort(claim);
   }
   return status;
 }
@@ -1337,13 +1411,13 @@ static iree_status_t loom_serve_router_decode_model_id(
 }
 
 static iree_status_t loom_serve_router_retrieve_model(
-    loom_serve_router_t* router, loom_serve_http_connection_t* connection,
+    loom_serve_router_t* router, loom_serve_http_claim_t* claim,
     iree_string_view_t encoded_name) {
   iree_string_view_t name;
   iree_status_t status =
       loom_serve_router_decode_model_id(encoded_name, &router->output, &name);
   if (!iree_status_is_ok(status)) {
-    return loom_serve_http_response_error(router->server, connection, status,
+    return loom_serve_http_response_error(router->server, claim, status,
                                           &router->output);
   }
   for (iree_host_size_t i = 0; i < router->driver.runtime.capacity; ++i) {
@@ -1351,16 +1425,17 @@ static iree_status_t loom_serve_router_retrieve_model(
         loom_serve_router_model_at(router, i);
     if (iree_string_view_equal(model->service.name, name) &&
         loom_serve_router_model_is_published(model)) {
-      return loom_serve_router_send_model(router, model, connection, 200,
+      return loom_serve_router_send_model(router, model, claim,
+                                          LOOM_SERVE_HTTP_STATUS_OK,
                                           /*include_status=*/false);
     }
   }
-  return loom_serve_http_response_model_not_found(router->server, connection,
-                                                  name, &router->output);
+  return loom_serve_http_response_model_not_found(router->server, claim, name,
+                                                  &router->output);
 }
 
 static iree_status_t loom_serve_router_inference_readiness(
-    loom_serve_router_t* router, loom_serve_http_connection_t* connection,
+    loom_serve_router_t* router, loom_serve_http_claim_t* claim,
     bool identify_model) {
   // A second eligible model rules out naming a single deployment.
   const iree_host_size_t limit = identify_model ? 2 : 1;
@@ -1371,7 +1446,7 @@ static iree_status_t loom_serve_router_inference_readiness(
     const loom_serve_registered_model_t* model =
         loom_serve_router_model_at(router, i);
     if (!loom_serve_router_model_is_published(model) || model->closed ||
-        !model->service.endpoint) {
+        !model->service.http.endpoint) {
       continue;
     }
     name = model->service.name;
@@ -1380,16 +1455,13 @@ static iree_status_t loom_serve_router_inference_readiness(
   iree_string_builder_t* output = &router->output;
   if (!count) {
     return loom_serve_http_response_reject(
-        router->server, connection, 503, "Service Unavailable",
+        claim, LOOM_SERVE_HTTP_STATUS_SERVICE_UNAVAILABLE,
         IREE_SV("No model is ready for HTTP inference. See /v1/status."),
         output);
   }
   iree_string_builder_reset(output);
   iree_status_t status = iree_string_builder_append_format(
-      output,
-      "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
-      "Connection: close\r\n\r\n{\"status\":\"%s\"",
-      identify_model ? "ready" : "ok");
+      output, "{\"status\":\"%s\"", identify_model ? "ready" : "ok");
   if (iree_status_is_ok(status) && identify_model && count == 1) {
     status = iree_string_builder_append_cstring(output, ",\"model\":");
     if (iree_status_is_ok(status)) {
@@ -1400,22 +1472,23 @@ static iree_status_t loom_serve_router_inference_readiness(
     status = iree_string_builder_append_cstring(output, "}");
   }
   if (iree_status_is_ok(status)) {
-    loom_serve_http_response_send(router->server, connection,
-                                  iree_string_builder_view(output));
+    status =
+        loom_serve_router_reply_json(claim, LOOM_SERVE_HTTP_STATUS_OK, false,
+                                     iree_string_builder_view(output));
   } else {
-    loom_serve_http_connection_abort(connection);
+    loom_serve_http_claim_abort(claim);
   }
   return status;
 }
 
-static iree_status_t loom_serve_router_accept(
-    loom_serve_router_t* router, loom_serve_http_connection_t* connection,
-    const loom_serve_http_request_t* request) {
+static iree_status_t loom_serve_router_route(loom_serve_router_t* router,
+                                             loom_serve_http_claim_t* claim) {
   iree_string_builder_t* output = &router->output;
+  const loom_serve_http_request_t* request =
+      loom_serve_http_claim_request(claim);
   const iree_string_view_t path = request->path;
   const bool get = iree_string_view_equal(request->method, IREE_SV("GET"));
-  if (get &&
-      loom_serve_dashboard_try_send(router->server, connection, request)) {
+  if (get && loom_serve_dashboard_try_send(router->server, claim)) {
     return iree_ok_status();
   }
   if (get && iree_string_view_equal(path, IREE_SV("/v1/observe"))) {
@@ -1424,7 +1497,7 @@ static iree_status_t loom_serve_router_accept(
             loom_serve_http_variants_claims(router->variants) >=
         router->logs.capacity) {
       return loom_serve_http_response_reject(
-          router->server, connection, 429, "Too Many Requests",
+          claim, LOOM_SERVE_HTTP_STATUS_TOO_MANY_REQUESTS,
           IREE_SV("observation and holding capacity is full"), output);
     }
     if (!router->live) {
@@ -1433,11 +1506,11 @@ static iree_status_t loom_serve_router_accept(
           (loom_runtime_wake_callback_t){loom_serve_router_wake, router},
           router->host_allocator, &router->live);
       if (!iree_status_is_ok(status)) {
-        return loom_serve_http_response_error(router->server, connection,
-                                              status, output);
+        return loom_serve_http_response_error(router->server, claim, status,
+                                              output);
       }
     }
-    loom_serve_http_live_accept(router->live, connection, request);
+    loom_serve_http_live_accept(router->live, claim);
     return iree_ok_status();
   }
   if (loom_serve_http_variants_handles(request)) {
@@ -1446,39 +1519,38 @@ static iree_status_t loom_serve_router_accept(
             loom_serve_http_live_count(router->live) +
             loom_serve_http_variants_claims(router->variants) <
         router->logs.capacity;
-    return loom_serve_http_variants_accept(router->variants, connection,
-                                           request, allow_wait, output);
+    return loom_serve_http_variants_accept(router->variants, claim, allow_wait,
+                                           output);
   }
   if (get && iree_string_view_equal(path, IREE_SV("/v1/requests"))) {
-    return loom_serve_router_inspect(router, connection, request,
+    return loom_serve_router_inspect(router, claim, request,
                                      LOOM_SERVE_HTTP_INSPECT_REQUESTS);
   }
   if (get && iree_string_view_equal(path, IREE_SV("/v1/sessions"))) {
-    return loom_serve_router_inspect(router, connection, request,
+    return loom_serve_router_inspect(router, claim, request,
                                      LOOM_SERVE_HTTP_INSPECT_SESSIONS);
   }
   if (get && (iree_string_view_equal(path, IREE_SV("/logz")) ||
               iree_string_view_equal(path, IREE_SV("/logz/stream")))) {
-    return loom_serve_router_logs(router, connection, request);
+    return loom_serve_router_logs(router, claim, request);
   }
   if (get && iree_string_view_equal(path, IREE_SV("/metrics"))) {
     iree_status_t status =
         loom_serve_http_metrics_format(router->driver.registry, output);
     if (iree_status_is_ok(status)) {
-      loom_serve_http_response_send(router->server, connection,
-                                    iree_string_builder_view(output));
+      status = loom_serve_router_reply(
+          claim, LOOM_SERVE_HTTP_STATUS_OK,
+          IREE_SV("text/plain; version=0.0.4; charset=utf-8"), false,
+          iree_string_builder_view(output));
     } else {
-      loom_serve_http_connection_abort(connection);
+      loom_serve_http_claim_abort(claim);
     }
     return status;
   }
   if (get && (iree_string_view_equal(path, IREE_SV("/healthz")) ||
               iree_string_view_equal(path, IREE_SV("/readyz")))) {
-    loom_serve_http_response_send(
-        router->server, connection,
-        IREE_SV("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
-                "Connection: close\r\n\r\n{\"status\":\"ready\"}"));
-    return iree_ok_status();
+    return loom_serve_router_reply_json(claim, LOOM_SERVE_HTTP_STATUS_OK, false,
+                                        IREE_SV("{\"status\":\"ready\"}"));
   }
   const bool include_status =
       iree_string_view_equal(path, IREE_SV("/v1/status"));
@@ -1489,22 +1561,19 @@ static iree_status_t loom_serve_router_accept(
     const bool ready =
         iree_string_view_equal(unversioned_path, IREE_SV("/ready"));
     if (ready || iree_string_view_equal(unversioned_path, IREE_SV("/health"))) {
-      return loom_serve_router_inference_readiness(router, connection, ready);
+      return loom_serve_router_inference_readiness(router, claim, ready);
     }
     list_models = iree_string_view_equal(unversioned_path, IREE_SV("/models"));
     if (iree_string_view_consume_prefix(&unversioned_path,
                                         IREE_SV("/models/")) &&
         unversioned_path.size) {
-      return loom_serve_router_retrieve_model(router, connection,
-                                              unversioned_path);
+      return loom_serve_router_retrieve_model(router, claim, unversioned_path);
     }
   }
   if (get && (include_status || list_models)) {
     iree_string_builder_reset(output);
     iree_status_t status = iree_string_builder_append_cstring(
-        output,
-        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
-        "Connection: close\r\n\r\n{\"object\":\"list\",\"data\":[");
+        output, "{\"object\":\"list\",\"data\":[");
     bool first = true;
     for (iree_host_size_t i = 0;
          i < router->driver.runtime.capacity && iree_status_is_ok(status);
@@ -1537,10 +1606,11 @@ static iree_status_t loom_serve_router_accept(
       status = iree_string_builder_append_cstring(output, "}");
     }
     if (iree_status_is_ok(status)) {
-      loom_serve_http_response_send(router->server, connection,
-                                    iree_string_builder_view(output));
+      status =
+          loom_serve_router_reply_json(claim, LOOM_SERVE_HTTP_STATUS_OK, false,
+                                       iree_string_builder_view(output));
     } else {
-      loom_serve_http_connection_abort(connection);
+      loom_serve_http_claim_abort(claim);
     }
     return status;
   }
@@ -1562,17 +1632,17 @@ static iree_status_t loom_serve_router_accept(
       (checkpoint && !post &&
        !iree_string_view_equal(request->method, IREE_SV("DELETE")))) {
     return loom_serve_http_response_reject(
-        router->server, connection, 404, "Not Found",
+        claim, LOOM_SERVE_HTTP_STATUS_NOT_FOUND,
         IREE_SV("unknown service endpoint"), output);
   }
   if (post && iree_string_view_equal(path, IREE_SV("/v1/models/register"))) {
-    return loom_serve_router_register(router, connection, request);
+    return loom_serve_router_register(router, claim, request);
   }
   if (post && iree_string_view_equal(path, IREE_SV("/v1/pools/trim"))) {
-    return loom_serve_router_trim(router, connection, request, false);
+    return loom_serve_router_trim(router, claim, request, false);
   }
   if (post && iree_string_view_equal(path, IREE_SV("/v1/devices/trim"))) {
-    return loom_serve_router_trim(router, connection, request, true);
+    return loom_serve_router_trim(router, claim, request, true);
   }
   iree_string_view_t name;
   bool has_name;
@@ -1583,7 +1653,7 @@ static iree_status_t loom_serve_router_accept(
         request, IREE_SV("X-Loom-Model"), &name);
     if (!has_name && loom_serve_registry_count(router->driver.registry) != 1) {
       return loom_serve_http_response_reject(
-          router->server, connection, 400, "Bad Request",
+          claim, LOOM_SERVE_HTTP_STATUS_BAD_REQUEST,
           IREE_SV("checkpoint operations require X-Loom-Model"), output);
     }
   } else {
@@ -1611,7 +1681,7 @@ static iree_status_t loom_serve_router_accept(
       }
     }
     if (!iree_status_is_ok(status)) {
-      return loom_serve_http_response_error(router->server, connection, status,
+      return loom_serve_http_response_error(router->server, claim, status,
                                             output);
     }
   }
@@ -1625,20 +1695,22 @@ static iree_status_t loom_serve_router_accept(
       if (unregister) {
         iree_status_t status = loom_serve_registry_remove(state, removal);
         if (!iree_status_is_ok(status)) {
-          return loom_serve_http_response_error(router->server, connection,
-                                                status, &router->output);
+          return loom_serve_http_response_error(router->server, claim, status,
+                                                &router->output);
         }
-        return loom_serve_router_send_model(router, state, connection, 202,
+        return loom_serve_router_send_model(router, state, claim,
+                                            LOOM_SERVE_HTTP_STATUS_ACCEPTED,
                                             /*include_status=*/true);
       }
       if (pin || unpin) {
         iree_status_t status =
             loom_serve_registry_set_pinned(state, component, pin);
         if (!iree_status_is_ok(status)) {
-          return loom_serve_http_response_error(router->server, connection,
-                                                status, &router->output);
+          return loom_serve_http_response_error(router->server, claim, status,
+                                                &router->output);
         }
-        return loom_serve_router_send_model(router, state, connection, 200,
+        return loom_serve_router_send_model(router, state, claim,
+                                            LOOM_SERVE_HTTP_STATUS_OK,
                                             /*include_status=*/true);
       }
       if (deactivate || activate) {
@@ -1646,37 +1718,38 @@ static iree_status_t loom_serve_router_accept(
             activate ? loom_serve_registry_activate(state, component)
                      : loom_serve_registry_deactivate(state, component);
         if (!iree_status_is_ok(status)) {
-          return loom_serve_http_response_error(router->server, connection,
-                                                status, &router->output);
+          return loom_serve_http_response_error(router->server, claim, status,
+                                                &router->output);
         }
-        return loom_serve_router_send_model(router, state, connection, 202,
+        return loom_serve_router_send_model(router, state, claim,
+                                            LOOM_SERVE_HTTP_STATUS_ACCEPTED,
                                             /*include_status=*/true);
       }
       if (drain || undrain) {
         if (undrain &&
             state->parameter_operation != LOOM_SERVE_PARAMETER_OPERATION_NONE) {
           return loom_serve_http_response_reject(
-              router->server, connection, 409, "Conflict",
+              claim, LOOM_SERVE_HTTP_STATUS_CONFLICT,
               IREE_SV("parameter operation is still pending"), output);
         }
         if (state->removal || (undrain && !iree_status_is_ok(state->status))) {
           return loom_serve_http_response_reject(
-              router->server, connection, 409, "Conflict",
+              claim, LOOM_SERVE_HTTP_STATUS_CONFLICT,
               IREE_SV("removing or failed registrations cannot be reopened"),
               output);
         }
         state->closed = drain;
-        return loom_serve_router_send_model(router, state, connection, 200,
+        return loom_serve_router_send_model(router, state, claim,
+                                            LOOM_SERVE_HTTP_STATUS_OK,
                                             /*include_status=*/true);
       }
       if (state->removal || !iree_status_is_ok(state->status)) {
-        return loom_serve_router_reject_unavailable_model(router, connection,
-                                                          state);
+        return loom_serve_router_reject_unavailable_model(router, claim, state);
       }
-      if (!state->service.endpoint &&
+      if (!state->service.http.endpoint &&
           !loom_serve_router_is_tokenization(path)) {
         return loom_serve_http_response_reject(
-            router->server, connection, 404, "Not Found",
+            claim, LOOM_SERVE_HTTP_STATUS_NOT_FOUND,
             IREE_SV("model has no HTTP inference endpoint"), output);
       }
       const bool voice_removal =
@@ -1690,10 +1763,11 @@ static iree_status_t loom_serve_router_accept(
         // owning modality validates and retires its retained references.
         if (state->phase != LOOM_SERVE_REGISTRATION_READY) {
           return loom_serve_http_response_reject(
-              router->server, connection, 404, "Not Found",
+              claim, LOOM_SERVE_HTTP_STATUS_NOT_FOUND,
               IREE_SV("unprepared model has no retained state"), output);
         }
-        return loom_serve_router_admit(router, i, connection, request);
+        loom_serve_router_admit(router, i, claim, request);
+        return iree_ok_status();
       }
       if (state->closed || state->held_count ||
           state->phase != LOOM_SERVE_REGISTRATION_READY) {
@@ -1703,27 +1777,52 @@ static iree_status_t loom_serve_router_accept(
                     loom_serve_http_variants_claims(router->variants) ==
                 router->logs.capacity) {
           return loom_serve_http_response_reject(
-              router->server, connection, 429, "Too Many Requests",
+              claim, LOOM_SERVE_HTTP_STATUS_TOO_MANY_REQUESTS,
               IREE_SV("model admission holding capacity is full"), output);
         }
         const bool demands_parameters =
             post &&
             (iree_string_view_equal(
-                 path, iree_make_cstring_view(state->service.endpoint)) ||
+                 path, iree_make_cstring_view(state->service.http.endpoint)) ||
              (state->service.kind == LOOM_SERVICE_KIND_SPEECH &&
               iree_string_view_equal(path, IREE_SV("/v1/audio/voices"))));
         router->held.values[router->held.count++] =
-            (loom_serve_router_held_request_t){connection, request, i,
-                                               demands_parameters};
+            (loom_serve_router_held_request_t){
+                .claim = claim,
+                .request = request,
+                .service_index = i,
+                .demands_parameters = demands_parameters,
+            };
         ++state->held_count;
         state->parameter_demand_count += demands_parameters;
         return iree_ok_status();
       }
-      return loom_serve_router_admit(router, i, connection, request);
+      loom_serve_router_admit(router, i, claim, request);
+      return iree_ok_status();
     }
   }
-  return loom_serve_http_response_model_not_found(router->server, connection,
-                                                  name, output);
+  return loom_serve_http_response_model_not_found(router->server, claim, name,
+                                                  output);
+}
+
+// Request routing owns every response construction and delivery failure. Only
+// a shared backing mutation from the two trim routes may escape to terminate
+// the serving owner.
+static iree_status_t loom_serve_router_accept(loom_serve_router_t* router,
+                                              loom_serve_http_claim_t* claim) {
+  const loom_serve_http_request_t* request =
+      loom_serve_http_claim_request(claim);
+  const bool post = iree_string_view_equal(request->method, IREE_SV("POST"));
+  const bool shared_trim =
+      post &&
+      (iree_string_view_equal(request->path, IREE_SV("/v1/pools/trim")) ||
+       iree_string_view_equal(request->path, IREE_SV("/v1/devices/trim")));
+  iree_status_t status = loom_serve_router_route(router, claim);
+  if (shared_trim) {
+    return status;
+  }
+  loom_serve_router_consume_request_status(router, status);
+  return iree_ok_status();
 }
 
 static iree_status_t loom_serve_router_observe_model(void* self,
@@ -1733,9 +1832,11 @@ static iree_status_t loom_serve_router_observe_model(void* self,
   loom_serve_router_t* router = self;
   router->driver.runtime.stopping |=
       loom_serve_http_server_is_stopping(router->server);
-  return loom_serve_http_variants_advance(
+  iree_status_t status = loom_serve_http_variants_advance(
       router->variants, index, stopping || router->driver.runtime.stopping,
       &router->output, out_progress);
+  loom_serve_router_consume_request_status(router, status);
+  return iree_ok_status();
 }
 
 static void loom_serve_router_advance(
@@ -1755,14 +1856,12 @@ static void loom_serve_router_advance(
   loom_serve_router_held_collect(router, out_progress);
   for (iree_host_size_t i = 0;
        i < router->request_capacity && !router->driver.runtime.stopping; ++i) {
-    const loom_serve_http_request_t* request = NULL;
-    loom_serve_http_connection_t* connection =
-        loom_serve_http_server_take_request(router->server, &request);
-    if (!connection) {
+    loom_serve_http_claim_t* claim =
+        loom_serve_http_server_take_request(router->server);
+    if (!claim) {
       break;
     }
-    router->driver.runtime.status =
-        loom_serve_router_accept(router, connection, request);
+    router->driver.runtime.status = loom_serve_router_accept(router, claim);
     router->driver.runtime.stopping =
         !iree_status_is_ok(router->driver.runtime.status) ||
         loom_serve_http_server_is_stopping(router->server);
@@ -1778,11 +1877,8 @@ static void loom_serve_router_advance(
       },
       &service_progress);
   *out_progress |= service_progress;
-  router->driver.runtime.status =
-      iree_status_join(router->driver.runtime.status,
-                       loom_serve_router_logs_advance(router, out_progress));
-  router->driver.runtime.stopping |=
-      !iree_status_is_ok(router->driver.runtime.status);
+  loom_serve_router_consume_request_status(
+      router, loom_serve_router_logs_advance(router, out_progress));
   bool maintenance_progress = false;
   router->driver.runtime.status =
       iree_status_join(router->driver.runtime.status,

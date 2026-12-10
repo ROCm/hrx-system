@@ -80,13 +80,6 @@ iree_status_t loom_serve_http_logs_format(
   const bool sse = iree_any_bit_set(flags, LOOM_SERVE_HTTP_LOGS_FLAG_SSE);
   const char* prefix = sse ? "data: " : "";
   iree_string_builder_reset(output);
-  if (iree_any_bit_set(flags, LOOM_SERVE_HTTP_LOGS_FLAG_HEADERS)) {
-    IREE_RETURN_IF_ERROR(iree_string_builder_append_format(
-        output,
-        "HTTP/1.1 200 OK\r\nContent-Type: %s\r\n"
-        "Cache-Control: no-store\r\nConnection: close\r\n\r\n",
-        sse ? "text/event-stream" : "application/x-ndjson"));
-  }
   if (sse) {
     IREE_RETURN_IF_ERROR(
         iree_string_builder_append_cstring(output, "event: telemetry\n"));
@@ -167,6 +160,6 @@ iree_status_t loom_serve_http_logs(
   uint64_t position = 0;
   IREE_RETURN_IF_ERROR(loom_serve_http_logs_resume(stream, cursor, &position));
   return loom_serve_http_logs_format(stream, counters, model,
-                                     LOOM_SERVE_HTTP_LOGS_FLAG_HEADERS,
-                                     &position, output);
+                                     LOOM_SERVE_HTTP_LOGS_FLAG_NONE, &position,
+                                     output);
 }

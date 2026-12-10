@@ -13,30 +13,30 @@
 extern "C" {
 #endif
 
-// Copies a complete management response into transport and relinquishes the
-// claim. Peer/send failures are recorded and abort only this connection. No
-// response or model storage remains borrowed by network completion.
-void loom_serve_http_response_send(loom_serve_http_server_t* server,
-                                   loom_serve_http_connection_t* connection,
-                                   iree_string_view_t response);
+// Copies a complete response body into transport and consumes the claim. Peer
+// closure is request-local; local framing failure propagates after consumption.
+iree_status_t loom_serve_http_response_send(
+    loom_serve_http_claim_t* claim, const loom_serve_http_response_head_t* head,
+    iree_string_view_t body, bool* out_delivered);
 
 // Formats a JSON routing error in scratch and relinquishes the claim. Only
 // response allocation failure propagates to the serving owner.
-iree_status_t loom_serve_http_response_reject(
-    loom_serve_http_server_t* server, loom_serve_http_connection_t* connection,
-    int code, const char* reason, iree_string_view_t message,
-    iree_string_builder_t* scratch);
+iree_status_t loom_serve_http_response_reject(loom_serve_http_claim_t* claim,
+                                              loom_serve_http_status_t status,
+                                              iree_string_view_t message,
+                                              iree_string_builder_t* scratch);
 
 // Consumes an owned request failure, records it and sends the corresponding
 // HTTP error. The operation failure does not terminate shared serving.
-iree_status_t loom_serve_http_response_error(
-    loom_serve_http_server_t* server, loom_serve_http_connection_t* connection,
-    iree_status_t status, iree_string_builder_t* scratch);
+iree_status_t loom_serve_http_response_error(loom_serve_http_server_t* server,
+                                             loom_serve_http_claim_t* claim,
+                                             iree_status_t status,
+                                             iree_string_builder_t* scratch);
 
 // Sends a 404 with model_not_found when a named model cannot be found.
 // The name may borrow scratch. Other missing resources have their own errors.
 iree_status_t loom_serve_http_response_model_not_found(
-    loom_serve_http_server_t* server, loom_serve_http_connection_t* connection,
+    loom_serve_http_server_t* server, loom_serve_http_claim_t* claim,
     iree_string_view_t name, iree_string_builder_t* scratch);
 
 #ifdef __cplusplus

@@ -4,7 +4,7 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-#include "loom/serve/service/recognition/transcription.h"
+#include "loom/serve/service/recognition/http.h"
 
 #include <cstring>
 #include <string>
@@ -15,7 +15,7 @@
 
 namespace {
 
-class TranscriptionTest : public ::testing::Test {
+class TranscriptionHttpTest : public ::testing::Test {
  protected:
   void SetUp() override {
     loom_serve_recognition_document_initialize(4096, iree_allocator_system(),
@@ -52,8 +52,8 @@ class TranscriptionTest : public ::testing::Test {
   iree_status_t Parse(const std::vector<loom_serve_http_part_t>& fields) {
     loom_serve_transcription_deinitialize(&request_);
     return loom_serve_transcription_parse({fields.size(), fields.data()},
-                                          IREE_SV("recognition"), {16000, 1},
-                                          iree_allocator_system(), &request_);
+                                          &options_, &request_,
+                                          &response_format_);
   }
   iree_status_t Apply(uint64_t segment, uint64_t begin,
                       iree_string_view_t text) {
@@ -74,8 +74,14 @@ class TranscriptionTest : public ::testing::Test {
     return std::string(view.data, view.size);
   }
 
-  // Parsed views borrow each test's input parts.
+  // Owned semantic input produced by the HTTP parser.
   loom_serve_transcription_t request_ = {};
+  // Stable selected model, source format, and ownership policy.
+  loom_serve_transcription_options_t options_ = {
+      IREE_SV("recognition"), {16000, 1}, iree_allocator_system()};
+  // HTTP success profile selected independently of semantic input.
+  loom_serve_transcription_response_format_t response_format_ =
+      LOOM_SERVE_TRANSCRIPTION_RESPONSE_FORMAT_JSON;
   // Immutable part payload owners used by each test case.
   std::vector<iree_byte_sequence_t*> sequences_;
   // Latest source-checked hypotheses to format.
@@ -84,7 +90,7 @@ class TranscriptionTest : public ::testing::Test {
   iree_string_builder_t output_ = {};
 };
 
-TEST_F(TranscriptionTest, BorrowsAudioAndSourceOptionsIndependentOfPartOrder) {
+TEST_F(TranscriptionHttpTest, OwnsAudioAndSourceOptionsIndependentOfPartOrder) {
   const char audio[] = {'\0', '\xff', '\x7f', '\0'};
   auto file = Field(IREE_SV("file"), {audio, sizeof(audio)});
   file.filename = IREE_SV("../../untrusted.wav");
@@ -99,7 +105,7 @@ TEST_F(TranscriptionTest, BorrowsAudioAndSourceOptionsIndependentOfPartOrder) {
   EXPECT_EQ(request_.audio.data.data_length, sizeof(audio));
   EXPECT_EQ(request_.audio.sample_rate, 16000u);
   EXPECT_EQ(request_.normalized_frame_count, 2u);
-  EXPECT_TRUE(request_.text_response);
+  EXPECT_EQ(response_format_, LOOM_SERVE_TRANSCRIPTION_RESPONSE_FORMAT_TEXT);
   EXPECT_EQ(request_.request.outputs, LOOM_SERVE_RECOGNITION_OUTPUT_TRANSCRIPT);
   EXPECT_FLOAT_EQ(request_.request.temperature, 0.75f);
   EXPECT_TRUE(iree_string_view_equal(request_.request.language, IREE_SV("en")));
@@ -108,14 +114,14 @@ TEST_F(TranscriptionTest, BorrowsAudioAndSourceOptionsIndependentOfPartOrder) {
 
   IREE_ASSERT_OK(
       Parse({Field(IREE_SV("model"), IREE_SV("recognition")), file}));
-  EXPECT_FALSE(request_.text_response);
+  EXPECT_EQ(response_format_, LOOM_SERVE_TRANSCRIPTION_RESPONSE_FORMAT_JSON);
   EXPECT_EQ(request_.request.outputs, LOOM_SERVE_RECOGNITION_OUTPUT_TRANSCRIPT);
   EXPECT_FLOAT_EQ(request_.request.temperature, 0.0f);
   EXPECT_EQ(request_.request.language.size, 0u);
   EXPECT_EQ(request_.request.prompt.size, 0u);
 }
 
-TEST_F(TranscriptionTest,
+TEST_F(TranscriptionHttpTest,
        RawPcmRequiresExplicitRateMatchingChannelsAndWholeFrames) {
   const char audio[] = {'\0', '\x20', '\0', '\xe0'};
   auto file = Field(IREE_SV("file"), {audio, sizeof(audio)});
@@ -157,18 +163,19 @@ TEST_F(TranscriptionTest,
   file.content_type = IREE_SV("audio/pcm;rate=16000;channels=2");
   loom_serve_http_part_t parts[] = {file, model};
   loom_serve_transcription_deinitialize(&request_);
-  IREE_ASSERT_OK(loom_serve_transcription_parse(
-      {2, parts}, IREE_SV("recognition"), {16000, 2}, iree_allocator_system(),
-      &request_));
+  auto stereo_options = options_;
+  stereo_options.format.channels = 2;
+  IREE_ASSERT_OK(loom_serve_transcription_parse({2, parts}, &stereo_options,
+                                                &request_, &response_format_));
   loom_serve_transcription_deinitialize(&request_);
   parts[0].contents = Sequence({audio, 2});
-  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
-                        loom_serve_transcription_parse(
-                            {2, parts}, IREE_SV("recognition"), {16000, 2},
-                            iree_allocator_system(), &request_));
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_INVALID_ARGUMENT,
+      loom_serve_transcription_parse({2, parts}, &stereo_options, &request_,
+                                     &response_format_));
 }
 
-TEST_F(TranscriptionTest, FloatingPcmRetainsExplicitEncodingAndDuration) {
+TEST_F(TranscriptionHttpTest, FloatingPcmRetainsExplicitEncodingAndDuration) {
   const char bytes[16] = {0};
   auto file = Field(IREE_SV("file"), {bytes, sizeof(bytes)});
   file.content_type = IREE_SV("audio/pcm;rate=24000;channels=1;format=f32le");
@@ -179,7 +186,7 @@ TEST_F(TranscriptionTest, FloatingPcmRetainsExplicitEncodingAndDuration) {
   EXPECT_EQ(request_.normalized_frame_count, 3u);
 }
 
-TEST_F(TranscriptionTest, RawPcmRetainsExactNormalizedDuration) {
+TEST_F(TranscriptionHttpTest, RawPcmRetainsExactNormalizedDuration) {
   const auto model = Field(IREE_SV("model"), IREE_SV("recognition"));
   for (uint32_t rate : {8000u, 16000u, 16001u, 22050u, 24000u, 44100u, 48000u,
                         96000u, 192000u, UINT32_MAX}) {
@@ -199,7 +206,8 @@ TEST_F(TranscriptionTest, RawPcmRetainsExactNormalizedDuration) {
   }
 }
 
-TEST_F(TranscriptionTest, EncodedAudioDefersFormatSelectionToContainerBytes) {
+TEST_F(TranscriptionHttpTest,
+       EncodedAudioDefersFormatSelectionToContainerBytes) {
   auto file = Field(IREE_SV("file"), IREE_SV("opaque container bytes"));
   file.filename = IREE_SV("../../not-a-format.pcm");
   const auto model = Field(IREE_SV("model"), IREE_SV("recognition"));
@@ -220,7 +228,8 @@ TEST_F(TranscriptionTest, EncodedAudioDefersFormatSelectionToContainerBytes) {
   }
 }
 
-TEST_F(TranscriptionTest, RejectsAmbiguousOrUnsupportedOptionsBeforeModelWork) {
+TEST_F(TranscriptionHttpTest,
+       RejectsAmbiguousOrUnsupportedOptionsBeforeModelWork) {
   auto file = Field(IREE_SV("file"), IREE_SV("pcm16le!"));
   file.content_type = IREE_SV("audio/pcm;rate=16000;channels=1");
   const std::vector<loom_serve_http_part_t> required = {
@@ -259,28 +268,32 @@ TEST_F(TranscriptionTest, RejectsAmbiguousOrUnsupportedOptionsBeforeModelWork) {
   IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT, Parse(parts));
 }
 
-TEST_F(TranscriptionTest, ChronologyAndEscapingPreserveCommittedText) {
+TEST_F(TranscriptionHttpTest, ChronologyAndEscapingPreserveCommittedText) {
   IREE_ASSERT_OK(Apply(3, 400, IREE_SV("last\nline")));
   IREE_ASSERT_OK(Apply(7, 200, IREE_SV("same time")));
   IREE_ASSERT_OK(Apply(5, 200, IREE_SV("\"quoted\"\\text")));
   IREE_ASSERT_OK(Apply(8, 0, IREE_SV("Hello, 世界")));
   IREE_ASSERT_OK(Apply(9, 100, IREE_SV("")));
   IREE_ASSERT_OK(loom_serve_recognition_document_complete(&document_));
-  IREE_ASSERT_OK(loom_serve_transcription_format(&document_, false, &output_));
+  IREE_ASSERT_OK(loom_serve_transcription_format(
+      &document_, LOOM_SERVE_TRANSCRIPTION_RESPONSE_FORMAT_JSON, &output_));
   EXPECT_EQ(Output(),
             "{\"text\":\"Hello, 世界\\n\\\"quoted\\\"\\\\text\\nsame "
             "time\\nlast\\nline\"}");
   iree_string_builder_reset(&output_);
-  IREE_ASSERT_OK(loom_serve_transcription_format(&document_, true, &output_));
+  IREE_ASSERT_OK(loom_serve_transcription_format(
+      &document_, LOOM_SERVE_TRANSCRIPTION_RESPONSE_FORMAT_TEXT, &output_));
   EXPECT_EQ(Output(), "Hello, 世界\n\"quoted\"\\text\nsame time\nlast\nline");
 }
 
-TEST_F(TranscriptionTest, EmptyCompletedDocumentHasAnEmptyTranscript) {
+TEST_F(TranscriptionHttpTest, EmptyCompletedDocumentHasAnEmptyTranscript) {
   IREE_ASSERT_OK(loom_serve_recognition_document_complete(&document_));
-  IREE_ASSERT_OK(loom_serve_transcription_format(&document_, false, &output_));
+  IREE_ASSERT_OK(loom_serve_transcription_format(
+      &document_, LOOM_SERVE_TRANSCRIPTION_RESPONSE_FORMAT_JSON, &output_));
   EXPECT_EQ(Output(), R"({"text":""})");
   iree_string_builder_reset(&output_);
-  IREE_ASSERT_OK(loom_serve_transcription_format(&document_, true, &output_));
+  IREE_ASSERT_OK(loom_serve_transcription_format(
+      &document_, LOOM_SERVE_TRANSCRIPTION_RESPONSE_FORMAT_TEXT, &output_));
   EXPECT_EQ(Output(), "");
 }
 
