@@ -155,6 +155,8 @@ struct loom_serve_recognition_stream_service_t {
     iree_task_process_t process;
     // Immutable selector while the CPU task is live.
     loom_serve_recognition_phase_t phase;
+    // Owned preparation rejection, published only after final task release.
+    iree_status_t rejection;
   } cpu;
   // Offers and selected members are separate to retain every candidate's cut.
   struct {
@@ -191,7 +193,8 @@ static iree_status_t loom_serve_recognition_cpu_run(
   if (service->cpu.phase == RECOGNITION_PHASE_PREPARING) {
     loom_serve_recognition_stream_t* row = service->admission;
     return service->generator.prepare(service->generator.self, row->index,
-                                      &row->request, &row->invocation);
+                                      &row->request, &row->invocation,
+                                      &service->cpu.rejection);
   }
   iree_status_t status = iree_ok_status();
   if (service->cpu.phase == RECOGNITION_PHASE_OFFERING) {
@@ -274,6 +277,7 @@ static void loom_serve_recognition_schedule_cpu(
   service->phase = phase;
   service->phase_start = iree_time_now();
   service->cpu.phase = phase;
+  service->cpu.rejection = iree_ok_status();
   iree_task_process_initialize(loom_serve_recognition_cpu_run, 0, 1,
                                &service->cpu.process);
   service->cpu.process.user_data = service;
@@ -550,9 +554,12 @@ static iree_status_t loom_serve_recognition_collect(
   iree_status_t status = service->events.device_status;
   service->events.device_status = iree_ok_status();
   iree_status_t cpu_status = iree_ok_status();
+  iree_status_t cpu_rejection = iree_ok_status();
   if (iree_any_bit_set(ready, RECOGNITION_EVENT_CPU)) {
     cpu_status = service->events.cpu_status;
     service->events.cpu_status = iree_ok_status();
+    cpu_rejection = service->cpu.rejection;
+    service->cpu.rejection = iree_ok_status();
   }
   iree_slim_mutex_unlock(&service->events.mutex);
   if (!ready) {
@@ -568,16 +575,16 @@ static iree_status_t loom_serve_recognition_collect(
   if (phase == RECOGNITION_PHASE_PREPARING) {
     service->admission->statistics.prepare_ns += phase_ns;
   }
-  if (phase == RECOGNITION_PHASE_PREPARING &&
-      iree_status_is_invalid_argument(cpu_status) &&
-      iree_status_is_ok(status)) {
+  if (phase == RECOGNITION_PHASE_PREPARING && iree_status_is_ok(cpu_status) &&
+      !iree_status_is_ok(cpu_rejection) && iree_status_is_ok(status)) {
     loom_serve_recognition_stream_t* row = service->admission;
-    row->status = cpu_status;
+    row->status = cpu_rejection;
     row->outcome = LOOM_SERVICE_TELEMETRY_REJECTED;
     row->phase = RECOGNITION_ROW_COMPLETE;
     service->admission = NULL;
     return iree_ok_status();
   }
+  iree_status_free(cpu_rejection);
   status = iree_status_join(status, cpu_status);
   if (!iree_status_is_ok(status)) {
     service->retiring = NULL;

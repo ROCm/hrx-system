@@ -107,9 +107,9 @@ TEST_F(TextCheckpointControlTest, CompletionHasIndependentResultStorage) {
       .position = 23,
       .host_bytes = 96,
   };
-  IREE_EXPECT_OK(consumer_.end(
-      consumer_.self, loom_serve_text_checkpoint_control_request(control_),
-      &result, iree_ok_status(), &telemetry_, &receipt_, &scratch_));
+  consumer_.end(consumer_.self,
+                loom_serve_text_checkpoint_control_request(control_), &result,
+                iree_ok_status(), &telemetry_, &receipt_, &scratch_);
   consumer_ = {};
   result = {};
   EXPECT_TRUE(loom_serve_text_checkpoint_control_is_complete(control_));
@@ -138,9 +138,9 @@ TEST_F(TextCheckpointControlTest, CloseRetainsExecutionReceiptUntilAbort) {
 TEST_F(TextCheckpointControlTest, RejectionOwnsStatusBeyondDelivery) {
   auto failure =
       iree_make_status(IREE_STATUS_NOT_FOUND, "session is not retained");
-  IREE_EXPECT_OK(consumer_.end(
-      consumer_.self, loom_serve_text_checkpoint_control_request(control_),
-      nullptr, failure, &telemetry_, &receipt_, &scratch_));
+  consumer_.end(consumer_.self,
+                loom_serve_text_checkpoint_control_request(control_), nullptr,
+                failure, &telemetry_, &receipt_, &scratch_);
   consumer_ = {};
   iree_status_free(failure);
   EXPECT_TRUE(loom_serve_text_checkpoint_control_is_complete(control_));

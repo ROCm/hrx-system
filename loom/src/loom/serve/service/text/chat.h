@@ -49,12 +49,16 @@ typedef struct loom_serve_text_chat_policy_t {
     // Per-image compressed-byte and encoded-geometry bounds.
     loom_serve_media_image_limits_t limits;
   } images;
-  // Initial prompt fragment and opaque rendering state.
+  // True when chat_begin returns a third buffer for this request. The same
+  // read-only buffer is the final argument to each chat_message and chat_end.
+  bool has_render_context;
+  // Initial fragment, opaque scalar state, and optional request context.
   iree_vm_function_t chat_begin;
   // chat_message(raw, role, text, parts, frames, reasoning, calls, state,
-  // ordinal, fields, part_count) returns (fragment, next_state, plan, count).
-  // The first seven arguments and fragment/plan are buffers; the others are
-  // i64. fields reports reasoning, calls, and tool ID in bits 0, 1, and 2.
+  // ordinal, fields, part_count[, context]) returns (fragment, next_state,
+  // plan, count). The first seven arguments, context, fragment, and plan are
+  // buffers. The other values are i64. Bits 0, 1, and 2 of fields indicate
+  // reasoning, calls, and tool ID.
   // parts, frames, and plan use the ordered records defined in media.h.
   iree_vm_function_t chat_message;
   // Final prompt fragment, conversation validation and initial output state.

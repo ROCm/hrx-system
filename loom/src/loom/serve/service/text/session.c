@@ -223,18 +223,36 @@ iree_status_t loom_serve_text_session_begin(loom_serve_text_session_t* session,
   iree_string_builder_reset(&session->response);
   loom_serve_text_chat_completion_deinitialize(&session->completion);
   if (session->mode == LOOM_SERVE_TEXT_MODE_ENCODE) {
-    return session->request.consumer.vtable->begin_sequence(
+    iree_status_t status = session->request.consumer.vtable->begin_sequence(
         session->request.consumer.self,
         iree_make_cstring_view(session->lifetime.name),
         session->request.retained_count);
+    if (!iree_status_is_ok(status)) {
+      loom_serve_text_session_fail_delivery(session, status);
+    }
+    return iree_ok_status();
   }
   IREE_RETURN_IF_ERROR(iree_tokenizer_decode_state_initialize(
       tokenizer, IREE_TOKENIZER_DECODE_FLAG_SKIP_SPECIAL_TOKENS,
       session->decoder_storage, &session->decoder));
   const loom_serve_text_chat_response_t response =
       loom_serve_text_response_metadata(session, model_name);
-  return session->request.consumer.vtable->begin(session->request.consumer.self,
-                                                 &response);
+  iree_status_t status = session->request.consumer.vtable->begin(
+      session->request.consumer.self, &response);
+  if (!iree_status_is_ok(status)) {
+    loom_serve_text_session_fail_delivery(session, status);
+  }
+  return iree_ok_status();
+}
+
+void loom_serve_text_session_fail_delivery(loom_serve_text_session_t* session,
+                                           iree_status_t status) {
+  loom_service_telemetry_diagnostic_capture(
+      status, &session->request.publication.diagnostic);
+  iree_status_free(status);
+  session->request.publication.pending = false;
+  session->request.finish_reason = "error";
+  session->request.phase = LOOM_SERVE_TEXT_REQUEST_FINISHING;
 }
 
 static iree_status_t loom_serve_text_emit_output(
@@ -389,7 +407,7 @@ static iree_status_t loom_serve_text_session_decode_tokens(
   return status;
 }
 
-iree_status_t loom_serve_text_session_append_tokens(
+void loom_serve_text_session_append_tokens(
     loom_serve_text_session_t* session, iree_string_view_t model_name,
     iree_host_size_t count, const int32_t* tokens,
     iree_string_builder_t* scratch, loom_serve_text_tool_calls_t* tool_calls,
@@ -412,5 +430,7 @@ iree_status_t loom_serve_text_session_append_tokens(
     session->request.finish_reason = "error";
     session->request.phase = LOOM_SERVE_TEXT_REQUEST_FINISHING;
   }
-  return status;
+  if (!iree_status_is_ok(status)) {
+    loom_serve_text_session_fail_delivery(session, status);
+  }
 }

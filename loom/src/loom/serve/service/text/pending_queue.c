@@ -144,8 +144,10 @@ iree_status_t loom_serve_text_pending_queue_prepare(
     loom_serve_text_pending_queue_t* queue, iree_string_view_t name,
     iree_host_size_t default_max_tokens, iree_host_size_t row_count,
     loom_serve_text_session_t* const* sessions,
-    const loom_serve_text_pool_usage_t* geometry) {
+    const loom_serve_text_pool_usage_t* geometry,
+    iree_status_t* out_rejection) {
   IREE_TRACE_ZONE_BEGIN(z0);
+  *out_rejection = iree_ok_status();
   IREE_TRACE_ZONE_APPEND_TEXT(z0, name.data, name.size);
   IREE_TRACE_ZONE_APPEND_VALUE_I64(
       z0,
@@ -173,6 +175,15 @@ iree_status_t loom_serve_text_pending_queue_prepare(
         queue->host_allocator);
   }
   pending->prepare_duration += iree_time_now() - start;
+  if (iree_status_is_invalid_argument(status) ||
+      iree_status_is_out_of_range(status) ||
+      iree_status_is_unimplemented(status) ||
+      iree_status_is_resource_exhausted(status) ||
+      iree_status_is_not_found(status) ||
+      iree_status_is_failed_precondition(status)) {
+    *out_rejection = status;
+    status = iree_ok_status();
+  }
   IREE_RETURN_AND_END_ZONE(z0, status);
 }
 

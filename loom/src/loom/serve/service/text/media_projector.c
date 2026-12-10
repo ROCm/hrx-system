@@ -501,8 +501,14 @@ static iree_status_t loom_serve_text_media_projector_prepare(void* user_data) {
     job->packet = projector->packets[i];
     job->status = projector->statuses[i];
     if (iree_status_is_ok(status) && iree_status_is_ok(job->status)) {
-      job->status = loom_service_finite_model_prepare_request(
-          projector->model, job->packet, &job->prepared);
+      iree_status_t rejection = iree_ok_status();
+      status = loom_service_finite_model_prepare_request(
+          projector->model, job->packet, &job->prepared, &rejection);
+      if (iree_status_is_ok(status)) {
+        job->status = rejection;
+      } else {
+        iree_status_free(rejection);
+      }
     }
   }
   return status;
@@ -825,15 +831,23 @@ iree_status_t loom_serve_text_media_projector_advance(
       live |= projector->cohort[i]->request != NULL;
     }
     const bool cancel = stopping || !live;
-    bool complete = false;
-    status = loom_service_finite_model_advance_batch(projector->model, cancel,
-                                                     &complete);
+    loom_service_specialization_result_t result;
+    const loom_service_specialization_flags_t specialization_flags =
+        cancel ? LOOM_SERVICE_SPECIALIZATION_FLAG_CANCEL
+               : LOOM_SERVICE_SPECIALIZATION_FLAG_NONE;
+    status = loom_service_finite_model_advance_batch(
+        projector->model, specialization_flags, &result);
     if (!iree_status_is_ok(status)) {
       loom_service_finite_model_release_batch(projector->model);
+      projector->phase = MEDIA_FAILED;
+      *out_progress = true;
+    } else if (!iree_status_is_ok(result.rejection)) {
+      loom_service_finite_model_release_batch(projector->model);
       status = loom_serve_text_media_projector_reject(
-          projector->cohort_count, projector->cohort, status);
+          projector->cohort_count, projector->cohort, result.rejection);
       loom_serve_text_media_projector_complete(projector);
-    } else if (complete) {
+      *out_progress = true;
+    } else if (result.complete) {
       if (cancel) {
         loom_service_finite_model_release_batch(projector->model);
         loom_serve_text_media_projector_complete(projector);

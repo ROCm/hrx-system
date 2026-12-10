@@ -19,7 +19,8 @@ extern "C" {
 // expose newly propagated constants and facts before the next nested template
 // predicate is evaluated. Final selection diagnoses unresolved reachable
 // applications and expands selected providers, then runs |cleanup_body| if
-// anything changed. Consumers do not need a separate source inlining tail.
+// anything changed. Expansion continues if that cleanup makes another call
+// eligible for inlining, including across distinct target contexts.
 iree_status_t loom_template_expansion_pipeline_build(
     loom_builder_t* builder, loom_pass_ir_body_build_fn_t cleanup_body,
     void* cleanup_user_data);

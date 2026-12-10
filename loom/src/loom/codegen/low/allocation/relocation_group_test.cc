@@ -92,6 +92,7 @@ TEST(LowAllocationRelocationGroupTest, RetainsCoalescedTransportClosure) {
       .relations = relations,
       .relation_count = IREE_ARRAYSIZE(relations),
   };
+  placement.storage.flags = LOOM_LOW_PLACEMENT_STORAGE_FLAG_OPTIONAL_ALIASES;
   loom_low_allocation_relocation_groups_t groups = {};
   IREE_ASSERT_OK(loom_low_allocation_relocation_groups_initialize(
       &descriptors, &placement, &map, &arena, &groups));
@@ -102,6 +103,12 @@ TEST(LowAllocationRelocationGroupTest, RetainsCoalescedTransportClosure) {
   for (uint32_t i = 7; i < 10; ++i) {
     EXPECT_EQ(groups.representatives[indices[i]], indices[i]);
     EXPECT_EQ(groups.next_members[indices[i]], indices[i]);
+  }
+  // Only the scalar slice occupies its immediate source unit. The two-unit
+  // slice, tied result, copy, and other members remain distinct handoffs.
+  for (uint32_t i = 0; i < IREE_ARRAYSIZE(assignments); ++i) {
+    EXPECT_EQ(iree_bitmap_test(groups.coalesced_scalar_slices, indices[i]),
+              i == 2);
   }
   bool visited[10] = {};
   uint32_t member = indices[2];
