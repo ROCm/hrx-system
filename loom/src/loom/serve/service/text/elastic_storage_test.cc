@@ -762,6 +762,93 @@ TEST_F(ReclaimingTextServiceTest, DeferredDenseDecodePreservesRowUntilRetry) {
   IREE_ASSERT_OK(loom_serve_text_row_reset(row));
 }
 
+TEST_F(ReclaimingTextServiceTest, DeferredPackedEpochSleepsUntilCapacityWake) {
+  ASSERT_NO_FATAL_FAILURE(ResetWorkspaceBacking());
+  ControlledHistory history;
+  auto* memory_pool = loom_runtime_pool_memory(storage_owner_);
+  auto options = ServiceOptions();
+  options.schedule_mode = LOOM_SERVICE_TEXT_SCHEDULE_PACKED;
+  loom_serve_text_service_t* value = nullptr;
+  IREE_ASSERT_OK(loom_serve_text_service_allocate(model_, &options, nullptr,
+                                                  host_allocator_, &value));
+  const auto destroy = [](loom_serve_text_service_t* service) {
+    loom_serve_text_service_free(service, IREE_STATUS_OK);
+  };
+  const std::unique_ptr<loom_serve_text_service_t, decltype(destroy)> service(
+      value, destroy);
+  const auto owner = loom_serve_text_service_interface(value);
+  Observe(owner);
+  loom_serve_text_variant_t* candidate_value = nullptr;
+  ASSERT_NO_FATAL_FAILURE(
+      CompileWorkspaceVariant(8 * 1024 * 1024, &candidate_value));
+  VariantOwner candidate(candidate_value, loom_serve_text_variant_free);
+
+  loom_serve_http_claim_t* connection = nullptr;
+  const auto idle = [&] {
+    return !owner.runtime.vtable->is_active(owner.runtime.self) &&
+           !owner.runtime.vtable->is_pending(owner.runtime.self) &&
+           !owner.snapshot(owner.runtime.self).queued_requests;
+  };
+  const std::string prompt(23, 'b');
+  const int request = Send(Request(Message("user", prompt), 4));
+  ASSERT_NO_FATAL_FAILURE(Accept(request, owner, &connection));
+  ASSERT_NO_FATAL_FAILURE(AdvanceUntil(owner, [&] {
+    const auto snapshot = owner.snapshot(owner.runtime.self);
+    return idle() ||
+           (snapshot.active_requests == 1 && !strcmp(snapshot.phase, "output"));
+  }));
+  ASSERT_FALSE(idle());
+  IREE_ASSERT_OK(loom_serve_text_model_select_variant(model_, candidate.get()));
+
+  const uint64_t headroom =
+      2 * loom_runtime_test_application_options_default().slab_size;
+  loom_runtime_storage_statistics_t filler_statistics = {};
+  VirtualBufferOwner filler(nullptr, FreeVirtualBuffer);
+  ASSERT_NO_FATAL_FAILURE(FillPoolLeaving(headroom, &filler_statistics, &filler,
+                                          &history.resident_bytes));
+  history.observer = {
+      [](void* user_data) {
+        iree_notification_post(static_cast<iree_notification_t*>(user_data),
+                               IREE_ALL_WAITERS);
+      },
+      loom_serve_http_server_notification(server_),
+  };
+  loom_runtime_residency_set_reclaimer(
+      loom_serve_text_model_residency(model_),
+      {
+          .self = &history,
+          .request = ControlledHistory::Request,
+          .is_pending = ControlledHistory::IsPending,
+          .forecast = ControlledHistory::Forecast,
+      });
+
+  ASSERT_NO_FATAL_FAILURE(
+      AdvanceUntil(owner, [&] { return history.pending || idle(); }));
+  const auto waiting = owner.snapshot(owner.runtime.self);
+  ASSERT_TRUE(history.pending) << "active=" << waiting.active_requests
+                               << ", queued=" << waiting.queued_requests;
+  EXPECT_EQ(waiting.active_requests, 1u);
+  EXPECT_EQ(waiting.queued_requests, 0u);
+
+  bool progress = true;
+  IREE_ASSERT_OK(
+      owner.runtime.vtable->advance(owner.runtime.self, 0, &progress));
+  EXPECT_FALSE(progress);
+  EXPECT_TRUE(history.pending);
+
+  filler.reset();
+  IREE_ASSERT_OK(loom_runtime_memory_pool_await(memory_pool));
+  history.Complete();
+  ASSERT_NO_FATAL_FAILURE(AdvanceUntil(owner, idle));
+  EXPECT_EQ(Content(Read(request)), Oracle::Complete(prompt, 4));
+
+  const std::string later = "bax";
+  const int next = Send(Request(Message("user", later), 2));
+  ASSERT_NO_FATAL_FAILURE(Accept(next, owner, &connection));
+  ASSERT_NO_FATAL_FAILURE(AdvanceUntil(owner, idle));
+  EXPECT_EQ(Content(Read(next)), Oracle::Complete(later, 2));
+}
+
 TEST_F(RegisteredElasticTextServiceTest,
        IdleParametersReleaseWithoutBlockingPeersOrDiscardingHistory) {
   StartManaged({.parameter_timeout = iree_make_duration_ms(1)});

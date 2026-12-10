@@ -465,9 +465,31 @@ static iree_host_size_t loom_serve_text_limit_rotation(
   return crossed ? excluded : next;
 }
 
+// Tries one already accepted model submission. Transient denial is scheduler
+// state; terminal capacity means no installed wake can make this invocation
+// fit and retains the ordinary execution-error contract.
+static iree_status_t loom_serve_text_try_submit_epoch(
+    loom_serve_text_service_t* service,
+    const loom_serve_text_continuation_t* continuation,
+    loom_serve_text_capture_t** out_capture, bool* out_submitted) {
+  *out_submitted = false;
+  loom_runtime_residency_admission_t admission;
+  IREE_RETURN_IF_ERROR(loom_serve_text_epoch_try_submit(
+      service->model, service->scheduling.schedule_mode, &service->epoch,
+      continuation, &admission, out_capture, &service->completion.frontier));
+  if (admission == LOOM_RUNTIME_RESIDENCY_ADMISSION_CAPACITY) {
+    return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
+                            "model residency is waiting for capacity");
+  }
+  *out_submitted = admission == LOOM_RUNTIME_RESIDENCY_ADMISSION_ACQUIRED;
+  return iree_ok_status();
+}
+
 static iree_status_t loom_serve_text_submit_epoch(
     loom_serve_text_service_t* service, const loom_serve_packing_plan_t* plan,
-    const loom_serve_packed_span_t* scheduled, iree_host_size_t excluded) {
+    const loom_serve_packed_span_t* scheduled, iree_host_size_t excluded,
+    bool* out_submitted) {
+  *out_submitted = false;
   IREE_TRACE_ZONE_BEGIN(z0);
   IREE_TRACE_ZONE_APPEND_TEXT(z0, service->name.data, service->name.size);
   IREE_TRACE_ZONE_APPEND_VALUE_I64(
@@ -501,6 +523,7 @@ static iree_status_t loom_serve_text_submit_epoch(
     };
   }
   loom_serve_text_continuation_t continuation;
+  const iree_host_size_t cursor = service->cursor;
   service->cursor = loom_serve_text_epoch_prepare(
       &service->scheduling, rows, service->row_count, plan, scheduled,
       &service->epoch, &continuation);
@@ -508,8 +531,20 @@ static iree_status_t loom_serve_text_submit_epoch(
     service->cursor = loom_serve_text_limit_rotation(
         service->epoch.spans[0].row_index, service->cursor, excluded);
   }
-  loom_serve_text_observe(service, "execute");
   const iree_time_t start = iree_time_now();
+  loom_serve_text_capture_t* capture = NULL;
+  const bool encodes =
+      service->scheduling.model_mode == LOOM_SERVE_TEXT_MODE_ENCODE;
+  iree_status_t status = loom_serve_text_try_submit_epoch(
+      service, &continuation, encodes ? &capture : NULL, out_submitted);
+  if (iree_status_is_ok(status) && !*out_submitted) {
+    service->cursor = cursor;
+    service->epoch.count = 0;
+    IREE_TRACE_ZONE_END(z0);
+    return iree_ok_status();
+  }
+  IREE_RETURN_AND_END_ZONE_IF_ERROR(z0, status);
+  loom_serve_text_observe(service, "execute");
   iree_slim_mutex_lock(&service->heartbeat.mutex);
   loom_service_text_statistics_t* state = &service->heartbeat.snapshot;
   service->epoch.start.serial = state->issued_epochs + 1;
@@ -520,15 +555,6 @@ static iree_status_t loom_serve_text_submit_epoch(
   state->epoch_tokens = service->epoch.input_count;
   iree_slim_mutex_unlock(&service->heartbeat.mutex);
   IREE_TRACE_ZONE_APPEND_VALUE_I64(z0, service->epoch.start.serial);
-  loom_serve_text_capture_t* capture = NULL;
-  const bool encodes =
-      service->scheduling.model_mode == LOOM_SERVE_TEXT_MODE_ENCODE;
-  IREE_RETURN_AND_END_ZONE_IF_ERROR(
-      z0, loom_serve_text_epoch_submit(
-              service->model, service->scheduling.schedule_mode,
-              &service->epoch, &continuation, encodes ? &capture : NULL,
-              &service->completion.frontier));
-  iree_status_t status = iree_ok_status();
   if (capture) {
     status = loom_serve_text_capture_download(capture, &service->capture,
                                               &service->completion.frontier);
@@ -737,6 +763,9 @@ static iree_status_t loom_serve_text_complete_epoch(
   }
   if (service->scheduling.schedule_mode != LOOM_SERVICE_TEXT_SCHEDULE_PACKED &&
       service->epoch.cursor < service->epoch.count) {
+    // The first span established this cohort's complete logical reservation
+    // and working set. Completion and the next isolated submission share one
+    // serialized owner turn, so no capacity-changing actor can interleave.
     IREE_RETURN_AND_END_ZONE_IF_ERROR(
         z0, loom_serve_text_epoch_submit(
                 service->model, service->scheduling.schedule_mode,
@@ -1293,8 +1322,10 @@ static iree_status_t loom_serve_text_advance_work(
         service->scheduling.span_capacity, service->scheduling.chunk_size,
         service->cursor, spans);
     if (plan.span_count) {
-      *out_progress = true;
-      status = loom_serve_text_submit_epoch(service, &plan, spans, excluded);
+      bool submitted = false;
+      status = loom_serve_text_submit_epoch(service, &plan, spans, excluded,
+                                            &submitted);
+      *out_progress |= submitted;
     } else if (yield_preparation) {
       // With no ready device work, rejection never stalls the remaining FIFO.
       *out_progress |= loom_serve_text_begin_preparation(service);
