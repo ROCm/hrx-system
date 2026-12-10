@@ -783,7 +783,8 @@ static void loom_serve_text_withhold_unplaced(
       continue;
     }
     if (service->sessions[i]->request.phase ==
-        LOOM_SERVE_TEXT_REQUEST_PREFILL) {
+            LOOM_SERVE_TEXT_REQUEST_PREFILL &&
+        !service->sessions[i]->request.input.offset) {
       ready[i] = (loom_serve_ready_span_t){0};
     }
   }
