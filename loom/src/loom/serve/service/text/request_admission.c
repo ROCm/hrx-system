@@ -390,19 +390,24 @@ loom_serve_text_session_t* loom_serve_text_select_row(
 
 static iree_status_t loom_serve_text_prepare_admission(void* user_data) {
   loom_serve_text_service_t* service = user_data;
-  bool wait = false;
-  const loom_serve_text_session_t* pinned = loom_serve_text_select_row(
-      service, service->pending.prepared.request,
-      service->pending.prepared.request->chat.policy &&
-              !service->pending.prepared.request->checkpoint
-          ? &service->pending.prepared.request->chat
-          : NULL,
-      &wait);
+  const loom_serve_text_pending_request_t* request =
+      service->pending.prepared.request;
+  iree_host_size_t pinned_row = LOOM_SERVE_TEXT_SHARD_ROW_NONE;
+  if (loom_serve_text_shard_is_ringed(&service->shard) &&
+      request->ring_sequence) {
+    bool wait = false;
+    const loom_serve_text_session_t* pinned = loom_serve_text_select_row(
+        service, request,
+        request->chat.policy && !request->checkpoint ? &request->chat : NULL,
+        &wait);
+    if (pinned && !wait) {
+      pinned_row = loom_serve_text_row_index(pinned->row);
+    }
+  }
   return loom_serve_text_pending_queue_prepare(
       &service->pending, service->name, service->default_max_tokens,
       service->row_count, service->sessions, &service->pool.geometry,
-      pinned && !wait ? loom_serve_text_row_index(pinned->row)
-                      : LOOM_SERVE_TEXT_SHARD_ROW_NONE);
+      pinned_row);
 }
 
 // The owner lends idle rows and the selected request's host storage. A running
