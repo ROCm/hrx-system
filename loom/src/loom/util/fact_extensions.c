@@ -862,6 +862,18 @@ bool loom_value_fact_table_facts_equal_for_type(
 // Fact extensions
 //===----------------------------------------------------------------------===//
 
+// Each numeric property holds on every lane. Topology and floating sign
+// share storage, so only a floating element can contribute the sign bit.
+static void loom_value_facts_project_float_elements(loom_value_facts_t element,
+                                                    loom_value_facts_t* out) {
+  if (loom_value_facts_is_float(element)) {
+    out->flags |= element.flags & (LOOM_VALUE_FACT_FLOAT_PREDICATE_MASK |
+                                   LOOM_VALUE_FACT_FLOAT_SIGN_CLEAR);
+    loom_value_facts_set_exact_float_types(
+        out, loom_value_facts_exact_float_types(element));
+  }
+}
+
 iree_status_t loom_value_facts_make_uniform_element(
     loom_fact_context_t* context, loom_value_facts_t element,
     loom_value_facts_t* out) {
@@ -869,11 +881,7 @@ iree_status_t loom_value_facts_make_uniform_element(
   entry.kind = LOOM_VALUE_FACT_EXTENSION_UNIFORM_ELEMENT;
   entry.payload.uniform_element.element = element;
   IREE_RETURN_IF_ERROR(loom_value_facts_make_extension(context, &entry, out));
-  out->flags |= element.flags & LOOM_VALUE_FACT_FLOAT_PREDICATE_MASK;
-  if (loom_value_facts_is_float(element)) {
-    loom_value_facts_set_exact_float_types(
-        out, loom_value_facts_exact_float_types(element));
-  }
+  loom_value_facts_project_float_elements(element, out);
   return iree_ok_status();
 }
 
@@ -908,11 +916,7 @@ iree_status_t loom_value_facts_make_small_static_lanes(
     for (iree_host_size_t i = 1; i < lanes.count; ++i) {
       common.flags &= lanes.lanes[i].flags;
     }
-    out->flags |= common.flags & LOOM_VALUE_FACT_FLOAT_PREDICATE_MASK;
-    if (loom_value_facts_is_float(*out)) {
-      loom_value_facts_set_exact_float_types(
-          out, loom_value_facts_exact_float_types(common));
-    }
+    loom_value_facts_project_float_elements(common, out);
   }
   return iree_ok_status();
 }

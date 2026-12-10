@@ -28,7 +28,6 @@ loom_cc_library(
         "legalize.c",
         "logarithm.c",
         "logarithm.h",
-        "patterns.c",
         "patterns.h",
         "patterns_elementwise.c",
         "trigonometry.c",
@@ -38,6 +37,7 @@ loom_cc_library(
     textual_hdrs = [
         "approximate_f32_cos_turns.inl",
         "approximate_f32_exp2.inl",
+        "approximate_f32_power.inl",
         "approximate_f32_sin_turns.inl",
     ],
     deps = [

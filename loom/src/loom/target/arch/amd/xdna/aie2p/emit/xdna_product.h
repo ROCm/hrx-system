@@ -16,7 +16,7 @@
 #include "loom/target/arch/amd/xdna/aie2p/emit/program.h"
 #include "loom/target/arch/amd/xdna/aie2p/emit/program_object.h"
 #include "loom/target/arch/amd/xdna/aie2p/emit/tile_link.h"
-#include "loom/target/arch/amd/xdna/device/profile.h"
+#include "loom/target/arch/amd/xdna/aie2p/facts.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -57,8 +57,8 @@ typedef struct loom_aie2p_xdna_entry_t {
 
 // Complete inputs to one canonical multi-entry AIE2P XDNA product.
 typedef struct loom_aie2p_xdna_product_t {
-  // Exact deployment profile serialized into image metadata.
-  const loom_xdna_device_profile_t* device_profile;
+  // Device identity and optional exact placement shared by all entries.
+  const loom_xdna_deployment_t* deployment;
   // Independently dispatchable entries in stable export-ordinal order.
   const loom_aie2p_xdna_entry_t* entries;
   // Number of records in |entries|.

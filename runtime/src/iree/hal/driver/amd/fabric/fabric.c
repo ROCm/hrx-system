@@ -54,20 +54,98 @@ iree_status_t iree_hal_amd_fabric_query_physical_device_identity(
   return iree_ok_status();
 }
 
+static iree_status_t iree_hal_amd_fabric_annotate_proactor_failure(
+    iree_status_t status, const amdf_endpoint_id_t* endpoint_id,
+    iree_string_view_t endpoint_name,
+    iree_hal_amd_fabric_proactor_placement_t placement, uint32_t requested_node,
+    uint32_t selected_node, bool matched_requested_node) {
+  if (placement == IREE_HAL_AMD_FABRIC_PROACTOR_PLACEMENT_EXPLICIT_NODE) {
+    return iree_status_annotate_f(
+        status,
+        "AMD endpoint '%.*s' (%016" PRIx64 "%016" PRIx64
+        "): explicit host placement requested NUMA node %u",
+        (int)endpoint_name.size, endpoint_name.data, endpoint_id->words[0],
+        endpoint_id->words[1], requested_node);
+  }
+  if (requested_node == UINT32_MAX) {
+    if (selected_node == UINT32_MAX) {
+      return iree_status_annotate_f(
+          status,
+          "AMD endpoint '%.*s' (%016" PRIx64 "%016" PRIx64
+          "): endpoint reports no host NUMA locality; caller default service "
+          "has unspecified NUMA placement",
+          (int)endpoint_name.size, endpoint_name.data, endpoint_id->words[0],
+          endpoint_id->words[1]);
+    }
+    return iree_status_annotate_f(
+        status,
+        "AMD endpoint '%.*s' (%016" PRIx64 "%016" PRIx64
+        "): endpoint reports no host NUMA locality; selected caller default "
+        "service on NUMA node %u",
+        (int)endpoint_name.size, endpoint_name.data, endpoint_id->words[0],
+        endpoint_id->words[1], selected_node);
+  }
+  if (matched_requested_node) {
+    return iree_status_annotate_f(
+        status,
+        "AMD endpoint '%.*s' (%016" PRIx64 "%016" PRIx64
+        "): endpoint-reported NUMA node %u selected matching caller service",
+        (int)endpoint_name.size, endpoint_name.data, endpoint_id->words[0],
+        endpoint_id->words[1], requested_node);
+  }
+  if (selected_node == UINT32_MAX) {
+    return iree_status_annotate_f(
+        status,
+        "AMD endpoint '%.*s' (%016" PRIx64 "%016" PRIx64
+        "): endpoint-reported NUMA node %u is absent from caller service "
+        "pool; caller default service has unspecified NUMA placement",
+        (int)endpoint_name.size, endpoint_name.data, endpoint_id->words[0],
+        endpoint_id->words[1], requested_node);
+  }
+  return iree_status_annotate_f(
+      status,
+      "AMD endpoint '%.*s' (%016" PRIx64 "%016" PRIx64
+      "): endpoint-reported NUMA node %u is absent from caller service pool; "
+      "selected caller default service on NUMA node %u",
+      (int)endpoint_name.size, endpoint_name.data, endpoint_id->words[0],
+      endpoint_id->words[1], requested_node, selected_node);
+}
+
 iree_status_t iree_hal_amd_fabric_acquire_proactor(
-    iree_async_proactor_pool_t* pool, uint32_t preferred_node,
+    iree_async_proactor_pool_t* pool, const amdf_endpoint_id_t* endpoint_id,
+    iree_string_view_t endpoint_name,
+    iree_hal_amd_fabric_proactor_placement_t placement, uint32_t requested_node,
     iree_async_proactor_pool_entry_t** out_entry) {
+  if (placement == IREE_HAL_AMD_FABRIC_PROACTOR_PLACEMENT_EXPLICIT_NODE) {
+    iree_status_t status = iree_async_proactor_pool_acquire_for_node(
+        pool, requested_node, out_entry);
+    return iree_status_is_ok(status)
+               ? status
+               : iree_hal_amd_fabric_annotate_proactor_failure(
+                     status, endpoint_id, endpoint_name, placement,
+                     requested_node, requested_node, true);
+  }
   iree_host_size_t selected_index = 0;
-  if (preferred_node != UINT32_MAX) {
+  bool matched_requested_node = false;
+  if (requested_node != UINT32_MAX) {
     for (iree_host_size_t i = 0; i < iree_async_proactor_pool_count(pool);
          ++i) {
-      if (iree_async_proactor_pool_node_id(pool, i) == preferred_node) {
+      if (iree_async_proactor_pool_node_id(pool, i) == requested_node) {
         selected_index = i;
+        matched_requested_node = true;
         break;
       }
     }
   }
-  return iree_async_proactor_pool_acquire(pool, selected_index, out_entry);
+  const uint32_t selected_node =
+      iree_async_proactor_pool_node_id(pool, selected_index);
+  iree_status_t status =
+      iree_async_proactor_pool_acquire(pool, selected_index, out_entry);
+  return iree_status_is_ok(status)
+             ? status
+             : iree_hal_amd_fabric_annotate_proactor_failure(
+                   status, endpoint_id, endpoint_name, placement,
+                   requested_node, selected_node, matched_requested_node);
 }
 
 iree_status_t iree_hal_amd_fabric_acquire_allocation_queue(

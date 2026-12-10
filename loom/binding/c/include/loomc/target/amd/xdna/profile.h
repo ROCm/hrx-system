@@ -10,7 +10,7 @@
 #include "loomc/target/amd/xdna/base.h"
 
 /// @file
-/// Exact XDNA deployment profiles for target specialization.
+/// XDNA deployment profiles for target specialization.
 
 #ifdef __cplusplus
 extern "C" {
@@ -18,18 +18,19 @@ extern "C" {
 
 /// Creates an immutable profile for a supported XDNA executable target key.
 ///
-/// The key identifies the array geometry and register/configuration ABI, for
-/// example `amd.xdna.strix_halo.17f0_11`. This is an offline lookup; it does
-/// not probe hardware. Unknown keys fail instead of assuming a compatible
-/// device. Supply the profile through ordinary
+/// An exact key names an executable ABI and a context-relative partition,
+/// such as `amd.xdna.strix_halo.17f0_11:2x6` or `amd.xdna.aie4:2x6`.
+/// An AIE2P endpoint without a partition lets offline compilation infer
+/// the width from the resources used by all entries. Lookup is independent
+/// of hardware. Supply the profile through ordinary
 /// `loomc_target_specialization_options_t` function or target-declaration
 /// bindings. The compiled function versions retain their device facts through
 /// emission, so no separate emit profile is needed.
 ///
 /// @param target_environment Environment containing the corresponding XDNA
 /// compiler.
-/// @param device_key Exact XDNA executable key; the view need not be
-/// NUL-terminated.
+/// @param device_key XDNA endpoint or exact executable key; the view need not
+/// be NUL-terminated.
 /// @param allocator Host allocator used for the profile handle.
 /// @param out_profile Receives one retained profile on success, NULL on
 /// failure.

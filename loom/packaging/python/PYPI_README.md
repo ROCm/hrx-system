@@ -77,6 +77,12 @@ ROCr or XRT. Use `amdf-info --format=json` for automation and
 `amdf-info --device=xdna --activate` to check native device acquisition and
 release. Inventory alone does not activate devices.
 
+On Linux and Windows, `loom-compile` emits XDNA executables for AIE2P and
+AIE4 without an attached NPU. Native execution is available on both
+platforms for AIE2P and on Linux for AIE4. See
+[Compiling for XDNA](https://rocm.github.io/hrx-system/loom/targets/xdna/)
+for a runnable integer matrix kernel and offline target names.
+
 The `loom` Python package provides program authoring and model-card APIs using
 the Python standard library. Versioned JSON schemas are included with the SDK:
 

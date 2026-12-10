@@ -94,8 +94,8 @@ loom_generated_cc_library(
         "//loom/src/loom/target:types",
         "//loom/src/loom/target/arch/amd/xdna:error_defs",
         "//loom/src/loom/target/arch/amd/xdna/aie2p:target_facts",
+        "//loom/src/loom/target/arch/amd/xdna/aie2p:target_profile",
         "//loom/src/loom/target/arch/amd/xdna/aie2p/records:target_records",
-        "//loom/src/loom/target/arch/amd/xdna/device:profile",
         "//runtime/src/iree/base",
     ],
 )

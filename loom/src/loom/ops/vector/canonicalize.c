@@ -11,9 +11,11 @@
 #include "loom/ir/float_facts.h"
 #include "loom/ir/module.h"
 #include "loom/ops/combining.h"
+#include "loom/ops/elementwise_fold.h"
 #include "loom/ops/encoding/auxiliary.h"
 #include "loom/ops/index/ops.h"
 #include "loom/ops/op_defs.h"
+#include "loom/ops/power.h"
 #include "loom/ops/scalar/compare.h"
 #include "loom/ops/scalar/ops.h"
 #include "loom/ops/scf/ops.h"
@@ -1090,27 +1092,12 @@ static iree_status_t loom_vector_canonicalize_select(loom_op_t* op,
   *out_changed = false;
   loom_value_id_t true_value = loom_vector_select_true_value(op);
   loom_value_id_t false_value = loom_vector_select_false_value(op);
-  if (true_value == false_value) {
-    IREE_RETURN_IF_ERROR(
-        loom_vector_replace_single_result_with_value(op, rewriter, true_value));
+  loom_value_id_t value = loom_select_forwarded_value(op, rewriter);
+  if (value != LOOM_VALUE_ID_INVALID) {
     *out_changed = true;
-    return iree_ok_status();
+    return loom_vector_replace_single_result_with_value(op, rewriter, value);
   }
-
-  loom_value_id_t condition = loom_vector_select_condition(op);
-  if (loom_vector_value_is_all_bool(rewriter, condition, true)) {
-    IREE_RETURN_IF_ERROR(
-        loom_vector_replace_single_result_with_value(op, rewriter, true_value));
-    *out_changed = true;
-    return iree_ok_status();
-  }
-  if (loom_vector_value_is_all_bool(rewriter, condition, false)) {
-    IREE_RETURN_IF_ERROR(loom_vector_replace_single_result_with_value(
-        op, rewriter, false_value));
-    *out_changed = true;
-    return iree_ok_status();
-  }
-
+  const loom_value_id_t condition = loom_vector_select_condition(op);
   loom_op_t* condition_def_op =
       loom_rewriter_value_defining_op(rewriter, condition);
   if (condition_def_op && loom_vector_splat_isa(condition_def_op)) {
@@ -1306,63 +1293,15 @@ static iree_status_t loom_vector_replace_mulf_with_negated_constant(
                                                       replacement);
 }
 
-static bool loom_vector_match_contractable_mulf(const loom_rewriter_t* rewriter,
-                                                loom_value_id_t value,
-                                                loom_op_t** out_product_op) {
-  loom_op_t* product_op = loom_rewriter_value_defining_op(rewriter, value);
-  if (!product_op || !loom_vector_mulf_isa(product_op) ||
-      !iree_any_bit_set(loom_vector_mulf_fastmath(product_op),
-                        LOOM_VECTOR_FASTMATHFLAGS_CONTRACT)) {
-    return false;
-  }
-  if (value != loom_vector_mulf_result(product_op) ||
-      !loom_value_has_single_use(loom_module_value(rewriter->module, value))) {
-    return false;
-  }
-  *out_product_op = product_op;
-  return true;
-}
-
 static iree_status_t loom_vector_canonicalize_addf(loom_op_t* op,
                                                    loom_rewriter_t* rewriter,
                                                    bool* out_changed) {
-  *out_changed = false;
-  const uint8_t add_flags = loom_vector_addf_fastmath(op);
-  if (!iree_any_bit_set(add_flags, LOOM_VECTOR_FASTMATHFLAGS_CONTRACT)) {
-    return iree_ok_status();
-  }
-
-  loom_type_t result_type = {0};
-  if (!loom_vector_get_single_result_type(rewriter, op, &result_type)) {
-    return iree_ok_status();
-  }
-
-  loom_value_id_t addend = loom_vector_addf_rhs(op);
-  loom_op_t* product_op = NULL;
-  if (!loom_vector_match_contractable_mulf(rewriter, loom_vector_addf_lhs(op),
-                                           &product_op)) {
-    addend = loom_vector_addf_lhs(op);
-    if (!loom_vector_match_contractable_mulf(rewriter, loom_vector_addf_rhs(op),
-                                             &product_op)) {
-      return iree_ok_status();
-    }
-  }
-
-  const uint8_t fmaf_flags = add_flags & loom_vector_mulf_fastmath(product_op);
-  if (!loom_rewriter_prefers_fma(rewriter, result_type, fmaf_flags)) {
-    return iree_ok_status();
-  }
-  loom_builder_set_before(&rewriter->builder, op);
-  loom_value_id_t value_checkpoint = loom_rewriter_value_checkpoint(rewriter);
-  loom_op_t* fmaf_op = NULL;
-  IREE_RETURN_IF_ERROR(loom_vector_fmaf_build(
-      &rewriter->builder, fmaf_flags, loom_vector_mulf_lhs(product_op),
-      loom_vector_mulf_rhs(product_op), addend, result_type, op->location,
-      &fmaf_op));
-  IREE_RETURN_IF_ERROR(loom_vector_replace_single_result_with_new_op(
-      op, rewriter, fmaf_op, value_checkpoint));
-  *out_changed = true;
-  return iree_ok_status();
+  loom_value_id_t value = LOOM_VALUE_ID_INVALID;
+  IREE_RETURN_IF_ERROR(loom_addf_build_contraction(op, rewriter, &value));
+  *out_changed = value != LOOM_VALUE_ID_INVALID;
+  return *out_changed
+             ? loom_vector_replace_single_result_with_value(op, rewriter, value)
+             : iree_ok_status();
 }
 
 static iree_status_t loom_vector_replace_divf_with_reciprocal_mulf(
@@ -2499,6 +2438,14 @@ iree_status_t loom_vector_mulf_canonicalize(loom_op_t* op,
                                             loom_rewriter_t* rewriter) {
   return loom_vector_canonicalize_uniform_then(op, rewriter,
                                                loom_vector_canonicalize_mulf);
+}
+
+iree_status_t loom_vector_powf_canonicalize(loom_op_t* op,
+                                            loom_rewriter_t* rewriter) {
+  bool changed = false;
+  IREE_RETURN_IF_ERROR(
+      loom_vector_canonicalize_uniform_result(op, rewriter, &changed));
+  return changed ? iree_ok_status() : loom_powf_canonicalize(op, rewriter);
 }
 
 iree_status_t loom_vector_divf_canonicalize(loom_op_t* op,

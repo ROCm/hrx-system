@@ -116,6 +116,14 @@ typedef iree_status_t (*loom_greedy_rewrite_op_fn_t)(
     void* user_data, loom_greedy_rewrite_driver_t* driver, loom_op_t* op,
     loom_greedy_rewrite_result_t* result, bool* out_changed);
 
+// Builds a replacement for one regionless, single-result root, or returns
+// LOOM_VALUE_ID_INVALID. New operations precede the root and may read its
+// inputs. Existing operations and their operand edges stay intact until all
+// replacements in the batch have been built.
+typedef iree_status_t (*loom_greedy_build_value_fn_t)(
+    void* user_data, loom_rewriter_t* rewriter, loom_op_t* op,
+    loom_value_id_t* out_value);
+
 typedef void (*loom_greedy_rewrite_changed_fn_t)(
     void* user_data, loom_greedy_rewrite_driver_t* driver);
 
@@ -196,6 +204,21 @@ iree_status_t loom_greedy_rewrite_apply_prepared(
     loom_rewrite_prepare_callback_t prepare,
     const loom_greedy_rewrite_callbacks_t* callbacks,
     loom_greedy_rewrite_result_t* result);
+
+// Builds expressions against their original inputs, then substitutes the
+// results in reverse SSA order and publishes the batch. A builder may forward
+// an existing input, including the result of another root in the same block.
+iree_status_t loom_greedy_rewrite_block_values(
+    loom_rewriter_t* rewriter, loom_block_t* block,
+    loom_greedy_build_value_fn_t build, void* user_data,
+    loom_greedy_rewrite_result_t* result);
+
+// Applies a value builder to every block, visiting nested blocks first.
+iree_status_t loom_greedy_rewrite_values(loom_rewriter_t* rewriter,
+                                         loom_region_t* region,
+                                         loom_greedy_build_value_fn_t build,
+                                         void* user_data,
+                                         loom_greedy_rewrite_result_t* result);
 
 // Runs greedy rewriting on an explicit region tree. |function| and |parent_op|
 // describe the region to policy callbacks; the driver does not rediscover or

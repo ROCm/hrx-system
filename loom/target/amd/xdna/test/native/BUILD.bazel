@@ -57,7 +57,6 @@ _VM_REFERENCE_COMPATIBLE_WITH = loom_config_compatible_with([
         "hardware_loop",
         "helper_results",
         "integer_state",
-        "matrix_saturation",
         "packed_matrix_groups",
         "radian_trigonometry",
         "source_owned_accumulation",
@@ -75,11 +74,27 @@ _VM_REFERENCE_COMPATIBLE_WITH = loom_config_compatible_with([
     )
     for name in [
         "dma_round_trip",
-        "matrix_fifo",
         "matrix_panel_reuse",
         "matrix_partial_output",
+        "matrix_saturation",
+        "matrix_tile_update",
     ]
 ]
+
+# A single worker must also load in a partition wider than its occupied tiles.
+loom_test(
+    name = "matrix_fifo_execution_test",
+    srcs = ["matrix_fifo.loom"],
+    benchmark_smoke = False,
+    execution_profiles = [
+        XDNA_PORTABLE_HARDWARE_PROFILE,
+        xdna_hardware_profile(
+            "xdna_two_columns",
+            columns = 2,
+            portable = True,
+        ),
+    ],
+)
 
 loom_test(
     name = "matrix_partition_execution_test",
@@ -125,13 +140,22 @@ loom_test(
     ],
 )
 
+# Strix and Krackan accept the same transaction ELF.
+_FOLD_TARGETS = {
+    "npu4": [
+        "amd.xdna.strix.17f0_10:1x6",
+        "amd.xdna.krackan.17f0_20:1x6",
+    ],
+    "npu5": ["amd.xdna.strix_halo.17f0_11:1x6"],
+}
+
 [
     loom_generated_file(
         name = "temporal_fold_image_" + suffix,
         testonly = True,
         args = [
             "$(location temporal_fold.loom)",
-            "--target=amd.xdna.aie2p:" + profile,
+            "--target=amd.xdna.aie2p:" + keys[0],
         ],
         generator = "//loom/src/loom/tools/loom-compile",
         inputs = ["temporal_fold.loom"],
@@ -139,10 +163,7 @@ loom_test(
         output_flag = "--output=",
         target_compatible_with = _XDNA_COMPILE_COMPATIBLE_WITH,
     )
-    for suffix, profile in [
-        ("npu4", "amd.xdna.strix.17f0_10"),
-        ("npu5", "amd.xdna.strix_halo.17f0_11"),
-    ]
+    for suffix, keys in _FOLD_TARGETS.items()
 ]
 
 loom_cc_binary(
@@ -166,13 +187,11 @@ iree_executable_test(
     name = "temporal_fold_execution_test",
     src = ":temporal_fold_test_bin",
     args = [
-        "--executable_file_npu4=$(rootpath :temporal_fold_image_npu4)",
-        "--executable_file_npu5=$(rootpath :temporal_fold_image_npu5)",
+        "--image=%s=$(rootpath :temporal_fold_image_%s)" % (key, suffix)
+        for suffix, keys in _FOLD_TARGETS.items()
+        for key in keys
     ],
-    data = [
-        ":temporal_fold_image_npu4",
-        ":temporal_fold_image_npu5",
-    ],
+    data = [":temporal_fold_image_" + suffix for suffix in _FOLD_TARGETS],
     resource_group = GPU_DEVICE_RESOURCE_GROUP,
     tags = [
         "iree-run-requirement=libamdf.resource.xdna",

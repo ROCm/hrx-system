@@ -32,6 +32,14 @@ loom_check_test(
 )
 
 loom_check_test(
+    name = "power",
+    src = "power.loom-test",
+    target_compatible_with = loom_config_compatible_with([
+        "//loom/config/arch:amdgpu",
+    ]),
+)
+
+loom_check_test(
     name = "trigonometry",
     src = "trigonometry.loom-test",
     target_compatible_with = loom_config_compatible_with([
@@ -62,6 +70,7 @@ test_suite(
         ":generic_test",
         ":logarithm",
         ":matrix_constants",
+        ":power",
         ":trigonometry",
         ":trigonometry_narrow",
     ],
