@@ -88,6 +88,21 @@ static inline uint16_t loom_cfg_loop_nest_innermost(
                           : LOOM_CFG_LOOP_NEST_NONE;
 }
 
+// Returns the sole returning edge for a natural loop headed by |block_index|.
+// An ordinary block, unreachable cycle, or loop with multiple latches has no
+// unique backedge. Parallel edges count independently.
+static inline const loom_cfg_edge_info_t* loom_cfg_loop_nest_unique_backedge(
+    const loom_cfg_loop_nest_t* nest, uint16_t block_index) {
+  const uint16_t index = loom_cfg_loop_nest_innermost(nest, block_index);
+  if (index == LOOM_CFG_LOOP_NEST_NONE) {
+    return NULL;
+  }
+  const loom_cfg_natural_loop_t* loop = &nest->loops[index];
+  return loop->header_index == block_index && loop->backedges.count == 1
+             ? &nest->graph->edges[loop->backedges.unique_index]
+             : NULL;
+}
+
 // Constant-time membership query for a loop and valid dense block index.
 static inline bool loom_cfg_loop_nest_contains(const loom_cfg_loop_nest_t* nest,
                                                uint16_t loop_index,
