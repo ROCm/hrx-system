@@ -246,6 +246,39 @@ func.def target(@target) @reference_fallback_for_vector_transpose(%first: i32, %
 
 // ====
 
+// RUN: pass target-legalize{mode=final},dce,canonicalize
+
+// A grouped BF16 dot is one semantic operation. Targets without a native
+// descriptor expand its reference evaluation instead of requiring source to
+// select a backend-specific arithmetic sequence.
+// The reference evaluation is two strict FP32 FMAs, so this target advertises
+// the RTE and preservation features required by those scalar operations.
+spirv.target<vulkan1_3> @target {contract_feature_bits = 22518346029207552}
+
+func.def target(@target) @reference_fallback_for_bf16_dot2f(%lhs0: bf16, %lhs1: bf16, %rhs0: bf16, %rhs1: bf16, %accumulator: f32) -> (f32) {
+  %lhs = vector.from_elements %lhs0, %lhs1 : vector<2xbf16>
+  %rhs = vector.from_elements %rhs0, %rhs1 : vector<2xbf16>
+  %seed = vector.from_elements %accumulator : vector<1xf32>
+  %result = vector.dot2f %lhs, %rhs, %seed : vector<2xbf16>, vector<2xbf16>, vector<1xf32>
+  %scalar = vector.extract %result[0] : vector<1xf32> -> f32
+  func.return %scalar : f32
+}
+
+// ----
+spirv.target<vulkan1_3> @target {contract_feature_bits = 22518346029207552}
+
+func.def target(@target) @reference_fallback_for_bf16_dot2f(%lhs0: bf16, %lhs1: bf16, %rhs0: bf16, %rhs1: bf16, %accumulator: f32) -> (f32) {
+  %11 = scalar.extf %lhs0 : bf16 to f32
+  %12 = scalar.extf %rhs0 : bf16 to f32
+  %13 = scalar.fmaf %11, %12, %accumulator : f32
+  %14 = scalar.extf %lhs1 : bf16 to f32
+  %15 = scalar.extf %rhs1 : bf16 to f32
+  %16 = scalar.fmaf %14, %15, %13 : f32
+  func.return %16 : f32
+}
+
+// ====
+
 // RUN: with-checks pass target-legalize{mode=final}
 
 // Shared fact-identity lowering accepts every result of a variadic refinement.
