@@ -75,7 +75,7 @@ static iree_status_t loom_aie2p_configuration_check_run(loom_pass_t* pass,
       pass->diagnostic_emitter, &target));
   const loom_aie2p_target_facts_t* entry_facts =
       loom_aie2p_target_facts_cast(target.target_facts);
-  if (!entry_facts || !entry_facts->device_profile) {
+  if (!entry_facts || !entry_facts->deployment) {
     return iree_make_status(
         IREE_STATUS_INVALID_ARGUMENT,
         "configuration memory check requires a device profile");
@@ -100,9 +100,11 @@ static iree_status_t loom_aie2p_configuration_check_run(loom_pass_t* pass,
   loom_aie2p_configuration_plan_t* plan = NULL;
   loom_aie2p_xdna_entry_t entry = {0};
   bool accepted = false;
+  const loom_xdna_array_family_t* family =
+      loom_aie2p_deployment_array(entry_facts->deployment);
   iree_status_t status = loom_aie2p_configuration_plan_build(
-      &request, &versions, &program_sources, entry_op,
-      entry_facts->device_profile, &plan, &entry, &accepted);
+      &request, &versions, &program_sources, entry_op, family, &plan, &entry,
+      &accepted);
   loom_module_t* private_module = NULL;
   if (iree_status_is_ok(status) && accepted) {
     status = loom_module_allocate(

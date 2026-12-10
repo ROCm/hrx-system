@@ -1,7 +1,8 @@
 # Compiling for XDNA
 
 Use `--device=xdna` to compile and run a kernel on the local NPU. The
-device selects its compiler target. For example, save
+device selects its compiler target and opens one column by default.
+For example, save
 [matrix_panel_reuse.loom](https://github.com/ROCm/hrx-system/blob/main/loom/target/amd/xdna/test/native/matrix_panel_reuse.loom)
 and run it on AIE2P or AIE4.
 
@@ -12,6 +13,17 @@ loom-test matrix_panel_reuse.loom --device=xdna
 The example computes four integer matrix products, reusing the same input
 panels with different signedness. It compares every result with scalar
 arithmetic and checks the bytes around the input and output.
+
+To give the program two columns, select a wider partition.
+
+```sh
+loom-test matrix_panel_reuse.loom --device='xdna://0?columns=2'
+```
+
+Loom compiles for the columns and physical rows granted to the context.
+It places workers and routes transfers within those bounds. An image for
+a wider context can leave tiles unused. Its partition dimensions still
+have to match the context exactly when the HAL loads it.
 
 ## Choose an offline target
 
@@ -32,8 +44,20 @@ the program.
 | Strix Halo / NPU5 | `amd.xdna.aie2p:amd.xdna.strix_halo.17f0_11` |
 | Krackan / NPU6 | `amd.xdna.aie2p:amd.xdna.krackan.17f0_20` |
 
-For AIE4, choose the size of the partition you will open. The default
-`--device=xdna` opens one column.
+An AIE2P endpoint alone lets the compiler infer the width from the
+workers, storage, and transfer routes used by all exports. Append
+`:<columns>x6` to compile for a specific context. These devices admit
+one through eight columns. For example, a one-tile kernel and a
+two-column pipeline can share a two-column context when both are
+compiled for `amd.xdna.aie2p:amd.xdna.strix.17f0_10:2x6`.
+
+A shim carries transfers between system memory and the array. On
+AIE2P, simultaneous transfers can need a neighboring shim even if the
+workers fit in one column. If the planner runs out of DMA queues, it
+reports the tile, direction, demand, and local capacity. A wider
+partition can provide additional shims.
+
+For AIE4, the controller target always specifies the partition size.
 
 | Partition | Compiler target | HAL device |
 | --- | --- | --- |
@@ -51,9 +75,27 @@ alignment.
 
 Both cores accept 8 × 8 byte panels as the left and right operands of
 `vector.mma`. Choose signed or unsigned interpretation independently for
-each panel. Start an 8 × 8 i32 result at zero or accumulate into a previous
-result with wrapping arithmetic. On AIE4, consecutive products can reuse the
+each panel. The 8 × 8 i32 accumulator can start at zero, take a previous
+product, or come from memory. Ordinary multiply-accumulate wraps at 32 bits.
+With `vector.mma<saturate>`, each output is clamped to the signed i32
+range after adding the complete dot product. Opposite-signed terms can
+cancel even at the limits. The [saturation example](https://github.com/ROCm/hrx-system/blob/main/loom/target/amd/xdna/test/native/matrix_saturation.loom)
+chains four such products. On AIE4, consecutive products can reuse the
 active right-hand panel even when its signedness changes.
+
+For a compact row-major tile, use `vector.fragment.load` and
+`vector.fragment.store` with an 8 × 8 shape and the same element type in
+the view and payload. Each row must contain eight consecutive elements
+with no padding between rows. A flat `vector<64xi8>` or `vector<64xi32>`
+uses the same element order. Both forms can address aligned tiles
+throughout local SRAM. For example, loading a byte panel at offset 512
+uses an index register and keeps the same buffer and transfer size.
+
+The [in-place example](https://github.com/ROCm/hrx-system/blob/main/loom/target/amd/xdna/test/native/matrix_tile_update.loom)
+swaps two byte panels, computes with their original values, and adds the
+product to a tile in the output buffer. The worker can read back the
+updated words immediately. The example uses `buffer.assume.noalias`
+because the two writable buffers occupy disjoint memory.
 
 ## Explicit pipelines
 
@@ -64,8 +106,9 @@ and DMA make independent progress.
 
 On AIE4, the controller moves dense, word-aligned slices between invocation
 buffers and FIFO slots. A worker uses fixed offsets in its own tile's SRAM.
-A byte panel needs 64-byte alignment. A result occupies 256 contiguous bytes
-with 128-byte alignment.
+In tile SRAM a byte panel needs 64-byte alignment. An i32 accumulator
+occupies 256 contiguous bytes with 128-byte alignment on AIE4 and 64-byte
+alignment on AIE2P.
 
 All the slots a worker needs must be ready before it starts. Workers
 on distinct tiles can run together. The controller loads their programs,

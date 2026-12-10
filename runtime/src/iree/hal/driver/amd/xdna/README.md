@@ -34,10 +34,13 @@ compares its outputs with an independent VM implementation. Trial inputs vary;
 tensor views exercise nonzero binding offsets, shared input storage, and output
 guards. The device's exact target profile selects the compiler's array profile.
 
-`xdna://0?columns=1` selects discovery ordinal zero and a one-column native
-context. The default is one column. The context width must equal the compiled
-array's width; a wider context does not implicitly pad the program. Endpoint
-identity, firmware ABI, and geometry are checked when an executable is loaded.
+`xdna://0?columns=1` opens a one-column context on discovery ordinal
+zero. The default is one column. Each live executable target includes
+the context's logical column count and physical row count. Loom uses that
+shape to place workers and route DMA traffic, even if some columns are
+idle. A precompiled ELF must match the context width and configuration
+ABI. See the [XDNA compiler targets](../../../../../../../loom/docs/src/targets/xdna.md)
+for offline partition selection.
 
 On Linux, libamdf checks the AIE2P instruction transport with a no-effect
 transaction when creating the first queue in a context. The AIE4 path uses

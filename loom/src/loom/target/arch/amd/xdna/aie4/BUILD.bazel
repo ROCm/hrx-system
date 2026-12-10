@@ -41,9 +41,10 @@ loom_cc_library(
     hdrs = ["profile.h"],
     visibility = ["//visibility:public"],
     deps = [
+        ":layout",
         ":op_defs",
         "//loom/src/loom/target:facts_builder",
-        "//loom/src/loom/target:profile",
+        "//loom/src/loom/target/arch/amd/xdna/device:deployment",
     ],
 )
 
@@ -203,6 +204,7 @@ loom_cc_library(
         ":core_contract_lower_rules",
         ":core_descriptors",
         "//loom/src/loom/codegen/low/lower",
+        "//loom/src/loom/ops/low",
         "//loom/src/loom/ops/vector",
         "//loom/src/loom/target/arch/amd/xdna:error_defs",
         "//loom/src/loom/target/arch/amd/xdna/aie:matrix",

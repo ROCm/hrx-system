@@ -112,8 +112,7 @@ class SourceEmbeddingServiceTest : public ::testing::Test {
 
   std::string Read(int client, bool allow_empty = false);
 
-  void Accept(int client,
-              loom_serve_http_connection_t** out_connection = nullptr);
+  void Accept(int client, loom_serve_http_claim_t** out_connection = nullptr);
 
   bool Step(loom_runtime_service_flags_t flags = 0);
 

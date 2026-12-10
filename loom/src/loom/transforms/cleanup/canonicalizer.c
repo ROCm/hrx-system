@@ -22,6 +22,7 @@
 #include "loom/transforms/cleanup/expression_scope.h"
 #include "loom/transforms/cleanup/fact_refinement.h"
 #include "loom/transforms/cleanup/patterns.h"
+#include "loom/util/fact_extensions.h"
 #include "loom/util/predicate_facts.h"
 #include "loom/util/walk.h"
 
@@ -73,6 +74,7 @@ loom_canonicalizer_pattern_registries_from_cleanup_registry(
       .region_initialization = registry->region_initialization,
       .pre_fold = registry->universal_pre_fold,
       .post_type = registry->universal_post_type,
+      .lookup_value_builder = registry->lookup_value_builder,
   };
 }
 
@@ -406,6 +408,12 @@ static iree_status_t loom_canonicalize_apply_fact_identity(
       rewriter, op, loom_op_const_operands(op), op->operand_count);
 }
 
+static bool loom_canonicalize_has_pattern(
+    const loom_rewrite_pattern_registry_t* registry, loom_op_kind_t kind) {
+  return registry &&
+         loom_rewrite_pattern_registry_lookup_kind(registry, kind).count;
+}
+
 static iree_status_t loom_canonicalize_prepare_op(
     void* user_data, const loom_rewriter_t* rewriter, const loom_op_t* op,
     iree_arena_allocator_t* arena, loom_rewrite_action_t** out_action) {
@@ -414,8 +422,7 @@ static iree_status_t loom_canonicalize_prepare_op(
   // facts before the fallback fold or identity elimination.
   const loom_rewrite_pattern_registry_t* pre_fold = user_data;
   *out_action = NULL;
-  if (pre_fold &&
-      loom_rewrite_pattern_registry_lookup_kind(pre_fold, op->kind).count) {
+  if (loom_canonicalize_has_pattern(pre_fold, op->kind)) {
     return iree_ok_status();
   }
   IREE_RETURN_IF_ERROR(
@@ -530,6 +537,12 @@ typedef struct loom_canonicalize_rewrite_state_t {
   // Optional phase-specific pattern registries sharing this rewrite session.
   loom_canonicalizer_pattern_registries_t patterns;
 
+  // Block in which successive ordinary value substitutions accrue work.
+  loom_block_t* last_value_block;
+
+  // Published invalidation count at the beginning of that block's budget.
+  uint64_t value_batch_start;
+
   // Whether mini-DCE retains reusable fact identities for a following CSE.
   bool preserve_cse_fact_identities;
 
@@ -635,6 +648,45 @@ static iree_status_t loom_canonicalize_initialize_region_op(
       initialization->rewriter, initialization->result, &changed));
   initialization->changed |= changed;
   return iree_ok_status();
+}
+
+static iree_status_t loom_canonicalize_build_value(void* user_data,
+                                                   loom_rewriter_t* rewriter,
+                                                   loom_op_t* op,
+                                                   loom_value_id_t* out_value) {
+  loom_canonicalize_rewrite_state_t* state = user_data;
+  loom_cleanup_build_value_fn_t build_value =
+      state->patterns.lookup_value_builder(op->kind);
+  if (!build_value) {
+    return iree_ok_status();
+  }
+  const loom_value_id_t result = loom_op_const_results(op)[0];
+  const loom_type_t type = loom_module_value_type(rewriter->module, result);
+  // A value builder has the priority of the ordinary op canonicalizer.
+  // Leave higher-priority cleanup and competing registered patterns to the
+  // normal worklist, where they can change types or the surrounding graph.
+  if (loom_canonicalize_has_pattern(state->patterns.pre_fold, op->kind) ||
+      loom_canonicalize_has_pattern(state->patterns.post_type, op->kind) ||
+      loom_rewriter_is_trivially_dead(rewriter, op) ||
+      (loom_module_has_poison(rewriter->module) &&
+       loom_canonicalize_op_has_poison_operand(rewriter->module, op)) ||
+      loom_type_has_static_zero_extent(type) ||
+      loom_rewriter_can_fold(rewriter, op) ||
+      loom_type_propagator_may_apply_op(state->type_propagator, rewriter, op,
+                                        loom_op_vtable(rewriter->module, op))) {
+    return iree_ok_status();
+  }
+  // An exact lane splat takes precedence inside vector canonicalization.
+  if (loom_type_is_vector(type) && rewriter->fact_table) {
+    loom_value_facts_t element;
+    if (loom_value_facts_query_all_equal_element(
+            &rewriter->fact_table->context,
+            loom_rewriter_value_facts(rewriter, result), &element) &&
+        loom_value_facts_is_exact(element)) {
+      return iree_ok_status();
+    }
+  }
+  return build_value(op, rewriter, out_value);
 }
 
 static iree_status_t loom_canonicalize_begin_iteration(
@@ -867,12 +919,28 @@ static iree_status_t loom_canonicalize_rewrite_op(
   if (vtable && vtable->canonicalize &&
       !iree_any_bit_set(vtable->vtable_flags,
                         LOOM_OP_VTABLE_CANONICALIZE_WITHOUT_FACTS)) {
+    loom_block_t* block = op->parent_block;
     rewriter->flags = 0;
     IREE_RETURN_IF_ERROR(vtable->canonicalize(op, rewriter));
     if (iree_any_bit_set(rewriter->flags, LOOM_REWRITER_FLAG_CHANGED)) {
       loom_greedy_rewrite_result_record_change(
           result, rewriter, LOOM_GREEDY_REWRITE_CHANGE_FLAG_COUNT_MODIFIED_OP);
       *out_changed = true;
+      // Pay for a block sweep only after repeated substitutions have already
+      // spent that much work publishing intermediate facts to their users.
+      if (state->patterns.lookup_value_builder &&
+          state->patterns.lookup_value_builder(op->kind)) {
+        if (state->last_value_block != block) {
+          state->last_value_block = block;
+          state->value_batch_start = rewriter->published_fact_op_count;
+        } else if (rewriter->published_fact_op_count -
+                       state->value_batch_start >=
+                   block->op_count) {
+          IREE_RETURN_IF_ERROR(loom_greedy_rewrite_block_values(
+              rewriter, block, loom_canonicalize_build_value, state, result));
+          state->value_batch_start = rewriter->published_fact_op_count;
+        }
+      }
       return iree_ok_status();
     }
   }
