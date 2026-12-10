@@ -6,9 +6,9 @@
 
 #include "loom/serve/service/text/cache_policy.h"
 
-uint64_t loom_serve_text_cache_default_target(uint64_t memory_limit) {
+uint64_t loom_serve_text_cache_default_target(uint64_t cache_limit) {
   const uint64_t target = UINT64_C(2) * 1024 * 1024 * 1024;
-  return memory_limit ? iree_min(target, memory_limit / 16) : target;
+  return cache_limit ? iree_min(target, cache_limit / 16) : target;
 }
 
 static iree_host_size_t loom_serve_text_cache_endpoints(
