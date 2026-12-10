@@ -181,7 +181,7 @@ TEST(AmdgpuTargetProfileTest, SelectsTargetLocalDescriptorContract) {
   EXPECT_EQ(a0_profile.identity.target, gfx1250_a0);
 }
 
-TEST(AmdgpuTargetProfileTest, PreservesExplicitPresetSubgroupSize) {
+TEST(AmdgpuTargetProfileTest, SelectsSupportedSubgroupsPerRoot) {
   const loom_amdgpu_target_info_t* target = nullptr;
   IREE_ASSERT_OK(
       loom_amdgpu_target_info_lookup_target(IREE_SV("gfx1151"), &target));
@@ -210,6 +210,31 @@ TEST(AmdgpuTargetProfileTest, PreservesExplicitPresetSubgroupSize) {
   EXPECT_FALSE(loom_target_facts_field_is_explicit(
       implicit_facts, LOOM_TARGET_FACT_FIELD_SUBGROUP_SIZE));
 
+  const loom_target_facts_t* required_32 = nullptr;
+  IREE_ASSERT_OK(loom_target_facts_builder_refine_subgroup_size(
+      implicit_facts, 32, &arena, &required_32));
+  ASSERT_NE(required_32, nullptr);
+  EXPECT_EQ(required_32->storage.snapshot.subgroup_size, 32u);
+  EXPECT_TRUE(loom_target_facts_field_is_explicit(
+      required_32, LOOM_TARGET_FACT_FIELD_SUBGROUP_SIZE));
+
+  const loom_target_facts_t* required_64 = nullptr;
+  IREE_ASSERT_OK(loom_target_facts_builder_refine_subgroup_size(
+      implicit_facts, 64, &arena, &required_64));
+  ASSERT_NE(required_64, nullptr);
+  EXPECT_EQ(required_64->storage.snapshot.subgroup_size, 64u);
+  EXPECT_TRUE(loom_target_facts_field_is_explicit(
+      required_64, LOOM_TARGET_FACT_FIELD_SUBGROUP_SIZE));
+  EXPECT_EQ(implicit_facts->storage.snapshot.subgroup_size, 0u);
+
+  const loom_target_facts_t* incompatible = nullptr;
+  IREE_ASSERT_OK(loom_target_facts_builder_refine_subgroup_size(
+      required_32, 64, &arena, &incompatible));
+  EXPECT_EQ(incompatible, nullptr);
+  IREE_ASSERT_OK(loom_target_facts_builder_refine_subgroup_size(
+      implicit_facts, 16, &arena, &incompatible));
+  EXPECT_EQ(incompatible, nullptr);
+
   loom_target_bundle_storage_t storage = explicit_facts->storage;
   loom_target_bundle_storage_rebind(&storage);
   storage.snapshot.subgroup_size = 64;
@@ -223,6 +248,8 @@ TEST(AmdgpuTargetProfileTest, PreservesExplicitPresetSubgroupSize) {
       explicit_facts, wave64_requirement));
   EXPECT_TRUE(loom_target_facts_satisfy_specialization_requirement(
       explicit_facts, implicit_facts));
+  EXPECT_TRUE(
+      loom_target_facts_are_equivalent(required_64, wave64_requirement));
 
   // Selecting a root commits the preference without modifying the reusable
   // profile. That choice cannot later be replaced by a callee requirement.
@@ -238,9 +265,9 @@ TEST(AmdgpuTargetProfileTest, PreservesExplicitPresetSubgroupSize) {
   IREE_ASSERT_OK(loom_target_facts_builder_select_execution(
       selected_facts, &arena, &reselected_facts));
   EXPECT_EQ(reselected_facts, selected_facts);
-  IREE_ASSERT_OK(loom_target_facts_builder_select_execution(
-      wave64_requirement, &arena, &reselected_facts));
-  EXPECT_EQ(reselected_facts, wave64_requirement);
+  IREE_ASSERT_OK(loom_target_facts_builder_select_execution(required_64, &arena,
+                                                            &reselected_facts));
+  EXPECT_EQ(reselected_facts, required_64);
 
   iree_arena_deinitialize(&arena);
   iree_arena_block_pool_deinitialize(&block_pool);

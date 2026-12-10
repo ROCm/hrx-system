@@ -428,8 +428,9 @@ class ReaderTest : public ::testing::Test {
     loom_op_t* kernel_op = nullptr;
     IREE_CHECK_OK(loom_kernel_def_build(
         &module_builder, /*build_flags=*/0, /*linkage=*/0, /*retain=*/0,
-        loom_symbol_ref_null(), LOOM_STRING_ID_INVALID, /*export_linkage=*/0,
-        callee, &index_type, 1, /*arg_types=*/nullptr,
+        loom_symbol_ref_null(), loom_parameterized_attr_array_empty(),
+        LOOM_STRING_ID_INVALID, /*export_linkage=*/0, callee, &index_type, 1,
+        /*arg_types=*/nullptr,
         /*arg_types_count=*/0, /*predicates=*/nullptr,
         /*predicates_count=*/0, LOOM_LOCATION_UNKNOWN, &kernel_op));
     module->symbols.entries[symbol_id].flags = LOOM_SYMBOL_FLAG_PUBLIC;
@@ -3239,10 +3240,12 @@ TEST_F(ReaderTest, IndexesKernelRootRegionRoles) {
   EXPECT_EQ(result.error_count, 0u) << ::testing::PrintToString(error_ids);
   ASSERT_NE(read_module, nullptr);
   ASSERT_EQ(read_module->symbols.count, 1u);
-  const loom_op_t* read_kernel = read_module->symbols.entries[0].defining_op;
+  loom_op_t* read_kernel = read_module->symbols.entries[0].defining_op;
   ASSERT_NE(read_kernel, nullptr);
   EXPECT_NE(loom_kernel_def_config(read_kernel), nullptr);
   EXPECT_NE(loom_kernel_def_body(read_kernel), nullptr);
+  EXPECT_FALSE(loom_func_like_has_requires(
+      loom_func_like_cast(read_module, read_kernel)));
 
   loom_module_free(read_module);
   iree_arena_deinitialize(&metadata_arena);

@@ -991,6 +991,13 @@ loom_parameterized_attr_array_t loom_func_like_requires(loom_func_like_t func) {
       loom_op_attrs(func.op)[func.vtable->requires_attr_index]);
 }
 
+bool loom_func_like_has_requires(loom_func_like_t func) {
+  return func.vtable != NULL &&
+         func.vtable->requires_attr_index != LOOM_ATTR_INDEX_NONE &&
+         !loom_attr_is_absent(
+             loom_op_const_attrs(func.op)[func.vtable->requires_attr_index]);
+}
+
 int64_t loom_func_like_specialization_count(loom_func_like_t func) {
   if (!func.vtable ||
       func.vtable->specialization_count_attr_index == LOOM_ATTR_INDEX_NONE) {

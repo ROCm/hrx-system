@@ -1244,6 +1244,10 @@ const loom_predicate_t* loom_func_like_predicates(loom_func_like_t func,
 // requirements.
 loom_parameterized_attr_array_t loom_func_like_requires(loom_func_like_t func);
 
+// Returns true when |func| has an authored requirements attribute, including
+// an explicitly present empty array.
+bool loom_func_like_has_requires(loom_func_like_t func);
+
 // Returns the number of leading function arguments consumed while
 // materializing the function-like artifact. Returns zero when the function
 // has no distinct specialization arguments or |func| is invalid.

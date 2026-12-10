@@ -216,6 +216,13 @@ static iree_status_t loom_link_kernel_config_build_declaration(
         header->attributes[header->func_like->export_symbol_attr_index];
     attributes[vtable->func_like->export_linkage_attr_index] =
         header->attributes[header->func_like->export_linkage_attr_index];
+    const loom_attribute_t source_requirements =
+        header->attributes[header->func_like->requires_attr_index];
+    if (!loom_attr_is_absent(source_requirements)) {
+      IREE_RETURN_IF_ERROR(loom_module_make_parameterized_attr_array(
+          module, loom_attr_as_parameterized_array(source_requirements),
+          &attributes[vtable->func_like->requires_attr_index]));
+    }
   }
   if (!is_entry) {
     const loom_attribute_t source_predicates =
@@ -660,6 +667,18 @@ static iree_status_t loom_link_kernel_config_build_ir_declaration(
   loom_symbol_ref_t target = loom_symbol_ref_null();
   IREE_RETURN_IF_ERROR(loom_ir_remap_symbol_ref(
       &remap, loom_func_like_target(source_function), &target));
+  loom_parameterized_attr_array_t requirements =
+      loom_parameterized_attr_array_empty();
+  const bool has_requirements = loom_func_like_has_requires(source_function);
+  if (has_requirements) {
+    loom_attribute_t requirements_attr = loom_attr_absent();
+    IREE_RETURN_IF_ERROR(loom_ir_remap_attribute(
+        &remap,
+        loom_op_const_attrs(
+            source_op)[source_function.vtable->requires_attr_index],
+        &requirements_attr));
+    requirements = loom_attr_as_parameterized_array(requirements_attr);
+  }
   loom_location_id_t location = LOOM_LOCATION_UNKNOWN;
   IREE_RETURN_IF_ERROR(
       loom_ir_remap_location_id(&remap, source_op->location, &location));
@@ -717,6 +736,9 @@ static iree_status_t loom_link_kernel_config_build_ir_declaration(
     if (loom_symbol_ref_is_valid(target)) {
       build_flags |= LOOM_KERNEL_DECL_BUILD_FLAG_HAS_TARGET;
     }
+    if (has_requirements) {
+      build_flags |= LOOM_KERNEL_DECL_BUILD_FLAG_HAS_REQUIRES;
+    }
     if (export_symbol != LOOM_STRING_ID_INVALID) {
       build_flags |= LOOM_KERNEL_DECL_BUILD_FLAG_HAS_EXPORT_SYMBOL;
     }
@@ -725,8 +747,8 @@ static iree_status_t loom_link_kernel_config_build_ir_declaration(
     }
     IREE_RETURN_IF_ERROR(loom_kernel_decl_build(
         builder, build_flags, loom_kernel_def_retain(source_op), target,
-        export_symbol, loom_kernel_def_export_linkage(source_op), target_callee,
-        workload_types, source_workloads.count, argument_types,
+        requirements, export_symbol, loom_kernel_def_export_linkage(source_op),
+        target_callee, workload_types, source_workloads.count, argument_types,
         source_argument_count, /*predicates=*/NULL, /*predicates_count=*/0,
         location, out_declaration));
   }

@@ -107,8 +107,9 @@ class ResolveLaunchesTest : public ::testing::Test {
     loom_op_t* declaration = nullptr;
     IREE_CHECK_OK(loom_kernel_decl_build(
         &module_builder_, /*build_flags=*/0, /*retain=*/0,
-        loom_symbol_ref_null(), LOOM_STRING_ID_INVALID, /*export_linkage=*/0,
-        symbol, &workload_type, 1, /*args_types=*/nullptr,
+        loom_symbol_ref_null(), loom_parameterized_attr_array_empty(),
+        LOOM_STRING_ID_INVALID, /*export_linkage=*/0, symbol, &workload_type, 1,
+        /*args_types=*/nullptr,
         /*args_types_count=*/0, /*predicates=*/nullptr,
         /*predicates_count=*/0, LOOM_LOCATION_UNKNOWN, &declaration));
     return symbol;

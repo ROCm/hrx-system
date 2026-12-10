@@ -16,6 +16,7 @@
 #include "loom/ir/context.h"
 #include "loom/ir/module.h"
 #include "loom/ops/func/ops.h"
+#include "loom/ops/kernel/ops.h"
 #include "loom/ops/target/ops.h"
 #include "loom/ops/test/ops.h"
 #include "loom/target/provider.h"
@@ -139,8 +140,15 @@ class TargetSpecializationTest : public ::testing::Test {
                                      &block_pool_);
     loom_context_initialize(iree_allocator_system(), &context_);
     RegisterDialect(LOOM_DIALECT_FUNC, loom_func_dialect_vtables);
+    RegisterDialect(LOOM_DIALECT_KERNEL, loom_kernel_dialect_vtables);
     RegisterDialect(LOOM_DIALECT_TARGET, loom_target_dialect_vtables);
     RegisterDialect(LOOM_DIALECT_TEST, loom_test_dialect_vtables);
+    iree_host_size_t parameterized_attr_count = 0;
+    const loom_parameterized_attr_descriptor_t* parameterized_attrs =
+        loom_target_dialect_parameterized_attrs(&parameterized_attr_count);
+    IREE_ASSERT_OK(loom_context_register_parameterized_attrs(
+        &context_, LOOM_DIALECT_TARGET, parameterized_attrs,
+        parameterized_attr_count));
     IREE_ASSERT_OK(loom_context_finalize(&context_));
     IREE_ASSERT_OK(
         loom_target_environment_initialize(&kTestProviderSet, &environment_));
@@ -324,6 +332,65 @@ func.def public target(@unrequested_family) @unrequested() {
   EXPECT_EQ(loom_target_function_version_list_find(
                 &result.function_versions.list, unrequested),
             nullptr);
+}
+
+TEST_F(TargetSpecializationTest, AppliesKernelExecutionRequirementsAtTheRoot) {
+  ModulePtr module = Parse(R"(
+kernel.decl requires [#target.subgroup.size<7>] @supported() launch()
+
+kernel.decl requires [#target.subgroup.size<7>] @peer() launch()
+
+kernel.decl requires [#target.subgroup.size<32>] @unsupported() launch()
+)");
+  const TestTargetProfile profile =
+      MakeTestProfile(LOOM_TEST_TARGET_KIND_QUIRKY);
+  const loom_target_specialization_request_t supported_requests[] = {
+      {
+          .function_ref = loom_func_like_callee(
+              Function(module.get(), IREE_SV("supported"))),
+          .target_profile = &profile.base,
+      },
+      {
+          .function_ref =
+              loom_func_like_callee(Function(module.get(), IREE_SV("peer"))),
+          .target_profile = &profile.base,
+      },
+  };
+  const SpecializationResult supported = Specialize(
+      module.get(), supported_requests, IREE_ARRAYSIZE(supported_requests));
+  ASSERT_EQ(supported.error_count, 0u);
+  const loom_target_function_version_t* supported_version =
+      loom_target_function_version_list_find(
+          &supported.function_versions.list,
+          Function(module.get(), IREE_SV("supported")));
+  const loom_target_function_version_t* peer_version =
+      loom_target_function_version_list_find(
+          &supported.function_versions.list,
+          Function(module.get(), IREE_SV("peer")));
+  ASSERT_NE(supported_version, nullptr);
+  ASSERT_NE(peer_version, nullptr);
+  EXPECT_EQ(
+      supported_version->resolved_target.facts->storage.snapshot.subgroup_size,
+      7u);
+  EXPECT_EQ(supported_version->resolved_target.facts,
+            peer_version->resolved_target.facts);
+  EXPECT_EQ(supported_version->target_context_ordinal,
+            peer_version->target_context_ordinal);
+
+  const loom_target_specialization_request_t unsupported_request = {
+      .function_ref =
+          loom_func_like_callee(Function(module.get(), IREE_SV("unsupported"))),
+      .target_profile = &profile.base,
+  };
+  DiagnosticCollector diagnostic_collector;
+  const SpecializationResult unsupported =
+      Specialize(module.get(), &unsupported_request, 1, &diagnostic_collector);
+  EXPECT_EQ(unsupported.error_count, 1u);
+  EXPECT_EQ(unsupported.function_versions.list.count, 0u);
+  EXPECT_EQ(diagnostic_collector.error, LOOM_ERR_TARGET_099);
+  EXPECT_EQ(diagnostic_collector.strings,
+            (std::vector<std::string>{"unsupported", "target.subgroup.size",
+                                      "test-quirky"}));
 }
 
 TEST_F(TargetSpecializationTest,

@@ -18,6 +18,7 @@ extern "C" {
 #endif
 
 typedef struct loom_context_t loom_context_t;
+typedef struct iree_arena_allocator_t iree_arena_allocator_t;
 
 typedef uint8_t loom_target_condition_outcome_t;
 
@@ -46,6 +47,15 @@ typedef iree_string_view_t (*loom_target_condition_validate_fn_t)(
 typedef loom_target_condition_outcome_t (*loom_target_condition_evaluate_fn_t)(
     const loom_target_facts_t* facts, loom_attribute_t condition);
 
+// Refines an execution root's immutable target facts to satisfy one condition.
+// Returns the original or arena-owned refined facts when the target can select
+// a satisfying mode, or NULL when it cannot. Template applicability never
+// invokes this callback: provider requirements remain filters over facts that
+// an execution root has already selected.
+typedef iree_status_t (*loom_target_condition_specialize_fn_t)(
+    const loom_target_facts_t* facts, loom_attribute_t condition,
+    iree_arena_allocator_t* arena, const loom_target_facts_t** out_facts);
+
 // Projects one typed static condition into the ordinary predicate it places
 // on a matching contextual query result. Returns false when |query_key|
 // identifies a different projection within the same family. The authored
@@ -66,12 +76,15 @@ struct loom_target_condition_descriptor_t {
   // Infallible hot evaluator over immutable facts.
   loom_target_condition_evaluate_fn_t evaluate;
 
+  // Optional cold execution-root mode selection.
+  loom_target_condition_specialize_fn_t specialize;
+
   // Optional projection into the shared SSA fact-predicate domain.
   loom_target_condition_project_query_predicate_fn_t project_query_predicate;
 };
 
 static_assert(sizeof(loom_target_condition_descriptor_t) ==
-                  (IREE_PTR_SIZE == 8 ? 32 : 16),
+                  (IREE_PTR_SIZE == 8 ? 40 : 20),
               "target condition descriptor must remain compact");
 
 // One semantically resolved authored target condition.
@@ -100,6 +113,25 @@ const loom_target_condition_descriptor_t* loom_target_condition_resolve(
 iree_string_view_t loom_target_condition_validate(
     const loom_target_condition_descriptor_t* descriptor,
     loom_attribute_t condition);
+
+// Selects a supported execution-root mode satisfying |condition|. A condition
+// already proven by |facts| returns |facts| directly. An incompatible fact
+// family, a condition with no selectable mode, or an unsupported requirement
+// returns NULL without changing |facts|. Only allocation may fail.
+iree_status_t loom_target_condition_specialize(
+    const loom_target_condition_descriptor_t* descriptor,
+    loom_attribute_t condition, const loom_target_facts_t* facts,
+    iree_arena_allocator_t* arena, const loom_target_facts_t** out_facts);
+
+// Applies an ordered set of execution-root conditions before target defaults
+// are selected. Returns the original or successively refined facts when every
+// condition is satisfiable. An unsupported condition returns NULL facts and a
+// pointer to the rejecting condition; only allocation may fail.
+iree_status_t loom_target_conditions_specialize(
+    const loom_target_condition_t* conditions, uint16_t condition_count,
+    const loom_target_facts_t* facts, iree_arena_allocator_t* arena,
+    const loom_target_facts_t** out_facts,
+    const loom_target_condition_t** out_rejected_condition);
 
 // Evaluates one resolved descriptor/value pair against bound facts.
 // Provider summaries preserve this pair so selection performs only this

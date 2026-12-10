@@ -1524,6 +1524,12 @@ kernel.decl @valid_predicate_contract() launch(%tokens: i32, %capacity: i32) whe
 
 // ====
 
+// Kernel requirements use the shared typed target-condition contract.
+// ERROR@+1: TARGET/068 {function_name="invalid_subgroup_requirement", condition_index="0", reason="target.subgroup.size requires a nonzero unsigned 32-bit size"}
+kernel.decl requires [#target.subgroup.size<0>] @invalid_subgroup_requirement() launch()
+
+// ====
+
 // Kernel definitions also run the shared function contract before their
 // launch-purity and barrier-control checks.
 // ERROR@+1: STRUCTURE/032 {op_name="kernel.def", field_name="predicates[0].arg[0]", required_origin="a function argument or result"}

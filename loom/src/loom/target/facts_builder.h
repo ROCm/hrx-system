@@ -36,6 +36,14 @@ iree_status_t loom_target_facts_builder_select_execution(
     const loom_target_facts_t* source, iree_arena_allocator_t* arena,
     const loom_target_facts_t** out_facts);
 
+// Refines |source| to require one supported subgroup size without committing
+// any other open execution choice. Returns NULL in |out_facts| when the target
+// family cannot select |subgroup_size| from |source|. A successful refinement
+// is immutable arena-owned storage whose explicit facts retain the requirement.
+iree_status_t loom_target_facts_builder_refine_subgroup_size(
+    const loom_target_facts_t* source, uint32_t subgroup_size,
+    iree_arena_allocator_t* arena, const loom_target_facts_t** out_facts);
+
 // Projects the environment selected at an independent execution boundary.
 // Unresolved environments remain NULL; ordinary worker targets retain their
 // identity. This does not select optional execution modes for reusable source.

@@ -89,6 +89,7 @@ static iree_status_t loom_pipeline_workgroup_apply(
     loom_builder_set_before(builder, function.op);
     status = loom_kernel_def_build(
         builder, flags, 0, retained ? LOOM_KERNEL_RETAIN_RETAIN : 0, target,
+        loom_parameterized_attr_array_empty(),
         module->symbols.entries[symbol.symbol_id].name_id, 0, symbol, NULL, 0,
         argument_types, source->arg_count, predicates, predicate_count,
         location, &kernel);
