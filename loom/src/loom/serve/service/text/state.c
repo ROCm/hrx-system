@@ -350,6 +350,7 @@ iree_status_t loom_serve_text_state_row_suspend(
   status =
       iree_status_join(status, loom_runtime_execution_drain(state->execution));
   if (iree_status_is_ok(status)) {
+    loom_runtime_snapshot_set_live(row->snapshot, true);
     if (state->spill_store) {
       loom_runtime_snapshot_park(state->spill_store, row->snapshot);
     }

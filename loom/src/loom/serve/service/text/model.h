@@ -971,12 +971,15 @@ loom_runtime_snapshot_t* loom_serve_text_model_recover_snapshot(
 void loom_serve_text_model_set_spill_observer(
     loom_serve_text_model_t* model, loom_runtime_wake_callback_t observer);
 
-// Captures an idle row's retained private/target/draft state into one DRAM
-// image, then returns its physical block IDs. Host frontier, pending prediction
-// and metrics survive. Requires elastic pooled storage; reset/empty rows are
-// already inactive. model_trim can reclaim the released device backing.
-// Suspended rows cannot be scheduled until try_resume succeeds. Calls retire
-// their transfers before returning; platform/IO failures remain terminal.
+// Releases the row's completion reservation, then captures its retained
+// private/target/draft state into one DRAM image and returns its physical
+// block IDs. Host frontier, pending prediction and metrics survive; a CONTINUE
+// reservation after try_resume restores completion capacity. Requires elastic
+// pooled storage; reset/empty rows are already inactive. model_trim can reclaim
+// the released device backing. Suspended rows cannot be scheduled until
+// try_resume succeeds. Calls retire their transfers before returning;
+// platform/IO failures remain terminal. With a spill store the image is parked
+// there as live, so the disk budget never discards it.
 iree_status_t loom_serve_text_row_suspend(loom_serve_text_row_t* row);
 
 // Admits fresh logical IDs and physical slabs, restores logical-order contents

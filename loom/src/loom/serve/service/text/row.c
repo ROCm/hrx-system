@@ -76,10 +76,7 @@ iree_host_size_t loom_serve_text_row_suspended_bytes(
 }
 
 iree_status_t loom_serve_text_row_suspend(loom_serve_text_row_t* row) {
-  if (row->state->reserved_extent) {
-    return iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
-                            "cannot suspend an active request reservation");
-  }
+  loom_serve_text_row_release_reservation(row);
   return loom_serve_text_state_row_suspend(row->state);
 }
 
