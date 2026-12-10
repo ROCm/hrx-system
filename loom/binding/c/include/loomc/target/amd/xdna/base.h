@@ -26,7 +26,7 @@ extern "C" {
 /// Canonical Loom-owned XDNA ELF32 executable format.
 #define LOOMC_ARTIFACT_FORMAT_XDNA "xdna"
 
-/// Creates a target environment containing the AIE2P XDNA compiler and emitter.
+/// Creates a target environment containing the selected XDNA compilers.
 ///
 /// @param allocator Host allocator used for target-environment storage.
 /// @param out_target_environment Receives one retained environment on success.

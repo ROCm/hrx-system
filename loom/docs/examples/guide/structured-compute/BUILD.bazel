@@ -6,7 +6,9 @@
 #
 # bazel-to-cmake: skip
 
-load("@hrx//loom/build_tools/bazel:defs.bzl", "loom_library")
+load("@hrx//loom/build_tools/bazel:defs.bzl", "loom_kernel_library", "loom_library")
+load("@hrx//loom/target/amdgpu:execution_profiles.bzl", "AMD_GPU_HARDWARE_PROFILE", "AMD_GPU_TSAN_PROFILE")
+load("@hrx//loom/target/spirv:execution_profiles.bzl", "SPIRV_VULKAN_HARDWARE_PROFILE")
 
 package(
     default_visibility = ["//visibility:private"],
@@ -22,5 +24,21 @@ loom_library(
         "matrix-fragments.loom",
         "reductions.loom",
         "vector-values.loom",
+    ],
+)
+
+loom_kernel_library(
+    name = "mixed_memory_exchange",
+    srcs = ["mixed-memory-exchange.loom"],
+    benchmark_smoke = False,
+    execution_profiles = [
+        AMD_GPU_HARDWARE_PROFILE,
+        AMD_GPU_TSAN_PROFILE,
+        SPIRV_VULKAN_HARDWARE_PROFILE,
+    ],
+    targets = [
+        "@hrx//loom/target/amdgpu:gfx11-generic",
+        "@hrx//loom/target/amdgpu:gfx12-generic",
+        "@hrx//loom/target/spirv:vulkan1.3+bda",
     ],
 )

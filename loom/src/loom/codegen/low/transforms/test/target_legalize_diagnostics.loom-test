@@ -106,6 +106,21 @@ func.def target(@test_target) @rejects_target_shaped_mma_without_layout_fallback
 }
 
 // ====
+// RUN: pass target-legalize{mode=final}
+
+test.target<low_core> @test_target
+
+func.def target(@test_target) @rejects_unrepresentable_saturated_sum(%a: vector<16xi32>, %b: vector<16xi32>, %c: vector<16xi32>) -> (vector<16xi32>) {
+  %n = index.constant 4 : index
+  %lhs = vector.fragment<lhs> %a shape [%n, %n] : vector<16xi32>
+  %rhs = vector.fragment<rhs> %b shape [%n, %n] : vector<16xi32>
+  %init = vector.fragment<init> %c shape [%n, %n] : vector<16xi32>
+  // ERROR@+1: TARGET/039 {source_contract="target.reference", matrix_constraint="reference.matrix_saturation_range"}
+  %result = vector.mma<saturate> %lhs, %rhs, %init : vector<16xi32>, vector<16xi32>, vector<16xi32>
+  func.return %result : vector<16xi32>
+}
+
+// ====
 // RUN: pass target-legalize{mode=final,policy=require-native}
 
 test.target<low_core> @test_target

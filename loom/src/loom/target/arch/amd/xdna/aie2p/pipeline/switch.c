@@ -29,16 +29,16 @@ iree_status_t loom_aie2p_native_ingress_circuits(
                    iree_min(column, destination.column));
     }
   }
-  loom_aie2p_array_route_builder_t routing;
-  IREE_RETURN_IF_ERROR(loom_aie2p_array_route_builder_initialize(
+  loom_xdna_array_route_builder_t routing;
+  IREE_RETURN_IF_ERROR(loom_xdna_array_route_builder_initialize(
       family, capacity, arena, &routing));
   for (iree_host_size_t i = 0; i < connections->group_count; ++i) {
     const loom_aie2p_native_connection_t* group = &connections->groups[i];
-    loom_aie2p_array_route_tree_t tree = {0};
+    loom_xdna_array_route_tree_t tree = {0};
     for (iree_host_size_t j = 0; j < group->destination_count; ++j) {
       const loom_aie2p_native_connection_endpoint_t destination =
           connections->destinations[group->destination_offset + j];
-      if (!loom_aie2p_array_route_stream(
+      if (!loom_xdna_array_route_stream(
               &routing, (uint32_t)i, &tree, group->source.coordinate,
               LOOM_XDNA_STREAM_PORT_DMA, group->source.channel,
               destination.coordinate, destination.port, destination.channel,
@@ -120,7 +120,7 @@ typedef struct loom_aie2p_native_switch_admission_t {
 } loom_aie2p_native_switch_admission_t;
 
 static iree_status_t loom_aie2p_native_switch_initialize(
-    const loom_aie2p_array_route_builder_t* routing,
+    const loom_xdna_array_route_builder_t* routing,
     loom_xdna_tile_coordinate_t coordinate, iree_arena_allocator_t* arena,
     loom_aie2p_native_switch_admission_t* state) {
   // All three tile kinds share word encodings. Generated register patterns
@@ -619,8 +619,8 @@ iree_status_t loom_aie2p_native_switches_build(
   loom_aie2p_native_switch_t** tail = &head;
   for (iree_host_size_t i = 0; i < input->routing->route_count; ++i) {
     const loom_aie2p_native_route_t* selected = &input->routes[i];
-    const loom_aie2p_array_route_plan_t* edge = selected->edge;
-    if (edge->switch_kind == LOOM_AIE2P_ARRAY_SWITCH_KIND_SHIM_MUX) {
+    const loom_xdna_array_route_plan_t* edge = selected->edge;
+    if (edge->switch_kind == LOOM_XDNA_ARRAY_SWITCH_KIND_SHIM_MUX) {
       continue;
     }
     const iree_host_size_t tile_index =

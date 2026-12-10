@@ -30,13 +30,33 @@ iree_status_t iree_hal_amd_xdna_executable_storage_validate_relocation(
   return iree_ok_status();
 }
 
-static void iree_hal_amd_xdna_executable_write_shim_address(uint8_t* target,
-                                                            uint64_t address) {
-  const uint32_t low = iree_unaligned_load_le_u32(target);
-  const uint32_t high = iree_unaligned_load_le_u32(target + 4);
-  iree_unaligned_store_le_u32(target, (low & 3u) | (uint32_t)address);
-  iree_unaligned_store_le_u32(
-      target + 4, (high & UINT32_C(0xFFFF0000)) | (uint32_t)(address >> 32));
+static void iree_hal_amd_xdna_executable_write_address(uint32_t kind,
+                                                       uint8_t* field,
+                                                       uint64_t address) {
+  switch (kind) {
+    case IREE_XDNA_ELF_RELOCATION_KIND_SHIM_ADDRESS: {
+      const uint32_t low = iree_unaligned_load_le_u32(field);
+      const uint32_t high = iree_unaligned_load_le_u32(field + 4);
+      iree_unaligned_store_le_u32(field, (low & 3u) | (uint32_t)address);
+      iree_unaligned_store_le_u32(
+          field + 4, (high & UINT32_C(0xFFFF0000)) | (uint32_t)(address >> 32));
+      break;
+    }
+    case IREE_XDNA_ELF_RELOCATION_KIND_SHIM_ADDRESS_57: {
+      const uint32_t high = iree_unaligned_load_le_u32(field);
+      const uint32_t low = iree_unaligned_load_le_u32(field + 4);
+      iree_unaligned_store_le_u32(
+          field, (high & UINT32_C(0xFE000000)) | (uint32_t)(address >> 32));
+      iree_unaligned_store_le_u32(field + 4, (low & 3u) | (uint32_t)address);
+      break;
+    }
+    case IREE_XDNA_ELF_RELOCATION_KIND_CONTROLLER_ADDRESS_64:
+    case IREE_HAL_AMD_XDNA_RELOCATION_PDI_ADDRESS_64:
+      iree_unaligned_store_le_u64(field, address);
+      break;
+    default:
+      IREE_ASSERT_UNREACHABLE("unadmitted XDNA address field");
+  }
 }
 
 static iree_status_t iree_hal_amd_xdna_executable_entry(
@@ -130,11 +150,7 @@ iree_status_t iree_hal_amd_xdna_executable_storage_load(
                      relocation.byte_offset;
     const uint64_t address = storage[relocation.source_ordinal].device_address +
                              (uint64_t)relocation.addend;
-    if (relocation.kind == IREE_HAL_AMD_XDNA_RELOCATION_PDI_ADDRESS_64) {
-      iree_unaligned_store_le_u64(field, address);
-    } else {
-      iree_hal_amd_xdna_executable_write_shim_address(field, address);
-    }
+    iree_hal_amd_xdna_executable_write_address(relocation.kind, field, address);
   }
   return iree_ok_status();
 }
@@ -151,7 +167,8 @@ void iree_hal_amd_xdna_executable_storage_patch(
     const iree_xdna_elf_relocation_record_t relocation =
         iree_hal_amd_xdna_image_tables_relocation(
             tables, entry.first_dynamic_relocation + i);
-    iree_hal_amd_xdna_executable_write_shim_address(
+    iree_hal_amd_xdna_executable_write_address(
+        relocation.kind,
         storage[relocation.destination_use].mapping.data +
             relocation.byte_offset,
         bindings[relocation.source_ordinal].device_address +

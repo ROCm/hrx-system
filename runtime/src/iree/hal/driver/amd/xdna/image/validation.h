@@ -9,9 +9,9 @@
 #ifndef IREE_HAL_DRIVER_AMD_XDNA_IMAGE_VALIDATION_H_
 #define IREE_HAL_DRIVER_AMD_XDNA_IMAGE_VALIDATION_H_
 
-#include "iree/hal/driver/amd/xdna/image/aie2p/target.h"
 #include "iree/hal/driver/amd/xdna/image/directory.h"
 #include "iree/hal/driver/amd/xdna/image/tables.h"
+#include "iree/hal/driver/amd/xdna/image/target.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -23,7 +23,7 @@ extern "C" {
 iree_status_t iree_hal_amd_xdna_image_validate(
     const iree_hal_amd_xdna_image_tables_t* tables,
     const iree_hal_amd_xdna_image_directory_t* directory,
-    const iree_hal_amd_xdna_aie2p_target_t* target);
+    const iree_hal_amd_xdna_image_target_t* target);
 
 #ifdef __cplusplus
 }  // extern "C"

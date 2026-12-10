@@ -143,6 +143,7 @@ static void iree_async_iocp_socket_initialize(
                     iree_memory_order_release);
   socket->type = type;
   socket->state = IREE_ASYNC_SOCKET_STATE_CREATED;
+  socket->send_closed_wait_registered = false;
   socket->flags = flags;
   iree_atomic_store(&socket->failure_status, (intptr_t)iree_ok_status(),
                     iree_memory_order_release);
@@ -404,6 +405,86 @@ void iree_async_iocp_socket_destroy(iree_async_proactor_iocp_t* proactor,
   iree_allocator_free(proactor->base.allocator, socket);
 
   IREE_TRACE_ZONE_END(z0);
+}
+
+//===----------------------------------------------------------------------===//
+// Send closure after receive EOF
+//===----------------------------------------------------------------------===//
+
+iree_status_t iree_async_iocp_send_closed_monitor_open(
+    iree_async_socket_t* socket, iree_async_primitive_t* out_monitor) {
+  if (socket->send_closed_wait_registered) {
+    return iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
+                            "socket already has a send-closure wait");
+  }
+  HANDLE event = CreateEventW(NULL, TRUE, FALSE, NULL);
+  if (!event) {
+    DWORD error = GetLastError();
+    return iree_make_status(iree_status_code_from_win32_error(error),
+                            "CreateEventW failed (error %lu)",
+                            (unsigned long)error);
+  }
+  SOCKET handle = (SOCKET)socket->primitive.value.win32_handle;
+  if (WSAEventSelect(handle, event, FD_CLOSE) == SOCKET_ERROR) {
+    int error = WSAGetLastError();
+    CloseHandle(event);
+    return iree_make_status(iree_status_code_from_win32_error(error),
+                            "WSAEventSelect(FD_CLOSE) failed (WSA error %d)",
+                            error);
+  }
+  socket->send_closed_wait_registered = true;
+  *out_monitor = iree_async_primitive_from_win32_handle((uintptr_t)event);
+  return iree_ok_status();
+}
+
+iree_status_t iree_async_iocp_send_closed_monitor_check(
+    iree_async_socket_t* socket, iree_async_primitive_t monitor,
+    bool* out_closed) {
+  SOCKET handle = (SOCKET)socket->primitive.value.win32_handle;
+  WSANETWORKEVENTS events;
+  if (WSAEnumNetworkEvents(handle, (HANDLE)monitor.value.win32_handle,
+                           &events) == SOCKET_ERROR) {
+    int error = WSAGetLastError();
+    return iree_make_status(iree_status_code_from_win32_error(error),
+                            "WSAEnumNetworkEvents failed (WSA error %d)",
+                            error);
+  }
+  if (events.lNetworkEvents & FD_CLOSE) {
+    int error = events.iErrorCode[FD_CLOSE_BIT];
+    if (error && error != WSAECONNRESET && error != WSAECONNABORTED) {
+      return iree_make_status(iree_status_code_from_win32_error(error),
+                              "FD_CLOSE failed (WSA error %d)", error);
+    }
+    // The first event may be the graceful FIN. Selection stays in force
+    // across the atomic event reset and the next handle wait.
+    *out_closed = error != 0;
+    return iree_ok_status();
+  }
+
+  // FD_CLOSE is an edge. A previous registration can already have consumed
+  // the abort. Sample the published status once, after selecting the event.
+  // A graceful FIN asserts POLLHUP alone.
+  WSAPOLLFD descriptor = {handle, 0, 0};
+  if (WSAPoll(&descriptor, 1, 0) == SOCKET_ERROR) {
+    int error = WSAGetLastError();
+    return iree_make_status(iree_status_code_from_win32_error(error),
+                            "WSAPoll failed (WSA error %d)", error);
+  }
+  *out_closed = iree_all_bits_set(descriptor.revents, POLLHUP | POLLERR);
+  return iree_ok_status();
+}
+
+iree_status_t iree_async_iocp_send_closed_monitor_detach(
+    iree_async_socket_t* socket) {
+  SOCKET handle = (SOCKET)socket->primitive.value.win32_handle;
+  if (WSAEventSelect(handle, NULL, 0) == SOCKET_ERROR) {
+    int error = WSAGetLastError();
+    return iree_make_status(iree_status_code_from_win32_error(error),
+                            "WSAEventSelect removal failed (WSA error %d)",
+                            error);
+  }
+  socket->send_closed_wait_registered = false;
+  return iree_ok_status();
 }
 
 #endif  // IREE_PLATFORM_WINDOWS

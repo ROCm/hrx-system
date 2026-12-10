@@ -1,6 +1,7 @@
 // Four cores in one column each own independent ingress and egress. Two shim
 // queues per direction require the other two paths to use a neighboring column.
-// Three changing records exercise wraparound in each two-slot ring.
+// The last input has a separate producer, so the neighbor serves both ordinary
+// and phased ingress. Each two-slot ring wraps.
 aie2p.target<array> @array_target
 
 func.def inline @make_records(%pool: pool) -> (channel<tile<16xi32>>) {
@@ -11,6 +12,29 @@ func.def inline @make_records(%pool: pool) -> (channel<tile<16xi32>>) {
   %slots = buffer.view %storage[%origin] : buffer -> view<2x16xi32>
   %records = channel.bind<fifo> %slots, %capacity : view<2x16xi32>, index -> channel<tile<16xi32>>
   func.return %records : channel<tile<16xi32>>
+}
+
+func.def inline @receive(%records: channel<tile<16xi32>>, %input: buffer, %offset: offset) {
+  %external_input = buffer.view %input[%offset] : buffer -> view<16xi32>
+  %write, %payload = channel.reserve %records : channel<tile<16xi32>> -> (write<tile<16xi32>>, view<16xi32>)
+  %ingress = kernel.async.copy %external_input to %payload {cache_scope = workgroup, cache_temporal = regular, direction = global_to_workgroup} : view<16xi32> to view<16xi32> -> kernel.async.token
+  %arrival = kernel.async.group %ingress : kernel.async.token -> kernel.async.group
+  kernel.async.wait %arrival {newer_groups = 0} : kernel.async.group
+  channel.publish %write : write<tile<16xi32>>
+  func.return
+}
+
+func.def inline @send(%records: channel<tile<16xi32>>, %output: buffer, %offset: offset, %increments: vector<16xi32>) {
+  %external_output = buffer.view %output[%offset] : buffer -> view<16xi32>
+  %read, %source = channel.acquire<mutable> %records : channel<tile<16xi32>> -> (read<tile<16xi32>, mutable>, view<16xi32>)
+  %values = vector.load %source[0] : view<16xi32> -> vector<16xi32>
+  %results = vector.addi %values, %increments : vector<16xi32>
+  vector.store %results, %source[0] : vector<16xi32>, view<16xi32>
+  %egress = kernel.async.copy %source to %external_output {cache_scope = workgroup, cache_temporal = regular, direction = workgroup_to_global} : view<16xi32> to view<16xi32> -> kernel.async.token
+  %departure = kernel.async.group %egress : kernel.async.token -> kernel.async.group
+  kernel.async.wait %departure {newer_groups = 0} : kernel.async.group
+  channel.release %read : read<tile<16xi32>, mutable>
+  func.return
 }
 
 func.def inline @roundtrip(%records: channel<tile<16xi32>>, %input: buffer, %output: buffer, %worker: index) {
@@ -25,21 +49,8 @@ func.def inline @roundtrip(%records: channel<tile<16xi32>>, %input: buffer, %out
   scf.for %record = [%begin to %end step %step] {
     %position = index.add %base, %record : index
     %offset = index.scale %position, %record_bytes : index, offset -> offset
-    %external_input = buffer.view %input[%offset] : buffer -> view<16xi32>
-    %external_output = buffer.view %output[%offset] : buffer -> view<16xi32>
-    %write, %payload = channel.reserve %records : channel<tile<16xi32>> -> (write<tile<16xi32>>, view<16xi32>)
-    %ingress = kernel.async.copy %external_input to %payload {cache_scope = workgroup, cache_temporal = regular, direction = global_to_workgroup} : view<16xi32> to view<16xi32> -> kernel.async.token
-    %arrival = kernel.async.group %ingress : kernel.async.token -> kernel.async.group
-    kernel.async.wait %arrival {newer_groups = 0} : kernel.async.group
-    %values = vector.load %payload[0] : view<16xi32> -> vector<16xi32>
-    %results = vector.addi %values, %increments : vector<16xi32>
-    vector.store %results, %payload[0] : vector<16xi32>, view<16xi32>
-    channel.publish %write : write<tile<16xi32>>
-    %read, %source = channel.acquire %records : channel<tile<16xi32>> -> (read<tile<16xi32>>, view<16xi32>)
-    %egress = kernel.async.copy %source to %external_output {cache_scope = workgroup, cache_temporal = regular, direction = workgroup_to_global} : view<16xi32> to view<16xi32> -> kernel.async.token
-    %departure = kernel.async.group %egress : kernel.async.token -> kernel.async.group
-    kernel.async.wait %departure {newer_groups = 0} : kernel.async.group
-    channel.release %read : read<tile<16xi32>>
+    func.call @receive(%records, %input, %offset) : (channel<tile<16xi32>>, buffer, offset)
+    func.call @send(%records, %output, %offset, %increments) : (channel<tile<16xi32>>, buffer, offset, vector<16xi32>)
   }
   func.return
 }
@@ -55,14 +66,14 @@ pipeline.def<kernel> @four_transfers() run(%input_arg: buffer, %output_arg: buff
   %records1 = func.call @make_records(%pool1) : (pool) -> (channel<tile<16xi32>>)
   %records2 = func.call @make_records(%pool2) : (pool) -> (channel<tile<16xi32>>)
   %records3 = func.call @make_records(%pool3) : (pool) -> (channel<tile<16xi32>>)
-  %worker0 = index.constant 0 : index
+  %begin = index.constant 0 : index
   %worker1 = index.constant 1 : index
   %worker2 = index.constant 2 : index
   %worker3 = index.constant 3 : index
+  %end = index.constant 3 : index
+  %step = index.constant 1 : index
+  %record_bytes = index.constant 64 : offset
   pipeline.concurrent {
-    pipeline.strand workers([0, 2], [1, 1], [1, 1]) {
-      func.call @roundtrip(%records0, %input, %output, %worker0) : (channel<tile<16xi32>>, buffer, buffer, index)
-    }
     pipeline.strand workers([0, 3], [1, 1], [1, 1]) {
       func.call @roundtrip(%records1, %input, %output, %worker1) : (channel<tile<16xi32>>, buffer, buffer, index)
     }
@@ -71,6 +82,21 @@ pipeline.def<kernel> @four_transfers() run(%input_arg: buffer, %output_arg: buff
     }
     pipeline.strand workers([0, 5], [1, 1], [1, 1]) {
       func.call @roundtrip(%records3, %input, %output, %worker3) : (channel<tile<16xi32>>, buffer, buffer, index)
+    }
+    // The core closest to the shim controls the finite input. Giving it
+    // both directions keeps the two payloads and commands within two columns.
+    pipeline.strand workers([0, 2], [1, 1], [1, 1]) {
+      scf.for %record = [%begin to %end step %step] {
+        %offset = index.scale %record, %record_bytes : index, offset -> offset
+        func.call @receive(%records0, %input, %offset) : (channel<tile<16xi32>>, buffer, offset)
+      }
+    }
+    pipeline.strand workers([0, 2], [1, 1], [1, 1]) {
+      %increments = vector.splati 1 : vector<16xi32>
+      scf.for %record = [%begin to %end step %step] {
+        %offset = index.scale %record, %record_bytes : index, offset -> offset
+        func.call @send(%records0, %output, %offset, %increments) : (channel<tile<16xi32>>, buffer, offset, vector<16xi32>)
+      }
     }
   }
 }

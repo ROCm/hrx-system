@@ -209,7 +209,7 @@ TEST_F(IocpCancelTest, OrdinaryCancellationFailureRetainsOperation) {
   ASSERT_NE(iocp()->active_carriers, nullptr);
   EXPECT_EQ(operation.base.next,
             reinterpret_cast<iree_async_operation_t*>(iocp()->active_carriers));
-  EXPECT_EQ(iree_atomic_load(&iocp()->pending_event_wait_cancellation_count,
+  EXPECT_EQ(iree_atomic_load(&iocp()->pending_wait_cancellations,
                              iree_memory_order_acquire),
             1);
 

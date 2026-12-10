@@ -72,6 +72,15 @@ loom_cc_library(
     ],
 )
 
+loom_cc_library(
+    name = "speech_response",
+    testonly = True,
+    srcs = ["speech_response.cc"],
+    hdrs = ["speech_response.h"],
+    visibility = ["//loom/src/loom/serve:implementation"],
+    deps = ["//runtime/src/iree/base"],
+)
+
 loom_cc_test(
     name = "http_harness_test",
     srcs = ["http_harness_test.cc"],

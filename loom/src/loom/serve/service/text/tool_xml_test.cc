@@ -142,8 +142,8 @@ TEST_F(ToolXmlTest, InvalidLaterCallPublishesNothingAndInvocationIsReusable) {
       {"<tool_call><function=search", "unterminated generated tool name"},
       {"<tool_call><function=search><parameter=query>cut off",
        "unterminated generated parameter"},
-      {"<tool_call><function=search></function>",
-       "generated tool call expected '</tool_call>'; got ''"},
+      {"<tool_call><function=search></function>generated-private-canary",
+       "generated tool call expected '</tool_call>'"},
   };
   for (const auto& failure : failures) {
     SCOPED_TRACE(failure.text);
@@ -156,6 +156,7 @@ TEST_F(ToolXmlTest, InvalidLaterCallPublishesNothingAndInvocationIsReusable) {
     const std::string diagnostic(message.data, message.size);
     EXPECT_NE(diagnostic.find(failure.message), std::string::npos);
     EXPECT_NE(diagnostic.find("tool call 1 at byte "), std::string::npos);
+    EXPECT_EQ(diagnostic.find("generated-private-canary"), std::string::npos);
     iree_status_free(status);
     EXPECT_TRUE(calls.empty());
     IREE_ASSERT_OK(

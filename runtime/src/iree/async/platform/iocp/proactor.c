@@ -751,6 +751,26 @@ static void iree_async_proactor_iocp_submit_handle_wait(
       operation, IREE_ASYNC_IOCP_INTERNAL_FLAG_WAIT_REGISTERED);
 }
 
+// Drains an initial or newly signaled FD_CLOSE. Winsock leaves selection
+// armed while the one-shot handle wait is replaced after a graceful FIN.
+static void iree_async_proactor_iocp_check_socket_wait(
+    iree_async_proactor_iocp_t* proactor,
+    iree_async_socket_wait_send_closed_operation_t* wait,
+    iree_host_size_t* completed_count) {
+  bool closed = false;
+  iree_status_t status = iree_async_iocp_send_closed_monitor_check(
+      wait->socket, wait->monitor, &closed);
+  if (iree_status_is_ok(status) && !closed) {
+    iree_async_proactor_iocp_submit_handle_wait(
+        proactor, &wait->base, (HANDLE)wait->monitor.value.win32_handle,
+        completed_count);
+  } else {
+    iree_async_proactor_iocp_dispatch_completion(
+        proactor, &wait->base, status, IREE_ASYNC_COMPLETION_FLAG_NONE,
+        completed_count);
+  }
+}
+
 // Drains the pending_queue and registers operations with the appropriate
 // subsystem (timer_list, RegisterWaitForSingleObject, etc.).
 // Returns the number of operations that completed directly during drain
@@ -774,18 +794,12 @@ static iree_host_size_t iree_async_proactor_iocp_drain_pending_queue(
 
     // Check for cancellation before registering. If cancel() was called
     // before the operation was drained from the pending queue, dispatch
-    // CANCELLED immediately without registering. Decrement the type-specific
-    // cancellation counter since the drain scan will never find this
-    // operation (it was never registered).
+    // CANCELLED immediately without registering.
     if (iree_any_bit_set(iree_async_operation_load_internal_flags(operation),
                          IREE_ASYNC_IOCP_INTERNAL_FLAG_CANCELLED)) {
       if (operation->type == IREE_ASYNC_OPERATION_TYPE_TIMER) {
         iree_atomic_fetch_sub(&proactor->pending_timer_cancellation_count, 1,
                               iree_memory_order_release);
-      } else if (operation->type == IREE_ASYNC_OPERATION_TYPE_EVENT_WAIT ||
-                 operation->type == IREE_ASYNC_OPERATION_TYPE_HANDLE_POLL) {
-        iree_atomic_fetch_sub(&proactor->pending_event_wait_cancellation_count,
-                              1, iree_memory_order_release);
       }
       iree_async_proactor_iocp_dispatch_completion(
           proactor, operation, iree_status_from_code(IREE_STATUS_CANCELLED),
@@ -846,6 +860,22 @@ static iree_host_size_t iree_async_proactor_iocp_drain_pending_queue(
             (HANDLE)event_wait->event->native.wait_primitive.value.win32_handle;
         iree_async_proactor_iocp_submit_handle_wait(
             proactor, operation, event_handle, &direct_completions);
+        break;
+      }
+
+      case IREE_ASYNC_OPERATION_TYPE_SOCKET_WAIT_SEND_CLOSED: {
+        iree_async_socket_wait_send_closed_operation_t* wait =
+            (iree_async_socket_wait_send_closed_operation_t*)operation;
+        iree_status_t status = iree_async_iocp_send_closed_monitor_open(
+            wait->socket, &wait->monitor);
+        if (iree_status_is_ok(status)) {
+          iree_async_proactor_iocp_check_socket_wait(proactor, wait,
+                                                     &direct_completions);
+        } else {
+          iree_async_proactor_iocp_dispatch_completion(
+              proactor, operation, status, IREE_ASYNC_COMPLETION_FLAG_NONE,
+              &direct_completions);
+        }
         break;
       }
 
@@ -924,9 +954,8 @@ static iree_host_size_t iree_async_proactor_iocp_drain_timer_cancellations(
 // Poll: event wait cancellation drain
 //===----------------------------------------------------------------------===//
 
-// Scans the active_carriers list for cancelled event wait carriers and
-// dispatches CANCELLED completions. Called when
-// pending_event_wait_cancellation_count > 0.
+// Scans once per group of cancellation requests. Counting individual waits
+// would leave a stale count when a completion beats the cancellation scan.
 //
 // For each cancelled carrier, the cancellation method depends on the path:
 //   WaitCompletionPacket path: NtCancelWaitCompletionPacket + CloseHandle.
@@ -940,16 +969,16 @@ static iree_host_size_t iree_async_proactor_iocp_drain_timer_cancellations(
 static iree_status_t iree_async_proactor_iocp_drain_event_wait_cancellations(
     iree_async_proactor_iocp_t* proactor,
     iree_host_size_t* direct_completions) {
-  int32_t cancellation_count =
-      iree_atomic_load(&proactor->pending_event_wait_cancellation_count,
-                       iree_memory_order_acquire);
-  if (cancellation_count == 0) {
+  if (!iree_atomic_load(&proactor->pending_wait_cancellations,
+                        iree_memory_order_acquire)) {
     return iree_ok_status();
   }
+  iree_atomic_exchange(&proactor->pending_wait_cancellations, 0,
+                       iree_memory_order_acq_rel);
 
   iree_status_t status = iree_ok_status();
   iree_async_iocp_carrier_t* carrier = proactor->active_carriers;
-  while (carrier && cancellation_count > 0 && iree_status_is_ok(status)) {
+  while (carrier && iree_status_is_ok(status)) {
     iree_async_iocp_carrier_t* next = carrier->next;
 
     if (carrier->type != IREE_ASYNC_IOCP_CARRIER_EVENT_WAIT ||
@@ -967,6 +996,8 @@ static iree_status_t iree_async_proactor_iocp_drain_event_wait_cancellations(
     iree_status_t cleanup_status =
         iree_async_proactor_iocp_cancel_wait(proactor, carrier, &result);
     if (result == IREE_ASYNC_IOCP_WAIT_CANCEL_UNRESOLVED) {
+      iree_atomic_store(&proactor->pending_wait_cancellations, 1,
+                        iree_memory_order_release);
       status = cleanup_status;
       break;
     }
@@ -975,9 +1006,6 @@ static iree_status_t iree_async_proactor_iocp_drain_event_wait_cancellations(
       // Successfully cancelled before the completion was delivered.
       iree_async_operation_t* operation = carrier->operation;
       iree_async_proactor_iocp_release_wait_carrier(proactor, carrier);
-      iree_atomic_fetch_sub(&proactor->pending_event_wait_cancellation_count, 1,
-                            iree_memory_order_release);
-      --cancellation_count;
       iree_async_proactor_iocp_dispatch_completion(
           proactor, operation,
           iree_status_join(iree_status_from_code(IREE_STATUS_CANCELLED),
@@ -988,9 +1016,6 @@ static iree_status_t iree_async_proactor_iocp_drain_event_wait_cancellations(
       // Phase 6 carrier dispatch will check the CANCELLED flag.
       carrier->data.event_wait.cleanup_status = iree_status_join(
           carrier->data.event_wait.cleanup_status, cleanup_status);
-      iree_atomic_fetch_sub(&proactor->pending_event_wait_cancellation_count, 1,
-                            iree_memory_order_release);
-      --cancellation_count;
     }
     carrier = next;
   }
@@ -1226,14 +1251,19 @@ static iree_status_t iree_async_proactor_iocp_complete_event_wait(
   }
   iree_async_proactor_iocp_release_wait_carrier(proactor, carrier);
 
-  // Check CANCELLED flag — cancel() may have been called between the
-  // completion being posted to IOCP and this dispatch. The cancellation drain
-  // decremented the counter for this case, so we don't touch it here.
+  // Check for cancellation between publication and dispatch.
   iree_status_t status = cleanup_status;
   if (iree_any_bit_set(iree_async_operation_load_internal_flags(operation),
                        IREE_ASYNC_IOCP_INTERNAL_FLAG_CANCELLED)) {
     status =
         iree_status_join(iree_status_from_code(IREE_STATUS_CANCELLED), status);
+  }
+  if (iree_status_is_ok(status) &&
+      operation->type == IREE_ASYNC_OPERATION_TYPE_SOCKET_WAIT_SEND_CLOSED) {
+    iree_async_proactor_iocp_check_socket_wait(
+        proactor, (iree_async_socket_wait_send_closed_operation_t*)operation,
+        completed_count);
+    return iree_ok_status();
   }
   // Populate result_events for HANDLE_POLL operations.
   // RegisterWaitForSingleObject / NtAssociateWaitCompletionPacket fires when
@@ -1634,18 +1664,13 @@ static iree_status_t iree_async_proactor_iocp_cancel(
       return iree_async_proactor_iocp_cancel_io(proactor, operation);
 
     case IREE_ASYNC_OPERATION_TYPE_EVENT_WAIT:
+    case IREE_ASYNC_OPERATION_TYPE_SOCKET_WAIT_SEND_CLOSED:
     case IREE_ASYNC_OPERATION_TYPE_HANDLE_POLL: {
-      // Event waits and handle polls use RegisterWaitForSingleObject. Set the
-      // cancelled flag and increment the cancellation counter so the poll
-      // thread scans active_carriers to unregister the wait and dispatch
-      // CANCELLED. Without the active scan, if the handle is never signaled,
-      // the RegisterWaitForSingleObject callback never fires and the
-      // operation callback is never invoked — violating the "callback always
-      // fires" invariant.
+      // Withdraw the registered wait even if its handle never signals.
       iree_async_operation_set_internal_flags(
           operation, IREE_ASYNC_IOCP_INTERNAL_FLAG_CANCELLED);
-      iree_atomic_fetch_add(&proactor->pending_event_wait_cancellation_count, 1,
-                            iree_memory_order_release);
+      iree_atomic_store(&proactor->pending_wait_cancellations, 1,
+                        iree_memory_order_release);
       iree_async_proactor_iocp_wake(&proactor->base);
       return iree_ok_status();
     }

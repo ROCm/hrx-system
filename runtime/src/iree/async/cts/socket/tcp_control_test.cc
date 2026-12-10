@@ -24,7 +24,112 @@ namespace iree::async::cts {
 //===----------------------------------------------------------------------===//
 
 // Tests for socket shutdown behavior (half-close semantics).
-class ShutdownTest : public SocketTestBase<> {};
+class ShutdownTest : public SocketTestBase<> {
+ protected:
+  void VerifyWaitSendClosed(iree_async_socket_type_t type, bool leave_unread) {
+    iree_async_socket_t* client = nullptr;
+    iree_async_socket_t* server = nullptr;
+    iree_async_socket_t* listener = nullptr;
+    EstablishConnectionWithOptions(type, IREE_ASYNC_SOCKET_OPTION_NO_DELAY,
+                                   IREE_ASYNC_SOCKET_OPTION_NO_DELAY, &client,
+                                   &server, &listener);
+    iree_async_socket_release(listener);
+
+    IREE_ASSERT_OK(
+        iree_async_socket_shutdown(client, IREE_ASYNC_SOCKET_SHUTDOWN_WRITE));
+    uint8_t received = 0;
+    ASSERT_EQ(RecvAll(server, &received, 1), 0u);
+
+    CompletionTracker closed;
+    iree_async_socket_wait_send_closed_operation_t wait = {};
+    iree_async_operation_initialize(
+        &wait.base, IREE_ASYNC_OPERATION_TYPE_SOCKET_WAIT_SEND_CLOSED,
+        IREE_ASYNC_OPERATION_FLAG_NONE, CompletionTracker::Callback, &closed);
+    wait.socket = server;
+    IREE_ASSERT_OK(iree_async_proactor_submit_one(proactor_, &wait.base));
+
+    // FIN and ordinary write readiness must leave the wait pending. Receive
+    // an actual reply to establish progress through the same proactor.
+    uint8_t reply[] = {42, 43};
+    iree_async_span_t span =
+        iree_async_span_from_ptr(reply, leave_unread ? 2 : 1);
+    CompletionTracker sent;
+    iree_async_socket_send_operation_t send;
+    InitSendOperation(&send, server, &span, 1, IREE_ASYNC_SOCKET_SEND_FLAG_NONE,
+                      CompletionTracker::Callback, &sent);
+    IREE_ASSERT_OK(iree_async_proactor_submit_one(proactor_, &send.base));
+    EXPECT_EQ(RecvAll(client, &received, 1), 1u);
+    EXPECT_EQ(received, reply[0]);
+    PollUntilCondition([&] { return sent.call_count != 0; });
+    IREE_EXPECT_OK(sent.ConsumeStatus());
+    ASSERT_EQ(closed.call_count, 0);
+
+    // POSIX reports the reset from closing with unread reply data while the
+    // writer is idle. Winsock can defer publishing that reset until a send.
+    // A drained peer also needs a send to distinguish close from SHUT_WR.
+    iree_async_socket_release(client);
+    if (!leave_unread ||
+        server->primitive.type == IREE_ASYNC_PRIMITIVE_TYPE_WIN32_HANDLE) {
+      sent.Reset();
+      InitSendOperation(&send, server, &span, 1,
+                        IREE_ASYNC_SOCKET_SEND_FLAG_NONE,
+                        CompletionTracker::Callback, &sent);
+      IREE_ASSERT_OK(iree_async_proactor_submit_one(proactor_, &send.base));
+    }
+    PollUntilCondition([&] { return sent.call_count && closed.call_count; });
+    // The send can complete before or after the kernel reports the loss.
+    const auto send_code = iree_status_code(sent.last_status);
+    EXPECT_TRUE(send_code == IREE_STATUS_OK ||
+                send_code == IREE_STATUS_UNAVAILABLE ||
+                send_code == IREE_STATUS_FAILED_PRECONDITION)
+        << send_code;
+    IREE_EXPECT_OK(closed.ConsumeStatus());
+    EXPECT_EQ(closed.call_count, 1);
+    EXPECT_EQ(closed.last_flags, IREE_ASYNC_COMPLETION_FLAG_NONE);
+
+    // The first completion establishes that closure preceded this second
+    // registration. No fresh socket edge or further send can rescue it.
+    closed.Reset();
+    IREE_ASSERT_OK(iree_async_proactor_submit_one(proactor_, &wait.base));
+    iree_async_socket_release(server);
+    PollUntilCondition([&] { return closed.call_count != 0; });
+    IREE_EXPECT_OK(closed.ConsumeStatus());
+    EXPECT_EQ(closed.call_count, 1);
+  }
+};
+
+TEST_P(ShutdownTest, WaitSendClosedTcp) {
+  VerifyWaitSendClosed(IREE_ASYNC_SOCKET_TYPE_TCP, /*leave_unread=*/false);
+}
+
+TEST_P(ShutdownTest, WaitSendClosedTcp6) {
+  VerifyWaitSendClosed(IREE_ASYNC_SOCKET_TYPE_TCP6, /*leave_unread=*/false);
+}
+
+TEST_P(ShutdownTest, WaitSendClosedUnreadReplyTcp) {
+  VerifyWaitSendClosed(IREE_ASYNC_SOCKET_TYPE_TCP, /*leave_unread=*/true);
+}
+
+TEST_P(ShutdownTest, WaitSendClosedUnreadReplyTcp6) {
+  VerifyWaitSendClosed(IREE_ASYNC_SOCKET_TYPE_TCP6, /*leave_unread=*/true);
+}
+
+TEST_P(ShutdownTest, WaitSendClosedRejectsDatagram) {
+  iree_async_socket_t* socket = nullptr;
+  IREE_ASSERT_OK(iree_async_socket_create(proactor_, IREE_ASYNC_SOCKET_TYPE_UDP,
+                                          IREE_ASYNC_SOCKET_OPTION_NONE,
+                                          &socket));
+  CompletionTracker closed;
+  iree_async_socket_wait_send_closed_operation_t wait = {};
+  iree_async_operation_initialize(
+      &wait.base, IREE_ASYNC_OPERATION_TYPE_SOCKET_WAIT_SEND_CLOSED,
+      IREE_ASYNC_OPERATION_FLAG_NONE, CompletionTracker::Callback, &closed);
+  wait.socket = socket;
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                        iree_async_proactor_submit_one(proactor_, &wait.base));
+  EXPECT_FALSE(wait.base.resources_acquired);
+  iree_async_socket_release(socket);
+}
 
 // Client shuts down write, server recv returns 0 (EOF).
 TEST_P(ShutdownTest, Shutdown_Write) {
@@ -82,10 +187,20 @@ TEST_P(ShutdownTest, Shutdown_Write) {
 
   PollUntil(/*min_completions=*/1);
 
-  // On EOF, recv returns 0 bytes (status may be OK with 0 bytes or a specific
-  // EOF status depending on implementation).
+  IREE_EXPECT_OK(eof_tracker.ConsumeStatus());
   EXPECT_EQ(eof_tracker.call_count, 1);
   EXPECT_EQ(recv_op.bytes_received, 0u);
+
+  // Complete the other half of the exchange before tearing down either end.
+  // The kernel can forget the connection while both sockets are still live.
+  IREE_ASSERT_OK(
+      iree_async_socket_shutdown(server, IREE_ASYNC_SOCKET_SHUTDOWN_WRITE));
+  uint8_t byte = 0;
+  EXPECT_EQ(RecvAll(client, &byte, 1), 0u);
+  IREE_EXPECT_OK(
+      iree_async_socket_shutdown(client, IREE_ASYNC_SOCKET_SHUTDOWN_BOTH));
+  IREE_EXPECT_OK(
+      iree_async_socket_shutdown(server, IREE_ASYNC_SOCKET_SHUTDOWN_BOTH));
 
   iree_async_socket_release(server);
   iree_async_socket_release(client);
@@ -102,6 +217,9 @@ TEST_P(ShutdownTest, Shutdown_WriteStillReceives) {
   // Shutdown client's write direction.
   IREE_ASSERT_OK(
       iree_async_socket_shutdown(client, IREE_ASYNC_SOCKET_SHUTDOWN_WRITE));
+
+  uint8_t byte = 0;
+  ASSERT_EQ(RecvAll(server, &byte, 1), 0u);
 
   // Server can still send to client.
   const char* message = "Server to client after shutdown";
@@ -136,6 +254,11 @@ TEST_P(ShutdownTest, Shutdown_WriteStillReceives) {
   IREE_EXPECT_OK(recv_tracker.ConsumeStatus());
   EXPECT_EQ(recv_op.bytes_received, message_length);
   EXPECT_EQ(memcmp(recv_buffer, message, message_length), 0);
+
+  // The client must see EOF even while the server retains its socket.
+  IREE_ASSERT_OK(
+      iree_async_socket_shutdown(server, IREE_ASYNC_SOCKET_SHUTDOWN_BOTH));
+  EXPECT_EQ(RecvAll(client, &byte, 1), 0u);
 
   iree_async_socket_release(server);
   iree_async_socket_release(client);
@@ -221,6 +344,9 @@ TEST_P(ShutdownTest, Shutdown_Unconnected) {
   IREE_EXPECT_STATUS_IS(
       IREE_STATUS_FAILED_PRECONDITION,
       iree_async_socket_shutdown(socket, IREE_ASYNC_SOCKET_SHUTDOWN_WRITE));
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_FAILED_PRECONDITION,
+      iree_async_socket_shutdown(socket, IREE_ASYNC_SOCKET_SHUTDOWN_BOTH));
 
   iree_async_socket_release(socket);
 }

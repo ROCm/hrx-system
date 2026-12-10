@@ -108,6 +108,18 @@ iree_status_t loom_runtime_readiness_await(
                                         &wait->operation.base);
 }
 
+bool loom_runtime_readiness_peek(loom_runtime_readiness_t* readiness,
+                                 const loom_runtime_readiness_result_t* result,
+                                 iree_status_code_t* out_code) {
+  iree_slim_mutex_lock(&readiness->mutex);
+  const bool ready = result->ready;
+  if (ready) {
+    *out_code = iree_status_code(result->status);
+  }
+  iree_slim_mutex_unlock(&readiness->mutex);
+  return ready;
+}
+
 bool loom_runtime_readiness_take(loom_runtime_readiness_t* readiness,
                                  loom_runtime_readiness_result_t* result,
                                  iree_status_t* out_status) {

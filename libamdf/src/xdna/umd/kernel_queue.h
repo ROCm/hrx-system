@@ -31,6 +31,11 @@ typedef struct amdf_xdna_umd_kernel_command_t {
   uint32_t instruction_byte_length;
 } amdf_xdna_umd_kernel_command_t;
 
+// Resolves a nonzero pending window against the live context's native limit.
+// Cold, cached query before either provider allocates packet or point storage.
+uint32_t amdf_xdna_umd_kernel_queue_capacity(
+    const amdf_xdna_umd_context_t* context, uint32_t requested);
+
 // Acquires one native kernel-mediated queue from a scheduling context.
 // Cold path: all packet storage, completion resources and mandatory bootstrap
 // are ready before return. Submit, status and wait cannot lazily prepare them.
@@ -89,15 +94,15 @@ uint64_t amdf_xdna_umd_kernel_queue_query_progress(
 amdf_status_t amdf_xdna_umd_kernel_queue_refresh_progress(
     amdf_xdna_umd_kernel_queue_t* queue);
 
-// Observes command-owned completion data after native progress proves
-// retirement. The caller exclusively owns the pending slot and retains the
-// native packet throughout this call. Records execution failure without
-// delaying retirement.
+// Consumes a result after the native frontier reaches the pending slot.
+// Returns true when native ownership has ended, including a failed command
+// with independent fence proof. Otherwise records a terminal failure and
+// withholds all packet and submission credits for this slot.
 // Called by capacity reclamation, explicit synchronization or exclusive
 // teardown, never by a status query. It takes no lock and performs no
 // allocation, initialization or wait; packet inspection and atomic terminal
 // status publication are its only native-state work.
-void amdf_xdna_umd_kernel_queue_retire_command(
+bool amdf_xdna_umd_kernel_queue_retire_command(
     amdf_xdna_umd_kernel_queue_t* queue, uint32_t slot);
 
 // Returns the observed terminal device failure without native queries. An

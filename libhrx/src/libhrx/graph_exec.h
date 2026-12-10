@@ -29,6 +29,8 @@ typedef struct hrx_graph_recording_t {
   hrx_graph_block_list_t blocks;
   // Owns retaining command buffers and internal edge semaphores.
   iree_hal_resource_set_t* resource_set;
+  // Exact queue features required before submitting any compiled block.
+  iree_hal_queue_feature_flags_t required_queue_features;
 } hrx_graph_recording_t;
 
 typedef struct hrx_graph_exec_s {

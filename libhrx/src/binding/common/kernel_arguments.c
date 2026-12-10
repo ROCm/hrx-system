@@ -23,13 +23,16 @@ iree_status_t iree_hal_streaming_validate_prepacked_kernel_arguments(
         "pre-packed kernel arguments require storage when length is non-zero");
   }
 
-  const iree_host_size_t required_size = symbol->parameters.direct_arg_bytes;
-  if (params->buffer_size < required_size) {
+  const hrx_executable_export_info_t* export_info = symbol->export_info;
+  if (iree_all_bits_set(
+          export_info->parameter_layout_flags,
+          HRX_EXECUTABLE_PARAMETER_LAYOUT_FLAG_NATIVE_OFFSETS_COMPLETE) &&
+      params->buffer_size < symbol->native_argument_byte_length) {
     return iree_make_status(
         IREE_STATUS_INVALID_ARGUMENT,
-        "pre-packed kernel arguments are shorter than the native argument "
-        "extent (%" PRIhsz " < %" PRIhsz ")",
-        params->buffer_size, required_size);
+        "pre-packed kernel arguments are shorter than the reflected native "
+        "argument extent (%" PRIhsz " < %" PRIu32 ")",
+        params->buffer_size, symbol->native_argument_byte_length);
   }
   return iree_ok_status();
 }
@@ -96,233 +99,124 @@ static iree_status_t iree_hal_streaming_lookup_kernel_buffer_ref(
 
 iree_status_t iree_hal_streaming_unpack_parameters(
     iree_hal_streaming_context_t* context,
-    const iree_hal_streaming_parameter_info_t* parameters,
-    const void* parameter_buffer_ptr, void* out_constants,
-    iree_hal_buffer_ref_list_t* out_bindings) {
+    const iree_hal_streaming_symbol_t* symbol, const void* parameter_buffer_ptr,
+    void* out_constants, iree_hal_buffer_ref_list_t* out_bindings) {
   IREE_ASSERT_ARGUMENT(context);
-  IREE_ASSERT_ARGUMENT(parameters);
-  if (iree_hal_streaming_parameter_info_is_empty(parameters)) {
+  IREE_ASSERT_ARGUMENT(symbol);
+  const hrx_executable_export_info_t* export_info = symbol->export_info;
+  if (export_info->parameter_count == 0) {
     return iree_ok_status();
   }
-  const bool requires_parameter_storage = parameters->buffer_size > 0 ||
-                                          parameters->binding_count > 0 ||
-                                          parameters->copy_count > 0;
-  if (!requires_parameter_storage) {
-    return iree_ok_status();
+  if (!export_info->parameters) {
+    return iree_make_status(
+        IREE_STATUS_UNAVAILABLE,
+        "kernel parameter layout is unavailable for dense argument unpacking");
   }
   if (!parameter_buffer_ptr) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "kernel parameter buffer is required");
   }
-  if (parameters->copy_count > 0 && !out_constants) {
+  if (export_info->constant_byte_length > 0 && !out_constants) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "kernel constant storage is required");
   }
-  if (!out_bindings) {
-    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                            "kernel binding list is required");
-  }
-  if (parameters->binding_count > 0 && !out_bindings->values) {
+  if (export_info->binding_count > 0 &&
+      (!out_bindings || !out_bindings->values)) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "kernel binding storage is required");
   }
 
   const uint8_t* parameter_buffer = (const uint8_t*)parameter_buffer_ptr;
-
-  // Copy constant data spans into the HAL constants table. Native ABI packing
-  // uses a separate destination offset so dense constants do not imply ABI
-  // layout.
   uint8_t* constants = (uint8_t*)out_constants;
-  const iree_hal_streaming_parameter_op_t* op = &parameters->ops[0];
-  for (uint32_t i = 0; i < parameters->copy_count; ++i, ++op) {
-    const iree_hal_streaming_parameter_copy_op_t copy_op = op->copy;
-    if (copy_op.size > 0) {
-      memcpy(constants + copy_op.constant_destination_offset,
-             parameter_buffer + copy_op.source_offset, copy_op.size);
-    }
-  }
-
-  // Resolve bindings, if any.
-  // A NULL HIP kernel pointer is a valid literal kernarg for optional buffers.
-  // Represent it as a zeroed direct binding; the AMDGPU direct queue path
-  // materializes that as a zero pointer in the final kernarg block.
   iree_hal_buffer_ref_t* bindings =
-      (iree_hal_buffer_ref_t*)out_bindings->values;
-  for (uint32_t i = 0; i < parameters->binding_count; ++i, ++op) {
-    const iree_hal_streaming_parameter_resolve_op_t resolve_op = op->resolve;
-    const iree_hal_streaming_deviceptr_t device_pointer =
-        iree_hal_streaming_load_device_pointer_bytes(parameter_buffer +
-                                                     resolve_op.source_offset);
-    // Kernel metadata identifies pointer slots but not the dynamic object
-    // extent. Resolve with an unknown length; the HAL buffer reference owns
-    // the allocation for dispatch.
-
-    if (!device_pointer) {
-      bindings[resolve_op.destination_ordinal] = (iree_hal_buffer_ref_t){0};
+      out_bindings ? (iree_hal_buffer_ref_t*)out_bindings->values : NULL;
+  iree_host_size_t source_offset = 0;
+  for (uint32_t i = 0; i < export_info->parameter_count; ++i) {
+    const hrx_executable_parameter_t* parameter = &export_info->parameters[i];
+    if (parameter->type != HRX_EXECUTABLE_PARAMETER_TYPE_BINDING) {
+      if (parameter->size > 0) {
+        memcpy(constants + parameter->dense_offset,
+               parameter_buffer + source_offset, parameter->size);
+      }
+      source_offset += parameter->size;
       continue;
     }
 
-    iree_status_t lookup_status = iree_hal_streaming_lookup_kernel_buffer_ref(
-        context, device_pointer, &bindings[resolve_op.destination_ordinal]);
-    // If lookup fails, the kernel uses external device pointers.
-    // Return NOT_FOUND to signal that this kernel needs raw argument passing.
-    if (!iree_status_is_ok(lookup_status)) {
-      return lookup_status;
+    // A NULL HIP kernel pointer is a valid literal kernarg for optional
+    // buffers. The AMDGPU direct queue path materializes a zeroed binding as a
+    // zero pointer in the final kernarg block.
+    const iree_hal_streaming_deviceptr_t device_pointer =
+        iree_hal_streaming_load_device_pointer_bytes(parameter_buffer +
+                                                     source_offset);
+    source_offset += parameter->size;
+    if (!device_pointer) {
+      bindings[parameter->dense_offset] = (iree_hal_buffer_ref_t){0};
+      continue;
     }
+    IREE_RETURN_IF_ERROR(iree_hal_streaming_lookup_kernel_buffer_ref(
+        context, device_pointer, &bindings[parameter->dense_offset]));
   }
-
   return iree_ok_status();
 }
 
 static iree_status_t iree_hal_streaming_process_raw_argument_list(
-    const iree_hal_streaming_parameter_info_t* parameters,
-    void** parameter_list, void* out_constants,
-    iree_host_size_t* out_constants_size) {
-  IREE_ASSERT_ARGUMENT(parameters);
+    const iree_hal_streaming_symbol_t* symbol, void** parameter_list,
+    void* out_constants, iree_host_size_t* out_constants_size) {
+  IREE_ASSERT_ARGUMENT(symbol);
   IREE_ASSERT_ARGUMENT(out_constants_size);
-
-  if (iree_hal_streaming_parameter_info_is_empty(parameters)) {
+  const hrx_executable_export_info_t* export_info = symbol->export_info;
+  if (export_info->parameter_count == 0) {
     *out_constants_size = 0;
     return iree_ok_status();
   }
 
-  *out_constants_size = parameters->direct_arg_bytes
-                            ? parameters->direct_arg_bytes
-                            : parameters->constant_bytes;
-  if (*out_constants_size == 0) {
-    *out_constants_size = parameters->buffer_size;
+  if (!export_info->parameters ||
+      !(export_info->parameter_layout_flags &
+        HRX_EXECUTABLE_PARAMETER_LAYOUT_FLAG_NATIVE_OFFSETS_COMPLETE)) {
+    return iree_make_status(IREE_STATUS_UNAVAILABLE,
+                            "kernel native parameter offsets are unavailable");
   }
-  if (*out_constants_size == 0) {
-    return iree_ok_status();
-  }
-  const bool copy_arguments = out_constants != NULL;
-  if (!parameter_list &&
-      (parameters->buffer_size > 0 || parameters->binding_count > 0 ||
-       parameters->copy_count > 0)) {
+  if (!parameter_list) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "raw kernel arguments require parameter storage");
   }
-  if ((parameters->copy_count > 0 || parameters->binding_count > 0) &&
-      !parameters->ops) {
-    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                            "raw kernel argument operations are missing");
-  }
-  const uint32_t parameter_count =
-      (uint32_t)parameters->copy_count + parameters->binding_count;
-  if (IREE_UNLIKELY(parameter_count > UINT16_MAX)) {
-    return iree_make_status(
-        IREE_STATUS_INVALID_ARGUMENT,
-        "raw kernel argument operation count exceeds the ordinal range");
-  }
 
+  *out_constants_size = symbol->native_argument_byte_length;
   uint8_t* constants = (uint8_t*)out_constants;
-  if (copy_arguments) {
+  if (constants) {
     memset(constants, 0, *out_constants_size);
   }
-  const iree_hal_streaming_parameter_op_t* copy_ops = parameters->ops;
-  const iree_hal_streaming_parameter_op_t* resolve_ops =
-      parameters->ops + parameters->copy_count;
-  iree_host_size_t copy_index = 0;
-  iree_host_size_t resolve_index = 0;
-  bool has_previous_source_ordinal = false;
-  uint16_t previous_source_ordinal = 0;
-  iree_host_size_t written_end = 0;
-  while (copy_index < parameters->copy_count ||
-         resolve_index < parameters->binding_count) {
-    bool use_copy = false;
-    if (copy_index == parameters->copy_count) {
-      use_copy = false;
-    } else if (resolve_index == parameters->binding_count) {
-      use_copy = true;
-    } else {
-      const uint16_t copy_source_ordinal =
-          copy_ops[copy_index].copy.source_ordinal;
-      const uint16_t resolve_source_ordinal =
-          resolve_ops[resolve_index].resolve.source_ordinal;
-      if (IREE_UNLIKELY(copy_source_ordinal == resolve_source_ordinal)) {
-        return iree_make_status(
-            IREE_STATUS_INVALID_ARGUMENT,
-            "kernel argument source ordinal %u appears more than once",
-            copy_source_ordinal);
-      }
-      use_copy = copy_source_ordinal < resolve_source_ordinal;
-    }
-
-    const uint16_t source_ordinal =
-        use_copy ? copy_ops[copy_index].copy.source_ordinal
-                 : resolve_ops[resolve_index].resolve.source_ordinal;
-    if (IREE_UNLIKELY(source_ordinal >= parameter_count ||
-                      (has_previous_source_ordinal &&
-                       source_ordinal <= previous_source_ordinal))) {
-      return iree_make_status(
-          IREE_STATUS_INVALID_ARGUMENT,
-          "kernel argument source ordinals are out of range or not strictly "
-          "ordered");
-    }
-    has_previous_source_ordinal = true;
-    previous_source_ordinal = source_ordinal;
-
-    const iree_host_size_t destination_offset =
-        use_copy
-            ? copy_ops[copy_index].copy.native_abi_destination_offset
-            : resolve_ops[resolve_index].resolve.native_abi_destination_offset;
-    const iree_host_size_t argument_size =
-        use_copy ? copy_ops[copy_index].copy.size
-                 : sizeof(iree_hal_streaming_deviceptr_t);
-    if (IREE_UNLIKELY(destination_offset < written_end ||
-                      destination_offset > *out_constants_size ||
-                      argument_size >
-                          *out_constants_size - destination_offset)) {
-      return iree_make_status(
-          IREE_STATUS_OUT_OF_RANGE,
-          "kernel argument layout overlaps or exceeds kernarg size");
-    }
-
-    void* param_ptr = parameter_list[source_ordinal];
-    if (!param_ptr) {
+  for (uint32_t i = 0; i < export_info->parameter_count; ++i) {
+    const void* argument = parameter_list[i];
+    if (!argument) {
       return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                              "kernel argument %" PRIu32 " is NULL",
-                              (uint32_t)source_ordinal);
+                              "kernel argument %" PRIu32 " is NULL", i);
     }
-    if (copy_arguments && use_copy) {
-      memcpy(constants + destination_offset, param_ptr, argument_size);
-    } else if (copy_arguments) {
-      const iree_hal_streaming_deviceptr_t device_pointer =
-          iree_hal_streaming_load_device_pointer_bytes(param_ptr);
-      memcpy(constants + destination_offset, &device_pointer,
-             sizeof(device_pointer));
+    if (constants) {
+      const hrx_executable_parameter_t* parameter = &export_info->parameters[i];
+      memcpy(constants + parameter->native_offset, argument, parameter->size);
     }
-    if (use_copy) {
-      ++copy_index;
-    } else {
-      ++resolve_index;
-    }
-    written_end = destination_offset + argument_size;
   }
-
   return iree_ok_status();
 }
 
 iree_status_t iree_hal_streaming_validate_raw_argument_list(
-    const iree_hal_streaming_parameter_info_t* parameters,
-    void** parameter_list) {
-  IREE_ASSERT_ARGUMENT(parameters);
+    const iree_hal_streaming_symbol_t* symbol, void** parameter_list) {
+  IREE_ASSERT_ARGUMENT(symbol);
   iree_host_size_t argument_size = 0;
-  return iree_hal_streaming_process_raw_argument_list(
-      parameters, parameter_list, NULL, &argument_size);
+  return iree_hal_streaming_process_raw_argument_list(symbol, parameter_list,
+                                                      NULL, &argument_size);
 }
 
 iree_status_t iree_hal_streaming_pack_raw_argument_list(
-    const iree_hal_streaming_parameter_info_t* parameters,
-    void** parameter_list, void* out_constants,
-    iree_host_size_t* out_constants_size) {
-  IREE_ASSERT_ARGUMENT(parameters);
+    const iree_hal_streaming_symbol_t* symbol, void** parameter_list,
+    void* out_constants, iree_host_size_t* out_constants_size) {
+  IREE_ASSERT_ARGUMENT(symbol);
   IREE_ASSERT_ARGUMENT(out_constants_size);
-  if (!iree_hal_streaming_parameter_info_is_empty(parameters) &&
-      !out_constants) {
+  if (symbol->export_info->parameter_count != 0 && !out_constants) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "raw kernel argument output storage is required");
   }
   return iree_hal_streaming_process_raw_argument_list(
-      parameters, parameter_list, out_constants, out_constants_size);
+      symbol, parameter_list, out_constants, out_constants_size);
 }

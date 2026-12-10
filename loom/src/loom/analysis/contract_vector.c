@@ -874,6 +874,8 @@ bool loom_contract_request_from_vector_mma_op(
   }
 
   out_request->kind = LOOM_CONTRACT_KIND_MATRIX_MULTIPLY;
+  out_request->accumulator_payload_is_zero = iree_any_bit_set(
+      init_fragment.flags, LOOM_VECTOR_FRAGMENT_FACT_FLAG_ALL_ZERO);
   out_request->shape = (loom_contract_shape_t){
       .m = m.exact_value,
       .n = n.exact_value,

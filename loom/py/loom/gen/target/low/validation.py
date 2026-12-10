@@ -1612,8 +1612,10 @@ def validate_descriptor_state_assignment(descriptor: Descriptor, register_classe
     if _register_class_allocatable_count(register_class) != 1:
         raise ValueError(f"{description} must name singleton architectural state")
     for operand in descriptor.operands:
-        if OperandFlag.STATE_READ in operand.flags:
-            raise ValueError(f"{description} cannot depend on architectural state")
+        # An SSA input identifies the exact source value for commoning.
+        # STATE_READ orders the transfer before the next write to its register.
+        if OperandFlag.STATE_READ in operand.flags and operand.role is not OperandRole.OPERAND:
+            raise ValueError(f"{description} cannot depend on implicit architectural state")
         if operand is not write and operand.role is not OperandRole.OPERAND:
             raise ValueError(f"{description} may only have explicit inputs and the assigned state result")
 

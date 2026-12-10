@@ -46,6 +46,13 @@ CONTRACT_FRAGMENT_REGISTRATIONS = (
         aliases=("amd_xdna_aie2p_core",),
     ),
     ContractFragmentRegistration(
+        key="amd.xdna.aie4.core",
+        module_name="loom.target.arch.amd.xdna.aie4.core_contract",
+        symbol_name="AIE4_CORE_CONTRACT_FRAGMENT",
+        dialect_ops_symbol_name="AIE4_CORE_CONTRACT_DIALECT_OPS",
+        aliases=("amd_xdna_aie4_core",),
+    ),
+    ContractFragmentRegistration(
         key="amdgpu.async",
         module_name="loom.target.arch.amdgpu.contracts.async",
         symbol_name="AMDGPU_ASYNC_CONTRACT_FRAGMENT",

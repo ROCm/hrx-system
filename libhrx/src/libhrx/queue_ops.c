@@ -7,7 +7,9 @@
 #include <stdlib.h>
 
 #include "barrier.h"
+#include "command_recording.h"
 #include "device_group.h"
+#include "executable.h"
 #include "hrx_internal.h"
 #include "mem_pool.h"
 #include "transfer.h"
@@ -521,11 +523,11 @@ hrx_status_t hrx_queue_dispatch(
                             "executable was loaded by another device"));
   }
 
-  iree_hal_dispatch_flags_t hal_flags = IREE_HAL_DISPATCH_FLAG_NONE;
-  hrx_status_t flag_status =
-      hrx_iree_dispatch_flags_from_hrx(flags, &hal_flags);
-  if (!hrx_status_is_ok(flag_status)) {
-    HRX_RETURN_AND_END_ZONE(z0, flag_status);
+  hrx_command_dispatch_extended_t dispatch;
+  iree_status_t status = hrx_command_dispatch_initialize(
+      executable, export_ordinal, config, flags, &dispatch);
+  if (!iree_status_is_ok(status)) {
+    HRX_RETURN_AND_END_ZONE(z0, hrx_status_from_iree(status));
   }
 
   if (iree_hal_queue_family(queue->hal_queue) !=
@@ -534,8 +536,14 @@ hrx_status_t hrx_queue_dispatch(
         z0, hrx_make_status(HRX_STATUS_INVALID_ARGUMENT,
                             "executable belongs to a different queue family"));
   }
-  iree_status_t status =
+  status =
       hrx_queue_validate_roles(queue, IREE_HAL_QUEUE_FAMILY_ROLE_FLAG_DISPATCH);
+  if (!iree_status_is_ok(status)) {
+    HRX_RETURN_AND_END_ZONE(z0, hrx_status_from_iree(status));
+  }
+  status = hrx_queue_validate_features(
+      queue,
+      hrx_command_dispatch_required_queue_features(dispatch.dispatch.flags));
   if (!iree_status_is_ok(status)) {
     HRX_RETURN_AND_END_ZONE(z0, hrx_status_from_iree(status));
   }
@@ -575,23 +583,9 @@ hrx_status_t hrx_queue_dispatch(
         wait_semaphores, signal_semaphores, &semaphore_lists);
   }
   if (iree_status_is_ok(status)) {
-    iree_hal_dispatch_config_t hal_config = {
-        .workgroup_size =
-            {
-                config->workgroup_size[0],
-                config->workgroup_size[1],
-                config->workgroup_size[2],
-            },
-        .workgroup_count =
-            {
-                config->workgroup_count[0],
-                config->workgroup_count[1],
-                config->workgroup_count[2],
-            },
-    };
-    iree_const_byte_span_t hal_constants =
+    dispatch.dispatch.constants =
         iree_make_const_byte_span((const uint8_t*)constants, constants_size);
-    iree_hal_buffer_ref_list_t hal_binding_list = {
+    dispatch.dispatch.bindings = (iree_hal_buffer_ref_list_t){
         .count = (iree_host_size_t)binding_count,
         .values = hal_bindings,
     };
@@ -601,12 +595,13 @@ hrx_status_t hrx_queue_dispatch(
       status = hrx_barrier_storage_initialize(barriers, &storage);
     }
     if (iree_status_is_ok(status)) {
-      status = iree_hal_queue_dispatch(
+      status = hrx_executable_queue_dispatch(
           queue->hal_queue, semaphore_lists.wait.list,
-          semaphore_lists.signal.list, executable->hal_executable,
-          iree_hal_executable_function_from_index(export_ordinal), hal_config,
-          hal_constants, hal_binding_list, barriers ? &storage.barriers : NULL,
-          hal_flags);
+          semaphore_lists.signal.list, dispatch.dispatch.executable,
+          dispatch.dispatch.export_ordinal,
+          hrx_command_dispatch_config(&dispatch.dispatch),
+          dispatch.dispatch.constants, dispatch.dispatch.bindings,
+          barriers ? &storage.barriers : NULL, dispatch.dispatch.flags);
     }
     if (barriers) {
       hrx_barrier_storage_deinitialize(&storage);
