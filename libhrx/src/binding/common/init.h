@@ -52,7 +52,10 @@ iree_status_t iree_hal_streaming_init_global(
     const iree_hal_streaming_init_options_t* options,
     iree_allocator_t host_allocator);
 
-// Cleans up global state and releases all resources.
+// Cleans up global state and releases all resources. The owning frontend must
+// first invalidate caller-visible handles and release every non-registry
+// context reference. Cleanup then synchronizes and releases the registry's
+// context references before releasing their device entries and HRX group.
 // Synchronization: all contexts (synchronizes all active contexts).
 void iree_hal_streaming_cleanup_global(void);
 

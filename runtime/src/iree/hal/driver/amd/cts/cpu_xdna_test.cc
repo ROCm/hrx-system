@@ -15,8 +15,7 @@
 #include "iree/hal/api.h"
 #include "iree/hal/driver/amd/cts/cpu_add.h"
 #include "iree/hal/driver/amd/registration/driver_module.h"
-#include "iree/hal/driver/amd/xdna/image/testdata/mul_i32.h"
-#include "iree/hal/driver/amd/xdna/image/testdata/mul_i32_npu4.h"
+#include "iree/hal/driver/amd/xdna/image/testdata/arithmetic.h"
 #include "iree/hal/driver/task/device.h"
 #include "iree/hal/driver/task/executable/loaders/embedded_elf_loader.h"
 #include "iree/task/executor.h"
@@ -71,7 +70,7 @@ class CpuXdnaNativeTest : public ::testing::TestWithParam<CpuHandoffMode> {
     const auto* cpu_image = iree_hal_amd_cts_cpu_add_create();
     ASSERT_EQ(iree_hal_amd_cts_cpu_add_size(), 1u);
     ASSERT_NO_FATAL_FAILURE(LoadExecutable(cpu_device_, IREE_SV("cpu"),
-                                           cpu_image[0], IREE_SV("add_u32"),
+                                           {IREE_SV("add_u32"), {cpu_image, 1}},
                                            &cpu_executable_, &cpu_function_));
   }
 
@@ -145,8 +144,7 @@ class CpuXdnaNativeTest : public ::testing::TestWithParam<CpuHandoffMode> {
 
   void LoadExecutable(iree_hal_device_t* device,
                       iree_string_view_t target_family,
-                      const iree_file_toc_t& image,
-                      iree_string_view_t function_name,
+                      xdna::testing::Program program,
                       iree_hal_executable_t** out_executable,
                       iree_hal_executable_function_t* out_function) {
     const iree_hal_executable_target_selection_t selection = {
@@ -156,30 +154,14 @@ class CpuXdnaNativeTest : public ::testing::TestWithParam<CpuHandoffMode> {
         iree_hal_device_spec(device), &selection);
     ASSERT_EQ(target.outcome,
               IREE_HAL_EXECUTABLE_TARGET_SELECTION_OUTCOME_SELECTED);
-    std::vector<uint8_t> bytes(image.data, image.data + image.size);
-    iree_hal_executable_load_params_t params;
-    iree_hal_executable_load_params_initialize(&params);
-    params.executable_data =
-        iree_make_const_byte_span(bytes.data(), bytes.size());
-    IREE_ASSERT_OK(
-        iree_hal_executable_load(iree_hal_device_queue_family(device, 0),
-                                 target.target, &params, out_executable));
-    std::fill(bytes.begin(), bytes.end(), 0xCC);
-    IREE_ASSERT_OK(iree_hal_executable_lookup_function_by_name(
-        *out_executable, function_name, out_function));
+    IREE_ASSERT_OK(xdna::testing::LoadProgram(
+        iree_hal_device_queue_family(device, 0), target.target, program,
+        out_executable, out_function));
   }
 
   void LoadMultiply() {
-    const auto* targets =
-        iree_hal_device_spec_executables(iree_hal_device_spec(device_));
-    ASSERT_EQ(targets->target_count, 1u);
-    const bool halo = iree_string_view_equal(
-        targets->targets[0].target_key, IREE_SV("amd.xdna.strix_halo.17f0_11"));
-    const auto* image_table =
-        halo ? iree_hal_amd_xdna_test_mul_i32_create()
-             : iree_hal_amd_xdna_test_mul_i32_npu4_create();
     ASSERT_NO_FATAL_FAILURE(LoadExecutable(device_, IREE_SV("xdna"),
-                                           image_table[0], IREE_SV("mul_i32"),
+                                           xdna::testing::MultiplyI32(),
                                            &executable_, &function_));
   }
 

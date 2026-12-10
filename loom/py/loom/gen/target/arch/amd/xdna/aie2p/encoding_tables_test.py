@@ -25,7 +25,7 @@ def test_each_instruction_slot_requires_an_exact_singleton_bundle(slot: str) -> 
         bundle_formats=tuple(row for row in table.bundle_formats if tuple(field.slot for field in row.fields) != (slot,)),
     )
     with pytest.raises(ValueError, match=f"slot '{slot}' has no exact singleton bundle format"):
-        encoding_tables._validate_singleton_bundle_formats(without_singleton)
+        without_singleton.index_bundle_formats()
 
 
 def test_check_validates_without_output() -> None:

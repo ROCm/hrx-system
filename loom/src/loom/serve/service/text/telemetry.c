@@ -182,7 +182,7 @@ void loom_serve_text_telemetry_epoch(
     loom_service_text_schedule_mode_t schedule_mode,
     loom_service_text_packing_mode_t packing_mode,
     const loom_serve_text_epoch_t* cohort,
-    loom_serve_text_session_t* const* sessions) {
+    loom_serve_text_session_t* const* sessions, iree_time_t completed) {
   const iree_host_size_t count = cohort->count;
   const loom_serve_text_span_t* spans = cohort->spans;
   const loom_serve_text_result_t* results = cohort->results;
@@ -200,7 +200,6 @@ void loom_serve_text_telemetry_epoch(
   bool proposal_counts_known = true;
   uint64_t scheduled_tokens = cohort->continuation_token_count;
   loom_service_text_statistics_t* state = &heartbeat->snapshot;
-  const iree_time_t completed = iree_time_now();
   for (iree_host_size_t i = 0; i < count; ++i) {
     loom_serve_text_session_t* session = sessions[spans[i].row_index];
     const bool prefill = cohort->prefill[i];
@@ -214,8 +213,28 @@ void loom_serve_text_telemetry_epoch(
     verification_count += results[i].verification_count;
     proposal_counts_known &= results[i].proposal_count != UINT32_MAX;
     proposed_tokens += results[i].proposal_count;
-    accepted_drafts += results[i].consumed_count - results[i].known_count -
-                       results[i].verification_count;
+    const iree_host_size_t accepted = results[i].consumed_count -
+                                      results[i].known_count -
+                                      results[i].verification_count;
+    accepted_drafts += accepted;
+    session->request.completed.processed_input_tokens +=
+        prefill ? results[i].known_count : 0;
+    if (results[i].output_count) {
+      if (!session->request.completed.first_output_time) {
+        session->request.completed.first_output_time = completed;
+      } else if (completed != session->request.completed.first_output_time) {
+        session->request.completed.timed_output_tokens +=
+            results[i].output_count;
+      }
+      session->request.completed.last_output_time = completed;
+    }
+    if (results[i].proposal_count == UINT32_MAX) {
+      session->request.completed.draft_counts_unknown = true;
+    } else {
+      session->request.completed.proposed_draft_tokens +=
+          results[i].proposal_count;
+    }
+    session->request.completed.accepted_draft_tokens += accepted;
     session->request.counters.input_tokens += results[i].consumed_count;
     session->request.counters.output_tokens += results[i].output_count;
     ++session->request.counters.batches;

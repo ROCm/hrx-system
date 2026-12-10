@@ -10,9 +10,27 @@
 #include <string>
 
 #include "iree/base/internal/json.h"
+#include "loom/runtime/telemetry/sample.h"
 #include "loom/runtime/testing/application.h"
 
 namespace loom_serve::testing::text {
+
+SourceTextServiceTest::Topics SourceTextServiceTest::Sample(
+    const loom_serve_service_t& interface) {
+  Topics topics;
+  const loom_runtime_telemetry_sample_sink_t sink = {
+      &topics, [](void* self, const loom_runtime_telemetry_topic_t* topic,
+                  const uint64_t* values) {
+        auto& fields = (*static_cast<Topics*>(self))[topic->name];
+        EXPECT_TRUE(fields.empty());
+        for (size_t i = 0; i < topic->count; ++i) {
+          EXPECT_TRUE(fields.emplace(topic->fields[i].name, values[i]).second);
+        }
+        return iree_ok_status();
+      }};
+  IREE_EXPECT_OK(interface.telemetry.sample(interface.runtime.self, sink));
+  return topics;
+}
 
 void SourceTextServiceTest::ExpectInputTokens(const std::string& response,
                                               uint64_t expected) {

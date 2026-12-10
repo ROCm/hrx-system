@@ -13,19 +13,6 @@ package(
 )
 
 loom_cc_library(
-    name = "abi_layout",
-    srcs = ["abi_layout.c"],
-    hdrs = ["abi_layout.h"],
-    visibility = ["//loom/src/loom/target/arch/amd/xdna/aie2p:implementation"],
-    deps = [
-        "//loom/src/loom/ir",
-        "//loom/src/loom/ops/low",
-        "//runtime/src/iree/base",
-        "//runtime/src/iree/schemas:xdna_executable",
-    ],
-)
-
-loom_cc_library(
     name = "local_memory",
     srcs = ["local_memory.c"],
     hdrs = ["local_memory.h"],
@@ -43,7 +30,6 @@ loom_cc_library(
         "plan.c",
         "resident_plan.c",
         "resident_plan.h",
-        "route.c",
         "topology.c",
         "topology.h",
     ],
@@ -51,11 +37,9 @@ loom_cc_library(
         "binding.h",
         "channel_resources.h",
         "plan.h",
-        "route.h",
     ],
     visibility = ["//loom/src/loom/target/arch/amd/xdna/aie2p:implementation"],
     deps = [
-        ":abi_layout",
         ":local_memory",
         "//loom/src/loom/analysis:scc",
         "//loom/src/loom/analysis:storage_geometry",
@@ -76,7 +60,9 @@ loom_cc_library(
         "//loom/src/loom/target/arch/amd/xdna:error_defs",
         "//loom/src/loom/target/arch/amd/xdna/aie2p:program_source",
         "//loom/src/loom/target/arch/amd/xdna/aie2p/descriptors:array",
+        "//loom/src/loom/target/arch/amd/xdna/array:abi_layout",
         "//loom/src/loom/target/arch/amd/xdna/array:facts",
+        "//loom/src/loom/target/arch/amd/xdna/array:route",
         "//loom/src/loom/util:fact_table",
         "//runtime/src/iree/base",
         "//runtime/src/iree/base/internal",
@@ -147,18 +133,6 @@ loom_cc_test(
     deps = [
         ":program",
         "//loom/src/loom/codegen/low:function_requirements",
-        "//runtime/src/iree/base/internal:arena",
-        "//runtime/src/iree/testing:gtest",
-        "//runtime/src/iree/testing:gtest_main",
-    ],
-)
-
-loom_cc_test(
-    name = "route_test",
-    srcs = ["route_test.cc"],
-    deps = [
-        ":plan",
-        "//loom/src/loom/target/arch/amd/xdna/array:facts",
         "//runtime/src/iree/base/internal:arena",
         "//runtime/src/iree/testing:gtest",
         "//runtime/src/iree/testing:gtest_main",

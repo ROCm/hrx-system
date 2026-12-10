@@ -630,11 +630,18 @@ iree_status_t loom_compile_request_resolve(
     return iree_make_status(
         IREE_STATUS_INVALID_ARGUMENT,
         "target family '%.*s' cannot specialize roots authored for target "
-        "family '%.*s'",
+        "family '%.*s'; select a target profile from family '%.*s', or "
+        "select target-independent roots or roots authored for '%.*s'. "
+        "Changing only a root target annotation does not make target-specific "
+        "fragment layouts, memory layouts, or operations portable",
         (int)request.target_profile->type->name.size,
         request.target_profile->type->name.data,
         (int)selection.target_fact_type->name.size,
-        selection.target_fact_type->name.data);
+        selection.target_fact_type->name.data,
+        (int)selection.target_fact_type->name.size,
+        selection.target_fact_type->name.data,
+        (int)request.target_profile->type->name.size,
+        request.target_profile->type->name.data);
   }
   const loom_target_fact_type_t* target_fact_type =
       request.target_profile != NULL ? request.target_profile->type->fact_type

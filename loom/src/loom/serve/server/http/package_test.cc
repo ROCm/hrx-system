@@ -6,7 +6,10 @@
 
 #include "loom/serve/server/http/package.h"
 
+#include <algorithm>
+#include <cstring>
 #include <string>
+#include <vector>
 
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
@@ -19,9 +22,51 @@ std::string Part(const std::string& name, const std::string& filename,
          "\"; filename=\"" + filename + "\"\r\n\r\n" + bytes + "\r\n";
 }
 
+struct ExactAllocationCounter {
+  iree_allocator_t delegate = iree_allocator_system();
+  iree_host_size_t target_length = 0;
+  iree_host_size_t allocation_count = 0;
+  iree_host_size_t free_count = 0;
+  std::vector<void*> target_pointers;
+
+  static iree_status_t Control(void* self, iree_allocator_command_t command,
+                               const void* parameters, void** inout_pointer) {
+    auto* counter = static_cast<ExactAllocationCounter*>(self);
+    void* const old_pointer = inout_pointer ? *inout_pointer : nullptr;
+    iree_status_t status = counter->delegate.ctl(
+        counter->delegate.self, command, parameters, inout_pointer);
+    if (!iree_status_is_ok(status)) {
+      return status;
+    }
+    const bool is_allocation = command == IREE_ALLOCATOR_COMMAND_MALLOC ||
+                               command == IREE_ALLOCATOR_COMMAND_CALLOC ||
+                               command == IREE_ALLOCATOR_COMMAND_REALLOC;
+    if (is_allocation &&
+        static_cast<const iree_allocator_alloc_params_t*>(parameters)
+                ->byte_length == counter->target_length) {
+      ++counter->allocation_count;
+      counter->target_pointers.push_back(*inout_pointer);
+    } else if (command == IREE_ALLOCATOR_COMMAND_FREE &&
+               std::find(counter->target_pointers.begin(),
+                         counter->target_pointers.end(),
+                         old_pointer) != counter->target_pointers.end()) {
+      ++counter->free_count;
+    }
+    return iree_ok_status();
+  }
+
+  iree_allocator_t value() { return {.self = this, .ctl = Control}; }
+};
+
 class HttpPackageTest : public ::testing::Test {
  protected:
-  void TearDown() override { ReleaseRequest(); }
+  void SetUp() override {
+    iree_string_builder_initialize(iree_allocator_system(), &json_storage_);
+  }
+  void TearDown() override {
+    ReleaseRequest();
+    iree_string_builder_deinitialize(&json_storage_);
+  }
 
   void ReleaseRequest() {
     loom_serve_http_request_parser_free(parser_);
@@ -53,12 +98,14 @@ class HttpPackageTest : public ::testing::Test {
         nullptr));
     IREE_RETURN_IF_ERROR(
         loom_serve_http_request_parser_finalize(parser_, &request));
-    return loom_serve_http_package_parse(request, host_allocator, json,
-                                         package);
+    return loom_serve_http_package_parse(request, host_allocator,
+                                         &json_storage_, json, package);
   }
 
-  // Parsed request owns retained metadata and JSON through package creation.
+  // Parsed request owns retained metadata through package creation.
   loom_serve_http_request_parser_t* parser_ = nullptr;
+  // Gathered multipart request JSON retained through caller parsing.
+  iree_string_builder_t json_storage_ = {};
 };
 
 TEST_F(HttpPackageTest, ArbitraryPartOrderAndOwnedBinaryPayload) {
@@ -81,6 +128,42 @@ TEST_F(HttpPackageTest, ArbitraryPartOrderAndOwnedBinaryPayload) {
                         contents.data_length),
             bytes);
   loomc_source_release(source);
+}
+
+TEST_F(HttpPackageTest, SegmentedFileMaterializesOnceAtPackageBoundary) {
+  constexpr size_t kFileLength = 2 * 64 * 1024 + 17;
+  std::string bytes(kFileLength, '\xA5');
+  bytes[0] = '\0';
+  bytes[kFileLength / 2] = '\x7F';
+  bytes[kFileLength - 1] = '\xFF';
+  const std::string body = Part("request", "model/model.json", "{}") +
+                           Part("file", "model/provider.loombc", bytes) +
+                           "--b--\r\n";
+  ExactAllocationCounter counter;
+  counter.target_length = kFileLength;
+  iree_string_view_t json;
+  loom_runtime_package_t* package = nullptr;
+  IREE_ASSERT_OK(Parse(body, counter.value(), &json, &package));
+  EXPECT_EQ(counter.allocation_count, 1u);
+  EXPECT_EQ(counter.free_count, 0u);
+  ASSERT_EQ(counter.target_pointers.size(), 1u);
+
+  ReleaseRequest();
+  loomc_source_t* source = nullptr;
+  IREE_ASSERT_OK(
+      loom_runtime_package_open(package, IREE_SV("provider.loombc"), &source));
+  loom_runtime_package_release(package);
+  const auto contents = loomc_source_contents(source);
+  EXPECT_EQ(contents.data, counter.target_pointers[0]);
+  ASSERT_EQ(contents.data_length, kFileLength);
+  EXPECT_EQ(contents.data[0], static_cast<uint8_t>(bytes[0]));
+  EXPECT_EQ(contents.data[kFileLength / 2],
+            static_cast<uint8_t>(bytes[kFileLength / 2]));
+  EXPECT_EQ(contents.data[kFileLength - 1],
+            static_cast<uint8_t>(bytes[kFileLength - 1]));
+  EXPECT_EQ(counter.free_count, 0u);
+  loomc_source_release(source);
+  EXPECT_EQ(counter.free_count, 1u);
 }
 
 TEST_F(HttpPackageTest, ManyProvidersHaveBoundedAllocationAndExactContents) {
@@ -143,13 +226,24 @@ TEST_F(HttpPackageTest, InvalidPackagePublishesNothing) {
 }
 
 TEST_F(HttpPackageTest, OrdinaryJsonHasNoPackage) {
-  const loom_serve_http_request_t request = {.body = IREE_SV("{}")};
+  iree_byte_span_t storage = iree_byte_span_empty();
+  IREE_ASSERT_OK(iree_allocator_malloc(
+      iree_allocator_system(), 2, reinterpret_cast<void**>(&storage.data)));
+  storage.data_length = 2;
+  memcpy(storage.data, "{}", 2);
+  iree_byte_sequence_t* body = nullptr;
+  IREE_ASSERT_OK(iree_byte_sequence_create_from_span_move(
+      &storage, iree_allocator_system(), &body));
+  const loom_serve_http_request_t request = {.body = body};
   iree_string_view_t json;
   loom_runtime_package_t* package = nullptr;
   IREE_ASSERT_OK(loom_serve_http_package_parse(
-      &request, iree_allocator_system(), &json, &package));
+      &request, iree_allocator_system(), &json_storage_, &json, &package));
   EXPECT_EQ(package, nullptr);
-  EXPECT_EQ(json.data, request.body.data);
+  iree_const_byte_span_t body_span;
+  ASSERT_TRUE(iree_byte_sequence_try_get_contiguous_span(body, &body_span));
+  EXPECT_EQ(json.data, reinterpret_cast<const char*>(body_span.data));
+  iree_byte_sequence_release(body);
 }
 
 }  // namespace

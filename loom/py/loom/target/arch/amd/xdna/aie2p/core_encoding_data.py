@@ -13,27 +13,20 @@ LLVM-AIE is an extraction and differential-testing oracle only: normal Loom
 builds have no dependency on its compiler, TableGen runtime, or source tree.
 """
 
-from __future__ import annotations
-
-from collections.abc import Sequence
-
 from loom.target.arch.amd.xdna.aie.encoding import (
-    BitMapping,
-    BundleFieldEncoding,
-    BundleFormatEncoding,
     BundleInstance,
-    EncodingTable,
     EncodingWitness,
-    InstructionEncoding,
-    InstructionFieldEncoding,
     InstructionInstance,
-    bit_range,
+    encoding_table_from_records,
 )
 
 # Exact LLVM-AIE revision used as the extraction oracle for the owned records
 # below. This is provenance for diagnostics and reproducibility, not an AIE2P
 # target identity or compatibility key.
 LLVM_AIE_SOURCE_COMMIT = "ce8c0f8fd66bff15b347351c67e9fb4fe0a17205"
+
+# Largest encoded AIE2P bundle, in bytes. The native emitter reserves this extent.
+MAX_PACKET_BYTES = 16
 
 SLOT_BIT_COUNTS = {
     "alu": 20,
@@ -1012,94 +1005,8 @@ I96_ST_LNG_VEC|96|16|lng@33:0:42;st@76:0:20;vec@6:0:26
 """
 
 
-def _parse_mappings(encoded_mappings: str) -> tuple[BitMapping, ...]:
-    mappings: tuple[BitMapping, ...] = ()
-    for encoded_segment in encoded_mappings.split(","):
-        target_bit, value_bit, count = (
-            int(value) for value in encoded_segment.split(":")
-        )
-        mappings += bit_range(target_bit, value_bit, count)
-    return mappings
-
-
-def _parse_instruction_fields(
-    encoded_fields: str,
-) -> tuple[InstructionFieldEncoding, ...]:
-    if encoded_fields == "-":
-        return ()
-    return tuple(
-        InstructionFieldEncoding(name, _parse_mappings(encoded_mappings))
-        for encoded_field in encoded_fields.split(";")
-        for name, encoded_mappings in (encoded_field.split("@", 1),)
-    )
-
-
-def _parse_bundle_fields(encoded_fields: str) -> tuple[BundleFieldEncoding, ...]:
-    if encoded_fields == "-":
-        return ()
-    return tuple(
-        BundleFieldEncoding(slot, _parse_mappings(encoded_mappings))
-        for encoded_field in encoded_fields.split(";")
-        for slot, encoded_mappings in (encoded_field.split("@", 1),)
-    )
-
-
-def _derive_fixed_mask(
-    bit_count: int,
-    fields: Sequence[InstructionFieldEncoding | BundleFieldEncoding],
-) -> int:
-    variable_mask = 0
-    for field in fields:
-        for mapping in field.mappings:
-            variable_mask |= 1 << mapping.target_bit
-    return ((1 << bit_count) - 1) & ~variable_mask
-
-
-def _parse_instruction_encodings() -> tuple[InstructionEncoding, ...]:
-    instructions = []
-    for encoded_record in _INSTRUCTION_ENCODING_RECORDS.splitlines():
-        name, slot, fixed_value, delay_slot_count, encoded_fields = (
-            encoded_record.split("|", 4)
-        )
-        bit_count = SLOT_BIT_COUNTS[slot]
-        fields = _parse_instruction_fields(encoded_fields)
-        instructions.append(
-            InstructionEncoding(
-                name=name,
-                slot=slot,
-                bit_count=bit_count,
-                fixed_mask=_derive_fixed_mask(bit_count, fields),
-                fixed_value=int(fixed_value, 16),
-                fields=fields,
-                delay_slot_count=int(delay_slot_count),
-            )
-        )
-    return tuple(instructions)
-
-
-def _parse_bundle_encodings() -> tuple[BundleFormatEncoding, ...]:
-    bundle_formats = []
-    for encoded_record in _BUNDLE_ENCODING_RECORDS.splitlines():
-        name, encoded_bit_count, fixed_value, encoded_fields = encoded_record.split(
-            "|", 3
-        )
-        bit_count = int(encoded_bit_count)
-        fields = _parse_bundle_fields(encoded_fields)
-        bundle_formats.append(
-            BundleFormatEncoding(
-                name=name,
-                bit_count=bit_count,
-                fixed_mask=_derive_fixed_mask(bit_count, fields),
-                fixed_value=int(fixed_value, 16),
-                fields=fields,
-            )
-        )
-    return tuple(bundle_formats)
-
-
-CORE_ENCODING_TABLE = EncodingTable(
-    instructions=_parse_instruction_encodings(),
-    bundle_formats=_parse_bundle_encodings(),
+CORE_ENCODING_TABLE = encoding_table_from_records(
+    SLOT_BIT_COUNTS, _INSTRUCTION_ENCODING_RECORDS, _BUNDLE_ENCODING_RECORDS
 )
 
 

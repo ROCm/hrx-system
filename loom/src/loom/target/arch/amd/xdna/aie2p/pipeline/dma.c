@@ -133,13 +133,8 @@ static iree_status_t loom_aie2p_native_restore_dma_controllers(
       }
       const loom_xdna_register_field_id_t field =
           loom_aie2p_native_dma_controller_field(tile, directions[i] + 1);
-      const uint64_t origin =
-          (uint64_t)tile->coordinate.column << context->family->column_shift |
-          (uint64_t)tile->coordinate.row << context->family->row_shift;
-      const uint32_t address = (uint32_t)(loom_xdna_register_field_address(
-                                              context->family, field,
-                                              tile->coordinate, &engines[i]) -
-                                          origin);
+      const uint32_t address =
+          loom_xdna_register_field_offset(field, &engines[i]);
       const iree_host_size_t ordinal = tile - context->tiles;
       loom_value_id_t value;
       IREE_RETURN_IF_ERROR(loom_aie2p_worker_constant(
@@ -194,17 +189,11 @@ static iree_status_t loom_aie2p_native_restore_dma_descriptors(
     const loom_xdna_register_field_id_t base =
         layout ? layout->descriptor_base
                : LOOM_XDNA_REGISTER_FIELD_SHIM_NOC_DMA_BD_WORD0_BUFFER_LENGTH;
-    const uint64_t origin =
-        (uint64_t)tile->coordinate.column << context->family->column_shift |
-        (uint64_t)tile->coordinate.row << context->family->row_shift;
     const loom_aie2p_native_transfer_t* transfer = descriptor->first_transfer;
     for (uint16_t segment = 0; segment < descriptor->sequence.descriptor_count;
          ++segment, transfer = transfer->task_next) {
       const uint16_t index = descriptor->sequence.descriptor + segment;
-      const uint32_t address =
-          (uint32_t)(loom_xdna_register_field_address(
-                         context->family, base, tile->coordinate, &index) -
-                     origin);
+      const uint32_t address = loom_xdna_register_field_offset(base, &index);
       uint8_t changed = descriptor->storage->changed_words[segment];
       loom_value_id_t values[8];
       if (descriptor->shim) {

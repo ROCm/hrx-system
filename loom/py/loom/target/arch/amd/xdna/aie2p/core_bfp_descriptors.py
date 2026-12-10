@@ -27,7 +27,6 @@ BFP_STORAGE_DESCRIPTOR_SPECS = (
         "VMOV_alu_mv_mv_x",
         f"{_TARGET_KEY}.bfp.mantissas.from.vector512",
         "register.bfp.mantissas.from.vector512",
-        "II_VMOV_alu_mv_mv_x_eXe_eXe",
         storage_overrides=(("dst", "mEXa"), ("src", "VEC256")),
         operand_register_parts=(("dst", _MANTISSAS),),
         encoding_adapter_overrides=(
@@ -41,7 +40,6 @@ BFP_STORAGE_DESCRIPTOR_SPECS = (
             f"MOV_alu_mv_mv_mv_e_mv_r_to_{exponent_class}",
             f"{_TARGET_KEY}.bfp.exponents.{half}.from.scalar",
             f"register.bfp.exponents.{half}.from.scalar",
-            f"II_MOV_alu_mv_mv_mv_e_mv_r_to_{exponent_class}",
             storage_overrides=(("dst", "mEXa"),),
             operand_register_parts=(("dst", part),),
             encoding_adapter_overrides=(

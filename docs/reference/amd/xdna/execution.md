@@ -30,6 +30,11 @@ enforces the resource solver's context-to-column binding. Spatial partitions
 carry the active context's PASID when accessing host memory. [Native
 architecture][native-architecture]
 
+AIE4 has separate [kernel- and user-submitted queue paths](#aie4-queue-ownership-and-completion).
+Their shared context UAPI does not imply the same command representation or
+completion mechanism. The [program layers](programs.md) also distinguish the
+controller program carried by a command from the compute code it loads.
+
 Windows uses the MCDM execution model described in Microsoft's architecture
 document (updated April 24, 2025). Its driver turns work into native DMA
 buffers assigned to a context and address space; the OS scheduler assigns
@@ -41,11 +46,12 @@ transport. [MCDM architecture][mcdm]
 
 ## Linux context and command representation
 
-`DRM_IOCTL_AMDXDNA_CREATE_HWCTX` supplies workload resource and QoS inputs and
-returns a native context handle and synchronization object. The AIE2 driver
-sends firmware the selected starting column, column count, unused-column
-count, PASID and context priority. Firmware returns the context identity and
-mailbox resources. The driver then creates the context's mailbox channel.
+On the Linux AIE2 path, `DRM_IOCTL_AMDXDNA_CREATE_HWCTX` supplies workload
+resource and QoS inputs and returns a native context handle and synchronization
+object. The AIE2 driver sends firmware the selected starting column, column
+count, unused-column count, PASID and context priority. Firmware returns the
+context identity and mailbox resources. The driver then creates the context's
+mailbox channel.
 [Context UAPI][context-uapi] [Firmware context creation][context-create]
 
 The ordinary execution UAPI separates the command BO from the storage reached
@@ -223,10 +229,11 @@ mapping behavior.
 
 ## Acceptance, completion and result inspection
 
-Submission obtains a native job credit, constructs scheduler/fence state,
-assigns a sequence number, pushes the job and attaches its completion point to
-the context's synchronization object. Credit acquisition can wait. A returned
-sequence establishes accepted work, not worker readiness or a completed DMA.
+On the Linux AIE2 path, submission obtains a native job credit, constructs
+scheduler/fence state, assigns a sequence number, pushes the job and attaches
+its completion point to the context's synchronization object. Credit acquisition
+can wait. A returned sequence establishes accepted work, not worker readiness
+or a completed DMA.
 [Job publication][job-submit]
 
 The job runner sends a mailbox request with a job handle and response
@@ -245,6 +252,81 @@ and recovery, with `tdr_timeout_ms` and scheduler-version-dependent progress
 logic. A host timeout does not itself cancel accepted work or establish that
 its backing is no longer reachable. [Wait UAPI][wait-uapi] [Timeout
 policy][timeout-policy]
+
+## AIE4 queue ownership and completion
+
+The Linux AIE4 implementation at the [native queue revision][aie4-revision]
+snapshots the driver's `kernel_submit` setting when it creates a context. That
+setting determines who publishes queue packets and rings the doorbell for the
+context's lifetime. It is separate from the architecture of the compute code
+and from the controller-image format. [Mode selection][aie4-mode]
+
+| Responsibility | Kernel submission | User submission |
+| --- | --- | --- |
+| Queue publication | The driver translates command BOs into host-queue packets. | Userspace writes the shared queue. |
+| Doorbell | The driver owns the kick target; the returned userspace doorbell offset is invalid. | Userspace receives the doorbell offset. |
+| Queue backing | With PASID/SVA, the driver uses the supplied queue BO; without PASID, it allocates private driver queue storage. | The supplied queue BO holds the queue and its indices. |
+| Driver job bookkeeping | Pending/running jobs and a completion worker own accepted submissions. | There is no kernel job worker for userspace's direct publications. |
+
+[Queue storage and ownership][aie4-queue] [Doorbell ownership][aie4-doorbell]
+[Job-worker setup][aie4-mode]
+
+The kernel submission path accepts `ERT_START_DPU` and command chains. A DPU
+payload contains a controller-program address, instruction byte count,
+trace-buffer address, controller index, and following-entry count. The driver
+constructs direct or indirect host-queue packets from this representation; it
+does not use the AIE2 `ERT_START_NPU` mailbox payload. The controller code remains
+indirectly addressed storage rather than instruction bytes copied into the
+queue entry. [DPU payload][aie4-dpu] [Command admission][aie4-submit]
+[Direct packet construction][aie4-direct-packet]
+
+Queue indices are 64-bit values starting at zero. Publication returns the
+current write index as the command's sequence and advances the write index;
+zero is therefore a valid first sequence. For a command chain, publication
+marks the last command. The controller advances the host-visible read index
+once for that runlist, so the entire chain must fit in the queue. The native
+wait tests whether the read index has advanced **past** the requested sequence.
+[Queue representation][aie4-queue-header] [Publication][aie4-publication]
+[Chain completion][aie4-chain] [Wait predicate][aie4-wait]
+
+`WAIT_CMD` and driver job retirement are different observations at this
+revision. `aie4_cmd_wait` waits for read-index progress. The independent
+`job_worker` also observes progress, processes terminal states, and releases
+job resources through `job_done`. The wait does not join that worker. A
+successful wait alone consequently does not establish that all driver accesses
+to a command BO, including error-report writes, have ended. The shared context
+UAPI contains a `syncobj_handle` field, but AIE4 initialization leaves it zero;
+this path does not export the AIE2 context timeline. [Wait implementation][aie4-wait]
+[Completion worker][aie4-worker] [Job release][aie4-retirement]
+[Context initialization][aie4-mode]
+[Returned context handles][aie4-context-handles]
+
+Each kernel packet directs the firmware completion write to its command BO's
+header. For a successful single command the full result word is `4`. For an
+ordered chain the last child carries this result. Earlier children and the
+chain envelope can remain `NEW`. A controller error can occupy a child's
+result word, while a driver abort or timeout can appear on the envelope.
+The successful driver reaper releases job references without writing the
+packet. On cancellation it can write an error and advance the consumer
+index itself. [Result address][aie4-result-address]
+[Completion and cancellation][aie4-cancel]
+
+An `EXEC_CMD` success can cover only the published prefix of a chain. The
+driver returns the sequence of the last published child, including when a
+later child failed before issuing the end-of-chain marker. With one producer,
+compare the returned sequence plus one with the previous write index plus
+the requested command count. For a fully published batch, wait until the
+read index passes that sequence, check the envelope and every child for
+errors, and require positive completion of the last child before reuse.
+Restore the entire command header on reuse. A partial publication is already
+accepted and cannot safely be replayed. [Partial publication][aie4-partial]
+
+The wait timeout remains a host duration in milliseconds, with zero meaning
+infinite. A disconnect wake with no sufficient read-index progress returns
+`EAGAIN`; expiry returns `ETIME`. Neither result cancels accepted work or
+establishes quiescence. Native queue progress, terminal command status,
+software retirement, and the program's final DMA use retain separate ownership
+boundaries. [Wait UAPI][aie4-wait-uapi] [Wait implementation][aie4-wait]
 
 ## Placement and program quiescence
 
@@ -286,6 +368,37 @@ instruction-fetch exclusion and state-handoff protocol. A later independent
 native command establishes a new entry state. Completion of an NPU invocation
 also does not join a separately scheduled GPU consumer of its output. Such a
 consumer has its own completion and memory-visibility edge.
+
+### AIE4 configuration loads and resume
+
+An AIE4 controller can write the configuration inline, as in the
+[matrix example](programs.md#aie4-example-with-twelve-matrix-workers), or
+use `LOAD_PDI` to run a named configuration section. Each controller remembers
+the last PDI ID it loaded in the hardware context, across ELF boundaries.
+Equal IDs must designate the same configuration across those images.
+[Configuration delivery][aie4-config]
+
+| Entry | What the controller executes | What the program must establish |
+| --- | --- | --- |
+| Inline configuration | The operations in the command on every dispatch. | Each resource is quiescent before reconfiguration. The command initializes the state it consumes. |
+| Same PDI ID as the last load | Skips the section, including any reset in it. | The previous dispatch leaves reusable state. Per-dispatch updates occur outside the section. |
+| Different ID, or first load after controller reset | Executes the section. `A → B → A` loads A again. | The section establishes the new configuration. The load itself does not reset the array. |
+| Resume after a cooperative `PREEMPT` | Restores memory-tile data from external memory, replays the last loaded section, then continues after `PREEMPT`. | Each participating controller has loaded a section. Replay preserves the restored data and rebuilds the state the continuation needs. |
+
+MLIR-AIE's generated reset holds cores disabled, clears switch configuration,
+and resets tile DMA channels. Data already in a switch FIFO survives those
+register writes. Tile memory, unprogrammed descriptors, and undeclared
+memory-tile locks can also retain prior contents. A producer drains its
+traffic before handing a route to another program. A consumer initializes
+the locks and descriptors it relies on. [Reset scope][aie4-config-reset]
+
+For cooperative resume, a memory-tile initializer in the replayed section
+would overwrite the data just restored. MLIR-AIE rejects such initializers
+and requires an earlier section load on each controller that can preempt.
+An inline configuration alone supplies no section to replay. A native
+queue reset that loses command ownership has a different
+[retirement boundary](#aie4-queue-ownership-and-completion).
+[Resume protocol][aie4-resume]
 
 ## A complete finite programming sequence
 
@@ -386,3 +499,24 @@ clock domain, frequency history and reset epoch.
 [aie2-writer]: https://github.com/Xilinx/aiebu/blob/e82e28cbb237dcfd6c3029d85dc604515367ee24/src/cpp/elf/aie2/aie2_blob_elfwriter.h#L12-L25
 [aie2ps-writer]: https://github.com/Xilinx/aiebu/blob/e82e28cbb237dcfd6c3029d85dc604515367ee24/src/cpp/elf/aie2ps/aie2ps_elfwriter.h#L12-L27
 [elf-platform-identities]: https://github.com/Xilinx/aiebu/blob/e82e28cbb237dcfd6c3029d85dc604515367ee24/src/cpp/elf/aie_elf_constants.h#L11-L29
+[aie4-revision]: https://github.com/amd/xdna-driver/tree/e6ae67ce22fabf8d9977036755ac3e20f15af307
+[aie4-mode]: https://github.com/amd/xdna-driver/blob/e6ae67ce22fabf8d9977036755ac3e20f15af307/drivers/accel/amdxdna/aie4_ctx.c#L797-L846
+[aie4-queue]: https://github.com/amd/xdna-driver/blob/e6ae67ce22fabf8d9977036755ac3e20f15af307/drivers/accel/amdxdna/aie4_ctx.c#L644-L754
+[aie4-doorbell]: https://github.com/amd/xdna-driver/blob/e6ae67ce22fabf8d9977036755ac3e20f15af307/drivers/accel/amdxdna/aie4_ctx.c#L390-L438
+[aie4-dpu]: https://github.com/amd/xdna-driver/blob/e6ae67ce22fabf8d9977036755ac3e20f15af307/drivers/accel/amdxdna/amdxdna_ctx.h#L54-L63
+[aie4-submit]: https://github.com/amd/xdna-driver/blob/e6ae67ce22fabf8d9977036755ac3e20f15af307/drivers/accel/amdxdna/aie4_ctx.c#L1910-L1943
+[aie4-direct-packet]: https://github.com/amd/xdna-driver/blob/e6ae67ce22fabf8d9977036755ac3e20f15af307/drivers/accel/amdxdna/aie4_ctx.c#L1350-L1371
+[aie4-queue-header]: https://github.com/amd/xdna-driver/blob/e6ae67ce22fabf8d9977036755ac3e20f15af307/drivers/accel/amdxdna/aie4_host_queue.h#L12-L30
+[aie4-publication]: https://github.com/amd/xdna-driver/blob/e6ae67ce22fabf8d9977036755ac3e20f15af307/drivers/accel/amdxdna/aie4_ctx.c#L1040-L1052
+[aie4-chain]: https://github.com/amd/xdna-driver/blob/e6ae67ce22fabf8d9977036755ac3e20f15af307/drivers/accel/amdxdna/aie4_ctx.c#L1767-L1823
+[aie4-wait]: https://github.com/amd/xdna-driver/blob/e6ae67ce22fabf8d9977036755ac3e20f15af307/drivers/accel/amdxdna/aie4_ctx.c#L989-L1036
+[aie4-retirement]: https://github.com/amd/xdna-driver/blob/e6ae67ce22fabf8d9977036755ac3e20f15af307/drivers/accel/amdxdna/aie4_ctx.c#L1493-L1509
+[aie4-context-handles]: https://github.com/amd/xdna-driver/blob/e6ae67ce22fabf8d9977036755ac3e20f15af307/drivers/accel/amdxdna/amdxdna_ctx.c#L309-L355
+[aie4-wait-uapi]: https://github.com/amd/xdna-driver/blob/e6ae67ce22fabf8d9977036755ac3e20f15af307/include/uapi/drm/amdxdna_accel.h#L343-L359
+[aie4-worker]: https://github.com/amd/xdna-driver/blob/e6ae67ce22fabf8d9977036755ac3e20f15af307/drivers/accel/amdxdna/aie4_ctx.c#L1608-L1679
+[aie4-result-address]: https://github.com/amd/xdna-driver/blob/630cc0e26a0c4f7c8d37694adf7aa5ccf0ba2d71/drivers/accel/amdxdna/aie4_ctx.c#L1443-L1453
+[aie4-cancel]: https://github.com/amd/xdna-driver/blob/630cc0e26a0c4f7c8d37694adf7aa5ccf0ba2d71/drivers/accel/amdxdna/aie4_ctx.c#L1493-L1540
+[aie4-partial]: https://github.com/amd/xdna-driver/blob/630cc0e26a0c4f7c8d37694adf7aa5ccf0ba2d71/drivers/accel/amdxdna/aie4_ctx.c#L1825-L1865
+[aie4-config]: https://github.com/Xilinx/mlir-aie/blob/0b57a9b5050108637e3e94e7b239968707ae26ab/docs/AIE4ConfigurationDelivery.md#microcontroller-behaviour-the-rules-depend-on
+[aie4-config-reset]: https://github.com/Xilinx/mlir-aie/blob/0b57a9b5050108637e3e94e7b239968707ae26ab/docs/AIE4ConfigurationDelivery.md#the-reset
+[aie4-resume]: https://github.com/Xilinx/mlir-aie/blob/0b57a9b5050108637e3e94e7b239968707ae26ab/docs/AIE4ConfigurationDelivery.md#preemption

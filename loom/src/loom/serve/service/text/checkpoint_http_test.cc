@@ -6,6 +6,7 @@
 
 #include "loom/serve/service/text/checkpoint_http.h"
 
+#include <cstring>
 #include <string>
 
 #include "iree/testing/gtest.h"
@@ -50,10 +51,18 @@ TEST(TextCheckpointHttpTest, ValidatesRoutesBeforeModelAdmission) {
         loom_serve_text_checkpoint_http_parse(&request, &control));
   }
   request.target = IREE_SV("/v1/checkpoints/retained");
-  request.body = IREE_SV("{}");
+  iree_byte_span_t body_storage = iree_byte_span_empty();
+  IREE_ASSERT_OK(
+      iree_allocator_malloc(iree_allocator_system(), 2,
+                            reinterpret_cast<void**>(&body_storage.data)));
+  body_storage.data_length = 2;
+  memcpy(body_storage.data, "{}", 2);
+  IREE_ASSERT_OK(iree_byte_sequence_create_from_span_move(
+      &body_storage, iree_allocator_system(), &request.body));
   IREE_EXPECT_STATUS_IS(
       IREE_STATUS_INVALID_ARGUMENT,
       loom_serve_text_checkpoint_http_parse(&request, &control));
+  iree_byte_sequence_release(request.body);
   request.body = {};
   request.headers = {};
   IREE_EXPECT_STATUS_IS(

@@ -73,34 +73,21 @@ instead; Vulkan features and driver support determine its available operations.
 
 ## AMD XDNA NPUs
 
-Loom emits native AIE2P tile programs and their array configuration, packaged in
-an XDNA executable. Execution uses the system's NPU driver through libamdf on
-Linux or Windows, selected with `--device=xdna`.
+Select `--device=xdna` to run through libamdf. AIE2P runs on Linux and
+Windows. AIE4 runs on Linux.
 
 <div class="loom-target-matrix" markdown>
 
 | Target family | Compilation | Execution | Kernels | Pipelines | Correctness | Performance |
 | --- | --- | --- | --- | --- | --- | --- |
 | **XDNA 2 / AIE2P**<br>Strix, Strix Halo, Krackan | XDNA ELF | Native | Array entries | Partial | Focused | Baseline |
+| **AIE4** | XDNA ELF | Linux kernel queue | Integer matrix products | Finite DMA and compute | Focused | — |
 
 </div>
 
-Array entries own the device configuration and worker programs; they are not
-the GPU work-item execution model. The current resident pipeline path supports
-explicit worker placement, specialized storage, and bounded channel protocols.
-Worker code must fit the tile instruction budget. The
-[resident pipelines walkthrough](xdna-pipelines.md) follows a complete program
-and explains these boundaries.
-
-Use an exact deployment profile after the `amd.xdna.aie2p:` family prefix:
-
-| Device | Profile |
-| --- | --- |
-| Strix / NPU4 | `amd.xdna.strix.17f0_10` |
-| Strix Halo / NPU5 | `amd.xdna.strix_halo.17f0_11` |
-| Krackan / NPU6 | `amd.xdna.krackan.17f0_20` |
-
-These profiles describe XDNA 2 devices. First-generation XDNA is not covered.
+See [Compiling for XDNA](xdna.md) for device profiles, partition sizes,
+and a matrix kernel, or [Resident pipelines on XDNA](xdna-pipelines.md)
+for a complete AIE2P pipeline.
 
 ## x86 CPUs
 

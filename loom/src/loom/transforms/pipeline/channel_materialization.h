@@ -88,7 +88,8 @@ typedef struct loom_channel_materialization_callback_t {
 } loom_channel_materialization_callback_t;
 
 typedef struct loom_channel_materialization_options_t {
-  // Carrier type by original value ordinal, or a null type when unchanged.
+  // Carrier types by original value ordinal, or NULL if none change. A
+  // null type preserves an individual carrier.
   // Block arguments change here; operation results are replaced by emission.
   // The boundary owner also realizes function result types and all callsites.
   const loom_type_t* carrier_types;

@@ -6,6 +6,8 @@
 
 #include "iree/hal/driver/amd/gpu/dispatch.h"
 
+#include <inttypes.h>
+
 iree_hal_amd_gpu_grid_sync_t iree_hal_amd_gpu_dispatch_grid_sync(
     const iree_hal_amd_gpu_dispatch_geometry_t* dispatch) {
   uint64_t workgroup_count = 1;
@@ -266,11 +268,18 @@ iree_status_t iree_hal_amd_gpu_dispatch_prepare(
                               "no constants");
     }
   } else if (native_arguments) {
-    if (binding_count ||
-        constants.data_length < function->kernarg->native_byte_length) {
-      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                              "native argument extent does not match the "
-                              "function ABI");
+    if (binding_count) {
+      return iree_make_status(
+          IREE_STATUS_INVALID_ARGUMENT,
+          "custom direct arguments require zero bindings (got %" PRIhsz ")",
+          binding_count);
+    }
+    if (constants.data_length < function->kernarg->native_byte_length) {
+      return iree_make_status(
+          IREE_STATUS_INVALID_ARGUMENT,
+          "custom direct arguments require at least %" PRIu32
+          " bytes in constants (got %" PRIhsz ")",
+          function->kernarg->native_byte_length, constants.data_length);
     }
   } else if (binding_count != function->kernarg->binding_count ||
              constants.data_length != function->kernarg->constant_byte_length) {

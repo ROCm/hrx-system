@@ -307,10 +307,10 @@ loom_spirv_vulkan_hal_testbench_query_cooperative_matrix_requirement(
     status = iree_status_from_loomc(loomc_spirv_target_profile_query_info(
         selection.target_profile, &profile_info));
   }
+  loomc_spirv_cooperative_matrix_row_t row = {0};
   for (loomc_host_size_t i = 0; i < profile_info.cooperative_matrix_row_count &&
                                 iree_status_is_ok(status) && !satisfied;
        ++i) {
-    loomc_spirv_cooperative_matrix_row_t row = {0};
     status = iree_status_from_loomc(
         loomc_spirv_target_profile_cooperative_matrix_row_at(
             selection.target_profile, i, &row));
@@ -319,14 +319,25 @@ loom_spirv_vulkan_hal_testbench_query_cooperative_matrix_requirement(
                     row.name, loomc_string_view_from_iree(row_name)) &&
                 row.state == LOOMC_TARGET_FACT_STATE_TRUE;
   }
-  if (iree_status_is_ok(status)) {
-    out_result->state =
-        satisfied ? LOOM_TESTBENCH_REQUIREMENT_PROVIDER_STATE_SATISFIED
-                  : LOOM_TESTBENCH_REQUIREMENT_PROVIDER_STATE_UNSATISFIED;
-    if (satisfied) {
-      out_result->provider_code = iree_string_view_empty();
-      out_result->display_message = iree_string_view_empty();
+  // Model rows remain enumerable even when cooperative matrices are disabled.
+  // A matching row is usable only if the device enables every prerequisite.
+  for (uint32_t i = LOOMC_SPIRV_FEATURE_UNKNOWN + 1;
+       satisfied && i < LOOMC_SPIRV_FEATURE_COUNT; ++i) {
+    const loomc_spirv_feature_t feature = (loomc_spirv_feature_t)i;
+    if (!iree_any_bit_set(row.required_features,
+                          loomc_spirv_feature_bit(feature))) {
+      continue;
     }
+    loomc_target_fact_state_t state = LOOMC_TARGET_FACT_STATE_UNKNOWN;
+    status = iree_status_from_loomc(loomc_spirv_target_profile_query_feature(
+        selection.target_profile, feature, &state));
+    satisfied =
+        iree_status_is_ok(status) && state == LOOMC_TARGET_FACT_STATE_TRUE;
+  }
+  if (satisfied) {
+    *out_result = (loom_testbench_requirement_provider_result_t){
+        .state = LOOM_TESTBENCH_REQUIREMENT_PROVIDER_STATE_SATISFIED,
+    };
   }
 
   loomc_result_release(result);

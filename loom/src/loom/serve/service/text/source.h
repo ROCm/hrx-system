@@ -60,6 +60,9 @@ typedef struct loom_serve_text_source_t {
   int32_t eos_token;
   // Special tokens decoded as text, resolved with the terminal marker.
   loom_serve_text_nonspecial_tokens_t nonspecial_tokens;
+  // Per-span speculative verification-stop capacity negotiated from the
+  // package contract. Zero selects the released encode_epoch role.
+  iree_host_size_t verification_stop_capacity;
   // Effective prefill capacity selected by source preparation.
   iree_host_size_t prefill_capacity;
   // Leading direct-row stages sharing one immutable parameter placement.

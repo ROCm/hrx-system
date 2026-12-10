@@ -70,13 +70,13 @@ transport. GPU packet construction and XDNA executable loading, relocation,
 and scheduling stay above the library. XDNA data memory is resident for its
 allocation lifetime, without a per-invocation list of indirect data buffers.
 
-Kernel-mediated queues admit a configurable window of pending submissions,
-defaulting to 128 for XDNA and 4096 for GPUs. Callers can publish independent
-immutable command ranges without waiting between them, then use synchronous
-waits or nonwaiting checked status refresh to reclaim completed work. XDNA
-queues can notify a caller-owned native event for an accepted point, allowing
-one persistent event-loop registration to serve the queue. Notifications prompt
-a status refresh; they are not a second completion or retirement mechanism.
+Kernel-mediated queues admit a configurable window of pending submissions.
+The default request is 128 for XDNA and 4096 for GPUs. A smaller native ring
+bounds the effective window. Callers can publish independent immutable command
+ranges without waiting between them, then use synchronous waits or nonwaiting
+checked status refresh to reclaim completed work. A queue that advertises
+native notifications can wake one persistent event-loop registration for an
+accepted point. The caller refreshes status to establish retirement.
 
 This is the device-access foundation for a runtime that owns its execution
 model. It replaces the need to adopt XRT or ROCr for native access while
@@ -98,7 +98,7 @@ runtime's execution model.
 | RDNA / CDNA on Linux | KFD and DRM | System and local memory, caller-page registration, peer topology and shared GPU addresses, native user queues. |
 | RDNA on WSL | DXG / KMT with source-owned private records | System and local memory, host registration, sparse GPU addresses, and native kernel-published PM4 and SDMA ranges. |
 | RDNA on Windows | WDDM / KMT with the built-in native provider | System and local memory, host registration, same-adapter D3D12 buffer import/re-export, native kernel-published PM4 and SDMA ranges. |
-| XDNA on Linux | Modern amdxdna DRM | NPU4/NPU5/NPU6 support, resident data, context-private instruction storage and kernel-mediated instruction submission. |
+| XDNA on Linux | Modern amdxdna DRM | AIE2P transactions on NPU4/NPU5/NPU6 and AIE4 controller programs on shared kernel queues. Both use resident data and context-private instruction storage. |
 | XDNA on Windows | MCDM / KMT | NPU4/NPU5/NPU6 support, resident data, context-private instruction storage and native transaction-interpreter submission. |
 
 Capability queries describe the implemented platform, target and native driver

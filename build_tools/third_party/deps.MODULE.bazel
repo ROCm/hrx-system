@@ -201,8 +201,8 @@ http_file(
 http_file(
     name = "linux_xdna_header",
     downloaded_file_path = "drm/amdxdna_accel.h",
-    sha256 = "30bb4087cfc051c9175de135c16e8c3af7d867e9789b803727369fcc7ef18765",
-    url = "https://raw.githubusercontent.com/amd/xdna-driver/025503bab93a2f347c07a878cf066c05d7662ae0/include/uapi/drm/amdxdna_accel.h",
+    sha256 = "8588701143c043b0236c5c13d72fc2bae8e95293348e50ef5376380ae296a54c",
+    url = "https://raw.githubusercontent.com/amd/xdna-driver/630cc0e26a0c4f7c8d37694adf7aa5ccf0ba2d71/include/uapi/drm/amdxdna_accel.h",
 )
 
 http_archive(

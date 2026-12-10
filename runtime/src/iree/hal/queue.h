@@ -392,24 +392,20 @@ enum iree_hal_dispatch_flag_bits_t {
   // known can lead to lower dispatch overhead.
   IREE_HAL_DISPATCH_FLAG_STATIC_INDIRECT_PARAMETERS = 1ull << 1,
 
-  // Disables HAL ABI handling. The provided constants are passed through as
-  // the arguments to the dispatch with no additional processing. Any packing,
-  // padding, or alignment must be handled by the user, though aligning to 64
-  // byte boundaries and ensuring padding to `sizeof(iree_device_size_t)` bytes
-  // is usually sufficient.
+  // On supporting targets, pack all explicit arguments, including device
+  // addresses, in |constants| using the target ABI. Pass an empty binding
+  // list. Allocations addressed by these bytes are not retained and must
+  // remain live until every submission using them completes.
   //
-  // Any buffer pointers referenced from within the arguments **WILL NOT BE
-  // RETAINED**. Users are responsible for ensuring the lifetime of any
-  // referenced buffers extends beyond the completion signals of the submitted
-  // operation and behavior is undefined otherwise.
+  // On the native AMD GPU driver, |constants| must cover each parameter's
+  // `native_abi_offset + size` from iree_hal_executable_function_parameters().
+  // The driver aligns its own storage and supplies hidden arguments.
   IREE_HAL_DISPATCH_FLAG_CUSTOM_DIRECT_ARGUMENTS = 1ull << 2,
 
-  // Disables HAL ABI handling. Constants will be ignored and only one binding
-  // (`binding[0]`) is allowed that provides the dispatch function arguments.
-  // The length of the binding denotes the total size of the arguments. Any
-  // packing, padding, or alignment must be handled by the user, though aligning
-  // to 64 byte boundaries and ensuring padding to `sizeof(iree_device_size_t)`
-  // bytes is usually sufficient.
+  // Supply the native argument block in a single device-visible binding.
+  // Pass empty |constants| and satisfy the target ABI's size and alignment
+  // requirements. Indirect arguments cannot be combined with
+  // IREE_HAL_DISPATCH_FLAG_CUSTOM_DIRECT_ARGUMENTS.
   //
   // The argument buffer will be retained for the lifetime of the command buffer
   // (if directly specified) or any submission executing the command buffer (if

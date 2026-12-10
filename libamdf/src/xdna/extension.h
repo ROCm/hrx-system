@@ -22,7 +22,7 @@ amdf_status_t amdf_xdna_extension_query(uint32_t minimum_version,
 
 // Writes the XDNA queue families fully constructible for an opened endpoint.
 uint32_t amdf_xdna_extension_query_endpoint_queue_families(
-    const amdf_xdna_device_profile_t* profile,
+    const amdf_xdna_device_target_t* target,
     const amdf_platform_endpoint_t* platform_endpoint, uint32_t capacity,
     amdf_queue_family_info_t* out_families);
 

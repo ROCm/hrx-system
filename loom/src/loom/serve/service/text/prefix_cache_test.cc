@@ -63,8 +63,8 @@ TEST_F(PrefixCacheTest, AParkedAncestorDeclinesCapturesBeforeTheExtension) {
     loom_runtime_execution_frontier_t frontier = {};
     IREE_ASSERT_OK(loom_serve_text_prefix_cache_submit(
         &cache_, &chat, /*row=*/nullptr, count, tokens.data(),
-        /*extension_start=*/9, /*protected_entry=*/nullptr, &evicted,
-        &frontier));
+        /*restored_prefix_count=*/0, /*extension_start=*/9,
+        /*protected_entry=*/nullptr, &evicted, &frontier));
     EXPECT_FALSE(evicted);
     EXPECT_EQ(frontier.semaphores[0], nullptr);
     EXPECT_EQ(cache_.count, 0u);
@@ -80,7 +80,8 @@ TEST_F(PrefixCacheTest, AParkedAncestorPastTheExtensionDeclinesIt) {
   loom_runtime_execution_frontier_t frontier = {};
   IREE_ASSERT_OK(loom_serve_text_prefix_cache_submit(
       &cache_, &chat, /*row=*/nullptr, 6, tokens.data(),
-      /*extension_start=*/4, /*protected_entry=*/nullptr, &evicted, &frontier));
+      /*restored_prefix_count=*/0, /*extension_start=*/4,
+      /*protected_entry=*/nullptr, &evicted, &frontier));
   EXPECT_EQ(frontier.semaphores[0], nullptr);
   EXPECT_EQ(cache_.count, 0u);
 }

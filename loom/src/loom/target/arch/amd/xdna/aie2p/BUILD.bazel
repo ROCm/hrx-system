@@ -185,10 +185,10 @@ loom_cc_library(
         "//loom/src/loom/target:projection",
         "//loom/src/loom/target:registers",
         "//loom/src/loom/target/arch/amd/xdna:error_defs",
-        "//loom/src/loom/target/arch/amd/xdna/aie2p/array:abi_layout",
         "//loom/src/loom/target/arch/amd/xdna/aie2p/descriptors:array",
         "//loom/src/loom/target/arch/amd/xdna/aie2p/descriptors:configuration",
         "//loom/src/loom/target/arch/amd/xdna/aie2p/descriptors:core",
+        "//loom/src/loom/target/arch/amd/xdna/array:verify",
         "//runtime/src/iree/base",
     ],
 )

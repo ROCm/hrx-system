@@ -120,11 +120,12 @@ static const amdf_xdna_api_t amdf_xdna_api_v3 = {
 };
 
 uint32_t amdf_xdna_extension_query_endpoint_queue_families(
-    const amdf_xdna_device_profile_t* profile,
+    const amdf_xdna_device_target_t* target,
     const amdf_platform_endpoint_t* platform_endpoint, uint32_t capacity,
     amdf_queue_family_info_t* out_families) {
-  if (profile == NULL || profile->info->instruction.maximum_byte_length == 0 ||
-      capacity == 0) {
+  if (capacity == 0 || target == NULL ||
+      amdf_xdna_umd_query_context_capabilities(target->defaults)
+              .scheduling_modes == 0) {
     return 0;
   }
   const amdf_queue_publication_modes_t publication_modes =

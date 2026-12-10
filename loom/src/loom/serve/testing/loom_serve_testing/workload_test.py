@@ -85,6 +85,16 @@ def vector_result(body):
 
 
 def chat_result(body, *, done=True):
+    timings = {
+        "cache_n": 3,
+        "prompt_n": 6,
+        "prompt_ms": 4.5,
+        "prompt_per_second": 1333.33333,
+        "predicted_n": 7,
+        "predicted_ms": 3.5,
+        "predicted_per_second": 1714.28571,
+        "queue_ms": 0.5,
+    }
     events = [
         {
             "model": body["model"],
@@ -100,6 +110,7 @@ def chat_result(body, *, done=True):
                 "completion_tokens": 7,
                 "prompt_tokens_details": {"cached_tokens": 3},
             },
+            "timings": timings,
         },
     ]
     payload = b"".join(
@@ -221,6 +232,7 @@ class WorkloadTest(unittest.TestCase):
         self.assertLessEqual(first["first_text_ms"], first["request_ms"])
         self.assertEqual(len(first["output_chunk_ms"]), 2)
         self.assertEqual(first["usage"]["completion_tokens"], 7)
+        self.assertEqual(first["timings"]["predicted_n"], 7)
         self.assertEqual(
             observed[0 if observed[0][0].endswith("completions") else 1][2], chat_body
         )
@@ -349,6 +361,7 @@ class WorkloadTest(unittest.TestCase):
         for response, diagnostic in (
             ({"error": "device failed"}, "device failed"),
             ({"model": "wrong"}, "wrong model"),
+            ({"timings": []}, "timings"),
             ({"usage": {"completion_tokens": -1}}, "completion_tokens"),
             ({"usage": {"prompt_tokens_details": []}}, "prompt_tokens_details"),
             (

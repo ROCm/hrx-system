@@ -171,12 +171,6 @@ static void iree_async_semaphore_default_destroy(
   IREE_TRACE_ZONE_END(z0);
 }
 
-static uint64_t iree_async_semaphore_default_query(
-    iree_async_semaphore_t* semaphore) {
-  return (uint64_t)iree_atomic_load(&semaphore->timeline_value,
-                                    iree_memory_order_acquire);
-}
-
 static iree_status_t iree_async_semaphore_default_signal(
     iree_async_semaphore_t* semaphore, uint64_t value,
     const iree_async_frontier_t* frontier) {
@@ -340,8 +334,8 @@ IREE_API_EXPORT iree_status_t iree_async_semaphore_acquire_timepoint(
                         iree_status_clone(failure));
     return iree_ok_status();
   }
-  uint64_t current_value = (uint64_t)iree_atomic_load(
-      &semaphore->timeline_value, iree_memory_order_acquire);
+  uint64_t current_value =
+      iree_async_semaphore_query_published_value(semaphore);
   if (current_value >= minimum_value) {
     timepoint->callback(timepoint->user_data, timepoint, iree_ok_status());
     return iree_ok_status();
@@ -351,8 +345,7 @@ IREE_API_EXPORT iree_status_t iree_async_semaphore_acquire_timepoint(
 
   // A publisher updates the value before taking this mutex to dispatch, so it
   // either precedes this check or observes the entry inserted below.
-  current_value = (uint64_t)iree_atomic_load(&semaphore->timeline_value,
-                                             iree_memory_order_acquire);
+  current_value = iree_async_semaphore_query_published_value(semaphore);
   if (current_value >= minimum_value) {
     iree_slim_mutex_unlock(&semaphore->mutex);
     timepoint->callback(timepoint->user_data, timepoint, iree_ok_status());
@@ -461,7 +454,7 @@ IREE_API_EXPORT iree_status_t iree_async_semaphore_resolve(
 static const iree_async_semaphore_vtable_t iree_async_semaphore_default_vtable =
     {
         .destroy = iree_async_semaphore_default_destroy,
-        .query = iree_async_semaphore_default_query,
+        .query = iree_async_semaphore_query_published_value,
         .signal = iree_async_semaphore_default_signal,
         // on_fail: NULL — no hardware cleanup needed for software semaphores.
 };
@@ -865,8 +858,8 @@ IREE_API_EXPORT iree_status_t iree_async_semaphore_multi_wait(
   if (count == 1) {
     // Observe failure after the value so a concurrently published failure
     // sentinel cannot satisfy the wait without its associated status.
-    uint64_t current_value = (uint64_t)iree_atomic_load(
-        &semaphores[0]->timeline_value, iree_memory_order_acquire);
+    uint64_t current_value =
+        iree_async_semaphore_query_published_value(semaphores[0]);
     iree_status_t failure = (iree_status_t)iree_atomic_load(
         &semaphores[0]->failure_status, iree_memory_order_acquire);
     if (!iree_status_is_ok(failure)) {
@@ -890,13 +883,11 @@ IREE_API_EXPORT iree_status_t iree_async_semaphore_multi_wait(
 
   // Check for immediate timeout after fast-path checks.
   if (iree_timeout_is_immediate(timeout)) {
-    // Poll all semaphores without blocking. Uses raw timeline_value rather
-    // than the vtable query to avoid failure sentinel encoding that could
-    // falsely satisfy comparisons.
+    // Observe host publication and check failure before counting each value.
     iree_host_size_t satisfied_count = 0;
     for (iree_host_size_t i = 0; i < count; ++i) {
-      uint64_t current_value = (uint64_t)iree_atomic_load(
-          &semaphores[i]->timeline_value, iree_memory_order_acquire);
+      uint64_t current_value =
+          iree_async_semaphore_query_published_value(semaphores[i]);
       iree_status_t failure = (iree_status_t)iree_atomic_load(
           &semaphores[i]->failure_status, iree_memory_order_acquire);
       if (!iree_status_is_ok(failure)) {

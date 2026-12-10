@@ -23,7 +23,7 @@ iree_status_t loom_aie2p_execution_plan_copy_resources(
                source->routing.prefixes.node_count) +
       added_connection_capacity *
           (2 * family->row_count + family->column_count + 2);
-  IREE_RETURN_IF_ERROR(loom_aie2p_array_route_builder_clone(
+  IREE_RETURN_IF_ERROR(loom_xdna_array_route_builder_clone(
       &source->routing, route_capacity, arena, &target->routing));
   IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
       arena, route_capacity, sizeof(*target->routes), (void**)&target->routes));

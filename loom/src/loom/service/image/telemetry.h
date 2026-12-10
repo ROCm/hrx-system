@@ -23,7 +23,9 @@ typedef struct loom_service_image_work_t {
   uint64_t queue_ns;
   // CPU source-input preparation plus shared cohort capture time.
   uint64_t prepare_ns;
-  // Time awaiting parameter admission after CPU preparation.
+  // Source specialization and executable resolution before admission.
+  uint64_t specialization_ns;
+  // Time awaiting parameter admission after specialization.
   uint64_t admission_ns;
   // Host device-submission time, summed across command parts.
   uint64_t submit_ns;
@@ -31,7 +33,13 @@ typedef struct loom_service_image_work_t {
   uint64_t execution_ns;
   // CPU PNG encoding time.
   uint64_t png_ns;
-  // CPU JSON/base64 serialization time.
+  // Response-storage growth and PNG-to-base64 conversion time.
+  uint64_t base64_ns;
+  // Receipt through completed PNG encoding, including scheduler gaps.
+  uint64_t image_ready_ns;
+  // Receipt through completed base64 payload encoding.
+  uint64_t service_ns;
+  // Complete HTTP/JSON serialization time, including base64_ns.
   uint64_t json_ns;
   // Encoded PNG bytes, excluding JSON/base64 and HTTP overhead.
   uint64_t png_bytes;
@@ -43,8 +51,8 @@ typedef struct loom_service_image_totals_t {
   // Pixels in successfully completed model output, not bytes or tokens.
   uint64_t generated_pixels;
   // Completed work; shared cohort preparation/admission/device time counts
-  // once. Queue time sums per-request waiting, and encoding counts each result
-  // once.
+  // once. Queue and direct wall times sum per-request latency, and encoding
+  // counts each result once.
   loom_service_image_work_t work;
 } loom_service_image_totals_t;
 

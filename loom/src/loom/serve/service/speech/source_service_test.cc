@@ -39,6 +39,7 @@
 #include "loom/serve/testing/http_harness.h"
 #include "loom/serve/testing/model.h"
 #include "loom/serve/testing/package.h"
+#include "loom/serve/testing/speech_response.h"
 #include "loom/serve/testing/stalled_http_client.h"
 #include "loom/service/telemetry/latency.h"
 #include "loom/service/telemetry/record.h"
@@ -51,7 +52,9 @@ using loom_serve::testing::AcquireApplication;
 using loom_serve::testing::kSpeechSlabSize;
 using loom_serve::testing::ObservationCount;
 using loom_serve::testing::OpenSpeech;
+using loom_serve::testing::ParseSpeechHttpResponse;
 using loom_serve::testing::SpeechElasticBacking;
+using loom_serve::testing::SpeechHttpResponse;
 using loom_serve::testing::SpeechStream;
 using loom_serve::testing::SpeechWorkerCount;
 
@@ -266,20 +269,37 @@ class SourceSpeechServiceTest : public ::testing::TestWithParam<bool> {
   }
 
   static void CheckAudio(const std::string& response, size_t frames,
-                         int sign = 1, uint64_t seed = 3) {
+                         int sign = 1, uint64_t seed = 3,
+                         bool complete = true) {
     ASSERT_EQ(response.find("HTTP/1.1 200 OK\r\n"), 0u) << response;
-    const size_t header_end = response.find("\r\n\r\n");
-    ASSERT_NE(header_end, std::string::npos);
-    EXPECT_NE(response.substr(0, header_end)
-                  .find("\r\nContent-Type: audio/pcm;rate=24000;channels=1"),
+    SpeechHttpResponse parsed;
+    IREE_ASSERT_OK(ParseSpeechHttpResponse(response, !complete, &parsed));
+    EXPECT_NE(parsed.headers.find(
+                  "\r\nContent-Type: audio/pcm;rate=24000;channels=1"),
               std::string::npos);
-    const auto body = response.substr(header_end + 4);
-    ASSERT_EQ(body.size(), frames * 2);
+    EXPECT_NE(parsed.headers.find("\r\nTransfer-Encoding: chunked"),
+              std::string::npos);
+    EXPECT_NE(parsed.headers.find("\r\nTrailer: Loom-Request-Metrics"),
+              std::string::npos);
+    EXPECT_EQ(parsed.complete, complete);
+    ASSERT_EQ(parsed.audio.size(), frames * 2);
     for (size_t i = 0; i < frames; ++i) {
       const int16_t expected =
           sign * static_cast<int16_t>((i + seed) % 8) * 4096;
-      EXPECT_EQ(iree_unaligned_load_le_u16(body.data() + i * 2),
+      EXPECT_EQ(iree_unaligned_load_le_u16(parsed.audio.data() + i * 2),
                 static_cast<uint16_t>(expected));
+    }
+    if (complete) {
+      EXPECT_NE(parsed.metrics.find("{\"sample_rate\":24000,\"channels\":1"),
+                std::string::npos);
+      EXPECT_NE(
+          parsed.metrics.find("\"output_frames\":" + std::to_string(frames)),
+          std::string::npos);
+      EXPECT_NE(parsed.metrics.find("\"service_ms\":"), std::string::npos);
+      EXPECT_EQ(parsed.metrics.find("\"first_audio_ms\":") != std::string::npos,
+                frames != 0);
+    } else {
+      EXPECT_TRUE(parsed.metrics.empty());
     }
   }
 
@@ -884,13 +904,15 @@ TEST_P(SourceSpeechServiceTest,
     const auto received = recv(client, bytes, sizeof(bytes), 0);
     ASSERT_GT(received, 0);
     prefix.append(bytes, received);
-    const auto header_end = prefix.find("\r\n\r\n");
-    if (header_end != std::string::npos &&
-        prefix.size() >= header_end + 4 + 6) {
+    SpeechHttpResponse parsed;
+    iree_status_t status = ParseSpeechHttpResponse(prefix, true, &parsed);
+    const bool ready = iree_status_is_ok(status) && parsed.audio.size() >= 6;
+    iree_status_free(status);
+    if (ready) {
       break;
     }
   }
-  CheckAudio(prefix, 3);
+  CheckAudio(prefix, 3, 1, 3, false);
   EXPECT_EQ(interface.telemetry.counters->completed, 0u);
   EXPECT_EQ(ObservationCount(interface.telemetry.latency->first_output), 1u);
   EXPECT_EQ(ObservationCount(interface.telemetry.latency
@@ -1089,6 +1111,15 @@ TEST_P(SourceSpeechServiceTest,
   const auto* final = loom_serve_speech_stream_peek(stream.get());
   const std::vector<uint8_t> final_samples(
       final->samples.data, final->samples.data + final->samples.data_length);
+  const auto* statistics = loom_serve_speech_stream_statistics(stream.get());
+  ASSERT_NE(statistics, nullptr);
+  EXPECT_EQ(statistics->sample_rate, 24000u);
+  EXPECT_EQ(statistics->channels, 1u);
+  EXPECT_EQ(statistics->output_frames, 49u);
+  EXPECT_GT(statistics->output_block_count, 0u);
+  EXPECT_TRUE(statistics->has_first_audio);
+  EXPECT_LE(statistics->first_audio_ns, statistics->audio_complete_ns);
+  EXPECT_LE(statistics->audio_complete_ns, statistics->service_ns);
   interface_.runtime.vtable->set_observer(interface_.runtime.self, {});
   loom_serve_speech_service_free(service_);
   service_ = nullptr;
@@ -1107,6 +1138,32 @@ TEST_P(SourceSpeechServiceTest,
   IREE_EXPECT_OK(loom_serve_speech_stream_status(stream.get()));
 }
 
+TEST_P(SourceSpeechServiceTest,
+       NativeStatisticsPreserveCompletedCohortAndWaveformShape) {
+  ASSERT_NO_FATAL_FAILURE(StartManual());
+  SpeechStream stream(nullptr, loom_serve_speech_stream_close);
+  IREE_ASSERT_OK(
+      OpenSpeech(service_, IREE_SV("hi"), IREE_SV("positive"), 3, &stream));
+  uint64_t output_frames = 0;
+  ASSERT_NO_FATAL_FAILURE(AdvanceUntil([&] {
+    if (const auto* block = loom_serve_speech_stream_peek(stream.get())) {
+      output_frames += block->frame_count;
+      loom_serve_speech_stream_consume(stream.get());
+    }
+    return loom_serve_speech_stream_is_complete(stream.get());
+  }));
+  EXPECT_EQ(output_frames, 17u);
+  IREE_ASSERT_OK(loom_serve_speech_stream_status(stream.get()));
+  const auto* statistics = loom_serve_speech_stream_statistics(stream.get());
+  ASSERT_NE(statistics, nullptr);
+  EXPECT_EQ(statistics->batch_count, 7u);
+  EXPECT_EQ(statistics->batch_size_sum, 7u);
+  EXPECT_EQ(statistics->batch_size_min, 1u);
+  EXPECT_EQ(statistics->batch_size_max, 1u);
+  EXPECT_EQ(statistics->output_block_count, 5u);
+  EXPECT_EQ(statistics->output_frames, 17u);
+}
+
 TEST_P(SourceSpeechServiceTest, NativeSourceRejectionPreservesService) {
   ASSERT_NO_FATAL_FAILURE(StartManual());
   SpeechStream stream(nullptr, loom_serve_speech_stream_close);
@@ -1117,6 +1174,7 @@ TEST_P(SourceSpeechServiceTest, NativeSourceRejectionPreservesService) {
       [&] { return loom_serve_speech_stream_is_complete(stream.get()); }));
   IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
                         loom_serve_speech_stream_status(stream.get()));
+  EXPECT_EQ(loom_serve_speech_stream_statistics(stream.get()), nullptr);
   EXPECT_EQ(interface_.telemetry.counters->rejected, 1u);
   const int client = Send("POST", "/v1/audio/speech", Request());
   loom_serve_http_connection_t* connection = nullptr;
@@ -1228,6 +1286,18 @@ class SourceVoiceServiceTest : public SourceSpeechServiceTest {
       return loom_serve_speech_stream_is_complete(stream.get());
     }));
     IREE_ASSERT_OK(loom_serve_speech_stream_status(stream.get()));
+    const auto* statistics = loom_serve_speech_stream_statistics(stream.get());
+    ASSERT_NE(statistics, nullptr);
+    EXPECT_EQ(statistics->sample_rate, 24000u);
+    EXPECT_EQ(statistics->channels, 1u);
+    EXPECT_EQ(statistics->output_frames, 17u);
+    EXPECT_EQ(statistics->output_block_count, 5u);
+    EXPECT_GT(statistics->batch_count, 0u);
+    EXPECT_GE(statistics->batch_size_sum, statistics->batch_count);
+    EXPECT_GE(statistics->batch_size_max, statistics->batch_size_min);
+    EXPECT_TRUE(statistics->has_first_audio);
+    EXPECT_LE(statistics->first_audio_ns, statistics->audio_complete_ns);
+    EXPECT_LE(statistics->audio_complete_ns, statistics->service_ns);
     ASSERT_EQ(samples.size(), 17u);
     for (size_t i = 0; i < samples.size(); ++i) {
       EXPECT_EQ(samples[i], static_cast<float>((i + 3) % 8) * gain);

@@ -15,9 +15,8 @@
 extern "C" {
 #endif
 
-// Lowers a vector.mma using scalar reference semantics. Dense logical fragments
-// lower directly; target-shaped physical fragments require selected matrix
-// fragment layout state and permission to emit subgroup communication ops.
+// Expands saturation or lowers an integer or floating-point vector.mma with
+// the selected fragment layout and subgroup communication policy.
 // Returns out_handled=false when the selected lowering state does not cover the
 // op's numeric, shape, payload, or placement form.
 iree_status_t loom_vector_to_scalar_lower_mma(

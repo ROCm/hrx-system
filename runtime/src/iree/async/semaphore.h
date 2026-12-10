@@ -437,6 +437,16 @@ static inline uint64_t iree_async_semaphore_query(
   return semaphore->vtable->query(semaphore);
 }
 
+// Reads the timeline value published to host timepoints with acquire
+// semantics. This bypasses native queries and cannot dispatch callbacks.
+// Device progress may be ahead of publication. Check query_status after
+// reading the value so a sticky failure takes precedence.
+static inline uint64_t iree_async_semaphore_query_published_value(
+    iree_async_semaphore_t* semaphore) {
+  return (uint64_t)iree_atomic_load(&semaphore->timeline_value,
+                                    iree_memory_order_acquire);
+}
+
 // Signals the semaphore to |value| with causal context |frontier|. The value
 // must be strictly greater than the current timeline value; signaling a value
 // at or below the current value returns IREE_STATUS_INVALID_ARGUMENT.
