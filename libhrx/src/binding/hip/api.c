@@ -1682,8 +1682,10 @@ static hipError_t iree_hip_ensure_initialized(void) {
     return hipErrorNoDevice;
   }
   if (!iree_hal_streaming_device_registry()) {
+    // With no application sink the provider writes stdout / stderr itself;
+    // translating the unset sink to a discarding one would drop the output.
     iree_hip_blocking_printf_provider_initialize(
-        hrx_device_event_sink_to_hal(&iree_hip_device_event_sink),
+        hrx_device_event_sink_to_hal_or_unset(&iree_hip_device_event_sink),
         iree_allocator_system(), &iree_hip_blocking_printf_provider);
   }
 

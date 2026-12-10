@@ -44,6 +44,12 @@ iree_status_t hrx_runtime_acquire_driver(hrx_runtime_t runtime,
 iree_hal_device_event_sink_t hrx_device_event_sink_to_hal(
     const hrx_device_event_sink_t* sink);
 iree_hal_device_event_sink_t hrx_runtime_hal_event_sink(hrx_runtime_t runtime);
+// Like hrx_device_event_sink_to_hal, but an unconfigured sink (no callback)
+// yields an empty HAL sink instead of a discarding one. For consumers that fall
+// back to their own default output, such as the blocking printf provider
+// writing stdout, when no application sink exists.
+iree_hal_device_event_sink_t hrx_device_event_sink_to_hal_or_unset(
+    const hrx_device_event_sink_t* sink);
 
 // Consumes a teardown failure through the runtime's configured event sink.
 // |device| is NULL for group-owned resources without one execution device.

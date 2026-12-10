@@ -371,6 +371,26 @@ iree_runtime_cc_test(
     ],
 )
 
+# The HIP blocking printf provider is Linux-only.
+iree_runtime_cc_test(
+    name = "hostcall_blocking_printf_test",
+    srcs = ["hostcall_blocking_printf_test.cc"],
+    target_compatible_with = _NATIVE_DEVICE_COMPATIBLE_WITH + [
+        "@platforms//os:linux",
+    ],
+    deps = [
+        ":context",
+        ":hostcall",
+        "//libamdf:headers",
+        "//libhrx/src/binding/hip:blocking_printf_provider",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/hal",
+        "//runtime/src/iree/hal/driver/amd/fabric:memory",
+        "//runtime/src/iree/testing:gtest",
+        "//runtime/src/iree/testing:gtest_main",
+    ],
+)
+
 iree_runtime_cc_test(
     name = "feedback_test",
     srcs = ["feedback_test.cc"],

@@ -20,6 +20,17 @@ testing::AssertionResult Check(hrx_status_t status) {
   return result;
 }
 
+TEST(RuntimeTest, UnsetEventSinkTranslatesToAnEmptyHalSink) {
+  // A configured sink becomes a callable HAL sink; an unconfigured one stays
+  // empty so consumers with their own default output (blocking printf writing
+  // stdout) can tell it from a sink that discards.
+  const hrx_device_event_sink_t unset = {};
+  EXPECT_EQ(hrx_device_event_sink_to_hal_or_unset(&unset).fn, nullptr);
+  EXPECT_NE(hrx_device_event_sink_to_hal(&unset).fn, nullptr);
+  const hrx_device_event_sink_t discard = hrx_device_event_sink_discard();
+  EXPECT_NE(hrx_device_event_sink_to_hal_or_unset(&discard).fn, nullptr);
+}
+
 TEST(RuntimeTest, DiscoveryOwnsMetadataWithoutActivatingExecutionServices) {
   hrx::runtime::runtime_ptr runtime;
   ASSERT_TRUE(Check(hrx_runtime_create(nullptr, hrx_host_allocator_system(),

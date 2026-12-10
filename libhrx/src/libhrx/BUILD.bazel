@@ -107,9 +107,19 @@ HRX_DEPS = [
         "//runtime/src/iree/hal/driver/amd/registration",
     ],
     "//conditions:default": [],
+}) + select({
+    # The blocking printf hostcall provider offered by
+    # HRX_DEVICE_CREATE_FLAG_HOSTCALL_PRINTF.
+    "@platforms//os:linux": [
+        "//libhrx/src/binding/hip:blocking_printf_provider",
+    ],
+    "//conditions:default": [],
 })
 
-HRX_DRIVER_COPTS = iree_select({
+HRX_DRIVER_COPTS = select({
+    "@platforms//os:linux": ["-DHRX_HAS_BLOCKING_PRINTF_PROVIDER"],
+    "//conditions:default": [],
+}) + iree_select({
     "//runtime/config/hal:driver_amd": [
         "-DHRX_HAS_IREE_AMD_DRIVER",
     ],

@@ -274,6 +274,18 @@ typedef uint32_t hrx_wait_flags_t;
 // over CPU use. Takes precedence over YIELD when both are specified.
 #define HRX_WAIT_FLAG_ACTIVE (1u << 1)
 
+// Optional device services requested at creation. Zero requests none. Unknown
+// bits are rejected.
+typedef uint32_t hrx_device_create_flags_t;
+#define HRX_DEVICE_CREATE_FLAG_NONE 0u
+// Serves kernel-initiated printf (the device library's blocking hostcall
+// protocol) on devices whose driver supports hostcall providers. The group
+// owns the provider and keeps it alive until its devices are destroyed. Output
+// goes to the runtime's device event sink, or to stdout / stderr when none is
+// configured. Drivers without hostcall support ignore the flag. Kernels that
+// need the service on a device without it fail at launch.
+#define HRX_DEVICE_CREATE_FLAG_HOSTCALL_PRINTF (1u << 0)
+
 typedef struct hrx_device_create_params_t {
   // Borrowed, NUL-terminated HAL device URI, such as task:// or rdna://0.
   // Driver options and generic feedback/asan/tsan options use URI parameters.
@@ -281,6 +293,8 @@ typedef struct hrx_device_create_params_t {
   // Zero disables optional active completion observation. YIELD permits bounded
   // observation; ACTIVE prioritizes completion latency over CPU usage.
   hrx_wait_flags_t completion_wait_flags;
+  // Optional device services. Zero-initialized parameters request none.
+  hrx_device_create_flags_t flags;
 } hrx_device_create_params_t;
 
 // Creates exactly the requested devices and seals their immutable topology.
