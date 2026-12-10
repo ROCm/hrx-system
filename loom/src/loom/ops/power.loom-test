@@ -146,3 +146,21 @@ func.def @signed_roots(%x: vector<4xf32>) -> (vector<4xf32>) {
   %root = vector.absf %7 : vector<4xf32>
   func.return %root : vector<4xf32>
 }
+
+// ====
+
+// Absolute value clears every sign bit, including on negative zero. The
+// first root still preserves subnormal inputs arriving in arbitrary lanes.
+func.def @absolute_half_power(%input: vector<64xf32>) -> (vector<64xf32>) {
+  %base = vector.absf %input : vector<64xf32>
+  %half = vector.splatf 0.5 : vector<64xf32>
+  %root = vector.powf<afn> %base, %half : vector<64xf32>
+  func.return %root : vector<64xf32>
+}
+
+// ----
+func.def @absolute_half_power(%input: vector<64xf32>) -> (vector<64xf32>) {
+  %base = vector.absf %input : vector<64xf32>
+  %root = vector.sqrtf %base : vector<64xf32>
+  func.return %root : vector<64xf32>
+}
