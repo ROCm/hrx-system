@@ -251,6 +251,29 @@ const loom_runtime_telemetry_event_t LOOM_SERVICE_TEXT_PARK = {
 const loom_runtime_telemetry_event_t LOOM_SERVICE_TEXT_WAKE = {
     "spill_wake", loom_service_text_spill_fields};
 
+static iree_status_t loom_service_text_suspension_fields(
+    const loom_runtime_telemetry_record_t* record,
+    loom_runtime_telemetry_field_sink_t sink) {
+  loom_service_text_suspension_record_t value;
+  static_assert(sizeof(value) <= sizeof(record->data), "record capacity");
+  memcpy(&value, record->data.words, sizeof(value));
+  const loom_runtime_telemetry_field_t fields[] = {
+      loom_runtime_telemetry_field_uint64("row", value.row),
+      loom_runtime_telemetry_field_uint64("ring_sequence", value.ring_sequence),
+      loom_runtime_telemetry_field_uint64("submission", value.submission),
+      loom_runtime_telemetry_field_uint64("position", value.position),
+      loom_runtime_telemetry_field_uint64("bytes", value.bytes),
+      loom_runtime_telemetry_field_uint64("ram_bytes", value.ram_bytes),
+      loom_runtime_telemetry_field_uint64("disk_bytes", value.disk_bytes),
+  };
+  return sink.emit(sink.self, IREE_ARRAYSIZE(fields), fields);
+}
+
+const loom_runtime_telemetry_event_t LOOM_SERVICE_TEXT_ROW_SUSPEND = {
+    "row_suspend", loom_service_text_suspension_fields};
+const loom_runtime_telemetry_event_t LOOM_SERVICE_TEXT_ROW_RESUME = {
+    "row_resume", loom_service_text_suspension_fields};
+
 static iree_status_t loom_service_text_trim_fields(
     const loom_runtime_telemetry_record_t* record,
     loom_runtime_telemetry_field_sink_t sink) {

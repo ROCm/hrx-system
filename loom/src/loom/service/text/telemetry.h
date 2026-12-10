@@ -196,6 +196,22 @@ typedef struct loom_service_text_spill_record_t {
   uint64_t restores;
 } loom_service_text_spill_record_t;
 
+// A running request whose K/V a suspension moved out of device memory, or a
+// resume brought back.
+typedef struct loom_service_text_suspension_record_t {
+  uint64_t row;
+  // Ring-wide request identity; zero off a ring.
+  uint64_t ring_sequence;
+  // First submission without the request; zero off a ring.
+  uint64_t submission;
+  // Positions the K/V covers.
+  uint64_t position;
+  // Snapshot bytes.
+  uint64_t bytes;
+  uint64_t ram_bytes;
+  uint64_t disk_bytes;
+} loom_service_text_suspension_record_t;
+
 // Ring slots a fault record carries. The payload is a fixed extent, so a
 // wider exchange reports its first slots.
 enum { LOOM_SERVICE_TEXT_SHARD_FAULT_SLOTS = 8 };
@@ -230,6 +246,8 @@ extern const loom_runtime_telemetry_event_t LOOM_SERVICE_TEXT_PREFIX_CAPTURE;
 extern const loom_runtime_telemetry_event_t LOOM_SERVICE_TEXT_SHARD_FAULT;
 extern const loom_runtime_telemetry_event_t LOOM_SERVICE_TEXT_PARK;
 extern const loom_runtime_telemetry_event_t LOOM_SERVICE_TEXT_WAKE;
+extern const loom_runtime_telemetry_event_t LOOM_SERVICE_TEXT_ROW_SUSPEND;
+extern const loom_runtime_telemetry_event_t LOOM_SERVICE_TEXT_ROW_RESUME;
 
 // Copies a statically sized payload into the fixed record. Each schema's size
 // is checked where it is defined, not revalidated on the publication hot path.
