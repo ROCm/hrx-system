@@ -6,16 +6,10 @@
 
 #include "loom/serve/service/speech/http.h"
 
-#include <string.h>
-
+#include "loom/serve/http/json_error.h"
 #include "loom/serve/service/speech/output.h"
 #include "loom/service/telemetry/record.h"
 #include "loom/util/json.h"
-
-static const char loom_serve_speech_http_headers[] =
-    "HTTP/1.1 200 OK\r\nContent-Type: audio/pcm;rate=24000;channels=1\r\n"
-    "Cache-Control: no-store\r\nTransfer-Encoding: chunked\r\n"
-    "Trailer: Loom-Request-Metrics\r\nConnection: close\r\n\r\n";
 
 enum {
   // Bounded terminal JSON and framing storage. The stable schema is less than
@@ -23,127 +17,51 @@ enum {
   LOOM_SERVE_SPEECH_HTTP_TERMINAL_CAPACITY = 4096,
 };
 
+static const iree_string_pair_t loom_serve_speech_http_no_store[] = {
+    {.key = IREE_SVL("Cache-Control"), .value = IREE_SVL("no-store")},
+};
+
+static const iree_string_view_t loom_serve_speech_http_trailer_names[] = {
+    IREE_SVL("Loom-Request-Metrics"),
+};
+
 typedef struct loom_serve_speech_http_consumer_t {
   // Allocator owning this receipt and its bounded encoded output.
   iree_allocator_t host_allocator;
-  // Owner-only claim; cancel relinquishes it without destroying the receipt.
-  loom_serve_http_connection_t* connection;
+  // Owner-only claim before the first audio packet or finite voice reply.
+  loom_serve_http_claim_t* claim;
+  // Sole chunked stream after its response head has been accepted.
+  loom_serve_http_chunked_stream_t* stream;
+  // Maximum encoded PCM bytes in one publication.
+  iree_host_size_t packet_capacity;
   // One-time registration produces a JSON receipt only after source release.
   bool voice_upload;
-  // First response publication has committed the HTTP headers.
-  bool header_sent;
+  // An empty completed block still publishes the audio response head.
+  bool start_ready;
   // CPU-written PCM or owner-written terminal metadata. The fixed storage is
-  // borrowed only after the corresponding writer has retired.
+  // borrowed only during synchronous transport submission.
   iree_string_builder_t response;
 } loom_serve_speech_http_consumer_t;
 
-typedef struct loom_serve_speech_http_chunk_t {
-  // Optional initial response headers copied before the first chunk.
-  iree_string_view_t headers;
-  // Hexadecimal payload length and its following CRLF.
-  iree_string_view_t size;
-  // PCM16 payload copied without reinterpretation.
-  iree_string_view_t payload;
-} loom_serve_speech_http_chunk_t;
-
-static iree_host_size_t loom_serve_speech_http_format_chunk_size(
-    iree_host_size_t value, char* output) {
-  static const char digits[] = "0123456789abcdef";
-  char reversed[sizeof(value) * 2];
-  iree_host_size_t count = 0;
-  do {
-    reversed[count++] = digits[value & 15u];
-    value >>= 4;
-  } while (value);
-  for (iree_host_size_t i = 0; i < count; ++i) {
-    output[i] = reversed[count - i - 1];
-  }
-  output[count++] = '\r';
-  output[count++] = '\n';
-  return count;
-}
-
-static iree_status_t loom_serve_speech_http_write_chunk(
-    void* user_data, iree_byte_span_t target) {
-  const loom_serve_speech_http_chunk_t* chunk = user_data;
-  uint8_t* output = target.data;
-  if (chunk->headers.size) {
-    memcpy(output, chunk->headers.data, chunk->headers.size);
-    output += chunk->headers.size;
-  }
-  memcpy(output, chunk->size.data, chunk->size.size);
-  output += chunk->size.size;
-  if (chunk->payload.size) {
-    memcpy(output, chunk->payload.data, chunk->payload.size);
-    output += chunk->payload.size;
-  }
-  output[0] = '\r';
-  output[1] = '\n';
-  return iree_ok_status();
-}
-
-static iree_status_t loom_serve_speech_http_send_chunk(
-    loom_serve_speech_http_consumer_t* consumer, iree_string_view_t payload) {
-  char size_buffer[sizeof(iree_host_size_t) * 2 + 2];
-  const iree_host_size_t size_length =
-      loom_serve_speech_http_format_chunk_size(payload.size, size_buffer);
-  const loom_serve_speech_http_chunk_t chunk = {
-      .headers = consumer->header_sent
-                     ? iree_string_view_empty()
-                     : IREE_SV(loom_serve_speech_http_headers),
-      .size = iree_make_string_view(size_buffer, size_length),
-      .payload = payload,
-  };
-  if (chunk.headers.size > SIZE_MAX - chunk.size.size - 2 ||
-      chunk.payload.size >
-          SIZE_MAX - chunk.headers.size - chunk.size.size - 2) {
-    return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
-                            "HTTP speech chunk framing is too large");
-  }
-  return loom_serve_http_connection_send_generated(
-      consumer->connection, (iree_net_send_prefix_t){
-                                .length = chunk.headers.size + chunk.size.size +
-                                          chunk.payload.size + 2,
-                                .write = loom_serve_speech_http_write_chunk,
-                                .user_data = (void*)&chunk,
-                            });
-}
-
 iree_status_t loom_serve_speech_http_reject(
-    loom_serve_http_connection_t* connection, const char* code,
+    loom_serve_http_claim_t* claim, loom_serve_http_status_t response_status,
     iree_string_view_t message, iree_allocator_t host_allocator) {
   iree_string_builder_t response;
   iree_string_builder_initialize(host_allocator, &response);
-  iree_status_t status = iree_string_builder_append_format(
-      &response,
-      "HTTP/1.1 %s\r\nContent-Type: application/json\r\nConnection: "
-      "close\r\n\r\n"
-      "{\"error\":{\"type\":\"speech_request_error\",\"message\":",
-      code);
+  iree_status_t status = loom_serve_http_json_error_format(
+      IREE_SV("speech_request_error"), iree_string_view_empty(), message,
+      &response);
   if (iree_status_is_ok(status)) {
-    loom_output_stream_t output;
-    loom_output_stream_for_builder(&response, &output);
-    status = loom_json_write_escaped_string(&output, message);
-  }
-  if (iree_status_is_ok(status)) {
-    status = iree_string_builder_append_cstring(&response, "}}");
-  }
-  if (iree_status_is_ok(status) &&
-      !loom_serve_http_connection_failed(connection) &&
-      loom_serve_http_connection_can_send(connection)) {
-    status = loom_serve_http_connection_send(
-        connection, iree_string_builder_view(&response));
-    if (iree_status_is_ok(status)) {
-      loom_serve_http_connection_finish(connection);
-      connection = NULL;
-    } else if (iree_status_is_cancelled(status) ||
-               iree_status_is_unavailable(status)) {
-      iree_status_free(status);
-      status = iree_ok_status();
-    }
-  }
-  if (connection) {
-    loom_serve_http_connection_abort(connection);
+    const loom_serve_http_response_head_t head = {
+        .status = response_status,
+        .content_type = IREE_SV("application/json"),
+    };
+    const loom_serve_http_packet_t body =
+        loom_serve_http_packet_from_bytes(iree_string_builder_view(&response));
+    bool delivered = false;
+    status = loom_serve_http_claim_reply(claim, &head, &body, &delivered);
+  } else {
+    loom_serve_http_claim_abort(claim);
   }
   iree_string_builder_deinitialize(&response);
   return status;
@@ -151,21 +69,60 @@ iree_status_t loom_serve_speech_http_reject(
 
 static bool loom_serve_speech_http_open(void* self) {
   const loom_serve_speech_http_consumer_t* consumer = self;
-  return consumer->connection &&
-         !loom_serve_http_connection_failed(consumer->connection);
+  return consumer->stream
+             ? loom_serve_http_chunked_stream_is_open(consumer->stream)
+             : consumer->claim &&
+                   loom_serve_http_claim_is_open(consumer->claim);
 }
 
 static bool loom_serve_speech_http_credit(void* self) {
   const loom_serve_speech_http_consumer_t* consumer = self;
-  return consumer->connection &&
-         loom_serve_http_connection_can_send(consumer->connection);
+  if (consumer->voice_upload) {
+    return consumer->claim && loom_serve_http_claim_is_open(consumer->claim);
+  }
+  if (consumer->stream) {
+    return loom_serve_http_chunked_stream_can_send(consumer->stream,
+                                                   consumer->packet_capacity);
+  }
+  if (!consumer->claim) {
+    return false;
+  }
+  const loom_serve_http_response_head_t head = {
+      .status = LOOM_SERVE_HTTP_STATUS_OK,
+      .content_type = IREE_SV("audio/pcm;rate=24000;channels=1"),
+      .fields = {IREE_ARRAYSIZE(loom_serve_speech_http_no_store),
+                 loom_serve_speech_http_no_store},
+  };
+  return loom_serve_http_claim_can_start_chunked_stream(
+      consumer->claim, &head,
+      (iree_string_view_list_t){
+          IREE_ARRAYSIZE(loom_serve_speech_http_trailer_names),
+          loom_serve_speech_http_trailer_names},
+      consumer->packet_capacity);
 }
 
 static bool loom_serve_speech_http_end_credit(void* self) {
   const loom_serve_speech_http_consumer_t* consumer = self;
-  return !consumer->connection ||
-         loom_serve_http_connection_failed(consumer->connection) ||
-         loom_serve_http_connection_can_send(consumer->connection);
+  if (consumer->stream) {
+    return loom_serve_http_chunked_stream_can_finish(
+        consumer->stream, LOOM_SERVE_SPEECH_HTTP_TERMINAL_CAPACITY);
+  }
+  if (!consumer->claim || !loom_serve_http_claim_is_open(consumer->claim)) {
+    return true;
+  }
+  if (!consumer->voice_upload) {
+    // A completed synthesis always publishes its source-complete block before
+    // retirement, even when that block has no PCM frames.
+    return true;
+  }
+  const loom_serve_http_response_head_t head = {
+      .status = LOOM_SERVE_HTTP_STATUS_OK,
+      .content_type = IREE_SV("application/json"),
+      .fields = {IREE_ARRAYSIZE(loom_serve_speech_http_no_store),
+                 loom_serve_speech_http_no_store},
+  };
+  return loom_serve_http_claim_can_reply(
+      consumer->claim, &head, iree_string_builder_size(&consumer->response));
 }
 
 static iree_status_t loom_serve_speech_http_encode(
@@ -175,6 +132,7 @@ static iree_status_t loom_serve_speech_http_encode(
     return iree_ok_status();
   }
   iree_string_builder_reset(&consumer->response);
+  consumer->start_ready |= block->frame_count || block->complete;
   return loom_serve_speech_encode_pcm16(block->samples, &consumer->response);
 }
 
@@ -188,23 +146,67 @@ static iree_status_t loom_serve_speech_http_publish(void* self,
   }
   const iree_string_view_t bytes =
       iree_string_builder_view(&consumer->response);
-  if (bytes.size) {
-    if (!loom_serve_http_connection_can_send(consumer->connection)) {
-      return iree_ok_status();
+  loom_serve_transport_delivery_t delivery =
+      LOOM_SERVE_TRANSPORT_DELIVERY_CLOSED;
+  iree_status_t status = iree_ok_status();
+  if (consumer->stream && bytes.size) {
+    status =
+        loom_serve_http_chunked_stream_send(consumer->stream, bytes, &delivery);
+  } else if (!consumer->stream && consumer->start_ready) {
+    const loom_serve_http_response_head_t head = {
+        .status = LOOM_SERVE_HTTP_STATUS_OK,
+        .content_type = IREE_SV("audio/pcm;rate=24000;channels=1"),
+        .fields = {IREE_ARRAYSIZE(loom_serve_speech_http_no_store),
+                   loom_serve_speech_http_no_store},
+    };
+    loom_serve_http_chunked_stream_t* stream = NULL;
+    status = loom_serve_http_claim_start_chunked_stream(
+        consumer->claim, &head,
+        (iree_string_view_list_t){
+            IREE_ARRAYSIZE(loom_serve_speech_http_trailer_names),
+            loom_serve_speech_http_trailer_names},
+        bytes, &stream, &delivery);
+    if (iree_status_is_ok(status) &&
+        delivery == LOOM_SERVE_TRANSPORT_DELIVERY_ACCEPTED) {
+      consumer->claim = NULL;
+      consumer->stream = stream;
     }
-    IREE_RETURN_IF_ERROR(loom_serve_speech_http_send_chunk(consumer, bytes));
-    consumer->header_sent = true;
+  } else {
+    *out_published = true;
+    return iree_ok_status();
   }
-  iree_string_builder_reset(&consumer->response);
-  *out_published = true;
+  if (!iree_status_is_ok(status)) {
+    return status;
+  }
+  switch (delivery) {
+    case LOOM_SERVE_TRANSPORT_DELIVERY_ACCEPTED:
+      iree_string_builder_reset(&consumer->response);
+      consumer->start_ready = false;
+      *out_published = true;
+      break;
+    case LOOM_SERVE_TRANSPORT_DELIVERY_BACKPRESSURED:
+      return iree_ok_status();
+    case LOOM_SERVE_TRANSPORT_DELIVERY_CLOSED:
+      if (consumer->stream) {
+        loom_serve_http_chunked_stream_abort(consumer->stream);
+        consumer->stream = NULL;
+      } else if (consumer->claim) {
+        loom_serve_http_claim_abort(consumer->claim);
+        consumer->claim = NULL;
+      }
+      break;
+  }
   return iree_ok_status();
 }
 
 static void loom_serve_speech_http_cancel(void* self) {
   loom_serve_speech_http_consumer_t* consumer = self;
-  if (consumer->connection) {
-    loom_serve_http_connection_abort(consumer->connection);
-    consumer->connection = NULL;
+  if (consumer->stream) {
+    loom_serve_http_chunked_stream_abort(consumer->stream);
+    consumer->stream = NULL;
+  } else if (consumer->claim) {
+    loom_serve_http_claim_abort(consumer->claim);
+    consumer->claim = NULL;
   }
 }
 
@@ -214,65 +216,78 @@ static iree_status_t loom_serve_speech_http_end(
     const iree_status_t request_status) {
   loom_serve_speech_http_consumer_t* consumer = self;
   iree_status_t status = iree_ok_status();
-  if (consumer->connection) {
-    if (outcome == LOOM_SERVICE_TELEMETRY_COMPLETED) {
-      if (consumer->voice_upload) {
-        status = loom_serve_http_connection_send(
-            consumer->connection,
+  if (outcome == LOOM_SERVICE_TELEMETRY_COMPLETED) {
+    if (consumer->voice_upload) {
+      if (consumer->claim) {
+        const loom_serve_http_response_head_t head = {
+            .status = LOOM_SERVE_HTTP_STATUS_OK,
+            .content_type = IREE_SV("application/json"),
+            .fields = {IREE_ARRAYSIZE(loom_serve_speech_http_no_store),
+                       loom_serve_speech_http_no_store},
+        };
+        const loom_serve_http_packet_t body = loom_serve_http_packet_from_bytes(
             iree_string_builder_view(&consumer->response));
+        bool delivered = false;
+        loom_serve_http_claim_t* claim = consumer->claim;
+        consumer->claim = NULL;
+        status = loom_serve_http_claim_reply(claim, &head, &body, &delivered);
       } else {
-        iree_string_builder_reset(&consumer->response);
-        if (!consumer->header_sent) {
-          status = iree_string_builder_append_cstring(
-              &consumer->response, loom_serve_speech_http_headers);
-        }
-        if (iree_status_is_ok(status)) {
-          status = iree_string_builder_append_cstring(
-              &consumer->response, "0\r\nLoom-Request-Metrics: ");
-        }
-        if (iree_status_is_ok(status)) {
-          status = loom_serve_speech_request_statistics_append_json(
-              statistics, &consumer->response);
-        }
-        if (iree_status_is_ok(status)) {
-          status = iree_string_builder_append_cstring(&consumer->response,
-                                                      "\r\n\r\n");
-        }
-        if (iree_status_is_ok(status)) {
-          status = loom_serve_http_connection_send(
-              consumer->connection,
-              iree_string_builder_view(&consumer->response));
-        }
+        status = iree_make_status(
+            IREE_STATUS_FAILED_PRECONDITION,
+            "completed HTTP voice upload has no response claim");
       }
+    } else if (consumer->stream) {
+      IREE_ASSERT(statistics);
+      iree_string_builder_reset(&consumer->response);
+      status = loom_serve_speech_request_statistics_append_json(
+          statistics, &consumer->response);
+      const iree_string_pair_t trailer = {
+          .key = loom_serve_speech_http_trailer_names[0],
+          .value = iree_string_builder_view(&consumer->response),
+      };
       if (iree_status_is_ok(status)) {
-        loom_serve_http_connection_finish(consumer->connection);
+        bool delivered = false;
+        loom_serve_http_chunked_stream_t* stream = consumer->stream;
+        consumer->stream = NULL;
+        status = loom_serve_http_chunked_stream_finish(
+            stream, (iree_string_pair_list_t){1, &trailer}, &delivered);
       } else {
-        loom_serve_http_connection_abort(consumer->connection);
-        if (iree_status_is_cancelled(status) ||
-            iree_status_is_unavailable(status)) {
-          iree_status_free(status);
-          status = iree_ok_status();
-        }
+        loom_serve_http_chunked_stream_abort(consumer->stream);
+        consumer->stream = NULL;
       }
-    } else if ((outcome == LOOM_SERVICE_TELEMETRY_REJECTED ||
-                outcome == LOOM_SERVICE_TELEMETRY_FAILED) &&
-               !consumer->header_sent) {
-      iree_string_view_t message = iree_status_message(request_status);
-      if (!message.size) {
-        message = iree_make_cstring_view(
-            iree_status_code_string(iree_status_code(request_status)));
-      }
-      status = loom_serve_speech_http_reject(
-          consumer->connection,
-          iree_status_is_resource_exhausted(request_status)
-              ? "503 Service Unavailable"
-          : outcome == LOOM_SERVICE_TELEMETRY_REJECTED
-              ? "400 Bad Request"
-              : "500 Internal Server Error",
-          message, consumer->host_allocator);
     } else {
-      loom_serve_http_connection_abort(consumer->connection);
+      if (consumer->claim) {
+        loom_serve_http_claim_abort(consumer->claim);
+        consumer->claim = NULL;
+      }
+      status = iree_make_status(
+          IREE_STATUS_FAILED_PRECONDITION,
+          "completed HTTP speech request never started its chunked response");
     }
+  } else if ((outcome == LOOM_SERVICE_TELEMETRY_REJECTED ||
+              outcome == LOOM_SERVICE_TELEMETRY_FAILED) &&
+             consumer->claim) {
+    iree_string_view_t message = iree_status_message(request_status);
+    if (!message.size) {
+      message = iree_make_cstring_view(
+          iree_status_code_string(iree_status_code(request_status)));
+    }
+    const loom_serve_http_status_t response_status =
+        iree_status_is_resource_exhausted(request_status)
+            ? LOOM_SERVE_HTTP_STATUS_SERVICE_UNAVAILABLE
+        : outcome == LOOM_SERVICE_TELEMETRY_REJECTED
+            ? LOOM_SERVE_HTTP_STATUS_BAD_REQUEST
+            : LOOM_SERVE_HTTP_STATUS_INTERNAL_SERVER_ERROR;
+    loom_serve_http_claim_t* claim = consumer->claim;
+    consumer->claim = NULL;
+    status = loom_serve_speech_http_reject(claim, response_status, message,
+                                           consumer->host_allocator);
+  } else if (consumer->stream) {
+    loom_serve_http_chunked_stream_abort(consumer->stream);
+    consumer->stream = NULL;
+  } else if (consumer->claim) {
+    loom_serve_http_claim_abort(consumer->claim);
+    consumer->claim = NULL;
   }
   iree_string_builder_deinitialize(&consumer->response);
   iree_allocator_free(consumer->host_allocator, consumer);
@@ -280,7 +295,7 @@ static iree_status_t loom_serve_speech_http_end(
 }
 
 iree_status_t loom_serve_speech_http_consumer_allocate(
-    loom_serve_http_connection_t* connection, loom_serve_speech_format_t format,
+    loom_serve_http_claim_t* claim, loom_serve_speech_format_t format,
     iree_host_size_t block_capacity, iree_allocator_t host_allocator,
     loom_serve_speech_consumer_t* out_consumer) {
   *out_consumer = (loom_serve_speech_consumer_t){0};
@@ -289,21 +304,26 @@ iree_status_t loom_serve_speech_http_consumer_allocate(
         IREE_STATUS_INVALID_ARGUMENT,
         "PCM speech responses require 24000 Hz mono output");
   }
-  if (block_capacity > (SIZE_MAX - sizeof(loom_serve_speech_http_consumer_t)) /
-                           sizeof(int16_t)) {
+  if (block_capacity >
+      (SIZE_MAX - sizeof(loom_serve_speech_http_consumer_t) - 1) /
+          sizeof(int16_t)) {
     return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
                             "HTTP speech output allocation is too large");
   }
+  const iree_host_size_t packet_capacity = block_capacity * sizeof(int16_t);
   const iree_host_size_t capacity =
-      iree_max(block_capacity * sizeof(int16_t),
+      iree_max(packet_capacity,
                (iree_host_size_t)LOOM_SERVE_SPEECH_HTTP_TERMINAL_CAPACITY);
   loom_serve_speech_http_consumer_t* consumer = NULL;
   IREE_RETURN_IF_ERROR(iree_allocator_malloc(
-      host_allocator, sizeof(*consumer) + capacity, (void**)&consumer));
-  consumer->host_allocator = host_allocator;
-  iree_string_builder_initialize_with_storage((char*)(consumer + 1), capacity,
-                                              &consumer->response);
-  consumer->connection = connection;
+      host_allocator, sizeof(*consumer) + capacity + 1, (void**)&consumer));
+  *consumer = (loom_serve_speech_http_consumer_t){
+      .host_allocator = host_allocator,
+      .claim = claim,
+      .packet_capacity = packet_capacity,
+  };
+  iree_string_builder_initialize_with_storage(
+      (char*)(consumer + 1), capacity + 1, &consumer->response);
   *out_consumer = (loom_serve_speech_consumer_t){
       .self = consumer,
       .is_open = loom_serve_speech_http_open,
@@ -318,20 +338,21 @@ iree_status_t loom_serve_speech_http_consumer_allocate(
 }
 
 iree_status_t loom_serve_speech_http_voice_consumer_allocate(
-    loom_serve_http_connection_t* connection, iree_string_view_t id,
+    loom_serve_http_claim_t* claim, iree_string_view_t id,
     iree_allocator_t host_allocator,
     loom_serve_speech_consumer_t* out_consumer) {
   *out_consumer = (loom_serve_speech_consumer_t){0};
   loom_serve_speech_http_consumer_t* consumer = NULL;
   IREE_RETURN_IF_ERROR(iree_allocator_malloc(host_allocator, sizeof(*consumer),
                                              (void**)&consumer));
-  consumer->host_allocator = host_allocator;
-  consumer->voice_upload = true;
+  *consumer = (loom_serve_speech_http_consumer_t){
+      .host_allocator = host_allocator,
+      .claim = claim,
+      .voice_upload = true,
+  };
   iree_string_builder_initialize(host_allocator, &consumer->response);
-  iree_status_t status = iree_string_builder_append_cstring(
-      &consumer->response,
-      "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
-      "Cache-Control: no-store\r\nConnection: close\r\n\r\n{\"id\":");
+  iree_status_t status =
+      iree_string_builder_append_cstring(&consumer->response, "{\"id\":");
   if (iree_status_is_ok(status)) {
     loom_output_stream_t output;
     loom_output_stream_for_builder(&consumer->response, &output);
@@ -341,7 +362,6 @@ iree_status_t loom_serve_speech_http_voice_consumer_allocate(
     status = iree_string_builder_append_cstring(&consumer->response, "}");
   }
   if (iree_status_is_ok(status)) {
-    consumer->connection = connection;
     *out_consumer = (loom_serve_speech_consumer_t){
         .self = consumer,
         .is_open = loom_serve_speech_http_open,

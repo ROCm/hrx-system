@@ -69,7 +69,7 @@ low.func.def target<amd.xdna.aie2p.core>(@core_target) abi(object_function) @con
 )";
 
 constexpr char kSharedResidentSource[] = R"(
-aie2p.target<array> @array_target {device_profile = "amd.xdna.strix_halo.17f0_11"}
+aie2p.target<array> @array_target {device_profile = "amd.xdna.strix_halo.17f0_11:2x6"}
 aie2p.target<core> @core_target {device_profile = "amd.xdna.strix_halo.17f0_11"}
 
 low.func.def retain target<amd.xdna.aie2p.array>(@array_target) abi(array_program) abi_layout({binding_count = 4}) @shared_resident() asm {
@@ -114,6 +114,7 @@ low.func.def target<amd.xdna.aie2p.core>(@core_target) abi(object_function) @for
 
 constexpr char kSharedConfigurationWorkerSource[] = R"(
 aie2p.target<configuration> @configuration_target {device_profile = "amd.xdna.strix_halo.17f0_11"}
+aie2p.target<configuration> @partition_target {device_profile = "amd.xdna.strix_halo.17f0_11:2x6"}
 aie2p.target<core> @core_target {device_profile = "amd.xdna.strix_halo.17f0_11"}
 
 low.func.def public retain target<amd.xdna.aie2p.configuration>(@configuration_target) abi(array_program) @first() asm {
@@ -122,7 +123,7 @@ low.func.def public retain target<amd.xdna.aie2p.configuration>(@configuration_t
   return
 }
 
-low.func.def public retain target<amd.xdna.aie2p.configuration>(@configuration_target) abi(array_program) @second() asm {
+low.func.def public retain target<amd.xdna.aie2p.configuration>(@partition_target) abi(array_program) @second() asm {
   %columns = constant 1 : reg<aie2p.config.scalar : i64>
   entry %columns, @initialize, @invoke
   return
@@ -319,7 +320,7 @@ TEST_F(XdnaArtifactTest, CompilesSharedResidentProgramOnceForMultipleTiles) {
   EXPECT_TRUE(ContainsCString(artifact_bytes, "shared_resident$worker$1"));
 
   const auto image_target = iree_hal_amd_xdna_image_target_aie2p(
-      IREE_SV("amd.xdna.strix_halo.17f0_11"), 1);
+      IREE_SV("amd.xdna.strix_halo.17f0_11"), 2);
   IREE_ASSERT_OK(iree_hal_amd_xdna_image_allocate(
       artifact_.contents, &image_target, iree_allocator_system(), &image_));
   uint32_t entry_ordinal = UINT32_MAX;
@@ -353,7 +354,7 @@ TEST_F(XdnaArtifactTest, CompilesSharedConfigurationWorkerOnce) {
   EXPECT_EQ(plan_count, 2u);
 
   const auto image_target = iree_hal_amd_xdna_image_target_aie2p(
-      IREE_SV("amd.xdna.strix_halo.17f0_11"), 1);
+      IREE_SV("amd.xdna.strix_halo.17f0_11"), 2);
   IREE_ASSERT_OK(iree_hal_amd_xdna_image_allocate(
       artifact_.contents, &image_target, iree_allocator_system(), &image_));
   uint32_t entry_ordinal = UINT32_MAX;
@@ -361,6 +362,44 @@ TEST_F(XdnaArtifactTest, CompilesSharedConfigurationWorkerOnce) {
                                                     &entry_ordinal));
   IREE_ASSERT_OK(iree_hal_amd_xdna_image_find_entry(image_, IREE_SV("second"),
                                                     &entry_ordinal));
+}
+
+TEST_F(XdnaArtifactTest, ChecksBothPartitionAndAuthoredEntryBounds) {
+  struct Case {
+    // Complete array source with an exact two-column target.
+    const char* source;
+    // Constant selecting either a physical column or the extent of an entry.
+    const char* operand;
+    // Invalid replacement for the single digit following the operand.
+    char value;
+    // Which placement constraint was violated.
+    const loom_error_def_t* error;
+  };
+  const Case cases[] = {
+      {kSharedResidentSource, "%column = constant.u32 ", '2',
+       LOOM_ERR_XDNA_013},
+      {kSharedConfigurationWorkerSource, "%columns = constant ", '3',
+       LOOM_ERR_XDNA_041},
+      {kSharedConfigurationWorkerSource, "%column = constant ", '1',
+       LOOM_ERR_XDNA_046},
+  };
+  for (const auto& test_case : cases) {
+    SCOPED_TRACE(test_case.operand);
+    std::string source = test_case.source;
+    const size_t position = source.find(test_case.operand);
+    ASSERT_NE(position, std::string::npos);
+    source[position + std::strlen(test_case.operand)] = test_case.value;
+    ModulePtr module;
+    IREE_ASSERT_OK(
+        ParseModule(iree_make_cstring_view(source.c_str()), &module));
+    DiagnosticEmissionCapture capture;
+    bool emitted = false;
+    IREE_ASSERT_OK(Compile(module.get(), capture.emitter(), nullptr,
+                           iree_allocator_null(), &emitted));
+    EXPECT_FALSE(emitted);
+    ASSERT_FALSE(capture.emissions.empty());
+    EXPECT_EQ(capture.emissions[0].error, test_case.error);
+  }
 }
 
 TEST_F(XdnaArtifactTest, RejectsHelperOwnedStorageAndImportsBeforeEmission) {

@@ -50,20 +50,20 @@ low.func.def target<amd.xdna.aie2p.core> abi(object_function) @scalar_wide_scale
 
 // ====
 
-func.def @scalar_wide_static_base(%input_storage: buffer, %output_storage: buffer) -> (i32) {
+// The returned offset also needs a register. Diagnose that use independently
+// of the two accesses whose canonical byte offsets are too wide.
+func.def @scalar_wide_static_base(%input_storage: buffer, %output_storage: buffer) -> (i32, offset) {
   %input = buffer.assume.alignment %input_storage {minimum_alignment = 4} : buffer
   %output = buffer.assume.alignment %output_storage {minimum_alignment = 4} : buffer
   // ERROR@+1: TARGET/005
   %byte_offset = index.constant 1099511627784 : offset
-  // ERROR@+1: TARGET/003 {constraint_key="source_memory.static_offset"}
   %input_view = buffer.view %input[%byte_offset] : buffer -> view<1xi32>
-  // ERROR@+1: TARGET/003 {constraint_key="source_memory.static_offset"}
   %output_view = buffer.view %output[%byte_offset] : buffer -> view<1xi32>
   // ERROR@+1: TARGET/003 {constraint_key="source_memory.static_offset"}
   %loaded = view.load %input_view[0] : view<1xi32> -> i32
   // ERROR@+1: TARGET/003 {constraint_key="source_memory.static_offset"}
   view.store %loaded, %output_view[0] : i32, view<1xi32>
-  func.return %loaded : i32
+  func.return %loaded, %byte_offset : i32, offset
 }
 
 // ====
@@ -112,14 +112,12 @@ func.def @scalar_wide_mixed_base(%input_storage: buffer, %output_storage: buffer
 
 // ====
 
+// Here the constant and views contribute only to the addresses.
 func.def @vector_wide_static_base(%input_storage: buffer, %output_storage: buffer) {
   %input = buffer.assume.alignment %input_storage {minimum_alignment = 16} : buffer
   %output = buffer.assume.alignment %output_storage {minimum_alignment = 16} : buffer
-  // ERROR@+1: TARGET/005
   %byte_offset = index.constant 1099511627792 : offset
-  // ERROR@+1: TARGET/003 {constraint_key="source_memory.static_offset"}
   %input_view = buffer.view %input[%byte_offset] : buffer -> view<4xi32>
-  // ERROR@+1: TARGET/003 {constraint_key="source_memory.static_offset"}
   %output_view = buffer.view %output[%byte_offset] : buffer -> view<4xi32>
   // ERROR@+4: TARGET/003 {constraint_key="source_memory.static_offset"}
   // ERROR@+3: TARGET/003 {constraint_key="source_memory.static_offset"}

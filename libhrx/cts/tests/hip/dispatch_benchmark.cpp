@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -11,6 +12,7 @@
 #include <memory>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include "benchmark/benchmark.h"
 #include "binding/hip/api.h"
@@ -127,10 +129,14 @@ class HipRuntime {
     }
   }
 
+  void Launch(void** arguments, void** extra) {
+    Check(launch_(function_, 1, 1, 1, 1, 1, 1, 0, stream_, arguments, extra));
+  }
+
   void Launch() {
     uint32_t value = kExpectedOutput;
     void* arguments[] = {&output_, &value};
-    Check(launch_(function_, 1, 1, 1, 1, 1, 1, 0, stream_, arguments, nullptr));
+    Launch(arguments, nullptr);
   }
 
   void LaunchGraph(hipGraphExec_t executable) {
@@ -164,18 +170,20 @@ class HipRuntime {
     Wait();
   }
 
-  void VerifyOutput() {
+  void VerifyOutput(uint32_t expected = kExpectedOutput) {
     uint32_t actual = 0;
     Check(Resolve<decltype(&hipMemcpy)>("hipMemcpy")(
         &actual, output_, sizeof(actual), hipMemcpyDeviceToHost));
-    if (actual != kExpectedOutput) {
+    if (actual != expected) {
       std::fprintf(stderr, "output mismatch: expected %08x, actual %08x\n",
-                   kExpectedOutput, actual);
+                   expected, actual);
       std::abort();
     }
   }
 
   hipStream_t stream() const { return stream_; }
+  hipFunction_t function() const { return function_; }
+  hipDeviceptr_t output() const { return output_; }
   int device() const { return device_; }
   const std::string& label() const { return label_; }
 
@@ -535,6 +543,112 @@ class HipGraph {
   // Reused executable; each measured batch joins all of its replays.
   hipGraphExec_t executable_ = nullptr;
 };
+
+enum class KernelPreparation { kCapture, kConstruct, kUpdate };
+
+// Isolates stream capture, explicit construction, and scalar updates of the
+// same serial kernel template. Both HIP argument forms describe the same
+// native bytes. Verify the final graph after overwriting the caller's scalar.
+template <KernelPreparation kMode>
+void GraphKernelPrepare(benchmark::State& state) {
+  auto& runtime = Runtime();
+  const auto create =
+      runtime.Resolve<decltype(&hipGraphCreate)>("hipGraphCreate");
+  const auto destroy =
+      runtime.Resolve<decltype(&hipGraphDestroy)>("hipGraphDestroy");
+  const auto add = runtime.Resolve<decltype(&hipGraphAddKernelNode)>(
+      "hipGraphAddKernelNode");
+  const auto update = runtime.Resolve<decltype(&hipGraphKernelNodeSetParams)>(
+      "hipGraphKernelNodeSetParams");
+  const auto begin = runtime.Resolve<decltype(&hipStreamBeginCapture)>(
+      "hipStreamBeginCapture");
+  const auto end =
+      runtime.Resolve<decltype(&hipStreamEndCapture)>("hipStreamEndCapture");
+  struct Arguments {
+    // Device address receiving the scalar.
+    hipDeviceptr_t output;
+    // Scalar copied by each new or updated node.
+    uint32_t value;
+  } arguments = {runtime.output(), kExpectedOutput};
+  void* pointers[] = {&arguments.output, &arguments.value};
+  size_t length = offsetof(Arguments, value) + sizeof(arguments.value);
+  void* extra[] = {HIP_LAUNCH_PARAM_BUFFER_POINTER, &arguments,
+                   HIP_LAUNCH_PARAM_BUFFER_SIZE, &length, HIP_LAUNCH_PARAM_END};
+  const bool packed = state.range(1) != 0;
+  const hipKernelNodeParams params = {
+      .blockDim = {1, 1, 1},
+      .extra = packed ? extra : nullptr,
+      .func = runtime.function(),
+      .gridDim = {1, 1, 1},
+      .kernelParams = packed ? nullptr : pointers,
+      .sharedMemBytes = 0,
+  };
+  const size_t count = state.range(0);
+  std::vector<hipGraphNode_t> nodes(
+      kMode == KernelPreparation::kCapture ? 0 : count);
+  const auto construct = [&]() {
+    hipGraph_t graph = nullptr;
+    if constexpr (kMode == KernelPreparation::kCapture) {
+      HipRuntime::Check(
+          begin(runtime.stream(), hipStreamCaptureModeThreadLocal));
+      for (size_t i = 0; i < count; ++i) {
+        runtime.Launch(params.kernelParams, params.extra);
+      }
+      HipRuntime::Check(end(runtime.stream(), &graph));
+    } else {
+      HipRuntime::Check(create(&graph, 0));
+      for (size_t i = 0; i < count; ++i) {
+        HipRuntime::Check(add(&nodes[i], graph, i ? &nodes[i - 1] : nullptr,
+                              i ? 1 : 0, &params));
+      }
+    }
+    return graph;
+  };
+  hipGraph_t graph = construct();
+  for (auto _ : state) {
+    if constexpr (kMode == KernelPreparation::kUpdate) {
+      ++arguments.value;
+      for (auto node : nodes) {
+        HipRuntime::Check(update(node, &params));
+      }
+    } else {
+      state.PauseTiming();
+      HipRuntime::Check(destroy(graph));
+      state.ResumeTiming();
+      graph = construct();
+    }
+  }
+  const uint32_t expected = arguments.value;
+  arguments.value = 0;
+  runtime.ResetOutput();
+  hipGraphExec_t executable = nullptr;
+  HipRuntime::Check(runtime.Resolve<decltype(&hipGraphInstantiateWithFlags)>(
+      "hipGraphInstantiateWithFlags")(&executable, graph, 0));
+  runtime.LaunchGraph(executable);
+  runtime.Wait();
+  runtime.VerifyOutput(expected);
+  HipRuntime::Check(runtime.Resolve<decltype(&hipGraphExecDestroy)>(
+      "hipGraphExecDestroy")(executable));
+  HipRuntime::Check(destroy(graph));
+  state.SetLabel(runtime.label());
+  state.SetItemsProcessed(state.iterations() * state.range(0));
+}
+
+BENCHMARK_TEMPLATE(GraphKernelPrepare, KernelPreparation::kCapture)
+    ->Name("HIP/Graph/CaptureKernel")
+    ->ArgNames({"nodes", "packed"})
+    ->ArgsProduct({{16, 1024}, {0, 1}})
+    ->Unit(benchmark::kMicrosecond);
+BENCHMARK_TEMPLATE(GraphKernelPrepare, KernelPreparation::kConstruct)
+    ->Name("HIP/Graph/ConstructKernel")
+    ->ArgNames({"nodes", "packed"})
+    ->ArgsProduct({{16, 1024}, {0, 1}})
+    ->Unit(benchmark::kMicrosecond);
+BENCHMARK_TEMPLATE(GraphKernelPrepare, KernelPreparation::kUpdate)
+    ->Name("HIP/Graph/UpdateKernel")
+    ->ArgNames({"nodes", "packed"})
+    ->ArgsProduct({{16, 1024}, {0, 1}})
+    ->Unit(benchmark::kMicrosecond);
 
 // First instantiation of fresh captures. Capture and teardown are untimed;
 // the warmup executes the same program and verifies its exact output.

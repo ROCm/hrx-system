@@ -240,6 +240,45 @@ TEST_F(ProactorPoolTest, EmptyBudgetFailsBeforeCreation) {
   EXPECT_EQ(pool, nullptr);
 }
 
+#if defined(IREE_PLATFORM_ANDROID) || defined(IREE_PLATFORM_LINUX)
+TEST_F(ProactorPoolTest, OnlineNodesAreFilteredByProcessorBudget) {
+  iree_thread_affinity_set_t available_processors;
+  IREE_ASSERT_OK(iree_thread_affinity_query_current(&available_processors));
+  const iree_host_size_t processor =
+      iree_thread_affinity_set_find_first_set(&available_processors, 0);
+  ASSERT_LT(processor, IREE_THREAD_AFFINITY_MAX_PROCESSOR_COUNT);
+  iree_thread_affinity_set_t processor_budget = {};
+  iree_bitmap_set(iree_thread_affinity_set_bitmap(&processor_budget),
+                  processor);
+
+  uint32_t expected_node = UINT32_MAX;
+  const iree_bitmap_t online_nodes = iree_numa_online_nodes();
+  for (uint32_t node_id = 0; node_id < online_nodes.bit_count; ++node_id) {
+    if (!iree_bitmap_test(online_nodes, node_id)) {
+      continue;
+    }
+    iree_thread_affinity_set_t node_processors;
+    IREE_ASSERT_OK(iree_thread_affinity_query_node(node_id, &processor_budget,
+                                                   &node_processors));
+    if (!iree_thread_affinity_set_is_empty(&node_processors)) {
+      expected_node = node_id;
+      break;
+    }
+  }
+  ASSERT_NE(expected_node, UINT32_MAX);
+
+  auto options = default_options();
+  options.proactor_options.worker_processor_set = &processor_budget;
+  iree_async_proactor_pool_t* pool = nullptr;
+  IREE_ASSERT_OK(iree_async_proactor_pool_create_for_online_nodes(
+      options, iree_allocator_system(), &pool));
+  ASSERT_NE(pool, nullptr);
+  EXPECT_EQ(iree_async_proactor_pool_count(pool), 1u);
+  EXPECT_EQ(iree_async_proactor_pool_node_id(pool, 0), expected_node);
+  iree_async_proactor_pool_release(pool);
+}
+#endif  // IREE_PLATFORM_ANDROID || IREE_PLATFORM_LINUX
+
 TEST_F(ProactorPoolTest, CreateSingleNodeNoAffinity) {
   iree_async_proactor_pool_t* pool = nullptr;
   IREE_ASSERT_OK(iree_async_proactor_pool_create(

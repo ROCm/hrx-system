@@ -141,6 +141,8 @@ class ObservationClient {
     const auto end = received_.find("\r\n\r\n");
     ASSERT_NE(end, std::string::npos);
     EXPECT_EQ(received_.find("HTTP/1.1 101 "), 0u);
+    EXPECT_NE(received_.find("Sec-WebSocket-Protocol: loom.observe.v1\r\n"),
+              std::string::npos);
     received_.erase(0, end + 4);
   }
   std::string ReadBytes(size_t count) {
@@ -261,8 +263,8 @@ struct loom_serve_test_model_service_t {
   // Deployment identifier, borrowed for the router lifetime.
   const char* name;
   // Accepted connection/request pairs owned only by serialized router turns.
-  std::deque<std::pair<loom_serve_http_connection_t*,
-                       const loom_serve_http_request_t*>>
+  std::deque<
+      std::pair<loom_serve_http_claim_t*, const loom_serve_http_request_t*>>
       pending;
   // The test owns this model dependency's device-readiness boundary.
   bool hold_completion = false;
@@ -347,16 +349,13 @@ struct loom_serve_test_model_service_t {
             .oldest_active_age = service->waiting ? 2250000000ll : 0};
   }
 
-  static iree_status_t Accept(void* self,
-                              loom_serve_http_connection_t* connection,
-                              const loom_serve_http_request_t* request,
-                              loom_runtime_service_flags_t flags) {
+  static void Accept(void* self, loom_serve_http_claim_t* claim,
+                     loom_runtime_service_flags_t flags) {
     auto* service = static_cast<loom_serve_test_model_service_t*>(self);
     std::lock_guard<std::mutex> lock(service->mutex);
-    service->pending.emplace_back(connection, request);
+    service->pending.emplace_back(claim, loom_serve_http_claim_request(claim));
     ++service->accepted;
     service->condition.notify_all();
-    return iree_ok_status();
   }
   static iree_status_t Advance(void* self, loom_runtime_service_flags_t flags,
                                bool* progress) {
@@ -373,7 +372,7 @@ struct loom_serve_test_model_service_t {
       service->waiting = false;
       service->ready = false;
       while (!service->pending.empty()) {
-        loom_serve_http_connection_abort(service->pending.front().first);
+        loom_serve_http_claim_abort(service->pending.front().first);
         service->pending.pop_front();
       }
       return std::exchange(service->result, iree_ok_status());
@@ -409,7 +408,7 @@ struct loom_serve_test_model_service_t {
     if (!*progress) {
       return iree_ok_status();
     }
-    auto [connection, request] = service->pending.front();
+    auto [claim, request] = service->pending.front();
     service->pending.pop_front();
     // The borrowed body is still usable after later claims were routed.
     const iree_host_size_t body_length =
@@ -418,17 +417,15 @@ struct loom_serve_test_model_service_t {
     IREE_RETURN_IF_ERROR(iree_byte_sequence_read(
         request->body, 0, iree_make_byte_span(body.data(), body_length)));
     const std::string response =
-        "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n" +
         std::string(service->name) + ":" +
         std::string(request->target.data, request->target.size) + ":" + body;
-    iree_status_t status = loom_serve_http_connection_send(
-        connection, iree_make_string_view(response.data(), response.size()));
-    if (iree_status_is_ok(status)) {
-      loom_serve_http_connection_finish(connection);
-    } else {
-      loom_serve_http_connection_abort(connection);
-    }
-    return status;
+    const loom_serve_http_response_head_t head = {
+        .status = LOOM_SERVE_HTTP_STATUS_OK,
+    };
+    const loom_serve_http_packet_t packet = loom_serve_http_packet_from_bytes(
+        iree_make_string_view(response.data(), response.size()));
+    bool delivered = false;
+    return loom_serve_http_claim_reply(claim, &head, &packet, &delivered);
   }
 
   static iree_status_t Sample(void* self,
@@ -450,10 +447,9 @@ struct loom_serve_test_model_service_t {
     };
     return {.name = iree_make_cstring_view(name),
             .runtime = {.self = this, .vtable = &vtable},
-            .accept = Accept,
+            .http = {.self = this, .endpoint = "/v1/test", .accept = Accept},
             .tokenizer = tokenizer,
             .kind = LOOM_SERVICE_KIND_EMBEDDING,
-            .endpoint = "/v1/test",
             .capabilities = {.reasoning = reasoning},
             .snapshot = Snapshot,
             .telemetry = {.counters = counters,
@@ -464,6 +460,15 @@ struct loom_serve_test_model_service_t {
 
 class HttpRouterTest : public ::testing::TestWithParam<int> {
  protected:
+  // Creates the primary model tokenizer used by router admissions.
+  virtual iree_status_t CreatePrimaryTokenizer(
+      iree_tokenizer_t** out_tokenizer) {
+    return iree_tokenizer_from_huggingface_json(
+        IREE_SV(R"({"model":{"type":"BPE","vocab":{"a":0,"b":1},
+                              "merges":[]},"decoder":{"type":"ByteFallback"}})"),
+        iree_allocator_system(), out_tokenizer);
+  }
+
   void SetUp() override {
     IREE_ASSERT_OK(iree_async_proactor_pool_create(
         1, nullptr, iree_async_proactor_pool_options_default(),
@@ -488,10 +493,7 @@ class HttpRouterTest : public ::testing::TestWithParam<int> {
     listener_options.address = IREE_SV("127.0.0.1:0");
     IREE_ASSERT_OK(loom_serve_http_listener_allocate(
         server_, &listener_options, iree_allocator_system(), &listener_));
-    IREE_ASSERT_OK(iree_tokenizer_from_huggingface_json(
-        IREE_SV(R"({"model":{"type":"BPE","vocab":{"a":0,"b":1},
-                              "merges":[]},"decoder":{"type":"ByteFallback"}})"),
-        iree_allocator_system(), &tokenizer_a_));
+    IREE_ASSERT_OK(CreatePrimaryTokenizer(&tokenizer_a_));
     iree_tokenizer_builder_t builder;
     iree_tokenizer_builder_initialize(iree_allocator_system(), &builder);
     iree_status_t tokenizer_status = iree_tokenizer_parse_huggingface_json(
@@ -533,7 +535,7 @@ class HttpRouterTest : public ::testing::TestWithParam<int> {
     IREE_EXPECT_STATUS_IS(expected_code_, status_);
     for (auto* service : {&a_, &b_, &held_, &other_, &escaped_}) {
       for (auto& [connection, request] : service->pending) {
-        loom_serve_http_connection_abort(connection);
+        loom_serve_http_claim_abort(connection);
       }
     }
     IREE_EXPECT_OK(loom_serve_http_listener_free(listener_));

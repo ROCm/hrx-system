@@ -167,9 +167,9 @@ typedef enum iree_hal_streaming_graph_staging_direction_e {
 typedef struct iree_hal_streaming_graph_memcpy_node_attrs_t {
   // Resolved endpoints and geometry in this node's fixed payload.
   hrx_command_copy_strided_t command;
-  // Borrowed host preparation node in this graph, or NULL for direct copies.
+  // Borrowed preparation node, possibly disabled after changing copy endpoints.
   iree_hal_streaming_graph_node_t* pre_callback;
-  // Borrowed host completion node in this graph, or NULL for direct copies.
+  // Borrowed completion node, possibly disabled after changing copy endpoints.
   iree_hal_streaming_graph_node_t* post_callback;
   // Staging requirements recorded by templates and materialized by executable
   // snapshots. The staged HAL endpoint is null in a template.

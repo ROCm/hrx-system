@@ -90,8 +90,7 @@ class HttpHarness {
   // needing peer identity claim one request before sending the next. Only a
   // manually driven fixture calls this: it temporarily owns the server
   // observer, and no router or other request consumer is running concurrently.
-  iree_status_t TakeRequest(int client,
-                            loom_serve_http_connection_t** out_connection,
+  iree_status_t TakeRequest(int client, loom_serve_http_claim_t** out_claim,
                             const loom_serve_http_request_t** out_request);
 
  private:

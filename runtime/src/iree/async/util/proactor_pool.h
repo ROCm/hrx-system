@@ -135,6 +135,15 @@ iree_status_t iree_async_proactor_pool_create(
     iree_async_proactor_pool_options_t options, iree_allocator_t allocator,
     iree_async_proactor_pool_t** out_pool);
 
+// Creates a pool with one slot for each online NUMA node eligible under
+// options.proactor_options.worker_processor_set. A NULL processor set admits
+// every online node. A non-NULL set is copied into the pool and both filters
+// the slot topology and bounds all lazily created workers. Returns UNAVAILABLE
+// if the processor set intersects no online node.
+iree_status_t iree_async_proactor_pool_create_for_online_nodes(
+    iree_async_proactor_pool_options_t options, iree_allocator_t allocator,
+    iree_async_proactor_pool_t** out_pool);
+
 // Retains a reference to the pool.
 void iree_async_proactor_pool_retain(iree_async_proactor_pool_t* pool);
 

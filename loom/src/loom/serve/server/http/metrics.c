@@ -434,9 +434,6 @@ iree_status_t loom_serve_http_metrics_format(loom_serve_registry_t* registry,
   iree_string_builder_reset(output);
   iree_status_t status = iree_string_builder_append_cstring(
       output,
-      "HTTP/1.1 200 OK\r\n"
-      "Content-Type: text/plain; version=0.0.4; charset=utf-8\r\n"
-      "Connection: close\r\n\r\n"
       "# HELP loom_serve_model_queued_requests Requests outside the active "
       "invocation or cohort.\n"
       "# TYPE loom_serve_model_queued_requests gauge\n");
