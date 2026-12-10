@@ -68,6 +68,9 @@ struct loom_serve_text_service_t {
   iree_string_view_t name;
   // Borrowed ring membership; count below two leaves every sharded path inert.
   loom_serve_text_shard_t shard;
+  // Epochs this shard has submitted; every shard of a ring submits the same
+  // sequence, so the count names the same packet on every card.
+  uint64_t ring_submissions;
   // Number of allocated device/session rows.
   iree_host_size_t row_count;
   // Resident owner ceiling, independent of active epoch size; zero is

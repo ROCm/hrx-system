@@ -36,14 +36,29 @@ void loom_serve_text_pending_observe(loom_serve_text_service_t* service) {
   iree_slim_mutex_unlock(&service->heartbeat.mutex);
 }
 
+static void loom_serve_text_pending_release_claim(
+    void* self, const loom_serve_text_pending_request_t* pending) {
+  loom_serve_text_service_t* service = self;
+  if (loom_serve_text_shard_is_ringed(&service->shard) &&
+      pending->ring_sequence) {
+    service->shard.vtable->release_row(service->shard.self,
+                                       pending->ring_sequence,
+                                       service->shard.index);
+  }
+}
+
 static void loom_serve_text_pending_remove(loom_serve_text_service_t* service,
                                            iree_host_size_t index) {
+  loom_serve_text_pending_release_claim(service,
+                                        service->pending.values[index]);
   loom_serve_text_pending_queue_remove(&service->pending, index);
   loom_serve_text_pending_observe(service);
 }
 
 void loom_serve_text_pending_cancel(loom_serve_text_service_t* service,
                                     iree_host_size_t index) {
+  loom_serve_text_pending_release_claim(service,
+                                        service->pending.values[index]);
   loom_serve_text_pending_queue_cancel(&service->pending, index,
                                        service->projector);
   loom_serve_text_pending_observe(service);
@@ -58,7 +73,8 @@ void loom_serve_text_pending_cancel_failed(loom_serve_text_service_t* service,
   if (loom_serve_text_pending_queue_cancel_failed(
           &service->pending,
           candidate_borrowed ? service->pending.prepared.request : NULL,
-          service->cpu_work == TEXT_CPU_WORK_PREPARE, service->projector)) {
+          service->cpu_work == TEXT_CPU_WORK_PREPARE, service->projector,
+          loom_serve_text_pending_release_claim, service)) {
     *out_progress = true;
     loom_serve_text_pending_observe(service);
   }
