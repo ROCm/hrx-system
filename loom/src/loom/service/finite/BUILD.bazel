@@ -65,12 +65,32 @@ loom_cc_library(
 )
 
 loom_cc_library(
+    name = "statistics",
+    srcs = ["statistics.c"],
+    hdrs = ["statistics.h"],
+    visibility = ["//visibility:public"],
+    deps = ["//runtime/src/iree/base"],
+)
+
+loom_cc_test(
+    name = "statistics_test",
+    srcs = ["statistics_test.cc"],
+    deps = [
+        ":statistics",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/testing:gtest",
+        "//runtime/src/iree/testing:gtest_main",
+    ],
+)
+
+loom_cc_library(
     name = "consumer",
     hdrs = ["consumer.h"],
     visibility = ["//visibility:public"],
     deps = [
         "//loom/src/loom/service/finite:protocol",
         "//loom/src/loom/service/finite:result",
+        "//loom/src/loom/service/finite:statistics",
         "//runtime/src/iree/base",
     ],
 )
@@ -85,6 +105,7 @@ loom_cc_library(
         "//loom/src/loom/service/finite:consumer",
         "//loom/src/loom/service/finite:protocol",
         "//loom/src/loom/service/finite:result",
+        "//loom/src/loom/service/finite:statistics",
         "//runtime/src/iree/base",
     ],
 )
@@ -143,6 +164,7 @@ loom_cc_library(
         "//loom/src/loom/service/finite:generator",
         "//loom/src/loom/service/finite:protocol",
         "//loom/src/loom/service/finite:result",
+        "//loom/src/loom/service/finite:statistics",
         "//loom/src/loom/service/telemetry:latency",
         "//loom/src/loom/service/telemetry:record",
         "//loom/src/loom/service/telemetry:tracing",

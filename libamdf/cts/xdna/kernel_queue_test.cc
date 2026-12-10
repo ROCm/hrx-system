@@ -5,6 +5,7 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <cstring>
 #include <iostream>
@@ -15,6 +16,8 @@
 #include "amdf/amdf.h"
 #include "amdf/xdna.h"
 #include "gtest/gtest.h"
+#include "libamdf/cts/xdna/util/controller_program.h"
+#include "util/mapped_memory.h"
 #include "util/native_event.h"
 #include "util/wait.h"
 #include "xdna_device_fixture.h"
@@ -47,6 +50,13 @@ void WriteU32(std::vector<uint8_t>& bytes, size_t offset, uint32_t value) {
     bytes[offset + i] = static_cast<uint8_t>(value >> (i * 8));
   }
 }
+
+// A and B each write two cache lines. Their destinations overlap by one
+// line. The adjacent lines identify both writers and the overlap identifies
+// the last one. Guard lines precede and follow the entire destination.
+constexpr uint32_t kLineWords = kControllerWriteWords / 2;
+constexpr uint32_t kOutputWords = 5 * kLineWords;
+constexpr uint32_t kGuard = 0xdeadf00du;
 
 // AIE-RT transaction 0.1 register operations carry a 64-bit array offset and
 // their own byte length. Polling verifies values through the actual firmware
@@ -84,6 +94,13 @@ class XdnaKernelQueueTest : public XdnaContextFixture {
         return;
       }
     }
+    if (results_borrowed_) {
+      ADD_FAILURE() << "firmware result destination still borrowed";
+      return;
+    }
+    if (!output_.Release(api_)) {
+      return;
+    }
     if (mapping_) {
       EXPECT_EQ(api_->host_mapping_destroy(mapping_), AMDF_STATUS_OK);
     }
@@ -107,6 +124,24 @@ class XdnaKernelQueueTest : public XdnaContextFixture {
     return status;
   }
 
+  bool UsesController() const {
+    return device_info_.instruction.format.format ==
+               AMDF_XDNA_BINARY_FORMAT_CONTROLLER &&
+           device_info_.instruction.format.version ==
+               AMDF_XDNA_CONTROLLER_FORMAT_VERSION_1;
+  }
+
+  std::vector<uint8_t> MakeNoOp() const {
+    if (UsesController()) {
+      return MakeNoOpController();
+    }
+    EXPECT_EQ(device_info_.instruction.format.format,
+              AMDF_XDNA_BINARY_FORMAT_TRANSACTION);
+    EXPECT_EQ(device_info_.instruction.format.version,
+              AMDF_XDNA_TRANSACTION_FORMAT_VERSION_0_1);
+    return MakeNoOpTransaction();
+  }
+
   void AllocateInstructions(amdf_xdna_context_t* context,
                             uint64_t second_range_byte_length,
                             amdf_memory_t** out_memory) {
@@ -128,14 +163,9 @@ class XdnaKernelQueueTest : public XdnaContextFixture {
     EXPECT_EQ(scope_info.kind, AMDF_MEMORY_SCOPE_KIND_PRIVATE);
     EXPECT_EQ(scope_info.memory_profile_count, 1u);
 
-    amdf_xdna_device_info_t device_info = {
-        .type = AMDF_STRUCTURE_TYPE_XDNA_DEVICE_INFO,
-        .structure_size = sizeof(device_info),
-    };
-    ASSERT_EQ(xdna_api_->device_query_info(device_, &device_info),
-              AMDF_STATUS_OK);
-    instruction_stride_ = device_info.instruction.address_alignment;
-    memory_access_.requirements.access |= AMDF_MEMORY_ACCESS_EXECUTE;
+    instruction_stride_ = device_info_.instruction.address_alignment;
+    auto instruction_access = memory_access_;
+    instruction_access.requirements.access |= AMDF_MEMORY_ACCESS_EXECUTE;
     amdf_memory_profile_t profile = {
         .type = AMDF_STRUCTURE_TYPE_MEMORY_PROFILE,
         .structure_size = sizeof(profile),
@@ -145,7 +175,7 @@ class XdnaKernelQueueTest : public XdnaContextFixture {
         .structure_size = sizeof(capabilities),
     };
     ASSERT_EQ(api_->memory_scope_query_device_profile(
-                  scope, 0, 1, &memory_access_, &profile, &capabilities),
+                  scope, 0, 1, &instruction_access, &profile, &capabilities),
               AMDF_STATUS_OK);
     EXPECT_EQ(profile.memory_class, AMDF_MEMORY_CLASS_PRIVATE);
     EXPECT_NE(capabilities.address_kinds &
@@ -163,7 +193,7 @@ class XdnaKernelQueueTest : public XdnaContextFixture {
                         granularity) *
                        granularity,
         .minimum_alignment = profile.allocation.minimum_alignment,
-        .accesses = &memory_access_,
+        .accesses = &instruction_access,
     };
     const auto& geometry = profile.allocation;
     const uint64_t native_granularity = geometry.native_byte_length_granularity;
@@ -266,32 +296,64 @@ class XdnaKernelQueueTest : public XdnaContextFixture {
     ASSERT_EQ(status, AMDF_STATUS_OK);
   }
 
-  void RunPipelinedTransactions(uint32_t capacity,
-                                uint32_t commands_per_submission = 1) {
-    amdf_xdna_endpoint_info_t identity = {
-        .type = AMDF_STRUCTURE_TYPE_XDNA_ENDPOINT_INFO,
-        .structure_size = sizeof(identity),
-    };
-    ASSERT_EQ(xdna_api_->endpoint_query_info(endpoint_, &identity),
-              AMDF_STATUS_OK);
-    if (identity.architecture != AMDF_XDNA_ARCHITECTURE_AIE2P) {
-      GTEST_SKIP() << "register transaction encoder requires AIE2P";
+  void CreateOutput(amdf_memory_scope_t* scope, uint32_t profile,
+                    uint64_t byte_length) {
+    auto access = memory_access_;
+    if (scope != system_scope_) {
+      // A private instruction scope always grants execute, including when
+      // the caller dedicates a whole allocation to firmware results.
+      access.requirements.access |= AMDF_MEMORY_ACCESS_EXECUTE;
     }
-    auto first = MakeNoOpTransaction();
-    auto second = MakeNoOpTransaction();
-    // Each independent command establishes and checks its own SRAM contents.
-    // No state is assumed to survive scheduling between native submissions.
-    for (uint32_t word = 0; word < 16; ++word) {
-      const uint32_t address = (1u << 20) + 0x1000 + word * 4;
-      const uint32_t value = 0x13579bdfu + word * 0x10203u;
-      AppendRegisterOperation(first, RegisterOperation::kWrite, address, value,
-                              UINT32_MAX);
-      AppendRegisterOperation(first, RegisterOperation::kPoll, address, value,
-                              UINT32_MAX);
-      AppendRegisterOperation(second, RegisterOperation::kWrite, address,
-                              ~value, UINT32_MAX);
-      AppendRegisterOperation(second, RegisterOperation::kPoll, address, ~value,
-                              UINT32_MAX);
+    amdf_memory_create_info_t create = {
+        .type = AMDF_STRUCTURE_TYPE_MEMORY_CREATE_INFO,
+        .structure_size = sizeof(create),
+        .memory_profile_ordinal = profile,
+        .access_count = 1,
+        .required_flags = AMDF_MEMORY_FLAG_HOST_VISIBLE,
+        .byte_length = byte_length,
+        .accesses = &access,
+    };
+    ASSERT_NO_FATAL_FAILURE(output_.Create(api_, scope, create));
+  }
+
+  void CreateDmaOutput(uint32_t word_count, uint64_t* out_address) {
+    const uint32_t profile = FindMemoryProfileOrdinal(
+        AMDF_MEMORY_PROFILE_ROLE_CREATE | AMDF_MEMORY_PROFILE_ROLE_HOST_MAP,
+        AMDF_MEMORY_FLAG_HOST_VISIBLE);
+    ASSERT_NO_FATAL_FAILURE(
+        CreateOutput(system_scope_, profile, word_count * sizeof(uint32_t)));
+    ASSERT_EQ(api_->memory_query_address(
+                  output_.memory, 0, AMDF_MEMORY_ADDRESS_XDNA_DMA, out_address),
+              AMDF_STATUS_OK);
+  }
+
+  void RunPipelinedCommands(uint32_t capacity,
+                            uint32_t commands_per_submission = 1) {
+    std::vector<uint8_t> first;
+    std::vector<uint8_t> second;
+    if (UsesController()) {
+      uint64_t destination = 0;
+      ASSERT_NO_FATAL_FAILURE(CreateDmaOutput(kOutputWords, &destination));
+      constexpr uint64_t kLineBytes = kLineWords * sizeof(uint32_t);
+      first = MakeControllerWrite(destination + kLineBytes, 0);
+      second = MakeControllerWrite(destination + 2 * kLineBytes, 1);
+    } else {
+      first = MakeNoOp();
+      second = first;
+      // Each independent command establishes and checks its own SRAM contents.
+      // No state is assumed to survive scheduling between native submissions.
+      for (uint32_t word = 0; word < 16; ++word) {
+        const uint32_t address = (1u << 20) + 0x1000 + word * 4;
+        const uint32_t value = 0x13579bdfu + word * 0x10203u;
+        AppendRegisterOperation(first, RegisterOperation::kWrite, address,
+                                value, UINT32_MAX);
+        AppendRegisterOperation(first, RegisterOperation::kPoll, address, value,
+                                UINT32_MAX);
+        AppendRegisterOperation(second, RegisterOperation::kWrite, address,
+                                ~value, UINT32_MAX);
+        AppendRegisterOperation(second, RegisterOperation::kPoll, address,
+                                ~value, UINT32_MAX);
+      }
     }
     ASSERT_NO_FATAL_FAILURE(CreateInstructions(first, second));
     ASSERT_NO_FATAL_FAILURE(
@@ -326,13 +388,43 @@ class XdnaKernelQueueTest : public XdnaContextFixture {
         .commands = commands.data(),
     };
     uint64_t previous = 0;
+    auto* output_words = static_cast<uint32_t*>(output_.host.pointer);
     for (uint32_t round = 0; round < 3; ++round) {
+      std::array<uint32_t, kOutputWords> expected;
+      if (UsesController()) {
+        expected.fill(kGuard);
+        if (round == 0 &&
+            (submission_count > 1 || commands_per_submission > 1)) {
+          // Leave the payload untouched before its first device writer.
+          for (uint32_t offset : {0u, kOutputWords - kLineWords}) {
+            std::fill_n(output_words + offset, kLineWords, kGuard);
+            ASSERT_EQ(
+                api_->host_mapping_cache_control(
+                    output_.mapping, AMDF_HOST_CACHE_OPERATION_FLUSH,
+                    offset * sizeof(uint32_t), kLineWords * sizeof(uint32_t)),
+                AMDF_STATUS_OK);
+          }
+        } else {
+          std::copy(expected.begin(), expected.end(), output_words);
+          ASSERT_EQ(api_->host_mapping_cache_control(
+                        output_.mapping, AMDF_HOST_CACHE_OPERATION_FLUSH, 0,
+                        sizeof(expected)),
+                    AMDF_STATUS_OK);
+        }
+      }
       amdf_status_t status = AMDF_STATUS_OK;
       uint64_t last = 0;
       for (uint32_t i = 0; i < submission_count && amdf_status_is_ok(status);
            ++i) {
         for (uint32_t j = 0; j < commands_per_submission; ++j) {
-          commands[j].byte_offset = ((i + j + round) % 2) * instruction_stride_;
+          const uint32_t variant = (i + j + round) % 2;
+          commands[j].byte_offset = variant * instruction_stride_;
+          if (UsesController()) {
+            for (uint32_t word = 0; word < 2 * kLineWords; ++word) {
+              expected[(1 + variant) * kLineWords + word] =
+                  ControllerPayloadWord(variant, word);
+            }
+          }
         }
         uint64_t point = 0;
         status = xdna_api_->kernel_queue_submit(queue_, &submit, &point);
@@ -343,12 +435,21 @@ class XdnaKernelQueueTest : public XdnaContextFixture {
       }
       // A rejected suffix does not cancel its accepted prefix.
       if (last != 0) {
-        ASSERT_EQ(
-            api_->kernel_queue_wait(queue_, last, amdf::cts::kWaitTimeoutNs,
-                                    amdf::cts::kWaitPollIntervalNs),
-            AMDF_STATUS_OK);
+        ASSERT_EQ(api_->kernel_queue_wait(
+                      queue_, last, amdf::cts::kWaitTimeoutNs,
+                      round == 0 ? 0 : amdf::cts::kWaitPollIntervalNs),
+                  AMDF_STATUS_OK);
       }
       ASSERT_EQ(status, AMDF_STATUS_OK);
+      if (UsesController()) {
+        ASSERT_EQ(api_->host_mapping_cache_control(
+                      output_.mapping, AMDF_HOST_CACHE_OPERATION_INVALIDATE, 0,
+                      sizeof(expected)),
+                  AMDF_STATUS_OK);
+        for (uint32_t word = 0; word < kOutputWords; ++word) {
+          ASSERT_EQ(output_words[word], expected[word]) << "word " << word;
+        }
+      }
     }
     ASSERT_EQ(api_->host_mapping_cache_control(
                   mapping_, AMDF_HOST_CACHE_OPERATION_INVALIDATE, 0,
@@ -360,6 +461,10 @@ class XdnaKernelQueueTest : public XdnaContextFixture {
               0);
   }
 
+  // True until a result association is rejected or explicitly detached.
+  bool results_borrowed_ = false;
+  // System DMA destination or private firmware-result destination.
+  CtsMappedMemory output_;
   // Caller-owned instruction backing, released before the context.
   amdf_memory_t* memory_ = nullptr;
   // Explicit mapping used to publish instructions and verify immutability.
@@ -455,8 +560,8 @@ class XdnaKernelQueueNotificationTest : public XdnaKernelQueueTest {
 
 TEST_F(XdnaKernelQueueNotificationTest,
        ChecksCompletedBatchesAndReusesPacketStorage) {
-  const auto transaction = MakeNoOpTransaction();
-  ASSERT_NO_FATAL_FAILURE(CreateInstructions(transaction, transaction));
+  const auto program = MakeNoOp();
+  ASSERT_NO_FATAL_FAILURE(CreateInstructions(program, program));
   ASSERT_NO_FATAL_FAILURE(CreateQueue(3));
   ASSERT_NO_FATAL_FAILURE(CreateEvent());
   if (IsSkipped()) {
@@ -464,7 +569,7 @@ TEST_F(XdnaKernelQueueNotificationTest,
   }
   amdf_xdna_kernel_command_t command = {
       .memory = memory_,
-      .byte_length = transaction.size(),
+      .byte_length = program.size(),
   };
   amdf_xdna_kernel_queue_submission_info_t submit = {
       .type = AMDF_STRUCTURE_TYPE_XDNA_KERNEL_QUEUE_SUBMISSION_INFO,
@@ -488,18 +593,18 @@ TEST_F(XdnaKernelQueueNotificationTest,
   }
   ASSERT_EQ(api_->host_mapping_cache_control(
                 mapping_, AMDF_HOST_CACHE_OPERATION_INVALIDATE, 0,
-                instruction_stride_ + transaction.size()),
+                instruction_stride_ + program.size()),
             AMDF_STATUS_OK);
-  EXPECT_EQ(std::memcmp(pointer_, transaction.data(), transaction.size()), 0);
-  EXPECT_EQ(std::memcmp(pointer_ + instruction_stride_, transaction.data(),
-                        transaction.size()),
+  EXPECT_EQ(std::memcmp(pointer_, program.data(), program.size()), 0);
+  EXPECT_EQ(std::memcmp(pointer_ + instruction_stride_, program.data(),
+                        program.size()),
             0);
 }
 
 TEST_F(XdnaKernelQueueNotificationTest,
        OneShotRequestsRemainFreshAfterCompletionAndSlotReuse) {
-  const auto transaction = MakeNoOpTransaction();
-  ASSERT_NO_FATAL_FAILURE(CreateInstructions(transaction, transaction));
+  const auto program = MakeNoOp();
+  ASSERT_NO_FATAL_FAILURE(CreateInstructions(program, program));
   ASSERT_NO_FATAL_FAILURE(CreateQueue(1));
   ASSERT_NO_FATAL_FAILURE(CreateEvent());
   if (IsSkipped()) {
@@ -507,7 +612,7 @@ TEST_F(XdnaKernelQueueNotificationTest,
   }
   amdf_xdna_kernel_command_t command = {
       .memory = memory_,
-      .byte_length = transaction.size(),
+      .byte_length = program.size(),
   };
   amdf_xdna_kernel_queue_submission_info_t submit = {
       .type = AMDF_STRUCTURE_TYPE_XDNA_KERNEL_QUEUE_SUBMISSION_INFO,
@@ -564,12 +669,12 @@ TEST_F(XdnaKernelQueueTest, SubmitsImmutableRangesAndReacquiresQueue) {
   for (const auto requirements : placement.host_publication) {
     EXPECT_EQ(requirements, AMDF_QUEUE_HOST_PUBLICATION_FLAG_UNKNOWN);
   }
-  const auto transaction = MakeNoOpTransaction();
-  ASSERT_NO_FATAL_FAILURE(CreateInstructions(transaction, transaction));
+  const auto program = MakeNoOp();
+  ASSERT_NO_FATAL_FAILURE(CreateInstructions(program, program));
   ASSERT_NO_FATAL_FAILURE(CreateQueue());
   amdf_xdna_kernel_command_t command = {
       .memory = memory_,
-      .byte_length = MakeNoOpTransaction().size(),
+      .byte_length = program.size(),
   };
   amdf_xdna_kernel_queue_submission_info_t submit = {
       .type = AMDF_STRUCTURE_TYPE_XDNA_KERNEL_QUEUE_SUBMISSION_INFO,
@@ -586,7 +691,7 @@ TEST_F(XdnaKernelQueueTest, SubmitsImmutableRangesAndReacquiresQueue) {
               AMDF_STATUS_OK);
     EXPECT_GT(submission, previous_submission);
     // Observation does not release command ownership, even if the device has
-    // already completed this short transaction. This batch has no capacity
+    // already completed this short program. This batch has no capacity
     // pressure; checked retirement occurs in the explicit wait below.
     amdf_kernel_queue_status_t status = {
         .type = AMDF_STRUCTURE_TYPE_KERNEL_QUEUE_STATUS,
@@ -604,14 +709,13 @@ TEST_F(XdnaKernelQueueTest, SubmitsImmutableRangesAndReacquiresQueue) {
     EXPECT_EQ(status.terminal_status, AMDF_STATUS_OK);
     previous_submission = submission;
   }
-  const auto expected = MakeNoOpTransaction();
   ASSERT_EQ(api_->host_mapping_cache_control(
                 mapping_, AMDF_HOST_CACHE_OPERATION_INVALIDATE, 0,
-                instruction_stride_ + expected.size()),
+                instruction_stride_ + program.size()),
             AMDF_STATUS_OK);
-  EXPECT_EQ(std::memcmp(pointer_, expected.data(), expected.size()), 0);
-  EXPECT_EQ(std::memcmp(pointer_ + instruction_stride_, expected.data(),
-                        expected.size()),
+  EXPECT_EQ(std::memcmp(pointer_, program.data(), program.size()), 0);
+  EXPECT_EQ(std::memcmp(pointer_ + instruction_stride_, program.data(),
+                        program.size()),
             0);
 
   ASSERT_EQ(DestroyQueue(), AMDF_STATUS_OK);
@@ -627,21 +731,111 @@ TEST_F(XdnaKernelQueueTest, SubmitsImmutableRangesAndReacquiresQueue) {
 }
 
 TEST_F(XdnaKernelQueueTest, PipelinesCommandsAtConfiguredCapacity) {
-  RunPipelinedTransactions(8);
+  RunPipelinedCommands(8);
 }
 
 TEST_F(XdnaKernelQueueTest, PipelinesCommandsAtDefaultCapacity) {
-  RunPipelinedTransactions(0);
+  RunPipelinedCommands(0);
+}
+
+TEST_F(XdnaKernelQueueTest, CollectsControllerSamplesAcrossSubmissions) {
+  if (!UsesController()) {
+    GTEST_SKIP() << "requires controller pages";
+  }
+  const auto first = MakeControllerSample(101, 0x12345678);
+  const auto second = MakeControllerSample(202, 0x87654321);
+  ASSERT_NO_FATAL_FAILURE(CreateInstructions(first, second));
+  ASSERT_NO_FATAL_FAILURE(CreateQueue(2));
+  amdf_xdna_result_buffer_info_t info = {
+      .type = AMDF_STRUCTURE_TYPE_XDNA_RESULT_BUFFER_INFO,
+      .structure_size = sizeof(info),
+  };
+  ASSERT_EQ(xdna_api_->context_query_result_buffer_info(context_, &info),
+            AMDF_STATUS_OK);
+  const auto size = info.minimum_byte_length;
+  constexpr uint32_t expected[] = {101, 0x12345678, 202, 0x87654321,
+                                   202, 0x87654321, 101, 0x12345678};
+  ASSERT_GT(size, sizeof(expected));
+  EXPECT_EQ(info.timer_clock.counter_bit_count, 0u);
+  ASSERT_NO_FATAL_FAILURE(
+      CreateOutput(info.memory_scope, info.memory_profile_ordinal, size));
+  const amdf_xdna_result_buffer_binding_t binding = {
+      .memory = output_.memory,
+      .byte_length = size,
+  };
+  amdf_xdna_kernel_command_t command = {
+      .memory = memory_,
+      .byte_length = first.size(),
+  };
+  const amdf_xdna_kernel_queue_submission_info_t submit = {
+      .type = AMDF_STRUCTURE_TYPE_XDNA_KERNEL_QUEUE_SUBMISSION_INFO,
+      .structure_size = sizeof(submit),
+      .command_count = 1,
+      .commands = &command,
+  };
+  auto* output_words = static_cast<uint32_t*>(output_.host.pointer);
+  std::fill_n(output_words, size / sizeof(uint32_t), kGuard);
+  ASSERT_EQ(api_->host_mapping_cache_control(
+                output_.mapping, AMDF_HOST_CACHE_OPERATION_FLUSH, 0, size),
+            AMDF_STATUS_OK);
+  const auto attached =
+      xdna_api_->context_attach_result_buffer(context_, &binding);
+  if (attached == amdf_make_api_status(AMDF_STATUS_CODE_UNSUPPORTED)) {
+    GTEST_SKIP() << "driver does not accept firmware result destinations";
+  }
+  results_borrowed_ = true;
+  ASSERT_EQ(attached, AMDF_STATUS_OK);
+  for (uint32_t round = 0; round < 2; ++round) {
+    if (round != 0) {
+      // The controller keeps its append position across public queues.
+      ASSERT_EQ(DestroyQueue(), AMDF_STATUS_OK);
+      ASSERT_NO_FATAL_FAILURE(CreateQueue(2));
+    }
+    uint64_t point = 0;
+    for (uint32_t i = 0; i < 2; ++i) {
+      command.byte_offset = (i ^ round) * instruction_stride_;
+      ASSERT_EQ(xdna_api_->kernel_queue_submit(queue_, &submit, &point),
+                AMDF_STATUS_OK);
+    }
+    ASSERT_EQ(
+        api_->kernel_queue_wait(queue_, point, amdf::cts::kWaitTimeoutNs, 0),
+        AMDF_STATUS_OK);
+    ASSERT_EQ(xdna_api_->context_collect_result_buffer(context_, &binding),
+              AMDF_STATUS_OK);
+    ASSERT_EQ(
+        api_->host_mapping_cache_control(
+            output_.mapping, AMDF_HOST_CACHE_OPERATION_INVALIDATE, 0, size),
+        AMDF_STATUS_OK);
+    const size_t written = (round + 1) * 4;
+    for (size_t i = 0; i < written; ++i) {
+      EXPECT_EQ(output_words[i], expected[i]) << "word " << i;
+    }
+    for (size_t i = written; i < size / sizeof(uint32_t); ++i) {
+      if (output_words[i] != kGuard) {
+        ADD_FAILURE() << "unexpected result at word " << i;
+        break;
+      }
+    }
+  }
+  ASSERT_EQ(xdna_api_->context_detach_result_buffer(context_, &binding),
+            AMDF_STATUS_OK);
+  results_borrowed_ = false;
+  ASSERT_EQ(DestroyQueue(), AMDF_STATUS_OK);
+  const auto reattached =
+      xdna_api_->context_attach_result_buffer(context_, &binding);
+  const auto unsupported = amdf_make_api_status(AMDF_STATUS_CODE_UNSUPPORTED);
+  results_borrowed_ = reattached != unsupported;
+  EXPECT_EQ(reattached, unsupported);
 }
 
 TEST_F(XdnaKernelQueueTest,
        ReusesImmutableCommandArraysAfterCheckedRetirement) {
-  RunPipelinedTransactions(0, 0);
+  RunPipelinedCommands(0, 0);
 }
 
 TEST_F(XdnaKernelQueueTest, RefreshRetiresBatchesAndReusesPacketStorage) {
-  const auto transaction = MakeNoOpTransaction();
-  ASSERT_NO_FATAL_FAILURE(CreateInstructions(transaction, transaction));
+  const auto program = MakeNoOp();
+  ASSERT_NO_FATAL_FAILURE(CreateInstructions(program, program));
   ASSERT_NO_FATAL_FAILURE(CreateQueue(3));
   amdf_kernel_queue_status_t checked = {
       .type = AMDF_STRUCTURE_TYPE_KERNEL_QUEUE_STATUS,
@@ -652,7 +846,7 @@ TEST_F(XdnaKernelQueueTest, RefreshRetiresBatchesAndReusesPacketStorage) {
   EXPECT_EQ(checked.retired_submission, 0u);
   amdf_xdna_kernel_command_t command = {
       .memory = memory_,
-      .byte_length = transaction.size(),
+      .byte_length = program.size(),
   };
   amdf_xdna_kernel_queue_submission_info_t submit = {
       .type = AMDF_STRUCTURE_TYPE_XDNA_KERNEL_QUEUE_SUBMISSION_INFO,
@@ -689,17 +883,17 @@ TEST_F(XdnaKernelQueueTest, RefreshRetiresBatchesAndReusesPacketStorage) {
   }
   ASSERT_EQ(api_->host_mapping_cache_control(
                 mapping_, AMDF_HOST_CACHE_OPERATION_INVALIDATE, 0,
-                instruction_stride_ + transaction.size()),
+                instruction_stride_ + program.size()),
             AMDF_STATUS_OK);
-  EXPECT_EQ(std::memcmp(pointer_, transaction.data(), transaction.size()), 0);
-  EXPECT_EQ(std::memcmp(pointer_ + instruction_stride_, transaction.data(),
-                        transaction.size()),
+  EXPECT_EQ(std::memcmp(pointer_, program.data(), program.size()), 0);
+  EXPECT_EQ(std::memcmp(pointer_ + instruction_stride_, program.data(),
+                        program.size()),
             0);
 }
 
 TEST_F(XdnaKernelQueueTest, PrivateBackingIsQualifiedByExactContext) {
-  const auto transaction = MakeNoOpTransaction();
-  ASSERT_NO_FATAL_FAILURE(CreateInstructions(transaction, transaction));
+  const auto program = MakeNoOp();
+  ASSERT_NO_FATAL_FAILURE(CreateInstructions(program, program));
   ASSERT_NO_FATAL_FAILURE(CreateQueue());
   amdf_xdna_context_create_info_t create = {
       .type = AMDF_STRUCTURE_TYPE_XDNA_CONTEXT_CREATE_INFO,
@@ -710,12 +904,12 @@ TEST_F(XdnaKernelQueueTest, PrivateBackingIsQualifiedByExactContext) {
   };
   ASSERT_EQ(xdna_api_->context_create(device_, &create, &sibling_.context),
             AMDF_STATUS_OK);
-  ASSERT_NO_FATAL_FAILURE(AllocateInstructions(
-      sibling_.context, transaction.size(), &sibling_.memory));
+  ASSERT_NO_FATAL_FAILURE(
+      AllocateInstructions(sibling_.context, program.size(), &sibling_.memory));
   EXPECT_NE(memory_, sibling_.memory);
   amdf_xdna_kernel_command_t command = {
       .memory = sibling_.memory,
-      .byte_length = MakeNoOpTransaction().size(),
+      .byte_length = program.size(),
   };
   amdf_xdna_kernel_queue_submission_info_t submit = {
       .type = AMDF_STRUCTURE_TYPE_XDNA_KERNEL_QUEUE_SUBMISSION_INFO,
@@ -747,13 +941,10 @@ TEST_F(XdnaKernelQueueTest, PrivateBackingIsQualifiedByExactContext) {
 
 TEST_F(XdnaKernelQueueTest,
        PreservesApplicationStateWithinSubmissionsAcrossQueueLeases) {
-  amdf_xdna_endpoint_info_t identity = {
-      .type = AMDF_STRUCTURE_TYPE_XDNA_ENDPOINT_INFO,
-      .structure_size = sizeof(identity),
-  };
-  ASSERT_EQ(xdna_api_->endpoint_query_info(endpoint_, &identity),
-            AMDF_STATUS_OK);
-  ASSERT_EQ(identity.architecture, AMDF_XDNA_ARCHITECTURE_AIE2P);
+  if (device_info_.instruction.format.format !=
+      AMDF_XDNA_BINARY_FORMAT_TRANSACTION) {
+    GTEST_SKIP() << "requires a transaction interpreter";
+  }
   amdf_xdna_context_info_t context_info = {
       .type = AMDF_STRUCTURE_TYPE_XDNA_CONTEXT_INFO,
       .structure_size = sizeof(context_info),

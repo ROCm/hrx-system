@@ -43,22 +43,28 @@ class SocketTestBase : public CtsTestBase<BaseType> {
   // Shared by SocketTest, MultishotTest, ErrorPropagationTest, etc.
   // Returns the listener socket; writes the bound address to |out_address|.
   iree_async_socket_t* CreateListener(iree_async_address_t* out_address) {
-    return CreateListenerWithOptions(IREE_ASYNC_SOCKET_OPTION_REUSE_ADDR,
-                                     out_address);
+    return CreateListenerWithOptions(
+        IREE_ASYNC_SOCKET_TYPE_TCP, IREE_ASYNC_SOCKET_OPTION_NONE, out_address);
   }
 
   // Creates a TCP listener socket with custom options.
   // Options like IREE_ASYNC_SOCKET_OPTION_ZERO_COPY propagate to accepted
   // sockets.
   iree_async_socket_t* CreateListenerWithOptions(
-      iree_async_socket_options_t options, iree_async_address_t* out_address) {
+      iree_async_socket_type_t type, iree_async_socket_options_t options,
+      iree_async_address_t* out_address) {
     iree_async_socket_t* listener = nullptr;
     IREE_CHECK_OK(iree_async_socket_create(
-        this->proactor_, IREE_ASYNC_SOCKET_TYPE_TCP,
-        options | IREE_ASYNC_SOCKET_OPTION_REUSE_ADDR, &listener));
+        this->proactor_, type, options | IREE_ASYNC_SOCKET_OPTION_REUSE_ADDR,
+        &listener));
     iree_async_address_t bind_address;
-    IREE_CHECK_OK(
-        iree_async_address_from_ipv4(IREE_SV("127.0.0.1"), 0, &bind_address));
+    if (type == IREE_ASYNC_SOCKET_TYPE_TCP6) {
+      IREE_CHECK_OK(
+          iree_async_address_from_ipv6(IREE_SV("::1"), 0, &bind_address));
+    } else {
+      IREE_CHECK_OK(
+          iree_async_address_from_ipv4(IREE_SV("127.0.0.1"), 0, &bind_address));
+    }
     IREE_CHECK_OK(iree_async_socket_bind(listener, &bind_address));
     IREE_CHECK_OK(iree_async_socket_listen(listener, /*backlog=*/16));
     IREE_CHECK_OK(iree_async_socket_query_local_address(listener, out_address));
@@ -123,9 +129,20 @@ class SocketTestBase : public CtsTestBase<BaseType> {
       iree_async_socket_options_t listener_options,
       iree_async_socket_t** out_client, iree_async_socket_t** out_server,
       iree_async_socket_t** out_listener) {
+    EstablishConnectionWithOptions(IREE_ASYNC_SOCKET_TYPE_TCP, client_options,
+                                   listener_options, out_client, out_server,
+                                   out_listener);
+  }
+
+  // Selects IPv4 or IPv6 for both ends of the loopback connection.
+  void EstablishConnectionWithOptions(
+      iree_async_socket_type_t type, iree_async_socket_options_t client_options,
+      iree_async_socket_options_t listener_options,
+      iree_async_socket_t** out_client, iree_async_socket_t** out_server,
+      iree_async_socket_t** out_listener) {
     iree_async_address_t listen_address;
     *out_listener =
-        CreateListenerWithOptions(listener_options, &listen_address);
+        CreateListenerWithOptions(type, listener_options, &listen_address);
 
     iree_async_socket_accept_operation_t accept_op;
     CompletionTracker accept_tracker;
@@ -134,8 +151,7 @@ class SocketTestBase : public CtsTestBase<BaseType> {
     IREE_ASSERT_OK(
         iree_async_proactor_submit_one(this->proactor_, &accept_op.base));
 
-    IREE_ASSERT_OK(iree_async_socket_create(this->proactor_,
-                                            IREE_ASYNC_SOCKET_TYPE_TCP,
+    IREE_ASSERT_OK(iree_async_socket_create(this->proactor_, type,
                                             client_options, out_client));
 
     iree_async_socket_connect_operation_t connect_op;

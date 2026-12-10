@@ -83,7 +83,8 @@
           ],
           "config": {
             "fixture.card": true,
-            "fixture.bias_delta": 0
+            "fixture.bias_delta": 0,
+            "llm.verification_stops": 4
           },
           "parameters": {
             "model": {

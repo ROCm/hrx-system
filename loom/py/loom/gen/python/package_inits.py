@@ -82,6 +82,10 @@ PACKAGE_INITS = (
         "AMD XDNA AIE2P target descriptor inputs.",
     ),
     PackageInit(
+        "loom/py/loom/target/arch/amd/xdna/aie4/__init__.py",
+        "AMD XDNA AIE4 target descriptor inputs.",
+    ),
+    PackageInit(
         "loom/py/loom/target/emit/__init__.py",
         "Emission-target descriptor inputs.",
     ),

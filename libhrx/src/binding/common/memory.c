@@ -440,7 +440,7 @@ static void iree_hal_streaming_buffer_release_context(
 }
 
 // Wraps an HRX buffer in a stream buffer and caches exported pointer metadata.
-static iree_status_t iree_hal_streaming_buffer_wrap_hrx_buffer(
+static iree_status_t iree_hal_streaming_buffer_wrap_hrx_buffer_impl(
     iree_hal_streaming_context_t* context, hrx_buffer_t hrx_buf,
     iree_device_size_t logical_size, int memory_type,
     iree_hal_streaming_memory_kind_t memory_kind, void* imported_host_ptr,
@@ -565,7 +565,7 @@ static iree_status_t iree_hal_streaming_buffer_wrap(
               (hrx_memory_type_t)memory_type,
               (size_t)iree_hal_buffer_byte_length(buffer), NULL, &hrx_buf));
 
-  iree_status_t status = iree_hal_streaming_buffer_wrap_hrx_buffer(
+  iree_status_t status = iree_hal_streaming_buffer_wrap_hrx_buffer_impl(
       context, hrx_buf, hrx_buf->size, memory_type, memory_kind,
       imported_host_ptr, allocation_pool, context_ownership, out_wrapper);
   hrx_buffer_release(hrx_buf);
@@ -647,6 +647,21 @@ iree_status_t iree_hal_streaming_memory_wrap_buffer(
       out_buffer);
 }
 
+iree_status_t iree_hal_streaming_memory_wrap_hrx_buffer(
+    iree_hal_streaming_context_t* context, hrx_buffer_t buffer,
+    iree_hal_streaming_buffer_context_ownership_t context_ownership,
+    iree_hal_streaming_buffer_t** out_buffer) {
+  IREE_ASSERT_ARGUMENT(context);
+  IREE_ASSERT_ARGUMENT(buffer);
+  IREE_ASSERT_ARGUMENT(out_buffer);
+  *out_buffer = NULL;
+  return iree_hal_streaming_buffer_wrap_hrx_buffer_impl(
+      context, buffer, buffer->size, (int)buffer->mem_type,
+      IREE_HAL_STREAMING_MEMORY_KIND_DEVICE,
+      /*imported_host_ptr=*/NULL, /*allocation_pool=*/NULL, context_ownership,
+      out_buffer);
+}
+
 iree_status_t iree_hal_streaming_memory_wrap_virtual_reservation(
     iree_hal_streaming_context_t* context, hrx_buffer_t virtual_buffer,
     iree_device_size_t logical_size, iree_hal_streaming_buffer_t** out_buffer) {
@@ -654,7 +669,7 @@ iree_status_t iree_hal_streaming_memory_wrap_virtual_reservation(
   IREE_ASSERT_ARGUMENT(virtual_buffer);
   IREE_ASSERT_ARGUMENT(out_buffer);
   *out_buffer = NULL;
-  return iree_hal_streaming_buffer_wrap_hrx_buffer(
+  return iree_hal_streaming_buffer_wrap_hrx_buffer_impl(
       context, virtual_buffer, logical_size, HRX_MEMORY_TYPE_DEVICE_LOCAL,
       IREE_HAL_STREAMING_MEMORY_KIND_DEVICE,
       /*imported_host_ptr=*/NULL, /*allocation_pool=*/NULL,
@@ -1422,7 +1437,7 @@ iree_status_t iree_hal_streaming_memory_allocate_device_from_pool(
       z0, iree_hal_streaming_mem_pool_allocate_buffer(pool, size, &hrx_buffer));
 
   iree_hal_streaming_buffer_t* wrapper = NULL;
-  iree_status_t status = iree_hal_streaming_buffer_wrap_hrx_buffer(
+  iree_status_t status = iree_hal_streaming_buffer_wrap_hrx_buffer_impl(
       context, hrx_buffer, size, (int)hrx_buffer->mem_type,
       IREE_HAL_STREAMING_MEMORY_KIND_DEVICE,
       /*imported_host_ptr=*/NULL, pool,

@@ -412,6 +412,14 @@ iree_status_t iree_hal_streaming_memory_wrap_buffer(
     iree_hal_streaming_buffer_context_ownership_t context_ownership,
     iree_hal_streaming_buffer_t** out_buffer);
 
+// Wraps an existing HRX buffer and registers it in the context pointer map.
+// The wrapper retains |buffer| and applies |context_ownership| independently.
+// Synchronization: none (registers existing memory).
+iree_status_t iree_hal_streaming_memory_wrap_hrx_buffer(
+    iree_hal_streaming_context_t* context, hrx_buffer_t buffer,
+    iree_hal_streaming_buffer_context_ownership_t context_ownership,
+    iree_hal_streaming_buffer_t** out_buffer);
+
 // Synchronization: none (registers existing memory).
 iree_status_t iree_hal_streaming_memory_register_host(
     iree_hal_streaming_context_t* context, void* ptr, iree_host_size_t size,

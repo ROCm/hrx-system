@@ -144,6 +144,16 @@ void iree_async_proactor_iocp_dispatch_completion(
     iree_async_proactor_iocp_t* proactor, iree_async_operation_t* operation,
     iree_status_t status, iree_async_completion_flags_t flags,
     iree_host_size_t* completed_count) {
+  if (operation->type == IREE_ASYNC_OPERATION_TYPE_SOCKET_WAIT_SEND_CLOSED) {
+    iree_async_socket_wait_send_closed_operation_t* wait =
+        (iree_async_socket_wait_send_closed_operation_t*)operation;
+    if (!iree_async_primitive_is_none(wait->monitor)) {
+      // All packet and threadpool references have retired. Detach before
+      // common resource cleanup closes the event and releases the socket.
+      status = iree_status_join(
+          iree_async_iocp_send_closed_monitor_detach(wait->socket), status);
+    }
+  }
   // Set sticky failure on the socket when I/O completes with an error.
   if (!iree_status_is_ok(status)) {
     iree_async_socket_t* socket =

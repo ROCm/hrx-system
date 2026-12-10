@@ -22,8 +22,6 @@ typedef struct loom_aie2p_physical_register_t {
   uint16_t atomic_unit_start;
   // First named subregister row.
   uint16_t subregister_start;
-  // Direct hardware encoding used without an operand adapter.
-  uint16_t hardware_encoding;
   // Number of occupied atomic-unit rows.
   uint8_t atomic_unit_count;
   // Number of named subregister rows.
@@ -75,16 +73,6 @@ typedef struct loom_aie2p_register_class_t {
   // Allocation, scheduling, and pressure policy bits.
   uint8_t flags;
 } loom_aie2p_register_class_t;
-
-// One deduplicated operand-local register encoding map.
-typedef struct loom_aie2p_register_encoding_map_t {
-  // First sorted physical-register/value pair.
-  uint16_t entry_start;
-  // Number of physical-register/value pairs.
-  uint8_t entry_count;
-  // Reserved for future map properties.
-  uint8_t reserved;
-} loom_aie2p_register_encoding_map_t;
 
 // One named register adapter selecting a complete encoding map.
 typedef struct loom_aie2p_register_adapter_t {
@@ -180,7 +168,7 @@ typedef struct loom_aie2p_machine_form_t {
 
 #include "loom/target/arch/amd/xdna/aie2p/machine/machine_tables.inl"
 
-static_assert(sizeof(loom_aie2p_physical_register_t) == 12,
+static_assert(sizeof(loom_aie2p_physical_register_t) == 10,
               "AIE2P physical registers must remain compact");
 static_assert(sizeof(loom_aie2p_subregister_t) == 4,
               "AIE2P subregisters must remain compact");
@@ -205,9 +193,9 @@ static_assert(
             sizeof(kLoomAie2pValueTypeNameOffsets) +
             sizeof(kLoomAie2pRegisterClasses) +
             sizeof(kLoomAie2pRegisterClassCandidates) +
-            sizeof(kLoomAie2pRegisterEncodingMaps) +
-            sizeof(kLoomAie2pRegisterEncodingMapRegisterIds) +
-            sizeof(kLoomAie2pRegisterEncodingMapValues) +
+            sizeof(kLoomAie2pRegisterEncodingBases) +
+            sizeof(kLoomAie2pRegisterEncodingOwners) +
+            sizeof(kLoomAie2pRegisterEncodingValues) +
             sizeof(kLoomAie2pRegisterAdapters) + sizeof(kLoomAie2pImmediates) +
             sizeof(kLoomAie2pOperandLists) + sizeof(kLoomAie2pMachineOperands) +
             sizeof(kLoomAie2pRegisterLists) +
@@ -377,7 +365,7 @@ bool loom_aie2p_machine_query_physical_register(
       .name = loom_aie2p_machine_string(register_row->name_offset),
       .assembly_name =
           loom_aie2p_machine_string(register_row->assembly_name_offset),
-      .hardware_encoding = register_row->hardware_encoding,
+      .hardware_encoding = kLoomAie2pRegisterEncodingValues[register_id],
       .atomic_unit_count = register_row->atomic_unit_count,
       .subregister_count = register_row->subregister_count,
   };
@@ -480,65 +468,28 @@ bool loom_aie2p_machine_query_register_adapter(
   return true;
 }
 
-static bool loom_aie2p_machine_try_adapt_register(
-    const loom_aie2p_register_adapter_t* adapter,
-    loom_aie2p_physical_register_id_t register_id, uint8_t* out_value) {
-  const loom_aie2p_register_encoding_map_t* encoding_map =
-      &kLoomAie2pRegisterEncodingMaps[adapter->encoding_map_id];
-  iree_host_size_t low = encoding_map->entry_start;
-  iree_host_size_t high = low + encoding_map->entry_count;
-  while (low < high) {
-    const iree_host_size_t middle = low + (high - low) / 2;
-    const loom_aie2p_physical_register_id_t candidate =
-        kLoomAie2pRegisterEncodingMapRegisterIds[middle];
-    if (candidate < register_id) {
-      low = middle + 1;
-    } else if (candidate > register_id) {
-      high = middle;
-    } else {
-      *out_value = kLoomAie2pRegisterEncodingMapValues[middle];
-      return true;
-    }
-  }
-  return false;
-}
-
 bool loom_aie2p_machine_encode_register(
     loom_aie2p_register_adapter_id_t adapter_id,
     loom_aie2p_physical_register_id_t register_id, uint8_t* out_value) {
-  const loom_aie2p_physical_register_t* register_row =
-      loom_aie2p_machine_physical_register(register_id);
-  if (!register_row || !out_value) {
+  if (register_id >= IREE_ARRAYSIZE(kLoomAie2pPhysicalRegisters) ||
+      adapter_id >= IREE_ARRAYSIZE(kLoomAie2pRegisterAdapters) || !out_value) {
     return false;
   }
-  if (adapter_id == LOOM_AIE2P_REGISTER_ADAPTER_ID_DIRECT) {
-    *out_value = (uint8_t)register_row->hardware_encoding;
-    return true;
-  }
-  const loom_aie2p_register_adapter_t* adapter =
-      loom_aie2p_machine_register_adapter(adapter_id);
-  if (!adapter) {
+  // Adapter zero selects the dense direct encodings. Sparse adapters may
+  // share their base if their legal physical register sets are disjoint.
+  const uint8_t map_id = kLoomAie2pRegisterAdapters[adapter_id].encoding_map_id;
+  const uint32_t index = kLoomAie2pRegisterEncodingBases[map_id] + register_id;
+  if (index >= IREE_ARRAYSIZE(kLoomAie2pRegisterEncodingOwners) ||
+      kLoomAie2pRegisterEncodingOwners[index] != map_id) {
     return false;
   }
-  return loom_aie2p_machine_try_adapt_register(adapter, register_id, out_value);
+  *out_value = kLoomAie2pRegisterEncodingValues[index];
+  return true;
 }
 
-uint8_t loom_aie2p_machine_adapt_allocated_register(
-    loom_aie2p_register_adapter_id_t adapter_id,
-    loom_aie2p_physical_register_id_t register_id) {
-  const loom_aie2p_physical_register_t* register_row =
-      &kLoomAie2pPhysicalRegisters[register_id];
-  if (adapter_id == LOOM_AIE2P_REGISTER_ADAPTER_ID_DIRECT) {
-    return (uint8_t)register_row->hardware_encoding;
-  }
-  const loom_aie2p_register_adapter_t* adapter =
-      &kLoomAie2pRegisterAdapters[adapter_id];
-  uint8_t encoded_value = 0;
-  const bool found = loom_aie2p_machine_try_adapt_register(adapter, register_id,
-                                                           &encoded_value);
-  IREE_ASSERT(found &&
-              "allocated AIE2P register is absent from its generated adapter");
-  return encoded_value;
+uint8_t loom_aie2p_machine_encode_allocated_register(
+    uint16_t encoding_base, loom_aie2p_physical_register_id_t register_id) {
+  return kLoomAie2pRegisterEncodingValues[encoding_base + register_id];
 }
 
 bool loom_aie2p_machine_query_immediate(loom_aie2p_immediate_id_t immediate_id,
@@ -595,16 +546,9 @@ iree_status_t loom_aie2p_machine_encode_immediate(
                             "AIE2P immediate is outside its encoded domain");
   }
   *out_encoded_value =
-      loom_aie2p_machine_encode_verified_immediate(immediate_id, value);
+      ((uint64_t)value >> fixed_zero_bits) &
+      loom_aie2p_machine_low_bit_mask(immediate->encoded_width_bits);
   return iree_ok_status();
-}
-
-uint64_t loom_aie2p_machine_encode_verified_immediate(
-    loom_aie2p_immediate_id_t immediate_id, int64_t value) {
-  const loom_aie2p_immediate_t* immediate = &kLoomAie2pImmediates[immediate_id];
-  const int64_t scaled_value = value / immediate->step;
-  return (uint64_t)scaled_value &
-         loom_aie2p_machine_low_bit_mask(immediate->encoded_width_bits);
 }
 
 iree_status_t loom_aie2p_machine_decode_immediate(

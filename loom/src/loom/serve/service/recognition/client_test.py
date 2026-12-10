@@ -120,7 +120,20 @@ class TranscriptionClientTest(unittest.TestCase):
                 response.getheader("Content-Type"),
                 "text/plain; charset=utf-8" if text else "application/json",
             )
-            return result.decode() if text else json.loads(result)
+            metrics_header = response.getheader("Loom-Request-Metrics")
+            if expected == 200:
+                self.assertIsNotNone(metrics_header)
+                metrics = json.loads(metrics_header)
+                self.assertGreater(metrics["input_frames"], 0)
+                self.assertGreaterEqual(metrics["service_ms"], 0)
+            else:
+                self.assertIsNone(metrics_header)
+            if text:
+                return result.decode()
+            document = json.loads(result)
+            if expected == 200:
+                self.assertEqual(document["timings"], metrics)
+            return document
         finally:
             connection.close()
 
@@ -233,9 +246,9 @@ class TranscriptionClientTest(unittest.TestCase):
                             zip(lengths, requests)
                         ):
                             expected = chr(ord("A") + (length // 4) % 26)
+                            result = request.result()
                             self.assertEqual(
-                                request.result(),
-                                expected if index % 2 else {"text": expected},
+                                result if index % 2 else result["text"], expected
                             )
 
                     # A mixed cohort exercises independent codec and rate
@@ -278,7 +291,7 @@ class TranscriptionClientTest(unittest.TestCase):
                         ):
                             result = request.result()
                             if enabled:
-                                self.assertEqual(result, {"text": expected})
+                                self.assertEqual(result["text"], expected)
                             else:
                                 self.assertIn("error", result)
                     self.request(
@@ -306,8 +319,8 @@ class TranscriptionClientTest(unittest.TestCase):
                     )
                     # Rejections release both host and model capacity.
                     self.assertEqual(
-                        self.request(address, pcm(19), [("stream", "false")]),
-                        {"text": "E"},
+                        self.request(address, pcm(19), [("stream", "false")])["text"],
+                        "E",
                     )
                     for audio_type in (
                         "audio/pcm",
@@ -328,7 +341,7 @@ class TranscriptionClientTest(unittest.TestCase):
                     # Signed conversion includes both extrema and cancellation
                     # to exact zero; every prefix visible to source is nonnegative.
                     signed = struct.pack("<6h", 32767, 1, -32768, 16384, -16384, 8192)
-                    self.assertEqual(self.request(address, signed * 64), {"text": "Q"})
+                    self.assertEqual(self.request(address, signed * 64)["text"], "Q")
                 self.assertEqual(process.returncode, 0, log.read_text())
 
 

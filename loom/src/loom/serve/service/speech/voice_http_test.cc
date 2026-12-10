@@ -6,6 +6,7 @@
 
 #include "loom/serve/service/speech/voice_http.h"
 
+#include <cstring>
 #include <string>
 
 #include "iree/testing/gtest.h"
@@ -13,6 +14,21 @@
 #include "loom/serve/transport/http/multipart.h"
 
 namespace {
+
+iree_byte_sequence_t* MakeSequence(const std::string& value) {
+  iree_byte_span_t storage = iree_byte_span_empty();
+  if (!value.empty()) {
+    IREE_CHECK_OK(
+        iree_allocator_malloc(iree_allocator_system(), value.size(),
+                              reinterpret_cast<void**>(&storage.data)));
+    storage.data_length = value.size();
+    memcpy(storage.data, value.data(), value.size());
+  }
+  iree_byte_sequence_t* sequence = nullptr;
+  IREE_CHECK_OK(iree_byte_sequence_create_from_span_move(
+      &storage, iree_allocator_system(), &sequence));
+  return sequence;
+}
 
 std::string Field(const std::string& name, const std::string& value,
                   const std::string& headers = "") {
@@ -22,14 +38,18 @@ std::string Field(const std::string& name, const std::string& value,
 
 iree_status_t Upload(const std::string& body,
                      loom_serve_speech_voice_request_t* output) {
+  iree_byte_sequence_t* body_sequence = MakeSequence(body);
   loom_serve_http_multipart_t* multipart = nullptr;
-  IREE_RETURN_IF_ERROR(loom_serve_http_multipart_parse(
-      IREE_SV("multipart/form-data; boundary=x"),
-      iree_make_string_view(body.data(), body.size()), 4096, 8,
-      iree_allocator_system(), &multipart));
+  iree_status_t status = loom_serve_http_multipart_parse(
+      IREE_SV("multipart/form-data; boundary=x"), body_sequence, 4096, 8,
+      iree_allocator_system(), &multipart);
+  iree_byte_sequence_release(body_sequence);
+  if (!iree_status_is_ok(status)) {
+    return status;
+  }
   const loom_serve_http_request_t request = {.multipart = multipart};
-  const auto status = loom_serve_speech_voice_http_parse(
-      &request, IREE_SV("speech"), iree_allocator_system(), output);
+  status = loom_serve_speech_voice_http_parse(&request, IREE_SV("speech"),
+                                              iree_allocator_system(), output);
   loom_serve_http_multipart_free(multipart);
   return status;
 }
@@ -80,12 +100,15 @@ iree_status_t Remove(const std::string& body, iree_string_builder_t* id) {
       .key = IREE_SV("Content-Type"),
       .value = IREE_SV("application/json"),
   };
+  iree_byte_sequence_t* body_sequence = MakeSequence(body);
   const loom_serve_http_request_t request = {
       .headers = {1, &header},
-      .body = iree_make_string_view(body.data(), body.size()),
+      .body = body_sequence,
   };
-  return loom_serve_speech_voice_http_remove_parse(&request, IREE_SV("speech"),
-                                                   id);
+  iree_status_t status = loom_serve_speech_voice_http_remove_parse(
+      &request, IREE_SV("speech"), id);
+  iree_byte_sequence_release(body_sequence);
+  return status;
 }
 
 TEST(SpeechVoiceHttpTest, RemovalUsesExactDecodedIdAndRejectsAmbiguity) {

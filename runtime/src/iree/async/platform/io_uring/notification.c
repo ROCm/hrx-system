@@ -333,15 +333,10 @@ static iree_status_t iree_async_io_uring_notification_arm_locked(
     iree_async_proactor_io_uring_t* proactor,
     iree_async_io_uring_notification_t* notification) {
   iree_io_uring_ring_sq_lock(&proactor->ring);
-  iree_io_uring_sqe_t* sqe = iree_io_uring_ring_get_sqe(&proactor->ring);
-  iree_status_t status = iree_ok_status();
-  if (!sqe) {
-    status = iree_io_uring_ring_submit_pending_locked(&proactor->ring);
-    if (iree_status_is_ok(status)) {
-      sqe = iree_io_uring_ring_get_sqe(&proactor->ring);
-    }
-  }
-  if (sqe) {
+  iree_io_uring_sqe_t* sqe = NULL;
+  iree_status_t status =
+      iree_io_uring_ring_reserve_sqe_locked(&proactor->ring, &sqe);
+  if (iree_status_is_ok(status)) {
     iree_async_handle_poll_operation_t* poll = &notification->poll;
     iree_async_operation_initialize(
         &poll->base, IREE_ASYNC_OPERATION_TYPE_HANDLE_POLL,
@@ -360,9 +355,6 @@ static iree_status_t iree_async_io_uring_notification_arm_locked(
 #if defined(IREE_SANITIZER_THREAD)
     iree_atomic_store(&poll->base.tsan_bridge, 1, iree_memory_order_release);
 #endif  // IREE_SANITIZER_THREAD
-  } else if (iree_status_is_ok(status)) {
-    status = iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
-                              "SQ remained full after submission");
   }
   iree_io_uring_ring_sq_unlock(&proactor->ring);
   return status;

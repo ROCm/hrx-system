@@ -96,7 +96,7 @@ TEST_F(SourceTextServiceTest, ActualDraftCountsReachSpansEpochAndHeartbeat) {
   bool prefill[] = {false, true, false};
   const loom_serve_text_epoch_t cohort = {
       .count = IREE_ARRAYSIZE(spans),
-      .start = {.serial = 7, .time = iree_time_now()},
+      .start = {.serial = 7, .time = 1900},
       .device_epochs = 2,
       .continuation_token_count = 8,
       .spans = spans,
@@ -108,7 +108,7 @@ TEST_F(SourceTextServiceTest, ActualDraftCountsReachSpansEpochAndHeartbeat) {
   uint64_t cursor = loom_runtime_telemetry_stream_head(telemetry.stream);
   loom_serve_text_telemetry_epoch(
       &telemetry, &heartbeat, LOOM_SERVICE_TEXT_SCHEDULE_PACKED,
-      LOOM_SERVICE_TEXT_PACKING_MIXED, &cohort, session_table);
+      LOOM_SERVICE_TEXT_PACKING_MIXED, &cohort, session_table, 2000);
   for (size_t i = 0; i < IREE_ARRAYSIZE(spans); ++i) {
     loom_runtime_telemetry_record_t record;
     ASSERT_EQ(
@@ -134,13 +134,19 @@ TEST_F(SourceTextServiceTest, ActualDraftCountsReachSpansEpochAndHeartbeat) {
   const auto snapshot = loom_serve_text_heartbeat_read(&heartbeat);
   EXPECT_EQ(snapshot.draft.proposed_tokens, 11u);
   EXPECT_EQ(snapshot.draft.accepted_inputs, 2u);
+  EXPECT_EQ(sessions[0].request.completed.processed_input_tokens, 4u);
+  EXPECT_EQ(sessions[0].request.completed.first_output_time, 2000u);
+  EXPECT_EQ(sessions[0].request.completed.timed_output_tokens, 0u);
+  EXPECT_EQ(sessions[2].request.completed.proposed_draft_tokens, 3u);
+  EXPECT_EQ(sessions[2].request.completed.accepted_draft_tokens, 1u);
+  EXPECT_FALSE(sessions[2].request.completed.draft_counts_unknown);
 
   // An older publisher supplies progress for a verification but no proposed
   // count. Accepted inputs remain exact even across the reporting boundary.
   results[0].proposal_count = UINT32_MAX;
   loom_serve_text_telemetry_epoch(
       &telemetry, &heartbeat, LOOM_SERVICE_TEXT_SCHEDULE_PACKED,
-      LOOM_SERVICE_TEXT_PACKING_MIXED, &cohort, session_table);
+      LOOM_SERVICE_TEXT_PACKING_MIXED, &cohort, session_table, 2100);
   for (size_t i = 0; i <= IREE_ARRAYSIZE(spans); ++i) {
     ASSERT_EQ(
         loom_runtime_telemetry_stream_read(telemetry.stream, &cursor, &record),
@@ -154,11 +160,16 @@ TEST_F(SourceTextServiceTest, ActualDraftCountsReachSpansEpochAndHeartbeat) {
   const std::string json(view.data, view.size);
   EXPECT_NE(json.find(R"("proposed_tokens":null)"), std::string::npos);
   iree_string_builder_deinitialize(&output);
+  EXPECT_EQ(sessions[2].request.completed.timed_output_tokens, 2u);
+  EXPECT_EQ(sessions[2].request.completed.last_output_time, 2100u);
+  EXPECT_EQ(sessions[2].request.completed.proposed_draft_tokens, 3u);
+  EXPECT_EQ(sessions[2].request.completed.accepted_draft_tokens, 2u);
+  EXPECT_TRUE(sessions[2].request.completed.draft_counts_unknown);
 
   results[0].proposal_count = 3;
   loom_serve_text_telemetry_epoch(
       &telemetry, &heartbeat, LOOM_SERVICE_TEXT_SCHEDULE_PACKED,
-      LOOM_SERVICE_TEXT_PACKING_MIXED, &cohort, session_table);
+      LOOM_SERVICE_TEXT_PACKING_MIXED, &cohort, session_table, 2200);
   IREE_EXPECT_OK(loom_serve_text_heartbeat_sample(
       &heartbeat,
       {nullptr, [](void*, const loom_runtime_telemetry_topic_t* topic,

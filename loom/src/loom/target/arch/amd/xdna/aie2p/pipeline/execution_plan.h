@@ -8,7 +8,7 @@
 #define LOOM_TARGET_ARCH_AMD_XDNA_AIE2P_PIPELINE_EXECUTION_PLAN_H_
 
 #include "loom/analysis/pipeline/entries.h"
-#include "loom/target/arch/amd/xdna/aie2p/array/route.h"
+#include "loom/target/arch/amd/xdna/array/route.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -21,7 +21,7 @@ enum { LOOM_AIE2P_NATIVE_DELIVERY_PACKET_ID = 16 };
 // Commands, replies, and collective words retain their framing on circuits.
 typedef struct loom_aie2p_native_control_source_t {
   // Source-owned physical prefixes, independent of destination route labels.
-  loom_aie2p_array_route_tree_t tree;
+  loom_xdna_array_route_tree_t tree;
   // Sole owned endpoint, or UINT32_MAX for multiple/external destinations
   // or any route borrowing payload lanes.
   uint32_t destination;
@@ -43,7 +43,7 @@ typedef struct loom_aie2p_native_control_path_t {
   // Original private control source when the suffix has edges.
   uint32_t source;
   // Admitted sharing domain; zero before a private suffix acquires one.
-  loom_aie2p_array_route_sharing_t sharing;
+  loom_xdna_array_route_sharing_t sharing;
   // Outgoing core packet identities reserved across the column, including
   // collective branches that may traverse a shared command prefix.
   uint32_t packets;
@@ -61,7 +61,7 @@ typedef struct loom_aie2p_native_route_lifetime_t {
 // One physical route edge carrying the packet identity used during admission.
 typedef struct loom_aie2p_native_route_t {
   // Corresponding edge in the canonical route builder.
-  const loom_aie2p_array_route_plan_t* edge;
+  const loom_xdna_array_route_plan_t* edge;
   // Packet ID, or UINT8_MAX for a circuit without packet filtering.
   uint8_t packet;
   // A complete compiler-owned register command terminating at tile control.
@@ -181,7 +181,7 @@ typedef struct loom_aie2p_execution_plan_t {
   // Physical occupancy indexed by column * family row count + row.
   loom_aie2p_execution_tile_t* tiles;
   // Complete selected routes, occupied lanes, and packet-domain ownership.
-  loom_aie2p_array_route_builder_t routing;
+  loom_xdna_array_route_builder_t routing;
   // Packet identity paired one-for-one with routing.routes.
   loom_aie2p_native_route_t* routes;
   // Sparse use sets retained by payload formation, with index zero reserved.

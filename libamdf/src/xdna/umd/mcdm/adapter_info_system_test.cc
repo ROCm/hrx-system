@@ -56,10 +56,9 @@ TEST_F(WindowsXdnaAdapterInfoSystemTest,
     ASSERT_EQ(
         amdf_platform_endpoint_open(instance_, &summary.id, &endpoint_, &info),
         AMDF_STATUS_OK);
-    amdf_xdna_device_info_t device_info = {};
-    amdf_xdna_device_profile_t profile = {};
-    if (amdf_xdna_device_profile_initialize(&info, &device_info, &profile) &&
-        (profile.execution_capabilities &
+    const auto* target = amdf_xdna_lookup_device_target(&info);
+    if (target &&
+        (target->defaults->execution_capabilities &
          AMDF_XDNA_EXECUTION_CAPABILITY_TRANSACTION_INTERPRETER_V1) != 0) {
       found = true;
       // Interface discovery receives only a query procedure; it cannot depend

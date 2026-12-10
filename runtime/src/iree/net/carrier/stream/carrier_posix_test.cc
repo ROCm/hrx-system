@@ -45,10 +45,16 @@ class ScopedLockedMemoryLimit {
 }  // namespace
 
 void StreamCarrierTest::ConstrainSendBuffer(iree_async_socket_t* socket) {
-  int send_buffer_size = 1;
+  // Darwin honors even a one-byte limit. Allow a short reply to complete
+  // before the peer reads it while forcing large payloads through short sends.
+  int send_buffer_size = 2048;
   ASSERT_EQ(setsockopt(socket->primitive.value.fd, SOL_SOCKET, SO_SNDBUF,
                        &send_buffer_size, sizeof(send_buffer_size)),
             0);
+}
+
+TEST_P(StreamCarrierTest, PeerResetsAfterEofWhileWriterIsIdle) {
+  ASSERT_NO_FATAL_FAILURE(CheckPeerLossAfterEof(/*read_prefix=*/true));
 }
 
 TEST_P(StreamCarrierTest, ZeroCopyResourceRefusalFallsBackToCopiedSend) {

@@ -34,6 +34,17 @@ class ChatResponseTest : public ::testing::Test {
       .request_id = 7,
       .created_unix_seconds = 12,
       .usage = {.input_tokens = 120, .cached_tokens = 100, .output_tokens = 4},
+      .timings =
+          {
+              .queue_duration = 2000000,
+              .prompt_duration = 10000000,
+              .decode_duration = 3000000,
+              .processed_input_tokens = 20,
+              .timed_output_tokens = 3,
+              .proposed_draft_tokens = 5,
+              .accepted_draft_tokens = 3,
+              .draft_counts_known = true,
+          },
   };
   // Owned output from the production JSON/SSE encoder.
   iree_string_builder_t output_;
@@ -47,7 +58,7 @@ TEST_F(ChatResponseTest, CompleteTextIncludesUsageAndEscapesContent) {
       IREE_SV("stop"), &output_));
   EXPECT_EQ(
       Output(),
-      R"({"id":"loom-7","object":"chat.completion","created":12,"model":"local-λ","choices":[{"index":0,"message":{"role":"assistant","content":"a\n\"λ\""},"finish_reason":"stop","logprobs":null}],"usage":{"prompt_tokens":120,"completion_tokens":4,"total_tokens":124,"prompt_tokens_details":{"cached_tokens":100}}})");
+      R"({"id":"loom-7","object":"chat.completion","created":12,"model":"local-λ","choices":[{"index":0,"message":{"role":"assistant","content":"a\n\"λ\""},"finish_reason":"stop","logprobs":null}],"usage":{"prompt_tokens":120,"completion_tokens":4,"total_tokens":124,"prompt_tokens_details":{"cached_tokens":100}},"timings":{"cache_n":100,"prompt_n":20,"prompt_ms":10,"prompt_per_second":2000,"predicted_n":4,"predicted_ms":3,"predicted_per_second":1000,"queue_ms":2,"draft_n":5,"draft_n_accepted":3}})");
 }
 
 TEST_F(ChatResponseTest, ToolOnlyMessageHasNullContent) {
@@ -58,7 +69,7 @@ TEST_F(ChatResponseTest, ToolOnlyMessageHasNullContent) {
       IREE_SV("tool_calls"), &output_));
   EXPECT_EQ(
       Output(),
-      R"({"id":"loom-7","object":"chat.completion","created":12,"model":"local-λ","choices":[{"index":0,"message":{"role":"assistant","content":null,"tool_calls":[{"id":"call_7_0","type":"function","function":{"name":"read","arguments":"{\"path\":\"a\"}"}}]},"finish_reason":"tool_calls","logprobs":null}],"usage":{"prompt_tokens":120,"completion_tokens":4,"total_tokens":124,"prompt_tokens_details":{"cached_tokens":100}}})");
+      R"({"id":"loom-7","object":"chat.completion","created":12,"model":"local-λ","choices":[{"index":0,"message":{"role":"assistant","content":null,"tool_calls":[{"id":"call_7_0","type":"function","function":{"name":"read","arguments":"{\"path\":\"a\"}"}}]},"finish_reason":"tool_calls","logprobs":null}],"usage":{"prompt_tokens":120,"completion_tokens":4,"total_tokens":124,"prompt_tokens_details":{"cached_tokens":100}},"timings":{"cache_n":100,"prompt_n":20,"prompt_ms":10,"prompt_per_second":2000,"predicted_n":4,"predicted_ms":3,"predicted_per_second":1000,"queue_ms":2,"draft_n":5,"draft_n_accepted":3}})");
 }
 
 TEST_F(ChatResponseTest, ReasoningIsSeparateFromAnswerAndToolFields) {
@@ -86,8 +97,35 @@ TEST_F(ChatResponseTest, StreamingUsageIsNullUntilTheUsageOnlyChunk) {
       "\n\ndata: "
       R"({"id":"loom-7","object":"chat.completion.chunk","created":12,"model":"local-λ","choices":[{"index":0,"delta":{},"finish_reason":"length","logprobs":null}],"usage":null})"
       "\n\ndata: "
-      R"({"id":"loom-7","object":"chat.completion.chunk","created":12,"model":"local-λ","choices":[],"usage":{"prompt_tokens":120,"completion_tokens":4,"total_tokens":124,"prompt_tokens_details":{"cached_tokens":100}}})"
+      R"({"id":"loom-7","object":"chat.completion.chunk","created":12,"model":"local-λ","choices":[],"usage":{"prompt_tokens":120,"completion_tokens":4,"total_tokens":124,"prompt_tokens_details":{"cached_tokens":100}},"timings":{"cache_n":100,"prompt_n":20,"prompt_ms":10,"prompt_per_second":2000,"predicted_n":4,"predicted_ms":3,"predicted_per_second":1000,"queue_ms":2,"draft_n":5,"draft_n_accepted":3}})"
       "\n\n");
+}
+
+TEST_F(ChatResponseTest, ZeroDurationsAreFiniteAndUnknownDraftsAreOmitted) {
+  response_.timings = {
+      .processed_input_tokens = 20,
+      .proposed_draft_tokens = 9,
+      .accepted_draft_tokens = 7,
+      .draft_counts_known = false,
+  };
+  IREE_ASSERT_OK(loom_serve_text_chat_response(
+      &response_, IREE_SV("a"), iree_string_view_empty(), nullptr,
+      IREE_SV("stop"), &output_));
+  EXPECT_NE(Output().find(R"("prompt_ms":0,"prompt_per_second":0)"),
+            std::string::npos);
+  EXPECT_NE(Output().find(
+                R"("predicted_ms":0,"predicted_per_second":0,"queue_ms":0)"),
+            std::string::npos);
+  EXPECT_EQ(Output().find("draft_n"), std::string::npos);
+}
+
+TEST_F(ChatResponseTest, ZeroDraftCandidatesOmitBothDraftFields) {
+  response_.timings.proposed_draft_tokens = 0;
+  response_.timings.accepted_draft_tokens = 0;
+  IREE_ASSERT_OK(loom_serve_text_chat_response(
+      &response_, IREE_SV("a"), iree_string_view_empty(), nullptr,
+      IREE_SV("stop"), &output_));
+  EXPECT_EQ(Output().find("draft_n"), std::string::npos);
 }
 
 TEST_F(ChatResponseTest, StreamingWithoutUsageOmitsTheField) {

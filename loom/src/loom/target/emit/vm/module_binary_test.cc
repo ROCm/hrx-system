@@ -55,6 +55,7 @@ static const iree_byte_sequence_vtable_t counting_byte_sequence_vtable = {
     .destroy = counting_byte_sequence_destroy,
     .enumerate = counting_byte_sequence_enumerate,
     .try_get_contiguous_span = NULL,
+    .try_get_contiguous_range = NULL,
 };
 
 TEST(VMModuleBinaryTest,

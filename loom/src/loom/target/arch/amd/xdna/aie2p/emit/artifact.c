@@ -9,11 +9,7 @@
 #include "iree/io/vec_stream.h"
 #include "iree/schemas/xdna_executable.h"
 #include "loom/analysis/source_storage_packing.h"
-#include "loom/analysis/symbol_facts.h"
-#include "loom/codegen/low/diagnostics.h"
-#include "loom/codegen/low/target_binding.h"
 #include "loom/ir/module.h"
-#include "loom/ops/low/ops.h"
 #include "loom/ops/op_defs.h"
 #include "loom/target/arch/amd/xdna/aie2p/array/plan.h"
 #include "loom/target/arch/amd/xdna/aie2p/array/program.h"
@@ -32,184 +28,13 @@
 #include "loom/target/function_version.h"
 #include "loom/target/reporting/low.h"
 
-static bool loom_aie2p_xdna_has_contract(const loom_module_t* module,
-                                         const loom_op_t* function_op,
-                                         iree_string_view_t contract) {
-  const loom_func_like_t function =
-      loom_func_like_const_cast(module, function_op);
-  const loom_string_id_t contract_id = loom_func_like_repr_contract(function);
-  return contract_id < module->strings.count &&
-         iree_string_view_equal(
-             loom_string_table_get(&module->strings, contract_id), contract);
-}
-
-static iree_string_view_t loom_aie2p_xdna_contract_name(
-    const loom_module_t* module, const loom_op_t* function_op) {
-  if (function_op == NULL) {
-    return IREE_SV("<none>");
-  }
-  const loom_func_like_t function =
-      loom_func_like_const_cast(module, function_op);
-  if (!loom_func_like_isa(function)) {
-    return IREE_SV("<none>");
-  }
-  const loom_string_id_t contract_id = loom_func_like_repr_contract(function);
-  return contract_id < module->strings.count
-             ? loom_string_table_get(&module->strings, contract_id)
-             : IREE_SV("<none>");
-}
-
-typedef struct loom_aie2p_xdna_source_entry_t {
-  // Retained array or configuration function defining the entry.
-  const loom_op_t* function_op;
-  // Stable exported symbol name.
-  iree_string_view_t name;
-  // AIE2P target facts resolved for the entry function.
-  const loom_aie2p_target_facts_t* target_facts;
-} loom_aie2p_xdna_source_entry_t;
-
-static iree_status_t loom_aie2p_xdna_collect_artifact_entries(
-    const loom_aie2p_xdna_artifact_request_t* request,
-    loom_symbol_fact_table_t* symbol_facts,
-    const loom_target_function_version_snapshot_t* versions,
-    loom_aie2p_xdna_source_entry_t** out_entries,
-    iree_host_size_t* out_entry_count, bool* out_valid) {
-  *out_entries = NULL;
-  *out_entry_count = 0;
-  *out_valid = false;
-  loom_aie2p_xdna_source_entry_t* entries = NULL;
-  IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
-      request->scratch_arena, request->module->symbols.count, sizeof(*entries),
-      (void**)&entries));
-
-  iree_host_size_t entry_count = 0;
-  const loom_op_t* first_retained_function_op = NULL;
-  const loom_symbol_t* symbol = NULL;
-  loom_module_for_each_symbol(request->module, symbol) {
-    const loom_op_t* function_op = symbol->defining_op;
-    if (function_op != NULL && loom_low_func_def_isa(function_op) &&
-        iree_any_bit_set(symbol->flags, LOOM_SYMBOL_FLAG_RETAIN) &&
-        first_retained_function_op == NULL) {
-      first_retained_function_op = function_op;
-    }
-    if (function_op == NULL || !loom_low_func_def_isa(function_op) ||
-        !iree_any_bit_set(symbol->flags, LOOM_SYMBOL_FLAG_RETAIN) ||
-        !(loom_aie2p_xdna_has_contract(request->module, function_op,
-                                       IREE_SV("amd.xdna.aie2p.array")) ||
-          loom_aie2p_xdna_has_contract(
-              request->module, function_op,
-              IREE_SV("amd.xdna.aie2p.configuration")))) {
-      continue;
-    }
-    const loom_func_like_t function =
-        loom_func_like_const_cast(request->module, function_op);
-    IREE_ASSERT_EQ(loom_func_like_abi(function), LOOM_TARGET_ABI_ARRAY_PROGRAM);
-    const loom_symbol_id_t symbol_id =
-        (loom_symbol_id_t)(symbol - request->module->symbols.entries);
-    const loom_target_function_version_t* version =
-        loom_target_function_version_snapshot_at(versions, symbol_id);
-    loom_low_resolved_target_t target = {0};
-    IREE_RETURN_IF_ERROR(loom_low_resolve_function_target(
-        request->module, symbol_facts, function_op,
-        version != NULL ? version->function_target_facts : NULL,
-        request->low_descriptor_registry, request->diagnostic_emitter,
-        &target));
-    if (target.descriptor_set == NULL) {
-      return iree_ok_status();
-    }
-    entries[entry_count++] = (loom_aie2p_xdna_source_entry_t){
-        .function_op = function_op,
-        .name =
-            loom_string_table_get(&request->module->strings, symbol->name_id),
-        .target_facts = loom_aie2p_target_facts_cast(target.target_facts),
-    };
-  }
-  if (entry_count == 0) {
-    const iree_string_view_t function_name =
-        first_retained_function_op != NULL
-            ? loom_low_diagnostic_function_name(request->module,
-                                                first_retained_function_op)
-            : IREE_SV("<unknown>");
-    const loom_diagnostic_param_t params[] = {
-        loom_param_string(function_name),
-        loom_param_string(loom_aie2p_xdna_contract_name(
-            request->module, first_retained_function_op)),
-    };
-    const loom_diagnostic_emission_t emission = {
-        .op = first_retained_function_op,
-        .error = LOOM_ERR_XDNA_053,
-        .params = params,
-        .param_count = IREE_ARRAYSIZE(params),
-    };
-    return iree_diagnostic_emit(request->diagnostic_emitter, &emission);
-  }
-  *out_entries = entries;
-  *out_entry_count = entry_count;
-  *out_valid = true;
-  return iree_ok_status();
-}
-
-static iree_status_t loom_aie2p_xdna_resolve_device_profile(
-    const loom_aie2p_xdna_source_entry_t* entries, iree_host_size_t entry_count,
-    iree_diagnostic_emitter_t diagnostic_emitter,
-    const loom_xdna_device_profile_t** out_device_profile, bool* out_valid) {
-  *out_device_profile = NULL;
-  *out_valid = false;
-  const loom_xdna_device_profile_t* device_profile = NULL;
-  const loom_op_t* profile_origin_op = NULL;
-  const loom_aie2p_xdna_source_entry_t* generic_entry = NULL;
-  for (iree_host_size_t i = 0; i < entry_count; ++i) {
-    const loom_aie2p_xdna_source_entry_t* entry = &entries[i];
-    const loom_xdna_device_profile_t* function_profile =
-        entry->target_facts != NULL ? entry->target_facts->device_profile
-                                    : NULL;
-    if (function_profile == NULL) {
-      if (generic_entry == NULL) {
-        generic_entry = entry;
-      }
-      continue;
-    }
-    if (device_profile != NULL && device_profile != function_profile) {
-      const loom_diagnostic_param_t params[] = {
-          loom_param_string(entry->name),
-          loom_param_string(iree_make_cstring_view(function_profile->key)),
-          loom_param_string(iree_make_cstring_view(device_profile->key)),
-      };
-      const loom_diagnostic_related_op_t related_op = {
-          .label = IREE_SV("artifact profile selected here"),
-          .op = profile_origin_op,
-      };
-      const loom_diagnostic_emission_t emission = {
-          .op = entry->function_op,
-          .error = LOOM_ERR_XDNA_055,
-          .params = params,
-          .param_count = IREE_ARRAYSIZE(params),
-          .related_ops = &related_op,
-          .related_op_count = 1,
-      };
-      return iree_diagnostic_emit(diagnostic_emitter, &emission);
-    }
-    if (device_profile == NULL) {
-      device_profile = function_profile;
-      profile_origin_op = entry->function_op;
-    }
-  }
-  if (device_profile == NULL) {
-    IREE_ASSERT(generic_entry != NULL);
-    const loom_diagnostic_param_t params[] = {
-        loom_param_string(generic_entry->name),
-    };
-    const loom_diagnostic_emission_t emission = {
-        .op = generic_entry->function_op,
-        .error = LOOM_ERR_XDNA_054,
-        .params = params,
-        .param_count = IREE_ARRAYSIZE(params),
-    };
-    return iree_diagnostic_emit(diagnostic_emitter, &emission);
-  }
-  *out_device_profile = device_profile;
-  *out_valid = true;
-  return iree_ok_status();
+static iree_string_view_t loom_aie2p_entry_key(
+    const loom_target_facts_t* base) {
+  const loom_aie2p_target_facts_t* facts =
+      (const loom_aie2p_target_facts_t*)base;
+  return facts->device_profile
+             ? iree_make_cstring_view(facts->device_profile->key)
+             : iree_string_view_empty();
 }
 
 static iree_string_view_t loom_aie2p_xdna_product_issue_quantity(
@@ -247,15 +72,13 @@ static iree_string_view_t loom_aie2p_xdna_product_issue_quantity(
 }
 
 static iree_status_t loom_aie2p_xdna_emit_product_issue(
-    const loom_aie2p_xdna_artifact_request_t* request,
-    const loom_aie2p_xdna_source_entry_t* source_entries,
-    iree_host_size_t entry_count,
+    const loom_target_emit_request_t* request,
+    const loom_xdna_entry_t* source_entries, iree_host_size_t entry_count,
     const loom_aie2p_xdna_product_issue_t* issue) {
   const iree_host_size_t entry_ordinal = issue->entry_ordinal < entry_count
                                              ? issue->entry_ordinal
                                              : entry_count - 1u;
-  const loom_aie2p_xdna_source_entry_t* source_entry =
-      &source_entries[entry_ordinal];
+  const loom_xdna_entry_t* source_entry = &source_entries[entry_ordinal];
   const loom_diagnostic_param_t params[] = {
       loom_param_string(loom_aie2p_xdna_product_issue_quantity(issue->kind)),
       loom_param_u64(issue->actual),
@@ -273,7 +96,7 @@ static iree_status_t loom_aie2p_xdna_emit_product_issue(
 // Final register allocation can add or enlarge the worker's stack. Its source
 // reservation is relocatable; all other planned storage keeps its addresses.
 static iree_status_t loom_aie2p_xdna_place_stack(
-    const loom_aie2p_xdna_artifact_request_t* request,
+    const loom_target_emit_request_t* request,
     const loom_aie2p_array_plan_t* plan, uint32_t worker_index,
     const loom_aie2p_leaf_storage_requirement_t* requirement,
     loom_aie2p_tile_storage_placement_t* out_placement, bool* out_fits) {
@@ -357,7 +180,7 @@ static iree_status_t loom_aie2p_xdna_place_stack(
 }
 
 static iree_status_t loom_aie2p_xdna_plan_tile_link(
-    const loom_aie2p_xdna_artifact_request_t* request,
+    const loom_target_emit_request_t* request,
     const loom_aie2p_array_plan_t* plan, uint32_t worker_index,
     const loom_aie2p_leaf_realization_t* realization,
     loom_aie2p_tile_storage_placement_t* storage_placements,
@@ -444,7 +267,7 @@ static iree_status_t loom_aie2p_xdna_plan_tile_link(
 }
 
 static iree_status_t loom_aie2p_xdna_compile_resident_tiles(
-    const loom_aie2p_xdna_artifact_request_t* request,
+    const loom_target_emit_request_t* request,
     const loom_module_t* resident_module,
     loom_aie2p_program_compiler_t* compiler,
     const loom_aie2p_array_plan_t* plan,
@@ -666,10 +489,9 @@ static void loom_aie2p_xdna_build_binding_records(
 }
 
 static iree_status_t loom_aie2p_xdna_compile_resident_entries(
-    const loom_aie2p_xdna_artifact_request_t* request,
-    loom_module_t* resident_module, const loom_aie2p_array_plan_t* array_plans,
-    iree_host_size_t entry_count, loom_aie2p_xdna_entry_t* product_entries,
-    bool* out_compiled) {
+    const loom_target_emit_request_t* request, loom_module_t* resident_module,
+    const loom_aie2p_array_plan_t* array_plans, iree_host_size_t entry_count,
+    loom_aie2p_xdna_entry_t* product_entries, bool* out_compiled) {
   *out_compiled = false;
   loom_aie2p_array_resident_program_set_t* resident_program_sets = NULL;
   IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
@@ -704,7 +526,7 @@ static iree_status_t loom_aie2p_xdna_compile_resident_entries(
 }
 
 static iree_status_t loom_aie2p_xdna_compile_configuration_entries(
-    const loom_aie2p_xdna_artifact_request_t* request, loom_module_t* module,
+    const loom_target_emit_request_t* request, loom_module_t* module,
     loom_aie2p_configuration_plan_t* const* plans, iree_host_size_t entry_count,
     bool* out_compiled) {
   *out_compiled = false;
@@ -760,7 +582,7 @@ static void loom_aie2p_xdna_release_resident_storage(void* storage_ptr) {
 }
 
 static iree_status_t loom_aie2p_xdna_allocate_resident_storage(
-    const loom_aie2p_xdna_artifact_request_t* request,
+    const loom_target_emit_request_t* request,
     loom_aie2p_xdna_resident_storage_t** out_storage) {
   *out_storage = NULL;
   const iree_allocator_t allocator = request->compile_report->allocator;
@@ -786,8 +608,7 @@ static iree_status_t loom_aie2p_xdna_allocate_resident_storage(
 // IR. Without reports the invocation pool supplies all module storage and the
 // caller releases the module after native contributions have been materialized.
 iree_status_t loom_aie2p_xdna_allocate_private_module(
-    const loom_aie2p_xdna_artifact_request_t* request,
-    loom_module_t** out_module) {
+    const loom_target_emit_request_t* request, loom_module_t** out_module) {
   *out_module = NULL;
   if (request->compile_report != NULL) {
     loom_aie2p_xdna_resident_storage_t* storage =
@@ -818,47 +639,18 @@ iree_status_t loom_aie2p_xdna_allocate_private_module(
                               /*hints=*/NULL, request->allocator, out_module);
 }
 
-iree_status_t loom_aie2p_xdna_compile_artifact(
-    const loom_aie2p_xdna_artifact_request_t* request, bool* out_emitted,
-    iree_byte_sequence_t** out_contents) {
-  IREE_ASSERT_ARGUMENT(request);
-  IREE_ASSERT_ARGUMENT(request->module);
-  IREE_ASSERT_ARGUMENT(request->low_descriptor_registry);
-  IREE_ASSERT_ARGUMENT(request->scratch_arena);
-  IREE_ASSERT_ARGUMENT(out_emitted);
-  IREE_ASSERT_ARGUMENT(out_contents);
-  *out_emitted = false;
-  *out_contents = NULL;
-
-  loom_symbol_fact_table_t symbol_facts = {0};
-  loom_symbol_fact_table_initialize(&symbol_facts, request->scratch_arena);
-  loom_target_function_version_snapshot_t versions = {0};
-  IREE_RETURN_IF_ERROR(loom_target_function_version_snapshot_build(
-      request->module, request->function_versions, request->scratch_arena,
-      &versions));
+static iree_status_t loom_aie2p_xdna_compile_entries(
+    const loom_target_emit_request_t* request, loom_xdna_sources_t* sources,
+    bool* out_emitted, iree_byte_sequence_t** out_contents) {
+  const loom_xdna_entry_t* source_entries = sources->entries;
+  const iree_host_size_t entry_count = sources->count;
   loom_aie2p_program_source_table_t program_sources;
   IREE_RETURN_IF_ERROR(loom_aie2p_program_source_table_initialize(
-      request->module, &symbol_facts, &versions,
+      request->module, &sources->symbols, &sources->versions,
       request->low_descriptor_registry, request->diagnostic_emitter,
       request->scratch_arena, &program_sources));
-
-  loom_aie2p_xdna_source_entry_t* source_entries = NULL;
-  iree_host_size_t entry_count = 0;
-  bool source_entries_valid = false;
-  IREE_RETURN_IF_ERROR(loom_aie2p_xdna_collect_artifact_entries(
-      request, &symbol_facts, &versions, &source_entries, &entry_count,
-      &source_entries_valid));
-  if (!source_entries_valid) {
-    return iree_ok_status();
-  }
-  const loom_xdna_device_profile_t* device_profile = NULL;
-  bool device_profile_valid = false;
-  IREE_RETURN_IF_ERROR(loom_aie2p_xdna_resolve_device_profile(
-      source_entries, entry_count, request->diagnostic_emitter, &device_profile,
-      &device_profile_valid));
-  if (!device_profile_valid) {
-    return iree_ok_status();
-  }
+  const loom_xdna_device_profile_t* device_profile =
+      ((const loom_aie2p_target_facts_t*)sources->deployment)->device_profile;
   if (request->compile_report != NULL) {
     loom_target_compile_report_initialize_if_empty(request->compile_report,
                                                    request->allocator);
@@ -901,14 +693,13 @@ iree_status_t loom_aie2p_xdna_compile_artifact(
   iree_host_size_t configuration_count = 0;
   iree_host_size_t array_count = 0;
   for (iree_host_size_t i = 0; i < entry_count; ++i) {
-    const loom_aie2p_xdna_source_entry_t* source_entry = &source_entries[i];
-    if (loom_aie2p_xdna_has_contract(request->module, source_entry->function_op,
-                                     IREE_SV("amd.xdna.aie2p.configuration"))) {
+    const loom_xdna_entry_t* source_entry = &source_entries[i];
+    if (source_entry->contract == &loom_aie2p_configuration_target_bundle) {
       bool valid = false;
       IREE_RETURN_IF_ERROR(loom_aie2p_configuration_plan_build(
-          request, &versions, &program_sources, source_entry->function_op,
-          device_profile, &configuration_plans[i], &product_entries[i],
-          &valid));
+          request, &sources->versions, &program_sources,
+          source_entry->function_op, device_profile, &configuration_plans[i],
+          &product_entries[i], &valid));
       if (!valid) {
         return iree_ok_status();
       }
@@ -1040,44 +831,14 @@ iree_status_t loom_aie2p_xdna_compile_artifact(
   return status;
 }
 
-static iree_status_t loom_aie2p_xdna_emit_target_artifact(
-    const loom_target_emit_request_t* request, bool* out_emitted,
-    loom_target_emit_artifact_t* out_artifact) {
-  *out_emitted = false;
-  *out_artifact = (loom_target_emit_artifact_t){0};
-  if (request->artifact_manifest.mode !=
-      LOOM_TARGET_ARTIFACT_MANIFEST_MODE_NONE) {
-    return iree_make_status(
-        IREE_STATUS_UNIMPLEMENTED,
-        "XDNA entry metadata is embedded in the canonical ELF; sidecar "
-        "artifact manifests are not supported");
-  }
-  const loom_aie2p_xdna_artifact_request_t artifact_request = {
-      .module = request->module,
-      .function_versions = request->function_versions,
-      .low_descriptor_registry = request->low_descriptor_registry,
-      .compile_report = request->compile_report,
-      .diagnostic_emitter = request->diagnostic_emitter,
-      .scratch_arena = request->scratch_arena,
-      .allocator = request->allocator,
-  };
-  IREE_RETURN_IF_ERROR(loom_aie2p_xdna_compile_artifact(
-      &artifact_request, out_emitted, &out_artifact->contents));
-  if (!*out_emitted) {
-    return iree_ok_status();
-  }
-  if (iree_any_bit_set(request->flags,
-                       LOOM_TARGET_EMIT_REQUEST_FLAG_RETAIN_TARGET_BUNDLE)) {
-    out_artifact->target_bundle = &loom_aie2p_array_target_bundle;
-  }
-  out_artifact->target_artifact_format = LOOM_TARGET_ARTIFACT_FORMAT_ELF;
-  return iree_ok_status();
-}
+static const loom_target_bundle_t* const kEntryContracts[] = {
+    &loom_aie2p_array_target_bundle,
+    &loom_aie2p_configuration_target_bundle,
+};
 
-const loom_target_emitter_t loom_aie2p_xdna_artifact_emitter = {
-    .name = IREE_SVL("xdna"),
-    .public_artifact_format = IREE_SVL("xdna"),
-    .default_identifier = IREE_SVL("module.xdna"),
-    .target_artifact_format = LOOM_TARGET_ARTIFACT_FORMAT_ELF,
-    .emit = loom_aie2p_xdna_emit_target_artifact,
+const loom_xdna_artifact_backend_t loom_aie2p_artifact_backend = {
+    .contracts = kEntryContracts,
+    .contract_count = IREE_ARRAYSIZE(kEntryContracts),
+    .deployment_key = loom_aie2p_entry_key,
+    .compile = loom_aie2p_xdna_compile_entries,
 };

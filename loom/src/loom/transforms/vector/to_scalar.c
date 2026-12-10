@@ -1123,11 +1123,17 @@ iree_status_t loom_vector_mma_to_scalar_rewrite_op(
   if (!*out_rewritten || loom_pass_has_error_diagnostics(pass)) {
     return iree_ok_status();
   }
+  // Saturation expansion still contains a matrix operation. Count its
+  // scalarization only if that inner operation requires scalar lowering.
+  const bool expanded_saturation = iree_any_bit_set(
+      loom_vector_mma_flags(op), LOOM_VECTOR_MMAFLAGS_SATURATE);
   IREE_RETURN_IF_ERROR(loom_rewriter_preserve_result_names_on_new_values(
       rewriter, op, &replacement, 1, state.value_checkpoint));
   IREE_RETURN_IF_ERROR(
       loom_rewriter_replace_all_uses_and_erase(rewriter, op, &replacement, 1));
-  loom_vector_to_scalar_record_rewrite(rewriter, out_rewritten);
+  if (!expanded_saturation) {
+    loom_vector_to_scalar_record_rewrite(rewriter, out_rewritten);
+  }
   return iree_ok_status();
 }
 

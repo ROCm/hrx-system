@@ -84,7 +84,7 @@ static iree_status_t loom_aie2p_configuration_check_run(loom_pass_t* pass,
   loom_target_compile_report_t configuration_report;
   loom_target_compile_report_initialize(iree_allocator_system(),
                                         &configuration_report);
-  const loom_aie2p_xdna_artifact_request_t request = {
+  const loom_target_emit_request_t request = {
       .module = module,
       .function_versions = function_versions,
       .low_descriptor_registry = &registry.registry,

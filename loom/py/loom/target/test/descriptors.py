@@ -2141,6 +2141,26 @@ TEST_LOW_FIXED_STATE_ASSIGN_I32_DESCRIPTOR = Descriptor(
     flags=(DescriptorFlag.SIDE_EFFECTING, DescriptorFlag.STATE_ASSIGNMENT),
 )
 
+TEST_LOW_STATE_ASSIGN_FIXED_DESCRIPTOR = Descriptor(
+    key="test.state.assign.fixed",
+    mnemonic="test.state.assign.fixed",
+    semantic_tag="test.state.assign.fixed",
+    operands=(
+        Operand(
+            "dst", OperandRole.RESULT, _SPECIAL_ALT, flags=(OperandFlag.STATE_WRITE,)
+        ),
+        Operand(
+            "src",
+            OperandRole.OPERAND,
+            _RECOLOR_STATE_ALT,
+            flags=(OperandFlag.STATE_READ,),
+        ),
+    ),
+    asm_forms=_asm(results=("dst",), operands=("src",)),
+    schedule_class=_SCHEDULE_SCALAR_ALU,
+    flags=(DescriptorFlag.STATE_ASSIGNMENT,),
+)
+
 TEST_LOW_STATE_ASSIGN_I32_IMMEDIATE_DESCRIPTOR = Descriptor(
     key="test.state.assign.i32.immediate",
     mnemonic="test.state.assign.i32.immediate",
@@ -3441,6 +3461,7 @@ TEST_LOW_CORE_DESCRIPTOR_SET = DescriptorSet(
         TEST_LOW_STATE_READ_BOTH_I32_DESCRIPTOR,
         TEST_LOW_STATE_ASSIGN_I32_DESCRIPTOR,
         TEST_LOW_FIXED_STATE_ASSIGN_I32_DESCRIPTOR,
+        TEST_LOW_STATE_ASSIGN_FIXED_DESCRIPTOR,
         TEST_LOW_STATE_ASSIGN_I32_IMMEDIATE_DESCRIPTOR,
         TEST_LOW_STATE_UPDATE_I32_DESCRIPTOR,
         TEST_LOW_SCHEDULE_STATE_UPDATE_I32_DESCRIPTOR,
