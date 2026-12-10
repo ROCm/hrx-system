@@ -259,7 +259,7 @@ TEST_P(PrefixCaptureRetirementTest,
   const auto interface = loom_serve_text_service_interface(service);
   Observe(interface);
   const int client = Send(Request(Message("user", "abxabbxaxa"), 12));
-  loom_serve_http_connection_t* connection = nullptr;
+  loom_serve_http_claim_t* connection = nullptr;
   ASSERT_NO_FATAL_FAILURE(Accept(client, interface, &connection));
   const auto capture_accepted = [&] {
     return std::string(interface.snapshot(interface.runtime.self).phase) ==

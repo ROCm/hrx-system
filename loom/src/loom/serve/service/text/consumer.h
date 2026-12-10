@@ -60,7 +60,8 @@ typedef struct loom_serve_text_consumer_vtable_t {
   iree_status_t (*fail)(void* self, loom_serve_text_chat_flags_t flags,
                         iree_status_t failure);
   // Owner-only publication after CPU retirement. ready means the stage is
-  // empty and another epoch may run; progress means a stage was transferred.
+  // empty, the destination remains open, and another epoch may run; progress
+  // means a stage was transferred or terminal delivery closed the destination.
   // Output pressure returns OK/false without changing either slot.
   iree_status_t (*publish)(void* self, bool* out_ready, bool* out_progress);
   // Consumes a rejected receipt and its failure after preparation borrowers

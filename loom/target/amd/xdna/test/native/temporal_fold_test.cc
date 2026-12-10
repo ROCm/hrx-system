@@ -22,10 +22,7 @@
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
 
-IREE_FLAG(string, executable_file_npu4, "",
-          "Compiler-built Strix fold artifact.");
-IREE_FLAG(string, executable_file_npu5, "",
-          "Compiler-built Halo fold artifact.");
+IREE_FLAG_LIST(string, image, "Fold artifact as executable target key=path.");
 
 namespace iree::hal::cts {
 namespace {
@@ -118,16 +115,18 @@ class TemporalFoldTest : public CtsTestBase<> {
               IREE_HAL_EXECUTABLE_TARGET_SELECTION_OUTCOME_SELECTED);
     const auto key = target.target->target_key;
     SCOPED_TRACE(std::string(key.data, key.size));
-    const char* image_path = nullptr;
-    if (iree_string_view_equal(key, IREE_SV("amd.xdna.strix_halo.17f0_11"))) {
-      image_path = FLAG_executable_file_npu5;
-    } else if (iree_string_view_equal(key, IREE_SV("amd.xdna.strix.17f0_10")) ||
-               iree_string_view_equal(key,
-                                      IREE_SV("amd.xdna.krackan.17f0_20"))) {
-      image_path = FLAG_executable_file_npu4;
+    std::string image_path;
+    const auto images = FLAG_image_list();
+    for (iree_host_size_t i = 0; i < images.count; ++i) {
+      iree_string_view_t image_key, path;
+      ASSERT_GT(
+          iree_string_view_split(images.values[i], '=', &image_key, &path), 0);
+      if (iree_string_view_equal(key, image_key)) {
+        image_path.assign(path.data, path.size);
+        break;
+      }
     }
-    ASSERT_NE(image_path, nullptr)
-        << "No fold artifact for this device profile";
+    ASSERT_FALSE(image_path.empty()) << "No fold artifact for this partition";
     Ref<iree_hal_executable_t> executable;
     {
       std::ifstream file(image_path, std::ios::binary);

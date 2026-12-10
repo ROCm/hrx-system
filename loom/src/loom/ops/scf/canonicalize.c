@@ -14,6 +14,7 @@
 #include "loom/ir/facts.h"
 #include "loom/ir/module.h"
 #include "loom/ir/types.h"
+#include "loom/ops/elementwise_fold.h"
 #include "loom/ops/index/carrier.h"
 #include "loom/ops/op_defs.h"
 #include "loom/ops/scalar/compare.h"
@@ -432,16 +433,9 @@ iree_status_t loom_scf_select_canonicalize(loom_op_t* op,
                                            loom_rewriter_t* rewriter) {
   loom_value_id_t true_value = loom_scf_select_true_value(op);
   loom_value_id_t false_value = loom_scf_select_false_value(op);
-  if (true_value == false_value) {
-    return loom_scf_replace_results_and_erase(op, rewriter, &true_value, 1);
-  }
-
-  bool condition = false;
-  if (loom_value_facts_as_exact_bool(
-          loom_rewriter_value_facts(rewriter, loom_scf_select_condition(op)),
-          &condition)) {
-    loom_value_id_t replacement = condition ? true_value : false_value;
-    return loom_scf_replace_results_and_erase(op, rewriter, &replacement, 1);
+  loom_value_id_t value = loom_select_forwarded_value(op, rewriter);
+  if (value != LOOM_VALUE_ID_INVALID) {
+    return loom_scf_replace_results_and_erase(op, rewriter, &value, 1);
   }
 
   loom_type_t result_type =

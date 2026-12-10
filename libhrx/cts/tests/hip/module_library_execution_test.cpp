@@ -1135,6 +1135,12 @@ TEST_F(HipModuleLibraryExecutionTest,
   ASSERT_NE(nullptr, captured_params.extra);
   ASSERT_EQ(hipSuccess,
             api_.graph_kernel_node_set_params(exact_node, &captured_params));
+  // The public grid describes two groups but cannot express the 36 active
+  // workitems in the last group. Edits must preserve the captured extent.
+  hipKernelNodeParams changed_grid = captured_params;
+  changed_grid.gridDim.x = 1;
+  ASSERT_EQ(hipErrorInvalidValue,
+            api_.graph_kernel_node_set_params(exact_node, &changed_grid));
 
   hipGraphExec_t exact_exec = nullptr;
   ASSERT_EQ(hipSuccess, api_.graph_instantiate(&exact_exec, exact_graph,
@@ -1143,6 +1149,10 @@ TEST_F(HipModuleLibraryExecutionTest,
                                                /*log_buffer_size=*/0));
   ASSERT_EQ(hipSuccess, api_.graph_exec_kernel_node_set_params(
                             exact_exec, exact_node, &captured_params));
+  hipKernelNodeParams changed_block = captured_params;
+  changed_block.blockDim.x = 32;
+  ASSERT_EQ(hipErrorInvalidValue, api_.graph_exec_kernel_node_set_params(
+                                      exact_exec, exact_node, &changed_block));
   ASSERT_EQ(hipSuccess, api_.memcpy(output, zeros.data(), sizeof(zeros),
                                     hipMemcpyHostToDevice));
   ASSERT_EQ(hipSuccess, api_.graph_launch(exact_exec, capture_stream));

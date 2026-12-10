@@ -22,14 +22,6 @@
 #include "loom/target/arch/amd/xdna/aie2p/pipeline/pass.h"
 #include "loom/target/arch/amd/xdna/aie2p/profile.h"
 
-static iree_status_t loom_aie2p_target_provider_select_profile(
-    iree_string_view_t selector, const loom_target_profile_t** out_profile) {
-  const loom_aie2p_target_profile_t* profile = NULL;
-  IREE_RETURN_IF_ERROR(loom_aie2p_target_profile_select(selector, &profile));
-  *out_profile = profile ? &profile->base : NULL;
-  return iree_ok_status();
-}
-
 static const loom_low_verify_provider_t* const kAie2pLowVerifyProviders[] = {
     &loom_aie2p_low_verify_provider,
 };
@@ -216,7 +208,7 @@ const loom_target_provider_t loom_aie2p_target_provider = {
     .pass_registry = &loom_aie2p_pipeline_pass_registry,
     .contribute_pipeline = loom_aie2p_provider_contribute_pipeline,
     .requires_lexical_worker_preparation = true,
-    .select_profile = loom_aie2p_target_provider_select_profile,
+    .select_profile = loom_aie2p_select_profile,
     .target_fact_type = &loom_aie2p_target_fact_type,
 };
 
