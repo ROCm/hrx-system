@@ -37,10 +37,6 @@ void loom_serve_text_pending_observe(loom_serve_text_service_t* service) {
   iree_slim_mutex_unlock(&service->heartbeat.mutex);
 }
 
-// A ring request leaving a shard's queue unadmitted, rejected or cancelled,
-// is dropped by every shard. That shard never published its row ready, so no
-// shard can have placed it in a packet, and a peer that admitted it would
-// otherwise keep a row that is never placed and never submits.
 // Gives every shard of the ring this shard's reason for refusing a request,
 // so the shard it arrived on answers its client with the same error.
 static void loom_serve_text_ring_refuse(
@@ -54,6 +50,10 @@ static void loom_serve_text_ring_refuse(
   }
 }
 
+// A ring request leaving a shard's queue unadmitted, rejected or cancelled,
+// is dropped by every shard. That shard never published its row ready, so no
+// shard can have placed it in a packet, and a peer that admitted it would
+// otherwise keep a row that is never placed and never submits.
 static void loom_serve_text_pending_release_claim(
     void* self, const loom_serve_text_pending_request_t* pending) {
   loom_serve_text_service_t* service = self;
@@ -524,6 +524,11 @@ void loom_serve_text_propose_one(char kind, const char* name,
   snprintf(out->names[0], sizeof(out->names[0]), "%c%s", kind, name);
 }
 
+static iree_status_t loom_serve_text_take_suspended(
+    loom_serve_text_service_t* service,
+    const loom_serve_text_session_cache_entry_t* protected_entry,
+    bool* out_taken);
+
 // Moves the oldest idle history still in its execution row into the detached
 // cache, where parking can reach it. A full cache first parks its oldest
 // history to make room.
@@ -533,6 +538,11 @@ static iree_status_t loom_serve_text_retain_idle_row(
   *out_retained = false;
   if (!service->eviction.capacity) {
     return iree_ok_status();
+  }
+  if (service->cache.count >= service->cache.capacity) {
+    bool taken = false;
+    IREE_RETURN_IF_ERROR(loom_serve_text_take_suspended(
+        service, service->pending.prepared.cached, &taken));
   }
   if (service->cache.count >= service->cache.capacity) {
     return loom_serve_text_park_oldest(service,
@@ -770,16 +780,20 @@ static iree_status_t loom_serve_text_prepare_admission(void* user_data) {
                       : LOOM_SERVE_TEXT_SHARD_ROW_NONE);
 }
 
-// A park that completed while another owner shared the history leaves it
-// suspended in its cache record; once it is the only owner it can move to the
-// parked list without device work.
+// A park that completed while another owner shared the history, or a parked
+// history restored for a request that then went away, stays suspended in its
+// cache record; once it has one owner it moves to the parked list without
+// device work.
 static iree_status_t loom_serve_text_take_suspended(
-    loom_serve_text_service_t* service, bool* out_taken) {
+    loom_serve_text_service_t* service,
+    const loom_serve_text_session_cache_entry_t* protected_entry,
+    bool* out_taken) {
   *out_taken = false;
   for (iree_host_size_t i = 0;
        i < service->cache.entry_extent && !*out_taken; ++i) {
     loom_serve_text_session_cache_entry_t* entry = &service->cache.entries[i];
-    if (!entry->lifetime.id || !entry->endpoint.state) {
+    if (!entry->lifetime.id || !entry->endpoint.state ||
+        entry == protected_entry) {
       continue;
     }
     bool borrowed = false;
@@ -893,7 +907,7 @@ static bool loom_serve_text_begin_preparation_at(
   while (parked && iree_status_is_ok(status) && !cached) {
     bool taken = false;
     if (service->cache.count >= service->cache.capacity) {
-      status = loom_serve_text_take_suspended(service, &taken);
+      status = loom_serve_text_take_suspended(service, NULL, &taken);
     }
     if (iree_status_is_ok(status)) {
       status = loom_serve_text_parked_restore(
@@ -992,6 +1006,11 @@ static iree_status_t loom_serve_text_retain_selected(
     return iree_ok_status();
   }
   *out_ready = false;
+  if (service->cache.count >= service->cache.capacity) {
+    bool taken = false;
+    IREE_RETURN_IF_ERROR(loom_serve_text_take_suspended(
+        service, service->pending.prepared.cached, &taken));
+  }
   if (service->cache.count > service->cache.capacity) {
     return iree_ok_status();
   }

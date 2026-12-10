@@ -217,6 +217,40 @@ TEST_F(SmallCacheParkingTextServiceTest,
   }
 }
 
+TEST_F(SmallCacheParkingTextServiceTest,
+       ReturnsWhoseClientsLeaveDoNotKeepANewPromptFromParkingIdleRows) {
+  Start();
+  const auto replies = FillPool();
+  ASSERT_GE(ParkedCount(), 2u);
+  // Each return takes its parked history back into a cache record before its
+  // closed client is noticed, leaving that record suspended.
+  for (size_t i = 0; i < 2; ++i) {
+    const int client =
+        Send(Request(Message("user", "abxa") + "," +
+                         Message("assistant", replies[i]) + "," +
+                         Message("user", "b"),
+                     2),
+             "X-Loom-Session: s-" + std::to_string(i) + "\r\n");
+    EXPECT_EQ(close(client), 0);
+  }
+  std::string prompt(30, 'a');
+  for (size_t i = 0; i < prompt.size(); ++i) prompt[i] = "abx"[i * 7 % 3];
+  const auto response =
+      Read(Send(Request(Message("user", prompt), 2)), /*allow_empty=*/true);
+  EXPECT_EQ(Content(response), Oracle::Complete(prompt, 2)) << response;
+  // A return cancelled after it started running gives up its history, so
+  // only the conversations nobody left must come back from host memory.
+  for (size_t i = 0; i < replies.size(); ++i) {
+    const auto turn = SecondTurn(i, replies[i]);
+    EXPECT_EQ(Content(turn), Oracle::Complete("abxa" + replies[i] + "#b", 2))
+        << "session " << i << ": " << turn;
+    if (i >= 2) {
+      EXPECT_NE(turn.find(R"("cached_tokens":5})"), std::string::npos)
+          << "session " << i << ": " << turn;
+    }
+  }
+}
+
 // Each prompt below captures one frontier and each of its returns one more.
 constexpr size_t kFrontiers = 8;
 
@@ -1228,6 +1262,42 @@ TEST_F(RingedPairParkingTextServiceTest,
   metrics = IdleMetrics();
   ExpectShardsAgree(metrics);
   EXPECT_GT(ParkedCount(0), 0u);
+}
+
+TEST_F(RingedPairParkingTextServiceTest,
+       ALongTurnParksEveryOtherIdleHistoryAndIsServed) {
+  StartPair();
+  constexpr size_t kConversations = 6;
+  std::vector<std::string> messages, transcripts;
+  for (size_t i = 0; i < kConversations; ++i) {
+    transcripts.push_back(Prompt(8, 200 + i));
+    messages.push_back(Message("user", transcripts.back()));
+  }
+  for (size_t turn = 0; turn < 2; ++turn) {
+    for (size_t i = 0; i < kConversations; ++i) {
+      const auto response =
+          Read(Send(Request(messages[i], 2)), /*allow_empty=*/true);
+      ASSERT_EQ(response.find("HTTP/1.1 200"), 0u)
+          << "conversation " << i << " turn " << turn << ": " << response;
+      const std::string reply = Content(response);
+      ASSERT_EQ(reply, Oracle::Complete(transcripts[i], 2));
+      messages[i] += "," + Message("assistant", reply) + "," +
+                     Message("user", "b");
+      transcripts[i] += reply + "#b";
+    }
+  }
+  ExpectShardsAgree(IdleMetrics());
+  for (size_t i : {size_t{0}, kConversations - 1}) {
+    SCOPED_TRACE("conversation " + std::to_string(i));
+    const std::string turn = Prompt(kLongPrompt - transcripts[i].size(), 300);
+    const auto response =
+        Read(Send(Request(messages[i] + "," + Message("assistant", "a") + "," +
+                              Message("user", turn),
+                          2)),
+             /*allow_empty=*/true);
+    EXPECT_EQ(response.find("HTTP/1.1 200"), 0u) << response;
+    ExpectShardsAgree(IdleMetrics());
+  }
 }
 
 TEST_F(RingedPairParkingTextServiceTest,
