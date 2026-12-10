@@ -34,8 +34,12 @@ typedef uint64_t loom_serve_text_shard_sequence_t;
 
 #define LOOM_SERVE_TEXT_SHARD_DECISION_NAMES 16
 
-// One ring-wide park round of a request: value is the number of named idle
-// histories to park.
+// The step of a request's ring-wide name, as opposed to its park rounds.
+#define LOOM_SERVE_TEXT_SHARD_NAME_STEP UINT32_MAX
+
+// One ring-wide round of a request: value is the number of names. A park round
+// names the idle histories and frontiers to park or the row histories to move
+// into the detached cache; the name step names the history the request takes.
 typedef struct loom_serve_text_shard_decision_t {
   uint32_t value;
   char names[LOOM_SERVE_TEXT_SHARD_DECISION_NAMES][65];
@@ -114,22 +118,29 @@ typedef struct loom_serve_text_shard_vtable_t {
   // every shard of a pass by construction.
   uint64_t (*placed_rows)(void* self, iree_host_size_t shard_index,
                           uint64_t ready);
-  // Resolves park round |step| of request |sequence|: the first shard to ask
-  // establishes |proposal|, and every shard receives the same answer. Victims
-  // depend on each card's clock and pool timing, so shards that chose alone
-  // would hold different histories resident and stop agreeing on pressure.
-  // The ring keeps only the names every shard can apply now; an empty answer
-  // parks nothing and records nothing.
+  // Resolves round |step| of request |sequence|: the first shard to ask
+  // establishes |proposal|, and every shard receives the same answer whatever
+  // its own state. Victims depend on each card's clock and pool timing, so
+  // shards that chose alone would hold different histories resident and stop
+  // agreeing on pressure. A shard reaches a step at the same point of that
+  // request's admission as the shard that established it, so it can follow the
+  // answer there; judging a peer by its state at another point is what made
+  // shards disagree.
   iree_status_t (*decide)(void* self, loom_serve_text_shard_sequence_t sequence,
                           uint32_t step, iree_host_size_t shard_index,
                           const loom_serve_text_shard_decision_t* proposal,
                           loom_serve_text_shard_decision_t* out_decision);
-  // Hands shard |shard_index| the oldest park decision a peer took that it has
-  // not read, and marks it read. A shard that admitted a request without
-  // pressure never reaches that request's park steps; applying its peers'
-  // parks keeps every card's idle histories, and so its pressure, in step. A
+  // Hands shard |shard_index| the oldest park round a peer decided that it has
+  // not read, and marks it read, skipping every round of the |held_count|
+  // requests in |held|, which this shard still holds queued and reaches
+  // itself. A shard that admitted, rejected or dropped a request without
+  // reaching one of its rounds applies that round here, which keeps every
+  // card's idle histories, and so its pressure, in step. Name steps are never
+  // handed out; one whose request this shard no longer holds is dropped. A
   // NULL out_decision only reports whether one is unread.
   bool (*catch_up)(void* self, iree_host_size_t shard_index,
+                   const loom_serve_text_shard_sequence_t* held,
+                   iree_host_size_t held_count,
                    loom_serve_text_shard_decision_t* out_decision);
   // Records that shard |shard_index| failed with |code|. Its peers can no
   // longer exchange with it: a peer that submitted a forward pass after the
@@ -149,6 +160,11 @@ typedef struct loom_serve_text_shard_vtable_t {
   // table full nothing is recorded: the request runs to its end on every shard
   // and a later cancellation asks again.
   void (*cancel)(void* self, loom_serve_text_shard_sequence_t sequence);
+  // Cancels request |sequence| on every shard at once, because one shard
+  // rejected it before admitting it. That shard never published its row ready,
+  // so no shard can have placed it in a packet, and a shard that admitted it
+  // drops it at once. Repeating it changes nothing.
+  void (*reject)(void* self, loom_serve_text_shard_sequence_t sequence);
   // Whether |sequence| is cancelled, and the first submission without it.
   bool (*cancelled)(void* self, loom_serve_text_shard_sequence_t sequence,
                     uint64_t* out_submission);

@@ -271,6 +271,19 @@ loom_serve_text_session_t* loom_serve_text_session_cache_oldest_row(
   return oldest;
 }
 
+loom_serve_text_session_t* loom_serve_text_session_cache_named_row(
+    loom_serve_text_session_cache_t* cache, iree_host_size_t row_count,
+    loom_serve_text_session_t* const* rows, const char* name,
+    const loom_serve_text_session_t* protected_row) {
+  for (iree_host_size_t i = 0; cache->capacity && i < row_count; ++i) {
+    if (loom_serve_text_session_cache_row_eligible(rows[i], protected_row) &&
+        name[0] && !strcmp(rows[i]->lifetime.name, name)) {
+      return rows[i];
+    }
+  }
+  return NULL;
+}
+
 bool loom_serve_text_session_cache_evict(
     loom_serve_text_session_cache_t* cache, iree_host_size_t row_count,
     loom_serve_text_session_t* const* rows,

@@ -81,6 +81,9 @@ struct loom_serve_text_service_t {
   iree_string_view_t name;
   // Borrowed ring membership; count below two leaves every sharded path inert.
   loom_serve_text_shard_t shard;
+  // A round its ring decided that this shard cannot follow yet, while a peer
+  // is ahead of it; it follows it before anything else. Zero value when none.
+  loom_serve_text_shard_decision_t ring_owed;
   // Epochs this shard has submitted; every shard of a ring submits the same
   // sequence, so the count names the same packet on every card.
   uint64_t ring_submissions;

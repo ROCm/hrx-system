@@ -78,8 +78,20 @@ iree_status_t loom_serve_text_ring_decisions_decide(
   return status;
 }
 
+static bool loom_serve_text_ring_decisions_held(
+    loom_serve_text_shard_sequence_t sequence,
+    const loom_serve_text_shard_sequence_t* held, iree_host_size_t held_count) {
+  for (iree_host_size_t i = 0; i < held_count; ++i) {
+    if (held[i] == sequence) {
+      return true;
+    }
+  }
+  return false;
+}
+
 bool loom_serve_text_ring_decisions_catch_up(
     loom_serve_text_ring_decisions_t* decisions, iree_host_size_t shard_index,
+    const loom_serve_text_shard_sequence_t* held, iree_host_size_t held_count,
     loom_serve_text_shard_decision_t* out_decision) {
   if (shard_index >= 64) {
     return false;
@@ -88,10 +100,18 @@ bool loom_serve_text_ring_decisions_catch_up(
   iree_slim_mutex_lock(&decisions->mutex);
   iree_host_size_t oldest = IREE_ARRAYSIZE(decisions->records);
   for (iree_host_size_t i = 0; i < IREE_ARRAYSIZE(decisions->records); ++i) {
-    if (decisions->records[i].sequence &&
-        !(decisions->records[i].readers & bit) &&
-        (oldest == IREE_ARRAYSIZE(decisions->records) ||
-         decisions->records[i].serial < decisions->records[oldest].serial)) {
+    if (!decisions->records[i].sequence ||
+        (decisions->records[i].readers & bit) ||
+        loom_serve_text_ring_decisions_held(decisions->records[i].sequence,
+                                            held, held_count)) {
+      continue;
+    }
+    if (decisions->records[i].step == LOOM_SERVE_TEXT_SHARD_NAME_STEP) {
+      loom_serve_text_ring_decisions_read(decisions, i, bit);
+      continue;
+    }
+    if (oldest == IREE_ARRAYSIZE(decisions->records) ||
+        decisions->records[i].serial < decisions->records[oldest].serial) {
       oldest = i;
     }
   }

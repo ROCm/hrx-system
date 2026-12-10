@@ -174,16 +174,66 @@ static void loom_serve_text_eviction_name_prefix(
     const loom_serve_text_prefix_entry_t* entry,
     loom_serve_text_shard_decision_t* proposal) {
   snprintf(proposal->names[proposal->value++], sizeof(proposal->names[0]),
-           "%c%" PRIu64, LOOM_SERVE_TEXT_EVICTION_PREFIX_NAME, entry->serial);
+           "%c%" PRIu64 ".%016" PRIx64, LOOM_SERVE_TEXT_EVICTION_PREFIX_NAME,
+           (uint64_t)entry->count,
+           loom_serve_text_prefix_cache_identity(entry->tokens, entry->count));
+}
+
+static bool loom_serve_text_eviction_parse_prefix(const char* name,
+                                                  iree_host_size_t* out_count,
+                                                  uint64_t* out_identity) {
+  if (name[0] != LOOM_SERVE_TEXT_EVICTION_PREFIX_NAME) {
+    return false;
+  }
+  char* end = NULL;
+  *out_count = (iree_host_size_t)strtoull(name + 1, &end, 10);
+  if (!end || *end != '.') {
+    return false;
+  }
+  *out_identity = strtoull(end + 1, NULL, 16);
+  return true;
 }
 
 static loom_serve_text_prefix_entry_t* loom_serve_text_eviction_named_prefix(
     loom_serve_text_eviction_t* eviction, const char* name) {
-  if (!eviction->prefixes || name[0] != LOOM_SERVE_TEXT_EVICTION_PREFIX_NAME) {
+  iree_host_size_t count = 0;
+  uint64_t identity = 0;
+  if (!eviction->prefixes ||
+      !loom_serve_text_eviction_parse_prefix(name, &count, &identity)) {
     return NULL;
   }
-  return loom_serve_text_prefix_cache_find_serial(eviction->prefixes,
-                                                  strtoull(name + 1, NULL, 10));
+  return loom_serve_text_prefix_cache_find_identity(eviction->prefixes, count,
+                                                    identity);
+}
+
+// Where a named prefix frontier stands on this shard, as classify reports for
+// a history.
+static loom_serve_text_eviction_standing_t
+loom_serve_text_eviction_prefix_standing(loom_serve_text_eviction_t* eviction,
+                                         const char* name) {
+  iree_host_size_t count = 0;
+  uint64_t identity = 0;
+  if (!eviction->prefixes ||
+      !loom_serve_text_eviction_parse_prefix(name, &count, &identity)) {
+    return LOOM_SERVE_TEXT_EVICTION_UNPARKABLE;
+  }
+  const loom_serve_text_prefix_entry_t* entry =
+      loom_serve_text_prefix_cache_find_identity(eviction->prefixes, count,
+                                                 identity);
+  if (!entry) {
+    return loom_serve_text_prefix_cache_holds_parked(eviction->prefixes, count,
+                                                     identity)
+               ? LOOM_SERVE_TEXT_EVICTION_PARKED
+               : LOOM_SERVE_TEXT_EVICTION_UNPARKABLE;
+  }
+  if (loom_serve_text_checkpoint_suspended_bytes(entry->state)) {
+    return LOOM_SERVE_TEXT_EVICTION_PARKED;
+  }
+  return loom_serve_text_prefix_cache_is_parkable(
+             eviction->prefixes, entry,
+             loom_serve_text_eviction_protected_prefix(eviction))
+             ? LOOM_SERVE_TEXT_EVICTION_PARKABLE
+             : LOOM_SERVE_TEXT_EVICTION_UNPARKABLE;
 }
 
 void loom_serve_text_eviction_name_row(
@@ -272,6 +322,16 @@ static iree_status_t loom_serve_text_eviction_suspend(
   return iree_ok_status();
 }
 
+static iree_status_t loom_serve_text_eviction_suspend_prefix(
+    loom_serve_text_eviction_t* eviction, loom_serve_text_prefix_entry_t* entry,
+    loom_runtime_execution_frontier_t* out_frontier) {
+  IREE_RETURN_IF_ERROR(
+      loom_serve_text_checkpoint_submit_suspend(entry->state, out_frontier));
+  ++entry->pending;
+  eviction->parking_prefixes[eviction->parking_prefix_count++] = entry;
+  return iree_ok_status();
+}
+
 iree_status_t loom_serve_text_eviction_park(
     loom_serve_text_eviction_t* eviction,
     loom_serve_text_session_cache_t* cache,
@@ -293,10 +353,8 @@ iree_status_t loom_serve_text_eviction_park(
               loom_serve_text_eviction_protected_prefix(eviction))) {
         continue;
       }
-      IREE_RETURN_IF_ERROR(loom_serve_text_checkpoint_submit_suspend(
-          prefix->state, out_frontier));
-      ++prefix->pending;
-      eviction->parking_prefixes[eviction->parking_prefix_count++] = prefix;
+      IREE_RETURN_IF_ERROR(loom_serve_text_eviction_suspend_prefix(
+          eviction, prefix, out_frontier));
       *out_parked = true;
       continue;
     }
@@ -345,6 +403,45 @@ loom_serve_text_eviction_standing_t loom_serve_text_eviction_classify(
              : LOOM_SERVE_TEXT_EVICTION_PARKABLE;
 }
 
+iree_status_t loom_serve_text_eviction_unfollowable(const char* name) {
+  return iree_make_status(
+      IREE_STATUS_INTERNAL,
+      "this shard cannot follow its ring's decision on '%s'; its cards no "
+      "longer hold the same histories",
+      name[0] > LOOM_SERVE_TEXT_EVICTION_RELEASE_NAME ? name : name + 1);
+}
+
+static loom_serve_text_eviction_standing_t loom_serve_text_eviction_standing(
+    loom_serve_text_eviction_t* eviction,
+    loom_serve_text_session_cache_t* cache,
+    loom_serve_text_parked_list_t* parked,
+    const loom_serve_text_session_cache_entry_t* protected_entry,
+    const char* name) {
+  return name[0] == LOOM_SERVE_TEXT_EVICTION_PREFIX_NAME
+             ? loom_serve_text_eviction_prefix_standing(eviction, name)
+             : loom_serve_text_eviction_classify(cache, parked,
+                                                 protected_entry, name);
+}
+
+bool loom_serve_text_eviction_followable(
+    loom_serve_text_eviction_t* eviction,
+    loom_serve_text_session_cache_t* cache,
+    loom_serve_text_parked_list_t* parked,
+    const loom_serve_text_session_cache_entry_t* protected_entry,
+    const loom_serve_text_shard_decision_t* decision) {
+  const uint32_t count =
+      iree_min(decision->value, (uint32_t)IREE_ARRAYSIZE(decision->names));
+  for (uint32_t i = 0; i < count; ++i) {
+    if (loom_serve_text_eviction_standing(eviction, cache, parked,
+                                          protected_entry,
+                                          decision->names[i]) ==
+        LOOM_SERVE_TEXT_EVICTION_UNPARKABLE) {
+      return false;
+    }
+  }
+  return true;
+}
+
 iree_status_t loom_serve_text_eviction_apply(
     loom_serve_text_eviction_t* eviction,
     loom_serve_text_session_cache_t* cache,
@@ -359,17 +456,25 @@ iree_status_t loom_serve_text_eviction_apply(
   const uint32_t count =
       iree_min(decision->value, (uint32_t)IREE_ARRAYSIZE(decision->names));
   for (uint32_t i = 0; i < count; ++i) {
-    if (loom_serve_text_eviction_classify(cache, parked, protected_entry,
-                                          decision->names[i]) ==
+    const char* name = decision->names[i];
+    if (loom_serve_text_eviction_standing(eviction, cache, parked,
+                                          protected_entry, name) ==
         LOOM_SERVE_TEXT_EVICTION_UNPARKABLE) {
-      return iree_make_status(
-          IREE_STATUS_INTERNAL,
-          "this shard cannot park '%s', which its ring decided to park; its "
-          "cards no longer hold the same histories",
-          decision->names[i]);
+      return loom_serve_text_eviction_unfollowable(name);
     }
   }
   for (uint32_t i = 0; i < count; ++i) {
+    loom_serve_text_prefix_entry_t* prefix =
+        loom_serve_text_eviction_named_prefix(eviction, decision->names[i]);
+    if (prefix) {
+      if (!prefix->pending &&
+          !loom_serve_text_checkpoint_suspended_bytes(prefix->state)) {
+        IREE_RETURN_IF_ERROR(loom_serve_text_eviction_suspend_prefix(
+            eviction, prefix, out_frontier));
+        *out_parked = true;
+      }
+      continue;
+    }
     loom_serve_text_session_cache_entry_t* entry =
         loom_serve_text_session_cache_find(
             cache, iree_make_cstring_view(decision->names[i]));

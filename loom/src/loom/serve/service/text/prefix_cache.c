@@ -83,14 +83,41 @@ void loom_serve_text_prefix_cache_touch(loom_serve_text_prefix_cache_t* cache,
   entry->last_active_time = iree_time_now();
 }
 
-loom_serve_text_prefix_entry_t* loom_serve_text_prefix_cache_find_serial(
-    loom_serve_text_prefix_cache_t* cache, uint64_t serial) {
+uint64_t loom_serve_text_prefix_cache_identity(const int32_t* tokens,
+                                               iree_host_size_t count) {
+  uint64_t identity = UINT64_C(14695981039346656037);
+  for (iree_host_size_t i = 0; i < count; ++i) {
+    identity = (identity ^ (uint32_t)tokens[i]) * UINT64_C(1099511628211);
+  }
+  return identity;
+}
+
+loom_serve_text_prefix_entry_t* loom_serve_text_prefix_cache_find_identity(
+    loom_serve_text_prefix_cache_t* cache, iree_host_size_t count,
+    uint64_t identity) {
   for (iree_host_size_t i = 0; i < cache->capacity; ++i) {
-    if (cache->entries[i].state && cache->entries[i].serial == serial) {
-      return &cache->entries[i];
+    loom_serve_text_prefix_entry_t* entry = &cache->entries[i];
+    if (entry->state && entry->count == count &&
+        loom_serve_text_prefix_cache_identity(entry->tokens, entry->count) ==
+            identity) {
+      return entry;
     }
   }
   return NULL;
+}
+
+bool loom_serve_text_prefix_cache_holds_parked(
+    const loom_serve_text_prefix_cache_t* cache, iree_host_size_t count,
+    uint64_t identity) {
+  for (const loom_serve_text_prefix_parked_t* parked = cache->parked; parked;
+       parked = parked->next) {
+    if (parked->count == count &&
+        loom_serve_text_prefix_cache_identity(parked->tokens, parked->count) ==
+            identity) {
+      return true;
+    }
+  }
+  return false;
 }
 
 void loom_serve_text_prefix_cache_release(

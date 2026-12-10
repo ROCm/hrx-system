@@ -115,13 +115,6 @@ iree_status_t loom_serve_text_service_check_mirror(
     loom_serve_text_service_t* service, iree_string_view_t name,
     iree_string_view_t checkpoint);
 
-// Whether this shard could follow its ring's decision to park the named idle
-// history now, protecting the history its selected request holds: it is
-// parkable here or already parked. The ring decides only names every shard can
-// follow, and a shard that later cannot is a fault.
-bool loom_serve_text_service_parkable(loom_serve_text_service_t* service,
-                                      const char* name);
-
 // Queues a peer shard's copy of a logical request this service did not accept.
 //
 // Called by the ring on behalf of the shard that did accept it, on the one

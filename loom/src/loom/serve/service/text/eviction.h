@@ -120,6 +120,12 @@ void loom_serve_text_eviction_propose(
 
 // Names of prefix records start with this byte, which no session name holds.
 #define LOOM_SERVE_TEXT_EVICTION_PREFIX_NAME '\x01'
+// A ring decision whose only name starts with this byte moves the idle history
+// it names from its execution row into the detached cache.
+#define LOOM_SERVE_TEXT_EVICTION_RETAIN_NAME '\x02'
+// A ring decision whose only name starts with this byte drops the detached
+// history it names.
+#define LOOM_SERVE_TEXT_EVICTION_RELEASE_NAME '\x03'
 #define LOOM_SERVE_TEXT_EVICTION_PREFIX (UINT64_C(1) << 63)
 
 // Names of running requests a ring suspends start with this byte, followed by
@@ -179,6 +185,17 @@ loom_serve_text_eviction_standing_t loom_serve_text_eviction_classify(
     loom_serve_text_parked_list_t* parked,
     const loom_serve_text_session_cache_entry_t* protected_entry,
     const char* name);
+
+// The failure of a shard that can never follow its ring's decision on name.
+iree_status_t loom_serve_text_eviction_unfollowable(const char* name);
+
+// Whether this shard can park every name of decision now.
+bool loom_serve_text_eviction_followable(
+    loom_serve_text_eviction_t* eviction,
+    loom_serve_text_session_cache_t* cache,
+    loom_serve_text_parked_list_t* parked,
+    const loom_serve_text_session_cache_entry_t* protected_entry,
+    const loom_serve_text_shard_decision_t* decision);
 
 // Applies a ring's decision: submits the suspension of every named history
 // that is parkable here, as park does. A name that is unparkable here fails

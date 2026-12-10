@@ -88,9 +88,21 @@ bool loom_serve_text_prefix_cache_is_parkable(
     const loom_serve_text_prefix_entry_t* entry,
     const loom_serve_text_prefix_entry_t* protected_entry);
 
-// Finds the record with serial, or NULL.
-loom_serve_text_prefix_entry_t* loom_serve_text_prefix_cache_find_serial(
-    loom_serve_text_prefix_cache_t* cache, uint64_t serial);
+// Identity of a frontier's tokens. Every shard of a ring captures the same
+// frontiers from the same tokens, so this names one on all of them, which a
+// record's serial does not.
+uint64_t loom_serve_text_prefix_cache_identity(const int32_t* tokens,
+                                               iree_host_size_t count);
+
+// Finds the resident record of count tokens with identity, or NULL.
+loom_serve_text_prefix_entry_t* loom_serve_text_prefix_cache_find_identity(
+    loom_serve_text_prefix_cache_t* cache, iree_host_size_t count,
+    uint64_t identity);
+
+// Whether a parked frontier of count tokens has identity.
+bool loom_serve_text_prefix_cache_holds_parked(
+    const loom_serve_text_prefix_cache_t* cache, iree_host_size_t count,
+    uint64_t identity);
 
 // Releases the oldest parked frontiers past capacity: their snapshots, files
 // and token copies.
