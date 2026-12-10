@@ -220,13 +220,15 @@ static iree_status_t loom_serve_text_ring_origin_publish(void* self,
   }
   iree_status_t status = origin->client.vtable->publish(
       origin->client.self, out_ready, out_progress);
-  if (!iree_status_is_ok(status) && loom_serve_text_ring_origin_gone(origin)) {
+  if (!iree_status_is_ok(status)) {
+    // A send the transport refused means the client is gone even before the
+    // connection records its failure; is_open then cancels through the ring.
     iree_status_ignore(status);
+    origin->gone = true;
     *out_ready = true;
     *out_progress = false;
-    return iree_ok_status();
   }
-  return status;
+  return iree_ok_status();
 }
 
 static iree_status_t loom_serve_text_ring_origin_reject(
