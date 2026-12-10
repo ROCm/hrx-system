@@ -103,8 +103,12 @@ typedef struct iree_hal_streaming_stream_t {
 
   // Semaphore chain for synchronization.
   iree_hal_semaphore_t* timeline_semaphore;
-  uint64_t pending_value;    // Last value a submission has been accepted for.
-  uint64_t completed_value;  // Last value we've verified as completed
+  // Last value a submission has been accepted for.
+  uint64_t pending_value;
+  // Last value verified as completed.
+  uint64_t completed_value;
+  // Owned sticky accepted-prefix failure, protected by |mutex|.
+  iree_status_t terminal_status;
 
   // Exact hardware queue retained while the stream remains attached to its
   // context.
@@ -165,6 +169,9 @@ typedef struct iree_hal_streaming_stream_t {
 static inline iree_status_t iree_hal_streaming_stream_reserve_next_value_locked(
     iree_hal_streaming_stream_t* stream, uint64_t* out_wait_value,
     uint64_t* out_signal_value) {
+  if (!iree_status_is_ok(stream->terminal_status)) {
+    return iree_status_clone(stream->terminal_status);
+  }
   const uint64_t wait_value = stream->pending_value;
   if (IREE_UNLIKELY(wait_value >= IREE_HAL_SEMAPHORE_MAX_VALUE)) {
     return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,

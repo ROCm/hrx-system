@@ -187,10 +187,11 @@ typedef struct iree_hal_streaming_submission_t {
 } iree_hal_streaming_submission_t;
 
 // Prepares queue selection and completion ownership before acceptance. Requires
-// the stream mutex and a live context. |queue| is the stream's ordinary queue
-// or its separately owned cooperative realization. Every successful prepare
-// must be finished under the same stream lock; failure leaves no transaction
-// live.
+// the stream mutex, a live context, and |signal_value| reserved by
+// iree_hal_streaming_stream_reserve_next_value_locked in the same critical
+// section. |queue| is the stream's ordinary queue or its separately owned
+// cooperative realization. Every successful prepare must be finished under the
+// same stream lock; failure leaves no transaction live.
 iree_status_t iree_hal_streaming_submission_prepare_locked(
     iree_hal_streaming_stream_t* stream, iree_hal_queue_t* queue,
     uint64_t signal_value, iree_hal_streaming_submission_flags_t flags,
@@ -202,6 +203,14 @@ iree_status_t iree_hal_streaming_submission_prepare_locked(
 void iree_hal_streaming_submission_finish_locked(
     iree_hal_streaming_stream_t* stream,
     iree_hal_streaming_submission_t* submission, bool accepted);
+
+// Publishes and fails a prepared submission after a compound operation
+// accepted a prefix but rejected its final signal. A prepared independent lane
+// becomes non-recyclable until authoritative queue teardown. |status| is
+// borrowed.
+void iree_hal_streaming_submission_fail_locked(
+    iree_hal_streaming_stream_t* stream,
+    iree_hal_streaming_submission_t* submission, const iree_status_t status);
 
 #ifdef __cplusplus
 }  // extern "C"

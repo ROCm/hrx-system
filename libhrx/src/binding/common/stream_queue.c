@@ -939,3 +939,20 @@ void iree_hal_streaming_submission_finish_locked(
   }
   submission->completion = NULL;
 }
+
+void iree_hal_streaming_submission_fail_locked(
+    iree_hal_streaming_stream_t* stream,
+    iree_hal_streaming_submission_t* submission, const iree_status_t status) {
+  if (iree_status_is_ok(stream->terminal_status)) {
+    stream->terminal_status = iree_status_clone(status);
+  }
+  if (submission->completion) {
+    iree_slim_mutex_lock(&stream->context->value_wait_lane_mutex);
+    submission->completion->lane->has_failed_submission = true;
+    iree_slim_mutex_unlock(&stream->context->value_wait_lane_mutex);
+  }
+  iree_hal_streaming_submission_finish_locked(stream, submission,
+                                              /*accepted=*/true);
+  iree_hal_semaphore_fail(stream->timeline_semaphore,
+                          iree_status_clone(status));
+}
