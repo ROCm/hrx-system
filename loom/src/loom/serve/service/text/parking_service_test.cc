@@ -1645,7 +1645,36 @@ class DiskPreemptionTextServiceTest : public PreemptionTextServiceTest {
 };
 
 TEST_F(DiskPreemptionTextServiceTest, ASuspendedRequestResumesFromDisk) {
-  ExpectBothExact();
+  Start();
+  loom_serve::testing::StalledHttpClient a;
+  ASSERT_NO_FATAL_FAILURE(StartLongAndRunShort(&a));
+  // B stalls until A's snapshot has left host memory: a resume that finds the
+  // write still queued keeps the snapshot and reads nothing back.
+  loom_serve::testing::StalledHttpClient b;
+  ASSERT_NO_FATAL_FAILURE(b.Send(
+      server_, "/v1/chat/completions", Request(Message("user", "xab"), kSecond),
+      "POST", "X-Loom-Session: second\r\nX-Loom-Model: fixture-text\r\n"));
+  ASSERT_NO_FATAL_FAILURE(WaitForRecord("row_suspend"));
+  loom_runtime_snapshot_store_stats_t stats = {};
+  for (int i = 0; i < 2000; ++i) {
+    loom_serve_text_model_spill_stats(model_, &stats);
+    if (stats.disk_count && !stats.host_bytes) {
+      break;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  ASSERT_GT(stats.disk_count, 0u);
+  ASSERT_EQ(stats.host_bytes, 0u);
+  std::string a_response;
+  std::thread reader([&] {
+    a_response = a.Read();
+    a.Close();
+  });
+  const std::string b_response = b.Read();
+  reader.join();
+  EXPECT_EQ(Content(b_response), Oracle::Complete("xab", kSecond));
+  EXPECT_EQ(Content(a_response), Oracle::Complete("abxa", kLong));
+  EXPECT_GT(CountRecords("row_resume"), 0u);
   EXPECT_GT(Restores(), 0u);
 }
 
