@@ -317,6 +317,36 @@ static iree_status_t loom_serve_text_eviction_suspend_prefix(
   return iree_ok_status();
 }
 
+uint64_t loom_serve_text_eviction_decision_bytes(
+    loom_serve_text_eviction_t* eviction,
+    loom_serve_text_session_cache_t* cache,
+    const loom_serve_text_session_cache_entry_t* protected_entry,
+    const loom_serve_text_shard_decision_t* decision) {
+  uint64_t bytes = 0;
+  const uint32_t count =
+      iree_min(decision->value, (uint32_t)IREE_ARRAYSIZE(decision->names));
+  for (uint32_t i = 0; eviction->capacity && i < count; ++i) {
+    const loom_serve_text_prefix_entry_t* prefix =
+        loom_serve_text_eviction_named_prefix(eviction, decision->names[i]);
+    if (prefix) {
+      if (loom_serve_text_prefix_cache_is_parkable(
+              eviction->prefixes, prefix,
+              loom_serve_text_eviction_protected_prefix(eviction))) {
+        bytes += loom_serve_text_checkpoint_snapshot_bytes(prefix->state);
+      }
+      continue;
+    }
+    const loom_serve_text_session_cache_entry_t* entry =
+        loom_serve_text_session_cache_find(
+            cache, iree_make_cstring_view(decision->names[i]));
+    if (entry && entry != protected_entry && entry->endpoint.state &&
+        !entry->endpoint.pending) {
+      bytes += loom_serve_text_checkpoint_snapshot_bytes(entry->endpoint.state);
+    }
+  }
+  return bytes;
+}
+
 iree_status_t loom_serve_text_eviction_park(
     loom_serve_text_eviction_t* eviction,
     loom_serve_text_session_cache_t* cache,

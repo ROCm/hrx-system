@@ -329,6 +329,21 @@ loom_runtime_snapshot_t* loom_serve_text_model_recover_snapshot(
              : NULL;
 }
 
+uint64_t loom_serve_text_checkpoint_snapshot_bytes(
+    const loom_serve_text_checkpoint_t* checkpoint) {
+  uint64_t bytes = 0;
+  iree_status_ignore(loom_serve_text_state_checkpoint_snapshot_bytes(
+      checkpoint->state, &bytes));
+  return bytes;
+}
+
+bool loom_serve_text_model_spill_waits(loom_serve_text_model_t* model,
+                                       uint64_t bytes) {
+  loom_runtime_snapshot_store_t* store = model->state.spill_store;
+  return store && !loom_runtime_snapshot_store_admits(store, bytes) &&
+         loom_runtime_snapshot_store_stats(store).write_bytes;
+}
+
 bool loom_serve_text_model_spill_stats(
     const loom_serve_text_model_t* model,
     loom_runtime_snapshot_store_stats_t* out_stats) {

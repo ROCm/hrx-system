@@ -183,6 +183,13 @@ bool loom_serve_text_eviction_followable(
     const loom_serve_text_session_cache_entry_t* protected_entry,
     const loom_serve_text_shard_decision_t* decision);
 
+// Host bytes parking decision here would capture.
+uint64_t loom_serve_text_eviction_decision_bytes(
+    loom_serve_text_eviction_t* eviction,
+    loom_serve_text_session_cache_t* cache,
+    const loom_serve_text_session_cache_entry_t* protected_entry,
+    const loom_serve_text_shard_decision_t* decision);
+
 // Applies a ring's decision: submits the suspension of every named history
 // that is parkable here, as park does. A name that is unparkable here fails
 // with INTERNAL and submits nothing, since its peers park it regardless.

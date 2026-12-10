@@ -458,6 +458,9 @@ void loom_serve_text_state_row_release_reservation(
 // first; see loom_runtime_snapshot_store_capture for |required|.
 iree_status_t loom_serve_text_state_checkpoint_submit_suspend(
     loom_serve_text_state_checkpoint_t* checkpoint, bool required);
+// Bytes the image of a resident endpoint would take; zero once suspended.
+iree_status_t loom_serve_text_state_checkpoint_snapshot_bytes(
+    loom_serve_text_state_checkpoint_t* checkpoint, uint64_t* out_bytes);
 // Releases captured source IDs after successful readiness. Already-cold
 // endpoints retain their image without releasing any IDs twice.
 void loom_serve_text_state_checkpoint_complete_suspend(

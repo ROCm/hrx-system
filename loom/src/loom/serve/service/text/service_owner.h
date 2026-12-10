@@ -81,6 +81,9 @@ struct loom_serve_text_service_t {
   // A round its ring decided that this shard cannot follow yet, while a peer
   // is ahead of it; it follows it before anything else. Zero value when none.
   loom_serve_text_shard_decision_t ring_owed;
+  // This admission pass found the spill RAM budget too full to park and is
+  // waiting for disk writes to return it; their completion wakes the owner.
+  bool spill_paused;
   // Epochs this shard has submitted; every shard of a ring submits the same
   // sequence, so the count names the same packet on every card.
   uint64_t ring_submissions;

@@ -604,6 +604,23 @@ static iree_status_t loom_serve_text_checkpoint_plan_snapshot(
       state->host_allocator, out_count, out_ranges);
 }
 
+iree_status_t loom_serve_text_state_checkpoint_snapshot_bytes(
+    loom_serve_text_state_checkpoint_t* checkpoint, uint64_t* out_bytes) {
+  *out_bytes = 0;
+  if (checkpoint->snapshot || checkpoint->recurrent_slot == UINT32_MAX) {
+    return iree_ok_status();
+  }
+  iree_host_size_t range_count = 0;
+  loom_runtime_snapshot_range_t* ranges = NULL;
+  IREE_RETURN_IF_ERROR(loom_serve_text_checkpoint_plan_snapshot(
+      checkpoint, &range_count, &ranges));
+  for (iree_host_size_t i = 0; i < range_count; ++i) {
+    *out_bytes += ranges[i].length;
+  }
+  iree_allocator_free(checkpoint->owner->host_allocator, ranges);
+  return iree_ok_status();
+}
+
 iree_status_t loom_serve_text_state_checkpoint_submit_suspend(
     loom_serve_text_state_checkpoint_t* checkpoint, bool required) {
   loom_serve_text_state_t* state = checkpoint->owner;

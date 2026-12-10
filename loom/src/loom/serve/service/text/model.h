@@ -906,6 +906,10 @@ void loom_serve_text_checkpoint_complete_suspend(
 iree_status_t loom_serve_text_checkpoint_suspend(
     loom_serve_text_checkpoint_t* checkpoint);
 
+// Host bytes suspending a resident endpoint would take; zero once suspended.
+uint64_t loom_serve_text_checkpoint_snapshot_bytes(
+    const loom_serve_text_checkpoint_t* checkpoint);
+
 // Starts making the host snapshot of a suspended endpoint resident without
 // waiting on its spill file; see loom_runtime_snapshot_prefetch. Reports a
 // resident or warm endpoint as resident.
@@ -964,6 +968,13 @@ iree_host_size_t loom_serve_text_model_checkpoint_suspended_bytes(
 bool loom_serve_text_model_spill_stats(
     const loom_serve_text_model_t* model,
     loom_runtime_snapshot_store_stats_t* out_stats);
+
+// Whether capturing |bytes| more must wait for spill writes in flight to
+// return RAM budget. Queues the oldest parks to disk when the budget lacks
+// room. False without a spill directory or with no write in flight, since
+// nothing would then return budget.
+bool loom_serve_text_model_spill_waits(loom_serve_text_model_t* model,
+                                       uint64_t bytes);
 
 // Hands the caller the oldest parked snapshot a previous process left in the
 // spill directory, or NULL when none remain or there is no spill directory.
