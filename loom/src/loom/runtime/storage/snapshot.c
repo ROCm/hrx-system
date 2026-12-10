@@ -78,14 +78,25 @@ struct loom_runtime_snapshot_store_t {
   // Bytes of tracked snapshots whose disk writes are queued or running.
   uint64_t writing_bytes;
   uint64_t largest_capture;
+  // Released snapshots whose payloads are still charged, linked through
+  // previous and next until their last reference frees them.
+  loom_runtime_snapshot_t* released;
   loom_runtime_wake_callback_t observer;
 };
 
+static void loom_runtime_snapshot_return_charge(
+    loom_runtime_snapshot_t* snapshot);
+
+static void loom_runtime_snapshot_free(loom_runtime_snapshot_t* snapshot) {
+  iree_status_free(snapshot->failure);
+  iree_allocator_free(snapshot->host_allocator, snapshot->data);
+  loom_runtime_snapshot_return_charge(snapshot);
+  iree_allocator_free(snapshot->host_allocator, snapshot);
+}
+
 static void loom_runtime_snapshot_unref(loom_runtime_snapshot_t* snapshot) {
   if (iree_atomic_ref_count_dec(&snapshot->ref_count) == 1) {
-    iree_status_free(snapshot->failure);
-    iree_allocator_free(snapshot->host_allocator, snapshot->data);
-    iree_allocator_free(snapshot->host_allocator, snapshot);
+    loom_runtime_snapshot_free(snapshot);
   }
 }
 
@@ -396,11 +407,34 @@ static void loom_runtime_snapshot_store_discharge(
   iree_notification_post(&store->notification, IREE_ALL_WAITERS);
 }
 
-static void loom_runtime_snapshot_uncharge(loom_runtime_snapshot_t* snapshot) {
+// Frees a snapshot's payload, then returns its charge.
+static void loom_runtime_snapshot_free_payload(
+    loom_runtime_snapshot_t* snapshot) {
+  iree_allocator_free(snapshot->host_allocator, snapshot->data);
+  snapshot->data = NULL;
   if (snapshot->charged) {
     loom_runtime_snapshot_store_discharge(snapshot->charged, snapshot->length);
     snapshot->charged = NULL;
   }
+}
+
+static void loom_runtime_snapshot_return_charge(
+    loom_runtime_snapshot_t* snapshot) {
+  loom_runtime_snapshot_store_t* store = snapshot->charged;
+  if (!store) {
+    return;
+  }
+  iree_slim_mutex_lock(&store->mutex);
+  if (snapshot->previous) {
+    snapshot->previous->next = snapshot->next;
+  } else if (store->released == snapshot) {
+    store->released = snapshot->next;
+  }
+  if (snapshot->next) {
+    snapshot->next->previous = snapshot->previous;
+  }
+  loom_runtime_snapshot_store_discharge(store, snapshot->length);
+  iree_slim_mutex_unlock(&store->mutex);
 }
 
 // A snapshot larger than the whole budget is admitted only alone, so the
@@ -767,10 +801,8 @@ static void loom_runtime_snapshot_finish_write(
   const bool tracked = snapshot->store == store;
   if (iree_status_is_ok(status) && tracked && snapshot->spilling &&
       iree_atomic_load(&snapshot->ref_count, iree_memory_order_acquire) == 2) {
-    iree_allocator_free(snapshot->host_allocator, snapshot->data);
-    snapshot->data = NULL;
     loom_runtime_snapshot_set_spilling(store, snapshot, false);
-    loom_runtime_snapshot_uncharge(snapshot);
+    loom_runtime_snapshot_free_payload(snapshot);
     ++store->stats.spills;
     return;
   }
@@ -870,32 +902,32 @@ static int loom_runtime_snapshot_store_main(void* arg) {
     } else if (run) {
       loom_runtime_snapshot_finish_read(store, snapshot, status, data);
     }
-    if (run && store->observer.wake) {
-      store->observer.wake(store->observer.user_data);
-    }
     snapshot->job = LOOM_RUNTIME_SNAPSHOT_JOB_NONE;
-    if (snapshot->store != store && snapshot->charged == store) {
-      loom_runtime_snapshot_uncharge(snapshot);
-    }
-    store->job_running = false;
-    iree_notification_post(&store->notification, IREE_ALL_WAITERS);
+    const uint64_t held = store->stats.host_bytes;
     iree_slim_mutex_unlock(&store->mutex);
     loom_runtime_snapshot_unref(snapshot);
     iree_slim_mutex_lock(&store->mutex);
+    if ((run || store->stats.host_bytes < held) && store->observer.wake) {
+      store->observer.wake(store->observer.user_data);
+    }
+    store->job_running = false;
+    iree_notification_post(&store->notification, IREE_ALL_WAITERS);
   }
   iree_slim_mutex_unlock(&store->mutex);
   return 0;
 }
 
-// A payload a queued job still holds stays charged until that job ends.
-static void loom_runtime_snapshot_untrack(loom_runtime_snapshot_t* snapshot) {
-  loom_runtime_snapshot_store_t* store =
-      snapshot->store ? snapshot->store : snapshot->charged;
-  if (!store) {
+// The caller's reference is dropped under the lock of the store charged for
+// the payload, so a load never sees a charge whose payload nothing holds, and
+// a charge never returns while queued jobs or transfers still hold the bytes.
+void loom_runtime_snapshot_release(loom_runtime_snapshot_t* snapshot) {
+  if (!snapshot) {
     return;
   }
-  iree_slim_mutex_lock(&store->mutex);
-  if (snapshot->store) {
+  loom_runtime_snapshot_store_t* store = snapshot->store;
+  loom_runtime_snapshot_store_t* charged = snapshot->charged;
+  if (store) {
+    iree_slim_mutex_lock(&store->mutex);
     loom_runtime_snapshot_store_unlink(store, snapshot);
     if (loom_runtime_snapshot_in_ram(snapshot)) {
       store->stats.ram_bytes -= snapshot->length;
@@ -909,17 +941,32 @@ static void loom_runtime_snapshot_untrack(loom_runtime_snapshot_t* snapshot) {
     }
     loom_runtime_snapshot_set_spilling(store, snapshot, false);
     snapshot->store = NULL;
+    charged = snapshot->charged;
+    if (charged != store) {
+      iree_slim_mutex_unlock(&store->mutex);
+    }
   }
-  if (snapshot->job == LOOM_RUNTIME_SNAPSHOT_JOB_NONE) {
-    loom_runtime_snapshot_uncharge(snapshot);
-  }
-  iree_slim_mutex_unlock(&store->mutex);
-}
-
-void loom_runtime_snapshot_release(loom_runtime_snapshot_t* snapshot) {
-  if (snapshot) {
-    loom_runtime_snapshot_untrack(snapshot);
+  if (!charged) {
     loom_runtime_snapshot_unref(snapshot);
+    return;
+  }
+  if (charged != store) {
+    iree_slim_mutex_lock(&charged->mutex);
+  }
+  const bool last = iree_atomic_ref_count_dec(&snapshot->ref_count) == 1;
+  if (last) {
+    loom_runtime_snapshot_free_payload(snapshot);
+  } else {
+    snapshot->previous = NULL;
+    snapshot->next = charged->released;
+    if (charged->released) {
+      charged->released->previous = snapshot;
+    }
+    charged->released = snapshot;
+  }
+  iree_slim_mutex_unlock(&charged->mutex);
+  if (last) {
+    loom_runtime_snapshot_free(snapshot);
   }
 }
 
@@ -985,6 +1032,15 @@ void loom_runtime_snapshot_store_destroy(loom_runtime_snapshot_store_t* store) {
     snapshot->store = NULL;
     snapshot->charged = NULL;
   }
+  iree_slim_mutex_lock(&store->mutex);
+  while (store->released) {
+    loom_runtime_snapshot_t* snapshot = store->released;
+    store->released = snapshot->next;
+    snapshot->previous = NULL;
+    snapshot->next = NULL;
+    snapshot->charged = NULL;
+  }
+  iree_slim_mutex_unlock(&store->mutex);
   iree_notification_deinitialize(&store->notification);
   iree_slim_mutex_deinitialize(&store->mutex);
   iree_allocator_free(store->host_allocator, store);
