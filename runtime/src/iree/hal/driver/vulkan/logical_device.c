@@ -507,6 +507,9 @@ static void iree_hal_vulkan_logical_device_destroy(
   iree_hal_vulkan_logical_device_t* device =
       iree_hal_vulkan_logical_device_cast(base_device);
   iree_allocator_t host_allocator = device->host_allocator;
+  const bool has_unreleasable_owned_device =
+      device->logical_device && device->owns_logical_device &&
+      !iree_hal_vulkan_device_syms_has_destroy_entry(&device->syms);
   IREE_TRACE_ZONE_BEGIN(z0);
 
   IREE_ASSERT(!device->profile.recorder,
@@ -528,16 +531,22 @@ static void iree_hal_vulkan_logical_device_destroy(
         device->executable_pipeline_cache, /*pAllocator=*/NULL);
   }
   iree_async_proactor_pool_release(device->proactor_pool);
-  if (device->logical_device && device->owns_logical_device) {
+  if (device->logical_device && device->owns_logical_device &&
+      !has_unreleasable_owned_device) {
     iree_vkDestroyDevice(IREE_VULKAN_DEVICE(&device->syms),
                          device->logical_device, /*pAllocator=*/NULL);
   }
   iree_hal_vulkan_physical_device_snapshot_deinitialize(
       host_allocator, &device->physical_device);
-  if (device->owns_instance) {
+  // A loader that withholds vkDestroyDevice makes the native device
+  // unreachable. Keep its parent instance and retained loader reference alive
+  // rather than violating Vulkan's child-before-parent destruction contract.
+  if (device->owns_instance && !has_unreleasable_owned_device) {
     iree_hal_vulkan_instance_deinitialize(&device->instance);
   }
-  iree_hal_vulkan_libvulkan_deinitialize(&device->libvulkan);
+  if (!has_unreleasable_owned_device) {
+    iree_hal_vulkan_libvulkan_deinitialize(&device->libvulkan);
+  }
   iree_hal_device_spec_release(device->device_spec);
   iree_arena_block_pool_deinitialize(&device->command_buffer_block_pool);
   iree_slim_mutex_deinitialize(&device->profile.clock_alignment.mutex);
@@ -1626,11 +1635,11 @@ static iree_status_t iree_hal_vulkan_logical_device_initialize_from_plan(
   IREE_ASSERT_ARGUMENT(device_options);
   IREE_ASSERT_ARGUMENT(create_params);
 
-  iree_status_t status =
-      iree_hal_vulkan_logical_device_initialize_proactor(device, create_params);
+  iree_status_t status = iree_hal_vulkan_libvulkan_load_device_syms(
+      &device->instance.syms, device->logical_device, &device->syms);
   if (iree_status_is_ok(status)) {
-    status = iree_hal_vulkan_libvulkan_load_device_syms(
-        &device->instance.syms, device->logical_device, &device->syms);
+    status = iree_hal_vulkan_logical_device_initialize_proactor(device,
+                                                                create_params);
   }
   if (iree_status_is_ok(status)) {
     status = iree_hal_vulkan_debug_utils_initialize(
