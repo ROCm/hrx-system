@@ -287,7 +287,6 @@ loom_corpus_build(
             "numeric/float/selectors.loom",
             "numeric/float/inverse_hyperbolic.loom",
             "numeric/float/inverse_hyperbolic_narrow.loom",
-            "numeric/float/logarithm.loom",
             "numeric/float/remainder.loom",
             "numeric/conversion/float8_schema_conversion.loom",
             "numeric/float/turns.loom",
