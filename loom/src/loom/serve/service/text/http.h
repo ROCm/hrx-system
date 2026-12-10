@@ -23,12 +23,15 @@ iree_status_t loom_serve_text_http_consumer_allocate(
     loom_serve_text_receipt_t receipt, bool sequence,
     iree_allocator_t host_allocator, loom_serve_text_consumer_t* out_consumer);
 
-// Ends a rejected protocol receipt, consumes failure and relinquishes its
-// request claim. Independent scratch permits rejection during CPU output.
-iree_status_t loom_serve_text_http_reject(
-    loom_serve_text_telemetry_t* telemetry, loom_serve_http_claim_t* claim,
-    loom_serve_text_receipt_t receipt, loom_serve_http_status_t response_status,
-    iree_status_t failure, iree_allocator_t host_allocator);
+// Ends a rejected protocol receipt, consumes failure, and relinquishes its
+// request claim. Independent scratch permits rejection during CPU output;
+// response construction and delivery failure remain owned by this receipt.
+void loom_serve_text_http_reject(loom_serve_text_telemetry_t* telemetry,
+                                 loom_serve_http_claim_t* claim,
+                                 loom_serve_text_receipt_t receipt,
+                                 loom_serve_http_status_t response_status,
+                                 iree_status_t failure,
+                                 iree_allocator_t host_allocator);
 
 #ifdef __cplusplus
 }  // extern "C"

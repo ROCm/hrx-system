@@ -153,7 +153,8 @@ iree_status_t loom_xdna_array_route_builder_clone(
 // shared prefixes for all branches from the same physical sender.
 // Packet classes share that physical tree and retain complete paths for their
 // filters; circuits retain only newly allocated edges.
-// Returns false on link exhaustion, invalidating the builder.
+// A rejected path leaves the tree, switch program and lane reservations
+// unchanged. This also holds for stream, multicast and control routes below.
 bool loom_xdna_array_route_dma(loom_xdna_array_route_builder_t* builder,
                                uint32_t channel_index,
                                loom_xdna_array_route_tree_t* tree,

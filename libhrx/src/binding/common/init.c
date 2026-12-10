@@ -6,6 +6,7 @@
 
 #include "common/init.h"
 
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -143,12 +144,22 @@ static iree_status_t iree_hal_streaming_query_device_info(
 
   device->max_threads_per_block = iree_hal_streaming_u32_or_default(
       launch ? launch->maximum_workgroup_invocations : 0, 1024);
+  // HIP reports grid limits as signed integers and retains a 16-bit Y/Z
+  // compatibility contract. The same cache controls launch admission, so
+  // preserve smaller device limits while keeping reporting and validation in
+  // agreement.
+  static const uint32_t hip_max_grid_dim[3] = {
+      INT32_MAX,
+      UINT16_MAX,
+      UINT16_MAX,
+  };
   for (iree_host_size_t i = 0; i < IREE_ARRAYSIZE(device->max_block_dim); ++i) {
     device->max_block_dim[i] = iree_hal_streaming_u32_or_default(
         launch ? launch->maximum_workgroup_size[i] : 0, i == 2 ? 64 : 1024);
-    device->max_grid_dim[i] = iree_hal_streaming_u32_or_default(
-        launch ? launch->maximum_workgroup_count[i] : 0,
-        i == 0 ? 2147483647u : 65535u);
+    const uint32_t device_max_grid_dim = iree_hal_streaming_u32_or_default(
+        launch ? launch->maximum_workgroup_count[i] : 0, hip_max_grid_dim[i]);
+    device->max_grid_dim[i] =
+        iree_min(device_max_grid_dim, hip_max_grid_dim[i]);
   }
 
   device->warp_size = iree_hal_streaming_u32_or_default(

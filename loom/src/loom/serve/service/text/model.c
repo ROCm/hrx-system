@@ -418,6 +418,7 @@ iree_status_t loom_serve_text_load_allocate(
       (uint64_t)options->pool_capacity > INT64_MAX ||
       options->checkpoint_capacity > INT32_MAX ||
       (options->checkpoint_capacity && !pooled) ||
+      (options->cache_reservation_limit_bytes && !pooled) ||
       (options->pool_capacity && options->cache_limit_bytes) ||
       (pooled && !options->span_capacity)) {
     return iree_make_status(

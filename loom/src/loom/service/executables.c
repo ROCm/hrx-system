@@ -1444,8 +1444,11 @@ static iree_status_t loom_service_choice_allocate_residency(
       executables->host_allocator, &choice->residency);
 }
 
-static void loom_service_choice_advance(loom_service_executables_t* executables,
-                                        bool cancel) {
+static void loom_service_choice_advance(
+    loom_service_executables_t* executables,
+    loom_service_specialization_flags_t flags) {
+  const bool cancel =
+      iree_any_bit_set(flags, LOOM_SERVICE_SPECIALIZATION_FLAG_CANCEL);
   loom_service_choice_job_t* job = executables->invocation.job;
   iree_slim_mutex_lock(&job->mutex);
   if (job->pending) {
@@ -1686,8 +1689,15 @@ static iree_status_t loom_service_choice_begin(
 }
 
 iree_status_t loom_service_executables_advance(
-    loom_service_executables_t* executables, bool cancel, bool* out_complete) {
-  *out_complete = true;
+    loom_service_executables_t* executables,
+    loom_service_specialization_flags_t flags,
+    loom_service_specialization_result_t* out_result) {
+  *out_result = (loom_service_specialization_result_t){
+      .complete = true,
+      .rejection = iree_ok_status(),
+  };
+  const bool cancel =
+      iree_any_bit_set(flags, LOOM_SERVICE_SPECIALIZATION_FLAG_CANCEL);
   if (cancel) {
     // Cancellation must retire the request producer even when an idle bank's
     // failed release prevents further capacity reclamation.
@@ -1696,13 +1706,17 @@ iree_status_t loom_service_executables_advance(
   IREE_RETURN_IF_ERROR(loom_service_executables_query_status(executables));
   if (!cancel && executables->invocation.declarations) {
     if (executables->parameters.retired) {
-      *out_complete = false;
+      out_result->complete = false;
       return iree_ok_status();
     }
-    IREE_RETURN_IF_ERROR(loom_service_choice_begin(executables));
+    iree_status_t status = loom_service_choice_begin(executables);
+    if (!iree_status_is_ok(status)) {
+      out_result->rejection = status;
+      return iree_ok_status();
+    }
   }
   if (executables->invocation.job) {
-    loom_service_choice_advance(executables, cancel);
+    loom_service_choice_advance(executables, flags);
   }
   if (executables->invocation.pending) {
     loom_runtime_variant_pool_collect(executables->cache.pool);
@@ -1710,7 +1724,7 @@ iree_status_t loom_service_executables_advance(
     const loom_runtime_variant_snapshot_t snapshot =
         loom_runtime_variant_entry_snapshot(entry);
     if (snapshot.phase == LOOM_RUNTIME_VARIANT_COMPILING) {
-      *out_complete = false;
+      out_result->complete = false;
       return iree_ok_status();
     }
     executables->invocation.pending = false;
@@ -1722,7 +1736,18 @@ iree_status_t loom_service_executables_advance(
         iree_status_free(status);
         return iree_ok_status();
       }
-      return status;
+      // Parameter retirement can fail while resolving a captured choice. It
+      // owns shared cache state, unlike compilation and binding failures stored
+      // on the choice itself. Recheck after the completed producer is no
+      // longer hidden by invocation.pending so shared failure wins.
+      iree_status_t shared_status =
+          loom_service_executables_query_status(executables);
+      if (!iree_status_is_ok(shared_status)) {
+        iree_status_free(status);
+        return shared_status;
+      }
+      out_result->rejection = status;
+      return iree_ok_status();
     }
     loom_service_choice_t* choice = loom_runtime_variant_entry_value(entry);
     if (cancel && loom_runtime_preparation_bank_count(choice->preparation)) {
@@ -1744,7 +1769,14 @@ iree_status_t loom_service_executables_advance(
     loom_service_account_natives(executables, choice->generation);
     loom_runtime_variant_entry_retain(entry);
   }
-  return cancel ? iree_ok_status() : loom_service_executables_bind(executables);
+  if (cancel) {
+    return iree_ok_status();
+  }
+  iree_status_t status = loom_service_executables_bind(executables);
+  if (!iree_status_is_ok(status)) {
+    out_result->rejection = status;
+  }
+  return iree_ok_status();
 }
 
 iree_const_byte_span_t loom_service_executables_parameter_offsets(

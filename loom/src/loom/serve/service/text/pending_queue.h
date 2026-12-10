@@ -101,12 +101,14 @@ loom_serve_text_input_prefix_t loom_serve_text_pending_queue_prefix(
 // Finite CPU preparation under the scheduler's exclusive source invocation
 // loan. Renders once and publishes the selected idle row only after release.
 // The supplied rows and logical geometry remain immutable during this loan;
-// no concurrent physical-pool usage or admission state is read.
+// no concurrent physical-pool usage or admission state is read. Request
+// rejection returns OK with an owned diagnostic in out_rejection; terminal
+// source/host failure returns through the function result.
 iree_status_t loom_serve_text_pending_queue_prepare(
     loom_serve_text_pending_queue_t* queue, iree_string_view_t name,
     iree_host_size_t default_max_tokens, iree_host_size_t row_count,
     loom_serve_text_session_t* const* sessions,
-    const loom_serve_text_pool_usage_t* geometry);
+    const loom_serve_text_pool_usage_t* geometry, iree_status_t* out_rejection);
 
 // Transfers the prepared request and any cached logical history into its row
 // after successful native reservation. CPU/device/media loans have retired;

@@ -110,6 +110,15 @@ In tile SRAM a byte panel needs 64-byte alignment. An i32 accumulator
 occupies 256 contiguous bytes with 128-byte alignment on AIE4 and 64-byte
 alignment on AIE2P.
 
+Loom groups independent transfers in the same AIE4 controller job. For
+example, two cores can load the same input panel and store to adjacent
+slices of one output buffer. If they write to two different arguments,
+`buffer.assume.noalias` lets the compiler overlap the writes when the
+caller guarantees disjoint storage. Otherwise the writes stay ordered.
+The controller starts transfers together when channels and routes are
+available. Both ends of each transfer finish before their descriptors,
+routes, or FIFO slots are reused.
+
 All the slots a worker needs must be ready before it starts. Workers
 on distinct tiles can run together. The controller loads their programs,
 starts every core, and waits for them to finish before releasing slots

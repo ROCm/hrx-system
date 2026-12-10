@@ -91,7 +91,9 @@ struct loom_serve_test_image_gate_t {
   }
   static iree_status_t Prepare(void* self,
                                const loom_serve_image_request_t* request,
-                               loom_service_prepared_request_t* out_prepared) {
+                               loom_service_prepared_request_t* out_prepared,
+                               iree_status_t* out_rejection) {
+    *out_rejection = iree_ok_status();
     *out_prepared = {.units = 1, .tag = 17};
     IREE_RETURN_IF_ERROR(iree_vm_buffer_create(16, 8, iree_allocator_system(),
                                                &out_prepared->bytes));
@@ -102,7 +104,9 @@ struct loom_serve_test_image_gate_t {
   static iree_status_t PrepareBatch(
       void* self, iree_host_size_t count,
       const loom_service_prepared_request_t* requests, const iree_host_size_t*,
-      loom_service_image_prepared_t* out_prepared) {
+      loom_service_image_prepared_t* out_prepared,
+      iree_status_t* out_rejection) {
+    *out_rejection = iree_ok_status();
     EXPECT_EQ(count, 1u);
     static_cast<loom_serve_test_image_gate_t*>(self)->admission_available =
         static_cast<const uint8_t*>(
@@ -229,6 +233,7 @@ class ImageServiceFixture : public ::testing::Test {
   void Initialize(loom_runtime_device_group_t* group) {
     group_ = group;
     host_ = loom_runtime_device_host(loom_runtime_device_group_at(group_, 0));
+    service_allocator_ = {this, ServiceAllocatorControl};
     for (iree_host_size_t i = 0; i < loom_runtime_device_group_count(group_);
          ++i) {
       IREE_ASSERT_OK(loom_runtime_device_create_execution(
@@ -312,8 +317,12 @@ class ImageServiceFixture : public ::testing::Test {
         .prepare_batch = loom_serve_test_image_gate_t::PrepareBatch,
         .set_observer = [](void*, loom_runtime_wake_callback_t) {},
         .advance_batch =
-            [](void*, bool, bool* out_complete) {
-              *out_complete = true;
+            [](void*, loom_service_specialization_flags_t,
+               loom_service_specialization_result_t* out_result) {
+              *out_result = {
+                  .complete = true,
+                  .rejection = iree_ok_status(),
+              };
               return iree_ok_status();
             },
         .discard_batch = loom_serve_test_image_gate_t::DiscardPreparedRequest,
@@ -329,8 +338,9 @@ class ImageServiceFixture : public ::testing::Test {
         .pending_capacity = 1,
         .heartbeat_interval = heartbeat_interval,
     };
-    IREE_ASSERT_OK(loom_serve_image_service_allocate(
-        host_, generator, &options, nullptr, host_allocator_, &images_[index]));
+    IREE_ASSERT_OK(
+        loom_serve_image_service_allocate(host_, generator, &options, nullptr,
+                                          service_allocator_, &images_[index]));
     services_[index] = loom_serve_image_http_interface(images_[index]);
   }
 
@@ -437,8 +447,24 @@ class ImageServiceFixture : public ::testing::Test {
                                         parameters, inout_pointer);
   }
 
+  static iree_status_t ServiceAllocatorControl(void* self,
+                                               iree_allocator_command_t command,
+                                               const void* parameters,
+                                               void** inout_pointer) {
+    auto* fixture = static_cast<ImageServiceFixture*>(self);
+    if (command != IREE_ALLOCATOR_COMMAND_FREE &&
+        fixture->fail_next_service_allocation_.exchange(false)) {
+      return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
+                              "image response allocation witness");
+    }
+    return fixture->host_allocator_.ctl(fixture->host_allocator_.self, command,
+                                        parameters, inout_pointer);
+  }
+
   // Allocator shared by every fixture-owned production object.
   const iree_allocator_t host_allocator_ = iree_allocator_system();
+  // Service allocator with one explicitly armed response-allocation failure.
+  iree_allocator_t service_allocator_ = {};
   // Borrowed suite CPU executor and asynchronous I/O infrastructure.
   loom_runtime_host_t* host_ = nullptr;
   // Borrowed suite group, optionally with a second independent placement.
@@ -459,6 +485,8 @@ class ImageServiceFixture : public ::testing::Test {
   HttpHarness http_;
   // Rejects new receives after listener startup; freeing remains available.
   std::atomic<bool> fail_listener_allocations_{false};
+  // The next non-free image service allocation fails exactly once.
+  std::atomic<bool> fail_next_service_allocation_{false};
   // Admission capacity mutated only by the serialized router owner.
   bool occupied_ = false;
   // Model dependencies, alive until the services and executor retire.
@@ -627,6 +655,47 @@ TEST_F(ImageServiceTest, ShutdownAndHeartbeatStayLiveDuringDeviceWait) {
 
 TEST_F(ImageServiceTest, DeviceFailureAndHeartbeatStayLiveDuringDeviceWait) {
   ExerciseCompletion(CompletionMode::kDeviceFailure);
+}
+
+TEST_F(ImageServiceTest,
+       ResponseAllocationFailureDoesNotStopQueuedOrSubsequentRequests) {
+  HttpClient failed;
+  IREE_ASSERT_OK(SendImage("image-witness", 0, &failed));
+  IREE_ASSERT_OK(
+      gates_[0].Await(failed.get(), loom_serve_test_image_gate_t::kSubmitted));
+
+  HttpClient queued;
+  IREE_ASSERT_OK(SendImage("image-witness", 0, &queued));
+  std::string response;
+  IREE_ASSERT_OK(Get("/v1/status", &response));
+  EXPECT_NE(response.find("\"queued_requests\":1"), std::string::npos)
+      << response;
+
+  fail_next_service_allocation_.store(true);
+  ReleaseDependency();
+  IREE_ASSERT_OK(http_.Read(failed.release(), false, &response));
+  EXPECT_EQ(response.find("HTTP/1.1 503"), 0u) << response;
+  EXPECT_NE(response.find("image response allocation witness"),
+            std::string::npos)
+      << response;
+  IREE_ASSERT_OK(http_.Read(queued.release(), false, &response));
+  EXPECT_NE(response.find("\"b64_json\":\"iVBOR"), std::string::npos)
+      << response;
+
+  HttpClient subsequent;
+  IREE_ASSERT_OK(SendImage("image-witness", 0, &subsequent));
+  IREE_ASSERT_OK(http_.Read(subsequent.release(), false, &response));
+  EXPECT_NE(response.find("\"b64_json\":\"iVBOR"), std::string::npos)
+      << response;
+
+  loom_serve_http_server_request_stop(server_);
+  IREE_ASSERT_OK(http_.Join());
+  const auto counters = *services_[0].telemetry.counters;
+  EXPECT_EQ(counters.requests, 3u);
+  EXPECT_EQ(counters.completed, 2u);
+  EXPECT_EQ(counters.failed, 1u);
+  EXPECT_EQ(counters.batches, 3u);
+  EXPECT_EQ(gates_[0].completed, 3u);
 }
 
 TEST_F(ImageServiceTest, TransportFailureReleasesHeldDeviceDependency) {
