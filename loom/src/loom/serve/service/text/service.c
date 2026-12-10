@@ -4,10 +4,10 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-#include <stdlib.h>
-#include <stdio.h>
 #include "loom/serve/service/text/service.h"
 
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "iree/async/util/proactor_pool.h"
@@ -36,6 +36,7 @@
 #include "loom/serve/service/text/pending_continuation.h"
 #include "loom/serve/service/text/pending_queue.h"
 #include "loom/serve/service/text/pending_request.h"
+#include "loom/serve/service/text/preemption.h"
 #include "loom/serve/service/text/prefix_cache.h"
 #include "loom/serve/service/text/reconfiguration.h"
 #include "loom/serve/service/text/request_admission.h"
@@ -89,8 +90,8 @@ static void loom_serve_text_request_release(
   loom_serve_text_session_release_request(session);
 }
 
-static void loom_serve_text_request_cancel(loom_serve_text_service_t* service,
-                                           loom_serve_text_session_t* session) {
+void loom_serve_text_request_cancel(loom_serve_text_service_t* service,
+                                    loom_serve_text_session_t* session) {
   const iree_status_code_t failure_code =
       iree_status_code(service->telemetry.failure);
   loom_serve_text_telemetry_request_end(
@@ -615,13 +616,17 @@ static iree_status_t loom_serve_text_prepare_ready(
   if (!consumer.self) {
     return iree_ok_status();
   }
+  // A suspended row is in no shard's packets, so it leaves at once.
   if (!consumer.vtable->is_open(consumer.self) &&
-      !loom_serve_text_ring_keeps_row(service, session)) {
+      (loom_serve_text_preemption_is_parked(session) ||
+       !loom_serve_text_ring_keeps_row(service, session))) {
     loom_serve_text_request_cancel(service, session);
     *out_progress = true;
     loom_serve_text_row_reset_retired(session->row);
     return iree_ok_status();
   }
+  const bool held =
+      loom_serve_text_preemption_holds(service, session, out_progress);
   bool ready = false;
   bool progress = false;
   iree_status_t status =
@@ -650,6 +655,9 @@ static iree_status_t loom_serve_text_prepare_ready(
   if (session->request.phase == LOOM_SERVE_TEXT_REQUEST_FINISHING) {
     loom_serve_text_request_finish(service, session);
     *out_progress = true;
+    return iree_ok_status();
+  }
+  if (held) {
     return iree_ok_status();
   }
   if (session->request.phase == LOOM_SERVE_TEXT_REQUEST_PREFILL) {
@@ -756,8 +764,7 @@ static bool loom_serve_text_holds_for_arrivals(
 // publishing that row while the peer is still finishing the same one, and
 // withholding there would stop the peer reaching the step that retires it.
 static void loom_serve_text_withhold_unplaced(
-    const loom_serve_text_service_t* service,
-    loom_serve_ready_span_t* ready) {
+    loom_serve_text_service_t* service, loom_serve_ready_span_t* ready) {
   if (!loom_serve_text_shard_is_ringed(&service->shard) ||
       !service->shard.vtable->placed_rows) {
     return;
@@ -770,6 +777,7 @@ static void loom_serve_text_withhold_unplaced(
   }
   const uint64_t placed = service->shard.vtable->placed_rows(
       service->shard.self, service->shard.index, mine);
+  loom_serve_text_preemption_withhold(service, placed, ready);
   for (iree_host_size_t i = 0; i < service->row_count && i < 64; ++i) {
     if (!ready[i].token_count || (placed & (UINT64_C(1) << i))) {
       continue;
@@ -1192,6 +1200,8 @@ void loom_serve_text_service_free(loom_serve_text_service_t* service,
   iree_arena_deinitialize(&service->session_records);
   iree_allocator_free(host_allocator, service->sessions);
   iree_allocator_free(host_allocator, service->ready);
+  iree_allocator_free(host_allocator, service->preemption.entries);
+  iree_allocator_free(host_allocator, service->preemption.victims);
   loom_runtime_readiness_deinitialize(&service->readiness);
   loom_serve_text_tool_calls_deinitialize(&service->tool_calls);
   loom_serve_text_chat_scratch_deinitialize(&service->completion_scratch);
@@ -1568,6 +1578,12 @@ static iree_status_t loom_serve_text_advance_work(
       case TEXT_WORK_RETAIN:
         loom_serve_text_complete_retention(service);
         break;
+      case TEXT_WORK_SUSPEND:
+        loom_serve_text_preemption_complete_suspend(service);
+        break;
+      case TEXT_WORK_RESUME:
+        loom_serve_text_preemption_complete_restore(service);
+        break;
       case TEXT_WORK_PREFIX: {
         const loom_service_text_prefix_record_t record = {
             .readiness_ns = iree_time_now() - service->completion.start_time,
@@ -1638,6 +1654,10 @@ static iree_status_t loom_serve_text_advance_work(
     loom_serve_text_pending_cancel(service, service->pending.prepared.index);
     *out_progress = true;
   }
+  IREE_RETURN_IF_ERROR(loom_serve_text_preemption_apply(service, out_progress));
+  if (loom_serve_text_has_work(service)) {
+    return iree_ok_status();
+  }
   // Another model may have completed requests or maintenance since the last
   // turn. Retry admission even without a service-local capacity event.
   const iree_host_size_t pending_count = service->pending.count;
@@ -1700,11 +1720,13 @@ static iree_status_t loom_serve_text_advance_work(
       if (iree_status_is_deferred(status)) {
         iree_status_ignore(status);
         status = iree_ok_status();
-      } else if (iree_status_is_ok(status) &&
-                 loom_serve_text_shard_is_ringed(&service->shard)) {
-        service->shard.vtable->submitted(service->shard.self,
-                                         service->shard.index,
-                                         ++service->ring_submissions);
+      } else if (iree_status_is_ok(status)) {
+        ++service->ring_submissions;
+        if (loom_serve_text_shard_is_ringed(&service->shard)) {
+          service->shard.vtable->submitted(service->shard.self,
+                                           service->shard.index,
+                                           service->ring_submissions);
+        }
       }
     } else if (yield_preparation) {
       // With no ready device work, rejection never stalls the remaining FIFO.

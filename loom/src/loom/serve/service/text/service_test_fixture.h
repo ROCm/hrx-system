@@ -11,6 +11,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -148,6 +149,7 @@ class SourceTextServiceTest : public ::testing::Test {
           model_, &options, nullptr, host_allocator_, &service);
       if (iree_status_is_ok(status)) {
         const auto interface = loom_serve_text_service_interface(service);
+        telemetry_.store(interface.telemetry.stream);
         loom_serve_registry_t* registry = nullptr;
         status = loom_serve_registry_allocate(1, &interface, 0, {},
                                               host_allocator_, &registry);
@@ -164,9 +166,31 @@ class SourceTextServiceTest : public ::testing::Test {
         }
         status = iree_status_join(status, loom_serve_registry_free(registry));
       }
+      telemetry_.store(nullptr);
       loom_serve_text_service_free(service, iree_status_code(status));
       return status;
     });
+  }
+
+  // Counts the records of |event| the running service has published.
+  size_t CountRecords(const char* event) const {
+    const loom_runtime_telemetry_stream_t* stream = telemetry_.load();
+    if (!stream) {
+      return 0;
+    }
+    size_t count = 0;
+    uint64_t cursor = 0;
+    loom_runtime_telemetry_record_t record;
+    for (;;) {
+      const auto read =
+          loom_runtime_telemetry_stream_read(stream, &cursor, &record);
+      if (read == LOOM_RUNTIME_TELEMETRY_READ_EMPTY) {
+        break;
+      }
+      count += read == LOOM_RUNTIME_TELEMETRY_READ_RECORD &&
+               std::strcmp(record.event->name, event) == 0;
+    }
+    return count;
   }
 
   void StartManaged(loom_runtime_pool_idle_policy_t idle = {}) {
@@ -748,6 +772,8 @@ class SourceTextServiceTest : public ::testing::Test {
   loom_runtime_pool_t* storage_owner_ = nullptr;
   // Actual source-defined text model, with no native mock implementation.
   loom_serve_text_model_t* model_ = nullptr;
+  // Telemetry of the service Start runs, while it runs.
+  std::atomic<const loom_runtime_telemetry_stream_t*> telemetry_ = nullptr;
   // Real loopback HTTP carrier.
   loom_serve_http_server_t* server_ = nullptr;
   // Independent binding borrowing the HTTP owner and shared host pool.

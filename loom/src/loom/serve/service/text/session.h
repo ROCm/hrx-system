@@ -35,6 +35,24 @@ typedef enum loom_serve_text_request_phase_e {
   LOOM_SERVE_TEXT_REQUEST_FINISHING,
 } loom_serve_text_request_phase_t;
 
+// Where a running request stands in a suspension that moves its K/V out of
+// device memory to make room for another request, and back.
+typedef enum loom_serve_text_suspension_phase_e {
+  LOOM_SERVE_TEXT_SUSPENSION_NONE = 0,
+  // The ring suspends it from a recorded submission; it runs until then.
+  LOOM_SERVE_TEXT_SUSPENSION_SCHEDULED,
+  // Out of every packet; suspended once nothing of it is in flight.
+  LOOM_SERVE_TEXT_SUSPENSION_DRAINING,
+  // Its K/V is a snapshot in the spill store.
+  LOOM_SERVE_TEXT_SUSPENSION_SUSPENDED,
+  // Its K/V is back in device memory, without completion capacity yet.
+  LOOM_SERVE_TEXT_SUSPENSION_RESUMING,
+  // Resumed on a ring; held out of packets until the ring has shown the row
+  // unplaced and then placed again.
+  LOOM_SERVE_TEXT_SUSPENSION_UNPLACED,
+  LOOM_SERVE_TEXT_SUSPENSION_PLACING,
+} loom_serve_text_suspension_phase_t;
+
 // Logical identity and accounting owned by the serialized model service. This
 // value contains no row, decoder, request or device borrow. Moving it transfers
 // one lifetime; row reuse alone does not imply a new session lifetime.
@@ -117,6 +135,18 @@ typedef struct loom_serve_text_session_t {
     // claim is released as the request's row is, rather than at some later
     // point a peer could already have reused the row.
     loom_serve_text_shard_sequence_t ring_sequence;
+    // Next ring park round of this request, continuing its queue entry's.
+    uint32_t park_round;
+    // Service submissions as of admission or the last resume.
+    uint64_t runs_from;
+    struct {
+      loom_serve_text_suspension_phase_t phase;
+      // First submission without the row; zero off a ring.
+      uint64_t submission;
+      // Request the suspension makes room for: its ring sequence, or its
+      // receipt serial off a ring.
+      uint64_t beneficiary;
+    } suspension;
     // Monotonic application admission time; network framing is not included.
     iree_time_t start_time;
     // Wall-clock Unix seconds at response creation, fixed across every chunk.

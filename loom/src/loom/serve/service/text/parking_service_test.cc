@@ -357,4 +357,109 @@ TEST_F(UnspilledParkingTextServiceTest, WithoutASpillStoreNothingIsParked) {
   EXPECT_EQ(ParkedBytes(), 0u);
 }
 
+// Two rows over a pool that holds a long request beside a short one but not
+// beside a second long one. A runs on a stalled client so it stays resident
+// without finishing; C runs beside it until A has been in enough packets to be
+// suspended; B then needs the room A holds.
+class PreemptionTextServiceTest : public ParkingTextServiceTest {
+ protected:
+  loom_serve_text_options_t ModelOptions() const override {
+    auto options = ParkingTextServiceTest::ModelOptions();
+    options.pool_capacity = 64;
+    return options;
+  }
+
+  static constexpr size_t kLong = 36;
+  static constexpr size_t kShort = 12;
+  static constexpr size_t kSecond = 24;
+
+  void WaitForRecord(const char* event) {
+    for (int i = 0; i < 1000 && !CountRecords(event); ++i) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    ASSERT_GT(CountRecords(event), 0u)
+        << "no " << event << " record\n"
+        << Read(Send("", "X-Loom-Model: fixture-text\r\n", "/v1/requests",
+                     "GET"))
+        << "\n"
+        << ModelStatus("fixture-text") << "\nparked " << ParkedCount();
+  }
+
+  // Starts A and runs C to completion beside it.
+  void StartLongAndRunShort(loom_serve::testing::StalledHttpClient* a) {
+    ASSERT_NO_FATAL_FAILURE(
+        a->Send(server_, "/v1/chat/completions",
+                Request(Message("user", "abxa"), kLong), "POST",
+                "X-Loom-Session: long\r\nX-Loom-Model: fixture-text\r\n"));
+    WaitModelState("fixture-text",
+                   R"("phase":"idle","queued_requests":0,"active_requests":1)");
+    EXPECT_EQ(Content(Read(Send(Request(Message("user", "ba"), kShort)))),
+              Oracle::Complete("ba", kShort));
+  }
+
+  uint64_t Restores() const {
+    loom_runtime_snapshot_store_stats_t stats;
+    loom_serve_text_model_spill_stats(model_, &stats);
+    return stats.restores;
+  }
+
+  void ExpectBothExact() {
+    Start();
+    loom_serve::testing::StalledHttpClient a;
+    ASSERT_NO_FATAL_FAILURE(StartLongAndRunShort(&a));
+    const int b = Send(Request(Message("user", "xab"), kSecond));
+    ASSERT_NO_FATAL_FAILURE(WaitForRecord("row_suspend"));
+    std::string a_response;
+    std::thread reader([&] {
+      a_response = a.Read();
+      a.Close();
+    });
+    const std::string b_response = Read(b);
+    reader.join();
+    EXPECT_EQ(Content(b_response), Oracle::Complete("xab", kSecond));
+    EXPECT_EQ(Content(a_response), Oracle::Complete("abxa", kLong));
+    EXPECT_GT(CountRecords("row_resume"), 0u);
+  }
+};
+
+TEST_F(PreemptionTextServiceTest,
+       ARunningRequestIsSuspendedForAQueuedOneAndBothFinishExactly) {
+  ExpectBothExact();
+}
+
+TEST_F(PreemptionTextServiceTest, ClosingASuspendedRequestFreesItsSnapshot) {
+  Start();
+  loom_serve::testing::StalledHttpClient a;
+  ASSERT_NO_FATAL_FAILURE(StartLongAndRunShort(&a));
+  // B stalls too, so it never runs long enough for A to take the room back.
+  loom_serve::testing::StalledHttpClient b;
+  ASSERT_NO_FATAL_FAILURE(b.Send(
+      server_, "/v1/chat/completions", Request(Message("user", "xab"), kSecond),
+      "POST", "X-Loom-Session: second\r\nX-Loom-Model: fixture-text\r\n"));
+  ASSERT_NO_FATAL_FAILURE(WaitForRecord("row_suspend"));
+  const uint64_t parked = ParkedCount();
+  ASSERT_GT(parked, 0u);
+  a.Close();
+  for (int i = 0; i < 2000 && ParkedCount() != parked - 1; ++i) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  EXPECT_EQ(ParkedCount(), parked - 1);
+  EXPECT_EQ(Content(b.Read()), Oracle::Complete("xab", kSecond));
+  EXPECT_EQ(CountRecords("row_resume"), 0u);
+}
+
+class DiskPreemptionTextServiceTest : public PreemptionTextServiceTest {
+ protected:
+  loom_serve_text_options_t ModelOptions() const override {
+    auto options = PreemptionTextServiceTest::ModelOptions();
+    options.spill.ram_budget_bytes = 0;
+    return options;
+  }
+};
+
+TEST_F(DiskPreemptionTextServiceTest, ASuspendedRequestResumesFromDisk) {
+  ExpectBothExact();
+  EXPECT_GT(Restores(), 0u);
+}
+
 }  // namespace

@@ -117,6 +117,9 @@ iree_status_t loom_serve_text_sample(
         [TEXT_WORK_RETAIN] = "text_device_retain",
         [TEXT_WORK_PREFIX] = "text_device_prefix_capture",
         [TEXT_WORK_GROW] = "text_device_grow",
+        [TEXT_WORK_PARK] = "text_device_park",
+        [TEXT_WORK_SUSPEND] = "text_device_suspend",
+        [TEXT_WORK_RESUME] = "text_device_resume",
     };
     IREE_RETURN_IF_ERROR(loom_serve_text_sample_result(
         names[service->completion.work], &service->readiness,

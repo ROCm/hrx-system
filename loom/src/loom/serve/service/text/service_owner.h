@@ -39,6 +39,9 @@ typedef enum loom_serve_text_work_e {
   TEXT_WORK_GROW,
   // Suspension of idle detached histories chosen to make room for admission.
   TEXT_WORK_PARK,
+  // Capture of a running request's K/V for suspension, and its restore.
+  TEXT_WORK_SUSPEND,
+  TEXT_WORK_RESUME,
 } loom_serve_text_work_t;
 
 // Exclusive host/VM borrow; input preparation may overlap an accepted epoch.
@@ -179,6 +182,19 @@ struct loom_serve_text_service_t {
   loom_serve_text_session_t** sessions;
   // Reusable readiness entries, indexed by resident identity, not span ordinal.
   loom_serve_ready_span_t* ready;
+  // Suspension of running requests; see preemption.h.
+  struct {
+    // Request whose resumed reservation the owner awaits, or NULL.
+    loom_serve_text_session_t* reserving;
+    // Request whose suspension or restore the owner awaits, or NULL.
+    loom_serve_text_session_t* moving;
+    // Rows the ring had placed on every card as of the last pass.
+    uint64_t placed;
+    // Victim selection scratch with capacity entries each.
+    iree_host_size_t capacity;
+    loom_runtime_spill_entry_t* entries;
+    size_t* victims;
+  } preemption;
 };
 
 // Whether a CPU or device loan excludes another model-owner operation.
@@ -192,6 +208,11 @@ iree_status_t loom_serve_text_await_work(loom_serve_text_service_t* service,
 void loom_serve_text_schedule_cpu(loom_serve_text_service_t* service,
                                   loom_serve_text_cpu_work_t work,
                                   loom_runtime_cpu_work_fn_t run);
+
+// Ends an admitted request without output, with its diagnostic code if any,
+// and releases its row to the ring. The caller resets the row.
+void loom_serve_text_request_cancel(loom_serve_text_service_t* service,
+                                    loom_serve_text_session_t* session);
 
 // Records a park or wake of |histories| idle histories with the spill store's
 // totals after it.

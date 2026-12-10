@@ -4,15 +4,16 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-#include <stdlib.h>
-#include <stdio.h>
 #include "loom/serve/service/text/request_admission.h"
 
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "iree/base/threading/mutex.h"
 #include "loom/serve/service/text/eviction.h"
 #include "loom/serve/service/text/pending_continuation.h"
+#include "loom/serve/service/text/preemption.h"
 #include "loom/serve/service/text/reservation.h"
 #include "loom/serve/service/text/retention.h"
 
@@ -261,6 +262,8 @@ static iree_status_t loom_serve_text_park_decided(
     IREE_RETURN_IF_ERROR(service->shard.vtable->decide(
         service->shard.self, pending->ring_sequence, pending->park_round++,
         service->shard.index, proposal, &decision));
+    loom_serve_text_preemption_apply_decision(service, pending->ring_sequence,
+                                              &decision);
   }
   IREE_RETURN_IF_ERROR(loom_serve_text_eviction_park(
       &service->eviction, &service->cache, protected_entry, &decision,
@@ -1074,14 +1077,20 @@ static iree_status_t loom_serve_text_admit_request(
     loom_serve_text_prefix_cache_touch(&service->prefixes,
                                        service->pending.prepared.prefix);
   }
+  loom_serve_text_session_t* session = service->pending.prepared.session;
   const iree_status_t status = loom_serve_text_pending_queue_admit(
       &service->pending, &service->cache, service->name);
+  session->request.runs_from = service->ring_submissions;
   loom_serve_text_pending_observe(service);
   return status;
 }
 
 iree_status_t loom_serve_text_complete_reservation(
     loom_serve_text_service_t* service, loom_runtime_service_flags_t flags) {
+  if (service->preemption.reserving) {
+    loom_serve_text_preemption_complete_resume(service);
+    return iree_ok_status();
+  }
   loom_serve_text_row_complete_reserve(service->pending.prepared.session->row);
   return loom_serve_text_admit_request(service, flags);
 }
@@ -1139,6 +1148,11 @@ iree_status_t loom_serve_text_admit_pending(loom_serve_text_service_t* service,
                                             &service->telemetry);
       service->pool.trim.pending = true;
     }
+  }
+  bool blocked = false;
+  IREE_RETURN_IF_ERROR(loom_serve_text_preemption_resume(service, &blocked));
+  if (blocked || loom_serve_text_has_work(service)) {
+    return iree_ok_status();
   }
   iree_status_t status = iree_ok_status();
   while (service->pending.count && iree_status_is_ok(status)) {
@@ -1259,6 +1273,19 @@ iree_status_t loom_serve_text_admit_pending(loom_serve_text_service_t* service,
         service->media_preparation_end = 0;
         loom_serve_text_media_projector_start(service->projector);
       }
+      if (service->completion.work == TEXT_WORK_NONE) {
+        bool suspending = false;
+        status = loom_serve_text_preemption_make_room(
+            service, pending, session,
+            checkpoint       ? LOOM_SERVE_TEXT_RESERVE_CHECKPOINT
+            : retained_count ? LOOM_SERVE_TEXT_RESERVE_CONTINUE
+                             : LOOM_SERVE_TEXT_RESERVE_FRESH,
+            reservation, &suspending);
+        if (!iree_status_is_ok(status) || suspending ||
+            service->completion.work != TEXT_WORK_NONE) {
+          break;
+        }
+      }
       bool active =
           loom_serve_text_media_projector_is_pending(service->projector);
       for (iree_host_size_t i = 0; i < service->pending.count; ++i) {
@@ -1266,7 +1293,7 @@ iree_status_t loom_serve_text_admit_pending(loom_serve_text_service_t* service,
                   service->pending.values[i]->continuation.session != NULL;
       }
       for (iree_host_size_t i = 0; i < service->row_count; ++i) {
-        active |= service->sessions[i]->request.consumer.self != NULL;
+        active |= loom_serve_text_preemption_is_active(service->sessions[i]);
       }
       if (active) {
         if (admission == TEXT_ADMISSION_CAPACITY) {

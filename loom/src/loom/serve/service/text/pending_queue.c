@@ -254,6 +254,7 @@ iree_status_t loom_serve_text_pending_queue_admit(
   session->request.media = request.media;
   session->request.phase = LOOM_SERVE_TEXT_REQUEST_PREFILL;
   session->request.ring_sequence = request.ring_sequence;
+  session->request.park_round = request.park_round;
   session->request.input.count = input_count;
   session->request.input.origin = input_origin;
   session->request.retained_count = retained_count;

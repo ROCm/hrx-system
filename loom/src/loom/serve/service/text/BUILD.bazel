@@ -1507,6 +1507,8 @@ loom_cc_library(
 loom_cc_library(
     name = "service",
     srcs = [
+        "preemption.c",
+        "preemption.h",
         "request_admission.c",
         "request_admission.h",
         "service.c",
