@@ -1737,6 +1737,29 @@ TEST(FloatFacts, DistinguishesFusedAndStagedF32Arithmetic) {
       static_cast<float>(ExactFloatValue(LOOM_SCALAR_TYPE_F32, staged)), 0.0f);
 }
 
+TEST(FloatFacts, MagnitudeAndIntegerConversionRetainTheSignOfZero) {
+  const auto unknown = loom_value_facts_unknown();
+  loom_value_facts_t magnitude;
+  loom_value_facts_eval_float_abs(LOOM_SCALAR_TYPE_F32, &unknown, &magnitude);
+  EXPECT_TRUE(loom_value_facts_float_sign_clear(magnitude));
+  loom_value_facts_t unsigned_conversion;
+  loom_value_facts_eval_integer_to_float(
+      LOOM_SCALAR_TYPE_I32, LOOM_SCALAR_TYPE_F32,
+      LOOM_FLOAT_INTEGER_CONVERSION_UNSIGNED, &unknown, &unsigned_conversion);
+  loom_value_facts_t merged;
+  loom_value_facts_meet(&magnitude, &unsigned_conversion, &merged);
+  EXPECT_TRUE(loom_value_facts_float_sign_clear(merged));
+  EXPECT_EQ(nullptr, loom_value_facts_topology_domain(merged));
+  const auto negative_zero =
+      loom_value_facts_exact_float(LOOM_SCALAR_TYPE_F32, -0.0);
+  loom_value_facts_meet(&merged, &negative_zero, &merged);
+  EXPECT_FALSE(loom_value_facts_float_sign_clear(merged));
+  loom_value_facts_t negated;
+  loom_value_facts_eval_float_negate(LOOM_SCALAR_TYPE_F32, &magnitude,
+                                     &negated);
+  EXPECT_FALSE(loom_value_facts_float_sign_clear(negated));
+}
+
 TEST(FloatFacts, MinimumAndMaximumSelectSignedZero) {
   loom_value_facts_t positive_zero =
       loom_value_facts_exact_float(LOOM_SCALAR_TYPE_F32, 0.0);
