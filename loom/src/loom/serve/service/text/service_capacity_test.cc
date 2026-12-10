@@ -95,7 +95,7 @@ class TextServiceCapacityTest : public SourceTextServiceTest {
       const auto name =
           "X-Loom-Session: resident-" + std::to_string(i) + "\r\n";
       clients->push_back(Send(Request(Message("user", prompt), 8), name));
-      loom_serve_http_connection_t* connection = nullptr;
+      loom_serve_http_claim_t* connection = nullptr;
       ASSERT_NO_FATAL_FAILURE(Accept(clients->back(), interface_, &connection));
     }
   }
@@ -149,7 +149,7 @@ TEST_F(TextServiceCapacityTest, HttpDemandGrowsWithoutDuplicatingTheModel) {
                   "," + Message("user", "b"),
               8);
   const int resumed = Send(request, "X-Loom-Session: resident-99\r\n");
-  loom_serve_http_connection_t* connection = nullptr;
+  loom_serve_http_claim_t* connection = nullptr;
   ASSERT_NO_FATAL_FAILURE(Accept(resumed, interface_, &connection));
   ASSERT_NO_FATAL_FAILURE(AdvanceUntil(interface_, [&] { return Idle(); }));
   EXPECT_EQ(Content(Read(resumed)), Oracle::Complete("a" + response + "#b", 8));
@@ -256,17 +256,15 @@ class TextPeerLifetimeTest : public TextServiceCapacityTest,
   // Run the router's HTTP collection without advancing the model owner.
   // A live reader waits for actual response bytes. A departed peer waits
   // for a terminal transport failure on the still-borrowed claim.
-  void AwaitPeer(loom_serve_http_connection_t* connection, int client) {
+  void AwaitPeer(loom_serve_http_claim_t* connection, int client) {
     loom_serve_http_server_set_observer(
         server_, {[](void* self) {
                     static_cast<TextPeerLifetimeTest*>(self)->http_.Notify();
                   },
                   this});
     auto status = http_.Await(client, [&] {
-      const loom_serve_http_request_t* request = nullptr;
-      EXPECT_EQ(loom_serve_http_server_take_request(server_, &request),
-                nullptr);
-      if (loom_serve_http_connection_failed(connection)) {
+      EXPECT_EQ(loom_serve_http_server_take_request(server_), nullptr);
+      if (!loom_serve_http_claim_is_open(connection)) {
         return true;
       }
       char byte;
@@ -274,7 +272,7 @@ class TextPeerLifetimeTest : public TextServiceCapacityTest,
     });
     loom_serve_http_server_set_observer(server_, {});
     IREE_ASSERT_OK(status);
-    ASSERT_EQ(loom_serve_http_connection_failed(connection), client < 0);
+    ASSERT_EQ(!loom_serve_http_claim_is_open(connection), client < 0);
   }
 
   enum class Loss { kActiveClose, kQueuedClose, kActiveResetAfterFin };
@@ -292,7 +290,7 @@ class TextPeerLifetimeTest : public TextServiceCapacityTest,
     const bool streaming = GetParam();
     const std::string request = ChatRequest(2);
     loom_serve::testing::HttpClient active(Send(request));
-    loom_serve_http_connection_t* active_connection = nullptr;
+    loom_serve_http_claim_t* active_connection = nullptr;
     ASSERT_NO_FATAL_FAILURE(
         Accept(active.get(), interface_, &active_connection));
     ASSERT_NO_FATAL_FAILURE(AdvanceUntil(interface_, [&] {
@@ -316,7 +314,7 @@ class TextPeerLifetimeTest : public TextServiceCapacityTest,
     IREE_ASSERT_OK(http_.CheckPending(active.get()));
 
     loom_serve::testing::HttpClient queued(Send(request));
-    loom_serve_http_connection_t* queued_connection = nullptr;
+    loom_serve_http_claim_t* queued_connection = nullptr;
     ASSERT_NO_FATAL_FAILURE(
         Accept(queued.get(), interface_, &queued_connection));
     ASSERT_EQ(interface_.snapshot(interface_.runtime.self).queued_requests, 1u);
@@ -392,7 +390,7 @@ TEST_P(TextPeerLifetimeTest, ResetAfterFinYieldsRowToHalfClosedReader) {
 TEST_P(TextPeerLifetimeTest, HalfCloseBeforeAdmissionPreservesErrorStatus) {
   loom_serve::testing::HttpClient client(Send(ChatRequest(0)));
   ASSERT_EQ(shutdown(client.get(), SHUT_WR), 0);
-  loom_serve_http_connection_t* connection = nullptr;
+  loom_serve_http_claim_t* connection = nullptr;
   ASSERT_NO_FATAL_FAILURE(Accept(client.get(), interface_, &connection));
   ASSERT_NO_FATAL_FAILURE(AwaitPeer(connection, client.get()));
   std::string prefix;

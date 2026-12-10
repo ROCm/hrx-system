@@ -6,6 +6,7 @@
 
 #include "loom/target/arch/amd/xdna/aie4/profile.h"
 
+#include "loom/target/arch/amd/xdna/aie4/layout.h"
 #include "loom/target/arch/amd/xdna/aie4/ops.h"
 #include "loom/target/facts_builder.h"
 
@@ -76,23 +77,22 @@ const loom_target_bundle_table_t loom_aie4_target_bundles = {
   {                                                              \
       .base = {.type = &loom_aie4_target_profile_type,           \
                .target_bundle = &loom_aie4_array_target_bundle}, \
-      .key = IREE_SVL("amd.xdna.aie4:" #columns "x6"),           \
-      .column_count = columns,                                   \
+      .deployment =                                              \
+          &(const loom_xdna_deployment_t){                       \
+              .key = IREE_SVL("amd.xdna.aie4:" #columns "x6"),   \
+              .partition = &loom_aie4_partitions[columns - 1],   \
+          },                                                     \
   }
-static const loom_aie4_target_profile_t kPartitions[] = {
-    LOOM_AIE4_PARTITION(1),
-    LOOM_AIE4_PARTITION(2),
-    LOOM_AIE4_PARTITION(3),
-};
+static const loom_xdna_target_profile_t kPartitions[] = {
+    LOOM_AIE4_PARTITIONS(LOOM_AIE4_PARTITION)};
 #undef LOOM_AIE4_PARTITION
 
 static bool loom_aie4_satisfies_identity(const loom_target_facts_t* effective,
                                          const loom_target_facts_t* required) {
-  const loom_aie4_target_profile_t* partition =
-      ((const loom_aie4_target_facts_t*)required)->partition;
   return effective->selector == required->selector &&
-         (!partition ||
-          partition == ((const loom_aie4_target_facts_t*)effective)->partition);
+         loom_xdna_deployment_satisfies(
+             ((const loom_aie4_target_facts_t*)effective)->deployment,
+             ((const loom_aie4_target_facts_t*)required)->deployment);
 }
 
 static bool loom_aie4_satisfies_specialization(
@@ -104,8 +104,8 @@ static bool loom_aie4_satisfies_specialization(
 
 static iree_string_view_t loom_aie4_facts_name(
     const loom_target_facts_t* facts) {
-  const loom_aie4_target_profile_t* partition =
-      ((const loom_aie4_target_facts_t*)facts)->partition;
+  const loom_xdna_deployment_t* partition =
+      ((const loom_aie4_target_facts_t*)facts)->deployment;
   return partition ? partition->key : facts->storage.bundle.name;
 }
 
@@ -136,62 +136,55 @@ const loom_target_fact_type_t loom_aie4_target_fact_type = {
 static iree_status_t loom_aie4_profile_project(
     const loom_target_profile_t* base, iree_arena_allocator_t* arena,
     loom_target_facts_t* out_facts) {
-  const loom_aie4_target_profile_t* profile =
-      (const loom_aie4_target_profile_t*)base;
   loom_aie4_target_facts_t* facts = (loom_aie4_target_facts_t*)out_facts;
-  facts->partition =
-      profile->column_count ? &kPartitions[profile->column_count - 1] : NULL;
-  facts->base.selector = facts->partition ? LOOM_AIE4_TARGET_KIND_ARRAY
-                                          : LOOM_AIE4_TARGET_KIND_CORE;
+  facts->deployment = ((const loom_xdna_target_profile_t*)base)->deployment;
+  facts->base.selector = facts->deployment ? LOOM_AIE4_TARGET_KIND_ARRAY
+                                           : LOOM_AIE4_TARGET_KIND_CORE;
   return iree_ok_status();
-}
-
-static bool loom_aie4_profile_equal(const loom_target_profile_t* lhs,
-                                    const loom_target_profile_t* rhs) {
-  return loom_target_profile_equal_common(lhs, rhs) &&
-         ((const loom_aie4_target_profile_t*)lhs)->column_count ==
-             ((const loom_aie4_target_profile_t*)rhs)->column_count;
 }
 
 const loom_target_profile_type_t loom_aie4_target_profile_type = {
     .name = IREE_SVL("amd.xdna.aie4"),
-    .storage_size = sizeof(loom_aie4_target_profile_t),
+    .storage_size = sizeof(loom_xdna_target_profile_t),
     .fact_type = &loom_aie4_target_fact_type,
     .project_facts = loom_aie4_profile_project,
-    .equal = loom_aie4_profile_equal,
+    .equal = loom_xdna_target_profile_equal,
 };
 
-static const loom_aie4_target_profile_t kCoreProfile = {
+static const loom_xdna_target_profile_t kCoreProfile = {
     .base = {.type = &loom_aie4_target_profile_type,
              .target_bundle = &loom_aie4_core_target_bundle},
 };
 
-static const loom_aie4_target_profile_t* loom_aie4_find_partition(
+const loom_xdna_target_profile_t* loom_aie4_lookup_profile(
     iree_string_view_t selector) {
+  if (iree_string_view_equal(selector, IREE_SV("core"))) {
+    return &kCoreProfile;
+  }
   for (iree_host_size_t i = 0; i < IREE_ARRAYSIZE(kPartitions); ++i) {
-    const loom_aie4_target_profile_t* profile = &kPartitions[i];
-    if (iree_string_view_equal(
-            selector, iree_string_view_remove_prefix(
-                          profile->key, sizeof("amd.xdna.aie4:") - 1))) {
+    const loom_xdna_target_profile_t* profile = &kPartitions[i];
+    if (iree_string_view_equal(selector, iree_string_view_remove_prefix(
+                                             profile->deployment->key,
+                                             sizeof("amd.xdna.aie4:") - 1))) {
       return profile;
     }
   }
   return NULL;
 }
 
-const loom_aie4_target_profile_t* loom_aie4_partition(iree_string_view_t key) {
-  return iree_string_view_consume_prefix(&key, IREE_SV("amd.xdna.aie4:"))
-             ? loom_aie4_find_partition(key)
-             : NULL;
+const loom_xdna_deployment_t* loom_aie4_deployment(iree_string_view_t key) {
+  if (!iree_string_view_consume_prefix(&key, IREE_SV("amd.xdna.aie4:"))) {
+    return NULL;
+  }
+  const loom_xdna_target_profile_t* profile = loom_aie4_lookup_profile(key);
+  return profile ? profile->deployment : NULL;
 }
 
 iree_status_t loom_aie4_select_profile(
     iree_string_view_t selector, const loom_target_profile_t** out_profile) {
   *out_profile = NULL;
-  const loom_aie4_target_profile_t* profile =
-      iree_string_view_equal(selector, IREE_SV("core"))
-          ? &kCoreProfile
-          : loom_aie4_find_partition(selector);
+  const loom_xdna_target_profile_t* profile =
+      loom_aie4_lookup_profile(selector);
   if (!profile) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "unknown AIE4 target '%.*s', expected core or a "

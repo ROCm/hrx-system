@@ -49,6 +49,7 @@ iree_status_t loom_cleanup_pattern_registry_storage_initialize(
             &out_storage->universal_post_type_storage),
         .source_combine = loom_rewrite_pattern_registry_storage_registry(
             &out_storage->source_combine_storage),
+        .lookup_value_builder = provider_set->lookup_value_builder,
         .special_value_policy = provider_set->special_value_policy,
         .fact_refinement_policy = provider_set->fact_refinement_policy,
     };

@@ -227,7 +227,9 @@ typedef struct hrx_runtime_options_t {
   } task;
 } hrx_runtime_options_t;
 
-// Creates an independent owner for execution services. Hardware discovery
+// Creates an independent owner for execution services. On Linux and Android,
+// construction captures the calling thread's effective CPU affinity once and
+// bounds all later native I/O workers to that CPU budget. Hardware discovery
 // connections have process lifetime and may capture driver visibility settings
 // on first use; groups and their execution services have explicit lifetimes.
 // The shared library retains its code while native connections remain live.

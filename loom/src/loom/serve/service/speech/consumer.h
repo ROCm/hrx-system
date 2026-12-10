@@ -37,8 +37,9 @@ typedef struct loom_serve_speech_consumer_t {
   // Failure terminates this request; the partially encoded block is never
   // published. end consumes the receipt after all accepted borrowers retire.
   iree_status_t (*encode)(void* self, const loom_serve_speech_block_t* block);
-  // Publishes the encoded block after its CPU borrower retires. False is
-  // output pressure; no bytes/state were accepted. Success with true consumes
+  // Publishes the encoded block after its CPU borrower retires. False means no
+  // bytes/state were accepted because of output pressure or closure; the
+  // caller rechecks is_open to distinguish them. Success with true consumes
   // this publication even for a source step producing no waveform.
   iree_status_t (*publish)(void* self, bool* out_published);
   // Stops interest and releases transport ownership without freeing storage

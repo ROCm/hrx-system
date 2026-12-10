@@ -8,7 +8,9 @@
 
 #include <string.h>
 
+#include "iree/math/scaling.h"
 #include "loom/ir/attribute.h"
+#include "loom/ir/float_facts.h"
 #include "loom/ops/op_defs.h"
 #include "loom/ops/scalar/ops.h"
 #include "loom/ops/scf/ops.h"
@@ -77,13 +79,13 @@ typedef struct loom_math_approximate_f32_program_t {
   uint16_t instruction_offset;
   // Number of instructions in this program.
   uint8_t instruction_count;
-  // Local SSA value index returned by this program.
-  uint8_t result_value;
+  // Input slots precede instruction results. The last result is returned.
+  uint8_t input_count;
 } loom_math_approximate_f32_program_t;
 static_assert(sizeof(loom_math_approximate_f32_program_t) == 4,
               "approximate F32 programs must remain compact");
 
-// Shared exact bit patterns referenced by the three recipe programs.
+// Shared exact bit patterns referenced by the recipe programs.
 #define LOOM_MATH_APPROXIMATE_F32_CONSTANTS(_) \
   _(ZERO_BITS, 0x00000000)                     \
   _(I32_ONE, 0x00000001)                       \
@@ -95,6 +97,10 @@ static_assert(sizeof(loom_math_approximate_f32_program_t) == 4,
   _(SIGN_SHIFT, 0x0000001F)                    \
   _(SIGNIFICAND_FRACTION_MASK, 0x007FFFFF)     \
   _(SIGNIFICAND_HIDDEN_BIT, 0x00800000)        \
+  _(F32_MINUS_149, 0xC3150000)                 \
+  _(F32_MINUS_126, 0xC2FC0000)                 \
+  _(F32_64, 0x42800000)                        \
+  _(I32_MINUS_64, 0xFFFFFFC0)                  \
   _(EXP2_COEFFICIENT_0, 0x3AACCBBD)            \
   _(EXP2_COEFFICIENT_1, 0x3C1E74F2)            \
   _(EXP2_COEFFICIENT_2, 0x3D635E99)            \
@@ -113,6 +119,9 @@ static_assert(sizeof(loom_math_approximate_f32_program_t) == 4,
   _(TRIG_UPPER_BOUND_BITS, 0x4B000000)         \
   _(MAGIC_ROUND_BIAS, 0x4B400000)              \
   _(EXP2_SPLIT_BIAS_BITS, 0x7F000000)          \
+  _(F32_TWO_TO_24, 0x4B800000)                 \
+  _(F32_NEGATIVE_MIN_SUBNORMAL, 0x80000001)    \
+  _(F32_MAX_FINITE, 0x7F7FFFFF)                \
   _(F32_INFINITY_BITS, 0x7F800000)             \
   _(F32_QUIET_NAN_BITS, 0x7FC00000)            \
   _(F32_MAGNITUDE_MASK, 0x7FFFFFFF)            \
@@ -151,6 +160,24 @@ static const uint32_t
   _(ABSF, LOOM_OP_SCALAR_ABSF, LOOM_OP_VECTOR_ABSF, 1, LOOM_SCALAR_TYPE_F32,   \
     LOOM_MATH_APPROXIMATE_F32_ATTRIBUTE_NONE,                                  \
     LOOM_TARGET_MATH_FASTMATH_FLAG_FAST)                                       \
+  _(LDEXPF, LOOM_OP_SCALAR_LDEXPF, LOOM_OP_VECTOR_LDEXPF, 2,                   \
+    LOOM_SCALAR_TYPE_F32, LOOM_MATH_APPROXIMATE_F32_ATTRIBUTE_NONE, 0)         \
+  _(MAXUI, LOOM_OP_SCALAR_MAXUI, LOOM_OP_VECTOR_MAXUI, 2,                      \
+    LOOM_SCALAR_TYPE_I32, LOOM_MATH_APPROXIMATE_F32_ATTRIBUTE_NONE, 0)         \
+  _(OR_PREDICATES, LOOM_OP_SCALAR_ORI, LOOM_OP_VECTOR_ORI, 2,                  \
+    LOOM_SCALAR_TYPE_I1, LOOM_MATH_APPROXIMATE_F32_ATTRIBUTE_NONE, 0)          \
+  _(SITOFP, LOOM_OP_SCALAR_SITOFP, LOOM_OP_VECTOR_SITOFP, 1,                   \
+    LOOM_SCALAR_TYPE_F32, LOOM_MATH_APPROXIMATE_F32_ATTRIBUTE_NONE, 0)         \
+  _(FPTOSI, LOOM_OP_SCALAR_FPTOSI, LOOM_OP_VECTOR_FPTOSI, 1,                   \
+    LOOM_SCALAR_TYPE_I32, LOOM_MATH_APPROXIMATE_F32_ATTRIBUTE_NONE, 0)         \
+  _(MINUI, LOOM_OP_SCALAR_MINUI, LOOM_OP_VECTOR_MINUI, 2,                      \
+    LOOM_SCALAR_TYPE_I32, LOOM_MATH_APPROXIMATE_F32_ATTRIBUTE_NONE, 0)         \
+  _(LOG2F, LOOM_OP_SCALAR_LOG2F, LOOM_OP_VECTOR_LOG2F, 1,                      \
+    LOOM_SCALAR_TYPE_F32, LOOM_MATH_APPROXIMATE_F32_ATTRIBUTE_NONE,            \
+    LOOM_TARGET_MATH_FASTMATH_FLAG_AFN)                                        \
+  _(EXP2F, LOOM_OP_SCALAR_EXP2F, LOOM_OP_VECTOR_EXP2F, 1,                      \
+    LOOM_SCALAR_TYPE_F32, LOOM_MATH_APPROXIMATE_F32_ATTRIBUTE_NONE,            \
+    LOOM_TARGET_MATH_FASTMATH_FLAG_AFN)                                        \
   _(ADDF, LOOM_OP_SCALAR_ADDF, LOOM_OP_VECTOR_ADDF, 2, LOOM_SCALAR_TYPE_F32,   \
     LOOM_MATH_APPROXIMATE_F32_ATTRIBUTE_NONE,                                  \
     LOOM_TARGET_MATH_FASTMATH_FLAG_FAST)                                       \
@@ -255,6 +282,16 @@ enum loom_math_approximate_f32_cos_value_e {
 };
 #undef LOOM_MATH_APPROXIMATE_F32_VALUE
 
+#define LOOM_MATH_APPROXIMATE_F32_VALUE(result, ...) \
+  LOOM_MATH_APPROXIMATE_F32_POW_VALUE_##result,
+enum loom_math_approximate_f32_pow_value_e {
+  LOOM_MATH_APPROXIMATE_F32_POW_VALUE_BASE = 0,
+  LOOM_MATH_APPROXIMATE_F32_POW_VALUE_EXPONENT,
+#include "loom/transforms/math/approximate_f32_power.inl"
+  LOOM_MATH_APPROXIMATE_F32_POW_VALUE_COUNT_,
+};
+#undef LOOM_MATH_APPROXIMATE_F32_VALUE
+
 #undef LOOM_MATH_APPROXIMATE_F32_COMPARE
 #undef LOOM_MATH_APPROXIMATE_F32_TERNARY
 #undef LOOM_MATH_APPROXIMATE_F32_BINARY
@@ -263,10 +300,12 @@ enum loom_math_approximate_f32_cos_value_e {
 
 // Rejects forward references at build time. The evaluator can consequently
 // consume the checked-in programs as trusted compiler data.
-#define LOOM_MATH_APPROXIMATE_F32_VALIDATE_OPERAND(result, operand) \
-  static_assert(LOOM_MATH_APPROXIMATE_F32_VALUE(operand) <          \
-                    LOOM_MATH_APPROXIMATE_F32_VALUE(result),        \
-                #operand " must precede " #result)
+#define LOOM_MATH_APPROXIMATE_F32_INPUT_AVAILABLE(result, operand) 1
+#define LOOM_MATH_APPROXIMATE_F32_VALIDATE_OPERAND(result, operand)           \
+  static_assert(LOOM_MATH_APPROXIMATE_F32_INPUT_AVAILABLE(result, operand) && \
+                    LOOM_MATH_APPROXIMATE_F32_VALUE(operand) <                \
+                        LOOM_MATH_APPROXIMATE_F32_VALUE(result),              \
+                #operand " must be available when emitting " #result)
 #define LOOM_MATH_APPROXIMATE_F32_CONSTANT(result, type, constant)
 #define LOOM_MATH_APPROXIMATE_F32_UNARY(result, opcode, input) \
   LOOM_MATH_APPROXIMATE_F32_VALIDATE_OPERAND(result, input);
@@ -294,6 +333,23 @@ enum loom_math_approximate_f32_cos_value_e {
   LOOM_MATH_APPROXIMATE_F32_COS_VALUE_##name
 #include "loom/transforms/math/approximate_f32_cos_turns.inl"
 #undef LOOM_MATH_APPROXIMATE_F32_VALUE
+#undef LOOM_MATH_APPROXIMATE_F32_INPUT_AVAILABLE
+// The standalone scaled exponential supplies PRODUCT and ZERO. Other operands
+// in this range must be defined inside the subprogram.
+#define LOOM_MATH_APPROXIMATE_F32_INPUT_AVAILABLE(result, operand) \
+  (LOOM_MATH_APPROXIMATE_F32_VALUE(result) <                       \
+       LOOM_MATH_APPROXIMATE_F32_VALUE(MIN_EXPONENT) ||            \
+   LOOM_MATH_APPROXIMATE_F32_VALUE(result) >                       \
+       LOOM_MATH_APPROXIMATE_F32_VALUE(MAGNITUDE) ||               \
+   LOOM_MATH_APPROXIMATE_F32_VALUE(operand) ==                     \
+       LOOM_MATH_APPROXIMATE_F32_VALUE(ZERO) ||                    \
+   LOOM_MATH_APPROXIMATE_F32_VALUE(operand) >=                     \
+       LOOM_MATH_APPROXIMATE_F32_VALUE(PRODUCT))
+#define LOOM_MATH_APPROXIMATE_F32_VALUE(name) \
+  LOOM_MATH_APPROXIMATE_F32_POW_VALUE_##name
+#include "loom/transforms/math/approximate_f32_power.inl"
+#undef LOOM_MATH_APPROXIMATE_F32_VALUE
+#undef LOOM_MATH_APPROXIMATE_F32_INPUT_AVAILABLE
 
 #undef LOOM_MATH_APPROXIMATE_F32_COMPARE
 #undef LOOM_MATH_APPROXIMATE_F32_TERNARY
@@ -309,24 +365,40 @@ enum {
       LOOM_MATH_APPROXIMATE_F32_SIN_VALUE_COUNT_ - 1,
   LOOM_MATH_APPROXIMATE_F32_COS_INSTRUCTION_COUNT =
       LOOM_MATH_APPROXIMATE_F32_COS_VALUE_COUNT_ - 1,
+  LOOM_MATH_APPROXIMATE_F32_POW_INSTRUCTION_COUNT =
+      LOOM_MATH_APPROXIMATE_F32_POW_VALUE_COUNT_ - 2,
   LOOM_MATH_APPROXIMATE_F32_EXP2_INSTRUCTION_OFFSET = 0,
   LOOM_MATH_APPROXIMATE_F32_SIN_INSTRUCTION_OFFSET =
       LOOM_MATH_APPROXIMATE_F32_EXP2_INSTRUCTION_COUNT,
   LOOM_MATH_APPROXIMATE_F32_COS_INSTRUCTION_OFFSET =
       LOOM_MATH_APPROXIMATE_F32_SIN_INSTRUCTION_OFFSET +
       LOOM_MATH_APPROXIMATE_F32_SIN_INSTRUCTION_COUNT,
-  LOOM_MATH_APPROXIMATE_F32_INSTRUCTION_COUNT =
+  LOOM_MATH_APPROXIMATE_F32_POW_INSTRUCTION_OFFSET =
       LOOM_MATH_APPROXIMATE_F32_COS_INSTRUCTION_OFFSET +
       LOOM_MATH_APPROXIMATE_F32_COS_INSTRUCTION_COUNT,
+  LOOM_MATH_APPROXIMATE_F32_INSTRUCTION_COUNT =
+      LOOM_MATH_APPROXIMATE_F32_POW_INSTRUCTION_OFFSET +
+      LOOM_MATH_APPROXIMATE_F32_POW_INSTRUCTION_COUNT,
   LOOM_MATH_APPROXIMATE_F32_VALUE_CAPACITY =
       LOOM_MATH_APPROXIMATE_F32_SIN_VALUE_COUNT_,
 };
+#define LOOM_MATH_APPROXIMATE_F32_FINAL_RESULT(program)                   \
+  static_assert(LOOM_MATH_APPROXIMATE_F32_##program##_VALUE_RESULT + 1 == \
+                    LOOM_MATH_APPROXIMATE_F32_##program##_VALUE_COUNT_,   \
+                #program " must end with its result")
+LOOM_MATH_APPROXIMATE_F32_FINAL_RESULT(EXP2);
+LOOM_MATH_APPROXIMATE_F32_FINAL_RESULT(SIN);
+LOOM_MATH_APPROXIMATE_F32_FINAL_RESULT(COS);
+LOOM_MATH_APPROXIMATE_F32_FINAL_RESULT(POW);
+#undef LOOM_MATH_APPROXIMATE_F32_FINAL_RESULT
+
 static_assert((LOOM_MATH_APPROXIMATE_F32_SIN_VALUE_COUNT_ + 0) >=
                       (LOOM_MATH_APPROXIMATE_F32_EXP2_VALUE_COUNT_ + 0) &&
                   (LOOM_MATH_APPROXIMATE_F32_SIN_VALUE_COUNT_ + 0) >=
                       (LOOM_MATH_APPROXIMATE_F32_COS_VALUE_COUNT_ + 0),
               "sine recipe must define the maximum value capacity");
-static_assert(LOOM_MATH_APPROXIMATE_F32_VALUE_CAPACITY <= UINT8_MAX,
+static_assert(LOOM_MATH_APPROXIMATE_F32_VALUE_CAPACITY <= UINT8_MAX &&
+                  LOOM_MATH_APPROXIMATE_F32_POW_VALUE_COUNT_ <= UINT8_MAX,
               "approximate F32 value indices must fit in one byte");
 static_assert(LOOM_MATH_APPROXIMATE_F32_CONSTANT_COUNT_ <= UINT8_MAX,
               "approximate F32 constant indices must fit in one byte");
@@ -381,6 +453,10 @@ static const loom_math_approximate_f32_instruction_t
   LOOM_MATH_APPROXIMATE_F32_COS_VALUE_##name
 #include "loom/transforms/math/approximate_f32_cos_turns.inl"
 #undef LOOM_MATH_APPROXIMATE_F32_VALUE
+#define LOOM_MATH_APPROXIMATE_F32_VALUE(name) \
+  LOOM_MATH_APPROXIMATE_F32_POW_VALUE_##name
+#include "loom/transforms/math/approximate_f32_power.inl"
+#undef LOOM_MATH_APPROXIMATE_F32_VALUE
 };
 
 #undef LOOM_MATH_APPROXIMATE_F32_COMPARE
@@ -406,7 +482,7 @@ static const loom_math_approximate_f32_program_t
                     LOOM_MATH_APPROXIMATE_F32_EXP2_INSTRUCTION_OFFSET,
                 .instruction_count =
                     LOOM_MATH_APPROXIMATE_F32_EXP2_INSTRUCTION_COUNT,
-                .result_value = LOOM_MATH_APPROXIMATE_F32_EXP2_VALUE_RESULT,
+                .input_count = 1,
             },
         [LOOM_MATH_APPROXIMATE_F32_OP_SIN_TURNS] =
             {
@@ -414,7 +490,7 @@ static const loom_math_approximate_f32_program_t
                     LOOM_MATH_APPROXIMATE_F32_SIN_INSTRUCTION_OFFSET,
                 .instruction_count =
                     LOOM_MATH_APPROXIMATE_F32_SIN_INSTRUCTION_COUNT,
-                .result_value = LOOM_MATH_APPROXIMATE_F32_SIN_VALUE_RESULT,
+                .input_count = 1,
             },
         [LOOM_MATH_APPROXIMATE_F32_OP_COS_TURNS] =
             {
@@ -422,7 +498,7 @@ static const loom_math_approximate_f32_program_t
                     LOOM_MATH_APPROXIMATE_F32_COS_INSTRUCTION_OFFSET,
                 .instruction_count =
                     LOOM_MATH_APPROXIMATE_F32_COS_INSTRUCTION_COUNT,
-                .result_value = LOOM_MATH_APPROXIMATE_F32_COS_VALUE_RESULT,
+                .input_count = 1,
             },
 };
 
@@ -466,56 +542,241 @@ static loom_attribute_t loom_math_approximate_f32_instruction_attribute(
   IREE_BUILTIN_UNREACHABLE();
 }
 
+static iree_status_t loom_math_approximate_f32_emit_instruction(
+    loom_math_evaluation_t* evaluation,
+    const loom_math_approximate_f32_instruction_t* instruction,
+    const loom_value_id_t* values, loom_value_id_t* out_result) {
+  const bool is_vector = loom_type_is_vector(evaluation->value_type);
+  loom_builder_t* builder = &evaluation->rewriter->builder;
+  const loom_math_approximate_f32_instruction_descriptor_t* descriptor =
+      &kApproximateF32InstructionDescriptors[instruction->opcode];
+  const loom_op_kind_t op_kind =
+      is_vector ? descriptor->vector_op_kind : descriptor->scalar_op_kind;
+  const uint8_t attribute_count =
+      descriptor->attribute_mode == LOOM_MATH_APPROXIMATE_F32_ATTRIBUTE_NONE
+          ? 0
+          : 1;
+  loom_op_t* emitted_op = NULL;
+  IREE_RETURN_IF_ERROR(loom_builder_allocate_op(
+      builder, op_kind, descriptor->operand_count, 1, 0, 0, attribute_count,
+      evaluation->location, &emitted_op));
+  emitted_op->instance_flags =
+      evaluation->fastmath_flags & descriptor->fastmath_mask;
+  for (uint8_t operand_ordinal = 0; operand_ordinal < descriptor->operand_count;
+       ++operand_ordinal) {
+    loom_op_operands(emitted_op)[operand_ordinal] =
+        values[instruction->arguments[operand_ordinal]];
+  }
+  if (attribute_count != 0) {
+    loom_op_attrs(emitted_op)[0] =
+        loom_math_approximate_f32_instruction_attribute(descriptor,
+                                                        instruction);
+  }
+  const loom_type_t result_type = loom_math_approximate_f32_type_with_element(
+      evaluation->value_type, descriptor->result_element_type);
+  IREE_RETURN_IF_ERROR(loom_builder_define_result(
+      builder, result_type, &loom_op_results(emitted_op)[0]));
+  IREE_RETURN_IF_ERROR(loom_builder_finalize_op(builder, emitted_op));
+  *out_result = loom_op_results(emitted_op)[0];
+  return iree_ok_status();
+}
+
 iree_status_t loom_math_approximate_f32_build(
     loom_math_evaluation_t* evaluation, loom_math_approximate_f32_op_t op,
-    const loom_math_evaluation_value_t* input,
     loom_math_evaluation_value_t* out_value) {
   const loom_math_approximate_f32_program_t* program =
       &kApproximateF32Programs[op];
-  const bool is_vector = loom_type_is_vector(evaluation->value_type);
-  loom_builder_t* builder = &evaluation->rewriter->builder;
   loom_value_id_t values[LOOM_MATH_APPROXIMATE_F32_VALUE_CAPACITY];
-  values[0] = loom_math_evaluation_value_id(input);
-
-  for (uint8_t instruction_ordinal = 0;
-       instruction_ordinal < program->instruction_count;
-       ++instruction_ordinal) {
-    const loom_math_approximate_f32_instruction_t* instruction =
-        &kApproximateF32Instructions[program->instruction_offset +
-                                     instruction_ordinal];
-    const loom_math_approximate_f32_instruction_descriptor_t* descriptor =
-        &kApproximateF32InstructionDescriptors[instruction->opcode];
-    const loom_op_kind_t op_kind =
-        is_vector ? descriptor->vector_op_kind : descriptor->scalar_op_kind;
-    const uint8_t attribute_count =
-        descriptor->attribute_mode == LOOM_MATH_APPROXIMATE_F32_ATTRIBUTE_NONE
-            ? 0
-            : 1;
-    loom_op_t* emitted_op = NULL;
-    IREE_RETURN_IF_ERROR(loom_builder_allocate_op(
-        builder, op_kind, descriptor->operand_count, 1, 0, 0, attribute_count,
-        evaluation->location, &emitted_op));
-    emitted_op->instance_flags =
-        evaluation->fastmath_flags & descriptor->fastmath_mask;
-    for (uint8_t operand_ordinal = 0;
-         operand_ordinal < descriptor->operand_count; ++operand_ordinal) {
-      loom_op_operands(emitted_op)[operand_ordinal] =
-          values[instruction->arguments[operand_ordinal]];
-    }
-    if (attribute_count != 0) {
-      loom_op_attrs(emitted_op)[0] =
-          loom_math_approximate_f32_instruction_attribute(descriptor,
-                                                          instruction);
-    }
-    const loom_type_t result_type = loom_math_approximate_f32_type_with_element(
-        evaluation->value_type, descriptor->result_element_type);
-    IREE_RETURN_IF_ERROR(loom_builder_define_result(
-        builder, result_type, &loom_op_results(emitted_op)[0]));
-    IREE_RETURN_IF_ERROR(loom_builder_finalize_op(builder, emitted_op));
-    values[instruction_ordinal + 1] = loom_op_results(emitted_op)[0];
+  values[0] = evaluation->input.accumulator;
+  for (uint8_t i = 0; i < program->instruction_count; ++i) {
+    IREE_RETURN_IF_ERROR(loom_math_approximate_f32_emit_instruction(
+        evaluation,
+        &kApproximateF32Instructions[program->instruction_offset + i], values,
+        &values[program->input_count + i]));
   }
-
-  *out_value =
-      loom_math_evaluation_value_from_id(values[program->result_value]);
+  *out_value = loom_math_evaluation_value_from_id(
+      values[program->input_count + program->instruction_count - 1]);
   return iree_ok_status();
 }
+
+// Only a negative logarithmic product can produce a subnormal magnitude.
+// Bound it using the endpoint binades, with one binade of headroom for the
+// rounded native log2 and multiply. An overflowing positive product needs
+// no correction.
+static bool loom_math_power_needs_scaled_exp2(double base_lo, double base_hi,
+                                              double exponent_lo,
+                                              double exponent_hi) {
+  int32_t lo_exponent = 0, hi_exponent = 0;
+  iree_math_frexp_f64(base_lo, &lo_exponent);
+  const double hi_fraction = iree_math_frexp_f64(base_hi, &hi_exponent);
+  const int32_t log_lo = lo_exponent - 1;
+  const int32_t log_hi = hi_exponent - (hi_fraction == 0.5);
+  return (log_lo < 0 && log_lo * exponent_hi < -125.0) ||
+         (log_hi > 0 && log_hi * exponent_lo < -125.0);
+}
+
+// Each forwarded result names an earlier value in the same SSA recipe. Walk
+// dependencies from the result once so a proven predicate costs no emitted IR.
+#define POW_VALUE(name) LOOM_MATH_APPROXIMATE_F32_POW_VALUE_##name
+static iree_status_t loom_math_approximate_f32_emit_power(
+    loom_math_evaluation_t* evaluation, const uint8_t* forwarded,
+    loom_math_evaluation_value_t* out_value) {
+  const loom_math_approximate_f32_instruction_t* instructions =
+      &kApproximateF32Instructions
+          [LOOM_MATH_APPROXIMATE_F32_POW_INSTRUCTION_OFFSET];
+  const uint8_t first = POW_VALUE(BASE_BITS);
+  bool needed[POW_VALUE(COUNT_)] = {false};
+  needed[POW_VALUE(RESULT)] = true;
+  for (uint8_t i = POW_VALUE(COUNT_); i-- > first;) {
+    if (!needed[i]) {
+      continue;
+    }
+    if (forwarded[i] != i) {
+      needed[forwarded[i]] = true;
+      continue;
+    }
+    const loom_math_approximate_f32_instruction_t* instruction =
+        &instructions[i - first];
+    const uint8_t operand_count =
+        kApproximateF32InstructionDescriptors[instruction->opcode]
+            .operand_count;
+    for (uint8_t j = 0; j < operand_count; ++j) {
+      needed[instruction->arguments[j]] = true;
+    }
+  }
+  loom_value_id_t values[POW_VALUE(COUNT_)];
+  values[POW_VALUE(BASE)] = evaluation->input.accumulator;
+  values[POW_VALUE(EXPONENT)] = evaluation->secondary_input.accumulator;
+  for (uint8_t i = first; i < POW_VALUE(COUNT_); ++i) {
+    if (!needed[i]) {
+      continue;
+    }
+    if (forwarded[i] != i) {
+      values[i] = values[forwarded[i]];
+    } else {
+      IREE_RETURN_IF_ERROR(loom_math_approximate_f32_emit_instruction(
+          evaluation, &instructions[i - first], values, &values[i]));
+    }
+  }
+  *out_value = loom_math_evaluation_value_from_id(values[POW_VALUE(RESULT)]);
+  return iree_ok_status();
+}
+
+iree_status_t loom_math_approximate_f32_build_power(
+    loom_math_evaluation_t* evaluation, loom_value_facts_t base,
+    loom_value_facts_t exponent, loom_math_evaluation_value_t* out_value) {
+  const uint8_t permissions = evaluation->fastmath_flags;
+  // Even a finite power can contain an infinite logarithm or product.
+  evaluation->fastmath_flags &= LOOM_TARGET_MATH_FASTMATH_FLAG_AFN;
+  uint8_t forwarded[POW_VALUE(COUNT_)];
+  for (uint8_t i = 0; i < POW_VALUE(COUNT_); ++i) {
+    forwarded[i] = i;
+  }
+#define FORWARD(result, value) forwarded[POW_VALUE(result)] = POW_VALUE(value)
+
+  double base_lo = 0.0, base_hi = 0.0;
+  const bool bounded_base = loom_value_facts_as_float_range(
+      LOOM_SCALAR_TYPE_F32, base, &base_lo, &base_hi);
+  const bool positive_base =
+      loom_value_facts_is_positive(base) || (bounded_base && base_lo > 0.0);
+  const bool negative_base = bounded_base && base_hi < 0.0;
+  const bool sign_clear =
+      positive_base || loom_value_facts_float_sign_clear(base);
+  if (sign_clear) {
+    FORWARD(ABS_BASE_BITS, BASE_BITS);
+    FORWARD(ABS_BASE, BASE);
+    FORWARD(IDENTITY_BASE, BASE);
+  }
+  const bool normal_or_zero =
+      loom_value_facts_is_not_subnormal(base) ||
+      (bounded_base && (base_lo >= 0x1p-126 || base_hi <= -0x1p-126));
+  if (normal_or_zero) {
+    FORWARD(LOG_INPUT, ABS_BASE);
+    FORWARD(LOG_MAGNITUDE, LOG);
+  }
+  double exponent_lo = 0.0, exponent_hi = 0.0;
+  const bool bounded_exponent = loom_value_facts_as_float_range(
+      LOOM_SCALAR_TYPE_F32, exponent, &exponent_lo, &exponent_hi);
+  if (bounded_exponent) {
+    // Zero and infinity produce exceptional products handled by exp2 itself.
+    // Only finite nonzero magnitudes constrain the underflow bound.
+    double magnitude_lo = normal_or_zero ? 0x1p-126 : 0x1p-149;
+    if (bounded_base) {
+      magnitude_lo = iree_max(magnitude_lo, iree_max(base_lo, -base_hi));
+    }
+    // Below the smallest normal magnitude, both that boundary and every
+    // smaller input round to zero or infinity for these exponents. Clamp
+    // before log2 so targets may flush subnormal log operands.
+    if (!normal_or_zero &&
+        (-126.0 * exponent_lo < -151.0 || -126.0 * exponent_hi > 129.0)) {
+      FORWARD(LOG_INPUT, NORMAL_FLOOR);
+      FORWARD(LOG_MAGNITUDE, LOG);
+    }
+    const double magnitude_hi =
+        bounded_base ? iree_max(-base_lo, base_hi) : 0x1.fffffep+127;
+    if (magnitude_hi == 0.0 ||
+        !loom_math_power_needs_scaled_exp2(magnitude_lo, magnitude_hi,
+                                           exponent_lo, exponent_hi)) {
+      FORWARD(BIASED_PRODUCT, PRODUCT);
+      FORWARD(MAGNITUDE, POWER);
+    }
+  }
+
+  // Exact exponents use the parity of their represented floating value.
+  // All binary32 magnitudes at least 2^24 are even. Capping first makes
+  // conversion defined for every finite exponent.
+  const bool no_nan = (permissions & LOOM_TARGET_MATH_FASTMATH_FLAG_NNAN) != 0;
+  if (no_nan) {
+    FORWARD(FRACTIONAL_RESULT, ABS_RESULT);
+  }
+  if (sign_clear) {
+    FORWARD(SIGNED_VALUE, MAGNITUDE);
+  } else if (bounded_exponent && exponent_lo == exponent_hi) {
+    const double capped = iree_min(fabs(exponent_lo), 0x1p24);
+    const uint32_t integer = (uint32_t)capped;
+    if ((double)integer != capped) {
+      if (no_nan) {
+        FORWARD(SIGNED_VALUE, MAGNITUDE);
+      } else {
+        FORWARD(SIGNED_RESULT, FRACTIONAL_RESULT);
+      }
+    } else if (integer & 1) {
+      FORWARD(PARITY_SIGN, SIGN_MASK);
+      FORWARD(SIGNED_RESULT, INTEGRAL_RESULT);
+    } else {
+      FORWARD(SIGNED_VALUE, MAGNITUDE);
+    }
+  } else if (iree_all_bits_set(permissions,
+                               LOOM_TARGET_MATH_FASTMATH_FLAG_NNAN |
+                                   LOOM_TARGET_MATH_FASTMATH_FLAG_NINF |
+                                   LOOM_TARGET_MATH_FASTMATH_FLAG_NSZ)) {
+    // Fractional results on -0 and -infinity are zero or infinite.
+    FORWARD(SIGNED_RESULT, INTEGRAL_RESULT);
+  }
+  const bool finite_exponent =
+      (no_nan || loom_value_facts_is_not_nan(exponent)) &&
+      ((permissions & LOOM_TARGET_MATH_FASTMATH_FLAG_NINF) ||
+       loom_value_facts_is_not_inf(exponent));
+  const bool may_need_unit_base =
+      !finite_exponent &&
+      !(bounded_base &&
+        (base_lo > 1.0 || base_hi < -1.0 || (base_lo > -1.0 && base_hi < 1.0)));
+  const bool may_need_unit_exponent =
+      !bounded_exponent || (exponent_lo <= 1.0 && exponent_hi >= 1.0);
+  if (!may_need_unit_base) {
+    FORWARD(IDENTITY_BASE, BASE);
+    FORWARD(RETURN_BASE, UNIT_EXPONENT);
+  } else if (!may_need_unit_exponent) {
+    FORWARD(RETURN_BASE, UNIT_BASE);
+  }
+  if ((bounded_exponent && (exponent_lo > 0.0 || exponent_hi < 0.0)) ||
+      (loom_value_facts_is_finite(base) && (positive_base || negative_base))) {
+    FORWARD(ZERO_RESULT, SIGNED_VALUE);
+  }
+  if (!may_need_unit_base && !may_need_unit_exponent) {
+    FORWARD(RESULT, ZERO_RESULT);
+  }
+#undef FORWARD
+  return loom_math_approximate_f32_emit_power(evaluation, forwarded, out_value);
+}
+#undef POW_VALUE
