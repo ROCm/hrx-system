@@ -55,6 +55,12 @@ class RingDecisionTest : public ::testing::Test {
     return decision;
   }
 
+  bool CatchUp(size_t shard, loom_serve_text_shard_decision_t* decision,
+               std::vector<uint64_t> held = {}) {
+    return loom_serve_text_ring_decisions_catch_up(
+        decisions_.get(), shard, held.data(), held.size(), decision);
+  }
+
   std::unique_ptr<loom_serve_text_ring_decisions_t> decisions_;
 };
 
@@ -99,10 +105,8 @@ TEST_F(RingDecisionTest, ARoundEveryShardHasReadFreesItsRecord) {
               std::vector<std::string>{"alice"});
   }
   loom_serve_text_shard_decision_t decision = {};
-  EXPECT_FALSE(
-      loom_serve_text_ring_decisions_catch_up(decisions_.get(), 0, &decision));
-  EXPECT_FALSE(
-      loom_serve_text_ring_decisions_catch_up(decisions_.get(), 1, &decision));
+  EXPECT_FALSE(CatchUp(0, &decision));
+  EXPECT_FALSE(CatchUp(1, &decision));
 }
 
 TEST_F(RingDecisionTest, ADecisionOutlivesItsRequestUntilEveryShardReadsIt) {
@@ -113,38 +117,28 @@ TEST_F(RingDecisionTest, ADecisionOutlivesItsRequestUntilEveryShardReadsIt) {
   loom_serve_text_shard_decision_t decision = {};
   for (uint64_t sequence = 1;
        sequence < LOOM_SERVE_TEXT_RING_DECISION_CAPACITY; ++sequence) {
-    ASSERT_TRUE(loom_serve_text_ring_decisions_catch_up(decisions_.get(), 1,
-                                                        &decision));
+    ASSERT_TRUE(CatchUp(1, &decision));
     EXPECT_EQ(Names(decision), std::vector<std::string>{"alice"});
   }
-  EXPECT_FALSE(
-      loom_serve_text_ring_decisions_catch_up(decisions_.get(), 1, &decision));
-  EXPECT_FALSE(
-      loom_serve_text_ring_decisions_catch_up(decisions_.get(), 0, &decision));
+  EXPECT_FALSE(CatchUp(1, &decision));
+  EXPECT_FALSE(CatchUp(0, &decision));
 }
 
 TEST_F(RingDecisionTest, AskingWhetherOneIsUnreadReadsNothing) {
-  EXPECT_FALSE(
-      loom_serve_text_ring_decisions_catch_up(decisions_.get(), 1, nullptr));
+  EXPECT_FALSE(CatchUp(1, nullptr));
   Decide(2, 7, 0, 0, Park({"alice"}));
-  EXPECT_FALSE(
-      loom_serve_text_ring_decisions_catch_up(decisions_.get(), 0, nullptr));
-  EXPECT_TRUE(
-      loom_serve_text_ring_decisions_catch_up(decisions_.get(), 1, nullptr));
-  EXPECT_TRUE(
-      loom_serve_text_ring_decisions_catch_up(decisions_.get(), 1, nullptr));
+  EXPECT_FALSE(CatchUp(0, nullptr));
+  EXPECT_TRUE(CatchUp(1, nullptr));
+  EXPECT_TRUE(CatchUp(1, nullptr));
   loom_serve_text_shard_decision_t decision = {};
-  ASSERT_TRUE(
-      loom_serve_text_ring_decisions_catch_up(decisions_.get(), 1, &decision));
+  ASSERT_TRUE(CatchUp(1, &decision));
   EXPECT_EQ(Names(decision), std::vector<std::string>{"alice"});
-  EXPECT_FALSE(
-      loom_serve_text_ring_decisions_catch_up(decisions_.get(), 1, nullptr));
+  EXPECT_FALSE(CatchUp(1, nullptr));
 }
 
 TEST_F(RingDecisionTest, AnEmptyProposalRecordsNothing) {
   EXPECT_TRUE(Names(Decide(2, 7, 0, 0, Park({}))).empty());
-  EXPECT_FALSE(
-      loom_serve_text_ring_decisions_catch_up(decisions_.get(), 1, nullptr));
+  EXPECT_FALSE(CatchUp(1, nullptr));
   EXPECT_EQ(Names(Decide(2, 7, 0, 1, Park({"bob"}))),
             std::vector<std::string>{"bob"});
 }
@@ -153,10 +147,8 @@ TEST_F(RingDecisionTest, ClearingDropsEveryUnreadDecision) {
   Decide(2, 7, 0, 0, Park({"alice"}));
   Decide(2, 8, 0, 1, Park({"bob"}));
   loom_serve_text_ring_decisions_clear(decisions_.get());
-  EXPECT_FALSE(
-      loom_serve_text_ring_decisions_catch_up(decisions_.get(), 0, nullptr));
-  EXPECT_FALSE(
-      loom_serve_text_ring_decisions_catch_up(decisions_.get(), 1, nullptr));
+  EXPECT_FALSE(CatchUp(0, nullptr));
+  EXPECT_FALSE(CatchUp(1, nullptr));
   EXPECT_EQ(Names(Decide(2, 7, 0, 1, Park({"carol"}))),
             std::vector<std::string>{"carol"});
 }
@@ -166,23 +158,17 @@ TEST_F(RingDecisionTest, ALaggingShardCatchesUpOnPeerParksInOrder) {
   Decide(2, 9, 0, 0, Park({"bob"}));
   Decide(2, 9, 1, 1, Park({"carol"}));
   loom_serve_text_shard_decision_t decision = {};
-  ASSERT_TRUE(
-      loom_serve_text_ring_decisions_catch_up(decisions_.get(), 1, &decision));
+  ASSERT_TRUE(CatchUp(1, &decision));
   EXPECT_EQ(Names(decision), std::vector<std::string>{"alice"});
-  ASSERT_TRUE(
-      loom_serve_text_ring_decisions_catch_up(decisions_.get(), 1, &decision));
+  ASSERT_TRUE(CatchUp(1, &decision));
   EXPECT_EQ(Names(decision), std::vector<std::string>{"bob"});
-  EXPECT_FALSE(
-      loom_serve_text_ring_decisions_catch_up(decisions_.get(), 1, &decision));
-  ASSERT_TRUE(
-      loom_serve_text_ring_decisions_catch_up(decisions_.get(), 0, &decision));
+  EXPECT_FALSE(CatchUp(1, &decision));
+  ASSERT_TRUE(CatchUp(0, &decision));
   EXPECT_EQ(Names(decision), std::vector<std::string>{"carol"});
-  EXPECT_FALSE(
-      loom_serve_text_ring_decisions_catch_up(decisions_.get(), 0, &decision));
+  EXPECT_FALSE(CatchUp(0, &decision));
   EXPECT_EQ(Names(Decide(2, 7, 0, 1, Park({"dave"}))),
             std::vector<std::string>{"dave"});
-  ASSERT_TRUE(
-      loom_serve_text_ring_decisions_catch_up(decisions_.get(), 0, &decision));
+  ASSERT_TRUE(CatchUp(0, &decision));
   EXPECT_EQ(Names(decision), std::vector<std::string>{"dave"});
 }
 
@@ -193,8 +179,7 @@ TEST_F(RingDecisionTest, ASingleShardKeepsNoRecords) {
               std::vector<std::string>{"alice"});
   }
   loom_serve_text_shard_decision_t decision = {};
-  EXPECT_FALSE(
-      loom_serve_text_ring_decisions_catch_up(decisions_.get(), 0, &decision));
+  EXPECT_FALSE(CatchUp(0, &decision));
 }
 
 TEST_F(RingDecisionTest, UndeliveredDecisionsAreNeverForgottenSilently) {
@@ -244,3 +229,29 @@ TEST_F(RingDecisionTest, ConcurrentShardsAlwaysAgree) {
 }
 
 }  // namespace
+
+TEST_F(RingDecisionTest, RoundsOfARequestStillHeldAreLeftForItsOwnAdmission) {
+  Decide(2, 7, 0, 0, Park({"alice"}));
+  Decide(2, 8, 0, 0, Park({"bob"}));
+  loom_serve_text_shard_decision_t decision = {};
+  ASSERT_TRUE(CatchUp(1, &decision, {7}));
+  EXPECT_EQ(Names(decision), std::vector<std::string>{"bob"});
+  EXPECT_FALSE(CatchUp(1, nullptr, {7}));
+  EXPECT_EQ(Names(Decide(2, 7, 0, 1, Park({"carol"}))),
+            std::vector<std::string>{"alice"});
+  EXPECT_FALSE(CatchUp(1, nullptr));
+}
+
+TEST_F(RingDecisionTest, ANameIsNeverCaughtUpOnAndIsDroppedOnceNotHeld) {
+  Decide(2, 7, LOOM_SERVE_TEXT_SHARD_NAME_STEP, 0, Park({"~3"}));
+  loom_serve_text_shard_decision_t decision = {};
+  EXPECT_FALSE(CatchUp(1, &decision, {7}));
+  EXPECT_EQ(Names(Decide(2, 7, LOOM_SERVE_TEXT_SHARD_NAME_STEP, 1,
+                         Park({"~7"}))),
+            std::vector<std::string>{"~3"});
+  Decide(2, 9, LOOM_SERVE_TEXT_SHARD_NAME_STEP, 0, Park({"~9"}));
+  EXPECT_FALSE(CatchUp(1, &decision));
+  EXPECT_EQ(Names(Decide(2, 9, LOOM_SERVE_TEXT_SHARD_NAME_STEP, 1,
+                         Park({"~1"}))),
+            std::vector<std::string>{"~1"});
+}

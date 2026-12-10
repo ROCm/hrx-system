@@ -23,19 +23,24 @@ iree_status_t loom_serve_text_pending_queue_initialize(
       .telemetry = telemetry,
       .capacity = capacity,
       .admission = {.budget = overtake_budget}};
-  iree_host_size_t storage_length = 0, slots_offset = 0, values_offset = 0;
+  iree_host_size_t storage_length = 0, slots_offset = 0, values_offset = 0,
+                   held_offset = 0;
   IREE_RETURN_IF_ERROR(IREE_STRUCT_LAYOUT(
       0, &storage_length,
       IREE_STRUCT_FIELD(out_queue->capacity, loom_serve_text_pending_request_t,
                         &slots_offset),
       IREE_STRUCT_FIELD(out_queue->capacity, loom_serve_text_pending_request_t*,
-                        &values_offset)));
+                        &values_offset),
+      IREE_STRUCT_FIELD(out_queue->capacity, loom_serve_text_shard_sequence_t,
+                        &held_offset)));
   IREE_RETURN_IF_ERROR(iree_allocator_malloc(host_allocator, storage_length,
                                              (void**)&out_queue->storage));
   loom_serve_text_pending_request_t* slots =
       (loom_serve_text_pending_request_t*)(out_queue->storage + slots_offset);
   out_queue->values =
       (loom_serve_text_pending_request_t**)(out_queue->storage + values_offset);
+  out_queue->held =
+      (loom_serve_text_shard_sequence_t*)(out_queue->storage + held_offset);
   for (iree_host_size_t i = 0; i < out_queue->capacity; ++i) {
     out_queue->values[i] = &slots[i];
   }
@@ -46,6 +51,17 @@ void loom_serve_text_pending_queue_deinitialize(
     loom_serve_text_pending_queue_t* queue) {
   iree_allocator_free(queue->host_allocator, queue->storage);
   memset(queue, 0, sizeof(*queue));
+}
+
+iree_host_size_t loom_serve_text_pending_queue_held(
+    loom_serve_text_pending_queue_t* queue) {
+  iree_host_size_t count = 0;
+  for (iree_host_size_t i = 0; i < queue->count; ++i) {
+    if (queue->values[i]->ring_sequence) {
+      queue->held[count++] = queue->values[i]->ring_sequence;
+    }
+  }
+  return count;
 }
 
 // Both ingress paths resolve names on the owner before accepting input. Source

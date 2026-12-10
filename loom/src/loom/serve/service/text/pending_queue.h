@@ -36,6 +36,9 @@ typedef struct loom_serve_text_pending_queue_t {
   iree_host_size_t count;
   // Maximum queued requests, allocated once during initialization.
   iree_host_size_t capacity;
+  // Ring sequences of the queued requests, filled by
+  // loom_serve_text_pending_queue_held.
+  loom_serve_text_shard_sequence_t* held;
   // Replaceable selection policy, independent of request/storage ownership.
   loom_serve_text_admission_t admission;
   // Scheduler-owned attempt retained through CPU preparation and reservation.
@@ -73,6 +76,11 @@ iree_status_t loom_serve_text_pending_queue_initialize(
 
 // All request consumers and their CPU/device/media borrowers have retired.
 void loom_serve_text_pending_queue_deinitialize(
+    loom_serve_text_pending_queue_t* queue);
+
+// Fills held with the ring sequences of the queued requests and returns their
+// count.
+iree_host_size_t loom_serve_text_pending_queue_held(
     loom_serve_text_pending_queue_t* queue);
 
 // Both ingress paths validate names against the actual rows, queued requests,

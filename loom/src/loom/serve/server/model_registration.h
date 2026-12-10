@@ -176,9 +176,6 @@ typedef struct loom_serve_shard_ring_member_t {
   iree_status_t (*open_checkpoint)(
       void* self, const struct loom_serve_text_checkpoint_request_t* request,
       struct loom_serve_text_checkpoint_control_t** out_control);
-  // Whether this shard can follow a ring decision to park the named history
-  // now: it is parkable here or already parked.
-  bool (*parkable)(void* self, const char* name);
 } loom_serve_shard_ring_member_t;
 
 // Publishes or clears one shard's hook. A zeroed member detaches it, which a

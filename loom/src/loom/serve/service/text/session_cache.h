@@ -102,6 +102,13 @@ loom_serve_text_session_t* loom_serve_text_session_cache_oldest_row(
     loom_serve_text_session_t* const* rows,
     const loom_serve_text_session_t* protected_row);
 
+// The idle history named name still in its execution row, other than
+// protected_row, or NULL.
+loom_serve_text_session_t* loom_serve_text_session_cache_named_row(
+    loom_serve_text_session_cache_t* cache, iree_host_size_t row_count,
+    loom_serve_text_session_t* const* rows, const char* name,
+    const loom_serve_text_session_t* protected_row);
+
 // Moves an unborrowed entry's endpoint and lifetime out of the cache without
 // releasing either, freeing its record.
 void loom_serve_text_session_cache_take(
