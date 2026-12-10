@@ -1740,6 +1740,13 @@ class RingedPairPreemptionTextServiceTest
     EXPECT_EQ(first[0].submission, second[0].submission);
     EXPECT_EQ(first[0].row, second[0].row);
     EXPECT_EQ(first[0].position, second[0].position);
+    EXPECT_EQ(first[0].bytes, second[0].bytes);
+  }
+
+  // Every shard suspends the request and captures its own snapshot of the row.
+  void ExpectEveryShardSuspends() {
+    ASSERT_NO_FATAL_FAILURE(ExpectOneSuspensionEach("row_suspend"));
+    EXPECT_GT(Suspensions(0, "row_suspend")[0].bytes, 0u);
   }
 
   // Runs C to completion beside A, which is still prefilling.
@@ -1757,7 +1764,7 @@ TEST_F(RingedPairPreemptionTextServiceTest,
                      "X-Loom-Session: long\r\n");
   ASSERT_NO_FATAL_FAILURE(RunShortBesideLong());
   const int b = Send(Request(Message("user", SecondPrompt()), kSecondMax));
-  ASSERT_NO_FATAL_FAILURE(ExpectOneSuspensionEach("row_suspend"));
+  ASSERT_NO_FATAL_FAILURE(ExpectEveryShardSuspends());
   EXPECT_EQ(Content(Read(b)), Oracle::Complete(SecondPrompt(), kSecondMax));
   ASSERT_NO_FATAL_FAILURE(ExpectOneSuspensionEach("row_resume"));
   EXPECT_EQ(Content(Read(a)), Oracle::Complete(LongPrompt(), kLongMax));
@@ -1780,10 +1787,22 @@ TEST_F(RingedPairPreemptionTextServiceTest,
       b.Send(server_, "/v1/chat/completions",
              Request(Message("user", SecondPrompt()), kSecondMax), "POST",
              "X-Loom-Model: fixture-text\r\n"));
-  ASSERT_NO_FATAL_FAILURE(ExpectOneSuspensionEach("row_suspend"));
+  ASSERT_NO_FATAL_FAILURE(ExpectEveryShardSuspends());
   ASSERT_NO_FATAL_FAILURE(ExpectStoresSettled());
   const uint64_t parked = ParkedCount(0);
   ASSERT_GT(parked, 0u);
+  // Only shard 0's copy of B stalls, so shard 1 resumes A once its own copy
+  // finishes. It holds A's snapshot until then; the snapshot is released just
+  // before the resume is recorded.
+  bool resumed = false;
+  uint64_t held = 0;
+  for (int i = 0; i < 1000; ++i) {
+    resumed = !Suspensions(1, "row_resume").empty();
+    held = ParkedCount(1);
+    if (resumed || held == parked) break;
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  EXPECT_EQ(held, resumed ? parked - 1 : parked);
   a.Close();
   for (int i = 0; i < 2000 && (ParkedCount(0) != parked - 1 ||
                                ParkedCount(1) != parked - 1);
