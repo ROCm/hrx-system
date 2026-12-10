@@ -855,6 +855,15 @@ struct loom_serve_shard_ring_t {
   uint64_t placed_rows;
   uint64_t pending_ready[64];
   uint64_t pending_readers;
+  // Epochs each shard has submitted; see submitted in shard.h.
+  uint64_t submitted[64];
+  // Cancelled requests and the submission at which every shard drops them,
+  // kept until every shard has released its copy.
+  struct {
+    uint64_t sequence;
+    uint64_t submission;
+    uint64_t released;
+  } cancels[LOOM_SERVE_SHARD_RING_MAX_CLAIMS];
 };
 
 iree_status_t loom_serve_shard_ring_allocate(
@@ -1221,6 +1230,18 @@ static void loom_serve_shard_ring_release_row(void* self, uint64_t sequence,
   }
   const uint64_t bit = UINT64_C(1) << shard_index;
   iree_slim_mutex_lock(&ring->claims_mutex);
+  const uint64_t all = ring->shard_count >= 64
+                           ? UINT64_MAX
+                           : (UINT64_C(1) << ring->shard_count) - 1;
+  for (iree_host_size_t i = 0; i < IREE_ARRAYSIZE(ring->cancels); ++i) {
+    if (ring->cancels[i].sequence == sequence) {
+      ring->cancels[i].released |= bit;
+      if ((ring->cancels[i].released & all) == all) {
+        ring->cancels[i].sequence = 0;
+      }
+      break;
+    }
+  }
   for (iree_host_size_t i = 0; i < IREE_ARRAYSIZE(ring->claims); ++i) {
     if (ring->claims[i].sequence != sequence) {
       continue;
@@ -1267,6 +1288,70 @@ static uint64_t loom_serve_shard_ring_placed_rows(void* self,
   return placed;
 }
 
+// A cancellation is planned two submissions past the furthest shard: a shard
+// may already hold the next packet planned without it, and none can be further.
+static void loom_serve_shard_ring_cancel(void* self, uint64_t sequence) {
+  loom_serve_shard_ring_t* ring = self;
+  if (!sequence) {
+    return;
+  }
+  iree_slim_mutex_lock(&ring->claims_mutex);
+  iree_host_size_t free_slot = IREE_ARRAYSIZE(ring->cancels);
+  bool found = false;
+  for (iree_host_size_t i = 0; i < IREE_ARRAYSIZE(ring->cancels); ++i) {
+    if (ring->cancels[i].sequence == sequence) {
+      found = true;
+      break;
+    }
+    if (!ring->cancels[i].sequence &&
+        free_slot == IREE_ARRAYSIZE(ring->cancels)) {
+      free_slot = i;
+    }
+  }
+  if (!found && free_slot != IREE_ARRAYSIZE(ring->cancels)) {
+    uint64_t furthest = 0;
+    for (iree_host_size_t i = 0; i < ring->shard_count && i < 64; ++i) {
+      furthest = iree_max(furthest, ring->submitted[i]);
+    }
+    ring->cancels[free_slot].sequence = sequence;
+    ring->cancels[free_slot].submission = furthest + 2;
+    ring->cancels[free_slot].released = 0;
+  }
+  iree_slim_mutex_unlock(&ring->claims_mutex);
+}
+
+static bool loom_serve_shard_ring_cancelled(void* self, uint64_t sequence,
+                                            uint64_t* out_submission) {
+  loom_serve_shard_ring_t* ring = self;
+  *out_submission = 0;
+  if (!sequence) {
+    return false;
+  }
+  bool found = false;
+  iree_slim_mutex_lock(&ring->claims_mutex);
+  for (iree_host_size_t i = 0; i < IREE_ARRAYSIZE(ring->cancels); ++i) {
+    if (ring->cancels[i].sequence == sequence) {
+      *out_submission = ring->cancels[i].submission;
+      found = true;
+      break;
+    }
+  }
+  iree_slim_mutex_unlock(&ring->claims_mutex);
+  return found;
+}
+
+static void loom_serve_shard_ring_submitted(void* self,
+                                            iree_host_size_t shard_index,
+                                            uint64_t count) {
+  loom_serve_shard_ring_t* ring = self;
+  if (shard_index >= 64) {
+    return;
+  }
+  iree_slim_mutex_lock(&ring->claims_mutex);
+  ring->submitted[shard_index] = count;
+  iree_slim_mutex_unlock(&ring->claims_mutex);
+}
+
 const struct loom_serve_text_shard_vtable_t*
 loom_serve_shard_ring_text_vtable(void) {
   static const loom_serve_text_shard_vtable_t vtable = {
@@ -1275,6 +1360,9 @@ loom_serve_shard_ring_text_vtable(void) {
       .claim_row = loom_serve_shard_ring_claim_row,
       .release_row = loom_serve_shard_ring_release_row,
       .placed_rows = loom_serve_shard_ring_placed_rows,
+      .cancel = loom_serve_shard_ring_cancel,
+      .cancelled = loom_serve_shard_ring_cancelled,
+      .submitted = loom_serve_shard_ring_submitted,
   };
   return &vtable;
 }

@@ -324,7 +324,10 @@ void loom_serve_text_pending_queue_cancel(
 bool loom_serve_text_pending_queue_cancel_failed(
     loom_serve_text_pending_queue_t* queue,
     const loom_serve_text_pending_request_t* borrowed, bool rows_borrowed,
-    loom_serve_text_media_projector_t* projector) {
+    loom_serve_text_media_projector_t* projector,
+    void (*release)(void* self,
+                    const loom_serve_text_pending_request_t* request),
+    void* release_self) {
   bool progress = false;
   for (iree_host_size_t i = 0; i < queue->count;) {
     loom_serve_text_pending_request_t* request = queue->values[i];
@@ -334,6 +337,9 @@ bool loom_serve_text_pending_queue_cancel_failed(
         (!rows_borrowed || !request->continuation.session) &&
         !request->consumer.vtable->is_open(request->consumer.self) &&
         loom_serve_text_media_projector_cancel(projector, request->media)) {
+      if (release) {
+        release(release_self, request);
+      }
       loom_serve_text_pending_queue_cancel(queue, i, projector);
       progress = true;
     } else {
