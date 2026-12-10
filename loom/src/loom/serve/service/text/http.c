@@ -41,7 +41,7 @@ static loom_serve_http_response_head_t loom_serve_text_http_json_head(
 
 // Error translation is an intentional status ownership boundary. Original
 // failures have already been copied for owner publication; response
-// construction failures return to the request owner for local diagnosis.
+// construction failures remain owned by the protocol receipt.
 static iree_status_t loom_serve_text_http_error(iree_status_t failure,
                                                 iree_string_view_t type,
                                                 iree_string_builder_t* output) {
@@ -59,7 +59,7 @@ static iree_status_t loom_serve_text_http_error(iree_status_t failure,
   return status;
 }
 
-static iree_status_t loom_serve_text_http_reply_failure(
+static void loom_serve_text_http_reply_failure(
     loom_serve_text_telemetry_t* telemetry, loom_serve_http_claim_t* claim,
     loom_serve_text_receipt_t receipt, loom_serve_http_status_t response_status,
     iree_status_t failure, iree_allocator_t host_allocator) {
@@ -82,17 +82,18 @@ static iree_status_t loom_serve_text_http_reply_failure(
     loom_serve_text_telemetry_diagnose(telemetry, receipt.serial, status);
   }
   iree_string_builder_deinitialize(&response);
-  return status;
 }
 
-iree_status_t loom_serve_text_http_reject(
-    loom_serve_text_telemetry_t* telemetry, loom_serve_http_claim_t* claim,
-    loom_serve_text_receipt_t receipt, loom_serve_http_status_t response_status,
-    iree_status_t failure, iree_allocator_t host_allocator) {
+void loom_serve_text_http_reject(loom_serve_text_telemetry_t* telemetry,
+                                 loom_serve_http_claim_t* claim,
+                                 loom_serve_text_receipt_t receipt,
+                                 loom_serve_http_status_t response_status,
+                                 iree_status_t failure,
+                                 iree_allocator_t host_allocator) {
   loom_serve_text_telemetry_end(telemetry, receipt,
                                 LOOM_SERVICE_TELEMETRY_REJECTED, 0, failure);
-  return loom_serve_text_http_reply_failure(
-      telemetry, claim, receipt, response_status, failure, host_allocator);
+  loom_serve_text_http_reply_failure(telemetry, claim, receipt, response_status,
+                                     failure, host_allocator);
 }
 
 typedef struct loom_serve_text_http_consumer_t {
@@ -326,8 +327,8 @@ static void loom_serve_text_http_release(
   iree_allocator_free(consumer->host_allocator, consumer);
 }
 
-static iree_status_t loom_serve_text_http_reject_consumer(
-    void* self, iree_status_t failure) {
+static void loom_serve_text_http_reject_consumer(void* self,
+                                                 iree_status_t failure) {
   loom_serve_text_http_consumer_t* consumer = self;
   loom_serve_http_status_t response_status =
       LOOM_SERVE_HTTP_STATUS_INTERNAL_SERVER_ERROR;
@@ -347,13 +348,12 @@ static iree_status_t loom_serve_text_http_reject_consumer(
     // against an available deployment. Other failures are not availability.
     response_status = LOOM_SERVE_HTTP_STATUS_SERVICE_UNAVAILABLE;
   }
-  iree_status_t status = iree_ok_status();
   if (consumer->claim) {
     loom_serve_http_claim_t* claim = consumer->claim;
     consumer->claim = NULL;
-    status = loom_serve_text_http_reply_failure(
-        consumer->telemetry, claim, consumer->receipt, response_status, failure,
-        consumer->host_allocator);
+    loom_serve_text_http_reply_failure(consumer->telemetry, claim,
+                                       consumer->receipt, response_status,
+                                       failure, consumer->host_allocator);
   } else {
     iree_status_free(failure);
     if (consumer->stream) {
@@ -362,7 +362,6 @@ static iree_status_t loom_serve_text_http_reject_consumer(
     }
   }
   loom_serve_text_http_release(consumer);
-  return status;
 }
 
 static void loom_serve_text_http_end(void* self, bool complete,

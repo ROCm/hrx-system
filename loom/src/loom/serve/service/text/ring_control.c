@@ -192,14 +192,14 @@ static void loom_serve_text_ring_control_reopen(
   iree_status_free(status);
 }
 
-iree_status_t loom_serve_text_ring_control_advance(
+void loom_serve_text_ring_control_advance(
     loom_serve_text_ring_control_t** control,
     loom_serve_text_telemetry_t* telemetry, iree_string_builder_t* scratch) {
   loom_serve_text_ring_control_t* self = *control;
   for (iree_host_size_t i = 0; i < self->shard.count; ++i) {
     if (self->controls[i] &&
         !loom_serve_text_checkpoint_control_is_complete(self->controls[i])) {
-      return iree_ok_status();
+      return;
     }
   }
   if (!self->settled) {
@@ -207,27 +207,25 @@ iree_status_t loom_serve_text_ring_control_advance(
   }
   loom_serve_text_ring_control_withdraw(self);
   if (self->owed) {
-    return iree_ok_status();
+    return;
   }
   if (self->retry) {
     loom_serve_text_ring_control_reopen(self);
-    return iree_ok_status();
+    return;
   }
   const loom_serve_text_checkpoint_consumer_t consumer = self->consumer;
-  iree_status_t status = iree_ok_status();
   if (!iree_status_is_ok(self->failure)) {
-    status = consumer.end(consumer.self, &self->request, NULL, self->failure,
-                          telemetry, &self->receipt, scratch);
+    consumer.end(consumer.self, &self->request, NULL, self->failure, telemetry,
+                 &self->receipt, scratch);
   } else if (consumer.is_open(consumer.self)) {
-    status = consumer.end(consumer.self, &self->request, &self->result,
-                          iree_ok_status(), telemetry, &self->receipt, scratch);
+    consumer.end(consumer.self, &self->request, &self->result,
+                 iree_ok_status(), telemetry, &self->receipt, scratch);
   } else {
     consumer.abort(consumer.self, LOOM_SERVICE_TELEMETRY_CANCELLED,
                    iree_status_from_code(IREE_STATUS_CANCELLED), telemetry,
                    &self->receipt);
   }
   loom_serve_text_ring_control_free(control);
-  return status;
 }
 
 void loom_serve_text_ring_control_abort(

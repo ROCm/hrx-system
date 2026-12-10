@@ -16,9 +16,9 @@ extern "C" {
 // Omission requests cold sizing; an explicit zero disables the cache.
 #define LOOM_SERVE_TEXT_CACHE_AUTOMATIC IREE_HOST_SIZE_MAX
 
-// Default soft target: 2 GiB, reduced to 1/16 of a nonzero shared physical
+// Default soft target: 2 GiB, reduced to 1/16 of a nonzero cache addressability
 // budget. This consumes configured policy, never allocator availability.
-uint64_t loom_serve_text_cache_default_target(uint64_t memory_limit);
+uint64_t loom_serve_text_cache_default_target(uint64_t cache_limit);
 
 typedef struct loom_serve_text_cache_options_t {
   // Soft target for additional initial storage, not a physical reservation or

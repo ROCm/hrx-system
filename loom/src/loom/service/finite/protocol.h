@@ -31,10 +31,14 @@ typedef struct loom_service_finite_protocol_t {
   // Complete concrete request size, including its initial finite request
   // member.
   iree_host_size_t request_size;
-  // Initializes zeroed concrete storage; failure leaves it deinitializable.
+  // Initializes zeroed concrete storage. Malformed input returns OK and
+  // transfers an owned diagnostic through out_rejection; host/allocation
+  // failure returns through the function result. Either failure leaves the
+  // request deinitializable.
   iree_status_t (*initialize)(iree_string_view_t body,
                               iree_allocator_t host_allocator,
-                              loom_service_finite_request_t* out_request);
+                              loom_service_finite_request_t* out_request,
+                              iree_status_t* out_rejection);
   // Releases all concrete request storage, including its source input buffer.
   void (*deinitialize)(loom_service_finite_request_t* request);
   // Encodes trusted row spans from the checked source plan in client order as

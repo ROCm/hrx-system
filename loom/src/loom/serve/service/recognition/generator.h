@@ -57,11 +57,13 @@ typedef struct loom_serve_recognition_generator_t {
   iree_host_size_t request_capacity;
   // Maximum sum of compatible work units in one numerical batch.
   uint64_t batch_units;
-  // CPU-only request preparation. Failure retains no handle. row_index remains
-  // reserved by the service until discard/release consumes the handle.
+  // CPU-only request preparation. Source rejection returns OK with an owned
+  // diagnostic in out_rejection; a non-OK function result is terminal. Either
+  // failure retains no handle. row_index remains reserved by the service until
+  // discard/release consumes the handle.
   iree_status_t (*prepare)(void* self, iree_host_size_t row_index,
                            const loom_serve_recognition_request_t* request,
-                           void** out_invocation);
+                           void** out_invocation, iree_status_t* out_rejection);
   // Owner-side release of an unadmitted request and its admission interest.
   void (*discard)(void* self, void* invocation);
   // Admits parameters, row backing, and cohort scratch together. ACQUIRED owns
