@@ -36,6 +36,8 @@
     "math.recipe.tanh_logistic_f32")                                         \
   _(RECIPE_TRIGONOMETRIC_F32, recipe_trigonometric_f32,                      \
     "math.recipe.trigonometric_f32")                                         \
+  _(RECIPE_RANGE_REDUCED_LOGARITHM, recipe_range_reduced_logarithm,          \
+    "math.recipe.range_reduced_logarithm")                                   \
   _(RECIPE_WIDEN_F32_ROUND, recipe_widen_f32_round,                          \
     "math.recipe.widen_f32_round")                                           \
   _(ROOT_AFN, root_afn, "math.root.afn")                                     \
@@ -202,12 +204,12 @@ static const loom_target_math_policy_direct_rule_t
             LOOM_SCALAR_TYPE_SET_F32, LOOM_TARGET_MATH_FASTMATH_FLAG_AFN,
             LOOM_TARGET_MATH_RECIPE_UNKNOWN, LOOM_SPIRV_MATH_EVALUATION_NONE,
             LOOM_SPIRV_MATH_CONSTRAINT_TRANSCENDENTAL_AFN_F32,
-            LOOM_SPIRV_MATH_CONSTRAINT_TRANSCENDENTAL_AFN),
+            LOOM_SPIRV_MATH_CONSTRAINT_NONE),
         [LOOM_TARGET_MATH_OP_LOG2F] = LOOM_SPIRV_MATH_DIRECT_RULE(
             LOOM_SCALAR_TYPE_SET_F32, LOOM_TARGET_MATH_FASTMATH_FLAG_AFN,
             LOOM_TARGET_MATH_RECIPE_UNKNOWN, LOOM_SPIRV_MATH_EVALUATION_NONE,
             LOOM_SPIRV_MATH_CONSTRAINT_TRANSCENDENTAL_AFN_F32,
-            LOOM_SPIRV_MATH_CONSTRAINT_TRANSCENDENTAL_AFN),
+            LOOM_SPIRV_MATH_CONSTRAINT_NONE),
         [LOOM_TARGET_MATH_OP_SQRTF] = LOOM_SPIRV_MATH_DIRECT_RULE(
             LOOM_SCALAR_TYPE_SET_F16 | LOOM_SCALAR_TYPE_SET_F32 |
                 LOOM_SCALAR_TYPE_SET_F64,
@@ -271,6 +273,7 @@ static const loom_target_math_policy_direct_rule_t
 
 enum loom_spirv_math_rule_e {
   LOOM_SPIRV_MATH_RULE_ARITHMETIC_BF16 = 0,
+  LOOM_SPIRV_MATH_RULE_LOGARITHM,
   LOOM_SPIRV_MATH_RULE_QUOTIENT_NARROW,
   LOOM_SPIRV_MATH_RULE_EXPONENTIAL_F64,
   LOOM_SPIRV_MATH_RULE_EXPONENTIAL_NARROW,
@@ -294,6 +297,15 @@ static const loom_target_math_policy_rule_t
                 .recipe = LOOM_TARGET_MATH_RECIPE_WIDEN_F32_ROUND,
                 .decision_constraint =
                     LOOM_SPIRV_MATH_CONSTRAINT_RECIPE_WIDEN_F32_ROUND,
+            },
+        [LOOM_SPIRV_MATH_RULE_LOGARITHM] =
+            {
+                .match = LOOM_SPIRV_MATH_MATCH(
+                    LOOM_SCALAR_TYPE_SET_F32 | LOOM_SCALAR_TYPE_SET_F64,
+                    LOOM_TARGET_MATH_FASTMATH_FLAG_NONE),
+                .recipe = LOOM_TARGET_MATH_RECIPE_RANGE_REDUCED_LOGARITHM,
+                .decision_constraint =
+                    LOOM_SPIRV_MATH_CONSTRAINT_RECIPE_RANGE_REDUCED_LOGARITHM,
             },
         [LOOM_SPIRV_MATH_RULE_QUOTIENT_NARROW] =
             {
@@ -409,8 +421,18 @@ static const loom_target_math_policy_rule_span_t
         [LOOM_TARGET_MATH_OP_EXPM1F] =
             LOOM_SPIRV_MATH_SPAN(LOOM_SPIRV_MATH_RULE_EXPONENTIAL_NARROW, 1,
                                  LOOM_SPIRV_MATH_CONSTRAINT_TRANSCENDENTAL_AFN),
-        LOOM_SPIRV_MATH_FALLBACK(LOGF, TRANSCENDENTAL_F32),
-        LOOM_SPIRV_MATH_FALLBACK(LOG2F, TRANSCENDENTAL_F32),
+        [LOOM_TARGET_MATH_OP_LOGF] = LOOM_SPIRV_MATH_SPAN(
+            LOOM_SPIRV_MATH_RULE_LOGARITHM, 2,
+            LOOM_SPIRV_MATH_CONSTRAINT_ELEMENT_F16_F32_F64),
+        [LOOM_TARGET_MATH_OP_LOG2F] = LOOM_SPIRV_MATH_SPAN(
+            LOOM_SPIRV_MATH_RULE_LOGARITHM, 2,
+            LOOM_SPIRV_MATH_CONSTRAINT_ELEMENT_F16_F32_F64),
+        [LOOM_TARGET_MATH_OP_LOG10F] = LOOM_SPIRV_MATH_SPAN(
+            LOOM_SPIRV_MATH_RULE_LOGARITHM, 2,
+            LOOM_SPIRV_MATH_CONSTRAINT_ELEMENT_F16_F32_F64),
+        [LOOM_TARGET_MATH_OP_LOG1PF] = LOOM_SPIRV_MATH_SPAN(
+            LOOM_SPIRV_MATH_RULE_LOGARITHM, 2,
+            LOOM_SPIRV_MATH_CONSTRAINT_ELEMENT_F16_F32_F64),
         LOOM_SPIRV_MATH_FALLBACK(SQRTF, ROOT_F16_F32_F64),
         LOOM_SPIRV_MATH_FALLBACK(RSQRTF, ROOT_F16_F32_F64),
 #undef LOOM_SPIRV_MATH_FALLBACK

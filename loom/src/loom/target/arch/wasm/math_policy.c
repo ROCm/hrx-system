@@ -18,6 +18,8 @@
   _(RECIPE_ROUND_AWAY, recipe_round_away, "math.recipe.round_away")          \
   _(RECIPE_RSQRT_SQRT_DIV, recipe_rsqrt_sqrt_div,                            \
     "math.recipe.rsqrt_sqrt_div")                                            \
+  _(RECIPE_RANGE_REDUCED_LOGARITHM, recipe_range_reduced_logarithm,          \
+    "math.recipe.range_reduced_logarithm")                                   \
   _(RECIPE_WIDEN_F32_ROUND, recipe_widen_f32_round,                          \
     "math.recipe.widen_f32_round")
 
@@ -82,6 +84,17 @@ static const loom_target_math_evaluation_t kWasmMathEvaluations[] = {
 
 static const loom_target_math_policy_direct_rule_t
     kWasmMathDirectRules[LOOM_TARGET_MATH_OP_COUNT] = {
+#define LOOM_WASM_MATH_LOGARITHM_RULE(op_)                  \
+  [LOOM_TARGET_MATH_OP_##op_] = LOOM_WASM_MATH_DIRECT_RULE( \
+      LOOM_WASM_NATIVE_FLOAT_TYPES,                         \
+      LOOM_TARGET_MATH_RECIPE_RANGE_REDUCED_LOGARITHM,      \
+      LOOM_WASM_MATH_EVALUATION_NONE,                       \
+      LOOM_WASM_MATH_CONSTRAINT_RECIPE_RANGE_REDUCED_LOGARITHM)
+        LOOM_WASM_MATH_LOGARITHM_RULE(LOGF),
+        LOOM_WASM_MATH_LOGARITHM_RULE(LOG2F),
+        LOOM_WASM_MATH_LOGARITHM_RULE(LOG10F),
+        LOOM_WASM_MATH_LOGARITHM_RULE(LOG1PF),
+#undef LOOM_WASM_MATH_LOGARITHM_RULE
 #define LOOM_WASM_MATH_EXPONENTIAL_RULE(op_)                               \
   [LOOM_TARGET_MATH_OP_##op_] = LOOM_TARGET_MATH_POLICY_DIRECT_RULE(       \
       LOOM_WASM_NATIVE_FLOAT_TYPES, LOOM_TARGET_MATH_LANE_DOMAIN_SET_ALL,  \
@@ -216,6 +229,10 @@ static const loom_target_math_policy_rule_t
 
 static const loom_target_math_policy_rule_span_t
     kWasmMathOperationSpans[LOOM_TARGET_MATH_OP_COUNT] = {
+        [LOOM_TARGET_MATH_OP_LOGF] = LOOM_WASM_MATH_WIDEN_F32_SPAN,
+        [LOOM_TARGET_MATH_OP_LOG2F] = LOOM_WASM_MATH_WIDEN_F32_SPAN,
+        [LOOM_TARGET_MATH_OP_LOG10F] = LOOM_WASM_MATH_WIDEN_F32_SPAN,
+        [LOOM_TARGET_MATH_OP_LOG1PF] = LOOM_WASM_MATH_WIDEN_F32_SPAN,
 #define LOOM_WASM_MATH_EXPONENTIAL_SPAN(op_)                         \
   [LOOM_TARGET_MATH_OP_##op_] =                                      \
       LOOM_WASM_MATH_SPAN(LOOM_WASM_MATH_RULE_EXPONENTIAL_NARROW, 1, \

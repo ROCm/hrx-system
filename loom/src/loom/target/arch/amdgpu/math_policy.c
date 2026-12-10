@@ -35,8 +35,6 @@ static const loom_target_math_policy_feature_bits_t
     "math.inverse_hyperbolic.afn")                                           \
   _(INVERSE_HYPERBOLIC_F32_EVALUATION, inverse_hyperbolic_f32_evaluation,    \
     "math.inverse_hyperbolic.f32_evaluation")                                \
-  _(LOG_EXACT_F32, log_exact_f32, "math.log.exact_f32")                      \
-  _(LOG2_EXACT_F32, log2_exact_f32, "math.log2.exact_f32")                   \
   _(OP_NATIVE_APPROX_F32, op_native_approx_f32, "math.op.native_approx_f32") \
   _(OP_NATIVE_F32, op_native_f32, "math.op.native_f32")                      \
   _(OP_NATIVE_F64, op_native_f64, "math.op.native_f64")                      \
@@ -72,6 +70,8 @@ static const loom_target_math_policy_feature_bits_t
     "math.recipe.softplus_exp2_f32")                                         \
   _(RECIPE_TANH_LOGISTIC_F32, recipe_tanh_logistic_f32,                      \
     "math.recipe.tanh_logistic_f32")                                         \
+  _(RECIPE_RANGE_REDUCED_LOGARITHM, recipe_range_reduced_logarithm,          \
+    "math.recipe.range_reduced_logarithm")                                   \
   _(RECIPE_WIDEN_F32_ROUND, recipe_widen_f32_round,                          \
     "math.recipe.widen_f32_round")                                           \
   _(ROOT_F32_OR_SCALAR_F64, root_f32_or_scalar_f64,                          \
@@ -154,6 +154,9 @@ static const loom_target_math_evaluation_t kAmdgpuMathEvaluations[] = {
         LOOM_SCALAR_TYPE_SET_BF16,                                             \
     ALL, ANY, 0, 0, NONE, NONE, WIDEN_F32_ROUND, NONE, NONE, NONE,             \
     RECIPE_WIDEN_F32_ROUND, NONE)                                              \
+  _(LOGARITHM, LOOM_SCALAR_TYPE_SET_F32 | LOOM_SCALAR_TYPE_SET_F64, ALL, ANY,  \
+    0, 0, NONE, NONE, RANGE_REDUCED_LOGARITHM, NONE, NONE, NONE,               \
+    RECIPE_RANGE_REDUCED_LOGARITHM, NONE)                                      \
   _(DIV_WIDEN, LOOM_SCALAR_TYPE_SET_FLOAT_LE16, ALL, ANY, 0, 0, NONE, NONE,    \
     WIDEN_F32_ROUND, NONE, NONE, NONE, RECIPE_WIDEN_F32_ROUND, NONE)           \
   _(SUB_NATIVE_BF16, LOOM_SCALAR_TYPE_SET_BF16, VECTOR, RANK_ONE_EVEN, 1,      \
@@ -271,9 +274,9 @@ static const loom_target_math_policy_rule_t
   _(DIVF, LOOM_SCALAR_TYPE_SET_F32 | LOOM_SCALAR_TYPE_SET_F64, NONE, UNKNOWN,  \
     NONE, NONE, BASIC_KEEP, NONE)                                              \
   _(LOGF, LOOM_SCALAR_TYPE_SET_F32, AFN, LOG_LOG2_F32, NONE, NONE,             \
-    RECIPE_LOG_LOG2_F32, LOG_EXACT_F32)                                        \
+    RECIPE_LOG_LOG2_F32, NONE)                                                 \
   _(LOG2F, LOOM_SCALAR_TYPE_SET_F32, AFN, UNKNOWN, NONE, NONE, OP_NATIVE_F32,  \
-    LOG2_EXACT_F32)                                                            \
+    NONE)                                                                      \
   _(SINF, LOOM_SCALAR_TYPE_SET_F32, AFN, SIN_TURNS_F32, NONE, NONE,            \
     RECIPE_SIN_TURNS_F32, TRIG_EXACT_F32)                                      \
   _(COSF, LOOM_SCALAR_TYPE_SET_F32, AFN, COS_TURNS_F32, NONE, NONE,            \
@@ -347,8 +350,10 @@ static const loom_target_math_policy_direct_rule_t
   _(ADDF, LOOM_AMDGPU_MATH_RULE_BINARY_NATIVE_BF16, 2, BASIC_KEEP)           \
   _(MULF, LOOM_AMDGPU_MATH_RULE_BINARY_NATIVE_BF16, 2, BASIC_KEEP)           \
   _(DIVF, LOOM_AMDGPU_MATH_RULE_DIV_WIDEN, 1, BASIC_KEEP)                    \
-  _(LOGF, 0, 0, ELEMENT_F32)                                                 \
-  _(LOG2F, 0, 0, ELEMENT_F32)                                                \
+  _(LOGF, LOOM_AMDGPU_MATH_RULE_LOGARITHM, 2, OP_SUPPORTED)                  \
+  _(LOG2F, LOOM_AMDGPU_MATH_RULE_LOGARITHM, 2, OP_SUPPORTED)                 \
+  _(LOG10F, LOOM_AMDGPU_MATH_RULE_LOGARITHM, 2, OP_SUPPORTED)                \
+  _(LOG1PF, LOOM_AMDGPU_MATH_RULE_LOGARITHM, 2, OP_SUPPORTED)                \
   _(SINF, 0, 0, ELEMENT_F32)                                                 \
   _(COSF, 0, 0, ELEMENT_F32)                                                 \
   _(SINTURNSF, 0, 0, ELEMENT_F32)                                            \

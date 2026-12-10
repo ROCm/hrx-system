@@ -1,242 +1,8 @@
-// Exercises scalar and vector logarithms across directed IEEE-754 boundaries
-// and deterministic full-width entropy. Exact cases separately preserve the
-// required result bits for one, signed zero, and positive infinity.
+// All four logarithms consume identical runtime encodings under ordinary and
+// approximate permissions. Each precision runs independently. Rows group the
+// vector and scalar results for each permission in natural, binary, decimal,
+// and log1p order.
 
-func.def @logarithm_observations(%first_bits: i32, %second_bits: i32, %output: buffer) {
-  %first = scalar.bitcast %first_bits : i32 to f32
-  %second = scalar.bitcast %second_bits : i32 to f32
-  %scalar_log2 = scalar.log2f<afn> %first : f32
-  %scalar_log = scalar.logf<afn> %first : f32
-  %values = vector.from_elements %first, %second : vector<2xf32>
-  %log2_values = vector.log2f<afn> %values : vector<2xf32>
-  %log2_first = vector.extract %log2_values[0] : vector<2xf32> -> f32
-  %log2_second = vector.extract %log2_values[1] : vector<2xf32> -> f32
-  %log_values = vector.logf<afn> %values : vector<2xf32>
-  %log_first = vector.extract %log_values[0] : vector<2xf32> -> f32
-  %log_second = vector.extract %log_values[1] : vector<2xf32> -> f32
-  %results = vector.from_elements %scalar_log2, %scalar_log, %log2_first, %log2_second, %log_first, %log_second : vector<6xf32>
-  %origin = index.constant 0 : offset
-  %result_view = buffer.view %output[%origin] : buffer -> view<6xf32>
-  vector.store %results, %result_view[0] : vector<6xf32>, view<6xf32>
-  func.return
-}
-
-func.def @logarithm_entropy_observations(%first_entropy: i64, %second_entropy: i64, %output: buffer) {
-  %first_bits = scalar.trunci %first_entropy : i64 to i32
-  %second_bits = scalar.trunci %second_entropy : i64 to i32
-  func.call @logarithm_observations(%first_bits, %second_bits, %output) : (i32, i32, buffer)
-  func.return
-}
-
-func.def @logarithm_boundary_observations(%ordinal: index, %output: buffer) {
-  %c0 = index.constant 0 : index
-  %c1 = index.constant 1 : index
-  %c2 = index.constant 2 : index
-  %c3 = index.constant 3 : index
-  %c4 = index.constant 4 : index
-  %c5 = index.constant 5 : index
-  %c6 = index.constant 6 : index
-  %c7 = index.constant 7 : index
-  %c8 = index.constant 8 : index
-  %c9 = index.constant 9 : index
-  %c10 = index.constant 10 : index
-  %c11 = index.constant 11 : index
-  %c12 = index.constant 12 : index
-  %is0 = index.cmp eq, %ordinal, %c0 : index
-  %is1 = index.cmp eq, %ordinal, %c1 : index
-  %is2 = index.cmp eq, %ordinal, %c2 : index
-  %is3 = index.cmp eq, %ordinal, %c3 : index
-  %is4 = index.cmp eq, %ordinal, %c4 : index
-  %is5 = index.cmp eq, %ordinal, %c5 : index
-  %is6 = index.cmp eq, %ordinal, %c6 : index
-  %is7 = index.cmp eq, %ordinal, %c7 : index
-  %is8 = index.cmp eq, %ordinal, %c8 : index
-  %is9 = index.cmp eq, %ordinal, %c9 : index
-  %is10 = index.cmp eq, %ordinal, %c10 : index
-  %is11 = index.cmp eq, %ordinal, %c11 : index
-  %is12 = index.cmp eq, %ordinal, %c12 : index
-  %value0 = scalar.constant 1 : i32
-  %value1 = scalar.constant 3 : i32
-  %value2 = scalar.constant 8388607 : i32
-  %value3 = scalar.constant 8388608 : i32
-  %value4 = scalar.constant 8388609 : i32
-  %value5 = scalar.constant 1065353215 : i32
-  %value6 = scalar.constant 1065353217 : i32
-  %value7 = scalar.constant 2139095039 : i32
-  %value8 = scalar.constant -2147483647 : i32
-  %value9 = scalar.constant -1082130432 : i32
-  %value10 = scalar.constant 2143289344 : i32
-  %value11 = scalar.constant -4194304 : i32
-  %value12 = scalar.constant 2139095041 : i32
-  %value13 = scalar.constant -8388607 : i32
-  %bits0 = scf.select %is0, %value0, %value13 : i32
-  %bits1 = scf.select %is1, %value1, %bits0 : i32
-  %bits2 = scf.select %is2, %value2, %bits1 : i32
-  %bits3 = scf.select %is3, %value3, %bits2 : i32
-  %bits4 = scf.select %is4, %value4, %bits3 : i32
-  %bits5 = scf.select %is5, %value5, %bits4 : i32
-  %bits6 = scf.select %is6, %value6, %bits5 : i32
-  %bits7 = scf.select %is7, %value7, %bits6 : i32
-  %bits8 = scf.select %is8, %value8, %bits7 : i32
-  %bits9 = scf.select %is9, %value9, %bits8 : i32
-  %bits10 = scf.select %is10, %value10, %bits9 : i32
-  %bits11 = scf.select %is11, %value11, %bits10 : i32
-  %bits12 = scf.select %is12, %value12, %bits11 : i32
-  %second_bits = scalar.constant 1073741824 : i32
-  func.call @logarithm_observations(%bits12, %second_bits, %output) : (i32, i32, buffer)
-  func.return
-}
-
-func.def @logarithm_exact_observations(%ordinal: index, %output: buffer) {
-  %c0 = index.constant 0 : index
-  %c1 = index.constant 1 : index
-  %c2 = index.constant 2 : index
-  %is0 = index.cmp eq, %ordinal, %c0 : index
-  %is1 = index.cmp eq, %ordinal, %c1 : index
-  %is2 = index.cmp eq, %ordinal, %c2 : index
-  %value0 = scalar.constant 1065353216 : i32
-  %value1 = scalar.constant 0 : i32
-  %value2 = scalar.constant -2147483648 : i32
-  %value3 = scalar.constant 2139095040 : i32
-  %bits0 = scf.select %is0, %value0, %value3 : i32
-  %bits1 = scf.select %is1, %value1, %bits0 : i32
-  %bits2 = scf.select %is2, %value2, %bits1 : i32
-  %input = scalar.bitcast %bits2 : i32 to f32
-  %log2 = scalar.log2f<afn> %input : f32
-  %log = scalar.logf<afn> %input : f32
-  %log2_bits = scalar.bitcast %log2 : f32 to i32
-  %log_bits = scalar.bitcast %log : f32 to i32
-  %results = vector.from_elements %log2_bits, %log_bits : vector<2xi32>
-  %origin = index.constant 0 : offset
-  %result_view = buffer.view %output[%origin] : buffer -> view<2xi32>
-  vector.store %results, %result_view[0] : vector<2xi32>, view<2xi32>
-  func.return
-}
-
-check.scenario @logarithm_values {
-  check.trial[4](%trial: index, %entropy: check.entropy) {
-    %output = check.generate.fill value(-1) : tensor<2xi32>
-    check.compare<@logarithm_exact_observations>(%trial, %output) : (index, tensor<2xi32>) -> () {
-      check.expect.bitwise actual(%output) expected(%output) : tensor<2xi32>
-    }
-  }
-  check.trial[14](%trial: index, %entropy: check.entropy) {
-    %output = check.generate.fill value(0.0) : tensor<6xf32>
-    check.compare<@logarithm_boundary_observations>(%trial, %output) : (index, tensor<6xf32>) -> () {
-      check.expect.approximate actual(%output) expected(%output) atol(1.4012984643248171e-45) rtol(1.0000000000000001e-05) nan(same) : tensor<6xf32>, tensor<6xf32>
-    }
-  }
-  check.trial[256](%trial: index, %entropy: check.entropy) {
-    %first_source = check.entropy.fork %entropy name("first") : check.entropy
-    %second_source = check.entropy.fork %entropy name("second") : check.entropy
-    %first_bits = check.entropy.read %first_source[%trial] : check.entropy -> i64
-    %second_bits = check.entropy.read %second_source[%trial] : check.entropy -> i64
-    %output = check.generate.fill value(0.0) : tensor<6xf32>
-    check.compare<@logarithm_entropy_observations>(%first_bits, %second_bits, %output) : (i64, i64, tensor<6xf32>) -> () {
-      check.expect.approximate actual(%output) expected(%output) atol(1.4012984643248171e-45) rtol(1.0000000000000001e-05) nan(same) : tensor<6xf32>, tensor<6xf32>
-    }
-  }
-  check.return
-}
-
-// Powers of two provide independent exact identities for every logarithm.
-// Native evaluation widths and all narrow carriers consume runtime values.
-func.def @ordinary_logarithm_observations(%ordinal: index, %output: buffer) {
-  %exponent = index.cast %ordinal : index to i32
-  %c1 = scalar.constant 1 : i32
-  %power = scalar.shli %c1, %exponent : i32
-  %log_identity = scalar.constant 1.0 : f32
-  %log1p_identity = scalar.constant 0.0 : f32
-  %input = scalar.sitofp %power : i32 to f32
-  %offset = scalar.subf %input, %log_identity : f32
-  %values = vector.from_elements %input, %log_identity : vector<2xf32>
-  %offsets = vector.from_elements %offset, %log1p_identity : vector<2xf32>
-  %natural = vector.logf %values : vector<2xf32>
-  %base_two = vector.log2f %values : vector<2xf32>
-  %base_ten = vector.log10f %values : vector<2xf32>
-  %increment = vector.log1pf %offsets : vector<2xf32>
-  %natural_results = vector.extf %natural : vector<2xf32> to vector<2xf64>
-  %base_two_results = vector.extf %base_two : vector<2xf32> to vector<2xf64>
-  %base_ten_results = vector.extf %base_ten : vector<2xf32> to vector<2xf64>
-  %increment_results = vector.extf %increment : vector<2xf32> to vector<2xf64>
-  %wide = scalar.extf %input : f32 to f64
-  %wide_offset = scalar.extf %offset : f32 to f64
-  %wide_natural = scalar.logf %wide : f64
-  %wide_base_two = scalar.log2f %wide : f64
-  %wide_base_ten = scalar.log10f %wide : f64
-  %wide_increment = scalar.log1pf %wide_offset : f64
-  %wide_results = vector.from_elements %wide_natural, %wide_base_two, %wide_base_ten, %wide_increment : vector<4xf64>
-  %e4_input = scalar.fptrunc %input : f32 to f8E4M3
-  %e5_input = scalar.fptrunc %input : f32 to f8E5M2
-  %half_input = scalar.fptrunc %input : f32 to f16
-  %brain_offset = scalar.fptrunc %offset : f32 to bf16
-  %e4_result = scalar.logf %e4_input : f8E4M3
-  %e5_result = scalar.log2f %e5_input : f8E5M2
-  %half_result = scalar.log10f %half_input : f16
-  %brain_result = scalar.log1pf %brain_offset : bf16
-  %e4 = scalar.extf %e4_result : f8E4M3 to f64
-  %e5 = scalar.extf %e5_result : f8E5M2 to f64
-  %half = scalar.extf %half_result : f16 to f64
-  %brain = scalar.extf %brain_result : bf16 to f64
-  %narrow_results = vector.from_elements %e4, %e5, %half, %brain : vector<4xf64>
-  %origin = index.constant 0 : offset
-  %results = buffer.view %output[%origin] : buffer -> view<16xf64>
-  vector.store %natural_results, %results[0] : vector<2xf64>, view<16xf64>
-  vector.store %base_two_results, %results[2] : vector<2xf64>, view<16xf64>
-  vector.store %base_ten_results, %results[4] : vector<2xf64>, view<16xf64>
-  vector.store %increment_results, %results[6] : vector<2xf64>, view<16xf64>
-  vector.store %wide_results, %results[8] : vector<4xf64>, view<16xf64>
-  vector.store %narrow_results, %results[12] : vector<4xf64>, view<16xf64>
-  func.return
-}
-
-func.def @ordinary_logarithm_oracle(%ordinal: index, %output: buffer) {
-  %exponent = index.cast %ordinal : index to i32
-  // Independently rounded ln(2) and log10(2); the exponent is zero or one.
-  %ln2 = scalar.constant 0.69314718055994529 : f64
-  %log10_2 = scalar.constant 0.3010299956639812 : f64
-  %power = scalar.sitofp %exponent : i32 to f64
-  %natural = scalar.mulf %power, %ln2 : f64
-  %base_ten = scalar.mulf %power, %log10_2 : f64
-  %natural_f32 = scalar.fptrunc %natural : f64 to f32
-  %base_ten_f32 = scalar.fptrunc %base_ten : f64 to f32
-  %rounded_natural = scalar.extf %natural_f32 : f32 to f64
-  %rounded_base_ten = scalar.extf %base_ten_f32 : f32 to f64
-  %identity_result = scalar.constant 0.0 : f64
-  %natural_results = vector.from_elements %rounded_natural, %identity_result : vector<2xf64>
-  %base_two_results = vector.from_elements %power, %identity_result : vector<2xf64>
-  %base_ten_results = vector.from_elements %rounded_base_ten, %identity_result : vector<2xf64>
-  %wide_results = vector.from_elements %natural, %power, %base_ten, %natural : vector<4xf64>
-  %e4_result = scalar.fptrunc %natural_f32 : f32 to f8E4M3
-  %half_result = scalar.fptrunc %base_ten_f32 : f32 to f16
-  %brain_result = scalar.fptrunc %natural_f32 : f32 to bf16
-  %e4 = scalar.extf %e4_result : f8E4M3 to f64
-  %half = scalar.extf %half_result : f16 to f64
-  %brain = scalar.extf %brain_result : bf16 to f64
-  %narrow_results = vector.from_elements %e4, %power, %half, %brain : vector<4xf64>
-  %origin = index.constant 0 : offset
-  %results = buffer.view %output[%origin] : buffer -> view<16xf64>
-  vector.store %natural_results, %results[0] : vector<2xf64>, view<16xf64>
-  vector.store %base_two_results, %results[2] : vector<2xf64>, view<16xf64>
-  vector.store %base_ten_results, %results[4] : vector<2xf64>, view<16xf64>
-  vector.store %natural_results, %results[6] : vector<2xf64>, view<16xf64>
-  vector.store %wide_results, %results[8] : vector<4xf64>, view<16xf64>
-  vector.store %narrow_results, %results[12] : vector<4xf64>, view<16xf64>
-  func.return
-}
-
-check.scenario @ordinary_logarithm_values {
-  check.trial[2](%trial: index, %entropy: check.entropy) {
-    %output = check.generate.fill value(-1.0) : tensor<16xf64>
-    check.compare<@ordinary_logarithm_observations, @ordinary_logarithm_oracle>(%trial, %output) : (index, tensor<16xf64>) -> () {
-      check.expect.bitwise actual(%output) expected(%output) : tensor<16xf64>
-    }
-  }
-  check.return
-}
-
-// All four logarithms consume runtime encodings. Eight-lane F32 and four-lane F64
-// packets exercise native SIMD; scalar observations use the same inputs.
 func.def @logarithm_f32_family(%input: buffer, %output: buffer) {
   %origin = index.constant 0 : offset
   %begin = index.constant 0 : index
@@ -244,17 +10,25 @@ func.def @logarithm_f32_family(%input: buffer, %output: buffer) {
   %packet = index.constant 8 : index
   %step = index.constant 1 : index
   %source = buffer.view %input[%origin] : buffer -> view<32xf32>
-  %result = buffer.view %output[%origin] : buffer -> view<8x32xf32>
+  %result = buffer.view %output[%origin] : buffer -> view<16x32xf32>
   scf.for %i = [%begin to %end step %packet] {
     %values = vector.load %source[%i] : view<32xf32> -> vector<8xf32>
     %natural = vector.logf<afn> %values : vector<8xf32>
     %binary = vector.log2f<afn> %values : vector<8xf32>
     %decimal = vector.log10f<afn> %values : vector<8xf32>
     %increment = vector.log1pf<afn> %values : vector<8xf32>
-    vector.store %natural, %result[0, %i] : vector<8xf32>, view<8x32xf32>
-    vector.store %binary, %result[1, %i] : vector<8xf32>, view<8x32xf32>
-    vector.store %decimal, %result[2, %i] : vector<8xf32>, view<8x32xf32>
-    vector.store %increment, %result[3, %i] : vector<8xf32>, view<8x32xf32>
+    vector.store %natural, %result[0, %i] : vector<8xf32>, view<16x32xf32>
+    vector.store %binary, %result[1, %i] : vector<8xf32>, view<16x32xf32>
+    vector.store %decimal, %result[2, %i] : vector<8xf32>, view<16x32xf32>
+    vector.store %increment, %result[3, %i] : vector<8xf32>, view<16x32xf32>
+    %ordinary_natural = vector.logf %values : vector<8xf32>
+    %ordinary_binary = vector.log2f %values : vector<8xf32>
+    %ordinary_decimal = vector.log10f %values : vector<8xf32>
+    %ordinary_increment = vector.log1pf %values : vector<8xf32>
+    vector.store %ordinary_natural, %result[8, %i] : vector<8xf32>, view<16x32xf32>
+    vector.store %ordinary_binary, %result[9, %i] : vector<8xf32>, view<16x32xf32>
+    vector.store %ordinary_decimal, %result[10, %i] : vector<8xf32>, view<16x32xf32>
+    vector.store %ordinary_increment, %result[11, %i] : vector<8xf32>, view<16x32xf32>
   }
   scf.for %i = [%begin to %end step %step] {
     %value = view.load %source[%i] : view<32xf32> -> f32
@@ -262,10 +36,18 @@ func.def @logarithm_f32_family(%input: buffer, %output: buffer) {
     %binary = scalar.log2f<afn> %value : f32
     %decimal = scalar.log10f<afn> %value : f32
     %increment = scalar.log1pf<afn> %value : f32
-    view.store %natural, %result[4, %i] : f32, view<8x32xf32>
-    view.store %binary, %result[5, %i] : f32, view<8x32xf32>
-    view.store %decimal, %result[6, %i] : f32, view<8x32xf32>
-    view.store %increment, %result[7, %i] : f32, view<8x32xf32>
+    view.store %natural, %result[4, %i] : f32, view<16x32xf32>
+    view.store %binary, %result[5, %i] : f32, view<16x32xf32>
+    view.store %decimal, %result[6, %i] : f32, view<16x32xf32>
+    view.store %increment, %result[7, %i] : f32, view<16x32xf32>
+    %ordinary_natural = scalar.logf %value : f32
+    %ordinary_binary = scalar.log2f %value : f32
+    %ordinary_decimal = scalar.log10f %value : f32
+    %ordinary_increment = scalar.log1pf %value : f32
+    view.store %ordinary_natural, %result[12, %i] : f32, view<16x32xf32>
+    view.store %ordinary_binary, %result[13, %i] : f32, view<16x32xf32>
+    view.store %ordinary_decimal, %result[14, %i] : f32, view<16x32xf32>
+    view.store %ordinary_increment, %result[15, %i] : f32, view<16x32xf32>
   }
   func.return
 }
@@ -278,25 +60,66 @@ func.def @logarithm_f32_inputs(%input: buffer) {
   func.return
 }
 
+// Inputs and four MPFR reference rows rounded independently to source precision. The first eight
+// encodings are powers of two. The remaining lanes straddle the reduction
+// thresholds and one, include histogram minima, and reach the largest finite input.
+func.def @logarithm_f32_reference(%input: buffer, %expected: buffer) {
+  %origin = index.constant 0 : offset
+  %source = buffer.view %input[%origin] : buffer -> view<32xi32>
+  %reference = buffer.view %expected[%origin] : buffer -> view<4x32xi32>
+  %inputs = vector.constanti [1, 8388608, 1056964608, 1065353216, 1073741824, 1082130432, 1090519040, 1098907648, 1060439282, 1060439283, 1060439284, 1065353215, 1065353216, 1065353217, 1068827890, 1068827891, 1068827892, 1092616191, 1092616192, 1092616193, 8388607, 8388609, 1069781990, 1067472535, 1059616393, 1036831949, 1077936128, 1120403456, 872415232, 1266679808, 2122317824, 2139095039] : vector<32xi32>
+  vector.store %inputs, %source[0] : vector<32xi32>, view<32xi32>
+  %natural = vector.constanti [-1026650416, -1028740016, -1087278568, 0, 1060205080, 1068593688, 1074075026, 1076982296, -1095667173, -1095667175, -1095667178, -1283457024, 0, 872415231, 1051816469, 1051816471, 1051816474, 1075010957, 1075010958, 1075010958, -1028740016, -1028740016, 1054412043, 1046915413, -1093255030, -1072472690, 1066180436, 1083399566, -1048636414, 1099240850, 1118743632, 1118925336] : vector<32xi32>
+  vector.store %natural, %reference[0, 0] : vector<32xi32>, view<4x32xi32>
+  %binary = vector.constanti [-1022033920, -1023672320, -1082130432, 0, 1065353216, 1073741824, 1077936128, 1082130432, -1090519038, -1090519040, -1090519043, -1279743428, 0, 876128826, 1056964603, 1056964607, 1056964610, 1079286392, 1079286392, 1079286393, -1023672320, -1023672320, 1058836916, 1051091735, -1088779045, -1068197256, 1070260237, 1087675000, -1044905984, 1103101952, 1123811328, 1124073472] : vector<32xi32>
+  vector.store %binary, %reference[1, 0] : vector<32xi32>, view<4x32xi32>
+  %decimal = vector.constanti [-1036817932, -1038632936, -1097195365, 0, 1050288283, 1058676891, 1063727336, 1067065499, -1105583971, -1105583973, -1105583975, -1294050343, 0, 861821912, 1041899672, 1041899674, 1041899676, 1065353215, 1065353216, 1065353216, -1038632936, -1038632936, 1044154159, 1036540313, -1103488810, -1082130432, 1056196925, 1073741824, -1059221794, 1088893160, 1108850712, 1109008539] : vector<32xi32>
+  vector.store %decimal, %reference[2, 0] : vector<32xi32>, view<4x32xi32>
+  %increment = vector.constanti [1, 8388608, 1053792543, 1060205080, 1066180436, 1070465552, 1074569044, 1077236574, 1057548454, 1057548455, 1057548456, 1060205079, 1060205080, 1060205081, 1063362994, 1063362995, 1063362996, 1075410717, 1075410718, 1075410718, 8388607, 8388609, 1064135343, 1062200844, 1057059357, 1036202492, 1068593688, 1083420433, 872415231, 1099240850, 1118743632, 1118925336] : vector<32xi32>
+  vector.store %increment, %reference[3, 0] : vector<32xi32>, view<4x32xi32>
+  func.return
+}
+
 check.scenario @logarithm_f32_family_values {
   check.trial[1](%trial: index, %entropy: check.entropy) {
     %input = check.generate.fill value(0) : tensor<32xi32>
+    %expected = check.generate.fill value(0) : tensor<4x32xi32>
+    check.generate<@logarithm_f32_reference>(%input, %expected) : (tensor<32xi32>, tensor<4x32xi32>) -> ()
+    %output = check.generate.fill value(0.0) : tensor<16x32xf32>
+    %vector = check.tensor.view %output offset(1024) : tensor<16x32xf32> -> tensor<4x32xi32>
+    %scalar = check.tensor.view %output offset(1536) : tensor<16x32xf32> -> tensor<4x32xi32>
+    %vector_powers = check.tensor.view %output offset(1152) : tensor<16x32xf32> -> tensor<8xi32>
+    %scalar_powers = check.tensor.view %output offset(1664) : tensor<16x32xf32> -> tensor<8xi32>
+    %powers = check.tensor.view %expected offset(128) : tensor<4x32xi32> -> tensor<8xi32>
+    check.compare<@logarithm_f32_family>(%input, %output) : (tensor<32xi32>, tensor<16x32xf32>) -> () {
+      check.expect.close.signed actual(%vector) expected(%expected) max_distance(1) : tensor<4x32xi32>, tensor<4x32xi32>
+      check.expect.close.signed actual(%scalar) expected(%expected) max_distance(1) : tensor<4x32xi32>, tensor<4x32xi32>
+      check.expect.bitwise actual(%vector_powers) expected(%powers) : tensor<8xi32>
+      check.expect.bitwise actual(%scalar_powers) expected(%powers) : tensor<8xi32>
+    }
+  }
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %input = check.generate.fill value(0) : tensor<32xi32>
     check.generate<@logarithm_f32_inputs>(%input) : (tensor<32xi32>) -> ()
-    %output = check.generate.fill value(0.0) : tensor<8x32xf32>
-    %vector_small = check.tensor.view %output offset(384) : tensor<8x32xf32> -> tensor<4xf32>
-    %scalar_small = check.tensor.view %output offset(896) : tensor<8x32xf32> -> tensor<4xf32>
-    check.compare<@logarithm_f32_family>(%input, %output) : (tensor<32xi32>, tensor<8x32xf32>) -> () {
+    %output = check.generate.fill value(0.0) : tensor<16x32xf32>
+    %vector_small = check.tensor.view %output offset(384) : tensor<16x32xf32> -> tensor<4xf32>
+    %ordinary_vector_small = check.tensor.view %output offset(1408) : tensor<16x32xf32> -> tensor<4xf32>
+    %scalar_small = check.tensor.view %output offset(896) : tensor<16x32xf32> -> tensor<4xf32>
+    %ordinary_scalar_small = check.tensor.view %output offset(1920) : tensor<16x32xf32> -> tensor<4xf32>
+    check.compare<@logarithm_f32_family>(%input, %output) : (tensor<32xi32>, tensor<16x32xf32>) -> () {
       check.expect.bitwise actual(%vector_small) expected(%vector_small) : tensor<4xf32>
+      check.expect.bitwise actual(%ordinary_vector_small) expected(%ordinary_vector_small) : tensor<4xf32>
       check.expect.bitwise actual(%scalar_small) expected(%scalar_small) : tensor<4xf32>
-      check.expect.approximate actual(%output) expected(%output) atol(0.0) rtol(4.76837158203125e-07) nan(same) : tensor<8x32xf32>, tensor<8x32xf32>
+      check.expect.bitwise actual(%ordinary_scalar_small) expected(%ordinary_scalar_small) : tensor<4xf32>
+      check.expect.approximate actual(%output) expected(%output) atol(0.0) rtol(4.76837158203125e-07) nan(same) : tensor<16x32xf32>, tensor<16x32xf32>
     }
   }
   check.trial[64](%trial: index, %entropy: check.entropy) {
     %seed = check.entropy.read %entropy[%trial] : check.entropy -> i64
     %input = check.generate.random.uniform seed(%seed) range(-2147483648 to 2147483647) : tensor<32xi32>
-    %output = check.generate.fill value(0.0) : tensor<8x32xf32>
-    check.compare<@logarithm_f32_family>(%input, %output) : (tensor<32xi32>, tensor<8x32xf32>) -> () {
-      check.expect.approximate actual(%output) expected(%output) atol(0.0) rtol(4.76837158203125e-07) nan(same) : tensor<8x32xf32>, tensor<8x32xf32>
+    %output = check.generate.fill value(0.0) : tensor<16x32xf32>
+    check.compare<@logarithm_f32_family>(%input, %output) : (tensor<32xi32>, tensor<16x32xf32>) -> () {
+      check.expect.approximate actual(%output) expected(%output) atol(0.0) rtol(4.76837158203125e-07) nan(same) : tensor<16x32xf32>, tensor<16x32xf32>
     }
   }
   check.return
@@ -309,17 +132,25 @@ func.def @logarithm_f64_family(%input: buffer, %output: buffer) {
   %packet = index.constant 4 : index
   %step = index.constant 1 : index
   %source = buffer.view %input[%origin] : buffer -> view<32xf64>
-  %result = buffer.view %output[%origin] : buffer -> view<8x32xf64>
+  %result = buffer.view %output[%origin] : buffer -> view<16x32xf64>
   scf.for %i = [%begin to %end step %packet] {
     %values = vector.load %source[%i] : view<32xf64> -> vector<4xf64>
     %natural = vector.logf<afn> %values : vector<4xf64>
     %binary = vector.log2f<afn> %values : vector<4xf64>
     %decimal = vector.log10f<afn> %values : vector<4xf64>
     %increment = vector.log1pf<afn> %values : vector<4xf64>
-    vector.store %natural, %result[0, %i] : vector<4xf64>, view<8x32xf64>
-    vector.store %binary, %result[1, %i] : vector<4xf64>, view<8x32xf64>
-    vector.store %decimal, %result[2, %i] : vector<4xf64>, view<8x32xf64>
-    vector.store %increment, %result[3, %i] : vector<4xf64>, view<8x32xf64>
+    vector.store %natural, %result[0, %i] : vector<4xf64>, view<16x32xf64>
+    vector.store %binary, %result[1, %i] : vector<4xf64>, view<16x32xf64>
+    vector.store %decimal, %result[2, %i] : vector<4xf64>, view<16x32xf64>
+    vector.store %increment, %result[3, %i] : vector<4xf64>, view<16x32xf64>
+    %ordinary_natural = vector.logf %values : vector<4xf64>
+    %ordinary_binary = vector.log2f %values : vector<4xf64>
+    %ordinary_decimal = vector.log10f %values : vector<4xf64>
+    %ordinary_increment = vector.log1pf %values : vector<4xf64>
+    vector.store %ordinary_natural, %result[8, %i] : vector<4xf64>, view<16x32xf64>
+    vector.store %ordinary_binary, %result[9, %i] : vector<4xf64>, view<16x32xf64>
+    vector.store %ordinary_decimal, %result[10, %i] : vector<4xf64>, view<16x32xf64>
+    vector.store %ordinary_increment, %result[11, %i] : vector<4xf64>, view<16x32xf64>
   }
   scf.for %i = [%begin to %end step %step] {
     %value = view.load %source[%i] : view<32xf64> -> f64
@@ -327,10 +158,18 @@ func.def @logarithm_f64_family(%input: buffer, %output: buffer) {
     %binary = scalar.log2f<afn> %value : f64
     %decimal = scalar.log10f<afn> %value : f64
     %increment = scalar.log1pf<afn> %value : f64
-    view.store %natural, %result[4, %i] : f64, view<8x32xf64>
-    view.store %binary, %result[5, %i] : f64, view<8x32xf64>
-    view.store %decimal, %result[6, %i] : f64, view<8x32xf64>
-    view.store %increment, %result[7, %i] : f64, view<8x32xf64>
+    view.store %natural, %result[4, %i] : f64, view<16x32xf64>
+    view.store %binary, %result[5, %i] : f64, view<16x32xf64>
+    view.store %decimal, %result[6, %i] : f64, view<16x32xf64>
+    view.store %increment, %result[7, %i] : f64, view<16x32xf64>
+    %ordinary_natural = scalar.logf %value : f64
+    %ordinary_binary = scalar.log2f %value : f64
+    %ordinary_decimal = scalar.log10f %value : f64
+    %ordinary_increment = scalar.log1pf %value : f64
+    view.store %ordinary_natural, %result[12, %i] : f64, view<16x32xf64>
+    view.store %ordinary_binary, %result[13, %i] : f64, view<16x32xf64>
+    view.store %ordinary_decimal, %result[14, %i] : f64, view<16x32xf64>
+    view.store %ordinary_increment, %result[15, %i] : f64, view<16x32xf64>
   }
   func.return
 }
@@ -343,25 +182,66 @@ func.def @logarithm_f64_inputs(%input: buffer) {
   func.return
 }
 
+// Inputs and four MPFR reference rows rounded independently to source precision. The first eight
+// encodings are powers of two. The remaining lanes straddle the reduction
+// thresholds and one, include histogram minima, and reach the largest finite input.
+func.def @logarithm_f64_reference(%input: buffer, %expected: buffer) {
+  %origin = index.constant 0 : offset
+  %source = buffer.view %input[%origin] : buffer -> view<32xi64>
+  %reference = buffer.view %expected[%origin] : buffer -> view<4x32xi64>
+  %inputs = vector.constanti [1, 4503599627370496, 4602678819172646912, 4607182418800017408, 4611686018427387904, 4616189618054758400, 4620693217682128896, 4625196817309499392, 4604544271217802188, 4604544271217802189, 4604544271217802190, 4607182418800017407, 4607182418800017408, 4607182418800017409, 4609047870845172684, 4609047870845172685, 4609047870845172686, 4621819117588971519, 4621819117588971520, 4621819117588971521, 4503599627370495, 4503599627370497, 4609560098758137395, 4608320219358496022, 4604102485368470978, 4591870180066957722, 4613937818241073152, 4636737291354636288, 4372995238176751616, 4845873199050653696, 9209861237972664320, 9218868437227405311] : vector<32xi64>
+  vector.store %inputs, %source[0] : vector<32xi64>, view<32xi64>
+  %natural = vector.constanti [-4573612656913714749, -4573929700241785646, -4618953502541334033, 0, 4604418534313441775, 4608922133940812271, 4611864904876141427, 4613425733568182767, -4623457102168704527, -4623457102168704530, -4623457102168704533, -4854880398305394688, 0, 4372995238176751615, 4599914934686071278, 4599914934686071280, 4599914934686071283, 4612367379483415829, 4612367379483415830, 4612367379483415830, -4573929700241785646, -4573929700241785646, 4601308421124614139, 4597283697785892133, -4622162091138364568, -4611004657371359979, 4607626529066517259, 4616870979110786326, -4593102526296142062, 4630367062351886330, 4649442336612990162, 4649454530587146735] : vector<32xi64>
+  vector.store %natural, %reference[0, 0] : vector<32xi64>, view<4x32xi64>
+  %binary = vector.constanti [-4570933719455498240, -4571171213967097856, -4616189618054758400, 0, 4607182418800017408, 4611686018427387904, 4613937818241073152, 4616189618054758400, -4620693217682128895, -4620693217682128898, -4620693217682128902, -4852886677084208386, 0, 4374988959397937917, 4602678819172646910, 4602678819172646913, 4602678819172646915, 4614662735865160561, 4614662735865160561, 4614662735865160562, -4571171213967097856, -4571171213967097856, 4603684007159862815, 4599525843755908564, -4619759064686444912, -4608709300989615247, 4609816855700290920, 4619166335492531057, -4590856870150799360, 4632655904192331776, 4652200822887677952, 4652218415073722368] : vector<32xi64>
+  vector.store %binary, %reference[1, 0] : vector<32xi64>, view<4x32xi64>
+  %decimal = vector.constanti [-4578976757573532812, -4579252137909343678, -4624277542631671297, 0, 4599094494223104511, 4603598093850475007, 4606309531003074302, 4608101693477845503, -4628781142259041792, -4628781142259041794, -4628781142259041797, -4860567643320031985, 0, 4367307993162114317, 4594590894595734014, 4594590894595734016, 4594590894595734018, 4607182418800017407, 4607182418800017408, 4607182418800017408, -4579252137909343678, -4579252137909343678, 4595801261537466373, 4591713608569444573, -4627656309970080813, -4616189618054758400, 4602266672337769981, 4611686018427387904, -4598370248054069698, 4625171253622743566, 4644119898945432130, 4644130490496809471] : vector<32xi64>
+  vector.store %decimal, %reference[2, 0] : vector<32xi64>, view<4x32xi64>
+  %increment = vector.constanti [1, 4503599627370496, 4600975829957056588, 4604418534313441775, 4607626529066517259, 4609927083155361075, 4612130128693887755, 4613562248080293754, 4602992269677344559, 4602992269677344559, 4602992269677344560, 4604418534313441775, 4604418534313441775, 4604418534313441776, 4606113927061427238, 4606113927061427239, 4606113927061427240, 4612581998928541515, 4612581998928541516, 4612581998928541516, 4503599627370495, 4503599627370497, 4606528578062979342, 4605490001734507432, 4602729686966400061, 4591532242907186887, 4608922133940812271, 4616882182187366961, 4372995238176751615, 4630367062351886330, 4649442336612990162, 4649454530587146735] : vector<32xi64>
+  vector.store %increment, %reference[3, 0] : vector<32xi64>, view<4x32xi64>
+  func.return
+}
+
 check.scenario @logarithm_f64_family_values {
   check.trial[1](%trial: index, %entropy: check.entropy) {
     %input = check.generate.fill value(0) : tensor<32xi64>
+    %expected = check.generate.fill value(0) : tensor<4x32xi64>
+    check.generate<@logarithm_f64_reference>(%input, %expected) : (tensor<32xi64>, tensor<4x32xi64>) -> ()
+    %output = check.generate.fill value(0.0) : tensor<16x32xf64>
+    %vector = check.tensor.view %output offset(2048) : tensor<16x32xf64> -> tensor<4x32xi64>
+    %scalar = check.tensor.view %output offset(3072) : tensor<16x32xf64> -> tensor<4x32xi64>
+    %vector_powers = check.tensor.view %output offset(2304) : tensor<16x32xf64> -> tensor<8xi64>
+    %scalar_powers = check.tensor.view %output offset(3328) : tensor<16x32xf64> -> tensor<8xi64>
+    %powers = check.tensor.view %expected offset(256) : tensor<4x32xi64> -> tensor<8xi64>
+    check.compare<@logarithm_f64_family>(%input, %output) : (tensor<32xi64>, tensor<16x32xf64>) -> () {
+      check.expect.close.signed actual(%vector) expected(%expected) max_distance(1) : tensor<4x32xi64>, tensor<4x32xi64>
+      check.expect.close.signed actual(%scalar) expected(%expected) max_distance(1) : tensor<4x32xi64>, tensor<4x32xi64>
+      check.expect.bitwise actual(%vector_powers) expected(%powers) : tensor<8xi64>
+      check.expect.bitwise actual(%scalar_powers) expected(%powers) : tensor<8xi64>
+    }
+  }
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %input = check.generate.fill value(0) : tensor<32xi64>
     check.generate<@logarithm_f64_inputs>(%input) : (tensor<32xi64>) -> ()
-    %output = check.generate.fill value(0.0) : tensor<8x32xf64>
-    %vector_small = check.tensor.view %output offset(768) : tensor<8x32xf64> -> tensor<4xf64>
-    %scalar_small = check.tensor.view %output offset(1792) : tensor<8x32xf64> -> tensor<4xf64>
-    check.compare<@logarithm_f64_family>(%input, %output) : (tensor<32xi64>, tensor<8x32xf64>) -> () {
+    %output = check.generate.fill value(0.0) : tensor<16x32xf64>
+    %vector_small = check.tensor.view %output offset(768) : tensor<16x32xf64> -> tensor<4xf64>
+    %ordinary_vector_small = check.tensor.view %output offset(2816) : tensor<16x32xf64> -> tensor<4xf64>
+    %scalar_small = check.tensor.view %output offset(1792) : tensor<16x32xf64> -> tensor<4xf64>
+    %ordinary_scalar_small = check.tensor.view %output offset(3840) : tensor<16x32xf64> -> tensor<4xf64>
+    check.compare<@logarithm_f64_family>(%input, %output) : (tensor<32xi64>, tensor<16x32xf64>) -> () {
       check.expect.bitwise actual(%vector_small) expected(%vector_small) : tensor<4xf64>
+      check.expect.bitwise actual(%ordinary_vector_small) expected(%ordinary_vector_small) : tensor<4xf64>
       check.expect.bitwise actual(%scalar_small) expected(%scalar_small) : tensor<4xf64>
-      check.expect.approximate actual(%output) expected(%output) atol(0.0) rtol(8.8817841970012523e-16) nan(same) : tensor<8x32xf64>, tensor<8x32xf64>
+      check.expect.bitwise actual(%ordinary_scalar_small) expected(%ordinary_scalar_small) : tensor<4xf64>
+      check.expect.approximate actual(%output) expected(%output) atol(0.0) rtol(8.8817841970012523e-16) nan(same) : tensor<16x32xf64>, tensor<16x32xf64>
     }
   }
   check.trial[64](%trial: index, %entropy: check.entropy) {
     %seed = check.entropy.read %entropy[%trial] : check.entropy -> i64
     %input = check.generate.random.uniform seed(%seed) range(-9223372036854775808 to 9223372036854775807) : tensor<32xi64>
-    %output = check.generate.fill value(0.0) : tensor<8x32xf64>
-    check.compare<@logarithm_f64_family>(%input, %output) : (tensor<32xi64>, tensor<8x32xf64>) -> () {
-      check.expect.approximate actual(%output) expected(%output) atol(0.0) rtol(8.8817841970012523e-16) nan(same) : tensor<8x32xf64>, tensor<8x32xf64>
+    %output = check.generate.fill value(0.0) : tensor<16x32xf64>
+    check.compare<@logarithm_f64_family>(%input, %output) : (tensor<32xi64>, tensor<16x32xf64>) -> () {
+      check.expect.approximate actual(%output) expected(%output) atol(0.0) rtol(8.8817841970012523e-16) nan(same) : tensor<16x32xf64>, tensor<16x32xf64>
     }
   }
   check.return
@@ -376,17 +256,25 @@ func.def @logarithm_f16_family(%input: buffer, %output: buffer) {
   %packet = index.constant 4 : index
   %step = index.constant 1 : index
   %source = buffer.view %input[%origin] : buffer -> view<32xf16>
-  %result = buffer.view %output[%origin] : buffer -> view<8x32xf16>
+  %result = buffer.view %output[%origin] : buffer -> view<16x32xf16>
   scf.for %i = [%begin to %end step %packet] {
     %values = vector.load %source[%i] : view<32xf16> -> vector<4xf16>
     %natural = vector.logf<afn> %values : vector<4xf16>
     %binary = vector.log2f<afn> %values : vector<4xf16>
     %decimal = vector.log10f<afn> %values : vector<4xf16>
     %increment = vector.log1pf<afn> %values : vector<4xf16>
-    vector.store %natural, %result[0, %i] : vector<4xf16>, view<8x32xf16>
-    vector.store %binary, %result[1, %i] : vector<4xf16>, view<8x32xf16>
-    vector.store %decimal, %result[2, %i] : vector<4xf16>, view<8x32xf16>
-    vector.store %increment, %result[3, %i] : vector<4xf16>, view<8x32xf16>
+    vector.store %natural, %result[0, %i] : vector<4xf16>, view<16x32xf16>
+    vector.store %binary, %result[1, %i] : vector<4xf16>, view<16x32xf16>
+    vector.store %decimal, %result[2, %i] : vector<4xf16>, view<16x32xf16>
+    vector.store %increment, %result[3, %i] : vector<4xf16>, view<16x32xf16>
+    %ordinary_natural = vector.logf %values : vector<4xf16>
+    %ordinary_binary = vector.log2f %values : vector<4xf16>
+    %ordinary_decimal = vector.log10f %values : vector<4xf16>
+    %ordinary_increment = vector.log1pf %values : vector<4xf16>
+    vector.store %ordinary_natural, %result[8, %i] : vector<4xf16>, view<16x32xf16>
+    vector.store %ordinary_binary, %result[9, %i] : vector<4xf16>, view<16x32xf16>
+    vector.store %ordinary_decimal, %result[10, %i] : vector<4xf16>, view<16x32xf16>
+    vector.store %ordinary_increment, %result[11, %i] : vector<4xf16>, view<16x32xf16>
   }
   scf.for %i = [%begin to %end step %step] {
     %value = view.load %source[%i] : view<32xf16> -> f16
@@ -394,10 +282,18 @@ func.def @logarithm_f16_family(%input: buffer, %output: buffer) {
     %binary = scalar.log2f<afn> %value : f16
     %decimal = scalar.log10f<afn> %value : f16
     %increment = scalar.log1pf<afn> %value : f16
-    view.store %natural, %result[4, %i] : f16, view<8x32xf16>
-    view.store %binary, %result[5, %i] : f16, view<8x32xf16>
-    view.store %decimal, %result[6, %i] : f16, view<8x32xf16>
-    view.store %increment, %result[7, %i] : f16, view<8x32xf16>
+    view.store %natural, %result[4, %i] : f16, view<16x32xf16>
+    view.store %binary, %result[5, %i] : f16, view<16x32xf16>
+    view.store %decimal, %result[6, %i] : f16, view<16x32xf16>
+    view.store %increment, %result[7, %i] : f16, view<16x32xf16>
+    %ordinary_natural = scalar.logf %value : f16
+    %ordinary_binary = scalar.log2f %value : f16
+    %ordinary_decimal = scalar.log10f %value : f16
+    %ordinary_increment = scalar.log1pf %value : f16
+    view.store %ordinary_natural, %result[12, %i] : f16, view<16x32xf16>
+    view.store %ordinary_binary, %result[13, %i] : f16, view<16x32xf16>
+    view.store %ordinary_decimal, %result[14, %i] : f16, view<16x32xf16>
+    view.store %ordinary_increment, %result[15, %i] : f16, view<16x32xf16>
   }
   func.return
 }
@@ -414,21 +310,25 @@ check.scenario @logarithm_f16_family_values {
   check.trial[1](%trial: index, %entropy: check.entropy) {
     %input = check.generate.fill value(0) : tensor<32xi16>
     check.generate<@logarithm_f16_inputs>(%input) : (tensor<32xi16>) -> ()
-    %output = check.generate.fill value(0.0) : tensor<8x32xf16>
-    %vector_small = check.tensor.view %output offset(192) : tensor<8x32xf16> -> tensor<4xf16>
-    %scalar_small = check.tensor.view %output offset(448) : tensor<8x32xf16> -> tensor<4xf16>
-    check.compare<@logarithm_f16_family>(%input, %output) : (tensor<32xi16>, tensor<8x32xf16>) -> () {
+    %output = check.generate.fill value(0.0) : tensor<16x32xf16>
+    %vector_small = check.tensor.view %output offset(192) : tensor<16x32xf16> -> tensor<4xf16>
+    %ordinary_vector_small = check.tensor.view %output offset(704) : tensor<16x32xf16> -> tensor<4xf16>
+    %scalar_small = check.tensor.view %output offset(448) : tensor<16x32xf16> -> tensor<4xf16>
+    %ordinary_scalar_small = check.tensor.view %output offset(960) : tensor<16x32xf16> -> tensor<4xf16>
+    check.compare<@logarithm_f16_family>(%input, %output) : (tensor<32xi16>, tensor<16x32xf16>) -> () {
       check.expect.bitwise actual(%vector_small) expected(%vector_small) : tensor<4xf16>
+      check.expect.bitwise actual(%ordinary_vector_small) expected(%ordinary_vector_small) : tensor<4xf16>
       check.expect.bitwise actual(%scalar_small) expected(%scalar_small) : tensor<4xf16>
-      check.expect.approximate actual(%output) expected(%output) atol(0.0) rtol(0.0009765625) nan(same) : tensor<8x32xf16>, tensor<8x32xf16>
+      check.expect.bitwise actual(%ordinary_scalar_small) expected(%ordinary_scalar_small) : tensor<4xf16>
+      check.expect.approximate actual(%output) expected(%output) atol(0.0) rtol(0.0009765625) nan(same) : tensor<16x32xf16>, tensor<16x32xf16>
     }
   }
   check.trial[16](%trial: index, %entropy: check.entropy) {
     %seed = check.entropy.read %entropy[%trial] : check.entropy -> i64
     %input = check.generate.random.uniform seed(%seed) range(-32768 to 32767) : tensor<32xi16>
-    %output = check.generate.fill value(0.0) : tensor<8x32xf16>
-    check.compare<@logarithm_f16_family>(%input, %output) : (tensor<32xi16>, tensor<8x32xf16>) -> () {
-      check.expect.approximate actual(%output) expected(%output) atol(0.0) rtol(0.0009765625) nan(same) : tensor<8x32xf16>, tensor<8x32xf16>
+    %output = check.generate.fill value(0.0) : tensor<16x32xf16>
+    check.compare<@logarithm_f16_family>(%input, %output) : (tensor<32xi16>, tensor<16x32xf16>) -> () {
+      check.expect.approximate actual(%output) expected(%output) atol(0.0) rtol(0.0009765625) nan(same) : tensor<16x32xf16>, tensor<16x32xf16>
     }
   }
   check.return
@@ -441,17 +341,25 @@ func.def @logarithm_bf16_family(%input: buffer, %output: buffer) {
   %packet = index.constant 4 : index
   %step = index.constant 1 : index
   %source = buffer.view %input[%origin] : buffer -> view<32xbf16>
-  %result = buffer.view %output[%origin] : buffer -> view<8x32xbf16>
+  %result = buffer.view %output[%origin] : buffer -> view<16x32xbf16>
   scf.for %i = [%begin to %end step %packet] {
     %values = vector.load %source[%i] : view<32xbf16> -> vector<4xbf16>
     %natural = vector.logf<afn> %values : vector<4xbf16>
     %binary = vector.log2f<afn> %values : vector<4xbf16>
     %decimal = vector.log10f<afn> %values : vector<4xbf16>
     %increment = vector.log1pf<afn> %values : vector<4xbf16>
-    vector.store %natural, %result[0, %i] : vector<4xbf16>, view<8x32xbf16>
-    vector.store %binary, %result[1, %i] : vector<4xbf16>, view<8x32xbf16>
-    vector.store %decimal, %result[2, %i] : vector<4xbf16>, view<8x32xbf16>
-    vector.store %increment, %result[3, %i] : vector<4xbf16>, view<8x32xbf16>
+    vector.store %natural, %result[0, %i] : vector<4xbf16>, view<16x32xbf16>
+    vector.store %binary, %result[1, %i] : vector<4xbf16>, view<16x32xbf16>
+    vector.store %decimal, %result[2, %i] : vector<4xbf16>, view<16x32xbf16>
+    vector.store %increment, %result[3, %i] : vector<4xbf16>, view<16x32xbf16>
+    %ordinary_natural = vector.logf %values : vector<4xbf16>
+    %ordinary_binary = vector.log2f %values : vector<4xbf16>
+    %ordinary_decimal = vector.log10f %values : vector<4xbf16>
+    %ordinary_increment = vector.log1pf %values : vector<4xbf16>
+    vector.store %ordinary_natural, %result[8, %i] : vector<4xbf16>, view<16x32xbf16>
+    vector.store %ordinary_binary, %result[9, %i] : vector<4xbf16>, view<16x32xbf16>
+    vector.store %ordinary_decimal, %result[10, %i] : vector<4xbf16>, view<16x32xbf16>
+    vector.store %ordinary_increment, %result[11, %i] : vector<4xbf16>, view<16x32xbf16>
   }
   scf.for %i = [%begin to %end step %step] {
     %value = view.load %source[%i] : view<32xbf16> -> bf16
@@ -459,10 +367,18 @@ func.def @logarithm_bf16_family(%input: buffer, %output: buffer) {
     %binary = scalar.log2f<afn> %value : bf16
     %decimal = scalar.log10f<afn> %value : bf16
     %increment = scalar.log1pf<afn> %value : bf16
-    view.store %natural, %result[4, %i] : bf16, view<8x32xbf16>
-    view.store %binary, %result[5, %i] : bf16, view<8x32xbf16>
-    view.store %decimal, %result[6, %i] : bf16, view<8x32xbf16>
-    view.store %increment, %result[7, %i] : bf16, view<8x32xbf16>
+    view.store %natural, %result[4, %i] : bf16, view<16x32xbf16>
+    view.store %binary, %result[5, %i] : bf16, view<16x32xbf16>
+    view.store %decimal, %result[6, %i] : bf16, view<16x32xbf16>
+    view.store %increment, %result[7, %i] : bf16, view<16x32xbf16>
+    %ordinary_natural = scalar.logf %value : bf16
+    %ordinary_binary = scalar.log2f %value : bf16
+    %ordinary_decimal = scalar.log10f %value : bf16
+    %ordinary_increment = scalar.log1pf %value : bf16
+    view.store %ordinary_natural, %result[12, %i] : bf16, view<16x32xbf16>
+    view.store %ordinary_binary, %result[13, %i] : bf16, view<16x32xbf16>
+    view.store %ordinary_decimal, %result[14, %i] : bf16, view<16x32xbf16>
+    view.store %ordinary_increment, %result[15, %i] : bf16, view<16x32xbf16>
   }
   func.return
 }
@@ -479,21 +395,25 @@ check.scenario @logarithm_bf16_family_values {
   check.trial[1](%trial: index, %entropy: check.entropy) {
     %input = check.generate.fill value(0) : tensor<32xi16>
     check.generate<@logarithm_bf16_inputs>(%input) : (tensor<32xi16>) -> ()
-    %output = check.generate.fill value(0.0) : tensor<8x32xbf16>
-    %vector_small = check.tensor.view %output offset(192) : tensor<8x32xbf16> -> tensor<4xbf16>
-    %scalar_small = check.tensor.view %output offset(448) : tensor<8x32xbf16> -> tensor<4xbf16>
-    check.compare<@logarithm_bf16_family>(%input, %output) : (tensor<32xi16>, tensor<8x32xbf16>) -> () {
+    %output = check.generate.fill value(0.0) : tensor<16x32xbf16>
+    %vector_small = check.tensor.view %output offset(192) : tensor<16x32xbf16> -> tensor<4xbf16>
+    %ordinary_vector_small = check.tensor.view %output offset(704) : tensor<16x32xbf16> -> tensor<4xbf16>
+    %scalar_small = check.tensor.view %output offset(448) : tensor<16x32xbf16> -> tensor<4xbf16>
+    %ordinary_scalar_small = check.tensor.view %output offset(960) : tensor<16x32xbf16> -> tensor<4xbf16>
+    check.compare<@logarithm_bf16_family>(%input, %output) : (tensor<32xi16>, tensor<16x32xbf16>) -> () {
       check.expect.bitwise actual(%vector_small) expected(%vector_small) : tensor<4xbf16>
+      check.expect.bitwise actual(%ordinary_vector_small) expected(%ordinary_vector_small) : tensor<4xbf16>
       check.expect.bitwise actual(%scalar_small) expected(%scalar_small) : tensor<4xbf16>
-      check.expect.approximate actual(%output) expected(%output) atol(0.0) rtol(0.0078125) nan(same) : tensor<8x32xbf16>, tensor<8x32xbf16>
+      check.expect.bitwise actual(%ordinary_scalar_small) expected(%ordinary_scalar_small) : tensor<4xbf16>
+      check.expect.approximate actual(%output) expected(%output) atol(0.0) rtol(0.0078125) nan(same) : tensor<16x32xbf16>, tensor<16x32xbf16>
     }
   }
   check.trial[16](%trial: index, %entropy: check.entropy) {
     %seed = check.entropy.read %entropy[%trial] : check.entropy -> i64
     %input = check.generate.random.uniform seed(%seed) range(-32768 to 32767) : tensor<32xi16>
-    %output = check.generate.fill value(0.0) : tensor<8x32xbf16>
-    check.compare<@logarithm_bf16_family>(%input, %output) : (tensor<32xi16>, tensor<8x32xbf16>) -> () {
-      check.expect.approximate actual(%output) expected(%output) atol(0.0) rtol(0.0078125) nan(same) : tensor<8x32xbf16>, tensor<8x32xbf16>
+    %output = check.generate.fill value(0.0) : tensor<16x32xbf16>
+    check.compare<@logarithm_bf16_family>(%input, %output) : (tensor<32xi16>, tensor<16x32xbf16>) -> () {
+      check.expect.approximate actual(%output) expected(%output) atol(0.0) rtol(0.0078125) nan(same) : tensor<16x32xbf16>, tensor<16x32xbf16>
     }
   }
   check.return
@@ -506,17 +426,25 @@ func.def @logarithm_f8e4m3_family(%input: buffer, %output: buffer) {
   %packet = index.constant 4 : index
   %step = index.constant 1 : index
   %source = buffer.view %input[%origin] : buffer -> view<256xf8E4M3>
-  %result = buffer.view %output[%origin] : buffer -> view<8x256xf8E4M3>
+  %result = buffer.view %output[%origin] : buffer -> view<16x256xf8E4M3>
   scf.for %i = [%begin to %end step %packet] {
     %values = vector.load %source[%i] : view<256xf8E4M3> -> vector<4xf8E4M3>
     %natural = vector.logf<afn> %values : vector<4xf8E4M3>
     %binary = vector.log2f<afn> %values : vector<4xf8E4M3>
     %decimal = vector.log10f<afn> %values : vector<4xf8E4M3>
     %increment = vector.log1pf<afn> %values : vector<4xf8E4M3>
-    vector.store %natural, %result[0, %i] : vector<4xf8E4M3>, view<8x256xf8E4M3>
-    vector.store %binary, %result[1, %i] : vector<4xf8E4M3>, view<8x256xf8E4M3>
-    vector.store %decimal, %result[2, %i] : vector<4xf8E4M3>, view<8x256xf8E4M3>
-    vector.store %increment, %result[3, %i] : vector<4xf8E4M3>, view<8x256xf8E4M3>
+    vector.store %natural, %result[0, %i] : vector<4xf8E4M3>, view<16x256xf8E4M3>
+    vector.store %binary, %result[1, %i] : vector<4xf8E4M3>, view<16x256xf8E4M3>
+    vector.store %decimal, %result[2, %i] : vector<4xf8E4M3>, view<16x256xf8E4M3>
+    vector.store %increment, %result[3, %i] : vector<4xf8E4M3>, view<16x256xf8E4M3>
+    %ordinary_natural = vector.logf %values : vector<4xf8E4M3>
+    %ordinary_binary = vector.log2f %values : vector<4xf8E4M3>
+    %ordinary_decimal = vector.log10f %values : vector<4xf8E4M3>
+    %ordinary_increment = vector.log1pf %values : vector<4xf8E4M3>
+    vector.store %ordinary_natural, %result[8, %i] : vector<4xf8E4M3>, view<16x256xf8E4M3>
+    vector.store %ordinary_binary, %result[9, %i] : vector<4xf8E4M3>, view<16x256xf8E4M3>
+    vector.store %ordinary_decimal, %result[10, %i] : vector<4xf8E4M3>, view<16x256xf8E4M3>
+    vector.store %ordinary_increment, %result[11, %i] : vector<4xf8E4M3>, view<16x256xf8E4M3>
   }
   scf.for %i = [%begin to %end step %step] {
     %value = view.load %source[%i] : view<256xf8E4M3> -> f8E4M3
@@ -524,10 +452,18 @@ func.def @logarithm_f8e4m3_family(%input: buffer, %output: buffer) {
     %binary = scalar.log2f<afn> %value : f8E4M3
     %decimal = scalar.log10f<afn> %value : f8E4M3
     %increment = scalar.log1pf<afn> %value : f8E4M3
-    view.store %natural, %result[4, %i] : f8E4M3, view<8x256xf8E4M3>
-    view.store %binary, %result[5, %i] : f8E4M3, view<8x256xf8E4M3>
-    view.store %decimal, %result[6, %i] : f8E4M3, view<8x256xf8E4M3>
-    view.store %increment, %result[7, %i] : f8E4M3, view<8x256xf8E4M3>
+    view.store %natural, %result[4, %i] : f8E4M3, view<16x256xf8E4M3>
+    view.store %binary, %result[5, %i] : f8E4M3, view<16x256xf8E4M3>
+    view.store %decimal, %result[6, %i] : f8E4M3, view<16x256xf8E4M3>
+    view.store %increment, %result[7, %i] : f8E4M3, view<16x256xf8E4M3>
+    %ordinary_natural = scalar.logf %value : f8E4M3
+    %ordinary_binary = scalar.log2f %value : f8E4M3
+    %ordinary_decimal = scalar.log10f %value : f8E4M3
+    %ordinary_increment = scalar.log1pf %value : f8E4M3
+    view.store %ordinary_natural, %result[12, %i] : f8E4M3, view<16x256xf8E4M3>
+    view.store %ordinary_binary, %result[13, %i] : f8E4M3, view<16x256xf8E4M3>
+    view.store %ordinary_decimal, %result[14, %i] : f8E4M3, view<16x256xf8E4M3>
+    view.store %ordinary_increment, %result[15, %i] : f8E4M3, view<16x256xf8E4M3>
   }
   func.return
 }
@@ -535,9 +471,26 @@ func.def @logarithm_f8e4m3_family(%input: buffer, %output: buffer) {
 check.scenario @logarithm_f8e4m3_family_values {
   check.trial[1](%trial: index, %entropy: check.entropy) {
     %input = check.generate.iota offset(-128) step(1) : tensor<256xi8>
-    %output = check.generate.fill value(0.0) : tensor<8x256xf8E4M3>
-    check.compare<@logarithm_f8e4m3_family>(%input, %output) : (tensor<256xi8>, tensor<8x256xf8E4M3>) -> () {
-      check.expect.approximate actual(%output) expected(%output) atol(0.0) rtol(0.125) nan(same) : tensor<8x256xf8E4M3>, tensor<8x256xf8E4M3>
+    %output = check.generate.fill value(0.0) : tensor<16x256xf8E4M3>
+    // The iota places each signed zero next to its smallest subnormal.
+    %vector_negative = check.tensor.view %output offset(768) : tensor<16x256xf8E4M3> -> tensor<2xf8E4M3>
+    %vector_positive = check.tensor.view %output offset(896) : tensor<16x256xf8E4M3> -> tensor<2xf8E4M3>
+    %ordinary_vector_negative = check.tensor.view %output offset(1792) : tensor<16x256xf8E4M3> -> tensor<2xf8E4M3>
+    %ordinary_vector_positive = check.tensor.view %output offset(1920) : tensor<16x256xf8E4M3> -> tensor<2xf8E4M3>
+    %scalar_negative = check.tensor.view %output offset(2816) : tensor<16x256xf8E4M3> -> tensor<2xf8E4M3>
+    %scalar_positive = check.tensor.view %output offset(2944) : tensor<16x256xf8E4M3> -> tensor<2xf8E4M3>
+    %ordinary_scalar_negative = check.tensor.view %output offset(3840) : tensor<16x256xf8E4M3> -> tensor<2xf8E4M3>
+    %ordinary_scalar_positive = check.tensor.view %output offset(3968) : tensor<16x256xf8E4M3> -> tensor<2xf8E4M3>
+    check.compare<@logarithm_f8e4m3_family>(%input, %output) : (tensor<256xi8>, tensor<16x256xf8E4M3>) -> () {
+      check.expect.bitwise actual(%vector_negative) expected(%vector_negative) : tensor<2xf8E4M3>
+      check.expect.bitwise actual(%vector_positive) expected(%vector_positive) : tensor<2xf8E4M3>
+      check.expect.bitwise actual(%ordinary_vector_negative) expected(%ordinary_vector_negative) : tensor<2xf8E4M3>
+      check.expect.bitwise actual(%ordinary_vector_positive) expected(%ordinary_vector_positive) : tensor<2xf8E4M3>
+      check.expect.bitwise actual(%scalar_negative) expected(%scalar_negative) : tensor<2xf8E4M3>
+      check.expect.bitwise actual(%scalar_positive) expected(%scalar_positive) : tensor<2xf8E4M3>
+      check.expect.bitwise actual(%ordinary_scalar_negative) expected(%ordinary_scalar_negative) : tensor<2xf8E4M3>
+      check.expect.bitwise actual(%ordinary_scalar_positive) expected(%ordinary_scalar_positive) : tensor<2xf8E4M3>
+      check.expect.approximate actual(%output) expected(%output) atol(0.0) rtol(0.125) nan(same) : tensor<16x256xf8E4M3>, tensor<16x256xf8E4M3>
     }
   }
   check.return
@@ -550,17 +503,25 @@ func.def @logarithm_f8e5m2_family(%input: buffer, %output: buffer) {
   %packet = index.constant 4 : index
   %step = index.constant 1 : index
   %source = buffer.view %input[%origin] : buffer -> view<256xf8E5M2>
-  %result = buffer.view %output[%origin] : buffer -> view<8x256xf8E5M2>
+  %result = buffer.view %output[%origin] : buffer -> view<16x256xf8E5M2>
   scf.for %i = [%begin to %end step %packet] {
     %values = vector.load %source[%i] : view<256xf8E5M2> -> vector<4xf8E5M2>
     %natural = vector.logf<afn> %values : vector<4xf8E5M2>
     %binary = vector.log2f<afn> %values : vector<4xf8E5M2>
     %decimal = vector.log10f<afn> %values : vector<4xf8E5M2>
     %increment = vector.log1pf<afn> %values : vector<4xf8E5M2>
-    vector.store %natural, %result[0, %i] : vector<4xf8E5M2>, view<8x256xf8E5M2>
-    vector.store %binary, %result[1, %i] : vector<4xf8E5M2>, view<8x256xf8E5M2>
-    vector.store %decimal, %result[2, %i] : vector<4xf8E5M2>, view<8x256xf8E5M2>
-    vector.store %increment, %result[3, %i] : vector<4xf8E5M2>, view<8x256xf8E5M2>
+    vector.store %natural, %result[0, %i] : vector<4xf8E5M2>, view<16x256xf8E5M2>
+    vector.store %binary, %result[1, %i] : vector<4xf8E5M2>, view<16x256xf8E5M2>
+    vector.store %decimal, %result[2, %i] : vector<4xf8E5M2>, view<16x256xf8E5M2>
+    vector.store %increment, %result[3, %i] : vector<4xf8E5M2>, view<16x256xf8E5M2>
+    %ordinary_natural = vector.logf %values : vector<4xf8E5M2>
+    %ordinary_binary = vector.log2f %values : vector<4xf8E5M2>
+    %ordinary_decimal = vector.log10f %values : vector<4xf8E5M2>
+    %ordinary_increment = vector.log1pf %values : vector<4xf8E5M2>
+    vector.store %ordinary_natural, %result[8, %i] : vector<4xf8E5M2>, view<16x256xf8E5M2>
+    vector.store %ordinary_binary, %result[9, %i] : vector<4xf8E5M2>, view<16x256xf8E5M2>
+    vector.store %ordinary_decimal, %result[10, %i] : vector<4xf8E5M2>, view<16x256xf8E5M2>
+    vector.store %ordinary_increment, %result[11, %i] : vector<4xf8E5M2>, view<16x256xf8E5M2>
   }
   scf.for %i = [%begin to %end step %step] {
     %value = view.load %source[%i] : view<256xf8E5M2> -> f8E5M2
@@ -568,10 +529,18 @@ func.def @logarithm_f8e5m2_family(%input: buffer, %output: buffer) {
     %binary = scalar.log2f<afn> %value : f8E5M2
     %decimal = scalar.log10f<afn> %value : f8E5M2
     %increment = scalar.log1pf<afn> %value : f8E5M2
-    view.store %natural, %result[4, %i] : f8E5M2, view<8x256xf8E5M2>
-    view.store %binary, %result[5, %i] : f8E5M2, view<8x256xf8E5M2>
-    view.store %decimal, %result[6, %i] : f8E5M2, view<8x256xf8E5M2>
-    view.store %increment, %result[7, %i] : f8E5M2, view<8x256xf8E5M2>
+    view.store %natural, %result[4, %i] : f8E5M2, view<16x256xf8E5M2>
+    view.store %binary, %result[5, %i] : f8E5M2, view<16x256xf8E5M2>
+    view.store %decimal, %result[6, %i] : f8E5M2, view<16x256xf8E5M2>
+    view.store %increment, %result[7, %i] : f8E5M2, view<16x256xf8E5M2>
+    %ordinary_natural = scalar.logf %value : f8E5M2
+    %ordinary_binary = scalar.log2f %value : f8E5M2
+    %ordinary_decimal = scalar.log10f %value : f8E5M2
+    %ordinary_increment = scalar.log1pf %value : f8E5M2
+    view.store %ordinary_natural, %result[12, %i] : f8E5M2, view<16x256xf8E5M2>
+    view.store %ordinary_binary, %result[13, %i] : f8E5M2, view<16x256xf8E5M2>
+    view.store %ordinary_decimal, %result[14, %i] : f8E5M2, view<16x256xf8E5M2>
+    view.store %ordinary_increment, %result[15, %i] : f8E5M2, view<16x256xf8E5M2>
   }
   func.return
 }
@@ -579,9 +548,26 @@ func.def @logarithm_f8e5m2_family(%input: buffer, %output: buffer) {
 check.scenario @logarithm_f8e5m2_family_values {
   check.trial[1](%trial: index, %entropy: check.entropy) {
     %input = check.generate.iota offset(-128) step(1) : tensor<256xi8>
-    %output = check.generate.fill value(0.0) : tensor<8x256xf8E5M2>
-    check.compare<@logarithm_f8e5m2_family>(%input, %output) : (tensor<256xi8>, tensor<8x256xf8E5M2>) -> () {
-      check.expect.approximate actual(%output) expected(%output) atol(0.0) rtol(0.25) nan(same) : tensor<8x256xf8E5M2>, tensor<8x256xf8E5M2>
+    %output = check.generate.fill value(0.0) : tensor<16x256xf8E5M2>
+    // The iota places each signed zero next to its smallest subnormal.
+    %vector_negative = check.tensor.view %output offset(768) : tensor<16x256xf8E5M2> -> tensor<2xf8E5M2>
+    %vector_positive = check.tensor.view %output offset(896) : tensor<16x256xf8E5M2> -> tensor<2xf8E5M2>
+    %ordinary_vector_negative = check.tensor.view %output offset(1792) : tensor<16x256xf8E5M2> -> tensor<2xf8E5M2>
+    %ordinary_vector_positive = check.tensor.view %output offset(1920) : tensor<16x256xf8E5M2> -> tensor<2xf8E5M2>
+    %scalar_negative = check.tensor.view %output offset(2816) : tensor<16x256xf8E5M2> -> tensor<2xf8E5M2>
+    %scalar_positive = check.tensor.view %output offset(2944) : tensor<16x256xf8E5M2> -> tensor<2xf8E5M2>
+    %ordinary_scalar_negative = check.tensor.view %output offset(3840) : tensor<16x256xf8E5M2> -> tensor<2xf8E5M2>
+    %ordinary_scalar_positive = check.tensor.view %output offset(3968) : tensor<16x256xf8E5M2> -> tensor<2xf8E5M2>
+    check.compare<@logarithm_f8e5m2_family>(%input, %output) : (tensor<256xi8>, tensor<16x256xf8E5M2>) -> () {
+      check.expect.bitwise actual(%vector_negative) expected(%vector_negative) : tensor<2xf8E5M2>
+      check.expect.bitwise actual(%vector_positive) expected(%vector_positive) : tensor<2xf8E5M2>
+      check.expect.bitwise actual(%ordinary_vector_negative) expected(%ordinary_vector_negative) : tensor<2xf8E5M2>
+      check.expect.bitwise actual(%ordinary_vector_positive) expected(%ordinary_vector_positive) : tensor<2xf8E5M2>
+      check.expect.bitwise actual(%scalar_negative) expected(%scalar_negative) : tensor<2xf8E5M2>
+      check.expect.bitwise actual(%scalar_positive) expected(%scalar_positive) : tensor<2xf8E5M2>
+      check.expect.bitwise actual(%ordinary_scalar_negative) expected(%ordinary_scalar_negative) : tensor<2xf8E5M2>
+      check.expect.bitwise actual(%ordinary_scalar_positive) expected(%ordinary_scalar_positive) : tensor<2xf8E5M2>
+      check.expect.approximate actual(%output) expected(%output) atol(0.0) rtol(0.25) nan(same) : tensor<16x256xf8E5M2>, tensor<16x256xf8E5M2>
     }
   }
   check.return
