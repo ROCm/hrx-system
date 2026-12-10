@@ -373,6 +373,8 @@ static void iree_hal_streaming_deinitialize_device(
 
   iree_hal_streaming_queue_pool_release(device->queue_pool);
   device->queue_pool = NULL;
+  iree_hal_streaming_queue_pool_release(device->transfer_queue_pool);
+  device->transfer_queue_pool = NULL;
   device->primary_hrx_queue = NULL;
   device->primary_queue = NULL;
 

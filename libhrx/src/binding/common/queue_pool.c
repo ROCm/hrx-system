@@ -153,30 +153,36 @@ iree_status_t iree_hal_streaming_queue_pool_create(
   hrx_queue_family_info_t family_info;
   IREE_RETURN_IF_ERROR(HRX_CALL(
       hrx_device_query_queue_family(device, family_ordinal, &family_info)));
-  if (IREE_UNLIKELY(family_info.provisioned_queue_count == 0 ||
-                    family_info.maximum_queue_count == 0)) {
+  if (IREE_UNLIKELY(family_info.maximum_queue_count == 0)) {
     return iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
-                            "queue family has no provisioned placement");
+                            "queue family admits no queues");
   }
 
-  hrx_queue_t primary_queue =
-      hrx_device_get_queue(device, family_ordinal, /*queue_ordinal=*/0);
-  if (IREE_UNLIKELY(!primary_queue)) {
-    return iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
-                            "queue family has no primary queue");
-  }
-  hrx_queue_params_t primary_params;
-  IREE_RETURN_IF_ERROR(
-      HRX_CALL(hrx_queue_query_params(primary_queue, &primary_params)));
-
+  // A family without provisioned queues (the AMD GPU driver's transfer-only
+  // families) has no primary queue: every slot is acquired on demand, the
+  // first acquisition fixes the placement DEFAULT canonicalizes to, and no
+  // correctness lane is reserved for its stream-value operations.
+  hrx_queue_placement_t default_placement = HRX_QUEUE_PLACEMENT_DEFAULT;
   uint32_t slot_count = family_info.maximum_queue_count;
-  if (iree_hal_streaming_queue_supports_value_waits(primary_queue)) {
-    --slot_count;
-  }
-  if (IREE_UNLIKELY(slot_count < family_info.provisioned_queue_count)) {
-    return iree_make_status(
-        IREE_STATUS_FAILED_PRECONDITION,
-        "provisioned queues leave no independent-wait headroom");
+  if (family_info.provisioned_queue_count > 0) {
+    hrx_queue_t primary_queue =
+        hrx_device_get_queue(device, family_ordinal, /*queue_ordinal=*/0);
+    if (IREE_UNLIKELY(!primary_queue)) {
+      return iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
+                              "queue family has no primary queue");
+    }
+    hrx_queue_params_t primary_params;
+    IREE_RETURN_IF_ERROR(
+        HRX_CALL(hrx_queue_query_params(primary_queue, &primary_params)));
+    default_placement = primary_params.placement;
+    if (iree_hal_streaming_queue_supports_value_waits(primary_queue)) {
+      --slot_count;
+    }
+    if (IREE_UNLIKELY(slot_count < family_info.provisioned_queue_count)) {
+      return iree_make_status(
+          IREE_STATUS_FAILED_PRECONDITION,
+          "provisioned queues leave no independent-wait headroom");
+    }
   }
 
   iree_host_size_t allocation_size = 0;
@@ -198,7 +204,7 @@ iree_status_t iree_hal_streaming_queue_pool_create(
   pool->slot_count = slot_count;
   pool->provisioned_count = family_info.provisioned_queue_count;
   pool->next_slot_ordinal = 0;
-  pool->default_placement = primary_params.placement;
+  pool->default_placement = default_placement;
   pool->execution_resource_count = family_info.execution_resource_count;
   pool->supports_cooperative_dispatch =
       (family_info.features & HRX_QUEUE_FEATURE_COOPERATIVE_DISPATCH) != 0;
@@ -275,12 +281,14 @@ iree_status_t iree_hal_streaming_queue_pool_acquire(
   IREE_ASSERT_ARGUMENT(pool);
   IREE_ASSERT_ARGUMENT(out_lease);
   IREE_ASSERT(!out_lease->pool && out_lease->slot_ordinal == UINT32_MAX);
+
+  // Canonicalized under the lock: a pool without provisioned queues learns its
+  // default placement from its first acquisition.
+  iree_slim_mutex_lock(&pool->mutex);
   const hrx_queue_params_t params =
       iree_hal_streaming_queue_pool_canonicalize_params(pool, requested_params);
   const bool requests_cooperative =
       (params.features & HRX_QUEUE_FEATURE_COOPERATIVE_DISPATCH) != 0;
-
-  iree_slim_mutex_lock(&pool->mutex);
   uint32_t selected_ordinal = UINT32_MAX;
   uint32_t selected_load = UINT32_MAX;
   uint32_t selected_distance = UINT32_MAX;
@@ -412,6 +420,16 @@ iree_status_t iree_hal_streaming_queue_pool_acquire(
     status = HRX_CALL(hrx_queue_acquire_with_flags(
         pool->device, pool->family_ordinal, &params,
         HRX_QUEUE_ACQUIRE_FLAG_WAIT_FOR_RETIRING_CAPACITY, &queue));
+    if (iree_status_is_ok(status) &&
+        params.placement == HRX_QUEUE_PLACEMENT_DEFAULT) {
+      hrx_queue_params_t achieved_params;
+      status = HRX_CALL(hrx_queue_query_params(queue, &achieved_params));
+      if (iree_status_is_ok(status)) {
+        pool->default_placement = achieved_params.placement;
+      } else {
+        hrx_queue_release(queue);
+      }
+    }
     if (iree_status_is_ok(status)) {
       slot->queue = queue;
       iree_atomic_store(&slot->isolation,

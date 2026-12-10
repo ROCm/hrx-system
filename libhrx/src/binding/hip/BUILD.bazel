@@ -877,3 +877,18 @@ endif()
 """,
     inline = False,
 )
+
+hrx_cc_test(
+    name = "hip_transfer_stream_api_test",
+    srcs = ["hip_transfer_stream_api_test.cc"],
+    data = [":amdhip64"],
+    env = {
+        "HRX_TEST_LIBAMDHIP64": "$(location :amdhip64)",
+    },
+    target_compatible_with = _HIP_GPU_COMPATIBILITY,
+    deps = [
+        ":hip_dso_test_util",
+        "//runtime/src/iree/testing:gtest",
+        "//runtime/src/iree/testing:gtest_main",
+    ],
+)

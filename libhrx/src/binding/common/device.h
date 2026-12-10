@@ -61,6 +61,10 @@ typedef struct iree_hal_streaming_device_t {
   hrx_queue_t primary_hrx_queue;
   // Device-owned bounded placement shared by every compatibility context.
   iree_hal_streaming_queue_pool_t* queue_pool;
+  // Placement pool of the first transfer-only queue family (native SDMA queues
+  // on AMD GPUs) for explicit transfer streams, or NULL when the device has no
+  // such family. Its queues are acquired on demand.
+  iree_hal_streaming_queue_pool_t* transfer_queue_pool;
 
   // Borrowed callout owner shared by every device in this frontend registry.
   iree_hal_streaming_host_callback_queue_t* host_callbacks;
@@ -216,7 +220,8 @@ iree_status_t iree_hal_streaming_device_acquire_primary_queue(
     iree_hal_streaming_device_t* device, iree_hal_queue_t** out_queue);
 
 // Selects the exact primary HAL/HRX queue pair and creates its device-wide
-// logical-stream placement pool. Called once while constructing |device|.
+// logical-stream placement pool, and the pool of the first transfer-only queue
+// family if any. Called once while constructing |device|.
 iree_status_t iree_hal_streaming_device_initialize_queue_pool(
     iree_hal_streaming_device_t* device, iree_allocator_t host_allocator);
 

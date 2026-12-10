@@ -84,6 +84,7 @@ iree_status_t iree_hal_streaming_device_initialize_queue_pool(
   IREE_ASSERT(!device->primary_queue);
   IREE_ASSERT(!device->primary_hrx_queue);
   IREE_ASSERT(!device->queue_pool);
+  IREE_ASSERT(!device->transfer_queue_pool);
 
   iree_hal_queue_t* primary_queue = NULL;
   IREE_RETURN_IF_ERROR(
@@ -101,9 +102,33 @@ iree_status_t iree_hal_streaming_device_initialize_queue_pool(
   iree_hal_streaming_queue_pool_t* queue_pool = NULL;
   IREE_RETURN_IF_ERROR(iree_hal_streaming_queue_pool_create(
       device->hrx_device, family_ordinal, host_allocator, &queue_pool));
+
+  // Explicit transfer streams use the first family that transfers without
+  // dispatching. Creating its pool acquires no native queue.
+  iree_hal_streaming_queue_pool_t* transfer_queue_pool = NULL;
+  iree_status_t status = iree_ok_status();
+  const size_t family_count = hrx_device_queue_family_count(device->hrx_device);
+  for (uint32_t i = 0;
+       i < family_count && iree_status_is_ok(status) && !transfer_queue_pool;
+       ++i) {
+    hrx_queue_family_info_t info;
+    status =
+        HRX_CALL(hrx_device_query_queue_family(device->hrx_device, i, &info));
+    if (iree_status_is_ok(status) && (info.roles & HRX_QUEUE_ROLE_TRANSFER) &&
+        !(info.roles & HRX_QUEUE_ROLE_DISPATCH) &&
+        info.maximum_queue_count > 0) {
+      status = iree_hal_streaming_queue_pool_create(
+          device->hrx_device, i, host_allocator, &transfer_queue_pool);
+    }
+  }
+  if (!iree_status_is_ok(status)) {
+    iree_hal_streaming_queue_pool_release(queue_pool);
+    return status;
+  }
   device->primary_queue = primary_queue;
   device->primary_hrx_queue = primary_hrx_queue;
   device->queue_pool = queue_pool;
+  device->transfer_queue_pool = transfer_queue_pool;
   return iree_ok_status();
 }
 

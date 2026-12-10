@@ -154,12 +154,14 @@ void iree_hal_streaming_stream_set_capture_status(
   }
 }
 
-iree_status_t iree_hal_streaming_stream_create(
+static iree_status_t iree_hal_streaming_stream_create_in_pool(
     iree_hal_streaming_context_t* context,
+    iree_hal_streaming_queue_pool_t* queue_pool, bool is_transfer_only,
     const hrx_queue_params_t* queue_params,
     iree_hal_streaming_stream_flags_t flags, int priority,
     iree_allocator_t host_allocator, iree_hal_streaming_stream_t** out_stream) {
   IREE_ASSERT_ARGUMENT(context);
+  IREE_ASSERT_ARGUMENT(queue_pool);
   IREE_ASSERT_ARGUMENT(out_stream);
   *out_stream = NULL;
   IREE_TRACE_ZONE_BEGIN(z0);
@@ -174,6 +176,7 @@ iree_status_t iree_hal_streaming_stream_create(
       IREE_HAL_STREAMING_STREAM_REGISTRATION_STATE_UNREGISTERED;
   stream->flags = flags;
   stream->priority = priority;
+  stream->is_transfer_only = is_transfer_only;
   stream->stream_id = 0;
   stream->is_public_handle_attached = false;
   stream->execution_context = NULL;
@@ -200,12 +203,11 @@ iree_status_t iree_hal_streaming_stream_create(
   iree_slim_mutex_initialize(&stream->mutex);
 
   hrx_queue_t default_queue =
-      context->default_stream
+      context->default_stream && !is_transfer_only
           ? hrx_stream_get_queue(context->default_stream->hrx_stream)
           : NULL;
   iree_status_t status = iree_hal_streaming_queue_pool_acquire(
-      context->device_entry->queue_pool, queue_params, default_queue,
-      &stream->queue_lease);
+      queue_pool, queue_params, default_queue, &stream->queue_lease);
   hrx_queue_t hrx_queue =
       iree_hal_streaming_queue_lease_queue(&stream->queue_lease);
   if (iree_status_is_ok(status)) {
@@ -226,6 +228,34 @@ iree_status_t iree_hal_streaming_stream_create(
   }
   IREE_TRACE_ZONE_END(z0);
   return status;
+}
+
+iree_status_t iree_hal_streaming_stream_create(
+    iree_hal_streaming_context_t* context,
+    const hrx_queue_params_t* queue_params,
+    iree_hal_streaming_stream_flags_t flags, int priority,
+    iree_allocator_t host_allocator, iree_hal_streaming_stream_t** out_stream) {
+  IREE_ASSERT_ARGUMENT(context);
+  return iree_hal_streaming_stream_create_in_pool(
+      context, context->device_entry->queue_pool, /*is_transfer_only=*/false,
+      queue_params, flags, priority, host_allocator, out_stream);
+}
+
+iree_status_t iree_hal_streaming_stream_create_transfer(
+    iree_hal_streaming_context_t* context,
+    iree_hal_streaming_stream_flags_t flags, iree_allocator_t host_allocator,
+    iree_hal_streaming_stream_t** out_stream) {
+  IREE_ASSERT_ARGUMENT(context);
+  IREE_ASSERT_ARGUMENT(out_stream);
+  *out_stream = NULL;
+  if (!context->device_entry->transfer_queue_pool) {
+    return iree_make_status(IREE_STATUS_UNAVAILABLE,
+                            "device has no transfer-only queue family");
+  }
+  return iree_hal_streaming_stream_create_in_pool(
+      context, context->device_entry->transfer_queue_pool,
+      /*is_transfer_only=*/true, /*queue_params=*/NULL, flags,
+      /*priority=*/0, host_allocator, out_stream);
 }
 
 iree_status_t iree_hal_streaming_stream_select_cooperative_queue_locked(
@@ -1147,6 +1177,12 @@ iree_status_t iree_hal_streaming_launch_kernel(
   const bool cooperative_dispatch = iree_any_bit_set(
       params->flags, IREE_HAL_STREAMING_DISPATCH_FLAG_COOPERATIVE);
 
+  if (IREE_UNLIKELY(stream->is_transfer_only)) {
+    IREE_TRACE_ZONE_END(z0);
+    return iree_make_status(IREE_STATUS_UNIMPLEMENTED,
+                            "kernel launch on a transfer-only stream");
+  }
+
   // Verify the symbol is a function.
   if (symbol->type != IREE_HAL_STREAMING_SYMBOL_TYPE_FUNCTION) {
     IREE_TRACE_ZONE_END(z0);
@@ -1408,6 +1444,10 @@ iree_status_t iree_hal_streaming_launch_kernel_batch(
     if (!launch->symbol || !launch->stream) {
       return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                               "kernel launch batch contains a null handle");
+    }
+    if (launch->stream->is_transfer_only) {
+      return iree_make_status(IREE_STATUS_UNIMPLEMENTED,
+                              "kernel launch on a transfer-only stream");
     }
     if (launch->symbol->type != IREE_HAL_STREAMING_SYMBOL_TYPE_FUNCTION) {
       return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,

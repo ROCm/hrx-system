@@ -119,6 +119,31 @@ iree_status_t iree_hip_stream_create(
   return status;
 }
 
+iree_status_t iree_hip_stream_create_transfer(
+    iree_hal_streaming_context_t* context, unsigned int flags,
+    hipStream_t* out_handle) {
+  IREE_ASSERT_ARGUMENT(context);
+  IREE_ASSERT_ARGUMENT(out_handle);
+
+  iree_hal_streaming_stream_flags_t stream_flags =
+      IREE_HAL_STREAMING_STREAM_FLAG_NONE;
+  if (flags & hipStreamNonBlocking) {
+    stream_flags |= IREE_HAL_STREAMING_STREAM_FLAG_NON_BLOCKING;
+  }
+
+  iree_hal_streaming_stream_t* stream = NULL;
+  iree_status_t status = iree_hal_streaming_stream_create_transfer(
+      context, stream_flags, context->host_allocator, &stream);
+  if (iree_status_is_ok(status)) {
+    status = iree_hip_stream_publish(stream, out_handle);
+  }
+  if (!iree_status_is_ok(status) && stream) {
+    iree_hal_streaming_context_unregister_stream(context, stream);
+    iree_hal_streaming_stream_release(stream);
+  }
+  return status;
+}
+
 iree_status_t iree_hip_stream_publish(iree_hal_streaming_stream_t* stream,
                                       hipStream_t* out_handle) {
   IREE_ASSERT_ARGUMENT(stream);

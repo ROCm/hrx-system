@@ -87,6 +87,10 @@ typedef struct iree_hal_streaming_stream_t {
   iree_hal_streaming_stream_flags_t flags;
   // HIP stream scheduling priority hint.
   int priority;
+  // True for a stream on a transfer-only queue family
+  // (iree_hal_streaming_stream_create_transfer): copies, fills, host calls and
+  // event operations only; kernel and graph launches on it are refused.
+  bool is_transfer_only;
   // Stable process-wide stream identifier used by timeline dependencies.
   unsigned long long stream_id;
 
@@ -153,6 +157,15 @@ iree_status_t iree_hal_streaming_stream_create(
     const hrx_queue_params_t* queue_params,
     iree_hal_streaming_stream_flags_t flags, int priority,
     iree_allocator_t host_allocator, iree_hal_streaming_stream_t** out_stream);
+
+// Creates a stream on a queue of the device's first transfer-only queue family
+// (native SDMA queues on AMD GPUs), acquired on demand from its own placement
+// pool. Fails with UNAVAILABLE when the device has no such family.
+// Synchronization: none (creates new stream).
+iree_status_t iree_hal_streaming_stream_create_transfer(
+    iree_hal_streaming_context_t* context,
+    iree_hal_streaming_stream_flags_t flags, iree_allocator_t host_allocator,
+    iree_hal_streaming_stream_t** out_stream);
 
 // Synchronization: none (reference counting).
 void iree_hal_streaming_stream_retain(iree_hal_streaming_stream_t* stream);

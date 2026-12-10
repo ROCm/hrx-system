@@ -1056,6 +1056,11 @@ iree_status_t iree_hal_streaming_graph_exec_launch(
   IREE_ASSERT_ARGUMENT(out_result);
   IREE_TRACE_ZONE_BEGIN(z0);
   *out_result = IREE_HAL_STREAMING_GRAPH_EXEC_LAUNCH_ERROR;
+  if (IREE_UNLIKELY(stream->is_transfer_only)) {
+    IREE_TRACE_ZONE_END(z0);
+    return iree_make_status(IREE_STATUS_UNIMPLEMENTED,
+                            "graph launch on a transfer-only stream");
+  }
 
   // Frontend policy externally serializes one logical stream. The executable
   // lock nests beneath it and owns replay generation/publication only.

@@ -11880,6 +11880,45 @@ HIPAPI hipError_t hipStreamCreateWithPriority(hipStream_t* stream,
   HIP_RETURN_ERROR(result);
 }
 
+// Creates a stream on a queue of the device's first transfer-only queue family
+// (the AMD GPU driver's native SDMA transfer queues). Copies, fills, host
+// functions and event records/waits run on the copy engine instead of a compute
+// queue, so they neither occupy compute units nor wait behind dispatches.
+// Kernel launches on the stream are rejected.
+//
+// Parameters:
+//  - stream: [OUT] Created stream.
+//  - flags: hipStreamDefault or hipStreamNonBlocking.
+//
+// Returns:
+//  - hipSuccess: Stream created.
+//  - hipErrorInvalidValue: |stream| is NULL or |flags| is invalid.
+//  - hipErrorNotSupported: The device has no transfer-only queue family.
+HIPAPI hipError_t hipHRXStreamCreateTransfer(hipStream_t* stream,
+                                             unsigned int flags) {
+  HIP_API_BEGIN();
+  IREE_TRACE_ZONE_BEGIN(z0);
+  if (!stream || !iree_hip_stream_create_flags_are_valid(flags)) {
+    IREE_TRACE_ZONE_END(z0);
+    HIP_RETURN_ERROR(hipErrorInvalidValue);
+  }
+  iree_hal_streaming_context_t* context = NULL;
+  hipError_t init_result = iree_hip_ensure_context(&context);
+  if (init_result != hipSuccess) {
+    IREE_TRACE_ZONE_END(z0);
+    HIP_RETURN_ERROR(init_result);
+  }
+  if (!context->device_entry->transfer_queue_pool) {
+    IREE_TRACE_ZONE_END(z0);
+    HIP_RETURN_ERROR(hipErrorNotSupported);
+  }
+  iree_status_t status =
+      iree_hip_stream_create_transfer(context, flags, stream);
+  hipError_t result = iree_status_to_hip_result(status);
+  IREE_TRACE_ZONE_END(z0);
+  HIP_RETURN_ERROR(result);
+}
+
 // Destroys a stream previously created with hipStreamCreate.
 //
 // Parameters:
