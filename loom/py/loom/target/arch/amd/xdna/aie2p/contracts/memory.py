@@ -22,6 +22,7 @@ from loom.target.arch.amd.xdna.aie.memory import (
     indexed_transfer,
     matrix_fragment_guards,
     static_displacement,
+    static_index,
     transfer_bytes,
 )
 from loom.target.arch.amd.xdna.aie2p.core_descriptors import AIE2P_CORE_DESCRIPTOR_SET
@@ -468,21 +469,14 @@ def _register_address_emits(
     emits: list[EmitDescriptorOp] = []
     byte_offset = ValueRef.temporary(f"byte_offset{temporary_suffix}")
     address_index = ValueRef.temporary(f"address_index{temporary_suffix}")
-    static_byte_offset = static_displacement(additional_static_byte_offset)
     if address_form is _MemoryAddressForm.MATERIALIZED_STATIC:
-        emits.append(
-            EmitDescriptorOp(
-                descriptor=_descriptor(
-                    "amd.xdna.aie2p.materialize.static-address-index.i20"
-                ),
-                results={"dst": address_index},
-                result_types={"dst": DescriptorResultType()},
-                immediates={"i": static_byte_offset},
-                source_memory=source_memory,
-                form=DescriptorEmitForm.OP,
-            )
+        return static_index(
+            _descriptor("amd.xdna.aie2p.materialize.static-address-index.i20"),
+            source_memory,
+            additional_static_byte_offset,
+            address_index,
         )
-        return tuple(emits), address_index
+    static_byte_offset = static_displacement(additional_static_byte_offset)
     if (
         address_form is _MemoryAddressForm.DYNAMIC_ZERO_STATIC
         and additional_static_byte_offset == 0

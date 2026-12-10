@@ -6,6 +6,7 @@
 
 #include "loom/target/arch/amd/xdna/aie4/lower.h"
 
+#include "loom/ops/low/ops.h"
 #include "loom/ops/vector/ops.h"
 #include "loom/target/arch/amd/xdna/aie/matrix.h"
 #include "loom/target/arch/amd/xdna/aie4/core_contract.h"
@@ -13,6 +14,72 @@
 #include "loom/target/arch/amd/xdna/aie4/core_descriptors.h"
 #include "loom/target/arch/amd/xdna/aie4/core_index.inl"
 #include "loom/target/arch/amd/xdna/error_catalog.h"
+
+static iree_status_t loom_aie4_emit_register_op(
+    loom_low_lower_context_t* context, loom_location_id_t location,
+    uint32_t ordinal, const loom_value_id_t* operands,
+    iree_host_size_t operand_count, loom_type_t result_type,
+    loom_value_id_t* out_value) {
+  const loom_low_descriptor_set_t* set =
+      loom_low_lower_context_descriptor_set(context);
+  const loom_low_lower_resolved_descriptor_t instruction = {
+      .descriptor = &set->descriptors[ordinal]};
+  loom_op_t* op;
+  IREE_RETURN_IF_ERROR(loom_low_lower_emit_resolved_descriptor_op(
+      context, &instruction, operands, operand_count,
+      loom_named_attr_slice_empty(), &result_type, 1, NULL, 0, location, &op));
+  *out_value = loom_low_op_results(op).values[0];
+  return iree_ok_status();
+}
+
+// Controlled VADD takes one accumulator half and one vector. Its signed
+// word mode uses crVecSat=1 to include INT32_MIN in the saturation range.
+// The three-register VADD always wraps.
+static iree_status_t loom_aie4_emit_saturating_add(
+    loom_low_lower_context_t* context, loom_location_id_t location,
+    loom_value_id_t product, loom_value_id_t init, loom_type_t result_type,
+    loom_value_id_t* out_result) {
+  loom_value_id_t mode, control;
+  IREE_RETURN_IF_ERROR(loom_aie_emit_matrix_control(
+      context, location, AIE4_CORE_DESCRIPTOR_REF_CORE_MOV_VECSAT,
+      AIE4_CORE_REG_CLASS_ID_AIE4_VECSAT, 1, &mode));
+  // Signed X and VMAC 16x16 B-mode select 32 signed word additions.
+  const uint16_t add_control = (1u << 9) | (1u << 3);
+  IREE_RETURN_IF_ERROR(loom_aie_emit_matrix_control(
+      context, location, AIE4_CORE_DESCRIPTOR_REF_CORE_MOV_RV8,
+      AIE4_CORE_REG_CLASS_ID_AIE4_RV8, add_control, &control));
+  loom_type_t vector_type, half_type;
+  IREE_RETURN_IF_ERROR(loom_low_lower_make_register_type(
+      context, AIE4_CORE_REG_CLASS_ID_AIE4_X, 2, &vector_type));
+  IREE_RETURN_IF_ERROR(loom_low_lower_make_register_type(
+      context, AIE4_CORE_REG_CLASS_ID_AIE4_CM, 1, &half_type));
+  static const uint32_t kMoves[2] = {
+      AIE4_CORE_DESCRIPTOR_REF_CORE_VMOV_DM_LOW,
+      AIE4_CORE_DESCRIPTOR_REF_CORE_VMOV_DM_HIGH};
+  static const uint32_t kAdds[2] = {AIE4_CORE_DESCRIPTOR_REF_CORE_VADD_DM_LOW,
+                                    AIE4_CORE_DESCRIPTOR_REF_CORE_VADD_DM_HIGH};
+  // Products can issue well ahead of a dependent sum. Keep them in the
+  // larger accumulator bank and use the vector pair for the live addend.
+  loom_value_id_t halves[2];
+  for (uint32_t i = 0; i < IREE_ARRAYSIZE(halves); ++i) {
+    loom_value_id_t addend, sum;
+    IREE_RETURN_IF_ERROR(loom_aie4_emit_register_op(
+        context, location, kMoves[i], &init, 1, vector_type, &addend));
+    const loom_value_id_t args[] = {product, addend, control, mode};
+    IREE_RETURN_IF_ERROR(loom_aie4_emit_register_op(context, location, kAdds[i],
+                                                    args, IREE_ARRAYSIZE(args),
+                                                    vector_type, &sum));
+    IREE_RETURN_IF_ERROR(loom_aie4_emit_register_op(
+        context, location, AIE4_CORE_DESCRIPTOR_REF_CORE_VMOV_Y, &sum, 1,
+        half_type, &halves[i]));
+  }
+  loom_op_t* concat;
+  IREE_RETURN_IF_ERROR(loom_low_concat_build(
+      loom_low_lower_context_builder(context), halves, IREE_ARRAYSIZE(halves),
+      result_type, location, &concat));
+  *out_result = loom_low_concat_result(concat);
+  return iree_ok_status();
+}
 
 static const loom_aie_matrix_assignment_t kAssignments[] = {
     {AIE4_CORE_DESCRIPTOR_REF_CORE_BROADCAST_ZA,
@@ -30,6 +97,7 @@ static const loom_aie_matrix_rules_t kMatrix = {
     .accumulator_class = AIE4_CORE_REG_CLASS_ID_AIE4_CM,
     .accumulator_units = 2,
     .assignments = kAssignments,
+    .emit_saturating_add = loom_aie4_emit_saturating_add,
     .operations =
         {
             [LOOM_AIE_MATRIX_NUMERIC_S8S8] = LOOM_AIE4_BYTE_PRODUCT,

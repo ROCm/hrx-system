@@ -6,9 +6,9 @@
 
 """AIE4 core instructions shared by Low selection and physical issue.
 
-A matrix accumulator is an ordered pair of independently transferable
-registers. Each allocated operand supplies both the native field bits and
-the issue port. Implicit matrix state is an ordinary Low def/use.
+Each allocated operand supplies both the native field bits and the issue
+port. Matrix accumulators and wide vectors are pairs of storage registers.
+Implicit matrix and arithmetic state are ordinary Low defs and uses.
 """
 
 from dataclasses import dataclass
@@ -53,24 +53,38 @@ def _candidates(name: str) -> tuple[str, ...]:
     )
 
 
-# Put both halves of each accumulator next to one another in allocation
-# order. A legal DM starts at any even CM ordinal, without searching views.
-_ACCUMULATORS = {
-    name: aggregate_register_units(_REGISTERS, _CLASSES["eDM"], _CLASSES["eCM"], name)
-    for name in _candidates("eDM")
+# A native pair starts at any even ordinal in its storage class.
+def _pairs(whole: str, half: str) -> dict[str, tuple[str, ...]]:
+    source, target = _CLASSES[whole], _CLASSES[half]
+    views = {
+        name: aggregate_register_units(_REGISTERS, source, target, name)
+        for name in _candidates(whole)
+    }
+    halves = [name for parts in views.values() for name in parts]
+    if storage_unit_count(source, target) != 2 or sorted(halves) != sorted(
+        target.candidates
+    ):
+        raise ValueError(f"{whole} pairs must partition the {half} register file")
+    return views
+
+
+_PAIRS = {"dm": ("cm", _pairs("eDM", "eCM")), "y": ("x", _pairs("eY", "mXv"))}
+_HALVES = {
+    bank: tuple(name for parts in views.values() for name in parts)
+    for bank, views in _PAIRS.values()
 }
-_HALVES = tuple(name for parts in _ACCUMULATORS.values() for name in parts)
-_PAIR_UNITS = storage_unit_count(_CLASSES["eDM"], _CLASSES["eCM"])
-if _PAIR_UNITS != 2 or set(_HALVES) != set(_CLASSES["eCM"].candidates):
-    raise ValueError("AIE4 DM registers must partition the CM register file")
+
+AIE4_ADDRESS_INDEX_BITS = _CLASSES["eDJ"].layout.register_size_bits
 
 _BANKS = {
     "p": (32, _candidates("eP")),
     "rv8": (32, _candidates("mRv8")),
-    "x": (512, _candidates("mXv")),
-    "cm": (1024, _HALVES),
+    "x": (512, _HALVES["x"]),
+    "cm": (1024, _HALVES["cm"]),
     "za": (32768, ("za",)),
     "zb": (32768, ("zb",)),
+    "vecsat": (32, ("crVecSat",)),
+    "dj": (AIE4_ADDRESS_INDEX_BITS, _candidates("eDJ")),
 }
 
 
@@ -78,12 +92,14 @@ _BANKS = {
 class Register:
     field: str
     bank: str
-    # A native CM source may select one half of a two-unit Low operand.
+    # A native source may read one half of a two-unit Low operand.
     part: int | None = None
 
     @property
     def candidates(self) -> tuple[str, ...]:
-        return tuple(_ACCUMULATORS) if self.bank == "dm" else _BANKS[self.bank][1]
+        if self.bank in _PAIRS:
+            return tuple(_PAIRS[self.bank][1])
+        return _BANKS[self.bank][1]
 
 
 @dataclass(frozen=True)
@@ -97,24 +113,52 @@ class Operation:
     mirrors: tuple[tuple[str, str], ...] = ()
 
 
+def _transfers(*, register_offset: bool) -> tuple[Operation, ...]:
+    suffix = ".dj" if register_offset else ""
+    form = "idx" if register_offset else "idx_imm"
+    address = (Register("ptr", "p"),)
+    if register_offset:
+        address += (Register("dj", "dj"),)
+    return (
+        Operation(
+            f"load.x{suffix}",
+            f"VLDB_dmx_ldb_x_{form}",
+            (Register("dst", "x"),),
+            address,
+        ),
+        Operation(
+            f"load.cm{suffix}",
+            f"VLDA_dmy_lda_cm_ld_{form}_mCM_imm",
+            (Register("dst", "cm"),),
+            address,
+        ),
+        Operation(
+            f"store.x{suffix}",
+            f"VST_dmx_sts_x_st_{form}",
+            (),
+            (Register("src", "x"), *address),
+        ),
+        *(
+            Operation(
+                f"store.dm.{half}{suffix}",
+                f"VST_dmy_sts_cm_st_{form}_mCM_imm",
+                (),
+                (Register("src", "cm", part), *address),
+            )
+            for part, half in enumerate(("low", "high"))
+        ),
+    )
+
+
 _MMAC = "MMAC_i_mmac_i_X_Z_mDM_imm"
 _PRODUCT = (Register("acc_dst", "dm"),)
 _FACTORS = (Register("src1", "x"), Register("c", "rv8"), Register("zb", "zb"))
 _OPERATIONS = (
     Operation("mov.p", "MOVXM_lng_cg", (Register("dst", "p"),)),
     Operation("mov.rv8", "MOVA", (Register("dst", "rv8"),)),
-    Operation(
-        "load.x",
-        "VLDB_dmx_ldb_x_idx_imm",
-        (Register("dst", "x"),),
-        (Register("ptr", "p"),),
-    ),
-    Operation(
-        "load.cm",
-        "VLDA_dmy_lda_cm_ld_idx_imm_mCM_imm",
-        (Register("dst", "cm"),),
-        (Register("ptr", "p"),),
-    ),
+    Operation("mov.dj", "MOVXM_lng_cg", (Register("dst", "dj"),)),
+    *_transfers(register_offset=False),
+    *_transfers(register_offset=True),
     Operation(
         "broadcast.za",
         "VMOV_8x8_mv_exp_x2iz",
@@ -129,20 +173,35 @@ _OPERATIONS = (
     ),
     Operation("mmul.i", _MMAC, _PRODUCT, _FACTORS, (("acc_src", "acc_dst"),)),
     Operation("mmac.i", _MMAC, _PRODUCT, (Register("acc_src", "dm"), *_FACTORS)),
-    Operation(
-        "store.x",
-        "VST_dmx_sts_x_st_idx_imm",
-        (),
-        (Register("src", "x"), Register("ptr", "p")),
+    Operation("mov.vecsat", "MOVX_mvx_cr_imm", (Register("dst", "vecsat"),)),
+    *(
+        Operation(
+            f"vmov.dm.{half}",
+            "VMOV_alu_mv_mv_mv_1024_mv_1024_y_cm_imm_mCM_imm",
+            (Register("dst", "y"),),
+            (Register("src", "cm", part),),
+        )
+        for part, half in enumerate(("low", "high"))
     ),
     *(
         Operation(
-            f"store.dm.{half}",
-            "VST_dmy_sts_cm_st_idx_imm_mCM_imm",
-            (),
-            (Register("src", "cm", part), Register("ptr", "p")),
+            f"vadd.dm.{half}",
+            "VADD_vadd_int_C_Y_mCM_imm",
+            (Register("dst", "y"),),
+            (
+                Register("src0", "cm", part),
+                Register("src1", "y"),
+                Register("c", "rv8"),
+                Register("crVecSat", "vecsat"),
+            ),
         )
         for part, half in enumerate(("low", "high"))
+    ),
+    Operation(
+        "vmov.y",
+        "VMOV_alu_mv_mv_mv_1024_mv_1024_cm_fy_imm_mCM_imm",
+        (Register("dst", "cm"),),
+        (Register("src", "y"),),
     ),
 )
 
@@ -258,18 +317,16 @@ def _descriptors():
             bypass = schedule.bypass_class(timing, index) or "none"
             event = f"{'w' if result else 'r'}{stage}_{bypass.lower()}"
             events[event] = RegisterEvent("write" if result else "read", timing, index)
-            state = reg.bank in ("za", "zb")
+            state = reg.bank in ("za", "zb", "vecsat")
             kind = d.OperandFlag.STATE_WRITE if result else d.OperandFlag.STATE_READ
-            accumulator = reg.bank == "dm"
-            bank = "cm" if accumulator else reg.bank
+            pair = reg.bank in _PAIRS
+            bank = _PAIRS[reg.bank][0] if pair else reg.bank
             operands.append(
                 d.Operand(
                     reg.field,
                     d.OperandRole.RESULT if result else d.OperandRole.OPERAND,
                     (d.RegClassAlt(f"aie4.{bank}"),),
-                    unit_count=_PAIR_UNITS
-                    if accumulator or reg.part is not None
-                    else 1,
+                    unit_count=2 if pair or reg.part is not None else 1,
                     flags=(kind,) if state else (),
                     ready_stage=stage if result else 0,
                     read_stage=0 if result else stage,
@@ -302,7 +359,7 @@ def _descriptors():
             Instruction(
                 op.form,
                 tuple(
-                    (r.candidates[r.part or 0], int(r.bank == "dm"))
+                    (r.candidates[r.part or 0], int(r.bank in _PAIRS))
                     for r in op.results + op.sources
                 ),
                 fields,
@@ -346,8 +403,7 @@ def _descriptors():
             )
         )
     names = [n for _, candidates in _BANKS.values() for n in candidates]
-    # Allocate the disjoint storage registers. Matrix operands name a view
-    # over two of these registers in architectural low/high order.
+    # Every native pair aliases its two disjoint storage registers.
     units = [u for n in names for u in _REGISTERS[n].atomic_units]
     if len(set(units)) != len(units):
         raise ValueError("overlapping AIE4 classes need shared allocation units")
@@ -374,7 +430,8 @@ def _descriptors():
             *(d.PhysicalRegister(n, (i,)) for n, i in ids.items()),
             *(
                 d.PhysicalRegister(name, tuple(ids[p] for p in parts))
-                for name, parts in _ACCUMULATORS.items()
+                for _, views in _PAIRS.values()
+                for name, parts in views.items()
             ),
         ),
         reg_classes=tuple(
@@ -385,7 +442,7 @@ def _descriptors():
                 flags=(
                     d.RegClassFlag.PHYSICAL,
                     d.RegClassFlag.UNSPILLABLE,
-                    *((d.RegClassFlag.EVEN_ALIGNED_TUPLES,) if bank == "cm" else ()),
+                    *((d.RegClassFlag.EVEN_ALIGNED_TUPLES,) if bank in _HALVES else ()),
                 ),
                 target_bank_id=i + 1,
                 allocatable_count=len(candidates),

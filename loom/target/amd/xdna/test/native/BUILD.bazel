@@ -57,7 +57,6 @@ _VM_REFERENCE_COMPATIBLE_WITH = loom_config_compatible_with([
         "hardware_loop",
         "helper_results",
         "integer_state",
-        "matrix_saturation",
         "packed_matrix_groups",
         "radian_trigonometry",
         "source_owned_accumulation",
@@ -77,6 +76,7 @@ _VM_REFERENCE_COMPATIBLE_WITH = loom_config_compatible_with([
         "dma_round_trip",
         "matrix_panel_reuse",
         "matrix_partial_output",
+        "matrix_saturation",
         "matrix_tile_update",
     ]
 ]

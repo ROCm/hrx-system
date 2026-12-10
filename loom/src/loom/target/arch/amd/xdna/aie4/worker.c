@@ -110,8 +110,8 @@ static uint64_t loom_aie4_instruction(
             ? loom_low_packet_result_assignment(&frame->allocation, packet, i)
             : loom_low_packet_operand_assignment(&frame->allocation, packet,
                                                  i - results);
-    // Only the matrix instruction reads a whole DM. A store sees the
-    // selected CM half in both its encoding and physical hazard checks.
+    // Use the same pair or half-register view in the instruction fields
+    // and in physical hazard checks.
     const loom_aie4_register_domain_t domain = form->registers[i];
     registers[i] =
         (uint16_t)(domain.first + (assignment->location_base >> domain.shift));

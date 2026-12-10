@@ -98,6 +98,23 @@ def static_displacement(byte_offset: int) -> SourceMemoryProject:
     )
 
 
+def static_index(
+    descriptor: Descriptor,
+    memory: SourceMemoryConstraint,
+    byte_offset: int,
+    index: ValueRef,
+) -> tuple[tuple[EmitDescriptorOp, ...], ValueRef]:
+    """Materializes a chunk's displacement in an address index register."""
+    move = EmitDescriptorOp(
+        descriptor=descriptor,
+        results={"dst": index},
+        result_types={"dst": DescriptorResultType()},
+        immediates={"i": static_displacement(byte_offset)},
+        source_memory=memory,
+    )
+    return (move,), index
+
+
 def indexed_access(
     descriptor: Descriptor,
     memory: SourceMemoryConstraint,
@@ -134,25 +151,28 @@ def indexed_transfer(
     part_count: int,
     *,
     rebased_pointer: ValueRef | None = None,
+    store_views: tuple[Descriptor, ...] = (),
     modifiers: tuple[tuple[tuple[EmitDescriptorOp, ...], ValueRef], ...] = (),
 ) -> tuple[ContractEmit, ...]:
     """Transfers one logical value in native register order.
 
     Parts normally address the source root. A rebased pointer already
     includes the logical origin. A modifier supplies the full displacement
-    in a register along with the instructions that produce it.
+    in a register along with the instructions that produce it. Store
+    views select their own part directly from the complete operand.
     """
     load = memory.operation is SourceMemoryOperation.LOAD
     value = ValueRef.result("result") if load else ValueRef.operand("value")
+    split = part_count > 1 and not store_views
     parts = (
         tuple(ValueRef.temporary(f"chunk_{i}") for i in range(part_count))
-        if part_count > 1
-        else (value,)
+        if split
+        else (value,) * part_count
     )
     units = descriptor.operands[0].unit_count
     emits: list[ContractEmit] = []
     for index, part in enumerate(parts):
-        if part_count > 1 and not load:
+        if split and not load:
             emits.append(
                 EmitRegisterSlice(
                     source=value,
@@ -169,14 +189,14 @@ def indexed_transfer(
             displacement = offset if rebased_pointer else static_displacement(offset)
         emits.append(
             indexed_access(
-                descriptor,
+                store_views[index] if store_views else descriptor,
                 memory,
                 part,
                 displacement,
                 pointer=rebased_pointer or _SOURCE_ROOT,
-                result_type=DescriptorResultType() if load and part_count > 1 else None,
+                result_type=DescriptorResultType() if split and load else None,
             )
         )
-    if part_count > 1 and load:
+    if split and load:
         emits.append(EmitRegisterConcat(sources=parts, result=value))
     return tuple(emits)
