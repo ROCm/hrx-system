@@ -515,10 +515,11 @@ static bool loom_math_legalize_policy_action_is_known(
   return false;
 }
 
-static iree_status_t loom_math_legalize_rewrite(
-    loom_math_legalize_state_t* state, loom_rewriter_t* rewriter, loom_op_t* op,
-    bool* out_changed) {
-  *out_changed = false;
+static iree_status_t loom_math_legalize_build_value(
+    void* user_data, loom_rewriter_t* rewriter, loom_op_t* op,
+    loom_value_id_t* out_value) {
+  loom_math_legalize_state_t* state = user_data;
+  *out_value = LOOM_VALUE_ID_INVALID;
   if (loom_pass_has_error_diagnostics(state->pass)) {
     return iree_ok_status();
   }
@@ -572,13 +573,10 @@ static iree_status_t loom_math_legalize_rewrite(
       .query = query,
       .decision = decision,
   };
-  rewriter->flags = 0;
   const uint64_t created_op_count_before = rewriter->created_op_count;
-  const uint64_t erased_op_count_before = rewriter->erased_op_count;
-  bool rewritten = false;
-  IREE_RETURN_IF_ERROR(
-      loom_math_legalize_rewrite_recipe(&context, op, rewriter, &rewritten));
-  if (!rewritten) {
+  IREE_RETURN_IF_ERROR(loom_math_legalize_build_elementwise_recipe(
+      &context, op, rewriter, out_value));
+  if (*out_value == LOOM_VALUE_ID_INVALID) {
     IREE_RETURN_IF_ERROR(loom_math_legalize_record_report_row(
         state, op, &query, &decision,
         LOOM_TARGET_COMPILE_REPORT_MATH_ACTION_MISSING_RECIPE,
@@ -589,23 +587,7 @@ static iree_status_t loom_math_legalize_rewrite(
       state, op, &query, &decision,
       LOOM_TARGET_COMPILE_REPORT_MATH_ACTION_REWRITTEN,
       rewriter->created_op_count - created_op_count_before,
-      rewriter->erased_op_count - erased_op_count_before));
-  *out_changed = true;
-  return iree_ok_status();
-}
-
-static iree_status_t loom_math_legalize_rewrite_op(
-    void* user_data, loom_greedy_rewrite_driver_t* driver, loom_op_t* op,
-    loom_greedy_rewrite_result_t* result, bool* out_changed) {
-  IREE_RETURN_IF_ERROR(
-      loom_math_legalize_rewrite((loom_math_legalize_state_t*)user_data,
-                                 &driver->rewriter, op, out_changed));
-  if (*out_changed) {
-    loom_greedy_rewrite_result_record_rewriter_flags(result, &driver->rewriter);
-    loom_greedy_rewrite_result_record_change(
-        result, &driver->rewriter,
-        LOOM_GREEDY_REWRITE_CHANGE_FLAG_COUNT_MODIFIED_OP);
-  }
+      /*erased_op_count=*/1));
   return iree_ok_status();
 }
 
@@ -629,10 +611,12 @@ static iree_status_t loom_math_target_legalize_binary(
       .compile_report = loom_target_math_pass_capability_compile_report(
           loom_target_math_pass_capability_from_pass(context->pass)),
   };
-  bool changed = false;
+  loom_value_id_t value = LOOM_VALUE_ID_INVALID;
   IREE_RETURN_IF_ERROR(
-      loom_math_legalize_rewrite(&state, context->rewriter, op, &changed));
-  if (changed) {
+      loom_math_legalize_build_value(&state, context->rewriter, op, &value));
+  if (value != LOOM_VALUE_ID_INVALID) {
+    IREE_RETURN_IF_ERROR(loom_rewriter_replace_all_uses_and_erase(
+        context->rewriter, op, &value, 1));
     out_result->action = LOOM_TARGET_LEGALIZER_ACTION_REWRITTEN;
   }
   return iree_ok_status();
@@ -1090,23 +1074,30 @@ iree_status_t loom_math_legalize_run(loom_pass_t* pass, loom_module_t* module,
       pass, module,
       loom_pass_value_fact_scope_function_for_target(function, target_facts),
       &fact_table));
-  loom_greedy_rewrite_driver_t driver;
-  loom_greedy_rewrite_driver_initialize(module, pass->arena, fact_table,
-                                        &driver);
-  loom_greedy_rewrite_options_t rewrite_options = {
-      .max_iterations = options ? options->max_iterations : 0,
-      .math_policy = policy,
-      .math_target_bundle = loom_target_facts_bundle(target_facts),
-  };
-  loom_greedy_rewrite_callbacks_t callbacks = {
-      .user_data = &state,
-      .rewrite_op = loom_math_legalize_rewrite_op,
-  };
+  iree_arena_allocator_t scratch;
+  iree_arena_initialize(pass->arena->block_pool, &scratch);
+  loom_rewriter_t rewriter;
+  loom_rewriter_initialize(&rewriter, module, &scratch);
+  loom_rewriter_attach_value_facts(&rewriter, fact_table);
+  rewriter.math_policy = policy;
+  rewriter.math_target_bundle = loom_target_facts_bundle(target_facts);
   loom_greedy_rewrite_result_t result = {0};
-  iree_status_t status = loom_greedy_rewrite_run_region(
-      &driver, function, loom_func_like_body(function), function.op,
-      &rewrite_options, &callbacks, &result);
-  loom_greedy_rewrite_driver_deinitialize(&driver);
+  const uint32_t max_iterations =
+      options && options->max_iterations
+          ? options->max_iterations
+          : LOOM_GREEDY_REWRITE_DEFAULT_MAX_ITERATIONS;
+  iree_status_t status = iree_ok_status();
+  for (uint32_t i = 0; i < max_iterations && iree_status_is_ok(status); ++i) {
+    const int64_t previous = result.ops_modified;
+    status = loom_greedy_rewrite_values(
+        &rewriter, loom_func_like_body(function),
+        loom_math_legalize_build_value, &state, &result);
+    if (result.ops_modified == previous) {
+      break;
+    }
+  }
+  loom_rewriter_deinitialize(&rewriter);
+  iree_arena_deinitialize(&scratch);
   if (!iree_status_is_ok(status)) {
     loom_pass_value_fact_owner_invalidate(pass->value_facts);
     return status;

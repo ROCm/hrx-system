@@ -12,10 +12,10 @@
 /// @file
 /// AMD XDNA target selection for IREE HAL devices.
 ///
-/// The provider pairs an exact XDNA executable target advertised by an IREE
-/// HAL device with Loom's immutable XDNA array profile for the same device
-/// key. Compilation and loading therefore share one physical deployment
-/// contract.
+/// The HAL reports the exact partition granted to the XDNA context. A
+/// requested AIE2P endpoint constrains device selection. The provider
+/// returns a compiler profile for that endpoint and the live partition.
+/// A requested exact placement must match both the identity and shape.
 
 #ifdef __cplusplus
 extern "C" {

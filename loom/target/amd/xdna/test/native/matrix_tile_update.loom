@@ -1,0 +1,128 @@
+// Swap the input panels in place and accumulate their original product into
+// the middle tile. Copy a window spanning the updated and untouched tiles.
+kernel.def @accumulate() {
+  %unit = index.constant 1 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
+} launch(%panels_arg: buffer, %sums_arg: buffer) {
+  %panels, %sums = buffer.assume.noalias %panels_arg, %sums_arg : buffer, buffer
+  %origin = index.constant 0 : offset
+  %size = index.constant 8 : index
+  %bytes = buffer.view %panels[%origin] : buffer -> view<24x8xi8>
+  %words = buffer.view %sums[%origin] : buffer -> view<24x8xi32>
+  %lhs = vector.fragment.load<lhs> %bytes[0, 0] shape [%size, %size] : view<24x8xi8> -> vector<64xi8>
+  %rhs = vector.fragment.load<rhs> %bytes[8, 0] shape [%size, %size] : view<24x8xi8> -> vector<64xi8>
+  %init = vector.fragment.load<init> %words[8, 0] shape [%size, %size] : view<24x8xi32> -> vector<64xi32>
+  vector.fragment.store<rhs> %rhs, %bytes[0, 0] shape [%size, %size] : vector<64xi8>, view<24x8xi8>
+  %flat = buffer.view %panels[%origin] : buffer -> view<192xi8>
+  vector.store %lhs, %flat[64] : vector<64xi8>, view<192xi8>
+  %sum = vector.mma %lhs, %rhs, %init : vector<64xi8>, vector<64xi8>, vector<64xi32>
+  %output = buffer.view %sums[%origin] : buffer -> view<192xi32>
+  vector.store %sum, %output[64] : vector<64xi32>, view<192xi32>
+  %window = vector.load %output[96] : view<192xi32> -> vector<64xi32>
+  vector.store %window, %output[0] : vector<64xi32>, view<192xi32>
+  kernel.return
+}
+
+func.def @reference(%panels: buffer, %sums: buffer) {
+  %origin = index.constant 0 : offset
+  %bytes = buffer.view %panels[%origin] : buffer -> view<3x8x8xi8>
+  %words = buffer.view %sums[%origin] : buffer -> view<3x8x8xi32>
+  %begin = index.constant 0 : index
+  %step = index.constant 1 : index
+  %size = index.constant 8 : index
+  scf.for %row = [%begin to %size step %step] {
+    scf.for %column = [%begin to %size step %step] {
+      %init = view.load %words[1, %row, %column] : view<3x8x8xi32> -> i32
+      %wide = scalar.extsi %init : i32 to i64
+      %sum = scf.for %k = [%begin to %size step %step](%value = %wide : i64) -> (i64) {
+        %a = view.load %bytes[0, %row, %k] : view<3x8x8xi8> -> i8
+        %b = view.load %bytes[1, %k, %column] : view<3x8x8xi8> -> i8
+        %lhs = scalar.extsi %a : i8 to i64
+        %rhs = scalar.extsi %b : i8 to i64
+        %product = scalar.muli %lhs, %rhs : i64
+        %next = scalar.addi %value, %product : i64
+        scf.yield %next : i64
+      }
+      %wrapped = scalar.trunci %sum : i64 to i32
+      view.store %wrapped, %words[1, %row, %column] : i32, view<3x8x8xi32>
+    }
+  }
+  %flat = buffer.view %panels[%origin] : buffer -> view<192xi8>
+  %left = vector.load %flat[0] : view<192xi8> -> vector<64xi8>
+  %right = vector.load %flat[64] : view<192xi8> -> vector<64xi8>
+  vector.store %right, %flat[0] : vector<64xi8>, view<192xi8>
+  vector.store %left, %flat[64] : vector<64xi8>, view<192xi8>
+  %output = buffer.view %sums[%origin] : buffer -> view<192xi32>
+  %count = index.constant 64 : index
+  %start = index.constant 96 : index
+  scf.for %i = [%begin to %count step %step] {
+    %source = index.add %start, %i : index
+    %word = view.load %output[%source] : view<192xi32> -> i32
+    view.store %word, %output[%i] : i32, view<192xi32>
+  }
+  func.return
+}
+
+check.scenario @in_place {
+  check.trial[3](%trial: index, %entropy: check.entropy) {
+    %seed = check.entropy.read %entropy[%trial] : check.entropy -> i64
+    %panels = check.generate.random.uniform seed(%seed) range(-128 to 127) : tensor<192xi8>
+    %storage = check.generate.random.uniform seed(%seed) range(2147480000 to 2147483647) : tensor<224xi32>
+    %sums = check.tensor.view %storage offset(64) : tensor<224xi32> -> tensor<192xi32>
+    check.compare<@accumulate, @reference>(%panels, %sums) : (tensor<192xi8>, tensor<192xi32>) -> () {
+      check.expect.bitwise actual(%panels) expected(%panels) : tensor<192xi8>
+      check.expect.bitwise actual(%storage) expected(%storage) : tensor<224xi32>
+    }
+  }
+  check.return
+}
+
+// Exchange panels and tiles on either side of an instruction's displacement
+// limit. The word tile at row 28 starts 896 bytes into the buffer.
+kernel.def @exchange() {
+  %unit = index.constant 1 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
+} launch(%panels_arg: buffer, %sums_arg: buffer) {
+  %panels, %sums = buffer.assume.noalias %panels_arg, %sums_arg : buffer, buffer
+  %origin = index.constant 0 : offset
+  %size = index.constant 8 : index
+  %bytes = buffer.view %panels[%origin] : buffer -> view<80x8xi8>
+  %words = buffer.view %sums[%origin] : buffer -> view<144x8xi32>
+  %first = vector.fragment.load<lhs> %bytes[56, 0] shape [%size, %size] : view<80x8xi8> -> vector<64xi8>
+  %second = vector.fragment.load<lhs> %bytes[64, 0] shape [%size, %size] : view<80x8xi8> -> vector<64xi8>
+  vector.fragment.store<lhs> %first, %bytes[64, 0] shape [%size, %size] : vector<64xi8>, view<80x8xi8>
+  vector.fragment.store<lhs> %second, %bytes[56, 0] shape [%size, %size] : vector<64xi8>, view<80x8xi8>
+  %lower = vector.fragment.load<init> %words[28, 0] shape [%size, %size] : view<144x8xi32> -> vector<64xi32>
+  %upper = vector.fragment.load<init> %words[128, 0] shape [%size, %size] : view<144x8xi32> -> vector<64xi32>
+  vector.fragment.store<result> %lower, %words[128, 0] shape [%size, %size] : vector<64xi32>, view<144x8xi32>
+  vector.fragment.store<result> %upper, %words[28, 0] shape [%size, %size] : vector<64xi32>, view<144x8xi32>
+  kernel.return
+}
+
+func.def @exchange_reference(%panels: buffer, %sums: buffer) {
+  %origin = index.constant 0 : offset
+  %bytes = buffer.view %panels[%origin] : buffer -> view<640xi8>
+  %words = buffer.view %sums[%origin] : buffer -> view<1152xi32>
+  %first = vector.load %bytes[448] : view<640xi8> -> vector<64xi8>
+  %second = vector.load %bytes[512] : view<640xi8> -> vector<64xi8>
+  vector.store %first, %bytes[512] : vector<64xi8>, view<640xi8>
+  vector.store %second, %bytes[448] : vector<64xi8>, view<640xi8>
+  %lower = vector.load %words[224] : view<1152xi32> -> vector<64xi32>
+  %upper = vector.load %words[1024] : view<1152xi32> -> vector<64xi32>
+  vector.store %lower, %words[1024] : vector<64xi32>, view<1152xi32>
+  vector.store %upper, %words[224] : vector<64xi32>, view<1152xi32>
+  func.return
+}
+
+check.scenario @exchange_tiles {
+  check.trial[3](%trial: index, %entropy: check.entropy) {
+    %seed = check.entropy.read %entropy[%trial] : check.entropy -> i64
+    %panels = check.generate.random.uniform seed(%seed) range(-128 to 127) : tensor<640xi8>
+    %sums = check.generate.random.uniform seed(%seed) range(-65535 to 65535) : tensor<1152xi32>
+    check.compare<@exchange, @exchange_reference>(%panels, %sums) : (tensor<640xi8>, tensor<1152xi32>) -> () {
+      check.expect.bitwise actual(%panels) expected(%panels) : tensor<640xi8>
+      check.expect.bitwise actual(%sums) expected(%sums) : tensor<1152xi32>
+    }
+  }
+  check.return
+}

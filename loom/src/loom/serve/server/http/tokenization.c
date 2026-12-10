@@ -14,6 +14,24 @@
 #include "iree/tokenizer/vocab/vocab.h"
 #include "loom/util/json.h"
 
+void loom_serve_http_tokenization_input_initialize(
+    const loom_serve_http_request_t* request,
+    loom_serve_http_tokenization_operation_t operation,
+    loom_serve_http_tokenization_input_t* out_input) {
+  *out_input = (loom_serve_http_tokenization_input_t){
+      .body_sequence = request->body,
+      .body = loom_serve_http_request_body_text(request),
+      .operation = operation,
+  };
+  iree_byte_sequence_retain(out_input->body_sequence);
+}
+
+void loom_serve_http_tokenization_input_deinitialize(
+    loom_serve_http_tokenization_input_t* input) {
+  iree_byte_sequence_release(input->body_sequence);
+  *input = (loom_serve_http_tokenization_input_t){0};
+}
+
 typedef struct loom_serve_http_tokenization_field_t {
   // Protocol key, without escapes.
   const char* name;
@@ -364,4 +382,15 @@ iree_status_t loom_serve_http_detokenize(const iree_tokenizer_t* tokenizer,
   }
   iree_allocator_free(host_allocator, ids.values);
   return status;
+}
+
+iree_status_t loom_serve_http_tokenization_execute(
+    const loom_serve_http_tokenization_input_t* input,
+    const iree_tokenizer_t* tokenizer, iree_string_builder_t* output,
+    iree_allocator_t host_allocator) {
+  return input->operation == LOOM_SERVE_HTTP_TOKENIZATION_ENCODE
+             ? loom_serve_http_tokenize(tokenizer, input->body, output,
+                                        host_allocator)
+             : loom_serve_http_detokenize(tokenizer, input->body, output,
+                                          host_allocator);
 }

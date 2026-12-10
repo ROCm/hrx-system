@@ -14,20 +14,22 @@ namespace loom {
 namespace {
 
 TEST(Aie2pProviderTest, ExactProfilesPreserveDeploymentAndExecutionKind) {
-  const loom_aie2p_target_profile_t* halo = nullptr;
-  const loom_aie2p_target_profile_t* strix = nullptr;
-  const loom_aie2p_target_profile_t* core = nullptr;
-  IREE_ASSERT_OK(loom_aie2p_target_profile_select(
-      IREE_SV("amd.xdna.strix_halo.17f0_11"), &halo));
-  IREE_ASSERT_OK(loom_aie2p_target_profile_select(
-      IREE_SV("amd.xdna.strix.17f0_10"), &strix));
-  IREE_ASSERT_OK(loom_aie2p_target_profile_select(IREE_SV("core"), &core));
-  auto copy = *halo;
-  EXPECT_TRUE(loom_target_profile_equal(&halo->base, &copy.base));
-  EXPECT_FALSE(loom_target_profile_equal(&halo->base, &strix->base));
-  EXPECT_FALSE(loom_target_profile_equal(&halo->base, &core->base));
-  copy.kind = core->kind;
-  EXPECT_FALSE(loom_target_profile_equal(&halo->base, &copy.base));
+  const loom_target_profile_t* halo = nullptr;
+  const loom_target_profile_t* strix = nullptr;
+  const loom_target_profile_t* core = nullptr;
+  IREE_ASSERT_OK(
+      loom_aie2p_select_profile(IREE_SV("amd.xdna.strix_halo.17f0_11"), &halo));
+  IREE_ASSERT_OK(
+      loom_aie2p_select_profile(IREE_SV("amd.xdna.strix.17f0_10"), &strix));
+  IREE_ASSERT_OK(loom_aie2p_select_profile(IREE_SV("core"), &core));
+  auto copy = *reinterpret_cast<const loom_xdna_target_profile_t*>(halo);
+  EXPECT_TRUE(loom_target_profile_equal(halo, &copy.base));
+  EXPECT_FALSE(loom_target_profile_equal(halo, strix));
+  EXPECT_FALSE(loom_target_profile_equal(halo, core));
+  const loom_target_profile_t* exact = nullptr;
+  IREE_ASSERT_OK(loom_aie2p_select_profile(
+      IREE_SV("amd.xdna.strix_halo.17f0_11:1x6"), &exact));
+  EXPECT_FALSE(loom_target_profile_equal(halo, exact));
 }
 
 TEST(Aie2pProviderTest, RejectsMissingCallee) {

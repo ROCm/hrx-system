@@ -10,6 +10,7 @@
 #define LOOM_TRANSFORMS_MATH_APPROXIMATE_F32_H_
 
 #include "iree/base/api.h"
+#include "loom/ir/facts.h"
 #include "loom/transforms/math/evaluation.h"
 
 #ifdef __cplusplus
@@ -29,8 +30,12 @@ typedef enum loom_math_approximate_f32_op_e {
 // Builds one approximation in the scalar or vector evaluation lane domain.
 iree_status_t loom_math_approximate_f32_build(
     loom_math_evaluation_t* evaluation, loom_math_approximate_f32_op_t op,
-    const loom_math_evaluation_value_t* input,
     loom_math_evaluation_value_t* out_value);
+
+// Specializes the signed power recipe to facts shared by every operand lane.
+iree_status_t loom_math_approximate_f32_build_power(
+    loom_math_evaluation_t* evaluation, loom_value_facts_t base,
+    loom_value_facts_t exponent, loom_math_evaluation_value_t* out_value);
 
 #ifdef __cplusplus
 }  // extern "C"

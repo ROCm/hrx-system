@@ -49,7 +49,7 @@ typedef struct loom_aie4_pipeline_t {
   // Pass owning temporary selection and source diagnostics.
   loom_pass_t* pass;
   // Admitted physical partition.
-  loom_xdna_array_family_t family;
+  const loom_xdna_array_family_t* family;
   // Placed SRAM selectable by construction.
   loom_pipeline_realization_inventory_t inventory;
   // Number of incoming buffer arguments, including unused arguments.
@@ -227,8 +227,8 @@ static iree_status_t loom_aie4_select_strand(
   const loom_pipeline_worker_t* worker = &source->workers[i];
   if (worker->rank != 2 || worker->axes[0].count != 1 ||
       worker->axes[1].count != 1 ||
-      worker->axes[0].origin >= pipeline->family.column_count ||
-      worker->axes[1].origin >= pipeline->family.row_count) {
+      worker->axes[0].origin >= pipeline->family->column_count ||
+      worker->axes[1].origin >= pipeline->family->row_count) {
     return loom_xdna_worker_reject(
         pass, worker->source->declaration,
         IREE_SV("one admitted tile per AIE4 strand"));
@@ -245,7 +245,7 @@ static iree_status_t loom_aie4_select_strand(
   const loom_xdna_tile_coordinate_t coord = {(uint16_t)worker->axes[0].origin,
                                              (uint16_t)worker->axes[1].origin};
   const loom_xdna_tile_facts_t* tile =
-      loom_xdna_array_tile_facts(&pipeline->family, coord);
+      loom_xdna_array_tile_facts(pipeline->family, coord);
   if (core && tile->kind != LOOM_XDNA_TILE_KIND_COMPUTE) {
     return loom_xdna_worker_reject(
         pass, worker->source->declaration,
@@ -301,7 +301,7 @@ static iree_status_t loom_aie4_select_strand(
   if (core) {
     bool valid = false;
     IREE_RETURN_IF_ERROR(loom_xdna_worker_select_storage(
-        pass, module, &pipeline->family, &pipeline->inventory, coord,
+        pass, module, pipeline->family, &pipeline->inventory, coord,
         invocations->workers[i].invocation, worker, &cursor->captures, &valid));
     if (!valid) {
       return iree_ok_status();
@@ -477,7 +477,7 @@ static iree_status_t loom_aie4_select(void* user_data, loom_module_t* module,
       }
       const loom_xdna_tile_coordinate_t tile = {
           (uint16_t)worker->axes[0].origin, (uint16_t)worker->axes[1].origin};
-      const uint64_t bit = loom_aie4_tile_bit(&pipeline->family, tile);
+      const uint64_t bit = loom_aie4_tile_bit(pipeline->family, tile);
       if (occupied & bit) {
         first = pipeline->count - 1;
         occupied = 0;
@@ -765,15 +765,14 @@ static iree_status_t loom_aie4_lower_pipeline(loom_pass_t* pass,
   }
   const loom_aie4_target_facts_t* target = (const loom_aie4_target_facts_t*)
       loom_target_function_version_target_facts(pass->function_version);
-  if (!target->partition) {
+  if (!target->deployment) {
     return loom_xdna_worker_reject(pass, function.op,
                                    IREE_SV("an exact AIE4 partition"));
   }
-  loom_aie4_pipeline_t state = {
-      .pass = pass,
-      .family = loom_aie4_data_array(target->partition->column_count)};
+  loom_aie4_pipeline_t state = {.pass = pass,
+                                .family = target->deployment->partition};
   IREE_RETURN_IF_ERROR(
-      loom_xdna_array_inventory(&state.family, pass->arena, &state.inventory));
+      loom_xdna_array_inventory(state.family, pass->arena, &state.inventory));
   const loom_pipeline_realization_callback_t callback = {
       .select = loom_aie4_select,
       .has_worker_body = loom_aie4_has_worker_body,
@@ -793,10 +792,9 @@ static iree_status_t loom_aie4_realize_kernel(loom_pass_t* pass,
   }
   const loom_aie4_target_facts_t* facts = (const loom_aie4_target_facts_t*)
       loom_target_function_version_target_facts(pass->function_version);
-  const loom_xdna_array_family_t family = loom_aie4_data_array(
-      facts->partition ? facts->partition->column_count : 0);
-  return loom_xdna_kernel_realize(facts->partition ? &family : NULL, pass,
-                                  module, function);
+  return loom_xdna_kernel_realize(
+      facts->deployment ? facts->deployment->partition : NULL, pass, module,
+      function);
 }
 
 static const loom_pass_info_t* loom_aie4_lower_info(void) {

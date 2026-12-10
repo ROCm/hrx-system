@@ -39,6 +39,13 @@ iree_status_t loom_rewriter_refresh_cfg_facts(loom_rewriter_t* rewriter,
 // publication leaves partial facts; their owner must invalidate before reuse.
 iree_status_t loom_rewriter_propagate_value_facts(loom_rewriter_t* rewriter);
 
+// Publishes a block-wide batch of substitutions. Its ordinary SSA equations
+// can be evaluated in definition order before the remaining work converges.
+// A caller already visiting the block amortizes the ordered pass across its
+// edits. Sparse mutations use loom_rewriter_propagate_value_facts.
+iree_status_t loom_rewriter_publish_block_value_facts(loom_rewriter_t* rewriter,
+                                                      loom_block_t* block);
+
 // Enables value analysis on this rewriter using caller-owned fact storage and
 // runs the initial forward pass over |region| and its nested regions, seeding
 // facts from fact inference functions. |function| supplies the logical

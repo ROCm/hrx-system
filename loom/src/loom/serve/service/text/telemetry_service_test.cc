@@ -229,7 +229,7 @@ TEST_F(SourceTextServiceTest, CopiedTelemetryOutlivesOwnersAndNameReuse) {
     uint64_t cursor = 0;
     for (const std::string prompt : {"abxa", "xab", "baxab"}) {
       const int client = Send(Request(Message("user", prompt), 2));
-      loom_serve_http_connection_t* connection = nullptr;
+      loom_serve_http_claim_t* connection = nullptr;
       ASSERT_NO_FATAL_FAILURE(Accept(client, interface, &connection));
       ASSERT_NO_FATAL_FAILURE(AdvanceUntil(interface, [&] {
         return !interface.runtime.vtable->is_pending(interface.runtime.self) &&
