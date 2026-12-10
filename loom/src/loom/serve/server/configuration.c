@@ -702,9 +702,13 @@ void loom_serve_model_configuration_deinitialize(
 // directory.
 static iree_status_t loom_serve_configuration_absolute_base(
     iree_string_view_t directory, iree_allocator_t allocator, char** out_base) {
+  if (loom_runtime_path_is_absolute(directory)) {
+    return iree_file_path_join(directory, iree_string_view_empty(), allocator,
+                               out_base);
+  }
 #if defined(IREE_PLATFORM_WINDOWS)
   wchar_t* wide = NULL;
-  IREE_RETURN_IF_ERROR(iree_file_path_to_win32(
+  IREE_RETURN_IF_ERROR(iree_file_path_to_win32_absolute(
       directory.size ? directory : IREE_SV("."), allocator, &wide));
   int length = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, wide, -1,
                                    NULL, 0, NULL, NULL);
@@ -728,10 +732,6 @@ static iree_status_t loom_serve_configuration_absolute_base(
   }
   return status;
 #else
-  if (iree_string_view_starts_with_char(directory, '/')) {
-    return iree_file_path_join(directory, iree_string_view_empty(), allocator,
-                               out_base);
-  }
   char* cwd = getcwd(NULL, 0);
   if (!cwd) {
     return iree_make_status(iree_status_code_from_errno(errno),
