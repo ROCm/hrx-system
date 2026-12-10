@@ -173,6 +173,42 @@ TEST_P(ResidencyPressureTest, LiveWorkspaceDefersFutileHistoryEviction) {
   EXPECT_EQ(history_requests_, 1u);
 }
 
+TEST_P(ResidencyPressureTest, InvocationAcquireDefersWhileHistoryReclaims) {
+  ASSERT_NO_FATAL_FAILURE(RegisterHistory());
+  IREE_ASSERT_OK(Register(1, 0, 0));
+  IREE_ASSERT_OK(loom_runtime_virtual_buffer_allocate(
+      pool_, loom_runtime_pool_state_geometry(storage_owner_), kSlabBytes, 256,
+      &state_statistics_, &state_));
+  IREE_ASSERT_OK(loom_runtime_virtual_buffer_commit(state_, 0, kSlabBytes));
+  IREE_ASSERT_OK(loom_runtime_residency_prepare_working_set(residencies_[1],
+                                                            2 * kSlabBytes, 0));
+
+  history_retained_ = true;
+  loom_runtime_residency_admission_t admission;
+  IREE_ASSERT_OK(
+      loom_runtime_residency_try_acquire(residencies_[1], &admission));
+  EXPECT_EQ(admission, LOOM_RUNTIME_RESIDENCY_ADMISSION_CAPACITY);
+  EXPECT_EQ(history_requests_, 0u);
+
+  history_retained_ = false;
+  IREE_ASSERT_OK(
+      loom_runtime_residency_try_acquire(residencies_[1], &admission));
+  EXPECT_EQ(admission, LOOM_RUNTIME_RESIDENCY_ADMISSION_DEFERRED);
+  EXPECT_EQ(history_requests_, 1u);
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_RESOURCE_EXHAUSTED,
+                        loom_runtime_residency_acquire(residencies_[1]));
+  EXPECT_EQ(history_requests_, 1u);
+
+  IREE_ASSERT_OK(
+      loom_runtime_test_buffer_trim(pool_, state_, 0, IREE_HAL_WHOLE_BUFFER));
+  history_pending_ = false;
+  DrainNativeReturns();
+  IREE_ASSERT_OK(
+      loom_runtime_residency_try_acquire(residencies_[1], &admission));
+  EXPECT_EQ(admission, LOOM_RUNTIME_RESIDENCY_ADMISSION_ACQUIRED);
+  loom_runtime_residency_release(residencies_[1]);
+}
+
 TEST_P(ResidencyPressureTest, AcceptedPeerReleaseWakesAdmission) {
   IREE_ASSERT_OK(Register(0, 0, 0));
   IREE_ASSERT_OK(Register(1, 0, 0));

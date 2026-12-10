@@ -1565,15 +1565,13 @@ static iree_status_t loom_runtime_residency_acquire_parameters(
 }
 
 iree_status_t loom_runtime_residency_try_acquire(
-    loom_runtime_residency_t* residency, bool* out_admitted) {
-  *out_admitted = false;
+    loom_runtime_residency_t* residency,
+    loom_runtime_residency_admission_t* out_admission) {
+  *out_admission = LOOM_RUNTIME_RESIDENCY_ADMISSION_CAPACITY;
   IREE_RETURN_IF_ERROR(
       loom_runtime_residency_cache_query_status(residency->cache));
-  loom_runtime_residency_admission_t admission;
-  iree_status_t status =
-      loom_runtime_residency_acquire_parameters(residency, NULL, &admission);
-  *out_admitted = admission == LOOM_RUNTIME_RESIDENCY_ADMISSION_ACQUIRED;
-  return status;
+  return loom_runtime_residency_acquire_parameters(residency, NULL,
+                                                   out_admission);
 }
 
 static iree_status_t loom_runtime_residency_admit(
@@ -1634,21 +1632,24 @@ iree_status_t loom_runtime_residency_try_admit_state(
 
 iree_status_t loom_runtime_residency_acquire(
     loom_runtime_residency_t* residency) {
-  bool admitted = false;
+  loom_runtime_residency_admission_t admission;
   IREE_RETURN_IF_ERROR(
-      loom_runtime_residency_try_acquire(residency, &admitted));
-  return admitted ? iree_ok_status()
-                  : iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
-                                     "model residency is waiting for capacity");
+      loom_runtime_residency_try_acquire(residency, &admission));
+  if (admission != LOOM_RUNTIME_RESIDENCY_ADMISSION_ACQUIRED) {
+    return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
+                            "model residency is waiting for capacity");
+  }
+  return iree_ok_status();
 }
 
 iree_status_t loom_runtime_residency_acquire_wait(
     loom_runtime_residency_t* residency) {
-  bool admitted = false;
+  loom_runtime_residency_admission_t admission;
   loom_runtime_memory_pool_t* pool = residency->cache->pool;
   iree_status_t status =
-      loom_runtime_residency_try_acquire(residency, &admitted);
-  while (iree_status_is_ok(status) && !admitted && pool) {
+      loom_runtime_residency_try_acquire(residency, &admission);
+  while (iree_status_is_ok(status) &&
+         admission != LOOM_RUNTIME_RESIDENCY_ADMISSION_ACQUIRED && pool) {
     if (!loom_runtime_memory_pool_is_pending(pool) &&
         !residency->cache->releasing_count) {
       break;
@@ -1670,11 +1671,11 @@ iree_status_t loom_runtime_residency_acquire_wait(
       status = loom_runtime_memory_pool_await(pool);
     }
     if (iree_status_is_ok(status)) {
-      status = loom_runtime_residency_try_acquire(residency, &admitted);
+      status = loom_runtime_residency_try_acquire(residency, &admission);
     }
   }
   IREE_RETURN_IF_ERROR(status);
-  if (!admitted) {
+  if (admission != LOOM_RUNTIME_RESIDENCY_ADMISSION_ACQUIRED) {
     return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
                             "model residency is waiting for capacity");
   }

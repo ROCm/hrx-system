@@ -257,18 +257,6 @@ void loom_runtime_residency_set_reclaimer(
 bool loom_runtime_residency_cache_is_reclaiming(
     const loom_runtime_residency_cache_t* cache);
 
-// Pins every group before admission/loading. Already active groups need no I/O;
-// each execution imports their readiness once per activation. Enqueues loading
-// before consumption without waiting on device or I/O completion.
-// On success admitted=true owns one pin,
-// released only after activation and consuming work retire (or after activation
-// if the caller relinquishes explicit retention). admitted=false owns no
-// pin and reports ordinary backpressure, with no partial parameter load. Real
-// loading failures are terminal and preserve protection until residency
-// destruction.
-iree_status_t loom_runtime_residency_try_acquire(
-    loom_runtime_residency_t* residency, bool* out_admitted);
-
 typedef enum loom_runtime_residency_admission_e {
   // The working set cannot currently fit and has no eligible independent
   // release to wait for. No pin or partial load is owned. Logical state and
@@ -282,6 +270,19 @@ typedef enum loom_runtime_residency_admission_e {
   // One pin protects enqueued activation and subsequent consuming work.
   LOOM_RUNTIME_RESIDENCY_ADMISSION_ACQUIRED,
 } loom_runtime_residency_admission_t;
+
+// Pins every group before admission/loading. Already active groups need no I/O;
+// each execution imports their readiness once per activation. Enqueues loading
+// before consumption without waiting on device or I/O completion. ACQUIRED
+// owns one pin, released only after activation and consuming work retire (or
+// after activation if the caller relinquishes explicit retention). CAPACITY or
+// DEFERRED owns no pin and submits no partial parameter load. Real loading
+// failures are terminal and preserve protection until residency destruction.
+// Accepted-work schedulers consume the explicit result without joining the
+// new-work admission FIFO.
+iree_status_t loom_runtime_residency_try_acquire(
+    loom_runtime_residency_t* residency,
+    loom_runtime_residency_admission_t* out_admission);
 
 // New-work admission with one outstanding interest per residency. An actual
 // capacity denial starts a FIFO; subsequent weighted admissions join it, even
