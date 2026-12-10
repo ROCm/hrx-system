@@ -156,8 +156,8 @@ typedef struct iree_hal_amd_gpu_queue_membership_t {
   iree_hal_amd_gpu_publication_source_t publication_tail[2];
   // Number of non-compute completion callbacks following all queue callbacks.
   uint32_t completion_tail_count;
-  // Immutable feedback/shutdown callbacks; waits are never borrowed.
-  iree_hal_amd_gpu_completion_source_t completion_tail[2];
+  // Immutable feedback/hostcall/shutdown callbacks; waits are never borrowed.
+  iree_hal_amd_gpu_completion_source_t completion_tail[3];
   // Device-owned group namespace, retained once for all allocated coordinates.
   struct {
     // Retained tracker, or NULL outside a group.

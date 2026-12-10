@@ -21,6 +21,7 @@
 #include "iree/hal/driver/amd/gpu/code_queue.h"
 #include "iree/hal/driver/amd/gpu/device_failure.h"
 #include "iree/hal/driver/amd/gpu/executable.h"
+#include "iree/hal/driver/amd/gpu/hostcall.h"
 #include "iree/hal/driver/amd/gpu/profile.h"
 #include "iree/hal/driver/amd/gpu/publication.h"
 #include "iree/hal/driver/amd/gpu/queue/allocation.h"
@@ -193,6 +194,10 @@ typedef struct iree_hal_amd_gpu_device_t {
   iree_hal_amd_gpu_semaphore_wait_context_t semaphore_wait;
   // Optional shared shader reports, consumed within the serialized drain.
   iree_hal_amd_gpu_feedback_t feedback;
+  // Optional hostcall argument service, provisioned by the first kernel that
+  // needs it and serviced by the completion worker once it exists. Initialized
+  // only when device creation supplied a hostcall provider.
+  iree_hal_amd_gpu_hostcall_t hostcall;
   // Optional profiling session, owned until externally serialized idle end.
   iree_hal_amd_gpu_profile_t* profile;
   // Retained placement-local process infrastructure, independent of the pool.
@@ -742,6 +747,9 @@ static bool iree_hal_amd_gpu_device_release_children(
     iree_allocator_free(device->host_allocator, device->memory.asan);
   }
 
+  // Every queue and the completion worker have joined, so no shader can still
+  // notify the provider and no service pass can run.
+  iree_hal_amd_gpu_hostcall_deinitialize(&device->hostcall);
   if (!iree_hal_amd_gpu_feedback_deinitialize(&device->feedback)) {
     return false;
   }
@@ -776,6 +784,10 @@ static bool iree_hal_amd_gpu_device_poll_shutdown(
       // All producers have retired. An interrupted reservation cannot become
       // ready now; consume the final prefix without waiting for it.
       iree_hal_amd_gpu_feedback_drain(&device->feedback);
+    }
+    if (device->hostcall.context) {
+      // A kernel's final request can race the last poll; answer it now.
+      iree_hal_amd_gpu_hostcall_drain(&device->hostcall);
     }
     amdf_status_t status =
         iree_hal_amd_gpu_completion_request_stop(&device->completion);
@@ -1139,7 +1151,14 @@ static iree_status_t iree_hal_amd_gpu_device_create_prepared(
   IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_file_staging_query_profile(
       context, &file_profile, &has_file_staging));
   iree_host_size_t total_size = sizeof(iree_hal_amd_gpu_device_t);
-  const uint32_t source_count = options->queue_count + 1 + feedback_enabled;
+  // A device without a hostcall provider has no service to poll, so it
+  // registers no source. With a provider the source is dormant (one atomic
+  // load per drain, no wait) until the first kernel provisions the service.
+  const iree_hal_hostcall_provider_t* hostcall_provider =
+      iree_hal_amd_gpu_hostcall_find_provider(create_params);
+  const bool hostcall_enabled = hostcall_provider != NULL;
+  const uint32_t source_count =
+      options->queue_count + 1 + feedback_enabled + hostcall_enabled;
   const uint32_t publication_count = options->queue_count + 2;
   if (!iree_host_size_checked_mul_add(total_size, options->queue_count,
                                       sizeof(iree_hal_queue_t*), &total_size) ||
@@ -1367,6 +1386,11 @@ static iree_status_t iree_hal_amd_gpu_device_create_prepared(
     status = prepare.status;
     device->memory.mappings.failure = &device->feedback.failure_code;
   }
+  if (iree_status_is_ok(status) && hostcall_enabled) {
+    iree_hal_amd_gpu_hostcall_initialize(
+        context, (iree_hal_device_t*)device, hostcall_provider,
+        &device->memory.control, &device->hostcall);
+  }
   if (iree_status_is_ok(status)) {
     status = iree_hal_amd_gpu_code_queue_allocate(
         context, family_ordinal, publication_mode, &device->memory.control,
@@ -1408,6 +1432,7 @@ static iree_status_t iree_hal_amd_gpu_device_create_prepared(
       .mappings = &device->memory.mappings,
       .file_staging = device->file_staging,
       .feedback = feedback_enabled ? &device->feedback : NULL,
+      .hostcall = hostcall_enabled ? &device->hostcall : NULL,
       .retirement_capacity = options->queue.retirement_capacity,
       .argument_capacity = options->queue.argument_capacity,
       .capture_block_size = options->queue.capture_block_size,
@@ -1472,10 +1497,14 @@ static iree_status_t iree_hal_amd_gpu_device_create_prepared(
     iree_hal_amd_gpu_device_initialize_memory(device, family_ordinal);
     // Queue retirement is observed before the final feedback drain so shutdown
     // cannot pass a report published between a drain and native completion.
+    uint32_t tail_ordinal = device->queue_count;
     if (feedback_enabled) {
-      device->sources[device->queue_count] =
-          (iree_hal_amd_gpu_completion_source_t){iree_hal_amd_gpu_feedback_poll,
-                                                 &device->feedback};
+      device->sources[tail_ordinal++] = (iree_hal_amd_gpu_completion_source_t){
+          iree_hal_amd_gpu_feedback_poll, &device->feedback};
+    }
+    if (hostcall_enabled) {
+      device->sources[tail_ordinal++] = (iree_hal_amd_gpu_completion_source_t){
+          iree_hal_amd_gpu_hostcall_poll, &device->hostcall};
     }
     device->sources[source_count - 1] = (iree_hal_amd_gpu_completion_source_t){
         iree_hal_amd_gpu_device_poll_shutdown, device};
@@ -1778,7 +1807,8 @@ static iree_status_t iree_hal_amd_gpu_device_create_command_buffer(
       family, &device->programs.pm4, mode, categories, binding_capacity,
       (uint32_t)
           device->context->target_info.compute.local_data_share_byte_length,
-      device->scratch.profile.maximum_wave_byte_length, &profile,
+      device->scratch.profile.maximum_wave_byte_length,
+      device->hostcall.context ? &device->hostcall : NULL, &profile,
       device->host_allocator, out_command_buffer);
 }
 

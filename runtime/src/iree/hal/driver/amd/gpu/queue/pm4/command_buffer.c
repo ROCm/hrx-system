@@ -64,6 +64,11 @@ typedef struct iree_hal_amd_gpu_pm4_command_buffer_t {
   uint32_t maximum_group_segment_byte_length;
   // Native per-wave private capacity; zero when the service is unavailable.
   uint32_t maximum_scratch_wave_byte_length;
+  // Borrowed device-shared hostcall service, provisioned when a recorded
+  // dispatch first needs it. Valid until the device is released, which
+  // outlives every command buffer and its executions. NULL rejects kernels
+  // that name a hidden hostcall buffer.
+  iree_hal_amd_gpu_hostcall_t* hostcall;
   // Captured physical cache behavior; no topology is retained.
   iree_hal_amd_gpu_pm4_barrier_profile_t profile;
   // First failed native recording mutation; prevents sealing partial packets.
@@ -146,6 +151,7 @@ iree_status_t iree_hal_amd_gpu_pm4_command_buffer_create(
     iree_host_size_t binding_capacity,
     uint32_t maximum_group_segment_byte_length,
     uint32_t maximum_scratch_wave_byte_length,
+    iree_hal_amd_gpu_hostcall_t* hostcall,
     const iree_hal_amd_gpu_pm4_barrier_profile_t* profile,
     iree_allocator_t host_allocator, iree_hal_command_buffer_t** out_buffer) {
   *out_buffer = NULL;
@@ -173,6 +179,7 @@ iree_status_t iree_hal_amd_gpu_pm4_command_buffer_create(
   buffer->pool = pool;
   buffer->maximum_group_segment_byte_length = maximum_group_segment_byte_length;
   buffer->maximum_scratch_wave_byte_length = maximum_scratch_wave_byte_length;
+  buffer->hostcall = hostcall;
   buffer->profile = *profile;
   iree_hal_amd_gpu_command_inputs_initialize(
       &buffer->base, 0, NULL, (void*)((uint8_t*)buffer + requirements_offset),
@@ -909,11 +916,16 @@ static iree_status_t iree_hal_amd_gpu_pm4_command_dispatch(
   const iree_hal_amd_gpu_pm4_function_t* function = NULL;
   IREE_RETURN_IF_ERROR(
       iree_hal_amd_gpu_executable_lookup_pm4(executable, token, &function));
+  // Recorded arguments embed the device-constant address, so the service is
+  // provisioned at record time and stays valid for every later execution.
+  uint64_t hostcall_buffer_address = 0;
+  IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_hostcall_resolve(
+      buffer->hostcall, function->base.kernarg, &hostcall_buffer_address));
   iree_hal_amd_gpu_pm4_dispatch_t dispatch;
   IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_pm4_dispatch_prepare(
       function, buffer->maximum_group_segment_byte_length,
-      buffer->maximum_scratch_wave_byte_length, config, constants,
-      bindings.count, flags, &dispatch));
+      buffer->maximum_scratch_wave_byte_length, hostcall_buffer_address, config,
+      constants, bindings.count, flags, &dispatch));
   if (flags & IREE_HAL_DISPATCH_FLAG_COOPERATIVE) {
     IREE_RETURN_IF_ERROR(
         iree_hal_amd_gpu_executable_validate_cooperative_dispatch(
@@ -981,8 +993,15 @@ static iree_status_t iree_hal_amd_gpu_pm4_command_dispatch(
     IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_recording_data(
         &buffer->recording.storage, storage.length, storage.alignment,
         &argument_offset, &arguments));
-    iree_hal_amd_gpu_pm4_dispatch_emplace_arguments(
-        function, &dispatch, constants, NULL, flags, &storage, arguments);
+    if (function->base.kernarg->requirements &
+        IREE_HAL_AMD_GPU_KERNARG_REQUIREMENT_HOSTCALL) {
+      iree_hal_amd_gpu_pm4_dispatch_emplace_arguments_hostcall(
+          function, &dispatch, constants, NULL, flags, hostcall_buffer_address,
+          &storage, arguments);
+    } else {
+      iree_hal_amd_gpu_pm4_dispatch_emplace_arguments(
+          function, &dispatch, constants, NULL, flags, &storage, arguments);
+    }
     if ((flags & IREE_HAL_DISPATCH_FLAG_COOPERATIVE) &&
         (function->base.kernarg->requirements &
          IREE_HAL_AMD_GPU_KERNARG_REQUIREMENT_GRID_SYNC)) {

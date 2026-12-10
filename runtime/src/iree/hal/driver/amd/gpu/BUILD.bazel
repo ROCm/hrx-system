@@ -79,6 +79,7 @@ iree_runtime_cc_library(
         ":device_failure",
         ":executable",
         ":feedback",
+        ":hostcall",
         ":profile",
         ":publication",
         ":tsan",
@@ -293,6 +294,26 @@ iree_runtime_cc_fuzz(
 )
 
 iree_runtime_cc_library(
+    name = "hostcall",
+    srcs = ["hostcall.c"],
+    hdrs = ["hostcall.h"],
+    target_compatible_with = _NATIVE_DEVICE_COMPATIBLE_WITH,
+    visibility = ["//runtime/src/iree/hal/driver/amd/gpu:__subpackages__"],
+    deps = [
+        ":completion",
+        ":context",
+        ":kernarg",
+        "//libamdf:headers",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/base/internal",
+        "//runtime/src/iree/base/threading",
+        "//runtime/src/iree/hal",
+        "//runtime/src/iree/hal/driver/amd:status",
+        "//runtime/src/iree/hal/driver/amd/fabric:memory",
+    ],
+)
+
+iree_runtime_cc_library(
     name = "feedback",
     srcs = ["feedback.c"],
     hdrs = ["feedback.h"],
@@ -326,6 +347,25 @@ iree_runtime_cc_test(
         "//runtime/src/iree/base",
         "//runtime/src/iree/hal",
         "//runtime/src/iree/hal/driver/amd/fabric:asan_support",
+        "//runtime/src/iree/testing:gtest",
+        "//runtime/src/iree/testing:gtest_main",
+    ],
+)
+
+iree_runtime_cc_test(
+    name = "hostcall_test",
+    srcs = ["hostcall_test.cc"],
+    target_compatible_with = _NATIVE_DEVICE_COMPATIBLE_WITH,
+    deps = [
+        ":completion",
+        ":context",
+        ":hostcall",
+        ":kernarg",
+        "//libamdf:headers",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/base/threading",
+        "//runtime/src/iree/hal",
+        "//runtime/src/iree/hal/driver/amd/fabric:memory",
         "//runtime/src/iree/testing:gtest",
         "//runtime/src/iree/testing:gtest_main",
     ],

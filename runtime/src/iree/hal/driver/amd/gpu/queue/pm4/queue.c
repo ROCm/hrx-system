@@ -1710,13 +1710,18 @@ static iree_status_t iree_hal_amd_gpu_pm4_queue_dispatch(
   const iree_hal_amd_gpu_pm4_function_t* function = NULL;
   IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_executable_lookup_pm4_for_queue(
       executable, token, queue->options.queue_ordinal, &function));
+  uint64_t hostcall_buffer_address = 0;
+  IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_hostcall_resolve(
+      queue->options.hostcall, function->base.kernarg,
+      &hostcall_buffer_address));
   iree_hal_amd_gpu_pm4_dispatch_t dispatch;
   IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_pm4_dispatch_prepare(
       function,
       (uint32_t)
           queue->context->target_info.compute.local_data_share_byte_length,
-      queue->options.scratch_profile.maximum_wave_byte_length, config,
-      constants, bindings.count, flags, &dispatch));
+      queue->options.scratch_profile.maximum_wave_byte_length,
+      hostcall_buffer_address, config, constants, bindings.count, flags,
+      &dispatch));
   if (flags & IREE_HAL_DISPATCH_FLAG_COOPERATIVE) {
     IREE_RETURN_IF_ERROR(
         iree_hal_amd_gpu_executable_validate_cooperative_dispatch(
