@@ -239,3 +239,65 @@ kernel.def retain target(@device) @__command_launch_counts_0() {
   view.store %15, %1[2] : i32, view<3xi32>
   kernel.return
 }
+
+// ====
+
+// Sibling command scopes derive the same X dimension from a sampled word.
+// Their dispatches share its record. Putting the result on Y needs its own.
+// RUN: emit command-program @sibling_counts
+
+test.target<device> @device
+
+kernel.entry.decl target(@device) @work()
+
+command.def public @sibling_counts() launch(%control: view<1xi32>) {
+  %c1 = index.constant 1 : index
+  %word = view.load %control[0] : view<1xi32> -> i32
+  %wide = scalar.extui %word : i32 to i64
+  %rows = index.cast %wide : i64 to index
+  kernel.dispatch @work[%rows]() : [index]()
+  command.concurrent {
+    %half = index.shrui %rows, %c1 : index
+    %groups = index.add %half, %c1 : index
+    kernel.dispatch @work[%groups]() : [index]()
+    kernel.dispatch @work[%rows]() : [index]()
+  }
+  command.concurrent {
+    %half = index.shrui %rows, %c1 : index
+    %groups = index.add %half, %c1 : index
+    kernel.dispatch @work[%groups]() : [index]()
+    kernel.dispatch @work[%groups, %c1, %c1]() : [index, index, index]()
+    kernel.dispatch @work[%c1, %groups]() : [index, index]()
+  }
+  command.return
+}
+
+// ----
+low.func.def public retain target<cmd.core> abi(command_program) abi_layout({entry_count = 2, executable_count = 2, fixed_buffer_count = 0, rebindable_binding_count = 2}) @sibling_counts() asm {
+  %42 = resource<command_input> {index = 0, source_type = buffer} : reg<cmd.binding>
+  %43 = resource<command_input> {index = 1, source_type = buffer} : reg<cmd.binding>
+  %44 = resource<command_input> {index = 0, source_type = index} : reg<cmd.executable>
+  %45 = resource<command_input> {index = 1, source_type = index} : reg<cmd.executable>
+  %46 = resource<command_input> {index = 0, source_type = index} : reg<cmd.entry>
+  %47 = resource<command_input> {index = 1, source_type = index} : reg<cmd.entry>
+  %48 = cmd.constant.u64 0
+  %49 = cmd.constant.u64 -1
+  %50 = cmd.constant.u64 36
+  %51 = cmd.constant.u64 12
+  %52 = cmd.constant.u64 24
+  %53 = cmd.constant.u32 1
+  cmd.dispatch.direct<%44, %46>[%53, %53, %53](%42, %48, %49, %43, %48, %50)
+  %54 = cmd.buffer.ref.binding %43, %48, %51
+  cmd.dispatch.indirect.dynamic.barrier<%45, %47>[%54]()
+  %55 = cmd.buffer.ref.binding %43, %51, %51
+  cmd.dispatch.indirect.dynamic.barrier<%45, %47>[%55]()
+  %56 = cmd.buffer.ref.binding %43, %48, %51
+  cmd.dispatch.indirect.dynamic<%45, %47>[%56]()
+  %57 = cmd.buffer.ref.binding %43, %51, %51
+  cmd.dispatch.indirect.dynamic.barrier<%45, %47>[%57]()
+  %58 = cmd.buffer.ref.binding %43, %51, %51
+  cmd.dispatch.indirect.dynamic<%45, %47>[%58]()
+  %59 = cmd.buffer.ref.binding %43, %52, %51
+  cmd.dispatch.indirect.dynamic<%45, %47>[%59]()
+  return
+}

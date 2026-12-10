@@ -1437,8 +1437,8 @@ static iree_status_t loom_refine_boundaries_collect_op(
   *out_result = LOOM_WALK_CONTINUE;
   loom_refine_boundaries_collect_t* collect =
       (loom_refine_boundaries_collect_t*)user_data;
-  if (op->kind == collect->current_function->body_exit_kind &&
-      op->parent_block->parent_region == collect->current_function->body) {
+  if (loom_refine_boundaries_is_return(collect->graph->module,
+                                       collect->current_function, op)) {
     IREE_RETURN_IF_ERROR(loom_refine_boundaries_collect_return(collect, op));
   }
   IREE_RETURN_IF_ERROR(loom_refine_boundaries_specialization_plans_collect_call(

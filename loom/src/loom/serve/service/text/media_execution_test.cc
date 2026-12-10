@@ -79,16 +79,19 @@ class MediaExecutionTest : public SourceTextServiceTest {
     for (size_t i = 0; i < requests_.size(); ++i) {
       IREE_ASSERT_OK(loom_service_embedding_request_initialize(
           iree_make_cstring_view(bodies[i]), host_allocator_, &requests_[i]));
+      iree_status_t rejection = iree_ok_status();
       IREE_ASSERT_OK(loom_service_finite_model_prepare_request(
-          producer_, requests_[i].base.input, &prepared_[i]));
+          producer_, requests_[i].base.input, &prepared_[i], &rejection));
+      IREE_ASSERT_OK(rejection);
       rows[i] = requests_[i].base.count;
     }
     IREE_ASSERT_OK(loom_service_finite_model_prepare_batch(
         producer_, prepared_.size(), prepared_.data(), rows.data()));
-    bool code_ready = false;
-    IREE_ASSERT_OK(
-        loom_service_finite_model_advance_batch(producer_, false, &code_ready));
-    ASSERT_TRUE(code_ready);
+    loom_service_specialization_result_t result;
+    IREE_ASSERT_OK(loom_service_finite_model_advance_batch(
+        producer_, LOOM_SERVICE_SPECIALIZATION_FLAG_NONE, &result));
+    IREE_ASSERT_OK(result.rejection);
+    ASSERT_TRUE(result.complete);
     loom_runtime_residency_admission_t admission;
     IREE_ASSERT_OK(loom_runtime_residency_try_admit(
         loom_service_finite_model_residency(producer_), &admission));

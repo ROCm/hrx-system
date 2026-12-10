@@ -27,7 +27,8 @@ class StalledHttpClient {
 
   void Send(loom_serve_http_server_t* server, const char* target,
             const std::string& body, const char* method = "POST",
-            const std::string& headers = {}) {
+            const std::string& headers = {},
+            iree_allocator_t carrier_allocator = iree_allocator_system()) {
     const auto host_allocator = iree_allocator_system();
     auto proactor_options = iree_async_proactor_options_default();
     proactor_options.threading_mode =
@@ -40,7 +41,7 @@ class StalledHttpClient {
     auto options = iree_net_loopback_carrier_options_default();
     options.max_send_operations = 1;
     IREE_ASSERT_OK(iree_net_loopback_carrier_create_pair(
-        proactor_, server_proactor, &options, host_allocator, &carrier_,
+        proactor_, server_proactor, &options, carrier_allocator, &carrier_,
         &peer_));
     iree_net_carrier_retain(peer_);
     uint64_t wait_value = 0;
