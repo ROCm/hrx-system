@@ -98,6 +98,7 @@ loom_generated_cc_library(
         "//loom/src/loom/ir:facts",
         "//loom/src/loom/ops:combining",
         "//loom/src/loom/ops:op_defs",
+        "//loom/src/loom/ops:power",
         "//loom/src/loom/rewrite:rewriter",
         "//loom/src/loom/util:fact_relation",
         "//loom/src/loom/util:fact_table",

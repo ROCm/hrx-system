@@ -14,6 +14,7 @@
 #include "loom/ops/encoding/auxiliary.h"
 #include "loom/ops/index/ops.h"
 #include "loom/ops/op_defs.h"
+#include "loom/ops/power.h"
 #include "loom/ops/scalar/compare.h"
 #include "loom/ops/scalar/ops.h"
 #include "loom/ops/scf/ops.h"
@@ -2499,6 +2500,14 @@ iree_status_t loom_vector_mulf_canonicalize(loom_op_t* op,
                                             loom_rewriter_t* rewriter) {
   return loom_vector_canonicalize_uniform_then(op, rewriter,
                                                loom_vector_canonicalize_mulf);
+}
+
+iree_status_t loom_vector_powf_canonicalize(loom_op_t* op,
+                                            loom_rewriter_t* rewriter) {
+  bool changed = false;
+  IREE_RETURN_IF_ERROR(
+      loom_vector_canonicalize_uniform_result(op, rewriter, &changed));
+  return changed ? iree_ok_status() : loom_powf_canonicalize(op, rewriter);
 }
 
 iree_status_t loom_vector_divf_canonicalize(loom_op_t* op,

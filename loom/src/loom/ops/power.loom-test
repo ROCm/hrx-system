@@ -1,0 +1,84 @@
+// RUN: pass canonicalize
+
+// An integral-valued float buys a multiply chain even with a signed base.
+func.def @cube(%x: f32) -> (f32, f32) {
+  %c3 = scalar.constant 3.0 : f32
+  %approx = scalar.powf<afn> %x, %c3 : f32
+  %ordinary = scalar.powf %x, %c3 : f32
+  func.return %approx, %ordinary : f32, f32
+}
+
+// ----
+func.def @cube(%x: f32) -> (f32, f32) {
+  %c3 = scalar.constant 3.0 : f32
+  %6 = scalar.mulf<afn> %x, %x : f32
+  %approx = scalar.mulf<afn> %6, %x : f32
+  %ordinary = scalar.powf %x, %c3 : f32
+  func.return %approx, %ordinary : f32, f32
+}
+
+// ====
+
+// An integral splat uses whole-vector products. Inverting first preserves a
+// subnormal result when a positive power of the original base would overflow.
+func.def @negative_cube(%x: vector<4xf64>) -> (vector<4xf64>) {
+  %cm3 = vector.splatf -3.0 : vector<4xf64>
+  %inverse_cube = vector.powf<afn> %x, %cm3 : vector<4xf64>
+  func.return %inverse_cube : vector<4xf64>
+}
+
+// ----
+func.def @negative_cube(%x: vector<4xf64>) -> (vector<4xf64>) {
+  %4 = vector.splatf 1.0 : vector<4xf64>
+  %5 = vector.divf<afn> %4, %x : vector<4xf64>
+  %6 = vector.mulf<afn> %5, %5 : vector<4xf64>
+  %inverse_cube = vector.mulf<afn> %6, %5 : vector<4xf64>
+  func.return %inverse_cube : vector<4xf64>
+}
+
+// ====
+
+// A power of sixteen takes four squares. Eleven needs a longer chain, and
+// fractional exponents are a different operation.
+func.def @bounded_products(%x: f32) -> (f32, f32, f32) {
+  %c16 = scalar.constant 16.0 : f32
+  %c11 = scalar.constant 11.0 : f32
+  %fraction = scalar.constant 3.25 : f32
+  %four_squares = scalar.powf<afn> %x, %c16 : f32
+  %general_integer = scalar.powf<afn> %x, %c11 : f32
+  %general_fraction = scalar.powf<afn> %x, %fraction : f32
+  func.return %four_squares, %general_integer, %general_fraction : f32, f32, f32
+}
+
+// ----
+func.def @bounded_products(%x: f32) -> (f32, f32, f32) {
+  %c11 = scalar.constant 11.0 : f32
+  %fraction = scalar.constant 3.25 : f32
+  %10 = scalar.mulf<afn> %x, %x : f32
+  %11 = scalar.mulf<afn> %10, %10 : f32
+  %12 = scalar.mulf<afn> %11, %11 : f32
+  %four_squares = scalar.mulf<afn> %12, %12 : f32
+  %general_integer = scalar.powf<afn> %x, %c11 : f32
+  %general_fraction = scalar.powf<afn> %x, %fraction : f32
+  func.return %four_squares, %general_integer, %general_fraction : f32, f32, f32
+}
+
+// ====
+
+// A vector square is a single rounding even without AFN. Different powers
+// in different lanes cannot use the same sequence of vector multiplies.
+func.def @lane_exponents(%x: vector<2xf16>) -> (vector<2xf16>, vector<2xf16>) {
+  %c2 = vector.splatf 2.0 : vector<2xf16>
+  %different = vector.constantf [2.0, 3.0] : vector<2xf16>
+  %square = vector.powf %x, %c2 : vector<2xf16>
+  %general = vector.powf<afn> %x, %different : vector<2xf16>
+  func.return %square, %general : vector<2xf16>, vector<2xf16>
+}
+
+// ----
+func.def @lane_exponents(%x: vector<2xf16>) -> (vector<2xf16>, vector<2xf16>) {
+  %different = vector.constantf [2.0, 3.0] : vector<2xf16>
+  %square = vector.mulf %x, %x : vector<2xf16>
+  %general = vector.powf<afn> %x, %different : vector<2xf16>
+  func.return %square, %general : vector<2xf16>, vector<2xf16>
+}

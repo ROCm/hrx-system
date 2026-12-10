@@ -276,6 +276,59 @@ check.scenario @power_values {
   check.return
 }
 
+// Positive and negative cubes retain the sign of a runtime base. At 2^47
+// the positive cube overflows while the inverse cube is exactly 2^-141.
+func.def @fixed_cube_bits(%base: f32) -> (i32, i32) {
+  %c3 = scalar.constant 3.0 : f32
+  %cm3 = scalar.constant -3.0 : f32
+  %cube = scalar.powf<afn> %base, %c3 : f32
+  %inverse = scalar.powf<afn> %base, %cm3 : f32
+  %cube_bits = scalar.bitcast %cube : f32 to i32
+  %inverse_bits = scalar.bitcast %inverse : f32 to i32
+  func.return %cube_bits, %inverse_bits : i32, i32
+}
+
+func.def @fixed_cube_oracle(%base: f32) -> (i32, i32) {
+  %wide = scalar.extf %base : f32 to f64
+  %square = scalar.mulf %wide, %wide : f64
+  %cube = scalar.mulf %square, %wide : f64
+  %unit = scalar.constant 1.0 : f64
+  %inverse = scalar.divf %unit, %cube : f64
+  %rounded_cube = scalar.fptrunc %cube : f64 to f32
+  %rounded_inverse = scalar.fptrunc %inverse : f64 to f32
+  %cube_bits = scalar.bitcast %rounded_cube : f32 to i32
+  %inverse_bits = scalar.bitcast %rounded_inverse : f32 to i32
+  func.return %cube_bits, %inverse_bits : i32, i32
+}
+
+func.def @fixed_cube_input(%trial: index) -> (f32) {
+  %bases = vector.constantf [-2.0, -0.0, -inf] : vector<3xf32>
+  %base = vector.extract %bases[%trial] : vector<3xf32> -> f32
+  func.return %base : f32
+}
+
+check.scenario @fixed_cube_values {
+  check.trial[3](%trial: index, %entropy: check.entropy) {
+    %base = check.generate<@fixed_cube_input>(%trial) : (index) -> (f32)
+    check.compare<@fixed_cube_bits, @fixed_cube_oracle>(%base) : (f32) -> [actual(%cube: i32, %inverse: i32), expected(%reference_cube: i32, %reference_inverse: i32)] {
+      check.expect.bitwise actual(%cube) expected(%reference_cube) : i32
+      check.expect.bitwise actual(%inverse) expected(%reference_inverse) : i32
+    }
+  }
+  check.return
+}
+
+check.scenario @fixed_cube_gradual_underflow {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %base = check.literal value(140737488355328.0) : f32
+    check.compare<@fixed_cube_bits, @fixed_cube_oracle>(%base) : (f32) -> [actual(%cube: i32, %inverse: i32), expected(%reference_cube: i32, %reference_inverse: i32)] {
+      check.expect.bitwise actual(%cube) expected(%reference_cube) : i32
+      check.expect.bitwise actual(%inverse) expected(%reference_inverse) : i32
+    }
+  }
+  check.return
+}
+
 // Columns share a row order. The first 40 pairs have exact binary32 answers,
 // including signed zeros, infinities, subnormals, and parity at 2^24. The
 // final eight exercise NaN classification and nonintegral finite results.
