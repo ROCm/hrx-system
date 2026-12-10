@@ -97,6 +97,28 @@ product to a tile in the output buffer. The worker can read back the
 updated words immediately. The example uses `buffer.assume.noalias`
 because the two writable buffers occupy disjoint memory.
 
+## Floating-point dot products
+
+Use `vector.dot2f` to accumulate adjacent pairs of BF16 or FP16
+products into F32. For example, 32 input elements update 16 independent
+running sums.
+
+```loom
+%next = vector.dot2f %x, %w, %sum : vector<32xbf16>, vector<32xbf16>, vector<16xf32>
+```
+
+Pairing follows the last dimension. Each output receives the even
+product and then the odd product. AIE4 multiplies both formats directly.
+AIE2P rounds FP16 factors to BF16 and flushes FP16 subnormals to signed
+zero. The [dot product example](https://github.com/ROCm/hrx-system/blob/main/loom/target/amd/xdna/test/native/floating_dot.loom)
+keeps the sums in registers across two updates and also computes a
+zero-seeded sum of squares.
+
+On AIE4, a 16-, 32-, 64-, or 128-byte vector transfer accesses exactly
+that many bytes in tile SRAM, even when the arithmetic uses a larger
+register. The [slice example](https://github.com/ROCm/hrx-system/blob/main/loom/target/amd/xdna/test/native/vector_slices.loom)
+writes slices of all four widths and preserves the gaps between them.
+
 ## Explicit pipelines
 
 A pipeline places workers and storage and connects them with channels.

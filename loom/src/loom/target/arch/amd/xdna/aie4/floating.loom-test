@@ -1,0 +1,57 @@
+// RUN: emit source-low output=low
+
+aie4.target<core> @core
+
+// The two X halves supply distinct streams. The second pair product
+// consumes the first directly even though the numeric mode changes.
+func.def target(@core) @chain(%x: vector<2x32xf16>, %y: vector<2x32xbf16>, %seed: vector<2x16xf32>) -> (vector<2x16xf32>) {
+  %a = vector.dot2f %x, %x, %seed : vector<2x32xf16>, vector<2x32xf16>, vector<2x16xf32>
+  %b = vector.dot2f %y, %y, %a : vector<2x32xbf16>, vector<2x32xbf16>, vector<2x16xf32>
+  func.return %b : vector<2x16xf32>
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @chain(%x: reg<aie4.x x2>, %y: reg<aie4.x x2>, %seed: reg<aie4.x x2>) -> (reg<aie4.x x2>) asm {
+  %10 = slice %x[0] : reg<aie4.x x2> -> reg<aie4.x>
+  %11 = slice %x[1] : reg<aie4.x x2> -> reg<aie4.x>
+  %14 = mov.rv8 26
+  %15 = vshuffle.x %10, %11, %14
+  %17 = mov.rv8 27
+  %18 = vshuffle.x %10, %11, %17
+  %20 = mov.rv8 778
+  %21 = vmac.f %seed, %15, %15, %20
+  %a = vmac.f %21, %18, %18, %20
+  %23 = slice %y[0] : reg<aie4.x x2> -> reg<aie4.x>
+  %24 = slice %y[1] : reg<aie4.x x2> -> reg<aie4.x>
+  %28 = vshuffle.x %23, %24, %14
+  %31 = vshuffle.x %23, %24, %17
+  %33 = mov.rv8 874
+  %34 = vmac.f %a, %28, %28, %33
+  %b = vmac.f %34, %31, %31, %33
+  return %b
+}
+
+// ====
+
+aie4.target<core> @core
+
+// Only the low lanes are live. A proven positive zero needs no seed.
+func.def target(@core) @zero_seed(%x: vector<32xbf16>, %w: vector<32xbf16>) -> (vector<16xf32>) {
+  %initial = vector.splatf 0.0 : vector<16xf32>
+  %dot = vector.dot2f %x, %w, %initial : vector<32xbf16>, vector<32xbf16>, vector<16xf32>
+  func.return %dot : vector<16xf32>
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @zero_seed(%x: reg<aie4.x>, %w: reg<aie4.x>) -> (reg<aie4.x x2>) asm {
+  %8 = mov.rv8 26
+  %9 = vshuffle.x %x, %x, %8
+  %10 = vshuffle.x %w, %w, %8
+  %11 = mov.rv8 27
+  %12 = vshuffle.x %x, %x, %11
+  %13 = vshuffle.x %w, %w, %11
+  %14 = mov.rv8 874
+  %15 = vmul.f %9, %10, %14
+  %dot = vmac.f %15, %12, %13, %14
+  return %dot
+}

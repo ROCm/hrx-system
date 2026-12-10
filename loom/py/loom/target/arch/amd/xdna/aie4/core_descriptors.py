@@ -92,7 +92,7 @@ _BANKS = {
 class Register:
     field: str
     bank: str
-    # A native source may read one half of a two-unit Low operand.
+    # A native field may address one half of a two-unit Low operand.
     part: int | None = None
 
     @property
@@ -111,6 +111,25 @@ class Operation:
     # Fields with no independent value, such as the ignored accumulator when
     # the multiply control selects zero. They still consume a physical port.
     mirrors: tuple[tuple[str, str], ...] = ()
+    # Storage touched by a memory instruction, independently of register width.
+    access_bits: int = 0
+
+
+_VECTOR_TRANSFERS = (
+    (128, "VLDB_128", "VST_128_st"),
+    (256, "VLDB_dmw_ldb", "VST_dmw_sts_w_st"),
+    (512, "VLDB_dmx_ldb_x", "VST_dmx_sts_x_st"),
+    (1024, "VLDB_dmy_ldb_y", "VST_dmy_sts_y_st"),
+)
+
+
+AIE4_VECTOR_TRANSFER_BYTES = tuple(bits // 8 for bits, _, _ in _VECTOR_TRANSFERS)
+
+
+def vector_transfer_view(bits: int, *, pair: bool) -> str:
+    """Names an exact transfer into or out of the low end of an X or Y."""
+    bank, capacity = ("y", 1024) if pair else ("x", 512)
+    return bank if bits == capacity else f"{bank}.{bits}"
 
 
 def _transfers(*, register_offset: bool) -> tuple[Operation, ...]:
@@ -119,24 +138,38 @@ def _transfers(*, register_offset: bool) -> tuple[Operation, ...]:
     address = (Register("ptr", "p"),)
     if register_offset:
         address += (Register("dj", "dj"),)
+    vectors = []
+    for bits, load, store in _VECTOR_TRANSFERS:
+        for pair in (False, True) if bits <= 512 else (True,):
+            view = vector_transfer_view(bits, pair=pair) + suffix
+            bank = "x" if bits <= 512 else "y"
+            part = 0 if pair and bank == "x" else None
+            vectors.append(
+                Operation(
+                    f"load.{view}",
+                    f"{load}_{form}",
+                    (Register("dst", bank, part),),
+                    address,
+                    access_bits=bits,
+                )
+            )
+            vectors.append(
+                Operation(
+                    f"store.{view}",
+                    f"{store}_{form}",
+                    (),
+                    (Register("src", bank, part), *address),
+                    access_bits=bits,
+                )
+            )
     return (
-        Operation(
-            f"load.x{suffix}",
-            f"VLDB_dmx_ldb_x_{form}",
-            (Register("dst", "x"),),
-            address,
-        ),
+        *vectors,
         Operation(
             f"load.cm{suffix}",
             f"VLDA_dmy_lda_cm_ld_{form}_mCM_imm",
             (Register("dst", "cm"),),
             address,
-        ),
-        Operation(
-            f"store.x{suffix}",
-            f"VST_dmx_sts_x_st_{form}",
-            (),
-            (Register("src", "x"), *address),
+            access_bits=1024,
         ),
         *(
             Operation(
@@ -144,6 +177,7 @@ def _transfers(*, register_offset: bool) -> tuple[Operation, ...]:
                 f"VST_dmy_sts_cm_st_{form}_mCM_imm",
                 (),
                 (Register("src", "cm", part), *address),
+                access_bits=1024,
             )
             for part, half in enumerate(("low", "high"))
         ),
@@ -159,6 +193,21 @@ _OPERATIONS = (
     Operation("mov.dj", "MOVXM_lng_cg", (Register("dst", "dj"),)),
     *_transfers(register_offset=False),
     *_transfers(register_offset=True),
+    Operation(
+        "vshuffle.x",
+        "VSHUFFLE_vec_shuffle_x",
+        (Register("dst", "x"),),
+        (Register("s1", "x"), Register("s2", "x"), Register("mod", "rv8")),
+    ),
+    *(
+        Operation(
+            f"{name}.f",
+            f"{name.upper()}_f_{name}_f16_X_X_Y",
+            (Register("dst", "y"),),
+            (*seed, Register("srcx", "x"), Register("srcy", "x"), Register("c", "rv8")),
+        )
+        for name, seed in (("vmul", ()), ("vmac", (Register("srca", "y"),)))
+    ),
     Operation(
         "broadcast.za",
         "VMOV_8x8_mv_exp_x2iz",
@@ -258,6 +307,10 @@ def _project(op: Operation):
         cells = []
         mask = field.value_mask
         for physical in names:
+            # Narrow transfers encode the low W subregister of X. Low owns
+            # the enclosing X, so no independent allocation aliases it.
+            if owner == 0 and op.access_bits in (128, 256):
+                physical = _REGISTERS[physical].subregisters[0]
             if argument.kind is MachineOperandKind.REGISTER_ADAPTER:
                 code = CORE_REGISTER_ENCODINGS.adapter_value(
                     argument.type_name, physical
@@ -336,6 +389,8 @@ def _descriptors():
             )
         effects = ()
         memory_flags = ()
+        if bool(timing.memory) != bool(op.access_bits):
+            raise ValueError(f"{op.form} has an inconsistent memory footprint")
         if timing.memory:
             event = f"mem{timing.memory.first_cycle}_{timing.memory.last_cycle}"
             events[event] = timing.memory
@@ -345,7 +400,7 @@ def _descriptors():
                     d.EffectKind.READ if load else d.EffectKind.WRITE,
                     d.MemorySpace.GENERIC,
                     flags=(d.EffectFlag.DEPENDENCY,),
-                    width_bits=_BANKS[(op.results or op.sources)[0].bank][0],
+                    width_bits=op.access_bits,
                     producer_event=event,
                     consumer_event=event,
                 ),
