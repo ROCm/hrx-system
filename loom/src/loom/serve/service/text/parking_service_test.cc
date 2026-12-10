@@ -634,6 +634,26 @@ class TwoShardRing {
     return failed_shard_;
   }
 
+  iree_host_size_t LiveDecisions() {
+    return loom_serve_text_ring_decisions_live(&decisions_);
+  }
+
+  // Waits for the request after |minted| to enter the ring, then cancels it
+  // the way a lost client does.
+  void CancelNext(uint64_t minted) {
+    const auto deadline =
+        std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (Minted() == minted && std::chrono::steady_clock::now() < deadline) {
+      std::this_thread::sleep_for(std::chrono::microseconds(100));
+    }
+    Cancel(this, minted + 1);
+  }
+
+  uint64_t Minted() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return sequence_;
+  }
+
  private:
   struct Claim {
     iree_host_size_t row;
@@ -1044,6 +1064,76 @@ TEST_F(RingedPairParkingTextServiceTest,
     ExpectShardsAgree(IdleMetrics());
     if (HasFailure()) return;
   }
+  EXPECT_GT(ParkedCount(0), 0u);
+}
+
+TEST_F(RingedPairParkingTextServiceTest,
+       EveryRingDecisionIsReadAndFreedOnceTheRingIsAtRest) {
+  StartPair();
+  constexpr size_t kConversations = 6;
+  constexpr size_t kTurns = 8;
+  std::vector<std::string> messages, transcripts;
+  size_t served = 0, refused = 0;
+  for (size_t turn = 0; turn < kTurns; ++turn) {
+    if (turn % 4 == 0) {
+      messages.clear();
+      transcripts.clear();
+      for (size_t i = 0; i < kConversations; ++i) {
+        transcripts.push_back(Prompt(5 + i % 4, 11 + i + turn));
+        messages.push_back(Message("user", transcripts.back()));
+      }
+    }
+    // A turn the ring rejects for capacity is asked again next turn.
+    auto take = [&](size_t i, const std::string& response) {
+      if (response.find("HTTP/1.1 200") != 0) {
+        ++refused;
+        return;
+      }
+      const std::string reply = Content(response);
+      EXPECT_EQ(reply, Oracle::Complete(transcripts[i], 2))
+          << "conversation " << i << " turn " << turn;
+      messages[i] += "," + Message("assistant", reply) + "," +
+                     Message("user", "b");
+      transcripts[i] += reply + "#b";
+      ++served;
+    };
+    std::vector<int> clients;
+    for (size_t i = 0; i < kConversations; ++i) {
+      if (turn % 2 && i % 2) {
+        take(i, Read(Send(Request(messages[i], 2)), /*allow_empty=*/true));
+        continue;
+      }
+      clients.push_back(Send(Request(messages[i], 2)));
+    }
+    const int rejected =
+        Send(Request(Message("user", Prompt(60, turn)), 2));
+    size_t next = 0;
+    for (size_t i = 0; i < kConversations; ++i) {
+      if (turn % 2 && i % 2) continue;
+      take(i, Read(clients[next++], /*allow_empty=*/true));
+    }
+    EXPECT_NE(Read(rejected, /*allow_empty=*/true).find("HTTP/1.1 200"), 0u);
+    const uint64_t minted = ring_.Minted();
+    const int cancelled =
+        Send(Request(Message("user", Prompt(9, 40 + turn)), 2));
+    ring_.CancelNext(minted);
+    Read(cancelled, /*allow_empty=*/true);
+    SCOPED_TRACE("turn " + std::to_string(turn));
+    // A shard catches up on its peers' rounds once it is idle. This ring does
+    // not step its shards together, so a cancellation can land on them at
+    // different points and their states are not compared here.
+    IdleMetrics();
+    const auto deadline =
+        std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (ring_.LiveDecisions() &&
+           std::chrono::steady_clock::now() < deadline) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    EXPECT_EQ(ring_.LiveDecisions(), 0u);
+    EXPECT_EQ(ring_.failed_shard(), TwoShardRing::kNone);
+    if (HasFailure()) return;
+  }
+  EXPECT_GE(served, kConversations * kTurns / 4) << refused << " refused";
   EXPECT_GT(ParkedCount(0), 0u);
 }
 

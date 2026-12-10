@@ -22,7 +22,7 @@ extern "C" {
 // waits for another. A record lives until every shard has read it, whether or
 // not its request is still in the ring: a shard that never read a park would
 // keep a history resident that its peers parked.
-#define LOOM_SERVE_TEXT_RING_DECISION_CAPACITY 256
+#define LOOM_SERVE_TEXT_RING_DECISION_CAPACITY 1024
 
 typedef struct loom_serve_text_ring_decisions_t {
   // Guards the table; shards of a ring may ask from different threads.
@@ -63,6 +63,10 @@ bool loom_serve_text_ring_decisions_catch_up(
     loom_serve_text_ring_decisions_t* decisions, iree_host_size_t shard_index,
     const loom_serve_text_shard_sequence_t* held, iree_host_size_t held_count,
     loom_serve_text_shard_decision_t* out_decision);
+
+// Number of records some shard has not read yet.
+iree_host_size_t loom_serve_text_ring_decisions_live(
+    loom_serve_text_ring_decisions_t* decisions);
 
 // Drops every record, once no shard of the ring is left to read one.
 void loom_serve_text_ring_decisions_clear(

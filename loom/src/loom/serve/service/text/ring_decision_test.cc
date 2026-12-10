@@ -191,8 +191,9 @@ TEST_F(RingDecisionTest, UndeliveredDecisionsAreNeverForgottenSilently) {
   loom_serve_text_shard_decision_t decision = {};
   IREE_EXPECT_STATUS_IS(
       IREE_STATUS_RESOURCE_EXHAUSTED,
-      loom_serve_text_ring_decisions_decide(decisions_.get(), 2, 1000, 0, 0,
-                                            &proposal, &decision));
+      loom_serve_text_ring_decisions_decide(
+          decisions_.get(), 2, LOOM_SERVE_TEXT_RING_DECISION_CAPACITY + 1, 0,
+          0, &proposal, &decision));
   EXPECT_EQ(Names(Decide(2, 1, 0, 1, Park({}))),
             std::vector<std::string>{"alice"});
 }
