@@ -9,22 +9,20 @@
 #include <array>
 #include <cstdint>
 #include <cstdio>
-#include <vector>
 
 #include "iree/async/frontier_tracker.h"
 #include "iree/async/util/proactor_pool.h"
 #include "iree/base/api.h"
 #include "iree/hal/api.h"
 #include "iree/hal/driver/amd/driver.h"
-#include "iree/hal/driver/amd/xdna/image/testdata/add_i32.h"
-#include "iree/hal/driver/amd/xdna/image/testdata/add_i32_npu4.h"
-#include "iree/hal/driver/amd/xdna/image/testdata/mul_i32.h"
-#include "iree/hal/driver/amd/xdna/image/testdata/mul_i32_npu4.h"
+#include "iree/hal/driver/amd/xdna/image/testdata/arithmetic.h"
 #include "iree/hal/memory/fixed_block_pool.h"
 #include "iree/hal/memory/slab_cache.h"
 #include "iree/hal/slab_pool.h"
 
 namespace {
+
+namespace programs = iree::hal::amd::xdna::testing;
 
 constexpr iree_device_size_t kBufferLength = 16 * sizeof(uint32_t);
 constexpr uint64_t kWarmupIterationCount = 8;
@@ -188,10 +186,8 @@ class XdnaQueueBenchmark : public benchmark::Fixture {
         iree_hal_slab_pool_create(device_group_, scope, &pool_options,
                                   iree_allocator_system(), &memory_pool_));
 
-    IREE_RETURN_IF_ERROR(
-        LoadExecutable(iree_hal_amd_xdna_test_mul_i32_create(),
-                       iree_hal_amd_xdna_test_mul_i32_npu4_create(),
-                       IREE_SV("mul_i32"), &executables_[0], &functions_[0]));
+    IREE_RETURN_IF_ERROR(LoadExecutable(programs::MultiplyI32(),
+                                        &executables_[0], &functions_[0]));
     for (auto*& buffer : buffers_) {
       IREE_RETURN_IF_ERROR(MakeBuffer(&buffer));
     }
@@ -210,9 +206,7 @@ class XdnaQueueBenchmark : public benchmark::Fixture {
     return MakeSemaphore(&gate_);
   }
 
-  iree_status_t LoadExecutable(const iree_file_toc_t* halo_toc,
-                               const iree_file_toc_t* npu4_toc,
-                               iree_string_view_t function_name,
+  iree_status_t LoadExecutable(programs::Program program,
                                iree_hal_executable_t** out_executable,
                                iree_hal_executable_function_t* out_function) {
     const auto* targets =
@@ -222,19 +216,9 @@ class XdnaQueueBenchmark : public benchmark::Fixture {
                               "expected one XDNA executable target, got %zu",
                               targets->target_count);
     }
-    const bool halo = iree_string_view_equal(
-        targets->targets[0].target_key, IREE_SV("amd.xdna.strix_halo.17f0_11"));
-    const iree_file_toc_t* toc = halo ? halo_toc : npu4_toc;
-    std::vector<uint8_t> bytes(toc[0].data, toc[0].data + toc[0].size);
-    iree_hal_executable_load_params_t params;
-    iree_hal_executable_load_params_initialize(&params);
-    params.executable_data =
-        iree_make_const_byte_span(bytes.data(), bytes.size());
-    IREE_RETURN_IF_ERROR(iree_hal_executable_load(
-        iree_hal_device_queue_family(device_, 0), &targets->targets[0], &params,
-        out_executable));
-    return iree_hal_executable_lookup_function_by_name(
-        *out_executable, function_name, out_function);
+    return programs::LoadProgram(iree_hal_queue_family(queue_),
+                                 &targets->targets[0], program, out_executable,
+                                 out_function);
   }
 
   iree_status_t MakeBuffer(iree_hal_buffer_t** out_buffer) {
@@ -413,10 +397,8 @@ class XdnaQueueBenchmark : public benchmark::Fixture {
     const auto dispatch_count = static_cast<iree_host_size_t>(state.range(0));
     if (sequence == ProgramSequence::kAlternating &&
         !HandleStatus(state,
-                      LoadExecutable(
-                          iree_hal_amd_xdna_test_add_i32_create(),
-                          iree_hal_amd_xdna_test_add_i32_npu4_create(),
-                          IREE_SV("add_i32"), &executables_[1], &functions_[1]),
+                      LoadExecutable(programs::AddI32(), &executables_[1],
+                                     &functions_[1]),
                       "alternate XDNA executable setup failed")) {
       return;
     }

@@ -21,14 +21,48 @@ using iree::hal::amd::xdna::testing::ImageFixture;
 using iree::hal::amd::xdna::testing::MakeImageTarget;
 using iree::hal::amd::xdna::testing::MakeOwnedByteSequence;
 
-static Status Admit(const std::vector<uint8_t>& bytes) {
+static Status Admit(
+    const std::vector<uint8_t>& bytes,
+    iree_hal_amd_xdna_image_target_t target = MakeImageTarget()) {
   auto source = MakeOwnedByteSequence(bytes);
-  const auto target = MakeImageTarget();
   iree_hal_amd_xdna_image_t* image = nullptr;
   Status status(iree_hal_amd_xdna_image_allocate(
       source.get(), &target, iree_allocator_system(), &image));
   iree_hal_amd_xdna_image_free(image);
   return status;
+}
+
+TEST(ImageTest, RequiresCompatibleControllerPagesAndAddressFields) {
+  const auto target = iree_hal_amd_xdna_image_target_aie4(1, 6);
+  const auto controller = ImageFixture::Controller();
+  IREE_ASSERT_OK(Admit(controller.Build(), target));
+  // A wider context is also incompatible with a partition-specific image.
+  IREE_EXPECT_STATUS_IS(
+      StatusCode::kFailedPrecondition,
+      Admit(controller.Build(), iree_hal_amd_xdna_image_target_aie4(2, 6)));
+  IREE_EXPECT_STATUS_IS(StatusCode::kFailedPrecondition,
+                        Admit(controller.Build()));
+  IREE_EXPECT_STATUS_IS(StatusCode::kFailedPrecondition,
+                        Admit(ImageFixture().Build(), target));
+  auto invalid = controller;
+  invalid.invocations[1].byte_length -= 4;
+  IREE_EXPECT_STATUS_IS(StatusCode::kInvalidArgument,
+                        Admit(invalid.Build(), target));
+  invalid = controller;
+  invalid.invocations[0].measurement = {32, 64};
+  IREE_EXPECT_STATUS_IS(StatusCode::kInvalidArgument,
+                        Admit(invalid.Build(), target));
+  invalid = controller;
+  invalid.relocations[1].maximum_value = UINT64_C(1) << 57;
+  IREE_EXPECT_STATUS_IS(StatusCode::kInvalidArgument,
+                        Admit(invalid.Build(), target));
+  invalid.relocations[1] = ImageFixture().relocations[1];
+  IREE_EXPECT_STATUS_IS(StatusCode::kInvalidArgument,
+                        Admit(invalid.Build(), target));
+  auto transaction = ImageFixture();
+  transaction.relocations[0] = controller.relocations[0];
+  IREE_EXPECT_STATUS_IS(StatusCode::kInvalidArgument,
+                        Admit(transaction.Build()));
 }
 
 TEST(ImageTest, RetainsSourceAndIndexedRequirements) {

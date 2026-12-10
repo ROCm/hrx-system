@@ -18,23 +18,36 @@ iree_status_t loom_service_image_sample_totals(
       {"generated_pixels", "pixels", LOOM_RUNTIME_TELEMETRY_COUNTER},
       {"queue", "nanoseconds", LOOM_RUNTIME_TELEMETRY_COUNTER},
       {"prepare", "nanoseconds", LOOM_RUNTIME_TELEMETRY_COUNTER},
+      {"specialization", "nanoseconds", LOOM_RUNTIME_TELEMETRY_COUNTER},
       {"admission", "nanoseconds", LOOM_RUNTIME_TELEMETRY_COUNTER},
       {"submit", "nanoseconds", LOOM_RUNTIME_TELEMETRY_COUNTER},
       {"execution", "nanoseconds", LOOM_RUNTIME_TELEMETRY_COUNTER},
       {"png", "nanoseconds", LOOM_RUNTIME_TELEMETRY_COUNTER},
+      {"base64", "nanoseconds", LOOM_RUNTIME_TELEMETRY_COUNTER},
+      {"image_ready", "nanoseconds", LOOM_RUNTIME_TELEMETRY_COUNTER},
+      {"service", "nanoseconds", LOOM_RUNTIME_TELEMETRY_COUNTER},
       {"json", "nanoseconds", LOOM_RUNTIME_TELEMETRY_COUNTER},
       {"png_bytes", "bytes", LOOM_RUNTIME_TELEMETRY_COUNTER},
   };
   const uint64_t values[] = {
-      totals->generated_images,  totals->generated_pixels,
-      totals->work.queue_ns,     totals->work.prepare_ns,
-      totals->work.admission_ns, totals->work.submit_ns,
-      totals->work.execution_ns, totals->work.png_ns,
-      totals->work.json_ns,      totals->work.png_bytes,
+      totals->generated_images,
+      totals->generated_pixels,
+      totals->work.queue_ns,
+      totals->work.prepare_ns,
+      totals->work.specialization_ns,
+      totals->work.admission_ns,
+      totals->work.submit_ns,
+      totals->work.execution_ns,
+      totals->work.png_ns,
+      totals->work.base64_ns,
+      totals->work.image_ready_ns,
+      totals->work.service_ns,
+      totals->work.json_ns,
+      totals->work.png_bytes,
   };
   static_assert(IREE_ARRAYSIZE(fields) == IREE_ARRAYSIZE(values),
                 "one value per image field");
-  const loom_runtime_telemetry_topic_t topic = {"image", 1,
+  const loom_runtime_telemetry_topic_t topic = {"image", 2,
                                                 IREE_ARRAYSIZE(fields), fields};
   return sink.emit(sink.self, &topic, values);
 }
@@ -53,7 +66,7 @@ static iree_status_t loom_service_image_prepared_fields(
   return sink.emit(sink.self, IREE_ARRAYSIZE(fields), fields);
 }
 
-enum { IMAGE_WORK_FIELD_COUNT = 8 };
+enum { IMAGE_WORK_FIELD_COUNT = 12 };
 
 static void loom_service_image_work_read_fields(
     const loom_service_image_work_t* work,
@@ -61,14 +74,22 @@ static void loom_service_image_work_read_fields(
   fields[0] = loom_runtime_telemetry_field_uint64("queue_ns", work->queue_ns);
   fields[1] =
       loom_runtime_telemetry_field_uint64("prepare_ns", work->prepare_ns);
-  fields[2] =
+  fields[2] = loom_runtime_telemetry_field_uint64("specialization_ns",
+                                                  work->specialization_ns);
+  fields[3] =
       loom_runtime_telemetry_field_uint64("admission_ns", work->admission_ns);
-  fields[3] = loom_runtime_telemetry_field_uint64("submit_ns", work->submit_ns);
-  fields[4] =
+  fields[4] = loom_runtime_telemetry_field_uint64("submit_ns", work->submit_ns);
+  fields[5] =
       loom_runtime_telemetry_field_uint64("execution_ns", work->execution_ns);
-  fields[5] = loom_runtime_telemetry_field_uint64("png_ns", work->png_ns);
-  fields[6] = loom_runtime_telemetry_field_uint64("json_ns", work->json_ns);
-  fields[7] = loom_runtime_telemetry_field_uint64("png_bytes", work->png_bytes);
+  fields[6] = loom_runtime_telemetry_field_uint64("png_ns", work->png_ns);
+  fields[7] = loom_runtime_telemetry_field_uint64("base64_ns", work->base64_ns);
+  fields[8] = loom_runtime_telemetry_field_uint64("image_ready_ns",
+                                                  work->image_ready_ns);
+  fields[9] =
+      loom_runtime_telemetry_field_uint64("service_ns", work->service_ns);
+  fields[10] = loom_runtime_telemetry_field_uint64("json_ns", work->json_ns);
+  fields[11] =
+      loom_runtime_telemetry_field_uint64("png_bytes", work->png_bytes);
 }
 
 static iree_status_t loom_service_image_request_fields(

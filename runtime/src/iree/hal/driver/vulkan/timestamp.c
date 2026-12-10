@@ -12,18 +12,32 @@
 #include "iree/hal/driver/vulkan/buffer.h"
 #include "iree/hal/driver/vulkan/device/library.h"
 
+void iree_hal_vulkan_timestamp_pipeline_initialize(
+    VkDriverId driver_id, iree_hal_vulkan_timestamp_pipeline_t* out_pipeline) {
+  *out_pipeline = (iree_hal_vulkan_timestamp_pipeline_t){0};
+  // XGL copies timestamp queries with a compute dispatch that PAL can omit
+  // when tracking transfers. A transfer-only dependency then lets the scatter
+  // read the previous ticks. TRANSFER_WRITE already covers the copy's writes.
+  if (driver_id == VK_DRIVER_ID_AMD_PROPRIETARY ||
+      driver_id == VK_DRIVER_ID_AMD_OPEN_SOURCE) {
+    out_pipeline->additional_copy_stages =
+        VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+  }
+}
+
 void iree_hal_vulkan_timestamp_pipeline_deinitialize(
     const iree_hal_vulkan_device_syms_t* syms, VkDevice logical_device,
     iree_hal_vulkan_timestamp_pipeline_t* pipeline) {
   if (pipeline->handle) {
     iree_vkDestroyPipeline(IREE_VULKAN_DEVICE(syms), logical_device,
                            pipeline->handle, NULL);
+    pipeline->handle = VK_NULL_HANDLE;
   }
   if (pipeline->layout) {
     iree_vkDestroyPipelineLayout(IREE_VULKAN_DEVICE(syms), logical_device,
                                  pipeline->layout, NULL);
+    pipeline->layout = VK_NULL_HANDLE;
   }
-  *pipeline = (iree_hal_vulkan_timestamp_pipeline_t){0};
 }
 
 static iree_status_t iree_hal_vulkan_timestamp_pipeline_prepare(
@@ -263,7 +277,8 @@ static void iree_hal_vulkan_timestamp_record_scatter(
     uint32_t count, VkDeviceAddress target_table) {
   const VkBufferMemoryBarrier2 barrier = {
       .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2,
-      .srcStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT,
+      .srcStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT |
+                      state->pipeline->additional_copy_stages,
       .srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT,
       .dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
       .dstAccessMask = VK_ACCESS_2_SHADER_READ_BIT,

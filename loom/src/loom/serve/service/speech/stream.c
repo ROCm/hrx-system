@@ -26,6 +26,10 @@ struct loom_serve_speech_stream_t {
   bool published;
   // Terminal result retained after service/model destruction.
   iree_status_t status;
+  // Whether successful service completion published request statistics.
+  bool has_statistics;
+  // Completed service facts retained independently of final-block consumption.
+  loom_serve_speech_request_statistics_t statistics;
   // CPU-written metadata, exposed only after publication on the owner.
   loom_serve_speech_block_t block;
   // Bounded copied F32 waveform, never a borrowed source allocation.
@@ -49,6 +53,8 @@ static bool loom_serve_speech_stream_credit(void* self) {
   const loom_serve_speech_stream_t* stream = self;
   return !stream->published;
 }
+
+static bool loom_serve_speech_stream_end_credit(void* self) { return true; }
 
 static iree_status_t loom_serve_speech_stream_encode(
     void* self, const loom_serve_speech_block_t* block) {
@@ -85,10 +91,14 @@ static void loom_serve_speech_stream_cancel(void* self) {
 
 static iree_status_t loom_serve_speech_stream_end(
     void* self, loom_service_telemetry_outcome_t outcome,
+    const loom_serve_speech_request_statistics_t* statistics,
     const iree_status_t status) {
   loom_serve_speech_stream_t* stream = self;
   stream->service_open = false;
-  if (outcome != LOOM_SERVICE_TELEMETRY_COMPLETED) {
+  if (outcome == LOOM_SERVICE_TELEMETRY_COMPLETED) {
+    stream->statistics = *statistics;
+    stream->has_statistics = true;
+  } else {
     stream->published = false;
     stream->status = iree_status_is_ok(status)
                          ? iree_status_from_code(IREE_STATUS_CANCELLED)
@@ -125,6 +135,7 @@ iree_status_t loom_serve_speech_stream_allocate(
       .self = stream,
       .is_open = loom_serve_speech_stream_open,
       .can_write = loom_serve_speech_stream_credit,
+      .can_end = loom_serve_speech_stream_end_credit,
       .encode = loom_serve_speech_stream_encode,
       .publish = loom_serve_speech_stream_publish,
       .cancel = loom_serve_speech_stream_cancel,
@@ -150,6 +161,11 @@ void loom_serve_speech_stream_consume(loom_serve_speech_stream_t* stream) {
 bool loom_serve_speech_stream_is_complete(
     const loom_serve_speech_stream_t* stream) {
   return !stream->service_open && !stream->published;
+}
+
+const loom_serve_speech_request_statistics_t*
+loom_serve_speech_stream_statistics(const loom_serve_speech_stream_t* stream) {
+  return stream->has_statistics ? &stream->statistics : NULL;
 }
 
 iree_status_t loom_serve_speech_stream_status(

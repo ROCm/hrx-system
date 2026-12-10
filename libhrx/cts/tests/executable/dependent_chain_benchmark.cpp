@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -160,13 +161,22 @@ class HrxRuntime {
                                   architecture, sizeof(architecture)));
     const auto image = FindImage(architecture);
     const auto data = image.data_fn(IREE_SV("dependent_chain.bin"));
-    Check(hrx_executable_load_data(device_, data.data, data.data_length,
-                                   image.family, image.target_key, &module_));
+    hrx_executable_target_info_t target_info = {};
+    Check(hrx_queue_select_executable_target(
+        queue_, {.data = image.family, .size = std::strlen(image.family)},
+        HRX_EXECUTABLE_TARGET_KIND_FLAG_EXACT, &target_info));
+    const hrx_executable_load_options_t load_options = {
+        .flags = HRX_EXECUTABLE_LOAD_FLAG_ALLOW_OPTIMIZATION,
+    };
+    Check(hrx_executable_load_data(
+        queue_, target_info.target,
+        {.data = data.data, .data_length = data.data_length}, &load_options,
+        &module_));
     Check(hrx_executable_lookup_export_by_name(module_, "dependent_chain",
                                                &ordinal_));
-    hrx_executable_export_info_t info;
+    const hrx_executable_export_info_t* info = nullptr;
     Check(hrx_executable_export_info(module_, ordinal_, &info));
-    Require(info.binding_count == 2 && info.constant_byte_length == 8,
+    Require(info->binding_count == 2 && info->constant_byte_length == 8,
             "unexpected dependent-chain kernel ABI");
     label_ = std::string("HRX ") + architecture + " " + FLAG_chain_device +
              " worker_wait=" + FLAG_chain_completion_wait_mode;
@@ -261,7 +271,10 @@ class HrxRuntime {
 
  private:
   static hrx_dispatch_config_t Config(const Workload& workload) {
-    return {{workload.count / 256, 1, 1}, {256, 1, 1}, 0};
+    return {
+        .workgroup_count = {workload.count / 256, 1, 1},
+        .workgroup_size = {256, 1, 1},
+    };
   }
   std::array<hrx_buffer_ref_t, 2> Bindings(const Workload& workload,
                                            uint32_t step) const {

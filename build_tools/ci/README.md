@@ -125,9 +125,12 @@ For example, a parent can own `renderD128,renderD144` and give the child only
 also sets `ROCR_VISIBLE_DEVICES`, its selection must overlap that grant.
 CI resolves these ordinals or GPU UUIDs once using KFD's compute-node order
 and render minors. Partitions on the same PCI function keep separate identities.
-If a hidden render node makes an ordinal ambiguous between the host and
-container, the controller must supply a render path or physical identity.
-An empty or conflicting assignment stops the job before device activation.
+When a kernel cgroup hides KFD topology nodes with `EPERM` and leaves exactly
+one compute/render node, process-relative rank zero resolves to that physical
+device. Every other hidden-node boundary remains ambiguous between the host and
+container, including an incomplete render-node mount, so the controller must
+supply a render path or physical identity. An empty or conflicting assignment
+stops the job before device activation.
 
 Native jobs build the checkout's `amdf-info` with their test configuration.
 The tool opens and releases the first compatible assigned GPU by its exact

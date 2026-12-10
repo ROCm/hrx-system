@@ -42,20 +42,9 @@ static iree_status_t loom_serve_text_tool_xml_consume(
       cursor->incomplete = true;
       return iree_ok_status();
     }
-    // Bound model-generated diagnostics and keep terminal control bytes out of
-    // server logs. The request still fails without publishing a partial call.
-    char preview[33];
-    const iree_host_size_t length =
-        iree_min(cursor->remaining.size, sizeof(preview) - 1);
-    for (iree_host_size_t i = 0; i < length; ++i) {
-      const unsigned char c = (unsigned char)cursor->remaining.data[i];
-      preview[i] = c >= 0x20 && c <= 0x7E ? (char)c : '.';
-    }
-    preview[length] = 0;
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                            "generated tool call expected '%.*s'; got '%s%s'",
-                            (int)literal.size, literal.data, preview,
-                            cursor->remaining.size > length ? "..." : "");
+                            "generated tool call expected '%.*s'",
+                            (int)literal.size, literal.data);
   }
   return iree_ok_status();
 }

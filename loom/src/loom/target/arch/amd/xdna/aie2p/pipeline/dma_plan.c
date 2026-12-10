@@ -201,8 +201,6 @@ const loom_aie2p_native_memory_layout_t loom_aie2p_sram_memory = {
 };
 
 loom_aie2p_native_queue_status_t loom_aie2p_native_queue_status(
-    const loom_xdna_array_family_t* family,
-    loom_xdna_tile_coordinate_t coordinate,
     const loom_aie2p_native_memory_layout_t* layout, uint16_t engine,
     loom_xdna_dma_direction_t direction) {
   const loom_xdna_register_field_id_t* fields =
@@ -229,8 +227,7 @@ loom_aie2p_native_queue_status_t loom_aie2p_native_queue_status(
     mask |= loom_xdna_register_field_encode(fields[i], 1);
   }
   return (loom_aie2p_native_queue_status_t){
-      .address = loom_xdna_register_field_address(family, fields[0], coordinate,
-                                                  &engine),
+      .offset = loom_xdna_register_field_offset(fields[0], &engine),
       .pending_mask = mask,
   };
 }

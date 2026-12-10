@@ -8,6 +8,7 @@
 
 #include <string.h>
 
+#include "iree/base/internal/json.h"
 #include "iree/tokenizer/vocab/vocab.h"
 #include "loom/runtime/program/input.h"
 #include "loom/runtime/program/json.h"
@@ -293,6 +294,36 @@ static iree_status_t loom_serve_text_source_evaluate_cache(
   return iree_ok_status();
 }
 
+// Versioned packages opt into the additive role explicitly. Unversioned direct
+// sources use the current development contract. Missing package capability data
+// denotes the released encode_epoch contract; malformed or differently sized
+// declarations cannot be interpreted as this fixed wire format.
+static iree_status_t loom_serve_text_source_resolve_verification_stops(
+    const loom_serve_text_options_t* options,
+    loom_serve_text_source_t* source) {
+  if (source->mode != LOOM_SERVE_TEXT_MODE_GENERATE) {
+    return iree_ok_status();
+  }
+  if (!options->sources.card) {
+    source->verification_stop_capacity =
+        LOOM_SERVE_TEXT_VERIFICATION_STOP_CAPACITY;
+    return iree_ok_status();
+  }
+  const loom_model_selection_t* selection =
+      loom_model_card_selection(options->sources.card);
+  int64_t capacity = 0;
+  IREE_RETURN_IF_ERROR(iree_json_try_lookup_int64(
+      selection->config, IREE_SV("llm.verification_stops"), 0, &capacity));
+  if (capacity != 0 && capacity != LOOM_SERVE_TEXT_VERIFICATION_STOP_CAPACITY) {
+    return iree_make_status(
+        IREE_STATUS_INVALID_ARGUMENT,
+        "llm.verification_stops must be 0 or %d, got %" PRId64,
+        LOOM_SERVE_TEXT_VERIFICATION_STOP_CAPACITY, capacity);
+  }
+  source->verification_stop_capacity = (iree_host_size_t)capacity;
+  return iree_ok_status();
+}
+
 iree_status_t loom_serve_text_source_initialize(
     loom_runtime_jit_t* jit, const loom_serve_text_options_t* options,
     iree_allocator_t host_allocator, loom_serve_text_source_t* out_source,
@@ -302,6 +333,8 @@ iree_status_t loom_serve_text_source_initialize(
   out_source->mode = options->mode;
   out_source->eos_token = -1;
   out_source->host_allocator = host_allocator;
+  IREE_RETURN_IF_ERROR(
+      loom_serve_text_source_resolve_verification_stops(options, out_source));
   IREE_RETURN_IF_ERROR(
       iree_vm_environment_allocate(host_allocator, &out_source->environment));
   IREE_RETURN_IF_ERROR(
@@ -351,9 +384,12 @@ iree_status_t loom_serve_text_source_initialize(
 iree_status_t loom_serve_text_source_compile_control(
     loom_runtime_jit_t* jit, const loom_serve_text_options_t* options,
     loom_serve_text_source_t* source) {
+  const iree_string_view_t encode_epoch = source->verification_stop_capacity
+                                              ? IREE_SV("encode_epoch_stops")
+                                              : IREE_SV("encode_epoch");
   const iree_string_view_t generation_roots[] = {IREE_SVL("step"),
                                                  IREE_SVL("epoch"),
-                                                 IREE_SVL("encode_epoch"),
+                                                 encode_epoch,
                                                  IREE_SVL("publish_epoch"),
                                                  IREE_SVL("encode_state"),
                                                  IREE_SVL("resize_state"),

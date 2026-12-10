@@ -1065,6 +1065,12 @@ static bool iree_async_proactor_iocp_commit_operation(
       iree_async_proactor_iocp_push_pending(proactor, operation);
       return false;
 
+    case IREE_ASYNC_OPERATION_TYPE_SOCKET_WAIT_SEND_CLOSED:
+      ((iree_async_socket_wait_send_closed_operation_t*)operation)->monitor =
+          iree_async_primitive_none();
+      iree_async_proactor_iocp_push_pending(proactor, operation);
+      return false;
+
     case IREE_ASYNC_OPERATION_TYPE_SOCKET_ACCEPT:
       iree_async_proactor_iocp_commit_socket_accept(
           proactor, (iree_async_socket_accept_operation_t*)operation, carrier);

@@ -1,0 +1,155 @@
+// RUN: pass vector-to-scalar,canonicalize,cse
+
+// A consumer can request a single lane without bypassing the final clamp.
+func.def @accumulate_one_lane(%a: vector<1xi8>, %b: vector<1xi8>, %c: vector<1xi32>) -> (i32) {
+  %c1 = index.constant 1 : index
+  %lhs = vector.fragment<lhs> %a shape [%c1, %c1] : vector<1xi8>
+  %rhs = vector.fragment<rhs> %b shape [%c1, %c1] : vector<1xi8>
+  %init = vector.fragment<init> %c shape [%c1, %c1] : vector<1xi32>
+  %result = vector.mma<saturate> %lhs, %rhs, %init : vector<1xi8>, vector<1xi8>, vector<1xi32>
+  %cell = vector.extract %result[0] : vector<1xi32> -> i32
+  func.return %cell : i32
+}
+// ----
+func.def @accumulate_one_lane(%a: vector<1xi8>, %b: vector<1xi8>, %c: vector<1xi32>) -> (i32) {
+  %c1 = index.constant 1 : index
+  %init = vector.fragment<init> %c shape [%c1, %c1] : vector<1xi32>
+  %21 = vector.extract %c[0] : vector<1xi32> -> i32
+  %103 = vector.extract %a[0] : vector<1xi8> -> i8
+  %102 = vector.extract %b[0] : vector<1xi8> -> i8
+  %30 = scalar.extsi %103 : i8 to i32
+  %31 = scalar.extsi %102 : i8 to i32
+  %32 = scalar.fmai %30, %31, %21 : i32
+  %33 = vector.extract %init[0] : vector<1xi32> -> i32
+  %34 = scalar.subi %32, %33 : i32
+  %35 = scalar.constant 0 : i32
+  %36 = scalar.cmpi slt, %34, %35 : i32
+  %50 = scalar.cmpi slt, %32, %33 : i32
+  %63 = scalar.constant -2147483648 : i32
+  %64 = scf.select %50, %32, %63 : i32
+  %79 = scalar.constant 2147483647 : i32
+  %92 = scf.select %50, %79, %32 : i32
+  %cell = scf.select %36, %64, %92 : i32
+  func.return %cell : i32
+}
+
+// ====
+
+// One signed 16-bit product fits in i32. Zero initialization needs no clamp.
+func.def @bounded_dot(%a: vector<1xi16>, %b: vector<1xi16>) -> (vector<1xi32>) {
+  %c1 = index.constant 1 : index
+  %c0 = vector.splati 0 : vector<1xi32>
+  %lhs = vector.fragment<lhs> %a shape [%c1, %c1] : vector<1xi16>
+  %rhs = vector.fragment<rhs> %b shape [%c1, %c1] : vector<1xi16>
+  %init = vector.fragment<init> %c0 shape [%c1, %c1] : vector<1xi32>
+  %result = vector.mma<saturate> %lhs, %rhs, %init : vector<1xi16>, vector<1xi16>, vector<1xi32>
+  func.return %result : vector<1xi32>
+}
+// ----
+func.def @bounded_dot(%a: vector<1xi16>, %b: vector<1xi16>) -> (vector<1xi32>) {
+  %c1 = index.constant 1 : index
+  %11 = vector.extract %a[0] : vector<1xi16> -> i16
+  %12 = vector.extract %b[0] : vector<1xi16> -> i16
+  %13 = scalar.extsi %11 : i16 to i32
+  %14 = scalar.extsi %12 : i16 to i32
+  %19 = scalar.muli %13, %14 : i32
+  %18 = vector.splat %19 : vector<1xi32>
+  %result = vector.fragment<result> %18 shape [%c1, %c1] : vector<1xi32>
+  func.return %result : vector<1xi32>
+}
+
+// ====
+
+// Two INT16_MIN * INT16_MIN terms can exceed INT32_MAX even starting at zero.
+func.def @wide_dot(%a: vector<2xi16>, %b: vector<2xi16>, %c: vector<1xi32>) -> (vector<1xi32>) {
+  %c1 = index.constant 1 : index
+  %c2 = index.constant 2 : index
+  %lhs = vector.fragment<lhs> %a shape [%c1, %c2] : vector<2xi16>
+  %rhs = vector.fragment<rhs> %b shape [%c2, %c1] : vector<2xi16>
+  %init = vector.fragment<init> %c shape [%c1, %c1] : vector<1xi32>
+  %result = vector.mma<saturate> %lhs, %rhs, %init : vector<2xi16>, vector<2xi16>, vector<1xi32>
+  func.return %result : vector<1xi32>
+}
+// ----
+func.def @wide_dot(%a: vector<2xi16>, %b: vector<2xi16>, %c: vector<1xi32>) -> (vector<1xi32>) {
+  %c1 = index.constant 1 : index
+  %init = vector.fragment<init> %c shape [%c1, %c1] : vector<1xi32>
+  %19 = vector.extract %init[0] : vector<1xi32> -> i32
+  %20 = scalar.extsi %19 : i32 to i64
+  %21 = index.constant 0 : index
+  %22 = index.constant 2 : index
+  %26 = scf.for %24 = [%21 to %22 step %c1](%25 = %20 : i64) -> (i64) {
+    %27 = vector.extract %a[%24] : vector<2xi16> -> i16
+    %28 = vector.extract %b[%24] : vector<2xi16> -> i16
+    %29 = scalar.extsi %27 : i16 to i64
+    %30 = scalar.extsi %28 : i16 to i64
+    %31 = scalar.fmai %29, %30, %25 : i64
+    scf.yield %31 : i64
+  }
+  %32 = scalar.constant -2147483648 : i64
+  %33 = scalar.maxsi %26, %32 : i64
+  %34 = scalar.constant 2147483647 : i64
+  %35 = scalar.minsi %33, %34 : i64
+  %36 = scalar.trunci %35 : i64 to i32
+  %38 = vector.splat %36 : vector<1xi32>
+  %result = vector.fragment<result> %38 shape [%c1, %c1] : vector<1xi32>
+  func.return %result : vector<1xi32>
+}
+
+// ====
+
+// Leave the original operation for target selection when even i64 cannot
+// represent the full sum. A fragment store must not fold a wrapping reduction.
+func.def @beyond_i64(%a: vector<2xi32>, %b: vector<2xi32>, %c: vector<1xi32>, %out: view<1x1xi32>) {
+  %c1 = index.constant 1 : index
+  %c2 = index.constant 2 : index
+  %lhs = vector.fragment<lhs> %a shape [%c1, %c2] : vector<2xi32>
+  %rhs = vector.fragment<rhs> %b shape [%c2, %c1] : vector<2xi32>
+  %init = vector.fragment<init> %c shape [%c1, %c1] : vector<1xi32>
+  %result = vector.mma<saturate> %lhs, %rhs, %init : vector<2xi32>, vector<2xi32>, vector<1xi32>
+  vector.fragment.store<result> %result, %out[0, 0] shape [%c1, %c1] : vector<1xi32>, view<1x1xi32>
+  func.return
+}
+// ----
+func.def @beyond_i64(%a: vector<2xi32>, %b: vector<2xi32>, %c: vector<1xi32>, %out: view<1x1xi32>) {
+  %c1 = index.constant 1 : index
+  %c2 = index.constant 2 : index
+  %lhs = vector.fragment<lhs> %a shape [%c1, %c2] : vector<2xi32>
+  %rhs = vector.fragment<rhs> %b shape [%c2, %c1] : vector<2xi32>
+  %init = vector.fragment<init> %c shape [%c1, %c1] : vector<1xi32>
+  %result = vector.mma<saturate> %lhs, %rhs, %init : vector<2xi32>, vector<2xi32>, vector<1xi32>
+  vector.fragment.store<result> %result, %out[0, 0] shape [%c1, %c1] : vector<1xi32>, view<1x1xi32>
+  func.return
+}
+
+// ====
+
+// Widen small results to i32, preserving the independent block extent.
+func.def @narrow_result(%a: vector<1xi8>, %b: vector<1xi8>, %c: vector<1xi8>) -> (vector<1xi8>) {
+  %c1 = index.constant 1 : index
+  %lhs = vector.fragment<lhs> %a shape [blocks(%c1), %c1, %c1] : vector<1xi8>
+  %rhs = vector.fragment<rhs> %b shape [blocks(%c1), %c1, %c1] : vector<1xi8>
+  %init = vector.fragment<init> %c shape [blocks(%c1), %c1, %c1] : vector<1xi8>
+  %result = vector.mma<saturate> %lhs, %rhs, %init : vector<1xi8>, vector<1xi8>, vector<1xi8>
+  func.return %result : vector<1xi8>
+}
+// ----
+func.def @narrow_result(%a: vector<1xi8>, %b: vector<1xi8>, %c: vector<1xi8>) -> (vector<1xi8>) {
+  %c1 = index.constant 1 : index
+  %init = vector.fragment<init> %c shape [blocks(%c1), %c1, %c1] : vector<1xi8>
+  %18 = vector.extract %init[0] : vector<1xi8> -> i8
+  %19 = scalar.extsi %18 : i8 to i32
+  %38 = vector.extract %a[0] : vector<1xi8> -> i8
+  %37 = vector.extract %b[0] : vector<1xi8> -> i8
+  %28 = scalar.extsi %38 : i8 to i32
+  %29 = scalar.extsi %37 : i8 to i32
+  %30 = scalar.fmai %28, %29, %19 : i32
+  %31 = scalar.constant -128 : i32
+  %32 = scalar.maxsi %30, %31 : i32
+  %33 = scalar.constant 127 : i32
+  %34 = scalar.minsi %32, %33 : i32
+  %35 = scalar.trunci %34 : i32 to i8
+  %39 = vector.splat %35 : vector<1xi8>
+  %result = vector.fragment<result> %39 shape [blocks(%c1), %c1, %c1] : vector<1xi8>
+  func.return %result : vector<1xi8>
+}

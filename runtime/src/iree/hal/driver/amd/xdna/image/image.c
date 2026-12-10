@@ -23,7 +23,7 @@ struct iree_hal_amd_xdna_image_t {
 
 static iree_status_t iree_hal_amd_xdna_image_read_native(
     iree_byte_sequence_t* source,
-    const iree_hal_amd_xdna_aie2p_target_t* target, iree_allocator_t allocator,
+    const iree_hal_amd_xdna_image_target_t* target, iree_allocator_t allocator,
     iree_hal_amd_xdna_image_tables_t* out_tables) {
   iree_hal_amd_xdna_image_directory_t* directory = NULL;
   IREE_RETURN_IF_ERROR(iree_hal_amd_xdna_image_directory_allocate(
@@ -88,12 +88,12 @@ static iree_status_t iree_hal_amd_xdna_image_read_native(
 
 iree_status_t iree_hal_amd_xdna_image_allocate(
     iree_byte_sequence_t* source_sequence,
-    const iree_hal_amd_xdna_aie2p_target_t* target,
+    const iree_hal_amd_xdna_image_target_t* target,
     iree_allocator_t host_allocator, iree_hal_amd_xdna_image_t** out_image) {
   IREE_ASSERT_ARGUMENT(out_image);
   *out_image = NULL;
   if (target == NULL || target->context.column_count == 0 ||
-      target->context.row_count == 0 ||
+      target->context.row_count == 0 || target->instruction_granularity == 0 ||
       !iree_is_power_of_two_uint64(target->instruction_alignment)) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "invalid XDNA target contract");

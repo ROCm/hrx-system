@@ -26,15 +26,15 @@ repository root. The input MLIR comes from the upstream IRON programs.
 python3 runtime/src/iree/hal/driver/amd/xdna/image/testdata/aie/regenerate.py
 ```
 
-## Native Loom images
+## AIE2P transaction images
 
 `mul_i32.loom` and `add_i32.loom` produce the native images used by the loader
 and execution CTS. Their exports multiply or add sixteen little-endian i32
 pairs, retaining each result's low 32 bits. Both have three buffer bindings:
 read-only lhs, read-only rhs and write-only output, each 64 bytes.
 
-All images use one column and six rows with a resident compute worker. The
-establishing invocation loads code and configures the array; its continuation
+These images use one column and six rows with a resident compute worker. The
+establishing invocation loads code and configures the array. Its continuation
 reuses that state only when the caller separately guarantees its residency.
 Independent time-sliced native submissions use the establishing invocation
 because context lifetime does not guarantee retained tile state. Each finite
@@ -75,10 +75,38 @@ iree-bazel-run //loom/src/loom/tools/loom-compile -- \
   --output=runtime/src/iree/hal/driver/amd/xdna/image/testdata/sparse_copy_i32.xdna
 ```
 
-Strix and Krackan share the NPU4 execution-profile identity; Halo uses its own
-profile. The native CTS selects the matching intact image from the endpoint,
-checks exact numerical results with changing inputs, and exercises independent
-context lifetimes and caller-owned shared data. A prequeued multiplication and
+Strix and Krackan share the NPU4 execution-profile identity. Halo uses its
+own profile.
+
+## AIE4 controller images
+
+`mul_i32_aie4.xdna` and `add_i32_aie4.xdna` implement the same three-binding
+interface and arithmetic. Each has one invocation that runs on the primary
+controller. It routes both input streams through the memory tile, loads the
+compute program, starts the core, and waits for the output transfer to drain
+at both ends. It resets the core before returning. Consecutive invocations
+can use different programs and addresses on the same placement.
+
+[arithmetic.s](aie4/arithmetic.s) names three address fields in inline shim
+descriptors. The assembler resolves their offsets into native ELF relocation
+records. The linker emits a read-only metadata segment and one load with an
+8 KiB memory extent. Only the used prefix occupies space in the file.
+
+To regenerate both images, put the [LLVM-AIE compiler and linker](https://github.com/Xilinx/llvm-aie/tree/1ebbbcbdbdb35f854a2990f55d26ed4299e59562)
+on `PATH` and run the following from the repository root. The script links
+the tile at PC zero and compares the complete ELFs from the `aie4a` and
+`aie4b` triples before updating the fixtures. Regular builds and tests embed
+the files directly.
+
+```sh
+python3 runtime/src/iree/hal/driver/amd/xdna/image/testdata/aie4/regenerate.py
+```
+
+## Execution coverage
+
+The native CTS asks the live queue family to admit an image, checks exact
+results with changing inputs, and exercises independent context lifetimes
+and caller-owned shared data. A prequeued multiplication and
 addition pair uses different binding addresses and immutable slices of one
 instruction allocation. Addition consumes multiplication's output without a
 host wait or data copy between them. Repeated pairs exercise program rotation

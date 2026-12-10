@@ -6,8 +6,7 @@
 
 #include "loomc/target/amd/xdna.h"
 
-#include "loom/target/arch/amd/xdna/aie2p/profile.h"
-#include "loom/target/emit/native/aie2p/elf_compiler_provider.h"
+#include "loom/target/emit/native/xdna/elf_compiler_provider.h"
 #include "loomc/iree.h"
 #include "target.h"
 
@@ -15,7 +14,7 @@ loomc_status_t loomc_target_environment_create_xdna(
     loomc_allocator_t allocator,
     loomc_target_environment_t** out_target_environment) {
   return loomc_target_environment_create_from_provider_set_internal(
-      &loom_aie2p_compiler_provider_set, allocator, out_target_environment);
+      &loom_xdna_compiler_provider_set, allocator, out_target_environment);
 }
 
 loomc_status_t loomc_target_profile_create_xdna(
@@ -31,12 +30,12 @@ loomc_status_t loomc_target_profile_create_xdna(
     return loomc_make_status(LOOMC_STATUS_INVALID_ARGUMENT,
                              "device key requires storage for nonzero size");
   }
-  const loom_aie2p_target_profile_t* profile = NULL;
-  LOOMC_RETURN_IF_ERROR(loomc_status_from_iree(loom_aie2p_target_profile_select(
+  const loom_target_profile_t* profile = NULL;
+  LOOMC_RETURN_IF_ERROR(loomc_status_from_iree(loom_xdna_select_profile(
       iree_string_view_from_loomc(device_key), &profile)));
   // Generated profiles have process lifetime. The generic handle borrows the
   // immutable facts and never destroys them when its destructor is NULL.
   return loomc_target_profile_create(target_environment, device_key,
-                                     (loom_target_profile_t*)&profile->base,
-                                     NULL, allocator, out_profile);
+                                     (loom_target_profile_t*)profile, NULL,
+                                     allocator, out_profile);
 }

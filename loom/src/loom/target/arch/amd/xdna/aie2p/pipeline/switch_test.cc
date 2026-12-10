@@ -14,12 +14,12 @@
 #include "iree/testing/status_matchers.h"
 #include "loom/analysis/pipeline/lifetimes.h"
 #include "loom/pass/types.h"
-#include "loom/target/arch/amd/xdna/aie2p/array/route.h"
 #include "loom/target/arch/amd/xdna/aie2p/pipeline/connectivity.h"
 #include "loom/target/arch/amd/xdna/aie2p/pipeline/native.h"
 #include "loom/target/arch/amd/xdna/aie2p/pipeline/sharing.h"
 #include "loom/target/arch/amd/xdna/array/facts.h"
 #include "loom/target/arch/amd/xdna/array/registers.h"
+#include "loom/target/arch/amd/xdna/array/route.h"
 
 namespace {
 
@@ -48,7 +48,7 @@ class Aie2pSwitchTest : public ::testing::TestWithParam<loom_xdna_tile_kind_t> {
       }
     }
     // Include all 32 packet IDs and their multicast branches.
-    IREE_ASSERT_OK(loom_aie2p_array_route_builder_initialize(
+    IREE_ASSERT_OK(loom_xdna_array_route_builder_initialize(
         context_.family, 128, &arena_, &context_.routing));
   }
 
@@ -62,8 +62,8 @@ class Aie2pSwitchTest : public ::testing::TestWithParam<loom_xdna_tile_kind_t> {
                 uint8_t destination_channel, uint8_t packet,
                 bool register_command = false, size_t lifetime_head = 0) {
     const auto index = static_cast<uint32_t>(context_.routing.route_count);
-    loom_aie2p_array_route_tree_t tree = {};
-    ASSERT_TRUE(loom_aie2p_array_route_stream(
+    loom_xdna_array_route_tree_t tree = {};
+    ASSERT_TRUE(loom_xdna_array_route_stream(
         &context_.routing, index, &tree, coordinate_, source, source_channel,
         coordinate_, destination, destination_channel, packet != UINT8_MAX));
     routes_.resize(context_.routing.route_count);
@@ -282,18 +282,18 @@ class Aie2pControlSwitchTest : public Aie2pSwitchTest {
     for (uint32_t i = 0; i < count; ++i) {
       const size_t first = context_.routing.route_count;
       const uint32_t source = next_source_++;
-      loom_aie2p_array_route_tree_t tree = {};
+      loom_xdna_array_route_tree_t tree = {};
       // The first DMA path carries packets; the others occupy the remaining
       // southbound lanes without sharing them with control traffic.
-      ASSERT_TRUE(loom_aie2p_array_route_workers(&context_.routing, source,
-                                                 &tree, sources[i], engines[i],
-                                                 {0, 1}, i, i == 0));
+      ASSERT_TRUE(loom_xdna_array_route_dma(&context_.routing, source, &tree,
+                                            sources[i], engines[i], {0, 1}, i,
+                                            i == 0));
       loom_aie2p_native_route_label(&context_, first, i == 0 ? 16 : UINT8_MAX,
                                     false, UINT32_MAX);
       if (i == 0) {
-        IREE_ASSERT_OK(loom_aie2p_array_route_sharing_initialize(
+        IREE_ASSERT_OK(loom_xdna_array_route_sharing_initialize(
             &context_.routing, first, context_.routing.route_count - first,
-            {0, 1}, LOOM_AIE2P_ARRAY_ROUTE_CARRIER_GRANTED_PAYLOAD,
+            {0, 1}, LOOM_XDNA_ARRAY_ROUTE_CARRIER_GRANTED_PAYLOAD,
             &delivery->sharing));
       }
     }

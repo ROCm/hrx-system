@@ -37,8 +37,10 @@ typedef struct loom_service_finite_protocol_t {
                               loom_service_finite_request_t* out_request);
   // Releases all concrete request storage, including its source input buffer.
   void (*deinitialize)(loom_service_finite_request_t* request);
-  // Encodes trusted row spans from the checked source plan in client order.
-  // Semantic result failures propagate; no native neural postprocessing occurs.
+  // Encodes trusted row spans from the checked source plan in client order as
+  // one top-level JSON object ending in '}' with no trailing bytes. The service
+  // appends terminal metadata at that boundary. Semantic result failures
+  // propagate; no native neural postprocessing occurs.
   iree_status_t (*response)(const loom_service_finite_request_t* request,
                             iree_string_view_t model,
                             const iree_const_byte_span_t* rows,

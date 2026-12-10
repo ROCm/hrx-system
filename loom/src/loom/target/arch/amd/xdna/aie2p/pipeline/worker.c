@@ -7,6 +7,7 @@
 #include "loom/target/arch/amd/xdna/aie2p/pipeline/worker.h"
 
 #include "loom/target/arch/amd/xdna/aie2p/pipeline/control_packet.h"
+#include "loom/target/arch/amd/xdna/array/worker.h"
 
 iree_status_t loom_aie2p_worker_builder_initialize(
     loom_module_t* module, iree_arena_allocator_t* arena,
@@ -16,14 +17,6 @@ iree_status_t loom_aie2p_worker_builder_initialize(
       .arena = arena,
       .descriptors = loom_aie2p_core_descriptor_set(),
   };
-  for (iree_host_size_t i = 0; i < module->symbols.count; ++i) {
-    if (module->symbols.entries[i].name_id == LOOM_STRING_ID_INVALID) {
-      continue;
-    }
-    IREE_RETURN_IF_ERROR(loom_symbol_map_insert(
-        &out_builder->names, arena, module->symbols.entries[i].name_id,
-        (loom_symbol_id_t)i));
-  }
   IREE_RETURN_IF_ERROR(loom_module_intern_string(
       module, IREE_SV("amd.xdna.aie2p.core"), &out_builder->contract));
   IREE_RETURN_IF_ERROR(loom_module_intern_string(module, IREE_SV("i"),
@@ -42,22 +35,8 @@ iree_status_t loom_aie2p_worker_builder_initialize(
 
 iree_status_t loom_aie2p_worker_symbol(loom_aie2p_worker_builder_t* context,
                                        loom_symbol_ref_t* out_symbol) {
-  loom_string_id_t name = LOOM_STRING_ID_INVALID;
-  do {
-    char text[48];
-    iree_snprintf(text, sizeof(text), "__aie2p_worker_helper_%u",
-                  context->next_name++);
-    IREE_RETURN_IF_ERROR(loom_module_intern_string(
-        context->module, iree_make_cstring_view(text), &name));
-  } while (loom_symbol_map_find(&context->names, name) !=
-           LOOM_SYMBOL_ID_INVALID);
-  *out_symbol = loom_symbol_ref_null();
-  IREE_RETURN_IF_ERROR(
-      loom_module_add_symbol(context->module, name, &out_symbol->symbol_id));
-  out_symbol->module_id = 0;
-  IREE_RETURN_IF_ERROR(loom_symbol_map_insert(&context->names, context->arena,
-                                              name, out_symbol->symbol_id));
-  return iree_ok_status();
+  return loom_xdna_worker_symbol(context->module, "aie2p", &context->next_name,
+                                 out_symbol);
 }
 
 iree_status_t loom_aie2p_worker_helper(
@@ -66,23 +45,10 @@ iree_status_t loom_aie2p_worker_helper(
     iree_host_size_t result_count, loom_builder_t* builder,
     loom_symbol_ref_t* out_symbol, loom_op_t** out_function) {
   IREE_RETURN_IF_ERROR(loom_aie2p_worker_symbol(context, out_symbol));
-  loom_builder_initialize(context->module, &context->module->arena,
-                          loom_module_block(context->module), builder);
-  IREE_RETURN_IF_ERROR(loom_low_func_def_build(
-      builder, 0, 0, 0, 0, 0, 0, 0, 0, 0, context->contract,
-      loom_symbol_ref_null(), 0, loom_named_attr_slice_empty(),
-      loom_named_attr_slice_empty(), LOOM_STRING_ID_INVALID,
-      loom_named_attr_slice_empty(), *out_symbol, arguments, argument_count,
-      results, result_count, NULL, 0, NULL, 0, LOOM_LOCATION_UNKNOWN,
-      out_function));
-  loom_target_function_version_t* version = NULL;
-  IREE_RETURN_IF_ERROR(loom_pipeline_realization_register_helper(
+  return loom_xdna_worker_define_helper(
       context->module, context->realization, context->worker_index,
-      loom_func_like_cast(context->module, *out_function),
-      context->diagnostic_emitter, &version));
-  loom_builder_enter_region(builder, *out_function,
-                            loom_low_func_def_body(*out_function));
-  return iree_ok_status();
+      context->diagnostic_emitter, context->contract, *out_symbol, arguments,
+      argument_count, results, result_count, builder, out_function);
 }
 
 iree_status_t loom_aie2p_worker_constant(loom_aie2p_worker_builder_t* context,

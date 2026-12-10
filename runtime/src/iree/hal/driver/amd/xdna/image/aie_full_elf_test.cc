@@ -7,8 +7,8 @@
 #include <cstring>
 #include <vector>
 
-#include "iree/hal/driver/amd/xdna/image/aie2p/npu2.h"
 #include "iree/hal/driver/amd/xdna/image/image.h"
+#include "iree/hal/driver/amd/xdna/image/target.h"
 #include "iree/hal/driver/amd/xdna/image/testdata/aie/full_elf_42.h"
 #include "iree/hal/driver/amd/xdna/image/testing/image_fixture.h"
 #include "iree/testing/gtest.h"
@@ -43,8 +43,8 @@ class AieFullElfTest : public ::testing::Test {
   void SetUp() override {
     // This producer targets the AIE2P architecture and carries no Loom
     // execution-profile ID. Exercise the loader on an unlisted endpoint.
-    IREE_ASSERT_OK(iree_hal_amd_xdna_aie2p_npu2_target_initialize(
-        IREE_SV("amd.xdna.unlisted"), 1, &target_));
+    target_ =
+        iree_hal_amd_xdna_image_target_aie2p(IREE_SV("amd.xdna.unlisted"), 1);
     target_.supports_load_pdi = true;
     // The first file uses a single PDI. The second can reinitialize a
     // placement.
@@ -62,7 +62,7 @@ class AieFullElfTest : public ::testing::Test {
   // Source data for the expanded compiler fixture or one test variation.
   std::vector<uint8_t> bytes_;
   // Effective queue instruction capabilities and placement geometry.
-  iree_hal_amd_xdna_aie2p_target_t target_ = {};
+  iree_hal_amd_xdna_image_target_t target_ = {};
   // Admitted image, released even after a fatal test assertion.
   iree_hal_amd_xdna_image_t* image_ = nullptr;
 };

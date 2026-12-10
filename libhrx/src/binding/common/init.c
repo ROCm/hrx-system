@@ -746,7 +746,9 @@ void iree_hal_streaming_cleanup_global(void) {
   iree_hal_streaming_context_cleanup_thread(
       iree_hal_streaming_tls_get(device_registry->context_key));
 
-  // Detach registry ownership; caller-owned context references remain live.
+  // Detach the context list after the frontend has released every non-registry
+  // reference. Dropping these final list references below tears down all
+  // contexts before their device entries and HRX group.
   iree_slim_mutex_lock(&device_registry->context_list.mutex);
   iree_hal_streaming_context_t* context_head =
       device_registry->context_list.head;

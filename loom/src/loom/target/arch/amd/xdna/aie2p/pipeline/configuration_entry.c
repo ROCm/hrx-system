@@ -6,7 +6,6 @@
 
 #include "loom/target/arch/amd/xdna/aie2p/pipeline/configuration_entry.h"
 
-#include "loom/codegen/low/launch_config_program.h"
 #include "loom/error/parameter.h"
 #include "loom/ir/context.h"
 #include "loom/ir/module.h"
@@ -15,7 +14,8 @@
 #include "loom/ops/low/ops.h"
 #include "loom/pass/value_facts.h"
 #include "loom/rewrite/rewriter.h"
-#include "loom/target/arch/amd/xdna/aie2p/array/abi_layout.h"
+#include "loom/target/arch/amd/xdna/array/abi_layout.h"
+#include "loom/target/arch/amd/xdna/array/invocation.h"
 #include "loom/target/arch/amd/xdna/error_catalog.h"
 #include "loom/target/function_version.h"
 
@@ -100,28 +100,13 @@ iree_status_t loom_aie2p_configuration_entry_realize(
   }
 
   const loom_symbol_ref_t symbol = loom_func_like_callee(function);
-  loom_kernel_launch_config_program_t* launch_program =
-      loom_kernel_launch_config_program_from_pass(pass);
-  if (launch_program) {
-    const loom_kernel_launch_config_t configuration = {
-        .workgroup_count = {1, 1, 1},
-        .workgroup_size = {1, 1, 1},
-        .workgroup_cluster_size = {1, 1, 1},
-        .subgroup_size = 1,
-    };
-    IREE_RETURN_IF_ERROR(loom_kernel_launch_config_program_capture_static(
-        launch_program,
-        loom_string_table_get(
-            &module->strings,
-            module->symbols.entries[symbol.symbol_id].name_id),
-        &configuration));
-  }
+  IREE_RETURN_IF_ERROR(loom_xdna_array_capture_launch(pass, module, symbol));
   loom_string_id_t contract;
   IREE_RETURN_IF_ERROR(loom_module_intern_string(
       module, IREE_SV("amd.xdna.aie2p.configuration"), &contract));
   loom_attribute_t layout;
   IREE_RETURN_IF_ERROR(
-      loom_aie2p_array_abi_layout_make_attr(module, argument_count, &layout));
+      loom_xdna_array_abi_layout_make_attr(module, argument_count, &layout));
   const bool retained = iree_any_bit_set(
       module->symbols.entries[symbol.symbol_id].flags, LOOM_SYMBOL_FLAG_RETAIN);
   const uint8_t visibility = loom_func_like_visibility(function);

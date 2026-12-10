@@ -152,26 +152,6 @@ static_assert(HRX_BUFFER_USAGE_STORAGE == IREE_HAL_BUFFER_USAGE_STORAGE,
 static_assert(HRX_BUFFER_USAGE_DEFAULT == IREE_HAL_BUFFER_USAGE_DEFAULT,
               "buffer usage mismatch");
 
-// HRX dispatch flags intentionally use their own bit assignments. Translate
-// them instead of casting into IREE HAL dispatch flags.
-static inline hrx_status_t hrx_iree_dispatch_flags_from_hrx(
-    uint32_t hrx_flags, iree_hal_dispatch_flags_t* out_iree_flags) {
-  *out_iree_flags = IREE_HAL_DISPATCH_FLAG_NONE;
-  const uint32_t supported_flags = HRX_DISPATCH_FLAG_CUSTOM_DIRECT_ARGUMENTS |
-                                   HRX_DISPATCH_FLAG_ALLOW_INLINE_EXECUTION;
-  if (IREE_UNLIKELY(hrx_flags & ~supported_flags)) {
-    return hrx_make_status(HRX_STATUS_INVALID_ARGUMENT,
-                           "unsupported HRX dispatch flags");
-  }
-  if (hrx_flags & HRX_DISPATCH_FLAG_CUSTOM_DIRECT_ARGUMENTS) {
-    *out_iree_flags |= IREE_HAL_DISPATCH_FLAG_CUSTOM_DIRECT_ARGUMENTS;
-  }
-  if (hrx_flags & HRX_DISPATCH_FLAG_ALLOW_INLINE_EXECUTION) {
-    *out_iree_flags |= IREE_HAL_DISPATCH_FLAG_ALLOW_INLINE_EXECUTION;
-  }
-  return hrx_ok_status();
-}
-
 // Buffer view metadata.
 static_assert(HRX_ELEMENT_TYPE_NONE == IREE_HAL_ELEMENT_TYPE_NONE,
               "element type mismatch");
@@ -332,6 +312,9 @@ typedef struct hrx_graph_s {
   hrx_graph_edge_t* additional_edges;
   iree_host_size_t additional_edge_count;
 
+  // Union of exact queue features required by accepted kernel nodes.
+  iree_hal_queue_feature_flags_t required_queue_features;
+
   uint32_t flags;
 } hrx_graph_s;
 
@@ -362,19 +345,18 @@ typedef struct hrx_buffer_view_s {
   hrx_buffer_t buffer;
 } hrx_buffer_view_s;
 
-// HAL executable wrapper for direct queue/stream dispatch.
+// HRX owner for one loaded executable and its immutable metadata snapshot.
 typedef struct hrx_executable_s {
-  // Reference count for the executable wrapper.
-  iree_atomic_ref_count_t ref_count;
+  // Retainable resource prefix used by graph ownership sets.
+  iree_hal_resource_t resource;
   // Retained HAL executable containing the native functions.
   iree_hal_executable_t* hal_executable;
   // Retained device that owns the HAL executable.
   hrx_device_t device;
-  // Number of NUL-terminated export names snapshotted at load time.
+  // Number of snapshotted exports.
   iree_host_size_t export_count;
-  // Single allocation containing the export name pointer table followed by the
-  // NUL-terminated name storage.
-  const char** export_names;
+  // Export metadata stored in the same allocation as this owner.
+  hrx_executable_export_info_t* exports;
 } hrx_executable_s;
 
 typedef struct iree_async_proactor_pool_t iree_async_proactor_pool_t;

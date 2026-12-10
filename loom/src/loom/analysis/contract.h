@@ -387,6 +387,9 @@ typedef struct loom_contract_request_t {
   // Exact K-group element count when proven, or 0 when dynamic.
   uint16_t k_group_size;
 
+  // Every lane of the accumulator payload is proven to be positive zero.
+  bool accumulator_payload_is_zero;
+
   // Left-hand source operand facts.
   loom_contract_operand_t lhs;
 
@@ -450,6 +453,8 @@ typedef enum loom_contract_rejection_detail_e {
   // Matrix result payload is not representable by the scalar reference
   // aggregate shape selected for the op.
   LOOM_CONTRACT_REJECTION_DETAIL_MATRIX_RESULT_FRAGMENT_PAYLOAD = 4,
+  // The available integer widths cannot prove an exact clamped reduction.
+  LOOM_CONTRACT_REJECTION_DETAIL_MATRIX_SATURATION_RANGE = 5,
 } loom_contract_rejection_detail_t;
 
 typedef struct loom_contract_diagnostic_t {

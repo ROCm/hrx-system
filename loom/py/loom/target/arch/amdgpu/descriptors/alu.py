@@ -1393,6 +1393,133 @@ def _v_mad_u32_u24_literal_overlay(literal_source: str) -> AmdgpuDescriptorOverl
     )
 
 
+def _v_sad_u8_immediate_operands(
+    immediate_source: str,
+) -> tuple[str, tuple[AmdgpuOperandOverlay, ...], tuple[str, ...]]:
+    source_fields = {
+        "src0": ("SRC0", "a", _sgpr_vgpr_operand("a")),
+        "src1": ("SRC1", "b", _sgpr_vgpr_operand("b")),
+        "src2": ("SRC2", "addend", _sgpr_vgpr_operand("addend")),
+    }
+    immediate_field = source_fields[immediate_source][0]
+    operands = [AmdgpuOperandOverlay("VDST", _vgpr_result())]
+    asm_operands = []
+    for source_name, (xml_field, field_name, operand) in source_fields.items():
+        if source_name == immediate_source:
+            continue
+        asm_operands.append(field_name)
+        operands.append(AmdgpuOperandOverlay(xml_field, operand))
+    return immediate_field, tuple(operands), tuple(asm_operands)
+
+
+def _v_sad_u8_variant_overlays(
+    *,
+    mnemonic: str,
+    instruction_name: str,
+    semantic_tag: str,
+    include_literal_forms: bool = True,
+) -> tuple[AmdgpuDescriptorOverlay, ...]:
+    sources = (
+        ("src0", "a"),
+        ("src1", "b"),
+        ("src2", "addend"),
+    )
+    modes = ("inline", "lit") if include_literal_forms else ("inline",)
+    operand_forms = tuple(
+        _literal_operand_form(
+            replacement_descriptor=f"amdgpu.{mnemonic}.{source}_{mode}",
+            source_operand=operand,
+        )
+        for mode in modes
+        for source, operand in sources
+    )
+    base = AmdgpuDescriptorOverlay(
+        descriptor_key=f"amdgpu.{mnemonic}",
+        instruction_name=instruction_name,
+        mnemonic=mnemonic,
+        encoding_name="ENC_VOP3",
+        semantic_tag=semantic_tag,
+        schedule_class=_SCHEDULE_VALU,
+        operands=(
+            AmdgpuOperandOverlay("VDST", _vgpr_result()),
+            AmdgpuOperandOverlay("SRC0", _sgpr_vgpr_operand("a")),
+            AmdgpuOperandOverlay("SRC1", _sgpr_vgpr_operand("b")),
+            AmdgpuOperandOverlay("SRC2", _sgpr_vgpr_operand("addend")),
+        ),
+        operand_forms=operand_forms,
+        constraints=_REMATERIALIZABLE_RESULT_CONSTRAINTS,
+        flags=(DescriptorFlag.DEAD_REMOVABLE,),
+    )
+    overlays = [base]
+    for source, _ in sources:
+        inline_field, operands, asm_operands = _v_sad_u8_immediate_operands(source)
+        overlays.append(
+            AmdgpuDescriptorOverlay(
+                descriptor_key=f"amdgpu.{mnemonic}.{source}_inline",
+                instruction_name=instruction_name,
+                mnemonic=f"{mnemonic}_{source}_inline",
+                encoding_name="ENC_VOP3",
+                semantic_tag=semantic_tag,
+                schedule_class=_SCHEDULE_VALU,
+                operands=operands,
+                asm_forms=_asm(
+                    results=("dst",),
+                    operands=asm_operands,
+                    immediates=("imm32",),
+                ),
+                immediate_fields=(inline_field,),
+                immediates=(_SOURCE_INLINE_U32_IMMEDIATE,),
+                constraints=_REMATERIALIZABLE_RESULT_CONSTRAINTS,
+                flags=(DescriptorFlag.DEAD_REMOVABLE,),
+            )
+        )
+        if include_literal_forms:
+            overlays.append(
+                AmdgpuDescriptorOverlay(
+                    descriptor_key=f"amdgpu.{mnemonic}.{source}_lit",
+                    instruction_name=instruction_name,
+                    mnemonic=f"{mnemonic}_{source}_lit",
+                    encoding_name="ENC_VOP3",
+                    encoding_format_id=AMDGPU_ENCODING_FORMAT_VOP3_LITERAL,
+                    semantic_tag=semantic_tag,
+                    schedule_class=_SCHEDULE_VALU,
+                    operands=operands,
+                    asm_forms=_asm(
+                        results=("dst",),
+                        operands=asm_operands,
+                        immediates=("imm32",),
+                    ),
+                    immediates=(_LITERAL_U32_IMMEDIATE,),
+                    fixed_encoding_fields=(
+                        (inline_field, _predefined("SRC_LITERAL", "OPR_SRC")),
+                    ),
+                    constraints=_REMATERIALIZABLE_RESULT_CONSTRAINTS,
+                    flags=(DescriptorFlag.DEAD_REMOVABLE,),
+                )
+            )
+    return tuple(overlays)
+
+
+def _v_sad_u8_overlays(
+    *,
+    include_literal_forms: bool = True,
+) -> tuple[AmdgpuDescriptorOverlay, ...]:
+    return (
+        *_v_sad_u8_variant_overlays(
+            mnemonic="v_sad_u8",
+            instruction_name="V_SAD_U8",
+            semantic_tag="integer.sad.u8",
+            include_literal_forms=include_literal_forms,
+        ),
+        *_v_sad_u8_variant_overlays(
+            mnemonic="v_sad_hi_u8",
+            instruction_name="V_SAD_HI_U8",
+            semantic_tag="integer.sad.hi.u8",
+            include_literal_forms=include_literal_forms,
+        ),
+    )
+
+
 def _v_minmax_i32_overlays(
     *,
     descriptor_key: str,
@@ -8492,6 +8619,7 @@ __all__ = (
     "_v_readlane_b32_src1_sgpr_overlay",
     "_v_rndne_f32_overlay",
     "_v_rsq_f32_overlay",
+    "_v_sad_u8_overlays",
     "_v_sin_f32_overlay",
     "_v_sqrt_f32_overlay",
     "_v_sqrt_f64_overlay",

@@ -57,11 +57,18 @@ class ExecutionWaitTest : public ::testing::Test {
   iree_status_t Await(loom_runtime_readiness_result_t* result) {
     for (;;) {
       const auto token = iree_notification_prepare_wait(&notification_);
-      iree_status_t status = iree_ok_status();
-      const bool ready =
-          loom_runtime_readiness_take(&readiness_, result, &status);
-      if (ready) {
+      iree_status_code_t code;
+      if (loom_runtime_readiness_peek(&readiness_, result, &code)) {
         iree_notification_cancel_wait(&notification_);
+        iree_status_code_t observed = IREE_STATUS_UNKNOWN;
+        EXPECT_TRUE(
+            loom_runtime_readiness_peek(&readiness_, result, &observed));
+        EXPECT_EQ(observed, code);
+        iree_status_t status = iree_ok_status();
+        EXPECT_TRUE(loom_runtime_readiness_take(&readiness_, result, &status));
+        EXPECT_EQ(iree_status_code(status), code);
+        EXPECT_FALSE(
+            loom_runtime_readiness_peek(&readiness_, result, &observed));
         return status;
       }
       iree_notification_commit_wait(&notification_, token, IREE_DURATION_ZERO,
@@ -98,6 +105,14 @@ TEST_F(ExecutionWaitTest, CpuReleaseAndDeviceFrontierAreIndependent) {
   IREE_ASSERT_OK(Await(&task_.result));
   EXPECT_EQ(work_count, 1);
   IREE_ASSERT_OK(iree_async_semaphore_signal(semaphores_[0], 1, nullptr));
+  EXPECT_EQ(iree_async_semaphore_query_published_value(wait_.semaphores[0]),
+            wait_.values[0]);
+  EXPECT_LT(iree_async_semaphore_query_published_value(wait_.semaphores[1]),
+            wait_.values[1]);
+  iree_status_code_t code = IREE_STATUS_UNKNOWN;
+  EXPECT_FALSE(
+      loom_runtime_readiness_peek(&readiness_, &wait_.wait.result, &code));
+  EXPECT_EQ(code, IREE_STATUS_UNKNOWN);
   iree_status_t status = iree_ok_status();
   EXPECT_FALSE(
       loom_runtime_readiness_take(&readiness_, &wait_.wait.result, &status));
@@ -109,9 +124,14 @@ TEST_F(ExecutionWaitTest, CpuReleaseAndDeviceFrontierAreIndependent) {
   IREE_ASSERT_OK(Await(&task_.result));
   EXPECT_EQ(work_count, 2);
   IREE_ASSERT_OK(loom_runtime_execution_await(&readiness_, &frontier_, &wait_));
-  for (auto* semaphore : semaphores_) {
-    IREE_ASSERT_OK(iree_async_semaphore_signal(semaphore, 2, nullptr));
-  }
+  IREE_ASSERT_OK(iree_async_semaphore_signal(semaphores_[1], 2, nullptr));
+  EXPECT_LT(iree_async_semaphore_query_published_value(wait_.semaphores[0]),
+            wait_.values[0]);
+  EXPECT_EQ(iree_async_semaphore_query_published_value(wait_.semaphores[1]),
+            wait_.values[1]);
+  EXPECT_FALSE(
+      loom_runtime_readiness_peek(&readiness_, &wait_.wait.result, &code));
+  IREE_ASSERT_OK(iree_async_semaphore_signal(semaphores_[0], 2, nullptr));
   IREE_EXPECT_OK(Await(&wait_.wait.result));
 }
 
@@ -127,6 +147,10 @@ TEST_F(ExecutionWaitTest, FailuresTransferToOwnerAndCpuChannelCanBeReused) {
   iree_async_semaphore_fail(
       semaphores_[0],
       iree_make_status(IREE_STATUS_ABORTED, "model frontier failed"));
+  EXPECT_EQ(iree_async_semaphore_query_status(wait_.semaphores[0]),
+            IREE_STATUS_ABORTED);
+  EXPECT_EQ(iree_async_semaphore_query_status(wait_.semaphores[1]),
+            IREE_STATUS_OK);
   IREE_EXPECT_STATUS_IS(IREE_STATUS_ABORTED, Await(&wait_.wait.result));
   loom_runtime_readiness_schedule(
       &readiness_,

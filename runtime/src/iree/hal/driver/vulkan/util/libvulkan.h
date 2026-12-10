@@ -136,6 +136,32 @@ typedef struct iree_hal_vulkan_device_syms_t {
 #endif  // IREE_HAL_VULKAN_LIBVULKAN_STATIC
 } iree_hal_vulkan_device_syms_t;
 
+// Returns whether a partially loaded instance table provides the entry needed
+// to destroy an owned instance. This is cleanup readiness, not a Vulkan
+// capability predicate.
+static inline bool iree_hal_vulkan_instance_syms_has_destroy_entry(
+    const iree_hal_vulkan_instance_syms_t* syms) {
+#if IREE_HAL_VULKAN_LIBVULKAN_STATIC
+  (void)syms;
+  return true;
+#else
+  return syms->vkDestroyInstance != NULL;
+#endif  // IREE_HAL_VULKAN_LIBVULKAN_STATIC
+}
+
+// Returns whether a partially loaded device table provides the entry needed to
+// destroy an owned device. This is cleanup readiness, not a Vulkan capability
+// predicate.
+static inline bool iree_hal_vulkan_device_syms_has_destroy_entry(
+    const iree_hal_vulkan_device_syms_t* syms) {
+#if IREE_HAL_VULKAN_LIBVULKAN_STATIC
+  (void)syms;
+  return true;
+#else
+  return syms->vkDestroyDevice != NULL;
+#endif  // IREE_HAL_VULKAN_LIBVULKAN_STATIC
+}
+
 // Dispatch table entries are load invariants, not capability predicates.
 // Extension and feature decisions must be made from cached Vulkan inventory:
 // instance/device extension names, promoted core features, and queried property

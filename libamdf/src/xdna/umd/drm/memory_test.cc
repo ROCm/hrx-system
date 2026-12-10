@@ -264,6 +264,94 @@ TEST_F(LinuxXdnaMemoryRollbackTest,
   EXPECT_GE(fcntl(native_.backing_descriptor, F_GETFD), 0);
 }
 
+class LinuxXdnaBorrowedViewTest
+    : public LinuxXdnaMemoryRollbackTest,
+      public ::testing::WithParamInterface<uint32_t> {};
+
+TEST_P(LinuxXdnaBorrowedViewTest, SvaBorrowSurvivesNativeImportRelease) {
+  native_.close_error = 0;
+  device_.uses_sva = true;
+  device_.cache_line_size = 64;
+  device_profile_.dma.byte_offset = 0x80000000u;
+  const int descriptor = memfd_create("xdna-host-import", MFD_CLOEXEC);
+  ASSERT_GE(descriptor, 0);
+  ASSERT_EQ(ftruncate(descriptor, device_.page_size), 0);
+  void* const mapping = mmap(nullptr, device_.page_size, PROT_READ | PROT_WRITE,
+                             MAP_SHARED, descriptor, 0);
+  ASSERT_NE(mapping, MAP_FAILED);
+  const amdf_external_memory_t backing = {
+      .type = AMDF_EXTERNAL_MEMORY_TYPE_DMA_BUF_FD,
+      .payload = {.file_descriptor = descriptor},
+      .byte_length = device_.page_size,
+  };
+  const auto profile = QueryProfile(GetParam());
+  const amdf_memory_native_import_info_t import_info = {
+      .origin = AMDF_MEMORY_NATIVE_IMPORT_ORIGIN_CONSTRUCTION,
+      .host_backing = mapping,
+  };
+  amdf_xdna_umd_memory_result_t result = {};
+  ASSERT_EQ(amdf_xdna_umd_memory_prepare_import(
+                &device_, &profile, &import_info, &backing, &memory_, &result),
+            AMDF_STATUS_OK);
+  EXPECT_EQ(result.device_address, reinterpret_cast<uintptr_t>(mapping));
+  EXPECT_EQ(result.dma_address,
+            result.device_address + device_profile_.dma.byte_offset);
+  EXPECT_EQ(close(descriptor), 0);
+  EXPECT_GE(native_.backing_descriptor, 0);
+  *static_cast<uint32_t*>(mapping) = 71;
+  ReleasePreparedState();
+  EXPECT_EQ(native_.backing_descriptor, -1);
+  EXPECT_EQ(*static_cast<uint32_t*>(mapping), 71u);
+  EXPECT_EQ(munmap(mapping, device_.page_size), 0);
+}
+
+// Peer DMA-BUF imports and already-published platform backing both borrow a
+// permanent view. Neither owns the mapping or needs a second DRM mmap.
+INSTANTIATE_TEST_SUITE_P(Backing, LinuxXdnaBorrowedViewTest,
+                         ::testing::Values(1u, 3u));
+
+TEST_F(LinuxXdnaMemoryRollbackTest, SvaImportOwnsItsCrossPageSubrange) {
+  native_.close_error = 0;
+  device_.uses_sva = true;
+  device_.cache_line_size = 64;
+  device_profile_.dma.byte_offset = 0x80000000u;
+  const int descriptor = memfd_create("xdna-peer-import", MFD_CLOEXEC);
+  ASSERT_GE(descriptor, 0);
+  ASSERT_EQ(ftruncate(descriptor, 2 * device_.page_size), 0);
+  const uint32_t original[] = {31, 47};
+  const uint64_t offset = device_.page_size - sizeof(uint32_t);
+  ASSERT_EQ(pwrite(descriptor, original, sizeof(original), offset),
+            sizeof(original));
+  const amdf_external_memory_t backing = {
+      .type = AMDF_EXTERNAL_MEMORY_TYPE_OPAQUE_FD,
+      .payload = {.file_descriptor = descriptor},
+      .source_byte_offset = offset,
+      .byte_length = sizeof(original),
+  };
+  const auto profile = QueryProfile(1);
+  const amdf_memory_native_import_info_t import_info = {
+      .origin = AMDF_MEMORY_NATIVE_IMPORT_ORIGIN_EXTERNAL,
+  };
+  amdf_xdna_umd_memory_result_t result = {};
+  ASSERT_EQ(amdf_xdna_umd_memory_prepare_import(
+                &device_, &profile, &import_info, &backing, &memory_, &result),
+            AMDF_STATUS_OK);
+  ASSERT_EQ(close(descriptor), 0);
+  EXPECT_EQ(result.dma_address,
+            result.device_address + device_profile_.dma.byte_offset);
+  auto* words = reinterpret_cast<uint32_t*>(result.device_address);
+  EXPECT_EQ(words[0], original[0]);
+  EXPECT_EQ(words[1], original[1]);
+  words[1] = 71;
+  uint32_t updated = 0;
+  ASSERT_EQ(pread(native_.backing_descriptor, &updated, sizeof(updated),
+                  device_.page_size),
+            sizeof(updated));
+  EXPECT_EQ(updated, 71u);
+  ReleasePreparedState();
+  EXPECT_EQ(native_.backing_descriptor, -1);
+}
+
 TEST(LinuxXdnaMemoryPairTest, DescribesOnlyTheExactLocalXdnaSite) {
   const amdf_memory_access_info_t access_info = {
       .access = AMDF_MEMORY_ACCESS_READ | AMDF_MEMORY_ACCESS_WRITE,

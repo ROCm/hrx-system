@@ -62,8 +62,8 @@ static iree_status_t loom_serve_text_http_reply_failure(
     status = iree_status_join(status, failure);
   }
   if (iree_status_is_ok(status)) {
-    iree_status_t send_status = loom_serve_http_connection_send(
-        connection, iree_string_builder_view(&response));
+    iree_status_t send_status = loom_serve_http_connection_send_response(
+        connection, iree_string_builder_view(&response), false);
     if (iree_status_is_ok(send_status)) {
       loom_serve_http_connection_finish(connection);
     } else {
@@ -98,6 +98,8 @@ typedef struct loom_serve_text_http_consumer_t {
   loom_serve_text_telemetry_t* telemetry;
   // Stable protocol identity for rejected-response diagnostics.
   loom_serve_text_receipt_t receipt;
+  // True when published packets end on SSE event boundaries.
+  bool event_stream;
   // CPU-written stage, published only after its finite borrower retires.
   iree_string_builder_t packet;
 } loom_serve_text_http_consumer_t;
@@ -118,6 +120,7 @@ static iree_status_t loom_serve_text_http_begin(
   loom_serve_text_http_consumer_t* consumer = self;
   IREE_RETURN_IF_ERROR(iree_string_builder_reserve(&consumer->packet, 16384));
   if (iree_any_bit_set(response->flags, LOOM_SERVE_TEXT_CHAT_FLAG_STREAM)) {
+    consumer->event_stream = true;
     IREE_RETURN_IF_ERROR(iree_string_builder_append_cstring(
         &consumer->packet,
         "HTTP/1.1 200 OK\r\nContent-Type: "
@@ -242,8 +245,8 @@ static iree_status_t loom_serve_text_http_publish(void* self, bool* out_ready,
     if (!loom_serve_http_connection_can_send(consumer->connection)) {
       return iree_ok_status();
     }
-    IREE_RETURN_IF_ERROR(
-        loom_serve_http_connection_send(consumer->connection, packet));
+    IREE_RETURN_IF_ERROR(loom_serve_http_connection_send_response(
+        consumer->connection, packet, consumer->event_stream));
     iree_string_builder_reset(&consumer->packet);
     *out_progress = true;
   }
@@ -337,6 +340,8 @@ iree_status_t loom_serve_text_http_consumer_allocate(
   consumer->connection = connection;
   consumer->telemetry = telemetry;
   consumer->receipt = receipt;
+  consumer->event_stream = sequence;
+  loom_serve_http_connection_defer_response(connection);
   iree_string_builder_initialize(host_allocator, &consumer->packet);
   *out_consumer = (loom_serve_text_consumer_t){
       .self = consumer,

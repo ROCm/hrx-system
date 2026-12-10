@@ -56,16 +56,24 @@ TEST_F(Aie2pProgramCatalogTest, SharesRelocatedStreamsAndPreservesInvocation) {
     bytes[i] = static_cast<uint8_t>(i + 1);
   }
   loom_native_section_t sections[4] = {};
+  loom_aie2p_linked_section_placement_t placements[4] = {};
   loom_native_section_contribution_layout_t contributions[4] = {};
   loom_aie2p_program_layout_group_t groups[4] = {};
   for (size_t i = 0; i < 4; ++i) {
+    const uint32_t offset = i == 3 ? 128u : 64u;
     sections[i] = {
         .storage = LOOM_NATIVE_SECTION_STORAGE_CONTENTS,
         .access = LOOM_NATIVE_SECTION_ACCESS_READ |
                   LOOM_NATIVE_SECTION_ACCESS_EXECUTE,
-        .address = i == 3 ? 128u : 64u,
+        .address = offset,
         .alignment = 16,
         .contents = iree_make_const_byte_span(bytes, sizeof(bytes)),
+    };
+    placements[i] = {
+        .memory_space = LOOM_XDNA_MEMORY_SPACE_PROGRAM,
+        .owner_offset = offset,
+        .load = i == 0 ? LOOM_AIE2P_SECTION_LOAD_INITIAL
+                       : LOOM_AIE2P_SECTION_LOAD_ON_DEMAND,
     };
     contributions[i].section_index = i;
     groups[i].native.section_contribution_index = i;
@@ -82,6 +90,8 @@ TEST_F(Aie2pProgramCatalogTest, SharesRelocatedStreamsAndPreservesInvocation) {
               .contribution_layouts = contributions,
               .contribution_layout_count = 4,
           },
+      .section_placements = placements,
+      .section_placement_count = IREE_ARRAYSIZE(placements),
   };
   loom_aie2p_program_catalog_t catalog;
   iree_string_view_t requirement;
@@ -195,6 +205,10 @@ TEST_F(Aie2pProgramCatalogTest, UploadsPlacedCatalogsOnOwnedColumns) {
       .alignment = 16,
   };
   loom_native_section_contribution_layout_t contribution = {};
+  const loom_aie2p_linked_section_placement_t placement = {
+      .memory_space = LOOM_XDNA_MEMORY_SPACE_PROGRAM,
+      .load = LOOM_AIE2P_SECTION_LOAD_ON_DEMAND,
+  };
   loom_aie2p_program_layout_group_t groups[2] = {};
   const loom_aie2p_program_layout_t layout = {
       .groups = groups,
@@ -208,6 +222,8 @@ TEST_F(Aie2pProgramCatalogTest, UploadsPlacedCatalogsOnOwnedColumns) {
               .contribution_layouts = &contribution,
               .contribution_layout_count = 1,
           },
+      .section_placements = &placement,
+      .section_placement_count = 1,
   };
   // Only the combined catalogs in column two amortize a transfer. Column
   // five has enough data in a single catalog but no application-owned shim

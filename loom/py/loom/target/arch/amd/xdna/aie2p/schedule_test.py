@@ -6,61 +6,21 @@
 
 from __future__ import annotations
 
-from collections import Counter
+import pytest
 
 from loom.target.arch.amd.xdna.aie.schedule import (
     DependencyKind,
-    PipelineStageKind,
     dependency_separation,
-    itinerary_payload,
-    validate_schedule_table,
+)
+from loom.target.arch.amd.xdna.aie2p.core_itineraries import (
+    register_schedule,
+    static_itinerary,
 )
 from loom.target.arch.amd.xdna.aie2p.core_machine_data import CORE_MACHINE_TABLE
 from loom.target.arch.amd.xdna.aie2p.core_schedule_data import CORE_SCHEDULE_TABLE
 
 
-def test_core_schedule_table_is_structurally_complete() -> None:
-    validate_schedule_table(CORE_SCHEDULE_TABLE)
-
-    assert len(CORE_SCHEDULE_TABLE.resources) == 73
-    assert len(CORE_SCHEDULE_TABLE.bypasses) == 3
-    assert len(CORE_SCHEDULE_TABLE.itineraries) == 4_013
-    assert (
-        len(
-            {
-                itinerary_payload(itinerary)
-                for itinerary in CORE_SCHEDULE_TABLE.itineraries
-            }
-        )
-        == 601
-    )
-    assert (
-        sum(len(itinerary.stages) for itinerary in CORE_SCHEDULE_TABLE.itineraries)
-        == 12_260
-    )
-    assert Counter(
-        stage.kind
-        for itinerary in CORE_SCHEDULE_TABLE.itineraries
-        for stage in itinerary.stages
-    ) == {
-        PipelineStageKind.REQUIRED: 11_654,
-        PipelineStageKind.RESERVED: 606,
-    }
-    assert (
-        sum(
-            itinerary.memory is not None
-            for itinerary in CORE_SCHEDULE_TABLE.itineraries
-        )
-        == 620
-    )
-
-
 def test_every_physical_form_resolves_an_exact_operand_schedule() -> None:
-    itineraries = {
-        itinerary.name: itinerary for itinerary in CORE_SCHEDULE_TABLE.itineraries
-    }
-    assert "NoItinerary" not in itineraries
-
     for form in CORE_MACHINE_TABLE.forms:
         operand_count = (
             len(form.outputs)
@@ -68,11 +28,38 @@ def test_every_physical_form_resolves_an_exact_operand_schedule() -> None:
             + len(form.implicit_defs)
             + len(form.implicit_uses)
         )
-        if form.itinerary == "NoItinerary":
-            assert operand_count == 0
-            continue
-        itinerary = itineraries[form.itinerary]
-        assert len(itinerary.operand_cycles) == operand_count, form.name
+        for itinerary in register_schedule(form.name).itineraries:
+            assert len(itinerary.operand_cycles) == operand_count, form.name
+
+
+def test_unrestricted_scalar_move_requires_physical_placement() -> None:
+    with pytest.raises(ValueError, match="allocated registers for dst, src"):
+        static_itinerary("MOV_alu_mv_mv_mv_scl", (), ())
+
+
+def test_split_vector_move_needs_both_halves_of_the_encoded_register() -> None:
+    form = "VMOV_alu_mv_mv_x"
+    adapters = (
+        ("dst", "LOOM_mXm_OP_mMvBMXDst"),
+        ("src", "LOOM_mXm_OP_mMvBMXSrc"),
+    )
+    whole = (("dst", "mXm"), ("src", "mXm"))
+    split = (("dst", "VEC256"), ("src", "VEC256"))
+    assert static_itinerary(form, split, adapters) == static_itinerary(
+        form, whole, adapters
+    )
+    with pytest.raises(ValueError, match="no complete register in eWH"):
+        register_schedule(form, (("dst", "eWH"),), adapters)
+
+
+@pytest.mark.parametrize("form", ["VEXP2", "VTANH"])
+def test_both_w_halves_forward_into_bf16_conversion(form: str) -> None:
+    writer = static_itinerary(form, (), ())
+    reader = static_itinerary("VCONV_fp32_bf16_mv_ups_wbf", (), ())
+    # Forwarding lets the conversion consume the preceding result. It also
+    # means an overwrite cannot issue ahead of a conversion of the old value.
+    assert dependency_separation(writer, 0, reader, 1, DependencyKind.RAW) == 1
+    assert dependency_separation(reader, 1, writer, 0, DependencyKind.WAR) == 0
 
 
 def test_seed_dependency_rows_come_from_general_equations() -> None:

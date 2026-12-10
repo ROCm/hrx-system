@@ -38,6 +38,31 @@ struct HipFatBinaryHeader {
 static_assert(sizeof(HipFatBinaryHeader) == 24,
               "HIP fat-binary wrapper must be 24 bytes");
 
+struct ProbedAllocator {
+  // Backing allocator that performs the requested operation.
+  iree_allocator_t delegate = iree_allocator_system();
+  // Number of allocation commands forwarded to |delegate|.
+  size_t allocation_count = 0;
+  // Number of free commands forwarded to |delegate|.
+  size_t free_count = 0;
+
+  static iree_status_t Control(void* self, iree_allocator_command_t command,
+                               const void* params, void** inout_ptr) {
+    auto* allocator = static_cast<ProbedAllocator*>(self);
+    if (command == IREE_ALLOCATOR_COMMAND_MALLOC ||
+        command == IREE_ALLOCATOR_COMMAND_CALLOC ||
+        command == IREE_ALLOCATOR_COMMAND_REALLOC) {
+      ++allocator->allocation_count;
+    } else if (command == IREE_ALLOCATOR_COMMAND_FREE) {
+      ++allocator->free_count;
+    }
+    return allocator->delegate.ctl(allocator->delegate.self, command, params,
+                                   inout_ptr);
+  }
+
+  iree_allocator_t AsAllocator() { return {this, &Control}; }
+};
+
 struct Elf64Header {
   uint8_t magic[4];
   uint8_t elf_class;
@@ -366,16 +391,10 @@ std::string TripleString(const iree_hal_streaming_fat_binary_elf_t& match) {
   return std::string(match.triple.data, match.triple.size);
 }
 
-iree_hal_executable_target_t MakeExecutableTarget(
-    iree_string_view_t target_key, iree_hal_executable_target_kind_t kind,
-    uint32_t priority) {
+iree_hal_streaming_fat_binary_target_t MakeExecutableTarget(
+    iree_string_view_t target_key) {
   return {
-      .family = IREE_SV("amdgpu"),
       .target_key = target_key,
-      .kind = kind,
-      .priority = priority,
-      .physical_device_affinity = 1,
-      .flags = IREE_HAL_EXECUTABLE_TARGET_FLAG_NONE,
   };
 }
 
@@ -418,10 +437,10 @@ TEST(FatBinaryTest, ExtractsEveryCanonicalCcobVersion) {
   const auto elf = MakeMinimalAmdgpuElf(/*machine=*/0x041);
   const std::vector<uint8_t> bundle =
       MakeBundle({{"hipv4-amdgcn-amd-amdhsa--gfx1100", elf}});
-  const iree_hal_executable_target_t executable_target = MakeExecutableTarget(
-      IREE_SV("gfx1100"), IREE_HAL_EXECUTABLE_TARGET_KIND_EXACT, 100);
+  const iree_hal_streaming_fat_binary_target_t executable_target =
+      MakeExecutableTarget(IREE_SV("gfx1100"));
   const iree_hal_streaming_fat_binary_target_t target = {
-      .executable_target = &executable_target,
+      .target_key = executable_target.target_key,
   };
 
   for (uint16_t version : {1, 2, 3}) {
@@ -436,8 +455,6 @@ TEST(FatBinaryTest, ExtractsEveryCanonicalCcobVersion) {
     ASSERT_EQ(extract.match_count, 1);
     EXPECT_EQ(TripleString(extract.matches[0]),
               "hipv4-amdgcn-amd-amdhsa--gfx1100");
-    EXPECT_EQ(extract.matches[0].executable_target, &executable_target);
-    EXPECT_STREQ(extract.matches[0].code_object_target_key, "gfx1100");
     iree_hal_streaming_fat_binary_extract_reset(&extract);
   }
 }
@@ -447,10 +464,10 @@ TEST(FatBinaryTest, ExtractsConcatenatedElvesFromCcob) {
   std::vector<uint8_t> concatenated = elf;
   concatenated.insert(concatenated.end(), elf.begin(), elf.end());
   const std::vector<uint8_t> ccob = MakeZstdCcob(/*version=*/3, concatenated);
-  const iree_hal_executable_target_t executable_target = MakeExecutableTarget(
-      IREE_SV("gfx1100"), IREE_HAL_EXECUTABLE_TARGET_KIND_EXACT, 100);
+  const iree_hal_streaming_fat_binary_target_t executable_target =
+      MakeExecutableTarget(IREE_SV("gfx1100"));
   const iree_hal_streaming_fat_binary_target_t target = {
-      .executable_target = &executable_target,
+      .target_key = executable_target.target_key,
   };
   iree_hal_streaming_fat_binary_extract_t extract = {};
   IREE_ASSERT_OK(iree_hal_streaming_fat_binary_extract_for_targets(
@@ -467,10 +484,10 @@ TEST(FatBinaryTest, MeasuresPointerOnlyCcobVersionsWithEncodedFileSize) {
   const auto elf = MakeMinimalAmdgpuElf(/*machine=*/0x041);
   const std::vector<uint8_t> bundle =
       MakeBundle({{"hipv4-amdgcn-amd-amdhsa--gfx1100", elf}});
-  const iree_hal_executable_target_t executable_target = MakeExecutableTarget(
-      IREE_SV("gfx1100"), IREE_HAL_EXECUTABLE_TARGET_KIND_EXACT, 100);
+  const iree_hal_streaming_fat_binary_target_t executable_target =
+      MakeExecutableTarget(IREE_SV("gfx1100"));
   const iree_hal_streaming_fat_binary_target_t target = {
-      .executable_target = &executable_target,
+      .target_key = executable_target.target_key,
   };
 
   for (uint16_t version : {2, 3}) {
@@ -497,10 +514,10 @@ TEST(FatBinaryTest, MeasuresPointerOnlyCcobVersionsWithEncodedFileSize) {
 
 TEST(FatBinaryTest, RejectsMalformedCcobHeaders) {
   const auto elf = MakeMinimalAmdgpuElf(/*machine=*/0x041);
-  const iree_hal_executable_target_t executable_target = MakeExecutableTarget(
-      IREE_SV("gfx1100"), IREE_HAL_EXECUTABLE_TARGET_KIND_EXACT, 100);
+  const iree_hal_streaming_fat_binary_target_t executable_target =
+      MakeExecutableTarget(IREE_SV("gfx1100"));
   const iree_hal_streaming_fat_binary_target_t target = {
-      .executable_target = &executable_target,
+      .target_key = executable_target.target_key,
   };
   auto extract_status = [&](const std::vector<uint8_t>& ccob,
                             size_t data_length) {
@@ -571,10 +588,10 @@ TEST(FatBinaryTest, RejectsMalformedCcobHeaders) {
 #if defined(IREE_HAVE_ZSTD)
 TEST(FatBinaryTest, BoundsAndValidatesCcobPayload) {
   const auto elf = MakeMinimalAmdgpuElf(/*machine=*/0x041);
-  const iree_hal_executable_target_t executable_target = MakeExecutableTarget(
-      IREE_SV("gfx1100"), IREE_HAL_EXECUTABLE_TARGET_KIND_EXACT, 100);
+  const iree_hal_streaming_fat_binary_target_t executable_target =
+      MakeExecutableTarget(IREE_SV("gfx1100"));
   const iree_hal_streaming_fat_binary_target_t target = {
-      .executable_target = &executable_target,
+      .target_key = executable_target.target_key,
   };
   auto extract_status = [&](const std::vector<uint8_t>& ccob) {
     iree_hal_streaming_fat_binary_extract_t extract = {};
@@ -632,15 +649,13 @@ TEST(FatBinaryTest, SelectsExactTargetBeforeGeneric) {
       {"hipv4-amdgcn-amd-amdhsa--gfx1100", exact_elf},
   });
 
-  const iree_hal_executable_target_t executable_targets[] = {
-      MakeExecutableTarget(IREE_SV("gfx1100:sramecc-:xnack-"),
-                           IREE_HAL_EXECUTABLE_TARGET_KIND_EXACT, 100),
-      MakeExecutableTarget(IREE_SV("gfx11-generic"),
-                           IREE_HAL_EXECUTABLE_TARGET_KIND_GENERIC, 50),
+  const iree_hal_streaming_fat_binary_target_t executable_targets[] = {
+      MakeExecutableTarget(IREE_SV("gfx1100:sramecc-:xnack-")),
+      MakeExecutableTarget(IREE_SV("gfx11-generic")),
   };
   const iree_hal_streaming_fat_binary_target_t targets[] = {
-      {.executable_target = &executable_targets[0]},
-      {.executable_target = &executable_targets[1]},
+      {.target_key = executable_targets[0].target_key},
+      {.target_key = executable_targets[1].target_key},
   };
   iree_hal_streaming_fat_binary_extract_t extract = {};
   IREE_EXPECT_OK(iree_hal_streaming_fat_binary_extract_for_targets(
@@ -650,9 +665,57 @@ TEST(FatBinaryTest, SelectsExactTargetBeforeGeneric) {
   EXPECT_EQ(extract.match_count, 1);
   EXPECT_EQ(TripleString(extract.matches[0]),
             "hipv4-amdgcn-amd-amdhsa--gfx1100");
-  EXPECT_EQ(extract.matches[0].executable_target, &executable_targets[0]);
-  EXPECT_STREQ(extract.matches[0].code_object_target_key, "gfx1100");
   iree_hal_streaming_fat_binary_extract_reset(&extract);
+}
+
+TEST(FatBinaryTest, RetainsCommonMatchSetsInlineWithoutAllocating) {
+  const auto elf = MakeMinimalAmdgpuElf(/*machine=*/0x041);
+  const std::vector<uint8_t> bundle =
+      MakeBundle({{"hipv4-amdgcn-amd-amdhsa--gfx1100", elf}});
+  const iree_hal_streaming_fat_binary_target_t target =
+      MakeExecutableTarget(IREE_SV("gfx1100"));
+  ProbedAllocator allocator;
+
+  for (const iree_const_byte_span_t image : {
+           iree_make_const_byte_span(elf.data(), elf.size()),
+           iree_make_const_byte_span(bundle.data(), bundle.size()),
+       }) {
+    iree_hal_streaming_fat_binary_extract_t extract = {};
+    IREE_ASSERT_OK(iree_hal_streaming_fat_binary_extract_for_targets(
+        image, 1, &target, allocator.AsAllocator(), &extract));
+    ASSERT_EQ(1u, extract.match_count);
+    EXPECT_EQ(extract.inline_matches, extract.matches);
+    iree_hal_streaming_fat_binary_extract_reset(&extract);
+  }
+
+  EXPECT_EQ(0u, allocator.allocation_count);
+  EXPECT_EQ(0u, allocator.free_count);
+}
+
+TEST(FatBinaryTest, GrowsMatchStorageOnlyPastInlineCapacity) {
+  const auto elf = MakeMinimalAmdgpuElf(/*machine=*/0x041);
+  std::vector<std::pair<std::string, std::vector<uint8_t>>> entries;
+  for (size_t i = 0;
+       i < IREE_HAL_STREAMING_FAT_BINARY_INLINE_MATCH_CAPACITY + 1; ++i) {
+    entries.emplace_back("hipv4-amdgcn-amd-amdhsa--gfx1100", elf);
+  }
+  const std::vector<uint8_t> bundle = MakeBundle(std::move(entries));
+  const iree_hal_streaming_fat_binary_target_t target =
+      MakeExecutableTarget(IREE_SV("gfx1100"));
+  ProbedAllocator allocator;
+
+  iree_hal_streaming_fat_binary_extract_t extract = {};
+  IREE_ASSERT_OK(iree_hal_streaming_fat_binary_extract_for_targets(
+      iree_make_const_byte_span(bundle.data(), bundle.size()), 1, &target,
+      allocator.AsAllocator(), &extract));
+  EXPECT_EQ(IREE_HAL_STREAMING_FAT_BINARY_INLINE_MATCH_CAPACITY + 1,
+            extract.match_count);
+  EXPECT_NE(extract.inline_matches, extract.matches);
+  EXPECT_EQ(1u, allocator.allocation_count);
+  EXPECT_EQ(0u, allocator.free_count);
+
+  iree_hal_streaming_fat_binary_extract_reset(&extract);
+  EXPECT_EQ(1u, allocator.free_count);
 }
 
 TEST(FatBinaryTest, VisitsDefinedGlobalObjects) {
@@ -760,15 +823,13 @@ TEST(FatBinaryTest, FallsBackToGenericTarget) {
   std::vector<uint8_t> bundle =
       MakeBundle({{"hipv4-amdgcn-amd-amdhsa--gfx11-generic", elf}});
 
-  const iree_hal_executable_target_t executable_targets[] = {
-      MakeExecutableTarget(IREE_SV("gfx1100:sramecc-:xnack-"),
-                           IREE_HAL_EXECUTABLE_TARGET_KIND_EXACT, 100),
-      MakeExecutableTarget(IREE_SV("gfx11-generic"),
-                           IREE_HAL_EXECUTABLE_TARGET_KIND_GENERIC, 50),
+  const iree_hal_streaming_fat_binary_target_t executable_targets[] = {
+      MakeExecutableTarget(IREE_SV("gfx1100:sramecc-:xnack-")),
+      MakeExecutableTarget(IREE_SV("gfx11-generic")),
   };
   const iree_hal_streaming_fat_binary_target_t targets[] = {
-      {.executable_target = &executable_targets[0]},
-      {.executable_target = &executable_targets[1]},
+      {.target_key = executable_targets[0].target_key},
+      {.target_key = executable_targets[1].target_key},
   };
   iree_hal_streaming_fat_binary_extract_t extract = {};
   IREE_EXPECT_OK(iree_hal_streaming_fat_binary_extract_for_targets(
@@ -778,8 +839,6 @@ TEST(FatBinaryTest, FallsBackToGenericTarget) {
   EXPECT_EQ(extract.match_count, 1);
   EXPECT_EQ(TripleString(extract.matches[0]),
             "hipv4-amdgcn-amd-amdhsa--gfx11-generic");
-  EXPECT_EQ(extract.matches[0].executable_target, &executable_targets[1]);
-  EXPECT_STREQ(extract.matches[0].code_object_target_key, "gfx11-generic");
   iree_hal_streaming_fat_binary_extract_reset(&extract);
 }
 
@@ -787,15 +846,13 @@ TEST(FatBinaryTest, MatchesBareGenericTarget) {
   const auto elf = MakeMinimalGenericAmdgpuElf(/*machine=*/0x054);
   std::vector<uint8_t> bundle = MakeBundle({{"gfx11-generic", elf}});
 
-  const iree_hal_executable_target_t executable_targets[] = {
-      MakeExecutableTarget(IREE_SV("gfx1100"),
-                           IREE_HAL_EXECUTABLE_TARGET_KIND_EXACT, 100),
-      MakeExecutableTarget(IREE_SV("gfx11-generic"),
-                           IREE_HAL_EXECUTABLE_TARGET_KIND_GENERIC, 50),
+  const iree_hal_streaming_fat_binary_target_t executable_targets[] = {
+      MakeExecutableTarget(IREE_SV("gfx1100")),
+      MakeExecutableTarget(IREE_SV("gfx11-generic")),
   };
   const iree_hal_streaming_fat_binary_target_t targets[] = {
-      {.executable_target = &executable_targets[0]},
-      {.executable_target = &executable_targets[1]},
+      {.target_key = executable_targets[0].target_key},
+      {.target_key = executable_targets[1].target_key},
   };
   iree_hal_streaming_fat_binary_extract_t extract = {};
   IREE_EXPECT_OK(iree_hal_streaming_fat_binary_extract_for_targets(
@@ -804,8 +861,6 @@ TEST(FatBinaryTest, MatchesBareGenericTarget) {
 
   EXPECT_EQ(extract.match_count, 1);
   EXPECT_EQ(TripleString(extract.matches[0]), "gfx11-generic");
-  EXPECT_EQ(extract.matches[0].executable_target, &executable_targets[1]);
-  EXPECT_STREQ(extract.matches[0].code_object_target_key, "gfx11-generic");
   iree_hal_streaming_fat_binary_extract_reset(&extract);
 }
 
@@ -814,15 +869,13 @@ TEST(FatBinaryTest, ReportsMissingRankedTargets) {
   std::vector<uint8_t> bundle =
       MakeBundle({{"hipv4-amdgcn-amd-amdhsa--gfx942", elf}});
 
-  const iree_hal_executable_target_t executable_targets[] = {
-      MakeExecutableTarget(IREE_SV("gfx1100"),
-                           IREE_HAL_EXECUTABLE_TARGET_KIND_EXACT, 100),
-      MakeExecutableTarget(IREE_SV("gfx11-generic"),
-                           IREE_HAL_EXECUTABLE_TARGET_KIND_GENERIC, 50),
+  const iree_hal_streaming_fat_binary_target_t executable_targets[] = {
+      MakeExecutableTarget(IREE_SV("gfx1100")),
+      MakeExecutableTarget(IREE_SV("gfx11-generic")),
   };
   const iree_hal_streaming_fat_binary_target_t targets[] = {
-      {.executable_target = &executable_targets[0]},
-      {.executable_target = &executable_targets[1]},
+      {.target_key = executable_targets[0].target_key},
+      {.target_key = executable_targets[1].target_key},
   };
   iree_hal_streaming_fat_binary_extract_t extract = {};
   EXPECT_THAT(
@@ -838,11 +891,10 @@ TEST(FatBinaryTest, SelectsRawElfWithCompatibleFeatures) {
   constexpr uint32_t kXnackOff = 0x200;
   const auto elf = MakeMinimalAmdgpuElf(
       /*machine=*/0x04c, /*generic_version=*/0, kSrameccOn | kXnackOff);
-  const iree_hal_executable_target_t executable_target =
-      MakeExecutableTarget(IREE_SV("gfx942:sramecc+:xnack-"),
-                           IREE_HAL_EXECUTABLE_TARGET_KIND_EXACT, 100);
+  const iree_hal_streaming_fat_binary_target_t executable_target =
+      MakeExecutableTarget(IREE_SV("gfx942:sramecc+:xnack-"));
   const iree_hal_streaming_fat_binary_target_t target = {
-      .executable_target = &executable_target,
+      .target_key = executable_target.target_key,
   };
 
   iree_hal_streaming_fat_binary_extract_t extract = {};
@@ -851,9 +903,6 @@ TEST(FatBinaryTest, SelectsRawElfWithCompatibleFeatures) {
       iree_allocator_system(), &extract));
 
   ASSERT_EQ(extract.match_count, 1);
-  EXPECT_EQ(extract.matches[0].executable_target, &executable_target);
-  EXPECT_STREQ(extract.matches[0].code_object_target_key,
-               "gfx942:sramecc+:xnack-");
   iree_hal_streaming_fat_binary_extract_reset(&extract);
 }
 
@@ -934,11 +983,10 @@ TEST(FatBinaryTest, FiltersIncompatibleConcatenatedElfFeatures) {
   concatenated.insert(concatenated.end(), xnack_off_elf.begin(),
                       xnack_off_elf.end());
 
-  const iree_hal_executable_target_t executable_target =
-      MakeExecutableTarget(IREE_SV("gfx942:sramecc+:xnack-"),
-                           IREE_HAL_EXECUTABLE_TARGET_KIND_EXACT, 100);
+  const iree_hal_streaming_fat_binary_target_t executable_target =
+      MakeExecutableTarget(IREE_SV("gfx942:sramecc+:xnack-"));
   const iree_hal_streaming_fat_binary_target_t target = {
-      .executable_target = &executable_target,
+      .target_key = executable_target.target_key,
   };
   iree_hal_streaming_fat_binary_extract_t extract = {};
   IREE_EXPECT_OK(iree_hal_streaming_fat_binary_extract_for_targets(
@@ -948,9 +996,6 @@ TEST(FatBinaryTest, FiltersIncompatibleConcatenatedElfFeatures) {
   ASSERT_EQ(extract.match_count, 1);
   EXPECT_EQ(extract.matches[0].data.data,
             concatenated.data() + xnack_on_elf.size());
-  EXPECT_EQ(extract.matches[0].executable_target, &executable_target);
-  EXPECT_STREQ(extract.matches[0].code_object_target_key,
-               "gfx942:sramecc+:xnack-");
   iree_hal_streaming_fat_binary_extract_reset(&extract);
 }
 
@@ -968,10 +1013,10 @@ TEST(FatBinaryTest, ClonesSizeLessBundleIntoOwnedStorage) {
   ASSERT_NE(bundle.data(), clone);
 
   std::fill(bundle.begin(), bundle.end(), uint8_t{0xA5});
-  const iree_hal_executable_target_t executable_target = MakeExecutableTarget(
-      IREE_SV("gfx1100"), IREE_HAL_EXECUTABLE_TARGET_KIND_EXACT, 100);
+  const iree_hal_streaming_fat_binary_target_t executable_target =
+      MakeExecutableTarget(IREE_SV("gfx1100"));
   const iree_hal_streaming_fat_binary_target_t target = {
-      .executable_target = &executable_target,
+      .target_key = executable_target.target_key,
   };
   iree_hal_streaming_fat_binary_extract_t extract = {};
   IREE_EXPECT_OK(iree_hal_streaming_fat_binary_extract_for_targets(
@@ -1012,10 +1057,10 @@ TEST(FatBinaryTest, ClonesWrapperAndRebasesPayloadPointer) {
 
   wrapper.binary = nullptr;
   std::fill(bundle.begin(), bundle.end(), uint8_t{0xA5});
-  const iree_hal_executable_target_t executable_target = MakeExecutableTarget(
-      IREE_SV("gfx1100"), IREE_HAL_EXECUTABLE_TARGET_KIND_EXACT, 100);
+  const iree_hal_streaming_fat_binary_target_t executable_target =
+      MakeExecutableTarget(IREE_SV("gfx1100"));
   const iree_hal_streaming_fat_binary_target_t target = {
-      .executable_target = &executable_target,
+      .target_key = executable_target.target_key,
   };
   iree_hal_streaming_fat_binary_extract_t extract = {};
   IREE_EXPECT_OK(iree_hal_streaming_fat_binary_extract_for_targets(
