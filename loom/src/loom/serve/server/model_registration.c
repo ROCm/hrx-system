@@ -1980,6 +1980,17 @@ static iree_status_t loom_serve_text_registration_create(
   loom_runtime_memory_pool_t* memory_pool = loom_runtime_pool_memory(pool);
   const uint64_t cache_limit_bytes =
       memory_pool ? loom_runtime_memory_pool_limit(memory_pool) : 0;
+  const loom_runtime_memory_geometry_t state_geometry =
+      memory_pool ? loom_runtime_pool_state_geometry(pool)
+                  : (loom_runtime_memory_geometry_t){0};
+  const uint64_t cache_reservation_limit_bytes =
+      state_geometry.mapping_size
+          ? state_geometry.maximum_reservation_size -
+                state_geometry.maximum_reservation_size %
+                    state_geometry.mapping_size
+          : 0;
+  const uint64_t cache_default_limit_bytes =
+      iree_min(cache_limit_bytes, cache_reservation_limit_bytes);
   uint64_t host_memory_bytes = 0;
   if (text->spill_directory.size && !text->spill_ram_bytes_set) {
     IREE_RETURN_IF_ERROR(
@@ -2032,6 +2043,7 @@ static iree_status_t loom_serve_text_registration_create(
       .context_capacity = text->context_capacity,
       .pool_capacity = memory_pool ? 0 : text->context_capacity,
       .cache_limit_bytes = cache_limit_bytes,
+      .cache_reservation_limit_bytes = cache_reservation_limit_bytes,
       .span_capacity = text->max_sessions ? iree_min(text->max_sessions,
                                                      text->prefill_capacity)
                                           : text->prefill_capacity,
@@ -2049,13 +2061,10 @@ static iree_status_t loom_serve_text_registration_create(
           sharded ? loom_serve_text_registration_shard_regions : NULL,
       .shard_user_data = registration,
       .spill = spill,
-      .cache = {.target_bytes =
-                    text->cache_target_bytes == IREE_HOST_SIZE_MAX
-                        ? loom_serve_text_cache_default_target(
-                              memory_pool
-                                  ? loom_runtime_memory_pool_limit(memory_pool)
-                                  : 0)
-                        : text->cache_target_bytes,
+      .cache = {.target_bytes = text->cache_target_bytes == IREE_HOST_SIZE_MAX
+                                    ? loom_serve_text_cache_default_target(
+                                          cache_default_limit_bytes)
+                                    : text->cache_target_bytes,
                 .session_capacity = text->session_cache_capacity,
                 .prefix_capacity = text->prefix_cache_capacity},
       .options = configuration->options};

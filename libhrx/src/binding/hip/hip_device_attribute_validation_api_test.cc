@@ -4,7 +4,10 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
+#include <array>
 #include <climits>
+#include <cstddef>
+#include <cstdint>
 #include <cstdio>
 
 #include "api.h"
@@ -27,6 +30,8 @@ using HipHalDeinitFn = hipError_t (*)(void);
 using HipGetDeviceFn = hipError_t (*)(int* device);
 using HipSetDeviceFn = hipError_t (*)(int device);
 using HipGetDeviceCountFn = hipError_t (*)(int* count);
+using HipGetDevicePropertiesFn = hipError_t (*)(hipDeviceProp_t* properties,
+                                                int device);
 using HipDeviceGetAttributeFn = hipError_t (*)(int* value,
                                                hipDeviceAttribute_t attribute,
                                                int device);
@@ -49,6 +54,8 @@ struct HipRuntimeApi {
   HipSetDeviceFn set_device = nullptr;
   // Reports every device visible to the loaded runtime instance.
   HipGetDeviceCountFn get_device_count = nullptr;
+  // Reports the aggregate properties of one visible device.
+  HipGetDevicePropertiesFn get_device_properties = nullptr;
   // Reports one public device attribute for one visible device.
   HipDeviceGetAttributeFn device_get_attribute = nullptr;
   // Returns and clears the calling thread's last HIP error.
@@ -72,6 +79,8 @@ class HipDeviceAttributeValidationApiTest : public testing::Test {
       api_.set_device = dso_.Resolve<HipSetDeviceFn>("hipSetDevice");
       api_.get_device_count =
           dso_.Resolve<HipGetDeviceCountFn>("hipGetDeviceCount");
+      api_.get_device_properties =
+          dso_.Resolve<HipGetDevicePropertiesFn>("hipGetDevicePropertiesR0600");
       api_.device_get_attribute =
           dso_.Resolve<HipDeviceGetAttributeFn>("hipDeviceGetAttribute");
       api_.get_last_error = dso_.Resolve<HipGetLastErrorFn>("hipGetLastError");
@@ -87,6 +96,7 @@ class HipDeviceAttributeValidationApiTest : public testing::Test {
     ASSERT_NE(nullptr, api_.get_device);
     ASSERT_NE(nullptr, api_.set_device);
     ASSERT_NE(nullptr, api_.get_device_count);
+    ASSERT_NE(nullptr, api_.get_device_properties);
     ASSERT_NE(nullptr, api_.device_get_attribute);
     ASSERT_NE(nullptr, api_.get_last_error);
     ASSERT_NE(nullptr, api_.ext_get_last_error);
@@ -374,6 +384,35 @@ TEST_F(HipDeviceAttributeValidationApiTest,
     });
     EXPECT_EQ(kOutputSentinel, attribute_value);
   }
+}
+
+TEST_F(HipDeviceAttributeValidationApiTest,
+       GridDimensionLimitsMatchPropertiesAndCompatibilityContract) {
+  struct GridDimensionCase {
+    // Public per-axis attribute selector.
+    hipDeviceAttribute_t attribute;
+    // Signed compatibility limit reported for the axis.
+    int expected_limit;
+  };
+  const std::array<GridDimensionCase, 3> cases = {{
+      {hipDeviceAttributeMaxGridDimX, INT_MAX},
+      {hipDeviceAttributeMaxGridDimY, UINT16_MAX},
+      {hipDeviceAttributeMaxGridDimZ, UINT16_MAX},
+  }};
+
+  hipDeviceProp_t properties = {};
+  ASSERT_EQ(hipSuccess, api_.get_device_properties(&properties, /*device=*/0));
+  for (std::size_t i = 0; i < cases.size(); ++i) {
+    const GridDimensionCase& test_case = cases[i];
+    SCOPED_TRACE(test_case.attribute);
+    EXPECT_EQ(test_case.expected_limit, properties.maxGridSize[i]);
+    int attribute_value = kOutputSentinel;
+    ASSERT_EQ(hipSuccess,
+              GetDeviceAttribute(&attribute_value, test_case.attribute,
+                                 /*device=*/0));
+    EXPECT_EQ(properties.maxGridSize[i], attribute_value);
+  }
+  ExpectCurrentDevice();
 }
 
 }  // namespace

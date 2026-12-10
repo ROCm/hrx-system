@@ -8,8 +8,8 @@
 
 #include "loom/serve/service/text/state.h"
 
-// Cold source boundary: capacity may append state, not reinterpret existing
-// histories or change the compiled epoch's workspace and feedback geometry.
+// A capacity change can append storage to a model-owned root. Retained
+// histories and compiled packet and feedback layouts keep their offsets.
 static iree_status_t loom_serve_text_state_validate_resize(
     loom_serve_text_state_t* state, iree_host_size_t row_count,
     const loom_serve_text_storage_t* storage) {
@@ -63,13 +63,13 @@ static iree_status_t loom_serve_text_state_validate_resize(
   }
   for (iree_host_size_t i = 0; i < LOOM_SERVE_TEXT_STORAGE_ALLOCATION_COUNT;
        ++i) {
-    iree_hal_buffer_t* root = *loom_serve_text_state_allocation(state, i);
+    // The native reservation can be rounded up to a mapping boundary.
+    // Source layout compares logical byte lengths across generations.
+    const iree_device_size_t previous_length = previous->allocations[i].length;
     const iree_device_size_t length = storage->allocations[i].length;
-    const bool resizable = i == 1 || i == 3 || i == 6 || i >= 9;
-    if ((length != 0) != (root != NULL) ||
-        (root && !resizable && length != iree_hal_buffer_byte_length(root)) ||
-        (root && resizable && !state->memory.buffers[i] &&
-         length < iree_hal_buffer_byte_length(root))) {
+    const bool resizable = i <= 1 || i == 3 || i == 6 || i >= 9;
+    if (length != previous_length &&
+        (!resizable || !previous_length || length < previous_length)) {
       return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                               "source resize changes allocation role %zu", i);
     }
@@ -189,7 +189,10 @@ static iree_status_t loom_serve_text_state_resize_views(
       row->recurrent.dirty = true;
     }
   }
-  state->epoch.buffers[3] = state->row_arena;
+  if (iree_any_bit_set(state->flags, LOOM_SERVE_TEXT_STATE_FLAG_PACKED)) {
+    state->epoch.buffers[0] = state->residual;
+    state->epoch.buffers[3] = state->row_arena;
+  }
   return status;
 }
 

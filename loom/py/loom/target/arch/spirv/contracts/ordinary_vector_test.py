@@ -33,6 +33,7 @@ from loom.target.arch.spirv.scalar_alu import (
     FLOAT_SCALAR_ALU_TYPES,
 )
 from loom.target.contracts import (
+    DescriptorEmitForm,
     DescriptorRule,
     GuardKind,
     SourceOpProject,
@@ -541,14 +542,17 @@ def test_vector_scale_uses_same_type_scalar_origins_on_either_side() -> None:
     assert len(rules) == len(expected)
 
 
-def test_synthesized_results_preserve_exact_source_types() -> None:
+def test_synthesized_values_and_splat_constants_preserve_exact_types() -> None:
     actual_types: Counter[tuple[str, str, TypePattern]] = Counter()
     for contract_case in SPIRV_ORDINARY_VECTOR_CONTRACT_CASES:
         if not isinstance(contract_case, DescriptorRule):
             continue
         for emit in contract_case.emit:
             for descriptor_field, result in emit.results.items():
-                if result.kind != SourceValueKind.TEMPORARY:
+                if (
+                    result.kind != SourceValueKind.TEMPORARY
+                    and emit.form != DescriptorEmitForm.CONST
+                ):
                     continue
                 assert emit.result_types is not None
                 result_type = emit.result_types[descriptor_field]
@@ -574,6 +578,8 @@ def test_synthesized_results_preserve_exact_source_types() -> None:
             descriptor_keys = ("spirv.op_constant.offset64",)
         else:
             descriptor_keys = (f"spirv.op_constant.{component_type.suffix}",)
+        # Both the singleton result and the repeated wide splat use the
+        # same scalar type as the components of native vector constants.
         for descriptor_key in descriptor_keys:
             expected_types[
                 (
@@ -581,7 +587,7 @@ def test_synthesized_results_preserve_exact_source_types() -> None:
                     "dst",
                     TypePattern.scalar(component_type.source_types[0]),
                 )
-            ] += len(NATIVE_ORDINARY_VECTOR_LANE_COUNTS)
+            ] += len(NATIVE_ORDINARY_VECTOR_LANE_COUNTS) + 2
 
         concat_construct_key = f"spirv.op_composite_construct.v2{component_type.suffix}"
         for source_type in component_type.source_types:

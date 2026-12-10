@@ -10,17 +10,15 @@
 
 #include "loom/service/telemetry/record.h"
 
-static iree_status_t loom_serve_text_checkpoint_reject(
+static void loom_serve_text_checkpoint_reject(
     loom_serve_text_checkpoint_operation_t* control,
     loom_serve_text_telemetry_t* telemetry, iree_status_t failure,
     iree_string_builder_t* scratch) {
   const loom_serve_text_checkpoint_operation_t operation = *control;
   memset(control, 0, sizeof(*control));
-  iree_status_t status =
-      operation.consumer.end(operation.consumer.self, &operation.request, NULL,
-                             failure, telemetry, &operation.receipt, scratch);
+  operation.consumer.end(operation.consumer.self, &operation.request, NULL,
+                         failure, telemetry, &operation.receipt, scratch);
   iree_status_free(failure);
-  return status;
 }
 
 static void loom_serve_text_checkpoint_fail(
@@ -33,7 +31,7 @@ static void loom_serve_text_checkpoint_fail(
                            &operation.receipt);
 }
 
-static iree_status_t loom_serve_text_checkpoint_reply(
+static void loom_serve_text_checkpoint_reply(
     loom_serve_text_checkpoint_operation_t* control,
     loom_serve_text_telemetry_t* telemetry, iree_string_builder_t* scratch,
     iree_host_size_t position, iree_host_size_t host_bytes) {
@@ -49,15 +47,15 @@ static iree_status_t loom_serve_text_checkpoint_reply(
                            control->receipt.serial, &value, sizeof(value));
   if (!control->consumer.is_open(control->consumer.self)) {
     loom_serve_text_checkpoint_request_abort(control, telemetry);
-    return iree_ok_status();
+    return;
   }
   const loom_serve_text_checkpoint_operation_t operation = *control;
   memset(control, 0, sizeof(*control));
   const loom_serve_text_checkpoint_result_t result = {.position = position,
                                                       .host_bytes = host_bytes};
-  return operation.consumer.end(operation.consumer.self, &operation.request,
-                                &result, iree_ok_status(), telemetry,
-                                &operation.receipt, scratch);
+  operation.consumer.end(operation.consumer.self, &operation.request, &result,
+                         iree_ok_status(), telemetry, &operation.receipt,
+                         scratch);
 }
 
 iree_status_t loom_serve_text_checkpoint_request_submit(
@@ -73,58 +71,65 @@ iree_status_t loom_serve_text_checkpoint_request_submit(
   loom_serve_text_checkpoint_entry_t* checkpoint =
       loom_serve_text_checkpoint_registry_find(registry, control->request.name);
   if (create && checkpoint) {
-    return loom_serve_text_checkpoint_reject(
+    loom_serve_text_checkpoint_reject(
         control, telemetry,
         iree_make_status(IREE_STATUS_ALREADY_EXISTS,
                          "checkpoint name is already pinned"),
         scratch);
+    return iree_ok_status();
   }
   if (!create && !checkpoint) {
-    return loom_serve_text_checkpoint_reject(
+    loom_serve_text_checkpoint_reject(
         control, telemetry,
         iree_make_status(IREE_STATUS_NOT_FOUND, "checkpoint is not pinned"),
         scratch);
+    return iree_ok_status();
   }
   if (control->request.action == LOOM_SERVE_TEXT_CHECKPOINT_ACTION_RELEASE &&
       checkpoint->pending) {
-    return loom_serve_text_checkpoint_reject(
+    loom_serve_text_checkpoint_reject(
         control, telemetry,
         iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
                          "checkpoint is borrowed by a queued request"),
         scratch);
+    return iree_ok_status();
   }
   if (create) {
     if (!source.session && !source.cached) {
-      return loom_serve_text_checkpoint_reject(
+      loom_serve_text_checkpoint_reject(
           control, telemetry,
           iree_make_status(IREE_STATUS_NOT_FOUND, "session is not retained"),
           scratch);
+      return iree_ok_status();
     }
     if (source.busy || (source.session &&
                         !loom_serve_text_session_has_history(source.session))) {
-      return loom_serve_text_checkpoint_reject(
+      loom_serve_text_checkpoint_reject(
           control, telemetry,
           iree_make_status(
               IREE_STATUS_FAILED_PRECONDITION,
               "pin requires an idle session with reusable history"),
           scratch);
+      return iree_ok_status();
     }
     checkpoint = loom_serve_text_checkpoint_registry_available(registry);
     if (!checkpoint) {
-      return loom_serve_text_checkpoint_reject(
+      loom_serve_text_checkpoint_reject(
           control, telemetry,
           iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
                            "checkpoint capacity exhausted; release a pin or "
                            "configure checkpoint_capacity"),
           scratch);
+      return iree_ok_status();
     }
     if (source.cached) {
       loom_serve_text_checkpoint_entry_retain(source.cached, checkpoint);
       loom_serve_text_checkpoint_registry_publish(registry, checkpoint,
                                                   control->request.name);
-      return loom_serve_text_checkpoint_reply(
+      loom_serve_text_checkpoint_reply(
           control, telemetry, scratch, checkpoint->position,
           loom_serve_text_checkpoint_suspended_bytes(checkpoint->state));
+      return iree_ok_status();
     }
     iree_status_t status = loom_serve_text_checkpoint_entry_submit_pin(
         checkpoint, source.session->row, &source.session->completion,
@@ -134,11 +139,12 @@ iree_status_t loom_serve_text_checkpoint_request_submit(
       return status;
     }
     if (!checkpoint->state) {
-      return loom_serve_text_checkpoint_reject(
+      loom_serve_text_checkpoint_reject(
           control, telemetry,
           iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
                            "native pin capacity exhausted"),
           scratch);
+      return iree_ok_status();
     }
     control->checkpoint = checkpoint;
     return iree_ok_status();
@@ -148,15 +154,17 @@ iree_status_t loom_serve_text_checkpoint_request_submit(
       loom_serve_text_checkpoint_suspended_bytes(checkpoint->state);
   if (suspend) {
     if (!suspension_supported) {
-      return loom_serve_text_checkpoint_reject(
+      loom_serve_text_checkpoint_reject(
           control, telemetry,
           iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
                            "checkpoint suspension requires elastic backing"),
           scratch);
+      return iree_ok_status();
     }
     if (host_bytes) {
-      return loom_serve_text_checkpoint_reply(control, telemetry, scratch,
-                                              position, host_bytes);
+      loom_serve_text_checkpoint_reply(control, telemetry, scratch, position,
+                                       host_bytes);
+      return iree_ok_status();
     }
     iree_status_t status = loom_serve_text_checkpoint_submit_suspend(
         checkpoint->state, false, out_frontier);
@@ -169,11 +177,11 @@ iree_status_t loom_serve_text_checkpoint_request_submit(
   }
   loom_serve_text_checkpoint_registry_release(registry, checkpoint);
   *trim_pending = true;
-  return loom_serve_text_checkpoint_reply(control, telemetry, scratch, position,
-                                          0);
+  loom_serve_text_checkpoint_reply(control, telemetry, scratch, position, 0);
+  return iree_ok_status();
 }
 
-iree_status_t loom_serve_text_checkpoint_request_complete(
+void loom_serve_text_checkpoint_request_complete(
     loom_serve_text_checkpoint_operation_t* control,
     loom_serve_text_checkpoint_registry_t* registry, bool stopping,
     loom_serve_text_telemetry_t* telemetry, iree_string_builder_t* scratch,
@@ -188,9 +196,9 @@ iree_status_t loom_serve_text_checkpoint_request_complete(
   }
   if (stopping) {
     loom_serve_text_checkpoint_request_abort(control, telemetry);
-    return iree_ok_status();
+    return;
   }
-  return loom_serve_text_checkpoint_reply(
+  loom_serve_text_checkpoint_reply(
       control, telemetry, scratch, checkpoint->position,
       loom_serve_text_checkpoint_suspended_bytes(checkpoint->state));
 }

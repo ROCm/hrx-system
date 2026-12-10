@@ -154,6 +154,8 @@ typedef struct loom_serve_text_session_t {
       bool pending;
       // The owner already recorded this request's first accepted output.
       bool recorded;
+      // Nonzero delivery failure; the owner aborts after the borrower retires.
+      loom_service_telemetry_diagnostic_t diagnostic;
     } publication;
     // Owner-only completed work, independent of client output translation.
     loom_service_telemetry_counters_t counters;
@@ -216,11 +218,17 @@ void loom_serve_text_session_deinitialize(loom_serve_text_session_t* session);
 // decoder for generation, and starts the consumer with admission metadata.
 // Output tokens the tokenizer marks special are dropped before decoding unless
 // |nonspecial_tokens| lists them; the set must outlive the request.
-// Failure leaves request and receipt cleanup to the owner.
+// Consumer staging failure is recorded on the request for owner cancellation;
+// only shared tokenizer initialization failure is returned.
 iree_status_t loom_serve_text_session_begin(
     loom_serve_text_session_t* session, const iree_tokenizer_t* tokenizer,
     const loom_serve_text_nonspecial_tokens_t* nonspecial_tokens,
     iree_string_view_t model_name);
+
+// Consumes a delivery failure on a finite CPU loan. The serialized owner aborts
+// the receipt only after this borrower retires.
+void loom_serve_text_session_fail_delivery(loom_serve_text_session_t* session,
+                                           iree_status_t status);
 
 // Releases request-owned host state before the owner ends the consumer receipt.
 // Canonical completion and reusable host buffers survive retained continuation.
@@ -231,10 +239,10 @@ void loom_serve_text_session_release_request(
 // Source VM calls use the request policy; scratch/tool_calls are exclusive
 // shared CPU storage, not per-row caches. scratch_allocator owns call-local
 // VM wrappers and may be reset after return. Translation failures invalidate
-// the continuation and stage a terminal consumer error. Encoding allocation
-// failure propagates. No transport send or receipt release occurs on this CPU
-// loan.
-iree_status_t loom_serve_text_session_append_tokens(
+// the continuation and stage a terminal consumer error. Failure to encode that
+// error is recorded for owner cancellation. No transport send or receipt
+// release occurs on this CPU loan.
+void loom_serve_text_session_append_tokens(
     loom_serve_text_session_t* session, iree_string_view_t model_name,
     iree_host_size_t count, const int32_t* tokens,
     iree_string_builder_t* scratch, loom_serve_text_tool_calls_t* tool_calls,

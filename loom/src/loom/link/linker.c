@@ -196,8 +196,9 @@ static bool loom_link_target_symbol_is_private_concrete(
 }
 
 static iree_status_t loom_linker_allocate_fresh_private_name(
-    loom_linker_t* linker, iree_string_view_t base_name,
+    loom_linker_source_t* source, iree_string_view_t base_name,
     loom_string_id_t* out_name_id) {
+  loom_linker_t* linker = source->linker;
   *out_name_id = LOOM_STRING_ID_INVALID;
 
   if (base_name.size > IREE_HOST_SIZE_MAX - 32) {
@@ -222,11 +223,17 @@ static iree_status_t loom_linker_allocate_fresh_private_name(
       break;
     }
 
+    iree_string_view_t spelling =
+        iree_make_string_view(candidate, base_name.size + suffix_length);
+    // An input produced by an earlier link can already own this spelling.
+    // Its symbols are projected before their defining ops are cloned.
+    if (loom_module_lookup_string(source->module, spelling) !=
+        LOOM_STRING_ID_INVALID) {
+      continue;
+    }
     loom_string_id_t candidate_name_id = LOOM_STRING_ID_INVALID;
-    status = loom_module_intern_string(
-        linker->target_module,
-        iree_make_string_view(candidate, base_name.size + suffix_length),
-        &candidate_name_id);
+    status = loom_module_intern_string(linker->target_module, spelling,
+                                       &candidate_name_id);
     if (!iree_status_is_ok(status)) {
       break;
     }
@@ -374,7 +381,8 @@ static iree_status_t loom_linker_add_target_symbol(
 }
 
 static iree_status_t loom_linker_rename_private_target_symbol(
-    loom_linker_t* linker, uint16_t target_symbol_id) {
+    loom_linker_source_t* source, uint16_t target_symbol_id) {
+  loom_linker_t* linker = source->linker;
   loom_symbol_t* symbol =
       &linker->target_module->symbols.entries[target_symbol_id];
   loom_string_id_t old_name_id = symbol->name_id;
@@ -383,7 +391,7 @@ static iree_status_t loom_linker_rename_private_target_symbol(
 
   loom_string_id_t new_name_id = LOOM_STRING_ID_INVALID;
   IREE_RETURN_IF_ERROR(
-      loom_linker_allocate_fresh_private_name(linker, old_name, &new_name_id));
+      loom_linker_allocate_fresh_private_name(source, old_name, &new_name_id));
   loom_symbol_map_erase(&linker->target_symbol_lookup, old_name_id);
   symbol->name_id = new_name_id;
   IREE_RETURN_IF_ERROR(loom_symbol_map_insert(&linker->target_symbol_lookup,
@@ -426,7 +434,7 @@ static iree_status_t loom_linker_resolve_source_symbol(
       !target_planned_global &&
       loom_link_target_symbol_is_private_concrete(linker, target_symbol_id)) {
     IREE_RETURN_IF_ERROR(
-        loom_linker_rename_private_target_symbol(linker, target_symbol_id));
+        loom_linker_rename_private_target_symbol(source, target_symbol_id));
     target_symbol_id = LOOM_SYMBOL_ID_INVALID;
   }
 
@@ -437,7 +445,7 @@ static iree_status_t loom_linker_resolve_source_symbol(
     if (target_symbol->defining_op &&
         !loom_link_symbol_is_declaration(target_symbol)) {
       IREE_RETURN_IF_ERROR(loom_linker_allocate_fresh_private_name(
-          linker, source_name, &target_name_id));
+          source, source_name, &target_name_id));
       target_symbol_id = LOOM_SYMBOL_ID_INVALID;
     }
   }

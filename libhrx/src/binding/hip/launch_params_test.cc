@@ -7,7 +7,9 @@
 #include "binding/hip/launch_params.h"
 
 #include <array>
+#include <climits>
 #include <cstddef>
+#include <cstdint>
 
 #include "iree/testing/gtest.h"
 
@@ -185,6 +187,27 @@ TEST(LaunchParamsTest, ValidateLaunchConfigurationAcceptsDeviceLimits) {
                 /*block_dim_z=*/2, /*shared_memory_bytes=*/1024));
 }
 
+TEST(LaunchParamsTest,
+     ValidateLaunchConfigurationHonorsPerAxisCompatibilityLimits) {
+  iree_hal_streaming_device_t device = {};
+  InitializeLaunchDevice(&device);
+  device.max_grid_dim[0] = INT_MAX;
+  device.max_grid_dim[1] = UINT16_MAX;
+  device.max_grid_dim[2] = UINT16_MAX;
+
+  auto validate_grid = [&](unsigned int x, unsigned int y, unsigned int z) {
+    return iree_hip_validate_launch_configuration(
+        &device, nullptr, x, y, z, /*block_dim_x=*/1, /*block_dim_y=*/1,
+        /*block_dim_z=*/1, /*shared_memory_bytes=*/0);
+  };
+  EXPECT_EQ(hipSuccess, validate_grid(INT_MAX, 1, 1));
+  EXPECT_EQ(hipSuccess, validate_grid(1, UINT16_MAX, 1));
+  EXPECT_EQ(hipSuccess, validate_grid(1, 1, UINT16_MAX));
+  EXPECT_EQ(hipErrorInvalidConfiguration, validate_grid(INT_MAX + 1u, 1, 1));
+  EXPECT_EQ(hipErrorInvalidConfiguration, validate_grid(1, UINT16_MAX + 1u, 1));
+  EXPECT_EQ(hipErrorInvalidConfiguration, validate_grid(1, 1, UINT16_MAX + 1u));
+}
+
 TEST(LaunchParamsTest, ValidateLaunchConfigurationRejectsInvalidDimensions) {
   iree_hal_streaming_device_t device = {};
   InitializeLaunchDevice(&device);
@@ -192,6 +215,11 @@ TEST(LaunchParamsTest, ValidateLaunchConfigurationRejectsInvalidDimensions) {
   EXPECT_EQ(hipErrorInvalidConfiguration,
             iree_hip_validate_launch_configuration(
                 &device, nullptr, /*grid_dim_x=*/0, /*grid_dim_y=*/1,
+                /*grid_dim_z=*/1, /*block_dim_x=*/1, /*block_dim_y=*/1,
+                /*block_dim_z=*/1, /*shared_memory_bytes=*/0));
+  EXPECT_EQ(hipErrorInvalidConfiguration,
+            iree_hip_validate_launch_configuration(
+                &device, nullptr, /*grid_dim_x=*/1025, /*grid_dim_y=*/1,
                 /*grid_dim_z=*/1, /*block_dim_x=*/1, /*block_dim_y=*/1,
                 /*block_dim_z=*/1, /*shared_memory_bytes=*/0));
   EXPECT_EQ(hipErrorInvalidConfiguration,

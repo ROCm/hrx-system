@@ -101,9 +101,10 @@ loom_serve_text_input_prefix_t loom_serve_text_pending_queue_prefix(
 
 // Renders the selected request's chat once, before its row is chosen, so
 // selection can find the row holding its transcript. Encoding has no chat.
+// Request rejection returns OK with an owned diagnostic in out_rejection.
 iree_status_t loom_serve_text_pending_queue_parse(
     loom_serve_text_pending_queue_t* queue, iree_string_view_t name,
-    iree_host_size_t default_max_tokens);
+    iree_host_size_t default_max_tokens, iree_status_t* out_rejection);
 
 // Finite CPU preparation under the scheduler's exclusive source invocation
 // loan, after the chat is rendered. Publishes the selected idle row only after
@@ -114,10 +115,13 @@ iree_status_t loom_serve_text_pending_queue_parse(
 // LOOM_SERVE_TEXT_SHARD_ROW_NONE for an unsharded deployment. The prefix this
 // resolves is a property of the row the request will actually occupy, so
 // selecting a different one here would tokenize against the wrong frontier.
+// Request rejection returns OK with an owned diagnostic in out_rejection;
+// terminal source/host failure returns through the function result.
 iree_status_t loom_serve_text_pending_queue_prepare(
     loom_serve_text_pending_queue_t* queue, iree_string_view_t name,
     iree_host_size_t row_count, loom_serve_text_session_t* const* sessions,
-    const loom_serve_text_pool_usage_t* geometry, iree_host_size_t pinned_row);
+    const loom_serve_text_pool_usage_t* geometry, iree_host_size_t pinned_row,
+    iree_status_t* out_rejection);
 
 // Transfers the prepared request and any cached logical history into its row
 // after successful native reservation. CPU/device/media loans have retired;

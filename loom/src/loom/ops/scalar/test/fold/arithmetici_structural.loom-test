@@ -528,9 +528,9 @@ func.def @unsigned_minmax_extremes(%x: i32) -> (i32, i32, i32, i32) {
 
 // ----
 func.def @unsigned_minmax_extremes(%x: i32) -> (i32, i32, i32, i32) {
-  %c0 = scalar.constant 0 : i32
-  %unsigned_max = scalar.constant -1 : i32
-  func.return %c0, %x, %x, %unsigned_max : i32, i32, i32, i32
+  %min_absorb = scalar.constant 0 : i32
+  %max_absorb = scalar.constant -1 : i32
+  func.return %min_absorb, %x, %x, %max_absorb : i32, i32, i32, i32
 }
 
 // ====
@@ -547,7 +547,26 @@ func.def @unsigned_i64_minmax_extremes(%x: i64) -> (i64, i64, i64, i64) {
 
 // ----
 func.def @unsigned_i64_minmax_extremes(%x: i64) -> (i64, i64, i64, i64) {
-  %c0 = scalar.constant 0 : i64
-  %unsigned_max = scalar.constant -1 : i64
-  func.return %c0, %x, %x, %unsigned_max : i64, i64, i64, i64
+  %min_absorb = scalar.constant 0 : i64
+  %max_absorb = scalar.constant -1 : i64
+  func.return %min_absorb, %x, %x, %max_absorb : i64, i64, i64, i64
+}
+
+// ====
+
+func.def @unsigned_clamp_bounds(%input: i32) -> (i1, i1) {
+  %ceiling = scalar.constant 1024 : i32
+  %floor = scalar.constant -1024 : i32
+  %capped = scalar.minui %input, %ceiling : i32
+  %raised = scalar.maxui %input, %floor : i32
+  %within_ceiling = scalar.cmpi ule, %capped, %ceiling : i32
+  %above_floor = scalar.cmpi uge, %raised, %floor : i32
+  func.return %within_ceiling, %above_floor : i1, i1
+}
+
+// ----
+func.def @unsigned_clamp_bounds(%input: i32) -> (i1, i1) {
+  %within_ceiling = scalar.constant true : i1
+  %above_floor = scalar.constant true : i1
+  func.return %within_ceiling, %above_floor : i1, i1
 }

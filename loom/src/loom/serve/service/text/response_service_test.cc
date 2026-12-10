@@ -4,6 +4,9 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
+#include <atomic>
+#include <thread>
+
 #include "iree/vm/test_allocator.h"
 #include "loom/serve/service/text/service_test_fixture.h"
 #include "loom/serve/service/text/session.h"
@@ -13,6 +16,141 @@ namespace {
 
 using loom_serve::testing::text::Oracle;
 using loom_serve::testing::text::SourceTextServiceTest;
+
+class OwnerFailingAllocator {
+ public:
+  OwnerFailingAllocator() : owner_(std::this_thread::get_id()) {}
+
+  iree_allocator_t allocator() { return {this, Control}; }
+
+  void FailNextOwnerAllocation() { armed_.store(true); }
+
+  bool armed() const { return armed_.load(); }
+
+ private:
+  static iree_status_t Control(void* self, iree_allocator_command_t command,
+                               const void* parameters, void** inout_pointer) {
+    auto* allocator = static_cast<OwnerFailingAllocator*>(self);
+    const bool allocating = command == IREE_ALLOCATOR_COMMAND_MALLOC ||
+                            command == IREE_ALLOCATOR_COMMAND_CALLOC ||
+                            command == IREE_ALLOCATOR_COMMAND_REALLOC;
+    if (allocating && std::this_thread::get_id() == allocator->owner_ &&
+        allocator->armed_.exchange(false)) {
+      return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
+                              "text response allocation witness");
+    }
+    return allocator->delegate_.ctl(allocator->delegate_.self, command,
+                                    parameters, inout_pointer);
+  }
+
+  // Serialized service owner selected by the test fixture.
+  std::thread::id owner_;
+  // One owner-thread allocation is rejected after explicit arming.
+  std::atomic<bool> armed_{false};
+  // Real storage owner for every allocation not selected by the witness.
+  iree_allocator_t delegate_ = iree_allocator_system();
+};
+
+class TextRequestFailureServiceTest : public SourceTextServiceTest {};
+
+TEST_F(TextRequestFailureServiceTest,
+       ResponseBeginFailureDoesNotStopPeerOrSubsequentRequests) {
+  OwnerFailingAllocator allocator;
+  auto options = ServiceOptions();
+  loom_serve_text_service_t* value = nullptr;
+  IREE_ASSERT_OK(loom_serve_text_service_allocate(
+      model_, &options, nullptr, allocator.allocator(), &value));
+  const auto destroy = [](loom_serve_text_service_t* service) {
+    loom_serve_text_service_free(service, IREE_STATUS_OK);
+  };
+  std::unique_ptr<loom_serve_text_service_t, decltype(destroy)> service(
+      value, destroy);
+  const auto interface = loom_serve_text_service_interface(value);
+  Observe(interface);
+  auto idle = [&] {
+    return !interface.runtime.vtable->is_pending(interface.runtime.self) &&
+           !interface.runtime.vtable->is_active(interface.runtime.self) &&
+           !interface.snapshot(interface.runtime.self).queued_requests;
+  };
+
+  const std::string first_prompt = "abxa";
+  const std::string peer_prompt = "bax";
+  const int failed = Send(Request(Message("user", first_prompt), 2));
+  const int peer = Send(Request(Message("user", peer_prompt), 2));
+  loom_serve_http_claim_t* claim = nullptr;
+  ASSERT_NO_FATAL_FAILURE(Accept(failed, interface, &claim));
+  ASSERT_NO_FATAL_FAILURE(Accept(peer, interface, &claim));
+  allocator.FailNextOwnerAllocation();
+  ASSERT_NO_FATAL_FAILURE(AdvanceUntil(interface, idle));
+
+  EXPECT_FALSE(allocator.armed());
+  EXPECT_TRUE(Read(failed, /*allow_empty=*/true).empty());
+  EXPECT_EQ(Content(Read(peer)), Oracle::Complete(peer_prompt, 2));
+  EXPECT_EQ(interface.telemetry.counters->failed, 1u);
+  EXPECT_EQ(interface.telemetry.counters->completed, 1u);
+
+  const std::string subsequent_prompt = "xab";
+  const int subsequent = Send(Request(Message("user", subsequent_prompt), 2));
+  ASSERT_NO_FATAL_FAILURE(Accept(subsequent, interface, &claim));
+  ASSERT_NO_FATAL_FAILURE(AdvanceUntil(interface, idle));
+  EXPECT_EQ(Content(Read(subsequent)), Oracle::Complete(subsequent_prompt, 2));
+  EXPECT_EQ(interface.telemetry.counters->failed, 1u);
+  EXPECT_EQ(interface.telemetry.counters->completed, 2u);
+  interface.runtime.vtable->set_observer(interface.runtime.self, {});
+}
+
+TEST_F(TextRequestFailureServiceTest,
+       RejectionEncodingFailuresDoNotStopPeerOrSubsequentRequests) {
+  OwnerFailingAllocator allocator;
+  auto options = ServiceOptions();
+  loom_serve_text_service_t* value = nullptr;
+  IREE_ASSERT_OK(loom_serve_text_service_allocate(
+      model_, &options, nullptr, allocator.allocator(), &value));
+  const auto destroy = [](loom_serve_text_service_t* service) {
+    loom_serve_text_service_free(service, IREE_STATUS_OK);
+  };
+  std::unique_ptr<loom_serve_text_service_t, decltype(destroy)> service(
+      value, destroy);
+  const auto interface = loom_serve_text_service_interface(value);
+  Observe(interface);
+  auto idle = [&] {
+    return !interface.runtime.vtable->is_pending(interface.runtime.self) &&
+           !interface.runtime.vtable->is_active(interface.runtime.self) &&
+           !interface.snapshot(interface.runtime.self).queued_requests;
+  };
+
+  const std::string peer_prompt = "bax";
+  const int rejected = Send("{");
+  const int peer = Send(Request(Message("user", peer_prompt), 2));
+  loom_serve_http_claim_t* claim = nullptr;
+  ASSERT_NO_FATAL_FAILURE(Accept(rejected, interface, &claim));
+  ASSERT_NO_FATAL_FAILURE(Accept(peer, interface, &claim));
+  allocator.FailNextOwnerAllocation();
+  ASSERT_NO_FATAL_FAILURE(AdvanceUntil(interface, idle));
+
+  EXPECT_FALSE(allocator.armed());
+  EXPECT_TRUE(Read(rejected, /*allow_empty=*/true).empty());
+  EXPECT_EQ(Content(Read(peer)), Oracle::Complete(peer_prompt, 2));
+  EXPECT_EQ(interface.telemetry.counters->rejected, 1u);
+  EXPECT_EQ(interface.telemetry.counters->completed, 1u);
+
+  const int invalid_route = Send("{}", "", "/invalid");
+  allocator.FailNextOwnerAllocation();
+  ASSERT_NO_FATAL_FAILURE(Accept(invalid_route, interface, &claim));
+  EXPECT_FALSE(allocator.armed());
+  EXPECT_TRUE(Read(invalid_route, /*allow_empty=*/true).empty());
+  EXPECT_EQ(interface.telemetry.counters->rejected, 2u);
+  EXPECT_EQ(interface.telemetry.counters->completed, 1u);
+
+  const std::string subsequent_prompt = "xab";
+  const int subsequent = Send(Request(Message("user", subsequent_prompt), 2));
+  ASSERT_NO_FATAL_FAILURE(Accept(subsequent, interface, &claim));
+  ASSERT_NO_FATAL_FAILURE(AdvanceUntil(interface, idle));
+  EXPECT_EQ(Content(Read(subsequent)), Oracle::Complete(subsequent_prompt, 2));
+  EXPECT_EQ(interface.telemetry.counters->rejected, 2u);
+  EXPECT_EQ(interface.telemetry.counters->completed, 2u);
+  interface.runtime.vtable->set_observer(interface.runtime.self, {});
+}
 
 class TextResponseServiceTest : public SourceTextServiceTest,
                                 public ::testing::WithParamInterface<size_t> {
@@ -220,9 +358,9 @@ TEST_P(TextResponseServiceTest, GrowthFailureCannotPublishPartialSuccess) {
   // remain usable to translate and publish the actual terminal failure.
   session_.response.allocator = response_allocator_.allocator();
   const int32_t tokens[9] = {};
-  IREE_ASSERT_OK(loom_serve_text_session_append_tokens(
+  loom_serve_text_session_append_tokens(
       &session_, IREE_SV("fixture-text"), IREE_ARRAYSIZE(tokens), tokens,
-      &scratch_, &calls_, &completion_scratch_, host_allocator_));
+      &scratch_, &calls_, &completion_scratch_, host_allocator_);
   EXPECT_EQ(response_allocator_.allocation_count(), 1u);
   EXPECT_GT(iree_string_builder_size(&session_.response), 0u);
   EXPECT_FALSE(session_.completion.reusable);
