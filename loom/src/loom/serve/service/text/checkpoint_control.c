@@ -76,7 +76,7 @@ static void loom_serve_text_checkpoint_control_retire(
   loom_serve_text_checkpoint_control_release(control);
 }
 
-static iree_status_t loom_serve_text_checkpoint_control_end(
+static void loom_serve_text_checkpoint_control_end(
     void* self, const loom_serve_text_checkpoint_request_t* request,
     const loom_serve_text_checkpoint_result_t* result,
     const iree_status_t failure, loom_serve_text_telemetry_t* telemetry,
@@ -90,7 +90,6 @@ static iree_status_t loom_serve_text_checkpoint_control_end(
       result ? LOOM_SERVICE_TELEMETRY_COMPLETED
              : LOOM_SERVICE_TELEMETRY_REJECTED,
       failure, telemetry, receipt);
-  return iree_ok_status();
 }
 
 iree_status_t loom_serve_text_checkpoint_control_allocate(

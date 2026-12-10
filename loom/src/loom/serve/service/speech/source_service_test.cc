@@ -312,10 +312,15 @@ class SourceSpeechServiceTest : public ::testing::TestWithParam<bool> {
     IREE_RETURN_IF_ERROR(loom_serve_speech_request_initialize(
         iree_make_string_view(json.data(), json.size()), IREE_SV("speech"),
         allocator_, &request));
-    iree_status_t status =
-        generator_.prepare(generator_.self, row, &request, nullptr, invocation);
+    iree_status_t rejection = iree_ok_status();
+    iree_status_t status = generator_.prepare(generator_.self, row, &request,
+                                              nullptr, invocation, &rejection);
     loom_serve_speech_request_deinitialize(&request);
-    return status;
+    if (!iree_status_is_ok(status)) {
+      iree_status_free(rejection);
+      return status;
+    }
+    return rejection;
   }
 
   iree_status_t Admit(void* invocation) {
@@ -535,10 +540,12 @@ TEST_P(SourceSpeechServiceTest,
               R"("seed":5,"response_format":"pcm"})"),
       IREE_SV("speech"), allocator_, &request));
   void* invocation = nullptr;
+  iree_status_t rejection = iree_ok_status();
   iree_status_t prepared =
-      cold.prepare(cold.self, 0, &request, nullptr, &invocation);
+      cold.prepare(cold.self, 0, &request, nullptr, &invocation, &rejection);
   loom_serve_speech_request_deinitialize(&request);
   IREE_ASSERT_OK(prepared);
+  IREE_ASSERT_OK(rejection);
   const auto hold_native = [&]() {
     return SpeechElasticBacking()
                ? std::make_unique<loom_runtime::testing::ScopedNativeHold>(

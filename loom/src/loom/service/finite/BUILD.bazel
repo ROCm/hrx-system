@@ -132,6 +132,7 @@ loom_cc_library(
         "//loom/src/loom/runtime/parameter:residency",
         "//loom/src/loom/service:execution_reconfiguration",
         "//loom/src/loom/service:prepared_request",
+        "//loom/src/loom/service:specialization",
         "//loom/src/loom/service/finite:result",
         "//runtime/src/iree/base",
         "//runtime/src/iree/tokenizer",

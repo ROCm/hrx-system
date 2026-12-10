@@ -35,7 +35,6 @@ from loom.target.contracts import (
     AttrProject,
     ContractCase,
     DescriptorEmitForm,
-    DescriptorResultType,
     DescriptorRule,
     EmitDescriptorOp,
     Guard,
@@ -824,7 +823,7 @@ def _constant_rule(
                 _emit(
                     scalar_descriptor,
                     results={"dst": ValueRef.result("result")},
-                    result_types={"dst": DescriptorResultType()},
+                    result_types={"dst": Scalar(component_type.source_types[0])},
                     immediates=_constant_immediates(component_type),
                     form=DescriptorEmitForm.CONST,
                 ),

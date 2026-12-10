@@ -2,6 +2,8 @@
 // It deliberately imports no XML codec or model-native implementation.
 func.decl import("input") @encode(%text: buffer, %flags: i32, %capacity: i64) -> (buffer, i64)
 
+func.decl import("json") @members(%json: buffer) -> (buffer, i32, i64)
+
 func.def @join(%a: buffer, %b: buffer) -> (buffer) {
   %c0 = index.constant 0 : offset
   %a_length = buffer.length %a
@@ -38,16 +40,23 @@ func.def public @request_options(%defaults: buffer, %request: buffer, %nonce: i6
   func.return %request : buffer
 }
 
-func.def public @chat_begin(%request: buffer, %tools: buffer) -> (buffer, i64) {
+// Choose the conversation's role separator once for both history and output.
+func.def public @chat_begin(%request: buffer, %tools: buffer) -> (buffer, i64, buffer) {
   %empty = buffer.constant utf8("") : buffer
   %c0 = scalar.constant 0 : i64
-  func.return %empty, %c0 : buffer, i64
+  %entries, %kind, %count = func.call @members(%tools) : (buffer) -> (buffer, i32, i64)
+  %has_tools = scalar.cmpi ne, %count, %c0 : i64
+  %tool_mark = buffer.constant utf8(":") : buffer
+  %plain_mark = buffer.constant utf8(">") : buffer
+  %mark = scf.select %has_tools, %tool_mark, %plain_mark : buffer
+  %space = buffer.constant utf8(" ") : buffer
+  %separator = func.call @join(%mark, %space) : (buffer, buffer) -> (buffer)
+  func.return %empty, %c0, %separator : buffer, i64, buffer
 }
 
-func.def public @chat_message(%raw: buffer, %role: buffer, %content: buffer, %parts: buffer, %frames: buffer, %reasoning: buffer, %calls: buffer, %state: i64, %ordinal: i64, %fields: i64, %part_count: i64) -> (buffer, i64, buffer, i64) {
-  %label = buffer.constant utf8(": ") : buffer
+func.def public @chat_message(%raw: buffer, %role: buffer, %content: buffer, %parts: buffer, %frames: buffer, %reasoning: buffer, %calls: buffer, %state: i64, %ordinal: i64, %fields: i64, %part_count: i64, %separator: buffer) -> (buffer, i64, buffer, i64) {
   %newline = buffer.constant utf8("\n") : buffer
-  %prefix = func.call @join(%role, %label) : (buffer, buffer) -> (buffer)
+  %prefix = func.call @join(%role, %separator) : (buffer, buffer) -> (buffer)
   %text = func.call @join(%prefix, %content) : (buffer, buffer) -> (buffer)
   %with_calls = func.call @join(%text, %calls) : (buffer, buffer) -> (buffer)
   %result = func.call @join(%with_calls, %newline) : (buffer, buffer) -> (buffer)
@@ -58,8 +67,9 @@ func.def public @chat_message(%raw: buffer, %role: buffer, %content: buffer, %pa
   func.return %result, %next, %empty, %count : buffer, i64, buffer, i64
 }
 
-func.def public @chat_end(%state: i64) -> (buffer, i64) {
-  %prefix = buffer.constant utf8("assistant: ") : buffer
+func.def public @chat_end(%state: i64, %separator: buffer) -> (buffer, i64) {
+  %assistant = buffer.constant utf8("assistant") : buffer
+  %prefix = func.call @join(%assistant, %separator) : (buffer, buffer) -> (buffer)
   func.return %prefix, %state : buffer, i64
 }
 

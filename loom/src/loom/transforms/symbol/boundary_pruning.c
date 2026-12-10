@@ -501,11 +501,11 @@ static iree_status_t loom_refine_boundaries_rewrite_pruned_calls(
 }
 
 typedef struct loom_refine_boundaries_return_list_t {
-  // Function body containing the exits being collected.
-  loom_region_t* body;
+  // Module providing region execution descriptors.
+  const loom_module_t* module;
 
-  // Declared exit operation kind for direct blocks in |body|.
-  loom_op_kind_t body_exit_kind;
+  // Callable boundary whose results are being pruned.
+  const loom_refine_boundaries_function_t* function;
 
   // Function return ops discovered before mutation.
   loom_op_t** ops;
@@ -527,8 +527,7 @@ static iree_status_t loom_refine_boundaries_append_return_op(
   *out_result = LOOM_WALK_CONTINUE;
   loom_refine_boundaries_return_list_t* list =
       (loom_refine_boundaries_return_list_t*)user_data;
-  if (op->kind != list->body_exit_kind ||
-      op->parent_block->parent_region != list->body) {
+  if (!loom_refine_boundaries_is_return(list->module, list->function, op)) {
     return iree_ok_status();
   }
   if (list->count >= list->capacity) {
@@ -546,8 +545,8 @@ static iree_status_t loom_refine_boundaries_collect_return_ops(
     iree_arena_allocator_t* arena, iree_arena_allocator_t* scratch_arena,
     loom_refine_boundaries_return_list_t* out_list) {
   memset(out_list, 0, sizeof(*out_list));
-  out_list->body = function_info->body;
-  out_list->body_exit_kind = function_info->body_exit_kind;
+  out_list->module = module;
+  out_list->function = function_info;
   out_list->arena = arena;
   out_list->capacity = 4;
   IREE_RETURN_IF_ERROR(iree_arena_allocate_array(arena, out_list->capacity,

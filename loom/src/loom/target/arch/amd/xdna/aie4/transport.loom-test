@@ -1,0 +1,56 @@
+// RUN: emit source-low output=module
+
+// A shared FIFO reader can write adjacent slices or disjoint arguments
+// concurrently. A partial overwrite and an unqualified alias each force a
+// join, even when the most recent copy alone would permit overlap.
+func.def inline @store(%slot: view<16xi32>, %output: buffer, %offset: offset) {
+  %destination = buffer.view %output[%offset] : buffer -> view<16xi32>
+  %put = kernel.async.copy %slot to %destination {cache_scope = workgroup, cache_temporal = regular, direction = workgroup_to_global} : view<16xi32> to view<16xi32> -> kernel.async.token
+  %group = kernel.async.group %put : kernel.async.token -> kernel.async.group
+  kernel.async.wait %group {newer_groups = 0} : kernel.async.group
+  func.return
+}
+
+aie4.target<array> @array {device_profile = "amd.xdna.aie4:1x6"}
+
+pipeline.def<kernel> public retain target(@array) @scatter() run(%data_arg: buffer, %a_arg: buffer, %b_arg: buffer) {
+  %left, %right = buffer.assume.noalias %a_arg, %b_arg : buffer, buffer
+  %data, %a, %b = buffer.assume.alignment %data_arg, %left, %right {minimum_alignment = 4} : buffer, buffer, buffer
+  %memory = pipeline.memory<workgroup>[0, 1] : pool
+  %origin = index.constant 0 : offset
+  %middle = index.constant 32 : offset
+  %bytes = index.constant 64 : offset
+  %capacity = index.constant 1 : index
+  %storage = buffer.alloca<workgroup> pool(%memory) align(64) %bytes : buffer
+  %slots = buffer.view %storage[%origin] : buffer -> view<1x16xi32>
+  %records = channel.bind<fifo> %slots, %capacity : view<1x16xi32>, index -> channel<tile<16xi32>>
+  pipeline.strand workers([0, 2], [1, 1], [1, 1]) {
+    %source = buffer.view %data[%origin] : buffer -> view<16xi32>
+    %writer, %slot = channel.reserve %records : channel<tile<16xi32>> -> (write<tile<16xi32>>, view<16xi32>)
+    %get = kernel.async.copy %source to %slot {cache_scope = workgroup, cache_temporal = regular, direction = global_to_workgroup} : view<16xi32> to view<16xi32> -> kernel.async.token
+    %ingress = kernel.async.group %get : kernel.async.token -> kernel.async.group
+    kernel.async.wait %ingress {newer_groups = 0} : kernel.async.group
+    channel.publish %writer : write<tile<16xi32>>
+    %reader, %ready = channel.acquire %records : channel<tile<16xi32>> -> (read<tile<16xi32>>, view<16xi32>)
+    func.call @store(%ready, %a, %origin) : (view<16xi32>, buffer, offset)
+    func.call @store(%ready, %a, %bytes) : (view<16xi32>, buffer, offset)
+    func.call @store(%ready, %b, %origin) : (view<16xi32>, buffer, offset)
+    func.call @store(%ready, %a, %middle) : (view<16xi32>, buffer, offset)
+    func.call @store(%ready, %data, %bytes) : (view<16xi32>, buffer, offset)
+    channel.release %reader : read<tile<16xi32>>
+  }
+}
+
+// ----
+aie4.target<array> @array {device_profile = "amd.xdna.aie4:1x6"}
+
+low.func.def public retain target<amd.xdna.aie4.array>(@array) abi(array_program) abi_layout({binding_count = 3}) @scatter() asm {
+  dma.load 0, 0, 0, 1, 0, 64
+  dma.group 3
+  dma.store 1, 0, 0, 1, 0, 64
+  dma.store 1, 64, 0, 1, 0, 64
+  dma.store 2, 0, 0, 1, 0, 64
+  dma.store 1, 32, 0, 1, 0, 64
+  dma.store 0, 64, 0, 1, 0, 64
+  return
+}
