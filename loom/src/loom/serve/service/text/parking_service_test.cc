@@ -1697,6 +1697,29 @@ class RingedPairPreemptionTextServiceTest
     return suspensions;
   }
 
+  size_t Parks(size_t shard) {
+    return Records(streams_[shard].load(), "spill_park").size();
+  }
+
+  // Every shard's stores are settled once both have completed the same parks
+  // and neither holds a capture it has not yet handed to its spill store.
+  bool StoresSettled() {
+    bool settled = Parks(0) == Parks(1);
+    for (size_t shard = 0; shard < 2; ++shard) {
+      loom_runtime_snapshot_store_stats_t stats;
+      loom_serve_text_model_spill_stats(shard ? peer_model_ : model_, &stats);
+      settled = settled && stats.host_bytes == stats.ram_bytes;
+    }
+    return settled;
+  }
+
+  void ExpectStoresSettled() {
+    for (int i = 0; i < 1000 && !StoresSettled(); ++i) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    ASSERT_TRUE(StoresSettled());
+  }
+
   // Waits for |event| on both shards and expects one record of it on each,
   // naming the same request in the same row at the same submission.
   void ExpectOneSuspensionEach(const char* event) {
@@ -1758,6 +1781,7 @@ TEST_F(RingedPairPreemptionTextServiceTest,
              Request(Message("user", SecondPrompt()), kSecondMax), "POST",
              "X-Loom-Model: fixture-text\r\n"));
   ASSERT_NO_FATAL_FAILURE(ExpectOneSuspensionEach("row_suspend"));
+  ASSERT_NO_FATAL_FAILURE(ExpectStoresSettled());
   const uint64_t parked = ParkedCount(0);
   ASSERT_GT(parked, 0u);
   a.Close();
