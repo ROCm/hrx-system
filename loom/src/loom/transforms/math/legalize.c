@@ -573,7 +573,6 @@ static iree_status_t loom_math_legalize_build_value(
       .query = query,
       .decision = decision,
   };
-  rewriter->flags = 0;
   const uint64_t created_op_count_before = rewriter->created_op_count;
   IREE_RETURN_IF_ERROR(loom_math_legalize_build_elementwise_recipe(
       &context, op, rewriter, out_value));

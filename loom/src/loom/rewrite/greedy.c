@@ -185,23 +185,13 @@ typedef struct loom_rewrite_value_batch_t {
   loom_rewriter_t* rewriter;
   // Records every substituted root, including nested recipe expansions.
   loom_greedy_rewrite_result_t* result;
-  // Reused for the substitutions in each block.
-  iree_arena_allocator_t arena;
 } loom_rewrite_value_batch_t;
 
-// The walker finishes nested blocks before their owner. Within a block,
-// building backwards also visits fresh definitions inserted before a root.
-// Every replacement therefore outlives all consumers that will forward to it.
-static iree_status_t loom_greedy_build_block_values(
-    void* user_data, loom_op_t* last_op, const loom_walk_context_t* context,
-    loom_walk_result_t* out_result) {
-  *out_result = LOOM_WALK_CONTINUE;
-  loom_block_t* block = context->block;
-  if (last_op != block->last_op) {
-    return iree_ok_status();
-  }
-  loom_rewrite_value_batch_t* batch = user_data;
-  loom_rewriter_t* rewriter = batch->rewriter;
+iree_status_t loom_greedy_rewrite_block_values(
+    loom_rewriter_t* rewriter, loom_block_t* block,
+    loom_greedy_build_value_fn_t build, void* user_data,
+    loom_greedy_rewrite_result_t* result) {
+  IREE_RETURN_IF_ERROR(loom_rewriter_propagate_value_facts(rewriter));
   loom_value_fact_table_t* table = rewriter->fact_table;
   const loom_target_facts_t* enclosing_target =
       table ? table->context.target_facts : NULL;
@@ -216,17 +206,21 @@ static iree_status_t loom_greedy_build_block_values(
   }
   loom_rewrite_value_substitution_t* substitutions = NULL;
   loom_rewrite_value_substitution_t** tail = &substitutions;
+  iree_arena_allocator_t arena;
+  iree_arena_initialize(rewriter->arena->block_pool, &arena);
   iree_status_t status = iree_ok_status();
-  for (loom_op_t* op = last_op; op && iree_status_is_ok(status);
+  // New definitions inserted before a root are also visited. Replacements
+  // outlive every consumer that may forward to them when the batch commits.
+  for (loom_op_t* op = block->last_op; op && iree_status_is_ok(status);
        op = op->prev_op) {
     if (op->region_count || op->result_count != 1) {
       continue;
     }
     loom_value_id_t value = LOOM_VALUE_ID_INVALID;
-    status = batch->build(batch->user_data, rewriter, op, &value);
+    status = build(user_data, rewriter, op, &value);
     if (iree_status_is_ok(status) && value != LOOM_VALUE_ID_INVALID) {
       loom_rewrite_value_substitution_t* item = NULL;
-      status = iree_arena_allocate(&batch->arena, sizeof(*item), (void**)&item);
+      status = iree_arena_allocate(&arena, sizeof(*item), (void**)&item);
       if (iree_status_is_ok(status)) {
         *item = (loom_rewrite_value_substitution_t){.root = op, .value = value};
         *tail = item;
@@ -245,16 +239,28 @@ static iree_status_t loom_greedy_build_block_values(
     status = loom_rewriter_replace_all_uses_and_erase(rewriter, item->root,
                                                       &item->value, 1);
     loom_greedy_rewrite_result_record_change(
-        batch->result, rewriter,
-        LOOM_GREEDY_REWRITE_CHANGE_FLAG_COUNT_MODIFIED_OP);
+        result, rewriter, LOOM_GREEDY_REWRITE_CHANGE_FLAG_COUNT_MODIFIED_OP);
   }
   if (iree_status_is_ok(status) && substitutions) {
     status = loom_rewriter_publish_block_value_facts(
         rewriter, substitutions->next ? block : NULL);
-    loom_greedy_rewrite_result_record_rewriter_flags(batch->result, rewriter);
+    loom_greedy_rewrite_result_record_rewriter_flags(result, rewriter);
   }
-  iree_arena_reset(&batch->arena);
+  iree_arena_deinitialize(&arena);
   return status;
+}
+
+static iree_status_t loom_greedy_rewrite_at_block_end(
+    void* user_data, loom_op_t* op, const loom_walk_context_t* context,
+    loom_walk_result_t* out_result) {
+  *out_result = LOOM_WALK_CONTINUE;
+  if (op != context->block->last_op) {
+    return iree_ok_status();
+  }
+  loom_rewrite_value_batch_t* batch = user_data;
+  return loom_greedy_rewrite_block_values(batch->rewriter, context->block,
+                                          batch->build, batch->user_data,
+                                          batch->result);
 }
 
 iree_status_t loom_greedy_rewrite_values(loom_rewriter_t* rewriter,
@@ -262,19 +268,15 @@ iree_status_t loom_greedy_rewrite_values(loom_rewriter_t* rewriter,
                                          loom_greedy_build_value_fn_t build,
                                          void* user_data,
                                          loom_greedy_rewrite_result_t* result) {
-  IREE_RETURN_IF_ERROR(loom_rewriter_propagate_value_facts(rewriter));
   loom_rewrite_value_batch_t batch = {.build = build,
                                       .user_data = user_data,
                                       .rewriter = rewriter,
                                       .result = result};
-  iree_arena_initialize(rewriter->arena->block_pool, &batch.arena);
   loom_walk_result_t walk_result;
-  iree_status_t status = loom_walk_region(
+  return loom_walk_region(
       rewriter->module, region, LOOM_WALK_POST_ORDER,
-      (loom_walk_callback_t){loom_greedy_build_block_values, &batch},
+      (loom_walk_callback_t){loom_greedy_rewrite_at_block_end, &batch},
       &walk_result);
-  iree_arena_deinitialize(&batch.arena);
-  return status;
 }
 
 iree_status_t loom_greedy_rewrite_run_region(

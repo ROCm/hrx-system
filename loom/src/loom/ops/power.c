@@ -125,7 +125,9 @@ static iree_status_t loom_power_first_root(
   return iree_ok_status();
 }
 
-iree_status_t loom_powf_canonicalize(loom_op_t* op, loom_rewriter_t* rewriter) {
+iree_status_t loom_powf_build_value(loom_op_t* op, loom_rewriter_t* rewriter,
+                                    loom_value_id_t* out_value) {
+  *out_value = LOOM_VALUE_ID_INVALID;
   const bool vector = loom_vector_powf_isa(op);
   const loom_value_id_t base =
       vector ? loom_vector_powf_lhs(op) : loom_scalar_powf_lhs(op);
@@ -136,7 +138,8 @@ iree_status_t loom_powf_canonicalize(loom_op_t* op, loom_rewriter_t* rewriter) {
   double base_value = 0.0;
   if (loom_value_facts_as_exact_float(element_type, base_facts, &base_value) &&
       base_value == 1.0) {
-    return loom_rewriter_replace_all_uses_and_erase(rewriter, op, &base, 1);
+    *out_value = base;
+    return iree_ok_status();
   }
   const loom_value_id_t rhs =
       vector ? loom_vector_powf_rhs(op) : loom_scalar_powf_rhs(op);
@@ -234,5 +237,14 @@ iree_status_t loom_powf_canonicalize(loom_op_t* op, loom_rewriter_t* rewriter) {
   }
   IREE_RETURN_IF_ERROR(loom_rewriter_preserve_result_names_on_new_values(
       rewriter, op, &result, 1, checkpoint));
-  return loom_rewriter_replace_all_uses_and_erase(rewriter, op, &result, 1);
+  *out_value = result;
+  return iree_ok_status();
+}
+
+iree_status_t loom_powf_canonicalize(loom_op_t* op, loom_rewriter_t* rewriter) {
+  loom_value_id_t value = LOOM_VALUE_ID_INVALID;
+  IREE_RETURN_IF_ERROR(loom_powf_build_value(op, rewriter, &value));
+  return value != LOOM_VALUE_ID_INVALID
+             ? loom_rewriter_replace_all_uses_and_erase(rewriter, op, &value, 1)
+             : iree_ok_status();
 }

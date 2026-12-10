@@ -142,6 +142,7 @@ loom_generated_cc_library(
         "//loom/src/loom/ops:atomic",
         "//loom/src/loom/ops:cache",
         "//loom/src/loom/ops:combining",
+        "//loom/src/loom/ops:elementwise_fold",
         "//loom/src/loom/ops:op_defs",
         "//loom/src/loom/ops:power",
         "//loom/src/loom/ops:value_refinement",

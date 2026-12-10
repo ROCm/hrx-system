@@ -209,6 +209,8 @@ static iree_status_t loom_rewriter_append_fact_entry(
 
 static void loom_rewriter_clear_fact_invalidations(loom_rewriter_t* rewriter) {
   loom_rewriter_fact_queue_t* queue = &rewriter->pending_facts->invalidations;
+  rewriter->published_fact_op_count +=
+      rewriter->pending_facts->invalidation_head;
   for (iree_host_size_t i = 0; i < queue->count; ++i) {
     if (!(queue->values[i]->flags & LOOM_REWRITER_FACT_ACTIVE)) {
       queue->values[i]->flags &= ~(LOOM_REWRITER_FACT_INVALIDATED |
@@ -1479,9 +1481,10 @@ static iree_status_t loom_rewriter_publish_block_equations(
     loom_rewriter_fact_entry_t* entry =
         loom_rewriter_find_fact_entry(rewriter, op);
     if (entry && (entry->flags & LOOM_REWRITER_FACT_PENDING)) {
+      const bool inputs_changed =
+          (entry->flags & LOOM_REWRITER_FACT_INPUTS_CHANGED) != 0;
       loom_rewriter_consume_pending_fact(rewriter, entry);
-      status = loom_rewriter_update_op_facts(rewriter, op,
-                                             /*inputs_changed=*/false);
+      status = loom_rewriter_update_op_facts(rewriter, op, inputs_changed);
     }
   }
   return status;

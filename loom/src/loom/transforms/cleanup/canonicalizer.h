@@ -9,9 +9,9 @@
 
 #include "loom/analysis/symbolic_expr.h"
 #include "loom/pass/types.h"
-#include "loom/rewrite/pattern_registry.h"
 #include "loom/rewrite/type_propagation.h"
 #include "loom/transforms/cleanup/fact_refinement_policy.h"
+#include "loom/transforms/cleanup/patterns.h"
 #include "loom/transforms/cleanup/special_value_policy.h"
 #include "loom/util/fact_table.h"
 
@@ -20,7 +20,6 @@ extern "C" {
 #endif
 
 typedef struct loom_canonicalizer_state_t loom_canonicalizer_state_t;
-typedef struct loom_cleanup_pattern_registry_t loom_cleanup_pattern_registry_t;
 
 //===----------------------------------------------------------------------===//
 // Canonicalizer driver
@@ -41,6 +40,8 @@ typedef struct loom_canonicalizer_pattern_registries_t {
   const loom_rewrite_pattern_registry_t* pre_fold;
   // Patterns applied after type propagation and before symbolic cleanup.
   const loom_rewrite_pattern_registry_t* post_type;
+  // Dialect substitutions eligible to share a publication within a block.
+  loom_cleanup_lookup_value_builder_fn_t lookup_value_builder;
   // Patterns applied after structural op canonicalization.
   const loom_rewrite_pattern_registry_t* post_canonicalization;
 } loom_canonicalizer_pattern_registries_t;

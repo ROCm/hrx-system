@@ -207,7 +207,13 @@ iree_status_t loom_greedy_rewrite_apply_prepared(
 
 // Builds expressions against their original inputs, then substitutes the
 // results in reverse SSA order and publishes the batch. A builder may forward
-// an existing input, including the result of another root in the same batch.
+// an existing input, including the result of another root in the same block.
+iree_status_t loom_greedy_rewrite_block_values(
+    loom_rewriter_t* rewriter, loom_block_t* block,
+    loom_greedy_build_value_fn_t build, void* user_data,
+    loom_greedy_rewrite_result_t* result);
+
+// Applies a value builder to every block, visiting nested blocks first.
 iree_status_t loom_greedy_rewrite_values(loom_rewriter_t* rewriter,
                                          loom_region_t* region,
                                          loom_greedy_build_value_fn_t build,

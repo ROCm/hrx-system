@@ -4,9 +4,12 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
+#include "loom/ops/scalar/canonicalize.h"
+
 #include "iree/base/internal/math.h"
 #include "loom/ir/float_facts.h"
 #include "loom/ir/module.h"
+#include "loom/ops/elementwise_fold.h"
 #include "loom/ops/op_defs.h"
 #include "loom/ops/power.h"
 #include "loom/ops/scalar/ops.h"
@@ -199,23 +202,6 @@ static iree_status_t loom_scalar_replace_divf_with_reciprocal_mulf(
       rewriter, op, &replacement, 1, value_checkpoint));
   return loom_scalar_replace_single_result_with_value(op, rewriter,
                                                       replacement);
-}
-
-static bool loom_scalar_match_contractable_mulf(loom_rewriter_t* rewriter,
-                                                loom_value_id_t value,
-                                                loom_op_t** out_product_op) {
-  loom_op_t* product_op = loom_rewriter_value_defining_op(rewriter, value);
-  if (!product_op || !loom_scalar_mulf_isa(product_op) ||
-      !loom_scalar_fastmath_has_all(product_op,
-                                    LOOM_SCALAR_FASTMATHFLAGS_CONTRACT)) {
-    return false;
-  }
-  if (value != loom_scalar_mulf_result(product_op) ||
-      !loom_value_has_single_use(loom_module_value(rewriter->module, value))) {
-    return false;
-  }
-  *out_product_op = product_op;
-  return true;
 }
 
 static iree_status_t loom_scalar_materialize_or_reuse_integer_constant(
@@ -717,15 +703,24 @@ iree_status_t loom_scalar_addi_canonicalize(loom_op_t* op,
       op, rewriter, /*instance_flags=*/0, inner_value, combined_constant_value);
 }
 
-iree_status_t loom_scalar_subi_canonicalize(loom_op_t* op,
-                                            loom_rewriter_t* rewriter) {
+iree_status_t loom_scalar_subi_build_value(loom_op_t* op,
+                                           loom_rewriter_t* rewriter,
+                                           loom_value_id_t* out_value) {
+  *out_value = LOOM_VALUE_ID_INVALID;
   loom_value_id_t lhs = loom_scalar_subi_lhs(op);
   loom_value_id_t rhs = loom_scalar_subi_rhs(op);
   if (loom_scalar_value_facts_are_exact_i64(rewriter, rhs, 0)) {
-    return loom_scalar_replace_single_result_with_value(op, rewriter, lhs);
+    *out_value = lhs;
+    return iree_ok_status();
   }
   if (loom_rewriter_values_equal(rewriter, lhs, rhs)) {
-    return loom_scalar_replace_single_result_with_i64_constant(op, rewriter, 0);
+    loom_builder_set_before(&rewriter->builder, op);
+    const loom_value_id_t checkpoint = loom_rewriter_value_checkpoint(rewriter);
+    IREE_RETURN_IF_ERROR(loom_rewriter_build_constant(
+        rewriter, loom_value_facts_exact_i64(0),
+        loom_scalar_single_result_type(rewriter, op), op->location, out_value));
+    return loom_rewriter_preserve_result_names_on_new_values(
+        rewriter, op, out_value, 1, checkpoint);
   }
 
   loom_op_t* lhs_def = loom_rewriter_value_defining_op(rewriter, lhs);
@@ -734,13 +729,13 @@ iree_status_t loom_scalar_subi_canonicalize(loom_op_t* op,
       loom_scalar_op_has_no_instance_flags(lhs_def)) {
     if (loom_rewriter_values_equal(rewriter, loom_scalar_addi_lhs(lhs_def),
                                    rhs)) {
-      return loom_scalar_replace_single_result_with_value(
-          op, rewriter, loom_scalar_addi_rhs(lhs_def));
+      *out_value = loom_scalar_addi_rhs(lhs_def);
+      return iree_ok_status();
     }
     if (loom_rewriter_values_equal(rewriter, loom_scalar_addi_rhs(lhs_def),
                                    rhs)) {
-      return loom_scalar_replace_single_result_with_value(
-          op, rewriter, loom_scalar_addi_lhs(lhs_def));
+      *out_value = loom_scalar_addi_lhs(lhs_def);
+      return iree_ok_status();
     }
   }
 
@@ -755,8 +750,23 @@ iree_status_t loom_scalar_subi_canonicalize(loom_op_t* op,
   IREE_RETURN_IF_ERROR(loom_scalar_materialize_or_reuse_integer_constant(
       op, rewriter, LOOM_VALUE_ID_INVALID, UINT64_C(0) - (uint64_t)rhs_constant,
       loom_scalar_single_result_type(rewriter, op), &negated_rhs));
-  return loom_scalar_replace_single_result_with_addi(
-      op, rewriter, /*instance_flags=*/0, lhs, negated_rhs);
+  const loom_value_id_t checkpoint = loom_rewriter_value_checkpoint(rewriter);
+  loom_op_t* sum = NULL;
+  IREE_RETURN_IF_ERROR(loom_scalar_addi_build(
+      &rewriter->builder, 0, lhs, negated_rhs,
+      loom_scalar_single_result_type(rewriter, op), op->location, &sum));
+  *out_value = loom_scalar_addi_result(sum);
+  return loom_rewriter_preserve_result_names_on_new_values(
+      rewriter, op, out_value, 1, checkpoint);
+}
+
+iree_status_t loom_scalar_subi_canonicalize(loom_op_t* op,
+                                            loom_rewriter_t* rewriter) {
+  loom_value_id_t value = LOOM_VALUE_ID_INVALID;
+  IREE_RETURN_IF_ERROR(loom_scalar_subi_build_value(op, rewriter, &value));
+  return value != LOOM_VALUE_ID_INVALID
+             ? loom_scalar_replace_single_result_with_value(op, rewriter, value)
+             : iree_ok_status();
 }
 
 iree_status_t loom_scalar_muli_canonicalize(loom_op_t* op,
@@ -1233,37 +1243,10 @@ iree_status_t loom_scalar_addf_canonicalize(loom_op_t* op,
   loom_value_id_t lhs = loom_scalar_addf_lhs(op);
   loom_value_id_t rhs = loom_scalar_addf_rhs(op);
 
-  const uint8_t add_flags = loom_scalar_addf_fastmath(op);
-  if (loom_scalar_fastmath_has_all(op, LOOM_SCALAR_FASTMATHFLAGS_CONTRACT)) {
-    loom_value_id_t addend = rhs;
-    loom_op_t* product_op = NULL;
-    if (!loom_scalar_match_contractable_mulf(rewriter, lhs, &product_op)) {
-      addend = lhs;
-      if (!loom_scalar_match_contractable_mulf(rewriter, rhs, &product_op)) {
-        product_op = NULL;
-      }
-    }
-    if (product_op &&
-        loom_rewriter_prefers_fma(
-            rewriter, loom_scalar_single_result_type(rewriter, op),
-            add_flags & loom_scalar_mulf_fastmath(product_op))) {
-      const uint8_t fmaf_flags =
-          add_flags & loom_scalar_mulf_fastmath(product_op);
-      loom_builder_set_before(&rewriter->builder, op);
-      loom_value_id_t value_checkpoint =
-          loom_rewriter_value_checkpoint(rewriter);
-      loom_op_t* fmaf_op = NULL;
-      IREE_RETURN_IF_ERROR(loom_scalar_fmaf_build(
-          &rewriter->builder, fmaf_flags, loom_scalar_mulf_lhs(product_op),
-          loom_scalar_mulf_rhs(product_op), addend,
-          loom_scalar_single_result_type(rewriter, op), op->location,
-          &fmaf_op));
-      loom_value_id_t replacement = loom_scalar_fmaf_result(fmaf_op);
-      IREE_RETURN_IF_ERROR(loom_rewriter_preserve_result_names_on_new_values(
-          rewriter, op, &replacement, 1, value_checkpoint));
-      return loom_scalar_replace_single_result_with_value(op, rewriter,
-                                                          replacement);
-    }
+  loom_value_id_t value = LOOM_VALUE_ID_INVALID;
+  IREE_RETURN_IF_ERROR(loom_addf_build_contraction(op, rewriter, &value));
+  if (value != LOOM_VALUE_ID_INVALID) {
+    return loom_scalar_replace_single_result_with_value(op, rewriter, value);
   }
 
   if (!loom_scalar_fastmath_has_all(op, LOOM_SCALAR_FASTMATHFLAGS_NSZ)) {
