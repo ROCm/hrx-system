@@ -817,8 +817,9 @@ static iree_status_t loom_serve_text_capture_prefix(
         session->request.phase != LOOM_SERVE_TEXT_REQUEST_PREFILL ||
         session->request.retained_count != session->request.input.origin ||
         count < service->pool.geometry.block_size ||
-        !session->request.consumer.vtable->is_open(
-            session->request.consumer.self)) {
+        (!loom_serve_text_shard_is_ringed(&service->shard) &&
+         !session->request.consumer.vtable->is_open(
+             session->request.consumer.self))) {
       continue;
     }
     // A later checkpoint uses spare capacity near the prompt's end without
