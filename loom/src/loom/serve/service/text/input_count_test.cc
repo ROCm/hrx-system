@@ -170,8 +170,7 @@ TEST_F(InputCountTest, StopJoinsBorrowedHeadAndCancelsQueuedQueries) {
   IREE_ASSERT_OK(http_.TakeRequest(second, &connections[1], &requests[1]));
   OwnerTurn::Run(loom_runtime_host_executor(host_), [&] {
     for (size_t i = 0; i < 2; ++i) {
-      IREE_ASSERT_OK(
-          interface_.http.accept(interface_.http.self, connections[i], 0));
+      interface_.http.accept(interface_.http.self, connections[i], 0);
     }
     bool progress = false;
     EXPECT_FALSE(
@@ -213,8 +212,7 @@ TEST_F(InputCountTest, FullQueueRejectsWithoutDisturbingAcceptedQueries) {
   }
   OwnerTurn::Run(loom_runtime_host_executor(host_), [&] {
     for (size_t i = 0; i < 3; ++i) {
-      IREE_ASSERT_OK(
-          interface_.http.accept(interface_.http.self, connections[i], 0));
+      interface_.http.accept(interface_.http.self, connections[i], 0);
     }
     EXPECT_EQ(interface_.snapshot(interface_.runtime.self).queued_requests, 2u);
     EXPECT_EQ(interface_.snapshot(interface_.runtime.self).active_requests, 0u);
@@ -249,8 +247,7 @@ TEST_F(InputCountTest, DisconnectRetiresTheHeadBeforeReusingItsClaim) {
   IREE_ASSERT_OK(http_.TakeRequest(second, &connections[1], &requests[1]));
   OwnerTurn::Run(loom_runtime_host_executor(host_), [&] {
     for (size_t i = 0; i < 2; ++i) {
-      IREE_ASSERT_OK(
-          interface_.http.accept(interface_.http.self, connections[i], 0));
+      interface_.http.accept(interface_.http.self, connections[i], 0);
     }
     bool progress = false;
     IREE_ASSERT_OK(interface_.runtime.vtable->advance(interface_.runtime.self,

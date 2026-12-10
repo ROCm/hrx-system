@@ -500,7 +500,7 @@ loom_serve_transcription_http_consumer(
       .self = claim, .vtable = &vtables[response_format]};
 }
 
-static iree_status_t loom_serve_transcription_http_decline(
+static void loom_serve_transcription_http_decline(
     loom_serve_recognition_service_t* service, iree_time_t arrival_time,
     loom_serve_http_claim_t* claim, iree_status_code_t code,
     const char* message) {
@@ -511,10 +511,9 @@ static iree_status_t loom_serve_transcription_http_decline(
   loom_serve_recognition_service_decline_transcription(
       service, arrival_time, &consumer, request_status);
   iree_status_free(request_status);
-  return iree_ok_status();
 }
 
-static iree_status_t loom_serve_transcription_http_accept(
+static void loom_serve_transcription_http_accept(
     void* self, loom_serve_http_claim_t* claim,
     loom_runtime_service_flags_t flags) {
   loom_serve_recognition_service_t* service = self;
@@ -522,21 +521,24 @@ static iree_status_t loom_serve_transcription_http_accept(
       loom_serve_http_claim_request(claim);
   const iree_time_t arrival_time = iree_time_now();
   if (flags & LOOM_RUNTIME_SERVICE_FLAG_STOPPING) {
-    return loom_serve_transcription_http_decline(service, arrival_time, claim,
-                                                 IREE_STATUS_UNAVAILABLE,
-                                                 "transcription is stopping");
+    loom_serve_transcription_http_decline(service, arrival_time, claim,
+                                          IREE_STATUS_UNAVAILABLE,
+                                          "transcription is stopping");
+    return;
   }
   if (!iree_string_view_equal(request->method, IREE_SV("POST")) ||
       !iree_string_view_equal(request->path,
                               IREE_SV("/v1/audio/transcriptions"))) {
-    return loom_serve_transcription_http_decline(
-        service, arrival_time, claim, IREE_STATUS_NOT_FOUND,
-        "unknown transcription endpoint");
+    loom_serve_transcription_http_decline(service, arrival_time, claim,
+                                          IREE_STATUS_NOT_FOUND,
+                                          "unknown transcription endpoint");
+    return;
   }
   if (!request->multipart) {
-    return loom_serve_transcription_http_decline(
-        service, arrival_time, claim, IREE_STATUS_FAILED_PRECONDITION,
-        "use multipart/form-data");
+    loom_serve_transcription_http_decline(service, arrival_time, claim,
+                                          IREE_STATUS_FAILED_PRECONDITION,
+                                          "use multipart/form-data");
+    return;
   }
   loom_serve_transcription_t transcription = {0};
   loom_serve_transcription_response_format_t response_format =
@@ -554,7 +556,8 @@ static iree_status_t loom_serve_transcription_http_accept(
         service, &transcription, arrival_time, &consumer, &accepted);
   }
   if (accepted) {
-    return request_status;
+    iree_status_free(request_status);
+    return;
   }
   if (iree_status_is_ok(request_status)) {
     request_status = iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
@@ -564,7 +567,6 @@ static iree_status_t loom_serve_transcription_http_accept(
       service, arrival_time, &consumer, request_status);
   loom_serve_transcription_deinitialize(&transcription);
   iree_status_free(request_status);
-  return iree_ok_status();
 }
 
 loom_serve_service_t loom_serve_recognition_http_interface(

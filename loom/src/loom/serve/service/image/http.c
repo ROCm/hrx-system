@@ -369,43 +369,46 @@ static loom_serve_image_consumer_t loom_serve_image_http_consumer(
   return (loom_serve_image_consumer_t){.self = claim, .vtable = &vtable};
 }
 
-static iree_status_t loom_serve_image_http_decline(
-    loom_serve_image_service_t* service, iree_time_t arrival_time,
-    loom_serve_image_consumer_t* consumer, iree_status_code_t code,
-    const char* message) {
+static void loom_serve_image_http_decline(loom_serve_image_service_t* service,
+                                          iree_time_t arrival_time,
+                                          loom_serve_image_consumer_t* consumer,
+                                          iree_status_code_t code,
+                                          const char* message) {
   iree_status_t request_status = iree_make_status(code, "%s", message);
   loom_serve_image_service_decline(service, arrival_time, consumer,
                                    LOOM_SERVE_IMAGE_RESULT_REQUEST_REJECTED,
                                    request_status);
   iree_status_free(request_status);
-  return iree_ok_status();
 }
 
-static iree_status_t loom_serve_image_http_accept(
-    void* self, loom_serve_http_claim_t* claim,
-    loom_runtime_service_flags_t flags) {
+static void loom_serve_image_http_accept(void* self,
+                                         loom_serve_http_claim_t* claim,
+                                         loom_runtime_service_flags_t flags) {
   loom_serve_image_service_t* service = self;
   const loom_serve_http_request_t* request =
       loom_serve_http_claim_request(claim);
   const iree_time_t arrival_time = iree_time_now();
   loom_serve_image_consumer_t consumer = loom_serve_image_http_consumer(claim);
   if (flags & LOOM_RUNTIME_SERVICE_FLAG_STOPPING) {
-    return loom_serve_image_http_decline(service, arrival_time, &consumer,
-                                         IREE_STATUS_UNAVAILABLE,
-                                         "image generation is stopping");
+    loom_serve_image_http_decline(service, arrival_time, &consumer,
+                                  IREE_STATUS_UNAVAILABLE,
+                                  "image generation is stopping");
+    return;
   }
   if (!iree_string_view_equal(request->method, IREE_SV("POST")) ||
       !iree_string_view_equal(request->path,
                               IREE_SV("/v1/images/generations"))) {
-    return loom_serve_image_http_decline(service, arrival_time, &consumer,
-                                         IREE_STATUS_NOT_FOUND,
-                                         "unknown image endpoint");
+    loom_serve_image_http_decline(service, arrival_time, &consumer,
+                                  IREE_STATUS_NOT_FOUND,
+                                  "unknown image endpoint");
+    return;
   }
   if (!iree_string_view_equal_case(loom_serve_http_request_media_type(request),
                                    IREE_SV("application/json"))) {
-    return loom_serve_image_http_decline(
-        service, arrival_time, &consumer, IREE_STATUS_FAILED_PRECONDITION,
-        "Content-Type must be application/json");
+    loom_serve_image_http_decline(service, arrival_time, &consumer,
+                                  IREE_STATUS_FAILED_PRECONDITION,
+                                  "Content-Type must be application/json");
+    return;
   }
   const loom_serve_image_request_options_t options =
       loom_serve_image_service_request_options(service);
@@ -418,7 +421,8 @@ static iree_status_t loom_serve_image_http_accept(
         service, &image_request, arrival_time, &consumer, &accepted);
   }
   if (accepted) {
-    return request_status;
+    iree_status_free(request_status);
+    return;
   }
   if (iree_status_is_ok(request_status)) {
     request_status = iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
@@ -429,7 +433,6 @@ static iree_status_t loom_serve_image_http_accept(
                                    request_status);
   loom_serve_image_request_deinitialize(&image_request);
   iree_status_free(request_status);
-  return iree_ok_status();
 }
 
 loom_serve_service_t loom_serve_image_http_interface(

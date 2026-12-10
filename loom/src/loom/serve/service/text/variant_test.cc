@@ -447,8 +447,7 @@ TEST_F(ReconfigurationTextServiceTest,
   IREE_ASSERT_OK(http_.TakeRequest(second, &connection, &request));
   loom_serve::testing::text::OwnerTurn::Run(
       loom_runtime_host_executor(host_), [&] {
-        IREE_ASSERT_OK(
-            interface_.http.accept(interface_.http.self, connection, 0));
+        interface_.http.accept(interface_.http.self, connection, 0);
         EXPECT_EQ(interface_.snapshot(interface_.runtime.self).queued_requests,
                   1u);
         ASSERT_NO_FATAL_FAILURE(Select(id));
@@ -577,8 +576,7 @@ TEST_F(ReconfigurationTextServiceTest,
   IREE_ASSERT_OK(http_.TakeRequest(client, &connection, &request));
   loom_serve::testing::text::OwnerTurn::Run(
       loom_runtime_host_executor(host_), [&] {
-        IREE_ASSERT_OK(
-            interface_.http.accept(interface_.http.self, connection, 0));
+        interface_.http.accept(interface_.http.self, connection, 0);
         bool progress = false;
         IREE_ASSERT_OK(interface_.runtime.vtable->advance(
             interface_.runtime.self, 0, &progress));

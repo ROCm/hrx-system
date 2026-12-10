@@ -349,14 +349,13 @@ struct loom_serve_test_model_service_t {
             .oldest_active_age = service->waiting ? 2250000000ll : 0};
   }
 
-  static iree_status_t Accept(void* self, loom_serve_http_claim_t* claim,
-                              loom_runtime_service_flags_t flags) {
+  static void Accept(void* self, loom_serve_http_claim_t* claim,
+                     loom_runtime_service_flags_t flags) {
     auto* service = static_cast<loom_serve_test_model_service_t*>(self);
     std::lock_guard<std::mutex> lock(service->mutex);
     service->pending.emplace_back(claim, loom_serve_http_claim_request(claim));
     ++service->accepted;
     service->condition.notify_all();
-    return iree_ok_status();
   }
   static iree_status_t Advance(void* self, loom_runtime_service_flags_t flags,
                                bool* progress) {

@@ -279,7 +279,7 @@ class SourceRecognitionHttpTest : public ::testing::Test {
   void Accept(int client, loom_serve_http_claim_t** claim,
               const loom_serve_http_request_t** request) {
     IREE_ASSERT_OK(http_.TakeRequest(client, claim, request));
-    IREE_ASSERT_OK(interface_.http.accept(interface_.http.self, *claim, 0));
+    interface_.http.accept(interface_.http.self, *claim, 0);
   }
 
   // Shared application host; worker gates establish the pre-execution cut.

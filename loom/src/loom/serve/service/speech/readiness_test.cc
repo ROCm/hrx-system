@@ -288,8 +288,7 @@ class SpeechReadinessTest : public ::testing::Test {
     wrapped.http.accept = [](void* self, loom_serve_http_claim_t* connection,
                              loom_runtime_service_flags_t flags) {
       auto* test = static_cast<SpeechReadinessTest*>(self);
-      return test->actual_.http.accept(test->actual_.http.self, connection,
-                                       flags);
+      test->actual_.http.accept(test->actual_.http.self, connection, flags);
     };
     wrapped.snapshot = [](void* self) {
       auto* test = static_cast<SpeechReadinessTest*>(self);
@@ -630,7 +629,7 @@ TEST_P(SpeechOutputFailureTest, RetiredFailurePreservesPeersAndRetirement) {
     const loom_serve_http_request_t* request = nullptr;
     IREE_ASSERT_OK(
         http_.TakeRequest(clients[i].get(), &connections[i], &request));
-    IREE_ASSERT_OK(actual_.http.accept(actual_.http.self, connections[i], 0));
+    actual_.http.accept(actual_.http.self, connections[i], 0);
   }
   ASSERT_NO_FATAL_FAILURE(
       AdvanceUntil([&] { return held_.load(std::memory_order_acquire); }));
@@ -719,7 +718,7 @@ TEST_F(SpeechReadinessTest,
   loom_serve_http_claim_t* connection = nullptr;
   const loom_serve_http_request_t* request = nullptr;
   IREE_ASSERT_OK(http_.TakeRequest(client.get(), &connection, &request));
-  IREE_ASSERT_OK(actual_.http.accept(actual_.http.self, connection, 0));
+  actual_.http.accept(actual_.http.self, connection, 0);
 
   // Deferred admission retains preparation without accepting any activation
   // or waiting on a frontier. A retry waits for the capacity owner's wake.
@@ -932,7 +931,7 @@ TEST_F(SpeechReadinessTest, NativeGeometryIsIndependentOfHttpPcm) {
   loom_serve_http_claim_t* connection = nullptr;
   const loom_serve_http_request_t* request = nullptr;
   IREE_ASSERT_OK(http_.TakeRequest(client.get(), &connection, &request));
-  IREE_ASSERT_OK(actual_.http.accept(actual_.http.self, connection, 0));
+  actual_.http.accept(actual_.http.self, connection, 0);
   std::string response;
   IREE_ASSERT_OK(http_.Read(client.release(), false, &response));
   EXPECT_EQ(response.find("HTTP/1.1 400"), 0u);
@@ -1055,7 +1054,7 @@ TEST_F(SpeechReadinessTest, CancelledBatchMemberRetiresWithOriginalCohort) {
     const loom_serve_http_request_t* request = nullptr;
     IREE_ASSERT_OK(
         http_.TakeRequest(clients[i].get(), &connections[i], &request));
-    IREE_ASSERT_OK(actual_.http.accept(actual_.http.self, connections[i], 0));
+    actual_.http.accept(actual_.http.self, connections[i], 0);
   }
   ASSERT_NO_FATAL_FAILURE(
       AdvanceUntil([&] { return held_.load(std::memory_order_acquire); }));

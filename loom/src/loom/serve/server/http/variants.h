@@ -37,7 +37,8 @@ bool loom_serve_http_variants_handles(const loom_serve_http_request_t* request);
 // Consumes the request claim by responding or retaining an asynchronous
 // observer. allow_wait reflects shared transport credit, including other
 // management readers. Errors from public input/model policy are responses;
-// only response allocation failures terminate the serving owner.
+// response construction and delivery failures return to the router's request
+// owner for local diagnosis.
 // Staging accepts JSON locators or a multipart source package (see package.h).
 // An accepted service retains its input independently of the transport claim.
 iree_status_t loom_serve_http_variants_accept(
@@ -47,7 +48,8 @@ iree_status_t loom_serve_http_variants_accept(
 // Runs after this slot's service advance and before registry retirement.
 // Copies terminal observations to transport without extending model lifetime.
 // Disconnected compilation readers retire immediately; accepted selection
-// callbacks still retire normally. Returns errors only from response storage.
+// callbacks still retire normally. Response storage failures return to the
+// router's request owner for local diagnosis.
 iree_status_t loom_serve_http_variants_advance(
     loom_serve_http_variants_t* variants, iree_host_size_t model_index,
     bool stopping, iree_string_builder_t* scratch, bool* out_progress);

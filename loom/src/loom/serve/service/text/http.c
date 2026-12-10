@@ -40,8 +40,8 @@ static loom_serve_http_response_head_t loom_serve_text_http_json_head(
 }
 
 // Error translation is an intentional status ownership boundary. Original
-// failures have already been copied for owner publication; failure to construct
-// the response propagates.
+// failures have already been copied for owner publication; response
+// construction failures return to the request owner for local diagnosis.
 static iree_status_t loom_serve_text_http_error(iree_status_t failure,
                                                 iree_string_view_t type,
                                                 iree_string_builder_t* output) {
@@ -75,11 +75,11 @@ static iree_status_t loom_serve_text_http_reply_failure(
         loom_serve_http_packet_from_bytes(iree_string_builder_view(&response));
     bool delivered = false;
     status = loom_serve_http_claim_reply(claim, &head, &body, &delivered);
-    if (!iree_status_is_ok(status)) {
-      loom_serve_text_telemetry_diagnose(telemetry, receipt.serial, status);
-    }
   } else {
     loom_serve_http_claim_abort(claim);
+  }
+  if (!iree_status_is_ok(status)) {
+    loom_serve_text_telemetry_diagnose(telemetry, receipt.serial, status);
   }
   iree_string_builder_deinitialize(&response);
   return status;

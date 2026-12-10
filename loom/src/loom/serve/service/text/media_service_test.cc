@@ -124,8 +124,7 @@ class MediaServiceTest : public SourceTextServiceTest {
     }
     OwnerTurn::Run(loom_runtime_host_executor(host_), [&] {
       for (size_t i = 0; i < bodies.size(); ++i) {
-        IREE_ASSERT_OK(
-            interface_.http.accept(interface_.http.self, connections[i], 0));
+        interface_.http.accept(interface_.http.self, connections[i], 0);
       }
     });
   }
@@ -514,8 +513,7 @@ TEST_F(MediaServiceTest, CancelledMiddlePeerPreservesPreparedCohortOrdinals) {
   }
   OwnerTurn::Run(loom_runtime_host_executor(host_), [&] {
     for (size_t i = 0; i < clients.size(); ++i) {
-      IREE_ASSERT_OK(
-          interface_.http.accept(interface_.http.self, connections[i], 0));
+      interface_.http.accept(interface_.http.self, connections[i], 0);
     }
   });
   ASSERT_NO_FATAL_FAILURE(AtImagePhase("image_batch", [] {}));
@@ -572,8 +570,7 @@ TEST_F(MediaServiceTest, CrossRequestImagesConditionTextAndRetainedFollowup) {
   // worker cannot run the first queued CPU preparation until this returns.
   OwnerTurn::Run(loom_runtime_host_executor(host_), [&] {
     for (size_t i = 0; i < clients.size(); ++i) {
-      IREE_ASSERT_OK(
-          interface_.http.accept(interface_.http.self, connections[i], 0));
+      interface_.http.accept(interface_.http.self, connections[i], 0);
     }
   });
   ASSERT_NO_FATAL_FAILURE(AdvanceUntil(interface_, [&] { return Idle(); }));

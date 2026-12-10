@@ -1098,8 +1098,7 @@ TEST_F(SourceTextServiceTest,
   // accepts it. Admission queues all claims without starting preparation; the
   // owner returns every disconnected claim before borrowing any input.
   for (const auto& claim : claims) {
-    IREE_ASSERT_OK(
-        interface.http.accept(interface.http.self, claim.connection, 0));
+    interface.http.accept(interface.http.self, claim.connection, 0);
   }
   EXPECT_EQ(interface.snapshot(interface.runtime.self).queued_requests, 3u);
   EXPECT_FALSE(interface.runtime.vtable->is_pending(interface.runtime.self));

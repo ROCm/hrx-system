@@ -1340,9 +1340,8 @@ static iree_status_t loom_serve_text_advance(void* self,
   return iree_status_join(status, work_status);
 }
 
-static iree_status_t loom_serve_text_accept(
-    void* self, loom_serve_http_claim_t* claim,
-    loom_runtime_service_flags_t flags) {
+static void loom_serve_text_accept(void* self, loom_serve_http_claim_t* claim,
+                                   loom_runtime_service_flags_t flags) {
   loom_serve_text_service_t* service = self;
   const loom_serve_http_request_t* request =
       loom_serve_http_claim_request(claim);
@@ -1351,19 +1350,17 @@ static iree_status_t loom_serve_text_accept(
   if (service->stopping ||
       iree_any_bit_set(flags, LOOM_RUNTIME_SERVICE_FLAG_STOPPING)) {
     service->stopping = true;
-    return loom_serve_text_http_reject(
+    iree_status_t status = loom_serve_text_http_reject(
         &service->telemetry, claim, receipt,
         LOOM_SERVE_HTTP_STATUS_SERVICE_UNAVAILABLE,
         iree_make_status(IREE_STATUS_UNAVAILABLE, "text service is stopping"),
         service->host_allocator);
+    iree_status_free(status);
+    return;
   }
   iree_status_t status =
       loom_serve_text_enqueue(service, claim, request, receipt);
-  if (!iree_status_is_ok(status)) {
-    service->stopping = true;
-    loom_serve_text_telemetry_fail(&service->telemetry, status);
-  }
-  return status;
+  iree_status_free(status);
 }
 
 static iree_status_t loom_serve_text_open(

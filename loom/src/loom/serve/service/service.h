@@ -48,10 +48,11 @@ typedef struct loom_serve_http_service_t {
   void* self;
   // Primary inference endpoint with process lifetime, or NULL when absent.
   const char* endpoint;
-  // Consumes the claim on success or failure. Public-input rejection replies
-  // normally; a returned failure is terminal for this service's admission.
-  iree_status_t (*accept)(void* self, loom_serve_http_claim_t* claim,
-                          loom_runtime_service_flags_t flags);
+  // Consumes or transfers the claim on every invocation. Request parsing,
+  // admission, and response delivery failures remain local to the claim;
+  // shared model, device, and resource failures surface from runtime.advance.
+  void (*accept)(void* self, loom_serve_http_claim_t* claim,
+                 loom_runtime_service_flags_t flags);
 } loom_serve_http_service_t;
 
 // One named service borrowing a model on serialized task-owner turns. Network

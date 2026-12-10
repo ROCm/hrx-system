@@ -361,8 +361,7 @@ class SourceTextServiceTest : public ::testing::Test {
     ASSERT_FALSE(HasFatalFailure());
     const loom_serve_http_request_t* request = nullptr;
     IREE_ASSERT_OK(http_.TakeRequest(client, out_connection, &request));
-    IREE_ASSERT_OK(
-        interface.http.accept(interface.http.self, *out_connection, 0));
+    interface.http.accept(interface.http.self, *out_connection, 0);
   }
 
   void AcceptLoopback(const loom_serve_service_t& interface,
@@ -374,8 +373,7 @@ class SourceTextServiceTest : public ::testing::Test {
       if (connection) {
         iree_notification_cancel_wait(notification);
         *out_connection = connection;
-        IREE_ASSERT_OK(
-            interface.http.accept(interface.http.self, connection, 0));
+        interface.http.accept(interface.http.self, connection, 0);
         return;
       }
       iree_notification_commit_wait(notification, ticket, IREE_DURATION_ZERO,

@@ -153,8 +153,7 @@ class SourceDecisionServiceTest : public ::testing::Test {
     const loom_serve_http_request_t* request = nullptr;
     loom_serve_http_claim_t* connection = nullptr;
     IREE_ASSERT_OK(http_.TakeRequest(client, &connection, &request));
-    IREE_ASSERT_OK(
-        interfaces_[0].http.accept(interfaces_[0].http.self, connection, 0));
+    interfaces_[0].http.accept(interfaces_[0].http.self, connection, 0);
     if (out_connection) {
       *out_connection = connection;
     }
@@ -374,8 +373,7 @@ TEST_F(SourceDecisionServiceTest, DisconnectedPreflightRejectionRetiresClaim) {
             static_cast<loom_serve_http_claim_t*>(value));
       },
       connection, iree_infinite_timeout());
-  IREE_ASSERT_OK(
-      interfaces_[0].http.accept(interfaces_[0].http.self, connection, 0));
+  interfaces_[0].http.accept(interfaces_[0].http.self, connection, 0);
   const auto& counters = *interfaces_[0].telemetry.counters;
   EXPECT_EQ(counters.requests, 1u);
   EXPECT_EQ(counters.cancelled, 1u);
@@ -425,7 +423,7 @@ TEST_F(SourceDecisionServiceTest, NativePressureRejectsHttpWithoutTakingAJob) {
   EXPECT_EQ(counters.completed, 1u);
 }
 
-TEST_F(SourceDecisionServiceTest, AdmissionAllocationFailureRetiresHttpClaim) {
+TEST_F(SourceDecisionServiceTest, AdmissionAllocationFailureIsRequestLocal) {
   bool fail_allocation = false;
   const iree_allocator_t allocator = {
       &fail_allocation, [](void* self, iree_allocator_command_t command,
@@ -451,8 +449,7 @@ TEST_F(SourceDecisionServiceTest, AdmissionAllocationFailureRetiresHttpClaim) {
   const loom_serve_http_request_t* request = nullptr;
   loom_serve_http_claim_t* connection = nullptr;
   IREE_ASSERT_OK(http_.TakeRequest(client, &connection, &request));
-  IREE_EXPECT_STATUS_IS(IREE_STATUS_RESOURCE_EXHAUSTED,
-                        http.http.accept(http.http.self, connection, 0));
+  http.http.accept(http.http.self, connection, 0);
   std::string response;
   IREE_ASSERT_OK(http_.Read(client, /*allow_empty=*/true, &response));
   EXPECT_TRUE(response.empty());
@@ -460,6 +457,24 @@ TEST_F(SourceDecisionServiceTest, AdmissionAllocationFailureRetiresHttpClaim) {
   EXPECT_EQ(counters.requests, 1u);
   EXPECT_EQ(counters.failed, 1u);
   EXPECT_EQ(counters.rejected, 0u);
+  EXPECT_EQ(counters.cancelled, 0u);
+  EXPECT_FALSE(http.runtime.vtable->is_pending(http.runtime.self));
+
+  fail_allocation = false;
+  const int next = Send(kNoul, "/v1/systemone", "POST", "text/plain");
+  IREE_ASSERT_OK(http_.TakeRequest(next, &connection, &request));
+  http.http.accept(http.http.self, connection, 0);
+  const std::string body =
+      "{\"error\":{\"message\":\"Content-Type must be application/json\","
+      "\"type\":\"finite_request_error\"}}";
+  EXPECT_EQ(Read(next),
+            "HTTP/1.1 415 Unsupported Media Type\r\n"
+            "Content-Type: application/json\r\nContent-Length: " +
+                std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" +
+                body);
+  EXPECT_EQ(counters.requests, 2u);
+  EXPECT_EQ(counters.failed, 1u);
+  EXPECT_EQ(counters.rejected, 1u);
   EXPECT_EQ(counters.cancelled, 0u);
   EXPECT_FALSE(http.runtime.vtable->is_pending(http.runtime.self));
 }

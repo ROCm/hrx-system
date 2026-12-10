@@ -858,15 +858,10 @@ TEST_P(HttpRouterTest, RawUtilitiesProgressWhileTheSelectedModelIsHeld) {
   const auto decoded =
       Read(Send("POST", "/detokenize", R"({"model":"held","tokens":[1,0,0]})"));
   // No utility reached the model dependency or required its device frontier.
-  held_.Release();
+  EXPECT_EQ(decoded.find("HTTP/1.1 200"), 0u);
   EXPECT_NE(decoded.find(R"({"content":"baa"})"), std::string::npos);
-  if (decoded.find("HTTP/1.1 200") == 0) {
-    EXPECT_NE(Read(held).find("held:/v1/test:"), std::string::npos);
-  } else {
-    // A broken utility may stop the owner; release its held claim in teardown
-    // instead of circularly waiting for a response after that failure.
-    EXPECT_EQ(close(held), 0);
-  }
+  held_.Release();
+  EXPECT_NE(Read(held).find("held:/v1/test:"), std::string::npos);
 }
 
 TEST_P(HttpRouterTest, UtilityRejectionsAndResetPeersPreserveTheOwner) {

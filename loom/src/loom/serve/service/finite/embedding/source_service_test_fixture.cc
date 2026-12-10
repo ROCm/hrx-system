@@ -305,7 +305,7 @@ void SourceEmbeddingServiceTest::Accept(
   const loom_serve_http_request_t* request = nullptr;
   loom_serve_http_claim_t* connection = nullptr;
   IREE_ASSERT_OK(http_.TakeRequest(client, &connection, &request));
-  IREE_ASSERT_OK(interface_.http.accept(interface_.http.self, connection, 0));
+  interface_.http.accept(interface_.http.self, connection, 0);
   if (out_connection) {
     *out_connection = connection;
   }

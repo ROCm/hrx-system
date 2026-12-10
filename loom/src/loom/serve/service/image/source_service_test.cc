@@ -430,8 +430,7 @@ class SourceImageServiceTest : public ::testing::TestWithParam<uint32_t> {
     auto accept = [&](int client, loom_serve_http_claim_t** connection) {
       const loom_serve_http_request_t* request = nullptr;
       IREE_ASSERT_OK(http_.TakeRequest(client, connection, &request));
-      IREE_ASSERT_OK(
-          interface.http.accept(interface.http.self, *connection, 0));
+      interface.http.accept(interface.http.self, *connection, 0);
     };
 
     std::array<int, 2> clients;
@@ -535,8 +534,7 @@ class SourceImageServiceTest : public ::testing::TestWithParam<uint32_t> {
     auto accept = [&](int client, loom_serve_http_claim_t** connection) {
       const loom_serve_http_request_t* request = nullptr;
       IREE_ASSERT_OK(http_.TakeRequest(client, connection, &request));
-      IREE_ASSERT_OK(
-          interface.http.accept(interface.http.self, *connection, 0));
+      interface.http.accept(interface.http.self, *connection, 0);
     };
     const std::array<std::string, 4> inputs = {
         R"({"model":"fixture-image","prompt":"ab","seed":0,"loras":[{"id":"red","scale":-0.75},{"id":"green","scale":-0.5}]})",
@@ -1043,7 +1041,7 @@ TEST_P(SourceImageServiceTest, SelectionWaitsForWholeImageAndEncoderRelease) {
   loom_serve_http_claim_t* connection = nullptr;
   const loom_serve_http_request_t* request = nullptr;
   IREE_ASSERT_OK(http_.TakeRequest(client, &connection, &request));
-  IREE_ASSERT_OK(interface.http.accept(interface.http.self, connection, 0));
+  interface.http.accept(interface.http.self, connection, 0);
   ASSERT_NO_FATAL_FAILURE(AdvanceUntil(interface, [&] {
     return std::string(interface.snapshot(interface.runtime.self).phase) ==
            "generating";

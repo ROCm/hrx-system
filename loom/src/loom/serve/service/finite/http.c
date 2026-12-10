@@ -124,9 +124,9 @@ static void loom_serve_finite_http_decline(
   iree_string_builder_deinitialize(&scratch);
 }
 
-static iree_status_t loom_serve_finite_http_accept(
-    void* self, loom_serve_http_claim_t* claim,
-    loom_runtime_service_flags_t flags) {
+static void loom_serve_finite_http_accept(void* self,
+                                          loom_serve_http_claim_t* claim,
+                                          loom_runtime_service_flags_t flags) {
   loom_service_finite_service_t* service = self;
   const loom_serve_http_request_t* request =
       loom_serve_http_claim_request(claim);
@@ -138,7 +138,7 @@ static iree_status_t loom_serve_finite_http_accept(
     loom_serve_finite_http_decline(service, arrival_time, claim,
                                    LOOM_SERVE_HTTP_STATUS_NOT_FOUND,
                                    IREE_SV("unknown finite-result endpoint"));
-    return iree_ok_status();
+    return;
   }
   if (!iree_string_view_equal_case(loom_serve_http_request_media_type(request),
                                    IREE_SV("application/json"))) {
@@ -146,7 +146,7 @@ static iree_status_t loom_serve_finite_http_accept(
         service, arrival_time, claim,
         LOOM_SERVE_HTTP_STATUS_UNSUPPORTED_MEDIA_TYPE,
         IREE_SV("Content-Type must be application/json"));
-    return iree_ok_status();
+    return;
   }
   bool accepted = false;
   iree_status_t status = loom_service_finite_service_try_accept(
@@ -156,14 +156,15 @@ static iree_status_t loom_serve_finite_http_accept(
     loom_serve_http_claim_abort(claim);
     loom_service_finite_service_record_decline(service, arrival_time, false,
                                                status);
-    return status;
+    iree_status_free(status);
+    return;
   }
   if (!accepted) {
     loom_serve_finite_http_decline(service, arrival_time, claim,
                                    LOOM_SERVE_HTTP_STATUS_SERVICE_UNAVAILABLE,
                                    IREE_SV("finite admission queue is full"));
   }
-  return iree_ok_status();
+  iree_status_free(status);
 }
 
 loom_serve_service_t loom_serve_finite_http_interface(

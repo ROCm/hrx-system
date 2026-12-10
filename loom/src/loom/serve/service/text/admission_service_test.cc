@@ -282,8 +282,7 @@ class AdmissionServiceTest : public SourceTextServiceTest {
         // while the selected tail still owns an outstanding CPU borrow.
         loom_runtime::testing::WorkerGate gate(
             loom_runtime_host_executor(host_));
-        IREE_ASSERT_OK(
-            interface.http.accept(interface.http.self, tail_connection, 0));
+        interface.http.accept(interface.http.self, tail_connection, 0);
         bool progress = false;
         IREE_ASSERT_OK(interface.runtime.vtable->advance(interface.runtime.self,
                                                          0, &progress));
@@ -311,8 +310,7 @@ class AdmissionServiceTest : public SourceTextServiceTest {
                   1u);
         EXPECT_TRUE(
             interface.runtime.vtable->is_pending(interface.runtime.self));
-        IREE_ASSERT_OK(interface.http.accept(interface.http.self,
-                                             replacement_connection, 0));
+        interface.http.accept(interface.http.self, replacement_connection, 0);
         EXPECT_EQ(interface.snapshot(interface.runtime.self).queued_requests,
                   2u);
         EXPECT_EQ(interface.telemetry.counters->rejected, 0u);

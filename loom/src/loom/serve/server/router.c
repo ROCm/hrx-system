@@ -160,6 +160,17 @@ static iree_status_t loom_serve_router_reply_json(
                                  no_store, body);
 }
 
+// Diagnoses and consumes a request-local failure without changing shared
+// service state. The claim or session owner has already retired its transport
+// ownership before returning a failure here.
+static void loom_serve_router_consume_request_status(
+    loom_serve_router_t* router, iree_status_t status) {
+  if (!iree_status_is_ok(status)) {
+    loom_serve_http_server_record_error(router->server, status);
+  }
+  iree_status_free(status);
+}
+
 static loom_serve_registered_model_t* loom_serve_router_model_at(
     const loom_serve_router_t* router, iree_host_size_t index) {
   return loom_serve_registry_at(router->driver.registry, index);
@@ -208,16 +219,19 @@ static void loom_serve_router_tokenization_released(
   iree_slim_mutex_unlock(&job->mutex);
 }
 
-static iree_status_t loom_serve_router_tokenization_accept(
+static void loom_serve_router_tokenization_accept(
     loom_serve_router_t* router, iree_host_size_t service_index,
     loom_serve_http_claim_t* claim, const loom_serve_http_request_t* request,
     loom_serve_http_tokenization_operation_t operation) {
   const iree_tokenizer_t* tokenizer =
       loom_serve_router_model_at(router, service_index)->service.tokenizer;
   if (!tokenizer) {
-    return loom_serve_http_response_reject(
-        claim, LOOM_SERVE_HTTP_STATUS_NOT_FOUND,
-        IREE_SV("model has no tokenizer capability"), &router->output);
+    loom_serve_router_consume_request_status(
+        router,
+        loom_serve_http_response_reject(
+            claim, LOOM_SERVE_HTTP_STATUS_NOT_FOUND,
+            IREE_SV("model has no tokenizer capability"), &router->output));
+    return;
   }
   loom_serve_router_tokenization_t* job = NULL;
   iree_status_t status = iree_allocator_malloc_aligned(
@@ -225,8 +239,10 @@ static iree_status_t loom_serve_router_tokenization_accept(
       iree_alignof(loom_serve_router_tokenization_t), 0, (void**)&job);
   if (!iree_status_is_ok(status)) {
     loom_serve_http_claim_abort(claim);
-    return status;
+    loom_serve_router_consume_request_status(router, status);
+    return;
   }
+  iree_status_free(status);
   *job = (loom_serve_router_tokenization_t){0};
   job->host_allocator = router->host_allocator;
   job->tokenizer = tokenizer;
@@ -247,7 +263,6 @@ static iree_status_t loom_serve_router_tokenization_accept(
   router->tokenizations = job;
   ++loom_serve_router_model_at(router, service_index)->tokenizer_count;
   iree_task_executor_schedule_process(router->owner.executor, &job->process);
-  return iree_ok_status();
 }
 
 static void loom_serve_router_tokenizations_collect(loom_serve_router_t* router,
@@ -309,10 +324,7 @@ static void loom_serve_router_tokenizations_collect(loom_serve_router_t* router,
           job->claim, LOOM_SERVE_HTTP_STATUS_OK, false,
           iree_string_builder_view(&job->output));
     }
-    router->driver.runtime.status =
-        iree_status_join(router->driver.runtime.status, status);
-    router->driver.runtime.stopping |=
-        !iree_status_is_ok(router->driver.runtime.status);
+    loom_serve_router_consume_request_status(router, status);
     loom_serve_http_tokenization_input_deinitialize(&job->input);
     iree_string_builder_deinitialize(&job->output);
     iree_slim_mutex_deinitialize(&job->mutex);
@@ -1094,28 +1106,27 @@ static bool loom_serve_router_is_tokenization(iree_string_view_t path) {
          iree_string_view_equal(path, IREE_SV("/detokenize"));
 }
 
-static iree_status_t loom_serve_router_admit(
-    loom_serve_router_t* router, iree_host_size_t service_index,
-    loom_serve_http_claim_t* claim, const loom_serve_http_request_t* request) {
+static void loom_serve_router_admit(loom_serve_router_t* router,
+                                    iree_host_size_t service_index,
+                                    loom_serve_http_claim_t* claim,
+                                    const loom_serve_http_request_t* request) {
   if (iree_string_view_equal(request->method, IREE_SV("POST"))) {
     if (iree_string_view_equal(request->path, IREE_SV("/tokenize"))) {
-      return loom_serve_router_tokenization_accept(
+      loom_serve_router_tokenization_accept(
           router, service_index, claim, request,
           LOOM_SERVE_HTTP_TOKENIZATION_ENCODE);
+      return;
     }
     if (iree_string_view_equal(request->path, IREE_SV("/detokenize"))) {
-      return loom_serve_router_tokenization_accept(
+      loom_serve_router_tokenization_accept(
           router, service_index, claim, request,
           LOOM_SERVE_HTTP_TOKENIZATION_DECODE);
+      return;
     }
   }
   const loom_serve_service_t* service =
       &loom_serve_router_model_at(router, service_index)->service;
-  iree_status_t status = service->http.accept(service->http.self, claim, 0);
-  return iree_status_is_ok(status)
-             ? status
-             : loom_serve_registry_fail(router->driver.registry, service_index,
-                                        status);
+  service->http.accept(service->http.self, claim, 0);
 }
 
 static iree_status_t loom_serve_router_reject_unavailable_model(
@@ -1147,21 +1158,14 @@ static void loom_serve_router_held_collect(loom_serve_router_t* router,
         !loom_serve_http_claim_is_open(entry.claim)) {
       loom_serve_http_claim_abort(entry.claim);
     } else if (state->removal || !iree_status_is_ok(state->status)) {
-      router->driver.runtime.status =
-          iree_status_join(router->driver.runtime.status,
-                           loom_serve_router_reject_unavailable_model(
-                               router, entry.claim, state));
-      router->driver.runtime.stopping |=
-          !iree_status_is_ok(router->driver.runtime.status);
+      loom_serve_router_consume_request_status(
+          router, loom_serve_router_reject_unavailable_model(
+                      router, entry.claim, state));
     } else if (!state->closed &&
                state->phase == LOOM_SERVE_REGISTRATION_READY &&
                admitted < router->request_capacity) {
-      router->driver.runtime.status =
-          iree_status_join(router->driver.runtime.status,
-                           loom_serve_router_admit(router, entry.service_index,
-                                                   entry.claim, entry.request));
-      router->driver.runtime.stopping |=
-          !iree_status_is_ok(router->driver.runtime.status);
+      loom_serve_router_admit(router, entry.service_index, entry.claim,
+                              entry.request);
       ++admitted;
     } else {
       router->held.values[remaining++] = entry;
@@ -1236,8 +1240,10 @@ static iree_status_t loom_serve_router_trim(
                                             router->host_allocator,
                                             &resource_index, &target_bytes);
   if (!iree_status_is_ok(status)) {
-    return loom_serve_http_response_error(router->server, claim, status,
-                                          &router->output);
+    loom_serve_router_consume_request_status(
+        router, loom_serve_http_response_error(router->server, claim, status,
+                                               &router->output));
+    return iree_ok_status();
   }
   iree_string_builder_reset(&router->output);
   loom_output_stream_t output;
@@ -1248,14 +1254,16 @@ static iree_status_t loom_serve_router_trim(
                : loom_serve_resources_trim(&router->resources, resource_index,
                                            target_bytes, &output);
   if (iree_status_is_ok(status)) {
-    status =
-        loom_serve_router_reply_json(claim, LOOM_SERVE_HTTP_STATUS_OK, true,
-                                     iree_string_builder_view(&router->output));
-  } else {
-    // A partial physical release is terminal for shared backing, not just this
-    // request. Propagate to ordinary owner draining before admitting more work.
-    loom_serve_http_claim_abort(claim);
+    iree_status_free(status);
+    loom_serve_router_consume_request_status(
+        router, loom_serve_router_reply_json(
+                    claim, LOOM_SERVE_HTTP_STATUS_OK, true,
+                    iree_string_builder_view(&router->output)));
+    return iree_ok_status();
   }
+  // A partial physical release is terminal for shared backing, not just this
+  // request. Propagate to ordinary owner draining before admitting more work.
+  loom_serve_http_claim_abort(claim);
   return status;
 }
 
@@ -1473,8 +1481,8 @@ static iree_status_t loom_serve_router_inference_readiness(
   return status;
 }
 
-static iree_status_t loom_serve_router_accept(loom_serve_router_t* router,
-                                              loom_serve_http_claim_t* claim) {
+static iree_status_t loom_serve_router_route(loom_serve_router_t* router,
+                                             loom_serve_http_claim_t* claim) {
   iree_string_builder_t* output = &router->output;
   const loom_serve_http_request_t* request =
       loom_serve_http_claim_request(claim);
@@ -1758,7 +1766,8 @@ static iree_status_t loom_serve_router_accept(loom_serve_router_t* router,
               claim, LOOM_SERVE_HTTP_STATUS_NOT_FOUND,
               IREE_SV("unprepared model has no retained state"), output);
         }
-        return loom_serve_router_admit(router, i, claim, request);
+        loom_serve_router_admit(router, i, claim, request);
+        return iree_ok_status();
       }
       if (state->closed || state->held_count ||
           state->phase != LOOM_SERVE_REGISTRATION_READY) {
@@ -1788,11 +1797,32 @@ static iree_status_t loom_serve_router_accept(loom_serve_router_t* router,
         state->parameter_demand_count += demands_parameters;
         return iree_ok_status();
       }
-      return loom_serve_router_admit(router, i, claim, request);
+      loom_serve_router_admit(router, i, claim, request);
+      return iree_ok_status();
     }
   }
   return loom_serve_http_response_model_not_found(router->server, claim, name,
                                                   output);
+}
+
+// Request routing owns every response construction and delivery failure. Only
+// a shared backing mutation from the two trim routes may escape to terminate
+// the serving owner.
+static iree_status_t loom_serve_router_accept(loom_serve_router_t* router,
+                                              loom_serve_http_claim_t* claim) {
+  const loom_serve_http_request_t* request =
+      loom_serve_http_claim_request(claim);
+  const bool post = iree_string_view_equal(request->method, IREE_SV("POST"));
+  const bool shared_trim =
+      post &&
+      (iree_string_view_equal(request->path, IREE_SV("/v1/pools/trim")) ||
+       iree_string_view_equal(request->path, IREE_SV("/v1/devices/trim")));
+  iree_status_t status = loom_serve_router_route(router, claim);
+  if (shared_trim) {
+    return status;
+  }
+  loom_serve_router_consume_request_status(router, status);
+  return iree_ok_status();
 }
 
 static iree_status_t loom_serve_router_observe_model(void* self,
@@ -1802,9 +1832,11 @@ static iree_status_t loom_serve_router_observe_model(void* self,
   loom_serve_router_t* router = self;
   router->driver.runtime.stopping |=
       loom_serve_http_server_is_stopping(router->server);
-  return loom_serve_http_variants_advance(
+  iree_status_t status = loom_serve_http_variants_advance(
       router->variants, index, stopping || router->driver.runtime.stopping,
       &router->output, out_progress);
+  loom_serve_router_consume_request_status(router, status);
+  return iree_ok_status();
 }
 
 static void loom_serve_router_advance(
@@ -1845,11 +1877,8 @@ static void loom_serve_router_advance(
       },
       &service_progress);
   *out_progress |= service_progress;
-  router->driver.runtime.status =
-      iree_status_join(router->driver.runtime.status,
-                       loom_serve_router_logs_advance(router, out_progress));
-  router->driver.runtime.stopping |=
-      !iree_status_is_ok(router->driver.runtime.status);
+  loom_serve_router_consume_request_status(
+      router, loom_serve_router_logs_advance(router, out_progress));
   bool maintenance_progress = false;
   router->driver.runtime.status =
       iree_status_join(router->driver.runtime.status,
