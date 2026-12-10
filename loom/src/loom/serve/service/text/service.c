@@ -824,6 +824,49 @@ static void loom_serve_text_withhold_unplaced(
   }
 }
 
+static uint64_t loom_serve_text_plan_mix(uint64_t hash, uint64_t value) {
+  hash ^= value + UINT64_C(0x9e3779b97f4a7c15) + (hash << 6) + (hash >> 2);
+  hash *= UINT64_C(0xbf58476d1ce4e5b9);
+  return hash ^ (hash >> 31);
+}
+
+// Everything a card is fed for one submission, in packet order: each span's
+// row and request, position, length, flags, output credit and known inputs,
+// and every continuation span.
+static uint64_t loom_serve_text_plan_identity(
+    const loom_serve_text_service_t* service,
+    const loom_serve_text_continuation_t* continuation) {
+  const loom_serve_text_epoch_t* epoch = &service->epoch;
+  uint64_t hash = loom_serve_text_plan_mix(epoch->count, epoch->device_epochs);
+  hash = loom_serve_text_plan_mix(hash, epoch->proposal_count);
+  for (iree_host_size_t i = 0; i < epoch->count; ++i) {
+    const loom_serve_text_span_t* span = &epoch->spans[i];
+    hash = loom_serve_text_plan_mix(hash, span->row_index);
+    hash = loom_serve_text_plan_mix(
+        hash, service->sessions[span->row_index]->request.ring_sequence);
+    hash = loom_serve_text_plan_mix(hash, epoch->positions[i]);
+    hash = loom_serve_text_plan_mix(hash, span->token_count);
+    hash = loom_serve_text_plan_mix(hash, span->flags);
+    hash = loom_serve_text_plan_mix(hash, epoch->output_limits[i]);
+    const iree_host_size_t known =
+        !span->token_ids ? 0 : epoch->prefill[i] ? span->token_count : 1;
+    for (iree_host_size_t j = 0; j < known; ++j) {
+      hash = loom_serve_text_plan_mix(hash, (uint32_t)span->token_ids[j]);
+    }
+  }
+  hash = loom_serve_text_plan_mix(hash, continuation->span_count);
+  for (iree_host_size_t i = 0; i < continuation->span_count; ++i) {
+    const loom_serve_text_span_t* span = &continuation->spans[i];
+    hash = loom_serve_text_plan_mix(hash, span->row_index);
+    hash = loom_serve_text_plan_mix(hash, span->token_count);
+    hash = loom_serve_text_plan_mix(hash, span->flags);
+    hash = loom_serve_text_plan_mix(
+        hash,
+        continuation->output_limits ? continuation->output_limits[i] : 0);
+  }
+  return hash;
+}
+
 static iree_status_t loom_serve_text_submit_epoch(
     loom_serve_text_service_t* service, const loom_serve_packing_plan_t* plan,
     const loom_serve_packed_span_t* scheduled, iree_host_size_t excluded) {
@@ -867,6 +910,9 @@ static iree_status_t loom_serve_text_submit_epoch(
   if (excluded < service->row_count) {
     service->cursor = loom_serve_text_limit_rotation(
         service->epoch.spans[0].row_index, service->cursor, excluded);
+  }
+  if (loom_serve_text_shard_is_ringed(&service->shard)) {
+    service->ring_plan = loom_serve_text_plan_identity(service, &continuation);
   }
   loom_serve_text_observe(service, "execute");
   const iree_time_t start = iree_time_now();
@@ -1773,10 +1819,16 @@ static iree_status_t loom_serve_text_advance_work(
         status = iree_ok_status();
       } else if (iree_status_is_ok(status)) {
         ++service->ring_submissions;
-        if (loom_serve_text_shard_is_ringed(&service->shard)) {
-          service->shard.vtable->submitted(service->shard.self,
-                                           service->shard.index,
-                                           service->ring_submissions);
+        if (loom_serve_text_shard_is_ringed(&service->shard) &&
+            !service->shard.vtable->submitted(
+                service->shard.self, service->shard.index,
+                service->ring_submissions, service->ring_plan)) {
+          status = iree_make_status(
+              IREE_STATUS_DATA_LOSS,
+              "submission %" PRIu64 " holds a different packet on another "
+              "shard of this ring; its reduce would sum partials of different "
+              "requests, so the ring stops",
+              service->ring_submissions);
         }
       }
     } else if (yield_preparation) {

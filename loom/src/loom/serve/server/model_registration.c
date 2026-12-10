@@ -6,6 +6,8 @@
 
 #include "loom/serve/server/model_registration.h"
 
+#include <string.h>
+
 #include "loom/runtime/storage/memory.h"
 #include "loom/runtime/storage/spill_file.h"
 #include "loom/runtime/wake.h"
@@ -19,6 +21,7 @@
 #include "loom/serve/service/speech/voice_load.h"
 #include "loom/serve/service/text/cache_policy.h"
 #include "loom/serve/service/text/ring_decision.h"
+#include "loom/serve/service/text/ring_plan.h"
 #include "loom/serve/service/text/ring_suspension.h"
 #include "loom/serve/service/text/service.h"
 #include "loom/serve/service/text/shard.h"
@@ -867,12 +870,9 @@ struct loom_serve_shard_ring_t {
     // Shards that have claimed and not yet released it, as a membership set.
     uint64_t holders;
   } claims[LOOM_SERVE_SHARD_RING_MAX_CLAIMS];
-  // Rows every shard had ready as of the last closed pass, the masks each
-  // shard has published into the pass now open, and which shards have
-  // published. See the placed_rows contract in shard.h.
-  uint64_t placed_rows;
-  uint64_t pending_ready[64];
-  uint64_t pending_readers;
+  // What each submission admits and holds; see placed_rows and submitted in
+  // shard.h.
+  loom_serve_text_ring_plans_t plans;
   // Eviction decisions every shard applies; see decide in shard.h.
   loom_serve_text_ring_decisions_t decisions;
   // Epochs each shard has submitted; see submitted in shard.h.
@@ -1109,6 +1109,8 @@ void loom_serve_shard_ring_set_member(loom_serve_shard_ring_t* ring,
     ring->failed_shard = IREE_HOST_SIZE_MAX;
     ring->failed_code = IREE_STATUS_OK;
     loom_serve_text_ring_decisions_clear(&ring->decisions);
+    memset(ring->submitted, 0, sizeof(ring->submitted));
+    memset(&ring->plans, 0, sizeof(ring->plans));
   }
   iree_slim_mutex_unlock(&ring->claims_mutex);
 }
@@ -1382,31 +1384,14 @@ static bool loom_serve_shard_ring_failed(void* self,
   return *out_shard_index != IREE_HOST_SIZE_MAX;
 }
 
-// See the placed_rows contract in shard.h. The intersection is closed only
-// when every shard has published, and the value handed out is the one closed by
-// the previous pass, so every shard of a pass plans against the same answer.
+// See the placed_rows contract in shard.h.
 static uint64_t loom_serve_shard_ring_placed_rows(void* self,
                                                   iree_host_size_t shard_index,
                                                   uint64_t ready) {
   loom_serve_shard_ring_t* ring = self;
-  if (!ring->shard_count || ring->shard_count > 64 || shard_index >= 64) {
-    return UINT64_MAX;
-  }
-  const uint64_t all = ring->shard_count == 64
-                           ? UINT64_MAX
-                           : (UINT64_C(1) << ring->shard_count) - 1;
   iree_slim_mutex_lock(&ring->claims_mutex);
-  const uint64_t placed = ring->placed_rows;
-  ring->pending_ready[shard_index] = ready;
-  ring->pending_readers |= UINT64_C(1) << shard_index;
-  if ((ring->pending_readers & all) == all) {
-    uint64_t intersection = UINT64_MAX;
-    for (iree_host_size_t i = 0; i < ring->shard_count; ++i) {
-      intersection &= ring->pending_ready[i];
-    }
-    ring->placed_rows = intersection;
-    ring->pending_readers = 0;
-  }
+  const uint64_t placed = loom_serve_text_ring_plans_placed(
+      &ring->plans, ring->shard_count, shard_index, ready);
   iree_slim_mutex_unlock(&ring->claims_mutex);
   return placed;
 }
@@ -1516,16 +1501,24 @@ static bool loom_serve_shard_ring_cancelled(void* self, uint64_t sequence,
   return found;
 }
 
-static void loom_serve_shard_ring_submitted(void* self,
+static bool loom_serve_shard_ring_submitted(void* self,
                                             iree_host_size_t shard_index,
-                                            uint64_t count) {
+                                            uint64_t count, uint64_t plan) {
   loom_serve_shard_ring_t* ring = self;
   if (shard_index >= 64) {
-    return;
+    return true;
   }
   iree_slim_mutex_lock(&ring->claims_mutex);
   ring->submitted[shard_index] = count;
+  iree_host_size_t peer = shard_index;
+  const bool agreed = loom_serve_text_ring_plans_submitted(
+      &ring->plans, shard_index, count, plan, &peer);
+  if (!agreed && ring->failed_shard == IREE_HOST_SIZE_MAX) {
+    ring->failed_shard = shard_index;
+    ring->failed_code = IREE_STATUS_DATA_LOSS;
+  }
   iree_slim_mutex_unlock(&ring->claims_mutex);
+  return agreed;
 }
 
 static void loom_serve_shard_ring_suspend(void* self, uint64_t sequence,
