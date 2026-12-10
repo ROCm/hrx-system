@@ -68,25 +68,28 @@ typedef struct loom_serve_speech_generator_t {
   // Bounded prepared voice slots; zero selects source-owned static voice IDs.
   iree_host_size_t voice_capacity;
   // CPU preparation returns an owned request handle, with no device submission
-  // or shared admission mutation. INVALID_ARGUMENT rejects a client request;
-  // other failures are terminal. Failure retains no request and returns NULL.
+  // or shared admission mutation. Source rejection returns OK with an owned
+  // diagnostic in out_rejection; a non-OK function result is terminal. Either
+  // failure retains no request and returns NULL.
   // row_index is a free service-owned slot below request_capacity and remains
   // reserved until discard/release consumes the returned handle. voice is the
   // captured immutable state of a published upload, or NULL for static voices.
   // Its slot cannot be reused until the invocation is discarded or released.
   iree_status_t (*prepare)(void* self, iree_host_size_t row_index,
                            const loom_serve_speech_request_t* request,
-                           const void* voice, void** out_invocation);
+                           const void* voice, void** out_invocation,
+                           iree_status_t* out_rejection);
   // Optional CPU preparation of an upload in a reserved voice slot. Decodes
   // original audio and invokes model-owned processing once. The returned voice
   // is immutable CPU metadata; numerical conditioning completes through the
-  // same request/batch lifecycle. Failure retains neither output.
-  // INVALID_ARGUMENT and UNIMPLEMENTED reject the upload without terminating
-  // the model.
+  // same request/batch lifecycle. Source or audio-input rejection returns OK
+  // with an owned diagnostic in out_rejection; terminal failure returns through
+  // the function result. Neither retains output.
   iree_status_t (*prepare_voice)(void* self, iree_host_size_t row_index,
                                  iree_host_size_t voice_index,
                                  const loom_serve_audio_source_t* audio,
-                                 void** out_invocation, void** out_voice);
+                                 void** out_invocation, void** out_voice,
+                                 iree_status_t* out_rejection);
   // Releases CPU voice metadata on the owner after its final capture retires.
   // Device conditioning belongs to the slot and may be replaced by its next
   // user.

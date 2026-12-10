@@ -35,13 +35,12 @@ bool ClientIsOpen(void* self) {
   return !static_cast<Client*>(self)->left;
 }
 
-iree_status_t ClientEnd(void* self,
-                        const loom_serve_text_checkpoint_request_t* request,
-                        const loom_serve_text_checkpoint_result_t* result,
-                        const iree_status_t failure,
-                        loom_serve_text_telemetry_t* telemetry,
-                        const loom_serve_text_receipt_t* receipt,
-                        iree_string_builder_t* scratch) {
+void ClientEnd(void* self, const loom_serve_text_checkpoint_request_t* request,
+               const loom_serve_text_checkpoint_result_t* result,
+               const iree_status_t failure,
+               loom_serve_text_telemetry_t* telemetry,
+               const loom_serve_text_receipt_t* receipt,
+               iree_string_builder_t* scratch) {
   auto* client = static_cast<Client*>(self);
   ++client->ended;
   client->has_result = result != nullptr;
@@ -49,7 +48,6 @@ iree_status_t ClientEnd(void* self,
     client->result = *result;
   }
   client->failure = iree_status_code(failure);
-  return iree_ok_status();
 }
 
 void ClientAbort(void* self, loom_service_telemetry_outcome_t outcome,
@@ -125,9 +123,8 @@ class TextRingControlTest : public ::testing::Test {
         loom_serve_text_checkpoint_control_request(open.control);
     const loom_serve_text_checkpoint_result_t result = {position, host_bytes};
     open.settled = true;
-    IREE_ASSERT_OK(open.consumer.end(open.consumer.self, request, &result,
-                                     iree_ok_status(), &telemetry_,
-                                     &open.receipt, &scratch_));
+    open.consumer.end(open.consumer.self, request, &result, iree_ok_status(),
+                      &telemetry_, &open.receipt, &scratch_);
   }
 
   void Refuse(size_t shard, iree_status_code_t code) {
@@ -136,15 +133,13 @@ class TextRingControlTest : public ::testing::Test {
         loom_serve_text_checkpoint_control_request(open.control);
     iree_status_t failure = iree_make_status(code, "refused");
     open.settled = true;
-    IREE_ASSERT_OK(open.consumer.end(open.consumer.self, request, nullptr,
-                                     failure, &telemetry_, &open.receipt,
-                                     &scratch_));
+    open.consumer.end(open.consumer.self, request, nullptr, failure,
+                      &telemetry_, &open.receipt, &scratch_);
     iree_status_free(failure);
   }
 
   void Advance() {
-    IREE_ASSERT_OK(loom_serve_text_ring_control_advance(&control_, &telemetry_,
-                                                        &scratch_));
+    loom_serve_text_ring_control_advance(&control_, &telemetry_, &scratch_);
   }
 
   size_t Count(size_t shard, loom_serve_text_checkpoint_action_t action) {

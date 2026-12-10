@@ -389,7 +389,8 @@ TEST_P(VulkanSparseBindingTest, ReservationScopeAndGeometryQualification) {
   EXPECT_EQ(nullptr, reservation);
 }
 
-TEST_P(VulkanSparseBindingTest, CoarseMappingUnitsPreserveExactTail) {
+TEST_P(VulkanSparseBindingTest,
+       OrdinaryQueueMapsCoarseUnitsAndPreservesExactTail) {
   auto source_family = family_;
   source_family.interfaces = UINT64_C(1)
                              << IREE_HAL_BUFFER_INTERFACE_MAPPING_SOURCE;
@@ -427,8 +428,8 @@ TEST_P(VulkanSparseBindingTest, CoarseMappingUnitsPreserveExactTail) {
       .access = IREE_HAL_MEMORY_ACCESS_ALL,
   };
   SemaphoreList mapped(device_, {0}, {1});
-  IREE_ASSERT_OK(
-      iree_hal_queue_map(&sparse_queue_->base, {}, mapped, 1, &mapping, 0));
+  IREE_ASSERT_OK(iree_hal_queue_map(transfer_queue_, {}, mapped, 1, &mapping,
+                                    IREE_HAL_QUEUE_MAP_FLAG_NONE));
   std::vector<uint32_t> input(length / sizeof(uint32_t));
   for (size_t i = 0; i < input.size(); ++i) {
     input[i] = 0x12340000u + i;
@@ -442,8 +443,8 @@ TEST_P(VulkanSparseBindingTest, CoarseMappingUnitsPreserveExactTail) {
   ExpectPage(target, unit, input[unit / sizeof(uint32_t)]);
   mapping.target_range = {unit, tail};
   SemaphoreList replaced(device_, {0}, {1});
-  IREE_ASSERT_OK(iree_hal_queue_map(&sparse_queue_->base, uploaded, replaced, 1,
-                                    &mapping, 0));
+  IREE_ASSERT_OK(iree_hal_queue_map(transfer_queue_, uploaded, replaced, 1,
+                                    &mapping, IREE_HAL_QUEUE_MAP_FLAG_NONE));
   IREE_ASSERT_OK(iree_hal_semaphore_list_wait(replaced, iree_infinite_timeout(),
                                               IREE_ASYNC_WAIT_FLAG_NONE));
   ExpectPage(target, 0, input[0]);

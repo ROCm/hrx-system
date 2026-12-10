@@ -129,6 +129,11 @@ typedef struct loom_serve_text_options_t {
   // geometry converts this byte bound to token positions without committing
   // backing. Nonzero is mutually exclusive with pool_capacity.
   uint64_t cache_limit_bytes;
+  // Maximum source-declared extent of any independently reserved cache root.
+  // This is an address-space bound, independent of cache_limit_bytes' shared
+  // physical backing budget. Zero leaves the source without a reservation
+  // bound; production elastic pools always supply their qualified geometry.
+  uint64_t cache_reservation_limit_bytes;
   // Maximum distinct rows in a submitted epoch. Zero reserves no epoch
   // storage for a model used exclusively through its isolated row entry points.
   iree_host_size_t span_capacity;

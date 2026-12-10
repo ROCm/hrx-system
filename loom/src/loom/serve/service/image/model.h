@@ -224,25 +224,30 @@ loom_serve_image_generator_t loom_serve_image_model_generator(
 // Success transfers opaque prepared bytes to the caller. These may borrow the
 // request storage, which remains live through batch preparation. Multiple
 // prepared requests may coexist without capturing executables or checkpoint
-// banks. INVALID_ARGUMENT rejects the request without retaining ownership.
+// banks. Source input rejection returns OK with an owned diagnostic in
+// out_rejection and no retained ownership; terminal VM/host failure returns
+// through the function result.
 // Width/height are positive and their RGBA8 extent fits host storage and i64;
 // the public request parser establishes this representational boundary. Source
 // preparation validates model-specific geometry before any output allocation.
 // Returns source work/compatibility facts and owned bytes, or zeros on failure.
 iree_status_t loom_serve_image_model_prepare_request(
     loom_serve_image_model_t* model, const loom_serve_image_request_t* request,
-    loom_service_prepared_request_t* out_prepared);
+    loom_service_prepared_request_t* out_prepared,
+    iree_status_t* out_rejection);
 
 // CPU-only preparation of one compatible cohort in stable client order. The
 // caller supplies protocol-validated RGBA8 byte lengths in the same order.
 // Captures one executable generation and the complete checkpoint bank union;
-// there must be no preceding invocation. Failure leaves no prepared cohort.
+// there must be no preceding invocation. Source rejection returns OK with an
+// owned diagnostic in out_rejection; terminal failure returns through the
+// function result. Neither retains a prepared cohort.
 // Prepared request bytes remain caller-owned and can be released on return.
 iree_status_t loom_serve_image_model_prepare_batch(
     loom_serve_image_model_t* model, iree_host_size_t count,
     const loom_service_prepared_request_t* requests,
     const iree_host_size_t* output_lengths,
-    loom_service_image_prepared_t* out_prepared);
+    loom_service_image_prepared_t* out_prepared, iree_status_t* out_rejection);
 
 // Installs the serialized owner's nonblocking compilation wake. Detachment
 // follows terminal advance of all accepted preparation work.
@@ -251,9 +256,11 @@ void loom_serve_image_model_set_observer(loom_serve_image_model_t* model,
 
 // Resolves the prepared invocation's captured executables before admission.
 // Cancellation retires accepted compilation but submits no device work. The
-// owner calls until complete, then admits or discards the prepared cohort.
+// owner calls until the result is complete. Rejection discards this cohort and
+// leaves the model reusable; function failure identifies shared model failure.
 iree_status_t loom_serve_image_model_advance_batch(
-    loom_serve_image_model_t* model, bool cancel, bool* out_complete);
+    loom_serve_image_model_t* model, loom_service_specialization_flags_t flags,
+    loom_service_specialization_result_t* out_result);
 
 // Releases a successfully prepared cohort that has not been submitted. This
 // does not release residency pins or retire device work. The model is reusable.
