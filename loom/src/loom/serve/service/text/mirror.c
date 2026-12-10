@@ -117,6 +117,12 @@ struct loom_serve_text_ring_origin_t {
   const loom_serve_text_shard_t* shard;
   loom_serve_text_shard_sequence_t sequence;
   bool gone;
+  // Whether any output reached the client's stage.
+  bool begun;
+  // Why a peer refused the request, read when the ring first reports it
+  // cancelled: the ring forgets it once every shard releases the request.
+  iree_status_code_t refused;
+  char reason[LOOM_SERVE_TEXT_SHARD_REASON_CAPACITY];
 };
 
 static bool loom_serve_text_ring_origin_gone(
@@ -133,7 +139,14 @@ static bool loom_serve_text_ring_origin_is_open(void* self) {
   if (loom_serve_text_ring_origin_gone(origin)) {
     origin->shard->vtable->cancel(origin->shard->self, origin->sequence);
   }
-  return !loom_serve_text_ring_cancelled(origin->shard, origin->sequence);
+  if (!loom_serve_text_ring_cancelled(origin->shard, origin->sequence)) {
+    return true;
+  }
+  if (!origin->refused && origin->shard->vtable->rejection) {
+    origin->shard->vtable->rejection(origin->shard->self, origin->sequence,
+                                     &origin->refused, origin->reason);
+  }
+  return false;
 }
 
 static bool loom_serve_text_ring_origin_is_blocked(void* self) {
@@ -145,6 +158,7 @@ static bool loom_serve_text_ring_origin_is_blocked(void* self) {
 static iree_status_t loom_serve_text_ring_origin_begin(
     void* self, const loom_serve_text_chat_response_t* response) {
   loom_serve_text_ring_origin_t* origin = self;
+  origin->begun = true;
   if (loom_serve_text_ring_origin_gone(origin)) {
     return iree_ok_status();
   }
@@ -180,6 +194,7 @@ static iree_status_t loom_serve_text_ring_origin_complete(
 static iree_status_t loom_serve_text_ring_origin_begin_sequence(
     void* self, iree_string_view_t handle, iree_host_size_t position) {
   loom_serve_text_ring_origin_t* origin = self;
+  origin->begun = true;
   if (loom_serve_text_ring_origin_gone(origin)) {
     return iree_ok_status();
   }
@@ -202,6 +217,7 @@ static iree_status_t loom_serve_text_ring_origin_append_sequence(
 static iree_status_t loom_serve_text_ring_origin_fail(
     void* self, loom_serve_text_chat_flags_t flags, iree_status_t failure) {
   loom_serve_text_ring_origin_t* origin = self;
+  origin->begun = true;
   if (loom_serve_text_ring_origin_gone(origin)) {
     iree_status_ignore(failure);
     return iree_ok_status();
@@ -239,12 +255,22 @@ static iree_status_t loom_serve_text_ring_origin_reject(
   return client.vtable->reject(client.self, failure);
 }
 
+// A peer that refused the request before any shard placed it gave the ring
+// its reason, which this client is still owed as an error response.
 static void loom_serve_text_ring_origin_end(void* self, bool complete,
                                             iree_status_code_t code) {
   loom_serve_text_ring_origin_t* origin = self;
   const loom_serve_text_consumer_t client = origin->client;
   const bool gone = loom_serve_text_ring_origin_gone(origin);
+  iree_status_t refusal = iree_ok_status();
+  if (!complete && !gone && !origin->begun && origin->refused) {
+    refusal = iree_make_status(origin->refused, "%s", origin->reason);
+  }
   iree_allocator_free(origin->host_allocator, origin);
+  if (!iree_status_is_ok(refusal)) {
+    iree_status_ignore(client.vtable->reject(client.self, refusal));
+    return;
+  }
   client.vtable->end(client.self, complete && !gone,
                      gone && !code ? IREE_STATUS_CANCELLED : code);
 }
