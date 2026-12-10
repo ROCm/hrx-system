@@ -216,7 +216,8 @@ static iree_status_t loom_vector_to_scalar_lower_fragment_store_op(
     loom_pass_t* pass, loom_rewriter_t* rewriter, loom_op_t* op,
     bool* out_handled) {
   *out_handled = false;
-  loom_value_id_t value = loom_vector_fragment_store_value(op);
+  loom_value_id_t value = loom_vector_to_scalar_memory_payload_value(
+      rewriter->module, op, LOOM_MEMORY_ACCESS_OPERATION_STORE);
   loom_type_t vector_type = loom_module_value_type(rewriter->module, value);
   loom_vector_to_scalar_state_t state = {
       .pass = pass,
@@ -698,6 +699,8 @@ static const loom_vector_to_scalar_op_lowerer_t
             STORE_MASK, loom_vector_to_scalar_lower_memory_store_op),
         LOOM_VECTOR_TO_SCALAR_OP_LOWERER_ROW(
             FRAGMENT_STORE, loom_vector_to_scalar_lower_fragment_store_op),
+        LOOM_VECTOR_TO_SCALAR_OP_LOWERER_ROW(
+            FRAGMENT_STORE_CLIP, loom_vector_to_scalar_lower_fragment_store_op),
         LOOM_VECTOR_TO_SCALAR_OP_LOWERER_ROW(
             SCATTER, loom_vector_to_scalar_lower_memory_store_op),
         LOOM_VECTOR_TO_SCALAR_OP_LOWERER_ROW(
@@ -1222,7 +1225,8 @@ iree_status_t loom_vector_fragment_store_to_scalar_rewrite_op(
     loom_pass_t* pass, loom_rewriter_t* rewriter, loom_op_t* op,
     bool* out_rewritten) {
   *out_rewritten = false;
-  if (!loom_vector_fragment_store_isa(op)) {
+  if (!loom_vector_fragment_store_isa(op) &&
+      !loom_vector_fragment_store_clip_isa(op)) {
     return iree_ok_status();
   }
   loom_builder_set_before(&rewriter->builder, op);
@@ -1237,10 +1241,12 @@ iree_status_t loom_vector_fragment_store_to_scalar_rewrite_op(
 
 uint32_t loom_vector_fragment_store_to_scalar_reference_rejection_bits(
     loom_pass_t* pass, loom_rewriter_t* rewriter, loom_op_t* op) {
-  if (!loom_vector_fragment_store_isa(op)) {
+  if (!loom_vector_fragment_store_isa(op) &&
+      !loom_vector_fragment_store_clip_isa(op)) {
     return LOOM_CONTRACT_REJECTION_INVALID_REQUEST;
   }
-  const loom_value_id_t value = loom_vector_fragment_store_value(op);
+  const loom_value_id_t value = loom_vector_to_scalar_memory_payload_value(
+      rewriter->module, op, LOOM_MEMORY_ACCESS_OPERATION_STORE);
   loom_type_t vector_type = loom_module_value_type(rewriter->module, value);
   loom_vector_to_scalar_state_t state = {
       .pass = pass,
@@ -1285,6 +1291,7 @@ static iree_status_t loom_vector_memory_to_scalar_lower_op(
     case LOOM_VECTOR_MEMORY_FOOTPRINT_NONE:
     case LOOM_VECTOR_MEMORY_FOOTPRINT_DENSE:
     case LOOM_VECTOR_MEMORY_FOOTPRINT_FRAGMENT:
+    case LOOM_VECTOR_MEMORY_FOOTPRINT_CLIPPED_FRAGMENT:
       return iree_ok_status();
     // Preserve vector atomics for target legalization; scalarizing them can
     // destroy native packed atomic selection.

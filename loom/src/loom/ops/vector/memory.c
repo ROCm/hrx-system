@@ -147,6 +147,11 @@ static bool loom_vector_memory_fragment_footprint_type(
       rows = loom_vector_fragment_store_rows(op);
       columns = loom_vector_fragment_store_columns(op);
       break;
+    case LOOM_OP_VECTOR_FRAGMENT_STORE_CLIP:
+      blocks = loom_vector_fragment_store_clip_blocks(op);
+      rows = loom_vector_fragment_store_clip_rows(op);
+      columns = loom_vector_fragment_store_clip_columns(op);
+      break;
     default:
       return false;
   }
@@ -196,6 +201,10 @@ loom_vector_memory_fragment_footprint_axis_scale(
     case LOOM_OP_VECTOR_FRAGMENT_STORE:
       role = loom_vector_fragment_store_role(op);
       has_blocks = loom_vector_fragment_store_blocks_is_present(op);
+      break;
+    case LOOM_OP_VECTOR_FRAGMENT_STORE_CLIP:
+      role = loom_vector_fragment_store_clip_role(op);
+      has_blocks = loom_vector_fragment_store_clip_blocks_is_present(op);
       break;
     default:
       return scale;
@@ -253,6 +262,8 @@ loom_vector_memory_classify_footprint_kind(const loom_op_t* op,
     case LOOM_OP_VECTOR_FRAGMENT_LOAD:
     case LOOM_OP_VECTOR_FRAGMENT_STORE:
       return LOOM_VECTOR_MEMORY_FOOTPRINT_FRAGMENT;
+    case LOOM_OP_VECTOR_FRAGMENT_STORE_CLIP:
+      return LOOM_VECTOR_MEMORY_FOOTPRINT_CLIPPED_FRAGMENT;
     case LOOM_OP_VECTOR_LOAD_EXPAND:
     case LOOM_OP_VECTOR_STORE_COMPRESS:
       return LOOM_VECTOR_MEMORY_FOOTPRINT_COMPRESS_EXPAND;
@@ -344,7 +355,8 @@ bool loom_vector_memory_footprint_describe(
     footprint->flags |= LOOM_VECTOR_MEMORY_FOOTPRINT_WRITES;
   }
 
-  if (footprint->kind == LOOM_VECTOR_MEMORY_FOOTPRINT_FRAGMENT) {
+  if (footprint->kind == LOOM_VECTOR_MEMORY_FOOTPRINT_FRAGMENT ||
+      footprint->kind == LOOM_VECTOR_MEMORY_FOOTPRINT_CLIPPED_FRAGMENT) {
     if (!loom_vector_memory_fragment_footprint_type(
             module, view_type, op, footprint->fragment_dimensions,
             &footprint->vector_type)) {
@@ -370,6 +382,7 @@ bool loom_vector_memory_footprint_static_extents(
   if (!footprint || !out_extents ||
       footprint->kind == LOOM_VECTOR_MEMORY_FOOTPRINT_NONE ||
       footprint->kind == LOOM_VECTOR_MEMORY_FOOTPRINT_FRAGMENT ||
+      footprint->kind == LOOM_VECTOR_MEMORY_FOOTPRINT_CLIPPED_FRAGMENT ||
       capacity < footprint->vector_access.view_rank) {
     return false;
   }

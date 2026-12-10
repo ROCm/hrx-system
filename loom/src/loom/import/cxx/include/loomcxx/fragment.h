@@ -91,6 +91,18 @@ template <role Role, loom::memory_access Access = loom::memory_access::inferred,
     loom::type::view<loom::type::shape<Extents...>, T, Encoding> destination,
     Origin origin, Shape logical_shape);
 
+// Stores only logical fragment cells whose destination coordinates are inside
+// the view. The complete fragment may lie outside the destination; those cells
+// have no memory effect.
+template <role Role, loom::memory_access Access = loom::memory_access::inferred,
+          class Vector, class T, loom::type::size_type... Extents,
+          class Encoding, class Shape,
+          class Origin = loom::type::coordinates<sizeof...(Extents)>>
+[[loom::op("vector.fragment.store.clip", "memory_access")]] void store_clipped(
+    Vector value,
+    loom::type::view<loom::type::shape<Extents...>, T, Encoding> destination,
+    Origin origin, Shape logical_shape);
+
 }  // namespace fragment
 
 // Semantic permissions for matrix multiply-accumulate.

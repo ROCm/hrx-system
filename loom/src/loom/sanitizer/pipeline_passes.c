@@ -1091,6 +1091,10 @@ static iree_status_t loom_sanitizer_try_instrument_access_op(
       case LOOM_VECTOR_MEMORY_FOOTPRINT_FRAGMENT:
         return loom_sanitizer_try_instrument_rectangular_access_op(
             pass, module, rewriter, &footprint, kind);
+      case LOOM_VECTOR_MEMORY_FOOTPRINT_CLIPPED_FRAGMENT:
+        // The operation has no out-of-view memory effect by definition, so it
+        // carries no access precondition for this pass to assert.
+        return iree_ok_status();
       case LOOM_VECTOR_MEMORY_FOOTPRINT_NONE:
       case LOOM_VECTOR_MEMORY_FOOTPRINT_MASKED_DENSE:
       case LOOM_VECTOR_MEMORY_FOOTPRINT_COMPRESS_EXPAND:

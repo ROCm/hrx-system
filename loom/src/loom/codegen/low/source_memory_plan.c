@@ -1911,9 +1911,8 @@ bool loom_low_source_memory_access_plan_build(
 
   // A fragment addresses one origin. Its logical shape determines the
   // footprint and the target distributes that footprint across payload lanes.
-  const bool is_fragment =
-      loom_vector_memory_op_footprint_kind(module, source_op) ==
-      LOOM_VECTOR_MEMORY_FOOTPRINT_FRAGMENT;
+  const bool is_fragment = loom_vector_memory_footprint_kind_is_fragment(
+      loom_vector_memory_op_footprint_kind(module, source_op));
   const loom_type_t vector_type =
       is_fragment ? loom_type_none()
                   : loom_low_source_memory_access_payload_vector_type(

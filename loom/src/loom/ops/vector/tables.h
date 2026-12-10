@@ -184,6 +184,7 @@ extern const loom_op_vtable_t loom_vector_constanti_vtable;
 extern const loom_op_vtable_t loom_vector_constantf_vtable;
 extern const loom_op_vtable_t loom_vector_duplicate_vtable;
 extern const loom_op_vtable_t loom_vector_symmetric_quantize_vtable;
+extern const loom_op_vtable_t loom_vector_fragment_store_clip_vtable;
 
 #ifdef __cplusplus
 }  // extern "C"

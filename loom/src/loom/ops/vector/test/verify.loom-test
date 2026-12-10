@@ -1246,6 +1246,7 @@ func.def @fragment_store_allows_store_boundary_conversion(%buffer: buffer, %offs
   %layout = encoding.layout.dense : encoding<layout>
   %view = buffer.view %buffer[%offset] : buffer -> view<16x16xf32, %layout>
   vector.fragment.store<result> %value, %view[%row, %col] shape [%m, %n] : vector<8xf16>, view<16x16xf32, %layout>
+  vector.fragment.store.clip<result> %value, %view[32, 32] shape [%m, %n] : vector<8xf16>, view<16x16xf32, %layout>
   func.return
 }
 

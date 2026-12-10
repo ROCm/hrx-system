@@ -210,6 +210,7 @@ def render_preamble(
             "vector.fragment.load",
             "vector.fragment.repack",
             "vector.fragment.store",
+            "vector.fragment.store.clip",
             "vector.mma",
         }
     )

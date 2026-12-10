@@ -97,7 +97,17 @@ typedef enum loom_vector_memory_footprint_kind_e {
   // Target-shaped fragment movement; the payload vector is not the logical
   // memory footprint.
   LOOM_VECTOR_MEMORY_FOOTPRINT_FRAGMENT = 8,
+  // Fragment store whose active footprint is clipped to the destination view.
+  // The operation contract guarantees that cells outside the view are
+  // inactive, so footprint verification does not require an in-bounds origin.
+  LOOM_VECTOR_MEMORY_FOOTPRINT_CLIPPED_FRAGMENT = 9,
 } loom_vector_memory_footprint_kind_t;
+
+static inline bool loom_vector_memory_footprint_kind_is_fragment(
+    loom_vector_memory_footprint_kind_t kind) {
+  return kind == LOOM_VECTOR_MEMORY_FOOTPRINT_FRAGMENT ||
+         kind == LOOM_VECTOR_MEMORY_FOOTPRINT_CLIPPED_FRAGMENT;
+}
 
 enum loom_vector_memory_footprint_flag_bits_e {
   // The footprint reads memory.

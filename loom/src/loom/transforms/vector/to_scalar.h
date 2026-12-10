@@ -146,16 +146,17 @@ iree_status_t loom_vector_store_captured_to_scalar_rewrite_op(
     loom_pass_t* pass, loom_rewriter_t* rewriter, loom_op_t* op,
     bool* out_rewritten);
 
-// Rewrites one vector.fragment.store into scalar view.store loops over the
-// fragment's logical matrix shape. The source fragment is consumed
-// lane-by-lane so target-shaped producers can be erased without first
-// materializing a dense vector aggregate.
+// Rewrites one full or clipped vector fragment store into scalar view.store
+// loops over the fragment's logical matrix shape. A clipped store guards each
+// logical cell against every destination-view dimension. The source fragment
+// is consumed lane-by-lane so target-shaped producers can be erased without
+// first materializing a dense vector aggregate.
 iree_status_t loom_vector_fragment_store_to_scalar_rewrite_op(
     loom_pass_t* pass, loom_rewriter_t* rewriter, loom_op_t* op,
     bool* out_rewritten);
 
 // Returns target-independent rejection flags explaining why the scalar
-// reference lowering would refuse one vector.fragment.store op.
+// reference lowering would refuse one full or clipped fragment store op.
 uint32_t loom_vector_fragment_store_to_scalar_reference_rejection_bits(
     loom_pass_t* pass, loom_rewriter_t* rewriter, loom_op_t* op);
 

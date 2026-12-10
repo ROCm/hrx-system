@@ -1081,6 +1081,7 @@ func.def public @fragment_memory(%source: view<16x16xf16>, %output: view<16x16xf
   %mixed = vector.fragment.load<rhs> %source[%row, 4] shape [%m, %n] using {scale = %scale : vector<2xi32>} : view<16x16xf16> -> vector<16xf16>
   %runtime = vector.fragment.load<rhs> %source[%row, %column] shape [%m, %n] : view<16x16xf16> -> vector<16xf16>
   vector.fragment.store<result, type_disjoint> %mixed, %output[0, 0] shape [%m, %n] : vector<16xf16>, view<16x16xf16>
+  vector.fragment.store.clip<result> %runtime, %output[%row, %column] shape [%m, %n] : vector<16xf16>, view<16x16xf16>
   func.return %fixed : vector<16xf16>
 }
 """
@@ -1105,6 +1106,12 @@ func.def public @fragment_memory(%source: view<16x16xf16>, %output: view<16x16xf
         "loom::vector::fragment::store<"
         "loom::vector::fragment::role::result>("
         "mixed, output, {0, 0}, loom::vector::fragment::shape{m, n});" in result
+    )
+    assert (
+        "loom::vector::fragment::store_clipped<"
+        "loom::vector::fragment::role::result, loom::memory_access::may_alias>("
+        "runtime, output, loom::type::indices{row, column}, "
+        "loom::vector::fragment::shape{m, n});" in result
     )
     assert (
         "Float16x16 runtime = loom::vector::fragment::load<"

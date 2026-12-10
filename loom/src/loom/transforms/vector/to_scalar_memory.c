@@ -755,6 +755,69 @@ iree_status_t loom_vector_to_scalar_lower_memory_store(
 // Fragment store lanes
 //===----------------------------------------------------------------------===//
 
+static bool loom_vector_to_scalar_fragment_store_is_clipped(
+    const loom_vector_to_scalar_state_t* state) {
+  return loom_vector_fragment_store_clip_isa(state->op);
+}
+
+static loom_value_id_t loom_vector_to_scalar_fragment_store_value(
+    loom_vector_to_scalar_state_t* state) {
+  return loom_memory_access_value(loom_vector_to_scalar_memory_access(state));
+}
+
+static bool loom_vector_to_scalar_fragment_store_has_blocks(
+    const loom_vector_to_scalar_state_t* state) {
+  return loom_vector_fragment_store_isa(state->op)
+             ? loom_vector_fragment_store_blocks_is_present(state->op)
+             : loom_vector_fragment_store_clip_blocks_is_present(state->op);
+}
+
+static loom_value_id_t loom_vector_to_scalar_fragment_store_blocks(
+    const loom_vector_to_scalar_state_t* state) {
+  return loom_vector_fragment_store_isa(state->op)
+             ? loom_vector_fragment_store_blocks(state->op)
+             : loom_vector_fragment_store_clip_blocks(state->op);
+}
+
+static loom_value_id_t loom_vector_to_scalar_fragment_store_rows(
+    const loom_vector_to_scalar_state_t* state) {
+  return loom_vector_fragment_store_isa(state->op)
+             ? loom_vector_fragment_store_rows(state->op)
+             : loom_vector_fragment_store_clip_rows(state->op);
+}
+
+static loom_value_id_t loom_vector_to_scalar_fragment_store_columns(
+    const loom_vector_to_scalar_state_t* state) {
+  return loom_vector_fragment_store_isa(state->op)
+             ? loom_vector_fragment_store_columns(state->op)
+             : loom_vector_fragment_store_clip_columns(state->op);
+}
+
+static loom_type_t loom_vector_to_scalar_fragment_store_element_type(
+    loom_vector_to_scalar_state_t* state) {
+  const loom_type_t view_type = loom_module_value_type(
+      state->rewriter->module, loom_vector_to_scalar_memory_view(state));
+  return loom_type_scalar(loom_type_element_type(view_type));
+}
+
+static bool loom_vector_to_scalar_fragment_store_conversion_is_supported(
+    loom_vector_to_scalar_state_t* state) {
+  const loom_type_t source_type = state->result_scalar_type;
+  const loom_type_t destination_type =
+      loom_vector_to_scalar_fragment_store_element_type(state);
+  if (loom_type_equal(source_type, destination_type)) {
+    return true;
+  }
+  const loom_scalar_type_t source_scalar_type =
+      loom_type_element_type(source_type);
+  const loom_scalar_type_t destination_scalar_type =
+      loom_type_element_type(destination_type);
+  return loom_scalar_type_is_float(source_scalar_type) &&
+         loom_scalar_type_is_float(destination_scalar_type) &&
+         loom_scalar_type_bitwidth(source_scalar_type) !=
+             loom_scalar_type_bitwidth(destination_scalar_type);
+}
+
 static iree_status_t loom_vector_to_scalar_fragment_store_loop_bounds(
     loom_vector_to_scalar_state_t* state,
     loom_vector_to_scalar_index_term_t upper_bound_term,
@@ -819,8 +882,9 @@ static bool loom_vector_to_scalar_fragment_store_source_is_supported(
 
 static bool loom_vector_to_scalar_fragment_store_source_is_supported_root(
     loom_vector_to_scalar_state_t* state) {
-  return loom_vector_to_scalar_fragment_store_source_is_supported(
-      state, loom_vector_to_scalar_store_value(state));
+  return loom_vector_to_scalar_fragment_store_conversion_is_supported(state) &&
+         loom_vector_to_scalar_fragment_store_source_is_supported(
+             state, loom_vector_to_scalar_fragment_store_value(state));
 }
 
 static uint32_t loom_vector_to_scalar_fragment_store_source_rejection_bits(
@@ -881,47 +945,125 @@ static uint32_t loom_vector_to_scalar_fragment_store_source_rejection_bits(
 
 uint32_t loom_vector_to_scalar_fragment_store_reference_rejection_bits(
     loom_vector_to_scalar_state_t* state) {
-  if (!loom_vector_fragment_store_isa(state->op)) {
+  if (!loom_vector_fragment_store_isa(state->op) &&
+      !loom_vector_fragment_store_clip_isa(state->op)) {
     return LOOM_CONTRACT_REJECTION_INVALID_REQUEST;
   }
+  if (!loom_vector_to_scalar_fragment_store_conversion_is_supported(state)) {
+    return LOOM_CONTRACT_REJECTION_CAPABILITY;
+  }
   return loom_vector_to_scalar_fragment_store_source_rejection_bits(
-      state, loom_vector_to_scalar_store_value(state));
+      state, loom_vector_to_scalar_fragment_store_value(state));
 }
 
 static iree_status_t loom_vector_to_scalar_materialize_fragment_store_lane(
     loom_vector_to_scalar_state_t* state,
     loom_vector_to_scalar_index_list_t indices, loom_value_id_t* out_lane) {
   bool materialized = false;
-  loom_value_id_t source = loom_vector_to_scalar_store_value(state);
+  loom_value_id_t source = loom_vector_to_scalar_fragment_store_value(state);
   IREE_RETURN_IF_ERROR(loom_vector_to_scalar_try_materialize_def_lane(
       state, &source, indices, &materialized, out_lane));
   IREE_ASSERT(materialized,
-              "vector.fragment.store reference support must match lane "
+              "fragment store reference support must match lane "
               "materialization");
+  const loom_type_t destination_type =
+      loom_vector_to_scalar_fragment_store_element_type(state);
+  if (!loom_type_equal(state->result_scalar_type, destination_type)) {
+    IREE_RETURN_IF_ERROR(loom_vector_to_scalar_cast_numeric_lane(
+        state, *out_lane, state->result_scalar_type, destination_type,
+        /*unsigned_input=*/false, out_lane));
+  }
+  return iree_ok_status();
+}
+
+static iree_status_t loom_vector_to_scalar_build_fragment_store_condition(
+    loom_vector_to_scalar_state_t* state,
+    const loom_vector_to_scalar_index_term_t* terms, uint8_t term_count,
+    loom_value_id_t* out_condition) {
+  *out_condition = LOOM_VALUE_ID_INVALID;
+  if (!loom_vector_to_scalar_fragment_store_is_clipped(state)) {
+    return iree_ok_status();
+  }
+
+  const loom_type_t view_type = loom_module_value_type(
+      state->rewriter->module, loom_vector_to_scalar_memory_view(state));
+  IREE_ASSERT(term_count == loom_type_rank(view_type));
+  for (uint8_t axis = 0; axis < term_count; ++axis) {
+    loom_value_id_t axis_condition = LOOM_VALUE_ID_INVALID;
+    IREE_RETURN_IF_ERROR(loom_vector_to_scalar_build_index_term_cmp(
+        state, LOOM_INDEX_CMP_PREDICATE_ULT, terms[axis],
+        loom_vector_to_scalar_dim_bound_term(state, view_type, axis),
+        &axis_condition));
+    if (*out_condition == LOOM_VALUE_ID_INVALID) {
+      *out_condition = axis_condition;
+      continue;
+    }
+    loom_op_t* and_op = NULL;
+    IREE_RETURN_IF_ERROR(loom_scalar_andi_build(
+        &state->rewriter->builder, *out_condition, axis_condition,
+        loom_type_scalar(LOOM_SCALAR_TYPE_I1), state->location, &and_op));
+    *out_condition = loom_scalar_andi_result(and_op);
+  }
   return iree_ok_status();
 }
 
 static iree_status_t loom_vector_to_scalar_emit_fragment_store_lane(
     loom_vector_to_scalar_state_t* state,
     loom_vector_to_scalar_index_list_t indices) {
+  loom_vector_to_scalar_index_term_t* terms = NULL;
+  uint8_t term_count = 0;
+  IREE_RETURN_IF_ERROR(loom_vector_to_scalar_build_memory_terms(
+      state, indices, /*add_lane_indices=*/true, LOOM_VALUE_ID_INVALID,
+      /*add_last_axis_offset=*/false, (loom_vector_to_scalar_index_term_t){0},
+      &terms, &term_count));
+  loom_value_id_t condition = LOOM_VALUE_ID_INVALID;
+  IREE_RETURN_IF_ERROR(loom_vector_to_scalar_build_fragment_store_condition(
+      state, terms, term_count, &condition));
+  loom_vector_to_scalar_index_list_t view_index_list = {0};
+  IREE_RETURN_IF_ERROR(loom_vector_to_scalar_terms_to_index_list(
+      state, terms, term_count, &view_index_list));
+  loom_vector_to_scalar_view_indices_t view_indices = {0};
+  IREE_RETURN_IF_ERROR(loom_vector_to_scalar_index_list_to_view_indices(
+      state, view_index_list, &view_indices));
+
+  loom_op_t* if_op = NULL;
+  loom_builder_ip_t saved;
+  if (condition != LOOM_VALUE_ID_INVALID) {
+    IREE_RETURN_IF_ERROR(loom_scf_if_build(
+        &state->rewriter->builder, LOOM_SCF_IF_BUILD_FLAG_HAS_ELSE_REGION,
+        condition, NULL, 0, NULL, 0, state->location, &if_op));
+    saved = loom_builder_enter_region(&state->rewriter->builder, if_op,
+                                      loom_scf_if_then_region(if_op));
+  }
+
   loom_value_id_t lane = LOOM_VALUE_ID_INVALID;
   IREE_RETURN_IF_ERROR(loom_vector_to_scalar_materialize_fragment_store_lane(
       state, indices, &lane));
-  loom_vector_to_scalar_view_indices_t view_indices = {0};
-  IREE_RETURN_IF_ERROR(loom_vector_to_scalar_build_view_indices(
-      state, indices, /*add_lane_indices=*/true, LOOM_VALUE_ID_INVALID,
-      /*add_last_axis_offset=*/false, (loom_vector_to_scalar_index_term_t){0},
-      &view_indices));
   loom_op_t* store_op = NULL;
   loom_vector_memory_cache_policy_t cache_policy =
       loom_vector_to_scalar_memory_cache_policy(state);
-  return loom_view_store_build(
+  IREE_RETURN_IF_ERROR(loom_view_store_build(
       &state->rewriter->builder, cache_policy.build_flags,
       loom_vector_to_scalar_memory_flags(state), lane,
       loom_vector_to_scalar_memory_view(state), view_indices.dynamic_indices,
       view_indices.dynamic_index_count, view_indices.static_indices,
       view_indices.static_index_count, cache_policy.cache_scope,
-      cache_policy.cache_temporal, state->location, &store_op);
+      cache_policy.cache_temporal, state->location, &store_op));
+  if (!if_op) {
+    return iree_ok_status();
+  }
+
+  loom_op_t* then_yield = NULL;
+  IREE_RETURN_IF_ERROR(loom_scf_yield_build(&state->rewriter->builder, NULL, 0,
+                                            state->location, &then_yield));
+  loom_builder_restore(&state->rewriter->builder, saved);
+  saved = loom_builder_enter_region(&state->rewriter->builder, if_op,
+                                    loom_scf_if_else_region(if_op));
+  loom_op_t* else_yield = NULL;
+  IREE_RETURN_IF_ERROR(loom_scf_yield_build(&state->rewriter->builder, NULL, 0,
+                                            state->location, &else_yield));
+  loom_builder_restore(&state->rewriter->builder, saved);
+  return iree_ok_status();
 }
 
 static iree_status_t loom_vector_to_scalar_lower_fragment_store_columns(
@@ -934,7 +1076,7 @@ static iree_status_t loom_vector_to_scalar_lower_fragment_store_columns(
   IREE_RETURN_IF_ERROR(loom_vector_to_scalar_fragment_store_loop_bounds(
       state,
       loom_vector_to_scalar_value_term(
-          state, loom_vector_fragment_store_columns(state->op)),
+          state, loom_vector_to_scalar_fragment_store_columns(state)),
       &lower_bound, &upper_bound, &step));
 
   loom_op_t* loop = NULL;
@@ -952,7 +1094,7 @@ static iree_status_t loom_vector_to_scalar_lower_fragment_store_columns(
           loom_region_entry_arg_id(loom_scf_for_body(loop), 0));
   loom_vector_to_scalar_index_term_t terms[3] = {block, row, column};
   const uint8_t logical_rank =
-      loom_vector_fragment_store_blocks_is_present(state->op) ? 3 : 2;
+      loom_vector_to_scalar_fragment_store_has_blocks(state) ? 3 : 2;
   loom_vector_to_scalar_index_list_t indices = {0};
   IREE_RETURN_IF_ERROR(loom_vector_to_scalar_terms_to_index_list(
       state, &terms[3 - logical_rank], logical_rank, &indices));
@@ -974,7 +1116,7 @@ static iree_status_t loom_vector_to_scalar_lower_fragment_store_rows(
   IREE_RETURN_IF_ERROR(loom_vector_to_scalar_fragment_store_loop_bounds(
       state,
       loom_vector_to_scalar_value_term(
-          state, loom_vector_fragment_store_rows(state->op)),
+          state, loom_vector_to_scalar_fragment_store_rows(state)),
       &lower_bound, &upper_bound, &step));
 
   loom_op_t* loop = NULL;
@@ -1005,7 +1147,7 @@ iree_status_t loom_vector_to_scalar_lower_fragment_store(
     return iree_ok_status();
   }
 
-  if (!loom_vector_fragment_store_blocks_is_present(state->op)) {
+  if (!loom_vector_to_scalar_fragment_store_has_blocks(state)) {
     IREE_RETURN_IF_ERROR(loom_vector_to_scalar_lower_fragment_store_rows(
         state, loom_vector_to_scalar_static_term(0)));
     *out_handled = true;
@@ -1018,7 +1160,7 @@ iree_status_t loom_vector_to_scalar_lower_fragment_store(
   IREE_RETURN_IF_ERROR(loom_vector_to_scalar_fragment_store_loop_bounds(
       state,
       loom_vector_to_scalar_value_term(
-          state, loom_vector_fragment_store_blocks(state->op)),
+          state, loom_vector_to_scalar_fragment_store_blocks(state)),
       &lower_bound, &upper_bound, &step));
 
   loom_op_t* loop = NULL;

@@ -186,7 +186,8 @@ enum {
   LOOM_OP_VECTOR_CONSTANTF = LOOM_OP_KIND(LOOM_DIALECT_VECTOR, 161),
   LOOM_OP_VECTOR_DUPLICATE = LOOM_OP_KIND(LOOM_DIALECT_VECTOR, 162),
   LOOM_OP_VECTOR_SYMMETRIC_QUANTIZE = LOOM_OP_KIND(LOOM_DIALECT_VECTOR, 163),
-  LOOM_OP_VECTOR_COUNT_ = 164,
+  LOOM_OP_VECTOR_FRAGMENT_STORE_CLIP = LOOM_OP_KIND(LOOM_DIALECT_VECTOR, 164),
+  LOOM_OP_VECTOR_COUNT_ = 165,
 };
 
 // IEEE 754 fast-math relaxation flags for float operations. nnan and ninf are independent author promises, not runtime checks or requests to clamp results. Together they guarantee finite floating-point results, but do not imply exact representability in a narrower type or absence of subnormals. Behavior outside an authored promise is not constrained by the operation's ordinary special-value contract. Flags do not refine unrelated uses of an operand.
@@ -785,7 +786,7 @@ iree_status_t loom_vector_fragment_load_verify(
     const loom_module_t* module, const loom_op_t* op,
     iree_diagnostic_emitter_t emitter);
 
-// LOOM_OP_VECTOR_FRAGMENT_STORE: Store a target-shaped matrix fragment payload into a typed view at a full-rank logical origin. The value is interpreted as the physical payload for the given fragment role and logical matrix shape; the store is therefore a matrix-fragment movement boundary, not an ordinary vector.store footprint. When the payload and view element types differ, the operation represents a fragment-shaped numeric conversion at the store boundary and target lowering must either select that conversion explicitly or reject it with target diagnostics.
+// LOOM_OP_VECTOR_FRAGMENT_STORE: Store a logical matrix fragment into a typed view at a full-rank logical origin. Target lowering owns the fragment representation and maps it back to the given role and logical matrix shape; the store is therefore a matrix-fragment movement boundary, not an ordinary vector.store footprint. Every fragment cell must be in bounds. When the carrier and view element types differ, the operation represents a fragment-shaped numeric conversion at the store boundary and target lowering must either select that conversion explicitly or reject it with target diagnostics.
 // vector.fragment.store<result> %acc, %c[%row, %col] shape [%m, %n] : vector<8xf32>, view<[%M]x[%N]xf32, %layout>
 LOOM_DEFINE_ISA(loom_vector_fragment_store_isa, LOOM_OP_VECTOR_FRAGMENT_STORE)
 LOOM_DEFINE_SEGMENTED_OPERAND(loom_vector_fragment_store_value, 0)
@@ -3717,6 +3718,48 @@ iree_status_t loom_vector_symmetric_quantize_build(
     loom_location_id_t location,
     loom_op_t** out_op);
 iree_status_t loom_vector_symmetric_quantize_verify(
+    const loom_module_t* module, const loom_op_t* op,
+    iree_diagnostic_emitter_t emitter);
+
+// LOOM_OP_VECTOR_FRAGMENT_STORE_CLIP: Store the in-view intersection of a logical matrix fragment at a full-rank logical origin. Fragment cells whose logical destination coordinates are outside the destination view have no memory effect, including when the complete fragment lies outside the view. Target lowering owns the fragment representation and the mapping from that representation to logical coordinates. When the carrier and view element types differ, live cells are numerically converted exactly as for vector.fragment.store.
+// vector.fragment.store.clip<result> %acc, %c[%row, %col] shape [%m, %n] : vector<8xf32>, view<[%M]x[%N]xf32, %layout>
+LOOM_DEFINE_ISA(loom_vector_fragment_store_clip_isa, LOOM_OP_VECTOR_FRAGMENT_STORE_CLIP)
+LOOM_DEFINE_SEGMENTED_OPERAND(loom_vector_fragment_store_clip_value, 0)
+LOOM_DEFINE_SEGMENTED_OPERAND(loom_vector_fragment_store_clip_view, 1)
+LOOM_DEFINE_SEGMENTED_OPERANDS(loom_vector_fragment_store_clip_indices, 2)
+LOOM_DEFINE_SEGMENTED_OPTIONAL_OPERAND(loom_vector_fragment_store_clip_blocks, 3)
+LOOM_DEFINE_SEGMENTED_OPERAND(loom_vector_fragment_store_clip_rows, 4)
+LOOM_DEFINE_SEGMENTED_OPERAND(loom_vector_fragment_store_clip_columns, 5)
+LOOM_DEFINE_ATTR_ENUM_TYPED(loom_vector_fragment_store_clip_role, 0, loom_vector_role_t)
+LOOM_DEFINE_INSTANCE_FLAGS(loom_vector_fragment_store_clip_memory_flags)
+LOOM_DEFINE_ATTR_ENUM_TYPED(loom_vector_fragment_store_clip_cache_scope, 1, loom_cache_scope_t)
+LOOM_DEFINE_ATTR_ENUM_TYPED(loom_vector_fragment_store_clip_cache_temporal, 2, loom_cache_temporal_t)
+LOOM_DEFINE_ATTR_I64_ARRAY(loom_vector_fragment_store_clip_static_indices, 3)
+enum loom_vector_fragment_store_clip_build_flag_bits_e {
+  LOOM_VECTOR_FRAGMENT_STORE_CLIP_BUILD_FLAG_HAS_BLOCKS = 1u << 0,
+  LOOM_VECTOR_FRAGMENT_STORE_CLIP_BUILD_FLAG_HAS_CACHE_SCOPE = 1u << 1,
+  LOOM_VECTOR_FRAGMENT_STORE_CLIP_BUILD_FLAG_HAS_CACHE_TEMPORAL = 1u << 2,
+};
+typedef uint32_t loom_vector_fragment_store_clip_build_flags_t;
+iree_status_t loom_vector_fragment_store_clip_build(
+    loom_builder_t* builder,
+    loom_vector_fragment_store_clip_build_flags_t build_flags,
+    loom_vector_role_t role,
+    uint8_t instance_flags,
+    loom_value_id_t value,
+    loom_value_id_t view,
+    const loom_value_id_t* indices,
+    iree_host_size_t indices_count,
+    const int64_t* static_indices,
+    iree_host_size_t static_indices_count,
+    loom_optional loom_value_id_t blocks,
+    loom_value_id_t rows,
+    loom_value_id_t columns,
+    loom_optional uint8_t cache_scope,
+    loom_optional uint8_t cache_temporal,
+    loom_location_id_t location,
+    loom_op_t** out_op);
+iree_status_t loom_vector_fragment_store_clip_verify(
     const loom_module_t* module, const loom_op_t* op,
     iree_diagnostic_emitter_t emitter);
 

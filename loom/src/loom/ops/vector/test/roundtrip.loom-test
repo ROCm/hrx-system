@@ -620,9 +620,8 @@ func.def @volatile_memory(%buffer: buffer, %offset: offset, %index: index, %valu
 
 // ====
 
-// Fragment memory ops materialize physical matrix payloads from logical views.
-// The payload shape is target-contract-shaped, not an ordinary vector footprint
-// over the trailing view axes.
+// Fragment memory ops move logical matrices through target-owned carriers. The
+// logical shape is not an ordinary vector footprint over the carrier lanes.
 func.def @fragment_memory(%buffer: buffer, %offset: offset, %row: index, %col: index, %m: index, %n: index, %k: index, %metadata: vector<1xi32>) {
   %layout = encoding.layout.dense : encoding<layout>
   %a = buffer.view %buffer[%offset] : buffer -> view<[%m]x[%k]xf16, %layout>
@@ -633,6 +632,7 @@ func.def @fragment_memory(%buffer: buffer, %offset: offset, %row: index, %col: i
   %init = vector.fragment.load<init> %c[%row, %col] shape [%m, %n] : view<[%m]x[%n]xf32, %layout> -> vector<8xf32>
   %result = vector.mma %lhs, %rhs, %init : vector<16xf16>, vector<16xf16>, vector<8xf32>
   vector.fragment.store<result, type_disjoint> %result, %c[%row, %col] shape [%m, %n] {cache_scope = system} : vector<8xf32>, view<[%m]x[%n]xf32, %layout>
+  vector.fragment.store.clip<result> %result, %c[%row, %col] shape [%m, %n] : vector<8xf32>, view<[%m]x[%n]xf32, %layout>
   func.return
 }
 

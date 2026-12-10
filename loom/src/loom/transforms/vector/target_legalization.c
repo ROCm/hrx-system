@@ -85,8 +85,8 @@ static bool loom_vector_mma_has_fragment_store_user(const loom_module_t* module,
   const loom_use_t* use = NULL;
   loom_value_for_each_use(result, use) {
     const loom_op_t* user = loom_use_user_op(*use);
-    if (loom_vector_memory_op_footprint_kind(module, user) !=
-        LOOM_VECTOR_MEMORY_FOOTPRINT_FRAGMENT) {
+    if (!loom_vector_memory_footprint_kind_is_fragment(
+            loom_vector_memory_op_footprint_kind(module, user))) {
       continue;
     }
     loom_memory_access_t access = loom_memory_access_cast(module, user);
@@ -2272,6 +2272,10 @@ static const loom_target_legalizer_rule_t kVectorLegalizerRules[] = {
     },
     {
         .root_kind = LOOM_OP_VECTOR_FRAGMENT_STORE,
+        .legalize = loom_vector_legalize_fragment_store,
+    },
+    {
+        .root_kind = LOOM_OP_VECTOR_FRAGMENT_STORE_CLIP,
         .legalize = loom_vector_legalize_fragment_store,
     },
     {

@@ -609,6 +609,19 @@ func.def @fragment_store_in_bounds(%buffer: buffer, %base: offset, %value: vecto
 
 // ====
 
+// The clipped operation owns suppression of every out-of-view logical cell;
+// neither a tail overlap nor a wholly out-of-view origin is an input error.
+func.def @clipped_fragment_store_allows_out_of_view_origin(%buffer: buffer, %base: offset, %value: vector<8xf32>) {
+  %layout = encoding.layout.dense : encoding<layout>
+  %m = index.constant 16 : index
+  %n = index.constant 16 : index
+  %view = buffer.view %buffer[%base] : buffer -> view<16x16xf32, %layout>
+  vector.fragment.store.clip<result> %value, %view[32, 32] shape [%m, %n] : vector<8xf32>, view<16x16xf32, %layout>
+  func.return
+}
+
+// ====
+
 func.def @fragment_store_rejects_row_tail_overlap(%buffer: buffer, %base: offset, %value: vector<8xf32>) {
   %layout = encoding.layout.dense : encoding<layout>
   %m = index.constant 16 : index
