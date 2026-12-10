@@ -772,6 +772,11 @@ static iree_status_t loom_serve_text_registration_check(
   return loom_serve_text_service_check_mirror(self, name, checkpoint);
 }
 
+static bool loom_serve_text_registration_parkable(void* self,
+                                                  const char* name) {
+  return loom_serve_text_service_parkable(self, name);
+}
+
 static iree_status_t loom_serve_text_registration_open_checkpoint(
     void* self, const loom_serve_text_checkpoint_request_t* request,
     loom_serve_text_checkpoint_control_t** out_control) {
@@ -1105,6 +1110,7 @@ void loom_serve_shard_ring_set_member(loom_serve_shard_ring_t* ring,
   if (!attached) {
     ring->failed_shard = IREE_HOST_SIZE_MAX;
     ring->failed_code = IREE_STATUS_OK;
+    loom_serve_text_ring_decisions_clear(&ring->decisions);
   }
   iree_slim_mutex_unlock(&ring->claims_mutex);
 }
@@ -1304,7 +1310,6 @@ static void loom_serve_shard_ring_release_row(void* self, uint64_t sequence,
     return;
   }
   const uint64_t bit = UINT64_C(1) << shard_index;
-  bool released = false;
   iree_slim_mutex_lock(&ring->claims_mutex);
   const uint64_t all = ring->shard_count >= 64
                            ? UINT64_MAX
@@ -1331,14 +1336,10 @@ static void loom_serve_shard_ring_release_row(void* self, uint64_t sequence,
     if (!ring->claims[i].holders) {
       ring->claims[i].sequence = 0;
       ring->claims[i].row = 0;
-      released = true;
     }
     break;
   }
   iree_slim_mutex_unlock(&ring->claims_mutex);
-  if (released) {
-    loom_serve_text_ring_decisions_forget(&ring->decisions, sequence);
-  }
 }
 
 static iree_status_t loom_serve_shard_ring_decide(
@@ -1346,9 +1347,23 @@ static iree_status_t loom_serve_shard_ring_decide(
     const loom_serve_text_shard_decision_t* proposal,
     loom_serve_text_shard_decision_t* out_decision) {
   loom_serve_shard_ring_t* ring = self;
+  loom_serve_text_shard_decision_t agreed = {0};
+  for (uint32_t i = 0; i < proposal->value && i < IREE_ARRAYSIZE(agreed.names);
+       ++i) {
+    bool parkable = true;
+    for (iree_host_size_t j = 0; j < ring->shard_count && parkable; ++j) {
+      const loom_serve_shard_ring_member_t member = ring->members[j];
+      parkable = member.self && member.parkable &&
+                 member.parkable(member.self, proposal->names[i]);
+    }
+    if (parkable) {
+      memcpy(agreed.names[agreed.value++], proposal->names[i],
+             sizeof(agreed.names[0]));
+    }
+  }
   return loom_serve_text_ring_decisions_decide(&ring->decisions,
                                                ring->shard_count, sequence,
-                                               step, shard_index, proposal,
+                                               step, shard_index, &agreed,
                                                out_decision);
 }
 
@@ -1957,7 +1972,8 @@ static iree_status_t loom_serve_text_registration_prepare(
             .self = registration->service,
             .mirror = loom_serve_text_registration_mirror,
             .check = loom_serve_text_registration_check,
-            .open_checkpoint = loom_serve_text_registration_open_checkpoint});
+            .open_checkpoint = loom_serve_text_registration_open_checkpoint,
+            .parkable = loom_serve_text_registration_parkable});
   }
   if (iree_status_is_ok(status)) {
     *out_service = loom_serve_text_service_interface(registration->service);

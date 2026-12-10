@@ -16,7 +16,8 @@
 namespace {
 
 const iree_string_view_t kDeviceNames[] = {IREE_SV("device")};
-const loom_runtime_pool_binding_t kPools[] = {{IREE_SV("pool"), 1}};
+const loom_runtime_pool_binding_t kPools[] = {{IREE_SV("pool"), 1},
+                                              {IREE_SV("state"), 1, true}};
 
 constexpr char kCard[] = R"json({
   "schema_version": 1,
@@ -305,7 +306,7 @@ TEST_F(ModelResolutionTest, RemovalJoinsResolutionBeforeReleasingDeclaration) {
   const loom_serve_registration_factory_t factory = {
       .kinds = 1u << LOOM_SERVICE_KIND_TEXT,
       .device_names = {1, kDeviceNames},
-      .pool_count = 1,
+      .pool_count = IREE_ARRAYSIZE(kPools),
       .pools = kPools,
       .resolution_sink = Sink(),
       .create =

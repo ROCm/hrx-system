@@ -397,13 +397,19 @@ static void loom_runtime_snapshot_store_enqueue(
     loom_runtime_snapshot_job_t job) {
   iree_atomic_ref_count_inc(&snapshot->ref_count);
   snapshot->job = job;
-  snapshot->job_next = NULL;
-  if (store->jobs_tail) {
-    store->jobs_tail->job_next = snapshot;
-  } else {
-    store->jobs_head = snapshot;
+  loom_runtime_snapshot_t** link =
+      store->jobs_tail ? &store->jobs_tail->job_next : &store->jobs_head;
+  if (job == LOOM_RUNTIME_SNAPSHOT_JOB_READ) {
+    link = &store->jobs_head;
+    while (*link && (*link)->job == LOOM_RUNTIME_SNAPSHOT_JOB_READ) {
+      link = &(*link)->job_next;
+    }
   }
-  store->jobs_tail = snapshot;
+  snapshot->job_next = *link;
+  *link = snapshot;
+  if (!snapshot->job_next) {
+    store->jobs_tail = snapshot;
+  }
   iree_notification_post(&store->notification, IREE_ALL_WAITERS);
 }
 

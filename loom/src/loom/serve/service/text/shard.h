@@ -118,6 +118,8 @@ typedef struct loom_serve_text_shard_vtable_t {
   // establishes |proposal|, and every shard receives the same answer. Victims
   // depend on each card's clock and pool timing, so shards that chose alone
   // would hold different histories resident and stop agreeing on pressure.
+  // The ring keeps only the names every shard can apply now; an empty answer
+  // parks nothing and records nothing.
   iree_status_t (*decide)(void* self, loom_serve_text_shard_sequence_t sequence,
                           uint32_t step, iree_host_size_t shard_index,
                           const loom_serve_text_shard_decision_t* proposal,
@@ -125,7 +127,8 @@ typedef struct loom_serve_text_shard_vtable_t {
   // Hands shard |shard_index| the oldest park decision a peer took that it has
   // not read, and marks it read. A shard that admitted a request without
   // pressure never reaches that request's park steps; applying its peers'
-  // parks keeps every card's idle histories, and so its pressure, in step.
+  // parks keeps every card's idle histories, and so its pressure, in step. A
+  // NULL out_decision only reports whether one is unread.
   bool (*catch_up)(void* self, iree_host_size_t shard_index,
                    loom_serve_text_shard_decision_t* out_decision);
   // Records that shard |shard_index| failed with |code|. Its peers can no

@@ -252,6 +252,8 @@ loom_cc_library(
     visibility = ["//loom/src/loom/serve:implementation"],
     deps = [
         ":model",
+        ":parked",
+        ":ring_decision",
         ":source_service_fixture",
         "//loom/src/loom/runtime/device",
         "//loom/src/loom/runtime/execution",

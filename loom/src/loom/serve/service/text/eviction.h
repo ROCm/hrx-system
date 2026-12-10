@@ -83,9 +83,11 @@ loom_serve_text_eviction_demand_t loom_serve_text_eviction_demand(
     iree_host_size_t row_owned, iree_host_size_t row_reclaimable);
 
 // Chooses entries[0, count) to park so the demand fits, oldest idle first. The
-// returned room is AVAILABLE when nothing is needed, INSUFFICIENT or
-// EXCEEDS_CAPACITY when parking cannot help, and EVICT otherwise; only EVICT
-// sets victim_count, whose leading victims entries are to park, and no input
+// returned room is AVAILABLE when nothing is needed, EXCEEDS_CAPACITY when
+// parking cannot help, INSUFFICIENT when parking every unpinned entry still
+// falls short, and EVICT otherwise. EVICT sets victim_count to the leading
+// victims that cover the deficit and INSUFFICIENT to every unpinned entry,
+// since room parked now combines with room retained or freed later. No input
 // changes in any case.
 loom_runtime_spill_room_t loom_serve_text_eviction_select(
     loom_serve_text_eviction_t* eviction, iree_host_size_t count,
@@ -155,6 +157,36 @@ void loom_serve_text_eviction_propose_oldest(
 iree_status_t loom_serve_text_eviction_park(
     loom_serve_text_eviction_t* eviction,
     loom_serve_text_session_cache_t* cache,
+    const loom_serve_text_session_cache_entry_t* protected_entry,
+    const loom_serve_text_shard_decision_t* decision,
+    loom_runtime_execution_frontier_t* out_frontier, bool* out_parked);
+
+// Where a named history stands on this shard against a ring's decision to
+// park it.
+typedef enum loom_serve_text_eviction_standing_e {
+  // Missing, or held by something parking would take it from: the selected
+  // request, a borrower, an in-flight transfer or a second owner of its state.
+  LOOM_SERVE_TEXT_EVICTION_UNPARKABLE = 0,
+  // Resident, idle and owned by its cache record alone, so parking it always
+  // ends in parked.
+  LOOM_SERVE_TEXT_EVICTION_PARKABLE,
+  // Its K/V is already out of device memory here.
+  LOOM_SERVE_TEXT_EVICTION_PARKED,
+} loom_serve_text_eviction_standing_t;
+
+loom_serve_text_eviction_standing_t loom_serve_text_eviction_classify(
+    loom_serve_text_session_cache_t* cache,
+    loom_serve_text_parked_list_t* parked,
+    const loom_serve_text_session_cache_entry_t* protected_entry,
+    const char* name);
+
+// Applies a ring's decision: submits the suspension of every named history
+// that is parkable here, as park does. A name that is unparkable here fails
+// with INTERNAL and submits nothing, since its peers park it regardless.
+iree_status_t loom_serve_text_eviction_apply(
+    loom_serve_text_eviction_t* eviction,
+    loom_serve_text_session_cache_t* cache,
+    loom_serve_text_parked_list_t* parked,
     const loom_serve_text_session_cache_entry_t* protected_entry,
     const loom_serve_text_shard_decision_t* decision,
     loom_runtime_execution_frontier_t* out_frontier, bool* out_parked);

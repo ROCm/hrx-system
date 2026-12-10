@@ -246,6 +246,46 @@ typedef enum loom_serve_text_admission_result_e {
   TEXT_ADMISSION_READY,
 } loom_serve_text_admission_result_t;
 
+// Parks the named histories: off a ring the names are this shard's own choice,
+// and on one they are the ring's, which a shard that cannot follow fails on
+// rather than leave its cards holding different histories.
+static iree_status_t loom_serve_text_park_names(
+    loom_serve_text_service_t* service,
+    const loom_serve_text_session_cache_entry_t* protected_entry,
+    const loom_serve_text_shard_decision_t* decision, bool* out_parked) {
+  if (!loom_serve_text_shard_is_ringed(&service->shard)) {
+    return loom_serve_text_eviction_park(
+        &service->eviction, &service->cache, protected_entry, decision,
+        &service->completion.frontier, out_parked);
+  }
+  iree_status_t status = loom_serve_text_eviction_apply(
+      &service->eviction, &service->cache, &service->parked, protected_entry,
+      decision, &service->completion.frontier, out_parked);
+  if (!iree_status_is_ok(status)) {
+    service->stopping = true;
+    loom_serve_text_telemetry_fail(&service->telemetry, status);
+  }
+  return status;
+}
+
+bool loom_serve_text_service_parkable(loom_serve_text_service_t* service,
+                                      const char* name) {
+  return service->eviction.capacity &&
+         loom_serve_text_eviction_classify(&service->cache, &service->parked,
+                                           service->pending.prepared.cached,
+                                           name) !=
+             LOOM_SERVE_TEXT_EVICTION_UNPARKABLE;
+}
+
+// Whether peers of the ring took park decisions this shard has not applied.
+static bool loom_serve_text_ring_parks_unread(
+    const loom_serve_text_service_t* service) {
+  return loom_serve_text_shard_is_ringed(&service->shard) &&
+         service->eviction.capacity &&
+         service->shard.vtable->catch_up(service->shard.self,
+                                         service->shard.index, NULL);
+}
+
 // Parks what the ring decides for this proposal, or the proposal itself off a
 // ring. Success without parking changes nothing.
 static iree_status_t loom_serve_text_park_decided(
@@ -265,9 +305,8 @@ static iree_status_t loom_serve_text_park_decided(
     loom_serve_text_preemption_apply_decision(service, pending->ring_sequence,
                                               &decision);
   }
-  IREE_RETURN_IF_ERROR(loom_serve_text_eviction_park(
-      &service->eviction, &service->cache, protected_entry, &decision,
-      &service->completion.frontier, out_parked));
+  IREE_RETURN_IF_ERROR(loom_serve_text_park_names(service, protected_entry,
+                                                  &decision, out_parked));
   if (!*out_parked) {
     return iree_ok_status();
   }
@@ -553,7 +592,8 @@ static iree_status_t loom_serve_text_prepare_admission(void* user_data) {
 static bool loom_serve_text_begin_preparation_at(
     loom_serve_text_service_t* service, iree_host_size_t index) {
   if (!service->pending.count || service->pending.prepared.session ||
-      service->completion.work == TEXT_WORK_PARK) {
+      service->completion.work == TEXT_WORK_PARK ||
+      loom_serve_text_ring_parks_unread(service)) {
     return false;
   }
   loom_serve_text_pending_request_t* pending = service->pending.values[index];
@@ -683,7 +723,9 @@ static iree_status_t loom_serve_text_retain_selected(
   }
   loom_serve_text_session_t* session = service->pending.prepared.session;
   if (!service->cache.capacity || !session->lifetime.name[0] ||
-      !loom_serve_text_session_has_history(session) ||
+      !(loom_serve_text_session_has_history(session) ||
+        (service->eviction.capacity &&
+         loom_serve_text_row_position(session->row))) ||
       iree_string_view_equal(service->pending.prepared.request->name,
                              iree_make_cstring_view(session->lifetime.name))) {
     return iree_ok_status();
@@ -721,8 +763,9 @@ static iree_status_t loom_serve_text_retain_selected(
 iree_status_t loom_serve_text_park_for_stop(loom_serve_text_service_t* service,
                                             bool* out_parking) {
   *out_parking = false;
-  if (!service->eviction.capacity || loom_serve_text_has_work(service) ||
-      service->pending.prepared.session ||
+  if (!service->eviction.capacity ||
+      loom_serve_text_shard_is_ringed(&service->shard) ||
+      loom_serve_text_has_work(service) || service->pending.prepared.session ||
       !iree_status_is_ok(service->telemetry.failure)) {
     return iree_ok_status();
   }
@@ -952,6 +995,14 @@ static void loom_serve_text_consider_history(
   *best_length = completion->transcript.size;
 }
 
+static void loom_serve_text_name_anonymous(
+    loom_serve_text_pending_request_t* pending) {
+  snprintf(pending->anonymous, sizeof(pending->anonymous), "~%" PRIx64,
+           pending->ring_sequence ? pending->ring_sequence
+                                  : pending->receipt.serial);
+  pending->name = iree_make_cstring_view(pending->anonymous);
+}
+
 // With parking, an untagged chat takes a name of its own so that its history
 // can leave its row like a named one. A returning chat takes the name of the
 // longest idle history it extends - in a row, the detached cache or parked -
@@ -994,12 +1045,10 @@ static bool loom_serve_text_name_untagged(
     view.size = iree_min(view.size, sizeof(pending->anonymous) - 1);
     memcpy(pending->anonymous, view.data, view.size);
     pending->anonymous[view.size] = 0;
+    pending->name = iree_make_cstring_view(pending->anonymous);
   } else {
-    snprintf(pending->anonymous, sizeof(pending->anonymous), "~%" PRIx64,
-             pending->ring_sequence ? pending->ring_sequence
-                                    : pending->receipt.serial);
+    loom_serve_text_name_anonymous(pending);
   }
-  pending->name = iree_make_cstring_view(pending->anonymous);
   return best != NULL;
 }
 
@@ -1078,6 +1127,11 @@ static iree_status_t loom_serve_text_admit_request(
                                        service->pending.prepared.prefix);
   }
   loom_serve_text_session_t* session = service->pending.prepared.session;
+  // A nameless history could never leave its row, so parking names it.
+  if (service->eviction.capacity && !pending->name.size &&
+      service->scheduling.model_mode != LOOM_SERVE_TEXT_MODE_ENCODE) {
+    loom_serve_text_name_anonymous(pending);
+  }
   const iree_status_t status = loom_serve_text_pending_queue_admit(
       &service->pending, &service->cache, service->name);
   session->request.runs_from = service->ring_submissions;
@@ -1095,25 +1149,24 @@ iree_status_t loom_serve_text_complete_reservation(
   return loom_serve_text_admit_request(service, flags);
 }
 
-// Applies the parks peers of the ring took for requests this shard admitted
-// without pressure, so every card keeps the same idle histories resident.
+// Applies, before this shard admits anything, every park its peers decided
+// that it has not read. Waits while work is in flight or one park is.
 static iree_status_t loom_serve_text_catch_up_parks(
-    loom_serve_text_service_t* service, bool* out_parked) {
-  *out_parked = false;
-  if (!loom_serve_text_shard_is_ringed(&service->shard) ||
-      !service->eviction.capacity || service->pending.prepared.session ||
-      loom_serve_text_has_work(service)) {
+    loom_serve_text_service_t* service, bool* out_waiting) {
+  *out_waiting = loom_serve_text_ring_parks_unread(service);
+  if (!*out_waiting || loom_serve_text_has_work(service)) {
     return iree_ok_status();
   }
   loom_serve_text_shard_decision_t decision;
-  while (!*out_parked &&
+  bool parked = false;
+  while (!parked &&
          service->shard.vtable->catch_up(service->shard.self,
                                          service->shard.index, &decision)) {
-    IREE_RETURN_IF_ERROR(loom_serve_text_eviction_park(
-        &service->eviction, &service->cache, NULL, &decision,
-        &service->completion.frontier, out_parked));
+    IREE_RETURN_IF_ERROR(loom_serve_text_park_names(
+        service, service->pending.prepared.cached, &decision, &parked));
   }
-  if (!*out_parked) {
+  if (!parked) {
+    *out_waiting = false;
     return iree_ok_status();
   }
   loom_serve_text_observe(service, "park");
@@ -1123,9 +1176,9 @@ static iree_status_t loom_serve_text_catch_up_parks(
 iree_status_t loom_serve_text_admit_pending(loom_serve_text_service_t* service,
                                             loom_runtime_service_flags_t flags,
                                             bool allow_preparation) {
-  bool caught_up = false;
-  IREE_RETURN_IF_ERROR(loom_serve_text_catch_up_parks(service, &caught_up));
-  if (caught_up) {
+  bool waiting = false;
+  IREE_RETURN_IF_ERROR(loom_serve_text_catch_up_parks(service, &waiting));
+  if (waiting) {
     return iree_ok_status();
   }
   // Cancellation can leave a completed full-cache exchange without its

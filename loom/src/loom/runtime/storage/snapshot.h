@@ -105,7 +105,9 @@ iree_status_t loom_runtime_snapshot_persist(loom_runtime_snapshot_t* snapshot);
 // disk are removed first, live ones never; their owners find them lost on
 // wake. That is the only place parked K/V is discarded.
 //
-// File writes and prefetch reads run on the store's own thread. The serialized
+// File writes and prefetch reads run on the store's own thread, reads ahead
+// of queued writes: a wake waits on its read, and a snapshot with a queued
+// write still holds its payload, so it is never read. The serialized
 // owner of a tensor-parallel ring must never wait on a disk: a peer card that
 // is already inside a forward pass waits for this one only up to a bound, and
 // past it the ring faults.
