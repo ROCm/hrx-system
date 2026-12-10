@@ -491,6 +491,7 @@ static iree_status_t loom_serve_text_submit_epoch(
     };
   }
   loom_serve_text_continuation_t continuation;
+  const iree_host_size_t cursor = service->cursor;
   service->cursor = loom_serve_text_epoch_prepare(
       &service->scheduling, rows, service->row_count, plan, scheduled,
       &service->epoch, &continuation);
@@ -500,6 +501,17 @@ static iree_status_t loom_serve_text_submit_epoch(
   }
   loom_serve_text_observe(service, "execute");
   const iree_time_t start = iree_time_now();
+  loom_serve_text_capture_t* capture = NULL;
+  const bool encodes =
+      service->scheduling.model_mode == LOOM_SERVE_TEXT_MODE_ENCODE;
+  iree_status_t status = loom_serve_text_epoch_submit(
+      service->model, service->scheduling.schedule_mode, &service->epoch,
+      &continuation, encodes ? &capture : NULL, &service->completion.frontier);
+  if (iree_status_is_deferred(status)) {
+    service->cursor = cursor;
+    service->epoch.count = 0;
+  }
+  IREE_RETURN_AND_END_ZONE_IF_ERROR(z0, status);
   iree_slim_mutex_lock(&service->heartbeat.mutex);
   loom_service_text_statistics_t* state = &service->heartbeat.snapshot;
   service->epoch.start.serial = state->issued_epochs + 1;
@@ -510,15 +522,6 @@ static iree_status_t loom_serve_text_submit_epoch(
   state->epoch_tokens = service->epoch.input_count;
   iree_slim_mutex_unlock(&service->heartbeat.mutex);
   IREE_TRACE_ZONE_APPEND_VALUE_I64(z0, service->epoch.start.serial);
-  loom_serve_text_capture_t* capture = NULL;
-  const bool encodes =
-      service->scheduling.model_mode == LOOM_SERVE_TEXT_MODE_ENCODE;
-  IREE_RETURN_AND_END_ZONE_IF_ERROR(
-      z0, loom_serve_text_epoch_submit(
-              service->model, service->scheduling.schedule_mode,
-              &service->epoch, &continuation, encodes ? &capture : NULL,
-              &service->completion.frontier));
-  iree_status_t status = iree_ok_status();
   if (capture) {
     status = loom_serve_text_capture_download(capture, &service->capture,
                                               &service->completion.frontier);
@@ -1267,6 +1270,10 @@ static iree_status_t loom_serve_text_advance_work(
     if (plan.span_count) {
       *out_progress = true;
       status = loom_serve_text_submit_epoch(service, &plan, spans, excluded);
+      if (iree_status_is_deferred(status)) {
+        iree_status_ignore(status);
+        status = iree_ok_status();
+      }
     } else if (yield_preparation) {
       // With no ready device work, rejection never stalls the remaining FIFO.
       *out_progress |= loom_serve_text_begin_preparation(service);
