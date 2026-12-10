@@ -167,11 +167,13 @@ static iree_status_t loom_serve_router_tokenization_run(
               "Connection: close\r\n\r\n"));
   if (iree_string_view_equal(job->request->path, IREE_SV("/tokenize"))) {
     const iree_status_t status = loom_serve_http_tokenize(
-        job->tokenizer, job->request->body, &job->output, job->host_allocator);
+        job->tokenizer, loom_serve_http_request_body_text(job->request),
+        &job->output, job->host_allocator);
     IREE_RETURN_AND_END_ZONE(z0, status);
   }
   const iree_status_t status = loom_serve_http_detokenize(
-      job->tokenizer, job->request->body, &job->output, job->host_allocator);
+      job->tokenizer, loom_serve_http_request_body_text(job->request),
+      &job->output, job->host_allocator);
   IREE_RETURN_AND_END_ZONE(z0, status);
 }
 
@@ -386,27 +388,44 @@ static iree_status_t loom_serve_router_read_model(
     }
     const loom_serve_http_part_list_t parts =
         loom_serve_http_multipart_parts(request->multipart);
-    iree_string_view_t model = iree_string_view_empty();
+    const loom_serve_http_part_t* model_part = NULL;
     for (iree_host_size_t i = 0; i < parts.count; ++i) {
       const loom_serve_http_part_t* part = &parts.values[i];
       if (!iree_string_view_equal(part->name, IREE_SV("model"))) {
         continue;
       }
-      if (model.data || part->filename.data || !part->contents.size) {
+      if (model_part || part->filename.data ||
+          !iree_byte_sequence_length(part->contents)) {
         return iree_make_status(
             IREE_STATUS_INVALID_ARGUMENT,
             "multipart model must occur once as nonempty text");
       }
-      model = part->contents;
+      model_part = part;
     }
-    if (!model.data) {
+    if (!model_part) {
       return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                               "multipart model field is required");
     }
-    *out_model = model;
+    const uint64_t model_length =
+        iree_byte_sequence_length(model_part->contents);
+    if (model_length > IREE_HOST_SIZE_MAX) {
+      return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
+                              "multipart model exceeds host storage");
+    }
+    iree_string_builder_reset(scratch);
+    char* data = NULL;
+    iree_host_size_t capacity = 0;
+    IREE_RETURN_IF_ERROR(iree_string_builder_reserve_for_append(
+        scratch, (iree_host_size_t)model_length, &data, &capacity));
+    IREE_RETURN_IF_ERROR(iree_byte_sequence_read(
+        model_part->contents, 0,
+        iree_make_byte_span(data, (iree_host_size_t)model_length)));
+    iree_string_builder_commit_append(scratch, (iree_host_size_t)model_length);
+    *out_model = iree_string_builder_view(scratch);
     return iree_ok_status();
   }
-  iree_string_view_t cursor = request->body;
+  const iree_string_view_t body = loom_serve_http_request_body_text(request);
+  iree_string_view_t cursor = body;
   iree_string_view_t object;
   loom_serve_router_selector_t selector = {
       .control = control, .removal = removal, .component = component};
@@ -416,10 +435,10 @@ static iree_status_t loom_serve_router_read_model(
   }
   if (!iree_status_is_ok(status)) {
     const iree_string_view_t cause = iree_status_message(status);
-    iree_status_t error = iree_make_status(
-        iree_status_code(status),
-        "invalid request JSON near byte %" PRIhsz " (%.*s)",
-        request->body.size - cursor.size, (int)cause.size, cause.data);
+    iree_status_t error =
+        iree_make_status(iree_status_code(status),
+                         "invalid request JSON near byte %" PRIhsz " (%.*s)",
+                         body.size - cursor.size, (int)cause.size, cause.data);
     iree_status_free(status);
     return error;
   }
@@ -1107,7 +1126,7 @@ static iree_status_t loom_serve_router_register(
   iree_string_view_t json;
   loom_runtime_package_t* package = NULL;
   iree_status_t status = loom_serve_http_package_parse(
-      request, router->host_allocator, &json, &package);
+      request, router->host_allocator, &router->output, &json, &package);
   if (iree_status_is_ok(status)) {
     status = loom_serve_model_configuration_initialize(
         json, iree_string_view_empty(), package, router->host_allocator,
@@ -1134,13 +1153,15 @@ static iree_status_t loom_serve_router_trim(
     const loom_serve_http_request_t* request, bool programs) {
   iree_host_size_t resource_index = 0;
   uint64_t target_bytes = 0;
+  const iree_string_view_t body = loom_serve_http_request_body_text(request);
   iree_status_t status =
-      programs ? loom_serve_resources_parse_trim_programs(
-                     &router->resources, request->body, router->host_allocator,
-                     &resource_index)
-               : loom_serve_resources_parse_trim(
-                     &router->resources, request->body, router->host_allocator,
-                     &resource_index, &target_bytes);
+      programs
+          ? loom_serve_resources_parse_trim_programs(&router->resources, body,
+                                                     router->host_allocator,
+                                                     &resource_index)
+          : loom_serve_resources_parse_trim(&router->resources, body,
+                                            router->host_allocator,
+                                            &resource_index, &target_bytes);
   if (!iree_status_is_ok(status)) {
     return loom_serve_http_response_error(router->server, connection, status,
                                           &router->output);
@@ -1177,7 +1198,7 @@ static iree_status_t loom_serve_router_inspect(
   iree_string_view_t name;
   if (!loom_serve_http_request_lookup_header(request, IREE_SV("X-Loom-Model"),
                                              &name) ||
-      !name.size || request->body.size) {
+      !name.size || loom_serve_http_request_body_length(request)) {
     return loom_serve_http_response_reject(
         router->server, connection, 400, "Bad Request",
         IREE_SV("inspection requires X-Loom-Model and no body"),

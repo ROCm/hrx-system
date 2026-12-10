@@ -7,6 +7,7 @@
 #ifndef LIBHRX_SRC_BINDING_COMMON_FUNCTION_ATTRIBUTES_H_
 #define LIBHRX_SRC_BINDING_COMMON_FUNCTION_ATTRIBUTES_H_
 
+#include "hrx_runtime.h"
 #include "iree/base/api.h"
 #include "iree/hal/api.h"
 
@@ -48,7 +49,7 @@ typedef struct iree_hal_streaming_function_attributes_t {
 // information.
 iree_status_t iree_hal_streaming_function_attributes_initialize(
     const iree_hal_device_spec_t* device_spec,
-    const iree_hal_executable_function_info_t* function_info,
+    const hrx_executable_export_info_t* function_info,
     iree_hal_streaming_function_attributes_t* out_attributes);
 
 // Returns the current dynamic shared-memory limit.

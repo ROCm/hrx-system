@@ -14,6 +14,7 @@
 #include <tuple>
 #include <vector>
 
+#include "iree/base/internal/json.h"
 #include "iree/base/threading/notification.h"
 #include "iree/base/tooling/flags.h"
 #include "iree/testing/gtest.h"
@@ -31,10 +32,19 @@ IREE_FLAG(int32_t, test_workers, 1, "Shared application worker count.");
 
 namespace {
 
+std::string CopySequence(const iree_byte_sequence_t* sequence) {
+  const iree_host_size_t length =
+      (iree_host_size_t)iree_byte_sequence_length(sequence);
+  std::string value(length, '\0');
+  IREE_CHECK_OK(iree_byte_sequence_read(
+      sequence, 0, iree_make_byte_span(value.data(), length)));
+  return value;
+}
+
 // Zero rate selects encoded WAV; other inputs declare their raw PCM encoding.
 std::string Request(uint32_t sample_rate, size_t frame_count = 0,
                     int16_t sample = 8192, bool floating = false,
-                    bool nonfinite = false) {
+                    bool nonfinite = false, bool text_response = false) {
   const bool encoded = sample_rate == 0;
   if (encoded) {
     sample_rate = 16000;
@@ -78,16 +88,88 @@ std::string Request(uint32_t sample_rate, size_t frame_count = 0,
     pcm = header + pcm;
     content_type = "audio/wav";
   }
-  const std::string body =
+  std::string body =
       "--voice\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\n"
       "recognition\r\n--voice\r\nContent-Disposition: form-data; "
       "name=\"file\"; filename=\"voice.bin\"\r\n"
       "Content-Type: " +
-      content_type + "\r\n\r\n" + pcm + "\r\n--voice--\r\n";
+      content_type + "\r\n\r\n" + pcm + "\r\n";
+  if (text_response) {
+    body +=
+        "--voice\r\nContent-Disposition: form-data; "
+        "name=\"response_format\"\r\n\r\ntext\r\n";
+  }
+  body += "--voice--\r\n";
   return "POST /v1/audio/transcriptions HTTP/1.1\r\nHost: local\r\n"
          "Content-Type: multipart/form-data; boundary=voice\r\n"
          "Content-Length: " +
          std::to_string(body.size()) + "\r\n\r\n" + body;
+}
+
+std::string ResponseBody(const std::string& response) {
+  const size_t separator = response.find("\r\n\r\n");
+  EXPECT_NE(separator, std::string::npos) << response;
+  return separator == std::string::npos ? std::string()
+                                        : response.substr(separator + 4);
+}
+
+std::string MetricsHeader(const std::string& response) {
+  static const std::string prefix = "\r\nLoom-Request-Metrics: ";
+  const size_t begin = response.find(prefix);
+  EXPECT_NE(begin, std::string::npos) << response;
+  if (begin == std::string::npos) {
+    return {};
+  }
+  const size_t value = begin + prefix.size();
+  const size_t end = response.find("\r\n", value);
+  EXPECT_NE(end, std::string::npos) << response;
+  return end == std::string::npos ? std::string()
+                                  : response.substr(value, end - value);
+}
+
+std::string JsonMetrics(const std::string& response) {
+  const std::string body = ResponseBody(response);
+  static const std::string prefix = ",\"timings\":";
+  const size_t begin = body.rfind(prefix);
+  EXPECT_NE(begin, std::string::npos) << body;
+  if (begin == std::string::npos || body.empty()) {
+    return {};
+  }
+  const size_t value = begin + prefix.size();
+  return body.substr(value, body.size() - value - 1);
+}
+
+uint64_t MetricInteger(const std::string& metrics, const char* field) {
+  uint64_t result = 0;
+  [&] {
+    iree_string_view_t value;
+    IREE_ASSERT_OK(iree_json_lookup_object_value(
+        iree_make_string_view(metrics.data(), metrics.size()),
+        iree_make_cstring_view(field), &value));
+    IREE_ASSERT_OK(iree_json_parse_uint64(value, &result));
+  }();
+  return result;
+}
+
+double MetricDecimal(const std::string& metrics, const char* field) {
+  double result = 0;
+  [&] {
+    iree_string_view_t value;
+    IREE_ASSERT_OK(iree_json_lookup_object_value(
+        iree_make_string_view(metrics.data(), metrics.size()),
+        iree_make_cstring_view(field), &value));
+    IREE_ASSERT_OK(iree_json_parse_double(value, &result));
+  }();
+  return result;
+}
+
+void CheckJsonText(const std::string& response, const char* text) {
+  EXPECT_EQ(response.find("HTTP/1.1 200 OK\r\n"), 0u) << response;
+  const std::string body = ResponseBody(response);
+  EXPECT_EQ(body.find("{\"text\":\"" + std::string(text) + "\",\"timings\":"),
+            0u)
+      << body;
+  EXPECT_EQ(JsonMetrics(response), MetricsHeader(response));
 }
 
 class SourceRecognitionHttpTest : public ::testing::Test {
@@ -306,7 +388,7 @@ TEST_P(SourceRecognitionHttpRetirementTest,
   EXPECT_FALSE(interface_.runtime.vtable->is_active(interface_.runtime.self));
   EXPECT_TRUE(interface_.runtime.vtable->is_pending(interface_.runtime.self));
   EXPECT_EQ(interface_.snapshot(interface_.runtime.self).queued_requests, 1u);
-  const std::string body(request->body.data, request->body.size);
+  const std::string body = CopySequence(request->body);
   std::vector<std::unique_ptr<loom_runtime::testing::WorkerGate>> gates;
   for (int32_t i = 0; i < FLAG_test_workers; ++i) {
     gates.push_back(std::make_unique<loom_runtime::testing::WorkerGate>(
@@ -333,7 +415,7 @@ TEST_P(SourceRecognitionHttpRetirementTest,
   EXPECT_EQ(interface_.telemetry.counters->cancelled, 0u);
   EXPECT_EQ(interface_.snapshot(interface_.runtime.self).active_requests, 1u);
   EXPECT_TRUE(interface_.runtime.vtable->is_pending(interface_.runtime.self));
-  EXPECT_EQ(std::string(request->body.data, request->body.size), body);
+  EXPECT_EQ(CopySequence(request->body), body);
   gates.clear();
   ASSERT_NO_FATAL_FAILURE(AdvanceUntil(
       [&] {
@@ -352,7 +434,7 @@ TEST_P(SourceRecognitionHttpRetirementTest,
     std::string response;
     IREE_ASSERT_OK(http_.Read(client.release(), false, &response));
     EXPECT_NE(response.find("HTTP/1.1 200 OK\r\n"), std::string::npos);
-    EXPECT_NE(response.find(R"({"text":"E"})"), std::string::npos);
+    CheckJsonText(response, "E");
   }
 }
 
@@ -369,6 +451,74 @@ INSTANTIATE_TEST_SUITE_P(DisconnectAndShutdown,
                          ::testing::Combine(::testing::Bool(),
                                             ::testing::Bool(),
                                             ::testing::ValuesIn(InputRates())));
+
+TEST_F(SourceRecognitionHttpTest,
+       SuccessfulJsonAndTextResponsesExposeRequestMetrics) {
+  for (bool text_response : {false, true}) {
+    loom_serve::testing::HttpClient client;
+    IREE_ASSERT_OK(http_.Send(
+        Request(16000, 0, 8192, false, false, text_response), client.put()));
+    loom_serve_http_connection_t* connection = nullptr;
+    const loom_serve_http_request_t* request = nullptr;
+    ASSERT_NO_FATAL_FAILURE(Accept(client.get(), &connection, &request));
+    ASSERT_NO_FATAL_FAILURE(AdvanceUntil([&] {
+      return !interface_.runtime.vtable->is_pending(interface_.runtime.self);
+    }));
+    std::string response;
+    IREE_ASSERT_OK(http_.Read(client.release(), false, &response));
+    const std::string metrics = MetricsHeader(response);
+    if (text_response) {
+      EXPECT_EQ(ResponseBody(response), "E");
+    } else {
+      CheckJsonText(response, "E");
+      EXPECT_EQ(JsonMetrics(response), metrics);
+    }
+    EXPECT_EQ(MetricInteger(metrics, "sample_rate"), 16000u);
+    EXPECT_EQ(MetricInteger(metrics, "channels"), 1u);
+    EXPECT_EQ(MetricInteger(metrics, "uploaded_bytes"), 38u);
+    EXPECT_EQ(MetricInteger(metrics, "input_frames"), 19u);
+    EXPECT_DOUBLE_EQ(MetricDecimal(metrics, "input_audio_ms"), 1.1875);
+    EXPECT_GE(MetricInteger(metrics, "event_n"),
+              MetricInteger(metrics, "transcript_event_n"));
+    EXPECT_GT(MetricInteger(metrics, "transcript_event_n"), 0u);
+    EXPECT_EQ(MetricInteger(metrics, "transcript_segment_n"), 1u);
+    EXPECT_EQ(MetricInteger(metrics, "transcript_bytes"), 1u);
+    EXPECT_GT(MetricInteger(metrics, "batch_n"), 0u);
+    EXPECT_GE(MetricInteger(metrics, "batch_size_sum"),
+              MetricInteger(metrics, "batch_n"));
+    EXPECT_GE(MetricInteger(metrics, "batch_size_min"), 1u);
+    EXPECT_GE(MetricInteger(metrics, "batch_size_max"),
+              MetricInteger(metrics, "batch_size_min"));
+    for (const char* field : {
+             "request_queue_ms",
+             "decode_ms",
+             "input_backpressure_ms",
+             "queue_ms",
+             "prepare_ms",
+             "admission_ms",
+             "input_wait_ms",
+             "batch_prepare_ms",
+             "submission_ms",
+             "completion_wait_ms",
+             "collection_ms",
+             "output_wait_ms",
+             "release_ms",
+             "stream_service_ms",
+             "response_encode_ms",
+             "service_ms",
+         }) {
+      EXPECT_GE(MetricDecimal(metrics, field), 0.0) << field;
+    }
+    const double first_transcript_ms =
+        MetricDecimal(metrics, "first_transcript_ms");
+    const double recognition_complete_ms =
+        MetricDecimal(metrics, "recognition_complete_ms");
+    const double service_ms = MetricDecimal(metrics, "service_ms");
+    EXPECT_LE(first_transcript_ms, recognition_complete_ms);
+    EXPECT_LE(recognition_complete_ms, service_ms);
+    EXPECT_GE(MetricDecimal(metrics, "service_realtime_factor"), 0.0);
+  }
+}
 
 TEST_F(SourceRecognitionHttpTest, FloatingPcmUsesTheSameStreamingConversion) {
   uint64_t completed = 0;
@@ -390,7 +540,7 @@ TEST_F(SourceRecognitionHttpTest, FloatingPcmUsesTheSameStreamingConversion) {
                   std::string::npos);
       } else {
         EXPECT_NE(response.find("HTTP/1.1 200 OK\r\n"), std::string::npos);
-        EXPECT_NE(response.find(R"({"text":"E"})"), std::string::npos);
+        CheckJsonText(response, "E");
         ++completed;
       }
       EXPECT_EQ(interface_.telemetry.counters->completed, completed);
@@ -424,7 +574,7 @@ TEST_F(SourceRecognitionHttpTest, RawPcmLimitsRejectOnlyTheAffectedRequest) {
   std::string response;
   IREE_ASSERT_OK(http_.Read(client.release(), false, &response));
   EXPECT_NE(response.find("HTTP/1.1 200 OK\r\n"), std::string::npos);
-  EXPECT_NE(response.find(R"({"text":"E"})"), std::string::npos);
+  CheckJsonText(response, "E");
 }
 
 class SourceRecognitionHttpFailureTest
@@ -456,7 +606,7 @@ TEST_P(SourceRecognitionHttpFailureTest, SourceCompletionPreservesServing) {
   if (concurrent_peer) {
     IREE_ASSERT_OK(http_.Read(peer.release(), false, &response));
     EXPECT_EQ(response.find("HTTP/1.1 200 OK\r\n"), 0u);
-    EXPECT_NE(response.find(R"({"text":"E"})"), std::string::npos);
+    CheckJsonText(response, "E");
   }
   loom_serve::testing::HttpClient replacement;
   IREE_ASSERT_OK(http_.Send(Request(16000), replacement.put()));
@@ -466,7 +616,7 @@ TEST_P(SourceRecognitionHttpFailureTest, SourceCompletionPreservesServing) {
   }));
   IREE_ASSERT_OK(http_.Read(replacement.release(), false, &response));
   EXPECT_EQ(response.find("HTTP/1.1 200 OK\r\n"), 0u);
-  EXPECT_NE(response.find(R"({"text":"E"})"), std::string::npos);
+  CheckJsonText(response, "E");
 }
 
 // The five-frame upload is fully staged before the source rejects it. The

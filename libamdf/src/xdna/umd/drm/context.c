@@ -7,6 +7,7 @@
 #include "libamdf/src/xdna/umd/context.h"
 
 #include <drm/amdxdna_accel.h>
+#include <string.h>
 #include <sys/ioctl.h>
 
 #include "libamdf/src/allocator.h"
@@ -14,6 +15,7 @@
 #include "libamdf/src/platform/linux/host_cache.h"
 #include "libamdf/src/xdna/elf_packet.h"
 #include "libamdf/src/xdna/umd/drm/context.h"
+#include "libamdf/src/xdna/umd/drm/controller_queue.h"
 
 static amdf_status_t amdf_linux_xdna_context_release_admission(
     amdf_xdna_umd_context_t* context) {
@@ -75,7 +77,8 @@ amdf_status_t amdf_linux_xdna_context_prepare_execution(
     amdf_xdna_umd_context_t* context) {
   amdf_status_t status =
       amdf_atomic_uint64_load_acquire(&context->terminal_status);
-  if (!amdf_status_is_ok(status) || context->last_native_sequence != 0) {
+  if (!amdf_status_is_ok(status) || context->last_native_sequence != 0 ||
+      context->controller_capacity != 0) {
     return status;
   }
   amdf_xdna_umd_device_t* device = context->device;
@@ -163,6 +166,13 @@ amdf_status_t amdf_xdna_umd_context_destroy(amdf_xdna_umd_context_t* context) {
   if (!amdf_status_is_ok(admission_status)) {
     return admission_status;
   }
+  if (context->controller_queue.handle != 0) {
+    const amdf_status_t status = amdf_linux_xdna_buffer_deinitialize(
+        context->device->descriptor, &context->controller_queue);
+    if (!amdf_status_is_ok(status)) {
+      return status;
+    }
+  }
   if (context->completion_syncobj != 0) {
     struct drm_syncobj_destroy destroy = {
         .handle = context->completion_syncobj,
@@ -174,6 +184,47 @@ amdf_status_t amdf_xdna_umd_context_destroy(amdf_xdna_umd_context_t* context) {
     context->completion_syncobj = 0;
   }
   amdf_free(context->device->host_allocator, context);
+  return AMDF_STATUS_OK;
+}
+
+static amdf_status_t amdf_linux_xdna_allocate_controller_queue(
+    amdf_xdna_umd_context_t* context) {
+  const amdf_xdna_umd_device_t* device = context->device;
+  const size_t length =
+      (AMDF_LINUX_XDNA_CONTROLLER_QUEUE_BYTES + device->page_size - 1) &
+      ~(device->page_size - 1);
+  amdf_linux_xdna_buffer_t* buffer = &context->controller_queue;
+  amdf_status_t status = amdf_linux_xdna_buffer_create(
+      device->descriptor, AMDXDNA_BO_SHARE, length, buffer);
+  if (amdf_status_is_ok(status)) {
+    status = amdf_linux_xdna_buffer_attach(
+        device->descriptor, device->page_size, device->page_size, NULL, buffer);
+  }
+  if (amdf_status_is_ok(status)) {
+    // A private kernel ring leaves this mapping untouched. Only the driver
+    // can establish that a shared read index exists for this context.
+    memset(buffer->host_pointer, 0,
+           sizeof(amdf_linux_xdna_controller_header_t));
+  }
+  return status;
+}
+
+static amdf_status_t amdf_linux_xdna_admit_controller_queue(
+    amdf_xdna_umd_context_t* context, uint32_t doorbell) {
+  const amdf_linux_xdna_buffer_t* buffer = &context->controller_queue;
+  const amdf_linux_xdna_controller_header_t* header = buffer->host_pointer;
+  if (doorbell != AMDXDNA_INVALID_DOORBELL_OFFSET || header->major != 1) {
+    return amdf_make_api_status(AMDF_STATUS_CODE_UNSUPPORTED);
+  }
+  const uint32_t capacity = header->capacity;
+  if (capacity == 0 || (capacity & (capacity - 1)) != 0 ||
+      capacity > (buffer->byte_length - sizeof(*header)) / 64 ||
+      header->data_address != buffer->device_address + sizeof(*header) ||
+      header->read_index != header->write_index) {
+    return amdf_make_api_status(AMDF_STATUS_CODE_INTERNAL);
+  }
+  context->controller_capacity = capacity;
+  context->last_native_sequence = header->write_index;
   return AMDF_STATUS_OK;
 }
 
@@ -202,20 +253,35 @@ amdf_status_t amdf_xdna_umd_context_create(
   context->device = device;
   context->handle = AMDXDNA_INVALID_CTX_HANDLE;
 
-  struct amdxdna_qos_info qos = {.priority = AMDXDNA_QOS_NORMAL_PRIORITY};
+  const bool controller = (profile->execution_capabilities &
+                           AMDF_XDNA_EXECUTION_CAPABILITY_CONTROLLER) != 0;
+  if (controller) {
+    status = amdf_linux_xdna_allocate_controller_queue(context);
+  }
+  struct amdxdna_qos_info qos = {
+      .priority = AMDXDNA_QOS_NORMAL_PRIORITY,
+      .user_start_col = USER_START_COL_NOT_REQUESTED,
+  };
   // Full-array admission establishes fixed placement independently of the
   // opaque instructions callers subsequently submit.
   struct amdxdna_drm_create_hwctx create = {
       .qos_p = (uintptr_t)&qos,
+      .umq_bo = context->controller_queue.handle,
       .num_tiles = profile->info->array.column_count * profile->rows.core_count,
   };
-  if (ioctl(device->descriptor, DRM_IOCTL_AMDXDNA_CREATE_HWCTX, &create) != 0) {
+  if (amdf_status_is_ok(status) &&
+      ioctl(device->descriptor, DRM_IOCTL_AMDXDNA_CREATE_HWCTX, &create) != 0) {
     status = amdf_linux_error(errno);
-  } else {
+  }
+  if (amdf_status_is_ok(status)) {
     context->handle = create.handle;
     context->completion_syncobj = create.syncobj_handle;
-    if (context->handle == AMDXDNA_INVALID_CTX_HANDLE ||
-        context->completion_syncobj == 0) {
+    if (context->handle == AMDXDNA_INVALID_CTX_HANDLE) {
+      status = amdf_make_api_status(AMDF_STATUS_CODE_INTERNAL);
+    } else if (controller) {
+      status =
+          amdf_linux_xdna_admit_controller_queue(context, create.umq_doorbell);
+    } else if (context->completion_syncobj == 0) {
       status = amdf_make_api_status(AMDF_STATUS_CODE_INTERNAL);
     }
   }
@@ -237,8 +303,8 @@ amdf_status_t amdf_xdna_umd_context_create(
   } else {
     const amdf_status_t release_status = amdf_xdna_umd_context_destroy(context);
     if (!amdf_status_is_ok(release_status)) {
-      // No command or private memory exists before publication. Native handle
-      // cleanup failure does not require retaining this host bookkeeping.
+      // No command was submitted. An unsuccessful destroy may still own the
+      // ring mapping, which must remain intact even on this rollback path.
       amdf_free(device->host_allocator, context);
       status = release_status;
     }

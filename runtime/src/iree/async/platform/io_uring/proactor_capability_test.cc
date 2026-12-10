@@ -286,7 +286,7 @@ TEST_F(IoUringCapabilityDeathTest, UnavailableSetupUsesPortableBackend) {
 
 TEST_F(IoUringCapabilityDeathTest,
        UnavailableBufferClonePreservesOrdinaryRegistration) {
-  for (int error_number : {EINVAL, ENOSYS, EOPNOTSUPP, EPERM, EACCES}) {
+  for (int error_number : {EINVAL, ENOSYS, EOPNOTSUPP, EPERM, EACCES, EBUSY}) {
     Run(
         [] {
           iree_async_proactor_t* proactor = nullptr;

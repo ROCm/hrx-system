@@ -226,7 +226,7 @@ iree_status_t loom_aie2p_catalog_upload_build(
   iree_host_size_t index = 0;
   const loom_xdna_register_field_id_t mux =
       loom_xdna_shim_dma_mux_field(LOOM_XDNA_DMA_DIRECTION_MEMORY_TO_STREAM,
-                                   shim->dma.memory_to_stream_port_base);
+                                   shim->dma.channels[0][0].stream_channel);
   const loom_xdna_register_field_id_t reset =
       loom_aie2p_sram_memory.directions[1].reset;
   const loom_xdna_register_field_id_t lock = loom_aie2p_sram_memory.lock_value;
@@ -299,15 +299,16 @@ iree_status_t loom_aie2p_catalog_upload_build(
         loom_xdna_register_field_encode(lock, 1));
     const loom_aie2p_native_queue_status_t sink =
         loom_aie2p_native_queue_status(
-            family, memory_tile, &loom_aie2p_sram_memory, 0,
+            &loom_aie2p_sram_memory, 0,
             LOOM_XDNA_DMA_DIRECTION_STREAM_TO_MEMORY);
     const loom_aie2p_native_queue_status_t source =
         loom_aie2p_native_queue_status(
-            family, source_tile, NULL, 0,
-            LOOM_XDNA_DMA_DIRECTION_MEMORY_TO_STREAM);
-    *retire++ =
-        loom_aie2p_startup_wait((uint32_t)sink.address, sink.pending_mask, 0);
-    *retire++ = loom_aie2p_startup_wait((uint32_t)source.address,
+            NULL, 0, LOOM_XDNA_DMA_DIRECTION_MEMORY_TO_STREAM);
+    *retire++ = loom_aie2p_startup_wait((uint32_t)loom_xdna_array_tile_address(
+                                            family, memory_tile, sink.offset),
+                                        sink.pending_mask, 0);
+    *retire++ = loom_aie2p_startup_wait((uint32_t)loom_xdna_array_tile_address(
+                                            family, source_tile, source.offset),
                                         source.pending_mask, 0);
     *retire++ = loom_aie2p_startup_write(address, 0);
     ++index;

@@ -3,13 +3,12 @@
 
 #include <array>
 #include <cstdint>
+#include <cstring>
 #include <initializer_list>
-#include <string_view>
 #include <vector>
 
 #include "hrx_test_fixture.hpp"
 #include "iree/hal/driver/amd/xdna/image/testdata/mul_i32.h"
-#include "iree/hal/driver/amd/xdna/image/testdata/mul_i32_npu4.h"
 
 namespace {
 
@@ -68,17 +67,6 @@ struct HeterogeneousResources {
   // True once the normal path has fulfilled the cleanup-owned prerequisite.
   bool gate_released = false;
 };
-
-const iree_file_toc_t* MultiplyImage(std::string_view architecture) {
-  if (architecture == "amd.xdna.strix_halo.17f0_11") {
-    return iree_hal_amd_xdna_test_mul_i32_create();
-  }
-  if (architecture == "amd.xdna.strix.17f0_10" ||
-      architecture == "amd.xdna.krackan.17f0_20") {
-    return iree_hal_amd_xdna_test_mul_i32_npu4_create();
-  }
-  return nullptr;
-}
 
 // A recorder combines visibility for the concrete ranges crossing one boundary.
 // The prepared pair stays reusable across buffers in the same sealed group.
@@ -181,12 +169,27 @@ TEST_CASE("CPU NPU GPU work shares storage and explicit queue dependencies",
   REQUIRE_OK(hrx().device_get_property(devices[2],
                                        HRX_DEVICE_PROPERTY_ARCHITECTURE,
                                        architecture, sizeof(architecture)));
-  const auto* image = MultiplyImage(architecture);
   INFO("NPU architecture: " << architecture);
-  REQUIRE(image != nullptr);
-  REQUIRE_OK(hrx().executable_load_data(devices[2], image[0].data,
-                                        image[0].size, "xdna", architecture,
-                                        &resources.executable));
+  const auto* images = iree_hal_amd_xdna_test_mul_i32_create();
+  hrx_executable_target_info_t target_info = {};
+  REQUIRE_OK(hrx().queue_select_executable_target(
+      queues[2], {.data = "xdna", .size = sizeof("xdna") - 1},
+      HRX_EXECUTABLE_TARGET_KIND_FLAG_EXACT, &target_info));
+  hrx_status_t load_status = hrx_ok_status();
+  for (size_t i = 0; i < iree_hal_amd_xdna_test_mul_i32_size(); ++i) {
+    hrx().status_ignore(load_status);
+    const hrx_executable_load_options_t load_options = {
+        .flags = HRX_EXECUTABLE_LOAD_FLAG_ALLOW_OPTIMIZATION,
+    };
+    load_status = hrx().executable_load_data(
+        queues[2], target_info.target,
+        {.data = images[i].data, .data_length = images[i].size}, &load_options,
+        &resources.executable);
+    if (hrx().status_code(load_status) != HRX_STATUS_FAILED_PRECONDITION) {
+      break;
+    }
+  }
+  REQUIRE_OK(load_status);
   uint32_t export_ordinal = 0;
   REQUIRE_OK(hrx().executable_lookup_export_by_name(
       resources.executable, "mul_i32", &export_ordinal));

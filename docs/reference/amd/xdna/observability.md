@@ -539,13 +539,46 @@ application submission must account for that scheduling and completion
 interaction. [Command submission and waits][linux-debug-assignment],
 [collection submission][linux-debug-sync]
 
-The AIE4 native interface uses the same configuration names with a different
-payload: a metadata BO describes the result BO, buffer type, per-controller
-slices, and a correlation tag. It is not the AIE2 BO-handle argument layout.
-The driver requires SHARE BOs for both metadata and payload and programs the
-selected controller slices. The slice description associates each output range
-with its controller. [Native configuration
-structures][linux-uapi], [AIE4 configuration][linux-aie4-debug]
+#### AIE4 controller result buffers
+
+AIE4 uses `DRM_AMDXDNA_HWCTX_ASSIGN_FW_BUF` and `REMOVE_FW_BUF`. On
+attachment, `param_val` points to an ordinary userspace
+`amdxdna_fw_buffer_metadata` descriptor and `param_val_size` covers its
+variable-length array. The ioctl copies that descriptor before returning.
+Only the result storage needs a buffer object. Its `bo_handle` names a mapped
+`AMDXDNA_BO_SHARE` and `buf_type` selects debug, trace, debug queue, or log
+output. The descriptor's `command_id` is a caller-supplied correlation tag.
+[Configuration ABI][linux-aie4-fw-buf] [Ioctl argument copy][linux-aie4-cfg-copy]
+
+Each entry selects a controller index and a slice length in bytes. Slices
+occupy consecutive regions in descriptor order. For example, an entry for
+controller 2 with 4 KiB followed by an entry for controller 0 with 8 KiB puts
+controller 0's output at byte 4096. Indices must be unique, at least one slice
+must be nonempty, and the combined length must fit the BO. The driver admits
+one destination per buffer type per hardware context. [Slice assignment][linux-aie4-debug]
+
+A controller program can use `SAVE_REGISTER address, id` to sample an array
+register into its debug slice. Each record contains the 32-bit ID followed
+by the 32-bit value. Successive commands append to the same slice. A finite
+readback reserves space for its known record count, completes the commands,
+synchronizes the destination for host access, and checks each ID before
+consuming the value.
+[Controller program example][linux-aie4-save-register]
+
+Firmware can latch the debug destination on the first command, even when
+that command produces no results. A later successful remove and assign can
+leave the controller writing at the old address and append position. For
+finite captures, configure the slices before the first command and keep
+them fixed through the last writer. Use a new context to replace the
+destination or restart at byte zero.
+
+Detach names the same type and BO. In the cited driver revision, the context
+retains the BO until successful detach or context teardown and reapplies the
+slice configuration when it recreates the firmware context after suspend or
+reset. An earlier published ABI required userspace to recreate the context and
+reattach. Consumers that depend on continuity across recovery must distinguish
+those driver contracts. [Attachment lifetime][linux-aie4-debug]
+[Restore on recreation][linux-aie4-fw-restore] [Earlier UAPI][linux-aie4-fw-early]
 
 ### Windows client behavior
 
@@ -1235,7 +1268,12 @@ positions alone cannot identify every externally restarted recording.
 [linux-debug-messages]: https://github.com/amd/xdna-driver/blob/8dfda66f67a84aecf26cf68336efc9e4cc1756c3/drivers/accel/amdxdna/aie2_msg_priv.h#L435-L465
 [linux-debug-gem]: https://github.com/amd/xdna-driver/blob/8dfda66f67a84aecf26cf68336efc9e4cc1756c3/drivers/accel/amdxdna/amdxdna_gem.c#L1450-L1509
 [linux-debug-context]: https://github.com/amd/xdna-driver/blob/8dfda66f67a84aecf26cf68336efc9e4cc1756c3/drivers/accel/amdxdna/amdxdna_ctx.c#L472-L512
-[linux-aie4-debug]: https://github.com/amd/xdna-driver/blob/8dfda66f67a84aecf26cf68336efc9e4cc1756c3/drivers/accel/amdxdna/aie4_ctx.c#L1540-L1687
+[linux-aie4-fw-buf]: https://github.com/amd/xdna-driver/blob/e6ae67ce22fabf8d9977036755ac3e20f15af307/include/uapi/drm/amdxdna_accel.h#L149-L217
+[linux-aie4-cfg-copy]: https://github.com/amd/xdna-driver/blob/e6ae67ce22fabf8d9977036755ac3e20f15af307/drivers/accel/amdxdna/amdxdna_ctx.c#L424-L457
+[linux-aie4-debug]: https://github.com/amd/xdna-driver/blob/e6ae67ce22fabf8d9977036755ac3e20f15af307/drivers/accel/amdxdna/aie4_ctx.c#L2012-L2205
+[linux-aie4-fw-restore]: https://github.com/amd/xdna-driver/blob/e6ae67ce22fabf8d9977036755ac3e20f15af307/drivers/accel/amdxdna/aie4_ctx.c#L369-L391
+[linux-aie4-fw-early]: https://github.com/amd/xdna-driver/blob/ca385d85d88441715551fc55d229b3afdba973dc/include/uapi/drm/amdxdna_accel.h#L186-L207
+[linux-aie4-save-register]: https://github.com/Xilinx/aiebu/blob/e82e28cbb237dcfd6c3029d85dc604515367ee24/test/aie4-ctrlcode/gemm/test.asm#L10-L40
 [windows-clock-query]: https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmthk/nf-d3dkmthk-d3dkmtqueryclockcalibration
 [windows-clock-arguments]: https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmdt/ns-d3dkmdt-_d3dkmt_queryclockcalibration
 [windows-clock-flags]: https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/d3dkmdt/ns-d3dkmdt-_dxgk_gpuclockdata_flags

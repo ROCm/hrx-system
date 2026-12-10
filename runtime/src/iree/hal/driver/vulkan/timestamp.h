@@ -21,6 +21,8 @@ typedef struct iree_hal_vulkan_timestamp_pipeline_t {
   VkPipelineLayout layout;
   // Compute pipeline scattering complete eight-byte ticks.
   VkPipeline handle;
+  // Producer stages needed in addition to TRANSFER before reading query copies.
+  VkPipelineStageFlags2 additional_copy_stages;
 } iree_hal_vulkan_timestamp_pipeline_t;
 
 // One captured query awaiting delivery. Populated during native recording;
@@ -77,6 +79,10 @@ typedef struct iree_hal_vulkan_timestamp_recording_t {
   uint32_t count;
 } iree_hal_vulkan_timestamp_recording_t;
 
+// Selects the query copy dependency without creating native resources.
+void iree_hal_vulkan_timestamp_pipeline_initialize(
+    VkDriverId driver_id, iree_hal_vulkan_timestamp_pipeline_t* out_pipeline);
+
 // Ensures capacity while the native command-buffer slot is exclusively leased
 // for recording. Existing resources are reused when large enough. Native
 // allocation and shader compilation occur only on first use or capacity growth.
@@ -93,7 +99,8 @@ void iree_hal_vulkan_timestamp_state_deinitialize(
     const iree_hal_vulkan_device_syms_t* syms, VkDevice logical_device,
     iree_allocator_t host_allocator, iree_hal_vulkan_timestamp_state_t* state);
 
-// Releases the queue-owned pipeline after all native recordings retire.
+// Releases retired native handles. The queue's copy stages survive cleanup
+// after a failed lazy pipeline creation.
 void iree_hal_vulkan_timestamp_pipeline_deinitialize(
     const iree_hal_vulkan_device_syms_t* syms, VkDevice logical_device,
     iree_hal_vulkan_timestamp_pipeline_t* pipeline);

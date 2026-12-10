@@ -9,6 +9,7 @@
 #include <string.h>
 
 #include "iree/schemas/xdna_executable.h"
+#include "loom/target/arch/amd/xdna/array/directory.h"
 #include "loom/target/emit/native/elf_sections.h"
 
 enum {
@@ -191,22 +192,8 @@ struct loom_aie2p_xdna_product_admission_t {
   uint16_t partition_column_count;
   // Memory-tile row count encoded in native transaction headers.
   uint8_t memory_row_count;
-  // Metadata allocation-record table offset.
-  uint32_t allocation_offset;
-  // Metadata allocation-use table offset.
-  uint32_t use_offset;
-  // Metadata entry-record table offset.
-  uint32_t entry_offset;
-  // Metadata binding-record table offset.
-  uint32_t binding_offset;
-  // Metadata relocation-record table offset.
-  uint32_t relocation_offset;
-  // Metadata invocation-record table offset.
-  uint32_t invocation_offset;
-  // Metadata entry-name string table offset.
-  uint32_t string_offset;
-  // Complete metadata byte length.
-  uint32_t metadata_byte_length;
+  // Offsets into the native image directory.
+  loom_xdna_directory_t directory;
 };
 
 struct loom_aie2p_xdna_product_image_t {
@@ -485,20 +472,18 @@ static void loom_aie2p_xdna_emit_entry(
         uint32_t local_address = 0;
         switch (placement->memory_space) {
           case LOOM_XDNA_MEMORY_SPACE_PROGRAM:
-            local_address =
-                tile_facts->memory.program_load_base + placement->owner_offset;
+            local_address = tile_facts->memory.program_configuration_offset +
+                            placement->owner_offset;
             break;
           case LOOM_XDNA_MEMORY_SPACE_DATA:
-            local_address =
-                tile_facts->memory.local_base + placement->owner_offset;
+            local_address = tile_facts->memory.data_configuration_offset +
+                            placement->owner_offset;
             break;
           default:
             IREE_ASSERT_UNREACHABLE("linked section memory space");
         }
-        const uint32_t address =
-            ((uint32_t)tile->coordinate.column << family->column_shift) |
-            ((uint32_t)tile->coordinate.row << family->row_shift) |
-            local_address;
+        const uint32_t address = (uint32_t)loom_xdna_array_tile_address(
+            family, tile->coordinate, local_address);
         loom_aie2p_xdna_native_block_header(
             family, address, LOOM_AIE2P_NATIVE_HEADER_SIZE + payload_size,
             source + source_offset);
@@ -603,33 +588,18 @@ static void loom_aie2p_xdna_emit_entry(
 
 static uint64_t loom_aie2p_xdna_size_metadata(
     loom_aie2p_xdna_product_admission_t* admission, uint32_t allocation_count) {
-  const uint64_t entry_count = admission->product->entry_count;
-  const uint64_t use_offset =
-      admission->allocation_offset +
-      allocation_count * IREE_XDNA_ELF_ALLOCATION_RECORD_SIZE;
-  const uint64_t entry_offset =
-      use_offset + allocation_count * sizeof(uint32_t);
-  const uint64_t binding_offset =
-      entry_offset + entry_count * IREE_XDNA_ELF_ENTRY_RECORD_SIZE;
-  const uint64_t relocation_offset =
-      binding_offset +
-      admission->binding_count * IREE_XDNA_ELF_BINDING_RECORD_SIZE;
-  const uint64_t invocation_offset =
-      relocation_offset +
-      admission->relocation_count * IREE_XDNA_ELF_RELOCATION_RECORD_SIZE;
-  const uint64_t string_offset =
-      invocation_offset +
-      2u * entry_count * IREE_XDNA_ELF_INVOCATION_RECORD_SIZE;
-  const uint64_t metadata_byte_length =
-      string_offset + admission->entry_name_byte_length;
-  admission->use_offset = (uint32_t)use_offset;
-  admission->entry_offset = (uint32_t)entry_offset;
-  admission->binding_offset = (uint32_t)binding_offset;
-  admission->relocation_offset = (uint32_t)relocation_offset;
-  admission->invocation_offset = (uint32_t)invocation_offset;
-  admission->string_offset = (uint32_t)string_offset;
-  admission->metadata_byte_length = (uint32_t)metadata_byte_length;
-  return metadata_byte_length;
+  const uint32_t entry_count = (uint32_t)admission->product->entry_count;
+  const iree_xdna_elf_header_record_t header = {
+      .allocation_count = allocation_count,
+      .allocation_use_count = allocation_count,
+      .entry_count = entry_count,
+      .binding_count = admission->binding_count,
+      .relocation_count = admission->relocation_count,
+      .invocation_count = 2 * entry_count,
+      .string_byte_length = admission->entry_name_byte_length,
+  };
+  admission->directory = loom_xdna_directory(&header);
+  return admission->directory.metadata_byte_length;
 }
 
 iree_status_t loom_aie2p_xdna_product_admit(
@@ -662,7 +632,6 @@ iree_status_t loom_aie2p_xdna_product_admit(
   *admission = (loom_aie2p_xdna_product_admission_t){
       .product = product,
       .arena = arena,
-      .allocation_offset = IREE_XDNA_ELF_HEADER_RECORD_SIZE,
   };
   IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
       arena, product->entry_count, sizeof(*admission->entry_layouts),
@@ -934,7 +903,7 @@ static iree_status_t loom_aie2p_xdna_build_image(
   const uint32_t entry_count = (uint32_t)product->entry_count;
   iree_byte_span_t metadata;
   IREE_RETURN_IF_ERROR(loom_aie2p_xdna_allocate_bytes(
-      arena, admission->metadata_byte_length, &metadata));
+      arena, admission->directory.metadata_byte_length, &metadata));
   const iree_xdna_elf_header_record_t header = {
       .magic = IREE_XDNA_ELF_METADATA_MAGIC,
       .version = IREE_XDNA_ELF_METADATA_VERSION,
@@ -983,7 +952,7 @@ static iree_status_t loom_aie2p_xdna_build_image(
         admission->partition_column_count, admission->memory_row_count,
         entry_tile_layouts, layout, sections, &section_count, segments,
         &emitted_segment_count,
-        metadata.data + admission->relocation_offset +
+        metadata.data + admission->directory.relocation_offset +
             layout->first_relocation * IREE_XDNA_ELF_RELOCATION_RECORD_SIZE);
     const iree_xdna_elf_allocation_record_t allocation = {
         .domain = IREE_XDNA_ELF_ALLOCATION_DOMAIN_COMMAND,
@@ -995,9 +964,9 @@ static iree_status_t loom_aie2p_xdna_build_image(
     };
     iree_xdna_elf_encode_allocation(
         &allocation,
-        metadata.data + admission->allocation_offset +
+        metadata.data + admission->directory.allocation_offset +
             allocation_index * IREE_XDNA_ELF_ALLOCATION_RECORD_SIZE);
-    uint8_t* uses = metadata.data + admission->use_offset +
+    uint8_t* uses = metadata.data + admission->directory.use_offset +
                     allocation_index * sizeof(uint32_t);
     iree_unaligned_store_le_u32(uses, allocation_index);
     const loom_aie2p_program_upload_t* upload = layout->upload;
@@ -1018,7 +987,7 @@ static iree_status_t loom_aie2p_xdna_build_image(
       segments[emitted_segment_count++] =
           loom_aie2p_xdna_load(data_index, 0, size, section);
       iree_xdna_elf_encode_allocation(
-          &data, metadata.data + admission->allocation_offset +
+          &data, metadata.data + admission->directory.allocation_offset +
                      data_index * IREE_XDNA_ELF_ALLOCATION_RECORD_SIZE);
       iree_unaligned_store_le_u32(uses + sizeof(uint32_t), data_index);
     }
@@ -1040,16 +1009,16 @@ static iree_status_t loom_aie2p_xdna_build_image(
         .invocation_count = 2,
     };
     allocation_index += entry_record.allocation_use_count;
-    iree_xdna_elf_encode_entry(&entry_record,
-                               metadata.data + admission->entry_offset +
-                                   i * IREE_XDNA_ELF_ENTRY_RECORD_SIZE);
-    memcpy(metadata.data + admission->string_offset + name_offset,
+    iree_xdna_elf_encode_entry(
+        &entry_record, metadata.data + admission->directory.entry_offset +
+                           i * IREE_XDNA_ELF_ENTRY_RECORD_SIZE);
+    memcpy(metadata.data + admission->directory.string_offset + name_offset,
            entry->name.data, entry->name.size);
     name_offset += (uint32_t)entry->name.size;
     for (uint32_t j = 0; j < entry_record.binding_count; ++j) {
       iree_xdna_elf_encode_binding(
           &entry->bindings[j],
-          metadata.data + admission->binding_offset +
+          metadata.data + admission->directory.binding_offset +
               (layout->first_binding + j) * IREE_XDNA_ELF_BINDING_RECORD_SIZE);
     }
     for (uint32_t invocation = 0; invocation < 2; ++invocation) {
@@ -1077,7 +1046,8 @@ static iree_status_t loom_aie2p_xdna_build_image(
             entry_record.first_dynamic_relocation +
             invocation * (uint32_t)entry->array_program->relocation_count + j;
         iree_xdna_elf_encode_relocation(
-            &relocation, metadata.data + admission->relocation_offset +
+            &relocation, metadata.data +
+                             admission->directory.relocation_offset +
                              ordinal * IREE_XDNA_ELF_RELOCATION_RECORD_SIZE);
       }
       iree_xdna_elf_invocation_record_t range = {
@@ -1100,7 +1070,7 @@ static iree_status_t loom_aie2p_xdna_build_image(
       }
       iree_xdna_elf_encode_invocation(
           &range,
-          metadata.data + admission->invocation_offset +
+          metadata.data + admission->directory.invocation_offset +
               (2 * i + invocation) * IREE_XDNA_ELF_INVOCATION_RECORD_SIZE);
     }
   }

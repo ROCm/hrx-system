@@ -275,6 +275,16 @@ void iree_async_proactor_io_uring_destroy(iree_async_proactor_t* base_proactor);
 iree_status_t iree_async_proactor_io_uring_submit_pending_event_monitors(
     iree_async_proactor_io_uring_t* proactor);
 
+// An admitted cancellation prevents rearming after an advisory socket edge.
+enum iree_async_io_uring_socket_wait_flag_bits_e {
+  IREE_ASYNC_IO_URING_SOCKET_WAIT_CANCELLED = 1u << 0,
+};
+
+// Arms the same filtered wait without changing the operation's ownership.
+iree_status_t iree_async_proactor_io_uring_rearm_send_closed(
+    iree_async_proactor_io_uring_t* proactor,
+    iree_async_operation_t* operation);
+
 // Dispatches one owned CQE. The caller advances its CQ slot after dispatch.
 iree_host_size_t iree_async_proactor_io_uring_process_cqe(
     iree_async_proactor_io_uring_t* proactor, const iree_io_uring_cqe_t* cqe,

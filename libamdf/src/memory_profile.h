@@ -146,6 +146,9 @@ typedef struct amdf_memory_native_create_info_t {
   uint64_t minimum_alignment;
   // Borrowed host pages for REGISTER; NULL for allocation.
   void* registered_host_pointer;
+  // Optional construction-local output for a shared allocation. The owner
+  // may publish a permanent host view of byte zero to peer attachments.
+  void** out_host_backing;
 } amdf_memory_native_create_info_t;
 
 // Cache-ownership boundary of a native backing attachment.
@@ -167,6 +170,9 @@ typedef struct amdf_memory_native_import_info_t {
   amdf_memory_native_import_origin_t origin;
   // Requested power-of-two minimum alignment, or zero for profile policy.
   uint64_t minimum_alignment;
+  // Permanent host view of byte zero, if supplied by this construction's
+  // backing owner. Released after every attachment. NULL on external import.
+  void* host_backing;
 } amdf_memory_native_import_info_t;
 
 #endif  // AMDF_SRC_MEMORY_PROFILE_H_

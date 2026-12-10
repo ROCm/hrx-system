@@ -676,9 +676,11 @@ ERR_SPIRV_043 = ErrorDef(
         ErrorParam("reason", ParamKind.STRING),
     ),
     fix_hint=(
-        "Use vector.fragment.load for a logical matrix tile, preserve a compatible "
-        "native fragment, or initialize with a subgroup-uniform splat; Vulkan "
-        "does not specify the mapping of matrix elements to per-thread registers"
+        "Use vector.fragment.load from a logical matrix view, expressing any "
+        "transpose in its layout and tile coordinates; otherwise preserve a "
+        "compatible native fragment or initialize with a subgroup-uniform splat. "
+        "Vulkan does not specify the mapping of matrix elements to per-thread "
+        "registers"
     ),
 )
 
@@ -732,6 +734,52 @@ ERR_SPIRV_046 = ErrorDef(
     ),
 )
 
+ERR_SPIRV_047 = ErrorDef(
+    domain=ErrorDomain.SPIRV,
+    code=47,
+    severity=Severity.ERROR,
+    summary="Incompatible Vulkan cooperative matrix arithmetic value.",
+    message=(
+        "target '{target_key}' export '{export_name}' config '{config_key}' "
+        "cannot apply '{op_name}' to a Vulkan cooperative matrix in "
+        "'@{function_name}': {value_role} has type {value_type} and {reason}"
+    ),
+    params=(
+        *_TARGET_CONTEXT_PARAMS,
+        ErrorParam("value_role", ParamKind.STRING),
+        ErrorParam("value_type", ParamKind.TYPE),
+        ErrorParam("reason", ParamKind.STRING),
+    ),
+    fix_hint=(
+        "Keep every operand in one compatible matrix fragment family; construct "
+        "uniform constants with vector.fragment using the same role and shape "
+        "instead of mixing an opaque matrix with an ordinary per-thread vector"
+    ),
+)
+
+ERR_SPIRV_048 = ErrorDef(
+    domain=ErrorDomain.SPIRV,
+    code=48,
+    severity=Severity.ERROR,
+    summary="Vulkan cooperative matrix operation requires an unavailable feature.",
+    message=(
+        "target '{target_key}' export '{export_name}' config '{config_key}' "
+        "rejected '{op_name}' matrix contract '{matrix_constraint}' in "
+        "'@{function_name}': target profile does not provide feature "
+        "'{feature_name}'"
+    ),
+    params=(
+        *_TARGET_CONTEXT_PARAMS,
+        ErrorParam("matrix_constraint", ParamKind.STRING),
+        ErrorParam("feature_name", ParamKind.STRING),
+    ),
+    fix_hint=(
+        "Use a target profile inferred from the execution device or an explicit "
+        "profile that declares the required feature; a Vulkan API version alone "
+        "does not enable optional device features"
+    ),
+)
+
 ALL_SPIRV_ERRORS: tuple[ErrorDef, ...] = (
     ERR_SPIRV_005,
     ERR_SPIRV_006,
@@ -771,4 +819,6 @@ ALL_SPIRV_ERRORS: tuple[ErrorDef, ...] = (
     ERR_SPIRV_044,
     ERR_SPIRV_045,
     ERR_SPIRV_046,
+    ERR_SPIRV_047,
+    ERR_SPIRV_048,
 )

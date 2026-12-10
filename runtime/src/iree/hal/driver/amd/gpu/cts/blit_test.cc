@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstring>
 #include <memory>
 #include <vector>
 
@@ -19,6 +20,22 @@ namespace iree::hal::amd::gpu::cts {
 namespace {
 
 using iree::hal::cts::Ref;
+
+constexpr uint8_t kFillPattern[] = {0x17, 0x53, 0xB9, 0xED};
+
+// Check every byte in bulk. Locate the first difference only on failure so
+// sanitizers don't instrument an iterator loop over every passing range.
+::testing::AssertionResult BytesMatch(const uint8_t* expected,
+                                      const uint8_t* actual, size_t length) {
+  if (std::memcmp(expected, actual, length) == 0) {
+    return ::testing::AssertionSuccess();
+  }
+  const auto mismatch = std::mismatch(expected, expected + length, actual);
+  return ::testing::AssertionFailure()
+         << "byte " << (mismatch.first - expected) << " expected "
+         << static_cast<unsigned>(*mismatch.first) << ", got "
+         << static_cast<unsigned>(*mismatch.second);
+}
 
 class BlitTest
     : public GpuNativeTest,
@@ -66,7 +83,6 @@ TEST_P(BlitTest, ExactRangesAcrossVectorGroupAndGridBoundaries) {
   // Whole-range bindings exercise each protocol for every size, including empty
   // ranges and extents that require a second grid iteration. The same three
   // resident recordings serve every invocation without allocation churn.
-  const std::array<uint8_t, 4> pattern = {0x17, 0x53, 0xB9, 0xED};
   const iree_hal_memory_barrier_t memory = {
       .source_scope = IREE_HAL_ACCESS_SCOPE_TRANSFER_READ |
                       IREE_HAL_ACCESS_SCOPE_TRANSFER_WRITE,
@@ -101,7 +117,7 @@ TEST_P(BlitTest, ExactRangesAcrossVectorGroupAndGridBoundaries) {
                                                               target, 0));
     IREE_ASSERT_OK(iree_hal_command_buffer_barrier(recording, &dependency));
     IREE_ASSERT_OK(iree_hal_command_buffer_fill_buffer_linear(
-        recording, source, pattern.data(), size_t{1} << i, 0));
+        recording, source, kFillPattern, size_t{1} << i, 0));
     IREE_ASSERT_OK(iree_hal_command_buffer_barrier(recording, &dependency));
     IREE_ASSERT_OK(iree_hal_command_buffer_copy_buffer_linear(recording, source,
                                                               filled, 0));
@@ -149,18 +165,18 @@ TEST_P(BlitTest, ExactRangesAcrossVectorGroupAndGridBoundaries) {
         SCOPED_TRACE(::testing::Message()
                      << "length=" << length << " alignment=" << alignment
                      << " pattern_length=" << pattern_length);
-        std::fill_n(initial.begin(), byte_length, 0xCC);
+        // The two copies see the source before and after the fill.
+        std::memset(initial.data(), 0xCC, byte_length);
+        std::memset(expected.data(), 0xCC, byte_length);
+        auto* source = initial.data() + source_offset;
+        auto* filled = expected.data() + source_offset;
         for (size_t i = 0; i < length; ++i) {
-          initial[source_offset + i] =
-              static_cast<uint8_t>((i * 29) ^ (i >> 8) ^ alignment);
+          source[i] = static_cast<uint8_t>((i * 29) ^ (i >> 8) ^ alignment);
+          filled[i] = kFillPattern[i % pattern_length];
         }
-        std::copy_n(initial.begin(), byte_length, expected.begin());
-        for (size_t i = 0; i < length; ++i) {
-          expected[target_offset + i] = initial[source_offset + i];
-          expected[source_offset + i] = pattern[i % pattern_length];
-          expected[filled_offset + i] = pattern[i % pattern_length];
-        }
-        std::fill_n(actual.begin(), byte_length, 0xDD);
+        std::memcpy(expected.data() + target_offset, source, length);
+        std::memcpy(expected.data() + filled_offset, filled, length);
+        std::memset(actual.data(), 0xDD, byte_length);
         uint64_t next = submitted + 1;
         IREE_ASSERT_OK(iree_hal_queue_upload_linear(
             queues_[0], {}, {1, &semaphore, &next}, initial.data(), buffer, 0,
@@ -183,10 +199,7 @@ TEST_P(BlitTest, ExactRangesAcrossVectorGroupAndGridBoundaries) {
         IREE_ASSERT_OK(iree_hal_semaphore_wait(semaphore, submitted,
                                                iree_infinite_timeout(),
                                                IREE_ASYNC_WAIT_FLAG_NONE));
-        const auto mismatch = std::mismatch(
-            expected.begin(), expected.begin() + byte_length, actual.begin());
-        ASSERT_EQ(static_cast<size_t>(mismatch.first - expected.begin()),
-                  byte_length);
+        ASSERT_TRUE(BytesMatch(expected.data(), actual.data(), byte_length));
       }
     }
   }
@@ -281,7 +294,6 @@ TEST_P(BlitTest, DirectAndRecordedRectanglesPreserveBytesAndBindings) {
         .slice_count = kSlices,
         .target_strides = strides(20),
     };
-    const std::array<uint8_t, 4> pattern = {0x17, 0x53, 0xB9, 0xED};
     const size_t pattern_length = width == 256 ? 4 : 1;
     std::vector<uint8_t> source(kWindow, 0xDD);
     expected = initial;
@@ -297,7 +309,7 @@ TEST_P(BlitTest, DirectAndRecordedRectanglesPreserveBytesAndBindings) {
                    y * copy.target_strides.row_stride + x] = value;
           expected[2 * kWindow + 4 + z * fill.target_strides.slice_stride +
                    y * fill.target_strides.row_stride + x] =
-              pattern[x % pattern_length];
+              kFillPattern[x % pattern_length];
         }
       }
     }
@@ -315,7 +327,7 @@ TEST_P(BlitTest, DirectAndRecordedRectanglesPreserveBytesAndBindings) {
         iree_hal_make_indirect_buffer_ref(1, 0, kWindow), &copy, 0));
     IREE_ASSERT_OK(iree_hal_command_buffer_fill_buffer(
         recording, iree_hal_make_indirect_buffer_ref(2, 0, kWindow),
-        pattern.data(), pattern_length, &fill, 0));
+        kFillPattern, pattern_length, &fill, 0));
     IREE_ASSERT_OK(iree_hal_command_buffer_barrier(recording, &release));
     // Neither caller-owned bytes nor geometry remain live after recording.
     std::fill(source.begin(), source.end(), 0xEE);
@@ -345,10 +357,7 @@ TEST_P(BlitTest, DirectAndRecordedRectanglesPreserveBytesAndBindings) {
       IREE_ASSERT_OK(iree_hal_semaphore_wait(semaphore, submitted,
                                              iree_infinite_timeout(),
                                              IREE_ASYNC_WAIT_FLAG_NONE));
-      const auto mismatch =
-          std::mismatch(expected.begin(), expected.end(), actual.begin());
-      ASSERT_EQ(static_cast<size_t>(mismatch.first - expected.begin()),
-                kCapacity);
+      ASSERT_TRUE(BytesMatch(expected.data(), actual.data(), kCapacity));
       // Clear the copied window, then restore it with the direct queue API.
       // The host joins only the final download; both queue paths must preserve
       // the same bytes, padding, and cross-queue visibility.
@@ -369,7 +378,7 @@ TEST_P(BlitTest, DirectAndRecordedRectanglesPreserveBytesAndBindings) {
       IREE_ASSERT_OK(iree_hal_semaphore_wait(semaphore, submitted,
                                              iree_infinite_timeout(),
                                              IREE_ASYNC_WAIT_FLAG_NONE));
-      EXPECT_EQ(actual, expected);
+      EXPECT_TRUE(BytesMatch(expected.data(), actual.data(), kCapacity));
     }
   }
 }

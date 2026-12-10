@@ -7,6 +7,7 @@
 #ifndef AMDF_BASE_H_
 #define AMDF_BASE_H_
 
+#include <errno.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -160,6 +161,27 @@ static inline amdf_status_domain_t amdf_status_domain(amdf_status_t status) {
 /// Returns the domain-specific code encoded in status.
 static inline uint32_t amdf_status_code(amdf_status_t status) {
   return (uint32_t)status;
+}
+
+/// Recognizes portable and native access denials without discarding the
+/// original status domain or code. Inspects only the supplied value.
+static inline bool amdf_status_is_permission_denied(amdf_status_t status) {
+  const uint32_t code = amdf_status_code(status);
+  switch (amdf_status_domain(status)) {
+    case AMDF_STATUS_DOMAIN_API:
+      return code == AMDF_STATUS_CODE_PERMISSION_DENIED;
+    case AMDF_STATUS_DOMAIN_ERRNO:
+      return code == EACCES || code == EPERM;
+    case AMDF_STATUS_DOMAIN_NTSTATUS:
+      // STATUS_ACCESS_DENIED, also returned by the Linux DXG provider.
+      return code == UINT32_C(0xc0000022);
+    case AMDF_STATUS_DOMAIN_WIN32:
+      return code == 5;  // ERROR_ACCESS_DENIED.
+    case AMDF_STATUS_DOMAIN_HRESULT:
+      return code == UINT32_C(0x80070005);  // E_ACCESSDENIED.
+    default:
+      return false;
+  }
 }
 
 /// Type identifier carried by every extensible API structure.

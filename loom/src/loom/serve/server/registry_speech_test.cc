@@ -28,6 +28,7 @@
 #include "loom/serve/service/speech/request.h"
 #include "loom/serve/service/speech/stream.h"
 #include "loom/serve/testing/http_harness.h"
+#include "loom/serve/testing/speech_response.h"
 #include "loom/serve/transport/http/listener.h"
 #include "loom/serve/transport/http/server.h"
 #include "loom/service/telemetry/record.h"
@@ -47,6 +48,8 @@ namespace {
 
 using SpeechStream = std::unique_ptr<loom_serve_speech_stream_t,
                                      decltype(&loom_serve_speech_stream_close)>;
+using loom_serve::testing::ParseSpeechHttpResponse;
+using loom_serve::testing::SpeechHttpResponse;
 
 class RegistrySpeechTest : public ::testing::Test {
  protected:
@@ -319,9 +322,11 @@ TEST_F(RegistrySpeechTest, SharedOutputAndFinalHandleSurviveNameReuse) {
       held);
   std::string pcm;
   ASSERT_NO_FATAL_FAILURE(ReadPcm(stream.get(), &pcm));
-  const auto body = response_.find("\r\n\r\n");
-  ASSERT_NE(body, std::string::npos);
-  EXPECT_EQ(response_.substr(body + 4), pcm);
+  SpeechHttpResponse http_response;
+  IREE_ASSERT_OK(ParseSpeechHttpResponse(response_, false, &http_response));
+  EXPECT_TRUE(http_response.complete);
+  EXPECT_EQ(http_response.audio, pcm);
+  EXPECT_NE(http_response.metrics.find("\"service_ms\":"), std::string::npos);
   const auto* final = loom_serve_speech_stream_peek(stream.get());
   const std::vector<uint8_t> samples(
       final->samples.data, final->samples.data + final->samples.data_length);

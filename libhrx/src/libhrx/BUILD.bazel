@@ -59,6 +59,7 @@ HRX_HDRS = [
     "device.h",
     "device_group.h",
     "event_timestamp.h",
+    "executable.h",
     "graph_analysis.h",
     "graph_dependencies.h",
     "graph_exec.h",
@@ -106,21 +107,11 @@ HRX_DEPS = [
         "//runtime/src/iree/hal/driver/amd/registration",
     ],
     "//conditions:default": [],
-}) + iree_select({
-    "//runtime/config/hal:driver_amd_gpu": [
-        "//runtime/src/iree/hal/driver/amd/gpu/target:selection",
-    ],
-    "//conditions:default": [],
 })
 
-HRX_AMDGPU_COPTS = iree_select({
+HRX_DRIVER_COPTS = iree_select({
     "//runtime/config/hal:driver_amd": [
         "-DHRX_HAS_IREE_AMD_DRIVER",
-    ],
-    "//conditions:default": [],
-}) + iree_select({
-    "//runtime/config/hal:driver_amd_gpu": [
-        "-DHRX_HAS_IREE_AMD_GPU_DRIVER",
     ],
     "//conditions:default": [],
 })
@@ -137,7 +128,7 @@ hrx_cc_library(
     name = "hrx_static",
     srcs = HRX_SRCS,
     hdrs = HRX_HDRS,
-    copts = HRX_AMDGPU_COPTS,
+    copts = HRX_DRIVER_COPTS,
     defines = ["HRX_STATIC"],
     includes = HRX_INCLUDES,
     deps = HRX_DEPS,
@@ -149,7 +140,7 @@ hrx_cc_shared_library(
     hdrs = HRX_HDRS,
     copts = [
         "-DHRX_BUILDING_SHARED",
-    ] + HRX_AMDGPU_COPTS + HRX_SHARED_VISIBILITY_COPTS,
+    ] + HRX_DRIVER_COPTS + HRX_SHARED_VISIBILITY_COPTS,
     includes = HRX_INCLUDES,
     deps = HRX_DEPS,
 )
@@ -170,6 +161,18 @@ hrx_cc_test(
 hrx_cc_test(
     name = "event_test",
     srcs = ["event_test.cc"],
+    deps = [
+        ":hrx_static",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/hal",
+        "//runtime/src/iree/testing:gtest",
+        "//runtime/src/iree/testing:gtest_main",
+    ],
+)
+
+hrx_cc_test(
+    name = "executable_test",
+    srcs = ["executable_test.cc"],
     deps = [
         ":hrx_static",
         "//runtime/src/iree/base",
