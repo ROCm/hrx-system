@@ -712,6 +712,7 @@ loom_cc_library(
         ":contract_roles",
         ":native_layout",
         "//runtime/src/iree/base",
+        "//runtime/src/iree/base/internal:arena",
     ],
 )
 
