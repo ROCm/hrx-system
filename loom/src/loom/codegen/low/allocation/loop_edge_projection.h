@@ -4,7 +4,7 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-// Handoff of native result registers to groups of loop-carried scalar lanes.
+// Handoff of register groups to loop-carried scalar lanes.
 
 #ifndef LOOM_CODEGEN_LOW_ALLOCATION_LOOP_EDGE_PROJECTION_H_
 #define LOOM_CODEGEN_LOW_ALLOCATION_LOOP_EDGE_PROJECTION_H_
@@ -15,11 +15,11 @@
 extern "C" {
 #endif
 
-// Translates fully supplied header components together, leaving native
-// producers at their selected register locations. Returns the number of newly
+// Translates fully supplied header components together, leaving the supplying
+// register groups at their selected locations. Returns the number of newly
 // satisfied backedge scalar handoffs. An infeasible transaction changes no
 // assignments.
-iree_status_t loom_low_allocation_loop_edge_project_native_results(
+iree_status_t loom_low_allocation_loop_edge_project_register_lanes(
     loom_low_allocation_loop_edge_relocation_state_t* state,
     const loom_block_t* header, const loom_op_t* backedge,
     const loom_low_placement_relation_t* const* edges,
