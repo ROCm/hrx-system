@@ -84,6 +84,12 @@ struct loom_serve_text_service_t {
   // A round its ring decided that this shard cannot follow yet, while a peer
   // is ahead of it; it follows it before anything else. Zero value when none.
   loom_serve_text_shard_decision_t ring_owed;
+  // This shard's submissions and the time when it first owed ring_owed; zero
+  // time while it owes nothing.
+  struct {
+    uint64_t submission;
+    iree_time_t time;
+  } ring_owed_since;
   // Epochs this shard has submitted; every shard of a ring submits the same
   // sequence, so the count names the same packet on every card.
   uint64_t ring_submissions;

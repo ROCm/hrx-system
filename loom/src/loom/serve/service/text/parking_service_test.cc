@@ -702,6 +702,13 @@ class TwoShardRing {
     return loom_serve_text_ring_decisions_live(&decisions_);
   }
 
+  // Has shard 0 record, at its next pass, a park of |name| for a request of
+  // its own that shard 1 never held.
+  void PeerParksLater(const char* name) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    peer_park_ = name;
+  }
+
   // Waits for the request after |minted| to enter the ring, then cancels it
   // the way a lost client does.
   void CancelNext(uint64_t minted) {
@@ -821,6 +828,15 @@ class TwoShardRing {
                              uint64_t ready) {
     TwoShardRing* ring = Self(self);
     std::lock_guard<std::mutex> lock(ring->mutex_);
+    if (!ring->peer_park_.empty() && shard_index == 0) {
+      loom_serve_text_shard_decision_t proposal = {};
+      std::strcpy(proposal.names[proposal.value++], ring->peer_park_.c_str());
+      loom_serve_text_shard_decision_t decision = {};
+      IREE_CHECK_OK(loom_serve_text_ring_decisions_decide(
+          &ring->decisions_, 2, UINT64_C(1) << 40, 0, 0, &proposal,
+          &decision));
+      ring->peer_park_.clear();
+    }
     const uint64_t placed = ring->placed_;
     ring->pending_ready_[shard_index] = ready;
     ring->pending_readers_ |= UINT64_C(1) << shard_index;
@@ -1009,6 +1025,7 @@ class TwoShardRing {
   size_t suspensions_made_ = 0;
   bool in_step_ = false;
   size_t resumes_[2] = {};
+  std::string peer_park_;
   iree_host_size_t failed_shard_ = kNone;
 };
 
@@ -1710,6 +1727,28 @@ TEST_F(RingedPairPreemptionTextServiceTest,
   EXPECT_EQ(Content(b.Read()), Oracle::Complete(SecondPrompt(), kSecondMax));
   ExpectShardsAgree(IdleMetrics());
   EXPECT_EQ(ring_.live_suspensions(), 0u);
+}
+
+// Shard 0 decides a park of a history shard 1 does not hold, as it does once
+// the cards stopped finishing the same requests. Shard 1 keeps prefilling A,
+// so it is never idle, and must fail the ring rather than owe it forever.
+TEST_F(RingedPairPreemptionTextServiceTest,
+       AShardOwingADecisionWhileItsRowsRunFailsTheRingWithinItsBound) {
+  StartPair();
+  const int a = Send(Request(Message("user", LongPrompt()), kLongMax));
+  WaitModelState(kShards[1], R"("active_requests":1)");
+  ring_.PeerParksLater("s-missing");
+  const auto deadline =
+      std::chrono::steady_clock::now() + std::chrono::seconds(10);
+  while (ring_.failed_shard() == TwoShardRing::kNone &&
+         std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  EXPECT_EQ(ring_.failed_shard(), 1u);
+  const std::string response = Read(a, /*allow_empty=*/true);
+  EXPECT_EQ(response.find("data: [DONE]"), std::string::npos) << response;
+  loom_serve_http_server_request_stop(server_);
+  iree_status_ignore(http_.Join());
 }
 
 class RingedPairPressureTextServiceTest

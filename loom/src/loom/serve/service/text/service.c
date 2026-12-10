@@ -1776,12 +1776,45 @@ static iree_status_t loom_serve_text_advance_work(
   return status;
 }
 
+static void loom_serve_text_ring_owed_bound(
+    loom_serve_text_service_t* service) {
+  if (!service->ring_owed.value) {
+    service->ring_owed_since.time = 0;
+    return;
+  }
+  const iree_time_t now = iree_time_now();
+  if (!service->ring_owed_since.time) {
+    service->ring_owed_since.submission = service->ring_submissions;
+    service->ring_owed_since.time = now;
+    return;
+  }
+  const uint64_t submissions =
+      service->ring_submissions - service->ring_owed_since.submission;
+  const iree_duration_t waited = now - service->ring_owed_since.time;
+  if (submissions < LOOM_SERVE_TEXT_SHARD_OWED_SUBMISSIONS &&
+      waited < LOOM_SERVE_TEXT_SHARD_OWED_TIMEOUT_NS) {
+    return;
+  }
+  const char* name = service->ring_owed.names[0];
+  service->stopping = true;
+  iree_status_t status = iree_make_status(
+      IREE_STATUS_INTERNAL,
+      "this shard still cannot follow its ring's decision on '%s' after "
+      "%" PRIu64 " submissions and %" PRId64 " ms; its cards no longer hold "
+      "the same requests",
+      name[0] > LOOM_SERVE_TEXT_EVICTION_RELEASE_NAME ? name : name + 1,
+      submissions, waited / 1000000);
+  loom_serve_text_telemetry_fail(&service->telemetry, status);
+  iree_status_ignore(status);
+}
+
 // A ring stops together: a shard that failed takes the others down before any
 // of them submits a forward pass that would wait for its partial.
 static void loom_serve_text_ring_health(loom_serve_text_service_t* service) {
   if (!loom_serve_text_shard_is_ringed(&service->shard)) {
     return;
   }
+  loom_serve_text_ring_owed_bound(service);
   if (!iree_status_is_ok(service->telemetry.failure)) {
     service->shard.vtable->fail(service->shard.self, service->shard.index,
                                 iree_status_code(service->telemetry.failure));

@@ -46,6 +46,12 @@ typedef uint64_t loom_serve_text_shard_sequence_t;
 // its ring's table.
 #define LOOM_SERVE_TEXT_SHARD_ROUNDS 32
 
+// How long a shard may owe its ring a decision a peer has moved past. Shards
+// that still hold the same requests follow within a pass or two of the request
+// the decision names leaving this one; past either bound they no longer do.
+#define LOOM_SERVE_TEXT_SHARD_OWED_SUBMISSIONS 16
+#define LOOM_SERVE_TEXT_SHARD_OWED_TIMEOUT_NS (60ll * 1000000000ll)
+
 // One ring-wide round of a request: value is the number of names. A park round
 // names the idle histories and frontiers to park or the row histories to move
 // into the detached cache; the name step names the history the request takes.
