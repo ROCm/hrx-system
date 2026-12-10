@@ -4,6 +4,7 @@
 # See https://llvm.org/LICENSE.txt for license information.
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
+load("@bazel_skylib//lib:selects.bzl", "selects")
 load("//build_tools/bazel:settings.bzl", "iree_string_list_flag")
 load(
     "//loom/config:capabilities.bzl",
@@ -28,3 +29,11 @@ iree_string_list_flag(
     )
     for value in LOOM_ARCHITECTURES
 ]
+
+selects.config_setting_group(
+    name = "xdna",
+    match_any = [
+        ":aie2p",
+        ":aie4",
+    ],
+)

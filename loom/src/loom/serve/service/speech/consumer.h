@@ -8,6 +8,7 @@
 #define LOOM_SERVE_SERVICE_SPEECH_CONSUMER_H_
 
 #include "loom/serve/service/speech/generator.h"
+#include "loom/serve/service/speech/statistics.h"
 #include "loom/service/telemetry/record.h"
 
 #ifdef __cplusplus
@@ -25,6 +26,11 @@ typedef struct loom_serve_speech_consumer_t {
   bool (*is_open)(void* self);
   // Whether another bounded block can be accepted. Queries never wait.
   bool (*can_write)(void* self);
+  // Whether successful terminal metadata or completion can be accepted after
+  // source release. This is independent of waveform credit: native output may
+  // retain its final block while the service ends, while HTTP may need one
+  // final send slot. Failure and cancellation do not wait for this credit.
+  bool (*can_end)(void* self);
   // Copies/converts one retired source block into bounded consumer storage.
   // Source views stay borrowed only through this finite CPU call. No owner
   // field is touched and no transport or device operation is submitted.
@@ -41,8 +47,11 @@ typedef struct loom_serve_speech_consumer_t {
   // Consumes the receipt after every CPU borrower joins. The source has either
   // released its request or retained it for terminal model teardown; neither
   // path can access this consumer again. Status is borrowed during the call.
-  // Independently owned final output/status may survive this operation.
+  // Statistics is non-NULL only for completed synthesis, is borrowed during
+  // the call, and excludes terminal metadata delivery. Independently owned
+  // final output, statistics, or status may survive this operation.
   iree_status_t (*end)(void* self, loom_service_telemetry_outcome_t outcome,
+                       const loom_serve_speech_request_statistics_t* statistics,
                        const iree_status_t status);
 } loom_serve_speech_consumer_t;
 

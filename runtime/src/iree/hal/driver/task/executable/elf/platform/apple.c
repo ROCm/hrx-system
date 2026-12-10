@@ -34,8 +34,9 @@
 // Virtual address space manipulation
 //==============================================================================
 
-// This user tag makes it easier to find our pages in vmmap dumps.
-#define IREE_MEMORY_MMAP_FD VM_MAKE_TAG(255)
+// Anonymous mmap takes the vmmap tag in the high byte of its fd argument.
+static const int iree_memory_mmap_tag =
+    (int)VM_MAKE_TAG((unsigned)VM_MEMORY_APPLICATION_SPECIFIC_16);
 
 static int iree_memory_access_to_prot(iree_memory_access_t access) {
   int prot = 0;
@@ -68,7 +69,7 @@ iree_status_t iree_memory_view_reserve(iree_memory_view_flags_t flags,
 
   iree_status_t status = iree_ok_status();
   void* base_address =
-      mmap(NULL, total_length, mmap_prot, mmap_flags, IREE_MEMORY_MMAP_FD, 0);
+      mmap(NULL, total_length, mmap_prot, mmap_flags, iree_memory_mmap_tag, 0);
   if (base_address == MAP_FAILED) {
     status = iree_make_status(iree_status_code_from_errno(errno),
                               "mmap reservation failed");
@@ -104,7 +105,7 @@ iree_status_t iree_memory_view_commit_ranges(
     iree_page_align_range(base_address, ranges[i], getpagesize(), &range_start,
                           &aligned_length);
     void* result = mmap(range_start, aligned_length, mmap_prot, mmap_flags,
-                        IREE_MEMORY_MMAP_FD, 0);
+                        iree_memory_mmap_tag, 0);
     if (result == MAP_FAILED) {
       status = iree_make_status(iree_status_code_from_errno(errno),
                                 "mmap commit failed");

@@ -899,7 +899,7 @@ TEST_F(TargetProviderTest, RejectsDuplicateProfileFamilyNames) {
       loom_target_environment_initialize(&provider_set, &environment));
 }
 
-TEST_F(TargetProviderTest, RejectsDuplicateEmitterFormats) {
+TEST_F(TargetProviderTest, SharedFormatRequiresOneEmitter) {
   static const loom_target_emitter_t kFirstEmitter = {
       .name = IREE_SVL("first-emitter"),
       .public_artifact_format = IREE_SVL("shared-format"),
@@ -941,6 +941,15 @@ TEST_F(TargetProviderTest, RejectsDuplicateEmitterFormats) {
   IREE_EXPECT_STATUS_IS(
       IREE_STATUS_INVALID_ARGUMENT,
       loom_target_environment_initialize(&provider_set, &environment));
+
+  second_provider.emitter_list = first_provider.emitter_list;
+  IREE_ASSERT_OK(
+      loom_target_environment_initialize(&provider_set, &environment));
+  EXPECT_EQ(environment.emitter_count, 1u);
+  EXPECT_EQ(loom_target_environment_lookup_emitter(&environment,
+                                                   IREE_SV("shared-format")),
+            &kFirstEmitter);
+  loom_target_environment_deinitialize(&environment);
 }
 
 TEST_F(TargetProviderTest, RejectsIncompleteEmitterDescriptors) {

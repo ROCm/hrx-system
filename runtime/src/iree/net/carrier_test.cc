@@ -18,9 +18,11 @@ struct MockCarrier {
   uint8_t prefix_storage[64];
   int query_budget_count = 0;
   int send_count = 0;
+  int set_receive_buffer_provider_count = 0;
   int error_count = 0;
   iree_status_code_t error_code = IREE_STATUS_OK;
   iree_host_size_t prefix_length = 0;
+  iree_net_carrier_receive_buffer_provider_t receive_provider = {0};
   iree_net_send_completion_callback_t pending_completion = {0};
 
   static void Destroy(iree_net_carrier_t* carrier) {
@@ -37,6 +39,15 @@ struct MockCarrier {
                          void* user_data) {
     iree_net_carrier_set_state(carrier, IREE_NET_CARRIER_STATE_DEACTIVATED);
     callback(user_data);
+  }
+
+  static iree_status_t SetReceiveBufferProvider(
+      iree_net_carrier_t* carrier,
+      iree_net_carrier_receive_buffer_provider_t provider) {
+    MockCarrier* mock = reinterpret_cast<MockCarrier*>(carrier);
+    ++mock->set_receive_buffer_provider_count;
+    mock->receive_provider = provider;
+    return iree_ok_status();
   }
 
   static iree_net_carrier_send_budget_t QuerySendBudget(
@@ -86,10 +97,11 @@ struct MockCarrier {
     iree_status_free(status);
   }
 
-  void Initialize();
+  void Initialize(bool supports_provided_receive = false);
   void Deinitialize() { iree_net_carrier_deinitialize(&base); }
 
   static const iree_net_carrier_vtable_t kVtable;
+  static const iree_net_carrier_vtable_t kProvidedReceiveVtable;
 };
 
 const iree_net_carrier_vtable_t MockCarrier::kVtable = {
@@ -101,10 +113,23 @@ const iree_net_carrier_vtable_t MockCarrier::kVtable = {
     .shutdown = MockCarrier::Shutdown,
 };
 
-void MockCarrier::Initialize() {
-  iree_net_carrier_initialize(&kVtable, IREE_NET_CARRIER_CAPABILITY_RELIABLE,
-                              /*max_send_spans=*/8, iree_allocator_system(),
-                              &base);
+const iree_net_carrier_vtable_t MockCarrier::kProvidedReceiveVtable = {
+    .destroy = MockCarrier::Destroy,
+    .activate = MockCarrier::Activate,
+    .deactivate = MockCarrier::Deactivate,
+    .set_receive_buffer_provider = MockCarrier::SetReceiveBufferProvider,
+    .query_send_budget = MockCarrier::QuerySendBudget,
+    .send = MockCarrier::Send,
+    .shutdown = MockCarrier::Shutdown,
+};
+
+void MockCarrier::Initialize(bool supports_provided_receive) {
+  iree_net_carrier_initialize(
+      supports_provided_receive ? &kProvidedReceiveVtable : &kVtable,
+      IREE_NET_CARRIER_CAPABILITY_RELIABLE |
+          (supports_provided_receive ? IREE_NET_CARRIER_CAPABILITY_PROVIDED_RX
+                                     : IREE_NET_CARRIER_CAPABILITY_NONE),
+      /*max_send_spans=*/8, iree_allocator_system(), &base);
   IREE_ASSERT_OK(iree_net_carrier_set_handlers(
       &base, {
                  .on_receive = MockCarrier::HandleReceive,
@@ -135,6 +160,49 @@ class CarrierTest : public ::testing::Test {
 
   MockCarrier carrier_;
 };
+
+static iree_async_span_t ProvideReceiveBuffer(void* user_data) {
+  return iree_async_span_from_ptr(user_data, 1);
+}
+
+TEST_F(CarrierTest, ReceiveBufferProviderRequiresCapability) {
+  uint8_t storage = 0;
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_INVALID_ARGUMENT,
+      iree_net_carrier_set_receive_buffer_provider(&carrier_.base, {0}));
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_UNIMPLEMENTED,
+                        iree_net_carrier_set_receive_buffer_provider(
+                            &carrier_.base, {ProvideReceiveBuffer, &storage}));
+  EXPECT_EQ(carrier_.set_receive_buffer_provider_count, 0);
+}
+
+TEST_F(CarrierTest, ReceiveBufferProviderPrecedesActivation) {
+  MockCarrier provided_carrier;
+  provided_carrier.Initialize(/*supports_provided_receive=*/true);
+  uint8_t storage = 0;
+  iree_net_carrier_receive_buffer_provider_t provider = {
+      ProvideReceiveBuffer,
+      &storage,
+  };
+  IREE_ASSERT_OK(iree_net_carrier_set_receive_buffer_provider(
+      &provided_carrier.base, provider));
+  EXPECT_EQ(provided_carrier.set_receive_buffer_provider_count, 1);
+  EXPECT_EQ(provided_carrier.receive_provider.fn, provider.fn);
+  EXPECT_EQ(provided_carrier.receive_provider.user_data, provider.user_data);
+
+  IREE_ASSERT_OK(iree_net_carrier_activate(&provided_carrier.base));
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_FAILED_PRECONDITION,
+                        iree_net_carrier_set_receive_buffer_provider(
+                            &provided_carrier.base, provider));
+  EXPECT_EQ(provided_carrier.set_receive_buffer_provider_count, 1);
+  bool deactivated = false;
+  iree_net_carrier_deactivate(
+      &provided_carrier.base,
+      +[](void* user_data) { *static_cast<bool*>(user_data) = true; },
+      &deactivated);
+  EXPECT_TRUE(deactivated);
+  provided_carrier.Deinitialize();
+}
 
 TEST_F(CarrierTest, SendValidatesSpanListBeforeSubmission) {
   SendCompletion completion;

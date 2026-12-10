@@ -7,7 +7,7 @@
 #include "loomc/target/amd/xdna/iree_hal.h"
 
 #include "diagnostic.h"
-#include "loom/target/arch/amd/xdna/aie2p/profile.h"
+#include "loom/target/emit/native/xdna/elf_compiler_provider.h"
 #include "loomc/iree.h"
 #include "result.h"
 #include "target.h"
@@ -26,24 +26,11 @@ static loomc_status_t loomc_xdna_iree_hal_fail_cstring(loomc_result_t* result,
                                          loomc_make_status(code, message));
 }
 
-static const loom_aie2p_target_profile_t*
-loomc_xdna_iree_hal_cast_array_profile(
-    const loomc_target_profile_t* target_profile) {
-  const loom_target_profile_t* native_profile =
-      loomc_target_profile_loom_target_profile(target_profile);
-  const loom_aie2p_target_profile_t* profile =
-      loom_aie2p_target_profile_cast(native_profile);
-  return profile != NULL && profile->kind == LOOM_AIE2P_TARGET_KIND_ARRAY &&
-                 profile->device_profile != NULL
-             ? profile
-             : NULL;
-}
-
 static bool loomc_xdna_iree_hal_device_is_supported(
     const loomc_iree_hal_target_options_t* options) {
   if (options->target_profile != NULL) {
-    return loomc_xdna_iree_hal_cast_array_profile(options->target_profile) !=
-           NULL;
+    return !iree_string_view_is_empty(loom_xdna_deployment_key(
+        loomc_target_profile_loom_target_profile(options->target_profile)));
   }
   const iree_hal_device_spec_t* device_spec =
       iree_hal_device_spec(options->device);
@@ -119,20 +106,11 @@ static loomc_status_t loomc_xdna_iree_hal_select_target(
         "IREE HAL device does not expose immutable device facts");
   }
 
-  const loom_aie2p_target_profile_t* native_profile = NULL;
+  const loom_target_profile_t* native_profile = NULL;
   iree_string_view_t requested_target_key = iree_string_view_empty();
-  if (loomc_status_is_ok(status) && loomc_result_succeeded(result) &&
-      options->target_profile != NULL) {
-    native_profile =
-        loomc_xdna_iree_hal_cast_array_profile(options->target_profile);
-    if (native_profile == NULL) {
-      status = loomc_xdna_iree_hal_fail_cstring(
-          result, LOOMC_STATUS_INVALID_ARGUMENT,
-          "XDNA IREE HAL target selection requires an AIE2P array profile");
-    } else {
-      requested_target_key =
-          iree_make_cstring_view(native_profile->device_profile->key);
-    }
+  if (options->target_profile) {
+    requested_target_key = loom_xdna_deployment_key(
+        loomc_target_profile_loom_target_profile(options->target_profile));
   }
 
   if (loomc_status_is_ok(status) && loomc_result_succeeded(result)) {
@@ -143,7 +121,7 @@ static loomc_status_t loomc_xdna_iree_hal_select_target(
 
   if (loomc_status_is_ok(status) && loomc_result_succeeded(result) &&
       options->target_profile == NULL) {
-    iree_status_t iree_status = loom_aie2p_target_profile_select(
+    iree_status_t iree_status = loom_xdna_select_profile(
         executable_target->target_key, &native_profile);
     if (!iree_status_is_ok(iree_status)) {
       status = loomc_xdna_iree_hal_fail_status(
@@ -160,10 +138,10 @@ static loomc_status_t loomc_xdna_iree_hal_select_target(
           loomc_string_view_is_empty(options->identifier)
               ? loomc_string_view_from_iree(executable_target->target_key)
               : options->identifier;
-      status = loomc_target_profile_create(
-          target_environment, identifier,
-          (loom_target_profile_t*)&native_profile->base, NULL, allocator,
-          &target_profile);
+      status =
+          loomc_target_profile_create(target_environment, identifier,
+                                      (loom_target_profile_t*)native_profile,
+                                      NULL, allocator, &target_profile);
     }
   }
 

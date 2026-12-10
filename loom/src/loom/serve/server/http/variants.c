@@ -346,7 +346,7 @@ static iree_status_t loom_serve_http_variant_inventory(
   iree_string_view_t name;
   if (!loom_serve_http_request_lookup_header(request, IREE_SV("X-Loom-Model"),
                                              &name) ||
-      !name.size || request->body.size) {
+      !name.size || loom_serve_http_request_body_length(request)) {
     return loom_serve_http_response_reject(
         variants->server, connection, 400, "Bad Request",
         IREE_SV("variant inventory requires X-Loom-Model and no body"),
@@ -520,11 +520,14 @@ iree_status_t loom_serve_http_variants_accept(
           : LOOM_SERVE_HTTP_VARIANT_REMOVE;
   loom_serve_http_variant_input_t input = {.host_allocator =
                                                variants->host_allocator};
-  iree_string_view_t json = request->body;
+  iree_string_view_t json = iree_string_view_empty();
   iree_status_t status = iree_ok_status();
   if (action == LOOM_SERVE_HTTP_VARIANT_STAGE) {
-    status = loom_serve_http_package_parse(request, variants->host_allocator,
-                                           &json, &input.sources.package);
+    status =
+        loom_serve_http_package_parse(request, variants->host_allocator,
+                                      scratch, &json, &input.sources.package);
+  } else {
+    json = loom_serve_http_request_body_text(request);
   }
   if (iree_status_is_ok(status)) {
     status = loom_serve_http_variant_parse(json, action, &input);

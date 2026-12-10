@@ -309,6 +309,12 @@ ring capacity. `partial:true` means this is not a complete view from the start.
 A `gap` gives the skipped absolute position interval when publication has
 overwritten unread history.
 
+Generated tool-call completion keeps its client error separate from the shared
+text telemetry record. The client can receive the source-authored failure with
+the host-owned stage and available coordinate. `/logz` retains only that
+content-free stage, response-suffix start, or call ordinal; it does not copy the
+source message, generated response bytes, tool names, or arguments.
+
 The last `cursor` record's `value` is an opaque resume token. Pass it unchanged
 as `X-Loom-Cursor` on the next poll. Each reader owns its cursor independently;
 polling does not consume or clear records for another reader. A malformed or
@@ -377,6 +383,44 @@ tokens may include shared prefixes, so summing per-session counts does not
 measure unique physical memory. Reserved tokens describe completion capacity,
 not additional resident tokens. These responses expose no prompts or generated
 content.
+
+## Locate a pause in text generation
+
+When tokens stop arriving, compare the same model and incarnation in two
+dashboard samples or Prometheus scrapes. Text and sequence services report
+the operations they currently hold. The topics disappear when the service
+collects the result. Each scrape works with periodic heartbeats disabled.
+
+```sh
+curl --fail --silent --show-error http://127.0.0.1:8080/metrics |
+  grep 'model="scout",.*topic="text'
+```
+
+`text_cohort.epoch` identifies the first epoch of the group still held by
+the service. It matches the completed `epoch` log record. `device_epochs`
+includes a pre-issued continuation. `spans` and `verifier_spans` count
+participants and verifiers in the first epoch. This topic stays visible
+through CPU output processing.
+
+At most one `text_device_*` and one `text_cpu_*` topic identify the current
+operations. `published=1` means the wait callback or CPU task has released
+its result for collection. `failure_code` is zero until a failure is
+published, then gives the integer IREE status code.
+
+| Observation | What to check |
+| --- | --- |
+| `text_device_epoch_allocations` | Allocation backing comes first. The work `target` can precede the full `submitted` endpoint, and the feedback target is zero. Look for `text_device_epoch` with the same cohort serial next. |
+| `text_work_wait` or `text_feedback_wait` has a nonzero `failure_code` | This timeline has failed. Its last value cannot establish completion. |
+| `observed` is below `target` | Host waiters have yet to see that signal. If work has reached its target, check feedback for pending readback. |
+| Both targets reached and the device result has `published=0` | Check the next sample for callback publication. |
+| Device result published and `text_cpu_prepare` has `published=0` | Concurrent input preparation can delay collection. |
+| `text_cpu_output` | The service is processing completed model output. |
+| `text.backpressured_rows` is positive | That many rows had staged output waiting for consumer credit at the last owner observation. Other rows can still run. |
+
+The serving owner reads host-published values without querying the driver
+or consuming results. Producers can advance between reads. Host signals
+can lag device execution. These samples require a responsive owner and
+cannot by themselves establish a hang or identify a faulting kernel.
 
 ## Interpret memory and packing evidence
 

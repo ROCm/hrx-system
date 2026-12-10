@@ -24,11 +24,19 @@ def main():
     parser.add_argument("deployments", type=Path, nargs="+")
     parser.add_argument("--assets", type=Path)
     args = parser.parse_args()
-    # The model target propagates the authored lock independently of assets.
+    # The acquisition lock protects stable external assets while current
+    # program outputs remain ordinary build dependencies.
     lockfile = args.fixture_card.with_name(args.fixture_card.name + ".lock")
-    ModelLock.parse(lockfile.read_text(encoding="utf-8")).cover(
-        ModelCard.parse(args.fixture_card.read_text(encoding="utf-8")).select("check")
+    lock = ModelLock.parse(lockfile.read_text(encoding="utf-8"))
+    assert lock.scope == "assets"
+    selection = ModelCard.parse(args.fixture_card.read_text(encoding="utf-8")).select(
+        "check"
     )
+    identities = lock.cover(selection)
+    for identity in identities.values():
+        assert isinstance(identity.origin, str) and not identity.origin.startswith("@")
+        assert identity.transform is None
+        identity.verify(args.fixture_card.parent / identity.origin)
     with tempfile.TemporaryDirectory() as temporary:
         root = Path(temporary)
         if args.assets is not None:

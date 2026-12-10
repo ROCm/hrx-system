@@ -26,10 +26,14 @@ class ToolPolicyTest(unittest.TestCase):
         tools=None,
         checker_args=(),
         control=CONTROL,
+        control_source=None,
         **options,
     ):
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary)
+            if control_source is not None:
+                control = directory / "control.loom"
+                control.write_text(control_source, encoding="utf-8")
             tokenizer = directory / "tokenizer.json"
             tokenizer.write_text(
                 json.dumps(
@@ -161,6 +165,55 @@ class ToolPolicyTest(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(result.stdout, "")
                 self.assertIn("INVALID_ARGUMENT", result.stderr)
+                self.assertIn("tool call record 1 failed", result.stderr)
+
+    def test_invalid_returned_record_set_identifies_source_root(self):
+        result = self.execute("[not-json")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, "")
+        self.assertIn(
+            "source parse_tools returned invalid tool-call records", result.stderr
+        )
+
+    def test_source_renderer_failure_identifies_later_call(self):
+        control = CONTROL.read_text(encoding="utf-8")
+        declaration = (
+            'func.decl import("input") @encode(%text: buffer, %flags: i32, '
+            "%capacity: i64) -> (buffer, i64)\n"
+        )
+        self.assertIn(declaration, control)
+        control = control.replace(
+            declaration,
+            declaration + '\nfunc.decl import("input") @require(%condition: i32, '
+            "%diagnostic: buffer)\n",
+            1,
+        )
+        signature = (
+            "func.def public @render_tool(%name: buffer, %arguments: buffer, "
+            "%ordinal: i64) -> (buffer, i64) {\n"
+        )
+        self.assertIn(signature, control)
+        control = control.replace(
+            signature,
+            signature
+            + "  %c1_i64 = scalar.constant 1 : i64\n"
+            + "  %valid = scalar.cmpi ne, %ordinal, %c1_i64 : i64\n"
+            + "  %condition = scalar.extui %valid : i1 to i32\n"
+            + '  %diagnostic = buffer.constant utf8("generated-private-canary") '
+            ": buffer\n"
+            + "  func.call @require(%condition, %diagnostic) : (i32, buffer)\n",
+            1,
+        )
+        result = self.execute(
+            json.dumps([self.call(), self.call("list", "{}")]),
+            control_source=control,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, "")
+        self.assertIn(
+            "source render_tool failed for tool call 1: generated-private-canary",
+            result.stderr,
+        )
 
     def test_argument_strings_are_opaque_to_the_protocol(self):
         calls = [

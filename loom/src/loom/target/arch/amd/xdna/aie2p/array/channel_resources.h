@@ -88,7 +88,7 @@ typedef struct loom_aie2p_array_ring_resource_proposal_t {
 
 typedef uint8_t loom_aie2p_array_compute_endpoint_request_flags_t;
 enum loom_aie2p_array_compute_endpoint_request_flag_bits_e {
-  // Require the receiver DMA to form a same-index loopback with its source.
+  // Require the receiver DMA to form a direct switch circuit with its source.
   LOOM_AIE2P_ARRAY_COMPUTE_ENDPOINT_REQUEST_FLAG_REQUIRE_LOOPBACK = 1u << 0,
 };
 

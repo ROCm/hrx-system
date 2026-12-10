@@ -40,6 +40,30 @@ IREE_API_EXPORT iree_status_t iree_io_vec_stream_enumerate_blocks(
     iree_io_stream_t* stream, iree_io_vec_stream_callback_fn_t callback,
     void* user_data);
 
+// Begins a direct append into unpublished stream storage.
+//
+// On success |out_span| references all available capacity in the final block.
+// The caller may write any prefix of the span and must finish the reservation
+// with iree_io_vec_stream_commit_write before accessing or modifying stream
+// contents. The stream offset and length remain queryable and unchanged until
+// committed.
+//
+// The stream must be writable and positioned at end-of-stream. This operation
+// may allocate one block. If allocation fails then the stream is unchanged and
+// |out_span| is empty. The returned storage remains valid until the reservation
+// is committed or the stream is released.
+IREE_API_EXPORT iree_status_t iree_io_vec_stream_begin_write(
+    iree_io_stream_t* stream, iree_byte_span_t* out_span);
+
+// Commits a prefix of the active direct write reservation.
+//
+// |length| must not exceed the span returned by the preceding begin call. The
+// committed prefix is appended to the stream and the stream offset advances to
+// the new end. A zero length cancels the reservation without publishing bytes.
+// On failure the reservation remains active and the stream is unchanged.
+IREE_API_EXPORT iree_status_t iree_io_vec_stream_commit_write(
+    iree_io_stream_t* stream, iree_host_size_t length);
+
 // Moves all current stream contents into an immutable byte sequence.
 //
 // On success ownership of every allocated block transfers to |out_sequence|

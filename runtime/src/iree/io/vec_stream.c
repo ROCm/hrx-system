@@ -58,6 +58,8 @@ typedef struct iree_io_vec_stream_t {
   iree_io_vec_block_t* block_tail;
   // Block containing the current stream offset, NULL if none allocated.
   iree_io_vec_block_t* block_pos;
+  // Unpublished capacity returned by begin_write, or zero when inactive.
+  iree_host_size_t pending_write_capacity;
 } iree_io_vec_stream_t;
 
 static const iree_io_stream_vtable_t iree_io_vec_stream_vtable;
@@ -65,6 +67,17 @@ static const iree_io_stream_vtable_t iree_io_vec_stream_vtable;
 static iree_io_vec_stream_t* iree_io_vec_stream_cast(
     iree_io_stream_t* IREE_RESTRICT base_stream) {
   return (iree_io_vec_stream_t*)base_stream;
+}
+
+static void iree_io_vec_stream_assert_valid(iree_io_vec_stream_t* stream);
+
+static iree_status_t iree_io_vec_stream_validate_no_pending_write(
+    const iree_io_vec_stream_t* stream) {
+  if (stream->pending_write_capacity) {
+    return iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
+                            "a direct write is pending");
+  }
+  return iree_ok_status();
 }
 
 static void iree_io_vec_block_list_free(iree_io_vec_block_t* block,
@@ -99,6 +112,7 @@ IREE_API_EXPORT iree_status_t iree_io_vec_stream_create(
   stream->length = 0;
   stream->block_size = block_size;
   stream->block_head = stream->block_tail = stream->block_pos = NULL;
+  stream->pending_write_capacity = 0;
 
   *out_stream = &stream->base;
   IREE_TRACE_ZONE_END(z0);
@@ -122,6 +136,7 @@ IREE_API_EXPORT iree_status_t iree_io_vec_stream_enumerate_blocks(
     void* user_data) {
   IREE_ASSERT_ARGUMENT(base_stream);
   iree_io_vec_stream_t* stream = iree_io_vec_stream_cast(base_stream);
+  IREE_RETURN_IF_ERROR(iree_io_vec_stream_validate_no_pending_write(stream));
   IREE_TRACE_ZONE_BEGIN(z0);
   IREE_TRACE_ZONE_APPEND_VALUE_I64(z0, (int64_t)stream->length);
 
@@ -137,6 +152,104 @@ IREE_API_EXPORT iree_status_t iree_io_vec_stream_enumerate_blocks(
 
   IREE_TRACE_ZONE_END(z0);
   return status;
+}
+
+IREE_API_EXPORT iree_status_t iree_io_vec_stream_begin_write(
+    iree_io_stream_t* base_stream, iree_byte_span_t* out_span) {
+  IREE_ASSERT_ARGUMENT(base_stream);
+  IREE_ASSERT_ARGUMENT(out_span);
+  *out_span = iree_byte_span_empty();
+  iree_io_vec_stream_t* stream = iree_io_vec_stream_cast(base_stream);
+  if (!iree_all_bits_set(base_stream->mode, IREE_IO_STREAM_MODE_WRITABLE)) {
+    return iree_make_status(IREE_STATUS_PERMISSION_DENIED,
+                            "direct writes require a writable vec stream");
+  }
+  if (stream->pending_write_capacity) {
+    return iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
+                            "a direct write is already pending");
+  }
+  if (stream->offset != stream->length) {
+    return iree_make_status(
+        IREE_STATUS_FAILED_PRECONDITION,
+        "direct writes require end-of-stream position; offset %" PRIu64
+        " and length %" PRIu64,
+        stream->offset, stream->length);
+  }
+  if (stream->length == INT64_MAX) {
+    return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
+                            "vec stream has reached maximum length");
+  }
+
+  iree_io_vec_block_t* block = stream->block_tail;
+  if (!block || block->length == block->capacity) {
+    IREE_TRACE_ZONE_BEGIN(z0);
+    IREE_RETURN_AND_END_ZONE_IF_ERROR(
+        z0, iree_allocator_malloc_uninitialized(
+                stream->host_allocator, stream->block_size, (void**)&block));
+    block->next = NULL;
+    block->prev = stream->block_tail;
+    block->offset = stream->length;
+    block->capacity = IREE_IO_VEC_BLOCK_STORAGE_CAPACITY(stream->block_size);
+    block->length = 0;
+    if (stream->block_tail) {
+      stream->block_tail->next = block;
+    } else {
+      stream->block_head = block;
+      stream->block_pos = block;
+    }
+    stream->block_tail = block;
+    IREE_TRACE_ZONE_END(z0);
+  }
+
+  stream->pending_write_capacity =
+      iree_min(block->capacity - block->length,
+               (iree_host_size_t)(INT64_MAX - stream->length));
+  *out_span = iree_make_byte_span(block->contents + block->length,
+                                  stream->pending_write_capacity);
+  return iree_ok_status();
+}
+
+IREE_API_EXPORT iree_status_t iree_io_vec_stream_commit_write(
+    iree_io_stream_t* base_stream, iree_host_size_t length) {
+  IREE_ASSERT_ARGUMENT(base_stream);
+  iree_io_vec_stream_t* stream = iree_io_vec_stream_cast(base_stream);
+  if (!stream->pending_write_capacity) {
+    return iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
+                            "no direct write is pending");
+  }
+  if (length > stream->pending_write_capacity) {
+    return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
+                            "direct write length %" PRIhsz
+                            " exceeds reserved capacity %" PRIhsz,
+                            length, stream->pending_write_capacity);
+  }
+
+  stream->pending_write_capacity = 0;
+  iree_io_vec_block_t* block = stream->block_tail;
+  if (!length) {
+    // A zero-length tail was allocated solely for this reservation. Remove it
+    // so block enumeration and moved byte sequences never expose empty
+    // segments.
+    if (!block->length) {
+      stream->block_tail = block->prev;
+      if (stream->block_tail) {
+        stream->block_tail->next = NULL;
+        stream->block_pos = stream->block_tail;
+      } else {
+        stream->block_head = NULL;
+        stream->block_pos = NULL;
+      }
+      iree_allocator_free(stream->host_allocator, block);
+    }
+    return iree_ok_status();
+  }
+
+  block->length += length;
+  stream->length += length;
+  stream->offset = stream->length;
+  stream->block_pos = block;
+  iree_io_vec_stream_assert_valid(stream);
+  return iree_ok_status();
 }
 
 //===----------------------------------------------------------------------===//
@@ -207,12 +320,35 @@ static bool iree_io_vec_stream_byte_sequence_try_get_contiguous_span(
   return true;
 }
 
+static bool iree_io_vec_stream_byte_sequence_try_get_contiguous_range(
+    const iree_byte_sequence_t* base_sequence, uint64_t offset, uint64_t length,
+    iree_const_byte_span_t* out_span) {
+  const iree_io_vec_stream_byte_sequence_t* sequence =
+      iree_io_vec_stream_byte_sequence_const_cast(base_sequence);
+  for (const iree_io_vec_block_t* block = sequence->block_head; block != NULL;
+       block = block->next) {
+    if (offset >= block->length) {
+      offset -= block->length;
+      continue;
+    }
+    if (length > block->length - offset) {
+      return false;
+    }
+    *out_span = iree_make_const_byte_span(
+        block->contents + (iree_host_size_t)offset, (iree_host_size_t)length);
+    return true;
+  }
+  return false;
+}
+
 static const iree_byte_sequence_vtable_t
     iree_io_vec_stream_byte_sequence_vtable = {
         .destroy = iree_io_vec_stream_byte_sequence_destroy,
         .enumerate = iree_io_vec_stream_byte_sequence_enumerate,
         .try_get_contiguous_span =
             iree_io_vec_stream_byte_sequence_try_get_contiguous_span,
+        .try_get_contiguous_range =
+            iree_io_vec_stream_byte_sequence_try_get_contiguous_range,
 };
 
 IREE_API_EXPORT iree_status_t iree_io_vec_stream_move_contents(
@@ -221,6 +357,7 @@ IREE_API_EXPORT iree_status_t iree_io_vec_stream_move_contents(
   IREE_ASSERT_ARGUMENT(out_sequence);
   *out_sequence = NULL;
   iree_io_vec_stream_t* stream = iree_io_vec_stream_cast(base_stream);
+  IREE_RETURN_IF_ERROR(iree_io_vec_stream_validate_no_pending_write(stream));
 
   iree_io_vec_stream_byte_sequence_t* sequence = NULL;
   IREE_RETURN_IF_ERROR(iree_allocator_malloc_uninitialized(
@@ -354,6 +491,7 @@ static iree_status_t iree_io_vec_stream_seek(
     iree_io_stream_pos_t seek_offset) {
   IREE_ASSERT_ARGUMENT(base_stream);
   iree_io_vec_stream_t* stream = iree_io_vec_stream_cast(base_stream);
+  IREE_RETURN_IF_ERROR(iree_io_vec_stream_validate_no_pending_write(stream));
   IREE_TRACE_ZONE_BEGIN(z0);
 
   // We compute a new global offset and then navigate the list based on that. We
@@ -449,6 +587,7 @@ static iree_status_t iree_io_vec_stream_read(
     return iree_ok_status();
   }
   iree_io_vec_stream_t* stream = iree_io_vec_stream_cast(base_stream);
+  IREE_RETURN_IF_ERROR(iree_io_vec_stream_validate_no_pending_write(stream));
   IREE_TRACE_ZONE_BEGIN(z0);
 
   // Determine how many bytes to read based on how many bytes are available
@@ -519,6 +658,7 @@ static iree_status_t iree_io_vec_stream_write(iree_io_stream_t* base_stream,
     return iree_ok_status();
   }
   iree_io_vec_stream_t* stream = iree_io_vec_stream_cast(base_stream);
+  IREE_RETURN_IF_ERROR(iree_io_vec_stream_validate_no_pending_write(stream));
   IREE_TRACE_ZONE_BEGIN(z0);
 
   // Extend the stream storage up to the final size from the current position.
@@ -558,8 +698,8 @@ static iree_status_t iree_io_vec_stream_write(iree_io_stream_t* base_stream,
 
 static iree_status_t iree_io_vec_stream_flush(iree_io_stream_t* base_stream) {
   // Writes immediately update the retained backing blocks.
-  (void)base_stream;
-  return iree_ok_status();
+  return iree_io_vec_stream_validate_no_pending_write(
+      iree_io_vec_stream_cast(base_stream));
 }
 
 static iree_status_t iree_io_vec_stream_fill_1(iree_io_vec_stream_t* stream,
@@ -599,6 +739,7 @@ static iree_status_t iree_io_vec_stream_fill(iree_io_stream_t* base_stream,
   IREE_ASSERT_ARGUMENT(base_stream);
   IREE_ASSERT_ARGUMENT(pattern);
   iree_io_vec_stream_t* stream = iree_io_vec_stream_cast(base_stream);
+  IREE_RETURN_IF_ERROR(iree_io_vec_stream_validate_no_pending_write(stream));
   IREE_TRACE_ZONE_BEGIN(z0);
 
   // Grow the stream to the entire new length (if needed).

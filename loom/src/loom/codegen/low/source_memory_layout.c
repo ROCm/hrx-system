@@ -7,6 +7,7 @@
 #include "loom/codegen/low/source_memory_layout.h"
 
 #include "iree/base/internal/math.h"
+#include "loom/ops/vector/ops.h"
 
 bool loom_low_source_memory_query_byte_shift(int64_t byte_stride,
                                              uint32_t* out_shift) {
@@ -156,6 +157,50 @@ loom_low_source_memory_classify_address_layout(
         return LOOM_LOW_SOURCE_MEMORY_ADDRESS_LAYOUT_UNPROVEN;
       }
     }
+  }
+  return LOOM_LOW_SOURCE_MEMORY_ADDRESS_LAYOUT_COMPACT_ROW_MAJOR;
+}
+
+loom_low_source_memory_address_layout_t
+loom_low_source_memory_classify_fragment_layout(
+    const loom_value_fact_table_t* fact_table, const loom_op_t* fragment_op,
+    const loom_vector_memory_access_t* vector_access,
+    const loom_low_source_memory_axis_byte_stride_t* axis_byte_strides) {
+  if (!axis_byte_strides) {
+    return LOOM_LOW_SOURCE_MEMORY_ADDRESS_LAYOUT_UNPROVEN;
+  }
+  const bool is_load = loom_vector_fragment_load_isa(fragment_op);
+  const loom_value_id_t blocks =
+      is_load ? loom_vector_fragment_load_blocks(fragment_op)
+              : loom_vector_fragment_store_blocks(fragment_op);
+  int64_t block_count = 0;
+  if (blocks != LOOM_VALUE_ID_INVALID &&
+      (!loom_value_facts_as_exact_i64(
+           loom_value_fact_table_lookup(fact_table, blocks), &block_count) ||
+       block_count != 1)) {
+    return LOOM_LOW_SOURCE_MEMORY_ADDRESS_LAYOUT_UNPROVEN;
+  }
+
+  const loom_value_id_t columns =
+      is_load ? loom_vector_fragment_load_columns(fragment_op)
+              : loom_vector_fragment_store_columns(fragment_op);
+  int64_t column_count = 0;
+  int64_t row_byte_count = 0;
+  const int64_t element_byte_count = vector_access->static_element_byte_count;
+  if (!loom_value_facts_as_exact_i64(
+          loom_value_fact_table_lookup(fact_table, columns), &column_count) ||
+      !iree_checked_mul_i64(column_count, element_byte_count,
+                            &row_byte_count)) {
+    return LOOM_LOW_SOURCE_MEMORY_ADDRESS_LAYOUT_UNPROVEN;
+  }
+  const loom_low_source_memory_axis_byte_stride_t* row =
+      &axis_byte_strides[vector_access->view_rank - 2];
+  const loom_low_source_memory_axis_byte_stride_t* column = row + 1;
+  if (row->kind != LOOM_LOW_SOURCE_MEMORY_AXIS_BYTE_STRIDE_STATIC ||
+      row->static_byte_coefficient != row_byte_count ||
+      column->kind != LOOM_LOW_SOURCE_MEMORY_AXIS_BYTE_STRIDE_STATIC ||
+      column->static_byte_coefficient != element_byte_count) {
+    return LOOM_LOW_SOURCE_MEMORY_ADDRESS_LAYOUT_UNPROVEN;
   }
   return LOOM_LOW_SOURCE_MEMORY_ADDRESS_LAYOUT_COMPACT_ROW_MAJOR;
 }

@@ -173,6 +173,68 @@ class CancelRequestTest : public SocketTestBase<> {
   iree_async_event_t* event_ = nullptr;
 };
 
+TEST_P(CancelRequestTest, WaitSendClosedWithdrawalAndReuse) {
+  iree_async_socket_t* client = nullptr;
+  iree_async_socket_t* server = nullptr;
+  iree_async_socket_t* listener = nullptr;
+  EstablishConnection(&client, &server, &listener);
+  iree_async_socket_release(listener);
+  IREE_ASSERT_OK(
+      iree_async_socket_shutdown(client, IREE_ASYNC_SOCKET_SHUTDOWN_WRITE));
+  uint8_t byte;
+  ASSERT_EQ(RecvAll(server, &byte, 1), 0u);
+
+  iree_async_socket_wait_send_closed_operation_t wait = {};
+  for (bool poll_before_cancel : {false, true}) {
+    CancelJoin join(proactor_);
+    iree_async_operation_initialize(
+        &wait.base, IREE_ASYNC_OPERATION_TYPE_SOCKET_WAIT_SEND_CLOSED,
+        IREE_ASYNC_OPERATION_FLAG_NONE, CancelJoin::Complete, &join);
+    wait.socket = server;
+    IREE_ASSERT_OK(iree_async_proactor_submit_one(proactor_, &wait.base));
+    if (poll_before_cancel) {
+      PollAvailable();
+    }
+    ASSERT_TRUE(join.target_pending);
+    join.Cancel(&wait.base);
+    PollUntilCondition([&] { return join.done(); });
+    EXPECT_EQ(join.code, IREE_STATUS_CANCELLED);
+    EXPECT_EQ(join.receipts, 1);
+    EXPECT_EQ(join.terminals, 1);
+  }
+
+  // The same target can also be withdrawn from a caller that uses cancel().
+  CompletionTracker cancelled;
+  iree_async_operation_initialize(
+      &wait.base, IREE_ASYNC_OPERATION_TYPE_SOCKET_WAIT_SEND_CLOSED,
+      IREE_ASYNC_OPERATION_FLAG_NONE, CompletionTracker::Callback, &cancelled);
+  IREE_ASSERT_OK(iree_async_proactor_submit_one(proactor_, &wait.base));
+  PollAvailable();
+  IREE_ASSERT_OK(iree_async_proactor_cancel(proactor_, &wait.base));
+  PollUntilCondition([&] { return cancelled.call_count != 0; });
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_CANCELLED, cancelled.ConsumeStatus());
+  EXPECT_EQ(cancelled.call_count, 1);
+
+  // A local FIN can deliver a native hangup while withdrawal is in flight.
+  // Both outcomes return exactly one target and one cancellation receipt.
+  CancelJoin racing_join(proactor_);
+  iree_async_operation_initialize(
+      &wait.base, IREE_ASYNC_OPERATION_TYPE_SOCKET_WAIT_SEND_CLOSED,
+      IREE_ASYNC_OPERATION_FLAG_NONE, CancelJoin::Complete, &racing_join);
+  IREE_ASSERT_OK(iree_async_proactor_submit_one(proactor_, &wait.base));
+  PollAvailable();
+  IREE_ASSERT_OK(
+      iree_async_socket_shutdown(server, IREE_ASYNC_SOCKET_SHUTDOWN_WRITE));
+  racing_join.Cancel(&wait.base);
+  PollUntilCondition([&] { return racing_join.done(); });
+  EXPECT_TRUE(racing_join.code == IREE_STATUS_OK ||
+              racing_join.code == IREE_STATUS_CANCELLED);
+  EXPECT_EQ(racing_join.receipts, 1);
+  EXPECT_EQ(racing_join.terminals, 1);
+  iree_async_socket_release(server);
+  iree_async_socket_release(client);
+}
+
 TEST_P(CancelRequestTest, CancelBeforeFirstPollWithoutPeerProgress) {
   CancelJoin join(proactor_);
   iree_async_handle_poll_operation_t operation = {};

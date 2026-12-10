@@ -320,7 +320,7 @@ iree_status_t loom_channel_materialize(
       ++action_index;
     }
     blocks[b].actions.end = action_index;
-    for (uint16_t i = 0; i < block->arg_count; ++i) {
+    for (uint16_t i = 0; options->carrier_types && i < block->arg_count; ++i) {
       const loom_value_id_t value = block->arg_ids[i];
       const loom_type_t carrier =
           options->carrier_types[loom_local_value_domain_ordinal(

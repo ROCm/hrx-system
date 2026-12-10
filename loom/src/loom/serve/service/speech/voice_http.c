@@ -6,8 +6,48 @@
 
 #include "loom/serve/service/speech/voice_http.h"
 
+#include <string.h>
+
 #include "iree/base/internal/json.h"
 #include "iree/base/internal/unicode.h"
+
+typedef struct loom_serve_speech_voice_compare_t {
+  // Expected complete text.
+  iree_string_view_t expected;
+  // Number of bytes already compared.
+  iree_host_size_t offset;
+  // False after the first differing segment.
+  bool equal;
+} loom_serve_speech_voice_compare_t;
+
+static iree_status_t loom_serve_speech_voice_compare_segment(
+    void* user_data, iree_const_byte_span_t segment) {
+  loom_serve_speech_voice_compare_t* state =
+      (loom_serve_speech_voice_compare_t*)user_data;
+  if (state->equal && memcmp(state->expected.data + state->offset, segment.data,
+                             segment.data_length) != 0) {
+    state->equal = false;
+  }
+  state->offset += segment.data_length;
+  return iree_ok_status();
+}
+
+static iree_status_t loom_serve_speech_voice_sequence_equal(
+    const iree_byte_sequence_t* sequence, iree_string_view_t expected,
+    bool* out_equal) {
+  *out_equal = false;
+  if (iree_byte_sequence_length(sequence) != expected.size) {
+    return iree_ok_status();
+  }
+  loom_serve_speech_voice_compare_t state = {.expected = expected,
+                                             .equal = true};
+  IREE_RETURN_IF_ERROR(iree_byte_sequence_enumerate(
+      sequence,
+      (iree_byte_sequence_segment_callback_t){
+          .fn = loom_serve_speech_voice_compare_segment, .user_data = &state}));
+  *out_equal = state.equal;
+  return iree_ok_status();
+}
 
 iree_status_t loom_serve_speech_voice_http_parse(
     const loom_serve_http_request_t* request, iree_string_view_t model,
@@ -41,16 +81,18 @@ iree_status_t loom_serve_speech_voice_http_parse(
     }
     fields[field] = part;
   }
-  if (!fields[0] || !fields[1] || !fields[2] ||
-      !iree_string_view_equal(fields[0]->contents, model)) {
+  bool model_equal = false;
+  if (fields[0]) {
+    IREE_RETURN_IF_ERROR(loom_serve_speech_voice_sequence_equal(
+        fields[0]->contents, model, &model_equal));
+  }
+  if (!fields[0] || !fields[1] || !fields[2] || !model_equal) {
     return iree_make_status(
         IREE_STATUS_INVALID_ARGUMENT,
         "voice upload requires the selected model, id, and file");
   }
-  return loom_serve_speech_voice_request_initialize(
-      fields[1]->contents, fields[2]->content_type,
-      iree_make_const_byte_span(fields[2]->contents.data,
-                                fields[2]->contents.size),
+  return loom_serve_speech_voice_request_initialize_from_sequences(
+      fields[1]->contents, fields[2]->content_type, fields[2]->contents,
       host_allocator, out_request);
 }
 
@@ -96,6 +138,7 @@ static iree_status_t loom_serve_speech_voice_string(
 iree_status_t loom_serve_speech_voice_http_remove_parse(
     const loom_serve_http_request_t* request, iree_string_view_t model,
     iree_string_builder_t* out_id) {
+  const iree_string_view_t body = loom_serve_http_request_body_text(request);
   iree_string_view_t content_type;
   if (!loom_serve_http_request_lookup_header(request, IREE_SV("content-type"),
                                              &content_type) ||
@@ -103,11 +146,11 @@ iree_status_t loom_serve_speech_voice_http_remove_parse(
                                     IREE_SV("application/json")) ||
         iree_string_view_equal_case(
             content_type, IREE_SV("application/json; charset=utf-8"))) ||
-      !iree_unicode_utf8_validate(request->body)) {
+      !iree_unicode_utf8_validate(body)) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "voice removal requires UTF-8 application/json");
   }
-  iree_string_view_t cursor = request->body;
+  iree_string_view_t cursor = body;
   iree_string_view_t object;
   IREE_RETURN_IF_ERROR(iree_json_consume_insignificant(&cursor));
   IREE_RETURN_IF_ERROR(iree_json_consume_object(&cursor, &object));

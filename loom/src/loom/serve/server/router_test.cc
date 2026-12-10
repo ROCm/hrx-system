@@ -14,6 +14,15 @@
 
 namespace {
 
+std::string CopySequence(const iree_byte_sequence_t* sequence) {
+  const iree_host_size_t length =
+      (iree_host_size_t)iree_byte_sequence_length(sequence);
+  std::string value(length, '\0');
+  IREE_CHECK_OK(iree_byte_sequence_read(
+      sequence, 0, iree_make_byte_span(value.data(), length)));
+  return value;
+}
+
 using loom_serve::testing::HttpRouterTest;
 using loom_serve::testing::loom_serve_test_model_service_t;
 using loom_serve::testing::ObservationClient;
@@ -43,12 +52,9 @@ TEST_P(HttpRouterTest, MultipartSelectorFollowsFileAndRetainsFieldsWhileHeld) {
         EXPECT_EQ(std::string(parts.values[0].filename.data,
                               parts.values[0].filename.size),
                   "recording.wav");
-        EXPECT_EQ(std::string(parts.values[0].contents.data,
-                              parts.values[0].contents.size),
+        EXPECT_EQ(CopySequence(parts.values[0].contents),
                   std::string("a\0b", 3));
-        EXPECT_EQ(std::string(parts.values[1].contents.data,
-                              parts.values[1].contents.size),
-                  "held");
+        EXPECT_EQ(CopySequence(parts.values[1].contents), "held");
       }
     }
   }

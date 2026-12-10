@@ -250,7 +250,7 @@ def _execute(address, request, scheduled, start):
                 {
                     name: value
                     for name, value in result.items()
-                    if name not in ("id", "created", "model", "usage")
+                    if name not in ("id", "created", "model", "usage", "timings")
                 }
             )
         usage = result.get("usage", {})
@@ -269,7 +269,12 @@ def _execute(address, request, scheduled, start):
             or ("prompt_tokens" in usage and cached > usage["prompt_tokens"])
         ):
             raise ValueError("invalid reported cached_tokens")
+        timings = result.get("timings")
+        if timings is not None and not isinstance(timings, dict):
+            raise ValueError("response timings must be an object")
         record.update(outcome="completed", usage=usage)
+        if timings is not None:
+            record["timings"] = timings
     except (
         OSError,
         http.client.HTTPException,

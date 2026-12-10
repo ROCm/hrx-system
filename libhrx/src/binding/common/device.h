@@ -128,7 +128,9 @@ typedef struct iree_hal_streaming_device_registry_t {
   // Retained execution services owned by this compatibility frontend.
   hrx_runtime_t runtime;
 
-  // Retained sealed group owning every borrowed device view in the registry.
+  // Retained sealed group owning every borrowed device and provisioned-queue
+  // view in the registry. Frontend teardown drains all registered contexts
+  // before releasing this group.
   hrx_device_group_t group;
 
   // Immutable HAL device-creation extension chain selected at initialization.

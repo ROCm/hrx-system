@@ -13,6 +13,7 @@
 #include "common/memory.h"
 #include "common/stream.h"
 #include "graph_analysis.h"
+#include "hrx_runtime.h"
 #include "iree/base/api.h"
 #include "iree/base/internal/arena.h"
 

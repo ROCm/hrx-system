@@ -100,24 +100,26 @@ void ExerciseRequest(char family, const loom_serve_http_request_t* request) {
   iree_status_t status = iree_ok_status();
   switch (family) {
     case 'd':
-      ExerciseFinite(loom_service_decision_protocol(), request->body);
+      ExerciseFinite(loom_service_decision_protocol(),
+                     loom_serve_http_request_body_text(request));
       return;
     case 'e':
-      ExerciseFinite(loom_service_embedding_protocol(), request->body);
+      ExerciseFinite(loom_service_embedding_protocol(),
+                     loom_serve_http_request_body_text(request));
       return;
     case 'i': {
       loom_serve_image_request_t image_request;
       status = loom_serve_image_request_initialize(
-          request->body, IREE_SV("image"), 1024, 1024, iree_allocator_system(),
-          &image_request);
+          loom_serve_http_request_body_text(request), IREE_SV("image"), 1024,
+          1024, iree_allocator_system(), &image_request);
       loom_serve_image_request_deinitialize(&image_request);
       break;
     }
     case 's': {
       loom_serve_speech_request_t speech_request;
       status = loom_serve_speech_request_initialize(
-          request->body, IREE_SV("speech"), iree_allocator_system(),
-          &speech_request);
+          loom_serve_http_request_body_text(request), IREE_SV("speech"),
+          iree_allocator_system(), &speech_request);
       loom_serve_speech_request_deinitialize(&speech_request);
       break;
     }
@@ -142,7 +144,8 @@ void ExerciseRequest(char family, const loom_serve_http_request_t* request) {
           loom_serve_http_multipart_parts(request->multipart),
           IREE_SV("recognition"),
           loom_serve_recognition_format_t{.sample_rate = 16000, .channels = 1},
-          &transcription);
+          iree_allocator_system(), &transcription);
+      loom_serve_transcription_deinitialize(&transcription);
       break;
     }
     default:

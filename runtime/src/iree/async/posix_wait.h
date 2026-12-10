@@ -7,6 +7,7 @@
 #ifndef IREE_ASYNC_POSIX_WAIT_H_
 #define IREE_ASYNC_POSIX_WAIT_H_
 
+#include "iree/async/primitive.h"
 #include "iree/base/api.h"
 
 #if defined(IREE_PLATFORM_LINUX) || defined(IREE_PLATFORM_BSD) || \
@@ -42,6 +43,17 @@ static inline const struct timespec* iree_async_posix_timeout_timespec(
 // Opens a close-on-exec kqueue, returning -1 with errno set on failure.
 int iree_async_posix_kqueue(void);
 #endif
+
+// Opens a private, readable event queue for the write side of a stream that
+// has reached receive EOF. Its independent interests allow ordinary socket
+// sends to use the proactor's level-triggered write readiness concurrently.
+iree_status_t iree_async_posix_send_closed_monitor_open(
+    int socket_fd, iree_async_primitive_t* out_monitor);
+
+// Drains one readiness edge without reading data or clearing socket errors.
+// A nonterminal edge leaves the monitor armed for a subsequent full hangup.
+iree_status_t iree_async_posix_send_closed_monitor_check(int monitor_fd,
+                                                         bool* out_closed);
 
 #if defined(IREE_PLATFORM_APPLE)
 // Darwin has no ppoll. fds[count] is a spare slot for a one-shot timer.

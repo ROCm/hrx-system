@@ -38,6 +38,19 @@ void hrx_device_deinitialize_queues(hrx_device_t device);
 iree_status_t hrx_queue_validate_roles(hrx_queue_t queue,
                                        hrx_queue_role_flags_t required_roles);
 
+// Validates exact queue features before accepting an operation that requires
+// them. The caller has already established that the queue is non-NULL.
+static inline iree_status_t hrx_queue_validate_features(
+    hrx_queue_t queue, iree_hal_queue_feature_flags_t required_queue_features) {
+  if (!iree_all_bits_set(iree_hal_queue_features(queue->hal_queue),
+                         required_queue_features)) {
+    return iree_make_status(
+        IREE_STATUS_FAILED_PRECONDITION,
+        "selected queue does not support required execution features");
+  }
+  return iree_ok_status();
+}
+
 // Returns the transfer/dispatch recording categories supported by |family|.
 // Used when preparing a stream or graph, before recording any operations.
 iree_hal_command_category_t hrx_queue_family_command_categories(
