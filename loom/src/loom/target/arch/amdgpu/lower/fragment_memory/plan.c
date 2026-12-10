@@ -1489,6 +1489,7 @@ static bool loom_amdgpu_fragment_memory_select_addressing(
     const loom_amdgpu_fragment_memory_environment_t* environment,
     const loom_low_source_memory_access_plan_t* source,
     const loom_amdgpu_fragment_memory_address_layout_t* address_layout,
+    const loom_amdgpu_fragment_memory_coordinate_axis_t* coordinate_axes,
     const loom_amdgpu_fragment_memory_runtime_axis_t* runtime_axes,
     uint8_t view_rank, uint16_t wave_size, uint16_t register_count,
     loom_amdgpu_fragment_memory_scalar_base_t* out_scalar_base,
@@ -1511,8 +1512,9 @@ static bool loom_amdgpu_fragment_memory_select_addressing(
       loom_amdgpu_fragment_memory_source_plan_supports_addressing(
           source, out_scalar_base, /*out_constraint_key=*/NULL) &&
       loom_amdgpu_fragment_memory_address_range_fits_u32(
-          source, out_scalar_base, address_layout, runtime_axes, view_rank,
-          wave_size, register_count, /*out_constraint_key=*/NULL)) {
+          source, out_scalar_base, address_layout, coordinate_axes,
+          runtime_axes, view_rank, wave_size, register_count,
+          /*out_constraint_key=*/NULL)) {
     return true;
   }
 
@@ -1525,8 +1527,9 @@ static bool loom_amdgpu_fragment_memory_select_addressing(
   return loom_amdgpu_fragment_memory_source_plan_supports_addressing(
              source, out_scalar_base, out_constraint_key) &&
          loom_amdgpu_fragment_memory_address_range_fits_u32(
-             source, out_scalar_base, address_layout, runtime_axes, view_rank,
-             wave_size, register_count, out_constraint_key);
+             source, out_scalar_base, address_layout, coordinate_axes,
+             runtime_axes, view_rank, wave_size, register_count,
+             out_constraint_key);
 }
 
 static bool loom_amdgpu_fragment_memory_evaluate_prepared(
@@ -1609,13 +1612,15 @@ static bool loom_amdgpu_fragment_memory_evaluate_prepared(
   }
 
   loom_amdgpu_fragment_memory_address_layout_t address_layout = {0};
+  loom_amdgpu_fragment_memory_coordinate_axis_t
+      coordinate_axes[LOOM_AMDGPU_FRAGMENT_MEMORY_VIEW_RANK_CAPACITY] = {0};
   loom_amdgpu_fragment_memory_runtime_axis_t
       runtime_axes[LOOM_AMDGPU_FRAGMENT_MEMORY_VIEW_RANK_CAPACITY] = {0};
   if (!loom_amdgpu_fragment_memory_compile_address_layout(
           prepared->role, role_layout, representation_flags,
           prepared->source_access.view_rank, fragment_rank,
           prepared->source_access.axis_byte_strides, &address_layout,
-          runtime_axes,
+          coordinate_axes, runtime_axes,
           diagnostic != NULL ? &diagnostic->constraint_key : NULL)) {
     return false;
   }
@@ -1646,6 +1651,8 @@ static bool loom_amdgpu_fragment_memory_evaluate_prepared(
     memcpy(transpose_query.static_axis_byte_strides,
            prepared->static_axis_byte_strides,
            sizeof(transpose_query.static_axis_byte_strides));
+    memcpy(transpose_query.coordinate_axes, coordinate_axes,
+           sizeof(transpose_query.coordinate_axes));
     memcpy(transpose_query.runtime_axes, runtime_axes,
            sizeof(transpose_query.runtime_axes));
     use_transpose_load = loom_amdgpu_fragment_memory_select_transpose_load(
@@ -1662,7 +1669,8 @@ static bool loom_amdgpu_fragment_memory_evaluate_prepared(
       !loom_amdgpu_fragment_memory_select_packetization(
           prepared->role, role_layout, payload_form,
           (uint16_t)prepared->source_access.element_byte_count, &address_layout,
-          runtime_axes, prepared->source_access.view_rank, &packetization,
+          coordinate_axes, runtime_axes, prepared->source_access.view_rank,
+          &packetization,
           diagnostic != NULL ? &diagnostic->constraint_key : NULL)) {
     return false;
   }
@@ -1680,9 +1688,9 @@ static bool loom_amdgpu_fragment_memory_evaluate_prepared(
 
   loom_amdgpu_fragment_memory_scalar_base_t scalar_base;
   if (!loom_amdgpu_fragment_memory_select_addressing(
-          environment, &prepared->source_access, &address_layout, runtime_axes,
-          prepared->source_access.view_rank, layout->wave_size,
-          role_layout->register_count, &scalar_base,
+          environment, &prepared->source_access, &address_layout,
+          coordinate_axes, runtime_axes, prepared->source_access.view_rank,
+          layout->wave_size, role_layout->register_count, &scalar_base,
           diagnostic != NULL ? &diagnostic->constraint_key : NULL)) {
     return false;
   }
@@ -1723,6 +1731,7 @@ static bool loom_amdgpu_fragment_memory_evaluate_prepared(
         .schedule_model = environment->schedule_model,
         .layout = layout,
         .address_layout = &address_layout,
+        .coordinate_axes = coordinate_axes,
         .runtime_axes = runtime_axes,
         .static_axis_byte_strides = prepared->static_axis_byte_strides,
         .memory_space = prepared->source_access.memory_space,
@@ -1788,6 +1797,7 @@ static bool loom_amdgpu_fragment_memory_evaluate_prepared(
       out_plan->static_axis_byte_strides[axis] =
           prepared->static_axis_byte_strides[axis];
     }
+    memcpy(out_plan->coordinate_axes, coordinate_axes, sizeof(coordinate_axes));
     memcpy(out_plan->runtime_axes, runtime_axes, sizeof(runtime_axes));
     if (use_transpose_load) {
       loom_amdgpu_fragment_memory_apply_transpose_load(&transpose_choice,

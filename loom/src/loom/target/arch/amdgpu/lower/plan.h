@@ -1290,16 +1290,19 @@ typedef struct loom_amdgpu_fragment_lane_projection_t {
   uint8_t count;
 } loom_amdgpu_fragment_lane_projection_t;
 
-typedef struct loom_amdgpu_fragment_memory_runtime_axis_t {
+typedef struct loom_amdgpu_fragment_memory_coordinate_axis_t {
   // Lane-dependent part of this view axis's logical coordinate.
   loom_amdgpu_fragment_lane_projection_t lane_projection;
   // Logical coordinate increment between separately addressed packed elements.
   uint16_t packed_element_coordinate_stride;
-  // Materializable byte-stride product for this physical view axis.
-  loom_low_source_memory_axis_byte_stride_t byte_stride;
   // Lane-independent logical coordinate of each physical fragment register.
   uint32_t
       register_coordinates[LOOM_AMDGPU_MAX_MATRIX_FRAGMENT_32BIT_REGISTERS];
+} loom_amdgpu_fragment_memory_coordinate_axis_t;
+
+typedef struct loom_amdgpu_fragment_memory_runtime_axis_t {
+  // Materializable byte-stride product for this physical view axis.
+  loom_low_source_memory_axis_byte_stride_t byte_stride;
 } loom_amdgpu_fragment_memory_runtime_axis_t;
 
 #define LOOM_AMDGPU_FRAGMENT_MEMORY_UNIFORM_BIT_PATTERN_INVALID UINT32_MAX
@@ -1358,6 +1361,9 @@ typedef struct loom_amdgpu_fragment_memory_plan_t {
   loom_value_id_t fp8_load_scale_source;
   // Exact compile-time byte stride for each view axis, or zero when dynamic.
   uint32_t static_axis_byte_strides[LOOM_ENCODING_ADDRESS_LAYOUT_MAX_RANK];
+  // Complete logical fragment coordinates indexed by physical view axis.
+  loom_amdgpu_fragment_memory_coordinate_axis_t
+      coordinate_axes[LOOM_AMDGPU_FRAGMENT_MEMORY_VIEW_RANK_CAPACITY];
   // Materialized runtime axes indexed by physical view axis. Entries whose
   // byte stride kind is UNAVAILABLE have no runtime contribution.
   loom_amdgpu_fragment_memory_runtime_axis_t

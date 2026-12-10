@@ -104,7 +104,7 @@ static void loom_amdgpu_fragment_memory_register_coordinates(
 
 static uint16_t loom_amdgpu_fragment_memory_primary_lane_divisor(
     const loom_amdgpu_fragment_memory_address_layout_t* address_layout,
-    const loom_amdgpu_fragment_memory_runtime_axis_t* runtime_axes,
+    const loom_amdgpu_fragment_memory_coordinate_axis_t* coordinate_axes,
     uint8_t view_rank) {
   for (uint8_t i = 0; i < address_layout->lane_term_count; ++i) {
     const loom_amdgpu_fragment_memory_lane_term_t* term =
@@ -114,8 +114,8 @@ static uint16_t loom_amdgpu_fragment_memory_primary_lane_divisor(
     }
   }
   for (uint8_t view_axis = 0; view_axis < view_rank; ++view_axis) {
-    const loom_amdgpu_fragment_memory_runtime_axis_t* axis =
-        &runtime_axes[view_axis];
+    const loom_amdgpu_fragment_memory_coordinate_axis_t* axis =
+        &coordinate_axes[view_axis];
     for (uint8_t i = 0; i < axis->lane_projection.count; ++i) {
       const loom_matrix_fragment_coordinate_projection_term_t* term =
           &axis->lane_projection.terms[i];
@@ -130,8 +130,8 @@ static uint16_t loom_amdgpu_fragment_memory_primary_lane_divisor(
     }
   }
   for (uint8_t view_axis = 0; view_axis < view_rank; ++view_axis) {
-    const loom_amdgpu_fragment_memory_runtime_axis_t* axis =
-        &runtime_axes[view_axis];
+    const loom_amdgpu_fragment_memory_coordinate_axis_t* axis =
+        &coordinate_axes[view_axis];
     for (uint8_t i = 0; i < axis->lane_projection.count; ++i) {
       const uint16_t divisor = axis->lane_projection.terms[i].source_divisor;
       if (divisor > 1) {
@@ -180,9 +180,13 @@ bool loom_amdgpu_fragment_memory_compile_address_layout(
     uint8_t view_rank, uint8_t fragment_rank,
     const loom_low_source_memory_axis_byte_stride_t* axis_byte_strides,
     loom_amdgpu_fragment_memory_address_layout_t* out_address_layout,
+    loom_amdgpu_fragment_memory_coordinate_axis_t* out_coordinate_axes,
     loom_amdgpu_fragment_memory_runtime_axis_t* out_runtime_axes,
     iree_string_view_t* out_constraint_key) {
   *out_address_layout = (loom_amdgpu_fragment_memory_address_layout_t){0};
+  memset(out_coordinate_axes, 0,
+         LOOM_AMDGPU_FRAGMENT_MEMORY_VIEW_RANK_CAPACITY *
+             sizeof(out_coordinate_axes[0]));
   memset(out_runtime_axes, 0,
          LOOM_AMDGPU_FRAGMENT_MEMORY_VIEW_RANK_CAPACITY *
              sizeof(out_runtime_axes[0]));
@@ -236,14 +240,14 @@ bool loom_amdgpu_fragment_memory_compile_address_layout(
     IREE_ASSERT_NE(view_axis, UINT8_MAX);
     const loom_low_source_memory_axis_byte_stride_t* axis_stride =
         &axis_byte_strides[view_axis];
+    loom_amdgpu_fragment_memory_coordinate_axis_t* coordinate_axis =
+        &out_coordinate_axes[view_axis];
+    // Forward terms are grouped by destination and source dimension.
+    if (!coordinate_axis->lane_projection.count) {
+      coordinate_axis->lane_projection.terms = term;
+    }
+    ++coordinate_axis->lane_projection.count;
     if (axis_stride->kind == LOOM_LOW_SOURCE_MEMORY_AXIS_BYTE_STRIDE_DYNAMIC) {
-      loom_amdgpu_fragment_memory_runtime_axis_t* runtime_axis =
-          &out_runtime_axes[view_axis];
-      // Forward terms are grouped by destination and source dimension.
-      if (!runtime_axis->lane_projection.count) {
-        runtime_axis->lane_projection.terms = term;
-      }
-      ++runtime_axis->lane_projection.count;
       out_address_layout->lane_address_cost += 2;
       continue;
     }
@@ -261,7 +265,7 @@ bool loom_amdgpu_fragment_memory_compile_address_layout(
   }
   out_address_layout->primary_lane_divisor =
       loom_amdgpu_fragment_memory_primary_lane_divisor(
-          out_address_layout, out_runtime_axes, view_rank);
+          out_address_layout, out_coordinate_axes, view_rank);
   out_address_layout->linear_lane_byte_stride =
       loom_amdgpu_fragment_memory_linear_lane_byte_stride(out_address_layout);
   if (out_address_layout->linear_lane_byte_stride != 0) {
@@ -288,6 +292,8 @@ bool loom_amdgpu_fragment_memory_compile_address_layout(
       const loom_matrix_fragment_coordinate_dimension_t dimension =
           loom_matrix_fragment_axis_coordinate_dimension(axis);
       const uint32_t coordinate = coordinates[dimension];
+      out_coordinate_axes[view_axis].register_coordinates[register_index] =
+          coordinate;
       if (axis_stride->kind == LOOM_LOW_SOURCE_MEMORY_AXIS_BYTE_STRIDE_STATIC) {
         if (!loom_amdgpu_fragment_memory_add_scaled_stride(
                 coordinate, (uint32_t)axis_stride->static_byte_coefficient,
@@ -297,11 +303,8 @@ bool loom_amdgpu_fragment_memory_compile_address_layout(
         }
         continue;
       }
-      loom_amdgpu_fragment_memory_runtime_axis_t* runtime_axis =
-          &out_runtime_axes[view_axis];
-      IREE_ASSERT_EQ(runtime_axis->byte_stride.kind,
+      IREE_ASSERT_EQ(out_runtime_axes[view_axis].byte_stride.kind,
                      LOOM_LOW_SOURCE_MEMORY_AXIS_BYTE_STRIDE_DYNAMIC);
-      runtime_axis->register_coordinates[register_index] = coordinate;
     }
     out_address_layout->register_byte_offsets[register_index] =
         static_byte_offset;
@@ -313,17 +316,15 @@ bool loom_amdgpu_fragment_memory_compile_address_layout(
         role_layout->packed_element_axis);
     IREE_ASSERT_NE(packed_view_axis, UINT8_MAX);
     IREE_ASSERT_LT(packed_view_axis, view_rank);
+    out_coordinate_axes[packed_view_axis].packed_element_coordinate_stride = 1;
     const loom_low_source_memory_axis_byte_stride_t* packed_stride =
         &axis_byte_strides[packed_view_axis];
     if (packed_stride->kind == LOOM_LOW_SOURCE_MEMORY_AXIS_BYTE_STRIDE_STATIC) {
       out_address_layout->packed_element_byte_stride =
           (uint32_t)packed_stride->static_byte_coefficient;
     } else {
-      loom_amdgpu_fragment_memory_runtime_axis_t* runtime_axis =
-          &out_runtime_axes[packed_view_axis];
-      IREE_ASSERT_EQ(runtime_axis->byte_stride.kind,
+      IREE_ASSERT_EQ(out_runtime_axes[packed_view_axis].byte_stride.kind,
                      LOOM_LOW_SOURCE_MEMORY_AXIS_BYTE_STRIDE_DYNAMIC);
-      runtime_axis->packed_element_coordinate_stride = 1;
     }
   }
   return true;
@@ -335,6 +336,7 @@ bool loom_amdgpu_fragment_memory_select_packetization(
     loom_amdgpu_fragment_memory_payload_form_t payload_form,
     uint16_t element_byte_count,
     const loom_amdgpu_fragment_memory_address_layout_t* address_layout,
+    const loom_amdgpu_fragment_memory_coordinate_axis_t* coordinate_axes,
     const loom_amdgpu_fragment_memory_runtime_axis_t* runtime_axes,
     uint8_t view_rank,
     loom_amdgpu_fragment_memory_packetization_t* out_packetization,
@@ -353,7 +355,9 @@ bool loom_amdgpu_fragment_memory_select_packetization(
   bool has_runtime_packed_element_stride = false;
   for (uint8_t view_axis = 0; view_axis < view_rank; ++view_axis) {
     has_runtime_packed_element_stride |=
-        runtime_axes[view_axis].packed_element_coordinate_stride != 0;
+        runtime_axes[view_axis].byte_stride.kind ==
+            LOOM_LOW_SOURCE_MEMORY_AXIS_BYTE_STRIDE_DYNAMIC &&
+        coordinate_axes[view_axis].packed_element_coordinate_stride != 0;
   }
   // A packed coordinate with zero stride repeats a value; it is not a
   // contiguous register load. The role layout distinguishes this from a
@@ -417,6 +421,7 @@ bool loom_amdgpu_fragment_memory_address_range_fits_u32(
     const loom_low_source_memory_access_plan_t* source,
     const loom_amdgpu_fragment_memory_scalar_base_t* scalar_base,
     const loom_amdgpu_fragment_memory_address_layout_t* address_layout,
+    const loom_amdgpu_fragment_memory_coordinate_axis_t* coordinate_axes,
     const loom_amdgpu_fragment_memory_runtime_axis_t* runtime_axes,
     uint8_t view_rank, uint16_t wave_size, uint16_t register_count,
     iree_string_view_t* out_constraint_key) {
@@ -467,10 +472,16 @@ bool loom_amdgpu_fragment_memory_address_range_fits_u32(
   for (uint8_t view_axis = 0; view_axis < view_rank; ++view_axis) {
     const loom_amdgpu_fragment_memory_runtime_axis_t* runtime_axis =
         &runtime_axes[view_axis];
+    if (runtime_axis->byte_stride.kind !=
+        LOOM_LOW_SOURCE_MEMORY_AXIS_BYTE_STRIDE_DYNAMIC) {
+      continue;
+    }
+    const loom_amdgpu_fragment_memory_coordinate_axis_t* coordinate_axis =
+        &coordinate_axes[view_axis];
     uint64_t maximum_lane_coordinate = 0;
-    for (uint8_t i = 0; i < runtime_axis->lane_projection.count; ++i) {
+    for (uint8_t i = 0; i < coordinate_axis->lane_projection.count; ++i) {
       const loom_matrix_fragment_coordinate_projection_term_t* term =
-          &runtime_axis->lane_projection.terms[i];
+          &coordinate_axis->lane_projection.terms[i];
       const uint64_t maximum_lane_digit =
           term->source_modulus > 1
               ? (uint64_t)term->source_modulus - 1u
@@ -483,11 +494,11 @@ bool loom_amdgpu_fragment_memory_address_range_fits_u32(
          ++register_index) {
       maximum_register_coordinate = iree_max(
           maximum_register_coordinate,
-          (uint64_t)runtime_axis->register_coordinates[register_index]);
+          (uint64_t)coordinate_axis->register_coordinates[register_index]);
     }
     const uint64_t maximum_packed_element_coordinate =
         (uint64_t)(address_layout->payload_elements_per_register - 1u) *
-        runtime_axis->packed_element_coordinate_stride;
+        coordinate_axis->packed_element_coordinate_stride;
     const uint64_t maximum_coordinate = maximum_lane_coordinate +
                                         maximum_register_coordinate +
                                         maximum_packed_element_coordinate;

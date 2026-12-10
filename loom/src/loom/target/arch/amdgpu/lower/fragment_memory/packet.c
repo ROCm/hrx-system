@@ -780,8 +780,14 @@ static bool loom_amdgpu_fragment_memory_publication_group_is_contiguous(
     for (uint8_t view_axis = 0; view_axis < query->view_rank; ++view_axis) {
       const loom_amdgpu_fragment_memory_runtime_axis_t* runtime_axis =
           &query->runtime_axes[view_axis];
-      if (runtime_axis->register_coordinates[register_index + i] !=
-          runtime_axis->register_coordinates[register_index]) {
+      if (runtime_axis->byte_stride.kind !=
+          LOOM_LOW_SOURCE_MEMORY_AXIS_BYTE_STRIDE_DYNAMIC) {
+        continue;
+      }
+      const loom_amdgpu_fragment_memory_coordinate_axis_t* coordinate_axis =
+          &query->coordinate_axes[view_axis];
+      if (coordinate_axis->register_coordinates[register_index + i] !=
+          coordinate_axis->register_coordinates[register_index]) {
         return false;
       }
     }
