@@ -352,7 +352,7 @@ TEST_F(ElasticEmbeddingServiceTest,
       loom_runtime_residency_statistics(retained_residency).committed_bytes,
       kSlabBytes);
   const int cancelled = Send(R"({"model":"fixture","input":["a","bbb"]})");
-  loom_serve_http_connection_t* connection = nullptr;
+  loom_serve_http_claim_t* connection = nullptr;
   ASSERT_NO_FATAL_FAILURE(Accept(cancelled, &connection));
   const auto queued = interface_.snapshot(interface_.runtime.self);
   EXPECT_EQ(queued.queued_requests, 1u);
@@ -405,8 +405,8 @@ TEST_F(ElasticEmbeddingServiceTest,
   iree_notification_await(
       loom_serve_http_server_notification(server_),
       [](void* self) {
-        return loom_serve_http_connection_failed(
-            static_cast<loom_serve_http_connection_t*>(self));
+        return !loom_serve_http_claim_is_open(
+            static_cast<loom_serve_http_claim_t*>(self));
       },
       connection, iree_infinite_timeout());
   EXPECT_TRUE(Step());

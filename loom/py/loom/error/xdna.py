@@ -1005,6 +1005,28 @@ ERR_XDNA_065 = ErrorDef(
     fix_hint="Declare resources in the entry and pass their addresses to the helper.",
 )
 
+# ERR_XDNA_066: Overlapping DMA lifetimes exceed routable capacity.
+ERR_XDNA_066 = ErrorDef(
+    domain=ErrorDomain.XDNA,
+    code=66,
+    severity=Severity.ERROR,
+    summary="The XDNA partition cannot accommodate simultaneous DMA queues.",
+    message=(
+        "cannot place {required} simultaneous {direction} DMA queues for tile "
+        "({column}, {row}) in a {columns}-column partition "
+        "(local capacity {capacity})"
+    ),
+    params=(
+        ErrorParam("required", ParamKind.U64),
+        ErrorParam("direction", ParamKind.STRING),
+        ErrorParam("column", ParamKind.U32),
+        ErrorParam("row", ParamKind.U32),
+        ErrorParam("columns", ParamKind.U32),
+        ErrorParam("capacity", ParamKind.U32),
+    ),
+    fix_hint="Reduce overlapping transfers or allow more columns for shim traffic.",
+)
+
 ALL_XDNA_ERRORS = (
     ERR_XDNA_001,
     ERR_XDNA_005,
@@ -1063,4 +1085,5 @@ ALL_XDNA_ERRORS = (
     ERR_XDNA_063,
     ERR_XDNA_064,
     ERR_XDNA_065,
+    ERR_XDNA_066,
 )

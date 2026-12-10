@@ -423,6 +423,53 @@ static void loom_xdna_kernel_record_overwrite(
   }
 }
 
+// SRAM placement can satisfy native register alignment independently of
+// the caller's buffer. Any padding stays between allocations, outside the
+// logical DMA footprint.
+static uint32_t loom_xdna_kernel_access_alignment(
+    const loom_module_t* module, loom_memory_access_t access,
+    loom_memory_access_operation_kind_t kind,
+    const loom_xdna_tile_memory_facts_t* memory) {
+  loom_value_id_t value;
+  if (kind == LOOM_MEMORY_ACCESS_OPERATION_LOAD &&
+      access.op->result_count == 1) {
+    value = loom_op_const_results(access.op)[0];
+  } else if (kind == LOOM_MEMORY_ACCESS_OPERATION_STORE) {
+    value = loom_memory_access_value(access);
+  } else {
+    return 1;
+  }
+  const loom_type_t type = loom_module_value_type(module, value);
+  uint64_t lanes;
+  if (!loom_type_is_vector(type) ||
+      !loom_type_static_element_count(type, &lanes)) {
+    return 1;
+  }
+  // Both flat vectors and compact fragments move 8x8 panels and
+  // accumulators in native register chunks in either direction.
+  const loom_scalar_type_t element = loom_type_element_type(type);
+  if (lanes == 64 && loom_memory_access_mask(access) == LOOM_VALUE_ID_INVALID &&
+      loom_memory_access_offsets(access) == LOOM_VALUE_ID_INVALID) {
+    if (element == LOOM_SCALAR_TYPE_I8) {
+      return memory->vector_alignment;
+    }
+    if (element == LOOM_SCALAR_TYPE_I32 || element == LOOM_SCALAR_TYPE_F32) {
+      return memory->accumulator_alignment;
+    }
+  }
+  // Other plain loads may fill a whole vector register. Leave narrower
+  // transfers and stores to their type-specific packetization rules.
+  if (loom_vector_load_isa(access.op)) {
+    const int32_t bits = loom_scalar_type_bitwidth(element);
+    uint64_t width;
+    if (bits > 0 && iree_checked_mul_u64(lanes, (uint32_t)bits, &width) &&
+        width == 8u * memory->vector_alignment) {
+      return memory->vector_alignment;
+    }
+  }
+  return 1;
+}
+
 static iree_status_t loom_xdna_kernel_plan_bindings(
     loom_pass_t* pass, loom_module_t* module,
     loom_xdna_kernel_realization_plan_t* plan,
@@ -563,36 +610,21 @@ static iree_status_t loom_xdna_kernel_plan_bindings(
     }
     const loom_memory_access_t memory_access =
         loom_memory_access_cast(module, use->operation);
-    if (loom_memory_access_isa(memory_access) &&
-        loom_memory_access_operation_kind_is_atomic(
-            loom_memory_access_operation_kind(memory_access))) {
+    const loom_memory_access_operation_kind_t kind =
+        loom_memory_access_operation_kind(memory_access);
+    if (loom_memory_access_operation_kind_is_atomic(kind)) {
       plan->rejected = true;
       status = loom_xdna_kernel_reject(
           pass, plan->function.op,
           IREE_SV("non-atomic external buffer accesses"));
       break;
     }
-    // Tile placement can satisfy a wider instruction alignment than the
-    // caller's DMA buffer. Padding belongs between allocations, never in
-    // the logical footprint transferred over the shim.
     loom_xdna_kernel_binding_plan_t* binding = &plan->bindings[binding_index];
-    if (loom_vector_fragment_store_isa(use->operation)) {
-      binding->byte_alignment =
-          iree_max(binding->byte_alignment, memory->accumulator_alignment);
-    } else if (binding->byte_alignment < memory->vector_alignment &&
-               loom_vector_load_isa(use->operation)) {
-      // Only a whole native vector requires this alignment. A large buffer
-      // can also carry narrow or partial vectors with other lowering plans.
-      const loom_type_t type = loom_module_value_type(
-          module, loom_vector_load_result(use->operation));
-      const int32_t bits =
-          loom_scalar_type_bitwidth(loom_type_element_type(type));
-      uint64_t lanes, width;
-      if (bits > 0 && loom_type_static_element_count(type, &lanes) &&
-          iree_checked_mul_u64(lanes, (uint32_t)bits, &width) &&
-          width == 8u * memory->vector_alignment) {
-        binding->byte_alignment = memory->vector_alignment;
-      }
+    if (binding->byte_alignment <
+        iree_max(memory->vector_alignment, memory->accumulator_alignment)) {
+      const uint32_t alignment = loom_xdna_kernel_access_alignment(
+          module, memory_access, kind, memory);
+      binding->byte_alignment = iree_max(binding->byte_alignment, alignment);
     }
     loom_view_access_flags_t access = 0;
     if (iree_any_bit_set(effects, LOOM_STORAGE_ACCESS_READ)) {

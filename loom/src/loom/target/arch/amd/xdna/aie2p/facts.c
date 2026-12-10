@@ -9,13 +9,6 @@
 #include "loom/target/arch/amd/xdna/aie2p/records/target_records.h"
 #include "loom/target/facts_builder.h"
 
-static bool loom_aie2p_target_facts_satisfy_device_requirement(
-    const loom_aie2p_target_facts_t* effective,
-    const loom_aie2p_target_facts_t* requirement) {
-  return requirement->device_profile == NULL ||
-         effective->device_profile == requirement->device_profile;
-}
-
 static bool loom_aie2p_target_facts_satisfy_identity_requirement(
     const loom_target_facts_t* base_effective,
     const loom_target_facts_t* base_requirement) {
@@ -24,8 +17,8 @@ static bool loom_aie2p_target_facts_satisfy_identity_requirement(
   const loom_aie2p_target_facts_t* requirement =
       (const loom_aie2p_target_facts_t*)base_requirement;
   return effective->base.selector == requirement->base.selector &&
-         loom_aie2p_target_facts_satisfy_device_requirement(effective,
-                                                            requirement);
+         loom_xdna_deployment_satisfies(effective->deployment,
+                                        requirement->deployment);
 }
 
 static bool loom_aie2p_target_facts_satisfy_specialization_requirement(
@@ -48,13 +41,13 @@ static bool loom_aie2p_target_facts_satisfy_specialization_requirement(
            iree_all_bits_set(
                base_effective->storage.config.contract_feature_bits,
                base_requirement->storage.config.contract_feature_bits) &&
-           loom_aie2p_target_facts_satisfy_device_requirement(effective,
-                                                              requirement);
+           loom_xdna_deployment_satisfies(effective->deployment,
+                                          requirement->deployment);
   }
   return loom_target_facts_structural_satisfy_specialization_requirement(
              base_effective, base_requirement) &&
-         loom_aie2p_target_facts_satisfy_device_requirement(effective,
-                                                            requirement);
+         loom_xdna_deployment_satisfies(effective->deployment,
+                                        requirement->deployment);
 }
 
 static void loom_aie2p_target_facts_apply_specialization_requirement(
@@ -97,9 +90,8 @@ static iree_string_view_t loom_aie2p_target_facts_identity_name(
     const loom_target_facts_t* base_facts) {
   const loom_aie2p_target_facts_t* facts =
       (const loom_aie2p_target_facts_t*)base_facts;
-  return facts->device_profile != NULL
-             ? iree_make_cstring_view(facts->device_profile->key)
-             : facts->base.storage.bundle.name;
+  return facts->deployment ? facts->deployment->key
+                           : facts->base.storage.bundle.name;
 }
 
 static iree_status_t loom_aie2p_target_facts_project_worker(

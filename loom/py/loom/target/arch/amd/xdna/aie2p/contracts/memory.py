@@ -19,7 +19,10 @@ from loom.target.arch.amd.xdna.aie.memory import (
     access_guards,
     indexed_access,
     indexed_memory,
+    indexed_transfer,
+    matrix_fragment_guards,
     static_displacement,
+    static_index,
     transfer_bytes,
 )
 from loom.target.arch.amd.xdna.aie2p.core_descriptors import AIE2P_CORE_DESCRIPTOR_SET
@@ -466,21 +469,14 @@ def _register_address_emits(
     emits: list[EmitDescriptorOp] = []
     byte_offset = ValueRef.temporary(f"byte_offset{temporary_suffix}")
     address_index = ValueRef.temporary(f"address_index{temporary_suffix}")
-    static_byte_offset = static_displacement(additional_static_byte_offset)
     if address_form is _MemoryAddressForm.MATERIALIZED_STATIC:
-        emits.append(
-            EmitDescriptorOp(
-                descriptor=_descriptor(
-                    "amd.xdna.aie2p.materialize.static-address-index.i20"
-                ),
-                results={"dst": address_index},
-                result_types={"dst": DescriptorResultType()},
-                immediates={"i": static_byte_offset},
-                source_memory=source_memory,
-                form=DescriptorEmitForm.OP,
-            )
+        return static_index(
+            _descriptor("amd.xdna.aie2p.materialize.static-address-index.i20"),
+            source_memory,
+            additional_static_byte_offset,
+            address_index,
         )
-        return tuple(emits), address_index
+    static_byte_offset = static_displacement(additional_static_byte_offset)
     if (
         address_form is _MemoryAddressForm.DYNAMIC_ZERO_STATIC
         and additional_static_byte_offset == 0
@@ -705,12 +701,10 @@ def _chunked_memory_rule(
     value_type: TypePattern,
     descriptor_prefix: str,
     chunk_count: int,
-    chunk_unit_count: int,
     volatile: bool,
     guards: tuple[Guard, ...] = (),
     address_layout: SourceMemoryAddressLayout = SourceMemoryAddressLayout.ANY,
 ) -> DescriptorRule:
-    is_load = operation is SourceMemoryOperation.LOAD
     immediate_memory = address_form is _MemoryAddressForm.IMMEDIATE
     # A pointer copy, modifier, and update amortize over four native accesses.
     # Two chunks need fewer instructions with independent address indexes.
@@ -728,7 +722,8 @@ def _chunked_memory_rule(
     )
 
     emits: list[ContractEmit] = []
-    pointer = ValueRef.source_memory_root()
+    pointer = None
+    modifiers = ()
     if rebase_pointer:
         pointer = ValueRef.temporary("chunk_base")
         emits.extend(
@@ -743,55 +738,25 @@ def _chunked_memory_rule(
                 pointer_type=ValueRef.operand("view"),
             )
         )
-    loaded_chunks: list[ValueRef] = []
-    for chunk_index in range(chunk_count):
-        chunk_byte_offset = chunk_index * transfer_bytes(memory_descriptor)
-        chunk = ValueRef.temporary(f"chunk_{chunk_index}")
-        if is_load:
-            loaded_chunks.append(chunk)
-        else:
-            emits.append(
-                EmitRegisterSlice(
-                    source=ValueRef.operand("value"),
-                    result=chunk,
-                    unit_offset=chunk_index * chunk_unit_count,
-                    unit_count=chunk_unit_count,
-                )
+    elif not immediate_memory:
+        modifiers = tuple(
+            _register_address_emits(
+                source_memory,
+                address_form,
+                additional_static_byte_offset=i * transfer_bytes(memory_descriptor),
+                temporary_suffix=f"_{i}",
             )
-
-        result_type = DescriptorResultType() if is_load else None
-        if rebase_pointer:
-            emits.append(
-                indexed_access(
-                    memory_descriptor,
-                    source_memory,
-                    chunk,
-                    chunk_byte_offset,
-                    pointer=pointer,
-                    result_type=result_type,
-                )
-            )
-        else:
-            emits.extend(
-                _memory_access_emits(
-                    address_form,
-                    memory_descriptor,
-                    source_memory,
-                    chunk,
-                    result_type=result_type,
-                    additional_static_byte_offset=chunk_byte_offset,
-                    temporary_suffix=f"_{chunk_index}",
-                )
-            )
-
-    if is_load:
-        emits.append(
-            EmitRegisterConcat(
-                sources=loaded_chunks,
-                result=ValueRef.result("result"),
-            )
+            for i in range(chunk_count)
         )
-
+    emits.extend(
+        indexed_transfer(
+            memory_descriptor,
+            source_memory,
+            chunk_count,
+            rebased_pointer=pointer,
+            modifiers=modifiers,
+        )
+    )
     return DescriptorRule(
         source_op=source_op,
         descriptor=memory_descriptor,
@@ -817,7 +782,6 @@ def _pair_scalar_memory_rules(*, volatile: bool) -> tuple[DescriptorRule, ...]:
             value_type=_PAIR_SCALAR_MEMORY_TYPE,
             descriptor_prefix=f"amd.xdna.aie2p.{operation.name.lower()}.scalar.i32.indexed",
             chunk_count=2,
-            chunk_unit_count=1,
             volatile=volatile,
         )
         for operation in (SourceMemoryOperation.LOAD, SourceMemoryOperation.STORE)
@@ -1329,7 +1293,6 @@ def _accumulator_memory_rules(*, volatile: bool) -> tuple[DescriptorRule, ...]:
                 f"amd.xdna.aie2p.{operation.name.lower()}.accumulator.indexed"
             ),
             chunk_count=4,
-            chunk_unit_count=1,
             volatile=volatile,
         )
         for element_byte_count, vector_lane_count, value_type in (
@@ -1361,7 +1324,6 @@ def _wide_vector_memory_rules(*, volatile: bool) -> tuple[DescriptorRule, ...]:
                 f"{descriptor_element_type}x{512 // element_bits}.indexed"
             ),
             chunk_count=2,
-            chunk_unit_count=2,
             volatile=volatile,
         )
         for element_type, descriptor_element_type, element_bits in (
@@ -1376,31 +1338,42 @@ def _wide_vector_memory_rules(*, volatile: bool) -> tuple[DescriptorRule, ...]:
     )
 
 
-def _matrix_fragment_store_rules() -> tuple[DescriptorRule, ...]:
-    # This native result layout is exactly four contiguous accumulator chunks.
-    # The source plan supplies their logical origin; the chunk descriptors own
-    # the physical footprint independently of the fragment payload shape.
+def _matrix_fragment_rules() -> tuple[DescriptorRule, ...]:
+    # A compact panel occupies one X register. Either accumulator type
+    # occupies four contiguous register units, as in an ordinary vector.
     return tuple(
         _chunked_memory_rule(
-            SourceMemoryOperation.STORE,
+            operation,
             address_form,
-            source_op=vector.vector_fragment_store,
+            source_op=source_op,
             address_layout=SourceMemoryAddressLayout.COMPACT_ROW_MAJOR,
-            element_byte_count=4,
+            element_byte_count=element_bytes,
             vector_lane_count=1,
-            value_type=Vector(element_type, lanes=64),
-            descriptor_prefix="amd.xdna.aie2p.store.accumulator.indexed",
-            chunk_count=4,
-            chunk_unit_count=1,
+            value_type=Vector(element, lanes=64),
+            descriptor_prefix=f"amd.xdna.aie2p.{prefix}.indexed",
+            chunk_count=parts,
             volatile=False,
-            guards=(
-                Guard.enum_attr_equals("role", "result"),
-                Guard.value_type("view", TypePattern.view(element_type)),
-                Guard.value_i64_range("rows", 8, 8),
-                Guard.value_i64_range("columns", 8, 8),
+            guards=matrix_fragment_guards(element),
+        )
+        for operation, source_op, panel, accumulator in (
+            (
+                SourceMemoryOperation.LOAD,
+                vector.vector_fragment_load,
+                "load.a.i8x64",
+                "load.accumulator",
+            ),
+            (
+                SourceMemoryOperation.STORE,
+                vector.vector_fragment_store,
+                "store.i8x64",
+                "store.accumulator",
             ),
         )
-        for element_type in ("i32", "f32")
+        for element, element_bytes, prefix, parts in (
+            ("i8", 1, panel, 1),
+            ("i32", 4, accumulator, 4),
+            ("f32", 4, accumulator, 4),
+        )
         for address_form in _MemoryAddressForm
     )
 
@@ -1490,7 +1463,7 @@ AIE2P_BUFFER_VALUE_RULES: tuple[DescriptorRule, ...] = (
 
 AIE2P_MEMORY_RULES: tuple[DescriptorRule, ...] = (
     *_raw_buffer_memory_rules(),
-    *_matrix_fragment_store_rules(),
+    *_matrix_fragment_rules(),
     *_scalar_memory_rules(volatile=True),
     *_pair_scalar_memory_rules(volatile=True),
     *_bytewise_scalar_memory_rules(volatile=True),

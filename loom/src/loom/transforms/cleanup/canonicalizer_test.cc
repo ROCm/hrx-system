@@ -155,8 +155,8 @@ class CanonicalizerTest : public ::testing::Test {
 };
 
 typedef struct CanonicalizerPhasePatternState {
-  // Number of existing roots visited during ordered region initialization.
-  uint32_t initialization_visit_count;
+  // Number of roots seen by the counting pattern in its registered phase.
+  uint32_t visit_count;
   // Root inserted by the fixed-point pattern after initialization.
   loom_op_t* inserted_op;
   // True when the fixed-point registry processes inserted_op.
@@ -168,13 +168,13 @@ typedef struct CanonicalizerPhasePatternData {
   CanonicalizerPhasePatternState* state;
 } CanonicalizerPhasePatternData;
 
-static iree_status_t CountRegionInitializationPattern(
-    const loom_rewrite_pattern_t* pattern, void*, loom_op_t*, loom_rewriter_t*,
-    bool* out_changed) {
+static iree_status_t CountPatternVisit(const loom_rewrite_pattern_t* pattern,
+                                       void*, loom_op_t*, loom_rewriter_t*,
+                                       bool* out_changed) {
   const CanonicalizerPhasePatternData* data =
       (const CanonicalizerPhasePatternData*)pattern->user_data;
   CanonicalizerPhasePatternState* state = data->state;
-  ++state->initialization_visit_count;
+  ++state->visit_count;
   *out_changed = false;
   return iree_ok_status();
 }
@@ -227,7 +227,7 @@ TEST_F(CanonicalizerTest, InitializesRegionOnceAndMaintainsNewRoots) {
   CanonicalizerPhasePatternState state = {};
   const CanonicalizerPhasePatternData pattern_data = {&state};
   const loom_rewrite_pattern_t initialization_pattern = {
-      LOOM_OP_TEST_USE, CountRegionInitializationPattern, &pattern_data};
+      LOOM_OP_TEST_USE, CountPatternVisit, &pattern_data};
   loom_rewrite_pattern_registry_storage_t initialization_storage = {};
   InitializeSinglePatternRegistry(&initialization_pattern,
                                   &initialization_storage);
@@ -255,7 +255,7 @@ TEST_F(CanonicalizerTest, InitializesRegionOnceAndMaintainsNewRoots) {
       .refine_boundary = {},
   };
   IREE_EXPECT_OK(run_canonicalize(func_like_, &options));
-  EXPECT_EQ(state.initialization_visit_count, 1u);
+  EXPECT_EQ(state.visit_count, 1u);
   EXPECT_NE(state.inserted_op, nullptr);
   EXPECT_TRUE(state.processed_inserted_op);
 
@@ -282,18 +282,110 @@ TEST_F(CanonicalizerTest, PreFoldPatternsKeepPriority) {
                                        LOOM_LOCATION_UNKNOWN, &terminator));
   CanonicalizerPhasePatternState state = {};
   const CanonicalizerPhasePatternData data = {&state};
-  const loom_rewrite_pattern_t pattern = {
-      LOOM_OP_TEST_ADDI, CountRegionInitializationPattern, &data};
+  const loom_rewrite_pattern_t pattern = {LOOM_OP_TEST_ADDI, CountPatternVisit,
+                                          &data};
   loom_rewrite_pattern_registry_storage_t storage = {};
   InitializeSinglePatternRegistry(&pattern, &storage);
   const loom_canonicalizer_options_t options = {
       .patterns = {.pre_fold = &storage.registry},
   };
   IREE_ASSERT_OK(run_canonicalize(func_like_, &options));
-  EXPECT_EQ(state.initialization_visit_count, 1u);
+  EXPECT_EQ(state.visit_count, 1u);
   EXPECT_EQ(constant_value(loom_op_const_operands(use)[0]), 14);
   loom_rewrite_pattern_registry_storage_deinitialize(&storage);
 }
+
+class CanonicalizerValueBatchTest : public CanonicalizerTest,
+                                    public ::testing::WithParamInterface<bool> {
+};
+
+TEST_P(CanonicalizerValueBatchTest, DependentSubstitutions) {
+  constexpr uint16_t kStages = 32;
+  const loom_type_t type = loom_type_scalar(LOOM_SCALAR_TYPE_I32);
+  loom_value_id_t input = LOOM_VALUE_ID_INVALID;
+  IREE_ASSERT_OK(loom_builder_define_block_arg(
+      &builder_, loom_region_entry_block(body_), type, &input));
+  loom_op_t* zero = nullptr;
+  IREE_ASSERT_OK(loom_test_constant_build(&builder_, loom_attr_i64(0), type,
+                                          LOOM_LOCATION_UNKNOWN, &zero));
+  loom_value_id_t previous = input;
+  loom_op_t* products[kStages];
+  for (uint16_t i = 0; i < kStages; ++i) {
+    loom_op_t* subtract = nullptr;
+    IREE_ASSERT_OK(loom_scalar_subi_build(&builder_, 0, previous,
+                                          loom_test_constant_result(zero), type,
+                                          LOOM_LOCATION_UNKNOWN, &subtract));
+    IREE_ASSERT_OK(loom_scalar_muli_build(
+        &builder_, 0, loom_scalar_subi_result(subtract), input, type,
+        LOOM_LOCATION_UNKNOWN, &products[i]));
+    previous = loom_scalar_muli_result(products[i]);
+  }
+  loom_op_t* use = nullptr;
+  IREE_ASSERT_OK(loom_test_use_build(&builder_, &previous, 1,
+                                     LOOM_LOCATION_UNKNOWN, &use));
+
+  iree_arena_allocator_t arena;
+  iree_arena_initialize(&block_pool_, &arena);
+  loom_pass_value_fact_owner_t owner;
+  loom_pass_value_fact_owner_initialize(&block_pool_, &owner);
+  loom_value_fact_table_t* facts = nullptr;
+  IREE_ASSERT_OK(loom_pass_value_fact_owner_acquire(
+      &owner, module_, loom_pass_value_fact_scope_function(func_like_),
+      &facts));
+  uint32_t product_evaluations = 0;
+  facts->context.refine_operands.user_data = &product_evaluations;
+  facts->context.refine_operands.fn =
+      [](void* data, const loom_value_fact_table_t*, const loom_op_t* op,
+         loom_value_facts_t*) {
+        if (loom_scalar_muli_isa(op)) {
+          ++*static_cast<uint32_t*>(data);
+        }
+        return loom_op_const_operands(op);
+      };
+  CanonicalizerPhasePatternState state = {};
+  const CanonicalizerPhasePatternData data = {&state};
+  const loom_rewrite_pattern_t pattern = {LOOM_OP_SCALAR_SUBI,
+                                          CountPatternVisit, &data};
+  loom_rewrite_pattern_registry_storage_t storage = {};
+  InitializeSinglePatternRegistry(&pattern, &storage);
+  const loom_canonicalizer_options_t options = {
+      .patterns =
+          {
+              .post_type = GetParam() ? &storage.registry : nullptr,
+              .lookup_value_builder =
+                  loom_cleanup_configured_pattern_provider_set()
+                      ->lookup_value_builder,
+          },
+  };
+  loom_canonicalizer_t canonicalizer;
+  IREE_ASSERT_OK(loom_canonicalizer_initialize(
+      module_, &arena, &owner, &kSpecialValuePolicy, nullptr, &canonicalizer));
+  IREE_ASSERT_OK(loom_canonicalizer_run_function(&canonicalizer, func_like_,
+                                                 &options, nullptr));
+  // Every product survives and sees its forwarded operand. Publishing each
+  // subtraction separately would evaluate all remaining products repeatedly.
+  previous = input;
+  for (loom_op_t* product : products) {
+    EXPECT_EQ(loom_scalar_muli_lhs(product), previous);
+    previous = loom_scalar_muli_result(product);
+  }
+  EXPECT_EQ(loom_test_use_values(use).values[0], previous);
+  EXPECT_GE(product_evaluations, kStages);
+  if (GetParam()) {
+    // The registered post-type pattern must see every root before the
+    // lower-priority subtraction builder can replace it.
+    EXPECT_EQ(state.visit_count, kStages);
+  } else {
+    EXPECT_LE(product_evaluations, 4 * kStages);
+  }
+  loom_canonicalizer_deinitialize(&canonicalizer);
+  loom_rewrite_pattern_registry_storage_deinitialize(&storage);
+  loom_pass_value_fact_owner_deinitialize(&owner);
+  iree_arena_deinitialize(&arena);
+}
+
+INSTANTIATE_TEST_SUITE_P(WithAndWithoutPostTypeRule,
+                         CanonicalizerValueBatchTest, ::testing::Bool());
 
 TEST_F(CanonicalizerTest, AddiZeroRight) {
   loom_type_t i32 = loom_type_scalar(LOOM_SCALAR_TYPE_I32);

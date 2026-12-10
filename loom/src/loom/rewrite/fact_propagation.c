@@ -209,6 +209,8 @@ static iree_status_t loom_rewriter_append_fact_entry(
 
 static void loom_rewriter_clear_fact_invalidations(loom_rewriter_t* rewriter) {
   loom_rewriter_fact_queue_t* queue = &rewriter->pending_facts->invalidations;
+  rewriter->published_fact_op_count +=
+      rewriter->pending_facts->invalidation_head;
   for (iree_host_size_t i = 0; i < queue->count; ++i) {
     if (!(queue->values[i]->flags & LOOM_REWRITER_FACT_ACTIVE)) {
       queue->values[i]->flags &= ~(LOOM_REWRITER_FACT_INVALIDATED |
@@ -1464,7 +1466,32 @@ static iree_status_t loom_rewriter_publish_fact_invalidations(
   return status;
 }
 
-iree_status_t loom_rewriter_propagate_value_facts(loom_rewriter_t* rewriter) {
+// A batch can enroll consumers before their producers. Completing a dirty
+// ordinary equation at its SSA position lets all later users see its final
+// publication, including transitive selector identities. The original queue
+// retains cross-block, control, and non-operand dependencies.
+static iree_status_t loom_rewriter_publish_block_equations(
+    loom_rewriter_t* rewriter, loom_block_t* block) {
+  iree_status_t status = iree_ok_status();
+  for (loom_op_t* op = block->first_op; op && iree_status_is_ok(status);
+       op = op->next_op) {
+    if (op->region_count || op->successor_count) {
+      continue;
+    }
+    loom_rewriter_fact_entry_t* entry =
+        loom_rewriter_find_fact_entry(rewriter, op);
+    if (entry && (entry->flags & LOOM_REWRITER_FACT_PENDING)) {
+      const bool inputs_changed =
+          (entry->flags & LOOM_REWRITER_FACT_INPUTS_CHANGED) != 0;
+      loom_rewriter_consume_pending_fact(rewriter, entry);
+      status = loom_rewriter_update_op_facts(rewriter, op, inputs_changed);
+    }
+  }
+  return status;
+}
+
+iree_status_t loom_rewriter_publish_block_value_facts(loom_rewriter_t* rewriter,
+                                                      loom_block_t* block) {
   loom_rewriter_pending_facts_t* pending = rewriter->pending_facts;
   if (!pending) {
     return iree_ok_status();
@@ -1472,6 +1499,11 @@ iree_status_t loom_rewriter_propagate_value_facts(loom_rewriter_t* rewriter) {
   const bool was_publishing = pending->publishing;
   pending->publishing = true;
   iree_status_t status = loom_rewriter_publish_fact_invalidations(rewriter);
+  if (iree_status_is_ok(status) && block && !was_publishing &&
+      pending->operation_head < pending->operations.count &&
+      !pending->blocks.count && !pending->summaries.count) {
+    status = loom_rewriter_publish_block_equations(rewriter, block);
+  }
   while (iree_status_is_ok(status) &&
          (pending->operation_head < pending->operations.count ||
           pending->summaries.count > pending->summary_floor || pending->ready ||
@@ -1549,4 +1581,8 @@ iree_status_t loom_rewriter_propagate_value_facts(loom_rewriter_t* rewriter) {
     loom_rewriter_clear_fact_invalidations(rewriter);
   }
   return status;
+}
+
+iree_status_t loom_rewriter_propagate_value_facts(loom_rewriter_t* rewriter) {
+  return loom_rewriter_publish_block_value_facts(rewriter, NULL);
 }

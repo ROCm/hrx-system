@@ -79,14 +79,25 @@ iree_status_t iree_hal_amd_fabric_query_physical_device_identity(
     iree_string_view_t display_name,
     iree_hal_physical_device_identity_t* out_identity);
 
-// Acquires the caller's proactor entry for the endpoint's native host node.
-// A matching configured node takes precedence; absent proximity or a node
-// outside the pool uses the caller's first entry. Selection creates no new
-// domains and preserves the pool's processor budget and runner. Explicit
-// placement overrides instead use iree_async_proactor_pool_acquire_for_node
-// directly.
+typedef enum iree_hal_amd_fabric_proactor_placement_t {
+  // Prefer the endpoint-reported host node, falling back to the caller's first
+  // service when locality is unknown or unavailable in the pool.
+  IREE_HAL_AMD_FABRIC_PROACTOR_PLACEMENT_ENDPOINT_LOCALITY = 0,
+  // Require exactly the application-selected host node without fallback.
+  IREE_HAL_AMD_FABRIC_PROACTOR_PLACEMENT_EXPLICIT_NODE = 1,
+} iree_hal_amd_fabric_proactor_placement_t;
+
+// Acquires the caller's proactor entry for |endpoint_id|. Endpoint-locality
+// placement prefers |requested_node| when it has a configured entry and
+// otherwise uses the caller's first entry. Explicit placement requires
+// |requested_node| exactly. Selection creates no new domains and preserves the
+// pool's processor budget and runner. Failures retain their original status and
+// are annotated with |endpoint_name|, endpoint identity, placement source, and
+// selected fallback when present.
 iree_status_t iree_hal_amd_fabric_acquire_proactor(
-    iree_async_proactor_pool_t* pool, uint32_t preferred_node,
+    iree_async_proactor_pool_t* pool, const amdf_endpoint_id_t* endpoint_id,
+    iree_string_view_t endpoint_name,
+    iree_hal_amd_fabric_proactor_placement_t placement, uint32_t requested_node,
     iree_async_proactor_pool_entry_t** out_entry);
 
 // Acquires native allocation progress for a physical endpoint and host node.

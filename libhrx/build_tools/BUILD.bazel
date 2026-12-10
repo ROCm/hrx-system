@@ -12,6 +12,14 @@ package(
 )
 
 py_test(
+    name = "exported_api_test",
+    size = "small",
+    srcs = ["exported_api_test.py"],
+    data = ["//libhrx:macos_export_contract_sources"],
+    tags = ["manual"],
+)
+
+py_test(
     name = "presubmit_test",
     size = "small",
     srcs = [
@@ -25,5 +33,8 @@ py_test(
 test_suite(
     name = "presubmit_tests",
     tags = ["manual"],
-    tests = [":presubmit_test"],
+    tests = [
+        ":exported_api_test",
+        ":presubmit_test",
+    ],
 )

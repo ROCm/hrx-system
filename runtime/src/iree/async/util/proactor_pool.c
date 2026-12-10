@@ -11,6 +11,7 @@
 #include "iree/async/proactor_platform.h"
 #include "iree/base/internal/atomics.h"
 #include "iree/base/threading/mutex.h"
+#include "iree/base/threading/numa.h"
 
 // The thread runner is available on platforms with C threading support.
 // On wasm, the JS event loop drives proactors — no runner needed.
@@ -243,6 +244,51 @@ iree_status_t iree_async_proactor_pool_create(
   *out_pool = pool;
   IREE_TRACE_ZONE_END(z0);
   return iree_ok_status();
+}
+
+iree_status_t iree_async_proactor_pool_create_for_online_nodes(
+    iree_async_proactor_pool_options_t options, iree_allocator_t allocator,
+    iree_async_proactor_pool_t** out_pool) {
+  *out_pool = NULL;
+  const iree_thread_affinity_set_t* processor_set =
+      options.proactor_options.worker_processor_set;
+  if (processor_set && iree_thread_affinity_set_is_empty(processor_set)) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "processor budget contains no CPUs");
+  }
+
+  const iree_bitmap_t online_nodes = iree_numa_online_nodes();
+  uint32_t node_ids[IREE_NUMA_MAX_NODES];
+  iree_host_size_t node_count = 0;
+  iree_status_t status = iree_ok_status();
+  for (uint32_t node_id = 0;
+       node_id < online_nodes.bit_count && iree_status_is_ok(status);
+       ++node_id) {
+    if (!iree_bitmap_test(online_nodes, node_id)) {
+      continue;
+    }
+    bool eligible = true;
+    if (processor_set) {
+      iree_thread_affinity_set_t node_processors;
+      status = iree_thread_affinity_query_node(node_id, processor_set,
+                                               &node_processors);
+      eligible = iree_status_is_ok(status) &&
+                 !iree_thread_affinity_set_is_empty(&node_processors);
+    }
+    if (eligible) {
+      node_ids[node_count++] = node_id;
+    }
+  }
+  if (iree_status_is_ok(status) && !node_count) {
+    status = iree_make_status(
+        IREE_STATUS_UNAVAILABLE,
+        "processor budget contains no online NUMA service node");
+  }
+  if (iree_status_is_ok(status)) {
+    status = iree_async_proactor_pool_create(node_count, node_ids, options,
+                                             allocator, out_pool);
+  }
+  return status;
 }
 
 void iree_async_proactor_pool_retain(iree_async_proactor_pool_t* pool) {

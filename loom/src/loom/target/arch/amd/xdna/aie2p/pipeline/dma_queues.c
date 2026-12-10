@@ -8,7 +8,9 @@
 
 #include "iree/base/internal/math.h"
 #include "loom/analysis/pipeline/lifetime_layout.h"
+#include "loom/error/parameter.h"
 #include "loom/target/arch/amd/xdna/aie2p/pipeline/input.h"
+#include "loom/target/arch/amd/xdna/error_catalog.h"
 #include "loom/util/adaptive_sort.h"
 
 typedef struct loom_aie2p_native_dma_queue_binding_t {
@@ -139,6 +141,28 @@ static void loom_aie2p_native_request_dma_queue(
       .engine = engine, .controller = controller};
 }
 
+static iree_status_t loom_aie2p_native_reject_dma_capacity(
+    const loom_aie2p_native_context_t* context, const loom_op_t* op,
+    const loom_aie2p_native_tile_t* tile, unsigned direction,
+    uint64_t required) {
+  const loom_diagnostic_param_t params[] = {
+      loom_param_u64(required),
+      loom_param_string(direction ? IREE_SV("stream-to-memory")
+                                  : IREE_SV("memory-to-stream")),
+      loom_param_u32(tile->coordinate.column),
+      loom_param_u32(tile->coordinate.row),
+      loom_param_u32(context->family->column_count),
+      loom_param_u32(tile->facts->dma.channel_counts[direction]),
+  };
+  const loom_diagnostic_emission_t emission = {
+      .op = op,
+      .error = LOOM_ERR_XDNA_066,
+      .params = params,
+      .param_count = IREE_ARRAYSIZE(params),
+  };
+  return iree_diagnostic_emit(context->pass->diagnostic_emitter, &emission);
+}
+
 iree_status_t loom_aie2p_native_assign_dma_queues(
     loom_aie2p_native_context_t* context,
     const loom_pipeline_realization_t* realization,
@@ -209,10 +233,8 @@ iree_status_t loom_aie2p_native_assign_dma_queues(
     const loom_aie2p_native_tile_t* tile = &context->tiles[i];
     if (tile->facts->kind != LOOM_XDNA_TILE_KIND_SHIM_NOC &&
         extents[0][i * 2].length > tile->facts->dma.channel_counts[0]) {
-      return loom_aie2p_native_reject(
-          context, realization->function.op,
-          IREE_SV(
-              "available DMA queues for simultaneous construction lifetimes"));
+      return loom_aie2p_native_reject_dma_capacity(
+          context, realization->function.op, tile, 0, extents[0][i * 2].length);
     }
   }
   for (iree_host_size_t i = 0; i < sender_count; ++i) {
@@ -305,10 +327,9 @@ iree_status_t loom_aie2p_native_assign_dma_queues(
         }
       }
     } else if (extents[1][i * 2 + 1].length > capacity[1]) {
-      return loom_aie2p_native_reject(
-          context, realization->function.op,
-          IREE_SV(
-              "available DMA queues for simultaneous construction lifetimes"));
+      return loom_aie2p_native_reject_dma_capacity(
+          context, realization->function.op, tile, 1,
+          extents[1][i * 2 + 1].length);
     }
     tile->mm2s_count = (uint8_t)iree_min(extents[0][i * 2].length, capacity[0]);
     tile->s2mm_count =
@@ -392,10 +413,9 @@ iree_status_t loom_aie2p_native_assign_dma_queues(
               overflow_controllers + (next - overflow) * word_count,
               controllers, word_count, southbound_capacity);
           if (!shim) {
-            return loom_aie2p_native_reject(
-                context, realization->function.op,
-                IREE_SV("available DMA queues for simultaneous construction "
-                        "lifetimes"));
+            return loom_aie2p_native_reject_dma_capacity(
+                context, realization->function.op, &context->tiles[tile_index],
+                direction, required);
           }
           uint8_t* assigned = direction ? &shim->s2mm_count : &shim->mm2s_count;
           for (iree_host_size_t word = 0; word < word_count; ++word) {
