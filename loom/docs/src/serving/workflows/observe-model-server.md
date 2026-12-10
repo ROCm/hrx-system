@@ -393,6 +393,12 @@ dashboard samples or Prometheus scrapes. Text and sequence services report
 the operations they currently hold. The topics disappear when the service
 collects the result. Each scrape works with periodic heartbeats disabled.
 
+In **Telemetry**, a text or sequence model card shows the current epoch,
+CPU and device operations, outstanding work or readback signals, and rows
+awaiting output credit. A phase marked **ready** has published its result
+for collection. The line clears at idle and on disconnect. Expand **All
+source counters** for exact observed and target timepoints.
+
 ```sh
 curl --fail --silent --show-error http://127.0.0.1:8080/metrics |
   grep 'model="scout",.*topic="text'

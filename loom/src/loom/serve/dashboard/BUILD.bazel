@@ -41,7 +41,10 @@ _WIRE = [
 
 filegroup(
     name = "chart_sources",
-    srcs = ["charts.js"],
+    srcs = [
+        "charts.js",
+        "model-work.js",
+    ],
 )
 
 filegroup(
@@ -87,6 +90,7 @@ loom_generated_source_family(
         "history.js",
         "management.js",
         "mcp.js",
+        "model-work.js",
         "registration.js",
         "reply-stats.js",
         "settings.js",

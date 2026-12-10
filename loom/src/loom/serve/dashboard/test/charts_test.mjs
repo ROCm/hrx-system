@@ -4,6 +4,34 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { CounterRate, drawChart, Ring } from "../charts.js";
+import { pendingTextWork } from "../model-work.js";
+
+test("model work follows the current observation and exact host timeline", () => {
+  function sample(gauges) {
+    const fields = new Map(), topics = [];
+    for (const [topic, values] of Object.entries(gauges)) {
+      topics.push({ topic });
+      for (const [name, value] of Object.entries(values))
+        fields.set(topic + "." + name, { value: String(value) });
+    }
+    return pendingTextWork(topics, fields);
+  }
+  const target = 2n ** 60n + 1n;
+  const wait = { target, observed: target - 1n, failure_code: 0 };
+  assert.equal(sample({
+    text: { backpressured_rows: 1 }, text_cohort: { epoch: 42 },
+    text_device_epoch_allocations: { published: 0, failure_code: 0 },
+    text_work_wait: wait, text_feedback_wait: { ...wait, target: 0 },
+  }), "Epoch 42 · Device epoch allocations · Waiting for work · 1 row awaiting output credit");
+  assert.equal(sample({
+    text_device_epoch: { published: 1, failure_code: 0 },
+    text_cpu_prepare: { published: 0, failure_code: 0 },
+    text_work_wait: { ...wait, observed: target }, text_feedback_wait: wait,
+  }), "Device epoch ready · CPU prepare · Waiting for readback");
+  assert.equal(sample({ text_feedback_wait: { ...wait, failure_code: 13 } }), "readback failed (13)");
+  assert.equal(sample({ text: { backpressured_rows: 0 } }), "");
+  assert.equal(sample({ embedding: { items: 3 } }), "");
+});
 
 test("rates retain single events above double precision and restart across observation gaps", () => {
   const rate = new CounterRate(), second = 1000000000n, base = 2n ** 60n;

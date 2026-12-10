@@ -2,6 +2,7 @@
 
 import { bytes, CounterRate, drawChart, format, formatRate, integer, RATE_WINDOW_NS, Ring, scaled } from "./charts.js";
 import { chartColors as COLORS } from "./topbar.js";
+import { pendingTextWork } from "./model-work.js";
 import { byId as $, element } from "./view.js";
 
 const ACTIVITY_BUCKET_NS = 1000000000n;
@@ -473,6 +474,8 @@ function updateModel(model, time, timeNs, version, recordHistory) {
   const admission = model.admission ?? (model.admission_open ? "open" : "closed");
   state.phase.textContent = admission + " · " + model.phase;
   state.phase.classList.toggle("closed", !model.admission_open);
+  state.pending.textContent = pendingTextWork(model.topics, fields);
+  state.pending.hidden = !state.pending.textContent;
   updateGauge(state.active, model.active);
   updateGauge(state.queued, model.queued + model.held);
   const capacity = value("text.pool_capacity");
@@ -683,7 +686,10 @@ function disconnect() {
   socket.close();
   socket = undefined;
   for (const ring of Object.values(history)) ring.push(latestTime, NaN);
-  for (const model of models.values()) model.ring.push(latestTime, NaN);
+  for (const model of models.values()) {
+    model.ring.push(latestTime, NaN);
+    model.pending.hidden = true;
+  }
   for (const pool of pools.values()) pool.ring.push(latestTime, NaN);
 }
 

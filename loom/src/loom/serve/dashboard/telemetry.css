@@ -36,6 +36,7 @@ canvas { width: 100%; height: 32px; }
 .model canvas { height: 42px; }
 .model-facts, .legend, .pool-heading, .device-pools, table { margin-top: 6px; }
 .device-link { color: var(--accent); }
+.model [data-field=pending] { border-left: 2px solid var(--accent); padding-left: .5rem; color: var(--text); }
 .device-link:hover { text-decoration: underline; }
 .series-output, .mix .labels span:last-child { color: var(--output); }
 .series-input { color: var(--input); }
