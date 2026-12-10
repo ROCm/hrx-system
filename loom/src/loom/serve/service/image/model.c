@@ -924,8 +924,10 @@ iree_string_view_t loom_serve_image_model_name(
 
 iree_status_t loom_serve_image_model_prepare_request(
     loom_serve_image_model_t* model, const loom_serve_image_request_t* request,
-    loom_service_prepared_request_t* out_prepared) {
+    loom_service_prepared_request_t* out_prepared,
+    iree_status_t* out_rejection) {
   *out_prepared = (loom_service_prepared_request_t){0};
+  *out_rejection = iree_ok_status();
   const iree_string_view_t prompt = iree_string_builder_view(&request->prompt);
   const iree_string_view_t selections =
       iree_string_builder_view(&request->loras);
@@ -958,26 +960,30 @@ iree_status_t loom_serve_image_model_prepare_request(
                      model->control.prepare_request,
                      iree_vm_variant_span_from_array(arguments),
                      iree_vm_variant_span_from_array(results));
+  if (iree_status_is_invalid_argument(status)) {
+    *out_rejection = status;
+    status = iree_ok_status();
+  }
   iree_vm_buffer_t* bytes = NULL;
   int64_t units = 0;
   int64_t tag = 0;
-  if (iree_status_is_ok(status)) {
+  if (iree_status_is_ok(status) && iree_status_is_ok(*out_rejection)) {
     status = iree_vm_buffer_ptr_from_variant_borrowed(&model->control.vm_types,
                                                       results[0], &bytes);
   }
-  if (iree_status_is_ok(status)) {
+  if (iree_status_is_ok(status) && iree_status_is_ok(*out_rejection)) {
     status = iree_vm_i64_from_variant(results[1], &units);
   }
-  if (iree_status_is_ok(status)) {
+  if (iree_status_is_ok(status) && iree_status_is_ok(*out_rejection)) {
     status = iree_vm_i64_from_variant(results[2], &tag);
   }
-  if (iree_status_is_ok(status) &&
+  if (iree_status_is_ok(status) && iree_status_is_ok(*out_rejection) &&
       (!bytes || units <= 0 || (uint64_t)units > model->batch_limit)) {
-    status =
+    *out_rejection =
         iree_make_status(IREE_STATUS_OUT_OF_RANGE,
                          "source request must fit declared batch capacity");
   }
-  if (iree_status_is_ok(status)) {
+  if (iree_status_is_ok(status) && iree_status_is_ok(*out_rejection)) {
     iree_vm_buffer_retain(bytes);
     *out_prepared = (loom_service_prepared_request_t){
         .bytes = bytes, .units = (uint64_t)units, .tag = (uint64_t)tag};
@@ -989,7 +995,8 @@ iree_status_t loom_serve_image_model_prepare_request(
 
 static iree_status_t loom_serve_image_prepare_batch(
     loom_serve_image_model_t* model, iree_host_size_t count,
-    const loom_service_prepared_request_t* requests, int64_t* out_tag) {
+    const loom_service_prepared_request_t* requests, int64_t* out_tag,
+    iree_status_t* out_rejection) {
   iree_vm_buffer_t* ranges = NULL;
   iree_vm_buffer_t* packed = NULL;
   IREE_RETURN_IF_ERROR(loom_service_prepared_requests_pack(
@@ -1009,6 +1016,10 @@ static iree_status_t loom_serve_image_prepare_batch(
       loom_runtime_program_invocation(model->control.program),
       model->control.prepare_batch, iree_vm_variant_span_from_array(arguments),
       iree_vm_variant_span_from_array(results));
+  if (iree_status_is_invalid_argument(status)) {
+    *out_rejection = status;
+    status = iree_ok_status();
+  }
   loom_runtime_preparation_t* declarations =
       loom_runtime_preparation_module_take(model->control.preparation);
   const iree_host_size_t stage_count =
@@ -1016,26 +1027,26 @@ static iree_status_t loom_serve_image_prepare_batch(
       (declarations ? loom_runtime_preparation_stage_count(declarations) : 0);
   loom_service_executables_declare(model->executables, declarations);
   int32_t selected = 0;
-  if (iree_status_is_ok(status)) {
+  if (iree_status_is_ok(status) && iree_status_is_ok(*out_rejection)) {
     status = iree_vm_i32_from_variant(results[0], &selected);
   }
-  if (iree_status_is_ok(status) &&
+  if (iree_status_is_ok(status) && iree_status_is_ok(*out_rejection) &&
       (selected < 0 || (uint32_t)selected >= stage_count)) {
     status = iree_make_status(IREE_STATUS_OUT_OF_RANGE,
                               "model selected undeclared stage %d", selected);
   }
   iree_vm_buffer_t* payload = NULL;
-  if (iree_status_is_ok(status)) {
+  if (iree_status_is_ok(status) && iree_status_is_ok(*out_rejection)) {
     status = iree_vm_buffer_ptr_from_variant_borrowed(&model->control.vm_types,
                                                       results[1], &payload);
   }
-  if (iree_status_is_ok(status) &&
+  if (iree_status_is_ok(status) && iree_status_is_ok(*out_rejection) &&
       (!payload || !iree_vm_buffer_length(payload) ||
        iree_vm_buffer_length(payload) > model->input_capacity)) {
     status = iree_make_status(IREE_STATUS_OUT_OF_RANGE,
                               "source request exceeds declared storage");
   }
-  if (iree_status_is_ok(status)) {
+  if (iree_status_is_ok(status) && iree_status_is_ok(*out_rejection)) {
     iree_vm_buffer_retain(payload);
     model->invocation.payload = payload;
     model->invocation.stage = (uint32_t)selected;
@@ -1128,22 +1139,26 @@ iree_status_t loom_serve_image_model_prepare_batch(
     loom_serve_image_model_t* model, iree_host_size_t count,
     const loom_service_prepared_request_t* requests,
     const iree_host_size_t* output_lengths,
-    loom_service_image_prepared_t* out_prepared) {
+    loom_service_image_prepared_t* out_prepared, iree_status_t* out_rejection) {
   *out_prepared = (loom_service_image_prepared_t){0};
+  *out_rejection = iree_ok_status();
   iree_host_size_t output_length = 0;
   for (iree_host_size_t i = 0; i < count; ++i) {
     if (output_lengths[i] >
         iree_min(IREE_HOST_SIZE_MAX, INT64_MAX) - output_length) {
-      return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
-                              "image cohort output exceeds address space");
+      *out_rejection =
+          iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
+                           "image cohort output exceeds address space");
+      return iree_ok_status();
     }
     output_length += output_lengths[i];
   }
   loom_service_executables_capture(model->executables);
   int64_t tag = 0;
-  iree_status_t status =
-      loom_serve_image_prepare_batch(model, count, requests, &tag);
-  if (iree_status_is_ok(status) && output_length != model->output.data_length) {
+  iree_status_t status = loom_serve_image_prepare_batch(model, count, requests,
+                                                        &tag, out_rejection);
+  if (iree_status_is_ok(status) && iree_status_is_ok(*out_rejection) &&
+      output_length != model->output.data_length) {
     status = iree_allocator_realloc(model->host_allocator, output_length,
                                     (void**)&model->output.data);
     if (iree_status_is_ok(status)) {
@@ -1152,7 +1167,7 @@ iree_status_t loom_serve_image_model_prepare_batch(
                                         model->output);
     }
   }
-  if (!iree_status_is_ok(status)) {
+  if (!iree_status_is_ok(status) || !iree_status_is_ok(*out_rejection)) {
     loom_serve_image_model_discard_batch(model);
     return status;
   }
@@ -1204,11 +1219,16 @@ static iree_status_t loom_serve_image_bind_parameters(
 }
 
 iree_status_t loom_serve_image_model_advance_batch(
-    loom_serve_image_model_t* model, bool cancel, bool* out_complete) {
-  IREE_RETURN_IF_ERROR(loom_service_executables_advance(model->executables,
-                                                        cancel, out_complete));
-  if (!cancel && *out_complete) {
-    IREE_RETURN_IF_ERROR(loom_serve_image_bind_parameters(model));
+    loom_serve_image_model_t* model, loom_service_specialization_flags_t flags,
+    loom_service_specialization_result_t* out_result) {
+  IREE_RETURN_IF_ERROR(
+      loom_service_executables_advance(model->executables, flags, out_result));
+  if (iree_status_is_ok(out_result->rejection) && out_result->complete &&
+      !iree_any_bit_set(flags, LOOM_SERVICE_SPECIALIZATION_FLAG_CANCEL)) {
+    out_result->rejection = loom_serve_image_bind_parameters(model);
+    if (!iree_status_is_ok(out_result->rejection)) {
+      return iree_ok_status();
+    }
     const loom_runtime_stage_launch_t* stage = loom_service_executables_stage(
         model->executables, model->invocation.stage);
     const iree_device_size_t alignment =
@@ -1217,8 +1237,10 @@ iree_status_t loom_serve_image_model_advance_batch(
             IREE_DEVICE_SIZE_MAX - (alignment - 1) ||
         model->output.data_length > IREE_DEVICE_SIZE_MAX - (alignment - 1) -
                                         stage->transient.required_byte_length) {
-      return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
-                              "image frame exceeds device address space");
+      out_result->rejection =
+          iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
+                           "image frame exceeds device address space");
+      return iree_ok_status();
     }
     model->invocation.storage[1] = iree_hal_make_pool_reservation_request(
         model->output.data_length, alignment);
@@ -1232,8 +1254,10 @@ iree_status_t loom_serve_image_model_advance_batch(
     if (input_bytes > IREE_DEVICE_SIZE_MAX - (alignment - 1) ||
         iree_device_align(input_bytes, alignment) >
             IREE_DEVICE_SIZE_MAX - workspace_bytes) {
-      return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
-                              "image invocation exceeds device address space");
+      out_result->rejection =
+          iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
+                           "image invocation exceeds device address space");
+      return iree_ok_status();
     }
     model->invocation.storage[0] =
         iree_hal_make_pool_reservation_request(input_bytes, alignment);
@@ -1242,12 +1266,15 @@ iree_status_t loom_serve_image_model_advance_batch(
     // The output never escapes the invocation: collection follows both work
     // and feedback retirement. Its storage and all split command parts share
     // one private high-water until that collection releases the admission pin.
-    IREE_RETURN_IF_ERROR(loom_runtime_residency_prepare_working_set(
+    out_result->rejection = loom_runtime_residency_prepare_working_set(
         loom_service_executables_residency(model->executables),
-        invocation_bytes, 0));
+        invocation_bytes, 0);
+    if (!iree_status_is_ok(out_result->rejection)) {
+      return iree_ok_status();
+    }
     // Register geometry for every member of this allocation transaction so
     // they can occupy one backing range without sharing their lifetimes.
-    return loom_runtime_execution_reserve_workspace(
+    out_result->rejection = loom_runtime_execution_reserve_workspace(
         model->execution, invocation_bytes, alignment);
   }
   return iree_ok_status();
@@ -1348,24 +1375,36 @@ iree_status_t loom_serve_image_model_generate(
   *out_rgba = iree_const_byte_span_empty();
   *out_prepared = (loom_service_image_prepared_t){0};
   loom_service_prepared_request_t prepared_request = {0};
+  iree_status_t rejection = iree_ok_status();
   IREE_RETURN_IF_ERROR(loom_serve_image_model_prepare_request(
-      model, request, &prepared_request));
+      model, request, &prepared_request, &rejection));
+  if (!iree_status_is_ok(rejection)) {
+    return rejection;
+  }
   const iree_host_size_t output_length =
       (iree_host_size_t)request->width * request->height * 4;
   iree_status_t status = loom_serve_image_model_prepare_batch(
-      model, 1, &prepared_request, &output_length, out_prepared);
+      model, 1, &prepared_request, &output_length, out_prepared, &rejection);
   iree_vm_buffer_release(prepared_request.bytes);
   IREE_RETURN_IF_ERROR(status);
+  if (!iree_status_is_ok(rejection)) {
+    return rejection;
+  }
   iree_notification_t notification;
   iree_notification_initialize(&notification);
   loom_serve_image_model_set_observer(
       model, (loom_runtime_wake_callback_t){loom_serve_image_load_notify,
                                             &notification});
-  bool resolved = false;
-  while (iree_status_is_ok(status) && !resolved) {
+  loom_service_specialization_result_t result = {
+      .rejection = iree_ok_status(),
+  };
+  while (iree_status_is_ok(status) && iree_status_is_ok(result.rejection) &&
+         !result.complete) {
     const uint32_t ticket = iree_notification_prepare_wait(&notification);
-    status = loom_serve_image_model_advance_batch(model, false, &resolved);
-    if (resolved || !iree_status_is_ok(status)) {
+    status = loom_serve_image_model_advance_batch(
+        model, LOOM_SERVICE_SPECIALIZATION_FLAG_NONE, &result);
+    if (result.complete || !iree_status_is_ok(status) ||
+        !iree_status_is_ok(result.rejection)) {
       iree_notification_cancel_wait(&notification);
     } else {
       iree_notification_commit_wait(&notification, ticket, IREE_DURATION_ZERO,
@@ -1374,6 +1413,11 @@ iree_status_t loom_serve_image_model_generate(
   }
   loom_serve_image_model_set_observer(model, (loom_runtime_wake_callback_t){0});
   iree_notification_deinitialize(&notification);
+  if (iree_status_is_ok(status)) {
+    status = result.rejection;
+  } else {
+    iree_status_free(result.rejection);
+  }
   if (iree_status_is_ok(status)) {
     status = loom_runtime_residency_acquire_wait(
         loom_service_executables_residency(model->executables));
@@ -1417,17 +1461,19 @@ static iree_status_t loom_serve_image_generator_admit(
 
 static iree_status_t loom_serve_image_generator_prepare(
     void* self, const loom_serve_image_request_t* request,
-    loom_service_prepared_request_t* out_prepared) {
-  return loom_serve_image_model_prepare_request(self, request, out_prepared);
+    loom_service_prepared_request_t* out_prepared,
+    iree_status_t* out_rejection) {
+  return loom_serve_image_model_prepare_request(self, request, out_prepared,
+                                                out_rejection);
 }
 
 static iree_status_t loom_serve_image_generator_prepare_batch(
     void* self, iree_host_size_t count,
     const loom_service_prepared_request_t* requests,
     const iree_host_size_t* output_lengths,
-    loom_service_image_prepared_t* out_prepared) {
-  return loom_serve_image_model_prepare_batch(self, count, requests,
-                                              output_lengths, out_prepared);
+    loom_service_image_prepared_t* out_prepared, iree_status_t* out_rejection) {
+  return loom_serve_image_model_prepare_batch(
+      self, count, requests, output_lengths, out_prepared, out_rejection);
 }
 
 static void loom_serve_image_generator_set_observer(
@@ -1435,9 +1481,10 @@ static void loom_serve_image_generator_set_observer(
   loom_serve_image_model_set_observer(self, observer);
 }
 
-static iree_status_t loom_serve_image_generator_advance(void* self, bool cancel,
-                                                        bool* out_complete) {
-  return loom_serve_image_model_advance_batch(self, cancel, out_complete);
+static iree_status_t loom_serve_image_generator_advance(
+    void* self, loom_service_specialization_flags_t flags,
+    loom_service_specialization_result_t* out_result) {
+  return loom_serve_image_model_advance_batch(self, flags, out_result);
 }
 
 static iree_status_t loom_serve_image_generator_submit(

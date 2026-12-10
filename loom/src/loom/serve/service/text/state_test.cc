@@ -55,7 +55,7 @@ class TextStateTest : public ::testing::TestWithParam<uint32_t> {
     ASSERT_NO_FATAL_FAILURE(MakeStorage(2));
   }
 
-  void MakeStorage(size_t row_count) {
+  void MakeStorage(size_t row_count, size_t workspace_bytes = 64) {
     const bool cache = (GetParam() & 1) != 0;
     const bool table = (GetParam() & 2) != 0;
     const uint64_t carry_stride = (GetParam() & 4) ? 198 * 1024 : 0;
@@ -73,7 +73,7 @@ class TextStateTest : public ::testing::TestWithParam<uint32_t> {
       results[i] = iree_vm_buffer_variant_from_ptr_move(&types, &buffer);
     }
     const uint64_t allocations[] = {
-        64, 128 + slot_count * 128, 64, table_length, 64, 64,
+        workspace_bytes, 128 + slot_count * 128, 64, table_length, 64, 64,
         // Spare carry capacity does not make the
         // checkpoint bank's old index stable.
         iree_max(row_count + 2, 16u) * carry_stride,
@@ -304,6 +304,8 @@ TEST_P(TextStateTest, OptionalRootsRetainOriginsMapsAndCheckpointCarry) {
   ASSERT_NO_FATAL_FAILURE(CacheContents(row, true));
   const std::vector<uint8_t> recurrent(16, 0x58);
   IREE_ASSERT_OK(Upload(row->buffers[TEXT_RECURRENT], 0, recurrent));
+  const std::vector<uint8_t> workspace_prefix(64, 0x79);
+  IREE_ASSERT_OK(Upload(state.epoch.buffers[0], 0, workspace_prefix));
   std::vector<uint8_t> carry(state.storage.carry_stride);
   for (size_t i = 0; i < carry.size(); ++i) {
     carry[i] = static_cast<uint8_t>((i * 17 + i / 256 + 3) % 251);
@@ -331,7 +333,8 @@ TEST_P(TextStateTest, OptionalRootsRetainOriginsMapsAndCheckpointCarry) {
     iree_hal_buffer_retain(state.carry);
     std::unique_ptr<iree_hal_buffer_t, decltype(&iree_hal_buffer_release)>
         previous_carry(state.carry, iree_hal_buffer_release);
-    ASSERT_NO_FATAL_FAILURE(MakeStorage(capacity));
+    const size_t workspace_bytes = capacity * workspace_prefix.size();
+    ASSERT_NO_FATAL_FAILURE(MakeStorage(capacity, workspace_bytes));
     loom_serve_text_storage_t storage;
     IREE_ASSERT_OK(loom_serve_text_storage_initialize(
         &types, results, capacity, 17, 32, host_allocator, &storage));
@@ -346,6 +349,12 @@ TEST_P(TextStateTest, OptionalRootsRetainOriginsMapsAndCheckpointCarry) {
     }
     loom_serve_text_state_complete_resize(&state);
     EXPECT_EQ(state.rows[0], row);
+    EXPECT_EQ(iree_hal_buffer_byte_length(state.residual), workspace_bytes);
+    EXPECT_EQ(state.epoch.buffers[0], state.residual);
+    EXPECT_EQ(row->buffers[TEXT_RESIDUAL], state.residual);
+    EXPECT_EQ(state.rows[capacity - 1]->buffers[TEXT_RESIDUAL], state.residual);
+    ASSERT_NO_FATAL_FAILURE(
+        CheckBytes(state.epoch.buffers[0], 0, workspace_prefix));
     ASSERT_NO_FATAL_FAILURE(CheckMaps());
     ASSERT_NO_FATAL_FAILURE(CacheContents(row, false));
     ASSERT_NO_FATAL_FAILURE(
@@ -430,6 +439,18 @@ TEST_P(TextStateTest, OptionalRootsRetainOriginsMapsAndCheckpointCarry) {
   ASSERT_NO_FATAL_FAILURE(CheckMaps());
   loom_serve_text_state_row_release_reservation(fork);
   loom_serve_text_state_checkpoint_release(checkpoint);
+}
+
+TEST_P(TextStateTest, LargerDirectoryCannotShrinkTheModelWorkspace) {
+  IREE_ASSERT_OK(Allocate());
+  ASSERT_NO_FATAL_FAILURE(MakeStorage(5, 32));
+  loom_serve_text_storage_t storage;
+  IREE_ASSERT_OK(loom_serve_text_storage_initialize(&types, results, 5, 17, 32,
+                                                    host_allocator, &storage));
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                        loom_serve_text_state_resize(&state, 5, &storage));
+  loom_serve_text_storage_deinitialize(&storage);
+  EXPECT_EQ(state.row_count, 2u);
 }
 
 TEST_P(TextStateTest, FinalReleasesRespectOverlappingPlanesAndPrivatePages) {

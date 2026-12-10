@@ -8,6 +8,12 @@ func.decl import("runner") @feedback(%slot: i32, %source: ptr<@HalBuffer>, %offs
 
 func.def public @prepare_request(%model: buffer, %language: buffer, %prompt: buffer, %temperature: f32, %outputs: i32) -> (buffer, buffer) {
   %origin = index.constant 0 : offset
+  %prompt_limit = index.constant 8 : offset
+  %prompt_length = buffer.length %prompt
+  %valid_prompt = index.cmp ule, %prompt_length, %prompt_limit : offset
+  %valid_prompt32 = scalar.extui %valid_prompt : i1 to i32
+  %prompt_diagnostic = buffer.constant utf8("recognition fixture prompt exceeds source capacity") : buffer
+  func.call @require(%valid_prompt32, %prompt_diagnostic) : (i32, buffer)
   %length = index.constant 32 : offset
   %state = buffer.alloca<private> align(8) %length : buffer
   %fields = buffer.view %state[%origin] : buffer -> view<3xi64>
