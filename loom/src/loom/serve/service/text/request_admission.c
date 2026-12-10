@@ -287,6 +287,9 @@ static iree_status_t loom_serve_text_park_idle(
   loom_serve_text_eviction_propose(
       &service->eviction, service->model, &service->cache,
       service->pending.prepared.cached, selected->row, mode, extent, &proposal);
+  if (!proposal.value) {
+    return iree_ok_status();
+  }
   return loom_serve_text_park_decided(service,
                                       service->pending.prepared.request,
                                       service->pending.prepared.cached,
