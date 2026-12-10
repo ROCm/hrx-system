@@ -507,6 +507,9 @@ static iree_status_t loom_serve_text_preemption_make_resume_room(
     loom_serve_text_eviction_propose(&service->eviction, service->model,
                                      &service->cache, NULL, head->row, mode,
                                      extent, &decision);
+    if (!decision.value && service->cache.count >= service->cache.capacity) {
+      loom_serve_text_eviction_propose_oldest(&service->cache, NULL, &decision);
+    }
     loom_serve_text_session_t* row =
         service->cache.count < service->cache.capacity
             ? loom_serve_text_session_cache_oldest_row(
@@ -579,6 +582,46 @@ static iree_status_t loom_serve_text_preemption_make_resume_room(
       &suspending);
 }
 
+// Whether anything but |head| can still free device memory: work in flight,
+// maintenance, a ring decision owed or a request that runs.
+static bool loom_serve_text_preemption_can_progress(
+    const loom_serve_text_service_t* service,
+    const loom_serve_text_session_t* head) {
+  if (loom_serve_text_has_work(service) || service->pool.trim.pending ||
+      service->ring_owed.value ||
+      loom_serve_text_model_is_reclaiming(service->model)) {
+    return true;
+  }
+  for (iree_host_size_t i = 0; i < service->row_count; ++i) {
+    if (service->sessions[i] != head &&
+        loom_serve_text_preemption_is_active(service->sessions[i])) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// Makes room for a blocked resume, and ends the request when nothing can: it
+// goes before every queued request, so waiting would hold them all forever.
+static iree_status_t loom_serve_text_preemption_resume_room(
+    loom_serve_text_service_t* service, loom_serve_text_session_t* head,
+    loom_serve_text_reserve_mode_t mode, uint64_t key, bool* out_blocked) {
+  const uint32_t round = head->request.suspension.round;
+  IREE_RETURN_IF_ERROR(
+      loom_serve_text_preemption_make_resume_room(service, head, mode, key));
+  if (head->request.suspension.round != round ||
+      loom_serve_text_preemption_can_progress(service, head)) {
+    return iree_ok_status();
+  }
+  loom_serve_text_preemption_fail(
+      service, head,
+      iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
+                       "suspended request cannot resume: nothing left running "
+                       "or idle can free the device memory it needs"));
+  *out_blocked = false;
+  return iree_ok_status();
+}
+
 iree_status_t loom_serve_text_preemption_resume(
     loom_serve_text_service_t* service, bool* out_blocked) {
   *out_blocked = false;
@@ -627,8 +670,8 @@ iree_status_t loom_serve_text_preemption_resume(
         loom_serve_text_eviction_demand(&pool, LOOM_SERVE_TEXT_RESERVE_FRESH,
                                         extent, 0, 0);
     if (demand.need_bytes > demand.free_bytes) {
-      return loom_serve_text_preemption_make_resume_room(
-          service, head, LOOM_SERVE_TEXT_RESERVE_FRESH, key);
+      return loom_serve_text_preemption_resume_room(
+          service, head, LOOM_SERVE_TEXT_RESERVE_FRESH, key, out_blocked);
     }
     bool resident = true;
     iree_status_t status = loom_serve_text_row_prefetch(head->row, &resident);
@@ -647,8 +690,8 @@ iree_status_t loom_serve_text_preemption_resume(
       return iree_ok_status();
     }
     if (!submitted) {
-      return loom_serve_text_preemption_make_resume_room(
-          service, head, LOOM_SERVE_TEXT_RESERVE_FRESH, key);
+      return loom_serve_text_preemption_resume_room(
+          service, head, LOOM_SERVE_TEXT_RESERVE_FRESH, key, out_blocked);
     }
     service->completion.frontier = frontier;
     service->preemption.moving = head;
@@ -687,6 +730,6 @@ iree_status_t loom_serve_text_preemption_resume(
   if (result == LOOM_SERVE_TEXT_RESERVE_DEFERRED) {
     return loom_serve_text_submit_trim(service);
   }
-  return loom_serve_text_preemption_make_resume_room(
-      service, head, LOOM_SERVE_TEXT_RESERVE_CONTINUE, key);
+  return loom_serve_text_preemption_resume_room(
+      service, head, LOOM_SERVE_TEXT_RESERVE_CONTINUE, key, out_blocked);
 }
