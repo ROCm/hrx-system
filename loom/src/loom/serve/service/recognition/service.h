@@ -7,7 +7,9 @@
 #ifndef LOOM_SERVE_SERVICE_RECOGNITION_SERVICE_H_
 #define LOOM_SERVE_SERVICE_RECOGNITION_SERVICE_H_
 
+#include "loom/serve/service/recognition/consumer.h"
 #include "loom/serve/service/recognition/stream.h"
+#include "loom/serve/service/recognition/transcription.h"
 #include "loom/serve/service/service.h"
 
 #ifdef __cplusplus
@@ -35,11 +37,10 @@ typedef struct loom_serve_recognition_service_options_t {
   iree_host_size_t conversion_limit;
 } loom_serve_recognition_service_options_t;
 
-// Common native/HTTP owner over continuing-input stream execution. Its bounded
-// request ledger owns admission, drain accounting, and terminal observations.
-// Model work and PCM conversion share the host executor. HTTP upload bytes
-// remain borrowed from a claimed connection through every accepted conversion
-// task, including disconnect and shutdown. Native callers retain final
+// Common semantic owner over continuing-input stream execution. Its bounded
+// request ledger owns admission, drain accounting, terminal observations, and
+// finite transcription inputs independently of frontend delivery. Model work
+// and PCM conversion share the host executor. Native callers retain final
 // documents independently of this owner. The generator/model outlives this
 // owner.
 iree_status_t loom_serve_recognition_service_allocate(
@@ -48,11 +49,35 @@ iree_status_t loom_serve_recognition_service_allocate(
     loom_runtime_telemetry_stream_t* telemetry, iree_allocator_t host_allocator,
     loom_serve_recognition_service_t** out_service);
 
+// Borrows the transport-neutral runtime and native admission capabilities.
+// Frontends compose their own routing and delivery projection over this view.
 loom_serve_service_t loom_serve_recognition_service_interface(
     loom_serve_recognition_service_t* service);
 
+// Copies stable parameters needed to construct an owned finite transcription.
+loom_serve_transcription_options_t
+loom_serve_recognition_service_transcription_options(
+    const loom_serve_recognition_service_t* service);
+
+// Bounded semantic admission on the serialized owner. Acceptance moves both
+// initialized values and clears them. Pressure leaves both untouched and
+// succeeds with |out_accepted| false. Failure also preserves caller ownership.
+iree_status_t loom_serve_recognition_service_try_accept_transcription(
+    loom_serve_recognition_service_t* service,
+    loom_serve_transcription_t* transcription, iree_time_t arrival_time,
+    loom_serve_transcription_consumer_t* consumer, bool* out_accepted);
+
+// Delivers and records a frontend rejection that did not transfer either
+// owning value to the service. Consumes |consumer| and leaves it empty. The
+// borrowed request status selects the frontend response and diagnostic.
+// Delivery failures are request-local and recorded before this returns.
+void loom_serve_recognition_service_decline_transcription(
+    loom_serve_recognition_service_t* service, iree_time_t arrival_time,
+    loom_serve_transcription_consumer_t* consumer,
+    const iree_status_t request_status);
+
 // Releases after STOPPING has drained accepted CPU/device callbacks and every
-// connection claim. Never waits for model execution. NULL is accepted.
+// consumer receipt. Never waits for model execution. NULL is accepted.
 void loom_serve_recognition_service_free(
     loom_serve_recognition_service_t* service);
 

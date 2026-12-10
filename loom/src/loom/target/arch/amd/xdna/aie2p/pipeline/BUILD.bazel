@@ -331,7 +331,9 @@ loom_cc_test(
     srcs = ["dma_queues_test.cc"],
     deps = [
         ":native",
+        "//loom/src/loom/target/arch/amd/xdna:error_defs",
         "//loom/src/loom/target/arch/amd/xdna/array:facts",
+        "//loom/src/loom/testing:diagnostic_matchers",
         "//runtime/src/iree/base/internal:arena",
         "//runtime/src/iree/testing:gtest",
         "//runtime/src/iree/testing:gtest_main",

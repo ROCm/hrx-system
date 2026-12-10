@@ -190,7 +190,7 @@ typedef struct loom_xdna_dma_facts_t {
 
 // Aggregate resources across all physical tiles of one kind.
 typedef struct loom_xdna_tile_resource_totals_t {
-  // Number of physical tiles of this kind in the complete array.
+  // Number of physical tiles of this kind in the selected partition.
   uint32_t physical_tile_count;
   // Total number of hardware locks across the tiles.
   uint32_t lock_count;
@@ -220,8 +220,6 @@ typedef struct loom_xdna_tile_facts_t {
   uint8_t packet_master_select_count;
   // Bit set of configuration-register modules present on the tile.
   uint8_t register_module_bits;
-  // Aggregate resources across all physical tiles of this kind.
-  loom_xdna_tile_resource_totals_t array_resources;
   // Local and program memory geometry.
   loom_xdna_tile_memory_facts_t memory;
   // DMA engine resources and limits.
@@ -364,6 +362,10 @@ static inline iree_host_size_t loom_xdna_array_dma_channel_index(
          channel;
 }
 
+// Immutable NPU2 partitions indexed by admitted width minus one. All widths
+// share the tile, switch, and DMA tables referenced by the planner.
+extern const loom_xdna_array_family_t loom_xdna_npu2_partitions[];
+
 // Returns the complete immutable NPU2 physical-array family.
 const loom_xdna_array_family_t* loom_xdna_npu2_array_family(void);
 
@@ -375,6 +377,10 @@ const loom_xdna_tile_facts_t* loom_xdna_array_tile_facts(
 
 // Returns the unique generated facts for an admitted physical tile kind.
 const loom_xdna_tile_facts_t* loom_xdna_array_tile_kind_facts(
+    const loom_xdna_array_family_t* family, loom_xdna_tile_kind_t tile_kind);
+
+// Aggregate resources available to |tile_kind| within the selected columns.
+loom_xdna_tile_resource_totals_t loom_xdna_array_resource_totals(
     const loom_xdna_array_family_t* family, loom_xdna_tile_kind_t tile_kind);
 
 // Returns the programmable ordinal range for an architectural stream port

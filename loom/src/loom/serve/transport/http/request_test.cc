@@ -327,6 +327,59 @@ TEST(HttpRequestTest, ReceivesContentLengthBodyIntoSequenceStorage) {
   EXPECT_EQ(CopyString(request->body), "hello");
 }
 
+TEST(HttpRequestTest,
+     RetainsProtocolSuffixCoalescedWithProvidedBodyFreeRequest) {
+  loom_serve_http_request_parser_t* parser = nullptr;
+  IREE_ASSERT_OK(loom_serve_http_request_parser_allocate(
+      DefaultLimits(), iree_allocator_system(), &parser));
+  HttpRequestParserPtr parser_owner(parser);
+  IREE_ASSERT_OK(loom_serve_http_request_parser_prepare_receive(parser));
+
+  const std::string headers =
+      "GET /stream HTTP/1.1\r\nHost: local\r\n"
+      "Connection: Upgrade\r\nUpgrade: websocket\r\n\r\n";
+  const std::string protocol_bytes("\x81\x82maskxy", 8);
+  iree_byte_span_t receive_buffer =
+      loom_serve_http_request_parser_receive_buffer(parser);
+  ASSERT_GE(receive_buffer.data_length, headers.size() + protocol_bytes.size());
+  memcpy(receive_buffer.data, headers.data(), headers.size());
+  memcpy(receive_buffer.data + headers.size(), protocol_bytes.data(),
+         protocol_bytes.size());
+  const loom_serve_http_request_t* request = nullptr;
+  IREE_ASSERT_OK(loom_serve_http_request_parser_consume_receive(
+      parser, headers.size() + protocol_bytes.size(), &request, nullptr));
+  ASSERT_NE(request, nullptr);
+  EXPECT_EQ(CopyString(request->path), "/stream");
+  const iree_const_byte_span_t retained =
+      loom_serve_http_request_parser_take_protocol_receive(parser);
+  EXPECT_EQ(std::string(reinterpret_cast<const char*>(retained.data),
+                        retained.data_length),
+            protocol_bytes);
+  EXPECT_FALSE(iree_byte_span_is_empty(
+      loom_serve_http_request_parser_receive_buffer(parser)));
+}
+
+TEST(HttpRequestTest, RetainsProtocolSuffixFromBorrowedReceive) {
+  loom_serve_http_request_parser_t* parser = nullptr;
+  IREE_ASSERT_OK(loom_serve_http_request_parser_allocate(
+      DefaultLimits(), iree_allocator_system(), &parser));
+  HttpRequestParserPtr parser_owner(parser);
+  const std::string protocol_bytes("\x89\x80mask", 6);
+  const std::string wire_request =
+      "GET /stream HTTP/1.1\r\nHost: local\r\n"
+      "Connection: Upgrade\r\nUpgrade: websocket\r\n\r\n" +
+      protocol_bytes;
+  const loom_serve_http_request_t* request = nullptr;
+  IREE_ASSERT_OK(loom_serve_http_request_parser_feed(
+      parser, StringSpan(wire_request), &request, nullptr));
+  ASSERT_NE(request, nullptr);
+  const iree_const_byte_span_t retained =
+      loom_serve_http_request_parser_take_protocol_receive(parser);
+  EXPECT_EQ(std::string(reinterpret_cast<const char*>(retained.data),
+                        retained.data_length),
+            protocol_bytes);
+}
+
 TEST(HttpRequestTest, CompactsChunkFramingWithinDirectReceiveStorage) {
   loom_serve_http_request_parser_t* parser = nullptr;
   IREE_ASSERT_OK(loom_serve_http_request_parser_allocate(

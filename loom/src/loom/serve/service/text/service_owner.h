@@ -54,10 +54,9 @@ typedef enum loom_serve_text_cpu_work_e {
 } loom_serve_text_cpu_work_t;
 
 // An HTTP request waiting for its checkpoint to be read back from disk on
-// every shard of its ring. Its connection claim and request views are retained.
+// every shard of its ring. Its request claim is retained.
 typedef struct loom_serve_text_held_t {
-  loom_serve_http_connection_t* connection;
-  const loom_serve_http_request_t* request;
+  loom_serve_http_claim_t* claim;
   loom_serve_text_receipt_t receipt;
 } loom_serve_text_held_t;
 

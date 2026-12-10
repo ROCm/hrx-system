@@ -749,6 +749,38 @@ static bool loom_low_lower_can_elide_selected_plan(
          !loom_low_lower_selected_plan_storage_required(context, selected_plan);
 }
 
+// A rejected access still depends on its data and dynamic address inputs.
+// Demanding its authored view and shape instead of the canonical address
+// would report missing register recipes for already folded facts.
+static void loom_low_lower_mark_unavailable_storage_demands(
+    loom_low_lower_context_t* context,
+    const loom_low_lower_selected_plan_t* selected_plan) {
+  const loom_low_lower_source_memory_record_t* record =
+      selected_plan->data.unavailable.memory;
+  if (!record || !record->available) {
+    loom_low_lower_require_source_operands_storage(context,
+                                                   selected_plan->source_op);
+    return;
+  }
+  loom_low_lower_require_source_memory_complete_byte_offset_storage(
+      context, &record->access);
+  const loom_memory_access_t access =
+      loom_memory_access_cast(context->module, selected_plan->source_op);
+  const loom_value_id_t inputs[] = {
+      loom_memory_access_value(access),
+      loom_memory_access_mask(access),
+      loom_memory_access_passthrough(access),
+      loom_memory_access_offsets(access),
+      loom_memory_access_expected(access),
+      loom_memory_access_replacement(access),
+  };
+  for (iree_host_size_t i = 0; i < IREE_ARRAYSIZE(inputs); ++i) {
+    if (inputs[i] != LOOM_VALUE_ID_INVALID) {
+      loom_low_lower_mark_value_storage_required(context, inputs[i]);
+    }
+  }
+}
+
 static void loom_low_lower_mark_selected_plan_storage_demands(
     loom_low_lower_context_t* context,
     const loom_low_lower_selected_plan_t* selected_plan) {
@@ -766,10 +798,12 @@ static void loom_low_lower_mark_selected_plan_storage_demands(
     case LOOM_LOW_LOWER_SELECTED_PLAN_FUNCTION_STORAGE:
       // The selected plan retains the extent; no source operand is emitted.
       break;
+    case LOOM_LOW_LOWER_SELECTED_PLAN_UNAVAILABLE:
+      loom_low_lower_mark_unavailable_storage_demands(context, selected_plan);
+      break;
     case LOOM_LOW_LOWER_SELECTED_PLAN_CALL:
     case LOOM_LOW_LOWER_SELECTED_PLAN_INVOKE:
     case LOOM_LOW_LOWER_SELECTED_PLAN_PROJECTED_CALL:
-    case LOOM_LOW_LOWER_SELECTED_PLAN_UNAVAILABLE:
       loom_low_lower_require_source_operands_storage(context,
                                                      selected_plan->source_op);
       break;

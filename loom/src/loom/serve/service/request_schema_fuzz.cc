@@ -10,8 +10,8 @@
 
 #include "iree/base/api.h"
 #include "iree/base/string_builder.h"
-#include "loom/serve/service/image/request.h"
-#include "loom/serve/service/recognition/transcription.h"
+#include "loom/serve/service/image/http.h"
+#include "loom/serve/service/recognition/http.h"
 #include "loom/serve/service/speech/request.h"
 #include "loom/serve/service/speech/voice.h"
 #include "loom/serve/service/speech/voice_http.h"
@@ -109,9 +109,14 @@ void ExerciseRequest(char family, const loom_serve_http_request_t* request) {
       return;
     case 'i': {
       loom_serve_image_request_t image_request;
-      status = loom_serve_image_request_initialize(
-          loom_serve_http_request_body_text(request), IREE_SV("image"), 1024,
-          1024, iree_allocator_system(), &image_request);
+      const loom_serve_image_request_options_t options = {
+          .model = IREE_SV("image"),
+          .width = 1024,
+          .height = 1024,
+          .host_allocator = iree_allocator_system(),
+      };
+      status = loom_serve_image_http_parse(
+          loom_serve_http_request_body_text(request), &options, &image_request);
       loom_serve_image_request_deinitialize(&image_request);
       break;
     }
@@ -140,11 +145,15 @@ void ExerciseRequest(char family, const loom_serve_http_request_t* request) {
     }
     case 't': {
       loom_serve_transcription_t transcription;
+      loom_serve_transcription_response_format_t response_format;
+      const loom_serve_transcription_options_t options = {
+          .model = IREE_SV("recognition"),
+          .format = {.sample_rate = 16000, .channels = 1},
+          .host_allocator = iree_allocator_system(),
+      };
       status = loom_serve_transcription_parse(
-          loom_serve_http_multipart_parts(request->multipart),
-          IREE_SV("recognition"),
-          loom_serve_recognition_format_t{.sample_rate = 16000, .channels = 1},
-          iree_allocator_system(), &transcription);
+          loom_serve_http_multipart_parts(request->multipart), &options,
+          &transcription, &response_format);
       loom_serve_transcription_deinitialize(&transcription);
       break;
     }

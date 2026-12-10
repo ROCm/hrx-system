@@ -166,7 +166,7 @@ TEST_P(RegistryTest, FileRegistrationOwnsAuthoredPathsAndSelectedBase) {
   EXPECT_EQ(model->phase, LOOM_SERVE_REGISTRATION_DECLARED);
   EXPECT_TRUE(model->closed);
   EXPECT_EQ(String(model->service.name), "vectors");
-  EXPECT_STREQ(model->service.endpoint, "/v1/embeddings");
+  EXPECT_STREQ(model->service.http.endpoint, "/v1/embeddings");
   EXPECT_EQ(model->configuration.device_index, 1u);
   EXPECT_EQ(model->configuration.pool_index, 0u);
   EXPECT_EQ(String(model->configuration.pool), "pool");
