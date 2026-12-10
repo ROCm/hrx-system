@@ -39,6 +39,8 @@ def _rocr_names(tokens: list[str], dri: Path, topology: Path) -> list[str]:
     generation = generation_file.read_text()
     devices = []
     first_hidden = None
+    permission_hidden = False
+    missing_render_node = False
     for node in sorted(topology.iterdir(), key=lambda path: int(path.name)):
         try:
             properties = dict(
@@ -46,6 +48,7 @@ def _rocr_names(tokens: list[str], dri: Path, topology: Path) -> list[str]:
             )
         except PermissionError as error:
             if error.errno == errno.EPERM:
+                permission_hidden = True
                 if first_hidden is None:
                     first_hidden = len(devices)
                 continue
@@ -56,6 +59,7 @@ def _rocr_names(tokens: list[str], dri: Path, topology: Path) -> list[str]:
         try:
             (dri / name).stat()
         except FileNotFoundError:
+            missing_render_node = True
             if first_hidden is None:
                 first_hidden = len(devices)
             continue
@@ -64,11 +68,26 @@ def _rocr_names(tokens: list[str], dri: Path, topology: Path) -> list[str]:
     if generation_file.read_text() != generation:
         raise ValueError("KFD topology changed while resolving the runner allocation")
 
+    # An EPERM topology node is a kernel-enforced KFD authorization boundary.
+    # When exactly one compute/render node remains, its process-relative rank
+    # zero has one physical interpretation even though its host rank is hidden.
+    # A missing render mount does not establish that boundary: ROCr may still
+    # rank the readable KFD node, so retain the ambiguity failure in that case.
+    single_cgroup_device = (
+        tokens == ["0"]
+        and permission_hidden
+        and not missing_render_node
+        and len(devices) == 1
+    )
+
     names = []
     for token in tokens:
         if re.fullmatch(r"[0-9]+", token):
             rank = int(token)
             if first_hidden is not None and rank >= first_hidden:
+                if single_cgroup_device:
+                    names.append(devices[0][0])
+                    continue
                 raise ValueError(
                     f"ROCR_VISIBLE_DEVICES rank {rank} crosses a hidden KFD node; supply a physical GPU assignment"
                 )

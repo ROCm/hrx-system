@@ -61,6 +61,19 @@ std::string Copy(iree_string_view_t value) {
   return std::string(value.data ? value.data : "", value.size);
 }
 
+std::string Copy(const iree_byte_sequence_t* sequence) {
+  const iree_host_size_t length =
+      (iree_host_size_t)iree_byte_sequence_length(sequence);
+  std::string value(length, '\0');
+  iree_status_t status = iree_byte_sequence_read(
+      sequence, 0, iree_make_byte_span(value.data(), length));
+  if (!iree_status_is_ok(status)) {
+    iree_status_free(status);
+    std::abort();
+  }
+  return value;
+}
+
 void Snapshot(const loom_serve_http_request_t* request,
               RequestSnapshot* out_snapshot) {
   out_snapshot->method = Copy(request->method);

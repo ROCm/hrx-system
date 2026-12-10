@@ -87,6 +87,7 @@ loom_check_test_suite(
         "low_calls.loom-test",
         "math_contraction.loom-test",
         "math_policy_activations.loom-test",
+        "matrix_saturation.loom-test",
         "module_contracts.loom-test",
         "move_routes.loom-test",
         "native_constant_captures.loom-test",

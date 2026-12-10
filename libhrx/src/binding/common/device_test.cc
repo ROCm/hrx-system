@@ -10,6 +10,7 @@
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
 #include "libhrx/src/libhrx/device.h"
+#include "libhrx/src/libhrx/queue.h"
 
 namespace {
 
@@ -81,12 +82,21 @@ class StreamingDeviceQueueTest : public ::testing::Test {
     hrx_runtime_release(runtime);
     IREE_ASSERT_OK(HRX_CALL(status));
     hrx_device_t device = hrx_device_group_get_device(group_, 0);
+    entry_.hrx_device = device;
     entry_.hal_device = hrx_device_hal(device);
+    iree_slim_mutex_initialize(&entry_.primary_context_mutex);
+    iree_slim_mutex_initialize(&entry_.graph_memory_mutex);
+    iree_arena_block_pool_initialize(4096, iree_allocator_system(),
+                                     &entry_.block_pool);
   }
 
   void TearDown() override {
+    iree_hal_streaming_context_release(context_);
     iree_hal_queue_release(acquired_);
     iree_hal_queue_release(device_local_);
+    iree_arena_block_pool_deinitialize(&entry_.block_pool);
+    iree_slim_mutex_deinitialize(&entry_.graph_memory_mutex);
+    iree_slim_mutex_deinitialize(&entry_.primary_context_mutex);
     hrx_device_group_release(group_);
     group_ = nullptr;
   }
@@ -97,7 +107,41 @@ class StreamingDeviceQueueTest : public ::testing::Test {
   iree_hal_queue_t* acquired_ = nullptr;
   // Caller-owned alternate provisioned queue used by the device view.
   iree_hal_queue_t* device_local_ = nullptr;
+  // Context borrowing the fixture-owned device entry and HRX queue inventory.
+  iree_hal_streaming_context_t* context_ = nullptr;
 };
+
+TEST_F(StreamingDeviceQueueTest, ContextBorrowsExactProvisionedHrxQueue) {
+  iree_hal_queue_t* primary_queue = nullptr;
+  IREE_ASSERT_OK(
+      iree_hal_streaming_device_select_primary_queue(&entry_, &primary_queue));
+  const uint32_t family_ordinal =
+      iree_hal_queue_family_ordinal(iree_hal_queue_family(primary_queue));
+  hrx_queue_t provisioned_queue =
+      hrx_device_get_queue(entry_.hrx_device, family_ordinal, 0);
+  ASSERT_NE(provisioned_queue, nullptr);
+  EXPECT_EQ(provisioned_queue->hal_queue, primary_queue);
+  const int32_t initial_reference_count =
+      iree_atomic_ref_count_load(&provisioned_queue->ref_count);
+
+  IREE_ASSERT_OK(iree_hal_streaming_context_create(
+      &entry_, {.scheduling_mode = IREE_HAL_STREAMING_SCHEDULING_MODE_AUTO},
+      iree_allocator_system(), &context_));
+
+  EXPECT_EQ(context_->queue, primary_queue);
+  EXPECT_EQ(context_->hrx_queue, provisioned_queue);
+  EXPECT_EQ(hrx_queue_get_family_ordinal(context_->hrx_queue), family_ordinal);
+  EXPECT_EQ(iree_atomic_ref_count_load(&provisioned_queue->ref_count),
+            initial_reference_count);
+
+  iree_hal_streaming_context_release(context_);
+  context_ = nullptr;
+  EXPECT_EQ(iree_atomic_ref_count_load(&provisioned_queue->ref_count),
+            initial_reference_count);
+  hrx_queue_params_t queue_params;
+  IREE_EXPECT_OK(
+      HRX_CALL(hrx_queue_query_params(provisioned_queue, &queue_params)));
+}
 
 TEST_F(StreamingDeviceQueueTest, ReusesProvisionedHostLocalQueue) {
   iree_hal_queue_t* provisioned = nullptr;

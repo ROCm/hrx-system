@@ -420,7 +420,8 @@ static iree_status_t loom_serve_text_enqueue(
         named ? iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                                  "sequences use a body session handle, not "
                                  "X-Loom-Session")
-              : loom_serve_text_sequence_parse(request->body, &sequence);
+              : loom_serve_text_sequence_parse(
+                    loom_serve_http_request_body_text(request), &sequence);
     if (!iree_status_is_ok(status)) {
       return loom_serve_text_http_reject(&service->telemetry, connection,
                                          receipt, 400, "Bad Request", status,
@@ -470,8 +471,9 @@ static iree_status_t loom_serve_text_enqueue(
         service->host_allocator);
   }
   loom_serve_text_shard_sequence_t ring_sequence = 0;
-  status = loom_serve_text_shard_fan_out(service, request->body, name,
-                                         checkpoint_name, &ring_sequence);
+  status = loom_serve_text_shard_fan_out(
+      service, loom_serve_http_request_body_text(request), name,
+      checkpoint_name, &ring_sequence);
   if (iree_status_is_deferred(status)) {
     iree_status_ignore(status);
     if (service->held.count == service->held.capacity) {
@@ -500,7 +502,8 @@ static iree_status_t loom_serve_text_enqueue(
                                        503, "Service Unavailable", status,
                                        service->host_allocator);
   }
-  loom_serve_text_pending_push(service, consumer, request->body, name,
+  loom_serve_text_pending_push(service, consumer,
+                               loom_serve_http_request_body_text(request), name,
                                checkpoint, encodes ? &sequence : NULL,
                                ring_sequence, receipt);
   return iree_ok_status();
@@ -601,27 +604,40 @@ static iree_status_t loom_serve_text_prepare_ready(
   return iree_ok_status();
 }
 
-// The rotating first ready row chooses the phase; other rows of that phase
-// can still batch together. Explicit request phase matters: a one-token prompt
-// tail is not a decode. Credit and cancellation were settled before this
-// filter.
-static void loom_serve_text_separate_ready(
+// The first credited row chooses the phase, including one-token prompt tails.
+// Return the first excluded ready row in resident order, or row_count if
+// none. Neither the packer nor the compact continuation sees that row.
+static iree_host_size_t loom_serve_text_separate_ready(
     const loom_serve_text_service_t* service, loom_serve_ready_span_t* ready,
     iree_host_size_t cursor) {
+  const loom_serve_text_session_t* first = NULL;
+  iree_host_size_t excluded = service->row_count;
+  iree_host_size_t row = cursor;
   for (iree_host_size_t i = 0; i < service->row_count; ++i) {
-    const iree_host_size_t first = (cursor + i) % service->row_count;
-    if (!ready[first].token_count) {
-      continue;
-    }
-    const loom_serve_text_request_phase_t phase =
-        service->sessions[first]->request.phase;
-    for (iree_host_size_t row = 0; row < service->row_count; ++row) {
-      if (service->sessions[row]->request.phase != phase) {
+    if (ready[row].token_count) {
+      const loom_serve_text_session_t* session = service->sessions[row];
+      if (!first) {
+        first = session;
+      } else if (session->request.phase != first->request.phase) {
+        if (excluded == service->row_count) {
+          excluded = row;
+        }
         ready[row] = (loom_serve_ready_span_t){0};
       }
     }
-    return;
+    row = row + 1 == service->row_count ? 0 : row + 1;
   }
+  return excluded;
+}
+
+// Respect deferred admission and expansion within the selected phase up to
+// the first excluded resident. Returning to the first admitted row after two
+// device epochs traverses the entire ring, including any gaps in the cohort.
+static iree_host_size_t loom_serve_text_limit_rotation(
+    iree_host_size_t first, iree_host_size_t next, iree_host_size_t excluded) {
+  const bool crossed = first < next ? first < excluded && excluded < next
+                                    : first < excluded || excluded < next;
+  return crossed ? excluded : next;
 }
 
 // Whether to hold this turn's epoch so arrivals still queued can join it.
@@ -699,7 +715,7 @@ static void loom_serve_text_withhold_unplaced(
 
 static iree_status_t loom_serve_text_submit_epoch(
     loom_serve_text_service_t* service, const loom_serve_packing_plan_t* plan,
-    const loom_serve_packed_span_t* scheduled) {
+    const loom_serve_packed_span_t* scheduled, iree_host_size_t excluded) {
   IREE_TRACE_ZONE_BEGIN(z0);
   IREE_TRACE_ZONE_APPEND_TEXT(z0, service->name.data, service->name.size);
   IREE_TRACE_ZONE_APPEND_VALUE_I64(
@@ -736,6 +752,10 @@ static iree_status_t loom_serve_text_submit_epoch(
   service->cursor = loom_serve_text_epoch_prepare(
       &service->scheduling, rows, service->row_count, plan, scheduled,
       &service->epoch, &continuation);
+  if (excluded < service->row_count) {
+    service->cursor = loom_serve_text_limit_rotation(
+        service->epoch.spans[0].row_index, service->cursor, excluded);
+  }
   loom_serve_text_observe(service, "execute");
   const iree_time_t start = iree_time_now();
   iree_slim_mutex_lock(&service->heartbeat.mutex);
@@ -774,10 +794,11 @@ static iree_status_t loom_serve_text_submit_epoch(
 }
 
 static void loom_serve_text_publish_epoch(loom_serve_text_service_t* service) {
-  loom_serve_text_telemetry_epoch(&service->telemetry, &service->heartbeat,
-                                  service->scheduling.schedule_mode,
-                                  service->scheduling.packing_mode,
-                                  &service->epoch, service->sessions);
+  const iree_time_t completed = iree_time_now();
+  loom_serve_text_telemetry_epoch(
+      &service->telemetry, &service->heartbeat,
+      service->scheduling.schedule_mode, service->scheduling.packing_mode,
+      &service->epoch, service->sessions, completed);
   loom_serve_text_observe(service, "output");
   for (iree_host_size_t i = 0; i < service->epoch.count; ++i) {
     loom_serve_text_session_t* session =
@@ -916,7 +937,8 @@ static iree_status_t loom_serve_text_capture_prefix(
     status = loom_serve_text_prefix_cache_submit(
         &service->prefixes, &session->request.chat, session->row, count,
         iree_vm_buffer_const_data(session->request.input.storage),
-        extension_start, service->pending.prepared.prefix, &evicted, &frontier);
+        session->request.input.origin, extension_start,
+        service->pending.prepared.prefix, &evicted, &frontier);
     service->pool.trim.pending |= evicted;
     if (iree_status_is_ok(status) && frontier.semaphores[0]) {
       service->completion.frontier = frontier;
@@ -1562,9 +1584,10 @@ static iree_status_t loom_serve_text_advance_work(
     // rotation it replaces only exists for fairness between rows.
     const iree_host_size_t cursor =
         service->scheduling.shards > 1 ? 0 : service->cursor;
+    iree_host_size_t excluded = service->row_count;
     if (service->scheduling.packing_mode ==
         LOOM_SERVICE_TEXT_PACKING_SEPARATE) {
-      loom_serve_text_separate_ready(service, ready, cursor);
+      excluded = loom_serve_text_separate_ready(service, ready, cursor);
     }
     loom_serve_packed_span_t* spans = service->epoch.planning.scheduled;
     if (loom_serve_text_holds_for_arrivals(service, ready)) {
@@ -1579,7 +1602,7 @@ static iree_status_t loom_serve_text_advance_work(
         cursor, spans);
     if (plan.span_count) {
       *out_progress = true;
-      status = loom_serve_text_submit_epoch(service, &plan, spans);
+      status = loom_serve_text_submit_epoch(service, &plan, spans, excluded);
     } else if (yield_preparation) {
       // With no ready device work, rejection never stalls the remaining FIFO.
       *out_progress |= loom_serve_text_begin_preparation(service);
@@ -1693,12 +1716,6 @@ static iree_status_t loom_serve_text_open_checkpoint(
     loom_serve_text_checkpoint_control_t** out_control) {
   return loom_serve_text_service_try_open_checkpoint(self, request,
                                                      out_control);
-}
-
-static iree_status_t loom_serve_text_sample(
-    void* self, loom_runtime_telemetry_sample_sink_t sink) {
-  loom_serve_text_service_t* service = self;
-  return loom_serve_text_heartbeat_sample(&service->heartbeat, sink);
 }
 
 static loom_service_snapshot_t loom_serve_text_snapshot(void* self) {

@@ -21,6 +21,8 @@ struct loom_service_finite_call_t {
   iree_status_t status;
   // Retained device output, independent of source and command storage.
   loom_service_finite_call_output_t output;
+  // Completed request work, retained independently of service ownership.
+  loom_service_finite_request_statistics_t statistics;
 };
 
 static void loom_service_finite_call_release(loom_service_finite_call_t* call) {
@@ -53,14 +55,16 @@ static void loom_service_finite_call_publish(
 
 static iree_status_t loom_service_finite_call_end(
     void* self, const loom_service_finite_protocol_t* protocol,
-    const iree_status_t status, bool rejected, iree_string_builder_t* output,
-    bool* out_delivered) {
+    const iree_status_t status, bool rejected,
+    const loom_service_finite_request_statistics_t* statistics,
+    iree_string_builder_t* output, bool* out_delivered) {
   loom_service_finite_call_t* call = self;
   *out_delivered = call->caller_open;
   iree_string_builder_deinitialize(&call->storage);
   if (call->caller_open) {
     call->status = iree_status_clone(status);
     if (iree_status_is_ok(status)) {
+      call->statistics = *statistics;
       call->storage = *output;
       iree_string_builder_initialize(output->allocator, output);
     }
@@ -73,13 +77,10 @@ static iree_status_t loom_service_finite_call_end(
   return iree_ok_status();
 }
 
-static iree_status_t loom_service_finite_call_encode(
-    void* self, const loom_service_finite_protocol_t* protocol,
-    const loom_service_finite_request_t* request, iree_string_view_t name,
-    const iree_const_byte_span_t* rows, uint64_t input_tokens,
-    iree_string_builder_t* output) {
+static iree_status_t loom_service_finite_call_prepare_output(
+    void* self, iree_string_builder_t* output) {
   iree_string_builder_reset(output);
-  return protocol->response(request, name, rows, input_tokens, output);
+  return iree_ok_status();
 }
 
 iree_status_t loom_service_finite_call_allocate(
@@ -113,7 +114,7 @@ iree_status_t loom_service_finite_call_allocate(
   };
   static const loom_service_finite_consumer_vtable_t json_vtable = {
       .is_open = loom_service_finite_call_open,
-      .encode = loom_service_finite_call_encode,
+      .prepare_output = loom_service_finite_call_prepare_output,
       .end = loom_service_finite_call_end,
   };
   *out_consumer = (loom_service_finite_consumer_t){
@@ -148,6 +149,13 @@ iree_string_view_t loom_service_finite_call_response(
     const loom_service_finite_call_t* call) {
   return call->service_open ? iree_string_view_empty()
                             : iree_string_builder_view(&call->storage);
+}
+
+const loom_service_finite_request_statistics_t*
+loom_service_finite_call_statistics(const loom_service_finite_call_t* call) {
+  return !call->service_open && iree_status_is_ok(call->status)
+             ? &call->statistics
+             : NULL;
 }
 
 bool loom_service_finite_call_is_complete(

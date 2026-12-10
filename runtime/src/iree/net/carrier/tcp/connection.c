@@ -1711,8 +1711,8 @@ iree_status_t iree_net_tcp_connection_create(
           (iree_net_frame_receive_router_t){.fn = iree_net_tcp_route_receive,
                                             .user_data = connection});
       if (options->receive_mode == IREE_NET_TCP_RECEIVE_MODE_PLACEMENT) {
-        status = iree_net_stream_carrier_set_receive_buffer_provider(
-            stream_carrier, (iree_net_stream_receive_buffer_provider_t){
+        status = iree_net_carrier_set_receive_buffer_provider(
+            stream_carrier, (iree_net_carrier_receive_buffer_provider_t){
                                 .fn = iree_net_tcp_query_receive_buffer,
                                 .user_data = connection->framing_adapter});
       }

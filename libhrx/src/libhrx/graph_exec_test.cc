@@ -8,6 +8,7 @@
 #include <thread>
 #include <vector>
 
+#include "executable.h"
 #include "hrx_internal.h"
 #include "hrx_runtime_cxx.h"
 #include "iree/hal/driver/task/executable/executable.h"
@@ -211,20 +212,36 @@ class GraphKernelTest : public GraphExecSemaphoreTest,
     ASSERT_FALSE(HasFatalFailure());
     const auto queue = hrx_device_get_queue(device_, 0, 0);
     static const iree_hal_task_executable_vtable_t vtable = {
-        .base =
-            {
-                .destroy =
-                    [](iree_hal_executable_t* executable) {
-                      iree_hal_task_executable_deinitialize(
-                          iree_hal_task_executable_cast(executable));
-                      auto* resource =
-                          reinterpret_cast<TestTaskExecutable*>(executable);
-                      resource->destroyed.store(true);
-                      if (resource->on_destroy) {
-                        resource->on_destroy(resource->destroy_data);
-                      }
-                    },
+        .base = {
+            .destroy =
+                [](iree_hal_executable_t* executable) {
+                  iree_hal_task_executable_deinitialize(
+                      iree_hal_task_executable_cast(executable));
+                  auto* resource =
+                      reinterpret_cast<TestTaskExecutable*>(executable);
+                  resource->destroyed.store(true);
+                  if (resource->on_destroy) {
+                    resource->on_destroy(resource->destroy_data);
+                  }
+                },
+            .function_count = [](iree_hal_executable_t*) -> iree_host_size_t {
+              return 1;
             },
+            .function_info =
+                [](iree_hal_executable_t*,
+                   iree_hal_executable_function_t function,
+                   iree_hal_executable_function_info_t* out_info) {
+                  if (!iree_hal_executable_function_is_index_in_range(function,
+                                                                      1)) {
+                    return iree_make_status(IREE_STATUS_OUT_OF_RANGE);
+                  }
+                  *out_info = {
+                      .name = IREE_SV("test_kernel"),
+                      .workgroup_size = {1, 1, 1},
+                  };
+                  return iree_ok_status();
+                },
+        },
         .issue_call =
             [](iree_hal_task_executable_t* executable, iree_host_size_t ordinal,
                const iree_hal_executable_dispatch_state_v0_t* state,
@@ -240,8 +257,8 @@ class GraphKernelTest : public GraphExecSemaphoreTest,
     task_executable_.base.dispatch_attrs = &dispatch_attrs_;
     task_executable_.base.dispatch_ptrs = &dispatch_;
     task_executable_.base.export_count = 1;
-    executable_.hal_executable = &task_executable_.base.base;
-    executable_.device = device_;
+    IREE_ASSERT_OK(hrx_executable_create_from_hal(
+        device_, &task_executable_.base.base, &executable_));
     IREE_ASSERT_OK(hrx_status_to_iree(hrx_stream_create(queue, 0, &stream_)));
     IREE_ASSERT_OK(hrx_status_to_iree(hrx_graph_create(device_, 0, &graph_)));
   }
@@ -254,14 +271,14 @@ class GraphKernelTest : public GraphExecSemaphoreTest,
     hrx_graph_exec_release(exec_);
     hrx_graph_release(graph_);
     hrx_stream_release(stream_);
-    iree_hal_executable_release(executable_.hal_executable);
+    hrx_executable_release(executable_);
     GraphExecSemaphoreTest::TearDown();
   }
 
   hrx_graph_kernel_node_attrs_t KernelAttrs(uint32_t flags) {
     return {
-        .executable = &executable_,
-        .config = {{1, 1, 1}, {1, 1, 1}, 0},
+        .executable = executable_,
+        .config = {.workgroup_count = {1, 1, 1}, .workgroup_size = {1, 1, 1}},
         .constants = &arguments_,
         .constants_size = sizeof(arguments_),
         .flags = flags,
@@ -288,10 +305,10 @@ class GraphKernelTest : public GraphExecSemaphoreTest,
         graph_, hrx_stream_get_queue(stream_), 0, &exec_)));
   }
 
-  // Fixture-owned native executable; graph capture retains its HAL resource.
+  // Fixture-owned native executable loaded into the HRX owner below.
   TestTaskExecutable task_executable_;
-  // Borrowed HRX view used to exercise public recording without a file loader.
-  hrx_executable_s executable_ = {};
+  // HRX executable retained directly by captured native graph nodes.
+  hrx_executable_t executable_ = nullptr;
   // Normal task ABI: constants only, with no buffer bindings.
   const iree_hal_executable_dispatch_attrs_v0_t dispatch_attrs_ = {
       .constant_byte_length = sizeof(KernelArguments),
@@ -324,6 +341,11 @@ TEST_P(GraphKernelTest, ConstantsWithoutBindingsUseNormalArguments) {
   result_ = 0;
   IREE_ASSERT_OK(hrx_status_to_iree(
       hrx_graph_add_kernel_node(graph_, nullptr, 0, &attrs, nullptr)));
+  // The graph retains the HRX owner itself, not only its native executable.
+  // Drop the application reference before compilation exercises the payload.
+  hrx_executable_release(executable_);
+  executable_ = nullptr;
+  EXPECT_FALSE(task_executable_.destroyed.load());
   // The graph snapshots constants, just as immediate recording does.
   const uint32_t expected = arguments_.value;
   arguments_.value = 0;
@@ -333,6 +355,104 @@ TEST_P(GraphKernelTest, ConstantsWithoutBindingsUseNormalArguments) {
   IREE_ASSERT_OK(
       hrx_status_to_iree(hrx_stream_synchronize(stream_, HRX_WAIT_FLAG_NONE)));
   EXPECT_EQ(result_, expected);
+}
+
+TEST_P(GraphKernelTest, ExtendedGeometryDoesNotEnlargeOrdinaryNodes) {
+  auto ordinary_attrs = KernelAttrs(GetParam());
+  hrx_graph_node_t ordinary_node = nullptr;
+  IREE_ASSERT_OK(hrx_status_to_iree(hrx_graph_add_kernel_node(
+      graph_, nullptr, 0, &ordinary_attrs, &ordinary_node)));
+  ASSERT_NE(ordinary_node, nullptr);
+  EXPECT_EQ(ordinary_node->payload_size, sizeof(hrx_command_dispatch_t));
+  const auto* ordinary_dispatch =
+      reinterpret_cast<const hrx_command_dispatch_t*>(ordinary_node->payload);
+  EXPECT_FALSE(ordinary_dispatch->extended_geometry);
+  EXPECT_FALSE(iree_any_bit_set(ordinary_dispatch->flags,
+                                IREE_HAL_DISPATCH_FLAG_EXACT_WORKITEM_COUNT));
+
+  auto dynamic_attrs = KernelAttrs(GetParam());
+  dynamic_attrs.config.dynamic_workgroup_local_memory_bytes = 384;
+  hrx_graph_node_t dynamic_node = nullptr;
+  IREE_ASSERT_OK(hrx_status_to_iree(hrx_graph_add_kernel_node(
+      graph_, nullptr, 0, &dynamic_attrs, &dynamic_node)));
+  ASSERT_NE(dynamic_node, nullptr);
+  EXPECT_EQ(dynamic_node->payload_size,
+            sizeof(hrx_command_dispatch_extended_t));
+  const auto* dynamic_dispatch =
+      reinterpret_cast<const hrx_command_dispatch_t*>(dynamic_node->payload);
+  EXPECT_TRUE(dynamic_dispatch->extended_geometry);
+  const iree_hal_dispatch_config_t dynamic_config =
+      hrx_command_dispatch_config(dynamic_dispatch);
+  EXPECT_EQ(dynamic_config.dynamic_workgroup_local_memory, 384u);
+  EXPECT_EQ(dynamic_config.workitem_count[0], 0u);
+  EXPECT_FALSE(iree_any_bit_set(dynamic_dispatch->flags,
+                                IREE_HAL_DISPATCH_FLAG_EXACT_WORKITEM_COUNT));
+
+  auto exact_attrs = KernelAttrs(GetParam());
+  exact_attrs.config.workitem_count[0] = 65;
+  exact_attrs.config.workitem_count[1] = 1;
+  exact_attrs.config.workitem_count[2] = 1;
+  hrx_graph_node_t exact_node = nullptr;
+  IREE_ASSERT_OK(hrx_status_to_iree(hrx_graph_add_kernel_node(
+      graph_, nullptr, 0, &exact_attrs, &exact_node)));
+  ASSERT_NE(exact_node, nullptr);
+  EXPECT_EQ(exact_node->payload_size, sizeof(hrx_command_dispatch_extended_t));
+  const auto* exact_dispatch =
+      reinterpret_cast<const hrx_command_dispatch_t*>(exact_node->payload);
+  EXPECT_TRUE(exact_dispatch->extended_geometry);
+  const iree_hal_dispatch_config_t exact_config =
+      hrx_command_dispatch_config(exact_dispatch);
+  EXPECT_EQ(exact_config.workitem_count[0], 65u);
+  EXPECT_EQ(exact_config.workitem_count[1], 1u);
+  EXPECT_EQ(exact_config.workitem_count[2], 1u);
+  EXPECT_TRUE(iree_all_bits_set(exact_dispatch->flags,
+                                IREE_HAL_DISPATCH_FLAG_EXACT_WORKITEM_COUNT));
+}
+
+TEST_P(GraphKernelTest, CooperativeDispatchRejectsUnsupportedQueue) {
+  auto attrs = KernelAttrs(GetParam() | HRX_DISPATCH_FLAG_COOPERATIVE);
+  hrx_queue_t queue = hrx_stream_get_queue(stream_);
+
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_FAILED_PRECONDITION,
+      hrx_status_to_iree(hrx_stream_dispatch(
+          stream_, attrs.executable, attrs.export_ordinal, &attrs.config,
+          attrs.constants, attrs.constants_size, attrs.bindings,
+          attrs.binding_count, attrs.flags)));
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_FAILED_PRECONDITION,
+      hrx_status_to_iree(hrx_queue_dispatch(
+          queue, nullptr, nullptr, attrs.executable, attrs.export_ordinal,
+          &attrs.config, attrs.constants, attrs.constants_size, attrs.bindings,
+          attrs.binding_count, nullptr, attrs.flags)));
+
+  IREE_ASSERT_OK(hrx_status_to_iree(
+      hrx_graph_add_kernel_node(graph_, nullptr, 0, &attrs, nullptr)));
+  EXPECT_EQ(graph_->required_queue_features,
+            IREE_HAL_QUEUE_FEATURE_FLAG_COOPERATIVE_DISPATCH);
+  hrx_graph_exec_t rejected_exec = nullptr;
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_FAILED_PRECONDITION,
+                        hrx_status_to_iree(hrx_graph_instantiate(
+                            graph_, queue, 0, &rejected_exec)));
+  EXPECT_EQ(rejected_exec, nullptr);
+}
+
+TEST_P(GraphKernelTest, GraphUpdateRejectsUnsupportedCooperativeRequirement) {
+  InstantiateOriginal();
+  Graph replacement;
+  IREE_ASSERT_OK(hrx_status_to_iree(
+      hrx_graph_create(device_, 0, replacement.for_output())));
+  auto attrs = KernelAttrs(GetParam() | HRX_DISPATCH_FLAG_COOPERATIVE);
+  IREE_ASSERT_OK(hrx_status_to_iree(
+      hrx_graph_add_kernel_node(replacement, nullptr, 0, &attrs, nullptr)));
+
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_FAILED_PRECONDITION,
+      hrx_status_to_iree(hrx_graph_exec_update(exec_, replacement)));
+  IREE_ASSERT_OK(hrx_status_to_iree(hrx_graph_exec_launch(exec_, stream_)));
+  IREE_ASSERT_OK(
+      hrx_status_to_iree(hrx_stream_synchronize(stream_, HRX_WAIT_FLAG_NONE)));
+  EXPECT_EQ(result_, arguments_.value);
 }
 
 TEST_P(GraphKernelTest, ReorderedBranchesJoinAcrossHostAndDeviceOperations) {
@@ -511,8 +631,8 @@ TEST_P(GraphKernelTest, ReplacementPreservesPendingArgumentsAndResources) {
   IREE_EXPECT_OK(hrx_status_to_iree(hrx_graph_exec_launch(exec_, stream_)));
   hrx_graph_exec_release(exec_);
   exec_ = nullptr;
-  iree_hal_executable_release(executable_.hal_executable);
-  executable_.hal_executable = nullptr;
+  hrx_executable_release(executable_);
+  executable_ = nullptr;
   EXPECT_FALSE(task_executable_.destroyed.load());
   EXPECT_EQ(result_, 0u);
   EXPECT_EQ(replacement_result, 0u);
@@ -710,8 +830,8 @@ TEST_P(GraphKernelTest, ResourceDestructionCanReenterLaunchAndUpdate) {
   };
   hrx_graph_release(graph_);
   graph_ = nullptr;
-  iree_hal_executable_release(executable_.hal_executable);
-  executable_.hal_executable = nullptr;
+  hrx_executable_release(executable_);
+  executable_ = nullptr;
   EXPECT_FALSE(task_executable_.destroyed.load());
   IREE_ASSERT_OK(hrx_status_to_iree(hrx_graph_exec_update(exec_, empty)));
   EXPECT_TRUE(task_executable_.destroyed.load());

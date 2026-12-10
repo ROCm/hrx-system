@@ -14,6 +14,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <memory>
 #include <string>
 #include <thread>
@@ -340,6 +341,9 @@ class SourceTextServiceTest : public ::testing::Test {
     EXPECT_NE(log.find(R"("scheduled_tokens":)"), std::string::npos) << log;
   }
 
+  using Topics = std::map<std::string, std::map<std::string, uint64_t>>;
+  static Topics Sample(const loom_serve_service_t& interface);
+
   void Observe(const loom_serve_service_t& interface) {
     const loom_runtime_wake_callback_t observer = {
         [](void* payload) {
@@ -423,10 +427,15 @@ class SourceTextServiceTest : public ::testing::Test {
                   std::string::npos)
             << metrics;
       }
+      return metrics;
     };
     // The initial SSE header occupies the single carrier slot. The model can
     // still fill its one row packet, but cannot generate unbounded output.
-    expect_counts(0, 0, 1);
+    const auto held = expect_counts(0, 0, 1);
+    EXPECT_NE(held.find("field=\"backpressured_rows\",unit=\"requests\"} 1\n"),
+              std::string::npos);
+    EXPECT_EQ(held.find("topic=\"text_cohort\""), std::string::npos);
+    EXPECT_EQ(held.find("topic=\"text_work_wait\""), std::string::npos);
     const auto active =
         Read(Send("", "X-Loom-Model: fixture-text\r\n", "/v1/requests", "GET"));
     EXPECT_NE(active.find(R"("data":[{"id":1,"phase":"active","session":1,)"),
@@ -544,6 +553,10 @@ class SourceTextServiceTest : public ::testing::Test {
     EXPECT_EQ(interface.telemetry.counters->batches, 0u);
     // Metadata stays owner-readable while preparation borrows the second
     // prompt and the device still owns the first epoch's rows.
+    const auto topics = Sample(interface);
+    EXPECT_EQ(topics.at("text_cohort").at("epoch"), 1u);
+    EXPECT_TRUE(topics.count("text_device_epoch"));
+    EXPECT_TRUE(topics.count("text_cpu_prepare"));
     loom_service_request_snapshot_t queued_snapshot = {};
     ASSERT_TRUE(interface.inspection.request_at(interface.runtime.self, 0,
                                                 &queued_snapshot));

@@ -28,6 +28,16 @@ typedef SOCKET iree_socket_t;
 #define IREE_INVALID_SOCKET INVALID_SOCKET
 #define iree_close_socket closesocket
 
+static const int iree_socket_shutdown_modes[] = {
+    [IREE_ASYNC_SOCKET_SHUTDOWN_READ] = SD_RECEIVE,
+    [IREE_ASYNC_SOCKET_SHUTDOWN_WRITE] = SD_SEND,
+    [IREE_ASYNC_SOCKET_SHUTDOWN_BOTH] = SD_BOTH,
+};
+
+static inline bool iree_socket_error_is_not_connected(void) {
+  return WSAGetLastError() == WSAENOTCONN;
+}
+
 static inline iree_status_t iree_status_from_socket_error(void) {
   int error = WSAGetLastError();
   return iree_make_status(iree_status_code_from_win32_error(error),
@@ -49,6 +59,16 @@ static inline iree_status_t iree_status_from_socket_error(void) {
 typedef int iree_socket_t;
 #define IREE_INVALID_SOCKET (-1)
 #define iree_close_socket close
+
+static const int iree_socket_shutdown_modes[] = {
+    [IREE_ASYNC_SOCKET_SHUTDOWN_READ] = SHUT_RD,
+    [IREE_ASYNC_SOCKET_SHUTDOWN_WRITE] = SHUT_WR,
+    [IREE_ASYNC_SOCKET_SHUTDOWN_BOTH] = SHUT_RDWR,
+};
+
+static inline bool iree_socket_error_is_not_connected(void) {
+  return errno == ENOTCONN;
+}
 
 static inline iree_status_t iree_status_from_socket_error(void) {
   int error = errno;
@@ -317,47 +337,34 @@ IREE_API_EXPORT iree_status_t iree_async_socket_shutdown(
                             "socket has invalid handle");
   }
 
-  // Map shutdown mode to platform constant.
-  int how;
-  switch (mode) {
-    case IREE_ASYNC_SOCKET_SHUTDOWN_READ:
-#if defined(IREE_PLATFORM_WINDOWS)
-      how = SD_RECEIVE;
-#else
-      how = SHUT_RD;
-#endif  // IREE_PLATFORM_WINDOWS
-      break;
-    case IREE_ASYNC_SOCKET_SHUTDOWN_WRITE:
-#if defined(IREE_PLATFORM_WINDOWS)
-      how = SD_SEND;
-#else
-      how = SHUT_WR;
-#endif  // IREE_PLATFORM_WINDOWS
-      break;
-    case IREE_ASYNC_SOCKET_SHUTDOWN_BOTH:
-#if defined(IREE_PLATFORM_WINDOWS)
-      how = SD_BOTH;
-#else
-      how = SHUT_RDWR;
-#endif  // IREE_PLATFORM_WINDOWS
-      break;
-    default:
-      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                              "invalid shutdown mode %d", mode);
+  if (mode >= IREE_ARRAYSIZE(iree_socket_shutdown_modes)) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "invalid shutdown mode %d", mode);
   }
 
-  int result = shutdown(sock, how);
-  if (result != 0) {
-#if !defined(IREE_PLATFORM_WINDOWS)
-    // ENOTCONN is expected for unconnected sockets; map to precondition.
-    if (errno == ENOTCONN) {
-      return iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
-                              "socket is not connected");
-    }
-#endif  // !IREE_PLATFORM_WINDOWS
+  if (shutdown(sock, iree_socket_shutdown_modes[mode]) == 0) {
+    return iree_ok_status();
+  }
+  if (!iree_socket_error_is_not_connected()) {
     return iree_status_from_socket_error();
   }
+  if (mode != IREE_ASYNC_SOCKET_SHUTDOWN_BOTH ||
+      socket->state != IREE_ASYNC_SOCKET_STATE_CONNECTED ||
+      !iree_async_socket_type_is_stream(socket->type)) {
+    return iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
+                            "socket is not connected");
+  }
 
+  // Both FINs may have retired, or only the read direction may have closed.
+  // Darwin returns ENOTCONN for an ended read before attempting the write
+  // half of SHUT_RDWR. Finish that half so a reader gets EOF even while we
+  // still hold the socket. An already closed writer also satisfies teardown.
+  const int write_mode =
+      iree_socket_shutdown_modes[IREE_ASYNC_SOCKET_SHUTDOWN_WRITE];
+  if (shutdown(sock, write_mode) != 0 &&
+      !iree_socket_error_is_not_connected()) {
+    return iree_status_from_socket_error();
+  }
   return iree_ok_status();
 }
 

@@ -18,6 +18,7 @@
 #include "loom/ops/scf/ops.h"
 #include "loom/ops/vector/fragment.h"
 #include "loom/ops/vector/ops.h"
+#include "loom/transforms/vector/mma_saturation.h"
 #include "loom/transforms/vector/to_scalar_encoding.h"
 
 typedef enum loom_vector_to_scalar_mma_numeric_e {
@@ -1639,6 +1640,12 @@ static bool loom_vector_to_scalar_mma_query_operands(
     loom_vector_to_scalar_mma_fragment_t* rhs,
     loom_vector_to_scalar_mma_fragment_t* init,
     loom_vector_to_scalar_mma_numeric_t* out_numeric) {
+  // Lane materialization performs a wrapping reduction. Leave a saturating
+  // producer intact so all of its consumers observe the same clamped result.
+  if (iree_any_bit_set(loom_vector_mma_flags(state->op),
+                       LOOM_VECTOR_MMAFLAGS_SATURATE)) {
+    return false;
+  }
   if (!loom_vector_to_scalar_mma_query_semantic_operands(state, lhs, rhs, init,
                                                          out_numeric)) {
     return false;
@@ -1695,6 +1702,11 @@ uint32_t loom_vector_to_scalar_mma_reference_rejection_bits(
           LOOM_VECTOR_FRAGMENT_ROLE_FLAG_RESULT);
   if (rejection_bits != LOOM_CONTRACT_REJECTION_NONE) {
     return rejection_bits;
+  }
+  if (iree_any_bit_set(loom_vector_mma_flags(state->op),
+                       LOOM_VECTOR_MMAFLAGS_SATURATE)) {
+    return loom_vector_mma_saturation_rejection_bits(state->rewriter,
+                                                     state->op);
   }
 
   loom_vector_to_scalar_mma_fragment_t lhs = {0};
@@ -1753,6 +1765,13 @@ uint32_t loom_vector_to_scalar_mma_reference_rejection_detail(
           LOOM_VECTOR_FRAGMENT_ROLE_FLAG_RESULT);
   if (rejection_bits != LOOM_CONTRACT_REJECTION_NONE) {
     return LOOM_CONTRACT_REJECTION_DETAIL_NONE;
+  }
+  if (iree_any_bit_set(loom_vector_mma_flags(state->op),
+                       LOOM_VECTOR_MMAFLAGS_SATURATE)) {
+    return loom_vector_mma_saturation_rejection_bits(
+               state->rewriter, state->op) == LOOM_CONTRACT_REJECTION_CAPABILITY
+               ? LOOM_CONTRACT_REJECTION_DETAIL_MATRIX_SATURATION_RANGE
+               : LOOM_CONTRACT_REJECTION_DETAIL_NONE;
   }
 
   loom_vector_to_scalar_mma_fragment_t lhs = {0};
@@ -1917,6 +1936,13 @@ iree_status_t loom_vector_to_scalar_lower_mma(
   *out_handled = false;
   *out_replacement = LOOM_VALUE_ID_INVALID;
   if (!loom_vector_mma_isa(state->op) || state->rewriter->fact_table == NULL) {
+    return iree_ok_status();
+  }
+  if (iree_any_bit_set(loom_vector_mma_flags(state->op),
+                       LOOM_VECTOR_MMAFLAGS_SATURATE)) {
+    IREE_RETURN_IF_ERROR(loom_vector_mma_expand_saturation(
+        state->rewriter, state->op, out_replacement));
+    *out_handled = *out_replacement != LOOM_VALUE_ID_INVALID;
     return iree_ok_status();
   }
 

@@ -110,9 +110,9 @@ static const char* loom_aie2p_array_plan_check_transport_name(
 }
 
 static const char* loom_aie2p_array_plan_check_switch_name(
-    loom_aie2p_array_switch_kind_t switch_kind) {
-  return switch_kind == LOOM_AIE2P_ARRAY_SWITCH_KIND_STREAM_SWITCH ? "switch"
-                                                                   : "shim-mux";
+    loom_xdna_array_switch_kind_t switch_kind) {
+  return switch_kind == LOOM_XDNA_ARRAY_SWITCH_KIND_STREAM_SWITCH ? "switch"
+                                                                  : "shim-mux";
 }
 
 static const char* loom_aie2p_array_plan_check_port_name(
@@ -379,7 +379,7 @@ static iree_status_t loom_aie2p_array_plan_check_format(
         dma->buffer_descriptor_count));
   }
   for (iree_host_size_t i = 0; i < plan->route_count; ++i) {
-    const loom_aie2p_array_route_plan_t* route = &plan->routes[i];
+    const loom_xdna_array_route_plan_t* route = &plan->routes[i];
     IREE_RETURN_IF_ERROR(iree_string_builder_append_format(
         builder,
         "route channel=%" PRIu32

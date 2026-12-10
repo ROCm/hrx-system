@@ -219,8 +219,7 @@ TEST(Aie2pArrayChannelResourcesTest, ShimProposalRetainsExactTransition) {
 TEST(Aie2pArrayChannelResourcesTest, ShimProposalRejectsWithoutMutation) {
   loom_aie2p_array_tile_resources_t resources = {
       .facts = ShimFacts(),
-      .next_memory_to_stream_channel =
-          ShimFacts()->dma.channel_count_per_direction,
+      .next_memory_to_stream_channel = ShimFacts()->dma.channel_counts[0],
   };
   loom_aie2p_array_shim_endpoint_proposal_t proposal = {};
 
@@ -229,7 +228,7 @@ TEST(Aie2pArrayChannelResourcesTest, ShimProposalRejectsWithoutMutation) {
                 /*descriptor_count=*/1, &proposal),
             LOOM_AIE2P_ARRAY_CHANNEL_RESOURCE_FAILURE_DMA_CHANNEL);
   EXPECT_EQ(resources.next_memory_to_stream_channel,
-            ShimFacts()->dma.channel_count_per_direction);
+            ShimFacts()->dma.channel_counts[0]);
   EXPECT_EQ(resources.next_buffer_descriptor, 0u);
 
   resources.next_memory_to_stream_channel = 0;

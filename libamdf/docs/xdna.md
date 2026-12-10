@@ -1,9 +1,12 @@
 # XDNA execution through libamdf
 
 libamdf supplies device admission, scoped memory, addresses, and native queue
-submission. A HAL supplies instruction bytes, ELF loading and relocation, tile
-programs, and scheduling. ARRAY and CONTROL are image-layer concepts; neither
-appears in the driver API.
+submission. The calling runtime supplies instruction bytes, ELF loading and
+relocation, tile programs, and scheduling. The image loader owns ARRAY and CONTROL.
+
+[AI Engine programs and array configuration](../../docs/reference/amd/xdna/programs.md)
+maps compute code, controller code, register configuration, and native commands
+to their producers and consumers, including `aie-codegen` and AIEBU.
 
 [XDNA timing, counters, and trace](../../docs/reference/amd/xdna/observability.md) describes tile timer
 reads, event counters, trace routing, and native firmware instrumentation.
@@ -53,6 +56,38 @@ selects the host publication or invalidation operation; XDNA DMA requires no
 additional device cache transition. The caller publishes inputs before use and
 acquires outputs after the program finishes the relevant DMA and its ordering
 edge completes. The query itself neither flushes caches nor orders execution.
+
+## Preparing instruction ranges
+
+The caller combines passive `amdf_xdna_endpoint_info_t` identity with live
+`amdf_xdna_device_info_t` returned by `device_query_info`. These
+[public information structures](../include/amdf/xdna.h) supply different parts
+of the program's admission contract:
+
+| Information | Caller responsibility |
+| --- | --- |
+| Endpoint `architecture` | Select compatible tile instructions and array encodings. |
+| Device `array` and `context` | Fit the program's tile placement and resource requirements to the native geometry and admitted context. |
+| Device `instruction.format`, including format and version | Produce the exact native byte encoding advertised by the device. |
+| Device instruction address alignment, length granularity, and maximum length | Materialize a range satisfying the submission contract in context-private EXECUTE memory. |
+
+The AIE2P profiles advertise transaction streams. A loader takes a core ELF or
+an AIEBU controller ELF as input, extracts its sections, and applies relocations. For example, the
+caller can load compiled tile code through array-configuration operations,
+prepare the controller's setup-and-execution stream, and resolve its references
+to memory before publishing that stream. The [in-tree materializer flow](#program-sets-and-run-local-bindings)
+is one such caller; other loaders use the same instruction-range boundary.
+
+An ahead-of-time compiler can prepare tile code and controller operations before
+a device exists. At load time the caller checks the image's architecture,
+placement, and format against the chosen device. For AIE4, the passive family
+identity and a core ELF with architecture flag 6 identify the family. An image
+that needs a particular matrix format also carries its compute subtarget
+requirement. [Core and controller image identity](../../docs/reference/amd/xdna/programs.md#image-identity-and-compatibility)
+
+`kernel_queue_submit` validates the instruction range and publishes its native
+envelope. The caller owns the bytes' meaning, the program's DMA and worker
+dependencies, and the lifetime of indirectly addressed memory.
 
 ## Native entry and placement ownership
 
@@ -118,11 +153,9 @@ driver uses separate product names for their PCI identities:
 | `amd.xdna.strix_halo.17f0_11` | NPU5 | `0x17f0 / 0x11` |
 | `amd.xdna.krackan.17f0_20` | NPU6 | `0x17f0 / 0x20` |
 
-The [pinned native device table](https://github.com/amd/xdna-driver/blob/8dfda66f67a84aecf26cf68336efc9e4cc1756c3/drivers/accel/amdxdna/amdxdna_pci_drv.c#L79-L84)
-supplies those product names. Array geometry comes from the activated device;
-sharing AIE2P does not imply equal row or column counts. The AIE2IPU register
-tables and AIE4 native interfaces discussed in the observability reference are
-separately scoped source contracts, not additional execution admission.
+The [pinned native device table](https://github.com/amd/xdna-driver/blob/630cc0e26a0c4f7c8d37694adf7aa5ccf0ba2d71/drivers/accel/amdxdna/amdxdna_pci_drv.c#L106-L111)
+supplies those product names. The activated device reports its own array
+geometry. Devices in one family can have different row and column counts.
 
 Passive discovery also identifies the AIE4 family using numeric target names
 of the form `amd.xdna.aie4.<device>_<revision>`. The published native identity
@@ -137,12 +170,56 @@ table distinguishes these roles:
 | Management PF | `1b0b` | `00` |
 | Execution VF | `1b0c` | `00` |
 
-These identities come from the [native PCI and revision table](https://github.com/amd/xdna-driver/blob/24dfd68696d4aba8708ba32da39c008de73c2618/drivers/accel/amdxdna/amdxdna_pci_drv.c#L106-L128).
-Recognition supplies an exact identity without opening the device. It does not
-advertise a compiler implementation, memory services, or a queue. AIE4 and
-Phoenix currently have passive identities only: device creation returns
-`UNSUPPORTED` before native activation. Live device creation requires a complete
-architecture and memory profile; it cannot publish zero address-width facts.
+These identities come from the [native PCI and revision table](https://github.com/amd/xdna-driver/blob/630cc0e26a0c4f7c8d37694adf7aa5ccf0ba2d71/drivers/accel/amdxdna/amdxdna_pci_drv.c#L106-L128).
+Linux exposes a kernel queue family on classic functions and execution VFs.
+Management PFs, Windows AIE4 endpoints, and Phoenix endpoints have passive
+identities only. Their device creation returns `UNSUPPORTED` before activation.
+
+### Linux AIE4 controller programs
+
+`device_query_info` reports `AMDF_XDNA_BINARY_FORMAT_CONTROLLER`, version 1.
+The caller prepares one or more complete 8 KiB pages for the primary
+controller in context-private executable memory. Each command starts at the
+first page of its program. The queue supplies the firmware address of that
+range. For addresses embedded in DMA descriptors, the caller queries
+`AMDF_MEMORY_ADDRESS_XDNA_DMA` on the payload memory or obtains the DMA
+projection of a reservation. A single allocation can hold many independently
+addressable programs. Execution needs no transaction interpreter, PDI, or
+argument BO list.
+
+Controller and shim descriptors encode the same external DMA address in
+different word orders. The [AIE4 transfer example](../../docs/reference/amd/xdna/dma.md#aie4-fabric-transfers)
+shows how a program binds two inputs and an output, routes them through
+one column, and joins the transfers before returning the output.
+After checked retirement the host applies the acquire operation from
+`memory_query_pair_info` through the host mapping of the installed backing.
+
+Context creation requests the full physical array and supplies a shared
+queue buffer. The driver selects the submission mode and initializes the
+ring. The provider requires a kernel-owned doorbell and a readable version 1
+ring header. A user queue or a private kernel ring returns `UNSUPPORTED`
+during context creation. A smaller logical placement can use the same
+full-array backing.
+
+Each command uses one native ring slot. An ordered array runs consecutive
+programs on the same controller and retires at one point. A 32-slot ring
+admits up to 32 pending single commands or one 32-command array. Query both
+limits on the queue. The driver addresses each command by a separate BO
+handle. Queue creation prepares the command BOs and one extra BO for the
+batch envelope when the window has room for an array.
+
+`kernel_queue_refresh_status` reads the shared index and checks command
+results without a system call. `kernel_queue_wait` can sleep in the driver.
+This transport reports zero native event types. On reset the driver can
+advance the index for cancelled work. Only a complete publication and a
+successful controller result permit reuse. If either is missing, the queue
+reports a terminal failure, stops retirement before the affected point, and
+rejects further submissions. Destruction returns `BUSY` while that point
+remains unretired. Keep its instructions and reachable data live. The
+[native queue reference](../../docs/reference/amd/xdna/execution.md#aie4-queue-ownership-and-completion)
+describes the underlying sequence and result words.
+
+### AIE2P transactions
 
 The following native execution contracts apply to the admitted AIE2P profiles:
 
@@ -288,8 +365,9 @@ the queue's reported `maximum_command_count` to execute them in order with one
 retirement point. Direct MCDM queues fit 60 ELF descriptors or 36 interpreter
 descriptors per submission. Metadata MCDM queues accept one command.
 Set `maximum_pending_submission_count` at queue creation to size the pending
-window. Zero selects the default of 128. The queue reports its effective
-capacity through `kernel_queue_query_info`. The library publication path performs no allocation,
+window. Zero requests 128. The queue reports its effective capacity through
+`kernel_queue_query_info`, including any smaller native ring limit.
+The library publication path performs no allocation,
 instruction parsing, relocation, argument resolution, native submission retry,
 sleep or host wait.
 
@@ -551,8 +629,8 @@ amdf_xdna_result_buffer_binding_t binding = {
     .byte_length = result_capacity,
 };
 amdf_status_t status = xdna->context_attach_result_buffer(context, &binding);
-// After successful attach, ordinary command streams may append RECORD_TIMER
-// and READ_REGS results. The caller budgets every possible emitted byte and
+// After successful attach, ordinary command streams may append results.
+// The caller budgets every possible emitted byte and
 // retires all writers before collecting. No per-submission host wait is added.
 if (amdf_status_is_ok(status)) {
   status = xdna->context_collect_result_buffer(context, &binding);
@@ -564,11 +642,25 @@ if (amdf_status_is_ok(status)) {
 One attachment accepts several submissions before collection. Collection
 neither clears bytes nor resets the append position, and returns no live cursor
 or written extent. Repeated collection without new writes preserves the result.
-Explicit `context_detach_result_buffer`, followed by a new clear/publish/attach
-cycle, establishes a fresh finite capture. Every control uses the same exact
-binding and is externally serialized with other controls and queue publication.
+Every control uses the same exact binding and is externally serialized with
+other controls and queue publication.
 Native controls may block. They allocate no library objects, retain no memory
 references, and add no branch or wait to ordinary submission.
+
+For controller programs, attach the whole destination **before the context's
+first submission**, even if that command emits no records. Each primary
+controller `SAVE_REGISTER` appends a 32-bit ID and a 32-bit value. Budget
+space for all writers across all submissions. Collection preserves the append
+position. Detach after the last writer and use a new context for another
+capture. Firmware can retain its original destination after the driver accepts
+a replacement, so libamdf rejects later attachments with `UNSUPPORTED`.
+Recreating the queue on the same context preserves this restriction.
+The transaction marker width is zero and the marker clock query returns
+`UNSUPPORTED` for controller programs.
+
+For transaction programs, `RECORD_TIMER` and `READ_REGS` append records.
+Explicit `context_detach_result_buffer` followed by a new clear, publish, and
+attach cycle establishes a fresh finite capture on the same context.
 
 The caller keeps the backing and context alive through writer retirement and
 native removal. A failed native control may have made progress; its error does
@@ -637,8 +729,9 @@ schema, timestamp units and caller read-storage requirements. A successful
 query establishes that the native service exists; configuration and reading
 have separate permission checks. Linux uses the AMD SDK DPT interface when
 the installed driver supplies it. Windows uses the native MCDM service.
-An absent service returns `UNSUPPORTED`; permission failures remain native
-errors instead of being treated as absence.
+An absent service returns `UNSUPPORTED`. Use
+`amdf_status_is_permission_denied` to recognize an access denial while
+retaining its native domain and code.
 
 The recorder observes native scheduling, command, power and other selected
 events without modifying tile code or reserving application DMA resources.

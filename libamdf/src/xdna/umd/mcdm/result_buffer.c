@@ -25,6 +25,7 @@ amdf_status_t amdf_xdna_umd_context_query_result_buffer_info(
       .maximum_byte_length = AMDF_WINDOWS_XDNA_PRIVATE_APERTURE_SIZE - prefix,
       .byte_offset_alignment = AMDF_WINDOWS_XDNA_ADDRESS_ALIGNMENT,
       .byte_length_granularity = AMDF_WINDOWS_XDNA_ADDRESS_ALIGNMENT,
+      .timer_clock.counter_bit_count = 64,
   };
   return AMDF_STATUS_OK;
 }

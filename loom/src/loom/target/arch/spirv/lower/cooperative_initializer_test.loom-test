@@ -413,7 +413,7 @@ kernel.def @unavailable_cooperative_matrix() {
   %rhs = vector.fragment<rhs> %b_values shape [%size, %size] : vector<4xf16>
   %values = vector.splatf 7.0 : vector<4xf32>
   %init = vector.fragment<init> %values shape [%size, %size] : vector<4xf32>
-  // ERROR@+1: TARGET/039 {matrix_constraint="spirv.cooperative_matrix.khr"}
+  // ERROR@+1: SPIRV/048 {matrix_constraint="spirv.cooperative_matrix.khr", feature_name="spirv.cooperative_matrix.khr"}
   %result = vector.mma %lhs, %rhs, %init : vector<4xf16>, vector<4xf16>, vector<4xf32>
   // ERROR@+1: TARGET/003 {subject_role="descriptor", subject_name="spirv.op_cooperative_matrix_store_khr.accumulator.f32.16x16.subgroup.storage_buffer", constraint_key="descriptor_available"}
   vector.fragment.store<result> %result, %view[0, 0] shape [%size, %size] : vector<4xf32>, view<16x16xf32>

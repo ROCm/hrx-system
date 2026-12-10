@@ -95,9 +95,16 @@ class KfdSparseMappingBackend final : public SparseMappingBackend {
                                                 &endpoint_, &info),
                     "open GPU endpoint");
       amdf_gpu_endpoint_profile_t* profile = nullptr;
-      RequireStatus(amdf_gpu_umd_create_endpoint_profile(
-                        endpoint_, amdf_allocator_system(), &profile),
-                    "query GPU profile");
+      const amdf_status_t profile_status = amdf_gpu_umd_create_endpoint_profile(
+          endpoint_, amdf_allocator_system(), &profile);
+      if (profile_status ==
+          amdf_make_api_status(AMDF_STATUS_CODE_UNSUPPORTED)) {
+        RequireStatus(amdf_platform_endpoint_close(endpoint_),
+                      "close unavailable GPU endpoint");
+        endpoint_ = nullptr;
+        continue;
+      }
+      RequireStatus(profile_status, "query GPU profile");
       for (uint32_t i = 0; i < profile->queue_family_count; ++i) {
         const auto& candidate = profile->queue_families[i];
         if (candidate.command_type == AMDF_QUEUE_COMMAND_TYPE_GPU_SDMA &&

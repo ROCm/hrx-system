@@ -515,6 +515,11 @@ amdf_status_t amdf_gpu_umd_memory_prepare(
         .physical_backing_id = physical_backing_id,
         .device_address = buffer_result.device_address,
     };
+    if (create_info->out_host_backing) {
+      // The shareable GTT owner's CPU mapping is stable through peer
+      // teardown. Supply the actual view without inferring it from a GPU VA.
+      *create_info->out_host_backing = memory->host_pointer;
+    }
   }
   return status;
 }

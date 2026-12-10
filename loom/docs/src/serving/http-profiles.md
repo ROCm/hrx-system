@@ -255,6 +255,25 @@ adds a final usage-only chunk when streaming; null or omission leaves it off.
 such as `include_obfuscation` are ignored. Both modes use the same generation
 and retained-session path.
 
+After sending a complete request, a client can shut down its write direction
+(`SHUT_WR`) and keep reading the response. During a quiet interval the server
+may send the HTTP version and its following space before deciding the status
+code, or a comment between events on an open SSE stream. These bytes do not
+count as model output. A listener with only one send slot reserves it for the
+response and skips the early write.
+
+These bytes can elicit a TCP reset if the client closed its socket entirely.
+After input EOF the server listens for native indications that it can no
+longer send. A transport failure removes queued work and releases an active
+row once its outstanding model work retires.
+
+FIN alone cannot establish that the reader has gone away. Windows may
+report a reset after FIN only on the next write. If the reader leaves after
+the early prefix, a non-streaming request can finish generating before the
+server learns of the loss. On any platform, a peer or proxy that keeps
+acknowledging data can hide the loss of its reader. Input EOF sets no
+deadline on the reply.
+
 `max_completion_tokens` sets the output limit. If it is absent or null,
 `max_tokens` applies. If both are absent or null, the server uses the smaller of
 the deployment default and the output that fits after the complete input,
@@ -269,6 +288,44 @@ context returns HTTP 400. The combined-budget diagnostic reports input tokens,
 `max_tokens`, required stored tokens, and capacity. The last selected output
 token does not need another stored position. A source input check may reject
 earlier, before the full input count is available.
+
+### Usage and request timings
+
+Every successful nonstreaming completion includes `usage` and `timings`.
+Streaming reports them together on the final usage-only chunk when
+`stream_options.include_usage:true`; intermediate chunks contain no timings.
+SSE events, data fields, writes, and decoded text fragments are transport
+boundaries, not token boundaries.
+
+The compatibility timing fields are host-observed model-service intervals in
+milliseconds. They are not device kernel durations. They include batching and
+scheduling gaps while the request owns service capacity, but exclude final
+response encoding and transport publication. Queueing before admission is
+reported separately.
+
+| Field | Meaning |
+| --- | --- |
+| `queue_ms` | Time from model-protocol receipt until service admission. |
+| `cache_n` | Prompt tokens reused from retained device state. |
+| `prompt_n` | Uncached prompt tokens consumed by completed prefill work. `prompt_n + cache_n` equals `usage.prompt_tokens`. |
+| `prompt_ms` | Service admission through the first host-observed completion group containing selected output. |
+| `prompt_per_second` | `1000 * prompt_n / prompt_ms`, or zero when the interval or token count is zero. |
+| `predicted_n` | All selected output tokens, using the same EOS-inclusive count as `usage.completion_tokens`. |
+| `predicted_ms` | First through last distinct host-observed selected-output group. |
+| `predicted_per_second` | `1000` times the selected outputs after the initial observed group divided by `predicted_ms`, or zero when no measured decode interval exists. |
+| `draft_n` | Source-reported speculative candidates, present with `draft_n_accepted` only when nonzero and known for the whole request. |
+| `draft_n_accepted` | Candidate inputs accepted by target verification. |
+
+The initial completion group can contain several selected tokens when the model
+pre-issues continued work before host observation. All of those tokens share
+the prompt boundary and are excluded from the decode-rate numerator. Therefore
+`predicted_per_second` is deliberately not `predicted_n / predicted_ms`. A
+request completing in one group reports zero `predicted_ms` and zero decode
+rate. Unknown speculative proposal counts omit both draft fields instead of
+reporting zero.
+
+Future device-side observability uses additional fields with explicit device
+semantics. It does not redefine these request-observed compatibility values.
 
 `temperature`, `top_p`, `top_k` and `seed` are numeric request fields interpreted
 by the model's source policy. Omission uses source-defined deployment defaults;
@@ -360,8 +417,15 @@ error followed by `[DONE]` after streaming has begun. This is distinct from
 `OUT_OF_RANGE`, or `UNAVAILABLE`. Admission and checkpoint failures distinguish
 temporary unavailability (503) from internal failure (500).
 Broken model framing, including an unterminated XML parameter at EOS, is a
-translation error; its diagnostic identifies the call ordinal and byte offset.
-A failed tool-call list publishes no partial structured calls.
+translation error. The generic host identifies the source root and the absolute
+start of the response suffix passed to `parse_tools`; that suffix start is not
+the offending byte. Once `parse_tools` has returned records, host validation and
+`render_tool` failures identify the zero-based call ordinal. A source parser
+such as the optional native XML codec can provide an exact call ordinal and
+inner byte offset because it owns the grammar cursor. Other source programs
+must provide their own exact parser coordinates rather than relying on the host
+to reconstruct them. A failed tool-call list publishes no partial structured
+calls.
 Earlier successful tool results remain the client's conversation history;
 resuming an unfinished turn preserves those results and any created artifacts
 rather than repeating their side effects. The server does not automatically
@@ -465,10 +529,12 @@ intermediate input prefixes. Both remain separately configured limits.
 Prefix caching retains exact state at natural prefill boundaries. An unused
 cache slot can also retain a later boundary near the prompt's end, reducing
 replay when a client drops generated reasoning or changes a later message.
-This extension never evicts another prefix. New branches and memory pressure
-can still reclaim entries, and a one-slot cache retains its first matching
-ancestor. Reuse depends on exact token and media identity, not message labels;
-`cached_tokens` reports the prefix actually used.
+In a full table, a later boundary can replace the deepest matching checkpoint
+when an earlier checkpoint on that branch remains. This advances a growing
+conversation while keeping a shared restart point for shorter requests and
+sibling branches. New branches and memory pressure can still reclaim entries.
+Reuse depends on exact token and media identity. Message labels do not select
+an entry. `cached_tokens` reports the prefix actually used.
 
 `X-Loom-Checkpoint: NAME` requests an explicit immutable endpoint for the
 destination session. It is not best effort: an unknown name returns 404 and a
@@ -585,10 +651,12 @@ HTTP encoding.
 ```
 
 The response streams signed little-endian PCM16 at 24 kHz, mono, with
-`Content-Type: audio/pcm;rate=24000;channels=1`. Completion closes the response.
-Network reads need not coincide with waveform blocks; consumers retain any
-partial sample between reads. Disconnection suppresses further generation
-while already accepted work retires.
+`Content-Type: audio/pcm;rate=24000;channels=1`. HTTP/1.1 chunked transfer keeps
+the waveform bounded while a terminal `Loom-Request-Metrics` trailer reports
+completed request work and host timings. Network reads and HTTP chunks need not
+coincide with waveform blocks; consumers retain any partial sample between
+reads. Disconnection suppresses further generation while already accepted work
+retires.
 
 Requests have independent voice, progress and output credit. Compatible next
 operations may share numerical batches, including requests arriving after
@@ -598,6 +666,49 @@ they do not add a multiplexing protocol to the client's PCM stream. The
 [streaming walkthrough](workflows/stream-speech.md) shows complete requests and
 playback, and the [source contract](model-programs.md#stream-speech-with-independent-requests)
 explains how packages define compatible work.
+
+The initial response declares `Trailer: Loom-Request-Metrics`. After the final
+PCM chunk, its value is one compact JSON object:
+
+```http
+Loom-Request-Metrics: {"sample_rate":24000,"channels":1,"batch_n":7,"batch_size_sum":9,"batch_size_min":1,"batch_size_max":2,"output_block_n":5,"output_frames":24000,"output_audio_ms":1000,"queue_ms":0.12,"prepare_ms":0.31,"admission_ms":0.02,"batch_queue_ms":1.4,"batch_prepare_ms":0.18,"submission_ms":0.09,"completion_wait_ms":18.7,"collection_ms":0.11,"output_prepare_ms":0.08,"output_pressure_ms":2.3,"release_ms":0.04,"first_audio_ms":21.2,"audio_complete_ms":95.6,"service_ms":96.1}
+```
+
+The numbers illustrate the schema, not performance expectations. Normal HTTP
+clients decode transfer framing before exposing the PCM body; clients that need
+the metrics read the declared trailer after body completion. A response that
+fails after audio begins terminates without the zero chunk or metrics trailer,
+so truncated media cannot masquerade as a completed request.
+
+| Field | Meaning |
+| --- | --- |
+| `sample_rate` / `channels` | Immutable output waveform geometry. |
+| `batch_n` | Completed numerical cohorts containing this request, including source steps that emit no waveform. |
+| `batch_size_sum` | Sum of request-member counts across completed cohorts. Dividing by `batch_n` gives their exact mean. |
+| `batch_size_min` / `batch_size_max` | Smallest and largest completed cohorts containing this request. |
+| `output_block_n` | Nonempty source waveform blocks accepted by the consumer, independent of HTTP chunking. |
+| `output_frames` / `output_audio_ms` | Accepted waveform frames and their exact media duration at `sample_rate`. |
+| `queue_ms` | Receipt through scheduling of source request preparation. |
+| `prepare_ms` | CPU request and voice preparation before residency admission. |
+| `admission_ms` | Preparation retirement through parameter and request-state admission. |
+| `batch_queue_ms` | Ready and consumer-writable time awaiting selection into compatible numerical cohorts. |
+| `batch_prepare_ms` | Shared source-work and cohort preparation attributed in full to this request. |
+| `submission_ms` | Host time spent submitting completed numerical cohorts. |
+| `completion_wait_ms` | Submission return through host readiness notification. It includes host scheduling gaps and is not device execution time. |
+| `collection_ms` | Source collection CPU work attributed to this request. |
+| `output_prepare_ms` | Bounded F32-to-PCM16 validation and conversion before publication. |
+| `output_pressure_ms` | Ready time excluded from new cohorts because this request had no consumer send credit. |
+| `release_ms` | Final source and model-state release, including asynchronous readiness waits. |
+| `first_audio_ms` | Direct receipt through the first accepted nonempty waveform block. Omitted when the completed request produced no audio. |
+| `audio_complete_ms` | Direct receipt through acceptance of the source-complete block, including an empty terminal block. |
+| `service_ms` | Direct receipt through completed source release, before trailer formatting, terminal send, or peer receipt. |
+
+All durations are host-observed milliseconds. Detailed phases are not summed to
+reconstruct either direct milestone: their difference preserves scheduler and
+owner-handoff gaps. Native speech streams retain the same completed record as
+soon as service ownership ends, even while the caller still holds the final
+audio block. Future device-side measurements use additive fields with explicit
+`device_*` names and do not change these host semantics.
 
 `model`, nonempty UTF-8 `input`, `voice` and explicit `response_format: "pcm"`
 are required. `voice` is a package-supported identifier or an object containing
@@ -731,6 +842,94 @@ preserves revisions and optional alignment/diarization evidence for typed
 consumers. A chunked HTTP upload still completes before recognition begins;
 it is not an appendable microphone session.
 
+Every successful JSON response includes a top-level `timings` object. The
+ordinary `Loom-Request-Metrics` response header contains the identical compact
+JSON object. `response_format=text` leaves the transcript body unchanged and
+provides the record through that header only.
+
+```json
+{
+  "text": "Recognized speech.",
+  "timings": {
+    "sample_rate": 16000,
+    "channels": 1,
+    "uploaded_bytes": 320044,
+    "input_frames": 160000,
+    "input_audio_ms": 10000,
+    "event_n": 14,
+    "transcript_event_n": 14,
+    "transcript_segment_n": 3,
+    "transcript_bytes": 18,
+    "batch_n": 12,
+    "batch_size_sum": 18,
+    "batch_size_min": 1,
+    "batch_size_max": 2,
+    "request_queue_ms": 0.18,
+    "decode_ms": 3.2,
+    "input_backpressure_ms": 0.7,
+    "queue_ms": 0.04,
+    "prepare_ms": 0.31,
+    "admission_ms": 0.02,
+    "input_wait_ms": 1.1,
+    "batch_prepare_ms": 0.26,
+    "submission_ms": 0.15,
+    "completion_wait_ms": 72.4,
+    "collection_ms": 0.21,
+    "output_wait_ms": 0.08,
+    "release_ms": 0.04,
+    "first_transcript_ms": 18.6,
+    "recognition_complete_ms": 84.1,
+    "stream_service_ms": 84.3,
+    "response_encode_ms": 0.03,
+    "service_ms": 84.5,
+    "service_realtime_factor": 0.00845
+  }
+}
+```
+
+The numbers above illustrate the schema, not performance expectations.
+Durations are host-observed milliseconds. Input and output waits include caller
+or finite-adapter pressure, and completion wait includes host scheduling gaps;
+none is a device or kernel execution measurement.
+
+| Field | Meaning |
+| --- | --- |
+| `sample_rate` / `channels` | Normalized F32 stream geometry accepted by the recognition model. |
+| `uploaded_bytes` | Multipart file payload bytes before container decode or PCM conversion. |
+| `input_frames` | Whole normalized frames accepted by the recognition stream. |
+| `input_audio_ms` | Accepted normalized frames divided by sample rate; this is media duration, not compute time. |
+| `event_n` | Typed source events published by successful collection. |
+| `transcript_event_n` | Transcript events, including revisions of an existing segment. |
+| `transcript_segment_n` | Distinct finalized segments in the completed document. |
+| `transcript_bytes` | UTF-8 bytes in the final text, including inserted inter-segment newlines. |
+| `batch_n` | Completed numerical cohorts containing this request. |
+| `batch_size_sum` | Sum of request-member counts across those cohorts. |
+| `batch_size_min` / `batch_size_max` | Smallest and largest completed cohort containing this request. |
+| `request_queue_ms` | HTTP receipt through acceptance of the bounded native stream, including parsing and admission queue residence. |
+| `decode_ms` | CPU container decode, PCM conversion, resampling, and F32LE normalization. |
+| `input_backpressure_ms` | Time decoded staging remains nonempty because the stream has no input credit. |
+| `queue_ms` | Native stream acceptance through scheduling of source preparation. |
+| `prepare_ms` | CPU source-request preparation before residency admission. |
+| `admission_ms` | Preparation retirement through parameter and state admission. |
+| `input_wait_ms` | Time the source awaits a changed input snapshot or explicit end-of-input. |
+| `batch_prepare_ms` | Shared source-work and batch preparation attributed to this request. |
+| `submission_ms` | Host time spent submitting completed numerical cohorts. |
+| `completion_wait_ms` | Submission return through host readiness notification, summed across cohorts. |
+| `collection_ms` | Source collection and typed document application CPU work. |
+| `output_wait_ms` | Time unread typed events exclude this stream from further model work. |
+| `release_ms` | Final source and model-state release, including readiness waits. |
+| `first_transcript_ms` | HTTP receipt through publication of the first transcript event; omitted when no transcript event is produced. |
+| `recognition_complete_ms` | HTTP receipt through source completion and final document publication. |
+| `stream_service_ms` | Native stream acceptance through source/model ownership release. |
+| `response_encode_ms` | Final transcript text or semantic JSON encoding, excluding the timing object and HTTP framing. |
+| `service_ms` | HTTP receipt through the completed semantic response body, before timing metadata and transport send. |
+| `service_realtime_factor` | `service_ms / input_audio_ms`; omitted when the accepted input duration is zero. |
+
+The phase values retain shared cohort work as request latency, while direct
+milestones are measured independently and expose scheduler or handoff gaps.
+Future device-side measurements use additional fields with explicit
+`device_*` names instead of changing these host meanings.
+
 ## Embeddings
 
 `POST /v1/embeddings` accepts:
@@ -768,6 +967,63 @@ later requests reuse its code within the deployment's specialization-cache
 limits. Larger images require more work and memory, and a first request can
 include compilation time. Request sizes do not change the deployment default.
 `seed` defaults to zero and accepts an unsigned integer or decimal string.
+
+Every successful response also has a top-level `timings` object:
+
+```json
+{
+  "created": 1796855400,
+  "data": [{"b64_json": "iVBORw0KGgo..."}],
+  "timings": {
+    "batch_size": 1,
+    "submission_n": 4,
+    "pixels": 1572864,
+    "png_bytes": 6293028,
+    "base64_bytes": 8390704,
+    "queue_ms": 0.18,
+    "prepare_ms": 1.4,
+    "specialization_ms": 42.7,
+    "admission_ms": 0.03,
+    "submission_ms": 0.21,
+    "completion_wait_ms": 118.6,
+    "png_encode_ms": 16.2,
+    "base64_encode_ms": 8.7,
+    "image_ready_ms": 179.9,
+    "service_ms": 188.7
+  }
+}
+```
+
+The numbers above illustrate the schema, not performance expectations. All
+durations are host-observed milliseconds. They describe the request's service
+lifecycle and are not device or kernel timings.
+
+| Field | Meaning |
+| --- | --- |
+| `batch_size` | Compatible requests generated in the same cohort. |
+| `submission_n` | Source-controlled model command parts completed for this request. |
+| `pixels` | Completed output width times height. |
+| `png_bytes` | Encoded PNG bytes before base64 and HTTP framing. |
+| `base64_bytes` | Bytes in the base64 payload in `data[0].b64_json`. |
+| `queue_ms` | Receipt through cohort selection, excluding this request's CPU preparation. |
+| `prepare_ms` | Request preparation plus shared cohort capture. |
+| `specialization_ms` | Source specialization and executable resolution before parameter admission. A first shape can compile here. |
+| `admission_ms` | Wait for parameter admission after specialization. |
+| `submission_ms` | Host time spent submitting all model command parts. |
+| `completion_wait_ms` | Submission return through host readiness collection, summed over command parts. This includes host scheduling gaps and is not device execution time. |
+| `png_encode_ms` | CPU RGBA8-to-PNG encoding. |
+| `base64_encode_ms` | Response-buffer growth and PNG-to-base64 conversion. |
+| `image_ready_ms` | Direct receipt-to-PNG-ready wall time, including scheduler and handoff gaps. |
+| `service_ms` | Direct receipt-to-base64-payload-ready wall time. It excludes terminal timing-object formatting, transport send, and peer receipt. |
+
+The phase fields retain shared cohort work as latency for every participating
+request. The two direct wall clocks are measured independently instead of
+being reconstructed from the phase sum, so scheduling and handoff gaps remain
+visible. Full JSON serialization completes after its own timing object is
+written and is therefore available only through service telemetry, not inside
+the response it would claim to measure. Future device-side measurements use
+additional fields with explicit `device_*` names and do not change these host
+semantics.
 
 Optional `loras` selects adapters registered with the deployment, with an
 independent strength for each:
@@ -828,6 +1084,63 @@ source input tokens and zero output tokens: this is finite evaluation, not
 autoregressive generation. Schema/source-input failures return 422. Strict JSON
 is required; comments, trailing commas, malformed Unicode, duplicate decoded
 IDs, unknown fields and image-input extensions reject.
+
+Every successful embedding and finite-decision response also has a top-level
+`timings` object:
+
+```json
+{
+  "timings": {
+    "batch_n": 3,
+    "batch_size_sum": 7,
+    "batch_size_min": 2,
+    "batch_size_max": 3,
+    "input_tokens": 18,
+    "output_rows": 3,
+    "output_bytes": 3072,
+    "queue_ms": 0.12,
+    "prepare_ms": 0.31,
+    "specialization_ms": 4.7,
+    "admission_ms": 0.02,
+    "submission_ms": 0.19,
+    "completion_wait_ms": 2.8,
+    "collection_ms": 0.08,
+    "response_encode_ms": 0.04,
+    "service_ms": 8.6
+  }
+}
+```
+
+The numbers above illustrate the schema, not performance expectations. A
+logical request can require several numerical cohorts and can share each one
+with different peers. The response preserves that shape instead of reporting a
+misleading single batch size:
+
+| Field | Meaning |
+| --- | --- |
+| `batch_n` | Completed numerical cohorts containing this request. |
+| `batch_size_sum` | Sum of request-member counts across those cohorts. Dividing by `batch_n` gives their exact mean. |
+| `batch_size_min` | Smallest completed cohort containing this request. |
+| `batch_size_max` | Largest completed cohort containing this request. |
+| `input_tokens` | Source-reported input tokens summed across completed cohorts. |
+| `output_rows` | Logical F32 result rows published for the request. |
+| `output_bytes` | Live F32 row bytes before JSON/base64 and HTTP framing. |
+| `queue_ms` | Time physically pending before CPU preparation snapshots, summed across initial admission and continuation requeues. |
+| `prepare_ms` | Request parsing/source preparation plus capacity probes and shared cohort capture. |
+| `specialization_ms` | Source specialization and executable resolution, including first-use compilation when required. |
+| `admission_ms` | Parameter-residency admission wait after specialization. |
+| `submission_ms` | Host result planning, submission, download planning, and readiness registration. |
+| `completion_wait_ms` | Submission return through host readiness collection, including requested host materialization. This is not device execution time. |
+| `collection_ms` | Shared source result collection attributed in full to this request. |
+| `response_encode_ms` | Modality semantic JSON encoding, excluding this timing object and HTTP framing. |
+| `service_ms` | Direct receipt-to-completed-source-collection wall time, excluding timing-object formatting, transport send, and peer receipt. |
+
+All durations are host-observed milliseconds. Successful responses contain
+every field, including measured zero. The detailed phases are not used to
+reconstruct `service_ms`; their difference leaves CPU scheduling and owner
+handoff gaps visible. Native finite calls retain the same completed record
+after call completion even when they request device rows and no JSON. Future
+device-side measurements use additive fields with explicit `device_*` names.
 
 ## Count a chat before generating
 

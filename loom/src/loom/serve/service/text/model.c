@@ -594,6 +594,12 @@ iree_status_t loom_serve_text_load_allocate(
                             " cards",
                             options->shard, options->shards);
   }
+  if (options->draft_depth >= options->prefill_capacity) {
+    return iree_make_status(
+        IREE_STATUS_INVALID_ARGUMENT,
+        "prefill_capacity %zu must fit the anchor and %zu draft proposals",
+        options->prefill_capacity, options->draft_depth);
+  }
   loom_serve_text_load_t* load = NULL;
   IREE_RETURN_IF_ERROR(
       iree_allocator_malloc(host_allocator, sizeof(*load), (void**)&load));
@@ -1118,6 +1124,11 @@ iree_host_size_t loom_serve_text_model_draft_depth(
   return model->draft_depth;
 }
 
+iree_host_size_t loom_serve_text_model_verification_stop_capacity(
+    const loom_serve_text_model_t* model) {
+  return model->source.verification_stop_capacity;
+}
+
 iree_host_size_t loom_serve_text_model_checkpoint_capacity(
     const loom_serve_text_model_t* model) {
   return model->state.checkpoints.capacity;
@@ -1389,9 +1400,72 @@ iree_status_t loom_serve_text_row_bind_request(loom_serve_text_row_t* row,
                                 iree_vm_variant_span_empty());
 }
 
-iree_status_t loom_serve_text_model_submit_epoch(
+enum {
+  TEXT_VERIFICATION_STOP_FIELD_COUNT =
+      1 + LOOM_SERVE_TEXT_VERIFICATION_STOP_CAPACITY,
+};
+
+static iree_status_t loom_serve_text_validate_verification_stops(
+    const loom_serve_text_model_t* model, iree_host_size_t span_count,
+    const loom_serve_text_verification_stops_t* verification_stops,
+    bool* out_has_stops) {
+  *out_has_stops = false;
+  if (!verification_stops) {
+    return iree_ok_status();
+  }
+  for (iree_host_size_t i = 0; i < span_count; ++i) {
+    const loom_serve_text_verification_stops_t* stops = &verification_stops[i];
+    if (stops->count > LOOM_SERVE_TEXT_VERIFICATION_STOP_CAPACITY) {
+      return iree_make_status(
+          IREE_STATUS_OUT_OF_RANGE,
+          "verification stop count for span %zu exceeds capacity %d", i,
+          LOOM_SERVE_TEXT_VERIFICATION_STOP_CAPACITY);
+    }
+    *out_has_stops |= stops->count != 0;
+    for (uint32_t j = 0; j < stops->count; ++j) {
+      const int32_t token = stops->token_ids[j];
+      if (token < 0 || token == model->source.eos_token) {
+        return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                                "invalid verification stop token for span %zu",
+                                i);
+      }
+      for (uint32_t k = 0; k < j; ++k) {
+        if (token == stops->token_ids[k]) {
+          return iree_make_status(
+              IREE_STATUS_INVALID_ARGUMENT,
+              "duplicate verification stop token for span %zu", i);
+        }
+      }
+    }
+  }
+  return iree_ok_status();
+}
+
+static void loom_serve_text_write_verification_stops(
+    iree_host_size_t span_count,
+    const loom_serve_text_verification_stops_t* verification_stops,
+    iree_byte_span_t target) {
+  const iree_host_size_t record_bytes =
+      TEXT_VERIFICATION_STOP_FIELD_COUNT * sizeof(uint32_t);
+  memset(target.data, 0, span_count * record_bytes);
+  if (!verification_stops) {
+    return;
+  }
+  for (iree_host_size_t i = 0; i < span_count; ++i) {
+    uint8_t* record = target.data + i * record_bytes;
+    const loom_serve_text_verification_stops_t* stops = &verification_stops[i];
+    iree_unaligned_store_le_u32(record, stops->count);
+    for (uint32_t j = 0; j < stops->count; ++j) {
+      iree_unaligned_store_le_u32(record + (j + 1) * sizeof(uint32_t),
+                                  (uint32_t)stops->token_ids[j]);
+    }
+  }
+}
+
+static iree_status_t loom_serve_text_model_submit_epoch_impl(
     loom_serve_text_model_t* model, iree_host_size_t span_count,
     const loom_serve_text_span_t* spans, const uint32_t* output_limits,
+    const loom_serve_text_verification_stops_t* verification_stops,
     const loom_serve_text_continuation_t* continuation,
     loom_serve_text_capture_t** out_capture,
     loom_runtime_execution_frontier_t* out_frontier) {
@@ -1399,9 +1473,16 @@ iree_status_t loom_serve_text_model_submit_epoch(
   if (out_capture) {
     *out_capture = NULL;
   }
+  if (!span_count || span_count > model->span_capacity) {
+    return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
+                            "epoch span count exceeds the submission budget");
+  }
+  bool has_verification_stops = false;
+  IREE_RETURN_IF_ERROR(loom_serve_text_validate_verification_stops(
+      model, span_count, verification_stops, &has_verification_stops));
   const bool encodes = model->source.mode == LOOM_SERVE_TEXT_MODE_ENCODE;
   if (encodes != (out_capture != NULL) ||
-      (encodes && (output_limits || continuation))) {
+      (encodes && (output_limits || continuation || has_verification_stops))) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "known-input encoding requires capture ownership "
                             "without speculative continuation");
@@ -1410,14 +1491,20 @@ iree_status_t loom_serve_text_model_submit_epoch(
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "continuation requires speculative output limits");
   }
+  if (has_verification_stops && !output_limits) {
+    return iree_make_status(
+        IREE_STATUS_INVALID_ARGUMENT,
+        "verification stops require speculative output limits");
+  }
+  if (has_verification_stops && !model->source.verification_stop_capacity) {
+    return iree_make_status(
+        IREE_STATUS_FAILED_PRECONDITION,
+        "source package does not support speculative verification stops");
+  }
   if (output_limits &&
       !iree_any_bit_set(model->state.flags, LOOM_SERVE_TEXT_STATE_FLAG_DRAFT)) {
     return iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
                             "draft artifacts were not loaded");
-  }
-  if (!span_count || span_count > model->span_capacity) {
-    return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
-                            "epoch span count exceeds the submission budget");
   }
   // Validate the caller's plan before changing reusable payloads or submitting
   // any work. The device consumes this one established partition invariant.
@@ -1576,6 +1663,32 @@ iree_status_t loom_serve_text_model_submit_epoch(
     }
   }
 
+  if (verification_stops) {
+    for (iree_host_size_t i = 0; i < span_count; ++i) {
+      const loom_serve_text_verification_stops_t* stops =
+          &verification_stops[i];
+      if (!stops->count) {
+        continue;
+      }
+      const bool continues =
+          iree_unaligned_load_le_u32(continued + i * sizeof(uint32_t)) != 0;
+      if (!output_limits[i] && !continues) {
+        return iree_make_status(
+            IREE_STATUS_INVALID_ARGUMENT,
+            "verification stops require speculative span %zu", i);
+      }
+      if (output_limits[i]) {
+        for (uint32_t j = 0; j < stops->count; ++j) {
+          if (spans[i].token_ids[0] == stops->token_ids[j]) {
+            return iree_make_status(
+                IREE_STATUS_INVALID_ARGUMENT,
+                "speculative span %zu already has a verification stop", i);
+          }
+        }
+      }
+    }
+  }
+
   for (iree_host_size_t i = 0; i < span_count; ++i) {
     const loom_serve_text_state_row_t* row =
         model->rows[spans[i].row_index]->state;
@@ -1607,6 +1720,9 @@ iree_status_t loom_serve_text_model_submit_epoch(
         (iree_host_size_t)next.capacity, model->host_allocator, &media));
   }
   iree_status_t status = iree_ok_status();
+  loom_serve_text_write_verification_stops(
+      span_count, verification_stops,
+      model->control.host.bytes[TEXT_HOST_VERIFICATION_STOPS]);
   iree_host_size_t input_count = loom_serve_text_epoch_plan_write(
       model->state.rows, model->control.host.bytes[TEXT_HOST_PLAN],
       model->control.host.bytes[TEXT_HOST_INPUT], span_count, spans,
@@ -1679,12 +1795,18 @@ iree_status_t loom_serve_text_model_submit_epoch(
           model->control.host.buffers[TEXT_HOST_METADATA]),
       iree_vm_buffer_variant_from_ptr_borrowed(&model->source.vm_types,
                                                input_packet),
+      iree_vm_buffer_variant_from_ptr_borrowed(
+          &model->source.vm_types,
+          model->control.host.buffers[TEXT_HOST_VERIFICATION_STOPS]),
   };
   iree_vm_variant_t encode_results[4] = {0};
   if (iree_status_is_ok(status)) {
     status = loom_serve_text_invoke(
         model, model->control.encode_epoch,
-        iree_vm_variant_span_from_array(encode_arguments),
+        iree_vm_variant_span_from_ptr(
+            encode_arguments, model->source.verification_stop_capacity
+                                  ? IREE_ARRAYSIZE(encode_arguments)
+                                  : IREE_ARRAYSIZE(encode_arguments) - 1),
         iree_vm_variant_span_from_array(encode_results));
   }
   int32_t output_count = 0;
@@ -1809,6 +1931,29 @@ iree_status_t loom_serve_text_model_submit_epoch(
   return status;
 }
 
+iree_status_t loom_serve_text_model_submit_epoch(
+    loom_serve_text_model_t* model, iree_host_size_t span_count,
+    const loom_serve_text_span_t* spans, const uint32_t* output_limits,
+    const loom_serve_text_continuation_t* continuation,
+    loom_serve_text_capture_t** out_capture,
+    loom_runtime_execution_frontier_t* out_frontier) {
+  return loom_serve_text_model_submit_epoch_impl(
+      model, span_count, spans, output_limits, NULL, continuation, out_capture,
+      out_frontier);
+}
+
+iree_status_t loom_serve_text_model_submit_epoch_with_verification_stops(
+    loom_serve_text_model_t* model, iree_host_size_t span_count,
+    const loom_serve_text_span_t* spans, const uint32_t* output_limits,
+    const loom_serve_text_verification_stops_t* verification_stops,
+    const loom_serve_text_continuation_t* continuation,
+    loom_serve_text_capture_t** out_capture,
+    loom_runtime_execution_frontier_t* out_frontier) {
+  return loom_serve_text_model_submit_epoch_impl(
+      model, span_count, spans, output_limits, verification_stops, continuation,
+      out_capture, out_frontier);
+}
+
 iree_status_t loom_serve_text_model_complete_epoch(
     loom_serve_text_model_t* model, loom_serve_text_result_t* out_results) {
   const loom_serve_text_media_epoch_t* media = &model->invocation.media;
@@ -1894,11 +2039,14 @@ iree_status_t loom_serve_text_model_complete_epoch(
 static iree_status_t loom_serve_text_epoch(
     loom_serve_text_model_t* model, iree_host_size_t span_count,
     const loom_serve_text_span_t* spans, const uint32_t* output_limits,
+    const loom_serve_text_verification_stops_t* verification_stops,
     const loom_serve_text_continuation_t* continuation,
     loom_serve_text_result_t* out_results) {
   loom_runtime_execution_frontier_t frontier;
-  IREE_RETURN_IF_ERROR(loom_serve_text_model_submit_epoch(
-      model, span_count, spans, output_limits, continuation, NULL, &frontier));
+  IREE_RETURN_IF_ERROR(
+      loom_serve_text_model_submit_epoch_with_verification_stops(
+          model, span_count, spans, output_limits, verification_stops,
+          continuation, NULL, &frontier));
   IREE_RETURN_IF_ERROR(loom_runtime_execution_drain(model->execution));
   return loom_serve_text_model_complete_epoch(model, out_results);
 }
@@ -1906,7 +2054,8 @@ static iree_status_t loom_serve_text_epoch(
 iree_status_t loom_serve_text_model_epoch(loom_serve_text_model_t* model,
                                           iree_host_size_t span_count,
                                           const loom_serve_text_span_t* spans) {
-  return loom_serve_text_epoch(model, span_count, spans, NULL, NULL, NULL);
+  return loom_serve_text_epoch(model, span_count, spans, NULL, NULL, NULL,
+                               NULL);
 }
 
 iree_status_t loom_serve_text_model_verify(
@@ -1918,8 +2067,22 @@ iree_status_t loom_serve_text_model_verify(
     return iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
                             "draft artifacts were not loaded");
   }
-  return loom_serve_text_epoch(model, span_count, spans, output_limits,
+  return loom_serve_text_epoch(model, span_count, spans, output_limits, NULL,
                                continuation, out_results);
+}
+
+iree_status_t loom_serve_text_model_verify_with_verification_stops(
+    loom_serve_text_model_t* model, iree_host_size_t span_count,
+    const loom_serve_text_span_t* spans, const uint32_t* output_limits,
+    const loom_serve_text_verification_stops_t* verification_stops,
+    const loom_serve_text_continuation_t* continuation,
+    loom_serve_text_result_t* out_results) {
+  if (!iree_any_bit_set(model->state.flags, LOOM_SERVE_TEXT_STATE_FLAG_DRAFT)) {
+    return iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
+                            "draft artifacts were not loaded");
+  }
+  return loom_serve_text_epoch(model, span_count, spans, output_limits,
+                               verification_stops, continuation, out_results);
 }
 
 iree_status_t loom_serve_text_row_submit_prefill(

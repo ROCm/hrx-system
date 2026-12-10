@@ -80,20 +80,11 @@ static inline bool iree_thread_affinity_set_is_empty(
 // Specifies the processor affinity for a particular thread.
 // Each platform handles this differently (if at all).
 //
-// macOS/iOS:
-//   Only affinity tags are supported; the ID will be used by the kernel to
-//   group threads that having matching values together and (hopefully) schedule
-//   them on cores that may share some level of the cache hierarchy. The API is
-//   effectively just asking nicely and hoping the kernel is on the same
-//   wavelength. It rarely is. As a workaround for the lack of specific pinning
-//   we use the smt bit of 1 to indicate that _only_ efficiency cores should be
-//   used by effectively changing the QoS of the thread to one in the range
-//   where only efficiency cores will be used.
-//
-//   Mapping:
-//    group: (unused)
-//       id: used for THREAD_AFFINITY_POLICY to request exclusive cores.
-//      smt: 1 if only efficiency cores should be used (QOS_CLASS_BACKGROUND).
+// On macOS and iOS, CPU IDs are advisory tags. Kernels that support
+// THREAD_AFFINITY_POLICY may place threads with matching tags near a shared
+// cache. Apple Silicon uses creation-time QoS, including for translated
+// processes. An assigned ID with smt set requests QOS_CLASS_BACKGROUND.
+// The only supported group_any request is for a sole memory domain.
 //
 // Linux/Android:
 //   sched_setaffinity is used to pin the thread to the core with the given ID.

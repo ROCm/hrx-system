@@ -10,7 +10,7 @@ func.def @allocation(%records: buffer, %slot: index, %bytes: i64, %clear: i64) {
 }
 
 // KV is a stable prefix; private views and recurrent slots grow by appending.
-func.def public @fixture_storage(%maximum: i64, %span_capacity: i64, %context: i64, %pool: i64, %rows: i64, %pins: i64) -> (buffer, buffer, buffer, buffer, buffer) {
+func.def public @fixture_storage(%maximum: i64, %span_capacity: i64, %context: i64, %pool: i64, %rows: i64, %pins: i64, %depth: i32) -> (buffer, buffer, buffer, buffer, buffer) {
   %origin = index.constant 0 : offset
   %c0 = index.constant 0 : index
   %c1 = index.constant 1 : index
@@ -55,10 +55,18 @@ func.def public @fixture_storage(%maximum: i64, %span_capacity: i64, %context: i
     func.call @allocation(%allocations, %i, %c0_i64, %c0_i64) : (buffer, index, i64, i64)
   }
   %residual_bytes = scalar.muli %span_capacity, %c4_i64 : i64
-  %header_bytes = scalar.constant 16 : i64
+  %header_bytes = scalar.constant 24 : i64
   %record_bytes = scalar.constant 36 : i64
-  %plan_bytes = scalar.muli %span_capacity, %record_bytes : i64
-  %metadata_bytes = scalar.addi %header_bytes, %plan_bytes : i64
+  %drafting = scalar.cmpi ne, %depth, %c0_i32 : i32
+  %c2_i64 = scalar.constant 2 : i64
+  %epochs = scf.select %drafting, %c2_i64, %c1_i64 : i64
+  %packets = scalar.muli %epochs, %span_capacity : i64
+  %input_bytes = scalar.muli %epochs, %token_bytes : i64
+  %plan_bytes = scalar.muli %packets, %record_bytes : i64
+  %stop_record_bytes = scalar.constant 20 : i64
+  %stop_bytes = scalar.muli %span_capacity, %stop_record_bytes : i64
+  %metadata_prefix_bytes = scalar.addi %header_bytes, %plan_bytes : i64
+  %metadata_bytes = scalar.addi %metadata_prefix_bytes, %stop_bytes : i64
   %c2 = index.constant 2 : index
   %c3 = index.constant 3 : index
   %c4 = index.constant 4 : index
@@ -67,8 +75,26 @@ func.def public @fixture_storage(%maximum: i64, %span_capacity: i64, %context: i
   func.call @allocation(%allocations, %c1, %arena_bytes, %c0_i64) : (buffer, index, i64, i64)
   func.call @allocation(%allocations, %c2, %metadata_bytes, %c0_i64) : (buffer, index, i64, i64)
   func.call @allocation(%allocations, %c3, %table_bytes, %c0_i64) : (buffer, index, i64, i64)
-  func.call @allocation(%allocations, %c4, %token_bytes, %c0_i64) : (buffer, index, i64, i64)
+  func.call @allocation(%allocations, %c4, %input_bytes, %c0_i64) : (buffer, index, i64, i64)
   func.call @allocation(%allocations, %c5, %residual_bytes, %c0_i64) : (buffer, index, i64, i64)
+  // One pending prediction and a cumulative 21-word progress record per
+  // first span. The adjacent stop flag prevents a second device epoch from
+  // advancing a prediction selected at a verification boundary. Both device
+  // epochs contribute to the same feedback bank.
+  %feedback_split = scf.if %drafting -> (i64) {
+    %committed = index.constant 7 : index
+    %results = index.constant 8 : index
+    %committed_record_bytes = scalar.constant 8 : i64
+    %committed_bytes = scalar.muli %span_capacity, %committed_record_bytes : i64
+    %stride = scalar.constant 84 : i64
+    %bank = scalar.muli %span_capacity, %stride : i64
+    %banks = scalar.muli %bank, %c2_i64 : i64
+    func.call @allocation(%allocations, %committed, %committed_bytes, %c0_i64) : (buffer, index, i64, i64)
+    func.call @allocation(%allocations, %results, %banks, %c0_i64) : (buffer, index, i64, i64)
+    scf.yield %bank : i64
+  } else {
+    scf.yield %c4_i64 : i64
+  }
 
   %view_stride = index.constant 64 : offset
   %view_bytes = index.scale %row_count, %view_stride : index, offset -> offset
@@ -106,7 +132,7 @@ func.def public @fixture_storage(%maximum: i64, %span_capacity: i64, %context: i
   view.store %c4_i64, %geometry_view[0] : i64, view<13xi64>
   view.store %map_origin, %geometry_view[1] : i64, view<13xi64>
   view.store %c0_i64, %geometry_view[2] : i64, view<13xi64>
-  view.store %c4_i64, %geometry_view[3] : i64, view<13xi64>
+  view.store %feedback_split, %geometry_view[3] : i64, view<13xi64>
   view.store %recurrent_origin, %geometry_view[4] : i64, view<13xi64>
   view.store %row_stride, %geometry_view[5] : i64, view<13xi64>
   view.store %c4_i64, %geometry_view[6] : i64, view<13xi64>

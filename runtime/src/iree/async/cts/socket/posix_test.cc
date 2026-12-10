@@ -22,6 +22,11 @@
 #include <time.h>
 #include <unistd.h>
 
+#if defined(IREE_PLATFORM_LINUX) || defined(IREE_PLATFORM_ANDROID)
+#include <linux/net_tstamp.h>
+#include <poll.h>
+#endif  // IREE_PLATFORM_LINUX || IREE_PLATFORM_ANDROID
+
 #include <atomic>
 #include <cstdio>
 #include <cstring>
@@ -403,6 +408,50 @@ TEST_P(SocketAckPolicyTest, ImportPreservesCallerCap) {
 }
 
 CTS_REGISTER_TEST_SUITE(SocketAckPolicyTest);
+
+// Transmit timestamps put a nonterminal entry on the socket error queue.
+// The wait must leave it there, stay pending, and observe a later reset.
+TEST_P(SocketPosixTest, WaitSendClosedPreservesAdvisoryError) {
+  iree_async_socket_t* client = nullptr;
+  iree_async_socket_t* server = nullptr;
+  iree_async_socket_t* listener = nullptr;
+  EstablishConnectionWithOptions(IREE_ASYNC_SOCKET_OPTION_LINGER_ZERO,
+                                 IREE_ASYNC_SOCKET_OPTION_NO_DELAY, &client,
+                                 &server, &listener);
+  iree_async_socket_release(listener);
+  IREE_ASSERT_OK(
+      iree_async_socket_shutdown(client, IREE_ASYNC_SOCKET_SHUTDOWN_WRITE));
+  uint8_t byte = 0;
+  ASSERT_EQ(RecvAll(server, &byte, 1), 0u);
+
+  int fd = server->primitive.value.fd;
+  int timestamps = SOF_TIMESTAMPING_TX_SOFTWARE | SOF_TIMESTAMPING_SOFTWARE |
+                   SOF_TIMESTAMPING_OPT_TSONLY;
+  ASSERT_EQ(setsockopt(fd, SOL_SOCKET, SO_TIMESTAMPING, &timestamps,
+                       sizeof(timestamps)),
+            0);
+  CompletionTracker closed;
+  iree_async_socket_wait_send_closed_operation_t wait = {};
+  iree_async_operation_initialize(
+      &wait.base, IREE_ASYNC_OPERATION_TYPE_SOCKET_WAIT_SEND_CLOSED,
+      IREE_ASYNC_OPERATION_FLAG_NONE, CompletionTracker::Callback, &closed);
+  wait.socket = server;
+  IREE_ASSERT_OK(iree_async_proactor_submit_one(proactor_, &wait.base));
+  ASSERT_EQ(send(fd, &byte, 1, MSG_NOSIGNAL), 1);
+  ASSERT_EQ(RecvAll(client, &byte, 1), 1u);
+  ASSERT_EQ(closed.call_count, 0);
+  struct pollfd descriptor = {fd, 0, 0};
+  ASSERT_EQ(poll(&descriptor, 1, 0), 1);
+  ASSERT_TRUE(descriptor.revents & POLLERR);
+
+  iree_async_socket_release(client);
+  PollUntilCondition([&] { return closed.call_count != 0; });
+  IREE_EXPECT_OK(closed.ConsumeStatus());
+  EXPECT_EQ(closed.call_count, 1);
+  struct msghdr timestamp = {};
+  EXPECT_GE(recvmsg(fd, &timestamp, MSG_ERRQUEUE | MSG_DONTWAIT), 0);
+  iree_async_socket_release(server);
+}
 
 #endif  // IREE_PLATFORM_LINUX || IREE_PLATFORM_ANDROID
 

@@ -13,11 +13,11 @@ func.def target(@target) @store_immediate(%value: vector<64xi32>, %output: buffe
 
 func.def target(@target) @store_materialized(%value: vector<64xi32>, %output: buffer) {
   %aligned = buffer.assume.alignment %output {minimum_alignment = 64} : buffer
-  %base = index.constant 512 : offset
-  %view = buffer.view %aligned[%base] : buffer -> view<8x8xi32>
+  %base = index.constant 0 : offset
+  %view = buffer.view %aligned[%base] : buffer -> view<32x8xi32>
   %extent = index.constant 8 : index
-  %origin = index.constant 0 : index
-  vector.fragment.store<result> %value, %view[%origin, %origin] shape [%extent, %extent] : vector<64xi32>, view<8x8xi32>
+  %row = index.constant 16 : index
+  vector.fragment.store<result> %value, %view[%row, 0] shape [%extent, %extent] : vector<64xi32>, view<32x8xi32>
   func.return
 }
 
@@ -133,6 +133,43 @@ low.func.def target<amd.xdna.aie2p.core>(@target) abi(object_function) @store_pr
 }
 
 // ====
+// RUN: emit source-low output=low
+
+aie2p.target<core> @target
+
+// The batch stride includes padding. Only the selected matrix must be compact.
+func.def target(@target) @store_one_matrix(%value: vector<64xf32>, %output: buffer, %batch_argument: index) {
+  %aligned = buffer.assume.alignment %output {minimum_alignment = 64} : buffer
+  %batch = index.assume %batch_argument [range(%batch_argument, 0, 3)] : index
+  %base = index.constant 0 : offset
+  %view = buffer.view %aligned[%base] : buffer -> view<4x16x8xf32, #encoding.layout.strided<strides=[256, 8, 1]>>
+  %block_count = index.constant 1 : index
+  %extent = index.constant 8 : index
+  vector.fragment.store<result> %value, %view[%batch, 8, 0] shape [blocks(%block_count), %extent, %extent] : vector<64xf32>, view<4x16x8xf32, #encoding.layout.strided<strides=[256, 8, 1]>>
+  func.return
+}
+
+// ----
+low.func.def target<amd.xdna.aie2p.core>(@target) abi(object_function) @store_one_matrix(%value: reg<aie2p.mbms x4>, %batch: reg<aie2p.er>) asm {
+  %aligned = resource<native_pointer> {index = 1, source_type = buffer} : reg<aie2p.ep>
+  %12 = copy %aligned : reg<aie2p.ep> -> reg<aie2p.ep>
+  %13 = mov.static-byte-offset 256
+  %14 = mov.i32 1024
+  %15 = mac %13, %batch, %14
+  %16 = mov.modifier %15
+  %17 = paddb.modifier %12, %16
+  %18 = slice %value[0] : reg<aie2p.mbms x4> -> reg<aie2p.mbms>
+  vst.acc %18, %17, 0
+  %19 = slice %value[1] : reg<aie2p.mbms x4> -> reg<aie2p.mbms>
+  vst.acc %19, %17, 64
+  %20 = slice %value[2] : reg<aie2p.mbms x4> -> reg<aie2p.mbms>
+  vst.acc %20, %17, 128
+  %21 = slice %value[3] : reg<aie2p.mbms x4> -> reg<aie2p.mbms>
+  vst.acc %21, %17, 192
+  return
+}
+
+// ====
 // RUN: emit source-low output=none
 
 aie2p.target<core> @target
@@ -174,5 +211,54 @@ func.def target(@target) @requires_numeric_conversion(%value: vector<64xi32>, %o
   %extent = index.constant 8 : index
   // ERROR@+1: TARGET/002
   vector.fragment.store<result> %value, %view[0, 0] shape [%extent, %extent] : vector<64xi32>, view<8x8xf32>
+  func.return
+}
+
+// ====
+// RUN: emit source-low output=none
+
+aie2p.target<core> @target
+
+// The view is compact but the 8-column result would cross a gap on every row.
+func.def target(@target) @store_narrower_than_view(%value: vector<64xi32>, %output: buffer) {
+  %aligned = buffer.assume.alignment %output {minimum_alignment = 64} : buffer
+  %base = index.constant 0 : offset
+  %view = buffer.view %aligned[%base] : buffer -> view<16x16xi32>
+  %extent = index.constant 8 : index
+  // ERROR@+1: TARGET/003 {constraint_key="source_memory.address_layout"}
+  vector.fragment.store<result> %value, %view[2, 0] shape [%extent, %extent] : vector<64xi32>, view<16x16xi32>
+  func.return
+}
+
+// ====
+// RUN: emit source-low output=none
+
+aie2p.target<core> @target
+
+// One accumulator cannot represent both complete results.
+func.def target(@target) @store_multiple_matrices(%value: vector<64xi32>, %output: buffer) {
+  %aligned = buffer.assume.alignment %output {minimum_alignment = 64} : buffer
+  %base = index.constant 0 : offset
+  %view = buffer.view %aligned[%base] : buffer -> view<2x8x8xi32>
+  %blocks = index.constant 2 : index
+  %extent = index.constant 8 : index
+  // ERROR@+1: TARGET/003 {constraint_key="source_memory.address_layout"}
+  vector.fragment.store<result> %value, %view[0, 0, 0] shape [blocks(%blocks), %extent, %extent] : vector<64xi32>, view<2x8x8xi32>
+  func.return
+}
+
+// ====
+// RUN: emit source-low output=none
+
+aie2p.target<core> @target
+
+// The row stride alone is insufficient when the columns are interleaved.
+func.def target(@target) @store_interleaved_columns(%value: vector<64xf32>, %output: buffer) {
+  %aligned = buffer.assume.alignment %output {minimum_alignment = 64} : buffer
+  %base = index.constant 0 : offset
+  %view = buffer.view %aligned[%base] : buffer -> view<8x8xf32, #encoding.layout.strided<strides=[8, 64]>>
+  %extent = index.constant 8 : index
+  // ERROR@+1: TARGET/003 {constraint_key="source_memory.address_layout"}
+  vector.fragment.store<result> %value, %view[0, 0] shape [%extent, %extent] : vector<64xf32>, view<8x8xf32, #encoding.layout.strided<strides=[8, 64]>>
   func.return
 }

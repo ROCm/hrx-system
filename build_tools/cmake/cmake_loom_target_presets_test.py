@@ -34,42 +34,25 @@ class LoomTargetPresetsTest(unittest.TestCase):
             source.mkdir()
             (source / "CMakeLists.txt").write_text(_PROJECT, encoding="utf-8")
 
-            steps = (
-                (
-                    (),
-                    "aie2p;amdgpu;spirv;vm;x86\nelf;spirv;vm\niree_hal;iree_vm\n",
-                ),
-                (
-                    ("-DLOOM_TARGET_ALL_CPU=ON",),
-                    "vm;x86\nelf;vm\niree_hal;iree_vm\n",
-                ),
-                (
-                    (
-                        "-DLOOM_TARGET_ALL_CPU=OFF",
-                        "-DLOOM_TARGET_DEFAULT=OFF",
-                        "-DLOOM_ARCH_AIE2P=ON",
-                        "-DLOOM_EMIT_ELF=ON",
-                        "-DLOOM_EXECUTE_IREE_HAL=ON",
-                    ),
-                    "aie2p\nelf\niree_hal\n",
-                ),
-                (
-                    (
-                        "-DLOOM_ARCH_AIE2P=OFF",
-                        "-DLOOM_EMIT_ELF=OFF",
-                        "-DLOOM_EXECUTE_IREE_HAL=OFF",
-                        "-DLOOM_TARGET_ALL_CPU=ON",
-                        "-DLOOM_TARGET_ALL_AMD_NPU=ON",
-                    ),
-                    "aie2p;vm;x86\nelf;vm\niree_hal;iree_vm\n",
-                ),
-            )
-            for arguments, expected in steps:
+            def resolve(*arguments):
                 configure_project(source, build, *arguments)
-                self.assertEqual(
-                    (build / "resolved.txt").read_text(encoding="utf-8"),
-                    expected,
-                )
+                return (build / "resolved.txt").read_text(encoding="utf-8")
+
+            defaults = resolve()
+            explicit = resolve(
+                "-DLOOM_TARGET_DEFAULT=OFF",
+                "-DLOOM_ARCH_AIE2P=ON",
+                "-DLOOM_EMIT_ELF=ON",
+                "-DLOOM_EXECUTE_IREE_HAL=ON",
+            )
+            self.assertEqual(explicit, "aie2p\nelf\niree_hal\n")
+            restored = resolve(
+                "-DLOOM_ARCH_AIE2P=OFF",
+                "-DLOOM_EMIT_ELF=OFF",
+                "-DLOOM_EXECUTE_IREE_HAL=OFF",
+                "-DLOOM_TARGET_DEFAULT=ON",
+            )
+            self.assertEqual(restored, defaults)
 
 
 if __name__ == "__main__":

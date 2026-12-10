@@ -17,7 +17,7 @@ extern "C" {
 // source construction or an independently retained execution plan.
 typedef struct loom_aie2p_native_switch_input_t {
   // Canonical physical edges, tile facts, and indexed route counts.
-  const loom_aie2p_array_route_builder_t* routing;
+  const loom_xdna_array_route_builder_t* routing;
   // Packet/control identity paired one-for-one with routing's edges.
   const loom_aie2p_native_route_t* routes;
   // Common construction exclusion proof retained by the entry scope.

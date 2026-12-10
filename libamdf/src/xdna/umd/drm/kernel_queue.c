@@ -13,10 +13,12 @@
 #include "libamdf/src/allocator.h"
 #include "libamdf/src/atomics.h"
 #include "libamdf/src/platform/linux/file.h"
+#include "libamdf/src/platform/linux/host_cache.h"
 #include "libamdf/src/platform/native_event.h"
 #include "libamdf/src/platform/wait.h"
 #include "libamdf/src/xdna/elf_packet.h"
 #include "libamdf/src/xdna/umd/drm/context.h"
+#include "libamdf/src/xdna/umd/drm/controller_queue.h"
 
 enum {
   AMDF_LINUX_XDNA_FIRST_POINT_UNCAPTURED = 0,
@@ -24,15 +26,15 @@ enum {
   AMDF_LINUX_XDNA_FIRST_POINT_CAPTURED = 2,
 };
 
-// Packet storage and submission ledgers have the same capacity but independent
-// ring positions. An accepted array owns one contiguous packet extent, wrapping
-// at capacity, until its root result has been consumed.
+// Packet and submission rings have independent positions. An accepted array
+// owns a contiguous, possibly wrapped packet extent until checked retirement.
 typedef struct amdf_linux_xdna_kernel_queue_slot_t {
   // One native BO, indexed by the publisher's packet cursor.
   amdf_linux_xdna_buffer_t packet;
-  // Result BO index for the public submission occupying this ledger slot.
+  // First BO index for the public submission occupying this ledger slot.
   uint32_t root_packet;
-  // Packet credits owned by that submission, including any chain envelope.
+  // Reclaimable credits including any envelope. Zero on an occupied slot
+  // means ownership is uncertain and no later sample may reclaim it.
   uint32_t packet_count;
 } amdf_linux_xdna_kernel_queue_slot_t;
 
@@ -56,10 +58,8 @@ struct amdf_xdna_umd_kernel_queue_t {
   amdf_atomic_uint64_t progress;
   // Nonwaiting claim around the one-time capture of native point zero.
   amdf_atomic_uint32_t first_point;
-  // Native command/result storage reused only after checked retirement. DRM
-  // submits a BO handle with no byte offset, and the kernel later reads and
-  // completes that same BO. Independently pending commands require distinct
-  // BOs even though their packets occupy less than a page.
+  // EXEC_CMD identifies each packet and result by BO handle without an
+  // offset. Independently pending commands require distinct BOs.
   amdf_linux_xdna_kernel_queue_slot_t slots[];
 };
 
@@ -226,6 +226,49 @@ static amdf_status_t amdf_linux_xdna_timeline_wait(
   }
 }
 
+static amdf_status_t amdf_linux_xdna_controller_wait(
+    amdf_xdna_umd_kernel_queue_t* queue, uint64_t submission,
+    const amdf_wait_deadline_t* deadline) {
+  for (;;) {
+    if (amdf_xdna_umd_kernel_queue_query_progress(queue) >= submission) {
+      return AMDF_STATUS_OK;
+    }
+    amdf_wait_budget_t remaining;
+    const amdf_status_t status =
+        amdf_wait_deadline_query_remaining(deadline, &remaining);
+    if (!amdf_status_is_ok(status)) {
+      return status;
+    }
+    if (remaining.timeout == 0) {
+      return amdf_make_api_status(AMDF_STATUS_CODE_DEADLINE_EXCEEDED);
+    }
+    if (remaining.poll != 0) {
+      amdf_platform_wait_yield();
+      continue;
+    }
+    // WAIT_CMD uses relative milliseconds and interprets zero as infinite.
+    // Round finite budgets up and recompute after interruption or timeout.
+    uint32_t timeout = 0;
+    if (remaining.timeout != UINT64_MAX) {
+      const uint64_t milliseconds = (remaining.timeout - 1) / 1000000 + 1;
+      timeout = milliseconds < UINT32_MAX ? (uint32_t)milliseconds : UINT32_MAX;
+    }
+    struct amdxdna_drm_wait_cmd wait = {
+        .hwctx = queue->context->handle,
+        .timeout = timeout,
+        .seq = submission - 1,
+    };
+    if (ioctl(queue->context->device->descriptor, DRM_IOCTL_AMDXDNA_WAIT_CMD,
+              &wait) == 0) {
+      amdf_linux_xdna_kernel_queue_record_progress(queue, submission);
+      return AMDF_STATUS_OK;
+    }
+    if (errno != ETIME && errno != EINTR) {
+      return amdf_linux_error(errno);
+    }
+  }
+}
+
 static amdf_status_t amdf_linux_xdna_kernel_queue_release_storage(
     amdf_xdna_umd_kernel_queue_t* queue) {
   const int descriptor = queue->context->device->descriptor;
@@ -247,6 +290,12 @@ static amdf_status_t amdf_linux_xdna_kernel_queue_release_storage(
   return status;
 }
 
+uint32_t amdf_xdna_umd_kernel_queue_capacity(
+    const amdf_xdna_umd_context_t* context, uint32_t requested) {
+  const uint32_t limit = context->controller_capacity;
+  return limit != 0 && requested > limit ? limit : requested;
+}
+
 amdf_status_t amdf_xdna_umd_kernel_queue_create(
     amdf_xdna_umd_context_t* context, uint32_t capacity,
     amdf_xdna_instruction_features_t required_features,
@@ -254,7 +303,11 @@ amdf_status_t amdf_xdna_umd_kernel_queue_create(
   (void)required_features;
   amdf_xdna_umd_device_t* device = context->device;
   amdf_xdna_umd_kernel_queue_t* queue = NULL;
-  const size_t slot_count = capacity;
+  const bool controller = context->controller_capacity != 0;
+  // A controller chain retires as a unit and must fit in the hardware ring.
+  // Its envelope consumes a BO but no hardware slot. One additional BO
+  // admits a full-width chain without overcommitting the ring.
+  const size_t slot_count = (size_t)capacity + (controller && capacity > 1);
   if (slot_count > (SIZE_MAX - sizeof(*queue)) / sizeof(queue->slots[0])) {
     return amdf_make_api_status(AMDF_STATUS_CODE_OUT_OF_RANGE);
   }
@@ -278,11 +331,12 @@ amdf_status_t amdf_xdna_umd_kernel_queue_create(
                                 context->last_native_sequence);
   amdf_atomic_uint32_initialize(&queue->first_point,
                                 AMDF_LINUX_XDNA_FIRST_POINT_UNCAPTURED);
-  if (amdf_status_is_ok(status)) {
+  if (amdf_status_is_ok(status) && !controller) {
     status = amdf_linux_xdna_probe_notification_types(
         device->descriptor, &queue->notification_types);
   }
-  if (amdf_status_is_ok(status) && context->last_native_sequence == 0) {
+  if (amdf_status_is_ok(status) && !controller &&
+      context->last_native_sequence == 0) {
     struct drm_syncobj_create create = {0};
     if (ioctl(device->descriptor, DRM_IOCTL_SYNCOBJ_CREATE, &create) != 0) {
       status = amdf_linux_error(errno);
@@ -290,7 +344,7 @@ amdf_status_t amdf_xdna_umd_kernel_queue_create(
       queue->first_syncobj = create.handle;
     }
   }
-  for (uint32_t i = 0; i < capacity && amdf_status_is_ok(status); ++i) {
+  for (uint32_t i = 0; i < slot_count && amdf_status_is_ok(status); ++i) {
     status = amdf_linux_xdna_buffer_create(device->descriptor, AMDXDNA_BO_CMD,
                                            device->page_size,
                                            &queue->slots[i].packet);
@@ -338,6 +392,21 @@ static uint32_t amdf_linux_xdna_kernel_queue_next_packet(
   return index + 1 == queue->packet_count ? 0 : index + 1;
 }
 
+// Single-controller ERT_START_DPU with one CU mask, no trace destination
+// and one firmware-addressed program. Firmware overwrites the entire header
+// with the result, so restore it even when reusing the same program.
+static void amdf_linux_xdna_controller_packet_build(
+    const amdf_xdna_umd_kernel_command_t* command, uint32_t* words) {
+  words[0] = (3u << 28) | (18u << 23) | (7u << 12) | 1u;
+  words[1] = 1;
+  words[2] = 0;
+  words[3] = 0;
+  words[4] = (uint32_t)command->instruction_address;
+  words[5] = (uint32_t)(command->instruction_address >> 32);
+  words[6] = command->instruction_byte_length;
+  words[7] = 0;
+}
+
 amdf_status_t amdf_xdna_umd_kernel_queue_submit(
     amdf_xdna_umd_kernel_queue_t* queue, uint32_t slot, uint32_t command_count,
     const amdf_xdna_umd_kernel_command_t* commands,
@@ -347,7 +416,12 @@ amdf_status_t amdf_xdna_umd_kernel_queue_submit(
   if (!amdf_status_is_ok(status)) {
     return status;
   }
-  if (queue->context->last_native_sequence == 1) {
+  const bool controller = queue->context->controller_capacity != 0;
+  const uint64_t previous = queue->context->last_native_sequence;
+  if (controller && command_count > UINT64_MAX - previous) {
+    return amdf_make_api_status(AMDF_STATUS_CODE_RESOURCE_EXHAUSTED);
+  }
+  if (!controller && previous == 1) {
     status = amdf_linux_xdna_kernel_queue_capture_first_point(queue);
     if (!amdf_status_is_ok(status)) {
       return status;
@@ -359,7 +433,7 @@ amdf_status_t amdf_xdna_umd_kernel_queue_submit(
   if (command_count > 1) {
     // ERT_CMD_CHAIN: NEW state, six fixed payload words, then unaligned
     // uint64_t child BO handles starting at byte 28. The kernel reads the
-    // children asynchronously and writes the aggregate result to this root.
+    // child handles from this envelope.
     uint32_t* words = root->host_pointer;
     memset(words, 0, 7 * sizeof(*words));
     words[0] = (19u << 23) | ((6u + 2u * command_count) << 12) | 1u;
@@ -368,9 +442,18 @@ amdf_status_t amdf_xdna_umd_kernel_queue_submit(
   }
   for (uint32_t i = 0; i < command_count; ++i) {
     amdf_linux_xdna_buffer_t* packet = &queue->slots[next_packet].packet;
-    amdf_xdna_elf_packet_build(commands[i].instruction_address,
-                               commands[i].instruction_byte_length,
-                               packet->host_pointer);
+    if (controller) {
+      amdf_linux_xdna_controller_packet_build(&commands[i],
+                                              packet->host_pointer);
+      // The kernel reads the payload on the CPU. Release the header line
+      // before firmware becomes its writer.
+      amdf_linux_host_cache_transfer(packet->host_pointer, sizeof(uint32_t),
+                                     queue->context->device->cache_line_size);
+    } else {
+      amdf_xdna_elf_packet_build(commands[i].instruction_address,
+                                 commands[i].instruction_byte_length,
+                                 packet->host_pointer);
+    }
     if (command_count > 1) {
       const uint64_t handle = packet->handle;
       memcpy((uint8_t*)root->host_pointer + 28 + i * sizeof(handle), &handle,
@@ -378,9 +461,6 @@ amdf_status_t amdf_xdna_umd_kernel_queue_submit(
     }
     next_packet = amdf_linux_xdna_kernel_queue_next_packet(queue, next_packet);
   }
-  // This packet is shared with the kernel CPU, which builds the firmware
-  // message and writes the result. CPU cache coherence covers both directions;
-  // NPU instruction/data cache maintenance is a separate caller operation.
   status = amdf_linux_xdna_command_submit(queue->context, root,
                                           out_native_submission);
   if (amdf_status_is_ok(status)) {
@@ -389,6 +469,14 @@ amdf_status_t amdf_xdna_umd_kernel_queue_submit(
     queue->slots[slot].packet_count = packet_count;
     queue->next_packet = next_packet;
     queue->published_packets += packet_count;
+    if (controller && *out_native_submission != previous + command_count) {
+      // EXEC_CMD succeeds once any child is published. A shorter sequence
+      // lacks the last-in-chain marker. It is neither rejectable nor safe to
+      // close by submitting another job. Publish the borrow and stop here.
+      queue->slots[slot].packet_count = 0;
+      amdf_linux_xdna_context_record_failure(
+          queue->context, amdf_make_api_status(AMDF_STATUS_CODE_INTERNAL));
+    }
   }
   return status;
 }
@@ -435,11 +523,29 @@ amdf_status_t amdf_xdna_umd_kernel_queue_request_notification(
 
 uint64_t amdf_xdna_umd_kernel_queue_query_progress(
     const amdf_xdna_umd_kernel_queue_t* queue) {
-  return amdf_atomic_uint64_load_acquire(&queue->progress);
+  const uint64_t confirmed = amdf_atomic_uint64_load_acquire(&queue->progress);
+  const uint32_t capacity = queue->context->controller_capacity;
+  if (capacity == 0) {
+    return confirmed;
+  }
+  const amdf_linux_xdna_controller_header_t* header =
+      queue->context->controller_queue.host_pointer;
+  // Read consumer before producer. Firmware may update a 64-bit index as
+  // two words at rollover. Discard impossible samples without spinning.
+  const uint64_t read = __atomic_load_n(&header->read_index, __ATOMIC_ACQUIRE);
+  const uint64_t write =
+      __atomic_load_n(&header->write_index, __ATOMIC_ACQUIRE);
+  return read <= write && write - read <= capacity && read > confirmed
+             ? read
+             : confirmed;
 }
 
 amdf_status_t amdf_xdna_umd_kernel_queue_refresh_progress(
     amdf_xdna_umd_kernel_queue_t* queue) {
+  // Retirement samples the shared controller indices directly.
+  if (queue->context->controller_capacity != 0) {
+    return AMDF_STATUS_OK;
+  }
   uint64_t native_point = 0;
   struct drm_syncobj_timeline_array query = {
       .handles = (uintptr_t)&queue->context->completion_syncobj,
@@ -481,19 +587,58 @@ amdf_status_t amdf_xdna_umd_kernel_queue_refresh_progress(
   return errno == ETIME ? AMDF_STATUS_OK : amdf_linux_error(errno);
 }
 
-void amdf_xdna_umd_kernel_queue_retire_command(
+// In a controller chain the driver can abort or time out the envelope.
+// Firmware leaves earlier successful children NEW and publishes its terminal
+// word in the final child. A forced read-index advance on reset alone cannot
+// establish that firmware relinquished the command or its backing.
+static amdf_status_t amdf_linux_xdna_controller_query_result(
+    const amdf_xdna_umd_kernel_queue_t* queue, uint32_t packet,
+    uint32_t packet_count) {
+  for (uint32_t i = 0; i < packet_count; ++i) {
+    const uint32_t word = __atomic_load_n(
+        (const uint32_t*)queue->slots[packet].packet.host_pointer,
+        __ATOMIC_ACQUIRE);
+    const uint32_t state = word & 0xf;
+    if (state == 5) {
+      // HSA_ERR includes the controller error in the upper bits.
+      return amdf_make_status(AMDF_STATUS_DOMAIN_FIRMWARE, word);
+    }
+    if (state >= 6 && state != 7) {
+      return amdf_make_status(AMDF_STATUS_DOMAIN_FIRMWARE, state);
+    }
+    if (word != 4 && (i + 1 == packet_count || state != 1)) {
+      return amdf_make_api_status(AMDF_STATUS_CODE_INTERNAL);
+    }
+    packet = amdf_linux_xdna_kernel_queue_next_packet(queue, packet);
+  }
+  return AMDF_STATUS_OK;
+}
+
+bool amdf_xdna_umd_kernel_queue_retire_command(
     amdf_xdna_umd_kernel_queue_t* queue, uint32_t slot) {
-  const amdf_status_t status = amdf_linux_xdna_command_query_result(
-      &queue->slots[queue->slots[slot].root_packet].packet);
+  const uint32_t root = queue->slots[slot].root_packet;
+  const uint32_t count = queue->slots[slot].packet_count;
+  const bool controller = queue->context->controller_capacity != 0;
+  if (controller && count == 0) {
+    return false;
+  }
+  const amdf_status_t status =
+      controller
+          ? amdf_linux_xdna_controller_query_result(queue, root, count)
+          : amdf_linux_xdna_command_query_result(&queue->slots[root].packet);
   if (!amdf_status_is_ok(status)) {
     amdf_linux_xdna_context_record_failure(queue->context, status);
+    if (controller) {
+      queue->slots[slot].packet_count = 0;
+      return false;
+    }
   }
   // Common code serializes result consumption. Capture the ledger before
   // publishing credits that permit another submitter to reuse packet storage.
   const uint64_t retired =
-      amdf_atomic_uint64_load_acquire(&queue->retired_packets) +
-      queue->slots[slot].packet_count;
+      amdf_atomic_uint64_load_acquire(&queue->retired_packets) + count;
   amdf_atomic_uint64_store_release(&queue->retired_packets, retired);
+  return true;
 }
 
 amdf_status_t amdf_xdna_umd_kernel_queue_query_terminal_status(
@@ -504,6 +649,9 @@ amdf_status_t amdf_xdna_umd_kernel_queue_query_terminal_status(
 amdf_status_t amdf_xdna_umd_kernel_queue_wait(
     amdf_xdna_umd_kernel_queue_t* queue, uint64_t native_submission,
     const amdf_wait_deadline_t* deadline) {
+  if (queue->context->controller_capacity != 0) {
+    return amdf_linux_xdna_controller_wait(queue, native_submission, deadline);
+  }
   if (amdf_atomic_uint64_load_acquire(&queue->progress) >= native_submission) {
     return AMDF_STATUS_OK;
   }
