@@ -206,6 +206,8 @@ void loom_serve_text_observe(loom_serve_text_service_t* service,
   state->backpressured_rows = backpressured;
   state->suspended_rows = suspended;
   state->ring_owed = service->ring_owed.value != 0;
+  state->suspensions = service->preemption.suspensions;
+  state->resumes = service->preemption.resumes;
   iree_slim_mutex_unlock(&service->heartbeat.mutex);
 }
 

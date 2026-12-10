@@ -134,6 +134,11 @@ static void loom_serve_text_record_suspension(
     loom_serve_text_service_t* service,
     const loom_serve_text_session_t* session,
     const loom_runtime_telemetry_event_t* event, uint64_t bytes) {
+  if (event == &LOOM_SERVICE_TEXT_ROW_SUSPEND) {
+    ++service->preemption.suspensions;
+  } else {
+    ++service->preemption.resumes;
+  }
   loom_runtime_snapshot_store_stats_t stats;
   loom_serve_text_model_spill_stats(service->model, &stats);
   const loom_service_text_suspension_record_t record = {

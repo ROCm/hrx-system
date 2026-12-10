@@ -200,6 +200,9 @@ struct loom_serve_text_service_t {
     // Rounds catch_up skips, with pending capacity plus two per row; see
     // loom_serve_text_preemption_held.
     loom_serve_text_shard_sequence_t* held;
+    // Completed suspensions and resumes since the service started.
+    uint64_t suspensions;
+    uint64_t resumes;
   } preemption;
 };
 

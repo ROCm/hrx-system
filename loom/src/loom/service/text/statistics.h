@@ -87,6 +87,9 @@ typedef struct loom_service_text_statistics_t {
   // Ring decisions this shard owes but cannot follow yet; nonzero holds every
   // admission and resume on this shard.
   iree_host_size_t ring_owed;
+  // Running requests moved out of device memory, and moved back, since start.
+  uint64_t suspensions;
+  uint64_t resumes;
   // Issued epoch identity; a failed epoch never increments completed_epochs.
   uint64_t issued_epochs;
   // Fully completed model epochs.
