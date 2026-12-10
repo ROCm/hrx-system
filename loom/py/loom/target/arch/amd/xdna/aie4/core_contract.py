@@ -4,7 +4,7 @@
 # See https://llvm.org/LICENSE.txt for license information.
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-"""AIE4 packed matrix source contract and native SRAM transfers."""
+"""AIE4 core operations and exact-width indexed SRAM transfers."""
 
 from dataclasses import replace
 
@@ -21,6 +21,8 @@ from loom.target.arch.amd.xdna.aie.memory import (
 from loom.target.arch.amd.xdna.aie4.core_descriptors import (
     AIE4_ADDRESS_INDEX_BITS,
     AIE4_CORE_DESCRIPTOR_SET,
+    AIE4_VECTOR_TRANSFER_BYTES,
+    vector_transfer_view,
 )
 from loom.target.contracts import (
     ContractFragment,
@@ -41,18 +43,24 @@ def _descriptor(name: str):
 
 def _transfer(
     operation: SourceMemoryOperation,
-    element: str,
+    elements: tuple[str, ...],
+    element_bytes: int,
+    lanes: int,
     *,
-    fragment: bool,
+    fragment: bool = False,
     register_offset: bool,
 ) -> DescriptorRule:
     load = operation is SourceMemoryOperation.LOAD
-    bank, element_bytes = ("x", 1) if element == "i8" else ("cm", 4)
-    split_store = not load and bank == "cm"
-    name = "store.dm.low" if split_store else f"{operation.name.lower()}.{bank}"
+    width = lanes * element_bytes
+    split_store = not load and width == 256
+    if width == 256:
+        name = "load.cm" if load else "store.dm.low"
+    else:
+        view = vector_transfer_view(8 * width, pair=width > 64 or "f32" in elements)
+        name = f"{operation.name.lower()}.{view}"
     immediate = _descriptor(name)
     part_bytes = transfer_bytes(immediate)
-    parts = 64 * element_bytes // part_bytes
+    parts = width // part_bytes
     last_offset = (parts - 1) * part_bytes
     memory = indexed_memory(
         operation,
@@ -61,7 +69,7 @@ def _transfer(
         if fragment
         else SourceMemoryAddressLayout.ANY,
         element_byte_count=element_bytes,
-        vector_lane_count=1 if fragment else 64,
+        vector_lane_count=1 if fragment else lanes,
         last_byte_offset=last_offset,
     )
     suffix = ".dj" if register_offset else ""
@@ -80,13 +88,13 @@ def _transfer(
             static_index(move, memory, i * part_bytes, ValueRef.temporary(f"index_{i}"))
             for i in range(parts)
         )
-    guards = access_guards(memory, Vector(element, lanes=64))
+    guards = access_guards(memory, Vector(elements, lanes=lanes))
     source_op = vector.vector_load if load else vector.vector_store
     if fragment:
         source_op = (
             vector.vector_fragment_load if load else vector.vector_fragment_store
         )
-        guards += matrix_fragment_guards(element)
+        guards += matrix_fragment_guards(elements[0])
     store_views = (
         (descriptor, _descriptor("store.dm.high" + suffix)) if split_store else ()
     )
@@ -102,6 +110,41 @@ def _transfer(
 
 AIE4_CORE_CONTRACT_DIALECT_OPS = {"vector": ALL_VECTOR_OPS}
 
+# The transfer moves bits. F32 lanes share the Y view consumed and produced
+# by native floating arithmetic even when only its low lanes are live.
+_PAYLOADS = (
+    (1, ("i8", "f8E4M3", "f8E5M2")),
+    (2, ("i16", "bf16", "f16")),
+    (4, ("i32",)),
+    (4, ("f32",)),
+    (8, ("i64", "f64")),
+)
+
+
+def _transfers(operation: SourceMemoryOperation, register_offset: bool):
+    for size, elements in _PAYLOADS:
+        for width in AIE4_VECTOR_TRANSFER_BYTES:
+            yield _transfer(
+                operation,
+                elements,
+                size,
+                width // size,
+                register_offset=register_offset,
+            )
+    # Dense byte panels fit in X. The 64-word integer accumulator occupies
+    # two CM units. Fragment transfers additionally require the compact layout.
+    yield _transfer(operation, ("i32",), 4, 64, register_offset=register_offset)
+    for element, size in (("i8", 1), ("i32", 4)):
+        yield _transfer(
+            operation,
+            (element,),
+            size,
+            64,
+            fragment=True,
+            register_offset=register_offset,
+        )
+
+
 AIE4_CORE_CONTRACT_FRAGMENT = ContractFragment(
     name="amd.xdna.aie4.core",
     descriptor_set=AIE4_CORE_DESCRIPTOR_SET,
@@ -114,14 +157,11 @@ AIE4_CORE_CONTRACT_FRAGMENT = ContractFragment(
         ),
         DescriptorMatrixRule(source_op=vector.vector_mma, source="vector_mma"),
         *(
-            _transfer(
-                operation, element, fragment=fragment, register_offset=register_offset
-            )
+            rule
             # Prefer immediates whenever all parts of a transfer fit.
             for register_offset in (False, True)
             for operation in (SourceMemoryOperation.LOAD, SourceMemoryOperation.STORE)
-            for element in ("i8", "i32")
-            for fragment in (False, True)
+            for rule in _transfers(operation, register_offset)
         ),
     ),
 )

@@ -78,6 +78,7 @@ _VM_REFERENCE_COMPATIBLE_WITH = loom_config_compatible_with([
         "matrix_partial_output",
         "matrix_saturation",
         "matrix_tile_update",
+        "vector_slices",
     ]
 ]
 

@@ -109,27 +109,40 @@ static const loom_aie_matrix_rules_t kMatrix = {
 };
 #undef LOOM_AIE4_BYTE_PRODUCT
 
-static uint16_t loom_aie4_vector_class(loom_type_t type) {
-  if (loom_type_is_vector(type) && loom_type_rank(type) == 1 &&
-      !loom_type_dim_is_dynamic_at(type, 0) &&
-      loom_type_dim_static_size_at(type, 0) == 64) {
-    switch (loom_type_element_type(type)) {
-      case LOOM_SCALAR_TYPE_I8:
-        return AIE4_CORE_REG_CLASS_ID_AIE4_X;
-      case LOOM_SCALAR_TYPE_I32:
-        return kMatrix.accumulator_class;
-      default:
-        break;
-    }
+// Floating arithmetic reads and writes a Y register even when the source
+// only observes its low lanes. Reserving the pair keeps a running F32 sum
+// in place. Transfers still touch exactly the bytes in the source view.
+static uint16_t loom_aie4_vector_class(loom_type_t type, uint16_t* out_units) {
+  uint64_t lanes = 0;
+  if (!loom_type_is_vector(type) ||
+      !loom_type_static_element_count(type, &lanes) || !lanes) {
+    return UINT16_MAX;
   }
-  return UINT16_MAX;
+  const loom_scalar_type_t element = loom_type_element_type(type);
+  if (element == LOOM_SCALAR_TYPE_I32 && lanes == 64) {
+    *out_units = kMatrix.accumulator_units;
+    return kMatrix.accumulator_class;
+  }
+  if (lanes > 128 ||
+      !loom_scalar_type_set_contains(
+          LOOM_SCALAR_TYPE_SET_INTEGER_PAYLOAD | LOOM_SCALAR_TYPE_SET_FLOAT,
+          element)) {
+    return UINT16_MAX;
+  }
+  const uint32_t bits = (uint32_t)lanes * loom_scalar_type_bitwidth(element);
+  if (bits > 1024) {
+    return UINT16_MAX;
+  }
+  *out_units = element == LOOM_SCALAR_TYPE_F32 || bits > 512 ? 2 : 1;
+  return AIE4_CORE_REG_CLASS_ID_AIE4_X;
 }
 
 static bool loom_aie4_vector_supported(
     void* user_data, const loom_target_facts_t* target_facts,
     const loom_module_t* module, const loom_value_fact_table_t* fact_table,
     loom_value_id_t value_id, loom_type_t type) {
-  return loom_aie4_vector_class(type) != UINT16_MAX;
+  uint16_t units;
+  return loom_aie4_vector_class(type, &units) != UINT16_MAX;
 }
 
 static iree_status_t loom_aie4_map_type(void* user_data,
@@ -137,8 +150,10 @@ static iree_status_t loom_aie4_map_type(void* user_data,
                                         const loom_op_t* source_op,
                                         loom_type_t type,
                                         loom_type_t* out_type) {
-  uint16_t reg_class = loom_type_is_buffer(type) ? AIE4_CORE_REG_CLASS_ID_AIE4_P
-                                                 : loom_aie4_vector_class(type);
+  uint16_t units = 1;
+  uint16_t reg_class = loom_type_is_buffer(type)
+                           ? AIE4_CORE_REG_CLASS_ID_AIE4_P
+                           : loom_aie4_vector_class(type, &units);
   if (loom_type_is_scalar(type)) {
     switch (loom_type_element_type(type)) {
       case LOOM_SCALAR_TYPE_INDEX:
@@ -154,8 +169,6 @@ static iree_status_t loom_aie4_map_type(void* user_data,
     return loom_low_lower_emit_source_type_unsupported(context, source_op,
                                                        IREE_SV("source"), type);
   }
-  const uint16_t units =
-      reg_class == kMatrix.accumulator_class ? kMatrix.accumulator_units : 1;
   return loom_low_lower_make_register_type(context, reg_class, units, out_type);
 }
 
