@@ -14,8 +14,8 @@ compilation and an observed native result establish different facts.
 compiler fixtures and manual lifecycle cases. The
 [standalone XDNA recipes](xdna/recipes/README.md) cover finite image loading,
 binding, CPU publication, arithmetic results, full guards and retirement with
-CTS-only fixtures compiled from [Loom source](xdna/programs/mul_i32.loom)
-during the build. The [GPU/XDNA recipes](interop/gpu/xdna/recipes/README.md)
+[transaction and controller fixtures](xdna/programs/README.md).
+The [GPU/XDNA recipes](interop/gpu/xdna/recipes/README.md)
 cover finite GPU transfer/shader compositions and resident GPU/NPU exchanges.
 Resident cases exercise both dataflow initiators, one/two credits, independently
 progressing workers and explicit startup/drain, with no intermediate host relay.

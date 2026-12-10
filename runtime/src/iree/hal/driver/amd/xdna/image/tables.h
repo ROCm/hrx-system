@@ -16,7 +16,7 @@ extern "C" {
 #endif
 
 // Standalone controller field naming a PDI in firmware address space. Native
-// .xdna metadata defines only SHIM_ADDRESS and cannot declare this kind.
+// .xdna metadata cannot declare this kind.
 enum { IREE_HAL_AMD_XDNA_RELOCATION_PDI_ADDRESS_64 = 2 };
 
 // A source range copied into an allocation when its backing is materialized.

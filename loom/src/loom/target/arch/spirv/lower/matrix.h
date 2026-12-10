@@ -51,6 +51,15 @@ iree_status_t loom_spirv_query_cooperative_fragment(
     const loom_op_t* source_op,
     loom_target_contract_query_result_t* out_result);
 
+// Rejects one source value that cannot participate in otherwise native Vulkan
+// cooperative matrix arithmetic. The caller supplies its already-computed
+// value position and incompatibility so diagnostics do not rediscover facts.
+iree_status_t loom_spirv_matrix_contract_query_reject_incompatible_value(
+    const loom_target_contract_query_environment_t* environment,
+    const loom_op_t* source_op, iree_string_view_t value_role,
+    loom_value_id_t value, iree_string_view_t reason,
+    loom_target_contract_query_result_t* out_result);
+
 // Retains the shared matrix-contract diagnostic for unsupported authored input.
 iree_status_t loom_spirv_matrix_contract_query_reject(
     const loom_target_contract_query_environment_t* environment,

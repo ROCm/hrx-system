@@ -93,11 +93,13 @@ void loom_serve_text_prefix_cache_select_reclaimable(
 
 static loom_serve_text_prefix_entry_t* loom_serve_text_prefix_cache_oldest(
     loom_serve_text_prefix_cache_t* cache,
-    const loom_serve_text_prefix_entry_t* protected_entry) {
+    const loom_serve_text_prefix_entry_t* protected_entry,
+    const loom_serve_text_prefix_entry_t* preserved_entry) {
   loom_serve_text_prefix_entry_t* oldest = NULL;
   for (iree_host_size_t i = 0; i < cache->capacity; ++i) {
     loom_serve_text_prefix_entry_t* entry = &cache->entries[i];
-    if (loom_serve_text_prefix_cache_eligible(entry, protected_entry) &&
+    if (entry != preserved_entry &&
+        loom_serve_text_prefix_cache_eligible(entry, protected_entry) &&
         (!oldest || entry->serial < oldest->serial)) {
       oldest = entry;
     }
@@ -109,7 +111,7 @@ bool loom_serve_text_prefix_cache_evict(
     loom_serve_text_prefix_cache_t* cache,
     const loom_serve_text_prefix_entry_t* protected_entry) {
   loom_serve_text_prefix_entry_t* entry =
-      loom_serve_text_prefix_cache_oldest(cache, protected_entry);
+      loom_serve_text_prefix_cache_oldest(cache, protected_entry, NULL);
   if (!entry) {
     return false;
   }
@@ -120,16 +122,30 @@ bool loom_serve_text_prefix_cache_evict(
 iree_status_t loom_serve_text_prefix_cache_submit(
     loom_serve_text_prefix_cache_t* cache, const loom_serve_text_chat_t* chat,
     loom_serve_text_row_t* row, iree_host_size_t count, const int32_t* tokens,
-    iree_host_size_t extension_start,
+    iree_host_size_t restored_prefix_count, iree_host_size_t extension_start,
     const loom_serve_text_prefix_entry_t* protected_entry, bool* out_evicted,
     loom_runtime_execution_frontier_t* out_frontier) {
   *out_evicted = false;
   *out_frontier = (loom_runtime_execution_frontier_t){0};
   // Include equality when checking ancestors; admission itself is strict.
-  const loom_serve_text_prefix_entry_t* ancestor =
+  loom_serve_text_prefix_entry_t* ancestor =
       loom_serve_text_prefix_cache_find(cache, chat, count + 1, tokens);
-  if (ancestor && (cache->count == cache->capacity || count < extension_start ||
-                   ancestor->count >= extension_start)) {
+  // A full cache advances only when the branch retains a shallower checkpoint.
+  const loom_serve_text_prefix_entry_t* predecessor = NULL;
+  if (ancestor && cache->count == cache->capacity) {
+    predecessor =
+        loom_serve_text_prefix_cache_find(cache, chat, ancestor->count, tokens);
+  }
+  // A request that actually restored a sole shared ancestor may spend another
+  // record on its late frontier. A cold request cannot consume two full-table
+  // records merely because its first natural frontier was captured in flight.
+  const bool follows_restored_ancestor =
+      ancestor && !predecessor && cache->count == cache->capacity &&
+      ancestor->count == restored_prefix_count;
+  if (ancestor &&
+      ((cache->count == cache->capacity && !predecessor &&
+        !follows_restored_ancestor) ||
+       count < extension_start || ancestor->count >= extension_start)) {
     return iree_ok_status();
   }
   loom_serve_text_prefix_entry_t* entry = NULL;
@@ -139,7 +155,21 @@ iree_status_t loom_serve_text_prefix_cache_submit(
     }
   }
   if (!entry) {
-    entry = loom_serve_text_prefix_cache_oldest(cache, protected_entry);
+    if (predecessor) {
+      // Advance the deepest frontier while preserving an earlier checkpoint
+      // for shorter requests and sibling branches.
+      if (!loom_serve_text_prefix_cache_eligible(ancestor, protected_entry)) {
+        return iree_ok_status();
+      }
+      entry = ancestor;
+    } else if (ancestor) {
+      // Preserve the shared root this request restored and let its late
+      // frontier replace the least recently used independent branch.
+      entry =
+          loom_serve_text_prefix_cache_oldest(cache, protected_entry, ancestor);
+    } else {
+      entry = loom_serve_text_prefix_cache_oldest(cache, protected_entry, NULL);
+    }
   }
   if (!entry) {
     return iree_ok_status();

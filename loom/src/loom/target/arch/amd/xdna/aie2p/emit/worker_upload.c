@@ -47,7 +47,7 @@ static loom_aie2p_program_record_t* loom_aie2p_worker_initialize(
     loom_aie2p_program_record_t* next) {
   const loom_xdna_register_field_id_t mux =
       loom_xdna_shim_dma_mux_field(LOOM_XDNA_DMA_DIRECTION_MEMORY_TO_STREAM,
-                                   shim->dma.memory_to_stream_port_base);
+                                   shim->dma.channels[0][0].stream_channel);
   for (uint16_t column = 0; column < family->column_count; ++column) {
     if (!upload->senders[column]) {
       continue;
@@ -131,16 +131,16 @@ static loom_aie2p_program_record_t* loom_aie2p_worker_wave_records(
   for (iree_host_size_t i = 0; i < connections->group_count; ++i) {
     const loom_aie2p_native_queue_status_t sender =
         loom_aie2p_native_queue_status(
-            family, connections->groups[i].source.coordinate, NULL, 0,
-            LOOM_XDNA_DMA_DIRECTION_MEMORY_TO_STREAM);
-    *next++ = loom_aie2p_startup_wait((uint32_t)sender.address,
-                                      sender.pending_mask, 0);
+            NULL, 0, LOOM_XDNA_DMA_DIRECTION_MEMORY_TO_STREAM);
+    *next++ = loom_aie2p_startup_wait(
+        (uint32_t)loom_xdna_array_tile_address(
+            family, connections->groups[i].source.coordinate, sender.offset),
+        sender.pending_mask, 0);
   }
   return next;
 }
 
 static void loom_aie2p_worker_pack_contents(
-    const loom_xdna_array_family_t* family,
     const loom_aie2p_worker_upload_plan_t* upload,
     const loom_aie2p_program_upload_patch_t* patches,
     iree_const_byte_span_t prefix, uint8_t* data) {
@@ -151,11 +151,8 @@ static void loom_aie2p_worker_pack_contents(
   const loom_xdna_register_field_id_t lock =
       loom_aie2p_compute_memory.lock_value;
   const uint32_t header = loom_aie2p_control_packet_parity(0);
-  const uint32_t address =
-      loom_aie2p_startup_address(
-          family, upload->waves[0].connections.destinations[0].coordinate,
-          lock) &
-      ((UINT32_C(1) << family->row_shift) - 1);
+  const uint16_t lock_index = 0;
+  const uint32_t address = loom_xdna_register_field_offset(lock, &lock_index);
   const uint32_t credit_write = loom_aie2p_control_packet_write(address, 1);
   for (iree_host_size_t i = 0; i < upload->wave_count; ++i) {
     const loom_aie2p_worker_wave_t* wave = &upload->waves[i];
@@ -261,8 +258,8 @@ iree_status_t loom_aie2p_worker_upload_install(
   }
   uint8_t* data = NULL;
   IREE_RETURN_IF_ERROR(iree_arena_allocate(arena, data_size, (void**)&data));
-  loom_aie2p_worker_pack_contents(family, &upload, patches + prefix_patches,
-                                  prefix, data);
+  loom_aie2p_worker_pack_contents(&upload, patches + prefix_patches, prefix,
+                                  data);
   loom_aie2p_program_upload_t* result = NULL;
   IREE_RETURN_IF_ERROR(
       iree_arena_allocate(arena, sizeof(*result), (void**)&result));

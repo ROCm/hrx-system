@@ -25,6 +25,7 @@
 
 #include "iree/async/cts/util/registry.h"
 #include "iree/async/cts/util/socket_test_base.h"
+#include "iree/async/operations/net.h"
 #include "iree/async/socket.h"
 
 namespace iree::async::cts {
@@ -284,6 +285,48 @@ TEST_P(SocketWin32Test, VerifyOption_LingerZero) {
   EXPECT_EQ(linger_opt.l_linger, 0) << "l_linger should be 0 (immediate RST)";
 
   iree_async_socket_release(socket);
+}
+
+// Winsock has one event selection per socket. A second operation must
+// leave the first selection armed, including on its own error cleanup.
+TEST_P(SocketWin32Test, WaitSendClosedDuplicatePreservesRegistration) {
+  iree_async_socket_t* client = nullptr;
+  iree_async_socket_t* server = nullptr;
+  iree_async_socket_t* listener = nullptr;
+  EstablishConnection(&client, &server, &listener);
+  iree_async_socket_release(listener);
+  IREE_ASSERT_OK(
+      iree_async_socket_shutdown(client, IREE_ASYNC_SOCKET_SHUTDOWN_WRITE));
+  uint8_t byte;
+  ASSERT_EQ(RecvAll(server, &byte, 1), 0u);
+
+  CompletionTracker completions[2];
+  iree_async_socket_wait_send_closed_operation_t waits[2] = {};
+  for (int i = 0; i < 2; ++i) {
+    iree_async_operation_initialize(
+        &waits[i].base, IREE_ASYNC_OPERATION_TYPE_SOCKET_WAIT_SEND_CLOSED,
+        IREE_ASYNC_OPERATION_FLAG_NONE, CompletionTracker::Callback,
+        &completions[i]);
+    waits[i].socket = server;
+    IREE_ASSERT_OK(iree_async_proactor_submit_one(proactor_, &waits[i].base));
+  }
+  PollUntilCondition([&] { return completions[1].call_count != 0; });
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_FAILED_PRECONDITION,
+                        completions[1].ConsumeStatus());
+  ASSERT_EQ(completions[0].call_count, 0);
+  iree_async_socket_release(client);
+  int result = send((SOCKET)server->primitive.value.win32_handle, "x", 1, 0);
+  if (result == SOCKET_ERROR) {
+    int error = WSAGetLastError();
+    ASSERT_TRUE(error == WSAECONNRESET || error == WSAECONNABORTED) << error;
+  } else {
+    ASSERT_EQ(result, 1);
+  }
+  PollUntilCondition([&] { return completions[0].call_count != 0; });
+  IREE_EXPECT_OK(completions[0].ConsumeStatus());
+  EXPECT_EQ(completions[0].call_count, 1);
+  EXPECT_EQ(completions[1].call_count, 1);
+  iree_async_socket_release(server);
 }
 
 CTS_REGISTER_TEST_SUITE(SocketWin32Test);

@@ -1,0 +1,91 @@
+// Reuse B0 across two products, select B1, then return to the original B0
+// bytes with unsigned interpretation. All four accumulator values escape.
+kernel.def @matrix_panel_reuse() {
+  %unit = index.constant 1 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
+} launch(%input_arg: buffer, %output_arg: buffer) {
+  %input, %output = buffer.assume.alignment %input_arg, %output_arg {minimum_alignment = 64} : buffer, buffer
+  %origin = index.constant 0 : offset
+  %extent = index.constant 8 : index
+  %unsigned = encoding.define #encoding.u8<payload_elements=64, payload_packing=target_fragment, payload_registers=16> : encoding<schema>
+  %panels = buffer.view %input[%origin] : buffer -> view<256xi8>
+  %results = buffer.view %output[%origin] : buffer -> view<32x8xi32>
+  %left0 = vector.load %panels[0] : view<256xi8> -> vector<64xi8>
+  %left1 = vector.load %panels[64] : view<256xi8> -> vector<64xi8>
+  %right0 = vector.load %panels[128] : view<256xi8> -> vector<64xi8>
+  %right1 = vector.load %panels[192] : view<256xi8> -> vector<64xi8>
+  %a0 = vector.fragment<lhs> %left0 shape [%extent, %extent] : vector<64xi8>
+  %a1 = vector.fragment<lhs> %left1 shape [%extent, %extent] using {schema = %unsigned : encoding<schema>} : vector<64xi8>
+  %b0 = vector.fragment<rhs> %right0 shape [%extent, %extent] : vector<64xi8>
+  %b1 = vector.fragment<rhs> %right1 shape [%extent, %extent] using {schema = %unsigned : encoding<schema>} : vector<64xi8>
+  %b0_unsigned = vector.fragment<rhs> %right0 shape [%extent, %extent] using {schema = %unsigned : encoding<schema>} : vector<64xi8>
+  %initial = vector.splati 0 : vector<64xi32>
+  %init = vector.fragment<init> %initial shape [%extent, %extent] : vector<64xi32>
+  %ss = vector.mma %a0, %b0, %init : vector<64xi8>, vector<64xi8>, vector<64xi32>
+  vector.fragment.store<result> %ss, %results[0, 0] shape [%extent, %extent] : vector<64xi32>, view<32x8xi32>
+  %us = vector.mma %a1, %b0, %ss : vector<64xi8>, vector<64xi8>, vector<64xi32>
+  vector.fragment.store<result> %us, %results[8, 0] shape [%extent, %extent] : vector<64xi32>, view<32x8xi32>
+  %su = vector.mma %a0, %b1, %us : vector<64xi8>, vector<64xi8>, vector<64xi32>
+  vector.fragment.store<result> %su, %results[16, 0] shape [%extent, %extent] : vector<64xi32>, view<32x8xi32>
+  %uu = vector.mma %a1, %b0_unsigned, %su : vector<64xi8>, vector<64xi8>, vector<64xi32>
+  vector.fragment.store<result> %uu, %results[24, 0] shape [%extent, %extent] : vector<64xi32>, view<32x8xi32>
+  kernel.return
+}
+
+// Four independent dot products followed by a prefix sum for each cell.
+func.def @matrix_panel_reference(%input: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %panels = buffer.view %input[%origin] : buffer -> view<4x8x8xi8>
+  %results = buffer.view %output[%origin] : buffer -> view<4x8x8xi32>
+  %begin = index.constant 0 : index
+  %step = index.constant 1 : index
+  %extent = index.constant 8 : index
+  %initial = scalar.constant 0 : i32
+  scf.for %row = [%begin to %extent step %step] {
+    scf.for %column = [%begin to %extent step %step] {
+      %ss, %us, %su, %uu = scf.for %k = [%begin to %extent step %step](%p = %initial : i32, %q = %initial : i32, %r = %initial : i32, %s = %initial : i32) -> (i32, i32, i32, i32) {
+        %left0 = view.load %panels[0, %row, %k] : view<4x8x8xi8> -> i8
+        %left1 = view.load %panels[1, %row, %k] : view<4x8x8xi8> -> i8
+        %right0 = view.load %panels[2, %k, %column] : view<4x8x8xi8> -> i8
+        %right1 = view.load %panels[3, %k, %column] : view<4x8x8xi8> -> i8
+        %a0 = scalar.extsi %left0 : i8 to i32
+        %a1 = scalar.extui %left1 : i8 to i32
+        %b0 = scalar.extsi %right0 : i8 to i32
+        %b1 = scalar.extui %right1 : i8 to i32
+        %b0_unsigned = scalar.extui %right0 : i8 to i32
+        %p_term = scalar.muli %a0, %b0 : i32
+        %q_term = scalar.muli %a1, %b0 : i32
+        %r_term = scalar.muli %a0, %b1 : i32
+        %s_term = scalar.muli %a1, %b0_unsigned : i32
+        %p_next = scalar.addi %p, %p_term : i32
+        %q_next = scalar.addi %q, %q_term : i32
+        %r_next = scalar.addi %r, %r_term : i32
+        %s_next = scalar.addi %s, %s_term : i32
+        scf.yield %p_next, %q_next, %r_next, %s_next : i32, i32, i32, i32
+      }
+      %second = scalar.addi %ss, %us : i32
+      %third = scalar.addi %second, %su : i32
+      %fourth = scalar.addi %third, %uu : i32
+      view.store %ss, %results[0, %row, %column] : i32, view<4x8x8xi32>
+      view.store %second, %results[1, %row, %column] : i32, view<4x8x8xi32>
+      view.store %third, %results[2, %row, %column] : i32, view<4x8x8xi32>
+      view.store %fourth, %results[3, %row, %column] : i32, view<4x8x8xi32>
+    }
+  }
+  func.return
+}
+
+check.scenario @revisit_live_panel {
+  check.trial[3](%trial: index, %entropy: check.entropy) {
+    %seed = check.entropy.read %entropy[%trial] : check.entropy -> i64
+    %input_storage = check.generate.random.uniform seed(%seed) range(-128 to 127) : tensor<384xi8>
+    %input = check.tensor.view %input_storage offset(64) : tensor<384xi8> -> tensor<256xi8>
+    %output_storage = check.generate.fill value(-1234567) : tensor<288xi32>
+    %output = check.tensor.view %output_storage offset(64) : tensor<288xi32> -> tensor<256xi32>
+    check.compare<@matrix_panel_reuse, @matrix_panel_reference>(%input, %output) : (tensor<256xi8>, tensor<256xi32>) -> () {
+      check.expect.bitwise actual(%input_storage) expected(%input_storage) : tensor<384xi8>
+      check.expect.bitwise actual(%output_storage) expected(%output_storage) : tensor<288xi32>
+    }
+  }
+  check.return
+}

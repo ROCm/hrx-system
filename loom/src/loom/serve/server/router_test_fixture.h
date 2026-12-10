@@ -74,7 +74,7 @@ class ObservationClient {
     uint64_t wait_value = 0;
     auto* capacity = loom_serve_http_server_capacity_semaphore(server);
     while (!loom_serve_http_server_try_accept(
-        server, peer_, LOOM_SERVE_HTTP_ORIGIN_DIRECT, {}, &wait_value)) {
+        server, peer_, LOOM_SERVE_HTTP_ORIGIN_DIRECT, &wait_value)) {
       // Like the production listener, retain the unadmitted carrier until a
       // capacity generation advances. Client EOF does not join reclamation of
       // the previous HTTP connection's server-side slot.
@@ -412,12 +412,15 @@ struct loom_serve_test_model_service_t {
     auto [connection, request] = service->pending.front();
     service->pending.pop_front();
     // The borrowed body is still usable after later claims were routed.
+    const iree_host_size_t body_length =
+        (iree_host_size_t)loom_serve_http_request_body_length(request);
+    std::string body(body_length, '\0');
+    IREE_RETURN_IF_ERROR(iree_byte_sequence_read(
+        request->body, 0, iree_make_byte_span(body.data(), body_length)));
     const std::string response =
         "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n" +
         std::string(service->name) + ":" +
-        std::string(request->target.data, request->target.size) + ":" +
-        std::string(request->body.data ? request->body.data : "",
-                    request->body.size);
+        std::string(request->target.data, request->target.size) + ":" + body;
     iree_status_t status = loom_serve_http_connection_send(
         connection, iree_make_string_view(response.data(), response.size()));
     if (iree_status_is_ok(status)) {

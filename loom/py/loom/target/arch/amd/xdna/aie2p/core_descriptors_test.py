@@ -30,7 +30,10 @@ from loom.target.arch.amd.xdna.aie2p.core_descriptors import (
     _low_register_class_name,
     _register_packing_members,
 )
-from loom.target.arch.amd.xdna.aie2p.core_machine_data import CORE_MACHINE_TABLE
+from loom.target.arch.amd.xdna.aie2p.core_machine_data import (
+    CORE_MACHINE_TABLE,
+    CORE_REGISTER_ENCODINGS,
+)
 from loom.target.arch.amd.xdna.aie2p.core_stack_descriptors import (
     STACK_SPILLABLE_CLASSES,
 )
@@ -788,17 +791,56 @@ def test_vector_encoding_roles_share_one_low_storage_class() -> None:
         for operand in descriptors[key].operands
         if operand.reg_alts[0].reg_class == "aie2p.vec256"
     } == {2}
-    assert (
-        len(
-            {
-                operand.encoding_adapter_id
-                for key in vector_keys
-                for operand in descriptors[key].operands
-                if operand.encoding_adapter_id != 0
-            }
+    # X0 and X1 have the same raw hardware encoding. The operand supplies
+    # the low bit that distinguishes the two whole 512-bit registers.
+    register_ids = {
+        row.name: index
+        for index, row in enumerate(AIE2P_CORE_DESCRIPTOR_SET.physical_registers)
+    }
+    for key in vector_keys:
+        for operand in descriptors[key].operands:
+            if operand.reg_alts[0].reg_class != "aie2p.vec256":
+                continue
+            for index in (0, 1):
+                cell = operand.encoding_adapter_id + register_ids[f"x{index}"]
+                assert CORE_REGISTER_ENCODINGS.values[cell] == index
+
+
+def test_every_allocatable_operand_encodes_its_physical_register() -> None:
+    descriptors = AIE2P_CORE_DESCRIPTOR_SET
+    register_ids = {
+        row.name: index for index, row in enumerate(descriptors.physical_registers)
+    }
+    candidates = {
+        (row.name, 1): list(row.physical_registers) for row in descriptors.reg_classes
+    }
+    for view in descriptors.physical_register_views:
+        candidates.setdefault((view.reg_class, len(view.units)), []).append(
+            view.physical_register
         )
-        == 5
-    )
+    direct = {
+        row.name: row.hardware_encoding for row in CORE_MACHINE_TABLE.physical_registers
+    }
+    adapters = {
+        row.name: dict(row.effective_register_encodings)
+        for row in CORE_MACHINE_TABLE.register_adapters
+    }
+    for spec, descriptor in zip(
+        _DESCRIPTOR_SPECS, descriptors.descriptors, strict=True
+    ):
+        form = _MACHINE_FORMS[spec.form_name]
+        types = {row.name: row.type_name for row in (*form.outputs, *form.inputs)}
+        types.update(spec.encoding_adapter_overrides)
+        for operand in descriptor.operands:
+            if not operand.encoding_field_id:
+                continue
+            expected = adapters.get(types[operand.field_name], direct)
+            for alternative in operand.reg_alts:
+                registers = candidates[alternative.reg_class, operand.unit_count]
+                assert registers
+                for name in registers:
+                    cell = operand.encoding_adapter_id + register_ids[name]
+                    assert CORE_REGISTER_ENCODINGS.values[cell] == expected[name]
 
 
 def test_floating_packet_descriptors_retain_complete_destination_clobbers() -> None:

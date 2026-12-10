@@ -950,3 +950,39 @@ low.func.def target<amdgpu.cdna3.core>(@target) @copy_joined_constant(%condition
   %result = v_mov_b32 255
   return %result
 }
+
+// ====
+
+amdgpu.target<gfx1151> @target
+
+low.func.def target<amdgpu.rdna3_5.core>(@target) @vop3_inline_sad_u8(%a: reg<amdgpu.vgpr>, %addend: reg<amdgpu.sgpr>) -> (reg<amdgpu.vgpr>) asm {
+  %zero = v_mov_b32 0
+  %result = v_sad_u8 %a, %zero, %addend
+  return %result
+}
+
+// ----
+amdgpu.target<gfx1151> @target
+
+low.func.def target<amdgpu.rdna3_5.core>(@target) @vop3_inline_sad_u8(%a: reg<amdgpu.vgpr>, %addend: reg<amdgpu.sgpr>) -> (reg<amdgpu.vgpr>) asm {
+  %result = v_sad_u8_src1_inline %a, %addend, 0
+  return %result
+}
+
+// ====
+
+amdgpu.target<gfx1151> @target
+
+low.func.def target<amdgpu.rdna3_5.core>(@target) @vop3_literal_sad_hi_u8(%a: reg<amdgpu.vgpr>, %b: reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr>) asm {
+  %bias = v_mov_b32 1677747200
+  %result = v_sad_hi_u8 %a, %b, %bias
+  return %result
+}
+
+// ----
+amdgpu.target<gfx1151> @target
+
+low.func.def target<amdgpu.rdna3_5.core>(@target) @vop3_literal_sad_hi_u8(%a: reg<amdgpu.vgpr>, %b: reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr>) asm {
+  %result = v_sad_hi_u8_src2_lit %a, %b, 1677747200
+  return %result
+}

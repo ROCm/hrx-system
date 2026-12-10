@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "iree/async/proactor_platform.h"
+#include "iree/async/semaphore.h"
 #include "iree/hal/utils/host_semaphore.h"
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
@@ -207,6 +208,10 @@ TEST_F(SemaphoreListTest, PollRequiresAllValuesAndRejectsFailure) {
   uint64_t value = 0;
   IREE_EXPECT_STATUS_IS(IREE_STATUS_DATA_LOSS,
                         iree_hal_semaphore_query(semaphores[0], &value));
+  EXPECT_EQ(value, IREE_HAL_SEMAPHORE_FAILURE_VALUE);
+  auto* failed = reinterpret_cast<iree_async_semaphore_t*>(semaphores[0]);
+  EXPECT_EQ(iree_async_semaphore_query_published_value(failed), 1u);
+  EXPECT_EQ(iree_async_semaphore_query_status(failed), IREE_STATUS_DATA_LOSS);
   values[0] = 0;
   EXPECT_FALSE(iree_hal_semaphore_list_poll(list));
   IREE_EXPECT_STATUS_IS(IREE_STATUS_DATA_LOSS,

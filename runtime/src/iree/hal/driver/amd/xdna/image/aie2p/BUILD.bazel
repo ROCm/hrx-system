@@ -5,8 +5,6 @@
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 load("//build_tools/embed_data:build_defs.bzl", "iree_c_embed_data")
-load("//runtime/build_tools/bazel:cc.bzl", "iree_runtime_cc_library")
-load("//runtime/build_tools/bazel:cc_test.bzl", "iree_runtime_cc_test")
 
 package(
     default_visibility = ["//visibility:public"],
@@ -22,34 +20,4 @@ iree_c_embed_data(
     flatten = True,
     h_file_output = "empty_pdi.h",
     identifier = "iree_hal_amd_xdna_aie2p_empty_pdi",
-)
-
-iree_runtime_cc_library(
-    name = "npu2",
-    srcs = ["npu2.c"],
-    hdrs = ["npu2.h"],
-    deps = [
-        ":target",
-        "//runtime/src/iree/base",
-    ],
-)
-
-iree_runtime_cc_library(
-    name = "target",
-    hdrs = ["target.h"],
-    deps = [
-        "//runtime/src/iree/base",
-    ],
-)
-
-iree_runtime_cc_test(
-    name = "npu2_test",
-    srcs = ["npu2_test.cc"],
-    deps = [
-        ":npu2",
-        ":target",
-        "//runtime/src/iree/base",
-        "//runtime/src/iree/testing:gtest",
-        "//runtime/src/iree/testing:gtest_main",
-    ],
 )

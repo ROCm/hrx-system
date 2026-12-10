@@ -9,6 +9,7 @@
 #include "loom/ops/global/ops.h"
 #include "loom/ops/op_defs.h"
 #include "loom/ops/vector/fragment.h"
+#include "loom/target/arch/amd/xdna/aie/matrix.h"
 #include "loom/target/arch/amd/xdna/aie2p/contracts/core.h"
 #include "loom/target/arch/amd/xdna/aie2p/contracts/core_lower_rules.h"
 #include "loom/target/arch/amd/xdna/aie2p/descriptors/core_descriptors.h"
@@ -18,7 +19,6 @@
 #include "loom/target/arch/amd/xdna/aie2p/lower/gather.h"
 #include "loom/target/arch/amd/xdna/aie2p/lower/interleave.h"
 #include "loom/target/arch/amd/xdna/aie2p/lower/lower.h"
-#include "loom/target/arch/amd/xdna/aie2p/lower/matrix.h"
 #include "loom/target/arch/amd/xdna/aie2p/lower/rodata.h"
 #include "loom/target/arch/amd/xdna/aie2p/lower/shuffle.h"
 #include "loom/target/arch/amd/xdna/aie2p/lower/transpose.h"
@@ -29,6 +29,41 @@
 #include "loom/target/arch/amd/xdna/aie2p/vector_carrier.h"
 #include "loom/target/arch/amd/xdna/error_catalog.h"
 #include "loom/target/contract.h"
+
+static const loom_aie_matrix_rules_t kMatrix = {
+    .constant = AIE2P_CORE_DESCRIPTOR_REF_CONSTANT_I32_MOVA,
+    .control_class = AIE2P_CORE_REG_CLASS_ID_AIE2P_ER,
+    .accumulator_class = AIE2P_CORE_REG_CLASS_ID_AIE2P_MBMS,
+    .accumulator_units = 4,
+    .operations =
+        {
+            [LOOM_AIE_MATRIX_NUMERIC_S8S8] =
+                {
+                    AIE2P_CORE_DESCRIPTOR_REF_MATRIX_MULTIPLY_S8S8_M8N8K8_CONFIGURED,
+                    AIE2P_CORE_DESCRIPTOR_REF_MATRIX_ACCUMULATE_S8S8_M8N8K8_CONFIGURED,
+                },
+            [LOOM_AIE_MATRIX_NUMERIC_U8S8] =
+                {
+                    AIE2P_CORE_DESCRIPTOR_REF_MATRIX_MULTIPLY_U8S8_M8N8K8_CONFIGURED,
+                    AIE2P_CORE_DESCRIPTOR_REF_MATRIX_ACCUMULATE_U8S8_M8N8K8_CONFIGURED,
+                },
+            [LOOM_AIE_MATRIX_NUMERIC_S8U8] =
+                {
+                    AIE2P_CORE_DESCRIPTOR_REF_MATRIX_MULTIPLY_S8U8_M8N8K8_CONFIGURED,
+                    AIE2P_CORE_DESCRIPTOR_REF_MATRIX_ACCUMULATE_S8U8_M8N8K8_CONFIGURED,
+                },
+            [LOOM_AIE_MATRIX_NUMERIC_U8U8] =
+                {
+                    AIE2P_CORE_DESCRIPTOR_REF_MATRIX_MULTIPLY_U8U8_M8N8K8_CONFIGURED,
+                    AIE2P_CORE_DESCRIPTOR_REF_MATRIX_ACCUMULATE_U8U8_M8N8K8_CONFIGURED,
+                },
+            [LOOM_AIE_MATRIX_NUMERIC_BFP] =
+                {
+                    AIE2P_CORE_DESCRIPTOR_REF_MATRIX_MULTIPLY_BFP16EBS8_M8N8K8,
+                    AIE2P_CORE_DESCRIPTOR_REF_MATRIX_ACCUMULATE_BFP16EBS8_M8N8K8,
+                },
+        },
+};
 
 static iree_status_t loom_aie2p_query_op_contract(
     void* user_data,
@@ -292,7 +327,9 @@ static iree_status_t loom_aie2p_preselect_op(void* user_data,
     case LOOM_OP_VECTOR_SHUFFLE:
       return loom_aie2p_select_shuffle_plan(context, source_op, out_plan);
     case LOOM_OP_VECTOR_MMA:
-      return loom_aie2p_select_matrix_plan(context, source_op, out_plan);
+      return loom_aie_select_matrix_plan(&kMatrix,
+                                         LOOM_AIE2P_PLAN_MATRIX_MMA_M8N8K8,
+                                         context, source_op, out_plan);
     case LOOM_OP_VECTOR_GATHER:
       return loom_aie2p_select_gather_plan(context, source_op, out_plan);
     case LOOM_OP_GLOBAL_LOAD:
@@ -317,7 +354,7 @@ static void loom_aie2p_mark_plan_storage_demands(
       loom_low_lower_require_source_operands_storage(context, source_op);
       return;
     case LOOM_AIE2P_PLAN_MATRIX_MMA_M8N8K8:
-      loom_aie2p_mark_matrix_plan_demands(context, source_op, plan);
+      loom_aie_mark_matrix_plan_demands(context, source_op, plan);
       return;
     case LOOM_AIE2P_PLAN_INTERLEAVE_NATIVE:
       loom_aie2p_mark_interleave_plan_demands(context, source_op, plan);
@@ -359,7 +396,7 @@ static iree_status_t loom_aie2p_describe_plan(
       loom_aie2p_describe_vector_construct_plan(out_report);
       break;
     case LOOM_AIE2P_PLAN_MATRIX_MMA_M8N8K8:
-      loom_aie2p_describe_matrix_plan(context, source_op, plan, out_report);
+      loom_aie_describe_matrix_plan(context, source_op, plan, out_report);
       break;
     case LOOM_AIE2P_PLAN_INTERLEAVE_NATIVE:
       loom_aie2p_describe_interleave_plan(context, source_op, plan, out_report);
@@ -396,7 +433,7 @@ static iree_status_t loom_aie2p_emit_op(void* user_data,
     case LOOM_AIE2P_PLAN_VECTOR_CONSTRUCT_PUSH:
       return loom_aie2p_emit_vector_construct_plan(context, source_op, plan);
     case LOOM_AIE2P_PLAN_MATRIX_MMA_M8N8K8:
-      return loom_aie2p_emit_matrix_plan(context, source_op, plan);
+      return loom_aie_emit_matrix_plan(context, source_op, plan);
     case LOOM_AIE2P_PLAN_INTERLEAVE_NATIVE:
       return loom_aie2p_emit_interleave_plan(context, source_op, plan);
     case LOOM_AIE2P_PLAN_TRANSPOSE_STATIC:
@@ -510,10 +547,9 @@ static const loom_low_lower_policy_t kAie2pCoreLowLowerPolicy = {
         },
     .descriptor_matrix =
         {
-            .options = loom_aie2p_descriptor_matrix_options,
-            .query = loom_aie2p_descriptor_matrix_query,
-            .attrs = NULL,
-            .user_data = NULL,
+            .options = loom_aie_descriptor_matrix_options,
+            .query = loom_aie_descriptor_matrix_query,
+            .user_data = (void*)&kMatrix,
         },
     .source_plan_observer = &loom_aie2p_f32_representation_observer,
     .prepare_source_memory =

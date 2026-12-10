@@ -8,7 +8,7 @@
 
 #include <cstring>
 
-#include "iree/hal/driver/amd/xdna/image/aie2p/npu2.h"
+#include "iree/hal/driver/amd/xdna/image/target.h"
 
 namespace iree::hal::amd::xdna::testing {
 
@@ -28,11 +28,9 @@ ByteSequencePtr MakeOwnedByteSequence(const std::vector<uint8_t>& bytes) {
   return ByteSequencePtr(sequence);
 }
 
-iree_hal_amd_xdna_aie2p_target_t MakeImageTarget() {
-  iree_hal_amd_xdna_aie2p_target_t target;
-  IREE_CHECK_OK(iree_hal_amd_xdna_aie2p_npu2_target_initialize(
-      IREE_SV("amd.xdna.strix_halo.17f0_11"), 1, &target));
-  return target;
+iree_hal_amd_xdna_image_target_t MakeImageTarget() {
+  return iree_hal_amd_xdna_image_target_aie2p(
+      IREE_SV("amd.xdna.strix_halo.17f0_11"), 1);
 }
 
 ImageFixture::ImageFixture() {
@@ -100,6 +98,29 @@ ImageFixture::ImageFixture() {
               {1, 2, 3, 4, 5, 6, 7, 8}};
 }
 
+ImageFixture ImageFixture::Controller() {
+  ImageFixture fixture;
+  fixture.header.target_generation = IREE_XDNA_TARGET_GENERATION_AIE4;
+  fixture.header.native_encoding = IREE_XDNA_ELF_NATIVE_CONTROLLER_1;
+  fixture.header.device_profile_id = IREE_XDNA_ELF_PROFILE_AIE4;
+  fixture.header.firmware_abi_id = IREE_XDNA_ELF_ABI_CONTROLLER_1;
+  constexpr uint32_t page = IREE_XDNA_ELF_CONTROLLER_PAGE_SIZE;
+  fixture.allocations[0].alignment = page;
+  fixture.allocations[0].byte_length = 2 * page;
+  for (uint32_t i = 0; i < 2; ++i) {
+    fixture.loads[i].virtual_address = i * page;
+    fixture.loads[i].memory_size = page;
+    fixture.invocations[i].byte_offset = i * page;
+    fixture.invocations[i].byte_length = page;
+  }
+  fixture.relocations[0].kind =
+      IREE_XDNA_ELF_RELOCATION_KIND_CONTROLLER_ADDRESS_64;
+  fixture.relocations[0].maximum_value = UINT64_MAX;
+  fixture.relocations[1].kind = IREE_XDNA_ELF_RELOCATION_KIND_SHIM_ADDRESS_57;
+  fixture.relocations[1].maximum_value = (UINT64_C(1) << 57) - 1;
+  return fixture;
+}
+
 std::vector<uint8_t> ImageFixture::Build() const {
   auto encoded_header = header;
   encoded_header.allocation_count = allocations.size();
@@ -144,7 +165,7 @@ std::vector<uint8_t> ImageFixture::Build() const {
     cursor += IREE_XDNA_ELF_INVOCATION_RECORD_SIZE;
   }
   std::memcpy(cursor, names.data(), names.size());
-  ImageBuilder builder;
+  ImageBuilder builder({.target_flags = header.target_generation});
   const auto metadata_header = MakeProgramHeader(
       IREE_XDNA_ELF_PROGRAM_TYPE_METADATA, 512, metadata.size());
   builder.AddProgram(metadata_header, std::move(metadata));

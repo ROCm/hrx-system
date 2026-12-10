@@ -17,6 +17,7 @@
 #include "loom/ops/combining.h"
 #include "loom/target/arch/amd/xdna/aie2p/program_source.h"
 #include "loom/target/arch/amd/xdna/array/facts.h"
+#include "loom/target/arch/amd/xdna/array/route.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -74,12 +75,6 @@ enum loom_aie2p_array_dma_flag_bits_e {
   // This row owns core and DMA lifecycle programming for a worker-free tile.
   LOOM_AIE2P_ARRAY_DMA_FLAG_SERVICE_TILE_LIFECYCLE = 1u << 1,
 };
-
-// Physical switch container programmed by a route connection.
-typedef enum loom_aie2p_array_switch_kind_e {
-  LOOM_AIE2P_ARRAY_SWITCH_KIND_STREAM_SWITCH = 1,
-  LOOM_AIE2P_ARRAY_SWITCH_KIND_SHIM_MUX = 2,
-} loom_aie2p_array_switch_kind_t;
 
 // Logical group whose exact lane count is known during array planning.
 typedef struct loom_aie2p_array_group_t {
@@ -368,28 +363,6 @@ typedef struct loom_aie2p_array_dma_plan_t {
   uint32_t credit_lock_index;
 } loom_aie2p_array_dma_plan_t;
 
-// One programmed source-to-destination stream-switch connection.
-typedef struct loom_aie2p_array_route_plan_t {
-  // First logical channel that allocated this physical connection. Sibling
-  // channels with the same canonical source may reuse its route prefix.
-  uint32_t channel_index;
-  // Physical tile containing the switch container.
-  loom_xdna_tile_coordinate_t coordinate;
-  // Stream switch or shim mux container.
-  loom_aie2p_array_switch_kind_t switch_kind;
-  // Architectural source port class.
-  loom_xdna_stream_port_t source_port;
-  // Source channel ordinal within source_port.
-  uint8_t source_channel;
-  // Architectural destination port class.
-  loom_xdna_stream_port_t destination_port;
-  // Destination channel ordinal within destination_port.
-  uint8_t destination_channel;
-  // This stream-switch output delivers payload to DMA, directly or through
-  // the shim demultiplexer. Packet mode removes its header at this edge.
-  bool dma_destination;
-} loom_aie2p_array_route_plan_t;
-
 // Packet resources owned by the completion endpoint on one used shim.
 // Both egress DMA engines on the shim share this exact-match route. Circuit
 // data routes use separate stream ports and do not consume packet resources.
@@ -529,7 +502,7 @@ typedef struct loom_aie2p_array_plan_t {
   // Number of DMA channel allocations.
   iree_host_size_t dma_channel_count;
   // Programmed stream route connections.
-  const loom_aie2p_array_route_plan_t* routes;
+  const loom_xdna_array_route_plan_t* routes;
   // Number of stream route connections.
   iree_host_size_t route_count;
   // Completion packet resources, once per shim with an egress binding.

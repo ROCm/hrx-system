@@ -47,7 +47,7 @@ iree_status_t loom_aie2p_program_replacement_prepare(
 // throughout. A pending_report receives the owned native evidence for a
 // provisional placement. The caller publishes it only after physical admission.
 iree_status_t loom_aie2p_program_replacement_compile(
-    const loom_aie2p_xdna_artifact_request_t* request,
+    const loom_target_emit_request_t* request,
     loom_aie2p_program_source_table_t* sources,
     const loom_aie2p_program_source_function_t* source,
     const loom_aie2p_program_clone_t* source_clone,

@@ -1199,7 +1199,7 @@ TEST_F(SourceTextServiceTest, WideSourceEpochsRetainExactHttpHistory) {
 TEST_F(SourceTextServiceTest,
        SourceRejectsUnsupportedConfigurationAndUsesWeights) {
   auto options = ModelOptions();
-  options.draft_depth = 3;
+  options.draft_depth = LOOM_SERVICE_TEXT_MAX_EPOCH_OUTPUTS;
   loom_serve_text_model_t* unsupported = nullptr;
   IREE_EXPECT_STATUS_IS(
       IREE_STATUS_INVALID_ARGUMENT,

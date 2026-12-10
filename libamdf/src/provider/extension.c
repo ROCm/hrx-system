@@ -104,15 +104,10 @@ uint32_t amdf_extension_query_endpoint_queue_families(
 #endif  // AMDF_HAVE_GPU
 #if defined(AMDF_HAVE_XDNA)
     case AMDF_ENGINE_KIND_XDNA: {
-      amdf_xdna_device_info_t info;
-      amdf_xdna_device_profile_t profile;
-      if (!amdf_xdna_device_profile_initialize(endpoint_info, &info,
-                                               &profile)) {
-        return 0;
-      }
+      const amdf_xdna_device_target_t* target =
+          amdf_xdna_lookup_device_target(endpoint_info);
       return amdf_xdna_extension_query_endpoint_queue_families(
-          &profile, amdf_endpoint_get_platform(endpoint), capacity,
-          out_families);
+          target, amdf_endpoint_get_platform(endpoint), capacity, out_families);
     }
 #endif  // AMDF_HAVE_XDNA
     default:

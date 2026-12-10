@@ -1,0 +1,150 @@
+# Copyright 2026 The IREE Authors
+#
+# Licensed under the Apache License v2.0 with LLVM Exceptions.
+# See https://llvm.org/LICENSE.txt for license information.
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+load("//build_tools/bazel:python.bzl", "iree_py_library", "iree_py_test")
+
+package(
+    default_visibility = ["//visibility:private"],
+    licenses = ["notice"],  # Apache 2.0
+)
+
+iree_py_library(
+    name = "dialect",
+    srcs = ["dialect.py"],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//loom/py/loom:core",
+        "//loom/py/loom/target/arch/amd/xdna:package_init",
+    ],
+)
+
+iree_py_library(
+    name = "encoding_data",
+    srcs = [
+        "__init__.py",
+        "core_encoding_data.py",
+        "core_memory_encoding_data.py",
+    ],
+    visibility = ["//loom/py/loom/gen/target/arch/amd/xdna:__subpackages__"],
+    deps = [
+        "//loom/py/loom/target/arch/amd/xdna:package_init",
+        "//loom/py/loom/target/arch/amd/xdna/aie:encoding",
+    ],
+)
+
+iree_py_library(
+    name = "machine_data",
+    srcs = [
+        "core_machine_data.py",
+        "core_machine_form_data.py",
+        "core_memory_form_data.py",
+        "core_operand_data.py",
+        "core_registers.py",
+    ],
+    visibility = ["//loom/py/loom/gen/target/arch/amd/xdna:__subpackages__"],
+    deps = [
+        ":encoding_data",
+        "//loom/py/loom/target/arch/amd/xdna/aie:machine",
+    ],
+)
+
+iree_py_library(
+    name = "schedule_data",
+    srcs = [
+        "core_itinerary_data.py",
+        "core_pipeline_data.py",
+        "core_schedule_data.py",
+    ],
+    visibility = ["//loom/py/loom/gen/target/arch/amd/xdna:__subpackages__"],
+    deps = [
+        ":encoding_data",
+        ":machine_data",
+        "//loom/py/loom/target/arch/amd/xdna/aie:schedule",
+    ],
+)
+
+iree_py_test(
+    name = "encoding_test",
+    srcs = [
+        "encoding_test.py",
+        "//loom/py/loom/tools:pytest_style_runner.py",
+    ],
+    args = ["loom.target.arch.amd.xdna.aie4.encoding_test"],
+    main = "pytest_style_runner.py",
+    deps = [
+        ":encoding_data",
+        ":machine_data",
+        "//loom/py/loom/target/arch/amd/xdna/aie:encoding",
+        "//loom/py/loom/target/arch/amd/xdna/aie:machine",
+    ],
+)
+
+iree_py_test(
+    name = "machine_test",
+    srcs = [
+        "machine_test.py",
+        "//loom/py/loom/tools:pytest_style_runner.py",
+    ],
+    args = ["loom.target.arch.amd.xdna.aie4.machine_test"],
+    main = "pytest_style_runner.py",
+    deps = [
+        ":encoding_data",
+        ":machine_data",
+        "//loom/py/loom/target/arch/amd/xdna/aie:machine",
+    ],
+)
+
+iree_py_test(
+    name = "schedule_test",
+    srcs = [
+        "schedule_test.py",
+        "//loom/py/loom/tools:pytest_style_runner.py",
+    ],
+    args = ["loom.target.arch.amd.xdna.aie4.schedule_test"],
+    main = "pytest_style_runner.py",
+    deps = [
+        ":machine_data",
+        ":schedule_data",
+        "//loom/py/loom/target/arch/amd/xdna/aie:schedule",
+    ],
+)
+
+iree_py_library(
+    name = "core_descriptors",
+    srcs = ["core_descriptors.py"],
+    visibility = ["//loom/py/loom/gen/target/arch/amd/xdna:__subpackages__"],
+    deps = [
+        ":encoding_data",
+        ":machine_data",
+        ":schedule_data",
+        "//loom/py/loom/target:low_descriptors",
+        "//loom/py/loom/target/arch/amd/xdna/aie:descriptor",
+        "//loom/py/loom/target/arch/amd/xdna/aie:machine",
+        "//loom/py/loom/target/arch/amd/xdna/aie:schedule",
+    ],
+)
+
+iree_py_library(
+    name = "core_contract",
+    srcs = ["core_contract.py"],
+    visibility = ["//loom/py/loom/gen/target/arch/amd/xdna:__subpackages__"],
+    deps = [
+        ":core_descriptors",
+        "//loom/py/loom/dialect/vector",
+        "//loom/py/loom/target/arch/amd/xdna/aie:memory",
+        "//loom/py/loom/target/contracts",
+    ],
+)
+
+iree_py_library(
+    name = "descriptors",
+    srcs = ["array_descriptors.py"],
+    visibility = ["//loom/py/loom/gen/target/arch/amd/xdna:__subpackages__"],
+    deps = [
+        "//loom/py/loom/target:low_descriptors",
+        "//loom/py/loom/target/arch/amd/xdna:package_init",
+    ],
+)
