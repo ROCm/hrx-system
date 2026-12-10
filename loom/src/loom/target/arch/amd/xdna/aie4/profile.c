@@ -156,8 +156,11 @@ static const loom_xdna_target_profile_t kCoreProfile = {
              .target_bundle = &loom_aie4_core_target_bundle},
 };
 
-static const loom_xdna_target_profile_t* loom_aie4_find_partition(
+const loom_xdna_target_profile_t* loom_aie4_lookup_profile(
     iree_string_view_t selector) {
+  if (iree_string_view_equal(selector, IREE_SV("core"))) {
+    return &kCoreProfile;
+  }
   for (iree_host_size_t i = 0; i < IREE_ARRAYSIZE(kPartitions); ++i) {
     const loom_xdna_target_profile_t* profile = &kPartitions[i];
     if (iree_string_view_equal(selector, iree_string_view_remove_prefix(
@@ -173,7 +176,7 @@ const loom_xdna_deployment_t* loom_aie4_deployment(iree_string_view_t key) {
   if (!iree_string_view_consume_prefix(&key, IREE_SV("amd.xdna.aie4:"))) {
     return NULL;
   }
-  const loom_xdna_target_profile_t* profile = loom_aie4_find_partition(key);
+  const loom_xdna_target_profile_t* profile = loom_aie4_lookup_profile(key);
   return profile ? profile->deployment : NULL;
 }
 
@@ -181,9 +184,7 @@ iree_status_t loom_aie4_select_profile(
     iree_string_view_t selector, const loom_target_profile_t** out_profile) {
   *out_profile = NULL;
   const loom_xdna_target_profile_t* profile =
-      iree_string_view_equal(selector, IREE_SV("core"))
-          ? &kCoreProfile
-          : loom_aie4_find_partition(selector);
+      loom_aie4_lookup_profile(selector);
   if (!profile) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "unknown AIE4 target '%.*s', expected core or a "

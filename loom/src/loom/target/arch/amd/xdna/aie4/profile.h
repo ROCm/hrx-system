@@ -27,6 +27,10 @@ typedef struct loom_aie4_target_facts_t {
   const loom_xdna_deployment_t* deployment;
 } loom_aie4_target_facts_t;
 
+// Non-allocating selector lookup. Unknown selectors return NULL.
+const loom_xdna_target_profile_t* loom_aie4_lookup_profile(
+    iree_string_view_t selector);
+
 // Selects "core" or an admitted partition such as "1x6".
 iree_status_t loom_aie4_select_profile(
     iree_string_view_t selector, const loom_target_profile_t** out_profile);

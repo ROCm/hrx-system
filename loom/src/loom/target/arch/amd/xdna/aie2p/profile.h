@@ -20,6 +20,10 @@ extern "C" {
 // AIE2P target profile identity.
 extern const loom_target_profile_type_t loom_aie2p_target_profile_type;
 
+// Non-allocating selector lookup. Unknown selectors return NULL.
+const loom_xdna_target_profile_t* loom_aie2p_lookup_profile(
+    iree_string_view_t selector);
+
 // Selects "core" or a deployment key. A bare endpoint admits inferred
 // placement. A :<columns>x<rows> suffix selects an exact partition.
 iree_status_t loom_aie2p_select_profile(

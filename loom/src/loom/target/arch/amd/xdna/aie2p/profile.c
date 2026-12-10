@@ -40,8 +40,11 @@ static const loom_xdna_target_profile_t kCoreProfile = {
         },
 };
 
-static const loom_xdna_target_profile_t* loom_aie2p_find_profile(
+const loom_xdna_target_profile_t* loom_aie2p_lookup_profile(
     iree_string_view_t key) {
+  if (iree_string_view_equal(key, IREE_SV("core"))) {
+    return &kCoreProfile;
+  }
   for (iree_host_size_t i = 0; i < IREE_ARRAYSIZE(kLoomAie2pTargetProfiles);
        ++i) {
     const loom_xdna_target_profile_t* profile = &kLoomAie2pTargetProfiles[i];
@@ -54,7 +57,7 @@ static const loom_xdna_target_profile_t* loom_aie2p_find_profile(
 
 const loom_xdna_deployment_t* loom_aie2p_deployment(iree_string_view_t key) {
   const loom_xdna_target_profile_t* profile =
-      loom_aie2p_find_profile(iree_string_view_trim(key));
+      loom_aie2p_lookup_profile(iree_string_view_trim(key));
   return profile ? profile->deployment : NULL;
 }
 
@@ -63,9 +66,7 @@ iree_status_t loom_aie2p_select_profile(
   *out_profile = NULL;
   selector = iree_string_view_trim(selector);
   const loom_xdna_target_profile_t* profile =
-      iree_string_view_equal(selector, IREE_SV("core"))
-          ? &kCoreProfile
-          : loom_aie2p_find_profile(selector);
+      loom_aie2p_lookup_profile(selector);
   if (!profile) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "unknown AIE2P target selector '%.*s'",
