@@ -1057,21 +1057,6 @@ static iree_status_t loom_math_legalize_build_recipe(
   return loom_math_evaluation_export(&source, &value, out_value);
 }
 
-static iree_status_t loom_math_legalize_rewrite_math_op(
-    const loom_math_legalize_recipe_context_t* context, loom_op_t* op,
-    loom_rewriter_t* rewriter) {
-  loom_builder_set_before(&rewriter->builder, op);
-  const loom_value_id_t value_checkpoint =
-      loom_rewriter_value_checkpoint(rewriter);
-  loom_value_id_t replacement = LOOM_VALUE_ID_INVALID;
-  IREE_RETURN_IF_ERROR(
-      loom_math_legalize_build_recipe(context, op, rewriter, &replacement));
-  IREE_RETURN_IF_ERROR(loom_rewriter_preserve_result_names_on_new_values(
-      rewriter, op, &replacement, 1, value_checkpoint));
-  return loom_rewriter_replace_all_uses_and_erase(rewriter, op, &replacement,
-                                                  1);
-}
-
 static bool loom_math_legalize_elementwise_recipe_is_supported(
     loom_target_math_recipe_t recipe) {
   switch (recipe) {
@@ -1109,13 +1094,18 @@ static bool loom_math_legalize_elementwise_recipe_is_supported(
   return false;
 }
 
-iree_status_t loom_math_legalize_rewrite_elementwise_recipe(
+iree_status_t loom_math_legalize_build_elementwise_recipe(
     const loom_math_legalize_recipe_context_t* context, loom_op_t* op,
-    loom_rewriter_t* rewriter, bool* out_rewritten) {
+    loom_rewriter_t* rewriter, loom_value_id_t* out_value) {
+  *out_value = LOOM_VALUE_ID_INVALID;
   if (!loom_math_legalize_elementwise_recipe_is_supported(
           context->decision.recipe)) {
     return iree_ok_status();
   }
-  *out_rewritten = true;
-  return loom_math_legalize_rewrite_math_op(context, op, rewriter);
+  loom_builder_set_before(&rewriter->builder, op);
+  const loom_value_id_t checkpoint = loom_rewriter_value_checkpoint(rewriter);
+  IREE_RETURN_IF_ERROR(
+      loom_math_legalize_build_recipe(context, op, rewriter, out_value));
+  return loom_rewriter_preserve_result_names_on_new_values(
+      rewriter, op, out_value, 1, checkpoint);
 }
