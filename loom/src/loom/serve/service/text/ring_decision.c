@@ -124,6 +124,17 @@ bool loom_serve_text_ring_decisions_catch_up(
   return found;
 }
 
+iree_host_size_t loom_serve_text_ring_decisions_live(
+    loom_serve_text_ring_decisions_t* decisions) {
+  iree_slim_mutex_lock(&decisions->mutex);
+  iree_host_size_t live = 0;
+  for (iree_host_size_t i = 0; i < IREE_ARRAYSIZE(decisions->records); ++i) {
+    live += decisions->records[i].sequence != 0;
+  }
+  iree_slim_mutex_unlock(&decisions->mutex);
+  return live;
+}
+
 void loom_serve_text_ring_decisions_clear(
     loom_serve_text_ring_decisions_t* decisions) {
   iree_slim_mutex_lock(&decisions->mutex);

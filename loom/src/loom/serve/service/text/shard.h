@@ -37,6 +37,11 @@ typedef uint64_t loom_serve_text_shard_sequence_t;
 // The step of a request's ring-wide name, as opposed to its park rounds.
 #define LOOM_SERVE_TEXT_SHARD_NAME_STEP UINT32_MAX
 
+// Park rounds one request may take. Every round is a record each shard must
+// read, so a request that keeps failing to fit stops asking rather than fill
+// its ring's table.
+#define LOOM_SERVE_TEXT_SHARD_ROUNDS 32
+
 // One ring-wide round of a request: value is the number of names. A park round
 // names the idle histories and frontiers to park or the row histories to move
 // into the detached cache; the name step names the history the request takes.
@@ -161,9 +166,10 @@ typedef struct loom_serve_text_shard_vtable_t {
   // and a later cancellation asks again.
   void (*cancel)(void* self, loom_serve_text_shard_sequence_t sequence);
   // Cancels request |sequence| on every shard at once, because one shard
-  // rejected it before admitting it. That shard never published its row ready,
-  // so no shard can have placed it in a packet, and a shard that admitted it
-  // drops it at once. Repeating it changes nothing.
+  // dropped it, rejected or cancelled, before admitting it. That shard never
+  // published its row ready, so no shard can have placed it in a packet, and a
+  // shard that admitted it drops it at once. A shard calls it before it
+  // releases the request's claim. Repeating it changes nothing.
   void (*reject)(void* self, loom_serve_text_shard_sequence_t sequence);
   // Whether |sequence| is cancelled, and the first submission without it.
   bool (*cancelled)(void* self, loom_serve_text_shard_sequence_t sequence,
