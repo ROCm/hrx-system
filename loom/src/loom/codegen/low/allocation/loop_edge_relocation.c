@@ -12,6 +12,7 @@
 #include "loom/codegen/low/allocation/edge_alias.h"
 #include "loom/codegen/low/allocation/live_range.h"
 #include "loom/codegen/low/allocation/loop_edge_assignment.h"
+#include "loom/codegen/low/allocation/loop_edge_projection.h"
 #include "loom/codegen/low/allocation/relocation_group.h"
 #include "loom/codegen/low/allocation/storage.h"
 #include "loom/codegen/low/allocation/write_interference.h"
@@ -322,31 +323,17 @@ static iree_status_t loom_low_allocation_loop_edge_relocation_group_supported(
 
 static iree_status_t loom_low_allocation_loop_edge_relocation_collect_candidate(
     loom_low_allocation_loop_edge_relocation_state_t* state,
-    loom_value_id_t destination_value_id, const loom_op_t* backedge_terminator,
+    const loom_low_placement_relation_t* relation,
     loom_low_allocation_loop_edge_candidate_t* out_candidate,
     bool* out_candidate_found) {
   *out_candidate_found = false;
-  loom_value_ordinal_t destination_ordinal = LOOM_VALUE_ORDINAL_INVALID;
-  if (!loom_low_allocation_assignment_map_value_ordinal_for_value(
-          &state->assignment_map, destination_value_id, &destination_ordinal)) {
-    return iree_make_status(
-        IREE_STATUS_FAILED_PRECONDITION,
-        "loop header value %u is outside the allocation value domain",
-        (unsigned)destination_value_id);
-  }
-  const loom_low_placement_relation_t* relation =
-      loom_low_allocation_loop_edge_relocation_find_relation(
-          state->context->placement, destination_ordinal, backedge_terminator);
-  if (relation == NULL) {
-    return iree_ok_status();
-  }
-
-  uint32_t destination_assignment_index = 0;
-  const loom_low_allocation_assignment_t* destination_assignment = NULL;
-  IREE_RETURN_IF_ERROR(
-      loom_low_allocation_assignment_map_require_assignment_for_value(
-          &state->assignment_map, destination_value_id,
-          &destination_assignment_index, &destination_assignment));
+  const loom_low_allocation_loop_edge_relocation_context_t* context =
+      state->context;
+  const loom_value_ordinal_t destination_ordinal = relation->result_ordinal;
+  const uint32_t destination_assignment_index =
+      context->assignment_indices_by_value_ordinal[destination_ordinal];
+  const loom_low_allocation_assignment_t* destination_assignment =
+      &context->assignments[destination_assignment_index];
   if (!loom_low_allocation_loop_edge_relocation_destination_relations_supported(
           state->context->placement, destination_ordinal,
           destination_assignment->unit_count)) {
@@ -360,14 +347,10 @@ static iree_status_t loom_low_allocation_loop_edge_relocation_collect_candidate(
     return iree_ok_status();
   }
 
-  const loom_value_id_t source_value_id = loom_low_placement_value_id(
-      state->context->placement, relation->source_ordinal);
-  uint32_t source_assignment_index = 0;
-  const loom_low_allocation_assignment_t* source_assignment = NULL;
-  IREE_RETURN_IF_ERROR(
-      loom_low_allocation_assignment_map_require_assignment_for_value(
-          &state->assignment_map, source_value_id, &source_assignment_index,
-          &source_assignment));
+  const uint32_t source_assignment_index =
+      context->assignment_indices_by_value_ordinal[relation->source_ordinal];
+  const loom_low_allocation_assignment_t* source_assignment =
+      &context->assignments[source_assignment_index];
   if (!loom_low_allocation_assignment_is_register_like(source_assignment) ||
       source_assignment->unit_count != destination_assignment->unit_count ||
       source_assignment->location_count != destination_assignment->unit_count ||
@@ -387,10 +370,6 @@ static iree_status_t loom_low_allocation_loop_edge_relocation_collect_candidate(
   const loom_liveness_interval_t* destination_interval =
       loom_liveness_interval_for_value_ordinal(state->context->liveness,
                                                destination_ordinal);
-  if (destination_interval == NULL) {
-    return iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
-                            "loop header value has no liveness interval");
-  }
   const loom_low_allocation_edge_alias_context_t edge_alias_context =
       loom_low_allocation_loop_edge_alias_context(state);
   bool allows_overlap = false;
@@ -1397,17 +1376,32 @@ static iree_status_t loom_low_allocation_loop_edge_relocation_try_header(
         state->context->arena, &state->write_proposal));
   }
 
+  const loom_low_placement_relation_t** edges = NULL;
+  IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+      state->scratch_arena, header->arg_count, sizeof(*edges), (void**)&edges));
+  for (uint16_t i = 0; i < header->arg_count; ++i) {
+    const loom_value_ordinal_t ordinal =
+        loom_module_value_ordinal_scratch_lookup(state->context->module,
+                                                 loom_block_arg_id(header, i));
+    edges[i] = loom_low_allocation_loop_edge_relocation_find_relation(
+        state->context->placement, ordinal, backedge->terminator);
+  }
+  IREE_RETURN_IF_ERROR(loom_low_allocation_loop_edge_project_native_results(
+      state, header, backedge->terminator, edges, out_relocated_value_count));
+
   loom_low_allocation_loop_edge_candidate_t* candidates = NULL;
   IREE_RETURN_IF_ERROR(
       iree_arena_allocate_array(state->scratch_arena, header->arg_count,
                                 sizeof(*candidates), (void**)&candidates));
   iree_host_size_t candidate_count = 0;
   for (uint16_t i = 0; i < header->arg_count; ++i) {
+    if (!edges[i]) {
+      continue;
+    }
     bool candidate_found = false;
     IREE_RETURN_IF_ERROR(
         loom_low_allocation_loop_edge_relocation_collect_candidate(
-            state, loom_block_arg_id(header, i), backedge->terminator,
-            &candidates[candidate_count], &candidate_found));
+            state, edges[i], &candidates[candidate_count], &candidate_found));
     // A hard target or lease conflict cannot be repaired by evicting ordinary
     // assignments. Remove it before considering the joint relocation.
     if (candidate_found &&
@@ -1446,7 +1440,7 @@ static iree_status_t loom_low_allocation_loop_edge_relocation_try_header(
       state, candidates, candidate_count, &query_set, ignored_assignments,
       &full_group_applied, out_recolored_value_count));
   if (full_group_applied) {
-    *out_relocated_value_count = candidate_count;
+    *out_relocated_value_count += candidate_count;
     return iree_ok_status();
   }
 
@@ -1496,7 +1490,7 @@ static iree_status_t loom_low_allocation_loop_edge_relocation_try_header(
                                                              &candidates[i]);
     ++relocated_value_count;
   }
-  *out_relocated_value_count = relocated_value_count;
+  *out_relocated_value_count += relocated_value_count;
   return iree_ok_status();
 }
 

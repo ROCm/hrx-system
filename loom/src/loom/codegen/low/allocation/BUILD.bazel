@@ -842,6 +842,8 @@ loom_cc_library(
     srcs = [
         "loop_edge_assignment.c",
         "loop_edge_assignment.h",
+        "loop_edge_projection.c",
+        "loop_edge_projection.h",
         "loop_edge_relocation.c",
     ],
     hdrs = ["loop_edge_relocation.h"],
