@@ -974,6 +974,7 @@ class TwoShardRing {
     const uint64_t first = std::max(submitted_[0], submitted_[1]) + 2;
     for (size_t shard = 0; shard < 2; ++shard) {
       const loom_serve_text_service_t* service = services_[shard];
+      bool running = false;
       for (iree_host_size_t i = 0; service && i < service->row_count; ++i) {
         const loom_serve_text_session_t* session = service->sessions[i];
         if (!session->request.consumer.self ||
@@ -988,6 +989,10 @@ class TwoShardRing {
             service->scheduling.chunk_size * (first - submitted_[shard])) {
           return false;
         }
+        running = true;
+      }
+      if (!running) {
+        return false;
       }
     }
     return true;
