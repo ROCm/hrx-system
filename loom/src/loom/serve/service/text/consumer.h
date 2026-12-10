@@ -65,8 +65,9 @@ typedef struct loom_serve_text_consumer_vtable_t {
   // Output pressure returns OK/false without changing either slot.
   iree_status_t (*publish)(void* self, bool* out_ready, bool* out_progress);
   // Consumes a rejected receipt and its failure after preparation borrowers
-  // retire. Error-response allocation may fail; ownership is always consumed.
-  iree_status_t (*reject)(void* self, iree_status_t failure);
+  // retire. Error-response allocation failure belongs to this receipt and is
+  // consumed with it.
+  void (*reject)(void* self, iree_status_t failure);
   // Consumes the receipt after request storage and every borrower retire.
   // complete means final output was delivered, including a translated error;
   // false discards undelivered output. code preserves failure/cancellation.

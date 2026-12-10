@@ -49,7 +49,9 @@ typedef struct loom_aie4_dma_engine_t {
   uint32_t status;
 } loom_aie4_dma_engine_t;
 
-// Pool identity is (tile, pool_base). All pools have 16 selectors.
+// One task selects an ordinal in the pool addressed by (tile, pool_base).
+enum { LOOM_AIE4_DMA_SLOT_COUNT = 16 };
+
 loom_aie4_dma_engine_t loom_aie4_dma_engine(loom_xdna_tile_kind_t kind,
                                             loom_xdna_dma_direction_t direction,
                                             uint8_t channel);

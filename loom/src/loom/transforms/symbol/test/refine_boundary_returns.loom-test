@@ -69,3 +69,47 @@ func.def public noinline @recursive_forwarding(%count: i32, %left: i32, %right: 
   %third_result = scalar.addi %third, %right : i32
   func.return %first_result, %second_result, %third_result : i32, i32, i32
 }
+
+// ====
+
+// A successful lookup returns a dynamic value from inside a loop. The final
+// return's zero applies only to a miss. Dropping the unused middle result
+// must project both returns onto the same signature.
+func.def @lookup(%count: index, %found: i1, %entry: buffer, %empty: buffer, %value: i64) -> (buffer, index, i64) {
+  %begin = index.constant 0 : index
+  %step = index.constant 1 : index
+  scf.for %i = [%begin to %count step %step] {
+    func.exit %found : i1 {
+      func.return %entry, %i, %value : buffer, index, i64
+    }
+  }
+  %missing = scalar.constant 0 : i64
+  func.return %empty, %begin, %missing : buffer, index, i64
+}
+
+func.def public @read_entry(%count: index, %found: i1, %entry: buffer, %empty: buffer, %value: i64) -> (buffer, i64) {
+  %data, %unused, %length = func.call @lookup(%count, %found, %entry, %empty, %value) : (index, i1, buffer, buffer, i64) -> (buffer, index, i64)
+  %c1 = scalar.constant 1 : i64
+  %next = scalar.addi %length, %c1 : i64
+  func.return %data, %next : buffer, i64
+}
+
+// ----
+func.def @lookup(%count: index, %found: i1, %entry: buffer, %empty: buffer, %value: i64) -> (buffer, i64) {
+  %begin = index.constant 0 : index
+  %step = index.constant 1 : index
+  scf.for %i = [%begin to %count step %step] {
+    func.exit %found : i1 {
+      func.return %entry, %value : buffer, i64
+    }
+  }
+  %missing = scalar.constant 0 : i64
+  func.return %empty, %missing : buffer, i64
+}
+
+func.def public @read_entry(%count: index, %found: i1, %entry: buffer, %empty: buffer, %value: i64) -> (buffer, i64) {
+  %data, %length = func.call @lookup(%count, %found, %entry, %empty, %value) : (index, i1, buffer, buffer, i64) -> (buffer, i64)
+  %c1 = scalar.constant 1 : i64
+  %next = scalar.addi %length, %c1 : i64
+  func.return %data, %next : buffer, i64
+}

@@ -58,15 +58,14 @@ typedef struct loom_serve_text_checkpoint_consumer_t {
   // Consumes successful or locally rejected delivery after retirement. A
   // nonnull result denotes success; otherwise failure is a borrowed rejection.
   // Ends delivery accounting, including a transport peer lost during send.
-  // Scratch is borrowed only at this retired model boundary. Only response
-  // allocation may fail; ownership is consumed on every return.
-  iree_status_t (*end)(void* self,
-                       const loom_serve_text_checkpoint_request_t* request,
-                       const loom_serve_text_checkpoint_result_t* result,
-                       const iree_status_t failure,
-                       struct loom_serve_text_telemetry_t* telemetry,
-                       const struct loom_serve_text_receipt_t* receipt,
-                       iree_string_builder_t* scratch);
+  // Scratch is borrowed only at this retired model boundary. Response
+  // allocation failure belongs to this receipt and is consumed with it.
+  void (*end)(void* self, const loom_serve_text_checkpoint_request_t* request,
+              const loom_serve_text_checkpoint_result_t* result,
+              const iree_status_t failure,
+              struct loom_serve_text_telemetry_t* telemetry,
+              const struct loom_serve_text_receipt_t* receipt,
+              iree_string_builder_t* scratch);
   // Consumes a cancelled or failed receipt without allocating a response.
   // Native storage belongs to model retirement, never to this recipient.
   void (*abort)(void* self, loom_service_telemetry_outcome_t outcome,

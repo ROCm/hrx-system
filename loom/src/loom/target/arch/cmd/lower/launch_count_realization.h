@@ -53,9 +53,11 @@ typedef struct loom_cmd_launch_count_realization_t {
 // |root_ops| names normalized command roots and may contain duplicates. Exact
 // counts remain direct. Compatible deterministic read-only closures with
 // equivalent target facts share a 1x1x1 kernel that writes one transient array
-// of XYZ tuples. The producer normally precedes the cluster's first consumer,
-// and each consumer retains its authored position with an indirect view of its
-// tuple. Consumers reuse sampled SSA values across writes. New reads may cross
+// of XYZ tuples. Within that producer, identical typed arithmetic on the same
+// sampled values shares one XYZ slot, including across sibling command scopes.
+// The producer normally precedes the cluster's first consumer. Each consumer
+// keeps its authored position and references its slot indirectly.
+// Consumers reuse sampled SSA values across writes. New reads may cross
 // writes only when canonical alias scopes or allocation origins prove
 // disjointness. A producer in an ordered scope also supplies dominated
 // consumers in nested concurrent regions without changing their ordering.
