@@ -7,8 +7,12 @@
 """Local, indexed memory operations shared by the AIE core contracts."""
 
 from loom.target.contracts import (
+    ContractEmit,
     DescriptorEmitForm,
+    DescriptorResultType,
     EmitDescriptorOp,
+    EmitRegisterConcat,
+    EmitRegisterSlice,
     Guard,
     ResultTypeBinding,
     SourceMemoryAddressLayout,
@@ -43,6 +47,17 @@ def access_guards(
     if volatile:
         return (Guard.instance_flags_has_all("memory_flags", "volatile"), value)
     return (value,)
+
+
+def matrix_fragment_guards(element: str) -> tuple[Guard, ...]:
+    """Requires a whole 8x8 payload without an element conversion."""
+    # All four roles use row-major register order for unscaled AIE panels.
+    # COMPACT_ROW_MAJOR also checks both physical strides and a single block.
+    return (
+        Guard.value_type("view", TypePattern.view(element)),
+        Guard.value_i64_range("rows", 8, 8),
+        Guard.value_i64_range("columns", 8, 8),
+    )
 
 
 def transfer_bytes(descriptor: Descriptor) -> int:
@@ -111,3 +126,57 @@ def indexed_access(
         source_memory=memory,
         form=DescriptorEmitForm.OP,
     )
+
+
+def indexed_transfer(
+    descriptor: Descriptor,
+    memory: SourceMemoryConstraint,
+    part_count: int,
+    *,
+    rebased_pointer: ValueRef | None = None,
+    modifiers: tuple[tuple[tuple[EmitDescriptorOp, ...], ValueRef], ...] = (),
+) -> tuple[ContractEmit, ...]:
+    """Transfers one logical value in native register order.
+
+    Parts normally address the source root. A rebased pointer already
+    includes the logical origin. A modifier supplies the full displacement
+    in a register along with the instructions that produce it.
+    """
+    load = memory.operation is SourceMemoryOperation.LOAD
+    value = ValueRef.result("result") if load else ValueRef.operand("value")
+    parts = (
+        tuple(ValueRef.temporary(f"chunk_{i}") for i in range(part_count))
+        if part_count > 1
+        else (value,)
+    )
+    units = descriptor.operands[0].unit_count
+    emits: list[ContractEmit] = []
+    for index, part in enumerate(parts):
+        if part_count > 1 and not load:
+            emits.append(
+                EmitRegisterSlice(
+                    source=value,
+                    result=part,
+                    unit_offset=index * units,
+                    unit_count=units,
+                )
+            )
+        offset = index * transfer_bytes(descriptor)
+        if modifiers:
+            address_emits, displacement = modifiers[index]
+            emits.extend(address_emits)
+        else:
+            displacement = offset if rebased_pointer else static_displacement(offset)
+        emits.append(
+            indexed_access(
+                descriptor,
+                memory,
+                part,
+                displacement,
+                pointer=rebased_pointer or _SOURCE_ROOT,
+                result_type=DescriptorResultType() if load and part_count > 1 else None,
+            )
+        )
+    if part_count > 1 and load:
+        emits.append(EmitRegisterConcat(sources=parts, result=value))
+    return tuple(emits)

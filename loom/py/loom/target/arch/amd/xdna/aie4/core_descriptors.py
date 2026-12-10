@@ -6,9 +6,9 @@
 
 """AIE4 core instructions shared by Low selection and physical issue.
 
-One register operand may feed two native fields or select one ordered
-subregister. The same projection supplies the field bits and the port used
-by that physical register. Implicit matrix state is an ordinary Low def/use.
+A matrix accumulator is an ordered pair of independently transferable
+registers. Each allocated operand supplies both the native field bits and
+the issue port. Implicit matrix state is an ordinary Low def/use.
 """
 
 from dataclasses import dataclass
@@ -24,7 +24,11 @@ from loom.target.arch.amd.xdna.aie.descriptor import (
     pipeline_issue_uses,
     schedule_latency,
 )
-from loom.target.arch.amd.xdna.aie.machine import MachineOperandKind
+from loom.target.arch.amd.xdna.aie.machine import (
+    MachineOperandKind,
+    aggregate_register_units,
+    storage_unit_count,
+)
 from loom.target.arch.amd.xdna.aie4.core_encoding_data import CORE_ENCODING_TABLE
 from loom.target.arch.amd.xdna.aie4.core_machine_data import (
     CORE_MACHINE_TABLE,
@@ -49,11 +53,22 @@ def _candidates(name: str) -> tuple[str, ...]:
     )
 
 
+# Put both halves of each accumulator next to one another in allocation
+# order. A legal DM starts at any even CM ordinal, without searching views.
+_ACCUMULATORS = {
+    name: aggregate_register_units(_REGISTERS, _CLASSES["eDM"], _CLASSES["eCM"], name)
+    for name in _candidates("eDM")
+}
+_HALVES = tuple(name for parts in _ACCUMULATORS.values() for name in parts)
+_PAIR_UNITS = storage_unit_count(_CLASSES["eDM"], _CLASSES["eCM"])
+if _PAIR_UNITS != 2 or set(_HALVES) != set(_CLASSES["eCM"].candidates):
+    raise ValueError("AIE4 DM registers must partition the CM register file")
+
 _BANKS = {
     "p": (32, _candidates("eP")),
     "rv8": (32, _candidates("mRv8")),
     "x": (512, _candidates("mXv")),
-    "dm": (2048, _candidates("eDM")),
+    "cm": (1024, _HALVES),
     "za": (32768, ("za",)),
     "zb": (32768, ("zb",)),
 }
@@ -63,10 +78,12 @@ _BANKS = {
 class Register:
     field: str
     bank: str
+    # A native CM source may select one half of a two-unit Low operand.
     part: int | None = None
 
-    def project(self, name: str) -> str:
-        return name if self.part is None else _REGISTERS[name].subregisters[self.part]
+    @property
+    def candidates(self) -> tuple[str, ...]:
+        return tuple(_ACCUMULATORS) if self.bank == "dm" else _BANKS[self.bank][1]
 
 
 @dataclass(frozen=True)
@@ -81,7 +98,6 @@ class Operation:
 
 
 _MMAC = "MMAC_i_mmac_i_X_Z_mDM_imm"
-_STORE = "VST_dmy_sts_cm_st_idx_imm_mCM_imm"
 _PRODUCT = (Register("acc_dst", "dm"),)
 _FACTORS = (Register("src1", "x"), Register("c", "rv8"), Register("zb", "zb"))
 _OPERATIONS = (
@@ -91,6 +107,12 @@ _OPERATIONS = (
         "load.x",
         "VLDB_dmx_ldb_x_idx_imm",
         (Register("dst", "x"),),
+        (Register("ptr", "p"),),
+    ),
+    Operation(
+        "load.cm",
+        "VLDA_dmy_lda_cm_ld_idx_imm_mCM_imm",
+        (Register("dst", "cm"),),
         (Register("ptr", "p"),),
     ),
     Operation(
@@ -108,10 +130,19 @@ _OPERATIONS = (
     Operation("mmul.i", _MMAC, _PRODUCT, _FACTORS, (("acc_src", "acc_dst"),)),
     Operation("mmac.i", _MMAC, _PRODUCT, (Register("acc_src", "dm"), *_FACTORS)),
     Operation(
-        "store.dm.low", _STORE, (), (Register("src", "dm", 0), Register("ptr", "p"))
+        "store.x",
+        "VST_dmx_sts_x_st_idx_imm",
+        (),
+        (Register("src", "x"), Register("ptr", "p")),
     ),
-    Operation(
-        "store.dm.high", _STORE, (), (Register("src", "dm", 1), Register("ptr", "p"))
+    *(
+        Operation(
+            f"store.dm.{half}",
+            "VST_dmy_sts_cm_st_idx_imm_mCM_imm",
+            (),
+            (Register("src", "cm", part), Register("ptr", "p")),
+        )
+        for part, half in enumerate(("low", "high"))
     ),
 )
 
@@ -128,6 +159,8 @@ class Field:
 @dataclass(frozen=True)
 class Instruction:
     form: str
+    # First native register and ordinal shift for each Low operand.
+    registers: tuple[tuple[str, int], ...]
     fields: tuple[Field, ...]
     choices: tuple[str, ...]
 
@@ -161,12 +194,11 @@ def _project(op: Operation):
             continue
         owner = owners[field.name]
         reg = registers[owner]
-        names = _BANKS[reg.bank][1]
+        names = reg.candidates
         ports_for_field = port_values.pop(field.name, None)
         cells = []
         mask = field.value_mask
-        for name in names:
-            physical = reg.project(name)
+        for physical in names:
             if argument.kind is MachineOperandKind.REGISTER_ADAPTER:
                 code = CORE_REGISTER_ENCODINGS.adapter_value(
                     argument.type_name, physical
@@ -228,11 +260,16 @@ def _descriptors():
             events[event] = RegisterEvent("write" if result else "read", timing, index)
             state = reg.bank in ("za", "zb")
             kind = d.OperandFlag.STATE_WRITE if result else d.OperandFlag.STATE_READ
+            accumulator = reg.bank == "dm"
+            bank = "cm" if accumulator else reg.bank
             operands.append(
                 d.Operand(
                     reg.field,
                     d.OperandRole.RESULT if result else d.OperandRole.OPERAND,
-                    (d.RegClassAlt(f"aie4.{reg.bank}"),),
+                    (d.RegClassAlt(f"aie4.{bank}"),),
+                    unit_count=_PAIR_UNITS
+                    if accumulator or reg.part is not None
+                    else 1,
                     flags=(kind,) if state else (),
                     ready_stage=stage if result else 0,
                     read_stage=0 if result else stage,
@@ -250,7 +287,8 @@ def _descriptors():
                 d.Effect(
                     d.EffectKind.READ if load else d.EffectKind.WRITE,
                     d.MemorySpace.GENERIC,
-                    width_bits=512 if load else 1024,
+                    flags=(d.EffectFlag.DEPENDENCY,),
+                    width_bits=_BANKS[(op.results or op.sources)[0].bank][0],
                     producer_event=event,
                     consumer_event=event,
                 ),
@@ -263,6 +301,10 @@ def _descriptors():
         instructions.append(
             Instruction(
                 op.form,
+                tuple(
+                    (r.candidates[r.part or 0], int(r.bank == "dm"))
+                    for r in op.results + op.sources
+                ),
                 fields,
                 tuple(
                     choices[i].name.lower() if i in choices else ""
@@ -304,11 +346,12 @@ def _descriptors():
             )
         )
     names = [n for _, candidates in _BANKS.values() for n in candidates]
-    # The selected storage classes are disjoint whole registers. One allocation
-    # unit per register models all overlaps, including both store projections.
+    # Allocate the disjoint storage registers. Matrix operands name a view
+    # over two of these registers in architectural low/high order.
     units = [u for n in names for u in _REGISTERS[n].atomic_units]
     if len(set(units)) != len(units):
         raise ValueError("overlapping AIE4 classes need shared allocation units")
+    ids = {name: i for i, name in enumerate(names)}
     resources = sorted({use.resource for v in classes.values() for use in v.issue_uses})
     spec = d.DescriptorSet(
         key=_KEY,
@@ -327,8 +370,12 @@ def _descriptors():
         c_table_prefix="Aie4Core",
         c_enum_prefix="AIE4_CORE",
         generator_version=1,
-        physical_registers=tuple(
-            d.PhysicalRegister(n, (i,)) for i, n in enumerate(names)
+        physical_registers=(
+            *(d.PhysicalRegister(n, (i,)) for n, i in ids.items()),
+            *(
+                d.PhysicalRegister(name, tuple(ids[p] for p in parts))
+                for name, parts in _ACCUMULATORS.items()
+            ),
         ),
         reg_classes=tuple(
             d.RegClass(
@@ -338,10 +385,10 @@ def _descriptors():
                 flags=(
                     d.RegClassFlag.PHYSICAL,
                     d.RegClassFlag.UNSPILLABLE,
-                    d.RegClassFlag.EXPLICIT_PHYSICAL_REGISTERS,
+                    *((d.RegClassFlag.EVEN_ALIGNED_TUPLES,) if bank == "cm" else ()),
                 ),
                 target_bank_id=i + 1,
-                physical_registers=candidates,
+                allocatable_count=len(candidates),
             )
             for i, (bank, (width, candidates)) in enumerate(_BANKS.items())
         ),

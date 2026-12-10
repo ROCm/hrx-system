@@ -55,6 +55,77 @@ aie4.target<core> @__loom_target_context_0_1 {device_profile = "amd.xdna.aie4:1x
 
 // ====
 
+// RUN: emit source-low target=amd.xdna.aie4:1x6 output=module
+
+// Place the addend after an odd number of panels. Its two independent
+// loads must form one accumulator without changing either transfer length.
+kernel.def @accumulate() {
+  %unit = index.constant 1 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
+} launch(%input: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %size = index.constant 8 : index
+  %panels = buffer.view %input[%origin] : buffer -> view<24x8xi8>
+  %results = buffer.view %output[%origin] : buffer -> view<16x8xi32>
+  %lhs = vector.fragment.load<lhs> %panels[0, 0] shape [%size, %size] : view<24x8xi8> -> vector<64xi8>
+  %rhs = vector.fragment.load<rhs> %panels[16, 0] shape [%size, %size] : view<24x8xi8> -> vector<64xi8>
+  %init = vector.fragment.load<init> %results[8, 0] shape [%size, %size] : view<16x8xi32> -> vector<64xi32>
+  %sum = vector.mma %lhs, %rhs, %init : vector<64xi8>, vector<64xi8>, vector<64xi32>
+  vector.fragment.store<result> %sum, %results[8, 0] shape [%size, %size] : vector<64xi32>, view<16x8xi32>
+  kernel.return
+}
+
+// ----
+low.func.def inline target<amd.xdna.aie4.core>(@__loom_target_context_0_1) @__pipeline_worker_1() asm {
+  %0 = mov.p 917504
+  %1 = mov.p 917760
+  %lhs = load.x %0, 0
+  %rhs = load.x %0, 128
+  %4 = load.cm %1, 256
+  %5 = load.cm %1, 384
+  %init = concat(%4, %5) : (reg<aie4.cm>, reg<aie4.cm>) -> reg<aie4.cm x2>
+  %7 = mov.rv8 776
+  %8 = broadcast.za %rhs
+  %9 = activate.zb %8
+  %sum = mmac.i %init, %lhs, %7, %9
+  store.dm.low %sum, %1, 256
+  store.dm.high %sum, %1, 384
+  return
+}
+
+low.func.def public retain target<amd.xdna.aie4.array>(@__loom_target_context_0_0) abi(array_program) abi_layout({binding_count = 2}) @accumulate() asm {
+  dma.load 0, 0, 0, 3, 0, 192
+  dma.load 1, 0, 0, 3, 256, 512
+  program.run @__pipeline_worker_1, 0, 3
+  dma.store 1, 0, 0, 3, 256, 512
+  return
+}
+
+aie4.target<array> @__loom_target_context_0_0 {device_profile = "amd.xdna.aie4:1x6"}
+
+aie4.target<core> @__loom_target_context_0_1 {device_profile = "amd.xdna.aie4:1x6"}
+
+// ====
+
+// RUN: emit source-low output=none
+
+aie4.target<core> @core
+
+// Reading the first eight columns of a wider matrix would require packing.
+func.def target(@core) @padded_rows(%input: buffer, %output: buffer) {
+  %a, %b = buffer.assume.alignment %input, %output {minimum_alignment = 64} : buffer, buffer
+  %base = index.constant 0 : offset
+  %extent = index.constant 8 : index
+  %panels = buffer.view %a[%base] : buffer -> view<8x16xi8>
+  %result = buffer.view %b[%base] : buffer -> view<64xi8>
+  // ERROR@+1: TARGET/003 {constraint_key="source_memory.address_layout"}
+  %value = vector.fragment.load<lhs> %panels[0, 0] shape [%extent, %extent] : view<8x16xi8> -> vector<64xi8>
+  vector.store %value, %result[0] : vector<64xi8>, view<64xi8>
+  func.return
+}
+
+// ====
+
 // RUN: emit source-low output=none
 
 aie4.target<array> @device {device_profile = "amd.xdna.aie4:1x6"}

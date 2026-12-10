@@ -18,6 +18,13 @@
 #include "loom/target/arch/amd/xdna/aie4/core_encoding_types.inl"
 #include "loom/target/arch/amd/xdna/error_catalog.h"
 
+typedef struct loom_aie4_register_domain_t {
+  // Physical ID of the native register at Low allocation ordinal zero.
+  uint16_t first;
+  // Log2 of the number of allocation units in one native register.
+  uint8_t shift;
+} loom_aie4_register_domain_t;
+
 typedef struct loom_aie4_form_t {
   // Opcode bits outside the encoded fields.
   uint64_t fixed;
@@ -29,6 +36,8 @@ typedef struct loom_aie4_form_t {
   uint8_t field_count;
   // Issue slot occupied in a bundle.
   uint8_t slot;
+  // Per-operand projections from Low allocation ordinals to physical IDs.
+  loom_aie4_register_domain_t registers[LOOM_AIE4_MAX_REGISTERS];
 } loom_aie4_form_t;
 
 typedef struct loom_aie4_field_t {
@@ -41,7 +50,7 @@ typedef struct loom_aie4_field_t {
 } loom_aie4_field_t;
 
 typedef struct loom_aie4_register_t {
-  // Encoded value after adapter or subregister selection.
+  // Encoded value of the native operand after any register adapter.
   loom_aie4_register_code_t code;
   // Contribution to the schedule choice for this physical instruction.
   loom_aie4_register_port_t port;
@@ -85,13 +94,14 @@ static iree_status_t loom_aie4_bad_worker(
   return iree_diagnostic_emit(request->diagnostic_emitter, &error);
 }
 
-// A register field may refer to a half, or mirror the destination in a
-// non-reading field. Resolve the encoding and physical itinerary together.
+// Resolve the encoded fields and the physical itinerary together, including
+// the ignored source field that mirrors the destination of a multiply.
 static uint64_t loom_aie4_instruction(
     const loom_low_emission_frame_t* frame,
     const loom_low_packet_view_t* packet, uint16_t* registers,
     loom_low_physical_instruction_t* instruction) {
   const loom_low_descriptor_set_t* set = frame->target.descriptor_set;
+  const loom_aie4_form_t* form = &kForms[packet->descriptor_ordinal];
   const uint16_t results = packet->node->result_count;
   const uint16_t count = results + packet->node->operand_count;
   for (uint16_t i = 0; i < count; ++i) {
@@ -100,15 +110,16 @@ static uint64_t loom_aie4_instruction(
             ? loom_low_packet_result_assignment(&frame->allocation, packet, i)
             : loom_low_packet_operand_assignment(&frame->allocation, packet,
                                                  i - results);
-    // Each class allocates whole, explicit registers. Both the port tables
-    // and physical issue index the assigned register by this same Low ID.
-    registers[i] = (uint16_t)assignment->location_base;
+    // Only the matrix instruction reads a whole DM. A store sees the
+    // selected CM half in both its encoding and physical hazard checks.
+    const loom_aie4_register_domain_t domain = form->registers[i];
+    registers[i] =
+        (uint16_t)(domain.first + (assignment->location_base >> domain.shift));
   }
-  const loom_aie4_form_t form = kForms[packet->descriptor_ordinal];
-  uint64_t bits = form.fixed;
-  uint32_t choice = form.choice_base;
-  for (uint8_t i = 0; i < form.field_count; ++i) {
-    const loom_aie4_field_t field = kFields[form.field_start + i];
+  uint64_t bits = form->fixed;
+  uint32_t choice = form->choice_base;
+  for (uint8_t i = 0; i < form->field_count; ++i) {
+    const loom_aie4_field_t field = kFields[form->field_start + i];
     const loom_aie4_register_t reg =
         kRegisters[field.bias + registers[field.operand]];
     bits |= loom_aie_instruction_bits(field.placement, reg.code);
@@ -139,6 +150,11 @@ static iree_status_t loom_aie4_encode(const loom_target_emit_request_t* request,
                                       uint32_t capacity,
                                       iree_const_byte_span_t* out_contents) {
   iree_arena_allocator_t* arena = request->scratch_arena;
+  if (frame->allocation.packet_move_count) {
+    return loom_aie4_bad_worker(
+        request, function,
+        IREE_SV("register views that share their assigned storage"));
+  }
   loom_low_physical_issue_t issue;
   IREE_RETURN_IF_ERROR(
       loom_low_physical_issue_initialize(&frame->schedule, arena, &issue));
@@ -154,6 +170,13 @@ static iree_status_t loom_aie4_encode(const loom_target_emit_request_t* request,
         loom_low_packet_at(&frame->schedule, i);
     uint32_t cycle = loom_low_physical_issue_source_ready_cycle(&issue, i);
     if (!packet.descriptor) {
+      // A coalesced view has no instruction. Forward its dependencies and
+      // let physical issue observe the producer of each register unit.
+      if (loom_low_slice_isa(packet.node->op) ||
+          loom_low_concat_isa(packet.node->op)) {
+        loom_low_physical_issue_commit_source(&issue, i, cycle);
+        continue;
+      }
       if (!loom_low_return_isa(packet.node->op)) {
         return loom_aie4_bad_worker(
             request, packet.node->op,

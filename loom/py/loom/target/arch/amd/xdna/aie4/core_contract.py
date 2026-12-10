@@ -12,6 +12,8 @@ from loom.target.arch.amd.xdna.aie.memory import (
     access_guards,
     indexed_access,
     indexed_memory,
+    indexed_transfer,
+    matrix_fragment_guards,
     static_displacement,
     transfer_bytes,
 )
@@ -20,10 +22,8 @@ from loom.target.contracts import (
     ContractFragment,
     DescriptorMatrixRule,
     DescriptorRule,
-    Guard,
     SourceMemoryAddressLayout,
     SourceMemoryOperation,
-    TypePattern,
     ValueAliasRule,
     ValueRef,
     Vector,
@@ -35,55 +35,53 @@ def _descriptor(name: str):
     return descriptor_by_key(AIE4_CORE_DESCRIPTOR_SET, f"amd.xdna.aie4.core.{name}")
 
 
-def _panel_load() -> DescriptorRule:
-    load = _descriptor("load.x")
+def _transfer(
+    operation: SourceMemoryOperation, element: str, *, fragment: bool
+) -> DescriptorRule:
+    load = operation is SourceMemoryOperation.LOAD
+    bank, element_bytes = ("x", 1) if element == "i8" else ("cm", 4)
+    split_store = not load and bank == "cm"
+    descriptor = _descriptor(
+        "store.dm.low" if split_store else f"{operation.name.lower()}.{bank}"
+    )
+    part_bytes = transfer_bytes(descriptor)
+    parts = 64 * element_bytes // part_bytes
     memory = indexed_memory(
-        SourceMemoryOperation.LOAD, load, element_byte_count=1, vector_lane_count=64
+        operation,
+        descriptor,
+        address_layout=SourceMemoryAddressLayout.COMPACT_ROW_MAJOR
+        if fragment
+        else SourceMemoryAddressLayout.ANY,
+        element_byte_count=element_bytes,
+        vector_lane_count=1 if fragment else 64,
+        last_byte_offset=(parts - 1) * part_bytes,
     )
-    return DescriptorRule(
-        source_op=vector.vector_load,
-        descriptor=load,
-        guards=access_guards(memory, Vector("i8", lanes=64)),
-        emit=(
+    guards = access_guards(memory, Vector(element, lanes=64))
+    source_op = vector.vector_load if load else vector.vector_store
+    if fragment:
+        source_op = (
+            vector.vector_fragment_load if load else vector.vector_fragment_store
+        )
+        guards += matrix_fragment_guards(element)
+    if split_store:
+        # Both instructions can select their half directly from the same
+        # allocated DM. No extra Low values are needed for either store.
+        emits = tuple(
             indexed_access(
-                load, memory, ValueRef.result("result"), static_displacement(0)
-            ),
-        ),
-    )
-
-
-def _result_store() -> DescriptorRule:
-    # Each instruction reads one half of the same physical DM register.
-    # Retain that register through both stores and record both footprints.
-    low, high = (_descriptor(f"store.dm.{half}") for half in ("low", "high"))
-    half_bytes = transfer_bytes(low)
-    memory = indexed_memory(
-        SourceMemoryOperation.STORE,
-        low,
-        address_layout=SourceMemoryAddressLayout.COMPACT_ROW_MAJOR,
-        element_byte_count=4,
-        vector_lane_count=1,
-        last_byte_offset=half_bytes,
-    )
-    return DescriptorRule(
-        source_op=vector.vector_fragment_store,
-        descriptor=low,
-        guards=(
-            Guard.enum_attr_equals("role", "result"),
-            *access_guards(memory, Vector("i32", lanes=64)),
-            Guard.value_type("view", TypePattern.view("i32")),
-            Guard.value_i64_range("rows", 8, 8),
-            Guard.value_i64_range("columns", 8, 8),
-        ),
-        emit=tuple(
-            indexed_access(
-                store,
-                memory,
-                ValueRef.operand("value"),
-                static_displacement(displacement),
+                store, memory, ValueRef.operand("value"), static_displacement(offset)
             )
-            for store, displacement in ((low, 0), (high, half_bytes))
-        ),
+            for store, offset in (
+                (descriptor, 0),
+                (_descriptor("store.dm.high"), part_bytes),
+            )
+        )
+    else:
+        emits = indexed_transfer(descriptor, memory, parts)
+    return DescriptorRule(
+        source_op=source_op,
+        descriptor=descriptor,
+        guards=guards,
+        emit=emits,
     )
 
 
@@ -100,7 +98,11 @@ AIE4_CORE_CONTRACT_FRAGMENT = ContractFragment(
             result=ValueRef.result("result"),
         ),
         DescriptorMatrixRule(source_op=vector.vector_mma, source="vector_mma"),
-        _panel_load(),
-        _result_store(),
+        *(
+            _transfer(operation, element, fragment=fragment)
+            for operation in (SourceMemoryOperation.LOAD, SourceMemoryOperation.STORE)
+            for element in ("i8", "i32")
+            for fragment in (False, True)
+        ),
     ),
 )
