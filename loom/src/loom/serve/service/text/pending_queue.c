@@ -186,10 +186,14 @@ iree_status_t loom_serve_text_pending_queue_prepare(
     const iree_string_view_t selecting =
         loom_serve_text_mirror_owns(pending->consumer) ? iree_string_view_empty()
                                                        : name;
+    // Every card of a ring samples its own copy of an unseeded request, so
+    // its nonce has to be the same on each.
     status = loom_serve_text_chat_initialize(
         loom_serve_text_model_chat_policy(queue->model), selecting,
-        pending->body, pending->receipt.serial, default_max_tokens,
-        queue->host_allocator, &pending->chat);
+        pending->body,
+        pending->ring_sequence ? pending->ring_sequence
+                               : pending->receipt.serial,
+        default_max_tokens, queue->host_allocator, &pending->chat);
   }
   if (iree_status_is_ok(status)) {
     loom_serve_text_session_t* session = loom_serve_text_session_select(
