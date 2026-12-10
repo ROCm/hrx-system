@@ -397,7 +397,8 @@ static iree_status_t loom_serve_text_preemption_suspend_for(
     snapshot_bytes += loom_serve_text_positions_bytes(
         &pool, loom_serve_text_row_position(session->row));
   }
-  if (snapshot_bytes > loom_serve_text_spill_headroom(service)) {
+  if (snapshot_bytes > loom_serve_text_spill_headroom(service) ||
+      loom_serve_text_model_spill_waits(service->model, snapshot_bytes)) {
     return iree_ok_status();
   }
   if (!loom_serve_text_preemption_ringed(service)) {
@@ -519,6 +520,14 @@ static iree_status_t loom_serve_text_preemption_make_resume_room(
                                      extent, &decision);
     if (!decision.value && service->cache.count >= service->cache.capacity) {
       loom_serve_text_eviction_propose_oldest(&service->cache, NULL, &decision);
+    }
+    if (decision.value &&
+        loom_serve_text_model_spill_waits(
+            service->model,
+            loom_serve_text_eviction_decision_bytes(
+                &service->eviction, &service->cache, NULL, &decision))) {
+      service->spill_paused = true;
+      return iree_ok_status();
     }
     loom_serve_text_session_t* row =
         service->cache.count < service->cache.capacity
