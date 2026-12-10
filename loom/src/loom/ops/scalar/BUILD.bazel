@@ -53,6 +53,7 @@ loom_generated_cc_library(
         "verify.c",
     ],
     hdrs = [
+        "canonicalize.h",
         "combining.h",
         "compare.h",
         "ops.h",
@@ -97,6 +98,7 @@ loom_generated_cc_library(
         "//loom/src/loom/ir",
         "//loom/src/loom/ir:facts",
         "//loom/src/loom/ops:combining",
+        "//loom/src/loom/ops:elementwise_fold",
         "//loom/src/loom/ops:op_defs",
         "//loom/src/loom/ops:power",
         "//loom/src/loom/rewrite:rewriter",

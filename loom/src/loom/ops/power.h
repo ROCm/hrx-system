@@ -13,6 +13,10 @@
 extern "C" {
 #endif
 
+// Builds or forwards the specialized value while its source remains connected.
+iree_status_t loom_powf_build_value(loom_op_t* op, loom_rewriter_t* rewriter,
+                                    loom_value_id_t* out_value);
+
 // Rewrites scalar and lanewise powers with exact unit identities or a common
 // small integer or dyadic exponent. Multiple roundings require AFN permission.
 iree_status_t loom_powf_canonicalize(loom_op_t* op, loom_rewriter_t* rewriter);

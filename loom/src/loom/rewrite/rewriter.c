@@ -372,8 +372,8 @@ iree_status_t loom_rewriter_build_constant(loom_rewriter_t* rewriter,
       &rewriter->builder, facts, result_type, location, out_value_id);
 }
 
-static bool loom_rewriter_can_fold(const loom_rewriter_t* rewriter,
-                                   const loom_op_t* op) {
+bool loom_rewriter_can_fold(const loom_rewriter_t* rewriter,
+                            const loom_op_t* op) {
   if (!rewriter->fact_table) {
     return false;
   }

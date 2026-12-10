@@ -28,7 +28,6 @@ loom_cc_library(
         "legalize.c",
         "logarithm.c",
         "logarithm.h",
-        "patterns.c",
         "patterns.h",
         "patterns_elementwise.c",
         "trigonometry.c",
