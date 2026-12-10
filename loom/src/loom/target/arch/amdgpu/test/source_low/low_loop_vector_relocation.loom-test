@@ -170,3 +170,117 @@ low.func.def target<amdgpu.rdna3_5.core>(@target) @two_carried_tuples(%address: 
 // ----
 CHECK-COUNT-2: global_load_b128 *
 CHECK-COUNT-1: v_*
+
+// ====
+// RUN: emit amdgpu-assembly @carry_loaded_pair
+
+// The exit observes consecutive scalars as one pair. Both loop arguments can
+// stay in the middle of the load result. The wait moves to the first
+// consumer.
+
+amdgpu.target<gfx1151> @target
+
+low.func.def target<amdgpu.rdna3_5.core>(@target) @carry_loaded_pair(%again: reg<amdgpu.scc>, %address: reg<amdgpu.sgpr x2>, %seed: reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr x2>) asm {
+  low.br ^loop(%seed: reg<amdgpu.vgpr>, %seed: reg<amdgpu.vgpr>)
+^loop(%low: reg<amdgpu.vgpr>, %high: reg<amdgpu.vgpr>):
+  low.cond_br %again, ^body, ^exit : reg<amdgpu.scc>
+^body:
+  %offset = v_add_u32 %low, %high
+  %loaded = global_load_b128_saddr %offset, %address
+  %next_low = slice %loaded[1] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr>
+  %next_high = slice %loaded[2] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr>
+  low.br ^loop(%next_low: reg<amdgpu.vgpr>, %next_high: reg<amdgpu.vgpr>)
+^exit:
+  %pair = concat(%low, %high) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  return %pair
+}
+
+// ----
+  v_mov_b32 v1, v0
+  v_mov_b32 v2, v0
+.Lbb1:
+  s_cbranch_scc0 .Lbb3
+.Lbb2:
+  s_waitcnt vmcnt(0) lgkmcnt(63)
+  v_add_u32 v0, v1, v2
+  global_load_b128 v[0:3], v0, s[0:1] offset:0
+  s_branch .Lbb1
+.Lbb3:
+  s_waitcnt vmcnt(0) lgkmcnt(63)
+  s_endpgm
+
+// ====
+// RUN: emit low-allocation-query @carry_joined_pair values=%low,%high,%loaded,%payload,%next_low,%next_high spill-free
+
+// The latch receives either a new load or a live input. Both incoming paths
+// must supply the joined pair in its assigned registers.
+
+amdgpu.target<gfx1151> @target
+
+low.func.def target<amdgpu.rdna3_5.core>(@target) @carry_joined_pair(%limit: reg<amdgpu.sgpr>, %address: reg<amdgpu.sgpr x2>, %seed: reg<amdgpu.vgpr>, %alternate: reg<amdgpu.vgpr x4>, %control: reg<amdgpu.sgpr>, %control_value: reg<amdgpu.sgpr>) -> (reg<amdgpu.vgpr x2>) asm {
+  low.br ^loop(%seed: reg<amdgpu.vgpr>, %seed: reg<amdgpu.vgpr>)
+^loop(%low: reg<amdgpu.vgpr>, %high: reg<amdgpu.vgpr>):
+  %again = s_cmp_lt_u32 %control, %limit
+  low.cond_br %again, ^body, ^exit : reg<amdgpu.scc>
+^body:
+  %offset = v_add_u32 %low, %high
+  %loaded = global_load_b128_saddr %offset, %address
+  %use_fresh = s_cmp_lt_u32 %control, %control_value
+  low.cond_br %use_fresh, ^fresh, ^prior : reg<amdgpu.scc>
+^fresh:
+  low.br ^join(%loaded: reg<amdgpu.vgpr x4>)
+^prior:
+  low.br ^join(%alternate: reg<amdgpu.vgpr x4>)
+^join(%payload: reg<amdgpu.vgpr x4>):
+  %next_low = slice %payload[1] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr>
+  %next_high = slice %payload[2] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr>
+  low.br ^loop(%next_low: reg<amdgpu.vgpr>, %next_high: reg<amdgpu.vgpr>)
+^exit:
+  %pair = concat(%low, %high) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  return %pair
+}
+
+// ----
+value %low: amdgpu.vgpr -> physical_register[0:1]
+value %high: amdgpu.vgpr -> physical_register[1:1]
+value %loaded: amdgpu.vgpr -> physical_register[0:4]
+value %payload: amdgpu.vgpr -> physical_register[0:4]
+value %next_low: amdgpu.vgpr -> physical_register[1:1]
+value %next_high: amdgpu.vgpr -> physical_register[2:1]
+
+// ====
+// RUN: emit low-allocation-query @carry_intersecting_pairs values=%low,%high,%left,%right,%loaded,%next_low,%next_high,%first spill-free
+
+// Two observed pairs request overlapping windows of the same load. Neither
+// pair can move independently while the other still owns its registers.
+
+amdgpu.target<gfx1151> @target
+
+low.func.def target<amdgpu.rdna3_5.core>(@target) @carry_intersecting_pairs(%again: reg<amdgpu.scc>, %address: reg<amdgpu.sgpr x2>, %seed: reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr x2>, reg<amdgpu.vgpr x2>) asm {
+  low.br ^loop(%seed: reg<amdgpu.vgpr>, %seed: reg<amdgpu.vgpr>, %seed: reg<amdgpu.vgpr>, %seed: reg<amdgpu.vgpr>)
+^loop(%low: reg<amdgpu.vgpr>, %high: reg<amdgpu.vgpr>, %left: reg<amdgpu.vgpr>, %right: reg<amdgpu.vgpr>):
+  low.cond_br %again, ^body, ^exit : reg<amdgpu.scc>
+^body:
+  %first_offset = v_add_u32 %low, %high
+  %second_offset = v_add_u32 %left, %right
+  %offset = v_add_u32 %first_offset, %second_offset
+  %loaded = global_load_b128_saddr %offset, %address
+  %next_low = slice %loaded[1] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr>
+  %next_high = slice %loaded[2] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr>
+  %first = slice %loaded[0] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr>
+  low.br ^loop(%next_low: reg<amdgpu.vgpr>, %next_high: reg<amdgpu.vgpr>, %first: reg<amdgpu.vgpr>, %next_low: reg<amdgpu.vgpr>)
+^exit:
+  %pair = concat(%low, %high) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  %other = concat(%left, %right) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  return %pair, %other
+}
+
+// ----
+value %low: amdgpu.vgpr -> physical_register[0:1]
+value %high: amdgpu.vgpr -> physical_register[1:1]
+value %left: amdgpu.vgpr -> physical_register[2:1]
+value %right: amdgpu.vgpr -> physical_register[3:1]
+value %loaded: amdgpu.vgpr -> physical_register[0:4]
+value %next_low: amdgpu.vgpr -> physical_register[1:1]
+value %next_high: amdgpu.vgpr -> physical_register[2:1]
+value %first: amdgpu.vgpr -> physical_register[0:1]

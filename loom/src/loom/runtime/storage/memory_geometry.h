@@ -25,6 +25,8 @@ typedef struct loom_runtime_memory_geometry_t {
   iree_device_size_t granularity;
   // Minimum native extent, including source/target alignment.
   iree_device_size_t minimum_size;
+  // Maximum logical virtual extent guaranteed by every target in the scope.
+  iree_device_size_t maximum_reservation_size;
 } loom_runtime_memory_geometry_t;
 
 // Qualifies an explicit physical backing extent, or the source recommendation

@@ -29,6 +29,7 @@ SPIRV_REFERENCE_FALLBACK_OPS = (
     vector.vector_maximumf,
     vector.vector_minnumf,
     vector.vector_maxnumf,
+    vector.vector_dot2f,
     *vector.VECTOR_CAST_OPS,
     scf.scf_select,
     vector.vector_transpose,

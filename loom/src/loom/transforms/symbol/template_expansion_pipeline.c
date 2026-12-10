@@ -7,6 +7,8 @@
 #include "loom/transforms/symbol/template_expansion_pipeline.h"
 
 typedef struct loom_template_expansion_pipeline_context_t {
+  // Selection policy to apply until cleanup exposes no more inline edges.
+  iree_string_view_t mode;
   // Cleanup body exposing facts after one expansion iteration changes IR.
   loom_pass_ir_body_build_fn_t cleanup_body;
   // Opaque user data forwarded to |cleanup_body|.
@@ -41,7 +43,7 @@ static iree_status_t loom_template_expansion_pipeline_build_iteration(
   const loom_template_expansion_pipeline_context_t* context =
       (const loom_template_expansion_pipeline_context_t*)user_data;
   IREE_RETURN_IF_ERROR(loom_template_expansion_pipeline_build_selection(
-      builder, IREE_SV("early"), IREE_SV("inline")));
+      builder, context->mode, IREE_SV("inline")));
   loom_op_t* if_changed_op = NULL;
   return loom_pass_ir_build_if_changed(builder, context->cleanup_body,
                                        context->cleanup_user_data,
@@ -53,7 +55,8 @@ iree_status_t loom_template_expansion_pipeline_build(
     void* cleanup_user_data) {
   IREE_ASSERT_ARGUMENT(builder);
   IREE_ASSERT_ARGUMENT(cleanup_body);
-  const loom_template_expansion_pipeline_context_t context = {
+  loom_template_expansion_pipeline_context_t context = {
+      .mode = IREE_SV("early"),
       .cleanup_body = cleanup_body,
       .cleanup_user_data = cleanup_user_data,
   };
@@ -61,11 +64,13 @@ iree_status_t loom_template_expansion_pipeline_build(
   IREE_RETURN_IF_ERROR(loom_pass_ir_build_repeat(
       builder, LOOM_PASS_REPEAT_BUILD_FLAG_HAS_MAX_ITERATIONS,
       LOOM_PASS_REPEAT_MODE_UNTIL_CONVERGED, 0, 64,
-      loom_template_expansion_pipeline_build_iteration, (void*)&context,
-      &repeat_op));
-  IREE_RETURN_IF_ERROR(loom_template_expansion_pipeline_build_selection(
-      builder, IREE_SV("final"), IREE_SV("inline")));
-  loom_op_t* if_changed_op = NULL;
-  return loom_pass_ir_build_if_changed(builder, cleanup_body, cleanup_user_data,
-                                       &if_changed_op);
+      loom_template_expansion_pipeline_build_iteration, &context, &repeat_op));
+  // Final selection may choose a fallback that discards a contextual operand.
+  // Once cleanup drops the query, a caller in a different target context can
+  // inline the enclosing function. An unchanged final pass already converged.
+  context.mode = IREE_SV("final");
+  return loom_pass_ir_build_repeat(
+      builder, LOOM_PASS_REPEAT_BUILD_FLAG_HAS_MAX_ITERATIONS,
+      LOOM_PASS_REPEAT_MODE_UNTIL_CONVERGED, 0, 64,
+      loom_template_expansion_pipeline_build_iteration, &context, &repeat_op);
 }

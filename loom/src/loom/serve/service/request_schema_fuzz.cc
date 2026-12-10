@@ -86,13 +86,16 @@ std::string MultipartRequest(char family, iree_string_view_t input) {
 void ExerciseFinite(const loom_service_finite_protocol_t* protocol,
                     iree_string_view_t body) {
   loom_service_finite_request_t* request = nullptr;
+  iree_status_t rejection = iree_ok_status();
   iree_status_t status = iree_allocator_malloc(
       iree_allocator_system(), protocol->request_size, (void**)&request);
   if (iree_status_is_ok(status)) {
-    status = protocol->initialize(body, iree_allocator_system(), request);
+    status = protocol->initialize(body, iree_allocator_system(), request,
+                                  &rejection);
     protocol->deinitialize(request);
     iree_allocator_free(iree_allocator_system(), request);
   }
+  iree_status_free(rejection);
   iree_status_free(status);
 }
 

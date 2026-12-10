@@ -246,6 +246,41 @@ func.def target(@target) @reference_fallback_for_vector_transpose(%first: i32, %
 
 // ====
 
+// RUN: emit spirv-low target=spirv:vulkan1.3+bda+extended-types features=FMA_FLOAT32,FLOAT_CONTROLS2,FLOAT32_ROUNDING_RTE,FLOAT32_SIGNED_ZERO_INF_NAN_PRESERVE control-flow=structured-low
+
+// A grouped BF16 dot is one semantic operation. Targets without a native
+// descriptor expand its reference evaluation instead of requiring source to
+// select a backend-specific arithmetic sequence.
+// The reference evaluation is two strict FP32 FMAs, so the invocation names
+// the rounding and preservation features required by those scalar operations.
+
+func.def @reference_fallback_for_bf16_dot2f(%lhs0: bf16, %lhs1: bf16, %rhs0: bf16, %rhs1: bf16, %accumulator: f32) -> (f32) {
+  %lhs = vector.from_elements %lhs0, %lhs1 : vector<2xbf16>
+  %rhs = vector.from_elements %rhs0, %rhs1 : vector<2xbf16>
+  %seed = vector.from_elements %accumulator : vector<1xf32>
+  %result = vector.dot2f %lhs, %rhs, %seed : vector<2xbf16>, vector<2xbf16>, vector<1xf32>
+  %scalar = vector.extract %result[0] : vector<1xf32> -> f32
+  func.return %scalar : f32
+}
+
+// ----
+low.func.def target<spirv.logical.core> abi(shader_entry_point) @reference_fallback_for_bf16_dot2f(%lhs0: reg<spirv.id : bf16>, %lhs1: reg<spirv.id : bf16>, %rhs0: reg<spirv.id : bf16>, %rhs1: reg<spirv.id : bf16>, %accumulator: reg<spirv.id : f32>) -> (reg<spirv.id : f32>) asm {
+  %25 = OpFConvert.bf16.f32 %lhs0
+  %26 = OpFConvert.bf16.f32 %rhs0
+  %27 = OpFmaKHR.f32 %25, %26, %accumulator : reg<spirv.id>
+  %28 = OpFUnordNotEqual.f32 %27, %27 : reg<spirv.id>
+  %29 = OpConstant.f32 2143289344 : reg<spirv.id>
+  %30 = OpSelect.f32 %28, %29, %27
+  %31 = OpFConvert.bf16.f32 %lhs1
+  %32 = OpFConvert.bf16.f32 %rhs1
+  %33 = OpFmaKHR.f32 %31, %32, %30 : reg<spirv.id>
+  %34 = OpFUnordNotEqual.f32 %33, %33 : reg<spirv.id>
+  %36 = OpSelect.f32 %34, %29, %33
+  return %36
+}
+
+// ====
+
 // RUN: with-checks pass target-legalize{mode=final}
 
 // Shared fact-identity lowering accepts every result of a variadic refinement.

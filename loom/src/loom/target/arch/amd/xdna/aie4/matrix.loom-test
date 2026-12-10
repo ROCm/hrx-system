@@ -107,6 +107,7 @@ low.func.def inline target<amd.xdna.aie4.core>(@__loom_target_context_0_1) @__pi
 }
 
 low.func.def public retain target<amd.xdna.aie4.array>(@__loom_target_context_0_0) abi(array_program) abi_layout({binding_count = 2}) @accumulate() asm {
+  dma.group 2
   dma.load 0, 0, 0, 3, 0, 192
   dma.load 1, 0, 0, 3, 256, 512
   program.run @__pipeline_worker_1, 0, 3

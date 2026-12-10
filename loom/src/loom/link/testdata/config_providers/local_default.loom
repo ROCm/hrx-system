@@ -1,0 +1,6 @@
+config.def @count = 8 : %value: index where [multiple_of(%value, 4)]
+
+func.def public @entry() -> (index) {
+  %count = config.get @count : index
+  func.return %count : index
+}

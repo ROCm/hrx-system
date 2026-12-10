@@ -152,9 +152,17 @@ class ContinuingSource {
         .query_status = [](void*) { return iree_ok_status(); },
         .prepare_request =
             [](void* p, iree_vm_buffer_t* input,
-               loom_service_prepared_request_t* work) {
-              return static_cast<ContinuingSource*>(p)->PrepareRequest(input,
-                                                                       work);
+               loom_service_prepared_request_t* work,
+               iree_status_t* out_rejection) {
+              *out_rejection = iree_ok_status();
+              iree_status_t status =
+                  static_cast<ContinuingSource*>(p)->PrepareRequest(input,
+                                                                    work);
+              if (iree_status_is_invalid_argument(status)) {
+                *out_rejection = status;
+                return iree_ok_status();
+              }
+              return status;
             },
         .release_request =
             [](void* p, loom_service_prepared_request_t* work) {
@@ -164,7 +172,9 @@ class ContinuingSource {
               *work = {};
             },
         .try_admit_request =
-            [](void* p, loom_service_prepared_request_t* work, bool* acquired) {
+            [](void* p, loom_service_prepared_request_t* work, bool* acquired,
+               iree_status_t* out_rejection) {
+              *out_rejection = iree_ok_status();
               auto* source = static_cast<ContinuingSource*>(p);
               ++source->admission_probes;
               const auto slot = iree_unaligned_load_le_u32(
@@ -205,10 +215,14 @@ class ContinuingSource {
                   count, work, rows);
             },
         .advance_batch =
-            [](void* p, bool, bool* complete) {
-              *complete = true;
-              return loom_runtime_residency_prepare_working_set(
-                  static_cast<ContinuingSource*>(p)->residency_, 68, 16);
+            [](void* p, loom_service_specialization_flags_t,
+               loom_service_specialization_result_t* result) {
+              *result = {
+                  .complete = true,
+                  .rejection = loom_runtime_residency_prepare_working_set(
+                      static_cast<ContinuingSource*>(p)->residency_, 68, 16),
+              };
+              return iree_ok_status();
             },
         .submit =
             [](void* p, loom_service_finite_result_t** result,
@@ -564,10 +578,11 @@ class FiniteContinuation : public ::testing::Test {
     const char* source_path = std::getenv("LOOM_FINITE_CONTINUATION_SOURCE");
     ASSERT_NE(source_path, nullptr);
     IREE_ASSERT_OK(source_.Initialize(device_, pool, source_path));
+    service_allocator_ = {this, Allocate};
     IREE_ASSERT_OK(loom_service_finite_service_allocate(
         loom_runtime_device_host(device_), source_.generator(),
         loom_service_embedding_protocol(), IREE_SV("sum"), 4, 0, 0, nullptr,
-        iree_allocator_system(), &service_));
+        service_allocator_, &service_));
     interface_ = loom_service_finite_service_interface(service_);
     loom_runtime_driver_initialize(1, &interface_.runtime, &driver_);
     loom_runtime_driver_set_observer(&driver_, {Wake, this});
@@ -602,6 +617,17 @@ class FiniteContinuation : public ::testing::Test {
   static void Wake(void* p) {
     iree_notification_post(&static_cast<FiniteContinuation*>(p)->notification_,
                            IREE_ALL_WAITERS);
+  }
+  static iree_status_t Allocate(void* self, iree_allocator_command_t command,
+                                const void* parameters, void** pointer) {
+    auto* fixture = static_cast<FiniteContinuation*>(self);
+    if (command != IREE_ALLOCATOR_COMMAND_FREE &&
+        fixture->fail_next_allocation_.exchange(false)) {
+      return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
+                              "finite response allocation witness");
+    }
+    const iree_allocator_t system = iree_allocator_system();
+    return system.ctl(system.self, command, parameters, pointer);
   }
   void ReleaseGate() {
     auto* gate = std::exchange(source_.gate, nullptr);
@@ -696,6 +722,10 @@ class FiniteContinuation : public ::testing::Test {
   ContinuingSource source_;
   // Owned production finite scheduler.
   loom_service_finite_service_t* service_ = nullptr;
+  // Service allocator with one explicitly armed response-allocation failure.
+  iree_allocator_t service_allocator_ = {};
+  // The next non-free service allocation fails exactly once.
+  std::atomic<bool> fail_next_allocation_ = false;
   // Borrowed scheduler, request inspection, and telemetry capabilities.
   loom_service_finite_service_interface_t interface_ = {};
   // Shared owner driver for the placed service.
@@ -816,6 +846,33 @@ TEST_F(FiniteContinuation, MixedJsonAndDeviceWithSourceRejection) {
   EXPECT_EQ(source_.submissions, 4u);
   EXPECT_EQ(source_.prepared, 2u);
   EXPECT_EQ(source_.released, 2u);
+}
+
+TEST_F(FiniteContinuation,
+       ResponseAllocationFailureDoesNotStopPeersOrSubsequentWork) {
+  Open(0, R"({"model":"sum","input":[1,2]})", LOOM_SERVICE_FINITE_OUTPUT_JSON);
+  Open(1, R"({"model":"sum","input":[20,21]})",
+       LOOM_SERVICE_FINITE_OUTPUT_JSON);
+  ASSERT_NO_FATAL_FAILURE(Drain([&] { return source_.submissions == 1; }));
+  fail_next_allocation_.store(true);
+  ASSERT_NO_FATAL_FAILURE(ReleaseGate());
+  ASSERT_NO_FATAL_FAILURE(Drain([&] {
+    return loom_service_finite_call_is_complete(calls_[0]) &&
+           loom_service_finite_call_is_complete(calls_[1]);
+  }));
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_RESOURCE_EXHAUSTED,
+                        loom_service_finite_call_status(calls_[0]));
+  IREE_ASSERT_OK(loom_service_finite_call_status(calls_[1]));
+  IREE_EXPECT_OK(iree_status_clone(driver_.status));
+
+  Open(2, R"({"model":"sum","input":[40,41]})",
+       LOOM_SERVICE_FINITE_OUTPUT_JSON);
+  ASSERT_NO_FATAL_FAILURE(
+      Drain([&] { return loom_service_finite_call_is_complete(calls_[2]); }));
+  IREE_ASSERT_OK(loom_service_finite_call_status(calls_[2]));
+  IREE_EXPECT_OK(iree_status_clone(driver_.status));
+  EXPECT_EQ(interface_.telemetry.counters->completed, 2u);
+  EXPECT_EQ(interface_.telemetry.counters->failed, 1u);
 }
 
 TEST_F(FiniteContinuation, LogicalRowsSurviveCohortsCancellationAndRemoval) {
