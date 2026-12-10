@@ -11,21 +11,13 @@
 #include "loom/codegen/low/allocation/assignment_map.h"
 #include "loom/codegen/low/allocation/edge_alias.h"
 #include "loom/codegen/low/allocation/live_range.h"
+#include "loom/codegen/low/allocation/loop_edge_assignment.h"
 #include "loom/codegen/low/allocation/relocation_group.h"
 #include "loom/codegen/low/allocation/storage.h"
 #include "loom/codegen/low/allocation/write_interference.h"
 #include "loom/ir/module.h"
 #include "loom/ops/low/ops.h"
 #include "loom/util/adaptive_sort.h"
-
-typedef struct loom_low_allocation_loop_edge_candidate_t {
-  // Assignment table index of the loop-header destination.
-  uint32_t destination_assignment_index;
-  // Assignment table index of the selected backedge source.
-  uint32_t source_assignment_index;
-  // Destination assignment with the proposed source location.
-  loom_low_allocation_assignment_t assignment;
-} loom_low_allocation_loop_edge_candidate_t;
 
 typedef struct loom_low_allocation_loop_edge_eviction_t {
   // Assignment table index of the value being recolored.
@@ -37,77 +29,6 @@ typedef struct loom_low_allocation_loop_edge_eviction_t {
   // Target capacity for the value's defining result.
   loom_low_allocation_class_capacity_t capacity;
 } loom_low_allocation_loop_edge_eviction_t;
-
-typedef struct loom_low_allocation_loop_edge_relocation_state_t {
-  // Caller-provided immutable and mutable allocation state.
-  const loom_low_allocation_loop_edge_relocation_context_t* context;
-  // Header-local scratch reset after each relocation attempt.
-  iree_arena_allocator_t* scratch_arena;
-  // Assignment lookup over context assignments.
-  loom_low_allocation_assignment_map_t assignment_map;
-  // Reusable path-sensitive consumption query for the function body.
-  loom_consumption_region_query_t consumption_query;
-  // Coalesced non-edge components retained before any header relocation.
-  loom_low_allocation_relocation_groups_t groups;
-  // Complete simultaneous location proposal checked before committing writes.
-  loom_low_allocation_write_proposal_t write_proposal;
-} loom_low_allocation_loop_edge_relocation_state_t;
-
-static loom_low_allocation_storage_origin_t
-loom_low_allocation_loop_edge_write_origin(
-    const loom_low_allocation_loop_edge_relocation_state_t* state,
-    const loom_low_allocation_assignment_t* assignment) {
-  const loom_value_ordinal_t value_ordinal =
-      loom_module_value_ordinal_scratch_lookup(state->context->module,
-                                               assignment->value_id);
-  return loom_low_allocation_write_interference_storage_origin_for_value_ordinal(
-      state->context->unit_liveness->write_interference, value_ordinal);
-}
-
-static bool loom_low_allocation_loop_edge_write_conflicts(
-    loom_low_allocation_loop_edge_relocation_state_t* state,
-    const loom_low_allocation_loop_edge_candidate_t* candidates,
-    iree_host_size_t candidate_count, const uint8_t* enabled,
-    const loom_low_allocation_assignment_t* evictions,
-    iree_host_size_t eviction_count) {
-  if (state->write_proposal.bases == NULL) {
-    return false;
-  }
-  loom_low_allocation_write_interference_t* interference =
-      state->context->unit_liveness->write_interference;
-  const loom_low_allocation_write_assignment_map_t write_assignments =
-      loom_low_allocation_write_assignment_map_from_value_map(
-          &state->assignment_map);
-  loom_low_allocation_write_proposal_reset(&state->write_proposal);
-  for (iree_host_size_t i = 0; i < candidate_count; ++i) {
-    if (enabled != NULL && !enabled[i]) {
-      continue;
-    }
-    const uint32_t destination = candidates[i].destination_assignment_index;
-    const int64_t offset =
-        (int64_t)candidates[i].assignment.location_base -
-        state->context->assignments[destination].location_base;
-    uint32_t member = destination;
-    do {
-      const loom_low_allocation_assignment_t* assignment =
-          &state->context->assignments[member];
-      loom_low_allocation_write_proposal_add(
-          interference,
-          loom_low_allocation_loop_edge_write_origin(state, assignment),
-          assignment, (uint32_t)((int64_t)assignment->location_base + offset),
-          &state->write_proposal);
-      member = state->groups.next_members[member];
-    } while (member != destination);
-  }
-  for (iree_host_size_t i = 0; i < eviction_count; ++i) {
-    loom_low_allocation_write_proposal_add(
-        interference,
-        loom_low_allocation_loop_edge_write_origin(state, &evictions[i]),
-        &evictions[i], evictions[i].location_base, &state->write_proposal);
-  }
-  return loom_low_allocation_write_proposal_conflicts(
-      interference, &write_assignments, &state->write_proposal);
-}
 
 // Original storage color of one eviction assignment.
 typedef struct loom_low_allocation_loop_edge_eviction_color_t {
@@ -195,20 +116,6 @@ typedef struct loom_low_allocation_loop_edge_assignment_query_t {
   // Current position in the relevant owner list.
   iree_host_size_t position;
 } loom_low_allocation_loop_edge_assignment_query_t;
-
-static iree_status_t loom_low_allocation_loop_edge_relocation_consumption_query(
-    void* user_data, const loom_region_t* region,
-    loom_consumption_region_query_t** out_query) {
-  loom_low_allocation_loop_edge_relocation_state_t* state =
-      (loom_low_allocation_loop_edge_relocation_state_t*)user_data;
-  if (region != state->context->body) {
-    return iree_make_status(
-        IREE_STATUS_FAILED_PRECONDITION,
-        "loop edge relocation relation is outside the allocated body");
-  }
-  *out_query = &state->consumption_query;
-  return iree_ok_status();
-}
 
 static bool loom_low_allocation_loop_edge_relocation_find_backedge(
     const loom_cfg_graph_t* graph, uint16_t header_index,
@@ -388,20 +295,10 @@ static iree_status_t loom_low_allocation_loop_edge_relocation_group_supported(
             state, candidate, member_index);
     const loom_liveness_interval_t* interval =
         loom_liveness_interval_for_value_ordinal(context->liveness, ordinal);
-    loom_low_allocation_class_capacity_t capacity = {0};
-    IREE_RETURN_IF_ERROR(
-        loom_low_allocation_target_constraints_interval_capacity(
-            context->target_constraints, context->liveness, context->placement,
-            interval, &capacity));
-    if (!loom_low_allocation_target_constraints_location_range_fits_capacity(
-            context->descriptor_set, &capacity, proposed.location_kind,
-            proposed.location_base, proposed.location_count) ||
-        proposed.location_base %
-                loom_low_allocation_live_range_interval_alignment(
-                    context->descriptor_set, context->liveness,
-                    context->placement->operand_constraints_by_interval,
-                    interval) !=
-            0) {
+    bool fits = false;
+    IREE_RETURN_IF_ERROR(loom_low_allocation_loop_edge_member_fits(
+        context, interval, &proposed, &fits));
+    if (!fits) {
       return iree_ok_status();
     }
     // The header's edge proof covers its own uses. A coalesced slice can
@@ -494,14 +391,8 @@ static iree_status_t loom_low_allocation_loop_edge_relocation_collect_candidate(
     return iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
                             "loop header value has no liveness interval");
   }
-  const loom_low_allocation_edge_alias_context_t edge_alias_context = {
-      .placement = state->context->placement,
-      .liveness = state->context->liveness,
-      .unit_liveness = state->context->unit_liveness,
-      .consumption_query =
-          loom_low_allocation_loop_edge_relocation_consumption_query,
-      .user_data = state,
-  };
+  const loom_low_allocation_edge_alias_context_t edge_alias_context =
+      loom_low_allocation_loop_edge_alias_context(state);
   bool allows_overlap = false;
   IREE_RETURN_IF_ERROR(
       loom_low_allocation_edge_alias_allows_counterpart_overlap(
@@ -766,23 +657,8 @@ static bool loom_low_allocation_loop_edge_relocation_candidate_target_conflicts(
     const loom_low_allocation_assignment_t assignment =
         loom_low_allocation_loop_edge_relocation_member_assignment(
             state, candidate, member_index);
-    if (loom_low_allocation_target_constraints_fixed_storage_conflicts(
-            context->target_constraints, context->unit_liveness, &assignment,
-            &source_value_id,
-            /*ignored_value_count=*/1) ||
-        loom_low_allocation_target_constraints_reserved_range_conflicts(
-            context->target_constraints, assignment.descriptor_reg_class_id,
-            assignment.location_kind, assignment.location_base,
-            assignment.location_count)) {
-      return true;
-    }
-    // Semantic handoff does not release asynchronous ownership. Keep every
-    // lease, including the counterpart's, and intersect its full lifetime
-    // with each member's retained storage segments.
-    if (loom_low_allocation_storage_lease_state_find_conflict(
-            context->storage_leases, context->descriptor_set, context->liveness,
-            &assignment, /*ignored_value_ids=*/NULL, /*ignored_value_count=*/0,
-            LOOM_LOW_ALLOCATION_STORAGE_RELEASE_FORBIDDEN)) {
+    if (loom_low_allocation_loop_edge_storage_conflicts(context, &assignment,
+                                                        &source_value_id, 1)) {
       return true;
     }
     member_index = state->groups.next_members[member_index];
@@ -873,22 +749,6 @@ static void loom_low_allocation_loop_edge_relocation_ignore_group(
     ignored_assignments[member_index] = 1;
     member_index = state->groups.next_members[member_index];
   } while (member_index != assignment_index);
-}
-
-static void loom_low_allocation_loop_edge_relocation_apply_candidate(
-    const loom_low_allocation_loop_edge_relocation_state_t* state,
-    const loom_low_allocation_loop_edge_candidate_t* candidate) {
-  const int64_t offset =
-      (int64_t)candidate->assignment.location_base -
-      state->context->assignments[candidate->destination_assignment_index]
-          .location_base;
-  uint32_t member_index = candidate->destination_assignment_index;
-  do {
-    loom_low_allocation_assignment_t* member =
-        &state->context->assignments[member_index];
-    member->location_base = (uint32_t)((int64_t)member->location_base + offset);
-    member_index = state->groups.next_members[member_index];
-  } while (member_index != candidate->destination_assignment_index);
 }
 
 static bool

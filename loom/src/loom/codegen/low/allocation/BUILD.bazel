@@ -839,7 +839,11 @@ loom_cc_test(
 
 loom_cc_library(
     name = "loop_edge_relocation",
-    srcs = ["loop_edge_relocation.c"],
+    srcs = [
+        "loop_edge_assignment.c",
+        "loop_edge_assignment.h",
+        "loop_edge_relocation.c",
+    ],
     hdrs = ["loop_edge_relocation.h"],
     deps = [
         ":assignment",
