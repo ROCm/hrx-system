@@ -1425,6 +1425,54 @@ kernel.def @dynamic_unit_axis_rejects_offset_workgroup_id(%rows: index) {
 
 // ====
 
+// A quotient-derived view bound still originates at the device ABI. Ordinary
+// launch arguments carry runtime data, not model specialization or a proof
+// relating that data to an independently supplied coordinate.
+kernel.def @launch_argument_quotient_bound_requires_explicit_contract() {
+  %c1 = index.constant 1 : index
+  kernel.launch.config workgroups(%c1, %c1, %c1) workgroup_size(%c1, %c1, %c1) : index
+} launch(%buffer: buffer, %base: offset, %k_arg: index, %column_arg: index) {
+  %c64 = index.constant 64 : index
+  %k = index.assume %k_arg [range(%k_arg, 64, 8192), multiple_of(%k_arg, 64)] : index
+  %column = index.assume %column_arg [range(%column_arg, 0, 8191)] : index
+  %tile_count = index.div %k, %c64 : index
+  %tile = index.div %column, %c64 : index
+  %view = buffer.view %buffer[%base] : buffer -> view<[%tile_count]xi32>
+  // ERROR@+1: SUBRANGE/028 {op_name="view.load", launch_argument_index="2", constraint_key="memory_footprint.scalar_axis_upper_bound"}
+  %scalar = view.load %view[%tile] : view<[%tile_count]xi32> -> i32
+  %qwen_view = buffer.view %buffer[%base] : buffer -> view<[%tile_count]x1x64xf16>
+  // ERROR@+1: SUBRANGE/027 {op_name="vector.load", launch_argument_index="2", constraint_key="vector_footprint.scalar_axis_upper_bound"}
+  %qwen_packet = vector.load %qwen_view[%tile, 0, 0] : view<[%tile_count]x1x64xf16> -> vector<32xf16>
+  // ERROR@+1: SUBRANGE/027 {op_name="vector.load", launch_argument_index="2", constraint_key="vector_footprint.full_vector_upper_bound"}
+  %packet = vector.load %view[%tile] : view<[%tile_count]xi32> -> vector<4xi32>
+  test.use %scalar, %qwen_packet, %packet : i32, vector<32xf16>, vector<4xi32>
+  kernel.return
+}
+
+// ====
+
+// The same expression in an ordinary helper argument has no kernel-launch
+// ownership implication and retains the general proof diagnostic.
+func.def @ordinary_argument_quotient_bound_retains_general_diagnostic(%buffer: buffer, %base: offset, %k_arg: index, %column_arg: index) {
+  %c64 = index.constant 64 : index
+  %k = index.assume %k_arg [range(%k_arg, 64, 8192), multiple_of(%k_arg, 64)] : index
+  %column = index.assume %column_arg [range(%column_arg, 0, 8191)] : index
+  %tile_count = index.div %k, %c64 : index
+  %tile = index.div %column, %c64 : index
+  %view = buffer.view %buffer[%base] : buffer -> view<[%tile_count]xi32>
+  // ERROR@+1: SUBRANGE/024 {op_name="view.load", constraint_key="memory_footprint.scalar_axis_upper_bound"}
+  %scalar = view.load %view[%tile] : view<[%tile_count]xi32> -> i32
+  %qwen_view = buffer.view %buffer[%base] : buffer -> view<[%tile_count]x1x64xf16>
+  // ERROR@+1: SUBRANGE/011 {op_name="vector.load", constraint_key="vector_footprint.scalar_axis_upper_bound"}
+  %qwen_packet = vector.load %qwen_view[%tile, 0, 0] : view<[%tile_count]x1x64xf16> -> vector<32xf16>
+  // ERROR@+1: SUBRANGE/010 {op_name="vector.load", constraint_key="vector_footprint.full_vector_upper_bound"}
+  %packet = vector.load %view[%tile] : view<[%tile_count]xi32> -> vector<4xi32>
+  test.use %scalar, %qwen_packet, %packet : i32, vector<32xf16>, vector<4xi32>
+  func.return
+}
+
+// ====
+
 func.def @scalar_view_access_rejects_same_padding_edge_tap_without_origin_proof(%input: buffer, %output: buffer, %base: offset, %x0: index) {
   %layout = encoding.layout.dense : encoding<layout>
   %left_edge_origin = index.constant 0 : index
