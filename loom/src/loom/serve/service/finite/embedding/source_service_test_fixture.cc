@@ -300,13 +300,12 @@ std::string SourceEmbeddingServiceTest::Read(int client, bool allow_empty) {
 }
 
 void SourceEmbeddingServiceTest::Accept(
-    int client, loom_serve_http_connection_t** out_connection) {
+    int client, loom_serve_http_claim_t** out_connection) {
   ASSERT_FALSE(HasFatalFailure());
   const loom_serve_http_request_t* request = nullptr;
-  loom_serve_http_connection_t* connection = nullptr;
+  loom_serve_http_claim_t* connection = nullptr;
   IREE_ASSERT_OK(http_.TakeRequest(client, &connection, &request));
-  IREE_ASSERT_OK(
-      interface_.accept(interface_.runtime.self, connection, request, 0));
+  IREE_ASSERT_OK(interface_.http.accept(interface_.http.self, connection, 0));
   if (out_connection) {
     *out_connection = connection;
   }
@@ -354,7 +353,7 @@ void SourceEmbeddingServiceTest::CheckAbandonedCohort(
   const char* bodies[] = {R"({"model":"fixture","input":"a"})",
                           R"({"model":"fixture","input":"bbb"})"};
   int clients[IREE_ARRAYSIZE(bodies)] = {};
-  loom_serve_http_connection_t* connections[IREE_ARRAYSIZE(bodies)] = {};
+  loom_serve_http_claim_t* connections[IREE_ARRAYSIZE(bodies)] = {};
   for (size_t i = 0; i < IREE_ARRAYSIZE(bodies); ++i) {
     clients[i] = Send(bodies[i]);
     ASSERT_NO_FATAL_FAILURE(Accept(clients[i], &connections[i]));
@@ -374,8 +373,8 @@ void SourceEmbeddingServiceTest::CheckAbandonedCohort(
       iree_notification_await(
           loom_serve_http_server_notification(server_),
           [](void* value) {
-            return loom_serve_http_connection_failed(
-                static_cast<loom_serve_http_connection_t*>(value));
+            return !loom_serve_http_claim_is_open(
+                static_cast<loom_serve_http_claim_t*>(value));
           },
           connections[i], iree_infinite_timeout());
     }

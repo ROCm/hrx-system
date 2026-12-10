@@ -427,15 +427,15 @@ class SourceImageServiceTest : public ::testing::TestWithParam<uint32_t> {
       Observe(interface);
     };
     ASSERT_NO_FATAL_FAILURE(create_service());
-    auto accept = [&](int client, loom_serve_http_connection_t** connection) {
+    auto accept = [&](int client, loom_serve_http_claim_t** connection) {
       const loom_serve_http_request_t* request = nullptr;
       IREE_ASSERT_OK(http_.TakeRequest(client, connection, &request));
       IREE_ASSERT_OK(
-          interface.accept(interface.runtime.self, *connection, request, 0));
+          interface.http.accept(interface.http.self, *connection, 0));
     };
 
     std::array<int, 2> clients;
-    std::array<loom_serve_http_connection_t*, 2> connections = {};
+    std::array<loom_serve_http_claim_t*, 2> connections = {};
     for (size_t i = 0; i < clients.size(); ++i) {
       clients[i] = Send("POST", "/v1/images/generations",
                         R"({"model":"fixture-image","prompt":"ab"})");
@@ -456,8 +456,8 @@ class SourceImageServiceTest : public ::testing::TestWithParam<uint32_t> {
         iree_notification_await(
             notification,
             [](void* self) {
-              return loom_serve_http_connection_failed(
-                  static_cast<loom_serve_http_connection_t*>(self));
+              return !loom_serve_http_claim_is_open(
+                  static_cast<loom_serve_http_claim_t*>(self));
             },
             connections[i], iree_infinite_timeout());
       }
@@ -532,11 +532,11 @@ class SourceImageServiceTest : public ::testing::TestWithParam<uint32_t> {
     };
     std::unique_ptr<loom_serve_image_service_t, decltype(destroy)> service(
         value, destroy);
-    auto accept = [&](int client, loom_serve_http_connection_t** connection) {
+    auto accept = [&](int client, loom_serve_http_claim_t** connection) {
       const loom_serve_http_request_t* request = nullptr;
       IREE_ASSERT_OK(http_.TakeRequest(client, connection, &request));
       IREE_ASSERT_OK(
-          interface.accept(interface.runtime.self, *connection, request, 0));
+          interface.http.accept(interface.http.self, *connection, 0));
     };
     const std::array<std::string, 4> inputs = {
         R"({"model":"fixture-image","prompt":"ab","seed":0,"loras":[{"id":"red","scale":-0.75},{"id":"green","scale":-0.5}]})",
@@ -545,7 +545,7 @@ class SourceImageServiceTest : public ::testing::TestWithParam<uint32_t> {
         R"({"model":"fixture-image","prompt":"ab","loras":[{"id":"red"},{"id":"\u0072ed","scale":0}]})",
     };
     std::array<loom_serve::testing::HttpClient, 4> clients;
-    std::array<loom_serve_http_connection_t*, 4> connections = {};
+    std::array<loom_serve_http_claim_t*, 4> connections = {};
     for (size_t i = 0; i < inputs.size(); ++i) {
       *clients[i].put() = Send("POST", "/v1/images/generations", inputs[i]);
       ASSERT_NO_FATAL_FAILURE(accept(clients[i].get(), &connections[i]));
@@ -554,7 +554,7 @@ class SourceImageServiceTest : public ::testing::TestWithParam<uint32_t> {
     // rejected before any source task; it cannot grow the pending snapshot.
     loom_serve::testing::HttpClient overflow(
         Send("POST", "/v1/images/generations", inputs[0]));
-    loom_serve_http_connection_t* overflow_connection = nullptr;
+    loom_serve_http_claim_t* overflow_connection = nullptr;
     ASSERT_NO_FATAL_FAILURE(accept(overflow.get(), &overflow_connection));
     EXPECT_EQ(Read(overflow.release()).find("HTTP/1.1 503"), 0u);
     std::unique_ptr<loom_runtime::testing::WorkerGate> preparation_gate;
@@ -573,8 +573,8 @@ class SourceImageServiceTest : public ::testing::TestWithParam<uint32_t> {
       iree_notification_await(
           notification,
           [](void* self) {
-            return loom_serve_http_connection_failed(
-                static_cast<loom_serve_http_connection_t*>(self));
+            return !loom_serve_http_claim_is_open(
+                static_cast<loom_serve_http_claim_t*>(self));
           },
           connections[0], iree_infinite_timeout());
       bool progress = false;
@@ -589,7 +589,7 @@ class SourceImageServiceTest : public ::testing::TestWithParam<uint32_t> {
       // dead delivery receipt retired while the preparation process is still
       // queued behind the worker gate.
       std::array<loom_serve::testing::HttpClient, 4> successors;
-      std::array<loom_serve_http_connection_t*, 4> successor_connections = {};
+      std::array<loom_serve_http_claim_t*, 4> successor_connections = {};
       for (size_t i = 0; i < successors.size(); ++i) {
         *successors[i].put() = Send("GET", "/healthz");
         const loom_serve_http_request_t* successor_request = nullptr;
@@ -598,7 +598,7 @@ class SourceImageServiceTest : public ::testing::TestWithParam<uint32_t> {
                                          &successor_request));
       }
       for (auto* successor : successor_connections) {
-        loom_serve_http_connection_abort(successor);
+        loom_serve_http_claim_abort(successor);
       }
       preparation_gate.reset();
     }
@@ -644,8 +644,8 @@ class SourceImageServiceTest : public ::testing::TestWithParam<uint32_t> {
       iree_notification_await(
           notification,
           [](void* self) {
-            return loom_serve_http_connection_failed(
-                static_cast<loom_serve_http_connection_t*>(self));
+            return !loom_serve_http_claim_is_open(
+                static_cast<loom_serve_http_claim_t*>(self));
           },
           connections[0], iree_infinite_timeout());
     }
@@ -1040,11 +1040,10 @@ TEST_P(SourceImageServiceTest, SelectionWaitsForWholeImageAndEncoderRelease) {
   const int client =
       Send("POST", "/v1/images/generations",
            R"({"model":"fixture-image","prompt":"aba","seed":1})");
-  loom_serve_http_connection_t* connection = nullptr;
+  loom_serve_http_claim_t* connection = nullptr;
   const loom_serve_http_request_t* request = nullptr;
   IREE_ASSERT_OK(http_.TakeRequest(client, &connection, &request));
-  IREE_ASSERT_OK(
-      interface.accept(interface.runtime.self, connection, request, 0));
+  IREE_ASSERT_OK(interface.http.accept(interface.http.self, connection, 0));
   ASSERT_NO_FATAL_FAILURE(AdvanceUntil(interface, [&] {
     return std::string(interface.snapshot(interface.runtime.self).phase) ==
            "generating";

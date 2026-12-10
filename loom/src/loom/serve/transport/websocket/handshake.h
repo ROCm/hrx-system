@@ -7,7 +7,7 @@
 #ifndef LOOM_SERVE_TRANSPORT_WEBSOCKET_HANDSHAKE_H_
 #define LOOM_SERVE_TRANSPORT_WEBSOCKET_HANDSHAKE_H_
 
-#include "loom/serve/transport/http/origin.h"
+#include "loom/serve/transport/http/server.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -27,9 +27,7 @@ typedef struct loom_serve_websocket_handshake_t {
 // No compression or extensions are negotiated. Failure leaves an empty value
 // and the HTTP owner available for a normal rejection.
 iree_status_t loom_serve_websocket_handshake_prepare(
-    const loom_serve_http_request_t* request,
-    loom_serve_http_origin_policy_t origin_policy,
-    iree_string_view_t subprotocol,
+    const loom_serve_http_claim_t* claim, iree_string_view_t subprotocol,
     loom_serve_websocket_handshake_t* out_handshake);
 
 #ifdef __cplusplus

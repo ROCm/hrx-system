@@ -103,12 +103,11 @@ class WebSocketConnectionTest : public ::testing::Test {
         "Sec-WebSocket-Version: 13\r\n"
         "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n";
     ASSERT_TRUE(Write(request_bytes + adjacent_frame));
-    const loom_serve_http_request_t* request = nullptr;
-    loom_serve_http_connection_t* connection = nullptr;
+    loom_serve_http_claim_t* connection = nullptr;
     auto* notification = loom_serve_http_server_notification(server_);
     while (!connection) {
       const auto token = iree_notification_prepare_wait(notification);
-      connection = loom_serve_http_server_take_request(server_, &request);
+      connection = loom_serve_http_server_take_request(server_);
       if (connection) {
         iree_notification_cancel_wait(notification);
       } else {
@@ -118,8 +117,7 @@ class WebSocketConnectionTest : public ::testing::Test {
     }
     loom_serve_websocket_handshake_t handshake;
     IREE_ASSERT_OK(loom_serve_websocket_handshake_prepare(
-        request, loom_serve_http_connection_origin_policy(connection),
-        iree_string_view_empty(), &handshake));
+        connection, iree_string_view_empty(), &handshake));
     if (half_close) {
       const auto token = iree_notification_prepare_wait(notification);
       ASSERT_EQ(shutdown(client_, SHUT_WR), 0);
@@ -171,6 +169,41 @@ class WebSocketConnectionTest : public ::testing::Test {
     return bytes;
   }
 
+  iree_status_t SendMessage(loom_serve_websocket_message_type_t type,
+                            iree_const_byte_span_t payload) {
+    loom_serve_transport_delivery_t delivery =
+        LOOM_SERVE_TRANSPORT_DELIVERY_CLOSED;
+    IREE_RETURN_IF_ERROR(
+        loom_serve_websocket_send(socket_, type, payload, &delivery));
+    return delivery == LOOM_SERVE_TRANSPORT_DELIVERY_ACCEPTED
+               ? iree_ok_status()
+               : iree_make_status(IREE_STATUS_UNAVAILABLE,
+                                  "WebSocket test frame was not accepted");
+  }
+
+  iree_status_t SendClose(uint16_t code, iree_string_view_t reason) {
+    loom_serve_transport_delivery_t delivery =
+        LOOM_SERVE_TRANSPORT_DELIVERY_CLOSED;
+    IREE_RETURN_IF_ERROR(
+        loom_serve_websocket_close(socket_, code, reason, &delivery));
+    return delivery == LOOM_SERVE_TRANSPORT_DELIVERY_ACCEPTED
+               ? iree_ok_status()
+               : iree_make_status(IREE_STATUS_UNAVAILABLE,
+                                  "WebSocket test close was not accepted");
+  }
+
+  iree_status_t ReplyClose(const loom_serve_websocket_message_t* message) {
+    loom_serve_transport_delivery_t delivery =
+        LOOM_SERVE_TRANSPORT_DELIVERY_CLOSED;
+    IREE_RETURN_IF_ERROR(
+        loom_serve_websocket_reply_close(socket_, message, &delivery));
+    return delivery == LOOM_SERVE_TRANSPORT_DELIVERY_ACCEPTED
+               ? iree_ok_status()
+               : iree_make_status(
+                     IREE_STATUS_UNAVAILABLE,
+                     "WebSocket test close reply was not accepted");
+  }
+
   Message AwaitMessage(loom_serve_websocket_message_type_t* type,
                        iree_const_byte_span_t* payload) {
     auto* notification = loom_serve_http_server_notification(server_);
@@ -212,9 +245,7 @@ class WebSocketConnectionTest : public ::testing::Test {
     auto* notification = loom_serve_http_server_notification(server_);
     while (iree_async_semaphore_query(capacity) == previous_capacity_value) {
       const auto token = iree_notification_prepare_wait(notification);
-      const loom_serve_http_request_t* request = nullptr;
-      EXPECT_EQ(loom_serve_http_server_take_request(server_, &request),
-                nullptr);
+      EXPECT_EQ(loom_serve_http_server_take_request(server_), nullptr);
       if (iree_async_semaphore_query(capacity) != previous_capacity_value) {
         iree_notification_cancel_wait(notification);
       } else {
@@ -255,9 +286,8 @@ TEST_F(WebSocketConnectionTest, FragmentsPermitPingAndSplitUtf8Characters) {
   ASSERT_TRUE(Write(ClientFrame(1, std::string("hello \xE2", 7), false) +
                     ClientFrame(9, "ping")));
   ExpectMessage(LOOM_SERVE_WEBSOCKET_PING, "ping");
-  IREE_ASSERT_OK(
-      loom_serve_websocket_send(socket_, LOOM_SERVE_WEBSOCKET_PONG,
-                                iree_make_const_byte_span("ping", 4)));
+  IREE_ASSERT_OK(SendMessage(LOOM_SERVE_WEBSOCKET_PONG,
+                             iree_make_const_byte_span("ping", 4)));
   EXPECT_EQ(ReadBytes(6), std::string("\x8A\x04ping", 6));
   ASSERT_TRUE(Write(ClientFrame(0, std::string("\x82\xAC", 2))));
   ExpectMessage(LOOM_SERVE_WEBSOCKET_TEXT, "hello €");
@@ -303,8 +333,7 @@ TEST_F(WebSocketConnectionTest,
   auto close_message = AwaitMessage(&type, &close_payload);
   ASSERT_NE(close_message, nullptr);
   ASSERT_EQ(type, LOOM_SERVE_WEBSOCKET_CLOSE);
-  IREE_ASSERT_OK(
-      loom_serve_websocket_reply_close(socket_, close_message.get()));
+  IREE_ASSERT_OK(ReplyClose(close_message.get()));
   close_message.reset();
   loom_serve_websocket_finish(socket_);
   socket_ = nullptr;
@@ -318,11 +347,10 @@ TEST_F(WebSocketConnectionTest,
        FinishDrainsCopiedFramesAfterCallerPayloadChanges) {
   Open();
   std::string payload(65536, 'z');
-  IREE_ASSERT_OK(loom_serve_websocket_send(
-      socket_, LOOM_SERVE_WEBSOCKET_BINARY,
-      iree_make_const_byte_span(payload.data(), payload.size())));
   IREE_ASSERT_OK(
-      loom_serve_websocket_close(socket_, 1000, iree_string_view_empty()));
+      SendMessage(LOOM_SERVE_WEBSOCKET_BINARY,
+                  iree_make_const_byte_span(payload.data(), payload.size())));
+  IREE_ASSERT_OK(SendClose(1000, iree_string_view_empty()));
   payload.assign(payload.size(), 'q');
   ASSERT_TRUE(Write(ClientFrame(8, std::string("\x03\xE8", 2))));
   loom_serve_websocket_message_type_t type;
@@ -353,9 +381,9 @@ TEST_F(WebSocketConnectionTest,
   for (const auto& [length, header] : cases) {
     SCOPED_TRACE(length);
     const std::string payload(length, 'a');
-    IREE_ASSERT_OK(loom_serve_websocket_send(
-        socket_, LOOM_SERVE_WEBSOCKET_BINARY,
-        iree_make_const_byte_span(payload.data(), payload.size())));
+    IREE_ASSERT_OK(
+        SendMessage(LOOM_SERVE_WEBSOCKET_BINARY,
+                    iree_make_const_byte_span(payload.data(), payload.size())));
     EXPECT_EQ(ReadBytes(header.size() + length), header + payload);
   }
 }
@@ -363,49 +391,56 @@ TEST_F(WebSocketConnectionTest,
 TEST_F(WebSocketConnectionTest,
        OutboundValidationAndCloseStateAreProtocolOwned) {
   Open();
+  loom_serve_transport_delivery_t delivery =
+      LOOM_SERVE_TRANSPORT_DELIVERY_CLOSED;
   EXPECT_TRUE(loom_serve_websocket_can_send(socket_, 125));
   IREE_EXPECT_STATUS_IS(
       IREE_STATUS_INVALID_ARGUMENT,
       loom_serve_websocket_send(socket_, LOOM_SERVE_WEBSOCKET_TEXT,
-                                iree_make_const_byte_span("\xC0\x80", 2)));
+                                iree_make_const_byte_span("\xC0\x80", 2),
+                                &delivery));
   const std::string oversized_control(126, 'x');
-  IREE_EXPECT_STATUS_IS(
-      IREE_STATUS_INVALID_ARGUMENT,
-      loom_serve_websocket_send(
-          socket_, LOOM_SERVE_WEBSOCKET_PING,
-          iree_make_const_byte_span(oversized_control.data(),
-                                    oversized_control.size())));
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                        loom_serve_websocket_send(
+                            socket_, LOOM_SERVE_WEBSOCKET_PING,
+                            iree_make_const_byte_span(oversized_control.data(),
+                                                      oversized_control.size()),
+                            &delivery));
   IREE_EXPECT_STATUS_IS(
       IREE_STATUS_INVALID_ARGUMENT,
       loom_serve_websocket_send(socket_, LOOM_SERVE_WEBSOCKET_CLOSE,
-                                iree_const_byte_span_empty()));
+                                iree_const_byte_span_empty(), &delivery));
   IREE_EXPECT_STATUS_IS(
       IREE_STATUS_INVALID_ARGUMENT,
       loom_serve_websocket_send(socket_, (loom_serve_websocket_message_type_t)7,
-                                iree_const_byte_span_empty()));
+                                iree_const_byte_span_empty(), &delivery));
   IREE_EXPECT_STATUS_IS(
       IREE_STATUS_INVALID_ARGUMENT,
-      loom_serve_websocket_close(socket_, 1005, iree_string_view_empty()));
+      loom_serve_websocket_close(socket_, 1005, iree_string_view_empty(),
+                                 &delivery));
   IREE_EXPECT_STATUS_IS(
       IREE_STATUS_INVALID_ARGUMENT,
-      loom_serve_websocket_close(socket_, 0, IREE_SV("reason")));
+      loom_serve_websocket_close(socket_, 0, IREE_SV("reason"), &delivery));
   IREE_EXPECT_STATUS_IS(
       IREE_STATUS_INVALID_ARGUMENT,
       loom_serve_websocket_close(
-          socket_, 1000, iree_make_string_view(oversized_control.data(), 124)));
-  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
-                        loom_serve_websocket_close(
-                            socket_, 1000, iree_make_string_view("\xFF", 1)));
+          socket_, 1000, iree_make_string_view(oversized_control.data(), 124),
+          &delivery));
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_INVALID_ARGUMENT,
+      loom_serve_websocket_close(socket_, 1000,
+                                 iree_make_string_view("\xFF", 1), &delivery));
 
-  IREE_ASSERT_OK(loom_serve_websocket_close(socket_, 3000, IREE_SV("bye")));
+  IREE_ASSERT_OK(SendClose(3000, IREE_SV("bye")));
   EXPECT_FALSE(loom_serve_websocket_can_send(socket_, 0));
   IREE_EXPECT_STATUS_IS(
       IREE_STATUS_FAILED_PRECONDITION,
-      loom_serve_websocket_close(socket_, 1000, iree_string_view_empty()));
+      loom_serve_websocket_close(socket_, 1000, iree_string_view_empty(),
+                                 &delivery));
   IREE_EXPECT_STATUS_IS(
       IREE_STATUS_FAILED_PRECONDITION,
       loom_serve_websocket_send(socket_, LOOM_SERVE_WEBSOCKET_BINARY,
-                                iree_const_byte_span_empty()));
+                                iree_const_byte_span_empty(), &delivery));
 
   ASSERT_TRUE(Write(ClientFrame(8, std::string("\x03\xE8", 2))));
   loom_serve_websocket_message_type_t type;
@@ -437,11 +472,13 @@ TEST_F(WebSocketConnectionTest,
   ASSERT_NE(message, nullptr);
   ASSERT_EQ(type, LOOM_SERVE_WEBSOCKET_CLOSE);
   EXPECT_TRUE(loom_serve_websocket_peer_closed(socket_));
+  loom_serve_transport_delivery_t delivery =
+      LOOM_SERVE_TRANSPORT_DELIVERY_CLOSED;
   IREE_EXPECT_STATUS_IS(
       IREE_STATUS_FAILED_PRECONDITION,
       loom_serve_websocket_send(socket_, LOOM_SERVE_WEBSOCKET_BINARY,
-                                iree_const_byte_span_empty()));
-  IREE_ASSERT_OK(loom_serve_websocket_reply_close(socket_, message.get()));
+                                iree_const_byte_span_empty(), &delivery));
+  IREE_ASSERT_OK(ReplyClose(message.get()));
   loom_serve_websocket_finish(socket_);
   socket_ = nullptr;
   EXPECT_EQ(ReadBytes(4), std::string("\x88\x02\x03\xE8", 4));

@@ -13,7 +13,6 @@
 #include "loom/runtime/telemetry/stream.h"
 #include "loom/runtime/wake.h"
 #include "loom/serve/service/reasoning.h"
-#include "loom/serve/transport/http/server.h"
 #include "loom/service/inspection.h"
 #include "loom/service/kind.h"
 #include "loom/service/reconfiguration.h"
@@ -40,6 +39,20 @@ typedef struct loom_serve_text_checkpoint_request_t
 typedef struct loom_serve_text_checkpoint_control_t
     loom_serve_text_checkpoint_control_t;
 typedef struct loom_serve_text_stream_t loom_serve_text_stream_t;
+typedef struct loom_serve_http_claim_t loom_serve_http_claim_t;
+
+// One service's optional HTTP projection. Context, endpoint, and admission are
+// paired explicitly; an adapter never borrows runtime.self by convention.
+typedef struct loom_serve_http_service_t {
+  // Adapter context borrowed through service retirement.
+  void* self;
+  // Primary inference endpoint with process lifetime, or NULL when absent.
+  const char* endpoint;
+  // Consumes the claim on success or failure. Public-input rejection replies
+  // normally; a returned failure is terminal for this service's admission.
+  iree_status_t (*accept)(void* self, loom_serve_http_claim_t* claim,
+                          loom_runtime_service_flags_t flags);
+} loom_serve_http_service_t;
 
 // One named service borrowing a model on serialized task-owner turns. Network
 // progress is independent; these callbacks never run concurrently. Names are
@@ -50,14 +63,8 @@ typedef struct loom_serve_service_t {
   iree_string_view_t name;
   // Common progress capability; all callbacks below share runtime.self.
   loom_runtime_service_t runtime;
-  // Optional HTTP inference; absent when endpoint is NULL. Takes the connection
-  // claim on both success and failure. Invalid requests produce an HTTP
-  // rejection and success; a terminal failure stops this service's admission
-  // and requires its owner to retire accepted borrowers. Request views remain
-  // valid until this service finishes or aborts.
-  iree_status_t (*accept)(void* self, loom_serve_http_connection_t* connection,
-                          const loom_serve_http_request_t* request,
-                          loom_runtime_service_flags_t flags);
+  // Optional HTTP inference adapter and its explicit ownership context.
+  loom_serve_http_service_t http;
   // Optional native speech admission on this same serialized owner. Success
   // with a stream moves the initialized request; NULL success is bounded
   // pressure. Both pressure and failure leave request untouched. The returned
@@ -96,10 +103,6 @@ typedef struct loom_serve_service_t {
   const iree_tokenizer_t* tokenizer;
   // Immutable deployment role, independent of model lifetime.
   loom_service_kind_t kind;
-  // Primary inference endpoint with process lifetime; excludes utilities and
-  // modality-specific control routes such as text checkpoints. NULL means
-  // native-only inference and requires an absent accept callback.
-  const char* endpoint;
   // Immutable client capabilities published with the prepared service. Views
   // remain valid through retirement; empty lists and zero limits mean unknown
   // or inapplicable, never unlimited. Limits describe one request, not a pool.

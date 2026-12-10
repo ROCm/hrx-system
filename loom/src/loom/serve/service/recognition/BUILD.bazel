@@ -48,6 +48,7 @@ loom_cc_library(
         ":document",
         ":service",
         ":transcription",
+        "//loom/src/loom/serve/http:json_error",
         "//loom/src/loom/serve/media:audio_source",
         "//loom/src/loom/serve/service:endpoint",
         "//loom/src/loom/serve/transport/http:multipart",

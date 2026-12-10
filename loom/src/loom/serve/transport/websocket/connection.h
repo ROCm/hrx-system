@@ -41,12 +41,12 @@ typedef struct loom_serve_websocket_message_t loom_serve_websocket_message_t;
 
 // Installs a bounded RFC 6455 receiver, replays bytes already received after
 // the request, and publishes the prepared 101 response in that order. Consumes
-// |connection| on every result. Success transfers sole application ownership
+// |claim| on every result. Success transfers sole application ownership
 // to *out_socket. A peer that terminates during acceptance returns OK with a
 // NULL socket; local setup or send failure returns a status with a NULL socket.
 // HTTP retains its private parser and receive scratch until carrier retirement.
 iree_status_t loom_serve_websocket_accept(
-    loom_serve_http_connection_t* connection,
+    loom_serve_http_claim_t* claim,
     const loom_serve_websocket_handshake_t* handshake,
     loom_serve_websocket_limits_t limits, iree_allocator_t host_allocator,
     loom_serve_websocket_t** out_socket);
@@ -86,19 +86,21 @@ void loom_serve_websocket_message_release(
 // the structured operations below so its single transition is enforced.
 iree_status_t loom_serve_websocket_send(
     loom_serve_websocket_t* socket, loom_serve_websocket_message_type_t type,
-    iree_const_byte_span_t payload);
+    iree_const_byte_span_t payload,
+    loom_serve_transport_delivery_t* out_delivery);
 
 // Sends the sole local close. Code zero emits an empty close and requires an
 // empty reason. Other codes and their UTF-8 reasons are validated by RFC 6455.
-iree_status_t loom_serve_websocket_close(loom_serve_websocket_t* socket,
-                                         uint16_t code,
-                                         iree_string_view_t reason);
+iree_status_t loom_serve_websocket_close(
+    loom_serve_websocket_t* socket, uint16_t code, iree_string_view_t reason,
+    loom_serve_transport_delivery_t* out_delivery);
 
 // Echoes one validated peer-close receipt from this socket and records the sole
 // local close. The receipt remains caller-owned and independently releasable.
 iree_status_t loom_serve_websocket_reply_close(
     loom_serve_websocket_t* socket,
-    const loom_serve_websocket_message_t* peer_close);
+    const loom_serve_websocket_message_t* peer_close,
+    loom_serve_transport_delivery_t* out_delivery);
 
 // Consumes the application socket owner. Finish drains accepted frames after
 // both peer and local close; abort cancels every non-orderly terminal path.

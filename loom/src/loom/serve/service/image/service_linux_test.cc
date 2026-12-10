@@ -148,9 +148,8 @@ struct ImageConsumerProbe {
     return static_cast<ImageConsumerProbe*>(self)->open;
   }
   static iree_status_t Encode(const loom_serve_image_request_t*,
-                              iree_const_byte_span_t,
-                              iree_host_size_t, uint64_t, iree_time_t,
-                              loom_service_image_work_t*,
+                              iree_const_byte_span_t, iree_host_size_t,
+                              uint64_t, iree_time_t, loom_service_image_work_t*,
                               iree_string_builder_t* output) {
     return iree_string_builder_append_cstring(output, "probe");
   }
@@ -768,11 +767,11 @@ class ImageNativeOwnershipTest : public SharedImageServiceFixture<1, 1> {
 TEST_F(ImageNativeOwnershipTest,
        NativeProjectionAndPressurePreserveCallerOwnership) {
   const auto native = loom_serve_image_service_interface(images_[0]);
-  EXPECT_EQ(native.accept, nullptr);
-  EXPECT_EQ(native.endpoint, nullptr);
+  EXPECT_EQ(native.http.accept, nullptr);
+  EXPECT_EQ(native.http.endpoint, nullptr);
   EXPECT_EQ(native.runtime.self, services_[0].runtime.self);
-  EXPECT_NE(services_[0].accept, nullptr);
-  EXPECT_NE(services_[0].endpoint, nullptr);
+  EXPECT_NE(services_[0].http.accept, nullptr);
+  EXPECT_NE(services_[0].http.endpoint, nullptr);
 
   std::array<loom_serve_image_request_t, 2> accepted_requests = {};
   std::array<ImageConsumerProbe, 2> accepted_probes;

@@ -11,6 +11,7 @@
 #include <stdlib.h>
 
 #include "iree/base/internal/unicode.h"
+#include "loom/serve/http/json_error.h"
 #include "loom/serve/service/endpoint.h"
 #include "loom/serve/transport/http/request.h"
 #include "loom/serve/transport/http/server.h"
@@ -318,52 +319,53 @@ static iree_status_t loom_serve_transcription_append_statistics(
 }
 
 static bool loom_serve_transcription_http_is_open(void* self) {
-  return !loom_serve_http_connection_failed(self);
+  return loom_serve_http_claim_is_open(self);
 }
 
 static void loom_serve_transcription_http_discard(void* self) {
-  loom_serve_http_connection_abort(self);
+  loom_serve_http_claim_abort(self);
 }
 
 static iree_status_t loom_serve_transcription_http_send(
-    loom_serve_http_connection_t* connection, iree_string_view_t response,
-    bool* out_delivered) {
-  *out_delivered = false;
-  if (loom_serve_http_connection_failed(connection) ||
-      !loom_serve_http_connection_can_send(connection)) {
-    loom_serve_http_connection_abort(connection);
-    return iree_ok_status();
-  }
-  iree_status_t status = loom_serve_http_connection_send(connection, response);
-  if (iree_status_is_ok(status)) {
-    loom_serve_http_connection_finish(connection);
-    *out_delivered = true;
-  } else {
-    loom_serve_http_connection_abort(connection);
-  }
-  return status;
+    loom_serve_http_claim_t* claim, loom_serve_http_status_t response_status,
+    iree_string_view_t content_type, iree_string_view_t request_metrics,
+    iree_string_view_t response, bool* out_delivered) {
+  const iree_string_pair_t metrics_field = {
+      .key = IREE_SV("Loom-Request-Metrics"),
+      .value = request_metrics,
+  };
+  const loom_serve_http_response_head_t head = {
+      .status = response_status,
+      .content_type = content_type,
+      .fields = request_metrics.size
+                    ? (iree_string_pair_list_t){1, &metrics_field}
+                    : (iree_string_pair_list_t){0},
+  };
+  const loom_serve_http_packet_t body =
+      loom_serve_http_packet_from_bytes(response);
+  return loom_serve_http_claim_reply(claim, &head, &body, out_delivered);
 }
 
-static const char* loom_serve_transcription_http_error_code(
+static loom_serve_http_status_t loom_serve_transcription_http_error_status(
     loom_service_telemetry_outcome_t outcome, const iree_status_t status) {
   if (outcome == LOOM_SERVICE_TELEMETRY_REJECTED) {
     if (iree_status_is_not_found(status)) {
-      return "404 Not Found";
+      return LOOM_SERVE_HTTP_STATUS_NOT_FOUND;
     }
     if (iree_status_is_failed_precondition(status)) {
-      return "415 Unsupported Media Type";
+      return LOOM_SERVE_HTTP_STATUS_UNSUPPORTED_MEDIA_TYPE;
     }
   }
   switch (iree_status_code(status)) {
     case IREE_STATUS_INVALID_ARGUMENT:
     case IREE_STATUS_OUT_OF_RANGE:
     case IREE_STATUS_UNIMPLEMENTED:
-      return "400 Bad Request";
+      return LOOM_SERVE_HTTP_STATUS_BAD_REQUEST;
     case IREE_STATUS_RESOURCE_EXHAUSTED:
     case IREE_STATUS_UNAVAILABLE:
-      return "503 Service Unavailable";
+      return LOOM_SERVE_HTTP_STATUS_SERVICE_UNAVAILABLE;
     default:
-      return "500 Internal Server Error";
+      return LOOM_SERVE_HTTP_STATUS_INTERNAL_SERVER_ERROR;
   }
 }
 
@@ -374,24 +376,26 @@ static iree_status_t loom_serve_transcription_http_end(
     const loom_serve_transcription_statistics_t* statistics,
     iree_time_t arrival_time, const iree_status_t status,
     loom_serve_transcription_response_format_t response_format,
-    loom_serve_transcription_consumer_scratch_t* scratch,
-    bool* out_delivered) {
-  loom_serve_http_connection_t* connection = self;
+    loom_serve_transcription_consumer_scratch_t* scratch, bool* out_delivered) {
+  loom_serve_http_claim_t* claim = self;
   *out_delivered = false;
   if (outcome == LOOM_SERVICE_TELEMETRY_CANCELLED ||
-      loom_serve_http_connection_failed(connection)) {
-    loom_serve_http_connection_abort(connection);
+      !loom_serve_http_claim_is_open(claim)) {
+    loom_serve_http_claim_abort(claim);
     return iree_ok_status();
   }
-  iree_string_builder_reset(&scratch->response);
+  loom_serve_http_status_t response_status = LOOM_SERVE_HTTP_STATUS_OK;
+  iree_string_view_t content_type = IREE_SV("application/json");
+  iree_string_view_t request_metrics = iree_string_view_empty();
+  iree_string_view_t response = iree_string_view_empty();
   if (iree_status_is_ok(status)) {
     IREE_ASSERT(stream_statistics);
     IREE_ASSERT(stream_statistics->has_recognition_complete);
     IREE_ASSERT(statistics);
-    const char* content_type =
+    content_type =
         response_format == LOOM_SERVE_TRANSCRIPTION_RESPONSE_FORMAT_TEXT
-            ? "text/plain; charset=utf-8"
-            : "application/json";
+            ? IREE_SV("text/plain; charset=utf-8")
+            : IREE_SV("application/json");
     iree_string_builder_reset(&scratch->body);
     const iree_time_t encode_start = iree_time_now();
     iree_status_t format_status = loom_serve_transcription_format(
@@ -409,67 +413,43 @@ static iree_status_t loom_serve_transcription_http_end(
         response_format == LOOM_SERVE_TRANSCRIPTION_RESPONSE_FORMAT_JSON) {
       --scratch->body.size;
       scratch->body.buffer[scratch->body.size] = 0;
-      format_status = iree_string_builder_append_cstring(
-          &scratch->body, ",\"timings\":");
+      format_status =
+          iree_string_builder_append_cstring(&scratch->body, ",\"timings\":");
       if (iree_status_is_ok(format_status)) {
         format_status = iree_string_builder_append_string(
             &scratch->body, iree_string_builder_view(&scratch->metadata));
       }
       if (iree_status_is_ok(format_status)) {
-        format_status =
-            iree_string_builder_append_cstring(&scratch->body, "}");
+        format_status = iree_string_builder_append_cstring(&scratch->body, "}");
       }
     }
-    if (iree_status_is_ok(format_status)) {
-      format_status = iree_string_builder_append_format(
-          &scratch->response,
-          "HTTP/1.1 200 OK\r\nContent-Type: %s\r\nLoom-Request-Metrics: ",
-          content_type);
-    }
-    if (iree_status_is_ok(format_status)) {
-      format_status = iree_string_builder_append_string(
-          &scratch->response, iree_string_builder_view(&scratch->metadata));
-    }
-    if (iree_status_is_ok(format_status)) {
-      format_status = iree_string_builder_append_cstring(
-          &scratch->response, "\r\nConnection: close\r\n\r\n");
-    }
-    if (iree_status_is_ok(format_status)) {
-      format_status = iree_string_builder_append_string(
-          &scratch->response, iree_string_builder_view(&scratch->body));
-    }
     if (!iree_status_is_ok(format_status)) {
-      loom_serve_http_connection_abort(connection);
+      loom_serve_http_claim_abort(claim);
       return format_status;
     }
+    request_metrics = iree_string_builder_view(&scratch->metadata);
+    response = iree_string_builder_view(&scratch->body);
   } else {
     iree_string_view_t message = iree_status_message(status);
     if (!message.size) {
       message = iree_make_cstring_view(
           iree_status_code_string(iree_status_code(status)));
     }
-    iree_status_t format_status = iree_string_builder_append_format(
-        &scratch->response,
-        "HTTP/1.1 %s\r\nContent-Type: application/json\r\nConnection: "
-        "close\r\n\r\n{\"error\":{\"type\":\"transcription_request_error\","
-        "\"message\":",
-        loom_serve_transcription_http_error_code(outcome, status));
-    if (iree_status_is_ok(format_status)) {
-      loom_output_stream_t output;
-      loom_output_stream_for_builder(&scratch->response, &output);
-      format_status = loom_json_write_escaped_string(&output, message);
-    }
-    if (iree_status_is_ok(format_status)) {
-      format_status =
-          iree_string_builder_append_cstring(&scratch->response, "}}");
-    }
+    response_status =
+        loom_serve_transcription_http_error_status(outcome, status);
+    iree_string_builder_reset(&scratch->response);
+    iree_status_t format_status = loom_serve_http_json_error_format(
+        IREE_SV("transcription_request_error"), iree_string_view_empty(),
+        message, &scratch->response);
     if (!iree_status_is_ok(format_status)) {
-      loom_serve_http_connection_abort(connection);
+      loom_serve_http_claim_abort(claim);
       return format_status;
     }
+    response = iree_string_builder_view(&scratch->response);
   }
-  return loom_serve_transcription_http_send(
-      connection, iree_string_builder_view(&scratch->response), out_delivered);
+  return loom_serve_transcription_http_send(claim, response_status,
+                                            content_type, request_metrics,
+                                            response, out_delivered);
 }
 
 static iree_status_t loom_serve_transcription_http_end_json(
@@ -478,12 +458,11 @@ static iree_status_t loom_serve_transcription_http_end_json(
     const loom_serve_recognition_stream_statistics_t* stream_statistics,
     const loom_serve_transcription_statistics_t* statistics,
     iree_time_t arrival_time, const iree_status_t status,
-    loom_serve_transcription_consumer_scratch_t* scratch,
-    bool* out_delivered) {
+    loom_serve_transcription_consumer_scratch_t* scratch, bool* out_delivered) {
   return loom_serve_transcription_http_end(
       self, document, outcome, stream_statistics, statistics, arrival_time,
-      status,
-      LOOM_SERVE_TRANSCRIPTION_RESPONSE_FORMAT_JSON, scratch, out_delivered);
+      status, LOOM_SERVE_TRANSCRIPTION_RESPONSE_FORMAT_JSON, scratch,
+      out_delivered);
 }
 
 static iree_status_t loom_serve_transcription_http_end_text(
@@ -492,17 +471,16 @@ static iree_status_t loom_serve_transcription_http_end_text(
     const loom_serve_recognition_stream_statistics_t* stream_statistics,
     const loom_serve_transcription_statistics_t* statistics,
     iree_time_t arrival_time, const iree_status_t status,
-    loom_serve_transcription_consumer_scratch_t* scratch,
-    bool* out_delivered) {
+    loom_serve_transcription_consumer_scratch_t* scratch, bool* out_delivered) {
   return loom_serve_transcription_http_end(
       self, document, outcome, stream_statistics, statistics, arrival_time,
-      status,
-      LOOM_SERVE_TRANSCRIPTION_RESPONSE_FORMAT_TEXT, scratch, out_delivered);
+      status, LOOM_SERVE_TRANSCRIPTION_RESPONSE_FORMAT_TEXT, scratch,
+      out_delivered);
 }
 
 static loom_serve_transcription_consumer_t
 loom_serve_transcription_http_consumer(
-    loom_serve_http_connection_t* connection,
+    loom_serve_http_claim_t* claim,
     loom_serve_transcription_response_format_t response_format) {
   static const loom_serve_transcription_consumer_vtable_t vtables[] = {
       [LOOM_SERVE_TRANSCRIPTION_RESPONSE_FORMAT_JSON] =
@@ -519,16 +497,16 @@ loom_serve_transcription_http_consumer(
           },
   };
   return (loom_serve_transcription_consumer_t){
-      .self = connection, .vtable = &vtables[response_format]};
+      .self = claim, .vtable = &vtables[response_format]};
 }
 
 static iree_status_t loom_serve_transcription_http_decline(
     loom_serve_recognition_service_t* service, iree_time_t arrival_time,
-    loom_serve_http_connection_t* connection, iree_status_code_t code,
+    loom_serve_http_claim_t* claim, iree_status_code_t code,
     const char* message) {
   loom_serve_transcription_consumer_t consumer =
       loom_serve_transcription_http_consumer(
-          connection, LOOM_SERVE_TRANSCRIPTION_RESPONSE_FORMAT_JSON);
+          claim, LOOM_SERVE_TRANSCRIPTION_RESPONSE_FORMAT_JSON);
   iree_status_t request_status = iree_make_status(code, "%s", message);
   loom_serve_recognition_service_decline_transcription(
       service, arrival_time, &consumer, request_status);
@@ -537,26 +515,27 @@ static iree_status_t loom_serve_transcription_http_decline(
 }
 
 static iree_status_t loom_serve_transcription_http_accept(
-    void* self, loom_serve_http_connection_t* connection,
-    const loom_serve_http_request_t* request,
+    void* self, loom_serve_http_claim_t* claim,
     loom_runtime_service_flags_t flags) {
   loom_serve_recognition_service_t* service = self;
+  const loom_serve_http_request_t* request =
+      loom_serve_http_claim_request(claim);
   const iree_time_t arrival_time = iree_time_now();
   if (flags & LOOM_RUNTIME_SERVICE_FLAG_STOPPING) {
-    return loom_serve_transcription_http_decline(
-        service, arrival_time, connection, IREE_STATUS_UNAVAILABLE,
-        "transcription is stopping");
+    return loom_serve_transcription_http_decline(service, arrival_time, claim,
+                                                 IREE_STATUS_UNAVAILABLE,
+                                                 "transcription is stopping");
   }
   if (!iree_string_view_equal(request->method, IREE_SV("POST")) ||
       !iree_string_view_equal(request->path,
                               IREE_SV("/v1/audio/transcriptions"))) {
     return loom_serve_transcription_http_decline(
-        service, arrival_time, connection, IREE_STATUS_NOT_FOUND,
+        service, arrival_time, claim, IREE_STATUS_NOT_FOUND,
         "unknown transcription endpoint");
   }
   if (!request->multipart) {
     return loom_serve_transcription_http_decline(
-        service, arrival_time, connection, IREE_STATUS_FAILED_PRECONDITION,
+        service, arrival_time, claim, IREE_STATUS_FAILED_PRECONDITION,
         "use multipart/form-data");
   }
   loom_serve_transcription_t transcription = {0};
@@ -568,7 +547,7 @@ static iree_status_t loom_serve_transcription_http_accept(
       loom_serve_http_multipart_parts(request->multipart), &options,
       &transcription, &response_format);
   loom_serve_transcription_consumer_t consumer =
-      loom_serve_transcription_http_consumer(connection, response_format);
+      loom_serve_transcription_http_consumer(claim, response_format);
   bool accepted = false;
   if (iree_status_is_ok(request_status)) {
     request_status = loom_serve_recognition_service_try_accept_transcription(
@@ -593,8 +572,11 @@ loom_serve_service_t loom_serve_recognition_http_interface(
   loom_serve_service_t interface =
       loom_serve_recognition_service_interface(service);
   if (interface.kind == LOOM_SERVICE_KIND_RECOGNITION) {
-    interface.accept = loom_serve_transcription_http_accept;
-    interface.endpoint = loom_serve_service_endpoint(interface.kind);
+    interface.http = (loom_serve_http_service_t){
+        .self = service,
+        .endpoint = loom_serve_service_endpoint(interface.kind),
+        .accept = loom_serve_transcription_http_accept,
+    };
   }
   return interface;
 }

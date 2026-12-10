@@ -14,6 +14,7 @@
 #include "iree/base/internal/json.h"
 #include "iree/base/internal/unicode.h"
 #include "loom/runtime/host/clock.h"
+#include "loom/serve/http/json_error.h"
 #include "loom/serve/service/endpoint.h"
 #include "loom/serve/service/image/consumer.h"
 #include "loom/serve/service/image/output.h"
@@ -21,8 +22,6 @@
 #include "loom/serve/transport/http/server.h"
 #include "loom/service/kind.h"
 #include "loom/service/telemetry/record.h"
-#include "loom/util/json.h"
-#include "loom/util/stream.h"
 
 #define IMAGE_STRING (1u << IREE_JSON_VALUE_TYPE_STRING)
 #define IMAGE_NUMBER (1u << IREE_JSON_VALUE_TYPE_NUMBER)
@@ -229,23 +228,6 @@ iree_status_t loom_serve_image_http_parse(
   return status;
 }
 
-static iree_status_t loom_serve_image_http_quote(iree_string_builder_t* output,
-                                                 iree_string_view_t value) {
-  loom_output_stream_t stream;
-  loom_output_stream_for_builder(output, &stream);
-  return loom_json_write_escaped_string(&stream, value);
-}
-
-static iree_status_t loom_serve_image_http_response_begin(
-    iree_string_builder_t* output, const char* status) {
-  iree_string_builder_reset(output);
-  return iree_string_builder_append_format(
-      output,
-      "HTTP/1.1 %s\r\nContent-Type: application/json\r\nConnection: "
-      "close\r\n\r\n",
-      status);
-}
-
 static double loom_serve_image_duration_ms(uint64_t duration_ns) {
   return (double)duration_ns / 1000000.0;
 }
@@ -255,7 +237,7 @@ static iree_status_t loom_serve_image_http_encode(
     iree_host_size_t batch_size, uint64_t submission_count,
     iree_time_t arrival_time, loom_service_image_work_t* work,
     iree_string_builder_t* output) {
-  IREE_RETURN_IF_ERROR(loom_serve_image_http_response_begin(output, "200 OK"));
+  iree_string_builder_reset(output);
   IREE_RETURN_IF_ERROR(iree_string_builder_append_format(
       output, "{\"created\":%" PRId64 ",\"data\":[{\"b64_json\":\"",
       loom_runtime_clock_now_unix_seconds()));
@@ -297,55 +279,48 @@ static iree_status_t loom_serve_image_http_encode(
 }
 
 static bool loom_serve_image_http_is_open(void* self) {
-  return !loom_serve_http_connection_failed(self);
+  return loom_serve_http_claim_is_open(self);
 }
 
 static void loom_serve_image_http_discard(void* self) {
-  loom_serve_http_connection_abort(self);
+  loom_serve_http_claim_abort(self);
 }
 
 static iree_status_t loom_serve_image_http_send(
-    loom_serve_http_connection_t* connection, iree_string_view_t response,
-    bool* out_delivered) {
-  *out_delivered = false;
-  if (loom_serve_http_connection_failed(connection) ||
-      !loom_serve_http_connection_can_send(connection)) {
-    loom_serve_http_connection_abort(connection);
-    return iree_ok_status();
-  }
-  iree_status_t status = loom_serve_http_connection_send(connection, response);
-  if (iree_status_is_ok(status)) {
-    loom_serve_http_connection_finish(connection);
-    *out_delivered = true;
-  } else {
-    loom_serve_http_connection_abort(connection);
-  }
-  return status;
+    loom_serve_http_claim_t* claim, loom_serve_http_status_t response_status,
+    iree_string_view_t response, bool* out_delivered) {
+  const loom_serve_http_response_head_t head = {
+      .status = response_status,
+      .content_type = IREE_SV("application/json"),
+  };
+  const loom_serve_http_packet_t body =
+      loom_serve_http_packet_from_bytes(response);
+  return loom_serve_http_claim_reply(claim, &head, &body, out_delivered);
 }
 
-static const char* loom_serve_image_http_error_code(
+static loom_serve_http_status_t loom_serve_image_http_error_status(
     loom_serve_image_result_t result, const iree_status_t status) {
   if (result == LOOM_SERVE_IMAGE_RESULT_REQUEST_REJECTED) {
     if (iree_status_is_not_found(status)) {
-      return "404 Not Found";
+      return LOOM_SERVE_HTTP_STATUS_NOT_FOUND;
     }
     if (iree_status_is_failed_precondition(status)) {
-      return "415 Unsupported Media Type";
+      return LOOM_SERVE_HTTP_STATUS_UNSUPPORTED_MEDIA_TYPE;
     }
     if (iree_status_is_resource_exhausted(status) ||
         iree_status_is_unavailable(status)) {
-      return "503 Service Unavailable";
+      return LOOM_SERVE_HTTP_STATUS_SERVICE_UNAVAILABLE;
     }
-    return "400 Bad Request";
+    return LOOM_SERVE_HTTP_STATUS_BAD_REQUEST;
   }
   if (result == LOOM_SERVE_IMAGE_RESULT_GENERATION_REJECTED) {
     return iree_status_is_resource_exhausted(status)
-               ? "503 Service Unavailable"
-               : "422 Unprocessable Entity";
+               ? LOOM_SERVE_HTTP_STATUS_SERVICE_UNAVAILABLE
+               : LOOM_SERVE_HTTP_STATUS_UNPROCESSABLE_ENTITY;
   }
   return iree_status_is_resource_exhausted(status)
-             ? "503 Service Unavailable"
-             : "500 Internal Server Error";
+             ? LOOM_SERVE_HTTP_STATUS_SERVICE_UNAVAILABLE
+             : LOOM_SERVE_HTTP_STATUS_INTERNAL_SERVER_ERROR;
 }
 
 static iree_status_t loom_serve_image_http_end(void* self,
@@ -353,52 +328,45 @@ static iree_status_t loom_serve_image_http_end(void* self,
                                                const iree_status_t status,
                                                iree_string_builder_t* output,
                                                bool* out_delivered) {
-  loom_serve_http_connection_t* connection = self;
+  loom_serve_http_claim_t* claim = self;
   *out_delivered = false;
   if (result == LOOM_SERVE_IMAGE_RESULT_CANCELLED ||
-      loom_serve_http_connection_failed(connection)) {
-    loom_serve_http_connection_abort(connection);
+      !loom_serve_http_claim_is_open(claim)) {
+    loom_serve_http_claim_abort(claim);
     return iree_ok_status();
   }
+  loom_serve_http_status_t response_status = LOOM_SERVE_HTTP_STATUS_OK;
   if (result != LOOM_SERVE_IMAGE_RESULT_COMPLETED) {
     iree_string_view_t message = iree_status_message(status);
     if (!message.size) {
       message = iree_make_cstring_view(
           iree_status_code_string(iree_status_code(status)));
     }
-    const char* type = result == LOOM_SERVE_IMAGE_RESULT_GENERATION_FAILED
-                           ? "loom_execution_error"
-                           : "image_request_error";
-    iree_status_t format_status = loom_serve_image_http_response_begin(
-        output, loom_serve_image_http_error_code(result, status));
-    if (iree_status_is_ok(format_status)) {
-      format_status = iree_string_builder_append_format(
-          output, "{\"error\":{\"type\":\"%s\",\"message\":", type);
-    }
-    if (iree_status_is_ok(format_status)) {
-      format_status = loom_serve_image_http_quote(output, message);
-    }
-    if (iree_status_is_ok(format_status)) {
-      format_status = iree_string_builder_append_cstring(output, "}}");
-    }
+    const iree_string_view_t type =
+        result == LOOM_SERVE_IMAGE_RESULT_GENERATION_FAILED
+            ? IREE_SV("loom_execution_error")
+            : IREE_SV("image_request_error");
+    response_status = loom_serve_image_http_error_status(result, status);
+    iree_status_t format_status = loom_serve_http_json_error_format(
+        type, iree_string_view_empty(), message, output);
     if (!iree_status_is_ok(format_status)) {
-      loom_serve_http_connection_abort(connection);
+      loom_serve_http_claim_abort(claim);
       return format_status;
     }
   }
   return loom_serve_image_http_send(
-      connection, iree_string_builder_view(output), out_delivered);
+      claim, response_status, iree_string_builder_view(output), out_delivered);
 }
 
 static loom_serve_image_consumer_t loom_serve_image_http_consumer(
-    loom_serve_http_connection_t* connection) {
+    loom_serve_http_claim_t* claim) {
   static const loom_serve_image_consumer_vtable_t vtable = {
       .is_open = loom_serve_image_http_is_open,
       .encode = loom_serve_image_http_encode,
       .end = loom_serve_image_http_end,
       .discard = loom_serve_image_http_discard,
   };
-  return (loom_serve_image_consumer_t){.self = connection, .vtable = &vtable};
+  return (loom_serve_image_consumer_t){.self = claim, .vtable = &vtable};
 }
 
 static iree_status_t loom_serve_image_http_decline(
@@ -414,13 +382,13 @@ static iree_status_t loom_serve_image_http_decline(
 }
 
 static iree_status_t loom_serve_image_http_accept(
-    void* self, loom_serve_http_connection_t* connection,
-    const loom_serve_http_request_t* request,
+    void* self, loom_serve_http_claim_t* claim,
     loom_runtime_service_flags_t flags) {
   loom_serve_image_service_t* service = self;
+  const loom_serve_http_request_t* request =
+      loom_serve_http_claim_request(claim);
   const iree_time_t arrival_time = iree_time_now();
-  loom_serve_image_consumer_t consumer =
-      loom_serve_image_http_consumer(connection);
+  loom_serve_image_consumer_t consumer = loom_serve_image_http_consumer(claim);
   if (flags & LOOM_RUNTIME_SERVICE_FLAG_STOPPING) {
     return loom_serve_image_http_decline(service, arrival_time, &consumer,
                                          IREE_STATUS_UNAVAILABLE,
@@ -433,13 +401,8 @@ static iree_status_t loom_serve_image_http_accept(
                                          IREE_STATUS_NOT_FOUND,
                                          "unknown image endpoint");
   }
-  iree_string_view_t content_type;
-  if (!loom_serve_http_request_lookup_header(request, IREE_SV("content-type"),
-                                             &content_type) ||
-      !(iree_string_view_equal_case(content_type,
-                                    IREE_SV("application/json")) ||
-        iree_string_view_equal_case(
-            content_type, IREE_SV("application/json; charset=utf-8")))) {
+  if (!iree_string_view_equal_case(loom_serve_http_request_media_type(request),
+                                   IREE_SV("application/json"))) {
     return loom_serve_image_http_decline(
         service, arrival_time, &consumer, IREE_STATUS_FAILED_PRECONDITION,
         "Content-Type must be application/json");
@@ -473,8 +436,11 @@ loom_serve_service_t loom_serve_image_http_interface(
     loom_serve_image_service_t* service) {
   loom_serve_service_t interface = loom_serve_image_service_interface(service);
   if (interface.kind == LOOM_SERVICE_KIND_IMAGE) {
-    interface.accept = loom_serve_image_http_accept;
-    interface.endpoint = loom_serve_service_endpoint(interface.kind);
+    interface.http = (loom_serve_http_service_t){
+        .self = service,
+        .endpoint = loom_serve_service_endpoint(interface.kind),
+        .accept = loom_serve_image_http_accept,
+    };
   }
   return interface;
 }

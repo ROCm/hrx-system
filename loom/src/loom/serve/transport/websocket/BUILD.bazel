@@ -27,6 +27,7 @@ loom_cc_library(
     deps = [
         "//loom/src/loom/serve/transport/http:origin",
         "//loom/src/loom/serve/transport/http:request",
+        "//loom/src/loom/serve/transport/http:server",
         "//runtime/src/iree/base",
         "//runtime/src/iree/base/internal:base64",
     ],
@@ -63,8 +64,10 @@ loom_cc_test(
     srcs = ["handshake_test.cc"],
     deps = [
         ":handshake",
-        "//loom/src/loom/serve/transport/http:request",
+        "//loom/src/loom/serve/transport/http:server",
+        "//runtime/src/iree/async/util:proactor_pool",
         "//runtime/src/iree/base",
+        "//runtime/src/iree/net/carrier/loopback",
         "//runtime/src/iree/testing:gtest",
         "//runtime/src/iree/testing:gtest_main",
     ],
@@ -77,11 +80,28 @@ loom_cc_library(
     deps = [
         ":handshake",
         "//loom/src/loom/serve/transport/http:server",
+        "//loom/src/loom/serve/transport/http:upgrade",
         "//runtime/src/iree/base",
         "//runtime/src/iree/base:core_headers",
         "//runtime/src/iree/base/internal:unicode",
         "//runtime/src/iree/base/threading",
         "//runtime/src/iree/net:carrier",
+    ],
+)
+
+loom_cc_test(
+    name = "connection_tcp_test",
+    srcs = ["connection_tcp_test.cc"],
+    deps = [
+        ":connection",
+        ":handshake",
+        "//loom/src/loom/serve/testing:tcp_client",
+        "//loom/src/loom/serve/transport/http:listener",
+        "//loom/src/loom/serve/transport/http:server",
+        "//runtime/src/iree/async/util:proactor_pool",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/testing:gtest",
+        "//runtime/src/iree/testing:gtest_main",
     ],
 )
 

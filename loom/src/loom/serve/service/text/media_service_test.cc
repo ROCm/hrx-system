@@ -114,7 +114,7 @@ class MediaServiceTest : public SourceTextServiceTest {
   void SendTogether(const std::vector<std::string>& bodies,
                     std::vector<int>* out_clients) {
     out_clients->assign(bodies.size(), -1);
-    std::vector<loom_serve_http_connection_t*> connections(bodies.size());
+    std::vector<loom_serve_http_claim_t*> connections(bodies.size());
     std::vector<const loom_serve_http_request_t*> requests(bodies.size());
     for (size_t i = 0; i < bodies.size(); ++i) {
       (*out_clients)[i] = Send(bodies[i]);
@@ -124,8 +124,8 @@ class MediaServiceTest : public SourceTextServiceTest {
     }
     OwnerTurn::Run(loom_runtime_host_executor(host_), [&] {
       for (size_t i = 0; i < bodies.size(); ++i) {
-        IREE_ASSERT_OK(interface_.accept(interface_.runtime.self,
-                                         connections[i], requests[i], 0));
+        IREE_ASSERT_OK(
+            interface_.http.accept(interface_.http.self, connections[i], 0));
       }
     });
   }
@@ -221,7 +221,7 @@ TEST_F(CachedMediaServiceTest,
         "X-Loom-Session: peer" + std::to_string(i) + "\r\n";
     const int client =
         Send(Request(Message("user", prompt), 2), header.c_str());
-    loom_serve_http_connection_t* connection = nullptr;
+    loom_serve_http_claim_t* connection = nullptr;
     ASSERT_NO_FATAL_FAILURE(Accept(client, interface_, &connection));
     ASSERT_NO_FATAL_FAILURE(AdvanceUntil(interface_, [&] { return Idle(); }));
     const auto output = Content(Read(client));
@@ -238,7 +238,7 @@ TEST_F(CachedMediaServiceTest,
                                     "low", "b"),
                    4),
            "X-Loom-Session: peer0\r\n");
-  loom_serve_http_connection_t* connection = nullptr;
+  loom_serve_http_claim_t* connection = nullptr;
   ASSERT_NO_FATAL_FAILURE(Accept(continued, interface_, &connection));
   ASSERT_NO_FATAL_FAILURE(AtImagePhase("image_prepare", [&] {
     // The outgoing row uses the exchange slot while the incoming cached
@@ -367,7 +367,7 @@ TEST_F(FailedMediaServiceTest, ComponentFailureRejectsImagesButPreservesText) {
   // The component retains its failed attempt, but ordinary text admission and
   // output remain available after the image requests relinquish their claims.
   const int followup = Send(Request(Message("user", "xbab"), 4));
-  loom_serve_http_connection_t* connection = nullptr;
+  loom_serve_http_claim_t* connection = nullptr;
   ASSERT_NO_FATAL_FAILURE(Accept(followup, interface_, &connection));
   ASSERT_NO_FATAL_FAILURE(AdvanceUntil(interface_, [&] { return Idle(); }));
   EXPECT_EQ(Content(Read(followup)), Oracle::Complete("xbab", 4));
@@ -382,7 +382,7 @@ TEST_F(SplitMediaServiceTest, OneRequestKeepsFeaturesAcrossBoundedCohorts) {
   const std::string third =
       ImageMessage("b", "image/x-portable-arbitrarymap", kPam, "low", "x");
   const int client = Send(Request(first + "," + second + "," + third, 4));
-  loom_serve_http_connection_t* connection = nullptr;
+  loom_serve_http_claim_t* connection = nullptr;
   ASSERT_NO_FATAL_FAILURE(Accept(client, interface_, &connection));
   ASSERT_NO_FATAL_FAILURE(AdvanceUntil(interface_, [&] { return Idle(); }));
   if (!loom_serve_media_image_codec(LOOM_SERVE_MEDIA_IMAGE_FORMAT_PAM)) {
@@ -502,7 +502,7 @@ TEST_F(MediaServiceTest, CancelledMiddlePeerPreservesPreparedCohortOrdinals) {
               4),
   };
   std::array<int, 3> clients = {};
-  std::array<loom_serve_http_connection_t*, 3> connections = {};
+  std::array<loom_serve_http_claim_t*, 3> connections = {};
   std::array<const loom_serve_http_request_t*, 3> requests = {};
   // Claim each peer before sending the next: transport arrival order is not
   // client identity. All three claims still enter one owner turn below.
@@ -514,8 +514,8 @@ TEST_F(MediaServiceTest, CancelledMiddlePeerPreservesPreparedCohortOrdinals) {
   }
   OwnerTurn::Run(loom_runtime_host_executor(host_), [&] {
     for (size_t i = 0; i < clients.size(); ++i) {
-      IREE_ASSERT_OK(interface_.accept(interface_.runtime.self, connections[i],
-                                       requests[i], 0));
+      IREE_ASSERT_OK(
+          interface_.http.accept(interface_.http.self, connections[i], 0));
     }
   });
   ASSERT_NO_FATAL_FAILURE(AtImagePhase("image_batch", [] {}));
@@ -526,8 +526,8 @@ TEST_F(MediaServiceTest, CancelledMiddlePeerPreservesPreparedCohortOrdinals) {
   iree_notification_await(
       loom_serve_http_server_notification(server_),
       [](void* data) {
-        return loom_serve_http_connection_failed(
-            static_cast<loom_serve_http_connection_t*>(data));
+        return !loom_serve_http_claim_is_open(
+            static_cast<loom_serve_http_claim_t*>(data));
       },
       connections[1], iree_infinite_timeout());
   ASSERT_NO_FATAL_FAILURE(AdvanceUntil(interface_, [&] { return Idle(); }));
@@ -560,7 +560,7 @@ TEST_F(MediaServiceTest, CrossRequestImagesConditionTextAndRetainedFollowup) {
       Request(Message("user", "abxa"), 4),
   };
   std::array<int, 3> clients = {};
-  std::array<loom_serve_http_connection_t*, 3> connections = {};
+  std::array<loom_serve_http_claim_t*, 3> connections = {};
   std::array<const loom_serve_http_request_t*, 3> requests = {};
   for (size_t i = 0; i < clients.size(); ++i) {
     clients[i] = Send(bodies[i], !i ? "X-Loom-Session: images\r\n" : "");
@@ -572,8 +572,8 @@ TEST_F(MediaServiceTest, CrossRequestImagesConditionTextAndRetainedFollowup) {
   // worker cannot run the first queued CPU preparation until this returns.
   OwnerTurn::Run(loom_runtime_host_executor(host_), [&] {
     for (size_t i = 0; i < clients.size(); ++i) {
-      IREE_ASSERT_OK(interface_.accept(interface_.runtime.self, connections[i],
-                                       requests[i], 0));
+      IREE_ASSERT_OK(
+          interface_.http.accept(interface_.http.self, connections[i], 0));
     }
   });
   ASSERT_NO_FATAL_FAILURE(AdvanceUntil(interface_, [&] { return Idle(); }));
@@ -605,7 +605,7 @@ TEST_F(MediaServiceTest, CrossRequestImagesConditionTextAndRetainedFollowup) {
                        Message("user", "x"),
                    4),
            "X-Loom-Session: images\r\n");
-  loom_serve_http_connection_t* connection = nullptr;
+  loom_serve_http_claim_t* connection = nullptr;
   ASSERT_NO_FATAL_FAILURE(Accept(followup, interface_, &connection));
   ASSERT_NO_FATAL_FAILURE(AdvanceUntil(interface_, [&] { return Idle(); }));
   first_oracle.Consume("#x");

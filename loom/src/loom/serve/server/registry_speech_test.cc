@@ -248,11 +248,11 @@ class RegistrySpeechTest : public ::testing::Test {
                    "Content-Type: application/json\r\nContent-Length: " +
                        std::to_string(body.size()) + "\r\n\r\n" + body,
                    client.put()));
-    loom_serve_http_connection_t* connection = nullptr;
+    loom_serve_http_claim_t* connection = nullptr;
     const loom_serve_http_request_t* request = nullptr;
     IREE_ASSERT_OK(http_.TakeRequest(client.get(), &connection, &request));
-    IREE_ASSERT_OK(Model()->service.accept(Model()->service.runtime.self,
-                                           connection, request, 0));
+    IREE_ASSERT_OK(Model()->service.http.accept(Model()->service.http.self,
+                                                connection, 0));
     reader_ = std::thread([this, descriptor = client.release()] {
       read_status_ = http_.Read(descriptor, false, &response_);
     });

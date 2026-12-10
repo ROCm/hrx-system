@@ -350,6 +350,7 @@ TEST_P(HttpRouterTest, MetricsCopyHeldAndQueuedOwnershipWithEscapedLabels) {
       metrics,
       "HTTP/1.1 200 OK\r\n"
       "Content-Type: text/plain; version=0.0.4; charset=utf-8\r\n"
+      "Content-Length: 6590\r\n"
       "Connection: close\r\n\r\n"
       R"(# HELP loom_serve_model_queued_requests Requests outside the active invocation or cohort.
 # TYPE loom_serve_model_queued_requests gauge
@@ -944,6 +945,7 @@ TEST_P(HttpRouterTokenizationOwnershipTest,
   gate_.Release();
   EXPECT_EQ(Read(reader),
             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+            "Content-Length: 14\r\n"
             "Connection: close\r\n\r\n{\"tokens\":[0]}");
 
   for (;;) {

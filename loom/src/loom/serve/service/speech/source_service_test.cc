@@ -236,11 +236,11 @@ class SourceSpeechServiceTest : public ::testing::TestWithParam<bool> {
     }
   }
 
-  void Accept(int client, loom_serve_http_connection_t** connection) {
+  void Accept(int client, loom_serve_http_claim_t** connection) {
     const loom_serve_http_request_t* request = nullptr;
     IREE_ASSERT_OK(http_.TakeRequest(client, connection, &request));
     IREE_ASSERT_OK(
-        interface_.accept(interface_.runtime.self, *connection, request, 0));
+        interface_.http.accept(interface_.http.self, *connection, 0));
   }
 
   int Send(const std::string& method, const std::string& target,
@@ -880,7 +880,7 @@ TEST_P(SourceSpeechServiceTest,
   const auto& interface = interface_;
   auto* notification = loom_serve_http_server_notification(server_);
   int client = Send("POST", "/v1/audio/speech", Request());
-  loom_serve_http_connection_t* connection = nullptr;
+  loom_serve_http_claim_t* connection = nullptr;
   ASSERT_NO_FATAL_FAILURE(Accept(client, &connection));
   ASSERT_NE(interface.telemetry.latency, nullptr);
   ASSERT_NO_FATAL_FAILURE(AdvanceUntil([&] {
@@ -925,8 +925,8 @@ TEST_P(SourceSpeechServiceTest,
   iree_notification_await(
       notification,
       [](void* self) {
-        return loom_serve_http_connection_failed(
-            static_cast<loom_serve_http_connection_t*>(self));
+        return !loom_serve_http_claim_is_open(
+            static_cast<loom_serve_http_claim_t*>(self));
       },
       connection, iree_infinite_timeout());
   ASSERT_NO_FATAL_FAILURE(AdvanceUntil(
@@ -954,7 +954,7 @@ TEST_P(SourceSpeechServiceTest,
   const std::array<size_t, 5> lengths = {6, 12, 16, 20, 3};
   const std::array<uint64_t, 5> seeds = {1, 2, 5, 6, UINT64_MAX};
   std::array<loom_serve::testing::HttpClient, 5> clients;
-  std::array<loom_serve_http_connection_t*, 5> connections = {};
+  std::array<loom_serve_http_claim_t*, 5> connections = {};
   auto send = [&](size_t i) {
     *clients[i].put() = Send("POST", "/v1/audio/speech",
                              Request(i % 2 ? "negative" : "positive",
@@ -995,8 +995,8 @@ TEST_P(SourceSpeechServiceTest,
   iree_notification_await(
       loom_serve_http_server_notification(server_),
       [](void* self) {
-        return loom_serve_http_connection_failed(
-            static_cast<loom_serve_http_connection_t*>(self));
+        return !loom_serve_http_claim_is_open(
+            static_cast<loom_serve_http_claim_t*>(self));
       },
       connections[1], iree_infinite_timeout());
   ASSERT_NO_FATAL_FAILURE(AdvanceUntil(
@@ -1017,7 +1017,7 @@ TEST_P(SourceSpeechServiceTest,
        CancellationDuringPackingDiscardsUnsubmittedCohort) {
   ASSERT_NO_FATAL_FAILURE(StartManual());
   std::array<loom_serve::testing::HttpClient, 2> clients;
-  std::array<loom_serve_http_connection_t*, 2> connections = {};
+  std::array<loom_serve_http_claim_t*, 2> connections = {};
   for (size_t i = 0; i < clients.size(); ++i) {
     *clients[i].put() = Send("POST", "/v1/audio/speech",
                              Request(i ? "negative" : "positive", "abcdefgh"));
@@ -1043,8 +1043,8 @@ TEST_P(SourceSpeechServiceTest,
   iree_notification_await(
       loom_serve_http_server_notification(server_),
       [](void* self) {
-        return loom_serve_http_connection_failed(
-            static_cast<loom_serve_http_connection_t*>(self));
+        return !loom_serve_http_claim_is_open(
+            static_cast<loom_serve_http_claim_t*>(self));
       },
       connections[0], iree_infinite_timeout());
   ASSERT_NO_FATAL_FAILURE(AdvanceUntil(
@@ -1072,7 +1072,7 @@ TEST_P(SourceSpeechServiceTest,
     *clients[i].put() = Send(
         "POST", "/v1/audio/speech",
         Request(i ? "negative" : "positive", std::string(i + 1, 'a'), 11 + i));
-    loom_serve_http_connection_t* connection = nullptr;
+    loom_serve_http_claim_t* connection = nullptr;
     ASSERT_NO_FATAL_FAILURE(Accept(clients[i].get(), &connection));
   }
   ASSERT_NO_FATAL_FAILURE(AdvanceUntil(
@@ -1177,7 +1177,7 @@ TEST_P(SourceSpeechServiceTest, NativeSourceRejectionPreservesService) {
   EXPECT_EQ(loom_serve_speech_stream_statistics(stream.get()), nullptr);
   EXPECT_EQ(interface_.telemetry.counters->rejected, 1u);
   const int client = Send("POST", "/v1/audio/speech", Request());
-  loom_serve_http_connection_t* connection = nullptr;
+  loom_serve_http_claim_t* connection = nullptr;
   ASSERT_NO_FATAL_FAILURE(Accept(client, &connection));
   ASSERT_NO_FATAL_FAILURE(AdvanceUntil(
       [&] { return interface_.telemetry.counters->completed == 1; }));
@@ -1389,7 +1389,7 @@ TEST_P(SourceVoiceServiceTest, HttpUploadProducesReusableNativeAndHttpVoice) {
         "voice",
         encoded ? "audio/wav" : "audio/pcm;format=f32le;rate=44100;channels=2",
         recording);
-    loom_serve_http_connection_t* connection = nullptr;
+    loom_serve_http_claim_t* connection = nullptr;
     const auto before = interface_.telemetry.counters->completed;
     const auto rejected_before = interface_.telemetry.counters->rejected;
     ASSERT_NO_FATAL_FAILURE(Accept(client, &connection));

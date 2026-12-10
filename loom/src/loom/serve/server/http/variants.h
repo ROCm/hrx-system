@@ -8,6 +8,7 @@
 #define LOOM_SERVE_SERVER_HTTP_VARIANTS_H_
 
 #include "loom/serve/server/registry.h"
+#include "loom/serve/transport/http/server.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -40,10 +41,8 @@ bool loom_serve_http_variants_handles(const loom_serve_http_request_t* request);
 // Staging accepts JSON locators or a multipart source package (see package.h).
 // An accepted service retains its input independently of the transport claim.
 iree_status_t loom_serve_http_variants_accept(
-    loom_serve_http_variants_t* variants,
-    loom_serve_http_connection_t* connection,
-    const loom_serve_http_request_t* request, bool allow_wait,
-    iree_string_builder_t* scratch);
+    loom_serve_http_variants_t* variants, loom_serve_http_claim_t* claim,
+    bool allow_wait, iree_string_builder_t* scratch);
 
 // Runs after this slot's service advance and before registry retirement.
 // Copies terminal observations to transport without extending model lifetime.

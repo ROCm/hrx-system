@@ -70,7 +70,7 @@ class AdmissionServiceTest : public SourceTextServiceTest {
              !interface.runtime.vtable->is_active(interface.runtime.self) &&
              !interface.snapshot(interface.runtime.self).queued_requests;
     };
-    loom_serve_http_connection_t* connection = nullptr;
+    loom_serve_http_claim_t* connection = nullptr;
     std::string head_prompt(32, 'a');
     std::string head_messages = Message("user", head_prompt);
     std::string head_headers;
@@ -108,17 +108,17 @@ class AdmissionServiceTest : public SourceTextServiceTest {
     StalledClient stalled;
     ASSERT_NO_FATAL_FAILURE(
         stalled.Send(server_, Request(Message("user", "abxa"), 25)));
-    loom_serve_http_connection_t* active = nullptr;
+    loom_serve_http_claim_t* active = nullptr;
     ASSERT_NO_FATAL_FAILURE(AcceptLoopback(interface, &active));
     ASSERT_NO_FATAL_FAILURE(AdvanceToQuiescence(interface));
     ASSERT_EQ(interface.telemetry.counters->output_tokens,
               initial.output_tokens + 1);
-    ASSERT_FALSE(loom_serve_http_connection_can_send(active));
+    stalled.WaitUntilSendCreditExhausted();
     ASSERT_EQ(loom_serve_text_model_pool_usage(model_).available,
               history == History::kFresh ? 36u : 32u);
 
     const int head = Send(Request(head_messages, head_limit), head_headers);
-    loom_serve_http_connection_t* head_connection = nullptr;
+    loom_serve_http_claim_t* head_connection = nullptr;
     ASSERT_NO_FATAL_FAILURE(Accept(head, interface, &head_connection));
     ASSERT_NO_FATAL_FAILURE(AdvanceToQuiescence(interface));
     ASSERT_EQ(interface.snapshot(interface.runtime.self).queued_requests, 1u);
@@ -133,7 +133,7 @@ class AdmissionServiceTest : public SourceTextServiceTest {
       EXPECT_EQ(Content(Read(tail)), Oracle::Complete("a", 4));
       EXPECT_EQ(interface.snapshot(interface.runtime.self).queued_requests, 1u);
       EXPECT_EQ(interface.snapshot(interface.runtime.self).active_requests, 1u);
-      EXPECT_FALSE(loom_serve_http_connection_can_send(active));
+      EXPECT_FALSE(stalled.HasSendCredit());
     }
 
     // A new arrival cannot replenish the oldest request's overtake budget.
@@ -193,8 +193,8 @@ class AdmissionServiceTest : public SourceTextServiceTest {
         iree_notification_await(
             loom_serve_http_server_notification(server_),
             [](void* self) {
-              return loom_serve_http_connection_failed(
-                  static_cast<loom_serve_http_connection_t*>(self));
+              return !loom_serve_http_claim_is_open(
+                  static_cast<loom_serve_http_claim_t*>(self));
             },
             head_connection, iree_infinite_timeout());
         ASSERT_NO_FATAL_FAILURE(AdvanceUntil(interface, [&] {
@@ -202,13 +202,14 @@ class AdmissionServiceTest : public SourceTextServiceTest {
                      initial.completed + budget + 1 &&
                  quiescent();
         }));
-        EXPECT_FALSE(loom_serve_http_connection_can_send(active));
+        EXPECT_FALSE(stalled.HasSendCredit());
       }
       std::string response;
       std::thread reader([&] {
         response = stalled.Read();
         stalled.Close();
       });
+      stalled.WaitUntilSendCreditAvailable();
       EXPECT_NO_FATAL_FAILURE(AdvanceUntil(interface, idle));
       reader.join();
       EXPECT_EQ(Content(response), Oracle::Complete("abxa", 25));
@@ -256,22 +257,22 @@ class AdmissionServiceTest : public SourceTextServiceTest {
     StalledClient stalled;
     ASSERT_NO_FATAL_FAILURE(
         stalled.Send(server_, Request(Message("user", "abxa"), 25)));
-    loom_serve_http_connection_t* connection = nullptr;
+    loom_serve_http_claim_t* connection = nullptr;
     ASSERT_NO_FATAL_FAILURE(AcceptLoopback(interface, &connection));
     ASSERT_NO_FATAL_FAILURE(AdvanceToQuiescence(interface));
     const int head = Send(Request(Message("user", std::string(32, 'a')), 33),
                           "X-Loom-Session: recycled\r\n");
-    loom_serve_http_connection_t* head_connection = nullptr;
+    loom_serve_http_claim_t* head_connection = nullptr;
     ASSERT_NO_FATAL_FAILURE(Accept(head, interface, &head_connection));
     ASSERT_NO_FATAL_FAILURE(AdvanceToQuiescence(interface));
     const int tail = Send(Request(Message("user", "a"), 4));
     if (action == OverlapAction::kDisconnect) {
-      loom_serve_http_connection_t* tail_connection = nullptr;
+      loom_serve_http_claim_t* tail_connection = nullptr;
       const loom_serve_http_request_t* tail_request = nullptr;
       IREE_ASSERT_OK(http_.TakeRequest(tail, &tail_connection, &tail_request));
       const int replacement = Send(Request(Message("user", "bx"), 4),
                                    "X-Loom-Session: recycled\r\n");
-      loom_serve_http_connection_t* replacement_connection = nullptr;
+      loom_serve_http_claim_t* replacement_connection = nullptr;
       const loom_serve_http_request_t* replacement_request = nullptr;
       IREE_ASSERT_OK(http_.TakeRequest(replacement, &replacement_connection,
                                        &replacement_request));
@@ -281,8 +282,8 @@ class AdmissionServiceTest : public SourceTextServiceTest {
         // while the selected tail still owns an outstanding CPU borrow.
         loom_runtime::testing::WorkerGate gate(
             loom_runtime_host_executor(host_));
-        IREE_ASSERT_OK(interface.accept(interface.runtime.self, tail_connection,
-                                        tail_request, 0));
+        IREE_ASSERT_OK(
+            interface.http.accept(interface.http.self, tail_connection, 0));
         bool progress = false;
         IREE_ASSERT_OK(interface.runtime.vtable->advance(interface.runtime.self,
                                                          0, &progress));
@@ -298,8 +299,8 @@ class AdmissionServiceTest : public SourceTextServiceTest {
         iree_notification_await(
             loom_serve_http_server_notification(server_),
             [](void* self) {
-              return loom_serve_http_connection_failed(
-                  static_cast<loom_serve_http_connection_t*>(self));
+              return !loom_serve_http_claim_is_open(
+                  static_cast<loom_serve_http_claim_t*>(self));
             },
             head_connection, iree_infinite_timeout());
         IREE_ASSERT_OK(interface.runtime.vtable->advance(interface.runtime.self,
@@ -310,9 +311,8 @@ class AdmissionServiceTest : public SourceTextServiceTest {
                   1u);
         EXPECT_TRUE(
             interface.runtime.vtable->is_pending(interface.runtime.self));
-        IREE_ASSERT_OK(interface.accept(interface.runtime.self,
-                                        replacement_connection,
-                                        replacement_request, 0));
+        IREE_ASSERT_OK(interface.http.accept(interface.http.self,
+                                             replacement_connection, 0));
         EXPECT_EQ(interface.snapshot(interface.runtime.self).queued_requests,
                   2u);
         EXPECT_EQ(interface.telemetry.counters->rejected, 0u);

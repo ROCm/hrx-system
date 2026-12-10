@@ -149,17 +149,37 @@ static bool loom_serve_http_is_token_character(uint8_t value) {
   }
 }
 
-static iree_status_t loom_serve_http_validate_token(iree_string_view_t value,
-                                                    const char* field_name) {
-  if (iree_string_view_is_empty(value)) {
-    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT, "HTTP %s is empty",
-                            field_name);
+bool loom_serve_http_token_valid(iree_string_view_t value) {
+  if (!value.size || !value.data) {
+    return false;
   }
   for (iree_host_size_t i = 0; i < value.size; ++i) {
     if (!loom_serve_http_is_token_character((uint8_t)value.data[i])) {
-      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                              "HTTP %s contains an invalid byte", field_name);
+      return false;
     }
+  }
+  return true;
+}
+
+bool loom_serve_http_field_value_valid(iree_string_view_t value) {
+  if (value.size && !value.data) {
+    return false;
+  }
+  for (iree_host_size_t i = 0; i < value.size; ++i) {
+    const uint8_t byte = (uint8_t)value.data[i];
+    if (byte != '\t' && (byte < 0x20 || byte > 0x7E)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+static iree_status_t loom_serve_http_validate_token(iree_string_view_t value,
+                                                    const char* field_name) {
+  if (!loom_serve_http_token_valid(value)) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "HTTP %s is empty or contains an invalid byte",
+                            field_name);
   }
   return iree_ok_status();
 }
@@ -182,12 +202,9 @@ static iree_status_t loom_serve_http_validate_target(
 
 static iree_status_t loom_serve_http_validate_header_value(
     iree_string_view_t value) {
-  for (iree_host_size_t i = 0; i < value.size; ++i) {
-    const uint8_t byte = (uint8_t)value.data[i];
-    if (byte != '\t' && (byte < 0x20 || byte > 0x7E)) {
-      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                              "HTTP header value contains an invalid byte");
-    }
+  if (!loom_serve_http_field_value_valid(value)) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "HTTP header value contains an invalid byte");
   }
   return iree_ok_status();
 }
@@ -452,6 +469,10 @@ static iree_status_t loom_serve_http_complete_request(
   iree_string_view_t content_type;
   if (loom_serve_http_request_lookup_header(
           &parser->request, IREE_SV("Content-Type"), &content_type)) {
+    iree_string_view_split(content_type, ';', &parser->request.media_type,
+                           NULL);
+    parser->request.media_type =
+        iree_string_view_trim(parser->request.media_type);
     status = loom_serve_http_multipart_parse(
         content_type, parser->request.body,
         parser->limits.multipart_header_byte_capacity,
@@ -1205,6 +1226,11 @@ bool loom_serve_http_request_lookup_header(
     }
   }
   return false;
+}
+
+iree_string_view_t loom_serve_http_request_media_type(
+    const loom_serve_http_request_t* request) {
+  return request ? request->media_type : iree_string_view_empty();
 }
 
 uint64_t loom_serve_http_request_body_length(

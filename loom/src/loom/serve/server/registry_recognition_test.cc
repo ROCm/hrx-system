@@ -310,11 +310,11 @@ class RegistryRecognitionTest : public ::testing::Test {
                    "boundary=voice\r\nContent-Length: " +
                        std::to_string(body.size()) + "\r\n\r\n" + body,
                    client.put()));
-    loom_serve_http_connection_t* connection = nullptr;
+    loom_serve_http_claim_t* connection = nullptr;
     const loom_serve_http_request_t* request = nullptr;
     IREE_ASSERT_OK(http_.TakeRequest(client.get(), &connection, &request));
-    IREE_ASSERT_OK(Model()->service.accept(Model()->service.runtime.self,
-                                           connection, request, 0));
+    IREE_ASSERT_OK(Model()->service.http.accept(Model()->service.http.self,
+                                                connection, 0));
     reader_ = std::thread([this, descriptor = client.release()] {
       read_status_ = http_.Read(descriptor, false, &response_);
     });
@@ -499,16 +499,16 @@ class RegistryActivityTest : public RegistryRecognitionTest {
 
 TEST_F(RegistryActivityTest, CompoundOutputSurvivesDrainAndReplacement) {
   EXPECT_EQ(Model()->service.kind, LOOM_SERVICE_KIND_ACTIVITY);
-  EXPECT_EQ(Model()->service.endpoint, nullptr);
-  EXPECT_EQ(Model()->service.accept, nullptr);
+  EXPECT_EQ(Model()->service.http.endpoint, nullptr);
+  EXPECT_EQ(Model()->service.http.accept, nullptr);
   EXPECT_EQ(Model()->service.capabilities.output_modalities.count, 0u);
   loom_serve_recognition_test_input_t input;
   IREE_ASSERT_OK(Open(&input, LOOM_SERVE_RECOGNITION_OUTPUT_ALL));
   EXPECT_EQ(input.stream, nullptr);
   ASSERT_NO_FATAL_FAILURE(Prepare());
   EXPECT_EQ(Model()->service.kind, LOOM_SERVICE_KIND_ACTIVITY);
-  EXPECT_EQ(Model()->service.endpoint, nullptr);
-  EXPECT_EQ(Model()->service.accept, nullptr);
+  EXPECT_EQ(Model()->service.http.endpoint, nullptr);
+  EXPECT_EQ(Model()->service.http.accept, nullptr);
   const auto outputs = Model()->service.capabilities.output_modalities;
   ASSERT_EQ(outputs.count, 2u);
   EXPECT_EQ(std::string(outputs.values[0].data, outputs.values[0].size),

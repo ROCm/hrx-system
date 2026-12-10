@@ -276,11 +276,10 @@ class SourceRecognitionHttpTest : public ::testing::Test {
       IREE_ASSERT_OK(status);
     }
   }
-  void Accept(int client, loom_serve_http_connection_t** connection,
+  void Accept(int client, loom_serve_http_claim_t** claim,
               const loom_serve_http_request_t** request) {
-    IREE_ASSERT_OK(http_.TakeRequest(client, connection, request));
-    IREE_ASSERT_OK(
-        interface_.accept(interface_.runtime.self, *connection, *request, 0));
+    IREE_ASSERT_OK(http_.TakeRequest(client, claim, request));
+    IREE_ASSERT_OK(interface_.http.accept(interface_.http.self, *claim, 0));
   }
 
   // Shared application host; worker gates establish the pre-execution cut.
@@ -356,14 +355,14 @@ TEST_F(SourceRecognitionHttpTest, DeploymentRoleRequiresItsDeclaredOutput) {
       EXPECT_EQ(native.kind, row.kind);
       EXPECT_EQ(native.capabilities.output_modalities.count,
                 row.modality_count);
-      EXPECT_EQ(native.accept, nullptr);
-      EXPECT_EQ(native.endpoint, nullptr);
+      EXPECT_EQ(native.http.accept, nullptr);
+      EXPECT_EQ(native.http.endpoint, nullptr);
       EXPECT_NE(native.try_open_recognition, nullptr);
       const auto http = loom_serve_recognition_http_interface(service_);
       EXPECT_EQ(http.runtime.self, native.runtime.self);
-      EXPECT_EQ(http.accept != nullptr,
+      EXPECT_EQ(http.http.accept != nullptr,
                 row.kind == LOOM_SERVICE_KIND_RECOGNITION);
-      EXPECT_EQ(http.endpoint != nullptr,
+      EXPECT_EQ(http.http.endpoint != nullptr,
                 row.kind == LOOM_SERVICE_KIND_RECOGNITION);
       loom_serve_recognition_service_free(service_);
       service_ = nullptr;
@@ -384,8 +383,7 @@ TEST_F(SourceRecognitionHttpTest, PressureRejectsWithoutTakingOwnedInput) {
              loom_service_telemetry_outcome_t,
              const loom_serve_recognition_stream_statistics_t*,
              const loom_serve_transcription_statistics_t*, iree_time_t,
-             const iree_status_t,
-             loom_serve_transcription_consumer_scratch_t*,
+             const iree_status_t, loom_serve_transcription_consumer_scratch_t*,
              bool* out_delivered) {
             *out_delivered = false;
             ADD_FAILURE()
@@ -441,16 +439,17 @@ TEST_F(SourceRecognitionHttpTest, PressureRejectsWithoutTakingOwnedInput) {
 
   loom_serve::testing::HttpClient rejected;
   IREE_ASSERT_OK(http_.Send(Request(16000), rejected.put()));
-  loom_serve_http_connection_t* connection = nullptr;
+  loom_serve_http_claim_t* claim = nullptr;
   const loom_serve_http_request_t* request = nullptr;
-  ASSERT_NO_FATAL_FAILURE(Accept(rejected.get(), &connection, &request));
+  ASSERT_NO_FATAL_FAILURE(Accept(rejected.get(), &claim, &request));
   std::string response;
   IREE_ASSERT_OK(http_.Read(rejected.release(), false, &response));
   EXPECT_EQ(response,
             "HTTP/1.1 503 Service Unavailable\r\n"
-            "Content-Type: application/json\r\nConnection: close\r\n\r\n"
-            "{\"error\":{\"type\":\"transcription_request_error\","
-            "\"message\":\"transcription admission queue is full\"}}");
+            "Content-Type: application/json\r\nContent-Length: 98\r\n"
+            "Connection: close\r\n\r\n"
+            "{\"error\":{\"message\":\"transcription admission queue is "
+            "full\",\"type\":\"transcription_request_error\"}}");
   EXPECT_EQ(interface_.telemetry.counters->rejected, 1u);
 
   ASSERT_NO_FATAL_FAILURE(Advance(true));
@@ -471,9 +470,9 @@ TEST_P(SourceRecognitionHttpRetirementTest,
   loom_serve::testing::HttpClient client;
   IREE_ASSERT_OK(
       http_.Send(Request(sample_rate, 0, 8192, floating), client.put()));
-  loom_serve_http_connection_t* connection = nullptr;
+  loom_serve_http_claim_t* claim = nullptr;
   const loom_serve_http_request_t* request = nullptr;
-  ASSERT_NO_FATAL_FAILURE(Accept(client.get(), &connection, &request));
+  ASSERT_NO_FATAL_FAILURE(Accept(client.get(), &claim, &request));
   // A queued upload retains its claim but cannot release device capacity.
   EXPECT_FALSE(interface_.runtime.vtable->is_active(interface_.runtime.self));
   EXPECT_TRUE(interface_.runtime.vtable->is_pending(interface_.runtime.self));
@@ -495,10 +494,10 @@ TEST_P(SourceRecognitionHttpRetirementTest,
     iree_notification_await(
         loom_serve_http_server_notification(server_),
         [](void* self) {
-          return loom_serve_http_connection_failed(
-              static_cast<loom_serve_http_connection_t*>(self));
+          return !loom_serve_http_claim_is_open(
+              static_cast<loom_serve_http_claim_t*>(self));
         },
-        connection, iree_infinite_timeout());
+        claim, iree_infinite_timeout());
   }
   ASSERT_NO_FATAL_FAILURE(Advance(stopping));
   EXPECT_EQ(interface_.telemetry.counters->cancelled, 0u);
@@ -508,30 +507,30 @@ TEST_P(SourceRecognitionHttpRetirementTest,
   loom_serve::testing::HttpClient second_successor;
   IREE_ASSERT_OK(http_.Send(Request(sample_rate, 0, 8192, floating),
                             first_successor.put()));
-  loom_serve_http_connection_t* first_successor_connection = nullptr;
+  loom_serve_http_claim_t* first_successor_claim = nullptr;
   const loom_serve_http_request_t* first_successor_request = nullptr;
   if (stopping) {
     IREE_ASSERT_OK(http_.TakeRequest(first_successor.get(),
-                                     &first_successor_connection,
+                                     &first_successor_claim,
                                      &first_successor_request));
   } else {
     ASSERT_NO_FATAL_FAILURE(Accept(first_successor.get(),
-                                   &first_successor_connection,
+                                   &first_successor_claim,
                                    &first_successor_request));
   }
   IREE_ASSERT_OK(http_.Send(Request(sample_rate, 0, 8192, floating),
                             second_successor.put()));
-  loom_serve_http_connection_t* second_successor_connection = nullptr;
+  loom_serve_http_claim_t* second_successor_claim = nullptr;
   const loom_serve_http_request_t* second_successor_request = nullptr;
   if (stopping) {
     IREE_ASSERT_OK(http_.TakeRequest(second_successor.get(),
-                                     &second_successor_connection,
+                                     &second_successor_claim,
                                      &second_successor_request));
-    loom_serve_http_connection_abort(first_successor_connection);
-    loom_serve_http_connection_abort(second_successor_connection);
+    loom_serve_http_claim_abort(first_successor_claim);
+    loom_serve_http_claim_abort(second_successor_claim);
   } else {
     ASSERT_NO_FATAL_FAILURE(Accept(second_successor.get(),
-                                   &second_successor_connection,
+                                   &second_successor_claim,
                                    &second_successor_request));
     EXPECT_EQ(interface_.snapshot(interface_.runtime.self).queued_requests, 2u);
   }
@@ -575,9 +574,9 @@ TEST_F(SourceRecognitionHttpTest,
     loom_serve::testing::HttpClient client;
     IREE_ASSERT_OK(http_.Send(
         Request(16000, 0, 8192, false, false, text_response), client.put()));
-    loom_serve_http_connection_t* connection = nullptr;
+    loom_serve_http_claim_t* claim = nullptr;
     const loom_serve_http_request_t* request = nullptr;
-    ASSERT_NO_FATAL_FAILURE(Accept(client.get(), &connection, &request));
+    ASSERT_NO_FATAL_FAILURE(Accept(client.get(), &claim, &request));
     ASSERT_NO_FATAL_FAILURE(AdvanceUntil([&] {
       return !interface_.runtime.vtable->is_pending(interface_.runtime.self);
     }));
@@ -640,9 +639,9 @@ TEST_F(SourceRecognitionHttpTest,
 TEST_F(SourceRecognitionHttpTest, DecodeFailureSurvivesRetiredDelivery) {
   loom_serve::testing::HttpClient failed;
   IREE_ASSERT_OK(http_.Send(Request(16000, 0, 8192, true, true), failed.put()));
-  loom_serve_http_connection_t* connection = nullptr;
+  loom_serve_http_claim_t* claim = nullptr;
   const loom_serve_http_request_t* request = nullptr;
-  ASSERT_NO_FATAL_FAILURE(Accept(failed.get(), &connection, &request));
+  ASSERT_NO_FATAL_FAILURE(Accept(failed.get(), &claim, &request));
   std::vector<std::unique_ptr<loom_runtime::testing::WorkerGate>> gates;
   for (int32_t i = 0; i < FLAG_test_workers; ++i) {
     gates.push_back(std::make_unique<loom_runtime::testing::WorkerGate>(
@@ -659,10 +658,10 @@ TEST_F(SourceRecognitionHttpTest, DecodeFailureSurvivesRetiredDelivery) {
   iree_notification_await(
       loom_serve_http_server_notification(server_),
       [](void* self) {
-        return loom_serve_http_connection_failed(
-            static_cast<loom_serve_http_connection_t*>(self));
+        return !loom_serve_http_claim_is_open(
+            static_cast<loom_serve_http_claim_t*>(self));
       },
-      connection, iree_infinite_timeout());
+      claim, iree_infinite_timeout());
   ASSERT_NO_FATAL_FAILURE(Advance(false));
   EXPECT_EQ(interface_.telemetry.counters->failed, 0u);
   EXPECT_EQ(interface_.telemetry.counters->cancelled, 0u);
@@ -677,7 +676,7 @@ TEST_F(SourceRecognitionHttpTest, DecodeFailureSurvivesRetiredDelivery) {
 
   loom_serve::testing::HttpClient successor;
   IREE_ASSERT_OK(http_.Send(Request(16000), successor.put()));
-  ASSERT_NO_FATAL_FAILURE(Accept(successor.get(), &connection, &request));
+  ASSERT_NO_FATAL_FAILURE(Accept(successor.get(), &claim, &request));
   ASSERT_NO_FATAL_FAILURE(AdvanceUntil(
       [&] { return interface_.telemetry.counters->completed == 1; }));
   std::string response;
@@ -692,9 +691,9 @@ TEST_F(SourceRecognitionHttpTest, FloatingPcmUsesTheSameStreamingConversion) {
       loom_serve::testing::HttpClient client;
       IREE_ASSERT_OK(
           http_.Send(Request(rate, 0, 8192, true, invalid), client.put()));
-      loom_serve_http_connection_t* connection = nullptr;
+      loom_serve_http_claim_t* claim = nullptr;
       const loom_serve_http_request_t* request = nullptr;
-      ASSERT_NO_FATAL_FAILURE(Accept(client.get(), &connection, &request));
+      ASSERT_NO_FATAL_FAILURE(Accept(client.get(), &claim, &request));
       ASSERT_NO_FATAL_FAILURE(AdvanceUntil([&] {
         return !interface_.runtime.vtable->is_pending(interface_.runtime.self);
       }));
@@ -719,9 +718,9 @@ TEST_F(SourceRecognitionHttpTest, RawPcmLimitsRejectOnlyTheAffectedRequest) {
   for (uint32_t rate : {1u, UINT32_MAX}) {
     loom_serve::testing::HttpClient client;
     IREE_ASSERT_OK(http_.Send(Request(rate, 1), client.put()));
-    loom_serve_http_connection_t* connection = nullptr;
+    loom_serve_http_claim_t* claim = nullptr;
     const loom_serve_http_request_t* request = nullptr;
-    ASSERT_NO_FATAL_FAILURE(Accept(client.get(), &connection, &request));
+    ASSERT_NO_FATAL_FAILURE(Accept(client.get(), &claim, &request));
     ASSERT_NO_FATAL_FAILURE(AdvanceUntil([&] {
       return !interface_.runtime.vtable->is_pending(interface_.runtime.self);
     }));
@@ -731,9 +730,9 @@ TEST_F(SourceRecognitionHttpTest, RawPcmLimitsRejectOnlyTheAffectedRequest) {
   }
   loom_serve::testing::HttpClient client;
   IREE_ASSERT_OK(http_.Send(Request(24000), client.put()));
-  loom_serve_http_connection_t* connection = nullptr;
+  loom_serve_http_claim_t* claim = nullptr;
   const loom_serve_http_request_t* request = nullptr;
-  ASSERT_NO_FATAL_FAILURE(Accept(client.get(), &connection, &request));
+  ASSERT_NO_FATAL_FAILURE(Accept(client.get(), &claim, &request));
   ASSERT_NO_FATAL_FAILURE(AdvanceUntil(
       [&] { return interface_.telemetry.counters->completed == 1; }));
   std::string response;
@@ -752,12 +751,12 @@ TEST_P(SourceRecognitionHttpFailureTest, SourceCompletionPreservesServing) {
   const auto [frame_count, concurrent_peer] = GetParam();
   IREE_ASSERT_OK(
       http_.Send(Request(16000, frame_count, -8192), rejected.put()));
-  loom_serve_http_connection_t* connection = nullptr;
+  loom_serve_http_claim_t* claim = nullptr;
   const loom_serve_http_request_t* request = nullptr;
-  ASSERT_NO_FATAL_FAILURE(Accept(rejected.get(), &connection, &request));
+  ASSERT_NO_FATAL_FAILURE(Accept(rejected.get(), &claim, &request));
   if (concurrent_peer) {
     IREE_ASSERT_OK(http_.Send(Request(16000), peer.put()));
-    ASSERT_NO_FATAL_FAILURE(Accept(peer.get(), &connection, &request));
+    ASSERT_NO_FATAL_FAILURE(Accept(peer.get(), &claim, &request));
   }
   ASSERT_NO_FATAL_FAILURE(AdvanceUntil([&] {
     return !interface_.runtime.vtable->is_pending(interface_.runtime.self);
@@ -775,7 +774,7 @@ TEST_P(SourceRecognitionHttpFailureTest, SourceCompletionPreservesServing) {
   }
   loom_serve::testing::HttpClient replacement;
   IREE_ASSERT_OK(http_.Send(Request(16000), replacement.put()));
-  ASSERT_NO_FATAL_FAILURE(Accept(replacement.get(), &connection, &request));
+  ASSERT_NO_FATAL_FAILURE(Accept(replacement.get(), &claim, &request));
   ASSERT_NO_FATAL_FAILURE(AdvanceUntil([&] {
     return !interface_.runtime.vtable->is_pending(interface_.runtime.self);
   }));
