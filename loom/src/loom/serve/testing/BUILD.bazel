@@ -73,6 +73,19 @@ loom_cc_library(
 )
 
 loom_cc_library(
+    name = "tcp_client",
+    testonly = True,
+    srcs = ["tcp_client.cc"],
+    hdrs = ["tcp_client.h"],
+    visibility = ["//loom/src/loom/serve:implementation"],
+    deps = [
+        "//runtime/src/iree/async",
+        "//runtime/src/iree/async:platform",
+        "//runtime/src/iree/base",
+    ],
+)
+
+loom_cc_library(
     name = "speech_response",
     testonly = True,
     srcs = ["speech_response.cc"],

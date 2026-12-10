@@ -853,13 +853,14 @@ TEST_F(FactTableTest, UniformElementPreservesFloatPredicateFacts) {
   loom_value_fact_table_t table = {0};
   IREE_ASSERT_OK(loom_value_fact_table_initialize(&table, &arena_, 0));
 
-  loom_value_facts_t element = loom_value_facts_unknown();
-  element.flags |= LOOM_VALUE_FACT_FLOAT_PREDICATE_MASK;
+  const loom_value_facts_t element =
+      loom_value_facts_exact_float(LOOM_SCALAR_TYPE_F32, +0.0);
 
   loom_value_facts_t facts = loom_value_facts_unknown();
   IREE_ASSERT_OK(
       loom_value_facts_make_uniform_element(&table.context, element, &facts));
 
+  EXPECT_TRUE(loom_value_facts_float_sign_clear(facts));
   EXPECT_TRUE(loom_value_facts_is_float(facts));
   EXPECT_TRUE(loom_value_facts_is_not_nan(facts));
   EXPECT_TRUE(loom_value_facts_is_not_inf(facts));
@@ -1064,20 +1065,25 @@ TEST_F(FactTableTest, SmallStaticLanesPreserveCommonFloatPredicates) {
       loom_value_facts_exact_float(LOOM_SCALAR_TYPE_F32, 1.0),
       loom_value_facts_exact_float(LOOM_SCALAR_TYPE_F32, INFINITY),
   };
+  const loom_value_fact_small_static_lanes_t lane_slice = {
+      .lanes = lanes,
+      .count = IREE_ARRAYSIZE(lanes),
+  };
   loom_value_facts_t facts = loom_value_facts_unknown();
-  IREE_ASSERT_OK(loom_value_facts_make_small_static_lanes(
-      &table.context,
-      loom_value_fact_small_static_lanes_t{
-          .lanes = lanes,
-          .count = IREE_ARRAYSIZE(lanes),
-      },
-      &facts));
+  IREE_ASSERT_OK(loom_value_facts_make_small_static_lanes(&table.context,
+                                                          lane_slice, &facts));
 
+  EXPECT_TRUE(loom_value_facts_float_sign_clear(facts));
   EXPECT_TRUE(loom_value_facts_is_float(facts));
   EXPECT_TRUE(loom_value_facts_is_not_nan(facts));
   EXPECT_TRUE(loom_value_facts_is_not_subnormal(facts));
   EXPECT_FALSE(loom_value_facts_is_not_inf(facts));
   EXPECT_FALSE(loom_value_facts_is_finite(facts));
+
+  lanes[0] = loom_value_facts_exact_float(LOOM_SCALAR_TYPE_F32, -0.0);
+  IREE_ASSERT_OK(loom_value_facts_make_small_static_lanes(&table.context,
+                                                          lane_slice, &facts));
+  EXPECT_FALSE(loom_value_facts_float_sign_clear(facts));
 }
 
 TEST_F(FactTableTest, OversizedSmallStaticLanesDegradesToUnknown) {

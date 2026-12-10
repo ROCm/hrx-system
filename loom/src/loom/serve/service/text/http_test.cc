@@ -6,9 +6,13 @@
 
 #include "loom/serve/service/text/http.h"
 
+#include <sys/socket.h>
+#include <unistd.h>
+
 #include <string>
 
 #include "iree/async/util/proactor_pool.h"
+#include "iree/base/threading/notification.h"
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
 #include "loom/serve/service/text/checkpoint_http.h"
@@ -58,7 +62,7 @@ class TextHttpFixture : public ::testing::Test {
       consumer_.vtable->end(consumer_.self, false, IREE_STATUS_CANCELLED);
     }
     if (connection_) {
-      loom_serve_http_connection_abort(connection_);
+      loom_serve_http_claim_abort(connection_);
     }
     IREE_EXPECT_OK(loom_serve_http_listener_free(listener_));
     loom_serve_http_server_free(server_);
@@ -122,7 +126,7 @@ class TextHttpFixture : public ::testing::Test {
   // Owner accounting borrowed by the production adapter.
   loom_serve_text_telemetry_t telemetry_ = {};
   // Undelivered claim, transferred to the selected consumer on allocation.
-  loom_serve_http_connection_t* connection_ = nullptr;
+  loom_serve_http_claim_t* connection_ = nullptr;
   // Admission identity shared by the transport and telemetry.
   loom_serve_text_receipt_t receipt_ = {};
   // Owned production receipt; teardown cancels an unfinished transaction.
@@ -155,6 +159,35 @@ class TextHttpTest : public TextHttpFixture,
     ASSERT_NO_FATAL_FAILURE(Publish());
   }
 };
+
+TEST_F(TextHttpFixture, ClosedPublicationDoesNotAuthorizeAnotherEpoch) {
+  ASSERT_NO_FATAL_FAILURE(AllocateConsumer());
+  response_.flags = LOOM_SERVE_TEXT_CHAT_FLAG_STREAM;
+  IREE_ASSERT_OK(consumer_.vtable->begin(consumer_.self, &response_));
+  ASSERT_NO_FATAL_FAILURE(Publish());
+  ASSERT_NO_FATAL_FAILURE(
+      Append(LOOM_SERVE_TEXT_CHAT_OUTPUT_CONTENT, IREE_SV("late")));
+
+  const linger reset = {1, 0};
+  ASSERT_EQ(
+      setsockopt(client_.get(), SOL_SOCKET, SO_LINGER, &reset, sizeof(reset)),
+      0);
+  ASSERT_EQ(close(client_.release()), 0);
+  ASSERT_TRUE(iree_notification_await(
+      loom_serve_http_server_notification(server_),
+      [](void* self) {
+        const auto* consumer =
+            static_cast<const loom_serve_text_consumer_t*>(self);
+        return !consumer->vtable->is_open(consumer->self);
+      },
+      &consumer_, iree_infinite_timeout()));
+
+  bool ready = true;
+  bool progress = false;
+  IREE_ASSERT_OK(consumer_.vtable->publish(consumer_.self, &ready, &progress));
+  EXPECT_FALSE(ready);
+  EXPECT_TRUE(progress);
+}
 
 TEST_P(TextHttpTest, SemanticChannelsAndCallsReachTheSameClaim) {
   IREE_ASSERT_OK(iree_string_builder_append_cstring(&content_, "yes"));
@@ -209,7 +242,7 @@ TEST_P(TextHttpTest, TranslationFailureDiscardsUnpublishedOutput) {
   ASSERT_NO_FATAL_FAILURE(Publish());
   const auto response = Finish(IREE_STATUS_INVALID_ARGUMENT);
   const std::string error =
-      R"({"error":{"message":"invalid \"tool\"","type":"loom_output_error","code":"INVALID_ARGUMENT"}})";
+      R"({"error":{"message":"invalid \"tool\"","code":"INVALID_ARGUMENT","type":"loom_output_error"}})";
   const auto headers_end = response.find("\r\n\r\n");
   ASSERT_NE(headers_end, std::string::npos) << response;
   if (GetParam()) {

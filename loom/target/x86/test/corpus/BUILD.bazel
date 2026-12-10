@@ -107,6 +107,7 @@ loom_corpus_test(
             "numeric/float/activations.loom:@activation_portable_values": "LOWERING/036",
             "numeric/float/activations.loom:@activation_values": "LOWERING/036",
             "numeric/float/activations.loom:@ordinary_activation_values": "LOWERING/036",
+            "numeric/float/exponential.loom:@approximate_power_domains": "LOWERING/036",
             "numeric/float/exponential.loom:@exponential_difference_values": "LOWERING/036",
             "numeric/float/exponential.loom:@power_values": "LOWERING/036",
             "numeric/float/logarithm.loom:@ordinary_logarithm_values": "LOWERING/036",

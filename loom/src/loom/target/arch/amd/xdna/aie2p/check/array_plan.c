@@ -11,6 +11,7 @@
 #include "loom/analysis/symbol_facts.h"
 #include "loom/codegen/low/diagnostics.h"
 #include "loom/codegen/low/storage_layout.h"
+#include "loom/codegen/low/target_binding.h"
 #include "loom/codegen/low/text_asm.h"
 #include "loom/error/error_catalog.h"
 #include "loom/format/text/printer.h"
@@ -21,6 +22,7 @@
 #include "loom/target/arch/amd/xdna/aie2p/array/program.h"
 #include "loom/target/arch/amd/xdna/aie2p/array/resident.h"
 #include "loom/target/arch/amd/xdna/aie2p/emit/leaf_compile.h"
+#include "loom/target/arch/amd/xdna/aie2p/facts.h"
 #include "loom/target/arch/amd/xdna/aie2p/program_source.h"
 #include "loom/tools/loom-check/compile.h"
 #include "loom/tools/loom-check/diagnostics.h"
@@ -774,9 +776,19 @@ static iree_status_t loom_aie2p_array_plan_check_consume(
 
   loom_aie2p_array_plan_t plan = {0};
   bool valid = false;
+  loom_low_resolved_target_t target = {0};
+  IREE_RETURN_IF_ERROR(loom_low_resolve_function_target(
+      context.module, &symbol_facts, array_function, NULL,
+      &context.low_registry->registry, diagnostic_emitter, &target));
+  const loom_aie2p_target_facts_t* facts =
+      loom_aie2p_target_facts_cast(target.target_facts);
+  const loom_xdna_array_family_t* family =
+      facts && facts->deployment
+          ? loom_aie2p_deployment_array(facts->deployment)
+          : loom_xdna_npu2_array_family();
   IREE_RETURN_IF_ERROR(loom_aie2p_array_plan_build(
-      context.module, array_function, &program_sources, diagnostic_emitter,
-      request->case_arena, &plan, &valid));
+      context.module, array_function, family, &program_sources,
+      diagnostic_emitter, request->case_arena, &plan, &valid));
   if (!valid) {
     return iree_ok_status();
   }
