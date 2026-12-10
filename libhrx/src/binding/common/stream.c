@@ -177,6 +177,7 @@ iree_status_t iree_hal_streaming_stream_create(
   stream->timeline_semaphore = NULL;
   stream->pending_value = 0;
   stream->completed_value = 0;
+  stream->terminal_status = iree_ok_status();
   stream->queue = queue;
   iree_hal_queue_retain(stream->queue);
   stream->cooperative_queue = NULL;
@@ -295,6 +296,7 @@ static void iree_hal_streaming_stream_destroy(
 
   // Release timeline semaphore.
   iree_hal_semaphore_release(stream->timeline_semaphore);
+  iree_status_free(stream->terminal_status);
 
   // Deinitialize synchronization.
   iree_slim_mutex_deinitialize(&stream->mutex);
@@ -367,6 +369,9 @@ static iree_status_t iree_hal_streaming_stream_record_dependency(
 iree_status_t iree_hal_streaming_stream_begin_locked(
     iree_hal_streaming_stream_t* stream) {
   IREE_ASSERT_ARGUMENT(stream);
+  if (!iree_status_is_ok(stream->terminal_status)) {
+    return iree_status_clone(stream->terminal_status);
+  }
 
   // Create command buffer if not already created. HIP pointer lifetime is
   // enforced by free/unregister ordering, not by launch-time pointer discovery:
@@ -422,6 +427,9 @@ iree_status_t iree_hal_streaming_stream_begin(
 iree_status_t iree_hal_streaming_stream_flush_locked(
     iree_hal_streaming_stream_t* stream) {
   IREE_ASSERT_ARGUMENT(stream);
+  if (!iree_status_is_ok(stream->terminal_status)) {
+    return iree_status_clone(stream->terminal_status);
+  }
   if (!stream->command_buffer) {
     if (stream->pending_native_flush) {
       // The stream lock pins an active independent lane. A retired lane has
