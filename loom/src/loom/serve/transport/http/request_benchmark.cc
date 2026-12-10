@@ -73,8 +73,7 @@ iree_status_t CheckCompletedRequest(const loom_serve_http_request_t* request,
     return iree_make_status(IREE_STATUS_INTERNAL,
                             "benchmark multipart body was not parsed");
   }
-  const uint64_t observed_body_length =
-      loom_serve_http_request_body_length(request);
+  uint64_t observed_body_length = loom_serve_http_request_body_length(request);
   if (observed_body_length != expected_body_length) {
     return iree_make_status(IREE_STATUS_INTERNAL,
                             "benchmark body length mismatch");
