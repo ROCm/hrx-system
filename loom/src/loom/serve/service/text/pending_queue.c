@@ -162,9 +162,24 @@ loom_serve_text_input_prefix_t loom_serve_text_pending_queue_prefix(
   return (loom_serve_text_input_prefix_t){0};
 }
 
+static iree_status_t loom_serve_text_pending_queue_split_rejection(
+    iree_status_t status, iree_status_t* out_rejection) {
+  if (iree_status_is_invalid_argument(status) ||
+      iree_status_is_out_of_range(status) ||
+      iree_status_is_unimplemented(status) ||
+      iree_status_is_resource_exhausted(status) ||
+      iree_status_is_not_found(status) ||
+      iree_status_is_failed_precondition(status)) {
+    *out_rejection = status;
+    return iree_ok_status();
+  }
+  return status;
+}
+
 iree_status_t loom_serve_text_pending_queue_parse(
     loom_serve_text_pending_queue_t* queue, iree_string_view_t name,
-    iree_host_size_t default_max_tokens) {
+    iree_host_size_t default_max_tokens, iree_status_t* out_rejection) {
+  *out_rejection = iree_ok_status();
   loom_serve_text_pending_request_t* pending = queue->prepared.request;
   if (pending->chat.policy ||
       loom_serve_text_model_mode(queue->model) == LOOM_SERVE_TEXT_MODE_ENCODE) {
@@ -187,14 +202,17 @@ iree_status_t loom_serve_text_pending_queue_parse(
       pending->ring_sequence ? pending->ring_sequence : pending->receipt.serial,
       default_max_tokens, queue->host_allocator, &pending->chat);
   pending->prepare_duration += iree_time_now() - start;
-  IREE_RETURN_AND_END_ZONE(z0, status);
+  IREE_RETURN_AND_END_ZONE(
+      z0, loom_serve_text_pending_queue_split_rejection(status, out_rejection));
 }
 
 iree_status_t loom_serve_text_pending_queue_prepare(
     loom_serve_text_pending_queue_t* queue, iree_string_view_t name,
     iree_host_size_t row_count, loom_serve_text_session_t* const* sessions,
-    const loom_serve_text_pool_usage_t* geometry, iree_host_size_t pinned_row) {
+    const loom_serve_text_pool_usage_t* geometry, iree_host_size_t pinned_row,
+    iree_status_t* out_rejection) {
   IREE_TRACE_ZONE_BEGIN(z0);
+  *out_rejection = iree_ok_status();
   IREE_TRACE_ZONE_APPEND_TEXT(z0, name.data, name.size);
   IREE_TRACE_ZONE_APPEND_VALUE_I64(
       z0,
@@ -213,7 +231,8 @@ iree_status_t loom_serve_text_pending_queue_prepare(
       loom_serve_text_pending_queue_prefix(queue, session), geometry,
       queue->host_allocator);
   pending->prepare_duration += iree_time_now() - start;
-  IREE_RETURN_AND_END_ZONE(z0, status);
+  IREE_RETURN_AND_END_ZONE(
+      z0, loom_serve_text_pending_queue_split_rejection(status, out_rejection));
 }
 
 iree_status_t loom_serve_text_pending_queue_admit(

@@ -70,14 +70,18 @@ class PixelProjectorExecutionTest : public SourceTextServiceTest,
 
   void ResolveCode() {
     auto* notification = loom_serve_http_server_notification(server_);
-    bool complete = false;
-    while (!complete) {
+    loom_service_specialization_result_t result = {
+        .rejection = iree_ok_status(),
+    };
+    while (!result.complete) {
       const auto ticket = iree_notification_prepare_wait(notification);
-      auto status =
-          loom_service_finite_model_advance_batch(projector_, false, &complete);
-      if (complete || !iree_status_is_ok(status)) {
+      auto status = loom_service_finite_model_advance_batch(
+          projector_, LOOM_SERVICE_SPECIALIZATION_FLAG_NONE, &result);
+      if (result.complete || !iree_status_is_ok(status) ||
+          !iree_status_is_ok(result.rejection)) {
         iree_notification_cancel_wait(notification);
         IREE_ASSERT_OK(status);
+        IREE_ASSERT_OK(result.rejection);
       } else {
         iree_notification_commit_wait(notification, ticket, IREE_DURATION_ZERO,
                                       IREE_TIME_INFINITE_FUTURE);
@@ -135,8 +139,10 @@ TEST_P(PixelProjectorExecutionTest, RgbAndRgbaCohortConditionsRetainedText) {
   for (size_t i = 0; i < inputs_.size(); ++i) {
     IREE_ASSERT_OK(statuses[i]);
     loom_serve_media_image_input_deinitialize(&inputs_[i]);
+    iree_status_t rejection = iree_ok_status();
     IREE_ASSERT_OK(loom_service_finite_model_prepare_request(
-        projector_, packets_[i], &prepared_[i]));
+        projector_, packets_[i], &prepared_[i], &rejection));
+    IREE_ASSERT_OK(rejection);
     EXPECT_EQ(prepared_[i].units, requests[i].output_rows);
   }
   const iree_host_size_t expected_rows[] = {3, 2};

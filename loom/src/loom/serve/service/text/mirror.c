@@ -80,11 +80,9 @@ static void loom_serve_text_mirror_free(loom_serve_text_mirror_t* mirror) {
   iree_allocator_free(mirror->host_allocator, mirror);
 }
 
-static iree_status_t loom_serve_text_mirror_reject(void* self,
-                                                   iree_status_t failure) {
+static void loom_serve_text_mirror_reject(void* self, iree_status_t failure) {
   iree_status_ignore(failure);
   loom_serve_text_mirror_free(self);
-  return iree_ok_status();
 }
 
 static void loom_serve_text_mirror_end(void* self, bool complete,
@@ -123,6 +121,7 @@ struct loom_serve_text_ring_origin_t {
   // cancelled: the ring forgets it once every shard releases the request.
   iree_status_code_t refused;
   char reason[LOOM_SERVE_TEXT_SHARD_REASON_CAPACITY];
+  iree_status_code_t code;
 };
 
 static bool loom_serve_text_ring_origin_gone(
@@ -132,6 +131,19 @@ static bool loom_serve_text_ring_origin_gone(
     origin->gone = true;
   }
   return origin->gone;
+}
+
+// A client this shard can no longer deliver to is gone for the whole ring:
+// cancelling through it keeps every shard's row decisions identical, where a
+// request-local abort here would retire the row on this shard alone.
+static iree_status_t loom_serve_text_ring_origin_deliver(
+    loom_serve_text_ring_origin_t* origin, iree_status_t status) {
+  if (!iree_status_is_ok(status)) {
+    origin->code = iree_status_code(status);
+    iree_status_ignore(status);
+    origin->gone = true;
+  }
+  return iree_ok_status();
 }
 
 static bool loom_serve_text_ring_origin_is_open(void* self) {
@@ -162,7 +174,8 @@ static iree_status_t loom_serve_text_ring_origin_begin(
   if (loom_serve_text_ring_origin_gone(origin)) {
     return iree_ok_status();
   }
-  return origin->client.vtable->begin(origin->client.self, response);
+  return loom_serve_text_ring_origin_deliver(
+      origin, origin->client.vtable->begin(origin->client.self, response));
 }
 
 static iree_status_t loom_serve_text_ring_origin_append(
@@ -173,8 +186,9 @@ static iree_status_t loom_serve_text_ring_origin_append(
   if (loom_serve_text_ring_origin_gone(origin)) {
     return iree_ok_status();
   }
-  return origin->client.vtable->append(origin->client.self, response, output,
-                                       scratch);
+  return loom_serve_text_ring_origin_deliver(
+      origin, origin->client.vtable->append(origin->client.self, response,
+                                            output, scratch));
 }
 
 static iree_status_t loom_serve_text_ring_origin_complete(
@@ -186,9 +200,10 @@ static iree_status_t loom_serve_text_ring_origin_complete(
   if (loom_serve_text_ring_origin_gone(origin)) {
     return iree_ok_status();
   }
-  return origin->client.vtable->complete(origin->client.self, response,
-                                         content, reasoning, calls,
-                                         finish_reason, scratch);
+  return loom_serve_text_ring_origin_deliver(
+      origin, origin->client.vtable->complete(origin->client.self, response,
+                                              content, reasoning, calls,
+                                              finish_reason, scratch));
 }
 
 static iree_status_t loom_serve_text_ring_origin_begin_sequence(
@@ -198,8 +213,9 @@ static iree_status_t loom_serve_text_ring_origin_begin_sequence(
   if (loom_serve_text_ring_origin_gone(origin)) {
     return iree_ok_status();
   }
-  return origin->client.vtable->begin_sequence(origin->client.self, handle,
-                                               position);
+  return loom_serve_text_ring_origin_deliver(
+      origin, origin->client.vtable->begin_sequence(origin->client.self, handle,
+                                                    position));
 }
 
 static iree_status_t loom_serve_text_ring_origin_append_sequence(
@@ -210,8 +226,11 @@ static iree_status_t loom_serve_text_ring_origin_append_sequence(
   if (loom_serve_text_ring_origin_gone(origin)) {
     return iree_ok_status();
   }
-  return origin->client.vtable->append_sequence(
-      origin->client.self, handle, position, count, tokens, bytes, final);
+  return loom_serve_text_ring_origin_deliver(
+      origin,
+      origin->client.vtable->append_sequence(origin->client.self, handle,
+                                             position, count, tokens, bytes,
+                                             final));
 }
 
 static iree_status_t loom_serve_text_ring_origin_fail(
@@ -222,7 +241,8 @@ static iree_status_t loom_serve_text_ring_origin_fail(
     iree_status_ignore(failure);
     return iree_ok_status();
   }
-  return origin->client.vtable->fail(origin->client.self, flags, failure);
+  return loom_serve_text_ring_origin_deliver(
+      origin, origin->client.vtable->fail(origin->client.self, flags, failure));
 }
 
 static iree_status_t loom_serve_text_ring_origin_publish(void* self,
@@ -239,20 +259,19 @@ static iree_status_t loom_serve_text_ring_origin_publish(void* self,
   if (!iree_status_is_ok(status)) {
     // A send the transport refused means the client is gone even before the
     // connection records its failure; is_open then cancels through the ring.
-    iree_status_ignore(status);
-    origin->gone = true;
+    loom_serve_text_ring_origin_deliver(origin, status);
     *out_ready = true;
     *out_progress = false;
   }
   return iree_ok_status();
 }
 
-static iree_status_t loom_serve_text_ring_origin_reject(
-    void* self, iree_status_t failure) {
+static void loom_serve_text_ring_origin_reject(void* self,
+                                               iree_status_t failure) {
   loom_serve_text_ring_origin_t* origin = self;
   const loom_serve_text_consumer_t client = origin->client;
   iree_allocator_free(origin->host_allocator, origin);
-  return client.vtable->reject(client.self, failure);
+  client.vtable->reject(client.self, failure);
 }
 
 // A peer that refused the request before any shard placed it gave the ring
@@ -266,13 +285,17 @@ static void loom_serve_text_ring_origin_end(void* self, bool complete,
   if (!complete && !gone && !origin->begun && origin->refused) {
     refusal = iree_make_status(origin->refused, "%s", origin->reason);
   }
+  const iree_status_code_t failure = origin->code;
   iree_allocator_free(origin->host_allocator, origin);
   if (!iree_status_is_ok(refusal)) {
-    iree_status_ignore(client.vtable->reject(client.self, refusal));
+    client.vtable->reject(client.self, refusal);
     return;
   }
   client.vtable->end(client.self, complete && !gone,
-                     gone && !code ? IREE_STATUS_CANCELLED : code);
+                     code      ? code
+                     : failure ? failure
+                     : gone    ? IREE_STATUS_CANCELLED
+                               : IREE_STATUS_OK);
 }
 
 static const loom_serve_text_consumer_vtable_t

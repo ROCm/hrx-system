@@ -9,6 +9,7 @@
 #ifndef LOOM_CODEGEN_LOW_ALLOCATION_RELOCATION_GROUP_H_
 #define LOOM_CODEGEN_LOW_ALLOCATION_RELOCATION_GROUP_H_
 
+#include "iree/base/bitmap.h"
 #include "iree/base/internal/arena.h"
 #include "loom/codegen/low/allocation/assignment_map.h"
 #include "loom/codegen/low/descriptors.h"
@@ -30,6 +31,10 @@ typedef struct loom_low_allocation_relocation_groups_t {
   // Circular member list indexed by assignment table index. A singleton
   // references itself, so any member can start a complete component traversal.
   uint32_t* next_members;
+  // Scalar slices that occupy their defining source's linear physical unit.
+  // Indexed by assignment, with no words when placement has no optional
+  // aliases.
+  iree_bitmap_t coalesced_scalar_slices;
 } loom_low_allocation_relocation_groups_t;
 
 // Constructs components once from retained placement and concrete assignments.

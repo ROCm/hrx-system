@@ -791,7 +791,11 @@ static iree_status_t loom_serve_text_prepare_admission(void* user_data) {
   const loom_serve_text_pending_request_t* request =
       service->pending.prepared.request;
   IREE_RETURN_IF_ERROR(loom_serve_text_pending_queue_parse(
-      &service->pending, service->name, service->default_max_tokens));
+      &service->pending, service->name, service->default_max_tokens,
+      &service->cpu_rejection));
+  if (!iree_status_is_ok(service->cpu_rejection)) {
+    return iree_ok_status();
+  }
   iree_host_size_t pinned_row = LOOM_SERVE_TEXT_SHARD_ROW_NONE;
   if (loom_serve_text_shard_is_ringed(&service->shard) &&
       request->ring_sequence) {
@@ -808,7 +812,7 @@ static iree_status_t loom_serve_text_prepare_admission(void* user_data) {
   }
   return loom_serve_text_pending_queue_prepare(
       &service->pending, service->name, service->row_count, service->sessions,
-      &service->pool.geometry, pinned_row);
+      &service->pool.geometry, pinned_row, &service->cpu_rejection);
 }
 
 // A park that completed while another owner shared the history, or a parked
@@ -982,13 +986,9 @@ static bool loom_serve_text_begin_preparation_at(
   }
   if (!iree_status_is_ok(status)) {
     loom_serve_text_ring_refuse(service, pending, status);
-    status = loom_serve_text_pending_request_reject(
-        pending, &service->telemetry, status, service->host_allocator);
+    loom_serve_text_pending_request_reject(pending, &service->telemetry, status,
+                                           service->host_allocator);
     loom_serve_text_pending_remove(service, index);
-    if (!iree_status_is_ok(status)) {
-      loom_serve_text_telemetry_fail(&service->telemetry, status);
-      iree_status_ignore(status);
-    }
     return true;
   }
   service->pending.prepared.request = pending;
@@ -1298,10 +1298,10 @@ static iree_status_t loom_serve_text_reject_prepared(
   const iree_host_size_t index = service->pending.prepared.index;
   loom_serve_text_media_projector_cancel(service->projector, pending->media);
   loom_serve_text_ring_refuse(service, pending, status);
-  status = loom_serve_text_pending_request_reject(
-      pending, &service->telemetry, status, service->host_allocator);
+  loom_serve_text_pending_request_reject(pending, &service->telemetry, status,
+                                         service->host_allocator);
   loom_serve_text_pending_remove(service, index);
-  return status;
+  return iree_ok_status();
 }
 
 static bool loom_serve_text_name_in_use(
@@ -1425,32 +1425,25 @@ static bool loom_serve_text_name_untagged(
 
 iree_status_t loom_serve_text_complete_preparation(
     loom_serve_text_service_t* service, loom_runtime_service_flags_t flags,
-    iree_status_t status) {
+    iree_status_t task_status, iree_status_t rejection) {
   loom_serve_text_pending_request_t* pending =
       service->pending.prepared.request;
   const iree_host_size_t index = service->pending.prepared.index;
   const bool cancelled =
       iree_any_bit_set(flags, LOOM_RUNTIME_SERVICE_FLAG_STOPPING) ||
       !pending->consumer.vtable->is_open(pending->consumer.self);
-  if (!iree_status_is_ok(status)) {
-    switch (iree_status_code(status)) {
-      case IREE_STATUS_INVALID_ARGUMENT:
-      case IREE_STATUS_OUT_OF_RANGE:
-      case IREE_STATUS_UNIMPLEMENTED:
-      case IREE_STATUS_RESOURCE_EXHAUSTED:
-      case IREE_STATUS_NOT_FOUND:
-      case IREE_STATUS_FAILED_PRECONDITION:
-        break;
-      default:
-        return status;
-    }
+  if (!iree_status_is_ok(task_status)) {
+    iree_status_free(rejection);
+    return task_status;
+  }
+  if (!iree_status_is_ok(rejection)) {
     if (cancelled) {
       loom_serve_text_telemetry_diagnose(&service->telemetry,
-                                         pending->receipt.serial, status);
+                                         pending->receipt.serial, rejection);
       loom_serve_text_pending_cancel(service, index);
       return iree_ok_status();
     }
-    return loom_serve_text_reject_prepared(service, status);
+    return loom_serve_text_reject_prepared(service, rejection);
   }
   if (cancelled) {
     loom_serve_text_pending_cancel(service, index);

@@ -156,32 +156,41 @@ loom_kernel_class_skipped_decision_state(
 }
 
 static iree_status_t loom_kernel_class_unresolved_decision_status(
-    uint32_t decision_ordinal, const loom_decision_program_result_t* result) {
+    const loom_kernel_class_classifier_t* classifier, uint32_t decision_ordinal,
+    const loom_decision_program_result_t* result) {
+  const loom_template_decision_model_t* model =
+      classifier->decisions[decision_ordinal].model;
+  const iree_string_view_t kernel = loom_string_table_get(
+      &classifier->module->strings,
+      classifier->module->symbols.entries[classifier->kernel_symbol_id]
+          .name_id);
+  const iree_string_view_t family = loom_string_table_get(
+      &model->module->strings,
+      model->module->symbols.entries[model->family.symbol_id].name_id);
+  iree_status_code_t code = IREE_STATUS_FAILED_PRECONDITION;
+  const char* reason = NULL;
   switch ((loom_decision_program_result_kind_t)result->kind) {
     case LOOM_DECISION_PROGRAM_RESULT_HARD_REJECT:
-      return iree_make_status(
-          IREE_STATUS_FAILED_PRECONDITION,
-          "kernel decision %u rejects a launch semantic requirement",
-          decision_ordinal);
-    case LOOM_DECISION_PROGRAM_RESULT_UNRESOLVED:
-      return iree_make_status(
-          IREE_STATUS_FAILED_PRECONDITION,
-          "kernel decision %u has no provable provider for a launch",
-          decision_ordinal);
-    case LOOM_DECISION_PROGRAM_RESULT_AMBIGUOUS:
-      return iree_make_status(
-          IREE_STATUS_FAILED_PRECONDITION,
-          "kernel decision %u has ambiguous best-priority providers",
-          decision_ordinal);
-    case LOOM_DECISION_PROGRAM_RESULT_NO_MATCH:
-      return iree_make_status(IREE_STATUS_NOT_FOUND,
-                              "kernel decision %u has no matching provider",
-                              decision_ordinal);
-    case LOOM_DECISION_PROGRAM_RESULT_SELECTED:
+      reason = "rejects the launch requirements";
       break;
+    case LOOM_DECISION_PROGRAM_RESULT_UNRESOLVED:
+      reason = "has no provable provider for the launch";
+      break;
+    case LOOM_DECISION_PROGRAM_RESULT_AMBIGUOUS:
+      reason = "has ambiguous best-priority providers";
+      break;
+    case LOOM_DECISION_PROGRAM_RESULT_NO_MATCH:
+      code = IREE_STATUS_NOT_FOUND;
+      reason = "has no matching provider";
+      break;
+    case LOOM_DECISION_PROGRAM_RESULT_SELECTED:
+      IREE_ASSERT_UNREACHABLE(
+          "selected kernel decision requested failure status");
+      IREE_BUILTIN_UNREACHABLE();
   }
-  IREE_ASSERT_UNREACHABLE("selected kernel decision requested failure status");
-  IREE_BUILTIN_UNREACHABLE();
+  return iree_make_status(code, "template @%.*s in kernel @%.*s %s",
+                          (int)family.size, family.data, (int)kernel.size,
+                          kernel.data, reason);
 }
 
 static bool loom_kernel_class_action_is_publishable(
@@ -559,8 +568,8 @@ static iree_status_t loom_kernel_class_refine(
           loom_decision_program_predicate_refiner_empty(),
           LOOM_DECISION_PROGRAM_SELECT_PROVEN, NULL, &live_count, &result);
       if (result.kind != LOOM_DECISION_PROGRAM_RESULT_SELECTED) {
-        return loom_kernel_class_unresolved_decision_status(decision_ordinal,
-                                                            &result);
+        return loom_kernel_class_unresolved_decision_status(
+            classifier, decision_ordinal, &result);
       }
       if (!loom_kernel_class_action_is_publishable(decision,
                                                    result.action_ordinal)) {
@@ -1017,7 +1026,7 @@ static iree_status_t loom_kernel_class_collection_initialize(
     if (decision->generic_result.kind !=
         LOOM_DECISION_PROGRAM_RESULT_SELECTED) {
       return loom_kernel_class_unresolved_decision_status(
-          i, &decision->generic_result);
+          classifier, i, &decision->generic_result);
     }
     state->results[i].state =
         loom_kernel_class_skipped_decision_state(decision->unavailable_reason);

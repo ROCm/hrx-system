@@ -711,6 +711,12 @@ static iree_status_t loom_runtime_virtual_buffer_allocate_metadata(
       (tail ? iree_device_align(iree_max(tail, geometry.minimum_size),
                                 geometry.granularity)
             : 0);
+  if (byte_length > geometry.maximum_reservation_size) {
+    return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
+                            "virtual reservation %" PRIdsz
+                            " exceeds geometry maximum %" PRIdsz,
+                            byte_length, geometry.maximum_reservation_size);
+  }
   const iree_host_size_t base_size =
       sizeof(loom_runtime_virtual_buffer_t) +
       (arena ? 0 : sizeof(loom_runtime_memory_target_t));
@@ -802,6 +808,12 @@ iree_status_t loom_runtime_memory_arena_allocate(
                             "invalid virtual arena extent");
   }
   length = iree_device_align(length, geometry.granularity);
+  if (length > geometry.maximum_reservation_size) {
+    return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
+                            "virtual arena %" PRIdsz
+                            " exceeds geometry maximum %" PRIdsz,
+                            length, geometry.maximum_reservation_size);
+  }
   loom_runtime_memory_arena_t* arena = NULL;
   IREE_RETURN_IF_ERROR(iree_allocator_malloc(pool->host_allocator,
                                              sizeof(*arena), (void**)&arena));

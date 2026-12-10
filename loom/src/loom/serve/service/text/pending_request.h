@@ -82,7 +82,7 @@ iree_status_t loom_serve_text_pending_request_prepare(
 void loom_serve_text_pending_request_cancel(
     loom_serve_text_pending_request_t* request,
     loom_serve_text_telemetry_t* telemetry, iree_allocator_t host_allocator);
-iree_status_t loom_serve_text_pending_request_reject(
+void loom_serve_text_pending_request_reject(
     loom_serve_text_pending_request_t* request,
     loom_serve_text_telemetry_t* telemetry, iree_status_t failure,
     iree_allocator_t host_allocator);

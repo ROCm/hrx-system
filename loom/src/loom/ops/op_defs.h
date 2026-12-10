@@ -1088,6 +1088,13 @@ loom_region_t* loom_func_like_body(loom_func_like_t func);
 const loom_region_descriptor_t* loom_func_like_body_region_descriptor(
     const loom_module_t* module, loom_func_like_t func);
 
+// Within one callable, returns true for its body and for regions declared to
+// exit that callable when taken. Each such region returns the callable's
+// result tuple. Other nested regions return results to their owning operation.
+bool loom_func_like_is_return_region(const loom_module_t* module,
+                                     const loom_region_t* body,
+                                     const loom_region_t* region);
+
 // Returns true when |op| is the declared terminator kind in a block directly
 // owned by |func|'s body. A callable exit's complete operand list is the
 // function result tuple. A same-kind terminator in a nested region is not a

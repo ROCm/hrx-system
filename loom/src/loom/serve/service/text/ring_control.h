@@ -45,8 +45,9 @@ iree_status_t loom_serve_text_ring_control_open(
 
 // Runs on the serialized owner and does nothing until every shard has
 // completed. Then it withdraws a failed pin, ends the consumer, frees the
-// control and clears |control|. Only response allocation can fail.
-iree_status_t loom_serve_text_ring_control_advance(
+// control and clears |control|. Response allocation failure is consumed with
+// the receipt.
+void loom_serve_text_ring_control_advance(
     loom_serve_text_ring_control_t** control,
     loom_serve_text_telemetry_t* telemetry, iree_string_builder_t* scratch);
 

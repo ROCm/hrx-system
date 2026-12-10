@@ -30,6 +30,7 @@
 #include "loom/rewrite/materialize.h"
 #include "loom/rewrite/remap.h"
 #include "loom/rewrite/rewriter.h"
+#include "loom/target/arch/cmd/lower/launch_count_values.h"
 #include "loom/target/function_contract.h"
 #include "loom/util/dominance.h"
 #include "loom/util/fact_extensions.h"
@@ -239,6 +240,9 @@ typedef struct loom_cmd_launch_count_cluster_t {
 
   // Whether the producer's unordered execution scope prevents later joins.
   bool closed;
+
+  // At least two consumers use different source SSA triples.
+  bool has_distinct_counts;
 } loom_cmd_launch_count_cluster_t;
 
 // Exact emission inputs retained after root-local planning storage is released.
@@ -795,16 +799,15 @@ static iree_status_t loom_cmd_launch_count_tuple_table_grow(
 
 static iree_status_t loom_cmd_launch_count_intern_tuple(
     loom_cmd_launch_count_cluster_t* cluster, loom_value_slice_t counts,
+    const loom_cmd_launch_count_values_t* values,
     iree_host_size_t* out_tuple_ordinal) {
-  loom_cmd_launch_count_tuple_t tuple = {
-      .values =
-          {
-              LOOM_VALUE_ID_INVALID,
-              LOOM_VALUE_ID_INVALID,
-              LOOM_VALUE_ID_INVALID,
-          },
-  };
-  memcpy(tuple.values, counts.values, counts.count * sizeof(*tuple.values));
+  const loom_value_id_t one = values ? values->one : LOOM_VALUE_ID_INVALID;
+  loom_cmd_launch_count_tuple_t tuple = {.values = {one, one, one}};
+  for (uint16_t i = 0; i < counts.count; ++i) {
+    const loom_value_id_t value = counts.values[i];
+    tuple.values[i] =
+        values ? loom_cmd_launch_count_value_identity(values, value) : value;
+  }
 
   if (cluster->tuple_bucket_capacity == 0 ||
       cluster->tuple_count + 1 > cluster->tuple_bucket_capacity / 2) {
@@ -1086,18 +1089,22 @@ static iree_status_t loom_cmd_launch_count_cluster_visit_counts(
 static iree_status_t loom_cmd_launch_count_cluster_commit_demand(
     loom_cmd_launch_count_root_t* root,
     loom_cmd_launch_count_cluster_t* cluster, loom_op_t* dispatch) {
-  const loom_value_slice_t counts =
-      loom_kernel_dispatch_workgroup_counts(dispatch);
-  iree_host_size_t tuple_ordinal = 0;
-  IREE_RETURN_IF_ERROR(
-      loom_cmd_launch_count_intern_tuple(cluster, counts, &tuple_ordinal));
+  if (cluster->demand_count && !cluster->has_distinct_counts) {
+    const loom_value_slice_t first =
+        loom_kernel_dispatch_workgroup_counts(cluster->first_consumer);
+    const loom_value_slice_t counts =
+        loom_kernel_dispatch_workgroup_counts(dispatch);
+    cluster->has_distinct_counts =
+        first.count != counts.count ||
+        memcmp(first.values, counts.values,
+               first.count * sizeof(*first.values)) != 0;
+  }
   IREE_RETURN_IF_ERROR(iree_arena_grow_array(
       cluster->closure.arena, cluster->demand_count, cluster->demand_count + 1,
       sizeof(*cluster->demands), &cluster->demand_capacity,
       (void**)&cluster->demands));
   cluster->demands[cluster->demand_count++] = (loom_cmd_launch_count_demand_t){
       .consumer = dispatch,
-      .tuple_ordinal = tuple_ordinal,
   };
   cluster->frontier = dispatch;
   loom_cmd_launch_count_cluster_record_possible_writes(root, cluster, dispatch);
@@ -1551,10 +1558,29 @@ static iree_status_t loom_cmd_launch_count_copy_array(
 }
 
 static iree_status_t loom_cmd_launch_count_finish_cluster(
-    const loom_cmd_launch_count_cluster_t* cluster,
+    loom_cmd_launch_count_cluster_t* cluster,
     const iree_arena_checkpoint_t* checkpoint,
     iree_arena_allocator_t* plan_arena,
     loom_cmd_launch_count_plan_t*** plan_tail) {
+  // Admission settles the observation and target for every captured value.
+  // Arithmetic from distinct command scopes now has a single evaluation
+  // domain in the generated producer.
+  loom_cmd_launch_count_values_t values;
+  if (cluster->has_distinct_counts) {
+    const loom_cmd_launch_count_closure_t* closure = &cluster->closure;
+    IREE_RETURN_IF_ERROR(loom_cmd_launch_count_values_build(
+        closure->module, closure->facts, closure->constants,
+        closure->constant_count, closure->operations, closure->operation_count,
+        closure->arena, &values));
+  }
+  const iree_host_size_t count =
+      cluster->has_distinct_counts ? cluster->demand_count : 1;
+  for (iree_host_size_t i = 0; i < count; ++i) {
+    loom_cmd_launch_count_demand_t* demand = &cluster->demands[i];
+    IREE_RETURN_IF_ERROR(loom_cmd_launch_count_intern_tuple(
+        cluster, loom_kernel_dispatch_workgroup_counts(demand->consumer),
+        cluster->has_distinct_counts ? &values : NULL, &demand->tuple_ordinal));
+  }
   loom_cmd_launch_count_plan_t* plan = NULL;
   IREE_RETURN_IF_ERROR(
       iree_arena_allocate(plan_arena, sizeof(*plan), (void**)&plan));

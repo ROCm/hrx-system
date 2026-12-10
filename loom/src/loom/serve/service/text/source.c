@@ -179,6 +179,8 @@ typedef struct loom_serve_text_source_sizing_t {
   iree_host_size_t pool_capacity;
   // Cache payload bytes per physical page, stable across candidates.
   uint64_t page_bytes;
+  // Mutable cache policy after reservation headroom is bounded.
+  loom_serve_text_cache_options_t cache;
 } loom_serve_text_source_sizing_t;
 
 static void loom_serve_text_source_reset_candidate(
@@ -221,9 +223,71 @@ static iree_status_t loom_serve_text_storage_declared_bytes(
   return iree_ok_status();
 }
 
+static uint64_t loom_serve_text_storage_largest_cache_allocation(
+    const loom_serve_text_storage_t* storage) {
+  uint64_t maximum = 0;
+  for (iree_host_size_t i = 0; i < LOOM_SERVE_TEXT_STORAGE_ALLOCATION_COUNT;
+       ++i) {
+    if (storage->allocations[i].cache) {
+      maximum = iree_max(maximum, storage->allocations[i].length);
+    }
+  }
+  return maximum;
+}
+
+static iree_status_t loom_serve_text_source_prepare_pool_candidate(
+    loom_serve_text_source_sizing_t* sizing,
+    iree_host_size_t checkpoint_capacity, uint64_t page_count,
+    uint64_t block_size, uint64_t* out_largest_cache_allocation) {
+  loom_serve_text_source_reset_candidate(sizing->source, sizing->storage);
+  uint64_t pool_capacity = 0;
+  if (!iree_checked_mul_u64(page_count, block_size, &pool_capacity) ||
+      pool_capacity > IREE_HOST_SIZE_MAX || pool_capacity > INT64_MAX) {
+    return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
+                            "source cache capacity is not representable");
+  }
+  loom_serve_text_options_t candidate = *sizing->options;
+  candidate.checkpoint_capacity = checkpoint_capacity;
+  candidate.pool_capacity = (iree_host_size_t)pool_capacity;
+  IREE_RETURN_IF_ERROR(loom_serve_text_prepare(sizing->module, sizing->source,
+                                               &candidate, sizing->storage));
+  if (sizing->storage->block_size != block_size ||
+      sizing->storage->page_bytes != sizing->page_bytes) {
+    return iree_make_status(
+        IREE_STATUS_INVALID_ARGUMENT,
+        "source cache page geometry changes with pool capacity");
+  }
+  *out_largest_cache_allocation =
+      loom_serve_text_storage_largest_cache_allocation(sizing->storage);
+  return iree_ok_status();
+}
+
+static iree_status_t loom_serve_text_source_validate_reservations(
+    const loom_serve_text_source_sizing_t* sizing) {
+  const uint64_t limit = sizing->options->cache_reservation_limit_bytes;
+  if (!limit) {
+    return iree_ok_status();
+  }
+  for (iree_host_size_t i = 0; i < LOOM_SERVE_TEXT_STORAGE_ALLOCATION_COUNT;
+       ++i) {
+    const loom_serve_text_allocation_t* allocation =
+        &sizing->storage->allocations[i];
+    if (allocation->cache && allocation->length > limit) {
+      return iree_make_status(
+          IREE_STATUS_RESOURCE_EXHAUSTED,
+          "source cache allocation %zu requires %" PRIu64
+          " bytes but one virtual reservation supports at most %" PRIu64,
+          i, allocation->length, limit);
+    }
+  }
+  return iree_ok_status();
+}
+
 // Resolves source page geometry against the complete shared-pool boundary.
 // The context-sized candidate is only a cold geometry probe; it reserves no
 // native memory and is discarded before the selected preparation survives.
+// Cache roots are append-only in pool capacity, matching the native resize
+// contract, so a binary search finds the largest addressable whole-page pool.
 static iree_status_t loom_serve_text_source_resolve_pool_capacity(
     loom_serve_text_source_sizing_t* sizing,
     iree_host_size_t checkpoint_capacity) {
@@ -235,21 +299,74 @@ static iree_status_t loom_serve_text_source_resolve_pool_capacity(
   const loom_serve_text_storage_t* storage = sizing->storage;
   const uint64_t probe_page_count = probe.pool_capacity / storage->block_size;
   const uint64_t limit_bytes = sizing->options->cache_limit_bytes;
-  const uint64_t page_count =
+  const uint64_t upper_page_count =
       iree_min(limit_bytes / storage->page_bytes, (uint64_t)UINT32_MAX);
-  if (page_count < probe_page_count) {
+  if (upper_page_count < probe_page_count) {
     return iree_make_status(
         IREE_STATUS_RESOURCE_EXHAUSTED,
         "shared pool byte limit cannot address one model context");
   }
+  sizing->page_bytes = storage->page_bytes;
+  const uint64_t reservation_limit =
+      sizing->options->cache_reservation_limit_bytes;
+  if (!reservation_limit) {
+    uint64_t pool_capacity = 0;
+    if (!iree_checked_mul_u64(upper_page_count, storage->block_size,
+                              &pool_capacity) ||
+        pool_capacity > IREE_HOST_SIZE_MAX || pool_capacity > INT64_MAX) {
+      return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
+                              "source cache capacity is not representable");
+    }
+    sizing->pool_capacity = (iree_host_size_t)pool_capacity;
+    loom_serve_text_source_reset_candidate(sizing->source, sizing->storage);
+    return iree_ok_status();
+  }
+
+  const uint64_t baseline_allocation =
+      loom_serve_text_storage_largest_cache_allocation(storage);
+  if (baseline_allocation > reservation_limit) {
+    return iree_make_status(
+        IREE_STATUS_RESOURCE_EXHAUSTED,
+        "one model context requires a %" PRIu64
+        "-byte cache reservation but the device supports at most %" PRIu64,
+        baseline_allocation, reservation_limit);
+  }
+  const bool automatic_cache =
+      sizing->cache.target_bytes &&
+      (sizing->cache.session_capacity == LOOM_SERVE_TEXT_CACHE_AUTOMATIC ||
+       sizing->cache.prefix_capacity == LOOM_SERVE_TEXT_CACHE_AUTOMATIC);
+  const uint64_t address_headroom = reservation_limit - baseline_allocation;
+  const uint64_t target_headroom =
+      automatic_cache ? iree_min(sizing->cache.target_bytes, address_headroom)
+                      : 0;
+  if (automatic_cache) {
+    sizing->cache.target_bytes = target_headroom;
+  }
+  const uint64_t allocation_limit = reservation_limit - target_headroom;
+  const uint64_t block_size = storage->block_size;
+  loom_serve_text_source_reset_candidate(sizing->source, sizing->storage);
+
+  uint64_t lower = probe_page_count;
+  uint64_t upper = upper_page_count;
+  while (lower < upper) {
+    const uint64_t candidate = lower + (upper - lower + 1) / 2;
+    uint64_t largest_cache_allocation = 0;
+    IREE_RETURN_IF_ERROR(loom_serve_text_source_prepare_pool_candidate(
+        sizing, checkpoint_capacity, candidate, block_size,
+        &largest_cache_allocation));
+    if (largest_cache_allocation <= allocation_limit) {
+      lower = candidate;
+    } else {
+      upper = candidate - 1;
+    }
+  }
   uint64_t pool_capacity = 0;
-  if (!iree_checked_mul_u64(page_count, storage->block_size, &pool_capacity) ||
+  if (!iree_checked_mul_u64(lower, block_size, &pool_capacity) ||
       pool_capacity > IREE_HOST_SIZE_MAX || pool_capacity > INT64_MAX) {
     return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
                             "source cache capacity is not representable");
   }
   sizing->pool_capacity = (iree_host_size_t)pool_capacity;
-  sizing->page_bytes = storage->page_bytes;
   loom_serve_text_source_reset_candidate(sizing->source, sizing->storage);
   return iree_ok_status();
 }
@@ -353,10 +470,6 @@ static iree_status_t loom_serve_text_source_evaluate_cache(
   loom_serve_text_source_t* source = sizing->source;
   loom_serve_text_storage_t* storage = sizing->storage;
   loom_serve_text_source_reset_candidate(source, storage);
-  if (sizing->options->cache_limit_bytes && !sizing->pool_capacity) {
-    IREE_RETURN_IF_ERROR(loom_serve_text_source_resolve_pool_capacity(
-        sizing, checkpoint_capacity));
-  }
   if (sizing->options->state_bytes) {
     IREE_RETURN_IF_ERROR(loom_serve_text_source_resolve_state_capacity(
         sizing, checkpoint_capacity));
@@ -465,14 +578,36 @@ iree_status_t loom_serve_text_source_initialize(
       .options = options,
       .source = out_source,
       .storage = out_storage,
-      .pool_capacity = options->pool_capacity};
+      .pool_capacity = options->pool_capacity,
+      .cache = options->cache};
   IREE_RETURN_IF_ERROR(loom_runtime_program_compile_service_cached(
       jit, out_source->environment, &options->sources, options->sources.prepare,
       1, &prepare, (iree_string_view_list_t){0}, host_allocator,
       &sizing.module));
-  iree_status_t status = loom_serve_text_cache_select(
-      &options->cache, options->checkpoint_capacity,
-      loom_serve_text_source_evaluate_cache, &sizing, &out_source->cache);
+  const iree_host_size_t fixed_sessions =
+      options->cache.session_capacity == LOOM_SERVE_TEXT_CACHE_AUTOMATIC
+          ? 0
+          : options->cache.session_capacity;
+  const iree_host_size_t fixed_prefixes =
+      options->cache.prefix_capacity == LOOM_SERVE_TEXT_CACHE_AUTOMATIC
+          ? 0
+          : options->cache.prefix_capacity;
+  const iree_host_size_t baseline_checkpoints =
+      options->checkpoint_capacity + fixed_prefixes +
+      (fixed_sessions ? fixed_sessions + 1 : 0);
+  iree_status_t status = iree_ok_status();
+  if (options->cache_limit_bytes && !sizing.pool_capacity) {
+    status = loom_serve_text_source_resolve_pool_capacity(&sizing,
+                                                          baseline_checkpoints);
+  }
+  if (iree_status_is_ok(status)) {
+    status = loom_serve_text_cache_select(
+        &sizing.cache, options->checkpoint_capacity,
+        loom_serve_text_source_evaluate_cache, &sizing, &out_source->cache);
+  }
+  if (iree_status_is_ok(status)) {
+    status = loom_serve_text_source_validate_reservations(&sizing);
+  }
   iree_vm_module_release(sizing.module);
   IREE_RETURN_IF_ERROR(status);
   out_source->pool_capacity = sizing.pool_capacity;

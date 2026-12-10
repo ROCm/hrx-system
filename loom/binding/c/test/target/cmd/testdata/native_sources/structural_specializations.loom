@@ -1,10 +1,10 @@
 // Three computational shapes share one source kernel. Changing output offsets
 // and the two terms forming a width must not change the resulting computation.
-func.def inline @cohort_width(%width: index, %unused_offset: offset) -> (index) {
+func.def linkonce inline @cohort_width(%width: index, %unused_offset: offset) -> (index) {
   func.return %width : index
 }
 
-func.def inline @write_cohort(%width: index, %offset: offset, %output: buffer) {
+func.def linkonce inline @write_cohort(%width: index, %offset: offset, %output: buffer) {
   %extent = func.call @cohort_width(%width, %offset) : (index, offset) -> (index)
   %values = vector.splati 7 : vector<[%extent]xi32>
   %destination = buffer.view %output[%offset] : buffer -> view<[%extent]xi32>
