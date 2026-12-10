@@ -1,0 +1,20 @@
+// RUN: pass target=amdgpu:gfx1100 legalize-math,canonicalize,dce
+
+// Every converted lane is nonnegative, normal or zero. The fitted exponent
+// bounds every nonzero result away from underflow, even at the largest input.
+func.def @unsigned_scale(%input: vector<8xi32>) -> (vector<8xf32>) {
+  %width = vector.uitofp %input : vector<8xi32> to vector<8xf32>
+  %degree = vector.splatf 0.29999999999999999 : vector<8xf32>
+  %result = vector.powf<afn> %width, %degree : vector<8xf32>
+  func.return %result : vector<8xf32>
+}
+
+// ----
+func.def @unsigned_scale(%input: vector<8xi32>) -> (vector<8xf32>) {
+  %width = vector.uitofp %input : vector<8xi32> to vector<8xf32>
+  %degree = vector.splatf 0.29999999999999999 : vector<8xf32>
+  %5 = vector.log2f<afn> %width : vector<8xf32>
+  %6 = vector.mulf<afn> %degree, %5 : vector<8xf32>
+  %result = vector.exp2f<afn> %6 : vector<8xf32>
+  func.return %result : vector<8xf32>
+}

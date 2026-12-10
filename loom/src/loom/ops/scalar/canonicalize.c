@@ -8,6 +8,7 @@
 #include "loom/ir/float_facts.h"
 #include "loom/ir/module.h"
 #include "loom/ops/op_defs.h"
+#include "loom/ops/power.h"
 #include "loom/ops/scalar/ops.h"
 #include "loom/rewrite/rewriter.h"
 
@@ -1441,22 +1442,7 @@ iree_status_t loom_scalar_fmaf_canonicalize(loom_op_t* op,
 
 iree_status_t loom_scalar_powf_canonicalize(loom_op_t* op,
                                             loom_rewriter_t* rewriter) {
-  loom_value_id_t lhs = loom_scalar_powf_lhs(op);
-  loom_value_id_t rhs = loom_scalar_powf_rhs(op);
-  if (loom_scalar_value_facts_are_exact_float(rewriter, rhs, 0.0) ||
-      loom_scalar_value_facts_are_exact_float(rewriter, lhs, 1.0)) {
-    return loom_scalar_replace_single_result_with_float_constant(op, rewriter,
-                                                                 1.0);
-  }
-  if (loom_scalar_value_facts_are_exact_float(rewriter, rhs, 1.0)) {
-    return loom_scalar_replace_single_result_with_value(op, rewriter, lhs);
-  }
-  if (loom_scalar_value_facts_are_exact_float(rewriter, rhs, 2.0)) {
-    return loom_scalar_replace_single_result_with_binary_op(
-        op, rewriter, LOOM_OP_SCALAR_MULF, loom_scalar_powf_fastmath(op), lhs,
-        lhs);
-  }
-  return iree_ok_status();
+  return loom_powf_canonicalize(op, rewriter);
 }
 
 static iree_status_t loom_scalar_rounding_canonicalize(
