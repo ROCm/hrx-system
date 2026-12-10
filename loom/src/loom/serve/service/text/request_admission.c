@@ -341,6 +341,11 @@ static iree_status_t loom_serve_text_reclaim_idle(
 // request's hidden state into another's, each card arithmetically correct for
 // the request IT put in that position (ld9.25).
 //
+// A ring request whose chat is not rendered yet claims nothing: it borrows an
+// ordinary idle row and preparation claims its row once the transcript can be
+// matched. Claiming earlier would establish the oldest idle row for the whole
+// ring and lose the row holding the request's history.
+//
 // out_wait distinguishes "no row for this request yet" from "no row at all".
 // Capacity pressure is the latter and the caller may evict for it; a pinned row
 // a peer still holds is the former and eviction cannot help, because the
@@ -351,7 +356,9 @@ loom_serve_text_session_t* loom_serve_text_select_row(
     const loom_serve_text_chat_t* chat, bool* out_wait) {
   *out_wait = false;
   if (!loom_serve_text_shard_is_ringed(&service->shard) ||
-      !pending->ring_sequence) {
+      !pending->ring_sequence ||
+      (!pending->chat.policy && !pending->checkpoint &&
+       service->scheduling.model_mode != LOOM_SERVE_TEXT_MODE_ENCODE)) {
     return loom_serve_text_session_select(service->row_count,
                                           service->sessions, pending->name,
                                           chat,
@@ -392,6 +399,8 @@ static iree_status_t loom_serve_text_prepare_admission(void* user_data) {
   loom_serve_text_service_t* service = user_data;
   const loom_serve_text_pending_request_t* request =
       service->pending.prepared.request;
+  IREE_RETURN_IF_ERROR(loom_serve_text_pending_queue_parse(
+      &service->pending, service->name, service->default_max_tokens));
   iree_host_size_t pinned_row = LOOM_SERVE_TEXT_SHARD_ROW_NONE;
   if (loom_serve_text_shard_is_ringed(&service->shard) &&
       request->ring_sequence) {
@@ -400,14 +409,15 @@ static iree_status_t loom_serve_text_prepare_admission(void* user_data) {
         service, request,
         request->chat.policy && !request->checkpoint ? &request->chat : NULL,
         &wait);
-    if (pinned && !wait) {
-      pinned_row = loom_serve_text_row_index(pinned->row);
+    if (!pinned || wait) {
+      service->pending.prepared.resolved_session = NULL;
+      return iree_ok_status();
     }
+    pinned_row = loom_serve_text_row_index(pinned->row);
   }
   return loom_serve_text_pending_queue_prepare(
-      &service->pending, service->name, service->default_max_tokens,
-      service->row_count, service->sessions, &service->pool.geometry,
-      pinned_row);
+      &service->pending, service->name, service->row_count, service->sessions,
+      &service->pool.geometry, pinned_row);
 }
 
 // The owner lends idle rows and the selected request's host storage. A running
@@ -692,6 +702,10 @@ iree_status_t loom_serve_text_complete_preparation(
   }
   if (cancelled) {
     loom_serve_text_pending_cancel(service, index);
+  } else if (!service->pending.prepared.resolved_session) {
+    // The ring has no row this shard can take yet. The request stays queued
+    // with its chat rendered and asks again on a later turn.
+    memset(&service->pending.prepared, 0, sizeof(service->pending.prepared));
   } else {
     service->pending.prepared.session =
         service->pending.prepared.resolved_session;
