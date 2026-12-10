@@ -416,6 +416,8 @@ published, then gives the integer IREE status code.
 | Device result published and `text_cpu_prepare` has `published=0` | Concurrent input preparation can delay collection. |
 | `text_cpu_output` | The service is processing completed model output. |
 | `text.backpressured_rows` is positive | That many rows had staged output waiting for consumer credit at the last owner observation. Other rows can still run. |
+| `text.suspended_rows` is positive | That many running requests had their K/V out of device memory, draining, suspended or restoring, to make room for another request. They count as active. |
+| `text.ring_owed` is positive | This shard of a tensor-parallel ring holds a decision its peers took that it cannot follow yet. It admits and resumes nothing until it can. |
 
 The serving owner reads host-published values without querying the driver
 or consuming results. Producers can advance between reads. Host signals

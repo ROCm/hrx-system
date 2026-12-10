@@ -9,6 +9,7 @@
 #include <string.h>
 
 #include "iree/async/semaphore.h"
+#include "loom/serve/service/text/preemption.h"
 #include "loom/serve/service/text/telemetry.h"
 
 bool loom_serve_text_has_work(const loom_serve_text_service_t* service) {
@@ -147,7 +148,8 @@ void loom_serve_text_observe(loom_serve_text_service_t* service,
                              const char* phase) {
   const loom_serve_text_pool_usage_t pool =
       loom_serve_text_model_pool_usage(service->model);
-  iree_host_size_t active = 0, prefill = 0, decode = 0, backpressured = 0;
+  iree_host_size_t active = 0, prefill = 0, decode = 0, backpressured = 0,
+                   suspended = 0;
   iree_time_t oldest_active_arrival = IREE_TIME_INFINITE_FUTURE;
   for (iree_host_size_t i = 0; i < service->row_count; ++i) {
     const loom_serve_text_session_t* session = service->sessions[i];
@@ -160,6 +162,7 @@ void loom_serve_text_observe(loom_serve_text_service_t* service,
       decode += session->request.phase == LOOM_SERVE_TEXT_REQUEST_DECODE;
       backpressured += session->request.consumer.vtable->is_blocked(
           session->request.consumer.self);
+      suspended += loom_serve_text_preemption_is_parked(session);
     }
   }
   iree_slim_mutex_lock(&service->heartbeat.mutex);
@@ -201,6 +204,8 @@ void loom_serve_text_observe(loom_serve_text_service_t* service,
   state->prefill_rows = prefill;
   state->decode_rows = decode;
   state->backpressured_rows = backpressured;
+  state->suspended_rows = suspended;
+  state->ring_owed = service->ring_owed.value != 0;
   iree_slim_mutex_unlock(&service->heartbeat.mutex);
 }
 
