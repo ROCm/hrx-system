@@ -1142,6 +1142,37 @@ func.def @helper(%x: i32) -> (i32) {
   EXPECT_NE(text.find("func.call @helper$link0(%x)"), std::string::npos);
 }
 
+TEST_F(LinkerTest, RelinksPrivateNamesFromAnIntermediateModule) {
+  loom_module_t* local = Parse(IREE_SV(R"(
+func.def @helper() {
+  func.call @helper() : () -> ()
+  func.return
+}
+)"));
+  loom_module_t* exported = Parse(IREE_SV(R"(
+func.def public @helper() {
+  func.call @helper() : () -> ()
+  func.return
+}
+)"));
+
+  for (auto* first : {local, exported}) {
+    loom_module_t* archive = Link({first, local});
+    ASSERT_NE(archive, nullptr);
+    for (auto* linked : {Link({local, archive}), Link({archive, local})}) {
+      ASSERT_NE(linked, nullptr);
+      Verify(linked);
+      ASSERT_EQ(linked->symbols.count, 3u);
+      for (uint16_t i = 0; i < linked->symbols.count; ++i) {
+        auto* body = loom_func_def_body(linked->symbols.entries[i].defining_op);
+        auto* call = loom_region_entry_block(body)->first_op;
+        ASSERT_TRUE(loom_func_call_isa(call));
+        EXPECT_EQ(loom_func_call_callee(call).symbol_id, i);
+      }
+    }
+  }
+}
+
 TEST_F(LinkerTest, PrivateRenameOutputIsStable) {
   loom_module_t* first = Parse(IREE_SV(R"(
 func.def public @entry_a(%x: i32) -> (i32) {

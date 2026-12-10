@@ -1277,23 +1277,31 @@ TEST_F(KernelClassClassifierTest,
 
 TEST_F(KernelClassClassifierTest,
        UnprojectableHardRequirementFailsInsteadOfWidening) {
-  ManualBinaryClassifier fixture(/*has_generic_residual=*/true);
-  IREE_ASSERT_OK(fixture.InitializeSites(&analysis_arena_));
-  fixture.classifier()->decision_count = 1;
-  fixture.decisions()[0].unavailable_reason =
-      LOOM_KERNEL_CLASS_DECISION_UNPROJECTABLE_INPUT;
-  fixture.decisions()[0].generic_result.kind =
-      LOOM_DECISION_PROGRAM_RESULT_HARD_REJECT;
-  fixture.decisions()[0].generic_result.action_ordinal =
-      LOOM_DECISION_PROGRAM_ACTION_INVALID;
+  const std::string source = BuildBoundarySource(/*site_count=*/1);
+  loom_kernel_class_classifier_t classifier = {};
+  auto module =
+      BuildClassifier(iree_make_string_view(source.data(), source.size()),
+                      IREE_SV("classified"), &classifier);
+  ASSERT_NE(module, nullptr);
+  ASSERT_EQ(classifier.decision_count, 1u);
+  loom_kernel_class_decision_t decision = classifier.decisions[0];
+  decision.unavailable_reason = LOOM_KERNEL_CLASS_DECISION_UNPROJECTABLE_INPUT;
+  decision.generic_result.kind = LOOM_DECISION_PROGRAM_RESULT_HARD_REJECT;
+  decision.generic_result.action_ordinal = LOOM_DECISION_PROGRAM_ACTION_INVALID;
+  classifier.decisions = &decision;
   const loom_kernel_class_collection_options_t options =
       loom_kernel_class_collection_options_default();
+  const loom_kernel_class_site_t site = {};
   loom_kernel_class_collection_t collection = {};
-  IREE_EXPECT_STATUS_IS(
-      IREE_STATUS_FAILED_PRECONDITION,
-      loom_kernel_class_classifier_collect(
-          fixture.classifier(), nullptr, fixture.sites(), /*site_count=*/4,
-          &options, &analysis_arena_, &collection));
+  iree::Status status = loom_kernel_class_classifier_collect(
+      &classifier, module.get(), &site, 1, &options, &analysis_arena_,
+      &collection);
+  EXPECT_THAT(status, iree::testing::status::StatusIs(
+                          iree::StatusCode::kFailedPrecondition));
+  EXPECT_THAT(
+      status.ToString(),
+      ::testing::HasSubstr("template @boundary.family in kernel @classified "
+                           "rejects the launch requirements"));
 }
 
 TEST_F(KernelClassClassifierTest,

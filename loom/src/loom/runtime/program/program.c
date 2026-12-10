@@ -285,6 +285,14 @@ iree_status_t loom_runtime_program_lookup(loom_runtime_program_t* program,
                                          name, out_function);
 }
 
+iree_status_t loom_runtime_program_lookup_service_signature(
+    loom_runtime_program_t* program, iree_string_view_t role,
+    iree_vm_module_signature_t* out_signature) {
+  return loom_runtime_program_service_signature(
+      program->module, program->card, program->component, role,
+      program->host_allocator, out_signature);
+}
+
 iree_status_t loom_runtime_program_lookup_service(
     loom_runtime_program_t* program, iree_string_view_t name,
     iree_vm_function_t* out_function) {

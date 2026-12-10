@@ -52,6 +52,13 @@ loom_cc_library(
 )
 
 loom_cc_library(
+    name = "specialization",
+    hdrs = ["specialization.h"],
+    visibility = ["//visibility:public"],
+    deps = ["//runtime/src/iree/base"],
+)
+
+loom_cc_library(
     name = "reconfiguration",
     hdrs = ["reconfiguration.h"],
     visibility = ["//visibility:public"],
@@ -115,6 +122,7 @@ loom_cc_library(
         "//loom/src/loom/runtime/program:variant_pool",
         "//loom/src/loom/runtime/storage:memory",
         "//loom/src/loom/service:execution_reconfiguration",
+        "//loom/src/loom/service:specialization",
         "//runtime/src/iree/base",
         "//runtime/src/iree/base/threading",
         "//runtime/src/iree/hal",
