@@ -6,6 +6,7 @@
 
 #include <array>
 #include <cstdint>
+#include <cstring>
 
 #include "binding/hip/hip_graph_memory_test.h"
 #include "iree/testing/gtest.h"
@@ -13,6 +14,69 @@
 namespace {
 
 using hrx::hip::testing::HipGraphMemoryApiTest;
+
+TEST_F(HipGraphMemoryApiTest, PendingCopiesCanSwitchPinnedAndPageableBuffers) {
+  ASSERT_EQ(hipSuccess, api_.allocate(&device_, source_.size()));
+  for (auto& buffer : host_buffers_) {
+    ASSERT_EQ(hipSuccess, api_.allocate_host(&buffer, source_.size(),
+                                             hipHostMallocDefault));
+  }
+  std::memcpy(host_buffers_[0], source_.data(), source_.size());
+  hipMemcpy3DParms upload = {
+      .srcPtr = {host_buffers_[0], 8, 8, 4},
+      .dstPtr = {device_, 8, 8, 4},
+      .extent = {4, 2, 2},
+      .kind = hipMemcpyHostToDevice,
+  };
+  hipMemcpy3DParms download = {
+      .srcPtr = upload.dstPtr,
+      .dstPtr = {host_buffers_[1], 8, 8, 4},
+      .extent = upload.extent,
+      .kind = hipMemcpyDeviceToHost,
+  };
+  hipGraphNode_t upload_node = nullptr;
+  hipGraphNode_t download_node = nullptr;
+  ASSERT_EQ(hipSuccess,
+            api_.add_copy(&upload_node, graph_, nullptr, 0, &upload));
+  ASSERT_EQ(hipSuccess,
+            api_.add_copy(&download_node, graph_, &upload_node, 1, &download));
+  ASSERT_EQ(hipSuccess, api_.instantiate(&executable_, graph_, 0));
+
+  // Switch both sides while the previous recording is still in use. Switching
+  // back a second time also exercises reactivation of the staging helpers.
+  for (bool registered : {true, false, true, false}) {
+    SCOPED_TRACE(registered);
+    const auto& input = registered ? source_ : replacement_;
+    auto* output = static_cast<uint8_t*>(download.dstPtr.ptr);
+    std::memset(output, 0xCD, source_.size());
+    HoldStreamAtGate();
+    ASSERT_FALSE(HasFatalFailure());
+    ASSERT_EQ(hipSuccess, api_.launch(executable_, stream_));
+
+    upload.srcPtr.ptr = registered ? replacement_.data() : host_buffers_[0];
+    download.dstPtr.ptr = registered ? destination_.data() : host_buffers_[1];
+    ASSERT_EQ(hipSuccess,
+              api_.set_executable_copy_3d(executable_, upload_node, &upload));
+    ASSERT_EQ(hipSuccess, api_.set_executable_copy_3d(
+                              executable_, download_node, &download));
+    hipMemcpy3DParms invalid = upload;
+    invalid.dstPtr.pitch = 1;
+    EXPECT_EQ(hipErrorInvalidValue,
+              api_.set_executable_copy_3d(executable_, upload_node, &invalid));
+
+    ReleaseStreamGate();
+    ASSERT_EQ(hipSuccess, api_.stream_synchronize(stream_));
+    for (size_t i = 0; i < source_.size(); ++i) {
+      const bool copied = (i % 32) < 16 && (i % 8) < 4;
+      EXPECT_EQ(copied ? input[i] : 0xCD, output[i]) << i;
+    }
+  }
+  hipMemcpy3DParms queried = {};
+  ASSERT_EQ(hipSuccess, api_.get_copy(upload_node, &queried));
+  EXPECT_EQ(host_buffers_[0], queried.srcPtr.ptr);
+  ASSERT_EQ(hipSuccess, api_.get_copy(download_node, &queried));
+  EXPECT_EQ(host_buffers_[1], queried.dstPtr.ptr);
+}
 
 TEST_F(HipGraphMemoryApiTest, FillGeometrySurvivesCloneAndParameterUpdates) {
   ASSERT_EQ(hipSuccess, api_.allocate(&device_, source_.size()));

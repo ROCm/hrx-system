@@ -79,9 +79,8 @@ loom_cc_library(
     srcs = ["response.c"],
     hdrs = ["response.h"],
     deps = [
+        "//loom/src/loom/serve/http:json_error",
         "//loom/src/loom/serve/transport/http:server",
-        "//loom/src/loom/util:json",
-        "//loom/src/loom/util:stream",
         "//runtime/src/iree/base",
     ],
 )
@@ -115,6 +114,7 @@ loom_cc_library(
     srcs = ["tokenization.c"],
     hdrs = ["tokenization.h"],
     deps = [
+        "//loom/src/loom/serve/transport/http:request",
         "//loom/src/loom/util:json",
         "//loom/src/loom/util:stream",
         "//runtime/src/iree/base",
@@ -157,6 +157,7 @@ loom_cc_test(
     srcs = ["tokenization_test.cc"],
     deps = [
         ":tokenization",
+        "//loom/src/loom/serve/transport/http:request",
         "//runtime/src/iree/base",
         "//runtime/src/iree/testing:gtest",
         "//runtime/src/iree/testing:gtest_main",

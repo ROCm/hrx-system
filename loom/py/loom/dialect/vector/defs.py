@@ -3605,7 +3605,7 @@ vector_powf = _lanewise_binary(
     flags=_VF,
     facts="loom_vector_powf_facts",
     facts_from_operands=True,
-    canonicalize="loom_vector_uniform_result_canonicalize",
+    canonicalize="loom_vector_powf_canonicalize",
     traits=[SAFE_TO_SPECULATE],
     eager_execution_cost=0,
 )

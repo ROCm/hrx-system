@@ -499,19 +499,41 @@ static iree_status_t loom_math_legalize_build_logistic_tanh(
                                          &half, &shifted, out_value);
 }
 
-static iree_status_t loom_math_legalize_build_pow_log2_exp2(
-    loom_builder_t* builder, loom_math_legalize_source_t* source,
+// Facts shared by every lane of the operand.
+static loom_value_facts_t loom_math_legalize_power_operand_facts(
+    const loom_math_legalize_source_t* source, loom_value_id_t operand) {
+  loom_value_facts_t facts =
+      loom_rewriter_value_facts(source->rewriter, operand);
+  if (loom_type_is_vector(source->value_type) &&
+      facts.extension_id != LOOM_VALUE_FACT_EXTENSION_ID_NONE) {
+    const loom_fact_context_t* context = &source->rewriter->fact_table->context;
+    loom_value_fact_uniform_element_t uniform = {0};
+    if (loom_value_facts_query_uniform_element(context, facts, &uniform)) {
+      facts = uniform.element;
+    } else {
+      loom_value_fact_small_static_lanes_t lanes = {0};
+      if (!loom_value_facts_query_small_static_lanes(context, facts, &lanes) ||
+          !lanes.count) {
+        return loom_value_facts_unknown();
+      }
+      facts = lanes.lanes[0];
+      for (iree_host_size_t i = 1; i < lanes.count; ++i) {
+        loom_value_facts_meet_float(&facts, &lanes.lanes[i], &facts);
+      }
+    }
+  }
+  return facts;
+}
+
+static iree_status_t loom_math_legalize_build_power(
+    loom_math_legalize_source_t* source,
     loom_math_legalize_value_t* out_value) {
-  loom_math_legalize_value_t log2_base = loom_math_evaluation_value_invalid();
-  loom_math_legalize_value_t exponent = loom_math_evaluation_value_invalid();
-  IREE_RETURN_IF_ERROR(loom_math_legalize_build_unary(
-      builder, source, LOOM_MATH_EVALUATION_UNARY_LOG2F, &source->input,
-      &log2_base));
-  IREE_RETURN_IF_ERROR(loom_math_legalize_build_binary(
-      builder, source, LOOM_MATH_EVALUATION_BINARY_MULF, &log2_base,
-      &source->secondary_input, &exponent));
-  return loom_math_legalize_build_unary(
-      builder, source, LOOM_MATH_EVALUATION_UNARY_EXP2F, &exponent, out_value);
+  const loom_value_facts_t base =
+      loom_math_legalize_power_operand_facts(source, source->input.accumulator);
+  const loom_value_facts_t exponent = loom_math_legalize_power_operand_facts(
+      source, source->secondary_input.accumulator);
+  return loom_math_approximate_f32_build_power(source, base, exponent,
+                                               out_value);
 }
 
 static iree_status_t loom_math_legalize_build_silu_logistic(
@@ -958,8 +980,7 @@ static iree_status_t loom_math_legalize_build_evaluated_recipe(
       return loom_math_legalize_build_logistic_tanh(&rewriter->builder, source,
                                                     out_value);
     case LOOM_TARGET_MATH_RECIPE_POW_LOG2_EXP2_F32:
-      return loom_math_legalize_build_pow_log2_exp2(&rewriter->builder, source,
-                                                    out_value);
+      return loom_math_legalize_build_power(source, out_value);
     case LOOM_TARGET_MATH_RECIPE_ROUND_AWAY:
       return loom_math_legalize_build_round_away(&rewriter->builder, source,
                                                  out_value);
@@ -1001,15 +1022,13 @@ static iree_status_t loom_math_legalize_build_evaluated_recipe(
                                                    2, out_value);
     case LOOM_TARGET_MATH_RECIPE_APPROXIMATE_EXP2_F32:
       return loom_math_approximate_f32_build(
-          source, LOOM_MATH_APPROXIMATE_F32_OP_EXP2, &source->input, out_value);
+          source, LOOM_MATH_APPROXIMATE_F32_OP_EXP2, out_value);
     case LOOM_TARGET_MATH_RECIPE_APPROXIMATE_SIN_TURNS_F32:
       return loom_math_approximate_f32_build(
-          source, LOOM_MATH_APPROXIMATE_F32_OP_SIN_TURNS, &source->input,
-          out_value);
+          source, LOOM_MATH_APPROXIMATE_F32_OP_SIN_TURNS, out_value);
     case LOOM_TARGET_MATH_RECIPE_APPROXIMATE_COS_TURNS_F32:
       return loom_math_approximate_f32_build(
-          source, LOOM_MATH_APPROXIMATE_F32_OP_COS_TURNS, &source->input,
-          out_value);
+          source, LOOM_MATH_APPROXIMATE_F32_OP_COS_TURNS, out_value);
     case LOOM_TARGET_MATH_RECIPE_WIDEN_F32_ROUND:
       IREE_ASSERT_UNREACHABLE("recipe is not elementwise math legalization");
       IREE_BUILTIN_UNREACHABLE();
@@ -1036,21 +1055,6 @@ static iree_status_t loom_math_legalize_build_recipe(
   IREE_RETURN_IF_ERROR(loom_math_legalize_build_evaluated_recipe(
       context, op, rewriter, &source, &value));
   return loom_math_evaluation_export(&source, &value, out_value);
-}
-
-static iree_status_t loom_math_legalize_rewrite_math_op(
-    const loom_math_legalize_recipe_context_t* context, loom_op_t* op,
-    loom_rewriter_t* rewriter) {
-  loom_builder_set_before(&rewriter->builder, op);
-  const loom_value_id_t value_checkpoint =
-      loom_rewriter_value_checkpoint(rewriter);
-  loom_value_id_t replacement = LOOM_VALUE_ID_INVALID;
-  IREE_RETURN_IF_ERROR(
-      loom_math_legalize_build_recipe(context, op, rewriter, &replacement));
-  IREE_RETURN_IF_ERROR(loom_rewriter_preserve_result_names_on_new_values(
-      rewriter, op, &replacement, 1, value_checkpoint));
-  return loom_rewriter_replace_all_uses_and_erase(rewriter, op, &replacement,
-                                                  1);
 }
 
 static bool loom_math_legalize_elementwise_recipe_is_supported(
@@ -1090,13 +1094,18 @@ static bool loom_math_legalize_elementwise_recipe_is_supported(
   return false;
 }
 
-iree_status_t loom_math_legalize_rewrite_elementwise_recipe(
+iree_status_t loom_math_legalize_build_elementwise_recipe(
     const loom_math_legalize_recipe_context_t* context, loom_op_t* op,
-    loom_rewriter_t* rewriter, bool* out_rewritten) {
+    loom_rewriter_t* rewriter, loom_value_id_t* out_value) {
+  *out_value = LOOM_VALUE_ID_INVALID;
   if (!loom_math_legalize_elementwise_recipe_is_supported(
           context->decision.recipe)) {
     return iree_ok_status();
   }
-  *out_rewritten = true;
-  return loom_math_legalize_rewrite_math_op(context, op, rewriter);
+  loom_builder_set_before(&rewriter->builder, op);
+  const loom_value_id_t checkpoint = loom_rewriter_value_checkpoint(rewriter);
+  IREE_RETURN_IF_ERROR(
+      loom_math_legalize_build_recipe(context, op, rewriter, out_value));
+  return loom_rewriter_preserve_result_names_on_new_values(
+      rewriter, op, out_value, 1, checkpoint);
 }

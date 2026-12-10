@@ -3,10 +3,17 @@
 
 #include "runtime.h"
 
+#include <atomic>
 #include <memory>
 
 #include "hrx_runtime_cxx.h"
+#include "iree/async/operations/scheduling.h"
+#include "iree/async/util/proactor_pool.h"
+#include "iree/base/threading/notification.h"
+#include "iree/base/threading/numa.h"
+#include "iree/base/threading/thread.h"
 #include "iree/testing/gtest.h"
+#include "iree/testing/status_matchers.h"
 
 namespace {
 
@@ -92,5 +99,133 @@ TEST(RuntimeTest, DiscoveryRejectsInvalidInputsWithoutReturningMetadata) {
   EXPECT_EQ(count, 0u);
   EXPECT_EQ(infos, nullptr);
 }
+
+#if defined(IREE_PLATFORM_LINUX)
+struct RuntimeBudgetObservation {
+  RuntimeBudgetObservation() { iree_notification_initialize(&notification); }
+  ~RuntimeBudgetObservation() {
+    hrx_status_ignore(runtime_status);
+    iree_status_free(status);
+    iree_status_free(worker_status);
+    iree_notification_deinitialize(&notification);
+  }
+
+  void Complete() {
+    completed.store(true, std::memory_order_release);
+    iree_notification_post(&notification, IREE_ALL_WAITERS);
+  }
+
+  void Await() {
+    iree_notification_await(
+        &notification,
+        [](void* data) {
+          return static_cast<RuntimeBudgetObservation*>(data)->completed.load(
+              std::memory_order_acquire);
+        },
+        this, iree_infinite_timeout());
+  }
+
+  // Public runtime construction status owned by this observation.
+  hrx_status_t runtime_status = hrx_ok_status();
+  // Pool acquisition and submission status owned by this observation.
+  iree_status_t status = iree_ok_status();
+  // Affinity query status from the actual I/O polling thread.
+  iree_status_t worker_status = iree_ok_status();
+  // Effective affinity observed by the actual I/O polling thread.
+  iree_thread_affinity_set_t worker_processors = {};
+  // NUMA node observed by the pinned runtime constructor.
+  uint32_t constructor_node = UINT32_MAX;
+  // Number of service slots published by the constructed runtime.
+  iree_host_size_t pool_count = 0;
+  // Native node identity of the runtime's first service slot.
+  uint32_t pool_node = UINT32_MAX;
+  // Readiness publication; entry teardown joins the worker before destruction.
+  std::atomic<bool> completed{false};
+  // Wakes the constructing thread without a wall-clock assumption.
+  iree_notification_t notification;
+};
+
+TEST(RuntimeTest, CapturedCpuBudgetBoundsLazyIoService) {
+  iree_thread_affinity_set_t available_processors;
+  IREE_ASSERT_OK(iree_thread_affinity_query_current(&available_processors));
+  const iree_host_size_t expected_processor =
+      iree_thread_affinity_set_find_first_set(&available_processors, 0);
+  ASSERT_LT(expected_processor, IREE_THREAD_AFFINITY_MAX_PROCESSOR_COUNT);
+
+  RuntimeBudgetObservation observation;
+  const iree_thread_create_params_t params = {
+      .name = IREE_SV("hrx-budget-test"),
+      .initial_affinity =
+          {
+              .id_assigned = 1,
+              .id = static_cast<uint32_t>(expected_processor),
+          },
+      .initial_processor_set = &available_processors,
+  };
+  iree_thread_t* constructor = nullptr;
+  IREE_ASSERT_OK(iree_thread_create(
+      +[](void* user_data) -> int {
+        auto* observation = static_cast<RuntimeBudgetObservation*>(user_data);
+        observation->constructor_node = iree_numa_node_for_current_thread();
+        hrx_runtime_t runtime = nullptr;
+        observation->runtime_status =
+            hrx_runtime_create(nullptr, hrx_host_allocator_system(), &runtime);
+        if (!hrx_status_is_ok(observation->runtime_status)) {
+          return 0;
+        }
+
+        auto* pool = runtime->proactor_pool;
+        observation->pool_count = iree_async_proactor_pool_count(pool);
+        if (observation->pool_count) {
+          observation->pool_node = iree_async_proactor_pool_node_id(pool, 0);
+        }
+        iree_async_proactor_pool_entry_t* entry = nullptr;
+        observation->status = iree_async_proactor_pool_acquire_for_node(
+            pool, observation->constructor_node, &entry);
+        // The entry retains the copied CPU budget after aggregate teardown.
+        hrx_runtime_release(runtime);
+
+        iree_async_nop_operation_t nop = {};
+        iree_async_operation_initialize(
+            &nop.base, IREE_ASYNC_OPERATION_TYPE_NOP,
+            IREE_ASYNC_OPERATION_FLAG_NONE,
+            [](void* user_data, iree_async_operation_t*, iree_status_t status,
+               iree_async_completion_flags_t) {
+              auto* observation =
+                  static_cast<RuntimeBudgetObservation*>(user_data);
+              if (iree_status_is_ok(status)) {
+                observation->worker_status = iree_thread_affinity_query_current(
+                    &observation->worker_processors);
+              } else {
+                observation->worker_status = status;
+              }
+              observation->Complete();
+            },
+            observation);
+        if (iree_status_is_ok(observation->status)) {
+          observation->status = iree_async_proactor_submit_one(
+              iree_async_proactor_pool_entry_proactor(entry), &nop.base);
+          if (iree_status_is_ok(observation->status)) {
+            observation->Await();
+          }
+        }
+        iree_async_proactor_pool_entry_release(entry);
+        return 0;
+      },
+      &observation, params, iree_allocator_system(), &constructor));
+  iree_thread_release(constructor);
+
+  EXPECT_TRUE(hrx_status_is_ok(observation.runtime_status))
+      << hrx::runtime::format_status(observation.runtime_status);
+  IREE_EXPECT_OK(iree_status_clone(observation.status));
+  IREE_EXPECT_OK(iree_status_clone(observation.worker_status));
+  EXPECT_EQ(observation.pool_count, 1u);
+  EXPECT_EQ(observation.pool_node, observation.constructor_node);
+  const iree_bitmap_t worker_processors =
+      iree_thread_affinity_set_bitmap(&observation.worker_processors);
+  EXPECT_EQ(iree_bitmap_count(worker_processors), 1u);
+  EXPECT_TRUE(iree_bitmap_test(worker_processors, expected_processor));
+}
+#endif  // IREE_PLATFORM_LINUX
 
 }  // namespace

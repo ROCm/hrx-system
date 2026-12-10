@@ -6,31 +6,26 @@
 
 #include "loom/serve/service/image/service.h"
 
-#include <inttypes.h>
 #include <string.h>
 
 #include "iree/async/operations/semaphore.h"
-#include "iree/base/internal/base64.h"
 #include "iree/base/threading/mutex.h"
 #include "iree/vm/buffer.h"
-#include "loom/runtime/host/clock.h"
 #include "loom/runtime/host/timer.h"
 #include "loom/runtime/parameter/telemetry.h"
 #include "loom/runtime/wake.h"
-#include "loom/serve/service/endpoint.h"
 #include "loom/serve/service/image/output.h"
 #include "loom/service/execution_reconfiguration.h"
 #include "loom/service/image/telemetry.h"
 #include "loom/service/kind.h"
 #include "loom/service/telemetry/record.h"
 #include "loom/service/telemetry/tracing.h"
-#include "loom/util/json.h"
 
 typedef struct loom_serve_image_job_t {
   // Monotonic process-local request identity.
   uint64_t id;
-  // Owner-only response destination; NULL after peer reset.
-  loom_serve_http_connection_t* connection;
+  // Owned delivery receipt, independent of semantic request state.
+  loom_serve_image_consumer_t consumer;
   // Immutable monotonic receipt time, preserved through queue and invocation.
   iree_time_t arrival_time;
   // Owned decoded input, stable until the CPU preparation task retires.
@@ -85,6 +80,8 @@ struct loom_serve_image_service_t {
   bool stopping;
   // Owned failure accumulated on a turn, transferred to the router on return.
   iree_status_t status;
+  // Owned terminal service failure retained through accepted job retirement.
+  iree_status_t failure;
   // Total host request credit shared by queued and active requests.
   iree_host_size_t capacity;
   // Owned jobs across the pending queue and active cohort.
@@ -113,7 +110,14 @@ struct loom_serve_image_service_t {
     iree_duration_t elapsed_ns;
     // Borrowed successful model output, retained through encoding.
     iree_const_byte_span_t rgba;
-    // Owned complete HTTP result, independent of health/metadata responses.
+    // Immutable consumer projection copied before scheduling the CPU loan.
+    iree_status_t (*encode)(const loom_serve_image_request_t* request,
+                            iree_const_byte_span_t png,
+                            iree_host_size_t batch_size,
+                            uint64_t submission_count, iree_time_t arrival_time,
+                            loom_service_image_work_t* work,
+                            iree_string_builder_t* output);
+    // Owned complete delivery body, independent of owner-side rejection work.
     iree_string_builder_t response;
   } cpu;
   // Intrusive proactor wait storage, never reused before its final callback.
@@ -174,7 +178,7 @@ struct loom_serve_image_service_t {
     // This model's terminal failure, distinct from a sibling's shutdown.
     iree_status_code_t failure_code;
   } telemetry;
-  // Reusable application-side HTTP/JSON response storage.
+  // Reusable owner-side delivery storage, separate from an active CPU encoder.
   iree_string_builder_t response;
 };
 
@@ -185,11 +189,25 @@ static uint64_t loom_serve_image_active(
              : 0;
 }
 
+static bool loom_serve_image_consumer_is_open(
+    const loom_serve_image_consumer_t* consumer) {
+  return consumer->vtable && consumer->vtable->is_open(consumer->self);
+}
+
+static void loom_serve_image_consumer_discard(
+    loom_serve_image_consumer_t* consumer) {
+  if (!consumer->vtable) {
+    return;
+  }
+  consumer->vtable->discard(consumer->self);
+  *consumer = (loom_serve_image_consumer_t){0};
+}
+
 static bool loom_serve_image_has_peer(
     const loom_serve_image_service_t* service) {
   for (iree_host_size_t i = service->cohort.next; i < service->cohort.count;
        ++i) {
-    if (service->cohort.jobs[i]->connection) {
+    if (loom_serve_image_consumer_is_open(&service->cohort.jobs[i]->consumer)) {
       return true;
     }
   }
@@ -228,20 +246,33 @@ static void loom_serve_image_diagnose(loom_serve_image_service_t* service,
   loom_runtime_telemetry_stream_append(service->telemetry.stream, &record);
 }
 
+static uint64_t loom_serve_image_request_begin(
+    loom_serve_image_service_t* service, iree_time_t arrival_time) {
+  const uint64_t request = ++service->telemetry.counters.requests;
+  const loom_runtime_telemetry_record_t record = {
+      .time_ns = arrival_time,
+      .request = request,
+      .event = &LOOM_SERVICE_TELEMETRY_REQUEST_BEGIN};
+  loom_runtime_telemetry_stream_append(service->telemetry.stream, &record);
+  return request;
+}
+
 static void loom_serve_image_request_end(
-    loom_serve_image_service_t* service, const loom_serve_image_job_t* job,
+    loom_serve_image_service_t* service, uint64_t request,
+    iree_time_t arrival_time, const loom_service_image_work_t* work,
     loom_service_telemetry_outcome_t outcome,
     const iree_status_t borrowed_status) {
   loom_service_telemetry_count_outcome(&service->telemetry.counters, outcome);
-  loom_service_image_record_work(service->telemetry.stream, job->id,
-                                 &job->work);
+  if (work) {
+    loom_service_image_record_work(service->telemetry.stream, request, work);
+  }
   loom_runtime_telemetry_record_t record = {
       .time_ns = iree_time_now(),
-      .request = job->id,
+      .request = request,
       .event = &LOOM_SERVICE_TELEMETRY_REQUEST_END};
   loom_service_telemetry_end_record_t telemetry_payload = {0};
   telemetry_payload.outcome = outcome;
-  telemetry_payload.duration_ns = record.time_ns - job->arrival_time;
+  telemetry_payload.duration_ns = record.time_ns - arrival_time;
   loom_service_telemetry_latency_observe(
       &service->telemetry.latency.outcomes[outcome],
       telemetry_payload.duration_ns);
@@ -252,139 +283,6 @@ static void loom_serve_image_request_end(
   loom_service_image_record_totals(service->telemetry.stream,
                                    &service->telemetry.totals);
   loom_serve_image_record_weights(service, record.time_ns);
-}
-
-static iree_status_t loom_serve_image_quote(iree_string_builder_t* output,
-                                            iree_string_view_t value) {
-  loom_output_stream_t stream;
-  loom_output_stream_for_builder(output, &stream);
-  return loom_json_write_escaped_string(&stream, value);
-}
-
-static iree_status_t loom_serve_image_response_begin(
-    iree_string_builder_t* output, const char* status) {
-  iree_string_builder_reset(output);
-  return iree_string_builder_append_format(
-      output,
-      "HTTP/1.1 %s\r\nContent-Type: application/json\r\nConnection: "
-      "close\r\n\r\n",
-      status);
-}
-
-// Each connection sends exactly one complete response. The transport copies
-// admitted bytes, so a slow or reset peer never holds a generator buffer.
-static loom_service_telemetry_outcome_t loom_serve_image_response_send(
-    loom_serve_image_service_t* service,
-    loom_serve_http_connection_t* connection, uint64_t request,
-    iree_string_view_t response) {
-  // A fresh response has no occupied send slots. Zero budget therefore means
-  // the carrier is closing; that can precede its failure callback publication.
-  if (loom_serve_http_connection_failed(connection) ||
-      !loom_serve_http_connection_can_send(connection)) {
-    loom_serve_http_connection_abort(connection);
-    return LOOM_SERVICE_TELEMETRY_CANCELLED;
-  }
-  iree_status_t status = loom_serve_http_connection_send(connection, response);
-  if (iree_status_is_ok(status)) {
-    loom_serve_http_connection_finish(connection);
-    return LOOM_SERVICE_TELEMETRY_COMPLETED;
-  } else {
-    const loom_service_telemetry_outcome_t outcome =
-        iree_status_is_cancelled(status) || iree_status_is_unavailable(status)
-            ? LOOM_SERVICE_TELEMETRY_CANCELLED
-            : LOOM_SERVICE_TELEMETRY_FAILED;
-    loom_serve_image_diagnose(service, request, status);
-    iree_status_free(status);
-    loom_serve_http_connection_abort(connection);
-    return outcome;
-  }
-}
-
-static iree_status_t loom_serve_image_rejection_response(
-    loom_serve_image_service_t* service,
-    loom_serve_http_connection_t* connection, uint64_t request,
-    const char* code, const char* type, iree_string_view_t message) {
-  iree_status_t status =
-      loom_serve_image_response_begin(&service->response, code);
-  if (iree_status_is_ok(status)) {
-    status = iree_string_builder_append_format(
-        &service->response, "{\"error\":{\"type\":\"%s\",\"message\":", type);
-  }
-  if (iree_status_is_ok(status)) {
-    status = loom_serve_image_quote(&service->response, message);
-  }
-  if (iree_status_is_ok(status)) {
-    status = iree_string_builder_append_cstring(&service->response, "}}");
-  }
-  if (iree_status_is_ok(status)) {
-    loom_serve_image_response_send(
-        service, connection, request,
-        iree_string_builder_view(&service->response));
-  } else {
-    loom_serve_http_connection_abort(connection);
-  }
-  return status;
-}
-
-// Rejections before admission own only a local receipt, not the active job.
-static iree_status_t loom_serve_image_reject(
-    loom_serve_image_service_t* service,
-    loom_serve_http_connection_t* connection, const loom_serve_image_job_t* job,
-    const char* code, iree_string_view_t message) {
-  const iree_status_t status = loom_serve_image_rejection_response(
-      service, connection, job->id, code, "image_request_error", message);
-  loom_serve_image_request_end(service, job, LOOM_SERVICE_TELEMETRY_REJECTED,
-                               status);
-  return status;
-}
-
-static double loom_serve_image_duration_ms(uint64_t duration_ns) {
-  return (double)duration_ns / 1000000.0;
-}
-
-static iree_status_t loom_serve_image_result_json(iree_string_builder_t* output,
-                                                  loom_serve_image_job_t* job,
-                                                  iree_host_size_t batch_size,
-                                                  iree_const_byte_span_t png) {
-  IREE_RETURN_IF_ERROR(loom_serve_image_response_begin(output, "200 OK"));
-  IREE_RETURN_IF_ERROR(iree_string_builder_append_format(
-      output, "{\"created\":%" PRId64 ",\"data\":[{\"b64_json\":\"",
-      loom_runtime_clock_now_unix_seconds()));
-  const iree_time_t base64_begin = iree_time_now();
-  const iree_host_size_t encoded_size =
-      iree_base64_encoded_size(png.data_length);
-  char* encoded = NULL;
-  iree_host_size_t capacity = 0;
-  IREE_RETURN_IF_ERROR(iree_string_builder_reserve_for_append(
-      output, encoded_size, &encoded, &capacity));
-  iree_host_size_t length = 0;
-  IREE_RETURN_IF_ERROR(iree_base64_encode(
-      png, iree_make_mutable_string_view(encoded, capacity), &length));
-  iree_string_builder_commit_append(output, length);
-  const iree_time_t base64_end = iree_time_now();
-  job->work.base64_ns = base64_end - base64_begin;
-  job->work.service_ns = base64_end - job->arrival_time;
-  const uint64_t pixels = (uint64_t)job->request.width * job->request.height;
-  return iree_string_builder_append_format(
-      output,
-      "\"}],\"timings\":{\"batch_size\":%zu,\"submission_n\":%" PRIu64
-      ",\"pixels\":%" PRIu64 ",\"png_bytes\":%" PRIu64
-      ",\"base64_bytes\":%zu,\"queue_ms\":%.9g,\"prepare_ms\":%.9g,"
-      "\"specialization_ms\":%.9g,\"admission_ms\":%.9g,"
-      "\"submission_ms\":%.9g,\"completion_wait_ms\":%.9g,"
-      "\"png_encode_ms\":%.9g,\"base64_encode_ms\":%.9g,"
-      "\"image_ready_ms\":%.9g,\"service_ms\":%.9g}}",
-      batch_size, job->completed_parts, pixels, job->work.png_bytes, length,
-      loom_serve_image_duration_ms(job->work.queue_ns),
-      loom_serve_image_duration_ms(job->work.prepare_ns),
-      loom_serve_image_duration_ms(job->work.specialization_ns),
-      loom_serve_image_duration_ms(job->work.admission_ns),
-      loom_serve_image_duration_ms(job->work.submit_ns),
-      loom_serve_image_duration_ms(job->work.execution_ns),
-      loom_serve_image_duration_ms(job->work.png_ns),
-      loom_serve_image_duration_ms(job->work.base64_ns),
-      loom_serve_image_duration_ms(job->work.image_ready_ns),
-      loom_serve_image_duration_ms(job->work.service_ns));
 }
 
 static iree_status_t loom_serve_image_cpu_run(
@@ -445,9 +343,11 @@ static iree_status_t loom_serve_image_cpu_run(
   if (iree_status_is_ok(status)) {
     job->work.png_bytes = png.data_length;
     IREE_TRACE_ZONE_BEGIN_NAMED(z_json, "loom_serve_image_encode_json");
-    status = loom_serve_image_result_json(
-        &service->cpu.response, job, service->cohort.count,
-        iree_make_const_byte_span(png.data, png.data_length));
+    iree_string_builder_reset(&service->cpu.response);
+    status = service->cpu.encode(
+        &job->request, iree_make_const_byte_span(png.data, png.data_length),
+        service->cohort.count, job->completed_parts, job->arrival_time,
+        &job->work, &service->cpu.response);
     IREE_TRACE_ZONE_END(z_json);
   }
   iree_allocator_free(service->host_allocator, png.data);
@@ -555,62 +455,69 @@ static iree_status_t loom_serve_image_service_submit(
   return iree_ok_status();
 }
 
-// Detaches the HTTP owner without releasing accepted CPU/device borrowers.
-// Execution failures have a response; ordinary cancellation just closes the
-// connection. Called on the serving owner, never on a native callback thread.
-static void loom_serve_image_job_disconnect(loom_serve_image_service_t* service,
-                                            loom_serve_image_job_t* job,
-                                            const iree_status_t status) {
-  if (!job->connection) {
-    return;
+static iree_status_t loom_serve_image_consumer_end(
+    loom_serve_image_consumer_t* consumer, loom_serve_image_result_t result,
+    const iree_status_t borrowed_status, iree_string_builder_t* output,
+    bool* out_delivered) {
+  *out_delivered = false;
+  if (!consumer->vtable) {
+    return iree_ok_status();
   }
-  if (iree_status_is_ok(status)) {
-    loom_serve_http_connection_abort(job->connection);
-  } else {
-    iree_string_view_t message = iree_status_message(status);
-    if (!message.size) {
-      message = iree_make_cstring_view(
-          iree_status_code_string(iree_status_code(status)));
-    }
-    iree_status_t response_status = loom_serve_image_rejection_response(
-        service, job->connection, job->id,
-        iree_status_is_resource_exhausted(status) ? "503 Service Unavailable"
-                                                  : "500 Internal Server Error",
-        "loom_execution_error", message);
-    if (!iree_status_is_ok(response_status)) {
-      loom_serve_image_diagnose(service, job->id, response_status);
-      iree_status_free(response_status);
-    }
+  if (!consumer->vtable->is_open(consumer->self)) {
+    loom_serve_image_consumer_discard(consumer);
+    return iree_ok_status();
   }
-  job->connection = NULL;
+  iree_status_t delivery_status = consumer->vtable->end(
+      consumer->self, result, borrowed_status, output, out_delivered);
+  *consumer = (loom_serve_image_consumer_t){0};
+  return delivery_status;
 }
 
-static void loom_serve_image_job_finish(
-    loom_serve_image_service_t* service, loom_serve_image_job_t* job,
-    loom_service_telemetry_outcome_t outcome) {
-  if (job->connection) {
-    if (outcome == LOOM_SERVICE_TELEMETRY_COMPLETED) {
-      outcome = loom_serve_image_response_send(
-          service, job->connection, job->id,
-          iree_string_builder_view(&service->cpu.response));
-      if (outcome == LOOM_SERVICE_TELEMETRY_COMPLETED) {
-        loom_service_telemetry_latency_publish_output(
-            &service->telemetry.latency, service->telemetry.stream, job->id,
-            job->arrival_time);
-      }
-    } else {
-      loom_serve_image_job_disconnect(
-          service, job,
-          iree_status_is_ok(job->status) ? service->status : job->status);
-    }
-  } else if (outcome == LOOM_SERVICE_TELEMETRY_COMPLETED) {
-    outcome = service->telemetry.failure_code
-                  ? LOOM_SERVICE_TELEMETRY_FAILED
-                  : LOOM_SERVICE_TELEMETRY_CANCELLED;
+static loom_service_telemetry_outcome_t loom_serve_image_result_outcome(
+    loom_serve_image_result_t result, bool delivered, bool delivery_failed) {
+  if (result == LOOM_SERVE_IMAGE_RESULT_GENERATION_FAILED) {
+    return LOOM_SERVICE_TELEMETRY_FAILED;
   }
-  loom_serve_image_request_end(
-      service, job, outcome,
-      iree_status_is_ok(job->status) ? service->status : job->status);
+  if (delivery_failed) {
+    return LOOM_SERVICE_TELEMETRY_FAILED;
+  }
+  if (!delivered || result == LOOM_SERVE_IMAGE_RESULT_CANCELLED) {
+    return LOOM_SERVICE_TELEMETRY_CANCELLED;
+  }
+  return result == LOOM_SERVE_IMAGE_RESULT_COMPLETED
+             ? LOOM_SERVICE_TELEMETRY_COMPLETED
+             : LOOM_SERVICE_TELEMETRY_REJECTED;
+}
+
+static void loom_serve_image_job_finish_with_status(
+    loom_serve_image_service_t* service, loom_serve_image_job_t* job,
+    loom_serve_image_result_t result, const iree_status_t borrowed_status) {
+  iree_string_builder_t* output = result == LOOM_SERVE_IMAGE_RESULT_COMPLETED
+                                      ? &service->cpu.response
+                                      : &service->response;
+  bool delivered = false;
+  iree_status_t delivery_status = loom_serve_image_consumer_end(
+      &job->consumer, result, borrowed_status, output, &delivered);
+  const bool delivery_failed = !iree_status_is_ok(delivery_status);
+  const loom_service_telemetry_outcome_t outcome =
+      loom_serve_image_result_outcome(result, delivered, delivery_failed);
+  if (outcome == LOOM_SERVICE_TELEMETRY_COMPLETED) {
+    loom_service_telemetry_latency_publish_output(&service->telemetry.latency,
+                                                  service->telemetry.stream,
+                                                  job->id, job->arrival_time);
+  }
+  if (result == LOOM_SERVE_IMAGE_RESULT_GENERATION_FAILED) {
+    loom_serve_image_request_end(service, job->id, job->arrival_time,
+                                 &job->work, outcome, borrowed_status);
+  } else if (delivery_failed) {
+    loom_serve_image_diagnose(service, job->id, delivery_status);
+    loom_serve_image_request_end(service, job->id, job->arrival_time,
+                                 &job->work, outcome, delivery_status);
+  } else {
+    loom_serve_image_request_end(service, job->id, job->arrival_time,
+                                 &job->work, outcome, borrowed_status);
+  }
+  iree_status_free(delivery_status);
   iree_status_free(job->status);
   iree_vm_buffer_release(job->prepared.bytes);
   loom_serve_image_request_deinitialize(&job->request);
@@ -618,34 +525,51 @@ static void loom_serve_image_job_finish(
   --service->count;
 }
 
+static void loom_serve_image_job_finish(loom_serve_image_service_t* service,
+                                        loom_serve_image_job_t* job,
+                                        loom_serve_image_result_t result,
+                                        const iree_status_t borrowed_status) {
+  // Delivery may retire before a captured semantic row. Preserve a terminal
+  // work-owner failure instead of misclassifying the later safe release as
+  // peer cancellation merely because the receipt is already empty.
+  const bool delivery_retired = !job->consumer.vtable;
+  const bool terminal_service_failure =
+      delivery_retired && service->telemetry.failure_code;
+  if (terminal_service_failure) {
+    result = LOOM_SERVE_IMAGE_RESULT_GENERATION_FAILED;
+  } else if (delivery_retired && result == LOOM_SERVE_IMAGE_RESULT_COMPLETED) {
+    result = LOOM_SERVE_IMAGE_RESULT_CANCELLED;
+  }
+  if (!iree_status_is_ok(job->status)) {
+    loom_serve_image_job_finish_with_status(service, job, result, job->status);
+  } else if (terminal_service_failure) {
+    loom_serve_image_job_finish_with_status(service, job, result,
+                                            service->failure);
+  } else {
+    loom_serve_image_job_finish_with_status(service, job, result,
+                                            borrowed_status);
+  }
+}
+
 static void loom_serve_image_finish(loom_serve_image_service_t* service,
-                                    loom_service_telemetry_outcome_t outcome) {
+                                    loom_serve_image_result_t result,
+                                    const iree_status_t borrowed_status) {
   for (iree_host_size_t i = service->cohort.next; i < service->cohort.count;
        ++i) {
-    loom_serve_image_job_finish(service, service->cohort.jobs[i], outcome);
+    loom_serve_image_job_finish(service, service->cohort.jobs[i], result,
+                                borrowed_status);
   }
   service->cohort.count = 0;
   service->cohort.next = 0;
   service->phase = IMAGE_PHASE_IDLE;
 }
 
-static void loom_serve_image_reject_cohort(loom_serve_image_service_t* service,
-                                           const char* code,
-                                           iree_string_view_t message) {
+static void loom_serve_image_reject_cohort(
+    loom_serve_image_service_t* service, loom_serve_image_result_t result,
+    const iree_status_t borrowed_status) {
   for (iree_host_size_t i = 0; i < service->cohort.count; ++i) {
-    loom_serve_image_job_t* job = service->cohort.jobs[i];
-    if (job->connection) {
-      service->status = iree_status_join(
-          service->status, loom_serve_image_rejection_response(
-                               service, job->connection, job->id, code,
-                               "image_request_error", message));
-      job->connection = NULL;
-      loom_serve_image_job_finish(service, job,
-                                  LOOM_SERVICE_TELEMETRY_REJECTED);
-    } else {
-      loom_serve_image_job_finish(service, job,
-                                  LOOM_SERVICE_TELEMETRY_CANCELLED);
-    }
+    loom_serve_image_job_finish(service, service->cohort.jobs[i], result,
+                                borrowed_status);
   }
   service->cohort.count = 0;
   service->cohort.next = 0;
@@ -660,25 +584,17 @@ static void loom_serve_image_preparation_complete(
   iree_host_size_t retained = 0;
   for (iree_host_size_t i = 0; i < service->cohort.count; ++i) {
     loom_serve_image_job_t* job = service->cohort.jobs[i];
-    if (!job->connection || service->stopping) {
-      loom_serve_image_job_finish(service, job,
-                                  service->telemetry.failure_code
-                                      ? LOOM_SERVICE_TELEMETRY_FAILED
-                                      : LOOM_SERVICE_TELEMETRY_CANCELLED);
+    if (!job->consumer.vtable || service->stopping) {
+      loom_serve_image_job_finish(
+          service, job,
+          service->telemetry.failure_code
+              ? LOOM_SERVE_IMAGE_RESULT_GENERATION_FAILED
+              : LOOM_SERVE_IMAGE_RESULT_CANCELLED,
+          service->failure);
     } else if (!iree_status_is_ok(job->status)) {
-      iree_string_view_t message = iree_status_message(job->status);
-      if (!message.size) {
-        message = IREE_SV("source rejected image input");
-      }
       loom_serve_image_diagnose(service, job->id, job->status);
-      service->status = iree_status_join(
-          service->status,
-          loom_serve_image_rejection_response(service, job->connection, job->id,
-                                              "400 Bad Request",
-                                              "image_request_error", message));
-      job->connection = NULL;
-      loom_serve_image_job_finish(service, job,
-                                  LOOM_SERVICE_TELEMETRY_REJECTED);
+      loom_serve_image_job_finish(
+          service, job, LOOM_SERVE_IMAGE_RESULT_REQUEST_REJECTED, job->status);
     } else {
       service->cohort.jobs[retained++] = job;
     }
@@ -718,21 +634,23 @@ static void loom_serve_image_select(loom_serve_image_service_t* service) {
 }
 
 // Device work has retired, but its complete RGBA8 result remains borrowed until
-// the last surviving encoder releases it. Only one PNG/base64 buffer is live.
+// the last surviving encoder releases it. Only one PNG/body workspace is live.
 static void loom_serve_image_encode_next(loom_serve_image_service_t* service) {
   while (service->cohort.next < service->cohort.count &&
-         !service->cohort.jobs[service->cohort.next]->connection) {
-    loom_serve_image_job_finish(service,
-                                service->cohort.jobs[service->cohort.next++],
-                                LOOM_SERVICE_TELEMETRY_COMPLETED);
+         !service->cohort.jobs[service->cohort.next]->consumer.vtable) {
+    loom_serve_image_job_finish(
+        service, service->cohort.jobs[service->cohort.next++],
+        LOOM_SERVE_IMAGE_RESULT_COMPLETED, iree_ok_status());
   }
   if (service->cohort.next == service->cohort.count) {
-    loom_serve_image_finish(service, LOOM_SERVICE_TELEMETRY_COMPLETED);
+    loom_serve_image_finish(service, LOOM_SERVE_IMAGE_RESULT_COMPLETED,
+                            iree_ok_status());
   } else {
     const loom_serve_image_job_t* job =
         service->cohort.jobs[service->cohort.next];
     service->cpu.rgba = iree_make_const_byte_span(
         service->cohort.rgba.data + job->output_offset, job->output_length);
+    service->cpu.encode = job->consumer.vtable->encode;
     loom_serve_image_schedule_cpu(service, IMAGE_PHASE_ENCODING);
   }
 }
@@ -741,9 +659,11 @@ static void loom_serve_image_prepared(loom_serve_image_service_t* service,
                                       bool* progress) {
   if (service->stopping || !loom_serve_image_has_peer(service)) {
     service->generator.discard_batch(service->generator.self);
-    loom_serve_image_finish(service, service->telemetry.failure_code
-                                         ? LOOM_SERVICE_TELEMETRY_FAILED
-                                         : LOOM_SERVICE_TELEMETRY_CANCELLED);
+    loom_serve_image_finish(service,
+                            service->telemetry.failure_code
+                                ? LOOM_SERVE_IMAGE_RESULT_GENERATION_FAILED
+                                : LOOM_SERVE_IMAGE_RESULT_CANCELLED,
+                            service->failure);
     *progress = true;
     return;
   }
@@ -759,9 +679,12 @@ static void loom_serve_image_prepared(loom_serve_image_service_t* service,
     // No eligible release can satisfy admission; waiting on queued peers
     // would deadlock mutually inadmissible requests.
     service->generator.discard_batch(service->generator.self);
+    iree_status_t status =
+        iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
+                         "model parameters exceed available capacity");
     loom_serve_image_reject_cohort(
-        service, "503 Service Unavailable",
-        IREE_SV("model parameters exceed available capacity"));
+        service, LOOM_SERVE_IMAGE_RESULT_REQUEST_REJECTED, status);
+    iree_status_free(status);
     *progress = true;
     return;
   } else if (iree_status_is_ok(service->status)) {
@@ -769,7 +692,8 @@ static void loom_serve_image_prepared(loom_serve_image_service_t* service,
   }
   *progress = true;
   if (!iree_status_is_ok(service->status)) {
-    loom_serve_image_finish(service, LOOM_SERVICE_TELEMETRY_FAILED);
+    loom_serve_image_finish(service, LOOM_SERVE_IMAGE_RESULT_GENERATION_FAILED,
+                            service->status);
   }
 }
 
@@ -819,19 +743,17 @@ static void loom_serve_image_collect(loom_serve_image_service_t* service,
   if (service->phase == IMAGE_PHASE_BATCHING &&
       iree_status_is_invalid_argument(cpu_status) &&
       iree_status_is_ok(service->status)) {
-    iree_string_view_t message = iree_status_message(cpu_status);
-    if (!message.size) {
-      message = IREE_SV("source rejected image cohort");
-    }
     loom_serve_image_diagnose(service, loom_serve_image_active(service),
                               cpu_status);
-    loom_serve_image_reject_cohort(service, "400 Bad Request", message);
+    loom_serve_image_reject_cohort(
+        service, LOOM_SERVE_IMAGE_RESULT_REQUEST_REJECTED, cpu_status);
     iree_status_free(cpu_status);
     return;
   }
   service->status = iree_status_join(service->status, cpu_status);
   if (!iree_status_is_ok(service->status)) {
-    loom_serve_image_finish(service, LOOM_SERVICE_TELEMETRY_FAILED);
+    loom_serve_image_finish(service, LOOM_SERVE_IMAGE_RESULT_GENERATION_FAILED,
+                            service->status);
     return;
   }
   if (iree_any_bit_set(ready, IMAGE_EVENT_DEVICE)) {
@@ -862,7 +784,8 @@ static void loom_serve_image_collect(loom_serve_image_service_t* service,
     service->cohort.rgba = service->generator.complete(service->generator.self);
     IREE_TRACE_ZONE_END(z_complete);
     if (service->device.cancelled) {
-      loom_serve_image_finish(service, LOOM_SERVICE_TELEMETRY_CANCELLED);
+      loom_serve_image_finish(service, LOOM_SERVE_IMAGE_RESULT_CANCELLED,
+                              iree_ok_status());
       return;
     }
     service->telemetry.totals.generated_images += service->cohort.count;
@@ -892,9 +815,9 @@ static void loom_serve_image_collect(loom_serve_image_service_t* service,
     service->phase = IMAGE_PHASE_SPECIALIZING;
     service->phase_start = iree_time_now();
   } else {
-    loom_serve_image_job_finish(service,
-                                service->cohort.jobs[service->cohort.next++],
-                                LOOM_SERVICE_TELEMETRY_COMPLETED);
+    loom_serve_image_job_finish(
+        service, service->cohort.jobs[service->cohort.next++],
+        LOOM_SERVE_IMAGE_RESULT_COMPLETED, iree_ok_status());
     loom_serve_image_encode_next(service);
   }
 }
@@ -904,18 +827,19 @@ static void loom_serve_image_prune(loom_serve_image_service_t* service,
   for (iree_host_size_t i = service->cohort.next; i < service->cohort.count;
        ++i) {
     loom_serve_image_job_t* job = service->cohort.jobs[i];
-    if (job->connection && loom_serve_http_connection_failed(job->connection)) {
-      loom_serve_http_connection_abort(job->connection);
-      job->connection = NULL;
+    if (job->consumer.vtable &&
+        !loom_serve_image_consumer_is_open(&job->consumer)) {
+      loom_serve_image_consumer_discard(&job->consumer);
       *progress = true;
     }
   }
   iree_host_size_t retained = 0;
   for (iree_host_size_t i = 0; i < service->pending_count; ++i) {
     loom_serve_image_job_t* job = service->pending[i];
-    if (loom_serve_http_connection_failed(job->connection)) {
-      loom_serve_image_job_finish(service, job,
-                                  LOOM_SERVICE_TELEMETRY_CANCELLED);
+    if (!loom_serve_image_consumer_is_open(&job->consumer)) {
+      loom_serve_image_consumer_discard(&job->consumer);
+      loom_serve_image_job_finish(
+          service, job, LOOM_SERVE_IMAGE_RESULT_CANCELLED, iree_ok_status());
       *progress = true;
     } else {
       service->pending[retained++] = job;
@@ -924,79 +848,70 @@ static void loom_serve_image_prune(loom_serve_image_service_t* service,
   service->pending_count = retained;
 }
 
-static iree_status_t loom_serve_image_accept(
-    void* self, loom_serve_http_connection_t* connection,
-    const loom_serve_http_request_t* request,
-    loom_runtime_service_flags_t flags) {
-  loom_serve_image_service_t* service = self;
-  loom_serve_image_job_t receipt = {
-      .id = ++service->telemetry.counters.requests,
-      .connection = connection,
-      .arrival_time = iree_time_now()};
-  const loom_runtime_telemetry_record_t begin = {
-      .time_ns = receipt.arrival_time,
-      .request = receipt.id,
-      .event = &LOOM_SERVICE_TELEMETRY_REQUEST_BEGIN};
-  loom_runtime_telemetry_stream_append(service->telemetry.stream, &begin);
-  if (!iree_string_view_equal(request->method, IREE_SV("POST")) ||
-      !iree_string_view_equal(request->path,
-                              IREE_SV("/v1/images/generations"))) {
-    return loom_serve_image_reject(service, connection, &receipt,
-                                   "404 Not Found",
-                                   IREE_SV("unknown image endpoint"));
+loom_serve_image_request_options_t loom_serve_image_service_request_options(
+    const loom_serve_image_service_t* service) {
+  return (loom_serve_image_request_options_t){
+      .model = service->options.name,
+      .width = service->options.width,
+      .height = service->options.height,
+      .host_allocator = service->host_allocator,
+  };
+}
+
+iree_status_t loom_serve_image_service_try_accept(
+    loom_serve_image_service_t* service, loom_serve_image_request_t* request,
+    iree_time_t arrival_time, loom_serve_image_consumer_t* consumer,
+    bool* out_accepted) {
+  *out_accepted = false;
+  if (service->stopping) {
+    return iree_make_status(IREE_STATUS_UNAVAILABLE,
+                            "image generation is stopping");
   }
-  iree_string_view_t content_type;
-  if (!loom_serve_http_request_lookup_header(request, IREE_SV("content-type"),
-                                             &content_type) ||
-      !(iree_string_view_equal_case(content_type,
-                                    IREE_SV("application/json")) ||
-        iree_string_view_equal_case(
-            content_type, IREE_SV("application/json; charset=utf-8")))) {
-    return loom_serve_image_reject(
-        service, connection, &receipt, "415 Unsupported Media Type",
-        IREE_SV("Content-Type must be application/json"));
-  }
-  iree_status_t status = loom_serve_image_request_initialize(
-      loom_serve_http_request_body_text(request), service->options.name,
-      service->options.width, service->options.height, service->host_allocator,
-      &receipt.request);
-  if (!iree_status_is_ok(status)) {
-    iree_string_view_t message = iree_status_message(status);
-    if (!message.size) {
-      message = iree_make_cstring_view(
-          iree_status_code_string(iree_status_code(status)));
-    }
-    iree_status_t response_status = loom_serve_image_reject(
-        service, connection, &receipt,
-        iree_status_is_resource_exhausted(status) ? "503 Service Unavailable"
-                                                  : "400 Bad Request",
-        message);
-    loom_serve_image_diagnose(service, receipt.id, status);
-    iree_status_free(status);
-    return response_status;
-  }
+  iree_host_size_t png_length = 0;
+  IREE_RETURN_IF_ERROR(loom_serve_image_rgba8_png_size(
+      request->width, request->height, &png_length));
   if (service->count == service->capacity) {
-    loom_serve_image_request_deinitialize(&receipt.request);
-    return loom_serve_image_reject(service, connection, &receipt,
-                                   "503 Service Unavailable",
-                                   IREE_SV("image admission queue is full"));
+    return iree_ok_status();
   }
   loom_serve_image_job_t* job = NULL;
-  status = iree_allocator_malloc(service->host_allocator, sizeof(*job),
-                                 (void**)&job);
-  if (iree_status_is_ok(status)) {
-    *job = receipt;
-    job->output_length =
-        (iree_host_size_t)job->request.width * job->request.height * 4;
-    service->pending[service->pending_count++] = job;
-    ++service->count;
+  IREE_RETURN_IF_ERROR(iree_allocator_malloc(service->host_allocator,
+                                             sizeof(*job), (void**)&job));
+  *job = (loom_serve_image_job_t){
+      .id = loom_serve_image_request_begin(service, arrival_time),
+      .consumer = *consumer,
+      .arrival_time = arrival_time,
+      .request = *request,
+      .output_length = (iree_host_size_t)request->width * request->height * 4};
+  *request = (loom_serve_image_request_t){0};
+  *consumer = (loom_serve_image_consumer_t){0};
+  service->pending[service->pending_count++] = job;
+  ++service->count;
+  *out_accepted = true;
+  return iree_ok_status();
+}
+
+void loom_serve_image_service_decline(loom_serve_image_service_t* service,
+                                      iree_time_t arrival_time,
+                                      loom_serve_image_consumer_t* consumer,
+                                      loom_serve_image_result_t result,
+                                      const iree_status_t request_status) {
+  const uint64_t request =
+      loom_serve_image_request_begin(service, arrival_time);
+  bool delivered = false;
+  iree_status_t delivery_status = loom_serve_image_consumer_end(
+      consumer, result, request_status, &service->response, &delivered);
+  const bool delivery_failed = !iree_status_is_ok(delivery_status);
+  const loom_service_telemetry_outcome_t outcome =
+      loom_serve_image_result_outcome(result, delivered, delivery_failed);
+  if (delivery_failed) {
+    loom_serve_image_diagnose(service, request, delivery_status);
+    loom_serve_image_request_end(service, request, arrival_time, NULL, outcome,
+                                 delivery_status);
   } else {
-    loom_serve_http_connection_abort(connection);
-    loom_serve_image_request_end(service, &receipt,
-                                 LOOM_SERVICE_TELEMETRY_FAILED, status);
-    loom_serve_image_request_deinitialize(&receipt.request);
+    loom_serve_image_request_end(service, request, arrival_time, NULL, outcome,
+                                 request_status);
   }
-  return status;
+  iree_status_free(delivery_status);
 }
 
 static iree_status_t loom_serve_image_sample(
@@ -1070,17 +985,26 @@ static void loom_serve_image_stop(loom_serve_image_service_t* service) {
     loom_serve_image_event(service, &LOOM_SERVICE_IMAGE_SHUTDOWN,
                            loom_serve_image_active(service));
   }
-  const loom_service_telemetry_outcome_t outcome =
-      service->telemetry.failure_code ? LOOM_SERVICE_TELEMETRY_FAILED
-                                      : LOOM_SERVICE_TELEMETRY_CANCELLED;
+  const loom_serve_image_result_t result =
+      service->telemetry.failure_code
+          ? LOOM_SERVE_IMAGE_RESULT_GENERATION_FAILED
+          : LOOM_SERVE_IMAGE_RESULT_CANCELLED;
   for (iree_host_size_t i = 0; i < service->pending_count; ++i) {
-    loom_serve_image_job_finish(service, service->pending[i], outcome);
+    loom_serve_image_job_finish(service, service->pending[i], result,
+                                service->failure);
   }
   service->pending_count = 0;
   for (iree_host_size_t i = service->cohort.next; i < service->cohort.count;
        ++i) {
     loom_serve_image_job_t* job = service->cohort.jobs[i];
-    loom_serve_image_job_disconnect(service, job, service->status);
+    bool delivered = false;
+    iree_status_t delivery_status =
+        loom_serve_image_consumer_end(&job->consumer, result, service->failure,
+                                      &service->response, &delivered);
+    if (!iree_status_is_ok(delivery_status)) {
+      loom_serve_image_diagnose(service, job->id, delivery_status);
+    }
+    iree_status_free(delivery_status);
   }
 }
 
@@ -1146,6 +1070,7 @@ static iree_status_t loom_serve_image_advance(
       service->stopping || !iree_status_is_ok(service->status));
   if (!service->stopping && !iree_status_is_ok(service->status)) {
     service->telemetry.failure_code = iree_status_code(service->status);
+    service->failure = iree_status_clone(service->status);
     loom_serve_image_stop(service);
     *out_progress = true;
   }
@@ -1159,17 +1084,15 @@ static iree_status_t loom_serve_image_advance(
       service->generator.discard_batch(service->generator.self);
       loom_serve_image_diagnose(service, loom_serve_image_active(service),
                                 status);
-      loom_serve_image_reject_cohort(service,
-                                     iree_status_is_resource_exhausted(status)
-                                         ? "503 Service Unavailable"
-                                         : "422 Unprocessable Entity",
-                                     iree_status_message(status));
+      loom_serve_image_reject_cohort(
+          service, LOOM_SERVE_IMAGE_RESULT_GENERATION_REJECTED, status);
       iree_status_free(status);
       *out_progress = true;
     } else if (complete) {
       if (cancel) {
         service->generator.discard_batch(service->generator.self);
-        loom_serve_image_finish(service, LOOM_SERVICE_TELEMETRY_CANCELLED);
+        loom_serve_image_finish(service, LOOM_SERVE_IMAGE_RESULT_CANCELLED,
+                                iree_ok_status());
       } else {
         const iree_time_t now = iree_time_now();
         const iree_duration_t specialization_ns = now - service->phase_start;
@@ -1189,7 +1112,8 @@ static iree_status_t loom_serve_image_advance(
     service->status = loom_serve_image_service_submit(service);
     *out_progress = true;
     if (!iree_status_is_ok(service->status)) {
-      loom_serve_image_finish(service, LOOM_SERVICE_TELEMETRY_FAILED);
+      loom_serve_image_finish(
+          service, LOOM_SERVE_IMAGE_RESULT_GENERATION_FAILED, service->status);
     }
   }
   if (!service->stopping && iree_status_is_ok(service->status) &&
@@ -1218,6 +1142,7 @@ static iree_status_t loom_serve_image_advance(
   }
   if (!service->stopping && !iree_status_is_ok(service->status)) {
     service->telemetry.failure_code = iree_status_code(service->status);
+    service->failure = iree_status_clone(service->status);
     loom_serve_image_stop(service);
     *out_progress = true;
   }
@@ -1225,6 +1150,9 @@ static iree_status_t loom_serve_image_advance(
   service->status = iree_ok_status();
   if (!iree_status_is_ok(status)) {
     service->telemetry.failure_code = iree_status_code(status);
+    if (iree_status_is_ok(service->failure)) {
+      service->failure = iree_status_clone(status);
+    }
     loom_serve_image_diagnose(service, loom_serve_image_active(service),
                               status);
   }
@@ -1245,10 +1173,8 @@ loom_serve_service_t loom_serve_image_service_interface(
   return (loom_serve_service_t){
       .name = service->options.name,
       .runtime = {.self = service, .vtable = &vtable},
-      .accept = loom_serve_image_accept,
       .tokenizer = service->generator.tokenizer,
       .kind = LOOM_SERVICE_KIND_IMAGE,
-      .endpoint = loom_serve_service_endpoint(LOOM_SERVICE_KIND_IMAGE),
       .capabilities = {.input_modalities = {IREE_ARRAYSIZE(input_modalities),
                                             input_modalities},
                        .output_modalities = {IREE_ARRAYSIZE(output_modalities),
@@ -1274,9 +1200,11 @@ void loom_serve_image_service_free(loom_serve_image_service_t* service) {
   }
   if (service->phase == IMAGE_PHASE_WAITING) {
     service->generator.discard_batch(service->generator.self);
-    loom_serve_image_finish(service, service->telemetry.failure_code
-                                         ? LOOM_SERVICE_TELEMETRY_FAILED
-                                         : LOOM_SERVICE_TELEMETRY_CANCELLED);
+    loom_serve_image_finish(service,
+                            service->telemetry.failure_code
+                                ? LOOM_SERVE_IMAGE_RESULT_GENERATION_FAILED
+                                : LOOM_SERVE_IMAGE_RESULT_CANCELLED,
+                            service->failure);
   }
   loom_service_execution_reconfiguration_free(service->reconfiguration);
   service->generator.set_observer(service->generator.self,
@@ -1295,6 +1223,7 @@ void loom_serve_image_service_free(loom_serve_image_service_t* service) {
   if (service->telemetry.owns_stream) {
     loom_runtime_telemetry_stream_free(service->telemetry.stream);
   }
+  iree_status_free(service->failure);
   iree_allocator_free_aligned(host_allocator, service);
 }
 

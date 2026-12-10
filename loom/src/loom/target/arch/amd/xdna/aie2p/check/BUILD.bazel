@@ -43,6 +43,7 @@ loom_cc_library(
         "//loom/src/loom/ops:op_defs",
         "//loom/src/loom/ops/low",
         "//loom/src/loom/target/arch/amd/xdna/aie2p:program_source",
+        "//loom/src/loom/target/arch/amd/xdna/aie2p:target_facts",
         "//loom/src/loom/target/arch/amd/xdna/aie2p/array:plan",
         "//loom/src/loom/target/arch/amd/xdna/aie2p/array:program",
         "//loom/src/loom/target/arch/amd/xdna/aie2p/array:resident",

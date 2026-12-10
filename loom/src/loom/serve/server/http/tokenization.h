@@ -9,10 +9,44 @@
 
 #include "iree/base/api.h"
 #include "iree/tokenizer/tokenizer.h"
+#include "loom/serve/transport/http/request.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+// CPU utility selected before parser-owned request metadata can retire.
+typedef enum loom_serve_http_tokenization_operation_e {
+  LOOM_SERVE_HTTP_TOKENIZATION_ENCODE = 0,
+  LOOM_SERVE_HTTP_TOKENIZATION_DECODE,
+} loom_serve_http_tokenization_operation_t;
+
+// Independently owned input for one asynchronous tokenization utility.
+typedef struct loom_serve_http_tokenization_input_t {
+  // Retained immutable request-body storage.
+  iree_byte_sequence_t* body_sequence;
+  // Contiguous body view borrowing |body_sequence| until deinitialization.
+  iree_string_view_t body;
+  // Route operation captured independently of request path storage.
+  loom_serve_http_tokenization_operation_t operation;
+} loom_serve_http_tokenization_input_t;
+
+// Retains a completed non-multipart request body and captures |operation|.
+// The resulting input has no dependency on parser-owned request metadata.
+void loom_serve_http_tokenization_input_initialize(
+    const loom_serve_http_request_t* request,
+    loom_serve_http_tokenization_operation_t operation,
+    loom_serve_http_tokenization_input_t* out_input);
+
+// Releases input storage after every asynchronous borrower has retired.
+void loom_serve_http_tokenization_input_deinitialize(
+    loom_serve_http_tokenization_input_t* input);
+
+// Executes the captured operation against independently retained input.
+iree_status_t loom_serve_http_tokenization_execute(
+    const loom_serve_http_tokenization_input_t* input,
+    const iree_tokenizer_t* tokenizer, iree_string_builder_t* output,
+    iree_allocator_t host_allocator);
 
 // CPU-only raw tokenizer protocol. The caller has already routed the required
 // model selector. Requests accept content/string, add_special=false,

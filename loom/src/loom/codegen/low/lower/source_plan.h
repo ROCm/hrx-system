@@ -145,8 +145,12 @@ typedef struct loom_low_lower_selected_plan_t {
     const loom_low_lower_projected_call_plan_t* projected_call;
     // Shared bounded-allocation plan owned by the function lowering arena.
     loom_low_lower_function_storage_plan_t* function_storage;
-    // Cold diagnostic retained until an unavailable operation is demanded.
-    const loom_low_lower_source_rejection_t* rejection;
+    struct {
+      // Cold diagnostic detail, or NULL when no target contract exists.
+      const loom_low_lower_source_rejection_t* rejection;
+      // Canonical address retained independently of the rejection reason.
+      const loom_low_lower_source_memory_record_t* memory;
+    } unavailable;
   } data;
   // Selected plan representation.
   loom_low_lower_selected_plan_kind_t kind;

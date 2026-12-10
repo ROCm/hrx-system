@@ -68,7 +68,6 @@ iree_status_t loom_xdna_emit_artifact(
 
   const loom_xdna_artifact_backend_t* backend = NULL;
   const loom_op_t* deployment_origin = NULL;
-  iree_string_view_t deployment_key = iree_string_view_empty();
   const loom_op_t* first_function = NULL;
   iree_string_view_t first_contract = IREE_SV("<none>");
   const loom_symbol_t* symbol = NULL;
@@ -124,18 +123,16 @@ iree_status_t loom_xdna_emit_artifact(
     if (!target.descriptor_set) {
       return iree_ok_status();
     }
-    const iree_string_view_t key =
-        target.target_facts ? backend->deployment_key(target.target_facts)
-                            : iree_string_view_empty();
-    if (!iree_string_view_is_empty(key)) {
-      if (!sources.deployment) {
-        sources.deployment = target.target_facts;
-        deployment_origin = op;
-        deployment_key = key;
-      } else if (!iree_string_view_equal(key, deployment_key)) {
+    const loom_xdna_deployment_t* deployment =
+        target.target_facts ? backend->deployment(target.target_facts) : NULL;
+    if (!loom_xdna_deployment_satisfies(sources.deployment, deployment)) {
+      if (!loom_xdna_deployment_satisfies(deployment, sources.deployment)) {
         return loom_xdna_conflicting_deployment(
-            request, op, name, key, deployment_origin, deployment_key);
+            request, op, name, deployment->key, deployment_origin,
+            sources.deployment->key);
       }
+      sources.deployment = deployment;
+      deployment_origin = op;
     }
     sources.entries[sources.count++] = (loom_xdna_entry_t){
         .function_op = op, .name = name, .contract = bundle};

@@ -127,6 +127,9 @@ enum loom_value_fact_flag_bits_e {
   LOOM_VALUE_FACT_TOPOLOGY_WORKGROUP_Y = 1u << 19,
   // The value is the full z-dimension workgroup id domain for a kernel launch.
   LOOM_VALUE_FACT_TOPOLOGY_WORKGROUP_Z = 1u << 20,
+  // The float encoding has a clear sign bit, including at zero. Shares the
+  // integer topology bit above; FLOAT distinguishes the two interpretations.
+  LOOM_VALUE_FACT_FLOAT_SIGN_CLEAR = 1u << 20,
   // The floating-point value is known to be NaN. This does not imply EXACT:
   // facts derived from a raw signaling-NaN bit pattern intentionally preserve
   // the producing operation because the compact fact payload does not retain
@@ -478,6 +481,11 @@ static inline bool loom_value_facts_is_boolean(loom_value_facts_t facts) {
 
 static inline bool loom_value_facts_is_float(loom_value_facts_t facts) {
   return (facts.flags & LOOM_VALUE_FACT_FLOAT) != 0;
+}
+
+static inline bool loom_value_facts_float_sign_clear(loom_value_facts_t facts) {
+  return iree_all_bits_set(
+      facts.flags, LOOM_VALUE_FACT_FLOAT | LOOM_VALUE_FACT_FLOAT_SIGN_CLEAR);
 }
 
 static inline bool loom_value_facts_is_nan(loom_value_facts_t facts) {
