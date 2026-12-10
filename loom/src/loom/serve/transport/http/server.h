@@ -166,12 +166,6 @@ void loom_serve_http_connection_upgrade(
 bool loom_serve_http_connection_failed(
     loom_serve_http_connection_t* connection);
 
-// Whether the peer has failed or stopped sending. The transport still answers
-// a peer that half-closed after its request; an application whose responses
-// run long treats it as gone, since clients close rather than half-close.
-bool loom_serve_http_connection_closed(
-    loom_serve_http_connection_t* connection);
-
 // True when a send slot is available. Completions post the server notification;
 // a slow client therefore pauses only the application row using that peer.
 bool loom_serve_http_connection_can_send(

@@ -378,12 +378,12 @@ typedef struct loom_router_send_wait_t {
 } loom_router_send_wait_t;
 
 static bool loom_router_client_alive(void* user_data) {
-  return !loom_serve_http_connection_closed(user_data);
+  return !loom_serve_http_connection_failed(user_data);
 }
 
 static bool loom_router_send_ready(void* user_data) {
   loom_router_send_wait_t* wait = user_data;
-  return loom_serve_http_connection_closed(wait->connection) ||
+  return loom_serve_http_connection_failed(wait->connection) ||
          loom_serve_http_connection_can_send(wait->connection) ||
          loom_router_is_stopping(wait->router);
 }
@@ -399,7 +399,7 @@ static iree_status_t loom_router_send(loom_router_t* router,
     return iree_make_status(IREE_STATUS_DEADLINE_EXCEEDED,
                             "client accepted no output within the timeout");
   }
-  if (loom_serve_http_connection_closed(connection)) {
+  if (loom_serve_http_connection_failed(connection)) {
     return iree_make_status(IREE_STATUS_CANCELLED, "client disconnected");
   }
   if (loom_router_is_stopping(router)) {
@@ -621,7 +621,7 @@ static void loom_router_forward(loom_router_worker_t* worker,
   for (iree_host_size_t i = 0; i < count; ++i) {
     const iree_host_size_t index = worker->order[i];
     const uint64_t epoch = loom_router_begin(router, index, route->tokens);
-    // Closing the instance connection is how a client that went away cancels
+    // Resetting the instance connection is how a client that went away cancels
     // its request there, so every wait on the instance watches the client.
     loom_router_client_watch(&worker->client, loom_router_client_alive,
                              connection);

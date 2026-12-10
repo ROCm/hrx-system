@@ -1596,14 +1596,6 @@ static const iree_net_carrier_vtable_t iree_net_stream_carrier_vtable = {
     .shutdown = iree_net_stream_carrier_shutdown,
 };
 
-IREE_API_EXPORT iree_async_socket_t* iree_net_stream_carrier_socket(
-    iree_net_carrier_t* carrier) {
-  if (!carrier || carrier->vtable != &iree_net_stream_carrier_vtable) {
-    return NULL;
-  }
-  return ((iree_net_stream_carrier_t*)carrier)->socket;
-}
-
 IREE_API_EXPORT iree_status_t iree_net_stream_carrier_create(
     iree_async_proactor_t* proactor, iree_async_socket_t* socket,
     iree_async_buffer_pool_t* receive_pool,

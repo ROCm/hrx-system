@@ -705,46 +705,6 @@ TEST_F(HttpServerTest, CancellationPreservesClaimedInputThroughPeerRetirement) {
   loom_serve_http_connection_abort(connection);
 }
 
-TEST_F(HttpServerTest, APeerThatStopsSendingIsStillOpenAndAnswered) {
-  int client = Connect();
-  ASSERT_TRUE(Write(client, "GET /healthz HTTP/1.1\r\nHost: local\r\n\r\n"));
-  const loom_serve_http_request_t* request = nullptr;
-  auto* connection = Take(&request);
-  ASSERT_NE(connection, nullptr);
-  ASSERT_EQ(shutdown(client, SHUT_WR), 0);
-  iree_notification_await(
-      loom_serve_http_server_notification(server_),
-      [](void*) { return false; }, nullptr, iree_make_timeout_ms(200));
-  EXPECT_FALSE(loom_serve_http_connection_closed(connection));
-  IREE_ASSERT_OK(loom_serve_http_connection_send(
-      connection, IREE_SV("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nOK")));
-  loom_serve_http_connection_finish(connection);
-  EXPECT_EQ(Read(client), "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nOK");
-  ASSERT_EQ(close(client), 0);
-}
-
-TEST_F(HttpServerTest, APeerThatResetsReadsAsClosed) {
-  int client = Connect();
-  ASSERT_TRUE(Write(client, "GET /healthz HTTP/1.1\r\nHost: local\r\n\r\n"));
-  const loom_serve_http_request_t* request = nullptr;
-  auto* connection = Take(&request);
-  ASSERT_NE(connection, nullptr);
-  EXPECT_FALSE(loom_serve_http_connection_closed(connection));
-  const struct linger reset = {1, 0};
-  ASSERT_EQ(setsockopt(client, SOL_SOCKET, SO_LINGER, &reset, sizeof(reset)),
-            0);
-  ASSERT_EQ(close(client), 0);
-  iree_notification_await(
-      loom_serve_http_server_notification(server_),
-      [](void* value) {
-        return loom_serve_http_connection_closed(
-            static_cast<loom_serve_http_connection_t*>(value));
-      },
-      connection, iree_make_timeout_ms(10000));
-  EXPECT_TRUE(loom_serve_http_connection_closed(connection));
-  loom_serve_http_connection_abort(connection);
-}
-
 TEST_F(HttpServerTest, PeerResetReturnsOwnershipAndListenerSurvives) {
   int client = Connect();
   ASSERT_TRUE(Write(client, "GET /healthz HTTP/1.1\r\nHost: local\r\n\r\n"));

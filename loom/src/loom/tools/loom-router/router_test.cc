@@ -132,7 +132,7 @@ class MockInstance {
   std::atomic<int> delay_ms{0};
   std::atomic<int> event_delay_ms{20};
   std::atomic<int> refuse_with{0};
-  // Requests whose router connection closed while the mock was still delaying.
+  // Requests whose router connection was reset while the mock was delaying.
   std::atomic<int> abandoned{0};
 
  private:
@@ -264,7 +264,7 @@ class MockInstance {
     pollfd peer = {descriptor, POLLIN, 0};
     char probe = 0;
     if (poll(&peer, 1, delay_ms) > 0 &&
-        recv(descriptor, &probe, 1, MSG_PEEK) <= 0) {
+        recv(descriptor, &probe, 1, MSG_PEEK) < 0) {
       ++abandoned;
       return;
     }
@@ -679,9 +679,9 @@ TEST_F(RouterTest, StreamChunksArriveInOrderAsProduced) {
   EXPECT_LT(response.first_body_ms + 500, response.total_ms);
 }
 
-// A client that goes away while its instance is still silent closes the
+// A client that goes away while its instance is still silent resets the
 // router's connection to that instance, which is what cancels the request.
-TEST_F(RouterTest, AClientThatGoesAwayClosesItsInstanceConnection) {
+TEST_F(RouterTest, AClientThatGoesAwayResetsItsInstanceConnection) {
   Start();
   a_->delay_ms = b_->delay_ms = 10000;
   for (const bool stream : {false, true}) {

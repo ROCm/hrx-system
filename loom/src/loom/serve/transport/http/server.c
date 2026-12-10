@@ -10,14 +10,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#if defined(IREE_PLATFORM_LINUX)
-#include <netinet/in.h>
-#include <netinet/tcp.h>
-#include <sys/socket.h>
-#endif  // IREE_PLATFORM_LINUX
-
 #include "iree/base/threading/mutex.h"
-#include "iree/net/carrier/stream/carrier.h"
 #include "loom/runtime/wake.h"
 #include "loom/service/telemetry/record.h"
 
@@ -265,7 +258,7 @@ static iree_status_t loom_serve_http_connection_receive(
     return loom_serve_http_connection_send(
         connection, IREE_SV("HTTP/1.1 100 Continue\r\n\r\n"));
   }
-  if (request || upgraded || !data.length) {
+  if (request || upgraded) {
     iree_slim_mutex_lock(&connection->server->mutex);
     if (request) {
       connection->request = request;
@@ -675,30 +668,6 @@ bool loom_serve_http_connection_failed(
   const bool failed = !iree_status_is_ok(connection->failure);
   iree_slim_mutex_unlock(&connection->server->mutex);
   return failed;
-}
-
-// Closed means the TCP connection itself is gone: the peer reset it, or the
-// kernel gave up on a peer that stopped answering. A peer that only shut down
-// its sending side is still waiting for the answer.
-bool loom_serve_http_connection_closed(
-    loom_serve_http_connection_t* connection) {
-  if (loom_serve_http_connection_failed(connection)) {
-    return true;
-  }
-#if defined(IREE_PLATFORM_LINUX)
-  iree_async_socket_t* socket =
-      iree_net_stream_carrier_socket(connection->carrier);
-  if (!socket) {
-    return false;
-  }
-  struct tcp_info info;
-  socklen_t length = sizeof(info);
-  return getsockopt(socket->primitive.value.fd, IPPROTO_TCP, TCP_INFO, &info,
-                    &length) == 0 &&
-         info.tcpi_state == TCP_CLOSE;
-#else
-  return false;
-#endif  // IREE_PLATFORM_LINUX
 }
 
 loom_serve_http_origin_policy_t loom_serve_http_connection_origin_policy(
