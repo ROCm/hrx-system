@@ -9,6 +9,12 @@
 #include "libamdf/src/xdna/umd/mcdm/context.h"
 #include "libamdf/src/xdna/umd/mcdm/kernel_execution.h"
 
+uint32_t amdf_xdna_umd_kernel_queue_capacity(
+    const amdf_xdna_umd_context_t* context, uint32_t requested) {
+  (void)context;
+  return requested;
+}
+
 amdf_status_t amdf_xdna_umd_kernel_queue_create(
     amdf_xdna_umd_context_t* context, uint32_t capacity,
     amdf_xdna_instruction_features_t required_features,
@@ -70,10 +76,11 @@ amdf_status_t amdf_xdna_umd_kernel_queue_refresh_progress(
   return AMDF_STATUS_OK;
 }
 
-void amdf_xdna_umd_kernel_queue_retire_command(
+bool amdf_xdna_umd_kernel_queue_retire_command(
     amdf_xdna_umd_kernel_queue_t* queue, uint32_t slot) {
   amdf_windows_xdna_kernel_execution_retire_command(
       (amdf_windows_xdna_kernel_execution_t*)queue, slot);
+  return true;
 }
 
 amdf_status_t amdf_xdna_umd_kernel_queue_wait(

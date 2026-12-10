@@ -26,8 +26,8 @@ uint8_t loom_aie2p_bundle_encoding_single_slot_byte_length(
   const loom_aie2p_instruction_info_t instruction_info =
       loom_aie2p_bundle_encoding_instruction_info(descriptor->encoding_id);
   const loom_aie2p_bundle_format_id_t format =
-      loom_aie2p_encoding_find_bundle_format_for_slots(&instruction_info.slot,
-                                                       1);
+      loom_aie2p_encoding_extend_bundle_format(
+          LOOM_AIE2P_BUNDLE_FORMAT_ID_INVALID, instruction_info.slot);
   IREE_ASSERT(format != LOOM_AIE2P_BUNDLE_FORMAT_ID_INVALID &&
               "structural AIE2P instruction must have a standalone bundle");
   loom_aie2p_bundle_format_info_t format_info;
@@ -46,49 +46,6 @@ uint8_t loom_aie2p_bundle_encoding_format_byte_length(
   IREE_ASSERT(found && format_info.slot_count == slot_count &&
               format_info.bit_count % 8 == 0);
   return format_info.bit_count / 8;
-}
-
-loom_aie2p_encoded_slot_t loom_aie2p_bundle_encoding_encode_slot_nop(
-    loom_aie2p_slot_t slot) {
-  iree_string_view_t instruction_name = iree_string_view_empty();
-  switch (slot) {
-    case LOOM_AIE2P_SLOT_ALU:
-      instruction_name = IREE_SV("NOPX");
-      break;
-    case LOOM_AIE2P_SLOT_LDA:
-      instruction_name = IREE_SV("NOPA");
-      break;
-    case LOOM_AIE2P_SLOT_LDB:
-      instruction_name = IREE_SV("NOPB");
-      break;
-    case LOOM_AIE2P_SLOT_LNG:
-      instruction_name = IREE_SV("NOPXM");
-      break;
-    case LOOM_AIE2P_SLOT_MV:
-      instruction_name = IREE_SV("NOPM");
-      break;
-    case LOOM_AIE2P_SLOT_NOP:
-      instruction_name = IREE_SV("NOP");
-      break;
-    case LOOM_AIE2P_SLOT_ST:
-      instruction_name = IREE_SV("NOPS");
-      break;
-    case LOOM_AIE2P_SLOT_VEC:
-      instruction_name = IREE_SV("NOPV");
-      break;
-    default:
-      IREE_ASSERT(false && "AIE2P bundle format must contain physical slots");
-      return (loom_aie2p_encoded_slot_t){0};
-  }
-  const loom_aie2p_instruction_id_t instruction =
-      loom_aie2p_encoding_find_instruction(instruction_name);
-  loom_aie2p_instruction_info_t instruction_info;
-  const bool found = loom_aie2p_encoding_query_instruction_info(
-      instruction, &instruction_info);
-  IREE_ASSERT(found && instruction_info.slot == slot &&
-              instruction_info.field_count == 0 &&
-              "AIE2P physical slot must have a native NOP encoding");
-  return loom_aie2p_encoding_pack_verified_instruction(instruction, NULL, 0);
 }
 
 const loom_low_allocation_packet_move_group_t*

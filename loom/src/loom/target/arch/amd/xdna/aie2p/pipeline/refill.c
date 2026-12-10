@@ -301,14 +301,8 @@ iree_status_t loom_aie2p_native_add_refill(
     worker->refills = group;
   }
   const uint16_t queue_index = engine;
-  const uint64_t base =
-      (uint64_t)tile->coordinate.column << context->family->column_shift |
-      (uint64_t)tile->coordinate.row << context->family->row_shift;
-  const uint32_t address =
-      (uint32_t)(loom_xdna_register_field_address(
-                     context->family, layout->directions[direction - 1].start,
-                     tile->coordinate, &queue_index) -
-                 base);
+  const uint32_t address = loom_xdna_register_field_offset(
+      layout->directions[direction - 1].start, &queue_index);
   const uint32_t tail = repetitions % window;
   const uint32_t final_task =
       loom_xdna_register_field_encode(layout->directions[direction - 1].start,

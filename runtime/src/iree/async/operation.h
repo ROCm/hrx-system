@@ -130,6 +130,9 @@ enum iree_async_operation_type_e {
   // Cross-proactor messaging (requires
   // IREE_ASYNC_PROACTOR_CAPABILITY_PROACTOR_MESSAGING).
   IREE_ASYNC_OPERATION_TYPE_MESSAGE,
+
+  // One-shot observation of send closure after stream receive EOF.
+  IREE_ASYNC_OPERATION_TYPE_SOCKET_WAIT_SEND_CLOSED,
 };
 typedef uint8_t iree_async_operation_type_t;
 

@@ -40,7 +40,7 @@ class ConnectivityTest : public ::testing::Test {
       }
     }
     context_.tiles = tiles_.data();
-    IREE_ASSERT_OK(loom_aie2p_array_route_builder_initialize(
+    IREE_ASSERT_OK(loom_xdna_array_route_builder_initialize(
         context_.family, 256, &arena_, &context_.routing));
     routes_.resize(256);
     context_.routes = routes_.data();
@@ -56,7 +56,7 @@ class ConnectivityTest : public ::testing::Test {
     auto& tree = trees_[{source.coordinate.column, source.coordinate.row,
                          source.port, source.channel}];
     const size_t first = context_.routing.route_count;
-    ASSERT_TRUE(loom_aie2p_array_route_stream(
+    ASSERT_TRUE(loom_xdna_array_route_stream(
         &context_.routing, next_label_++, &tree, source.coordinate, source.port,
         source.channel, destination.coordinate, destination.port,
         destination.channel, packet != UINT8_MAX));
@@ -101,7 +101,7 @@ class ConnectivityTest : public ::testing::Test {
   std::vector<loom_aie2p_native_route_t> routes_;
   // Stable route ownership per physical sender.
   std::map<std::tuple<uint16_t, uint16_t, loom_xdna_stream_port_t, uint8_t>,
-           loom_aie2p_array_route_tree_t>
+           loom_xdna_array_route_tree_t>
       trees_;
   // Destination labels carry no route-tree ownership.
   uint32_t next_label_ = 0;
@@ -121,6 +121,31 @@ TEST_F(ConnectivityTest, PayloadAndCompletionReachOnlyTheirIntendedConsumers) {
             LOOM_AIE2P_NATIVE_CONNECTIVITY_NONE);
   EXPECT_EQ(Check(completion, {consumer}, 1, true).failure,
             LOOM_AIE2P_NATIVE_CONNECTIVITY_NONE);
+}
+
+TEST_F(ConnectivityTest, AsymmetricEngineNumbersReachTheSelectedSwitchLanes) {
+  // Use the real memory switch with one sender and two receivers. Sender 0
+  // and receiver 1 both bind to lane 5. Receiver 0 listens on another lane.
+  auto family = *context_.family;
+  std::vector<loom_xdna_tile_facts_t> facts(family.tiles,
+                                            family.tiles + family.tile_count);
+  family.tiles = facts.data();
+  auto& dma = facts[family.rows[1].tile_index].dma;
+  dma.channel_counts[0] = 1;
+  dma.channels[0] += 5;
+  dma.channel_counts[1] = 2;
+  dma.channels[1] += 4;
+  context_.family = context_.routing.family = &family;
+
+  const Endpoint sender = {{0, 1}, LOOM_XDNA_STREAM_PORT_DMA, 0};
+  const Endpoint receiver = {{0, 1}, LOOM_XDNA_STREAM_PORT_DMA, 1};
+  ASSERT_NO_FATAL_FAILURE(Route(sender, receiver));
+  ASSERT_NO_FATAL_FAILURE(Build());
+  EXPECT_EQ(Check(sender, {receiver}).failure,
+            LOOM_AIE2P_NATIVE_CONNECTIVITY_NONE);
+  const Endpoint other = {{0, 1}, LOOM_XDNA_STREAM_PORT_DMA, 0};
+  EXPECT_EQ(Check(sender, {other}).failure,
+            LOOM_AIE2P_NATIVE_CONNECTIVITY_UNEXPECTED_DESTINATION);
 }
 
 TEST_F(ConnectivityTest, ConcurrentShimBroadcastsBranchOnTheirWorkerRows) {

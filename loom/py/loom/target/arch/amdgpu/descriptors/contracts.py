@@ -94,6 +94,9 @@ _AMDGPU_CONTRACT_DESCRIPTOR_OVERLAY_BUILDERS: dict[
     "amdgpu.v_mad_u32_u24.src0_lit": lambda: _v_mad_u32_u24_literal_overlay("src0"),
     "amdgpu.v_mad_u32_u24.src1_lit": lambda: _v_mad_u32_u24_literal_overlay("src1"),
     "amdgpu.v_mad_u32_u24.src2_lit": lambda: _v_mad_u32_u24_literal_overlay("src2"),
+    **_contract_overlay_builders_from_overlays(
+        _v_sad_u8_overlays(include_literal_forms=False)
+    ),
     "amdgpu.v_lshl_add_u32.shift_imm.src2_lit": (
         _v_lshl_add_u32_shift_immediate_src2_literal_overlay
     ),

@@ -215,7 +215,8 @@ static iree_status_t loom_router_classify(
   *out_route = (loom_router_route_t){
       .head_request = iree_string_view_equal(request->method, IREE_SV("HEAD")),
   };
-  IREE_RETURN_IF_ERROR(loom_router_body_model(request->body, &worker->model));
+  IREE_RETURN_IF_ERROR(loom_router_body_model(
+      loom_serve_http_request_body_text(request), &worker->model));
   iree_string_view_t value;
   if (!iree_string_builder_size(&worker->model) &&
       loom_serve_http_request_lookup_header(request, IREE_SV("X-Loom-Model"),
@@ -230,7 +231,8 @@ static iree_status_t loom_router_classify(
     loom_serve_http_request_lookup_header(request, IREE_SV("X-Session-Id"),
                                           &value);
     IREE_RETURN_IF_ERROR(loom_router_chat_identity(
-        request->body, value, &worker->conversation, &out_route->tokens));
+        loom_serve_http_request_body_text(request), value,
+        &worker->conversation, &out_route->tokens));
   }
   loom_serve_http_request_lookup_header(request, IREE_SV("X-Loom-Session"),
                                         &value);
@@ -510,7 +512,7 @@ static iree_status_t loom_router_format_request(
   }
   return iree_string_builder_append_format(
       head, "Content-Length: %zu\r\nConnection: close\r\n\r\n",
-      request->body.size);
+      loom_serve_http_request_body_text(request).size);
 }
 
 static iree_status_t loom_router_append_failure(
@@ -550,7 +552,8 @@ static loom_router_attempt_t loom_router_attempt(
     status =
         loom_router_client_exchange(client, &configuration->address,
                                     iree_string_builder_view(&worker->head),
-                                    request->body, route->head_request);
+                                    loom_serve_http_request_body_text(request),
+                                    route->head_request);
   }
   if (iree_status_is_cancelled(status)) {
     iree_status_free(status);

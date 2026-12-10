@@ -304,3 +304,36 @@ def test_byte_conversions_read_only_the_selected_register_half(target: str) -> N
             if compact_pair
             else OperandAddressMapKind.DIRECT
         )
+
+
+@pytest.mark.parametrize("target", _AMDGPU_CORE_DESCRIPTOR_SET_BUILDERS)
+@pytest.mark.parametrize("mnemonic", ["v_sad_u8", "v_sad_hi_u8"])
+def test_sad_u8_family_exposes_inline_and_rdna_literal_forms(
+    target: str, mnemonic: str
+) -> None:
+    overlays = {
+        overlay.descriptor_key: overlay
+        for overlay in _AMDGPU_CORE_DESCRIPTOR_SET_BUILDERS[target].overlay_rows()
+    }
+    base = overlays[f"amdgpu.{mnemonic}"]
+    assert [row.xml_field_name for row in base.operands] == [
+        "VDST",
+        "SRC0",
+        "SRC1",
+        "SRC2",
+    ]
+    is_cdna = target.startswith(("cdna", "gfx9"))
+    expected_modes = ("inline",) if is_cdna else ("inline", "lit")
+    expected_replacements = {
+        f"amdgpu.{mnemonic}.{source}_{mode}"
+        for mode in expected_modes
+        for source in ("src0", "src1", "src2")
+    }
+    assert {
+        form.replacement_descriptor for form in base.operand_forms
+    } == expected_replacements
+    for key in expected_replacements:
+        assert key in overlays
+    if is_cdna:
+        for source in ("src0", "src1", "src2"):
+            assert f"amdgpu.{mnemonic}.{source}_lit" not in overlays

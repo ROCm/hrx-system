@@ -41,10 +41,16 @@ specific definition, builder, caller, or resource owner that supports a claim.
 | [Windows DDI][windows-ddi] | `7515063cea4c9e98db6a92986c5b4ddb0463fd16` | Native submission, monitored fences, mapping, residency, and destruction contracts. |
 | [Windows driver model guides][windows-guides] | `2d03b8b58143ec94b2ae56e2ddc11ec64133fb2c` | Monitored-fence mapping and wait ownership, native GPU-fence enablement, storage and notification ordering. |
 | [XDNA driver][xdna] | `8dfda66f67a84aecf26cf68336efc9e4cc1756c3` | Array contexts, firmware command envelopes, native completion, power management, and diagnostic access. |
+| [XDNA AIE4 native queues][xdna-aie4] | `e6ae67ce22fabf8d9977036755ac3e20f15af307` | Kernel/user queue ownership, doorbell publication, command waits, and software resource retirement. |
 | [AI Engine driver][aie] | `2855a032366e3d19dab893e7c263b14bb920cd64` | Register descriptions, timers, event counters, stream switches, DMA, and trace configuration. |
-| [AI Engine binary utilities][aiebu] | `e82e28cbb237dcfd6c3029d85dc604515367ee24` | AIE2 transaction encoding, AIE2PS CERT controller instructions and task-wait ownership, and ELF platform identities. |
+| [AI Engine configuration and code generation][aie-codegen] | `3be6b59c8d89b9b82cf3289f4097dfdcd1a43edf` | Array configuration, CERT controller emission, loading of already compiled core ELF sections, and AIE4 application-reset sequences. |
+| [AI Engine register database][aie-regdb] | `3faba137f02db4dd3f64331e3a74a9b5584df8b7` | Register metadata pinned by the configuration library; distinct from compute instruction encodings and native access permission. |
+| [LLVM-AIE][llvm-aie] | `92ac8eebf63aef08ef055b0a309cba7dbf4a8a64` | Compute subtargets, core ISA and scheduling tables, assembly, disassembly, and core ELF relocations. |
+| [AIE API][aie-api] | `4b0abcc41499082de953a112d0ab4a389ee303b3` | Typed compute-tile operations and their lowering to architecture-specific intrinsics. |
+| [AI Engine binary utilities][aiebu] | `e82e28cbb237dcfd6c3029d85dc604515367ee24` | AIE2 transaction encoding, AIE2PS and AIE4 controller assembly, task-wait ownership, and ELF platform identities. |
 | [MLIR-AIE][mlir-aie] | `c69fb4c8f2fb853d5ca62d19f829796d3ae4ba34` | Array register data, trace-flow construction, and trace decoding. |
 | [MLIR-AIE and IRON dataflow][mlir-aie-dataflow] | `41fa359ea1f66f7e5c572f8d0cc8c7646262adf5` | Object FIFOs, task ownership, descriptor allocation, DMA lowering, and stream routes. |
+| [MLIR-AIE AIE4 target and configuration][mlir-aie-aie4] | `0b57a9b5050108637e3e94e7b239968707ae26ab` | Tile address windows, core memory affinity, configuration loads, partition reset, and replay on cooperative resume. |
 | [XRT runtime][xrt] | `ecad6cf22171ffec754fdd36afc2ae200af5c3a6` | Buffer synchronization delegation, ZYNQ/ZOCL GMIO channel completion, and managed external-buffer task ownership. |
 | [AMD validation-data archive][vtd] | `fa945e489497397269cbb912e3e7cce33d1935ff` | Strix firmware trace schema, nanosecond timestamps, event attribution, and record framing. |
 | [XDP][xdp] | `03ba80bf6c4942f51eebc71f7d154d9254426396` | Array profiling, trace storage and offload, and host/device timeline consumers. |
@@ -151,10 +157,16 @@ executes. The corresponding chapter identifies those boundaries.
 [d3d12-sharing]: https://learn.microsoft.com/en-us/windows/win32/direct3d12/shared-heaps
 [d3d12-sync]: https://learn.microsoft.com/en-us/windows/win32/direct3d12/user-mode-heap-synchronization
 [xdna]: https://github.com/amd/xdna-driver/tree/8dfda66f67a84aecf26cf68336efc9e4cc1756c3
+[xdna-aie4]: https://github.com/amd/xdna-driver/tree/e6ae67ce22fabf8d9977036755ac3e20f15af307
 [aie]: https://github.com/Xilinx/aie-codegen/tree/2855a032366e3d19dab893e7c263b14bb920cd64
+[aie-codegen]: https://github.com/Xilinx/aie-codegen/tree/3be6b59c8d89b9b82cf3289f4097dfdcd1a43edf
+[aie-regdb]: https://github.com/Xilinx/aie-regdb/tree/3faba137f02db4dd3f64331e3a74a9b5584df8b7
+[llvm-aie]: https://github.com/Xilinx/llvm-aie/tree/92ac8eebf63aef08ef055b0a309cba7dbf4a8a64
+[aie-api]: https://github.com/Xilinx/aie_api/tree/4b0abcc41499082de953a112d0ab4a389ee303b3
 [aiebu]: https://github.com/Xilinx/aiebu/tree/e82e28cbb237dcfd6c3029d85dc604515367ee24
 [mlir-aie]: https://github.com/Xilinx/mlir-aie/tree/c69fb4c8f2fb853d5ca62d19f829796d3ae4ba34
 [mlir-aie-dataflow]: https://github.com/Xilinx/mlir-aie/tree/41fa359ea1f66f7e5c572f8d0cc8c7646262adf5
+[mlir-aie-aie4]: https://github.com/Xilinx/mlir-aie/tree/0b57a9b5050108637e3e94e7b239968707ae26ab
 [xrt]: https://github.com/Xilinx/XRT/tree/ecad6cf22171ffec754fdd36afc2ae200af5c3a6
 [vtd]: https://github.com/Xilinx/VTD/tree/fa945e489497397269cbb912e3e7cce33d1935ff
 [xdp]: https://github.com/Xilinx/XDP/tree/03ba80bf6c4942f51eebc71f7d154d9254426396

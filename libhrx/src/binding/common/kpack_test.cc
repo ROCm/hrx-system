@@ -2314,15 +2314,13 @@ struct HipFatHeader {
 };
 static_assert(sizeof(HipFatHeader) == 24, "wrapper must be 24 bytes");
 
-// Presents a bare AMDGPU target key the way a HAL device spec hands one to the
-// fat-binary extractor, so the HIPK integration tests drive the same target
-// validation and key projection that production uses.
-static iree_hal_executable_target_t MakeAmdgpuDeviceTarget(
+// Presents a bare AMDGPU target key to the fat-binary extractor, so the HIPK
+// integration tests drive the same target validation and key projection that
+// production uses.
+static iree_hal_streaming_fat_binary_target_t MakeAmdgpuDeviceTarget(
     iree_string_view_t target_key) {
-  iree_hal_executable_target_t target = {
-      .family = IREE_SV("amdgpu"),
+  iree_hal_streaming_fat_binary_target_t target = {
       .target_key = target_key,
-      .physical_device_affinity = 1,
   };
   return target;
 }
@@ -2341,17 +2339,16 @@ TEST(KpackIntegration, HipkWrapperResolvesToElf) {
       .reserved = reinterpret_cast<void*>(static_cast<uintptr_t>(0)),
   };
 
-  const iree_hal_executable_target_t executable_target =
+  const iree_hal_streaming_fat_binary_target_t executable_target =
       MakeAmdgpuDeviceTarget(IREE_SV("gfx1100"));
   const iree_hal_streaming_fat_binary_target_t targets[] = {
-      {.executable_target = &executable_target},
+      {.target_key = executable_target.target_key},
   };
   iree_hal_streaming_fat_binary_extract_t extract = {};
   IREE_ASSERT_OK(iree_hal_streaming_fat_binary_extract_for_targets(
       iree_make_const_byte_span(&header, sizeof(header)),
       IREE_ARRAYSIZE(targets), targets, iree_allocator_system(), &extract));
   ASSERT_EQ(extract.match_count, 1u);
-  EXPECT_STREQ(extract.matches[0].code_object_target_key, "gfx1100");
   EXPECT_EQ(extract.matches[0].data.data_length, elf.size());
   iree_hal_streaming_fat_binary_extract_reset(&extract);
 }
@@ -2369,10 +2366,10 @@ TEST(KpackIntegration, HipkWrapperNoMatchReportsNotFound) {
       .binary = metadata.data(),
   };
 
-  const iree_hal_executable_target_t executable_target =
+  const iree_hal_streaming_fat_binary_target_t executable_target =
       MakeAmdgpuDeviceTarget(IREE_SV("gfx942"));  // not in the archive
   const iree_hal_streaming_fat_binary_target_t targets[] = {
-      {.executable_target = &executable_target},
+      {.target_key = executable_target.target_key},
   };
   iree_hal_streaming_fat_binary_extract_t extract = {};
   EXPECT_THAT(
@@ -2399,17 +2396,16 @@ TEST(KpackIntegration, HipkResolvesBundleCodeObject) {
       .binary = metadata.data(),
   };
 
-  const iree_hal_executable_target_t executable_target =
+  const iree_hal_streaming_fat_binary_target_t executable_target =
       MakeAmdgpuDeviceTarget(IREE_SV("gfx1100"));
   const iree_hal_streaming_fat_binary_target_t targets[] = {
-      {.executable_target = &executable_target},
+      {.target_key = executable_target.target_key},
   };
   iree_hal_streaming_fat_binary_extract_t extract = {};
   IREE_ASSERT_OK(iree_hal_streaming_fat_binary_extract_for_targets(
       iree_make_const_byte_span(&header, sizeof(header)),
       IREE_ARRAYSIZE(targets), targets, iree_allocator_system(), &extract));
   ASSERT_EQ(extract.match_count, 1u);
-  EXPECT_STREQ(extract.matches[0].code_object_target_key, "gfx1100");
   EXPECT_EQ(extract.matches[0].data.data_length, elf.size());
   iree_hal_streaming_fat_binary_extract_reset(&extract);
 }
@@ -2429,10 +2425,10 @@ TEST(KpackIntegration, HipkResolvedGarbageRejected) {
       .binary = metadata.data(),
   };
 
-  const iree_hal_executable_target_t executable_target =
+  const iree_hal_streaming_fat_binary_target_t executable_target =
       MakeAmdgpuDeviceTarget(IREE_SV("gfx1100"));
   const iree_hal_streaming_fat_binary_target_t targets[] = {
-      {.executable_target = &executable_target},
+      {.target_key = executable_target.target_key},
   };
   iree_hal_streaming_fat_binary_extract_t extract = {};
   EXPECT_THAT(
@@ -2459,10 +2455,10 @@ TEST(KpackIntegration, HipkReservedSelectsCoIndex) {
       .reserved = reinterpret_cast<void*>(static_cast<uintptr_t>(1)),
   };
 
-  const iree_hal_executable_target_t executable_target =
+  const iree_hal_streaming_fat_binary_target_t executable_target =
       MakeAmdgpuDeviceTarget(IREE_SV("gfx1100"));
   const iree_hal_streaming_fat_binary_target_t targets[] = {
-      {.executable_target = &executable_target},
+      {.target_key = executable_target.target_key},
   };
   iree_hal_streaming_fat_binary_extract_t extract = {};
   IREE_ASSERT_OK(iree_hal_streaming_fat_binary_extract_for_targets(

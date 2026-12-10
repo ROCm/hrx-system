@@ -531,8 +531,7 @@ iree_status_t loom_aie2p_bundle_alignment_try_loop_boundary(
           loom_aie2p_bundle_alignment_append_slot(
               builder,
               (loom_aie2p_planned_slot_t){
-                  .encoded_slot = loom_aie2p_bundle_encoding_encode_slot_nop(
-                      format_slots[i]),
+                  .encoded_slot = loom_aie2p_encoding_slot_nop(format_slots[i]),
                   .scheduled_packet_index = LOOM_AIE2P_BUNDLE_PLAN_PACKET_NONE,
                   .flags = LOOM_AIE2P_PLANNED_SLOT_FLAG_SYNTHETIC_NOP,
               },
@@ -729,9 +728,9 @@ iree_status_t loom_aie2p_bundle_alignment_align_call_continuation(
   loom_aie2p_slot_realization_t
       original_realizations[LOOM_AIE2P_CALL_ALIGNMENT_PACKET_COUNT *
                             LOOM_AIE2P_ENCODING_MAX_BUNDLE_SLOT_COUNT];
-  const loom_aie2p_slot_t nop_slot = LOOM_AIE2P_SLOT_NOP;
   const loom_aie2p_bundle_format_id_t nop_format =
-      loom_aie2p_encoding_find_bundle_format_for_slots(&nop_slot, 1);
+      loom_aie2p_encoding_extend_bundle_format(
+          LOOM_AIE2P_BUNDLE_FORMAT_ID_INVALID, LOOM_AIE2P_SLOT_NOP);
   const uint8_t nop_byte_length =
       loom_aie2p_bundle_encoding_format_byte_length(nop_format, 1);
 
@@ -839,8 +838,7 @@ iree_status_t loom_aie2p_bundle_alignment_align_call_continuation(
         loom_aie2p_bundle_alignment_append_slot(
             builder,
             (loom_aie2p_planned_slot_t){
-                .encoded_slot =
-                    loom_aie2p_bundle_encoding_encode_slot_nop(physical_slot),
+                .encoded_slot = loom_aie2p_encoding_slot_nop(physical_slot),
                 .scheduled_packet_index = LOOM_AIE2P_BUNDLE_PLAN_PACKET_NONE,
                 .flags = LOOM_AIE2P_PLANNED_SLOT_FLAG_SYNTHETIC_NOP,
             },

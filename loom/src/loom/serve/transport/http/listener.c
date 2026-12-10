@@ -20,7 +20,6 @@
 
 #include "iree/async/api.h"
 #include "iree/base/threading/mutex.h"
-#include "loom/serve/transport/http/receive_cache.h"
 
 enum {
   HTTP_LISTENER_OPERATION = 1u << 0,
@@ -43,8 +42,6 @@ struct loom_serve_http_listener_t {
   iree_async_address_t address;
   // Exclusively owned filesystem path after successful Unix bind, else empty.
   char path[IREE_ASYNC_ADDRESS_MAX_FORMAT_LENGTH];
-  // Idle registered receive storage, retained independently by acquired slots.
-  loom_serve_http_receive_cache_t* receive_cache;
   // Per-connection bounded send policy copied during construction.
   iree_net_stream_carrier_options_t send;
   // Immutable browser-origin trust established by the listener binding.
@@ -67,8 +64,6 @@ struct loom_serve_http_listener_t {
   struct {
     // Owned CREATED carrier until the server consumes it or the listener stops.
     iree_net_carrier_t* carrier;
-    // Exclusive receive slot transferred with the carrier to HTTP ownership.
-    loom_serve_http_receive_slot_t* receive_slot;
     // Borrowed capacity timeline and owned listener-local stop timeline.
     iree_async_semaphore_t* semaphores[2];
     // Next capacity generation and one-shot listener stop value (1).
@@ -108,23 +103,11 @@ static iree_status_t loom_serve_http_listener_watch_peers(
 static iree_status_t loom_serve_http_listener_create_carrier(
     loom_serve_http_listener_t* listener, iree_async_socket_t* socket) {
   IREE_TRACE_ZONE_BEGIN(z0);
-  loom_serve_http_receive_slot_t* slot = NULL;
-  IREE_RETURN_AND_END_ZONE_IF_ERROR(z0, loom_serve_http_receive_cache_acquire(
-                                            listener->receive_cache, &slot));
   iree_status_t status = iree_net_stream_carrier_create(
-      listener->proactor, socket, loom_serve_http_receive_slot_buffers(slot),
-      &listener->send, listener->host_allocator, &listener->admission.carrier);
-  if (iree_status_is_ok(status)) {
-    listener->admission.receive_slot = slot;
-  } else {
-    loom_serve_http_receive_slot_recycle(slot);
-  }
+      listener->proactor, socket, /*receive_pool=*/NULL, &listener->send,
+      listener->host_allocator, &listener->admission.carrier);
   IREE_TRACE_ZONE_END(z0);
   return status;
-}
-
-static void loom_serve_http_listener_recycle_receive_slot(void* user_data) {
-  loom_serve_http_receive_slot_recycle(user_data);
 }
 
 static void loom_serve_http_listener_cancel_retired(void* user_data) {
@@ -159,13 +142,8 @@ static void loom_serve_http_listener_completed(
   if (admit && listener->admission.carrier &&
       loom_serve_http_server_try_accept(
           listener->server, listener->admission.carrier,
-          listener->origin_source,
-          (loom_serve_http_connection_release_callback_t){
-              loom_serve_http_listener_recycle_receive_slot,
-              listener->admission.receive_slot},
-          &listener->admission.values[0])) {
+          listener->origin_source, &listener->admission.values[0])) {
     listener->admission.carrier = NULL;
-    listener->admission.receive_slot = NULL;
   }
 
   iree_slim_mutex_lock(&listener->mutex);
@@ -206,8 +184,6 @@ static void loom_serve_http_listener_completed(
     // This carrier was never activated or transferred to the HTTP owner.
     iree_net_carrier_release(listener->admission.carrier);
     listener->admission.carrier = NULL;
-    loom_serve_http_receive_slot_recycle(listener->admission.receive_slot);
-    listener->admission.receive_slot = NULL;
   }
   const bool cancel_pending =
       iree_any_bit_set(listener->pending, HTTP_LISTENER_CANCEL);
@@ -308,7 +284,6 @@ iree_status_t loom_serve_http_listener_free(
                           loom_serve_http_listener_stopped, listener,
                           iree_infinite_timeout());
   iree_async_socket_release(listener->socket);
-  loom_serve_http_receive_cache_release(listener->receive_cache);
   iree_async_semaphore_release(listener->admission.semaphores[1]);
   iree_status_t status = listener->failure;
   if (listener->path[0] && remove(listener->path) != 0) {
@@ -329,8 +304,6 @@ loom_serve_http_listener_options_t loom_serve_http_listener_options_default(
   loom_serve_http_listener_options_t options = {
       .address = IREE_SV("127.0.0.1:8080"),
       .backlog = 64,
-      .receive_buffer_size = 16384,
-      .receive_buffer_count = 4,
       .send = iree_net_stream_carrier_options_default(),
   };
   options.send.max_send_operations = 8;
@@ -343,9 +316,7 @@ iree_status_t loom_serve_http_listener_allocate(
     iree_allocator_t host_allocator,
     loom_serve_http_listener_t** out_listener) {
   *out_listener = NULL;
-  if (options->backlog < 1 || !options->receive_buffer_size ||
-      !iree_host_size_is_power_of_two(options->receive_buffer_count) ||
-      !options->send.max_send_operations ||
+  if (options->backlog < 1 || !options->send.max_send_operations ||
       options->send.max_send_operations == UINT32_MAX) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "invalid listener backlog or carrier budgets");
@@ -382,12 +353,6 @@ iree_status_t loom_serve_http_listener_allocate(
   if (iree_status_is_ok(status)) {
     listener->proactor =
         iree_async_proactor_pool_entry_proactor(listener->entry);
-    status = loom_serve_http_receive_cache_create(
-        listener->entry, options->receive_buffer_size,
-        options->receive_buffer_count, host_allocator,
-        &listener->receive_cache);
-  }
-  if (iree_status_is_ok(status)) {
     status =
         iree_async_semaphore_create(listener->proactor, 0, 0, host_allocator,
                                     &listener->admission.semaphores[1]);

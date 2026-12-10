@@ -9,8 +9,7 @@
 #include "iree/hal/driver/amd/fabric/cts/virtual_buffer_test_base.h"
 #include "iree/hal/driver/amd/xdna/context.h"
 #include "iree/hal/driver/amd/xdna/device.h"
-#include "iree/hal/driver/amd/xdna/image/testdata/mul_i32.h"
-#include "iree/hal/driver/amd/xdna/image/testdata/mul_i32_npu4.h"
+#include "iree/hal/driver/amd/xdna/image/testdata/arithmetic.h"
 
 namespace iree::hal::amd::cts {
 
@@ -231,20 +230,11 @@ void FabricXdnaVirtualBufferTest::RunReplacement(
   const auto* targets =
       iree_hal_device_spec_executables(iree_hal_device_spec(npu_));
   ASSERT_EQ(targets->target_count, 1u);
-  const bool halo = iree_string_view_equal(
-      targets->targets[0].target_key, IREE_SV("amd.xdna.strix_halo.17f0_11"));
-  const auto* toc = halo ? iree_hal_amd_xdna_test_mul_i32_create()
-                         : iree_hal_amd_xdna_test_mul_i32_npu4_create();
-  iree_hal_executable_load_params_t load_params;
-  iree_hal_executable_load_params_initialize(&load_params);
-  load_params.executable_data =
-      iree_make_const_byte_span(toc[0].data, toc[0].size);
   Ref<iree_hal_executable_t> executable;
-  IREE_ASSERT_OK(iree_hal_executable_load(npu_family, &targets->targets[0],
-                                          &load_params, executable.out()));
   iree_hal_executable_function_t function;
-  IREE_ASSERT_OK(iree_hal_executable_lookup_function_by_name(
-      executable, IREE_SV("mul_i32"), &function));
+  IREE_ASSERT_OK(xdna::testing::LoadProgram(npu_family, &targets->targets[0],
+                                            xdna::testing::MultiplyI32(),
+                                            executable.out(), &function));
   Ref<iree_hal_semaphore_t> completed;
   IREE_ASSERT_OK(iree_hal_semaphore_create(
       npu_, IREE_HAL_QUEUE_FAMILY_AFFINITY_ANY, 0, 0, completed.out()));

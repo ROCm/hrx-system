@@ -38,6 +38,7 @@
 #include "iree/async/platform/io_uring/proactor.h"
 #include "iree/async/platform/io_uring/proactor_validation.h"
 #include "iree/async/platform/io_uring/socket.h"
+#include "iree/async/posix_wait.h"
 #include "iree/async/semaphore.h"
 #include "iree/async/util/continuation.h"
 #include "iree/async/util/operation_completion.h"
@@ -114,6 +115,38 @@ static void iree_async_proactor_io_uring_fill_handle_poll(
            ? POLLOUT
            : 0);
   sqe->user_data = (uint64_t)(uintptr_t)base_operation;
+}
+
+// Only the private filter becomes readable. The socket itself would report
+// persistent read EOF on kernels that always include POLLRDHUP.
+static void iree_async_proactor_io_uring_fill_send_closed(
+    iree_io_uring_sqe_t* sqe, iree_async_operation_t* operation) {
+  iree_async_socket_wait_send_closed_operation_t* wait =
+      (iree_async_socket_wait_send_closed_operation_t*)operation;
+  sqe->opcode = IREE_IORING_OP_POLL_ADD;
+  sqe->fd = wait->monitor.value.fd;
+  sqe->poll32_events = POLLIN;
+  sqe->user_data = (uint64_t)(uintptr_t)operation;
+}
+
+iree_status_t iree_async_proactor_io_uring_rearm_send_closed(
+    iree_async_proactor_io_uring_t* proactor,
+    iree_async_operation_t* operation) {
+  // Cancellation can find no poll between an advisory CQE and its rearm.
+  // Check its intent under the same lock that orders the two native SQEs.
+  iree_io_uring_ring_sq_lock(&proactor->ring);
+  iree_io_uring_sqe_t* sqe = NULL;
+  iree_status_t status =
+      iree_any_bit_set(iree_async_operation_load_internal_flags(operation),
+                       IREE_ASYNC_IO_URING_SOCKET_WAIT_CANCELLED)
+          ? iree_status_from_code(IREE_STATUS_CANCELLED)
+          : iree_io_uring_ring_reserve_sqe_locked(&proactor->ring, &sqe);
+  if (iree_status_is_ok(status)) {
+    iree_async_proactor_io_uring_fill_send_closed(sqe, operation);
+    IREE_IO_URING_TSAN_SUBMIT(operation);
+  }
+  iree_io_uring_ring_sq_unlock(&proactor->ring);
+  return status;
 }
 
 // Fills an SQE for a TIMER operation.
@@ -1102,8 +1135,8 @@ static void iree_async_proactor_io_uring_commit_fallback_message(
 // Submission reservation rollback
 //===----------------------------------------------------------------------===//
 
-// Releases unpublished message and receive reservations. No operation resources
-// have been retained when this runs, so close ownership remains caller-owned.
+// Releases unpublished reservations. Operation resources and close ownership
+// still belong to the caller.
 static void iree_async_proactor_io_uring_rollback_reservations(
     iree_async_operation_list_t operations) {
   bool defer_chain_tail = false;
@@ -1117,6 +1150,12 @@ static void iree_async_proactor_io_uring_rollback_reservations(
       iree_async_socket_recv_pool_operation_t* receive =
           (iree_async_socket_recv_pool_operation_t*)operation;
       iree_async_buffer_lease_release(&receive->lease);
+      continue;
+    }
+    if (operation->type == IREE_ASYNC_OPERATION_TYPE_SOCKET_WAIT_SEND_CLOSED) {
+      iree_async_socket_wait_send_closed_operation_t* wait =
+          (iree_async_socket_wait_send_closed_operation_t*)operation;
+      iree_async_primitive_close(&wait->monitor);
       continue;
     }
     if (operation->type != IREE_ASYNC_OPERATION_TYPE_MESSAGE) {
@@ -1294,6 +1333,10 @@ iree_status_t iree_async_proactor_io_uring_submit(
           (iree_async_socket_recv_pool_operation_t*)operation;
       receive->bytes_received = 0;
       memset(&receive->lease, 0, sizeof(receive->lease));
+    } else if (operation->type ==
+               IREE_ASYNC_OPERATION_TYPE_SOCKET_WAIT_SEND_CLOSED) {
+      ((iree_async_socket_wait_send_closed_operation_t*)operation)->monitor =
+          iree_async_primitive_none();
     }
   }
 
@@ -1339,6 +1382,12 @@ iree_status_t iree_async_proactor_io_uring_submit(
               ->handles.iouring.buffer_group_id < 0) {
         status = iree_async_buffer_pool_acquire(receive->pool, &receive->lease);
       }
+    } else if (operation->type ==
+               IREE_ASYNC_OPERATION_TYPE_SOCKET_WAIT_SEND_CLOSED) {
+      iree_async_socket_wait_send_closed_operation_t* wait =
+          (iree_async_socket_wait_send_closed_operation_t*)operation;
+      status = iree_async_posix_send_closed_monitor_open(
+          wait->socket->primitive.value.fd, &wait->monitor);
     }
     if (!iree_status_is_ok(status)) {
       iree_async_proactor_io_uring_rollback_reservations(operations);
@@ -1488,6 +1537,9 @@ iree_status_t iree_async_proactor_io_uring_submit(
             break;
           case IREE_ASYNC_OPERATION_TYPE_HANDLE_POLL:
             iree_async_proactor_io_uring_fill_handle_poll(sqe, operation);
+            break;
+          case IREE_ASYNC_OPERATION_TYPE_SOCKET_WAIT_SEND_CLOSED:
+            iree_async_proactor_io_uring_fill_send_closed(sqe, operation);
             break;
           case IREE_ASYNC_OPERATION_TYPE_FILE_OPEN:
             iree_async_proactor_io_uring_fill_file_open(sqe, operation);

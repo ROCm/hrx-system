@@ -53,6 +53,14 @@ enum iree_async_socket_type_e {
 };
 typedef uint8_t iree_async_socket_type_t;
 
+// Returns whether the transport has independent byte-stream directions.
+static inline bool iree_async_socket_type_is_stream(
+    iree_async_socket_type_t type) {
+  return type == IREE_ASYNC_SOCKET_TYPE_TCP ||
+         type == IREE_ASYNC_SOCKET_TYPE_TCP6 ||
+         type == IREE_ASYNC_SOCKET_TYPE_UNIX_STREAM;
+}
+
 // Socket options set at creation time. Immutable after the socket is created.
 // The proactor applies these to the underlying platform handle during
 // create_socket and may use them to select backend-specific optimizations
@@ -193,6 +201,9 @@ typedef struct iree_async_socket_t {
 
   // Current diagnostic state.
   iree_async_socket_state_t state;
+
+  // Poll-owner claim on exclusive native send-closure event selection.
+  bool send_closed_wait_registered;
 
   // Runtime behavior flags. Immutable after creation.
   // Controls proactor behavior for operations on this socket.
@@ -360,9 +371,8 @@ IREE_API_EXPORT iree_status_t iree_async_socket_query_local_address(
 
 // Shutdown mode for iree_async_socket_shutdown().
 enum iree_async_socket_shutdown_mode_e {
-  // Disables further receive operations. Data already in the receive buffer
-  // can still be read. The peer's subsequent sends may fail with
-  // EPIPE/ECONNRESET.
+  // Disables further receives. The provider may discard buffered data and
+  // the peer may see a send failure.
   IREE_ASYNC_SOCKET_SHUTDOWN_READ = 0,
 
   // Disables further send operations and sends FIN to the peer (half-close).
@@ -381,12 +391,10 @@ typedef uint8_t iree_async_socket_shutdown_mode_t;
 // immediately. The socket remains valid after shutdown; use release to destroy
 // it.
 //
-// Shutdown modes:
-//   SHUTDOWN_READ: Peer's sends will fail; local recv returns 0 or error.
-//   SHUTDOWN_WRITE: Sends FIN; peer recv returns 0 (EOF). Local can still recv.
-//   SHUTDOWN_BOTH: Disables both directions; socket still valid for queries.
-//
-// Returns IREE_STATUS_FAILED_PRECONDITION if the socket is not connected.
+// Full shutdown of an established stream closes any remaining direction
+// even after receive EOF and succeeds if both directions have already
+// closed. Otherwise a native not-connected error returns
+// IREE_STATUS_FAILED_PRECONDITION.
 IREE_API_EXPORT iree_status_t iree_async_socket_shutdown(
     iree_async_socket_t* socket, iree_async_socket_shutdown_mode_t mode);
 

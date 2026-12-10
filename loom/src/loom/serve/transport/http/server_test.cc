@@ -6,10 +6,12 @@
 
 #include "loom/serve/transport/http/server.h"
 
+#include <fcntl.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
 #include <cerrno>
+#include <charconv>
 #include <cstdlib>
 #include <cstring>
 #include <string>
@@ -25,6 +27,11 @@
 
 namespace {
 
+std::string BodyText(const loom_serve_http_request_t* request) {
+  const iree_string_view_t body = loom_serve_http_request_body_text(request);
+  return std::string(body.data ? body.data : "", body.size);
+}
+
 class HttpServerTest : public ::testing::Test {
  protected:
   void SetUp() override {
@@ -33,7 +40,7 @@ class HttpServerTest : public ::testing::Test {
         iree_allocator_system(), &pool_));
     auto options = loom_serve_http_server_options_default();
     options.connection_capacity = 24;
-    options.request_limits.body_byte_capacity = 2 * 1024 * 1024;
+    options.request_limits.body_byte_capacity = 10 * 1024 * 1024;
     IREE_ASSERT_OK(loom_serve_http_server_allocate(
         pool_, &options, iree_allocator_system(), &server_));
     IREE_ASSERT_OK(Listen(IREE_SV("127.0.0.1:0"), &listener_));
@@ -78,8 +85,9 @@ class HttpServerTest : public ::testing::Test {
     const auto* address =
         loom_serve_http_listener_address(listener ? listener : listener_);
     const auto* native = reinterpret_cast<const sockaddr*>(address->storage);
-    int client = socket(native->sa_family, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    int client = socket(native->sa_family, SOCK_STREAM, 0);
     EXPECT_GE(client, 0);
+    EXPECT_EQ(fcntl(client, F_SETFD, FD_CLOEXEC), 0);
     EXPECT_EQ(
         connect(client, reinterpret_cast<const sockaddr*>(address->storage),
                 address->length),
@@ -241,7 +249,7 @@ TEST_F(HttpServerTest, BrowserAuthorityMayUseATunnelPort) {
 TEST_F(HttpServerTest, FragmentedRequestAndOrderedStreamingResponse) {
   const auto limits = loom_serve_http_server_request_limits(server_);
   EXPECT_EQ(limits.header_byte_capacity, 16384u);
-  EXPECT_EQ(limits.body_byte_capacity, 2 * 1024 * 1024u);
+  EXPECT_EQ(limits.body_byte_capacity, 10 * 1024 * 1024u);
   EXPECT_EQ(limits.header_capacity, 64u);
   EXPECT_EQ(limits.multipart_header_byte_capacity, 64 * 1024u);
   EXPECT_EQ(limits.multipart_part_capacity, 1024u);
@@ -254,7 +262,7 @@ TEST_F(HttpServerTest, FragmentedRequestAndOrderedStreamingResponse) {
   const loom_serve_http_request_t* request = nullptr;
   auto* connection = Take(&request);
   ASSERT_NE(connection, nullptr);
-  EXPECT_EQ(std::string(request->body.data, request->body.size), "hello");
+  EXPECT_EQ(BodyText(request), "hello");
   EXPECT_TRUE(loom_serve_http_connection_can_send(connection));
   IREE_ASSERT_OK(loom_serve_http_connection_send(
       connection, IREE_SV("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n")));
@@ -265,6 +273,142 @@ TEST_F(HttpServerTest, FragmentedRequestAndOrderedStreamingResponse) {
   EXPECT_EQ(Read(client),
             "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nfirstsecond");
   ASSERT_EQ(close(client), 0);
+}
+
+TEST_F(HttpServerTest, ConfiguredLargeMultipartStreamsThroughTcp) {
+  constexpr size_t kPayloadLength = 9 * 1024 * 1024;
+  std::string payload(kPayloadLength, '\xA5');
+  payload[0] = '\0';
+  payload[kPayloadLength / 2] = '\x7F';
+  payload[kPayloadLength - 1] = '\xFF';
+  const std::string body_prefix =
+      "--video\r\n"
+      "Content-Disposition: form-data; name=\"file\"; "
+      "filename=\"clip.mp4\"\r\n"
+      "Content-Type: video/mp4\r\n\r\n";
+  const std::string body_suffix = "\r\n--video--\r\n";
+  const size_t body_length =
+      body_prefix.size() + payload.size() + body_suffix.size();
+
+  const int client = Connect();
+  ASSERT_TRUE(Write(client,
+                    "POST /v1/video HTTP/1.1\r\n"
+                    "Host: local\r\n"
+                    "Content-Type: multipart/form-data; boundary=video\r\n"
+                    "Content-Length: " +
+                        std::to_string(body_length) + "\r\n\r\n"));
+  ASSERT_TRUE(Write(client, body_prefix));
+  ASSERT_TRUE(Write(client, payload));
+  ASSERT_TRUE(Write(client, body_suffix));
+  ASSERT_EQ(shutdown(client, SHUT_WR), 0);
+
+  const loom_serve_http_request_t* request = nullptr;
+  auto* connection = Take(&request);
+  ASSERT_NE(connection, nullptr);
+  EXPECT_EQ(loom_serve_http_request_body_length(request), body_length);
+  iree_const_byte_span_t contiguous_span;
+  EXPECT_FALSE(iree_byte_sequence_try_get_contiguous_span(request->body,
+                                                          &contiguous_span));
+  ASSERT_NE(request->multipart, nullptr);
+  const auto parts = loom_serve_http_multipart_parts(request->multipart);
+  ASSERT_EQ(parts.count, 1u);
+  EXPECT_TRUE(iree_string_view_equal(parts.values[0].name, IREE_SV("file")));
+  EXPECT_TRUE(
+      iree_string_view_equal(parts.values[0].filename, IREE_SV("clip.mp4")));
+  EXPECT_TRUE(iree_string_view_equal(parts.values[0].content_type,
+                                     IREE_SV("video/mp4")));
+  EXPECT_EQ(iree_byte_sequence_length(parts.values[0].contents),
+            kPayloadLength);
+  EXPECT_FALSE(iree_byte_sequence_try_get_contiguous_span(
+      parts.values[0].contents, &contiguous_span));
+  const size_t sample_offsets[] = {0, kPayloadLength / 2, kPayloadLength - 1};
+  for (size_t offset : sample_offsets) {
+    uint8_t actual = 0;
+    IREE_ASSERT_OK(iree_byte_sequence_read(parts.values[0].contents, offset,
+                                           iree_make_byte_span(&actual, 1)));
+    EXPECT_EQ(actual, static_cast<uint8_t>(payload[offset]));
+  }
+
+  loom_serve_http_connection_finish(connection);
+  EXPECT_EQ(Read(client), "");
+  ASSERT_EQ(close(client), 0);
+}
+
+TEST_F(HttpServerTest, ParserRejectionsReturnHttpErrorsAndPreserveService) {
+  const auto response = [](int code, const char* reason,
+                           const std::string& body) {
+    return "HTTP/1.1 " + std::to_string(code) + " " + reason +
+           "\r\nContent-Type: application/json\r\nContent-Length: " +
+           std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
+  };
+  const auto reject = [this](const std::string& request) {
+    const int client = Connect();
+    EXPECT_TRUE(Write(client, request));
+    std::string result = Read(client);
+    EXPECT_EQ(close(client), 0);
+    return result;
+  };
+
+  const std::string bad_body =
+      "{\"error\":{\"message\":\"malformed HTTP request\","
+      "\"code\":\"bad_request\",\"type\":\"http_request_error\"}}";
+  EXPECT_EQ(reject("GET / HTTP/1.0\r\nHost: local\r\n\r\n"),
+            response(400, "Bad Request", bad_body));
+
+  const auto limits = loom_serve_http_server_request_limits(server_);
+  const std::string large_body =
+      "{\"error\":{\"message\":\"request body exceeds "
+      "--request_body_bytes=" +
+      std::to_string(limits.body_byte_capacity) +
+      "\",\"code\":\"request_body_too_large\",\"type\":"
+      "\"http_request_error\"}}";
+  EXPECT_EQ(reject("POST / HTTP/1.1\r\nHost: local\r\nContent-Length: " +
+                   std::to_string(limits.body_byte_capacity + 1) + "\r\n\r\n"),
+            response(413, "Content Too Large", large_body));
+  char chunk_size[sizeof(iree_host_size_t) * 2];
+  const auto chunk_size_result =
+      std::to_chars(chunk_size, chunk_size + sizeof(chunk_size),
+                    limits.body_byte_capacity + 1, 16);
+  ASSERT_EQ(chunk_size_result.ec, std::errc());
+  EXPECT_EQ(reject("POST / HTTP/1.1\r\nHost: local\r\n"
+                   "Transfer-Encoding: chunked\r\n\r\n" +
+                   std::string(chunk_size, chunk_size_result.ptr) + "\r\n"),
+            response(413, "Content Too Large", large_body));
+  const std::string content_body =
+      "{\"error\":{\"message\":\"request content exceeds configured "
+      "transport limits\",\"code\":\"request_content_too_large\","
+      "\"type\":\"http_request_error\"}}";
+  EXPECT_EQ(reject("POST / HTTP/1.1\r\nHost: local\r\n"
+                   "Transfer-Encoding: chunked\r\n\r\n0;" +
+                   std::string(limits.header_byte_capacity, 'a')),
+            response(413, "Content Too Large", content_body));
+
+  std::string many_headers = "GET / HTTP/1.1\r\nHost: local\r\n";
+  for (iree_host_size_t i = 1; i <= limits.header_capacity; ++i) {
+    many_headers += "X-" + std::to_string(i) + ": value\r\n";
+  }
+  many_headers += "\r\n";
+  const std::string header_body =
+      "{\"error\":{\"message\":\"request headers exceed configured "
+      "transport limits\",\"code\":\"request_headers_too_large\","
+      "\"type\":\"http_request_error\"}}";
+  EXPECT_EQ(reject(many_headers),
+            response(431, "Request Header Fields Too Large", header_body));
+
+  const int client = Connect();
+  ASSERT_TRUE(Write(client, "GET /healthz HTTP/1.1\r\nHost: local\r\n\r\n"));
+  const loom_serve_http_request_t* request = nullptr;
+  auto* connection = Take(&request);
+  ASSERT_NE(connection, nullptr);
+  EXPECT_TRUE(iree_string_view_equal(request->target, IREE_SV("/healthz")));
+  IREE_ASSERT_OK(loom_serve_http_connection_send(
+      connection, IREE_SV("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n"
+                          "Connection: close\r\n\r\nOK")));
+  loom_serve_http_connection_finish(connection);
+  EXPECT_EQ(Read(client),
+            "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n"
+            "Connection: close\r\n\r\nOK");
+  EXPECT_EQ(close(client), 0);
 }
 
 TEST_F(HttpServerTest, ConnectionSlotsRecycleAfterDrain) {
@@ -299,8 +443,7 @@ TEST_F(HttpServerTest, ChunkedUploadSurvivesPeerHalfClose) {
   const loom_serve_http_request_t* request = nullptr;
   auto* connection = Take(&request);
   ASSERT_NE(connection, nullptr);
-  EXPECT_EQ(std::string(request->body.data, request->body.size),
-            std::string("abc\0d", 5));
+  EXPECT_EQ(BodyText(request), std::string("abc\0d", 5));
   EXPECT_EQ(request->headers.count, 2u);
   IREE_ASSERT_OK(loom_serve_http_connection_send(
       connection,
@@ -309,6 +452,72 @@ TEST_F(HttpServerTest, ChunkedUploadSurvivesPeerHalfClose) {
   EXPECT_EQ(Read(client),
             "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nuploaded");
   ASSERT_EQ(close(client), 0);
+}
+
+TEST_F(HttpServerTest, HalfCloseLeavesTheLastSendSlotForAnImmediateResponse) {
+  auto options = loom_serve_http_listener_options_default();
+  options.address = IREE_SV("127.0.0.1:0");
+  options.send.max_send_operations = 1;
+  loom_serve_http_listener_t* listener = nullptr;
+  IREE_ASSERT_OK(loom_serve_http_listener_allocate(
+      server_, &options, iree_allocator_system(), &listener));
+  additional_listeners_.push_back(listener);
+  const int client = Connect(listener);
+  ASSERT_TRUE(Write(client, "GET /held HTTP/1.1\r\nHost: local\r\n\r\n"));
+  const loom_serve_http_request_t* request = nullptr;
+  auto* connection = Take(&request);
+  ASSERT_NE(connection, nullptr);
+  loom_serve_http_connection_defer_response(connection);
+
+  // This claim is the only outstanding HTTP work. Join its EOF wake and
+  // collect it on the producer before publishing the selected status.
+  auto* notification = loom_serve_http_server_notification(server_);
+  const auto ticket = iree_notification_prepare_wait(notification);
+  ASSERT_EQ(shutdown(client, SHUT_WR), 0);
+  iree_notification_commit_wait(notification, ticket, IREE_DURATION_ZERO,
+                                IREE_TIME_INFINITE_FUTURE);
+  EXPECT_EQ(loom_serve_http_server_take_request(server_, &request), nullptr);
+  ASSERT_TRUE(loom_serve_http_connection_can_send(connection));
+  char byte;
+  EXPECT_EQ(recv(client, &byte, 1, MSG_DONTWAIT), -1);
+  EXPECT_TRUE(errno == EAGAIN || errno == EWOULDBLOCK);
+
+  constexpr char kResponse[] =
+      "HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\nbusy";
+  IREE_ASSERT_OK(loom_serve_http_connection_send_response(
+      connection, IREE_SV(kResponse), /*event_stream=*/false));
+  loom_serve_http_connection_finish(connection);
+  EXPECT_EQ(Read(client), kResponse);
+  ASSERT_EQ(close(client), 0);
+}
+
+TEST_F(HttpServerTest, OrdinaryCloseDuringDeferredReplyPreservesClaimedInput) {
+  const int client = Connect();
+  ASSERT_TRUE(Write(client,
+                    "POST /held HTTP/1.1\r\nHost: local\r\n"
+                    "Content-Length: 5\r\n\r\ninput"));
+  const loom_serve_http_request_t* request = nullptr;
+  auto* connection = Take(&request);
+  ASSERT_NE(connection, nullptr);
+  loom_serve_http_connection_defer_response(connection);
+  ASSERT_EQ(close(client), 0);
+
+  // Drive only the HTTP producer. No status or payload is ready to send.
+  auto* notification = loom_serve_http_server_notification(server_);
+  while (!loom_serve_http_connection_failed(connection)) {
+    auto ticket = iree_notification_prepare_wait(notification);
+    const loom_serve_http_request_t* next = nullptr;
+    EXPECT_EQ(loom_serve_http_server_take_request(server_, &next), nullptr);
+    if (loom_serve_http_connection_failed(connection)) {
+      iree_notification_cancel_wait(notification);
+    } else {
+      iree_notification_commit_wait(notification, ticket, IREE_DURATION_ZERO,
+                                    IREE_TIME_INFINITE_FUTURE);
+    }
+  }
+  EXPECT_TRUE(iree_string_view_equal(loom_serve_http_request_body_text(request),
+                                     IREE_SV("input")));
+  loom_serve_http_connection_abort(connection);
 }
 
 TEST_F(HttpServerTest, CapacityWaitReturnsTheOriginalRequestAfterRetirement) {
@@ -455,8 +664,7 @@ TEST_F(HttpServerTest, ConfiguredBodiesAndClaimsOutliveOtherPeers) {
     ASSERT_NE(connections[i], nullptr);
   }
   for (int i = 19; i >= 0; --i) {
-    EXPECT_EQ(std::string(requests[i]->body.data, requests[i]->body.size),
-              i == 0 ? body : std::to_string(i));
+    EXPECT_EQ(BodyText(requests[i]), i == 0 ? body : std::to_string(i));
     loom_serve_http_connection_abort(connections[i]);
     EXPECT_EQ(Read(clients[i]), "");
     ASSERT_EQ(close(clients[i]), 0);
@@ -488,12 +696,12 @@ TEST_F(HttpServerTest, CancellationPreservesClaimedInputThroughPeerRetirement) {
     auto* peer = Take(&peer_request);
     ASSERT_NE(peer, nullptr);
     EXPECT_NE(peer, connection);
-    EXPECT_TRUE(iree_string_view_equal(request->body, IREE_SV("input")));
+    EXPECT_EQ(BodyText(request), "input");
     loom_serve_http_connection_abort(peer);
     EXPECT_EQ(Read(client), "");
     ASSERT_EQ(close(client), 0);
   }
-  EXPECT_TRUE(iree_string_view_equal(request->body, IREE_SV("input")));
+  EXPECT_EQ(BodyText(request), "input");
   loom_serve_http_connection_abort(connection);
 }
 
@@ -609,8 +817,7 @@ TEST_F(HttpServerTest, PendingReceiveOutlivesListenerAndOtherPoolReuse) {
   connection = Take(&request);
   ASSERT_NE(connection, nullptr);
   EXPECT_TRUE(iree_string_view_equal(request->target, IREE_SV("/pending")));
-  EXPECT_EQ(std::string(request->body.data, request->body.size),
-            prefix + suffix);
+  EXPECT_EQ(BodyText(request), prefix + suffix);
   IREE_ASSERT_OK(loom_serve_http_connection_send(
       connection, IREE_SV("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nOK")));
   loom_serve_http_connection_finish(connection);

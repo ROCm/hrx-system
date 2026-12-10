@@ -43,6 +43,7 @@ iree_string_list_flag(
     )
     for architecture in [
         "aie2p",
+        "aie4",
         "amdgpu",
         "x86",
     ]
@@ -50,14 +51,24 @@ iree_string_list_flag(
 
 # Internal native-emission joins describe implementation reuse across artifact
 # providers. They are derived facts rather than user-configurable capabilities.
+selects.config_setting_group(
+    name = "xdna_elf",
+    match_any = [
+        ":aie2p_elf",
+        ":aie4_elf",
+    ],
+)
+
 _NATIVE_ELF_ARTIFACTS = [
     ":aie2p_elf",
+    ":aie4_elf",
     ":amdgpu_elf",
     ":x86_elf",
 ]
 
 _NATIVE_OBJECT_ELF_ARTIFACTS = [
     ":aie2p_elf",
+    ":aie4_elf",
     ":x86_elf",
 ]
 

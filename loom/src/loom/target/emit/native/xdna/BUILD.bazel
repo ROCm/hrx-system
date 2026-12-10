@@ -1,0 +1,55 @@
+# Copyright 2026 The IREE Authors
+#
+# Licensed under the Apache License v2.0 with LLVM Exceptions.
+# See https://llvm.org/LICENSE.txt for license information.
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+load(
+    "//loom/build_tools/bazel:build_defs.bzl",
+    "iree_select",
+    "loom_cc_library",
+    "loom_config_compatible_with",
+)
+
+package(
+    default_visibility = ["//visibility:private"],
+    features = ["layering_check"],
+    licenses = ["notice"],  # Apache 2.0
+)
+
+loom_cc_library(
+    name = "elf_compiler_provider",
+    srcs = ["elf_compiler_provider.c"],
+    hdrs = ["elf_compiler_provider.h"],
+    copts = iree_select({
+        "//loom/config/emit:aie2p_elf": ["-DLOOM_XDNA_HAVE_AIE2P=1"],
+        "//conditions:default": [],
+    }) + iree_select({
+        "//loom/config/emit:aie4_elf": ["-DLOOM_XDNA_HAVE_AIE4=1"],
+        "//conditions:default": [],
+    }),
+    target_compatible_with = loom_config_compatible_with(["//loom/config/emit:xdna_elf"]),
+    visibility = [
+        "//loom/binding/c/target/amd/xdna:__pkg__",
+        "//loom/src/loom/target/configured:__pkg__",
+    ],
+    deps = [
+        "//loom/src/loom/target:provider",
+        "//loom/src/loom/target/arch/amd/xdna/array:artifact",
+    ] + iree_select({
+        "//loom/config/emit:aie2p_elf": [
+            "//loom/src/loom/target/arch/amd/xdna/aie2p:provider",
+            "//loom/src/loom/target/arch/amd/xdna/aie2p:target_facts",
+            "//loom/src/loom/target/arch/amd/xdna/aie2p:target_profile",
+            "//loom/src/loom/target/arch/amd/xdna/aie2p/emit:artifact",
+        ],
+        "//conditions:default": [],
+    }) + iree_select({
+        "//loom/config/emit:aie4_elf": [
+            "//loom/src/loom/target/arch/amd/xdna/aie4:artifact",
+            "//loom/src/loom/target/arch/amd/xdna/aie4:profile",
+            "//loom/src/loom/target/arch/amd/xdna/aie4:provider",
+        ],
+        "//conditions:default": [],
+    }),
+)

@@ -4,15 +4,11 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-#include <cstring>
 #include <vector>
 
-#include "iree/hal/driver/amd/xdna/image/aie2p/npu2.h"
 #include "iree/hal/driver/amd/xdna/image/image.h"
-#include "iree/hal/driver/amd/xdna/image/testdata/add_i32.h"
-#include "iree/hal/driver/amd/xdna/image/testdata/add_i32_npu4.h"
-#include "iree/hal/driver/amd/xdna/image/testdata/mul_i32.h"
-#include "iree/hal/driver/amd/xdna/image/testdata/mul_i32_npu4.h"
+#include "iree/hal/driver/amd/xdna/image/target.h"
+#include "iree/hal/driver/amd/xdna/image/testdata/arithmetic.h"
 #include "iree/hal/driver/amd/xdna/image/testdata/sparse_copy_i32.h"
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
@@ -49,79 +45,91 @@ iree_status_t EnumerateSource(const iree_byte_sequence_t* base,
   return iree_ok_status();
 }
 
-const iree_byte_sequence_vtable_t kSourceVtable = {DestroySource,
-                                                   EnumerateSource, nullptr};
+const iree_byte_sequence_vtable_t kSourceVtable = {
+    DestroySource, EnumerateSource, nullptr, nullptr};
 
-class XdnaImageCorpusTest : public ::testing::TestWithParam<const char*> {};
+namespace programs = iree::hal::amd::xdna::testing;
 
-TEST_P(XdnaImageCorpusTest,
-       RetainsSegmentedCompilerImagesAcrossSupportedProfiles) {
-  const char* targets[] = {"amd.xdna.strix_halo.17f0_11",
-                           "amd.xdna.strix.17f0_10",
-                           "amd.xdna.krackan.17f0_20"};
-  for (size_t device = 0; device < std::size(targets); ++device) {
-    const bool multiply = std::strcmp(GetParam(), "mul_i32") == 0;
-    const iree_file_toc_t* file = nullptr;
-    if (multiply) {
-      file = device == 0 ? iree_hal_amd_xdna_test_mul_i32_create()
-                         : iree_hal_amd_xdna_test_mul_i32_npu4_create();
-    } else {
-      file = device == 0 ? iree_hal_amd_xdna_test_add_i32_create()
-                         : iree_hal_amd_xdna_test_add_i32_npu4_create();
-    }
-    iree_hal_amd_xdna_aie2p_target_t target;
-    IREE_ASSERT_OK(iree_hal_amd_xdna_aie2p_npu2_target_initialize(
-        iree_make_cstring_view(targets[device]), 1, &target));
-    std::vector<std::vector<uint8_t>> contiguous_allocations;
-    const size_t segment_lengths[] = {file->size, 1, 7, 31, 257};
-    for (size_t segment_length : segment_lengths) {
-      SCOPED_TRACE(targets[device]);
-      SCOPED_TRACE(segment_length);
-      SegmentedSource source = {};
-      source.bytes = iree_make_const_byte_span(file->data, file->size);
-      source.segment_length = segment_length;
-      iree_byte_sequence_initialize(&kSourceVtable, file->size, &source.base);
-      iree_hal_amd_xdna_image_t* image = nullptr;
-      IREE_ASSERT_OK(iree_hal_amd_xdna_image_allocate(
-          &source.base, &target, iree_allocator_system(), &image));
-      iree_byte_sequence_release(&source.base);
-      EXPECT_FALSE(source.destroyed);
-      uint32_t ordinal = UINT32_MAX;
-      IREE_ASSERT_OK(iree_hal_amd_xdna_image_find_entry(
-          image, iree_make_cstring_view(GetParam()), &ordinal));
-      const auto* tables = iree_hal_amd_xdna_image_tables(image);
-      const auto entry = iree_hal_amd_xdna_image_tables_entry(tables, ordinal);
-      EXPECT_EQ(entry.binding_count, 3u);
-      std::vector<std::vector<uint8_t>> allocations(entry.allocation_use_count);
-      for (uint32_t i = 0; i < entry.allocation_use_count; ++i) {
-        const uint32_t allocation_ordinal =
-            iree_hal_amd_xdna_image_tables_allocation_use(
-                tables, entry.first_allocation_use + i);
-        const auto allocation = iree_hal_amd_xdna_image_tables_allocation(
-            tables, allocation_ordinal);
-        allocations[i].assign(allocation.byte_length, 0xCD);
-        IREE_ASSERT_OK(iree_hal_amd_xdna_image_load_allocation(
-            image, allocation_ordinal, allocations[i].data()));
+class XdnaImageCorpusTest : public ::testing::TestWithParam<programs::Program> {
+};
+
+TEST_P(XdnaImageCorpusTest, RetainsSegmentedImagesAcrossProfiles) {
+  const iree_hal_amd_xdna_image_target_t targets[] = {
+      iree_hal_amd_xdna_image_target_aie2p(
+          IREE_SV("amd.xdna.strix_halo.17f0_11"), 1),
+      iree_hal_amd_xdna_image_target_aie2p(IREE_SV("amd.xdna.strix.17f0_10"),
+                                           1),
+      iree_hal_amd_xdna_image_target_aie2p(IREE_SV("amd.xdna.krackan.17f0_20"),
+                                           1),
+      iree_hal_amd_xdna_image_target_aie4(1, 6),
+  };
+  for (const auto& target : targets) {
+    SCOPED_TRACE(target.identity.device_profile_id);
+    size_t match_count = 0;
+    for (const auto& file : GetParam().images) {
+      SCOPED_TRACE(file.name);
+      std::vector<std::vector<uint8_t>> contiguous_allocations;
+      const size_t segment_lengths[] = {file.size, 1, 7, 31, 257};
+      for (size_t segment_length : segment_lengths) {
+        SCOPED_TRACE(segment_length);
+        SegmentedSource source = {};
+        source.bytes = iree_make_const_byte_span(file.data, file.size);
+        source.segment_length = segment_length;
+        iree_byte_sequence_initialize(&kSourceVtable, file.size, &source.base);
+        iree_hal_amd_xdna_image_t* image = nullptr;
+        iree_status_t status = iree_hal_amd_xdna_image_allocate(
+            &source.base, &target, iree_allocator_system(), &image);
+        iree_byte_sequence_release(&source.base);
+        if (segment_length == file.size &&
+            iree_status_is_failed_precondition(status)) {
+          iree_status_free(status);
+          EXPECT_EQ(image, nullptr);
+          EXPECT_TRUE(source.destroyed);
+          break;
+        }
+        IREE_ASSERT_OK(status);
+        EXPECT_FALSE(source.destroyed);
+        uint32_t ordinal = UINT32_MAX;
+        IREE_ASSERT_OK(iree_hal_amd_xdna_image_find_entry(
+            image, GetParam().name, &ordinal));
+        const auto* tables = iree_hal_amd_xdna_image_tables(image);
+        const auto entry =
+            iree_hal_amd_xdna_image_tables_entry(tables, ordinal);
+        EXPECT_EQ(entry.binding_count, 3u);
+        std::vector<std::vector<uint8_t>> allocations(
+            entry.allocation_use_count);
+        for (uint32_t i = 0; i < entry.allocation_use_count; ++i) {
+          const uint32_t allocation_ordinal =
+              iree_hal_amd_xdna_image_tables_allocation_use(
+                  tables, entry.first_allocation_use + i);
+          const auto allocation = iree_hal_amd_xdna_image_tables_allocation(
+              tables, allocation_ordinal);
+          allocations[i].assign(allocation.byte_length, 0xCD);
+          IREE_ASSERT_OK(iree_hal_amd_xdna_image_load_allocation(
+              image, allocation_ordinal, allocations[i].data()));
+        }
+        if (segment_length == file.size) {
+          ++match_count;
+          contiguous_allocations.swap(allocations);
+        } else {
+          EXPECT_EQ(allocations, contiguous_allocations);
+        }
+        iree_hal_amd_xdna_image_free(image);
+        EXPECT_TRUE(source.destroyed);
       }
-      if (segment_length == file->size) {
-        contiguous_allocations.swap(allocations);
-      } else {
-        EXPECT_EQ(allocations, contiguous_allocations);
-      }
-      iree_hal_amd_xdna_image_free(image);
-      EXPECT_TRUE(source.destroyed);
     }
+    EXPECT_EQ(match_count, 1u);
   }
 }
 
 INSTANTIATE_TEST_SUITE_P(ArithmeticPrograms, XdnaImageCorpusTest,
-                         ::testing::Values("mul_i32", "add_i32"));
+                         ::testing::Values(programs::MultiplyI32(),
+                                           programs::AddI32()));
 
 TEST(XdnaImageSparseBindingTest, PreservesUnusedMiddleLaunchBinding) {
   const iree_file_toc_t* file = iree_hal_amd_xdna_test_sparse_copy_i32_create();
-  iree_hal_amd_xdna_aie2p_target_t target;
-  IREE_ASSERT_OK(iree_hal_amd_xdna_aie2p_npu2_target_initialize(
-      iree_make_cstring_view("amd.xdna.strix_halo.17f0_11"), 1, &target));
+  const auto target = iree_hal_amd_xdna_image_target_aie2p(
+      iree_make_cstring_view("amd.xdna.strix_halo.17f0_11"), 1);
   SegmentedSource source = {};
   source.bytes = iree_make_const_byte_span(file->data, file->size);
   source.segment_length = 7;

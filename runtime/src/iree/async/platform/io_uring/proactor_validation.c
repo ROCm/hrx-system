@@ -294,6 +294,14 @@ iree_status_t iree_async_proactor_io_uring_validate_operation(
           proactor, accept->listen_socket, "SOCKET_ACCEPT");
     }
 
+    case IREE_ASYNC_OPERATION_TYPE_SOCKET_WAIT_SEND_CLOSED: {
+      const iree_async_socket_wait_send_closed_operation_t* wait =
+          (const iree_async_socket_wait_send_closed_operation_t*)operation;
+      IREE_RETURN_IF_ERROR(iree_async_proactor_io_uring_validate_socket(
+          proactor, wait->socket, "SOCKET_WAIT_SEND_CLOSED"));
+      return iree_async_socket_wait_send_closed_validate(wait);
+    }
+
     case IREE_ASYNC_OPERATION_TYPE_SOCKET_CONNECT: {
       const iree_async_socket_connect_operation_t* connect =
           (const iree_async_socket_connect_operation_t*)operation;

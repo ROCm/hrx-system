@@ -26,16 +26,22 @@ class FiniteCallTest
       bool delivered = false;
       IREE_EXPECT_OK(consumer_.vtable->end(
           consumer_.self, nullptr, iree_status_from_code(IREE_STATUS_CANCELLED),
-          false, &response_, &delivered));
+          false, nullptr, &response_, &delivered));
     }
     iree_string_builder_deinitialize(&body_);
     iree_string_builder_deinitialize(&response_);
   }
 
   void End(const iree_status_t status, bool rejected) {
+    const loom_service_finite_request_statistics_t statistics = {
+        .input_tokens = 42,
+        .batch_count = 1,
+    };
     bool delivered = false;
-    IREE_EXPECT_OK(consumer_.vtable->end(consumer_.self, nullptr, status,
-                                         rejected, &response_, &delivered));
+    IREE_EXPECT_OK(
+        consumer_.vtable->end(consumer_.self, nullptr, status, rejected,
+                              iree_status_is_ok(status) ? &statistics : nullptr,
+                              &response_, &delivered));
     consumer_ = {};
     EXPECT_TRUE(delivered);
   }
@@ -113,6 +119,7 @@ TEST_P(FiniteCallTest, RejectedReceiptRetainsStatusAndNotifiesCompletion) {
   EXPECT_EQ(notifications, 1u);
   EXPECT_TRUE(loom_service_finite_call_is_complete(call_));
   EXPECT_EQ(loom_service_finite_call_output(call_), nullptr);
+  EXPECT_EQ(loom_service_finite_call_statistics(call_), nullptr);
   EXPECT_TRUE(
       iree_string_view_is_empty(loom_service_finite_call_response(call_)));
   IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
@@ -137,7 +144,7 @@ TEST(FiniteCallJsonTest, MovesSuccessfulResponseWithoutCopying) {
       &consumer);
   iree_string_builder_deinitialize(&input);
   IREE_ASSERT_OK(status);
-  EXPECT_NE(consumer.vtable->encode, nullptr);
+  EXPECT_NE(consumer.vtable->prepare_output, nullptr);
   EXPECT_EQ(consumer.vtable->publish, nullptr);
   EXPECT_TRUE(
       iree_string_view_is_empty(loom_service_finite_call_response(call)));
@@ -147,9 +154,15 @@ TEST(FiniteCallJsonTest, MovesSuccessfulResponseWithoutCopying) {
   IREE_EXPECT_OK(
       iree_string_builder_append_cstring(&response, "{\"answer\":42}"));
   const auto original = iree_string_builder_view(&response);
+  const loom_service_finite_request_statistics_t statistics = {
+      .input_tokens = 42,
+      .output_rows = 3,
+      .batch_count = 2,
+  };
   bool delivered = false;
   IREE_EXPECT_OK(consumer.vtable->end(consumer.self, nullptr, iree_ok_status(),
-                                      false, &response, &delivered));
+                                      false, &statistics, &response,
+                                      &delivered));
   EXPECT_TRUE(delivered);
   EXPECT_EQ(iree_string_builder_size(&response), 0u);
   EXPECT_EQ(iree_string_builder_buffer(&response), nullptr);
@@ -159,6 +172,11 @@ TEST(FiniteCallJsonTest, MovesSuccessfulResponseWithoutCopying) {
   const auto retained = loom_service_finite_call_response(call);
   EXPECT_EQ(retained.data, original.data);
   EXPECT_TRUE(iree_string_view_equal(retained, IREE_SV("{\"answer\":42}")));
+  const auto* retained_statistics = loom_service_finite_call_statistics(call);
+  ASSERT_NE(retained_statistics, nullptr);
+  EXPECT_EQ(retained_statistics->input_tokens, 42u);
+  EXPECT_EQ(retained_statistics->output_rows, 3u);
+  EXPECT_EQ(retained_statistics->batch_count, 2u);
   loom_service_finite_call_close(call);
 }
 
@@ -177,11 +195,12 @@ TEST(FiniteCallJsonTest, FailureDoesNotPublishPartialEncoding) {
   bool delivered = false;
   IREE_EXPECT_OK(consumer.vtable->end(
       consumer.self, nullptr, iree_status_from_code(IREE_STATUS_DATA_LOSS),
-      false, &response, &delivered));
+      false, nullptr, &response, &delivered));
   EXPECT_TRUE(delivered);
   EXPECT_TRUE(loom_service_finite_call_is_complete(call));
   EXPECT_TRUE(
       iree_string_view_is_empty(loom_service_finite_call_response(call)));
+  EXPECT_EQ(loom_service_finite_call_statistics(call), nullptr);
   IREE_EXPECT_STATUS_IS(IREE_STATUS_DATA_LOSS,
                         loom_service_finite_call_status(call));
   iree_string_builder_deinitialize(&response);

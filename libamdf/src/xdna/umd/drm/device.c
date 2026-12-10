@@ -22,7 +22,8 @@ amdf_xdna_umd_context_capabilities_t amdf_xdna_umd_query_context_capabilities(
     const amdf_xdna_device_profile_t* profile) {
   amdf_xdna_umd_context_capabilities_t capabilities = {0};
   if ((profile->execution_capabilities &
-       AMDF_XDNA_EXECUTION_CAPABILITY_ELF_INSTRUCTIONS) != 0) {
+       (AMDF_XDNA_EXECUTION_CAPABILITY_ELF_INSTRUCTIONS |
+        AMDF_XDNA_EXECUTION_CAPABILITY_CONTROLLER)) != 0) {
     capabilities.scheduling_modes = AMDF_XDNA_SCHEDULING_MODE_TIME_SLICED;
     capabilities.placement_modes = AMDF_XDNA_PLACEMENT_MODE_FIXED_FULL_ARRAY;
   }

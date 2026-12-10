@@ -127,6 +127,25 @@ iree_hal_amd_xdna_image_entry_allocation(
                   tables, entry->first_allocation_use + use));
 }
 
+// Field widths and word order belong to the native encoding. Reject foreign
+// fields at admission so load and bind can use the declared kind directly.
+static bool iree_hal_amd_xdna_image_accepts_field(
+    uint16_t native_encoding,
+    const iree_xdna_elf_relocation_record_t* relocation) {
+  switch (relocation->kind) {
+    case IREE_XDNA_ELF_RELOCATION_KIND_SHIM_ADDRESS:
+      return native_encoding == IREE_XDNA_ELF_NATIVE_TRANSACTION_0_1 &&
+             relocation->maximum_value < (UINT64_C(1) << 48);
+    case IREE_XDNA_ELF_RELOCATION_KIND_SHIM_ADDRESS_57:
+      return native_encoding == IREE_XDNA_ELF_NATIVE_CONTROLLER_1 &&
+             relocation->maximum_value < (UINT64_C(1) << 57);
+    case IREE_XDNA_ELF_RELOCATION_KIND_CONTROLLER_ADDRESS_64:
+      return native_encoding == IREE_XDNA_ELF_NATIVE_CONTROLLER_1;
+    default:
+      return false;
+  }
+}
+
 static iree_status_t iree_hal_amd_xdna_image_validate_relocations(
     const iree_hal_amd_xdna_image_tables_t* tables,
     const iree_hal_amd_xdna_image_directory_t* directory,
@@ -139,10 +158,10 @@ static iree_status_t iree_hal_amd_xdna_image_validate_relocations(
         iree_hal_amd_xdna_image_tables_relocation(tables, first_relocation + i);
     if (relocation.destination_use >= entry->allocation_use_count ||
         relocation.source_ordinal >= source_count ||
-        relocation.kind != IREE_XDNA_ELF_RELOCATION_KIND_SHIM_ADDRESS ||
+        !iree_hal_amd_xdna_image_accepts_field(tables->header.native_encoding,
+                                               &relocation) ||
         relocation.byte_offset % 4 != 0 ||
         relocation.minimum_value > relocation.maximum_value ||
-        relocation.maximum_value > UINT64_C(0xFFFFFFFFFFFF) ||
         relocation.alignment < 4 ||
         !iree_is_power_of_two_uint64(relocation.alignment) ||
         relocation.destination_use < previous_use ||
@@ -171,7 +190,7 @@ static iree_status_t iree_hal_amd_xdna_image_validate_relocations(
 static iree_status_t iree_hal_amd_xdna_image_validate_entry(
     const iree_hal_amd_xdna_image_tables_t* tables,
     const iree_hal_amd_xdna_image_directory_t* directory,
-    const iree_hal_amd_xdna_aie2p_target_t* target,
+    const iree_hal_amd_xdna_image_target_t* target,
     const iree_xdna_elf_entry_record_t* entry) {
   uint32_t previous_allocation = 0;
   for (uint32_t i = 0; i < entry->allocation_use_count; ++i) {
@@ -227,7 +246,7 @@ static iree_status_t iree_hal_amd_xdna_image_validate_entry(
                                                  relocation.source_ordinal);
     if (source.domain != IREE_XDNA_ELF_ALLOCATION_DOMAIN_DMA) {
       return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                              "shim relocation requires a DMA-domain source");
+                              "address relocation requires a DMA source");
     }
   }
   uint32_t static_index = 0;
@@ -282,13 +301,16 @@ static iree_status_t iree_hal_amd_xdna_image_validate_entry(
                                                   entry->first_invocation + i);
     if (invocation.allocation_use >= entry->allocation_use_count ||
         invocation.next_invocation >= entry->invocation_count ||
-        invocation.byte_length == 0 || invocation.byte_length % 4 != 0 ||
+        invocation.byte_length == 0 ||
+        invocation.byte_length % target->instruction_granularity != 0 ||
         invocation.byte_offset % target->instruction_alignment != 0) {
       return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                               "invalid XDNA invocation %u", i);
     }
     if (invocation.measurement.begin || invocation.measurement.end) {
-      if (invocation.measurement.begin < 16 ||
+      if (tables->header.native_encoding !=
+              IREE_XDNA_ELF_NATIVE_TRANSACTION_0_1 ||
+          invocation.measurement.begin < 16 ||
           invocation.measurement.begin % 4 != 0 ||
           invocation.measurement.end % 4 != 0 ||
           invocation.measurement.end < invocation.measurement.begin ||
@@ -345,23 +367,23 @@ static iree_status_t iree_hal_amd_xdna_image_validate_entry(
 iree_status_t iree_hal_amd_xdna_image_validate(
     const iree_hal_amd_xdna_image_tables_t* tables,
     const iree_hal_amd_xdna_image_directory_t* directory,
-    const iree_hal_amd_xdna_aie2p_target_t* target) {
+    const iree_hal_amd_xdna_image_target_t* target) {
   const iree_xdna_elf_header_record_t* header = &tables->header;
   if (iree_hal_amd_xdna_image_directory_target_flags(directory) !=
-          IREE_XDNA_ELF_AIE2P_FLAGS ||
-      header->target_generation != IREE_XDNA_TARGET_GENERATION_AIE2P ||
-      header->native_encoding != IREE_XDNA_ELF_NATIVE_TRANSACTION_0_1 ||
+          target->identity.target_generation ||
+      header->target_generation != target->identity.target_generation ||
+      header->native_encoding != target->identity.native_encoding ||
       !target->identity.device_profile_id ||
       header->device_profile_revision !=
           target->identity.device_profile_revision ||
       header->device_profile_id != target->identity.device_profile_id ||
-      header->firmware_abi_id != target->identity.firmware_abi_id ||
-      header->column_count != target->context.column_count ||
-      header->row_count != target->context.row_count) {
+      header->firmware_abi_id != target->identity.firmware_abi_id) {
     return iree_make_status(
         IREE_STATUS_FAILED_PRECONDITION,
         "XDNA image does not match the admitted native context");
   }
+  IREE_RETURN_IF_ERROR(iree_hal_amd_xdna_image_validate_partition(
+      target, header->column_count, header->row_count));
   if (header->allocation_count == 0 || header->entry_count == 0) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "XDNA image has no executable storage or entries");

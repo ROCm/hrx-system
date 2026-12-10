@@ -7,20 +7,13 @@
 #include "loom/target/arch/amd/xdna/aie2p/machine/machine.h"
 
 #include <string>
+#include <vector>
 
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
 #include "loom/target/arch/amd/xdna/aie2p/encoding/encoding.h"
 
 namespace {
-
-TEST(MachineTest, CompleteTableCounts) {
-  EXPECT_EQ(loom_aie2p_machine_atomic_unit_count(), 207);
-  EXPECT_EQ(loom_aie2p_machine_physical_register_count(), 359);
-  EXPECT_EQ(loom_aie2p_machine_register_class_count(), 369);
-  EXPECT_EQ(loom_aie2p_machine_immediate_count(), 21);
-  EXPECT_EQ(loom_aie2p_machine_form_count(), 880);
-}
 
 TEST(MachineTest, PhysicalRegistersRetainAtomicSubregisters) {
   const loom_aie2p_physical_register_id_t x0 =
@@ -88,6 +81,33 @@ TEST(MachineTest, RegisterEncodingsAreOperandLocal) {
   ASSERT_TRUE(loom_aie2p_machine_encode_register(
       LOOM_AIE2P_REGISTER_ADAPTER_ID_DIRECT, p1, &value));
   EXPECT_EQ(value, 1);
+}
+
+TEST(MachineTest, RegisterAdaptersAcceptExactlyTheirPhysicalDomain) {
+  const iree_host_size_t register_count =
+      loom_aie2p_machine_physical_register_count();
+  for (loom_aie2p_register_adapter_id_t id = 1;
+       id <= loom_aie2p_machine_register_adapter_count(); ++id) {
+    loom_aie2p_register_adapter_info_t adapter;
+    ASSERT_TRUE(loom_aie2p_machine_query_register_adapter(id, &adapter));
+    loom_aie2p_register_class_info_t register_class;
+    ASSERT_TRUE(loom_aie2p_machine_query_register_class(
+        adapter.register_class_id, &register_class));
+    std::vector<bool> candidates(register_count);
+    for (uint16_t i = 0; i < register_class.candidate_count; ++i) {
+      const auto candidate = loom_aie2p_machine_register_class_candidate(
+          adapter.register_class_id, i);
+      ASSERT_LT(candidate, register_count);
+      candidates[candidate] = true;
+    }
+    for (loom_aie2p_physical_register_id_t reg = 0; reg < register_count;
+         ++reg) {
+      uint8_t value = 0;
+      ASSERT_EQ(loom_aie2p_machine_encode_register(id, reg, &value),
+                candidates[reg])
+          << "adapter " << id << " register " << reg;
+    }
+  }
 }
 
 TEST(MachineTest, QRegisterAdaptersFollowArchitecturalDecoder) {

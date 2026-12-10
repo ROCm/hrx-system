@@ -30,8 +30,6 @@ class StackPiece:
     unit_byte_stride: int
     # Bytes per complete slot unit preceding this component plane.
     plane_byte_stride: int = 0
-    # Native itinerary bank suffix, or empty for an unspecialized itinerary.
-    itinerary_bank: str = ""
     # Partial register view used by each native transfer.
     register_part: str | None = None
     # Component-specific load and store encoding adapters.
@@ -100,7 +98,7 @@ def _stack_recipes() -> tuple[StackRecipe, ...]:
             StackRecipe(
                 register_class,
                 1,
-                (StackPiece("", _SCALAR_FORMS, 4, 0, 4, itinerary_bank=bank),),
+                (StackPiece("", _SCALAR_FORMS, 4, 0, 4),),
                 source_classes,
             )
         )
@@ -133,14 +131,13 @@ def _stack_recipes() -> tuple[StackRecipe, ...]:
                 4,
                 index * 4,
                 stride,
-                itinerary_bank=bank,
                 register_part=f"{prefix}.{component}",
                 adapters=tuple(
                     f"LOOM_{register_class}_{component}_{adapter}"
                     for adapter in ("OP_mLdaScl", "OP_mSclSt")
                 ),
             )
-            for index, (component, _, bank) in enumerate(fields)
+            for index, (component, _, _) in enumerate(fields)
         )
         recipes.append(StackRecipe(register_class, 1, pieces, (register_class,)))
     for register_class, fields in STACK_COMPOSITE_FIELDS.items():
@@ -154,7 +151,6 @@ def _stack_recipes() -> tuple[StackRecipe, ...]:
                 length,
                 index * length,
                 length * len(fields),
-                itinerary_bank="" if accumulator else "eR",
                 register_part=f"{prefix}.{component}",
                 adapters=tuple(
                     f"LOOM_{register_class}_{component}_{adapter}"
@@ -164,10 +160,7 @@ def _stack_recipes() -> tuple[StackRecipe, ...]:
             for index, (component, _, adapters) in enumerate(fields)
         )
         recipes.append(StackRecipe(register_class, 1, pieces, (register_class,)))
-    for register_class, banks in (
-        ("eLdFifoReg", ("eLdFifoLReg", "eLdFifoHReg")),
-        ("mStFifo", ("mStFifol", "mStFifoh")),
-    ):
+    for register_class in ("eLdFifoReg", "mStFifo"):
         prefix = f"aie2p.{register_class.lower()}"
         pieces = tuple(
             StackPiece(
@@ -176,13 +169,10 @@ def _stack_recipes() -> tuple[StackRecipe, ...]:
                 64,
                 index * 64,
                 128,
-                itinerary_bank=bank,
                 register_part=f"{prefix}.{half}512",
                 adapters=(f"LOOM_{register_class}_{half}512",) * 2,
             )
-            for index, (half, bank) in enumerate(
-                zip(("low", "high"), banks, strict=True)
-            )
+            for index, half in enumerate(("low", "high"))
         )
         recipes.append(StackRecipe(register_class, 1, pieces, (register_class,)))
     recipes.append(
@@ -210,7 +200,6 @@ def _stack_recipes() -> tuple[StackRecipe, ...]:
                         index * 4,
                         8,
                         64,
-                        itinerary_bank="eElo",
                         register_part=f"aie2p.mexa.exponents.{half}",
                         adapters=tuple(
                             f"LOOM_mEXa_exponents_{half}_{adapter}"
@@ -268,7 +257,6 @@ def _stack_transfer_descriptors() -> tuple[_DescriptorSpec, ...]:
                     if recipe.register_class == "eR" and indexed:
                         continue
                     form = piece.forms[store] + ("_idx_imm" if indexed else "_spill")
-                    bank = f"_{piece.itinerary_bank}" if piece.itinerary_bank else ""
                     component = f".{piece.name}" if piece.name else ""
                     mnemonic = (
                         ("st.stack" if store else "lda.stack")
@@ -287,7 +275,6 @@ def _stack_transfer_descriptors() -> tuple[_DescriptorSpec, ...]:
                                 recipe, piece, operation, indexed, continuation
                             ),
                             f"memory.{operation}.stack.{recipe.name}{component}",
-                            f"II_{form}{bank}",
                             storage_overrides=((operand, recipe.register_class),),
                             operand_register_parts=((operand, piece.register_part),)
                             if piece.register_part
@@ -310,7 +297,6 @@ STACK_DESCRIPTOR_SPECS = (
         "MOVXM",
         "amd.xdna.aie2p.state.stack-pointer",
         "state.write.stack-pointer",
-        "II_MOVXM_mSPm",
         storage_overrides=(("dst", "mSPm"),),
         implicit_outputs=("dst",),
         asm_mnemonic="set.stack-pointer",
@@ -320,14 +306,12 @@ STACK_DESCRIPTOR_SPECS = (
         "PADDXM_pstm_sp_imm",
         "amd.xdna.aie2p.stack.adjust",
         "stack.adjust",
-        "II_PADDXM_pstm_sp_imm",
         asm_mnemonic="adjust.stack-pointer",
     ),
     _DescriptorSpec(
         "MOV_alu_mv_mv_mv_scl",
         "amd.xdna.aie2p.stack.address",
         "stack.address",
-        "II_MOV_alu_mv_mv_mv_scl_eP_mSPm",
         storage_overrides=(("dst", "eP"), ("src", "mSPm")),
         implicit_inputs=("src",),
         asm_mnemonic="mov.stack-address",

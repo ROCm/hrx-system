@@ -319,8 +319,9 @@ TEST(ExecutorProcessTest, ReportsPhysicalNumaNodeFromWorkerAffinity) {
   affinity.group = processor.Group;
   affinity.id = processor.Number;
 #else
-  iree_thread_affinity_set_group_any(iree_numa_node_for_current_thread(),
-                                     &affinity);
+  // Darwin's worker topology uses advisory tags even on Apple Silicon.
+  affinity.id_assigned = 1;
+  affinity.id = 1;
 #endif
   iree_task_topology_t topology;
   IREE_ASSERT_OK(iree_task_topology_initialize_from_thread_affinities(

@@ -27,8 +27,9 @@ def request(
 
     The caller selects the deployment and owns any outer deadline. Session and
     checkpoint headers carry Loom retention identity; other compatible servers
-    can ignore them. The returned text, tool calls, usage, terminal reason and
-    performance-clock timestamps are copied before the connection closes.
+    can ignore them. The returned text, tool calls, usage, optional server
+    timings, terminal reason, and performance-clock timestamps are copied before
+    the connection closes.
     Incomplete streams and endpoint errors raise instead of successful samples.
     """
     body = {
@@ -74,6 +75,7 @@ def request_body(address, body, headers=None, *, on_content=None):
     reasoning = []
     tool_calls = {}
     usage = None
+    timings = None
     reason = None
     done = False
     try:
@@ -102,6 +104,10 @@ def request_body(address, body, headers=None, *, on_content=None):
                     )
                 if event.get("usage"):
                     usage = event["usage"]
+                    if "timings" in event:
+                        timings = event["timings"]
+                        if not isinstance(timings, dict):
+                            raise RuntimeError("response timings must be an object")
                 for choice in event.get("choices", []):
                     if choice.get("index") != 0:
                         raise RuntimeError("Expected a single choice at index zero")
@@ -155,6 +161,7 @@ def request_body(address, body, headers=None, *, on_content=None):
                 "reasoning_content": "".join(reasoning),
                 "tool_calls": [tool_calls[index] for index in sorted(tool_calls)],
                 "usage": usage,
+                "timings": timings,
                 "finish_reason": reason,
                 "request_ms": (end - start) / 1e6,
                 "first_text_ms": None if first is None else (first - start) / 1e6,

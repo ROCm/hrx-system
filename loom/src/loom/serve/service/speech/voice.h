@@ -7,6 +7,7 @@
 #ifndef LOOM_SERVE_SERVICE_SPEECH_VOICE_H_
 #define LOOM_SERVE_SERVICE_SPEECH_VOICE_H_
 
+#include "iree/base/byte_sequence.h"
 #include "loom/serve/media/audio_source.h"
 #include "loom/serve/service/speech/consumer.h"
 
@@ -31,6 +32,13 @@ typedef struct loom_serve_speech_voice_request_t {
 iree_status_t loom_serve_speech_voice_request_initialize(
     iree_string_view_t id, iree_string_view_t content_type,
     iree_const_byte_span_t audio, iree_allocator_t host_allocator,
+    loom_serve_speech_voice_request_t* out_request);
+
+// Gathers segmented HTTP form fields directly into the request's final owned
+// storage, avoiding an intermediate body- or file-sized allocation.
+iree_status_t loom_serve_speech_voice_request_initialize_from_sequences(
+    const iree_byte_sequence_t* id, iree_string_view_t content_type,
+    const iree_byte_sequence_t* audio, iree_allocator_t host_allocator,
     loom_serve_speech_voice_request_t* out_request);
 void loom_serve_speech_voice_request_deinitialize(
     loom_serve_speech_voice_request_t* request);

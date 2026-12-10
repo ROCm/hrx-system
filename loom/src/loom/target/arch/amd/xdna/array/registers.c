@@ -110,10 +110,8 @@ uint32_t loom_xdna_register_field_encode(loom_xdna_register_field_id_t field_id,
   return ((uint32_t)value & value_mask) << field->least_significant_bit;
 }
 
-uint64_t loom_xdna_register_field_address(
-    const loom_xdna_array_family_t* family,
-    loom_xdna_register_field_id_t field_id,
-    loom_xdna_tile_coordinate_t coordinate, const uint16_t* indices) {
+uint32_t loom_xdna_register_field_offset(loom_xdna_register_field_id_t field_id,
+                                         const uint16_t* indices) {
   const loom_xdna_register_field_t* field = &kLoomXdnaRegisterFields[field_id];
   const loom_xdna_register_pattern_t* pattern =
       &kLoomXdnaRegisterPatterns[field->pattern_id];
@@ -121,6 +119,13 @@ uint64_t loom_xdna_register_field_address(
   for (uint8_t i = 0; i < pattern->dimension_count; ++i) {
     register_offset += indices[i] * pattern->dimensions[i].stride;
   }
-  return ((uint64_t)coordinate.column << family->column_shift) |
-         ((uint64_t)coordinate.row << family->row_shift) | register_offset;
+  return register_offset;
+}
+
+uint64_t loom_xdna_register_field_address(
+    const loom_xdna_array_family_t* family,
+    loom_xdna_register_field_id_t field_id,
+    loom_xdna_tile_coordinate_t coordinate, const uint16_t* indices) {
+  return loom_xdna_array_tile_address(
+      family, coordinate, loom_xdna_register_field_offset(field_id, indices));
 }
