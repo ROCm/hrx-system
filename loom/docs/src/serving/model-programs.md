@@ -481,11 +481,13 @@ identifies the primary checkpoint.
 Resident capacity grows independently of the work in each packet. Source control
 exports `resize_state(control_state, resident_capacity)`, returning replacement
 control state followed by the same five storage records used at preparation.
-Existing private views, recurrent slots, and KV planes retain their byte offsets;
-only the resident directory, its tables, and append-only storage grow. The native
-owner joins accepted model work before growth. A task evaluates source layout
-and allocates host session records, then the server owner submits native growth
-and publishes the replacement after its queue frontier completes. Other models
+Existing private views, recurrent slots, and KV planes retain their byte offsets.
+The model can extend its primary workspace along with the resident directory
+and tables. Bytes already present in that workspace survive growth, and future
+submissions see the enlarged buffer. The native owner joins accepted model work
+before growth. A task evaluates the source layout and allocates host session
+records, then the server owner submits native growth and publishes the
+replacement after its queue frontier completes. Other models
 remain schedulable throughout preparation and the asynchronous device wait.
 Programs and weights remain loaded. Virtual backing
 remaps the same physical slabs; fixed backing copies retained bytes at this cold
@@ -859,6 +861,17 @@ inspected frames before committing the plan. Input preparation then maps those
 projections into logical input spans. The
 [ordered-media contract](https://github.com/ROCm/hrx-system/blob/main/loom/src/loom/serve/service/text/media.h)
 defines these records and retained identity.
+
+The chat formatter can carry decisions from the whole request into message
+rendering. For example, a tool reply may name only the ID of a call from
+an earlier turn, while a photo in that reply needs the frame dimensions
+available to `chat_message`. To keep an index for the duration of rendering,
+return `(fragment: buffer, state: i64, context: buffer)` from `chat_begin`.
+Both `chat_message` and `chat_end` then take `context: buffer` as their last
+argument. The service lends them a read-only view of the same bytes and
+releases it when rendering ends, including on errors. An empty buffer is a
+valid context. Returning just `(fragment, state)` selects the scalar-only
+signatures. The service checks the three signatures together at registration.
 
 On a media-prefix miss, codecs realize packed RGB8/RGBA8 pixels without
 resizing or normalizing them. The projector receives an

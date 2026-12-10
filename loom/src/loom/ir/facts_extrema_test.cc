@@ -4,6 +4,7 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
+#include <algorithm>
 #include <cstdint>
 #include <vector>
 
@@ -221,22 +222,25 @@ TEST(IntegerExtremaTransfer, EveryConcreteValueInSmallSignedCarrier) {
         SCOPED_TRACE(right.range_hi);
         loom_value_facts_t result;
         kExtremaTransfers[operation](&left, &right, 4, &result);
-        for (int64_t a = -8; a <= 7; ++a) {
-          if (!contains(left, a)) {
-            continue;
-          }
-          for (int64_t b = -8; b <= 7; ++b) {
-            if (!contains(right, b)) {
-              continue;
-            }
+        int64_t minimum = INT64_MAX;
+        int64_t maximum = INT64_MIN;
+        for (int64_t a = left.range_lo; a <= left.range_hi; ++a) {
+          for (int64_t b = right.range_lo; b <= right.range_hi; ++b) {
             const bool less = operation < 2
                                   ? a < b
                                   : (static_cast<uint64_t>(a) & 15) <
                                         (static_cast<uint64_t>(b) & 15);
             const int64_t expected = less == (operation % 2 == 0) ? a : b;
-            EXPECT_TRUE(contains(result, expected)) << a << ", " << b;
+            minimum = std::min(minimum, expected);
+            maximum = std::max(maximum, expected);
+            if (contains(left, a) && contains(right, b)) {
+              EXPECT_TRUE(contains(result, expected)) << a << ", " << b;
+            }
           }
         }
+        // Divisibility and predicates may tighten the result further.
+        EXPECT_GE(result.range_lo, minimum);
+        EXPECT_LE(result.range_hi, maximum);
       }
     }
   }

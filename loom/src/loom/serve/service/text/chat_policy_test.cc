@@ -137,6 +137,44 @@ TEST_F(SourceChatPolicyTest,
   EXPECT_EQ(policy->reasoning.default_effort, 0);
 }
 
+TEST_F(SourceChatPolicyTest, RenderContextBelongsToOneRequest) {
+  const loom_runtime_sources_t sources = {
+      .control = IREE_SV("portable_chat.loom"),
+      .package = package_,
+  };
+  loom_runtime_compilation_report_t report = {};
+  loom_serve_test_text_policy_t* owner = nullptr;
+  IREE_ASSERT_OK(loom_serve_test_text_policy_allocate(
+      &sources, IREE_SV("tokenizer.json"), IREE_SV("{}"), &report,
+      host_allocator_, &owner));
+  const auto* policy = loom_serve_test_text_policy_chat(owner);
+  constexpr char messages[] =
+      R"({"model":"portable-chat","messages":[{"role":"user","content":"a"},{"role":"assistant","content":"b"}])";
+  const auto render = [&](const std::string& body, const char* expected) {
+    loom_serve_text_chat_t chat = {};
+    iree_status_t status = loom_serve_text_chat_initialize(
+        policy, IREE_SV("portable-chat"), iree_make_cstring_view(body.c_str()),
+        1, 32, host_allocator_, &chat);
+    if (expected) {
+      IREE_EXPECT_OK(status);
+      auto text = iree_string_builder_view(&chat.prompt);
+      EXPECT_EQ(std::string(text.size ? text.data : "", text.size), expected);
+    } else {
+      EXPECT_TRUE(iree_status_is_invalid_argument(status));
+      iree_status_ignore(status);
+    }
+    loom_serve_text_chat_deinitialize(&chat);
+  };
+  render(std::string(messages) + "}", "user> a\nassistant> b\nassistant> ");
+  render(R"({"model":"portable-chat","messages":[{"content":"missing role"}]})",
+         nullptr);
+  render(
+      std::string(messages) +
+          R"(,"tools":[{"type":"function","function":{"name":"find","parameters":{"type":"object"}}}]})",
+      "user: a\nassistant: b\nassistant: ");
+  loom_serve_test_text_policy_free(owner);
+}
+
 TEST_F(SourceChatPolicyTest, OutputBudgetsUseSignedTokenCoordinates) {
   const auto* policy = loom_serve_test_text_policy_chat(policy_owner_);
   for (const char* field : {"max_tokens", "max_completion_tokens"}) {

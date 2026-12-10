@@ -108,6 +108,8 @@ struct loom_serve_text_service_t {
   // preparation selects among idle rows and may overlap device epoch work on
   // active rows; the owner leaves all idle completions unchanged until release.
   loom_serve_text_cpu_work_t cpu_work;
+  // Owned request rejection published separately from terminal CPU failure.
+  iree_status_t cpu_rejection;
   // Retained cohort inputs and feedback through response CPU release.
   loom_serve_text_epoch_t epoch;
   // Independent known-input output bytes retained through response CPU release.

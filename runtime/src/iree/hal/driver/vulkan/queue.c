@@ -5563,6 +5563,7 @@ iree_status_t iree_hal_vulkan_queue_initialize(
   out_queue->syms = *params->syms;
   out_queue->debug_utils = *params->debug_utils;
   out_queue->logical_device = params->logical_device;
+  out_queue->sparse_binding_queue = params->sparse_binding_queue;
   out_queue->builtins = params->builtins;
   out_queue->queue = params->queue;
   out_queue->queue_flags = params->queue_flags;
@@ -6185,10 +6186,10 @@ static iree_status_t iree_hal_vulkan_queue_map(
   if (!mapping_count) {
     return iree_hal_vulkan_queue_submit_barrier(queue, waits, signals, NULL);
   }
-  if (!iree_any_bit_set(queue->queue_flags, VK_QUEUE_SPARSE_BINDING_BIT)) {
-    return iree_make_status(
-        IREE_STATUS_UNAVAILABLE,
-        "Vulkan queue family does not support sparse binding");
+  iree_hal_vulkan_queue_t* sparse_binding_queue = queue->sparse_binding_queue;
+  if (!sparse_binding_queue) {
+    return iree_make_status(IREE_STATUS_UNAVAILABLE,
+                            "Vulkan device has no sparse binding queue");
   }
   IREE_RETURN_IF_ERROR(iree_hal_vulkan_queue_validate_semaphore_list(
       queue, waits, IREE_SV("wait")));
@@ -6203,14 +6204,15 @@ static iree_status_t iree_hal_vulkan_queue_map(
   iree_hal_vulkan_queue_pending_submission_t* submission = NULL;
   if (iree_status_is_ok(status)) {
     status = iree_hal_vulkan_queue_create_sparse_submission(
-        queue, waits, signals, batch->capacity, batch->capacity, &submission);
+        sparse_binding_queue, waits, signals, batch->capacity, batch->capacity,
+        &submission);
   }
   if (iree_status_is_ok(status)) {
     submission->sparse_bind.mapping_batch = batch;
     submission->record_native_submission =
         iree_hal_vulkan_queue_resolve_mapping_batch;
-    status =
-        iree_hal_vulkan_queue_submit_captured_submission(queue, submission);
+    status = iree_hal_vulkan_queue_submit_captured_submission(
+        sparse_binding_queue, submission);
   } else {
     iree_hal_memory_mapping_batch_release(batch);
   }

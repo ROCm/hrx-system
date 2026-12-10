@@ -72,6 +72,7 @@ class SpeechReadinessTest : public ::testing::Test {
     blocks_ = blocks;
     held_block_ = held_block;
     held_members_ = held_members;
+    transport_allocator_ = {this, TransportAllocatorControl};
     batch_.reserve(capacity);
     IREE_ASSERT_OK(AcquireApplication(allocator_, &host_, &group_));
     auto* device = loom_runtime_device_group_at(group_, 0);
@@ -89,8 +90,10 @@ class SpeechReadinessTest : public ::testing::Test {
         &server_));
     auto listener_options = loom_serve_http_listener_options_default();
     listener_options.address = IREE_SV("127.0.0.1:0");
-    IREE_ASSERT_OK(loom_serve_http_listener_allocate(server_, &listener_options,
-                                                     allocator_, &listener_));
+    listener_options.send.generated_prefix_capacity =
+        generated_prefix_capacity_;
+    IREE_ASSERT_OK(loom_serve_http_listener_allocate(
+        server_, &listener_options, transport_allocator_, &listener_));
     IREE_ASSERT_OK(http_.Initialize(server_, listener_));
     const loom_serve_speech_generator_t generator = {
         .self = this,
@@ -101,7 +104,8 @@ class SpeechReadinessTest : public ::testing::Test {
         .prepare =
             [](void* self, iree_host_size_t row,
                const loom_serve_speech_request_t* request, const void* voice,
-               void** out) {
+               void** out, iree_status_t* out_rejection) {
+              *out_rejection = iree_ok_status();
               auto* test = static_cast<SpeechReadinessTest*>(self);
               auto invocation =
                   std::make_unique<loom_serve_test_speech_invocation_t>();
@@ -266,17 +270,32 @@ class SpeechReadinessTest : public ::testing::Test {
               iree_status_t status = test->actual_.runtime.vtable->advance(
                   test->actual_.runtime.self, flags, progress);
               if (iree_status_is_ok(status)) {
+                const loom_service_telemetry_counters_t* counters =
+                    test->actual_.telemetry.counters;
+                const uint64_t failed = counters->failed;
+                const uint64_t completed = counters->completed;
+                bool notify =
+                    failed !=
+                        test->owner_failed_.load(std::memory_order_relaxed) ||
+                    completed !=
+                        test->owner_completed_.load(std::memory_order_relaxed);
+                test->owner_failed_.store(failed, std::memory_order_release);
+                test->owner_completed_.store(completed,
+                                             std::memory_order_release);
                 const std::string phase =
                     test->actual_.snapshot(test->actual_.runtime.self).phase;
                 if (phase == "delivering") {
                   test->credit_wait_.store(true, std::memory_order_release);
-                  test->http_.Notify();
+                  notify = true;
                 } else if (phase == "finishing") {
                   test->terminal_pending_.store(
                       test->actual_.runtime.vtable->is_pending(
                           test->actual_.runtime.self),
                       std::memory_order_relaxed);
                   test->terminal_wait_.store(true, std::memory_order_release);
+                  notify = true;
+                }
+                if (notify) {
                   test->http_.Notify();
                 }
               }
@@ -541,8 +560,28 @@ class SpeechReadinessTest : public ::testing::Test {
     }
   }
 
+  static iree_status_t TransportAllocatorControl(
+      void* self, iree_allocator_command_t command, const void* parameters,
+      void** inout_pointer) {
+    auto* test = static_cast<SpeechReadinessTest*>(self);
+    if (command != IREE_ALLOCATOR_COMMAND_FREE &&
+        test->fail_next_transport_allocation_.exchange(false)) {
+      return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
+                              "speech delivery allocation witness");
+    }
+    return test->allocator_.ctl(test->allocator_.self, command, parameters,
+                                inout_pointer);
+  }
+
   // Model and service use the same application resource owners.
   iree_allocator_t allocator_ = iree_allocator_system();
+  // Listener/carrier allocator with one explicitly armed delivery failure.
+  iree_allocator_t transport_allocator_ = {};
+  // The next non-free carrier allocation fails exactly once.
+  std::atomic<bool> fail_next_transport_allocation_{false};
+  // Bytes retained per TCP send without a completion-scoped allocation.
+  uint32_t generated_prefix_capacity_ =
+      IREE_NET_STREAM_DEFAULT_GENERATED_PREFIX_CAPACITY;
   // Borrowed process task/proactor owner; one worker detects blocking waits.
   loom_runtime_host_t* host_ = nullptr;
   // Borrowed process device group enclosing all execution allocations.
@@ -597,6 +636,10 @@ class SpeechReadinessTest : public ::testing::Test {
   std::atomic<uint64_t> submitted_{0};
   // Successful release count, published by the serialized service owner.
   std::atomic<uint64_t> released_{0};
+  // Failed outcomes published after a serialized router-owned service turn.
+  std::atomic<uint64_t> owner_failed_{0};
+  // Completed outcomes published after a serialized router-owned service turn.
+  std::atomic<uint64_t> owner_completed_{0};
   // An owner turn observed exhausted carrier send credit.
   std::atomic<bool> credit_wait_{false};
   // Source release completed while successful terminal output lacked credit.
@@ -708,6 +751,78 @@ TEST_P(SpeechOutputFailureTest, FailureBeforeFirstAudioReturnsJson) {
 
 INSTANTIATE_TEST_SUITE_P(SourceAndEncoding, SpeechOutputFailureTest,
                          ::testing::Bool());
+
+TEST_F(SpeechReadinessTest,
+       PublicationFailureDoesNotStopPeersOrSubsequentRequests) {
+  generated_prefix_capacity_ = 0;
+  ASSERT_NO_FATAL_FAILURE(Initialize(3, 2, 1, 2, 2, false));
+  std::array<loom_serve::testing::HttpClient, 2> clients;
+  for (auto& client : clients) {
+    IREE_ASSERT_OK(Send(&client, 2));
+    loom_serve_http_claim_t* claim = nullptr;
+    const loom_serve_http_request_t* request = nullptr;
+    IREE_ASSERT_OK(http_.TakeRequest(client.get(), &claim, &request));
+    actual_.http.accept(actual_.http.self, claim, 0);
+  }
+  ASSERT_NO_FATAL_FAILURE(
+      AdvanceUntil([&] { return held_.load(std::memory_order_acquire); }));
+  fail_next_transport_allocation_.store(true);
+  ReleaseDependency();
+  ASSERT_NO_FATAL_FAILURE(AdvanceUntil([&] {
+    return !actual_.runtime.vtable->is_pending(actual_.runtime.self);
+  }));
+
+  EXPECT_FALSE(fail_next_transport_allocation_.load());
+  EXPECT_EQ(actual_.telemetry.counters->failed, 1u);
+  EXPECT_EQ(actual_.telemetry.counters->completed, 1u);
+  std::string response;
+  IREE_ASSERT_OK(http_.Read(clients[0].release(), true, &response));
+  CheckPcm(response, 3, 1, false);
+  IREE_ASSERT_OK(http_.Read(clients[1].release(), false, &response));
+  CheckPcm(response, 6);
+
+  StartRouter();
+  ASSERT_NO_FATAL_FAILURE(CheckHealth());
+  loom_serve::testing::HttpClient subsequent;
+  IREE_ASSERT_OK(Send(&subsequent, 1));
+  IREE_ASSERT_OK(http_.Read(subsequent.release(), false, &response));
+  CheckPcm(response, 3);
+  IREE_ASSERT_OK(http_.Await(-1, [&] {
+    return owner_completed_.load(std::memory_order_acquire) == 2;
+  }));
+  EXPECT_EQ(owner_failed_.load(std::memory_order_acquire), 1u);
+  EXPECT_EQ(owner_completed_.load(std::memory_order_acquire), 2u);
+}
+
+TEST_F(SpeechReadinessTest,
+       TerminalDeliveryFailureDoesNotStopSubsequentRequests) {
+  ASSERT_NO_FATAL_FAILURE(Initialize(3, 1, UINT64_MAX));
+  loom_serve::testing::StalledHttpClient stalled;
+  ASSERT_NO_FATAL_FAILURE(stalled.Send(server_, "/v1/audio/speech", Request(),
+                                       "POST", {}, transport_allocator_));
+  stalled.WaitUntilSendCreditExhausted();
+  IREE_ASSERT_OK(http_.Await(
+      -1, [&] { return terminal_wait_.load(std::memory_order_acquire); }));
+
+  fail_next_transport_allocation_.store(true);
+  const std::string failed_response = stalled.Read();
+  CheckPcm(failed_response, 3, 1, false);
+  IREE_ASSERT_OK(http_.Await(
+      -1, [&] { return owner_failed_.load(std::memory_order_acquire) == 1; }));
+  EXPECT_FALSE(fail_next_transport_allocation_.load());
+  ASSERT_NO_FATAL_FAILURE(CheckHealth());
+
+  loom_serve::testing::HttpClient subsequent;
+  IREE_ASSERT_OK(Send(&subsequent, 1));
+  std::string response;
+  IREE_ASSERT_OK(http_.Read(subsequent.release(), false, &response));
+  CheckPcm(response, 3);
+  IREE_ASSERT_OK(http_.Await(-1, [&] {
+    return owner_completed_.load(std::memory_order_acquire) == 1;
+  }));
+  EXPECT_EQ(owner_failed_.load(std::memory_order_acquire), 1u);
+  EXPECT_EQ(owner_completed_.load(std::memory_order_acquire), 1u);
+}
 
 TEST_F(SpeechReadinessTest,
        DeferredAdmissionRetainsRequestUntilCapacityReturns) {

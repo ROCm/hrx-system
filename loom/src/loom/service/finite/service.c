@@ -330,8 +330,8 @@ static iree_status_t loom_service_finite_cpu_run(void* user_data) {
         service->generator.self, service->cohort_count, service->prepared,
         service->result);
     service->cpu.collect_ns = iree_time_now() - collect_begin;
-    for (iree_host_size_t i = 0;
-         i < service->cohort_count && iree_status_is_ok(status); ++i) {
+    IREE_RETURN_AND_END_ZONE_IF_ERROR(z0, status);
+    for (iree_host_size_t i = 0; i < service->cohort_count; ++i) {
       loom_service_finite_job_t* job = service->cohort[i];
       if (service->prepared[i].units || !job->host_output) {
         continue;
@@ -344,19 +344,24 @@ static iree_status_t loom_service_finite_cpu_run(void* user_data) {
         }
         rows = job->rows;
       }
-      status = job->consumer.vtable->prepare_output(job->consumer.self,
-                                                    &job->response);
-      if (iree_status_is_ok(status)) {
+      iree_status_t output_status = job->consumer.vtable->prepare_output(
+          job->consumer.self, &job->response);
+      if (iree_status_is_ok(output_status)) {
         const iree_time_t encode_begin = iree_time_now();
-        status = service->protocol->response(
+        output_status = service->protocol->response(
             job->request, service->name, rows,
             job->statistics.input_tokens +
                 loom_service_finite_result_input_tokens(service->result, i),
             &job->response);
         job->statistics.response_encode_ns += iree_time_now() - encode_begin;
       }
+      if (!iree_status_is_ok(output_status)) {
+        job->status = output_status;
+        job->outcome = LOOM_SERVICE_TELEMETRY_FAILED;
+      }
     }
-    IREE_RETURN_AND_END_ZONE(z0, status);
+    IREE_TRACE_ZONE_END(z0);
+    return iree_ok_status();
   }
   iree_status_t status = iree_ok_status();
   for (iree_host_size_t i = 0;
@@ -367,27 +372,27 @@ static iree_status_t loom_service_finite_cpu_run(void* user_data) {
       continue;
     }
     const iree_time_t request_begin = iree_time_now();
-    job->status = service->protocol->initialize(
-        job->body, service->host_allocator, job->request);
-    // Parser range failures are malformed user numbers, not device errors.
-    if (iree_status_is_invalid_argument(job->status) ||
-        iree_status_is_out_of_range(job->status)) {
-      job->statistics.prepare_ns += iree_time_now() - request_begin;
-      continue;
-    }
-    status = job->status;
-    job->status = iree_ok_status();
+    iree_status_t rejection = iree_ok_status();
+    status = service->protocol->initialize(job->body, service->host_allocator,
+                                           job->request, &rejection);
     if (iree_status_is_ok(status)) {
-      job->status = service->generator.vtable->prepare_request(
-          service->generator.self, job->request->input, &job->prepared);
-      if (iree_status_is_invalid_argument(job->status)) {
-        job->statistics.prepare_ns += iree_time_now() - request_begin;
-        continue;
-      }
-      status = job->status;
-      job->status = iree_ok_status();
+      job->status = rejection;
+    } else {
+      iree_status_free(rejection);
     }
-    if (iree_status_is_ok(status) && job->consumer.vtable->prepare_output) {
+    if (iree_status_is_ok(status) && iree_status_is_ok(job->status)) {
+      rejection = iree_ok_status();
+      status = service->generator.vtable->prepare_request(
+          service->generator.self, job->request->input, &job->prepared,
+          &rejection);
+      if (iree_status_is_ok(status)) {
+        job->status = rejection;
+      } else {
+        iree_status_free(rejection);
+      }
+    }
+    if (iree_status_is_ok(status) && iree_status_is_ok(job->status) &&
+        job->consumer.vtable->prepare_output) {
       status = iree_allocator_malloc_array(
           service->host_allocator, job->request->count, sizeof(*job->rows),
           (void**)&job->rows);
@@ -418,8 +423,15 @@ static iree_status_t loom_service_finite_cpu_run(void* user_data) {
     if (job->prepared.tag == tag && job->prepared.units <= remaining) {
       bool acquired = true;
       if (service->generator.vtable->try_admit_request) {
+        iree_status_t rejection = iree_ok_status();
         status = service->generator.vtable->try_admit_request(
-            service->generator.self, &job->prepared, &acquired);
+            service->generator.self, &job->prepared, &acquired, &rejection);
+        if (iree_status_is_ok(status) && !iree_status_is_ok(rejection)) {
+          job->status = rejection;
+          acquired = false;
+        } else {
+          iree_status_free(rejection);
+        }
       }
       if (!iree_status_is_ok(status) || !acquired) {
         continue;
@@ -712,12 +724,13 @@ static void loom_service_finite_complete_execution(
     job->prepared = service->prepared[i];
     const bool wanted =
         !service->stopping && job->consumer.vtable->is_open(job->consumer.self);
-    if (wanted && job->prepared.units) {
+    if (!iree_status_is_ok(job->status)) {
+      loom_service_finite_error(service, job->id, job->status);
+    } else if (wanted && job->prepared.units) {
       job->queue_start = now;
       service->pending[service->pending_count++] = job;
       continue;
-    }
-    if (wanted) {
+    } else if (wanted) {
       job->outcome = LOOM_SERVICE_TELEMETRY_COMPLETED;
       job->statistics.service_ns = now - job->arrival_time;
     }
@@ -789,20 +802,22 @@ static iree_status_t loom_service_finite_advance(
       has_peer |= consumer.vtable->is_open(consumer.self);
     }
     const bool cancel = service->stopping || !has_peer;
-    bool complete = false;
-    status = service->generator.vtable->advance_batch(service->generator.self,
-                                                      cancel, &complete);
-    if (iree_status_is_resource_exhausted(status)) {
-      loom_service_finite_error(service, 0, status);
-      loom_service_finite_reject_cohort(service, status);
-      iree_status_free(status);
-      status = iree_ok_status();
+    loom_service_specialization_result_t result;
+    const loom_service_specialization_flags_t specialization_flags =
+        cancel ? LOOM_SERVICE_SPECIALIZATION_FLAG_CANCEL
+               : LOOM_SERVICE_SPECIALIZATION_FLAG_NONE;
+    status = service->generator.vtable->advance_batch(
+        service->generator.self, specialization_flags, &result);
+    if (iree_status_is_ok(status) && !iree_status_is_ok(result.rejection)) {
+      loom_service_finite_error(service, 0, result.rejection);
+      loom_service_finite_reject_cohort(service, result.rejection);
+      iree_status_free(result.rejection);
       *out_progress = true;
     } else if (!iree_status_is_ok(status)) {
       service->generator.vtable->release_batch(service->generator.self);
       loom_service_finite_error(service, 0, status);
       loom_service_finite_finish(service, status);
-    } else if (complete) {
+    } else if (result.complete) {
       if (cancel) {
         service->generator.vtable->release_batch(service->generator.self);
         loom_service_finite_finish(service, iree_ok_status());
