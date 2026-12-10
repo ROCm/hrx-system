@@ -6,18 +6,22 @@
 
 """AIE4 packed matrix source contract and native SRAM transfers."""
 
+from dataclasses import replace
+
 from loom.dialect.vector import ALL_VECTOR_OPS
 from loom.dialect.vector import defs as vector
 from loom.target.arch.amd.xdna.aie.memory import (
     access_guards,
-    indexed_access,
     indexed_memory,
     indexed_transfer,
     matrix_fragment_guards,
-    static_displacement,
+    static_index,
     transfer_bytes,
 )
-from loom.target.arch.amd.xdna.aie4.core_descriptors import AIE4_CORE_DESCRIPTOR_SET
+from loom.target.arch.amd.xdna.aie4.core_descriptors import (
+    AIE4_ADDRESS_INDEX_BITS,
+    AIE4_CORE_DESCRIPTOR_SET,
+)
 from loom.target.contracts import (
     ContractFragment,
     DescriptorMatrixRule,
@@ -36,26 +40,46 @@ def _descriptor(name: str):
 
 
 def _transfer(
-    operation: SourceMemoryOperation, element: str, *, fragment: bool
+    operation: SourceMemoryOperation,
+    element: str,
+    *,
+    fragment: bool,
+    register_offset: bool,
 ) -> DescriptorRule:
     load = operation is SourceMemoryOperation.LOAD
     bank, element_bytes = ("x", 1) if element == "i8" else ("cm", 4)
     split_store = not load and bank == "cm"
-    descriptor = _descriptor(
-        "store.dm.low" if split_store else f"{operation.name.lower()}.{bank}"
-    )
-    part_bytes = transfer_bytes(descriptor)
+    name = "store.dm.low" if split_store else f"{operation.name.lower()}.{bank}"
+    immediate = _descriptor(name)
+    part_bytes = transfer_bytes(immediate)
     parts = 64 * element_bytes // part_bytes
+    last_offset = (parts - 1) * part_bytes
     memory = indexed_memory(
         operation,
-        descriptor,
+        immediate,
         address_layout=SourceMemoryAddressLayout.COMPACT_ROW_MAJOR
         if fragment
         else SourceMemoryAddressLayout.ANY,
         element_byte_count=element_bytes,
         vector_lane_count=1 if fragment else 64,
-        last_byte_offset=(parts - 1) * part_bytes,
+        last_byte_offset=last_offset,
     )
+    suffix = ".dj" if register_offset else ""
+    descriptor = _descriptor(name + suffix) if register_offset else immediate
+    modifiers = ()
+    if register_offset:
+        # Each part needs an exact signed displacement from the same root.
+        limit = 1 << (AIE4_ADDRESS_INDEX_BITS - 1)
+        memory = replace(
+            memory,
+            static_byte_offset_minimum=-limit,
+            static_byte_offset_maximum=limit - 1 - last_offset,
+        )
+        move = _descriptor("mov.dj")
+        modifiers = tuple(
+            static_index(move, memory, i * part_bytes, ValueRef.temporary(f"index_{i}"))
+            for i in range(parts)
+        )
     guards = access_guards(memory, Vector(element, lanes=64))
     source_op = vector.vector_load if load else vector.vector_store
     if fragment:
@@ -63,25 +87,16 @@ def _transfer(
             vector.vector_fragment_load if load else vector.vector_fragment_store
         )
         guards += matrix_fragment_guards(element)
-    if split_store:
-        # Both instructions can select their half directly from the same
-        # allocated DM. No extra Low values are needed for either store.
-        emits = tuple(
-            indexed_access(
-                store, memory, ValueRef.operand("value"), static_displacement(offset)
-            )
-            for store, offset in (
-                (descriptor, 0),
-                (_descriptor("store.dm.high"), part_bytes),
-            )
-        )
-    else:
-        emits = indexed_transfer(descriptor, memory, parts)
+    store_views = (
+        (descriptor, _descriptor("store.dm.high" + suffix)) if split_store else ()
+    )
     return DescriptorRule(
         source_op=source_op,
         descriptor=descriptor,
         guards=guards,
-        emit=emits,
+        emit=indexed_transfer(
+            descriptor, memory, parts, store_views=store_views, modifiers=modifiers
+        ),
     )
 
 
@@ -99,7 +114,11 @@ AIE4_CORE_CONTRACT_FRAGMENT = ContractFragment(
         ),
         DescriptorMatrixRule(source_op=vector.vector_mma, source="vector_mma"),
         *(
-            _transfer(operation, element, fragment=fragment)
+            _transfer(
+                operation, element, fragment=fragment, register_offset=register_offset
+            )
+            # Prefer immediates whenever all parts of a transfer fit.
+            for register_offset in (False, True)
             for operation in (SourceMemoryOperation.LOAD, SourceMemoryOperation.STORE)
             for element in ("i8", "i32")
             for fragment in (False, True)

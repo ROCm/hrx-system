@@ -87,8 +87,9 @@ For a compact row-major tile, use `vector.fragment.load` and
 `vector.fragment.store` with an 8 × 8 shape and the same element type in
 the view and payload. Each row must contain eight consecutive elements
 with no padding between rows. A flat `vector<64xi8>` or `vector<64xi32>`
-uses the same element order. Each tile may start at a nonzero aligned
-offset within a larger buffer.
+uses the same element order. Both forms can address aligned tiles
+throughout local SRAM. For example, loading a byte panel at offset 512
+uses an index register and keeps the same buffer and transfer size.
 
 The [in-place example](https://github.com/ROCm/hrx-system/blob/main/loom/target/amd/xdna/test/native/matrix_tile_update.loom)
 swaps two byte panels, computes with their original values, and adds the

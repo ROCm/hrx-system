@@ -180,3 +180,58 @@ pipeline.def<kernel> public retain target(@device) @refill() run(%output: buffer
     channel.release %b_read : read<tile<1xi32>>
   }
 }
+
+// ====
+
+// RUN: emit source-low output=module
+
+aie4.target<core> @core
+
+// At 768 both halves fit in the instruction. At 896 only the first fits.
+// The byte panel moves from the first register offset to the last immediate.
+func.def target(@core) @slide(%panels: buffer, %sums: buffer) {
+  %a, %b = buffer.assume.alignment %panels, %sums {minimum_alignment = 128} : buffer, buffer
+  %origin = index.constant 0 : offset
+  %bytes = buffer.view %a[%origin] : buffer -> view<640xi8>
+  %words = buffer.view %b[%origin] : buffer -> view<320xi32>
+  %panel = vector.load %bytes[512] : view<640xi8> -> vector<64xi8>
+  vector.store %panel, %bytes[448] : vector<64xi8>, view<640xi8>
+  %tile = vector.load %words[192] : view<320xi32> -> vector<64xi32>
+  vector.store %tile, %words[224] : vector<64xi32>, view<320xi32>
+  func.return
+}
+
+// ----
+aie4.target<core> @core
+
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @slide(%a: reg<aie4.p>, %b: reg<aie4.p>) asm {
+  %2 = mov.dj 512
+  %panel = load.x.dj %a, %2
+  store.x %panel, %a, 448
+  %4 = load.cm %b, 768
+  %5 = load.cm %b, 896
+  %tile = concat(%4, %5) : (reg<aie4.cm>, reg<aie4.cm>) -> reg<aie4.cm x2>
+  %7 = mov.dj 896
+  store.dm.low.dj %tile, %b, %7
+  %8 = mov.dj 1024
+  store.dm.high.dj %tile, %b, %8
+  return
+}
+
+// ====
+
+// RUN: emit source-low output=none
+
+aie4.target<core> @core
+
+// The second half would wrap the signed index at 2^19.
+func.def target(@core) @index_overflow(%input: buffer, %output: buffer) {
+  %a, %b = buffer.assume.alignment %input, %output {minimum_alignment = 128} : buffer, buffer
+  %origin = index.constant 0 : offset
+  %source = buffer.view %a[%origin] : buffer -> view<131104xi32>
+  %destination = buffer.view %b[%origin] : buffer -> view<64xi32>
+  // ERROR@+1: TARGET/003 {constraint_key="source_memory.static_offset"}
+  %tile = vector.load %source[131040] : view<131104xi32> -> vector<64xi32>
+  vector.store %tile, %destination[0] : vector<64xi32>, view<64xi32>
+  func.return
+}

@@ -74,6 +74,8 @@ _HALVES = {
     for bank, views in _PAIRS.values()
 }
 
+AIE4_ADDRESS_INDEX_BITS = _CLASSES["eDJ"].layout.register_size_bits
+
 _BANKS = {
     "p": (32, _candidates("eP")),
     "rv8": (32, _candidates("mRv8")),
@@ -82,6 +84,7 @@ _BANKS = {
     "za": (32768, ("za",)),
     "zb": (32768, ("zb",)),
     "vecsat": (32, ("crVecSat",)),
+    "dj": (AIE4_ADDRESS_INDEX_BITS, _candidates("eDJ")),
 }
 
 
@@ -110,24 +113,52 @@ class Operation:
     mirrors: tuple[tuple[str, str], ...] = ()
 
 
+def _transfers(*, register_offset: bool) -> tuple[Operation, ...]:
+    suffix = ".dj" if register_offset else ""
+    form = "idx" if register_offset else "idx_imm"
+    address = (Register("ptr", "p"),)
+    if register_offset:
+        address += (Register("dj", "dj"),)
+    return (
+        Operation(
+            f"load.x{suffix}",
+            f"VLDB_dmx_ldb_x_{form}",
+            (Register("dst", "x"),),
+            address,
+        ),
+        Operation(
+            f"load.cm{suffix}",
+            f"VLDA_dmy_lda_cm_ld_{form}_mCM_imm",
+            (Register("dst", "cm"),),
+            address,
+        ),
+        Operation(
+            f"store.x{suffix}",
+            f"VST_dmx_sts_x_st_{form}",
+            (),
+            (Register("src", "x"), *address),
+        ),
+        *(
+            Operation(
+                f"store.dm.{half}{suffix}",
+                f"VST_dmy_sts_cm_st_{form}_mCM_imm",
+                (),
+                (Register("src", "cm", part), *address),
+            )
+            for part, half in enumerate(("low", "high"))
+        ),
+    )
+
+
 _MMAC = "MMAC_i_mmac_i_X_Z_mDM_imm"
 _PRODUCT = (Register("acc_dst", "dm"),)
 _FACTORS = (Register("src1", "x"), Register("c", "rv8"), Register("zb", "zb"))
 _OPERATIONS = (
     Operation("mov.p", "MOVXM_lng_cg", (Register("dst", "p"),)),
     Operation("mov.rv8", "MOVA", (Register("dst", "rv8"),)),
-    Operation(
-        "load.x",
-        "VLDB_dmx_ldb_x_idx_imm",
-        (Register("dst", "x"),),
-        (Register("ptr", "p"),),
-    ),
-    Operation(
-        "load.cm",
-        "VLDA_dmy_lda_cm_ld_idx_imm_mCM_imm",
-        (Register("dst", "cm"),),
-        (Register("ptr", "p"),),
-    ),
+    Operation("mov.dj", "MOVXM_lng_cg", (Register("dst", "dj"),)),
+    *_transfers(register_offset=False),
+    *_transfers(register_offset=True),
     Operation(
         "broadcast.za",
         "VMOV_8x8_mv_exp_x2iz",
@@ -142,21 +173,6 @@ _OPERATIONS = (
     ),
     Operation("mmul.i", _MMAC, _PRODUCT, _FACTORS, (("acc_src", "acc_dst"),)),
     Operation("mmac.i", _MMAC, _PRODUCT, (Register("acc_src", "dm"), *_FACTORS)),
-    Operation(
-        "store.x",
-        "VST_dmx_sts_x_st_idx_imm",
-        (),
-        (Register("src", "x"), Register("ptr", "p")),
-    ),
-    *(
-        Operation(
-            f"store.dm.{half}",
-            "VST_dmy_sts_cm_st_idx_imm_mCM_imm",
-            (),
-            (Register("src", "cm", part), Register("ptr", "p")),
-        )
-        for part, half in enumerate(("low", "high"))
-    ),
     Operation("mov.vecsat", "MOVX_mvx_cr_imm", (Register("dst", "vecsat"),)),
     *(
         Operation(

@@ -76,3 +76,53 @@ check.scenario @in_place {
   }
   check.return
 }
+
+// Exchange panels and tiles on either side of an instruction's displacement
+// limit. The word tile at row 28 starts 896 bytes into the buffer.
+kernel.def @exchange() {
+  %unit = index.constant 1 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
+} launch(%panels_arg: buffer, %sums_arg: buffer) {
+  %panels, %sums = buffer.assume.noalias %panels_arg, %sums_arg : buffer, buffer
+  %origin = index.constant 0 : offset
+  %size = index.constant 8 : index
+  %bytes = buffer.view %panels[%origin] : buffer -> view<80x8xi8>
+  %words = buffer.view %sums[%origin] : buffer -> view<144x8xi32>
+  %first = vector.fragment.load<lhs> %bytes[56, 0] shape [%size, %size] : view<80x8xi8> -> vector<64xi8>
+  %second = vector.fragment.load<lhs> %bytes[64, 0] shape [%size, %size] : view<80x8xi8> -> vector<64xi8>
+  vector.fragment.store<lhs> %first, %bytes[64, 0] shape [%size, %size] : vector<64xi8>, view<80x8xi8>
+  vector.fragment.store<lhs> %second, %bytes[56, 0] shape [%size, %size] : vector<64xi8>, view<80x8xi8>
+  %lower = vector.fragment.load<init> %words[28, 0] shape [%size, %size] : view<144x8xi32> -> vector<64xi32>
+  %upper = vector.fragment.load<init> %words[128, 0] shape [%size, %size] : view<144x8xi32> -> vector<64xi32>
+  vector.fragment.store<result> %lower, %words[128, 0] shape [%size, %size] : vector<64xi32>, view<144x8xi32>
+  vector.fragment.store<result> %upper, %words[28, 0] shape [%size, %size] : vector<64xi32>, view<144x8xi32>
+  kernel.return
+}
+
+func.def @exchange_reference(%panels: buffer, %sums: buffer) {
+  %origin = index.constant 0 : offset
+  %bytes = buffer.view %panels[%origin] : buffer -> view<640xi8>
+  %words = buffer.view %sums[%origin] : buffer -> view<1152xi32>
+  %first = vector.load %bytes[448] : view<640xi8> -> vector<64xi8>
+  %second = vector.load %bytes[512] : view<640xi8> -> vector<64xi8>
+  vector.store %first, %bytes[512] : vector<64xi8>, view<640xi8>
+  vector.store %second, %bytes[448] : vector<64xi8>, view<640xi8>
+  %lower = vector.load %words[224] : view<1152xi32> -> vector<64xi32>
+  %upper = vector.load %words[1024] : view<1152xi32> -> vector<64xi32>
+  vector.store %lower, %words[1024] : vector<64xi32>, view<1152xi32>
+  vector.store %upper, %words[224] : vector<64xi32>, view<1152xi32>
+  func.return
+}
+
+check.scenario @exchange_tiles {
+  check.trial[3](%trial: index, %entropy: check.entropy) {
+    %seed = check.entropy.read %entropy[%trial] : check.entropy -> i64
+    %panels = check.generate.random.uniform seed(%seed) range(-128 to 127) : tensor<640xi8>
+    %sums = check.generate.random.uniform seed(%seed) range(-65535 to 65535) : tensor<1152xi32>
+    check.compare<@exchange, @exchange_reference>(%panels, %sums) : (tensor<640xi8>, tensor<1152xi32>) -> () {
+      check.expect.bitwise actual(%panels) expected(%panels) : tensor<640xi8>
+      check.expect.bitwise actual(%sums) expected(%sums) : tensor<1152xi32>
+    }
+  }
+  check.return
+}
