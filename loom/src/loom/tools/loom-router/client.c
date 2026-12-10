@@ -50,8 +50,13 @@ void loom_router_client_deinitialize(loom_router_client_t* client) {
   loom_router_client_close(client);
 }
 
+// The instance reads only a reset as its client going away, so the connection
+// is reset rather than closed in order.
 void loom_router_client_close(loom_router_client_t* client) {
   if (client->descriptor >= 0) {
+    const struct linger reset = {1, 0};
+    setsockopt(client->descriptor, SOL_SOCKET, SO_LINGER, &reset,
+               sizeof(reset));
     close(client->descriptor);
     client->descriptor = -1;
   }

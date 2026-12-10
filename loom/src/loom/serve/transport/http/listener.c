@@ -7,6 +7,14 @@
 #include "loom/serve/transport/http/listener.h"
 
 #include <errno.h>
+
+#if defined(IREE_PLATFORM_LINUX)
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <sys/socket.h>
+#endif  // IREE_PLATFORM_LINUX
+
+#include <errno.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -73,6 +81,29 @@ struct loom_serve_http_listener_t {
   // Independent receipt joining any native cancellation key.
   iree_async_cancel_request_t cancellation;
 };
+
+// Accepted sockets inherit these. A peer that closed its end answers the first
+// idle probe with a reset; one that died without closing is dropped by the
+// kernel once probes or an unacknowledged send go unanswered.
+static iree_status_t loom_serve_http_listener_watch_peers(
+    iree_async_socket_t* socket) {
+#if defined(IREE_PLATFORM_LINUX)
+  const int fd = socket->primitive.value.fd;
+  const int enable = 1, idle_s = 2, interval_s = 2, probes = 5;
+  const unsigned int user_timeout_ms = 12000;
+  if (setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &enable, sizeof(enable)) < 0 ||
+      setsockopt(fd, IPPROTO_TCP, TCP_KEEPIDLE, &idle_s, sizeof(idle_s)) < 0 ||
+      setsockopt(fd, IPPROTO_TCP, TCP_KEEPINTVL, &interval_s,
+                 sizeof(interval_s)) < 0 ||
+      setsockopt(fd, IPPROTO_TCP, TCP_KEEPCNT, &probes, sizeof(probes)) < 0 ||
+      setsockopt(fd, IPPROTO_TCP, TCP_USER_TIMEOUT, &user_timeout_ms,
+                 sizeof(user_timeout_ms)) < 0) {
+    return iree_make_status(iree_status_code_from_errno(errno),
+                            "configuring TCP keepalive on the listener");
+  }
+#endif  // IREE_PLATFORM_LINUX
+  return iree_ok_status();
+}
 
 static iree_status_t loom_serve_http_listener_create_carrier(
     loom_serve_http_listener_t* listener, iree_async_socket_t* socket) {
@@ -368,6 +399,9 @@ iree_status_t loom_serve_http_listener_allocate(
                 : IREE_ASYNC_SOCKET_OPTION_REUSE_ADDR |
                       IREE_ASYNC_SOCKET_OPTION_NO_DELAY,
         &listener->socket);
+  }
+  if (iree_status_is_ok(status) && !is_unix) {
+    status = loom_serve_http_listener_watch_peers(listener->socket);
   }
   if (iree_status_is_ok(status)) {
     status = iree_async_socket_bind(listener->socket, &address);

@@ -702,6 +702,9 @@ TEST_F(RouterTest, AClientThatGoesAwayClosesItsInstanceConnection) {
     while (a_->hits + b_->hits == 0) {
       std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
+    const struct linger reset = {1, 0};
+    ASSERT_EQ(setsockopt(client, SOL_SOCKET, SO_LINGER, &reset, sizeof(reset)),
+              0);
     close(client);
     const auto begin = std::chrono::steady_clock::now();
     while (a_->abandoned + b_->abandoned == before &&

@@ -126,6 +126,11 @@ IREE_API_EXPORT iree_status_t iree_net_stream_carrier_create(
     const iree_net_stream_carrier_options_t* options,
     iree_allocator_t host_allocator, iree_net_carrier_t** out_carrier);
 
+// Returns the socket a stream carrier owns, or NULL for any other carrier.
+// Borrowed for as long as the caller holds a reference to |carrier|.
+IREE_API_EXPORT iree_async_socket_t* iree_net_stream_carrier_socket(
+    iree_net_carrier_t* carrier);
+
 // Installs a receive cursor on a stream carrier in CREATED state.
 // The provider replaces pool selection for the lifetime of the carrier. The
 // receive pool remains retained but none of its buffers are acquired by native
