@@ -33,6 +33,7 @@ def test_reference_fallback_family_is_complete_and_unique() -> None:
         vector.vector_maximumf,
         vector.vector_minnumf,
         vector.vector_maxnumf,
+        vector.vector_dot2f,
     )
     structural_ops = (
         scf.scf_select,
@@ -46,7 +47,7 @@ def test_reference_fallback_family_is_complete_and_unique() -> None:
         *vector.VECTOR_CAST_OPS,
         *structural_ops,
     )
-    assert len(SPIRV_REFERENCE_FALLBACK_OPS) == 31
+    assert len(SPIRV_REFERENCE_FALLBACK_OPS) == 32
     assert len(set(SPIRV_REFERENCE_FALLBACK_OPS)) == len(SPIRV_REFERENCE_FALLBACK_OPS)
 
 
