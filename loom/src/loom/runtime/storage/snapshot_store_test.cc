@@ -420,6 +420,51 @@ TEST_F(SnapshotStoreTest, PrefetchReadsOffTheCallerAndPinsTheWake) {
   EXPECT_EQ(FileCount(), 2u);
 }
 
+TEST_F(SnapshotStoreTest, APrefetchReadRunsAheadOfQueuedWrites) {
+  loom_runtime_snapshot_store_t* store = CreateStore(0);
+  loom_runtime_snapshot_t* woken = Park(store, 4096, 1);
+  ASSERT_FALSE(loom_runtime_snapshot_is_resident(woken));
+  constexpr size_t kWrites = 8;
+  std::vector<loom_runtime_snapshot_t*> queued;
+  for (size_t i = 0; i < kWrites; ++i) {
+    const std::vector<uint8_t> data = Payload(4 << 20, (uint8_t)(i + 2));
+    loom_runtime_snapshot_t* snapshot = nullptr;
+    IREE_ASSERT_OK(loom_runtime_snapshot_create_from_bytes(
+        data.data(), data.size(), iree_allocator_system(), &snapshot));
+    snapshots_.push_back(snapshot);
+    queued.push_back(snapshot);
+  }
+  struct Observation {
+    fs::path directory;
+    std::atomic<int> files_at_wake{-1};
+  } observation{directory_};
+  loom_runtime_snapshot_store_set_observer(
+      store, {[](void* user_data) {
+                auto* observation = static_cast<Observation*>(user_data);
+                int files = 0;
+                for (const auto& entry :
+                     fs::directory_iterator(observation->directory)) {
+                  files += entry.path().extension() == ".kvspill";
+                }
+                observation->files_at_wake.store(files);
+              },
+              &observation});
+  for (loom_runtime_snapshot_t* snapshot : queued) {
+    loom_runtime_snapshot_park(store, snapshot);
+  }
+  bool resident = true;
+  IREE_ASSERT_OK(loom_runtime_snapshot_prefetch(woken, &resident));
+  loom_runtime_snapshot_store_flush(store);
+  loom_runtime_snapshot_store_set_observer(store, {});
+  ASSERT_GE(observation.files_at_wake.load(), 0);
+  EXPECT_LT(observation.files_at_wake.load(), static_cast<int>(kWrites));
+  EXPECT_TRUE(loom_runtime_snapshot_is_resident(woken));
+  EXPECT_EQ(std::vector<uint8_t>(loom_runtime_snapshot_data(woken),
+                                 loom_runtime_snapshot_data(woken) + 4096),
+            Payload(4096, 1));
+  EXPECT_EQ(loom_runtime_snapshot_store_stats(store).disk_count, kWrites);
+}
+
 TEST_F(SnapshotStoreTest, PrefetchReportsAFailedReadOnceThenRetries) {
   loom_runtime_snapshot_store_t* store = CreateStore(0);
   loom_runtime_snapshot_t* a = Park(store, 256, 1);
