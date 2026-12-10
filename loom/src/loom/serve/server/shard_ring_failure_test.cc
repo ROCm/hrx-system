@@ -34,4 +34,20 @@ TEST(ShardRingFailureTest, OneShardFailureStopsTheRingUntilEveryShardLeaves) {
   loom_serve_shard_ring_free(ring);
 }
 
+TEST(ShardRingFailureTest, SuspendingARequestNoShardHoldsLeavesTheRingHealthy) {
+  loom_serve_shard_ring_t* ring = nullptr;
+  IREE_ASSERT_OK(loom_serve_shard_ring_allocate(
+      nullptr, nullptr, iree_allocator_system(), &ring));
+  const auto* vtable = loom_serve_shard_ring_text_vtable();
+  vtable->suspend(ring, 7, 3, 0);
+  uint64_t submission = 0;
+  uint64_t beneficiary = 0;
+  EXPECT_FALSE(vtable->suspended(ring, 7, 0, &submission, &beneficiary));
+  iree_host_size_t shard = 0;
+  iree_status_code_t code = IREE_STATUS_OK;
+  EXPECT_FALSE(vtable->failed(ring, &shard, &code));
+  vtable->resumed(ring, 7, 0);
+  loom_serve_shard_ring_free(ring);
+}
+
 }  // namespace

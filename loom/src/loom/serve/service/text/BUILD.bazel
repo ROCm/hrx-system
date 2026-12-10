@@ -1047,6 +1047,28 @@ loom_cc_test(
     ],
 )
 
+loom_cc_library(
+    name = "ring_suspension",
+    srcs = ["ring_suspension.c"],
+    hdrs = ["ring_suspension.h"],
+    deps = [
+        ":shard",
+        "//runtime/src/iree/base",
+    ],
+)
+
+loom_cc_test(
+    name = "ring_suspension_test",
+    srcs = ["ring_suspension_test.cc"],
+    deps = [
+        ":ring_suspension",
+        ":shard",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/testing:gtest",
+        "//runtime/src/iree/testing:gtest_main",
+    ],
+)
+
 loom_cc_test(
     name = "ring_control_test",
     srcs = ["ring_control_test.cc"],

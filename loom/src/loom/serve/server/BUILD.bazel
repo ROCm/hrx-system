@@ -472,6 +472,7 @@ loom_cc_library(
         "//loom/src/loom/serve/service/text:cache_policy",
         "//loom/src/loom/serve/service/text:model",
         "//loom/src/loom/serve/service/text:ring_decision",
+        "//loom/src/loom/serve/service/text:ring_suspension",
         "//loom/src/loom/serve/service/text:service",
         "//loom/src/loom/service/finite:component",
         "//loom/src/loom/service/finite:model",

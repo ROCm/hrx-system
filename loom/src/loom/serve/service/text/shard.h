@@ -151,6 +151,26 @@ typedef struct loom_serve_text_shard_vtable_t {
                     uint64_t* out_submission);
   // Publishes how many epochs shard |shard_index| has submitted.
   void (*submitted)(void* self, iree_host_size_t shard_index, uint64_t count);
+  // Suspends running request |sequence| on every shard of the ring to make
+  // room for request |beneficiary|. As with cancel, every shard keeps it in its
+  // submissions below the recorded index and leaves it out from that one,
+  // which no shard has planned yet. Each shard then moves its copy's K/V out
+  // of device memory once nothing of it is in flight, and keeps the request
+  // until it resumes it. Repeating a suspension changes nothing. A full table
+  // fails the ring rather than let the shards hold different rows resident.
+  void (*suspend)(void* self, loom_serve_text_shard_sequence_t sequence,
+                  loom_serve_text_shard_sequence_t beneficiary,
+                  iree_host_size_t shard_index);
+  // Whether |sequence| is suspended and shard |shard_index| has not resumed
+  // it yet, with the first submission without it and the request it makes
+  // room for.
+  bool (*suspended)(void* self, loom_serve_text_shard_sequence_t sequence,
+                    iree_host_size_t shard_index, uint64_t* out_submission,
+                    loom_serve_text_shard_sequence_t* out_beneficiary);
+  // Records that shard |shard_index| resumed |sequence|. The suspension is
+  // forgotten once every shard has resumed or released the request.
+  void (*resumed)(void* self, loom_serve_text_shard_sequence_t sequence,
+                  iree_host_size_t shard_index);
 } loom_serve_text_shard_vtable_t;
 
 // One text service's membership in a tensor-parallel ring. A count below two is
