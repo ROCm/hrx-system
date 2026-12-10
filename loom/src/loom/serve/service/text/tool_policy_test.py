@@ -118,13 +118,16 @@ class ToolPolicyTest(unittest.TestCase):
         ]
         for context, body, diagnostic in cases:
             with self.subTest(diagnostic=diagnostic):
-                control_source = source + f"""
+                control_source = (
+                    source
+                    + f"""
 func.def public @chat_end(%state: i64{context}) -> (buffer, i64) {{
   {body}
   %empty = buffer.constant utf8("") : buffer
   func.return %empty, %state : buffer, i64
 }}
 """
+                )
                 result = self.execute("[]", control_source=control_source)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(diagnostic, result.stderr)
