@@ -98,6 +98,13 @@ iree_status_t loom_runtime_readiness_await(loom_runtime_readiness_t* readiness,
                                            uint64_t* values,
                                            loom_runtime_readiness_wait_t* wait);
 
+// Observes publication without consuming the result, borrowing its status,
+// or releasing operation storage. False leaves out_code unchanged, including
+// when CPU completion has stored an outcome but final release is still due.
+bool loom_runtime_readiness_peek(loom_runtime_readiness_t* readiness,
+                                 const loom_runtime_readiness_result_t* result,
+                                 iree_status_code_t* out_code);
+
 // False leaves out_status unchanged. True transfers the terminal outcome and
 // authorizes reuse of the operation storage and its borrowed callback state.
 // Device resources remain governed by the observed execution's retirement.

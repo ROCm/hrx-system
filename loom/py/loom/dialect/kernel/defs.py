@@ -1393,15 +1393,13 @@ kernel_barrier = Op(
     group=kernel_ops,
     contracts=[ContractFamily.KERNEL_SYNCHRONIZATION],
     doc=(
-        "Synchronize invocations in an explicit execution scope and fence a "
-        "named memory space with a required ordering. Workgroup-memory "
-        "barriers synchronize either the current subgroup or workgroup with "
-        "acquire-release ordering. Global-memory barriers synchronize the "
-        "current subgroup or workgroup with acquire, release, or acquire-release "
-        "ordering. "
-        "Async-copy completion is modeled by kernel.async.wait; use "
-        "kernel.barrier only when invocations must rendezvous before "
-        "consuming shared or global memory."
+        "Synchronize invocations in the current subgroup or workgroup and "
+        "fence only the named memory space. Workgroup memory requires "
+        "acquire-release ordering. Global memory supports acquire, release, "
+        "or acquire-release ordering. To exchange data through both spaces, "
+        "use an acquire-release barrier for each space at the same execution "
+        "scope. Use kernel.async.wait for async-copy completion and add a "
+        "barrier when invocations must also rendezvous."
     ),
     attrs=[
         AttrDef(
@@ -1434,6 +1432,7 @@ kernel_barrier = Op(
         "kernel.barrier<workgroup> scope(subgroup) ordering(acq_rel)",
         "kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)",
         "kernel.barrier<global> scope(subgroup) ordering(acq_rel)",
+        "kernel.barrier<global> scope(workgroup) ordering(acq_rel)",
         "kernel.barrier<global> scope(workgroup) ordering(release)",
         "kernel.barrier<global> scope(workgroup) ordering(acquire)",
     ],

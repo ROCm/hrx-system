@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from itertools import product
 
 import pytest
 
@@ -16,9 +17,11 @@ from loom.target.arch.amd.xdna.aie.schedule import (
     MemoryCycles,
     PipelineStage,
     PipelineStageKind,
+    RegisterPartition,
     ScheduleTable,
     bypass_class,
     dependency_separation,
+    factor_register_schedule,
     memory_separation,
     pipeline_uses,
     validate_schedule_table,
@@ -86,9 +89,66 @@ def test_dependency_equations_preserve_signed_separations() -> None:
 
 
 def test_memory_equation_uses_last_producer_and_first_consumer_cycle() -> None:
-    producer = replace(_itinerary("producer", ()), memory=MemoryCycles((5, 11)))
-    consumer = replace(_itinerary("consumer", ()), memory=MemoryCycles((7,)))
+    producer = MemoryCycles((5, 11))
+    consumer = MemoryCycles((7,))
     assert memory_separation(producer, consumer) == 5
+
+
+def test_index_register_update_in_the_issue_cycle() -> None:
+    # AIE4 MOVX writes the index one cycle after issue. ADDM reads and
+    # updates it at issue, so ADDM cannot issue in the next packet.
+    move = _itinerary("MOVX", (1, 1))
+    add = _itinerary("ADDM", (0, 0, 0))
+    table = ScheduleTable(
+        oracle_source_commit="0" * 40,
+        resources=(),
+        bypasses=("NoBypass",),
+        itineraries=(add, move),
+    )
+    validate_schedule_table(table)
+    assert dependency_separation(move, 0, add, 1, DependencyKind.RAW) == 2
+    assert dependency_separation(add, 0, add, 1, DependencyKind.RAW) == 1
+
+    with pytest.raises(ValueError, match="operand cycles"):
+        validate_schedule_table(
+            replace(table, itineraries=(replace(add, operand_cycles=(0, -1, 0)),))
+        )
+
+
+def test_register_schedule_preserves_conditional_forwarding() -> None:
+    partitions = (
+        RegisterPartition(0, (("a",), ("b",), ("c",))),
+        RegisterPartition(2, (("x",), ("y",))),
+        RegisterPartition(3, (("p",), ("q",))),
+    )
+    # Only one destination/source combination changes the forwarding path.
+    # Operand 2 and the distinction between destinations a and c disappear.
+    rows = tuple(
+        _itinerary(
+            dst + modifier + src,
+            (2, 1, 1, 1),
+            ("MV_Bypass",) if (dst, src) == ("b", "q") else (),
+        )
+        for dst, modifier, src in product("abc", "xy", "pq")
+    )
+    schedule = factor_register_schedule(partitions, rows)
+    assert schedule.partitions == (
+        RegisterPartition(0, (("a", "c"), ("b",))),
+        RegisterPartition(3, (("p",), ("q",))),
+    )
+    consumer = _itinerary("read", (1,), ("MV_Bypass",))
+    assert tuple(
+        dependency_separation(row, 0, consumer, 0, DependencyKind.RAW)
+        for row in schedule.itineraries
+    ) == (2, 2, 2, 1)
+
+    # Narrowing the destination to the first bank gives a fixed schedule.
+    fixed = factor_register_schedule(partitions[1:], rows[:4])
+    assert not fixed.partitions
+    assert fixed.itineraries == (rows[0],)
+
+    with pytest.raises(ValueError, match="operand product"):
+        factor_register_schedule(partitions, rows[:-1])
 
 
 def test_validation_rejects_duplicate_itinerary_names() -> None:

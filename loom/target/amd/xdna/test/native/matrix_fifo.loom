@@ -1,0 +1,91 @@
+// Two live reads from one FIFO supply distinct left and right panels.
+pipeline.def<kernel> public retain @product() run(%inputs: buffer, %result: buffer) {
+  %input, %output = buffer.assume.alignment %inputs, %result {minimum_alignment = 64} : buffer, buffer
+  %memory = pipeline.memory<workgroup>[0, 3] : pool
+  %origin = index.constant 0 : offset
+  %right_start = index.constant 64 : offset
+  %panel_bytes = index.constant 128 : offset
+  %result_bytes = index.constant 256 : offset
+  %panel_count = index.constant 2 : index
+  %result_count = index.constant 1 : index
+  %input_storage = buffer.alloca<workgroup> pool(%memory) align(64) %panel_bytes : buffer
+  %output_storage = buffer.alloca<workgroup> pool(%memory) align(128) %result_bytes : buffer
+  %input_slots = buffer.view %input_storage[%origin] : buffer -> view<2x64xi8>
+  %output_slots = buffer.view %output_storage[%origin] : buffer -> view<1x8x8xi32>
+  %panels = channel.bind<fifo> %input_slots, %panel_count : view<2x64xi8>, index -> channel<tile<64xi8>>
+  %results = channel.bind<fifo> %output_slots, %result_count : view<1x8x8xi32>, index -> channel<tile<8x8xi32>>
+  pipeline.strand workers([0, 2], [1, 1], [1, 1]) {
+    %a_source = buffer.view %input[%origin] : buffer -> view<64xi8>
+    %a_writer, %a_slot = channel.reserve %panels : channel<tile<64xi8>> -> (write<tile<64xi8>>, view<64xi8>)
+    %a_get = kernel.async.copy %a_source to %a_slot {cache_scope = workgroup, cache_temporal = regular, direction = global_to_workgroup} : view<64xi8> to view<64xi8> -> kernel.async.token
+    %a_ingress = kernel.async.group %a_get : kernel.async.token -> kernel.async.group
+    kernel.async.wait %a_ingress {newer_groups = 0} : kernel.async.group
+    channel.publish %a_writer : write<tile<64xi8>>
+    %b_source = buffer.view %input[%right_start] : buffer -> view<64xi8>
+    %b_writer, %b_slot = channel.reserve %panels : channel<tile<64xi8>> -> (write<tile<64xi8>>, view<64xi8>)
+    %b_get = kernel.async.copy %b_source to %b_slot {cache_scope = workgroup, cache_temporal = regular, direction = global_to_workgroup} : view<64xi8> to view<64xi8> -> kernel.async.token
+    %b_ingress = kernel.async.group %b_get : kernel.async.token -> kernel.async.group
+    kernel.async.wait %b_ingress {newer_groups = 0} : kernel.async.group
+    channel.publish %b_writer : write<tile<64xi8>>
+    %destination = buffer.view %output[%origin] : buffer -> view<8x8xi32>
+    %reader, %ready = channel.acquire %results : channel<tile<8x8xi32>> -> (read<tile<8x8xi32>>, view<8x8xi32>)
+    %put = kernel.async.copy %ready to %destination {cache_scope = workgroup, cache_temporal = regular, direction = workgroup_to_global} : view<8x8xi32> to view<8x8xi32> -> kernel.async.token
+    %egress = kernel.async.group %put : kernel.async.token -> kernel.async.group
+    kernel.async.wait %egress {newer_groups = 0} : kernel.async.group
+    channel.release %reader : read<tile<8x8xi32>>
+  }
+  pipeline.strand workers([0, 3], [1, 1], [1, 1]) {
+    %a_read, %a_view = channel.acquire %panels : channel<tile<64xi8>> -> (read<tile<64xi8>>, view<64xi8>)
+    %b_read, %b_view = channel.acquire %panels : channel<tile<64xi8>> -> (read<tile<64xi8>>, view<64xi8>)
+    %write, %result_view = channel.reserve %results : channel<tile<8x8xi32>> -> (write<tile<8x8xi32>>, view<8x8xi32>)
+    %extent = index.constant 8 : index
+    %left = vector.load %a_view[0] : view<64xi8> -> vector<64xi8>
+    %right = vector.load %b_view[0] : view<64xi8> -> vector<64xi8>
+    %lhs = vector.fragment<lhs> %left shape [%extent, %extent] : vector<64xi8>
+    %rhs = vector.fragment<rhs> %right shape [%extent, %extent] : vector<64xi8>
+    %initial = vector.splati 0 : vector<64xi32>
+    %init = vector.fragment<init> %initial shape [%extent, %extent] : vector<64xi32>
+    %product = vector.mma %lhs, %rhs, %init : vector<64xi8>, vector<64xi8>, vector<64xi32>
+    vector.fragment.store<result> %product, %result_view[0, 0] shape [%extent, %extent] : vector<64xi32>, view<8x8xi32>
+    channel.publish %write : write<tile<8x8xi32>>
+    channel.release %b_read : read<tile<64xi8>>
+    channel.release %a_read : read<tile<64xi8>>
+  }
+}
+
+func.def @reference(%input: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %panels = buffer.view %input[%origin] : buffer -> view<2x8x8xi8>
+  %results = buffer.view %output[%origin] : buffer -> view<8x8xi32>
+  %begin = index.constant 0 : index
+  %step = index.constant 1 : index
+  %extent = index.constant 8 : index
+  %initial = scalar.constant 0 : i32
+  scf.for %row = [%begin to %extent step %step] {
+    scf.for %column = [%begin to %extent step %step] {
+      %value = scf.for %k = [%begin to %extent step %step](%sum = %initial : i32) -> (i32) {
+        %left = view.load %panels[0, %row, %k] : view<2x8x8xi8> -> i8
+        %right = view.load %panels[1, %k, %column] : view<2x8x8xi8> -> i8
+        %a = scalar.extsi %left : i8 to i32
+        %b = scalar.extsi %right : i8 to i32
+        %next = scalar.fmai %a, %b, %sum : i32
+        scf.yield %next : i32
+      }
+      view.store %value, %results[%row, %column] : i32, view<8x8xi32>
+    }
+  }
+  func.return
+}
+
+check.scenario @two_live_slots {
+  check.trial[3](%trial: index, %entropy: check.entropy) {
+    %seed = check.entropy.read %entropy[%trial] : check.entropy -> i64
+    %input = check.generate.random.uniform seed(%seed) range(-128 to 127) : tensor<128xi8>
+    %output = check.generate.fill value(-1234567) : tensor<64xi32>
+    check.compare<@product, @reference>(%input, %output) : (tensor<128xi8>, tensor<64xi32>) -> () {
+      check.expect.bitwise actual(%input) expected(%input) : tensor<128xi8>
+      check.expect.bitwise actual(%output) expected(%output) : tensor<64xi32>
+    }
+  }
+  check.return
+}

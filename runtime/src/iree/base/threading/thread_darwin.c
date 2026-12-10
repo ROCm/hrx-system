@@ -269,18 +269,16 @@ iree_status_t iree_thread_request_affinity(
     return iree_ok_status();
   }
 
-#if defined(IREE_ARCH_X86_64)
-  // Intel Darwin supports advisory cache-affinity tags. Apple Silicon does
-  // not implement these tags; its placement hint is the creation-time QoS.
+  // Cache-affinity tags are advisory. Apple Silicon uses creation-time QoS
+  // and reports KERN_NOT_SUPPORTED even for a translated Intel process.
   thread_affinity_policy_data_t policy_data = {affinity.id};
   kern_return_t rc = thread_policy_set(
       thread->mach_port, THREAD_AFFINITY_POLICY, (thread_policy_t)&policy_data,
       THREAD_AFFINITY_POLICY_COUNT);
-  if (rc != KERN_SUCCESS) {
+  if (rc != KERN_SUCCESS && rc != KERN_NOT_SUPPORTED) {
     return iree_make_status(IREE_STATUS_UNAVAILABLE,
                             "cannot apply Darwin affinity tag: %d", rc);
   }
-#endif  // IREE_ARCH_X86_64
   return iree_ok_status();
 }
 

@@ -181,6 +181,9 @@ TEST_F(InputCountTest, StopJoinsBorrowedHeadAndCancelsQueuedQueries) {
     EXPECT_TRUE(progress);
     // The sole worker is still running this owner turn, so the first query
     // cannot have released its CPU loan. Stopping may cancel only the tail.
+    const auto topics = Sample(interface_);
+    EXPECT_FALSE(topics.count("text_work_wait"));
+    EXPECT_EQ(topics.at("text_cpu_count_input").at("published"), 0u);
     IREE_ASSERT_OK(interface_.runtime.vtable->advance(
         interface_.runtime.self, LOOM_RUNTIME_SERVICE_FLAG_STOPPING,
         &progress));

@@ -22,6 +22,12 @@
 // native buffer is delivered without a movable lease so retained data cannot
 // block later control messages. A framing layer may instead supply the next
 // writable span, receiving directly into its selected storage.
+//
+// Receive EOF ends input and leaves replies enabled. Where the proactor
+// supports it, the receive operation then waits for native send closure and
+// reports terminal loss through on_error. A peer can disappear without an
+// observable error until a later send. Local shutdown drains accepted sends
+// and withdraws observation. Deactivation joins all outstanding callbacks.
 
 #ifndef IREE_NET_CARRIER_STREAM_CARRIER_H_
 #define IREE_NET_CARRIER_STREAM_CARRIER_H_
@@ -64,30 +70,6 @@ typedef struct iree_net_stream_carrier_options_t {
   iree_host_size_t zero_copy_min_send_size;
 } iree_net_stream_carrier_options_t;
 
-// Returns the next writable receive span from a caller-owned cursor.
-//
-// The callback is invoked before each native receive, including activation,
-// under the carrier's mutex. It only queries already-constructed state: it must
-// not allocate, block, or call into the carrier. The span must be nonempty and
-// valid for socket reception by the owning proactor. Short reads are delivered
-// through on_receive, which may advance the cursor before the next query.
-//
-// Storage remains borrowed until on_receive for that span, or until carrier
-// deactivation completes if reception fails or is cancelled. on_receive gets
-// the written subspan with no movable lease. An error callback alone does not
-// return native receive ownership.
-typedef iree_async_span_t(
-    IREE_API_PTR* iree_net_stream_receive_buffer_provider_fn_t)(
-    void* user_data);
-
-// Caller-owned receive cursor queried before native reads.
-typedef struct iree_net_stream_receive_buffer_provider_t {
-  // Infallible query returning the next writable span.
-  iree_net_stream_receive_buffer_provider_fn_t fn;
-  // Opaque value passed to |fn|, valid through completed deactivation.
-  void* user_data;
-} iree_net_stream_receive_buffer_provider_t;
-
 // Returns default stream carrier options.
 static inline iree_net_stream_carrier_options_t
 iree_net_stream_carrier_options_default(void) {
@@ -125,15 +107,6 @@ IREE_API_EXPORT iree_status_t iree_net_stream_carrier_create(
     iree_async_buffer_pool_t* receive_pool,
     const iree_net_stream_carrier_options_t* options,
     iree_allocator_t host_allocator, iree_net_carrier_t** out_carrier);
-
-// Installs a receive cursor on a stream carrier in CREATED state.
-// The provider replaces pool selection for the lifetime of the carrier. The
-// receive pool remains retained but none of its buffers are acquired by native
-// reception. This configuration must be installed before activation.
-IREE_API_EXPORT iree_status_t
-iree_net_stream_carrier_set_receive_buffer_provider(
-    iree_net_carrier_t* carrier,
-    iree_net_stream_receive_buffer_provider_t provider);
 
 #ifdef __cplusplus
 }  // extern "C"

@@ -410,21 +410,21 @@ ERR_XDNA_029 = ErrorDef(
     ),
 )
 
-# ERR_XDNA_030: An AIE2P array ABI layout field is unsupported.
+# ERR_XDNA_030: An XDNA array ABI layout field is unsupported.
 ERR_XDNA_030 = ErrorDef(
     domain=ErrorDomain.XDNA,
     code=30,
     severity=Severity.ERROR,
-    summary="AIE2P array ABI layout field is unsupported.",
+    summary="XDNA array ABI layout field is unsupported.",
     message=(
-        "AIE2P array function '@{function_name}' ABI layout field "
+        "XDNA array function '@{function_name}' ABI layout field "
         "'{field_name}' is unsupported"
     ),
     params=(
         ErrorParam("function_name", ParamKind.STRING),
         ErrorParam("field_name", ParamKind.STRING),
     ),
-    fix_hint="Use only the binding_count field in an AIE2P array ABI layout.",
+    fix_hint="Use only the binding_count field in an XDNA array ABI layout.",
 )
 
 # ERR_XDNA_031: An active binding ordinal violates the dense external ABI.
@@ -784,7 +784,7 @@ ERR_XDNA_051 = ErrorDef(
     code=51,
     severity=Severity.ERROR,
     summary="Resident worker realization cannot satisfy this program.",
-    message="AIE2P resident worker realization requires {requirement}",
+    message="XDNA worker realization requires {requirement}",
     params=(ErrorParam("requirement", ParamKind.STRING),),
 )
 
@@ -796,14 +796,13 @@ ERR_XDNA_053 = ErrorDef(
     summary="XDNA artifact root is not an artifact entry.",
     message=(
         "XDNA artifact root '@{function_name}' uses representation "
-        "'{representation}'; expected 'amd.xdna.aie2p.array' or "
-        "'amd.xdna.aie2p.configuration'"
+        "'{representation}'. An enabled XDNA array program is required."
     ),
     params=(
         ErrorParam("function_name", ParamKind.STRING),
         ErrorParam("representation", ParamKind.STRING),
     ),
-    fix_hint="Select an AIE2P array or configuration root for XDNA emission.",
+    fix_hint="Select an XDNA array or configuration root for XDNA emission.",
 )
 
 # ERR_XDNA_054: An XDNA artifact has no exact deployment profile.
@@ -813,7 +812,7 @@ ERR_XDNA_054 = ErrorDef(
     severity=Severity.ERROR,
     summary="XDNA artifact has no exact deployment profile.",
     message=(
-        "AIE2P artifact entry '@{function_name}' uses a generic target and no "
+        "XDNA artifact entry '@{function_name}' uses a generic target and no "
         "artifact entry selects the exact device profile required for emission"
     ),
     params=(ErrorParam("function_name", ParamKind.STRING),),
@@ -827,7 +826,7 @@ ERR_XDNA_055 = ErrorDef(
     severity=Severity.ERROR,
     summary="XDNA artifact entries select different deployment profiles.",
     message=(
-        "AIE2P artifact entry '@{function_name}' selects device profile "
+        "XDNA artifact entry '@{function_name}' selects device profile "
         "'{actual_profile}', but the artifact already uses '{expected_profile}'"
     ),
     params=(
@@ -838,14 +837,14 @@ ERR_XDNA_055 = ErrorDef(
     fix_hint="Compile entries for different device profiles as separate artifacts.",
 )
 
-# ERR_XDNA_056: An AIE2P product exceeds an image-format limit.
+# ERR_XDNA_056: An XDNA product exceeds an image-format limit.
 ERR_XDNA_056 = ErrorDef(
     domain=ErrorDomain.XDNA,
     code=56,
     severity=Severity.ERROR,
-    summary="AIE2P product exceeds an image-format limit.",
+    summary="XDNA product exceeds an image-format limit.",
     message=(
-        "AIE2P product requires {actual} {quantity}; the XDNA image format "
+        "XDNA product requires {actual} {quantity}; the XDNA image format "
         "supports at most {maximum}"
     ),
     params=(
@@ -948,15 +947,15 @@ ERR_XDNA_061 = ErrorDef(
     ),
 )
 
-# ERR_XDNA_062: An AIE2P target device profile is unavailable.
+# ERR_XDNA_062: An XDNA target device profile is unavailable.
 ERR_XDNA_062 = ErrorDef(
     domain=ErrorDomain.XDNA,
     code=62,
     severity=Severity.ERROR,
-    summary="AIE2P target device profile is unavailable.",
-    message="AIE2P target device profile '{profile}' is unavailable",
+    summary="XDNA target device profile is unavailable.",
+    message="XDNA target device profile '{profile}' is unavailable",
     params=(ErrorParam("profile", ParamKind.STRING),),
-    fix_hint="Select a device profile provided by the AIE2P target family.",
+    fix_hint="Select a device profile provided by the requested XDNA target family.",
 )
 
 # ERR_XDNA_063: A retained AIE2P call cycle has no finite stack bound.

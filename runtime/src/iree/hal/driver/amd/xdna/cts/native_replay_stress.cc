@@ -12,10 +12,7 @@
 #include "iree/hal/cts/util/registry.h"
 #include "iree/hal/cts/util/test_base.h"
 #include "iree/hal/driver/amd/driver.h"
-#include "iree/hal/driver/amd/xdna/image/testdata/add_i32.h"
-#include "iree/hal/driver/amd/xdna/image/testdata/add_i32_npu4.h"
-#include "iree/hal/driver/amd/xdna/image/testdata/mul_i32.h"
-#include "iree/hal/driver/amd/xdna/image/testdata/mul_i32_npu4.h"
+#include "iree/hal/driver/amd/xdna/image/testdata/arithmetic.h"
 #include "iree/hal/driver/amd/xdna/testing/allocation_tracker.h"
 #include "iree/hal/slab_pool.h"
 #include "iree/testing/gtest.h"
@@ -67,25 +64,14 @@ class NativeReplayStress : public CtsTestBase<> {
     const auto target = SelectExecutableTarget(IREE_SV("xdna"), {});
     ASSERT_EQ(target.outcome,
               IREE_HAL_EXECUTABLE_TARGET_SELECTION_OUTCOME_SELECTED);
-    const bool halo = iree_string_view_equal(
-        target.target->target_key, IREE_SV("amd.xdna.strix_halo.17f0_11"));
-    const iree_file_toc_t* images[] = {
-        halo ? iree_hal_amd_xdna_test_mul_i32_create()
-             : iree_hal_amd_xdna_test_mul_i32_npu4_create(),
-        halo ? iree_hal_amd_xdna_test_add_i32_create()
-             : iree_hal_amd_xdna_test_add_i32_npu4_create(),
-    };
-    const char* names[] = {"mul_i32", "add_i32"};
+    const amd::xdna::testing::Program native_programs[] = {
+        amd::xdna::testing::MultiplyI32(), amd::xdna::testing::AddI32()};
     std::array<Ref<iree_hal_executable_t>, 2> executables;
     std::array<iree_hal_executable_function_t, 2> functions;
     for (size_t i = 0; i < executables.size(); ++i) {
-      IREE_ASSERT_OK(LoadExecutable(
-          iree_hal_queue_family(queue), target.target,
-          IREE_HAL_EXECUTABLE_LOAD_FLAG_NONE,
-          iree_make_const_byte_span(images[i][0].data, images[i][0].size),
-          executables[i].out()));
-      IREE_ASSERT_OK(iree_hal_executable_lookup_function_by_name(
-          executables[i], iree_make_cstring_view(names[i]), &functions[i]));
+      IREE_ASSERT_OK(amd::xdna::testing::LoadProgram(
+          iree_hal_queue_family(queue), target.target, native_programs[i],
+          executables[i].out(), &functions[i]));
     }
 
     const iree_hal_pool_family_access_t family = {

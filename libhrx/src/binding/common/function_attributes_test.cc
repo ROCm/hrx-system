@@ -54,10 +54,10 @@ iree_hal_device_spec_t* CreateDeviceSpec(
   return device_spec;
 }
 
-iree_hal_executable_function_info_t MakeFunctionInfo() {
-  return iree_hal_executable_function_info_t{
-      .name = IREE_SV("test_kernel"),
-      .flags = IREE_HAL_EXECUTABLE_FUNCTION_FLAG_NONE,
+hrx_executable_export_info_t MakeFunctionInfo() {
+  return hrx_executable_export_info_t{
+      .name = {.data = "test_kernel", .size = sizeof("test_kernel") - 1},
+      .flags = HRX_EXECUTABLE_EXPORT_FLAG_NONE,
       .constant_byte_length = 0,
       .binding_count = 0,
       .parameter_count = 0,
@@ -65,7 +65,10 @@ iree_hal_executable_function_info_t MakeFunctionInfo() {
       .workgroup_size = {},
       .resource_usage =
           {
-              .provided_flags = IREE_HAL_EXECUTABLE_FUNCTION_RESOURCE_FLAG_ALL,
+              .provided_flags =
+                  HRX_EXECUTABLE_RESOURCE_FLAG_WORKGROUP_LOCAL_MEMORY |
+                  HRX_EXECUTABLE_RESOURCE_FLAG_PRIVATE_MEMORY |
+                  HRX_EXECUTABLE_RESOURCE_FLAG_INVOCATION_REGISTERS,
               .fixed_workgroup_local_memory_size = 4096,
               .fixed_private_memory_size = 64,
               .invocation_register_count = 40,
@@ -78,7 +81,7 @@ TEST(FunctionAttributesTest, MapsGenericFactsAndDeviceLimits) {
       CreateDeviceSpec(/*maximum_workgroup_invocations=*/1024,
                        /*maximum_workgroup_local_memory_size=*/64 * 1024,
                        /*maximum_workgroup_local_memory_size_optin=*/96 * 1024);
-  const iree_hal_executable_function_info_t function_info = MakeFunctionInfo();
+  const hrx_executable_export_info_t function_info = MakeFunctionInfo();
 
   iree_hal_streaming_function_attributes_t attributes;
   IREE_ASSERT_OK(iree_hal_streaming_function_attributes_initialize(
@@ -109,7 +112,7 @@ TEST(FunctionAttributesTest, FallsBackToDeviceThreadLimit) {
       CreateDeviceSpec(/*maximum_workgroup_invocations=*/1024,
                        /*maximum_workgroup_local_memory_size=*/64 * 1024,
                        /*maximum_workgroup_local_memory_size_optin=*/64 * 1024);
-  iree_hal_executable_function_info_t function_info = MakeFunctionInfo();
+  hrx_executable_export_info_t function_info = MakeFunctionInfo();
   function_info.maximum_workgroup_invocations = 0;
 
   iree_hal_streaming_function_attributes_t attributes;
@@ -125,9 +128,9 @@ TEST(FunctionAttributesTest, PreservesUnavailableResourceFacts) {
       CreateDeviceSpec(/*maximum_workgroup_invocations=*/1024,
                        /*maximum_workgroup_local_memory_size=*/64 * 1024,
                        /*maximum_workgroup_local_memory_size_optin=*/64 * 1024);
-  iree_hal_executable_function_info_t function_info = MakeFunctionInfo();
+  hrx_executable_export_info_t function_info = MakeFunctionInfo();
   function_info.resource_usage.provided_flags =
-      IREE_HAL_EXECUTABLE_FUNCTION_RESOURCE_FLAG_NONE;
+      HRX_EXECUTABLE_RESOURCE_FLAG_NONE;
 
   iree_hal_streaming_function_attributes_t attributes;
   IREE_ASSERT_OK(iree_hal_streaming_function_attributes_initialize(
@@ -150,7 +153,7 @@ TEST(FunctionAttributesTest, DistinguishesKnownZeroDynamicLimit) {
       CreateDeviceSpec(/*maximum_workgroup_invocations=*/1024,
                        /*maximum_workgroup_local_memory_size=*/4096,
                        /*maximum_workgroup_local_memory_size_optin=*/4096);
-  iree_hal_executable_function_info_t function_info = MakeFunctionInfo();
+  hrx_executable_export_info_t function_info = MakeFunctionInfo();
   function_info.resource_usage.fixed_workgroup_local_memory_size = 4096;
 
   iree_hal_streaming_function_attributes_t attributes;
@@ -177,7 +180,7 @@ TEST(FunctionAttributesTest, SetterUsesOptinCeiling) {
       CreateDeviceSpec(/*maximum_workgroup_invocations=*/1024,
                        /*maximum_workgroup_local_memory_size=*/64 * 1024,
                        /*maximum_workgroup_local_memory_size_optin=*/96 * 1024);
-  const iree_hal_executable_function_info_t function_info = MakeFunctionInfo();
+  const hrx_executable_export_info_t function_info = MakeFunctionInfo();
 
   iree_hal_streaming_function_attributes_t attributes;
   IREE_ASSERT_OK(iree_hal_streaming_function_attributes_initialize(
@@ -203,7 +206,7 @@ TEST(FunctionAttributesTest, RejectsFunctionThreadLimitBeyondDevice) {
       CreateDeviceSpec(/*maximum_workgroup_invocations=*/256,
                        /*maximum_workgroup_local_memory_size=*/64 * 1024,
                        /*maximum_workgroup_local_memory_size_optin=*/64 * 1024);
-  const iree_hal_executable_function_info_t function_info = MakeFunctionInfo();
+  const hrx_executable_export_info_t function_info = MakeFunctionInfo();
 
   iree_hal_streaming_function_attributes_t attributes;
   EXPECT_THAT(Status(iree_hal_streaming_function_attributes_initialize(
@@ -218,7 +221,7 @@ TEST(FunctionAttributesTest, RejectsFixedSharedMemoryBeyondDevice) {
       CreateDeviceSpec(/*maximum_workgroup_invocations=*/1024,
                        /*maximum_workgroup_local_memory_size=*/2048,
                        /*maximum_workgroup_local_memory_size_optin=*/2048);
-  const iree_hal_executable_function_info_t function_info = MakeFunctionInfo();
+  const hrx_executable_export_info_t function_info = MakeFunctionInfo();
 
   iree_hal_streaming_function_attributes_t attributes;
   EXPECT_THAT(Status(iree_hal_streaming_function_attributes_initialize(

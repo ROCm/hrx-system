@@ -94,15 +94,17 @@ def _loom_amdgpu_config_cmake_options():
 
 
 _LOOM_NATIVE_ELF_CMAKE_CONDITION = any_of(
-    "LOOM_ARTIFACT_AIE2P_ELF", "LOOM_ARTIFACT_AMDGPU_ELF", "LOOM_ARTIFACT_X86_ELF"
+    "LOOM_ARTIFACT_XDNA_ELF", "LOOM_ARTIFACT_AMDGPU_ELF", "LOOM_ARTIFACT_X86_ELF"
 )
 _LOOM_NATIVE_OBJECT_ELF_CMAKE_CONDITION = any_of(
-    "LOOM_ARTIFACT_AIE2P_ELF", "LOOM_ARTIFACT_X86_ELF"
+    "LOOM_ARTIFACT_XDNA_ELF", "LOOM_ARTIFACT_X86_ELF"
 )
 
 _LOOM_CONFIG_CMAKE_OPTIONS = {
     "//loom/config:shared_tools_enabled": "LOOM_LINK_SHARED_TOOLS",
     "//loom/config/arch:aie2p": "LOOM_ARCH_AIE2P",
+    "//loom/config/arch:aie4": "LOOM_ARCH_AIE4",
+    "//loom/config/arch:xdna": "LOOM_ARCH_XDNA",
     "//loom/config/arch:amdgpu": "LOOM_ARCH_AMDGPU",
     "//loom/config/arch:spirv": "LOOM_ARCH_SPIRV",
     "//loom/config/arch:vm": "LOOM_ARCH_VM",
@@ -113,6 +115,8 @@ _LOOM_CONFIG_CMAKE_OPTIONS = {
     "//loom/config/emit:vm": "LOOM_EMIT_VM",
     "//loom/config/emit:wasm": "LOOM_EMIT_WASM",
     "//loom/config/emit:aie2p_elf": "LOOM_ARTIFACT_AIE2P_ELF",
+    "//loom/config/emit:aie4_elf": "LOOM_ARTIFACT_AIE4_ELF",
+    "//loom/config/emit:xdna_elf": "LOOM_ARTIFACT_XDNA_ELF",
     "//loom/config/emit:amdgpu_elf": "LOOM_ARTIFACT_AMDGPU_ELF",
     "//loom/config/emit:spirv_binary": "LOOM_ARTIFACT_SPIRV_BINARY",
     "//loom/config/emit:vm_binary": "LOOM_ARTIFACT_VM_BINARY",
@@ -126,6 +130,7 @@ _LOOM_CONFIG_CMAKE_OPTIONS = {
     "//loom/config/execute:iree_vm": "LOOM_EXECUTE_IREE_VM",
     "//loom/config/execute:wasm_host": "LOOM_EXECUTE_WASM_HOST",
     "//loom/config/execute:aie2p_xdna_hal": "LOOM_ROUTE_AIE2P_XDNA_HAL",
+    "//loom/config/execute:xdna_hal": "LOOM_ROUTE_XDNA_HAL",
     "//loom/config/execute:amdgpu_hal": "LOOM_ROUTE_AMDGPU_HAL",
     "//loom/config/execute:spirv_vulkan_hal": "LOOM_ROUTE_SPIRV_VULKAN_HAL",
     "//loom/config/execute:vm_iree_vm": "LOOM_ROUTE_VM_IREE_VM",

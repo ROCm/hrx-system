@@ -9,10 +9,10 @@
 #include "iree/base/checked_math.h"
 #include "iree/base/internal/math.h"
 
-// NPU2 switch ordinals fit in five bits, ports have at most eight channels,
+// Switch ordinals fit in five bits, the NPU2 shim mux has eight lanes,
 // and packet filtering can either retain or remove the one source header.
 enum {
-  LOOM_AIE2P_CONNECTIVITY_CHANNEL_COUNT = 8,
+  LOOM_AIE2P_CONNECTIVITY_MUX_LANES = 8,
   LOOM_AIE2P_CONNECTIVITY_ARRIVALS_PER_TILE = 64,
 };
 
@@ -26,16 +26,16 @@ typedef struct loom_aie2p_native_connection_arrival_t {
 typedef struct loom_aie2p_native_connectivity_tile_t {
   // Completed switch bank values, or NULL for an untouched tile.
   const loom_aie2p_native_switch_t* state;
-  // Physical tile role used for ordinal interpretation.
-  loom_xdna_tile_kind_t kind;
+  // Tile role and DMA wiring used to project the intended endpoints.
+  const loom_xdna_tile_facts_t* facts;
   // Selected switch-input lane masks per shim DMA sender.
-  uint8_t ingress[LOOM_AIE2P_CONNECTIVITY_CHANNEL_COUNT];
+  uint8_t ingress[LOOM_AIE2P_CONNECTIVITY_MUX_LANES];
   // Selected DMA receiver masks per shim switch-output lane.
-  uint8_t egress[LOOM_AIE2P_CONNECTIVITY_CHANNEL_COUNT];
+  uint8_t egress[LOOM_AIE2P_CONNECTIVITY_MUX_LANES];
   // Arrivals already encountered by the current source trace.
   uint64_t visited;
-  // Intended endpoints not yet delivered, indexed by port * 8 + channel.
-  uint64_t remaining[2];
+  // Expected switch outputs (low 32 bits) and muxed DMA engines (high 32).
+  uint64_t remaining;
 } loom_aie2p_native_connectivity_tile_t;
 
 struct loom_aie2p_native_connectivity_t {
@@ -45,8 +45,8 @@ struct loom_aie2p_native_connectivity_t {
   loom_aie2p_native_connectivity_tile_t* tiles;
   // Number of physical tiles in that view.
   iree_host_size_t tile_count;
-  // Inverse switch ordinal maps, indexed by tile kind and direction minus one.
-  loom_aie2p_native_connection_endpoint_t ports[3][2][32];
+  // Physical switch outputs indexed by tile kind minus one and master ordinal.
+  loom_aie2p_native_connection_endpoint_t outputs[3][32];
   // First ordinal of each architectural port in the same domains.
   uint8_t ordinals[3][2][10];
   // Bounded worklist: each switch input and framing state enters once.
@@ -67,7 +67,7 @@ static loom_aie2p_native_connectivity_tile_t* loom_aie2p_connectivity_tile(
 iree_status_t loom_aie2p_native_connectivity_allocate(
     const loom_xdna_array_family_t* family,
     const loom_aie2p_native_switch_t* switches,
-    const loom_aie2p_array_route_plan_t* routes, iree_host_size_t route_count,
+    const loom_xdna_array_route_plan_t* routes, iree_host_size_t route_count,
     iree_arena_allocator_t* arena,
     loom_aie2p_native_connectivity_t** out_connectivity) {
   loom_aie2p_native_connectivity_t* connectivity;
@@ -94,8 +94,8 @@ iree_status_t loom_aie2p_native_connectivity_allocate(
   for (uint16_t column = 0; column < family->column_count; ++column) {
     for (uint16_t row = 0; row < family->row_count; ++row) {
       const loom_xdna_tile_coordinate_t coordinate = {column, row};
-      loom_aie2p_connectivity_tile(connectivity, coordinate)->kind =
-          loom_xdna_array_tile_facts(family, coordinate)->kind;
+      loom_aie2p_connectivity_tile(connectivity, coordinate)->facts =
+          loom_xdna_array_tile_facts(family, coordinate);
     }
   }
   for (const loom_aie2p_native_switch_t* state = switches; state;
@@ -108,9 +108,11 @@ iree_status_t loom_aie2p_native_connectivity_allocate(
     connectivity
         ->ordinals[range->tile_kind - 1][range->direction - 1][range->port] =
         range->ordinal;
+    if (range->direction != LOOM_XDNA_STREAM_DIRECTION_MASTER) {
+      continue;
+    }
     for (uint8_t channel = 0; channel < range->count; ++channel) {
-      connectivity->ports[range->tile_kind - 1][range->direction - 1]
-                         [range->ordinal + channel] =
+      connectivity->outputs[range->tile_kind - 1][range->ordinal + channel] =
           (loom_aie2p_native_connection_endpoint_t){.port = range->port,
                                                     .channel = channel};
     }
@@ -118,8 +120,8 @@ iree_status_t loom_aie2p_native_connectivity_allocate(
   // These selected mux edges are the configuration emitter's input. Stream
   // edges are deliberately ignored: their realized banks are the oracle here.
   for (iree_host_size_t i = 0; i < route_count; ++i) {
-    const loom_aie2p_array_route_plan_t* edge = &routes[i];
-    if (edge->switch_kind != LOOM_AIE2P_ARRAY_SWITCH_KIND_SHIM_MUX) {
+    const loom_xdna_array_route_plan_t* edge = &routes[i];
+    if (edge->switch_kind != LOOM_XDNA_ARRAY_SWITCH_KIND_SHIM_MUX) {
       continue;
     }
     loom_aie2p_native_connectivity_tile_t* tile =
@@ -150,8 +152,9 @@ static void loom_aie2p_connectivity_enqueue(
   loom_aie2p_native_connectivity_tile_t* tile =
       loom_aie2p_connectivity_tile(connectivity, endpoint.coordinate);
   const uint8_t ordinal =
-      connectivity->ordinals[tile->kind - 1][LOOM_XDNA_STREAM_DIRECTION_SLAVE -
-                                             1][endpoint.port] +
+      connectivity
+          ->ordinals[tile->facts->kind - 1]
+                    [LOOM_XDNA_STREAM_DIRECTION_SLAVE - 1][endpoint.port] +
       endpoint.channel;
   const uint64_t bit = UINT64_C(1) << (ordinal + (framed ? 32 : 0));
   if (tile->visited & bit) {
@@ -165,15 +168,43 @@ static void loom_aie2p_connectivity_enqueue(
       (loom_aie2p_native_connection_arrival_t){endpoint, framed};
 }
 
+// A direct receiver occupies one switch output. A muxed receiver sits
+// downstream of the switch and has its own terminal identity.
+static uint64_t loom_aie2p_connectivity_output_bit(
+    const loom_aie2p_native_connectivity_t* connectivity,
+    const loom_xdna_tile_facts_t* facts,
+    loom_aie2p_native_connection_endpoint_t endpoint) {
+  const uint8_t base =
+      endpoint.port == LOOM_XDNA_STREAM_PORT_DMA &&
+              facts->dma.stream_port == LOOM_XDNA_STREAM_PORT_SOUTH
+          ? 32
+          : connectivity
+                ->ordinals[facts->kind - 1][LOOM_XDNA_STREAM_DIRECTION_MASTER -
+                                            1][endpoint.port];
+  return UINT64_C(1) << (base + endpoint.channel);
+}
+
+// Intent names an engine. Completed switch banks independently name lanes.
+static uint64_t loom_aie2p_connectivity_expected_bit(
+    const loom_aie2p_native_connectivity_t* connectivity,
+    const loom_xdna_tile_facts_t* facts,
+    loom_aie2p_native_connection_endpoint_t endpoint) {
+  if (endpoint.port == LOOM_XDNA_STREAM_PORT_DMA &&
+      facts->dma.stream_port == LOOM_XDNA_STREAM_PORT_DMA) {
+    endpoint.channel = facts->dma.channels[1][endpoint.channel].stream_channel;
+  }
+  return loom_aie2p_connectivity_output_bit(connectivity, facts, endpoint);
+}
+
 static void loom_aie2p_connectivity_deliver(
     loom_aie2p_native_connectivity_t* connectivity,
     loom_aie2p_native_connection_endpoint_t endpoint, bool framed,
     bool retain_header) {
   loom_aie2p_native_connectivity_tile_t* tile =
       loom_aie2p_connectivity_tile(connectivity, endpoint.coordinate);
-  const uint8_t index = endpoint.port * 8 + endpoint.channel;
-  const uint64_t bit = UINT64_C(1) << (index % 64);
-  if (!(tile->remaining[index / 64] & bit)) {
+  const uint64_t bit =
+      loom_aie2p_connectivity_output_bit(connectivity, tile->facts, endpoint);
+  if (!(tile->remaining & bit)) {
     loom_aie2p_connectivity_fail(
         connectivity, LOOM_AIE2P_NATIVE_CONNECTIVITY_UNEXPECTED_DESTINATION,
         endpoint);
@@ -181,7 +212,7 @@ static void loom_aie2p_connectivity_deliver(
     loom_aie2p_connectivity_fail(
         connectivity, LOOM_AIE2P_NATIVE_CONNECTIVITY_HEADER, endpoint);
   }
-  tile->remaining[index / 64] &= ~bit;
+  tile->remaining &= ~bit;
 }
 
 static void loom_aie2p_connectivity_follow(
@@ -190,7 +221,7 @@ static void loom_aie2p_connectivity_follow(
     bool retain_header) {
   loom_aie2p_native_connectivity_tile_t* tile =
       loom_aie2p_connectivity_tile(connectivity, endpoint.coordinate);
-  if (tile->kind == LOOM_XDNA_TILE_KIND_SHIM_NOC &&
+  if (tile->facts->kind == LOOM_XDNA_TILE_KIND_SHIM_NOC &&
       endpoint.port == LOOM_XDNA_STREAM_PORT_SOUTH) {
     uint8_t engines = tile->egress[endpoint.channel];
     if (!engines) {
@@ -247,8 +278,9 @@ static void loom_aie2p_connectivity_visit(
   loom_aie2p_native_connectivity_tile_t* tile =
       loom_aie2p_connectivity_tile(connectivity, arrival.endpoint.coordinate);
   const uint8_t slave =
-      connectivity->ordinals[tile->kind - 1][LOOM_XDNA_STREAM_DIRECTION_SLAVE -
-                                             1][arrival.endpoint.port] +
+      connectivity
+          ->ordinals[tile->facts->kind - 1][LOOM_XDNA_STREAM_DIRECTION_SLAVE -
+                                            1][arrival.endpoint.port] +
       arrival.endpoint.channel;
   const uint32_t slave_word =
       tile->state ? tile->state->banks[LOOM_AIE2P_NATIVE_SWITCH_BANK_SLAVES]
@@ -301,8 +333,7 @@ static void loom_aie2p_connectivity_visit(
     }
     ++output_count;
     loom_aie2p_native_connection_endpoint_t endpoint =
-        connectivity->ports[tile->kind - 1]
-                           [LOOM_XDNA_STREAM_DIRECTION_MASTER - 1][master];
+        connectivity->outputs[tile->facts->kind - 1][master];
     endpoint.coordinate = arrival.endpoint.coordinate;
     loom_aie2p_connectivity_follow(
         connectivity, endpoint,
@@ -324,18 +355,18 @@ loom_aie2p_native_connectivity_result_t loom_aie2p_native_connectivity_check(
   connectivity->result = (loom_aie2p_native_connectivity_result_t){0};
   for (iree_host_size_t i = 0; i < connectivity->tile_count; ++i) {
     connectivity->tiles[i].visited = 0;
-    memset(connectivity->tiles[i].remaining, 0,
-           sizeof(connectivity->tiles[i].remaining));
+    connectivity->tiles[i].remaining = 0;
   }
   for (iree_host_size_t i = 0; i < destination_count; ++i) {
     const loom_aie2p_native_connection_endpoint_t endpoint = destinations[i];
-    const uint8_t index = endpoint.port * 8 + endpoint.channel;
-    loom_aie2p_connectivity_tile(connectivity, endpoint.coordinate)
-        ->remaining[index / 64] |= UINT64_C(1) << (index % 64);
+    loom_aie2p_native_connectivity_tile_t* receiver =
+        loom_aie2p_connectivity_tile(connectivity, endpoint.coordinate);
+    receiver->remaining |= loom_aie2p_connectivity_expected_bit(
+        connectivity, receiver->facts, endpoint);
   }
   const loom_aie2p_native_connectivity_tile_t* tile =
       loom_aie2p_connectivity_tile(connectivity, source.coordinate);
-  if (tile->kind == LOOM_XDNA_TILE_KIND_SHIM_NOC &&
+  if (tile->facts->dma.stream_port == LOOM_XDNA_STREAM_PORT_SOUTH &&
       source.port == LOOM_XDNA_STREAM_PORT_DMA) {
     uint8_t lanes = tile->ingress[source.channel];
     if (!lanes) {
@@ -350,6 +381,10 @@ loom_aie2p_native_connectivity_result_t loom_aie2p_native_connectivity_check(
                                       packet != UINT8_MAX);
     }
   } else {
+    if (source.port == LOOM_XDNA_STREAM_PORT_DMA) {
+      source.channel =
+          tile->facts->dma.channels[0][source.channel].stream_channel;
+    }
     loom_aie2p_connectivity_enqueue(connectivity, source, packet != UINT8_MAX);
   }
   for (iree_host_size_t i = 0;
@@ -364,10 +399,10 @@ loom_aie2p_native_connectivity_result_t loom_aie2p_native_connectivity_check(
        connectivity->result.failure == LOOM_AIE2P_NATIVE_CONNECTIVITY_NONE;
        ++i) {
     const loom_aie2p_native_connection_endpoint_t endpoint = destinations[i];
-    const uint8_t index = endpoint.port * 8 + endpoint.channel;
-    if (loom_aie2p_connectivity_tile(connectivity, endpoint.coordinate)
-            ->remaining[index / 64] &
-        (UINT64_C(1) << (index % 64))) {
+    const loom_aie2p_native_connectivity_tile_t* receiver =
+        loom_aie2p_connectivity_tile(connectivity, endpoint.coordinate);
+    if (receiver->remaining & loom_aie2p_connectivity_expected_bit(
+                                  connectivity, receiver->facts, endpoint)) {
       loom_aie2p_connectivity_fail(
           connectivity, LOOM_AIE2P_NATIVE_CONNECTIVITY_MISSING_DESTINATION,
           endpoint);
@@ -415,7 +450,7 @@ static void loom_aie2p_connectivity_verify_delivery(
 }
 
 iree_status_t loom_aie2p_native_connections_verify(
-    const loom_aie2p_array_route_builder_t* routing,
+    const loom_xdna_array_route_builder_t* routing,
     const loom_aie2p_native_switch_t* switches,
     const loom_aie2p_native_connections_t* connections,
     iree_arena_allocator_t* arena) {

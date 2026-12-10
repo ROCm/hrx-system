@@ -871,8 +871,8 @@ static iree_status_t iree_hal_streaming_context_symbol_map_prepare_module(
   entry->module = NULL;
 
   // Module not loaded yet - load it from the registered fat binary.
-  iree_hal_executable_load_flags_t load_flags =
-      IREE_HAL_EXECUTABLE_LOAD_FLAG_ALLOW_OPTIMIZATION;
+  hrx_executable_load_flags_t load_flags =
+      HRX_EXECUTABLE_LOAD_FLAG_ALLOW_OPTIMIZATION;
   iree_const_byte_span_t module_data =
       iree_make_const_byte_span((const uint8_t*)registration->module_binary,
                                 /*infer*/ 0);

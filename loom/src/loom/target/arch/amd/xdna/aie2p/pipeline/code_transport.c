@@ -13,15 +13,15 @@
 
 typedef struct loom_aie2p_code_transport_sender_t {
   // Source-owned prefix shared by the sender's packet-discriminated routes.
-  loom_aie2p_array_route_tree_t tree;
+  loom_xdna_array_route_tree_t tree;
   // SRAM memory-to-stream channel; meaningful when worker_count is nonzero.
   uint16_t engine;
   // Loaders sharing the queue, each with at most one incomplete request.
   uint8_t worker_count;
   // Admitted downward carrier available to this column's load requests.
-  loom_aie2p_array_route_sharing_t commands;
+  loom_xdna_array_route_sharing_t commands;
   // Complete code-write packets share one column-wide delivery carrier.
-  loom_aie2p_array_route_sharing_t delivery;
+  loom_xdna_array_route_sharing_t delivery;
   // Identities excluded by the carrier source and previous load requests.
   uint32_t command_packets;
 } loom_aie2p_code_transport_sender_t;
@@ -53,17 +53,17 @@ iree_status_t loom_aie2p_code_transport_initialize(
     const loom_aie2p_native_control_path_t* path = &plan->control_paths[column];
     loom_aie2p_code_transport_sender_t* sender =
         &out_transport->senders[column];
-    IREE_RETURN_IF_ERROR(loom_aie2p_array_route_sharing_initialize(
+    IREE_RETURN_IF_ERROR(loom_xdna_array_route_sharing_initialize(
         &plan->routing, 0, 0, (loom_xdna_tile_coordinate_t){column, memory_row},
-        LOOM_AIE2P_ARRAY_ROUTE_CARRIER_HARDWARE_COMMAND, &sender->delivery));
+        LOOM_XDNA_ARRAY_ROUTE_CARRIER_HARDWARE_COMMAND, &sender->delivery));
     sender->command_packets = path->packets;
     if (path->sharing.domain) {
       sender->commands = path->sharing;
     } else if (path->count) {
-      IREE_RETURN_IF_ERROR(loom_aie2p_array_route_sharing_initialize(
+      IREE_RETURN_IF_ERROR(loom_xdna_array_route_sharing_initialize(
           &plan->routing, path->first, path->count,
           (loom_xdna_tile_coordinate_t){column, memory_row},
-          LOOM_AIE2P_ARRAY_ROUTE_CARRIER_HARDWARE_COMMAND, &sender->commands));
+          LOOM_XDNA_ARRAY_ROUTE_CARRIER_HARDWARE_COMMAND, &sender->commands));
     }
     if (path->count) {
       sender->command_packets |=
@@ -84,14 +84,14 @@ static bool loom_aie2p_code_transport_route(
     loom_aie2p_code_transport_t* transport,
     loom_aie2p_native_connection_endpoint_t source,
     loom_aie2p_native_connection_endpoint_t destination, uint8_t packet,
-    loom_aie2p_array_route_tree_t* dma_tree,
-    loom_aie2p_array_route_sharing_t* commands) {
+    loom_xdna_array_route_tree_t* dma_tree,
+    loom_xdna_array_route_sharing_t* commands) {
   loom_aie2p_execution_plan_t* plan = &transport->plan;
   const loom_xdna_array_family_t* family = plan->routing.family;
   const uint32_t destination_index =
       loom_aie2p_code_transport_endpoint(family, destination);
   uint32_t source_index = UINT32_MAX;
-  loom_aie2p_array_route_tree_t* tree = dma_tree;
+  loom_xdna_array_route_tree_t* tree = dma_tree;
   uint32_t* owner = &plan->control_destination_sources[destination_index];
   if (source.port == LOOM_XDNA_STREAM_PORT_DMA) {
     *owner = UINT32_MAX - 1;
@@ -117,11 +117,11 @@ static bool loom_aie2p_code_transport_route(
   }
   const iree_host_size_t first = plan->routing.route_count;
   const bool routed =
-      commands ? loom_aie2p_array_route_control(
+      commands ? loom_xdna_array_route_control(
                      &plan->routing, (uint32_t)plan->connections.group_count,
                      tree, source.coordinate, source.port, source.channel,
                      destination.coordinate, commands)
-               : loom_aie2p_array_route_stream(
+               : loom_xdna_array_route_stream(
                      &plan->routing, (uint32_t)plan->connections.group_count,
                      tree, source.coordinate, source.port, source.channel,
                      destination.coordinate, destination.port,
@@ -179,7 +179,7 @@ void loom_aie2p_code_transport_select(
       sender->worker_count == 32 ||
       descriptor_count >
           bank_capacity - occupancy->descriptor_counts[sender->engine & 1]) {
-    if (occupancy->mm2s_count == facts->dma.channel_count_per_direction) {
+    if (occupancy->mm2s_count == facts->dma.channel_counts[0]) {
       *out_requirement =
           IREE_SV("a free SRAM memory-to-stream engine for code delivery");
       return;
@@ -189,7 +189,7 @@ void loom_aie2p_code_transport_select(
     // engine. A code-only sender can start on the other bank directly.
     if (descriptor_count >
             bank_capacity - occupancy->descriptor_counts[engine & 1] &&
-        engine + 1 < facts->dma.channel_count_per_direction &&
+        engine + 1 < facts->dma.channel_counts[0] &&
         descriptor_count <=
             bank_capacity - occupancy->descriptor_counts[(engine + 1) & 1]) {
       ++engine;
@@ -264,7 +264,7 @@ void loom_aie2p_code_transport_bind(
   loom_aie2p_code_transport_sender_t* sender =
       &transport->senders[compute.column];
   if (binding->engine >= occupancy->mm2s_count) {
-    sender->tree = (loom_aie2p_array_route_tree_t){0};
+    sender->tree = (loom_xdna_array_route_tree_t){0};
     sender->engine = binding->engine;
     occupancy->mm2s_count = sender->engine + 1;
     sender->worker_count = 0;
