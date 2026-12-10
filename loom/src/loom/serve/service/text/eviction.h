@@ -83,9 +83,11 @@ loom_serve_text_eviction_demand_t loom_serve_text_eviction_demand(
     iree_host_size_t row_owned, iree_host_size_t row_reclaimable);
 
 // Chooses entries[0, count) to park so the demand fits, oldest idle first. The
-// returned room is AVAILABLE when nothing is needed, INSUFFICIENT or
-// EXCEEDS_CAPACITY when parking cannot help, and EVICT otherwise; only EVICT
-// sets victim_count, whose leading victims entries are to park, and no input
+// returned room is AVAILABLE when nothing is needed, EXCEEDS_CAPACITY when
+// parking cannot help, INSUFFICIENT when parking every unpinned entry still
+// falls short, and EVICT otherwise. EVICT sets victim_count to the leading
+// victims that cover the deficit and INSUFFICIENT to every unpinned entry,
+// since room parked now combines with room retained or freed later. No input
 // changes in any case.
 loom_runtime_spill_room_t loom_serve_text_eviction_select(
     loom_serve_text_eviction_t* eviction, iree_host_size_t count,

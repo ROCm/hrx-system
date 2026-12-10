@@ -94,15 +94,15 @@ TEST_F(EvictionTest, AHistoryThatJustFinishedIsACandidate) {
   EXPECT_EQ(victims, (std::vector<uint64_t>{0}));
 }
 
-TEST_F(EvictionTest, InsufficientSelectsNothingAndLeavesEntriesUntouched) {
+TEST_F(EvictionTest, InsufficientSelectsEveryUnpinnedEntryOldestFirst) {
   Describe(0, 100, 1 * kSecond, /*pinned=*/true);
-  Describe(1, 30, 50 * kSecond);
-  Describe(2, 30, 60 * kSecond);
+  Describe(1, 30, 60 * kSecond);
+  Describe(2, 30, 50 * kSecond);
   const std::vector<loom_runtime_spill_entry_t> before(eviction_.entries,
                                                        eviction_.entries + 3);
   std::vector<uint64_t> victims;
   ASSERT_EQ(Select(3, 100, 0, &victims), LOOM_RUNTIME_SPILL_ROOM_INSUFFICIENT);
-  EXPECT_TRUE(victims.empty());
+  EXPECT_EQ(victims, (std::vector<uint64_t>{2, 1}));
   EXPECT_EQ(std::memcmp(before.data(), eviction_.entries,
                         before.size() * sizeof(before[0])),
             0);
@@ -164,6 +164,13 @@ TEST(EvictionDemandTest, ContinuationNeverNeedsNegativeRoom) {
   const auto demand = loom_serve_text_eviction_demand(
       &pool, LOOM_SERVE_TEXT_RESERVE_CONTINUE, 8, 12, 12);
   EXPECT_EQ(demand.need_bytes, 0u);
+}
+
+TEST_F(EvictionTest, InsufficientWithEverythingPinnedSelectsNothing) {
+  Describe(0, 100, 1 * kSecond, /*pinned=*/true);
+  std::vector<uint64_t> victims;
+  ASSERT_EQ(Select(1, 100, 0, &victims), LOOM_RUNTIME_SPILL_ROOM_INSUFFICIENT);
+  EXPECT_TRUE(victims.empty());
 }
 
 class RingParkTest : public EvictionTest {

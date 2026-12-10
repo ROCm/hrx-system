@@ -541,6 +541,67 @@ TEST_F(RingedParkingTextServiceTest,
   EXPECT_EQ(ring_->failed_code(), IREE_STATUS_INTERNAL);
 }
 
+// Untagged agent turns leave their histories idle in their rows, holding the
+// room a new prompt needs.
+class UnnamedRowsParkingTextServiceTest : public ParkingTextServiceTest {
+ protected:
+  loom_serve_text_options_t ModelOptions() const override {
+    auto options = ParkingTextServiceTest::ModelOptions();
+    options.row_count = 4;
+    return options;
+  }
+
+  loom_serve_text_service_options_t ServiceOptions() const override {
+    auto options = ParkingTextServiceTest::ServiceOptions();
+    options.row_count = 4;
+    options.session_cache_capacity = 2;
+    return options;
+  }
+
+  // A prompt of |length| whose completion runs past one token.
+  static std::string TruncatedPrompt(size_t length, size_t seed) {
+    for (size_t attempt = seed;; ++attempt) {
+      std::string prompt;
+      for (size_t i = 0; i < length; ++i) {
+        prompt.push_back("abx"[((attempt + 1) * 2654435761u + i * 40503u) /
+                               7 % 3]);
+      }
+      if (Oracle::Complete(prompt, 2).size() == 2) {
+        return prompt;
+      }
+    }
+  }
+};
+
+TEST_F(UnnamedRowsParkingTextServiceTest,
+       IdleUnnamedHistoriesMoveToHostMemoryForANewPrompt) {
+  Start();
+  std::vector<std::string> prompts;
+  std::vector<std::string> replies;
+  for (size_t i = 0; i < 3; ++i) {
+    prompts.push_back(TruncatedPrompt(12, 3 * i + 1));
+    replies.push_back(
+        Content(Read(Send(Request(Message("user", prompts.back()), 1)))));
+    ASSERT_EQ(replies.back(), Oracle::Complete(prompts.back(), 1));
+  }
+  const std::string fresh = TruncatedPrompt(24, 100);
+  EXPECT_EQ(Content(Read(Send(Request(Message("user", fresh), 1)))),
+            Oracle::Complete(fresh, 1));
+  EXPECT_GT(ParkedCount(), 0u);
+  for (size_t i = 0; i < prompts.size(); ++i) {
+    const auto response = Read(Send(
+        Request(Message("user", prompts[i]) + "," +
+                    Message("assistant", replies[i]) + "," +
+                    Message("user", "b"),
+                1)));
+    EXPECT_EQ(Content(response),
+              Oracle::Complete(prompts[i] + replies[i] + "#b", 1))
+        << response;
+    EXPECT_EQ(response.find(R"("cached_tokens":0})"), std::string::npos)
+        << "conversation " << i << ": " << response;
+  }
+}
+
 class DiskParkingTextServiceTest : public ParkingTextServiceTest {
  protected:
   loom_serve_text_options_t ModelOptions() const override {

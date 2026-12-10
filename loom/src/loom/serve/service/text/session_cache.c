@@ -263,7 +263,6 @@ loom_serve_text_session_t* loom_serve_text_session_cache_oldest_row(
     loom_serve_text_session_t* row = rows[i];
     if (loom_serve_text_session_cache_row_eligible(row, protected_row) &&
         row->lifetime.name[0] &&
-        loom_serve_text_session_has_history(row) &&
         (!oldest || loom_serve_text_session_lifetime_older(&row->lifetime,
                                                            &oldest->lifetime))) {
       oldest = row;

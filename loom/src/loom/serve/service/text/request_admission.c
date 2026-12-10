@@ -720,7 +720,9 @@ static iree_status_t loom_serve_text_retain_selected(
   }
   loom_serve_text_session_t* session = service->pending.prepared.session;
   if (!service->cache.capacity || !session->lifetime.name[0] ||
-      !loom_serve_text_session_has_history(session) ||
+      !(loom_serve_text_session_has_history(session) ||
+        (service->eviction.capacity &&
+         loom_serve_text_row_position(session->row))) ||
       iree_string_view_equal(service->pending.prepared.request->name,
                              iree_make_cstring_view(session->lifetime.name))) {
     return iree_ok_status();
@@ -990,6 +992,14 @@ static void loom_serve_text_consider_history(
   *best_length = completion->transcript.size;
 }
 
+static void loom_serve_text_name_anonymous(
+    loom_serve_text_pending_request_t* pending) {
+  snprintf(pending->anonymous, sizeof(pending->anonymous), "~%" PRIx64,
+           pending->ring_sequence ? pending->ring_sequence
+                                  : pending->receipt.serial);
+  pending->name = iree_make_cstring_view(pending->anonymous);
+}
+
 // With parking, an untagged chat takes a name of its own so that its history
 // can leave its row like a named one. A returning chat takes the name of the
 // longest idle history it extends - in a row, the detached cache or parked -
@@ -1032,12 +1042,10 @@ static bool loom_serve_text_name_untagged(
     view.size = iree_min(view.size, sizeof(pending->anonymous) - 1);
     memcpy(pending->anonymous, view.data, view.size);
     pending->anonymous[view.size] = 0;
+    pending->name = iree_make_cstring_view(pending->anonymous);
   } else {
-    snprintf(pending->anonymous, sizeof(pending->anonymous), "~%" PRIx64,
-             pending->ring_sequence ? pending->ring_sequence
-                                    : pending->receipt.serial);
+    loom_serve_text_name_anonymous(pending);
   }
-  pending->name = iree_make_cstring_view(pending->anonymous);
   return best != NULL;
 }
 
@@ -1114,6 +1122,11 @@ static iree_status_t loom_serve_text_admit_request(
   if (service->pending.prepared.prefix) {
     loom_serve_text_prefix_cache_touch(&service->prefixes,
                                        service->pending.prepared.prefix);
+  }
+  // A nameless history could never leave its row, so parking names it.
+  if (service->eviction.capacity && !pending->name.size &&
+      service->scheduling.model_mode != LOOM_SERVE_TEXT_MODE_ENCODE) {
+    loom_serve_text_name_anonymous(pending);
   }
   const iree_status_t status = loom_serve_text_pending_queue_admit(
       &service->pending, &service->cache, service->name);

@@ -103,6 +103,19 @@ loom_runtime_spill_room_t loom_serve_text_eviction_select(
       demand->capacity_bytes, eviction->victims, &result);
   *out_victim_count =
       result.room == LOOM_RUNTIME_SPILL_ROOM_EVICT ? result.victim_count : 0;
+  if (result.room == LOOM_RUNTIME_SPILL_ROOM_INSUFFICIENT) {
+    uint64_t available = 0;
+    for (iree_host_size_t i = 0; i < count; ++i) {
+      available += eviction->entries[i].pinned ? 0 : eviction->entries[i].bytes;
+    }
+    loom_runtime_spill_room_result_t partial;
+    loom_runtime_spill_select_device_victims(
+        eviction->entries, count, available, 0, available, eviction->victims,
+        &partial);
+    *out_victim_count = partial.room == LOOM_RUNTIME_SPILL_ROOM_EVICT
+                            ? partial.victim_count
+                            : 0;
+  }
   return result.room;
 }
 
@@ -218,11 +231,7 @@ void loom_serve_text_eviction_propose(
   const iree_host_size_t count =
       loom_serve_text_eviction_collect(eviction, cache, &pool, protected_entry);
   iree_host_size_t victim_count = 0;
-  if (loom_serve_text_eviction_select(eviction, count, &demand,
-                                      &victim_count) !=
-      LOOM_RUNTIME_SPILL_ROOM_EVICT) {
-    return;
-  }
+  loom_serve_text_eviction_select(eviction, count, &demand, &victim_count);
   victim_count =
       iree_min(victim_count, (iree_host_size_t)IREE_ARRAYSIZE(out_proposal->names));
   for (iree_host_size_t i = 0; i < victim_count; ++i) {
