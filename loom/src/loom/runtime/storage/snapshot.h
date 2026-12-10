@@ -73,6 +73,11 @@ iree_status_t loom_runtime_snapshot_create_from_bytes(
 // payload. Accepts NULL.
 void loom_runtime_snapshot_release(loom_runtime_snapshot_t* snapshot);
 
+// Marks a snapshot as holding a running request's state. The disk budget never
+// removes a live snapshot's file; one that cannot fit stays in host memory.
+void loom_runtime_snapshot_set_live(loom_runtime_snapshot_t* snapshot,
+                                    bool live);
+
 // Copies the owner's description of a snapshot that no store tracks yet. The
 // tag is written ahead of the payload, and a later process recovers it with
 // the file. Only tagged snapshots can be persisted.
@@ -97,8 +102,8 @@ iree_status_t loom_runtime_snapshot_persist(loom_runtime_snapshot_t* snapshot);
 // strictly first-in-first-out by park order. A snapshot woken from disk
 // re-enters host memory as the newest park, as if freshly parked. When the
 // disk budget or the file system is full, the files of the oldest parks on
-// disk are removed first; their owners find them lost on wake. That is the
-// only place parked K/V is discarded.
+// disk are removed first, live ones never; their owners find them lost on
+// wake. That is the only place parked K/V is discarded.
 //
 // File writes and prefetch reads run on the store's own thread. The serialized
 // owner of a tensor-parallel ring must never wait on a disk: a peer card that

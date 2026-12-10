@@ -685,6 +685,38 @@ TEST_F(SnapshotStoreTest, DiskBudgetRemovesTheOldestFilesWhoseOwnersFindThemLost
   EXPECT_EQ(stats.disk_count + stats.ram_count, 2u);
 }
 
+TEST_F(SnapshotStoreTest, TheDiskBudgetNeverRemovesALiveSnapshot) {
+  loom_runtime_snapshot_store_t* store = CreateStore(0, "model", 0, 200);
+  loom_runtime_snapshot_t* live = Park(store, 80, 1);
+  loom_runtime_snapshot_set_live(live, true);
+  loom_runtime_snapshot_t* idle = Park(store, 80, 2);
+  loom_runtime_snapshot_t* newest = Park(store, 80, 3);
+  loom_runtime_snapshot_store_stats_t stats =
+      loom_runtime_snapshot_store_stats(store);
+  EXPECT_EQ(stats.discards, 1u);
+  EXPECT_EQ(stats.disk_bytes, 160u);
+  IREE_ASSERT_OK(loom_runtime_snapshot_load(live));
+  EXPECT_EQ(std::vector<uint8_t>(loom_runtime_snapshot_data(live),
+                                 loom_runtime_snapshot_data(live) + 80),
+            Payload(80, 1));
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_NOT_FOUND, loom_runtime_snapshot_load(idle));
+  IREE_ASSERT_OK(loom_runtime_snapshot_load(newest));
+}
+
+TEST_F(SnapshotStoreTest, ALiveSnapshotTheDiskCannotHoldStaysInRam) {
+  loom_runtime_snapshot_store_t* store = CreateStore(0, "model", 0, 100);
+  loom_runtime_snapshot_t* live = Park(store, 80, 1);
+  loom_runtime_snapshot_set_live(live, true);
+  loom_runtime_snapshot_t* next = Park(store, 80, 2);
+  EXPECT_FALSE(loom_runtime_snapshot_is_resident(live));
+  EXPECT_TRUE(loom_runtime_snapshot_is_resident(next));
+  const loom_runtime_snapshot_store_stats_t stats =
+      loom_runtime_snapshot_store_stats(store);
+  EXPECT_EQ(stats.discards, 0u);
+  EXPECT_EQ(stats.spill_failures, 1u);
+  IREE_ASSERT_OK(loom_runtime_snapshot_load(live));
+}
+
 TEST_F(SnapshotStoreTest, ASnapshotLargerThanTheDiskBudgetStaysInRam) {
   loom_runtime_snapshot_store_t* store = CreateStore(0, "model", 0, 50);
   loom_runtime_snapshot_t* snapshot = Park(store, 80, 1);

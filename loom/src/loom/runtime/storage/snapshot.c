@@ -51,6 +51,8 @@ struct loom_runtime_snapshot_t {
   bool persistent;
   // The file was removed to fit the disk; the payload is gone.
   bool lost;
+  // Holds a running request's state, so its file is never removed for room.
+  bool live;
   // Failure of the last prefetch read, owned until reported.
   iree_status_t failure;
   // Owner description written ahead of the payload.
@@ -420,7 +422,7 @@ static bool loom_runtime_snapshot_store_lose_oldest(
   for (loom_runtime_snapshot_t* snapshot = store->oldest; snapshot;
        snapshot = snapshot->next) {
     if (snapshot != keep && !snapshot->data && !snapshot->lost &&
-        snapshot->job == LOOM_RUNTIME_SNAPSHOT_JOB_NONE) {
+        !snapshot->live && snapshot->job == LOOM_RUNTIME_SNAPSHOT_JOB_NONE) {
       loom_runtime_snapshot_lose(store, snapshot);
       return true;
     }
@@ -754,6 +756,18 @@ void loom_runtime_snapshot_release(loom_runtime_snapshot_t* snapshot) {
   if (snapshot) {
     loom_runtime_snapshot_untrack(snapshot);
     loom_runtime_snapshot_unref(snapshot);
+  }
+}
+
+void loom_runtime_snapshot_set_live(loom_runtime_snapshot_t* snapshot,
+                                    bool live) {
+  loom_runtime_snapshot_store_t* store = snapshot->store;
+  if (store) {
+    iree_slim_mutex_lock(&store->mutex);
+  }
+  snapshot->live = live;
+  if (store) {
+    iree_slim_mutex_unlock(&store->mutex);
   }
 }
 
