@@ -24,6 +24,7 @@ loom_aie2p_array_tile_resources_t MakeResources(uint32_t* bank_cursors) {
   loom_aie2p_array_tile_resources_t resources = {
       .facts = ComputeFacts(),
       .bank_cursors = bank_cursors,
+      .lock_limit = ComputeFacts()->lock_count,
       .flags = LOOM_AIE2P_ARRAY_TILE_RESOURCE_FLAG_HAS_WORKER,
   };
   return resources;
@@ -193,12 +194,18 @@ TEST(Aie2pArrayChannelResourcesTest, NeighborReportsOwningResource) {
     EXPECT_EQ(cursor, 0u);
   }
 
-  resources.next_lock = ComputeFacts()->lock_count - 1u;
+  // The final pair fits until the resident worker reserves its permit.
+  resources.next_lock = resources.lock_limit - 2u;
+  ASSERT_EQ(loom_aie2p_array_channel_resources_propose_neighbor(
+                &resources, {0, 2}, window,
+                /*record_count=*/1, /*record_byte_length=*/64, &proposal),
+            LOOM_AIE2P_ARRAY_CHANNEL_RESOURCE_FAILURE_NONE);
+  --resources.lock_limit;
   EXPECT_EQ(loom_aie2p_array_channel_resources_propose_neighbor(
                 &resources, {0, 2}, window,
                 /*record_count=*/1, /*record_byte_length=*/64, &proposal),
             LOOM_AIE2P_ARRAY_CHANNEL_RESOURCE_FAILURE_LOCK_PAIR);
-  EXPECT_EQ(resources.next_lock, ComputeFacts()->lock_count - 1u);
+  EXPECT_EQ(resources.next_lock, resources.lock_limit - 1u);
   for (uint32_t cursor : bank_cursors) {
     EXPECT_EQ(cursor, 0u);
   }

@@ -44,6 +44,8 @@ typedef struct loom_aie2p_array_tile_resources_t {
   uint16_t next_buffer_descriptor;
   // Occupied compute or shim DMA engines, indexed by direction minus one.
   uint8_t occupied_channels[2];
+  // Exclusive upper bound for ring locks after worker reservations.
+  uint8_t lock_limit;
   // First unallocated hardware lock.
   uint8_t next_lock;
   // Round-robin bank considered first for the next channel ring.

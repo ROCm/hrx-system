@@ -52,7 +52,7 @@ loom_aie2p_array_channel_resources_propose_ring_from_probe(
                                          &probe->next_bank);
     proposal.owner_offsets[record] = storage_proposal.owner_offset;
   }
-  if ((uint16_t)probe->next_lock + 2u > probe->facts->lock_count) {
+  if ((uint16_t)probe->next_lock + 2u > probe->lock_limit) {
     return LOOM_AIE2P_ARRAY_CHANNEL_RESOURCE_FAILURE_LOCK_PAIR;
   }
   proposal.credit_lock = probe->next_lock++;

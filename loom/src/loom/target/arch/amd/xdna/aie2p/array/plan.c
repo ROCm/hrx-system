@@ -1207,6 +1207,17 @@ static iree_status_t loom_aie2p_array_plan_workers(
 
     loom_aie2p_array_tile_state_t* tile_state =
         loom_aie2p_array_tile_state(builder, worker->coordinate);
+    if (worker->source_record_count) {
+      // Ring lock pairs grow from zero. A source needs one invocation permit
+      // at the other end of the same pool, visible to the core and controller.
+      const uint8_t lock = --tile_state->resources.lock_limit;
+      const loom_xdna_address_window_t* window = loom_xdna_array_load_window(
+          builder->family, worker->coordinate, worker->coordinate);
+      ++builder->plan->source_lock_count;
+      builder->worker_plans[i].source_lock = lock;
+      builder->worker_plans[i].source_lock_selector =
+          window->lock_selector_base + lock;
+    }
     builder->worker_plans[i].local_memory_bank_cursors =
         tile_state->resources.bank_cursors;
     for (uint32_t space_index = 0; space_index < LOOM_STORAGE_SPACE_COUNT_;
@@ -2089,6 +2100,7 @@ static iree_status_t loom_aie2p_array_initialize_tile_states(
           builder, (loom_xdna_tile_coordinate_t){column, row});
       state->resources.facts = loom_xdna_array_tile_facts(
           builder->family, (loom_xdna_tile_coordinate_t){column, row});
+      state->resources.lock_limit = state->resources.facts->lock_count;
       bank_cursor_count += state->resources.facts->memory.bank_count;
       state->completion_route_index = UINT32_MAX;
     }

@@ -374,6 +374,7 @@ static iree_status_t loom_aie2p_array_topology_validate_worker_dependencies(
       (void**)&graph.next_channels));
   for (uint32_t i = 0; i < plan->worker_count; ++i) {
     graph.first_channels[i] = UINT32_MAX;
+    topology->workers[i].reaches_egress = false;
   }
   for (uint32_t i = 0; i < plan->channel_count; ++i) {
     const loom_aie2p_array_channel_t* channel = &plan->channels[i];
@@ -381,8 +382,11 @@ static iree_status_t loom_aie2p_array_topology_validate_worker_dependencies(
         &plan->endpoints[channel->sender_endpoint_index];
     const loom_aie2p_array_endpoint_t* receiver =
         &plan->endpoints[channel->receiver_endpoint_index];
-    if (sender->owner_kind != LOOM_AIE2P_ARRAY_ENDPOINT_OWNER_WORKER ||
-        receiver->owner_kind != LOOM_AIE2P_ARRAY_ENDPOINT_OWNER_WORKER) {
+    if (sender->owner_kind != LOOM_AIE2P_ARRAY_ENDPOINT_OWNER_WORKER) {
+      continue;
+    }
+    if (receiver->owner_kind == LOOM_AIE2P_ARRAY_ENDPOINT_OWNER_BINDING) {
+      topology->workers[sender->owner_index].reaches_egress = true;
       continue;
     }
     graph.next_channels[i] = graph.first_channels[sender->owner_index];
@@ -397,9 +401,9 @@ static iree_status_t loom_aie2p_array_topology_validate_worker_dependencies(
   IREE_RETURN_IF_ERROR(loom_scc_compute(&scc_graph, /*options=*/NULL,
                                         topology->arena, &components));
   for (iree_host_size_t i = 0; i < components.count; ++i) {
+    const uint32_t worker_index = (uint32_t)components.values[i].nodes[0];
+    loom_aie2p_array_worker_t* worker = &topology->workers[worker_index];
     if (components.values[i].is_cycle) {
-      const uint32_t worker_index = (uint32_t)components.values[i].nodes[0];
-      const loom_aie2p_array_worker_t* worker = &plan->workers[worker_index];
       const loom_diagnostic_param_t params[] = {
           loom_param_u32(worker_index),
           loom_param_u32(worker->group_index),
@@ -412,6 +416,19 @@ static iree_status_t loom_aie2p_array_topology_validate_worker_dependencies(
           .param_count = IREE_ARRAYSIZE(params),
       };
       return iree_diagnostic_emit(topology->diagnostic_emitter, &emission);
+    }
+    // The SCC order visits every consumer first. A finite egress bounds
+    // each upstream source, even across a fold or a multicast branch.
+    for (uint32_t edge = graph.first_channels[worker_index];
+         !worker->reaches_egress && edge != UINT32_MAX;
+         edge = graph.next_channels[edge]) {
+      const uint32_t receiver =
+          plan->endpoints[plan->channels[edge].receiver_endpoint_index]
+              .owner_index;
+      worker->reaches_egress = plan->workers[receiver].reaches_egress;
+    }
+    if (!worker->reaches_egress) {
+      worker->source_record_count = 0;
     }
   }
   *out_valid = true;
@@ -647,6 +664,10 @@ static iree_status_t loom_aie2p_array_topology_validate_worker_rates(
       const uint32_t channel_index = endpoint->first_channel_index;
       const loom_aie2p_array_channel_t* channel =
           &topology->channels[channel_index];
+      if (endpoint->direction == LOOM_AIE2P_ARRAY_ENDPOINT_DIRECTION_RECEIVE &&
+          first_input_channel_index == UINT32_MAX) {
+        first_input_channel_index = channel_index;
+      }
       if (worker->fold_record_count == 0) {
         if (common_record_count == 0) {
           common_record_count = channel->record_count;
@@ -663,7 +684,6 @@ static iree_status_t loom_aie2p_array_topology_validate_worker_rates(
       if (endpoint->direction == LOOM_AIE2P_ARRAY_ENDPOINT_DIRECTION_RECEIVE) {
         if (common_record_count == 0) {
           common_record_count = channel->record_count;
-          first_input_channel_index = channel_index;
         } else if (common_record_count != channel->record_count) {
           return loom_aie2p_array_topology_reject_channel_ring(
               topology, channel_index, IREE_SV("record count"),
@@ -707,6 +727,8 @@ static iree_status_t loom_aie2p_array_topology_validate_worker_rates(
                     "multiple of 16 f32 elements"));
       }
     }
+    topology->workers[worker_index].source_record_count =
+        first_input_channel_index == UINT32_MAX ? common_record_count : 0;
     if (worker->fold_record_count != 0) {
       if (sender_count != worker->fold_output_count) {
         return loom_aie2p_array_topology_reject_fold_output_range(
