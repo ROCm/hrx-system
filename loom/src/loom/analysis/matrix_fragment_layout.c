@@ -188,11 +188,9 @@ static bool loom_matrix_fragment_distributed_role_build(
       .coordinate_element_count = request.payload_element_count,
       .reserved = 0,
       .coordinate_element_stride = 1,
-      .packed_b16_publications = {0},
       .packed_element_axis = packed_axis_count == 1
                                  ? packed_axis
                                  : LOOM_MATRIX_FRAGMENT_AXIS_COUNT,
-      .reduction_group = {0},
       .coordinate_projection_plan = out_plan,
   };
   *out_plan = (loom_matrix_fragment_coordinate_projection_plan_t){
