@@ -6,6 +6,8 @@
 
 #include "loom/serve/server/model_registration.h"
 
+#include <string.h>
+
 #include "loom/runtime/storage/memory.h"
 #include "loom/runtime/wake.h"
 #include "loom/serve/service/finite/http.h"
@@ -17,6 +19,7 @@
 #include "loom/serve/service/speech/service.h"
 #include "loom/serve/service/speech/voice_load.h"
 #include "loom/serve/service/text/cache_policy.h"
+#include "loom/serve/service/text/ring_plan.h"
 #include "loom/serve/service/text/service.h"
 #include "loom/serve/service/text/shard.h"
 #include "loom/service/finite/component.h"
@@ -848,6 +851,8 @@ struct loom_serve_shard_ring_t {
     // Shards that have claimed and not yet released it, as a membership set.
     uint64_t holders;
   } claims[LOOM_SERVE_SHARD_RING_MAX_CLAIMS];
+  // What each submission holds; see submitted in shard.h.
+  loom_serve_text_ring_plans_t plans;
   // Epochs each shard has submitted; see submitted in shard.h.
   uint64_t submitted[64];
   // Cancelled requests and the submission at which every shard drops them,
@@ -1066,6 +1071,14 @@ void loom_serve_shard_ring_set_member(loom_serve_shard_ring_t* ring,
   }
   iree_slim_mutex_lock(&ring->claims_mutex);
   ring->members[shard_index] = member;
+  bool attached = false;
+  for (iree_host_size_t i = 0; i < IREE_ARRAYSIZE(ring->members); ++i) {
+    attached |= ring->members[i].self != NULL;
+  }
+  if (!attached) {
+    memset(ring->submitted, 0, sizeof(ring->submitted));
+    memset(&ring->plans, 0, sizeof(ring->plans));
+  }
   iree_slim_mutex_unlock(&ring->claims_mutex);
 }
 
@@ -1304,16 +1317,20 @@ static bool loom_serve_shard_ring_cancelled(void* self, uint64_t sequence,
   return found;
 }
 
-static void loom_serve_shard_ring_submitted(void* self,
+static bool loom_serve_shard_ring_submitted(void* self,
                                             iree_host_size_t shard_index,
-                                            uint64_t count) {
+                                            uint64_t count, uint64_t plan) {
   loom_serve_shard_ring_t* ring = self;
   if (shard_index >= 64) {
-    return;
+    return true;
   }
   iree_slim_mutex_lock(&ring->claims_mutex);
   ring->submitted[shard_index] = count;
+  iree_host_size_t peer = shard_index;
+  const bool agreed = loom_serve_text_ring_plans_submitted(
+      &ring->plans, shard_index, count, plan, &peer);
   iree_slim_mutex_unlock(&ring->claims_mutex);
+  return agreed;
 }
 
 const struct loom_serve_text_shard_vtable_t*
