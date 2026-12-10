@@ -12140,6 +12140,61 @@ HIPAPI hipError_t hipStreamCreateWithPriority(hipStream_t* stream,
   HIP_RETURN_ERROR(result);
 }
 
+// Creates a stream on a queue of the device's first transfer-only queue family
+// (the AMD GPU driver's native SDMA transfer queues). Copies, fills, host
+// functions and event records/waits run on the copy engine instead of a compute
+// queue, so they neither occupy compute units nor wait behind dispatches.
+// Kernel launches on the stream are rejected.
+//
+// Parameters:
+//  - stream: [OUT] Created stream.
+//  - flags: hipStreamDefault or hipStreamNonBlocking.
+//
+// Returns:
+//  - hipSuccess: Stream created.
+//  - hipErrorInvalidValue: |stream| is NULL or |flags| is invalid.
+//  - hipErrorNotSupported: The device has no transfer-only queue family.
+HIPAPI hipError_t hipHRXStreamCreateTransfer(hipStream_t* stream,
+                                             unsigned int flags) {
+  HIP_API_BEGIN();
+  if (!stream || !iree_hip_stream_create_flags_are_valid(flags)) {
+    HIP_RETURN_ERROR(hipErrorInvalidValue);
+  }
+  iree_hal_streaming_context_t* context = NULL;
+  hipError_t init_result = iree_hip_ensure_context(&context);
+  if (init_result != hipSuccess) {
+    HIP_RETURN_ERROR(init_result);
+  }
+  const iree_hal_device_queue_spec_t* queue_spec =
+      iree_hal_device_spec_queues(iree_hal_device_spec(context->device));
+  const iree_hal_queue_family_t* family = NULL;
+  for (iree_host_size_t i = 0; queue_spec && i < queue_spec->family_count;
+       ++i) {
+    const iree_hal_queue_family_role_flags_t roles =
+        queue_spec->families[i].role_flags;
+    if (iree_any_bit_set(roles, IREE_HAL_QUEUE_FAMILY_ROLE_FLAG_TRANSFER) &&
+        !iree_any_bit_set(roles, IREE_HAL_QUEUE_FAMILY_ROLE_FLAG_DISPATCH)) {
+      family = iree_hal_device_queue_family(context->device,
+                                            (iree_hal_queue_family_ordinal_t)i);
+      break;
+    }
+  }
+  if (!family) {
+    HIP_RETURN_ERROR(hipErrorNotSupported);
+  }
+  iree_hal_queue_params_t queue_params;
+  iree_hal_queue_params_initialize(&queue_params);
+  iree_hal_queue_t* queue = NULL;
+  iree_status_t status = iree_hal_queue_acquire(family, &queue_params, &queue);
+  if (iree_status_is_ok(status)) {
+    status = iree_hip_stream_create(context, queue, flags, /*priority=*/0,
+                                    iree_hal_semaphore_list_empty(), stream);
+  }
+  iree_hal_queue_release(queue);
+  hipError_t result = iree_status_to_hip_result(status);
+  HIP_RETURN_ERROR(result);
+}
+
 // Destroys a stream previously created with hipStreamCreate.
 //
 // Parameters:

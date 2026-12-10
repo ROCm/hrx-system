@@ -1644,6 +1644,11 @@ HIPAPI hipError_t hipHALDeinit(void);
 // Sets the event sink used by the embedded HRX runtime. Must be called before
 // hipInit or after hipHALDeinit; otherwise returns hipErrorSetOnActiveProcess.
 HIPAPI hipError_t hipHRXSetDeviceEventSink(hrx_device_event_sink_t sink);
+// Creates a copy-only stream on a native transfer (SDMA) queue: copies, fills,
+// host functions and event operations; kernel launches are rejected. Returns
+// hipErrorNotSupported when the device has no transfer-only queue family.
+HIPAPI hipError_t hipHRXStreamCreateTransfer(hipStream_t* stream,
+                                             unsigned int flags);
 HIPAPI hipError_t hipDriverGetVersion(int* driverVersion);
 HIPAPI hipError_t hipRuntimeGetVersion(int* runtimeVersion);
 HIPAPI hipError_t hipGetProcAddress(const char* symbol, void** pfn,

@@ -887,6 +887,12 @@ iree_status_t iree_hal_streaming_graph_exec_launch(
     IREE_TRACE_ZONE_END(z0);
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT);
   }
+  if (!iree_hal_streaming_stream_can_dispatch(stream)) {
+    iree_slim_mutex_unlock(&exec->launch_mutex);
+    IREE_TRACE_ZONE_END(z0);
+    return iree_make_status(IREE_STATUS_UNIMPLEMENTED,
+                            "graph launch on a transfer-only stream");
+  }
   // A graph may begin with a host callback. Publish preceding native writes
   // under the same stream lock that captures the graph's incoming dependency.
   iree_slim_mutex_lock(&stream->mutex);

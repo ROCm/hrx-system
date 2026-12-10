@@ -851,6 +851,141 @@ TEST_F(HipModuleExecutionTest, OwnsLoadAndGraphInputsAcrossReloads) {
   EXPECT_EQ(hipSuccess, hip_free(input));
 }
 
+// A stream from hipHRXStreamCreateTransfer runs on a transfer-only (SDMA)
+// queue: kernel and graph launches on it are refused instead of being dropped,
+// and neither refused launch writes the output.
+TEST_F(HipModuleExecutionTest, TransferStreamRefusesKernelAndGraphLaunches) {
+  const auto get_device = library_.Resolve<HipGetDeviceFn>("hipGetDevice");
+  const auto get_properties = library_.Resolve<HipGetDevicePropertiesR0600Fn>(
+      "hipGetDevicePropertiesR0600");
+  const auto load = library_.Resolve<HipModuleLoadDataFn>("hipModuleLoadData");
+  const auto unload = library_.Resolve<HipModuleUnloadFn>("hipModuleUnload");
+  const auto get_function =
+      library_.Resolve<HipModuleGetFunctionFn>("hipModuleGetFunction");
+  const auto launch =
+      library_.Resolve<HipModuleLaunchKernelFn>("hipModuleLaunchKernel");
+  const auto allocate = library_.Resolve<HipMallocFn>("hipMalloc");
+  const auto release = library_.Resolve<HipFreeFn>("hipFree");
+  const auto copy = library_.Resolve<HipMemcpyAsyncFn>("hipMemcpyAsync");
+  const auto fill = library_.Resolve<HipMemsetAsyncFn>("hipMemsetAsync");
+  const auto create_stream =
+      library_.Resolve<HipStreamCreateFn>("hipStreamCreate");
+  const auto create_transfer_stream =
+      library_.Resolve<decltype(&hipHRXStreamCreateTransfer)>(
+          "hipHRXStreamCreateTransfer");
+  const auto destroy_stream =
+      library_.Resolve<HipStreamDestroyFn>("hipStreamDestroy");
+  const auto synchronize =
+      library_.Resolve<HipStreamSynchronizeFn>("hipStreamSynchronize");
+  const auto get_last_error =
+      library_.Resolve<decltype(&hipGetLastError)>("hipGetLastError");
+  const auto begin_capture =
+      library_.Resolve<HipStreamBeginCaptureFn>("hipStreamBeginCapture");
+  const auto end_capture =
+      library_.Resolve<HipStreamEndCaptureFn>("hipStreamEndCapture");
+  const auto instantiate =
+      library_.Resolve<HipGraphInstantiateFn>("hipGraphInstantiate");
+  const auto graph_launch =
+      library_.Resolve<HipGraphLaunchFn>("hipGraphLaunch");
+  const auto exec_destroy =
+      library_.Resolve<HipGraphExecDestroyFn>("hipGraphExecDestroy");
+  const auto graph_destroy =
+      library_.Resolve<HipGraphDestroyFn>("hipGraphDestroy");
+  ASSERT_NE(get_device, nullptr);
+  ASSERT_NE(get_properties, nullptr);
+  ASSERT_NE(load, nullptr);
+  ASSERT_NE(unload, nullptr);
+  ASSERT_NE(get_function, nullptr);
+  ASSERT_NE(launch, nullptr);
+  ASSERT_NE(allocate, nullptr);
+  ASSERT_NE(release, nullptr);
+  ASSERT_NE(copy, nullptr);
+  ASSERT_NE(fill, nullptr);
+  ASSERT_NE(create_stream, nullptr);
+  ASSERT_NE(create_transfer_stream, nullptr);
+  ASSERT_NE(destroy_stream, nullptr);
+  ASSERT_NE(synchronize, nullptr);
+  ASSERT_NE(get_last_error, nullptr);
+  ASSERT_NE(begin_capture, nullptr);
+  ASSERT_NE(end_capture, nullptr);
+  ASSERT_NE(instantiate, nullptr);
+  ASSERT_NE(graph_launch, nullptr);
+  ASSERT_NE(exec_destroy, nullptr);
+  ASSERT_NE(graph_destroy, nullptr);
+
+  hipStream_t transfer = nullptr;
+  const hipError_t create_result =
+      create_transfer_stream(&transfer, hipStreamNonBlocking);
+  if (create_result == hipErrorNotSupported) {
+    (void)get_last_error();
+    GTEST_SKIP() << "device has no transfer-only queue family";
+  }
+  ASSERT_EQ(hipSuccess, create_result);
+  ScopedStream transfer_guard(transfer, StreamDeleter{destroy_stream});
+  hipStream_t compute = nullptr;
+  ASSERT_EQ(hipSuccess, create_stream(&compute));
+  ScopedStream compute_guard(compute, StreamDeleter{destroy_stream});
+
+  int device = 0;
+  ASSERT_EQ(hipSuccess, get_device(&device));
+  hipDeviceProp_t properties = {};
+  ASSERT_EQ(hipSuccess, get_properties(&properties, device));
+  const auto image =
+      hrx_cts::FindAmdgpuExecutableTestImage(properties.gcnArchName);
+  ASSERT_NE(image.file, nullptr) << properties.gcnArchName;
+  ScopedModule module = {.unload = unload};
+  ASSERT_EQ(hipSuccess, load(&module.value, image.file->data));
+  hipFunction_t function = nullptr;
+  ASSERT_EQ(hipSuccess, get_function(&function, module.value,
+                                     "hrx_transform_nested_pointers"));
+  hipDeviceptr_t allocation = nullptr;
+  ASSERT_EQ(hipSuccess, allocate(&allocation, 8 * sizeof(uint32_t)));
+  auto release_allocation = [release](void* value) {
+    EXPECT_EQ(hipSuccess, release(value));
+  };
+  std::unique_ptr<void, decltype(release_allocation)> allocation_guard(
+      allocation, release_allocation);
+  auto* input = static_cast<uint32_t*>(allocation);
+  auto* output = input + 4;
+  ASSERT_EQ(hipSuccess, fill(allocation, 0, 8 * sizeof(uint32_t), transfer));
+
+  PointerArguments pointers = {input, output};
+  uint32_t scale = 3;
+  uint32_t offset = 5;
+  void* arguments[] = {&pointers, &scale, &offset};
+  EXPECT_EQ(hipErrorNotSupported, launch(function, 1, 1, 1, 1, 1, 1, 0,
+                                         transfer, arguments, nullptr));
+  (void)get_last_error();
+
+  // The same kernel captured from a compute stream: its graph runs there and
+  // is refused on the transfer stream (hipGraphLaunch reports its refusals as
+  // hipErrorInvalidValue).
+  ASSERT_EQ(hipSuccess, begin_capture(compute, hipStreamCaptureModeGlobal));
+  ASSERT_EQ(hipSuccess,
+            launch(function, 1, 1, 1, 1, 1, 1, 0, compute, arguments, nullptr));
+  hipGraph_t graph = nullptr;
+  ASSERT_EQ(hipSuccess, end_capture(compute, &graph));
+  hipGraphExec_t executable = nullptr;
+  ASSERT_EQ(hipSuccess, instantiate(&executable, graph, nullptr, nullptr, 0));
+  EXPECT_EQ(hipErrorInvalidValue, graph_launch(executable, transfer));
+  (void)get_last_error();
+
+  std::array<uint32_t, 4> untouched = {1, 1, 1, 1};
+  ASSERT_EQ(hipSuccess, copy(untouched.data(), output, sizeof(untouched),
+                             hipMemcpyDeviceToHost, transfer));
+  ASSERT_EQ(hipSuccess, synchronize(transfer));
+  EXPECT_EQ((std::array<uint32_t, 4>{0, 0, 0, 0}), untouched);
+
+  ASSERT_EQ(hipSuccess, graph_launch(executable, compute));
+  std::array<uint32_t, 4> launched = {};
+  ASSERT_EQ(hipSuccess, copy(launched.data(), output, sizeof(launched),
+                             hipMemcpyDeviceToHost, compute));
+  ASSERT_EQ(hipSuccess, synchronize(compute));
+  EXPECT_EQ((std::array<uint32_t, 4>{5, 5, 5, 5}), launched);
+  EXPECT_EQ(hipSuccess, exec_destroy(executable));
+  EXPECT_EQ(hipSuccess, graph_destroy(graph));
+}
+
 TEST_F(HipModuleExecutionTest, StreamDependenciesAcrossRecordingBoundaries) {
   const auto get_device = library_.Resolve<HipGetDeviceFn>("hipGetDevice");
   const auto get_properties = library_.Resolve<HipGetDevicePropertiesR0600Fn>(
