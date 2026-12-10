@@ -246,13 +246,21 @@ class SourceImageServiceTest : public ::testing::TestWithParam<uint32_t> {
     ImageRequest input;
     IREE_RETURN_IF_ERROR(input.Initialize(body, width, height));
     loom_service_prepared_request_t request = {};
-    IREE_RETURN_IF_ERROR(
-        loom_serve_image_model_prepare_request(model_, &input.value, &request));
+    iree_status_t rejection = iree_ok_status();
+    IREE_RETURN_IF_ERROR(loom_serve_image_model_prepare_request(
+        model_, &input.value, &request, &rejection));
+    if (!iree_status_is_ok(rejection)) {
+      return rejection;
+    }
     const iree_host_size_t output_length = (iree_host_size_t)width * height * 4;
     const iree_status_t status = loom_serve_image_model_prepare_batch(
-        model_, 1, &request, &output_length, out_prepared);
+        model_, 1, &request, &output_length, out_prepared, &rejection);
     iree_vm_buffer_release(request.bytes);
-    return status;
+    if (!iree_status_is_ok(status)) {
+      iree_status_free(rejection);
+      return status;
+    }
+    return rejection;
   }
 
   std::string Declaration(const std::string& name, const std::string& source,
@@ -947,15 +955,19 @@ TEST_P(SourceImageServiceTest, PreparedShapePinsCodeAcrossSelectionAndRemoval) {
                        &compilation});
 
   auto complete = [&](uint64_t expected_seed, uint32_t expected_parts) {
-    bool resolved = false;
-    while (!resolved) {
+    loom_service_specialization_result_t result = {
+        .rejection = iree_ok_status(),
+    };
+    while (!result.complete) {
       uint64_t before;
       {
         std::lock_guard<std::mutex> lock(compilation.mutex);
         before = compilation.wakes;
       }
-      IREE_ASSERT_OK(generator.advance_batch(generator.self, false, &resolved));
-      if (!resolved) {
+      IREE_ASSERT_OK(generator.advance_batch(
+          generator.self, LOOM_SERVICE_SPECIALIZATION_FLAG_NONE, &result));
+      IREE_ASSERT_OK(result.rejection);
+      if (!result.complete) {
         std::unique_lock<std::mutex> lock(compilation.mutex);
         compilation.condition.wait(lock,
                                    [&] { return compilation.wakes != before; });
@@ -1736,9 +1748,11 @@ TEST_P(SourceImageServiceTest, FailedPartReadinessPreservesActualRetirement) {
   IREE_ASSERT_OK(PrepareSingle(IREE_SV(R"({"prompt":"aba","seed":1})"), kWidth,
                                kHeight, &prepared));
   const auto generator = loom_serve_image_model_generator(model_);
-  bool resolved = false;
-  IREE_ASSERT_OK(generator.advance_batch(generator.self, false, &resolved));
-  ASSERT_TRUE(resolved);
+  loom_service_specialization_result_t result;
+  IREE_ASSERT_OK(generator.advance_batch(
+      generator.self, LOOM_SERVICE_SPECIALIZATION_FLAG_NONE, &result));
+  IREE_ASSERT_OK(result.rejection);
+  ASSERT_TRUE(result.complete);
   loom_runtime_residency_admission_t admission;
   IREE_ASSERT_OK(generator.try_admit(generator.self, &admission));
   ASSERT_EQ(admission, LOOM_RUNTIME_RESIDENCY_ADMISSION_ACQUIRED);
@@ -1764,7 +1778,7 @@ class ImageSpecializationTest : public SourceImageServiceTest {
   void TearDown() override {
     ReleaseCompiler();
     if (prepared_) {
-      IREE_EXPECT_OK(Resolve(true));
+      IREE_EXPECT_OK(Resolve(LOOM_SERVICE_SPECIALIZATION_FLAG_CANCEL));
       loom_serve_image_model_discard_batch(model_);
     }
     SourceImageServiceTest::TearDown();
@@ -1794,18 +1808,20 @@ class ImageSpecializationTest : public SourceImageServiceTest {
     test->condition_.notify_all();
   }
 
-  iree_status_t Resolve(bool cancel) {
-    bool complete = false;
-    while (!complete) {
+  iree_status_t Resolve(loom_service_specialization_flags_t flags) {
+    loom_service_specialization_result_t result = {
+        .rejection = iree_ok_status(),
+    };
+    while (!result.complete && iree_status_is_ok(result.rejection)) {
       const auto before = wakes_.load();
       IREE_RETURN_IF_ERROR(
-          loom_serve_image_model_advance_batch(model_, cancel, &complete));
-      if (!complete) {
+          loom_serve_image_model_advance_batch(model_, flags, &result));
+      if (!result.complete && iree_status_is_ok(result.rejection)) {
         std::unique_lock<std::mutex> lock(mutex_);
         condition_.wait(lock, [&] { return wakes_.load() != before; });
       }
     }
-    return iree_ok_status();
+    return result.rejection;
   }
 
   void Run(uint32_t width, uint32_t height, bool reuse) {
@@ -1848,8 +1864,10 @@ class ImageSpecializationTest : public SourceImageServiceTest {
       // Independent CPU payloads retained until the batch captures its copy.
       std::array<loom_service_prepared_request_t, 2> requests = {};
     } prepared;
+    iree_status_t rejection = iree_ok_status();
     IREE_ASSERT_OK(loom_serve_image_model_prepare_request(
-        model_, &inputs[0].value, &prepared.requests[0]));
+        model_, &inputs[0].value, &prepared.requests[0], &rejection));
+    IREE_ASSERT_OK(rejection);
     // Rejection of another request cannot release or replace a prepared peer.
     for (
         const char* body : {
@@ -1862,25 +1880,27 @@ class ImageSpecializationTest : public SourceImageServiceTest {
       IREE_ASSERT_OK(
           input.Initialize(iree_make_cstring_view(body), kWidth, kHeight));
       loom_service_prepared_request_t rejected = {};
-      IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
-                            loom_serve_image_model_prepare_request(
-                                model_, &input.value, &rejected));
+      IREE_ASSERT_OK(loom_serve_image_model_prepare_request(
+          model_, &input.value, &rejected, &rejection));
+      IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT, rejection);
       EXPECT_EQ(rejected.bytes, nullptr);
       iree_vm_buffer_release(rejected.bytes);
     }
     IREE_ASSERT_OK(loom_serve_image_model_prepare_request(
-        model_, &inputs[1].value, &prepared.requests[1]));
+        model_, &inputs[1].value, &prepared.requests[1], &rejection));
+    IREE_ASSERT_OK(rejection);
     EXPECT_EQ(prepared.requests[0].units, 1u);
     EXPECT_EQ(prepared.requests[0].tag, prepared.requests[1].tag);
     const iree_host_size_t lengths[] = {kPixels * 4, kPixels * 4};
     loom_service_image_prepared_t batch;
     IREE_ASSERT_OK(loom_serve_image_model_prepare_batch(
         model_, prepared.requests.size(), prepared.requests.data(), lengths,
-        &batch));
+        &batch, &rejection));
+    IREE_ASSERT_OK(rejection);
     prepared_ = true;
     EXPECT_EQ(batch.input_bytes, 2u * (16u + 32u));
     loom_serve_image_model_set_observer(model_, {Wake, this});
-    IREE_ASSERT_OK(Resolve(false));
+    IREE_ASSERT_OK(Resolve(LOOM_SERVICE_SPECIALIZATION_FLAG_NONE));
     EXPECT_EQ(compiler_allocations_.load() == before, reuse);
     const auto generator = loom_serve_image_model_generator(model_);
     IREE_ASSERT_OK(loom_runtime_residency_acquire_wait(
@@ -1970,7 +1990,7 @@ TEST_P(ImageSpecializationTest, PeerAdmissionRetainsWholeInvocationWorkingSet) {
                                  kExtent, kExtent, &prepared));
     prepared_ = true;
     loom_serve_image_model_set_observer(model_, {Wake, this});
-    IREE_ASSERT_OK(Resolve(false));
+    IREE_ASSERT_OK(Resolve(LOOM_SERVICE_SPECIALIZATION_FLAG_NONE));
     loom_serve_image_model_set_observer(model_, {});
   };
   ASSERT_NO_FATAL_FAILURE(CreateStandaloneModel());
@@ -2048,18 +2068,21 @@ TEST_P(ImageSpecializationTest, CancellationJoinsAcceptedCompilerBeforeReuse) {
     std::lock_guard<std::mutex> lock(mutex_);
     holding_ = true;
   }
-  bool complete = true;
-  IREE_ASSERT_OK(
-      loom_serve_image_model_advance_batch(model_, false, &complete));
-  EXPECT_FALSE(complete);
+  loom_service_specialization_result_t result;
+  IREE_ASSERT_OK(loom_serve_image_model_advance_batch(
+      model_, LOOM_SERVICE_SPECIALIZATION_FLAG_NONE, &result));
+  IREE_ASSERT_OK(result.rejection);
+  EXPECT_FALSE(result.complete);
   {
     std::unique_lock<std::mutex> lock(mutex_);
     condition_.wait(lock, [&] { return entered_; });
   }
-  IREE_ASSERT_OK(loom_serve_image_model_advance_batch(model_, true, &complete));
-  EXPECT_FALSE(complete);
+  IREE_ASSERT_OK(loom_serve_image_model_advance_batch(
+      model_, LOOM_SERVICE_SPECIALIZATION_FLAG_CANCEL, &result));
+  IREE_ASSERT_OK(result.rejection);
+  EXPECT_FALSE(result.complete);
   ReleaseCompiler();
-  IREE_ASSERT_OK(Resolve(true));
+  IREE_ASSERT_OK(Resolve(LOOM_SERVICE_SPECIALIZATION_FLAG_CANCEL));
   loom_serve_image_model_discard_batch(model_);
   prepared_ = false;
   loom_serve_image_model_set_observer(model_, {});

@@ -100,6 +100,69 @@ class ToolPolicyTest(unittest.TestCase):
                 check=False,
             )
 
+    def test_render_context_contract(self):
+        source = CONTROL.read_text().replace(
+            "func.def public @chat_end(", "func.def @fixture_end("
+        )
+        cases = [
+            ("", "", "'chat_end' argument count mismatch"),
+            (
+                ", %context: buffer",
+                """
+  %origin = index.constant 0 : offset
+  %byte = scalar.constant 65 : i32
+  buffer.store.i8 %byte, %context[%origin]
+""",
+                "PERMISSION_DENIED",
+            ),
+        ]
+        for context, body, diagnostic in cases:
+            with self.subTest(diagnostic=diagnostic):
+                control_source = (
+                    source
+                    + f"""
+func.def public @chat_end(%state: i64{context}) -> (buffer, i64) {{
+  {body}
+  %empty = buffer.constant utf8("") : buffer
+  func.return %empty, %state : buffer, i64
+}}
+"""
+                )
+                result = self.execute("[]", control_source=control_source)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(diagnostic, result.stderr)
+
+    def test_render_context_distinguishes_empty_from_null(self):
+        source = CONTROL.read_text().replace(
+            "func.def public @chat_begin(", "func.def @fixture_begin("
+        )
+        cases = [
+            ('%context = buffer.constant utf8("") : buffer', None),
+            (
+                "%context = buffer.null : buffer",
+                "source returned a null chat render context",
+            ),
+        ]
+        for context, diagnostic in cases:
+            with self.subTest(diagnostic=diagnostic):
+                control_source = (
+                    source
+                    + f"""
+func.def public @chat_begin(%request: buffer, %tools: buffer) -> (buffer, i64, buffer) {{
+  %empty = buffer.constant utf8("") : buffer
+  %state = scalar.constant 0 : i64
+  {context}
+  func.return %empty, %state, %context : buffer, i64, buffer
+}}
+"""
+                )
+                result = self.execute("[]", control_source=control_source)
+                if diagnostic:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(diagnostic, result.stderr)
+                else:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_count_includes_source_selected_beginning_of_sequence(self):
         result = self.execute("[]")
         self.assertEqual(result.returncode, 0, result.stderr)

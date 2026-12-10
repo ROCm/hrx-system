@@ -1182,13 +1182,16 @@ static void loom_serve_speech_invocation_free(
   iree_allocator_free(model->host_allocator, invocation);
 }
 
-static iree_status_t loom_serve_speech_invocation_create(
+static iree_status_t loom_serve_speech_invocation_prepare(
     loom_serve_speech_model_t* model, iree_host_size_t row_index,
-    iree_vm_buffer_t* state, iree_vm_buffer_t* payload, void** out_invocation) {
+    iree_vm_buffer_t* state, iree_vm_buffer_t* payload, void** out_invocation,
+    iree_status_t* out_rejection) {
   if (!state || !payload ||
       iree_vm_buffer_length(payload) > model->input_capacity) {
-    return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
-                            "source request exceeds declared speech storage");
+    *out_rejection =
+        iree_make_status(IREE_STATUS_OUT_OF_RANGE,
+                         "source request exceeds declared speech storage");
+    return iree_ok_status();
   }
   loom_serve_speech_invocation_t* invocation = NULL;
   IREE_RETURN_IF_ERROR(iree_allocator_malloc(
@@ -1211,8 +1214,9 @@ static iree_status_t loom_serve_speech_invocation_create(
 static iree_status_t loom_serve_speech_generator_prepare(
     void* self, iree_host_size_t row_index,
     const loom_serve_speech_request_t* request, const void* voice,
-    void** out_invocation) {
+    void** out_invocation, iree_status_t* out_rejection) {
   *out_invocation = NULL;
+  *out_rejection = iree_ok_status();
   loom_serve_speech_model_t* model = self;
   iree_vm_variant_t arguments[6] = {iree_vm_buffer_variant_from_ptr_borrowed(
       &model->control.vm_types, model->control.state)};
@@ -1251,20 +1255,24 @@ static iree_status_t loom_serve_speech_generator_prepare(
                        model->control.prepare_request,
                        iree_vm_variant_span_from_array(arguments),
                        iree_vm_variant_span_from_array(results));
+    if (iree_status_is_invalid_argument(status)) {
+      *out_rejection = status;
+      status = iree_ok_status();
+    }
   }
   iree_vm_buffer_t* state = NULL;
   iree_vm_buffer_t* payload = NULL;
-  if (iree_status_is_ok(status)) {
+  if (iree_status_is_ok(status) && iree_status_is_ok(*out_rejection)) {
     status = iree_vm_buffer_ptr_from_variant_borrowed(&model->control.vm_types,
                                                       results[0], &state);
   }
-  if (iree_status_is_ok(status)) {
+  if (iree_status_is_ok(status) && iree_status_is_ok(*out_rejection)) {
     status = iree_vm_buffer_ptr_from_variant_borrowed(&model->control.vm_types,
                                                       results[1], &payload);
   }
-  if (iree_status_is_ok(status)) {
-    status = loom_serve_speech_invocation_create(model, row_index, state,
-                                                 payload, out_invocation);
+  if (iree_status_is_ok(status) && iree_status_is_ok(*out_rejection)) {
+    status = loom_serve_speech_invocation_prepare(
+        model, row_index, state, payload, out_invocation, out_rejection);
   }
   iree_vm_variant_span_reset(iree_vm_variant_span_from_array(results));
   iree_vm_variant_span_reset(iree_vm_variant_span_from_array(arguments));
@@ -1279,17 +1287,24 @@ static void loom_serve_speech_recording_release(void* self,
 static iree_status_t loom_serve_speech_generator_prepare_voice(
     void* self, iree_host_size_t row_index, iree_host_size_t voice_index,
     const loom_serve_audio_source_t* audio, void** out_invocation,
-    void** out_voice) {
+    void** out_voice, iree_status_t* out_rejection) {
   *out_invocation = NULL;
   *out_voice = NULL;
+  *out_rejection = iree_ok_status();
   loom_serve_speech_model_t* model = self;
   loom_serve_audio_recording_t* recording = NULL;
-  IREE_RETURN_IF_ERROR(loom_serve_audio_recording_allocate(
-      audio, model->voice_audio_capacity, model->host_allocator, &recording));
+  iree_status_t status = loom_serve_audio_recording_allocate(
+      audio, model->voice_audio_capacity, model->host_allocator, &recording);
+  if (iree_status_is_invalid_argument(status) ||
+      iree_status_is_unimplemented(status)) {
+    *out_rejection = status;
+    return iree_ok_status();
+  }
+  IREE_RETURN_IF_ERROR(status);
   const loom_serve_audio_source_t decoded =
       loom_serve_audio_recording_source(recording);
   iree_vm_buffer_t* samples = NULL;
-  iree_status_t status = iree_vm_buffer_wrap(
+  status = iree_vm_buffer_wrap(
       IREE_VM_BUFFER_ACCESS_FLAG_READ,
       iree_make_byte_span((void*)decoded.data.data, decoded.data.data_length),
       (iree_vm_buffer_release_callback_t){loom_serve_speech_recording_release,
@@ -1311,30 +1326,36 @@ static iree_status_t loom_serve_speech_generator_prepare_voice(
       loom_runtime_program_invocation(model->control.program),
       model->control.prepare_voice, iree_vm_variant_span_from_array(arguments),
       iree_vm_variant_span_from_array(results));
+  if (iree_status_is_invalid_argument(status) ||
+      iree_status_is_unimplemented(status)) {
+    *out_rejection = status;
+    status = iree_ok_status();
+  }
   iree_vm_buffer_t* voice = NULL;
   iree_vm_buffer_t* state = NULL;
   iree_vm_buffer_t* payload = NULL;
-  if (iree_status_is_ok(status)) {
+  if (iree_status_is_ok(status) && iree_status_is_ok(*out_rejection)) {
     status = iree_vm_buffer_ptr_from_variant_borrowed(&model->control.vm_types,
                                                       results[0], &voice);
   }
-  if (iree_status_is_ok(status) && !voice) {
-    status = iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                              "source voice state must not be null");
+  if (iree_status_is_ok(status) && iree_status_is_ok(*out_rejection) &&
+      !voice) {
+    *out_rejection = iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                                      "source voice state must not be null");
   }
-  if (iree_status_is_ok(status)) {
+  if (iree_status_is_ok(status) && iree_status_is_ok(*out_rejection)) {
     status = iree_vm_buffer_ptr_from_variant_borrowed(&model->control.vm_types,
                                                       results[1], &state);
   }
-  if (iree_status_is_ok(status)) {
+  if (iree_status_is_ok(status) && iree_status_is_ok(*out_rejection)) {
     status = iree_vm_buffer_ptr_from_variant_borrowed(&model->control.vm_types,
                                                       results[2], &payload);
   }
-  if (iree_status_is_ok(status)) {
-    status = loom_serve_speech_invocation_create(model, row_index, state,
-                                                 payload, out_invocation);
+  if (iree_status_is_ok(status) && iree_status_is_ok(*out_rejection)) {
+    status = loom_serve_speech_invocation_prepare(
+        model, row_index, state, payload, out_invocation, out_rejection);
   }
-  if (iree_status_is_ok(status)) {
+  if (iree_status_is_ok(status) && iree_status_is_ok(*out_rejection)) {
     ((loom_serve_speech_invocation_t*)*out_invocation)->preparing_voice = true;
     iree_vm_buffer_retain(voice);
     *out_voice = voice;

@@ -140,8 +140,10 @@ class SourceRecognitionModelTest : public ::testing::Test {
         .prompt = prompt,
         .outputs = outputs,
     };
-    IREE_ASSERT_OK(
-        generator_.prepare(generator_.self, index, &request, &row.invocation));
+    iree_status_t rejection = iree_ok_status();
+    IREE_ASSERT_OK(generator_.prepare(generator_.self, index, &request,
+                                      &row.invocation, &rejection));
+    IREE_ASSERT_OK(rejection);
     loom_runtime_residency_admission_t admission;
     loom_runtime_execution_frontier_t frontier;
     IREE_ASSERT_OK(generator_.try_admit(generator_.self, row.invocation,
@@ -394,8 +396,10 @@ TEST_F(SourceRecognitionModelTest, RowCapacityDenialPreservesPreparedRequest) {
   const loom_serve_recognition_request_t request = {
       .outputs = LOOM_SERVE_RECOGNITION_OUTPUT_TRANSCRIPT,
   };
-  IREE_ASSERT_OK(
-      generator_.prepare(generator_.self, 0, &request, &row.invocation));
+  iree_status_t rejection = iree_ok_status();
+  IREE_ASSERT_OK(generator_.prepare(generator_.self, 0, &request,
+                                    &row.invocation, &rejection));
+  IREE_ASSERT_OK(rejection);
   loom_runtime_residency_admission_t admission;
   loom_runtime_execution_frontier_t frontier;
   if (pool) {

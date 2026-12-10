@@ -321,9 +321,10 @@ static void loom_module_unlink_symbol_defining_op(
   if (loom_symbol_ref_is_valid(ref) && ref.module_id == 0 &&
       ref.symbol_id < module->symbols.count &&
       module->symbols.entries[ref.symbol_id].defining_op == op) {
-    module->symbols.entries[ref.symbol_id].defining_op = NULL;
-    module->symbols.entries[ref.symbol_id].definition = NULL;
-    module->symbols.entries[ref.symbol_id].kind = LOOM_SYMBOL_NONE;
+    // Only the name survives erasure. Linkage and visibility belong to the
+    // defining operation and are established again if the name is rebound.
+    loom_symbol_t* symbol = &module->symbols.entries[ref.symbol_id];
+    *symbol = (loom_symbol_t){.name_id = symbol->name_id};
   }
 }
 

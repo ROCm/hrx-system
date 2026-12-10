@@ -108,6 +108,8 @@ struct loom_serve_image_service_t {
     loom_serve_image_phase_t phase;
     // Actual CPU preparation/capture work, counted once per released task.
     iree_duration_t elapsed_ns;
+    // Owned source-declared cohort rejection, separate from CPU task failure.
+    iree_status_t rejection;
     // Borrowed successful model output, retained through encoding.
     iree_const_byte_span_t rgba;
     // Immutable consumer projection copied before scheduling the CPU loan.
@@ -309,12 +311,14 @@ static iree_status_t loom_serve_image_cpu_run(
         continue;
       }
       const iree_time_t request_begin = iree_time_now();
-      status = service->generator.prepare(service->generator.self,
-                                          &job->request, &job->prepared);
+      iree_status_t rejection = iree_ok_status();
+      status = service->generator.prepare(
+          service->generator.self, &job->request, &job->prepared, &rejection);
       job->work.prepare_ns = iree_time_now() - request_begin;
-      if (iree_status_is_invalid_argument(status)) {
-        job->status = status;
-        status = iree_ok_status();
+      if (iree_status_is_ok(status)) {
+        job->status = rejection;
+      } else {
+        iree_status_free(rejection);
       }
     }
     service->cpu.elapsed_ns = iree_time_now() - begin;
@@ -325,7 +329,7 @@ static iree_status_t loom_serve_image_cpu_run(
     const iree_status_t status = service->generator.prepare_batch(
         service->generator.self, service->cohort.count,
         service->cohort.requests, service->cohort.output_lengths,
-        &service->cohort.prepared);
+        &service->cohort.prepared, &service->cpu.rejection);
     service->cpu.elapsed_ns = iree_time_now() - begin;
     IREE_RETURN_AND_END_ZONE(z0, status);
   }
@@ -705,9 +709,12 @@ static void loom_serve_image_collect(loom_serve_image_service_t* service,
   service->status = iree_status_join(service->status, service->events.status);
   service->events.status = iree_ok_status();
   iree_status_t cpu_status = iree_ok_status();
+  iree_status_t cpu_rejection = iree_ok_status();
   if (iree_any_bit_set(ready, IMAGE_EVENT_CPU)) {
     cpu_status = service->events.cpu_status;
     service->events.cpu_status = iree_ok_status();
+    cpu_rejection = service->cpu.rejection;
+    service->cpu.rejection = iree_ok_status();
   }
   iree_slim_mutex_unlock(&service->events.mutex);
   if (!ready) {
@@ -740,14 +747,24 @@ static void loom_serve_image_collect(loom_serve_image_service_t* service,
       service->telemetry.totals.work.png_bytes += work->png_bytes;
     }
   }
-  if (service->phase == IMAGE_PHASE_BATCHING &&
-      iree_status_is_invalid_argument(cpu_status) &&
-      iree_status_is_ok(service->status)) {
+  if (service->phase == IMAGE_PHASE_BATCHING && iree_status_is_ok(cpu_status) &&
+      !iree_status_is_ok(cpu_rejection) && iree_status_is_ok(service->status)) {
     loom_serve_image_diagnose(service, loom_serve_image_active(service),
-                              cpu_status);
+                              cpu_rejection);
     loom_serve_image_reject_cohort(
-        service, LOOM_SERVE_IMAGE_RESULT_REQUEST_REJECTED, cpu_status);
-    iree_status_free(cpu_status);
+        service, LOOM_SERVE_IMAGE_RESULT_REQUEST_REJECTED, cpu_rejection);
+    iree_status_free(cpu_rejection);
+    return;
+  }
+  iree_status_free(cpu_rejection);
+  if (service->phase == IMAGE_PHASE_ENCODING &&
+      !iree_status_is_ok(cpu_status) && iree_status_is_ok(service->status)) {
+    loom_serve_image_job_t* job = service->cohort.jobs[service->cohort.next++];
+    job->status = cpu_status;
+    loom_serve_image_diagnose(service, job->id, job->status);
+    loom_serve_image_job_finish(
+        service, job, LOOM_SERVE_IMAGE_RESULT_GENERATION_FAILED, job->status);
+    loom_serve_image_encode_next(service);
     return;
   }
   service->status = iree_status_join(service->status, cpu_status);
@@ -1077,18 +1094,30 @@ static iree_status_t loom_serve_image_advance(
   if (service->phase == IMAGE_PHASE_SPECIALIZING) {
     const bool cancel =
         service->stopping || !loom_serve_image_has_peer(service);
-    bool complete = false;
+    loom_service_specialization_result_t result;
+    const loom_service_specialization_flags_t specialization_flags =
+        cancel ? LOOM_SERVICE_SPECIALIZATION_FLAG_CANCEL
+               : LOOM_SERVICE_SPECIALIZATION_FLAG_NONE;
     iree_status_t status = service->generator.advance_batch(
-        service->generator.self, cancel, &complete);
+        service->generator.self, specialization_flags, &result);
     if (!iree_status_is_ok(status)) {
       service->generator.discard_batch(service->generator.self);
       loom_serve_image_diagnose(service, loom_serve_image_active(service),
                                 status);
-      loom_serve_image_reject_cohort(
-          service, LOOM_SERVE_IMAGE_RESULT_GENERATION_REJECTED, status);
-      iree_status_free(status);
+      service->status = iree_status_join(service->status, status);
+      loom_serve_image_finish(
+          service, LOOM_SERVE_IMAGE_RESULT_GENERATION_FAILED, service->status);
       *out_progress = true;
-    } else if (complete) {
+    } else if (!iree_status_is_ok(result.rejection)) {
+      service->generator.discard_batch(service->generator.self);
+      loom_serve_image_diagnose(service, loom_serve_image_active(service),
+                                result.rejection);
+      loom_serve_image_reject_cohort(
+          service, LOOM_SERVE_IMAGE_RESULT_GENERATION_REJECTED,
+          result.rejection);
+      iree_status_free(result.rejection);
+      *out_progress = true;
+    } else if (result.complete) {
       if (cancel) {
         service->generator.discard_batch(service->generator.self);
         loom_serve_image_finish(service, LOOM_SERVE_IMAGE_RESULT_CANCELLED,
@@ -1210,6 +1239,7 @@ void loom_serve_image_service_free(loom_serve_image_service_t* service) {
   service->generator.set_observer(service->generator.self,
                                   (loom_runtime_wake_callback_t){0});
   loom_runtime_timer_deinitialize(&service->timer);
+  iree_status_free(service->cpu.rejection);
   iree_string_builder_deinitialize(&service->cpu.response);
   iree_string_builder_deinitialize(&service->response);
   iree_allocator_free(host_allocator, service->pending);

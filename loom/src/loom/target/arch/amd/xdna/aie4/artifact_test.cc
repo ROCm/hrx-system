@@ -6,6 +6,8 @@
 
 #include "loom/target/arch/amd/xdna/aie4/artifact.h"
 
+#include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -14,6 +16,7 @@
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
 #include "loom/codegen/low/verify.h"
+#include "loom/target/arch/amd/xdna/aie4/layout.h"
 #include "loom/target/arch/amd/xdna/aie4/provider.h"
 #include "loom/target/arch/amd/xdna/array/artifact_test_base.h"
 #include "loom/target/arch/amd/xdna/error_catalog.h"
@@ -101,6 +104,109 @@ low.func.def retain target<amd.xdna.aie4.array>(@device) abi(array_program) abi_
     EXPECT_EQ(iree_unaligned_load_le_u32(bytes.data() + field.byte_offset + 8),
               16u);
   }
+}
+
+// The fifth load in each column must wait for a shim engine. Other
+// columns can start, including both receivers sharing one compute pool.
+// Full-tile loads carry a one-word tail into a later issue window.
+TEST_F(ControllerTest, JoinsIndependentTransfersBeforeReusingDescriptors) {
+  std::string source = std::string(kTarget) + "@load() asm {\n  dma.group 17\n";
+  source += "  dma.load 7, 0, 0, 1, 0, 0\n";
+  for (uint16_t column = 0; column < 3; ++column) {
+    const auto prefix = "  dma.load 0, 0, " + std::to_string(column) + ", ";
+    source += prefix + "2, 0, 64\n" + prefix + "2, 64, 64\n";
+    for (uint16_t row = 3; row <= 5; ++row) {
+      source += prefix + std::to_string(row) + ", 0, 131072\n";
+    }
+  }
+  source += "  dma.load 0, 0, 1, 1, 0, 64\n  return\n}\n";
+  ModulePtr module;
+  IREE_ASSERT_OK(ParseModule(iree_make_cstring_view(source.c_str()), &module));
+  bool emitted = false;
+  IREE_ASSERT_OK(
+      Compile(module.get(), {}, nullptr, iree_allocator_system(), &emitted));
+  ASSERT_TRUE(emitted);
+  const auto target = iree_hal_amd_xdna_image_target_aie4(3, 6);
+  IREE_ASSERT_OK(iree_hal_amd_xdna_image_allocate(
+      artifact_.contents, &target, iree_allocator_system(), &image_));
+  const auto* tables = iree_hal_amd_xdna_image_tables(image_);
+  EXPECT_EQ(tables->entries[0].binding_count, 1u);
+  const auto& allocation = tables->allocations[0];
+  ASSERT_GT(allocation.load_count, 1u);
+  std::vector<uint8_t> bytes(allocation.byte_length);
+  IREE_ASSERT_OK(
+      iree_hal_amd_xdna_image_load_allocation(image_, 0, bytes.data()));
+
+  // Interpret task writes relative to each engine's physical pool.
+  struct Queue {
+    uint32_t pool;    // Address of selector zero.
+    uint32_t stride;  // Byte distance between descriptors.
+    uint32_t status;  // Register polled before reuse.
+  };
+  std::map<uint32_t, Queue> queues;
+  const auto* family = &loom_aie4_partitions[2];
+  for (uint16_t column = 0; column < family->column_count; ++column) {
+    for (uint16_t row = 0; row < family->row_count; ++row) {
+      const loom_xdna_tile_coordinate_t tile = {column, row};
+      const auto* facts = loom_xdna_array_tile_facts(family, tile);
+      const auto base =
+          static_cast<uint32_t>(loom_xdna_array_tile_address(family, tile, 0));
+      const auto direction = row ? LOOM_XDNA_DMA_DIRECTION_STREAM_TO_MEMORY
+                                 : LOOM_XDNA_DMA_DIRECTION_MEMORY_TO_STREAM;
+      for (uint8_t i = 0; i < facts->dma.channel_counts[direction - 1]; ++i) {
+        const auto engine = loom_aie4_dma_engine(facts->kind, direction, i);
+        queues[base + engine.control + 4] = {
+            base + engine.pool_base, row < 2 ? 48u : 32u, base + engine.status};
+      }
+    }
+  }
+  uint32_t drains = 0;
+  for (uint32_t page = 0; page < allocation.load_count; ++page) {
+    const auto* base = bytes.data() + page * IREE_XDNA_ELF_CONTROLLER_PAGE_SIZE;
+    const uint32_t length = iree_unaligned_load_le_u16(base + 8);
+    std::set<uint32_t> descriptors;
+    std::map<uint32_t, uint32_t> active;
+    for (uint32_t i = 24; i < length;) {
+      const uint32_t command = iree_unaligned_load_le_u32(base + i);
+      if (command == 7) {
+        break;
+      }
+      if ((command & 0xff) == 9) {
+        const uint32_t descriptor = 16 + (command >> 16);
+        ASSERT_LE(descriptor + 16, length);
+        const auto address = iree_unaligned_load_le_u32(base + descriptor + 8);
+        EXPECT_TRUE(descriptors.insert(address).second);
+        i += 4;
+      } else if (command == 5) {
+        ASSERT_LE(i + 12, length);
+        const auto it = queues.find(iree_unaligned_load_le_u32(base + i + 4));
+        if (it != queues.end()) {
+          const auto& queue = it->second;
+          const auto slot = iree_unaligned_load_le_u32(base + i + 8);
+          ASSERT_LT(slot, 16u);
+          const auto address = queue.pool + slot * queue.stride;
+          EXPECT_EQ(descriptors.count(address), 1u);
+          EXPECT_TRUE(active.emplace(queue.status, address).second);
+        }
+        i += 12;
+      } else {
+        ASSERT_EQ(command, 0x14u);
+        ASSERT_LE(i + 16, length);
+        if (drains++ == 0) {
+          EXPECT_EQ(active.size(), 12u * 2);
+        }
+        const auto it = active.find(iree_unaligned_load_le_u32(base + i + 4));
+        ASSERT_NE(it, active.end());
+        EXPECT_EQ(descriptors.erase(it->second), 1u);
+        active.erase(it);
+        i += 16;
+      }
+    }
+    EXPECT_TRUE(descriptors.empty());
+    EXPECT_TRUE(active.empty());
+  }
+  // Sixteen nonempty transfers and nine tails each drain two endpoints.
+  EXPECT_EQ(drains, (16u + 9) * 2);
 }
 
 // Each four runs start as a pair and two sequential singles. All programs
@@ -275,6 +381,10 @@ TEST_F(ControllerTest, RejectsInvalidTransfersAndCoreReferences) {
            "dma.load 0, 0, 3, 2, 0, 4",
            "dma.store 0, 0, 1, 5, 131068, 8",
            "dma.load 1, 0, 0, 2, 0, 4",
+           "dma.group 0",
+           "dma.group 4294967295\ndma.load 0, 0, 0, 1, 0, 4",
+           "dma.group 2\ndma.store 0, 0, 0, 1, 0, 4\nprogram.run @tile, 0, 2",
+           "dma.group 2\ndma.group 1\ndma.load 0, 0, 0, 1, 0, 4",
            "program.run 0, 0, 2",
            "program.run @invalid, 0, 1",
            "program.run @invalid, 0, 2",
