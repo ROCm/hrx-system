@@ -117,8 +117,13 @@ typedef struct loom_serve_text_shard_vtable_t {
   // Whether |sequence| is cancelled, and the first submission without it.
   bool (*cancelled)(void* self, loom_serve_text_shard_sequence_t sequence,
                     uint64_t* out_submission);
-  // Publishes how many epochs shard |shard_index| has submitted.
-  void (*submitted)(void* self, iree_host_size_t shard_index, uint64_t count);
+  // Publishes that shard |shard_index| has made |count| submissions, the last
+  // with packet identity |plan|. Returns false when a peer made that
+  // submission with a different packet: the reduce would sum partials of
+  // different requests, and nothing on the cards can see a difference in the
+  // tokens they were fed.
+  bool (*submitted)(void* self, iree_host_size_t shard_index, uint64_t count,
+                    uint64_t plan);
 } loom_serve_text_shard_vtable_t;
 
 // One text service's membership in a tensor-parallel ring. A count below two is
