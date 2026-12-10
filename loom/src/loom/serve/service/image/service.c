@@ -1094,18 +1094,30 @@ static iree_status_t loom_serve_image_advance(
   if (service->phase == IMAGE_PHASE_SPECIALIZING) {
     const bool cancel =
         service->stopping || !loom_serve_image_has_peer(service);
-    bool complete = false;
+    loom_service_specialization_result_t result;
+    const loom_service_specialization_flags_t specialization_flags =
+        cancel ? LOOM_SERVICE_SPECIALIZATION_FLAG_CANCEL
+               : LOOM_SERVICE_SPECIALIZATION_FLAG_NONE;
     iree_status_t status = service->generator.advance_batch(
-        service->generator.self, cancel, &complete);
+        service->generator.self, specialization_flags, &result);
     if (!iree_status_is_ok(status)) {
       service->generator.discard_batch(service->generator.self);
       loom_serve_image_diagnose(service, loom_serve_image_active(service),
                                 status);
-      loom_serve_image_reject_cohort(
-          service, LOOM_SERVE_IMAGE_RESULT_GENERATION_REJECTED, status);
-      iree_status_free(status);
+      service->status = iree_status_join(service->status, status);
+      loom_serve_image_finish(
+          service, LOOM_SERVE_IMAGE_RESULT_GENERATION_FAILED, service->status);
       *out_progress = true;
-    } else if (complete) {
+    } else if (!iree_status_is_ok(result.rejection)) {
+      service->generator.discard_batch(service->generator.self);
+      loom_serve_image_diagnose(service, loom_serve_image_active(service),
+                                result.rejection);
+      loom_serve_image_reject_cohort(
+          service, LOOM_SERVE_IMAGE_RESULT_GENERATION_REJECTED,
+          result.rejection);
+      iree_status_free(result.rejection);
+      *out_progress = true;
+    } else if (result.complete) {
       if (cancel) {
         service->generator.discard_batch(service->generator.self);
         loom_serve_image_finish(service, LOOM_SERVE_IMAGE_RESULT_CANCELLED,

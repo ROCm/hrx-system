@@ -251,7 +251,11 @@ class FiniteComponentTest : public ::testing::Test {
         loom_service_finite_model_prepare_batch(model, 1, request, &rows));
     loom_service_finite_model_set_observer(model, owner_.observer());
     IREE_ASSERT_OK(owner_.Run(device_, storage_owner_, [&](bool* complete) {
-      return loom_service_finite_model_advance_batch(model, false, complete);
+      loom_service_specialization_result_t result;
+      iree_status_t status = loom_service_finite_model_advance_batch(
+          model, LOOM_SERVICE_SPECIALIZATION_FLAG_NONE, &result);
+      *complete = result.complete;
+      return iree_status_join(status, result.rejection);
     }));
     ASSERT_NO_FATAL_FAILURE(Admit(model));
     loom_runtime_execution_frontier_t ready;
@@ -350,7 +354,11 @@ class FiniteComponentTest : public ::testing::Test {
         loom_service_finite_model_prepare_batch(model, 1, &prepared, &rows));
     loom_service_finite_model_set_observer(model, owner_.observer());
     IREE_ASSERT_OK(owner_.Run(device_, storage_owner_, [&](bool* complete) {
-      return loom_service_finite_model_advance_batch(model, false, complete);
+      loom_service_specialization_result_t result;
+      iree_status_t status = loom_service_finite_model_advance_batch(
+          model, LOOM_SERVICE_SPECIALIZATION_FLAG_NONE, &result);
+      *complete = result.complete;
+      return iree_status_join(status, result.rejection);
     }));
     loom_service_prepared_request_release(&prepared);
     iree_vm_buffer_release(input);

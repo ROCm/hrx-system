@@ -1409,10 +1409,13 @@ void loom_service_finite_model_set_observer(
 }
 
 iree_status_t loom_service_finite_model_advance_batch(
-    loom_service_finite_model_t* model, bool cancel, bool* out_complete) {
-  IREE_RETURN_IF_ERROR(loom_service_executables_advance(model->executables,
-                                                        cancel, out_complete));
-  if (!cancel && *out_complete) {
+    loom_service_finite_model_t* model,
+    loom_service_specialization_flags_t flags,
+    loom_service_specialization_result_t* out_result) {
+  IREE_RETURN_IF_ERROR(
+      loom_service_executables_advance(model->executables, flags, out_result));
+  if (iree_status_is_ok(out_result->rejection) && out_result->complete &&
+      !iree_any_bit_set(flags, LOOM_SERVICE_SPECIALIZATION_FLAG_CANCEL)) {
     const uint64_t input_bytes =
         iree_vm_buffer_length(model->invocation.payload);
     const uint64_t private_bytes =
@@ -1420,7 +1423,7 @@ iree_status_t loom_service_finite_model_advance_batch(
                                    model->control.runner)
                                    .allocation_size,
                                UINT64_MAX - input_bytes);
-    return loom_runtime_residency_prepare_working_set(
+    out_result->rejection = loom_runtime_residency_prepare_working_set(
         loom_service_executables_residency(model->executables), private_bytes,
         loom_service_finite_result_output_length(model->invocation.result));
   }
@@ -1583,8 +1586,9 @@ static iree_status_t loom_service_finite_generator_prepare_batch(
                                                  expected_rows);
 }
 static iree_status_t loom_service_finite_generator_advance_batch(
-    void* self, bool cancel, bool* out_complete) {
-  return loom_service_finite_model_advance_batch(self, cancel, out_complete);
+    void* self, loom_service_specialization_flags_t flags,
+    loom_service_specialization_result_t* out_result) {
+  return loom_service_finite_model_advance_batch(self, flags, out_result);
 }
 static iree_status_t loom_service_finite_generator_submit(
     void* self, loom_service_finite_result_t** out_result,

@@ -256,9 +256,11 @@ void loom_serve_image_model_set_observer(loom_serve_image_model_t* model,
 
 // Resolves the prepared invocation's captured executables before admission.
 // Cancellation retires accepted compilation but submits no device work. The
-// owner calls until complete, then admits or discards the prepared cohort.
+// owner calls until the result is complete. Rejection discards this cohort and
+// leaves the model reusable; function failure identifies shared model failure.
 iree_status_t loom_serve_image_model_advance_batch(
-    loom_serve_image_model_t* model, bool cancel, bool* out_complete);
+    loom_serve_image_model_t* model, loom_service_specialization_flags_t flags,
+    loom_service_specialization_result_t* out_result);
 
 // Releases a successfully prepared cohort that has not been submitted. This
 // does not release residency pins or retire device work. The model is reusable.

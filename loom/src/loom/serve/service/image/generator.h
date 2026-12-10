@@ -15,6 +15,7 @@
 #include "loom/service/execution_reconfiguration.h"
 #include "loom/service/image/preparation.h"
 #include "loom/service/prepared_request.h"
+#include "loom/service/specialization.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -63,7 +64,9 @@ typedef struct loom_serve_image_generator_t {
   void (*set_observer)(void* self, loom_runtime_wake_callback_t observer);
   // Resolves prepared code before residency admission. A miss progresses
   // asynchronously; cancellation joins accepted producers before completion.
-  iree_status_t (*advance_batch)(void* self, bool cancel, bool* out_complete);
+  iree_status_t (*advance_batch)(
+      void* self, loom_service_specialization_flags_t flags,
+      loom_service_specialization_result_t* out_result);
   // Releases prepared CPU payload and withdraws any unsubmitted admission
   // interest. Runs on the owner, never concurrently with other services.
   void (*discard_batch)(void* self);

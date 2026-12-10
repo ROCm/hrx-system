@@ -70,14 +70,18 @@ class PixelProjectorExecutionTest : public SourceTextServiceTest,
 
   void ResolveCode() {
     auto* notification = loom_serve_http_server_notification(server_);
-    bool complete = false;
-    while (!complete) {
+    loom_service_specialization_result_t result = {
+        .rejection = iree_ok_status(),
+    };
+    while (!result.complete) {
       const auto ticket = iree_notification_prepare_wait(notification);
-      auto status =
-          loom_service_finite_model_advance_batch(projector_, false, &complete);
-      if (complete || !iree_status_is_ok(status)) {
+      auto status = loom_service_finite_model_advance_batch(
+          projector_, LOOM_SERVICE_SPECIALIZATION_FLAG_NONE, &result);
+      if (result.complete || !iree_status_is_ok(status) ||
+          !iree_status_is_ok(result.rejection)) {
         iree_notification_cancel_wait(notification);
         IREE_ASSERT_OK(status);
+        IREE_ASSERT_OK(result.rejection);
       } else {
         iree_notification_commit_wait(notification, ticket, IREE_DURATION_ZERO,
                                       IREE_TIME_INFINITE_FUTURE);

@@ -105,10 +105,12 @@ class PoolBindingTest : public SourceEmbeddingServiceTest {
     loom_service_prepared_request_release(&prepared);
     loom_service_embedding_request_deinitialize(&request);
     IREE_ASSERT_OK(status);
-    bool complete = false;
-    IREE_ASSERT_OK(
-        loom_service_finite_model_advance_batch(model, false, &complete));
-    ASSERT_TRUE(complete);  // This source uses its already-compiled cold stage.
+    loom_service_specialization_result_t result;
+    IREE_ASSERT_OK(loom_service_finite_model_advance_batch(
+        model, LOOM_SERVICE_SPECIALIZATION_FLAG_NONE, &result));
+    IREE_ASSERT_OK(result.rejection);
+    ASSERT_TRUE(
+        result.complete);  // This source uses its already-compiled cold stage.
   }
 
   void Submit(loom_service_finite_model_t* model, loom_runtime_pool_t* pool) {

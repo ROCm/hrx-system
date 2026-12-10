@@ -215,10 +215,14 @@ class ContinuingSource {
                   count, work, rows);
             },
         .advance_batch =
-            [](void* p, bool, bool* complete) {
-              *complete = true;
-              return loom_runtime_residency_prepare_working_set(
-                  static_cast<ContinuingSource*>(p)->residency_, 68, 16);
+            [](void* p, loom_service_specialization_flags_t,
+               loom_service_specialization_result_t* result) {
+              *result = {
+                  .complete = true,
+                  .rejection = loom_runtime_residency_prepare_working_set(
+                      static_cast<ContinuingSource*>(p)->residency_, 68, 16),
+              };
+              return iree_ok_status();
             },
         .submit =
             [](void* p, loom_service_finite_result_t** result,

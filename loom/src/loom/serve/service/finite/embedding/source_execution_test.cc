@@ -408,10 +408,11 @@ class DeviceResultTest : public SourceEmbeddingServiceTest {
   }
 
   void SubmitPrepared(size_t ordinal) {
-    bool code_ready = false;
-    IREE_ASSERT_OK(
-        loom_service_finite_model_advance_batch(model_, false, &code_ready));
-    ASSERT_TRUE(code_ready);
+    loom_service_specialization_result_t result;
+    IREE_ASSERT_OK(loom_service_finite_model_advance_batch(
+        model_, LOOM_SERVICE_SPECIALIZATION_FLAG_NONE, &result));
+    IREE_ASSERT_OK(result.rejection);
+    ASSERT_TRUE(result.complete);
     loom_runtime_residency_admission_t admission;
     IREE_ASSERT_OK(loom_runtime_residency_try_admit(
         loom_service_finite_model_residency(model_), &admission));
@@ -630,7 +631,7 @@ class RequestChoiceTest : public GenerationSelectionTest {
   void TearDown() override {
     ReleaseCompiler();
     if (batch_active_) {
-      IREE_EXPECT_OK(Resolve(true));
+      IREE_EXPECT_OK(Resolve(LOOM_SERVICE_SPECIALIZATION_FLAG_CANCEL));
       loom_service_finite_model_release_batch(model_);
       ReleaseInputs();
     }
@@ -772,18 +773,21 @@ class RequestChoiceTest : public GenerationSelectionTest {
     batch_active_ = true;
   }
 
-  iree_status_t Resolve(bool cancel = false) {
-    bool complete = false;
-    while (!complete) {
+  iree_status_t Resolve(loom_service_specialization_flags_t flags =
+                            LOOM_SERVICE_SPECIALIZATION_FLAG_NONE) {
+    loom_service_specialization_result_t result = {
+        .rejection = iree_ok_status(),
+    };
+    while (!result.complete && iree_status_is_ok(result.rejection)) {
       const auto previous = wakes_.load();
       IREE_RETURN_IF_ERROR(
-          loom_service_finite_model_advance_batch(model_, cancel, &complete));
-      if (!complete) {
+          loom_service_finite_model_advance_batch(model_, flags, &result));
+      if (!result.complete && iree_status_is_ok(result.rejection)) {
         std::unique_lock<std::mutex> lock(mutex_);
         condition_.wait(lock, [&] { return wakes_.load() != previous; });
       }
     }
-    return iree_ok_status();
+    return result.rejection;
   }
 
   void RunChoice(const char* body, bool reuse,
@@ -912,19 +916,21 @@ TEST_P(RequestChoiceTest, CancellationCollectsAcceptedCompilerBeforeRelease) {
     std::lock_guard<std::mutex> lock(mutex_);
     holding_ = true;
   }
-  bool complete = false;
-  IREE_ASSERT_OK(
-      loom_service_finite_model_advance_batch(model_, false, &complete));
-  EXPECT_FALSE(complete);
+  loom_service_specialization_result_t result;
+  IREE_ASSERT_OK(loom_service_finite_model_advance_batch(
+      model_, LOOM_SERVICE_SPECIALIZATION_FLAG_NONE, &result));
+  IREE_ASSERT_OK(result.rejection);
+  EXPECT_FALSE(result.complete);
   {
     std::unique_lock<std::mutex> lock(mutex_);
     condition_.wait(lock, [&] { return entered_; });
   }
-  IREE_ASSERT_OK(
-      loom_service_finite_model_advance_batch(model_, true, &complete));
-  EXPECT_FALSE(complete);
+  IREE_ASSERT_OK(loom_service_finite_model_advance_batch(
+      model_, LOOM_SERVICE_SPECIALIZATION_FLAG_CANCEL, &result));
+  IREE_ASSERT_OK(result.rejection);
+  EXPECT_FALSE(result.complete);
   ReleaseCompiler();
-  IREE_ASSERT_OK(Resolve(true));
+  IREE_ASSERT_OK(Resolve(LOOM_SERVICE_SPECIALIZATION_FLAG_CANCEL));
   loom_service_finite_model_release_batch(model_);
   ReleaseInputs();
   batch_active_ = false;
@@ -939,10 +945,11 @@ TEST_P(RequestChoiceTest, CapturedGenerationSurvivesReplacementAndRemoval) {
     std::lock_guard<std::mutex> lock(mutex_);
     holding_ = true;
   }
-  bool complete = false;
-  IREE_ASSERT_OK(
-      loom_service_finite_model_advance_batch(model_, false, &complete));
-  EXPECT_FALSE(complete);
+  loom_service_specialization_result_t result;
+  IREE_ASSERT_OK(loom_service_finite_model_advance_batch(
+      model_, LOOM_SERVICE_SPECIALIZATION_FLAG_NONE, &result));
+  IREE_ASSERT_OK(result.rejection);
+  EXPECT_FALSE(result.complete);
   {
     std::unique_lock<std::mutex> lock(mutex_);
     condition_.wait(lock, [&] { return entered_; });
@@ -973,6 +980,20 @@ TEST_P(RequestChoiceTest, FailedCompilationReleasesChoiceAndKeepsSourceIndex) {
     ASSERT_NO_FATAL_FAILURE(RunChoice(R"({"model":"fixture","input":"bbb"})",
                                       i != 0, {6, 3, 2, 1}));
   }
+}
+
+TEST_P(RequestChoiceTest,
+       FailedCompilationRejectsRequestAndLeavesServiceReusable) {
+  ASSERT_NO_FATAL_FAILURE(Load({2, 16 * 1024 * 1024}, true));
+  StartRouter();
+  const auto rejected = Read(Send(R"({"model":"fixture","input":"a"})"));
+  EXPECT_EQ(rejected.find("HTTP/1.1 400"), 0u) << rejected;
+  EXPECT_NE(rejected.find(R"("type":"finite_request_error")"),
+            std::string::npos)
+      << rejected;
+  const auto valid = Read(Send(R"({"model":"fixture","input":"bbb"})"));
+  EXPECT_EQ(valid.find("HTTP/1.1 200"), 0u) << valid;
+  EXPECT_NE(valid.find(R"("embedding":[6,3,2,1])"), std::string::npos) << valid;
 }
 
 TEST_P(RequestChoiceTest, ZeroCapacityRunsWithoutIdleRetention) {

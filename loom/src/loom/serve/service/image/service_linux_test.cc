@@ -317,8 +317,12 @@ class ImageServiceFixture : public ::testing::Test {
         .prepare_batch = loom_serve_test_image_gate_t::PrepareBatch,
         .set_observer = [](void*, loom_runtime_wake_callback_t) {},
         .advance_batch =
-            [](void*, bool, bool* out_complete) {
-              *out_complete = true;
+            [](void*, loom_service_specialization_flags_t,
+               loom_service_specialization_result_t* out_result) {
+              *out_result = {
+                  .complete = true,
+                  .rejection = iree_ok_status(),
+              };
               return iree_ok_status();
             },
         .discard_batch = loom_serve_test_image_gate_t::DiscardPreparedRequest,

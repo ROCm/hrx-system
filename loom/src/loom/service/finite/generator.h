@@ -12,6 +12,7 @@
 #include "loom/service/execution_reconfiguration.h"
 #include "loom/service/finite/result.h"
 #include "loom/service/prepared_request.h"
+#include "loom/service/specialization.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -65,8 +66,11 @@ typedef struct loom_service_finite_generator_vtable_t {
   iree_status_t (*prepare_batch)(void* self, iree_host_size_t count,
                                  loom_service_prepared_request_t* work,
                                  const iree_host_size_t* expected_rows);
-  // Owner-only asynchronous specialization; complete permits admission.
-  iree_status_t (*advance_batch)(void* self, bool cancel, bool* out_complete);
+  // Owner-only asynchronous specialization; successful completion permits
+  // admission. Rejection leaves the shared generator reusable.
+  iree_status_t (*advance_batch)(
+      void* self, loom_service_specialization_flags_t flags,
+      loom_service_specialization_result_t* out_result);
   // Queues accepted work once. Results retain output and a dependency, not
   // request state, parameters, programs, or the generator itself.
   iree_status_t (*submit)(void* self, loom_service_finite_result_t** out_result,

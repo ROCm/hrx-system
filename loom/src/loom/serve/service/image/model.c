@@ -1218,11 +1218,16 @@ static iree_status_t loom_serve_image_bind_parameters(
 }
 
 iree_status_t loom_serve_image_model_advance_batch(
-    loom_serve_image_model_t* model, bool cancel, bool* out_complete) {
-  IREE_RETURN_IF_ERROR(loom_service_executables_advance(model->executables,
-                                                        cancel, out_complete));
-  if (!cancel && *out_complete) {
-    IREE_RETURN_IF_ERROR(loom_serve_image_bind_parameters(model));
+    loom_serve_image_model_t* model, loom_service_specialization_flags_t flags,
+    loom_service_specialization_result_t* out_result) {
+  IREE_RETURN_IF_ERROR(
+      loom_service_executables_advance(model->executables, flags, out_result));
+  if (iree_status_is_ok(out_result->rejection) && out_result->complete &&
+      !iree_any_bit_set(flags, LOOM_SERVICE_SPECIALIZATION_FLAG_CANCEL)) {
+    out_result->rejection = loom_serve_image_bind_parameters(model);
+    if (!iree_status_is_ok(out_result->rejection)) {
+      return iree_ok_status();
+    }
     const loom_runtime_stage_launch_t* stage = loom_service_executables_stage(
         model->executables, model->invocation.stage);
     const iree_device_size_t alignment =
@@ -1231,8 +1236,10 @@ iree_status_t loom_serve_image_model_advance_batch(
             IREE_DEVICE_SIZE_MAX - (alignment - 1) ||
         model->output.data_length > IREE_DEVICE_SIZE_MAX - (alignment - 1) -
                                         stage->transient.required_byte_length) {
-      return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
-                              "image frame exceeds device address space");
+      out_result->rejection =
+          iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
+                           "image frame exceeds device address space");
+      return iree_ok_status();
     }
     model->invocation.storage[1] = iree_hal_make_pool_reservation_request(
         model->output.data_length, alignment);
@@ -1246,8 +1253,10 @@ iree_status_t loom_serve_image_model_advance_batch(
     if (input_bytes > IREE_DEVICE_SIZE_MAX - (alignment - 1) ||
         iree_device_align(input_bytes, alignment) >
             IREE_DEVICE_SIZE_MAX - workspace_bytes) {
-      return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
-                              "image invocation exceeds device address space");
+      out_result->rejection =
+          iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
+                           "image invocation exceeds device address space");
+      return iree_ok_status();
     }
     model->invocation.storage[0] =
         iree_hal_make_pool_reservation_request(input_bytes, alignment);
@@ -1256,12 +1265,15 @@ iree_status_t loom_serve_image_model_advance_batch(
     // The output never escapes the invocation: collection follows both work
     // and feedback retirement. Its storage and all split command parts share
     // one private high-water until that collection releases the admission pin.
-    IREE_RETURN_IF_ERROR(loom_runtime_residency_prepare_working_set(
+    out_result->rejection = loom_runtime_residency_prepare_working_set(
         loom_service_executables_residency(model->executables),
-        invocation_bytes, 0));
+        invocation_bytes, 0);
+    if (!iree_status_is_ok(out_result->rejection)) {
+      return iree_ok_status();
+    }
     // Register geometry for every member of this allocation transaction so
     // they can occupy one backing range without sharing their lifetimes.
-    return loom_runtime_execution_reserve_workspace(
+    out_result->rejection = loom_runtime_execution_reserve_workspace(
         model->execution, invocation_bytes, alignment);
   }
   return iree_ok_status();
@@ -1382,11 +1394,16 @@ iree_status_t loom_serve_image_model_generate(
   loom_serve_image_model_set_observer(
       model, (loom_runtime_wake_callback_t){loom_serve_image_load_notify,
                                             &notification});
-  bool resolved = false;
-  while (iree_status_is_ok(status) && !resolved) {
+  loom_service_specialization_result_t result = {
+      .rejection = iree_ok_status(),
+  };
+  while (iree_status_is_ok(status) && iree_status_is_ok(result.rejection) &&
+         !result.complete) {
     const uint32_t ticket = iree_notification_prepare_wait(&notification);
-    status = loom_serve_image_model_advance_batch(model, false, &resolved);
-    if (resolved || !iree_status_is_ok(status)) {
+    status = loom_serve_image_model_advance_batch(
+        model, LOOM_SERVICE_SPECIALIZATION_FLAG_NONE, &result);
+    if (result.complete || !iree_status_is_ok(status) ||
+        !iree_status_is_ok(result.rejection)) {
       iree_notification_cancel_wait(&notification);
     } else {
       iree_notification_commit_wait(&notification, ticket, IREE_DURATION_ZERO,
@@ -1395,6 +1412,11 @@ iree_status_t loom_serve_image_model_generate(
   }
   loom_serve_image_model_set_observer(model, (loom_runtime_wake_callback_t){0});
   iree_notification_deinitialize(&notification);
+  if (iree_status_is_ok(status)) {
+    status = result.rejection;
+  } else {
+    iree_status_free(result.rejection);
+  }
   if (iree_status_is_ok(status)) {
     status = loom_runtime_residency_acquire_wait(
         loom_service_executables_residency(model->executables));
@@ -1458,9 +1480,10 @@ static void loom_serve_image_generator_set_observer(
   loom_serve_image_model_set_observer(self, observer);
 }
 
-static iree_status_t loom_serve_image_generator_advance(void* self, bool cancel,
-                                                        bool* out_complete) {
-  return loom_serve_image_model_advance_batch(self, cancel, out_complete);
+static iree_status_t loom_serve_image_generator_advance(
+    void* self, loom_service_specialization_flags_t flags,
+    loom_service_specialization_result_t* out_result) {
+  return loom_serve_image_model_advance_batch(self, flags, out_result);
 }
 
 static iree_status_t loom_serve_image_generator_submit(
