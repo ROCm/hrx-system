@@ -15319,6 +15319,33 @@ static hipError_t iree_hip_validate_launch_arguments_before_events(
   return iree_status_to_hip_result(status);
 }
 
+// Validate before publishing any launch event. Without events the stream
+// checks the arguments as it packs or captures them.
+static hipError_t iree_hip_launch_prepared_kernel(
+    const iree_hip_resolved_stream_t* resolved_stream,
+    iree_hal_streaming_symbol_t* symbol,
+    const iree_hal_streaming_dispatch_params_t* params,
+    const iree_hip_launch_events_t* events) {
+  iree_hal_streaming_stream_t* stream = resolved_stream->stream;
+  hipError_t result =
+      iree_hip_validate_launch_arguments_before_events(symbol, params, events);
+  if (result == hipSuccess) {
+    result = iree_hip_order_legacy_stream_dependencies(resolved_stream->context,
+                                                       stream);
+  }
+  if (result == hipSuccess) {
+    result = iree_hip_launch_event_record(events->start, stream);
+  }
+  if (result == hipSuccess) {
+    result = iree_status_to_hip_result(
+        iree_hal_streaming_launch_kernel(symbol, params, stream));
+  }
+  if (result == hipSuccess) {
+    result = iree_hip_launch_event_record(events->stop, stream);
+  }
+  return result;
+}
+
 // Launches a kernel with specified configuration.
 //
 // Parameters:
@@ -15356,15 +15383,10 @@ static hipError_t iree_hip_launch_kernel_on_stream(
     size_t sharedMemBytes, const iree_hip_resolved_stream_t* resolved_stream,
     const iree_hip_launch_events_t* events) {
   iree_hal_streaming_context_t* context = resolved_stream->context;
-  iree_hal_streaming_stream_t* stream_obj = resolved_stream->stream;
   iree_hal_streaming_symbol_t* symbol = NULL;
   iree_hal_streaming_module_t* module = NULL;
   hipError_t result = iree_hip_resolve_function_symbol(
       context, function_address, &symbol, &module);
-  if (result == hipSuccess &&
-      (!symbol->module || symbol->module->context != context)) {
-    result = hipErrorInvalidDevice;
-  }
   if (result == hipSuccess) {
     result = iree_hip_validate_launch_configuration(
         context->device_entry, symbol, numBlocks.x, numBlocks.y, numBlocks.z,
@@ -15384,21 +15406,8 @@ static hipError_t iree_hip_launch_kernel_on_stream(
         .buffer = args,  // args is already the kernelParams array
         .flags = IREE_HAL_STREAMING_DISPATCH_FLAG_ARGS_ARRAY,
     };
-    result = iree_hip_validate_launch_arguments_before_events(symbol, &params,
-                                                              events);
-    if (result == hipSuccess) {
-      result = iree_hip_order_legacy_stream_dependencies(context, stream_obj);
-    }
-    if (result == hipSuccess) {
-      result = iree_hip_launch_event_record(events->start, stream_obj);
-    }
-    if (result == hipSuccess) {
-      result = iree_status_to_hip_result(
-          iree_hal_streaming_launch_kernel(symbol, &params, stream_obj));
-    }
-    if (result == hipSuccess) {
-      result = iree_hip_launch_event_record(events->stop, stream_obj);
-    }
+    result = iree_hip_launch_prepared_kernel(resolved_stream, symbol, &params,
+                                             events);
   }
 
   iree_hal_streaming_module_release(module);
@@ -15659,10 +15668,6 @@ HIPAPI hipError_t hipExtLaunchMultiKernelMultiDevice(
     if (result != hipSuccess) {
       break;
     }
-    if (!symbol->module || symbol->module->context != context) {
-      result = hipErrorInvalidDeviceFunction;
-      break;
-    }
     result = iree_hip_validate_launch_configuration(
         context->device_entry, symbol, launch->gridDim.x, launch->gridDim.y,
         launch->gridDim.z, launch->blockDim.x, launch->blockDim.y,
@@ -15902,35 +15907,9 @@ static hipError_t iree_hip_module_launch_kernel_on_resolved_stream(
       sharedMemBytes, (void*)resolved_stream->stream, (void*)extra,
       (void*)kernelParams);
 
-#if IREE_HIP_VERBOSE_DEBUG
-  // Dump packed launch-buffer contents when verbose diagnostics are enabled.
-  void* debug_buf = NULL;
-  size_t debug_sz = 0;
-  if (extra) {
-    HIP_DEBUG_LOG("[HIP_API]   extra format:\n");
-    for (int i = 0; extra[i] != HIP_LAUNCH_PARAM_END; i += 2) {
-      if (extra[i] == HIP_LAUNCH_PARAM_BUFFER_POINTER) {
-        debug_buf = extra[i + 1];
-        HIP_DEBUG_LOG("[HIP_API]     BUFFER_POINTER: %p\n", debug_buf);
-      } else if (extra[i] == HIP_LAUNCH_PARAM_BUFFER_SIZE) {
-        debug_sz = *(size_t*)extra[i + 1];
-        HIP_DEBUG_LOG("[HIP_API]     BUFFER_SIZE: %zu\n", debug_sz);
-      }
-    }
-    // Interpret the first 64 bytes as pointer-sized words.
-    if (debug_buf && debug_sz >= 64) {
-      HIP_DEBUG_LOG("[HIP_API]   buffer contents (first 64 bytes as ptrs):\n");
-      uint64_t* ptrs = (uint64_t*)debug_buf;
-      for (int i = 0; i < 8; ++i) {
-        HIP_DEBUG_LOG("[HIP_API]     [%d]: 0x%016lx\n", i, ptrs[i]);
-      }
-    }
-  }
-#endif
   hipError_t result = hipSuccess;
   iree_hip_launch_events_t events = {0};
   iree_hal_streaming_context_t* context = resolved_stream->context;
-  iree_hal_streaming_stream_t* stream_obj = resolved_stream->stream;
   iree_hal_streaming_module_t* module = NULL;
   iree_hal_streaming_context_t* current_context =
       iree_hal_streaming_context_current();
@@ -15950,90 +15929,32 @@ static hipError_t iree_hip_module_launch_kernel_on_resolved_stream(
       result = hipErrorInvalidDeviceFunction;
     }
   }
-  if (result == hipSuccess &&
-      (!symbol->module || symbol->module->context != context)) {
-    result = hipErrorInvalidDevice;
-  }
-
-  if (result == hipSuccess && kernelParams && extra) {
-    result = hipErrorInvalidValue;
-  }
-  if (result == hipSuccess && !kernelParams && !extra &&
-      symbol->export_info->parameter_count != 0) {
-    result = hipErrorInvalidValue;
-  }
 
   if (result == hipSuccess) {
-    result = iree_hip_validate_launch_configuration(
-        context->device_entry, symbol, gridDimX, gridDimY, gridDimZ,
-        validation_block_dim ? validation_block_dim[0] : blockDimX,
-        validation_block_dim ? validation_block_dim[1] : blockDimY,
-        validation_block_dim ? validation_block_dim[2] : blockDimZ,
-        sharedMemBytes);
-  }
-  if (result == hipSuccess && exact_workitem_count &&
-      iree_any_bit_set(
-          symbol->export_info->flags,
-          HRX_EXECUTABLE_EXPORT_FLAG_REQUIRES_UNIFORM_WORKGROUPS)) {
-    result = hipErrorInvalidValue;
-  }
-
-  // Extract params pointer and size from HIP's parameter format.
-  void* params_ptr = NULL;
-  size_t params_size = 0;
-  iree_hal_streaming_dispatch_flags_t dispatch_flags = launch_flags;
-  if (result == hipSuccess && extra) {
-    result = iree_hip_parse_launch_extra(extra, &params_ptr, &params_size);
-    if (result == hipSuccess) {
-      // The extra buffer is already laid out in the kernel's native kernarg
-      // ABI. Preserve it byte-for-byte: HIP device pointers may appear in
-      // formal pointer parameters or inside opaque data copied by the caller.
-      dispatch_flags |= IREE_HAL_STREAMING_DISPATCH_FLAG_PRE_PACKED;
-    }
-  } else if (result == hipSuccess && kernelParams) {
-    // kernelParams is an array of pointers to the actual parameters.
-    params_ptr = kernelParams;
-    dispatch_flags |= IREE_HAL_STREAMING_DISPATCH_FLAG_ARGS_ARRAY;
-  }
-
-  if (result == hipSuccess &&
-      iree_any_bit_set(launch_flags,
-                       IREE_HAL_STREAMING_DISPATCH_FLAG_COOPERATIVE)) {
-    result = iree_hip_validate_cooperative_launch_residency(
-        context, stream_obj, symbol, gridDimX, gridDimY, gridDimZ, blockDimX,
-        blockDimY, blockDimZ, sharedMemBytes);
-  }
-
-  if (result == hipSuccess) {
-    const iree_hal_streaming_dispatch_params_t params = {
+    iree_hal_streaming_dispatch_params_t params = {
         .binding_function = (void*)f,
         .grid_dim = {gridDimX, gridDimY, gridDimZ},
         .block_dim = {blockDimX, blockDimY, blockDimZ},
-        .workitem_count =
-            {
-                exact_workitem_count ? exact_workitem_count[0] : 0,
-                exact_workitem_count ? exact_workitem_count[1] : 0,
-                exact_workitem_count ? exact_workitem_count[2] : 0,
-            },
         .shared_memory_bytes = sharedMemBytes,
-        .buffer = params_ptr,
-        .buffer_size = params_size,
-        .flags = dispatch_flags,
+        .flags = launch_flags,
     };
-    result = iree_hip_validate_launch_arguments_before_events(symbol, &params,
-                                                              &events);
-    if (result == hipSuccess) {
-      result = iree_hip_order_legacy_stream_dependencies(context, stream_obj);
+    if (exact_workitem_count) {
+      memcpy(params.workitem_count, exact_workitem_count,
+             sizeof(params.workitem_count));
+    }
+    result = iree_hip_prepare_kernel_launch(context->device_entry, symbol,
+                                            validation_block_dim, kernelParams,
+                                            extra, &params);
+    if (result == hipSuccess &&
+        iree_any_bit_set(launch_flags,
+                         IREE_HAL_STREAMING_DISPATCH_FLAG_COOPERATIVE)) {
+      result = iree_hip_validate_cooperative_launch_residency(
+          context, resolved_stream->stream, symbol, gridDimX, gridDimY,
+          gridDimZ, blockDimX, blockDimY, blockDimZ, sharedMemBytes);
     }
     if (result == hipSuccess) {
-      result = iree_hip_launch_event_record(events.start, stream_obj);
-    }
-    if (result == hipSuccess) {
-      result = iree_status_to_hip_result(
-          iree_hal_streaming_launch_kernel(symbol, &params, stream_obj));
-    }
-    if (result == hipSuccess) {
-      result = iree_hip_launch_event_record(events.stop, stream_obj);
+      result = iree_hip_launch_prepared_kernel(resolved_stream, symbol, &params,
+                                               &events);
     }
   }
   HIP_DEBUG_LOG("[HIP_API] hipModuleLaunchKernel: returned result=%d\n",
@@ -19247,63 +19168,61 @@ hipGraphExecUpdate(hipGraphExec_t hGraphExec, hipGraph_t hGraph,
   HIP_RETURN_ERROR(hipSuccess);
 }
 
-static bool iree_hip_symbol_accepts_empty_kernel_params(
-    const iree_hal_streaming_symbol_t* symbol) {
-  return symbol && symbol->export_info->parameter_count == 0;
+// hipKernelNodeParams describes full workgroups. Editing a captured partial
+// grid must preserve its original geometry and updating arguments must preserve
+// the separately configured cooperative attribute. On success the caller
+// releases |out_module| after the graph has copied the borrowed arguments.
+static hipError_t iree_hip_prepare_graph_kernel(
+    iree_hal_streaming_context_t* context, const hipKernelNodeParams* params,
+    const iree_hal_streaming_graph_kernel_node_attrs_t* previous,
+    iree_hal_streaming_symbol_t** out_symbol,
+    iree_hal_streaming_module_t** out_module,
+    iree_hal_streaming_dispatch_params_t* out_dispatch) {
+  *out_dispatch = (iree_hal_streaming_dispatch_params_t){
+      .binding_function = params->func,
+      .grid_dim = {params->gridDim.x, params->gridDim.y, params->gridDim.z},
+      .block_dim = {params->blockDim.x, params->blockDim.y, params->blockDim.z},
+      .shared_memory_bytes = params->sharedMemBytes,
+  };
+  if (previous && previous->cooperative) {
+    out_dispatch->flags = IREE_HAL_STREAMING_DISPATCH_FLAG_COOPERATIVE;
+  }
+  if (previous && previous->command.workitem_count[0]) {
+    if (memcmp(out_dispatch->grid_dim,
+               previous->command.dispatch.workgroup_count,
+               sizeof(out_dispatch->grid_dim)) ||
+        memcmp(out_dispatch->block_dim,
+               previous->command.dispatch.workgroup_size,
+               sizeof(out_dispatch->block_dim))) {
+      return hipErrorInvalidValue;
+    }
+    memcpy(out_dispatch->workitem_count, previous->command.workitem_count,
+           sizeof(out_dispatch->workitem_count));
+  }
+
+  iree_hal_streaming_symbol_t* symbol = NULL;
+  iree_hal_streaming_module_t* module = NULL;
+  hipError_t result =
+      iree_hip_resolve_function_symbol(context, params->func, &symbol, &module);
+  if (result != hipSuccess) {
+    return result;
+  }
+  result = iree_hip_prepare_kernel_launch(
+      context->device_entry, symbol, /*validation_block_dim=*/NULL,
+      params->kernelParams, params->extra, out_dispatch);
+  if (result != hipSuccess) {
+    iree_hal_streaming_module_release(module);
+    return result;
+  }
+  *out_symbol = symbol;
+  *out_module = module;
+  return hipSuccess;
 }
 
-// Adds a kernel execution node to a graph.
-//
-// Parameters:
-//  - pGraphNode: [OUT] Pointer to receive the created node handle.
-//  - graph: [IN] Graph to add the node to.
-//  - pDependencies: [IN] Array of nodes this node depends on (can be NULL).
-//  - numDependencies: [IN] Number of dependencies.
-//  - pNodeParams: [IN] Kernel parameters (hipKernelNodeParams structure).
-//
-// Returns:
-//  - hipSuccess: Node added successfully.
-//  - hipErrorInvalidValue: Invalid parameters.
-//  - hipErrorMemoryAllocation: Insufficient memory.
-//
-// Synchronization: This operation modifies the graph structure.
-//
-// Node parameters (hipKernelNodeParams):
-// - func: Kernel function to execute.
-// - gridDim: Grid dimensions (blocks).
-// - blockDim: Block dimensions (threads).
-// - sharedMemBytes: Dynamic shared memory size.
-// - kernelParams: Array of kernel arguments.
-// - extra: Extra launch parameters.
-//
-// Dependency behavior:
-// - Node waits for all dependencies to complete.
-// - Creates edges from dependency nodes to this node.
-// - NULL dependencies means no predecessors.
-// - Forms directed acyclic graph (DAG).
-//
-// Graph construction:
-// - Nodes can be added in any order.
-// - Dependencies must already exist in graph.
-// - Multiple nodes can have same dependencies.
-// - Node becomes dependency for subsequent nodes.
-//
-// Kernel execution:
-// - Parameters captured at node creation.
-// - Kernel launches when dependencies satisfied.
-// - Uses captured parameters for each graph launch.
-// - Parameters can be updated via node update APIs.
-//
-// Multi-GPU:
-// - Kernel executes on device associated with function.
-// - Cross-device dependencies handled automatically.
-//
-// Argument values are captured when the node is created or updated. Device
-// memory referenced by pointer-valued arguments must remain valid until graph
-// executions using the node complete.
-//
-// See also: hipGraphAddMemcpyNode, hipGraphAddMemsetNode,
-//           hipGraphNodeGetType, hipGraphKernelNodeSetParams.
+// Adds a kernel from the graph's context with dependencies in the same
+// template. The node retains the module and copies the argument values from
+// kernelParams or extra. Callers keep memory addressed by those values alive
+// through completion of all launches that use them.
 HIPAPI hipError_t hipGraphAddKernelNode(hipGraphNode_t* pGraphNode,
                                         hipGraph_t graph,
                                         const hipGraphNode_t* pDependencies,
@@ -19323,83 +19242,21 @@ HIPAPI hipError_t hipGraphAddKernelNode(hipGraphNode_t* pGraphNode,
   }
 
   iree_hal_streaming_graph_t* stream_graph = (iree_hal_streaming_graph_t*)graph;
-  const hipKernelNodeParams* params = (const hipKernelNodeParams*)pNodeParams;
-
-  // Convert dependencies.
-  iree_hal_streaming_graph_node_t** deps =
-      (numDependencies > 0 && pDependencies)
-          ? (iree_hal_streaming_graph_node_t**)pDependencies
-          : NULL;
-
-  // Resolve the kernel symbol first so the extra-buffer handling below can key
-  // off its reflected parameter metadata.
   iree_hal_streaming_symbol_t* symbol = NULL;
   iree_hal_streaming_module_t* module = NULL;
-  hipError_t symbol_result = iree_hip_resolve_function_symbol(
-      stream_graph->context, params->func, &symbol, &module);
-  if (symbol_result != hipSuccess) {
+  iree_hal_streaming_dispatch_params_t dispatch_params;
+  hipError_t result = iree_hip_prepare_graph_kernel(
+      stream_graph->context, (const hipKernelNodeParams*)pNodeParams,
+      /*previous=*/NULL, &symbol, &module, &dispatch_params);
+  if (result != hipSuccess) {
     IREE_TRACE_ZONE_END(z0);
-    HIP_RETURN_ERROR(symbol_result);
-  }
-  if (!params->kernelParams && !params->extra &&
-      !iree_hip_symbol_accepts_empty_kernel_params(symbol)) {
-    iree_hal_streaming_module_release(module);
-    IREE_TRACE_ZONE_END(z0);
-    HIP_RETURN_ERROR(hipErrorInvalidValue);
-  }
-  if (params->kernelParams && params->extra) {
-    iree_hal_streaming_module_release(module);
-    IREE_TRACE_ZONE_END(z0);
-    HIP_RETURN_ERROR(hipErrorInvalidValue);
-  }
-  hipError_t launch_config_result = iree_hip_validate_launch_configuration(
-      stream_graph->context ? stream_graph->context->device_entry : NULL,
-      symbol, params->gridDim.x, params->gridDim.y, params->gridDim.z,
-      params->blockDim.x, params->blockDim.y, params->blockDim.z,
-      params->sharedMemBytes);
-  if (launch_config_result != hipSuccess) {
-    iree_hal_streaming_module_release(module);
-    IREE_TRACE_ZONE_END(z0);
-    HIP_RETURN_ERROR(launch_config_result);
+    HIP_RETURN_ERROR(result);
   }
 
-  // Create dispatch params from kernel node params.
-  // Extract params pointer from HIP's parameter format.
-  void* params_ptr = NULL;
-  size_t params_size = 0;
-  iree_hal_streaming_dispatch_flags_t dispatch_flags =
-      IREE_HAL_STREAMING_DISPATCH_FLAG_NONE;
-  if (params->extra) {
-    hipError_t parse_result =
-        iree_hip_parse_launch_extra(params->extra, &params_ptr, &params_size);
-    if (parse_result != hipSuccess) {
-      iree_hal_streaming_module_release(module);
-      IREE_TRACE_ZONE_END(z0);
-      HIP_RETURN_ERROR(parse_result);
-    }
-    // The extra buffer is already laid out in the kernel's native kernarg ABI.
-    // Preserve it byte-for-byte; graph capture stores a private copy.
-    dispatch_flags |= IREE_HAL_STREAMING_DISPATCH_FLAG_PRE_PACKED;
-  } else if (params->kernelParams) {
-    // kernelParams is an array of pointers to the actual parameters.
-    params_ptr = params->kernelParams;
-    dispatch_flags |= IREE_HAL_STREAMING_DISPATCH_FLAG_ARGS_ARRAY;
-  }
-
-  iree_hal_streaming_dispatch_params_t dispatch_params = {
-      .binding_function = params->func,
-      .grid_dim = {params->gridDim.x, params->gridDim.y, params->gridDim.z},
-      .block_dim = {params->blockDim.x, params->blockDim.y, params->blockDim.z},
-      .shared_memory_bytes = params->sharedMemBytes,
-      .buffer = params_ptr,
-      .buffer_size = params_size,
-      .flags = dispatch_flags,
-  };
-
-  // Add kernel node to graph.
   iree_hal_streaming_graph_node_t* node = NULL;
   iree_status_t add_status = iree_hal_streaming_graph_add_kernel_node(
-      stream_graph, deps, numDependencies, symbol, &dispatch_params, &node);
+      stream_graph, (iree_hal_streaming_graph_node_t**)pDependencies,
+      numDependencies, symbol, &dispatch_params, &node);
   iree_hal_streaming_module_release(module);
   HIP_RETURN_STATUS_AND_END_ZONE_IF_ERROR(z0, add_status, hipErrorInvalidValue);
 
@@ -23356,107 +23213,15 @@ HIPAPI hipError_t hipGraphKernelNodeSetParams(hipGraphNode_t node,
       stream_node->type != IREE_HAL_STREAMING_GRAPH_NODE_TYPE_KERNEL) {
     HIP_RETURN_ERROR(hipErrorInvalidValue);
   }
-  const hipKernelNodeParams* params = (const hipKernelNodeParams*)pNodeParams;
-
-  const bool preserves_exact_extent =
-      iree_hal_streaming_graph_node_kernel(stream_node)
-              ->command.workitem_count[0] != 0 ||
-      iree_hal_streaming_graph_node_kernel(stream_node)
-              ->command.workitem_count[1] != 0 ||
-      iree_hal_streaming_graph_node_kernel(stream_node)
-              ->command.workitem_count[2] != 0;
-  if (preserves_exact_extent &&
-      (params->gridDim.x != iree_hal_streaming_graph_node_kernel(stream_node)
-                                ->command.dispatch.workgroup_count[0] ||
-       params->gridDim.y != iree_hal_streaming_graph_node_kernel(stream_node)
-                                ->command.dispatch.workgroup_count[1] ||
-       params->gridDim.z != iree_hal_streaming_graph_node_kernel(stream_node)
-                                ->command.dispatch.workgroup_count[2] ||
-       params->blockDim.x != iree_hal_streaming_graph_node_kernel(stream_node)
-                                 ->command.dispatch.workgroup_size[0] ||
-       params->blockDim.y != iree_hal_streaming_graph_node_kernel(stream_node)
-                                 ->command.dispatch.workgroup_size[1] ||
-       params->blockDim.z != iree_hal_streaming_graph_node_kernel(stream_node)
-                                 ->command.dispatch.workgroup_size[2])) {
-    HIP_RETURN_ERROR(hipErrorInvalidValue);
-  }
-
-  // Resolve the kernel symbol first so the extra-buffer handling below can key
-  // off its reflected parameter metadata.
   iree_hal_streaming_symbol_t* symbol = NULL;
   iree_hal_streaming_module_t* module = NULL;
-  hipError_t result = iree_hip_resolve_function_symbol(
-      stream_node->graph->context, params->func, &symbol, &module);
+  iree_hal_streaming_dispatch_params_t dispatch_params;
+  hipError_t result = iree_hip_prepare_graph_kernel(
+      stream_node->graph->context, (const hipKernelNodeParams*)pNodeParams,
+      iree_hal_streaming_graph_node_kernel(stream_node), &symbol, &module,
+      &dispatch_params);
   if (result != hipSuccess) {
     HIP_RETURN_ERROR(result);
-  }
-  if (!params->kernelParams && !params->extra &&
-      !iree_hip_symbol_accepts_empty_kernel_params(symbol)) {
-    iree_hal_streaming_module_release(module);
-    HIP_RETURN_ERROR(hipErrorInvalidValue);
-  }
-  if (params->kernelParams && params->extra) {
-    iree_hal_streaming_module_release(module);
-    HIP_RETURN_ERROR(hipErrorInvalidValue);
-  }
-  hipError_t launch_config_result = iree_hip_validate_launch_configuration(
-      stream_node->graph && stream_node->graph->context
-          ? stream_node->graph->context->device_entry
-          : NULL,
-      symbol, params->gridDim.x, params->gridDim.y, params->gridDim.z,
-      params->blockDim.x, params->blockDim.y, params->blockDim.z,
-      params->sharedMemBytes);
-  if (launch_config_result != hipSuccess) {
-    iree_hal_streaming_module_release(module);
-    HIP_RETURN_ERROR(launch_config_result);
-  }
-
-  void* params_ptr = NULL;
-  size_t params_size = 0;
-  iree_hal_streaming_dispatch_flags_t dispatch_flags =
-      IREE_HAL_STREAMING_DISPATCH_FLAG_NONE;
-  if (params->extra) {
-    hipError_t parse_result =
-        iree_hip_parse_launch_extra(params->extra, &params_ptr, &params_size);
-    if (parse_result != hipSuccess) {
-      iree_hal_streaming_module_release(module);
-      HIP_RETURN_ERROR(parse_result);
-    }
-    // The extra buffer is already laid out in the kernel's native kernarg ABI.
-    // Preserve it byte-for-byte; the graph node update stores a private copy.
-    dispatch_flags |= IREE_HAL_STREAMING_DISPATCH_FLAG_PRE_PACKED;
-  } else if (params->kernelParams) {
-    params_ptr = params->kernelParams;
-    dispatch_flags |= IREE_HAL_STREAMING_DISPATCH_FLAG_ARGS_ARRAY;
-  }
-
-  iree_hal_streaming_dispatch_params_t dispatch_params = {
-      .binding_function = params->func,
-      .grid_dim = {params->gridDim.x, params->gridDim.y, params->gridDim.z},
-      .block_dim = {params->blockDim.x, params->blockDim.y, params->blockDim.z},
-      .workitem_count =
-          {
-              iree_hal_streaming_graph_node_kernel(stream_node)
-                  ->command.workitem_count[0],
-              iree_hal_streaming_graph_node_kernel(stream_node)
-                  ->command.workitem_count[1],
-              iree_hal_streaming_graph_node_kernel(stream_node)
-                  ->command.workitem_count[2],
-          },
-      .shared_memory_bytes = params->sharedMemBytes,
-      .buffer = params_ptr,
-      .buffer_size = params_size,
-      .flags = dispatch_flags,
-  };
-  if (iree_hal_streaming_graph_node_kernel(stream_node)->cooperative) {
-    dispatch_params.flags |= IREE_HAL_STREAMING_DISPATCH_FLAG_COOPERATIVE;
-  }
-  if (preserves_exact_extent &&
-      iree_any_bit_set(
-          symbol->export_info->flags,
-          HRX_EXECUTABLE_EXPORT_FLAG_REQUIRES_UNIFORM_WORKGROUPS)) {
-    iree_hal_streaming_module_release(module);
-    HIP_RETURN_ERROR(hipErrorInvalidValue);
   }
   iree_status_t set_status = iree_hal_streaming_graph_set_kernel_node_params(
       stream_node, symbol, &dispatch_params);

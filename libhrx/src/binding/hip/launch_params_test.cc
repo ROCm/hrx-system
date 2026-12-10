@@ -201,6 +201,20 @@ TEST(LaunchParamsTest, ValidateLaunchConfigurationRejectsInvalidDimensions) {
                 /*block_dim_z=*/1, /*shared_memory_bytes=*/0));
 }
 
+TEST(LaunchParamsTest, UnspecifiedLimitsStillRequireAValidBlockSize) {
+  iree_hal_streaming_device_t device = {};
+  auto validate_block = [&](unsigned int x, unsigned int y, unsigned int z) {
+    return iree_hip_validate_launch_configuration(
+        &device, nullptr, /*grid_dim_x=*/1, /*grid_dim_y=*/1,
+        /*grid_dim_z=*/1, x, y, z, /*shared_memory_bytes=*/0);
+  };
+  EXPECT_EQ(hipSuccess, validate_block(16, 16, 2));
+  EXPECT_EQ(hipErrorInvalidConfiguration, validate_block(16, 16, 0));
+  // Each axis fits in 32 bits, but the product is exactly 2^64.
+  EXPECT_EQ(hipErrorInvalidConfiguration,
+            validate_block(1u << 22, 1u << 21, 1u << 21));
+}
+
 TEST(LaunchParamsTest, ValidateLaunchConfigurationRejectsResourceExcess) {
   iree_hal_streaming_device_t device = {};
   InitializeLaunchDevice(&device);
