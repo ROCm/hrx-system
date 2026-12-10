@@ -144,18 +144,31 @@ TEST_F(DispatchTest, GeometryAndLdsRespectExecutableLimits) {
 TEST_F(DispatchTest, DirectArgumentsRespectDenseAndNativeExtents) {
   const auto config = iree_hal_make_static_dispatch_config(1, 1, 1);
   std::array<uint8_t, 40> constants = {};
+  // A device address and a 32-bit scalar precede hidden fields and padding.
   layout_.byte_length = 24;
   layout_.native_byte_length = 12;
-  layout_.constant_byte_length = 8;
-  IREE_ASSERT_OK(Prepare(config, 0, {constants.data(), 8}));
+  layout_.constant_byte_length = 4;
+  layout_.binding_count = 1;
+  IREE_ASSERT_OK(Prepare(config, 0, {constants.data(), 4}, 1));
   IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
-                        Prepare(config, 0, {constants.data(), 12}));
+                        Prepare(config, 0, {constants.data(), 12}, 1));
   const auto native = IREE_HAL_DISPATCH_FLAG_CUSTOM_DIRECT_ARGUMENTS;
   IREE_ASSERT_OK(Prepare(config, native, {constants.data(), 12}));
   IREE_ASSERT_OK(Prepare(config, native, {constants.data(), 24}));
   IREE_ASSERT_OK(Prepare(config, native, {constants.data(), 40}));
   IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
-                        Prepare(config, native, {constants.data(), 11}));
+                        Prepare(config, native, {constants.data(), 12}, 1));
+
+  const iree::Status short_block(
+      Prepare(config, native, {constants.data(), 11}));
+  EXPECT_EQ(short_block.code(), iree::StatusCode::kInvalidArgument);
+#if IREE_STATUS_FEATURES & IREE_STATUS_FEATURE_ANNOTATIONS
+  const auto message = iree_status_message(short_block.get());
+  EXPECT_NE(iree_string_view_find(message, IREE_SV("11"), 0),
+            IREE_STRING_VIEW_NPOS);
+  EXPECT_NE(iree_string_view_find(message, IREE_SV("12"), 0),
+            IREE_STRING_VIEW_NPOS);
+#endif
 }
 
 TEST_F(DispatchTest, DirectBindingRangesAcceptRemainingExtents) {

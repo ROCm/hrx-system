@@ -25,7 +25,7 @@ iree_status_t loom_serve_text_checkpoint_http_parse(
   const bool release =
       !suspend && iree_string_view_equal(request->method, IREE_SV("DELETE"));
   if (!checkpoint || (!create && !release && !(suspend && post)) ||
-      request->body.size) {
+      loom_serve_http_request_body_length(request)) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                             "use POST/DELETE /v1/checkpoints/NAME or POST "
                             "/v1/checkpoints/NAME/suspend with an empty body");

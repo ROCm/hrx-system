@@ -198,7 +198,7 @@ AMD_CLIENT_BAZEL_OPTIONS = (
     "--//libamdf/config:enabled=true",
     "--//libamdf/config:families=rdna,xdna",
     "--//runtime/config/hal:drivers=task,amd",
-    "--//loom/config/arch:enable=aie2p,amdgpu,vm,x86",
+    "--//loom/config/arch:enable=aie2p,aie4,amdgpu,vm,x86",
     "--//loom/config/execute:enable=iree_hal,iree_vm",
     "--//loom/config/import:enable=",
     "--//loom/config/emit:enable=elf,vm",
@@ -208,7 +208,7 @@ AMD_CLIENT_WINDOWS_BAZEL_OPTIONS = AMD_CLIENT_BAZEL_OPTIONS + (
     "--//build_tools/vulkan/config:enabled=true",
     "--//build_tools/d3d12/config:enabled=true",
     "--//runtime/config/hal:drivers=task,vulkan,amd",
-    "--//loom/config/arch:enable=aie2p,amdgpu,spirv,vm,x86",
+    "--//loom/config/arch:enable=aie2p,aie4,amdgpu,spirv,vm,x86",
     "--//loom/config/emit:enable=elf,spirv,vm",
 )
 AMD_GPU_BAZEL_TARGETS = (

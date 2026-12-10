@@ -39,12 +39,7 @@ iree_py_library(
         "//loom/py/loom/gen/support",
         "//loom/py/loom/gen/target:capability_presets",
         "//loom/py/loom/gen/target/arch/x86:packed_dot_contract",
-        "//loom/py/loom/target/arch/amd/xdna/aie2p:dialect",
-        "//loom/py/loom/target/arch/amdgpu:dialect",
-        "//loom/py/loom/target/arch/spirv:dialect",
-        "//loom/py/loom/target/arch/vm:dialect",
-        "//loom/py/loom/target/arch/wasm:dialect",
-        "//loom/py/loom/target/arch/x86:dialect",
+        "//loom/py/loom/target/arch:dialects",
     ],
 )
 

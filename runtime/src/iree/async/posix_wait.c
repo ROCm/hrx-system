@@ -33,7 +33,84 @@ int iree_async_posix_kqueue(void) {
   return fd;
 #endif
 }
-#endif  // IREE_PLATFORM_APPLE || IREE_PLATFORM_BSD
+
+iree_status_t iree_async_posix_send_closed_monitor_open(
+    int socket_fd, iree_async_primitive_t* out_monitor) {
+  int fd = iree_async_posix_kqueue();
+  if (fd < 0) {
+    return iree_make_status(iree_status_code_from_errno(errno),
+                            "kqueue for stream send closure");
+  }
+  struct kevent change;
+  EV_SET(&change, socket_fd, EVFILT_WRITE, EV_ADD | EV_CLEAR, 0, 0, NULL);
+  if (kevent(fd, &change, 1, NULL, 0, NULL) < 0) {
+    int error = errno;
+    close(fd);
+    return iree_make_status(iree_status_code_from_errno(error),
+                            "registering stream write filter");
+  }
+  *out_monitor = iree_async_primitive_from_fd(fd);
+  return iree_ok_status();
+}
+
+iree_status_t iree_async_posix_send_closed_monitor_check(int monitor_fd,
+                                                         bool* out_closed) {
+  struct kevent event;
+  struct timespec timeout = {0, 0};
+  int count = kevent(monitor_fd, NULL, 0, &event, 1, &timeout);
+  if (count < 0 && errno != EINTR) {
+    return iree_make_status(iree_status_code_from_errno(errno),
+                            "kevent for stream send closure");
+  }
+  if (count > 0 && (event.flags & EV_ERROR)) {
+    return iree_make_status(iree_status_code_from_errno((int)event.data),
+                            "servicing stream write filter");
+  }
+  // EV_CLEAR drains ordinary writability. Only EOF on the write filter
+  // means further writes are impossible.
+  *out_closed = count > 0 && (event.flags & EV_EOF);
+  return iree_ok_status();
+}
+
+#elif defined(IREE_PLATFORM_LINUX)
+#include <errno.h>
+#include <sys/epoll.h>
+#include <unistd.h>
+
+iree_status_t iree_async_posix_send_closed_monitor_open(
+    int socket_fd, iree_async_primitive_t* out_monitor) {
+  int fd = epoll_create1(EPOLL_CLOEXEC);
+  if (fd < 0) {
+    return iree_make_status(iree_status_code_from_errno(errno),
+                            "epoll_create1 for stream send closure");
+  }
+  // Older io_uring kernels add EPOLLRDHUP even when it was not requested.
+  // Filter down to the implicit HUP and ERR before exposing any readiness.
+  struct epoll_event event = {.events = EPOLLET};
+  if (epoll_ctl(fd, EPOLL_CTL_ADD, socket_fd, &event) != 0) {
+    int error = errno;
+    close(fd);
+    return iree_make_status(iree_status_code_from_errno(error),
+                            "epoll_ctl for stream send closure");
+  }
+  *out_monitor = iree_async_primitive_from_fd(fd);
+  return iree_ok_status();
+}
+
+iree_status_t iree_async_posix_send_closed_monitor_check(int monitor_fd,
+                                                         bool* out_closed) {
+  struct epoll_event event;
+  int count = epoll_wait(monitor_fd, &event, 1, 0);
+  if (count < 0 && errno != EINTR) {
+    return iree_make_status(iree_status_code_from_errno(errno),
+                            "epoll_wait for stream send closure");
+  }
+  // An advisory error-queue entry can produce EPOLLERR alone. EPOLLET
+  // prevents a busy loop without consuming the entry or clearing SO_ERROR.
+  *out_closed = count > 0 && (event.events & EPOLLHUP);
+  return iree_ok_status();
+}
+#endif  // POSIX platforms
 
 #if defined(IREE_PLATFORM_APPLE)
 int iree_async_darwin_poll_until(struct pollfd* fds, nfds_t count,

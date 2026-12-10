@@ -114,11 +114,13 @@ void Exercise(const std::string& wire_request) {
   }
 
   loom_serve_model_configuration_t configuration = {};
+  iree_string_builder_t json_storage;
+  iree_string_builder_initialize(iree_allocator_system(), &json_storage);
   iree_string_view_t json;
   loom_runtime_package_t* package = nullptr;
   if (iree_status_is_ok(status)) {
     status = loom_serve_http_package_parse(request, iree_allocator_system(),
-                                           &json, &package);
+                                           &json_storage, &json, &package);
   }
   if (iree_status_is_ok(status)) {
     status = loom_serve_model_configuration_initialize(
@@ -126,6 +128,7 @@ void Exercise(const std::string& wire_request) {
         &configuration);
   }
   loom_runtime_package_release(package);
+  iree_string_builder_deinitialize(&json_storage);
   loom_serve_model_configuration_deinitialize(&configuration);
   iree_status_free(status);
   loom_serve_http_request_parser_free(parser);

@@ -14,10 +14,12 @@
 #include "loom/util/adaptive_sort.h"
 
 typedef struct loom_aie2p_program_catalog_stream_t {
-  // Exact linked contents and program-memory address.
+  // Exact linked program bytes.
   const loom_native_section_t* section;
+  // Tile-relative destination in the program-memory configuration aperture.
+  uint32_t destination_offset;
   // Non-root group ordinal, also the relative descriptor index.
-  iree_host_size_t ordinal;
+  uint32_t ordinal;
   // Framed offset within the catalog; identical streams share this range.
   uint32_t offset;
   // Framed byte length, including the final ordered completion read.
@@ -27,8 +29,8 @@ typedef struct loom_aie2p_program_catalog_stream_t {
 static int loom_aie2p_program_catalog_compare(
     const loom_aie2p_program_catalog_stream_t* a,
     const loom_aie2p_program_catalog_stream_t* b) {
-  if (a->section->address != b->section->address) {
-    return a->section->address < b->section->address ? -1 : 1;
+  if (a->destination_offset != b->destination_offset) {
+    return a->destination_offset < b->destination_offset ? -1 : 1;
   }
   const iree_const_byte_span_t x = a->section->contents;
   const iree_const_byte_span_t y = b->section->contents;
@@ -47,16 +49,6 @@ static bool loom_aie2p_program_catalog_less(
 LOOM_DEFINE_ADAPTIVE_SORT(loom_aie2p_program_catalog_sort,
                           loom_aie2p_program_catalog_stream_t,
                           loom_aie2p_program_catalog_less)
-
-static const loom_native_section_t* loom_aie2p_program_catalog_section(
-    const loom_aie2p_program_layout_group_t* group,
-    const loom_aie2p_linked_tile_t* linked) {
-  return &linked->assembly
-              .sections[linked->assembly
-                            .contribution_layouts
-                                [group->native.section_contribution_index]
-                            .section_index];
-}
 
 static loom_aie2p_program_record_t loom_aie2p_program_catalog_block(
     uint32_t address, const uint32_t* words, iree_host_size_t count) {
@@ -87,14 +79,17 @@ iree_status_t loom_aie2p_program_catalog_build(
   IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
       arena, stream_count, sizeof(*streams), (void**)&streams));
   for (iree_host_size_t i = 0; i < stream_count; ++i) {
+    const iree_host_size_t contribution =
+        layout->groups[i + 1].native.section_contribution_index;
+    const iree_host_size_t section =
+        linked->assembly.contribution_layouts[contribution].section_index;
     streams[i] = (loom_aie2p_program_catalog_stream_t){
-        .section =
-            loom_aie2p_program_catalog_section(&layout->groups[i + 1], linked),
-        .ordinal = i};
+        .section = &linked->assembly.sections[section],
+        .destination_offset = compute->memory.program_configuration_offset +
+                              linked->section_placements[section].owner_offset,
+        .ordinal = (uint32_t)i};
   }
   loom_aie2p_program_catalog_sort(streams, stream_count);
-  const uint32_t aperture =
-      compute->memory.program_load_base - compute->memory.program_base;
   uint64_t catalog_length = 0;
   for (iree_host_size_t i = 0; i < stream_count; ++i) {
     if (i != 0 &&
@@ -104,7 +99,7 @@ iree_status_t loom_aie2p_program_catalog_build(
     } else {
       const loom_native_section_t* section = streams[i].section;
       const iree_host_size_t words = loom_aie2p_control_packet_write_word_count(
-          aperture + (uint32_t)section->address, section->contents.data_length);
+          streams[i].destination_offset, section->contents.data_length);
       streams[i].offset = (uint32_t)catalog_length;
       streams[i].length = (uint32_t)((words + 2) * sizeof(uint32_t));
       catalog_length += streams[i].length;
@@ -134,12 +129,9 @@ iree_status_t loom_aie2p_program_catalog_build(
       LOOM_XDNA_REGISTER_FIELD_MEMORY_TILE_DMA_CHANNEL_MM2S_CONTROL_RESET;
   const uint32_t reset_address = (uint32_t)loom_xdna_register_field_address(
       family, reset_field, binding->memory, &engine);
-  const uint32_t status_address =
-      (uint32_t)loom_xdna_register_field_address(
-          family,
-          LOOM_XDNA_REGISTER_FIELD_CORE_TILE_CONTROL_STATUS_FIRST_HEADER_PARITY_ERROR,
-          binding->compute, NULL) &
-      ((UINT32_C(1) << family->row_shift) - 1);
+  const uint32_t status_address = loom_xdna_register_field_offset(
+      LOOM_XDNA_REGISTER_FIELD_CORE_TILE_CONTROL_STATUS_FIRST_HEADER_PARITY_ERROR,
+      NULL);
   for (iree_host_size_t i = 0; i < stream_count; ++i) {
     const loom_aie2p_program_catalog_stream_t* stream = &streams[i];
     const loom_native_section_t* section = stream->section;
@@ -147,7 +139,7 @@ iree_status_t loom_aie2p_program_catalog_build(
       const uint32_t header =
           loom_aie2p_control_packet_parity(binding->code_packet);
       uint32_t* end = loom_aie2p_control_packet_store_writes(
-          header, aperture + (uint32_t)section->address, section->contents,
+          header, stream->destination_offset, section->contents,
           words + stream->offset / 4);
       end[0] = header;
       end[1] = loom_aie2p_control_packet_read(status_address, 1,
@@ -172,10 +164,9 @@ iree_status_t loom_aie2p_program_catalog_build(
             binding->memory, &ordinal),
         descriptor, 8);
   }
-  const uint32_t address =
-      ((uint32_t)binding->memory.column << family->column_shift) |
-      ((uint32_t)binding->memory.row << family->row_shift) |
-      (memory->memory.local_base + (uint32_t)offset);
+  const uint32_t address = (uint32_t)loom_xdna_array_tile_address(
+      family, binding->memory,
+      memory->memory.data_configuration_offset + (uint32_t)offset);
   *out_catalog = (loom_aie2p_program_catalog_t){
       .memory = binding->memory,
       .offset = (uint32_t)offset,

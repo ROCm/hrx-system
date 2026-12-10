@@ -46,6 +46,38 @@ TEST(PackageTest, ImmutableBytesAndSourcesOutlivePackage) {
   loomc_source_release(source);
 }
 
+TEST(PackageTest, SequenceFilesOutliveInputsAndPackage) {
+  const std::string expected("segmented\0source\r\n\xFF", 19);
+  iree_byte_span_t input_storage = iree_byte_span_empty();
+  IREE_ASSERT_OK(iree_allocator_clone(
+      iree_allocator_system(),
+      iree_make_const_byte_span(expected.data(), expected.size()),
+      (void**)&input_storage.data));
+  input_storage.data_length = expected.size();
+  iree_byte_sequence_t* sequence = nullptr;
+  IREE_ASSERT_OK(iree_byte_sequence_create_from_span_move(
+      &input_storage, iree_allocator_system(), &sequence));
+  const loom_runtime_package_sequence_file_t file = {
+      .path = IREE_SV("model/provider.loombc"),
+      .contents = sequence,
+  };
+  loom_runtime_package_t* package = nullptr;
+  IREE_ASSERT_OK(loom_runtime_package_create_from_sequences(
+      IREE_SV("model/model.json"), 1, &file, iree_allocator_system(),
+      &package));
+  iree_byte_sequence_release(sequence);
+
+  loomc_source_t* source = nullptr;
+  IREE_ASSERT_OK(
+      loom_runtime_package_open(package, IREE_SV("provider.loombc"), &source));
+  loom_runtime_package_release(package);
+  const auto contents = loomc_source_contents(source);
+  EXPECT_EQ(std::string(reinterpret_cast<const char*>(contents.data),
+                        contents.data_length),
+            expected);
+  loomc_source_release(source);
+}
+
 TEST(PackageTest, RejectsAmbiguousNamesAndDuplicateMembers) {
   for (const auto* name : {"", "/root.loom", "C:/root.loom", "a\\b.loom",
                            "../a.loom", "a/../b.loom", "./a.loom", "a//b.loom",
@@ -69,6 +101,16 @@ TEST(PackageTest, RejectsAmbiguousNamesAndDuplicateMembers) {
       IREE_STATUS_INVALID_ARGUMENT,
       loom_runtime_package_create(IREE_SV("model.json"), 2, duplicate,
                                   iree_allocator_system(), &package));
+  EXPECT_EQ(package, nullptr);
+
+  const loom_runtime_package_sequence_file_t missing_contents = {
+      .path = IREE_SV("a.loom"),
+      .contents = nullptr,
+  };
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                        loom_runtime_package_create_from_sequences(
+                            IREE_SV("model.json"), 1, &missing_contents,
+                            iree_allocator_system(), &package));
   EXPECT_EQ(package, nullptr);
 }
 

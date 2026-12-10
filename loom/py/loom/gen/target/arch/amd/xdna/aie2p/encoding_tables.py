@@ -20,10 +20,7 @@ from loom.gen.target.arch.amd.xdna.aie2p import machine_tables
 from loom.gen.target.low.compiler import compile_descriptor_set
 from loom.gen.target.low.low_descriptors import generate_descriptor_set
 from loom.target.arch.amd.xdna.aie.encoding import (
-    BundleFieldEncoding,
-    EncodingTable,
     InstructionEncoding,
-    InstructionFieldEncoding,
     encode_witness,
     instruction_fixed_pattern_overlaps,
     validate_encoding_table,
@@ -49,11 +46,13 @@ from loom.target.arch.amd.xdna.aie2p.core_encoding_data import (
     CORE_ENCODING_TABLE,
     CORE_ENCODING_WITNESSES,
     LLVM_AIE_SOURCE_COMMIT,
+    MAX_PACKET_BYTES,
     SLOT_BIT_COUNTS,
 )
 from loom.target.arch.amd.xdna.aie2p.core_machine_data import (
     BFP_STORAGE_FIELDS,
     CORE_MACHINE_TABLE,
+    CORE_REGISTER_ENCODINGS,
     DIMENSION_FIELDS,
     STACK_COMPOSITE_FIELDS,
 )
@@ -68,11 +67,7 @@ from loom.target.arch.amd.xdna.aie2p.core_stack_descriptors import (
 )
 from loom.target.low_descriptors import DescriptorFlag, OperandRole
 
-_NATIVE_MAX_PACKET_SIZE = 16
 _NATIVE_MAX_BUNDLE_SLOT_COUNT = 8
-
-_MappingKey = tuple[tuple[int, int], ...]
-_MappingRange = tuple[int, int, int]
 
 
 def _hex_u64(value: int) -> str:
@@ -80,7 +75,7 @@ def _hex_u64(value: int) -> str:
 
 
 def _byte_initializer(value: int) -> str:
-    values = value.to_bytes(_NATIVE_MAX_PACKET_SIZE, "little")
+    values = value.to_bytes(MAX_PACKET_BYTES, "little")
     return "{" + ", ".join(f"0x{byte:02x}" for byte in values) + "}"
 
 
@@ -88,28 +83,6 @@ def _slot_c_id(slot: str) -> str:
     if slot not in SLOT_BIT_COUNTS:
         raise ValueError(f"unknown AIE2P physical slot '{slot}'")
     return f"LOOM_AIE2P_SLOT_{slot.upper()}"
-
-
-def _mapping_key(
-    field: InstructionFieldEncoding | BundleFieldEncoding,
-) -> _MappingKey:
-    return tuple((mapping.target_bit, mapping.value_bit) for mapping in field.mappings)
-
-
-def _coalesce_mapping_ranges(mapping_key: _MappingKey) -> tuple[_MappingRange, ...]:
-    ranges: list[_MappingRange] = []
-    for target_bit, value_bit in mapping_key:
-        if ranges:
-            target_start, value_start, bit_count = ranges[-1]
-            if target_bit == target_start + bit_count and value_bit == value_start + bit_count:
-                ranges[-1] = (target_start, value_start, bit_count + 1)
-                continue
-        ranges.append((target_bit, value_bit, 1))
-    return tuple(ranges)
-
-
-def _mapping_value_bit_count(mapping_key: _MappingKey) -> int:
-    return max(value_bit for _target_bit, value_bit in mapping_key) + 1
 
 
 def _build_name_table(names: Sequence[str], table_name: str) -> tuple[dict[str, tuple[int, int]], list[str]]:
@@ -131,19 +104,8 @@ def _build_name_table(names: Sequence[str], table_name: str) -> tuple[dict[str, 
     return rows, lines
 
 
-def _validate_singleton_bundle_formats(table: EncodingTable) -> None:
-    """Proves that native packet placement can issue every instruction alone."""
-    singleton_slots = {bundle_format.fields[0].slot for bundle_format in table.bundle_formats if len(bundle_format.fields) == 1}
-    # AIE2P's exact slot signatures are not downward closed. Membership in a
-    # larger format does not let an instruction start an otherwise empty packet.
-    for slot in sorted({instruction.slot for instruction in table.instructions}):
-        if slot not in singleton_slots:
-            raise ValueError(f"AIE2P instruction slot '{slot}' has no exact singleton bundle format")
-
-
 def _emit_encoding_tables() -> str:
-    validate_encoding_table(CORE_ENCODING_TABLE, SLOT_BIT_COUNTS)
-    _validate_singleton_bundle_formats(CORE_ENCODING_TABLE)
+    validate_encoding_table(CORE_ENCODING_TABLE, SLOT_BIT_COUNTS, maximum_packet_bytes=MAX_PACKET_BYTES)
     for witness in CORE_ENCODING_WITNESSES:
         actual_bytes = encode_witness(CORE_ENCODING_TABLE, witness)
         if actual_bytes != witness.expected_bytes:
@@ -161,8 +123,7 @@ def _emit_encoding_tables() -> str:
     if len(field_names) > 0xFF:
         raise ValueError("instruction field table exceeds compact uint8 identifiers")
 
-    all_fields = tuple(field for instruction in instructions for field in instruction.fields) + tuple(field for bundle in bundle_formats for field in bundle.fields)
-    mapping_keys = tuple(sorted({_mapping_key(field) for field in all_fields}))
+    mapping_keys = tuple(sorted({field.ranges for instruction in instructions for field in instruction.fields}))
     if len(mapping_keys) > 0x100:
         raise ValueError("mapping pattern table exceeds compact uint8 identifiers")
     mapping_pattern_ids = {mapping_key: index for index, mapping_key in enumerate(mapping_keys)}
@@ -170,13 +131,12 @@ def _emit_encoding_tables() -> str:
     mapping_range_lines: list[str] = []
     mapping_pattern_lines: list[str] = []
     mapping_range_count = 0
-    for mapping_key in mapping_keys:
-        ranges = _coalesce_mapping_ranges(mapping_key)
+    for ranges in mapping_keys:
         if mapping_range_count > 0xFF:
             raise ValueError("mapping range table exceeds compact uint8 offsets")
         if len(ranges) > 0xFF:
             raise ValueError("mapping pattern exceeds compact uint8 range counts")
-        value_bit_count = _mapping_value_bit_count(mapping_key)
+        value_bit_count = sum(part.bit_count for part in ranges)
         if value_bit_count > 64:
             raise ValueError("mapping pattern value width exceeds uint64")
         mapping_pattern_lines.append(f"    {{.bit_range_offset = {mapping_range_count}, .bit_range_count = {len(ranges)}, .value_bit_count = {value_bit_count}}},")
@@ -186,7 +146,7 @@ def _emit_encoding_tables() -> str:
     if mapping_range_count > 0x100:
         raise ValueError("mapping range table exceeds compact uint8 address space")
 
-    instruction_field_keys = tuple(sorted({(field_ids[field.name], mapping_pattern_ids[_mapping_key(field)]) for instruction in instructions for field in instruction.fields}))
+    instruction_field_keys = tuple(sorted({(field_ids[field.name], mapping_pattern_ids[field.ranges]) for instruction in instructions for field in instruction.fields}))
     if len(instruction_field_keys) > 0x100:
         raise ValueError("instruction field layout table exceeds compact uint8 identifiers")
     instruction_field_ids = {field_key: index for index, field_key in enumerate(instruction_field_keys)}
@@ -201,7 +161,7 @@ def _emit_encoding_tables() -> str:
         return (
             slot_indices[instruction.slot],
             instruction.fixed_mask,
-            tuple(instruction_field_ids[(field_ids[field.name], mapping_pattern_ids[_mapping_key(field)])] for field in instruction.fields),
+            tuple(instruction_field_ids[(field_ids[field.name], mapping_pattern_ids[field.ranges])] for field in instruction.fields),
         )
 
     instruction_layout_keys = tuple(sorted({instruction_layout_key(instruction) for instruction in instructions}))
@@ -243,13 +203,21 @@ def _emit_encoding_tables() -> str:
     )
     bundle_field_lines: list[str] = []
     bundle_layout_lines = ["    {.fixed_mask = {0}},"]
-    for bundle_format in bundle_formats:
+    bundle_index_lines: list[str] = []
+    for format_id, bundle_format in enumerate(bundle_formats, start=1):
         field_offset = len(bundle_field_lines)
         if field_offset > 0xFFFF:
             raise ValueError("bundle field table exceeds uint16 offsets")
         if len(bundle_format.fields) > _NATIVE_MAX_BUNDLE_SLOT_COUNT:
             raise ValueError(f"{bundle_format.name} has {len(bundle_format.fields)} slots; native decoded-bundle capacity is {_NATIVE_MAX_BUNDLE_SLOT_COUNT}")
-        bundle_field_lines.extend((f"    {{.slot_id = {_slot_c_id(field.slot)}, .mapping_pattern_id = {mapping_pattern_ids[_mapping_key(field)]}}},") for field in bundle_format.fields)
+        slot_bits: list[str] = []
+        for field in bundle_format.fields:
+            slot_id = _slot_c_id(field.slot)
+            byte_offset, shift = bundle_format.slot_window(field)
+            bundle_field_lines.append(f"    {{.slot_id = {slot_id}, .byte_offset = {byte_offset}, .shift = {shift}}},")
+            slot_bits.append(f"(1u << ({slot_id} - 1))")
+        slot_mask = " | ".join(slot_bits)
+        bundle_index_lines.append(f"    [{slot_mask}] = {format_id},")
         name_offset, name_length = bundle_name_rows[bundle_format.name]
         bundle_layout_lines.extend(
             [
@@ -261,6 +229,7 @@ def _emit_encoding_tables() -> str:
                 f"        .name_length = {name_length},",
                 f"        .bit_count = {bundle_format.bit_count},",
                 f"        .field_count = {len(bundle_format.fields)},",
+                f"        .slot_mask = {slot_mask},",
                 "    },",
             ]
         )
@@ -268,6 +237,9 @@ def _emit_encoding_tables() -> str:
         raise ValueError("bundle field table exceeds uint16 rows")
 
     slot_bit_count_lines = [f"    [{_slot_c_id(slot)}] = {SLOT_BIT_COUNTS[slot]}," for slot in slot_order]
+    nops = tuple(instructions[instruction_ids[name] - 1] for name in ("NOP", "NOPA", "NOPB", "NOPM", "NOPS", "NOPV", "NOPX", "NOPXM"))
+    if sorted(nop.slot for nop in nops) != sorted(slot_order) or any(nop.fields for nop in nops):
+        raise ValueError("each AIE2P slot must have exactly one fixed NOP")
     search_order: list[int] = []
     search_range_lines: list[str] = []
     for slot in slot_order:
@@ -308,7 +280,7 @@ def _emit_encoding_tables() -> str:
         f"static_assert(LOOM_AIE2P_SLOT_COUNT == {len(SLOT_BIT_COUNTS) + 1},",
         '              "AIE2P slot table must cover every public identifier");',
         "static_assert(LOOM_AIE2P_ENCODING_MAX_PACKET_SIZE ==",
-        f"                  {_NATIVE_MAX_PACKET_SIZE}u,",
+        f"                  {MAX_PACKET_BYTES}u,",
         '              "AIE2P packet storage must match generated tables");',
         "static_assert(LOOM_AIE2P_ENCODING_MAX_BUNDLE_SLOT_COUNT ==",
         f"                  {_NATIVE_MAX_BUNDLE_SLOT_COUNT}u,",
@@ -321,6 +293,10 @@ def _emit_encoding_tables() -> str:
         "static const uint8_t",
         "    kLoomAie2pSlotBitCounts[LOOM_AIE2P_SLOT_COUNT] = {",
         *slot_bit_count_lines,
+        "};",
+        "",
+        "static const uint64_t kLoomAie2pSlotNops[LOOM_AIE2P_SLOT_COUNT] = {",
+        *(f"    [{_slot_c_id(nop.slot)}] = {_hex_u64(nop.fixed_value)}," for nop in nops),
         "};",
         "",
         "static const iree_string_view_t kLoomAie2pEncodingFieldNames[] = {",
@@ -367,8 +343,7 @@ def _emit_encoding_tables() -> str:
         *instruction_form_lines,
         "};",
         "",
-        "static const loom_aie2p_bundle_field_layout_t",
-        "    kLoomAie2pBundleFields[] = {",
+        "static const loom_aie_bundle_field_t kLoomAie2pBundleFields[] = {",
         *bundle_field_lines,
         "};",
         "",
@@ -376,6 +351,11 @@ def _emit_encoding_tables() -> str:
         "",
         "static const loom_aie2p_bundle_layout_t kLoomAie2pBundleLayouts[] = {",
         *bundle_layout_lines,
+        "};",
+        "",
+        f"static const uint{8 if len(bundle_formats) <= 255 else 16}_t",
+        "    kLoomAie2pBundleFormatsByMask[1u << (LOOM_AIE2P_SLOT_COUNT - 1)] = {",
+        *bundle_index_lines,
         "};",
         "",
         "static const uint16_t kLoomAie2pInstructionSearchOrder[] = {",
@@ -581,22 +561,7 @@ def _emit_register_tables() -> str:
 
     instructions = tuple(sorted(CORE_ENCODING_TABLE.instructions, key=lambda row: row.name))
     instruction_ids = {instruction.name: index for index, instruction in enumerate(instructions, start=1)}
-    field_ids = {
-        name: index
-        for index, name in enumerate(
-            sorted({field.name for instruction in instructions for field in instruction.fields}),
-            start=1,
-        )
-    }
     forms = {form.name: form for form in CORE_MACHINE_TABLE.forms}
-    adapter_ids = {
-        adapter.name: index
-        for index, adapter in enumerate(
-            sorted(CORE_MACHINE_TABLE.register_adapters, key=lambda row: row.name),
-            start=1,
-        )
-    }
-
     aggregate_encoding_infos = []
     for recipe in AGGREGATE_MOVE_RECIPES:
         if recipe.component_kind == "scalar":
@@ -615,13 +580,14 @@ def _emit_register_tables() -> str:
             or {field.name for field in instruction.fields} != {"dst", "src"}
         ):
             raise ValueError(f"{form_name}: aggregate move encoding must have adapted dst/src fields")
+        placements = {field.name: field.placement for field in instruction.fields}
         aggregate_encoding_infos.append(
             (
                 instruction_ids[form_name],
-                field_ids["dst"],
-                field_ids["src"],
-                adapter_ids[form.outputs[0].type_name],
-                adapter_ids[form.inputs[0].type_name],
+                placements["dst"],
+                placements["src"],
+                CORE_REGISTER_ENCODINGS.base(form.outputs[0].type_name),
+                CORE_REGISTER_ENCODINGS.base(form.inputs[0].type_name),
             )
         )
     lines.extend(
@@ -647,8 +613,8 @@ def _emit_register_tables() -> str:
             "static const loom_aie2p_move_step_encoding_info_t",
             "    kMoveAggregateEncodingInfos[] = {",
             *(
-                f"    {{{instruction_id}, {destination_field_id}, {source_field_id}, {destination_adapter_id}, {source_adapter_id}}},"
-                for instruction_id, destination_field_id, source_field_id, destination_adapter_id, source_adapter_id in aggregate_encoding_infos
+                f"    {{{instruction_id}, {destination_field_id}, {source_field_id}, {destination_base}, {source_base}}},"
+                for instruction_id, destination_field_id, source_field_id, destination_base, source_base in aggregate_encoding_infos
             ),
             "};",
             "",
@@ -819,7 +785,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     for path, generate in (
         (args.encoding_output, _emit_encoding_tables),
-        (args.machine_output, lambda: machine_tables.emit_tables(CORE_MACHINE_TABLE, CORE_ENCODING_TABLE)),
+        (args.machine_output, lambda: machine_tables.emit_tables(CORE_MACHINE_TABLE, CORE_ENCODING_TABLE, CORE_REGISTER_ENCODINGS)),
         (args.register_output, _emit_register_tables),
         (args.spill_output, _emit_spill_tables),
     ):

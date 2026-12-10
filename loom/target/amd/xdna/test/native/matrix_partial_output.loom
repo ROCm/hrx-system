@@ -1,0 +1,44 @@
+// Only the middle tile is written. Both other tiles are part of the same
+// writable view, so transferring the whole record back must preserve them.
+// An odd panel count separates DMA length from accumulator alignment.
+kernel.def @middle() {
+  %unit = index.constant 1 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
+} launch(%input_arg: buffer, %output_arg: buffer) {
+  %input, %output = buffer.assume.alignment %input_arg, %output_arg {minimum_alignment = 64} : buffer, buffer
+  %origin = index.constant 0 : offset
+  %extent = index.constant 8 : index
+  %unsigned = encoding.define #encoding.u8<payload_elements=64, payload_packing=target_fragment, payload_registers=16> : encoding<schema>
+  %panels = buffer.view %input[%origin] : buffer -> view<192xi8>
+  %results = buffer.view %output[%origin] : buffer -> view<24x8xi32>
+  %left = vector.load %panels[0] : view<192xi8> -> vector<64xi8>
+  %right = vector.load %panels[128] : view<192xi8> -> vector<64xi8>
+  %lhs = vector.fragment<lhs> %left shape [%extent, %extent] using {schema = %unsigned : encoding<schema>} : vector<64xi8>
+  %rhs = vector.fragment<rhs> %right shape [%extent, %extent] : vector<64xi8>
+  %initial = vector.splati 0 : vector<64xi32>
+  %init = vector.fragment<init> %initial shape [%extent, %extent] : vector<64xi32>
+  %product = vector.mma %lhs, %rhs, %init : vector<64xi8>, vector<64xi8>, vector<64xi32>
+  vector.fragment.store<result> %product, %results[8, 0] shape [%extent, %extent] : vector<64xi32>, view<24x8xi32>
+  kernel.return
+}
+
+// Each dot product is eight copies of unsigned 255 times signed -1.
+func.def @reference(%input: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %results = buffer.view %output[%origin] : buffer -> view<192xi32>
+  %product = vector.splati -2040 : vector<64xi32>
+  vector.store %product, %results[64] : vector<64xi32>, view<192xi32>
+  func.return
+}
+
+check.scenario @preserve_other_tiles {
+  check.trial[3](%trial: index, %entropy: check.entropy) {
+    %seed = check.entropy.read %entropy[%trial] : check.entropy -> i64
+    %input = check.generate.fill value(-1) : tensor<192xi8>
+    %output = check.generate.random.uniform seed(%seed) range(-65535 to 65535) : tensor<192xi32>
+    check.compare<@middle, @reference>(%input, %output) : (tensor<192xi8>, tensor<192xi32>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<192xi32>
+    }
+  }
+  check.return
+}

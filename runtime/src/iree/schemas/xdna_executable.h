@@ -57,7 +57,14 @@ enum {
   IREE_XDNA_ELF_METADATA_MAGIC = 0x414E4458,
   IREE_XDNA_ELF_METADATA_VERSION = 3,
   IREE_XDNA_ELF_NATIVE_TRANSACTION_0_1 = 1,
+  IREE_XDNA_ELF_NATIVE_CONTROLLER_1 = 2,
+  IREE_XDNA_ELF_CONTROLLER_PAGE_SIZE = 8192,
 };
+
+// Common AIE4 instructions and the primary controller page protocol. Core
+// features specific to one AIE4 variant require a distinct execution profile.
+#define IREE_XDNA_ELF_PROFILE_AIE4 UINT64_C(0x4149453400000001)
+#define IREE_XDNA_ELF_ABI_CONTROLLER_1 UINT64_C(0x4345525400000001)
 
 // Fixed ELF identity for a canonical XDNA executable image.
 typedef enum iree_xdna_elf_identity_e {
@@ -69,11 +76,14 @@ typedef enum iree_xdna_elf_identity_e {
   IREE_XDNA_ELF_FILE_TYPE_EXEC = 2,
   IREE_XDNA_ELF_MACHINE_AIE = 264,
   IREE_XDNA_ELF_AIE2P_FLAGS = 3,
+  IREE_XDNA_ELF_AIE4_FLAGS = 6,
 } iree_xdna_elf_identity_t;
 
-// Supported XDNA target-generation identities.
+// Native images use the core architecture value in both their ELF flags and
+// their metadata. The execution profile distinguishes finer ISA requirements.
 typedef enum iree_xdna_target_generation_e {
-  IREE_XDNA_TARGET_GENERATION_AIE2P = 3,
+  IREE_XDNA_TARGET_GENERATION_AIE2P = IREE_XDNA_ELF_AIE2P_FLAGS,
+  IREE_XDNA_TARGET_GENERATION_AIE4 = IREE_XDNA_ELF_AIE4_FLAGS,
 } iree_xdna_target_generation_t;
 
 // ELF program-header permission bits used by the XDNA image ABI.
@@ -104,6 +114,11 @@ typedef enum iree_xdna_elf_relocation_kind_e {
   // other bits, require four-byte alignment, and accept at most 48 address
   // bits.
   IREE_XDNA_ELF_RELOCATION_KIND_SHIM_ADDRESS = 1,
+  // AIE4 shim BD. The first word holds address bits 56:32 in bits 24:0.
+  // The second holds bits 31:2. Preserve every other bit in both words.
+  IREE_XDNA_ELF_RELOCATION_KIND_SHIM_ADDRESS_57 = 3,
+  // Controller DMA external address. Two whole words, low then high.
+  IREE_XDNA_ELF_RELOCATION_KIND_CONTROLLER_ADDRESS_64 = 4,
 } iree_xdna_elf_relocation_kind_t;
 
 // Runtime resource kind supplied through one binding.

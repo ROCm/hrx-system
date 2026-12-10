@@ -150,19 +150,17 @@ class XdnaContextFixture : public XdnaDeviceFixture {
  protected:
   void SetUp() override {
     ASSERT_NO_FATAL_FAILURE(XdnaDeviceFixture::SetUp());
-    amdf_xdna_device_info_t device_info = {};
-    device_info.type = AMDF_STRUCTURE_TYPE_XDNA_DEVICE_INFO;
-    device_info.structure_size = sizeof(device_info);
-    ASSERT_EQ(xdna_api_->device_query_info(device_, &device_info),
+    ASSERT_EQ(xdna_api_->device_query_info(device_, &device_info_),
               AMDF_STATUS_OK);
-    ASSERT_NE(device_info.context.scheduling_modes &
+    ASSERT_NE(device_info_.context.scheduling_modes &
                   AMDF_XDNA_SCHEDULING_MODE_TIME_SLICED,
               0u)
         << "required time-sliced XDNA contexts are unavailable";
     amdf_xdna_context_create_info_t create_info = {};
     create_info.type = AMDF_STRUCTURE_TYPE_XDNA_CONTEXT_CREATE_INFO;
     create_info.structure_size = sizeof(create_info);
-    create_info.logical_column_count = 1;
+    create_info.logical_column_count =
+        device_info_.context.minimum_column_count;
     create_info.physical_column_origin = AMDF_XDNA_PHYSICAL_COLUMN_ORIGIN_ANY;
     create_info.acceptable_scheduling_modes =
         AMDF_XDNA_SCHEDULING_MODE_TIME_SLICED;
@@ -177,6 +175,11 @@ class XdnaContextFixture : public XdnaDeviceFixture {
     }
   }
 
+  // Effective instruction and placement contracts of the shared device.
+  amdf_xdna_device_info_t device_info_ = {
+      .type = AMDF_STRUCTURE_TYPE_XDNA_DEVICE_INFO,
+      .structure_size = sizeof(device_info_),
+  };
   // Case-owned execution context, released after all of its children.
   amdf_xdna_context_t* context_ = nullptr;
 };

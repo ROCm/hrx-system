@@ -18,14 +18,14 @@
 #include "loom/ir/module.h"
 #include "loom/ops/low/ops.h"
 #include "loom/ops/op_defs.h"
-#include "loom/target/arch/amd/xdna/aie2p/array/abi_layout.h"
 #include "loom/target/arch/amd/xdna/aie2p/array/binding.h"
 #include "loom/target/arch/amd/xdna/aie2p/array/channel_resources.h"
 #include "loom/target/arch/amd/xdna/aie2p/array/local_memory.h"
 #include "loom/target/arch/amd/xdna/aie2p/array/resident_plan.h"
-#include "loom/target/arch/amd/xdna/aie2p/array/route.h"
 #include "loom/target/arch/amd/xdna/aie2p/array/topology.h"
 #include "loom/target/arch/amd/xdna/aie2p/descriptors/array_descriptors.h"
+#include "loom/target/arch/amd/xdna/array/abi_layout.h"
+#include "loom/target/arch/amd/xdna/array/route.h"
 #include "loom/target/arch/amd/xdna/error_catalog.h"
 #include "loom/util/fact_table.h"
 
@@ -153,8 +153,8 @@ typedef struct loom_aie2p_array_plan_builder_t {
   // Retained completion resources sharing the binding-plan allocation.
   loom_aie2p_array_completion_route_t* completion_routes;
   // Physical sender prefixes indexed by the topology's canonical channel.
-  loom_aie2p_array_route_tree_t* route_trees;
-  loom_aie2p_array_route_builder_t route_builder;
+  loom_xdna_array_route_tree_t* route_trees;
+  loom_xdna_array_route_builder_t route_builder;
 
   iree_host_size_t group_cursor;
   iree_host_size_t binding_cursor;
@@ -364,7 +364,7 @@ static void loom_aie2p_array_extract_binding(
     builder->plan->binding_slot_count = iree_max(
         builder->plan->binding_slot_count,
         (uint32_t)iree_min(required_slot_count,
-                           (uint64_t)LOOM_AIE2P_ARRAY_MAX_BINDING_SLOT_COUNT));
+                           (uint64_t)LOOM_XDNA_ARRAY_MAX_BINDING_SLOT_COUNT));
   }
   loom_aie2p_array_define_entity(builder, binding->value_id,
                                  LOOM_AIE2P_ARRAY_ENTITY_BINDING,
@@ -1020,7 +1020,7 @@ static iree_status_t loom_aie2p_array_admit_compute_endpoint_cardinality(
       direction == LOOM_XDNA_DMA_DIRECTION_MEMORY_TO_STREAM
           ? &demands->compute_memory_to_stream_channels
           : &demands->compute_stream_to_memory_channels;
-  if (*directional_channel_count == totals->dma_channel_count_per_direction) {
+  if (*directional_channel_count == totals->dma_channel_counts[direction - 1]) {
     const iree_string_view_t reason =
         direction == LOOM_XDNA_DMA_DIRECTION_MEMORY_TO_STREAM
             ? IREE_SV(
@@ -1068,7 +1068,7 @@ static iree_status_t loom_aie2p_array_admit_shim_endpoint_cardinality(
       direction == LOOM_XDNA_DMA_DIRECTION_MEMORY_TO_STREAM
           ? &demands->shim_memory_to_stream_channels
           : &demands->shim_stream_to_memory_channels;
-  if (*directional_channel_count == totals->dma_channel_count_per_direction) {
+  if (*directional_channel_count == totals->dma_channel_counts[direction - 1]) {
     const iree_string_view_t reason =
         direction == LOOM_XDNA_DMA_DIRECTION_MEMORY_TO_STREAM
             ? IREE_SV(
@@ -1927,29 +1927,22 @@ static iree_status_t loom_aie2p_array_plan_external_channel(
       &builder->dma_channels[committed_compute.dma_index];
   loom_aie2p_array_dma_plan_t* shim_dma =
       &builder->dma_channels[shim_dma_index];
-  if (!ingress) {
-    channel->sender_dma_index = committed_compute.dma_index;
-  }
-  if (ingress) {
-    channel->sender_dma_index = shim_dma_index;
-  }
+  channel->sender_dma_index =
+      ingress ? shim_dma_index : committed_compute.dma_index;
   loom_aie2p_array_plan_channel_slots(
       builder, channel_index, sender, receiver,
       owns_compute_dma && !ingress ? &compute_proposal.ring : NULL,
       owns_compute_dma && ingress ? &compute_proposal.ring : NULL);
 
-  const bool routed =
-      ingress ? loom_aie2p_array_route_ingress(
-                    &builder->route_builder, channel_index,
-                    &builder->route_trees[channel->source_channel_index],
-                    shim_dma->coordinate, shim_dma->dma_channel,
-                    compute_dma->coordinate, compute_dma->dma_channel)
-              : loom_aie2p_array_route_egress(
-                    &builder->route_builder, channel_index,
-                    &builder->route_trees[channel->source_channel_index],
-                    compute_dma->coordinate, compute_dma->dma_channel,
-                    shim_dma->coordinate, shim_dma->dma_channel);
-  if (!routed) {
+  const loom_aie2p_array_dma_plan_t* source_dma =
+      ingress ? shim_dma : compute_dma;
+  const loom_aie2p_array_dma_plan_t* destination_dma =
+      ingress ? compute_dma : shim_dma;
+  if (!loom_xdna_array_route_dma(
+          &builder->route_builder, channel_index,
+          &builder->route_trees[channel->source_channel_index],
+          source_dma->coordinate, source_dma->dma_channel,
+          destination_dma->coordinate, destination_dma->dma_channel, false)) {
     return loom_aie2p_array_diagnose_route_capacity(builder, channel_index);
   }
 
@@ -2083,7 +2076,7 @@ static iree_status_t loom_aie2p_array_plan_routed_channel(
   loom_aie2p_array_plan_channel_slots(
       builder, channel_index, sender, receiver,
       owns_sender_dma ? &sender_proposal.ring : NULL, &receiver_proposal.ring);
-  if (!loom_aie2p_array_route_workers(
+  if (!loom_xdna_array_route_dma(
           &builder->route_builder, channel_index,
           &builder->route_trees[channel->source_channel_index],
           sender_dma->coordinate, sender_dma->dma_channel,
@@ -2337,7 +2330,7 @@ static iree_status_t loom_aie2p_array_allocate_physical_plan(
   IREE_RETURN_IF_ERROR(loom_aie2p_array_allocate_array(
       builder->arena, builder->plan->dma_channel_count,
       sizeof(*builder->dma_channels), (void**)&builder->dma_channels));
-  IREE_RETURN_IF_ERROR(loom_aie2p_array_route_builder_initialize(
+  IREE_RETURN_IF_ERROR(loom_xdna_array_route_builder_initialize(
       builder->family, builder->plan->route_count, builder->arena,
       &builder->route_builder));
   IREE_RETURN_IF_ERROR(loom_aie2p_array_allocate_array(
@@ -2436,8 +2429,8 @@ iree_status_t loom_aie2p_array_plan_build(
       .family = loom_xdna_npu2_array_family(),
       .program_sources = program_sources,
   };
-  const loom_aie2p_array_abi_layout_t abi_layout =
-      loom_aie2p_array_abi_layout_from_verified(function_op);
+  const loom_xdna_array_abi_layout_t abi_layout =
+      loom_xdna_array_abi_layout_from_verified(function_op);
   plan.binding_slot_count = abi_layout.binding_slot_count;
   loom_aie2p_array_plan_builder_t builder = {
       .module = module,

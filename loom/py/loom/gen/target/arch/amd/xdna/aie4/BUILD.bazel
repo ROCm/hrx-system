@@ -1,0 +1,53 @@
+# Copyright 2026 The IREE Authors
+#
+# Licensed under the Apache License v2.0 with LLVM Exceptions.
+# See https://llvm.org/LICENSE.txt for license information.
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+load("//build_tools/bazel:python.bzl", "iree_py_binary")
+
+package(
+    default_visibility = ["//visibility:private"],
+    licenses = ["notice"],
+)
+
+iree_py_binary(
+    name = "tables",
+    srcs = [
+        "__init__.py",
+        "tables.py",
+    ],
+    main = "tables.py",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//loom/py/loom/gen/support",
+        "//loom/py/loom/gen/target/arch/amd/xdna:package",
+        "//loom/py/loom/gen/target/low:low_descriptors",
+        "//loom/py/loom/target/arch/amd/xdna/aie4:descriptors",
+    ],
+)
+
+iree_py_binary(
+    name = "core",
+    srcs = ["core.py"],
+    main = "core.py",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//loom/py/loom/gen/support",
+        "//loom/py/loom/gen/target/arch/amd/xdna:package",
+        "//loom/py/loom/gen/target/low:low_descriptors",
+        "//loom/py/loom/target/arch/amd/xdna/aie:encoding",
+        "//loom/py/loom/target/arch/amd/xdna/aie4:core_descriptors",
+        "//loom/py/loom/target/arch/amd/xdna/aie4:encoding_data",
+    ],
+)
+
+iree_py_binary(
+    name = "core_contract",
+    main_module = "loom.gen.target.contracts.contract_table_family",
+    visibility = ["//loom/src/loom/target/arch/amd/xdna/aie4:__pkg__"],
+    deps = [
+        "//loom/py/loom/gen/target/contracts:contract_table_family",
+        "//loom/py/loom/target/arch/amd/xdna/aie4:core_contract",
+    ],
+)

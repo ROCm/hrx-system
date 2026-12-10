@@ -15,6 +15,14 @@ iree_status_t iree_async_continuation_prepare_batch(
       return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                               "operation %" PRIhsz " in batch is NULL", i);
     }
+    if (i > 0 &&
+        iree_any_bit_set(operations.values[i - 1]->flags,
+                         IREE_ASYNC_OPERATION_FLAG_LINKED) &&
+        operations.values[i]->type ==
+            IREE_ASYNC_OPERATION_TYPE_SOCKET_WAIT_SEND_CLOSED) {
+      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                              "SOCKET_WAIT_SEND_CLOSED cannot be linked");
+    }
   }
   if (operations.count > 0 &&
       iree_any_bit_set(operations.values[operations.count - 1]->flags,

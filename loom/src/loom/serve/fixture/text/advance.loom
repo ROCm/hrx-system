@@ -4,6 +4,8 @@ config.decl @fixture.spans : %value: index where [range(%value, 1, 2147483647)]
 
 config.decl @fixture.media : %value: index where [range(%value, 0, 1)]
 
+config.def @fixture.continuation = 0 : index
+
 config.def @fixture.bias_delta = 0 : i32
 
 target.decl @target
@@ -45,6 +47,168 @@ func.def @history_offset(%origins: buffer, %row: index, %position: index, %block
   func.return %address : offset
 }
 
+func.def @load_input(%tokens: buffer, %input_origin: offset, %stride: offset, %i: index, %is_media: i1) -> (i32) {
+  %c0_i32 = scalar.constant 0 : i32
+  %input_relative = index.scale %i, %stride : index, offset -> offset
+  %input_offset = index.add %input_origin, %input_relative : offset
+  %token = scf.if %is_media -> (i32) {
+    %records = buffer.view %tokens[%input_offset] : buffer -> view<8xi32>
+    %stored = view.load %records[0] : view<8xi32> -> i32
+    %feature_length = view.load %records[2] : view<8xi32> -> i32
+    %has_feature = scalar.cmpi ne, %feature_length, %c0_i32 : i32
+    %value = scf.if %has_feature -> (i32) {
+      %feature_offset32 = view.load %records[1] : view<8xi32> -> i32
+      %feature_offset64 = scalar.extui %feature_offset32 : i32 to i64
+      %bounded_feature_offset = scalar.assume %feature_offset64 [range(%feature_offset64, 0, 4294967295)] : i64
+      %feature_offset = index.cast %bounded_feature_offset : i64 to offset
+      // The integer recurrence fingerprints the F32 payload bits. It is
+      // an ownership/transport oracle, not a floating-point model.
+      %feature = buffer.view %tokens[%feature_offset] : buffer -> view<1xi32>
+      %projected = view.load %feature[0] : view<1xi32> -> i32
+      %feature_index = view.load %records[3] : view<8xi32> -> i32
+      %positioned = scalar.addi %projected, %feature_index : i32
+      scf.yield %positioned : i32
+    } else {
+      scf.yield %stored : i32
+    }
+    scf.yield %value : i32
+  } else {
+    %ids = buffer.view %tokens[%input_offset] : buffer -> view<1xi32>
+    %stored = view.load %ids[0] : view<1xi32> -> i32
+    scf.yield %stored : i32
+  }
+  func.return %token : i32
+}
+
+// A host input span or one pending device prediction advances the same row.
+func.def @consume_inputs(%bias: view<1xi32>, %origins: buffer, %arena: buffer, %row32: i32, %position32: i32, %source32: i32, %tokens: buffer, %input32: i32, %input_count: i32, %is_media: i1, %anchor: i32) -> (i32, i32) {
+  %c0_i32 = scalar.constant 0 : i32
+  %c1_i32 = scalar.constant 1 : i32
+  %host_input = scalar.cmpi ne, %input_count, %c0_i32 : i32
+  %length32 = scf.select %host_input, %input_count, %c1_i32 : i32
+  %length_bound = scalar.assume %length32 [range(%length32, 1, 2147483647)] : i32
+  %position_bound = scalar.assume %position32 [range(%position32, 0, 2147483646)] : i32
+  %row_bound = scalar.assume %row32 [range(%row32, 0, 2147483646)] : i32
+  %row_value = index.cast %row_bound : i32 to index
+  %input64 = scalar.extui %input32 : i32 to i64
+  %input_bound = scalar.assume %input64 [range(%input64, 0, 4294967293)] : i64
+  %length = index.cast %length_bound : i32 to index
+  %position = index.cast %position_bound : i32 to index
+  %row = index.assume %row_value [range(%row_value, 0, 2147483646)] : index
+  %record_stride = index.constant 40 : offset
+  %record_offset = index.scale %row, %record_stride : index, offset -> offset
+  %records = buffer.view %origins[%record_offset] : buffer -> view<5xi64>
+  %read64 = view.load %records[0] : view<5xi64> -> i64
+  %write64 = view.load %records[1] : view<5xi64> -> i64
+  %fork64 = view.load %records[3] : view<5xi64> -> i64
+  %position64 = scalar.extui %position32 : i32 to i64
+  %fork = scalar.cmpi eq, %position64, %fork64 : i64
+  %reader64 = scf.select %fork, %read64, %write64 : i64
+  %reader_bound = scalar.assume %reader64 [range(%reader64, 0, 9223372036854775807)] : i64
+  %writer_bound = scalar.assume %write64 [range(%write64, 0, 9223372036854775807)] : i64
+  %reader = index.cast %reader_bound : i64 to offset
+  %writer = index.cast %writer_bound : i64 to offset
+  %read_state = buffer.view %arena[%reader] : buffer -> view<1xi32>
+  %write_state = buffer.view %arena[%writer] : buffer -> view<1xi32>
+  %context = config.get @fixture.context : index
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c4 = index.constant 4 : index
+  %last_position = index.sub %context, %c1 : index
+  %last_block = index.div %last_position, %c4 : index
+  %blocks = index.add %last_block, %c1 : index
+  %fresh = index.cmp eq, %position, %c0 : index
+  %initial_h, %initial_k = scf.if %fresh -> (i32, i32) {
+    scf.yield %c0_i32, %c0_i32 : i32, i32
+  } else {
+    %h = view.load %read_state[0] : view<1xi32> -> i32
+    %previous = index.sub %position, %c1 : index
+    %offset = func.call @history_offset(%origins, %row, %previous, %blocks) : (buffer, index, index, index) -> (offset)
+    %last = buffer.view %arena[%offset] : buffer -> view<1xi32>
+    %k = view.load %last[0] : view<1xi32> -> i32
+    scf.yield %h, %k : i32, i32
+  }
+  %checkpoint_bias = view.load %bias[0] : view<1xi32> -> i32
+  %bias_delta = config.get @fixture.bias_delta : i32
+  %bias_value = scalar.addi %checkpoint_bias, %bias_delta : i32
+  %token_bytes64 = scalar.constant 4 : i64
+  %record_bytes64 = scalar.constant 32 : i64
+  %stride64 = scf.select %is_media, %record_bytes64, %token_bytes64 : i64
+  %input_bytes64 = scalar.muli %input_bound, %stride64 : i64
+  %input_origin = index.cast %input_bytes64 : i64 to offset
+  %stride = index.cast %stride64 : i64 to offset
+  %c5_i32 = scalar.constant 5 : i32
+  %c7_i32 = scalar.constant 7 : i32
+  %c2_i32 = scalar.constant 2 : i32
+  %c97 = scalar.constant 97 : i32
+  %c101 = scalar.constant 101 : i32
+  %final_h, %final_k = scf.for %i = [%c0 to %length step %c1](%h = %initial_h : i32, %k = %initial_k : i32) -> (i32, i32) {
+    %token = scf.if %host_input -> (i32) {
+      %id = func.call @load_input(%tokens, %input_origin, %stride, %i, %is_media) : (buffer, offset, offset, index, i1) -> (i32)
+      scf.yield %id : i32
+    } else {
+      scf.yield %anchor : i32
+    }
+    %scaled_h = scalar.muli %h, %c5_i32 : i32
+    %with_token = scalar.addi %scaled_h, %token : i32
+    %with_bias = scalar.addi %with_token, %bias_value : i32
+    %next_h = scalar.remui %with_bias, %c97 : i32
+    %absolute = index.add %position, %i : index
+    %ordinal32 = index.cast %i : index to i32
+    %source_delta32 = scalar.muli %ordinal32, %c2_i32 : i32
+    %absolute_source32 = scalar.addi %source32, %source_delta32 : i32
+    %absolute_position32 = scalar.shrui %absolute_source32, %c1_i32 : i32
+    %scaled_k = scalar.muli %k, %c7_i32 : i32
+    %with_h = scalar.addi %scaled_k, %next_h : i32
+    %with_position = scalar.addi %with_h, %absolute_position32 : i32
+    %next_k = scalar.remui %with_position, %c101 : i32
+    %offset = func.call @history_offset(%origins, %row, %absolute, %blocks) : (buffer, index, index, index) -> (offset)
+    %cache = buffer.view %arena[%offset] : buffer -> view<1xi32>
+    view.store %next_k, %cache[0] : i32, view<1xi32>
+    scf.yield %next_h, %next_k : i32, i32
+  }
+  view.store %final_h, %write_state[0] : i32, view<1xi32>
+  func.return %final_h, %final_k : i32, i32
+}
+
+func.def @history_sum(%origins: buffer, %arena: buffer, %row32: i32, %end32: i32) -> (i32) {
+  %c0_i32 = scalar.constant 0 : i32
+  %end_bound = scalar.assume %end32 [range(%end32, 1, 2147483647)] : i32
+  %row_bound = scalar.assume %row32 [range(%row32, 0, 2147483646)] : i32
+  %row_value = index.cast %row_bound : i32 to index
+  %end = index.cast %end_bound : i32 to index
+  %row = index.assume %row_value [range(%row_value, 0, 2147483646)] : index
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c4 = index.constant 4 : index
+  %context = config.get @fixture.context : index
+  %last_position = index.sub %context, %c1 : index
+  %last_block = index.div %last_position, %c4 : index
+  %blocks = index.add %last_block, %c1 : index
+  %sum = scf.for %position = [%c0 to %end step %c1](%previous = %c0_i32 : i32) -> (i32) {
+    %offset = func.call @history_offset(%origins, %row, %position, %blocks) : (buffer, index, index, index) -> (offset)
+    %cache = buffer.view %arena[%offset] : buffer -> view<1xi32>
+    %value = view.load %cache[0] : view<1xi32> -> i32
+    %next = scalar.addi %previous, %value : i32
+    scf.yield %next : i32
+  }
+  func.return %sum : i32
+}
+
+func.def @predict(%h: i32, %sum: i32, %source_end32: i32, %eos: i32) -> (i32) {
+  %c0_i32 = scalar.constant 0 : i32
+  %c1_i32 = scalar.constant 1 : i32
+  %total = scalar.addi %h, %sum : i32
+  %c3_i32 = scalar.constant 3 : i32
+  %c11_i32 = scalar.constant 11 : i32
+  %token = scalar.remui %total, %c3_i32 : i32
+  %source_phase = scalar.shrui %source_end32, %c1_i32 : i32
+  %phase = scalar.remui %source_phase, %c11_i32 : i32
+  %terminal = scalar.cmpi eq, %phase, %c0_i32 : i32
+  %prediction = scf.select %terminal, %eos, %token : i32
+  func.return %prediction : i32
+}
+
 // One scalar worker per live span is intentional: this is an ownership/ABI
 // witness, not a transformer performance proxy. Chunking cannot affect math.
 kernel.def target(@target) @consume() {
@@ -55,126 +219,23 @@ kernel.def target(@target) @consume() {
   %spans = config.get @fixture.spans : index
   %span = kernel.workgroup.id<x> : index
   %origin = index.constant 0 : offset
-  %c16 = index.constant 16 : offset
-  %header = buffer.view %metadata[%origin] : buffer -> view<4xi32>
-  %count32 = view.load %header[0] : view<4xi32> -> i32
+  %header_bytes = index.constant 24 : offset
+  %header = buffer.view %metadata[%origin] : buffer -> view<6xi32>
+  %count32 = view.load %header[0] : view<6xi32> -> i32
   %count = index.cast %count32 : i32 to index
   %live = index.cmp ult, %span, %count : index
   scf.if %live {
-    %packets = buffer.view %metadata[%c16] : buffer -> view<[%spans]x9xi32>
+    %packets = buffer.view %metadata[%header_bytes] : buffer -> view<[%spans]x9xi32>
     %length32 = view.load %packets[%span, 0] : view<[%spans]x9xi32> -> i32
     %position32 = view.load %packets[%span, 1] : view<[%spans]x9xi32> -> i32
     %source32 = view.load %packets[%span, 2] : view<[%spans]x9xi32> -> i32
     %row32 = view.load %packets[%span, 3] : view<[%spans]x9xi32> -> i32
     %input32 = view.load %packets[%span, 4] : view<[%spans]x9xi32> -> i32
-    %length_bound = scalar.assume %length32 [range(%length32, 1, 2147483647)] : i32
-    %position_bound = scalar.assume %position32 [range(%position32, 0, 2147483646)] : i32
-    %row_bound = scalar.assume %row32 [range(%row32, 0, 2147483646)] : i32
-    %row_value = index.cast %row_bound : i32 to index
-    %input64 = scalar.extui %input32 : i32 to i64
-    %input_bound = scalar.assume %input64 [range(%input64, 0, 4294967293)] : i64
-    %length = index.cast %length_bound : i32 to index
-    %position = index.cast %position_bound : i32 to index
-    %row = index.assume %row_value [range(%row_value, 0, 2147483646)] : index
-    %record_stride = index.constant 40 : offset
-    %record_offset = index.scale %row, %record_stride : index, offset -> offset
-    %records = buffer.view %origins[%record_offset] : buffer -> view<5xi64>
-    %read64 = view.load %records[0] : view<5xi64> -> i64
-    %write64 = view.load %records[1] : view<5xi64> -> i64
-    %fork64 = view.load %records[3] : view<5xi64> -> i64
-    %position64 = scalar.extui %position32 : i32 to i64
-    %fork = scalar.cmpi eq, %position64, %fork64 : i64
-    %reader64 = scf.select %fork, %read64, %write64 : i64
-    %reader_bound = scalar.assume %reader64 [range(%reader64, 0, 9223372036854775807)] : i64
-    %writer_bound = scalar.assume %write64 [range(%write64, 0, 9223372036854775807)] : i64
-    %reader = index.cast %reader_bound : i64 to offset
-    %writer = index.cast %writer_bound : i64 to offset
-    %read_state = buffer.view %arena[%reader] : buffer -> view<1xi32>
-    %write_state = buffer.view %arena[%writer] : buffer -> view<1xi32>
-    %context = config.get @fixture.context : index
-    %c0 = index.constant 0 : index
-    %c1 = index.constant 1 : index
-    %c4 = index.constant 4 : index
-    %last_position = index.sub %context, %c1 : index
-    %last_block = index.div %last_position, %c4 : index
-    %blocks = index.add %last_block, %c1 : index
-    %c0_i32 = scalar.constant 0 : i32
-    %fresh = index.cmp eq, %position, %c0 : index
-    %initial_h, %initial_k = scf.if %fresh -> (i32, i32) {
-      scf.yield %c0_i32, %c0_i32 : i32, i32
-    } else {
-      %h = view.load %read_state[0] : view<1xi32> -> i32
-      %previous = index.sub %position, %c1 : index
-      %offset = func.call @history_offset(%origins, %row, %previous, %blocks) : (buffer, index, index, index) -> (offset)
-      %last = buffer.view %arena[%offset] : buffer -> view<1xi32>
-      %k = view.load %last[0] : view<1xi32> -> i32
-      scf.yield %h, %k : i32, i32
-    }
-    %checkpoint_bias = view.load %bias[0] : view<1xi32> -> i32
-    %bias_delta = config.get @fixture.bias_delta : i32
-    %bias_value = scalar.addi %checkpoint_bias, %bias_delta : i32
     %media_mode = config.get @fixture.media : index
+    %c0 = index.constant 0 : index
     %is_media = index.cmp ne, %media_mode, %c0 : index
-    %token_bytes64 = scalar.constant 4 : i64
-    %record_bytes64 = scalar.constant 32 : i64
-    %stride64 = scf.select %is_media, %record_bytes64, %token_bytes64 : i64
-    %input_bytes64 = scalar.muli %input_bound, %stride64 : i64
-    %input_origin = index.cast %input_bytes64 : i64 to offset
-    %stride = index.cast %stride64 : i64 to offset
-    %c5_i32 = scalar.constant 5 : i32
-    %c7_i32 = scalar.constant 7 : i32
-    %c1_i32 = scalar.constant 1 : i32
-    %c2_i32 = scalar.constant 2 : i32
-    %c97 = scalar.constant 97 : i32
-    %c101 = scalar.constant 101 : i32
-    %final_h, %final_k = scf.for %i = [%c0 to %length step %c1](%h = %initial_h : i32, %k = %initial_k : i32) -> (i32, i32) {
-      %input_relative = index.scale %i, %stride : index, offset -> offset
-      %input_offset = index.add %input_origin, %input_relative : offset
-      %token = scf.if %is_media -> (i32) {
-        %records = buffer.view %tokens[%input_offset] : buffer -> view<8xi32>
-        %stored = view.load %records[0] : view<8xi32> -> i32
-        %feature_length = view.load %records[2] : view<8xi32> -> i32
-        %has_feature = scalar.cmpi ne, %feature_length, %c0_i32 : i32
-        %value = scf.if %has_feature -> (i32) {
-          %feature_offset32 = view.load %records[1] : view<8xi32> -> i32
-          %feature_offset64 = scalar.extui %feature_offset32 : i32 to i64
-          %bounded_feature_offset = scalar.assume %feature_offset64 [range(%feature_offset64, 0, 4294967295)] : i64
-          %feature_offset = index.cast %bounded_feature_offset : i64 to offset
-          // The integer recurrence fingerprints the F32 payload bits. It is
-          // an ownership/transport oracle, not a floating-point model.
-          %feature = buffer.view %tokens[%feature_offset] : buffer -> view<1xi32>
-          %projected = view.load %feature[0] : view<1xi32> -> i32
-          %feature_index = view.load %records[3] : view<8xi32> -> i32
-          %positioned = scalar.addi %projected, %feature_index : i32
-          scf.yield %positioned : i32
-        } else {
-          scf.yield %stored : i32
-        }
-        scf.yield %value : i32
-      } else {
-        %ids = buffer.view %tokens[%input_offset] : buffer -> view<1xi32>
-        %stored = view.load %ids[0] : view<1xi32> -> i32
-        scf.yield %stored : i32
-      }
-      %scaled_h = scalar.muli %h, %c5_i32 : i32
-      %with_token = scalar.addi %scaled_h, %token : i32
-      %with_bias = scalar.addi %with_token, %bias_value : i32
-      %next_h = scalar.remui %with_bias, %c97 : i32
-      %absolute = index.add %position, %i : index
-      %ordinal32 = index.cast %i : index to i32
-      %source_delta32 = scalar.muli %ordinal32, %c2_i32 : i32
-      %absolute_source32 = scalar.addi %source32, %source_delta32 : i32
-      %absolute_position32 = scalar.shrui %absolute_source32, %c1_i32 : i32
-      %scaled_k = scalar.muli %k, %c7_i32 : i32
-      %with_h = scalar.addi %scaled_k, %next_h : i32
-      %with_position = scalar.addi %with_h, %absolute_position32 : i32
-      %next_k = scalar.remui %with_position, %c101 : i32
-      %offset = func.call @history_offset(%origins, %row, %absolute, %blocks) : (buffer, index, index, index) -> (offset)
-      %cache = buffer.view %arena[%offset] : buffer -> view<1xi32>
-      view.store %next_k, %cache[0] : i32, view<1xi32>
-      scf.yield %next_h, %next_k : i32, i32
-    }
-    view.store %final_h, %write_state[0] : i32, view<1xi32>
+    %unused = scalar.constant 0 : i32
+    %final_h, %final_k = func.call @consume_inputs(%bias, %origins, %arena, %row32, %position32, %source32, %tokens, %input32, %length32, %is_media, %unused) : (view<1xi32>, buffer, buffer, i32, i32, i32, buffer, i32, i32, i1, i32) -> (i32, i32)
     %hidden = buffer.view %residual[%origin] : buffer -> view<[%spans]xi32>
     view.store %final_h, %hidden[%span] : i32, view<[%spans]xi32>
   }
@@ -189,13 +250,13 @@ kernel.def target(@target) @select() {
   %spans = config.get @fixture.spans : index
   %span = kernel.workgroup.id<x> : index
   %origin = index.constant 0 : offset
-  %c16 = index.constant 16 : offset
-  %header = buffer.view %metadata[%origin] : buffer -> view<4xi32>
-  %count32 = view.load %header[0] : view<4xi32> -> i32
+  %header_bytes = index.constant 24 : offset
+  %header = buffer.view %metadata[%origin] : buffer -> view<6xi32>
+  %count32 = view.load %header[0] : view<6xi32> -> i32
   %count = index.cast %count32 : i32 to index
   %live = index.cmp ult, %span, %count : index
   scf.if %live {
-    %packets = buffer.view %metadata[%c16] : buffer -> view<[%spans]x9xi32>
+    %packets = buffer.view %metadata[%header_bytes] : buffer -> view<[%spans]x9xi32>
     %flags = view.load %packets[%span, 6] : view<[%spans]x9xi32> -> i32
     %c0_i32 = scalar.constant 0 : i32
     %c1_i32 = scalar.constant 1 : i32
@@ -210,36 +271,11 @@ kernel.def target(@target) @select() {
       %c2_i32 = scalar.constant 2 : i32
       %source_length32 = scalar.muli %length32, %c2_i32 : i32
       %source_end32 = scalar.addi %source32, %source_length32 : i32
-      %end_bound = scalar.assume %end32 [range(%end32, 1, 2147483647)] : i32
-      %row_bound = scalar.assume %row32 [range(%row32, 0, 2147483646)] : i32
-      %row_value = index.cast %row_bound : i32 to index
-      %end = index.cast %end_bound : i32 to index
-      %row = index.assume %row_value [range(%row_value, 0, 2147483646)] : index
-      %c0 = index.constant 0 : index
-      %c1 = index.constant 1 : index
-      %c4 = index.constant 4 : index
-      %context = config.get @fixture.context : index
-      %last_position = index.sub %context, %c1 : index
-      %last_block = index.div %last_position, %c4 : index
-      %blocks = index.add %last_block, %c1 : index
-      %sum = scf.for %position = [%c0 to %end step %c1](%previous = %c0_i32 : i32) -> (i32) {
-        %offset = func.call @history_offset(%origins, %row, %position, %blocks) : (buffer, index, index, index) -> (offset)
-        %cache = buffer.view %arena[%offset] : buffer -> view<1xi32>
-        %value = view.load %cache[0] : view<1xi32> -> i32
-        %next = scalar.addi %previous, %value : i32
-        scf.yield %next : i32
-      }
+      %sum = func.call @history_sum(%origins, %arena, %row32, %end32) : (buffer, buffer, i32, i32) -> (i32)
       %hidden = buffer.view %residual[%origin] : buffer -> view<[%spans]xi32>
       %h = view.load %hidden[%span] : view<[%spans]xi32> -> i32
-      %total = scalar.addi %h, %sum : i32
-      %c3_i32 = scalar.constant 3 : i32
-      %c11_i32 = scalar.constant 11 : i32
-      %token = scalar.remui %total, %c3_i32 : i32
-      %source_phase = scalar.shrui %source_end32, %c1_i32 : i32
-      %phase = scalar.remui %source_phase, %c11_i32 : i32
-      %terminal = scalar.cmpi eq, %phase, %c0_i32 : i32
-      %eos = view.load %header[1] : view<4xi32> -> i32
-      %prediction = scf.select %terminal, %eos, %token : i32
+      %eos = view.load %header[1] : view<6xi32> -> i32
+      %prediction = func.call @predict(%h, %sum, %source_end32, %eos) : (i32, i32, i32, i32) -> (i32)
       %result = buffer.view %outputs[%origin] : buffer -> view<[%spans]xi32>
       view.store %prediction, %result[%span] : i32, view<[%spans]xi32>
     }
@@ -257,5 +293,228 @@ command.def public @advance() launch(%weights: buffer, %residual: buffer, %metad
 command.def public @advance_media() launch(%weights: buffer, %residual: buffer, %metadata: buffer, %origins: buffer, %arena: buffer, %tokens: buffer, %outputs: buffer) {
   %bias = command.parameter %weights, "bias" : view<1xi32>
   kernel.launch @consume(%bias, %residual, %metadata, %origins, %arena, %tokens) : (view<1xi32>, buffer, buffer, buffer, buffer, buffer)
+  command.return
+}
+
+// The first five publication words report progress. The remaining words
+// hold selected tokens in order across both commands.
+func.def @store_token(%progress: view<21xi32>, %ordinal: i32, %token: i32) {
+  %bounded = scalar.assume %ordinal [range(%ordinal, 0, 15)] : i32
+  %output = index.cast %bounded : i32 to index
+  %begin = index.constant 5 : index
+  %field = index.add %begin, %output : index
+  view.store %token, %progress[%field] : i32, view<21xi32>
+  func.return
+}
+
+func.def @is_verification_stop(%token: i32, %count: i32, %stop0: i32, %stop1: i32, %stop2: i32, %stop3: i32) -> (i1) {
+  %c0 = scalar.constant 0 : i32
+  %c1 = scalar.constant 1 : i32
+  %c2 = scalar.constant 2 : i32
+  %c3 = scalar.constant 3 : i32
+  %active0 = scalar.cmpi ugt, %count, %c0 : i32
+  %active1 = scalar.cmpi ugt, %count, %c1 : i32
+  %active2 = scalar.cmpi ugt, %count, %c2 : i32
+  %active3 = scalar.cmpi ugt, %count, %c3 : i32
+  %equal0 = scalar.cmpi eq, %token, %stop0 : i32
+  %equal1 = scalar.cmpi eq, %token, %stop1 : i32
+  %equal2 = scalar.cmpi eq, %token, %stop2 : i32
+  %equal3 = scalar.cmpi eq, %token, %stop3 : i32
+  %match0 = scalar.andi %active0, %equal0 : i1
+  %match1 = scalar.andi %active1, %equal1 : i1
+  %match2 = scalar.andi %active2, %equal2 : i1
+  %match3 = scalar.andi %active3, %equal3 : i1
+  %lower = scalar.ori %match0, %match1 : i1
+  %upper = scalar.ori %match2, %match3 : i1
+  %matched = scalar.ori %lower, %upper : i1
+  func.return %matched : i1
+}
+
+// Both commands append to the same per-request publication. A continuation
+// can permute or omit rows, so its packet names the first span explicitly.
+kernel.def target(@target) @verify_span() {
+  %spans = config.get @fixture.spans : index
+  %c1 = index.constant 1 : index
+  kernel.launch.config workgroups(%spans, %c1, %c1) workgroup_size(%c1, %c1, %c1) : index
+} launch(%bias: view<1xi32>, %metadata: buffer, %origins: buffer, %arena: buffer, %tokens: buffer, %committed: buffer, %results: buffer) {
+  %spans = config.get @fixture.spans : index
+  %pass = config.get @fixture.continuation : index
+  %context = config.get @fixture.context : index
+  %span = kernel.workgroup.id<x> : index
+  %origin = index.constant 0 : offset
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c0_i32 = scalar.constant 0 : i32
+  %c1_i32 = scalar.constant 1 : i32
+  %c2_i32 = scalar.constant 2 : i32
+  %true = scalar.constant 1 : i1
+  %initial = index.cmp eq, %pass, %c0 : index
+  %header = buffer.view %metadata[%origin] : buffer -> view<6xi32>
+  %first_count = view.load %header[0] : view<6xi32> -> i32
+  %eos = view.load %header[1] : view<6xi32> -> i32
+  %next_count = view.load %header[4] : view<6xi32> -> i32
+  %media_count = view.load %header[5] : view<6xi32> -> i32
+  %is_media = scalar.cmpi ne, %media_count, %c0_i32 : i32
+  %count32 = scf.select %initial, %first_count, %next_count : i32
+  %count = index.cast %count32 : i32 to index
+  %live = index.cmp ult, %span, %count : index
+  scf.if %live {
+    %begin32 = scf.select %initial, %c0_i32, %first_count : i32
+    %bounded_begin = scalar.assume %begin32 [range(%begin32, 0, 2147483647)] : i32
+    %begin = index.cast %bounded_begin : i32 to index
+    %packet_bytes = index.constant 36 : offset
+    %header_bytes = index.constant 24 : offset
+    %skip = index.scale %begin, %packet_bytes : index, offset -> offset
+    %base = index.add %header_bytes, %skip : offset
+    %packets = buffer.view %metadata[%base] : buffer -> view<[%spans]x9xi32>
+    %total_count32 = scalar.addi %first_count, %next_count : i32
+    %bounded_total_count = scalar.assume %total_count32 [range(%total_count32, 1, 2147483647)] : i32
+    %total_count = index.cast %bounded_total_count : i32 to index
+    %all_packet_bytes = index.scale %total_count, %packet_bytes : index, offset -> offset
+    %stop_base = index.add %header_bytes, %all_packet_bytes : offset
+    %stops = buffer.view %metadata[%stop_base] : buffer -> view<[%spans]x5xi32>
+    %length = view.load %packets[%span, 0] : view<[%spans]x9xi32> -> i32
+    %position = view.load %packets[%span, 1] : view<[%spans]x9xi32> -> i32
+    %source = view.load %packets[%span, 2] : view<[%spans]x9xi32> -> i32
+    %row = view.load %packets[%span, 3] : view<[%spans]x9xi32> -> i32
+    %input = view.load %packets[%span, 4] : view<[%spans]x9xi32> -> i32
+    %input_count = view.load %packets[%span, 5] : view<[%spans]x9xi32> -> i32
+    %flags = view.load %packets[%span, 6] : view<[%spans]x9xi32> -> i32
+    %limit = view.load %packets[%span, 7] : view<[%spans]x9xi32> -> i32
+    %first32 = view.load %packets[%span, 8] : view<[%spans]x9xi32> -> i32
+    %ordinal = index.cast %first32 : i32 to index
+    %first = index.assume %ordinal [range(%ordinal, 0, 2147483646), lt(%ordinal, %spans)] : index
+    %committed_records = buffer.view %committed[%origin] : buffer -> view<[%spans]x2xi32>
+    %record_bytes = index.constant 84 : offset
+    %result_offset = index.scale %first, %record_bytes : index, offset -> offset
+    %progress = buffer.view %results[%result_offset] : buffer -> view<21xi32>
+    scf.if %initial {
+      %fields = index.constant 21 : index
+      scf.for %field = [%c0 to %fields step %c1] {
+        view.store %c0_i32, %progress[%field] : i32, view<21xi32>
+      }
+      view.store %source, %progress[4] : i32, view<21xi32>
+      view.store %c0_i32, %committed_records[%first, 0] : i32, view<[%spans]x2xi32>
+      view.store %c0_i32, %committed_records[%first, 1] : i32, view<[%spans]x2xi32>
+    }
+    %consumed = view.load %progress[0] : view<21xi32> -> i32
+    %outputs = view.load %progress[2] : view<21xi32> -> i32
+    %source_begin = view.load %progress[4] : view<21xi32> -> i32
+    %anchor = view.load %committed_records[%first, 0] : view<[%spans]x2xi32> -> i32
+    %stopped32 = view.load %committed_records[%first, 1] : view<[%spans]x2xi32> -> i32
+    %start = scalar.addi %position, %consumed : i32
+    %known = scalar.cmpi eq, %limit, %c0_i32 : i32
+    %unconditional = scalar.ori %known, %initial : i1
+    // The first result resolves EOS, remaining credit, and how much context
+    // is left for a complete second verifier.
+    %credit = scalar.subi %limit, %outputs : i32
+    %can_emit = scalar.cmpi sge, %credit, %c2_i32 : i32
+    %pending = scalar.cmpi ne, %anchor, %eos : i32
+    %not_stopped = scalar.cmpi eq, %stopped32, %c0_i32 : i32
+    %context32 = index.cast %context : index to i32
+    %space = scalar.subi %context32, %start : i32
+    %fits = scalar.cmpi sge, %space, %length : i32
+    %can_advance = scalar.andi %pending, %not_stopped : i1
+    %can_continue = scalar.andi %can_emit, %can_advance : i1
+    %eligible = scalar.andi %can_continue, %fits : i1
+    %run = scalar.ori %unconditional, %eligible : i1
+    scf.if %run {
+      %anchor_count = scalar.extui %initial : i1 to i32
+      %host_count = scf.select %known, %length, %anchor_count : i32
+      %advance = scf.select %known, %length, %c1_i32 : i32
+      %h, %k = func.call @consume_inputs(%bias, %origins, %arena, %row, %start, %source_begin, %tokens, %input, %host_count, %is_media, %anchor) : (view<1xi32>, buffer, buffer, i32, i32, i32, buffer, i32, i32, i1, i32) -> (i32, i32)
+      %end = scalar.addi %start, %advance : i32
+      %delta = scalar.muli %advance, %c2_i32 : i32
+      %source_end = scalar.addi %source_begin, %delta : i32
+      %select_bit = scalar.andi %flags, %c1_i32 : i32
+      %select = scalar.cmpi ne, %select_bit, %c0_i32 : i32
+      %extra = scf.if %select -> (i32) {
+        %sum = func.call @history_sum(%origins, %arena, %row, %end) : (buffer, buffer, i32, i32) -> (i32)
+        %prediction = func.call @predict(%h, %sum, %source_end, %eos) : (i32, i32, i32, i32) -> (i32)
+        %room = scalar.minui %length, %credit : i32
+        %emit = scf.select %known, %c1_i32, %room : i32
+        %emit_bound = scalar.assume %emit [range(%emit, 1, 16)] : i32
+        %emit_count = index.cast %emit_bound : i32 to index
+        %supplied = scalar.cmpi ugt, %input_count, %c1_i32 : i32
+        %stop_count = view.load %stops[%first, 0] : view<[%spans]x5xi32> -> i32
+        %stop0 = view.load %stops[%first, 1] : view<[%spans]x5xi32> -> i32
+        %stop1 = view.load %stops[%first, 2] : view<[%spans]x5xi32> -> i32
+        %stop2 = view.load %stops[%first, 3] : view<[%spans]x5xi32> -> i32
+        %stop3 = view.load %stops[%first, 4] : view<[%spans]x5xi32> -> i32
+        // The device proposes 'a' at every position. Accept only the
+        // matching prefix and leave the last target prediction or an authored
+        // verification stop unconsumed.
+        %accepted, %last, %total = scf.for %i = [%c1 to %emit_count step %c1](%n = %c0_i32 : i32, %token = %prediction : i32, %history = %sum : i32) -> (i32, i32, i32) {
+          %candidate = scf.if %supplied -> (i32) {
+            %input64 = scalar.extui %input : i32 to i64
+            %input_begin = index.cast %input64 : i64 to index
+            %id = index.add %input_begin, %i : index
+            %word = index.constant 4 : offset
+            %record = index.constant 32 : offset
+            %stride = scf.select %is_media, %record, %word : offset
+            %value = func.call @load_input(%tokens, %origin, %stride, %id, %is_media) : (buffer, offset, offset, index, i1) -> (i32)
+            scf.yield %value : i32
+          } else {
+            scf.yield %c0_i32 : i32
+          }
+          %ordinal32 = index.cast %i : index to i32
+          %next_n = scalar.addi %n, %c1_i32 : i32
+          %prefix = scalar.cmpi eq, %ordinal32, %next_n : i32
+          %matches = scalar.cmpi eq, %candidate, %token : i32
+          %live_token = scalar.cmpi ne, %token, %eos : i32
+          %verification_stop = func.call @is_verification_stop(%token, %stop_count, %stop0, %stop1, %stop2, %stop3) : (i32, i32, i32, i32, i32, i32) -> (i1)
+          %not_verification_stop = scalar.xori %verification_stop, %true : i1
+          %matched = scalar.andi %prefix, %matches : i1
+          %live_candidate = scalar.andi %live_token, %not_verification_stop : i1
+          %take = scalar.andi %matched, %live_candidate : i1
+          %new_n, %new_token, %new_history = scf.if %take -> (i32, i32, i32) {
+            %offset = scalar.addi %outputs, %n : i32
+            func.call @store_token(%progress, %offset, %token) : (view<21xi32>, i32, i32)
+            %at = scalar.addi %end, %n : i32
+            %steps = scalar.muli %n, %c2_i32 : i32
+            %source_at = scalar.addi %source_end, %steps : i32
+            %next_h, %next_k = func.call @consume_inputs(%bias, %origins, %arena, %row, %at, %source_at, %tokens, %c0_i32, %c0_i32, %is_media, %token) : (view<1xi32>, buffer, buffer, i32, i32, i32, buffer, i32, i32, i1, i32) -> (i32, i32)
+            %next_source = scalar.addi %source_at, %c2_i32 : i32
+            %next_history = scalar.addi %history, %next_k : i32
+            %next_token = func.call @predict(%next_h, %next_history, %next_source, %eos) : (i32, i32, i32, i32) -> (i32)
+            scf.yield %next_n, %next_token, %next_history : i32, i32, i32
+          } else {
+            scf.yield %n, %token, %history : i32, i32, i32
+          }
+          scf.yield %new_n, %new_token, %new_history : i32, i32, i32
+        }
+        %last_output = scalar.addi %outputs, %accepted : i32
+        func.call @store_token(%progress, %last_output, %last) : (view<21xi32>, i32, i32)
+        %acceptance_stopped = func.call @is_verification_stop(%last, %stop_count, %stop0, %stop1, %stop2, %stop3) : (i32, i32, i32, i32, i32, i32) -> (i1)
+        %acceptance_stopped32 = scalar.extui %acceptance_stopped : i1 to i32
+        view.store %last, %committed_records[%first, 0] : i32, view<[%spans]x2xi32>
+        view.store %acceptance_stopped32, %committed_records[%first, 1] : i32, view<[%spans]x2xi32>
+        %new_outputs = scalar.addi %last_output, %c1_i32 : i32
+        view.store %new_outputs, %progress[2] : i32, view<21xi32>
+        scf.yield %accepted : i32
+      } else {
+        scf.yield %c0_i32 : i32
+      }
+      %steps = scalar.addi %advance, %extra : i32
+      %new_consumed = scalar.addi %consumed, %steps : i32
+      %extra_delta = scalar.muli %c2_i32, %extra : i32
+      %new_source = scalar.addi %source_end, %extra_delta : i32
+      view.store %new_consumed, %progress[0] : i32, view<21xi32>
+      view.store %new_source, %progress[4] : i32, view<21xi32>
+      scf.if %known {
+        view.store %new_consumed, %progress[1] : i32, view<21xi32>
+      } else {
+        %verified = view.load %progress[3] : view<21xi32> -> i32
+        %new_verified = scalar.addi %verified, %c1_i32 : i32
+        view.store %new_verified, %progress[3] : i32, view<21xi32>
+      }
+    }
+  }
+  kernel.return
+}
+
+command.def public @verify() launch(%weights: buffer, %metadata: buffer, %origins: buffer, %arena: buffer, %tokens: buffer, %committed: buffer, %results: buffer) {
+  %bias = command.parameter %weights, "bias" : view<1xi32>
+  kernel.launch @verify_span(%bias, %metadata, %origins, %arena, %tokens, %committed, %results) : (view<1xi32>, buffer, buffer, buffer, buffer, buffer, buffer)
   command.return
 }

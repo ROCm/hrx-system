@@ -287,7 +287,7 @@ class DistributionPathTest
       source_workers_[Worker(i)].transport.batches = &batches_[i];
       source_workers_[Worker(i)].transport.batch_count = 1;
     }
-    IREE_ASSERT_OK(loom_aie2p_array_route_builder_initialize(
+    IREE_ASSERT_OK(loom_xdna_array_route_builder_initialize(
         context_.family, routes_.size(), &arena_, &context_.routing));
     context_.routes = routes_.data();
   }

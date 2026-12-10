@@ -561,6 +561,7 @@ hrx_cc_test(
     srcs = ["module_test.cc"],
     deps = [
         ":common",
+        "//libhrx/src/libhrx:hrx_static",
         "//runtime/src/iree/base",
         "//runtime/src/iree/hal",
         "//runtime/src/iree/hal/testing:mock_device",

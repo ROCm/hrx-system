@@ -107,6 +107,7 @@ DIALECT_REFERENCE_SPECS = (
     DialectReferenceSpec("sanitizer", "testing"),
     DialectReferenceSpec("low", "target"),
     DialectReferenceSpec("aie2p", "target"),
+    DialectReferenceSpec("aie4", "target"),
     DialectReferenceSpec("amdgpu", "target"),
     DialectReferenceSpec("spirv", "target"),
     DialectReferenceSpec("vm", "target"),

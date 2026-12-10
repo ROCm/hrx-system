@@ -129,8 +129,10 @@ static iree_status_t iree_hal_amd_driver_select_view(
 }
 
 #if IREE_HAL_AMD_GPU_ENABLED
-// Captures architecture and compute support through query-only handles. This
-// creates no native device, address space, queue, or event.
+// Captures physical identity, architecture, and compute support through
+// query-only handles. This creates no native device, address space, queue, or
+// event. Passive enumeration can include an endpoint whose GPU profile is
+// unavailable to this process; that endpoint has no executable GPU view.
 static iree_status_t iree_hal_amd_driver_query_gpu_support(
     iree_hal_amd_fabric_t* fabric, const amdf_gpu_api_t* gpu,
     const amdf_endpoint_summary_t* summary,
@@ -138,18 +140,16 @@ static iree_status_t iree_hal_amd_driver_query_gpu_support(
     amdf_endpoint_native_identity_t* out_native_identity, bool* out_supported) {
   *out_architecture = AMDF_GPU_ARCHITECTURE_UNKNOWN;
   *out_unique_id = 0;
+  if (out_native_identity) {
+    *out_native_identity = (amdf_endpoint_native_identity_t){0};
+  }
   *out_supported = false;
   amdf_endpoint_t* endpoint = NULL;
   IREE_RETURN_IF_ERROR(IREE_HAL_AMD_STATUS_FROM_AMDF(
       fabric->api->endpoint_open(fabric->instance, &summary->id, &endpoint),
       "endpoint_open"));
-  amdf_gpu_endpoint_info_t info = {
-      .type = AMDF_STRUCTURE_TYPE_GPU_ENDPOINT_INFO,
-      .structure_size = sizeof(info),
-  };
-  iree_status_t status = IREE_HAL_AMD_STATUS_FROM_AMDF(
-      gpu->endpoint_query_info(endpoint, &info), "gpu.endpoint_query_info");
-  if (iree_status_is_ok(status) && out_native_identity) {
+  iree_status_t status = iree_ok_status();
+  if (out_native_identity) {
     amdf_endpoint_info_t endpoint_info = {
         .type = AMDF_STRUCTURE_TYPE_ENDPOINT_INFO,
         .structure_size = sizeof(endpoint_info),
@@ -157,10 +157,27 @@ static iree_status_t iree_hal_amd_driver_query_gpu_support(
     status = IREE_HAL_AMD_STATUS_FROM_AMDF(
         fabric->api->endpoint_query_info(endpoint, &endpoint_info),
         "endpoint_query_info");
-    *out_native_identity = endpoint_info.native_identity;
+    if (iree_status_is_ok(status)) {
+      *out_native_identity = endpoint_info.native_identity;
+    }
+  }
+  amdf_gpu_endpoint_info_t info = {
+      .type = AMDF_STRUCTURE_TYPE_GPU_ENDPOINT_INFO,
+      .structure_size = sizeof(info),
+  };
+  bool profile_available = false;
+  if (iree_status_is_ok(status)) {
+    const amdf_status_t profile_status =
+        gpu->endpoint_query_info(endpoint, &info);
+    profile_available = amdf_status_is_ok(profile_status);
+    if (!profile_available &&
+        profile_status != amdf_make_api_status(AMDF_STATUS_CODE_UNSUPPORTED)) {
+      status = IREE_HAL_AMD_STATUS_FROM_AMDF(profile_status,
+                                             "gpu.endpoint_query_info");
+    }
   }
   bool supported = false;
-  if (iree_status_is_ok(status)) {
+  if (iree_status_is_ok(status) && profile_available) {
     status = iree_hal_amd_gpu_device_query_support(fabric->api, endpoint,
                                                    &supported);
   }
@@ -173,7 +190,7 @@ static iree_status_t iree_hal_amd_driver_query_gpu_support(
     status = iree_status_join(
         status, IREE_HAL_AMD_STATUS_FROM_AMDF(close_status, "endpoint_close"));
   }
-  if (iree_status_is_ok(status)) {
+  if (iree_status_is_ok(status) && profile_available) {
     *out_architecture = amdf_gpu_endpoint_architecture(&info);
     *out_unique_id = info.unique_id;
     *out_supported = supported;

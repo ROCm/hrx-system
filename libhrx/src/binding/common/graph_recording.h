@@ -9,6 +9,7 @@
 
 #include "common/graph_memory.h"
 #include "common/host_callback.h"
+#include "hrx_runtime.h"
 #include "iree/base/api.h"
 #include "iree/base/internal/arena.h"
 #include "iree/hal/api.h"
@@ -73,10 +74,10 @@ typedef struct iree_hal_streaming_graph_event_block_attrs_t {
 
 // IREE_HAL_STREAMING_GRAPH_BLOCK_TYPE_QUEUE_DISPATCH
 typedef struct iree_hal_streaming_graph_dispatch_block_attrs_t {
-  // Executable borrowed from the compiled resource set.
-  iree_hal_executable_t* executable;
+  // HRX executable borrowed through the owning graph exec's retained snapshot.
+  hrx_executable_t executable;
   // Export ordinal within the executable.
-  iree_host_size_t entry_point;
+  uint32_t export_ordinal;
   // Grid, workgroup, and dynamic local-memory dimensions.
   iree_hal_dispatch_config_t config;
   // Immutable argument bytes copied into the compiled arena.
@@ -140,7 +141,7 @@ typedef struct iree_hal_streaming_graph_recording_t {
   bool waits_for_events;
   // A cooperative dispatch needs residency admission before submission.
   bool has_cooperative_dispatches;
-  // Owns explicitly captured buffers, executables, and command buffers.
+  // Owns explicitly captured buffers and command buffers.
   iree_hal_resource_set_t* resource_set;
   // Arena-owned graph-allocation claims held by this recording.
   struct iree_hal_streaming_graph_memory_claim_t* memory_claims;

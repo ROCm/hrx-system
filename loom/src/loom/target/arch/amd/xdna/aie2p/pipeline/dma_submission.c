@@ -6,18 +6,6 @@
 
 #include "loom/target/arch/amd/xdna/aie2p/pipeline/dma_submission.h"
 
-static uint32_t loom_aie2p_native_register_offset(
-    const loom_aie2p_native_context_t* context,
-    const loom_aie2p_native_tile_t* tile, loom_xdna_register_field_id_t field,
-    uint16_t index) {
-  const uint64_t address = loom_xdna_register_field_address(
-      context->family, field, tile->coordinate, &index);
-  const uint64_t origin =
-      (uint64_t)tile->coordinate.column << context->family->column_shift |
-      (uint64_t)tile->coordinate.row << context->family->row_shift;
-  return (uint32_t)(address - origin);
-}
-
 static uint32_t loom_aie2p_native_dma_queue_word(
     const loom_aie2p_native_transfer_task_t* task, bool shim) {
   const loom_aie2p_native_dma_path_t* path = task->path;
@@ -128,9 +116,8 @@ static iree_status_t loom_aie2p_native_dma_submit_helper(
     if (local_dynamic) {
       const uint16_t descriptor = task->local_descriptor->sequence.descriptor +
                                   (uint16_t)transfer->descriptor_ordinal;
-      const uint32_t local_descriptor = loom_aie2p_native_register_offset(
-          context, path->local, path->local->memory_layout->address,
-          descriptor);
+      const uint32_t local_descriptor = loom_xdna_register_field_offset(
+          path->local->memory_layout->address, &descriptor);
       IREE_RETURN_IF_ERROR(
           loom_aie2p_worker_control_write(code, &builder, path->control.local,
                                           local_descriptor, &local_word, 1));
@@ -138,10 +125,9 @@ static iree_status_t loom_aie2p_native_dma_submit_helper(
     if (external_dynamic) {
       const uint16_t descriptor = task->shim_descriptor->sequence.descriptor +
                                   (uint16_t)transfer->descriptor_ordinal;
-      const uint32_t shim_descriptor = loom_aie2p_native_register_offset(
-          context, path->shim,
+      const uint32_t shim_descriptor = loom_xdna_register_field_offset(
           LOOM_XDNA_REGISTER_FIELD_SHIM_NOC_DMA_BD_WORD1_BASE_ADDRESS_LOW,
-          descriptor);
+          &descriptor);
       const loom_value_id_t external_words[] = {external_low, external_high};
       if (shared) {
         IREE_RETURN_IF_ERROR(loom_aie2p_worker_control_write_encoded(
@@ -178,10 +164,12 @@ static iree_status_t loom_aie2p_native_dma_submit_helper(
   }
   // Queue the receiver before its sender. The two streams then advance without
   // involving the host, and the explicit wait owns descriptor/slot retirement.
-  const uint32_t local_queue_address = loom_aie2p_native_register_offset(
-      context, path->local, local_queue, path->local_engine);
-  const uint32_t shim_queue_address = loom_aie2p_native_register_offset(
-      context, path->shim, shim_queue, path->shim_engine);
+  const uint16_t local_engine = path->local_engine;
+  const uint16_t shim_engine = path->shim_engine;
+  const uint32_t local_queue_address =
+      loom_xdna_register_field_offset(local_queue, &local_engine);
+  const uint32_t shim_queue_address =
+      loom_xdna_register_field_offset(shim_queue, &shim_engine);
   IREE_RETURN_IF_ERROR(loom_aie2p_worker_control_write(
       code, &builder, path->ingress ? path->control.local : path->control.shim,
       path->ingress ? local_queue_address : shim_queue_address,
@@ -197,7 +185,6 @@ static iree_status_t loom_aie2p_native_dma_submit_adapter(
     loom_aie2p_native_context_t* context,
     loom_aie2p_native_transfer_task_t* task) {
   loom_aie2p_worker_builder_t* code = &context->code;
-  const loom_aie2p_native_dma_path_t* path = task->path;
   const bool local_dynamic = task->local_descriptor->address_dynamic;
   const bool local_queue_argument = task->submit_group->local_queue_argument;
   const iree_host_size_t call_argument_count =
@@ -240,10 +227,9 @@ static iree_status_t loom_aie2p_native_dma_submit_adapter(
     const uint16_t descriptor = task->shim_descriptor->sequence.descriptor +
                                 (uint16_t)transfer->descriptor_ordinal;
     const uint32_t command = loom_aie2p_worker_control_write_command(
-        loom_aie2p_native_register_offset(
-            context, path->shim,
+        loom_xdna_register_field_offset(
             LOOM_XDNA_REGISTER_FIELD_SHIM_NOC_DMA_BD_WORD1_BASE_ADDRESS_LOW,
-            descriptor),
+            &descriptor),
         2);
     IREE_RETURN_IF_ERROR(loom_aie2p_worker_constant(
         code, &builder, (int32_t)command, &call_arguments[argument_count++]));
