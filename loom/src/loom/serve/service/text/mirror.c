@@ -97,6 +97,192 @@ bool loom_serve_text_mirror_owns(loom_serve_text_consumer_t consumer) {
   return consumer.vtable == &loom_serve_text_mirror_consumer_vtable;
 }
 
+struct loom_serve_text_ring_origin_t {
+  iree_allocator_t host_allocator;
+  loom_serve_text_consumer_t client;
+  bool gone;
+};
+
+static bool loom_serve_text_ring_origin_gone(
+    loom_serve_text_ring_origin_t* origin) {
+  if (!origin->gone &&
+      !origin->client.vtable->is_open(origin->client.self)) {
+    origin->gone = true;
+  }
+  return origin->gone;
+}
+
+static bool loom_serve_text_ring_origin_is_open(void* self) { return true; }
+
+static bool loom_serve_text_ring_origin_is_blocked(void* self) {
+  loom_serve_text_ring_origin_t* origin = self;
+  return !loom_serve_text_ring_origin_gone(origin) &&
+         origin->client.vtable->is_blocked(origin->client.self);
+}
+
+static iree_status_t loom_serve_text_ring_origin_begin(
+    void* self, const loom_serve_text_chat_response_t* response) {
+  loom_serve_text_ring_origin_t* origin = self;
+  if (loom_serve_text_ring_origin_gone(origin)) {
+    return iree_ok_status();
+  }
+  return origin->client.vtable->begin(origin->client.self, response);
+}
+
+static iree_status_t loom_serve_text_ring_origin_append(
+    void* self, const loom_serve_text_chat_response_t* response,
+    const loom_serve_text_chat_output_t* output,
+    iree_string_builder_t* scratch) {
+  loom_serve_text_ring_origin_t* origin = self;
+  if (loom_serve_text_ring_origin_gone(origin)) {
+    return iree_ok_status();
+  }
+  return origin->client.vtable->append(origin->client.self, response, output,
+                                       scratch);
+}
+
+static iree_status_t loom_serve_text_ring_origin_complete(
+    void* self, const loom_serve_text_chat_response_t* response,
+    iree_string_builder_t* content, iree_string_builder_t* reasoning,
+    loom_serve_text_tool_calls_t* calls, iree_string_view_t finish_reason,
+    iree_string_builder_t* scratch) {
+  loom_serve_text_ring_origin_t* origin = self;
+  if (loom_serve_text_ring_origin_gone(origin)) {
+    return iree_ok_status();
+  }
+  return origin->client.vtable->complete(origin->client.self, response,
+                                         content, reasoning, calls,
+                                         finish_reason, scratch);
+}
+
+static iree_status_t loom_serve_text_ring_origin_begin_sequence(
+    void* self, iree_string_view_t handle, iree_host_size_t position) {
+  loom_serve_text_ring_origin_t* origin = self;
+  if (loom_serve_text_ring_origin_gone(origin)) {
+    return iree_ok_status();
+  }
+  return origin->client.vtable->begin_sequence(origin->client.self, handle,
+                                               position);
+}
+
+static iree_status_t loom_serve_text_ring_origin_append_sequence(
+    void* self, iree_string_view_t handle, iree_host_size_t position,
+    iree_host_size_t count, const int32_t* tokens,
+    iree_const_byte_span_t bytes, bool final) {
+  loom_serve_text_ring_origin_t* origin = self;
+  if (loom_serve_text_ring_origin_gone(origin)) {
+    return iree_ok_status();
+  }
+  return origin->client.vtable->append_sequence(
+      origin->client.self, handle, position, count, tokens, bytes, final);
+}
+
+static iree_status_t loom_serve_text_ring_origin_fail(
+    void* self, loom_serve_text_chat_flags_t flags, iree_status_t failure) {
+  loom_serve_text_ring_origin_t* origin = self;
+  if (loom_serve_text_ring_origin_gone(origin)) {
+    iree_status_ignore(failure);
+    return iree_ok_status();
+  }
+  return origin->client.vtable->fail(origin->client.self, flags, failure);
+}
+
+static iree_status_t loom_serve_text_ring_origin_publish(void* self,
+                                                         bool* out_ready,
+                                                         bool* out_progress) {
+  loom_serve_text_ring_origin_t* origin = self;
+  *out_ready = true;
+  *out_progress = false;
+  if (loom_serve_text_ring_origin_gone(origin)) {
+    return iree_ok_status();
+  }
+  iree_status_t status = origin->client.vtable->publish(
+      origin->client.self, out_ready, out_progress);
+  if (!iree_status_is_ok(status) && loom_serve_text_ring_origin_gone(origin)) {
+    iree_status_ignore(status);
+    *out_ready = true;
+    *out_progress = false;
+    return iree_ok_status();
+  }
+  return status;
+}
+
+static iree_status_t loom_serve_text_ring_origin_reject(
+    void* self, iree_status_t failure) {
+  loom_serve_text_ring_origin_t* origin = self;
+  const loom_serve_text_consumer_t client = origin->client;
+  iree_allocator_free(origin->host_allocator, origin);
+  return client.vtable->reject(client.self, failure);
+}
+
+static void loom_serve_text_ring_origin_end(void* self, bool complete,
+                                            iree_status_code_t code) {
+  loom_serve_text_ring_origin_t* origin = self;
+  const loom_serve_text_consumer_t client = origin->client;
+  const bool gone = loom_serve_text_ring_origin_gone(origin);
+  iree_allocator_free(origin->host_allocator, origin);
+  client.vtable->end(client.self, complete && !gone,
+                     gone && !code ? IREE_STATUS_CANCELLED : code);
+}
+
+static const loom_serve_text_consumer_vtable_t
+    loom_serve_text_ring_origin_chat_vtable = {
+        .is_open = loom_serve_text_ring_origin_is_open,
+        .is_blocked = loom_serve_text_ring_origin_is_blocked,
+        .begin = loom_serve_text_ring_origin_begin,
+        .append = loom_serve_text_ring_origin_append,
+        .complete = loom_serve_text_ring_origin_complete,
+        .fail = loom_serve_text_ring_origin_fail,
+        .publish = loom_serve_text_ring_origin_publish,
+        .reject = loom_serve_text_ring_origin_reject,
+        .end = loom_serve_text_ring_origin_end};
+
+static const loom_serve_text_consumer_vtable_t
+    loom_serve_text_ring_origin_sequence_vtable = {
+        .is_open = loom_serve_text_ring_origin_is_open,
+        .is_blocked = loom_serve_text_ring_origin_is_blocked,
+        .begin = loom_serve_text_ring_origin_begin,
+        .append = loom_serve_text_ring_origin_append,
+        .complete = loom_serve_text_ring_origin_complete,
+        .begin_sequence = loom_serve_text_ring_origin_begin_sequence,
+        .append_sequence = loom_serve_text_ring_origin_append_sequence,
+        .fail = loom_serve_text_ring_origin_fail,
+        .publish = loom_serve_text_ring_origin_publish,
+        .reject = loom_serve_text_ring_origin_reject,
+        .end = loom_serve_text_ring_origin_end};
+
+iree_status_t loom_serve_text_ring_origin_allocate(
+    iree_allocator_t host_allocator,
+    loom_serve_text_ring_origin_t** out_origin) {
+  *out_origin = NULL;
+  loom_serve_text_ring_origin_t* origin = NULL;
+  IREE_RETURN_IF_ERROR(iree_allocator_malloc(host_allocator, sizeof(*origin),
+                                             (void**)&origin));
+  memset(origin, 0, sizeof(*origin));
+  origin->host_allocator = host_allocator;
+  *out_origin = origin;
+  return iree_ok_status();
+}
+
+void loom_serve_text_ring_origin_free(loom_serve_text_ring_origin_t* origin) {
+  if (origin) {
+    iree_allocator_free(origin->host_allocator, origin);
+  }
+}
+
+loom_serve_text_consumer_t loom_serve_text_ring_origin_attach(
+    loom_serve_text_ring_origin_t* origin, loom_serve_text_consumer_t client) {
+  if (!origin) {
+    return client;
+  }
+  origin->client = client;
+  return (loom_serve_text_consumer_t){
+      .self = origin,
+      .vtable = client.vtable->begin_sequence
+                    ? &loom_serve_text_ring_origin_sequence_vtable
+                    : &loom_serve_text_ring_origin_chat_vtable};
+}
+
 iree_status_t loom_serve_text_mirror_allocate(
     iree_string_view_t body, iree_string_view_t name,
     iree_string_view_t checkpoint, iree_allocator_t host_allocator,

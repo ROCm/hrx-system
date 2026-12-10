@@ -52,6 +52,24 @@ iree_string_view_t loom_serve_text_mirror_checkpoint(
 // other shard of its ring accepted from a client.
 bool loom_serve_text_mirror_owns(loom_serve_text_consumer_t consumer);
 
+// The client-facing side of the same contract. A client that goes away must
+// not cancel a request on the shard it spoke to while the mirrors keep running
+// it, so the shard keeps computing and discards output from then on. The
+// record is allocated before the request is mirrored, where failing costs
+// nothing, and attached once the client's consumer exists.
+typedef struct loom_serve_text_ring_origin_t loom_serve_text_ring_origin_t;
+
+iree_status_t loom_serve_text_ring_origin_allocate(
+    iree_allocator_t host_allocator, loom_serve_text_ring_origin_t** out_origin);
+
+// Frees an unattached record. NULL is accepted.
+void loom_serve_text_ring_origin_free(loom_serve_text_ring_origin_t* origin);
+
+// Consumes |origin| and returns a consumer that owns |client|. A NULL origin
+// returns |client| unchanged.
+loom_serve_text_consumer_t loom_serve_text_ring_origin_attach(
+    loom_serve_text_ring_origin_t* origin, loom_serve_text_consumer_t client);
+
 #ifdef __cplusplus
 }  // extern "C"
 #endif
