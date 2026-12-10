@@ -13,7 +13,7 @@
 extern "C" {
 #endif
 
-// Replaces output with a complete Prometheus HTTP response. Runs on the
+// Replaces output with a complete Prometheus exposition body. Runs on the
 // serialized registry owner: snapshots borrow no in-flight task payloads,
 // advance no work, and retain no model ownership beyond this call. Missing
 // observations are absent, not zero. Only output allocation can fail.

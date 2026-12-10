@@ -9,6 +9,7 @@
 #ifndef LOOM_TARGET_ARCH_AMD_XDNA_AIE2P_FACTS_H_
 #define LOOM_TARGET_ARCH_AMD_XDNA_AIE2P_FACTS_H_
 
+#include "loom/target/arch/amd/xdna/device/deployment.h"
 #include "loom/target/arch/amd/xdna/device/profile.h"
 #include "loom/target/facts.h"
 
@@ -20,8 +21,8 @@ typedef struct loom_aie2p_target_facts_t {
   // Target-neutral facts shared by all target families.
   loom_target_facts_t base;
 
-  // Exact physical deployment profile, or NULL for a generic authored target.
-  const loom_xdna_device_profile_t* device_profile;
+  // Endpoint and optional exact partition, or NULL for a generic target.
+  const loom_xdna_deployment_t* deployment;
 
   // True for a device profile whose whole-array input contract is not selected.
   // Authored targets and root-selected contexts have a fixed contract.
@@ -30,6 +31,13 @@ typedef struct loom_aie2p_target_facts_t {
 
 // Static fact type shared by AIE2P target records and structured profiles.
 extern const loom_target_fact_type_t loom_aie2p_target_fact_type;
+
+// Planning can use the complete physical array only for offline inference.
+static inline const loom_xdna_array_family_t* loom_aie2p_deployment_array(
+    const loom_xdna_deployment_t* deployment) {
+  return deployment->partition ? deployment->partition
+                               : deployment->device->array_family;
+}
 
 // Returns |facts| as AIE2P facts, or NULL for another target family.
 static inline const loom_aie2p_target_facts_t* loom_aie2p_target_facts_cast(

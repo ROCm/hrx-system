@@ -111,7 +111,10 @@ loom_cc_test(
 
 loom_cc_library(
     name = "server",
-    srcs = ["server.c"],
+    srcs = [
+        "server.c",
+        "upgrade.h",
+    ],
     hdrs = ["server.h"],
     deps = [
         ":origin",
@@ -128,6 +131,16 @@ loom_cc_library(
 )
 
 loom_cc_library(
+    name = "upgrade",
+    hdrs = ["upgrade.h"],
+    visibility = ["//loom/src/loom/serve/transport/websocket:__pkg__"],
+    deps = [
+        ":server",
+        "//runtime/src/iree/net:carrier",
+    ],
+)
+
+loom_cc_library(
     name = "listener",
     srcs = ["listener.c"],
     hdrs = ["listener.h"],
@@ -139,6 +152,36 @@ loom_cc_library(
         "//runtime/src/iree/base/threading",
         "//runtime/src/iree/net:carrier",
         "//runtime/src/iree/net/carrier/stream",
+    ],
+)
+
+loom_cc_test(
+    name = "response_test",
+    srcs = ["response_test.cc"],
+    deps = [
+        ":server",
+        "//runtime/src/iree/async",
+        "//runtime/src/iree/async:platform",
+        "//runtime/src/iree/async/util:proactor_pool",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/net:carrier",
+        "//runtime/src/iree/net/carrier/loopback",
+        "//runtime/src/iree/testing:gtest",
+        "//runtime/src/iree/testing:gtest_main",
+    ],
+)
+
+loom_cc_test(
+    name = "response_tcp_test",
+    srcs = ["response_tcp_test.cc"],
+    deps = [
+        ":listener",
+        ":server",
+        "//loom/src/loom/serve/testing:tcp_client",
+        "//runtime/src/iree/async/util:proactor_pool",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/testing:gtest",
+        "//runtime/src/iree/testing:gtest_main",
     ],
 )
 

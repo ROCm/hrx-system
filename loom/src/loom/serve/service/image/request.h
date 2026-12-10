@@ -33,20 +33,16 @@ typedef struct loom_serve_image_request_t {
   uint32_t height;
 } loom_serve_image_request_t;
 
-// Decodes one bounded JSON/JSONC body with default pixel geometry. Requires
-// prompt; optional model must match the supplied name. Size is positive decimal
-// WIDTHxHEIGHT with representable RGBA8/PNG storage; the source validates its
-// supported geometry during preparation. Only n=1 and
-// response_format="b64_json" are supported. Seed accepts an unsigned integer or
-// literal decimal string. Optional loras is an array of objects with a nonempty
-// UTF-8 id and an optional finite F32 scale (default one). IDs identify
-// registered assets, never paths to open. Unknown, duplicate, wrongly typed and
-// trailing fields fail. No body storage is borrowed after return. Failure
-// releases partial ownership and leaves a deinitializable empty value.
-iree_status_t loom_serve_image_request_initialize(
-    iree_string_view_t body, iree_string_view_t model, uint32_t width,
-    uint32_t height, iree_allocator_t host_allocator,
-    loom_serve_image_request_t* out_request);
+typedef struct loom_serve_image_request_options_t {
+  // Borrowed deployment name selected by an optional request model field.
+  iree_string_view_t model;
+  // Default output width when the request omits explicit geometry.
+  uint32_t width;
+  // Default output height when the request omits explicit geometry.
+  uint32_t height;
+  // Allocator for decoded prompt and LoRA selection storage.
+  iree_allocator_t host_allocator;
+} loom_serve_image_request_options_t;
 
 // Releases decoded request storage. An empty value is accepted.
 void loom_serve_image_request_deinitialize(loom_serve_image_request_t* request);

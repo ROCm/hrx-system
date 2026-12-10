@@ -104,6 +104,43 @@ loom_cc_library(
 )
 
 loom_cc_library(
+    name = "elementwise_fold",
+    srcs = ["elementwise_fold.c"],
+    hdrs = ["elementwise_fold.h"],
+    deps = [
+        ":op_defs",
+        "//loom/src/loom/ir",
+        "//loom/src/loom/ops/scalar:builders",
+        "//loom/src/loom/ops/scf:op_defs",
+        "//loom/src/loom/ops/vector:builders",
+        "//loom/src/loom/rewrite:rewriter",
+        "//loom/src/loom/util:fact_table",
+    ],
+)
+
+loom_cc_library(
+    name = "power",
+    srcs = ["power.c"],
+    hdrs = ["power.h"],
+    deps = [
+        ":builders",
+        "//loom/src/loom/ir",
+        "//loom/src/loom/ir:facts",
+        "//loom/src/loom/ops/scalar:builders",
+        "//loom/src/loom/ops/scf:builders",
+        "//loom/src/loom/ops/vector:builders",
+        "//loom/src/loom/rewrite:rewriter",
+        "//loom/src/loom/util:fact_table",
+        "//runtime/src/iree/base/internal",
+    ],
+)
+
+loom_check_test(
+    name = "power_canonicalize",
+    src = "power.loom-test",
+)
+
+loom_cc_library(
     name = "value_refinement",
     srcs = ["value_refinement.c"],
     hdrs = ["value_refinement.h"],

@@ -7,6 +7,7 @@
 #include "loom/rewrite/fact_propagation.h"
 
 #include <cstdint>
+#include <iterator>
 #include <tuple>
 #include <vector>
 
@@ -210,6 +211,64 @@ TEST_F(FactPropagationTest, OperandMutationRequeuesUsersWhenFactsRemainEqual) {
 
   loom_rewriter_deinitialize(&rewriter);
   loom_pass_value_fact_owner_deinitialize(&fact_owner);
+  iree_arena_deinitialize(&arena);
+}
+
+TEST_F(FactPropagationTest, BatchedReplacementsPublishInDefinitionOrder) {
+  const loom_type_t i32 = loom_type_scalar(LOOM_SCALAR_TYPE_I32);
+  loom_op_t* one = nullptr;
+  IREE_ASSERT_OK(loom_test_constant_build(&builder_, loom_attr_i64(1), i32,
+                                          LOOM_LOCATION_UNKNOWN, &one));
+  loom_op_t* inputs[8];
+  loom_op_t* sums[IREE_ARRAYSIZE(inputs)];
+  loom_value_id_t previous = loom_test_constant_result(one);
+  for (iree_host_size_t i = 0; i < IREE_ARRAYSIZE(inputs); ++i) {
+    IREE_ASSERT_OK(loom_test_constant_build(&builder_, loom_attr_i64(2), i32,
+                                            LOOM_LOCATION_UNKNOWN, &inputs[i]));
+    IREE_ASSERT_OK(loom_test_addi_build(&builder_, previous,
+                                        loom_test_constant_result(inputs[i]),
+                                        i32, LOOM_LOCATION_UNKNOWN, &sums[i]));
+    previous = loom_test_addi_result(sums[i]);
+  }
+
+  iree_arena_allocator_t arena;
+  iree_arena_initialize(&block_pool_, &arena);
+  loom_pass_value_fact_owner_t owner;
+  loom_pass_value_fact_owner_initialize(&block_pool_, &owner);
+  loom_value_fact_table_t* facts = nullptr;
+  IREE_ASSERT_OK(loom_pass_value_fact_owner_acquire(
+      &owner, module_, loom_pass_value_fact_scope_function(function_), &facts));
+  loom_rewriter_t rewriter;
+  loom_rewriter_initialize(&rewriter, module_, &arena);
+  loom_rewriter_attach_value_facts(&rewriter, facts);
+
+  for (iree_host_size_t i = IREE_ARRAYSIZE(inputs); i > 0; --i) {
+    IREE_ASSERT_OK(loom_rewriter_replace_all_uses_with(
+        &rewriter, loom_test_constant_result(inputs[i - 1]),
+        loom_test_constant_result(one)));
+  }
+  std::vector<const loom_op_t*> evaluated;
+  facts->context.refine_operands.user_data = &evaluated;
+  facts->context.refine_operands.fn =
+      [](void* data, const loom_value_fact_table_t*, const loom_op_t* op,
+         loom_value_facts_t*) {
+        static_cast<std::vector<const loom_op_t*>*>(data)->push_back(op);
+        return loom_op_const_operands(op);
+      };
+  IREE_ASSERT_OK(loom_rewriter_publish_block_value_facts(
+      &rewriter, loom_region_entry_block(loom_func_like_body(function_))));
+  EXPECT_EQ(evaluated,
+            std::vector<const loom_op_t*>(std::begin(sums), std::end(sums)));
+  for (iree_host_size_t i = 0; i < IREE_ARRAYSIZE(sums); ++i) {
+    int64_t value = 0;
+    EXPECT_TRUE(loom_value_facts_as_exact_i64(
+        loom_rewriter_value_facts(&rewriter, loom_test_addi_result(sums[i])),
+        &value));
+    EXPECT_EQ(value, static_cast<int64_t>(i + 2));
+  }
+
+  loom_rewriter_deinitialize(&rewriter);
+  loom_pass_value_fact_owner_deinitialize(&owner);
   iree_arena_deinitialize(&arena);
 }
 
