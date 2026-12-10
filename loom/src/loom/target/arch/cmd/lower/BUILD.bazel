@@ -55,10 +55,26 @@ loom_cc_library(
 )
 
 loom_cc_library(
+    name = "launch_count_values",
+    srcs = ["launch_count_values.c"],
+    hdrs = ["launch_count_values.h"],
+    deps = [
+        "//loom/src/loom/ir",
+        "//loom/src/loom/ops:op_defs",
+        "//loom/src/loom/rewrite:remap",
+        "//loom/src/loom/transforms/cleanup:expression_scope",
+        "//loom/src/loom/util:fact_table",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/base/internal:arena",
+    ],
+)
+
+loom_cc_library(
     name = "launch_count_realization",
     srcs = ["launch_count_realization.c"],
     hdrs = ["launch_count_realization.h"],
     deps = [
+        ":launch_count_values",
         "//loom/src/loom/analysis:motion",
         "//loom/src/loom/analysis:read_motion",
         "//loom/src/loom/analysis:symbol_facts",
