@@ -1216,6 +1216,7 @@ vector_table_lookup = Op(
 vector_table_quantize = Op(
     "vector.table.quantize",
     group=vector_ops,
+    builder_name="quantize",
     doc=(
         "Map floating-point lanes to integer ordinal code lanes using an "
         "ordered rank-1 threshold table. For each input lane, the result code "
@@ -1256,6 +1257,70 @@ vector_table_quantize = Op(
     ],
     examples=[
         "%codes = vector.table.quantize %values, %thresholds {nan = zero, tie = lower} : vector<32xf32>, vector<15xf32> -> vector<32xi8>",
+    ],
+)
+
+vector_symmetric_quantize = Op(
+    "vector.symmetric.quantize",
+    group=vector_ops,
+    builder_name="symmetric_quantize",
+    phase=OpPhase.EXECUTABLE,
+    doc=(
+        "Quantize finite binary32 lanes to symmetric signed i8 codes and return "
+        "the derived binary32 scale. Each finite nonnegative maximum must "
+        "bound every input lane it governs. Each scale is the correctly rounded "
+        "quotient maximum/127; each code is "
+        "the correctly rounded value/scale quotient rounded to the nearest "
+        "integer with ties away from zero. A zero scale produces zero codes. "
+        "Maximum is either a one-lane value shared by every input lane or has "
+        "the input shape for independent lane scales."
+    ),
+    operands=[
+        Operand(
+            "input",
+            VECTOR,
+            doc="Finite binary32 lanes bounded by their governing maximum.",
+        ),
+        Operand(
+            "maximum",
+            VECTOR,
+            doc="Finite nonnegative binary32 magnitude bound for each scale group.",
+        ),
+    ],
+    results=[
+        Result("codes", VECTOR, doc="Symmetric signed i8 quantization codes."),
+        Result("scale", VECTOR, doc="Correctly rounded binary32 scales."),
+    ],
+    constraints=[
+        HasAllStaticRankOneVector("input"),
+        HasAllStaticRankOneVector("maximum"),
+        HasAllStaticRankOneVector("codes"),
+        HasAllStaticRankOneVector("scale"),
+        HasF32Element("input"),
+        HasF32Element("maximum"),
+        HasI8Element("codes"),
+        HasF32Element("scale"),
+        SameShape("input", "codes"),
+        SameType("maximum", "scale"),
+    ],
+    verify="loom_vector_symmetric_quantize_verify",
+    traits=[PURE],
+    format=[
+        Ref("input"),
+        COMMA,
+        Ref("maximum"),
+        COLON,
+        TypeOf("input"),
+        COMMA,
+        TypeOf("maximum"),
+        ARROW,
+        ResultType("codes"),
+        COMMA,
+        ResultType("scale"),
+    ],
+    examples=[
+        "%codes, %scale = vector.symmetric.quantize %values, %maximum : vector<32xf32>, vector<1xf32> -> vector<32xi8>, vector<1xf32>",
+        "%codes, %scales = vector.symmetric.quantize %values, %maxima : vector<4xf32>, vector<4xf32> -> vector<4xi8>, vector<4xf32>",
     ],
 )
 
@@ -5116,6 +5181,7 @@ VECTOR_CONTRACTION_OPS: tuple[Op, ...] = (
 VECTOR_REDUCTION_OPS: tuple[Op, ...] = (vector_reduce, vector_reduce_axes)
 
 VECTOR_ENCODING_OPS: tuple[Op, ...] = (
+    vector_symmetric_quantize,
     vector_decode,
     vector_encode,
     vector_fragment,
@@ -5158,10 +5224,12 @@ ALL_VECTOR_OPS: tuple[Op, ...] = (
             vector_constanti,
             vector_constantf,
             vector_duplicate,
+            vector_symmetric_quantize,
         )
     ),
     vector_splatf,
     vector_constanti,
     vector_constantf,
     vector_duplicate,
+    vector_symmetric_quantize,
 )

@@ -10,6 +10,17 @@ from loom.builder import TiedResultSpec, ValueRef
 from loom.ir import Predicate, Type
 
 class VectorEncodingMixin:
+    def symmetric_quantize(
+        self,
+        *,
+        input: ValueRef,
+        maximum: ValueRef,
+        results: list[Type | TiedResultSpec],
+        name: str | None = ...,
+        names: Sequence[str] | None = ...,
+        result_names: Sequence[str] | None = ...,
+        location_id: int | None = ...,
+    ) -> list[ValueRef]: ...
     def decode(
         self,
         *,

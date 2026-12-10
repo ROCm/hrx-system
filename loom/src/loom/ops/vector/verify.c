@@ -1788,6 +1788,31 @@ iree_status_t loom_vector_table_quantize_verify(
                                                    thresholds_value);
 }
 
+iree_status_t loom_vector_symmetric_quantize_verify(
+    const loom_module_t* module, const loom_op_t* op,
+    iree_diagnostic_emitter_t emitter) {
+  const loom_type_t input_type =
+      loom_module_value_type(module, loom_vector_symmetric_quantize_input(op));
+  const loom_type_t maximum_type = loom_module_value_type(
+      module, loom_vector_symmetric_quantize_maximum(op));
+  if (!loom_type_is_vector(input_type) || !loom_type_is_vector(maximum_type) ||
+      loom_type_rank(input_type) != 1 || loom_type_rank(maximum_type) != 1 ||
+      loom_type_dim_is_dynamic_at(input_type, 0) ||
+      loom_type_dim_is_dynamic_at(maximum_type, 0)) {
+    return iree_ok_status();
+  }
+
+  const int64_t input_count = loom_type_dim_static_size_at(input_type, 0);
+  const int64_t maximum_count = loom_type_dim_static_size_at(maximum_type, 0);
+  if (maximum_count != 1 && maximum_count != input_count) {
+    return loom_vector_emit_operand_constraint(
+        emitter, op, IREE_SV("maximum"), maximum_type,
+        IREE_SV("one-lane or input-shaped static rank-1 f32 vector"));
+  }
+
+  return iree_ok_status();
+}
+
 static iree_status_t loom_vector_emit_auxiliary_key_error(
     const loom_module_t* module, iree_diagnostic_emitter_t emitter,
     const loom_op_t* op, const loom_error_def_t* error,

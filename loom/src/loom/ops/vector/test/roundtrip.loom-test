@@ -490,6 +490,16 @@ func.def @table_quantize(%values: vector<32xf32>, %thresholds: vector<15xf32>) -
 
 // ====
 
+// Symmetric quantization returns both signed codes and the scale derived from
+// either one shared maximum or input-shaped independent maxima.
+func.def @symmetric_quantize(%values: vector<32xf32>, %maximum: vector<1xf32>, %independent_values: vector<4xf32>, %maxima: vector<4xf32>) -> (vector<32xi8>, vector<1xf32>, vector<4xi8>, vector<4xf32>) {
+  %codes, %scale = vector.symmetric.quantize %values, %maximum : vector<32xf32>, vector<1xf32> -> vector<32xi8>, vector<1xf32>
+  %independent_codes, %scales = vector.symmetric.quantize %independent_values, %maxima : vector<4xf32>, vector<4xf32> -> vector<4xi8>, vector<4xf32>
+  func.return %codes, %scale, %independent_codes, %scales : vector<32xi8>, vector<1xf32>, vector<4xi8>, vector<4xf32>
+}
+
+// ====
+
 // Encoded numeric boundaries keep compact schema facts separate from the
 // per-record data used to interpret a particular payload.
 func.def @schema_decode_storage_payload(%payload: vector<4xi32>, %scale: vector<1xf16>) -> (vector<32xf32>) {

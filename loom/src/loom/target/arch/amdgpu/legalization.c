@@ -41,6 +41,7 @@
 #include "loom/transforms/vector/packet_insert_legalization.h"
 #include "loom/transforms/vector/packet_legalization.h"
 #include "loom/transforms/vector/shape_legalization.h"
+#include "loom/transforms/vector/symmetric_quantization.h"
 #include "loom/transforms/vector/table_legalization.h"
 #include "loom/transforms/vector/target_legalization.h"
 #include "loom/transforms/vector/to_scalar.h"
@@ -642,6 +643,19 @@ static iree_status_t loom_amdgpu_legalize_vector_table_quantize(
   return iree_ok_status();
 }
 
+static iree_status_t loom_amdgpu_legalize_vector_symmetric_quantize(
+    const loom_target_legalizer_entry_t* entry,
+    loom_target_legalization_context_t* context, loom_op_t* op,
+    loom_target_legalizer_result_t* out_result) {
+  (void)entry;
+  IREE_RETURN_IF_ERROR(
+      loom_vector_symmetric_quantize_direct_rewrite(context, op));
+  *out_result = (loom_target_legalizer_result_t){
+      .action = LOOM_TARGET_LEGALIZER_ACTION_REWRITTEN,
+  };
+  return iree_ok_status();
+}
+
 static iree_status_t loom_amdgpu_legalize_vector_decode(
     const loom_target_legalizer_entry_t* entry,
     loom_target_legalization_context_t* context, loom_op_t* op,
@@ -957,6 +971,10 @@ static const loom_target_legalizer_rule_t kAmdgpuLegalizerRules[] = {
     {
         .root_kind = LOOM_OP_VECTOR_TABLE_QUANTIZE,
         .legalize = loom_amdgpu_legalize_vector_table_quantize,
+    },
+    {
+        .root_kind = LOOM_OP_VECTOR_SYMMETRIC_QUANTIZE,
+        .legalize = loom_amdgpu_legalize_vector_symmetric_quantize,
     },
     {
         .root_kind = LOOM_OP_VECTOR_DOTF,

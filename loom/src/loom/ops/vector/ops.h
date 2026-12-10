@@ -185,7 +185,8 @@ enum {
   LOOM_OP_VECTOR_CONSTANTI = LOOM_OP_KIND(LOOM_DIALECT_VECTOR, 160),
   LOOM_OP_VECTOR_CONSTANTF = LOOM_OP_KIND(LOOM_DIALECT_VECTOR, 161),
   LOOM_OP_VECTOR_DUPLICATE = LOOM_OP_KIND(LOOM_DIALECT_VECTOR, 162),
-  LOOM_OP_VECTOR_COUNT_ = 163,
+  LOOM_OP_VECTOR_SYMMETRIC_QUANTIZE = LOOM_OP_KIND(LOOM_DIALECT_VECTOR, 163),
+  LOOM_OP_VECTOR_COUNT_ = 164,
 };
 
 // IEEE 754 fast-math relaxation flags for float operations. nnan and ninf are independent author promises, not runtime checks or requests to clamp results. Together they guarantee finite floating-point results, but do not imply exact representability in a narrower type or absence of subnormals. Behavior outside an authored promise is not constrained by the operation's ordinary special-value contract. Flags do not refine unrelated uses of an operand.
@@ -3699,6 +3700,25 @@ iree_status_t loom_value_duplication_facts(
     const loom_module_t* module, const loom_op_t* op,
     const loom_value_facts_t* operand_facts,
     loom_value_facts_t* result_facts);
+
+// LOOM_OP_VECTOR_SYMMETRIC_QUANTIZE: Quantize finite binary32 lanes to symmetric signed i8 codes and return the derived binary32 scale. Each finite nonnegative maximum must bound every input lane it governs. Each scale is the correctly rounded quotient maximum/127; each code is the correctly rounded value/scale quotient rounded to the nearest integer with ties away from zero. A zero scale produces zero codes. Maximum is either a one-lane value shared by every input lane or has the input shape for independent lane scales.
+// %codes, %scale = vector.symmetric.quantize %values, %maximum : vector<32xf32>, vector<1xf32> -> vector<32xi8>, vector<1xf32>
+LOOM_DEFINE_ISA(loom_vector_symmetric_quantize_isa, LOOM_OP_VECTOR_SYMMETRIC_QUANTIZE)
+LOOM_DEFINE_OPERAND(loom_vector_symmetric_quantize_input, 0)
+LOOM_DEFINE_OPERAND(loom_vector_symmetric_quantize_maximum, 1)
+LOOM_DEFINE_RESULT(loom_vector_symmetric_quantize_codes, 0)
+LOOM_DEFINE_RESULT(loom_vector_symmetric_quantize_scale, 1)
+iree_status_t loom_vector_symmetric_quantize_build(
+    loom_builder_t* builder,
+    loom_may_consume loom_value_id_t input,
+    loom_may_consume loom_value_id_t maximum,
+    loom_type_t codes_type,
+    loom_type_t scale_type,
+    loom_location_id_t location,
+    loom_op_t** out_op);
+iree_status_t loom_vector_symmetric_quantize_verify(
+    const loom_module_t* module, const loom_op_t* op,
+    iree_diagnostic_emitter_t emitter);
 
 // Returns the vtable array for the vector dialect.
 const loom_op_vtable_t* const* loom_vector_dialect_vtables(

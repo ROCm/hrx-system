@@ -323,6 +323,19 @@ loom_cc_library(
 )
 
 loom_cc_library(
+    name = "symmetric_quantization",
+    srcs = ["symmetric_quantization.c"],
+    hdrs = ["symmetric_quantization.h"],
+    deps = [
+        "//loom/src/loom/ir",
+        "//loom/src/loom/ops/vector",
+        "//loom/src/loom/rewrite:rewriter",
+        "//loom/src/loom/target:legalization",
+        "//runtime/src/iree/base",
+    ],
+)
+
+loom_cc_library(
     name = "shape_legalization",
     srcs = ["shape_legalization.c"],
     hdrs = ["shape_legalization.h"],
@@ -366,6 +379,7 @@ loom_cc_library(
         ":combine_patterns",
         ":packet_legalization",
         ":reduction_legalization",
+        ":symmetric_quantization",
         ":to_scalar",
         "//loom/src/loom/ir",
         "//loom/src/loom/ops/index",

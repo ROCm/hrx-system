@@ -1060,6 +1060,26 @@ func.def @table_quantize_result_capacity(%values: vector<4xf32>, %thresholds: ve
 
 // ====
 
+// Symmetric quantization maxima are shared or correspond lane-for-lane.
+func.def @symmetric_quantize_maximum_shape(%values: vector<4xf32>, %maxima: vector<2xf32>) {
+  // ERROR@+1: TYPE/003 "maximum" "vector<2xf32>" "one-lane or input-shaped static rank-1 f32 vector"
+  %codes, %scales = vector.symmetric.quantize %values, %maxima : vector<4xf32>, vector<2xf32> -> vector<4xi8>, vector<2xf32>
+  func.return
+}
+
+// ====
+
+// Symmetric quantization produces signed byte codes.
+func.def @symmetric_quantize_code_type(%values: vector<4xf32>, %maximum: vector<1xf32>) {
+  // ERROR@+1: TYPE/004 "i8 element type"
+  %narrow, %narrow_scale = vector.symmetric.quantize %values, %maximum : vector<4xf32>, vector<1xf32> -> vector<4xi1>, vector<1xf32>
+  // ERROR@+1: TYPE/004 "i8 element type"
+  %wide, %wide_scale = vector.symmetric.quantize %values, %maximum : vector<4xf32>, vector<1xf32> -> vector<4xi16>, vector<1xf32>
+  func.return
+}
+
+// ====
+
 // Decoding requires a schema witness, not a numeric-transform descriptor.
 func.def @decode_requires_schema_role(%payload: vector<4xi32>, %xf: encoding<transform>) {
   // ERROR@+1: TYPE/003 "encoding<schema>"

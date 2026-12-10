@@ -123,6 +123,17 @@ loom_check_test(
     target_compatible_with = _SPIRV_ARCH_COMPATIBLE_WITH,
 )
 
+loom_check_test(
+    name = "symmetric_quantization_direct",
+    src = "symmetric_quantization_direct.loom-test",
+    target_compatible_with = _AMDGPU_ARCH_COMPATIBLE_WITH,
+)
+
+loom_check_test(
+    name = "symmetric_quantization_reference",
+    src = "symmetric_quantization_reference.loom-test",
+)
+
 iree_py_test(
     name = "bitstream_packet_legalization_test",
     size = "small",

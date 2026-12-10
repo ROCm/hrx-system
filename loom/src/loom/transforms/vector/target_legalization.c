@@ -31,6 +31,7 @@
 #include "loom/transforms/vector/packet_plan.h"
 #include "loom/transforms/vector/reduction_legalization.h"
 #include "loom/transforms/vector/signed_unary_legalization.h"
+#include "loom/transforms/vector/symmetric_quantization.h"
 #include "loom/transforms/vector/to_scalar.h"
 #include "loom/util/fact_table.h"
 #include "loom/util/numeric_format.h"
@@ -172,6 +173,25 @@ static iree_status_t loom_vector_legalize_descriptor(
         .action = LOOM_TARGET_LEGALIZER_ACTION_REWRITTEN,
     };
   }
+  return iree_ok_status();
+}
+
+static iree_status_t loom_vector_legalize_symmetric_quantize(
+    const loom_target_legalizer_entry_t* entry,
+    loom_target_legalization_context_t* context, loom_op_t* op,
+    loom_target_legalizer_result_t* out_result) {
+  (void)entry;
+  *out_result = (loom_target_legalizer_result_t){
+      .action = LOOM_TARGET_LEGALIZER_ACTION_NO_COMMENT,
+  };
+  if (context->mode != LOOM_TARGET_LEGALIZATION_MODE_FINAL &&
+      context->policy != LOOM_TARGET_LEGALIZATION_POLICY_REFERENCE_ONLY) {
+    out_result->action = LOOM_TARGET_LEGALIZER_ACTION_DEFER;
+    return iree_ok_status();
+  }
+  IREE_RETURN_IF_ERROR(
+      loom_vector_symmetric_quantize_reference_rewrite(context, op));
+  out_result->action = LOOM_TARGET_LEGALIZER_ACTION_REWRITTEN;
   return iree_ok_status();
 }
 
@@ -2127,6 +2147,10 @@ static const loom_target_legalizer_rule_t kVectorLegalizerRules[] = {
     {
         .root_kind = LOOM_OP_VECTOR_TABLE_QUANTIZE,
         .legalize = loom_vector_legalize_descriptor,
+    },
+    {
+        .root_kind = LOOM_OP_VECTOR_SYMMETRIC_QUANTIZE,
+        .legalize = loom_vector_legalize_symmetric_quantize,
     },
     {
         .root_kind = LOOM_OP_VECTOR_TABLE_LOOKUP,
