@@ -253,15 +253,22 @@ typedef enum loom_serve_text_admission_result_e {
 
 // Whether this shard runs a request, holds work in flight or protects a
 // history for its selected request: a shard with none of them has seen
-// everything its peers saw and can follow anything they decided.
+// everything its peers saw and can follow anything they decided. A suspended
+// or restored request waiting to resume does not count: an owed decision
+// holds its resume, so it can never make the decision followable.
 static bool loom_serve_text_quiescent(
     const loom_serve_text_service_t* service) {
   if (loom_serve_text_has_work(service) || service->pending.prepared.cached) {
     return false;
   }
   for (iree_host_size_t i = 0; i < service->row_count; ++i) {
-    if (service->sessions[i]->request.consumer.self ||
-        service->sessions[i]->preparing) {
+    const loom_serve_text_session_t* session = service->sessions[i];
+    const loom_serve_text_suspension_phase_t phase =
+        session->request.suspension.phase;
+    if ((session->request.consumer.self &&
+         phase != LOOM_SERVE_TEXT_SUSPENSION_SUSPENDED &&
+         phase != LOOM_SERVE_TEXT_SUSPENSION_RESUMING) ||
+        session->preparing) {
       return false;
     }
   }
