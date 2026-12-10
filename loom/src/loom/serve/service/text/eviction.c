@@ -155,7 +155,7 @@ iree_status_t loom_serve_text_eviction_park(
     loom_serve_text_session_cache_entry_t* entry =
         &cache->entries[eviction->entries[eviction->victims[i]].id];
     IREE_RETURN_IF_ERROR(loom_serve_text_checkpoint_submit_suspend(
-        entry->endpoint.state, out_frontier));
+        entry->endpoint.state, true, out_frontier));
     ++entry->endpoint.pending;
     eviction->parking[eviction->parking_count++] = entry;
   }

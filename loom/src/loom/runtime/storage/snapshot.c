@@ -48,6 +48,8 @@ struct loom_runtime_snapshot_t {
   bool wanted;
   // Failure of the last prefetch read, owned until reported.
   iree_status_t failure;
+  // Store whose RAM budget holds the payload's bytes, or NULL.
+  loom_runtime_snapshot_store_t* charged;
 };
 
 struct loom_runtime_snapshot_store_t {
@@ -70,7 +72,12 @@ struct loom_runtime_snapshot_store_t {
   loom_runtime_snapshot_t* jobs_head;
   loom_runtime_snapshot_t* jobs_tail;
   bool job_running;
+  // Every queued job is a read waiting for budget.
+  bool jobs_blocked;
   bool stopping;
+  // Bytes of tracked snapshots whose disk writes are queued or running.
+  uint64_t writing_bytes;
+  uint64_t largest_capture;
   loom_runtime_wake_callback_t observer;
 };
 
@@ -176,12 +183,9 @@ static iree_status_t loom_runtime_snapshot_allocate(
   return iree_ok_status();
 }
 
-iree_status_t loom_runtime_snapshot_capture(
-    loom_runtime_execution_t* execution, iree_host_size_t buffer_count,
-    iree_hal_buffer_t* const* buffers, iree_host_size_t range_count,
-    const loom_runtime_snapshot_range_t* ranges,
-    iree_allocator_t host_allocator, loom_runtime_snapshot_t** out_snapshot) {
-  *out_snapshot = NULL;
+static iree_status_t loom_runtime_snapshot_ranges_length(
+    iree_host_size_t range_count, const loom_runtime_snapshot_range_t* ranges,
+    iree_host_size_t* out_length) {
   iree_host_size_t length = 0;
   for (iree_host_size_t i = 0; i < range_count; ++i) {
     if (ranges[i].length > IREE_HOST_SIZE_MAX - length) {
@@ -190,9 +194,15 @@ iree_status_t loom_runtime_snapshot_capture(
     }
     length += ranges[i].length;
   }
-  loom_runtime_snapshot_t* snapshot = NULL;
-  IREE_RETURN_IF_ERROR(
-      loom_runtime_snapshot_allocate(length, host_allocator, &snapshot));
+  *out_length = length;
+  return iree_ok_status();
+}
+
+static iree_status_t loom_runtime_snapshot_download(
+    loom_runtime_snapshot_t* snapshot, loom_runtime_execution_t* execution,
+    iree_host_size_t buffer_count, iree_hal_buffer_t* const* buffers,
+    iree_host_size_t range_count, const loom_runtime_snapshot_range_t* ranges,
+    loom_runtime_snapshot_t** out_snapshot) {
   iree_status_t status = loom_runtime_snapshot_transfer(
       snapshot, execution, buffer_count, buffers, range_count, ranges,
       IREE_HAL_TRANSFER_OPERATION_TYPE_DOWNLOAD);
@@ -202,6 +212,23 @@ iree_status_t loom_runtime_snapshot_capture(
     loom_runtime_snapshot_release(snapshot);
   }
   return status;
+}
+
+iree_status_t loom_runtime_snapshot_capture(
+    loom_runtime_execution_t* execution, iree_host_size_t buffer_count,
+    iree_hal_buffer_t* const* buffers, iree_host_size_t range_count,
+    const loom_runtime_snapshot_range_t* ranges,
+    iree_allocator_t host_allocator, loom_runtime_snapshot_t** out_snapshot) {
+  *out_snapshot = NULL;
+  iree_host_size_t length = 0;
+  IREE_RETURN_IF_ERROR(
+      loom_runtime_snapshot_ranges_length(range_count, ranges, &length));
+  loom_runtime_snapshot_t* snapshot = NULL;
+  IREE_RETURN_IF_ERROR(
+      loom_runtime_snapshot_allocate(length, host_allocator, &snapshot));
+  return loom_runtime_snapshot_download(snapshot, execution, buffer_count,
+                                        buffers, range_count, ranges,
+                                        out_snapshot);
 }
 
 iree_status_t loom_runtime_snapshot_restore(
@@ -355,6 +382,56 @@ static bool loom_runtime_snapshot_in_ram(
   return snapshot->data && !snapshot->spilling;
 }
 
+static void loom_runtime_snapshot_store_charge(
+    loom_runtime_snapshot_store_t* store, uint64_t bytes) {
+  loom_runtime_snapshot_store_stats_t* stats = &store->stats;
+  stats->host_bytes += bytes;
+  stats->host_peak_bytes = iree_max(stats->host_peak_bytes, stats->host_bytes);
+}
+
+static void loom_runtime_snapshot_store_discharge(
+    loom_runtime_snapshot_store_t* store, uint64_t bytes) {
+  store->stats.host_bytes -= bytes;
+  store->jobs_blocked = false;
+  iree_notification_post(&store->notification, IREE_ALL_WAITERS);
+}
+
+static void loom_runtime_snapshot_uncharge(loom_runtime_snapshot_t* snapshot) {
+  if (snapshot->charged) {
+    loom_runtime_snapshot_store_discharge(snapshot->charged, snapshot->length);
+    snapshot->charged = NULL;
+  }
+}
+
+// A snapshot larger than the whole budget is admitted only alone, so the
+// store can still move it through host memory to disk.
+static bool loom_runtime_snapshot_store_fits(
+    const loom_runtime_snapshot_store_t* store, uint64_t bytes) {
+  const uint64_t held = store->stats.host_bytes;
+  const uint64_t budget = store->stats.ram_budget_bytes;
+  return !held || (held <= budget && bytes <= budget - held);
+}
+
+static uint64_t loom_runtime_snapshot_store_reserve(
+    const loom_runtime_snapshot_store_t* store) {
+  const uint64_t largest = store->largest_capture;
+  const uint64_t half = store->stats.ram_budget_bytes / 2;
+  return largest > half / 2 ? half : 2 * largest;
+}
+
+static void loom_runtime_snapshot_set_spilling(
+    loom_runtime_snapshot_store_t* store, loom_runtime_snapshot_t* snapshot,
+    bool spilling) {
+  if (snapshot->spilling != spilling) {
+    snapshot->spilling = spilling;
+    if (spilling) {
+      store->writing_bytes += snapshot->length;
+    } else {
+      store->writing_bytes -= snapshot->length;
+    }
+  }
+}
+
 static void loom_runtime_snapshot_store_move(
     loom_runtime_snapshot_store_t* store,
     const loom_runtime_snapshot_t* snapshot, bool to_disk) {
@@ -384,13 +461,14 @@ static void loom_runtime_snapshot_store_enqueue(
     store->jobs_head = snapshot;
   }
   store->jobs_tail = snapshot;
+  store->jobs_blocked = false;
   iree_notification_post(&store->notification, IREE_ALL_WAITERS);
 }
 
 static void loom_runtime_snapshot_spill(loom_runtime_snapshot_store_t* store,
                                         loom_runtime_snapshot_t* snapshot) {
   snapshot->generation = ++store->next_generation;
-  snapshot->spilling = true;
+  loom_runtime_snapshot_set_spilling(store, snapshot, true);
   loom_runtime_snapshot_store_move(store, snapshot, true);
   loom_runtime_snapshot_store_enqueue(store, snapshot,
                                       LOOM_RUNTIME_SNAPSHOT_JOB_WRITE);
@@ -399,20 +477,32 @@ static void loom_runtime_snapshot_spill(loom_runtime_snapshot_store_t* store,
 static void loom_runtime_snapshot_keep(loom_runtime_snapshot_store_t* store,
                                        loom_runtime_snapshot_t* snapshot) {
   if (snapshot->spilling) {
-    snapshot->spilling = false;
+    loom_runtime_snapshot_set_spilling(store, snapshot, false);
     loom_runtime_snapshot_store_move(store, snapshot, false);
   }
 }
 
+// Queues the oldest unpinned parks in host memory to be written until the
+// bytes held once queued writes finish leave |room| free under the budget.
 // Snapshots still referenced by queued transfers are pinned because those
 // transfers read the resident payload.
 static void loom_runtime_snapshot_store_enforce(
     loom_runtime_snapshot_store_t* store, const loom_runtime_snapshot_t* held,
-    const loom_runtime_snapshot_t* incoming) {
+    const loom_runtime_snapshot_t* incoming, uint64_t room) {
   const iree_host_size_t count =
       (iree_host_size_t)(store->stats.ram_count + store->stats.disk_count);
-  if (store->stats.ram_bytes <= store->stats.ram_budget_bytes || !count) {
+  const uint64_t ram_bytes = store->stats.ram_bytes;
+  const uint64_t budget = store->stats.ram_budget_bytes;
+  const uint64_t unparked =
+      store->stats.host_bytes - store->writing_bytes - ram_bytes;
+  const uint64_t kept =
+      room > UINT64_MAX - unparked ? UINT64_MAX : room + unparked;
+  const uint64_t limit = budget > kept ? budget - kept : 0;
+  if (ram_bytes <= limit || !count) {
     return;
+  }
+  if (incoming && incoming->length <= budget) {
+    incoming = NULL;
   }
   loom_runtime_spill_entry_t* entries = NULL;
   loom_runtime_snapshot_t** snapshots = NULL;
@@ -450,7 +540,7 @@ static void loom_runtime_snapshot_store_enforce(
       }
     }
     const size_t victim_count = loom_runtime_spill_select_ram_evictions(
-        entries, count, store->stats.ram_budget_bytes, incoming_index, victims);
+        entries, count, limit, incoming_index, victims);
     for (size_t i = 0; i < victim_count; ++i) {
       loom_runtime_snapshot_spill(store, snapshots[victims[i]]);
     }
@@ -467,12 +557,105 @@ static void loom_runtime_snapshot_store_enforce(
 void loom_runtime_snapshot_park(loom_runtime_snapshot_store_t* store,
                                 loom_runtime_snapshot_t* snapshot) {
   iree_slim_mutex_lock(&store->mutex);
+  if (!snapshot->charged) {
+    loom_runtime_snapshot_store_charge(store, snapshot->length);
+    snapshot->charged = store;
+  }
   snapshot->store = store;
   loom_runtime_snapshot_store_link_newest(store, snapshot);
   store->stats.ram_bytes += snapshot->length;
   ++store->stats.ram_count;
-  loom_runtime_snapshot_store_enforce(store, NULL, snapshot);
+  loom_runtime_snapshot_store_enforce(
+      store, NULL, snapshot, loom_runtime_snapshot_store_reserve(store));
   iree_slim_mutex_unlock(&store->mutex);
+}
+
+static iree_status_t loom_runtime_snapshot_store_admit(
+    loom_runtime_snapshot_store_t* store, bool required, uint64_t length) {
+  iree_status_t status = iree_ok_status();
+  iree_slim_mutex_lock(&store->mutex);
+  store->largest_capture = iree_max(store->largest_capture, length);
+  const uint64_t reserve = loom_runtime_snapshot_store_reserve(store);
+  if (loom_runtime_snapshot_store_fits(store, length) || required) {
+    store->stats.overruns += !loom_runtime_snapshot_store_fits(store, length);
+    loom_runtime_snapshot_store_charge(store, length);
+    loom_runtime_snapshot_store_enforce(store, NULL, NULL, reserve);
+  } else {
+    ++store->stats.deferrals;
+    loom_runtime_snapshot_store_enforce(store, NULL, NULL,
+                                        iree_max(reserve, length));
+    status = iree_make_status(
+        IREE_STATUS_RESOURCE_EXHAUSTED,
+        "%" PRIu64
+        " bytes of K/V do not fit the spill RAM budget yet; the "
+        "oldest parks are moving to disk",
+        length);
+  }
+  iree_slim_mutex_unlock(&store->mutex);
+  return status;
+}
+
+static iree_status_t loom_runtime_snapshot_store_allocate(
+    loom_runtime_snapshot_store_t* store, bool required,
+    iree_host_size_t length, iree_allocator_t host_allocator,
+    loom_runtime_snapshot_t** out_snapshot) {
+  *out_snapshot = NULL;
+  IREE_RETURN_IF_ERROR(
+      loom_runtime_snapshot_store_admit(store, required, length));
+  iree_status_t status =
+      loom_runtime_snapshot_allocate(length, host_allocator, out_snapshot);
+  iree_slim_mutex_lock(&store->mutex);
+  if (iree_status_is_ok(status)) {
+    (*out_snapshot)->charged = store;
+  } else {
+    loom_runtime_snapshot_store_discharge(store, length);
+  }
+  iree_slim_mutex_unlock(&store->mutex);
+  return status;
+}
+
+iree_status_t loom_runtime_snapshot_store_capture(
+    loom_runtime_snapshot_store_t* store, bool required,
+    loom_runtime_execution_t* execution, iree_host_size_t buffer_count,
+    iree_hal_buffer_t* const* buffers, iree_host_size_t range_count,
+    const loom_runtime_snapshot_range_t* ranges,
+    iree_allocator_t host_allocator, loom_runtime_snapshot_t** out_snapshot) {
+  *out_snapshot = NULL;
+  iree_host_size_t length = 0;
+  IREE_RETURN_IF_ERROR(
+      loom_runtime_snapshot_ranges_length(range_count, ranges, &length));
+  loom_runtime_snapshot_t* snapshot = NULL;
+  IREE_RETURN_IF_ERROR(loom_runtime_snapshot_store_allocate(
+      store, required, length, host_allocator, &snapshot));
+  return loom_runtime_snapshot_download(snapshot, execution, buffer_count,
+                                        buffers, range_count, ranges,
+                                        out_snapshot);
+}
+
+iree_status_t loom_runtime_snapshot_store_create_from_bytes(
+    loom_runtime_snapshot_store_t* store, bool required, const uint8_t* data,
+    iree_host_size_t length, iree_allocator_t host_allocator,
+    loom_runtime_snapshot_t** out_snapshot) {
+  IREE_RETURN_IF_ERROR(loom_runtime_snapshot_store_allocate(
+      store, required, length, host_allocator, out_snapshot));
+  if (length) {
+    memcpy((*out_snapshot)->data, data, length);
+  }
+  return iree_ok_status();
+}
+
+bool loom_runtime_snapshot_store_admits(loom_runtime_snapshot_store_t* store,
+                                        uint64_t bytes) {
+  iree_slim_mutex_lock(&store->mutex);
+  const bool fits = loom_runtime_snapshot_store_fits(store, bytes);
+  if (!fits) {
+    ++store->stats.deferrals;
+    loom_runtime_snapshot_store_enforce(
+        store, NULL, NULL,
+        iree_max(loom_runtime_snapshot_store_reserve(store), bytes));
+  }
+  iree_slim_mutex_unlock(&store->mutex);
+  return fits;
 }
 
 static void loom_runtime_snapshot_install(loom_runtime_snapshot_store_t* store,
@@ -480,23 +663,58 @@ static void loom_runtime_snapshot_install(loom_runtime_snapshot_store_t* store,
                                           uint8_t* data) {
   loom_runtime_snapshot_remove_file(store, snapshot);
   snapshot->data = data;
+  snapshot->charged = store;
   iree_status_free(snapshot->failure);
   snapshot->failure = iree_ok_status();
   loom_runtime_snapshot_store_move(store, snapshot, false);
   ++store->stats.restores;
   loom_runtime_snapshot_store_unlink(store, snapshot);
   loom_runtime_snapshot_store_link_newest(store, snapshot);
-  loom_runtime_snapshot_store_enforce(store, snapshot, NULL);
+  loom_runtime_snapshot_store_enforce(
+      store, snapshot, NULL, loom_runtime_snapshot_store_reserve(store));
+}
+
+static void loom_runtime_snapshot_store_wait(
+    loom_runtime_snapshot_store_t* store) {
+  iree_wait_token_t token =
+      iree_notification_prepare_wait(&store->notification);
+  iree_slim_mutex_unlock(&store->mutex);
+  iree_notification_commit_wait(&store->notification, token, IREE_DURATION_ZERO,
+                                IREE_TIME_INFINITE_FUTURE);
+  iree_slim_mutex_lock(&store->mutex);
 }
 
 static iree_status_t loom_runtime_snapshot_load_locked(
     loom_runtime_snapshot_store_t* store, loom_runtime_snapshot_t* snapshot) {
-  if (snapshot->data) {
-    loom_runtime_snapshot_keep(store, snapshot);
-    return iree_ok_status();
+  for (;;) {
+    if (snapshot->data) {
+      loom_runtime_snapshot_keep(store, snapshot);
+      return iree_ok_status();
+    }
+    if (loom_runtime_snapshot_store_fits(store, snapshot->length)) {
+      break;
+    }
+    loom_runtime_snapshot_store_enforce(store, snapshot, NULL,
+                                        snapshot->length);
+    if (!store->writing_bytes && !store->job_running &&
+        (!store->jobs_head || store->jobs_blocked)) {
+      return iree_make_status(
+          IREE_STATUS_RESOURCE_EXHAUSTED,
+          "parked K/V of %" PRIhsz
+          " bytes cannot be read back: the spill RAM "
+          "budget is held by snapshots that cannot move to disk",
+          snapshot->length);
+    }
+    loom_runtime_snapshot_store_wait(store);
   }
+  loom_runtime_snapshot_store_charge(store, snapshot->length);
   uint8_t* data = NULL;
-  IREE_RETURN_IF_ERROR(loom_runtime_snapshot_read_file(store, snapshot, &data));
+  iree_status_t status =
+      loom_runtime_snapshot_read_file(store, snapshot, &data);
+  if (!iree_status_is_ok(status)) {
+    loom_runtime_snapshot_store_discharge(store, snapshot->length);
+    return status;
+  }
   loom_runtime_snapshot_install(store, snapshot, data);
   return iree_ok_status();
 }
@@ -551,7 +769,8 @@ static void loom_runtime_snapshot_finish_write(
       iree_atomic_load(&snapshot->ref_count, iree_memory_order_acquire) == 2) {
     iree_allocator_free(snapshot->host_allocator, snapshot->data);
     snapshot->data = NULL;
-    snapshot->spilling = false;
+    loom_runtime_snapshot_set_spilling(store, snapshot, false);
+    loom_runtime_snapshot_uncharge(snapshot);
     ++store->stats.spills;
     return;
   }
@@ -572,42 +791,66 @@ static void loom_runtime_snapshot_finish_read(
   if (snapshot->store != store || snapshot->data) {
     iree_status_ignore(status);
     iree_allocator_free(snapshot->host_allocator, data);
+    loom_runtime_snapshot_store_discharge(store, snapshot->length);
   } else if (iree_status_is_ok(status)) {
     loom_runtime_snapshot_install(store, snapshot, data);
   } else {
+    loom_runtime_snapshot_store_discharge(store, snapshot->length);
     iree_status_free(snapshot->failure);
     snapshot->failure = status;
   }
+}
+
+// Takes the first queued job that can run: a write, a read with nothing left
+// to do, or a read the budget can hold, which is charged here. A read that
+// does not fit queues writes to make its room and waits behind them.
+static loom_runtime_snapshot_t* loom_runtime_snapshot_store_take_job(
+    loom_runtime_snapshot_store_t* store, bool* out_run) {
+  loom_runtime_snapshot_t* previous = NULL;
+  for (loom_runtime_snapshot_t** link = &store->jobs_head; *link;
+       previous = *link, link = &(*link)->job_next) {
+    loom_runtime_snapshot_t* snapshot = *link;
+    const bool tracked = snapshot->store == store && !store->stopping;
+    const bool run = snapshot->job == LOOM_RUNTIME_SNAPSHOT_JOB_WRITE
+                         ? tracked && snapshot->spilling
+                         : tracked && !snapshot->data;
+    if (run && snapshot->job == LOOM_RUNTIME_SNAPSHOT_JOB_READ) {
+      if (!loom_runtime_snapshot_store_fits(store, snapshot->length)) {
+        loom_runtime_snapshot_store_enforce(store, snapshot, NULL,
+                                            snapshot->length);
+        continue;
+      }
+      loom_runtime_snapshot_store_charge(store, snapshot->length);
+    }
+    *link = snapshot->job_next;
+    if (store->jobs_tail == snapshot) {
+      store->jobs_tail = previous;
+    }
+    snapshot->job_next = NULL;
+    *out_run = run;
+    return snapshot;
+  }
+  return NULL;
 }
 
 static int loom_runtime_snapshot_store_main(void* arg) {
   loom_runtime_snapshot_store_t* store = arg;
   iree_slim_mutex_lock(&store->mutex);
   for (;;) {
-    loom_runtime_snapshot_t* snapshot = store->jobs_head;
+    bool run = false;
+    loom_runtime_snapshot_t* snapshot =
+        loom_runtime_snapshot_store_take_job(store, &run);
     if (!snapshot) {
-      if (store->stopping) {
+      if (store->stopping && !store->jobs_head) {
         break;
       }
-      iree_wait_token_t token =
-          iree_notification_prepare_wait(&store->notification);
-      iree_slim_mutex_unlock(&store->mutex);
-      iree_notification_commit_wait(&store->notification, token,
-                                    IREE_DURATION_ZERO,
-                                    IREE_TIME_INFINITE_FUTURE);
-      iree_slim_mutex_lock(&store->mutex);
+      store->jobs_blocked = store->jobs_head != NULL;
+      iree_notification_post(&store->notification, IREE_ALL_WAITERS);
+      loom_runtime_snapshot_store_wait(store);
+      store->jobs_blocked = false;
       continue;
     }
-    store->jobs_head = snapshot->job_next;
-    if (!store->jobs_head) {
-      store->jobs_tail = NULL;
-    }
-    snapshot->job_next = NULL;
     const loom_runtime_snapshot_job_t job = snapshot->job;
-    const bool tracked = snapshot->store == store && !store->stopping;
-    const bool run = job == LOOM_RUNTIME_SNAPSHOT_JOB_WRITE
-                         ? tracked && snapshot->spilling
-                         : tracked && !snapshot->data;
     store->job_running = true;
     iree_slim_mutex_unlock(&store->mutex);
     iree_status_t status = iree_ok_status();
@@ -626,11 +869,14 @@ static int loom_runtime_snapshot_store_main(void* arg) {
       }
     } else if (run) {
       loom_runtime_snapshot_finish_read(store, snapshot, status, data);
-      if (store->observer.wake) {
-        store->observer.wake(store->observer.user_data);
-      }
+    }
+    if (run && store->observer.wake) {
+      store->observer.wake(store->observer.user_data);
     }
     snapshot->job = LOOM_RUNTIME_SNAPSHOT_JOB_NONE;
+    if (snapshot->store != store && snapshot->charged == store) {
+      loom_runtime_snapshot_uncharge(snapshot);
+    }
     store->job_running = false;
     iree_notification_post(&store->notification, IREE_ALL_WAITERS);
     iree_slim_mutex_unlock(&store->mutex);
@@ -641,24 +887,32 @@ static int loom_runtime_snapshot_store_main(void* arg) {
   return 0;
 }
 
+// A payload a queued job still holds stays charged until that job ends.
 static void loom_runtime_snapshot_untrack(loom_runtime_snapshot_t* snapshot) {
-  loom_runtime_snapshot_store_t* store = snapshot->store;
+  loom_runtime_snapshot_store_t* store =
+      snapshot->store ? snapshot->store : snapshot->charged;
   if (!store) {
     return;
   }
   iree_slim_mutex_lock(&store->mutex);
-  loom_runtime_snapshot_store_unlink(store, snapshot);
-  if (loom_runtime_snapshot_in_ram(snapshot)) {
-    store->stats.ram_bytes -= snapshot->length;
-    --store->stats.ram_count;
-  } else {
-    store->stats.disk_bytes -= snapshot->length;
-    --store->stats.disk_count;
-    if (!snapshot->data) {
-      loom_runtime_snapshot_remove_file(store, snapshot);
+  if (snapshot->store) {
+    loom_runtime_snapshot_store_unlink(store, snapshot);
+    if (loom_runtime_snapshot_in_ram(snapshot)) {
+      store->stats.ram_bytes -= snapshot->length;
+      --store->stats.ram_count;
+    } else {
+      store->stats.disk_bytes -= snapshot->length;
+      --store->stats.disk_count;
+      if (!snapshot->data) {
+        loom_runtime_snapshot_remove_file(store, snapshot);
+      }
     }
+    loom_runtime_snapshot_set_spilling(store, snapshot, false);
+    snapshot->store = NULL;
   }
-  snapshot->store = NULL;
+  if (snapshot->job == LOOM_RUNTIME_SNAPSHOT_JOB_NONE) {
+    loom_runtime_snapshot_uncharge(snapshot);
+  }
   iree_slim_mutex_unlock(&store->mutex);
 }
 
@@ -729,6 +983,7 @@ void loom_runtime_snapshot_store_destroy(loom_runtime_snapshot_store_t* store) {
     }
     loom_runtime_snapshot_store_unlink(store, snapshot);
     snapshot->store = NULL;
+    snapshot->charged = NULL;
   }
   iree_notification_deinitialize(&store->notification);
   iree_slim_mutex_deinitialize(&store->mutex);
@@ -738,7 +993,8 @@ void loom_runtime_snapshot_store_destroy(loom_runtime_snapshot_store_t* store) {
 loom_runtime_snapshot_store_stats_t loom_runtime_snapshot_store_stats(
     loom_runtime_snapshot_store_t* store) {
   iree_slim_mutex_lock(&store->mutex);
-  const loom_runtime_snapshot_store_stats_t stats = store->stats;
+  loom_runtime_snapshot_store_stats_t stats = store->stats;
+  stats.write_bytes = store->writing_bytes;
   iree_slim_mutex_unlock(&store->mutex);
   return stats;
 }
@@ -753,14 +1009,8 @@ void loom_runtime_snapshot_store_set_observer(
 
 void loom_runtime_snapshot_store_flush(loom_runtime_snapshot_store_t* store) {
   iree_slim_mutex_lock(&store->mutex);
-  while (store->jobs_head || store->job_running) {
-    iree_wait_token_t token =
-        iree_notification_prepare_wait(&store->notification);
-    iree_slim_mutex_unlock(&store->mutex);
-    iree_notification_commit_wait(&store->notification, token,
-                                  IREE_DURATION_ZERO,
-                                  IREE_TIME_INFINITE_FUTURE);
-    iree_slim_mutex_lock(&store->mutex);
+  while ((store->jobs_head && !store->jobs_blocked) || store->job_running) {
+    loom_runtime_snapshot_store_wait(store);
   }
   iree_slim_mutex_unlock(&store->mutex);
 }
