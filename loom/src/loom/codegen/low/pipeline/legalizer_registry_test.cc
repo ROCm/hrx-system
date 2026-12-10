@@ -161,6 +161,22 @@ TEST(LowLegalizerRegistryTest, TargetProvidersPrecedeGenericProviders) {
     EXPECT_EQ(entries[1].provider->strategy,
               LOOM_TARGET_LEGALIZER_STRATEGY_REFERENCE);
   }
+  const loom_target_legalizer_op_entry_t fragment_clip_entry =
+      loom_target_legalizer_registry_lookup_kind(
+          registry, LOOM_OP_VECTOR_FRAGMENT_STORE_CLIP);
+  ASSERT_EQ(fragment_clip_entry.entry_count, 2u);
+  const loom_target_legalizer_entry_t* fragment_clip_entries =
+      &registry->entries[fragment_clip_entry.entry_start];
+  EXPECT_TRUE(iree_string_view_equal(fragment_clip_entries[0].provider->name,
+                                     IREE_SV("vector-fragment-publication")));
+  EXPECT_EQ(fragment_clip_entries[0].provider->strategy,
+            LOOM_TARGET_LEGALIZER_STRATEGY_TARGET);
+  EXPECT_EQ(fragment_clip_entries[0].flags,
+            LOOM_TARGET_LEGALIZER_ENTRY_FLAG_REQUIRE_CONTRACT_UNHANDLED);
+  EXPECT_TRUE(iree_string_view_equal(fragment_clip_entries[1].provider->name,
+                                     IREE_SV("vector")));
+  EXPECT_EQ(fragment_clip_entries[1].provider->strategy,
+            LOOM_TARGET_LEGALIZER_STRATEGY_REFERENCE);
   ExpectReferenceProvider(registry, LOOM_OP_VIEW_ATOMIC_RMW, IREE_SV("view"));
 
   const loom_target_legalizer_entry_t* narrow_binary =

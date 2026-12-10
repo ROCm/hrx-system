@@ -32,6 +32,7 @@ loom_check_test_suite(
         "component_packets.loom-test",
         "constant_literal_legalization.loom-test",
         "dynamic_extract.loom-test",
+        "fragment_publication_legalization.loom-test",
         "integer_cast.loom-test",
         "mask_range_relations.loom-test",
         "memory_footprint.loom-test",

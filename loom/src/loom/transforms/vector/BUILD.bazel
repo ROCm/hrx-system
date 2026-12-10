@@ -356,6 +356,33 @@ loom_cc_library(
 )
 
 loom_cc_library(
+    name = "fragment_publication_legalization",
+    srcs = ["fragment_publication_legalization.c"],
+    hdrs = ["fragment_publication_legalization.h"],
+    deps = [
+        ":to_scalar",
+        "//loom/src/loom/analysis:contract",
+        "//loom/src/loom/analysis:control_uniformity",
+        "//loom/src/loom/ir",
+        "//loom/src/loom/ops:atomic",
+        "//loom/src/loom/ops:op_defs",
+        "//loom/src/loom/ops/buffer",
+        "//loom/src/loom/ops/encoding",
+        "//loom/src/loom/ops/index",
+        "//loom/src/loom/ops/kernel",
+        "//loom/src/loom/ops/scalar",
+        "//loom/src/loom/ops/scf",
+        "//loom/src/loom/ops/vector",
+        "//loom/src/loom/ops/view",
+        "//loom/src/loom/rewrite:rewriter",
+        "//loom/src/loom/target:launch",
+        "//loom/src/loom/target:legalization",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/base:core_headers",
+    ],
+)
+
+loom_cc_library(
     name = "target_legalization",
     srcs = [
         "bitwise_legalization.c",
