@@ -814,7 +814,9 @@ static void loom_serve_text_withhold_unplaced(
         !session->request.consumer.vtable->is_open(
             session->request.consumer.self)) {
       closed |= UINT64_C(1) << i;
-    } else if (ready[i].token_count) {
+    } else if (ready[i].token_count &&
+               session->request.suspension.phase !=
+                   LOOM_SERVE_TEXT_SUSPENSION_UNPLACED) {
       mine |= UINT64_C(1) << i;
     }
   }
