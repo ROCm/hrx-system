@@ -357,6 +357,9 @@ iree_status_t loom_serve_text_state_row_activate(
     loom_serve_text_state_row_t* row);
 // Releases the row's logical ownership at its successfully retired boundary.
 void loom_serve_text_state_row_reset(loom_serve_text_state_row_t* row);
+// With a spill store the image is charged to its RAM budget first, and
+// suspend fails with RESOURCE_EXHAUSTED, capturing nothing, while it does not
+// fit.
 iree_status_t loom_serve_text_state_row_suspend(
     loom_serve_text_state_row_t* row);
 iree_status_t loom_serve_text_state_row_try_resume(
@@ -451,9 +454,10 @@ void loom_serve_text_state_row_release_reservation(
     loom_serve_text_state_row_t* row);
 // Captures a retired endpoint without releasing its source IDs. The caller
 // excludes state mutation until successful readiness and completion
-// consumption.
+// consumption. With a spill store the image is charged to its RAM budget
+// first; see loom_runtime_snapshot_store_capture for |required|.
 iree_status_t loom_serve_text_state_checkpoint_submit_suspend(
-    loom_serve_text_state_checkpoint_t* checkpoint);
+    loom_serve_text_state_checkpoint_t* checkpoint, bool required);
 // Releases captured source IDs after successful readiness. Already-cold
 // endpoints retain their image without releasing any IDs twice.
 void loom_serve_text_state_checkpoint_complete_suspend(

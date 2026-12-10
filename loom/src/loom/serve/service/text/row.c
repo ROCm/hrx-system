@@ -254,15 +254,15 @@ iree_status_t loom_serve_text_checkpoint_adopt(
 }
 
 iree_status_t loom_serve_text_checkpoint_submit_suspend(
-    loom_serve_text_checkpoint_t* checkpoint,
+    loom_serve_text_checkpoint_t* checkpoint, bool required,
     loom_runtime_execution_frontier_t* out_frontier) {
   *out_frontier = (loom_runtime_execution_frontier_t){0};
   if (checkpoint->reservations) {
     return iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
                             "checkpoint has a prepared continuation");
   }
-  IREE_RETURN_IF_ERROR(
-      loom_serve_text_state_checkpoint_submit_suspend(checkpoint->state));
+  IREE_RETURN_IF_ERROR(loom_serve_text_state_checkpoint_submit_suspend(
+      checkpoint->state, required));
   *out_frontier = loom_runtime_execution_frontier(checkpoint->model->execution);
   return iree_ok_status();
 }
@@ -278,7 +278,7 @@ iree_status_t loom_serve_text_checkpoint_suspend(
   IREE_RETURN_IF_ERROR(loom_runtime_execution_drain(execution));
   loom_runtime_execution_frontier_t frontier;
   iree_status_t status =
-      loom_serve_text_checkpoint_submit_suspend(checkpoint, &frontier);
+      loom_serve_text_checkpoint_submit_suspend(checkpoint, false, &frontier);
   status = iree_status_join(status, loom_runtime_execution_drain(execution));
   if (iree_status_is_ok(status)) {
     loom_serve_text_checkpoint_complete_suspend(checkpoint);

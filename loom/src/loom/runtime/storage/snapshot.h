@@ -93,7 +93,12 @@ iree_status_t loom_runtime_snapshot_persist(loom_runtime_snapshot_t* snapshot);
 // Two-tier home for parked snapshots: host memory up to a byte budget, then
 // files in a spill directory up to a disk budget. A store belongs to one file
 // prefix and shard. Its operations are mutually exclusive, because a ring peer
-// verifies a resume from another shard's thread. Snapshots are moved to disk
+// verifies a resume from another shard's thread. The budget covers every
+// payload byte the store has in host memory, including those a disk write
+// still holds and those being read back, and each is charged before it is
+// allocated. A capture or read the budget cannot hold waits while the oldest
+// parks in host memory move to disk; room for two of the largest captures is
+// kept free so a park rarely waits. Snapshots are moved to disk
 // strictly first-in-first-out by park order. A snapshot woken from disk
 // re-enters host memory as the newest park, as if freshly parked. When the
 // disk budget or the file system is full, the files of the oldest parks on
@@ -133,6 +138,21 @@ typedef struct loom_runtime_snapshot_store_stats_t {
   uint64_t disk_bytes;
   uint64_t ram_count;
   uint64_t disk_count;
+  // Payload bytes in host memory charged to the RAM budget: parked in RAM,
+  // still held by a disk write, being read back, or captured and not yet
+  // parked. ram_bytes counts only the first. Charged before allocation, so it
+  // stays within ram_budget_bytes except by a single snapshot larger than the
+  // whole budget while nothing else is held, and by required captures.
+  uint64_t host_bytes;
+  // Highest host_bytes since creation.
+  uint64_t host_peak_bytes;
+  // Part of host_bytes that queued or running disk writes will return.
+  uint64_t write_bytes;
+  // Captures and room checks refused because the budget could not hold them
+  // yet.
+  uint64_t deferrals;
+  // Required captures charged past the budget.
+  uint64_t overruns;
   // Snapshots written to disk and read back since creation.
   uint64_t spills;
   uint64_t restores;
@@ -153,6 +173,9 @@ iree_status_t loom_runtime_snapshot_store_create(
     const loom_runtime_snapshot_store_options_t* options,
     iree_allocator_t host_allocator, loom_runtime_snapshot_store_t** out_store);
 
+// Captures charged to the store must be parked in it or released before it
+// is destroyed.
+//
 // Destroys the store and removes the files of its spilled snapshots, except
 // persisted and unrecovered ones. Queued file work that has not started is
 // abandoned and leaves its snapshot in host memory. Snapshots still tracked
@@ -169,27 +192,61 @@ loom_runtime_snapshot_t* loom_runtime_snapshot_store_recover(
 loom_runtime_snapshot_store_stats_t loom_runtime_snapshot_store_stats(
     loom_runtime_snapshot_store_t* store);
 
-// Wakes |observer| each time a prefetch read finishes, successfully or not.
+// Wakes |observer| each time a prefetch read finishes, successfully or not,
+// and each time a disk write finishes, which returns budget a deferred capture
+// may be waiting for.
 // The callback runs on the store's thread under its lock. Replacing it joins
 // any callback in progress; an empty callback detaches.
 void loom_runtime_snapshot_store_set_observer(
     loom_runtime_snapshot_store_t* store, loom_runtime_wake_callback_t observer);
 
-// Blocks until every queued file write and read has finished.
+// Blocks until every queued file write has finished, and every queued read
+// has finished or waits for budget that only a release can return.
 void loom_runtime_snapshot_store_flush(loom_runtime_snapshot_store_t* store);
+
+// Like loom_runtime_snapshot_capture, with the payload charged to |store|'s
+// RAM budget before it is allocated. When the budget cannot hold it now, the
+// oldest parks in host memory are queued to move to disk and the call fails
+// with RESOURCE_EXHAUSTED, allocating and submitting nothing; retry once the
+// observer wakes. A |required| capture is charged regardless and counted as
+// an overrun when it exceeds the budget: it is for state a ring has already
+// agreed to move. The charge stays with the snapshot when it is parked in
+// |store| and is returned when it is released.
+iree_status_t loom_runtime_snapshot_store_capture(
+    loom_runtime_snapshot_store_t* store, bool required,
+    loom_runtime_execution_t* execution, iree_host_size_t buffer_count,
+    iree_hal_buffer_t* const* buffers, iree_host_size_t range_count,
+    const loom_runtime_snapshot_range_t* ranges,
+    iree_allocator_t host_allocator, loom_runtime_snapshot_t** out_snapshot);
+
+// loom_runtime_snapshot_create_from_bytes charged as
+// loom_runtime_snapshot_store_capture charges.
+iree_status_t loom_runtime_snapshot_store_create_from_bytes(
+    loom_runtime_snapshot_store_t* store, bool required, const uint8_t* data,
+    iree_host_size_t length, iree_allocator_t host_allocator,
+    loom_runtime_snapshot_t** out_snapshot);
+
+// Whether captures totalling |bytes| fit the RAM budget now. If not, queues
+// the oldest parks in host memory to move to disk to make that room.
+bool loom_runtime_snapshot_store_admits(loom_runtime_snapshot_store_t* store,
+                                        uint64_t bytes);
 
 // Parks a completed, resident snapshot in store as its newest entry, then
 // queues the oldest unreferenced resident snapshots to be written to disk until
-// host memory fits the budget; one larger than the whole budget goes to disk
-// first. Each payload stays resident until its file is complete. A failed write
-// leaves that snapshot in host memory and is counted in the stats. Snapshots
-// with queued transfers are never spilled. The caller owns the snapshot, which
-// must not already be tracked.
+// host memory fits the budget, less the room kept for captures; the newest
+// goes first if it alone exceeds that. A snapshot not captured against the
+// store is charged here, after the fact. Each payload stays resident and
+// charged until its file is complete. A failed write leaves that snapshot in
+// host memory and is counted in the stats. Snapshots with queued transfers are
+// never spilled. The caller owns the snapshot, which must not already be
+// tracked.
 void loom_runtime_snapshot_park(loom_runtime_snapshot_store_t* store,
                                 loom_runtime_snapshot_t* snapshot);
 
 // Makes the payload resident, reading and verifying its file on the calling
-// thread if it was spilled; a write still in progress is abandoned instead. On
+// thread if it was spilled; a write still in progress is abandoned instead.
+// A read the budget cannot hold first waits for queued writes to return
+// budget, and fails with RESOURCE_EXHAUSTED when none can. On
 // failure the snapshot stays spilled and the store is unchanged. A snapshot
 // loaded from disk becomes the newest park and may push older ones to disk.
 // Restoring requires and performs this implicitly.

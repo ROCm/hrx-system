@@ -889,8 +889,11 @@ void loom_serve_text_checkpoint_release(
 // suspended endpoint submits no transfer. The owner excludes model mutation
 // until successful ALL readiness and completion, including on cancellation.
 // Submission/readiness failure retains source backing for outer destruction.
+// With a spill directory the image is charged to its RAM budget first: it
+// fails with RESOURCE_EXHAUSTED while the budget lacks room, unless
+// |required|, which charges it anyway.
 iree_status_t loom_serve_text_checkpoint_submit_suspend(
-    loom_serve_text_checkpoint_t* checkpoint,
+    loom_serve_text_checkpoint_t* checkpoint, bool required,
     loom_runtime_execution_frontier_t* out_frontier);
 
 // Consumes successful ALL readiness and releases this endpoint's device IDs.
@@ -977,6 +980,9 @@ void loom_serve_text_model_set_spill_observer(
 // already inactive. model_trim can reclaim the released device backing.
 // Suspended rows cannot be scheduled until try_resume succeeds. Calls retire
 // their transfers before returning; platform/IO failures remain terminal.
+// With a spill directory the image is charged to its RAM budget first, and
+// suspend fails with RESOURCE_EXHAUSTED, capturing nothing, while it does not
+// fit.
 iree_status_t loom_serve_text_row_suspend(loom_serve_text_row_t* row);
 
 // Admits fresh logical IDs and physical slabs, restores logical-order contents

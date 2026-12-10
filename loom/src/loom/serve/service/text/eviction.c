@@ -301,7 +301,7 @@ static iree_status_t loom_serve_text_eviction_suspend(
     loom_serve_text_session_cache_entry_t* entry,
     loom_runtime_execution_frontier_t* out_frontier) {
   IREE_RETURN_IF_ERROR(loom_serve_text_checkpoint_submit_suspend(
-      entry->endpoint.state, out_frontier));
+      entry->endpoint.state, true, out_frontier));
   ++entry->endpoint.pending;
   eviction->parking[eviction->parking_count++] = entry;
   return iree_ok_status();
@@ -310,8 +310,8 @@ static iree_status_t loom_serve_text_eviction_suspend(
 static iree_status_t loom_serve_text_eviction_suspend_prefix(
     loom_serve_text_eviction_t* eviction, loom_serve_text_prefix_entry_t* entry,
     loom_runtime_execution_frontier_t* out_frontier) {
-  IREE_RETURN_IF_ERROR(
-      loom_serve_text_checkpoint_submit_suspend(entry->state, out_frontier));
+  IREE_RETURN_IF_ERROR(loom_serve_text_checkpoint_submit_suspend(
+      entry->state, true, out_frontier));
   ++entry->pending;
   eviction->parking_prefixes[eviction->parking_prefix_count++] = entry;
   return iree_ok_status();

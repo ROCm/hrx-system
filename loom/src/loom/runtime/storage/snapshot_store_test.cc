@@ -4,14 +4,21 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
+#include <sys/stat.h>
+
+#include <algorithm>
 #include <atomic>
-#include <cstring>
+#include <chrono>
 #include <cstdint>
+#include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <mutex>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -270,6 +277,7 @@ TEST_F(SnapshotStoreTest, CorruptFileFailsOnlyThatWake) {
   loom_runtime_snapshot_t* b = Park(store, 256, 2);
   std::vector<fs::path> files = Files();
   ASSERT_EQ(files.size(), 2u);
+  std::sort(files.begin(), files.end());
   {
     std::fstream file(files[0],
                       std::ios::in | std::ios::out | std::ios::binary);
@@ -393,13 +401,13 @@ TEST_F(SnapshotStoreTest, ConcurrentVerifiesAndParksKeepTheStoreConsistent) {
 TEST_F(SnapshotStoreTest, PrefetchReadsOffTheCallerAndPinsTheWake) {
   loom_runtime_snapshot_store_t* store = CreateStore(0);
   std::atomic<int> wakes{0};
+  loom_runtime_snapshot_t* a = Park(store, 300, 1);
+  ASSERT_FALSE(loom_runtime_snapshot_is_resident(a));
   loom_runtime_snapshot_store_set_observer(
       store, {[](void* user_data) {
                 static_cast<std::atomic<int>*>(user_data)->fetch_add(1);
               },
               &wakes});
-  loom_runtime_snapshot_t* a = Park(store, 300, 1);
-  ASSERT_FALSE(loom_runtime_snapshot_is_resident(a));
   bool resident = true;
   IREE_ASSERT_OK(loom_runtime_snapshot_prefetch(a, &resident));
   loom_runtime_snapshot_store_flush(store);
@@ -421,26 +429,52 @@ TEST_F(SnapshotStoreTest, PrefetchReadsOffTheCallerAndPinsTheWake) {
 }
 
 TEST_F(SnapshotStoreTest, APrefetchReadRunsAheadOfQueuedWrites) {
-  loom_runtime_snapshot_store_t* store = CreateStore(0);
-  loom_runtime_snapshot_t* woken = Park(store, 4096, 1);
+  constexpr size_t kLarge = 4 << 20;
+  loom_runtime_snapshot_store_t* store = CreateStore(9 * kLarge + (64 << 10));
+  const std::vector<uint8_t> small = Payload(4096, 1);
+  loom_runtime_snapshot_t* woken = nullptr;
+  IREE_ASSERT_OK(loom_runtime_snapshot_store_create_from_bytes(
+      store, false, small.data(), small.size(), iree_allocator_system(),
+      &woken));
+  snapshots_.push_back(woken);
+  IREE_ASSERT_OK(
+      loom_runtime_snapshot_set_tag(woken, {(const uint8_t*)"w", 1}));
+  loom_runtime_snapshot_park(store, woken);
+  IREE_ASSERT_OK(loom_runtime_snapshot_persist(woken));
   ASSERT_FALSE(loom_runtime_snapshot_is_resident(woken));
-  constexpr size_t kWrites = 8;
-  std::vector<loom_runtime_snapshot_t*> queued;
-  for (size_t i = 0; i < kWrites; ++i) {
-    const std::vector<uint8_t> data = Payload(4 << 20, (uint8_t)(i + 2));
+
+  const std::string directory = directory_.generic_string();
+  iree_string_builder_t builder;
+  iree_string_builder_initialize(iree_allocator_system(), &builder);
+  IREE_ASSERT_OK(loom_runtime_spill_file_format_path(
+      iree_make_string_view(directory.data(), directory.size()),
+      IREE_SV("model"), 0, 2, &builder));
+  const std::string stalled =
+      std::string(iree_string_builder_buffer(&builder)) + ".tmp";
+  iree_string_builder_deinitialize(&builder);
+  ASSERT_EQ(mkfifo(stalled.c_str(), 0600), 0);
+
+  for (uint8_t i = 0; i < 9; ++i) {
+    const std::vector<uint8_t> data = Payload(kLarge, (uint8_t)(i + 2));
     loom_runtime_snapshot_t* snapshot = nullptr;
-    IREE_ASSERT_OK(loom_runtime_snapshot_create_from_bytes(
-        data.data(), data.size(), iree_allocator_system(), &snapshot));
+    IREE_ASSERT_OK(loom_runtime_snapshot_store_create_from_bytes(
+        store, false, data.data(), data.size(), iree_allocator_system(),
+        &snapshot));
     snapshots_.push_back(snapshot);
-    queued.push_back(snapshot);
+    loom_runtime_snapshot_park(store, snapshot);
   }
   struct Observation {
     fs::path directory;
+    loom_runtime_snapshot_t* woken;
     std::atomic<int> files_at_wake{-1};
-  } observation{directory_};
+  } observation{directory_, woken};
   loom_runtime_snapshot_store_set_observer(
       store, {[](void* user_data) {
                 auto* observation = static_cast<Observation*>(user_data);
+                if (observation->files_at_wake.load() >= 0 ||
+                    !loom_runtime_snapshot_data(observation->woken)) {
+                  return;
+                }
                 int files = 0;
                 for (const auto& entry :
                      fs::directory_iterator(observation->directory)) {
@@ -449,20 +483,30 @@ TEST_F(SnapshotStoreTest, APrefetchReadRunsAheadOfQueuedWrites) {
                 observation->files_at_wake.store(files);
               },
               &observation});
-  for (loom_runtime_snapshot_t* snapshot : queued) {
-    loom_runtime_snapshot_park(store, snapshot);
-  }
   bool resident = true;
   IREE_ASSERT_OK(loom_runtime_snapshot_prefetch(woken, &resident));
+  EXPECT_FALSE(resident);
+  std::thread drain([&] {
+    FILE* file = fopen(stalled.c_str(), "rb");
+    if (file) {
+      char buffer[4096];
+      while (fread(buffer, 1, sizeof(buffer), file) > 0) {
+      }
+      fclose(file);
+    }
+  });
+  drain.join();
   loom_runtime_snapshot_store_flush(store);
   loom_runtime_snapshot_store_set_observer(store, {});
-  ASSERT_GE(observation.files_at_wake.load(), 0);
-  EXPECT_LT(observation.files_at_wake.load(), static_cast<int>(kWrites));
+  const loom_runtime_snapshot_store_stats_t stats =
+      loom_runtime_snapshot_store_stats(store);
+  EXPECT_EQ(stats.spills, 2u);
+  EXPECT_EQ(observation.files_at_wake.load(), 1);
   EXPECT_TRUE(loom_runtime_snapshot_is_resident(woken));
   EXPECT_EQ(std::vector<uint8_t>(loom_runtime_snapshot_data(woken),
                                  loom_runtime_snapshot_data(woken) + 4096),
-            Payload(4096, 1));
-  EXPECT_EQ(loom_runtime_snapshot_store_stats(store).disk_count, kWrites);
+            small);
+  EXPECT_LE(stats.host_peak_bytes, stats.ram_budget_bytes);
 }
 
 TEST_F(SnapshotStoreTest, PrefetchReportsAFailedReadOnceThenRetries) {
@@ -765,6 +809,258 @@ TEST_F(SnapshotStoreTest, StatsReportBudgetAndHostMemoryItWasDerivedFrom) {
       loom_runtime_snapshot_store_stats(store);
   EXPECT_EQ(stats.ram_budget_bytes, 250u);
   EXPECT_EQ(stats.host_memory_bytes, 1000u);
+}
+
+// Counts the live bytes of allocations at least |threshold| long, which in
+// these tests are exactly the snapshot payloads and read buffers.
+class PayloadAllocator {
+ public:
+  explicit PayloadAllocator(size_t threshold) : threshold_(threshold) {}
+
+  iree_allocator_t allocator() { return {this, &PayloadAllocator::Control}; }
+
+  uint64_t live() const { return live_.load(); }
+  uint64_t peak() const { return peak_.load(); }
+
+ private:
+  static iree_status_t Control(void* self, iree_allocator_command_t command,
+                               const void* params, void** inout_ptr) {
+    auto* allocator = static_cast<PayloadAllocator*>(self);
+    const iree_allocator_t system = iree_allocator_system();
+    void* old_ptr = *inout_ptr;
+    if (command == IREE_ALLOCATOR_COMMAND_FREE ||
+        command == IREE_ALLOCATOR_COMMAND_REALLOC) {
+      allocator->Forget(old_ptr);
+    }
+    IREE_RETURN_IF_ERROR(system.ctl(system.self, command, params, inout_ptr));
+    if (command != IREE_ALLOCATOR_COMMAND_FREE &&
+        command != IREE_ALLOCATOR_COMMAND_TRIM) {
+      allocator->Remember(
+          *inout_ptr, static_cast<const iree_allocator_alloc_params_t*>(params)
+                          ->byte_length);
+    }
+    return iree_ok_status();
+  }
+
+  void Remember(void* ptr, size_t length) {
+    if (length < threshold_) {
+      return;
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    sizes_[ptr] = length;
+    const uint64_t live = live_.fetch_add(length) + length;
+    uint64_t peak = peak_.load();
+    while (live > peak && !peak_.compare_exchange_weak(peak, live)) {
+    }
+  }
+
+  void Forget(void* ptr) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto it = sizes_.find(ptr);
+    if (it != sizes_.end()) {
+      live_.fetch_sub(it->second);
+      sizes_.erase(it);
+    }
+  }
+
+  const size_t threshold_;
+  std::mutex mutex_;
+  std::unordered_map<void*, size_t> sizes_;
+  std::atomic<uint64_t> live_{0};
+  std::atomic<uint64_t> peak_{0};
+};
+
+class SnapshotBudgetTest : public SnapshotStoreTest {
+ protected:
+  static constexpr size_t kUnit = 64 * 1024;
+
+  // Outlives TearDown, which releases payloads it allocated.
+  PayloadAllocator payloads{kUnit};
+
+  std::string PartialPath(uint64_t generation) const {
+    const std::string directory = directory_.generic_string();
+    iree_string_builder_t builder;
+    iree_string_builder_initialize(iree_allocator_system(), &builder);
+    IREE_CHECK_OK(loom_runtime_spill_file_format_path(
+        iree_make_string_view(directory.data(), directory.size()),
+        IREE_SV("model"), 0, generation, &builder));
+    std::string path =
+        std::string(iree_string_builder_buffer(&builder)) + ".tmp";
+    iree_string_builder_deinitialize(&builder);
+    return path;
+  }
+
+  // Charges and parks a snapshot of |units| units, or returns nullptr when
+  // the budget defers it.
+  loom_runtime_snapshot_t* TryPark(loom_runtime_snapshot_store_t* store,
+                                   iree_allocator_t allocator, size_t units,
+                                   uint8_t seed) {
+    const std::vector<uint8_t> data = Payload(units * kUnit, seed);
+    loom_runtime_snapshot_t* snapshot = nullptr;
+    iree_status_t status = loom_runtime_snapshot_store_create_from_bytes(
+        store, false, data.data(), data.size(), allocator, &snapshot);
+    if (iree_status_is_resource_exhausted(status)) {
+      iree_status_free(status);
+      return nullptr;
+    }
+    IREE_CHECK_OK(status);
+    snapshots_.push_back(snapshot);
+    loom_runtime_snapshot_park(store, snapshot);
+    return snapshot;
+  }
+
+  // Lets a disk write stalled on the FIFO at |path| complete.
+  static std::thread Drain(const std::string& path) {
+    return std::thread([path] {
+      FILE* file = fopen(path.c_str(), "rb");
+      if (file) {
+        char buffer[4096];
+        while (fread(buffer, 1, sizeof(buffer), file) > 0) {
+        }
+        fclose(file);
+      }
+    });
+  }
+
+  void ExpectPayload(loom_runtime_snapshot_t* snapshot, size_t units,
+                     uint8_t seed) {
+    IREE_ASSERT_OK(loom_runtime_snapshot_load(snapshot));
+    EXPECT_EQ(std::vector<uint8_t>(
+                  loom_runtime_snapshot_data(snapshot),
+                  loom_runtime_snapshot_data(snapshot) + units * kUnit),
+              Payload(units * kUnit, seed));
+  }
+};
+
+TEST_F(SnapshotBudgetTest, HostBytesNeverExceedTheBudgetWhileTheDiskStalls) {
+  constexpr uint64_t kBudget = 8 * kUnit;
+  loom_runtime_snapshot_store_t* store = CreateStore(kBudget);
+  const std::string stalled = PartialPath(1);
+  ASSERT_EQ(mkfifo(stalled.c_str(), 0600), 0);
+
+  std::atomic<bool> sampling{true};
+  std::atomic<uint64_t> charged_peak{0};
+  std::thread sampler([&] {
+    while (sampling.load()) {
+      const uint64_t held = loom_runtime_snapshot_store_stats(store).host_bytes;
+      charged_peak.store(std::max(charged_peak.load(), held));
+    }
+  });
+  struct Join {
+    std::atomic<bool>& sampling;
+    std::thread& sampler;
+    ~Join() {
+      sampling.store(false);
+      if (sampler.joinable()) {
+        sampler.join();
+      }
+    }
+  } join{sampling, sampler};
+
+  struct Parked {
+    loom_runtime_snapshot_t* snapshot;
+    size_t units;
+    uint8_t seed;
+  };
+  std::vector<Parked> parked;
+  loom_runtime_snapshot_t* first = TryPark(store, payloads.allocator(), 2, 0);
+  ASSERT_NE(first, nullptr);
+  uint64_t deferred = 0;
+  for (uint8_t i = 1; i < 48; ++i) {
+    const size_t units = 1 + i % 3;
+    loom_runtime_snapshot_t* snapshot =
+        TryPark(store, payloads.allocator(), units, i);
+    if (snapshot) {
+      parked.push_back({snapshot, units, i});
+    } else {
+      ++deferred;
+    }
+    if (i % 5 == 0 && !parked.empty()) {
+      bool resident = false;
+      iree_status_ignore(
+          loom_runtime_snapshot_prefetch(parked.front().snapshot, &resident));
+    }
+    EXPECT_LE(payloads.live(), kBudget);
+  }
+  EXPECT_GT(deferred, 0u);
+
+  std::thread drain = Drain(stalled);
+  for (uint8_t i = 48; i < 96; ++i) {
+    const size_t units = 1 + i % 3;
+    loom_runtime_snapshot_t* snapshot = nullptr;
+    for (int attempt = 0; attempt < 10000 && !snapshot; ++attempt) {
+      snapshot = TryPark(store, payloads.allocator(), units, i);
+      if (!snapshot) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      }
+    }
+    ASSERT_NE(snapshot, nullptr);
+    parked.push_back({snapshot, units, i});
+    EXPECT_LE(payloads.live(), kBudget);
+  }
+  drain.join();
+  Release(first);
+  loom_runtime_snapshot_store_flush(store);
+  for (const Parked& entry : parked) {
+    ExpectPayload(entry.snapshot, entry.units, entry.seed);
+    EXPECT_LE(payloads.live(), kBudget);
+  }
+  sampling.store(false);
+  sampler.join();
+
+  const loom_runtime_snapshot_store_stats_t stats =
+      loom_runtime_snapshot_store_stats(store);
+  EXPECT_LE(payloads.peak(), kBudget);
+  EXPECT_LE(charged_peak.load(), kBudget);
+  EXPECT_LE(stats.host_peak_bytes, kBudget);
+  EXPECT_EQ(stats.host_bytes, payloads.live());
+  EXPECT_EQ(stats.overruns, 0u);
+  EXPECT_EQ(stats.discards, 0u);
+  EXPECT_GE(stats.deferrals, deferred);
+}
+
+TEST_F(SnapshotBudgetTest, ARequiredCaptureIsChargedCountedAndPaidBack) {
+  constexpr uint64_t kBudget = 4 * kUnit;
+  loom_runtime_snapshot_store_t* store = CreateStore(kBudget);
+  const std::string stalled = PartialPath(1);
+  ASSERT_EQ(mkfifo(stalled.c_str(), 0600), 0);
+  loom_runtime_snapshot_t* first = TryPark(store, payloads.allocator(), 2, 1);
+  ASSERT_NE(first, nullptr);
+  ASSERT_NE(TryPark(store, payloads.allocator(), 2, 2), nullptr);
+  EXPECT_EQ(TryPark(store, payloads.allocator(), 2, 3), nullptr);
+  const std::vector<uint8_t> data = Payload(2 * kUnit, 4);
+  loom_runtime_snapshot_t* required = nullptr;
+  IREE_ASSERT_OK(loom_runtime_snapshot_store_create_from_bytes(
+      store, true, data.data(), data.size(), payloads.allocator(), &required));
+  snapshots_.push_back(required);
+  loom_runtime_snapshot_store_stats_t stats =
+      loom_runtime_snapshot_store_stats(store);
+  EXPECT_EQ(stats.overruns, 1u);
+  EXPECT_EQ(stats.host_bytes, 6 * kUnit);
+  loom_runtime_snapshot_park(store, required);
+  std::thread drain = Drain(stalled);
+  drain.join();
+  loom_runtime_snapshot_store_flush(store);
+  Release(first);
+  stats = loom_runtime_snapshot_store_stats(store);
+  EXPECT_LE(stats.host_bytes, kBudget);
+  EXPECT_EQ(stats.host_bytes, payloads.live());
+  EXPECT_TRUE(loom_runtime_snapshot_is_resident(required));
+  ExpectPayload(required, 2, 4);
+}
+
+TEST_F(SnapshotBudgetTest, ReleasingAnUnparkedCaptureReturnsItsCharge) {
+  loom_runtime_snapshot_store_t* store = CreateStore(4 * kUnit);
+  const std::vector<uint8_t> data = Payload(3 * kUnit, 1);
+  loom_runtime_snapshot_t* snapshot = nullptr;
+  IREE_ASSERT_OK(loom_runtime_snapshot_store_create_from_bytes(
+      store, false, data.data(), data.size(), iree_allocator_system(),
+      &snapshot));
+  EXPECT_EQ(loom_runtime_snapshot_store_stats(store).host_bytes, 3 * kUnit);
+  EXPECT_FALSE(loom_runtime_snapshot_store_admits(store, 2 * kUnit));
+  loom_runtime_snapshot_release(snapshot);
+  EXPECT_EQ(loom_runtime_snapshot_store_stats(store).host_bytes, 0u);
+  EXPECT_TRUE(loom_runtime_snapshot_store_admits(store, 2 * kUnit));
 }
 
 }  // namespace

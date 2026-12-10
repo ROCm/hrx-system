@@ -992,7 +992,7 @@ TEST_F(ElasticTextServiceTest, RetirementOwnsAcceptedCheckpointCapture) {
   ASSERT_NE(checkpoint, nullptr);
   loom_runtime_execution_frontier_t frontier;
   IREE_ASSERT_OK(
-      loom_serve_text_checkpoint_submit_suspend(checkpoint, &frontier));
+      loom_serve_text_checkpoint_submit_suspend(checkpoint, false, &frontier));
 
   // Retire after acceptance, without completing the capture or resetting its
   // idle row. Model teardown owns the snapshot and its queued buffer views.
