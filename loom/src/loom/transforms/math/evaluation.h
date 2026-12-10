@@ -162,6 +162,19 @@ iree_status_t loom_math_evaluation_build_ordered_equal(
     loom_math_evaluation_t* evaluation, const loom_math_evaluation_value_t* lhs,
     const loom_math_evaluation_value_t* rhs, loom_value_id_t* out_value);
 
+// Applies an integer mask to each binary32 or binary64 encoding.
+iree_status_t loom_math_evaluation_build_masked_encoding(
+    loom_math_evaluation_t* evaluation,
+    const loom_math_evaluation_value_t* input, int64_t mask,
+    loom_math_evaluation_value_t* out_value);
+
+// Clamps signed IEEE encodings between positive finite bounds. NaNs of either
+// sign map to an endpoint, so every result is in the stated interval.
+iree_status_t loom_math_evaluation_build_clamped_encoding(
+    loom_math_evaluation_t* evaluation,
+    const loom_math_evaluation_value_t* input, int64_t lower, int64_t upper,
+    loom_math_evaluation_value_t* out_value);
+
 // Replaces either zero encoding with |signed_zero| in the integer bit domain.
 // Other encodings pass through unchanged, including subnormals and NaNs.
 iree_status_t loom_math_evaluation_build_preserved_zero(

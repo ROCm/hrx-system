@@ -74,14 +74,21 @@ def test_extended_math_contract_covers_scalar_and_native_vector_shapes() -> None
             operation.required_fastmath_flags
         )
 
-        assert len(rule.emit) == 1
-        emit = rule.emit[0]
-        assert emit.descriptor is rule.descriptor
-        assert emit.operands == {
-            operand_name: ValueRef.operand(operand_name)
-            for operand_name in operand_names
-        }
-        assert emit.results == {"dst": ValueRef.result("result")}
+        native = [step for step in rule.emit if step.descriptor is rule.descriptor]
+        assert len(native) == 1
+        if len(rule.emit) == 1:
+            assert native[0].operands == {
+                operand_name: ValueRef.operand(operand_name)
+                for operand_name in operand_names
+            }
+            assert native[0].results == {"dst": ValueRef.result("result")}
+            assert any(
+                guard.kind == GuardKind.VALUE_POSITIVE_NORMAL_FINITE
+                for guard in rule.guards
+            ) == (operation_key in ("logf", "log2f"))
+        else:
+            assert operation_key in ("logf", "log2f")
+            assert rule.emit[-1].results == {"dst": ValueRef.result("result")}
 
     assert actual == _expected_rule_matrix()
 

@@ -91,64 +91,11 @@ static iree_status_t loom_math_legalize_build_rsqrt_sqrt_div(
                                            out_value);
 }
 
-static bool loom_math_legalize_facts_prove_positive_normal_finite(
-    loom_scalar_type_t element_type, loom_value_facts_t facts) {
-  if (loom_value_facts_is_positive(facts) &&
-      loom_value_facts_is_finite(facts) &&
-      loom_value_facts_is_not_subnormal(facts)) {
-    return true;
-  }
-  switch (element_type) {
-    case LOOM_SCALAR_TYPE_F32:
-      return loom_value_facts_float_range_within(element_type, facts, 0x1p-126,
-                                                 0x1.fffffep+127);
-    case LOOM_SCALAR_TYPE_F64:
-      return loom_value_facts_float_range_within(element_type, facts, 0x1p-1022,
-                                                 0x1.fffffffffffffp+1023);
-    default:
-      return false;
-  }
-}
-
-static bool loom_math_legalize_source_proves_positive_normal_finite(
-    const loom_math_legalize_source_t* source) {
-  const loom_scalar_type_t element_type =
-      loom_type_element_type(source->source_result_type);
-  const loom_value_facts_t facts =
-      loom_rewriter_value_facts(source->rewriter, source->source_input);
-  if (loom_type_is_scalar(source->source_result_type)) {
-    return loom_math_legalize_facts_prove_positive_normal_finite(element_type,
-                                                                 facts);
-  }
-  if (source->rewriter->fact_table == NULL) {
-    return false;
-  }
-
-  const loom_fact_context_t* fact_context =
-      &source->rewriter->fact_table->context;
-  loom_value_fact_uniform_element_t uniform = {0};
-  if (loom_value_facts_query_uniform_element(fact_context, facts, &uniform)) {
-    return loom_math_legalize_facts_prove_positive_normal_finite(
-        element_type, uniform.element);
-  }
-
-  uint64_t element_count = 0;
-  if (!loom_type_static_element_count(source->source_result_type,
-                                      &element_count)) {
-    return false;
-  }
-  loom_value_fact_small_static_lanes_t lanes = {0};
-  if (!loom_value_facts_query_small_static_lanes(fact_context, facts, &lanes) ||
-      lanes.count != element_count) {
-    return false;
-  }
-  for (iree_host_size_t i = 0; i < lanes.count; ++i) {
-    if (!loom_math_legalize_facts_prove_positive_normal_finite(
-            element_type, lanes.lanes[i])) {
-      return false;
-    }
-  }
-  return true;
+static bool loom_math_legalize_proves_positive_normal_finite(
+    const loom_rewriter_t* rewriter, loom_type_t type, loom_value_id_t input) {
+  return loom_value_facts_all_positive_normal_finite(
+      rewriter->fact_table ? &rewriter->fact_table->context : NULL, type,
+      loom_rewriter_value_facts(rewriter, input));
 }
 
 static iree_status_t loom_math_legalize_build_rsqrt_newton(
@@ -192,7 +139,8 @@ static iree_status_t loom_math_legalize_build_rsqrt_newton(
         &correction, &refined));
   }
 
-  if (loom_math_legalize_source_proves_positive_normal_finite(source)) {
+  if (loom_math_legalize_proves_positive_normal_finite(
+          source->rewriter, source->source_result_type, source->source_input)) {
     *out_value = refined;
     return iree_ok_status();
   }
@@ -570,6 +518,8 @@ static iree_status_t loom_math_legalize_build_softplus_exp2(
   loom_math_legalize_value_t safe_increment =
       loom_math_evaluation_value_invalid();
   loom_math_legalize_value_t correction = loom_math_evaluation_value_invalid();
+  loom_math_legalize_value_t log_argument =
+      loom_math_evaluation_value_invalid();
   loom_math_legalize_value_t log2_sum = loom_math_evaluation_value_invalid();
   loom_math_legalize_value_t log_sum = loom_math_evaluation_value_invalid();
   loom_math_legalize_value_t corrected = loom_math_evaluation_value_invalid();
@@ -611,8 +561,13 @@ static iree_status_t loom_math_legalize_build_softplus_exp2(
       source, has_increment, &increment, &one, &safe_increment));
   IREE_RETURN_IF_ERROR(loom_math_legalize_build_division(
       builder, source, &exponent, &safe_increment, &correction));
+  // A numeric sum lies in [1, 2]. The tail select returns the original
+  // exponential on NaN. Its unused logarithm still needs a valid operand.
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_clamped_encoding(
+      source, &sum, 0x3F800000, 0x40000000, &log_argument));
   IREE_RETURN_IF_ERROR(loom_math_legalize_build_unary(
-      builder, source, LOOM_MATH_EVALUATION_UNARY_LOG2F, &sum, &log2_sum));
+      builder, source, LOOM_MATH_EVALUATION_UNARY_LOG2F, &log_argument,
+      &log2_sum));
   IREE_RETURN_IF_ERROR(loom_math_legalize_build_binary(
       builder, source, LOOM_MATH_EVALUATION_BINARY_MULF, &log2_sum, &ln2,
       &log_sum));
@@ -955,9 +910,13 @@ static iree_status_t loom_math_legalize_build_evaluated_recipe(
     case LOOM_TARGET_MATH_RECIPE_APPROXIMATE_EXPONENTIAL:
       return loom_math_build_exponential(context->query.math_op, source,
                                          out_value);
-    case LOOM_TARGET_MATH_RECIPE_APPROXIMATE_LOGARITHM:
-      return loom_math_build_logarithm(context->query.math_op, source,
-                                       out_value);
+    case LOOM_TARGET_MATH_RECIPE_RANGE_REDUCED_LOGARITHM:
+      return loom_math_build_logarithm(
+          context->query.math_op, source,
+          loom_math_legalize_proves_positive_normal_finite(
+              source->rewriter, source->source_result_type,
+              source->source_input),
+          out_value);
     case LOOM_TARGET_MATH_RECIPE_PRESERVE_TRIGONOMETRIC_ZEROS:
       return loom_math_build_preserved_trigonometric(context->query.math_op,
                                                      source, out_value);
@@ -1061,7 +1020,7 @@ static bool loom_math_legalize_elementwise_recipe_is_supported(
     loom_target_math_recipe_t recipe) {
   switch (recipe) {
     case LOOM_TARGET_MATH_RECIPE_APPROXIMATE_EXPONENTIAL:
-    case LOOM_TARGET_MATH_RECIPE_APPROXIMATE_LOGARITHM:
+    case LOOM_TARGET_MATH_RECIPE_RANGE_REDUCED_LOGARITHM:
     case LOOM_TARGET_MATH_RECIPE_PRESERVE_TRIGONOMETRIC_ZEROS:
     case LOOM_TARGET_MATH_RECIPE_INVERSE_HYPERBOLIC_F32:
     case LOOM_TARGET_MATH_RECIPE_TRIGONOMETRIC_F32:

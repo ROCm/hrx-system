@@ -438,8 +438,8 @@ bool loom_target_math_policy_prefers_fma(
   _(TRIGONOMETRIC_F32, recipe_trigonometric_f32, "trigonometric-f32")          \
   _(PRESERVE_TRIGONOMETRIC_ZEROS, recipe_preserve_trigonometric_zeros,         \
     "preserve-trigonometric-zeros")                                            \
-  _(APPROXIMATE_LOGARITHM, recipe_approximate_logarithm,                       \
-    "approximate-logarithm")                                                   \
+  _(RANGE_REDUCED_LOGARITHM, recipe_range_reduced_logarithm,                   \
+    "range-reduced-logarithm")                                                 \
   _(APPROXIMATE_EXPONENTIAL, recipe_approximate_exponential,                   \
     "approximate-exponential")
 
