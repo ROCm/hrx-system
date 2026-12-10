@@ -354,6 +354,7 @@ loom_corpus_build(
             "numeric/float/exponential.loom:@approximate_power_observations": "LOWERING/036",
             "numeric/float/exponential.loom:@exponential_difference_observations": "LOWERING/036",
             "numeric/float/exponential.loom:@finite_power_values": "LOWERING/036",
+            "numeric/float/exponential.loom:@fitted_powers": "LOWERING/036",
             "numeric/float/exponential.loom:@non_nan_power_bits": "LOWERING/036",
             "numeric/float/exponential.loom:@positive_base_power_bits": "LOWERING/036",
             "numeric/float/exponential.loom:@power_observations": "LOWERING/036",
