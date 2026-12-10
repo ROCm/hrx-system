@@ -673,9 +673,12 @@ iree_status_t iree_hal_vulkan_instance_initialize(
     out_instance->api_version = requested_api_version;
   }
 
-  if (!iree_status_is_ok(status) && out_instance->handle) {
+  if (!iree_status_is_ok(status) && out_instance->handle &&
+      iree_hal_vulkan_instance_syms_has_destroy_entry(&out_instance->syms)) {
     iree_vkDestroyInstance(IREE_VULKAN_INSTANCE(&out_instance->syms),
                            out_instance->handle, /*pAllocator=*/NULL);
+  }
+  if (!iree_status_is_ok(status)) {
     memset(out_instance, 0, sizeof(*out_instance));
   }
 
@@ -686,7 +689,8 @@ iree_status_t iree_hal_vulkan_instance_initialize(
 void iree_hal_vulkan_instance_deinitialize(
     iree_hal_vulkan_instance_t* instance) {
   IREE_ASSERT_ARGUMENT(instance);
-  if (instance->handle) {
+  if (instance->handle &&
+      iree_hal_vulkan_instance_syms_has_destroy_entry(&instance->syms)) {
     iree_vkDestroyInstance(IREE_VULKAN_INSTANCE(&instance->syms),
                            instance->handle, /*pAllocator=*/NULL);
   }

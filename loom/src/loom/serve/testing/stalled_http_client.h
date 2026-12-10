@@ -45,7 +45,7 @@ class StalledHttpClient {
     iree_net_carrier_retain(peer_);
     uint64_t wait_value = 0;
     const bool consumed = loom_serve_http_server_try_accept(
-        server, peer_, LOOM_SERVE_HTTP_ORIGIN_DIRECT, {}, &wait_value);
+        server, peer_, LOOM_SERVE_HTTP_ORIGIN_DIRECT, &wait_value);
     if (!consumed) {
       iree_net_carrier_release(peer_);
     }

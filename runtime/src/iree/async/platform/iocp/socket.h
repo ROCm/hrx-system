@@ -56,6 +56,20 @@ iree_status_t iree_async_iocp_socket_import(
 void iree_async_iocp_socket_destroy(iree_async_proactor_iocp_t* proactor,
                                     iree_async_socket_t* socket);
 
+// Selects FD_CLOSE on an established stream after receive EOF. Selection
+// enables nonblocking mode on the proactor-owned overlapped socket.
+iree_status_t iree_async_iocp_send_closed_monitor_open(
+    iree_async_socket_t* socket, iree_async_primitive_t* out_monitor);
+
+// Acknowledges the manual-reset event and classifies its network status.
+iree_status_t iree_async_iocp_send_closed_monitor_check(
+    iree_async_socket_t* socket, iree_async_primitive_t monitor,
+    bool* out_closed);
+
+// Removes socket event selection before releasing the monitor handle.
+iree_status_t iree_async_iocp_send_closed_monitor_detach(
+    iree_async_socket_t* socket);
+
 #ifdef __cplusplus
 }  // extern "C"
 #endif  // __cplusplus

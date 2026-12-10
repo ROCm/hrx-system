@@ -25,6 +25,7 @@
 #include "libamdf/src/allocator.h"
 #include "libamdf/src/xdna/elf_packet.h"
 #include "libamdf/src/xdna/umd/drm/context.h"
+#include "libamdf/src/xdna/umd/drm/controller_queue.h"
 
 namespace {
 
@@ -62,6 +63,12 @@ struct NativeState {
   std::array<uint32_t, 12> submitted_packet = {};
   // Number of accepted native submissions.
   uint64_t submission_count = 0;
+  // Kernel-managed ring header, with zero capacity for timeline tests.
+  amdf_linux_xdna_controller_header_t controller = {};
+  // Simulates a chain interrupted after publishing its first child.
+  bool partial_chain = false;
+  // Millisecond budget supplied to WAIT_CMD.
+  uint32_t wait_milliseconds = 0;
   // Native sequence observed by the last timeline ioctl.
   uint64_t waited_sequence = UINT64_MAX;
   // Number of timeline ioctls issued.
@@ -124,7 +131,12 @@ class LinuxXdnaKernelQueueTest : public ::testing::Test {
     device_.cache_line_size = 64;
     context_.device = &device_;
     context_.handle = 7;
-    context_.completion_syncobj = 8;
+    if (native_.controller.capacity != 0) {
+      context_.controller_capacity = native_.controller.capacity;
+      context_.controller_queue.host_pointer = &native_.controller;
+    } else {
+      context_.completion_syncobj = 8;
+    }
     ASSERT_EQ(amdf_xdna_umd_kernel_queue_create(&context_, 3, 0, &queue_),
               AMDF_STATUS_OK);
     ASSERT_EQ(
@@ -726,6 +738,119 @@ TEST_F(LinuxXdnaKernelQueueTest,
             AMDF_STATUS_OK);
 }
 
+class LinuxXdnaControllerQueueTest : public LinuxXdnaKernelQueueTest {
+ protected:
+  void SetUp() override {
+    native_.controller.capacity = 4;
+    LinuxXdnaKernelQueueTest::SetUp();
+  }
+
+  amdf_status_t SubmitPair(uint32_t slot, uint64_t* out_submission) {
+    const amdf_xdna_umd_kernel_command_t commands[] = {{8192, 8192},
+                                                       {16384, 8192}};
+    return amdf_xdna_umd_kernel_queue_submit(queue_, slot, 2, commands,
+                                             out_submission);
+  }
+};
+
+TEST_F(LinuxXdnaControllerQueueTest, FinitePollNeverBecomesInfiniteDriverWait) {
+  EXPECT_EQ(amdf_xdna_umd_kernel_queue_capacity(&context_, 128), 4u);
+  EXPECT_EQ(amdf_xdna_umd_kernel_queue_capacity(&context_, 2), 2u);
+  EXPECT_EQ(amdf_xdna_umd_kernel_queue_query_notification_types(queue_), 0u);
+  uint64_t first = 0;
+  ASSERT_EQ(SubmitCommand(queue_, 0, 8192, 8192, &first), AMDF_STATUS_OK);
+  amdf_wait_deadline_t poll;
+  ASSERT_EQ(amdf_wait_deadline_initialize(0, 0, &poll), AMDF_STATUS_OK);
+  EXPECT_EQ(amdf_xdna_umd_kernel_queue_wait(queue_, first, &poll),
+            amdf_make_api_status(AMDF_STATUS_CODE_DEADLINE_EXCEEDED));
+  EXPECT_EQ(native_.wait_count, 0u);
+  native_.wait_error = EAGAIN;
+  ASSERT_EQ(amdf_wait_deadline_initialize(UINT64_C(10000000000), 0, &poll),
+            AMDF_STATUS_OK);
+  EXPECT_EQ(amdf_xdna_umd_kernel_queue_wait(queue_, first, &poll),
+            amdf_make_status(AMDF_STATUS_DOMAIN_ERRNO, EAGAIN));
+  EXPECT_GT(native_.wait_milliseconds, 0u);
+  EXPECT_LE(native_.wait_milliseconds, 10000u);
+  EXPECT_EQ(amdf_xdna_umd_kernel_queue_query_progress(queue_), 0u);
+  EXPECT_EQ(amdf_xdna_umd_kernel_queue_query_terminal_status(queue_),
+            AMDF_STATUS_OK);
+  native_.wait_error = 0;
+  ASSERT_EQ(amdf_xdna_umd_kernel_queue_wait(queue_, first, &deadline_),
+            AMDF_STATUS_OK);
+  EXPECT_EQ(native_.wait_milliseconds, 0u);
+  EXPECT_EQ(native_.waited_sequence, 0u);
+  EXPECT_TRUE(amdf_xdna_umd_kernel_queue_retire_command(queue_, 0));
+}
+
+TEST_F(LinuxXdnaControllerQueueTest, TornRolloverCannotAdvanceRetirement) {
+  auto& header = native_.controller;
+  header.read_index = header.write_index = UINT32_MAX;
+  context_.last_native_sequence = UINT32_MAX;
+  uint64_t point = 0;
+  ASSERT_EQ(SubmitCommand(queue_, 0, 8192, 8192, &point), AMDF_STATUS_OK);
+  ASSERT_EQ(point, UINT64_C(1) << 32);
+  header.read_index = point | UINT32_MAX;
+  EXPECT_LT(amdf_xdna_umd_kernel_queue_query_progress(queue_), point);
+  header.read_index = 0;
+  EXPECT_LT(amdf_xdna_umd_kernel_queue_query_progress(queue_), point);
+  native_.packets[0].words[0] = 4;
+  header.read_index = point;
+  ASSERT_EQ(amdf_xdna_umd_kernel_queue_refresh_progress(queue_),
+            AMDF_STATUS_OK);
+  EXPECT_EQ(amdf_xdna_umd_kernel_queue_query_progress(queue_), point);
+  EXPECT_TRUE(amdf_xdna_umd_kernel_queue_retire_command(queue_, 0));
+  EXPECT_EQ(native_.wait_count, 0u);
+}
+
+TEST_F(LinuxXdnaControllerQueueTest,
+       AbortWithholdsCreditsDespiteTailCompletion) {
+  uint64_t point = 0;
+  ASSERT_EQ(SubmitPair(0, &point), AMDF_STATUS_OK);
+  auto& root = native_.packets[0].words[0];
+  const uint32_t original = root;
+  root = (root & ~15u) | 6u;
+  native_.packets[2].words[0] = 4;
+  native_.controller.read_index = point;
+  EXPECT_EQ(amdf_xdna_umd_kernel_queue_query_progress(queue_), point);
+  EXPECT_FALSE(amdf_xdna_umd_kernel_queue_retire_command(queue_, 0));
+  EXPECT_EQ(amdf_xdna_umd_kernel_queue_query_terminal_status(queue_),
+            amdf_make_status(AMDF_STATUS_DOMAIN_FIRMWARE, 6));
+  root = original;
+  EXPECT_FALSE(amdf_xdna_umd_kernel_queue_retire_command(queue_, 0));
+  EXPECT_FALSE(amdf_xdna_umd_kernel_queue_has_capacity(queue_, 2));
+}
+
+TEST_F(LinuxXdnaControllerQueueTest, EarlierFailureRetainsFullControllerError) {
+  uint64_t point = 0;
+  ASSERT_EQ(SubmitPair(0, &point), AMDF_STATUS_OK);
+  const uint32_t error = (105u << 4) | 5u;
+  native_.packets[1].words[0] = error;
+  native_.packets[2].words[0] = 4;
+  native_.controller.read_index = point;
+  EXPECT_FALSE(amdf_xdna_umd_kernel_queue_retire_command(queue_, 0));
+  EXPECT_EQ(amdf_xdna_umd_kernel_queue_query_terminal_status(queue_),
+            amdf_make_status(AMDF_STATUS_DOMAIN_FIRMWARE, error));
+}
+
+TEST_F(LinuxXdnaControllerQueueTest,
+       PublishedPrefixCannotBeReplayedOrRecycled) {
+  uint64_t first = 0, partial = 0;
+  ASSERT_EQ(SubmitCommand(queue_, 0, 8192, 8192, &first), AMDF_STATUS_OK);
+  native_.partial_chain = true;
+  ASSERT_EQ(SubmitPair(1, &partial), AMDF_STATUS_OK);
+  EXPECT_EQ(partial, first + 1);
+  const auto failure = amdf_xdna_umd_kernel_queue_query_terminal_status(queue_);
+  ASSERT_NE(failure, AMDF_STATUS_OK);
+  uint64_t rejected = UINT64_MAX;
+  EXPECT_EQ(SubmitCommand(queue_, 2, 8192, 8192, &rejected), failure);
+  EXPECT_EQ(rejected, UINT64_MAX);
+  EXPECT_EQ(native_.submission_attempt_count, 2u);
+  native_.packets[0].words[0] = 4;
+  native_.controller.read_index = partial;
+  EXPECT_TRUE(amdf_xdna_umd_kernel_queue_retire_command(queue_, 0));
+  EXPECT_FALSE(amdf_xdna_umd_kernel_queue_retire_command(queue_, 1));
+}
+
 }  // namespace
 
 extern "C" amdf_status_t amdf_linux_xdna_context_prepare_execution(
@@ -853,7 +978,29 @@ extern "C" int __wrap_ioctl(int descriptor, unsigned long request, ...) {
                 sizeof(amdf_xdna_elf_packet_t));
     native.accepted_handles.push_back(
         static_cast<uint32_t>(submit->cmd_handles));
-    submit->seq = native.submission_count++;
+    if (native.controller.capacity != 0) {
+      const auto& packet = native.submitted_packet;
+      const bool chain = ((packet[0] >> 23) & 31u) == 19;
+      native.controller.write_index +=
+          chain && !native.partial_chain ? packet[1] : 1;
+      submit->seq = native.controller.write_index - 1;
+    } else {
+      submit->seq = native.submission_count++;
+    }
+    return 0;
+  }
+  if (request == DRM_IOCTL_AMDXDNA_WAIT_CMD) {
+    const auto* wait = static_cast<const amdxdna_drm_wait_cmd*>(argument);
+    EXPECT_EQ(wait->hwctx, 7u);
+    ++native.wait_count;
+    native.wait_milliseconds = wait->timeout;
+    native.waited_sequence = wait->seq;
+    if (native.wait_error) {
+      errno = native.wait_error;
+      return -1;
+    }
+    native.packets[native.accepted_handles.back() - 9].words[0] = 4;
+    native.controller.read_index = wait->seq + 1;
     return 0;
   }
   if (request == DRM_IOCTL_SYNCOBJ_TIMELINE_WAIT) {

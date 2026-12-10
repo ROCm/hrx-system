@@ -90,16 +90,16 @@ loom_aie2p_array_channel_resources_propose_compute(
       request->direction == LOOM_XDNA_DMA_DIRECTION_MEMORY_TO_STREAM
           ? &probe.next_memory_to_stream_channel
           : &probe.next_stream_to_memory_channel;
+  const loom_xdna_dma_facts_t* dma = &probe.facts->dma;
+  if (*next_channel >= dma->channel_counts[request->direction - 1]) {
+    return LOOM_AIE2P_ARRAY_CHANNEL_RESOURCE_FAILURE_DMA_CHANNEL;
+  }
   if (iree_any_bit_set(
           request->flags,
           LOOM_AIE2P_ARRAY_COMPUTE_ENDPOINT_REQUEST_FLAG_REQUIRE_LOOPBACK) &&
-      (request->loopback_source_dma_channel >=
-           probe.facts->dma.loopback_channel_count ||
-       request->loopback_source_dma_channel != *next_channel)) {
+      !(dma->channels[1][*next_channel].loopbacks &
+        (UINT32_C(1) << request->loopback_source_dma_channel))) {
     return LOOM_AIE2P_ARRAY_CHANNEL_RESOURCE_FAILURE_DMA_LOOPBACK;
-  }
-  if (*next_channel >= probe.facts->dma.channel_count_per_direction) {
-    return LOOM_AIE2P_ARRAY_CHANNEL_RESOURCE_FAILURE_DMA_CHANNEL;
   }
   if ((uint32_t)probe.next_buffer_descriptor + request->record_count >
       probe.facts->dma.buffer_descriptor_count) {
@@ -144,7 +144,7 @@ loom_aie2p_array_channel_resources_propose_shim(
       direction == LOOM_XDNA_DMA_DIRECTION_MEMORY_TO_STREAM
           ? resources->next_memory_to_stream_channel
           : resources->next_stream_to_memory_channel;
-  if (next_channel >= resources->facts->dma.channel_count_per_direction) {
+  if (next_channel >= resources->facts->dma.channel_counts[direction - 1]) {
     return LOOM_AIE2P_ARRAY_CHANNEL_RESOURCE_FAILURE_DMA_CHANNEL;
   }
   if ((uint32_t)resources->next_buffer_descriptor + descriptor_count >

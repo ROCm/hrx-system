@@ -29,7 +29,6 @@ amdf_status_t AMDF_CALL amdf_xdna_context_query_result_buffer_info(
     info.structure_size = out_info->structure_size;
     info.next = out_info->next;
     info.memory_scope = amdf_xdna_context_get_memory_scope(context);
-    info.timer_clock.counter_bit_count = 64;
     *out_info = info;
   }
   return status;

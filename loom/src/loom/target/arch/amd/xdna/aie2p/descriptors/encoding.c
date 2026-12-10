@@ -7,6 +7,7 @@
 #include "loom/target/arch/amd/xdna/aie2p/descriptors/encoding.h"
 
 #include "iree/base/internal/math.h"
+#include "loom/target/arch/amd/xdna/aie/instruction.h"
 #include "loom/target/arch/amd/xdna/aie2p/descriptors/core_descriptors.h"
 
 // Component projection shared by every physical register in one aggregate
@@ -24,21 +25,19 @@ typedef struct loom_aie2p_move_projection_t {
 typedef struct loom_aie2p_move_step_encoding_info_t {
   // Native instruction form selected for the move step.
   loom_aie2p_instruction_id_t instruction_id;
-  // Instruction field receiving the destination register encoding.
-  loom_aie2p_encoding_field_id_t destination_field_id;
-  // Instruction field receiving the source register encoding.
-  loom_aie2p_encoding_field_id_t source_field_id;
-  // Machine adapter mapping the destination physical register.
-  loom_aie2p_register_adapter_id_t destination_adapter_id;
-  // Machine adapter mapping the source physical register.
-  loom_aie2p_register_adapter_id_t source_adapter_id;
+  // Instruction bit range receiving the destination register encoding.
+  uint16_t destination_placement;
+  // Instruction bit range receiving the source register encoding.
+  uint16_t source_placement;
+  // Register encoding map base for the destination.
+  uint16_t destination_base;
+  // Register encoding map base for the source.
+  uint16_t source_base;
 } loom_aie2p_move_step_encoding_info_t;
 
 // Allocation move membership and register-part projections are resolved from
 // the owned machine tables at generation time.
 #include "loom/target/arch/amd/xdna/aie2p/descriptors/register_tables.inl"
-
-#define LOOM_AIE2P_DESCRIPTOR_MAX_ENCODING_FIELD_COUNT 16u
 
 static_assert(sizeof(loom_aie2p_move_projection_t) == 4,
               "AIE2P move projections must remain compact");
@@ -222,19 +221,6 @@ uint32_t loom_aie2p_descriptor_select_constant_encoding(
              : descriptor_ordinal;
 }
 
-static void loom_aie2p_descriptor_append_field(
-    loom_aie2p_encoding_field_id_t field_id, uint64_t value,
-    iree_host_size_t* field_count,
-    loom_aie2p_encoding_field_value_t* field_values) {
-  IREE_ASSERT(*field_count < LOOM_AIE2P_DESCRIPTOR_MAX_ENCODING_FIELD_COUNT &&
-              "verified AIE2P descriptor exceeds field storage");
-  field_values[*field_count] = (loom_aie2p_encoding_field_value_t){
-      .field_id = field_id,
-      .value = value,
-  };
-  ++*field_count;
-}
-
 loom_aie2p_encoded_slot_t loom_aie2p_descriptor_encode(
     const loom_low_descriptor_set_t* descriptor_set,
     uint32_t descriptor_ordinal,
@@ -243,17 +229,16 @@ loom_aie2p_encoded_slot_t loom_aie2p_descriptor_encode(
   const loom_low_descriptor_t* descriptor =
       &descriptor_set->descriptors[descriptor_ordinal];
 
-  loom_aie2p_encoding_field_value_t
-      field_values[LOOM_AIE2P_DESCRIPTOR_MAX_ENCODING_FIELD_COUNT];
-  iree_host_size_t field_count = 0;
+  loom_aie2p_encoded_slot_t slot =
+      loom_aie2p_encoding_instruction_base(descriptor->encoding_id);
   const loom_low_descriptor_layout_t* descriptor_layout =
       loom_low_descriptor_layout(descriptor_set, descriptor);
   for (uint16_t i = 0; i < descriptor_layout->encoding_field_value_count; ++i) {
     const loom_low_encoding_field_value_t* field =
         &descriptor_set->encoding_field_values
              [descriptor_layout->encoding_field_value_start + i];
-    loom_aie2p_descriptor_append_field(field->encoding_field_id, field->value,
-                                       &field_count, field_values);
+    slot.value |=
+        loom_aie_instruction_bits(field->encoding_field_id, field->value);
   }
 
   for (uint16_t i = 0; i < descriptor->operand_count; ++i) {
@@ -264,30 +249,21 @@ loom_aie2p_encoded_slot_t loom_aie2p_descriptor_encode(
     }
     const loom_low_allocation_assignment_t* assignment = operand_assignments[i];
     const uint8_t encoded_register =
-        loom_aie2p_machine_adapt_allocated_register(
+        loom_aie2p_machine_encode_allocated_register(
             operand->encoding_adapter_id,
             (loom_aie2p_physical_register_id_t)assignment->location_base);
-    loom_aie2p_descriptor_append_field(operand->encoding_field_id,
-                                       encoded_register, &field_count,
-                                       field_values);
+    slot.value |=
+        loom_aie_instruction_bits(operand->encoding_field_id, encoded_register);
   }
 
   for (uint16_t i = 0; i < descriptor_layout->immediate_count; ++i) {
     const loom_low_immediate_t* immediate =
         &descriptor_set->immediates[descriptor_layout->immediate_start + i];
-    if (immediate->encoding_field_id == 0) {
-      continue;
-    }
-    const uint64_t encoded_immediate =
-        loom_aie2p_machine_encode_verified_immediate(immediate->encoding_id,
-                                                     immediate_values[i]);
-    loom_aie2p_descriptor_append_field(immediate->encoding_field_id,
-                                       encoded_immediate, &field_count,
-                                       field_values);
+    slot.value |= loom_aie_instruction_immediate_bits(descriptor_set, immediate,
+                                                      immediate_values[i]);
   }
 
-  return loom_aie2p_encoding_pack_verified_instruction(
-      descriptor->encoding_id, field_values, field_count);
+  return slot;
 }
 
 loom_aie2p_encoded_slot_t loom_aie2p_descriptor_encode_move_step(
@@ -321,18 +297,14 @@ loom_aie2p_encoded_slot_t loom_aie2p_descriptor_encode_move_step(
   const loom_aie2p_move_step_encoding_info_t* encoding =
       &kMoveAggregateEncodingInfos[aggregate_route];
   IREE_ASSERT(encoding->instruction_id != 0);
-  const loom_aie2p_encoding_field_value_t fields[] = {
-      {
-          .field_id = encoding->destination_field_id,
-          .value = loom_aie2p_machine_adapt_allocated_register(
-              encoding->destination_adapter_id, step.move.destination),
-      },
-      {
-          .field_id = encoding->source_field_id,
-          .value = loom_aie2p_machine_adapt_allocated_register(
-              encoding->source_adapter_id, step.move.source),
-      },
-  };
-  return loom_aie2p_encoding_pack_verified_instruction(
-      encoding->instruction_id, fields, IREE_ARRAYSIZE(fields));
+  loom_aie2p_encoded_slot_t slot =
+      loom_aie2p_encoding_instruction_base(encoding->instruction_id);
+  slot.value |= loom_aie_instruction_bits(
+      encoding->destination_placement,
+      loom_aie2p_machine_encode_allocated_register(encoding->destination_base,
+                                                   step.move.destination));
+  slot.value |= loom_aie_instruction_bits(
+      encoding->source_placement, loom_aie2p_machine_encode_allocated_register(
+                                      encoding->source_base, step.move.source));
+  return slot;
 }

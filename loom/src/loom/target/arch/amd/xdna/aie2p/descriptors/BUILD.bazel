@@ -69,6 +69,7 @@ loom_cc_library(
         ":core",
         "//loom/src/loom/codegen/low:descriptors",
         "//loom/src/loom/codegen/low/allocation:assignment",
+        "//loom/src/loom/target/arch/amd/xdna/aie:instruction",
         "//loom/src/loom/target/arch/amd/xdna/aie2p/encoding",
         "//loom/src/loom/target/arch/amd/xdna/aie2p/machine",
         "//runtime/src/iree/base",

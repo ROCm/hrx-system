@@ -21,6 +21,68 @@ typedef struct loom_serve_recognition_stream_service_t
     loom_serve_recognition_stream_service_t;
 typedef struct loom_serve_recognition_stream_t loom_serve_recognition_stream_t;
 
+// Completed semantic work and host-observed phases for one recognition
+// stream. Shared cohort phases are attributed in full to every participating
+// stream; service-wide work accounting must count those phases only once.
+typedef struct loom_serve_recognition_stream_statistics_t {
+  // Immutable normalized input frames per second from the admitted generator.
+  uint32_t sample_rate;
+  // Immutable interleaved samples per normalized input frame.
+  uint32_t channels;
+  // Whole normalized F32 frames accepted from the caller.
+  uint64_t input_frames;
+  // Typed source events published by successful collection.
+  uint64_t event_count;
+  // Published transcript events, including revisions of existing segments.
+  uint64_t transcript_event_count;
+  // Distinct finalized transcript segments at successful source completion.
+  uint64_t transcript_segment_count;
+  // Final transcript UTF-8 bytes, including inter-segment newlines.
+  uint64_t transcript_bytes;
+  // Completed numerical cohorts containing this stream.
+  uint64_t batch_count;
+  // Sum of request-member counts across completed cohorts.
+  uint64_t batch_size_sum;
+  // Smallest completed cohort containing this stream.
+  uint64_t batch_size_min;
+  // Largest completed cohort containing this stream.
+  uint64_t batch_size_max;
+  // Stream acceptance through scheduling of source preparation.
+  uint64_t queue_ns;
+  // CPU source request preparation before residency admission.
+  uint64_t prepare_ns;
+  // Preparation retirement through parameter and state admission.
+  uint64_t admission_ns;
+  // Time awaiting a changed input snapshot or explicit end-of-input.
+  uint64_t input_wait_ns;
+  // Shared source-work and batch preparation attributed to this stream.
+  uint64_t batch_prepare_ns;
+  // Host time spent submitting completed numerical cohorts.
+  uint64_t submit_ns;
+  // Submission return through host readiness notification.
+  uint64_t completion_wait_ns;
+  // Source collection and typed document application CPU work.
+  uint64_t collect_ns;
+  // Time unread events excluded this stream from further model work.
+  uint64_t output_wait_ns;
+  // Final source and model-state release, including readiness waits.
+  uint64_t release_ns;
+  // Whether at least one transcript event was published.
+  bool has_first_transcript;
+  // Acceptance through publication of the first transcript event.
+  uint64_t first_transcript_ns;
+  // Whether successful source completion and document finalization occurred.
+  bool has_recognition_complete;
+  // Acceptance through publication of source and document completion.
+  uint64_t recognition_complete_ns;
+  // Acceptance through release of execution ownership.
+  uint64_t service_ns;
+  // Whether execution has ended and all pending events were consumed.
+  bool has_stream_complete;
+  // Acceptance through the caller-visible completed stream state.
+  uint64_t stream_complete_ns;
+} loom_serve_recognition_stream_statistics_t;
+
 // Optional owner-side notification that stream execution ownership has ended.
 // The receipt remains borrowed through accepted host work, including caller
 // close and shutdown. It does not retain final transcripts or run on a worker.
@@ -29,9 +91,11 @@ typedef struct loom_serve_recognition_completion_t {
   void* self;
   // Called exactly once for an admitted stream, after host borrowers retire.
   // On terminal failure, accepted device resources remain with model teardown.
-  // The status is borrowed for this call; no numerical work or blocking is
-  // permitted. NULL omits notification.
+  // Statistics contain completed and partial request facts and are borrowed
+  // for this call. The status is also borrowed; no numerical work or blocking
+  // is permitted. NULL omits notification.
   void (*end)(void* self, loom_service_telemetry_outcome_t outcome,
+              const loom_serve_recognition_stream_statistics_t* statistics,
               const iree_status_t status);
 } loom_serve_recognition_completion_t;
 
@@ -76,6 +140,12 @@ iree_status_t loom_serve_recognition_stream_service_try_open(
 loom_serve_recognition_format_t loom_serve_recognition_stream_format(
     const loom_serve_recognition_stream_t* stream);
 
+// Process-monotonic time at which the service accepted this stream. Adapters
+// use the value only to compose an enclosing request clock from the same host;
+// it is not a portable timestamp or a device observation.
+iree_time_t loom_serve_recognition_stream_acceptance_time(
+    const loom_serve_recognition_stream_t* stream);
+
 // Immutable source input-window capacity, including lookahead. This is not
 // current write credit and remains available after execution/model retirement.
 iree_host_size_t loom_serve_recognition_stream_input_capacity(
@@ -112,6 +182,14 @@ void loom_serve_recognition_stream_consume(
 // result. Failed readiness ends this stream but does not retire device
 // resources; those remain owned by model teardown.
 bool loom_serve_recognition_stream_is_complete(
+    const loom_serve_recognition_stream_t* stream);
+
+// Borrows completed or partial semantic work and host timings after execution
+// ownership has ended. The record remains live until close. A final unread
+// event may keep stream completion pending after service completion; consuming
+// it updates the stable record's stream-completion fields. NULL means pending.
+const loom_serve_recognition_stream_statistics_t*
+loom_serve_recognition_stream_statistics(
     const loom_serve_recognition_stream_t* stream);
 
 // Returns an owned copy of the request failure, including service-wide failure.

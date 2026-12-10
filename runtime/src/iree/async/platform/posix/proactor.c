@@ -34,6 +34,7 @@
 #include "iree/async/platform/posix/fence.h"
 #include "iree/async/platform/posix/relay.h"
 #include "iree/async/platform/posix/socket.h"
+#include "iree/async/posix_wait.h"
 #include "iree/async/semaphore.h"
 #include "iree/async/span.h"
 #include "iree/async/util/continuation.h"
@@ -426,6 +427,7 @@ short iree_async_proactor_posix_operation_poll_events(
     case IREE_ASYNC_OPERATION_TYPE_SOCKET_RECV:
     case IREE_ASYNC_OPERATION_TYPE_SOCKET_RECV_POOL:
     case IREE_ASYNC_OPERATION_TYPE_SOCKET_RECVFROM:
+    case IREE_ASYNC_OPERATION_TYPE_SOCKET_WAIT_SEND_CLOSED:
     case IREE_ASYNC_OPERATION_TYPE_EVENT_WAIT:
       return POLLIN;
     case IREE_ASYNC_OPERATION_TYPE_HANDLE_POLL: {
@@ -471,6 +473,9 @@ int iree_async_proactor_posix_operation_fd(iree_async_operation_t* operation) {
     case IREE_ASYNC_OPERATION_TYPE_SOCKET_SENDTO:
       return ((iree_async_socket_sendto_operation_t*)operation)
           ->socket->primitive.value.fd;
+    case IREE_ASYNC_OPERATION_TYPE_SOCKET_WAIT_SEND_CLOSED:
+      return ((iree_async_socket_wait_send_closed_operation_t*)operation)
+          ->monitor.value.fd;
     case IREE_ASYNC_OPERATION_TYPE_EVENT_WAIT:
       return ((iree_async_event_wait_operation_t*)operation)
           ->event->native.wait_primitive.value.fd;
@@ -696,6 +701,18 @@ static iree_host_size_t iree_async_proactor_posix_drain_pending_queue(
         int fd = event_wait->event->native.wait_primitive.value.fd;
         status = iree_async_proactor_posix_register_fd_operation(proactor,
                                                                  operation, fd);
+        break;
+      }
+
+      case IREE_ASYNC_OPERATION_TYPE_SOCKET_WAIT_SEND_CLOSED: {
+        iree_async_socket_wait_send_closed_operation_t* wait =
+            (iree_async_socket_wait_send_closed_operation_t*)operation;
+        status = iree_async_posix_send_closed_monitor_open(
+            wait->socket->primitive.value.fd, &wait->monitor);
+        if (iree_status_is_ok(status)) {
+          status = iree_async_proactor_posix_register_fd_operation(
+              proactor, operation, wait->monitor.value.fd);
+        }
         break;
       }
 
@@ -1402,6 +1419,14 @@ static iree_status_t iree_async_proactor_posix_validate_operation(
           proactor, accept->listen_socket, "SOCKET_ACCEPT");
     }
 
+    case IREE_ASYNC_OPERATION_TYPE_SOCKET_WAIT_SEND_CLOSED: {
+      const iree_async_socket_wait_send_closed_operation_t* wait =
+          (const iree_async_socket_wait_send_closed_operation_t*)operation;
+      IREE_RETURN_IF_ERROR(iree_async_proactor_posix_validate_socket(
+          proactor, wait->socket, "SOCKET_WAIT_SEND_CLOSED"));
+      return iree_async_socket_wait_send_closed_validate(wait);
+    }
+
     case IREE_ASYNC_OPERATION_TYPE_SOCKET_CONNECT: {
       iree_async_socket_connect_operation_t* connect =
           (iree_async_socket_connect_operation_t*)operation;
@@ -1752,6 +1777,12 @@ static void iree_async_proactor_posix_commit_operation(
     iree_async_posix_file_batch_t* files) {
   switch (operation->type) {
     case IREE_ASYNC_OPERATION_TYPE_NOP:
+      iree_async_proactor_posix_push_pending(proactor, operation);
+      return;
+
+    case IREE_ASYNC_OPERATION_TYPE_SOCKET_WAIT_SEND_CLOSED:
+      ((iree_async_socket_wait_send_closed_operation_t*)operation)->monitor =
+          iree_async_primitive_none();
       iree_async_proactor_posix_push_pending(proactor, operation);
       return;
 
@@ -2493,6 +2524,15 @@ static iree_status_t iree_async_proactor_posix_execute_fd_operation(
       return iree_async_proactor_posix_execute_event_wait(
           proactor, (iree_async_event_wait_operation_t*)operation, revents,
           out_result);
+    case IREE_ASYNC_OPERATION_TYPE_SOCKET_WAIT_SEND_CLOSED: {
+      bool closed = false;
+      iree_status_t status = iree_async_posix_send_closed_monitor_check(
+          iree_async_proactor_posix_operation_fd(operation), &closed);
+      *out_result = closed || !iree_status_is_ok(status)
+                        ? IREE_ASYNC_IO_COMPLETE
+                        : IREE_ASYNC_IO_WOULD_BLOCK;
+      return status;
+    }
     case IREE_ASYNC_OPERATION_TYPE_HANDLE_POLL: {
       // Handle poll only detects readiness — no drain or side effects.
       // Translate revents to portable poll events and store in the result.
@@ -3344,6 +3384,7 @@ static iree_status_t iree_async_proactor_posix_cancel(
     case IREE_ASYNC_OPERATION_TYPE_SOCKET_RECV_POOL:
     case IREE_ASYNC_OPERATION_TYPE_EVENT_WAIT:
     case IREE_ASYNC_OPERATION_TYPE_HANDLE_POLL:
+    case IREE_ASYNC_OPERATION_TYPE_SOCKET_WAIT_SEND_CLOSED:
     case IREE_ASYNC_OPERATION_TYPE_NOTIFICATION_WAIT: {
       // Set the cancelled flag. The poll thread checks this during:
       //   - pending_queue drain (if not yet registered with fd_map)

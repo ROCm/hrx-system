@@ -8,9 +8,11 @@
 
 #include <limits.h>
 
+#include "libhrx/src/libhrx/executable.h"
+
 iree_status_t iree_hal_streaming_query_dispatch_occupancy(
-    iree_hal_queue_t* queue, iree_hal_executable_t* executable,
-    iree_hal_executable_function_t function, uint32_t block_size,
+    iree_hal_queue_t* queue, hrx_executable_t executable,
+    uint32_t export_ordinal, uint32_t block_size,
     uint32_t dynamic_workgroup_local_memory,
     iree_hal_queue_dispatch_concurrency_t* out_concurrency) {
   const iree_hal_queue_dispatch_concurrency_params_t params = {
@@ -18,8 +20,8 @@ iree_status_t iree_hal_streaming_query_dispatch_occupancy(
       .dynamic_workgroup_local_memory = dynamic_workgroup_local_memory,
   };
   iree_hal_queue_dispatch_concurrency_t concurrency;
-  iree_status_t status = iree_hal_queue_query_dispatch_concurrency(
-      queue, executable, function, params,
+  iree_status_t status = hrx_executable_query_dispatch_concurrency(
+      queue, executable, export_ordinal, params,
       IREE_HAL_QUEUE_DISPATCH_CONCURRENCY_FLAG_NONE, &concurrency);
   if (iree_status_is_ok(status)) {
     *out_concurrency = concurrency;
@@ -28,8 +30,8 @@ iree_status_t iree_hal_streaming_query_dispatch_occupancy(
 }
 
 iree_status_t iree_hal_streaming_check_cooperative_dispatch_residency(
-    iree_hal_queue_t* queue, iree_hal_executable_t* executable,
-    iree_hal_executable_function_t function, iree_hal_dispatch_config_t config,
+    iree_hal_queue_t* queue, hrx_executable_t executable,
+    uint32_t export_ordinal, iree_hal_dispatch_config_t config,
     bool* out_exceeds_residency) {
   uint64_t block_size_xy = 0;
   uint64_t block_size = 0;
@@ -45,7 +47,7 @@ iree_status_t iree_hal_streaming_check_cooperative_dispatch_residency(
 
   iree_hal_queue_dispatch_concurrency_t concurrency;
   IREE_RETURN_IF_ERROR(iree_hal_streaming_query_dispatch_occupancy(
-      queue, executable, function, (uint32_t)block_size,
+      queue, executable, export_ordinal, (uint32_t)block_size,
       config.dynamic_workgroup_local_memory, &concurrency));
   const uint64_t maximum_workgroup_count =
       iree_hal_queue_dispatch_concurrency_total_workgroup_count(concurrency);
@@ -62,8 +64,8 @@ iree_status_t iree_hal_streaming_check_cooperative_dispatch_residency(
 }
 
 iree_status_t iree_hal_streaming_select_optimal_dispatch_occupancy(
-    iree_hal_queue_t* queue, iree_hal_executable_t* executable,
-    iree_hal_executable_function_t function, uint32_t maximum_block_size,
+    iree_hal_queue_t* queue, hrx_executable_t executable,
+    uint32_t export_ordinal, uint32_t maximum_block_size,
     uint32_t maximum_dynamic_workgroup_local_memory,
     iree_host_size_t fixed_dynamic_workgroup_local_memory,
     iree_hal_streaming_block_size_to_dynamic_memory_fn_t dynamic_memory_fn,
@@ -101,7 +103,7 @@ iree_status_t iree_hal_streaming_select_optimal_dispatch_occupancy(
 
     iree_hal_queue_dispatch_concurrency_t concurrency;
     IREE_RETURN_IF_ERROR(iree_hal_streaming_query_dispatch_occupancy(
-        queue, executable, function, candidate_block_size,
+        queue, executable, export_ordinal, candidate_block_size,
         (uint32_t)dynamic_workgroup_local_memory, &concurrency));
     const uint64_t resident_invocation_count =
         (uint64_t)candidate_block_size *
@@ -124,8 +126,8 @@ iree_status_t iree_hal_streaming_select_optimal_dispatch_occupancy(
 }
 
 iree_status_t iree_hal_streaming_query_available_dynamic_workgroup_local_memory(
-    iree_hal_queue_t* queue, iree_hal_executable_t* executable,
-    iree_hal_executable_function_t function, uint32_t block_size,
+    iree_hal_queue_t* queue, hrx_executable_t executable,
+    uint32_t export_ordinal, uint32_t block_size,
     uint32_t required_workgroup_count_per_domain,
     uint32_t maximum_dynamic_workgroup_local_memory,
     uint32_t* out_dynamic_workgroup_local_memory) {
@@ -138,7 +140,7 @@ iree_status_t iree_hal_streaming_query_available_dynamic_workgroup_local_memory(
 
   iree_hal_queue_dispatch_concurrency_t concurrency;
   IREE_RETURN_IF_ERROR(iree_hal_streaming_query_dispatch_occupancy(
-      queue, executable, function, block_size,
+      queue, executable, export_ordinal, block_size,
       /*dynamic_workgroup_local_memory=*/0, &concurrency));
   if (concurrency.maximum_concurrent_workgroup_count_per_domain <
       required_workgroup_count_per_domain) {
@@ -154,7 +156,8 @@ iree_status_t iree_hal_streaming_query_available_dynamic_workgroup_local_memory(
     const uint32_t candidate =
         lower_bound + (uint32_t)(((uint64_t)upper_bound - lower_bound + 1) / 2);
     IREE_RETURN_IF_ERROR(iree_hal_streaming_query_dispatch_occupancy(
-        queue, executable, function, block_size, candidate, &concurrency));
+        queue, executable, export_ordinal, block_size, candidate,
+        &concurrency));
     if (concurrency.maximum_concurrent_workgroup_count_per_domain >=
         required_workgroup_count_per_domain) {
       lower_bound = candidate;

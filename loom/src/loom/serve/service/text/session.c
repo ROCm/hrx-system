@@ -6,10 +6,74 @@
 
 #include "loom/serve/service/text/session.h"
 
+#include <stdio.h>
 #include <string.h>
 
 #include "loom/runtime/host/clock.h"
 #include "loom/service/telemetry/record.h"
+
+// Formats only producer-owned stage and coordinate metadata. Source status
+// text and generated response bytes must never enter the shared telemetry
+// record through this path.
+static void loom_serve_text_completion_failure_capture(
+    const loom_serve_text_chat_completion_failure_t* failure,
+    loom_service_telemetry_diagnostic_t* out_diagnostic) {
+  *out_diagnostic = (loom_service_telemetry_diagnostic_t){
+      .code = failure->code,
+  };
+  int length = 0;
+  switch (failure->stage) {
+    case LOOM_SERVE_TEXT_CHAT_COMPLETION_FAILURE_OUTPUT_NEXT:
+      length =
+          snprintf(out_diagnostic->message, sizeof(out_diagnostic->message),
+                   "source output_next failed during completion");
+      break;
+    case LOOM_SERVE_TEXT_CHAT_COMPLETION_FAILURE_PARSE_TOOLS:
+      length = snprintf(
+          out_diagnostic->message, sizeof(out_diagnostic->message),
+          "parse_tools failed; response suffix begins at byte %" PRIhsz,
+          failure->response_offset);
+      break;
+    case LOOM_SERVE_TEXT_CHAT_COMPLETION_FAILURE_TOOL_RECORDS:
+      length =
+          snprintf(out_diagnostic->message, sizeof(out_diagnostic->message),
+                   "source parse_tools returned invalid tool-call records");
+      break;
+    case LOOM_SERVE_TEXT_CHAT_COMPLETION_FAILURE_TOOL_RECORD:
+      length = snprintf(
+          out_diagnostic->message, sizeof(out_diagnostic->message),
+          "tool call record %" PRIhsz " failed", failure->call_ordinal);
+      break;
+    case LOOM_SERVE_TEXT_CHAT_COMPLETION_FAILURE_RENDER_TOOL:
+      length =
+          snprintf(out_diagnostic->message, sizeof(out_diagnostic->message),
+                   "source render_tool failed for tool call %" PRIhsz,
+                   failure->call_ordinal);
+      break;
+    case LOOM_SERVE_TEXT_CHAT_COMPLETION_FAILURE_COMPLETE_TEXT:
+      length =
+          snprintf(out_diagnostic->message, sizeof(out_diagnostic->message),
+                   "source complete_text failed");
+      break;
+    case LOOM_SERVE_TEXT_CHAT_COMPLETION_FAILURE_MEDIA_IDENTITY:
+      length =
+          snprintf(out_diagnostic->message, sizeof(out_diagnostic->message),
+                   "completed response media identity failed");
+      break;
+    case LOOM_SERVE_TEXT_CHAT_COMPLETION_FAILURE_NONE:
+      length =
+          snprintf(out_diagnostic->message, sizeof(out_diagnostic->message),
+                   "generated response translation failed");
+      break;
+  }
+  if (length < 0) {
+    length = 0;
+  }
+  out_diagnostic->length =
+      iree_min((iree_host_size_t)length, sizeof(out_diagnostic->message) - 1);
+  out_diagnostic->truncated =
+      (iree_host_size_t)length >= sizeof(out_diagnostic->message);
+}
 
 bool loom_serve_text_session_name_valid(iree_string_view_t name) {
   if (name.size > 64) {
@@ -135,7 +199,29 @@ static loom_serve_text_chat_response_t loom_serve_text_response_metadata(
       .usage = {.input_tokens = session->request.retained_count +
                                 session->request.input.count,
                 .cached_tokens = session->request.retained_count,
-                .output_tokens = session->request.output_count}};
+                .output_tokens = session->request.output_count},
+      .timings = {
+          .queue_duration = session->request.queue_duration,
+          .prompt_duration =
+              session->request.completed.first_output_time
+                  ? session->request.completed.first_output_time -
+                        session->request.start_time
+                  : 0,
+          .decode_duration =
+              session->request.completed.last_output_time
+                  ? session->request.completed.last_output_time -
+                        session->request.completed.first_output_time
+                  : 0,
+          .processed_input_tokens =
+              session->request.completed.processed_input_tokens,
+          .timed_output_tokens = session->request.completed.timed_output_tokens,
+          .proposed_draft_tokens =
+              session->request.completed.proposed_draft_tokens,
+          .accepted_draft_tokens =
+              session->request.completed.accepted_draft_tokens,
+          .draft_counts_known =
+              !session->request.completed.draft_counts_unknown,
+      }};
 }
 
 iree_status_t loom_serve_text_session_begin(
@@ -225,10 +311,16 @@ static iree_status_t loom_serve_text_complete(
         scratch_allocator));
   }
   const bool truncated = !loom_serve_text_row_is_eos(session->row);
-  IREE_RETURN_IF_ERROR(loom_serve_text_chat_complete(
+  loom_serve_text_chat_completion_failure_t completion_failure;
+  status = loom_serve_text_chat_complete(
       &session->request.chat, iree_string_builder_view(&session->response),
       truncated, session->lifetime.serial, tool_calls, completion_scratch,
-      scratch_allocator, &session->completion));
+      scratch_allocator, &session->completion, &completion_failure);
+  if (!iree_status_is_ok(status)) {
+    loom_serve_text_completion_failure_capture(&completion_failure,
+                                               &session->request.diagnostic);
+    return status;
+  }
   const iree_host_size_t tool_count = tool_calls->count;
   session->request.finish_reason = truncated    ? "length"
                                    : tool_count ? "tool_calls"
@@ -325,8 +417,10 @@ iree_status_t loom_serve_text_session_append_tokens(
     // Device work completed, but translation cannot establish client history.
     // The consumer discards the partial stage and preserves the terminal error.
     loom_serve_text_chat_completion_deinitialize(&session->completion);
-    loom_service_telemetry_diagnostic_capture(status,
-                                              &session->request.diagnostic);
+    if (!session->request.diagnostic.code) {
+      loom_service_telemetry_diagnostic_capture(status,
+                                                &session->request.diagnostic);
+    }
     session->request.publication.pending = false;
     status = session->request.consumer.vtable->fail(
         session->request.consumer.self, session->request.chat.flags, status);

@@ -16,7 +16,7 @@ func.decl import("prepare") @parameter(%stage: i32, %binding: i32, %input: i32, 
 
 func.decl import("prepare") @source_scope(%scope: buffer) -> (i32)
 
-func.decl @fixture_storage(%maximum: i64, %span_capacity: i64, %context: i64, %pool: i64, %rows: i64, %pins: i64) -> (buffer, buffer, buffer, buffer, buffer)
+func.decl @fixture_storage(%maximum: i64, %span_capacity: i64, %context: i64, %pool: i64, %rows: i64, %pins: i64, %depth: i32) -> (buffer, buffer, buffer, buffer, buffer)
 
 // Text selects tokens inside its weighted command. Media submits selection as
 // a direct kernel after its weighted command. Both share target state.
@@ -31,17 +31,15 @@ func.def public @prepare(%prefill: i64, %context: i64, %pool: i64, %rows: i64, %
   %c4_i64 = scalar.constant 4 : i64
   %pooled = scalar.cmpi ne, %pool, %c0_i64 : i64
   %packed = scalar.cmpi ne, %span_capacity, %c0_i64 : i64
-  %no_draft = scalar.cmpi eq, %draft_depth, %c0_i32 : i32
   %has_epochs = scalar.andi %pooled, %packed : i1
-  %supported_mode = scalar.andi %has_epochs, %no_draft : i1
   %fields, %type, %field_count = func.call @members(%options) : (buffer) -> (buffer, i32, i64)
   %object_type = scalar.constant 2 : i32
   %object = scalar.cmpi eq, %type, %object_type : i32
   %empty_options = scalar.cmpi eq, %field_count, %c0_i64 : i64
   %valid_options = scalar.andi %object, %empty_options : i1
-  %supported = scalar.andi %supported_mode, %valid_options : i1
+  %supported = scalar.andi %has_epochs, %valid_options : i1
   %supported32 = scalar.extui %supported : i1 to i32
-  %error = buffer.constant utf8("text fixture requires pooled epochs without MTP") : buffer
+  %error = buffer.constant utf8("text fixture requires pooled epochs and empty model options") : buffer
   func.call @require(%supported32, %error) : (i32, buffer)
   %root = buffer.constant utf8("advance") : buffer
   %stage = func.call @stage(%root, %c0_i64) : (buffer, i64) -> (i32)
@@ -69,7 +67,7 @@ func.def public @prepare(%prefill: i64, %context: i64, %pool: i64, %rows: i64, %
   }
   func.call @parameter(%stage, %c0_i32, %c0_source, %checkpoint, %policy) : (i32, i32, i32, i32, buffer)
   func.call @parameter(%media_stage, %c0_i32, %c0_source, %checkpoint, %policy) : (i32, i32, i32, i32, buffer)
-  %state_bytes = index.constant 136 : offset
+  %state_bytes = index.constant 144 : offset
   %state = buffer.alloca<private> align(8) %state_bytes : buffer
   %state_view = buffer.view %state[%origin] : buffer -> view<3xi32>
   view.store %stage, %state_view[0] : i32, view<3xi32>
@@ -80,6 +78,28 @@ func.def public @prepare(%prefill: i64, %context: i64, %pool: i64, %rows: i64, %
   func.call @config_i64(%stage, %spans_key, %span_capacity) : (i32, buffer, i64)
   func.call @config_i64(%media_stage, %spans_key, %span_capacity) : (i32, buffer, i64)
   func.call @config_i64(%select_stage, %spans_key, %span_capacity) : (i32, buffer, i64)
+  %depth_origin = index.constant 12 : offset
+  %depth = buffer.view %state[%depth_origin] : buffer -> view<1xi32>
+  view.store %draft_depth, %depth[0] : i32, view<1xi32>
+  %drafting = scalar.cmpi ne, %draft_depth, %c0_i32 : i32
+  scf.if %drafting {
+    %verify_origin = index.constant 136 : offset
+    %stages = buffer.view %state[%verify_origin] : buffer -> view<2xi32>
+    %verify_root = buffer.constant utf8("verify") : buffer
+    %continuation_key = buffer.constant utf8("fixture.continuation") : buffer
+    %c0 = index.constant 0 : index
+    %c1 = index.constant 1 : index
+    %c2 = index.constant 2 : index
+    scf.for %i = [%c0 to %c2 step %c1] {
+      %pass = index.cast %i : index to i64
+      %verify = func.call @stage(%verify_root, %pass) : (buffer, i64) -> (i32)
+      func.call @config_i64(%verify, %context_key, %context) : (i32, buffer, i64)
+      func.call @config_i64(%verify, %spans_key, %span_capacity) : (i32, buffer, i64)
+      func.call @config_i64(%verify, %continuation_key, %pass) : (i32, buffer, i64)
+      func.call @parameter(%verify, %c0_i32, %c0_source, %checkpoint, %policy) : (i32, i32, i32, i32, buffer)
+      view.store %verify, %stages[%i] : i32, view<2xi32>
+    }
+  }
   %layout_origin = index.constant 96 : offset
   %layout = buffer.view %state[%layout_origin] : buffer -> view<5xi64>
   view.store %prefill, %layout[0] : i64, view<5xi64>
@@ -87,7 +107,7 @@ func.def public @prepare(%prefill: i64, %context: i64, %pool: i64, %rows: i64, %
   view.store %context, %layout[2] : i64, view<5xi64>
   view.store %pool, %layout[3] : i64, view<5xi64>
   view.store %pins, %layout[4] : i64, view<5xi64>
-  %allocations, %views, %origins, %draft, %geometry = func.call @fixture_storage(%prefill, %span_capacity, %context, %pool, %rows, %pins) : (i64, i64, i64, i64, i64, i64) -> (buffer, buffer, buffer, buffer, buffer)
+  %allocations, %views, %origins, %draft, %geometry = func.call @fixture_storage(%prefill, %span_capacity, %context, %pool, %rows, %pins, %draft_depth) : (i64, i64, i64, i64, i64, i64, i32) -> (buffer, buffer, buffer, buffer, buffer)
   %terminal = buffer.constant utf8("#") : buffer
   func.return %prefill, %c2_i32, %state, %terminal, %allocations, %views, %origins, %empty, %geometry : i64, i32, buffer, buffer, buffer, buffer, buffer, buffer, buffer
 }

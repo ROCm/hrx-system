@@ -17,10 +17,7 @@
 #include "iree/async/util/proactor_pool.h"
 #include "iree/hal/api.h"
 #include "iree/hal/driver/amd/registration/driver_module.h"
-#include "iree/hal/driver/amd/xdna/image/testdata/add_i32.h"
-#include "iree/hal/driver/amd/xdna/image/testdata/add_i32_npu4.h"
-#include "iree/hal/driver/amd/xdna/image/testdata/mul_i32.h"
-#include "iree/hal/driver/amd/xdna/image/testdata/mul_i32_npu4.h"
+#include "iree/hal/driver/amd/xdna/image/testdata/arithmetic.h"
 #include "iree/hal/slab_pool.h"
 #include "iree/hal/utils/file_registry.h"
 #include "iree/io/file_contents.h"
@@ -111,46 +108,25 @@ class XdnaNativeSession {
     iree_hal_driver_registry_free(registry_);
   }
 
-  void LoadProgram(const iree_file_toc_t* halo_toc,
-                   const iree_file_toc_t* npu4_toc,
-                   iree_string_view_t function_name,
-                   iree_hal_executable_t** out_executable,
-                   iree_hal_executable_function_t* out_function) {
-    const bool halo = iree_string_view_equal(
-        target_->target_key, IREE_SV("amd.xdna.strix_halo.17f0_11"));
-    const auto* toc = halo ? halo_toc : npu4_toc;
-    IREE_ASSERT_OK(LoadElf(*toc, function_name, out_executable, out_function));
-  }
-
   iree_status_t LoadElf(const iree_file_toc_t& file,
                         iree_string_view_t function_name,
                         iree_hal_executable_t** out_executable,
                         iree_hal_executable_function_t* out_function) {
-    std::vector<uint8_t> bytes(file.data, file.data + file.size);
-    iree_hal_executable_load_params_t params;
-    iree_hal_executable_load_params_initialize(&params);
-    params.executable_data =
-        iree_make_const_byte_span(bytes.data(), bytes.size());
-    iree_status_t status =
-        iree_hal_executable_load(iree_hal_device_queue_family(device_, 0),
-                                 target_, &params, out_executable);
-    std::fill(bytes.begin(), bytes.end(), 0xCC);
-    IREE_RETURN_IF_ERROR(status);
-    return iree_hal_executable_lookup_function_by_name(
-        *out_executable, function_name, out_function);
+    return testing::LoadProgram(iree_hal_queue_family(queue_), target_,
+                                {function_name, {&file, 1}}, out_executable,
+                                out_function);
   }
 
   void LoadMultiply() {
-    LoadProgram(iree_hal_amd_xdna_test_mul_i32_create(),
-                iree_hal_amd_xdna_test_mul_i32_npu4_create(),
-                IREE_SV("mul_i32"), &executable_, &function_);
+    IREE_ASSERT_OK(testing::LoadProgram(iree_hal_queue_family(queue_), target_,
+                                        testing::MultiplyI32(), &executable_,
+                                        &function_));
   }
 
   void LoadAdd() {
-    LoadProgram(iree_hal_amd_xdna_test_add_i32_create(),
-                iree_hal_amd_xdna_test_add_i32_npu4_create(),
-                IREE_SV("add_i32"), &alternate_executable_,
-                &alternate_function_);
+    IREE_ASSERT_OK(testing::LoadProgram(
+        iree_hal_queue_family(queue_), target_, testing::AddI32(),
+        &alternate_executable_, &alternate_function_));
   }
 
   void MakeBuffer(iree_hal_buffer_t** out_buffer) {

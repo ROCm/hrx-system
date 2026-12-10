@@ -19,9 +19,13 @@ struct amdf_xdna_umd_context_t {
   amdf_xdna_umd_device_t* device;
   // Hardware context, or AMDXDNA_INVALID_CTX_HANDLE after destruction.
   uint32_t handle;
-  // Context's user-owned DRM timeline sync object, or zero after destruction.
+  // Native DRM timeline handle, or zero without a timeline.
   uint32_t completion_syncobj;
-  // Exclusive lease for one public queue and its native timeline.
+  // Driver-owned controller ring in context-lifetime shared backing.
+  amdf_linux_xdna_buffer_t controller_queue;
+  // Validated native ring capacity, or zero for the DRM timeline path.
+  uint32_t controller_capacity;
+  // Exclusive lease to publish work and consume its native results.
   amdf_atomic_uint32_t queue_leased;
   // First observed terminal firmware or bootstrap-admission failure.
   amdf_atomic_uint64_t terminal_status;
@@ -41,7 +45,8 @@ struct amdf_xdna_umd_context_t {
 extern "C" {
 #endif
 
-// Qualifies direct ELF submission and checked retirement once per context.
+// Qualifies direct ELF submission once per context. Controller contexts
+// already have their kernel-managed ring at hardware context creation.
 // Called only by cold queue construction under the exclusive queue lease.
 // Failure records a terminal status and retains any unretired native backing
 // on this live context. Ordinary memory use does not require this operation.

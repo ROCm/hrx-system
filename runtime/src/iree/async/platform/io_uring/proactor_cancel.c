@@ -75,6 +75,10 @@ iree_status_t iree_async_proactor_io_uring_cancel(
     sqe->addr = (uint64_t)(uintptr_t)operation;
   }
   sqe->user_data = iree_io_uring_internal_encode(IREE_IO_URING_TAG_CANCEL, 0);
+  if (operation->type == IREE_ASYNC_OPERATION_TYPE_SOCKET_WAIT_SEND_CLOSED) {
+    iree_async_operation_set_internal_flags(
+        operation, IREE_ASYNC_IO_URING_SOCKET_WAIT_CANCELLED);
+  }
   iree_io_uring_ring_sq_unlock(&proactor->ring);
 
   // Only the poll owner may enter a SINGLE_ISSUER ring. Other callers leave
@@ -97,23 +101,19 @@ iree_status_t iree_async_proactor_io_uring_submit_cancel_requests(
        ++i) {
     iree_async_cancel_request_t* request =
         (iree_async_cancel_request_t*)proactor->base.cancellations.list.head;
-    iree_io_uring_sqe_t* sqe = iree_io_uring_ring_get_sqe(&proactor->ring);
-    if (!sqe) {
-      status = iree_io_uring_ring_submit_pending_locked(&proactor->ring);
-      if (iree_status_is_ok(status)) {
-        sqe = iree_io_uring_ring_get_sqe(&proactor->ring);
-        if (!sqe) {
-          status = iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
-                                    "SQ remained full after submission");
-        }
-      }
-    }
+    iree_io_uring_sqe_t* sqe = NULL;
+    status = iree_io_uring_ring_reserve_sqe_locked(&proactor->ring, &sqe);
     if (iree_status_is_ok(status)) {
       sqe->opcode = IREE_IORING_OP_ASYNC_CANCEL;
       sqe->fd = -1;
       sqe->addr = (uint64_t)(uintptr_t)request->target;
       sqe->user_data = iree_io_uring_internal_encode(IREE_IO_URING_TAG_CANCEL,
                                                      (uintptr_t)request);
+      if (request->target->type ==
+          IREE_ASYNC_OPERATION_TYPE_SOCKET_WAIT_SEND_CLOSED) {
+        iree_async_operation_set_internal_flags(
+            request->target, IREE_ASYNC_IO_URING_SOCKET_WAIT_CANCELLED);
+      }
       // A prepared SQE owns the key even if the subsequent enter fails.
       iree_async_proactor_issue_cancel_request(&proactor->base, request);
     }

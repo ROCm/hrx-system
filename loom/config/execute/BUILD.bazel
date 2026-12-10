@@ -60,6 +60,15 @@ selects.config_setting_group(
 )
 
 selects.config_setting_group(
+    name = "xdna_hal",
+    match_all = [
+        ":iree_hal",
+        "//runtime/config/hal:driver_amd_xdna",
+        "//loom/config/emit:xdna_elf",
+    ],
+)
+
+selects.config_setting_group(
     name = "x86_task_hal",
     match_all = [
         ":iree_hal",

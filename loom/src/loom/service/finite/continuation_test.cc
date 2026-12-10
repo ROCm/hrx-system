@@ -873,12 +873,25 @@ TEST_F(FiniteContinuation, LogicalRowsEncodeInOrderWithTotalUsage) {
                         loom_service_finite_call_status(calls_[2]));
   EXPECT_EQ(ReadRows(0), (std::vector<float>{3, 10, 21, 36}));
   const auto response = loom_service_finite_call_response(calls_[1]);
-  EXPECT_EQ(std::string(response.data, response.size),
+  const std::string response_text(response.data, response.size);
+  const auto timings = response_text.rfind(R"(,"timings":)");
+  ASSERT_NE(timings, std::string::npos);
+  EXPECT_EQ(response_text.substr(0, timings) + "}",
             R"({"object":"list","model":"sum","data":[)"
             R"({"object":"embedding","index":0,"embedding":[41]},)"
             R"({"object":"embedding","index":1,"embedding":[86]},)"
             R"({"object":"embedding","index":2,"embedding":[135]}],)"
             R"("usage":{"prompt_tokens":6,"total_tokens":6}})");
+  const auto* statistics = loom_service_finite_call_statistics(calls_[1]);
+  ASSERT_NE(statistics, nullptr);
+  EXPECT_EQ(statistics->input_tokens, 6u);
+  EXPECT_EQ(statistics->output_rows, 3u);
+  EXPECT_EQ(statistics->output_bytes, 12u);
+  EXPECT_EQ(statistics->batch_count, 3u);
+  EXPECT_EQ(statistics->batch_size_sum, 6u);
+  EXPECT_EQ(statistics->batch_size_min, 2u);
+  EXPECT_EQ(statistics->batch_size_max, 2u);
+  EXPECT_GE(statistics->service_ns, statistics->response_encode_ns);
   EXPECT_EQ(interface_.telemetry.counters->input_tokens, 14u);
   EXPECT_EQ(interface_.telemetry.counters->completed, 2u);
   EXPECT_EQ(interface_.telemetry.counters->rejected, 1u);

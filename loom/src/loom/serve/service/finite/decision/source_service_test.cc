@@ -253,6 +253,41 @@ class SourceDecisionServiceTest : public ::testing::Test {
 const char* const kNoul =
     R"({"model":"decisions","state":"a","questions":{"truth":{"type":"noul","instructions":"???","criteria":{"false":"","true":"x"}}}})";
 
+std::string SemanticResponse(iree_string_view_t response) {
+  const std::string text(response.data, response.size);
+  const auto timings = text.rfind(R"(,"timings":)");
+  EXPECT_NE(timings, std::string::npos) << text;
+  return timings == std::string::npos ? text : text.substr(0, timings) + "}";
+}
+
+uint64_t TimingInteger(iree_string_view_t response, const char* field) {
+  uint64_t result = 0;
+  [&] {
+    iree_string_view_t timings;
+    IREE_ASSERT_OK(
+        iree_json_lookup_object_value(response, IREE_SV("timings"), &timings));
+    iree_string_view_t value;
+    IREE_ASSERT_OK(iree_json_lookup_object_value(
+        timings, iree_make_cstring_view(field), &value));
+    IREE_ASSERT_OK(iree_json_parse_uint64(value, &result));
+  }();
+  return result;
+}
+
+double TimingDecimal(iree_string_view_t response, const char* field) {
+  double result = 0;
+  [&] {
+    iree_string_view_t timings;
+    IREE_ASSERT_OK(
+        iree_json_lookup_object_value(response, IREE_SV("timings"), &timings));
+    iree_string_view_t value;
+    IREE_ASSERT_OK(iree_json_lookup_object_value(
+        timings, iree_make_cstring_view(field), &value));
+    IREE_ASSERT_OK(iree_json_parse_double(value, &result));
+  }();
+  return result;
+}
+
 void CheckSingleNoulResponse(const std::string& response) {
   SCOPED_TRACE(response);
   ASSERT_EQ(response.find("HTTP/1.1 200"), 0u);
@@ -463,7 +498,7 @@ TEST_F(SourceDecisionServiceTest, NativeAndHttpShareOneCohort) {
       << response;
 }
 
-TEST_F(SourceDecisionServiceTest, NativeJsonMatchesHttpResponseBody) {
+TEST_F(SourceDecisionServiceTest, NativeAndHttpJsonShareResponseContract) {
   iree_string_builder_t body;
   iree_string_builder_initialize(host_allocator_, &body);
   IREE_EXPECT_OK(iree_string_builder_append_cstring(&body, kNoul));
@@ -486,9 +521,35 @@ TEST_F(SourceDecisionServiceTest, NativeJsonMatchesHttpResponseBody) {
   const auto separator = http_response.find("\r\n\r\n");
   ASSERT_NE(separator, std::string::npos);
   const auto native_response = loom_service_finite_call_response(native.get());
-  EXPECT_EQ(std::string(native_response.data, native_response.size),
-            http_response.substr(separator + 4));
+  const auto http_body =
+      iree_make_string_view(http_response.data() + separator + 4,
+                            http_response.size() - separator - 4);
+  EXPECT_EQ(SemanticResponse(native_response), SemanticResponse(http_body));
   EXPECT_NE(http_response.find(R"("noul":0.25)"), std::string::npos);
+  const auto* statistics = loom_service_finite_call_statistics(native.get());
+  ASSERT_NE(statistics, nullptr);
+  EXPECT_EQ(statistics->batch_count, 1u);
+  EXPECT_EQ(statistics->batch_size_sum, 2u);
+  EXPECT_EQ(statistics->batch_size_min, 2u);
+  EXPECT_EQ(statistics->batch_size_max, 2u);
+  EXPECT_EQ(statistics->input_tokens, 0u);
+  EXPECT_EQ(statistics->output_rows, 1u);
+  EXPECT_EQ(statistics->output_bytes, 8u);
+  for (const auto body : {native_response, http_body}) {
+    EXPECT_EQ(TimingInteger(body, "batch_n"), 1u);
+    EXPECT_EQ(TimingInteger(body, "batch_size_sum"), 2u);
+    EXPECT_EQ(TimingInteger(body, "batch_size_min"), 2u);
+    EXPECT_EQ(TimingInteger(body, "batch_size_max"), 2u);
+    EXPECT_EQ(TimingInteger(body, "input_tokens"), 0u);
+    EXPECT_EQ(TimingInteger(body, "output_rows"), 1u);
+    EXPECT_EQ(TimingInteger(body, "output_bytes"), 8u);
+    for (const char* phase :
+         {"queue_ms", "prepare_ms", "specialization_ms", "admission_ms",
+          "submission_ms", "completion_wait_ms", "collection_ms",
+          "response_encode_ms", "service_ms"}) {
+      EXPECT_GE(TimingDecimal(body, phase), 0.0) << phase;
+    }
+  }
 }
 
 TEST_F(SourceDecisionServiceTest, PacksQuestionsAndRetainsResultsAcrossReset) {

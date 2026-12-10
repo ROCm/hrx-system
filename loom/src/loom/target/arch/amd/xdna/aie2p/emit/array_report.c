@@ -123,7 +123,7 @@ static void loom_aie2p_array_report_query_tile_usage(
     const loom_aie2p_linked_tile_t* linked,
     loom_aie2p_array_report_tile_usage_t* out_usage) {
   *out_usage = (loom_aie2p_array_report_tile_usage_t){0};
-  uint32_t high_water = memory->local_base;
+  uint32_t high_water = 0;
   for (iree_host_size_t i = 0; i < linked->assembly.section_count; ++i) {
     const loom_aie2p_linked_section_placement_t* placement =
         &linked->section_placements[i];
@@ -151,12 +151,12 @@ static void loom_aie2p_array_report_query_tile_usage(
         /*range_byte_count=*/0, &out_usage->channel_storage_byte_count,
         /*range_overlap_byte_count=*/NULL, &high_water);
   }
-  out_usage->local_memory_byte_count = high_water - memory->local_base;
+  out_usage->local_memory_byte_count = high_water;
 
   const uint32_t bank_byte_count =
       memory->bank_count != 0 ? memory->local_capacity / memory->bank_count : 0;
   for (uint8_t bank = 0; bank < memory->bank_count; ++bank) {
-    const uint32_t bank_offset = memory->local_base + bank * bank_byte_count;
+    const uint32_t bank_offset = bank * bank_byte_count;
     uint32_t occupied_byte_count = 0;
     for (iree_host_size_t i = 0; i < linked->assembly.section_count; ++i) {
       const loom_aie2p_linked_section_placement_t* placement =

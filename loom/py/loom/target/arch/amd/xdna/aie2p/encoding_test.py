@@ -27,12 +27,15 @@ from loom.target.arch.amd.xdna.aie.encoding import (
 from loom.target.arch.amd.xdna.aie2p.core_encoding_data import (
     CORE_ENCODING_TABLE,
     CORE_ENCODING_WITNESSES,
+    MAX_PACKET_BYTES,
     SLOT_BIT_COUNTS,
 )
 
 
 def test_core_table_is_structurally_complete() -> None:
-    validate_encoding_table(CORE_ENCODING_TABLE, SLOT_BIT_COUNTS)
+    validate_encoding_table(
+        CORE_ENCODING_TABLE, SLOT_BIT_COUNTS, maximum_packet_bytes=MAX_PACKET_BYTES
+    )
 
     assert len(CORE_ENCODING_TABLE.instructions) == 880
     assert len(CORE_ENCODING_TABLE.bundle_formats) == 77
@@ -141,7 +144,7 @@ def test_bundle_slot_mappings_must_be_invertible() -> None:
     )
 
     with pytest.raises(ValueError, match="repeated value bits"):
-        validate_encoding_table(table, {"SLOT": 7})
+        validate_encoding_table(table, {"SLOT": 7}, maximum_packet_bytes=1)
 
 
 def test_bundle_prefixes_must_be_unambiguous() -> None:
@@ -176,7 +179,9 @@ def test_bundle_prefixes_must_be_unambiguous() -> None:
     )
 
     with pytest.raises(ValueError, match="bundle prefix decode is ambiguous"):
-        validate_encoding_table(table, {"SHORT_SLOT": 4, "LONG_SLOT": 8})
+        validate_encoding_table(
+            table, {"SHORT_SLOT": 4, "LONG_SLOT": 8}, maximum_packet_bytes=2
+        )
 
 
 def test_core_table_reproduces_retained_vector_leaves() -> None:

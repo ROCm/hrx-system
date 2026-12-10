@@ -102,8 +102,8 @@ extern const loom_aie2p_native_memory_layout_t loom_aie2p_compute_memory;
 extern const loom_aie2p_native_memory_layout_t loom_aie2p_sram_memory;
 
 typedef struct loom_aie2p_native_queue_status_t {
-  // Absolute native register address of the selected DMA channel status.
-  uint64_t address;
+  // Tile-relative byte offset of the selected DMA channel status register.
+  uint32_t offset;
   // Pending queue, running task, and stalled-task bits that must all clear.
   uint32_t pending_mask;
 } loom_aie2p_native_queue_status_t;
@@ -111,8 +111,6 @@ typedef struct loom_aie2p_native_queue_status_t {
 // Shares the complete retirement condition between configuration and resident
 // workers. Payload arrival alone does not cover trailing descriptor updates.
 loom_aie2p_native_queue_status_t loom_aie2p_native_queue_status(
-    const loom_xdna_array_family_t* family,
-    loom_xdna_tile_coordinate_t coordinate,
     const loom_aie2p_native_memory_layout_t* layout, uint16_t engine,
     loom_xdna_dma_direction_t direction);
 

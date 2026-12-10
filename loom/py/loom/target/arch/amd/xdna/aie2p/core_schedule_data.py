@@ -13,17 +13,18 @@ builds have no dependency on its source tree, TableGen, or compiler binaries.
 
 from __future__ import annotations
 
+from loom.target.arch.amd.xdna.aie.itineraries import (
+    stages_from_record,
+    timing_from_records,
+)
 from loom.target.arch.amd.xdna.aie.schedule import (
     Itinerary,
-    MemoryCycles,
-    PipelineStage,
-    PipelineStageKind,
     ScheduleTable,
     validate_schedule_table,
 )
 
 # Exact LLVM-AIE revision used as the extraction oracle for the owned records.
-LLVM_AIE_SCHEDULE_SOURCE_COMMIT = "ce8c0f8fd66bff15b347351c67e9fb4fe0a17205"
+LLVM_AIE_SCHEDULE_SOURCE_COMMIT = "92ac8eebf63aef08ef055b0a309cba7dbf4a8a64"
 
 _RESOURCE_RECORDS = """\
 AGUA__AGI_I
@@ -515,9 +516,7 @@ _PAYLOAD_RECORDS = """\
 4,1,3,3,2|-|54:1:-1:0;14:1:-1:0;36:0:1:0;55:1:-1:0|-|1
 4,1,3,3,2|-|36:0:1:0;14:1:-1:0;36:0:1:0;55:1:-1:0|-|1
 2,1|1,0|36:0:1:0;32:1:-1:0|-|1
-2,1|1,1|36:0:1:0;32:1:-1:0|-|1
 2,1|0,1|31:1:-1:0|-|1
-2,1|1,1|31:1:-1:0|-|1
 2,1,1,1|0,1,1,1|46:1:-1:0|-|1
 2,1,1|0,0,1|-|-|1
 2,1,1|0,0,1|46:1:-1:0|-|1
@@ -1119,9 +1118,7 @@ II_VCONV_bf16_fp32_mv_w_srs_bf,II_VCONV_bf16_fp32_mv_x_srs_bf
 II_VCONV_bfp16ebs16_ebs8
 II_VCONV_bfp16ebs16_fp32,II_VCONV_bfp16ebs8_fp32
 II_VCONV_fp32_bf16_mv_ups_wbf,II_VCONV_fp32_bf16_mv_ups_xbf,II_VMOV_alu_mv_mv_x_eBMHH_eXe,II_VMOV_alu_mv_mv_x_eBMHH_eXo,II_VMOV_alu_mv_mv_x_eBMHL_eXe,II_VMOV_alu_mv_mv_x_eBMHL_eXo,II_VMOV_alu_mv_mv_x_eBMLH_eXe,II_VMOV_alu_mv_mv_x_eBMLH_eXo,II_VMOV_alu_mv_mv_x_eBMLL_eXe,II_VMOV_alu_mv_mv_x_eBMLL_eXo
-II_VCONV_fp32_bf16_mv_ups_wbf_eWHNoBypass
 II_VEXP2,II_VMOV_alu_mv_mv_x_eXe_eBMHH,II_VMOV_alu_mv_mv_x_eXe_eBMHL,II_VMOV_alu_mv_mv_x_eXe_eBMLH,II_VMOV_alu_mv_mv_x_eXe_eBMLL,II_VMOV_alu_mv_mv_x_eXo_eBMHH,II_VMOV_alu_mv_mv_x_eXo_eBMHL,II_VMOV_alu_mv_mv_x_eXo_eBMLH,II_VMOV_alu_mv_mv_x_eXo_eBMLL,II_VTANH
-II_VEXP2_eWHNoBypass,II_VTANH_eWHNoBypass
 II_VEXTBCSTSHFL_128,II_VEXTBCSTSHFL_16,II_VEXTBCSTSHFL_32,II_VEXTBCSTSHFL_64
 II_VEXTBCST_128_vec_extract_broadcast_imm,II_VEXTBCST_16_vec_extract_broadcast_imm,II_VEXTBCST_32_vec_extract_broadcast_imm,II_VEXTBCST_64_vec_extract_broadcast_imm,II_VEXTBCST_8_vec_extract_broadcast_imm
 II_VEXTBCST_128_vec_extract_broadcast_r,II_VEXTBCST_16_vec_extract_broadcast_r,II_VEXTBCST_32_vec_extract_broadcast_r,II_VEXTBCST_64_vec_extract_broadcast_r,II_VEXTBCST_8_vec_extract_broadcast_r,II_VINSERT_16_mIdxImm0,II_VINSERT_32_mIdxImm0,II_VINSERT_64_mIdxImm0,II_VINSERT_8_mIdxImm0,II_VPUSH_hi_16,II_VPUSH_hi_32,II_VPUSH_hi_64,II_VPUSH_hi_8
@@ -1318,52 +1315,6 @@ II_VUPS_4x_mv_ups_x2d_upsSign0,II_VUPS_4x_mv_ups_x2d_upsSign1
 """
 
 
-def _parse_ints(value: str) -> tuple[int, ...]:
-    return () if value == "-" else tuple(int(item) for item in value.split(","))
-
-
-def _parse_payload(
-    record: str,
-) -> tuple[
-    tuple[PipelineStage, ...],
-    tuple[int, ...],
-    tuple[str, ...],
-    MemoryCycles | None,
-    int,
-]:
-    operand_record, bypass_record, stage_record, memory_record, micro_ops = (
-        record.split("|")
-    )
-    stages = []
-    if stage_record != "-":
-        for encoded_stage in stage_record.split(";"):
-            resources, cycles, time_increment, kind = encoded_stage.split(":")
-            stages.append(
-                PipelineStage(
-                    resources=tuple(
-                        _RESOURCE_NAMES[int(resource_id)]
-                        for resource_id in resources.split("+")
-                    ),
-                    cycles=int(cycles),
-                    time_increment=int(time_increment),
-                    kind=PipelineStageKind(int(kind)),
-                )
-            )
-    bypasses = (
-        ()
-        if bypass_record == "-"
-        else tuple(_BYPASS_NAMES[int(item)] for item in bypass_record.split(","))
-    )
-    memory_cycles = _parse_ints(memory_record)
-    return (
-        tuple(stages),
-        _parse_ints(operand_record),
-        bypasses,
-        MemoryCycles(memory_cycles) if memory_cycles else None,
-        int(micro_ops),
-    )
-
-
 def _parse_itineraries() -> tuple[Itinerary, ...]:
     payload_records = _PAYLOAD_RECORDS.splitlines()
     group_records = _ITINERARY_GROUP_RECORDS.splitlines()
@@ -1373,19 +1324,13 @@ def _parse_itineraries() -> tuple[Itinerary, ...]:
     for payload_record, group_record in zip(
         payload_records, group_records, strict=True
     ):
-        stages, operand_cycles, bypasses, memory, micro_ops = _parse_payload(
-            payload_record
+        operands, bypasses, pipeline, memory, micro_ops = payload_record.split("|")
+        stages = stages_from_record(pipeline, _RESOURCE_NAMES)
+        timing = timing_from_records(
+            operands, bypasses, memory, micro_ops, _BYPASS_NAMES
         )
         itineraries.extend(
-            Itinerary(
-                name=name,
-                stages=stages,
-                operand_cycles=operand_cycles,
-                bypasses=bypasses,
-                memory=memory,
-                micro_ops=micro_ops,
-            )
-            for name in group_record.split(",")
+            Itinerary(name, stages, *timing) for name in group_record.split(",")
         )
     return tuple(sorted(itineraries, key=lambda row: row.name))
 

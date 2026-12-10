@@ -10,15 +10,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from loom.target.arch.amd.xdna.aie.schedule import itinerary_payload
+from loom.target.arch.amd.xdna.aie.schedule import Itinerary
+from loom.target.arch.amd.xdna.aie2p.core_itineraries import register_schedule
 from loom.target.arch.amd.xdna.aie2p.core_machine_data import (
     CORE_MACHINE_TABLE,
     DIMENSION_FIELDS,
 )
-from loom.target.arch.amd.xdna.aie2p.core_schedule_data import CORE_SCHEDULE_TABLE
 
-_SCALAR_MOVE_ITINERARY_PREFIX = "II_MOV_alu_mv_mv_mv_scl_"
-_SCALAR_MOVE_GENERIC_ITINERARY = "II_MOV_alu_mv_mv_mv_scl"
 AGGREGATE_MOVE_COMPONENT_FORMS = {
     "scalar": "MOV_alu_mv_mv_mv_scl",
     "accumulator_1024": "VMOV_alu_mv_mv_cm",
@@ -30,9 +28,12 @@ AGGREGATE_MOVE_COMPONENT_FORMS = {
 class ScalarMoveTopology:
     """Factored exact schedules for the native scalar-move register domain."""
 
+    # Destination registers sharing a write-port reservation.
     destination_categories: tuple[tuple[str, ...], ...]
+    # Source registers sharing a read-port reservation, followed by CORE_ID.
     source_categories: tuple[tuple[str, ...], ...]
-    itinerary_names: tuple[tuple[str, ...], ...]
+    # Exact schedules indexed first by destination, then by source category.
+    itineraries: tuple[tuple[Itinerary, ...], ...]
 
 
 @dataclass(frozen=True, slots=True)
@@ -47,143 +48,28 @@ class AggregateMoveRecipe:
 
 
 def _build_scalar_move_topology() -> ScalarMoveTopology:
-    classes = {row.name: row for row in CORE_MACHINE_TABLE.register_classes}
-    adapters = {row.name: row for row in CORE_MACHINE_TABLE.register_adapters}
-    itineraries = {row.name: row for row in CORE_SCHEDULE_TABLE.itineraries}
-    destination_registers = tuple(
-        sorted(
-            register
-            for register, _ in adapters["OP_mMvSclDst"].effective_register_encodings
-        )
-    )
-    source_registers = tuple(
-        sorted(
-            register
-            for register, _ in adapters["OP_mMvSclSrc"].effective_register_encodings
-            if register != "CORE_ID"
-        )
-    )
-
-    specialized = {}
-    destination_class_names = set()
-    source_class_names = set()
-    for destination_class in CORE_MACHINE_TABLE.register_classes:
-        for source_class in CORE_MACHINE_TABLE.register_classes:
-            name = (
-                f"{_SCALAR_MOVE_ITINERARY_PREFIX}"
-                f"{destination_class.name}_{source_class.name}"
-            )
-            itinerary = itineraries.get(name)
-            if itinerary is None:
-                continue
-            if (
-                itinerary.operand_cycles != (1, 1)
-                or itinerary.bypasses
-                or itinerary.memory is not None
-                or itinerary.micro_ops != 1
-            ):
-                raise ValueError(f"{name}: scalar move timing contract changed")
-            specialized[(destination_class.name, source_class.name)] = itinerary
-            destination_class_names.add(destination_class.name)
-            source_class_names.add(source_class.name)
-    if len(specialized) != len(destination_class_names) * len(source_class_names):
-        raise ValueError("AIE2P specialized scalar move itinerary matrix is sparse")
-
-    destination_classes_by_register = {
-        register: tuple(
-            row
-            for name in sorted(destination_class_names)
-            for row in (classes[name],)
-            if register in row.candidates
-        )
-        for register in destination_registers
-    }
-    source_classes_by_register = {
-        register: tuple(
-            row
-            for name in sorted(source_class_names)
-            for row in (classes[name],)
-            if register in row.candidates
-        )
-        for register in source_registers
-    }
-
-    def narrowest(rows, register: str):
-        if not rows:
-            raise ValueError(f"{register}: scalar move register has no exact itinerary")
-        candidate_count = min(len(row.candidates) for row in rows)
-        return tuple(row for row in rows if len(row.candidates) == candidate_count)
-
-    destination_choices = {
-        register: narrowest(rows, register)
-        for register, rows in destination_classes_by_register.items()
-    }
-    source_choices = {
-        register: narrowest(rows, register)
-        for register, rows in source_classes_by_register.items()
-    }
-
-    # Equal-specificity source classes must describe the same physical bank.
-    # Proving every tied product lets generation select one stable name without
-    # turning source-class vocabulary into runtime policy.
-    selected = {}
-    for destination in destination_registers:
-        for source in source_registers:
-            rows = tuple(
-                specialized[(destination_class.name, source_class.name)]
-                for destination_class in destination_choices[destination]
-                for source_class in source_choices[source]
-            )
-            payloads = {itinerary_payload(row) for row in rows}
-            if len(payloads) != 1:
-                raise ValueError(
-                    f"{source} -> {destination}: equally specific scalar "
-                    "itineraries disagree"
-                )
-            selected[(destination, source)] = rows[0]
-
-    destination_patterns = {}
-    for destination in destination_registers:
-        pattern = tuple(
-            itinerary_payload(selected[(destination, source)])
-            for source in source_registers
-        )
-        destination_patterns.setdefault(pattern, []).append(destination)
-    source_patterns = {}
-    for source in source_registers:
-        pattern = tuple(
-            itinerary_payload(selected[(destination, source)])
-            for destination in destination_registers
-        )
-        source_patterns.setdefault(pattern, []).append(source)
-
-    destination_categories = tuple(
-        tuple(registers) for registers in destination_patterns.values()
-    )
-    source_categories = tuple(
-        tuple(registers) for registers in source_patterns.values()
-    )
-    itinerary_names = []
-    for destination_category in destination_categories:
-        row = []
-        for source_category in source_categories:
-            payloads = {
-                itinerary_payload(selected[(destination, source)])
-                for destination in destination_category
-                for source in source_category
-            }
-            if len(payloads) != 1:
-                raise ValueError("factored scalar move category is not exact")
-            row.append(selected[(destination_category[0], source_category[0])].name)
-        # CORE_ID has no specialized oracle itinerary. The owned generic row is
-        # deliberately conservative and is already used by read.core.id.
-        row.append(_SCALAR_MOVE_GENERIC_ITINERARY)
-        itinerary_names.append(tuple(row))
-
+    schedule = register_schedule(AGGREGATE_MOVE_COMPONENT_FORMS["scalar"])
+    destination, source = schedule.partitions
+    # The physical move builder attaches fixed register events and selects
+    # only the resource fragments after allocation.
+    for itinerary in schedule.itineraries:
+        if (
+            itinerary.operand_cycles != (1, 1)
+            or itinerary.bypasses
+            or itinerary.memory is not None
+            or itinerary.micro_ops != 1
+        ):
+            raise ValueError(f"{itinerary.name}: scalar move requires uniform timing")
+    if source.groups[-1] != ("CORE_ID",):
+        raise ValueError("scalar move's generic source must be CORE_ID")
+    width = len(source.groups)
     return ScalarMoveTopology(
-        destination_categories=destination_categories,
-        source_categories=(*source_categories, ("CORE_ID",)),
-        itinerary_names=tuple(itinerary_names),
+        destination.groups,
+        source.groups,
+        tuple(
+            schedule.itineraries[start : start + width]
+            for start in range(0, len(schedule.itineraries), width)
+        ),
     )
 
 

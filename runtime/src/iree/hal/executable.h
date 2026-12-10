@@ -206,9 +206,9 @@ typedef struct iree_hal_executable_function_info_t {
   iree_string_view_t name;
   // Flags defining the function behavior.
   iree_hal_executable_function_flags_t flags;
-  // Total byte length of constants expected.
+  // Size in bytes of the dense HAL constants table.
   uint32_t constant_byte_length;
-  // Total number of bindings expected.
+  // Number of buffer references in the dense HAL binding list.
   uint16_t binding_count;
   // Total number of logical parameters.
   uint16_t parameter_count;
@@ -232,9 +232,9 @@ enum iree_hal_executable_function_parameter_type_e {
   // bytes the constant occupies in the constants table without padding.
   IREE_HAL_EXECUTABLE_FUNCTION_PARAMETER_TYPE_CONSTANT = 0,
   // Parameter is a buffer binding.
-  // Passed to the dispatch in the binding_ptrs table and the length is
-  // available. The offset indicates which binding in the table this parameter
-  // maps to. The parameter size is ignored.
+  // In the dense layout |offset| selects a binding that supplies the buffer
+  // and its length. If a native pointer slot is reflected, |size| is the
+  // width of that slot.
   IREE_HAL_EXECUTABLE_FUNCTION_PARAMETER_TYPE_BINDING = 1,
   // Parameter is a raw buffer pointer.
   // Passed to the dispatch in the constants table and the length is
@@ -336,7 +336,11 @@ IREE_API_EXPORT const iree_hal_queue_family_t* iree_hal_executable_queue_family(
 IREE_API_EXPORT iree_host_size_t
 iree_hal_executable_function_count(iree_hal_executable_t* executable);
 
-// Returns information about the given |function|.
+// Returns immutable information about the given |function|.
+//
+// Returned string storage is owned by the executable and remains valid while
+// the executable remains live.
+//
 // |out_info| is unchanged on failure.
 IREE_API_EXPORT iree_status_t iree_hal_executable_function_info(
     iree_hal_executable_t* executable, iree_hal_executable_function_t function,

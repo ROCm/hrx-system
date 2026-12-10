@@ -258,7 +258,7 @@ typedef struct loom_aie2p_program_replacement_candidate_t {
 } loom_aie2p_program_replacement_candidate_t;
 
 static iree_status_t loom_aie2p_program_replacement_initialize(
-    const loom_aie2p_xdna_artifact_request_t* request,
+    const loom_target_emit_request_t* request,
     loom_aie2p_program_replacement_candidate_t* candidate) {
   IREE_RETURN_IF_ERROR(
       loom_aie2p_xdna_allocate_private_module(request, &candidate->module));
@@ -272,7 +272,7 @@ static iree_status_t loom_aie2p_program_replacement_initialize(
 }
 
 static iree_status_t loom_aie2p_program_replacement_prepare_native(
-    const loom_aie2p_xdna_artifact_request_t* request,
+    const loom_target_emit_request_t* request,
     loom_aie2p_program_source_table_t* sources,
     const loom_aie2p_program_source_function_t* source,
     const loom_aie2p_program_clone_t* source_clone,
@@ -427,7 +427,7 @@ static iree_status_t loom_aie2p_program_replacement_compose(
 }
 
 static iree_status_t loom_aie2p_program_replacement_compile_impl(
-    const loom_aie2p_xdna_artifact_request_t* request,
+    const loom_target_emit_request_t* request,
     loom_aie2p_program_source_table_t* sources,
     const loom_aie2p_program_source_function_t* source,
     const loom_aie2p_program_clone_t* source_clone,
@@ -505,7 +505,7 @@ static iree_status_t loom_aie2p_program_replacement_compile_impl(
 }
 
 iree_status_t loom_aie2p_program_replacement_compile(
-    const loom_aie2p_xdna_artifact_request_t* request,
+    const loom_target_emit_request_t* request,
     loom_aie2p_program_source_table_t* sources,
     const loom_aie2p_program_source_function_t* source,
     const loom_aie2p_program_clone_t* source_clone,

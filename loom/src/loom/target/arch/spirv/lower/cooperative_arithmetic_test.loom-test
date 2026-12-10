@@ -279,12 +279,36 @@ kernel.def @incompatible_uses() {
   %lhs = vector.fragment<lhs> %a_vector shape [%tile, %tile] : vector<1xf16>
   %rhs = vector.fragment<rhs> %b_vector shape [%tile, %tile] : vector<1xf16>
   %init = vector.fragment<init> %c_vector shape [%tile, %tile] : vector<1xf16>
-  // ERROR@+1: TARGET/039 "cooperative_matrix.arithmetic_types"
+  // ERROR@+1: SPIRV/047 {value_role="right operand", value_type="vector<1xf16>", reason="uses a different cooperative matrix role, shape, or numeric type"}
   %negative = vector.addf %lhs, %rhs : vector<1xf16>
   %sum = vector.addf %rhs, %rhs : vector<1xf16>
   %result = vector.mma %negative, %sum, %init : vector<1xf16>, vector<1xf16>, vector<1xf16>
   %product = vector.mulf %result, %init : vector<1xf16>
   vector.fragment.store<result> %product, %out[0, 0] shape [%tile, %tile] : vector<1xf16>, view<16x16xf16>
+  kernel.return
+}
+
+// ====
+
+// RUN: emit spirv-low target=spirv:vulkan1.3+bda+hal features=COOPERATIVE_MATRIX_KHR
+
+// Matching vector types do not make an ordinary lane vector a matrix fragment.
+kernel.def @ordinary_zero_is_not_an_accumulator() {
+  %unit = index.constant 1 : index
+  %width = target.subgroup.size : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%width, %unit, %unit) : index
+} launch(%input: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %tile = index.constant 16 : index
+  %source = buffer.assume.alignment %input {minimum_alignment = 16} : buffer
+  %destination = buffer.assume.alignment %output {minimum_alignment = 16} : buffer
+  %in = buffer.view %source[%origin] : buffer -> view<16x16xf32>
+  %out = buffer.view %destination[%origin] : buffer -> view<16x16xf32>
+  %matrix = vector.fragment.load<init> %in[0, 0] shape [%tile, %tile] : view<16x16xf32> -> vector<8xf32>
+  %lane_addend = vector.splatf 0.0 : vector<8xf32>
+  // ERROR@+1: SPIRV/047 {value_role="right operand", value_type="vector<8xf32>", reason="is an ordinary per-thread vector rather than an opaque cooperative matrix"}
+  %sum = vector.addf %matrix, %lane_addend : vector<8xf32>
+  vector.fragment.store<result> %sum, %out[0, 0] shape [%tile, %tile] : vector<8xf32>, view<16x16xf32>
   kernel.return
 }
 

@@ -30,7 +30,13 @@ _CONFIGURED_TARGET_COPTS = (
     }) +
     iree_select({
         "//loom/config/arch:aie2p": [
-            "-DLOOM_CONFIG_TARGET_HAVE_XDNA=1",
+            "-DLOOM_CONFIG_TARGET_HAVE_AIE2P=1",
+        ],
+        "//conditions:default": [],
+    }) +
+    iree_select({
+        "//loom/config/arch:aie4": [
+            "-DLOOM_CONFIG_TARGET_HAVE_AIE4=1",
         ],
         "//conditions:default": [],
     }) +
@@ -72,6 +78,12 @@ _CONFIGURED_TARGET_DEPS = (
         "//conditions:default": [],
     }) +
     iree_select({
+        "//loom/config/arch:aie4": [
+            "//loom/src/loom/target/arch/amd/xdna/aie4:provider",
+        ],
+        "//conditions:default": [],
+    }) +
+    iree_select({
         "//loom/config/arch:spirv": [
             "//loom/src/loom/target/arch/spirv:provider",
         ],
@@ -105,6 +117,12 @@ _CONFIGURED_IR_DEPS = (
     iree_select({
         "//loom/config/arch:aie2p": [
             "//loom/src/loom/target/arch/amd/xdna/aie2p:ir_provider",
+        ],
+        "//conditions:default": [],
+    }) +
+    iree_select({
+        "//loom/config/arch:aie4": [
+            "//loom/src/loom/target/arch/amd/xdna/aie4:ir_provider",
         ],
         "//conditions:default": [],
     }) +
@@ -160,8 +178,12 @@ _CONFIGURED_COMPILER_COPTS = (
         "//conditions:default": [],
     }) +
     iree_select({
+        "//loom/config/emit:aie4_elf": ["-DLOOM_CONFIG_COMPILER_HAVE_AIE4=1"],
+        "//conditions:default": [],
+    }) +
+    iree_select({
         "//loom/config/emit:aie2p_elf": [
-            "-DLOOM_CONFIG_COMPILER_HAVE_XDNA=1",
+            "-DLOOM_CONFIG_COMPILER_HAVE_AIE2P=1",
         ],
         "//conditions:default": [],
     })
@@ -199,8 +221,8 @@ _CONFIGURED_COMPILER_DEPS = (
         "//conditions:default": [],
     }) +
     iree_select({
-        "//loom/config/emit:aie2p_elf": [
-            "//loom/src/loom/target/emit/native/aie2p:elf_compiler_provider",
+        "//loom/config/emit:xdna_elf": [
+            "//loom/src/loom/target/emit/native/xdna:elf_compiler_provider",
         ],
         "//conditions:default": [],
     })

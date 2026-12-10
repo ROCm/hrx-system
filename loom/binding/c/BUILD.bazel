@@ -290,7 +290,7 @@ loomc_shared_libraries(
         ],
         "//conditions:default": [],
     }) + select({
-        "//loom/config/emit:aie2p_elf": [
+        "//loom/config/emit:xdna_elf": [
             "//loom/binding/c/target/amd/xdna",
             "//loom/binding/c/target/amd/xdna:iree_hal",
         ],

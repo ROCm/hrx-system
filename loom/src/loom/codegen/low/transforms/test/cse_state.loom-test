@@ -422,6 +422,35 @@ low.func.def target<test.low.core>(@test_target) @assignment_survives_disjoint_w
 
 // ====
 
+// A transfer from a named state value is reusable until the destination is
+// overwritten. Restoring the same source after that write is observable.
+// RUN: pass low-cse
+test.target<low_core> @test_target
+
+low.func.def target<test.low.core>(@test_target) @transfer_state(%source: reg<test.recolor.state>, %other: reg<test.i32>) -> (reg<test.i32>, reg<test.i32>, reg<test.special>) asm {
+  %first = test.state.assign.fixed %source
+  %before = test.state.sample.i32
+  %same = test.state.assign.fixed %source
+  %after = test.state.sample.i32
+  test.state.assign.i32 %other
+  %restored = test.state.assign.fixed %source
+  %final = test.state.assign.fixed %source
+  return %before, %after, %final
+}
+
+// ----
+test.target<low_core> @test_target
+
+low.func.def target<test.low.core>(@test_target) @transfer_state(%source: reg<test.recolor.state>, %other: reg<test.i32>) -> (reg<test.i32>, reg<test.i32>, reg<test.special>) asm {
+  %first = test.state.assign.fixed %source
+  %before = test.state.sample.i32
+  test.state.assign.i32 %other
+  %restored = test.state.assign.fixed %source
+  return %before, %before, %restored
+}
+
+// ====
+
 // Immediate assignments use exact structural identity even when no operation
 // produces an SSA value. Changed values and the final reset remain observable.
 // RUN: pass low-cse

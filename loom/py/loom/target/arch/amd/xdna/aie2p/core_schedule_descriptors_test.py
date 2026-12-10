@@ -17,6 +17,7 @@ import pytest
 from loom.target.arch.amd.xdna.aie.machine import has_property
 from loom.target.arch.amd.xdna.aie.schedule import (
     DependencyKind,
+    Itinerary,
     PipelineStageKind,
     bypass_class,
     dependency_separation,
@@ -32,17 +33,15 @@ from loom.target.arch.amd.xdna.aie2p.core_descriptors import (
     _BUNDLE_SLOT_EXCLUSIONS,
     _INSTRUCTION_ENCODINGS,
     _REGISTER_ENDPOINTS,
-    _SCHEDULE_CLASS_NAMES,
     _SLOT_RESOURCE_KINDS,
     _STICKY_UPDATE_ENDPOINTS,
     AIE2P_CORE_DESCRIPTOR_SET,
     AIE2P_SCALAR_MOVE_SCHEDULE_CLASS_NAMES,
     _bundle_exclusion_resource_name,
-    _itinerary,
     _memory_event_name,
     _pipeline_resource_name,
     _register_event_name,
-    _scalar_move_schedule_class,
+    _schedule_issue_uses,
     _slot_resource_name,
     _validate_bundle_stream_widths,
     _validate_call_delay_transport_timing,
@@ -89,13 +88,11 @@ def test_compact_constants_preserve_native_operand_events(
     assert source.effects == target.effects
     assert source.constraints == target.constraints
     assert source.feature_mask_words == target.feature_mask_words
-    assert itinerary_payload(_itinerary(specs[original_key])) == itinerary_payload(
-        _itinerary(specs[compact_key])
+    assert itinerary_payload(specs[original_key].itinerary) == itinerary_payload(
+        specs[compact_key].itinerary
     )
     assert source.immediates[0].flags == target.immediates[0].flags == ()
-    assert (
-        source.immediates[0].encoding_field_id == target.immediates[0].encoding_field_id
-    )
+    assert source.immediates[0].field_name == target.immediates[0].field_name
     assert source.immediates[0].bit_width == 32
     assert target.immediates[0].bit_width == 11
     assert _INSTRUCTION_ENCODINGS[specs[original_key].form_name].slot == "lng"
@@ -107,17 +104,17 @@ def test_scalar_move_resource_fragments_exactly_cover_native_itineraries() -> No
         row.name: row for row in AIE2P_CORE_DESCRIPTOR_SET.schedule_classes
     }
     assert len(AIE2P_SCALAR_MOVE_SCHEDULE_CLASS_NAMES) == len(
-        SCALAR_MOVE_TOPOLOGY.itinerary_names
+        SCALAR_MOVE_TOPOLOGY.itineraries
     )
     for itinerary_row, fragment_row in zip(
-        SCALAR_MOVE_TOPOLOGY.itinerary_names,
+        SCALAR_MOVE_TOPOLOGY.itineraries,
         AIE2P_SCALAR_MOVE_SCHEDULE_CLASS_NAMES,
         strict=True,
     ):
         assert len(fragment_row) == len(itinerary_row)
         for itinerary, fragment_names in zip(itinerary_row, fragment_row, strict=True):
             assert 1 <= len(fragment_names) <= 3
-            expected = Counter(_scalar_move_schedule_class(itinerary).issue_uses)
+            expected = Counter(_schedule_issue_uses("MOV_alu_mv_mv_mv_scl", itinerary))
             actual = Counter(
                 issue_use
                 for name in fragment_names
@@ -269,10 +266,10 @@ def test_complete_schedule_domain_drives_selected_low_descriptors() -> None:
         schedule_class.name: schedule_class
         for schedule_class in descriptor_set.schedule_classes
     }
-    for spec in _DESCRIPTOR_SPECS:
-        schedule_class = schedule_classes[
-            _SCHEDULE_CLASS_NAMES[(spec.form_name, spec.itinerary)]
-        ]
+    for spec, descriptor in zip(
+        _DESCRIPTOR_SPECS, descriptor_set.descriptors, strict=True
+    ):
+        schedule_class = schedule_classes[descriptor.schedule_class]
         slot = _INSTRUCTION_ENCODINGS[spec.form_name].slot
         assert schedule_class.issue_uses[0].resource == _slot_resource_name(slot)
         assert schedule_class.issue_uses[0].stage == 0
@@ -290,7 +287,7 @@ def test_complete_schedule_domain_drives_selected_low_descriptors() -> None:
         assert all(use.cycles == 1 for use in exclusion_uses)
         assert all(use.units == 1 for use in exclusion_uses)
         assert all(use.kind is IssueUseKind.REQUIRED for use in exclusion_uses)
-        expected_pipeline_uses = pipeline_uses(_itinerary(spec))
+        expected_pipeline_uses = pipeline_uses(spec.itinerary)
         assert len(schedule_class.issue_uses) == (
             len(expected_pipeline_uses) + len(expected_exclusions) + 1
         )
@@ -345,7 +342,7 @@ def test_vector_move_itineraries_cover_complete_storage_domains(
 
     # Every subview/parity pair shares the complete payload, so the selected
     # representative does not restrict the physical register domain.
-    selected_payload = itinerary_payload(_itinerary(spec))
+    selected_payload = itinerary_payload(spec.itinerary)
     for destination, source in product(
         domains[destination_class], domains[source_class]
     ):
@@ -354,37 +351,33 @@ def test_vector_move_itineraries_cover_complete_storage_domains(
 
 
 @pytest.mark.parametrize(
-    ("key", "itinerary_suffix", "bypasses", "resources", "allocation_move"),
+    ("key", "bypasses", "resources", "allocation_move"),
     [
-        ("vector512", "x_eXe_eXe", ("MV_Bypass", "MV_Bypass"), (), False),
+        ("vector512", ("MV_Bypass", "MV_Bypass"), (), False),
         (
             "vector512.to.accumulator512",
-            "x_eBMLL_eXe",
             (None, "MV_Bypass"),
             (("DM_WM_L0_PORT", 1),),
             False,
         ),
         (
             "accumulator512.to.vector512",
-            "x_eXe_eBMLL",
             ("MV_Bypass", None),
             (("DM_RM_L0_PORT", 0),),
             False,
         ),
         (
             "accumulator512",
-            "x_eBMLL_eBMLL",
             (None, None),
             (("DM_RM_L0_PORT", 0), ("DM_WM_L0_PORT", 1)),
             True,
         ),
-        ("vec256", "w", ("MV_Bypass", "MV_Bypass"), (), True),
-        ("bfp576", "ex", ("MV_Bypass", "MV_Bypass"), (), True),
+        ("vec256", ("MV_Bypass", "MV_Bypass"), (), True),
+        ("bfp576", ("MV_Bypass", "MV_Bypass"), (), True),
     ],
 )
 def test_vector_move_descriptors_retain_native_endpoints_and_resources(
     key: str,
-    itinerary_suffix: str,
     bypasses: tuple[str | None, str | None],
     resources: tuple[tuple[str, int], ...],
     allocation_move: bool,
@@ -393,8 +386,7 @@ def test_vector_move_descriptors_retain_native_endpoints_and_resources(
     descriptors = {row.key: row for row in AIE2P_CORE_DESCRIPTOR_SET.descriptors}
     spec = specifications[f"amd.xdna.aie2p.move.{key}"]
     descriptor = descriptors[spec.key]
-    assert spec.itinerary == f"II_VMOV_alu_mv_mv_{itinerary_suffix}"
-    itinerary = _itinerary(spec)
+    itinerary = spec.itinerary
     assert itinerary.operand_cycles == (2, 1)
     assert tuple(bypass_class(itinerary, index) for index in range(2)) == bypasses
     assert itinerary.memory is None
@@ -423,59 +415,80 @@ def test_vector_move_descriptors_retain_native_endpoints_and_resources(
 
 def test_vector_move_reverse_bypass_prevents_early_overwrite() -> None:
     specifications = {spec.key: spec for spec in _DESCRIPTOR_SPECS}
-    reader = _itinerary(
-        specifications["amd.xdna.aie2p.move.vector512.to.accumulator512"]
-    )
-    writer = _itinerary(
-        specifications["amd.xdna.aie2p.move.accumulator512.to.vector512"]
-    )
+    reader = specifications["amd.xdna.aie2p.move.vector512.to.accumulator512"].itinerary
+    writer = specifications["amd.xdna.aie2p.move.accumulator512.to.vector512"].itinerary
     # The X source observes the replacement through the move bypass. Equal
     # nominal read/write endpoints therefore do not permit earlier writer issue.
     assert dependency_separation(reader, 1, writer, 0, DependencyKind.WAR) == 0
     assert dependency_separation(writer, 0, reader, 1, DependencyKind.RAW) == 1
 
 
+def test_whole_moves_and_component_writes_share_timing_and_keep_their_roles() -> None:
+    descriptors = {row.key: row for row in AIE2P_CORE_DESCRIPTOR_SET.descriptors}
+    schedules = {row.name: row for row in AIE2P_CORE_DESCRIPTOR_SET.schedule_classes}
+    for full, part, unit in (
+        ("move.er.to.em", "dimension.3d.mov.inner.wrap", InstructionClass.SCALAR_ALU),
+        ("move.vector512", "bfp.mantissas.from.vector512", InstructionClass.VECTOR_ALU),
+    ):
+        copy = descriptors[f"amd.xdna.aie2p.{full}"]
+        update = descriptors[f"amd.xdna.aie2p.{part}"]
+        copy_schedule = schedules[copy.schedule_class]
+        partial_schedule = schedules[update.schedule_class]
+        assert copy_schedule.issue_uses == partial_schedule.issue_uses
+        assert (
+            copy_schedule.instruction_classes
+            == copy.instruction_classes
+            == (unit, InstructionClass.REGISTER_MOVE)
+        )
+        assert (
+            partial_schedule.instruction_classes
+            == update.instruction_classes
+            == (unit,)
+        )
+    for half in ("low32", "high32"):
+        update = descriptors[f"amd.xdna.aie2p.bfp.exponents.{half}.from.scalar"]
+        assert update.instruction_classes == (InstructionClass.SCALAR_ALU,)
+
+
 def test_scalar_memory_forms_use_storage_specialized_itineraries() -> None:
     specifications = {spec.key: spec for spec in _DESCRIPTOR_SPECS}
-    expected_itineraries = {
-        "i8": (
-            "II_LDA_u8_idx_imm",
-            "II_LDA_u8_idx",
-            "II_ST_s8_idx_imm",
-            "II_ST_s8_idx",
-        ),
-        "i16": (
-            "II_LDA_u16_idx_imm",
-            "II_LDA_u16_idx",
-            "II_ST_s16_idx_imm",
-            "II_ST_s16_idx",
-        ),
-        "i32": (
-            "II_LDA_dms_lda_idx_imm_eR",
-            "II_LDA_dms_lda_idx_eR",
-            "II_ST_dms_sts_idx_imm_eR",
-            "II_ST_dms_sts_idx_eR",
-        ),
+    for width, address in product((8, 16, 32), ("immediate", "register")):
+        suffix = f"scalar.i{width}.indexed.{address}"
+        load = specifications[f"amd.xdna.aie2p.load.{suffix}"].itinerary
+        store = specifications[f"amd.xdna.aie2p.store.{suffix}"].itinerary
+        # A part-word store reads, merges, and writes the word. A full-word
+        # store can take the scalar at issue and skip the initial load.
+        assert ("R_WA_PORT", 6) in _resource_cycles(load)
+        assert ("R_RS_PORT", 6 if width < 32 else 0) in _resource_cycles(store)
+        assert (("DM_ADA", 1) in _resource_cycles(store)) == (width < 32)
+
+
+def _resource_cycles(itinerary: Itinerary) -> set[tuple[str, int]]:
+    return {
+        (resource, use.start_cycle)
+        for use in pipeline_uses(itinerary)
+        for resource in use.resources
     }
-    for element_type, expected in expected_itineraries.items():
-        assert (
-            tuple(
-                specifications[
-                    f"amd.xdna.aie2p.{operation}.scalar.{element_type}.indexed.{address}"
-                ].itinerary
-                for operation, address in (
-                    ("load", "immediate"),
-                    ("load", "register"),
-                    ("store", "immediate"),
-                    ("store", "register"),
-                )
-            )
-            == expected
+
+
+def test_fixed_register_moves_reserve_only_their_physical_ports() -> None:
+    specs = {spec.key: spec for spec in _DESCRIPTOR_SPECS}
+    scalar_write = {("COL", 0), ("L_WM_PORT", 0), ("RSRC_EXECUTION_TRACE", 0)}
+    for key in ("to.division-state", "from.division-state", "carry-to-scalar"):
+        resources = _resource_cycles(specs[f"amd.xdna.aie2p.move.{key}"].itinerary)
+        # r31 uses the ordinary scalar read port. srCarry does not.
+        expected = (
+            scalar_write
+            if key == "carry-to-scalar"
+            else scalar_write | {("L_RM_PORT", 0)}
         )
-    assert (
-        specifications["amd.xdna.aie2p.move.to.address-index"].itinerary
-        == "II_MOVS_eDJ_eR"
-    )
+        assert resources == expected
+    assert _resource_cycles(
+        specs["amd.xdna.aie2p.move.to.address-index"].itinerary
+    ) == {
+        ("DJ_WM_PORT", 0),
+        ("R_RS_PORT", 0),
+    }
 
 
 def test_direct_branch_forms_retain_exact_control_contracts() -> None:
@@ -489,15 +502,14 @@ def test_direct_branch_forms_retain_exact_control_contracts() -> None:
         for schedule_class in AIE2P_CORE_DESCRIPTOR_SET.schedule_classes
     }
     expected = {
-        "amd.xdna.aie2p.branch.direct": ("J_lng", "II_J_lng", "j", 0),
-        "amd.xdna.aie2p.branch.nonzero": ("JNZ", "II_JNZ", "jnz", 1),
-        "amd.xdna.aie2p.branch.zero": ("JZ", "II_JZ", "jz", 1),
+        "amd.xdna.aie2p.branch.direct": ("J_lng", "j", 0),
+        "amd.xdna.aie2p.branch.nonzero": ("JNZ", "jnz", 1),
+        "amd.xdna.aie2p.branch.zero": ("JZ", "jz", 1),
     }
-    for key, (form_name, itinerary, mnemonic, operand_count) in expected.items():
+    for key, (form_name, mnemonic, operand_count) in expected.items():
         specification = specifications[key]
         descriptor = descriptors[key]
         assert specification.form_name == form_name
-        assert specification.itinerary == itinerary
         assert descriptor.mnemonic == mnemonic
         assert descriptor.asm_forms[0].mnemonic == mnemonic
         assert len(descriptor.operands) == operand_count
@@ -538,7 +550,6 @@ def test_direct_call_retains_link_write_and_delay_contract() -> None:
     specification = specifications[call.key]
 
     assert specification.form_name == "JL_lng"
-    assert specification.itinerary == "II_JL_lng"
     assert call.mnemonic == "jl"
     assert call.asm_forms[0].mnemonic == "jl"
     assert call.asm_forms[0].results == ()
@@ -578,8 +589,6 @@ def test_zero_overhead_loop_setup_owns_architectural_state() -> None:
     expected = {
         "amd.xdna.aie2p.state.loop-count.short": (
             "MOVA",
-            "II_MOVA_mLCaCg",
-            "aie2p.mlcacg",
             "lc",
             ImmediateKind.SIGNED,
             (),
@@ -587,8 +596,6 @@ def test_zero_overhead_loop_setup_owns_architectural_state() -> None:
         ),
         "amd.xdna.aie2p.state.loop-count.long": (
             "MOVXM",
-            "II_MOVXM_mLCmCg",
-            "aie2p.mlcmcg",
             "lc",
             ImmediateKind.SIGNED,
             (),
@@ -596,8 +603,6 @@ def test_zero_overhead_loop_setup_owns_architectural_state() -> None:
         ),
         "amd.xdna.aie2p.state.loop-start-address": (
             "MOVXM",
-            "II_MOVXM_mLSm",
-            "aie2p.mlsm",
             "ls",
             ImmediateKind.SIGNED,
             (),
@@ -605,8 +610,6 @@ def test_zero_overhead_loop_setup_owns_architectural_state() -> None:
         ),
         "amd.xdna.aie2p.state.loop-end-address": (
             "MOVXM",
-            "II_MOVXM_mLEm",
-            "aie2p.mlem",
             "le",
             ImmediateKind.SIGNED,
             (),
@@ -615,8 +618,6 @@ def test_zero_overhead_loop_setup_owns_architectural_state() -> None:
     }
     for key, (
         form,
-        itinerary,
-        register_class,
         physical_register,
         immediate_kind,
         immediate_flags,
@@ -625,13 +626,15 @@ def test_zero_overhead_loop_setup_owns_architectural_state() -> None:
         specification = specifications[key]
         descriptor = descriptors[key]
         assert specification.form_name == form
-        assert specification.itinerary == itinerary
+        # Loop registers have no shared scalar write port.
+        assert not pipeline_uses(specification.itinerary)
+        assert specification.itinerary.operand_cycles == (1, 1)
         assert descriptor.asm_forms[0].results == ()
         assert descriptor.asm_forms[0].operands == ()
         assert len(descriptor.operands) == 1
         state_write = descriptor.operands[0]
         assert state_write.role is OperandRole.IMPLICIT
-        assert state_write.reg_alts[0].reg_class == register_class
+        register_class = state_write.reg_alts[0].reg_class
         assert register_classes[register_class].physical_registers == (
             physical_register,
         )
@@ -696,7 +699,7 @@ def test_lock_memory_timing_matches_aie2p_stall_and_resume_oracle() -> None:
             continue
         memory_spec_count += 1
         read_modify_write_spec_count += int(may_load and may_store)
-        memory = _itinerary(spec).memory
+        memory = spec.itinerary.memory
         assert memory is not None
         expected_resume_separation, expected_stall_separation = (
             expected_separations_by_cycles[memory.cycles]
@@ -746,7 +749,7 @@ def test_scalar_stream_transfers_preserve_protocol_and_status_dependencies() -> 
         assert DescriptorFlag.SIDE_EFFECTING in descriptor.flags
         assert DescriptorFlag.DEAD_REMOVABLE not in descriptor.flags
         assert [effect.kind for effect in descriptor.effects] == [EffectKind.BARRIER]
-        assert _itinerary(spec).memory is None
+        assert spec.itinerary.memory is None
         register = next(iter(status_registers))
         direction = "read" if register == "srSS0" else "write"
         state_write = descriptor.operands[-1]

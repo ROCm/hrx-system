@@ -13,7 +13,8 @@
 #include "gtest/gtest.h"
 #include "util/mapped_memory.h"
 
-// Finds the native transaction family before constructing workload resources.
+// Finds the kernel-published XDNA family before constructing workload
+// resources.
 ::testing::AssertionResult FindXdnaKernelQueueFamily(
     const amdf_api_t* api, amdf_endpoint_t* endpoint,
     uint32_t* out_queue_family_ordinal);
@@ -27,10 +28,10 @@ struct XdnaExecution {
   XdnaExecution(const XdnaExecution&) = delete;
   XdnaExecution& operator=(const XdnaExecution&) = delete;
 
-  // Copies one complete admitted transaction into private native command
+  // Copies one complete instruction program into private native command
   // storage in an explicitly sized logical partition. The source is borrowed
   // only for this call; command_alignment is the power-of-two firmware-address
-  // alignment required by that transaction.
+  // alignment required by that program.
   void Prepare(const amdf_api_t* api, const amdf_xdna_api_t* xdna_api,
                amdf_device_t* device, uint32_t queue_family_ordinal,
                uint32_t logical_column_count, std::span<const uint8_t> commands,
@@ -43,7 +44,7 @@ struct XdnaExecution {
   amdf_xdna_context_t* context = nullptr;
   // Case-owned private EXECUTE allocation and its host view.
   CtsMappedMemory instructions;
-  // Immutable native transaction copied from caller-supplied command bytes.
+  // Immutable instruction range copied from caller-supplied command bytes.
   amdf_xdna_kernel_command_t command = {};
   // Case-owned native queue borrowing context and no payload memory owners.
   amdf_kernel_queue_t* queue = nullptr;

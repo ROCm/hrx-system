@@ -10,6 +10,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import Enum, IntEnum
+from itertools import product
+from math import prod
 
 
 class PipelineStageKind(IntEnum):
@@ -104,6 +106,78 @@ def itinerary_payload(itinerary: Itinerary) -> tuple[object, ...]:
     )
 
 
+@dataclass(frozen=True, slots=True)
+class RegisterPartition:
+    """Disjoint sets of legal physical registers for one machine operand."""
+
+    # Machine operand ordinal, counting outputs before inputs.
+    operand_index: int
+    # Registers that select each row along this operand's axis.
+    groups: tuple[tuple[str, ...], ...]
+
+
+@dataclass(frozen=True, slots=True)
+class RegisterSchedule:
+    """Itinerary selection after restricting the legal operand domains."""
+
+    # Only operands whose physical placement still affects scheduling.
+    partitions: tuple[RegisterPartition, ...]
+    # Row-major product of the partitions, or one unconditional itinerary.
+    itineraries: tuple[Itinerary, ...]
+
+
+def factor_register_schedule(
+    partitions: tuple[RegisterPartition, ...],
+    itineraries: tuple[Itinerary, ...],
+) -> RegisterSchedule:
+    """Merges register groups with identical timing for every other operand.
+
+    Operates on bank combinations. Even a move between large register files
+    never needs a row for every pair of individual physical registers.
+    """
+
+    if not itineraries or prod(len(p.groups) for p in partitions) != len(itineraries):
+        raise ValueError("register schedule must cover the full operand product")
+    if len(itineraries) == 1:
+        return RegisterSchedule((), itineraries)
+
+    payloads = {}
+    identities = tuple(
+        payloads.setdefault(itinerary_payload(row), len(payloads))
+        for row in itineraries
+    )
+    if len(payloads) == 1:
+        return RegisterSchedule((), itineraries[:1])
+
+    variable = []
+    offsets = []
+    stride = len(itineraries)
+    for partition in partitions:
+        width = len(partition.groups)
+        stride //= width
+        # Fix this operand and vary every other operand in the same order.
+        # Equal signatures can share any representative of the merged group.
+        signatures = [[] for _ in range(width)]
+        for index, identity in enumerate(identities):
+            signatures[(index // stride) % width].append(identity)
+        equivalent = {}
+        for index, signature in enumerate(signatures):
+            equivalent.setdefault(tuple(signature), []).append(index)
+        if len(equivalent) == 1:
+            continue
+        offsets.append(tuple(indices[0] * stride for indices in equivalent.values()))
+        groups = tuple(
+            tuple(sorted(name for i in indices for name in partition.groups[i]))
+            for indices in equivalent.values()
+        )
+        variable.append(RegisterPartition(partition.operand_index, groups))
+
+    return RegisterSchedule(
+        tuple(variable),
+        tuple(itineraries[sum(indices)] for indices in product(*offsets)),
+    )
+
+
 def pipeline_uses(itinerary: Itinerary) -> tuple[PipelineUse, ...]:
     """Resolves source-ordered stages to absolute issue-relative uses."""
 
@@ -126,7 +200,7 @@ def pipeline_uses(itinerary: Itinerary) -> tuple[PipelineUse, ...]:
 
 
 def operand_cycle(itinerary: Itinerary, operand_index: int) -> int:
-    """Returns the issue-relative read or write cycle for an MC operand."""
+    """Returns the MC operand's read or write cycle, with zero denoting issue."""
 
     if operand_index < 0 or operand_index >= len(itinerary.operand_cycles):
         raise ValueError(
@@ -197,12 +271,10 @@ def dependency_separation(
     raise ValueError(f"unsupported dependency kind {kind!r}")
 
 
-def memory_separation(producer: Itinerary, consumer: Itinerary) -> int:
+def memory_separation(producer: MemoryCycles, consumer: MemoryCycles) -> int:
     """Evaluates the target's signed memory-dependency separation."""
 
-    if producer.memory is None or consumer.memory is None:
-        raise ValueError("both itineraries must define memory cycles")
-    return producer.memory.last_cycle - consumer.memory.first_cycle + 1
+    return producer.last_cycle - consumer.first_cycle + 1
 
 
 def validate_schedule_table(table: ScheduleTable) -> None:
@@ -233,8 +305,8 @@ def validate_schedule_table(table: ScheduleTable) -> None:
             raise ValueError("schedule itinerary name must not be empty")
         if itinerary.micro_ops <= 0:
             raise ValueError(f"{itinerary.name}: micro-op count must be positive")
-        if any(cycle <= 0 for cycle in itinerary.operand_cycles):
-            raise ValueError(f"{itinerary.name}: operand cycles must be positive")
+        if any(cycle < 0 for cycle in itinerary.operand_cycles):
+            raise ValueError(f"{itinerary.name}: operand cycles must be nonnegative")
         if len(itinerary.bypasses) > len(itinerary.operand_cycles):
             raise ValueError(f"{itinerary.name}: too many operand bypasses")
         unknown_bypasses = set(itinerary.bypasses) - known_bypasses

@@ -151,6 +151,13 @@ TEST_P(TextResponseServiceTest, NativeOutputPreservesEveryDecodedByte) {
               expected_);
     EXPECT_EQ(spans, streaming ? expected_ : "");
     EXPECT_EQ(result->response.usage.output_tokens, 3u);
+    EXPECT_EQ(result->response.timings.processed_input_tokens +
+                  result->response.usage.cached_tokens,
+              result->response.usage.input_tokens);
+    EXPECT_GT(result->response.timings.prompt_duration, 0);
+    EXPECT_LE(result->response.timings.timed_output_tokens,
+              result->response.usage.output_tokens);
+    EXPECT_TRUE(result->response.timings.draft_counts_known);
     EXPECT_TRUE(
         iree_string_view_equal(result->finish_reason, IREE_SV("length")));
   }
