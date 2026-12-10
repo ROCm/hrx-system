@@ -567,7 +567,7 @@ TEST_F(ReclaimingTextServiceTest, AllocationWaitKeepsFullEpochEndpoints) {
   // prompt is still active on another slab.
   const std::string terminal(11, 'x'), prompt(23, 'a');
   const size_t limit = ModelOptions().context_capacity - terminal.size();
-  loom_serve_http_connection_t* connection = nullptr;
+  loom_serve_http_claim_t* connection = nullptr;
   const int first = Send(Request(Message("user", terminal), limit));
   ASSERT_NO_FATAL_FAILURE(Accept(first, owner, &connection));
   const int second = Send(Request(Message("user", prompt), 4));

@@ -48,7 +48,8 @@ def _encoding() -> tuple[str, str]:
     shared = {}
     for op in AIE4_CORE_INSTRUCTIONS:
         ins = instructions[op.form]
-        forms.append((ins.fixed_value, len(fields), len(choices), len(op.fields), slots[ins.slot]))
+        domains = tuple((registers[first], shift) for first, shift in op.registers)
+        forms.append((ins.fixed_value, len(fields), len(choices), len(op.fields), slots[ins.slot], domains))
         for field in op.fields:
             if field.cells not in shared:
                 shared[field.cells] = len(cells)

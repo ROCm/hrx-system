@@ -212,7 +212,8 @@ void loom_value_facts_eval_float_minmax(loom_scalar_type_t scalar_type,
                                         const loom_value_facts_t* rhs,
                                         loom_value_facts_t* out_facts);
 
-// Applies one of Loom's three explicit clamp compositions.
+// Applies one of Loom's three explicit clamp compositions. Finite bounds
+// bound the result whenever the selected mode excludes a NaN result.
 void loom_value_facts_eval_float_clamp(loom_scalar_type_t scalar_type,
                                        loom_float_clamp_kind_t kind,
                                        const loom_value_facts_t* value,

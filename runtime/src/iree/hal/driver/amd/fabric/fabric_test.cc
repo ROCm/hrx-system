@@ -9,6 +9,7 @@
 #include <atomic>
 #include <barrier>
 #include <cstring>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -23,7 +24,11 @@ namespace {
 class AmdFabricProactorTest : public ::testing::Test {
  protected:
   void CheckSelection(const std::vector<uint32_t>& nodes,
-                      uint32_t preferred_node, uint32_t selected_node) {
+                      iree_hal_amd_fabric_proactor_placement_t placement,
+                      uint32_t requested_node, uint32_t selected_node,
+                      iree::StatusCode expected_status_code,
+                      uint32_t creation_count,
+                      const char* expected_diagnostic) {
     iree_thread_affinity_set_t processors = {};
     iree_bitmap_set(iree_thread_affinity_set_bitmap(&processors), 7);
     auto options = iree_async_proactor_pool_options_default();
@@ -36,11 +41,25 @@ class AmdFabricProactorTest : public ::testing::Test {
     creation_count_ = 0;
     selected_node_ = UINT32_MAX;
     iree_async_proactor_pool_entry_t* entry = nullptr;
-    IREE_EXPECT_STATUS_IS(
-        IREE_STATUS_ABORTED,
-        iree_hal_amd_fabric_acquire_proactor(pool, preferred_node, &entry));
+    const amdf_endpoint_id_t endpoint_id = {{0x1234, 0x5678}};
+    iree::Status status(iree_hal_amd_fabric_acquire_proactor(
+        pool, &endpoint_id, IREE_SV("test-endpoint"), placement, requested_node,
+        &entry));
+    EXPECT_EQ(status.code(), expected_status_code);
+    const std::string diagnostic = status.ToString();
+    if (creation_count) {
+      EXPECT_THAT(diagnostic, testing::HasSubstr("native creation rejected"));
+    } else {
+      EXPECT_THAT(
+          diagnostic,
+          testing::HasSubstr("proactor pool has no entry for NUMA node 9"));
+    }
+    EXPECT_THAT(diagnostic,
+                testing::HasSubstr("AMD endpoint 'test-endpoint' "
+                                   "(00000000000012340000000000005678)"));
+    EXPECT_THAT(diagnostic, testing::HasSubstr(expected_diagnostic));
     EXPECT_EQ(entry, nullptr);
-    EXPECT_EQ(creation_count_, 1u);
+    EXPECT_EQ(creation_count_, creation_count);
     EXPECT_EQ(selected_node_, selected_node);
     iree_async_proactor_pool_release(pool);
   }
@@ -73,19 +92,47 @@ thread_local uint32_t AmdFabricProactorTest::creation_count_ = 0;
 thread_local uint32_t AmdFabricProactorTest::selected_node_ = UINT32_MAX;
 
 TEST_F(AmdFabricProactorTest, PrefersMatchingNativeNode) {
-  CheckSelection({UINT32_MAX, 17, 3}, 3, 3);
+  CheckSelection(
+      {UINT32_MAX, 17, 3},
+      IREE_HAL_AMD_FABRIC_PROACTOR_PLACEMENT_ENDPOINT_LOCALITY, 3, 3,
+      iree::StatusCode::kAborted, 1,
+      "endpoint-reported NUMA node 3 selected matching caller service");
 }
 
 TEST_F(AmdFabricProactorTest, UnreportedLocalityUsesCallerDefault) {
-  CheckSelection({17, 3}, UINT32_MAX, 17);
+  CheckSelection(
+      {17, 3}, IREE_HAL_AMD_FABRIC_PROACTOR_PLACEMENT_ENDPOINT_LOCALITY,
+      UINT32_MAX, 17, iree::StatusCode::kAborted, 1,
+      "endpoint reports no host NUMA locality; selected caller default service "
+      "on NUMA node 17");
 }
 
 TEST_F(AmdFabricProactorTest, UnavailableLocalityUsesCallerDefault) {
-  CheckSelection({17, 3}, 9, 17);
+  CheckSelection(
+      {17, 3}, IREE_HAL_AMD_FABRIC_PROACTOR_PLACEMENT_ENDPOINT_LOCALITY, 9, 17,
+      iree::StatusCode::kAborted, 1,
+      "endpoint-reported NUMA node 9 is absent from caller service pool; "
+      "selected caller default service on NUMA node 17");
 }
 
 TEST_F(AmdFabricProactorTest, PreservesUnpinnedCallerService) {
-  CheckSelection({UINT32_MAX}, 3, UINT32_MAX);
+  CheckSelection(
+      {UINT32_MAX}, IREE_HAL_AMD_FABRIC_PROACTOR_PLACEMENT_ENDPOINT_LOCALITY, 3,
+      UINT32_MAX, iree::StatusCode::kAborted, 1,
+      "endpoint-reported NUMA node 3 is absent from caller service pool; "
+      "caller default service has unspecified NUMA placement");
+}
+
+TEST_F(AmdFabricProactorTest, ExplicitPlacementSelectsExactNode) {
+  CheckSelection({17, 3}, IREE_HAL_AMD_FABRIC_PROACTOR_PLACEMENT_EXPLICIT_NODE,
+                 3, 3, iree::StatusCode::kAborted, 1,
+                 "explicit host placement requested NUMA node 3");
+}
+
+TEST_F(AmdFabricProactorTest, ExplicitPlacementRejectsMissingNode) {
+  CheckSelection({17, 3}, IREE_HAL_AMD_FABRIC_PROACTOR_PLACEMENT_EXPLICIT_NODE,
+                 9, UINT32_MAX, iree::StatusCode::kNotFound, 0,
+                 "explicit host placement requested NUMA node 9");
 }
 
 struct NativeInstance {

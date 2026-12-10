@@ -160,6 +160,7 @@ def test_wheel(root: Path, inputs: Path, output: Path, elf_inspector: str) -> No
             str(package / "PYPI_README.md"),
             "task,amdgpu,rdna,cdna,xdna,vulkan",
             release.checkout_commit(root),
+            str(root / "loom/target/amd/xdna/test/native/matrix_panel_reuse.loom"),
         ],
         cwd=root,
         env=environment,

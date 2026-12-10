@@ -357,26 +357,23 @@ class SourceTextServiceTest : public ::testing::Test {
   }
 
   void Accept(int client, const loom_serve_service_t& interface,
-              loom_serve_http_connection_t** out_connection) {
+              loom_serve_http_claim_t** out_connection) {
     ASSERT_FALSE(HasFatalFailure());
     const loom_serve_http_request_t* request = nullptr;
     IREE_ASSERT_OK(http_.TakeRequest(client, out_connection, &request));
-    IREE_ASSERT_OK(
-        interface.accept(interface.runtime.self, *out_connection, request, 0));
+    interface.http.accept(interface.http.self, *out_connection, 0);
   }
 
   void AcceptLoopback(const loom_serve_service_t& interface,
-                      loom_serve_http_connection_t** out_connection) {
+                      loom_serve_http_claim_t** out_connection) {
     auto* notification = loom_serve_http_server_notification(server_);
     for (;;) {
       const auto ticket = iree_notification_prepare_wait(notification);
-      const loom_serve_http_request_t* request = nullptr;
-      auto* connection = loom_serve_http_server_take_request(server_, &request);
+      auto* connection = loom_serve_http_server_take_request(server_);
       if (connection) {
         iree_notification_cancel_wait(notification);
         *out_connection = connection;
-        IREE_ASSERT_OK(
-            interface.accept(interface.runtime.self, connection, request, 0));
+        interface.http.accept(interface.http.self, connection, 0);
         return;
       }
       iree_notification_commit_wait(notification, ticket, IREE_DURATION_ZERO,
@@ -526,7 +523,7 @@ class SourceTextServiceTest : public ::testing::Test {
     const std::string first_prompt = "abxabbax";
     const int first = Send(Request(Message("user", first_prompt), 4),
                            "X-Loom-Session: first\r\n");
-    loom_serve_http_connection_t* connection = nullptr;
+    loom_serve_http_claim_t* connection = nullptr;
     ASSERT_NO_FATAL_FAILURE(Accept(first, interface, &connection));
     EXPECT_FALSE(interface.runtime.vtable->is_pending(interface.runtime.self));
     ASSERT_NO_FATAL_FAILURE(AdvanceUntil(
@@ -589,8 +586,8 @@ class SourceTextServiceTest : public ::testing::Test {
       iree_notification_await(
           notification,
           [](void* self) {
-            return loom_serve_http_connection_failed(
-                static_cast<loom_serve_http_connection_t*>(self));
+            return !loom_serve_http_claim_is_open(
+                static_cast<loom_serve_http_claim_t*>(self));
           },
           connection, iree_infinite_timeout());
     }
@@ -661,7 +658,7 @@ class SourceTextServiceTest : public ::testing::Test {
              !interface.runtime.vtable->is_active(interface.runtime.self) &&
              !interface.snapshot(interface.runtime.self).queued_requests;
     };
-    loom_serve_http_connection_t* connection = nullptr;
+    loom_serve_http_claim_t* connection = nullptr;
     const auto first = Oracle::Complete("abxa", 2);
     for (size_t i = 0; i < 4; ++i) {
       const int client =
@@ -693,8 +690,8 @@ class SourceTextServiceTest : public ::testing::Test {
       iree_notification_await(
           notification,
           [](void* self) {
-            return loom_serve_http_connection_failed(
-                static_cast<loom_serve_http_connection_t*>(self));
+            return !loom_serve_http_claim_is_open(
+                static_cast<loom_serve_http_claim_t*>(self));
           },
           connection, iree_infinite_timeout());
     }
