@@ -634,15 +634,20 @@ TEST_P(WeightsTest, SharedWorkingSetsAdmitAtomicallyAndEvictOnlyIdleGroups) {
   EXPECT_EQ(loom_runtime_memory_pool_statistics(pool_).committed_bytes,
             2 * kSlabBytes);
   bool complete = false;
+  EXPECT_FALSE(loom_runtime_residency_is_pinned(residencies_[0]));
+  EXPECT_TRUE(loom_runtime_residency_snapshot(residencies_[0]).release_blocked);
   IREE_EXPECT_STATUS_IS(
       IREE_STATUS_FAILED_PRECONDITION,
       loom_runtime_residency_deactivate(residencies_[0], &complete));
   loom_runtime_residency_release(residencies_[1]);
+  EXPECT_FALSE(
+      loom_runtime_residency_snapshot(residencies_[0]).release_blocked);
 
   // Persistent retention is counted across borrowers, not last-writer-wins.
   loom_runtime_residency_set_pinned(residencies_[0], true);
   loom_runtime_residency_set_pinned(residencies_[2], true);
   loom_runtime_residency_set_pinned(residencies_[0], false);
+  EXPECT_TRUE(loom_runtime_residency_snapshot(residencies_[0]).release_blocked);
   IREE_ASSERT_OK(loom_runtime_residency_cache_trim(cache, 0));
   DrainNativeReturns();
   EXPECT_EQ(loom_runtime_memory_pool_statistics(pool_).committed_bytes,

@@ -19,13 +19,13 @@
 #include "loom/serve/server/http/live.h"
 #include "loom/serve/server/http/logs.h"
 #include "loom/serve/server/http/metrics.h"
+#include "loom/serve/server/http/model.h"
 #include "loom/serve/server/http/package.h"
 #include "loom/serve/server/http/response.h"
 #include "loom/serve/server/http/tokenization.h"
 #include "loom/serve/server/http/variants.h"
 #include "loom/serve/server/maintenance.h"
 #include "loom/serve/service/inspection.h"
-#include "loom/serve/service/reasoning.h"
 #include "loom/serve/transport/http/multipart.h"
 #include "loom/service/kind.h"
 #include "loom/service/telemetry/record.h"
@@ -504,322 +504,24 @@ static iree_status_t loom_serve_router_read_model(
   return iree_ok_status();
 }
 
-static const char* loom_serve_router_admission_phase(
-    const loom_serve_registered_model_t* state,
-    const loom_service_snapshot_t* snapshot) {
-  if (state->removal) {
-    return "removing";
-  }
-  if (!state->closed) {
-    return "open";
-  }
-  return snapshot->queued_requests || snapshot->active_requests ||
-                 state->tokenizer_count
-             ? "draining"
-             : "drained";
-}
-
-static iree_status_t loom_serve_router_describe_residency(
-    loom_runtime_residency_snapshot_t state, iree_string_builder_t* output) {
-  IREE_RETURN_IF_ERROR(iree_string_builder_append_format(
-      output,
-      ",\"active\":%s,\"backing\":\"%s\",\"activations\":"
-      "%" PRIu64 ",\"deactivations\":%" PRIu64
-      ",\"pins\":%zu,"
-      "\"admission\":{\"waiting\":%s,\"count\":%" PRIu64
-      ",\"duration_seconds\":%.9f,\"age_seconds\":%.9f}",
-      state.active ? "true" : "false", state.elastic ? "elastic" : "fixed",
-      state.activity.activations, state.activity.deactivations, state.pin_count,
-      state.admission.waiting ? "true" : "false", state.admission.count,
-      state.admission.duration_ns / 1e9, state.admission.age_ns / 1e9));
-  if (state.elastic) {
-    IREE_RETURN_IF_ERROR(iree_string_builder_append_format(
-        output,
-        ",\"reserved_bytes\":%" PRIu64 ",\"committed_bytes\":%" PRIu64
-        ",\"pending_bytes\":%" PRIu64 ",\"releasing_bytes\":%" PRIu64,
-        state.memory.reserved_bytes, state.memory.committed_bytes,
-        state.memory.pending_bytes, state.memory.releasing_bytes));
-  }
-  return iree_ok_status();
-}
-
-static iree_status_t loom_serve_router_describe_parameters(
-    const loom_serve_registered_model_t* model, iree_string_builder_t* output) {
-  IREE_RETURN_IF_ERROR(
-      iree_string_builder_append_cstring(output, ",\"parameters\":{"));
-  iree_status_t status = iree_ok_status();
-  for (loom_serve_model_component_t component = 0;
-       component < LOOM_SERVE_MODEL_COMPONENT_COUNT &&
-       iree_status_is_ok(status);
-       ++component) {
-    if (!loom_serve_registry_has_component(model, component)) {
-      continue;
-    }
-    loom_serve_registration_parameters_t state = {
-        .phase = loom_serve_registry_phase(model)};
-    bool preparation_available = false;
-    if (model->phase == LOOM_SERVE_REGISTRATION_READY &&
-        model->registration.parameters) {
-      state =
-          model->registration.parameters(model->registration.self, component);
-      preparation_available = true;
-    } else if (component == LOOM_SERVE_MODEL_COMPONENT_IMAGE &&
-               (model->phase == LOOM_SERVE_REGISTRATION_DECLARED ||
-                model->phase == LOOM_SERVE_REGISTRATION_PREPARING)) {
-      state.phase = "declared";
-      preparation_available = true;
-    }
-    status = iree_string_builder_append_format(
-        output, "%s\"%s\":{\"phase\":\"%s\",\"pinned\":%s",
-        component ? "," : "", loom_serve_model_component_name(component),
-        state.phase,
-        (model->pinned_components & (1u << component)) ? "true" : "false");
-    if (iree_status_is_ok(status) && preparation_available &&
-        component != LOOM_SERVE_MODEL_COMPONENT_PRIMARY) {
-      status = iree_string_builder_append_format(
-          output, ",\"preparation_duration_ns\":%" PRIu64,
-          state.preparation_duration_ns);
-    }
-    if (iree_status_is_ok(status) && state.prepared) {
-      status = loom_serve_router_describe_residency(state.parameters, output);
-    }
-    if (iree_status_is_ok(status) && !iree_status_is_ok(state.status)) {
-      status = iree_string_builder_append_format(
-          output, ",\"error\":{\"code\":%d,\"message\":",
-          iree_status_code(state.status));
-      if (iree_status_is_ok(status)) {
-        status =
-            loom_serve_router_quote(output, iree_status_message(state.status));
-      }
-      if (iree_status_is_ok(status)) {
-        status = iree_string_builder_append_cstring(output, "}");
-      }
-    }
-    const loom_runtime_compilation_report_t* report = state.compilation;
-    if (iree_status_is_ok(status) && report &&
-        (report->commands || report->severities[0] || report->severities[1] ||
-         report->severities[2])) {
-      status = iree_string_builder_append_cstring(output, ",\"compilation\":");
-      if (iree_status_is_ok(status)) {
-        loom_output_stream_t stream;
-        loom_output_stream_for_builder(output, &stream);
-        status = loom_runtime_compilation_write(report, &stream);
-      }
-    }
-    if (iree_status_is_ok(status)) {
-      status = iree_string_builder_append_cstring(output, "}");
-    }
-  }
-  if (iree_status_is_ok(status)) {
-    status = iree_string_builder_append_cstring(output, "}");
-  }
-  return status;
-}
-
-static iree_status_t loom_serve_router_describe_modalities(
-    const char* prefix, iree_string_view_list_t modalities,
-    bool architecture_output, iree_string_builder_t* output) {
-  IREE_RETURN_IF_ERROR(iree_string_builder_append_cstring(output, prefix));
-  iree_status_t status = iree_ok_status();
-  for (iree_host_size_t i = 0;
-       i < modalities.count && iree_status_is_ok(status); ++i) {
-    if (i) {
-      status = iree_string_builder_append_cstring(output, ",");
-    }
-    if (iree_status_is_ok(status)) {
-      iree_string_view_t value = modalities.values[i];
-      // llama.cpp clients select decision endpoints using the plural spelling.
-      if (architecture_output &&
-          iree_string_view_equal(value, IREE_SV("decision"))) {
-        value = IREE_SV("decisions");
-      }
-      status = loom_serve_router_quote(output, value);
-    }
-  }
-  if (iree_status_is_ok(status)) {
-    status = iree_string_builder_append_cstring(output, "]");
-  }
-  return status;
-}
-
-static iree_status_t loom_serve_router_describe_service(
-    const loom_serve_registered_model_t* admission, bool include_status,
-    iree_string_builder_t* output) {
-  const loom_serve_service_t* service = &admission->service;
-  IREE_RETURN_IF_ERROR(iree_string_builder_append_cstring(
-      output, "{\"object\":\"model\",\"id\":"));
-  IREE_RETURN_IF_ERROR(loom_serve_router_quote(output, service->name));
-  IREE_RETURN_IF_ERROR(iree_string_builder_append_format(
-      output, ",\"created\":%" PRId64 ",\"owned_by\":\"local\"",
-      admission->registered_unix_seconds));
-  const iree_string_view_list_t inputs = service->capabilities.input_modalities;
-  const iree_string_view_list_t outputs =
-      service->capabilities.output_modalities;
-  if (inputs.count || outputs.count) {
-    IREE_RETURN_IF_ERROR(loom_serve_router_describe_modalities(
-        ",\"architecture\":{\"input_modalities\":[", inputs, false, output));
-    IREE_RETURN_IF_ERROR(loom_serve_router_describe_modalities(
-        ",\"output_modalities\":[", outputs, true, output));
-    IREE_RETURN_IF_ERROR(iree_string_builder_append_cstring(output, "}"));
-  }
-  if (inputs.count) {
-    IREE_RETURN_IF_ERROR(loom_serve_router_describe_modalities(
-        ",\"input_modalities\":[", inputs, false, output));
-  }
-  if (outputs.count) {
-    IREE_RETURN_IF_ERROR(loom_serve_router_describe_modalities(
-        ",\"output_modalities\":[", outputs, false, output));
-  }
-  const loom_serve_reasoning_t reasoning = service->capabilities.reasoning;
-  if (reasoning.support != LOOM_SERVE_REASONING_UNKNOWN) {
-    IREE_RETURN_IF_ERROR(iree_string_builder_append_format(
-        output, ",\"reasoning\":%s",
-        reasoning.support == LOOM_SERVE_REASONING_SUPPORTED ? "true"
-                                                            : "false"));
-  }
-  if (reasoning.efforts) {
-    IREE_RETURN_IF_ERROR(iree_string_builder_append_cstring(
-        output, ",\"supported_reasoning_levels\":["));
-    bool comma = false;
-    iree_status_t status = iree_ok_status();
-    for (int32_t effort = 0; effort < LOOM_SERVE_REASONING_EFFORT_COUNT &&
-                             iree_status_is_ok(status);
-         ++effort) {
-      if (!(reasoning.efforts & (1u << effort))) {
-        continue;
-      }
-      status = iree_string_builder_append_format(
-          output, "%s\"%s\"", comma ? "," : "",
-          loom_serve_reasoning_effort_name(
-              (loom_serve_reasoning_effort_t)effort));
-      comma = true;
-    }
-    IREE_RETURN_IF_ERROR(status);
-    IREE_RETURN_IF_ERROR(iree_string_builder_append_format(
-        output, "],\"default_reasoning_level\":\"%s\"",
-        loom_serve_reasoning_effort_name(
-            (loom_serve_reasoning_effort_t)reasoning.default_effort)));
-  }
-  if (service->capabilities.context_length) {
-    IREE_RETURN_IF_ERROR(iree_string_builder_append_format(
-        output, ",\"context_length\":%zu",
-        service->capabilities.context_length));
-  }
-  if (service->capabilities.max_output_tokens) {
-    IREE_RETURN_IF_ERROR(iree_string_builder_append_format(
-        output, ",\"limits\":{\"max_output_tokens\":%zu",
-        service->capabilities.max_output_tokens));
-    if (service->capabilities.default_output_tokens) {
-      IREE_RETURN_IF_ERROR(iree_string_builder_append_format(
-          output, ",\"default_output_tokens\":%zu",
-          service->capabilities.default_output_tokens));
-    }
-    IREE_RETURN_IF_ERROR(iree_string_builder_append_cstring(output, "}"));
-  }
-  IREE_RETURN_IF_ERROR(
-      iree_string_builder_append_cstring(output, ",\"loom\":{\"kind\":"));
-  IREE_RETURN_IF_ERROR(loom_serve_router_quote(
-      output, iree_make_cstring_view(loom_service_kind_name(service->kind))));
-  if (service->http.endpoint) {
-    IREE_RETURN_IF_ERROR(
-        iree_string_builder_append_cstring(output, ",\"endpoint\":"));
-    IREE_RETURN_IF_ERROR(loom_serve_router_quote(
-        output, iree_make_cstring_view(service->http.endpoint)));
-  }
-  IREE_RETURN_IF_ERROR(iree_string_builder_append_format(
-      output, ",\"tokenize\":%s", service->tokenizer ? "true" : "false"));
-  if (service->capabilities.input_token_count) {
-    IREE_RETURN_IF_ERROR(
-        iree_string_builder_append_cstring(output, ",\"input_tokens\":true"));
-  }
-  if (admission->phase == LOOM_SERVE_REGISTRATION_READY &&
-      service->reconfiguration.pool) {
-    IREE_RETURN_IF_ERROR(iree_string_builder_append_format(
-        output, ",\"variants\":{\"selected\":%" PRIu64 ",\"count\":%zu}",
-        service->reconfiguration.selected(service->reconfiguration.self),
-        loom_runtime_variant_pool_count(service->reconfiguration.pool)));
-  }
-  if (admission->incarnation) {
-    IREE_RETURN_IF_ERROR(iree_string_builder_append_format(
-        output,
-        ",\"incarnation\":%" PRIu64 ",\"registration\":\"%s\",\"device\":",
-        admission->incarnation, loom_serve_registry_phase(admission)));
-    IREE_RETURN_IF_ERROR(
-        loom_serve_router_quote(output, admission->configuration.device));
-    IREE_RETURN_IF_ERROR(
-        iree_string_builder_append_cstring(output, ",\"pool\":"));
-    IREE_RETURN_IF_ERROR(
-        loom_serve_router_quote(output, admission->configuration.pool));
-    if (!iree_status_is_ok(admission->status)) {
-      IREE_RETURN_IF_ERROR(iree_string_builder_append_format(
-          output, ",\"error\":{\"code\":%d,\"message\":",
-          iree_status_code(admission->status)));
-      IREE_RETURN_IF_ERROR(loom_serve_router_quote(
-          output, iree_status_message(admission->status)));
-      IREE_RETURN_IF_ERROR(iree_string_builder_append_cstring(output, "}"));
-    }
-    const loom_runtime_compilation_report_t* report = &admission->compilation;
-    if (include_status) {
-      IREE_RETURN_IF_ERROR(iree_string_builder_append_format(
-          output, ",\"preparation_duration_ns\":%" PRIu64,
-          loom_serve_registry_preparation_duration_ns(admission)));
-    }
-    if (include_status && (report->commands || report->severities[0] ||
-                           report->severities[1] || report->severities[2])) {
-      IREE_RETURN_IF_ERROR(
-          iree_string_builder_append_cstring(output, ",\"compilation\":"));
-      loom_output_stream_t stream;
-      loom_output_stream_for_builder(output, &stream);
-      IREE_RETURN_IF_ERROR(loom_runtime_compilation_write(report, &stream));
-    }
-  }
-  if (include_status) {
-    if (admission->incarnation) {
-      static const char* const operations[] = {"idle", "waiting", "activating",
-                                               "deactivating"};
-      IREE_RETURN_IF_ERROR(iree_string_builder_append_format(
-          output,
-          ",\"parameter_operation\":\"%s\",\"parameter_component\":\"%s\"",
-          operations[admission->parameter_operation],
-          loom_serve_model_component_name(admission->parameter_component)));
-    }
-    if (admission->incarnation) {
-      IREE_RETURN_IF_ERROR(
-          loom_serve_router_describe_parameters(admission, output));
-    }
-    const loom_service_snapshot_t state =
-        loom_serve_registry_snapshot(admission);
-    IREE_RETURN_IF_ERROR(
-        iree_string_builder_append_cstring(output, ",\"status\":{\"phase\":"));
-    IREE_RETURN_IF_ERROR(
-        loom_serve_router_quote(output, iree_make_cstring_view(state.phase)));
-    IREE_RETURN_IF_ERROR(iree_string_builder_append_format(
-        output,
-        ",\"queued_requests\":%zu,\"active_requests\":%zu,"
-        "\"oldest_queued_age_seconds\":%.9f,\"oldest_active_age_seconds\":%."
-        "9f,\"admission\":\"%s\",\"held_requests\":%zu,"
-        "\"tokenizer_requests\":%zu}",
-        state.queued_requests, state.active_requests,
-        state.oldest_queued_age / 1e9, state.oldest_active_age / 1e9,
-        loom_serve_router_admission_phase(admission, &state),
-        admission->held_count, admission->tokenizer_count));
-  }
-  return iree_string_builder_append_cstring(output, "}}");
-}
-
 static iree_status_t loom_serve_router_describe_server(
     const loom_serve_router_t* router, iree_string_builder_t* output) {
   const loom_serve_http_request_limits_t limits =
       loom_serve_http_server_request_limits(router->server);
+  const loom_runtime_telemetry_identity_t identity =
+      loom_runtime_telemetry_stream_identity(
+          loom_serve_http_server_diagnostics(router->server));
   IREE_RETURN_IF_ERROR(iree_string_builder_append_format(
       output,
-      "{\"worker_count\":%zu,\"model_capacity\":%zu,"
+      "{\"identity\":\"%" PRIu64 ":%" PRIu64 "\",\"time_ns\":\"%" PRId64
+      "\",\"worker_count\":%zu,\"model_capacity\":%zu,"
       "\"connection_capacity\":%zu,\"request_limits\":{"
       "\"header_byte_capacity\":%zu,\"body_byte_capacity\":%zu,"
       "\"header_capacity\":%zu,\"multipart_header_byte_capacity\":%zu,"
       "\"multipart_part_capacity\":%zu},\"held_request_capacity\":%zu,"
       "\"held_requests\":%zu,\"observer_capacity\":%zu,\"observers\":%zu,"
       "\"resources\":",
+      identity.created_ns, identity.ordinal, iree_time_now(),
       iree_task_executor_worker_count(router->owner.executor),
       router->driver.runtime.capacity,
       loom_serve_http_server_connection_capacity(router->server),
@@ -1161,8 +863,7 @@ static void loom_serve_router_held_collect(loom_serve_router_t* router,
       loom_serve_router_consume_request_status(
           router, loom_serve_router_reject_unavailable_model(
                       router, entry.claim, state));
-    } else if (!state->closed &&
-               state->phase == LOOM_SERVE_REGISTRATION_READY &&
+    } else if (loom_serve_registry_can_admit(state) &&
                admitted < router->request_capacity) {
       loom_serve_router_admit(router, entry.service_index, entry.claim,
                               entry.request);
@@ -1185,7 +886,7 @@ static iree_status_t loom_serve_router_send_model(
   iree_string_builder_t* output = &router->output;
   iree_string_builder_reset(output);
   iree_status_t status =
-      loom_serve_router_describe_service(model, include_status, output);
+      loom_serve_http_model_write_json(model, include_status, output);
   if (iree_status_is_ok(status)) {
     status = loom_serve_router_reply_json(claim, response_status, false,
                                           iree_string_builder_view(output));
@@ -1481,6 +1182,13 @@ static iree_status_t loom_serve_router_inference_readiness(
   return status;
 }
 
+static iree_status_t loom_serve_router_forbidden(
+    loom_serve_router_t* router, loom_serve_http_claim_t* claim) {
+  return loom_serve_http_response_reject(
+      claim, LOOM_SERVE_HTTP_STATUS_FORBIDDEN,
+      IREE_SV("operation is disabled on this listener"), &router->output);
+}
+
 static iree_status_t loom_serve_router_route(loom_serve_router_t* router,
                                              loom_serve_http_claim_t* claim) {
   iree_string_builder_t* output = &router->output;
@@ -1488,10 +1196,55 @@ static iree_status_t loom_serve_router_route(loom_serve_router_t* router,
       loom_serve_http_claim_request(claim);
   const iree_string_view_t path = request->path;
   const bool get = iree_string_view_equal(request->method, IREE_SV("GET"));
-  if (get && loom_serve_dashboard_try_send(router->server, claim)) {
+  const loom_serve_http_access_t access = loom_serve_http_claim_access(claim);
+  if (get && iree_string_view_equal(path, IREE_SV("/v1/config"))) {
+    if (!(access & LOOM_SERVE_HTTP_ACCESS_MANAGE)) {
+      return loom_serve_router_forbidden(router, claim);
+    }
+    iree_string_builder_reset(output);
+    iree_status_t status =
+        loom_serve_registry_write_catalog(router->driver.registry, output);
+    if (!iree_status_is_ok(status)) {
+      return loom_serve_http_response_error(router->server, claim, status,
+                                            output);
+    }
+    const iree_string_pair_t fields[] = {
+        {.key = IREE_SV("Content-Disposition"),
+         .value = IREE_SV("attachment; filename=\"loom-models.json\"")},
+        {.key = IREE_SV("Cache-Control"),
+         .value = IREE_SV("private, no-store")},
+        {.key = IREE_SV("X-Content-Type-Options"), .value = IREE_SV("nosniff")},
+    };
+    const loom_serve_http_response_head_t head = {
+        .status = LOOM_SERVE_HTTP_STATUS_OK,
+        .content_type = IREE_SV("application/json"),
+        .fields = {IREE_ARRAYSIZE(fields), fields},
+    };
+    bool delivered = false;
+    return loom_serve_http_response_send(
+        claim, &head, iree_string_builder_view(output), &delivered);
+  }
+  if (get && iree_string_view_equal(path, IREE_SV("/v1/dashboard"))) {
+    iree_string_builder_reset(output);
+    iree_status_t status = iree_string_builder_append_format(
+        output, "{\"conversation\":%s,\"management\":%s,\"telemetry\":%s}",
+        access & LOOM_SERVE_HTTP_PAGE_CONVERSATION ? "true" : "false",
+        access & LOOM_SERVE_HTTP_PAGE_MANAGEMENT ? "true" : "false",
+        access & LOOM_SERVE_HTTP_PAGE_TELEMETRY ? "true" : "false");
+    if (!iree_status_is_ok(status)) {
+      loom_serve_http_claim_abort(claim);
+      return status;
+    }
+    return loom_serve_router_reply_json(claim, LOOM_SERVE_HTTP_STATUS_OK, true,
+                                        iree_string_builder_view(output));
+  }
+  if (get && loom_serve_dashboard_try_send(router->server, claim, output)) {
     return iree_ok_status();
   }
   if (get && iree_string_view_equal(path, IREE_SV("/v1/observe"))) {
+    if (!(access & LOOM_SERVE_HTTP_ACCESS_OBSERVE)) {
+      return loom_serve_router_forbidden(router, claim);
+    }
     if (router->held.count + router->logs.count +
             loom_serve_http_live_count(router->live) +
             loom_serve_http_variants_claims(router->variants) >=
@@ -1514,6 +1267,9 @@ static iree_status_t loom_serve_router_route(loom_serve_router_t* router,
     return iree_ok_status();
   }
   if (loom_serve_http_variants_handles(request)) {
+    if (!(access & LOOM_SERVE_HTTP_ACCESS_MANAGE)) {
+      return loom_serve_router_forbidden(router, claim);
+    }
     const bool allow_wait =
         router->held.count + router->logs.count +
             loom_serve_http_live_count(router->live) +
@@ -1523,18 +1279,33 @@ static iree_status_t loom_serve_router_route(loom_serve_router_t* router,
                                            output);
   }
   if (get && iree_string_view_equal(path, IREE_SV("/v1/requests"))) {
+    if (!(access &
+          (LOOM_SERVE_HTTP_ACCESS_MANAGE | LOOM_SERVE_HTTP_ACCESS_INFER))) {
+      return loom_serve_router_forbidden(router, claim);
+    }
     return loom_serve_router_inspect(router, claim, request,
                                      LOOM_SERVE_HTTP_INSPECT_REQUESTS);
   }
   if (get && iree_string_view_equal(path, IREE_SV("/v1/sessions"))) {
+    if (!(access &
+          (LOOM_SERVE_HTTP_ACCESS_MANAGE | LOOM_SERVE_HTTP_ACCESS_INFER))) {
+      return loom_serve_router_forbidden(router, claim);
+    }
     return loom_serve_router_inspect(router, claim, request,
                                      LOOM_SERVE_HTTP_INSPECT_SESSIONS);
   }
   if (get && (iree_string_view_equal(path, IREE_SV("/logz")) ||
               iree_string_view_equal(path, IREE_SV("/logz/stream")))) {
+    if (!(access &
+          (LOOM_SERVE_HTTP_ACCESS_MANAGE | LOOM_SERVE_HTTP_ACCESS_OBSERVE))) {
+      return loom_serve_router_forbidden(router, claim);
+    }
     return loom_serve_router_logs(router, claim, request);
   }
   if (get && iree_string_view_equal(path, IREE_SV("/metrics"))) {
+    if (!(access & LOOM_SERVE_HTTP_ACCESS_OBSERVE)) {
+      return loom_serve_router_forbidden(router, claim);
+    }
     iree_status_t status =
         loom_serve_http_metrics_format(router->driver.registry, output);
     if (iree_status_is_ok(status)) {
@@ -1571,6 +1342,10 @@ static iree_status_t loom_serve_router_route(loom_serve_router_t* router,
     }
   }
   if (get && (include_status || list_models)) {
+    if (include_status && !(access & (LOOM_SERVE_HTTP_ACCESS_MANAGE |
+                                      LOOM_SERVE_HTTP_ACCESS_OBSERVE))) {
+      return loom_serve_router_forbidden(router, claim);
+    }
     iree_string_builder_reset(output);
     iree_status_t status = iree_string_builder_append_cstring(
         output, "{\"object\":\"list\",\"data\":[");
@@ -1590,7 +1365,7 @@ static iree_status_t loom_serve_router_route(loom_serve_router_t* router,
       first = false;
       if (iree_status_is_ok(status)) {
         status =
-            loom_serve_router_describe_service(model, include_status, output);
+            loom_serve_http_model_write_json(model, include_status, output);
       }
     }
     if (iree_status_is_ok(status)) {
@@ -1623,10 +1398,14 @@ static iree_status_t loom_serve_router_route(loom_serve_router_t* router,
       iree_string_view_equal(path, IREE_SV("/v1/models/unregister"));
   const bool deactivate =
       iree_string_view_equal(path, IREE_SV("/v1/models/deactivate"));
+  const bool trim = iree_string_view_equal(path, IREE_SV("/v1/models/trim"));
   const bool activate =
       iree_string_view_equal(path, IREE_SV("/v1/models/activate"));
   const bool pin = iree_string_view_equal(path, IREE_SV("/v1/models/pin"));
   const bool unpin = iree_string_view_equal(path, IREE_SV("/v1/models/unpin"));
+  const bool component_control = activate || deactivate || pin || unpin;
+  const bool model_control =
+      component_control || trim || drain || undrain || unregister;
   const bool post = iree_string_view_equal(request->method, IREE_SV("POST"));
   if ((!checkpoint && !post) ||
       (checkpoint && !post &&
@@ -1634,6 +1413,16 @@ static iree_status_t loom_serve_router_route(loom_serve_router_t* router,
     return loom_serve_http_response_reject(
         claim, LOOM_SERVE_HTTP_STATUS_NOT_FOUND,
         IREE_SV("unknown service endpoint"), output);
+  }
+  const bool control =
+      iree_string_view_starts_with(path, IREE_SV("/v1/models/")) ||
+      iree_string_view_starts_with(path, IREE_SV("/v1/pools/")) ||
+      iree_string_view_starts_with(path, IREE_SV("/v1/devices/")) ||
+      iree_string_view_equal(path, IREE_SV("/v1/audio/voices")) ||
+      iree_string_view_equal(path, IREE_SV("/v1/audio/voices/remove"));
+  if (!(access & (control ? LOOM_SERVE_HTTP_ACCESS_MANAGE
+                          : LOOM_SERVE_HTTP_ACCESS_INFER))) {
+    return loom_serve_router_forbidden(router, claim);
   }
   if (post && iree_string_view_equal(path, IREE_SV("/v1/models/register"))) {
     return loom_serve_router_register(router, claim, request);
@@ -1658,12 +1447,8 @@ static iree_status_t loom_serve_router_route(loom_serve_router_t* router,
     }
   } else {
     iree_status_t status = loom_serve_router_read_model(
-        request,
-        drain || undrain || unregister || deactivate || activate || pin ||
-            unpin,
-        unregister ? &removal : NULL,
-        activate || deactivate || pin || unpin ? &component : NULL, output,
-        &name);
+        request, model_control, unregister ? &removal : NULL,
+        component_control ? &component : NULL, output, &name);
     has_name = name.data != NULL;
     if (iree_status_is_ok(status) && !has_name) {
       const iree_host_size_t count =
@@ -1692,15 +1477,36 @@ static iree_status_t loom_serve_router_route(loom_serve_router_t* router,
         loom_serve_router_model_at(router, i);
     if (state->service.name.size &&
         (!has_name || iree_string_view_equal(name, state->service.name))) {
-      if (unregister) {
-        iree_status_t status = loom_serve_registry_remove(state, removal);
+      if (model_control) {
+        iree_string_view_t expected;
+        char storage[36];
+        if (loom_serve_http_request_lookup_header(
+                request, IREE_SV("X-Loom-If-Admission"), &expected) &&
+            (!state->incarnation || state->removal ||
+             !iree_string_view_equal(
+                 expected,
+                 loom_serve_http_model_admission_revision(state, storage)))) {
+          return loom_serve_http_response_reject(
+              claim, LOOM_SERVE_HTTP_STATUS_PRECONDITION_FAILED,
+              IREE_SV(
+                  "registration or admission changed; refresh before retrying"),
+              output);
+        }
+      }
+      if (unregister || trim) {
+        iree_status_t status = unregister
+                                   ? loom_serve_registry_remove(state, removal)
+                                   : loom_serve_registry_trim(state);
         if (!iree_status_is_ok(status)) {
           return loom_serve_http_response_error(router->server, claim, status,
-                                                &router->output);
+                                                output);
         }
-        return loom_serve_router_send_model(router, state, claim,
-                                            LOOM_SERVE_HTTP_STATUS_ACCEPTED,
-                                            /*include_status=*/true);
+        return loom_serve_router_send_model(
+            router, state, claim,
+            unregister || state->deactivating_components
+                ? LOOM_SERVE_HTTP_STATUS_ACCEPTED
+                : LOOM_SERVE_HTTP_STATUS_OK,
+            /*include_status=*/true);
       }
       if (pin || unpin) {
         iree_status_t status =
@@ -1769,8 +1575,7 @@ static iree_status_t loom_serve_router_route(loom_serve_router_t* router,
         loom_serve_router_admit(router, i, claim, request);
         return iree_ok_status();
       }
-      if (state->closed || state->held_count ||
-          state->phase != LOOM_SERVE_REGISTRATION_READY) {
+      if (!loom_serve_registry_can_admit(state) || state->held_count) {
         if (router->held.count == router->held.capacity ||
             router->held.count + router->logs.count +
                     loom_serve_http_live_count(router->live) +
@@ -1815,6 +1620,7 @@ static iree_status_t loom_serve_router_accept(loom_serve_router_t* router,
   const bool post = iree_string_view_equal(request->method, IREE_SV("POST"));
   const bool shared_trim =
       post &&
+      (loom_serve_http_claim_access(claim) & LOOM_SERVE_HTTP_ACCESS_MANAGE) &&
       (iree_string_view_equal(request->path, IREE_SV("/v1/pools/trim")) ||
        iree_string_view_equal(request->path, IREE_SV("/v1/devices/trim")));
   iree_status_t status = loom_serve_router_route(router, claim);

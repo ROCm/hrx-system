@@ -197,9 +197,14 @@ loom_runtime_residency_cache_t* loom_runtime_residency_cache(
 void loom_runtime_residency_set_pinned(loom_runtime_residency_t* residency,
                                        bool pinned);
 
-// Whether accepted consumers or persistent retention exclude policy eviction.
+// Whether this working set owns a consumer or persistent retention pin.
 // Read on the serialized owner; this does not acquire or release protection.
 bool loom_runtime_residency_is_pinned(
+    const loom_runtime_residency_t* residency);
+
+// Whether any borrower protects weights that deactivation would release.
+// A pin acquired after a group's release started cannot cancel that release.
+bool loom_runtime_residency_release_blocked(
     const loom_runtime_residency_t* residency);
 
 // Cold projection of one model's state after eligible histories retire.
@@ -394,6 +399,8 @@ typedef struct loom_runtime_residency_snapshot_t {
   bool active;
   // Physical parameter backing can be reclaimed without destroying the model.
   bool elastic;
+  // A local or shared pin prevents starting a weight release on this set.
+  bool release_blocked;
   // Accepted-consumer and explicit-retention pins, excluding persistent policy.
   iree_host_size_t pin_count;
   // New-work FIFO turns, including joint parameter/state admission retries;

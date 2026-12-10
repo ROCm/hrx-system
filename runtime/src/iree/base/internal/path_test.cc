@@ -283,6 +283,20 @@ TEST(FilePathTest, ToWin32ConvertsUncPath) {
   iree_allocator_free(iree_allocator_system(), converted_path);
 }
 
+TEST(FilePathTest, ToWin32AbsoluteProducesComposableDriveAndUncPaths) {
+  auto expect_path = [](iree_string_view_t path, const wchar_t* expected) {
+    wchar_t* absolute = nullptr;
+    IREE_ASSERT_OK(iree_file_path_to_win32_absolute(
+        path, iree_allocator_system(), &absolute));
+    EXPECT_STREQ(absolute, expected);
+    iree_allocator_free(iree_allocator_system(), absolute);
+  };
+  expect_path(IREE_SV("C:/models/../assets/\xE8\xB7\xAF"),
+              L"C:\\assets\\\u8def");
+  expect_path(IREE_SV("\\\\server\\share\\models/../assets"),
+              L"\\\\server\\share\\assets");
+}
+
 TEST(FilePathTest, ToWin32PreservesNamespacePaths) {
   auto expect_preserved = [](iree_string_view_t input,
                              const wchar_t* expected) {

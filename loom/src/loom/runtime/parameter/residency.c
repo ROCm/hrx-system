@@ -252,6 +252,20 @@ bool loom_runtime_residency_is_pinned(
   return residency->pin_count || residency->pinned;
 }
 
+bool loom_runtime_residency_release_blocked(
+    const loom_runtime_residency_t* residency) {
+  if (loom_runtime_residency_is_pinned(residency)) {
+    return true;
+  }
+  for (iree_host_size_t i = 0; i < residency->group_count; ++i) {
+    const loom_runtime_residency_group_t* group = residency->entries[i].group;
+    if (!group->releasing && loom_runtime_residency_group_is_pinned(group)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 void loom_runtime_residency_group_set_pinned(
     loom_runtime_residency_group_t* group, bool pinned) {
   if (group->pinned != pinned) {
@@ -371,6 +385,7 @@ loom_runtime_residency_snapshot_t loom_runtime_residency_snapshot(
   return (loom_runtime_residency_snapshot_t){
       .active = active,
       .elastic = residency->cache->pool != NULL,
+      .release_blocked = loom_runtime_residency_release_blocked(residency),
       .pin_count = residency->pin_count,
       .admission = {.waiting = waiting,
                     .count = residency->admission.count,
@@ -496,13 +511,8 @@ iree_status_t loom_runtime_residency_group_deactivate(
 iree_status_t loom_runtime_residency_deactivate(
     loom_runtime_residency_t* residency, bool* out_complete) {
   *out_complete = false;
-  bool pinned = residency->pin_count || residency->pinned;
-  for (iree_host_size_t i = 0; i < residency->group_count; ++i) {
-    const loom_runtime_residency_group_t* group = residency->entries[i].group;
-    pinned |=
-        !group->releasing && loom_runtime_residency_group_is_pinned(group);
-  }
-  if (pinned || !residency->cache->pool) {
+  if (loom_runtime_residency_release_blocked(residency) ||
+      !residency->cache->pool) {
     return iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
                             "deactivation requires unpinned elastic residency");
   }
