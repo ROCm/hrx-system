@@ -70,6 +70,18 @@ iree_byte_sequence_length(const iree_byte_sequence_t* sequence);
 IREE_API_EXPORT bool iree_byte_sequence_try_get_contiguous_span(
     const iree_byte_sequence_t* sequence, iree_const_byte_span_t* out_span);
 
+// Attempts to expose [offset, offset + length) as one contiguous immutable
+// span.
+//
+// Returns true and populates |out_span| when the requested logical range is
+// already contiguous. The span remains valid while |sequence| is retained.
+// Empty valid ranges return true with an empty span. Returns false and leaves
+// |out_span| empty when the range crosses a segment boundary or lies outside
+// the sequence. No allocation, copying, mapping, or locking is performed.
+IREE_API_EXPORT bool iree_byte_sequence_try_get_contiguous_range(
+    const iree_byte_sequence_t* sequence, uint64_t offset, uint64_t length,
+    iree_const_byte_span_t* out_span);
+
 // Enumerates every non-empty segment in |sequence| in logical byte order.
 //
 // Implementations perform no allocation, copying, mapping, or locking and
@@ -128,6 +140,20 @@ IREE_API_EXPORT iree_status_t iree_byte_sequence_create_concat(
     iree_host_size_t sequence_count, iree_byte_sequence_t* const* sequences,
     iree_allocator_t host_allocator, iree_byte_sequence_t** out_sequence);
 
+// Creates a sequence containing [offset, offset + length) of |source|.
+//
+// The returned sequence retains |source| and exposes the requested logical
+// range without copying its bytes. A slice covering the complete source
+// retains and returns |source| directly. Empty ranges produce real empty
+// sequences and remain valid independently of the caller's source reference.
+//
+// On success the caller owns |out_sequence| and source ownership is unchanged.
+// An invalid range fails with OUT_OF_RANGE. On any failure |out_sequence| is
+// NULL and |source| is not retained.
+IREE_API_EXPORT iree_status_t iree_byte_sequence_create_slice(
+    iree_byte_sequence_t* source, uint64_t offset, uint64_t length,
+    iree_allocator_t host_allocator, iree_byte_sequence_t** out_sequence);
+
 // Clones |sequence| into one contiguous caller-owned allocation.
 //
 // The returned span is independent of |sequence| and must be freed with
@@ -156,6 +182,11 @@ typedef struct iree_byte_sequence_vtable_t {
   // indicates that the representation is never directly contiguous.
   bool(IREE_API_PTR* try_get_contiguous_span)(
       const iree_byte_sequence_t* sequence, iree_const_byte_span_t* out_span);
+  // Attempts to expose one logical range as a stable contiguous span. NULL
+  // indicates that only complete-sequence contiguity can be queried.
+  bool(IREE_API_PTR* try_get_contiguous_range)(
+      const iree_byte_sequence_t* sequence, uint64_t offset, uint64_t length,
+      iree_const_byte_span_t* out_span);
 } iree_byte_sequence_vtable_t;
 
 // Base structure embedded at offset zero by byte sequence implementations.

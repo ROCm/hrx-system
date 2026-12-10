@@ -33,6 +33,25 @@ none
 
 // ====
 
+// A transfer needs the old source and publishes the new destination. Once
+// it reads the source, refilling that register and consuming the destination
+// can proceed independently.
+// RUN: emit low-schedule-query @refill_source kind=state strategy=resource-stall consumer=*
+test.target<low_core> @target
+
+low.func.def target<test.low.core>(@target) @refill_source(%source: reg<test.recolor.state>, %next: reg<test.i32>) -> (reg<test.i32>) asm {
+  %active = test.state.assign.fixed %source
+  test.fixed.state.assign.i32 %next
+  %value = test.state.sample.i32
+  return %value
+}
+
+// ----
+node 1 <- 0
+node 2 <- 0
+
+// ====
+
 // Ordinary readers do not serialize each other when there are no writers.
 // RUN: emit low-schedule-query @read_only_state kind=state strategy=resource-stall consumer=*
 test.target<low_core> @target

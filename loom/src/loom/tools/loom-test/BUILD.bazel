@@ -56,12 +56,12 @@ _SPIRV_VULKAN_TARGET_DEPS = iree_select({
 })
 
 _XDNA_TARGET_COPTS = iree_select({
-    "//loom/config/execute:aie2p_xdna_hal": ["-DLOOM_TEST_HAVE_XDNA=1"],
+    "//loom/config/execute:xdna_hal": ["-DLOOM_TEST_HAVE_XDNA=1"],
     "//conditions:default": [],
 })
 
 _XDNA_TARGET_DEPS = iree_select({
-    "//loom/config/execute:aie2p_xdna_hal": [
+    "//loom/config/execute:xdna_hal": [
         "//loom/binding/c/target/amd/xdna:iree_hal",
     ],
     "//conditions:default": [],

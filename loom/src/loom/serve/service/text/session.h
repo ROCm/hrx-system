@@ -124,6 +124,23 @@ typedef struct loom_serve_text_session_t {
     iree_host_size_t reserved_tokens;
     // First selected token time, including a possible immediate EOS.
     iree_time_t first_token_time;
+    // Model-completed accounting independent of CPU output translation.
+    struct {
+      // Uncached caller input tokens consumed by completed prefill work.
+      iree_host_size_t processed_input_tokens;
+      // Selected outputs after the initial host-observed output group.
+      iree_host_size_t timed_output_tokens;
+      // Exact speculative candidates reported before any unknown result.
+      iree_host_size_t proposed_draft_tokens;
+      // Candidate inputs accepted by target verification.
+      iree_host_size_t accepted_draft_tokens;
+      // First host observation containing selected output, or zero beforehand.
+      iree_time_t first_output_time;
+      // Most recent host observation containing selected output.
+      iree_time_t last_output_time;
+      // At least one contributing result omitted its proposal count.
+      bool draft_counts_unknown;
+    } completed;
     // CPU-produced publication metadata consumed after its borrow returns.
     struct {
       // The staged output contains content, reasoning, or tool calls. Cleared

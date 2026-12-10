@@ -94,7 +94,7 @@ iree_status_t loom_serve_websocket_handshake(
     iree_string_view_t subprotocol, iree_string_builder_t* response) {
   iree_string_view_t value = iree_string_view_empty();
   if (!iree_string_view_equal(request->method, IREE_SV("GET")) ||
-      !iree_string_view_is_empty(request->body) ||
+      loom_serve_http_request_body_length(request) != 0 ||
       !loom_serve_http_request_lookup_header(request, IREE_SV("Host"),
                                              &value) ||
       iree_string_view_is_empty(value)) {

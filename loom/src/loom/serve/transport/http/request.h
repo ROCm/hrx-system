@@ -30,6 +30,16 @@ typedef struct loom_serve_http_request_limits_t {
   iree_host_size_t multipart_part_capacity;
 } loom_serve_http_request_limits_t;
 
+// HTTP response class for a client-authored request parsing failure.
+// Infrastructure and API misuse failures are not client rejections.
+typedef enum loom_serve_http_request_rejection_e {
+  LOOM_SERVE_HTTP_REQUEST_REJECTION_NONE = 0,
+  LOOM_SERVE_HTTP_REQUEST_REJECTION_BAD_REQUEST,
+  LOOM_SERVE_HTTP_REQUEST_REJECTION_BODY_TOO_LARGE,
+  LOOM_SERVE_HTTP_REQUEST_REJECTION_CONTENT_TOO_LARGE,
+  LOOM_SERVE_HTTP_REQUEST_REJECTION_HEADERS_TOO_LARGE,
+} loom_serve_http_request_rejection_t;
+
 // One fully framed HTTP/1.1 request.
 typedef struct loom_serve_http_request_t {
   // Case-sensitive HTTP method token.
@@ -42,7 +52,8 @@ typedef struct loom_serve_http_request_t {
   iree_string_pair_list_t headers;
   // Body after Content-Length or chunked framing, empty without either.
   // Chunk extensions and trailers are discarded, never merged into headers.
-  iree_string_view_t body;
+  // The parser owns this reference; callers may retain it.
+  iree_byte_sequence_t* body;
   // Parsed ordered form fields borrowing this request; NULL for other media.
   const loom_serve_http_multipart_t* multipart;
 } loom_serve_http_request_t;
@@ -72,6 +83,32 @@ iree_status_t loom_serve_http_request_parser_feed(
     loom_serve_http_request_parser_t* parser, iree_const_byte_span_t chunk,
     const loom_serve_http_request_t** out_request, bool* out_send_continue);
 
+// Prepares parser-owned storage for one direct transport receive.
+//
+// The prepared buffer remains stable until it is consumed, finalized at EOF,
+// or the parser is destroyed. Preparation may allocate one segmented body
+// block. Once prepared, loom_serve_http_request_parser_receive_buffer() is an
+// infallible query suitable for a carrier receive-buffer provider.
+iree_status_t loom_serve_http_request_parser_prepare_receive(
+    loom_serve_http_request_parser_t* parser);
+
+// Returns the parser-owned buffer prepared for the next transport receive.
+// The buffer is nonempty after successful preparation and may be written by
+// the transport. The parser retains ownership of the backing storage.
+iree_byte_span_t loom_serve_http_request_parser_receive_buffer(
+    loom_serve_http_request_parser_t* parser);
+
+// Consumes bytes written into the prefix of the prepared receive buffer.
+//
+// Body payloads already reside in the mutable segmented owner and are
+// published in place. Chunked framing is removed by compacting decoded payload
+// bytes within that same unpublished tail. This function prepares the next
+// receive buffer before returning, including terminal scratch storage needed
+// by an upgraded protocol.
+iree_status_t loom_serve_http_request_parser_consume_receive(
+    loom_serve_http_request_parser_t* parser, iree_host_size_t length,
+    const loom_serve_http_request_t** out_request, bool* out_send_continue);
+
 // Completes an EOF boundary or diagnoses a truncated request.
 //
 // A previously completed request is returned unchanged. Incomplete headers or
@@ -80,11 +117,28 @@ iree_status_t loom_serve_http_request_parser_finalize(
     loom_serve_http_request_parser_t* parser,
     const loom_serve_http_request_t** out_request);
 
+// Returns the response class for a terminal client-authored parse failure.
+// Active and completed parsers, infrastructure failures, and API misuse return
+// LOOM_SERVE_HTTP_REQUEST_REJECTION_NONE.
+loom_serve_http_request_rejection_t loom_serve_http_request_parser_rejection(
+    const loom_serve_http_request_parser_t* parser);
+
 // Looks up one completed header name using ASCII case-insensitive comparison.
 // Returns false when absent and leaves |out_value| empty.
 bool loom_serve_http_request_lookup_header(
     const loom_serve_http_request_t* request, iree_string_view_t name,
     iree_string_view_t* out_value);
+
+// Returns the logical decoded body length. NULL returns zero.
+uint64_t loom_serve_http_request_body_length(
+    const loom_serve_http_request_t* request);
+
+// Borrows a contiguous text view of a completed non-multipart request body.
+// The HTTP parser materializes non-multipart bodies because current JSON and
+// text decoders require contiguous input. Multipart payloads remain segmented
+// and must be consumed through their byte sequences instead.
+iree_string_view_t loom_serve_http_request_body_text(
+    const loom_serve_http_request_t* request);
 
 #ifdef __cplusplus
 }  // extern "C"

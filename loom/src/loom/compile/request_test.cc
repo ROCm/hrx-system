@@ -52,6 +52,21 @@ static iree_status_t ProjectTargetFacts(const loom_target_profile_t* profile,
   return iree_ok_status();
 }
 
+static const loom_target_fact_type_t kOtherTargetFactType = {
+    .name = IREE_SVL("other"),
+    .storage_size = sizeof(loom_target_facts_t),
+};
+static const loom_target_profile_type_t kOtherTargetProfileType = {
+    .name = IREE_SVL("OtherTargetFamily123"),
+    .storage_size = sizeof(loom_target_profile_t),
+    .fact_type = &kOtherTargetFactType,
+    .project_facts = ProjectTargetFacts,
+    .equal = loom_target_profile_equal_common,
+};
+static const loom_target_profile_t kOtherTargetProfile = {
+    .type = &kOtherTargetProfileType,
+    .target_bundle = &kTargetBundle,
+};
 static const loom_target_profile_type_t kTargetProfileType = {
     .name = IREE_SVL("TargetFamily123"),
     .storage_size = sizeof(loom_target_profile_t),
@@ -837,6 +852,37 @@ kernel.def @Kernel123() {
   ASSERT_EQ(request.selection.roots.count, 1u);
   EXPECT_TRUE(iree_string_view_equal(request.selection.roots.values[0],
                                      IREE_SV("Kernel123")));
+}
+
+TEST_F(CompileRequestTest, RejectsCrossFamilyAnnotationOnlyRetargeting) {
+  ModulePtr module = Parse(R"(
+test.target<low_core> @Target789 {
+  subgroup_size = 32
+}
+kernel.def target(@Target789) @Kernel123() {
+  %one = index.constant 1 : index
+  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
+} launch() {
+  kernel.return
+}
+)");
+  const loom_compile_request_options_t options = {
+      .target_profile = &kOtherTargetProfile,
+  };
+  loom_compile_request_t request = {};
+  iree::Status status(loom_compile_request_resolve(
+      module.get(), &options, &environment_, &request_arena_, &request,
+      &request_error_count_));
+
+  EXPECT_THAT(status, StatusIs(iree::StatusCode::kInvalidArgument));
+  EXPECT_THAT(
+      status.ToString(),
+      HasSubstr("target family 'OtherTargetFamily123' cannot specialize roots "
+                "authored for target family 'test'"));
+  EXPECT_THAT(status.ToString(),
+              HasSubstr("Changing only a root target annotation does not make "
+                        "target-specific fragment layouts, memory layouts, or "
+                        "operations portable"));
 }
 
 TEST_F(CompileRequestTest, ModuleFormatSelection) {

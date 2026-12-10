@@ -724,6 +724,11 @@ TEST(DescriptorEncodingTest, VectorPredicatesMatchOracleInstructionEncodings) {
       {"amd.xdna.aie2p.select.i16x32.mask64",
        {"x0", "x2", "x4", "l8"},
        {0x38, 0x02, 0x12, 0x18}},
+      // The predicate bank is r16..r31. Only the low four bits of
+      // the physical register number enter the instruction.
+      {"amd.xdna.aie2p.select.i16x32.native",
+       {"x0", "x2", "x4", "r31"},
+       {0x38, 0x7A, 0x12, 0x18}},
       {"amd.xdna.aie2p.select.i32x16.mask64",
        {"x0", "x2", "x4", "l8"},
        {0x38, 0x00, 0x12, 0x18}},

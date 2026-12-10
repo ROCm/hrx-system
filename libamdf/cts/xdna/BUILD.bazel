@@ -60,8 +60,10 @@ amdf_cts_test_suite(
         "//libamdf/cts/util:wait",
         "//third_party:google_test",
     ] + ([
+        "//libamdf/cts/util:mapped_memory",
         "//libamdf/cts/util:native_event",
         "//libamdf/cts/util:native_event_headers",
+        "//libamdf/cts/xdna/util:controller_program",
     ] if name == "kernel_queue" else []),
 ) for name in [
     "kernel_queue",

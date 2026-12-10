@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import signal
@@ -64,6 +65,17 @@ class NativeGpuAdmissionTest(unittest.TestCase):
             "native_identity": {"major": major, "minor": minor},
         }
         return path
+
+    def deny_kfd_properties(self, *properties_paths):
+        denied_paths = set(properties_paths)
+        read_text = Path.read_text
+
+        def read_authorized_files(path, *args, **kwargs):
+            if path in denied_paths:
+                raise PermissionError(errno.EPERM, "KFD node denied", path)
+            return read_text(path, *args, **kwargs)
+
+        return mock.patch.object(Path, "read_text", new=read_authorized_files)
 
     def run_job(self, *, target="gfx120X-all", activation=0, warnings=("", "")):
         self.queries = []
@@ -153,6 +165,43 @@ class NativeGpuAdmissionTest(unittest.TestCase):
         self.assertEqual(self.run_job(target="gfx942"), 0)
         self.assertEqual(self.queries, [second])
         self.assert_admitted(second)
+
+    def test_process_rank_selects_the_only_cgroup_visible_gpu(self):
+        hidden = self.topology / "1"
+        hidden.mkdir()
+        hidden_properties = hidden / "properties"
+        hidden_properties.write_text(
+            "simd_count 64\nunique_id 4660\ndrm_render_minor 129\n"
+        )
+        visible = self.gpu("/dev/zero", "gfx942", 2)
+        with self.deny_kfd_properties(hidden_properties):
+            for assignment in ("1", "0,0"):
+                with self.subTest(assignment=assignment):
+                    os.environ["ROCR_VISIBLE_DEVICES"] = assignment
+                    self.assertNotEqual(self.run_job(target="gfx942"), 0)
+                    self.assertFalse(self.queries)
+                    self.assertFalse(self.exports.exists())
+
+            os.environ["ROCR_VISIBLE_DEVICES"] = "0"
+            self.assertEqual(self.run_job(target="gfx942"), 0)
+        self.assertEqual(self.queries, [visible])
+        self.assert_admitted(visible)
+
+    def test_process_rank_stays_ambiguous_with_multiple_cgroup_visible_gpus(self):
+        hidden = self.topology / "1"
+        hidden.mkdir()
+        hidden_properties = hidden / "properties"
+        hidden_properties.write_text(
+            "simd_count 64\nunique_id 4660\ndrm_render_minor 129\n"
+        )
+        self.gpu("/dev/zero", "gfx942", 2)
+        self.gpu("/dev/full", "gfx942", 3)
+        os.environ["ROCR_VISIBLE_DEVICES"] = "0"
+
+        with self.deny_kfd_properties(hidden_properties):
+            self.assertNotEqual(self.run_job(target="gfx942"), 0)
+        self.assertFalse(self.queries)
+        self.assertFalse(self.exports.exists())
 
     def test_missing_mount_cannot_shift_an_ordinal_onto_another_job(self):
         missing = self.gpu("/dev/null", "gfx1200", 1)

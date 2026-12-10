@@ -13,39 +13,23 @@
 #include "common/context.h"
 #include "common/device.h"
 #include "common/fat_binary.h"
+#include "common/hrx_bridge.h"
 #include "iree/io/file_handle.h"
 
 //===----------------------------------------------------------------------===//
 // Module management
 //===----------------------------------------------------------------------===//
 
-static int iree_hal_streaming_compare_resolve_op_source_ordinals(
-    const void* lhs, const void* rhs) {
-  const iree_hal_streaming_parameter_resolve_op_t* lhs_op =
-      &((const iree_hal_streaming_parameter_op_t*)lhs)->resolve;
-  const iree_hal_streaming_parameter_resolve_op_t* rhs_op =
-      &((const iree_hal_streaming_parameter_op_t*)rhs)->resolve;
-  if (lhs_op->source_ordinal < rhs_op->source_ordinal) {
-    return -1;
-  }
-  if (lhs_op->source_ordinal > rhs_op->source_ordinal) {
-    return 1;
-  }
-  return 0;
-}
-
 static iree_status_t iree_hal_streaming_fat_binary_target_append_unique(
     iree_hal_streaming_fat_binary_target_t* targets,
     iree_host_size_t target_capacity, iree_host_size_t* target_count,
-    const iree_hal_executable_target_t* executable_target) {
-  if (executable_target == NULL ||
-      iree_string_view_is_empty(executable_target->target_key)) {
+    iree_string_view_t target_key) {
+  if (iree_string_view_is_empty(target_key)) {
     return iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
                             "fat-binary target is missing its target key");
   }
   for (iree_host_size_t i = 0; i < *target_count; ++i) {
-    if (iree_string_view_equal(targets[i].executable_target->target_key,
-                               executable_target->target_key)) {
+    if (iree_string_view_equal(targets[i].target_key, target_key)) {
       return iree_ok_status();
     }
   }
@@ -53,551 +37,177 @@ static iree_status_t iree_hal_streaming_fat_binary_target_append_unique(
     return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
                             "fat-binary target capacity exceeded");
   }
-  targets[*target_count].executable_target = executable_target;
+  targets[*target_count].target_key = target_key;
   *target_count += 1;
   return iree_ok_status();
 }
 
-static iree_status_t iree_hal_streaming_fat_binary_targets_from_device(
-    iree_hal_device_t* device, const iree_hal_queue_family_t* queue_family,
-    iree_host_size_t target_capacity,
+static iree_status_t iree_hal_streaming_fat_binary_targets_from_queue(
+    hrx_queue_t queue, iree_host_size_t target_capacity,
     iree_hal_streaming_fat_binary_target_t* targets,
-    iree_host_size_t* out_target_count) {
-  IREE_ASSERT_ARGUMENT(device);
-  IREE_ASSERT_ARGUMENT(queue_family);
+    iree_host_size_t* out_target_count,
+    hrx_executable_target_t* out_load_target) {
+  IREE_ASSERT_ARGUMENT(queue);
   IREE_ASSERT_ARGUMENT(targets);
   IREE_ASSERT_ARGUMENT(out_target_count);
+  IREE_ASSERT_ARGUMENT(out_load_target);
+  *out_load_target = NULL;
 
   iree_host_size_t target_count = 0;
-  const iree_hal_device_spec_t* device_spec = iree_hal_device_spec(device);
-  const iree_hal_device_queue_spec_t* queue_spec =
-      iree_hal_device_spec_queues(device_spec);
-  const iree_hal_physical_device_affinity_t physical_device_affinity =
-      queue_spec->families[iree_hal_queue_family_ordinal(queue_family)]
-          .physical_device_affinity;
-
-  iree_hal_executable_target_selection_t selection = {
-      .family = IREE_SV("amdgpu"),
-      .kind_flags = IREE_HAL_EXECUTABLE_TARGET_KIND_FLAG_EXACT,
-      .physical_device_affinity = physical_device_affinity,
-  };
-  iree_hal_executable_target_selection_result_t result =
-      iree_hal_device_spec_select_executable_target(device_spec, &selection);
-  if (result.outcome == IREE_HAL_EXECUTABLE_TARGET_SELECTION_OUTCOME_NO_MATCH) {
-    return iree_make_status(
-        IREE_STATUS_FAILED_PRECONDITION,
-        "AMDGPU HAL device spec does not report an exact executable target");
-  }
-  if (result.outcome ==
-      IREE_HAL_EXECUTABLE_TARGET_SELECTION_OUTCOME_AMBIGUOUS) {
-    return iree_make_status(
-        IREE_STATUS_FAILED_PRECONDITION,
-        "AMDGPU HAL device spec reports ambiguous exact executable targets");
-  }
+  const hrx_string_view_t family = {.data = "amdgpu", .size = 6};
+  hrx_executable_target_info_t exact_target_info;
+  IREE_RETURN_IF_ERROR(HRX_CALL(hrx_queue_select_executable_target(
+      queue, family, HRX_EXECUTABLE_TARGET_KIND_FLAG_EXACT,
+      &exact_target_info)));
   IREE_RETURN_IF_ERROR(iree_hal_streaming_fat_binary_target_append_unique(
-      targets, target_capacity, &target_count, result.target));
+      targets, target_capacity, &target_count,
+      iree_make_string_view(exact_target_info.target_key.data,
+                            exact_target_info.target_key.size)));
 
-  selection.kind_flags = IREE_HAL_EXECUTABLE_TARGET_KIND_FLAG_GENERIC;
-  result =
-      iree_hal_device_spec_select_executable_target(device_spec, &selection);
-  if (result.outcome ==
-      IREE_HAL_EXECUTABLE_TARGET_SELECTION_OUTCOME_AMBIGUOUS) {
-    return iree_make_status(
-        IREE_STATUS_FAILED_PRECONDITION,
-        "AMDGPU HAL device spec reports ambiguous generic executable targets");
-  }
-  if (result.outcome == IREE_HAL_EXECUTABLE_TARGET_SELECTION_OUTCOME_SELECTED) {
+  hrx_executable_target_info_t generic_target_info;
+  hrx_status_t generic_status = hrx_queue_select_executable_target(
+      queue, family, HRX_EXECUTABLE_TARGET_KIND_FLAG_GENERIC,
+      &generic_target_info);
+  if (hrx_status_is_ok(generic_status)) {
     IREE_RETURN_IF_ERROR(iree_hal_streaming_fat_binary_target_append_unique(
-        targets, target_capacity, &target_count, result.target));
+        targets, target_capacity, &target_count,
+        iree_make_string_view(generic_target_info.target_key.data,
+                              generic_target_info.target_key.size)));
+  } else if (hrx_status_code(generic_status) == HRX_STATUS_NOT_FOUND) {
+    hrx_status_ignore(generic_status);
+  } else {
+    return HRX_CALL(generic_status);
   }
 
   *out_target_count = target_count;
+  *out_load_target = exact_target_info.target;
   return iree_ok_status();
 }
 
-iree_status_t iree_hal_streaming_module_extract_metadata(
-    iree_hal_streaming_module_t* module) {
-  IREE_ASSERT_ARGUMENT(module);
+static uint32_t iree_hal_streaming_native_argument_byte_length(
+    const hrx_executable_export_info_t* export_info) {
+  if (!iree_all_bits_set(
+          export_info->parameter_layout_flags,
+          HRX_EXECUTABLE_PARAMETER_LAYOUT_FLAG_NATIVE_OFFSETS_COMPLETE)) {
+    return 0;
+  }
+  uint32_t byte_length = 0;
+  for (uint32_t i = 0; i < export_info->parameter_count; ++i) {
+    const hrx_executable_parameter_t* parameter = &export_info->parameters[i];
+    byte_length = iree_max(
+        byte_length, (uint32_t)parameter->native_offset + parameter->size);
+  }
+  return byte_length;
+}
+
+iree_status_t iree_hal_streaming_module_create_from_loaded_executables(
+    iree_hal_streaming_context_t* context, bool retain_context,
+    iree_host_size_t executable_count,
+    iree_hal_streaming_loaded_executable_t* loaded_executables,
+    iree_allocator_t host_allocator, iree_hal_streaming_module_t** out_module) {
+  IREE_ASSERT_ARGUMENT(context);
+  IREE_ASSERT(executable_count > 0);
+  IREE_ASSERT_ARGUMENT(loaded_executables);
+  IREE_ASSERT_ARGUMENT(out_module);
+  *out_module = NULL;
   IREE_TRACE_ZONE_BEGIN(z0);
 
-  // Query the number of exported functions.
-  const iree_host_size_t executable_count =
-      module->executable_count ? module->executable_count : 1;
-  iree_status_t status = iree_ok_status();
-  module->symbol_count = 0;
-  for (iree_host_size_t executable_ordinal = 0;
-       iree_status_is_ok(status) && executable_ordinal < executable_count;
-       ++executable_ordinal) {
-    iree_hal_executable_t* executable =
-        module->executables ? module->executables[executable_ordinal]
-                            : module->executable;
-    const iree_host_size_t export_count =
-        iree_hal_executable_export_count(executable);
-    if (IREE_UNLIKELY(export_count > UINT32_MAX)) {
-      status = iree_make_status(
-          IREE_STATUS_OUT_OF_RANGE,
-          "executable export count exceeds the ordinal representation");
-    } else if (IREE_UNLIKELY(!iree_host_size_checked_add(
-                   module->symbol_count, export_count,
-                   &module->symbol_count))) {
-      status = iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
-                                "module export count overflow");
+  iree_host_size_t symbol_count = 0;
+  for (iree_host_size_t i = 0; i < executable_count; ++i) {
+    if (IREE_UNLIKELY(!iree_host_size_checked_add(
+            symbol_count, loaded_executables[i].export_count, &symbol_count))) {
+      IREE_TRACE_ZONE_END(z0);
+      return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
+                              "module export count overflow");
     }
   }
-  if (!iree_status_is_ok(status)) {
-    IREE_TRACE_ZONE_END(z0);
-    return status;
-  }
-  if (module->symbol_count == 0) {
-    IREE_TRACE_ZONE_END(z0);
-    return iree_ok_status();
-  }
 
-  // Allocate storage for export infos and per-symbol op counts together.
-  // We want to query the export info once and reuse it as we process. In order
-  // to allocate the minimum amount of memory we need to precalculate the
-  // required number of unpack operations. Once we do that we avoid
-  // recalculating later by caching the results.
-  typedef struct op_counts_t {
-    uint32_t copy_count;
-    uint32_t resolve_count;
-  } op_counts_t;
-  iree_host_size_t export_infos_size = 0;
-  iree_host_size_t export_executables_size = 0;
-  iree_host_size_t export_ordinals_size = 0;
-  iree_host_size_t op_counts_size = 0;
-  iree_host_size_t temp_buffer_size = 0;
-  if (IREE_UNLIKELY(
-          !iree_host_size_checked_mul(module->symbol_count,
-                                      sizeof(iree_hal_executable_export_info_t),
-                                      &export_infos_size) ||
-          !iree_host_size_checked_mul(module->symbol_count,
-                                      sizeof(iree_hal_executable_t*),
-                                      &export_executables_size) ||
-          !iree_host_size_checked_mul(
-              module->symbol_count,
-              sizeof(iree_hal_executable_export_ordinal_t),
-              &export_ordinals_size) ||
-          !iree_host_size_checked_mul(module->symbol_count, sizeof(op_counts_t),
-                                      &op_counts_size) ||
-          !iree_host_size_checked_add(
-              export_infos_size, export_executables_size, &temp_buffer_size) ||
-          !iree_host_size_checked_add(temp_buffer_size, export_ordinals_size,
-                                      &temp_buffer_size) ||
-          !iree_host_size_checked_add(temp_buffer_size, op_counts_size,
-                                      &temp_buffer_size))) {
-    IREE_TRACE_ZONE_END(z0);
-    return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
-                            "module metadata scratch size overflow");
-  }
-  uint8_t* temp_buffer = NULL;
+  iree_host_size_t executables_offset = 0;
+  iree_host_size_t symbols_offset = 0;
+  iree_host_size_t allocation_size = 0;
   IREE_RETURN_AND_END_ZONE_IF_ERROR(
-      z0, iree_allocator_malloc(module->host_allocator, temp_buffer_size,
-                                (void**)&temp_buffer));
-  memset(temp_buffer, 0, temp_buffer_size);
-  iree_hal_executable_export_info_t* export_infos =
-      (iree_hal_executable_export_info_t*)temp_buffer;
-  iree_hal_executable_t** export_executables =
-      (iree_hal_executable_t**)(temp_buffer + export_infos_size);
-  iree_hal_executable_export_ordinal_t* export_ordinals =
-      (iree_hal_executable_export_ordinal_t*)(temp_buffer + export_infos_size +
-                                              export_executables_size);
-  op_counts_t* symbol_op_counts =
-      (op_counts_t*)(temp_buffer + export_infos_size + export_executables_size +
-                     export_ordinals_size);
+      z0, IREE_STRUCT_LAYOUT(
+              sizeof(iree_hal_streaming_module_t), &allocation_size,
+              IREE_STRUCT_FIELD_ALIGNED(executable_count, hrx_executable_t,
+                                        iree_alignof(hrx_executable_t),
+                                        &executables_offset),
+              IREE_STRUCT_FIELD_ALIGNED(
+                  symbol_count, iree_hal_streaming_symbol_t,
+                  iree_alignof(iree_hal_streaming_symbol_t), &symbols_offset)));
 
-  // Count all parameters in all exports so we can allocate one buffer to
-  // fetch them all. This is somewhat wasteful as we'll be allocating quite a
-  // bit but is easier to see in traces.
-  iree_host_size_t total_parameter_count = 0;
+  iree_hal_streaming_module_t* module = NULL;
+  IREE_RETURN_AND_END_ZONE_IF_ERROR(
+      z0, iree_allocator_malloc_uninitialized(host_allocator, allocation_size,
+                                              (void**)&module));
+  memset(module, 0, allocation_size);
+  uint8_t* module_storage = (uint8_t*)module;
+  module->executables =
+      (hrx_executable_t*)(module_storage + executables_offset);
+  module->executable_count = executable_count;
+  module->symbols =
+      symbol_count
+          ? (iree_hal_streaming_symbol_t*)(module_storage + symbols_offset)
+          : NULL;
+  module->symbol_count = symbol_count;
+  module->context = context;
+  module->retains_context = retain_context;
+  module->host_allocator = host_allocator;
+
+  for (iree_host_size_t i = 0; i < executable_count; ++i) {
+    module->executables[i] = loaded_executables[i].executable;
+  }
+
+  const iree_hal_device_spec_t* device_spec =
+      iree_hal_device_spec(context->device);
+  iree_status_t status = iree_ok_status();
   iree_host_size_t symbol_index = 0;
   for (iree_host_size_t executable_ordinal = 0;
        iree_status_is_ok(status) && executable_ordinal < executable_count;
        ++executable_ordinal) {
-    iree_hal_executable_t* executable =
-        module->executables ? module->executables[executable_ordinal]
-                            : module->executable;
+    hrx_executable_t executable = module->executables[executable_ordinal];
     const iree_host_size_t export_count =
-        iree_hal_executable_export_count(executable);
-    for (iree_host_size_t i = 0; i < export_count; ++i) {
-      if (IREE_UNLIKELY(symbol_index >= module->symbol_count)) {
-        status = iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
-                                  "executable export count changed while "
-                                  "extracting module metadata");
-        break;
-      }
-      export_executables[symbol_index] = executable;
-      export_ordinals[symbol_index] = (iree_hal_executable_export_ordinal_t)i;
-      status = iree_hal_executable_export_info(executable,
-                                               export_ordinals[symbol_index],
-                                               &export_infos[symbol_index]);
+        loaded_executables[executable_ordinal].export_count;
+    for (uint32_t export_ordinal = 0;
+         iree_status_is_ok(status) && export_ordinal < export_count;
+         ++export_ordinal) {
+      iree_hal_streaming_symbol_t* symbol = &module->symbols[symbol_index++];
+      symbol->module = module;
+      symbol->type = IREE_HAL_STREAMING_SYMBOL_TYPE_FUNCTION;
+      symbol->executable = executable;
+      symbol->export_ordinal = export_ordinal;
+      status = HRX_CALL(hrx_executable_export_info(executable, export_ordinal,
+                                                   &symbol->export_info));
       if (!iree_status_is_ok(status)) {
         break;
       }
-      if (IREE_UNLIKELY(!iree_host_size_checked_add(
-              total_parameter_count, export_infos[symbol_index].parameter_count,
-              &total_parameter_count))) {
-        status = iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
-                                  "module parameter count overflow");
-        break;
-      }
-      ++symbol_index;
-    }
-  }
-  if (iree_status_is_ok(status) && symbol_index != module->symbol_count) {
-    status = iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
-                              "executable export count changed while "
-                              "extracting module metadata");
-  }
-
-  // Allocate the scratch space for querying parameter info.
-  iree_hal_executable_export_parameter_t* parameters = NULL;
-  if (iree_status_is_ok(status) && total_parameter_count > 0) {
-    iree_host_size_t parameters_size = 0;
-    if (IREE_UNLIKELY(!iree_host_size_checked_mul(
-            total_parameter_count, sizeof(*parameters), &parameters_size))) {
-      status = iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
-                                "module parameter storage size overflow");
-    } else {
-      status = iree_allocator_malloc(module->host_allocator, parameters_size,
-                                     (void**)&parameters);
+      symbol->native_argument_byte_length =
+          iree_hal_streaming_native_argument_byte_length(symbol->export_info);
+      symbol->name = iree_make_string_view(symbol->export_info->name.data,
+                                           symbol->export_info->name.size);
+      status = iree_hal_streaming_function_attributes_initialize(
+          device_spec, symbol->export_info, &symbol->function_attributes);
+      iree_atomic_store(&symbol->preferred_shared_memory_carveout, -1,
+                        iree_memory_order_relaxed);
     }
   }
 
-  // Analyze each export to determine operation counts.
-  iree_host_size_t total_ops = 0;
-  for (iree_host_size_t i = 0, parameter_base = 0;
-       iree_status_is_ok(status) && i < module->symbol_count; ++i) {
-    const iree_host_size_t parameter_count = export_infos[i].parameter_count;
-    iree_host_size_t next_parameter_base = 0;
-    if (IREE_UNLIKELY(!iree_host_size_checked_add(parameter_base,
-                                                  parameter_count,
-                                                  &next_parameter_base) ||
-                      next_parameter_base > total_parameter_count)) {
-      status = iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
-                                "module parameter count overflow");
-      break;
-    }
-    // Query parameters before allocating symbol-owned operation storage.
-    if (parameter_count > 0) {
-      status = iree_hal_executable_export_parameters(
-          export_executables[i], export_ordinals[i], parameter_count,
-          &parameters[parameter_base]);
-      if (!iree_status_is_ok(status)) {
-        break;
-      }
-    }
-    for (iree_host_size_t j = 0;
-         iree_status_is_ok(status) && j < parameter_count; ++j) {
-      const iree_hal_executable_export_parameter_t* parameter =
-          &parameters[parameter_base + j];
-      const bool is_binding_parameter =
-          parameter->type == IREE_HAL_EXECUTABLE_EXPORT_PARAMETER_TYPE_BINDING;
-      if (IREE_UNLIKELY(
-              parameter->type !=
-                  IREE_HAL_EXECUTABLE_EXPORT_PARAMETER_TYPE_CONSTANT &&
-              parameter->type !=
-                  IREE_HAL_EXECUTABLE_EXPORT_PARAMETER_TYPE_BINDING &&
-              parameter->type !=
-                  IREE_HAL_EXECUTABLE_EXPORT_PARAMETER_TYPE_BUFFER_PTR)) {
-        status = iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                                  "kernel parameter has an unknown type");
-        break;
-      }
-      if (is_binding_parameter) {
-        if (IREE_UNLIKELY(parameter->size !=
-                          sizeof(iree_hal_streaming_deviceptr_t))) {
-          status = iree_make_status(
-              IREE_STATUS_INVALID_ARGUMENT,
-              "kernel binding parameter size does not match a device pointer");
-          break;
-        }
-        ++symbol_op_counts[i].resolve_count;
-      } else {
-        ++symbol_op_counts[i].copy_count;
-      }
-      if (IREE_UNLIKELY(
-              symbol_op_counts[i].copy_count > UINT16_MAX ||
-              symbol_op_counts[i].resolve_count > UINT16_MAX ||
-              !iree_host_size_checked_add(total_ops, 1, &total_ops))) {
-        status = iree_make_status(
-            IREE_STATUS_OUT_OF_RANGE,
-            "kernel parameter operation count exceeds supported width");
-        break;
-      }
-    }
-    if (iree_status_is_ok(status) &&
-        symbol_op_counts[i].resolve_count != export_infos[i].binding_count) {
-      status = iree_make_status(
-          IREE_STATUS_INVALID_ARGUMENT,
-          "kernel binding parameter count does not match reflected bindings");
-    }
-    parameter_base = next_parameter_base;
+  if (!iree_status_is_ok(status)) {
+    iree_allocator_free(host_allocator, module);
+    IREE_TRACE_ZONE_END(z0);
+    return status;
   }
 
-  // Allocate all permanent storage in a single block.
-  // Memory layout: [Symbol Array][alignment padding][all Symbol ops].
-  iree_host_size_t symbols_size = 0;
-  iree_host_size_t ops_offset = 0;
-  iree_host_size_t ops_size = 0;
-  iree_host_size_t total_size = 0;
-  if (iree_status_is_ok(status) &&
-      IREE_UNLIKELY(
-          !iree_host_size_checked_mul(module->symbol_count,
-                                      sizeof(iree_hal_streaming_symbol_t),
-                                      &symbols_size) ||
-          !iree_host_size_checked_align(
-              symbols_size, iree_alignof(iree_hal_streaming_parameter_op_t),
-              &ops_offset) ||
-          !iree_host_size_checked_mul(total_ops,
-                                      sizeof(iree_hal_streaming_parameter_op_t),
-                                      &ops_size) ||
-          !iree_host_size_checked_add(ops_offset, ops_size, &total_size))) {
-    status = iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
-                              "module metadata storage size overflow");
+  iree_atomic_ref_count_init(&module->ref_count);
+  iree_slim_mutex_initialize(&module->global_mutex);
+  if (retain_context) {
+    iree_hal_streaming_context_retain(context);
   }
-  uint8_t* buffer = NULL;
-  if (iree_status_is_ok(status)) {
-    status = iree_allocator_malloc(module->host_allocator, total_size,
-                                   (void**)&buffer);
+  for (iree_host_size_t i = 0; i < executable_count; ++i) {
+    loaded_executables[i].executable = NULL;
   }
-  if (iree_status_is_ok(status)) {
-    memset(buffer, 0, total_size);
-  }
-  module->symbols = (iree_hal_streaming_symbol_t*)buffer;
-  iree_hal_streaming_parameter_op_t* ops_base =
-      buffer ? (iree_hal_streaming_parameter_op_t*)(buffer + ops_offset) : NULL;
-
-  const iree_hal_device_spec_t* device_spec =
-      iree_hal_device_spec(module->context->device);
-  iree_hal_streaming_parameter_op_t* current_ops = ops_base;
-  for (iree_host_size_t i = 0, parameter_base = 0;
-       iree_status_is_ok(status) && i < module->symbol_count; ++i) {
-    iree_hal_streaming_symbol_t* symbol = &module->symbols[i];
-    memset(symbol, 0, sizeof(*symbol));
-    symbol->module = module;
-    symbol->name = export_infos[i].name;
-    symbol->type = IREE_HAL_STREAMING_SYMBOL_TYPE_FUNCTION;
-    symbol->executable = export_executables[i];
-    symbol->export_ordinal = export_ordinals[i];
-
-    // Cache generic loaded-function facts for compatibility API queries and
-    // launch validation.
-    symbol->function_flags = export_infos[i].flags;
-    status = iree_hal_streaming_function_attributes_initialize(
-        device_spec, &export_infos[i], &symbol->function_attributes);
-    if (!iree_status_is_ok(status)) {
-      break;
-    }
-    iree_atomic_store(&symbol->preferred_shared_memory_carveout, -1,
-                      iree_memory_order_relaxed);
-
-    // Initialize parameter info.
-    iree_hal_streaming_parameter_info_t* parameter_info = &symbol->parameters;
-    if (export_infos[i].constant_byte_length > UINT16_MAX) {
-      status = iree_make_status(
-          IREE_STATUS_OUT_OF_RANGE,
-          "function constant metadata exceeds supported parameter size");
-      break;
-    }
-    // Executable binding_count describes normal HAL dispatch bindings. Native
-    // HIP packing uses the same reflected BINDING parameters and only consults
-    // their optional target ABI offsets while constructing custom kernargs.
-    parameter_info->buffer_size = 0;
-    parameter_info->constant_bytes = 0;
-    parameter_info->direct_arg_bytes = 0;
-    parameter_info->binding_count = (uint16_t)symbol_op_counts[i].resolve_count;
-    parameter_info->copy_count = (uint16_t)symbol_op_counts[i].copy_count;
-    parameter_info->ops = current_ops;
-    const iree_host_size_t parameter_count = export_infos[i].parameter_count;
-
-    // Build one operation per reflected parameter. Copy ops go first, then
-    // resolve ops.
-    iree_host_size_t source_offset = 0;
-    iree_host_size_t direct_arg_offset = 0;
-    iree_host_size_t native_abi_written_end = 0;
-    iree_hal_streaming_parameter_op_t* copy_ops_start = current_ops;
-    iree_hal_streaming_parameter_op_t* resolve_ops_start =
-        current_ops + symbol_op_counts[i].copy_count;
-    for (iree_host_size_t j = 0; j < symbol_op_counts[i].resolve_count; ++j) {
-      // This sentinel is replaced when its dense HAL binding ordinal is
-      // reflected below. It detects duplicate metadata before the operation
-      // table becomes visible to dispatch.
-      resolve_ops_start[j].resolve.destination_ordinal = UINT16_MAX;
-    }
-    iree_host_size_t copy_count = 0;
-    iree_host_size_t resolve_count = 0;
-    for (iree_host_size_t j = 0;
-         iree_status_is_ok(status) && j < parameter_count; ++j) {
-      const iree_hal_executable_export_parameter_t* parameter =
-          &parameters[parameter_base + j];
-      const bool is_binding_parameter =
-          parameter->type == IREE_HAL_EXECUTABLE_EXPORT_PARAMETER_TYPE_BINDING;
-      iree_host_size_t native_abi_destination_offset = direct_arg_offset;
-      if (parameter->flags &
-          IREE_HAL_EXECUTABLE_FUNCTION_PARAMETER_FLAG_NATIVE_ABI_OFFSET) {
-        native_abi_destination_offset = parameter->native_abi_offset;
-      }
-      iree_host_size_t source_extent = 0;
-      iree_host_size_t native_extent = 0;
-      if (IREE_UNLIKELY(
-              native_abi_destination_offset > UINT16_MAX ||
-              !iree_host_size_checked_add(source_offset, parameter->size,
-                                          &source_extent) ||
-              source_extent > UINT16_MAX ||
-              !iree_host_size_checked_add(native_abi_destination_offset,
-                                          parameter->size, &native_extent) ||
-              native_extent > UINT16_MAX || j > UINT16_MAX)) {
-        status = iree_make_status(IREE_STATUS_OUT_OF_RANGE,
-                                  "kernel parameter layout exceeds metadata "
-                                  "field width");
-        break;
-      }
-      if (IREE_UNLIKELY(native_abi_destination_offset <
-                        native_abi_written_end)) {
-        status = iree_make_status(
-            IREE_STATUS_INVALID_ARGUMENT,
-            "kernel native parameter layout overlaps or is out of order");
-        break;
-      }
-      if (!is_binding_parameter) {
-        iree_host_size_t constant_destination_extent = 0;
-        if (IREE_UNLIKELY(!iree_host_size_checked_add(
-                              (iree_host_size_t)parameter->offset,
-                              parameter->size, &constant_destination_extent) ||
-                          constant_destination_extent >
-                              export_infos[i].constant_byte_length)) {
-          status = iree_make_status(
-              IREE_STATUS_INVALID_ARGUMENT,
-              "kernel constant parameter exceeds the reflected constants "
-              "range");
-          break;
-        }
-      }
-      if (is_binding_parameter) {
-        if (IREE_UNLIKELY(parameter->offset >=
-                          symbol_op_counts[i].resolve_count)) {
-          status = iree_make_status(
-              IREE_STATUS_INVALID_ARGUMENT,
-              "kernel binding parameter ordinal %u exceeds binding count %u",
-              parameter->offset, symbol_op_counts[i].resolve_count);
-          break;
-        }
-        iree_hal_streaming_parameter_resolve_op_t* op =
-            &resolve_ops_start[parameter->offset].resolve;
-        if (IREE_UNLIKELY(op->destination_ordinal != UINT16_MAX)) {
-          status = iree_make_status(
-              IREE_STATUS_INVALID_ARGUMENT,
-              "kernel metadata assigns binding ordinal %u more than once",
-              parameter->offset);
-          break;
-        }
-        op->reserved = 0;
-        op->source_offset = (uint16_t)source_offset;
-        op->destination_ordinal = parameter->offset;
-        op->source_ordinal = (uint16_t)j;
-        // Native launches place raw device pointers at target ABI offsets.
-        op->native_abi_destination_offset =
-            (uint16_t)native_abi_destination_offset;
-        ++resolve_count;
-      } else {
-        // Constants use two layouts: a dense HAL constants buffer in source
-        // order, and the target ABI byte image used by native HIP launches.
-        iree_hal_streaming_parameter_copy_op_t* op =
-            &copy_ops_start[copy_count].copy;
-        op->size = parameter->size;
-        op->source_offset = (uint16_t)source_offset;
-        op->source_ordinal = (uint16_t)j;
-        op->native_abi_destination_offset =
-            (uint16_t)native_abi_destination_offset;
-        op->constant_destination_offset = parameter->offset;
-        ++copy_count;
-      }
-      source_offset = source_extent;
-      direct_arg_offset = native_extent;
-      native_abi_written_end = native_extent;
-    }
-    if (!iree_status_is_ok(status)) {
-      break;
-    }
-    if (IREE_UNLIKELY(copy_count != symbol_op_counts[i].copy_count ||
-                      resolve_count != symbol_op_counts[i].resolve_count)) {
-      status = iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
-                                "kernel parameter operation count changed "
-                                "while extracting metadata");
-      break;
-    }
-
-    // Binding ordinals describe the dense HAL binding table and need not match
-    // source argument order. Establish resolve source order once while loading
-    // metadata so every launch can perform one linear merged walk.
-    if (resolve_count > 1) {
-      qsort(resolve_ops_start, resolve_count, sizeof(resolve_ops_start[0]),
-            iree_hal_streaming_compare_resolve_op_source_ordinals);
-    }
-
-    // Prove that both operation partitions form one globally unique source
-    // sequence before the module is published.
-    iree_host_size_t copy_index = 0;
-    iree_host_size_t resolve_index = 0;
-    bool has_previous_source_ordinal = false;
-    uint16_t previous_source_ordinal = 0;
-    while (copy_index < copy_count || resolve_index < resolve_count) {
-      bool use_copy = resolve_index == resolve_count;
-      if (copy_index < copy_count && resolve_index < resolve_count) {
-        const uint16_t copy_source_ordinal =
-            copy_ops_start[copy_index].copy.source_ordinal;
-        const uint16_t resolve_source_ordinal =
-            resolve_ops_start[resolve_index].resolve.source_ordinal;
-        if (IREE_UNLIKELY(copy_source_ordinal == resolve_source_ordinal)) {
-          status = iree_make_status(
-              IREE_STATUS_INVALID_ARGUMENT,
-              "kernel metadata assigns source ordinal %u more than once",
-              copy_source_ordinal);
-          break;
-        }
-        use_copy = copy_source_ordinal < resolve_source_ordinal;
-      }
-      const uint16_t source_ordinal =
-          use_copy ? copy_ops_start[copy_index++].copy.source_ordinal
-                   : resolve_ops_start[resolve_index++].resolve.source_ordinal;
-      if (IREE_UNLIKELY((has_previous_source_ordinal &&
-                         source_ordinal <= previous_source_ordinal) ||
-                        source_ordinal >= parameter_count)) {
-        status = iree_make_status(
-            IREE_STATUS_INVALID_ARGUMENT,
-            "kernel parameter source ordinals are not strictly ordered");
-        break;
-      }
-      has_previous_source_ordinal = true;
-      previous_source_ordinal = source_ordinal;
-    }
-    if (!iree_status_is_ok(status)) {
-      break;
-    }
-
-    parameter_info->buffer_size = (uint16_t)source_offset;
-    parameter_info->constant_bytes =
-        (uint16_t)export_infos[i].constant_byte_length;
-    const iree_host_size_t this_kernel_direct_arg_size =
-        iree_max(source_offset, native_abi_written_end);
-    if (IREE_UNLIKELY(this_kernel_direct_arg_size > UINT16_MAX)) {
-      status = iree_make_status(IREE_STATUS_OUT_OF_RANGE,
-                                "kernel direct argument layout exceeds "
-                                "metadata field width");
-      break;
-    }
-    parameter_info->direct_arg_bytes = (uint16_t)this_kernel_direct_arg_size;
-
-    // Advance to next symbol's ops.
-    parameter_base += parameter_count;
-    current_ops += copy_count + resolve_count;
-  }
-
-  iree_allocator_free(module->host_allocator, parameters);
-  iree_allocator_free(module->host_allocator, temp_buffer);
+  *out_module = module;
   IREE_TRACE_ZONE_END(z0);
-  return status;
+  return iree_ok_status();
 }
 
 static void iree_hal_streaming_module_destroy(
@@ -607,23 +217,23 @@ static iree_status_t iree_hal_streaming_module_initialize_managed_globals(
     const iree_hal_streaming_fat_binary_extract_t* fat_extract);
 
 static iree_status_t iree_hal_streaming_module_load_executable(
-    iree_hal_streaming_context_t* context,
-    iree_hal_executable_load_flags_t load_flags,
-    const iree_hal_executable_target_t* executable_target,
-    iree_const_byte_span_t executable_data,
-    iree_hal_executable_t** out_executable) {
-  iree_hal_executable_load_params_t load_params;
-  iree_hal_executable_load_params_initialize(&load_params);
-  load_params.flags = load_flags;
-  load_params.executable_data = executable_data;
-  return iree_hal_executable_load(iree_hal_queue_family(context->queue),
-                                  executable_target, &load_params,
-                                  out_executable);
+    iree_hal_streaming_context_t* context, hrx_executable_target_t target,
+    hrx_executable_load_flags_t load_flags,
+    iree_const_byte_span_t executable_data, hrx_executable_t* out_executable) {
+  const hrx_executable_load_options_t load_options = {
+      .flags = load_flags,
+  };
+  const hrx_const_byte_span_t data = {
+      .data = executable_data.data,
+      .data_length = executable_data.data_length,
+  };
+  return HRX_CALL(hrx_executable_load_data(context->hrx_queue, target, data,
+                                           &load_options, out_executable));
 }
 
 static iree_status_t iree_hal_streaming_module_create_from_memory_impl(
     iree_hal_streaming_context_t* context,
-    iree_hal_executable_load_flags_t load_flags, iree_const_byte_span_t image,
+    hrx_executable_load_flags_t load_flags, iree_const_byte_span_t image,
     bool retain_context, bool initialize_managed_globals,
     iree_allocator_t host_allocator, iree_hal_streaming_module_t** out_module) {
   IREE_ASSERT_ARGUMENT(context);
@@ -632,36 +242,21 @@ static iree_status_t iree_hal_streaming_module_create_from_memory_impl(
   *out_module = NULL;
   IREE_TRACE_ZONE_BEGIN(z0);
 
-  // Allocate the module structure up-front for terminal cleanup.
-  iree_hal_streaming_module_t* module = NULL;
-  IREE_RETURN_AND_END_ZONE_IF_ERROR(
-      z0,
-      iree_allocator_malloc(host_allocator, sizeof(*module), (void**)&module));
-  memset(module, 0, sizeof(*module));
-  iree_atomic_ref_count_init(&module->ref_count);
-  iree_slim_mutex_initialize(&module->global_mutex);
-  module->context = context;
-  module->retains_context = retain_context;
-  if (retain_context) {
-    iree_hal_streaming_context_retain(context);
-  }
-  module->host_allocator = host_allocator;
-
   // HIP toolchains hand us several container formats: raw AMDGPU ELFs,
   // __CLANG_OFFLOAD_BUNDLE__ archives, CCOB (zstd-compressed bundles), and
   // __hipFatBinaryWrapper-wrapped combinations of those. Unwrap everything here
-  // and only forward raw ELF plus its selected target to the HAL device.
+  // and only forward raw ELF plus its selected target to HRX.
   iree_hal_streaming_fat_binary_extract_t fat_extract = {0};
+  hrx_executable_target_t load_target = NULL;
   const bool try_fat_unwrap = context->device_entry != NULL &&
                               iree_hal_streaming_fat_binary_is_supported(image);
   iree_status_t status = iree_ok_status();
   if (try_fat_unwrap) {
     iree_hal_streaming_fat_binary_target_t targets[2] = {0};
     iree_host_size_t target_count = 0;
-    status = iree_hal_streaming_fat_binary_targets_from_device(
-        context->device_entry->hal_device,
-        iree_hal_queue_family(context->queue), IREE_ARRAYSIZE(targets), targets,
-        &target_count);
+    status = iree_hal_streaming_fat_binary_targets_from_queue(
+        context->hrx_queue, IREE_ARRAYSIZE(targets), targets, &target_count,
+        &load_target);
     if (iree_status_is_ok(status)) {
       status = iree_hal_streaming_fat_binary_extract_for_targets(
           image, target_count, targets, host_allocator, &fat_extract);
@@ -672,44 +267,49 @@ static iree_status_t iree_hal_streaming_module_create_from_memory_impl(
                               "ELF, offload bundle, CCOB, or HIP fat binary");
   }
 
-  // Create HAL executable from binary.
-  if (iree_status_is_ok(status)) {
-    status = iree_hal_streaming_module_load_executable(
-        context, load_flags, fat_extract.matches[0].executable_target,
-        fat_extract.matches[0].data, &module->executable);
-  }
-
-  // If the fat binary had multiple matching HSACO entries, prepare all of
-  // them and expose their exports through the same hipModule_t. Native HIP lets
-  // libraries such as hipBLAS/Tensile probe one module handle for a kernel that
-  // may live in a later matching code object.
-  if (iree_status_is_ok(status) && fat_extract.match_count > 1) {
-    module->executable_count = fat_extract.match_count;
-    iree_host_size_t executables_size = 0;
-    if (IREE_UNLIKELY(!iree_host_size_checked_mul(module->executable_count,
-                                                  sizeof(*module->executables),
-                                                  &executables_size))) {
-      status = iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
-                                "module executable table size overflow");
-    } else {
-      status = iree_allocator_malloc(host_allocator, executables_size,
-                                     (void**)&module->executables);
-    }
+  // Stage loaded executables inline for ordinary modules. Unusually large
+  // bundles use one temporary checked allocation that is discarded after the
+  // canonical module allocation has consumed the handles.
+  iree_hal_streaming_loaded_executable_t inline_loaded_executables
+      [IREE_HAL_STREAMING_FAT_BINARY_INLINE_MATCH_CAPACITY] = {0};
+  iree_hal_streaming_loaded_executable_t* loaded_executables =
+      inline_loaded_executables;
+  iree_host_size_t loaded_executable_count = 0;
+  if (iree_status_is_ok(status) &&
+      fat_extract.match_count > IREE_ARRAYSIZE(inline_loaded_executables)) {
+    iree_hal_streaming_loaded_executable_t* allocated_executables = NULL;
+    status = iree_allocator_malloc_array(
+        host_allocator, fat_extract.match_count, sizeof(*loaded_executables),
+        (void**)&allocated_executables);
     if (iree_status_is_ok(status)) {
-      memset(module->executables, 0, executables_size);
-      module->executables[0] = module->executable;
+      loaded_executables = allocated_executables;
     }
-    for (iree_host_size_t i = 1;
-         iree_status_is_ok(status) && i < module->executable_count; ++i) {
-      status = iree_hal_streaming_module_load_executable(
-          context, load_flags, fat_extract.matches[i].executable_target,
-          fat_extract.matches[i].data, &module->executables[i]);
+  }
+  if (iree_status_is_ok(status)) {
+    loaded_executable_count = fat_extract.match_count;
+  }
+
+  // Load and reflect each selected image exactly once. HRX captures immutable
+  // metadata while loading; the count query below reads that snapshot in O(1).
+  for (iree_host_size_t i = 0;
+       iree_status_is_ok(status) && i < loaded_executable_count; ++i) {
+    iree_hal_streaming_loaded_executable_t* loaded = &loaded_executables[i];
+    status = iree_hal_streaming_module_load_executable(
+        context, load_target, load_flags, fat_extract.matches[i].data,
+        &loaded->executable);
+    if (iree_status_is_ok(status)) {
+      status = HRX_CALL(hrx_executable_export_count(loaded->executable,
+                                                    &loaded->export_count));
     }
   }
 
-  // Extract kernel metadata.
+  // Materialize one canonical module allocation containing both the handle
+  // table and every immutable function symbol.
+  iree_hal_streaming_module_t* module = NULL;
   if (iree_status_is_ok(status)) {
-    status = iree_hal_streaming_module_extract_metadata(module);
+    status = iree_hal_streaming_module_create_from_loaded_executables(
+        context, retain_context, loaded_executable_count, loaded_executables,
+        host_allocator, &module);
   }
 
   // Managed pointer slots must be valid before callers can launch a kernel.
@@ -720,9 +320,15 @@ static iree_status_t iree_hal_streaming_module_create_from_memory_impl(
   }
 
   iree_hal_streaming_fat_binary_extract_reset(&fat_extract);
+  for (iree_host_size_t i = 0; i < loaded_executable_count; ++i) {
+    hrx_executable_release(loaded_executables[i].executable);
+  }
+  if (loaded_executables != inline_loaded_executables) {
+    iree_allocator_free(host_allocator, loaded_executables);
+  }
   if (iree_status_is_ok(status)) {
     *out_module = module;
-  } else {
+  } else if (module) {
     iree_hal_streaming_module_destroy(module);
   }
   IREE_TRACE_ZONE_END(z0);
@@ -731,7 +337,7 @@ static iree_status_t iree_hal_streaming_module_create_from_memory_impl(
 
 iree_status_t iree_hal_streaming_module_create_from_memory(
     iree_hal_streaming_context_t* context,
-    iree_hal_executable_load_flags_t load_flags, iree_const_byte_span_t image,
+    hrx_executable_load_flags_t load_flags, iree_const_byte_span_t image,
     iree_allocator_t host_allocator, iree_hal_streaming_module_t** out_module) {
   return iree_hal_streaming_module_create_from_memory_impl(
       context, load_flags, image, /*retain_context=*/true,
@@ -740,7 +346,7 @@ iree_status_t iree_hal_streaming_module_create_from_memory(
 
 iree_status_t iree_hal_streaming_module_create_from_memory_borrowing_context(
     iree_hal_streaming_context_t* context,
-    iree_hal_executable_load_flags_t load_flags, iree_const_byte_span_t image,
+    hrx_executable_load_flags_t load_flags, iree_const_byte_span_t image,
     iree_allocator_t host_allocator, iree_hal_streaming_module_t** out_module) {
   return iree_hal_streaming_module_create_from_memory_impl(
       context, load_flags, image, /*retain_context=*/false,
@@ -749,7 +355,7 @@ iree_status_t iree_hal_streaming_module_create_from_memory_borrowing_context(
 
 iree_status_t iree_hal_streaming_module_create_from_file(
     iree_hal_streaming_context_t* context,
-    iree_hal_executable_load_flags_t load_flags, iree_string_view_t path,
+    hrx_executable_load_flags_t load_flags, iree_string_view_t path,
     iree_allocator_t host_allocator, iree_hal_streaming_module_t** out_module) {
   IREE_ASSERT_ARGUMENT(context);
   IREE_ASSERT_ARGUMENT(out_module);
@@ -799,9 +405,6 @@ static void iree_hal_streaming_module_destroy(
   IREE_TRACE_ZONE_BEGIN(z0);
   iree_allocator_t host_allocator = module->host_allocator;
 
-  // Release symbol metadata.
-  iree_allocator_free(module->host_allocator, module->symbols);
-
   // Release cached executable globals while both the context pointer map and
   // executable-owned global buffers are still live.
   for (iree_host_size_t i = 0; i < module->global_count; ++i) {
@@ -817,13 +420,8 @@ static void iree_hal_streaming_module_destroy(
   iree_slim_mutex_deinitialize(&module->global_mutex);
 
   // Release loaded executables.
-  if (module->executables) {
-    for (iree_host_size_t i = 0; i < module->executable_count; ++i) {
-      iree_hal_executable_release(module->executables[i]);
-    }
-    iree_allocator_free(host_allocator, module->executables);
-  } else {
-    iree_hal_executable_release(module->executable);
+  for (iree_host_size_t i = 0; i < module->executable_count; ++i) {
+    hrx_executable_release(module->executables[i]);
   }
 
   // Release context.
@@ -914,7 +512,7 @@ iree_hal_streaming_module_find_global_locked(
 
 static iree_hal_streaming_symbol_t*
 iree_hal_streaming_module_find_global_for_executable_locked(
-    iree_hal_streaming_module_t* module, iree_hal_executable_t* executable,
+    iree_hal_streaming_module_t* module, hrx_executable_t executable,
     iree_string_view_t name) {
   for (iree_host_size_t i = 0; i < module->global_count; ++i) {
     iree_hal_streaming_symbol_t* symbol = module->globals[i];
@@ -941,24 +539,18 @@ static iree_status_t iree_hal_streaming_module_grow_globals_locked(
 }
 
 static iree_status_t iree_hal_streaming_module_create_global_symbol_locked(
-    iree_hal_streaming_module_t* module, iree_hal_executable_t* executable,
-    iree_hal_executable_global_t global_handle,
+    iree_hal_streaming_module_t* module, hrx_executable_t executable,
+    const hrx_executable_global_info_t* global_info, hrx_buffer_t global_buffer,
     iree_hal_streaming_symbol_t** out_symbol) {
   IREE_ASSERT_ARGUMENT(module);
   IREE_ASSERT_ARGUMENT(executable);
+  IREE_ASSERT_ARGUMENT(global_info);
+  IREE_ASSERT_ARGUMENT(global_buffer);
   IREE_ASSERT_ARGUMENT(out_symbol);
   *out_symbol = NULL;
 
-  iree_hal_executable_global_info_t global_info;
-  IREE_RETURN_IF_ERROR(
-      iree_hal_executable_global_info(executable, global_handle, &global_info));
-
-  iree_hal_buffer_t* global_buffer = NULL;
-  IREE_RETURN_IF_ERROR(iree_hal_executable_global_buffer(
-      executable, global_handle, &global_buffer));
-
   iree_hal_streaming_buffer_t* streaming_buffer = NULL;
-  iree_status_t status = iree_hal_streaming_memory_wrap_buffer(
+  iree_status_t status = iree_hal_streaming_memory_wrap_hrx_buffer(
       module->context, global_buffer,
       IREE_HAL_STREAMING_BUFFER_CONTEXT_BORROWED, &streaming_buffer);
 
@@ -970,14 +562,14 @@ static iree_status_t iree_hal_streaming_module_create_global_symbol_locked(
   if (iree_status_is_ok(status)) {
     memset(symbol, 0, sizeof(*symbol));
     symbol->module = module;
-    symbol->name = global_info.name;
+    symbol->name =
+        iree_make_string_view(global_info->name.data, global_info->name.size);
     symbol->type = IREE_HAL_STREAMING_SYMBOL_TYPE_GLOBAL;
     symbol->executable = executable;
-    symbol->global_handle = global_handle;
     symbol->global_buffer = streaming_buffer;
     symbol->device_address =
         iree_hal_streaming_buffer_device_pointer(streaming_buffer);
-    symbol->size_bytes = global_info.byte_length;
+    symbol->size_bytes = global_info->byte_length;
     status = iree_hal_streaming_module_grow_globals_locked(
         module, module->global_count + 1);
   }
@@ -994,7 +586,7 @@ static iree_status_t iree_hal_streaming_module_create_global_symbol_locked(
 
 static iree_status_t
 iree_hal_streaming_module_try_lookup_global_symbol_for_executable(
-    iree_hal_streaming_module_t* module, iree_hal_executable_t* executable,
+    iree_hal_streaming_module_t* module, hrx_executable_t executable,
     iree_string_view_t name, bool* out_found,
     iree_hal_streaming_symbol_t** out_global) {
   IREE_ASSERT_ARGUMENT(module);
@@ -1014,18 +606,23 @@ iree_hal_streaming_module_try_lookup_global_symbol_for_executable(
     *out_found = true;
     *out_global = cached_symbol;
   } else {
-    iree_hal_executable_global_t global_handle =
-        iree_hal_executable_global_invalid();
+    const hrx_string_view_t global_name = {
+        .data = name.data,
+        .size = name.size,
+    };
+    hrx_executable_global_info_t global_info = {0};
+    hrx_buffer_t global_buffer = NULL;
     bool found = false;
-    status = iree_hal_executable_try_lookup_global_by_name(
-        executable, name, &found, &global_handle);
+    status = HRX_CALL(hrx_executable_try_lookup_global(
+        executable, global_name, &found, &global_info, &global_buffer));
     if (iree_status_is_ok(status) && found) {
       status = iree_hal_streaming_module_create_global_symbol_locked(
-          module, executable, global_handle, out_global);
+          module, executable, &global_info, global_buffer, out_global);
       if (iree_status_is_ok(status)) {
         *out_found = true;
       }
     }
+    hrx_buffer_release(global_buffer);
   }
 
   iree_slim_mutex_unlock(&module->global_mutex);
@@ -1066,18 +663,18 @@ iree_status_t iree_hal_streaming_module_try_lookup_global_symbol(
     *out_found = true;
     *out_global = cached_symbol;
   } else {
-    const iree_host_size_t executable_count =
-        module->executable_count ? module->executable_count : 1;
     for (iree_host_size_t executable_ordinal = 0;
-         executable_ordinal < executable_count; ++executable_ordinal) {
-      iree_hal_executable_t* executable =
-          module->executables ? module->executables[executable_ordinal]
-                              : module->executable;
-      iree_hal_executable_global_t global_handle =
-          iree_hal_executable_global_invalid();
+         executable_ordinal < module->executable_count; ++executable_ordinal) {
+      hrx_executable_t executable = module->executables[executable_ordinal];
+      const hrx_string_view_t global_name = {
+          .data = name_view.data,
+          .size = name_view.size,
+      };
+      hrx_executable_global_info_t global_info = {0};
+      hrx_buffer_t global_buffer = NULL;
       bool found = false;
-      status = iree_hal_executable_try_lookup_global_by_name(
-          executable, name_view, &found, &global_handle);
+      status = HRX_CALL(hrx_executable_try_lookup_global(
+          executable, global_name, &found, &global_info, &global_buffer));
       if (!iree_status_is_ok(status)) {
         break;
       }
@@ -1085,7 +682,8 @@ iree_status_t iree_hal_streaming_module_try_lookup_global_symbol(
         continue;
       }
       status = iree_hal_streaming_module_create_global_symbol_locked(
-          module, executable, global_handle, out_global);
+          module, executable, &global_info, global_buffer, out_global);
+      hrx_buffer_release(global_buffer);
       if (iree_status_is_ok(status)) {
         *out_found = true;
       }
@@ -1228,7 +826,7 @@ typedef struct iree_hal_streaming_managed_global_visitor_t {
   // Module receiving initialized managed global storage.
   iree_hal_streaming_module_t* module;
   // Executable loaded from the ELF currently being visited.
-  iree_hal_executable_t* executable;
+  hrx_executable_t executable;
 } iree_hal_streaming_managed_global_visitor_t;
 
 static iree_status_t iree_hal_streaming_module_visit_managed_global(
@@ -1273,16 +871,8 @@ static iree_status_t iree_hal_streaming_module_initialize_managed_globals(
     iree_hal_streaming_module_t* module,
     const iree_hal_streaming_fat_binary_extract_t* fat_extract) {
   IREE_ASSERT_ARGUMENT(fat_extract);
-  const iree_host_size_t executable_count =
-      module->executable_count ? module->executable_count : 1;
-  if (IREE_UNLIKELY(fat_extract->match_count != executable_count)) {
-    return iree_make_status(
-        IREE_STATUS_FAILED_PRECONDITION,
-        "loaded executable and selected ELF counts do not match");
-  }
-  for (iree_host_size_t i = 0; i < executable_count; ++i) {
-    iree_hal_executable_t* executable =
-        module->executables ? module->executables[i] : module->executable;
+  for (iree_host_size_t i = 0; i < module->executable_count; ++i) {
+    hrx_executable_t executable = module->executables[i];
     iree_hal_streaming_managed_global_visitor_t visitor = {
         .module = module,
         .executable = executable,

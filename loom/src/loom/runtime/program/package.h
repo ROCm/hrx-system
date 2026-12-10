@@ -23,6 +23,15 @@ typedef struct loom_runtime_package_file_t {
   iree_const_byte_span_t contents;
 } loom_runtime_package_file_t;
 
+// One immutable segmented input member. Paths have the same contract as
+// loom_runtime_package_file_t. The caller retains input ownership.
+typedef struct loom_runtime_package_sequence_file_t {
+  // Package-relative portable filename.
+  iree_string_view_t path;
+  // Exact file bytes in logical order; NULL is invalid, but empty is valid.
+  const iree_byte_sequence_t* contents;
+} loom_runtime_package_sequence_file_t;
+
 // Immutable source environment. Retained references and opened sources may be
 // shared across threads. No filesystem resources or transport claims are held.
 typedef struct loom_runtime_package_t loom_runtime_package_t;
@@ -34,6 +43,17 @@ iree_status_t loom_runtime_package_create(
     iree_string_view_t document, iree_host_size_t file_count,
     const loom_runtime_package_file_t* files, iree_allocator_t host_allocator,
     loom_runtime_package_t** out_package);
+
+// Creates a package from segmented input members.
+//
+// The current compiler source contract requires contiguous bytes. Each input
+// sequence is therefore materialized exactly once into its final source-owned
+// storage; the package does not retain input sequences or temporary copies.
+// Input ownership is unchanged on success and failure.
+iree_status_t loom_runtime_package_create_from_sequences(
+    iree_string_view_t document, iree_host_size_t file_count,
+    const loom_runtime_package_sequence_file_t* files,
+    iree_allocator_t host_allocator, loom_runtime_package_t** out_package);
 
 // NULL is accepted. Final release has no I/O or asynchronous cleanup.
 void loom_runtime_package_retain(loom_runtime_package_t* package);

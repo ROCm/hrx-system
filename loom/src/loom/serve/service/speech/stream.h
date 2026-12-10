@@ -42,6 +42,13 @@ void loom_serve_speech_stream_consume(loom_serve_speech_stream_t* stream);
 bool loom_serve_speech_stream_is_complete(
     const loom_serve_speech_stream_t* stream);
 
+// Borrows completed service work and host timings after source/model ownership
+// has ended successfully. The record can be available while the final block is
+// still retained and remains live until stream close. NULL means pending,
+// failed, or cancelled.
+const loom_serve_speech_request_statistics_t*
+loom_serve_speech_stream_statistics(const loom_serve_speech_stream_t* stream);
+
 // Returns an owned copy of terminal failure, or OK while healthy/pending.
 // Cancellation/removal publishes status without invalidating the caller handle.
 iree_status_t loom_serve_speech_stream_status(

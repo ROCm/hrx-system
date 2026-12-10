@@ -276,11 +276,14 @@ class SourceRecognitionStreamTest : public ::testing::Test {
     const loom_serve_recognition_request_t request = {.outputs = outputs};
     const loom_serve_recognition_completion_t completion = {
         this, [](void* self, loom_service_telemetry_outcome_t outcome,
+                 const loom_serve_recognition_stream_statistics_t* statistics,
                  const iree_status_t status) {
           auto* test = static_cast<SourceRecognitionStreamTest*>(self);
           ++test->end_count_;
           test->last_end_outcome_ = outcome;
           test->last_end_code_ = iree_status_code(status);
+          test->last_end_statistics_ = *statistics;
+          test->has_last_end_statistics_ = true;
         }};
     IREE_ASSERT_OK(loom_serve_recognition_stream_service_try_open(
         service_, &request, completion, out));
@@ -359,6 +362,10 @@ class SourceRecognitionStreamTest : public ::testing::Test {
       LOOM_SERVICE_TELEMETRY_COMPLETED;
   // Borrowed completion status observed without retaining the status payload.
   iree_status_code_t last_end_code_ = IREE_STATUS_OK;
+  // Copied terminal work record observed independently of the caller handle.
+  loom_serve_recognition_stream_statistics_t last_end_statistics_ = {};
+  // Whether completion supplied a terminal work record.
+  bool has_last_end_statistics_ = false;
   // Wake-driven test owner; no sleeps or deadline-based readiness guesses.
   iree_notification_t notification_;
   // Source identities, accessed only on serialized source calls.
@@ -603,6 +610,28 @@ TEST_F(SourceRecognitionStreamTest,
   EXPECT_EQ(end_count_, 1u);
   EXPECT_EQ(last_end_outcome_, LOOM_SERVICE_TELEMETRY_COMPLETED);
   EXPECT_EQ(last_end_code_, IREE_STATUS_OK);
+  ASSERT_TRUE(has_last_end_statistics_);
+  const auto* statistics = loom_serve_recognition_stream_statistics(first);
+  ASSERT_NE(statistics, nullptr);
+  EXPECT_EQ(statistics->sample_rate, 16000u);
+  EXPECT_EQ(statistics->channels, 1u);
+  EXPECT_EQ(statistics->input_frames, 2u);
+  EXPECT_EQ(statistics->event_count, 1u);
+  EXPECT_EQ(statistics->transcript_event_count, 1u);
+  EXPECT_EQ(statistics->transcript_segment_count, 1u);
+  EXPECT_EQ(statistics->transcript_bytes, 1u);
+  EXPECT_EQ(statistics->batch_count, 1u);
+  EXPECT_EQ(statistics->batch_size_sum, 1u);
+  EXPECT_EQ(statistics->batch_size_min, 1u);
+  EXPECT_EQ(statistics->batch_size_max, 1u);
+  EXPECT_TRUE(statistics->has_first_transcript);
+  EXPECT_TRUE(statistics->has_recognition_complete);
+  EXPECT_FALSE(statistics->has_stream_complete);
+  EXPECT_LE(statistics->first_transcript_ns,
+            statistics->recognition_complete_ns);
+  EXPECT_LE(statistics->recognition_complete_ns, statistics->service_ns);
+  EXPECT_EQ(last_end_statistics_.input_frames, statistics->input_frames);
+  EXPECT_EQ(last_end_statistics_.service_ns, statistics->service_ns);
   EXPECT_FALSE(loom_serve_recognition_stream_is_complete(first));
 
   loom_serve_recognition_stream_t* replacement = nullptr;
@@ -622,6 +651,8 @@ TEST_F(SourceRecognitionStreamTest,
   EXPECT_EQ(loom_serve_recognition_stream_credit(first), 0u);
   loom_serve_recognition_stream_consume(first);
   EXPECT_TRUE(loom_serve_recognition_stream_is_complete(first));
+  EXPECT_TRUE(statistics->has_stream_complete);
+  EXPECT_GE(statistics->stream_complete_ns, statistics->service_ns);
   ASSERT_NO_FATAL_FAILURE(CheckFinal(first, "D"));
   ASSERT_NO_FATAL_FAILURE(CheckFinal(replacement, "J"));
 }

@@ -53,6 +53,7 @@ loom_check_test_suite(
         "memory_footprint_root_relations.loom-test",
         "memory_legalization.loom-test",
         "memory_to_scalar.loom-test",
+        "mma_saturation.loom-test",
         "packed_memory_consumers.loom-test",
         "reduce_axes_to_scalar.loom-test",
         "refinement.loom-test",

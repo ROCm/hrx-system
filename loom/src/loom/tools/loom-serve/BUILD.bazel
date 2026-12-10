@@ -154,7 +154,7 @@ loomc_cc_binary(
         "//loom/config/execute:spirv_vulkan_hal": ["-DLOOM_SERVE_CONFIG_HAVE_SPIRV=1"],
         "//conditions:default": [],
     }) + iree_select({
-        "//loom/config/execute:aie2p_xdna_hal": ["-DLOOM_SERVE_CONFIG_HAVE_XDNA=1"],
+        "//loom/config/execute:xdna_hal": ["-DLOOM_SERVE_CONFIG_HAVE_XDNA=1"],
         "//conditions:default": [],
     }),
     visibility = ["//visibility:public"],
@@ -175,7 +175,7 @@ loomc_cc_binary(
         "//loom/config/execute:spirv_vulkan_hal": ["//loom/binding/c/target/spirv:iree_hal"],
         "//conditions:default": [],
     }) + iree_select({
-        "//loom/config/execute:aie2p_xdna_hal": ["//loom/binding/c/target/amd/xdna:iree_hal"],
+        "//loom/config/execute:xdna_hal": ["//loom/binding/c/target/amd/xdna:iree_hal"],
         "//conditions:default": [],
     }),
 )

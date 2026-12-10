@@ -28,6 +28,13 @@ namespace {
 constexpr char kRequest[] =
     R"({"model":"decision","state":"a","questions":{"truth":{"type":"noul","instructions":"???","criteria":{"false":"","true":"x"}}}})";
 
+std::string SemanticResponse(iree_string_view_t response) {
+  const std::string text(response.data, response.size);
+  const auto timings = text.rfind(R"(,"timings":)");
+  EXPECT_NE(timings, std::string::npos) << text;
+  return timings == std::string::npos ? text : text.substr(0, timings) + "}";
+}
+
 class NativeDecisionServiceTest : public ::testing::Test {
  protected:
   void SetUp() override {
@@ -656,6 +663,14 @@ TEST_F(NativeDecisionServiceTest, NativeCallerUsesExecutorWithoutHostPolling) {
     EXPECT_EQ(first->result, second->result);
     EXPECT_EQ(first->request_index, 0u);
     EXPECT_EQ(second->request_index, 1u);
+    for (auto* call : {calls_[0], calls_[1]}) {
+      const auto* statistics = loom_service_finite_call_statistics(call);
+      ASSERT_NE(statistics, nullptr);
+      EXPECT_EQ(statistics->batch_count, 1u);
+      EXPECT_EQ(statistics->batch_size_sum, 2u);
+      EXPECT_EQ(statistics->output_rows, 1u);
+      EXPECT_EQ(statistics->output_bytes, 8u);
+    }
     EXPECT_EQ(loom_service_finite_result_ready(first->result).values[1], 0u);
     ASSERT_NO_FATAL_FAILURE(Open(2));
     loom_service_finite_call_set_observer(calls_[2], {Wake, this});
@@ -694,12 +709,19 @@ TEST_F(NativeDecisionServiceTest, JsonResponseOutlivesModelAndResourceOwner) {
   }
   ASSERT_NO_FATAL_FAILURE(RetireService());
   const auto response = loom_service_finite_call_response(retained.get());
-  EXPECT_TRUE(iree_string_view_equal(
-      response,
-      IREE_SV(
-          "{\"model\":\"decision\",\"answers\":{\"truth\":{\"type\":\"noul\","
-          "\"noul\":0.25}},\"usage\":{\"input_tokens\":0,\"output_tokens\":0}"
-          "}")));
+  EXPECT_EQ(SemanticResponse(response),
+            "{\"model\":\"decision\",\"answers\":{\"truth\":{\"type\":"
+            "\"noul\",\"noul\":0.25}},\"usage\":{\"input_tokens\":0,"
+            "\"output_tokens\":0}}");
+  const auto* statistics = loom_service_finite_call_statistics(retained.get());
+  ASSERT_NE(statistics, nullptr);
+  EXPECT_EQ(statistics->input_tokens, 0u);
+  EXPECT_EQ(statistics->output_rows, 1u);
+  EXPECT_EQ(statistics->output_bytes, 8u);
+  EXPECT_EQ(statistics->batch_count, 1u);
+  EXPECT_EQ(statistics->batch_size_sum, 2u);
+  EXPECT_EQ(statistics->batch_size_min, 2u);
+  EXPECT_EQ(statistics->batch_size_max, 2u);
 }
 
 TEST_F(NativeDecisionServiceTest, MixedDeviceAndJsonCallsShareOneDownload) {
@@ -756,12 +778,16 @@ TEST_F(NativeDecisionServiceTest, JsonCancellationJoinsEncodingBorrowers) {
   IREE_ASSERT_OK(loom_service_finite_call_status(calls_[1]));
   ASSERT_NO_FATAL_FAILURE(RetireService());
   const auto response = loom_service_finite_call_response(calls_[1]);
-  EXPECT_TRUE(iree_string_view_equal(
-      response,
-      IREE_SV(
-          "{\"model\":\"decision\",\"answers\":{\"truth\":{\"type\":\"noul\","
-          "\"noul\":0.25}},\"usage\":{\"input_tokens\":0,\"output_tokens\":0}"
-          "}")));
+  EXPECT_EQ(SemanticResponse(response),
+            "{\"model\":\"decision\",\"answers\":{\"truth\":{\"type\":"
+            "\"noul\",\"noul\":0.25}},\"usage\":{\"input_tokens\":0,"
+            "\"output_tokens\":0}}");
+  const auto* statistics = loom_service_finite_call_statistics(calls_[1]);
+  ASSERT_NE(statistics, nullptr);
+  EXPECT_EQ(statistics->output_rows, 1u);
+  EXPECT_EQ(statistics->output_bytes, 8u);
+  EXPECT_EQ(statistics->batch_count, 1u);
+  EXPECT_EQ(statistics->batch_size_sum, 2u);
 }
 
 }  // namespace

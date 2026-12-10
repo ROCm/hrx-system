@@ -450,16 +450,9 @@ iree_status_t loom_aie2p_native_initialize_endpoints(
       if (!descriptor && sequence->rewind_iteration) {
         changed |= 1u << layout->iteration_word;
       }
-      const loom_xdna_tile_coordinate_t tile = endpoint->tile->coordinate;
-      const uint64_t origin = (uint64_t)tile.column
-                                  << context->family->column_shift |
-                              (uint64_t)tile.row << context->family->row_shift;
       const uint16_t index = sequence->descriptor + descriptor;
       const uint32_t address =
-          (uint32_t)(loom_xdna_register_field_address(context->family,
-                                                      layout->descriptor_base,
-                                                      tile, &index) -
-                     origin);
+          loom_xdna_register_field_offset(layout->descriptor_base, &index);
       for (uint8_t word = 0; word < layout->descriptor_word_count;) {
         if (!(changed & (1u << word))) {
           ++word;

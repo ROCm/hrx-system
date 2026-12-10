@@ -19,12 +19,12 @@ build:loom-target-amd-gpu --//loom/config/emit:enable=elf,vm
 build:loom-target-amd-gpu --//loom/config/execute:enable=iree_hal,iree_vm
 
 # Build Loom AMD NPU and supporting VM capabilities.
-build:loom-target-amd-npu --//loom/config/arch:enable=aie2p,vm
+build:loom-target-amd-npu --//loom/config/arch:enable=aie2p,aie4,vm
 build:loom-target-amd-npu --//loom/config/emit:enable=elf,vm
 build:loom-target-amd-npu --//loom/config/execute:enable=iree_hal,iree_vm
 
 # Build Loom AMD GPU, NPU, and supporting VM capabilities.
-build:loom-target-amd --//loom/config/arch:enable=aie2p,amdgpu,vm
+build:loom-target-amd --//loom/config/arch:enable=aie2p,aie4,amdgpu,vm
 build:loom-target-amd --//loom/config/emit:enable=elf,vm
 build:loom-target-amd --//loom/config/execute:enable=iree_hal,iree_vm
 
@@ -39,11 +39,11 @@ build:loom-target-wasm --//loom/config/emit:enable=vm,wasm
 build:loom-target-wasm --//loom/config/execute:enable=iree_vm,wasm_host
 
 # Build the ordinary non-WebAssembly Loom target set.
-build:loom-target-default --//loom/config/arch:enable=aie2p,amdgpu,spirv,vm,x86
+build:loom-target-default --//loom/config/arch:enable=aie2p,aie4,amdgpu,spirv,vm,x86
 build:loom-target-default --//loom/config/emit:enable=elf,spirv,vm
 build:loom-target-default --//loom/config/execute:enable=iree_hal,iree_vm
 
 # Build every Loom target capability.
-build:loom-target-all --//loom/config/arch:enable=aie2p,amdgpu,spirv,vm,wasm,x86
+build:loom-target-all --//loom/config/arch:enable=aie2p,aie4,amdgpu,spirv,vm,wasm,x86
 build:loom-target-all --//loom/config/emit:enable=elf,spirv,vm,wasm
 build:loom-target-all --//loom/config/execute:enable=iree_hal,iree_vm,wasm_host

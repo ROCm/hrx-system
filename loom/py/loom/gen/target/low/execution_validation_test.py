@@ -187,10 +187,10 @@ def test_state_assignment_requires_one_write(count: int) -> None:
         validation.validate_descriptor_state_assignment(descriptor, _STATE_CLASSES)
 
 
-def test_state_assignment_rejects_state_reads_and_unrelated_results() -> None:
+def test_state_assignment_rejects_implicit_state_reads_and_unrelated_results() -> None:
     assignment = TEST_LOW_STATE_ASSIGN_I32_DESCRIPTOR
     read = replace(_MASK, reg_alts=assignment.operands[-1].reg_alts)
-    with pytest.raises(ValueError, match="cannot depend on architectural state"):
+    with pytest.raises(ValueError, match="cannot depend on implicit architectural state"):
         validation.validate_descriptor_state_assignment(replace(assignment, operands=(*assignment.operands, read)), _STATE_CLASSES)
     with pytest.raises(ValueError, match="only have explicit inputs"):
         validation.validate_descriptor_state_assignment(replace(assignment, operands=(TEST_LOW_ADD_I32_DESCRIPTOR.operands[0], *assignment.operands)), _STATE_CLASSES)

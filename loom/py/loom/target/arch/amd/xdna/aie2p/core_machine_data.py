@@ -17,20 +17,21 @@ and q1/q3 at every two-bit q-register field.
 
 from __future__ import annotations
 
-import json
-
 from loom.target.arch.amd.xdna.aie.machine import (
-    ImmediateEncoding,
-    MachineForm,
-    MachineOperand,
-    MachineOperandKind,
     MachineTable,
-    MachineTie,
     PhysicalRegister,
     RegisterAdapter,
     RegisterClass,
-    RegisterLayout,
+    implicit_register_operands,
+    pack_register_encodings,
     validate_machine_table,
+)
+from loom.target.arch.amd.xdna.aie.machine_records import (
+    immediates_from_records,
+    machine_forms_from_records,
+    register_adapters_from_records,
+    register_classes_from_records,
+    subregisters_from_record,
 )
 from loom.target.arch.amd.xdna.aie2p.core_encoding_data import (
     CORE_ENCODING_TABLE,
@@ -1132,17 +1133,11 @@ cpmaddr|20|20|1|4
 """
 
 
-def _split_csv(value: str) -> tuple[str, ...]:
-    return tuple(value.split(",")) if value else ()
-
-
 def _parse_physical_registers() -> tuple[PhysicalRegister, ...]:
     result = []
     for record in _PHYSICAL_REGISTER_RECORDS.splitlines():
         name, assembly_name, hardware_encoding, units, subregisters = record.split("|")
-        subregister_pairs = tuple(
-            pair.split(":", 1) for pair in _split_csv(subregisters)
-        )
+        subregister_pairs = subregisters_from_record(subregisters)
         result.append(
             PhysicalRegister(
                 name=name,
@@ -1151,30 +1146,6 @@ def _parse_physical_registers() -> tuple[PhysicalRegister, ...]:
                 atomic_units=tuple(int(unit) for unit in units.split(",")),
                 subregisters=tuple(pair[0] for pair in subregister_pairs),
                 subregister_indices=tuple(pair[1] for pair in subregister_pairs),
-            )
-        )
-    return tuple(result)
-
-
-_REGISTER_LAYOUTS = tuple(
-    RegisterLayout(*record) for record in _REGISTER_LAYOUT_RECORDS
-)
-
-
-def _parse_register_classes() -> tuple[RegisterClass, ...]:
-    result = []
-    for record in _REGISTER_CLASS_RECORDS.splitlines():
-        name, layout_id, value_types_id, flags, candidates = record.split("|")
-        flag_bits = int(flags)
-        result.append(
-            RegisterClass(
-                name=name,
-                layout=_REGISTER_LAYOUTS[int(layout_id)],
-                value_types=_VALUE_TYPE_GROUPS[int(value_types_id)],
-                candidates=_split_csv(candidates),
-                is_allocatable=bool(flag_bits & 1),
-                consider_in_pre_ra_scheduling=bool(flag_bits & 2),
-                generate_pressure_set=bool(flag_bits & 4),
             )
         )
     return tuple(result)
@@ -1209,33 +1180,6 @@ def _derive_register_classes(
             consider_in_pre_ra_scheduling=el_class.consider_in_pre_ra_scheduling,
             generate_pressure_set=el_class.generate_pressure_set,
         ),
-    )
-
-
-_REGISTER_ENCODING_MAPS = tuple(
-    tuple(
-        (register, int(value))
-        for register, value in (pair.split(":") for pair in record.split(","))
-    )
-    for record in _REGISTER_ENCODING_MAP_RECORDS
-)
-
-
-def _parse_register_adapters() -> tuple[RegisterAdapter, ...]:
-    return tuple(
-        RegisterAdapter(
-            name=name,
-            register_class=register_class,
-            register_encodings=_REGISTER_ENCODING_MAPS[int(map_id)],
-            architectural_encodings=(
-                _REGISTER_ENCODING_MAPS[int(architectural_map_id)]
-                if architectural_map_id
-                else ()
-            ),
-        )
-        for name, register_class, map_id, architectural_map_id in (
-            record.split("|") for record in _REGISTER_ADAPTER_RECORDS.splitlines()
-        )
     )
 
 
@@ -1576,32 +1520,17 @@ def _derive_dimension_adapters(
     return tuple(result)
 
 
-def _parse_immediates() -> tuple[ImmediateEncoding, ...]:
-    result = []
-    for record in _IMMEDIATE_ENCODING_RECORDS.splitlines():
-        name, semantic_width, encoded_width, step, flags = record.split("|")
-        flag_bits = int(flags)
-        result.append(
-            ImmediateEncoding(
-                name=name,
-                semantic_width_bits=int(semantic_width),
-                encoded_width_bits=int(encoded_width),
-                step=int(step),
-                is_signed=bool(flag_bits & 1),
-                is_negative=bool(flag_bits & 2),
-                allows_symbol_reference=bool(flag_bits & 4),
-            )
-        )
-    return tuple(result)
-
-
 _PHYSICAL_REGISTERS = _parse_physical_registers()
-_SOURCE_REGISTER_CLASSES = _parse_register_classes()
+_SOURCE_REGISTER_CLASSES = register_classes_from_records(
+    _REGISTER_CLASS_RECORDS, _REGISTER_LAYOUT_RECORDS, _VALUE_TYPE_GROUPS
+)
 _REGISTER_CLASSES = (
     *_SOURCE_REGISTER_CLASSES,
     *_derive_register_classes(_SOURCE_REGISTER_CLASSES, _PHYSICAL_REGISTERS),
 )
-_SOURCE_REGISTER_ADAPTERS = _parse_register_adapters()
+_SOURCE_REGISTER_ADAPTERS = register_adapters_from_records(
+    _REGISTER_ADAPTER_RECORDS, _REGISTER_ENCODING_MAP_RECORDS
+)
 _REGISTER_ADAPTERS = (
     *_SOURCE_REGISTER_ADAPTERS,
     *_derive_el_subregister_adapters(
@@ -1633,60 +1562,7 @@ _REGISTER_ADAPTERS = (
         _PHYSICAL_REGISTERS,
     ),
 )
-_IMMEDIATES = _parse_immediates()
-_REGISTER_CLASS_NAMES = {row.name for row in _REGISTER_CLASSES}
-_REGISTER_ADAPTER_NAMES = {row.name for row in _REGISTER_ADAPTERS}
-_IMMEDIATE_NAMES = {row.name for row in _IMMEDIATES}
-
-
-def _parse_operand(record: str) -> MachineOperand:
-    name, type_name = record.split(":")
-    if type_name in _REGISTER_CLASS_NAMES:
-        kind = MachineOperandKind.REGISTER_CLASS
-    elif type_name in _REGISTER_ADAPTER_NAMES:
-        kind = MachineOperandKind.REGISTER_ADAPTER
-    elif type_name in _IMMEDIATE_NAMES:
-        kind = MachineOperandKind.IMMEDIATE
-    else:
-        raise ValueError(f"{name}: unknown AIE2P operand type {type_name}")
-    return MachineOperand(name=name, type_name=type_name, kind=kind)
-
-
-def _parse_operands(record: str) -> tuple[MachineOperand, ...]:
-    return tuple(_parse_operand(value) for value in _split_csv(record))
-
-
-def _parse_forms() -> tuple[MachineForm, ...]:
-    result = []
-    for record in CORE_MACHINE_FORM_RECORDS.splitlines():
-        (
-            name,
-            itinerary,
-            properties,
-            control_flow_kind,
-            outputs,
-            inputs,
-            implicit_defs,
-            implicit_uses,
-            ties,
-            assembly,
-        ) = record.split("|", 9)
-        result.append(
-            MachineForm(
-                name=name,
-                itinerary=itinerary,
-                property_bits=int(properties, 16),
-                control_flow_kind=control_flow_kind or None,
-                outputs=_parse_operands(outputs),
-                inputs=_parse_operands(inputs),
-                implicit_defs=_split_csv(implicit_defs),
-                implicit_uses=_split_csv(implicit_uses),
-                ties=tuple(MachineTie(*tie.split("=", 1)) for tie in _split_csv(ties)),
-                assembly=json.loads(assembly),
-            )
-        )
-    return tuple(result)
-
+_IMMEDIATES = immediates_from_records(_IMMEDIATE_ENCODING_RECORDS)
 
 CORE_MACHINE_TABLE = MachineTable(
     atomic_unit_names=tuple(_ATOMIC_UNIT_NAME_RECORDS.splitlines()),
@@ -1694,7 +1570,11 @@ CORE_MACHINE_TABLE = MachineTable(
     register_classes=_REGISTER_CLASSES,
     register_adapters=_REGISTER_ADAPTERS,
     immediates=_IMMEDIATES,
-    forms=_parse_forms(),
+    forms=machine_forms_from_records(
+        CORE_MACHINE_FORM_RECORDS, _REGISTER_CLASSES, _REGISTER_ADAPTERS, _IMMEDIATES
+    ),
 )
 
 validate_machine_table(CORE_MACHINE_TABLE, CORE_ENCODING_TABLE)
+CORE_REGISTER_ENCODINGS = pack_register_encodings(CORE_MACHINE_TABLE)
+CORE_IMPLICIT_OPERANDS = implicit_register_operands(CORE_MACHINE_TABLE)

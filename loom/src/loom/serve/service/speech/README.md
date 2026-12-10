@@ -4,7 +4,9 @@ A `speech` deployment serves `POST /v1/audio/speech` from a source model package
 An explicit `response_format: "pcm"` produces signed little-endian PCM16 at
 24 kHz, mono, declared as `Content-Type: audio/pcm;rate=24000;channels=1`.
 Audio is delivered incrementally; request completion closes the response.
-TCP read boundaries need not coincide with waveform blocks.
+The HTTP response uses chunked transfer and terminates with one declared
+`Loom-Request-Metrics` JSON trailer. TCP reads and HTTP chunks need not coincide
+with waveform blocks.
 
 ```json
 {
@@ -140,13 +142,18 @@ current block until `consume` returns its output credit. Holding a block makes
 only that request ineligible for more source work. The bounded stream storage
 is allocated once per request, and each block is copied at the existing CPU
 collection boundary. HTTP encodes directly into its own bounded response
-storage at that same boundary.
+storage at that same boundary, then copies one framed chunk into admitted
+transport storage without retaining the model block.
 
 The caller closes its stream handle independently of service retirement. Close
 withdraws publication interest immediately, while accepted CPU and device work
 keep their owners until completion. An unread final block and terminal status
 can outlive removal of the model registration. Caller operations run on the
 serialized serving owner and never wait for execution or transport progress.
+After successful service completion,
+`loom_serve_speech_stream_statistics` borrows the completed work and host timing
+record until close. It can be available while the caller still holds the final
+audio block because model release and caller consumption are independent.
 
 ## Scheduling and retirement
 
@@ -172,7 +179,9 @@ block terminates that request without publishing the partial block. Every
 original batch ordinal is still collected, including cancelled peers. Healthy
 requests continue, and failed rows become reusable after ordinary retirement.
 An HTTP failure before the first audio byte returns a JSON error; a failure
-after audio begins closes the response without appending another wire format.
+after audio begins terminates the chunked response without a terminal chunk or
+metrics trailer. Completed synthesis stops its service wall clock after source
+release, then waits independently for one send slot to publish the trailer.
 
 Dynamic registration and removal use the same constructors and teardown as
 startup model documents. Protocol rejection preserves the prepared service;

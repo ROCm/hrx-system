@@ -179,3 +179,29 @@ low.func.def target<amd.xdna.aie2p.core>(@target) @rounding_assignment_between_e
   set.rounding 0
   return %first_encoded, %second_encoded
 }
+
+// ====
+
+// Short and long immediates use separate slots but write the same counter.
+// Both directions require ordering. The loop start is independent.
+// RUN: emit low-schedule-query @loop_count_forms strategy=resource-stall order=* issue=* kind=state consumer=*
+
+aie2p.target<core> @target
+
+low.func.def target<amd.xdna.aie2p.core>(@target) @loop_count_forms() asm {
+  set.loop-count.short 4
+  set.loop-count.long 4096
+  set.loop-count.short 4
+  set.loop-start-address 64
+  return
+}
+
+// ----
+block 0 order: 0, 3, 1, 2, 4
+node 0 issue-cycle: 0
+node 1 issue-cycle: 1
+node 2 issue-cycle: 2
+node 3 issue-cycle: 0
+node 4 issue-cycle: 3
+node 1 <- 0
+node 2 <- 1

@@ -49,8 +49,8 @@ typedef struct amdf_xdna_result_buffer_info_t {
   uint64_t byte_offset_alignment;
   /// Required nonzero multiple for the destination capacity.
   uint64_t byte_length_granularity;
-  /// RECORD_TIMER width; frequency is zero in this cached geometry query.
-  /// device_query_timer_clock_info samples the separate operating rate.
+  /// RECORD_TIMER width for transaction programs or zero for controller
+  /// programs. device_query_timer_clock_info samples the rate separately.
   amdf_observation_clock_info_t timer_clock;
 } amdf_xdna_result_buffer_info_t;
 

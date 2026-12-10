@@ -353,6 +353,35 @@ TEST_F(DmaQueuesTest, ShimOverflowPreservesCompleteSerialLifetimeClasses) {
   }
 }
 
+TEST_F(DmaQueuesTest, ReceivePressurePreservesAvailableSendQueues) {
+  auto shim = *tiles_[0].facts;
+  shim.dma.channel_counts[1] = 1;
+  tiles_[0].facts = &shim;
+  // Two simultaneous senders fit. Only one of two simultaneous receivers
+  // can stay on their preferred shim. The other uses the adjacent column.
+  loom_aie2p_native_dma_path_t paths[4] = {};
+  for (size_t i = 0; i < IREE_ARRAYSIZE(paths); ++i) {
+    paths[i].ingress = i < 2;
+    paths[i].local = &tiles_[1];
+    paths[i].shim = &tiles_[0];
+    if (i) {
+      paths[i - 1].next_demand = &paths[i];
+    }
+  }
+  for (auto& worker : workers_) {
+    worker = {};
+  }
+  workers_[0].transfer_paths = paths;
+  context_.dma_queue_count = 8;
+  Assign();
+  EXPECT_EQ(paths[0].shim, &tiles_[0]);
+  EXPECT_EQ(paths[1].shim, &tiles_[0]);
+  EXPECT_NE(paths[0].shim_engine, paths[1].shim_engine);
+  EXPECT_EQ(paths[2].shim, &tiles_[0]);
+  EXPECT_EQ(paths[3].shim, &tiles_[context_.family->row_count]);
+  EXPECT_EQ(paths[2].shim_engine, paths[3].shim_engine);
+}
+
 TEST_F(DmaQueuesTest, OrdinaryAndPhasedIngressShareRelocatedSerialQueue) {
   loom_aie2p_native_dma_path_t extra = ordinary_;
   extra.local = &tiles_[2];

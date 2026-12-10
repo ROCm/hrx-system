@@ -1120,13 +1120,12 @@ static iree_status_t loom_vector_legalize_mma(
   *out_result = (loom_target_legalizer_result_t){
       .action = LOOM_TARGET_LEGALIZER_ACTION_NO_COMMENT,
   };
-  if (context->mode != LOOM_TARGET_LEGALIZATION_MODE_FINAL) {
-    *out_result = (loom_target_legalizer_result_t){
-        .action = LOOM_TARGET_LEGALIZER_ACTION_DEFER,
-    };
-    return iree_ok_status();
-  }
-  if (loom_vector_mma_has_fragment_store_user(context->module, op)) {
+  // Form the clamp before packetizing its comparisons and selections, even
+  // if a fragment store can take over the inner wrapping reduction.
+  if (!iree_any_bit_set(loom_vector_mma_flags(op),
+                        LOOM_VECTOR_MMAFLAGS_SATURATE) &&
+      (context->mode != LOOM_TARGET_LEGALIZATION_MODE_FINAL ||
+       loom_vector_mma_has_fragment_store_user(context->module, op))) {
     *out_result = (loom_target_legalizer_result_t){
         .action = LOOM_TARGET_LEGALIZER_ACTION_DEFER,
     };
@@ -1138,6 +1137,10 @@ static iree_status_t loom_vector_legalize_mma(
       loom_vector_mma_options(context);
   IREE_RETURN_IF_ERROR(loom_vector_mma_to_scalar_rewrite_op(
       context->pass, context->rewriter, op, options, &rewritten));
+  if (!rewritten && context->mode != LOOM_TARGET_LEGALIZATION_MODE_FINAL) {
+    out_result->action = LOOM_TARGET_LEGALIZER_ACTION_DEFER;
+    return iree_ok_status();
+  }
   *out_result = (loom_target_legalizer_result_t){
       .action = rewritten
                     ? LOOM_TARGET_LEGALIZER_ACTION_REWRITTEN

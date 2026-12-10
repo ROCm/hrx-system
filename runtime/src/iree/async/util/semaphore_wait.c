@@ -19,8 +19,8 @@ iree_status_t iree_async_semaphore_wait_poll(
     // Native query overrides may encode failure as a large unsigned value.
     // Use the host-published timeline, as timepoint registration does, and
     // sample sticky failure after it so failure cannot satisfy the wait.
-    uint64_t current_value = (uint64_t)iree_atomic_load(
-        &semaphore->timeline_value, iree_memory_order_acquire);
+    uint64_t current_value =
+        iree_async_semaphore_query_published_value(semaphore);
     iree_status_t failure = (iree_status_t)iree_atomic_load(
         &semaphore->failure_status, iree_memory_order_acquire);
     if (!iree_status_is_ok(failure)) {

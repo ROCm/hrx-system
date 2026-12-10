@@ -14,6 +14,7 @@
 #include "loom/target/arch/spirv/cooperative_properties.h"
 #include "loom/target/arch/spirv/error_catalog.h"
 #include "loom/target/arch/spirv/facts.h"
+#include "loom/target/arch/spirv/features.h"
 #include "loom/target/arch/spirv/lower/cooperative_initializer.h"
 
 bool loom_spirv_matrix_component_type(
@@ -284,10 +285,9 @@ static iree_string_view_t loom_spirv_matrix_diagnostic_function_name(
       environment->module, loom_func_like_callee(environment->function));
 }
 
-static void loom_spirv_matrix_diagnostic_make_context_params(
+static void loom_spirv_matrix_diagnostic_make_source_context_params(
     const loom_target_contract_query_environment_t* environment,
-    const loom_op_t* source_op, iree_string_view_t matrix_constraint,
-    loom_diagnostic_param_t* params) {
+    const loom_op_t* source_op, loom_diagnostic_param_t* params) {
   const loom_target_bundle_t* bundle =
       loom_target_contract_query_environment_bundle(environment);
   params[0] = loom_param_string(
@@ -299,6 +299,14 @@ static void loom_spirv_matrix_diagnostic_make_context_params(
   params[3] = loom_param_string(
       loom_spirv_matrix_diagnostic_function_name(environment));
   params[4] = loom_param_string(loom_op_name(environment->module, source_op));
+}
+
+static void loom_spirv_matrix_diagnostic_make_contract_context_params(
+    const loom_target_contract_query_environment_t* environment,
+    const loom_op_t* source_op, iree_string_view_t matrix_constraint,
+    loom_diagnostic_param_t* params) {
+  loom_spirv_matrix_diagnostic_make_source_context_params(environment,
+                                                          source_op, params);
   params[5] = loom_param_string(IREE_SV("spirv.cooperative_matrix"));
   params[6] = loom_param_string(matrix_constraint);
 }
@@ -398,15 +406,44 @@ iree_status_t loom_spirv_query_cooperative_fragment(
   loom_diagnostic_param_t* params = NULL;
   IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
       environment->arena, 7, sizeof(*params), (void**)&params));
-  loom_spirv_matrix_diagnostic_make_context_params(environment, source_op,
-                                                   reason, params);
+  loom_spirv_matrix_diagnostic_make_source_context_params(environment,
+                                                          source_op, params);
   params[5] =
       loom_param_type(loom_module_value_type(environment->module, data));
+  params[6] = loom_param_string(reason);
   *rejection = (loom_target_contract_rejection_t){
       .error_ref = LOOM_ERR_SPIRV_043_REF,
       .params = params,
       .param_count = 7,
   };
+  out_result->outcome = LOOM_TARGET_CONTRACT_QUERY_TERMINAL_REJECTION;
+  out_result->rejection = rejection;
+  return iree_ok_status();
+}
+
+iree_status_t loom_spirv_matrix_contract_query_reject_incompatible_value(
+    const loom_target_contract_query_environment_t* environment,
+    const loom_op_t* source_op, iree_string_view_t value_role,
+    loom_value_id_t value, iree_string_view_t reason,
+    loom_target_contract_query_result_t* out_result) {
+  loom_target_contract_rejection_t* rejection = NULL;
+  IREE_RETURN_IF_ERROR(iree_arena_allocate(
+      environment->arena, sizeof(*rejection), (void**)&rejection));
+  loom_diagnostic_param_t* params = NULL;
+  IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+      environment->arena, 8, sizeof(*params), (void**)&params));
+  loom_spirv_matrix_diagnostic_make_source_context_params(environment,
+                                                          source_op, params);
+  params[5] = loom_param_string(value_role);
+  params[6] =
+      loom_param_type(loom_module_value_type(environment->module, value));
+  params[7] = loom_param_string(reason);
+  *rejection = (loom_target_contract_rejection_t){
+      .error_ref = LOOM_ERR_SPIRV_047_REF,
+      .params = params,
+      .param_count = 8,
+  };
+  *out_result = loom_target_contract_query_result_empty();
   out_result->outcome = LOOM_TARGET_CONTRACT_QUERY_TERMINAL_REJECTION;
   out_result->rejection = rejection;
   return iree_ok_status();
@@ -424,10 +461,21 @@ iree_status_t loom_spirv_matrix_contract_query_reject(
   loom_diagnostic_param_t* params = NULL;
   IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
       environment->arena, 7, sizeof(*params), (void**)&params));
-  loom_spirv_matrix_diagnostic_make_context_params(environment, source_op,
-                                                   matrix_constraint, params);
+  const loom_error_ref_t error_ref = missing_feature_bits != 0
+                                         ? LOOM_ERR_SPIRV_048_REF
+                                         : LOOM_ERR_TARGET_039_REF;
+  if (missing_feature_bits != 0) {
+    loom_spirv_matrix_diagnostic_make_source_context_params(environment,
+                                                            source_op, params);
+    params[5] = loom_param_string(matrix_constraint);
+    params[6] = loom_param_string(loom_spirv_feature_atom_name(
+        loom_spirv_feature_bits_first_atom(missing_feature_bits)));
+  } else {
+    loom_spirv_matrix_diagnostic_make_contract_context_params(
+        environment, source_op, matrix_constraint, params);
+  }
   *rejection = (loom_target_contract_rejection_t){
-      .error_ref = LOOM_ERR_TARGET_039_REF,
+      .error_ref = error_ref,
       .params = params,
       .param_count = 7,
   };

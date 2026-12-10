@@ -52,6 +52,7 @@ _DESCRIPTOR_KEYS = (
     "amdgpu.v_dot4_f32_bf8_fp8",
     "amdgpu.v_dot4_f32_fp8_fp8",
     "amdgpu.v_dot4_f32_bf8_bf8",
+    "amdgpu.v_sad_u8.src1_inline",
 )
 
 _DESCRIPTOR_SET = build_amdgpu_contract_descriptor_set(
@@ -540,7 +541,7 @@ def _dot2f_bf16_fallback_rule() -> DescriptorRule:
     )
 
 
-def _dot4i_guards(kind: str) -> tuple[Guard, ...]:
+def _dot4i_shape_guards(kind: str) -> tuple[Guard, ...]:
     return (
         Guard.enum_attr_equals("kind", kind, diagnostic=_KIND_DIAGNOSTIC),
         _value_type("lhs", _VEC_I8, _DOT4I_LHS_DIAGNOSTIC),
@@ -560,10 +561,59 @@ def _dot4i_guards(kind: str) -> tuple[Guard, ...]:
         _unit_count_eq("lhs", "acc", _PACKED_I32_ACC_DIAGNOSTIC),
         _value_type("result", _VEC_I32_PACKED, _PACKED_I32_RESULT_DIAGNOSTIC),
         _unit_count_eq("lhs", "result", _PACKED_I32_RESULT_DIAGNOSTIC),
+    )
+
+
+def _dot4i_guards(kind: str) -> tuple[Guard, ...]:
+    return (
+        *_dot4i_shape_guards(kind),
         _vgpr_input("lhs", _LHS_REGISTERS_DIAGNOSTIC),
         _vgpr_input("rhs", _RHS_REGISTERS_DIAGNOSTIC),
         _vgpr_input("acc", _PACKED_ACC_REGISTERS_DIAGNOSTIC),
         _vgpr("result", _PACKED_RESULT_VGPR_DIAGNOSTIC),
+    )
+
+
+def _dot4i_unit_rule(unit_field: str, data_field: str) -> DescriptorRule:
+    # dot4_u8(bytes, splat(1), acc) is sad_u8(bytes, 0, acc). Selecting the
+    # inline-zero SAD form also removes the unit-vector register materialization.
+    descriptor = _descriptor("amdgpu.v_sad_u8.src1_inline")
+    data_diagnostic = {
+        "lhs": _LHS_REGISTERS_DIAGNOSTIC,
+        "rhs": _RHS_REGISTERS_DIAGNOSTIC,
+    }[data_field]
+    return DescriptorRule(
+        source_op=vector.vector_dot4i,
+        descriptor=descriptor,
+        guards=(
+            *_dot4i_shape_guards("u8u8"),
+            Guard.value_i64_range(unit_field, 1, 1),
+            _vgpr_input(data_field, data_diagnostic),
+            _vgpr_input("acc", _PACKED_ACC_REGISTERS_DIAGNOSTIC),
+            _vgpr("result", _PACKED_RESULT_VGPR_DIAGNOSTIC),
+            Guard.descriptor_available(
+                descriptor,
+                diagnostic=_PACKED_DESCRIPTOR_DIAGNOSTIC,
+            ),
+        ),
+        emit=(
+            EmitDescriptorOp(
+                descriptor=descriptor,
+                operands={
+                    "a": ValueRef.operand(
+                        data_field,
+                        materializer=REGISTERS_VGPR_MATERIALIZER.name,
+                    ),
+                    "addend": ValueRef.operand(
+                        "acc",
+                        materializer=REGISTERS_VGPR_MATERIALIZER.name,
+                    ),
+                },
+                results={"dst": ValueRef.result("result")},
+                immediates={"imm32": 0},
+                form=DescriptorEmitForm.PER_LANE,
+            ),
+        ),
     )
 
 
@@ -795,6 +845,8 @@ AMDGPU_DOT_CONTRACT_FRAGMENT = ContractFragment(
         ),
         _dot2f_bf16_fallback_rule(),
         _dot4i_rule("s8s8", "amdgpu.v_dot4_i32_i8"),
+        _dot4i_unit_rule("rhs", "lhs"),
+        _dot4i_unit_rule("lhs", "rhs"),
         _dot4i_rule("u8u8", "amdgpu.v_dot4_u32_u8"),
         _dot4i_rule(
             "u8s8",

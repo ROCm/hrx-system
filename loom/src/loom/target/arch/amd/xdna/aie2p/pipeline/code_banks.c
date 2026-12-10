@@ -104,7 +104,7 @@ iree_status_t loom_aie2p_code_banks_order(
     // One worker can have one outstanding load. A two-sender partition must
     // fit the queue of either bank independently of its descriptor usage.
     if (length < 2 || length > memory->dma.task_queue_depth ||
-        tile->mm2s_count + 1 >= memory->dma.channel_count_per_direction) {
+        tile->mm2s_count + 1 >= memory->dma.channel_counts[0]) {
       continue;
     }
     const unsigned bank = tile->mm2s_count & 1;

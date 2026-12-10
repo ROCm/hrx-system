@@ -222,6 +222,17 @@ TEST(EncodingTest, BundleFormatsAreSelectedByExactSlotSet) {
           dual_load_slots, IREE_ARRAYSIZE(dual_load_slots));
   EXPECT_EQ(dual_load_format,
             loom_aie2p_encoding_find_bundle_format(IREE_SV("I48_LDA_LDB")));
+  const auto single_load = loom_aie2p_encoding_extend_bundle_format(
+      LOOM_AIE2P_BUNDLE_FORMAT_ID_INVALID, LOOM_AIE2P_SLOT_LDB);
+  EXPECT_EQ(loom_aie2p_encoding_extend_bundle_format(single_load,
+                                                     LOOM_AIE2P_SLOT_LDA),
+            dual_load_format);
+  EXPECT_EQ(loom_aie2p_encoding_extend_bundle_format(dual_load_format,
+                                                     LOOM_AIE2P_SLOT_LDB),
+            LOOM_AIE2P_BUNDLE_FORMAT_ID_INVALID);
+  EXPECT_EQ(loom_aie2p_encoding_extend_bundle_format(single_load,
+                                                     LOOM_AIE2P_SLOT_NOP),
+            LOOM_AIE2P_BUNDLE_FORMAT_ID_INVALID);
 
   const loom_aie2p_slot_t duplicate_slots[] = {
       LOOM_AIE2P_SLOT_LDA,
@@ -342,6 +353,72 @@ TEST(EncodingTest, DecodesBundleSlotsAndInstructionFields) {
   EXPECT_EQ(fields[2].value, 0);
 }
 
+TEST(EncodingTest, AllFormatsPreserveSlotBitsIndependentlyOfIssueOrder) {
+  uint64_t values[LOOM_AIE2P_SLOT_COUNT] = {};
+  for (iree_host_size_t i = 1; i <= loom_aie2p_encoding_instruction_count();
+       ++i) {
+    loom_aie2p_instruction_info_t info;
+    ASSERT_TRUE(loom_aie2p_encoding_query_instruction_info(
+        (loom_aie2p_instruction_id_t)i, &info));
+    const uint64_t mask = UINT64_MAX >> (64 - info.bit_count);
+    values[info.slot] = mask & (UINT64_C(0xA51CFEDCBA98) + info.slot);
+  }
+  for (iree_host_size_t i = 1; i <= loom_aie2p_encoding_bundle_format_count();
+       ++i) {
+    const auto format = (loom_aie2p_bundle_format_id_t)i;
+    SCOPED_TRACE(format);
+    loom_aie2p_slot_t slots[LOOM_AIE2P_ENCODING_MAX_BUNDLE_SLOT_COUNT];
+    const iree_host_size_t count =
+        loom_aie2p_encoding_query_bundle_format_slots(
+            format, IREE_ARRAYSIZE(slots), slots);
+    loom_aie2p_encoded_slot_t
+        reversed[LOOM_AIE2P_ENCODING_MAX_BUNDLE_SLOT_COUNT];
+    for (iree_host_size_t j = 0; j < count; ++j) {
+      reversed[count - j - 1] = {slots[j], values[slots[j]]};
+    }
+    loom_aie2p_encoding_packet_t checked, verified;
+    IREE_ASSERT_OK(
+        loom_aie2p_encoding_pack_bundle(format, reversed, count, &checked));
+    loom_aie2p_encoding_pack_verified_bundle(format, values, &verified);
+    ASSERT_EQ(verified.data_length, checked.data_length);
+    EXPECT_EQ(0, memcmp(verified.data, checked.data, checked.data_length));
+    // Decode an exact-sized buffer, including bundles smaller than one word.
+    const std::vector<uint8_t> bytes(verified.data,
+                                     verified.data + verified.data_length);
+    loom_aie2p_decoded_bundle_t bundle;
+    IREE_ASSERT_OK(loom_aie2p_encoding_decode_bundle(
+        iree_make_const_byte_span(bytes.data(), bytes.size()), &bundle));
+    EXPECT_EQ(bundle.format, format);
+    ASSERT_EQ(bundle.slot_count, count);
+    for (iree_host_size_t j = 0; j < count; ++j) {
+      EXPECT_EQ(bundle.slots[j].slot, slots[j]);
+      EXPECT_EQ(bundle.slots[j].value, values[slots[j]]);
+    }
+  }
+}
+
+TEST(EncodingTest, RejectsMissingDuplicateUnexpectedAndOverwideSlots) {
+  const auto format =
+      loom_aie2p_encoding_find_bundle_format(IREE_SV("I48_LDA_LDB"));
+  loom_aie2p_encoding_packet_t packet;
+  loom_aie2p_encoded_slot_t slots[] = {{LOOM_AIE2P_SLOT_LDA, 1},
+                                       {LOOM_AIE2P_SLOT_LDA, 2}};
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_INVALID_ARGUMENT,
+      loom_aie2p_encoding_pack_bundle(format, slots, 1, &packet));
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_INVALID_ARGUMENT,
+      loom_aie2p_encoding_pack_bundle(format, slots, 2, &packet));
+  slots[1].slot = LOOM_AIE2P_SLOT_ST;
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_INVALID_ARGUMENT,
+      loom_aie2p_encoding_pack_bundle(format, slots, 2, &packet));
+  slots[1] = {LOOM_AIE2P_SLOT_LDB, UINT64_MAX};
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_OUT_OF_RANGE,
+      loom_aie2p_encoding_pack_bundle(format, slots, 2, &packet));
+}
+
 TEST(EncodingTest, DecodesOneBundleFromAProgramPrefix) {
   const EncodingIds ids = ResolveEncodingIds();
   const uint8_t program_prefix[] = {
@@ -384,47 +461,6 @@ TEST(EncodingTest, RejectsIncompleteOrOutOfRangeInputs) {
                         loom_aie2p_encoding_pack_instruction(
                             ids.vector_add_32, out_of_range,
                             IREE_ARRAYSIZE(out_of_range), &encoded_value));
-}
-
-TEST(EncodingTest, VerifiedPackingConsumesDeclaredLowFieldBits) {
-  const loom_aie2p_instruction_id_t vector_select =
-      loom_aie2p_encoding_find_instruction(IREE_SV("VSEL_16"));
-  const loom_aie2p_encoding_field_id_t d =
-      loom_aie2p_encoding_find_field(IREE_SV("d"));
-  const loom_aie2p_encoding_field_id_t s1 =
-      loom_aie2p_encoding_find_field(IREE_SV("s1"));
-  const loom_aie2p_encoding_field_id_t s2 =
-      loom_aie2p_encoding_find_field(IREE_SV("s2"));
-  const loom_aie2p_encoding_field_id_t sel =
-      loom_aie2p_encoding_find_field(IREE_SV("sel"));
-  const loom_aie2p_encoding_field_value_t source_values[] = {
-      {d, 0},
-      {s1, 0},
-      {s2, 0},
-      {sel, 31},
-  };
-  const loom_aie2p_encoded_slot_t source_slot =
-      loom_aie2p_encoding_pack_verified_instruction(
-          vector_select, source_values, IREE_ARRAYSIZE(source_values));
-  EXPECT_EQ(source_slot.slot, LOOM_AIE2P_SLOT_MV);
-
-  const loom_aie2p_encoding_field_value_t architectural_values[] = {
-      {d, 0},
-      {s1, 0},
-      {s2, 0},
-      {sel, 15},
-  };
-  uint64_t architectural_value = 0;
-  IREE_ASSERT_OK(loom_aie2p_encoding_pack_instruction(
-      vector_select, architectural_values, IREE_ARRAYSIZE(architectural_values),
-      &architectural_value));
-  EXPECT_EQ(source_slot.value, architectural_value);
-
-  uint64_t rejected_value = 0;
-  IREE_EXPECT_STATUS_IS(IREE_STATUS_OUT_OF_RANGE,
-                        loom_aie2p_encoding_pack_instruction(
-                            vector_select, source_values,
-                            IREE_ARRAYSIZE(source_values), &rejected_value));
 }
 
 TEST(EncodingTest, RetainsArchitecturalDelayWindowAndProvenance) {

@@ -595,6 +595,20 @@ iree_status_t iree_io_uring_ring_submit_pending_locked(
                                           /*min_complete=*/0, /*flags=*/0);
 }
 
+iree_status_t iree_io_uring_ring_reserve_sqe_locked(
+    iree_io_uring_ring_t* ring, iree_io_uring_sqe_t** out_sqe) {
+  *out_sqe = iree_io_uring_ring_get_sqe(ring);
+  if (!*out_sqe) {
+    IREE_RETURN_IF_ERROR(iree_io_uring_ring_submit_pending_locked(ring));
+    *out_sqe = iree_io_uring_ring_get_sqe(ring);
+    if (!*out_sqe) {
+      return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
+                              "SQ remained full after submission");
+    }
+  }
+  return iree_ok_status();
+}
+
 //===----------------------------------------------------------------------===//
 // Completion queue operations
 //===----------------------------------------------------------------------===//

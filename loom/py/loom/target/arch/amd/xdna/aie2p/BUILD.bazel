@@ -56,9 +56,13 @@ iree_py_library(
 
 iree_py_library(
     name = "schedule_data",
-    srcs = ["core_schedule_data.py"],
+    srcs = [
+        "core_itineraries.py",
+        "core_schedule_data.py",
+    ],
     visibility = ["//visibility:public"],
     deps = [
+        ":machine_data",
         ":package_init",
         "//loom/py/loom/target/arch/amd/xdna/aie:schedule",
     ],
@@ -88,6 +92,7 @@ iree_py_library(
         ":schedule_data",
         "//loom/py/loom/dialect:shared",
         "//loom/py/loom/target:low_descriptors",
+        "//loom/py/loom/target/arch/amd/xdna/aie:descriptor",
         "//loom/py/loom/target/arch/amd/xdna/aie:machine",
         "//loom/py/loom/target/arch/amd/xdna/aie:schedule",
     ],
