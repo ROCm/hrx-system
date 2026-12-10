@@ -817,7 +817,8 @@ TEST_F(HipModuleExecutionTest, OwnsLoadAndGraphInputsAcrossReloads) {
   actual = {};
   ASSERT_EQ(hipSuccess, hip_memcpy(actual.data(), output, sizeof(actual),
                                    hipMemcpyDeviceToHost));
-  EXPECT_EQ((std::array<uint32_t, 4>{13, 16, 19, 22}), actual);
+  const std::array<uint32_t, 4> packed_expected = {13, 16, 19, 22};
+  EXPECT_EQ(packed_expected, actual);
 
   hipGraph_t graph = nullptr;
   ASSERT_EQ(hipSuccess, graph_create(&graph, /*flags=*/0));
@@ -832,6 +833,41 @@ TEST_F(HipModuleExecutionTest, OwnsLoadAndGraphInputsAcrossReloads) {
                               /*buffer_size=*/0));
 
   const std::array<uint32_t, 4> graph_expected = {7, 12, 17, 22};
+  const auto launch_host =
+      library.Resolve<HipLaunchHostFuncFn>("hipLaunchHostFunc");
+  const auto update = library.Resolve<HipGraphExecKernelNodeSetParamsFn>(
+      "hipGraphExecKernelNodeSetParams");
+  ASSERT_NE(nullptr, launch_host);
+  ASSERT_NE(nullptr, update);
+
+  // Leave the original pointer-array launch pending while replacing its
+  // arguments with the byte image from the direct module launch. The graph
+  // reserved space for the reflected arguments without caller padding.
+  HostGate gate;
+  ASSERT_EQ(hipSuccess, launch_host(nullptr, HostGate::Callback, &gate));
+  gate.Arm();
+  gate.WaitUntilEntered();
+  ASSERT_EQ(hipSuccess, graph_launch(graph_executable, /*stream=*/nullptr));
+  native_arguments_size = offsetof(NativeArguments, trailing_padding);
+  hipKernelNodeParams replacement = {
+      .blockDim = {1, 1, 1},
+      .extra = extra,
+      .func = function,
+      .gridDim = {1, 1, 1},
+      .kernelParams = nullptr,
+      .sharedMemBytes = 0,
+  };
+  ASSERT_EQ(hipSuccess, update(graph_executable, graph_node, &replacement));
+  native_arguments.scale = 0;
+  replacement.kernelParams = arguments;
+  EXPECT_EQ(hipErrorInvalidValue,
+            update(graph_executable, graph_node, &replacement));
+  gate.Open();
+  ASSERT_EQ(hipSuccess, device_synchronize());
+  ASSERT_EQ(hipSuccess, hip_memcpy(actual.data(), output, sizeof(actual),
+                                   hipMemcpyDeviceToHost));
+  EXPECT_EQ(graph_expected, actual);
+
   for (int i = 0; i < 2; ++i) {
     ASSERT_EQ(hipSuccess,
               hip_memcpy(output, zero_values.data(), sizeof(zero_values),
@@ -841,7 +877,7 @@ TEST_F(HipModuleExecutionTest, OwnsLoadAndGraphInputsAcrossReloads) {
     actual = {};
     ASSERT_EQ(hipSuccess, hip_memcpy(actual.data(), output, sizeof(actual),
                                      hipMemcpyDeviceToHost));
-    EXPECT_EQ(graph_expected, actual);
+    EXPECT_EQ(packed_expected, actual);
   }
 
   EXPECT_EQ(hipSuccess, graph_exec_destroy(graph_executable));

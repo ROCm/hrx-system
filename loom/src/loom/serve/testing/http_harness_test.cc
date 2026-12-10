@@ -75,7 +75,7 @@ class HttpHarnessTest : public ::testing::Test {
     int peer = -1;
     IREE_ASSERT_OK(
         client_.Send("GET /healthz HTTP/1.1\r\nHost: local\r\n\r\n", &peer));
-    loom_serve_http_connection_t* connection = nullptr;
+    loom_serve_http_claim_t* connection = nullptr;
     const loom_serve_http_request_t* request = nullptr;
     IREE_ASSERT_OK(client_.TakeRequest(peer, &connection, &request));
     client_.Start([] {
@@ -94,7 +94,7 @@ class HttpHarnessTest : public ::testing::Test {
         << message;
     EXPECT_NE(message.find("service owner exited"), std::string::npos)
         << message;
-    loom_serve_http_connection_abort(connection);
+    loom_serve_http_claim_abort(connection);
     EXPECT_NE(Message(client_.Join()).find("service initialization witness"),
               std::string::npos);
   }
@@ -115,18 +115,25 @@ TEST_F(HttpHarnessTest, DirectAdmissionAndResponseUseActualReadiness) {
   int peer = -1;
   IREE_ASSERT_OK(
       client_.Send("GET /healthz HTTP/1.1\r\nHost: local\r\n\r\n", &peer));
-  loom_serve_http_connection_t* connection = nullptr;
+  loom_serve_http_claim_t* connection = nullptr;
   const loom_serve_http_request_t* request = nullptr;
   IREE_ASSERT_OK(client_.TakeRequest(peer, &connection, &request));
   ASSERT_NE(connection, nullptr);
-  IREE_ASSERT_OK(loom_serve_http_connection_send(
-      connection,
-      IREE_SV("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nready")));
-  loom_serve_http_connection_finish(connection);
+  const loom_serve_http_response_head_t head = {
+      .status = LOOM_SERVE_HTTP_STATUS_OK,
+  };
+  const loom_serve_http_packet_t body =
+      loom_serve_http_packet_from_bytes(IREE_SV("ready"));
+  bool delivered = false;
+  IREE_ASSERT_OK(
+      loom_serve_http_claim_reply(connection, &head, &body, &delivered));
+  EXPECT_TRUE(delivered);
   IREE_ASSERT_OK(client_.AwaitResponse(peer));
   std::string response;
   IREE_ASSERT_OK(client_.Read(peer, /*allow_empty=*/false, &response));
-  EXPECT_EQ(response, "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nready");
+  EXPECT_EQ(response,
+            "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n"
+            "Connection: close\r\n\r\nready");
 }
 
 TEST_F(HttpHarnessTest, AdmissionClaimsReadyRequestNotObservedClient) {
@@ -135,14 +142,14 @@ TEST_F(HttpHarnessTest, AdmissionClaimsReadyRequestNotObservedClient) {
   HttpClient ready;
   IREE_ASSERT_OK(client_.Send("GET /healthz HTTP/1.1\r\nHost: local\r\n\r\n",
                               ready.put()));
-  loom_serve_http_connection_t* connection = nullptr;
+  loom_serve_http_claim_t* connection = nullptr;
   const loom_serve_http_request_t* request = nullptr;
   IREE_ASSERT_OK(client_.TakeRequest(idle.get(), &connection, &request));
   // Socket observation is a failure channel, not a server-side identity lookup.
   // Only the other peer has sent a request, so its claim is returned here.
   EXPECT_EQ(std::string(request->target.data, request->target.size),
             "/healthz");
-  loom_serve_http_connection_abort(connection);
+  loom_serve_http_claim_abort(connection);
   std::string response;
   IREE_ASSERT_OK(client_.Read(ready.release(), true, &response));
   EXPECT_TRUE(response.empty());
@@ -153,7 +160,7 @@ TEST_F(HttpHarnessTest, ReceiveAllocationFailureTerminatesAdmission) {
   int peer = -1;
   iree_status_t status =
       client_.Send("GET /healthz HTTP/1.1\r\nHost: local\r\n\r\n", &peer);
-  loom_serve_http_connection_t* connection = nullptr;
+  loom_serve_http_claim_t* connection = nullptr;
   const loom_serve_http_request_t* request = nullptr;
   if (iree_status_is_ok(status)) {
     status = client_.TakeRequest(peer, &connection, &request);
@@ -188,10 +195,10 @@ TEST_F(HttpHarnessTest, UnexpectedEmptyResponseIsTerminal) {
   int peer = -1;
   IREE_ASSERT_OK(
       client_.Send("GET /healthz HTTP/1.1\r\nHost: local\r\n\r\n", &peer));
-  loom_serve_http_connection_t* connection = nullptr;
+  loom_serve_http_claim_t* connection = nullptr;
   const loom_serve_http_request_t* request = nullptr;
   IREE_ASSERT_OK(client_.TakeRequest(peer, &connection, &request));
-  loom_serve_http_connection_abort(connection);
+  loom_serve_http_claim_abort(connection);
   std::string response;
   const auto message =
       Message(client_.Read(peer, /*allow_empty=*/false, &response));
@@ -204,10 +211,10 @@ TEST_F(HttpHarnessTest, ExpectedCancellationCanReturnEmpty) {
   int peer = -1;
   IREE_ASSERT_OK(
       client_.Send("GET /healthz HTTP/1.1\r\nHost: local\r\n\r\n", &peer));
-  loom_serve_http_connection_t* connection = nullptr;
+  loom_serve_http_claim_t* connection = nullptr;
   const loom_serve_http_request_t* request = nullptr;
   IREE_ASSERT_OK(client_.TakeRequest(peer, &connection, &request));
-  loom_serve_http_connection_abort(connection);
+  loom_serve_http_claim_abort(connection);
   std::string response;
   IREE_ASSERT_OK(client_.Read(peer, /*allow_empty=*/true, &response));
   EXPECT_TRUE(response.empty());
@@ -267,18 +274,26 @@ TEST_F(HttpHarnessTest, ModelWaitDoesNotConsumeUnexpectedResponse) {
   IREE_ASSERT_OK(client_.Send("GET /healthz HTTP/1.1\r\nHost: local\r\n\r\n",
                               &descriptor));
   HttpClient peer(descriptor);
-  loom_serve_http_connection_t* connection = nullptr;
+  loom_serve_http_claim_t* connection = nullptr;
   const loom_serve_http_request_t* request = nullptr;
   IREE_ASSERT_OK(client_.TakeRequest(peer.get(), &connection, &request));
-  IREE_ASSERT_OK(loom_serve_http_connection_send(
-      connection, IREE_SV("HTTP/1.1 503 Unavailable\r\n\r\nrejected")));
-  loom_serve_http_connection_finish(connection);
+  const loom_serve_http_response_head_t head = {
+      .status = LOOM_SERVE_HTTP_STATUS_SERVICE_UNAVAILABLE,
+  };
+  const loom_serve_http_packet_t body =
+      loom_serve_http_packet_from_bytes(IREE_SV("rejected"));
+  bool delivered = false;
+  IREE_ASSERT_OK(
+      loom_serve_http_claim_reply(connection, &head, &body, &delivered));
+  EXPECT_TRUE(delivered);
   EXPECT_NE(Message(client_.Await(peer.get(), [] { return false; }))
                 .find("responded before expected model state"),
             std::string::npos);
   std::string response;
   IREE_ASSERT_OK(client_.Read(peer.release(), false, &response));
-  EXPECT_EQ(response, "HTTP/1.1 503 Unavailable\r\n\r\nrejected");
+  EXPECT_EQ(response,
+            "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 8\r\n"
+            "Connection: close\r\n\r\nrejected");
 }
 
 }  // namespace

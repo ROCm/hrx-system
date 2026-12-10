@@ -490,7 +490,7 @@ iree_status_t loom_serve_registry_register(
     // Protocol metadata is known before source preparation, without model
     // access.
     model->service.kind = model->configuration.kind;
-    model->service.endpoint =
+    model->service.http.endpoint =
         loom_serve_service_endpoint(model->configuration.kind);
     model->service.telemetry.counters = &model->counters;
     model->service.telemetry.latency = &model->latency;
@@ -681,7 +681,7 @@ static void loom_serve_registry_release_service(
   model->service = (loom_serve_service_t){
       .name = model->service.name,
       .kind = model->service.kind,
-      .endpoint = model->service.endpoint,
+      .http = {.endpoint = model->service.http.endpoint},
       .telemetry =
           {
               .stream = model->stream,

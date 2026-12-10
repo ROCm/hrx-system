@@ -63,11 +63,10 @@ TEST_P(Aie2pProgramLoadingTest, DisablesLoopEndpointBeforeIssuingCodeTransfer) {
                                                   0x800A0644u, &helper));
   loom_target_low_descriptor_registry_t registry;
   loom_aie2p_low_descriptor_registry_initialize(&registry);
-  const loom_aie2p_target_profile_t* profile = nullptr;
-  IREE_ASSERT_OK(loom_aie2p_target_profile_select(IREE_SV("core"), &profile));
+  const loom_target_profile_t* profile = nullptr;
+  IREE_ASSERT_OK(loom_aie2p_select_profile(IREE_SV("core"), &profile));
   loom_target_facts_t* facts = nullptr;
-  IREE_ASSERT_OK(
-      loom_target_profile_project_facts(&profile->base, &arena_, &facts));
+  IREE_ASSERT_OK(loom_target_profile_project_facts(profile, &arena_, &facts));
   const loom_aie2p_leaf_compile_options_t options = {
       .descriptor_registry = &registry.registry,
       .function_target_facts = facts,
