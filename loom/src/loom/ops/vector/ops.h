@@ -187,7 +187,8 @@ enum {
   LOOM_OP_VECTOR_DUPLICATE = LOOM_OP_KIND(LOOM_DIALECT_VECTOR, 162),
   LOOM_OP_VECTOR_SYMMETRIC_QUANTIZE = LOOM_OP_KIND(LOOM_DIALECT_VECTOR, 163),
   LOOM_OP_VECTOR_FRAGMENT_STORE_CLIP = LOOM_OP_KIND(LOOM_DIALECT_VECTOR, 164),
-  LOOM_OP_VECTOR_COUNT_ = 165,
+  LOOM_OP_VECTOR_FRAGMENT_DISTRIBUTED = LOOM_OP_KIND(LOOM_DIALECT_VECTOR, 165),
+  LOOM_OP_VECTOR_COUNT_ = 166,
 };
 
 // IEEE 754 fast-math relaxation flags for float operations. nnan and ninf are independent author promises, not runtime checks or requests to clamp results. Together they guarantee finite floating-point results, but do not imply exact representability in a narrower type or absence of subnormals. Behavior outside an authored promise is not constrained by the operation's ordinary special-value contract. Flags do not refine unrelated uses of an operand.
@@ -3762,6 +3763,36 @@ iree_status_t loom_vector_fragment_store_clip_build(
 iree_status_t loom_vector_fragment_store_clip_verify(
     const loom_module_t* module, const loom_op_t* op,
     iree_diagnostic_emitter_t emitter);
+
+// LOOM_OP_VECTOR_FRAGMENT_DISTRIBUTED: Record that an ordinary vector payload already uses Loom's canonical subgroup-distributed matrix-fragment layout. The role selects how the shape operands are interpreted: lhs is [m, k], rhs is [k, n], and init/result are [m, n]. A leading block extent forms independent batched fragments. The mapping is determined only by the logical shape, lane-local carrier, and subgroup size; it carries no target, backend, API, or hardware-family identity. This operation is a value alias and does not request opaque or native matrix storage.
+// %fragment = vector.fragment.distributed<result> %payload shape [%m, %n] : vector<8xf32>
+LOOM_DEFINE_ISA(loom_vector_fragment_distributed_isa, LOOM_OP_VECTOR_FRAGMENT_DISTRIBUTED)
+LOOM_DEFINE_SEGMENTED_OPERAND(loom_vector_fragment_distributed_data, 0)
+LOOM_DEFINE_SEGMENTED_OPTIONAL_OPERAND(loom_vector_fragment_distributed_blocks, 1)
+LOOM_DEFINE_SEGMENTED_OPERAND(loom_vector_fragment_distributed_rows, 2)
+LOOM_DEFINE_SEGMENTED_OPERAND(loom_vector_fragment_distributed_columns, 3)
+LOOM_DEFINE_RESULT(loom_vector_fragment_distributed_result, 0)
+LOOM_DEFINE_ATTR_ENUM_TYPED(loom_vector_fragment_distributed_role, 0, loom_vector_role_t)
+enum loom_vector_fragment_distributed_build_flag_bits_e {
+  LOOM_VECTOR_FRAGMENT_DISTRIBUTED_BUILD_FLAG_HAS_BLOCKS = 1u << 0,
+};
+typedef uint32_t loom_vector_fragment_distributed_build_flags_t;
+iree_status_t loom_vector_fragment_distributed_build(
+    loom_builder_t* builder,
+    loom_vector_fragment_distributed_build_flags_t build_flags,
+    loom_vector_role_t role,
+    loom_may_consume loom_value_id_t data,
+    loom_optional loom_may_consume loom_value_id_t blocks,
+    loom_may_consume loom_value_id_t rows,
+    loom_may_consume loom_value_id_t columns,
+    loom_type_t result_type,
+    loom_location_id_t location,
+    loom_op_t** out_op);
+iree_status_t loom_vector_fragment_distributed_facts(
+    loom_fact_context_t* context,
+    const loom_module_t* module, const loom_op_t* op,
+    const loom_value_facts_t* operand_facts,
+    loom_value_facts_t* result_facts);
 
 // Returns the vtable array for the vector dialect.
 const loom_op_vtable_t* const* loom_vector_dialect_vtables(

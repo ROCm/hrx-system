@@ -150,7 +150,6 @@ loom_cc_library(
         "to_scalar_memory.h",
         "to_scalar_mma.c",
         "to_scalar_mma.h",
-        "to_scalar_options.h",
         "to_scalar_quantized.c",
         "to_scalar_quantized.h",
         "to_scalar_reductions.c",
@@ -164,7 +163,10 @@ loom_cc_library(
         "to_scalar_transforms.c",
         "to_scalar_transforms.h",
     ],
-    hdrs = ["to_scalar.h"],
+    hdrs = [
+        "to_scalar.h",
+        "to_scalar_options.h",
+    ],
     deps = [
         ":index_bounds",
         "//loom/src/loom/analysis:contract",
@@ -356,10 +358,30 @@ loom_cc_library(
 )
 
 loom_cc_library(
+    name = "matrix_fragment_legalization",
+    srcs = ["matrix_fragment_legalization.c"],
+    hdrs = ["matrix_fragment_legalization.h"],
+    deps = [
+        ":to_scalar",
+        "//loom/src/loom/analysis:contract_vector",
+        "//loom/src/loom/analysis:matrix_fragment_layout",
+        "//loom/src/loom/ir",
+        "//loom/src/loom/ops/kernel",
+        "//loom/src/loom/ops/vector",
+        "//loom/src/loom/rewrite:rewriter",
+        "//loom/src/loom/target:legalization",
+        "//loom/src/loom/util:fact_table",
+        "//loom/src/loom/util:walk",
+        "//runtime/src/iree/base",
+    ],
+)
+
+loom_cc_library(
     name = "fragment_publication_legalization",
     srcs = ["fragment_publication_legalization.c"],
     hdrs = ["fragment_publication_legalization.h"],
     deps = [
+        ":matrix_fragment_legalization",
         ":to_scalar",
         "//loom/src/loom/analysis:contract",
         "//loom/src/loom/analysis:control_uniformity",
@@ -404,10 +426,12 @@ loom_cc_library(
         ":bitstream_packet_legalization",
         ":cast_packet_legalization",
         ":combine_patterns",
+        ":matrix_fragment_legalization",
         ":packet_legalization",
         ":reduction_legalization",
         ":symmetric_quantization",
         ":to_scalar",
+        "//loom/src/loom/analysis:matrix_fragment_layout",
         "//loom/src/loom/ir",
         "//loom/src/loom/ops/index",
         "//loom/src/loom/ops/kernel",

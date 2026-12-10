@@ -110,26 +110,42 @@ iree_status_t loom_vector_decode_to_scalar_rewrite_op(loom_pass_t* pass,
 uint32_t loom_vector_decode_to_scalar_reference_rejection_bits(
     loom_pass_t* pass, loom_rewriter_t* rewriter, loom_op_t* op);
 
+// Rewrites one vector.fragment.load into scalar logical loads assembled as the
+// canonical subgroup-distributed physical payload. The rewrite occurs at the
+// authored load position, preserving one SSA memory snapshot when several
+// contractions consume the same fragment. Unsupported schemas, roles, and
+// carriers leave the operation unchanged.
+iree_status_t loom_vector_fragment_load_to_distributed_rewrite_op(
+    loom_pass_t* pass, loom_rewriter_t* rewriter, loom_op_t* op,
+    loom_vector_matrix_to_scalar_options_t options, bool* out_rewritten);
+
+// Returns true when one vector.fragment.load has all static shape, role,
+// schema, and carrier facts required by the distributed source rewrite under
+// |options|. This predicate emits no IR or diagnostics.
+bool loom_vector_fragment_load_to_distributed_is_supported(
+    loom_rewriter_t* rewriter, const loom_op_t* op,
+    loom_vector_matrix_to_scalar_options_t options);
+
 // Rewrites one vector.mma using reference semantics. Saturation first
 // expands to a wrapping matrix operation and a final clamp. For scalar
 // evaluation, dense logical fragments lower directly. Distributed fragments
 // require a selected layout and permission to emit subgroup communication.
 iree_status_t loom_vector_mma_to_scalar_rewrite_op(
     loom_pass_t* pass, loom_rewriter_t* rewriter, loom_op_t* op,
-    loom_vector_mma_to_scalar_options_t options, bool* out_rewritten);
+    loom_vector_matrix_to_scalar_options_t options, bool* out_rewritten);
 
 // Returns rejection flags explaining why the scalar reference lowering would
 // refuse one vector.mma op under |options|. This is a cold reporting predicate
 // for target legalization; it does not emit IR or diagnostics.
 uint32_t loom_vector_mma_to_scalar_reference_rejection_bits(
     loom_pass_t* pass, loom_rewriter_t* rewriter, loom_op_t* op,
-    loom_vector_mma_to_scalar_options_t options);
+    loom_vector_matrix_to_scalar_options_t options);
 
 // Returns the first role-local rejection detail explaining why the scalar
 // reference lowering would refuse one vector.mma op under |options|.
 uint32_t loom_vector_mma_to_scalar_reference_rejection_detail(
     loom_pass_t* pass, loom_rewriter_t* rewriter, loom_op_t* op,
-    loom_vector_mma_to_scalar_options_t options);
+    loom_vector_matrix_to_scalar_options_t options);
 
 // Rewrites one vector.store into scalar view.store loops. The source vector is
 // consumed lane-by-lane so supported producer trees can disappear through DCE
@@ -153,12 +169,21 @@ iree_status_t loom_vector_store_captured_to_scalar_rewrite_op(
 // first materializing a dense vector aggregate.
 iree_status_t loom_vector_fragment_store_to_scalar_rewrite_op(
     loom_pass_t* pass, loom_rewriter_t* rewriter, loom_op_t* op,
-    bool* out_rewritten);
+    loom_vector_matrix_to_scalar_options_t options, bool* out_rewritten);
 
 // Returns target-independent rejection flags explaining why the scalar
 // reference lowering would refuse one full or clipped fragment store op.
 uint32_t loom_vector_fragment_store_to_scalar_reference_rejection_bits(
-    loom_pass_t* pass, loom_rewriter_t* rewriter, loom_op_t* op);
+    loom_pass_t* pass, loom_rewriter_t* rewriter, loom_op_t* op,
+    loom_vector_matrix_to_scalar_options_t options);
+
+// Returns true when a full or clipped fragment store can publish a value that
+// is planned to acquire canonical distributed storage. This checks the
+// boundary semantics without requiring the producer facts to have been
+// rewritten yet and emits no IR or diagnostics.
+bool loom_vector_fragment_store_planned_distributed_is_supported(
+    loom_pass_t* pass, loom_rewriter_t* rewriter, loom_op_t* op,
+    loom_vector_matrix_to_scalar_options_t options);
 
 // Rewrites one scalar-result vector.extract when its lane can be rematerialized
 // from the source producer tree. Fixed dense loads that cannot move to the use

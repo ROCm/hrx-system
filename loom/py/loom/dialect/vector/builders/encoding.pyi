@@ -61,6 +61,20 @@ class VectorEncodingMixin:
         result_names: Sequence[str] | None = ...,
         location_id: int | None = ...,
     ) -> ValueRef: ...
+    def distributed(
+        self,
+        *,
+        role: str,
+        data: ValueRef,
+        blocks: ValueRef | None = ...,
+        rows: ValueRef,
+        columns: ValueRef,
+        results: list[Type | TiedResultSpec],
+        name: str | None = ...,
+        names: Sequence[str] | None = ...,
+        result_names: Sequence[str] | None = ...,
+        location_id: int | None = ...,
+    ) -> ValueRef: ...
     def repack(
         self,
         *,

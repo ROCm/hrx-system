@@ -162,6 +162,26 @@ TEST(MatrixFragmentLayoutTest, SelectsRoleLayouts) {
       nullptr);
 }
 
+TEST(MatrixFragmentLayoutTest, ValidatesEveryDistributedRoleTopology) {
+  const loom_matrix_fragment_distributed_role_t wave32_carrier = {
+      .element_bit_count = 32,
+      .payload_element_count = 8,
+  };
+  for (loom_contract_operand_role_t role : {
+           LOOM_CONTRACT_OPERAND_ROLE_LHS,
+           LOOM_CONTRACT_OPERAND_ROLE_RHS,
+           LOOM_CONTRACT_OPERAND_ROLE_ACCUMULATOR,
+           LOOM_CONTRACT_OPERAND_ROLE_RESULT,
+       }) {
+    EXPECT_TRUE(loom_matrix_fragment_distributed_role_is_supported(
+        32, role, 1, 16, 16, wave32_carrier));
+    EXPECT_FALSE(loom_matrix_fragment_distributed_role_is_supported(
+        64, role, 1, 16, 16, wave32_carrier));
+  }
+  EXPECT_FALSE(loom_matrix_fragment_distributed_role_is_supported(
+      32, LOOM_CONTRACT_OPERAND_ROLE_UNKNOWN, 1, 16, 16, wave32_carrier));
+}
+
 TEST_F(MatrixFragmentDistributedLayoutTest, MapsWave32SixteenBySixteenTile) {
   const loom_matrix_fragment_distributed_request_t request = {
       .subgroup_size = 32,
@@ -182,6 +202,11 @@ TEST_F(MatrixFragmentDistributedLayoutTest, MapsWave32SixteenBySixteenTile) {
   EXPECT_EQ(layout->kind, 0);
   EXPECT_EQ(layout->wave_size, 32);
   EXPECT_EQ(layout->accumulator, layout->result);
+  ASSERT_NE(layout->distributed_facts, nullptr);
+  EXPECT_EQ(layout->distributed_facts->lhs_source_transport,
+            LOOM_MATRIX_FRAGMENT_DISTRIBUTED_SOURCE_TRANSPORT_ELEMENT);
+  EXPECT_EQ(layout->distributed_facts->rhs_source_transport,
+            LOOM_MATRIX_FRAGMENT_DISTRIBUTED_SOURCE_TRANSPORT_ELEMENT);
   EXPECT_EQ(layout->lhs->register_count, 4);
   EXPECT_EQ(layout->rhs->register_count, 4);
   EXPECT_EQ(layout->result->register_count, 8);
@@ -243,6 +268,11 @@ TEST_F(MatrixFragmentDistributedLayoutTest, MapsWave64SixteenBySixteenTile) {
   const loom_matrix_fragment_layout_t* layout = Create(request);
   ASSERT_NE(layout, nullptr);
   EXPECT_EQ(layout->wave_size, 64);
+  ASSERT_NE(layout->distributed_facts, nullptr);
+  EXPECT_EQ(layout->distributed_facts->lhs_source_transport,
+            LOOM_MATRIX_FRAGMENT_DISTRIBUTED_SOURCE_TRANSPORT_ELEMENT);
+  EXPECT_EQ(layout->distributed_facts->rhs_source_transport,
+            LOOM_MATRIX_FRAGMENT_DISTRIBUTED_SOURCE_TRANSPORT_ELEMENT);
   for (uint32_t participant = 0; participant < 64; ++participant) {
     for (uint32_t value = 0; value < 4; ++value) {
       const auto result = Forward(layout->result, participant, value);
@@ -267,6 +297,31 @@ TEST_F(MatrixFragmentDistributedLayoutTest, MapsWave64SixteenBySixteenTile) {
                       LOOM_MATRIX_FRAGMENT_COORDINATE_DIMENSION_ROW,
                       LOOM_MATRIX_FRAGMENT_COORDINATE_DIMENSION_COLUMN},
                      {1, 16, 16});
+}
+
+TEST_F(MatrixFragmentDistributedLayoutTest,
+       UsesPayloadTransportWhenSourceIndicesDiffer) {
+  const loom_matrix_fragment_distributed_request_t request = {
+      .subgroup_size = 32,
+      .tile_shape =
+          {
+              .block_count = 1,
+              .result_row_count = 4,
+              .result_column_count = 8,
+              .reduction_count = 8,
+          },
+      .lhs = {.element_bit_count = 16, .payload_element_count = 1},
+      .rhs = {.element_bit_count = 16, .payload_element_count = 2},
+      .accumulator = {.element_bit_count = 32, .payload_element_count = 1},
+      .result = {.element_bit_count = 32, .payload_element_count = 1},
+  };
+  const loom_matrix_fragment_layout_t* layout = Create(request);
+  ASSERT_NE(layout, nullptr);
+  ASSERT_NE(layout->distributed_facts, nullptr);
+  EXPECT_EQ(layout->distributed_facts->lhs_source_transport,
+            LOOM_MATRIX_FRAGMENT_DISTRIBUTED_SOURCE_TRANSPORT_ELEMENT);
+  EXPECT_EQ(layout->distributed_facts->rhs_source_transport,
+            LOOM_MATRIX_FRAGMENT_DISTRIBUTED_SOURCE_TRANSPORT_PAYLOAD);
 }
 
 TEST_F(MatrixFragmentDistributedLayoutTest,
@@ -387,6 +442,54 @@ TEST_F(MatrixFragmentDistributedLayoutTest,
          ++value) {
       EXPECT_EQ(Forward(result_layout->result, participant, value),
                 Forward(contraction_layout->result, participant, value));
+    }
+  }
+}
+
+TEST_F(MatrixFragmentDistributedLayoutTest,
+       RoleOnlyLayoutsPreserveSubgroupTopology) {
+  for (uint16_t subgroup_size : {uint16_t{32}, uint16_t{64}}) {
+    const loom_matrix_fragment_distributed_role_t carrier = {
+        .element_bit_count = 16,
+        .payload_element_count = static_cast<uint16_t>(256 / subgroup_size),
+    };
+    for (loom_contract_operand_role_t role : {
+             LOOM_CONTRACT_OPERAND_ROLE_LHS,
+             LOOM_CONTRACT_OPERAND_ROLE_RHS,
+             LOOM_CONTRACT_OPERAND_ROLE_ACCUMULATOR,
+             LOOM_CONTRACT_OPERAND_ROLE_RESULT,
+         }) {
+      const loom_matrix_fragment_layout_t* layout = nullptr;
+      IREE_ASSERT_OK(loom_matrix_fragment_distributed_role_layout_allocate(
+          &arena_, subgroup_size, role, /*block_count=*/1,
+          /*row_count=*/16, /*column_count=*/16, carrier, &layout));
+      ASSERT_NE(layout, nullptr);
+      EXPECT_EQ(layout->wave_size, subgroup_size);
+      const loom_matrix_fragment_role_layout_t* role_layout =
+          loom_matrix_fragment_role_layout(layout, role);
+      ASSERT_NE(role_layout, nullptr);
+      EXPECT_EQ(layout->lhs != nullptr, role == LOOM_CONTRACT_OPERAND_ROLE_LHS);
+      EXPECT_EQ(layout->rhs != nullptr, role == LOOM_CONTRACT_OPERAND_ROLE_RHS);
+      EXPECT_EQ(layout->accumulator != nullptr,
+                role == LOOM_CONTRACT_OPERAND_ROLE_ACCUMULATOR);
+      EXPECT_EQ(layout->result != nullptr,
+                role == LOOM_CONTRACT_OPERAND_ROLE_RESULT);
+
+      const bool reduction_role = role == LOOM_CONTRACT_OPERAND_ROLE_LHS ||
+                                  role == LOOM_CONTRACT_OPERAND_ROLE_RHS;
+      const auto middle_dimension =
+          role == LOOM_CONTRACT_OPERAND_ROLE_RHS
+              ? LOOM_MATRIX_FRAGMENT_COORDINATE_DIMENSION_REDUCTION
+              : LOOM_MATRIX_FRAGMENT_COORDINATE_DIMENSION_ROW;
+      const auto trailing_dimension =
+          role == LOOM_CONTRACT_OPERAND_ROLE_LHS
+              ? LOOM_MATRIX_FRAGMENT_COORDINATE_DIMENSION_REDUCTION
+              : LOOM_MATRIX_FRAGMENT_COORDINATE_DIMENSION_COLUMN;
+      ExpectCompleteRole(role_layout, subgroup_size,
+                         {LOOM_MATRIX_FRAGMENT_COORDINATE_DIMENSION_BLOCK,
+                          middle_dimension, trailing_dimension},
+                         {1, 16, 16});
+      EXPECT_EQ(layout->tile_shape.reduction_count != 0, reduction_role);
     }
   }
 }

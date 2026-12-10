@@ -22,11 +22,13 @@
 #include "loom/ops/op_defs.h"
 #include "loom/ops/scalar/ops.h"
 #include "loom/ops/scf/ops.h"
+#include "loom/ops/vector/fragment.h"
 #include "loom/ops/vector/memory.h"
 #include "loom/ops/vector/ops.h"
 #include "loom/ops/view/ops.h"
 #include "loom/rewrite/rewriter.h"
 #include "loom/target/launch.h"
+#include "loom/transforms/vector/matrix_fragment_legalization.h"
 #include "loom/transforms/vector/to_scalar.h"
 
 typedef struct loom_vector_fragment_publication_shape_t {
@@ -738,9 +740,13 @@ static iree_status_t loom_vector_legalize_fragment_publication(
   *out_result = (loom_target_legalizer_result_t){
       .action = LOOM_TARGET_LEGALIZER_ACTION_NO_COMMENT,
   };
-  if (loom_vector_fragment_store_to_scalar_reference_rejection_bits(
-          context->pass, context->rewriter, op) ==
-      LOOM_CONTRACT_REJECTION_NONE) {
+  loom_vector_matrix_to_scalar_options_t options;
+  IREE_RETURN_IF_ERROR(
+      loom_vector_matrix_to_scalar_options_initialize(context, op, &options));
+  const loom_contract_rejection_bits_t rejection_bits =
+      loom_vector_fragment_store_to_scalar_reference_rejection_bits(
+          context->pass, context->rewriter, op, options);
+  if (rejection_bits == LOOM_CONTRACT_REJECTION_NONE) {
     return iree_ok_status();
   }
 

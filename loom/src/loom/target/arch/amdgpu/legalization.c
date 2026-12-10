@@ -648,6 +648,9 @@ static iree_status_t loom_amdgpu_legalize_fragment_store_clip(
     loom_target_legalization_context_t* context, loom_op_t* op,
     loom_target_legalizer_result_t* out_result) {
   (void)entry;
+  *out_result = (loom_target_legalizer_result_t){
+      .action = LOOM_TARGET_LEGALIZER_ACTION_NO_COMMENT,
+  };
   if (loom_amdgpu_fragment_store_clip_is_native(context, op) ||
       context->mode != LOOM_TARGET_LEGALIZATION_MODE_FINAL) {
     *out_result = (loom_target_legalizer_result_t){
@@ -655,20 +658,6 @@ static iree_status_t loom_amdgpu_legalize_fragment_store_clip(
     };
     return iree_ok_status();
   }
-
-  bool rewritten = false;
-  IREE_RETURN_IF_ERROR(loom_vector_fragment_store_to_scalar_rewrite_op(
-      context->pass, context->rewriter, op, &rewritten));
-  *out_result = (loom_target_legalizer_result_t){
-      .action = rewritten
-                    ? LOOM_TARGET_LEGALIZER_ACTION_REWRITTEN
-                    : LOOM_TARGET_LEGALIZER_ACTION_REJECT_UNSUPPORTED_FINAL,
-      .source_rejection_bits =
-          rewritten
-              ? 0
-              : loom_vector_fragment_store_to_scalar_reference_rejection_bits(
-                    context->pass, context->rewriter, op),
-  };
   return iree_ok_status();
 }
 

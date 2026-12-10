@@ -146,6 +146,17 @@ bool loom_vector_to_scalar_can_materialize_def_lane(
     const loom_matrix_fragment_layout_t* matrix_fragment_layout,
     loom_vector_to_scalar_index_list_t indices);
 
+// Materializes one lane-local element of a physical vector.fragment.load
+// payload according to |state->matrix_fragment_layout|. This emits the scalar
+// logical load at the builder insertion point and does not apply read-motion
+// checks; callers rewriting the load itself therefore preserve its authored
+// memory snapshot. Returns false through |out_materialized| when the fragment
+// role, carrier, or selected layout do not define the requested payload.
+iree_status_t loom_vector_to_scalar_try_materialize_physical_fragment_load_lane(
+    loom_vector_to_scalar_state_t* state, loom_op_t* load_op,
+    loom_type_t vector_type, loom_vector_to_scalar_index_list_t indices,
+    bool* out_materialized, loom_value_id_t* out_lane);
+
 // Returns true when scalar lanes of |read_op| may be rebuilt immediately
 // before |consumer_op| without crossing a source ordering boundary.
 bool loom_vector_to_scalar_read_can_rematerialize_at(

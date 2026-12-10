@@ -100,6 +100,350 @@ func.def target(@target) @reference_fallback_for_dense_logical_mma(%input: buffe
 
 // ====
 
+// RUN: pass target-legalize{mode=final},dce,canonicalize
+
+// A target without a native matrix contract retains the authored logical
+// contraction. The common legalizer derives its physical ownership only from
+// the tile, carrier, and subgroup topology.
+spirv.target<vulkan1_3> @distributed_matrix_target {abi = hal_kernel, contract_feature_bits = 35186519572480, subgroup_size = 32}
+
+kernel.def target(@distributed_matrix_target) @distributes_unavailable_matrix_contract() {
+  %unit = index.constant 1 : index
+  %width = index.constant 32 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%width, %unit, %unit) : index
+} launch(%lhs_buffer: buffer, %rhs_buffer: buffer, %init_buffer: buffer, %output_buffer: buffer) {
+  %base = index.constant 0 : offset
+  %lhs_view = buffer.view %lhs_buffer[%base] : buffer -> view<8x8xi32>
+  %rhs_view = buffer.view %rhs_buffer[%base] : buffer -> view<8x8xi32>
+  %init_view = buffer.view %init_buffer[%base] : buffer -> view<8x8xi32>
+  %output_view = buffer.view %output_buffer[%base] : buffer -> view<8x8xi32>
+  %m = index.constant 8 : index
+  %n = index.constant 8 : index
+  %k = index.constant 8 : index
+  %lhs = vector.fragment.load<lhs> %lhs_view[0, 0] shape [%m, %k] : view<8x8xi32> -> vector<2xi32>
+  %rhs = vector.fragment.load<rhs> %rhs_view[0, 0] shape [%k, %n] : view<8x8xi32> -> vector<2xi32>
+  %init = vector.fragment.load<init> %init_view[0, 0] shape [%m, %n] : view<8x8xi32> -> vector<2xi32>
+  %result = vector.mma %lhs, %rhs, %init : vector<2xi32>, vector<2xi32>, vector<2xi32>
+  vector.fragment.store<result> %result, %output_view[0, 0] shape [%m, %n] : vector<2xi32>, view<8x8xi32>
+  kernel.return
+}
+
+// ----
+spirv.target<vulkan1_3> @distributed_matrix_target {abi = hal_kernel, contract_feature_bits = 35186519572480, subgroup_size = 32}
+
+kernel.def target(@distributed_matrix_target) @distributes_unavailable_matrix_contract() {
+  %unit = index.constant 1 : index
+  %width = index.constant 32 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%width, %unit, %unit) : index
+} launch(%lhs_buffer: buffer, %rhs_buffer: buffer, %init_buffer: buffer, %output_buffer: buffer) {
+  %base = index.constant 0 : offset
+  %lhs_view = buffer.view %lhs_buffer[%base] : buffer -> view<8x8xi32>
+  %rhs_view = buffer.view %rhs_buffer[%base] : buffer -> view<8x8xi32>
+  %init_view = buffer.view %init_buffer[%base] : buffer -> view<8x8xi32>
+  %output_view = buffer.view %output_buffer[%base] : buffer -> view<8x8xi32>
+  %18 = kernel.subgroup.lane.id : index
+  %287 = index.constant 2 : index
+  %288 = index.shrui %18, %287 : index
+  %285 = index.constant 3 : index
+  %286 = index.andi %18, %285 : index
+  %283 = index.constant 1 : index
+  %284 = index.shli %286, %283 : index
+  %27 = view.load %lhs_view[%288, %284] : view<8x8xi32> -> i32
+  %28 = kernel.subgroup.lane.id : index
+  %281 = index.constant 2 : index
+  %282 = index.shrui %28, %281 : index
+  %279 = index.constant 3 : index
+  %280 = index.andi %28, %279 : index
+  %35 = index.constant 2 : index
+  %37 = index.constant 1 : index
+  %278 = index.madd %280, %35, %37 : index
+  %39 = view.load %lhs_view[%282, %278] : view<8x8xi32> -> i32
+  %42 = kernel.subgroup.lane.id : index
+  %276 = index.constant 2 : index
+  %277 = index.shrui %42, %276 : index
+  %274 = index.constant 3 : index
+  %275 = index.andi %42, %274 : index
+  %272 = index.constant 1 : index
+  %273 = index.shli %275, %272 : index
+  %51 = view.load %rhs_view[%277, %273] : view<8x8xi32> -> i32
+  %52 = kernel.subgroup.lane.id : index
+  %270 = index.constant 2 : index
+  %271 = index.shrui %52, %270 : index
+  %268 = index.constant 3 : index
+  %269 = index.andi %52, %268 : index
+  %59 = index.constant 2 : index
+  %61 = index.constant 1 : index
+  %267 = index.madd %269, %59, %61 : index
+  %63 = view.load %rhs_view[%271, %267] : view<8x8xi32> -> i32
+  %66 = kernel.subgroup.lane.id : index
+  %265 = index.constant 2 : index
+  %266 = index.shrui %66, %265 : index
+  %263 = index.constant 3 : index
+  %264 = index.andi %66, %263 : index
+  %261 = index.constant 1 : index
+  %262 = index.shli %264, %261 : index
+  %75 = view.load %init_view[%266, %262] : view<8x8xi32> -> i32
+  %76 = kernel.subgroup.lane.id : index
+  %259 = index.constant 2 : index
+  %260 = index.shrui %76, %259 : index
+  %257 = index.constant 3 : index
+  %258 = index.andi %76, %257 : index
+  %83 = index.constant 2 : index
+  %85 = index.constant 1 : index
+  %256 = index.madd %258, %83, %85 : index
+  %87 = view.load %init_view[%260, %256] : view<8x8xi32> -> i32
+  %90 = kernel.subgroup.lane.id : index
+  %93 = vector.from_elements %75, %87 : vector<2xi32>
+  %94 = index.constant 0 : index
+  %95 = index.constant 8 : index
+  %96 = index.constant 1 : index
+  %99 = scf.for %97 = [%94 to %95 step %96](%98 = %93 : vector<2xi32>) -> (vector<2xi32>) {
+    %243 = index.constant 2 : index
+    %244 = index.shrui %90, %243 : index
+    %241 = index.constant 3 : index
+    %242 = index.andi %90, %241 : index
+    %108 = vector.extract %98[0] : vector<2xi32> -> i32
+    %111 = index.constant 4 : index
+    %239 = index.constant 1 : index
+    %240 = index.andi %97, %239 : index
+    %237 = index.constant 1 : index
+    %238 = index.shrui %97, %237 : index
+    %236 = index.madd %244, %111, %238 : index
+    %122 = index.constant 4 : index
+    %235 = index.madd %97, %122, %242 : index
+    %131 = index.constant 1 : index
+    %132 = index.cmp eq, %240, %131 : index
+    %133 = scf.select %132, %39, %27 : i32
+    %134 = index.cast %236 : index to i32
+    %135 = scalar.constant 32 : i32
+    %136, %137 = kernel.subgroup.shuffle<index> %133, %134, %135 : i32, i32, i32
+    %138 = index.cast %235 : index to i32
+    %139 = scalar.constant 32 : i32
+    %140, %141 = kernel.subgroup.shuffle<index> %51, %138, %139 : i32, i32, i32
+    %217 = scalar.muli %136, %140 : i32
+    %218 = scalar.addi %108, %217 : i32
+    %143 = vector.insert %218 into %98[0] : i32, vector<2xi32>
+    %233 = index.constant 2 : index
+    %234 = index.shrui %90, %233 : index
+    %231 = index.constant 3 : index
+    %232 = index.andi %90, %231 : index
+    %150 = index.constant 2 : index
+    %152 = index.constant 1 : index
+    %230 = index.madd %232, %150, %152 : index
+    %154 = vector.extract %98[1] : vector<2xi32> -> i32
+    %157 = index.constant 4 : index
+    %228 = index.constant 1 : index
+    %229 = index.andi %97, %228 : index
+    %226 = index.constant 1 : index
+    %227 = index.shrui %97, %226 : index
+    %225 = index.madd %234, %157, %227 : index
+    %168 = index.constant 4 : index
+    %220 = index.constant 1 : index
+    %221 = index.shrui %230, %220 : index
+    %219 = index.madd %97, %168, %221 : index
+    %177 = index.constant 1 : index
+    %178 = index.cmp eq, %229, %177 : index
+    %179 = scf.select %178, %39, %27 : i32
+    %180 = index.cast %225 : index to i32
+    %181 = scalar.constant 32 : i32
+    %182, %183 = kernel.subgroup.shuffle<index> %179, %180, %181 : i32, i32, i32
+    %187 = index.cast %219 : index to i32
+    %188 = scalar.constant 32 : i32
+    %189, %190 = kernel.subgroup.shuffle<index> %63, %187, %188 : i32, i32, i32
+    %215 = scalar.muli %182, %189 : i32
+    %216 = scalar.addi %154, %215 : i32
+    %192 = vector.insert %216 into %143[1] : i32, vector<2xi32>
+    scf.yield %192 : vector<2xi32>
+  }
+  %194 = kernel.subgroup.lane.id : index
+  %254 = index.constant 2 : index
+  %255 = index.shrui %194, %254 : index
+  %252 = index.constant 3 : index
+  %253 = index.andi %194, %252 : index
+  %250 = index.constant 1 : index
+  %251 = index.shli %253, %250 : index
+  %203 = vector.extract %99[0] : vector<2xi32> -> i32
+  view.store %203, %output_view[%255, %251] : i32, view<8x8xi32>
+  %248 = index.constant 2 : index
+  %249 = index.shrui %194, %248 : index
+  %246 = index.constant 3 : index
+  %247 = index.andi %194, %246 : index
+  %210 = index.constant 2 : index
+  %212 = index.constant 1 : index
+  %245 = index.madd %247, %210, %212 : index
+  %214 = vector.extract %99[1] : vector<2xi32> -> i32
+  view.store %214, %output_view[%249, %245] : i32, view<8x8xi32>
+  kernel.return
+}
+
+// ====
+
+// RUN: pass target-legalize{mode=final},dce,canonicalize
+
+// Shared matrix loads are materialized once at their authored position. Both
+// contractions consume that SSA snapshot even though their scalar realizations
+// contain subgroup exchanges.
+spirv.target<vulkan1_3> @shared_distributed_matrix_target {abi = hal_kernel, contract_feature_bits = 35186519572480, subgroup_size = 32}
+
+kernel.def target(@shared_distributed_matrix_target) @shares_distributed_fragment_load_snapshot() {
+  %unit = index.constant 1 : index
+  %width = index.constant 32 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%width, %unit, %unit) : index
+} launch(%lhs_buffer: buffer, %rhs_buffer: buffer, %first_init_buffer: buffer, %second_init_buffer: buffer, %first_output_buffer: buffer, %second_output_buffer: buffer) {
+  %base = index.constant 0 : offset
+  %lhs_view = buffer.view %lhs_buffer[%base] : buffer -> view<4x8xi32>
+  %rhs_view = buffer.view %rhs_buffer[%base] : buffer -> view<8x8xi32>
+  %first_init_view = buffer.view %first_init_buffer[%base] : buffer -> view<4x8xi32>
+  %second_init_view = buffer.view %second_init_buffer[%base] : buffer -> view<4x8xi32>
+  %first_output_view = buffer.view %first_output_buffer[%base] : buffer -> view<4x8xi32>
+  %second_output_view = buffer.view %second_output_buffer[%base] : buffer -> view<4x8xi32>
+  %m = index.constant 4 : index
+  %n = index.constant 8 : index
+  %k = index.constant 8 : index
+  %lhs = vector.fragment.load<lhs> %lhs_view[0, 0] shape [%m, %k] : view<4x8xi32> -> vector<1xi32>
+  %rhs = vector.fragment.load<rhs> %rhs_view[0, 0] shape [%k, %n] : view<8x8xi32> -> vector<2xi32>
+  %first_init = vector.fragment.load<init> %first_init_view[0, 0] shape [%m, %n] : view<4x8xi32> -> vector<1xi32>
+  %second_init = vector.fragment.load<init> %second_init_view[0, 0] shape [%m, %n] : view<4x8xi32> -> vector<1xi32>
+  %first_result = vector.mma %lhs, %rhs, %first_init : vector<1xi32>, vector<2xi32>, vector<1xi32>
+  %second_result = vector.mma %lhs, %rhs, %second_init : vector<1xi32>, vector<2xi32>, vector<1xi32>
+  vector.fragment.store<result> %first_result, %first_output_view[0, 0] shape [%m, %n] : vector<1xi32>, view<4x8xi32>
+  vector.fragment.store<result> %second_result, %second_output_view[0, 0] shape [%m, %n] : vector<1xi32>, view<4x8xi32>
+  kernel.return
+}
+
+// ----
+spirv.target<vulkan1_3> @shared_distributed_matrix_target {abi = hal_kernel, contract_feature_bits = 35186519572480, subgroup_size = 32}
+
+kernel.def target(@shared_distributed_matrix_target) @shares_distributed_fragment_load_snapshot() {
+  %unit = index.constant 1 : index
+  %width = index.constant 32 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%width, %unit, %unit) : index
+} launch(%lhs_buffer: buffer, %rhs_buffer: buffer, %first_init_buffer: buffer, %second_init_buffer: buffer, %first_output_buffer: buffer, %second_output_buffer: buffer) {
+  %base = index.constant 0 : offset
+  %lhs_view = buffer.view %lhs_buffer[%base] : buffer -> view<4x8xi32>
+  %rhs_view = buffer.view %rhs_buffer[%base] : buffer -> view<8x8xi32>
+  %first_init_view = buffer.view %first_init_buffer[%base] : buffer -> view<4x8xi32>
+  %second_init_view = buffer.view %second_init_buffer[%base] : buffer -> view<4x8xi32>
+  %first_output_view = buffer.view %first_output_buffer[%base] : buffer -> view<4x8xi32>
+  %second_output_view = buffer.view %second_output_buffer[%base] : buffer -> view<4x8xi32>
+  %24 = kernel.subgroup.lane.id : index
+  %243 = index.constant 3 : index
+  %244 = index.shrui %24, %243 : index
+  %241 = index.constant 7 : index
+  %242 = index.andi %24, %241 : index
+  %31 = view.load %lhs_view[%244, %242] : view<4x8xi32> -> i32
+  %34 = kernel.subgroup.lane.id : index
+  %239 = index.constant 2 : index
+  %240 = index.shrui %34, %239 : index
+  %237 = index.constant 3 : index
+  %238 = index.andi %34, %237 : index
+  %235 = index.constant 1 : index
+  %236 = index.shli %238, %235 : index
+  %43 = view.load %rhs_view[%240, %236] : view<8x8xi32> -> i32
+  %44 = kernel.subgroup.lane.id : index
+  %233 = index.constant 2 : index
+  %234 = index.shrui %44, %233 : index
+  %231 = index.constant 3 : index
+  %232 = index.andi %44, %231 : index
+  %51 = index.constant 2 : index
+  %53 = index.constant 1 : index
+  %230 = index.madd %232, %51, %53 : index
+  %55 = view.load %rhs_view[%234, %230] : view<8x8xi32> -> i32
+  %58 = kernel.subgroup.lane.id : index
+  %228 = index.constant 3 : index
+  %229 = index.shrui %58, %228 : index
+  %226 = index.constant 7 : index
+  %227 = index.andi %58, %226 : index
+  %65 = view.load %first_init_view[%229, %227] : view<4x8xi32> -> i32
+  %68 = kernel.subgroup.lane.id : index
+  %224 = index.constant 3 : index
+  %225 = index.shrui %68, %224 : index
+  %222 = index.constant 7 : index
+  %223 = index.andi %68, %222 : index
+  %75 = view.load %second_init_view[%225, %223] : view<4x8xi32> -> i32
+  %78 = kernel.subgroup.lane.id : index
+  %80 = vector.from_elements %43, %55 : vector<2xi32>
+  %221 = vector.splat %65 : vector<1xi32>
+  %82 = index.constant 0 : index
+  %83 = index.constant 8 : index
+  %84 = index.constant 1 : index
+  %87 = scf.for %85 = [%82 to %83 step %84](%86 = %221 : vector<1xi32>) -> (vector<1xi32>) {
+    %200 = index.constant 3 : index
+    %201 = index.shrui %78, %200 : index
+    %198 = index.constant 7 : index
+    %199 = index.andi %78, %198 : index
+    %94 = vector.extract %86[0] : vector<1xi32> -> i32
+    %97 = index.constant 8 : index
+    %197 = index.madd %201, %97, %85 : index
+    %104 = index.constant 4 : index
+    %195 = index.constant 1 : index
+    %196 = index.andi %199, %195 : index
+    %193 = index.constant 1 : index
+    %194 = index.shrui %199, %193 : index
+    %192 = index.madd %85, %104, %194 : index
+    %113 = index.cast %197 : index to i32
+    %114 = scalar.constant 32 : i32
+    %115, %116 = kernel.subgroup.shuffle<index> %31, %113, %114 : i32, i32, i32
+    %117 = index.cast %192 : index to i32
+    %118 = scalar.constant 32 : i32
+    %119, %120 = kernel.subgroup.shuffle<index> %80, %117, %118 : vector<2xi32>, i32, i32
+    %121 = vector.extract %119[%196] : vector<2xi32> -> i32
+    %188 = scalar.muli %115, %121 : i32
+    %189 = scalar.addi %94, %188 : i32
+    %123 = vector.insert %189 into %86[0] : i32, vector<1xi32>
+    scf.yield %123 : vector<1xi32>
+  }
+  %125 = kernel.subgroup.lane.id : index
+  %127 = vector.from_elements %43, %55 : vector<2xi32>
+  %220 = vector.splat %75 : vector<1xi32>
+  %129 = index.constant 0 : index
+  %130 = index.constant 8 : index
+  %131 = index.constant 1 : index
+  %134 = scf.for %132 = [%129 to %130 step %131](%133 = %220 : vector<1xi32>) -> (vector<1xi32>) {
+    %210 = index.constant 3 : index
+    %211 = index.shrui %125, %210 : index
+    %208 = index.constant 7 : index
+    %209 = index.andi %125, %208 : index
+    %141 = vector.extract %133[0] : vector<1xi32> -> i32
+    %144 = index.constant 8 : index
+    %207 = index.madd %211, %144, %132 : index
+    %151 = index.constant 4 : index
+    %205 = index.constant 1 : index
+    %206 = index.andi %209, %205 : index
+    %203 = index.constant 1 : index
+    %204 = index.shrui %209, %203 : index
+    %202 = index.madd %132, %151, %204 : index
+    %160 = index.cast %207 : index to i32
+    %161 = scalar.constant 32 : i32
+    %162, %163 = kernel.subgroup.shuffle<index> %31, %160, %161 : i32, i32, i32
+    %164 = index.cast %202 : index to i32
+    %165 = scalar.constant 32 : i32
+    %166, %167 = kernel.subgroup.shuffle<index> %127, %164, %165 : vector<2xi32>, i32, i32
+    %168 = vector.extract %166[%206] : vector<2xi32> -> i32
+    %190 = scalar.muli %162, %168 : i32
+    %191 = scalar.addi %141, %190 : i32
+    %170 = vector.insert %191 into %133[0] : i32, vector<1xi32>
+    scf.yield %170 : vector<1xi32>
+  }
+  %172 = kernel.subgroup.lane.id : index
+  %218 = index.constant 3 : index
+  %219 = index.shrui %172, %218 : index
+  %216 = index.constant 7 : index
+  %217 = index.andi %172, %216 : index
+  %179 = vector.extract %87[0] : vector<1xi32> -> i32
+  view.store %179, %first_output_view[%219, %217] : i32, view<4x8xi32>
+  %180 = kernel.subgroup.lane.id : index
+  %214 = index.constant 3 : index
+  %215 = index.shrui %180, %214 : index
+  %212 = index.constant 7 : index
+  %213 = index.andi %180, %212 : index
+  %187 = vector.extract %134[0] : vector<1xi32> -> i32
+  view.store %187, %second_output_view[%215, %213] : i32, view<4x8xi32>
+  kernel.return
+}
+
+// ====
+
 // RUN: emit spirv-low target=spirv:vulkan1.3+bda+hal features=FLOAT16,-COOPERATIVE_MATRIX_KHR
 
 kernel.def @rejects_missing_cooperative_matrix_feature() {

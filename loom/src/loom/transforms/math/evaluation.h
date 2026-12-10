@@ -80,6 +80,9 @@ typedef struct loom_math_evaluation_t {
     loom_value_id_t columns;
     // Operand or accumulator interpretation of the logical matrix.
     loom_vector_role_t role;
+    // True when the physical payload uses Loom's canonical subgroup-
+    // distributed matrix layout instead of target-native fragment storage.
+    bool distributed_storage;
   } matrix;
   // Source fast-math flags forwarded to replacement floating-point ops.
   uint8_t fastmath_flags;

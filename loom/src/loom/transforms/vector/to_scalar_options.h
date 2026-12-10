@@ -27,17 +27,18 @@ typedef enum loom_vector_to_scalar_flag_bits_e {
 // Bitset of loom_vector_to_scalar_flag_bits_t values.
 typedef uint32_t loom_vector_to_scalar_flags_t;
 
-typedef struct loom_vector_mma_to_scalar_options_t {
-  // Matrix-fragment layout selected by the target contract, or NULL when the
-  // fallback has no target-shaped physical layout to interpret.
+typedef struct loom_vector_matrix_to_scalar_options_t {
+  // Matrix-fragment layout selected by a native contract or constructed by
+  // the common distributed reference realization. NULL leaves matrix-shaped
+  // physical payloads opaque to scalarization.
   const loom_matrix_fragment_layout_t* matrix_fragment_layout;
   // Optional lowering behaviors enabled by the caller.
   loom_vector_to_scalar_flags_t flags;
-} loom_vector_mma_to_scalar_options_t;
+} loom_vector_matrix_to_scalar_options_t;
 
-static inline loom_vector_mma_to_scalar_options_t
-loom_vector_mma_to_scalar_options_empty(void) {
-  return (loom_vector_mma_to_scalar_options_t){0};
+static inline loom_vector_matrix_to_scalar_options_t
+loom_vector_matrix_to_scalar_options_empty(void) {
+  return (loom_vector_matrix_to_scalar_options_t){0};
 }
 
 #ifdef __cplusplus

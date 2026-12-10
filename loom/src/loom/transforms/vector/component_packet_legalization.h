@@ -77,10 +77,10 @@ loom_vector_component_packet_query_cache_lookup(
 // operations and fanout.
 //
 // |callbacks| observes completed packet rewrites and hands eager deferrals to
-// the enclosing legalization pipeline. When deferred_fn is present, a shaped
-// load root and every member of its selected component are deferred together so
-// view access linearization can expose row packets before the later complete
-// legalization pass. Without deferred_fn, eager materialization is unchanged.
+// the enclosing legalization pipeline. When deferred_fn is present, components
+// whose packet shape requires later structural or representation information
+// are retained intact for the complete legalization pass. Without deferred_fn,
+// eager materialization is unchanged.
 //
 // |out_query_cache| retains every authored target contract result established
 // by the plan so later legalization consumes the same classification. The

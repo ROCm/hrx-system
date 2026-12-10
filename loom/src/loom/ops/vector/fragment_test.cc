@@ -131,6 +131,7 @@ TEST(VectorFragmentFactsTest, EqualFragmentsShareInternedIdentity) {
     fragment.flags = LOOM_VECTOR_FRAGMENT_FACT_FLAG_HAS_SCHEMA |
                      LOOM_VECTOR_FRAGMENT_FACT_FLAG_HAS_SCHEMA_VALUE;
     fragment.role_flags = loom_vector_fragment_role_flag(LOOM_VECTOR_ROLE_LHS);
+    fragment.representation_origin_plus_one = 0;
     fragment.schema_value_id = 1;
     fragment.static_schema_encoding_id = 0;
     fragment.source_static_schema_encoding_id = 0;
@@ -149,6 +150,20 @@ TEST(VectorFragmentFactsTest, EqualFragmentsShareInternedIdentity) {
 
   iree_arena_deinitialize(&arena);
   iree_arena_block_pool_deinitialize(&block_pool);
+}
+
+TEST(VectorFragmentFactsTest,
+     DistributedStorageRemainsSelectedForUniformPayloads) {
+  loom_vector_fragment_fact_t fact;
+  loom_vector_fragment_fact_initialize(&fact);
+  fact.flags = LOOM_VECTOR_FRAGMENT_FACT_FLAG_HAS_DISTRIBUTED_STORAGE |
+               LOOM_VECTOR_FRAGMENT_FACT_FLAG_ALL_EQUAL_ELEMENTS |
+               LOOM_VECTOR_FRAGMENT_FACT_FLAG_ALL_ZERO;
+  loom_vector_fragment_fact_set_representation_origin(&fact, 42);
+
+  EXPECT_EQ(loom_vector_fragment_fact_storage_family(fact),
+            LOOM_VECTOR_FRAGMENT_STORAGE_FAMILY_DISTRIBUTED);
+  EXPECT_EQ(loom_vector_fragment_fact_representation_origin(fact), 42u);
 }
 
 TEST(VectorFragmentFactsTest, ShapeAccessorsDistinguishBlockedFragments) {

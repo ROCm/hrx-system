@@ -82,6 +82,7 @@ loom_cc_library(
         "//loom/src/loom/codegen/low:descriptors",
         "//loom/src/loom/codegen/low/lower",
         "//loom/src/loom/ir",
+        "//loom/src/loom/ops/vector",
         "//loom/src/loom/pass:environment",
         "//loom/src/loom/pass:types",
         "//loom/src/loom/target:facts",

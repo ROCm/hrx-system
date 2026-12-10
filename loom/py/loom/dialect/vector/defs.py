@@ -1550,6 +1550,63 @@ vector_fragment = Op(
     ],
 )
 
+vector_fragment_distributed = Op(
+    "vector.fragment.distributed",
+    group=vector_ops,
+    phase=OpPhase.EXECUTABLE,
+    doc=(
+        "Record that an ordinary vector payload already uses Loom's canonical "
+        "subgroup-distributed matrix-fragment layout. The role selects how the "
+        "shape operands are interpreted: lhs is [m, k], rhs is [k, n], and "
+        "init/result are [m, n]. A leading block extent forms independent "
+        "batched fragments. The mapping is determined only by the logical "
+        "shape, lane-local carrier, and subgroup size; it carries no target, "
+        "backend, API, or hardware-family identity. This operation is a value "
+        "alias and does not request opaque or native matrix storage."
+    ),
+    operands=[
+        Operand("data", VECTOR, doc="Canonical lane-local payload."),
+        Operand(
+            "blocks",
+            INDEX,
+            optional=True,
+            doc="Optional independent matrix block count.",
+        ),
+        Operand("rows", INDEX, doc="Logical matrix row count for this fragment role."),
+        Operand("columns", INDEX, doc="Logical matrix column count for this fragment role."),
+    ],
+    results=[
+        Result(
+            "result",
+            VECTOR,
+            doc="The same vector value with canonical distributed-fragment facts.",
+        )
+    ],
+    attrs=[AttrDef("role", ATTR_TYPE_ENUM, enum_def=VectorFragmentRole)],
+    constraints=[SameType("data", "result")],
+    facts="loom_vector_fragment_distributed_facts",
+    traits=[PURE, REFINABLE_RESULT_TYPE_REFS, VALUE_ALIAS],
+    format=[
+        TemplateParam("role"),
+        Ref("data"),
+        kw("shape"),
+        LBRACKET,
+        OptionalGroup(
+            [kw("blocks"), GLUE, LPAREN, Ref("blocks"), RPAREN, COMMA],
+            anchor="blocks",
+        ),
+        Ref("rows"),
+        COMMA,
+        Ref("columns"),
+        RBRACKET,
+        COLON,
+        ResultType("result"),
+    ],
+    examples=[
+        "%fragment = vector.fragment.distributed<result> %payload shape [%m, %n] : vector<8xf32>",
+    ],
+)
+
 vector_fragment_repack = Op(
     "vector.fragment.repack",
     group=vector_ops,
@@ -5260,6 +5317,7 @@ VECTOR_ENCODING_OPS: tuple[Op, ...] = (
     vector_decode,
     vector_encode,
     vector_fragment,
+    vector_fragment_distributed,
     vector_fragment_repack,
 )
 
@@ -5301,6 +5359,7 @@ ALL_VECTOR_OPS: tuple[Op, ...] = (
             vector_duplicate,
             vector_symmetric_quantize,
             vector_fragment_store_clip,
+            vector_fragment_distributed,
         )
     ),
     vector_splatf,
@@ -5309,4 +5368,5 @@ ALL_VECTOR_OPS: tuple[Op, ...] = (
     vector_duplicate,
     vector_symmetric_quantize,
     vector_fragment_store_clip,
+    vector_fragment_distributed,
 )

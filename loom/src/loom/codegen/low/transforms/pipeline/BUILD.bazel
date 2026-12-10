@@ -87,6 +87,26 @@ loom_cc_library(
 )
 
 loom_cc_library(
+    name = "matrix_fragment_selection",
+    srcs = ["matrix_fragment_selection.c"],
+    hdrs = ["matrix_fragment_selection.h"],
+    deps = [
+        "//loom/src/loom/analysis:contract",
+        "//loom/src/loom/analysis:matrix_fragment_layout",
+        "//loom/src/loom/ir",
+        "//loom/src/loom/ops/vector",
+        "//loom/src/loom/rewrite:greedy",
+        "//loom/src/loom/target:legalization",
+        "//loom/src/loom/transforms/vector:matrix_fragment_legalization",
+        "//loom/src/loom/transforms/vector:to_scalar",
+        "//loom/src/loom/util:fact_table",
+        "//loom/src/loom/util:walk",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/base/internal:arena",
+    ],
+)
+
+loom_cc_library(
     name = "target_legalize",
     srcs = [
         "target_legalize.c",
@@ -98,6 +118,7 @@ loom_cc_library(
     hdrs = ["target_legalize.h"],
     visibility = _PIPELINE_VISIBILITY,
     deps = [
+        ":matrix_fragment_selection",
         ":source_invocation_facts",
         "//loom/src/loom/analysis:contract",
         "//loom/src/loom/codegen/low/lower",
@@ -112,6 +133,7 @@ loom_cc_library(
         "//loom/src/loom/ops/kernel",
         "//loom/src/loom/ops/low",
         "//loom/src/loom/ops/scalar",
+        "//loom/src/loom/ops/vector",
         "//loom/src/loom/pass:options",
         "//loom/src/loom/pass:pipeline",
         "//loom/src/loom/pass:registry",

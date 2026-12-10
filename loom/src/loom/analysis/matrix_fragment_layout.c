@@ -12,6 +12,10 @@
 #define LOOM_MATRIX_FRAGMENT_DISTRIBUTED_ROLE_COUNT 3u
 #define LOOM_MATRIX_FRAGMENT_DISTRIBUTED_AXIS_COUNT 3u
 #define LOOM_MATRIX_FRAGMENT_DISTRIBUTED_TERM_COUNT 12u
+// Bound the compile-time proof for the scalar exchange optimization. Larger
+// layouts retain correct whole-payload transport without making target
+// legalization scale with the logical contraction volume.
+#define LOOM_MATRIX_FRAGMENT_DISTRIBUTED_ELEMENT_PROOF_LIMIT 65536u
 
 typedef struct loom_matrix_fragment_distributed_axis_t {
   loom_matrix_fragment_coordinate_dimension_t dimension;
@@ -20,6 +24,7 @@ typedef struct loom_matrix_fragment_distributed_axis_t {
 
 typedef struct loom_matrix_fragment_distributed_layout_storage_t {
   loom_matrix_fragment_layout_t layout;
+  loom_matrix_fragment_distributed_facts_t distributed_facts;
   loom_matrix_fragment_role_layout_t
       roles[LOOM_MATRIX_FRAGMENT_DISTRIBUTED_ROLE_COUNT];
   loom_matrix_fragment_coordinate_projection_plan_t
@@ -33,6 +38,13 @@ enum {
   LOOM_MATRIX_FRAGMENT_DISTRIBUTED_LHS_ROLE = 0,
   LOOM_MATRIX_FRAGMENT_DISTRIBUTED_RHS_ROLE = 1,
   LOOM_MATRIX_FRAGMENT_DISTRIBUTED_RESULT_ROLE = 2,
+};
+
+enum {
+  LOOM_MATRIX_FRAGMENT_DISTRIBUTED_ROLE_MASK_LHS = 1u << 0,
+  LOOM_MATRIX_FRAGMENT_DISTRIBUTED_ROLE_MASK_RHS = 1u << 1,
+  LOOM_MATRIX_FRAGMENT_DISTRIBUTED_ROLE_MASK_ACCUMULATOR = 1u << 2,
+  LOOM_MATRIX_FRAGMENT_DISTRIBUTED_ROLE_MASK_RESULT = 1u << 3,
 };
 
 static uint16_t loom_matrix_fragment_greatest_common_divisor(uint16_t left,
@@ -191,40 +203,169 @@ static bool loom_matrix_fragment_distributed_role_build(
   return true;
 }
 
+bool loom_matrix_fragment_distributed_role_is_supported(
+    uint16_t subgroup_size, loom_contract_operand_role_t role,
+    uint16_t block_count, uint16_t row_count, uint16_t column_count,
+    loom_matrix_fragment_distributed_role_t carrier) {
+  loom_matrix_fragment_distributed_axis_t
+      axes[LOOM_MATRIX_FRAGMENT_DISTRIBUTED_AXIS_COUNT] = {
+          {LOOM_MATRIX_FRAGMENT_COORDINATE_DIMENSION_BLOCK, block_count},
+      };
+  switch (role) {
+    case LOOM_CONTRACT_OPERAND_ROLE_LHS:
+      axes[1] = (loom_matrix_fragment_distributed_axis_t){
+          LOOM_MATRIX_FRAGMENT_COORDINATE_DIMENSION_ROW, row_count};
+      axes[2] = (loom_matrix_fragment_distributed_axis_t){
+          LOOM_MATRIX_FRAGMENT_COORDINATE_DIMENSION_REDUCTION, column_count};
+      break;
+    case LOOM_CONTRACT_OPERAND_ROLE_RHS:
+      axes[1] = (loom_matrix_fragment_distributed_axis_t){
+          LOOM_MATRIX_FRAGMENT_COORDINATE_DIMENSION_REDUCTION, row_count};
+      axes[2] = (loom_matrix_fragment_distributed_axis_t){
+          LOOM_MATRIX_FRAGMENT_COORDINATE_DIMENSION_COLUMN, column_count};
+      break;
+    case LOOM_CONTRACT_OPERAND_ROLE_ACCUMULATOR:
+    case LOOM_CONTRACT_OPERAND_ROLE_RESULT:
+      axes[1] = (loom_matrix_fragment_distributed_axis_t){
+          LOOM_MATRIX_FRAGMENT_COORDINATE_DIMENSION_ROW, row_count};
+      axes[2] = (loom_matrix_fragment_distributed_axis_t){
+          LOOM_MATRIX_FRAGMENT_COORDINATE_DIMENSION_COLUMN, column_count};
+      break;
+    case LOOM_CONTRACT_OPERAND_ROLE_UNKNOWN:
+    default:
+      return false;
+  }
+
+  loom_matrix_fragment_role_layout_t role_layout = {0};
+  loom_matrix_fragment_coordinate_projection_plan_t plan = {0};
+  loom_matrix_fragment_coordinate_projection_term_t
+      terms[LOOM_MATRIX_FRAGMENT_DISTRIBUTED_TERM_COUNT] = {0};
+  return loom_matrix_fragment_distributed_role_build(
+      subgroup_size, axes, carrier, &role_layout, &plan, terms);
+}
+
 static void loom_matrix_fragment_distributed_storage_fix_pointers(
     loom_matrix_fragment_distributed_layout_storage_t* storage,
-    bool has_reduction_roles) {
+    uint8_t role_mask) {
   for (uint8_t i = 0; i < LOOM_MATRIX_FRAGMENT_DISTRIBUTED_ROLE_COUNT; ++i) {
     storage->plans[i].terms = storage->terms[i];
     storage->roles[i].coordinate_projection_plan = &storage->plans[i];
   }
   storage->layout.lhs =
-      has_reduction_roles
+      iree_any_bit_set(role_mask,
+                       LOOM_MATRIX_FRAGMENT_DISTRIBUTED_ROLE_MASK_LHS)
           ? &storage->roles[LOOM_MATRIX_FRAGMENT_DISTRIBUTED_LHS_ROLE]
           : NULL;
   storage->layout.rhs =
-      has_reduction_roles
+      iree_any_bit_set(role_mask,
+                       LOOM_MATRIX_FRAGMENT_DISTRIBUTED_ROLE_MASK_RHS)
           ? &storage->roles[LOOM_MATRIX_FRAGMENT_DISTRIBUTED_RHS_ROLE]
           : NULL;
   storage->layout.accumulator =
-      has_reduction_roles
+      iree_any_bit_set(role_mask,
+                       LOOM_MATRIX_FRAGMENT_DISTRIBUTED_ROLE_MASK_ACCUMULATOR)
           ? &storage->roles[LOOM_MATRIX_FRAGMENT_DISTRIBUTED_RESULT_ROLE]
           : NULL;
   storage->layout.result =
-      &storage->roles[LOOM_MATRIX_FRAGMENT_DISTRIBUTED_RESULT_ROLE];
+      iree_any_bit_set(role_mask,
+                       LOOM_MATRIX_FRAGMENT_DISTRIBUTED_ROLE_MASK_RESULT)
+          ? &storage->roles[LOOM_MATRIX_FRAGMENT_DISTRIBUTED_RESULT_ROLE]
+          : NULL;
+  storage->layout.distributed_facts = &storage->distributed_facts;
+}
+
+static void loom_matrix_fragment_distributed_forward(
+    const loom_matrix_fragment_role_layout_t* role, uint32_t participant,
+    uint32_t value,
+    uint32_t out_coordinates[LOOM_MATRIX_FRAGMENT_COORDINATE_DIMENSION_COUNT]) {
+  const uint32_t source[LOOM_MATRIX_FRAGMENT_COORDINATE_DIMENSION_COUNT] = {
+      [LOOM_MATRIX_FRAGMENT_COORDINATE_DIMENSION_PARTICIPANT] = participant,
+      [LOOM_MATRIX_FRAGMENT_COORDINATE_DIMENSION_VALUE] = value,
+  };
+  const loom_matrix_fragment_coordinate_projection_plan_t* plan =
+      role->coordinate_projection_plan;
+  loom_matrix_fragment_apply_coordinate_projection(
+      plan->terms, plan->forward_term_count, source, out_coordinates);
+}
+
+static void loom_matrix_fragment_distributed_inverse(
+    const loom_matrix_fragment_role_layout_t* role,
+    const uint32_t coordinates[LOOM_MATRIX_FRAGMENT_COORDINATE_DIMENSION_COUNT],
+    uint32_t* out_participant, uint32_t* out_value) {
+  uint32_t physical[LOOM_MATRIX_FRAGMENT_COORDINATE_DIMENSION_COUNT];
+  const loom_matrix_fragment_coordinate_projection_plan_t* plan =
+      role->coordinate_projection_plan;
+  loom_matrix_fragment_apply_coordinate_projection(
+      plan->terms + plan->forward_term_count, plan->inverse_term_count,
+      coordinates, physical);
+  *out_participant =
+      physical[LOOM_MATRIX_FRAGMENT_COORDINATE_DIMENSION_PARTICIPANT];
+  *out_value = physical[LOOM_MATRIX_FRAGMENT_COORDINATE_DIMENSION_VALUE];
+}
+
+// Returns whether selecting a source payload element before its subgroup
+// exchange is equivalent to selecting it at the destination. This is a
+// relational property of the source and result coordinate plans: every source
+// participant must compute the same payload index as the destination that
+// names it for each result element and reduction position.
+static bool loom_matrix_fragment_distributed_element_transport_is_supported(
+    const loom_matrix_fragment_layout_t* layout,
+    const loom_matrix_fragment_role_layout_t* source_role) {
+  const loom_matrix_fragment_role_layout_t* result_role = layout->result;
+  const uint64_t proof_work_count = (uint64_t)layout->wave_size *
+                                    result_role->payload_element_count *
+                                    layout->tile_shape.reduction_count;
+  if (proof_work_count > LOOM_MATRIX_FRAGMENT_DISTRIBUTED_ELEMENT_PROOF_LIMIT) {
+    return false;
+  }
+
+  for (uint32_t participant = 0; participant < layout->wave_size;
+       ++participant) {
+    for (uint32_t value = 0; value < result_role->payload_element_count;
+         ++value) {
+      uint32_t destination_coordinates
+          [LOOM_MATRIX_FRAGMENT_COORDINATE_DIMENSION_COUNT];
+      loom_matrix_fragment_distributed_forward(result_role, participant, value,
+                                               destination_coordinates);
+      for (uint32_t reduction = 0;
+           reduction < layout->tile_shape.reduction_count; ++reduction) {
+        destination_coordinates
+            [LOOM_MATRIX_FRAGMENT_COORDINATE_DIMENSION_REDUCTION] = reduction;
+        uint32_t source_participant = 0;
+        uint32_t destination_value = 0;
+        loom_matrix_fragment_distributed_inverse(
+            source_role, destination_coordinates, &source_participant,
+            &destination_value);
+
+        uint32_t
+            source_coordinates[LOOM_MATRIX_FRAGMENT_COORDINATE_DIMENSION_COUNT];
+        loom_matrix_fragment_distributed_forward(
+            result_role, source_participant, value, source_coordinates);
+        source_coordinates
+            [LOOM_MATRIX_FRAGMENT_COORDINATE_DIMENSION_REDUCTION] = reduction;
+        uint32_t unused_source_participant = 0;
+        uint32_t source_value = 0;
+        loom_matrix_fragment_distributed_inverse(
+            source_role, source_coordinates, &unused_source_participant,
+            &source_value);
+        if (source_value != destination_value) {
+          return false;
+        }
+      }
+    }
+  }
+  return true;
 }
 
 static iree_status_t loom_matrix_fragment_distributed_storage_clone(
     iree_arena_allocator_t* arena,
     const loom_matrix_fragment_distributed_layout_storage_t* candidate,
-    bool has_reduction_roles,
-    const loom_matrix_fragment_layout_t** out_layout) {
+    uint8_t role_mask, const loom_matrix_fragment_layout_t** out_layout) {
   loom_matrix_fragment_distributed_layout_storage_t* storage = NULL;
   IREE_RETURN_IF_ERROR(
       iree_arena_allocate(arena, sizeof(*storage), (void**)&storage));
   memcpy(storage, candidate, sizeof(*storage));
-  loom_matrix_fragment_distributed_storage_fix_pointers(storage,
-                                                        has_reduction_roles);
+  loom_matrix_fragment_distributed_storage_fix_pointers(storage, role_mask);
   *out_layout = &storage->layout;
   return iree_ok_status();
 }
@@ -372,8 +513,102 @@ iree_status_t loom_matrix_fragment_distributed_layout_allocate(
           candidate.terms[LOOM_MATRIX_FRAGMENT_DISTRIBUTED_RESULT_ROLE])) {
     return iree_ok_status();
   }
+  loom_matrix_fragment_distributed_storage_fix_pointers(
+      &candidate, LOOM_MATRIX_FRAGMENT_DISTRIBUTED_ROLE_MASK_LHS |
+                      LOOM_MATRIX_FRAGMENT_DISTRIBUTED_ROLE_MASK_RHS |
+                      LOOM_MATRIX_FRAGMENT_DISTRIBUTED_ROLE_MASK_ACCUMULATOR |
+                      LOOM_MATRIX_FRAGMENT_DISTRIBUTED_ROLE_MASK_RESULT);
+  candidate.distributed_facts.lhs_source_transport =
+      loom_matrix_fragment_distributed_element_transport_is_supported(
+          &candidate.layout, candidate.layout.lhs)
+          ? LOOM_MATRIX_FRAGMENT_DISTRIBUTED_SOURCE_TRANSPORT_ELEMENT
+          : LOOM_MATRIX_FRAGMENT_DISTRIBUTED_SOURCE_TRANSPORT_PAYLOAD;
+  candidate.distributed_facts.rhs_source_transport =
+      loom_matrix_fragment_distributed_element_transport_is_supported(
+          &candidate.layout, candidate.layout.rhs)
+          ? LOOM_MATRIX_FRAGMENT_DISTRIBUTED_SOURCE_TRANSPORT_ELEMENT
+          : LOOM_MATRIX_FRAGMENT_DISTRIBUTED_SOURCE_TRANSPORT_PAYLOAD;
   return loom_matrix_fragment_distributed_storage_clone(
-      arena, &candidate, /*has_reduction_roles=*/true, out_layout);
+      arena, &candidate,
+      LOOM_MATRIX_FRAGMENT_DISTRIBUTED_ROLE_MASK_LHS |
+          LOOM_MATRIX_FRAGMENT_DISTRIBUTED_ROLE_MASK_RHS |
+          LOOM_MATRIX_FRAGMENT_DISTRIBUTED_ROLE_MASK_ACCUMULATOR |
+          LOOM_MATRIX_FRAGMENT_DISTRIBUTED_ROLE_MASK_RESULT,
+      out_layout);
+}
+
+iree_status_t loom_matrix_fragment_distributed_role_layout_allocate(
+    iree_arena_allocator_t* arena, uint16_t subgroup_size,
+    loom_contract_operand_role_t role, uint16_t block_count, uint16_t row_count,
+    uint16_t column_count, loom_matrix_fragment_distributed_role_t carrier,
+    const loom_matrix_fragment_layout_t** out_layout) {
+  IREE_ASSERT_ARGUMENT(arena);
+  IREE_ASSERT_ARGUMENT(out_layout);
+  *out_layout = NULL;
+  if (subgroup_size == 0 || block_count == 0 || row_count == 0 ||
+      column_count == 0) {
+    return iree_ok_status();
+  }
+
+  loom_matrix_fragment_distributed_axis_t
+      axes[LOOM_MATRIX_FRAGMENT_DISTRIBUTED_AXIS_COUNT] = {
+          {LOOM_MATRIX_FRAGMENT_COORDINATE_DIMENSION_BLOCK, block_count},
+      };
+  uint8_t storage_role = 0;
+  uint8_t role_mask = 0;
+  loom_matrix_fragment_tile_shape_t tile_shape = {
+      .block_count = block_count,
+  };
+  switch (role) {
+    case LOOM_CONTRACT_OPERAND_ROLE_LHS:
+      axes[1] = (loom_matrix_fragment_distributed_axis_t){
+          LOOM_MATRIX_FRAGMENT_COORDINATE_DIMENSION_ROW, row_count};
+      axes[2] = (loom_matrix_fragment_distributed_axis_t){
+          LOOM_MATRIX_FRAGMENT_COORDINATE_DIMENSION_REDUCTION, column_count};
+      storage_role = LOOM_MATRIX_FRAGMENT_DISTRIBUTED_LHS_ROLE;
+      role_mask = LOOM_MATRIX_FRAGMENT_DISTRIBUTED_ROLE_MASK_LHS;
+      tile_shape.result_row_count = row_count;
+      tile_shape.reduction_count = column_count;
+      break;
+    case LOOM_CONTRACT_OPERAND_ROLE_RHS:
+      axes[1] = (loom_matrix_fragment_distributed_axis_t){
+          LOOM_MATRIX_FRAGMENT_COORDINATE_DIMENSION_REDUCTION, row_count};
+      axes[2] = (loom_matrix_fragment_distributed_axis_t){
+          LOOM_MATRIX_FRAGMENT_COORDINATE_DIMENSION_COLUMN, column_count};
+      storage_role = LOOM_MATRIX_FRAGMENT_DISTRIBUTED_RHS_ROLE;
+      role_mask = LOOM_MATRIX_FRAGMENT_DISTRIBUTED_ROLE_MASK_RHS;
+      tile_shape.reduction_count = row_count;
+      tile_shape.result_column_count = column_count;
+      break;
+    case LOOM_CONTRACT_OPERAND_ROLE_ACCUMULATOR:
+    case LOOM_CONTRACT_OPERAND_ROLE_RESULT:
+      axes[1] = (loom_matrix_fragment_distributed_axis_t){
+          LOOM_MATRIX_FRAGMENT_COORDINATE_DIMENSION_ROW, row_count};
+      axes[2] = (loom_matrix_fragment_distributed_axis_t){
+          LOOM_MATRIX_FRAGMENT_COORDINATE_DIMENSION_COLUMN, column_count};
+      storage_role = LOOM_MATRIX_FRAGMENT_DISTRIBUTED_RESULT_ROLE;
+      role_mask = role == LOOM_CONTRACT_OPERAND_ROLE_ACCUMULATOR
+                      ? LOOM_MATRIX_FRAGMENT_DISTRIBUTED_ROLE_MASK_ACCUMULATOR
+                      : LOOM_MATRIX_FRAGMENT_DISTRIBUTED_ROLE_MASK_RESULT;
+      tile_shape.result_row_count = row_count;
+      tile_shape.result_column_count = column_count;
+      break;
+    case LOOM_CONTRACT_OPERAND_ROLE_UNKNOWN:
+    default:
+      return iree_ok_status();
+  }
+
+  loom_matrix_fragment_distributed_layout_storage_t candidate;
+  memset(&candidate, 0, sizeof(candidate));
+  candidate.layout.wave_size = subgroup_size;
+  candidate.layout.tile_shape = tile_shape;
+  if (!loom_matrix_fragment_distributed_role_build(
+          subgroup_size, axes, carrier, &candidate.roles[storage_role],
+          &candidate.plans[storage_role], candidate.terms[storage_role])) {
+    return iree_ok_status();
+  }
+  return loom_matrix_fragment_distributed_storage_clone(arena, &candidate,
+                                                        role_mask, out_layout);
 }
 
 iree_status_t loom_matrix_fragment_distributed_result_layout_allocate(
@@ -411,5 +646,6 @@ iree_status_t loom_matrix_fragment_distributed_result_layout_allocate(
     return iree_ok_status();
   }
   return loom_matrix_fragment_distributed_storage_clone(
-      arena, &candidate, /*has_reduction_roles=*/false, out_layout);
+      arena, &candidate, LOOM_MATRIX_FRAGMENT_DISTRIBUTED_ROLE_MASK_RESULT,
+      out_layout);
 }

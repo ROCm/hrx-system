@@ -12,6 +12,7 @@
 #include <string.h>
 
 #include "iree/math/float_bits.h"
+#include "loom/analysis/matrix_fragment_layout.h"
 #include "loom/ir/module.h"
 #include "loom/ir/types.h"
 #include "loom/ops/kernel/ops.h"
@@ -19,6 +20,7 @@
 #include "loom/ops/scf/ops.h"
 #include "loom/ops/vector/combining.h"
 #include "loom/ops/vector/construction.h"
+#include "loom/ops/vector/fragment.h"
 #include "loom/ops/vector/memory.h"
 #include "loom/ops/vector/ops.h"
 #include "loom/ops/vector/transpose.h"
@@ -26,6 +28,7 @@
 #include "loom/transforms/vector/bitwise_legalization.h"
 #include "loom/transforms/vector/cast_packet_legalization.h"
 #include "loom/transforms/vector/combine_patterns.h"
+#include "loom/transforms/vector/matrix_fragment_legalization.h"
 #include "loom/transforms/vector/memory_legalization.h"
 #include "loom/transforms/vector/packet_legalization.h"
 #include "loom/transforms/vector/packet_plan.h"
@@ -61,21 +64,6 @@ iree_status_t loom_vector_variadic_concat_to_binary_rewrite_op(
   IREE_RETURN_IF_ERROR(loom_vector_concat_canonicalize(op, rewriter));
   *out_rewritten = true;
   return iree_ok_status();
-}
-
-static loom_vector_mma_to_scalar_options_t loom_vector_mma_options(
-    const loom_target_legalization_context_t* context) {
-  const loom_target_contract_query_result_t* query_result =
-      context->contract_query_result;
-  loom_vector_to_scalar_flags_t flags = LOOM_VECTOR_TO_SCALAR_FLAG_NONE;
-  if (loom_kernel_def_isa(context->function.op)) {
-    flags |= LOOM_VECTOR_TO_SCALAR_FLAG_ALLOW_SUBGROUP_COMMUNICATION;
-  }
-  return (loom_vector_mma_to_scalar_options_t){
-      .matrix_fragment_layout =
-          query_result ? query_result->selected_matrix_fragment_layout : NULL,
-      .flags = flags,
-  };
 }
 
 static bool loom_vector_mma_has_fragment_store_user(const loom_module_t* module,
@@ -1140,12 +1128,19 @@ static iree_status_t loom_vector_legalize_mma(
   *out_result = (loom_target_legalizer_result_t){
       .action = LOOM_TARGET_LEGALIZER_ACTION_NO_COMMENT,
   };
+  loom_vector_matrix_to_scalar_options_t options;
+  IREE_RETURN_IF_ERROR(
+      loom_vector_matrix_to_scalar_options_initialize(context, op, &options));
+  const bool has_common_distributed_layout =
+      options.matrix_fragment_layout != NULL &&
+      options.matrix_fragment_layout->distributed_facts != NULL;
   // Form the clamp before packetizing its comparisons and selections, even
   // if a fragment store can take over the inner wrapping reduction.
   if (!iree_any_bit_set(loom_vector_mma_flags(op),
                         LOOM_VECTOR_MMAFLAGS_SATURATE) &&
       (context->mode != LOOM_TARGET_LEGALIZATION_MODE_FINAL ||
-       loom_vector_mma_has_fragment_store_user(context->module, op))) {
+       (loom_vector_mma_has_fragment_store_user(context->module, op) &&
+        !has_common_distributed_layout))) {
     *out_result = (loom_target_legalizer_result_t){
         .action = LOOM_TARGET_LEGALIZER_ACTION_DEFER,
     };
@@ -1153,8 +1148,6 @@ static iree_status_t loom_vector_legalize_mma(
   }
 
   bool rewritten = false;
-  const loom_vector_mma_to_scalar_options_t options =
-      loom_vector_mma_options(context);
   IREE_RETURN_IF_ERROR(loom_vector_mma_to_scalar_rewrite_op(
       context->pass, context->rewriter, op, options, &rewritten));
   if (!rewritten && context->mode != LOOM_TARGET_LEGALIZATION_MODE_FINAL) {
@@ -1218,9 +1211,12 @@ static iree_status_t loom_vector_legalize_fragment_store(
     return iree_ok_status();
   }
 
+  loom_vector_matrix_to_scalar_options_t options;
+  IREE_RETURN_IF_ERROR(
+      loom_vector_matrix_to_scalar_options_initialize(context, op, &options));
   bool rewritten = false;
   IREE_RETURN_IF_ERROR(loom_vector_fragment_store_to_scalar_rewrite_op(
-      context->pass, context->rewriter, op, &rewritten));
+      context->pass, context->rewriter, op, options, &rewritten));
   *out_result = (loom_target_legalizer_result_t){
       .action = rewritten
                     ? LOOM_TARGET_LEGALIZER_ACTION_REWRITTEN
@@ -1229,7 +1225,7 @@ static iree_status_t loom_vector_legalize_fragment_store(
           rewritten
               ? 0
               : loom_vector_fragment_store_to_scalar_reference_rejection_bits(
-                    context->pass, context->rewriter, op),
+                    context->pass, context->rewriter, op, options),
   };
   return iree_ok_status();
 }
