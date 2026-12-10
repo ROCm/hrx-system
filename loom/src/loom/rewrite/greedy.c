@@ -134,8 +134,14 @@ iree_status_t loom_greedy_rewrite_apply_prepared(
 #ifndef NDEBUG
   loom_value_fact_observation_assert_valid(observation);
 #endif
+  loom_block_t* ordered_block = preparation.actions && preparation.actions->next
+                                    ? preparation.actions->root->parent_block
+                                    : NULL;
   for (loom_rewrite_action_t* action = preparation.actions;
        iree_status_is_ok(status) && action; action = action->next) {
+    if (action->root->parent_block != ordered_block) {
+      ordered_block = NULL;
+    }
     driver->rewriter.flags = 0;
     status = action->apply(action, &driver->rewriter);
     loom_greedy_rewrite_result_record_change(
@@ -144,6 +150,11 @@ iree_status_t loom_greedy_rewrite_apply_prepared(
     if (callbacks && callbacks->changed) {
       callbacks->changed(callbacks->user_data, driver);
     }
+  }
+  if (iree_status_is_ok(status) && ordered_block) {
+    status = loom_rewriter_publish_block_value_facts(&driver->rewriter,
+                                                     ordered_block);
+    loom_greedy_rewrite_result_record_rewriter_flags(result, &driver->rewriter);
   }
   iree_arena_deinitialize(&arena);
   return status;
