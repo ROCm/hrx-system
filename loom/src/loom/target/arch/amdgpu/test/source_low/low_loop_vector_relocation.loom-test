@@ -284,3 +284,54 @@ value %loaded: amdgpu.vgpr -> physical_register[0:4]
 value %next_low: amdgpu.vgpr -> physical_register[1:1]
 value %next_high: amdgpu.vgpr -> physical_register[2:1]
 value %first: amdgpu.vgpr -> physical_register[0:1]
+
+// ====
+// RUN: emit low-allocation-query @matrix_tile_with_partial_tail spill-count edge-moves
+
+amdgpu.target<gfx1151> @target
+
+// A full tile executes two matrix updates directly. Only the final tile
+// enters the column loop, which can also return its seed without an update.
+// The complete accumulator is live through both joins and the outer latch.
+low.func.def target<amdgpu.rdna3_5.core>(@target) @matrix_tile_with_partial_tail(%tiles: reg<amdgpu.sgpr>, %columns: reg<amdgpu.sgpr>, %lhs: reg<amdgpu.vgpr x8>, %rhs: reg<amdgpu.vgpr x8>, %seed: reg<amdgpu.vgpr x8>) -> (reg<amdgpu.vgpr x8>) asm {
+  %begin = s_mov_b32 0
+  low.br ^tiles(%begin: reg<amdgpu.sgpr>, %seed: reg<amdgpu.vgpr x8>)
+^tiles(%tile: reg<amdgpu.sgpr>, %accumulator: reg<amdgpu.vgpr x8>):
+  %more = s_cmp_lt_u32 %tile, %tiles
+  low.cond_br %more, ^classify, ^exit : reg<amdgpu.scc>
+^classify:
+  %next_tile = s_add_u32_rhs_inline %tile, 1
+  %full = s_cmp_lt_u32 %next_tile, %tiles
+  low.cond_br %full, ^complete, ^tail : reg<amdgpu.scc>
+^complete:
+  %first = v_wmma_f32_16x16x16_f16 %lhs, %rhs, %accumulator
+  %second = v_wmma_f32_16x16x16_f16 %lhs, %rhs, %first
+  low.br ^join(%second: reg<amdgpu.vgpr x8>)
+^tail:
+  low.br ^columns(%begin: reg<amdgpu.sgpr>, %accumulator: reg<amdgpu.vgpr x8>)
+^columns(%column: reg<amdgpu.sgpr>, %partial: reg<amdgpu.vgpr x8>):
+  %valid = s_cmp_lt_u32 %column, %columns
+  low.cond_br %valid, ^accumulate, ^done : reg<amdgpu.scc>
+^accumulate:
+  %updated = v_wmma_f32_16x16x16_f16 %lhs, %rhs, %partial
+  %next_column = s_add_u32_rhs_inline %column, 1
+  low.br ^columns(%next_column: reg<amdgpu.sgpr>, %updated: reg<amdgpu.vgpr x8>)
+^done:
+  low.br ^join(%partial: reg<amdgpu.vgpr x8>)
+^join(%result: reg<amdgpu.vgpr x8>):
+  low.br ^tiles(%next_tile: reg<amdgpu.sgpr>, %result: reg<amdgpu.vgpr x8>)
+^exit:
+  return %accumulator
+}
+
+// ----
+spills: 0
+payload edges: 6
+edge <anonymous> -> tiles: moves=1
+move amdgpu.sgpr:physical_register[3] <- amdgpu.sgpr:physical_register[2]
+edge complete -> join: moves=0
+edge tail -> columns: moves=1
+move amdgpu.sgpr:physical_register[4] <- amdgpu.sgpr:physical_register[2]
+edge accumulate -> columns: moves=0
+edge done -> join: moves=0
+edge join -> tiles: moves=0
