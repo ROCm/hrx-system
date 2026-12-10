@@ -90,6 +90,9 @@ struct loom_serve_text_service_t {
     uint64_t submission;
     iree_time_t time;
   } ring_owed_since;
+  // This admission pass found the spill RAM budget too full to park and is
+  // waiting for disk writes to return it; their completion wakes the owner.
+  bool spill_paused;
   // Epochs this shard has submitted; every shard of a ring submits the same
   // sequence, so the count names the same packet on every card.
   uint64_t ring_submissions;

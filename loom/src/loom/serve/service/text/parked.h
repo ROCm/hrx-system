@@ -36,10 +36,12 @@ typedef struct loom_serve_text_parked_list_t {
 void loom_serve_text_parked_list_initialize(
     iree_allocator_t host_allocator, loom_serve_text_parked_list_t* out_list);
 
-// Ends every parked lifetime and releases its snapshot, keeping its spill file
-// for a later process.
+// Ends every parked lifetime and releases its snapshot. With |persist| its
+// spill file is written and kept for a later process; without, any spill file
+// is removed, as a ring shard's recovery would remove it.
 void loom_serve_text_parked_list_deinitialize(
-    loom_serve_text_parked_list_t* list, loom_serve_text_telemetry_t* telemetry);
+    loom_serve_text_parked_list_t* list, loom_serve_text_telemetry_t* telemetry,
+    bool persist);
 
 loom_serve_text_parked_t* loom_serve_text_parked_find(
     loom_serve_text_parked_list_t* list, iree_string_view_t name);

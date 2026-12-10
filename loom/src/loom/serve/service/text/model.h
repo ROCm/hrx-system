@@ -889,8 +889,11 @@ void loom_serve_text_checkpoint_release(
 // suspended endpoint submits no transfer. The owner excludes model mutation
 // until successful ALL readiness and completion, including on cancellation.
 // Submission/readiness failure retains source backing for outer destruction.
+// With a spill directory the image is charged to its RAM budget first: it
+// fails with RESOURCE_EXHAUSTED while the budget lacks room, unless
+// |required|, which charges it anyway.
 iree_status_t loom_serve_text_checkpoint_submit_suspend(
-    loom_serve_text_checkpoint_t* checkpoint,
+    loom_serve_text_checkpoint_t* checkpoint, bool required,
     loom_runtime_execution_frontier_t* out_frontier);
 
 // Consumes successful ALL readiness and releases this endpoint's device IDs.
@@ -902,6 +905,10 @@ void loom_serve_text_checkpoint_complete_suspend(
 // Synchronous outer-thread join over capture submission/completion.
 iree_status_t loom_serve_text_checkpoint_suspend(
     loom_serve_text_checkpoint_t* checkpoint);
+
+// Host bytes suspending a resident endpoint would take; zero once suspended.
+uint64_t loom_serve_text_checkpoint_snapshot_bytes(
+    const loom_serve_text_checkpoint_t* checkpoint);
 
 // Starts making the host snapshot of a suspended endpoint resident without
 // waiting on its spill file; see loom_runtime_snapshot_prefetch. Reports a
@@ -962,6 +969,13 @@ bool loom_serve_text_model_spill_stats(
     const loom_serve_text_model_t* model,
     loom_runtime_snapshot_store_stats_t* out_stats);
 
+// Whether capturing |bytes| more must wait for spill writes in flight to
+// return RAM budget. Queues the oldest parks to disk when the budget lacks
+// room. False without a spill directory or with no write in flight, since
+// nothing would then return budget.
+bool loom_serve_text_model_spill_waits(loom_serve_text_model_t* model,
+                                       uint64_t bytes);
+
 // Hands the caller the oldest parked snapshot a previous process left in the
 // spill directory, or NULL when none remain or there is no spill directory.
 loom_runtime_snapshot_t* loom_serve_text_model_recover_snapshot(
@@ -979,7 +993,9 @@ void loom_serve_text_model_set_spill_observer(
 // the released device backing. Suspended rows cannot be scheduled until
 // try_resume succeeds. Calls retire their transfers before returning;
 // platform/IO failures remain terminal. With a spill store the image is parked
-// there as live, so the disk budget never discards it.
+// there as live, so the disk budget never discards it, and charged to its RAM
+// budget first: submit_suspend fails with RESOURCE_EXHAUSTED, submitting
+// nothing, while the image does not fit.
 iree_status_t loom_serve_text_row_suspend(loom_serve_text_row_t* row);
 
 // Halves of row_suspend for the service owner, which awaits the returned

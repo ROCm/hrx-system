@@ -429,6 +429,19 @@ static bool loom_serve_text_ring_parks_unread(
                                          service->preemption.held, held, NULL);
 }
 
+// Pauses the admission pass while parking |proposal| must wait for spill
+// writes to return RAM budget.
+static bool loom_serve_text_spill_pauses(
+    loom_serve_text_service_t* service,
+    const loom_serve_text_session_cache_entry_t* protected_entry,
+    const loom_serve_text_shard_decision_t* proposal) {
+  const uint64_t bytes = loom_serve_text_eviction_decision_bytes(
+      &service->eviction, &service->cache, protected_entry, proposal);
+  service->spill_paused |=
+      bytes && loom_serve_text_model_spill_waits(service->model, bytes);
+  return service->spill_paused;
+}
+
 // Off a ring parks the proposal itself. On one, takes round park_round of the
 // request: the first shard to reach it establishes its own proposal, and every
 // shard follows the answer whatever it would have chosen. A shard waiting to
@@ -439,6 +452,9 @@ static iree_status_t loom_serve_text_park_decided(
     const loom_serve_text_session_cache_entry_t* protected_entry,
     const loom_serve_text_shard_decision_t* proposal, bool* out_acted) {
   *out_acted = false;
+  if (loom_serve_text_spill_pauses(service, protected_entry, proposal)) {
+    return iree_ok_status();
+  }
   if (!loom_serve_text_shard_is_ringed(&service->shard)) {
     IREE_RETURN_IF_ERROR(loom_serve_text_eviction_park(
         &service->eviction, &service->cache, protected_entry, proposal,
@@ -470,7 +486,7 @@ static iree_status_t loom_serve_text_park_decided(
 static bool loom_serve_text_admission_paused(
     const loom_serve_text_service_t* service) {
   return service->completion.work != TEXT_WORK_NONE ||
-         service->ring_owed.value;
+         service->ring_owed.value || service->spill_paused;
 }
 
 // Parks the idle detached histories the eviction policy picks for the
@@ -1094,6 +1110,9 @@ iree_status_t loom_serve_text_park_for_stop(loom_serve_text_service_t* service,
       loom_serve_text_eviction_name(entry, &decision);
     }
   }
+  if (loom_serve_text_spill_pauses(service, NULL, &decision)) {
+    return iree_ok_status();
+  }
   IREE_RETURN_IF_ERROR(loom_serve_text_eviction_park(
       &service->eviction, &service->cache, NULL, &decision,
       &service->completion.frontier, out_parking));
@@ -1529,6 +1548,7 @@ static iree_status_t loom_serve_text_catch_up_parks(
 iree_status_t loom_serve_text_admit_pending(loom_serve_text_service_t* service,
                                             loom_runtime_service_flags_t flags,
                                             bool allow_preparation) {
+  service->spill_paused = false;
   bool waiting = false;
   IREE_RETURN_IF_ERROR(loom_serve_text_catch_up_parks(service, &waiting));
   if (waiting) {

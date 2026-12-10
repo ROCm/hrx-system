@@ -377,7 +377,7 @@ TEST_F(SmallCacheParkingTextServiceTest,
                                                 /*adopt=*/false));
   EXPECT_EQ(parked.count, 0u);
   EXPECT_EQ(SpillFileCount(), 0u);
-  loom_serve_text_parked_list_deinitialize(&parked, nullptr);
+  loom_serve_text_parked_list_deinitialize(&parked, nullptr, /*persist=*/false);
   Start();
   for (size_t i = 0; i < replies.size(); ++i) {
     EXPECT_EQ(Content(SecondTurn(i, replies[i])),
@@ -1467,6 +1467,46 @@ TEST_F(MirrorRefusesRingedPairParkingTextServiceTest,
   const std::string fits = Prompt(8, 3);
   EXPECT_EQ(Content(Read(Send(Request(Message("user", fits), 2)))),
             Oracle::Complete(fits, 2));
+}
+
+TEST_F(RingedPairParkingTextServiceTest, StoppingLeavesNoParkedHistoryOnDisk) {
+  StartPair();
+  for (size_t i = 0; i < kSessions; ++i) {
+    EXPECT_EQ(FirstTurn(i), Oracle::Complete("abxa", 2));
+  }
+  ExpectShardsAgree(IdleMetrics());
+  ASSERT_GT(ParkedCount(0), 0u);
+  EXPECT_EQ(SpillFileCount(), 0u);
+  loom_serve_http_server_request_stop(server_);
+  IREE_ASSERT_OK(http_.Join());
+  EXPECT_EQ(SpillFileCount(), 0u);
+}
+
+class DiskRingedPairParkingTextServiceTest
+    : public RingedPairParkingTextServiceTest {
+ protected:
+  loom_serve_text_options_t ModelOptions() const override {
+    auto options = RingedPairParkingTextServiceTest::ModelOptions();
+    options.spill.ram_budget_bytes = 0;
+    return options;
+  }
+};
+
+TEST_F(DiskRingedPairParkingTextServiceTest,
+       StoppingRemovesTheSpillFilesOfParkedHistories) {
+  StartPair();
+  for (size_t i = 0; i < kSessions; ++i) {
+    EXPECT_EQ(FirstTurn(i), Oracle::Complete("abxa", 2));
+  }
+  ExpectShardsAgree(IdleMetrics());
+  ASSERT_GT(ParkedCount(0), 0u);
+  for (int i = 0; i < 500 && !SpillFileCount(); ++i) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  ASSERT_GT(SpillFileCount(), 0u);
+  loom_serve_http_server_request_stop(server_);
+  IREE_ASSERT_OK(http_.Join());
+  EXPECT_EQ(SpillFileCount(), 0u);
 }
 
 class DiskParkingTextServiceTest : public ParkingTextServiceTest {

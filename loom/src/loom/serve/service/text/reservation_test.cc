@@ -54,7 +54,7 @@ TEST_P(TextReservationTest,
   loom_runtime_execution_frontier_t frontier;
   IREE_EXPECT_STATUS_IS(
       IREE_STATUS_FAILED_PRECONDITION,
-      loom_serve_text_checkpoint_submit_suspend(checkpoint_, &frontier));
+      loom_serve_text_checkpoint_submit_suspend(checkpoint_, false, &frontier));
   loom_serve_text_resize_t* resize = nullptr;
   IREE_ASSERT_OK(loom_serve_text_model_prepare_resize(
       model_, 2 * loom_serve_text_model_row_count(model_), &resize));

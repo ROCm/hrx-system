@@ -223,8 +223,13 @@ iree_status_t loom_serve_text_preemption_apply(
         !consumer.vtable->is_open(consumer.self)) {
       continue;
     }
-    IREE_RETURN_IF_ERROR(loom_serve_text_row_submit_suspend(
-        session->row, &service->completion.frontier));
+    iree_status_t status = loom_serve_text_row_submit_suspend(
+        session->row, &service->completion.frontier);
+    if (iree_status_is_resource_exhausted(status)) {
+      iree_status_free(status);
+      return iree_ok_status();
+    }
+    IREE_RETURN_IF_ERROR(status);
     service->preemption.moving = session;
     *out_progress = true;
     return loom_serve_text_await_work(service, TEXT_WORK_SUSPEND);
@@ -592,9 +597,12 @@ static iree_status_t loom_serve_text_preemption_make_resume_room(
 static bool loom_serve_text_preemption_can_progress(
     const loom_serve_text_service_t* service,
     const loom_serve_text_session_t* head) {
+  loom_runtime_snapshot_store_stats_t spill;
   if (loom_serve_text_has_work(service) || service->pool.trim.pending ||
       service->ring_owed.value ||
-      loom_serve_text_model_is_reclaiming(service->model)) {
+      loom_serve_text_model_is_reclaiming(service->model) ||
+      (loom_serve_text_model_spill_stats(service->model, &spill) &&
+       spill.write_bytes)) {
     return true;
   }
   for (iree_host_size_t i = 0; i < service->row_count; ++i) {
