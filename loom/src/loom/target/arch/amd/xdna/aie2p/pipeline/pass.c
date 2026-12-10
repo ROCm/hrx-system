@@ -12,7 +12,6 @@
 #include "loom/target/arch/amd/xdna/aie2p/pipeline/configuration_entry.h"
 #include "loom/target/arch/amd/xdna/aie2p/pipeline/native.h"
 #include "loom/target/arch/amd/xdna/array/kernel_realization.h"
-#include "loom/target/arch/amd/xdna/device/profile.h"
 #include "loom/target/function_version.h"
 
 static const loom_pass_info_t loom_aie2p_kernel_realization_pass_info_storage =
@@ -36,8 +35,8 @@ iree_status_t loom_aie2p_kernel_realization_run(loom_pass_t* pass,
   const loom_aie2p_target_facts_t* target = loom_aie2p_target_facts_cast(
       loom_target_function_version_target_facts(pass->function_version));
   const loom_xdna_array_family_t* family =
-      target && target->device_profile
-          ? loom_xdna_device_profile_array_family(target->device_profile)
+      target && target->deployment
+          ? loom_aie2p_deployment_array(target->deployment)
           : NULL;
   return loom_xdna_kernel_realize(family, pass, module, function);
 }

@@ -17,6 +17,7 @@ loom_cc_library(
     srcs = ["http.c"],
     hdrs = ["http.h"],
     deps = [
+        "//loom/src/loom/serve/http:json_error",
         "//loom/src/loom/serve/service",
         "//loom/src/loom/serve/service:endpoint",
         "//loom/src/loom/serve/transport/http:request",
@@ -25,8 +26,6 @@ loom_cc_library(
         "//loom/src/loom/service/finite:consumer",
         "//loom/src/loom/service/finite:protocol",
         "//loom/src/loom/service/finite:service",
-        "//loom/src/loom/util:json",
-        "//loom/src/loom/util:stream",
         "//runtime/src/iree/base",
     ],
 )

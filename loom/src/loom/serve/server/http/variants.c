@@ -26,7 +26,7 @@ typedef struct loom_serve_http_variant_wait_t {
   // Owner-thread link; callback addresses never move.
   struct loom_serve_http_variant_wait_t* next;
   // Retained claim, or NULL after a disconnected selection requester leaves.
-  loom_serve_http_connection_t* connection;
+  loom_serve_http_claim_t* claim;
   // Stable registry slot, checked with incarnation before any model access.
   iree_host_size_t model_index;
   // Registration identity; zero is a borrowed service that cannot unregister.
@@ -73,6 +73,27 @@ typedef struct loom_serve_http_variant_input_t {
   // Whether staging retains the HTTP claim until compilation is terminal.
   bool wait;
 } loom_serve_http_variant_input_t;
+
+static const iree_string_pair_t loom_serve_http_variant_no_store[] = {
+    {.key = IREE_SVL("Cache-Control"), .value = IREE_SVL("no-store")},
+};
+
+static iree_status_t loom_serve_http_variant_reply(
+    loom_serve_http_claim_t* claim, loom_serve_http_status_t response_status,
+    bool no_store, iree_string_view_t body) {
+  const loom_serve_http_response_head_t head = {
+      .status = response_status,
+      .content_type = IREE_SV("application/json"),
+      .fields =
+          no_store
+              ? (iree_string_pair_list_t){IREE_ARRAYSIZE(
+                                              loom_serve_http_variant_no_store),
+                                          loom_serve_http_variant_no_store}
+              : iree_string_pair_list_empty(),
+  };
+  bool delivered = false;
+  return loom_serve_http_response_send(claim, &head, body, &delivered);
+}
 
 typedef struct loom_serve_http_variant_field_t {
   // Literal protocol field name.
@@ -303,26 +324,19 @@ static iree_status_t loom_serve_http_variant_write(
 }
 
 static iree_status_t loom_serve_http_variant_response(
-    loom_serve_http_variants_t* variants,
-    loom_serve_http_connection_t* connection,
+    loom_serve_http_claim_t* claim,
     const loom_service_reconfiguration_t* configuration,
-    loom_runtime_variant_id_t id, int code, iree_string_builder_t* scratch) {
+    loom_runtime_variant_id_t id, loom_serve_http_status_t response_status,
+    iree_string_builder_t* scratch) {
   loom_runtime_variant_snapshot_t snapshot;
   if (!loom_runtime_variant_pool_snapshot(configuration->pool, id, &snapshot)) {
     return loom_serve_http_response_reject(
-        variants->server, connection, 404, "Not Found",
+        claim, LOOM_SERVE_HTTP_STATUS_NOT_FOUND,
         IREE_SV("variant is no longer retained"), scratch);
   }
   iree_string_builder_reset(scratch);
   iree_status_t status = iree_string_builder_append_format(
-      scratch,
-      "HTTP/1.1 %d %s\r\nContent-Type: application/json\r\n"
-      "Cache-Control: no-store\r\nConnection: close\r\n\r\n"
-      "{\"selected\":%" PRIu64 ",\"variant\":",
-      code,
-      code == 202   ? "Accepted"
-      : code == 422 ? "Unprocessable Content"
-                    : "OK",
+      scratch, "{\"selected\":%" PRIu64 ",\"variant\":",
       configuration->selected(configuration->self));
   if (iree_status_is_ok(status)) {
     status = loom_serve_http_variant_write(&snapshot, true, scratch);
@@ -331,24 +345,23 @@ static iree_status_t loom_serve_http_variant_response(
     status = iree_string_builder_append_cstring(scratch, "}");
   }
   if (iree_status_is_ok(status)) {
-    loom_serve_http_response_send(variants->server, connection,
-                                  iree_string_builder_view(scratch));
+    status = loom_serve_http_variant_reply(claim, response_status, true,
+                                           iree_string_builder_view(scratch));
   } else {
-    loom_serve_http_connection_abort(connection);
+    loom_serve_http_claim_abort(claim);
   }
   return status;
 }
 
 static iree_status_t loom_serve_http_variant_inventory(
-    loom_serve_http_variants_t* variants,
-    loom_serve_http_connection_t* connection,
+    loom_serve_http_variants_t* variants, loom_serve_http_claim_t* claim,
     const loom_serve_http_request_t* request, iree_string_builder_t* scratch) {
   iree_string_view_t name;
   if (!loom_serve_http_request_lookup_header(request, IREE_SV("X-Loom-Model"),
                                              &name) ||
       !name.size || loom_serve_http_request_body_length(request)) {
     return loom_serve_http_response_reject(
-        variants->server, connection, 400, "Bad Request",
+        claim, LOOM_SERVE_HTTP_STATUS_BAD_REQUEST,
         IREE_SV("variant inventory requires X-Loom-Model and no body"),
         scratch);
   }
@@ -356,8 +369,8 @@ static iree_status_t loom_serve_http_variant_inventory(
   iree_status_t status =
       loom_serve_http_variant_find_model(variants, name, &index);
   if (iree_status_is_ok(status) && index == IREE_HOST_SIZE_MAX) {
-    return loom_serve_http_response_model_not_found(variants->server,
-                                                    connection, name, scratch);
+    return loom_serve_http_response_model_not_found(variants->server, claim,
+                                                    name, scratch);
   }
   iree_string_view_t identity = iree_string_view_empty();
   loom_serve_http_request_lookup_header(request, IREE_SV("X-Loom-Variant"),
@@ -382,7 +395,7 @@ static iree_status_t loom_serve_http_variant_inventory(
                          "X-Loom-Offset must be an unsigned decimal index");
   }
   if (!iree_status_is_ok(status)) {
-    return loom_serve_http_response_error(variants->server, connection, status,
+    return loom_serve_http_response_error(variants->server, claim, status,
                                           scratch);
   }
   const loom_serve_registered_model_t* model =
@@ -390,15 +403,12 @@ static iree_status_t loom_serve_http_variant_inventory(
   const loom_service_reconfiguration_t* configuration =
       &model->service.reconfiguration;
   if (id) {
-    return loom_serve_http_variant_response(variants, connection, configuration,
-                                            id, 200, scratch);
+    return loom_serve_http_variant_response(claim, configuration, id,
+                                            LOOM_SERVE_HTTP_STATUS_OK, scratch);
   }
   iree_string_builder_reset(scratch);
   status = iree_string_builder_append_cstring(
-      scratch,
-      "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
-      "Cache-Control: no-store\r\nConnection: close\r\n\r\n"
-      "{\"object\":\"list\",\"model\":");
+      scratch, "{\"object\":\"list\",\"model\":");
   if (iree_status_is_ok(status)) {
     loom_output_stream_t stream;
     loom_output_stream_for_builder(scratch, &stream);
@@ -434,10 +444,11 @@ static iree_status_t loom_serve_http_variant_inventory(
                  : iree_string_builder_append_cstring(scratch, "null}");
   }
   if (iree_status_is_ok(status)) {
-    loom_serve_http_response_send(variants->server, connection,
-                                  iree_string_builder_view(scratch));
+    status =
+        loom_serve_http_variant_reply(claim, LOOM_SERVE_HTTP_STATUS_OK, true,
+                                      iree_string_builder_view(scratch));
   } else {
-    loom_serve_http_connection_abort(connection);
+    loom_serve_http_claim_abort(claim);
   }
   return status;
 }
@@ -458,9 +469,11 @@ iree_status_t loom_serve_http_variants_allocate(
   loom_serve_http_variants_t* variants = NULL;
   IREE_RETURN_IF_ERROR(iree_allocator_malloc(host_allocator, sizeof(*variants),
                                              (void**)&variants));
-  variants->host_allocator = host_allocator;
-  variants->server = server;
-  variants->registry = registry;
+  *variants = (loom_serve_http_variants_t){
+      .host_allocator = host_allocator,
+      .server = server,
+      .registry = registry,
+  };
   *out_variants = variants;
   return iree_ok_status();
 }
@@ -497,20 +510,19 @@ bool loom_serve_http_variants_handles(
 }
 
 iree_status_t loom_serve_http_variants_accept(
-    loom_serve_http_variants_t* variants,
-    loom_serve_http_connection_t* connection,
-    const loom_serve_http_request_t* request, bool allow_wait,
-    iree_string_builder_t* scratch) {
+    loom_serve_http_variants_t* variants, loom_serve_http_claim_t* claim,
+    bool allow_wait, iree_string_builder_t* scratch) {
+  const loom_serve_http_request_t* request =
+      loom_serve_http_claim_request(claim);
   const iree_string_view_t path = request->path;
   const bool inventory =
       iree_string_view_equal(path, IREE_SV("/v1/models/variants"));
   if (inventory && iree_string_view_equal(request->method, IREE_SV("GET"))) {
-    return loom_serve_http_variant_inventory(variants, connection, request,
-                                             scratch);
+    return loom_serve_http_variant_inventory(variants, claim, request, scratch);
   }
   if (!iree_string_view_equal(request->method, IREE_SV("POST"))) {
     return loom_serve_http_response_reject(
-        variants->server, connection, 405, "Method Not Allowed",
+        claim, LOOM_SERVE_HTTP_STATUS_METHOD_NOT_ALLOWED,
         IREE_SV("variant mutations require POST"), scratch);
   }
   const loom_serve_http_variant_action_t action =
@@ -537,7 +549,7 @@ iree_status_t loom_serve_http_variants_accept(
     status = loom_serve_http_variant_find_model(variants, input.model, &index);
     if (iree_status_is_ok(status) && index == IREE_HOST_SIZE_MAX) {
       iree_status_t response = loom_serve_http_response_model_not_found(
-          variants->server, connection, input.model, scratch);
+          variants->server, claim, input.model, scratch);
       loom_serve_http_variant_input_deinitialize(&input);
       return response;
     }
@@ -551,6 +563,9 @@ iree_status_t loom_serve_http_variants_accept(
   if (iree_status_is_ok(status) && observe) {
     status = iree_allocator_malloc(variants->host_allocator, sizeof(*wait),
                                    (void**)&wait);
+    if (iree_status_is_ok(status)) {
+      *wait = (loom_serve_http_variant_wait_t){0};
+    }
   }
   loom_service_reconfiguration_t configuration = {0};
   loom_runtime_variant_id_t id = input.id;
@@ -559,7 +574,7 @@ iree_status_t loom_serve_http_variants_accept(
         loom_serve_registry_at(variants->registry, index);
     configuration = model->service.reconfiguration;
     if (wait) {
-      wait->connection = connection;
+      wait->claim = claim;
       wait->model_index = index;
       wait->incarnation = model->incarnation;
       wait->action = action;
@@ -582,7 +597,7 @@ iree_status_t loom_serve_http_variants_accept(
   loom_serve_http_variant_input_deinitialize(&input);
   if (!iree_status_is_ok(status)) {
     iree_allocator_free(variants->host_allocator, wait);
-    return loom_serve_http_response_error(variants->server, connection, status,
+    return loom_serve_http_response_error(variants->server, claim, status,
                                           scratch);
   }
   if (wait) {
@@ -592,20 +607,18 @@ iree_status_t loom_serve_http_variants_accept(
     return iree_ok_status();
   }
   if (action == LOOM_SERVE_HTTP_VARIANT_STAGE) {
-    return loom_serve_http_variant_response(variants, connection,
-                                            &configuration, id, 202, scratch);
+    return loom_serve_http_variant_response(
+        claim, &configuration, id, LOOM_SERVE_HTTP_STATUS_ACCEPTED, scratch);
   }
   iree_string_builder_reset(scratch);
-  status = iree_string_builder_append_format(
-      scratch,
-      "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
-      "Connection: close\r\n\r\n{\"removed\":%" PRIu64 "}",
-      id);
+  status = iree_string_builder_append_format(scratch,
+                                             "{\"removed\":%" PRIu64 "}", id);
   if (iree_status_is_ok(status)) {
-    loom_serve_http_response_send(variants->server, connection,
-                                  iree_string_builder_view(scratch));
+    status =
+        loom_serve_http_variant_reply(claim, LOOM_SERVE_HTTP_STATUS_OK, false,
+                                      iree_string_builder_view(scratch));
   } else {
-    loom_serve_http_connection_abort(connection);
+    loom_serve_http_claim_abort(claim);
   }
   return status;
 }
@@ -624,10 +637,10 @@ iree_status_t loom_serve_http_variants_advance(
     }
     const loom_serve_registered_model_t* model =
         loom_serve_registry_at(variants->registry, model_index);
-    if (wait->connection &&
-        (stopping || loom_serve_http_connection_failed(wait->connection))) {
-      loom_serve_http_connection_abort(wait->connection);
-      wait->connection = NULL;
+    if (wait->claim &&
+        (stopping || !loom_serve_http_claim_is_open(wait->claim))) {
+      loom_serve_http_claim_abort(wait->claim);
+      wait->claim = NULL;
       --variants->claims;
       *out_progress = true;
     }
@@ -636,53 +649,53 @@ iree_status_t loom_serve_http_variants_advance(
         link = &wait->next;
         continue;
       }
-      if (wait->connection && !iree_status_is_ok(wait->selection.status)) {
-        status =
-            loom_serve_http_response_error(variants->server, wait->connection,
-                                           wait->selection.status, scratch);
+      if (wait->claim && !iree_status_is_ok(wait->selection.status)) {
+        status = loom_serve_http_response_error(
+            variants->server, wait->claim, wait->selection.status, scratch);
         wait->selection.status = iree_ok_status();
-      } else if (wait->connection) {
+      } else if (wait->claim) {
         iree_string_builder_reset(scratch);
         status = iree_string_builder_append_format(
-            scratch,
-            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
-            "Connection: close\r\n\r\n{\"selected\":%" PRIu64 "}",
-            wait->selection.selected);
+            scratch, "{\"selected\":%" PRIu64 "}", wait->selection.selected);
         if (iree_status_is_ok(status)) {
-          loom_serve_http_response_send(variants->server, wait->connection,
-                                        iree_string_builder_view(scratch));
+          status = loom_serve_http_variant_reply(
+              wait->claim, LOOM_SERVE_HTTP_STATUS_OK, false,
+              iree_string_builder_view(scratch));
         } else {
-          loom_serve_http_connection_abort(wait->connection);
+          loom_serve_http_claim_abort(wait->claim);
         }
       } else if (!iree_status_is_ok(wait->selection.status)) {
         loom_serve_http_server_record_error(variants->server,
                                             wait->selection.status);
       }
       iree_status_free(wait->selection.status);
-    } else if (wait->connection) {
+    } else if (wait->claim) {
       const loom_service_reconfiguration_t* configuration =
           &model->service.reconfiguration;
       loom_runtime_variant_snapshot_t snapshot;
       if (model->incarnation != wait->incarnation || model->removal ||
           model->phase != LOOM_SERVE_REGISTRATION_READY) {
         status = loom_serve_http_response_reject(
-            variants->server, wait->connection, 410, "Gone",
+            wait->claim, LOOM_SERVE_HTTP_STATUS_GONE,
             IREE_SV("model registration is retiring"), scratch);
       } else if (!loom_runtime_variant_pool_snapshot(configuration->pool,
                                                      wait->id, &snapshot)) {
         status = loom_serve_http_response_reject(
-            variants->server, wait->connection, 404, "Not Found",
+            wait->claim, LOOM_SERVE_HTTP_STATUS_NOT_FOUND,
             IREE_SV("variant is no longer retained"), scratch);
       } else if (snapshot.phase == LOOM_RUNTIME_VARIANT_COMPILING) {
         link = &wait->next;
         continue;
       } else {
         status = loom_serve_http_variant_response(
-            variants, wait->connection, configuration, wait->id,
-            snapshot.phase == LOOM_RUNTIME_VARIANT_FAILED ? 422 : 200, scratch);
+            wait->claim, configuration, wait->id,
+            snapshot.phase == LOOM_RUNTIME_VARIANT_FAILED
+                ? LOOM_SERVE_HTTP_STATUS_UNPROCESSABLE_ENTITY
+                : LOOM_SERVE_HTTP_STATUS_OK,
+            scratch);
       }
     }
-    if (wait->connection) {
+    if (wait->claim) {
       --variants->claims;
     }
     *link = wait->next;

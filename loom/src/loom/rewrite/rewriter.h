@@ -144,6 +144,9 @@ struct loom_rewriter_t {
   // Number of successful vector-to-scalar rewrites.
   uint64_t scalarized_op_count;
 
+  // Semantic invalidation queue entries consumed by completed publications.
+  uint64_t published_fact_op_count;
+
   // Creation provenance active during a rewrite callback.
   struct {
     // Optional observer for creations with an explicit rewrite source.
@@ -288,6 +291,10 @@ iree_status_t loom_rewriter_build_constant(loom_rewriter_t* rewriter,
                                            loom_type_t result_type,
                                            loom_location_id_t location,
                                            loom_value_id_t* out_value_id);
+
+// Whether every result can be folded by the active constant materializer.
+bool loom_rewriter_can_fold(const loom_rewriter_t* rewriter,
+                            const loom_op_t* op);
 
 // Publishes pending fact equations, then attempts to fold a side-effect-free op
 // with vtable fact inference to constants using the maintained result facts.

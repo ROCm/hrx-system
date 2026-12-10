@@ -65,18 +65,11 @@ iree_status_t loom_xdna_device_profile_resolve_identity(
       profile_identity, profile_revision, firmware_abi_identity);
 }
 
-const loom_xdna_array_family_t* loom_xdna_device_profile_array_family(
-    const loom_xdna_device_profile_t* profile) {
-  IREE_ASSERT_ARGUMENT(profile);
-  return profile->array_family_resolver();
-}
-
 iree_status_t loom_xdna_device_profile_validate_partition(
     const loom_xdna_device_profile_t* profile, uint16_t physical_column_origin,
     uint16_t column_count) {
   IREE_ASSERT_ARGUMENT(profile);
-  const loom_xdna_array_family_t* family =
-      loom_xdna_device_profile_array_family(profile);
+  const loom_xdna_array_family_t* family = profile->array_family;
   if (column_count < profile->minimum_partition_column_count ||
       column_count > family->column_count) {
     return iree_make_status(
@@ -96,7 +89,7 @@ iree_status_t loom_xdna_device_profile_validate_partition(
     return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
                             "XDNA partition exceeds profile %s", profile->key);
   }
-  const uint64_t partition_mask = ((UINT64_C(1) << column_count) - 1)
+  const uint64_t partition_mask = (UINT64_MAX >> (64 - column_count))
                                   << relative_origin;
   if ((profile->available_column_mask & partition_mask) != partition_mask) {
     return iree_make_status(IREE_STATUS_PERMISSION_DENIED,

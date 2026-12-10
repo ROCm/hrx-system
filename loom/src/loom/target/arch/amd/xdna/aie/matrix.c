@@ -20,15 +20,19 @@ typedef enum loom_aie_matrix_rejection_bit_e {
   LOOM_AIE_MATRIX_REJECTION_CLAMP = 1u << 3,
 } loom_aie_matrix_rejection_bit_t;
 
+typedef enum loom_aie_matrix_add_e {
+  LOOM_AIE_MATRIX_ADD_NONE,
+  LOOM_AIE_MATRIX_ADD_FUSED,
+  LOOM_AIE_MATRIX_ADD_SATURATING,
+} loom_aie_matrix_add_t;
+
 typedef struct loom_aie_matrix_mma_plan_t {
   // Static class and RHS state rules selected with this plan.
   const loom_aie_matrix_rules_t* rules;
-  // Descriptor materializing the AIE matrix control word.
-  loom_low_lower_resolved_descriptor_t control_constant;
   // Native 8x8x8 matrix operation packet.
   loom_low_lower_resolved_descriptor_t operation_descriptor;
-  // Whether the packet starts or extends an accumulator.
-  loom_aie_matrix_operation_t operation;
+  // Where the addend participates in the reduction.
+  loom_aie_matrix_add_t add;
   // Exact AIE matrix control word.
   uint16_t control;
 } loom_aie_matrix_mma_plan_t;
@@ -99,10 +103,12 @@ static bool loom_aie_matrix_encoded_operand_is_native_unscaled(
          loom_value_fact_encoded_operand_schema_is_unknown(interpretation);
 }
 
-static loom_aie_matrix_rejection_bit_t loom_aie_matrix_request_rejection(
+static loom_aie_matrix_rejection_bit_t loom_aie_matrix_select(
     const loom_aie_matrix_rules_t* rules,
+    const loom_low_descriptor_set_t* descriptor_set,
     const loom_contract_request_t* request,
-    loom_aie_matrix_numeric_mode_t* out_numeric_mode) {
+    loom_aie_matrix_mma_plan_t* out_plan) {
+  loom_aie_matrix_numeric_mode_t numeric_mode;
   if (request->shape.m != 8 || request->shape.n != 8 || request->shape.k != 8 ||
       request->shape.block_count != 1 || request->k_group_size != 8) {
     return LOOM_AIE_MATRIX_REJECTION_SHAPE;
@@ -121,9 +127,8 @@ static loom_aie_matrix_rejection_bit_t loom_aie_matrix_request_rejection(
       request->accumulator.role != LOOM_CONTRACT_OPERAND_ROLE_ACCUMULATOR ||
       request->result.role != LOOM_CONTRACT_OPERAND_ROLE_RESULT ||
       !loom_aie_matrix_numeric_mode(request->lhs.numeric_type,
-                                    request->rhs.numeric_type,
-                                    out_numeric_mode) ||
-      rules->operations[*out_numeric_mode][0] == UINT32_MAX ||
+                                    request->rhs.numeric_type, &numeric_mode) ||
+      rules->operations[numeric_mode].multiply == UINT32_MAX ||
       request->accumulator.numeric_type != accumulator_type ||
       request->result.numeric_type != accumulator_type ||
       request->lhs.payload_register_count != operand_register_count ||
@@ -151,13 +156,41 @@ static loom_aie_matrix_rejection_bit_t loom_aie_matrix_request_rejection(
       request->fragment.subgroup_size != 0) {
     return LOOM_AIE_MATRIX_REJECTION_FRAGMENT;
   }
-  // Eight byte products fit in i32 for every admitted signedness pair.
-  // A nonzero addend can still overflow a wrapping multiply-accumulate.
-  if (!request->accumulator_payload_is_zero &&
-      iree_any_bit_set(request->result.encoded.required_capability_flags,
-                       LOOM_CONTRACT_CAPABILITY_CLAMP)) {
-    return LOOM_AIE_MATRIX_REJECTION_CLAMP;
+  // Each byte product has magnitude at most 255^2. The whole eight-term
+  // reduction fits in i32, so only its final addition needs to saturate.
+  loom_aie_matrix_add_t add = LOOM_AIE_MATRIX_ADD_NONE;
+  if (!request->accumulator_payload_is_zero) {
+    if (iree_any_bit_set(request->result.encoded.required_capability_flags,
+                         LOOM_CONTRACT_CAPABILITY_CLAMP)) {
+      if (is_bfp || !rules->emit_saturating_add) {
+        return LOOM_AIE_MATRIX_REJECTION_CLAMP;
+      }
+      add = LOOM_AIE_MATRIX_ADD_SATURATING;
+    } else {
+      add = LOOM_AIE_MATRIX_ADD_FUSED;
+    }
   }
+  // B-mode selects the product shape. Bits 9 and 8 select signed left
+  // and right inputs independently. On a staged RHS machine the same
+  // native packet implements both operations, with bit 0 ignoring the addend.
+  static const uint16_t kControls[LOOM_AIE_MATRIX_NUMERIC_COUNT_] = {
+      [LOOM_AIE_MATRIX_NUMERIC_S8S8] = 776,
+      [LOOM_AIE_MATRIX_NUMERIC_U8S8] = 264,
+      [LOOM_AIE_MATRIX_NUMERIC_S8U8] = 520,
+      [LOOM_AIE_MATRIX_NUMERIC_U8U8] = 8,
+      [LOOM_AIE_MATRIX_NUMERIC_BFP] = 780,
+  };
+  const bool fused = add == LOOM_AIE_MATRIX_ADD_FUSED;
+  const loom_aie_matrix_instructions_t* instructions =
+      &rules->operations[numeric_mode];
+  *out_plan = (loom_aie_matrix_mma_plan_t){
+      .rules = rules,
+      .operation_descriptor = loom_aie_matrix_descriptor(
+          descriptor_set,
+          fused ? instructions->accumulate : instructions->multiply),
+      .add = add,
+      .control = kControls[numeric_mode] | (rules->assignments && !fused),
+  };
   return 0;
 }
 
@@ -174,13 +207,6 @@ static iree_string_view_t loom_aie_matrix_rejection_constraint(
       return IREE_SV("aie.matrix.clamp");
   }
   return IREE_SV("aie.matrix.contract");
-}
-
-static loom_aie_matrix_operation_t loom_aie_matrix_operation(
-    const loom_contract_request_t* request) {
-  return request->accumulator_payload_is_zero
-             ? LOOM_AIE_MATRIX_OPERATION_MULTIPLY
-             : LOOM_AIE_MATRIX_OPERATION_ACCUMULATE;
 }
 
 static loom_contract_vector_mma_options_t loom_aie_matrix_options(void) {
@@ -221,9 +247,9 @@ iree_status_t loom_aie_descriptor_matrix_query(
       (const loom_aie_matrix_rules_t*)user_data;
   *out_result = loom_target_contract_query_result_empty();
 
-  loom_aie_matrix_numeric_mode_t numeric_mode = 0;
-  loom_aie_matrix_rejection_bit_t rejection =
-      loom_aie_matrix_request_rejection(rules, request, &numeric_mode);
+  loom_aie_matrix_mma_plan_t selection;
+  const loom_aie_matrix_rejection_bit_t rejection = loom_aie_matrix_select(
+      rules, environment->descriptor_set, request, &selection);
   if (rejection != 0) {
     return loom_low_lower_descriptor_matrix_reject(
         environment, rule, source_op,
@@ -231,13 +257,8 @@ iree_status_t loom_aie_descriptor_matrix_query(
         out_result);
   }
 
-  const loom_aie_matrix_operation_t operation =
-      loom_aie_matrix_operation(request);
   out_result->outcome = LOOM_TARGET_CONTRACT_QUERY_LEGAL;
-  out_result->selected_descriptor =
-      loom_aie_matrix_descriptor(environment->descriptor_set,
-                                 rules->operations[numeric_mode][operation])
-          .descriptor;
+  out_result->selected_descriptor = selection.operation_descriptor.descriptor;
   return iree_ok_status();
 }
 
@@ -249,43 +270,21 @@ iree_status_t loom_aie_select_matrix_plan(const loom_aie_matrix_rules_t* rules,
   *out_plan = loom_low_lower_plan_empty();
   const loom_contract_vector_mma_options_t options = loom_aie_matrix_options();
   loom_contract_request_t request = {0};
-  loom_aie_matrix_numeric_mode_t numeric_mode = 0;
+  loom_aie_matrix_mma_plan_t selection;
   if (!loom_contract_request_from_vector_mma_op(
           loom_low_lower_context_module(context),
           loom_low_lower_context_fact_table(context), source_op, &options,
           &request, NULL) ||
-      loom_aie_matrix_request_rejection(rules, &request, &numeric_mode) != 0) {
+      loom_aie_matrix_select(rules,
+                             loom_low_lower_context_descriptor_set(context),
+                             &request, &selection) != 0) {
     return iree_ok_status();
   }
 
-  const loom_aie_matrix_operation_t operation =
-      loom_aie_matrix_operation(&request);
-  loom_aie_matrix_mma_plan_t* plan = NULL;
+  loom_aie_matrix_mma_plan_t* plan;
   IREE_RETURN_IF_ERROR(
       loom_low_lower_allocate_plan_data(context, sizeof(*plan), (void**)&plan));
-  const loom_low_descriptor_set_t* descriptor_set =
-      loom_low_lower_context_descriptor_set(context);
-  // B-mode selects the product shape. Bits 9 and 8 select signed left
-  // and right inputs independently. On a staged RHS machine the same
-  // native packet implements both operations, with bit 0 ignoring the addend.
-  static const uint16_t kControls[LOOM_AIE_MATRIX_NUMERIC_COUNT_] = {
-      [LOOM_AIE_MATRIX_NUMERIC_S8S8] = 776,
-      [LOOM_AIE_MATRIX_NUMERIC_U8S8] = 264,
-      [LOOM_AIE_MATRIX_NUMERIC_S8U8] = 520,
-      [LOOM_AIE_MATRIX_NUMERIC_U8U8] = 8,
-      [LOOM_AIE_MATRIX_NUMERIC_BFP] = 780,
-  };
-  *plan = (loom_aie_matrix_mma_plan_t){
-      .rules = rules,
-      .control_constant =
-          loom_aie_matrix_descriptor(descriptor_set, rules->constant),
-      .operation_descriptor = loom_aie_matrix_descriptor(
-          descriptor_set, rules->operations[numeric_mode][operation]),
-      .operation = operation,
-      .control = kControls[numeric_mode] |
-                 (rules->assignments &&
-                  operation == LOOM_AIE_MATRIX_OPERATION_MULTIPLY),
-  };
+  *plan = selection;
   loom_type_t result_type = loom_type_none();
   IREE_RETURN_IF_ERROR(loom_low_lower_make_register_type(
       context, rules->accumulator_class, rules->accumulator_units,
@@ -305,7 +304,7 @@ void loom_aie_mark_matrix_plan_demands(loom_low_lower_context_t* context,
                                               loom_vector_mma_lhs(source_op));
   loom_low_lower_require_source_value_storage(context,
                                               loom_vector_mma_rhs(source_op));
-  if (matrix_plan->operation == LOOM_AIE_MATRIX_OPERATION_ACCUMULATE) {
+  if (matrix_plan->add != LOOM_AIE_MATRIX_ADD_NONE) {
     loom_low_lower_require_source_value_storage(
         context, loom_vector_mma_init(source_op));
   }
@@ -325,6 +324,34 @@ void loom_aie_describe_matrix_plan(loom_low_lower_context_t* context,
   };
 }
 
+iree_status_t loom_aie_emit_matrix_control(loom_low_lower_context_t* context,
+                                           loom_location_id_t location,
+                                           uint32_t descriptor,
+                                           uint16_t reg_class, uint16_t value,
+                                           loom_value_id_t* out_control) {
+  const loom_low_descriptor_set_t* set =
+      loom_low_lower_context_descriptor_set(context);
+  const loom_low_lower_resolved_descriptor_t instruction =
+      loom_aie_matrix_descriptor(set, descriptor);
+  const loom_low_immediate_t* immediate =
+      &set->immediates[loom_low_descriptor_layout(set, instruction.descriptor)
+                           ->immediate_start];
+  loom_type_t type;
+  IREE_RETURN_IF_ERROR(
+      loom_low_lower_make_register_type(context, reg_class, 1, &type));
+  loom_named_attr_t attr = {.value = loom_attr_i64(value)};
+  IREE_RETURN_IF_ERROR(loom_module_intern_string(
+      loom_low_lower_context_module(context),
+      loom_low_descriptor_set_string(set, immediate->field_name_string_ref),
+      &attr.name_id));
+  loom_op_t* op;
+  IREE_RETURN_IF_ERROR(loom_low_lower_emit_resolved_descriptor_const(
+      context, &instruction, loom_make_named_attr_slice(&attr, 1), type,
+      location, &op));
+  *out_control = loom_low_const_result(op);
+  return iree_ok_status();
+}
+
 static iree_status_t loom_aie_emit_matrix_mma(
     loom_low_lower_context_t* context, const loom_op_t* source_op,
     const loom_aie_matrix_mma_plan_t* plan) {
@@ -333,32 +360,21 @@ static iree_status_t loom_aie_emit_matrix_mma(
   loom_value_id_t rhs =
       loom_low_lower_lookup_value(context, loom_vector_mma_rhs(source_op));
   loom_value_id_t init = LOOM_VALUE_ID_INVALID;
-  if (plan->operation == LOOM_AIE_MATRIX_OPERATION_ACCUMULATE) {
+  if (plan->add != LOOM_AIE_MATRIX_ADD_NONE) {
     init =
         loom_low_lower_lookup_value(context, loom_vector_mma_init(source_op));
   }
 
-  loom_type_t control_type = loom_type_none();
-  IREE_RETURN_IF_ERROR(loom_low_lower_make_register_type(
-      context, plan->rules->control_class, 1, &control_type));
-  loom_string_id_t immediate_name = LOOM_STRING_ID_INVALID;
-  IREE_RETURN_IF_ERROR(loom_module_intern_string(
-      loom_low_lower_context_module(context), IREE_SV("i"), &immediate_name));
-  const loom_named_attr_t control_attr = {
-      .name_id = immediate_name,
-      .value = loom_attr_i64(plan->control),
-  };
-  loom_op_t* control_op = NULL;
-  IREE_RETURN_IF_ERROR(loom_low_lower_emit_resolved_descriptor_const(
-      context, &plan->control_constant,
-      loom_make_named_attr_slice(&control_attr, 1), control_type,
-      source_op->location, &control_op));
+  loom_value_id_t control;
+  IREE_RETURN_IF_ERROR(loom_aie_emit_matrix_control(
+      context, source_op->location, plan->rules->constant,
+      plan->rules->control_class, plan->control, &control));
 
   const loom_type_t result_type = loom_low_lower_value_binding_type(
       context, loom_vector_mma_result(source_op));
   loom_value_id_t operands[4];
   iree_host_size_t operand_count = 0;
-  if (plan->operation == LOOM_AIE_MATRIX_OPERATION_ACCUMULATE) {
+  if (plan->add == LOOM_AIE_MATRIX_ADD_FUSED) {
     operands[operand_count++] = init;
   }
   operands[operand_count++] = lhs;
@@ -379,19 +395,24 @@ static iree_status_t loom_aie_emit_matrix_mma(
           1, NULL, 0, source_op->location, &assignment));
       rhs = loom_low_op_results(assignment).values[0];
     }
-    operands[operand_count++] = loom_low_const_result(control_op);
+    operands[operand_count++] = control;
     operands[operand_count++] = rhs;
   } else {
     operands[operand_count++] = rhs;
-    operands[operand_count++] = loom_low_const_result(control_op);
+    operands[operand_count++] = control;
   }
   loom_op_t* operation_op = NULL;
   IREE_RETURN_IF_ERROR(loom_low_lower_emit_resolved_descriptor_op(
       context, &plan->operation_descriptor, operands, operand_count,
       loom_named_attr_slice_empty(), &result_type, 1, NULL, 0,
       source_op->location, &operation_op));
+  loom_value_id_t result = loom_low_op_results(operation_op).values[0];
+  if (plan->add == LOOM_AIE_MATRIX_ADD_SATURATING) {
+    IREE_RETURN_IF_ERROR(plan->rules->emit_saturating_add(
+        context, source_op->location, result, init, result_type, &result));
+  }
   return loom_low_lower_bind_value(context, loom_vector_mma_result(source_op),
-                                   loom_low_op_results(operation_op).values[0]);
+                                   result);
 }
 
 iree_status_t loom_aie_emit_matrix_plan(loom_low_lower_context_t* context,

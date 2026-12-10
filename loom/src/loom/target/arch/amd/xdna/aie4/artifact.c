@@ -31,9 +31,9 @@ static iree_status_t loom_aie4_limit(const loom_target_emit_request_t* request,
   return iree_diagnostic_emit(request->diagnostic_emitter, &emission);
 }
 
-static iree_string_view_t loom_aie4_entry_key(const loom_target_facts_t* base) {
-  const loom_aie4_target_facts_t* facts = (const loom_aie4_target_facts_t*)base;
-  return facts->partition ? facts->partition->key : iree_string_view_empty();
+static const loom_xdna_deployment_t* loom_aie4_entry_deployment(
+    const loom_target_facts_t* facts) {
+  return ((const loom_aie4_target_facts_t*)facts)->deployment;
 }
 
 // Each entry owns one mutable command allocation and one self-repeating
@@ -171,8 +171,7 @@ static iree_status_t loom_aie4_write_elf(
 static iree_status_t loom_aie4_compile_entries(
     const loom_target_emit_request_t* request, loom_xdna_sources_t* sources,
     bool* out_emitted, iree_byte_sequence_t** out_contents) {
-  const loom_aie4_target_profile_t* partition =
-      ((const loom_aie4_target_facts_t*)sources->deployment)->partition;
+  const loom_xdna_deployment_t* deployment = sources->deployment;
   if (request->compile_report) {
     loom_target_compile_report_initialize_if_empty(request->compile_report,
                                                    request->allocator);
@@ -180,21 +179,20 @@ static iree_status_t loom_aie4_compile_entries(
         LOOM_TARGET_COMPILE_ARTIFACT_KIND_HAL_EXECUTABLE;
     request->compile_report->target_family_name =
         loom_aie4_target_profile_type.name;
-    request->compile_report->target_key = partition->key;
+    request->compile_report->target_key = deployment->key;
   }
-  const loom_xdna_array_family_t family =
-      loom_aie4_data_array(partition->column_count);
+  const loom_xdna_array_family_t* family = deployment->partition;
   const uint32_t count = (uint32_t)sources->count;
   iree_xdna_elf_header_record_t header = {
       .magic = IREE_XDNA_ELF_METADATA_MAGIC,
       .version = IREE_XDNA_ELF_METADATA_VERSION,
       .native_encoding = IREE_XDNA_ELF_NATIVE_CONTROLLER_1,
       .target_generation = IREE_XDNA_TARGET_GENERATION_AIE4,
-      .device_profile_revision = family.revision,
+      .device_profile_revision = family->revision,
       .device_profile_id = IREE_XDNA_ELF_PROFILE_AIE4,
       .firmware_abi_id = IREE_XDNA_ELF_ABI_CONTROLLER_1,
-      .column_count = family.column_count,
-      .row_count = family.row_count,
+      .column_count = family->column_count,
+      .row_count = family->row_count,
       .allocation_count = count,
       .allocation_use_count = count,
       .entry_count = count,
@@ -213,7 +211,7 @@ static iree_status_t loom_aie4_compile_entries(
     }
     bool valid = false;
     IREE_RETURN_IF_ERROR(loom_aie4_build_controller(
-        request, &family, &workers, entry, &programs[i], &valid));
+        request, family, &workers, entry, &programs[i], &valid));
     if (!valid) {
       return iree_ok_status();
     }
@@ -249,6 +247,6 @@ static const loom_target_bundle_t* const kContracts[] = {
 const loom_xdna_artifact_backend_t loom_aie4_artifact_backend = {
     .contracts = kContracts,
     .contract_count = IREE_ARRAYSIZE(kContracts),
-    .deployment_key = loom_aie4_entry_key,
+    .deployment = loom_aie4_entry_deployment,
     .compile = loom_aie4_compile_entries,
 };

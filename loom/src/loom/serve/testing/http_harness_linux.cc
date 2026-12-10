@@ -315,17 +315,18 @@ iree_status_t HttpHarness::Read(int client, bool allow_empty,
 }
 
 iree_status_t HttpHarness::TakeRequest(
-    int client, loom_serve_http_connection_t** out_connection,
+    int client, loom_serve_http_claim_t** out_claim,
     const loom_serve_http_request_t** out_request) {
-  *out_connection = nullptr;
+  *out_claim = nullptr;
   *out_request = nullptr;
   loom_serve_http_server_set_observer(
       server_,
       {[](void* self) { static_cast<HttpHarness*>(self)->Notify(); }, this});
   iree_status_t status = iree_ok_status();
-  while (iree_status_is_ok(status) && !*out_connection) {
-    *out_connection = loom_serve_http_server_take_request(server_, out_request);
-    if (*out_connection) {
+  while (iree_status_is_ok(status) && !*out_claim) {
+    *out_claim = loom_serve_http_server_take_request(server_);
+    if (*out_claim) {
+      *out_request = loom_serve_http_claim_request(*out_claim);
       break;
     }
     char byte;

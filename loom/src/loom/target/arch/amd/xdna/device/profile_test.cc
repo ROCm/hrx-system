@@ -48,14 +48,12 @@ TEST(XdnaDeviceProfileTest, ResolvesSerializedIdentityWithoutFallback) {
   const loom_xdna_device_profile_t* profile = nullptr;
   IREE_ASSERT_OK(loom_xdna_device_profile_resolve_identity(
       UINT64_C(0x5354524958000001), 1, UINT64_C(0x4E5055320006000C), &profile));
-  EXPECT_EQ(loom_xdna_device_profile_array_family(profile),
-            loom_xdna_npu2_array_family());
+  EXPECT_EQ(profile->array_family, loom_xdna_npu2_array_family());
   EXPECT_STREQ(profile->key, "amd.xdna.strix.17f0_10");
 
   IREE_ASSERT_OK(loom_xdna_device_profile_resolve_identity(
       UINT64_C(0x535848414C4F0001), 1, UINT64_C(0x4E5055320006000C), &profile));
-  EXPECT_EQ(loom_xdna_device_profile_array_family(profile),
-            loom_xdna_npu2_array_family());
+  EXPECT_EQ(profile->array_family, loom_xdna_npu2_array_family());
   EXPECT_STREQ(profile->key, "amd.xdna.strix_halo.17f0_11");
 
   IREE_EXPECT_STATUS_IS(IREE_STATUS_NOT_FOUND,

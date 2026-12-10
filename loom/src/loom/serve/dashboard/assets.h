@@ -17,8 +17,7 @@ extern "C" {
 // Consumes a GET claim for a redirect or an exact embedded name. Returns false
 // when another route owns the path. Clients excluding gzip receive 406.
 bool loom_serve_dashboard_try_send(loom_serve_http_server_t* server,
-                                   loom_serve_http_connection_t* connection,
-                                   const loom_serve_http_request_t* request);
+                                   loom_serve_http_claim_t* claim);
 
 #ifdef __cplusplus
 }  // extern "C"

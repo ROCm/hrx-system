@@ -26,6 +26,7 @@
 #include "loom/ir/module.h"
 #include "loom/ir/types.h"
 #include "loom/ops/config/ops.h"
+#include "loom/ops/op_defs.h"
 #include "loom/ops/scf/ops.h"
 #include "loom/ops/vector/memory.h"
 #include "loom/ops/vector/ops.h"
@@ -40,6 +41,9 @@
 typedef struct loom_vector_memory_footprint_state_t {
   // Module whose function body is being checked.
   loom_module_t* module;
+
+  // Function whose body is being checked.
+  loom_func_like_t function;
 
   // Root function region containing every verified access.
   loom_region_t* root_region;
@@ -316,6 +320,49 @@ static bool loom_vector_memory_footprint_lookup_config_decl_bound(
   return true;
 }
 
+static bool loom_vector_memory_footprint_lookup_bound_launch_argument(
+    const loom_vector_memory_footprint_state_t* state,
+    const loom_symbolic_expr_t* bound, loom_value_id_t* out_argument,
+    uint16_t* out_argument_index) {
+  *out_argument = LOOM_VALUE_ID_INVALID;
+  *out_argument_index = 0;
+  if (!loom_func_like_is_kernel(state->function)) {
+    return false;
+  }
+
+  loom_value_id_t source = LOOM_VALUE_ID_INVALID;
+  // Quotient and remainder expressions retain their pre-projection source;
+  // ordinary one-coordinate bounds expose the same source as their sole term.
+  const loom_symbolic_projection_t* projection =
+      loom_symbolic_expr_lookup_projection(&state->expression_context, bound);
+  if (projection) {
+    source = projection->value_id;
+  } else if (loom_symbolic_expr_is_linear(bound) && bound->term_count == 1) {
+    source = bound->terms[0].value_id;
+  }
+  if (source == LOOM_VALUE_ID_INVALID ||
+      source >= state->module->values.count) {
+    return false;
+  }
+
+  const loom_value_t* source_value = loom_module_value(state->module, source);
+  if (!loom_value_is_block_arg(source_value) ||
+      loom_value_def_block(source_value) !=
+          loom_region_entry_block(state->root_region)) {
+    return false;
+  }
+  const uint16_t source_index = loom_value_def_index(source_value);
+  uint16_t argument_count = 0;
+  const loom_value_id_t* arguments =
+      loom_func_like_arg_ids(state->function, &argument_count);
+  if (source_index >= argument_count || arguments[source_index] != source) {
+    return false;
+  }
+  *out_argument = source;
+  *out_argument_index = source_index;
+  return true;
+}
+
 static iree_status_t loom_vector_memory_footprint_fail_axis(
     loom_vector_memory_footprint_state_t* state,
     const loom_vector_memory_footprint_access_t* access, uint8_t view_axis,
@@ -446,6 +493,55 @@ static iree_status_t loom_vector_memory_footprint_fail_upper_axis(
       loom_vector_memory_footprint_required_origin_upper_bound_text(
           bound, extent, required_origin_upper_bound_buffer,
           IREE_ARRAYSIZE(required_origin_upper_bound_buffer));
+  loom_value_id_t launch_argument = LOOM_VALUE_ID_INVALID;
+  uint16_t launch_argument_index = 0;
+  if (loom_vector_memory_footprint_lookup_bound_launch_argument(
+          state, bound, &launch_argument, &launch_argument_index)) {
+    char launch_argument_buffer[32];
+    iree_string_view_t launch_argument_name =
+        loom_vector_memory_footprint_value_name(
+            launch_argument, launch_argument_buffer,
+            IREE_ARRAYSIZE(launch_argument_buffer));
+    if (access->kind == LOOM_VECTOR_MEMORY_FOOTPRINT_ACCESS_SCALAR) {
+      loom_diagnostic_param_t params[] = {
+          loom_param_string(op_name),
+          loom_param_i64(view_axis),
+          loom_param_string(view),
+          loom_param_string(origin),
+          loom_param_string(view_bound),
+          loom_param_string(launch_argument_name),
+          loom_param_u32(launch_argument_index),
+          loom_param_string(
+              IREE_SV("memory_footprint.scalar_axis_upper_bound")),
+      };
+      loom_diagnostic_emission_t emission = {
+          .op = access->op,
+          .error = LOOM_ERR_SUBRANGE_028,
+          .params = params,
+          .param_count = IREE_ARRAYSIZE(params),
+      };
+      return iree_diagnostic_emit(state->options->emitter, &emission);
+    }
+    loom_diagnostic_param_t params[] = {
+        loom_param_string(op_name),
+        loom_param_i64(view_axis),
+        loom_param_i64(vector_axis),
+        loom_param_string(view),
+        loom_param_string(origin),
+        loom_param_string(vector_extent),
+        loom_param_string(view_bound),
+        loom_param_string(launch_argument_name),
+        loom_param_u32(launch_argument_index),
+        loom_param_string(constraint_key),
+    };
+    loom_diagnostic_emission_t emission = {
+        .op = access->op,
+        .error = LOOM_ERR_SUBRANGE_027,
+        .params = params,
+        .param_count = IREE_ARRAYSIZE(params),
+    };
+    return iree_diagnostic_emit(state->options->emitter, &emission);
+  }
   if (access->kind == LOOM_VECTOR_MEMORY_FOOTPRINT_ACCESS_SCALAR) {
     loom_diagnostic_param_t params[] = {
         loom_param_string(op_name),
@@ -1959,6 +2055,7 @@ iree_status_t loom_vector_memory_footprint_verify_function(
   iree_arena_initialize(module->arena.block_pool, &derivation_arena);
   loom_vector_memory_footprint_state_t state = {
       .module = module,
+      .function = function,
       .root_region = body,
       .options = options,
       .arena = &arena,

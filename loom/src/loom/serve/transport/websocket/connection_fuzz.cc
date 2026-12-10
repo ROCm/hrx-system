@@ -14,7 +14,6 @@
 
 #include "iree/async/util/proactor_pool.h"
 #include "iree/base/api.h"
-#include "iree/base/string_builder.h"
 #include "iree/base/threading/notification.h"
 #include "loom/serve/transport/http/listener.h"
 #include "loom/serve/transport/http/server.h"
@@ -116,16 +115,17 @@ Environment& GetEnvironment() {
   return environment;
 }
 
-loom_serve_http_connection_t* AwaitRequest(
+loom_serve_http_claim_t* AwaitRequest(
     loom_serve_http_server_t* server,
     const loom_serve_http_request_t** out_request) {
-  loom_serve_http_connection_t* connection = nullptr;
+  loom_serve_http_claim_t* connection = nullptr;
   auto* notification = loom_serve_http_server_notification(server);
   while (!connection) {
     const auto token = iree_notification_prepare_wait(notification);
-    connection = loom_serve_http_server_take_request(server, out_request);
+    connection = loom_serve_http_server_take_request(server);
     if (connection) {
       iree_notification_cancel_wait(notification);
+      *out_request = loom_serve_http_claim_request(connection);
     } else {
       iree_notification_commit_wait(notification, token, IREE_DURATION_ZERO,
                                     IREE_TIME_INFINITE_FUTURE);
@@ -189,14 +189,13 @@ std::string GenerateWire(const uint8_t* data, size_t size) {
 }
 
 void AwaitPeerEnd(loom_serve_http_server_t* server,
-                  loom_serve_http_connection_t* connection,
                   loom_serve_websocket_t* socket) {
   auto* notification = loom_serve_http_server_notification(server);
   while (!loom_serve_websocket_peer_closed(socket) &&
-         !loom_serve_http_connection_failed(connection)) {
+         loom_serve_websocket_is_open(socket)) {
     const auto token = iree_notification_prepare_wait(notification);
     if (loom_serve_websocket_peer_closed(socket) ||
-        loom_serve_http_connection_failed(connection)) {
+        !loom_serve_websocket_is_open(socket)) {
       iree_notification_cancel_wait(notification);
     } else {
       iree_notification_commit_wait(notification, token, IREE_DURATION_ZERO,
@@ -205,16 +204,26 @@ void AwaitPeerEnd(loom_serve_http_server_t* server,
   }
 }
 
-void DrainMessages(loom_serve_websocket_t* socket) {
+bool DrainMessages(loom_serve_websocket_t* socket) {
+  bool replied_close = false;
   while (true) {
     loom_serve_websocket_message_type_t type;
     iree_const_byte_span_t payload;
     loom_serve_websocket_message_t* message =
         loom_serve_websocket_take(socket, &type, &payload);
     if (!message) {
-      return;
+      return replied_close;
     }
-    loom_serve_websocket_message_release(socket, message);
+    if (type == LOOM_SERVE_WEBSOCKET_CLOSE) {
+      loom_serve_transport_delivery_t delivery =
+          LOOM_SERVE_TRANSPORT_DELIVERY_CLOSED;
+      iree_status_t status =
+          loom_serve_websocket_reply_close(socket, message, &delivery);
+      replied_close = iree_status_is_ok(status) &&
+                      delivery == LOOM_SERVE_TRANSPORT_DELIVERY_ACCEPTED;
+      iree_status_free(status);
+    }
+    loom_serve_websocket_message_release(message);
   }
 }
 
@@ -230,15 +239,11 @@ void Exercise(iree_string_view_t wire) {
   }
 
   const loom_serve_http_request_t* request = nullptr;
-  loom_serve_http_connection_t* connection =
+  loom_serve_http_claim_t* connection =
       AwaitRequest(environment.server(), &request);
-  char response_storage[512];
-  iree_string_builder_t response;
-  iree_string_builder_initialize_with_storage(
-      response_storage, sizeof(response_storage), &response);
-  IREE_CHECK_OK(loom_serve_websocket_handshake(
-      request, loom_serve_http_connection_origin_policy(connection),
-      iree_string_view_empty(), &response));
+  loom_serve_websocket_handshake_t handshake;
+  IREE_CHECK_OK(loom_serve_websocket_handshake_prepare(
+      connection, iree_string_view_empty(), &handshake));
 
   const loom_serve_websocket_limits_t limits = {
       .message_byte_capacity = kMaximumInputLength,
@@ -246,15 +251,20 @@ void Exercise(iree_string_view_t wire) {
       .message_capacity = 64,
   };
   loom_serve_websocket_t* socket = nullptr;
-  IREE_CHECK_OK(loom_serve_websocket_upgrade(connection, limits,
-                                             iree_allocator_system(), &socket));
-  IREE_CHECK_OK(loom_serve_http_connection_send(
-      connection, iree_string_builder_view(&response)));
+  IREE_CHECK_OK(loom_serve_websocket_accept(connection, &handshake, limits,
+                                            iree_allocator_system(), &socket));
+  if (!socket) {
+    return;
+  }
   client.Write(wire);
   client.Finish();
-  AwaitPeerEnd(environment.server(), connection, socket);
-  DrainMessages(socket);
-  loom_serve_http_connection_abort(connection);
+  AwaitPeerEnd(environment.server(), socket);
+  const bool replied_close = DrainMessages(socket);
+  if (replied_close) {
+    loom_serve_websocket_finish(socket);
+  } else {
+    loom_serve_websocket_abort(socket);
+  }
 }
 
 }  // namespace

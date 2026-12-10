@@ -260,27 +260,28 @@ static const loom_xdna_tile_facts_t kTiles[] = {
              .buffer_descriptor_count = 16}},
 };
 
-loom_xdna_array_family_t loom_aie4_data_array(uint16_t columns) {
-  return (loom_xdna_array_family_t){
-      .key = "amd.xdna.aie4",
-      .revision = 1,
-      .architecture = LOOM_XDNA_ARCHITECTURE_AIE4,
-      .column_count = columns,
-      .row_count = IREE_ARRAYSIZE(kRows),
-      .address_row_count = IREE_ARRAYSIZE(kLastRows),
-      .column_shift = 25,
-      .row_shift = 20,
-      .dma_channels_per_column = {18, 18},
-      .rows = kRows,
-      .last_address_rows = kLastRows,
-      .tiles = kTiles,
-      .address_windows = kWindows,
-      .address_window_count = IREE_ARRAYSIZE(kWindows),
-      .tile_count = IREE_ARRAYSIZE(kTiles),
-      .stream_ports = kPorts,
-      .stream_port_count = IREE_ARRAYSIZE(kPorts),
-      .stream_connections = kConnections};
-}
+#define LOOM_AIE4_LAYOUT(columns)                    \
+  {.key = "amd.xdna.aie4",                           \
+   .revision = 1,                                    \
+   .architecture = LOOM_XDNA_ARCHITECTURE_AIE4,      \
+   .column_count = columns,                          \
+   .row_count = IREE_ARRAYSIZE(kRows),               \
+   .address_row_count = IREE_ARRAYSIZE(kLastRows),   \
+   .column_shift = 25,                               \
+   .row_shift = 20,                                  \
+   .dma_channels_per_column = {18, 18},              \
+   .rows = kRows,                                    \
+   .last_address_rows = kLastRows,                   \
+   .tiles = kTiles,                                  \
+   .address_windows = kWindows,                      \
+   .address_window_count = IREE_ARRAYSIZE(kWindows), \
+   .tile_count = IREE_ARRAYSIZE(kTiles),             \
+   .stream_ports = kPorts,                           \
+   .stream_port_count = IREE_ARRAYSIZE(kPorts),      \
+   .stream_connections = kConnections}
+const loom_xdna_array_family_t loom_aie4_partitions[] = {
+    LOOM_AIE4_PARTITIONS(LOOM_AIE4_LAYOUT)};
+#undef LOOM_AIE4_LAYOUT
 
 loom_aie4_switch_port_t loom_aie4_switch_port(
     const loom_xdna_stream_port_range_t* range, uint8_t channel) {

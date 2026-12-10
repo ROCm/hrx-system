@@ -41,6 +41,7 @@ loom_cc_library(
         "//loom/src/loom/target:facts",
         "//loom/src/loom/target:facts_builder",
         "//loom/src/loom/target/arch/amd/xdna/aie2p/records:target_records",
+        "//loom/src/loom/target/arch/amd/xdna/device:deployment",
         "//loom/src/loom/target/arch/amd/xdna/device:profile",
         "//runtime/src/iree/base",
     ],
@@ -57,7 +58,7 @@ loom_cc_library(
     deps = [
         ":target_facts",
         "//loom/src/loom/target:profile",
-        "//loom/src/loom/target/arch/amd/xdna/aie2p/ops",
+        "//loom/src/loom/target/arch/amd/xdna/aie2p/ops:op_defs",
         "//loom/src/loom/target/arch/amd/xdna/aie2p/records:target_records",
         "//loom/src/loom/target/arch/amd/xdna/array:facts",
         "//loom/src/loom/target/arch/amd/xdna/device:profile",

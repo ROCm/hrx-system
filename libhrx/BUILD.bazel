@@ -15,8 +15,11 @@ package(
 )
 
 iree_package_boundary(
-    allowed_descendant_paths = ["include/**"],
-    reason = "The installed HRX SDK preserves its public include tree.",
+    allowed_descendant_paths = [
+        "exports/hrx_exports_macos.txt",
+        "include/**",
+    ],
+    reason = "The installed HRX SDK and its platform export contract form one public ABI.",
 )
 
 iree_cc_library(
@@ -29,6 +32,18 @@ iree_cc_library(
         "include/hrx_runtime_cxx.h",
     ],
     includes = ["include"],
+)
+
+filegroup(
+    name = "macos_export_contract_sources",
+    srcs = [
+        "exports/hrx_exports_macos.txt",
+        "include/hrx_base.h",
+        "include/hrx_device.h",
+        "include/hrx_memory.h",
+        "include/hrx_runtime.h",
+    ],
+    visibility = ["//libhrx/build_tools:__pkg__"],
 )
 
 alias(
