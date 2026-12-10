@@ -22,7 +22,6 @@ from loom_serve_testing.http_harness import control, running_server, wait_status
 SERVER = Path(sys.argv.pop(1)).resolve()
 PACKAGE = Path(sys.argv.pop(1)).resolve().parent
 FORMAT = Path(sys.argv.pop(1)).resolve()
-CARD = Path(sys.argv.pop(1)).absolute().parent
 
 
 class ServerTest(unittest.TestCase):
@@ -205,15 +204,19 @@ class ServerTest(unittest.TestCase):
             assets = root / 'model "files"'
             shutil.copytree(PACKAGE, assets)
             # A differently named card exercises the direct --model/--preset path.
-            shutil.copytree(CARD, root / "published")
-            card = root / "published" / "model.json"
-            card.rename(card.with_name("release.json"))
+            card = assets / "release.json"
+            (assets / "card.json").rename(card)
+            shutil.copyfile(assets / "tokenizer.json", assets / "vocabulary.data")
             original = json.loads((assets / "model.json").read_text())
             startup = {**original, "name": "once", "base_directory": assets.name}
             (root / "startup.json").write_text(json.dumps(startup))
             saved = downloads / "models.json"
             with running_server(
-                [*launcher, "--model=startup.json", "--model=published/release.json"],
+                [
+                    *launcher,
+                    "--model=startup.json",
+                    f"--model={card.relative_to(root)}",
+                ],
                 root / "first.log",
                 cwd=root,
             ) as (_, bound):
@@ -278,7 +281,7 @@ class ServerTest(unittest.TestCase):
                 self.assertEqual(
                     selected["model"], {"path": "release.json", "preset": "check"}
                 )
-                self.assertEqual(Path(selected["base_directory"]), root / "published")
+                self.assertEqual(Path(selected["base_directory"]), assets)
 
                 # A memory-only package has no locator a fresh process could reopen.
                 package = {**original, "name": "upload", "admission": "drained"}
