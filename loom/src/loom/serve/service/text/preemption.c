@@ -370,15 +370,8 @@ static iree_status_t loom_serve_text_preemption_suspend_for(
       &proposal, &decision));
   *out_suspending = loom_serve_text_preemption_apply_decision(
       service, beneficiary, &decision);
-  bool parked = false;
-  IREE_RETURN_IF_ERROR(loom_serve_text_eviction_park(
-      &service->eviction, &service->cache, NULL, &decision,
-      &service->completion.frontier, &parked));
-  if (parked) {
-    loom_serve_text_observe(service, "park");
-    return loom_serve_text_await_work(service, TEXT_WORK_PARK);
-  }
-  return iree_ok_status();
+  bool acted = false;
+  return loom_serve_text_follow(service, NULL, &decision, &acted);
 }
 
 iree_status_t loom_serve_text_preemption_make_room(
@@ -468,39 +461,54 @@ static iree_status_t loom_serve_text_preemption_make_resume_room(
     loom_serve_text_eviction_propose(&service->eviction, service->model,
                                      &service->cache, NULL, head->row, mode,
                                      extent, &decision);
-    if (decision.value && loom_serve_text_preemption_ringed(service)) {
-      const loom_serve_text_shard_decision_t proposal = decision;
-      IREE_RETURN_IF_ERROR(service->shard.vtable->decide(
-          service->shard.self, key, head->request.park_round++,
-          service->shard.index, &proposal, &decision));
-      loom_serve_text_preemption_apply_decision(service, key, &decision);
-    }
-    bool parked = false;
-    if (decision.value) {
-      IREE_RETURN_IF_ERROR(loom_serve_text_eviction_park(
-          &service->eviction, &service->cache, NULL, &decision,
-          &service->completion.frontier, &parked));
-    }
-    if (parked) {
-      loom_serve_text_observe(service, "park");
-      return loom_serve_text_await_work(service, TEXT_WORK_PARK);
-    }
     loom_serve_text_session_t* row =
         service->cache.count < service->cache.capacity
             ? loom_serve_text_session_cache_oldest_row(
                   &service->cache, service->row_count, service->sessions, NULL)
             : NULL;
-    if (row && !service->pending.prepared.retaining) {
-      loom_serve_text_observe(service, "retain");
-      IREE_RETURN_IF_ERROR(loom_serve_text_session_cache_submit(
-          &service->cache, row, &service->pending.prepared.detaching,
-          &service->completion.frontier));
-      service->pending.prepared.retaining = row;
-      return loom_serve_text_await_work(service, TEXT_WORK_RETAIN);
+    if (loom_serve_text_preemption_ringed(service)) {
+      if (!decision.value && row && !service->pending.prepared.retaining) {
+        loom_serve_text_propose_one(LOOM_SERVE_TEXT_EVICTION_RETAIN_NAME,
+                                    row->lifetime.name, &decision);
+      }
+      if (decision.value) {
+        const loom_serve_text_shard_decision_t proposal = decision;
+        IREE_RETURN_IF_ERROR(service->shard.vtable->decide(
+            service->shard.self, key, head->request.park_round++,
+            service->shard.index, &proposal, &decision));
+        loom_serve_text_preemption_apply_decision(service, key, &decision);
+        bool acted = false;
+        IREE_RETURN_IF_ERROR(
+            loom_serve_text_follow(service, NULL, &decision, &acted));
+        if (acted || service->ring_owed.value) {
+          return iree_ok_status();
+        }
+      }
+    } else {
+      bool parked = false;
+      if (decision.value) {
+        IREE_RETURN_IF_ERROR(loom_serve_text_eviction_park(
+            &service->eviction, &service->cache, NULL, &decision,
+            &service->completion.frontier, &parked));
+      }
+      if (parked) {
+        loom_serve_text_observe(service, "park");
+        return loom_serve_text_await_work(service, TEXT_WORK_PARK);
+      }
+      if (row && !service->pending.prepared.retaining) {
+        loom_serve_text_observe(service, "retain");
+        IREE_RETURN_IF_ERROR(loom_serve_text_session_cache_submit(
+            &service->cache, row, &service->pending.prepared.detaching,
+            &service->completion.frontier));
+        service->pending.prepared.retaining = row;
+        return loom_serve_text_await_work(service, TEXT_WORK_RETAIN);
+      }
     }
   }
-  if (loom_serve_text_prefix_cache_evict(&service->prefixes,
-                                         service->pending.prepared.prefix) ||
+  if ((!(service->eviction.capacity &&
+         loom_serve_text_shard_is_ringed(&service->shard)) &&
+       loom_serve_text_prefix_cache_evict(&service->prefixes,
+                                          service->pending.prepared.prefix)) ||
       (!service->eviction.capacity &&
        loom_serve_text_session_cache_evict(
            &service->cache, service->row_count, service->sessions,

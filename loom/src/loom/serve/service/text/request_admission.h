@@ -71,6 +71,19 @@ iree_status_t loom_serve_text_complete_preparation(
 iree_status_t loom_serve_text_complete_reservation(
     loom_serve_text_service_t* service, loom_runtime_service_flags_t flags);
 
+// Follows a decision of the ring, whichever shard took it. One this shard
+// cannot follow yet is owed and followed before anything else; one a shard
+// with nothing in flight still cannot follow fails the ring rather than leave
+// its cards holding different histories. out_acted reports submitted work.
+iree_status_t loom_serve_text_follow(
+    loom_serve_text_service_t* service,
+    const loom_serve_text_session_cache_entry_t* protected_entry,
+    const loom_serve_text_shard_decision_t* decision, bool* out_acted);
+
+// Proposes one ring decision of kind for the history name.
+void loom_serve_text_propose_one(char kind, const char* name,
+                                 loom_serve_text_shard_decision_t* out);
+
 // Admits ready text work or protects media consumers without worker waits.
 iree_status_t loom_serve_text_admit_pending(loom_serve_text_service_t* service,
                                             loom_runtime_service_flags_t flags,
