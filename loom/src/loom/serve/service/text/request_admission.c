@@ -1492,6 +1492,7 @@ iree_status_t loom_serve_text_admit_pending(loom_serve_text_service_t* service,
     loom_serve_text_session_t* session = service->pending.prepared.session;
     const iree_host_size_t retained_count = pending->input.retained_count;
     const iree_host_size_t reservation = pending->reservation;
+    const uint32_t park_round = pending->park_round;
     bool media_ready = true;
     bool state_capacity = false;
     status =
@@ -1621,6 +1622,12 @@ iree_status_t loom_serve_text_admit_pending(loom_serve_text_service_t* service,
       }
       for (iree_host_size_t i = 0; i < service->row_count; ++i) {
         active |= loom_serve_text_preemption_is_active(service->sessions[i]);
+      }
+      // A ring round a peer took for something else freed nothing here, but
+      // the next round may: only a request out of rounds is beyond room.
+      if (!active && pending->park_round != park_round &&
+          pending->park_round < LOOM_SERVE_TEXT_SHARD_ROUNDS) {
+        continue;
       }
       if (active) {
         if (admission == TEXT_ADMISSION_CAPACITY) {
