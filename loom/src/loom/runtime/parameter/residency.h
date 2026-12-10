@@ -325,8 +325,10 @@ iree_status_t loom_runtime_residency_try_admit_state(
 void loom_runtime_residency_cancel_admission(
     loom_runtime_residency_t* residency);
 
-// Invocation admission: capacity denial is an execution error. Like
-// try_acquire this only enqueues activation and does not wait for readiness.
+// Invocation admission: capacity denial is an execution error, while a denial
+// that pending reclamation will resolve returns IREE_STATUS_DEFERRED for the
+// caller to retry. Like try_acquire this only enqueues activation and does not
+// wait for readiness.
 // New-work schedulers use try_admit; accepted consumers use acquire directly.
 iree_status_t loom_runtime_residency_acquire(
     loom_runtime_residency_t* residency);

@@ -1634,12 +1634,21 @@ iree_status_t loom_runtime_residency_try_admit_state(
 
 iree_status_t loom_runtime_residency_acquire(
     loom_runtime_residency_t* residency) {
-  bool admitted = false;
   IREE_RETURN_IF_ERROR(
-      loom_runtime_residency_try_acquire(residency, &admitted));
-  return admitted ? iree_ok_status()
-                  : iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
-                                     "model residency is waiting for capacity");
+      loom_runtime_residency_cache_query_status(residency->cache));
+  loom_runtime_residency_admission_t admission;
+  IREE_RETURN_IF_ERROR(
+      loom_runtime_residency_acquire_parameters(residency, NULL, &admission));
+  switch (admission) {
+    case LOOM_RUNTIME_RESIDENCY_ADMISSION_ACQUIRED:
+      return iree_ok_status();
+    case LOOM_RUNTIME_RESIDENCY_ADMISSION_DEFERRED:
+      return iree_make_status(IREE_STATUS_DEFERRED,
+                              "model residency is waiting for reclamation");
+    default:
+      return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
+                              "model residency is waiting for capacity");
+  }
 }
 
 iree_status_t loom_runtime_residency_acquire_wait(
