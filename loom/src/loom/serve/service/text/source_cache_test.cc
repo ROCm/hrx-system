@@ -4,6 +4,9 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
+#include <chrono>
+#include <mutex>
+
 #include "loom/serve/service/text/service_test_fixture.h"
 
 namespace {
@@ -307,6 +310,319 @@ TEST_F(UntaggedTextServiceTest, DisplacedHistoryReplaysWithoutExtraCache) {
                    2)));
   EXPECT_EQ(Content(replay), Oracle::Complete(prompt + reply + "#b", 2));
   EXPECT_NE(replay.find(R"("cached_tokens":0})"), std::string::npos);
+}
+
+// Both shards of a two-card ring, each a whole service over its own model,
+// taking every request's row from one authority the way the production ring
+// does.
+class TwoShardRing {
+ public:
+  loom_serve_text_shard_t Shard(iree_host_size_t index) {
+    return {this, &kVtable, index, 2};
+  }
+
+  void Attach(iree_host_size_t index, loom_serve_text_service_t* service) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    services_[index] = service;
+  }
+
+  uint64_t Minted() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return sequence_;
+  }
+
+  bool failed() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return failed_;
+  }
+
+  iree_host_size_t Row(uint64_t sequence, iree_host_size_t shard) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto found = rows_.find({sequence, shard});
+    return found == rows_.end() ? LOOM_SERVE_TEXT_SHARD_ROW_NONE
+                                : found->second;
+  }
+
+ private:
+  struct Claim {
+    iree_host_size_t row;
+    uint64_t holders;
+  };
+
+  static TwoShardRing* Self(void* self) {
+    return static_cast<TwoShardRing*>(self);
+  }
+
+  static uint64_t Mint(void* self) {
+    std::lock_guard<std::mutex> lock(Self(self)->mutex_);
+    return ++Self(self)->sequence_;
+  }
+  loom_serve_text_service_t* Peer(iree_host_size_t origin) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return services_[1 - origin];
+  }
+
+  static iree_status_t Check(void* self, iree_host_size_t origin,
+                             iree_string_view_t name,
+                             iree_string_view_t checkpoint) {
+    loom_serve_text_service_t* peer = Self(self)->Peer(origin);
+    if (!peer) {
+      return iree_make_status(IREE_STATUS_UNAVAILABLE, "peer shard detached");
+    }
+    return loom_serve_text_service_check_mirror(peer, name, checkpoint);
+  }
+  static iree_status_t Mirror(void* self, iree_host_size_t origin,
+                              uint64_t sequence, iree_string_view_t body,
+                              iree_string_view_t name,
+                              iree_string_view_t checkpoint) {
+    IREE_RETURN_IF_ERROR(Check(self, origin, name, checkpoint));
+    return loom_serve_text_service_try_open_mirror(
+        Self(self)->Peer(origin), sequence, body, name, checkpoint);
+  }
+  static iree_status_t ClaimRow(void* self, uint64_t sequence,
+                                iree_host_size_t shard_index,
+                                iree_host_size_t candidate,
+                                iree_host_size_t row_count,
+                                iree_host_size_t* out_row) {
+    TwoShardRing* ring = Self(self);
+    std::lock_guard<std::mutex> lock(ring->mutex_);
+    *out_row = LOOM_SERVE_TEXT_SHARD_ROW_NONE;
+    auto found = ring->claims_.find(sequence);
+    if (found != ring->claims_.end()) {
+      found->second.holders |= UINT64_C(1) << shard_index;
+      *out_row = found->second.row;
+    } else if (candidate != LOOM_SERVE_TEXT_SHARD_ROW_NONE) {
+      auto taken = [&](iree_host_size_t row) {
+        for (const auto& claim : ring->claims_) {
+          if (claim.second.row == row) return true;
+        }
+        return false;
+      };
+      iree_host_size_t row = candidate;
+      for (iree_host_size_t i = 0; taken(row) && i <= row_count; ++i) {
+        row = i < row_count ? i : LOOM_SERVE_TEXT_SHARD_ROW_NONE;
+      }
+      if (row != LOOM_SERVE_TEXT_SHARD_ROW_NONE) {
+        ring->claims_[sequence] = {row, UINT64_C(1) << shard_index};
+        *out_row = row;
+      }
+    }
+    if (*out_row != LOOM_SERVE_TEXT_SHARD_ROW_NONE) {
+      ring->rows_[{sequence, shard_index}] = *out_row;
+    }
+    return iree_ok_status();
+  }
+  static void ReleaseRow(void* self, uint64_t sequence,
+                         iree_host_size_t shard_index) {
+    TwoShardRing* ring = Self(self);
+    std::lock_guard<std::mutex> lock(ring->mutex_);
+    auto found = ring->claims_.find(sequence);
+    if (found != ring->claims_.end() &&
+        !(found->second.holders &= ~(UINT64_C(1) << shard_index))) {
+      ring->claims_.erase(found);
+    }
+  }
+  static iree_status_t Decide(void*, uint64_t, uint32_t, iree_host_size_t,
+                              const loom_serve_text_shard_decision_t*,
+                              loom_serve_text_shard_decision_t*) {
+    return iree_make_status(IREE_STATUS_UNIMPLEMENTED,
+                            "this ring has no spill store to park into");
+  }
+  static bool CatchUp(void*, iree_host_size_t, const uint64_t*,
+                      iree_host_size_t, loom_serve_text_shard_decision_t*) {
+    return false;
+  }
+  static void Fail(void* self, iree_host_size_t, iree_status_code_t) {
+    std::lock_guard<std::mutex> lock(Self(self)->mutex_);
+    Self(self)->failed_ = true;
+  }
+  static bool Failed(void* self, iree_host_size_t* out_shard_index,
+                     iree_status_code_t* out_code) {
+    std::lock_guard<std::mutex> lock(Self(self)->mutex_);
+    *out_shard_index = 0;
+    *out_code = IREE_STATUS_INTERNAL;
+    return Self(self)->failed_;
+  }
+  static void Reject(void*, uint64_t, iree_status_code_t, iree_string_view_t) {}
+  static bool Rejection(void*, uint64_t, iree_status_code_t* out_code,
+                        char* out_message) {
+    *out_code = IREE_STATUS_OK;
+    out_message[0] = 0;
+    return false;
+  }
+  static void Cancel(void*, uint64_t) {}
+  static bool Cancelled(void*, uint64_t, uint64_t* out_submission) {
+    *out_submission = 0;
+    return false;
+  }
+  static bool Submitted(void*, iree_host_size_t, uint64_t, uint64_t) {
+    return true;
+  }
+
+  static constexpr loom_serve_text_shard_vtable_t kVtable = {
+      .mint = Mint,
+      .mirror = Mirror,
+      .check = Check,
+      .claim_row = ClaimRow,
+      .release_row = ReleaseRow,
+      .decide = Decide,
+      .catch_up = CatchUp,
+      .fail = Fail,
+      .failed = Failed,
+      .cancel = Cancel,
+      .reject = Reject,
+      .cancelled = Cancelled,
+      .rejection = Rejection,
+      .submitted = Submitted,
+  };
+
+  std::mutex mutex_;
+  loom_serve_text_service_t* services_[2] = {};
+  uint64_t sequence_ = 0;
+  std::map<uint64_t, Claim> claims_;
+  std::map<std::pair<uint64_t, iree_host_size_t>, iree_host_size_t> rows_;
+  bool failed_ = false;
+};
+
+class RingedPairCacheTextServiceTest : public UntaggedTextServiceTest {
+ protected:
+  static constexpr const char* kShards[2] = {"fixture-text",
+                                             "fixture-text-shard1"};
+
+  void SetUp() override {
+    ASSERT_NO_FATAL_FAILURE(UntaggedTextServiceTest::SetUp());
+    auto options = ModelOptions();
+    IREE_ASSERT_OK(loom_serve_text_model_allocate(
+        device_, storage_owner_, &options, host_allocator_, &peer_model_));
+  }
+
+  void TearDown() override {
+    if (http_.joinable()) {
+      loom_serve_http_server_request_stop(server_);
+      IREE_EXPECT_OK(http_.Join());
+    }
+    IREE_EXPECT_OK(loom_serve_text_model_free(peer_model_));
+    UntaggedTextServiceTest::TearDown();
+  }
+
+  void StartPair() {
+    http_.Start([this] {
+      loom_serve_text_model_t* models[2] = {model_, peer_model_};
+      loom_serve_text_service_t* services[2] = {};
+      loom_serve_service_t interfaces[2];
+      iree_status_t status = iree_ok_status();
+      for (iree_host_size_t i = 0; i < 2 && iree_status_is_ok(status); ++i) {
+        auto options = ServiceOptions();
+        options.name = iree_make_cstring_view(kShards[i]);
+        options.schedule_mode = LOOM_SERVICE_TEXT_SCHEDULE_PACKED;
+        options.shard = ring_.Shard(i);
+        status = loom_serve_text_service_allocate(
+            models[i], &options, nullptr, host_allocator_, &services[i]);
+        if (iree_status_is_ok(status)) {
+          interfaces[i] = loom_serve_text_service_interface(services[i]);
+        }
+      }
+      if (iree_status_is_ok(status)) {
+        ring_.Attach(0, services[0]);
+        ring_.Attach(1, services[1]);
+        loom_serve_registry_t* registry = nullptr;
+        status = loom_serve_registry_allocate(2, interfaces, 0, {},
+                                              host_allocator_, &registry);
+        if (iree_status_is_ok(status)) {
+          status = loom_serve_router_run(
+              loom_runtime_host_executor(host_), server_, registry,
+              {
+                  .request_quota = 8,
+                  .holding_capacity =
+                      loom_serve_http_server_connection_capacity(server_) / 2,
+                  .resources = {.device_group = group_},
+              },
+              host_allocator_);
+        }
+        status = iree_status_join(status, loom_serve_registry_free(registry));
+      }
+      ring_.Attach(0, nullptr);
+      ring_.Attach(1, nullptr);
+      for (auto* service : services) {
+        if (service) {
+          loom_serve_text_service_free(service, iree_status_code(status));
+        }
+      }
+      return status;
+    });
+  }
+
+  static int64_t Metric(const std::string& metrics, const std::string& name,
+                        size_t shard) {
+    const std::string prefix = name + "{model=\"" + kShards[shard] + "\",";
+    const size_t begin = metrics.find("\n" + prefix);
+    if (begin == std::string::npos) return -1;
+    const size_t end = metrics.find('\n', begin + 1);
+    const std::string line = metrics.substr(begin + 1, end - begin - 1);
+    return std::stoll(line.substr(line.rfind(' ') + 1));
+  }
+
+  // Waits until neither shard holds a request, so every claim is released.
+  std::string IdleMetrics() {
+    std::string metrics;
+    const auto deadline =
+        std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    for (;;) {
+      metrics = Read(Send("", "", "/metrics", "GET"));
+      bool idle = true;
+      for (size_t shard = 0; shard < 2; ++shard) {
+        idle = idle &&
+               Metric(metrics, "loom_serve_model_active_requests", shard) ==
+                   0 &&
+               Metric(metrics, "loom_serve_model_queued_requests", shard) == 0;
+      }
+      if (idle || std::chrono::steady_clock::now() > deadline ||
+          HasFatalFailure()) {
+        return metrics;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+  }
+
+  TwoShardRing ring_;
+  loom_serve_text_model_t* peer_model_ = nullptr;
+};
+
+TEST_F(RingedPairCacheTextServiceTest,
+       ContinuationsExtendTheirHistoryRowOnEveryShard) {
+  StartPair();
+  const std::vector<std::string> prompts = {"abxa", std::string(60, 'b')};
+  std::vector<std::string> replies;
+  std::vector<uint64_t> firsts;
+  for (const auto& prompt : prompts) {
+    replies.push_back(Content(Read(Send(Request(Message("user", prompt), 2)))));
+    EXPECT_EQ(replies.back(), Oracle::Complete(prompt, 2));
+    firsts.push_back(ring_.Minted());
+    IdleMetrics();
+  }
+  for (size_t i : {1u, 0u}) {
+    SCOPED_TRACE("conversation " + std::to_string(i));
+    const auto response = Read(Send(Request(
+        Message("user", prompts[i]) + "," + Message("assistant", replies[i]) +
+            "," + Message("user", "b"),
+        2)));
+    EXPECT_EQ(Content(response),
+              Oracle::Complete(prompts[i] + replies[i] + "#b", 2));
+    EXPECT_NE(response.find("\"cached_tokens\":" +
+                            std::to_string(prompts[i].size() + 1) + "}"),
+              std::string::npos)
+        << response;
+    const uint64_t second = ring_.Minted();
+    const auto metrics = IdleMetrics();
+    const iree_host_size_t history = ring_.Row(firsts[i], 0);
+    ASSERT_NE(history, LOOM_SERVE_TEXT_SHARD_ROW_NONE);
+    EXPECT_EQ(ring_.Row(firsts[i], 1), history);
+    EXPECT_EQ(ring_.Row(second, 0), history);
+    EXPECT_EQ(ring_.Row(second, 1), history);
+    EXPECT_EQ(Metric(metrics, "loom_serve_model_input_tokens_total", 0),
+              Metric(metrics, "loom_serve_model_input_tokens_total", 1));
+  }
+  EXPECT_FALSE(ring_.failed());
 }
 
 TEST_F(RegisteredSourceTextServiceTest,

@@ -162,10 +162,37 @@ loom_serve_text_input_prefix_t loom_serve_text_pending_queue_prefix(
   return (loom_serve_text_input_prefix_t){0};
 }
 
+iree_status_t loom_serve_text_pending_queue_parse(
+    loom_serve_text_pending_queue_t* queue, iree_string_view_t name,
+    iree_host_size_t default_max_tokens) {
+  loom_serve_text_pending_request_t* pending = queue->prepared.request;
+  if (pending->chat.policy ||
+      loom_serve_text_model_mode(queue->model) == LOOM_SERVE_TEXT_MODE_ENCODE) {
+    return iree_ok_status();
+  }
+  IREE_TRACE_ZONE_BEGIN(z0);
+  IREE_TRACE_ZONE_APPEND_VALUE_I64(z0, pending->receipt.serial);
+  const iree_time_t start = iree_time_now();
+  // A mirrored request carries the body of the shard that accepted it, which
+  // names that shard's model. It has already been routed, so there is no
+  // model left to select here and an empty name tells the parser to skip the
+  // check rather than reject a correctly delivered request.
+  const iree_string_view_t selecting =
+      loom_serve_text_mirror_owns(pending->consumer) ? iree_string_view_empty()
+                                                     : name;
+  // Every card of a ring samples its own copy of an unseeded request, so
+  // its nonce has to be the same on each.
+  const iree_status_t status = loom_serve_text_chat_initialize(
+      loom_serve_text_model_chat_policy(queue->model), selecting, pending->body,
+      pending->ring_sequence ? pending->ring_sequence : pending->receipt.serial,
+      default_max_tokens, queue->host_allocator, &pending->chat);
+  pending->prepare_duration += iree_time_now() - start;
+  IREE_RETURN_AND_END_ZONE(z0, status);
+}
+
 iree_status_t loom_serve_text_pending_queue_prepare(
     loom_serve_text_pending_queue_t* queue, iree_string_view_t name,
-    iree_host_size_t default_max_tokens, iree_host_size_t row_count,
-    loom_serve_text_session_t* const* sessions,
+    iree_host_size_t row_count, loom_serve_text_session_t* const* sessions,
     const loom_serve_text_pool_usage_t* geometry, iree_host_size_t pinned_row) {
   IREE_TRACE_ZONE_BEGIN(z0);
   IREE_TRACE_ZONE_APPEND_TEXT(z0, name.data, name.size);
@@ -175,36 +202,16 @@ iree_status_t loom_serve_text_pending_queue_prepare(
   loom_serve_text_pending_request_t* pending = queue->prepared.request;
   IREE_TRACE_ZONE_APPEND_VALUE_I64(z0, pending->receipt.serial);
   const iree_time_t start = iree_time_now();
-  iree_status_t status = iree_ok_status();
   const bool encodes =
       loom_serve_text_model_mode(queue->model) == LOOM_SERVE_TEXT_MODE_ENCODE;
-  if (!encodes && !pending->chat.policy) {
-    // A mirrored request carries the body of the shard that accepted it, which
-    // names that shard's model. It has already been routed, so there is no
-    // model left to select here and an empty name tells the parser to skip the
-    // check rather than reject a correctly delivered request.
-    const iree_string_view_t selecting =
-        loom_serve_text_mirror_owns(pending->consumer) ? iree_string_view_empty()
-                                                       : name;
-    // Every card of a ring samples its own copy of an unseeded request, so
-    // its nonce has to be the same on each.
-    status = loom_serve_text_chat_initialize(
-        loom_serve_text_model_chat_policy(queue->model), selecting,
-        pending->body,
-        pending->ring_sequence ? pending->ring_sequence
-                               : pending->receipt.serial,
-        default_max_tokens, queue->host_allocator, &pending->chat);
-  }
-  if (iree_status_is_ok(status)) {
-    loom_serve_text_session_t* session = loom_serve_text_session_select(
-        row_count, sessions, pending->name,
-        pending->checkpoint || encodes ? NULL : &pending->chat, pinned_row);
-    queue->prepared.resolved_session = session;
-    status = loom_serve_text_pending_request_prepare(
-        pending, queue->model,
-        loom_serve_text_pending_queue_prefix(queue, session), geometry,
-        queue->host_allocator);
-  }
+  loom_serve_text_session_t* session = loom_serve_text_session_select(
+      row_count, sessions, pending->name,
+      pending->checkpoint || encodes ? NULL : &pending->chat, pinned_row);
+  queue->prepared.resolved_session = session;
+  const iree_status_t status = loom_serve_text_pending_request_prepare(
+      pending, queue->model,
+      loom_serve_text_pending_queue_prefix(queue, session), geometry,
+      queue->host_allocator);
   pending->prepare_duration += iree_time_now() - start;
   IREE_RETURN_AND_END_ZONE(z0, status);
 }
