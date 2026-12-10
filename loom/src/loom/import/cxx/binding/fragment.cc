@@ -130,6 +130,9 @@ std::optional<FragmentIntrinsic::Operation> FragmentIntrinsic::parse_operation(
   if (name == "vector.fragment.store") {
     return Operation::Store;
   }
+  if (name == "vector.fragment.store.clip") {
+    return Operation::StoreClip;
+  }
   if (name == "vector.mma") {
     return Operation::Mma;
   }
@@ -188,7 +191,8 @@ std::optional<FragmentIntrinsic> FragmentIntrinsic::resolve(
   const bool has_memory_access_selector =
       attribute.arguments.size() == 2 &&
       attribute.arguments[1]->name() == "memory_access" &&
-      (*operation == Operation::Load || *operation == Operation::Store);
+      (*operation == Operation::Load || *operation == Operation::Store ||
+       *operation == Operation::StoreClip);
   if (attribute.arguments.size() != 1 && !has_memory_access_selector) {
     diagnostics.reject(unit, owner, "fragment operation has unknown binding");
   }
@@ -299,24 +303,31 @@ std::optional<FragmentIntrinsic> FragmentIntrinsic::resolve(
       }
       break;
     }
-    case Operation::Store: {
+    case Operation::Store:
+    case Operation::StoreClip: {
+      const std::string_view operation_name =
+          *operation == Operation::Store ? "vector.fragment.store"
+                                         : "vector.fragment.store.clip";
       if (parameters.size() != 4 ||
           !unit.typeTraits().is_void(signature->returnType()) ||
           !types.native_vector(parameters[0])) {
-        diagnostics.reject(
-            unit, owner,
-            "vector.fragment.store requires value, view, origin, and shape");
+        diagnostics.reject(unit, owner,
+                           std::string(operation_name) +
+                               " requires value, view, origin, "
+                               "and shape");
       }
       result.view_ =
           &require_view(unit, diagnostics, types, parameters[1], owner);
       if (unit.typeTraits().is_const(result.view_->element_type)) {
-        diagnostics.reject(unit, owner,
-                           "vector.fragment.store requires a mutable view");
+        diagnostics.reject(
+            unit, owner,
+            std::string(operation_name) + " requires a mutable view");
       }
       if (result.view_->access_flags != 0) {
         diagnostics.reject(unit, owner,
-                           "vector.fragment.store does not support volatile "
-                           "views");
+                           std::string(operation_name) +
+                               " does not support volatile "
+                               "views");
       }
       result.memory_flags_ = read_memory_access_flags(
           unit, diagnostics, function,
@@ -336,7 +347,7 @@ std::optional<FragmentIntrinsic> FragmentIntrinsic::resolve(
   }
   result.shape_ = require_shape(unit, diagnostics, types,
                                 parameters[result.shape_argument_], owner);
-  if (*operation != Operation::Store) {
+  if (*operation != Operation::Store && *operation != Operation::StoreClip) {
     result.result_type_ = types.get(signature->returnType(), owner);
   }
   return result;
@@ -420,20 +431,31 @@ std::optional<Value> FragmentIntrinsic::call(
           result_type_, location, &op));
       return Value(loom_op_results(op)[0]);
     }
-    case Operation::Store: {
+    case Operation::Store:
+    case Operation::StoreClip: {
       std::array<loom_value_id_t, LOOM_TYPE_MAX_RANK> indices;
       std::array<int64_t, LOOM_TYPE_MAX_RANK> static_indices;
       const size_t rank = view_->extents.size();
       static_indices.fill(INT64_MIN);
       cast_components(arguments[2], origin_unsigned_mask_,
                       std::span(indices).first(rank));
-      auto build_flags =
-          blocked ? LOOM_VECTOR_FRAGMENT_STORE_BUILD_FLAG_HAS_BLOCKS : 0;
-      check(loom_vector_fragment_store_build(
-          builder, build_flags, role_, memory_flags_, arguments[0].ssa(),
-          view_component(arguments[1]), indices.data(), rank,
-          static_indices.data(), rank, blocks, rows, columns, 0, 0, location,
-          &op));
+      if (operation_ == Operation::Store) {
+        const auto build_flags =
+            blocked ? LOOM_VECTOR_FRAGMENT_STORE_BUILD_FLAG_HAS_BLOCKS : 0;
+        check(loom_vector_fragment_store_build(
+            builder, build_flags, role_, memory_flags_, arguments[0].ssa(),
+            view_component(arguments[1]), indices.data(), rank,
+            static_indices.data(), rank, blocks, rows, columns, 0, 0, location,
+            &op));
+      } else {
+        const auto build_flags =
+            blocked ? LOOM_VECTOR_FRAGMENT_STORE_CLIP_BUILD_FLAG_HAS_BLOCKS : 0;
+        check(loom_vector_fragment_store_clip_build(
+            builder, build_flags, role_, memory_flags_, arguments[0].ssa(),
+            view_component(arguments[1]), indices.data(), rank,
+            static_indices.data(), rank, blocks, rows, columns, 0, 0, location,
+            &op));
+      }
       return std::nullopt;
     }
     case Operation::Mma:

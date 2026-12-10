@@ -21,31 +21,10 @@ func.def @unsigned_panels(%a: vector<64xi8>, %b: vector<64xi8>, %c: vector<64xi3
   %rhs = vector.fragment<rhs> %b shape [%n, %n] using {schema = %unsigned : encoding<schema>} : vector<64xi8>
   %init = vector.fragment<init> %c shape [%n, %n] using {schema = %signed : encoding<schema>} : vector<64xi32>
   %11 = vector.mma %lhs, %rhs, %init : vector<64xi8>, vector<64xi8>, vector<64xi32>
+  %12 = vector.cmpi slt, %11, %init : vector<64xi32> -> vector<64xi1>
   %13 = vector.splati 2147483647 : vector<64xi32>
-  %16 = vector.slice %11[0] : vector<64xi32> -> vector<16xi32>
-  %17 = vector.slice %init[0] : vector<64xi32> -> vector<16xi32>
-  %18 = vector.cmpi slt, %16, %17 : vector<16xi32> -> vector<16xi1>
-  %19 = vector.slice %13[0] : vector<64xi32> -> vector<16xi32>
-  %20 = vector.select %18, %19, %16 : vector<16xi32>
-  %21 = vector.slice %11[16] : vector<64xi32> -> vector<16xi32>
-  %22 = vector.slice %init[16] : vector<64xi32> -> vector<16xi32>
-  %23 = vector.cmpi slt, %21, %22 : vector<16xi32> -> vector<16xi1>
-  %24 = vector.slice %13[16] : vector<64xi32> -> vector<16xi32>
-  %25 = vector.select %23, %24, %21 : vector<16xi32>
-  %26 = vector.slice %11[32] : vector<64xi32> -> vector<16xi32>
-  %27 = vector.slice %init[32] : vector<64xi32> -> vector<16xi32>
-  %28 = vector.cmpi slt, %26, %27 : vector<16xi32> -> vector<16xi1>
-  %29 = vector.slice %13[32] : vector<64xi32> -> vector<16xi32>
-  %30 = vector.select %28, %29, %26 : vector<16xi32>
-  %31 = vector.slice %11[48] : vector<64xi32> -> vector<16xi32>
-  %32 = vector.slice %init[48] : vector<64xi32> -> vector<16xi32>
-  %33 = vector.cmpi slt, %31, %32 : vector<16xi32> -> vector<16xi1>
-  %34 = vector.slice %13[48] : vector<64xi32> -> vector<16xi32>
-  %35 = vector.select %33, %34, %31 : vector<16xi32>
-  %37 = vector.concat<0> %20, %25 : vector<16xi32>, vector<16xi32> -> vector<32xi32>
-  %38 = vector.concat<0> %30, %35 : vector<16xi32>, vector<16xi32> -> vector<32xi32>
-  %39 = vector.concat<0> %37, %38 : vector<32xi32>, vector<32xi32> -> vector<64xi32>
-  %result = vector.fragment<result> %39 shape [%n, %n] using {schema = %signed : encoding<schema>} : vector<64xi32>
+  %14 = vector.select %12, %13, %11 : vector<64xi32>
+  %result = vector.fragment<result> %14 shape [%n, %n] using {schema = %signed : encoding<schema>} : vector<64xi32>
   func.return %result : vector<64xi32>
 }
 

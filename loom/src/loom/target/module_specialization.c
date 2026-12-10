@@ -8,6 +8,7 @@
 
 #include "loom/analysis/symbol_facts.h"
 #include "loom/ir/module.h"
+#include "loom/ops/func_symbol_facts.h"
 #include "loom/ops/op_defs.h"
 #include "loom/ops/target/facts.h"
 #include "loom/ops/target/ops.h"
@@ -88,6 +89,20 @@ static iree_status_t loom_target_deployment_function_accepts_profile(
     const loom_target_facts_t* profile_facts,
     loom_symbol_fact_table_t* symbol_facts, bool* out_accepts_profile) {
   *out_accepts_profile = true;
+  const loom_symbol_facts_base_t* function_base_facts = NULL;
+  IREE_RETURN_IF_ERROR(loom_symbol_fact_table_lookup_ref(
+      symbol_facts, module, loom_func_like_callee(function),
+      &function_base_facts));
+  const loom_func_symbol_facts_t* function_facts =
+      loom_func_symbol_facts_cast(function_base_facts);
+  IREE_ASSERT(function_facts != NULL);
+  if (loom_func_like_is_kernel_entry(function) &&
+      function_facts->target_condition_count != 0) {
+    // Root conditions may select a non-default execution mode. Run full
+    // specialization even when the unrefined profile does not disprove them.
+    *out_accepts_profile = false;
+    return iree_ok_status();
+  }
   const loom_symbol_ref_t authored_target = loom_func_like_target(function);
   if (!loom_symbol_ref_is_valid(authored_target)) {
     return iree_ok_status();

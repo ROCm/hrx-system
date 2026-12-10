@@ -427,9 +427,11 @@ iree_status_t loom_math_evaluation_initialize(
           : fragment.role_flags == LOOM_VECTOR_FRAGMENT_ROLE_FLAG_RHS
               ? LOOM_VECTOR_ROLE_RHS
               : LOOM_VECTOR_ROLE_INIT;
+      out_evaluation->matrix.distributed_storage = iree_all_bits_set(
+          fragment.flags,
+          LOOM_VECTOR_FRAGMENT_FACT_FLAG_HAS_DISTRIBUTED_STORAGE);
     }
   }
-
   switch (decision->evaluation.kind) {
     case LOOM_TARGET_MATH_EVALUATION_SOURCE:
       switch (query->lane_domain) {
@@ -525,6 +527,28 @@ static iree_status_t loom_math_evaluation_build_zero(
   return iree_ok_status();
 }
 
+static iree_status_t loom_math_evaluation_export_matrix(
+    loom_math_evaluation_t* evaluation, loom_value_id_t value,
+    loom_value_id_t* out_value) {
+  if (evaluation->matrix.rows == LOOM_VALUE_ID_INVALID ||
+      !evaluation->matrix.distributed_storage) {
+    *out_value = value;
+    return iree_ok_status();
+  }
+  const loom_vector_fragment_distributed_build_flags_t flags =
+      evaluation->matrix.blocks == LOOM_VALUE_ID_INVALID
+          ? 0
+          : LOOM_VECTOR_FRAGMENT_DISTRIBUTED_BUILD_FLAG_HAS_BLOCKS;
+  loom_op_t* op = NULL;
+  IREE_RETURN_IF_ERROR(loom_vector_fragment_distributed_build(
+      &evaluation->rewriter->builder, flags, evaluation->matrix.role, value,
+      evaluation->matrix.blocks, evaluation->matrix.rows,
+      evaluation->matrix.columns, evaluation->source_result_type,
+      evaluation->location, &op));
+  *out_value = loom_vector_fragment_distributed_result(op);
+  return iree_ok_status();
+}
+
 static iree_status_t loom_math_evaluation_materialize_product(
     loom_math_evaluation_t* evaluation, loom_math_evaluation_value_t* value) {
   if (value->product != LOOM_VALUE_ID_INVALID) {
@@ -550,15 +574,17 @@ iree_status_t loom_math_evaluation_export(
     loom_math_evaluation_t* evaluation,
     const loom_math_evaluation_value_t* value, loom_value_id_t* out_value) {
   if (evaluation->descriptor.kind == LOOM_TARGET_MATH_EVALUATION_SOURCE) {
-    *out_value = value->accumulator;
-    return iree_ok_status();
+    return loom_math_evaluation_export_matrix(evaluation, value->accumulator,
+                                              out_value);
   }
   if (evaluation->descriptor.kind == LOOM_TARGET_MATH_EVALUATION_WIDENED) {
-    return loom_math_evaluation_build_cast(
+    loom_value_id_t exported = LOOM_VALUE_ID_INVALID;
+    IREE_RETURN_IF_ERROR(loom_math_evaluation_build_cast(
         &evaluation->rewriter->builder,
         evaluation->descriptor.conversion.result_flags, value->accumulator,
         evaluation->value_type, evaluation->source_result_type,
-        evaluation->location, out_value);
+        evaluation->location, &exported));
+    return loom_math_evaluation_export_matrix(evaluation, exported, out_value);
   }
 
   loom_builder_t* builder = &evaluation->rewriter->builder;
@@ -580,8 +606,8 @@ iree_status_t loom_math_evaluation_export(
     IREE_RETURN_IF_ERROR(loom_vector_extract_build(
         builder, packet, NULL, 0, &static_index, 1,
         evaluation->source_result_type, evaluation->location, &extract_op));
-    *out_value = loom_vector_extract_result(extract_op);
-    return iree_ok_status();
+    return loom_math_evaluation_export_matrix(
+        evaluation, loom_vector_extract_result(extract_op), out_value);
   }
 
   loom_value_id_t flat_value = value->accumulator;
@@ -606,16 +632,16 @@ iree_status_t loom_math_evaluation_export(
       builder, evaluation->descriptor.conversion.result_flags, flat_value,
       flat_value_type, flat_source_type, evaluation->location, &flat_source));
   if (loom_type_equal(flat_source_type, evaluation->source_result_type)) {
-    *out_value = flat_source;
-    return iree_ok_status();
+    return loom_math_evaluation_export_matrix(evaluation, flat_source,
+                                              out_value);
   }
 
   loom_op_t* bitcast_op = NULL;
   IREE_RETURN_IF_ERROR(loom_vector_bitcast_build(
       builder, flat_source, flat_source_type, evaluation->source_result_type,
       evaluation->location, &bitcast_op));
-  *out_value = loom_vector_bitcast_result(bitcast_op);
-  return iree_ok_status();
+  return loom_math_evaluation_export_matrix(
+      evaluation, loom_vector_bitcast_result(bitcast_op), out_value);
 }
 
 iree_status_t loom_math_evaluation_build_constant(
@@ -631,15 +657,27 @@ iree_status_t loom_math_evaluation_build_constant(
       &evaluation->rewriter->builder, value, evaluation->value_type,
       evaluation->location, &op));
   if (evaluation->matrix.rows != LOOM_VALUE_ID_INVALID) {
-    const loom_vector_fragment_build_flags_t flags =
-        evaluation->matrix.blocks == LOOM_VALUE_ID_INVALID
-            ? 0
-            : LOOM_VECTOR_FRAGMENT_BUILD_FLAG_HAS_BLOCKS;
-    IREE_RETURN_IF_ERROR(loom_vector_fragment_build(
-        &evaluation->rewriter->builder, flags, evaluation->matrix.role,
-        loom_op_results(op)[0], evaluation->matrix.blocks,
-        evaluation->matrix.rows, evaluation->matrix.columns, NULL, 0, NULL, 0,
-        evaluation->value_type, evaluation->location, &op));
+    if (evaluation->matrix.distributed_storage) {
+      const loom_vector_fragment_distributed_build_flags_t flags =
+          evaluation->matrix.blocks == LOOM_VALUE_ID_INVALID
+              ? 0
+              : LOOM_VECTOR_FRAGMENT_DISTRIBUTED_BUILD_FLAG_HAS_BLOCKS;
+      IREE_RETURN_IF_ERROR(loom_vector_fragment_distributed_build(
+          &evaluation->rewriter->builder, flags, evaluation->matrix.role,
+          loom_op_results(op)[0], evaluation->matrix.blocks,
+          evaluation->matrix.rows, evaluation->matrix.columns,
+          evaluation->value_type, evaluation->location, &op));
+    } else {
+      const loom_vector_fragment_build_flags_t flags =
+          evaluation->matrix.blocks == LOOM_VALUE_ID_INVALID
+              ? 0
+              : LOOM_VECTOR_FRAGMENT_BUILD_FLAG_HAS_BLOCKS;
+      IREE_RETURN_IF_ERROR(loom_vector_fragment_build(
+          &evaluation->rewriter->builder, flags, evaluation->matrix.role,
+          loom_op_results(op)[0], evaluation->matrix.blocks,
+          evaluation->matrix.rows, evaluation->matrix.columns, NULL, 0, NULL, 0,
+          evaluation->value_type, evaluation->location, &op));
+    }
   }
   *out_value = loom_math_evaluation_value_from_id(loom_op_results(op)[0]);
   return iree_ok_status();

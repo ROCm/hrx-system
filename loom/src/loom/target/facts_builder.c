@@ -110,6 +110,41 @@ iree_status_t loom_target_facts_builder_select_execution(
              : iree_ok_status();
 }
 
+iree_status_t loom_target_facts_builder_refine_subgroup_size(
+    const loom_target_facts_t* source, uint32_t subgroup_size,
+    iree_arena_allocator_t* arena, const loom_target_facts_t** out_facts) {
+  IREE_ASSERT_ARGUMENT(source);
+  IREE_ASSERT_ARGUMENT(subgroup_size);
+  IREE_ASSERT_ARGUMENT(arena);
+  IREE_ASSERT_ARGUMENT(out_facts);
+  *out_facts = NULL;
+
+  // Project the condition into a same-family requirement so the family keeps
+  // ownership of capability checks. The subgroup condition imposes no
+  // independent workgroup-capacity floor; a family may derive a lower maximum
+  // workgroup size after selecting a narrower or wider subgroup mode.
+  loom_target_facts_t* requirement = NULL;
+  IREE_RETURN_IF_ERROR(
+      loom_target_facts_builder_clone(source, arena, &requirement));
+  requirement->explicit_fields = 0;
+  requirement->storage.snapshot.subgroup_size = subgroup_size;
+  requirement->storage.snapshot.max_flat_workgroup_size = 0;
+  loom_target_fact_field_set_insert(&requirement->explicit_fields,
+                                    LOOM_TARGET_FACT_FIELD_SUBGROUP_SIZE);
+  loom_target_facts_builder_rebind(requirement);
+  if (!loom_target_facts_satisfy_specialization_requirement(source,
+                                                            requirement)) {
+    return iree_ok_status();
+  }
+
+  loom_target_facts_t* refined = NULL;
+  IREE_RETURN_IF_ERROR(
+      loom_target_facts_builder_clone(source, arena, &refined));
+  loom_target_facts_builder_apply_requirement(requirement, refined);
+  *out_facts = refined;
+  return iree_ok_status();
+}
+
 void loom_target_facts_builder_apply_requirement(
     const loom_target_facts_t* requirement, loom_target_facts_t* effective) {
   IREE_ASSERT_ARGUMENT(requirement);

@@ -32,6 +32,7 @@ loom_check_test_suite(
         "component_packets.loom-test",
         "constant_literal_legalization.loom-test",
         "dynamic_extract.loom-test",
+        "fragment_publication_legalization.loom-test",
         "integer_cast.loom-test",
         "mask_range_relations.loom-test",
         "memory_footprint.loom-test",
@@ -121,6 +122,17 @@ loom_check_test(
     name = "snapshot_rewrites",
     src = "snapshot_rewrites.loom-test",
     target_compatible_with = _SPIRV_ARCH_COMPATIBLE_WITH,
+)
+
+loom_check_test(
+    name = "symmetric_quantization_direct",
+    src = "symmetric_quantization_direct.loom-test",
+    target_compatible_with = _AMDGPU_ARCH_COMPATIBLE_WITH,
+)
+
+loom_check_test(
+    name = "symmetric_quantization_reference",
+    src = "symmetric_quantization_reference.loom-test",
 )
 
 iree_py_test(

@@ -585,11 +585,11 @@ loom_amdgpu_fragment_memory_crosslane_packed_b16_store_publication(
 
   const loom_matrix_fragment_packed_b16_publication_t* publication = NULL;
   const uint8_t row_view_axis = loom_amdgpu_matrix_fragment_role_view_axis(
-      query->role, query->view_rank, query->representation_flags,
-      LOOM_MATRIX_FRAGMENT_AXIS_ROW);
+      query->role, query->view_rank, query->fragment_rank,
+      query->representation_flags, LOOM_MATRIX_FRAGMENT_AXIS_ROW);
   const uint8_t column_view_axis = loom_amdgpu_matrix_fragment_role_view_axis(
-      query->role, query->view_rank, query->representation_flags,
-      LOOM_MATRIX_FRAGMENT_AXIS_COLUMN);
+      query->role, query->view_rank, query->fragment_rank,
+      query->representation_flags, LOOM_MATRIX_FRAGMENT_AXIS_COLUMN);
   if (row_view_axis != UINT8_MAX &&
       query->static_axis_byte_strides[row_view_axis] ==
           query->element_byte_count &&
@@ -622,6 +622,8 @@ static bool loom_amdgpu_fragment_memory_select_packet(
        i < IREE_ARRAYSIZE(kLoomAmdgpuFragmentMemoryPacketCandidates); ++i) {
     const uint16_t candidate = kLoomAmdgpuFragmentMemoryPacketCandidates[i];
     if (candidate > remaining ||
+        (plan->clips_to_view &&
+         candidate != plan->address_layout.payload_registers_per_element) ||
         (candidate % plan->address_layout.payload_registers_per_element) != 0 ||
         (register_index % plan->address_layout.payload_registers_per_element) !=
             0) {
@@ -780,8 +782,14 @@ static bool loom_amdgpu_fragment_memory_publication_group_is_contiguous(
     for (uint8_t view_axis = 0; view_axis < query->view_rank; ++view_axis) {
       const loom_amdgpu_fragment_memory_runtime_axis_t* runtime_axis =
           &query->runtime_axes[view_axis];
-      if (runtime_axis->register_coordinates[register_index + i] !=
-          runtime_axis->register_coordinates[register_index]) {
+      if (runtime_axis->byte_stride.kind !=
+          LOOM_LOW_SOURCE_MEMORY_AXIS_BYTE_STRIDE_DYNAMIC) {
+        continue;
+      }
+      const loom_amdgpu_fragment_memory_coordinate_axis_t* coordinate_axis =
+          &query->coordinate_axes[view_axis];
+      if (coordinate_axis->register_coordinates[register_index + i] !=
+          coordinate_axis->register_coordinates[register_index]) {
         return false;
       }
     }
@@ -866,9 +874,9 @@ static bool loom_amdgpu_fragment_memory_build_packed_direct_publication(
 bool loom_amdgpu_fragment_memory_select_publication(
     const loom_amdgpu_fragment_memory_publication_query_t* query,
     loom_amdgpu_fragment_memory_publication_choice_t* out_choice) {
-  out_choice->packed_b16_publication = NULL;
-  out_choice->strategy = LOOM_AMDGPU_FRAGMENT_MEMORY_EPILOGUE_STRATEGY_NONE;
-  out_choice->packet_count = 0;
+  *out_choice = (loom_amdgpu_fragment_memory_publication_choice_t){
+      .strategy = LOOM_AMDGPU_FRAGMENT_MEMORY_EPILOGUE_STRATEGY_NONE,
+  };
 
   loom_amdgpu_descriptor_ref_t scalar_descriptor_ref =
       LOOM_AMDGPU_DESCRIPTOR_REF_NONE;
@@ -890,6 +898,10 @@ bool loom_amdgpu_fragment_memory_select_publication(
           LOOM_AMDGPU_FRAGMENT_MEMORY_EPILOGUE_STRATEGY_SCALAR_B16_STORE;
       out_choice->packet_count = 1;
     }
+  }
+  if (query->requires_independent_accesses) {
+    return out_choice->strategy ==
+           LOOM_AMDGPU_FRAGMENT_MEMORY_EPILOGUE_STRATEGY_SCALAR_B16_STORE;
   }
 
   loom_amdgpu_fragment_memory_publication_choice_t candidate = {0};

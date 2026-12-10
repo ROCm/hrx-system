@@ -386,6 +386,7 @@ class CxxRenderContext:
                     "view.store",
                     "vector.store",
                     "vector.fragment.store",
+                    "vector.fragment.store.clip",
                 }
                 and definition.operands
             ):
@@ -861,6 +862,7 @@ class CxxRenderContext:
                 "view.store",
                 "vector.store",
                 "vector.fragment.store",
+                "vector.fragment.store.clip",
             }:
                 resolved = self._resolved(operation)
                 root = self.view_roots.get(resolved.value_id("view"))
@@ -935,6 +937,7 @@ class CxxRenderContext:
                     "view.store",
                     "vector.store",
                     "vector.fragment.store",
+                    "vector.fragment.store.clip",
                 }:
                     resolved = self._resolved(operation)
                     value_field = "value"

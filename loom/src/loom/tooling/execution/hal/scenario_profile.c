@@ -980,9 +980,14 @@ static iree_status_t loom_run_hal_testbench_scenario_build_function_adapter(
   const loom_predicate_t* predicates =
       loom_func_like_predicates(function, &predicate_count);
   const loom_symbol_ref_t target = loom_func_like_target(function);
+  const loom_parameterized_attr_array_t requirements =
+      loom_func_like_requires(function);
   loom_kernel_def_build_flags_t build_flags = 0;
   if (loom_symbol_ref_is_valid(target)) {
     build_flags |= LOOM_KERNEL_DEF_BUILD_FLAG_HAS_TARGET;
+  }
+  if (requirements.count != 0) {
+    build_flags |= LOOM_KERNEL_DEF_BUILD_FLAG_HAS_REQUIRES;
   }
   if (predicate_count != 0) {
     build_flags |= LOOM_KERNEL_DEF_BUILD_FLAG_HAS_PREDICATES;
@@ -993,7 +998,7 @@ static iree_status_t loom_run_hal_testbench_scenario_build_function_adapter(
                           &builder);
   loom_op_t* adapter_op = NULL;
   IREE_RETURN_IF_ERROR(loom_kernel_def_build(
-      &builder, build_flags, /*linkage=*/0, /*retain=*/0, target,
+      &builder, build_flags, /*linkage=*/0, /*retain=*/0, target, requirements,
       LOOM_STRING_ID_INVALID,
       /*export_linkage=*/0, adapter_ref, /*config_arg_types=*/NULL,
       /*config_arg_types_count=*/0, argument_types, adapted_argument_count,

@@ -100,6 +100,38 @@ class ToolPolicyTest(unittest.TestCase):
                 check=False,
             )
 
+    def test_render_context_contract(self):
+        source = CONTROL.read_text().replace(
+            "func.def public @chat_end(", "func.def @fixture_end("
+        )
+        cases = [
+            ("", "", "'chat_end' argument count mismatch"),
+            (
+                ", %context: buffer",
+                """
+  %origin = index.constant 0 : offset
+  %byte = scalar.constant 65 : i32
+  buffer.store.i8 %byte, %context[%origin]
+""",
+                "PERMISSION_DENIED",
+            ),
+        ]
+        for context, body, diagnostic in cases:
+            with self.subTest(diagnostic=diagnostic):
+                control_source = (
+                    source
+                    + f"""
+func.def public @chat_end(%state: i64{context}) -> (buffer, i64) {{
+  {body}
+  %empty = buffer.constant utf8("") : buffer
+  func.return %empty, %state : buffer, i64
+}}
+"""
+                )
+                result = self.execute("[]", control_source=control_source)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(diagnostic, result.stderr)
+
     def test_count_includes_source_selected_beginning_of_sequence(self):
         result = self.execute("[]")
         self.assertEqual(result.returncode, 0, result.stderr)

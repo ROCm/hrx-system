@@ -108,6 +108,35 @@ func.def target(@test_target) @rejects_target_shaped_mma_without_layout_fallback
 // ====
 // RUN: pass target-legalize{mode=final}
 
+test.target<low_core> @matrix_preflight_target {abi = hal_kernel, subgroup_size = 32}
+
+// One unsupported boundary keeps the complete connected contraction in its
+// authored representation. No source fragment may be distributed before the
+// predicate-bearing lhs rejects the component-wide capability proof.
+kernel.def target(@matrix_preflight_target) @rejects_partial_matrix_distribution() {
+  %unit = index.constant 1 : index
+  %width = index.constant 32 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%width, %unit, %unit) : index
+} launch(%lhs_value: i32, %rhs_value: i32, %init_value: i32, %output: buffer) {
+  %base = index.constant 0 : offset
+  %output_view = buffer.view %output[%base] : buffer -> view<8x8xi32>
+  %extent = index.constant 8 : index
+  %lhs_data = vector.splat %lhs_value : vector<2xi32>
+  %rhs_data = vector.splat %rhs_value : vector<2xi32>
+  %init_data = vector.splat %init_value : vector<2xi32>
+  %lhs = vector.fragment<lhs> %lhs_data shape [%extent, %extent] where [eq(%extent, 8)] : vector<2xi32>
+  %rhs = vector.fragment<rhs> %rhs_data shape [%extent, %extent] : vector<2xi32>
+  %init = vector.fragment<init> %init_data shape [%extent, %extent] : vector<2xi32>
+  // ERROR@+1: TARGET/032 {export="rejects_partial_matrix_distribution", op_constraint="target_contract.vector_contraction.provider_required"}
+  %result = vector.mma %lhs, %rhs, %init : vector<2xi32>, vector<2xi32>, vector<2xi32>
+  // ERROR@+1: TARGET/039 {export="rejects_partial_matrix_distribution", source_contract="target.reference", matrix_constraint="reference.fragment_ownership"}
+  vector.fragment.store<result> %result, %output_view[0, 0] shape [%extent, %extent] : vector<2xi32>, view<8x8xi32>
+  kernel.return
+}
+
+// ====
+// RUN: pass target-legalize{mode=final}
+
 test.target<low_core> @test_target
 
 func.def target(@test_target) @rejects_unrepresentable_saturated_sum(%a: vector<16xi32>, %b: vector<16xi32>, %c: vector<16xi32>) -> (vector<16xi32>) {

@@ -89,6 +89,8 @@ typedef enum loom_vector_memory_footprint_access_kind_e {
   LOOM_VECTOR_MEMORY_FOOTPRINT_ACCESS_DIRECT_VECTOR = 0,
   LOOM_VECTOR_MEMORY_FOOTPRINT_ACCESS_OFFSET_VECTOR,
   LOOM_VECTOR_MEMORY_FOOTPRINT_ACCESS_SCALAR,
+  // The operation itself suppresses every out-of-view logical cell.
+  LOOM_VECTOR_MEMORY_FOOTPRINT_ACCESS_CLIPPED_FRAGMENT,
 } loom_vector_memory_footprint_access_kind_t;
 
 typedef struct loom_vector_memory_footprint_access_t {
@@ -1455,6 +1457,9 @@ static iree_status_t loom_vector_memory_footprint_check_access(
   }
 
   ++state->result->checked_op_count;
+  if (access->kind == LOOM_VECTOR_MEMORY_FOOTPRINT_ACCESS_CLIPPED_FRAGMENT) {
+    return iree_ok_status();
+  }
   if (access->kind == LOOM_VECTOR_MEMORY_FOOTPRINT_ACCESS_SCALAR) {
     return loom_vector_memory_footprint_check_scalar(state, access);
   }
@@ -1513,7 +1518,8 @@ static bool loom_vector_memory_footprint_describe_op(
                                             &footprint)) {
     out_access->view = footprint.view;
     out_access->vector_type = footprint.vector_type;
-    if (footprint.kind == LOOM_VECTOR_MEMORY_FOOTPRINT_FRAGMENT &&
+    if ((footprint.kind == LOOM_VECTOR_MEMORY_FOOTPRINT_FRAGMENT ||
+         footprint.kind == LOOM_VECTOR_MEMORY_FOOTPRINT_CLIPPED_FRAGMENT) &&
         loom_type_rank(footprint.vector_type) > 2) {
       memcpy(out_access->fragment_dimensions, footprint.fragment_dimensions,
              sizeof(out_access->fragment_dimensions));
@@ -1539,6 +1545,9 @@ static bool loom_vector_memory_footprint_describe_op(
       case LOOM_VECTOR_MEMORY_FOOTPRINT_COMPRESS_EXPAND:
       case LOOM_VECTOR_MEMORY_FOOTPRINT_FRAGMENT:
         out_access->kind = LOOM_VECTOR_MEMORY_FOOTPRINT_ACCESS_DIRECT_VECTOR;
+        break;
+      case LOOM_VECTOR_MEMORY_FOOTPRINT_CLIPPED_FRAGMENT:
+        out_access->kind = LOOM_VECTOR_MEMORY_FOOTPRINT_ACCESS_CLIPPED_FRAGMENT;
         break;
     }
     return true;

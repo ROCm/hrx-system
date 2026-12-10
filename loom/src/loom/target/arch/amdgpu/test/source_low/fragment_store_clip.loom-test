@@ -1,0 +1,594 @@
+// RUN: emit source-low target=amdgpu:gfx1100 output=low
+
+// A clipped result publication predicates logical rows and columns
+// independently. In particular, an out-of-range column must not alias a valid
+// byte address in the following row of the flat destination allocation.
+kernel.def @fragment_store_clip_tail() {
+  %unit = index.constant 1 : index
+  %threads = index.constant 32 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%threads, %unit, %unit) : index
+} launch(%input: buffer, %output: buffer) {
+  %base = index.constant 0 : offset
+  %tile = index.constant 16 : index
+  %tail_origin = index.constant 8 : index
+  %input_view = buffer.view %input[%base] : buffer -> view<16x16xf32>
+  %output_view = buffer.view %output[%base] : buffer -> view<17x17xf32>
+  %fragment = vector.fragment.load<result> %input_view[0, 0] shape [%tile, %tile] : view<16x16xf32> -> vector<8xf32>
+  vector.fragment.store.clip<result> %fragment, %output_view[%tail_origin, %tail_origin] shape [%tile, %tile] : vector<8xf32>, view<17x17xf32>
+  kernel.return
+}
+
+// ----
+low.kernel.def target<amdgpu.rdna3.core> abi_layout({constant_count = 0, direct_arg_count = 0, direct_arg_names = {}, direct_arg_offsets = [], direct_arg_parameter_indices = [], direct_arg_sizes = [], parameter_count = 2, resource_count = 2, resource_offsets = [0, 8], resource_parameter_indices = [0, 1], uses_kernarg_segment_ptr = true}) workgroup_size(32, 1, 1) workgroup_count(1, 1, 1) @fragment_store_clip_tail() asm {
+  %10 = live_in<amdgpu.workitem_id.x> : reg<amdgpu.vgpr>
+  %input_view = resource<hal_binding> {extent = 1024, index = 0, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
+  %output_view = resource<hal_binding> {extent = 1156, index = 1, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
+  %13 = v_lshlrev_b32_src0_inline %10, 2
+  %14 = global_load_b32_saddr %13, %input_view
+  %15 = global_load_b32_saddr %13, %input_view {offset = 128}
+  %16 = global_load_b32_saddr %13, %input_view {offset = 256}
+  %17 = global_load_b32_saddr %13, %input_view {offset = 384}
+  %18 = global_load_b32_saddr %13, %input_view {offset = 512}
+  %19 = global_load_b32_saddr %13, %input_view {offset = 640}
+  %20 = global_load_b32_saddr %13, %input_view {offset = 768}
+  %21 = global_load_b32_saddr %13, %input_view {offset = 896}
+  %23 = v_and_b32_src0_inline %10, 15
+  %24 = v_lshlrev_b32_src0_inline %23, 2
+  %25 = v_lshrrev_b32_src0_inline %10, 4
+  %26 = v_mul_u32_u24_lit %25, 68
+  %27 = v_add_u32 %24, %26
+  %28 = v_mov_b32 8
+  %29 = v_add_u32 %28, %25
+  %30 = v_mov_b32 17
+  %32 = v_add_u32 %28, %23
+  %35 = v_cmp_lt_u32 %29, %30
+  %36 = v_cmp_lt_u32 %32, %30
+  %37 = s_and_b64 %35, %36
+  %38, %39 = s_and_saveexec_b64 %37
+  global_store_b32_saddr %27, %14, %output_view {offset = 576}
+  s_mov_b64_exec %38
+  %41 = v_add_u32_src0_inline %29, 2
+  %42 = v_cmp_lt_u32 %41, %30
+  %43 = v_cmp_lt_u32 %32, %30
+  %44 = s_and_b64 %42, %43
+  %45, %46 = s_and_saveexec_b64 %44
+  global_store_b32_saddr %27, %15, %output_view {offset = 712}
+  s_mov_b64_exec %45
+  %48 = v_add_u32_src0_inline %29, 4
+  %49 = v_cmp_lt_u32 %48, %30
+  %50 = v_cmp_lt_u32 %32, %30
+  %51 = s_and_b64 %49, %50
+  %52, %53 = s_and_saveexec_b64 %51
+  global_store_b32_saddr %27, %16, %output_view {offset = 848}
+  s_mov_b64_exec %52
+  %55 = v_add_u32_src0_inline %29, 6
+  %56 = v_cmp_lt_u32 %55, %30
+  %57 = v_cmp_lt_u32 %32, %30
+  %58 = s_and_b64 %56, %57
+  %59, %60 = s_and_saveexec_b64 %58
+  global_store_b32_saddr %27, %17, %output_view {offset = 984}
+  s_mov_b64_exec %59
+  %62 = v_add_u32_src0_inline %29, 8
+  %63 = v_cmp_lt_u32 %62, %30
+  %64 = v_cmp_lt_u32 %32, %30
+  %65 = s_and_b64 %63, %64
+  %66, %67 = s_and_saveexec_b64 %65
+  global_store_b32_saddr %27, %18, %output_view {offset = 1120}
+  s_mov_b64_exec %66
+  %69 = v_add_u32_src0_inline %29, 10
+  %70 = v_cmp_lt_u32 %69, %30
+  %71 = v_cmp_lt_u32 %32, %30
+  %72 = s_and_b64 %70, %71
+  %73, %74 = s_and_saveexec_b64 %72
+  global_store_b32_saddr %27, %19, %output_view {offset = 1256}
+  s_mov_b64_exec %73
+  %76 = v_add_u32_src0_inline %29, 12
+  %77 = v_cmp_lt_u32 %76, %30
+  %78 = v_cmp_lt_u32 %32, %30
+  %79 = s_and_b64 %77, %78
+  %80, %81 = s_and_saveexec_b64 %79
+  global_store_b32_saddr %27, %20, %output_view {offset = 1392}
+  s_mov_b64_exec %80
+  %83 = v_add_u32_src0_inline %29, 14
+  %84 = v_cmp_lt_u32 %83, %30
+  %85 = v_cmp_lt_u32 %32, %30
+  %86 = s_and_b64 %84, %85
+  %87, %88 = s_and_saveexec_b64 %86
+  global_store_b32_saddr %27, %21, %output_view {offset = 1528}
+  s_mov_b64_exec %87
+  return
+}
+
+// ====
+
+// Dynamic origins and bounds stay in the source program; the target consumes
+// their proven u32 values while retaining the logical fragment coordinates.
+kernel.def @fragment_store_clip_dynamic() {
+  %unit = index.constant 1 : index
+  %threads = index.constant 32 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%threads, %unit, %unit) : index
+} launch(%row_count0: index, %column_count0: index, %row0: index, %column0: index, %output: buffer) {
+  %row_count = index.assume %row_count0 [range(%row_count0, 1, 64)] : index
+  %column_count = index.assume %column_count0 [range(%column_count0, 1, 64)] : index
+  %row = index.assume %row0 [range(%row0, 0, 63)] : index
+  %column = index.assume %column0 [range(%column0, 0, 63)] : index
+  %base = index.constant 0 : offset
+  %tile = index.constant 16 : index
+  %output_view = buffer.view %output[%base] : buffer -> view<[%row_count]x[%column_count]xf32>
+  %values = vector.splatf 0.0 : vector<8xf32>
+  %fragment = vector.fragment<result> %values shape [%tile, %tile] : vector<8xf32>
+  vector.fragment.store.clip<result> %fragment, %output_view[%row, %column] shape [%tile, %tile] : vector<8xf32>, view<[%row_count]x[%column_count]xf32>
+  kernel.return
+}
+
+// ----
+low.kernel.def target<amdgpu.rdna3.core> abi_layout({constant_count = 4, direct_arg_count = 4, direct_arg_names = {arg0 = "row_count0", arg1 = "column_count0", arg2 = "row0", arg3 = "column0"}, direct_arg_offsets = [0, 4, 8, 12], direct_arg_parameter_indices = [0, 1, 2, 3], direct_arg_sizes = [4, 4, 4, 4], parameter_count = 5, resource_count = 1, resource_offsets = [16], resource_parameter_indices = [4], uses_kernarg_segment_ptr = true}) workgroup_size(32, 1, 1) workgroup_count(1, 1, 1) @fragment_store_clip_dynamic(%row_count: reg<amdgpu.sgpr>, %column_count: reg<amdgpu.sgpr>, %row: reg<amdgpu.sgpr>, %column: reg<amdgpu.sgpr>) asm {
+  %20 = live_in<amdgpu.workitem_id.x> : reg<amdgpu.vgpr>
+  %output_view = resource<hal_binding> {index = 0, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
+  %22 = v_mov_b32 0
+  %31 = s_mul_i32 %row, %column_count
+  %32 = s_lshl_b32_rhs_inline %31, 2
+  %33 = s_lshl_b32_rhs_inline %column, 2
+  %34 = s_add_u32 %32, %33
+  %35 = slice %output_view[0] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
+  %36 = slice %output_view[1] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
+  %37 = s_mov_b32 0
+  %38, %39 = s_add_co_u32 %35, %34
+  %40, %41 = s_addc_u32 %36, %37, %39
+  %42 = concat(%38, %40) : (reg<amdgpu.sgpr>, reg<amdgpu.sgpr>) -> reg<amdgpu.sgpr x2>
+  %43 = s_lshl_b32_rhs_inline %column_count, 2
+  %44 = v_and_b32_src0_inline %20, 15
+  %45 = v_lshlrev_b32_src0_inline %44, 2
+  %46 = v_lshrrev_b32_src0_inline %20, 4
+  %47 = v_mul_lo_u32 %43, %46
+  %48 = v_add_u32 %45, %47
+  %49 = v_mov_b32_copy %row
+  %50 = v_add_u32 %49, %46
+  %51 = v_mov_b32_copy %row_count
+  %52 = v_mov_b32_copy %column
+  %53 = v_add_u32 %52, %44
+  %54 = v_mov_b32_copy %column_count
+  %56 = v_cmp_lt_u32 %50, %51
+  %57 = v_cmp_lt_u32 %53, %54
+  %58 = s_and_b64 %56, %57
+  %59, %60 = s_and_saveexec_b64 %58
+  global_store_b32_saddr %48, %22, %42
+  s_mov_b64_exec %59
+  %62 = s_lshl_b32_rhs_inline %43, 1
+  %63 = v_add_u32 %62, %48
+  %64 = v_add_u32_src0_inline %50, 2
+  %65 = v_cmp_lt_u32 %64, %51
+  %66 = v_cmp_lt_u32 %53, %54
+  %67 = s_and_b64 %65, %66
+  %68, %69 = s_and_saveexec_b64 %67
+  global_store_b32_saddr %63, %22, %42
+  s_mov_b64_exec %68
+  %71 = v_add_u32_rhs_tied %62, %63
+  %72 = v_add_u32_src0_inline %50, 4
+  %73 = v_cmp_lt_u32 %72, %51
+  %74 = v_cmp_lt_u32 %53, %54
+  %75 = s_and_b64 %73, %74
+  %76, %77 = s_and_saveexec_b64 %75
+  global_store_b32_saddr %71, %22, %42
+  s_mov_b64_exec %76
+  %79 = v_add_u32_rhs_tied %62, %71
+  %80 = v_add_u32_src0_inline %50, 6
+  %81 = v_cmp_lt_u32 %80, %51
+  %82 = v_cmp_lt_u32 %53, %54
+  %83 = s_and_b64 %81, %82
+  %84, %85 = s_and_saveexec_b64 %83
+  global_store_b32_saddr %79, %22, %42
+  s_mov_b64_exec %84
+  %87 = v_add_u32_rhs_tied %62, %79
+  %88 = v_add_u32_src0_inline %50, 8
+  %89 = v_cmp_lt_u32 %88, %51
+  %90 = v_cmp_lt_u32 %53, %54
+  %91 = s_and_b64 %89, %90
+  %92, %93 = s_and_saveexec_b64 %91
+  global_store_b32_saddr %87, %22, %42
+  s_mov_b64_exec %92
+  %95 = v_add_u32_rhs_tied %62, %87
+  %96 = v_add_u32_src0_inline %50, 10
+  %97 = v_cmp_lt_u32 %96, %51
+  %98 = v_cmp_lt_u32 %53, %54
+  %99 = s_and_b64 %97, %98
+  %100, %101 = s_and_saveexec_b64 %99
+  global_store_b32_saddr %95, %22, %42
+  s_mov_b64_exec %100
+  %103 = v_add_u32_rhs_tied %62, %95
+  %104 = v_add_u32_src0_inline %50, 12
+  %105 = v_cmp_lt_u32 %104, %51
+  %106 = v_cmp_lt_u32 %53, %54
+  %107 = s_and_b64 %105, %106
+  %108, %109 = s_and_saveexec_b64 %107
+  global_store_b32_saddr %103, %22, %42
+  s_mov_b64_exec %108
+  %111 = v_add_u32_rhs_tied %62, %103
+  %112 = v_add_u32_src0_inline %50, 14
+  %113 = v_cmp_lt_u32 %112, %51
+  %114 = v_cmp_lt_u32 %53, %54
+  %115 = s_and_b64 %113, %114
+  %116, %117 = s_and_saveexec_b64 %115
+  global_store_b32_saddr %111, %22, %42
+  s_mov_b64_exec %116
+  return
+}
+
+// ====
+
+// Packed subword payloads predicate each separately addressed logical element;
+// the two elements sharing a VGPR may straddle the clipped view boundary.
+kernel.def @fragment_store_clip_packed_bf16() {
+  %unit = index.constant 1 : index
+  %threads = index.constant 32 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%threads, %unit, %unit) : index
+} launch(%input: buffer, %output: buffer) {
+  %base = index.constant 0 : offset
+  %tile = index.constant 16 : index
+  %tail_origin = index.constant 8 : index
+  %input_view = buffer.view %input[%base] : buffer -> view<16x16xbf16>
+  %output_view = buffer.view %output[%base] : buffer -> view<17x17xbf16>
+  %fragment = vector.fragment.load<result> %input_view[0, 0] shape [%tile, %tile] : view<16x16xbf16> -> vector<8xbf16>
+  vector.fragment.store.clip<result> %fragment, %output_view[%tail_origin, %tail_origin] shape [%tile, %tile] : vector<8xbf16>, view<17x17xbf16>
+  kernel.return
+}
+
+// ----
+low.kernel.def target<amdgpu.rdna3.core> abi_layout({constant_count = 0, direct_arg_count = 0, direct_arg_names = {}, direct_arg_offsets = [], direct_arg_parameter_indices = [], direct_arg_sizes = [], parameter_count = 2, resource_count = 2, resource_offsets = [0, 8], resource_parameter_indices = [0, 1], uses_kernarg_segment_ptr = true}) workgroup_size(32, 1, 1) workgroup_count(1, 1, 1) @fragment_store_clip_packed_bf16() asm {
+  %10 = live_in<amdgpu.workitem_id.x> : reg<amdgpu.vgpr>
+  %input_view = resource<hal_binding> {extent = 512, index = 0, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
+  %output_view = resource<hal_binding> {extent = 578, index = 1, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
+  %13 = v_lshlrev_b32_src0_inline %10, 1
+  %14 = global_load_d16_b16_saddr %13, %input_view
+  %15 = v_bfe_u32_offset_0_width_inline_low16 %14
+  %16 = global_load_d16_b16_saddr %13, %input_view {offset = 64}
+  %17 = v_bfe_u32_offset_0_width_inline_low16 %16
+  %18 = v_lshlrev_b32_src0_inline %17, 16
+  %19 = v_or_b32 %15, %18
+  %20 = global_load_d16_b16_saddr %13, %input_view {offset = 128}
+  %21 = v_bfe_u32_offset_0_width_inline_low16 %20
+  %22 = global_load_d16_b16_saddr %13, %input_view {offset = 192}
+  %23 = v_bfe_u32_offset_0_width_inline_low16 %22
+  %24 = v_lshlrev_b32_src0_inline %23, 16
+  %25 = v_or_b32 %21, %24
+  %26 = global_load_d16_b16_saddr %13, %input_view {offset = 256}
+  %27 = v_bfe_u32_offset_0_width_inline_low16 %26
+  %28 = global_load_d16_b16_saddr %13, %input_view {offset = 320}
+  %29 = v_bfe_u32_offset_0_width_inline_low16 %28
+  %30 = v_lshlrev_b32_src0_inline %29, 16
+  %31 = v_or_b32 %27, %30
+  %32 = global_load_d16_b16_saddr %13, %input_view {offset = 384}
+  %33 = v_bfe_u32_offset_0_width_inline_low16 %32
+  %34 = global_load_d16_b16_saddr %13, %input_view {offset = 448}
+  %35 = v_bfe_u32_offset_0_width_inline_low16 %34
+  %36 = v_lshlrev_b32_src0_inline %35, 16
+  %37 = v_or_b32 %33, %36
+  %39 = v_and_b32_src0_inline %10, 15
+  %40 = v_lshlrev_b32_src0_inline %39, 1
+  %41 = v_lshrrev_b32_src0_inline %10, 4
+  %42 = v_mul_u32_u24_src0_inline %41, 34
+  %43 = v_add_u32 %40, %42
+  %44 = v_mov_b32 8
+  %45 = v_add_u32 %44, %41
+  %46 = v_mov_b32 17
+  %48 = v_add_u32 %44, %39
+  %51 = v_cmp_lt_u32 %45, %46
+  %52 = v_cmp_lt_u32 %48, %46
+  %53 = s_and_b64 %51, %52
+  %54, %55 = s_and_saveexec_b64 %53
+  global_store_short_saddr %43, %19, %output_view {offset = 288}
+  s_mov_b64_exec %54
+  %57 = v_lshrrev_b32_src0_inline %19, 16
+  %58 = v_add_u32_src0_inline %45, 2
+  %59 = v_cmp_lt_u32 %58, %46
+  %60 = v_cmp_lt_u32 %48, %46
+  %61 = s_and_b64 %59, %60
+  %62, %63 = s_and_saveexec_b64 %61
+  global_store_short_saddr %43, %57, %output_view {offset = 356}
+  s_mov_b64_exec %62
+  %65 = v_add_u32_src0_inline %45, 4
+  %66 = v_cmp_lt_u32 %65, %46
+  %67 = v_cmp_lt_u32 %48, %46
+  %68 = s_and_b64 %66, %67
+  %69, %70 = s_and_saveexec_b64 %68
+  global_store_short_saddr %43, %25, %output_view {offset = 424}
+  s_mov_b64_exec %69
+  %72 = v_lshrrev_b32_src0_inline %25, 16
+  %73 = v_add_u32_src0_inline %45, 6
+  %74 = v_cmp_lt_u32 %73, %46
+  %75 = v_cmp_lt_u32 %48, %46
+  %76 = s_and_b64 %74, %75
+  %77, %78 = s_and_saveexec_b64 %76
+  global_store_short_saddr %43, %72, %output_view {offset = 492}
+  s_mov_b64_exec %77
+  %80 = v_add_u32_src0_inline %45, 8
+  %81 = v_cmp_lt_u32 %80, %46
+  %82 = v_cmp_lt_u32 %48, %46
+  %83 = s_and_b64 %81, %82
+  %84, %85 = s_and_saveexec_b64 %83
+  global_store_short_saddr %43, %31, %output_view {offset = 560}
+  s_mov_b64_exec %84
+  %87 = v_lshrrev_b32_src0_inline %31, 16
+  %88 = v_add_u32_src0_inline %45, 10
+  %89 = v_cmp_lt_u32 %88, %46
+  %90 = v_cmp_lt_u32 %48, %46
+  %91 = s_and_b64 %89, %90
+  %92, %93 = s_and_saveexec_b64 %91
+  global_store_short_saddr %43, %87, %output_view {offset = 628}
+  s_mov_b64_exec %92
+  %95 = v_add_u32_src0_inline %45, 12
+  %96 = v_cmp_lt_u32 %95, %46
+  %97 = v_cmp_lt_u32 %48, %46
+  %98 = s_and_b64 %96, %97
+  %99, %100 = s_and_saveexec_b64 %98
+  global_store_short_saddr %43, %37, %output_view {offset = 696}
+  s_mov_b64_exec %99
+  %102 = v_lshrrev_b32_src0_inline %37, 16
+  %103 = v_add_u32_src0_inline %45, 14
+  %104 = v_cmp_lt_u32 %103, %46
+  %105 = v_cmp_lt_u32 %48, %46
+  %106 = s_and_b64 %104, %105
+  %107, %108 = s_and_saveexec_b64 %106
+  global_store_short_saddr %43, %102, %output_view {offset = 764}
+  s_mov_b64_exec %107
+  return
+}
+
+// ====
+
+// Narrowed publication remains one logical element per predicated issue. It
+// must not select a cross-lane pair whose two cells have different bounds.
+kernel.def @fragment_store_clip_narrow_bf16() {
+  %unit = index.constant 1 : index
+  %threads = index.constant 32 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%threads, %unit, %unit) : index
+} launch(%values: vector<8xf32>, %output: buffer) {
+  %base = index.constant 0 : offset
+  %tile = index.constant 16 : index
+  %tail_origin = index.constant 8 : index
+  %fragment = vector.fragment<result> %values shape [%tile, %tile] : vector<8xf32>
+  %output_view = buffer.view %output[%base] : buffer -> view<17x17xbf16>
+  vector.fragment.store.clip<result> %fragment, %output_view[%tail_origin, %tail_origin] shape [%tile, %tile] : vector<8xf32>, view<17x17xbf16>
+  kernel.return
+}
+
+// ----
+low.kernel.def target<amdgpu.rdna3.core> abi_layout({constant_count = 8, direct_arg_count = 1, direct_arg_names = {arg0 = "values"}, direct_arg_offsets = [0], direct_arg_parameter_indices = [0], direct_arg_sizes = [32], parameter_count = 2, resource_count = 1, resource_offsets = [32], resource_parameter_indices = [1], uses_kernarg_segment_ptr = true}) workgroup_size(32, 1, 1) workgroup_count(1, 1, 1) @fragment_store_clip_narrow_bf16(%fragment: reg<amdgpu.sgpr x8>) asm {
+  %10 = live_in<amdgpu.workitem_id.x> : reg<amdgpu.vgpr>
+  %output_view = resource<hal_binding> {extent = 578, index = 0, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
+  %12 = v_and_b32_src0_inline %10, 15
+  %13 = v_lshlrev_b32_src0_inline %12, 1
+  %14 = v_lshrrev_b32_src0_inline %10, 4
+  %15 = v_mul_u32_u24_src0_inline %14, 34
+  %16 = v_add_u32 %13, %15
+  %17 = v_mov_b32 8
+  %18 = v_add_u32 %17, %14
+  %19 = v_mov_b32 17
+  %21 = v_add_u32 %17, %12
+  %23 = slice %fragment[0] : reg<amdgpu.sgpr x8> -> reg<amdgpu.vgpr>
+  %24 = v_lshrrev_b32_src0_inline %23, 16
+  %25 = v_and_b32_src0_inline %24, 1
+  %26 = v_add3_u32_src2_lit %23, %25, 32767
+  %27 = v_lshrrev_b32_src0_inline %26, 16
+  %28 = v_cmp_u_f32 %23, %23
+  %29 = v_or_b32_src0_inline %24, 64
+  %30 = v_cndmask_b32 %27, %29, %28
+  %31 = v_cmp_lt_u32 %18, %19
+  %32 = v_cmp_lt_u32 %21, %19
+  %33 = s_and_b64 %31, %32
+  %34, %35 = s_and_saveexec_b64 %33
+  global_store_short_saddr %16, %30, %output_view {offset = 288}
+  s_mov_b64_exec %34
+  %36 = slice %fragment[1] : reg<amdgpu.sgpr x8> -> reg<amdgpu.vgpr>
+  %37 = v_lshrrev_b32_src0_inline %36, 16
+  %38 = v_and_b32_src0_inline %37, 1
+  %39 = v_add3_u32_src2_lit %36, %38, 32767
+  %40 = v_lshrrev_b32_src0_inline %39, 16
+  %41 = v_cmp_u_f32 %36, %36
+  %42 = v_or_b32_src0_inline %37, 64
+  %43 = v_cndmask_b32 %40, %42, %41
+  %44 = v_add_u32_src0_inline %18, 2
+  %45 = v_cmp_lt_u32 %44, %19
+  %46 = v_cmp_lt_u32 %21, %19
+  %47 = s_and_b64 %45, %46
+  %48, %49 = s_and_saveexec_b64 %47
+  global_store_short_saddr %16, %43, %output_view {offset = 356}
+  s_mov_b64_exec %48
+  %50 = slice %fragment[2] : reg<amdgpu.sgpr x8> -> reg<amdgpu.vgpr>
+  %51 = v_lshrrev_b32_src0_inline %50, 16
+  %52 = v_and_b32_src0_inline %51, 1
+  %53 = v_add3_u32_src2_lit %50, %52, 32767
+  %54 = v_lshrrev_b32_src0_inline %53, 16
+  %55 = v_cmp_u_f32 %50, %50
+  %56 = v_or_b32_src0_inline %51, 64
+  %57 = v_cndmask_b32 %54, %56, %55
+  %58 = v_add_u32_src0_inline %18, 4
+  %59 = v_cmp_lt_u32 %58, %19
+  %60 = v_cmp_lt_u32 %21, %19
+  %61 = s_and_b64 %59, %60
+  %62, %63 = s_and_saveexec_b64 %61
+  global_store_short_saddr %16, %57, %output_view {offset = 424}
+  s_mov_b64_exec %62
+  %64 = slice %fragment[3] : reg<amdgpu.sgpr x8> -> reg<amdgpu.vgpr>
+  %65 = v_lshrrev_b32_src0_inline %64, 16
+  %66 = v_and_b32_src0_inline %65, 1
+  %67 = v_add3_u32_src2_lit %64, %66, 32767
+  %68 = v_lshrrev_b32_src0_inline %67, 16
+  %69 = v_cmp_u_f32 %64, %64
+  %70 = v_or_b32_src0_inline %65, 64
+  %71 = v_cndmask_b32 %68, %70, %69
+  %72 = v_add_u32_src0_inline %18, 6
+  %73 = v_cmp_lt_u32 %72, %19
+  %74 = v_cmp_lt_u32 %21, %19
+  %75 = s_and_b64 %73, %74
+  %76, %77 = s_and_saveexec_b64 %75
+  global_store_short_saddr %16, %71, %output_view {offset = 492}
+  s_mov_b64_exec %76
+  %78 = slice %fragment[4] : reg<amdgpu.sgpr x8> -> reg<amdgpu.vgpr>
+  %79 = v_lshrrev_b32_src0_inline %78, 16
+  %80 = v_and_b32_src0_inline %79, 1
+  %81 = v_add3_u32_src2_lit %78, %80, 32767
+  %82 = v_lshrrev_b32_src0_inline %81, 16
+  %83 = v_cmp_u_f32 %78, %78
+  %84 = v_or_b32_src0_inline %79, 64
+  %85 = v_cndmask_b32 %82, %84, %83
+  %86 = v_add_u32_src0_inline %18, 8
+  %87 = v_cmp_lt_u32 %86, %19
+  %88 = v_cmp_lt_u32 %21, %19
+  %89 = s_and_b64 %87, %88
+  %90, %91 = s_and_saveexec_b64 %89
+  global_store_short_saddr %16, %85, %output_view {offset = 560}
+  s_mov_b64_exec %90
+  %92 = slice %fragment[5] : reg<amdgpu.sgpr x8> -> reg<amdgpu.vgpr>
+  %93 = v_lshrrev_b32_src0_inline %92, 16
+  %94 = v_and_b32_src0_inline %93, 1
+  %95 = v_add3_u32_src2_lit %92, %94, 32767
+  %96 = v_lshrrev_b32_src0_inline %95, 16
+  %97 = v_cmp_u_f32 %92, %92
+  %98 = v_or_b32_src0_inline %93, 64
+  %99 = v_cndmask_b32 %96, %98, %97
+  %100 = v_add_u32_src0_inline %18, 10
+  %101 = v_cmp_lt_u32 %100, %19
+  %102 = v_cmp_lt_u32 %21, %19
+  %103 = s_and_b64 %101, %102
+  %104, %105 = s_and_saveexec_b64 %103
+  global_store_short_saddr %16, %99, %output_view {offset = 628}
+  s_mov_b64_exec %104
+  %106 = slice %fragment[6] : reg<amdgpu.sgpr x8> -> reg<amdgpu.vgpr>
+  %107 = v_lshrrev_b32_src0_inline %106, 16
+  %108 = v_and_b32_src0_inline %107, 1
+  %109 = v_add3_u32_src2_lit %106, %108, 32767
+  %110 = v_lshrrev_b32_src0_inline %109, 16
+  %111 = v_cmp_u_f32 %106, %106
+  %112 = v_or_b32_src0_inline %107, 64
+  %113 = v_cndmask_b32 %110, %112, %111
+  %114 = v_add_u32_src0_inline %18, 12
+  %115 = v_cmp_lt_u32 %114, %19
+  %116 = v_cmp_lt_u32 %21, %19
+  %117 = s_and_b64 %115, %116
+  %118, %119 = s_and_saveexec_b64 %117
+  global_store_short_saddr %16, %113, %output_view {offset = 696}
+  s_mov_b64_exec %118
+  %120 = slice %fragment[7] : reg<amdgpu.sgpr x8> -> reg<amdgpu.vgpr>
+  %121 = v_lshrrev_b32_src0_inline %120, 16
+  %122 = v_and_b32_src0_inline %121, 1
+  %123 = v_add3_u32_src2_lit %120, %122, 32767
+  %124 = v_lshrrev_b32_src0_inline %123, 16
+  %125 = v_cmp_u_f32 %120, %120
+  %126 = v_or_b32_src0_inline %121, 64
+  %127 = v_cndmask_b32 %124, %126, %125
+  %128 = v_add_u32_src0_inline %18, 14
+  %129 = v_cmp_lt_u32 %128, %19
+  %130 = v_cmp_lt_u32 %21, %19
+  %131 = s_and_b64 %129, %130
+  %132, %133 = s_and_saveexec_b64 %131
+  global_store_short_saddr %16, %127, %output_view {offset = 764}
+  s_mov_b64_exec %132
+  return
+}
+
+// ====
+// RUN: emit source-low output=low
+
+// Subgroup topology changes the physical fragment carrier, not the authored
+// clipping operation. Wave64 retains the same logical row/column contract.
+amdgpu.target<gfx1100> @wave64_target {subgroup_size = 64}
+
+kernel.def target(@wave64_target) @fragment_store_clip_wave64_f16() {
+  %unit = index.constant 1 : index
+  %threads = index.constant 64 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%threads, %unit, %unit) : index
+} launch(%input: buffer, %output: buffer) {
+  %base = index.constant 0 : offset
+  %tile = index.constant 16 : index
+  %tail_origin = index.constant 8 : index
+  %input_layout = encoding.layout.strided [1, 16] : encoding<layout>
+  %output_layout = encoding.layout.strided [1, 17] : encoding<layout>
+  %input_view = buffer.view %input[%base] : buffer -> view<16x16xf16, %input_layout>
+  %output_view = buffer.view %output[%base] : buffer -> view<17x17xf16, %output_layout>
+  %fragment = vector.fragment.load<result> %input_view[0, 0] shape [%tile, %tile] : view<16x16xf16, %input_layout> -> vector<4xf16>
+  vector.fragment.store.clip<result> %fragment, %output_view[%tail_origin, %tail_origin] shape [%tile, %tile] : vector<4xf16>, view<17x17xf16, %output_layout>
+  kernel.return
+}
+
+// ----
+low.kernel.def target<amdgpu.rdna3.core>(@wave64_target) abi_layout({constant_count = 0, direct_arg_count = 0, direct_arg_names = {}, direct_arg_offsets = [], direct_arg_parameter_indices = [], direct_arg_sizes = [], parameter_count = 2, resource_count = 2, resource_offsets = [0, 8], resource_parameter_indices = [0, 1], uses_kernarg_segment_ptr = true}) workgroup_size(64, 1, 1) workgroup_count(1, 1, 1) @fragment_store_clip_wave64_f16() asm {
+  %12 = live_in<amdgpu.workitem_id.x> : reg<amdgpu.vgpr>
+  %input_view = resource<hal_binding> {extent = 512, index = 0, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
+  %output_view = resource<hal_binding> {extent = 578, index = 1, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
+  %15 = v_and_b32_src0_inline %12, 15
+  %16 = v_lshlrev_b32_src0_inline %15, 5
+  %17 = v_lshrrev_b32_src0_inline %12, 4
+  %18 = v_lshl_add_u32_shift_imm %17, %16, 1
+  %19 = global_load_d16_b16_saddr %18, %input_view
+  %20 = v_bfe_u32_offset_0_width_inline_low16 %19
+  %21 = global_load_d16_b16_saddr %18, %input_view {offset = 8}
+  %22 = v_bfe_u32_offset_0_width_inline_low16 %21
+  %23 = v_lshlrev_b32_src0_inline %22, 16
+  %24 = v_or_b32 %20, %23
+  %25 = global_load_d16_b16_saddr %18, %input_view {offset = 16}
+  %26 = v_bfe_u32_offset_0_width_inline_low16 %25
+  %27 = global_load_d16_b16_saddr %18, %input_view {offset = 24}
+  %28 = v_bfe_u32_offset_0_width_inline_low16 %27
+  %29 = v_lshlrev_b32_src0_inline %28, 16
+  %30 = v_or_b32 %26, %29
+  %32 = v_mul_u32_u24_src0_inline %15, 34
+  %33 = v_lshl_add_u32_shift_imm %17, %32, 1
+  %34 = v_mov_b32 8
+  %35 = v_add_u32 %34, %17
+  %36 = v_mov_b32 17
+  %38 = v_add_u32 %34, %15
+  %41 = v_cmp_lt_u32 %35, %36
+  %42 = v_cmp_lt_u32 %38, %36
+  %43 = s_and_b64 %41, %42
+  %44, %45 = s_and_saveexec_b64 %43
+  global_store_short_saddr %33, %24, %output_view {offset = 288}
+  s_mov_b64_exec %44
+  %47 = v_lshrrev_b32_src0_inline %24, 16
+  %48 = v_add_u32_src0_inline %35, 4
+  %49 = v_cmp_lt_u32 %48, %36
+  %50 = v_cmp_lt_u32 %38, %36
+  %51 = s_and_b64 %49, %50
+  %52, %53 = s_and_saveexec_b64 %51
+  global_store_short_saddr %33, %47, %output_view {offset = 296}
+  s_mov_b64_exec %52
+  %55 = v_add_u32_src0_inline %35, 8
+  %56 = v_cmp_lt_u32 %55, %36
+  %57 = v_cmp_lt_u32 %38, %36
+  %58 = s_and_b64 %56, %57
+  %59, %60 = s_and_saveexec_b64 %58
+  global_store_short_saddr %33, %30, %output_view {offset = 304}
+  s_mov_b64_exec %59
+  %62 = v_lshrrev_b32_src0_inline %30, 16
+  %63 = v_add_u32_src0_inline %35, 12
+  %64 = v_cmp_lt_u32 %63, %36
+  %65 = v_cmp_lt_u32 %38, %36
+  %66 = s_and_b64 %64, %65
+  %67, %68 = s_and_saveexec_b64 %66
+  global_store_short_saddr %33, %62, %output_view {offset = 312}
+  s_mov_b64_exec %67
+  return
+}
+
+// ====
+// RUN: with-checks pass target-legalize{mode=final},canonicalize,cse
+
+// The native predicate uses u32 arithmetic. An unbounded signed origin retains
+// the portable clipping semantics by taking the scalar reference lowering.
+amdgpu.target<gfx1100> @target
+
+func.def target(@target) @fragment_store_clip_unbounded_origin(%output: buffer, %row: index, %column: index, %value: f32) {
+  %base = index.constant 0 : offset
+  %extent = index.constant 2 : index
+  %layout = encoding.layout.dense : encoding<layout>
+  %output_view = buffer.view %output[%base] : buffer -> view<16x16xf32, %layout>
+  %fragment = vector.splat %value : vector<2x2xf32>
+  vector.fragment.store.clip<result> %fragment, %output_view[%row, %column] shape [%extent, %extent] : vector<2x2xf32>, view<16x16xf32, %layout>
+  func.return
+}
+
+// ----
+CHECK: * = index.cmp ult, * : index
+CHECK: * = index.cmp ult, * : index
+CHECK: view.store * : f32, view<16x16xf32>
+CHECK-NOT: vector.fragment.store.clip

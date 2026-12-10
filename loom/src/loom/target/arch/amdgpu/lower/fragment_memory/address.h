@@ -79,6 +79,14 @@ iree_status_t loom_amdgpu_emit_fragment_memory_lane_offset(
     const loom_amdgpu_fragment_memory_address_layout_t* layout,
     loom_value_id_t base, loom_value_id_t* out_value);
 
+// Adds one target-owned logical-axis lane projection to a VGPR base.
+iree_status_t loom_amdgpu_emit_fragment_memory_lane_coordinate(
+    loom_low_lower_context_t* context, const loom_op_t* source_op,
+    const loom_amdgpu_fragment_memory_coordinate_axis_t* coordinate_axis,
+    uint16_t primary_lane_divisor,
+    loom_amdgpu_matrix_fragment_lane_ids_t* lane_ids, loom_type_t vgpr_type,
+    loom_value_id_t base, loom_value_id_t* out_value);
+
 // Runtime address facts for one packet, excluding source-origin terms.
 typedef struct loom_amdgpu_fragment_memory_packet_offset_t {
   // Byte offset contributed by the packet's runtime register coordinates.

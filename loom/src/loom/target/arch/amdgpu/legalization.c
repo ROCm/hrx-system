@@ -25,6 +25,7 @@
 #include "loom/target/arch/amdgpu/lower/collective_payload.h"
 #include "loom/target/arch/amdgpu/lower/descriptor_ref.h"
 #include "loom/target/arch/amdgpu/lower/encoding/vector_conversion.h"
+#include "loom/target/arch/amdgpu/lower/fragment_memory/plan.h"
 #include "loom/target/arch/amdgpu/lower/kinds.h"
 #include "loom/target/arch/amdgpu/lower/memory.h"
 #include "loom/target/arch/amdgpu/lower/structural.h"
@@ -41,6 +42,7 @@
 #include "loom/transforms/vector/packet_insert_legalization.h"
 #include "loom/transforms/vector/packet_legalization.h"
 #include "loom/transforms/vector/shape_legalization.h"
+#include "loom/transforms/vector/symmetric_quantization.h"
 #include "loom/transforms/vector/table_legalization.h"
 #include "loom/transforms/vector/target_legalization.h"
 #include "loom/transforms/vector/to_scalar.h"
@@ -549,6 +551,116 @@ static iree_status_t loom_amdgpu_retain_native_vector_op(
   return iree_ok_status();
 }
 
+static bool loom_amdgpu_fragment_store_clip_value_fits_u32(
+    const loom_target_legalization_context_t* context, loom_value_id_t value,
+    uint64_t maximum_increment) {
+  loom_value_facts_t facts =
+      loom_value_fact_table_lookup(context->fact_table, value);
+  const loom_value_facts_t increment_facts =
+      loom_value_facts_exact_i64((int64_t)maximum_increment);
+  loom_value_facts_addi(&facts, &increment_facts, &facts);
+  return loom_value_facts_fit_unsigned_bit_count(facts, 32);
+}
+
+// AMDGPU predicates the target-owned logical coordinates with unsigned 32-bit
+// compares. Wider or possibly negative coordinates take the source reference
+// lowering; truncating them would turn an out-of-bounds cell into a valid one.
+static bool loom_amdgpu_fragment_store_clip_is_native(
+    const loom_target_legalization_context_t* context, const loom_op_t* op) {
+  if (!loom_amdgpu_fragment_store_clip_descriptors_available(
+          context->descriptor_set)) {
+    return false;
+  }
+
+  const loom_value_id_t shape_values[] = {
+      loom_vector_fragment_store_clip_blocks(op),
+      loom_vector_fragment_store_clip_rows(op),
+      loom_vector_fragment_store_clip_columns(op),
+  };
+  const uint8_t fragment_rank =
+      loom_vector_fragment_store_clip_blocks_is_present(op) ? 3 : 2;
+  const uint8_t shape_start = 3 - fragment_rank;
+  if (context->fact_table == NULL) {
+    return false;
+  }
+  uint64_t maximum_logical_coordinates[3] = {0};
+  for (uint8_t i = shape_start; i < IREE_ARRAYSIZE(shape_values); ++i) {
+    const loom_value_facts_t facts =
+        loom_value_fact_table_lookup(context->fact_table, shape_values[i]);
+    if (!loom_value_facts_fit_unsigned_bit_count(facts, 32) ||
+        facts.range_lo <= 0) {
+      return false;
+    }
+    maximum_logical_coordinates[i - shape_start] =
+        (uint64_t)facts.range_hi - 1u;
+  }
+
+  const loom_attribute_t static_indices =
+      loom_vector_fragment_store_clip_static_indices(op);
+  const loom_value_slice_t dynamic_indices =
+      loom_vector_fragment_store_clip_indices(op);
+  const loom_value_id_t view = loom_vector_fragment_store_clip_view(op);
+  const loom_type_t view_type = loom_module_value_type(context->module, view);
+  const uint8_t view_rank = loom_type_rank(view_type);
+  const uint8_t fragment_axis_start = view_rank - fragment_rank;
+  uint16_t dynamic_ordinal = 0;
+  for (uint8_t axis = 0; axis < view_rank; ++axis) {
+    const uint64_t maximum_logical_coordinate =
+        axis < fragment_axis_start
+            ? 0
+            : maximum_logical_coordinates[axis - fragment_axis_start];
+    const int64_t static_origin = static_indices.i64_array[axis];
+    if (static_origin == INT64_MIN) {
+      if (!loom_amdgpu_fragment_store_clip_value_fits_u32(
+              context, dynamic_indices.values[dynamic_ordinal++],
+              maximum_logical_coordinate)) {
+        return false;
+      }
+    } else {
+      uint64_t maximum_coordinate = 0;
+      if (static_origin < 0 ||
+          !iree_checked_add_u64((uint64_t)static_origin,
+                                maximum_logical_coordinate,
+                                &maximum_coordinate) ||
+          maximum_coordinate > UINT32_MAX) {
+        return false;
+      }
+    }
+
+    if (loom_type_dim_is_dynamic_at(view_type, axis)) {
+      if (!loom_amdgpu_fragment_store_clip_value_fits_u32(
+              context, loom_type_dim_value_id_at(view_type, axis),
+              /*maximum_increment=*/0)) {
+        return false;
+      }
+    } else {
+      const int64_t dimension = loom_type_dim_static_size_at(view_type, axis);
+      if ((uint64_t)dimension > UINT32_MAX) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+static iree_status_t loom_amdgpu_legalize_fragment_store_clip(
+    const loom_target_legalizer_entry_t* entry,
+    loom_target_legalization_context_t* context, loom_op_t* op,
+    loom_target_legalizer_result_t* out_result) {
+  (void)entry;
+  *out_result = (loom_target_legalizer_result_t){
+      .action = LOOM_TARGET_LEGALIZER_ACTION_NO_COMMENT,
+  };
+  if (loom_amdgpu_fragment_store_clip_is_native(context, op) ||
+      context->mode != LOOM_TARGET_LEGALIZATION_MODE_FINAL) {
+    *out_result = (loom_target_legalizer_result_t){
+        .action = LOOM_TARGET_LEGALIZER_ACTION_DEFER,
+    };
+    return iree_ok_status();
+  }
+  return iree_ok_status();
+}
+
 static iree_status_t loom_amdgpu_legalize_vector_bitcast(
     const loom_target_legalizer_entry_t* entry,
     loom_target_legalization_context_t* context, loom_op_t* op,
@@ -639,6 +751,19 @@ static iree_status_t loom_amdgpu_legalize_vector_table_quantize(
   if (rewritten) {
     out_result->action = LOOM_TARGET_LEGALIZER_ACTION_REWRITTEN;
   }
+  return iree_ok_status();
+}
+
+static iree_status_t loom_amdgpu_legalize_vector_symmetric_quantize(
+    const loom_target_legalizer_entry_t* entry,
+    loom_target_legalization_context_t* context, loom_op_t* op,
+    loom_target_legalizer_result_t* out_result) {
+  (void)entry;
+  IREE_RETURN_IF_ERROR(
+      loom_vector_symmetric_quantize_direct_rewrite(context, op));
+  *out_result = (loom_target_legalizer_result_t){
+      .action = LOOM_TARGET_LEGALIZER_ACTION_REWRITTEN,
+  };
   return iree_ok_status();
 }
 
@@ -926,6 +1051,10 @@ static const loom_target_legalizer_rule_t kAmdgpuLegalizerRules[] = {
         .legalize = loom_amdgpu_retain_native_vector_op,
     },
     {
+        .root_kind = LOOM_OP_VECTOR_FRAGMENT_STORE_CLIP,
+        .legalize = loom_amdgpu_legalize_fragment_store_clip,
+    },
+    {
         .flags = LOOM_TARGET_LEGALIZER_ENTRY_FLAG_REWRITE_LEGAL,
         .root_kind = LOOM_OP_VECTOR_REDUCE,
         .legalize = loom_amdgpu_legalize_oversized_vector_reduce,
@@ -957,6 +1086,10 @@ static const loom_target_legalizer_rule_t kAmdgpuLegalizerRules[] = {
     {
         .root_kind = LOOM_OP_VECTOR_TABLE_QUANTIZE,
         .legalize = loom_amdgpu_legalize_vector_table_quantize,
+    },
+    {
+        .root_kind = LOOM_OP_VECTOR_SYMMETRIC_QUANTIZE,
+        .legalize = loom_amdgpu_legalize_vector_symmetric_quantize,
     },
     {
         .root_kind = LOOM_OP_VECTOR_DOTF,

@@ -319,7 +319,8 @@ TEST_F(AmdgpuSourceTypeMappingTest, PredicateArgumentTransportAndBodyWidths) {
   IREE_ASSERT_OK(loom_module_add_symbol(module_, name, &symbol));
   loom_op_t* kernel = nullptr;
   IREE_ASSERT_OK(loom_kernel_def_build(
-      &builder, 0, 0, 0, loom_symbol_ref_null(), LOOM_STRING_ID_INVALID, 0,
+      &builder, 0, 0, 0, loom_symbol_ref_null(),
+      loom_parameterized_attr_array_empty(), LOOM_STRING_ID_INVALID, 0,
       {0, symbol}, nullptr, 0, types, IREE_ARRAYSIZE(types), nullptr, 0,
       LOOM_LOCATION_UNKNOWN, &kernel));
   loom_builder_enter_region(&builder, kernel, loom_kernel_def_config(kernel));

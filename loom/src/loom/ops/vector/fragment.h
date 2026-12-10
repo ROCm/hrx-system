@@ -58,9 +58,32 @@ typedef enum loom_vector_fragment_fact_flag_bits_e {
   LOOM_VECTOR_FRAGMENT_FACT_FLAG_HAS_SOURCE_STATIC_SCHEMA = 1u << 4,
   // Every payload element is integer zero or floating-point positive zero.
   LOOM_VECTOR_FRAGMENT_FACT_FLAG_ALL_ZERO = 1u << 5,
+  // Target lowering owns the physical payload realization. The source vector
+  // is a logical carrier and does not constrain target register duplication,
+  // packing, or opaque cooperative-matrix storage.
+  LOOM_VECTOR_FRAGMENT_FACT_FLAG_TARGET_OWNED_STORAGE = 1u << 6,
+  // The ordinary vector payload uses Loom's canonical subgroup-distributed
+  // matrix-fragment layout. Its lane ownership depends only on role, logical
+  // shape, carrier type, and subgroup size, never on a target or API identity.
+  LOOM_VECTOR_FRAGMENT_FACT_FLAG_HAS_DISTRIBUTED_STORAGE = 1u << 7,
+  // Every physical payload element has the same value. Such a payload is
+  // invariant under every fragment storage permutation and can participate in
+  // lanewise operations without choosing a native or distributed layout.
+  LOOM_VECTOR_FRAGMENT_FACT_FLAG_ALL_EQUAL_ELEMENTS = 1u << 8,
 } loom_vector_fragment_fact_flag_bits_t;
 
 typedef uint32_t loom_vector_fragment_fact_flags_t;
+
+// Physical storage family selected for a matrix-fragment expression. Uniform
+// fragments are layout-neutral and therefore do not select either family.
+// Mixed means one expression contains both native and distributed nonuniform
+// values and cannot be realized without an explicit conversion.
+typedef enum loom_vector_fragment_storage_family_e {
+  LOOM_VECTOR_FRAGMENT_STORAGE_FAMILY_UNRESOLVED = 0,
+  LOOM_VECTOR_FRAGMENT_STORAGE_FAMILY_NATIVE = 1,
+  LOOM_VECTOR_FRAGMENT_STORAGE_FAMILY_DISTRIBUTED = 2,
+  LOOM_VECTOR_FRAGMENT_STORAGE_FAMILY_MIXED = 3,
+} loom_vector_fragment_storage_family_t;
 
 // Compact fragment facts attached to the result of vector.fragment. The record
 // is intentionally fixed-width and byte-comparable so fact joins can preserve
@@ -71,6 +94,12 @@ typedef struct loom_vector_fragment_fact_t {
 
   // Bitset of loom_vector_fragment_role_flag_bits_t values.
   loom_vector_fragment_role_flags_t role_flags;
+
+  // One plus the source vector.mma result that originated this connected
+  // representation family, or zero when no contraction origin is known. A
+  // full double word keeps the raw interned representation free of alignment
+  // padding before the later 64-bit-aligned fields.
+  uint64_t representation_origin_plus_one;
 
   // Schema SSA value when HAS_SCHEMA_VALUE is set.
   loom_value_id_t schema_value_id;
@@ -171,6 +200,45 @@ iree_status_t loom_vector_fragment_fact_make_value_facts(
 bool loom_vector_fragment_fact_query_value_facts(
     const loom_fact_context_t* context, loom_value_facts_t facts,
     loom_vector_fragment_fact_t* out_fact);
+
+// Records |value_id| as the contraction origin of |fact|. INVALID clears it.
+void loom_vector_fragment_fact_set_representation_origin(
+    loom_vector_fragment_fact_t* fact, loom_value_id_t value_id);
+
+// Returns the contraction origin carried by |fact|, or INVALID when absent.
+loom_value_id_t loom_vector_fragment_fact_representation_origin(
+    loom_vector_fragment_fact_t fact);
+
+// Returns the explicitly selected physical storage family for |fact|.
+// Canonical distributed storage is authoritative even for a uniform payload;
+// an otherwise uniform fragment remains layout-neutral.
+loom_vector_fragment_storage_family_t loom_vector_fragment_fact_storage_family(
+    loom_vector_fragment_fact_t fact);
+
+// Resolves a storage family nested in direct fragment, uniform-element, or
+// small-static-lane facts. Aggregate summaries use a fragment payload without
+// a role or matrix shape so representation survives vector containers whose
+// complete per-lane facts are intentionally not retained.
+loom_vector_fragment_storage_family_t loom_vector_fragment_facts_storage_family(
+    const loom_fact_context_t* context, loom_value_facts_t facts);
+
+// Returns the contraction origin nested in |facts|, or INVALID when absent.
+// When multiple lane facts name origins, the smallest stable value ID is
+// returned; representation selection unions all origins at their combining
+// operation before consuming this representative.
+loom_value_id_t loom_vector_fragment_facts_representation_origin(
+    const loom_fact_context_t* context, loom_value_facts_t facts);
+
+// Resolves the common storage family selected by the fragment-valued operands
+// and results of |op|. Unresolved and layout-neutral values do not select a
+// family. A distributed result therefore carries that selection through a
+// complete lanewise expression without consulting a target or API identity.
+loom_vector_fragment_storage_family_t loom_vector_fragment_op_storage_family(
+    const loom_value_fact_table_t* fact_table, const loom_op_t* op);
+
+// Returns true when |value_id| explicitly uses canonical distributed storage.
+bool loom_vector_fragment_value_has_distributed_storage(
+    const loom_value_fact_table_t* fact_table, loom_value_id_t value_id);
 
 // Queries the current payload storage schema described by |fact|. This is the
 // schema consumed by operations using the fragment after any load-boundary

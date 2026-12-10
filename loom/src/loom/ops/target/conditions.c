@@ -6,6 +6,7 @@
 
 #include "loom/ops/target/ops.h"
 #include "loom/target/condition.h"
+#include "loom/target/facts_builder.h"
 #include "loom/util/fact_table.h"
 
 iree_status_t loom_target_execution_unit_count_facts(
@@ -74,6 +75,14 @@ loom_target_subgroup_size_condition_evaluate(const loom_target_facts_t* facts,
                                       : LOOM_TARGET_CONDITION_REJECT;
 }
 
+static iree_status_t loom_target_subgroup_size_condition_specialize(
+    const loom_target_facts_t* facts, loom_attribute_t condition,
+    iree_arena_allocator_t* arena, const loom_target_facts_t** out_facts) {
+  return loom_target_facts_builder_refine_subgroup_size(
+      facts, (uint32_t)loom_target_subgroup_size_attr_size(condition), arena,
+      out_facts);
+}
+
 static bool loom_target_subgroup_size_condition_project_query_predicate(
     loom_attribute_t condition, loom_attribute_t query_key,
     loom_value_id_t query_value_id, loom_predicate_t* out_predicate) {
@@ -94,6 +103,7 @@ static bool loom_target_subgroup_size_condition_project_query_predicate(
 const loom_target_condition_descriptor_t loom_target_subgroup_size_condition = {
     .validate = loom_target_subgroup_size_condition_validate,
     .evaluate = loom_target_subgroup_size_condition_evaluate,
+    .specialize = loom_target_subgroup_size_condition_specialize,
     .project_query_predicate =
         loom_target_subgroup_size_condition_project_query_predicate,
 };

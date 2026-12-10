@@ -90,9 +90,14 @@ static bool loom_vector_fragment_facts_match_contract_except_value_flags(
     loom_vector_fragment_fact_t lhs, loom_vector_fragment_fact_t rhs) {
   const loom_vector_fragment_fact_flags_t value_flags =
       LOOM_VECTOR_FRAGMENT_FACT_FLAG_HAS_NATIVE_STORAGE |
-      LOOM_VECTOR_FRAGMENT_FACT_FLAG_ALL_ZERO;
+      LOOM_VECTOR_FRAGMENT_FACT_FLAG_TARGET_OWNED_STORAGE |
+      LOOM_VECTOR_FRAGMENT_FACT_FLAG_HAS_DISTRIBUTED_STORAGE |
+      LOOM_VECTOR_FRAGMENT_FACT_FLAG_ALL_ZERO |
+      LOOM_VECTOR_FRAGMENT_FACT_FLAG_ALL_EQUAL_ELEMENTS;
   lhs.flags &= ~value_flags;
   rhs.flags &= ~value_flags;
+  lhs.representation_origin_plus_one = 0;
+  rhs.representation_origin_plus_one = 0;
   return loom_vector_fragment_fact_equal(lhs, rhs);
 }
 
@@ -136,6 +141,145 @@ bool loom_vector_fragment_fact_query_value_facts(
     memcpy(out_fact, payload, sizeof(*out_fact));
   }
   return true;
+}
+
+void loom_vector_fragment_fact_set_representation_origin(
+    loom_vector_fragment_fact_t* fact, loom_value_id_t value_id) {
+  fact->representation_origin_plus_one =
+      value_id == LOOM_VALUE_ID_INVALID ? 0u : (uint64_t)value_id + 1u;
+}
+
+loom_value_id_t loom_vector_fragment_fact_representation_origin(
+    loom_vector_fragment_fact_t fact) {
+  return fact.representation_origin_plus_one == 0
+             ? LOOM_VALUE_ID_INVALID
+             : (loom_value_id_t)(fact.representation_origin_plus_one - 1u);
+}
+
+loom_vector_fragment_storage_family_t loom_vector_fragment_fact_storage_family(
+    loom_vector_fragment_fact_t fact) {
+  if (iree_any_bit_set(
+          fact.flags, LOOM_VECTOR_FRAGMENT_FACT_FLAG_HAS_DISTRIBUTED_STORAGE)) {
+    return iree_any_bit_set(fact.flags,
+                            LOOM_VECTOR_FRAGMENT_FACT_FLAG_HAS_NATIVE_STORAGE)
+               ? LOOM_VECTOR_FRAGMENT_STORAGE_FAMILY_MIXED
+               : LOOM_VECTOR_FRAGMENT_STORAGE_FAMILY_DISTRIBUTED;
+  }
+  if (iree_any_bit_set(fact.flags,
+                       LOOM_VECTOR_FRAGMENT_FACT_FLAG_ALL_EQUAL_ELEMENTS)) {
+    return LOOM_VECTOR_FRAGMENT_STORAGE_FAMILY_UNRESOLVED;
+  }
+  return iree_any_bit_set(fact.flags,
+                          LOOM_VECTOR_FRAGMENT_FACT_FLAG_HAS_NATIVE_STORAGE)
+             ? LOOM_VECTOR_FRAGMENT_STORAGE_FAMILY_NATIVE
+             : LOOM_VECTOR_FRAGMENT_STORAGE_FAMILY_UNRESOLVED;
+}
+
+static loom_value_id_t loom_vector_fragment_min_origin(loom_value_id_t lhs,
+                                                       loom_value_id_t rhs) {
+  if (lhs == LOOM_VALUE_ID_INVALID) {
+    return rhs;
+  }
+  if (rhs == LOOM_VALUE_ID_INVALID) {
+    return lhs;
+  }
+  return iree_min(lhs, rhs);
+}
+
+static loom_vector_fragment_storage_family_t
+loom_vector_fragment_join_storage_family(
+    loom_vector_fragment_storage_family_t lhs,
+    loom_vector_fragment_storage_family_t rhs) {
+  if (lhs == LOOM_VECTOR_FRAGMENT_STORAGE_FAMILY_UNRESOLVED) {
+    return rhs;
+  }
+  if (rhs == LOOM_VECTOR_FRAGMENT_STORAGE_FAMILY_UNRESOLVED || lhs == rhs) {
+    return lhs;
+  }
+  return LOOM_VECTOR_FRAGMENT_STORAGE_FAMILY_MIXED;
+}
+
+loom_vector_fragment_storage_family_t loom_vector_fragment_facts_storage_family(
+    const loom_fact_context_t* context, loom_value_facts_t facts) {
+  loom_vector_fragment_fact_t fragment;
+  if (loom_vector_fragment_fact_query_value_facts(context, facts, &fragment)) {
+    return loom_vector_fragment_fact_storage_family(fragment);
+  }
+  loom_value_fact_uniform_element_t uniform = {0};
+  if (loom_value_facts_query_uniform_element(context, facts, &uniform)) {
+    return loom_vector_fragment_facts_storage_family(context, uniform.element);
+  }
+  loom_value_fact_small_static_lanes_t lanes = {0};
+  if (!loom_value_facts_query_small_static_lanes(context, facts, &lanes)) {
+    return LOOM_VECTOR_FRAGMENT_STORAGE_FAMILY_UNRESOLVED;
+  }
+  loom_vector_fragment_storage_family_t family =
+      LOOM_VECTOR_FRAGMENT_STORAGE_FAMILY_UNRESOLVED;
+  for (iree_host_size_t i = 0; i < lanes.count; ++i) {
+    family = loom_vector_fragment_join_storage_family(
+        family,
+        loom_vector_fragment_facts_storage_family(context, lanes.lanes[i]));
+  }
+  return family;
+}
+
+loom_value_id_t loom_vector_fragment_facts_representation_origin(
+    const loom_fact_context_t* context, loom_value_facts_t facts) {
+  loom_vector_fragment_fact_t fragment;
+  if (loom_vector_fragment_fact_query_value_facts(context, facts, &fragment)) {
+    return loom_vector_fragment_fact_representation_origin(fragment);
+  }
+  loom_value_fact_uniform_element_t uniform = {0};
+  if (loom_value_facts_query_uniform_element(context, facts, &uniform)) {
+    return loom_vector_fragment_facts_representation_origin(context,
+                                                            uniform.element);
+  }
+  loom_value_fact_small_static_lanes_t lanes = {0};
+  if (!loom_value_facts_query_small_static_lanes(context, facts, &lanes)) {
+    return LOOM_VALUE_ID_INVALID;
+  }
+  loom_value_id_t origin = LOOM_VALUE_ID_INVALID;
+  for (iree_host_size_t i = 0; i < lanes.count; ++i) {
+    origin = loom_vector_fragment_min_origin(
+        origin, loom_vector_fragment_facts_representation_origin(
+                    context, lanes.lanes[i]));
+  }
+  return origin;
+}
+
+loom_vector_fragment_storage_family_t loom_vector_fragment_op_storage_family(
+    const loom_value_fact_table_t* fact_table, const loom_op_t* op) {
+  if (fact_table == NULL || op == NULL) {
+    return LOOM_VECTOR_FRAGMENT_STORAGE_FAMILY_UNRESOLVED;
+  }
+  loom_vector_fragment_storage_family_t family =
+      LOOM_VECTOR_FRAGMENT_STORAGE_FAMILY_UNRESOLVED;
+  const loom_value_id_t* operands = loom_op_const_operands(op);
+  for (uint16_t i = 0; i < op->operand_count; ++i) {
+    family = loom_vector_fragment_join_storage_family(
+        family, loom_vector_fragment_facts_storage_family(
+                    &fact_table->context,
+                    loom_value_fact_table_lookup(fact_table, operands[i])));
+  }
+  const loom_value_id_t* results = loom_op_const_results(op);
+  for (uint16_t i = 0; i < op->result_count; ++i) {
+    family = loom_vector_fragment_join_storage_family(
+        family, loom_vector_fragment_facts_storage_family(
+                    &fact_table->context,
+                    loom_value_fact_table_lookup(fact_table, results[i])));
+  }
+  return family;
+}
+
+bool loom_vector_fragment_value_has_distributed_storage(
+    const loom_value_fact_table_t* fact_table, loom_value_id_t value_id) {
+  if (fact_table == NULL || value_id == LOOM_VALUE_ID_INVALID) {
+    return false;
+  }
+  return loom_vector_fragment_facts_storage_family(
+             &fact_table->context,
+             loom_value_fact_table_lookup(fact_table, value_id)) ==
+         LOOM_VECTOR_FRAGMENT_STORAGE_FAMILY_DISTRIBUTED;
 }
 
 bool loom_vector_fragment_fact_query_payload_storage_schema(

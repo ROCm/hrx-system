@@ -1,0 +1,37 @@
+// RUN: pass target-legalize{mode=eager,policy=require-native},canonicalize,dce
+
+amdgpu.target<gfx1100> @target
+
+func.def target(@target) @quantize(%values: vector<4xf32>, %maximum: vector<1xf32>) -> (vector<4xi8>, vector<1xf32>) {
+  %codes, %scale = vector.symmetric.quantize %values, %maximum : vector<4xf32>, vector<1xf32> -> vector<4xi8>, vector<1xf32>
+  func.return %codes, %scale : vector<4xi8>, vector<1xf32>
+}
+
+// ----
+amdgpu.target<gfx1100> @target
+
+func.def target(@target) @quantize(%values: vector<4xf32>, %maximum: vector<1xf32>) -> (vector<4xi8>, vector<1xf32>) {
+  %6 = vector.splatf 127.0 : vector<1xf32>
+  %scale = vector.divf %maximum, %6 : vector<1xf32>
+  %27 = vector.extract %scale[0] : vector<1xf32> -> f32
+  %28 = vector.splat %27 : vector<4xf32>
+  %9 = vector.splatf 0.0 : vector<4xf32>
+  %10 = vector.divf %values, %28 : vector<4xf32>
+  %11 = vector.cmpf one, %28, %9 : vector<4xf32> -> vector<4xi1>
+  %12 = vector.select %11, %10, %9 : vector<4xf32>
+  %13 = vector.fptosi %12 : vector<4xf32> to vector<4xi32>
+  %14 = vector.sitofp %13 : vector<4xi32> to vector<4xf32>
+  %15 = vector.subf %12, %14 : vector<4xf32>
+  %16 = vector.splatf 0.5 : vector<4xf32>
+  %17 = vector.splatf -0.5 : vector<4xf32>
+  %18 = vector.cmpf oge, %15, %16 : vector<4xf32> -> vector<4xi1>
+  %19 = vector.cmpf ole, %15, %17 : vector<4xf32> -> vector<4xi1>
+  %20 = vector.splati 0 : vector<4xi32>
+  %21 = vector.splati 1 : vector<4xi32>
+  %22 = vector.splati -1 : vector<4xi32>
+  %23 = vector.select %18, %21, %20 : vector<4xi32>
+  %24 = vector.select %19, %22, %23 : vector<4xi32>
+  %25 = vector.addi %13, %24 : vector<4xi32>
+  %codes = vector.trunci %25 : vector<4xi32> to vector<4xi8>
+  func.return %codes, %scale : vector<4xi8>, vector<1xf32>
+}

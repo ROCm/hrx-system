@@ -8,6 +8,8 @@
 
 #include <stdint.h>
 
+#include "loom/ops/vector/fragment.h"
+
 static iree_status_t loom_target_legalizer_registry_count_rows(
     const loom_target_legalizer_provider_list_t* provider_lists,
     iree_host_size_t provider_list_count, uint16_t* dialect_op_counts,
@@ -354,11 +356,16 @@ bool loom_target_legalization_has_source_vector_carrier(
   }
   const loom_target_vector_carrier_supported_callback_t callback =
       context->source_vector_carrier_supported;
+  const loom_value_fact_table_t* fact_table =
+      value_id != LOOM_VALUE_ID_INVALID ? context->fact_table : NULL;
+  if (loom_vector_fragment_value_has_distributed_storage(fact_table,
+                                                         value_id)) {
+    fact_table = NULL;
+    value_id = LOOM_VALUE_ID_INVALID;
+  }
   return callback.fn == NULL ||
-         callback.fn(
-             callback.user_data, context->target_facts, context->module,
-             value_id != LOOM_VALUE_ID_INVALID ? context->fact_table : NULL,
-             value_id, type);
+         callback.fn(callback.user_data, context->target_facts, context->module,
+                     fact_table, value_id, type);
 }
 
 bool loom_target_legalization_op_has_bitstream_packet_carriers(

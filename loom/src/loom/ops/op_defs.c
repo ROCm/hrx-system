@@ -571,6 +571,28 @@ const loom_region_descriptor_t* loom_func_like_body_region_descriptor(
                                           body_region_index);
 }
 
+bool loom_func_like_is_return_region(const loom_module_t* module,
+                                     const loom_region_t* body,
+                                     const loom_region_t* region) {
+  if (region == body) {
+    return true;
+  }
+  const loom_op_t* parent = loom_region_parent_op(region);
+  if (!parent) {
+    return false;
+  }
+  loom_region_t* const* regions = loom_op_regions(parent);
+  for (uint8_t i = 0; i < parent->region_count; ++i) {
+    if (regions[i] != region) {
+      continue;
+    }
+    const loom_region_descriptor_t* descriptor =
+        loom_op_vtable_region_descriptor(loom_op_vtable(module, parent), i);
+    return descriptor && descriptor->execution == LOOM_REGION_EXECUTION_EXIT;
+  }
+  return false;
+}
+
 bool loom_func_like_op_is_body_exit(const loom_module_t* module,
                                     loom_func_like_t func,
                                     const loom_op_t* op) {

@@ -77,7 +77,7 @@ bool loom_amdgpu_matrix_fragment_role_is_result_like(
 }
 
 uint8_t loom_amdgpu_matrix_fragment_role_view_axis(
-    loom_contract_operand_role_t role, uint8_t view_rank,
+    loom_contract_operand_role_t role, uint8_t view_rank, uint8_t fragment_rank,
     loom_amdgpu_matrix_result_representation_flags_t representation_flags,
     loom_matrix_fragment_axis_t native_axis) {
   static const uint8_t kViewAxes[][LOOM_MATRIX_FRAGMENT_AXIS_COUNT] = {
@@ -88,9 +88,15 @@ uint8_t loom_amdgpu_matrix_fragment_role_view_axis(
       [LOOM_CONTRACT_OPERAND_ROLE_ACCUMULATOR] = {UINT8_MAX, 0, 1, UINT8_MAX},
       [LOOM_CONTRACT_OPERAND_ROLE_RESULT] = {UINT8_MAX, 0, 1, UINT8_MAX},
   };
-  const bool blocked = view_rank == LOOM_AMDGPU_FRAGMENT_BLOCKED_VIEW_RANK;
+  if ((fragment_rank != LOOM_AMDGPU_FRAGMENT_UNBLOCKED_VIEW_RANK &&
+       fragment_rank != LOOM_AMDGPU_FRAGMENT_BLOCKED_VIEW_RANK) ||
+      view_rank < fragment_rank) {
+    return UINT8_MAX;
+  }
+  const bool blocked = fragment_rank == LOOM_AMDGPU_FRAGMENT_BLOCKED_VIEW_RANK;
+  const uint8_t leading_view_axis_count = view_rank - fragment_rank;
   if (native_axis == LOOM_MATRIX_FRAGMENT_AXIS_BLOCK) {
-    return blocked ? 0 : UINT8_MAX;
+    return blocked ? leading_view_axis_count : UINT8_MAX;
   }
   loom_matrix_fragment_axis_t source_axis = native_axis;
   if (loom_amdgpu_matrix_fragment_role_is_result_like(role) &&
@@ -107,7 +113,8 @@ uint8_t loom_amdgpu_matrix_fragment_role_view_axis(
   if (view_axis != UINT8_MAX && blocked) {
     ++view_axis;
   }
-  return view_axis;
+  return view_axis != UINT8_MAX ? leading_view_axis_count + view_axis
+                                : UINT8_MAX;
 }
 
 loom_amdgpu_matrix_tile_shape_t loom_amdgpu_matrix_fragment_source_tile_shape(

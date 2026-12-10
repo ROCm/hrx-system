@@ -609,6 +609,15 @@ static const loom_amdgpu_lower_dispatch_row_t
                 loom_amdgpu_low_legality_verify_fragment_memory,
                 LOOM_AMDGPU_STORAGE_FRAGMENT_MEMORY,
                 LOOM_AMDGPU_REPORT_FRAGMENT_MEMORY_STRATEGY),
+        [LOOM_AMDGPU_OP_INDEX(LOOM_OP_VECTOR_FRAGMENT_STORE_CLIP)] =
+            LOOM_AMDGPU_MEMORY_DATA_STORAGE_REPORT_ROW(
+                LOOM_OP_VECTOR_FRAGMENT_STORE_CLIP,
+                loom_amdgpu_fragment_memory_plan_t,
+                loom_amdgpu_select_vector_fragment_store_dispatch,
+                loom_amdgpu_emit_vector_fragment_store_dispatch,
+                loom_amdgpu_low_legality_verify_fragment_memory,
+                LOOM_AMDGPU_STORAGE_FRAGMENT_MEMORY,
+                LOOM_AMDGPU_REPORT_FRAGMENT_MEMORY_STRATEGY),
         [LOOM_AMDGPU_OP_INDEX(LOOM_OP_VECTOR_FRAGMENT_REPACK)] =
             LOOM_AMDGPU_RECIPE_DATA_SOURCE_REPORT_ROW(
                 LOOM_OP_VECTOR_FRAGMENT_REPACK,

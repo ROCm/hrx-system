@@ -46,7 +46,7 @@ class FragmentIntrinsic {
   bool equivalent(const FragmentIntrinsic& other) const;
 
  private:
-  enum class Operation { Attach, Repack, Load, Store, Mma };
+  enum class Operation { Attach, Repack, Load, Store, StoreClip, Mma };
 
   struct Shape {
     // Two for [rows, columns], or three for [blocks, rows, columns].

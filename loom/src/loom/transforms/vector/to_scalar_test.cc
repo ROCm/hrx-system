@@ -309,14 +309,14 @@ TEST_F(VectorToScalarTest, TargetFragmentLayoutEnablesDistributedMmaFallback) {
       .statistic_storage = statistic_storage.data(),
   };
 
-  const loom_vector_mma_to_scalar_options_t empty_options =
-      loom_vector_mma_to_scalar_options_empty();
+  const loom_vector_matrix_to_scalar_options_t empty_options =
+      loom_vector_matrix_to_scalar_options_empty();
   EXPECT_TRUE(
       iree_any_bit_set(loom_vector_mma_to_scalar_reference_rejection_bits(
                            &pass, &rewriter, mma_op, empty_options),
                        LOOM_CONTRACT_REJECTION_FRAGMENT));
 
-  const loom_vector_mma_to_scalar_options_t distributed_options = {
+  const loom_vector_matrix_to_scalar_options_t distributed_options = {
       .matrix_fragment_layout = &kTinyDistributedMmaLayout,
       .flags = LOOM_VECTOR_TO_SCALAR_FLAG_ALLOW_SUBGROUP_COMMUNICATION,
   };
@@ -330,8 +330,10 @@ TEST_F(VectorToScalarTest, TargetFragmentLayoutEnablesDistributedMmaFallback) {
   EXPECT_TRUE(rewritten);
   EXPECT_EQ(CountOps(module->body, LOOM_OP_VECTOR_MMA), 0u);
   EXPECT_GT(CountOps(module->body, LOOM_OP_KERNEL_SUBGROUP_LANE_ID), 0u);
-  EXPECT_EQ(CountOps(module->body, LOOM_OP_KERNEL_SUBGROUP_BROADCAST), 8u);
+  EXPECT_EQ(CountOps(module->body, LOOM_OP_KERNEL_SUBGROUP_SHUFFLE), 4u);
+  EXPECT_EQ(CountOps(module->body, LOOM_OP_KERNEL_SUBGROUP_BROADCAST), 0u);
   EXPECT_EQ(CountOps(module->body, LOOM_OP_SCF_SELECT), 0u);
+  EXPECT_EQ(CountOps(module->body, LOOM_OP_SCF_FOR), 1u);
   ExpectModuleVerifies(module);
 
   loom_rewriter_deinitialize(&rewriter);

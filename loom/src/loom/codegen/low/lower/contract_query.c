@@ -809,8 +809,9 @@ static void loom_low_lower_contract_query_match_state_initialize(
   loom_low_lower_rule_source_memory_state_initialize(
       source_op, &out_state->source_memory_access,
       &out_state->source_memory_state);
-  if (loom_vector_memory_op_footprint_kind(environment->module, source_op) ==
-      LOOM_VECTOR_MEMORY_FOOTPRINT_FRAGMENT) {
+  if (loom_vector_memory_footprint_kind_is_fragment(
+          loom_vector_memory_op_footprint_kind(environment->module,
+                                               source_op))) {
     out_state->source_memory_state.axis_byte_strides =
         out_state->axis_byte_strides;
   }

@@ -38,9 +38,11 @@ struct batched_shape {
   Columns columns;
 };
 
-// Attaches a logical role and shape to an ordinary physical vector. Parameters
-// is a flat record whose field names identify explicit values such as schema,
-// scale, codebook, or sparsity.
+// Attaches a logical role and shape to an ordinary source carrier. The carrier
+// describes per-lane logical values; target lowering may replace its storage
+// with duplicated, packed, or opaque physical state. Parameters is a flat
+// record whose field names identify explicit values such as schema, scale,
+// codebook, or sparsity.
 template <role Role, class Vector, class Shape>
 [[loom::op("vector.fragment")]] Vector attach(Vector data, Shape logical_shape);
 
@@ -48,16 +50,19 @@ template <role Role, class Vector, class Shape, class Parameters>
 [[loom::op("vector.fragment")]] Vector attach(Vector data, Shape logical_shape,
                                               Parameters parameters);
 
-// Reinterprets or converts one native fragment carrier for another role. The
-// result carrier is explicit because target providers own its physical shape.
+// Reinterprets or converts one logical fragment carrier for another role. The
+// result carrier is explicit because source programs still own their logical
+// per-lane value shape. Lowering preserves target-owned storage only when the
+// two roles admit the same native representation.
 template <role Role, class Result, class Source, class Shape>
 [[loom::op("vector.fragment.repack")]] Result repack(Source source,
                                                      Shape logical_shape);
 
-// Loads one target-shaped carrier at a full-rank logical origin. Constant and
-// dynamic coordinates share this interface; specialization retains constant
-// values. Auxiliary is a flat record of named runtime values required by the
-// view's storage schema.
+// Loads one logical per-lane carrier at a full-rank logical origin. Constant
+// and dynamic coordinates share this interface; specialization retains
+// constant values. Auxiliary is a flat record of named runtime values required
+// by the view's storage schema. A plain load leaves the physical fragment
+// representation entirely to target lowering.
 template <role Role, class Result,
           loom::memory_access Access = loom::memory_access::inferred, class T,
           loom::type::size_type... Extents, class Encoding, class Shape,
@@ -75,12 +80,25 @@ template <role Role, class Result,
     loom::type::view<loom::type::shape<Extents...>, T, Encoding> source,
     Origin origin, Shape logical_shape, Auxiliary auxiliary);
 
-// Stores one target-shaped carrier at a full-rank logical origin.
+// Stores one logical fragment carrier at a full-rank logical origin. Target
+// lowering maps its owned physical representation back to these coordinates.
 template <role Role, loom::memory_access Access = loom::memory_access::inferred,
           class Vector, class T, loom::type::size_type... Extents,
           class Encoding, class Shape,
           class Origin = loom::type::coordinates<sizeof...(Extents)>>
 [[loom::op("vector.fragment.store", "memory_access")]] void store(
+    Vector value,
+    loom::type::view<loom::type::shape<Extents...>, T, Encoding> destination,
+    Origin origin, Shape logical_shape);
+
+// Stores only logical fragment cells whose destination coordinates are inside
+// the view. The complete fragment may lie outside the destination; those cells
+// have no memory effect.
+template <role Role, loom::memory_access Access = loom::memory_access::inferred,
+          class Vector, class T, loom::type::size_type... Extents,
+          class Encoding, class Shape,
+          class Origin = loom::type::coordinates<sizeof...(Extents)>>
+[[loom::op("vector.fragment.store.clip", "memory_access")]] void store_clipped(
     Vector value,
     loom::type::view<loom::type::shape<Extents...>, T, Encoding> destination,
     Origin origin, Shape logical_shape);

@@ -12,6 +12,7 @@
 #include "loom/ir/module.h"
 #include "loom/ir/scalar_type.h"
 #include "loom/ops/op_defs.h"
+#include "loom/ops/vector/fragment.h"
 #include "loom/ops/vector/ops.h"
 #include "loom/rewrite/rewriter.h"
 #include "loom/target/contract.h"
@@ -1783,9 +1784,87 @@ static bool loom_vector_component_shaped_load_root(
   return true;
 }
 
-// Preserves the complete selected component and its shaped load roots through
-// eager legalization. The view linearizer then exposes proven row-contiguous
-// packets before complete target legalization revisits the component.
+static bool loom_vector_component_is_matrix_semantic(const loom_op_t* op) {
+  return loom_vector_mma_isa(op) || loom_vector_fragment_isa(op) ||
+         loom_vector_fragment_load_isa(op) ||
+         loom_vector_fragment_repack_isa(op) ||
+         loom_vector_fragment_store_isa(op) ||
+         loom_vector_fragment_store_clip_isa(op);
+}
+
+static bool loom_vector_component_value_has_matrix_representation(
+    const loom_vector_component_plan_t* plan, loom_value_id_t value) {
+  const loom_value_facts_t facts =
+      loom_value_fact_table_lookup(plan->context->fact_table, value);
+  return loom_vector_fragment_facts_storage_family(
+             &plan->context->fact_table->context, facts) !=
+             LOOM_VECTOR_FRAGMENT_STORAGE_FAMILY_UNRESOLVED ||
+         loom_vector_fragment_facts_representation_origin(
+             &plan->context->fact_table->context, facts) !=
+             LOOM_VALUE_ID_INVALID;
+}
+
+static bool loom_vector_component_has_matrix_fragment(
+    const loom_vector_component_plan_t* plan,
+    const loom_vector_component_t* component) {
+  uint32_t member_index = component->first_member_index;
+  while (member_index != LOOM_VECTOR_COMPONENT_INDEX_INVALID) {
+    const loom_op_t* op = plan->records[member_index].op;
+    if (loom_vector_component_is_matrix_semantic(op)) {
+      return true;
+    }
+    const loom_value_id_t* operands = loom_op_const_operands(op);
+    for (uint16_t i = 0; i < op->operand_count; ++i) {
+      if (loom_vector_component_value_has_matrix_representation(plan,
+                                                                operands[i])) {
+        return true;
+      }
+    }
+    const loom_value_id_t* results = loom_op_const_results(op);
+    for (uint16_t i = 0; i < op->result_count; ++i) {
+      if (loom_vector_component_value_has_matrix_representation(plan,
+                                                                results[i])) {
+        return true;
+      }
+    }
+    member_index = plan->records[member_index].next_member_index;
+  }
+  return false;
+}
+
+static iree_status_t loom_vector_component_defer_members(
+    loom_vector_component_plan_t* plan,
+    const loom_vector_component_t* component) {
+  uint32_t member_index = component->first_member_index;
+  while (member_index != LOOM_VECTOR_COMPONENT_INDEX_INVALID) {
+    const loom_vector_component_record_t* record = &plan->records[member_index];
+    IREE_RETURN_IF_ERROR(
+        plan->callbacks.deferred_fn(plan->callbacks.user_data, record->op));
+    member_index = record->next_member_index;
+  }
+  return iree_ok_status();
+}
+
+// Preserves matrix-fragment expressions through eager legalization so final
+// callgraph normalization can choose one native-or-distributed representation
+// for their complete connected semantics. This check must precede packet-width
+// and memory-root exits because those decisions cannot split the expression.
+static iree_status_t loom_vector_component_defer_matrix_component(
+    loom_vector_component_plan_t* plan,
+    const loom_vector_component_t* component, bool* out_deferred) {
+  *out_deferred = false;
+  if (plan->context->mode != LOOM_TARGET_LEGALIZATION_MODE_EAGER ||
+      plan->callbacks.deferred_fn == NULL ||
+      !loom_vector_component_has_matrix_fragment(plan, component)) {
+    return iree_ok_status();
+  }
+  *out_deferred = true;
+  return loom_vector_component_defer_members(plan, component);
+}
+
+// Preserves ordinary shaped-load components after store packet ownership has
+// had its existing first claim. The view linearizer then exposes proven row-
+// contiguous packets before complete target legalization revisits them.
 static iree_status_t loom_vector_component_defer_shaped_load_component(
     loom_vector_component_plan_t* plan,
     const loom_vector_component_t* component, bool* out_deferred) {
@@ -1794,7 +1873,6 @@ static iree_status_t loom_vector_component_defer_shaped_load_component(
       plan->callbacks.deferred_fn == NULL) {
     return iree_ok_status();
   }
-
   uint32_t member_index = component->first_member_index;
   while (member_index != LOOM_VECTOR_COMPONENT_INDEX_INVALID) {
     const loom_vector_component_record_t* record = &plan->records[member_index];
@@ -1819,15 +1897,7 @@ static iree_status_t loom_vector_component_defer_shaped_load_component(
   if (!*out_deferred) {
     return iree_ok_status();
   }
-
-  member_index = component->first_member_index;
-  while (member_index != LOOM_VECTOR_COMPONENT_INDEX_INVALID) {
-    const loom_vector_component_record_t* record = &plan->records[member_index];
-    IREE_RETURN_IF_ERROR(
-        plan->callbacks.deferred_fn(plan->callbacks.user_data, record->op));
-    member_index = record->next_member_index;
-  }
-  return iree_ok_status();
+  return loom_vector_component_defer_members(plan, component);
 }
 
 static iree_status_t loom_vector_component_prepare_packetized_load_roots(
@@ -1910,6 +1980,12 @@ static iree_status_t loom_vector_component_prepare_packetized_load_roots(
 
 static iree_status_t loom_vector_component_prepare_memory_roots(
     loom_vector_component_plan_t* plan, loom_vector_component_t* component) {
+  bool deferred = false;
+  IREE_RETURN_IF_ERROR(
+      loom_vector_component_defer_matrix_component(plan, component, &deferred));
+  if (deferred) {
+    return iree_ok_status();
+  }
   if (component->packet_lane_count == 0) {
     return iree_ok_status();
   }
@@ -1931,7 +2007,6 @@ static iree_status_t loom_vector_component_prepare_memory_roots(
     }
   }
 
-  bool deferred = false;
   IREE_RETURN_IF_ERROR(loom_vector_component_defer_shaped_load_component(
       plan, component, &deferred));
   if (deferred) {

@@ -25,10 +25,32 @@ iree_status_t loom_runtime_memory_pool_query_geometry(
       iree_max(capabilities->reservation_granularity,
                iree_max(capabilities->mapping_granularity,
                         requirements.minimum_granularity));
+  if (minimum > capabilities->max_alignment) {
+    return iree_make_status(IREE_STATUS_UNAVAILABLE,
+                            "elastic backing alignment %" PRIdsz
+                            " exceeds the virtual reservation maximum %" PRIdsz,
+                            minimum, capabilities->max_alignment);
+  }
+  const iree_device_size_t alignment_slack =
+      minimum - capabilities->reservation_granularity;
+  if (capabilities->max_byte_length <= alignment_slack) {
+    return iree_make_status(
+        IREE_STATUS_UNAVAILABLE,
+        "virtual address geometry cannot hold one aligned reservation");
+  }
+  iree_device_size_t maximum_reservation_size =
+      capabilities->max_byte_length - alignment_slack;
+  maximum_reservation_size -= maximum_reservation_size % minimum;
   iree_hal_pool_capabilities_t source_capabilities;
   iree_hal_pool_query_capabilities(storage_pool, &source_capabilities);
   const iree_device_size_t minimum_size = iree_device_align(
       iree_max(minimum, source_capabilities.min_allocation_size), minimum);
+  if (maximum_reservation_size < minimum_size) {
+    return iree_make_status(IREE_STATUS_UNAVAILABLE,
+                            "virtual reservation maximum %" PRIdsz
+                            " is smaller than the source minimum %" PRIdsz,
+                            maximum_reservation_size, minimum_size);
+  }
   if (!backing_size) {
     backing_size = iree_max(minimum_size, requirements.recommended_granularity);
   }
@@ -59,6 +81,7 @@ iree_status_t loom_runtime_memory_pool_query_geometry(
       .backing_size = backing_size,
       .granularity = minimum,
       .minimum_size = minimum_size,
+      .maximum_reservation_size = maximum_reservation_size,
   };
   return iree_ok_status();
 }

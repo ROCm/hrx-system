@@ -405,8 +405,13 @@ class CxxRenderer(CxxFunctionRenderer):
         value = self.expression(resolved.value_id("value"))
         view = self.expression(resolved.value_id("view"))
         arguments = ", ".join([value, view, origin, shape])
+        member = (
+            "store_clipped"
+            if operation.name == "vector.fragment.store.clip"
+            else "store"
+        )
         self.writer.line(
-            f"loom::vector::fragment::store<{', '.join(selectors)}>({arguments});"
+            f"loom::vector::fragment::{member}<{', '.join(selectors)}>({arguments});"
         )
         return ("role", "static_indices", *projected_flags)
 
@@ -728,7 +733,7 @@ class CxxRenderer(CxxFunctionRenderer):
                 "static_indices",
                 *projected_flags,
             )
-        if name == "vector.fragment.store":
+        if name in {"vector.fragment.store", "vector.fragment.store.clip"}:
             return self._render_fragment_store(operation)
         return None
 

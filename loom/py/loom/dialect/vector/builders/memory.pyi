@@ -44,6 +44,21 @@ class VectorMemoryMixin:
         cache_temporal: str | None = ...,
         location_id: int | None = ...,
     ) -> None: ...
+    def fragment_store_clip(
+        self,
+        *,
+        role: str,
+        memory_flags: str = ...,
+        value: ValueRef,
+        view: ValueRef,
+        indices: list[int | ValueRef],
+        blocks: ValueRef | None = ...,
+        rows: ValueRef,
+        columns: ValueRef,
+        cache_scope: str | None = ...,
+        cache_temporal: str | None = ...,
+        location_id: int | None = ...,
+    ) -> None: ...
     def load(
         self,
         *,

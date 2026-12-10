@@ -700,8 +700,8 @@ iree_status_t loom_low_lower_source_memory_observe(
       .prepared_plan = loom_low_lower_plan_empty(),
   };
   loom_low_source_memory_axis_byte_stride_t* axis_byte_strides = NULL;
-  if (loom_vector_memory_op_footprint_kind(context->module, source_op) ==
-      LOOM_VECTOR_MEMORY_FOOTPRINT_FRAGMENT) {
+  if (loom_vector_memory_footprint_kind_is_fragment(
+          loom_vector_memory_op_footprint_kind(context->module, source_op))) {
     const loom_memory_access_t access =
         loom_memory_access_cast(context->module, source_op);
     const loom_type_t view_type = loom_module_value_type(

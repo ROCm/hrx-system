@@ -1,0 +1,295 @@
+// The same authored clipped publication uses two subgroup-owned scratch tiles
+// at width 32. No target identity participates in the staged realization.
+// RUN: pass target-legalize{mode=eager},canonicalize,cse,dce
+
+test.target<linear_subgroups> @target {subgroup_size = 32}
+
+kernel.def target(@target) @publish() {
+  %unit = index.constant 1 : index
+  %width = index.constant 64 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%width, %unit, %unit) : index
+} launch(%output: buffer, %fragment_data: vector<8xf32>, %origin: index) {
+  %base = index.constant 0 : offset
+  %aligned = buffer.assume.alignment %output {minimum_alignment = 16} : buffer
+  %destination = buffer.view %aligned[%base] : buffer -> view<17x17xf32>
+  %tile = index.constant 16 : index
+  %fragment = vector.fragment<result> %fragment_data shape [%tile, %tile] : vector<8xf32>
+  vector.fragment.store.clip<result> %fragment, %destination[%origin, %origin] shape [%tile, %tile] : vector<8xf32>, view<17x17xf32>
+  kernel.return
+}
+
+// ----
+test.target<linear_subgroups> @target {subgroup_size = 32}
+
+kernel.def target(@target) @publish() {
+  %unit = index.constant 1 : index
+  %width = index.constant 64 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%width, %unit, %unit) : index
+} launch(%output: buffer, %fragment_data: vector<8xf32>, %origin: index) {
+  %base = index.constant 0 : offset
+  %aligned = buffer.assume.alignment %output {minimum_alignment = 16} : buffer
+  %destination = buffer.view %aligned[%base] : buffer -> view<17x17xf32>
+  %tile = index.constant 16 : index
+  %fragment = vector.fragment<result> %fragment_data shape [%tile, %tile] : vector<8xf32>
+  %10 = index.constant 2048 : offset
+  %12 = index.constant 0 : index
+  %14 = buffer.alloca<workgroup> align(16) %10 : buffer
+  %15 = buffer.view %14[%base] : buffer -> view<16x32xf32>
+  %16 = kernel.subgroup.id : index
+  %48 = index.constant 4 : index
+  %49 = index.shli %16, %48 : index
+  vector.fragment.store<result> %fragment, %15[%12, %49] shape [%tile, %tile] : vector<8xf32>, view<16x32xf32>
+  kernel.barrier<workgroup> scope(subgroup) ordering(acq_rel)
+  %19 = kernel.subgroup.lane.id : index
+  %42 = index.constant 32 : index
+  %21 = index.constant 256 : index
+  scf.for %22 = [%19 to %21 step %42] {
+    %47 = index.shrui %22, %48 : index
+    %44 = index.constant 15 : index
+    %45 = index.andi %22, %44 : index
+    %39 = index.assume %45 [range(%45, 0, 15)] : index
+    %27 = index.add %49, %39 : index
+    %28 = index.add %origin, %47 : index
+    %29 = index.add %origin, %39 : index
+    %30 = index.constant 17 : index
+    %31 = index.cmp ult, %28, %30 : index
+    %33 = index.cmp ult, %29, %30 : index
+    %34 = scalar.andi %31, %33 : i1
+    scf.if %34 {
+      %41 = index.assume %29 [ge(%29, 0), lt(%29, 17)] : index
+      %40 = index.assume %28 [ge(%28, 0), lt(%28, 17)] : index
+      %35 = view.load %15[%47, %27] : view<16x32xf32> -> f32
+      view.store %35, %destination[%40, %41] : f32, view<17x17xf32>
+    }
+  }
+  kernel.barrier<workgroup> scope(subgroup) ordering(acq_rel)
+  kernel.return
+}
+
+// ====
+
+// A lane-strided copy cannot cover cells assigned to inactive lanes in a
+// partial subgroup. Leave the operation for another semantic realization.
+// RUN: pass target-legalize{mode=eager},canonicalize,cse,dce
+
+test.target<linear_subgroups> @target {subgroup_size = 32}
+
+kernel.def target(@target) @partial_workgroup() {
+  %unit = index.constant 1 : index
+  %width = index.constant 48 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%width, %unit, %unit) : index
+} launch(%output: buffer, %fragment_data: vector<8xf32>, %origin: index) {
+  %base = index.constant 0 : offset
+  %destination = buffer.view %output[%base] : buffer -> view<17x17xf32>
+  %tile = index.constant 16 : index
+  %fragment = vector.fragment<result> %fragment_data shape [%tile, %tile] : vector<8xf32>
+  vector.fragment.store.clip<result> %fragment, %destination[%origin, %origin] shape [%tile, %tile] : vector<8xf32>, view<17x17xf32>
+  kernel.return
+}
+
+// ----
+test.target<linear_subgroups> @target {subgroup_size = 32}
+
+kernel.def target(@target) @partial_workgroup() {
+  %unit = index.constant 1 : index
+  %width = index.constant 48 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%width, %unit, %unit) : index
+} launch(%output: buffer, %fragment_data: vector<8xf32>, %origin: index) {
+  %base = index.constant 0 : offset
+  %destination = buffer.view %output[%base] : buffer -> view<17x17xf32>
+  %tile = index.constant 16 : index
+  %fragment = vector.fragment<result> %fragment_data shape [%tile, %tile] : vector<8xf32>
+  vector.fragment.store.clip<result> %fragment, %destination[%origin, %origin] shape [%tile, %tile] : vector<8xf32>, view<17x17xf32>
+  kernel.return
+}
+
+// ====
+
+// Scratch barriers require every active lane in the subgroup to execute the
+// publication. A lane-varying control region therefore remains untouched.
+// RUN: pass target-legalize{mode=eager},canonicalize,cse,dce
+
+test.target<linear_subgroups> @target {subgroup_size = 32}
+
+kernel.def target(@target) @divergent_publication() {
+  %unit = index.constant 1 : index
+  %width = index.constant 32 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%width, %unit, %unit) : index
+} launch(%output: buffer, %fragment_data: vector<8xf32>, %origin: index) {
+  %base = index.constant 0 : offset
+  %destination = buffer.view %output[%base] : buffer -> view<17x17xf32>
+  %tile = index.constant 16 : index
+  %fragment = vector.fragment<result> %fragment_data shape [%tile, %tile] : vector<8xf32>
+  %lane = kernel.subgroup.lane.id : index
+  %active_lanes = index.constant 16 : index
+  %active = index.cmp ult, %lane, %active_lanes : index
+  scf.if %active {
+    vector.fragment.store.clip<result> %fragment, %destination[%origin, %origin] shape [%tile, %tile] : vector<8xf32>, view<17x17xf32>
+  }
+  kernel.return
+}
+
+// ----
+test.target<linear_subgroups> @target {subgroup_size = 32}
+
+kernel.def target(@target) @divergent_publication() {
+  %unit = index.constant 1 : index
+  %width = index.constant 32 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%width, %unit, %unit) : index
+} launch(%output: buffer, %fragment_data: vector<8xf32>, %origin: index) {
+  %base = index.constant 0 : offset
+  %destination = buffer.view %output[%base] : buffer -> view<17x17xf32>
+  %tile = index.constant 16 : index
+  %fragment = vector.fragment<result> %fragment_data shape [%tile, %tile] : vector<8xf32>
+  %lane = kernel.subgroup.lane.id : index
+  %active = index.cmp ult, %lane, %tile : index
+  scf.if %active {
+    vector.fragment.store.clip<result> %fragment, %destination[%origin, %origin] shape [%tile, %tile] : vector<8xf32>, view<17x17xf32>
+  }
+  kernel.return
+}
+
+// ====
+
+// Staged publication preserves the fragment-store numeric conversion contract.
+// Conversion occurs only for live destination cells after clipping.
+// RUN: pass target-legalize{mode=eager},canonicalize,cse,dce
+
+test.target<linear_subgroups> @target {subgroup_size = 32}
+
+kernel.def target(@target) @publish_narrowed() {
+  %unit = index.constant 1 : index
+  %width = index.constant 32 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%width, %unit, %unit) : index
+} launch(%output: buffer, %fragment_data: vector<16xf32>, %origin: index) {
+  %base = index.constant 0 : offset
+  %aligned = buffer.assume.alignment %output {minimum_alignment = 16} : buffer
+  %destination = buffer.view %aligned[%base] : buffer -> view<3x17x17xbf16>
+  %blocks = index.constant 2 : index
+  %tile = index.constant 16 : index
+  %fragment = vector.fragment<result> %fragment_data shape [blocks(%blocks), %tile, %tile] : vector<16xf32>
+  vector.fragment.store.clip<result> %fragment, %destination[%origin, %origin, %origin] shape [blocks(%blocks), %tile, %tile] : vector<16xf32>, view<3x17x17xbf16>
+  kernel.return
+}
+
+// ----
+test.target<linear_subgroups> @target {subgroup_size = 32}
+
+kernel.def target(@target) @publish_narrowed() {
+  %unit = index.constant 1 : index
+  %width = index.constant 32 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%width, %unit, %unit) : index
+} launch(%output: buffer, %fragment_data: vector<16xf32>, %origin: index) {
+  %base = index.constant 0 : offset
+  %aligned = buffer.assume.alignment %output {minimum_alignment = 16} : buffer
+  %destination = buffer.view %aligned[%base] : buffer -> view<3x17x17xbf16>
+  %blocks = index.constant 2 : index
+  %tile = index.constant 16 : index
+  %fragment = vector.fragment<result> %fragment_data shape [blocks(%blocks), %tile, %tile] : vector<16xf32>
+  %11 = index.constant 2048 : offset
+  %13 = index.constant 0 : index
+  %15 = buffer.alloca<workgroup> align(16) %11 : buffer
+  %16 = buffer.view %15[%base] : buffer -> view<2x16x16xf32>
+  vector.fragment.store<result> %fragment, %16[%13, %13, %13] shape [blocks(%blocks), %tile, %tile] : vector<16xf32>, view<2x16x16xf32>
+  kernel.barrier<workgroup> scope(subgroup) ordering(acq_rel)
+  %17 = kernel.subgroup.lane.id : index
+  %51 = index.constant 32 : index
+  %19 = index.constant 512 : index
+  scf.for %20 = [%17 to %19 step %51] {
+    %60 = index.constant 4 : index
+    %61 = index.shrui %20, %60 : index
+    %58 = index.constant 15 : index
+    %59 = index.andi %20, %58 : index
+    %47 = index.assume %59 [range(%59, 0, 15)] : index
+    %56 = index.shrui %61, %60 : index
+    %54 = index.andi %61, %58 : index
+    %43 = index.assume %54 [range(%54, 0, 15)] : index
+    %27 = index.add %origin, %56 : index
+    %28 = index.add %origin, %43 : index
+    %29 = index.add %origin, %47 : index
+    %30 = index.constant 3 : index
+    %31 = index.cmp ult, %27, %30 : index
+    %32 = index.constant 17 : index
+    %33 = index.cmp ult, %28, %32 : index
+    %34 = scalar.andi %31, %33 : i1
+    %36 = index.cmp ult, %29, %32 : index
+    %37 = scalar.andi %34, %36 : i1
+    scf.if %37 {
+      %50 = index.assume %29 [ge(%29, 0), lt(%29, 17)] : index
+      %49 = index.assume %28 [ge(%28, 0), lt(%28, 17)] : index
+      %48 = index.assume %27 [ge(%27, 0), lt(%27, 3)] : index
+      %38 = view.load %16[%56, %43, %47] : view<2x16x16xf32> -> f32
+      %39 = scalar.fptrunc %38 : f32 to bf16
+      view.store %39, %destination[%48, %49, %50] : bf16, view<3x17x17xbf16>
+    }
+  }
+  kernel.barrier<workgroup> scope(subgroup) ordering(acq_rel)
+  kernel.return
+}
+
+// ====
+
+// Width 64 changes only the execution topology: one subgroup owns the tile and
+// the scalar-copy loop advances by 64 lanes. The authored kernel is unchanged.
+// RUN: pass target-legalize{mode=eager},canonicalize,cse,dce
+
+test.target<linear_subgroups> @target {subgroup_size = 64}
+
+kernel.def target(@target) @publish() {
+  %unit = index.constant 1 : index
+  %width = index.constant 64 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%width, %unit, %unit) : index
+} launch(%output: buffer, %fragment_data: vector<8xf32>, %origin: index) {
+  %base = index.constant 0 : offset
+  %aligned = buffer.assume.alignment %output {minimum_alignment = 16} : buffer
+  %destination = buffer.view %aligned[%base] : buffer -> view<17x17xf32>
+  %tile = index.constant 16 : index
+  %fragment = vector.fragment<result> %fragment_data shape [%tile, %tile] : vector<8xf32>
+  vector.fragment.store.clip<result> %fragment, %destination[%origin, %origin] shape [%tile, %tile] : vector<8xf32>, view<17x17xf32>
+  kernel.return
+}
+
+// ----
+test.target<linear_subgroups> @target {subgroup_size = 64}
+
+kernel.def target(@target) @publish() {
+  %unit = index.constant 1 : index
+  %width = index.constant 64 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%width, %unit, %unit) : index
+} launch(%output: buffer, %fragment_data: vector<8xf32>, %origin: index) {
+  %base = index.constant 0 : offset
+  %aligned = buffer.assume.alignment %output {minimum_alignment = 16} : buffer
+  %destination = buffer.view %aligned[%base] : buffer -> view<17x17xf32>
+  %tile = index.constant 16 : index
+  %fragment = vector.fragment<result> %fragment_data shape [%tile, %tile] : vector<8xf32>
+  %10 = index.constant 1024 : offset
+  %12 = index.constant 0 : index
+  %14 = buffer.alloca<workgroup> align(16) %10 : buffer
+  %15 = buffer.view %14[%base] : buffer -> view<16x16xf32>
+  vector.fragment.store<result> %fragment, %15[%12, %12] shape [%tile, %tile] : vector<8xf32>, view<16x16xf32>
+  kernel.barrier<workgroup> scope(subgroup) ordering(acq_rel)
+  %16 = kernel.subgroup.lane.id : index
+  %38 = index.constant 64 : index
+  %18 = index.constant 256 : index
+  scf.for %19 = [%16 to %18 step %38] {
+    %42 = index.constant 4 : index
+    %43 = index.shrui %19, %42 : index
+    %40 = index.constant 15 : index
+    %41 = index.andi %19, %40 : index
+    %35 = index.assume %41 [range(%41, 0, 15)] : index
+    %24 = index.add %origin, %43 : index
+    %25 = index.add %origin, %35 : index
+    %26 = index.constant 17 : index
+    %27 = index.cmp ult, %24, %26 : index
+    %29 = index.cmp ult, %25, %26 : index
+    %30 = scalar.andi %27, %29 : i1
+    scf.if %30 {
+      %37 = index.assume %25 [ge(%25, 0), lt(%25, 17)] : index
+      %36 = index.assume %24 [ge(%24, 0), lt(%24, 17)] : index
+      %31 = view.load %15[%43, %35] : view<16x16xf32> -> f32
+      view.store %31, %destination[%36, %37] : f32, view<17x17xf32>
+    }
+  }
+  kernel.barrier<workgroup> scope(subgroup) ordering(acq_rel)
+  kernel.return
+}

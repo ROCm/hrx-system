@@ -12,6 +12,7 @@
 #include "loom/codegen/low/lower/source_query.h"
 #include "loom/codegen/low/lower/source_selection.h"
 #include "loom/codegen/low/pipeline/pass_environment.h"
+#include "loom/codegen/low/transforms/pipeline/matrix_fragment_selection.h"
 #include "loom/codegen/low/transforms/pipeline/source_invocation_facts.h"
 #include "loom/codegen/low/transforms/pipeline/target_legalize_options.h"
 #include "loom/codegen/low/transforms/pipeline/target_legalize_preflight.h"
@@ -23,6 +24,7 @@
 #include "loom/ops/low/ops.h"
 #include "loom/ops/op_defs.h"
 #include "loom/ops/scalar/ops.h"
+#include "loom/ops/vector/fragment.h"
 #include "loom/pass/pipeline.h"
 #include "loom/pass/registry.h"
 #include "loom/pass/value_facts.h"
@@ -123,6 +125,8 @@ typedef struct loom_low_target_legalize_function_state_t {
   loom_target_legalization_context_t legalization_context;
   // Authored contract results retained by the current component packet plan.
   loom_vector_component_packet_query_cache_t packet_query_cache;
+  // Common matrix layouts selected during the current fixed-point iteration.
+  loom_low_matrix_fragment_layout_table_t matrix_fragment_layouts;
   // Packet-materialized value ranges awaiting the next component plan.
   struct {
     // Monotonic half-open ranges created during the current worklist.
@@ -1095,6 +1099,11 @@ static iree_status_t loom_low_target_legalize_query_contract(
     loom_target_contract_query_result_t* out_result) {
   loom_low_target_legalize_function_state_t* state =
       (loom_low_target_legalize_function_state_t*)user_data;
+  if (loom_low_matrix_fragment_selection_query_contract(
+          &state->matrix_fragment_layouts, environment, source_op,
+          out_result)) {
+    return iree_ok_status();
+  }
   IREE_RETURN_IF_ERROR(loom_low_target_legalize_ensure_query_scope(
       state, environment->fact_table));
   if (environment->vector_lane_projection.source_lane_count == 0) {
@@ -1628,6 +1637,26 @@ static iree_status_t loom_low_target_legalize_fold_region_branch(
   return iree_ok_status();
 }
 
+static iree_status_t loom_low_target_legalize_matrix_rewrite_op(
+    void* user_data, loom_greedy_rewrite_driver_t* driver, loom_op_t* op,
+    loom_greedy_rewrite_result_t* result, bool* out_changed) {
+  return loom_low_target_legalize_rewrite_op(
+      (loom_low_target_legalize_function_state_t*)user_data, driver, op, result,
+      out_changed);
+}
+
+static void loom_low_target_legalize_matrix_reset_query_scope(void* user_data) {
+  loom_low_target_legalize_reset_query_scope(
+      (loom_low_target_legalize_function_state_t*)user_data);
+}
+
+static void loom_low_target_legalize_matrix_record_rewrites(
+    void* user_data, uint32_t rewrite_count) {
+  loom_low_target_legalize_function_state_t* state =
+      (loom_low_target_legalize_function_state_t*)user_data;
+  state->statistics->ops_rewritten += rewrite_count;
+}
+
 static iree_status_t loom_low_target_legalize_begin_iteration(
     void* user_data, loom_greedy_rewrite_driver_t* driver,
     loom_region_t* region, loom_greedy_rewrite_result_t* result,
@@ -1661,6 +1690,24 @@ static iree_status_t loom_low_target_legalize_begin_iteration(
     }
   }
   state->pending_packet_plan_values.count = 0;
+  bool matrix_changed = false;
+  bool stop_iteration = false;
+  IREE_RETURN_IF_ERROR(loom_low_matrix_fragment_selection_begin_iteration(
+      &state->legalization_context, &state->matrix_fragment_layouts,
+      (loom_low_matrix_fragment_selection_callbacks_t){
+          .user_data = state,
+          .rewrite_op = loom_low_target_legalize_matrix_rewrite_op,
+          .reset_query_scope =
+              loom_low_target_legalize_matrix_reset_query_scope,
+          .record_rewrites = loom_low_target_legalize_matrix_record_rewrites,
+      },
+      state->preflight.error_count == 0, driver, region, result,
+      &matrix_changed, &stop_iteration));
+  *out_changed |= matrix_changed;
+  if (stop_iteration) {
+    return iree_ok_status();
+  }
+
   if (state->preflight.error_count != 0 ||
       state->legalization_context.vector_packet_policy == NULL ||
       state->legalization_context.policy ==
@@ -1670,9 +1717,6 @@ static iree_status_t loom_low_target_legalize_begin_iteration(
     return iree_ok_status();
   }
 
-  state->legalization_context.fact_table = driver->fact_table;
-  state->legalization_context.rewriter = &driver->rewriter;
-  state->legalization_context.arena = driver->scratch_arena;
   IREE_RETURN_IF_ERROR(loom_target_legalization_resolve_function_analysis(
       &state->legalization_context));
   uint32_t rewritten_op_count = 0;
@@ -1766,18 +1810,26 @@ static bool loom_low_target_legalize_function_has_source_vector_carriers(
       loom_func_like_arg_ids(function, &argument_count);
   for (uint16_t i = 0; i < argument_count; ++i) {
     const loom_type_t type = loom_module_value_type(module, argument_ids[i]);
+    const bool distributed = loom_vector_fragment_value_has_distributed_storage(
+        fact_table, argument_ids[i]);
     if (loom_type_is_vector(type) &&
-        !callback.fn(callback.user_data, target_facts, module, fact_table,
-                     argument_ids[i], type)) {
+        !callback.fn(callback.user_data, target_facts, module,
+                     distributed ? NULL : fact_table,
+                     distributed ? LOOM_VALUE_ID_INVALID : argument_ids[i],
+                     type)) {
       return false;
     }
   }
   const loom_value_id_t* result_ids = loom_op_const_results(function.op);
   for (uint16_t i = 0; i < function.op->result_count; ++i) {
     const loom_type_t type = loom_module_value_type(module, result_ids[i]);
+    const bool distributed = loom_vector_fragment_value_has_distributed_storage(
+        fact_table, result_ids[i]);
     if (loom_type_is_vector(type) &&
-        !callback.fn(callback.user_data, target_facts, module, fact_table,
-                     result_ids[i], type)) {
+        !callback.fn(callback.user_data, target_facts, module,
+                     distributed ? NULL : fact_table,
+                     distributed ? LOOM_VALUE_ID_INVALID : result_ids[i],
+                     type)) {
       return false;
     }
   }

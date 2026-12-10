@@ -79,8 +79,9 @@ class CaseCommandProgramTest : public ::testing::Test {
     loom_op_t* declaration = nullptr;
     IREE_CHECK_OK(loom_kernel_decl_build(
         &module_builder_, /*build_flags=*/0, /*retain=*/0,
-        loom_symbol_ref_null(), LOOM_STRING_ID_INVALID, /*export_linkage=*/0,
-        symbol, workload_types, workload_count, argument_types, argument_count,
+        loom_symbol_ref_null(), loom_parameterized_attr_array_empty(),
+        LOOM_STRING_ID_INVALID, /*export_linkage=*/0, symbol, workload_types,
+        workload_count, argument_types, argument_count,
         /*predicates=*/nullptr, /*predicates_count=*/0, LOOM_LOCATION_UNKNOWN,
         &declaration));
     return symbol;

@@ -21,6 +21,7 @@
 #include "loom/ops/op_defs.h"
 #include "loom/ops/scf/ops.h"
 #include "loom/ops/type_registry.h"
+#include "loom/ops/vector/fragment.h"
 #include "loom/target/registers.h"
 #include "loom/util/walk.h"
 
@@ -585,11 +586,18 @@ static iree_status_t loom_target_low_legality_verify_type(
       return loom_target_low_legality_emit_type_constraint(
           context, op, type, IREE_SV("vector.lane_count_u32"));
     }
+    const loom_value_fact_table_t* fact_table =
+        context->options->environment->fact_table;
+    if (loom_vector_fragment_value_has_distributed_storage(fact_table,
+                                                           value_id)) {
+      fact_table = NULL;
+      value_id = LOOM_VALUE_ID_INVALID;
+    }
     if (vector_carrier_supported.fn != NULL &&
         !vector_carrier_supported.fn(
             vector_carrier_supported.user_data,
             context->options->environment->target_facts, context->module,
-            context->options->environment->fact_table, value_id, type)) {
+            fact_table, value_id, type)) {
       return loom_target_low_legality_emit_type_constraint(
           context, op, type, IREE_SV("vector.target_carrier"));
     }

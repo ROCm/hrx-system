@@ -18,7 +18,8 @@ Half16 fragment_origins(Input source, Output output, loomt::index row,
       source, loomt::indices{row, loomt::index{4}}, fragment::shape{m, n});
   fragment::store<fragment::role::result, loom::memory_access::may_alias>(
       fixed, output, {0, 0}, fragment::shape{m, n});
-  fragment::store<fragment::role::result, loom::memory_access::may_alias>(
+  fragment::store_clipped<fragment::role::result,
+                          loom::memory_access::may_alias>(
       mixed, output, loomt::indices{row, loomt::index{8}},
       fragment::shape{m, n});
   return fixed;
@@ -39,6 +40,6 @@ Float16x16 fragment_origins(loom::type::view<loom::type::shape<16, 16>, const st
   Float16x16 fixed = loom::vector::fragment::load<loom::vector::fragment::role::lhs, Float16x16, loom::memory_access::may_alias>(source, loom::type::indices{loom::type::index{0}, loom::type::index{4}}, loom::vector::fragment::shape{loom::index::cast(static_cast<long long>(m)), loom::index::cast(static_cast<long long>(n))});
   Float16x16 mixed = loom::vector::fragment::load<loom::vector::fragment::role::rhs, Float16x16, loom::memory_access::may_alias>(source, loom::type::indices{row, loom::type::index{4}}, loom::vector::fragment::shape{loom::index::cast(static_cast<long long>(m)), loom::index::cast(static_cast<long long>(n))});
   loom::vector::fragment::store<loom::vector::fragment::role::result, loom::memory_access::may_alias>(fixed, output, loom::type::indices{loom::type::index{0}, loom::type::index{0}}, loom::vector::fragment::shape{loom::index::cast(static_cast<long long>(m)), loom::index::cast(static_cast<long long>(n))});
-  loom::vector::fragment::store<loom::vector::fragment::role::result, loom::memory_access::may_alias>(mixed, output, loom::type::indices{row, loom::type::index{8}}, loom::vector::fragment::shape{loom::index::cast(static_cast<long long>(m)), loom::index::cast(static_cast<long long>(n))});
+  loom::vector::fragment::store_clipped<loom::vector::fragment::role::result, loom::memory_access::may_alias>(mixed, output, loom::type::indices{row, loom::type::index{8}}, loom::vector::fragment::shape{loom::index::cast(static_cast<long long>(m)), loom::index::cast(static_cast<long long>(n))});
   return fixed;
 }

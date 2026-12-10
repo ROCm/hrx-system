@@ -16,6 +16,7 @@
 #define LOOM_ANALYSIS_MATRIX_FRAGMENT_LAYOUT_H_
 
 #include "iree/base/api.h"
+#include "iree/base/internal/arena.h"
 #include "loom/analysis/contract_roles.h"
 #include "loom/analysis/native_layout.h"
 
@@ -137,6 +138,28 @@ typedef struct loom_matrix_fragment_role_layout_t {
       coordinate_projection_plan;
 } loom_matrix_fragment_role_layout_t;
 
+// Granularity at which a distributed contraction can move one source role
+// between subgroup participants. Payload transport is the general form: the
+// destination participant selects its element after receiving the source
+// participant's complete lane-local payload. Element transport is a proven
+// optimization in which every source participant selects the same payload
+// element as its destination before exchanging one scalar.
+typedef enum loom_matrix_fragment_distributed_source_transport_e {
+  LOOM_MATRIX_FRAGMENT_DISTRIBUTED_SOURCE_TRANSPORT_PAYLOAD = 0,
+  LOOM_MATRIX_FRAGMENT_DISTRIBUTED_SOURCE_TRANSPORT_ELEMENT = 1,
+  LOOM_MATRIX_FRAGMENT_DISTRIBUTED_SOURCE_TRANSPORT_COUNT_ = 2,
+} loom_matrix_fragment_distributed_source_transport_t;
+
+// Relational facts owned by one canonical distributed contraction layout.
+// These facts describe communication within the logical layout and carry no
+// target, backend, API, or hardware-family identity.
+typedef struct loom_matrix_fragment_distributed_facts_t {
+  // Proven transport granularity for LHS source elements.
+  loom_matrix_fragment_distributed_source_transport_t lhs_source_transport;
+  // Proven transport granularity for RHS source elements.
+  loom_matrix_fragment_distributed_source_transport_t rhs_source_transport;
+} loom_matrix_fragment_distributed_facts_t;
+
 typedef struct loom_matrix_fragment_layout_t {
   // Stable owner-defined layout kind. Zero means unknown or absent.
   uint32_t kind;
@@ -155,7 +178,84 @@ typedef struct loom_matrix_fragment_layout_t {
   const loom_matrix_fragment_role_layout_t* result;
   // Generated compact placement facts for this native contraction layout.
   const loom_native_contraction_facts_t* native_contraction_facts;
+  // Generated communication facts for a canonical distributed layout, or
+  // NULL for a target-owned native layout.
+  const loom_matrix_fragment_distributed_facts_t* distributed_facts;
 } loom_matrix_fragment_layout_t;
+
+// Logical role payload facts used to construct a canonical distributed
+// fragment layout. The payload is the lane-local physical carrier selected by
+// the common reference realization.
+typedef struct loom_matrix_fragment_distributed_role_t {
+  // Logical scalar width of each payload element.
+  uint16_t element_bit_count;
+  // Number of physical scalar elements carried by each subgroup lane.
+  uint16_t payload_element_count;
+} loom_matrix_fragment_distributed_role_t;
+
+// Complete static contraction request for the canonical subgroup-distributed
+// reference realization. Native target contracts remain separate and retain
+// first claim; this request contains no target descriptor or API identity.
+typedef struct loom_matrix_fragment_distributed_request_t {
+  // Fixed subgroup size participating in one distributed fragment.
+  uint16_t subgroup_size;
+  // Logical matrix tile computed by one distributed contraction.
+  loom_matrix_fragment_tile_shape_t tile_shape;
+  // Lane-local LHS payload facts.
+  loom_matrix_fragment_distributed_role_t lhs;
+  // Lane-local RHS payload facts.
+  loom_matrix_fragment_distributed_role_t rhs;
+  // Lane-local accumulator payload facts.
+  loom_matrix_fragment_distributed_role_t accumulator;
+  // Lane-local result payload facts.
+  loom_matrix_fragment_distributed_role_t result;
+} loom_matrix_fragment_distributed_request_t;
+
+// Returns whether one role carrier exactly covers a canonical distributed
+// fragment across |subgroup_size| participants. |row_count| and
+// |column_count| use the source role's authored shape order: [m, k] for LHS,
+// [k, n] for RHS, and [m, n] for accumulator/result.
+bool loom_matrix_fragment_distributed_role_is_supported(
+    uint16_t subgroup_size, loom_contract_operand_role_t role,
+    uint16_t block_count, uint16_t row_count, uint16_t column_count,
+    loom_matrix_fragment_distributed_role_t carrier);
+
+// Constructs the canonical subgroup-distributed layout for |request|. Each
+// role must cover its complete logical matrix exactly across the subgroup.
+// Lane-local payload digits occupy the innermost logical axes; participant
+// digits own the remaining axes. The accumulator and result carriers must
+// match so loop-carried values retain one representation. The returned layout
+// has no owner-defined |kind|: common scalarization consumes its coordinate
+// facts directly, and target catalogs must not reinterpret it as a native
+// layout identity.
+//
+// Returns OK with |out_layout| set to NULL when the static shape cannot be
+// represented by this realization. A non-NULL result is owned by |arena|.
+iree_status_t loom_matrix_fragment_distributed_layout_allocate(
+    iree_arena_allocator_t* arena,
+    const loom_matrix_fragment_distributed_request_t* request,
+    const loom_matrix_fragment_layout_t** out_layout);
+
+// Constructs one role of the canonical subgroup-distributed layout. This is
+// the source-boundary interpretation used to materialize a fragment load
+// before its contractions are rewritten. |row_count| and |column_count| use
+// the authored role shape order. Returns OK with NULL for an unsupported
+// static shape; a non-NULL result is owned by |arena|.
+iree_status_t loom_matrix_fragment_distributed_role_layout_allocate(
+    iree_arena_allocator_t* arena, uint16_t subgroup_size,
+    loom_contract_operand_role_t role, uint16_t block_count, uint16_t row_count,
+    uint16_t column_count, loom_matrix_fragment_distributed_role_t carrier,
+    const loom_matrix_fragment_layout_t** out_layout);
+
+// Constructs only the result-role portion of the canonical distributed
+// layout. This is the publication-side interpretation of a carrier already
+// selected by the common reference realization. Returns OK with NULL for an
+// unsupported static shape; a non-NULL result is owned by |arena|.
+iree_status_t loom_matrix_fragment_distributed_result_layout_allocate(
+    iree_arena_allocator_t* arena, uint16_t subgroup_size, uint16_t block_count,
+    uint16_t row_count, uint16_t column_count,
+    loom_matrix_fragment_distributed_role_t result,
+    const loom_matrix_fragment_layout_t** out_layout);
 
 // Applies a trusted generated coordinate projection term slice. |out_terms|
 // is cleared before the terms are accumulated.

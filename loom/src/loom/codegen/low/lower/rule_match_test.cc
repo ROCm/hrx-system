@@ -332,36 +332,44 @@ TEST(LowLowerSourceMemoryMatchTest, MatrixStrideLegality) {
                        << " axis=" << unsigned(leading_axis)
                        << " operation=" << unsigned(operation)
                        << " stride=" << test_case.stride);
-          loom_low_source_memory_axis_byte_stride_t strides[2] = {};
-          for (uint8_t axis : {0, 1}) {
-            strides[axis].kind = LOOM_LOW_SOURCE_MEMORY_AXIS_BYTE_STRIDE_STATIC;
-            strides[axis].static_byte_coefficient =
-                byte_count * (axis == leading_axis ? test_case.stride : 1);
-            strides[axis].byte_facts = loom_value_facts_exact_i64(
-                strides[axis].static_byte_coefficient);
-          }
-          const loom_low_source_memory_access_plan_t access = {
-              .operation_kind = operation,
-              .memory_space = LOOM_VALUE_FACT_MEMORY_SPACE_GLOBAL,
-              .view_rank = 2,
-              .axis_byte_strides = strides,
-              .element_byte_count = byte_count,
-              .vector_lane_count = 1,
-              .vector_lane_byte_stride = byte_count,
-              .minimum_alignment = 16,
-          };
-          uint16_t diagnostic_index = LOOM_LOW_LOWER_DIAGNOSTIC_NONE;
-          const bool expected =
-              operation == LOOM_LOW_SOURCE_MEMORY_OPERATION_LOAD
-                  ? test_case.load_matches
-                  : test_case.store_matches;
-          EXPECT_EQ(loom_low_lower_rule_source_memory_matches(
-                        &context, &constraint, &shape, &diagnostics, &access, 0,
-                        &diagnostic_index),
-                    expected);
-          if (!expected) {
-            EXPECT_EQ(diagnostic_index,
-                      LOOM_LOW_SOURCE_MEMORY_REJECTION_REASON_ELEMENT_STRIDE);
+          for (uint8_t leading_view_axis_count : {0, 1}) {
+            loom_low_source_memory_axis_byte_stride_t strides[3] = {};
+            if (leading_view_axis_count != 0) {
+              strides[0].kind =
+                  LOOM_LOW_SOURCE_MEMORY_AXIS_BYTE_STRIDE_UNMATERIALIZED;
+            }
+            for (uint8_t matrix_axis : {0, 1}) {
+              auto& stride = strides[leading_view_axis_count + matrix_axis];
+              stride.kind = LOOM_LOW_SOURCE_MEMORY_AXIS_BYTE_STRIDE_STATIC;
+              stride.static_byte_coefficient =
+                  byte_count *
+                  (matrix_axis == leading_axis ? test_case.stride : 1);
+              stride.byte_facts =
+                  loom_value_facts_exact_i64(stride.static_byte_coefficient);
+            }
+            const loom_low_source_memory_access_plan_t access = {
+                .operation_kind = operation,
+                .memory_space = LOOM_VALUE_FACT_MEMORY_SPACE_GLOBAL,
+                .view_rank = (uint8_t)(leading_view_axis_count + 2),
+                .axis_byte_strides = strides,
+                .element_byte_count = byte_count,
+                .vector_lane_count = 1,
+                .vector_lane_byte_stride = byte_count,
+                .minimum_alignment = 16,
+            };
+            uint16_t diagnostic_index = LOOM_LOW_LOWER_DIAGNOSTIC_NONE;
+            const bool expected =
+                operation == LOOM_LOW_SOURCE_MEMORY_OPERATION_LOAD
+                    ? test_case.load_matches
+                    : test_case.store_matches;
+            EXPECT_EQ(loom_low_lower_rule_source_memory_matches(
+                          &context, &constraint, &shape, &diagnostics, &access,
+                          0, &diagnostic_index),
+                      expected);
+            if (!expected) {
+              EXPECT_EQ(diagnostic_index,
+                        LOOM_LOW_SOURCE_MEMORY_REJECTION_REASON_ELEMENT_STRIDE);
+            }
           }
         }
       }

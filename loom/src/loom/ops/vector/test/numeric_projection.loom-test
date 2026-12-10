@@ -211,3 +211,51 @@ func.def @arithmetic_changes_values(%input: vector<32xbf16>, %delta: vector<32xf
   %element_types = scalar.constant 0 : i64
   func.return %source_types, %element_types : i64, i64
 }
+
+// ====
+
+// Loading an ordinary vector from a common address gives every lane the
+// same components. A fragment load distributes the tile among those lanes.
+kernel.def @tile_predicate_distribution() {
+  %unit = index.constant 1 : index
+  %wave = index.constant 32 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%wave, %unit, %unit) : index
+} launch(%input: buffer) {
+  %origin = index.constant 0 : offset
+  %tile = index.constant 16 : index
+  %view = buffer.view %input[%origin] : buffer -> view<16x16xf16>
+  %row = vector.load %view[0, 0] : view<16x16xf16> -> vector<16xf16>
+  %fragment = vector.fragment.load<lhs> %view[0, 0] shape [%tile, %tile] : view<16x16xf16> -> vector<16xf16>
+  %finite = vector.isfinitef %fragment : vector<16xf16> -> vector<16xi1>
+  %true = scalar.constant true : i1
+  %local = vector.reduce<andi> %finite, %true : vector<16xi1>, i1
+  %all = kernel.subgroup.vote.all %local : i1
+  %row_uniform = test.fact_subgroup_uniform %row : vector<16xf16> -> i1
+  %fragment_varying = test.fact_lane_varying %fragment : vector<16xf16> -> i1
+  %local_varying = test.fact_lane_varying %local : i1 -> i1
+  %vote_uniform = test.fact_subgroup_uniform %all : i1 -> i1
+  test.use %row_uniform, %fragment_varying, %local_varying, %vote_uniform : i1, i1, i1, i1
+  kernel.return
+}
+
+// ----
+kernel.def @tile_predicate_distribution() {
+  %unit = index.constant 1 : index
+  %wave = index.constant 32 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%wave, %unit, %unit) : index
+} launch(%input: buffer) {
+  %origin = index.constant 0 : offset
+  %tile = index.constant 16 : index
+  %view = buffer.view %input[%origin] : buffer -> view<16x16xf16>
+  %fragment = vector.fragment.load<lhs> %view[0, 0] shape [%tile, %tile] : view<16x16xf16> -> vector<16xf16>
+  %finite = vector.isfinitef %fragment : vector<16xf16> -> vector<16xi1>
+  %true = scalar.constant true : i1
+  %local = vector.reduce<andi> %finite, %true : vector<16xi1>, i1
+  %all = kernel.subgroup.vote.all %local : i1
+  %row_uniform = scalar.constant true : i1
+  %fragment_varying = scalar.constant true : i1
+  %local_varying = scalar.constant true : i1
+  %vote_uniform = scalar.constant true : i1
+  test.use %row_uniform, %fragment_varying, %local_varying, %vote_uniform : i1, i1, i1, i1
+  kernel.return
+}

@@ -645,7 +645,8 @@ static iree_status_t loom_vector_verify_memory_access(
 static iree_status_t loom_vector_verify_fragment_memory_origin(
     iree_diagnostic_emitter_t emitter, const loom_op_t* op,
     loom_type_t view_type, loom_attribute_t static_indices,
-    uint16_t dynamic_index_count, uint8_t fragment_rank) {
+    uint16_t dynamic_index_count, uint8_t fragment_rank,
+    bool permits_out_of_bounds_origin) {
   if (!loom_type_is_view(view_type)) {
     return iree_ok_status();
   }
@@ -663,6 +664,10 @@ static iree_status_t loom_vector_verify_fragment_memory_origin(
   if (static_indices.count != view_rank) {
     return loom_vector_emit_offset_count_mismatch(
         emitter, op, IREE_SV("view"), static_indices.count, view_rank);
+  }
+
+  if (permits_out_of_bounds_origin) {
+    return iree_ok_status();
   }
 
   uint16_t out_of_bounds_axis = 0;
@@ -906,7 +911,24 @@ iree_status_t loom_vector_fragment_store_verify(
       loom_vector_fragment_store_blocks_is_present(op) ? 3 : 2;
   IREE_RETURN_IF_ERROR(loom_vector_verify_fragment_memory_origin(
       emitter, op, view_type, loom_vector_fragment_store_static_indices(op),
-      loom_vector_fragment_store_indices(op).count, fragment_rank));
+      loom_vector_fragment_store_indices(op).count, fragment_rank,
+      /*permits_out_of_bounds_origin=*/false));
+  return loom_cache_policy_verify(module, op, LOOM_CACHE_POLICY_ACCESS_STORE,
+                                  emitter);
+}
+
+iree_status_t loom_vector_fragment_store_clip_verify(
+    const loom_module_t* module, const loom_op_t* op,
+    iree_diagnostic_emitter_t emitter) {
+  loom_type_t view_type =
+      loom_module_value_type(module, loom_vector_fragment_store_clip_view(op));
+  const uint8_t fragment_rank =
+      loom_vector_fragment_store_clip_blocks_is_present(op) ? 3 : 2;
+  IREE_RETURN_IF_ERROR(loom_vector_verify_fragment_memory_origin(
+      emitter, op, view_type,
+      loom_vector_fragment_store_clip_static_indices(op),
+      loom_vector_fragment_store_clip_indices(op).count, fragment_rank,
+      /*permits_out_of_bounds_origin=*/true));
   return loom_cache_policy_verify(module, op, LOOM_CACHE_POLICY_ACCESS_STORE,
                                   emitter);
 }
@@ -1788,6 +1810,31 @@ iree_status_t loom_vector_table_quantize_verify(
                                                    thresholds_value);
 }
 
+iree_status_t loom_vector_symmetric_quantize_verify(
+    const loom_module_t* module, const loom_op_t* op,
+    iree_diagnostic_emitter_t emitter) {
+  const loom_type_t input_type =
+      loom_module_value_type(module, loom_vector_symmetric_quantize_input(op));
+  const loom_type_t maximum_type = loom_module_value_type(
+      module, loom_vector_symmetric_quantize_maximum(op));
+  if (!loom_type_is_vector(input_type) || !loom_type_is_vector(maximum_type) ||
+      loom_type_rank(input_type) != 1 || loom_type_rank(maximum_type) != 1 ||
+      loom_type_dim_is_dynamic_at(input_type, 0) ||
+      loom_type_dim_is_dynamic_at(maximum_type, 0)) {
+    return iree_ok_status();
+  }
+
+  const int64_t input_count = loom_type_dim_static_size_at(input_type, 0);
+  const int64_t maximum_count = loom_type_dim_static_size_at(maximum_type, 0);
+  if (maximum_count != 1 && maximum_count != input_count) {
+    return loom_vector_emit_operand_constraint(
+        emitter, op, IREE_SV("maximum"), maximum_type,
+        IREE_SV("one-lane or input-shaped static rank-1 f32 vector"));
+  }
+
+  return iree_ok_status();
+}
+
 static iree_status_t loom_vector_emit_auxiliary_key_error(
     const loom_module_t* module, iree_diagnostic_emitter_t emitter,
     const loom_op_t* op, const loom_error_def_t* error,
@@ -1974,7 +2021,8 @@ iree_status_t loom_vector_fragment_load_verify(
       loom_vector_fragment_load_blocks_is_present(op) ? 3 : 2;
   IREE_RETURN_IF_ERROR(loom_vector_verify_fragment_memory_origin(
       emitter, op, view_type, loom_vector_fragment_load_static_indices(op),
-      loom_vector_fragment_load_indices(op).count, fragment_rank));
+      loom_vector_fragment_load_indices(op).count, fragment_rank,
+      /*permits_out_of_bounds_origin=*/false));
   IREE_RETURN_IF_ERROR(loom_cache_policy_verify(
       module, op, LOOM_CACHE_POLICY_ACCESS_LOAD, emitter));
 

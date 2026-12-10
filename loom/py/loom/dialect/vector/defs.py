@@ -1216,6 +1216,7 @@ vector_table_lookup = Op(
 vector_table_quantize = Op(
     "vector.table.quantize",
     group=vector_ops,
+    builder_name="quantize",
     doc=(
         "Map floating-point lanes to integer ordinal code lanes using an "
         "ordered rank-1 threshold table. For each input lane, the result code "
@@ -1256,6 +1257,70 @@ vector_table_quantize = Op(
     ],
     examples=[
         "%codes = vector.table.quantize %values, %thresholds {nan = zero, tie = lower} : vector<32xf32>, vector<15xf32> -> vector<32xi8>",
+    ],
+)
+
+vector_symmetric_quantize = Op(
+    "vector.symmetric.quantize",
+    group=vector_ops,
+    builder_name="symmetric_quantize",
+    phase=OpPhase.EXECUTABLE,
+    doc=(
+        "Quantize finite binary32 lanes to symmetric signed i8 codes and return "
+        "the derived binary32 scale. Each finite nonnegative maximum must "
+        "bound every input lane it governs. Each scale is the correctly rounded "
+        "quotient maximum/127; each code is "
+        "the correctly rounded value/scale quotient rounded to the nearest "
+        "integer with ties away from zero. A zero scale produces zero codes. "
+        "Maximum is either a one-lane value shared by every input lane or has "
+        "the input shape for independent lane scales."
+    ),
+    operands=[
+        Operand(
+            "input",
+            VECTOR,
+            doc="Finite binary32 lanes bounded by their governing maximum.",
+        ),
+        Operand(
+            "maximum",
+            VECTOR,
+            doc="Finite nonnegative binary32 magnitude bound for each scale group.",
+        ),
+    ],
+    results=[
+        Result("codes", VECTOR, doc="Symmetric signed i8 quantization codes."),
+        Result("scale", VECTOR, doc="Correctly rounded binary32 scales."),
+    ],
+    constraints=[
+        HasAllStaticRankOneVector("input"),
+        HasAllStaticRankOneVector("maximum"),
+        HasAllStaticRankOneVector("codes"),
+        HasAllStaticRankOneVector("scale"),
+        HasF32Element("input"),
+        HasF32Element("maximum"),
+        HasI8Element("codes"),
+        HasF32Element("scale"),
+        SameShape("input", "codes"),
+        SameType("maximum", "scale"),
+    ],
+    verify="loom_vector_symmetric_quantize_verify",
+    traits=[PURE],
+    format=[
+        Ref("input"),
+        COMMA,
+        Ref("maximum"),
+        COLON,
+        TypeOf("input"),
+        COMMA,
+        TypeOf("maximum"),
+        ARROW,
+        ResultType("codes"),
+        COMMA,
+        ResultType("scale"),
+    ],
+    examples=[
+        "%codes, %scale = vector.symmetric.quantize %values, %maximum : vector<32xf32>, vector<1xf32> -> vector<32xi8>, vector<1xf32>",
+        "%codes, %scales = vector.symmetric.quantize %values, %maxima : vector<4xf32>, vector<4xf32> -> vector<4xi8>, vector<4xf32>",
     ],
 )
 
@@ -1482,6 +1547,63 @@ vector_fragment = Op(
     examples=[
         "%fragment = vector.fragment<lhs> %payload shape [%m, %k] : vector<4xi32>",
         "%fragment = vector.fragment<rhs> %payload shape [%k, %n] using {scale = %scale : vector<1xf16>, schema = %schema : encoding<schema>} : vector<4xi32>",
+    ],
+)
+
+vector_fragment_distributed = Op(
+    "vector.fragment.distributed",
+    group=vector_ops,
+    phase=OpPhase.EXECUTABLE,
+    doc=(
+        "Record that an ordinary vector payload already uses Loom's canonical "
+        "subgroup-distributed matrix-fragment layout. The role selects how the "
+        "shape operands are interpreted: lhs is [m, k], rhs is [k, n], and "
+        "init/result are [m, n]. A leading block extent forms independent "
+        "batched fragments. The mapping is determined only by the logical "
+        "shape, lane-local carrier, and subgroup size; it carries no target, "
+        "backend, API, or hardware-family identity. This operation is a value "
+        "alias and does not request opaque or native matrix storage."
+    ),
+    operands=[
+        Operand("data", VECTOR, doc="Canonical lane-local payload."),
+        Operand(
+            "blocks",
+            INDEX,
+            optional=True,
+            doc="Optional independent matrix block count.",
+        ),
+        Operand("rows", INDEX, doc="Logical matrix row count for this fragment role."),
+        Operand("columns", INDEX, doc="Logical matrix column count for this fragment role."),
+    ],
+    results=[
+        Result(
+            "result",
+            VECTOR,
+            doc="The same vector value with canonical distributed-fragment facts.",
+        )
+    ],
+    attrs=[AttrDef("role", ATTR_TYPE_ENUM, enum_def=VectorFragmentRole)],
+    constraints=[SameType("data", "result")],
+    facts="loom_vector_fragment_distributed_facts",
+    traits=[PURE, REFINABLE_RESULT_TYPE_REFS, VALUE_ALIAS],
+    format=[
+        TemplateParam("role"),
+        Ref("data"),
+        kw("shape"),
+        LBRACKET,
+        OptionalGroup(
+            [kw("blocks"), GLUE, LPAREN, Ref("blocks"), RPAREN, COMMA],
+            anchor="blocks",
+        ),
+        Ref("rows"),
+        COMMA,
+        Ref("columns"),
+        RBRACKET,
+        COLON,
+        ResultType("result"),
+    ],
+    examples=[
+        "%fragment = vector.fragment.distributed<result> %payload shape [%m, %n] : vector<8xf32>",
     ],
 )
 
@@ -1742,18 +1864,19 @@ vector_fragment_store = Op(
     group=vector_ops,
     phase=OpPhase.EXECUTABLE,
     doc=(
-        "Store a target-shaped matrix fragment payload into a typed view at a "
-        "full-rank logical origin. The value is interpreted as the physical "
-        "payload for the given fragment role and logical matrix shape; the "
-        "store is therefore a matrix-fragment movement boundary, not an "
-        "ordinary vector.store footprint. When the payload and view element "
+        "Store a logical matrix fragment into a typed view at a full-rank "
+        "logical origin. Target lowering owns the fragment representation and "
+        "maps it back to the given role and logical matrix shape; the store is "
+        "therefore a matrix-fragment movement boundary, not an ordinary "
+        "vector.store footprint. Every fragment cell must be in bounds. When "
+        "the carrier and view element "
         "types differ, the operation represents a fragment-shaped numeric "
         "conversion at the store boundary and target lowering must either "
         "select that conversion explicitly or reject it with target "
         "diagnostics."
     ),
     operands=[
-        Operand("value", VECTOR, doc="Physical matrix fragment payload to store."),
+        Operand("value", VECTOR, doc="Logical matrix fragment carrier to store."),
         Operand("view", VIEW, role=OperandRole.ACCESS_PATH, doc="Typed destination view for logical matrix data."),
         Operand("indices", INDEX, role=OperandRole.ACCESS_PATH, doc="Dynamic logical origin indices.", variadic=True),
         Operand(
@@ -1807,6 +1930,79 @@ vector_fragment_store = Op(
     ],
     examples=[
         "vector.fragment.store<result> %acc, %c[%row, %col] shape [%m, %n] : vector<8xf32>, view<[%M]x[%N]xf32, %layout>",
+    ],
+)
+
+vector_fragment_store_clip = Op(
+    "vector.fragment.store.clip",
+    group=vector_ops,
+    builder_name="fragment_store_clip",
+    phase=OpPhase.EXECUTABLE,
+    doc=(
+        "Store the in-view intersection of a logical matrix fragment at a "
+        "full-rank logical origin. Fragment cells whose logical destination "
+        "coordinates are outside the destination view have no memory effect, "
+        "including when the complete fragment lies outside the view. Target "
+        "lowering owns the fragment representation and the mapping from that "
+        "representation to logical coordinates. When the carrier and view "
+        "element types differ, live cells are numerically converted exactly "
+        "as for vector.fragment.store."
+    ),
+    operands=[
+        Operand("value", VECTOR, doc="Logical matrix fragment carrier to store."),
+        Operand("view", VIEW, role=OperandRole.ACCESS_PATH, doc="Typed destination view for logical matrix data."),
+        Operand("indices", INDEX, role=OperandRole.ACCESS_PATH, doc="Dynamic logical origin indices.", variadic=True),
+        Operand(
+            "blocks",
+            INDEX,
+            optional=True,
+            doc="Optional independent matrix block count.",
+            role=OperandRole.ACCESS_PATH,
+        ),
+        Operand(
+            "rows",
+            INDEX,
+            doc="Logical matrix row count for this fragment role.",
+            role=OperandRole.ACCESS_PATH,
+        ),
+        Operand(
+            "columns",
+            INDEX,
+            doc="Logical matrix column count for this fragment role.",
+            role=OperandRole.ACCESS_PATH,
+        ),
+    ],
+    attrs=[
+        AttrDef("role", ATTR_TYPE_ENUM, enum_def=VectorFragmentRole),
+        *_type_disjoint_memory_attrs(),
+    ],
+    effects=[Writes("view")],
+    interfaces=[CachePolicyInterface(), _memory_access_interface(value="value")],
+    verify="loom_vector_fragment_store_clip_verify",
+    format=[
+        TemplateParamFlags("role", "memory_flags"),
+        Ref("value"),
+        COMMA,
+        Ref("view"),
+        IndexList("indices", "static_indices"),
+        kw("shape"),
+        LBRACKET,
+        OptionalGroup(
+            [kw("blocks"), GLUE, LPAREN, Ref("blocks"), RPAREN, COMMA],
+            anchor="blocks",
+        ),
+        Ref("rows"),
+        COMMA,
+        Ref("columns"),
+        RBRACKET,
+        AttrDict(),
+        COLON,
+        TypeOf("value"),
+        COMMA,
+        TypeOf("view"),
+    ],
+    examples=[
+        "vector.fragment.store.clip<result> %acc, %c[%row, %col] shape [%m, %n] : vector<8xf32>, view<[%M]x[%N]xf32, %layout>",
     ],
 )
 
@@ -4956,6 +5152,7 @@ VECTOR_TABLE_OPS: tuple[Op, ...] = (
 VECTOR_MEMORY_OPS: tuple[Op, ...] = (
     vector_fragment_load,
     vector_fragment_store,
+    vector_fragment_store_clip,
     vector_load,
     vector_store,
     vector_load_mask,
@@ -5116,9 +5313,11 @@ VECTOR_CONTRACTION_OPS: tuple[Op, ...] = (
 VECTOR_REDUCTION_OPS: tuple[Op, ...] = (vector_reduce, vector_reduce_axes)
 
 VECTOR_ENCODING_OPS: tuple[Op, ...] = (
+    vector_symmetric_quantize,
     vector_decode,
     vector_encode,
     vector_fragment,
+    vector_fragment_distributed,
     vector_fragment_repack,
 )
 
@@ -5158,10 +5357,16 @@ ALL_VECTOR_OPS: tuple[Op, ...] = (
             vector_constanti,
             vector_constantf,
             vector_duplicate,
+            vector_symmetric_quantize,
+            vector_fragment_store_clip,
+            vector_fragment_distributed,
         )
     ),
     vector_splatf,
     vector_constanti,
     vector_constantf,
     vector_duplicate,
+    vector_symmetric_quantize,
+    vector_fragment_store_clip,
+    vector_fragment_distributed,
 )

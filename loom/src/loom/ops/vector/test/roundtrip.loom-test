@@ -490,6 +490,16 @@ func.def @table_quantize(%values: vector<32xf32>, %thresholds: vector<15xf32>) -
 
 // ====
 
+// Symmetric quantization returns both signed codes and the scale derived from
+// either one shared maximum or input-shaped independent maxima.
+func.def @symmetric_quantize(%values: vector<32xf32>, %maximum: vector<1xf32>, %independent_values: vector<4xf32>, %maxima: vector<4xf32>) -> (vector<32xi8>, vector<1xf32>, vector<4xi8>, vector<4xf32>) {
+  %codes, %scale = vector.symmetric.quantize %values, %maximum : vector<32xf32>, vector<1xf32> -> vector<32xi8>, vector<1xf32>
+  %independent_codes, %scales = vector.symmetric.quantize %independent_values, %maxima : vector<4xf32>, vector<4xf32> -> vector<4xi8>, vector<4xf32>
+  func.return %codes, %scale, %independent_codes, %scales : vector<32xi8>, vector<1xf32>, vector<4xi8>, vector<4xf32>
+}
+
+// ====
+
 // Encoded numeric boundaries keep compact schema facts separate from the
 // per-record data used to interpret a particular payload.
 func.def @schema_decode_storage_payload(%payload: vector<4xi32>, %scale: vector<1xf16>) -> (vector<32xf32>) {
@@ -610,9 +620,8 @@ func.def @volatile_memory(%buffer: buffer, %offset: offset, %index: index, %valu
 
 // ====
 
-// Fragment memory ops materialize physical matrix payloads from logical views.
-// The payload shape is target-contract-shaped, not an ordinary vector footprint
-// over the trailing view axes.
+// Fragment memory ops move logical matrices through target-owned carriers. The
+// logical shape is not an ordinary vector footprint over the carrier lanes.
 func.def @fragment_memory(%buffer: buffer, %offset: offset, %row: index, %col: index, %m: index, %n: index, %k: index, %metadata: vector<1xi32>) {
   %layout = encoding.layout.dense : encoding<layout>
   %a = buffer.view %buffer[%offset] : buffer -> view<[%m]x[%k]xf16, %layout>
@@ -623,6 +632,7 @@ func.def @fragment_memory(%buffer: buffer, %offset: offset, %row: index, %col: i
   %init = vector.fragment.load<init> %c[%row, %col] shape [%m, %n] : view<[%m]x[%n]xf32, %layout> -> vector<8xf32>
   %result = vector.mma %lhs, %rhs, %init : vector<16xf16>, vector<16xf16>, vector<8xf32>
   vector.fragment.store<result, type_disjoint> %result, %c[%row, %col] shape [%m, %n] {cache_scope = system} : vector<8xf32>, view<[%m]x[%n]xf32, %layout>
+  vector.fragment.store.clip<result> %result, %c[%row, %col] shape [%m, %n] : vector<8xf32>, view<[%m]x[%n]xf32, %layout>
   func.return
 }
 

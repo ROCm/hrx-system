@@ -191,8 +191,8 @@ static bool loom_amdgpu_fragment_memory_transpose_element_byte_offset(
   uint64_t byte_offset = 0;
   for (uint8_t axis = 0; axis < LOOM_MATRIX_FRAGMENT_AXIS_COUNT; ++axis) {
     const uint8_t view_axis = loom_amdgpu_matrix_fragment_role_view_axis(
-        plan->role, plan->view_rank, plan->representation_flags,
-        (loom_matrix_fragment_axis_t)axis);
+        plan->role, plan->view_rank, plan->fragment_rank,
+        plan->representation_flags, (loom_matrix_fragment_axis_t)axis);
     if (view_axis == UINT8_MAX) {
       continue;
     }

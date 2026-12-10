@@ -170,9 +170,12 @@ loom_low_source_memory_classify_fragment_layout(
     return LOOM_LOW_SOURCE_MEMORY_ADDRESS_LAYOUT_UNPROVEN;
   }
   const bool is_load = loom_vector_fragment_load_isa(fragment_op);
+  const bool is_clipped_store =
+      loom_vector_fragment_store_clip_isa(fragment_op);
   const loom_value_id_t blocks =
-      is_load ? loom_vector_fragment_load_blocks(fragment_op)
-              : loom_vector_fragment_store_blocks(fragment_op);
+      is_load            ? loom_vector_fragment_load_blocks(fragment_op)
+      : is_clipped_store ? loom_vector_fragment_store_clip_blocks(fragment_op)
+                         : loom_vector_fragment_store_blocks(fragment_op);
   int64_t block_count = 0;
   if (blocks != LOOM_VALUE_ID_INVALID &&
       (!loom_value_facts_as_exact_i64(
@@ -182,8 +185,9 @@ loom_low_source_memory_classify_fragment_layout(
   }
 
   const loom_value_id_t columns =
-      is_load ? loom_vector_fragment_load_columns(fragment_op)
-              : loom_vector_fragment_store_columns(fragment_op);
+      is_load            ? loom_vector_fragment_load_columns(fragment_op)
+      : is_clipped_store ? loom_vector_fragment_store_clip_columns(fragment_op)
+                         : loom_vector_fragment_store_columns(fragment_op);
   int64_t column_count = 0;
   int64_t row_byte_count = 0;
   const int64_t element_byte_count = vector_access->static_element_byte_count;

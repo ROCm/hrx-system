@@ -456,6 +456,18 @@ TEST_F(VectorMemoryTest, OpFootprintKindClassifiesMemoryFamilies) {
   EXPECT_EQ(loom_vector_memory_op_footprint_kind(module_, fragment_store),
             LOOM_VECTOR_MEMORY_FOOTPRINT_FRAGMENT);
 
+  loom_op_t* clipped_fragment_store = nullptr;
+  IREE_ASSERT_OK(loom_vector_fragment_store_clip_build(
+      &builder_, /*build_flags=*/0, LOOM_VECTOR_ROLE_RESULT,
+      /*instance_flags=*/0, value, view, indices, IREE_ARRAYSIZE(indices),
+      static_indices, IREE_ARRAYSIZE(static_indices), LOOM_VALUE_ID_INVALID,
+      shape[0], shape[1],
+      /*cache_scope=*/0,
+      /*cache_temporal=*/0, LOOM_LOCATION_UNKNOWN, &clipped_fragment_store));
+  EXPECT_EQ(
+      loom_vector_memory_op_footprint_kind(module_, clipped_fragment_store),
+      LOOM_VECTOR_MEMORY_FOOTPRINT_CLIPPED_FRAGMENT);
+
   loom_op_t* vector_load = nullptr;
   IREE_ASSERT_OK(loom_vector_load_build(
       &builder_, /*build_flags=*/0, /*instance_flags=*/0, view, indices,

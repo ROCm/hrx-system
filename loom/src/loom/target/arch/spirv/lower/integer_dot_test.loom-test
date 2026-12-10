@@ -133,7 +133,7 @@ low.func.def target<spirv.logical.core> abi(shader_entry_point) @affine_dot(%lef
   %right_packet1 = OpBitcast.i32.v4i8 %right_word1
   %right_packet2 = OpBitcast.i32.v4i8 %right_word2
   %right_packet3 = OpBitcast.i32.v4i8 %right_word3
-  %114 = OpConstant.i32 0 : reg<spirv.id>
+  %114 = OpConstant.i32 0
   %115 = OpBitcast.v4i8.i32 %left_packet0
   %116 = OpBitcast.v4i8.i32 %right_packet0
   %117 = OpSDot.packed4x8 %115, %116
@@ -220,7 +220,7 @@ low.func.def target<spirv.logical.core> abi(shader_entry_point) @packed_dot_publ
   %word = OpBitcast.v4i8.i32 %bytes
   %23 = OpConstant.i8 1
   %dot_weights = OpCompositeConstruct.v4i8 %23, %23, %23, %23
-  %accumulator = OpConstant.i32 0 : reg<spirv.id>
+  %accumulator = OpConstant.i32 0
   %27 = OpBitcast.v4i8.i32 %dot_weights
   %28 = OpSDot.packed4x8 %word, %27
   %total = OpIAdd %28, %accumulator

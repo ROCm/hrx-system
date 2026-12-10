@@ -7,6 +7,7 @@
 #include "loom/codegen/low/pipeline/pass_environment.h"
 
 #include "loom/codegen/low/lower/lower.h"
+#include "loom/ops/vector/fragment.h"
 #include "loom/target/facts.h"
 
 static bool loom_low_pass_capability_satisfies_requirement(
@@ -149,6 +150,11 @@ bool loom_low_pass_capability_source_vector_carrier_supported(
   }
   const loom_target_vector_carrier_supported_callback_t callback =
       policy->source_vector_carrier_supported;
+  if (loom_vector_fragment_value_has_distributed_storage(fact_table,
+                                                         value_id)) {
+    fact_table = NULL;
+    value_id = LOOM_VALUE_ID_INVALID;
+  }
   return callback.fn == NULL || callback.fn(callback.user_data, target_facts,
                                             module, fact_table, value_id, type);
 }
@@ -168,6 +174,11 @@ bool loom_low_pass_capability_source_function_vector_carrier_supported(
       policy->source_function_vector_carrier_supported;
   if (callback.fn == NULL) {
     callback = policy->source_vector_carrier_supported;
+  }
+  if (loom_vector_fragment_value_has_distributed_storage(fact_table,
+                                                         value_id)) {
+    fact_table = NULL;
+    value_id = LOOM_VALUE_ID_INVALID;
   }
   return callback.fn == NULL || callback.fn(callback.user_data, target_facts,
                                             module, fact_table, value_id, type);

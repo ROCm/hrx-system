@@ -79,6 +79,8 @@ typedef struct loom_amdgpu_fragment_memory_publication_query_t {
   const loom_amdgpu_matrix_fragment_layout_t* layout;
   // Compiled lane/register address coefficients for the exact layout.
   const loom_amdgpu_fragment_memory_address_layout_t* address_layout;
+  // Complete logical fragment coordinates for the exact layout.
+  const loom_amdgpu_fragment_memory_coordinate_axis_t* coordinate_axes;
   // Runtime view-axis coefficients for the exact layout.
   const loom_amdgpu_fragment_memory_runtime_axis_t* runtime_axes;
   // Exact byte strides for static source-view axes.
@@ -97,6 +99,10 @@ typedef struct loom_amdgpu_fragment_memory_publication_query_t {
   uint16_t element_byte_count;
   // Destination view rank.
   uint8_t view_rank;
+  // Logical fragment rank mapped to the trailing destination view axes.
+  uint8_t fragment_rank;
+  // Whether every physical access must represent one logical fragment cell.
+  bool requires_independent_accesses;
   // Optional narrowed-result source forms available to the publication.
   loom_amdgpu_fragment_publication_source_flags_t source_flags;
 } loom_amdgpu_fragment_memory_publication_query_t;

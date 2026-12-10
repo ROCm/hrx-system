@@ -263,9 +263,14 @@ static bool loom_amdgpu_fragment_memory_address_base_key_for_plan(
   for (uint8_t view_axis = 0; view_axis < plan->view_rank; ++view_axis) {
     const loom_amdgpu_fragment_memory_runtime_axis_t* plan_axis =
         &plan->runtime_axes[view_axis];
+    if (plan_axis->byte_stride.kind !=
+        LOOM_LOW_SOURCE_MEMORY_AXIS_BYTE_STRIDE_DYNAMIC) {
+      continue;
+    }
     loom_amdgpu_fragment_memory_runtime_axis_base_key_t* key_axis =
         &out_key->runtime_axes[view_axis];
-    key_axis->lane_projection = plan_axis->lane_projection;
+    key_axis->lane_projection =
+        plan->coordinate_axes[view_axis].lane_projection;
     key_axis->byte_stride.value_count =
         plan_axis->byte_stride.dynamic_factor_count;
     key_axis->byte_stride.static_byte_coefficient =
@@ -559,6 +564,33 @@ static iree_status_t loom_amdgpu_emit_fragment_memory_lane_terms(
   return iree_ok_status();
 }
 
+iree_status_t loom_amdgpu_emit_fragment_memory_lane_coordinate(
+    loom_low_lower_context_t* context, const loom_op_t* source_op,
+    const loom_amdgpu_fragment_memory_coordinate_axis_t* coordinate_axis,
+    uint16_t primary_lane_divisor,
+    loom_amdgpu_matrix_fragment_lane_ids_t* lane_ids, loom_type_t vgpr_type,
+    loom_value_id_t base, loom_value_id_t* out_value) {
+  loom_type_t sgpr_type = loom_type_none();
+  IREE_RETURN_IF_ERROR(loom_amdgpu_make_sgpr_type(context, &sgpr_type));
+  loom_amdgpu_fragment_memory_address_accumulator_t accumulator = {
+      .value = base,
+      .register_kind = LOOM_AMDGPU_FRAGMENT_MEMORY_ADDRESS_REGISTER_VGPR,
+  };
+  for (uint8_t i = 0; i < coordinate_axis->lane_projection.count; ++i) {
+    const loom_matrix_fragment_coordinate_projection_term_t* term =
+        &coordinate_axis->lane_projection.terms[i];
+    loom_value_id_t low_digit = LOOM_VALUE_ID_INVALID;
+    IREE_RETURN_IF_ERROR(loom_amdgpu_emit_fragment_memory_lane_digit(
+        context, source_op, term->source_divisor, term->source_modulus,
+        primary_lane_divisor, lane_ids, vgpr_type, &low_digit));
+    IREE_RETURN_IF_ERROR(loom_amdgpu_emit_fragment_memory_scaled_lane_term(
+        context, source_op, low_digit, term->destination_multiplier, sgpr_type,
+        vgpr_type, &accumulator));
+  }
+  *out_value = accumulator.value;
+  return iree_ok_status();
+}
+
 iree_status_t loom_amdgpu_emit_fragment_memory_lane_offset(
     loom_low_lower_context_t* context, const loom_op_t* source_op,
     const loom_amdgpu_fragment_memory_address_layout_t* layout,
@@ -639,8 +671,14 @@ bool loom_amdgpu_fragment_memory_register_group_is_contiguous(
     for (uint8_t view_axis = 0; view_axis < plan->view_rank; ++view_axis) {
       const loom_amdgpu_fragment_memory_runtime_axis_t* runtime_axis =
           &plan->runtime_axes[view_axis];
-      if (runtime_axis->register_coordinates[register_index + i] !=
-          runtime_axis->register_coordinates[register_index]) {
+      if (runtime_axis->byte_stride.kind !=
+          LOOM_LOW_SOURCE_MEMORY_AXIS_BYTE_STRIDE_DYNAMIC) {
+        continue;
+      }
+      const loom_amdgpu_fragment_memory_coordinate_axis_t* coordinate_axis =
+          &plan->coordinate_axes[view_axis];
+      if (coordinate_axis->register_coordinates[register_index + i] !=
+          coordinate_axis->register_coordinates[register_index]) {
         return false;
       }
     }
@@ -732,13 +770,19 @@ loom_amdgpu_fragment_memory_runtime_packet_offset(
   for (uint8_t view_axis = 0; view_axis < plan->view_rank; ++view_axis) {
     const loom_amdgpu_fragment_memory_runtime_axis_t* runtime_axis =
         &plan->runtime_axes[view_axis];
-    if (runtime_axis->lane_projection.count != 0) {
+    if (runtime_axis->byte_stride.kind !=
+        LOOM_LOW_SOURCE_MEMORY_AXIS_BYTE_STRIDE_DYNAMIC) {
+      continue;
+    }
+    const loom_amdgpu_fragment_memory_coordinate_axis_t* coordinate_axis =
+        &plan->coordinate_axes[view_axis];
+    if (coordinate_axis->lane_projection.count != 0) {
       offset.is_subgroup_uniform = false;
     }
     const uint64_t packet_coordinate =
-        (uint64_t)runtime_axis->register_coordinates[register_index] +
+        (uint64_t)coordinate_axis->register_coordinates[register_index] +
         (uint64_t)element_index *
-            runtime_axis->packed_element_coordinate_stride;
+            coordinate_axis->packed_element_coordinate_stride;
     if (packet_coordinate == 0) {
       continue;
     }
@@ -897,13 +941,19 @@ iree_status_t loom_amdgpu_initialize_fragment_memory_address_state(
         &plan->runtime_axes[view_axis];
     loom_amdgpu_fragment_memory_runtime_axis_address_state_t* axis_state =
         &out_state->runtime_axes[view_axis];
-    if (runtime_axis->lane_projection.count == 0) {
+    if (runtime_axis->byte_stride.kind !=
+        LOOM_LOW_SOURCE_MEMORY_AXIS_BYTE_STRIDE_DYNAMIC) {
+      continue;
+    }
+    const loom_amdgpu_fragment_memory_coordinate_axis_t* coordinate_axis =
+        &plan->coordinate_axes[view_axis];
+    if (coordinate_axis->lane_projection.count == 0) {
       continue;
     }
     loom_amdgpu_fragment_memory_address_accumulator_t lane_coordinate = {0};
-    for (uint8_t i = 0; i < runtime_axis->lane_projection.count; ++i) {
+    for (uint8_t i = 0; i < coordinate_axis->lane_projection.count; ++i) {
       const loom_matrix_fragment_coordinate_projection_term_t* term =
-          &runtime_axis->lane_projection.terms[i];
+          &coordinate_axis->lane_projection.terms[i];
       loom_value_id_t digit = LOOM_VALUE_ID_INVALID;
       IREE_RETURN_IF_ERROR(loom_amdgpu_emit_fragment_memory_lane_digit(
           context, source_op, term->source_divisor, term->source_modulus,
@@ -1005,10 +1055,16 @@ static iree_status_t loom_amdgpu_fragment_memory_advance_runtime_coordinates(
   for (uint8_t view_axis = 0; view_axis < plan->view_rank; ++view_axis) {
     const loom_amdgpu_fragment_memory_runtime_axis_t* runtime_axis =
         &plan->runtime_axes[view_axis];
+    if (runtime_axis->byte_stride.kind !=
+        LOOM_LOW_SOURCE_MEMORY_AXIS_BYTE_STRIDE_DYNAMIC) {
+      continue;
+    }
+    const loom_amdgpu_fragment_memory_coordinate_axis_t* coordinate_axis =
+        &plan->coordinate_axes[view_axis];
     const uint64_t target_coordinate_u64 =
-        (uint64_t)runtime_axis->register_coordinates[register_index] +
+        (uint64_t)coordinate_axis->register_coordinates[register_index] +
         (uint64_t)element_index *
-            runtime_axis->packed_element_coordinate_stride;
+            coordinate_axis->packed_element_coordinate_stride;
     IREE_ASSERT_LE(target_coordinate_u64, UINT32_MAX);
     const uint32_t target_coordinate = (uint32_t)target_coordinate_u64;
     const uint32_t current_coordinate =

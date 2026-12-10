@@ -15,6 +15,7 @@
 #include "loom/codegen/low/lower/source_graph_placement.h"
 #include "loom/codegen/low/lower/source_graph_plan.h"
 #include "loom/ir/module.h"
+#include "loom/ops/vector/fragment.h"
 #include "loom/target/low_descriptor_registry.h"
 #include "loom/target/registers.h"
 #include "loom/util/walk.h"
@@ -180,6 +181,16 @@ static iree_status_t loom_low_lower_source_query_target_contract(
     const loom_op_t* source_op,
     loom_target_contract_query_result_t* out_result) {
   *out_result = loom_target_contract_query_result_empty();
+  // Canonical distributed fragments are ordinary vectors whose ownership was
+  // selected by shared source legalization. Target-owned opaque matrix
+  // queries must not reinterpret one member of that expression independently;
+  // the alias is erased at the final source boundary, after which generated
+  // ordinary-vector operations retain their normal contract queries.
+  if (loom_vector_fragment_op_storage_family(environment->fact_table,
+                                             source_op) ==
+      LOOM_VECTOR_FRAGMENT_STORAGE_FAMILY_DISTRIBUTED) {
+    return iree_ok_status();
+  }
   const loom_low_lower_op_contract_query_t* query =
       &context->policy->query_op_contract;
   if (query->fn == NULL ||
