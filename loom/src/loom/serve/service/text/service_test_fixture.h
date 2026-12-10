@@ -174,11 +174,16 @@ class SourceTextServiceTest : public ::testing::Test {
 
   // Counts the records of |event| the running service has published.
   size_t CountRecords(const char* event) const {
-    const loom_runtime_telemetry_stream_t* stream = telemetry_.load();
+    return Records(telemetry_.load(), event).size();
+  }
+
+  // The records of |event| that |stream| has published.
+  static std::vector<loom_runtime_telemetry_record_t> Records(
+      const loom_runtime_telemetry_stream_t* stream, const char* event) {
+    std::vector<loom_runtime_telemetry_record_t> records;
     if (!stream) {
-      return 0;
+      return records;
     }
-    size_t count = 0;
     uint64_t cursor = 0;
     loom_runtime_telemetry_record_t record;
     for (;;) {
@@ -187,10 +192,12 @@ class SourceTextServiceTest : public ::testing::Test {
       if (read == LOOM_RUNTIME_TELEMETRY_READ_EMPTY) {
         break;
       }
-      count += read == LOOM_RUNTIME_TELEMETRY_READ_RECORD &&
-               std::strcmp(record.event->name, event) == 0;
+      if (read == LOOM_RUNTIME_TELEMETRY_READ_RECORD &&
+          std::strcmp(record.event->name, event) == 0) {
+        records.push_back(record);
+      }
     }
-    return count;
+    return records;
   }
 
   void StartManaged(loom_runtime_pool_idle_policy_t idle = {}) {

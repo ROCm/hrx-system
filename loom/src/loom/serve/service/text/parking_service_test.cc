@@ -13,7 +13,9 @@
 
 #include "loom/serve/service/text/parked.h"
 #include "loom/serve/service/text/ring_decision.h"
+#include "loom/serve/service/text/ring_suspension.h"
 #include "loom/serve/service/text/service_test_fixture.h"
+#include "loom/serve/service/text/telemetry.h"
 
 namespace {
 
@@ -634,6 +636,15 @@ class TwoShardRing {
     return failed_shard_;
   }
 
+  size_t live_suspensions() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    size_t count = 0;
+    for (const auto& entry : suspensions_.entries) {
+      count += entry.sequence != 0;
+    }
+    return count;
+  }
+
  private:
   struct Claim {
     iree_host_size_t row;
@@ -724,6 +735,8 @@ class TwoShardRing {
         (cancelled->second.released |= bit) == 3) {
       ring->cancels_.erase(cancelled);
     }
+    loom_serve_text_ring_suspensions_settle(&ring->suspensions_, sequence,
+                                            shard_index, 3);
     auto found = ring->claims_.find(sequence);
     if (found != ring->claims_.end() && !(found->second.holders &= ~bit)) {
       ring->claims_.erase(found);
@@ -799,6 +812,36 @@ class TwoShardRing {
     std::lock_guard<std::mutex> lock(Self(self)->mutex_);
     Self(self)->submitted_[shard_index] = count;
   }
+  static void Suspend(void* self, uint64_t sequence, uint64_t beneficiary,
+                      iree_host_size_t shard_index) {
+    TwoShardRing* ring = Self(self);
+    std::lock_guard<std::mutex> lock(ring->mutex_);
+    auto found = ring->claims_.find(sequence);
+    const uint64_t held =
+        found == ring->claims_.end() ? 0 : found->second.holders;
+    if (!loom_serve_text_ring_suspensions_suspend(
+            &ring->suspensions_, sequence, beneficiary,
+            std::max(ring->submitted_[0], ring->submitted_[1]), held) &&
+        ring->failed_shard_ == kNone) {
+      ring->failed_shard_ = shard_index;
+    }
+  }
+  static bool Suspended(void* self, uint64_t sequence,
+                        iree_host_size_t shard_index, uint64_t* out_submission,
+                        uint64_t* out_beneficiary) {
+    TwoShardRing* ring = Self(self);
+    std::lock_guard<std::mutex> lock(ring->mutex_);
+    return loom_serve_text_ring_suspensions_lookup(
+        &ring->suspensions_, sequence, shard_index, out_submission,
+        out_beneficiary);
+  }
+  static void Resumed(void* self, uint64_t sequence,
+                      iree_host_size_t shard_index) {
+    TwoShardRing* ring = Self(self);
+    std::lock_guard<std::mutex> lock(ring->mutex_);
+    loom_serve_text_ring_suspensions_settle(&ring->suspensions_, sequence,
+                                            shard_index, 3);
+  }
 
   static constexpr loom_serve_text_shard_vtable_t kVtable = {
       .mint = Mint,
@@ -816,6 +859,9 @@ class TwoShardRing {
       .reject = Reject,
       .cancelled = Cancelled,
       .submitted = Submitted,
+      .suspend = Suspend,
+      .suspended = Suspended,
+      .resumed = Resumed,
   };
 
   std::mutex mutex_;
@@ -828,6 +874,7 @@ class TwoShardRing {
   uint64_t pending_ready_[2] = {};
   uint64_t pending_readers_ = 0;
   uint64_t submitted_[2] = {};
+  loom_serve_text_ring_suspensions_t suspensions_ = {};
   iree_host_size_t failed_shard_ = kNone;
 };
 
@@ -892,6 +939,7 @@ class RingedPairParkingTextServiceTest : public ParkingTextServiceTest {
             models[i], &options, nullptr, host_allocator_, &services[i]);
         if (iree_status_is_ok(status)) {
           interfaces[i] = loom_serve_text_service_interface(services[i]);
+          streams_[i].store(interfaces[i].telemetry.stream);
         }
       }
       if (iree_status_is_ok(status)) {
@@ -915,6 +963,8 @@ class RingedPairParkingTextServiceTest : public ParkingTextServiceTest {
       }
       ring_.Attach(0, nullptr);
       ring_.Attach(1, nullptr);
+      streams_[0].store(nullptr);
+      streams_[1].store(nullptr);
       for (auto* service : services) {
         if (service) {
           loom_serve_text_service_free(service, iree_status_code(status));
@@ -952,21 +1002,27 @@ class RingedPairParkingTextServiceTest : public ParkingTextServiceTest {
     return stats.ram_count + stats.disk_count;
   }
 
-  // Waits until neither shard holds a request, then returns the listing.
+  // Waits until neither shard holds a request and both report the same pool,
+  // then returns the listing.
   std::string IdleMetrics() {
     std::string metrics;
     const auto deadline =
         std::chrono::steady_clock::now() + std::chrono::seconds(5);
     for (;;) {
       metrics = Read(Send("", "", "/metrics", "GET"));
-      bool idle = true;
+      bool settled = ParkedCount(0) == ParkedCount(1);
       for (size_t shard = 0; shard < 2; ++shard) {
-        idle = idle &&
-               Metric(metrics, "loom_serve_model_active_requests", shard) ==
-                   0 &&
-               Metric(metrics, "loom_serve_model_queued_requests", shard) == 0;
+        settled =
+            settled &&
+            Metric(metrics, "loom_serve_model_active_requests", shard) == 0 &&
+            Metric(metrics, "loom_serve_model_queued_requests", shard) == 0;
       }
-      if (idle || std::chrono::steady_clock::now() > deadline ||
+      for (const char* field : {"pool_resident", "pool_reserved"}) {
+        settled = settled &&
+                  Metric(metrics, "loom_serve_model_observation", 0, field) ==
+                      Metric(metrics, "loom_serve_model_observation", 1, field);
+      }
+      if (settled || std::chrono::steady_clock::now() > deadline ||
           HasFatalFailure()) {
         return metrics;
       }
@@ -1015,6 +1071,7 @@ class RingedPairParkingTextServiceTest : public ParkingTextServiceTest {
 
   TwoShardRing ring_;
   loom_serve_text_model_t* peer_model_ = nullptr;
+  std::atomic<const loom_runtime_telemetry_stream_t*> streams_[2] = {};
 };
 
 TEST_F(RingedPairParkingTextServiceTest,
@@ -1218,6 +1275,130 @@ class DiskPreemptionTextServiceTest : public PreemptionTextServiceTest {
 TEST_F(DiskPreemptionTextServiceTest, ASuspendedRequestResumesFromDisk) {
   ExpectBothExact();
   EXPECT_GT(Restores(), 0u);
+}
+
+// The preemption scenario on a two-card ring, where every card must suspend
+// the same request from the same packet and resume it the same way. A client
+// stalls only its own card's copy of a request, so A stays running through a
+// long prompt prefilled a few tokens per packet instead, and B finishes before
+// it could be suspended in turn.
+class RingedPairPreemptionTextServiceTest
+    : public RingedPairParkingTextServiceTest {
+ protected:
+  loom_serve_text_options_t ModelOptions() const override {
+    auto options = RingedPairParkingTextServiceTest::ModelOptions();
+    options.context_capacity = 384;
+    options.pool_capacity = 368;
+    return options;
+  }
+
+  loom_serve_text_service_options_t ServiceOptions() const override {
+    auto options = RingedPairParkingTextServiceTest::ServiceOptions();
+    options.chunk_size = 2;
+    return options;
+  }
+
+  static constexpr size_t kLongMax = 4;
+  static constexpr size_t kShortMax = 12;
+  static constexpr size_t kSecondMax = 24;
+
+  static std::string LongPrompt() { return Prompt(340, 11); }
+
+  // A short prompt whose completion is a single token.
+  static std::string SecondPrompt() {
+    for (size_t seed = 0;; ++seed) {
+      std::string prompt = Prompt(10, seed);
+      if (Oracle::Complete(prompt, kSecondMax).size() == 1) {
+        return prompt;
+      }
+    }
+  }
+
+  std::vector<loom_service_text_suspension_record_t> Suspensions(
+      size_t shard, const char* event) {
+    std::vector<loom_service_text_suspension_record_t> suspensions;
+    for (const auto& record : Records(streams_[shard].load(), event)) {
+      loom_service_text_suspension_record_t suspension;
+      std::memcpy(&suspension, record.data.words, sizeof(suspension));
+      suspensions.push_back(suspension);
+    }
+    return suspensions;
+  }
+
+  // Waits for |event| on both shards and expects one record of it on each,
+  // naming the same request in the same row at the same submission.
+  void ExpectOneSuspensionEach(const char* event) {
+    for (int i = 0; i < 1000 && (Suspensions(0, event).empty() ||
+                                 Suspensions(1, event).empty());
+         ++i) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    const auto first = Suspensions(0, event);
+    const auto second = Suspensions(1, event);
+    ASSERT_EQ(first.size(), 1u)
+        << event << "\n" << ModelStatus(kShards[0]) << "\n"
+        << ModelStatus(kShards[1]);
+    ASSERT_EQ(second.size(), 1u) << event;
+    EXPECT_NE(first[0].ring_sequence, 0u);
+    EXPECT_NE(first[0].submission, 0u);
+    EXPECT_EQ(first[0].ring_sequence, second[0].ring_sequence);
+    EXPECT_EQ(first[0].submission, second[0].submission);
+    EXPECT_EQ(first[0].row, second[0].row);
+    EXPECT_EQ(first[0].position, second[0].position);
+  }
+
+  // Runs C to completion beside A, which is still prefilling.
+  void RunShortBesideLong() {
+    WaitModelState(kShards[1], R"("active_requests":1)");
+    EXPECT_EQ(Content(Read(Send(Request(Message("user", "ba"), kShortMax)))),
+              Oracle::Complete("ba", kShortMax));
+  }
+};
+
+TEST_F(RingedPairPreemptionTextServiceTest,
+       EveryCardSuspendsTheSameRequestAtTheSamePacketAndAllFinishExactly) {
+  StartPair();
+  const int a = Send(Request(Message("user", LongPrompt()), kLongMax),
+                     "X-Loom-Session: long\r\n");
+  ASSERT_NO_FATAL_FAILURE(RunShortBesideLong());
+  const int b = Send(Request(Message("user", SecondPrompt()), kSecondMax));
+  ASSERT_NO_FATAL_FAILURE(ExpectOneSuspensionEach("row_suspend"));
+  EXPECT_EQ(Content(Read(b)), Oracle::Complete(SecondPrompt(), kSecondMax));
+  ASSERT_NO_FATAL_FAILURE(ExpectOneSuspensionEach("row_resume"));
+  EXPECT_EQ(Content(Read(a)), Oracle::Complete(LongPrompt(), kLongMax));
+  ExpectShardsAgree(IdleMetrics());
+  EXPECT_EQ(ring_.live_suspensions(), 0u);
+}
+
+TEST_F(RingedPairPreemptionTextServiceTest,
+       ClosingASuspendedRequestDropsItOnEveryCardAndFreesItsSnapshots) {
+  StartPair();
+  loom_serve::testing::StalledHttpClient a;
+  ASSERT_NO_FATAL_FAILURE(a.Send(
+      server_, "/v1/chat/completions",
+      Request(Message("user", LongPrompt()), kLongMax), "POST",
+      "X-Loom-Session: long\r\nX-Loom-Model: fixture-text\r\n"));
+  ASSERT_NO_FATAL_FAILURE(RunShortBesideLong());
+  // B stalls too, so it never releases the room A needs to resume.
+  loom_serve::testing::StalledHttpClient b;
+  ASSERT_NO_FATAL_FAILURE(
+      b.Send(server_, "/v1/chat/completions",
+             Request(Message("user", SecondPrompt()), kSecondMax), "POST",
+             "X-Loom-Model: fixture-text\r\n"));
+  ASSERT_NO_FATAL_FAILURE(ExpectOneSuspensionEach("row_suspend"));
+  const uint64_t parked = ParkedCount(0);
+  ASSERT_GT(parked, 0u);
+  a.Close();
+  for (int i = 0; i < 2000 && (ParkedCount(0) != parked - 1 ||
+                               ParkedCount(1) != parked - 1);
+       ++i) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  EXPECT_EQ(ParkedCount(0), parked - 1);
+  EXPECT_EQ(ParkedCount(1), parked - 1);
+  EXPECT_EQ(Content(b.Read()), Oracle::Complete(SecondPrompt(), kSecondMax));
+  ExpectShardsAgree(IdleMetrics());
+  EXPECT_EQ(ring_.live_suspensions(), 0u);
 }
 
 }  // namespace
