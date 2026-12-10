@@ -42,10 +42,8 @@ typedef struct loom_aie2p_array_tile_resources_t {
   uint32_t* bank_cursors;
   // First unallocated tile-local DMA buffer descriptor.
   uint16_t next_buffer_descriptor;
-  // First unallocated memory-to-stream DMA channel.
-  uint8_t next_memory_to_stream_channel;
-  // First unallocated stream-to-memory DMA channel.
-  uint8_t next_stream_to_memory_channel;
+  // Occupied compute or shim DMA engines, indexed by direction minus one.
+  uint8_t occupied_channels[2];
   // First unallocated hardware lock.
   uint8_t next_lock;
   // Round-robin bank considered first for the next channel ring.
@@ -86,12 +84,6 @@ typedef struct loom_aie2p_array_ring_resource_proposal_t {
   uint8_t post_next_lock;
 } loom_aie2p_array_ring_resource_proposal_t;
 
-typedef uint8_t loom_aie2p_array_compute_endpoint_request_flags_t;
-enum loom_aie2p_array_compute_endpoint_request_flag_bits_e {
-  // Require the receiver DMA to form a direct switch circuit with its source.
-  LOOM_AIE2P_ARRAY_COMPUTE_ENDPOINT_REQUEST_FLAG_REQUIRE_LOOPBACK = 1u << 0,
-};
-
 // Complete resource request for one compute DMA endpoint.
 typedef struct loom_aie2p_array_compute_endpoint_request_t {
   // Physical compute tile considered for the endpoint.
@@ -104,10 +96,6 @@ typedef struct loom_aie2p_array_compute_endpoint_request_t {
   uint32_t record_byte_length;
   // DMA transfer direction relative to local memory.
   loom_xdna_dma_direction_t direction;
-  // Source DMA channel required by a direct loopback request.
-  uint8_t loopback_source_dma_channel;
-  // Optional loopback relationship required by the request.
-  loom_aie2p_array_compute_endpoint_request_flags_t flags;
 } loom_aie2p_array_compute_endpoint_request_t;
 
 typedef uint8_t loom_aie2p_array_compute_endpoint_proposal_flags_t;
@@ -131,6 +119,16 @@ typedef struct loom_aie2p_array_compute_endpoint_proposal_t {
   // Optional lifecycle effect retained for commit.
   loom_aie2p_array_compute_endpoint_proposal_flags_t flags;
 } loom_aie2p_array_compute_endpoint_proposal_t;
+
+// The source whose stream a receiver must join.
+typedef struct loom_aie2p_array_source_endpoint_t {
+  // Physical tile containing the sending DMA.
+  loom_xdna_tile_coordinate_t coordinate;
+  // Fixed channel of an already committed multicast source.
+  uint8_t committed_channel;
+  // Pending sender whose engine may still change, or NULL after commit.
+  loom_aie2p_array_compute_endpoint_proposal_t* proposal;
+} loom_aie2p_array_source_endpoint_t;
 
 // Exact shim DMA transition retained for commit.
 typedef struct loom_aie2p_array_shim_endpoint_proposal_t {
@@ -156,13 +154,14 @@ loom_aie2p_array_channel_resources_propose_neighbor(
     uint32_t record_byte_length,
     loom_aie2p_array_ring_resource_proposal_t* out_proposal);
 
-// Selects one compute DMA endpoint without mutating |resources|. When
-// |predecessor| is non-NULL its retained transition is applied to the private
-// selection snapshot first. The output is defined only when NONE is returned.
+// Selects one compute DMA endpoint without mutating |resources|. A same-tile
+// |loopback| constrains the receiver to a reachable engine. A pending sender
+// reserves its ring, descriptors, and locks in the probe and may change engine
+// only on success. The output is defined only when NONE is returned.
 loom_aie2p_array_channel_resource_failure_t
 loom_aie2p_array_channel_resources_propose_compute(
     const loom_aie2p_array_tile_resources_t* resources,
-    const loom_aie2p_array_compute_endpoint_proposal_t* predecessor,
+    const loom_aie2p_array_source_endpoint_t* loopback,
     const loom_aie2p_array_compute_endpoint_request_t* request,
     loom_aie2p_array_compute_endpoint_proposal_t* out_proposal);
 
