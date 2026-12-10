@@ -501,8 +501,14 @@ static iree_status_t loom_serve_text_media_projector_prepare(void* user_data) {
     job->packet = projector->packets[i];
     job->status = projector->statuses[i];
     if (iree_status_is_ok(status) && iree_status_is_ok(job->status)) {
-      job->status = loom_service_finite_model_prepare_request(
-          projector->model, job->packet, &job->prepared);
+      iree_status_t rejection = iree_ok_status();
+      status = loom_service_finite_model_prepare_request(
+          projector->model, job->packet, &job->prepared, &rejection);
+      if (iree_status_is_ok(status)) {
+        job->status = rejection;
+      } else {
+        iree_status_free(rejection);
+      }
     }
   }
   return status;

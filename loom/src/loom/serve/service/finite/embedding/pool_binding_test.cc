@@ -90,8 +90,14 @@ class PoolBindingTest : public SourceEmbeddingServiceTest {
         IREE_SV("{\"model\":\"fixture\",\"input\":\"a\"}"), host_allocator_,
         &request));
     loom_service_prepared_request_t prepared = {};
+    iree_status_t rejection = iree_ok_status();
     iree_status_t status = loom_service_finite_model_prepare_request(
-        model, request.base.input, &prepared);
+        model, request.base.input, &prepared, &rejection);
+    if (iree_status_is_ok(status)) {
+      status = rejection;
+    } else {
+      iree_status_free(rejection);
+    }
     if (iree_status_is_ok(status)) {
       status = loom_service_finite_model_prepare_batch(model, 1, &prepared,
                                                        &request.base.count);

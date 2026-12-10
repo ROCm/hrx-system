@@ -38,21 +38,26 @@ typedef struct loom_serve_image_generator_t {
   void* self;
   // Positive source-declared work limit for one cohort.
   uint64_t batch_limit;
-  // CPU source preparation, with no shared admission-policy mutation. Returns
-  // INVALID_ARGUMENT for rejected input with no retained payload; other errors
-  // are terminal. Success transfers opaque bytes to the request owner; this
-  // does not capture executables, parameters, or an invocation.
+  // CPU source preparation, with no shared admission-policy mutation. Source
+  // rejection returns OK and transfers an owned diagnostic through
+  // out_rejection with no retained payload; a non-OK function result is
+  // terminal. Success transfers opaque bytes to the request owner; this does
+  // not capture executables, parameters, or an invocation.
   iree_status_t (*prepare)(void* self,
                            const loom_serve_image_request_t* request,
-                           loom_service_prepared_request_t* out_prepared);
+                           loom_service_prepared_request_t* out_prepared,
+                           iree_status_t* out_rejection);
   // Captures one cohort from compatible requests in stable client order.
   // Output lengths are the protocol-validated RGBA8 extents in that order.
-  // The source packs one upload and command; failure retains no invocation.
+  // The source packs one upload and command. Source rejection returns OK and
+  // transfers an owned diagnostic through out_rejection; terminal failure
+  // returns through the function result. Neither retains an invocation.
   iree_status_t (*prepare_batch)(
       void* self, iree_host_size_t count,
       const loom_service_prepared_request_t* requests,
       const iree_host_size_t* output_lengths,
-      loom_service_image_prepared_t* out_prepared);
+      loom_service_image_prepared_t* out_prepared,
+      iree_status_t* out_rejection);
   // Installs the serialized owner's nonblocking wake before preparation. The
   // owner detaches it only after every accepted compilation has retired.
   void (*set_observer)(void* self, loom_runtime_wake_callback_t observer);

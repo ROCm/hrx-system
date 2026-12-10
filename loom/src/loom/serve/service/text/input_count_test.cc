@@ -349,7 +349,7 @@ TEST_F(InputCountOutcomeTest, DisconnectCannotHideFatalSourceFailure) {
       queries_.requests[0].claim, iree_infinite_timeout()));
   iree_status_t status = loom_serve_text_input_count_complete(
       &queries_, false, iree_make_status(IREE_STATUS_INTERNAL, "source failed"),
-      &telemetry_, &scratch_);
+      iree_ok_status(), &telemetry_, &scratch_);
   EXPECT_EQ(iree_status_code(status), IREE_STATUS_INTERNAL);
   iree_status_free(status);
   EXPECT_EQ(queries_.count, 0u);
@@ -362,7 +362,7 @@ TEST_F(InputCountOutcomeTest, StopCannotHideFatalSourceFailure) {
   ASSERT_NO_FATAL_FAILURE(Enqueue(&client));
   iree_status_t status = loom_serve_text_input_count_complete(
       &queries_, true, iree_make_status(IREE_STATUS_INTERNAL, "source failed"),
-      &telemetry_, &scratch_);
+      iree_ok_status(), &telemetry_, &scratch_);
   EXPECT_EQ(iree_status_code(status), IREE_STATUS_INTERNAL);
   iree_status_free(status);
   EXPECT_TRUE(Read(client, true).empty());
@@ -389,7 +389,8 @@ TEST_F(InputCountOutcomeTest, ModelFailureAccountsBothBorrowedAndQueuedClaims) {
   EXPECT_EQ(queries_.count, 1u);
   EXPECT_EQ(telemetry_.counters.failed, 1u);
   IREE_ASSERT_OK(loom_serve_text_input_count_complete(
-      &queries_, true, iree_ok_status(), &telemetry_, &scratch_));
+      &queries_, true, iree_ok_status(), iree_ok_status(), &telemetry_,
+      &scratch_));
   EXPECT_TRUE(Read(first, true).empty());
   EXPECT_TRUE(Read(second, true).empty());
   EXPECT_EQ(telemetry_.counters.failed, 2u);
@@ -426,7 +427,8 @@ TEST_F(InputCountOutcomeTest, ValidationFailuresRemainRequestLocal) {
     int client = -1;
     ASSERT_NO_FATAL_FAILURE(Enqueue(&client));
     IREE_ASSERT_OK(loom_serve_text_input_count_complete(
-        &queries_, false, iree_make_status(code), &telemetry_, &scratch_));
+        &queries_, false, iree_ok_status(), iree_make_status(code), &telemetry_,
+        &scratch_));
     const auto response = Read(client);
     EXPECT_EQ(response.find(code == IREE_STATUS_UNIMPLEMENTED ? "HTTP/1.1 501"
                             : code == IREE_STATUS_RESOURCE_EXHAUSTED
@@ -448,7 +450,8 @@ TEST_F(InputCountOutcomeTest, ResponseEncodingFailureRemainsRequestLocal) {
   iree_string_builder_initialize_with_storage(
       constrained_response, sizeof(constrained_response), &scratch_);
   IREE_ASSERT_OK(loom_serve_text_input_count_complete(
-      &queries_, false, iree_ok_status(), &telemetry_, &scratch_));
+      &queries_, false, iree_ok_status(), iree_ok_status(), &telemetry_,
+      &scratch_));
   EXPECT_TRUE(Read(failed, /*allow_empty=*/true).empty());
   EXPECT_EQ(telemetry_.counters.failed, 1u);
 
@@ -458,7 +461,8 @@ TEST_F(InputCountOutcomeTest, ResponseEncodingFailureRemainsRequestLocal) {
   ASSERT_NO_FATAL_FAILURE(Enqueue(&subsequent));
   queries_.input_tokens = 3;
   IREE_ASSERT_OK(loom_serve_text_input_count_complete(
-      &queries_, false, iree_ok_status(), &telemetry_, &scratch_));
+      &queries_, false, iree_ok_status(), iree_ok_status(), &telemetry_,
+      &scratch_));
   ExpectInputTokens(Read(subsequent), 3);
   EXPECT_EQ(telemetry_.counters.failed, 1u);
   EXPECT_EQ(telemetry_.counters.completed, 1u);

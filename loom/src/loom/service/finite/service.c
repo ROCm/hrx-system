@@ -372,27 +372,27 @@ static iree_status_t loom_service_finite_cpu_run(void* user_data) {
       continue;
     }
     const iree_time_t request_begin = iree_time_now();
-    job->status = service->protocol->initialize(
-        job->body, service->host_allocator, job->request);
-    // Parser range failures are malformed user numbers, not device errors.
-    if (iree_status_is_invalid_argument(job->status) ||
-        iree_status_is_out_of_range(job->status)) {
-      job->statistics.prepare_ns += iree_time_now() - request_begin;
-      continue;
-    }
-    status = job->status;
-    job->status = iree_ok_status();
+    iree_status_t rejection = iree_ok_status();
+    status = service->protocol->initialize(job->body, service->host_allocator,
+                                           job->request, &rejection);
     if (iree_status_is_ok(status)) {
-      job->status = service->generator.vtable->prepare_request(
-          service->generator.self, job->request->input, &job->prepared);
-      if (iree_status_is_invalid_argument(job->status)) {
-        job->statistics.prepare_ns += iree_time_now() - request_begin;
-        continue;
-      }
-      status = job->status;
-      job->status = iree_ok_status();
+      job->status = rejection;
+    } else {
+      iree_status_free(rejection);
     }
-    if (iree_status_is_ok(status) && job->consumer.vtable->prepare_output) {
+    if (iree_status_is_ok(status) && iree_status_is_ok(job->status)) {
+      rejection = iree_ok_status();
+      status = service->generator.vtable->prepare_request(
+          service->generator.self, job->request->input, &job->prepared,
+          &rejection);
+      if (iree_status_is_ok(status)) {
+        job->status = rejection;
+      } else {
+        iree_status_free(rejection);
+      }
+    }
+    if (iree_status_is_ok(status) && iree_status_is_ok(job->status) &&
+        job->consumer.vtable->prepare_output) {
       status = iree_allocator_malloc_array(
           service->host_allocator, job->request->count, sizeof(*job->rows),
           (void**)&job->rows);
@@ -423,8 +423,15 @@ static iree_status_t loom_service_finite_cpu_run(void* user_data) {
     if (job->prepared.tag == tag && job->prepared.units <= remaining) {
       bool acquired = true;
       if (service->generator.vtable->try_admit_request) {
+        iree_status_t rejection = iree_ok_status();
         status = service->generator.vtable->try_admit_request(
-            service->generator.self, &job->prepared, &acquired);
+            service->generator.self, &job->prepared, &acquired, &rejection);
+        if (iree_status_is_ok(status) && !iree_status_is_ok(rejection)) {
+          job->status = rejection;
+          acquired = false;
+        } else {
+          iree_status_free(rejection);
+        }
       }
       if (!iree_status_is_ok(status) || !acquired) {
         continue;

@@ -51,7 +51,7 @@ static iree_status_t loom_serve_text_count_input(void* user_data) {
   return loom_serve_text_input_count_run(
       &service->input_counts, loom_serve_text_model_chat_policy(service->model),
       service->name, service->default_max_tokens,
-      service->scheduling.context_capacity);
+      service->scheduling.context_capacity, &service->cpu_rejection);
 }
 
 // Ready inference has first use of the owner turn; a query can borrow the
@@ -869,6 +869,7 @@ void loom_serve_text_service_free(loom_serve_text_service_t* service,
   iree_allocator_free(host_allocator, service->sessions);
   iree_allocator_free(host_allocator, service->ready);
   loom_runtime_readiness_deinitialize(&service->readiness);
+  iree_status_free(service->cpu_rejection);
   loom_serve_text_tool_calls_deinitialize(&service->tool_calls);
   loom_serve_text_chat_scratch_deinitialize(&service->completion_scratch);
   iree_string_builder_deinitialize(&service->scratch);
@@ -1113,9 +1114,12 @@ static iree_status_t loom_serve_text_advance_work(
     }
     const loom_serve_text_cpu_work_t work = service->cpu_work;
     service->cpu_work = TEXT_CPU_WORK_NONE;
+    iree_status_t rejection = service->cpu_rejection;
+    service->cpu_rejection = iree_ok_status();
     *out_progress = true;
     if (work == TEXT_CPU_WORK_PREPARE) {
-      status = loom_serve_text_complete_preparation(service, flags, status);
+      status = loom_serve_text_complete_preparation(service, flags, status,
+                                                    rejection);
       // Rejected/cancelled input leaves no prepared row. Offer already-ready
       // rows an epoch before another CPU borrower can delay their submission.
       yield_preparation = !service->pending.prepared.session;
@@ -1123,9 +1127,11 @@ static iree_status_t loom_serve_text_advance_work(
       status = loom_serve_text_input_count_complete(
           &service->input_counts,
           iree_any_bit_set(flags, LOOM_RUNTIME_SERVICE_FLAG_STOPPING), status,
-          &service->telemetry, &service->scratch);
+          rejection, &service->telemetry, &service->scratch);
       loom_serve_text_pending_observe(service);
       yield_preparation = true;
+    } else {
+      iree_status_free(rejection);
     }
     IREE_RETURN_IF_ERROR(status);
     if (work == TEXT_CPU_WORK_OUTPUT) {

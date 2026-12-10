@@ -347,11 +347,18 @@ iree_status_t loom_service_embedding_response(
   return status;
 }
 
-static iree_status_t loom_service_embedding_initialize(
+static iree_status_t loom_service_embedding_parse_request(
     iree_string_view_t body, iree_allocator_t host_allocator,
-    loom_service_finite_request_t* out_request) {
-  return loom_service_embedding_request_initialize(
+    loom_service_finite_request_t* out_request, iree_status_t* out_rejection) {
+  *out_rejection = iree_ok_status();
+  iree_status_t status = loom_service_embedding_request_initialize(
       body, host_allocator, (loom_service_embedding_request_t*)out_request);
+  if (iree_status_is_invalid_argument(status) ||
+      iree_status_is_out_of_range(status)) {
+    *out_rejection = status;
+    return iree_ok_status();
+  }
+  return status;
 }
 
 static void loom_service_embedding_deinitialize(
@@ -374,7 +381,7 @@ const loom_service_finite_protocol_t* loom_service_embedding_protocol(void) {
       .kind = LOOM_SERVICE_KIND_EMBEDDING,
       .output_modality = IREE_SVL("embedding"),
       .request_size = sizeof(loom_service_embedding_request_t),
-      .initialize = loom_service_embedding_initialize,
+      .initialize = loom_service_embedding_parse_request,
       .deinitialize = loom_service_embedding_deinitialize,
       .response = loom_service_embedding_protocol_response};
   return &protocol;

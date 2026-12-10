@@ -438,16 +438,22 @@ static iree_status_t loom_serve_speech_cpu_run(
     loom_serve_speech_row_t* row = service->admission;
     IREE_TRACE_ZONE_APPEND_VALUE_I64(z0, row->job.id);
     const iree_time_t prepare_start = iree_time_now();
+    iree_status_t rejection = iree_ok_status();
     const iree_status_t status =
         row->job.uploading
             ? service->generator.prepare_voice(
                   service->generator.self, row->index,
                   row->job.voice - service->voices, &row->job.upload.audio,
-                  &row->invocation, &row->job.voice->prepared)
+                  &row->invocation, &row->job.voice->prepared, &rejection)
             : service->generator.prepare(
                   service->generator.self, row->index, &row->job.request,
                   row->job.voice ? row->job.voice->prepared : NULL,
-                  &row->invocation);
+                  &row->invocation, &rejection);
+    if (iree_status_is_ok(status)) {
+      row->status = rejection;
+    } else {
+      iree_status_free(rejection);
+    }
     row->job.statistics.prepare_ns += iree_time_now() - prepare_start;
     IREE_RETURN_AND_END_ZONE(z0, status);
   }
@@ -851,19 +857,16 @@ static void loom_serve_speech_collect(loom_serve_speech_service_t* service,
   service->phase = SPEECH_PHASE_IDLE;
   IREE_TRACE_SECTION_LEAVE(service->device.section);
   IREE_TRACE(service->device.section = 0);
-  if (phase == SPEECH_PHASE_PREPARING &&
-      (iree_status_is_invalid_argument(cpu_status) ||
-       (service->admission->job.uploading &&
-        iree_status_is_unimplemented(cpu_status))) &&
+  if (phase == SPEECH_PHASE_PREPARING && iree_status_is_ok(cpu_status) &&
+      !iree_status_is_ok(service->admission->status) &&
       iree_status_is_ok(service->status)) {
     loom_serve_speech_row_t* row = service->admission;
     const bool connected = row->consumer.is_open(row->consumer.self);
-    loom_serve_speech_diagnose(service, row->job.id, cpu_status);
+    loom_serve_speech_diagnose(service, row->job.id, row->status);
     loom_serve_speech_finish(service, row,
                              connected ? LOOM_SERVICE_TELEMETRY_REJECTED
                                        : LOOM_SERVICE_TELEMETRY_CANCELLED,
-                             cpu_status);
-    iree_status_free(cpu_status);
+                             row->status);
     return;
   }
   service->status = iree_status_join(service->status, cpu_status);
