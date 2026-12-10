@@ -84,6 +84,9 @@ struct loom_serve_text_service_t {
   // Epochs this shard has submitted; every shard of a ring submits the same
   // sequence, so the count names the same packet on every card.
   uint64_t ring_submissions;
+  // Identity of the packet the last submission planned; see submitted in
+  // shard.h.
+  uint64_t ring_plan;
   // Number of allocated device/session rows.
   iree_host_size_t row_count;
   // Resident owner ceiling, independent of active epoch size; zero is

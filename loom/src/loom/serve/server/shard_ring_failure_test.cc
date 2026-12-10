@@ -34,4 +34,30 @@ TEST(ShardRingFailureTest, OneShardFailureStopsTheRingUntilEveryShardLeaves) {
   loom_serve_shard_ring_free(ring);
 }
 
+TEST(ShardRingFailureTest, ASubmissionPlannedDifferentlyFailsTheRing) {
+  loom_serve_shard_ring_t* ring = nullptr;
+  IREE_ASSERT_OK(loom_serve_shard_ring_allocate(
+      nullptr, nullptr, iree_allocator_system(), &ring));
+  const auto* vtable = loom_serve_shard_ring_text_vtable();
+  int peer = 0;
+  loom_serve_shard_ring_set_member(ring, 0, {.self = &peer});
+  loom_serve_shard_ring_set_member(ring, 1, {.self = &peer});
+  EXPECT_TRUE(vtable->submitted(ring, 0, 1, 41));
+  EXPECT_TRUE(vtable->submitted(ring, 1, 1, 41));
+  EXPECT_TRUE(vtable->submitted(ring, 1, 2, 42));
+  iree_host_size_t shard = 0;
+  iree_status_code_t code = IREE_STATUS_OK;
+  EXPECT_FALSE(vtable->failed(ring, &shard, &code));
+  EXPECT_FALSE(vtable->submitted(ring, 0, 2, 43));
+  ASSERT_TRUE(vtable->failed(ring, &shard, &code));
+  EXPECT_EQ(shard, 0u);
+  EXPECT_EQ(code, IREE_STATUS_DATA_LOSS);
+  loom_serve_shard_ring_set_member(ring, 0, {});
+  loom_serve_shard_ring_set_member(ring, 1, {});
+  EXPECT_FALSE(vtable->failed(ring, &shard, &code));
+  EXPECT_TRUE(vtable->submitted(ring, 0, 1, 7));
+  EXPECT_TRUE(vtable->submitted(ring, 1, 1, 7));
+  loom_serve_shard_ring_free(ring);
+}
+
 }  // namespace

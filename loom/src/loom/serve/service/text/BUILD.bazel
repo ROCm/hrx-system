@@ -1049,6 +1049,23 @@ loom_cc_test(
     ],
 )
 
+loom_cc_library(
+    name = "ring_plan",
+    srcs = ["ring_plan.c"],
+    hdrs = ["ring_plan.h"],
+    deps = ["//runtime/src/iree/base"],
+)
+
+loom_cc_test(
+    name = "ring_plan_test",
+    srcs = ["ring_plan_test.cc"],
+    deps = [
+        ":ring_plan",
+        "//runtime/src/iree/testing:gtest",
+        "//runtime/src/iree/testing:gtest_main",
+    ],
+)
+
 loom_cc_test(
     name = "ring_control_test",
     srcs = ["ring_control_test.cc"],

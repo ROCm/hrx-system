@@ -509,7 +509,9 @@ class FakeRing {
     out_message[0] = 0;
     return false;
   }
-  static void Submitted(void*, iree_host_size_t, uint64_t) {}
+  static bool Submitted(void*, iree_host_size_t, uint64_t, uint64_t) {
+    return true;
+  }
 
   static constexpr loom_serve_text_shard_vtable_t kVtable = {
       .mint = Mint,
@@ -875,10 +877,15 @@ class TwoShardRing {
         found == ring->cancels_.end() ? 0 : found->second.submission;
     return found != ring->cancels_.end();
   }
-  static void Submitted(void* self, iree_host_size_t shard_index,
-                        uint64_t count) {
+  // Plans are not compared here. No reduce holds these shards within a
+  // submission of each other, so one runs many submissions ahead and admits
+  // rows by a different pass than its peer did for the same submission; on
+  // cards that is the divergence the ring fails on.
+  static bool Submitted(void* self, iree_host_size_t shard_index,
+                        uint64_t count, uint64_t) {
     std::lock_guard<std::mutex> lock(Self(self)->mutex_);
     Self(self)->submitted_[shard_index] = count;
+    return true;
   }
 
   static constexpr loom_serve_text_shard_vtable_t kVtable = {
