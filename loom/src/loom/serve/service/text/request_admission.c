@@ -318,14 +318,20 @@ static iree_status_t loom_serve_text_park_oldest(
 }
 
 // Moves the oldest idle history still in its execution row into the detached
-// cache, where parking can reach it.
+// cache, where parking can reach it. A full cache first parks its oldest
+// history to make room.
 static iree_status_t loom_serve_text_retain_idle_row(
     loom_serve_text_service_t* service,
     const loom_serve_text_session_t* selected, bool* out_retained) {
   *out_retained = false;
-  if (!service->eviction.capacity ||
-      service->cache.count >= service->cache.capacity) {
+  if (!service->eviction.capacity) {
     return iree_ok_status();
+  }
+  if (service->cache.count >= service->cache.capacity) {
+    return loom_serve_text_park_oldest(service,
+                                       service->pending.prepared.request,
+                                       service->pending.prepared.cached,
+                                       out_retained);
   }
   loom_serve_text_session_t* row = loom_serve_text_session_cache_oldest_row(
       &service->cache, service->row_count, service->sessions, selected);
