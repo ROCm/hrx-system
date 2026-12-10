@@ -184,8 +184,7 @@ iree_status_t loom_serve_text_model_read_shard_faults(
     loom_serve_text_model_t* model,
     loom_serve_text_shard_faults_t* out_faults) {
   memset(out_faults, 0, sizeof(*out_faults));
-  iree_hal_buffer_t* flags =
-      loom_serve_text_model_shard_root(model, LOOM_SERVE_TEXT_SHARD_FLAG_ROOT);
+  iree_hal_buffer_t* flags = model->shards > 1 ? model->flag_root : NULL;
   if (!flags) {
     return iree_ok_status();
   }
