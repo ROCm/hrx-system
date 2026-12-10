@@ -65,6 +65,20 @@ typedef struct loom_serve_text_shard_vtable_t {
   // computes in it. Releasing an unheld sequence is accepted and does nothing.
   void (*release_row)(void* self, loom_serve_text_shard_sequence_t sequence,
                       iree_host_size_t shard_index);
+  // Cancels request |sequence| on every shard of the ring. A shard that has
+  // not admitted it drops it at once: it never published that row ready, so
+  // no shard can have entered it into a packet. A shard that admitted it keeps
+  // it through its submissions below the returned index and drops it when
+  // planning that one, which no shard has planned yet, so every card's packets
+  // lose the row together. Repeating a cancellation changes nothing. With the
+  // table full nothing is recorded: the request runs to its end on every shard
+  // and a later cancellation asks again.
+  void (*cancel)(void* self, loom_serve_text_shard_sequence_t sequence);
+  // Whether |sequence| is cancelled, and the first submission without it.
+  bool (*cancelled)(void* self, loom_serve_text_shard_sequence_t sequence,
+                    uint64_t* out_submission);
+  // Publishes how many epochs shard |shard_index| has submitted.
+  void (*submitted)(void* self, iree_host_size_t shard_index, uint64_t count);
 } loom_serve_text_shard_vtable_t;
 
 // One text service's membership in a tensor-parallel ring. A count below two is

@@ -214,7 +214,8 @@ iree_status_t loom_serve_text_service_try_open(
     loom_serve_text_ring_origin_free(origin);
     return status;
   }
-  consumer = loom_serve_text_ring_origin_attach(origin, consumer);
+  consumer = loom_serve_text_ring_origin_attach(origin, consumer,
+                                                &service->shard, ring_sequence);
   const loom_serve_text_request_t* input =
       loom_serve_text_stream_request(*out_stream);
   const loom_serve_text_receipt_t receipt =
@@ -280,7 +281,8 @@ iree_status_t loom_serve_text_service_try_open_mirror(
   loom_serve_text_mirror_t* mirror = NULL;
   loom_serve_text_consumer_t consumer;
   IREE_RETURN_IF_ERROR(loom_serve_text_mirror_allocate(
-      body, name, checkpoint, service->host_allocator, &mirror, &consumer));
+      &service->shard, sequence, body, name, checkpoint,
+      service->host_allocator, &mirror, &consumer));
   const loom_serve_text_receipt_t receipt =
       loom_serve_text_telemetry_begin(&service->telemetry);
   loom_serve_text_pending_push(service, consumer,
@@ -446,7 +448,8 @@ static iree_status_t loom_serve_text_enqueue(
                                        503, "Service Unavailable", status,
                                        service->host_allocator);
   }
-  consumer = loom_serve_text_ring_origin_attach(origin, consumer);
+  consumer = loom_serve_text_ring_origin_attach(origin, consumer,
+                                                &service->shard, ring_sequence);
   loom_serve_text_pending_push(service, consumer,
                                loom_serve_http_request_body_text(request), name,
                                checkpoint, encodes ? &sequence : NULL,
@@ -457,6 +460,20 @@ static iree_status_t loom_serve_text_enqueue(
 // Delivery owns a published slot and a staging slot. An empty stage permits
 // another epoch even while the preceding output is unread. A full stage behind
 // a stalled consumer pauses only that row; cancellation waits for retirement.
+// An admitted row of a cancelled ring request stays in this shard's packets
+// until the submission at which every shard drops it.
+static bool loom_serve_text_ring_keeps_row(
+    const loom_serve_text_service_t* service,
+    const loom_serve_text_session_t* session) {
+  uint64_t submission = 0;
+  return loom_serve_text_shard_is_ringed(&service->shard) &&
+         session->request.ring_sequence &&
+         service->shard.vtable->cancelled(service->shard.self,
+                                          session->request.ring_sequence,
+                                          &submission) &&
+         service->ring_submissions + 1 < submission;
+}
+
 static iree_status_t loom_serve_text_prepare_ready(
     loom_serve_text_service_t* service, loom_serve_text_session_t* session,
     bool* out_progress, loom_serve_ready_span_t* out_ready) {
@@ -465,7 +482,8 @@ static iree_status_t loom_serve_text_prepare_ready(
   if (!consumer.self) {
     return iree_ok_status();
   }
-  if (!consumer.vtable->is_open(consumer.self)) {
+  if (!consumer.vtable->is_open(consumer.self) &&
+      !loom_serve_text_ring_keeps_row(service, session)) {
     loom_serve_text_request_cancel(service, session);
     *out_progress = true;
     loom_serve_text_row_reset_retired(session->row);
@@ -1412,6 +1430,12 @@ static iree_status_t loom_serve_text_advance_work(
     if (plan.span_count) {
       *out_progress = true;
       status = loom_serve_text_submit_epoch(service, &plan, spans, excluded);
+      if (iree_status_is_ok(status) &&
+          loom_serve_text_shard_is_ringed(&service->shard)) {
+        service->shard.vtable->submitted(service->shard.self,
+                                         service->shard.index,
+                                         ++service->ring_submissions);
+      }
     } else if (yield_preparation) {
       // With no ready device work, rejection never stalls the remaining FIFO.
       *out_progress |= loom_serve_text_begin_preparation(service);

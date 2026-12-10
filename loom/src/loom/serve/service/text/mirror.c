@@ -11,6 +11,9 @@
 struct loom_serve_text_mirror_t {
   // Allocator owning this record and the three copied views below it.
   iree_allocator_t host_allocator;
+  // Borrowed ring and this request's identity in it.
+  const loom_serve_text_shard_t* shard;
+  loom_serve_text_shard_sequence_t sequence;
   // Copied request bytes the peer's pending entry borrows.
   iree_string_view_t body;
   // Copied session selector, empty for an untagged request.
@@ -19,7 +22,18 @@ struct loom_serve_text_mirror_t {
   iree_string_view_t checkpoint;
 };
 
-static bool loom_serve_text_mirror_is_open(void* self) { return true; }
+static bool loom_serve_text_ring_cancelled(
+    const loom_serve_text_shard_t* shard,
+    loom_serve_text_shard_sequence_t sequence) {
+  uint64_t submission = 0;
+  return shard && shard->vtable && sequence &&
+         shard->vtable->cancelled(shard->self, sequence, &submission);
+}
+
+static bool loom_serve_text_mirror_is_open(void* self) {
+  const loom_serve_text_mirror_t* mirror = self;
+  return !loom_serve_text_ring_cancelled(mirror->shard, mirror->sequence);
+}
 
 static bool loom_serve_text_mirror_is_blocked(void* self) { return false; }
 
@@ -100,6 +114,8 @@ bool loom_serve_text_mirror_owns(loom_serve_text_consumer_t consumer) {
 struct loom_serve_text_ring_origin_t {
   iree_allocator_t host_allocator;
   loom_serve_text_consumer_t client;
+  const loom_serve_text_shard_t* shard;
+  loom_serve_text_shard_sequence_t sequence;
   bool gone;
 };
 
@@ -112,7 +128,13 @@ static bool loom_serve_text_ring_origin_gone(
   return origin->gone;
 }
 
-static bool loom_serve_text_ring_origin_is_open(void* self) { return true; }
+static bool loom_serve_text_ring_origin_is_open(void* self) {
+  loom_serve_text_ring_origin_t* origin = self;
+  if (loom_serve_text_ring_origin_gone(origin)) {
+    origin->shard->vtable->cancel(origin->shard->self, origin->sequence);
+  }
+  return !loom_serve_text_ring_cancelled(origin->shard, origin->sequence);
+}
 
 static bool loom_serve_text_ring_origin_is_blocked(void* self) {
   loom_serve_text_ring_origin_t* origin = self;
@@ -271,11 +293,15 @@ void loom_serve_text_ring_origin_free(loom_serve_text_ring_origin_t* origin) {
 }
 
 loom_serve_text_consumer_t loom_serve_text_ring_origin_attach(
-    loom_serve_text_ring_origin_t* origin, loom_serve_text_consumer_t client) {
+    loom_serve_text_ring_origin_t* origin, loom_serve_text_consumer_t client,
+    const loom_serve_text_shard_t* shard,
+    loom_serve_text_shard_sequence_t sequence) {
   if (!origin) {
     return client;
   }
   origin->client = client;
+  origin->shard = shard;
+  origin->sequence = sequence;
   return (loom_serve_text_consumer_t){
       .self = origin,
       .vtable = client.vtable->begin_sequence
@@ -284,8 +310,10 @@ loom_serve_text_consumer_t loom_serve_text_ring_origin_attach(
 }
 
 iree_status_t loom_serve_text_mirror_allocate(
-    iree_string_view_t body, iree_string_view_t name,
-    iree_string_view_t checkpoint, iree_allocator_t host_allocator,
+    const loom_serve_text_shard_t* shard,
+    loom_serve_text_shard_sequence_t sequence, iree_string_view_t body,
+    iree_string_view_t name, iree_string_view_t checkpoint,
+    iree_allocator_t host_allocator,
     loom_serve_text_mirror_t** out_mirror,
     loom_serve_text_consumer_t* out_consumer) {
   *out_mirror = NULL;
@@ -301,6 +329,8 @@ iree_status_t loom_serve_text_mirror_allocate(
   IREE_RETURN_IF_ERROR(
       iree_allocator_malloc(host_allocator, allocation_size, (void**)&mirror));
   mirror->host_allocator = host_allocator;
+  mirror->shard = shard;
+  mirror->sequence = sequence;
   char* storage = (char*)mirror;
   if (body.size) {
     memcpy(storage + body_offset, body.data, body.size);
