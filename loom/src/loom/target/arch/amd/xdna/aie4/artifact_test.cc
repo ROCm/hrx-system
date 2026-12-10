@@ -243,6 +243,33 @@ TEST_F(ControllerTest, RejectsUnknownLayoutBeforeEmission) {
   EXPECT_EQ(capture.emissions[0].error, LOOM_ERR_XDNA_030);
 }
 
+// A single CM cannot occupy both halves of a DM without an instruction.
+TEST_F(ControllerTest, RejectsUnmaterializedRegisterMoves) {
+  const std::string source = std::string(kTarget) + R"(@repeat() asm {
+  program.run @tile, 0, 2
+  return
+}
+aie4.target<core> @core
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @tile() asm {
+  %base = mov.p 917504
+  %half = load.cm %base, 0
+  %pair = concat(%half, %half) : (reg<aie4.cm>, reg<aie4.cm>) -> reg<aie4.cm x2>
+  store.dm.low %pair, %base, 256
+  store.dm.high %pair, %base, 384
+  return
+}
+)";
+  ModulePtr module;
+  IREE_ASSERT_OK(ParseModule(iree_make_cstring_view(source.c_str()), &module));
+  DiagnosticEmissionCapture capture;
+  bool emitted = false;
+  IREE_ASSERT_OK(Compile(module.get(), capture.emitter(), nullptr,
+                         iree_allocator_system(), &emitted));
+  EXPECT_FALSE(emitted);
+  ASSERT_EQ(capture.emissions.size(), 1u);
+  EXPECT_EQ(capture.emissions[0].error, LOOM_ERR_XDNA_051);
+}
+
 TEST_F(ControllerTest, RejectsInvalidTransfersAndCoreReferences) {
   for (const char* instruction : {
            "dma.load 0, 0, 3, 2, 0, 4",

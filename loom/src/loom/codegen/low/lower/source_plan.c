@@ -112,8 +112,6 @@ struct loom_low_lower_source_rejection_t {
   loom_low_lower_rule_failure_t rule_failure;
   // Descriptor-matrix rejection retained until coverage is resolved.
   loom_target_contract_query_result_t matrix_rejection;
-  // Canonical memory facts needed to report a demanded unavailable recipe.
-  const loom_low_lower_source_memory_record_t* memory_record;
 };
 
 typedef struct loom_low_lower_source_candidate_node_t {
@@ -578,8 +576,11 @@ static iree_status_t loom_low_lower_emit_contract_query_rejection(
 }
 
 static iree_status_t loom_low_lower_emit_source_rejection(
-    loom_low_lower_context_t* context, const loom_op_t* source_op,
-    const loom_low_lower_source_rejection_t* rejection) {
+    loom_low_lower_context_t* context,
+    const loom_low_lower_selected_plan_t* plan) {
+  const loom_op_t* source_op = plan->source_op;
+  const loom_low_lower_source_rejection_t* rejection =
+      plan->data.unavailable.rejection;
   if (rejection != NULL) {
     if (rejection->query_rejection != NULL) {
       const loom_target_contract_rejection_t* query_rejection =
@@ -589,9 +590,7 @@ static iree_status_t loom_low_lower_emit_source_rejection(
           query_rejection->params, query_rejection->param_count);
     }
     if (rejection->matrix_rejection.outcome ==
-            LOOM_TARGET_CONTRACT_QUERY_UNSUPPORTED ||
-        rejection->matrix_rejection.outcome ==
-            LOOM_TARGET_CONTRACT_QUERY_INVALID_IR) {
+        LOOM_TARGET_CONTRACT_QUERY_UNSUPPORTED) {
       return loom_low_lower_emit_contract_query_rejection(
           context, source_op, &rejection->matrix_rejection);
     }
@@ -601,7 +600,7 @@ static iree_status_t loom_low_lower_emit_source_rejection(
       loom_low_lower_rule_source_memory_state_initialize(
           source_op, &source_memory_access, &source_memory_state);
       const loom_low_lower_source_memory_record_t* memory_record =
-          rejection->memory_record;
+          plan->data.unavailable.memory;
       if (memory_record != NULL) {
         if (memory_record->available) {
           source_memory_state.retained_access = &memory_record->access;
@@ -803,10 +802,9 @@ static iree_status_t loom_low_lower_reject_unavailable_plans(
     loom_low_lower_selected_plan_t* plan = &source_plan->selected_plans[i];
     if (plan->kind == LOOM_LOW_LOWER_SELECTED_PLAN_UNAVAILABLE) {
       if (!iree_any_bit_set(plan->flags, LOOM_LOW_LOWER_SELECTED_PLAN_ELIDED)) {
-        status = loom_low_lower_emit_source_rejection(context, plan->source_op,
-                                                      plan->data.rejection);
+        status = loom_low_lower_emit_source_rejection(context, plan);
       }
-      plan->data.rejection = NULL;
+      plan->data.unavailable.rejection = NULL;
     }
   }
   return status;
@@ -1086,7 +1084,8 @@ static iree_status_t loom_low_lower_select_unavailable_plan(
     const loom_low_lower_source_rejection_t* rejection) {
   if (rejection != NULL && rejection->matrix_rejection.outcome ==
                                LOOM_TARGET_CONTRACT_QUERY_INVALID_IR) {
-    return loom_low_lower_emit_source_rejection(context, source_op, rejection);
+    return loom_low_lower_emit_contract_query_rejection(
+        context, source_op, &rejection->matrix_rejection);
   }
   loom_low_lower_source_rejection_t* retained_rejection = NULL;
   if (rejection != NULL) {
@@ -1098,7 +1097,8 @@ static iree_status_t loom_low_lower_select_unavailable_plan(
   context->lowering->source_plan.has_unavailable_plans = true;
   const loom_low_lower_selected_plan_t selected_plan = {
       .source_op = source_op,
-      .data.rejection = retained_rejection,
+      .data.unavailable.rejection = retained_rejection,
+      .data.unavailable.memory = context->lowering->source_plan.memory.current,
       .kind = LOOM_LOW_LOWER_SELECTED_PLAN_UNAVAILABLE,
   };
   return loom_low_lower_select_fixed_plan(
@@ -1391,7 +1391,6 @@ static iree_status_t loom_low_lower_source_stream_visit_contract_case(
                match->result.outcome == LOOM_TARGET_CONTRACT_QUERY_INVALID_IR) {
       const loom_low_lower_source_rejection_t rejection = {
           .matrix_rejection = match->result,
-          .memory_record = state->context->lowering->source_plan.memory.current,
       };
       IREE_RETURN_IF_ERROR(loom_low_lower_select_unavailable_plan(
           state->context, /*candidate_plan=*/NULL, state->source_op,
@@ -1930,7 +1929,6 @@ static iree_status_t loom_low_lower_plan_op(
       const loom_low_lower_source_rejection_t rejection = {
           .failed_rule_set = failed_rule_set,
           .rule_failure = rule_failure,
-          .memory_record = memory_record,
       };
       return loom_low_lower_select_unavailable_plan(
           context, /*candidate_plan=*/NULL, source_op, &rejection);
@@ -2122,20 +2120,6 @@ static iree_status_t loom_low_lower_source_candidate_resolve(
   }
 }
 
-static iree_status_t loom_low_lower_source_candidate_record_unavailable(
-    loom_low_lower_context_t* context,
-    const loom_low_lower_source_candidate_node_t* candidate_node) {
-  if (candidate_node->rejection == NULL) {
-    return loom_low_lower_select_unavailable_plan(
-        context, /*candidate_plan=*/NULL, candidate_node->source_op,
-        /*rejection=*/NULL);
-  }
-  loom_low_lower_source_rejection_t rejection = *candidate_node->rejection;
-  rejection.memory_record = candidate_node->memory_record;
-  return loom_low_lower_select_unavailable_plan(
-      context, /*candidate_plan=*/NULL, candidate_node->source_op, &rejection);
-}
-
 static iree_status_t loom_low_lower_source_candidate_materialize_node(
     loom_low_lower_source_candidate_plan_t* candidate_plan,
     uint32_t node_index) {
@@ -2147,8 +2131,9 @@ static iree_status_t loom_low_lower_source_candidate_materialize_node(
       loom_low_lower_source_graph_plan_selected_alternative(
           candidate_plan->graph_plan, node_index);
   if (alternative == NULL) {
-    return loom_low_lower_source_candidate_record_unavailable(context,
-                                                              candidate_node);
+    return loom_low_lower_select_unavailable_plan(
+        context, /*candidate_plan=*/NULL, candidate_node->source_op,
+        candidate_node->rejection);
   }
   const loom_low_lower_source_graph_candidate_t* graph_candidate =
       loom_low_lower_source_graph_alternative_candidate(alternative);

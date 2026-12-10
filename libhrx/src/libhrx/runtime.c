@@ -10,8 +10,8 @@
 #include "hrx_internal.h"
 #include "iree/async/util/proactor_pool.h"
 #include "iree/base/internal/dynamic_library.h"
+#include "iree/base/threading/affinity.h"
 #include "iree/base/threading/call_once.h"
-#include "iree/base/threading/numa.h"
 #include "iree/hal/driver/task/driver.h"
 #include "iree/task/api.h"
 
@@ -236,11 +236,25 @@ hrx_status_t hrx_runtime_create(const hrx_runtime_options_t* options,
     return hrx_make_status(HRX_STATUS_INVALID_ARGUMENT,
                            "host allocator is NULL");
   }
+
+  const iree_thread_affinity_set_t* processor_set = NULL;
+#if defined(IREE_PLATFORM_ANDROID) || defined(IREE_PLATFORM_LINUX)
+  iree_thread_affinity_set_t captured_processor_set;
+  iree_status_t status =
+      iree_thread_affinity_query_current(&captured_processor_set);
+  if (!iree_status_is_ok(status)) {
+    return hrx_status_from_iree(status);
+  }
+  processor_set = &captured_processor_set;
+#else
+  iree_status_t status = iree_ok_status();
+#endif  // IREE_PLATFORM_ANDROID || IREE_PLATFORM_LINUX
+
   const size_t cpu_bytes =
       selected.task.cpu_ids ? selected.task.worker_count * sizeof(uint32_t) : 0;
   hrx_runtime_t runtime = NULL;
-  iree_status_t status = iree_allocator_malloc(
-      allocator, sizeof(*runtime) + cpu_bytes, (void**)&runtime);
+  status = iree_allocator_malloc(allocator, sizeof(*runtime) + cpu_bytes,
+                                 (void**)&runtime);
   if (!iree_status_is_ok(status)) {
     return hrx_status_from_iree(status);
   }
@@ -259,17 +273,11 @@ hrx_status_t hrx_runtime_create(const hrx_runtime_options_t* options,
   }
   iree_slim_mutex_initialize(&runtime->task_mutex);
 
-  const iree_bitmap_t online_nodes = iree_numa_online_nodes();
-  uint32_t node_ids[IREE_NUMA_MAX_NODES];
-  iree_host_size_t node_count = 0;
-  for (uint32_t node = 0; node < online_nodes.bit_count; ++node) {
-    if (iree_bitmap_test(online_nodes, node)) {
-      node_ids[node_count++] = node;
-    }
-  }
-  status = iree_async_proactor_pool_create(
-      node_count, node_ids, iree_async_proactor_pool_options_default(),
-      allocator, &runtime->proactor_pool);
+  iree_async_proactor_pool_options_t proactor_options =
+      iree_async_proactor_pool_options_default();
+  proactor_options.proactor_options.worker_processor_set = processor_set;
+  status = iree_async_proactor_pool_create_for_online_nodes(
+      proactor_options, allocator, &runtime->proactor_pool);
   if (iree_status_is_ok(status)) {
     *out_runtime = runtime;
   } else {

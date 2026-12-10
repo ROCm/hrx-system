@@ -155,7 +155,7 @@ TEST_F(FailedTextDiagnosticsTest, OutputFailureRetainsRequestDiagnostic) {
       "parse_tools failed; response suffix begins at byte " + response_offset;
   for (size_t i = 0; i < 2; ++i) {
     const int client = Send(Request(Message("user", "ab")));
-    loom_serve_http_connection_t* connection = nullptr;
+    loom_serve_http_claim_t* connection = nullptr;
     ASSERT_NO_FATAL_FAILURE(Accept(client, interface_, &connection));
     ASSERT_NO_FATAL_FAILURE(AdvanceUntil(interface_, [&] { return Idle(); }));
     const std::string response = Read(client);
@@ -180,7 +180,7 @@ TEST_F(FailedTextDiagnosticsTest, OutputFailureRetainsRequestDiagnostic) {
 
 TEST_F(FailedTextDiagnosticsTest, ModelFailureReachesActiveQueuedAndControl) {
   ASSERT_NO_FATAL_FAILURE(Prepare(true));
-  loom_serve_http_connection_t* connection = nullptr;
+  loom_serve_http_claim_t* connection = nullptr;
   const int active =
       Send(Request(Message("user", "ab")), "X-Loom-Session: active\r\n");
   ASSERT_NO_FATAL_FAILURE(Accept(active, interface_, &connection));
@@ -268,7 +268,7 @@ TEST_F(SourceTextServiceTest, FirstOutputExcludesFramingAndEmptyCompletions) {
              R"(,"max_tokens":4,"messages":[{"role":"user","content":")" +
              prompt + R"("}]})";
     };
-    loom_serve_http_connection_t* connection = nullptr;
+    loom_serve_http_claim_t* connection = nullptr;
     const int first = Send(request("abxa"));
     ASSERT_NO_FATAL_FAILURE(Accept(first, interface, &connection));
     ASSERT_NO_FATAL_FAILURE(AdvanceUntil(interface, [&] {
@@ -320,8 +320,8 @@ TEST_F(SourceTextServiceTest, FirstOutputExcludesFramingAndEmptyCompletions) {
       ASSERT_TRUE(iree_notification_await(
           loom_serve_http_server_notification(server_),
           [](void* self) {
-            return loom_serve_http_connection_failed(
-                static_cast<loom_serve_http_connection_t*>(self));
+            return !loom_serve_http_claim_is_open(
+                static_cast<loom_serve_http_claim_t*>(self));
           },
           connection, iree_infinite_timeout()));
       ASSERT_NO_FATAL_FAILURE(AdvanceUntil(interface, idle));
@@ -361,7 +361,7 @@ TEST_F(SourceTextServiceTest, NonstreamingDisconnectRetiresAnAcceptedEpoch) {
   const std::string request =
       R"({"model":"fixture-text","messages":[{"role":"user","content":"abxa"}],"max_tokens":2})";
   const int client = Send(request);
-  loom_serve_http_connection_t* connection = nullptr;
+  loom_serve_http_claim_t* connection = nullptr;
   ASSERT_NO_FATAL_FAILURE(Accept(client, interface, &connection));
   ASSERT_NO_FATAL_FAILURE(AdvanceUntil(interface, [&] {
     return std::string(interface.snapshot(interface.runtime.self).phase) ==
@@ -379,8 +379,8 @@ TEST_F(SourceTextServiceTest, NonstreamingDisconnectRetiresAnAcceptedEpoch) {
   iree_notification_await(
       loom_serve_http_server_notification(server_),
       [](void* self) {
-        return loom_serve_http_connection_failed(
-            static_cast<loom_serve_http_connection_t*>(self));
+        return !loom_serve_http_claim_is_open(
+            static_cast<loom_serve_http_claim_t*>(self));
       },
       connection, iree_infinite_timeout());
   ASSERT_NO_FATAL_FAILURE(AdvanceUntil(interface, [&] {
@@ -432,7 +432,7 @@ TEST_F(SourceTextServiceTest, CheckpointClaimSurvivesDisconnectAndStopping) {
              !interface.runtime.vtable->is_active(interface.runtime.self) &&
              !interface.snapshot(interface.runtime.self).queued_requests;
     };
-    loom_serve_http_connection_t* connection = nullptr;
+    loom_serve_http_claim_t* connection = nullptr;
     const int generation =
         Send(Request(Message("user", "abxa"), 2), "X-Loom-Session: root\r\n");
     ASSERT_NO_FATAL_FAILURE(Accept(generation, interface, &connection));
@@ -465,8 +465,8 @@ TEST_F(SourceTextServiceTest, CheckpointClaimSurvivesDisconnectAndStopping) {
       ASSERT_TRUE(iree_notification_await(
           loom_serve_http_server_notification(server_),
           [](void* self) {
-            return loom_serve_http_connection_failed(
-                static_cast<loom_serve_http_connection_t*>(self));
+            return !loom_serve_http_claim_is_open(
+                static_cast<loom_serve_http_claim_t*>(self));
           },
           connection, iree_infinite_timeout()));
     }
@@ -605,7 +605,7 @@ TEST_F(SourceTextServiceTest, RejectedInputBacklogYieldsToReadyDecode) {
   StalledClient stalled;
   ASSERT_NO_FATAL_FAILURE(
       stalled.Send(server_, Request(Message("user", "abxa"), 4)));
-  loom_serve_http_connection_t* active = nullptr;
+  loom_serve_http_claim_t* active = nullptr;
   ASSERT_NO_FATAL_FAILURE(AcceptLoopback(interface, &active));
   ASSERT_NO_FATAL_FAILURE(AdvanceUntil(interface, [&] {
     const auto state = interface.snapshot(interface.runtime.self);
@@ -614,7 +614,7 @@ TEST_F(SourceTextServiceTest, RejectedInputBacklogYieldsToReadyDecode) {
            std::string(state.phase) == "idle";
   }));
   ASSERT_EQ(interface.telemetry.counters->output_tokens, 1u);
-  ASSERT_FALSE(loom_serve_http_connection_can_send(active));
+  stalled.WaitUntilSendCreditExhausted();
 
   // Every malformed/oversized input is claimed before another owner turn. Its
   // CPU job can publish readiness, but cannot consume the rejection itself.
@@ -622,7 +622,7 @@ TEST_F(SourceTextServiceTest, RejectedInputBacklogYieldsToReadyDecode) {
   for (size_t i = 0; i < options.pending_capacity; ++i) {
     rejected.push_back(
         Send(i % 2 ? Request(Message("user", std::string(97, 'a'))) : "{"));
-    loom_serve_http_connection_t* connection = nullptr;
+    loom_serve_http_claim_t* connection = nullptr;
     ASSERT_NO_FATAL_FAILURE(Accept(rejected.back(), interface, &connection));
   }
   EXPECT_EQ(interface.telemetry.counters->rejected, 0u);
@@ -637,13 +637,7 @@ TEST_F(SourceTextServiceTest, RejectedInputBacklogYieldsToReadyDecode) {
     response = stalled.Read();
     stalled.Close();
   });
-  iree_notification_await(
-      loom_serve_http_server_notification(server_),
-      [](void* self) {
-        return loom_serve_http_connection_can_send(
-            static_cast<loom_serve_http_connection_t*>(self));
-      },
-      active, iree_infinite_timeout());
+  stalled.WaitUntilSendCreditAvailable();
   EXPECT_NO_FATAL_FAILURE(AdvanceUntil(interface, [&] {
     return std::string(interface.snapshot(interface.runtime.self).phase) ==
            "execute";
@@ -671,7 +665,7 @@ TEST_F(SourceTextServiceTest, RejectedInputBacklogYieldsToReadyDecode) {
   rejected.clear();
   for (size_t i = 0; i < options.pending_capacity; ++i) {
     rejected.push_back(Send("{"));
-    loom_serve_http_connection_t* connection = nullptr;
+    loom_serve_http_claim_t* connection = nullptr;
     ASSERT_NO_FATAL_FAILURE(Accept(rejected.back(), interface, &connection));
   }
   ASSERT_NO_FATAL_FAILURE(AdvanceUntil(interface, [&] {
@@ -707,7 +701,7 @@ TEST_F(SourceTextServiceTest, StoppingAccountsForQueuedControlAndCpuBorrowers) {
                                },
                                notification});
   const auto accept = [&](int client) {
-    loom_serve_http_connection_t* connection = nullptr;
+    loom_serve_http_claim_t* connection = nullptr;
     ASSERT_NO_FATAL_FAILURE(Accept(client, interface, &connection));
   };
   const int generation =
@@ -1077,7 +1071,7 @@ TEST_F(SourceTextServiceTest,
   };
   struct loom_serve_test_text_lifecycle_claim_t {
     // Actual HTTP claim held through service admission or cancellation.
-    loom_serve_http_connection_t* connection = nullptr;
+    loom_serve_http_claim_t* connection = nullptr;
     // Immutable request storage borrowed from that claim.
     const loom_serve_http_request_t* request = nullptr;
   } claims[3];
@@ -1095,8 +1089,8 @@ TEST_F(SourceTextServiceTest,
     iree_notification_await(
         notification,
         [](void* self) {
-          return loom_serve_http_connection_failed(
-              static_cast<loom_serve_http_connection_t*>(self));
+          return !loom_serve_http_claim_is_open(
+              static_cast<loom_serve_http_claim_t*>(self));
         },
         claim.connection, iree_infinite_timeout());
   }
@@ -1104,8 +1098,7 @@ TEST_F(SourceTextServiceTest,
   // accepts it. Admission queues all claims without starting preparation; the
   // owner returns every disconnected claim before borrowing any input.
   for (const auto& claim : claims) {
-    IREE_ASSERT_OK(interface.accept(interface.runtime.self, claim.connection,
-                                    claim.request, 0));
+    interface.http.accept(interface.http.self, claim.connection, 0);
   }
   EXPECT_EQ(interface.snapshot(interface.runtime.self).queued_requests, 3u);
   EXPECT_FALSE(interface.runtime.vtable->is_pending(interface.runtime.self));

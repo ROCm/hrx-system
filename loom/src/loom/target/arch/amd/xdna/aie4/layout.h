@@ -13,9 +13,10 @@
 extern "C" {
 #endif
 
-// The partition's data circuits, DMA limits, and SRAM apertures. A shim and a
-// memory tile each span two banks. Engine numbers are local to their direction.
-loom_xdna_array_family_t loom_aie4_data_array(uint16_t columns);
+// Controller-v1 partitions indexed by width minus one. The profile keys and
+// immutable data-circuit, DMA, and aperture descriptions cover the same set.
+#define LOOM_AIE4_PARTITIONS(X) X(1), X(2), X(3)
+extern const loom_xdna_array_family_t loom_aie4_partitions[];
 
 // Group membership uses the dense physical tile ordinal. All admitted
 // controller partitions fit in one word.

@@ -313,7 +313,7 @@ class NativeTextRegistryTest : public RegisteredSourceTextServiceTest {
     const auto body = CompleteRequest(request);
     const int client =
         Send(body, std::string("X-Loom-Session: ") + session + "\r\n");
-    loom_serve_http_connection_t* connection = nullptr;
+    loom_serve_http_claim_t* connection = nullptr;
     ASSERT_NO_FATAL_FAILURE(Accept(client, Model()->service, &connection));
     reader_ = std::thread([this, client] {
       read_status_ = http_.Read(client, false, &response_);
@@ -602,7 +602,7 @@ TEST_F(NativeTextRegistryTest, StoppingSealsReadyServiceAdmission) {
   EXPECT_EQ(stream, nullptr);
   EXPECT_EQ(service.telemetry.counters->requests, 0u);
   const int client = Send(body_);
-  loom_serve_http_connection_t* connection = nullptr;
+  loom_serve_http_claim_t* connection = nullptr;
   ASSERT_NO_FATAL_FAILURE(Accept(client, service, &connection));
   EXPECT_EQ(Read(client).find("HTTP/1.1 503"), 0u);
   EXPECT_EQ(service.telemetry.counters->rejected, 1u);

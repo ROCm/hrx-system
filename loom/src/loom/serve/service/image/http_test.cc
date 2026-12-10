@@ -4,7 +4,7 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-#include "loom/serve/service/image/request.h"
+#include "loom/serve/service/image/http.h"
 
 #include <string>
 
@@ -13,11 +13,25 @@
 
 namespace {
 
-TEST(ImageRequestTest, OwnsDecodedPromptAndFullWidthSeed) {
+iree_status_t ParseImageRequest(iree_string_view_t body,
+                                iree_string_view_t model, uint32_t width,
+                                uint32_t height,
+                                iree_allocator_t host_allocator,
+                                loom_serve_image_request_t* out_request) {
+  const loom_serve_image_request_options_t options = {
+      .model = model,
+      .width = width,
+      .height = height,
+      .host_allocator = host_allocator,
+  };
+  return loom_serve_image_http_parse(body, &options, out_request);
+}
+
+TEST(ImageHttpTest, OwnsDecodedPromptAndFullWidthSeed) {
   std::string body =
       R"({"prompt":"café \u732b\n\ud83e\udd16\u0000x","seed":"18446744073709551615","loras":[{"id":"café \u732b","scale":0.25},{"id":"other","scale":-0.5}],"model":"test-image","size":"384x256","n":1,"response_format":"b64_json"})";
   loom_serve_image_request_t request;
-  IREE_ASSERT_OK(loom_serve_image_request_initialize(
+  IREE_ASSERT_OK(ParseImageRequest(
       iree_make_string_view(body.data(), body.size()), IREE_SV("test-image"),
       384, 256, iree_allocator_system(), &request));
   body.assign(body.size(), 'x');
@@ -42,9 +56,9 @@ TEST(ImageRequestTest, OwnsDecodedPromptAndFullWidthSeed) {
   loom_serve_image_request_deinitialize(&request);
 }
 
-TEST(ImageRequestTest, EmptyPromptDefaultsAndJsonc) {
+TEST(ImageHttpTest, EmptyPromptDefaultsAndJsonc) {
   loom_serve_image_request_t request;
-  IREE_ASSERT_OK(loom_serve_image_request_initialize(
+  IREE_ASSERT_OK(ParseImageRequest(
       IREE_SV(" \n{/* image */\"prompt\":\"\",} // done\n"),
       IREE_SV("test-image"), 384, 256, iree_allocator_system(), &request));
   EXPECT_EQ(iree_string_builder_size(&request.prompt), 0u);
@@ -55,7 +69,7 @@ TEST(ImageRequestTest, EmptyPromptDefaultsAndJsonc) {
   loom_serve_image_request_deinitialize(&request);
 }
 
-TEST(ImageRequestTest, RejectsMalformedOrUnsupportedRequests) {
+TEST(ImageHttpTest, RejectsMalformedOrUnsupportedRequests) {
   for (const char* body : {
            "{}",
            "[]",
@@ -107,24 +121,23 @@ TEST(ImageRequestTest, RejectsMalformedOrUnsupportedRequests) {
     loom_serve_image_request_t request;
     IREE_EXPECT_STATUS_IS(
         IREE_STATUS_INVALID_ARGUMENT,
-        loom_serve_image_request_initialize(iree_make_cstring_view(body),
-                                            IREE_SV("test-image"), 384, 256,
-                                            iree_allocator_system(), &request));
+        ParseImageRequest(iree_make_cstring_view(body), IREE_SV("test-image"),
+                          384, 256, iree_allocator_system(), &request));
     EXPECT_EQ(request.prompt.buffer, nullptr);
     EXPECT_EQ(request.loras.buffer, nullptr);
     loom_serve_image_request_deinitialize(&request);
   }
 }
 
-TEST(ImageRequestTest, EmptyAndDefaultScaleSelections) {
+TEST(ImageHttpTest, EmptyAndDefaultScaleSelections) {
   loom_serve_image_request_t request;
-  IREE_ASSERT_OK(loom_serve_image_request_initialize(
-      IREE_SV(R"({"prompt":"x","loras":[]})"), IREE_SV("test-image"), 384, 256,
-      iree_allocator_system(), &request));
+  IREE_ASSERT_OK(ParseImageRequest(IREE_SV(R"({"prompt":"x","loras":[]})"),
+                                   IREE_SV("test-image"), 384, 256,
+                                   iree_allocator_system(), &request));
   EXPECT_EQ(iree_string_builder_size(&request.loras), 0u);
   loom_serve_image_request_deinitialize(&request);
 
-  IREE_ASSERT_OK(loom_serve_image_request_initialize(
+  IREE_ASSERT_OK(ParseImageRequest(
       IREE_SV(R"({"prompt":"x","loras":[{"id":"red"}]})"),
       IREE_SV("test-image"), 384, 256, iree_allocator_system(), &request));
   const auto selections = iree_string_builder_view(&request.loras);
@@ -135,7 +148,7 @@ TEST(ImageRequestTest, EmptyAndDefaultScaleSelections) {
   loom_serve_image_request_deinitialize(&request);
 }
 
-TEST(ImageRequestTest, SelectionStorageGrowsWithoutAnArbitraryCountLimit) {
+TEST(ImageHttpTest, SelectionStorageGrowsWithoutAnArbitraryCountLimit) {
   std::string body = R"({"prompt":"x","loras":[)";
   for (size_t i = 0; i < 1024; ++i) {
     if (i) {
@@ -145,7 +158,7 @@ TEST(ImageRequestTest, SelectionStorageGrowsWithoutAnArbitraryCountLimit) {
   }
   body += "]}";
   loom_serve_image_request_t request;
-  IREE_ASSERT_OK(loom_serve_image_request_initialize(
+  IREE_ASSERT_OK(ParseImageRequest(
       iree_make_string_view(body.data(), body.size()), IREE_SV("test-image"),
       384, 256, iree_allocator_system(), &request));
   const auto selections = iree_string_builder_view(&request.loras);
@@ -159,12 +172,12 @@ TEST(ImageRequestTest, SelectionStorageGrowsWithoutAnArbitraryCountLimit) {
   loom_serve_image_request_deinitialize(&request);
 }
 
-TEST(ImageRequestTest, ExplicitGeometryDoesNotChangeDefaults) {
+TEST(ImageHttpTest, ExplicitGeometryDoesNotChangeDefaults) {
   for (const char* size : {"256x384", "1536x1024", "1024x1536", "1x1"}) {
     const std::string body =
         std::string(R"({"prompt":"x","size":")") + size + "\"}";
     loom_serve_image_request_t request;
-    IREE_ASSERT_OK(loom_serve_image_request_initialize(
+    IREE_ASSERT_OK(ParseImageRequest(
         iree_make_string_view(body.data(), body.size()), IREE_SV("test-image"),
         384, 256, iree_allocator_system(), &request));
     EXPECT_EQ(
@@ -173,34 +186,33 @@ TEST(ImageRequestTest, ExplicitGeometryDoesNotChangeDefaults) {
     loom_serve_image_request_deinitialize(&request);
   }
   loom_serve_image_request_t request;
-  IREE_ASSERT_OK(loom_serve_image_request_initialize(
-      IREE_SV(R"({"prompt":"x"})"), IREE_SV("test-image"), 384, 256,
-      iree_allocator_system(), &request));
+  IREE_ASSERT_OK(ParseImageRequest(IREE_SV(R"({"prompt":"x"})"),
+                                   IREE_SV("test-image"), 384, 256,
+                                   iree_allocator_system(), &request));
   EXPECT_EQ(request.width, 384u);
   EXPECT_EQ(request.height, 256u);
   loom_serve_image_request_deinitialize(&request);
 }
 
-TEST(ImageRequestTest, AllocationFailurePublishesNoOwnership) {
+TEST(ImageHttpTest, AllocationFailurePublishesNoOwnership) {
   for (const char* body :
        {R"({"prompt":"x"})", R"({"prompt":"x","loras":[{"id":"red"}]})"}) {
     loom_serve_image_request_t request;
     IREE_EXPECT_STATUS_IS(
         IREE_STATUS_RESOURCE_EXHAUSTED,
-        loom_serve_image_request_initialize(iree_make_cstring_view(body),
-                                            IREE_SV("test-image"), 384, 256,
-                                            iree_allocator_null(), &request));
+        ParseImageRequest(iree_make_cstring_view(body), IREE_SV("test-image"),
+                          384, 256, iree_allocator_null(), &request));
     EXPECT_EQ(request.prompt.buffer, nullptr);
     EXPECT_EQ(request.loras.buffer, nullptr);
     loom_serve_image_request_deinitialize(&request);
   }
 }
 
-TEST(ImageRequestTest, SeedOverflowPublishesNoOwnership) {
+TEST(ImageHttpTest, SeedOverflowPublishesNoOwnership) {
   loom_serve_image_request_t request;
   IREE_EXPECT_STATUS_IS(
       IREE_STATUS_OUT_OF_RANGE,
-      loom_serve_image_request_initialize(
+      ParseImageRequest(
           IREE_SV("{\"prompt\":\"x\",\"seed\":18446744073709551616}"),
           IREE_SV("test-image"), 384, 256, iree_allocator_system(), &request));
   EXPECT_EQ(request.prompt.buffer, nullptr);

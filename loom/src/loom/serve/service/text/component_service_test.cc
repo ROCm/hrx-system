@@ -141,7 +141,7 @@ class TextComponentServiceTest : public SourceTextServiceTest {
 
   void CompleteTextRequest() {
     const int client = Send(Request(Message("user", "abxa"), 2));
-    loom_serve_http_connection_t* connection = nullptr;
+    loom_serve_http_claim_t* connection = nullptr;
     ASSERT_NO_FATAL_FAILURE(Accept(client, interface_, &connection));
     ASSERT_NO_FATAL_FAILURE(AdvanceUntil(interface_, [&] {
       return !interface_.runtime.vtable->is_pending(interface_.runtime.self) &&

@@ -74,6 +74,7 @@ def main(
     readme,
     expected_drivers=None,
     expected_commit=None,
+    xdna_program=None,
 ):
     wheel = Path(wheel).absolute()
     associated_wheel = Path(associated_wheel).absolute()
@@ -234,6 +235,23 @@ def main(
                 if line.strip() and not line.startswith("#")
             }
             assert drivers == set(expected_drivers.split(",")), driver_output
+        if xdna_program is not None:
+            # Release wheels compile the same kernel for both NPUs offline.
+            # No device, firmware, or vendor compiler is needed here.
+            for target in (
+                "amd.xdna.aie2p:amd.xdna.strix.17f0_10",
+                "amd.xdna.aie4:1x6",
+            ):
+                image = directory / "products.xdna"
+                run(
+                    "loom-compile",
+                    Path(xdna_program).resolve(),
+                    "--target=" + target,
+                    "--output=" + str(image),
+                )
+                with image.open("rb") as stream:
+                    assert stream.read(4) == b"\x7fELF", target
+                image.unlink()
         source = directory / "program.cxx"
         source.write_text(
             "#include <loomcxx/math.h>\n"
