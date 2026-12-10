@@ -11,19 +11,8 @@
 #include "loom/ops/target/ops.h"
 #include "loom/target/arch/amd/xdna/aie2p/facts.h"
 #include "loom/target/arch/amd/xdna/aie2p/ops/ops.h"
-#include "loom/target/arch/amd/xdna/device/profile.h"
+#include "loom/target/arch/amd/xdna/aie2p/profile.h"
 #include "loom/target/arch/amd/xdna/error_catalog.h"
-
-static const loom_xdna_device_profile_t* loom_aie2p_target_profile(
-    iree_string_view_t name) {
-  const loom_xdna_device_profile_t* profile =
-      loom_xdna_device_profile_lookup(name);
-  return profile != NULL &&
-                 loom_xdna_device_profile_array_family(profile)->architecture ==
-                     LOOM_XDNA_ARCHITECTURE_AIE2P
-             ? profile
-             : NULL;
-}
 
 static void loom_aie2p_target_facts_project(
     const loom_target_record_view_t* record, loom_target_facts_t* base_facts) {
@@ -31,9 +20,8 @@ static void loom_aie2p_target_facts_project(
   const loom_attribute_t profile_attr =
       loom_aie2p_target_device_profile_from_record(record);
   if (!loom_attr_is_absent(profile_attr)) {
-    facts->device_profile = loom_aie2p_target_profile(
+    facts->deployment = loom_aie2p_deployment(
         loom_target_record_view_string(record, profile_attr));
-    IREE_ASSERT(facts->device_profile != NULL);
   }
 }
 
@@ -74,11 +62,10 @@ iree_status_t loom_aie2p_target_materialize_definition(
         &contract_set_key));
   }
   loom_string_id_t device_profile = LOOM_STRING_ID_INVALID;
-  if (facts->device_profile != NULL) {
+  if (facts->deployment) {
     build_flags |= LOOM_AIE2P_TARGET_BUILD_FLAG_HAS_DEVICE_PROFILE;
     IREE_RETURN_IF_ERROR(loom_builder_intern_string(
-        builder, iree_make_cstring_view(facts->device_profile->key),
-        &device_profile));
+        builder, facts->deployment->key, &device_profile));
   }
 
   const loom_target_snapshot_t* snapshot = &facts->base.storage.snapshot;
@@ -118,7 +105,7 @@ iree_status_t loom_aie2p_target_record_verify(
   IREE_ASSERT_LT(profile_id, module->strings.count);
   const iree_string_view_t profile =
       loom_string_table_get(&module->strings, profile_id);
-  if (loom_aie2p_target_profile(profile) != NULL) {
+  if (loom_aie2p_deployment(profile)) {
     return iree_ok_status();
   }
 

@@ -84,10 +84,7 @@ iree_status_t loom_xdna_select_profile(
   }
 #endif  // LOOM_XDNA_HAVE_AIE4
 #if LOOM_XDNA_HAVE_AIE2P
-  const loom_aie2p_target_profile_t* profile = NULL;
-  IREE_RETURN_IF_ERROR(loom_aie2p_target_profile_select(key, &profile));
-  *out_profile = &profile->base;
-  return iree_ok_status();
+  return loom_aie2p_select_profile(key, out_profile);
 #else
   return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                           "unknown XDNA target '%.*s'", (int)key.size,
@@ -95,20 +92,27 @@ iree_status_t loom_xdna_select_profile(
 #endif  // LOOM_XDNA_HAVE_AIE2P
 }
 
+static const loom_xdna_deployment_t* loom_xdna_profile_deployment(
+    const loom_target_profile_t* profile) {
+  static const loom_target_profile_type_t* const kTypes[] = {
+#if LOOM_XDNA_HAVE_AIE2P
+      &loom_aie2p_target_profile_type,
+#endif  // LOOM_XDNA_HAVE_AIE2P
+#if LOOM_XDNA_HAVE_AIE4
+      &loom_aie4_target_profile_type,
+#endif  // LOOM_XDNA_HAVE_AIE4
+  };
+  for (iree_host_size_t i = 0; i < IREE_ARRAYSIZE(kTypes); ++i) {
+    if (profile->type == kTypes[i]) {
+      return ((const loom_xdna_target_profile_t*)profile)->deployment;
+    }
+  }
+  return NULL;
+}
+
 iree_string_view_t loom_xdna_deployment_key(
     const loom_target_profile_t* profile) {
-#if LOOM_XDNA_HAVE_AIE4
-  if (profile->type == &loom_aie4_target_profile_type) {
-    return ((const loom_aie4_target_profile_t*)profile)->key;
-  }
-#endif  // LOOM_XDNA_HAVE_AIE4
-#if LOOM_XDNA_HAVE_AIE2P
-  const loom_aie2p_target_profile_t* aie2p =
-      loom_aie2p_target_profile_cast(profile);
-  if (aie2p && aie2p->kind == LOOM_AIE2P_TARGET_KIND_ARRAY &&
-      aie2p->device_profile) {
-    return iree_make_cstring_view(aie2p->device_profile->key);
-  }
-#endif  // LOOM_XDNA_HAVE_AIE2P
-  return iree_string_view_empty();
+  const loom_xdna_deployment_t* deployment =
+      loom_xdna_profile_deployment(profile);
+  return deployment ? deployment->key : iree_string_view_empty();
 }

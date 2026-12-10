@@ -124,7 +124,7 @@ iree_status_t loom_aie2p_configuration_plan_build(
     const loom_target_emit_request_t* request,
     const loom_target_function_version_snapshot_t* versions,
     loom_aie2p_program_source_table_t* program_sources,
-    const loom_op_t* entry_op, const loom_xdna_device_profile_t* device_profile,
+    const loom_op_t* entry_op, const loom_xdna_array_family_t* family,
     loom_aie2p_configuration_plan_t** out_plan,
     loom_aie2p_xdna_entry_t* out_entry, bool* out_valid);
 

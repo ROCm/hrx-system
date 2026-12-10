@@ -607,7 +607,7 @@ iree_status_t loom_aie2p_xdna_product_admit(
     bool* out_admitted, loom_aie2p_xdna_product_admission_t** out_admission,
     loom_aie2p_xdna_product_issue_t* out_issue) {
   IREE_ASSERT_ARGUMENT(product);
-  IREE_ASSERT_ARGUMENT(product->device_profile);
+  IREE_ASSERT_ARGUMENT(product->deployment);
   IREE_ASSERT_ARGUMENT(arena);
   IREE_ASSERT_ARGUMENT(out_admitted);
   IREE_ASSERT_ARGUMENT(out_admission);
@@ -632,14 +632,17 @@ iree_status_t loom_aie2p_xdna_product_admit(
   *admission = (loom_aie2p_xdna_product_admission_t){
       .product = product,
       .arena = arena,
+      .partition_column_count =
+          product->deployment->partition
+              ? product->deployment->partition->column_count
+              : 0,
   };
   IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
       arena, product->entry_count, sizeof(*admission->entry_layouts),
       (void**)&admission->entry_layouts));
 
-  const loom_xdna_device_profile_t* profile = product->device_profile;
   const loom_xdna_array_family_t* family =
-      loom_xdna_device_profile_array_family(profile);
+      loom_aie2p_deployment_array(product->deployment);
   for (uint8_t i = 0; i < family->tile_count; ++i) {
     const loom_xdna_tile_facts_t* tile = &family->tiles[i];
     switch (tile->kind) {
@@ -720,9 +723,9 @@ static iree_status_t loom_aie2p_xdna_build_image(
     loom_aie2p_xdna_product_issue_t* out_issue) {
   const loom_aie2p_xdna_product_t* product = admission->product;
   iree_arena_allocator_t* arena = admission->arena;
-  const loom_xdna_device_profile_t* profile = product->device_profile;
+  const loom_xdna_device_profile_t* profile = product->deployment->device;
   const loom_xdna_array_family_t* family =
-      loom_xdna_device_profile_array_family(profile);
+      loom_aie2p_deployment_array(product->deployment);
 
   loom_aie2p_xdna_tile_layout_t* tile_layouts = NULL;
   if (admission->tile_count != 0) {

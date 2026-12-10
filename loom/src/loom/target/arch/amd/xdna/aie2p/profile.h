@@ -20,30 +20,13 @@ extern "C" {
 // AIE2P target profile identity.
 extern const loom_target_profile_type_t loom_aie2p_target_profile_type;
 
-typedef struct loom_aie2p_target_profile_t {
-  // Target-neutral family identity and bundle projection.
-  loom_target_profile_t base;
+// Selects "core" or a deployment key. A bare endpoint admits inferred
+// placement. A :<columns>x<rows> suffix selects an exact partition.
+iree_status_t loom_aie2p_select_profile(
+    iree_string_view_t selector, const loom_target_profile_t** out_profile);
 
-  // Core compilation or array-program target represented by this profile.
-  loom_aie2p_target_kind_t kind;
-
-  // Exact physical deployment profile, or NULL for standalone core compilation.
-  const loom_xdna_device_profile_t* device_profile;
-} loom_aie2p_target_profile_t;
-
-// Selects an immutable AIE2P array profile by device-profile key, or "core"
-// for standalone compute-tile compilation without an array deployment.
-iree_status_t loom_aie2p_target_profile_select(
-    iree_string_view_t selector,
-    const loom_aie2p_target_profile_t** out_profile);
-
-// Returns |profile| as an AIE2P profile, or NULL for another family.
-static inline const loom_aie2p_target_profile_t* loom_aie2p_target_profile_cast(
-    const loom_target_profile_t* profile) {
-  return loom_target_profile_has_type(profile, &loom_aie2p_target_profile_type)
-             ? (const loom_aie2p_target_profile_t*)profile
-             : NULL;
-}
+// Looks up an authored deployment key, returning NULL if unknown.
+const loom_xdna_deployment_t* loom_aie2p_deployment(iree_string_view_t key);
 
 #ifdef __cplusplus
 }  // extern "C"

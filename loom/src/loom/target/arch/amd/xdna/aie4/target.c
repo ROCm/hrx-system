@@ -34,7 +34,7 @@ iree_status_t loom_aie4_target_record_verify(
   }
   const iree_string_view_t key = loom_string_table_get(
       &module->strings, loom_aie4_target_device_profile(op));
-  if (loom_aie4_partition(key)) {
+  if (loom_aie4_deployment(key)) {
     return iree_ok_status();
   }
   const loom_diagnostic_param_t params[] = {
@@ -56,8 +56,8 @@ static void loom_aie4_target_facts_project(
   const loom_attribute_t attribute =
       loom_aie4_target_device_profile_from_record(record);
   if (!loom_attr_is_absent(attribute)) {
-    ((loom_aie4_target_facts_t*)base)->partition =
-        loom_aie4_partition(loom_target_record_view_string(record, attribute));
+    ((loom_aie4_target_facts_t*)base)->deployment =
+        loom_aie4_deployment(loom_target_record_view_string(record, attribute));
   }
 }
 
@@ -72,10 +72,10 @@ iree_status_t loom_aie4_materialize_definition(
       (const loom_aie4_target_facts_t*)resolved_target->facts;
   loom_aie4_target_build_flags_t flags = 0;
   loom_string_id_t key = LOOM_STRING_ID_INVALID;
-  if (facts->partition) {
+  if (facts->deployment) {
     flags |= LOOM_AIE4_TARGET_BUILD_FLAG_HAS_DEVICE_PROFILE;
     IREE_RETURN_IF_ERROR(
-        loom_builder_intern_string(builder, facts->partition->key, &key));
+        loom_builder_intern_string(builder, facts->deployment->key, &key));
   }
   loom_op_t* target = NULL;
   return loom_aie4_target_build(builder, flags,
