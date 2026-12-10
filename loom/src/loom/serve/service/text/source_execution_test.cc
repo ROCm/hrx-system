@@ -1101,6 +1101,52 @@ TEST_F(SourceTextServiceTest, PoolByteLimitMustFitOneContext) {
   EXPECT_EQ(rejected, nullptr);
 }
 
+TEST_F(SourceTextServiceTest, PoolReservationLimitBoundsLogicalAddressability) {
+  IREE_ASSERT_OK(loom_serve_text_model_free(model_));
+  model_ = nullptr;
+  auto options = ModelOptions();
+  options.pool_capacity = 0;
+  options.cache_limit_bytes = 65536;
+  options.cache_reservation_limit_bytes = 32768;
+  IREE_ASSERT_OK(loom_serve_text_model_allocate(
+      device_, storage_owner_, &options, host_allocator_, &model_));
+  const auto usage = loom_serve_text_model_pool_usage(model_);
+  EXPECT_EQ(usage.block_size, 4u);
+  EXPECT_EQ(usage.capacity, 5632u);
+  EXPECT_EQ(usage.available, usage.capacity);
+}
+
+TEST_F(SourceTextServiceTest, PoolReservationLimitMustFitOneContext) {
+  auto options = ModelOptions();
+  options.pool_capacity = 0;
+  options.cache_limit_bytes = 65536;
+  options.cache_reservation_limit_bytes = 10751;
+  loom_serve_text_model_t* rejected = nullptr;
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_RESOURCE_EXHAUSTED,
+      loom_serve_text_model_allocate(device_, storage_owner_, &options,
+                                     host_allocator_, &rejected));
+  EXPECT_EQ(rejected, nullptr);
+}
+
+TEST_F(SourceTextServiceTest,
+       PoolReservationLimitRetainsAutomaticCacheHeadroom) {
+  IREE_ASSERT_OK(loom_serve_text_model_free(model_));
+  model_ = nullptr;
+  auto options = ModelOptions();
+  options.pool_capacity = 0;
+  options.cache_limit_bytes = 65536;
+  options.cache_reservation_limit_bytes = 32768;
+  options.cache = {
+      .target_bytes = 4096,
+      .session_capacity = LOOM_SERVE_TEXT_CACHE_AUTOMATIC,
+  };
+  IREE_ASSERT_OK(loom_serve_text_model_allocate(
+      device_, storage_owner_, &options, host_allocator_, &model_));
+  EXPECT_EQ(loom_serve_text_model_pool_usage(model_).capacity, 4608u);
+  EXPECT_EQ(loom_serve_text_model_cache_selection(model_).target_bytes, 4096u);
+}
+
 TEST_F(SourceTextServiceTest, AutomaticEndpointsRequirePooledStorage) {
   auto options = ModelOptions();
   options.pool_capacity = 0;

@@ -89,6 +89,8 @@ TEST_F(MemoryTest, ExplicitBudgetControlsStartupWithUnknownPhysicalCapacity) {
   loom_runtime_memory_geometry_t geometry;
   IREE_ASSERT_OK(loom_runtime_memory_pool_query_geometry(&capabilities, source,
                                                          kSlabSize, &geometry));
+  EXPECT_GE(geometry.maximum_reservation_size, geometry.minimum_size);
+  EXPECT_LE(geometry.maximum_reservation_size, capabilities.max_byte_length);
   // Withhold only the optional native capacity fact. Real allocation, mapping,
   // device transfers, and retirement still use the selected native provider.
   iree::hal::testing::DeferredBackingPool* supplied = nullptr;
@@ -189,6 +191,7 @@ TEST_F(MemoryTest, GeometryRespectsFiniteBackingCapacity) {
       &capabilities, bounded_source, kSlabSize, &geometry));
   EXPECT_EQ(geometry.mapping_size, kSlabSize);
   EXPECT_EQ(geometry.backing_size, kSlabSize);
+  EXPECT_GT(geometry.maximum_reservation_size, geometry.mapping_size);
   IREE_EXPECT_STATUS_IS(
       IREE_STATUS_OUT_OF_RANGE,
       loom_runtime_memory_pool_query_geometry(&capabilities, bounded_source,
@@ -206,6 +209,25 @@ TEST_F(MemoryTest, GeometryRespectsFiniteBackingCapacity) {
   iree_hal_pool_query_stats(bounded_source, &stats);
   EXPECT_EQ(stats.bytes_committed, 0u);
   iree_hal_pool_release(bounded_source);
+}
+
+TEST_F(MemoryTest, GeometryRejectsOversizedVirtualReservations) {
+  auto geometry = loom_runtime_pool_state_geometry(storage_owner);
+  ASSERT_LE(2 * geometry.mapping_size, geometry.maximum_reservation_size);
+  geometry.maximum_reservation_size = 2 * geometry.mapping_size;
+  loom_runtime_virtual_buffer_t* rejected = nullptr;
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_OUT_OF_RANGE,
+      loom_runtime_virtual_buffer_allocate(
+          pool, geometry, geometry.maximum_reservation_size + 1, 256,
+          &statistics[0], &rejected));
+  EXPECT_EQ(rejected, nullptr);
+  loom_runtime_memory_arena_t* arena = nullptr;
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_OUT_OF_RANGE,
+      loom_runtime_memory_arena_allocate(
+          pool, geometry, geometry.maximum_reservation_size + 1, &arena));
+  EXPECT_EQ(arena, nullptr);
 }
 
 TEST_F(MemoryTest, DetachedSlabsServeTwoModelsThenReturnToOriginalAddresses) {

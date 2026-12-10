@@ -263,6 +263,91 @@ TEST_F(ProgramTest, ComponentAbiSurvivesCompileLinkLookupAndBinding) {
   }
 }
 
+TEST_F(ProgramTest, ServiceExportUsesDefinitionSurfaceAcrossPeerOrder) {
+  constexpr char kRequester[] = R"(
+func.decl pure @text_chat_image_limits_v2() -> (i64, i64, i64, i64, i64)
+)";
+  constexpr char kDefinition[] = R"(
+func.def public pure @text_chat_image_limits_v2() -> (i64, i64, i64, i64, i64) {
+  %one = scalar.constant 1 : i64
+  %two = scalar.constant 2 : i64
+  %three = scalar.constant 3 : i64
+  %four = scalar.constant 4 : i64
+  %five = scalar.constant 5 : i64
+  func.return %one, %two, %three, %four, %five : i64, i64, i64, i64, i64
+}
+)";
+  const loom_runtime_package_file_t files[] = {
+      {IREE_SV("requester.loom"),
+       iree_make_const_byte_span(kRequester, sizeof(kRequester) - 1)},
+      {IREE_SV("definition.loom"),
+       iree_make_const_byte_span(kDefinition, sizeof(kDefinition) - 1)},
+  };
+  const iree_string_view_t role = IREE_SV("chat_image_limits");
+  const std::array result_types = {
+      Scalar(IREE_VM_SCALAR_TYPE_I64), Scalar(IREE_VM_SCALAR_TYPE_I64),
+      Scalar(IREE_VM_SCALAR_TYPE_I64), Scalar(IREE_VM_SCALAR_TYPE_I64),
+      Scalar(IREE_VM_SCALAR_TYPE_I64)};
+
+  for (bool definition_first : {false, true}) {
+    SCOPED_TRACE(definition_first ? "definition-first" : "declaration-first");
+    const std::string inputs = definition_first
+                                   ? R"(["definition.loom","requester.loom"])"
+                                   : R"(["requester.loom","definition.loom"])";
+    const std::string card_json =
+        R"({"schema_version":1,
+      "model":{"id":"fixture/text","name":"Fixture"},
+      "programs":{"all":{"inputs":)" +
+        inputs +
+        R"(,"libraries":[]}},
+      "services":{"chat":{"kind":"text","version":2}},
+      "variants":{"only":{"services":{"chat":{"programs":["all"]}}}}})";
+    loom_runtime_package_t* package = nullptr;
+    IREE_ASSERT_OK(loom_runtime_package_create(IREE_SV("model.json"),
+                                               IREE_ARRAYSIZE(files), files,
+                                               host_allocator_, &package));
+    std::unique_ptr<loom_runtime_package_t,
+                    decltype(&loom_runtime_package_release)>
+        package_owner(package, loom_runtime_package_release);
+    loom_model_card_t* card = nullptr;
+    IREE_ASSERT_OK(
+        loom_model_card_parse(iree_make_cstring_view(card_json.c_str()),
+                              nullptr, host_allocator_, &card));
+    std::unique_ptr<loom_model_card_t, decltype(&loom_model_card_release)>
+        card_owner(card, loom_model_card_release);
+    const loom_runtime_sources_t sources = {
+        .package = package,
+        .card = card,
+    };
+    loom_runtime_compilation_report_t report = {};
+    loom_runtime_program_t* program = nullptr;
+    IREE_ASSERT_OK(loom_runtime_program_allocate_service(
+        target_environment_, environment_, &sources, {}, 1, &role,
+        iree_vm_module_span_empty(), &report, host_allocator_, &program));
+    std::unique_ptr<loom_runtime_program_t,
+                    decltype(&loom_runtime_program_free)>
+        program_owner(program, loom_runtime_program_free);
+
+    iree_vm_function_t function = {};
+    const loom_runtime_program_binding_t binding = {
+        role,
+        {},
+        {result_types.data(), result_types.size()},
+        &function,
+    };
+    IREE_ASSERT_OK(loom_runtime_program_bind_service(program, 1, &binding));
+    iree_vm_variant_t results[5] = {};
+    IREE_ASSERT_OK(iree_vm_invoke(loom_runtime_program_invocation(program),
+                                  function, iree_vm_variant_span_empty(),
+                                  {results, IREE_ARRAYSIZE(results)}));
+    for (size_t i = 0; i < IREE_ARRAYSIZE(results); ++i) {
+      int64_t value = 0;
+      IREE_ASSERT_OK(iree_vm_i64_from_variant(results[i], &value));
+      EXPECT_EQ(value, i + 1);
+    }
+  }
+}
+
 TEST_F(ProgramTest, ExactScalarFamiliesMatchOnBothSides) {
   const std::array types = {
       Scalar(IREE_VM_SCALAR_TYPE_I8),       Scalar(IREE_VM_SCALAR_TYPE_I16),

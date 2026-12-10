@@ -315,7 +315,8 @@ static iree_status_t loom_serve_text_prepare_admission(void* user_data) {
   loom_serve_text_service_t* service = user_data;
   return loom_serve_text_pending_queue_prepare(
       &service->pending, service->name, service->default_max_tokens,
-      service->row_count, service->sessions, &service->pool.geometry);
+      service->row_count, service->sessions, &service->pool.geometry,
+      &service->cpu_rejection);
 }
 
 // The owner lends idle rows and the selected request's host storage. A running
@@ -553,40 +554,34 @@ static iree_status_t loom_serve_text_reject_prepared(
       service->pending.prepared.request;
   const iree_host_size_t index = service->pending.prepared.index;
   loom_serve_text_media_projector_cancel(service->projector, pending->media);
-  status = loom_serve_text_pending_request_reject(
-      pending, &service->telemetry, status, service->host_allocator);
+  loom_serve_text_pending_request_reject(pending, &service->telemetry, status,
+                                         service->host_allocator);
   loom_serve_text_pending_remove(service, index);
-  return status;
+  return iree_ok_status();
 }
 
 iree_status_t loom_serve_text_complete_preparation(
     loom_serve_text_service_t* service, loom_runtime_service_flags_t flags,
-    iree_status_t status) {
+    iree_status_t task_status, iree_status_t rejection) {
   loom_serve_text_pending_request_t* pending =
       service->pending.prepared.request;
   const iree_host_size_t index = service->pending.prepared.index;
   const bool cancelled =
       iree_any_bit_set(flags, LOOM_RUNTIME_SERVICE_FLAG_STOPPING) ||
       !pending->consumer.vtable->is_open(pending->consumer.self);
-  if (!iree_status_is_ok(status)) {
-    switch (iree_status_code(status)) {
-      case IREE_STATUS_INVALID_ARGUMENT:
-      case IREE_STATUS_OUT_OF_RANGE:
-      case IREE_STATUS_UNIMPLEMENTED:
-      case IREE_STATUS_RESOURCE_EXHAUSTED:
-      case IREE_STATUS_NOT_FOUND:
-      case IREE_STATUS_FAILED_PRECONDITION:
-        break;
-      default:
-        return status;
-    }
+  if (!iree_status_is_ok(task_status)) {
+    iree_status_free(rejection);
+    return task_status;
+  }
+  if (!iree_status_is_ok(rejection)) {
     if (cancelled) {
       loom_serve_text_telemetry_diagnose(&service->telemetry,
-                                         pending->receipt.serial, status);
+                                         pending->receipt.serial, rejection);
+      iree_status_free(rejection);
       loom_serve_text_pending_cancel(service, index);
       return iree_ok_status();
     }
-    return loom_serve_text_reject_prepared(service, status);
+    return loom_serve_text_reject_prepared(service, rejection);
   }
   if (cancelled) {
     loom_serve_text_pending_cancel(service, index);

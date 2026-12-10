@@ -1568,6 +1568,7 @@ static iree_status_t iree_hal_vulkan_logical_device_initialize_queues(
           .syms = &device->syms,
           .debug_utils = &device->debug_utils,
           .logical_device = device->logical_device,
+          .sparse_binding_queue = device->queues.sparse_binding,
           .builtins = &device->builtins,
           .queue = queue_handle,
           .queue_flags = family->flags,

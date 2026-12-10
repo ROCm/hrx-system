@@ -24,12 +24,22 @@
 typedef struct loom_aie4_action_t {
   // Selected native instruction.
   uint16_t descriptor;
-  // Number of independent runs starting here, or zero for an interior run.
+  // Number of joined actions starting here, or zero for an interior action.
   uint16_t group_size;
   // Source effect used for diagnostics on the resulting array instruction.
   loom_location_id_t location;
-  // Descriptor immediates in instruction field order.
-  uint64_t fields[6];
+  // Worker index, binding index or member count of a group instruction.
+  uint64_t ordinal;
+  // External byte displacement within the caller binding.
+  uint64_t binding_offset;
+  // Placement of the worker or SRAM endpoint in the admitted partition.
+  loom_xdna_tile_coordinate_t tile;
+  // Local byte displacement within the selected tile.
+  uint32_t tile_offset;
+  // Size of the transferred span in bytes.
+  uint32_t length;
+  // Comparable alias scope when the binding itself is the storage root.
+  loom_value_fact_alias_scope_id_t binding_scope;
 } loom_aie4_action_t;
 
 typedef struct loom_aie4_progress_t {
@@ -64,7 +74,34 @@ typedef struct loom_aie4_pipeline_t {
   loom_aie4_action_t* actions;
   // Admitted prefix of actions.
   iree_host_size_t count;
+  // Start of the open transfer group, or count at a phase boundary.
+  iree_host_size_t first_transfer;
 } loom_aie4_pipeline_t;
+
+// A read may share any other read. Every write must be disjoint from all
+// concurrent accesses in its address space. FIFO offsets are tile-relative.
+// Different caller bindings can still alias unless their roots are disjoint.
+static bool loom_aie4_transfers_independent(const loom_aie4_action_t* a,
+                                            const loom_aie4_action_t* b) {
+  const bool load_a = a->descriptor == AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_DMA_LOAD;
+  const bool load_b = b->descriptor == AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_DMA_LOAD;
+  if ((load_a || load_b) && a->tile.column == b->tile.column &&
+      a->tile.row == b->tile.row &&
+      a->tile_offset < b->tile_offset + b->length &&
+      b->tile_offset < a->tile_offset + a->length) {
+    return false;
+  }
+  if (load_a && load_b) {
+    return true;
+  }
+  if (a->ordinal == b->ordinal) {
+    return a->binding_offset >= b->binding_offset + b->length ||
+           b->binding_offset >= a->binding_offset + a->length;
+  }
+  return a->binding_scope != LOOM_VALUE_FACT_ALIAS_SCOPE_ID_NONE &&
+         b->binding_scope != LOOM_VALUE_FACT_ALIAS_SCOPE_ID_NONE &&
+         a->binding_scope != b->binding_scope;
+}
 
 // Consume the canonical copy and channel ownership facts. A borrowed view's
 // projection is relative to its admitted FIFO slot, while an external view
@@ -141,12 +178,33 @@ static bool loom_aie4_select_copy(loom_aie4_pipeline_t* pipeline,
     return false;
   }
   const uint64_t* tile = pipeline->inventory.memories[storage.pool].coordinates;
-  pipeline->actions[pipeline->count++] = (loom_aie4_action_t){
+  loom_aie4_action_t* action = &pipeline->actions[pipeline->count];
+  *action = (loom_aie4_action_t){
       .descriptor = load ? AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_DMA_LOAD
                          : AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_DMA_STORE,
       .location = copy->op->location,
-      .fields = {loom_value_def_index(root), address, tile[0], tile[1], offset,
-                 length}};
+      .ordinal = loom_value_def_index(root),
+      .tile = {(uint16_t)tile[0], (uint16_t)tile[1]},
+      .binding_offset = address,
+      .tile_offset = (uint32_t)offset,
+      .length = (uint32_t)length,
+      .binding_scope = external->root_value_id == external->byte_origin_value_id
+                           ? external->alias_scope_id
+                           : LOOM_VALUE_FACT_ALIAS_SCOPE_ID_NONE};
+  // Compare only the live group. Its size is bounded by the number of
+  // distinct native selectors in a single issue window.
+  if (pipeline->count - pipeline->first_transfer == LOOM_AIE4_DMA_SLOT_COUNT) {
+    pipeline->first_transfer = pipeline->count;
+  }
+  for (iree_host_size_t i = pipeline->first_transfer; i < pipeline->count;
+       ++i) {
+    if (!loom_aie4_transfers_independent(&pipeline->actions[i], action)) {
+      pipeline->first_transfer = pipeline->count;
+      break;
+    }
+  }
+  ++pipeline->actions[pipeline->first_transfer].group_size;
+  ++pipeline->count;
   return true;
 }
 
@@ -341,7 +399,9 @@ static void loom_aie4_schedule_core(loom_aie4_pipeline_t* pipeline,
   pipeline->actions[pipeline->count++] = (loom_aie4_action_t){
       .descriptor = AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_PROGRAM_RUN,
       .location = worker->source->declaration->location,
-      .fields = {index, worker->axes[0].origin, worker->axes[1].origin}};
+      .ordinal = index,
+      .tile = {(uint16_t)worker->axes[0].origin,
+               (uint16_t)worker->axes[1].origin}};
   for (iree_host_size_t j = 0; j < end; ++j) {
     const loom_channel_plan_action_t* action = &worker->channels.actions[j];
     if (action->kind == LOOM_CHANNEL_PLAN_ACTION_KIND_PUBLISH ||
@@ -435,6 +495,7 @@ static iree_status_t loom_aie4_select(void* user_data, loom_module_t* module,
                                                  (void**)&pipeline->actions));
   while (remaining) {
     const iree_host_size_t before = remaining;
+    pipeline->first_transfer = pipeline->count;
     // Finish all currently runnable transfers before consuming their FIFO
     // credits. Construction order may interleave transport and core strands.
     for (iree_host_size_t i = 0; i < invocations->worker_count; ++i) {
@@ -673,7 +734,12 @@ static iree_status_t loom_aie4_emit_action(
       &set->descriptors[action->descriptor];
   const loom_low_descriptor_layout_t* fields =
       loom_low_descriptor_layout(set, descriptor);
-  loom_named_attr_t attributes[IREE_ARRAYSIZE(action->fields)];
+  const bool run =
+      action->descriptor == AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_PROGRAM_RUN;
+  const uint64_t values[] = {action->ordinal,     action->binding_offset,
+                             action->tile.column, action->tile.row,
+                             action->tile_offset, action->length};
+  loom_named_attr_t attributes[IREE_ARRAYSIZE(values)];
   for (iree_host_size_t j = 0; j < fields->immediate_count; ++j) {
     const loom_low_immediate_t* field =
         &set->immediates[fields->immediate_start + j];
@@ -681,12 +747,12 @@ static iree_status_t loom_aie4_emit_action(
         module,
         loom_low_descriptor_set_string(set, field->field_name_string_ref),
         &attributes[j].name_id));
-    if (action->descriptor == AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_PROGRAM_RUN &&
-        j == 0) {
+    if (run && j == 0) {
       attributes[j].value = loom_attr_symbol(loom_func_like_callee(
-          source->instances[action->fields[j]].channels.function));
+          source->instances[action->ordinal].channels.function));
     } else {
-      attributes[j].value = loom_attr_i64((int64_t)action->fields[j]);
+      // A run omits the binding offset between its symbol and coordinates.
+      attributes[j].value = loom_attr_i64((int64_t)values[j + run]);
     }
   }
   return loom_low_build_resolved_descriptor_op(
@@ -741,9 +807,12 @@ static iree_status_t loom_aie4_entry(
     const loom_aie4_action_t* action = &pipeline->actions[i];
     if (action->group_size > 1) {
       const loom_aie4_action_t group = {
-          .descriptor = AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_PROGRAM_GROUP,
+          .descriptor =
+              action->descriptor == AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_PROGRAM_RUN
+                  ? AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_PROGRAM_GROUP
+                  : AIE4_ARRAY_DESCRIPTOR_REF_ARRAY_DMA_GROUP,
           .location = action->location,
-          .fields = {action->group_size}};
+          .ordinal = action->group_size};
       IREE_RETURN_IF_ERROR(
           loom_aie4_emit_action(&builder, set, source, &group));
     }
