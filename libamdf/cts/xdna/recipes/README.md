@@ -1,10 +1,10 @@
 # CPU and XDNA memory recipes
 
 The grouped `execution` corpus runs a finite arithmetic program through the
-runtime-loaded public API. Its [ELF reader](../util/executable.h) and
-[Loom program](../programs/README.md) are CTS-only. The ordinary build compiles
-the checked-in `.loom` source and embeds the native images. The test executable
-uses no runtime image-loader dependency.
+runtime-loaded public API. The same payloads and checks exercise
+[Loom transactions and a controller program](../programs/README.md).
+The [ELF reader](../util/executable.h) and controller page construction
+belong to the CTS. No external SDK or runtime image loader is required.
 
 `CpuXdnaRecipeTest.AllocatedRoundTrip` uses system allocations accessible to
 the NPU. `RegisteredRoundTrip` retains separately allocated CPU storage through
@@ -22,9 +22,9 @@ payload access and cache maintenance. Providers without that transport skip
 this case; ordinary allocation and registration remain separate coverage.
 
 The round-trip cases perform eight generations of sixteen unsigned 32-bit
-products.
-Inputs change between generations, output words start with the complement of
-the expected result, and every byte outside the logical payload is guarded.
+products. Inputs change between generations, output words start with the
+complement of the expected result, and every byte outside the logical payload
+is guarded.
 The oracle checks both inputs, the output, allocation-granularity padding and
 the complete command owner. Repeated submissions retain the same bound command
 bytes and independently queried DMA addresses.
@@ -49,6 +49,10 @@ then follows that same first-use path without a caller output flush and checks
 that neighboring caller contents survived registration and execution. These
 cases exercise initial cache readiness independently of the guarded round-trip
 tests, whose output initialization already requires a CPU release.
+
+The automatic trace cases require permission to configure an idle device-wide
+recorder. A denied enable skips the capture after confirming that the recorder
+remained idle. Ordinary execution needs no recorder or result attachment.
 
 `AllocatedRoundTripWithFirmwareTrace` incrementally reads the automatic
 firmware recorder while 16,384 unchanged numeric commands execute. It uses
@@ -143,14 +147,12 @@ registration roles each run with native geometry and a larger caller-selected
 mapping unit. CPU/GPU/NPU composition is covered by the
 [fabric recipes](../../interop/gpu/xdna/recipes/README.md).
 
-The ordinary round-trip cases query both directional memory edges before execution. CPU
-publication uses the mapping's exact flush recipe; CPU acquisition uses its
-exact invalidate recipe. The device-side actions are NONE. Command publication
-is separate and explicit. The finite output DMA join ends this program's
-external payload accesses; its worker and compute DMA retain only tile-local
-state. Every generation submits the complete establishing invocation, which
-resets that local state before reconfiguration. Checked native completion
-precedes output-first snapshots and all numerical comparisons.
+The ordinary round-trip cases query both directional memory edges before
+execution. CPU publication and acquisition use the mapping's flush and
+invalidate recipes. The device-side actions are NONE. The test publishes
+commands separately. Each program establishes the local state it needs and
+joins the output DMA before completing. Checked native retirement precedes
+output-first snapshots and all numerical comparisons.
 
 The queue is destroyed before its instruction storage and context. Payload
 attachments are released before registered CPU backing. A failed native
@@ -165,7 +167,6 @@ iree-cmake-test -R '^libamdf/cts/xdna/recipes/execution_dynamic'
 ```
 
 The package carries the XDNA build/run requirement and the shared AMD hardware
-resource group. Exact qualification invocations require both test names with
-`--amdf_require_test=Suite.Case`; a missing target fixture or skipped required
-case cannot count as successful execution. The fixtures cover the NPU4
-Strix/Krackan and NPU5 Halo execution profiles.
+resource group. To require execution of a particular case, pass
+`--amdf_require_test=Suite.Case` to the test executable. A missing or skipped
+required case fails that invocation.

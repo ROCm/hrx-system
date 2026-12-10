@@ -5,6 +5,7 @@
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 load("//build_tools/embed_data:build_defs.bzl", "iree_c_embed_data")
+load("//runtime/build_tools/bazel:cc.bzl", "iree_runtime_cc_library")
 
 package(
     default_visibility = ["//visibility:public"],
@@ -15,7 +16,11 @@ package(
 iree_c_embed_data(
     name = "add_i32",
     testonly = True,
-    srcs = ["add_i32.xdna"],
+    srcs = [
+        "add_i32.xdna",
+        "add_i32_aie4.xdna",
+        "add_i32_npu4.xdna",
+    ],
     c_file_output = "add_i32.c",
     flatten = True,
     h_file_output = "add_i32.h",
@@ -23,33 +28,17 @@ iree_c_embed_data(
 )
 
 iree_c_embed_data(
-    name = "add_i32_npu4",
-    testonly = True,
-    srcs = ["add_i32_npu4.xdna"],
-    c_file_output = "add_i32_npu4.c",
-    flatten = True,
-    h_file_output = "add_i32_npu4.h",
-    identifier = "iree_hal_amd_xdna_test_add_i32_npu4",
-)
-
-iree_c_embed_data(
     name = "mul_i32",
     testonly = True,
-    srcs = ["mul_i32.xdna"],
+    srcs = [
+        "mul_i32.xdna",
+        "mul_i32_aie4.xdna",
+        "mul_i32_npu4.xdna",
+    ],
     c_file_output = "mul_i32.c",
     flatten = True,
     h_file_output = "mul_i32.h",
     identifier = "iree_hal_amd_xdna_test_mul_i32",
-)
-
-iree_c_embed_data(
-    name = "mul_i32_npu4",
-    testonly = True,
-    srcs = ["mul_i32_npu4.xdna"],
-    c_file_output = "mul_i32_npu4.c",
-    flatten = True,
-    h_file_output = "mul_i32_npu4.h",
-    identifier = "iree_hal_amd_xdna_test_mul_i32_npu4",
 )
 
 iree_c_embed_data(
@@ -60,4 +49,15 @@ iree_c_embed_data(
     flatten = True,
     h_file_output = "sparse_copy_i32.h",
     identifier = "iree_hal_amd_xdna_test_sparse_copy_i32",
+)
+
+iree_runtime_cc_library(
+    name = "arithmetic",
+    testonly = True,
+    hdrs = ["arithmetic.h"],
+    deps = [
+        ":add_i32",
+        ":mul_i32",
+        "//runtime/src/iree/hal",
+    ],
 )

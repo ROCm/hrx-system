@@ -1,0 +1,98 @@
+// RUN: emit source-low target=amd.xdna.aie4:1x6 output=module
+
+// Changing the signedness of a single panel changes the arithmetic control
+// while its activated bytes stay live. Full output coverage skips ingress.
+kernel.def @square() {
+  %unit = index.constant 1 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
+} launch(%input: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %size = index.constant 8 : index
+  %unsigned = encoding.define #encoding.u8<payload_elements=64, payload_packing=target_fragment, payload_registers=16> : encoding<schema>
+  %panel = buffer.view %input[%origin] : buffer -> view<64xi8>
+  %results = buffer.view %output[%origin] : buffer -> view<16x8xi32>
+  %data = vector.load %panel[0] : view<64xi8> -> vector<64xi8>
+  %lhs = vector.fragment<lhs> %data shape [%size, %size] : vector<64xi8>
+  %rhs = vector.fragment<rhs> %data shape [%size, %size] : vector<64xi8>
+  %other = vector.fragment<rhs> %data shape [%size, %size] using {schema = %unsigned : encoding<schema>} : vector<64xi8>
+  %initial = vector.splati 0 : vector<64xi32>
+  %init = vector.fragment<init> %initial shape [%size, %size] : vector<64xi32>
+  %signed = vector.mma %lhs, %rhs, %init : vector<64xi8>, vector<64xi8>, vector<64xi32>
+  vector.fragment.store<result> %signed, %results[0, 0] shape [%size, %size] : vector<64xi32>, view<16x8xi32>
+  %mixed = vector.mma %lhs, %other, %signed : vector<64xi8>, vector<64xi8>, vector<64xi32>
+  vector.fragment.store<result> %mixed, %results[8, 0] shape [%size, %size] : vector<64xi32>, view<16x8xi32>
+  kernel.return
+}
+
+// ----
+low.func.def inline target<amd.xdna.aie4.core>(@__loom_target_context_0_1) @__pipeline_worker_1() asm {
+  %0 = mov.p 917504
+  %1 = mov.p 917632
+  %other = load.x %0, 0
+  %3 = mov.rv8 777
+  %4 = broadcast.za %other
+  %5 = activate.zb %4
+  %signed = mmul.i %other, %3, %5
+  store.dm.low %signed, %1, 0
+  store.dm.high %signed, %1, 128
+  %7 = mov.rv8 520
+  %mixed = mmac.i %signed, %other, %7, %5
+  store.dm.low %mixed, %1, 256
+  store.dm.high %mixed, %1, 384
+  return
+}
+
+low.func.def public retain target<amd.xdna.aie4.array>(@__loom_target_context_0_0) abi(array_program) abi_layout({binding_count = 2}) @square() asm {
+  dma.load 0, 0, 0, 3, 0, 64
+  program.run @__pipeline_worker_1, 0, 3
+  dma.store 1, 0, 0, 3, 128, 512
+  return
+}
+
+aie4.target<array> @__loom_target_context_0_0 {device_profile = "amd.xdna.aie4:1x6"}
+
+aie4.target<core> @__loom_target_context_0_1 {device_profile = "amd.xdna.aie4:1x6"}
+
+// ====
+
+// RUN: emit source-low output=none
+
+aie4.target<array> @device {device_profile = "amd.xdna.aie4:1x6"}
+
+// The second write requires the reader to run between two publications
+// by the same core. The controller cannot establish this order at DONE.
+// ERROR@+1: XDNA/051 {requirement="enough ready FIFO slots to complete transfers and whole AIE4 worker programs"}
+pipeline.def<kernel> public retain target(@device) @refill() run(%output: buffer) {
+  %destination = buffer.assume.alignment %output {minimum_alignment = 4} : buffer
+  %memory = pipeline.memory<workgroup>[0, 3] : pool
+  %origin = index.constant 0 : offset
+  %bytes = index.constant 4 : offset
+  %count = index.constant 1 : index
+  %storage = buffer.alloca<workgroup> pool(%memory) align(4) %bytes : buffer
+  %slots = buffer.view %storage[%origin] : buffer -> view<1x1xi32>
+  %channel = channel.bind<fifo> %slots, %count : view<1x1xi32>, index -> channel<tile<1xi32>>
+  pipeline.strand workers([0, 3], [1, 1], [1, 1]) {
+    %a, %first = channel.reserve %channel : channel<tile<1xi32>> -> (write<tile<1xi32>>, view<1xi32>)
+    %x = scalar.constant 5 : i32
+    view.store %x, %first[0] : i32, view<1xi32>
+    channel.publish %a : write<tile<1xi32>>
+    %b, %second = channel.reserve %channel : channel<tile<1xi32>> -> (write<tile<1xi32>>, view<1xi32>)
+    %y = scalar.constant 6 : i32
+    view.store %y, %second[0] : i32, view<1xi32>
+    channel.publish %b : write<tile<1xi32>>
+  }
+  pipeline.strand workers([0, 2], [1, 1], [1, 1]) {
+    %a_read, %a_view = channel.acquire %channel : channel<tile<1xi32>> -> (read<tile<1xi32>>, view<1xi32>)
+    %a_out = buffer.view %destination[%origin] : buffer -> view<1xi32>
+    %a_put = kernel.async.copy %a_view to %a_out {cache_scope = workgroup, cache_temporal = regular, direction = workgroup_to_global} : view<1xi32> to view<1xi32> -> kernel.async.token
+    %a_done = kernel.async.group %a_put : kernel.async.token -> kernel.async.group
+    kernel.async.wait %a_done {newer_groups = 0} : kernel.async.group
+    channel.release %a_read : read<tile<1xi32>>
+    %b_read, %b_view = channel.acquire %channel : channel<tile<1xi32>> -> (read<tile<1xi32>>, view<1xi32>)
+    %b_out = buffer.view %destination[%bytes] : buffer -> view<1xi32>
+    %b_put = kernel.async.copy %b_view to %b_out {cache_scope = workgroup, cache_temporal = regular, direction = workgroup_to_global} : view<1xi32> to view<1xi32> -> kernel.async.token
+    %b_done = kernel.async.group %b_put : kernel.async.token -> kernel.async.group
+    kernel.async.wait %b_done {newer_groups = 0} : kernel.async.group
+    channel.release %b_read : read<tile<1xi32>>
+  }
+}

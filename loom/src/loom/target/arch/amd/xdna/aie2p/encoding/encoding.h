@@ -139,6 +139,12 @@ loom_aie2p_bundle_format_id_t loom_aie2p_encoding_find_bundle_format(
 loom_aie2p_bundle_format_id_t loom_aie2p_encoding_find_bundle_format_for_slots(
     const loom_aie2p_slot_t* slots, iree_host_size_t slot_count);
 
+// Adds one verified physical slot to a selected format, or to an empty
+// bundle (format zero). Returns INVALID for an occupied slot or an illegal
+// combination. Uses the format's exact slot mask and a single indexed lookup.
+loom_aie2p_bundle_format_id_t loom_aie2p_encoding_extend_bundle_format(
+    loom_aie2p_bundle_format_id_t format, loom_aie2p_slot_t slot);
+
 // Returns the stable target field name, or an empty view for an invalid ID.
 iree_string_view_t loom_aie2p_encoding_field_name(
     loom_aie2p_encoding_field_id_t field);
@@ -173,15 +179,13 @@ iree_status_t loom_aie2p_encoding_pack_instruction(
     const loom_aie2p_encoding_field_value_t* field_values,
     iree_host_size_t field_value_count, uint64_t* out_value);
 
-// Packs one compiler-verified instruction without revalidating generated
-// field joins. Register operand encoders may carry class-selector bits above a
-// field's declared width; the instruction mapping consumes only its mapped low
-// bits. Selection and descriptor generation prove that this truncation is
-// injective for every legal register domain.
-loom_aie2p_encoded_slot_t loom_aie2p_encoding_pack_verified_instruction(
-    loom_aie2p_instruction_id_t instruction,
-    const loom_aie2p_encoding_field_value_t* field_values,
-    iree_host_size_t field_value_count);
+// Returns the slot and fixed bits of a generated physical form. The compiler
+// places each resolved operand into its disjoint variable bits.
+loom_aie2p_encoded_slot_t loom_aie2p_encoding_instruction_base(
+    loom_aie2p_instruction_id_t instruction);
+
+// Returns the architectural NOP for a legal slot in a selected packet.
+loom_aie2p_encoded_slot_t loom_aie2p_encoding_slot_nop(loom_aie2p_slot_t slot);
 
 // Decodes the fields of a known instruction form. |out_field_value_count| is
 // always populated with the required count when non-NULL.
@@ -205,6 +209,13 @@ iree_status_t loom_aie2p_encoding_pack_bundle(
     loom_aie2p_bundle_format_id_t format,
     const loom_aie2p_encoded_slot_t* encoded_slots,
     iree_host_size_t encoded_slot_count,
+    loom_aie2p_encoding_packet_t* out_packet);
+
+// Writes a compiler-verified bundle. |slot_values| is indexed by physical
+// slot ID. Only slots in |format| are read, each with its already encoded
+// instruction bits. The writer performs no search or operand validation.
+void loom_aie2p_encoding_pack_verified_bundle(
+    loom_aie2p_bundle_format_id_t format, const uint64_t* slot_values,
     loom_aie2p_encoding_packet_t* out_packet);
 
 // Identifies a bundle format and gathers its physical slot instruction values.

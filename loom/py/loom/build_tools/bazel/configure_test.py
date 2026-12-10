@@ -58,44 +58,28 @@ def test_media_options_reject_unknown_values_and_mixed_spellings(
         generate(arguments)
 
 
-@pytest.mark.parametrize(
-    ("arguments", "architectures", "artifacts", "execution", "selection"),
-    [
-        (
-            [],
-            "aie2p,amdgpu,spirv,vm,x86",
-            "elf,spirv,vm",
-            "iree_hal,iree_vm",
-            "default",
-        ),
-        (
-            ["-DLOOM_TARGET_ALL_CPU=ON"],
-            "vm,x86",
-            "elf,vm",
-            "iree_hal,iree_vm",
-            "cpu",
-        ),
-        (
-            ["-DLOOM_TARGET_ALL_CPU=ON", "-DLOOM_TARGET_ALL_AMD_NPU=ON"],
-            "aie2p,vm,x86",
-            "elf,vm",
-            "iree_hal,iree_vm",
-            "cpu,amd_npu",
-        ),
-    ],
-)
-def test_presets_replace_the_default_and_compose_by_union(
-    arguments: list[str],
-    architectures: str,
-    artifacts: str,
-    execution: str,
-    selection: str,
-) -> None:
-    config = generate(arguments)
-    assert "build --//loom/config/arch:enable=" + architectures + "\n" in config
-    assert "build --//loom/config/emit:enable=" + artifacts + "\n" in config
-    assert "build --//loom/config/execute:enable=" + execution + "\n" in config
-    assert "# Loom target selection: " + selection + "\n" in config
+def capabilities(config: str, family: str) -> set[str]:
+    prefix = f"build --//loom/config/{family}:enable="
+    (selection,) = [
+        line.removeprefix(prefix)
+        for line in config.splitlines()
+        if line.startswith(prefix)
+    ]
+    values = selection.split(",") if selection else []
+    assert len(values) == len(set(values))
+    return set(values)
+
+
+def test_presets_replace_the_default_and_compose_by_union() -> None:
+    cpu = "-DLOOM_TARGET_ALL_CPU=ON"
+    npu = "-DLOOM_TARGET_ALL_AMD_NPU=ON"
+    cpu_only = generate([cpu])
+    npu_only = generate([npu])
+    combined = generate([cpu, npu])
+    assert capabilities(cpu_only, "arch") != capabilities(npu_only, "arch")
+    for family in ("arch", "emit", "execute"):
+        expected = capabilities(cpu_only, family) | capabilities(npu_only, family)
+        assert capabilities(combined, family) == expected
 
 
 def test_explicit_leaves_replace_a_disabled_default() -> None:
@@ -126,11 +110,9 @@ def test_explicit_leaves_extend_but_do_not_subtract_from_a_preset() -> None:
         ]
     )
 
-    assert (
-        "build --//loom/config/arch:enable=aie2p,amdgpu,spirv,vm,wasm,x86\n" in config
-    )
-    assert "build --//loom/config/emit:enable=elf,spirv,vm,wasm\n" in config
-    assert "build --//loom/config/execute:enable=iree_hal,iree_vm,wasm_host\n" in config
+    defaults = generate([])
+    for family, added in [("arch", "wasm"), ("emit", "wasm"), ("execute", "wasm_host")]:
+        assert capabilities(config, family) == capabilities(defaults, family) | {added}
 
 
 def test_native_capability_selection_is_exact_and_complete() -> None:

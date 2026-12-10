@@ -59,7 +59,9 @@ iree_status_t loom_serve_text_input_count_enqueue(
         queue->host_allocator);
   }
   queue->requests[queue->count++] = (loom_serve_text_input_count_request_t){
-      .connection = connection, .body = request->body, .receipt = receipt};
+      .connection = connection,
+      .body = loom_serve_http_request_body_text(request),
+      .receipt = receipt};
   return iree_ok_status();
 }
 

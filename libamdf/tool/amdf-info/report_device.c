@@ -39,6 +39,7 @@ static const amdf_info_name_t amdf_info_xdna_instruction_features[] = {
 static const amdf_info_name_t amdf_info_xdna_encodings[] = {
     {AMDF_XDNA_BINARY_FORMAT_UNKNOWN, "unknown"},
     {AMDF_XDNA_BINARY_FORMAT_TRANSACTION, "transaction"},
+    {AMDF_XDNA_BINARY_FORMAT_CONTROLLER, "controller"},
     {0, NULL},
 };
 

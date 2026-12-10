@@ -53,8 +53,27 @@ loom_cc_library(
     hdrs = ["consumer.h"],
     deps = [
         ":generator",
+        ":statistics",
         "//loom/src/loom/service/telemetry:record",
         "//runtime/src/iree/base",
+    ],
+)
+
+loom_cc_library(
+    name = "statistics",
+    srcs = ["statistics.c"],
+    hdrs = ["statistics.h"],
+    deps = ["//runtime/src/iree/base"],
+)
+
+loom_cc_test(
+    name = "statistics_test",
+    srcs = ["statistics_test.cc"],
+    deps = [
+        ":statistics",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/testing:gtest",
+        "//runtime/src/iree/testing:gtest_main",
     ],
 )
 
@@ -65,6 +84,7 @@ loom_cc_library(
     deps = [
         ":consumer",
         ":generator",
+        ":statistics",
         "//loom/src/loom/service/telemetry:record",
         "//runtime/src/iree/base",
     ],
@@ -196,6 +216,7 @@ loom_cc_library(
         "//loom/src/loom/serve/testing:http_harness",
         "//loom/src/loom/serve/testing:model",
         "//loom/src/loom/serve/testing:package",
+        "//loom/src/loom/serve/testing:speech_response",
         "//loom/src/loom/serve/testing:stalled_http_client",
         "//loom/src/loom/serve/transport/http:listener",
         "//loom/src/loom/serve/transport/http:server",
@@ -237,6 +258,7 @@ loom_cc_library(
         ":consumer",
         ":generator",
         ":output",
+        ":statistics",
         "//loom/src/loom/serve/transport/http:server",
         "//loom/src/loom/service/telemetry:record",
         "//loom/src/loom/util:json",
@@ -254,6 +276,7 @@ loom_cc_library(
         ":generator",
         ":http",
         ":request",
+        ":statistics",
         ":stream",
         ":voice",
         ":voice_http",

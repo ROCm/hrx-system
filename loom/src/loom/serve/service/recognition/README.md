@@ -64,6 +64,16 @@ status. On success with transcripts selected, `stream_document` borrows all
 finalized segments without copying the transcript again. The caller closes its
 handle after consuming that result, including on failure or cancellation.
 
+`stream_statistics` becomes available when execution ownership ends, even when
+a final event remains unread. It retains normalized input frames, typed and
+transcript event counts, final transcript size, exact multi-cohort batch shape,
+and the host-observed preparation, admission, input-wait, submission,
+readiness, collection, output-wait, and release phases. First-transcript,
+recognition-complete, and service-complete clocks start at actual stream
+acceptance. Consuming the final retained event records the separate
+caller-visible stream completion. Input and output waits describe caller
+pressure; readiness duration is host wall time, not device execution time.
+
 ## Ownership across model changes
 
 Each stream has independent caller and execution ownership. Closing the caller
@@ -133,4 +143,10 @@ No service worker waits for a device or socket. The model package determines
 its input quantum, lookahead, revision cadence, and numerical phases. Native
 admission exposes those continuing-input semantics to an in-process caller;
 the finite HTTP upload endpoint selects transcript output and returns a finalized
-JSON or text document. Its response does not expose activity events.
+JSON or text document. Its response does not expose activity events. Successful
+JSON responses include a top-level `timings` object and carry the identical
+compact object in the `Loom-Request-Metrics` header. Plain-text responses keep
+the transcript body unchanged and expose the record through that header only.
+The finite record composes upload queueing, bounded decode and input pressure,
+and response encoding with the stream-owned work record; it does not recover
+model facts from multipart, HTTP, or event packet boundaries.

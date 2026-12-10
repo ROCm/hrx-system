@@ -176,10 +176,10 @@ TEST_F(WorkerUploadTest, DrainsBroadcastBeforeRepairAndPreservesCatalogSource) {
     expected.push_back(static_cast<uint32_t>(loom_xdna_register_field_address(
         family_, loom_aie2p_compute_memory.lock_value, {column, 2}, &index)));
   }
-  expected.push_back(static_cast<uint32_t>(
-      loom_aie2p_native_queue_status(family_, {1, 0}, nullptr, 0,
-                                     LOOM_XDNA_DMA_DIRECTION_MEMORY_TO_STREAM)
-          .address));
+  expected.push_back(static_cast<uint32_t>(loom_xdna_register_field_address(
+      family_,
+      LOOM_XDNA_REGISTER_FIELD_SHIM_NOC_DMA_CHANNEL_MM2S_STATUS_CHANNEL_RUNNING,
+      {1, 0}, &index)));
   EXPECT_EQ(waited, expected);
 }
 

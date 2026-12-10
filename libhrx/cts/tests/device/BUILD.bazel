@@ -61,6 +61,5 @@ hrx_cts_test(
     }),
     deps = [
         "//runtime/src/iree/hal/driver/amd/xdna/image/testdata:mul_i32",
-        "//runtime/src/iree/hal/driver/amd/xdna/image/testdata:mul_i32_npu4",
     ],
 )

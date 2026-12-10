@@ -9,20 +9,47 @@
 #include "iree/base/internal/unicode.h"
 #include "loom/service/telemetry/record.h"
 
-iree_status_t loom_serve_speech_voice_request_initialize(
-    iree_string_view_t id, iree_string_view_t content_type,
-    iree_const_byte_span_t audio, iree_allocator_t host_allocator,
-    loom_serve_speech_voice_request_t* out_request) {
-  *out_request = (loom_serve_speech_voice_request_t){0};
+static iree_status_t loom_serve_speech_voice_request_finish(
+    iree_string_view_t content_type,
+    loom_serve_speech_voice_request_t* request) {
+  const iree_string_view_t id = iree_string_builder_view(&request->id);
   if (!id.size || !iree_unicode_utf8_validate(id) ||
       iree_string_view_find_char(id, '\0', 0) != IREE_STRING_VIEW_NPOS) {
     return iree_make_status(
         IREE_STATUS_INVALID_ARGUMENT,
         "voice ID must be nonempty UTF-8 without NUL bytes");
   }
+  const iree_string_view_t audio = iree_string_builder_view(&request->storage);
   loom_serve_audio_source_t source;
-  IREE_RETURN_IF_ERROR(
-      loom_serve_audio_source_parse(content_type, audio, &source));
+  IREE_RETURN_IF_ERROR(loom_serve_audio_source_parse(
+      content_type, iree_make_const_byte_span(audio.data, audio.size),
+      &source));
+  request->audio = source;
+  return iree_ok_status();
+}
+
+static iree_status_t loom_serve_speech_voice_request_append_sequence(
+    const iree_byte_sequence_t* sequence, iree_string_builder_t* storage) {
+  const uint64_t length = iree_byte_sequence_length(sequence);
+  if (length > IREE_HOST_SIZE_MAX) {
+    return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
+                            "voice field exceeds host storage");
+  }
+  char* data = NULL;
+  iree_host_size_t capacity = 0;
+  IREE_RETURN_IF_ERROR(iree_string_builder_reserve_for_append(
+      storage, (iree_host_size_t)length, &data, &capacity));
+  IREE_RETURN_IF_ERROR(iree_byte_sequence_read(
+      sequence, 0, iree_make_byte_span(data, (iree_host_size_t)length)));
+  iree_string_builder_commit_append(storage, (iree_host_size_t)length);
+  return iree_ok_status();
+}
+
+iree_status_t loom_serve_speech_voice_request_initialize(
+    iree_string_view_t id, iree_string_view_t content_type,
+    iree_const_byte_span_t audio, iree_allocator_t host_allocator,
+    loom_serve_speech_voice_request_t* out_request) {
+  *out_request = (loom_serve_speech_voice_request_t){0};
   iree_string_builder_initialize(host_allocator, &out_request->id);
   iree_string_builder_initialize(host_allocator, &out_request->storage);
   iree_status_t status =
@@ -33,11 +60,35 @@ iree_status_t loom_serve_speech_voice_request_initialize(
         iree_make_string_view((const char*)audio.data, audio.data_length));
   }
   if (iree_status_is_ok(status)) {
-    const iree_string_view_t stored =
-        iree_string_builder_view(&out_request->storage);
-    source.data = iree_make_const_byte_span(stored.data, stored.size);
-    out_request->audio = source;
-  } else {
+    status = loom_serve_speech_voice_request_finish(content_type, out_request);
+  }
+  if (!iree_status_is_ok(status)) {
+    loom_serve_speech_voice_request_deinitialize(out_request);
+  }
+  return status;
+}
+
+iree_status_t loom_serve_speech_voice_request_initialize_from_sequences(
+    const iree_byte_sequence_t* id, iree_string_view_t content_type,
+    const iree_byte_sequence_t* audio, iree_allocator_t host_allocator,
+    loom_serve_speech_voice_request_t* out_request) {
+  *out_request = (loom_serve_speech_voice_request_t){0};
+  if (!id || !audio) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "voice ID and audio fields are required");
+  }
+  iree_string_builder_initialize(host_allocator, &out_request->id);
+  iree_string_builder_initialize(host_allocator, &out_request->storage);
+  iree_status_t status =
+      loom_serve_speech_voice_request_append_sequence(id, &out_request->id);
+  if (iree_status_is_ok(status)) {
+    status = loom_serve_speech_voice_request_append_sequence(
+        audio, &out_request->storage);
+  }
+  if (iree_status_is_ok(status)) {
+    status = loom_serve_speech_voice_request_finish(content_type, out_request);
+  }
+  if (!iree_status_is_ok(status)) {
     loom_serve_speech_voice_request_deinitialize(out_request);
   }
   return status;
@@ -78,6 +129,10 @@ static bool loom_serve_speech_voice_upload_open(void* self) {
 
 static bool loom_serve_speech_voice_upload_credit(void* self) { return true; }
 
+static bool loom_serve_speech_voice_upload_end_credit(void* self) {
+  return true;
+}
+
 static iree_status_t loom_serve_speech_voice_upload_encode(
     void* self, const loom_serve_speech_block_t* block) {
   return iree_ok_status();
@@ -96,7 +151,9 @@ static void loom_serve_speech_voice_upload_cancel(void* self) {
 
 static iree_status_t loom_serve_speech_voice_upload_end(
     void* self, loom_service_telemetry_outcome_t outcome,
+    const loom_serve_speech_request_statistics_t* statistics,
     const iree_status_t status) {
+  (void)statistics;
   loom_serve_speech_voice_upload_t* upload = self;
   upload->service_open = false;
   if (outcome != LOOM_SERVICE_TELEMETRY_COMPLETED) {
@@ -125,6 +182,7 @@ iree_status_t loom_serve_speech_voice_upload_allocate(
       .self = upload,
       .is_open = loom_serve_speech_voice_upload_open,
       .can_write = loom_serve_speech_voice_upload_credit,
+      .can_end = loom_serve_speech_voice_upload_end_credit,
       .encode = loom_serve_speech_voice_upload_encode,
       .publish = loom_serve_speech_voice_upload_publish,
       .cancel = loom_serve_speech_voice_upload_cancel,

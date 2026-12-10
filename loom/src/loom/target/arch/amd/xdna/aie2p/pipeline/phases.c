@@ -142,19 +142,6 @@ iree_status_t loom_aie2p_native_join_boundary(
                                NULL, 0, LOOM_LOCATION_UNKNOWN, &call);
 }
 
-static uint32_t loom_aie2p_native_endpoint_register(
-    const loom_aie2p_native_context_t* context,
-    const loom_aie2p_native_distribution_endpoint_t* endpoint,
-    loom_xdna_register_field_id_t field, uint16_t index) {
-  const loom_xdna_tile_coordinate_t tile = endpoint->tile->coordinate;
-  const uint64_t origin = (uint64_t)tile.column
-                              << context->family->column_shift |
-                          (uint64_t)tile.row << context->family->row_shift;
-  return (uint32_t)(loom_xdna_register_field_address(context->family, field,
-                                                     tile, &index) -
-                    origin);
-}
-
 iree_status_t loom_aie2p_native_queue_i32(loom_builder_t* builder,
                                           loom_value_id_t value,
                                           loom_value_id_t* out_value) {
@@ -226,9 +213,9 @@ iree_status_t loom_aie2p_native_endpoint_start(
   const loom_aie2p_native_memory_layout_t* layout =
       endpoint->tile->memory_layout;
   const loom_aie2p_native_dma_sequence_t* sequence = &endpoint->sequence;
-  const uint32_t address = loom_aie2p_native_endpoint_register(
-      context, endpoint, layout->directions[direction - 1].start,
-      endpoint->engine);
+  const uint16_t engine = endpoint->engine;
+  const uint32_t address = loom_xdna_register_field_offset(
+      layout->directions[direction - 1].start, &engine);
   if (count != LOOM_VALUE_ID_INVALID) {
     loom_value_id_t task;
     IREE_RETURN_IF_ERROR(loom_aie2p_native_counted_task(
@@ -255,14 +242,10 @@ iree_status_t loom_aie2p_native_queue_retire(
     uint16_t engine, loom_xdna_dma_direction_t direction, uint8_t packet,
     uint8_t reply) {
   const loom_aie2p_native_queue_status_t status =
-      loom_aie2p_native_queue_status(context->family, tile->coordinate,
-                                     tile->memory_layout, engine, direction);
-  const uint64_t origin =
-      (uint64_t)tile->coordinate.column << context->family->column_shift |
-      (uint64_t)tile->coordinate.row << context->family->row_shift;
-  return loom_aie2p_worker_control_wait_clear(
-      &context->code, builder, region, packet, reply,
-      (uint32_t)(status.address - origin), status.pending_mask);
+      loom_aie2p_native_queue_status(tile->memory_layout, engine, direction);
+  return loom_aie2p_worker_control_wait_clear(&context->code, builder, region,
+                                              packet, reply, status.offset,
+                                              status.pending_mask);
 }
 
 static iree_status_t loom_aie2p_native_endpoint_retire_body(

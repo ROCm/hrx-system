@@ -70,10 +70,10 @@ class Aie2pSharingTest
     distribution_.receiver_count = 1;
     worker_.refills = &refill_;
     realization_.invocations.worker_count = 1;
-    IREE_ASSERT_OK(loom_aie2p_array_route_builder_initialize(
+    IREE_ASSERT_OK(loom_xdna_array_route_builder_initialize(
         context_.family, 8, &arena_, &context_.routing));
-    loom_aie2p_array_route_tree_t tree = {};
-    ASSERT_TRUE(loom_aie2p_array_route_workers(
+    loom_xdna_array_route_tree_t tree = {};
+    ASSERT_TRUE(loom_xdna_array_route_dma(
         &context_.routing, 0, &tree, tiles_[sender_index_].coordinate, 0,
         tiles_[receiver_index_].coordinate, 0, false));
     payload_.route_count = context_.routing.route_count;
@@ -333,7 +333,7 @@ TEST_P(Aie2pSharingTest, CodeLoadingRetainsOnlyCommittedMemoryTileCarriers) {
   if (receiver_index_ == 1) {
     EXPECT_EQ(paths[0].sharing.domain, delivery->sharing.domain);
     EXPECT_EQ(paths[0].sharing.carrier,
-              LOOM_AIE2P_ARRAY_ROUTE_CARRIER_GRANTED_PAYLOAD);
+              LOOM_XDNA_ARRAY_ROUTE_CARRIER_GRANTED_PAYLOAD);
     EXPECT_EQ(paths[0].packets, 1u | (1u << shim) | (1u << memory));
     EXPECT_EQ(preferred[1], UINT8_MAX);
 
@@ -393,10 +393,9 @@ TEST_P(Aie2pSharingTest, UsedPathAdmitsExactlyOneRecordPerReceiverGrant) {
                 loom_xdna_register_field_encode(layout.packet.enable, 1),
             0u);
   const uint16_t engine = sender.engine;
-  EXPECT_EQ(delivery->grants->address,
-            loom_xdna_register_field_address(context_.family,
-                                             layout.directions[0].start,
-                                             sender.tile->coordinate, &engine));
+  EXPECT_EQ(
+      delivery->grants->queue_offset,
+      loom_xdna_register_field_offset(layout.directions[0].start, &engine));
 }
 
 INSTANTIATE_TEST_SUITE_P(OnChipMemory, Aie2pSharingTest,

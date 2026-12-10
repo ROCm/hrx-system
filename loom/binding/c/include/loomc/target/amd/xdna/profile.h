@@ -16,7 +16,7 @@
 extern "C" {
 #endif
 
-/// Creates an immutable profile for a supported AIE2P device key.
+/// Creates an immutable profile for a supported XDNA executable target key.
 ///
 /// The key identifies the array geometry and register/configuration ABI, for
 /// example `amd.xdna.strix_halo.17f0_11`. This is an offline lookup; it does
@@ -26,8 +26,10 @@ extern "C" {
 /// bindings. The compiled function versions retain their device facts through
 /// emission, so no separate emit profile is needed.
 ///
-/// @param target_environment Environment containing the AIE2P target package.
-/// @param device_key Exact device key; the view need not be NUL-terminated.
+/// @param target_environment Environment containing the corresponding XDNA
+/// compiler.
+/// @param device_key Exact XDNA executable key; the view need not be
+/// NUL-terminated.
 /// @param allocator Host allocator used for the profile handle.
 /// @param out_profile Receives one retained profile on success, NULL on
 /// failure.

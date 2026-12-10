@@ -494,8 +494,10 @@ class WindowsXdnaKernelExecutionTest
     endpoint.pci.device_id = 0x17F0;
     endpoint.pci.revision_id = 0x11;
     endpoint.engine_kind = AMDF_ENGINE_KIND_XDNA;
-    ASSERT_TRUE(amdf_xdna_device_profile_initialize(&endpoint, &device_info_,
-                                                    &device_profile_));
+    const auto* target = amdf_xdna_lookup_device_target(&endpoint);
+    ASSERT_NE(target, nullptr);
+    amdf_xdna_device_profile_initialize(target, &device_info_,
+                                        &device_profile_);
     device_.profile = &device_profile_;
     device_.kmt = &kmt_;
     device_.host_allocator = amdf_allocator_system();

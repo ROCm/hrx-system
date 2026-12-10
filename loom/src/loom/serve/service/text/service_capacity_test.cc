@@ -237,6 +237,184 @@ TEST_P(LimitedTextServiceCapacityTest,
 INSTANTIATE_TEST_SUITE_P(DeploymentLimits, LimitedTextServiceCapacityTest,
                          ::testing::Values(1, 4, 6));
 
+class TextPeerLifetimeTest : public TextServiceCapacityTest,
+                             public ::testing::WithParamInterface<bool> {
+ protected:
+  loom_serve_text_options_t ModelOptions() const override {
+    auto options = SourceTextServiceTest::ModelOptions();
+    options.row_count = 1;
+    return options;
+  }
+
+  loom_serve_text_service_options_t ServiceOptions() const override {
+    auto options = SourceTextServiceTest::ServiceOptions();
+    options.row_count = 1;
+    options.max_sessions = 1;
+    return options;
+  }
+
+  // Run the router's HTTP collection without advancing the model owner.
+  // A live reader waits for actual response bytes. A departed peer waits
+  // for a terminal transport failure on the still-borrowed claim.
+  void AwaitPeer(loom_serve_http_connection_t* connection, int client) {
+    loom_serve_http_server_set_observer(
+        server_, {[](void* self) {
+                    static_cast<TextPeerLifetimeTest*>(self)->http_.Notify();
+                  },
+                  this});
+    auto status = http_.Await(client, [&] {
+      const loom_serve_http_request_t* request = nullptr;
+      EXPECT_EQ(loom_serve_http_server_take_request(server_, &request),
+                nullptr);
+      if (loom_serve_http_connection_failed(connection)) {
+        return true;
+      }
+      char byte;
+      return client >= 0 && recv(client, &byte, 1, MSG_PEEK) == 1;
+    });
+    loom_serve_http_server_set_observer(server_, {});
+    IREE_ASSERT_OK(status);
+    ASSERT_EQ(loom_serve_http_connection_failed(connection), client < 0);
+  }
+
+  enum class Loss { kActiveClose, kQueuedClose, kActiveResetAfterFin };
+
+  std::string ChatRequest(size_t limit) const {
+    const std::string message = Message("user", "abxa");
+    if (GetParam()) {
+      return Request(message, limit);
+    }
+    return R"({"model":"fixture-text","messages":[)" + message +
+           R"(],"max_tokens":)" + std::to_string(limit) + "}";
+  }
+
+  void CheckPeers(Loss loss) {
+    const bool streaming = GetParam();
+    const std::string request = ChatRequest(2);
+    loom_serve::testing::HttpClient active(Send(request));
+    loom_serve_http_connection_t* active_connection = nullptr;
+    ASSERT_NO_FATAL_FAILURE(
+        Accept(active.get(), interface_, &active_connection));
+    ASSERT_NO_FATAL_FAILURE(AdvanceUntil(interface_, [&] {
+      return std::string(interface_.snapshot(interface_.runtime.self).phase) ==
+             "execute";
+    }));
+
+    // Closing a socket with unread data can reset it immediately. Drain
+    // the entire role event before exercising an ordinary stream close.
+    std::string role;
+    if (streaming) {
+      while (role.find("\n\n") == std::string::npos) {
+        IREE_ASSERT_OK(http_.AwaitResponse(active.get()));
+        char bytes[512];
+        const ssize_t count = recv(active.get(), bytes, sizeof(bytes), 0);
+        ASSERT_GT(count, 0);
+        role.append(bytes, count);
+      }
+      ASSERT_NE(role.find(R"("role":"assistant")"), std::string::npos);
+    }
+    IREE_ASSERT_OK(http_.CheckPending(active.get()));
+
+    loom_serve::testing::HttpClient queued(Send(request));
+    loom_serve_http_connection_t* queued_connection = nullptr;
+    ASSERT_NO_FATAL_FAILURE(
+        Accept(queued.get(), interface_, &queued_connection));
+    ASSERT_EQ(interface_.snapshot(interface_.runtime.self).queued_requests, 1u);
+    IREE_ASSERT_OK(http_.CheckPending(queued.get()));
+
+    const bool lose_active = loss != Loss::kQueuedClose;
+    auto& reader = lose_active ? queued : active;
+    auto* reader_connection =
+        lose_active ? queued_connection : active_connection;
+    ASSERT_EQ(shutdown(reader.get(), SHUT_WR), 0);
+    ASSERT_NO_FATAL_FAILURE(AwaitPeer(reader_connection, reader.get()));
+
+    auto& lost = lose_active ? active : queued;
+    auto* lost_connection = lose_active ? active_connection : queued_connection;
+    if (loss == Loss::kActiveResetAfterFin) {
+      ASSERT_EQ(shutdown(lost.get(), SHUT_WR), 0);
+      ASSERT_NO_FATAL_FAILURE(AwaitPeer(lost_connection, lost.get()));
+      const linger reset = {1, 0};
+      ASSERT_EQ(
+          setsockopt(lost.get(), SOL_SOCKET, SO_LINGER, &reset, sizeof(reset)),
+          0);
+    }
+    ASSERT_EQ(close(lost.release()), 0);
+    ASSERT_NO_FATAL_FAILURE(AwaitPeer(lost_connection, -1));
+
+    // The accepted epoch and queued input still belong to the service.
+    EXPECT_EQ(interface_.snapshot(interface_.runtime.self).active_requests, 1u);
+    EXPECT_EQ(interface_.snapshot(interface_.runtime.self).queued_requests, 1u);
+    EXPECT_EQ(interface_.telemetry.counters->cancelled, 0u);
+    ASSERT_NO_FATAL_FAILURE(AdvanceUntil(interface_, [&] {
+      return interface_.telemetry.counters->cancelled == 1;
+    }));
+    if (!lose_active) {
+      EXPECT_EQ(interface_.snapshot(interface_.runtime.self).queued_requests,
+                0u);
+      EXPECT_EQ(interface_.snapshot(interface_.runtime.self).active_requests,
+                1u);
+    }
+    ASSERT_NO_FATAL_FAILURE(AdvanceUntil(interface_, [&] { return Idle(); }));
+    const std::string response =
+        (lose_active ? "" : role) + Read(reader.release());
+    EXPECT_EQ(response.find("HTTP/1.1 200 OK\r\n"), 0u);
+    EXPECT_EQ(response.find("HTTP/1.1 ", 1), std::string::npos);
+    if (streaming) {
+      EXPECT_EQ(Content(response), "bx");
+      EXPECT_EQ(response.find(": keep-alive\n\n") != std::string::npos,
+                !lose_active);
+    } else {
+      EXPECT_NE(
+          response.find(R"("message":{"role":"assistant","content":"bx"})"),
+          std::string::npos);
+    }
+    EXPECT_EQ(interface_.telemetry.counters->completed, 1u);
+    EXPECT_EQ(interface_.telemetry.counters->cancelled, 1u);
+    EXPECT_EQ(interface_.telemetry.counters->failed, 0u);
+    EXPECT_EQ(interface_.telemetry.counters->output_tokens, 2u);
+    EXPECT_EQ(loom_serve_text_model_pool_usage(model_).pending, 0u);
+  }
+};
+
+TEST_P(TextPeerLifetimeTest, OrdinaryCloseYieldsRowToHalfClosedReader) {
+  CheckPeers(Loss::kActiveClose);
+}
+
+TEST_P(TextPeerLifetimeTest, QueuedClosePreservesHalfClosedActiveReader) {
+  CheckPeers(Loss::kQueuedClose);
+}
+
+TEST_P(TextPeerLifetimeTest, ResetAfterFinYieldsRowToHalfClosedReader) {
+  CheckPeers(Loss::kActiveResetAfterFin);
+}
+
+TEST_P(TextPeerLifetimeTest, HalfCloseBeforeAdmissionPreservesErrorStatus) {
+  loom_serve::testing::HttpClient client(Send(ChatRequest(0)));
+  ASSERT_EQ(shutdown(client.get(), SHUT_WR), 0);
+  loom_serve_http_connection_t* connection = nullptr;
+  ASSERT_NO_FATAL_FAILURE(Accept(client.get(), interface_, &connection));
+  ASSERT_NO_FATAL_FAILURE(AwaitPeer(connection, client.get()));
+  std::string prefix;
+  while (prefix.size() < strlen("HTTP/1.1 ")) {
+    IREE_ASSERT_OK(http_.AwaitResponse(client.get()));
+    char bytes[64];
+    const ssize_t count = recv(client.get(), bytes, sizeof(bytes), 0);
+    ASSERT_GT(count, 0);
+    prefix.append(bytes, count);
+  }
+  ASSERT_EQ(prefix, "HTTP/1.1 ");
+  ASSERT_NO_FATAL_FAILURE(AdvanceUntil(interface_, [&] { return Idle(); }));
+  const std::string response = prefix + Read(client.release());
+  EXPECT_EQ(response.find("HTTP/1.1 400 Bad Request\r\n"), 0u);
+  EXPECT_NE(response.find("output limit must be"), std::string::npos);
+  EXPECT_EQ(interface_.telemetry.counters->rejected, 1u);
+  EXPECT_EQ(interface_.telemetry.counters->cancelled, 0u);
+  EXPECT_EQ(interface_.telemetry.counters->output_tokens, 0u);
+}
+
+INSTANTIATE_TEST_SUITE_P(Delivery, TextPeerLifetimeTest, ::testing::Bool());
+
 TEST_F(RegisteredSourceTextServiceTest,
        SessionMaximumRetainsSlowOutputUntilCancellation) {
   StartManaged();

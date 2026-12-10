@@ -13,55 +13,6 @@
 #include "libamdf/src/platform/linux/file.h"
 #include "libamdf/src/xdna/umd/drm/device.h"
 
-// AMD SDK DPT requests extend the upstream DRM ABI. These layouts are local to
-// this optional provider service; its admission is the native ioctl result.
-typedef struct amdf_linux_xdna_trace_state_t {
-  // Active payload schema; undefined when disabled.
-  uint32_t version;
-  // One for enabled, zero for disabled.
-  uint32_t status;
-  // Enabled category mask.
-  uint32_t config;
-  // Native reserved padding.
-  uint32_t pad;
-} amdf_linux_xdna_trace_state_t;
-
-typedef struct amdf_linux_xdna_trace_configuration_t {
-  // One enables, zero disables.
-  uint32_t action;
-  // Nonzero category mask when enabling.
-  uint32_t config;
-  // Native reserved padding.
-  uint64_t pad;
-} amdf_linux_xdna_trace_configuration_t;
-
-typedef struct amdf_linux_xdna_trace_metadata_t {
-  // Requested position, replaced by the native next read position.
-  uint64_t offset;
-  // Number of returned payload bytes.
-  uint32_t size;
-  // One requests a blocking native read; this service always passes zero.
-  uint8_t watch;
-  // Native reserved padding.
-  uint8_t pad[3];
-} amdf_linux_xdna_trace_metadata_t;
-
-typedef struct amdf_linux_xdna_trace_array_t {
-  // SDK GET_ARRAY selector.
-  uint32_t param;
-  // Native byte capacity of one element.
-  uint32_t element_size;
-  // One element is supplied.
-  uint32_t num_element;
-  // Native reserved padding.
-  uint32_t pad;
-  // User address of the element.
-  uint64_t buffer;
-} amdf_linux_xdna_trace_array_t;
-
-#define AMDF_LINUX_XDNA_TRACE_GET_ARRAY \
-  DRM_IOWR(DRM_COMMAND_BASE + 10, amdf_linux_xdna_trace_array_t)
-
 static amdf_status_t amdf_linux_xdna_trace_error(int error) {
   return error == EOPNOTSUPP || error == ENOTTY
              ? amdf_make_api_status(AMDF_STATUS_CODE_UNSUPPORTED)
@@ -82,15 +33,14 @@ amdf_status_t amdf_xdna_umd_context_query_firmware_trace_info(
 
 amdf_status_t amdf_xdna_umd_query_firmware_trace_info(
     amdf_xdna_umd_device_t* device, amdf_xdna_firmware_trace_info_t* out_info) {
-  amdf_linux_xdna_trace_state_t state = {0};
-  amdf_linux_xdna_trace_array_t request = {
-      .param = 8,
+  struct amdxdna_drm_get_dpt_state state = {0};
+  struct amdxdna_drm_get_array request = {
+      .param = DRM_AMDXDNA_FW_TRACE_CONFIG,
       .element_size = sizeof(state),
       .num_element = 1,
       .buffer = (uint64_t)(uintptr_t)&state,
   };
-  if (ioctl(device->descriptor, AMDF_LINUX_XDNA_TRACE_GET_ARRAY, &request) !=
-      0) {
+  if (ioctl(device->descriptor, DRM_IOCTL_AMDXDNA_GET_ARRAY, &request) != 0) {
     const int error = errno;
     // DRM returns EINVAL when GET_ARRAY has no ioctl slot. This fixed,
     // read-only state query has no caller-controlled native arguments; its
@@ -108,22 +58,21 @@ amdf_status_t amdf_xdna_umd_query_firmware_trace_info(
       .categories = state.status ? state.config : 0,
       .format_version = state.status ? state.version : 0,
       .buffer_alignment = 8,
-      .minimum_buffer_byte_length =
-          sizeof(amdf_linux_xdna_trace_metadata_t) + 32,
+      .minimum_buffer_byte_length = sizeof(struct amdxdna_dpt_metadata) + 32,
       .recommended_buffer_byte_length =
-          sizeof(amdf_linux_xdna_trace_metadata_t) + 4 * 1024 * 1024,
+          sizeof(struct amdxdna_dpt_metadata) + 4 * 1024 * 1024,
   };
   return AMDF_STATUS_OK;
 }
 
 amdf_status_t amdf_xdna_umd_configure_firmware_trace(
     amdf_xdna_umd_device_t* device, uint32_t enabled, uint32_t categories) {
-  amdf_linux_xdna_trace_configuration_t configuration = {
+  struct amdxdna_drm_set_dpt_state configuration = {
       .action = enabled,
       .config = enabled ? categories : 0,
   };
   struct amdxdna_drm_set_state request = {
-      .param = 6,
+      .param = DRM_AMDXDNA_SET_FW_TRACE_STATE,
       .buffer_size = sizeof(configuration),
       .buffer = (uint64_t)(uintptr_t)&configuration,
   };
@@ -135,21 +84,21 @@ amdf_status_t amdf_xdna_umd_configure_firmware_trace(
 amdf_status_t amdf_xdna_umd_read_firmware_trace(
     amdf_xdna_umd_device_t* device, uint64_t position, void* buffer,
     uint32_t buffer_byte_length, amdf_observation_read_result_t* out_result) {
-  if (buffer_byte_length < sizeof(amdf_linux_xdna_trace_metadata_t) + 32) {
+  if (buffer_byte_length < sizeof(struct amdxdna_dpt_metadata) + 32) {
     return amdf_make_api_status(AMDF_STATUS_CODE_BUFFER_TOO_SMALL);
   }
   const uint32_t capacity =
-      (buffer_byte_length - sizeof(amdf_linux_xdna_trace_metadata_t)) & ~31u;
-  amdf_linux_xdna_trace_metadata_t metadata = {.offset = position};
+      (buffer_byte_length - sizeof(struct amdxdna_dpt_metadata)) & ~31u;
+  struct amdxdna_dpt_metadata metadata = {.offset = position};
   memcpy((uint8_t*)buffer + capacity, &metadata, sizeof(metadata));
-  amdf_linux_xdna_trace_array_t request = {
-      .param = 4,
+  struct amdxdna_drm_get_array request = {
+      .param = DRM_AMDXDNA_FW_TRACE,
       .element_size = capacity + sizeof(metadata),
       .num_element = 1,
       .buffer = (uint64_t)(uintptr_t)buffer,
   };
   const int native_result =
-      ioctl(device->descriptor, AMDF_LINUX_XDNA_TRACE_GET_ARRAY, &request);
+      ioctl(device->descriptor, DRM_IOCTL_AMDXDNA_GET_ARRAY, &request);
   const int error = errno;
   if (native_result != 0 && error != ESTALE) {
     return amdf_linux_xdna_trace_error(error);

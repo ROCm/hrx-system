@@ -188,6 +188,46 @@ typedef struct iree_async_socket_connect_operation_t {
 } iree_async_socket_connect_operation_t;
 
 //===----------------------------------------------------------------------===//
+// Wait for send closure
+//===----------------------------------------------------------------------===//
+
+// Watches an established stream after a receive has returned EOF. An orderly
+// peer write shutdown can leave the peer reading indefinitely. Only a native
+// indication that the send direction has also closed completes this wait with
+// OK. The wait neither sends bytes nor consumes errors belonging to socket I/O.
+// A peer can disappear without such an indication. In particular, Winsock
+// can defer reporting a reset after FIN until the next nonempty send. Its
+// event selection enables nonblocking mode on the owned overlapped socket.
+//
+// Submit at most one private, unlinked wait per socket, with no flags. Sends
+// may continue concurrently. Cancel the wait when ending local writes. Local
+// shutdown can itself produce a closure indication or leave the wait pending.
+// Cancellation completes with CANCELLED or races a terminal result. Other
+// errors report failure of the observation. A backend lacking the facility
+// rejects submission with UNIMPLEMENTED and takes no ownership.
+typedef struct iree_async_socket_wait_send_closed_operation_t {
+  // One-shot completion dispatched on the poll thread.
+  iree_async_operation_t base;
+  // Stream retained by the proactor until the wait retires.
+  iree_async_socket_t* socket;
+  // Private native readiness filter, owned until terminal completion.
+  iree_async_primitive_t monitor;
+} iree_async_socket_wait_send_closed_operation_t;
+
+// Checks the common wait contract after backend socket validation.
+static inline iree_status_t iree_async_socket_wait_send_closed_validate(
+    const iree_async_socket_wait_send_closed_operation_t* wait) {
+  if (!iree_async_socket_type_is_stream(wait->socket->type) ||
+      wait->base.pool || wait->base.flags) {
+    return iree_make_status(
+        IREE_STATUS_INVALID_ARGUMENT,
+        "SOCKET_WAIT_SEND_CLOSED requires a stream and a private, unflagged "
+        "operation");
+  }
+  return iree_ok_status();
+}
+
+//===----------------------------------------------------------------------===//
 // Recv
 //===----------------------------------------------------------------------===//
 

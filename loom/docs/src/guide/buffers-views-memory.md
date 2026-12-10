@@ -287,9 +287,18 @@ the ranges are simultaneously live.
 
 ## Synchronization names both rendezvous and memory
 
-Storage visibility is not implied by source order across invocations. When
-workitems exchange values through workgroup storage, the program names the
-execution scope, fenced memory space, and ordering:
+[`kernel.barrier`](../reference/dialects/kernel/ops/barrier.md) names both
+**who must reach the barrier** and **which memory space it fences**.
+`scope(workgroup)` brings together all workitems of one workgroup, even when
+the space is `<global>`. With `ordering(acq_rel)`, each participant's stores
+to the named space before the barrier happen before its peers' loads from
+that space after the barrier.
+
+Choose the space by following the data from writer to reader. Use `<global>`
+for an exchange through a global buffer. If peers exchange data only through
+a shared tile, `<workgroup>` suffices even if each workitem reads its own
+global input and writes its own global output. This lets the target leave
+unrelated global stores in flight.
 
 ```loom
 vector.store %values, %scratch_view[%row, %column] : vector<4xf32>, view<32x32xf32>
@@ -297,10 +306,60 @@ kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
 %transposed = vector.load %scratch_view[%column, %row] : view<32x32xf32> -> vector<4xf32>
 ```
 
-[`kernel.barrier`](../reference/dialects/kernel/ops/barrier.md) is a rendezvous
-for participating invocations plus a fence for the named memory space.
 Asynchronous transfers use `kernel.async.group` and `kernel.async.wait` for
-completion; a barrier is added only when invocations also need to rendezvous.
+completion. Add a barrier when invocations also need to rendezvous.
+
+### Exchange global and workgroup data in one phase
+
+HIP's `__syncthreads()` covers both global and shared memory. Each Loom
+barrier fences one space, so the C++ importer emits two barriers for that
+call. In Loom IR, put the pair between the stores and the peer loads.
+Every workitem must execute both barriers in the same order.
+
+In this example, each of 128 workitems saves its old value in workgroup
+storage (the local data share, or LDS, on AMDGPU) and doubles the value in
+the global buffer. Workitem `i` then reads both versions from workitem
+`127 - i`. The two are in different waves at either 32 or 64 lanes per wave.
+
+```loom
+--8<-- "examples/guide/structured-compute/mixed-memory-exchange.loom:exchange"
+```
+
+The `<global>` barrier orders the update before the load from
+`%global[%peer]`. Without it, `%peer_new` can still be the old value.
+The `<workgroup>` barrier orders the store of the saved value before the
+load from `%shared[%peer]`.
+
+**Why can an LDS wait appear at the global barrier?** AMDGPU currently emits
+two workgroup rendezvous for this exchange, using the same rendezvous
+instructions for either space. Even with `<global>` alone, you may see
+`s_wait_dscnt 0` before `s_barrier_signal` on GFX12. That wait completes
+outstanding LDS operations issued by one wave. The compiler and race
+sanitizer use the space named in Loom IR to decide which accesses are
+ordered across workitems. Only `<workgroup>` orders the LDS store and peer
+load here. Without it, the sanitizer can report an LDS race even when both
+values look correct. The AMDGPU race sanitizer currently checks workgroup
+storage only, so it cannot detect a missing global fence.
+
+??? example "Run the complete exchange"
+
+    Save the following as `mixed-memory-exchange.loom`. The test supplies
+    three disjoint buffers, initializes the global tile with values 1
+    through 128, and checks both outputs independently. Workitem 0 must
+    read 128 from LDS and 256 from global memory.
+
+    ```loom title="mixed-memory-exchange.loom"
+    --8<-- "examples/guide/structured-compute/mixed-memory-exchange.loom"
+    ```
+
+    On an AMD GPU, run the value checks with and without race detection.
+
+    ```shell
+    loom-test mixed-memory-exchange.loom --device=amdgpu
+    loom-test mixed-memory-exchange.loom --device=amdgpu --sanitizer=race
+    ```
+
+### Split a workgroup barrier
 
 A split barrier exposes useful per-invocation work between finishing one
 shared-memory phase and waiting for every other participant to finish it:
@@ -328,6 +387,8 @@ native split-barrier packets or reject it. A reusable motif can select a native
 provider on capable targets and retain a complete-barrier fallback elsewhere.
 The [loop-scheduling workflow](../workflows/tune-loop-schedules.md#overlap-private-work-with-shared-tile-release)
 shows that composition and the corresponding compile-report evidence.
+
+### Order atomic accesses
 
 Atomic view operations similarly require an explicit scope and ordering. A
 plain store does not become atomic because several invocations may reach it,

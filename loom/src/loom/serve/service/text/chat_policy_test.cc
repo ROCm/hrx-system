@@ -271,12 +271,13 @@ TEST_F(SourceChatPolicyTest, CompletionAliasSurvivesBatchAndRequestRetirement) {
   loom_serve_text_tool_calls_initialize(host_allocator_, &tools);
   loom_serve_text_chat_scratch_t scratch;
   loom_serve_text_chat_scratch_initialize(host_allocator_, &scratch);
+  loom_serve_text_chat_completion_failure_t failure;
   loom_serve_text_chat_completion_t completion = {};
   // The fixture returns the prompt itself for an empty response. That source
   // alias must keep owned storage, not retain a temporary argument wrapper.
   IREE_ASSERT_OK(loom_serve_text_chat_complete(
       &chat, iree_string_view_empty(), false, 1, &tools, &scratch,
-      iree_arena_allocator(&arena), &completion));
+      iree_arena_allocator(&arena), &completion, &failure));
   loom_serve_text_chat_deinitialize(&chat);
   iree_arena_reset(&arena);
   void* overwritten = nullptr;
@@ -346,10 +347,11 @@ TEST_F(SourceChatPolicyTest, CompletionFormattingReusesCapacityAcrossRows) {
                                                       "prior tool calls"));
     IREE_ASSERT_OK(loom_serve_text_tool_calls_append(
         &tools, row + 1, IREE_SV("prior"), IREE_SV("{}")));
+    loom_serve_text_chat_completion_failure_t failure;
     loom_serve_text_chat_completion_t completion = {};
     IREE_ASSERT_OK(loom_serve_text_chat_complete(
         &chat, IREE_SV("b"), false, row + 1, &tools, &scratch,
-        iree_arena_allocator(&arena), &completion));
+        iree_arena_allocator(&arena), &completion, &failure));
     if (row == 0) {
       warm_allocations = allocator.allocation_count();
     }
@@ -389,10 +391,11 @@ TEST_F(SourceChatPolicyTest,
   loom_serve_text_tool_calls_initialize(host_allocator_, &tools);
   loom_serve_text_chat_scratch_t completion_scratch;
   loom_serve_text_chat_scratch_initialize(host_allocator_, &completion_scratch);
+  loom_serve_text_chat_completion_failure_t failure;
   loom_serve_text_chat_completion_t completion = {};
-  IREE_ASSERT_OK(loom_serve_text_chat_complete(&first, IREE_SV("b"), false, 1,
-                                               &tools, &completion_scratch,
-                                               host_allocator_, &completion));
+  IREE_ASSERT_OK(loom_serve_text_chat_complete(
+      &first, IREE_SV("b"), false, 1, &tools, &completion_scratch,
+      host_allocator_, &completion, &failure));
   const loom_serve_text_input_prefix_t prefix = {
       .completion = &completion,
       .position = 1,
@@ -785,10 +788,11 @@ TEST_F(SourceChatPolicyTest, RetainedHistoryRequiresExactOrderedMedia) {
   loom_serve_text_tool_calls_initialize(host_allocator_, &tools);
   loom_serve_text_chat_scratch_t completion_scratch;
   loom_serve_text_chat_scratch_initialize(host_allocator_, &completion_scratch);
+  loom_serve_text_chat_completion_failure_t failure;
   loom_serve_text_chat_completion_t completion = {};
-  IREE_ASSERT_OK(loom_serve_text_chat_complete(&first, IREE_SV("b"), false, 10,
-                                               &tools, &completion_scratch,
-                                               host_allocator_, &completion));
+  IREE_ASSERT_OK(loom_serve_text_chat_complete(
+      &first, IREE_SV("b"), false, 10, &tools, &completion_scratch,
+      host_allocator_, &completion, &failure));
   loom_serve_text_chat_completion_t retained = {};
   loom_serve_text_chat_completion_retain(&completion, &retained);
   loom_serve_text_chat_completion_deinitialize(&completion);

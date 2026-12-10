@@ -87,6 +87,7 @@ iree_status_t iree_hal_streaming_context_create(
   context->device_ordinal = device_entry->ordinal;
   context->device_entry = device_entry;
   context->queue = NULL;
+  context->hrx_queue = NULL;
   context->device_allocator =
       iree_hal_device_allocator(device_entry->hal_device);
   iree_hal_streaming_context_set_flags(context, flags);
@@ -152,6 +153,17 @@ iree_status_t iree_hal_streaming_context_create(
   if (iree_status_is_ok(status)) {
     status = iree_hal_streaming_device_acquire_primary_queue(device_entry,
                                                              &context->queue);
+  }
+  if (iree_status_is_ok(status)) {
+    const uint32_t family_ordinal =
+        iree_hal_queue_family_ordinal(iree_hal_queue_family(context->queue));
+    context->hrx_queue =
+        hrx_device_get_queue(device_entry->hrx_device, family_ordinal, 0);
+    if (IREE_UNLIKELY(!context->hrx_queue)) {
+      status = iree_make_status(
+          IREE_STATUS_FAILED_PRECONDITION,
+          "primary queue has no matching provisioned HRX queue");
+    }
   }
   if (iree_status_is_ok(status)) {
     context->timestamp_domain = hrx_event_timestamp_domain_query(

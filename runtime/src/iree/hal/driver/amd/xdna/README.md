@@ -1,15 +1,24 @@
 # XDNA HAL
 
-The `xdna` driver runs native Loom array programs through libamdf. It owns
+The `xdna` driver runs native array programs through libamdf. It owns
 device discovery, native contexts, executable storage, buffers, direct and
 recorded queue operations, and completion. The [image loader](image/README.md)
-admits native `.xdna` ELFs and applies their declared storage and binding
-contracts. An experimental reader runs standalone MLIR-AIE ELFs with buffer
-arguments through the same HAL API on Linux and Windows AIE2P queues that
-support PDI loads.
-[Standalone AIE executables](image/README.md#experimental-standalone-aie-executables)
+admits `.xdna` ELFs and applies their declared storage and binding contracts.
 
-## Running a Loom scenario
+| Program | Native queue | Platforms |
+| --- | --- | --- |
+| Native AIE2P ELF | Transaction 0.1 | Linux and Windows |
+| Native common-ISA AIE4 ELF | Primary controller v1 | Linux |
+| [Standalone MLIR-AIE ELF](image/README.md#experimental-standalone-aie-executables) (experimental) | AIE2P transaction with PDI loads | Linux and Windows |
+
+Applications load the same way on either queue. Select an executable target
+from the dispatch queue family, pass the ELF to `iree_hal_executable_load`,
+look up the export, and dispatch with buffer ranges and signal semaphores.
+The HAL selects the loader from the core architecture and the live queue's
+instruction format. Each dispatch binds its own buffer addresses, including
+offsets into shared allocations and reservations.
+
+## Running a Loom scenario on AIE2P
 
 Enable the XDNA HAL engine. This selects libamdf automatically; the default
 Loom product already includes XDNA emission and the VM reference target:
@@ -30,15 +39,11 @@ context. The default is one column. The context width must equal the compiled
 array's width; a wider context does not implicitly pad the program. Endpoint
 identity, firmware ABI, and geometry are checked when an executable is loaded.
 
-The [native execution requirements](../../../../../../../libamdf/docs/xdna.md#native-requirements)
-must be available before HAL device creation succeeds. On Linux, libamdf
-qualifies the required direct instruction transport with a no-effect transaction
-when creating the first queue for a context. Unsupported transport produces an
-explicit update-driver diagnostic during device creation, before loading or
-submitting application work. Install the NPU driver and its matching firmware;
-discovering the device or successfully creating a native context is insufficient.
-This startup check runs once per context and adds no steady-state submission
-work. Optional profiling services have separate capability requirements.
+On Linux, libamdf checks the AIE2P instruction transport with a no-effect
+transaction when creating the first queue in a context. The AIE4 path uses
+the controller queue and its queried page geometry. See the
+[native execution requirements](../../../../../../../libamdf/docs/xdna.md#native-requirements)
+for driver, firmware, and optional profiling capabilities.
 
 The normal tool accepts finite `pipeline.def<kernel>` subjects with buffer
 launch bindings and no leading specialization arguments. Specialization
@@ -60,8 +65,8 @@ across reusable payload blocks and copied through one target mapping. The pools
 grow for a new workload shape and then reuse those blocks; repeating a warmed
 shape and depth performs no host allocation or free.
 
-Each dispatch first attempts a nonwaiting claim on native publication. When the
-persistent observer is active, the pending ring has capacity, and every wait is
+Each dispatch first attempts a nonwaiting claim on native publication. When
+completion handling is ready, the pending ring has capacity, and every wait is
 already reached or proved by the exact accepted frontier, the calling thread
 prepares and submits the command directly, then commits its accepted frontier
 and pending-ring entry before returning. Full capacity, unsatisfied waits, and
@@ -73,12 +78,9 @@ progress. The underlying OS submission can still wait for device wake or native
 credits, so a direct caller can pay that latency. The private publisher isolates
 that cost on every queued route.
 
-The shared proactor owns queued causal admission, deferred native acceptance
-commits, and unattended checked retirement. Exact blocking waits on a local
-submitted signal instead wait for its libamdf point and publish retirement on
-the calling thread, including before a standalone device has been assigned a
-topology frontier. Accepted invocations occupy a bounded ring sized to the
-native queue's prepared capacity. Each pending invocation owns exclusive
+The shared proactor handles queued causal admission and deferred native
+acceptance. Accepted invocations occupy a bounded FIFO sized to the native
+queue's prepared capacity. Each pending invocation owns exclusive
 mutable command and binding storage; checked retirement returns that storage
 for reuse. Immutable backing is shared when its static address references also
 point to shared allocations. Binding updates publish only their patched ranges.
@@ -105,24 +107,33 @@ coherence properties. Loom correctness scenarios keep canonical host data in
 coherent heap storage and stage device copies; buffer offsets and aliases
 survive upload and readback.
 
-Queue notifications are wake hints. One cold-registered persistent proactor
-source consumes each event, refreshes the native queue's checked retirement and
-terminal outcome, and requests a new one-shot native notification for the
-oldest remaining point. No per-completion source registration is required. An
-exact host waiter marks its retirement claim before entering
-libamdf. A concurrent wake records its consumed one-shot hint atomically and
-returns without contending on the caller's publication locks. A
-completion-drain mutex preserves FIFO publication between direct callers and
-unattended notification processing, and is never held across a native wait.
-Ordinary retired work releases payload resources before signaling HAL
-semaphores. An operation-held device reference keeps the queue's capture pools
-alive through inline signal callbacks, then the arenas are returned before the
-final device release.
+### Completion and shutdown
 
-Final device release places shutdown on the proactor owner. It joins the two
-idle services, destroys the native queue, and begins terminal source
-unregistration outside the source callback. The unregistration receipt places a
-second operation before releasing the event, queue, context, and proactor entry.
+The live queue's `notification_types` selects one of two ways to advance the
+same FIFO. Both use libamdf's checked retirement point and terminal status.
+Retirement releases payload resources before signaling HAL semaphores.
+
+**With a native event**, queue creation registers one persistent source with
+the shared proactor. A wake triggers a refresh and a new one-shot request for
+the oldest remaining point. A host waiter that identifies an exact local point
+can wait and retire it directly. A concurrent event records its consumed hint
+atomically. This path creates no completion thread. An incompatible event
+type or a registration failure is reported to the caller.
+
+**With no native event types**, the HAL creates one sleeping thread per
+queue. The first submission after idle wakes it. While work is pending, the
+thread waits in the driver on the oldest point, retires the completed prefix,
+and repeats. Only the point number crosses the wait. The ring slot can be
+reused even if an explicit poll retires the operation first. Passive callers
+sleep on the HAL semaphore. Active or immediate waits can still retire a
+local point directly. There is no periodic polling, second completion list,
+or per-submission event allocation.
+
+No queue mutex is held across a native wait. The publisher, host worker, and
+proactor remain available while the device runs. The caller keeps the device
+alive through completion. Final release joins the waiter when present, drains
+the two services, destroys the native queue, and waits for any registered
+source to return its last borrow before freeing queue storage.
 If observation fails without proving retirement, the queue reports the error,
 fails completion edges, and retains the unsafe-to-release ownership graph.
 Teardown failures similarly report and retain ownership without aborting the
