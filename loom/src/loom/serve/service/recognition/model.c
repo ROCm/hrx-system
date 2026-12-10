@@ -1189,8 +1189,10 @@ static void loom_serve_recognition_invocation_free(
 
 static iree_status_t loom_serve_recognition_generator_prepare(
     void* self, iree_host_size_t row_index,
-    const loom_serve_recognition_request_t* request, void** out_invocation) {
+    const loom_serve_recognition_request_t* request, void** out_invocation,
+    iree_status_t* out_rejection) {
   *out_invocation = NULL;
+  *out_rejection = iree_ok_status();
   loom_serve_recognition_model_t* model = self;
   iree_vm_variant_t arguments[5] = {iree_vm_buffer_variant_from_ptr_borrowed(
       &model->control.vm_types, model->control.state)};
@@ -1219,30 +1221,34 @@ static iree_status_t loom_serve_recognition_generator_prepare(
                        model->control.prepare_request,
                        iree_vm_variant_span_from_array(arguments),
                        iree_vm_variant_span_from_array(results));
+    if (iree_status_is_invalid_argument(status)) {
+      *out_rejection = status;
+      status = iree_ok_status();
+    }
   }
   iree_vm_buffer_t* state = NULL;
   iree_vm_buffer_t* payload = NULL;
-  if (iree_status_is_ok(status)) {
+  if (iree_status_is_ok(status) && iree_status_is_ok(*out_rejection)) {
     status = iree_vm_buffer_ptr_from_variant_borrowed(&model->control.vm_types,
                                                       results[0], &state);
   }
-  if (iree_status_is_ok(status)) {
+  if (iree_status_is_ok(status) && iree_status_is_ok(*out_rejection)) {
     status = iree_vm_buffer_ptr_from_variant_borrowed(&model->control.vm_types,
                                                       results[1], &payload);
   }
-  if (iree_status_is_ok(status) &&
+  if (iree_status_is_ok(status) && iree_status_is_ok(*out_rejection) &&
       (!state || !payload ||
        iree_vm_buffer_length(payload) > model->input_capacity)) {
-    status =
+    *out_rejection =
         iree_make_status(IREE_STATUS_OUT_OF_RANGE,
                          "source request exceeds declared recognition storage");
   }
   loom_serve_recognition_invocation_t* invocation = NULL;
-  if (iree_status_is_ok(status)) {
+  if (iree_status_is_ok(status) && iree_status_is_ok(*out_rejection)) {
     status = iree_allocator_malloc(model->host_allocator, sizeof(*invocation),
                                    (void**)&invocation);
   }
-  if (iree_status_is_ok(status)) {
+  if (iree_status_is_ok(status) && iree_status_is_ok(*out_rejection)) {
     iree_vm_buffer_retain(state);
     iree_vm_buffer_retain(payload);
     invocation->state = state;

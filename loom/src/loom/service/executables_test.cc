@@ -255,7 +255,7 @@ class ExecutablesTest : public loom_runtime::testing::WeightsTest {
   iree_status_t Select(const char* root, bool swapped, int32_t count = 2,
                        int64_t tag = 0, uint64_t limit = 0) {
     IREE_RETURN_IF_ERROR(Begin(root, swapped, count, tag, limit));
-    return Advance(false);
+    return Advance(LOOM_SERVICE_SPECIALIZATION_FLAG_NONE);
   }
 
   iree_status_t Begin(const char* root, bool swapped, int32_t count = 2,
@@ -269,14 +269,19 @@ class ExecutablesTest : public loom_runtime::testing::WeightsTest {
     return iree_ok_status();
   }
 
-  iree_status_t Advance(bool cancel) {
-    bool complete = false;
+  iree_status_t Advance(loom_service_specialization_flags_t flags,
+                        loom_service_specialization_result_t* out_result) {
+    *out_result = {
+        .rejection = iree_ok_status(),
+    };
     iree_status_t status = iree_ok_status();
-    while (!complete && iree_status_is_ok(status)) {
+    while (!out_result->complete && iree_status_is_ok(status) &&
+           iree_status_is_ok(out_result->rejection)) {
       const uint32_t ticket = iree_notification_prepare_wait(&notification_);
       status =
-          loom_service_executables_advance(executables_, cancel, &complete);
-      if (!complete && iree_status_is_ok(status)) {
+          loom_service_executables_advance(executables_, flags, out_result);
+      if (!out_result->complete && iree_status_is_ok(status) &&
+          iree_status_is_ok(out_result->rejection)) {
         iree_notification_commit_wait(&notification_, ticket,
                                       IREE_DURATION_ZERO,
                                       IREE_TIME_INFINITE_FUTURE);
@@ -285,6 +290,12 @@ class ExecutablesTest : public loom_runtime::testing::WeightsTest {
       }
     }
     return status;
+  }
+
+  iree_status_t Advance(loom_service_specialization_flags_t flags) {
+    loom_service_specialization_result_t result;
+    iree_status_t status = Advance(flags, &result);
+    return iree_status_join(status, result.rejection);
   }
 
   void Execute(int32_t first, int32_t stride = 3, int32_t stage = 1) {
@@ -457,7 +468,7 @@ TEST_P(ExecutablesTest, SourceOnlyChoicesPreserveColdCodeAndResidentBindings) {
   const auto* base = loom_runtime_parameter_bank_buffers(bank_)[0];
   for (bool swapped : {false, true, false}) {
     IREE_ASSERT_OK(Begin("domains", swapped, 0, 0, 0, "sources_only"));
-    IREE_ASSERT_OK(Advance(false));
+    IREE_ASSERT_OK(Advance(LOOM_SERVICE_SPECIALIZATION_FLAG_NONE));
     ASSERT_NO_FATAL_FAILURE(Execute(290, 3, 0));
     EXPECT_EQ(compilation_.commands, commands);
     EXPECT_EQ(compilation_.kernels, kernels);
@@ -506,10 +517,10 @@ TEST_P(ExecutablesTest, CancellationJoinsRecordingWithoutActivatingParameters) {
   const auto commands = compilation_.commands;
   const auto activity = loom_runtime_residency_activity(residency_);
   IREE_ASSERT_OK(Begin("domains", true));
-  bool complete = false;
-  IREE_ASSERT_OK(
-      loom_service_executables_advance(executables_, false, &complete));
-  IREE_ASSERT_OK(Advance(true));
+  loom_service_specialization_result_t result;
+  IREE_ASSERT_OK(loom_service_executables_advance(
+      executables_, LOOM_SERVICE_SPECIALIZATION_FLAG_NONE, &result));
+  IREE_ASSERT_OK(Advance(LOOM_SERVICE_SPECIALIZATION_FLAG_CANCEL));
   loom_service_executables_release(executables_);
   EXPECT_EQ(compilation_.commands, commands);
   EXPECT_EQ(loom_runtime_residency_activity(residency_).activations,
@@ -522,7 +533,8 @@ TEST_P(ExecutablesTest, CancellationJoinsRecordingWithoutActivatingParameters) {
 TEST_P(ExecutablesTest, MixedImplicitAndExplicitDomainsRejectBeforeBinding) {
   IREE_ASSERT_OK(Create());
   IREE_ASSERT_OK(Begin("domains", false, 2, 0, 0, "mixed"));
-  IREE_ASSERT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT, Advance(false));
+  IREE_ASSERT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                        Advance(LOOM_SERVICE_SPECIALIZATION_FLAG_NONE));
   loom_service_executables_release(executables_);
   IREE_ASSERT_OK(Select("domains", false));
   ASSERT_NO_FATAL_FAILURE(Execute(290));
@@ -679,7 +691,10 @@ TEST_P(ExecutablesTest, SourceOnlyIndexFailurePreservesCodeAndColdWeights) {
   const auto kernels = compilation_.kernels;
   selected_checkpoint_ = "absent-checkpoint.safetensors";
   IREE_ASSERT_OK(Begin("domains", false, 0, 0, 0, "sources_only"));
-  IREE_ASSERT_STATUS_IS(IREE_STATUS_NOT_FOUND, Advance(false));
+  loom_service_specialization_result_t result;
+  IREE_ASSERT_OK(Advance(LOOM_SERVICE_SPECIALIZATION_FLAG_NONE, &result));
+  ASSERT_TRUE(result.complete);
+  IREE_ASSERT_STATUS_IS(IREE_STATUS_NOT_FOUND, result.rejection);
   EXPECT_EQ(compilation_.commands, commands);
   EXPECT_EQ(compilation_.kernels, kernels);
   EXPECT_EQ(
@@ -688,7 +703,7 @@ TEST_P(ExecutablesTest, SourceOnlyIndexFailurePreservesCodeAndColdWeights) {
   loom_service_executables_release(executables_);
   selected_checkpoint_.clear();
   IREE_ASSERT_OK(Begin("domains", false, 0, 0, 0, "sources_only"));
-  IREE_ASSERT_OK(Advance(false));
+  IREE_ASSERT_OK(Advance(LOOM_SERVICE_SPECIALIZATION_FLAG_NONE));
   ASSERT_NO_FATAL_FAILURE(Execute(290, 3, 0));
   EXPECT_EQ(compilation_.commands, commands);
   EXPECT_EQ(compilation_.kernels, kernels);
@@ -797,12 +812,18 @@ TEST_P(ExecutablesTest, CancellationJoinsNewBankAllocationBeforeReuse) {
   iree_status_t status = iree_ok_status();
   loom_runtime::testing::ScopedNativeHold hold(device_owner_);
   std::thread owner([&] {
-    bool complete = false;
-    while (!complete && iree_status_is_ok(status)) {
+    loom_service_specialization_result_t result = {
+        .rejection = iree_ok_status(),
+    };
+    while (!result.complete && iree_status_is_ok(status) &&
+           iree_status_is_ok(result.rejection)) {
       const uint32_t ticket = iree_notification_prepare_wait(&notification_);
-      status = loom_service_executables_advance(executables_, cancel.load(),
-                                                &complete);
-      if (!complete && iree_status_is_ok(status)) {
+      const loom_service_specialization_flags_t flags =
+          cancel.load() ? LOOM_SERVICE_SPECIALIZATION_FLAG_CANCEL
+                        : LOOM_SERVICE_SPECIALIZATION_FLAG_NONE;
+      status = loom_service_executables_advance(executables_, flags, &result);
+      if (!result.complete && iree_status_is_ok(status) &&
+          iree_status_is_ok(result.rejection)) {
         iree_notification_commit_wait(&notification_, ticket,
                                       IREE_DURATION_ZERO,
                                       IREE_TIME_INFINITE_FUTURE);
@@ -810,6 +831,7 @@ TEST_P(ExecutablesTest, CancellationJoinsNewBankAllocationBeforeReuse) {
         iree_notification_cancel_wait(&notification_);
       }
     }
+    status = iree_status_join(status, result.rejection);
   });
   hold.WaitEntered();
   cancel.store(true);
@@ -1025,7 +1047,7 @@ TEST_P(ArenaExecutablesTest, MixedCountsSharePreparedBanksAndNativeCode) {
   WriteCheckpoint(fourth.path(), 300);
   IREE_ASSERT_OK(BeginBanks({path_.path(), adapter_path_.path(), third.path(),
                              adapter_path_.path(), fourth.path()}));
-  IREE_ASSERT_OK(Advance(false));
+  IREE_ASSERT_OK(Advance(LOOM_SERVICE_SPECIALIZATION_FLAG_NONE));
   const auto offsets = Offsets();
   ASSERT_EQ(offsets.size(), 5u);
   EXPECT_EQ(offsets[1], offsets[3]);
@@ -1042,7 +1064,7 @@ TEST_P(ArenaExecutablesTest, MixedCountsSharePreparedBanksAndNativeCode) {
   const auto kernels = compilation_.kernels;
   IREE_ASSERT_OK(
       BeginBanks({fourth.path(), adapter_path_.path(), path_.path()}));
-  IREE_ASSERT_OK(Advance(false));
+  IREE_ASSERT_OK(Advance(LOOM_SERVICE_SPECIALIZATION_FLAG_NONE));
   ASSERT_NO_FATAL_FAILURE(ExecuteBanks({1, 2}, {3, -2, 7}, {300, 100, 0}));
   EXPECT_EQ(compilation_.commands, commands);
   EXPECT_EQ(compilation_.kernels, kernels);
@@ -1059,12 +1081,12 @@ TEST_P(ArenaExecutablesTest, CapacityRecyclingProtectsLaterHits) {
   iree::testing::TempFilePath third("loom_bank_c", ".safetensors");
   WriteCheckpoint(third.path(), 200);
   IREE_ASSERT_OK(BeginBanks({path_.path(), adapter_path_.path()}));
-  IREE_ASSERT_OK(Advance(false));
+  IREE_ASSERT_OK(Advance(LOOM_SERVICE_SPECIALIZATION_FLAG_NONE));
   const auto original = Offsets();
   ASSERT_NO_FATAL_FAILURE(ExecuteBanks({1, 1}, {1, 1}, {0, 100}));
   // A is the older hit but appears after C's miss. It must survive resolution.
   IREE_ASSERT_OK(BeginBanks({third.path(), path_.path()}));
-  IREE_ASSERT_OK(Advance(false));
+  IREE_ASSERT_OK(Advance(LOOM_SERVICE_SPECIALIZATION_FLAG_NONE));
   const auto replacement = Offsets();
   EXPECT_EQ(replacement[0], original[1]);
   EXPECT_EQ(replacement[1], original[0]);
@@ -1078,12 +1100,13 @@ TEST_P(ArenaExecutablesTest, FailedFirstPreparationDoesNotPublishLayout) {
   IREE_ASSERT_OK(CreateArena(2));
   const auto before = loom_runtime_memory_pool_statistics(pool_).reserved_bytes;
   IREE_ASSERT_OK(BeginBanks({path_.path()}, "bank_missing"));
-  IREE_ASSERT_STATUS_IS(IREE_STATUS_NOT_FOUND, Advance(false));
+  IREE_ASSERT_STATUS_IS(IREE_STATUS_NOT_FOUND,
+                        Advance(LOOM_SERVICE_SPECIALIZATION_FLAG_NONE));
   loom_service_executables_release(executables_);
   ASSERT_NO_FATAL_FAILURE(CollectIdle());
   EXPECT_EQ(loom_runtime_memory_pool_statistics(pool_).reserved_bytes, before);
   IREE_ASSERT_OK(BeginBanks({path_.path(), adapter_path_.path()}));
-  IREE_ASSERT_OK(Advance(false));
+  IREE_ASSERT_OK(Advance(LOOM_SERVICE_SPECIALIZATION_FLAG_NONE));
   ASSERT_NO_FATAL_FAILURE(ExecuteBanks({1, 1}, {1, 2}, {0, 100}));
 }
 
@@ -1091,12 +1114,13 @@ TEST_P(ArenaExecutablesTest, CancelledFirstCaptureReleasesProvisionalArena) {
   IREE_ASSERT_OK(CreateArena(2));
   const auto before = loom_runtime_memory_pool_statistics(pool_).reserved_bytes;
   IREE_ASSERT_OK(BeginBanks({path_.path(), adapter_path_.path()}));
-  bool complete = false;
+  loom_service_specialization_result_t result;
   while (loom_runtime_memory_pool_statistics(pool_).reserved_bytes == before) {
     const uint32_t ticket = iree_notification_prepare_wait(&notification_);
-    auto status =
-        loom_service_executables_advance(executables_, false, &complete);
-    if (iree_status_is_ok(status) && !complete &&
+    auto status = loom_service_executables_advance(
+        executables_, LOOM_SERVICE_SPECIALIZATION_FLAG_NONE, &result);
+    if (iree_status_is_ok(status) && iree_status_is_ok(result.rejection) &&
+        !result.complete &&
         loom_runtime_memory_pool_statistics(pool_).reserved_bytes == before) {
       iree_notification_commit_wait(&notification_, ticket, IREE_DURATION_ZERO,
                                     IREE_TIME_INFINITE_FUTURE);
@@ -1104,14 +1128,15 @@ TEST_P(ArenaExecutablesTest, CancelledFirstCaptureReleasesProvisionalArena) {
       iree_notification_cancel_wait(&notification_);
     }
     IREE_ASSERT_OK(status);
-    ASSERT_FALSE(complete);
+    IREE_ASSERT_OK(result.rejection);
+    ASSERT_FALSE(result.complete);
   }
-  IREE_ASSERT_OK(Advance(true));
+  IREE_ASSERT_OK(Advance(LOOM_SERVICE_SPECIALIZATION_FLAG_CANCEL));
   loom_service_executables_release(executables_);
   ASSERT_NO_FATAL_FAILURE(CollectIdle());
   EXPECT_EQ(loom_runtime_memory_pool_statistics(pool_).reserved_bytes, before);
   IREE_ASSERT_OK(BeginBanks({adapter_path_.path(), path_.path()}));
-  IREE_ASSERT_OK(Advance(false));
+  IREE_ASSERT_OK(Advance(LOOM_SERVICE_SPECIALIZATION_FLAG_NONE));
   ASSERT_NO_FATAL_FAILURE(ExecuteBanks({1, 1}, {1, 3}, {100, 0}));
 }
 
@@ -1119,7 +1144,7 @@ TEST_P(ArenaExecutablesTest, RepeatedSelectionsDoNotMultiplyBankStorage) {
   IREE_ASSERT_OK(CreateArena(1));
   std::vector<std::string> paths(33, path_.path());
   IREE_ASSERT_OK(BeginBanks(paths));
-  IREE_ASSERT_OK(Advance(false));
+  IREE_ASSERT_OK(Advance(LOOM_SERVICE_SPECIALIZATION_FLAG_NONE));
   const auto offsets = Offsets();
   ASSERT_EQ(offsets.size(), 33u);
   for (uint64_t offset : offsets) {
@@ -1133,7 +1158,7 @@ TEST_P(ArenaExecutablesTest, RepeatedSelectionsDoNotMultiplyBankStorage) {
   EXPECT_EQ(activity.prepared_bytes, 8u * sizeof(int32_t));
   const auto commands = compilation_.commands;
   IREE_ASSERT_OK(BeginBanks({path_.path()}));
-  IREE_ASSERT_OK(Advance(false));
+  IREE_ASSERT_OK(Advance(LOOM_SERVICE_SPECIALIZATION_FLAG_NONE));
   ASSERT_NO_FATAL_FAILURE(ExecuteBanks({0, 1}, {-3}, {0}));
   EXPECT_EQ(compilation_.commands, commands);
   EXPECT_EQ(
@@ -1144,13 +1169,14 @@ TEST_P(ArenaExecutablesTest, RepeatedSelectionsDoNotMultiplyBankStorage) {
 TEST_P(ArenaExecutablesTest, PublishedLayoutRejectsIncompatiblePacking) {
   IREE_ASSERT_OK(CreateArena(2));
   IREE_ASSERT_OK(BeginBanks({path_.path()}));
-  IREE_ASSERT_OK(Advance(false));
+  IREE_ASSERT_OK(Advance(LOOM_SERVICE_SPECIALIZATION_FLAG_NONE));
   ASSERT_NO_FATAL_FAILURE(ExecuteBanks({1, 0}, {1}, {0}));
   IREE_ASSERT_OK(BeginBanks({path_.path()}, "bank_missing"));
-  IREE_ASSERT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT, Advance(false));
+  IREE_ASSERT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                        Advance(LOOM_SERVICE_SPECIALIZATION_FLAG_NONE));
   loom_service_executables_release(executables_);
   IREE_ASSERT_OK(BeginBanks({path_.path()}));
-  IREE_ASSERT_OK(Advance(false));
+  IREE_ASSERT_OK(Advance(LOOM_SERVICE_SPECIALIZATION_FLAG_NONE));
   ASSERT_NO_FATAL_FAILURE(ExecuteBanks({1, 0}, {2}, {0}));
   EXPECT_EQ(
       loom_service_executables_parameters(executables_).activity.activations,
@@ -1162,14 +1188,15 @@ TEST_P(ArenaExecutablesTest, ImpossibleUnionPreservesUsableBanks) {
   iree::testing::TempFilePath third("loom_bank_c", ".safetensors");
   WriteCheckpoint(third.path(), 200);
   IREE_ASSERT_OK(BeginBanks({path_.path(), adapter_path_.path()}));
-  IREE_ASSERT_OK(Advance(false));
+  IREE_ASSERT_OK(Advance(LOOM_SERVICE_SPECIALIZATION_FLAG_NONE));
   ASSERT_NO_FATAL_FAILURE(ExecuteBanks({1, 1}, {1, 1}, {0, 100}));
   IREE_ASSERT_OK(
       BeginBanks({third.path(), path_.path(), adapter_path_.path()}));
-  IREE_ASSERT_STATUS_IS(IREE_STATUS_RESOURCE_EXHAUSTED, Advance(false));
+  IREE_ASSERT_STATUS_IS(IREE_STATUS_RESOURCE_EXHAUSTED,
+                        Advance(LOOM_SERVICE_SPECIALIZATION_FLAG_NONE));
   loom_service_executables_release(executables_);
   IREE_ASSERT_OK(BeginBanks({path_.path(), adapter_path_.path()}));
-  IREE_ASSERT_OK(Advance(false));
+  IREE_ASSERT_OK(Advance(LOOM_SERVICE_SPECIALIZATION_FLAG_NONE));
   ASSERT_NO_FATAL_FAILURE(ExecuteBanks({1, 1}, {2, 3}, {0, 100}));
   EXPECT_EQ(
       loom_service_executables_parameters(executables_).activity.activations,
@@ -1179,7 +1206,7 @@ TEST_P(ArenaExecutablesTest, ImpossibleUnionPreservesUsableBanks) {
 TEST_P(ArenaExecutablesTest, ReconfigurationPreservesCapturedBanksAndArena) {
   IREE_ASSERT_OK(CreateArena(2));
   IREE_ASSERT_OK(BeginBanks({path_.path(), adapter_path_.path()}));
-  IREE_ASSERT_OK(Advance(false));
+  IREE_ASSERT_OK(Advance(LOOM_SERVICE_SPECIALIZATION_FLAG_NONE));
   const auto offsets = Offsets();
   const auto reserved =
       loom_runtime_memory_pool_statistics(pool_).reserved_bytes;
@@ -1193,7 +1220,7 @@ TEST_P(ArenaExecutablesTest, ReconfigurationPreservesCapturedBanksAndArena) {
   // The next capture uses new preparers but the same canonical arena layout.
   // Finite capacity requires retirement of the old generation's idle banks.
   IREE_ASSERT_OK(BeginBanks({adapter_path_.path(), path_.path()}));
-  IREE_ASSERT_OK(Advance(false));
+  IREE_ASSERT_OK(Advance(LOOM_SERVICE_SPECIALIZATION_FLAG_NONE));
   ASSERT_NO_FATAL_FAILURE(ExecuteBanks({1, 1}, {-1, 7}, {100, 0}));
   EXPECT_EQ(loom_runtime_memory_pool_statistics(pool_).reserved_bytes,
             reserved);
@@ -1204,7 +1231,7 @@ TEST_P(ArenaExecutablesTest, ReconfigurationPreservesCapturedBanksAndArena) {
   auto update = loom_service_executables_update(executables_);
   IREE_ASSERT_OK(update.select(update.self, nullptr));
   IREE_ASSERT_OK(BeginBanks({path_.path(), adapter_path_.path()}));
-  IREE_ASSERT_OK(Advance(false));
+  IREE_ASSERT_OK(Advance(LOOM_SERVICE_SPECIALIZATION_FLAG_NONE));
   ASSERT_NO_FATAL_FAILURE(ExecuteBanks({1, 1}, {5, 3}, {0, 100}));
   EXPECT_EQ(loom_runtime_memory_pool_statistics(pool_).reserved_bytes,
             reserved);

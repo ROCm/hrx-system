@@ -135,22 +135,22 @@ static iree_status_t loom_cmd_program_plan_build_normalization_body(
   IREE_RETURN_IF_ERROR(loom_pass_ir_build_for(
       builder, LOOM_PASS_ANCHOR_FUNC, loom_cmd_program_plan_build_cleanup_body,
       NULL, &for_op));
+  // Ordinary sizing helpers can feed both launch counts and template
+  // predicates. Expose their results before a template chooses its provider.
+  loom_op_t* run_op = NULL;
+  IREE_RETURN_IF_ERROR(
+      loom_pass_ir_build_run(builder, 0, IREE_SV("inline-callables"),
+                             loom_named_attr_slice_empty(), &run_op));
+  loom_op_t* if_changed_op = NULL;
+  IREE_RETURN_IF_ERROR(loom_pass_ir_build_if_changed(
+      builder, loom_cmd_program_plan_build_post_inline_body, NULL,
+      &if_changed_op));
   if (has_templates) {
     IREE_RETURN_IF_ERROR(loom_template_expansion_pipeline_build(
         builder, loom_cmd_program_plan_build_post_inline_body, NULL));
-  } else {
-    loom_op_t* run_op = NULL;
-    IREE_RETURN_IF_ERROR(
-        loom_pass_ir_build_run(builder, 0, IREE_SV("inline-callables"),
-                               loom_named_attr_slice_empty(), &run_op));
-    loom_op_t* if_changed_op = NULL;
-    IREE_RETURN_IF_ERROR(loom_pass_ir_build_if_changed(
-        builder, loom_cmd_program_plan_build_post_inline_body, NULL,
-        &if_changed_op));
   }
   // Inlining leaves private helper definitions behind when all remaining
   // calls fold away. Retire them before unrolling expands their unused bodies.
-  loom_op_t* run_op = NULL;
   IREE_RETURN_IF_ERROR(loom_pass_ir_build_run(builder, 0, IREE_SV("symbol-dce"),
                                               loom_named_attr_slice_empty(),
                                               &run_op));

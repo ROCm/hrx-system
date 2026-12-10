@@ -51,24 +51,29 @@ void loom_serve_text_input_count_deinitialize(
 
 // The owner has validated the route and JSON content type. Takes the claim,
 // including immediate rejection of stateful headers or a full queue.
-iree_status_t loom_serve_text_input_count_enqueue(
+void loom_serve_text_input_count_enqueue(
     loom_serve_text_input_count_t* queue, loom_serve_http_claim_t* claim,
     loom_serve_text_receipt_t receipt, loom_serve_text_telemetry_t* telemetry);
 
 // Finite CPU work with the model's exclusive source invocation loan. Counts
 // full fresh input, including source-measured positions beyond
 // context_capacity. No request-local VM, row selection, or image projection is
-// performed.
+// performed. Request rejection returns OK with an owned diagnostic in
+// out_rejection; terminal source/host failure returns through the function
+// result.
 iree_status_t loom_serve_text_input_count_run(
     loom_serve_text_input_count_t* queue,
     const loom_serve_text_chat_policy_t* policy, iree_string_view_t name,
-    iree_host_size_t default_max_tokens, iree_host_size_t context_capacity);
+    iree_host_size_t default_max_tokens, iree_host_size_t context_capacity,
+    iree_status_t* out_rejection);
 
 // Consumes the released head's outcome and relinquishes its claim. Telemetry
 // counts the utility request, not inference tokens that were never executed.
-// Unexpected source failures propagate even after client cancellation or stop.
+// Unexpected source failures propagate even after client cancellation or stop;
+// response construction and delivery failures remain request-local.
 iree_status_t loom_serve_text_input_count_complete(
-    loom_serve_text_input_count_t* queue, bool stopping, iree_status_t status,
+    loom_serve_text_input_count_t* queue, bool stopping,
+    iree_status_t task_status, iree_status_t rejection,
     loom_serve_text_telemetry_t* telemetry, iree_string_builder_t* scratch);
 
 // Cancels failed unborrowed claims, or all claims when stopping. The owner
