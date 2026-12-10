@@ -210,10 +210,10 @@ low.func.def target<amdgpu.rdna3_5.core>(@target) @carry_loaded_pair(%again: reg
   s_endpgm
 
 // ====
-// RUN: emit low-allocation-query @carry_joined_pair values=%low,%high,%loaded,%payload,%next_low,%next_high spill-free
+// RUN: emit low-allocation-query @carry_joined_pair spill-count edge-moves
 
 // The latch receives either a new load or a live input. Both incoming paths
-// must supply the joined pair in its assigned registers.
+// supply the join before the latch can reuse its middle two registers.
 
 amdgpu.target<gfx1151> @target
 
@@ -241,12 +241,16 @@ low.func.def target<amdgpu.rdna3_5.core>(@target) @carry_joined_pair(%limit: reg
 }
 
 // ----
-value %low: amdgpu.vgpr -> physical_register[0:1]
-value %high: amdgpu.vgpr -> physical_register[1:1]
-value %loaded: amdgpu.vgpr -> physical_register[0:4]
-value %payload: amdgpu.vgpr -> physical_register[0:4]
-value %next_low: amdgpu.vgpr -> physical_register[1:1]
-value %next_high: amdgpu.vgpr -> physical_register[2:1]
+spills: 0
+payload edges: 4
+edge <anonymous> -> loop: moves=2
+move amdgpu.vgpr:physical_register[1] <- amdgpu.vgpr:physical_register[0]
+move amdgpu.vgpr:physical_register[2] <- amdgpu.vgpr:physical_register[0]
+edge fresh -> join: moves=0
+edge prior -> join: moves=2
+move amdgpu.vgpr:physical_register[1] <- amdgpu.vgpr:physical_register[5]
+move amdgpu.vgpr:physical_register[2] <- amdgpu.vgpr:physical_register[6]
+edge join -> loop: moves=0
 
 // ====
 // RUN: emit low-allocation-query @carry_intersecting_pairs values=%low,%high,%left,%right,%loaded,%next_low,%next_high,%first spill-free

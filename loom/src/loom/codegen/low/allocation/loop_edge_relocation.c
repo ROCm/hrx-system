@@ -1386,7 +1386,7 @@ static iree_status_t loom_low_allocation_loop_edge_relocation_try_header(
     edges[i] = loom_low_allocation_loop_edge_relocation_find_relation(
         state->context->placement, ordinal, backedge->terminator);
   }
-  IREE_RETURN_IF_ERROR(loom_low_allocation_loop_edge_project_native_results(
+  IREE_RETURN_IF_ERROR(loom_low_allocation_loop_edge_project_register_lanes(
       state, header, backedge->terminator, edges, out_relocated_value_count));
 
   loom_low_allocation_loop_edge_candidate_t* candidates = NULL;
