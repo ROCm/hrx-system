@@ -265,12 +265,15 @@ class KfdTopologyTest : public ::testing::Test {
   }
 
   void WriteProperties(const char* optional_properties, uint32_t peer_count = 0,
-                       uint32_t gfx_target_version = 90402) {
+                       uint32_t gfx_target_version = 90402,
+                       uint32_t capability = 2893521536u) {
     WriteAttribute(
         directory_ / "class/kfd/kfd/topology/nodes/6/properties",
         std::string("drm_render_minor 160\n"
                     "vendor_id 4098\n"
-                    "capability 2893521536\n"
+                    "capability " +
+                    std::to_string(capability) +
+                    "\n"
                     "simd_count 1216\n"
                     "simd_per_cu 4\n"
                     "max_waves_per_simd 8\n"
@@ -355,6 +358,7 @@ TEST_F(KfdTopologyTest, DiscoversMemoryAndSdmaWithoutComputeStorageMetadata) {
                 &endpoint_, amdf_allocator_system(), &topology),
             AMDF_STATUS_OK);
   EXPECT_EQ(topology.gpu_id, 53458u);
+  EXPECT_TRUE(topology.supports_svm_api);
   EXPECT_EQ(topology.properties.unique_id, 0u);
   EXPECT_EQ(topology.properties.gfx_ip.major, 9u);
   EXPECT_EQ(topology.properties.gfx_ip.minor, 4u);
@@ -378,6 +382,21 @@ TEST_F(KfdTopologyTest, DiscoversMemoryAndSdmaWithoutComputeStorageMetadata) {
   EXPECT_EQ(topology.context_save_restore_byte_length, 0u);
   EXPECT_EQ(topology.control_stack_byte_length, 0u);
   amdf_gpu_kfd_topology_deinitialize(&topology, amdf_allocator_system());
+}
+
+TEST_F(KfdTopologyTest, SvmApiSupportFollowsThePublishedNodeCapability) {
+  for (bool supported : {false, true}) {
+    SCOPED_TRACE(supported);
+    const uint32_t capability =
+        supported ? UINT32_C(0x08000000) | 0x0000A280u : 0x0000A280u;
+    WriteProperties("", 0, 90402, capability);
+    amdf_gpu_kfd_topology_t topology = {};
+    ASSERT_EQ(amdf_gpu_kfd_topology_initialize(
+                  &endpoint_, amdf_allocator_system(), &topology),
+              AMDF_STATUS_OK);
+    EXPECT_EQ(topology.supports_svm_api, supported);
+    amdf_gpu_kfd_topology_deinitialize(&topology, amdf_allocator_system());
+  }
 }
 
 TEST_F(KfdTopologyTest, PreservesFullWidthNativeUniqueId) {

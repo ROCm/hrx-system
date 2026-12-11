@@ -274,7 +274,8 @@ static iree_status_t loom_vector_legalize_bitstream(
       if (source_op != NULL && loom_vector_load_isa(source_op)) {
         if (context->vector_packet_policy != NULL) {
           IREE_RETURN_IF_ERROR(loom_vector_packet_legalize_load(
-              context, source_op, context->vector_packet_policy, &rewritten));
+              context, source_op, context->vector_packet_policy,
+              /*require_native_memory=*/false, &rewritten));
         } else {
           IREE_RETURN_IF_ERROR(loom_vector_packet_prepare_bitstream_source_load(
               context, source_op, &rewritten));
@@ -1235,7 +1236,7 @@ static iree_status_t loom_vector_legalize_extract(
   if (!rewritten && context->vector_packet_policy != NULL &&
       !iree_any_bit_set(
           context->vector_packet_policy->flags,
-          LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_STORE_COMPUTED_PACKETS_ONLY) &&
+          LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_SCALAR_MEMORY_FOR_COMPUTE) &&
       !context->source_function_has_unsupported_vector_carrier) {
     const loom_value_id_t source = loom_vector_extract_source(op);
     const loom_value_t* source_value =
@@ -1244,10 +1245,11 @@ static iree_status_t loom_vector_legalize_extract(
                                ? NULL
                                : loom_value_def_op(source_value);
     if (source_op != NULL && loom_vector_load_isa(source_op)) {
-      // Native-memory targets preserve the load's selected packets before
-      // scalar extraction. Scalar-memory targets keep pure loads scalar.
+      // A native-memory target can project the captured load before extraction.
+      // Targets that scalarize computation inputs select memory at the load.
       IREE_RETURN_IF_ERROR(loom_vector_packet_legalize_load(
-          context, source_op, context->vector_packet_policy, &rewritten));
+          context, source_op, context->vector_packet_policy,
+          /*require_native_memory=*/false, &rewritten));
     }
   }
   // Keep the flat access normal form through a structural alias.

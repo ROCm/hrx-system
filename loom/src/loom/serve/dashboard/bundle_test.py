@@ -3,11 +3,15 @@
 
 """Checks the actual independently negotiable dashboard representations."""
 
+import base64
 import gzip
+import hashlib
+import re
 import sys
 import unittest
 from html.parser import HTMLParser
 from pathlib import Path
+from urllib.parse import urlsplit
 
 
 class Resources(HTMLParser):
@@ -18,7 +22,7 @@ class Resources(HTMLParser):
     def handle_starttag(self, tag, attrs):
         attrs = dict(attrs)
         if tag == "script" and "src" in attrs:
-            self.references.add(attrs["src"])
+            self.references.add(urlsplit(attrs["src"]).path)
         if tag == "link" and attrs.get("rel") == "stylesheet":
             self.references.add(attrs["href"])
 
@@ -38,9 +42,16 @@ class DashboardBundleTest(unittest.TestCase):
                     resources = Resources()
                     resources.feed(source)
                     self.assertLessEqual(resources.references, names)
-        self.assertLess(total, 50_000)
+                if file.name == "index.html":
+                    (sheet,) = re.findall(r"<style>(.+?)</style>", source, re.DOTALL)
+                    digest = base64.b64encode(
+                        hashlib.sha256(sheet.encode()).digest()
+                    ).decode()
+                    self.assertIn(f"'sha256-{digest}'", self.native_metadata)
+        self.assertLessEqual(total, 50_000)
 
 
 if __name__ == "__main__":
-    DashboardBundleTest.files = list(map(Path, sys.argv[1:]))
+    DashboardBundleTest.native_metadata = Path(sys.argv[1]).read_text()
+    DashboardBundleTest.files = list(map(Path, sys.argv[2:]))
     unittest.main(argv=sys.argv[:1])

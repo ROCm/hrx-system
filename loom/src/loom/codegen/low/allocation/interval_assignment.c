@@ -30,12 +30,13 @@ iree_status_t loom_low_allocation_interval_plan_build(
     const loom_low_descriptor_set_t* descriptor_set,
     const loom_liveness_analysis_t* liveness,
     const loom_low_allocation_unit_liveness_t* unit_liveness,
-    const loom_low_placement_table_t* placement, iree_arena_allocator_t* arena,
+    const loom_low_placement_table_t* placement,
+    const uint16_t* forwarded_argument_numbers, iree_arena_allocator_t* arena,
     loom_low_allocation_interval_plan_t* out_plan) {
   *out_plan = (loom_low_allocation_interval_plan_t){0};
   IREE_RETURN_IF_ERROR(loom_low_allocation_interval_order_build(
-      descriptor_set, liveness, unit_liveness, placement, arena,
-      &out_plan->order));
+      descriptor_set, liveness, unit_liveness, placement,
+      forwarded_argument_numbers, arena, &out_plan->order));
   if (out_plan->order.interval_count == 0) {
     return iree_ok_status();
   }

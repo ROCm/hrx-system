@@ -1,0 +1,64 @@
+// RUN: emit source-low output=low
+
+aie4.target<core> @core
+
+// A dynamic row displaces both halves of the DM. The store also has
+// a nonzero static origin relative to the same tile address.
+func.def target(@core) @slide(%input: buffer, %ordinal: index) {
+  %aligned = buffer.assume.alignment %input {minimum_alignment = 128} : buffer
+  %row = index.assume %ordinal [range(%ordinal, 0, 3)] : index
+  %start = index.constant 0 : offset
+  %next = index.constant 256 : offset
+  %src = buffer.view %aligned[%start] : buffer -> view<4x64xi32>
+  %dst = buffer.view %aligned[%next] : buffer -> view<4x64xi32>
+  %value = vector.load %src[%row, 0] : view<4x64xi32> -> vector<64xi32>
+  vector.store %value, %dst[%row, 0] : vector<64xi32>, view<4x64xi32>
+  func.return
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @slide(%aligned: reg<aie4.p>, %row: reg<aie4.r>) asm {
+  %16 = mov.r.long 8
+  %17 = lshl.r %row, %16
+  %18 = mov.dj.r %17
+  %19 = load.cm.dj %aligned, %18
+  %20 = mov.r 128
+  %21 = add.dj %17, %20
+  %22 = load.cm.dj %aligned, %21
+  %value = concat(%19, %22) : (reg<aie4.cm>, reg<aie4.cm>) -> reg<aie4.cm x2>
+  %24 = mov.r.long 256
+  %25 = mov.r.long 256
+  %26 = mac.r %24, %row, %25
+  %27 = mov.dj.r %26
+  store.dm.low.dj %value, %aligned, %27
+  %29 = add.dj %26, %20
+  store.dm.high.dj %value, %aligned, %29
+  return
+}
+
+// ====
+
+aie4.target<core> @core
+
+// A word comparison can test zero on either side. Reversing the
+// operands preserves the signedness of the source predicate.
+func.def target(@core) @compare(%position: index, %limit: index, %bytes: offset) -> (i1, i1, i1, i1) {
+  %begin = index.constant 0 : index
+  %high = index.constant 2147483648 : offset
+  %empty = index.cmp eq, %begin, %position : index
+  %past = index.cmp sgt, %position, %limit : index
+  %small = index.cmp ule, %bytes, %high : offset
+  %odd = index.cast %position : index to i1
+  func.return %empty, %past, %small, %odd : i1, i1, i1, i1
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @compare(%position: reg<aie4.r>, %limit: reg<aie4.r>, %bytes: reg<aie4.r>) -> (reg<aie4.r>, reg<aie4.r>, reg<aie4.r>, reg<aie4.r>) asm {
+  %high = mov.r.long -2147483648
+  %empty = cmp.eqz %position
+  %past = cmp.slt %limit, %position
+  %small = cmp.uge %high, %bytes
+  %24 = mov.r 1
+  %odd = and.r %position, %24
+  return %empty, %past, %small, %odd
+}

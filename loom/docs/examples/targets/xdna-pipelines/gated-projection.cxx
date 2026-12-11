@@ -8,7 +8,6 @@
 #include <loomcxx/numeric.h>
 #include <loomcxx/pipeline.h>
 #include <loomcxx/predicate.h>
-#include <loomcxx/target/aie2p.h>
 #include <loomcxx/vector.h>
 
 #include <stdfloat>
@@ -33,8 +32,6 @@ using WeightView =
     loomt::view<loomt::shape<2, loomt::dynamic>, const std::bfloat16_t>;
 using OutputView = loomt::view<loomt::shape<1>, float>;
 
-constexpr loom::aie2p::target npu{.kind = "array"};
-
 [[loom::config("ffn_gate_up.input_size"),
   loom::where(loom::predicate::range(512, 4096) &&
               loom::predicate::multiple_of(32))]]
@@ -50,34 +47,29 @@ static LOOM_INLINE BFloat16x16 bf16_product(BFloat16x16 lhs, BFloat16x16 rhs) {
 
 static LOOM_INLINE void gate_up_tile(InputView input, WeightView weights,
                                      OutputView output) {
-  auto* scratch =
-      loom::buffer::alloca<float, loom::memory_space::private_, 64>(16);
-  auto scratch_view = loom::buffer::view<16>(scratch, {});
+  // --8<-- [start:project-rows]
+  Float32x16 gate_parts{};
+  Float32x16 up_parts{};
+  for (loomt::index position{0}; position < input_size;
+       position = position + loomt::index{32}) {
+    auto x = loom::vector::load<BFloat16x32>(input, loomt::indices{position});
+    auto wg = loom::vector::load<BFloat16x32>(
+        weights, loomt::indices{loomt::index{0}, position});
+    auto wu = loom::vector::load<BFloat16x32>(
+        weights, loomt::indices{loomt::index{1}, position});
+    gate_parts = loom::vector::dot2f(x, wg, gate_parts);
+    up_parts = loom::vector::dot2f(x, wu, up_parts);
+  }
+
   float gate_sum = 0.0f;
   float up_sum = 0.0f;
-  for (loomt::index row{0}; row < loomt::index{2};
-       row = row + loomt::index{1}) {
-    Float32x16 parts{};
-    for (loomt::index position{0}; position < input_size;
-         position = position + loomt::index{32}) {
-      auto input_values =
-          loom::vector::load<BFloat16x32>(input, loomt::indices{position});
-      auto weight_values = loom::vector::load<BFloat16x32>(
-          weights, loomt::indices{row, position});
-      parts = loom::vector::dot2f(input_values, weight_values, parts);
-    }
-    loom::vector::store(parts, scratch_view, loomt::indices{loomt::index{0}});
-    float sum = 0.0f;
-    for (loomt::index lane{0}; lane < loomt::index{16};
-         lane = lane + loomt::index{1}) {
-      sum += loom::view::load(scratch_view, lane);
-    }
-    if (row == loomt::index{0}) {
-      gate_sum = sum;
-    } else {
-      up_sum = sum;
-    }
+  [[loom::fastmath("afn")]]
+  for (loomt::index lane{0}; lane < loomt::index{16};
+       lane = lane + loomt::index{1}) {
+    gate_sum += loom::vector::extract<float>(gate_parts, lane);
+    up_sum += loom::vector::extract<float>(up_parts, lane);
   }
+  // --8<-- [end:project-rows]
 
   Float32x16 gate_vector = gate_sum;
   Float32x16 up_vector = up_sum;
@@ -86,8 +78,9 @@ static LOOM_INLINE void gate_up_tile(InputView input, WeightView weights,
   BFloat16x16 quarters = std::bfloat16_t(0.25f);
   Float32x16 halves = 0.5f;
   auto linear = bf16_product(gate, quarters);
-  auto scale =
-      loom::convert<BFloat16x16>(halves + loom::convert<Float32x16>(linear));
+  [[loom::fastmath("afn")]]
+  auto biased = halves + loom::convert<Float32x16>(linear);
+  auto scale = loom::convert<BFloat16x16>(biased);
   auto activated = bf16_product(gate, scale);
   auto result = bf16_product(activated, up);
   loom::view::store(static_cast<float>(result[0]), output, loomt::index{0});
@@ -126,7 +119,7 @@ static LOOM_INLINE void drain_output(loomt::index record, OutputChannel outputs,
 }
 // --8<-- [end:drain-output]
 
-[[loom::pipeline("kernel"), loom::target(npu)]]
+[[loom::pipeline("kernel")]]
 void ffn_gate_up_quadratic_bf16([[loom::launch]] Bytes input, Bytes weights,
                                 Bytes output) {
   auto input_aligned = loom::buffer::assume::alignment<64>(input);

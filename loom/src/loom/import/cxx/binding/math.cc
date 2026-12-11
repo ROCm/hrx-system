@@ -19,20 +19,14 @@
 #include <string>
 #include <string_view>
 
+#include "loom/import/cxx/source/error.h"
+#include "loom/ops/scalar/ops.h"
+
 namespace loom::cxx_import {
 namespace {
 
-struct MathOperation {
-  // Standard spelling before a float or long-double suffix.
-  std::string_view name;
-  // Existing scalar projection, or null for a distinct unsupported contract.
-  const char* scalar;
-};
-
-// Scalar projections own both numeric signatures and operation emission. Frexp
-// adapts its exponent result to the C pointer-output calling convention.
-// Other contracts remain explicit rejections, not approximations to a nearby
-// operation (in particular rounding controlled by the floating environment).
+// Exact source prototypes share the generated scalar projections and the
+// source-storage writebacks for calls with pointer results.
 constexpr MathOperation kOperations[] = {
     {"abs", "scalar.absi"},
     {"acos", "scalar.acosf"},
@@ -60,7 +54,7 @@ constexpr MathOperation kOperations[] = {
     {"fmin", "scalar.minnumf"},
     {"fmod", "scalar.remf"},
     {"fpclassify", nullptr},
-    {"frexp", "scalar.frexpf"},
+    {"frexp", nullptr, MathResultForm::FractionAndExponent},
     {"hypot", nullptr},
     {"ilogb", nullptr},
     {"isfinite", "scalar.isfinitef"},
@@ -100,7 +94,7 @@ constexpr MathOperation kOperations[] = {
     {"scalbn", "scalar.ldexpf"},
     {"signbit", nullptr},
     {"sin", "scalar.sinf"},
-    {"sincos", nullptr},
+    {"sincos", nullptr, MathResultForm::SineAndCosine},
     {"sinh", "scalar.sinhf"},
     {"sqrt", "scalar.sqrtf"},
     {"tan", "scalar.tanf"},
@@ -110,7 +104,7 @@ constexpr MathOperation kOperations[] = {
 };
 static_assert([] {
   for (size_t index = 1; index < std::size(kOperations); ++index) {
-    if (kOperations[index - 1].name >= kOperations[index].name) {
+    if (kOperations[index - 1].name() >= kOperations[index].name()) {
       return false;
     }
   }
@@ -121,10 +115,11 @@ const MathOperation* find_operation(std::string_view name) {
   auto* position = std::lower_bound(
       std::begin(kOperations), std::end(kOperations), name,
       [](const MathOperation& operation, std::string_view name) {
-        return operation.name < name;
+        return operation.name() < name;
       });
-  return position != std::end(kOperations) && position->name == name ? position
-                                                                     : nullptr;
+  return position != std::end(kOperations) && position->name() == name
+             ? position
+             : nullptr;
 }
 
 // Reuse the frontend's signature catalog instead of duplicating C prototypes.
@@ -137,7 +132,7 @@ bool matches_library_signature(cxx::TranslationUnit& unit,
   constexpr size_t maximum_name_length = [] {
     size_t length = 0;
     for (const auto& operation : kOperations) {
-      length = std::max(length, operation.name.size());
+      length = std::max(length, operation.name().size());
     }
     return length + 1;
   }();
@@ -164,10 +159,10 @@ bool matches_library_signature(cxx::TranslationUnit& unit,
 
 }  // namespace
 
-const loom_cxx_scalar_binding_t* math_binding(cxx::TranslationUnit& unit,
-                                              Diagnostics& diagnostics,
-                                              cxx::FunctionSymbol* function,
-                                              cxx::AST* owner) {
+const MathOperation* math_binding(cxx::TranslationUnit& unit,
+                                  Diagnostics& diagnostics,
+                                  cxx::FunctionSymbol* function,
+                                  cxx::AST* owner) {
   const bool builtin =
       function->builtinKind() != cxx::BuiltinFunctionKind::T_NONE;
   if (!builtin && !function->hasCLinkage()) {
@@ -200,13 +195,49 @@ const loom_cxx_scalar_binding_t* math_binding(cxx::TranslationUnit& unit,
                            "' requires long-double lowering; implicit "
                            "narrowing is not permitted");
   }
-  if (!operation->scalar) {
+  if (!operation->scalar && operation->result_form == MathResultForm::Scalar) {
     diagnostics.reject(
         unit, owner,
         std::string("unsupported ") + category + std::string(spelling) + "'");
   }
-  return loom_cxx_scalar_binding_find(
-      iree_make_cstring_view(operation->scalar));
+  return operation;
+}
+
+MathOutputIntrinsic MathOutputIntrinsic::resolve(
+    MathResultForm form, Types& types, const cxx::FunctionType* signature,
+    cxx::AST* owner) {
+  const auto& parameters = signature->parameterTypes();
+  const auto* pointee =
+      cxx::type_cast<cxx::PointerType>(parameters[1])->elementType();
+  return MathOutputIntrinsic(form, types.get(parameters[0], owner), pointee);
+}
+
+std::optional<Value> MathOutputIntrinsic::call(
+    std::span<const Value> arguments, Storage& storage, uint8_t math_flags,
+    cxx::AST* owner, loom_builder_t* builder,
+    loom_location_id_t location) const {
+  const auto store = [&](const Value& destination, loom_value_id_t value) {
+    auto access = storage.dereference(
+        storage.project(destination.pointer(), pointee_, owner), pointee_,
+        owner);
+    storage.store(access, value, pointee_, owner);
+  };
+  const auto input = arguments[0].ssa();
+  if (form_ == MathResultForm::FractionAndExponent) {
+    loom_op_t* op;
+    check(loom_scalar_frexpf_build(builder, input, type_, location, &op));
+    store(arguments[1], loom_scalar_frexpf_exponent(op));
+    return Value(loom_scalar_frexpf_fraction(op));
+  }
+  loom_op_t* sine;
+  check(loom_scalar_sinf_build(builder, math_flags, input, type_, location,
+                               &sine));
+  loom_op_t* cosine;
+  check(loom_scalar_cosf_build(builder, math_flags, input, type_, location,
+                               &cosine));
+  store(arguments[1], loom_scalar_sinf_result(sine));
+  store(arguments[2], loom_scalar_cosf_result(cosine));
+  return std::nullopt;
 }
 
 }  // namespace loom::cxx_import

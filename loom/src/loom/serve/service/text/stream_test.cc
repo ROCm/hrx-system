@@ -89,11 +89,11 @@ class TextStreamTest : public ::testing::Test {
   // Execution receipt, consumed only after its simulated finite loan retires.
   loom_serve_text_consumer_t consumer_ = {};
   // Semantic metadata supplied by the source execution owner.
-  loom_serve_text_chat_response_t response_ = {
+  loom_serve_text_response_t response_ = {
       .model_name = IREE_SV("text"),
       .request_id = 7,
       .created_unix_seconds = 12,
-      .flags = LOOM_SERVE_TEXT_CHAT_FLAG_STREAM,
+      .flags = LOOM_SERVE_TEXT_REQUEST_FLAG_STREAM,
       .usage = {.input_tokens = 6, .cached_tokens = 4, .output_tokens = 2},
   };
   // Owned source answer moved by successful completion.

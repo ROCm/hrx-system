@@ -1,0 +1,47 @@
+// A live AVX2 profile can inherit F16C from the host. Pin the subject's
+// feature set so the software conversion also executes on F16C-capable hosts.
+x86.target<avx2> @software {features = [-f16c]}
+
+func.def inline @widen(%bits: buffer, %single: buffer, %double: buffer) {
+  %base = index.constant 0 : offset
+  %begin = index.constant 0 : index
+  %end = index.constant 65536 : index
+  %step = index.constant 8 : index
+  %input = buffer.view %bits[%base] : buffer -> view<65536xf16>
+  %output32 = buffer.view %single[%base] : buffer -> view<65536xf32>
+  %output64 = buffer.view %double[%base] : buffer -> view<65536xf64>
+  scf.for %i = [%begin to %end step %step] {
+    %values = vector.load %input[%i] : view<65536xf16> -> vector<8xf16>
+    %singles = vector.extf %values : vector<8xf16> to vector<8xf32>
+    %doubles = vector.extf %values : vector<8xf16> to vector<8xf64>
+    vector.store %singles, %output32[%i] : vector<8xf32>, view<65536xf32>
+    vector.store %doubles, %output64[%i] : vector<8xf64>, view<65536xf64>
+  }
+  func.return
+}
+
+func.def target(@software) @widen_without_f16c(%bits: buffer, %single: buffer, %double: buffer) {
+  func.call @widen(%bits, %single, %double) : (buffer, buffer, buffer)
+  func.return
+}
+
+check.scenario @every_half_encoding {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %bits = check.generate.iota offset(-32768) step(1) : tensor<65536xi16>
+    %single = check.generate.fill value(-1.0) : tensor<65536xf32>
+    %double = check.generate.fill value(-1.0) : tensor<65536xf64>
+    %negative_zero32 = check.tensor.view %single offset(0) : tensor<65536xf32> -> tensor<1xf32>
+    %positive_zero32 = check.tensor.view %single offset(131072) : tensor<65536xf32> -> tensor<1xf32>
+    %negative_zero64 = check.tensor.view %double offset(0) : tensor<65536xf64> -> tensor<1xf64>
+    %positive_zero64 = check.tensor.view %double offset(262144) : tensor<65536xf64> -> tensor<1xf64>
+    check.compare<@widen_without_f16c, @widen>(%bits, %single, %double) : (tensor<65536xi16>, tensor<65536xf32>, tensor<65536xf64>) -> () {
+      check.expect.approximate actual(%single) expected(%single) atol(0.0) rtol(0.0) nan(same) : tensor<65536xf32>, tensor<65536xf32>
+      check.expect.approximate actual(%double) expected(%double) atol(0.0) rtol(0.0) nan(same) : tensor<65536xf64>, tensor<65536xf64>
+      check.expect.bitwise actual(%negative_zero32) expected(%negative_zero32) : tensor<1xf32>
+      check.expect.bitwise actual(%positive_zero32) expected(%positive_zero32) : tensor<1xf32>
+      check.expect.bitwise actual(%negative_zero64) expected(%negative_zero64) : tensor<1xf64>
+      check.expect.bitwise actual(%positive_zero64) expected(%positive_zero64) : tensor<1xf64>
+    }
+  }
+  check.return
+}

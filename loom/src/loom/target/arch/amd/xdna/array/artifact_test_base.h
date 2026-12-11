@@ -60,6 +60,10 @@ class XdnaArtifactTestBase : public ::testing::Test {
     IREE_RETURN_IF_ERROR(
         loom_text_parse(source, IREE_SV("xdna_artifact_test.loom"), &context_,
                         &module_block_pool_, &options, &module));
+    if (!module) {
+      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                              "failed to parse XDNA artifact test input");
+    }
     *out_module = ModulePtr(module);
     return iree_ok_status();
   }
