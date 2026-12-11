@@ -2,98 +2,141 @@
 
 spirv.target<vulkan1_3> @target
 
-func.def target(@target) @scalar_transcendentals(%input: f32) -> (f32) {
-  %exp = scalar.expf<afn> %input : f32
-  %log = scalar.logf<afn> %exp : f32
-  %exp2 = scalar.exp2f<afn> %log : f32
-  %log2 = scalar.log2f<afn> %exp2 : f32
-  func.return %log2 : f32
+func.def target(@target) @scalar_transcendentals(%upper: i1) -> (f32) {
+  %lo = scalar.constant 0.25 : f32
+  %hi = scalar.constant 4.0 : f32
+  %bounded = scf.select %upper, %hi, %lo : f32
+  %log = scalar.logf<afn> %bounded : f32
+  %log2 = scalar.log2f<afn> %bounded : f32
+  %exp = scalar.expf<afn> %log : f32
+  %exp2 = scalar.exp2f<afn> %log2 : f32
+  %sum = scalar.addf %exp, %exp2 : f32
+  func.return %sum : f32
 }
 
-func.def target(@target) @vector1_transcendentals(%input: f32) -> (f32) {
-  %values = vector.splat %input : vector<1xf32>
-  %exp = vector.expf<afn> %values : vector<1xf32>
-  %log = vector.logf<afn> %exp : vector<1xf32>
-  %exp2 = vector.exp2f<afn> %log : vector<1xf32>
-  %log2 = vector.log2f<afn> %exp2 : vector<1xf32>
-  %result = vector.extract %log2[0] : vector<1xf32> -> f32
+func.def target(@target) @vector1_transcendentals(%upper: i1) -> (f32) {
+  %lo = vector.splatf 0.25 : vector<1xf32>
+  %hi = vector.splatf 4.0 : vector<1xf32>
+  %bounded = scf.select %upper, %hi, %lo : vector<1xf32>
+  %log = vector.logf<afn> %bounded : vector<1xf32>
+  %log2 = vector.log2f<afn> %bounded : vector<1xf32>
+  %exp = vector.expf<afn> %log : vector<1xf32>
+  %exp2 = vector.exp2f<afn> %log2 : vector<1xf32>
+  %sum = vector.addf %exp, %exp2 : vector<1xf32>
+  %result = vector.extract %sum[0] : vector<1xf32> -> f32
   func.return %result : f32
 }
 
-func.def target(@target) @vector2_transcendentals(%input: f32) -> (f32) {
-  %values = vector.splat %input : vector<2xf32>
-  %exp = vector.expf<afn> %values : vector<2xf32>
-  %log = vector.logf<afn> %exp : vector<2xf32>
-  %exp2 = vector.exp2f<afn> %log : vector<2xf32>
-  %log2 = vector.log2f<afn> %exp2 : vector<2xf32>
-  %result = vector.extract %log2[1] : vector<2xf32> -> f32
+func.def target(@target) @vector2_transcendentals(%upper_a: i1, %upper_b: i1) -> (f32) {
+  %lo = scalar.constant 0.25 : f32
+  %hi = scalar.constant 4.0 : f32
+  %a = scf.select %upper_a, %hi, %lo : f32
+  %b = scf.select %upper_b, %hi, %lo : f32
+  %bounded = vector.from_elements %a, %b : vector<2xf32>
+  %log = vector.logf<afn> %bounded : vector<2xf32>
+  %log2 = vector.log2f<afn> %bounded : vector<2xf32>
+  %exp = vector.expf<afn> %log : vector<2xf32>
+  %exp2 = vector.exp2f<afn> %log2 : vector<2xf32>
+  %sum = vector.addf %exp, %exp2 : vector<2xf32>
+  %result = vector.extract %sum[1] : vector<2xf32> -> f32
   func.return %result : f32
 }
 
-func.def target(@target) @vector3_transcendentals(%input: f32) -> (f32) {
-  %values = vector.splat %input : vector<3xf32>
-  %exp = vector.expf<afn> %values : vector<3xf32>
-  %log = vector.logf<afn> %exp : vector<3xf32>
-  %exp2 = vector.exp2f<afn> %log : vector<3xf32>
-  %log2 = vector.log2f<afn> %exp2 : vector<3xf32>
-  %result = vector.extract %log2[2] : vector<3xf32> -> f32
+func.def target(@target) @vector3_transcendentals(%upper: i1) -> (f32) {
+  %lo = vector.splatf 0.25 : vector<3xf32>
+  %hi = vector.splatf 4.0 : vector<3xf32>
+  %bounded = scf.select %upper, %hi, %lo : vector<3xf32>
+  %log = vector.logf<afn> %bounded : vector<3xf32>
+  %log2 = vector.log2f<afn> %bounded : vector<3xf32>
+  %exp = vector.expf<afn> %log : vector<3xf32>
+  %exp2 = vector.exp2f<afn> %log2 : vector<3xf32>
+  %sum = vector.addf %exp, %exp2 : vector<3xf32>
+  %result = vector.extract %sum[2] : vector<3xf32> -> f32
   func.return %result : f32
 }
 
-func.def target(@target) @vector4_transcendentals(%input: f32) -> (f32) {
-  %values = vector.splat %input : vector<4xf32>
-  %exp = vector.expf<afn> %values : vector<4xf32>
-  %log = vector.logf<afn> %exp : vector<4xf32>
-  %exp2 = vector.exp2f<afn> %log : vector<4xf32>
-  %log2 = vector.log2f<afn> %exp2 : vector<4xf32>
-  %result = vector.extract %log2[3] : vector<4xf32> -> f32
+func.def target(@target) @vector4_transcendentals(%upper: i1) -> (f32) {
+  %lo = vector.splatf 0.25 : vector<4xf32>
+  %hi = vector.splatf 4.0 : vector<4xf32>
+  %bounded = scf.select %upper, %hi, %lo : vector<4xf32>
+  %log = vector.logf<afn> %bounded : vector<4xf32>
+  %log2 = vector.log2f<afn> %bounded : vector<4xf32>
+  %exp = vector.expf<afn> %log : vector<4xf32>
+  %exp2 = vector.exp2f<afn> %log2 : vector<4xf32>
+  %sum = vector.addf %exp, %exp2 : vector<4xf32>
+  %result = vector.extract %sum[3] : vector<4xf32> -> f32
   func.return %result : f32
 }
 
 // ----
-low.func.def target<spirv.logical.core>(@target) abi(shader_entry_point) @scalar_transcendentals(%input: reg<spirv.id : f32>) -> (reg<spirv.id : f32>) asm {
-  %exp = OpExtInst.GLSL.std.450.Exp.f32 %input
-  %log = OpExtInst.GLSL.std.450.Log.f32 %exp
-  %exp2 = OpExtInst.GLSL.std.450.Exp2.f32 %log
-  %log2 = OpExtInst.GLSL.std.450.Log2.f32 %exp2
-  return %log2
+low.func.def target<spirv.logical.core>(@target) abi(shader_entry_point) @scalar_transcendentals(%upper: reg<spirv.id : i1>) -> (reg<spirv.id : f32>) asm {
+  %lo = OpConstant.f32 1048576000
+  %hi = OpConstant.f32 1082130432
+  %bounded = OpSelect.f32 %upper, %hi, %lo
+  %log = OpExtInst.GLSL.std.450.Log.f32 %bounded
+  %log2 = OpExtInst.GLSL.std.450.Log2.f32 %bounded
+  %exp = OpExtInst.GLSL.std.450.Exp.f32 %log
+  %exp2 = OpExtInst.GLSL.std.450.Exp2.f32 %log2
+  %sum = OpFAdd.f32 %exp, %exp2
+  return %sum
 }
 
-low.func.def target<spirv.logical.core>(@target) abi(shader_entry_point) @vector1_transcendentals(%values: reg<spirv.id : f32>) -> (reg<spirv.id : f32>) asm {
-  %exp = OpExtInst.GLSL.std.450.Exp.f32 %values
-  %log = OpExtInst.GLSL.std.450.Log.f32 %exp
-  %exp2 = OpExtInst.GLSL.std.450.Exp2.f32 %log
-  %result = OpExtInst.GLSL.std.450.Log2.f32 %exp2
+low.func.def target<spirv.logical.core>(@target) abi(shader_entry_point) @vector1_transcendentals(%upper: reg<spirv.id : i1>) -> (reg<spirv.id : f32>) asm {
+  %lo = OpConstant.f32 1048576000
+  %hi = OpConstant.f32 1082130432
+  %bounded = OpSelect.f32 %upper, %hi, %lo
+  %log = OpExtInst.GLSL.std.450.Log.f32 %bounded
+  %log2 = OpExtInst.GLSL.std.450.Log2.f32 %bounded
+  %exp = OpExtInst.GLSL.std.450.Exp.f32 %log
+  %exp2 = OpExtInst.GLSL.std.450.Exp2.f32 %log2
+  %result = OpFAdd.f32 %exp, %exp2
   return %result
 }
 
-low.func.def target<spirv.logical.core>(@target) abi(shader_entry_point) @vector2_transcendentals(%input: reg<spirv.id : f32>) -> (reg<spirv.id : f32>) asm {
-  %values = OpCompositeConstruct.v2f32 %input, %input
-  %exp = OpExtInst.GLSL.std.450.Exp.v2f32 %values
-  %log = OpExtInst.GLSL.std.450.Log.v2f32 %exp
-  %exp2 = OpExtInst.GLSL.std.450.Exp2.v2f32 %log
-  %log2 = OpExtInst.GLSL.std.450.Log2.v2f32 %exp2
-  %result = OpCompositeExtract.v2f32.f32 %log2, 1
+low.func.def target<spirv.logical.core>(@target) abi(shader_entry_point) @vector2_transcendentals(%upper_a: reg<spirv.id : i1>, %upper_b: reg<spirv.id : i1>) -> (reg<spirv.id : f32>) asm {
+  %lo = OpConstant.f32 1048576000
+  %hi = OpConstant.f32 1082130432
+  %a = OpSelect.f32 %upper_a, %hi, %lo
+  %b = OpSelect.f32 %upper_b, %hi, %lo
+  %bounded = OpCompositeConstruct.v2f32 %a, %b
+  %log = OpExtInst.GLSL.std.450.Log.v2f32 %bounded
+  %log2 = OpExtInst.GLSL.std.450.Log2.v2f32 %bounded
+  %exp = OpExtInst.GLSL.std.450.Exp.v2f32 %log
+  %exp2 = OpExtInst.GLSL.std.450.Exp2.v2f32 %log2
+  %sum = OpFAdd.v2f32 %exp, %exp2
+  %result = OpCompositeExtract.v2f32.f32 %sum, 1
   return %result
 }
 
-low.func.def target<spirv.logical.core>(@target) abi(shader_entry_point) @vector3_transcendentals(%input: reg<spirv.id : f32>) -> (reg<spirv.id : f32>) asm {
-  %values = OpCompositeConstruct.v3f32 %input, %input, %input
-  %exp = OpExtInst.GLSL.std.450.Exp.v3f32 %values
-  %log = OpExtInst.GLSL.std.450.Log.v3f32 %exp
-  %exp2 = OpExtInst.GLSL.std.450.Exp2.v3f32 %log
-  %log2 = OpExtInst.GLSL.std.450.Log2.v3f32 %exp2
-  %result = OpCompositeExtract.v3f32.f32 %log2, 2
+low.func.def target<spirv.logical.core>(@target) abi(shader_entry_point) @vector3_transcendentals(%upper: reg<spirv.id : i1>) -> (reg<spirv.id : f32>) asm {
+  %93 = OpConstant.f32 1048576000
+  %lo = OpCompositeConstruct.v3f32 %93, %93, %93
+  %95 = OpConstant.f32 1082130432
+  %hi = OpCompositeConstruct.v3f32 %95, %95, %95
+  %97 = OpCompositeConstruct.v3bool %upper, %upper, %upper
+  %bounded = OpSelect.v3f32 %97, %hi, %lo
+  %log = OpExtInst.GLSL.std.450.Log.v3f32 %bounded
+  %log2 = OpExtInst.GLSL.std.450.Log2.v3f32 %bounded
+  %exp = OpExtInst.GLSL.std.450.Exp.v3f32 %log
+  %exp2 = OpExtInst.GLSL.std.450.Exp2.v3f32 %log2
+  %sum = OpFAdd.v3f32 %exp, %exp2
+  %result = OpCompositeExtract.v3f32.f32 %sum, 2
   return %result
 }
 
-low.func.def target<spirv.logical.core>(@target) abi(shader_entry_point) @vector4_transcendentals(%input: reg<spirv.id : f32>) -> (reg<spirv.id : f32>) asm {
-  %values = OpCompositeConstruct.v4f32 %input, %input, %input, %input
-  %exp = OpExtInst.GLSL.std.450.Exp.v4f32 %values
-  %log = OpExtInst.GLSL.std.450.Log.v4f32 %exp
-  %exp2 = OpExtInst.GLSL.std.450.Exp2.v4f32 %log
-  %log2 = OpExtInst.GLSL.std.450.Log2.v4f32 %exp2
-  %result = OpCompositeExtract.v4f32.f32 %log2, 3
+low.func.def target<spirv.logical.core>(@target) abi(shader_entry_point) @vector4_transcendentals(%upper: reg<spirv.id : i1>) -> (reg<spirv.id : f32>) asm {
+  %107 = OpConstant.f32 1048576000
+  %lo = OpCompositeConstruct.v4f32 %107, %107, %107, %107
+  %109 = OpConstant.f32 1082130432
+  %hi = OpCompositeConstruct.v4f32 %109, %109, %109, %109
+  %111 = OpCompositeConstruct.v4bool %upper, %upper, %upper, %upper
+  %bounded = OpSelect.v4f32 %111, %hi, %lo
+  %log = OpExtInst.GLSL.std.450.Log.v4f32 %bounded
+  %log2 = OpExtInst.GLSL.std.450.Log2.v4f32 %bounded
+  %exp = OpExtInst.GLSL.std.450.Exp.v4f32 %log
+  %exp2 = OpExtInst.GLSL.std.450.Exp2.v4f32 %log2
+  %sum = OpFAdd.v4f32 %exp, %exp2
+  %result = OpCompositeExtract.v4f32.f32 %sum, 3
   return %result
 }
 
@@ -152,38 +195,6 @@ spirv.target<vulkan1_3> @target
 func.def target(@target) @exact_exp(%input: f32) -> (f32) {
   // ERROR@+1: LOWERING/036 {op_name="scalar.expf", phase_name="legalize-math", policy_name="spirv-math", math_op="expf", lane_domain="scalar", element_type="f32", constraint_key="math.transcendental.afn"}
   %result = scalar.expf %input : f32
-  func.return %result : f32
-}
-
-// ====
-
-spirv.target<vulkan1_3> @target
-
-func.def target(@target) @wide_log(%input: f64) -> (f64) {
-  // ERROR@+1: LOWERING/036 {op_name="scalar.logf", phase_name="legalize-math", policy_name="spirv-math", math_op="logf", lane_domain="scalar", element_type="f64", constraint_key="math.transcendental.f32"}
-  %result = scalar.logf<afn> %input : f64
-  func.return %result : f64
-}
-
-// ====
-
-spirv.target<vulkan1_3> @target
-
-func.def target(@target) @narrow_log(%input: f16) -> (f16) {
-  // ERROR@+1: LOWERING/036 {op_name="scalar.logf", phase_name="legalize-math", policy_name="spirv-math", math_op="logf", lane_domain="scalar", element_type="f16", constraint_key="math.transcendental.f32"}
-  %result = scalar.logf<afn> %input : f16
-  func.return %result : f16
-}
-
-// ====
-
-spirv.target<vulkan1_3> @target
-
-func.def target(@target) @exact_vector_log2(%input: f32) -> (f32) {
-  %values = vector.splat %input : vector<4xf32>
-  // ERROR@+1: LOWERING/036 {op_name="vector.log2f", phase_name="legalize-math", policy_name="spirv-math", math_op="log2f", lane_domain="vector", element_type="f32", constraint_key="math.transcendental.afn"}
-  %logs = vector.log2f %values : vector<4xf32>
-  %result = vector.extract %logs[0] : vector<4xf32> -> f32
   func.return %result : f32
 }
 

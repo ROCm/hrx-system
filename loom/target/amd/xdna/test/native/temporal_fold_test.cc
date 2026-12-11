@@ -105,10 +105,8 @@ uint32_t OrderedSumBits(size_t fold, size_t element) {
 
 class TemporalFoldTest : public CtsTestBase<> {
  protected:
-  void RunFold(const FoldShape& shape) {
-    SCOPED_TRACE(shape.entry_point);
-    auto* queue = QueueForCommandCategories(IREE_HAL_COMMAND_CATEGORY_DISPATCH);
-    ASSERT_NE(queue, nullptr);
+  void LoadFoldExecutable(iree_hal_queue_t* queue,
+                          iree_hal_executable_t** out_executable) {
     const auto target =
         SelectExecutableTarget(IREE_SV("xdna"), iree_string_view_empty());
     ASSERT_EQ(target.outcome,
@@ -127,19 +125,37 @@ class TemporalFoldTest : public CtsTestBase<> {
       }
     }
     ASSERT_FALSE(image_path.empty()) << "No fold artifact for this partition";
+    std::ifstream file(image_path, std::ios::binary);
+    ASSERT_TRUE(file.good()) << image_path;
+    const std::vector<char> image((std::istreambuf_iterator<char>(file)),
+                                  std::istreambuf_iterator<char>());
+    ASSERT_FALSE(image.empty());
+    IREE_ASSERT_OK(LoadExecutable(
+        iree_hal_queue_family(queue), target.target,
+        IREE_HAL_EXECUTABLE_LOAD_FLAG_NONE,
+        iree_make_const_byte_span(image.data(), image.size()), out_executable));
+  }
+
+  void DispatchAndWait(iree_hal_queue_t* queue,
+                       iree_hal_executable_t* executable,
+                       iree_hal_executable_function_t function,
+                       iree_hal_buffer_ref_list_t bindings) {
+    SemaphoreList completed(device_, {0}, {1});
+    IREE_ASSERT_OK(iree_hal_queue_dispatch(
+        queue, iree_hal_semaphore_list_empty(), completed, executable, function,
+        iree_hal_make_static_dispatch_config(1, 1, 1),
+        iree_const_byte_span_empty(), bindings, nullptr,
+        IREE_HAL_DISPATCH_FLAG_NONE));
+    IREE_ASSERT_OK(iree_hal_semaphore_list_wait(
+        completed, iree_infinite_timeout(), IREE_ASYNC_WAIT_FLAG_NONE));
+  }
+
+  void RunFold(const FoldShape& shape) {
+    SCOPED_TRACE(shape.entry_point);
+    auto* queue = QueueForCommandCategories(IREE_HAL_COMMAND_CATEGORY_DISPATCH);
+    ASSERT_NE(queue, nullptr);
     Ref<iree_hal_executable_t> executable;
-    {
-      std::ifstream file(image_path, std::ios::binary);
-      ASSERT_TRUE(file.good()) << image_path;
-      const std::vector<char> image((std::istreambuf_iterator<char>(file)),
-                                    std::istreambuf_iterator<char>());
-      ASSERT_FALSE(image.empty());
-      IREE_ASSERT_OK(
-          LoadExecutable(iree_hal_queue_family(queue), target.target,
-                         IREE_HAL_EXECUTABLE_LOAD_FLAG_NONE,
-                         iree_make_const_byte_span(image.data(), image.size()),
-                         executable.out()));
-    }
+    ASSERT_NO_FATAL_FAILURE(LoadFoldExecutable(queue, executable.out()));
     iree_hal_executable_function_t function;
     IREE_ASSERT_OK(iree_hal_executable_lookup_function_by_name(
         executable, iree_make_cstring_view(shape.entry_point), &function));
@@ -223,14 +239,8 @@ class TemporalFoldTest : public CtsTestBase<> {
             UploadBufferData(scalar_initial.data(), scalar_buffer, 0,
                              scalar_initial.size() * sizeof(uint32_t)));
       }
-      SemaphoreList completed(device_, {0}, {1});
-      IREE_ASSERT_OK(iree_hal_queue_dispatch(
-          queue, iree_hal_semaphore_list_empty(), completed, executable,
-          function, iree_hal_make_static_dispatch_config(1, 1, 1),
-          iree_const_byte_span_empty(), bindings, nullptr,
-          IREE_HAL_DISPATCH_FLAG_NONE));
-      IREE_ASSERT_OK(iree_hal_semaphore_list_wait(
-          completed, iree_infinite_timeout(), IREE_ASYNC_WAIT_FLAG_NONE));
+      ASSERT_NO_FATAL_FAILURE(
+          DispatchAndWait(queue, executable, function, bindings));
       EXPECT_THAT(ReadBufferData<uint32_t>(input_buffer),
                   ::testing::ContainerEq(input));
       EXPECT_THAT(ReadBufferData<uint32_t>(output_buffer),
@@ -265,6 +275,43 @@ TEST_P(TemporalFoldTest, OrderedLargeContributionsAcrossSpanLoops) {
 
 TEST_P(TemporalFoldTest, MixedScalarAndVectorWithSourcePrivateStorage) {
   RunFold({"temporal_fold_mixed", 144, 144, 3, true});
+}
+
+// Surplus stream traffic survives reconfiguration of an output route. Alternate
+// a direct source and a source feeding a fold, with distinct word counts and
+// values, to make that traffic observable on the following invocation.
+TEST_P(TemporalFoldTest, InputFreeSourcesRespectInvocationBoundaries) {
+  auto* queue = QueueForCommandCategories(IREE_HAL_COMMAND_CATEGORY_DISPATCH);
+  ASSERT_NE(queue, nullptr);
+  Ref<iree_hal_executable_t> executable;
+  ASSERT_NO_FATAL_FAILURE(LoadFoldExecutable(queue, executable.out()));
+
+  constexpr size_t kGuardWords = 16;
+  constexpr size_t kFoldedWords = 23;
+  std::vector<uint32_t> expected(2 * kGuardWords + kFoldedWords);
+  Ref<iree_hal_buffer_t> output;
+  IREE_ASSERT_OK(CreateUninitializedDeviceBuffer(
+      expected.size() * sizeof(uint32_t), output.out()));
+  for (uint32_t trial = 0; trial < 4; ++trial) {
+    SCOPED_TRACE(trial);
+    const bool folded = (trial & 1) != 0;
+    const size_t count = folded ? kFoldedWords : 1;
+    iree_hal_executable_function_t function;
+    IREE_ASSERT_OK(iree_hal_executable_lookup_function_by_name(
+        executable, folded ? IREE_SV("fold_units") : IREE_SV("emit_unit"),
+        &function));
+    std::fill(expected.begin(), expected.end(), 0xA5A5A5A5u ^ trial);
+    IREE_ASSERT_OK(UploadBufferData(expected.data(), output, 0,
+                                    expected.size() * sizeof(uint32_t)));
+    iree_hal_buffer_ref_t binding = iree_hal_make_buffer_ref(
+        output, kGuardWords * sizeof(uint32_t), count * sizeof(uint32_t));
+    ASSERT_NO_FATAL_FAILURE(
+        DispatchAndWait(queue, executable, function, {1, &binding}));
+    std::fill_n(expected.begin() + kGuardWords, count,
+                FloatBits(folded ? 3.0f : 1.0f));
+    ASSERT_THAT(ReadBufferData<uint32_t>(output),
+                ::testing::ContainerEq(expected));
+  }
 }
 
 CTS_REGISTER_TEST_SUITE(TemporalFoldTest);

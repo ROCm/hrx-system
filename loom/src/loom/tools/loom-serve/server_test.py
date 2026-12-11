@@ -25,6 +25,326 @@ FORMAT = Path(sys.argv.pop(1)).resolve()
 
 
 class ServerTest(unittest.TestCase):
+    def test_listener_grants_follow_the_accepted_connection(self):
+        grants = (
+            "management",
+            "telemetry",
+            "infer",
+            "conversation+management",
+            "conversation+management+telemetry",
+        )
+        with tempfile.TemporaryDirectory() as temporary:
+            with running_server(
+                [
+                    str(SERVER),
+                    "--device=task",
+                    "--pool_backing=fixed",
+                    "--workers=1",
+                    *(f"--listen={grant}@127.0.0.1:0" for grant in grants),
+                ],
+                Path(temporary) / "listeners.log",
+            ) as (_, bound):
+                first = urlsplit(f"http://{bound}")
+                listeners = control(first, "GET", "/v1/status", 200)["server"][
+                    "resources"
+                ]["listeners"]
+                operator, monitor, engine, editors, workstation = [
+                    urlsplit("http://" + item["address"]) for item in listeners
+                ]
+                for client, pages in (
+                    (operator, ["management"]),
+                    (monitor, ["telemetry"]),
+                    (engine, []),
+                    (editors, ["conversation", "management"]),
+                    (workstation, ["conversation", "management", "telemetry"]),
+                ):
+                    capabilities = control(client, "GET", "/v1/dashboard", 200)
+                    self.assertEqual(
+                        [page for page, enabled in capabilities.items() if enabled],
+                        pages,
+                    )
+
+                body = {
+                    "name": "vectors",
+                    "admission": "drained",
+                    "base_directory": str(PACKAGE),
+                    "definition": json.loads((PACKAGE / "model.json").read_text())[
+                        "definition"
+                    ],
+                }
+                self.post(monitor, "/v1/models/register", body, expected=403)
+                self.post(engine, "/v1/models/register", body, expected=403)
+                self.post(operator, "/v1/models/register", body, expected=202)
+                selector = {"model": "vectors"}
+                self.post(monitor, "/v1/models/undrain", selector, expected=403)
+                self.post(engine, "/v1/models/undrain", selector, expected=403)
+                for client in (monitor, engine):
+                    control(client, "GET", "/v1/config", 403)
+                original = control(operator, "GET", "/v1/status", 200)["data"][0][
+                    "loom"
+                ]["admission_revision"]
+                headers = {"X-Loom-If-Admission": original}
+                control(
+                    operator,
+                    "POST",
+                    "/v1/models/undrain",
+                    200,
+                    headers=headers,
+                    body=json.dumps(selector),
+                )
+                control(
+                    operator,
+                    "POST",
+                    "/v1/models/drain",
+                    412,
+                    headers=headers,
+                    body=json.dumps(selector),
+                )
+                wait_status(operator, model="vectors", phase="idle")
+                query = {**selector, "input": ["a"], "dimensions": 2}
+                for client in (operator, monitor):
+                    self.post(client, "/v1/embeddings", query, expected=403)
+                    control(client, "DELETE", "/v1/checkpoints/example", 403)
+                result = self.post(engine, "/v1/embeddings", query)
+                self.assertEqual(result["data"][0]["embedding"], [1, 1])
+                for method, path in (
+                    ("GET", "/v1/models/variants"),
+                    ("GET", "/v1/requests"),
+                    ("POST", "/v1/pools/trim"),
+                ):
+                    control(
+                        monitor, method, path, 403, headers={"X-Loom-Model": "vectors"}
+                    )
+                for client, path, expected, location in (
+                    (monitor, "/dashboard/", 302, "telemetry"),
+                    (monitor, "/dashboard/telemetry", 200, None),
+                    (monitor, "/dashboard/app.js", 200, None),
+                    (monitor, "/dashboard/events.js", 200, None),
+                    (monitor, "/dashboard/mcp-worker.js", 403, None),
+                    (monitor, "/dashboard/conversation", 403, None),
+                    (monitor, "/dashboard/chat.html?private", 403, None),
+                    (monitor, "/dashboard/management.html", 403, None),
+                    (operator, "/dashboard/", 302, "management"),
+                    (
+                        operator,
+                        "/dashboard/management.html?x=%23",
+                        302,
+                        "management?x=%23",
+                    ),
+                    (operator, "/dashboard/management", 200, None),
+                    (operator, "/dashboard/app.js", 200, None),
+                    (operator, "/dashboard/events.js", 200, None),
+                    (operator, "/dashboard/code.html", 403, None),
+                    (operator, "/dashboard/telemetry", 403, None),
+                    (operator, "/dashboard/index.html", 403, None),
+                    (operator, "/dashboard/preview.html", 403, None),
+                    (editors, "/dashboard", 302, "dashboard/conversation"),
+                    (editors, "/dashboard/conversation", 200, None),
+                    (workstation, "/", 302, "dashboard/telemetry"),
+                    (engine, "/dashboard/", 403, None),
+                    (engine, "/dashboard/telemetry", 403, None),
+                    (engine, "/dashboard/app.js", 403, None),
+                    (engine, "/dashboard/events.js", 403, None),
+                ):
+                    connection = http.client.HTTPConnection(
+                        client.hostname, client.port
+                    )
+                    try:
+                        connection.request(
+                            "GET", path, headers={"Accept-Encoding": "gzip"}
+                        )
+                        response = connection.getresponse()
+                        self.assertEqual(response.status, expected, path)
+                        self.assertEqual(response.getheader("Location"), location, path)
+                        response.read()
+                    finally:
+                        connection.close()
+                self.post(operator, "/v1/models/unregister", selector, expected=202)
+                while control(operator, "GET", "/v1/status", 200)["data"]:
+                    pass
+                self.post(operator, "/v1/models/register", body, expected=202)
+                for action in ("undrain", "unregister"):
+                    control(
+                        operator,
+                        "POST",
+                        "/v1/models/" + action,
+                        412,
+                        headers=headers,
+                        body=json.dumps(selector),
+                    )
+                replacement = control(operator, "GET", "/v1/status", 200)["data"][0]
+                self.assertEqual(replacement["id"], selector["model"])
+                self.assertEqual(replacement["loom"]["status"]["admission"], "drained")
+                control(
+                    operator,
+                    "POST",
+                    "/v1/models/unregister",
+                    202,
+                    headers={
+                        "X-Loom-If-Admission": replacement["loom"]["admission_revision"]
+                    },
+                    body=json.dumps(selector),
+                )
+                self.assertEqual(
+                    control(operator, "GET", "/v1/config", 200)["models"], []
+                )
+
+    def test_downloaded_catalog_restarts_from_read_only_files(self):
+        launcher = [
+            str(SERVER),
+            "--device=task",
+            "--pool_backing=fixed",
+            "--workers=1",
+            "--listen=conversation+management+telemetry@127.0.0.1:0",
+        ]
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            downloads = root / "downloads"
+            downloads.mkdir()
+            assets = root / 'model "files"'
+            shutil.copytree(PACKAGE, assets)
+            # A differently named card exercises the direct --model/--preset path.
+            card = assets / "release.json"
+            (assets / "card.json").rename(card)
+            shutil.copyfile(assets / "tokenizer.json", assets / "vocabulary.data")
+            original = json.loads((assets / "model.json").read_text())
+            startup = {**original, "name": "once", "base_directory": assets.name}
+            (root / "startup.json").write_text(json.dumps(startup))
+            saved = downloads / "models.json"
+            with running_server(
+                [
+                    *launcher,
+                    "--model=startup.json",
+                    f"--model={card.relative_to(root)}",
+                ],
+                root / "first.log",
+                cwd=root,
+            ) as (_, bound):
+                address = urlsplit("http://" + bound)
+                first = control(address, "GET", "/v1/config", 200)
+                startup_entry = next(m for m in first["models"] if m["name"] == "once")
+                self.assertEqual(Path(startup_entry["base_directory"]), assets)
+                absolute = dict(original["definition"])
+                for key in ("prepare", "control", "assets"):
+                    absolute[key] = str(assets / absolute[key])
+                absolute["sources"] = [
+                    str(assets / path) for path in absolute["sources"]
+                ]
+                independent = {"name": "absolute", "definition": absolute}
+                self.post(address, "/v1/models/register", independent, expected=202)
+                live = {
+                    **original,
+                    "name": "live//vectors",
+                    "base_directory": str(assets),
+                }
+                live["definition"]["pending_requests"] = 7
+                live["definition"]["options"] = {"batch_units": 23}
+                # The deployment reader accepts JSONC. The download is strict JSON.
+                request = json.dumps(live).replace(
+                    '"batch_units": 23}', '"batch_units": 23, /* policy */}'
+                )
+                control(address, "POST", "/v1/models/register", 202, body=request)
+                self.post(
+                    address, "/v1/models/unregister", {"model": "once"}, expected=202
+                )
+                wait_status(address, model=live["name"], phase="idle")
+                query = {"model": live["name"], "input": ["a", "bbb"], "dimensions": 2}
+                expected = self.post(address, "/v1/embeddings", query)["data"]
+                self.post(address, "/v1/models/drain", {"model": live["name"]})
+                connection = http.client.HTTPConnection(address.hostname, address.port)
+                try:
+                    connection.request("GET", "/v1/config")
+                    response = connection.getresponse()
+                    self.assertEqual(response.status, 200)
+                    self.assertIn("no-store", response.getheader("Cache-Control"))
+                    self.assertIn(
+                        'filename="loom-models.json"',
+                        response.getheader("Content-Disposition"),
+                    )
+                    payload = response.read()
+                    self.assertEqual(
+                        int(response.getheader("Content-Length")), len(payload)
+                    )
+                    saved.write_bytes(payload)
+                finally:
+                    connection.close()
+                catalog = json.loads(saved.read_bytes())
+                self.assertEqual(set(catalog), {"schema_version", "models"})
+                self.assertEqual(catalog["schema_version"], 1)
+                entries = {x["name"]: x for x in catalog["models"]}
+                self.assertEqual(
+                    set(entries), {"loom-fixture/embedding", live["name"], "absolute"}
+                )
+                self.assertEqual(entries["absolute"], independent)
+                self.assertEqual(entries[live["name"]], live)
+                selected = entries["loom-fixture/embedding"]
+                self.assertEqual(
+                    selected["model"], {"path": "release.json", "preset": "check"}
+                )
+                self.assertEqual(Path(selected["base_directory"]), assets)
+
+                # A memory-only package has no locator a fresh process could reopen.
+                package = {**original, "name": "upload", "admission": "drained"}
+                parts = [
+                    "--part",
+                    'Content-Disposition: form-data; name="request"',
+                    "",
+                    json.dumps(package),
+                    "--part",
+                    'Content-Disposition: form-data; name="file"; filename="local.loom"',
+                    "",
+                    "// source",
+                    "--part--",
+                    "",
+                ]
+                control(
+                    address,
+                    "POST",
+                    "/v1/models/register",
+                    202,
+                    headers={"Content-Type": "multipart/form-data; boundary=part"},
+                    body="\r\n".join(parts),
+                )
+                error = control(address, "GET", "/v1/config", 409)
+                self.assertIn("upload", error["error"]["message"])
+
+            saved.chmod(0o444)
+            with running_server(
+                [*launcher, "--model_catalog=models.json"],
+                root / "second.log",
+                cwd=downloads,
+            ) as (_, bound):
+                address = urlsplit("http://" + bound)
+                for name in entries:
+                    wait_status(address, model=name, phase="idle")
+                    data = self.post(
+                        address, "/v1/embeddings", {**query, "model": name}
+                    )["data"]
+                    self.assertEqual(data, expected)
+                self.assertEqual(control(address, "GET", "/v1/config", 200), catalog)
+            self.assertEqual(saved.read_bytes(), payload)
+
+    def test_bad_catalog_fails_before_listening(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "models.json"
+            for contents, error in (
+                ('{"schema_version":2,"models":[]}', "schema_version"),
+                ('{"schema_version":1,"models":[],"listen":"public"}', "unknown"),
+                ('{"schema_version":1,"models":[],"models":[]}', "duplicate"),
+                ('{"schema_version":1,"models":[{}]}', "models[0]"),
+                ('{"schema_version":1,"models":[{},{}]}', "model_capacity"),
+            ):
+                with self.subTest(contents=contents):
+                    path.write_text(contents)
+                    result = subprocess.run(
+                        [str(SERVER), "--model_capacity=1", f"--model_catalog={path}"],
+                        capture_output=True,
+                        text=True,
+                    )
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(error, result.stderr)
+                    self.assertNotIn('"event":"ready"', result.stderr)
+
     def test_model_retrieval_tracks_the_published_catalog(self):
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary)

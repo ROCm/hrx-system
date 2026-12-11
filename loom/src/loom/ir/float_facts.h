@@ -119,6 +119,11 @@ bool loom_value_facts_as_float_range(loom_scalar_type_t scalar_type,
                                      loom_value_facts_t facts, double* out_lo,
                                      double* out_hi);
 
+// Returns whether the retained classes or numerical interval establish that
+// the element is in a native logarithm's positive normal finite domain.
+bool loom_value_facts_prove_positive_normal_finite(
+    loom_scalar_type_t element_type, loom_value_facts_t facts);
+
 // Returns true when a retained finite interval lies wholly within
 // [minimum_value, maximum_value].
 bool loom_value_facts_float_range_within(loom_scalar_type_t scalar_type,
@@ -251,9 +256,9 @@ void loom_value_facts_eval_integer_to_float(
     const loom_value_facts_t* source_facts,
     loom_value_facts_t* out_result_facts);
 
-// Reinterprets an exact scalar fact through equal-width scalar types. Raw NaN
-// bit patterns become known-NaN facts instead of materializable constants so a
-// fold cannot erase their payload.
+// Reinterprets equal-width scalar encodings. Exact NaN bits retain their NaN
+// classification without promising a particular payload. An integer interval
+// confined to one sign and finite float encodings retains its numeric bounds.
 void loom_value_facts_eval_scalar_bitcast(
     loom_scalar_type_t source_type, loom_scalar_type_t result_type,
     const loom_value_facts_t* source_facts,

@@ -36,6 +36,39 @@ class MemPoolBackingTest : public ::testing::Test {
   hrx_device_t device_ = nullptr;
 };
 
+TEST_F(MemPoolBackingTest, HostImportPoliciesAreDistinctAndStable) {
+  const hrx_mem_pool_host_import_policy_t policies[] = {
+      HRX_MEM_POOL_HOST_IMPORT_FINE_GRAINED_READ,
+      HRX_MEM_POOL_HOST_IMPORT_FINE_GRAINED_READ_WRITE,
+      HRX_MEM_POOL_HOST_IMPORT_COARSE_GRAINED_READ,
+      HRX_MEM_POOL_HOST_IMPORT_COARSE_GRAINED_READ_WRITE,
+  };
+  using HalPool =
+      std::unique_ptr<iree_hal_pool_t, decltype(&iree_hal_pool_release)>;
+  std::vector<HalPool> pools;
+  for (size_t i = 0; i < std::size(policies); ++i) {
+    SCOPED_TRACE(i);
+    iree_hal_pool_t* raw_pool = nullptr;
+    IREE_ASSERT_OK(hrx_mem_pool_backing_retain_host_import_source(
+        device_, policies[i], &raw_pool));
+    ASSERT_NE(raw_pool, nullptr);
+    pools.emplace_back(raw_pool, iree_hal_pool_release);
+    const iree_hal_memory_access_t expected_access =
+        i % 2 == 0 ? IREE_HAL_MEMORY_ACCESS_READ : IREE_HAL_MEMORY_ACCESS_ALL;
+    EXPECT_EQ(iree_hal_pool_query_host_access(raw_pool).access,
+              expected_access);
+    for (size_t j = 0; j < i; ++j) {
+      EXPECT_NE(raw_pool, pools[j].get());
+    }
+
+    iree_hal_pool_t* retained = nullptr;
+    IREE_ASSERT_OK(hrx_mem_pool_backing_retain_host_import_source(
+        device_, policies[i], &retained));
+    EXPECT_EQ(retained, raw_pool);
+    iree_hal_pool_release(retained);
+  }
+}
+
 TEST_F(MemPoolBackingTest, SignalsShareQualifiedBackingAndReuseIdleStorage) {
   const auto* family = iree_hal_queue_family(device_->dispatch_queue);
   const auto& operations = iree_hal_queue_family_spec(family)

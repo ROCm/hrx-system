@@ -124,6 +124,9 @@ typedef struct loom_channel_plan_t {
   loom_value_ordinal_t value_count;
   // Arena-owned channel actions in block/source order.
   const loom_channel_plan_action_t* actions;
+  // First action ordinal per source block, followed by |action_count|.
+  // Cloning preserves the ordinal intervals while rebinding the operations.
+  const iree_host_size_t* block_action_starts;
   // Number of retained actions.
   iree_host_size_t action_count;
   // Function exits collected with the source operations.

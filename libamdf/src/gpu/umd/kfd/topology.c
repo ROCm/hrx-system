@@ -386,6 +386,8 @@ static amdf_status_t amdf_gpu_kfd_read_node(
           },
   };
   topology->compute_queue_count = values[COMPUTE_QUEUE_COUNT];
+  topology->supports_svm_api =
+      (values[CAPABILITY] & HSA_CAP_SVMAPI_SUPPORTED) != 0;
   topology->global_wave_sync_count = values[GLOBAL_WAVE_SYNC_COUNT];
   topology->memory_peers.count = values[P2P_LINK_COUNT];
   topology->sdma.engine_count = values[SDMA_ENGINE_COUNT];

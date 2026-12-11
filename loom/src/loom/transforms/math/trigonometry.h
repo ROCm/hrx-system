@@ -20,6 +20,12 @@ iree_status_t loom_math_build_trigonometric(
     loom_target_math_op_t math_op, loom_math_evaluation_t* evaluation,
     loom_math_evaluation_value_t* out_value);
 
+// Evaluates sin(2*pi*x) or cos(2*pi*x) in binary64 working lanes. Folding
+// in turns retains the distance to each cardinal before polynomial evaluation.
+iree_status_t loom_math_build_folded_turns(
+    loom_target_math_op_t math_op, loom_math_evaluation_t* evaluation,
+    loom_math_evaluation_value_t* out_value);
+
 // Consumes an explicit zero-sign preservation requirement around the ordinary
 // sine/cosine operation. Approximation and target selection remain independent.
 iree_status_t loom_math_build_preserved_trigonometric(

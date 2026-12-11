@@ -14,10 +14,11 @@
 extern "C" {
 #endif
 
-// Consumes a GET claim for a redirect or an exact embedded name. Returns false
-// when another route owns the path. Clients excluding gzip receive 406.
+// Consumes a GET claim for a dashboard entry, page, or embedded resource.
+// Uses |output| for response headers. Returns false for other routes.
 bool loom_serve_dashboard_try_send(loom_serve_http_server_t* server,
-                                   loom_serve_http_claim_t* claim);
+                                   loom_serve_http_claim_t* claim,
+                                   iree_string_builder_t* output);
 
 #ifdef __cplusplus
 }  // extern "C"

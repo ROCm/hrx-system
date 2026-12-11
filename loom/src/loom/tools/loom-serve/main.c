@@ -24,20 +24,24 @@
 
 IREE_FLAG_LIST(
     string, model,
-    "Model card, serving deployment JSON, or directory containing model.json; "
-    "repeat to register multiple "
-    "models. "
-    "Omit to start empty. Relative arguments use the working directory; "
-    "paths within each document use its directory.");
+    "Model card, serving deployment JSON, or directory containing model.json. "
+    "Repeat to add models alongside any --model_catalog. Relative arguments "
+    "use the working directory. Paths within each document use its directory.");
+IREE_FLAG(string, model_catalog, "",
+          "Managed deployment catalog from GET /v1/config. Read once at "
+          "startup; may be combined with --model.");
 IREE_FLAG(string, preset, "",
           "Named preset for a single --model card. Fetched cards retain their "
           "selected preset. Deployment documents select their own presets.");
 IREE_FLAG(int32_t, model_capacity, 32,
           "Maximum registered models, including drained, failed and removing "
           "entries.");
-IREE_FLAG_LIST(string, listen,
-               "HTTP binding: IPv4 host:port, [IPv6]:port, or unix:path. "
-               "Repeat for multiple listeners; default 127.0.0.1:8080.");
+IREE_FLAG_LIST(
+    string, listen,
+    "HTTP binding: IPv4 host:port, [IPv6]:port, or unix:path. "
+    "Prefix an address with grants and @, e.g. telemetry@127.0.0.1:8080. "
+    "Combine conversation, management, telemetry or API-only infer, "
+    "manage, observe with +. Repeat for independent listeners.");
 IREE_FLAG_LIST(string, http_allowed_origin,
                "Additional exact browser origin allowed for HTTP upgrades. "
                "Local same-origin dashboards and trusted Unix relays work "
@@ -94,7 +98,8 @@ static int loom_serve_main_agents_markdown(void) {
              "--listen=127.0.0.1:8080\n"
              "curl http://127.0.0.1:8080/v1/status\n"
              "```\n\n"
-             "Open `http://127.0.0.1:8080/dashboard/` for live requests, "
+             "Open `http://127.0.0.1:8080/dashboard/telemetry` for live "
+             "requests, "
              "throughput and memory. Choose Conversation to use the prepared "
              "chat, image, and audio models. Local and SSH-tunneled access "
              "needs no "
@@ -143,8 +148,10 @@ static int loom_serve_main_agents_markdown(void) {
              "preset supplies the service and execution settings. A card with "
              "several presets requires `--preset=NAME` with one `--model`. "
              "Programs and weights are prepared on workers.\n\n"
-             "Repeated `--model` values register multiple cards or serving "
-             "deployments. Omitting them starts an empty server. A deployment "
+             "An operator can save `GET /v1/config` and restore it with "
+             "`--model_catalog=loom-models.json`. Keep model files mounted "
+             "and supply devices, listeners and access policy in the launcher. "
+             "Repeated `--model` values add cards or deployments. A deployment "
              "supplies routing aliases, device placement, and execution "
              "overrides. `POST /v1/models/register` accepts deployment JSON: "
              "`name`, `definition`, and optional `device`, `pool`, `admission` "
@@ -197,7 +204,9 @@ static int loom_serve_main_agents_markdown(void) {
              "Drain/undrain controls admission independently of model "
              "residency. Unregister supports drain or abort; accepted device "
              "work retires before resources are released. Multiple TCP or "
-             "`unix:path` listeners share the same server. HTTP has no "
+             "`unix:path` listeners share the same server. Each can grant "
+             "specific pages and APIs with `--listen=grants@address`. HTTP has "
+             "no "
              "built-in authentication: trusted clients and model programs "
              "are required, with deployment-owned isolation or tunnels.\n\n"
              "`--help` lists serving flags; `--help=all` adds linked runtime "
@@ -310,7 +319,8 @@ int loom_serve_main(int argc, char** argv,
       "Omit --model to start empty and register models over HTTP. Startup and\n"
       "HTTP registration use the same JSON model document; .loom and .loombc\n"
       "programs are loaded at runtime. No model implementation is built in.\n"
-      "Repeated --listen bindings share one server. /v1/status reports model\n"
+      "Repeated --listen bindings can scope pages and API access. /v1/status "
+      "reports model\n"
       "readiness; /v1/models lists prepared deployments and capabilities.\n"
       "HTTP and model loading assume trusted clients and source packages.\n",
       (int)configuration->build_identity.version_length,
@@ -367,16 +377,26 @@ int loom_serve_main(int argc, char** argv,
     status = iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
                               "startup models exceed model_capacity");
   }
+  iree_host_size_t model_count = 0;
+  if (iree_status_is_ok(status) && FLAG_model_catalog[0]) {
+    status = loom_serve_model_catalog_load(
+        iree_make_cstring_view(FLAG_model_catalog),
+        (iree_host_size_t)FLAG_model_capacity - models.count, host_allocator,
+        &model_count, &configurations);
+  }
   if (iree_status_is_ok(status) && models.count) {
-    status = iree_allocator_malloc_array(host_allocator, models.count,
-                                         sizeof(*configurations),
-                                         (void**)&configurations);
+    status = iree_allocator_realloc_array(
+        host_allocator, model_count + models.count, sizeof(*configurations),
+        (void**)&configurations);
   }
   for (iree_host_size_t i = 0; i < models.count && iree_status_is_ok(status);
        ++i) {
-    status = loom_serve_main_load_model(models.values[i],
-                                        iree_make_cstring_view(FLAG_preset),
-                                        host_allocator, &configurations[i]);
+    status = loom_serve_main_load_model(
+        models.values[i], iree_make_cstring_view(FLAG_preset), host_allocator,
+        &configurations[model_count]);
+    if (iree_status_is_ok(status)) {
+      ++model_count;
+    }
   }
   if (iree_status_is_ok(status)) {
     status = iree_async_signal_block_default();
@@ -424,7 +444,7 @@ int loom_serve_main(int argc, char** argv,
         loom_serve_model_registration_factory(&registration_options),
         host_allocator, &registry);
   }
-  for (iree_host_size_t i = 0; i < models.count && iree_status_is_ok(status);
+  for (iree_host_size_t i = 0; i < model_count && iree_status_is_ok(status);
        ++i) {
     loom_serve_model_configuration_t* entry = &configurations[i];
     iree_host_size_t index = 0;
@@ -452,14 +472,16 @@ int loom_serve_main(int argc, char** argv,
        ++i) {
     loom_serve_http_listener_options_t options =
         loom_serve_http_listener_options_default();
-    options.address = addresses[i];
     options.backlog = FLAG_connections;
-    status = loom_serve_http_listener_allocate(server, &options, host_allocator,
-                                               &listeners[i]);
+    status = loom_serve_http_listener_parse_binding(addresses[i], &options);
+    if (iree_status_is_ok(status)) {
+      status = loom_serve_http_listener_allocate(server, &options,
+                                                 host_allocator, &listeners[i]);
+    }
   }
   for (iree_host_size_t i = 0; i < listener_count && iree_status_is_ok(status);
        ++i) {
-    status = loom_serve_main_ready(listeners[i], models.count);
+    status = loom_serve_main_ready(listeners[i], model_count);
   }
   if (iree_status_is_ok(status)) {
     status = loom_serve_router_run(
@@ -503,7 +525,7 @@ int loom_serve_main(int argc, char** argv,
     loom_runtime_host_release(host);
   }
   loom_serve_device_configuration_deinitialize(&devices);
-  for (iree_host_size_t i = 0; configurations && i < models.count; ++i) {
+  for (iree_host_size_t i = 0; configurations && i < model_count; ++i) {
     loom_serve_model_configuration_deinitialize(&configurations[i]);
   }
   iree_allocator_free(host_allocator, configurations);
