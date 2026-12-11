@@ -305,6 +305,8 @@ static iree_status_t iree_hal_streaming_initialize_device(
   out_device->default_mem_pool = NULL;
   out_device->current_mem_pool = NULL;
 
+  iree_slim_mutex_initialize(&out_device->virtual_memory_source_mutex);
+
   iree_slim_mutex_initialize(&out_device->graph_memory_mutex);
   out_device->graph_memory_used_current = 0;
   out_device->graph_memory_used_high = 0;
@@ -365,6 +367,12 @@ static void iree_hal_streaming_deinitialize_device(
 
   iree_hal_streaming_graph_memory_deinitialize(device);
   iree_slim_mutex_deinitialize(&device->graph_memory_mutex);
+
+  for (size_t i = 0; i < IREE_HAL_STREAMING_VIRTUAL_MEMORY_SOURCE_COUNT; ++i) {
+    hrx_mem_pool_release(device->virtual_memory_sources[i]);
+    device->virtual_memory_sources[i] = NULL;
+  }
+  iree_slim_mutex_deinitialize(&device->virtual_memory_source_mutex);
 
   // Deinitialize primary context mutex.
   iree_slim_mutex_deinitialize(&device->primary_context_mutex);

@@ -11,6 +11,7 @@
 #include "common/stream_queue.h"
 #include "common/virtual_buffer.h"
 #include "libhrx/src/libhrx/hrx_internal.h"
+#include "libhrx/src/libhrx/mem_pool.h"
 
 // Cached storage remains an ordinary queue allocation. Its last unmap point
 // qualifies reuse without completion callbacks. No cache lock is held during
@@ -21,7 +22,7 @@ typedef struct iree_hal_streaming_graph_memory_block_t {
   // Retained physical allocation, independent of every virtual address.
   iree_hal_buffer_t* buffer;
   // Borrowed device-owned source used to qualify this block.
-  iree_hal_pool_t* source;
+  hrx_mem_pool_t source;
   // Exact mapping extent in bytes.
   iree_device_size_t size;
   // Retained completion of allocation or the last unmap of these bytes.
@@ -39,8 +40,8 @@ struct iree_hal_streaming_graph_allocation_t {
   iree_hal_streaming_context_t* context;
   // Borrowed frontend device owning physical placement and the shared cache.
   iree_hal_streaming_device_t* device;
-  // Retained native source; construction acquires no physical memory.
-  iree_hal_pool_t* source;
+  // Retained explicit source; construction acquires no physical memory.
+  hrx_mem_pool_t source;
   // Owned pointer-table registration and virtual address reservation.
   iree_hal_streaming_buffer_t* wrapper;
   // Retained timeline for accepted allocation and unmap steps.
@@ -68,7 +69,7 @@ static void iree_hal_streaming_graph_allocation_destroy(
   // while an application still uses the address, but cannot release backing.
   IREE_ASSERT(!allocation->block);
   iree_hal_semaphore_release(allocation->timeline);
-  iree_hal_pool_release(allocation->source);
+  hrx_mem_pool_release(allocation->source);
   iree_allocator_free(allocator, allocation->mappings);
   iree_slim_mutex_deinitialize(&allocation->mutex);
   iree_hal_streaming_memory_release_wrapped_buffer(allocation->wrapper);
@@ -98,17 +99,31 @@ iree_status_t iree_hal_streaming_graph_allocation_create(
     void** out_pointer) {
   *out_allocation = NULL;
   *out_pointer = NULL;
+  iree_hal_streaming_device_t* device =
+      iree_hal_streaming_device_entry(devices[0]->ordinal);
+  if (!device) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "graph allocation device is not registered");
+  }
+  hrx_mem_pool_t source = NULL;
+  iree_status_t status = iree_hal_streaming_device_retain_virtual_memory_source(
+      device, IREE_HAL_STREAMING_VIRTUAL_MEMORY_SOURCE_DEVICE, &source);
   const iree_hal_streaming_virtual_buffer_scope_t scope = {device_count,
                                                            devices, 0};
-  const iree_hal_streaming_virtual_buffer_source_t source = {
-      .device = devices[0], .memory_type = HRX_MEMORY_TYPE_DEVICE_LOCAL};
-  const iree_hal_streaming_virtual_buffer_sources_t sources = {1, &source};
-  hrx_virtual_buffer_capabilities_t capabilities;
-  IREE_RETURN_IF_ERROR(iree_hal_streaming_virtual_buffer_query_capabilities(
-      scope, sources, &capabilities));
+  const hrx_virtual_buffer_sources_t sources = {1, &source};
+  hrx_virtual_buffer_capabilities_t capabilities = {0};
+  if (iree_status_is_ok(status)) {
+    status = iree_hal_streaming_virtual_buffer_query_capabilities(
+        scope, sources, &capabilities);
+  }
+  if (!iree_status_is_ok(status)) {
+    hrx_mem_pool_release(source);
+    return status;
+  }
   if (!capabilities.mapping_granularity ||
       !(capabilities.supported_flags &
         HRX_VIRTUAL_BUFFER_FLAG_REQUIRE_COMMON_ADDRESS)) {
+    hrx_mem_pool_release(source);
     return iree_make_status(
         IREE_STATUS_UNAVAILABLE,
         "graph allocations require shared virtual addresses");
@@ -117,6 +132,7 @@ iree_status_t iree_hal_streaming_graph_allocation_create(
   if (!iree_device_size_checked_align(size, capabilities.mapping_granularity,
                                       &mapping_size) ||
       mapping_size > capabilities.max_byte_length) {
+    hrx_mem_pool_release(source);
     return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
                             "graph allocation exceeds reservation limits");
   }
@@ -126,23 +142,27 @@ iree_status_t iree_hal_streaming_graph_allocation_create(
       .mapping_granularity = capabilities.mapping_granularity,
       .flags = HRX_VIRTUAL_BUFFER_FLAG_REQUIRE_COMMON_ADDRESS,
   };
-  IREE_RETURN_IF_ERROR(iree_hal_streaming_virtual_buffer_create(
-      scope, sources, &options, &reservation));
+  status = iree_hal_streaming_virtual_buffer_create(scope, sources, &options,
+                                                    &reservation);
+  if (!iree_status_is_ok(status)) {
+    hrx_mem_pool_release(source);
+    return status;
+  }
 
   iree_hal_streaming_graph_allocation_t* allocation = NULL;
-  iree_status_t status = iree_allocator_malloc(
-      context->host_allocator, sizeof(*allocation), (void**)&allocation);
+  status = iree_allocator_malloc(context->host_allocator, sizeof(*allocation),
+                                 (void**)&allocation);
   if (iree_status_is_ok(status)) {
+    memset(allocation, 0, sizeof(*allocation));
     iree_hal_resource_initialize(&iree_hal_streaming_graph_allocation_vtable,
                                  &allocation->resource);
     iree_slim_mutex_initialize(&allocation->mutex);
     allocation->context = context;
-    allocation->device = iree_hal_streaming_device_entry(devices[0]->ordinal);
+    allocation->device = device;
+    allocation->source = source;
+    source = NULL;
     allocation->size = size;
     allocation->mapping_size = mapping_size;
-    status = hrx_mem_pool_backing_retain_allocation_source(
-        devices[0], HRX_MEMORY_TYPE_DEVICE_LOCAL,
-        HRX_BUFFER_USAGE_MAPPING_SOURCE, &allocation->source);
   }
   if (iree_status_is_ok(status)) {
     status = iree_hal_semaphore_create(
@@ -237,6 +257,7 @@ iree_status_t iree_hal_streaming_graph_allocation_create(
   } else {
     iree_hal_streaming_graph_allocation_release(allocation);
   }
+  hrx_mem_pool_release(source);
   return status;
 }
 
@@ -541,7 +562,7 @@ iree_status_t iree_hal_streaming_graph_allocation_enqueue(
             (iree_hal_semaphore_list_t){wait_count, wait_semaphores,
                                         wait_values},
             (iree_hal_semaphore_list_t){1, &allocation->timeline, &ready_value},
-            allocation->source, 1, &request, &block->buffer);
+            allocation->source->hal_pool, 1, &request, &block->buffer);
         if (iree_status_is_ok(status)) {
           allocation->value = ready_value;
           block->ready = allocation->timeline;
