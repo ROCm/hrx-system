@@ -17,6 +17,7 @@
 #include <thread>
 #include <vector>
 
+#include "amdf/gpu.h"
 #include "gtest/gtest.h"
 #include "libamdf/src/allocator.h"
 #include "libamdf/src/device.h"
@@ -251,6 +252,26 @@ class XdnaKernelQueueTest : public ::testing::Test {
 class XdnaKernelQueueCapacityTest
     : public XdnaKernelQueueTest,
       public ::testing::WithParamInterface<uint32_t> {};
+
+TEST_F(XdnaKernelQueueTest, RejectsGpuQueueInfoWithoutChangingOutputs) {
+  amdf_gpu_wddm_kernel_queue_info_t wddm = {
+      .type = AMDF_STRUCTURE_TYPE_GPU_WDDM_KERNEL_QUEUE_INFO,
+      .structure_size = sizeof(wddm),
+      .scheduler_id = 0xA5A5A5A5u,
+  };
+  amdf_kernel_queue_info_t info = {
+      .type = AMDF_STRUCTURE_TYPE_KERNEL_QUEUE_INFO,
+      .structure_size = sizeof(info),
+      .next = &wddm,
+      .maximum_command_count = 0xA5A5A5A5u,
+  };
+  const auto original_wddm = wddm;
+  const auto original_info = info;
+  EXPECT_EQ(amdf_kernel_queue_query_info(queue, &info),
+            amdf_make_api_status(AMDF_STATUS_CODE_UNSUPPORTED));
+  EXPECT_EQ(std::memcmp(&wddm, &original_wddm, sizeof(wddm)), 0);
+  EXPECT_EQ(std::memcmp(&info, &original_info, sizeof(info)), 0);
+}
 
 TEST_P(XdnaKernelQueueCapacityTest, HoldsAnEntirePendingWindow) {
   ASSERT_EQ(CreateQueue(GetParam()), AMDF_STATUS_OK);

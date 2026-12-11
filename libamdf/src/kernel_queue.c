@@ -37,13 +37,26 @@ amdf_status_t AMDF_CALL amdf_kernel_queue_query_info(
   if (queue == NULL) {
     return amdf_make_api_status(AMDF_STATUS_CODE_INVALID_ARGUMENT);
   }
-  const amdf_status_t status = amdf_structure_validate_extension(
+  amdf_status_t status = amdf_structure_validate_header(
       out_info, AMDF_STRUCTURE_TYPE_KERNEL_QUEUE_INFO,
-      sizeof(amdf_kernel_queue_info_t),
-      AMDF_STRUCTURE_TYPE_KERNEL_QUEUE_PROGRESS_OBSERVATION,
-      sizeof(amdf_kernel_queue_progress_observation_t));
+      sizeof(amdf_kernel_queue_info_t));
   if (!amdf_status_is_ok(status)) {
     return status;
+  }
+
+  amdf_output_structure_t* const extension = out_info->next;
+  if (extension != NULL) {
+    if (extension->type ==
+        AMDF_STRUCTURE_TYPE_KERNEL_QUEUE_PROGRESS_OBSERVATION) {
+      status = amdf_structure_validate_output(
+          extension, AMDF_STRUCTURE_TYPE_KERNEL_QUEUE_PROGRESS_OBSERVATION,
+          sizeof(amdf_kernel_queue_progress_observation_t));
+    } else {
+      status = queue->vtable->query_info_extension(queue, extension);
+    }
+    if (!amdf_status_is_ok(status)) {
+      return status;
+    }
   }
 
   const uint32_t structure_size = out_info->structure_size;
@@ -51,7 +64,9 @@ amdf_status_t AMDF_CALL amdf_kernel_queue_query_info(
   *out_info = queue->info;
   out_info->structure_size = structure_size;
   out_info->next = next;
-  if (next) {
+  if (extension != NULL &&
+      extension->type ==
+          AMDF_STRUCTURE_TYPE_KERNEL_QUEUE_PROGRESS_OBSERVATION) {
     ((amdf_kernel_queue_progress_observation_t*)next)->address =
         queue->progress_address;
   }

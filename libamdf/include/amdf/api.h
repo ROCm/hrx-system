@@ -430,12 +430,14 @@ typedef struct amdf_api_t {
   amdf_status_t(AMDF_CALL* memory_destroy)(
       amdf_memory_t* memory, amdf_memory_release_info_t* out_release_info);
 
-  /// Copies cached properties of `queue`. Exclusive native inactivation
-  /// withdraws the progress observation before it releases the mapping.
+  /// Copies cached properties of `queue` and one optional output extension.
+  /// Exclusive native inactivation withdraws the progress observation before
+  /// it releases the mapping. Engine-specific headers define their immutable
+  /// extension records; unsupported records fail without partial output.
   ///
   /// The operation is thread-safe and performs no system call, allocation,
   /// native progress query, retry, sleep, or device wait. No output is modified
-  /// when validation fails. It acquires no lock, initializes no state and
+  /// when the query fails. It acquires no lock, initializes no state and
   /// updates no ownership counters.
   amdf_status_t(AMDF_CALL* kernel_queue_query_info)(
       amdf_kernel_queue_t* queue, amdf_kernel_queue_info_t* out_info);

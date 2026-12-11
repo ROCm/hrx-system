@@ -441,7 +441,8 @@ typedef struct amdf_kernel_queue_info_t {
   amdf_structure_type_t type;
   /// Must be at least `sizeof(amdf_kernel_queue_info_t)`.
   uint32_t structure_size;
-  /// Optional amdf_kernel_queue_progress_observation_t output when advertised.
+  /// Optional single output extension supported by the queue implementation.
+  /// The core progress observation and engine-specific headers define records.
   void* next;
   /// Identity of the materialized device owning this queue.
   amdf_device_id_t device_id;

@@ -9,6 +9,7 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstring>
 #include <mutex>
 #include <thread>
 
@@ -25,6 +26,20 @@
 // Only native dependencies are controlled. Public submission and checked
 // retirement use the production shared queue implementation.
 struct amdf_gpu_umd_kernel_queue_t {
+  // Immutable native scheduling facts copied by the production query path.
+  amdf_gpu_wddm_kernel_queue_info_t wddm_info = {
+      .type = AMDF_STRUCTURE_TYPE_GPU_WDDM_KERNEL_QUEUE_INFO,
+      .structure_size = sizeof(amdf_gpu_wddm_kernel_queue_info_t),
+      .compute_preemption_status = AMDF_STATUS_OK,
+      .compute_preemption_granularity =
+          AMDF_GPU_WDDM_COMPUTE_PREEMPTION_GRANULARITY_DISPATCH,
+      .scheduler_id = 5,
+      .node_ordinal = 2,
+      .flags = AMDF_GPU_WDDM_KERNEL_QUEUE_FLAG_HARDWARE_SCHEDULING |
+               AMDF_GPU_WDDM_KERNEL_QUEUE_FLAG_FIRMWARE_STATE_SHADOWING,
+  };
+  // Result selected for the immutable scheduling-info query.
+  amdf_status_t wddm_query_status = AMDF_STATUS_OK;
   // Native completion frontier independent of software retirement.
   std::atomic<uint64_t> progress{0};
   // Host-visible hint independent of the point confirmed by checked status.
@@ -253,6 +268,67 @@ TEST_P(GpuKernelQueueTest,
   ASSERT_EQ(amdf_kernel_queue_destroy(queue), AMDF_STATUS_OK);
   queue = nullptr;
   EXPECT_EQ(device.native.queue.destroy_count, 1u);
+}
+
+TEST_P(GpuKernelQueueTest, WddmSchedulingInfoRemainsCachedAfterFailure) {
+  amdf_gpu_wddm_kernel_queue_info_t wddm = {
+      .type = AMDF_STRUCTURE_TYPE_GPU_WDDM_KERNEL_QUEUE_INFO,
+      .structure_size = sizeof(wddm),
+  };
+  amdf_kernel_queue_info_t info = {
+      .type = AMDF_STRUCTURE_TYPE_KERNEL_QUEUE_INFO,
+      .structure_size = sizeof(info),
+      .next = &wddm,
+  };
+  ASSERT_EQ(amdf_kernel_queue_query_info(queue, &info), AMDF_STATUS_OK);
+  EXPECT_EQ(wddm.compute_preemption_status, AMDF_STATUS_OK);
+  EXPECT_EQ(wddm.compute_preemption_granularity,
+            AMDF_GPU_WDDM_COMPUTE_PREEMPTION_GRANULARITY_DISPATCH);
+  EXPECT_EQ(wddm.scheduler_id, 5u);
+  EXPECT_EQ(wddm.node_ordinal, 2u);
+  EXPECT_EQ(wddm.flags,
+            AMDF_GPU_WDDM_KERNEL_QUEUE_FLAG_HARDWARE_SCHEDULING |
+                AMDF_GPU_WDDM_KERNEL_QUEUE_FLAG_FIRMWARE_STATE_SHADOWING);
+
+  device.native.queue.terminal_status =
+      amdf_make_api_status(AMDF_STATUS_CODE_DEVICE_LOST);
+  wddm = {
+      .type = AMDF_STRUCTURE_TYPE_GPU_WDDM_KERNEL_QUEUE_INFO,
+      .structure_size = sizeof(wddm),
+  };
+  ASSERT_EQ(amdf_kernel_queue_query_info(queue, &info), AMDF_STATUS_OK);
+  EXPECT_EQ(wddm.scheduler_id, 5u);
+  EXPECT_EQ(wddm.node_ordinal, 2u);
+}
+
+TEST_P(GpuKernelQueueTest, FailedWddmInfoQueryPreservesEveryOutput) {
+  auto& native = device.native.queue;
+  native.wddm_query_status = amdf_make_api_status(AMDF_STATUS_CODE_UNSUPPORTED);
+  amdf_gpu_wddm_kernel_queue_info_t wddm = {
+      .type = AMDF_STRUCTURE_TYPE_GPU_WDDM_KERNEL_QUEUE_INFO,
+      .structure_size = sizeof(wddm),
+      .scheduler_id = 0xA5A5A5A5u,
+  };
+  amdf_kernel_queue_info_t info = {
+      .type = AMDF_STRUCTURE_TYPE_KERNEL_QUEUE_INFO,
+      .structure_size = sizeof(info),
+      .next = &wddm,
+      .maximum_command_count = 0xA5A5A5A5u,
+  };
+  const auto original_wddm = wddm;
+  const auto original_info = info;
+  EXPECT_EQ(amdf_kernel_queue_query_info(queue, &info),
+            native.wddm_query_status);
+  EXPECT_EQ(std::memcmp(&wddm, &original_wddm, sizeof(wddm)), 0);
+  EXPECT_EQ(std::memcmp(&info, &original_info, sizeof(info)), 0);
+
+  native.wddm_query_status = AMDF_STATUS_OK;
+  wddm.structure_size = sizeof(wddm) - 1;
+  const auto invalid_wddm = wddm;
+  EXPECT_EQ(amdf_kernel_queue_query_info(queue, &info),
+            amdf_make_api_status(AMDF_STATUS_CODE_INVALID_ARGUMENT));
+  EXPECT_EQ(std::memcmp(&wddm, &invalid_wddm, sizeof(wddm)), 0);
+  EXPECT_EQ(std::memcmp(&info, &original_info, sizeof(info)), 0);
 }
 
 TEST_P(GpuKernelQueueTest, MappingAndCommandsShareProgressAndCapacity) {
@@ -794,6 +870,7 @@ amdf_gpu_umd_device_t* amdf_gpu_device_get_umd(amdf_device_t* device) {
 const amdf_gpu_umd_api_t* amdf_gpu_device_get_umd_api(const amdf_device_t*) {
   static const amdf_gpu_umd_api_t api = {
       .kernel_queue_create = amdf_gpu_umd_kernel_queue_create,
+      .kernel_queue_query_wddm_info = amdf_gpu_umd_kernel_queue_query_wddm_info,
       .kernel_queue_mapping_capacity =
           amdf_gpu_umd_kernel_queue_mapping_capacity,
       .kernel_queue_query_notification_types =
@@ -816,6 +893,15 @@ amdf_status_t amdf_gpu_umd_kernel_queue_create(
     amdf_gpu_umd_device_t* device, amdf_queue_command_type_t,
     amdf_gpu_umd_kernel_queue_t** out_queue) {
   *out_queue = &device->queue;
+  return AMDF_STATUS_OK;
+}
+amdf_status_t amdf_gpu_umd_kernel_queue_query_wddm_info(
+    const amdf_gpu_umd_kernel_queue_t* queue,
+    amdf_gpu_wddm_kernel_queue_info_t* out_info) {
+  if (!amdf_status_is_ok(queue->wddm_query_status)) {
+    return queue->wddm_query_status;
+  }
+  *out_info = queue->wddm_info;
   return AMDF_STATUS_OK;
 }
 amdf_status_t amdf_gpu_umd_kernel_queue_submit(

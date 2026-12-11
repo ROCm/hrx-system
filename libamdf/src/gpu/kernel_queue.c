@@ -204,7 +204,39 @@ static amdf_status_t amdf_gpu_kernel_queue_update_memory(
   return status;
 }
 
+static amdf_status_t amdf_gpu_kernel_queue_query_info_extension(
+    amdf_kernel_queue_t* base_queue, amdf_output_structure_t* out_extension) {
+  if (out_extension->type != AMDF_STRUCTURE_TYPE_GPU_WDDM_KERNEL_QUEUE_INFO) {
+    return amdf_make_api_status(AMDF_STATUS_CODE_UNSUPPORTED);
+  }
+  amdf_status_t status = amdf_structure_validate_output(
+      out_extension, AMDF_STRUCTURE_TYPE_GPU_WDDM_KERNEL_QUEUE_INFO,
+      sizeof(amdf_gpu_wddm_kernel_queue_info_t));
+  if (!amdf_status_is_ok(status)) {
+    return status;
+  }
+
+  amdf_gpu_kernel_queue_t* queue = (amdf_gpu_kernel_queue_t*)base_queue;
+  amdf_gpu_wddm_kernel_queue_info_t value = {
+      .type = AMDF_STRUCTURE_TYPE_GPU_WDDM_KERNEL_QUEUE_INFO,
+      .structure_size = sizeof(value),
+  };
+  status = queue->umd_api->kernel_queue_query_wddm_info(queue->umd, &value);
+  if (!amdf_status_is_ok(status)) {
+    return status;
+  }
+  amdf_gpu_wddm_kernel_queue_info_t* out_info =
+      (amdf_gpu_wddm_kernel_queue_info_t*)out_extension;
+  const uint32_t structure_size = out_info->structure_size;
+  void* const next = out_info->next;
+  *out_info = value;
+  out_info->structure_size = structure_size;
+  out_info->next = next;
+  return AMDF_STATUS_OK;
+}
+
 static const amdf_kernel_queue_vtable_t amdf_gpu_kernel_queue_vtable = {
+    .query_info_extension = amdf_gpu_kernel_queue_query_info_extension,
     .query_status = amdf_gpu_kernel_queue_query_status,
     .refresh_status = amdf_gpu_kernel_queue_refresh_status,
     .request_notification = amdf_gpu_kernel_queue_request_notification,

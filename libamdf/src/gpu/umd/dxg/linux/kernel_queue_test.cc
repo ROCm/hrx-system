@@ -118,6 +118,20 @@ amdf_dxg_provider_result_t FakeCreateQueue(
   out_info->progress_fence_device_address = 0x10000;
   out_info->context_handle = 0x30;
   out_info->queue_handle = state->has_hardware_queue ? 0x40 : 0;
+  out_info->wddm = {
+      .type = AMDF_STRUCTURE_TYPE_GPU_WDDM_KERNEL_QUEUE_INFO,
+      .structure_size = sizeof(out_info->wddm),
+      .compute_preemption_status =
+          amdf_make_api_status(AMDF_STATUS_CODE_UNSUPPORTED),
+      .compute_preemption_granularity =
+          AMDF_GPU_WDDM_COMPUTE_PREEMPTION_GRANULARITY_UNKNOWN,
+      .scheduler_id = 13,
+      .node_ordinal = 4,
+      .flags = static_cast<amdf_gpu_wddm_kernel_queue_flags_t>(
+          state->has_hardware_queue
+              ? AMDF_GPU_WDDM_KERNEL_QUEUE_FLAG_HARDWARE_SCHEDULING
+              : 0),
+  };
   *out_native_status = 0;
   *out_queue = reinterpret_cast<amdf_dxg_provider_gpu_kernel_queue_t*>(state);
   return AMDF_DXG_PROVIDER_RESULT_SUCCESS;
@@ -313,6 +327,27 @@ TEST_P(LinuxDxgKernelQueueTest,
             &state_.progress);
   ASSERT_EQ(amdf_gpu_linux_dxg_kernel_queue_inactivate(queue_), AMDF_STATUS_OK);
   EXPECT_EQ(amdf_gpu_linux_dxg_kernel_queue_progress_address(queue_), nullptr);
+}
+
+TEST_P(LinuxDxgKernelQueueTest,
+       SchedulingInfoIsCachedAcrossNativeInactivation) {
+  amdf_gpu_wddm_kernel_queue_info_t info = {};
+  ASSERT_EQ(amdf_gpu_linux_dxg_kernel_queue_query_wddm_info(queue_, &info),
+            AMDF_STATUS_OK);
+  EXPECT_EQ(info.compute_preemption_status,
+            amdf_make_api_status(AMDF_STATUS_CODE_UNSUPPORTED));
+  EXPECT_EQ(info.compute_preemption_granularity,
+            AMDF_GPU_WDDM_COMPUTE_PREEMPTION_GRANULARITY_UNKNOWN);
+  EXPECT_EQ(info.scheduler_id, 13u);
+  EXPECT_EQ(info.node_ordinal, 4u);
+  EXPECT_EQ(info.flags, AMDF_GPU_WDDM_KERNEL_QUEUE_FLAG_HARDWARE_SCHEDULING);
+
+  ASSERT_EQ(amdf_gpu_linux_dxg_kernel_queue_inactivate(queue_), AMDF_STATUS_OK);
+  info = {};
+  ASSERT_EQ(amdf_gpu_linux_dxg_kernel_queue_query_wddm_info(queue_, &info),
+            AMDF_STATUS_OK);
+  EXPECT_EQ(info.scheduler_id, 13u);
+  EXPECT_EQ(info.node_ordinal, 4u);
 }
 
 TEST_P(LinuxDxgKernelQueueTest, CreatesColdQueueWithCompleteCapabilities) {

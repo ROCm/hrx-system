@@ -206,6 +206,24 @@ amdf_dxg_provider_result_t CreateNativeQueue(
               : create_fence.Info.MonitoredFence.FenceValueGPUVirtualAddress,
       .context_handle = queue->context,
       .queue_handle = queue->handle,
+      .wddm =
+          {
+              .type = AMDF_STRUCTURE_TYPE_GPU_WDDM_KERNEL_QUEUE_INFO,
+              .structure_size = sizeof(amdf_gpu_wddm_kernel_queue_info_t),
+              .compute_preemption_status =
+                  amdf_make_api_status(AMDF_STATUS_CODE_UNSUPPORTED),
+              .compute_preemption_granularity =
+                  AMDF_GPU_WDDM_COMPUTE_PREEMPTION_GRANULARITY_UNKNOWN,
+              .scheduler_id = profile->scheduler_id,
+              .node_ordinal = profile->node_ordinal,
+              .flags = static_cast<amdf_gpu_wddm_kernel_queue_flags_t>(
+                  (profile->uses_hardware_scheduling
+                       ? AMDF_GPU_WDDM_KERNEL_QUEUE_FLAG_HARDWARE_SCHEDULING
+                       : 0) |
+                  (adapter->private_info.supports_firmware_state_shadowing
+                       ? AMDF_GPU_WDDM_KERNEL_QUEUE_FLAG_FIRMWARE_STATE_SHADOWING
+                       : 0)),
+          },
   };
   adapter->live_queue_count.fetch_add(1, std::memory_order_release);
   *out_info = info;

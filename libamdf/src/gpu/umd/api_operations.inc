@@ -159,6 +159,11 @@ AMDF_GPU_UMD_PLATFORM_OPERATION(amdf_status_t, kernel_queue_create,
                                 (amdf_gpu_umd_device_t * device,
                                  amdf_queue_command_type_t command_type,
                                  amdf_gpu_umd_kernel_queue_t** out_queue))
+// Copies immutable WDDM/DXG queue scheduling facts.
+AMDF_GPU_UMD_PLATFORM_OPERATION(
+    amdf_status_t, kernel_queue_query_wddm_info,
+    (const amdf_gpu_umd_kernel_queue_t* queue,
+     amdf_gpu_wddm_kernel_queue_info_t* out_info))
 // Returns queue-ordered mapping capacity.
 AMDF_GPU_UMD_PLATFORM_OPERATION(uint32_t, kernel_queue_mapping_capacity,
                                 (const amdf_gpu_umd_kernel_queue_t* queue))

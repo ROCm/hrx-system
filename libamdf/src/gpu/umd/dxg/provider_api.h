@@ -11,6 +11,7 @@
 #include <stdint.h>
 
 #include "amdf/amdf.h"
+#include "amdf/gpu.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -192,6 +193,8 @@ typedef struct amdf_dxg_provider_gpu_kernel_queue_info_t {
   uint32_t context_handle;
   // Hardware queue for native dependencies, or zero for a SWS context.
   uint32_t queue_handle;
+  // Immutable WDDM/DXG scheduling facts established during construction.
+  amdf_gpu_wddm_kernel_queue_info_t wddm;
 } amdf_dxg_provider_gpu_kernel_queue_info_t;
 
 // Native input for a same-adapter committed D3D12 buffer import.

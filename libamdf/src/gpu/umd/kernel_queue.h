@@ -10,6 +10,7 @@
 #include <stdint.h>
 
 #include "amdf/amdf.h"
+#include "amdf/gpu.h"
 #include "libamdf/src/gpu/umd/device.h"
 #include "libamdf/src/wait.h"
 
@@ -44,6 +45,12 @@ amdf_status_t amdf_gpu_umd_kernel_queue_request_notification(
 amdf_status_t amdf_gpu_umd_kernel_queue_create(
     amdf_gpu_umd_device_t* device, amdf_queue_command_type_t command_type,
     amdf_gpu_umd_kernel_queue_t** out_queue);
+
+// Copies immutable WDDM/DXG scheduling facts cached at queue creation. No
+// native call, allocation, lock or mutable queue-state observation is allowed.
+amdf_status_t amdf_gpu_umd_kernel_queue_query_wddm_info(
+    const amdf_gpu_umd_kernel_queue_t* queue,
+    amdf_gpu_wddm_kernel_queue_info_t* out_info);
 
 // Publishes one immutable native command range with the supplied progress
 // point. Common code assigns successive points starting at one, excludes

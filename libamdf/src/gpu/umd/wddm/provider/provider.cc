@@ -43,12 +43,6 @@ uint32_t QueryPrivateAdapter(void* context, uint32_t adapter_handle,
   return static_cast<uint32_t>(kmt->query_adapter_info(&query));
 }
 
-bool IsUnsupportedAdapterStatus(uint32_t status) {
-  return status == static_cast<uint32_t>(STATUS_OBJECT_NAME_NOT_FOUND) ||
-         status == static_cast<uint32_t>(STATUS_REVISION_MISMATCH) ||
-         status == static_cast<uint32_t>(STATUS_NOT_SUPPORTED);
-}
-
 amdf_dxg_provider_result_t MapPrivateResult(amdf_dxg_private_result_t result,
                                             uint32_t* inout_native_status) {
   switch (result) {
@@ -61,7 +55,8 @@ amdf_dxg_provider_result_t MapPrivateResult(amdf_dxg_private_result_t result,
         *inout_native_status = 0;
         return AMDF_DXG_PROVIDER_RESULT_RESOURCE_EXHAUSTED;
       }
-      if (IsUnsupportedAdapterStatus(*inout_native_status)) {
+      if (amdf::wddm_provider::IsUnsupportedAdapterQueryStatus(
+              *inout_native_status)) {
         *inout_native_status = 0;
         return AMDF_DXG_PROVIDER_RESULT_UNSUPPORTED;
       }
@@ -135,6 +130,8 @@ amdf_dxg_provider_result_t GpuAdapterOpenImpl(
   amdf_dxg_private_initialize_queue_profiles(&adapter->private_info,
                                              &adapter->pm4_queue_profile,
                                              &adapter->sdma_queue_profile);
+  amdf::wddm_provider::QueryGpuComputePreemption(adapter.get(),
+                                                 open_info.adapter_handle);
   PopulateGpuProperties(*adapter.get(), out_properties);
   *out_adapter = adapter.release();
   return AMDF_DXG_PROVIDER_RESULT_SUCCESS;

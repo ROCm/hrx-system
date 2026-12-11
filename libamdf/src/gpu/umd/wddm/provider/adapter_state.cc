@@ -6,6 +6,8 @@
 
 #include "libamdf/src/gpu/umd/wddm/provider/adapter_state.h"
 
+#include <ntstatus.h>
+
 #include <cassert>
 
 amdf_dxg_provider_gpu_adapter_t::~amdf_dxg_provider_gpu_adapter_t() {
@@ -13,6 +15,65 @@ amdf_dxg_provider_gpu_adapter_t::~amdf_dxg_provider_gpu_adapter_t() {
 }
 
 namespace amdf::wddm_provider {
+
+bool IsUnsupportedAdapterQueryStatus(uint32_t status) noexcept {
+  return status == static_cast<uint32_t>(STATUS_OBJECT_NAME_NOT_FOUND) ||
+         status == static_cast<uint32_t>(STATUS_REVISION_MISMATCH) ||
+         status == static_cast<uint32_t>(STATUS_NOT_SUPPORTED);
+}
+
+void QueryGpuComputePreemption(amdf_dxg_provider_gpu_adapter_t* adapter,
+                               uint32_t adapter_handle) noexcept {
+  D3DKMT_WDDM_1_2_CAPS capabilities = {};
+  amdf_status_t status = amdf_kmt_query_adapter_info(
+      adapter->kmt, static_cast<D3DKMT_HANDLE>(adapter_handle),
+      KMTQAITYPE_WDDM_1_2_CAPS, &capabilities, sizeof(capabilities));
+  if (!amdf_status_is_ok(status)) {
+    const uint32_t code = amdf_status_code(status);
+    if (amdf_status_domain(status) == AMDF_STATUS_DOMAIN_NTSTATUS &&
+        IsUnsupportedAdapterQueryStatus(code)) {
+      status = amdf_make_api_status(AMDF_STATUS_CODE_UNSUPPORTED);
+    }
+    adapter->compute_preemption_status = status;
+    adapter->compute_preemption_granularity =
+        AMDF_GPU_WDDM_COMPUTE_PREEMPTION_GRANULARITY_UNKNOWN;
+    return;
+  }
+
+  switch (capabilities.PreemptionCaps.ComputePreemptionGranularity) {
+    case D3DKMDT_COMPUTE_PREEMPTION_NONE:
+      adapter->compute_preemption_granularity =
+          AMDF_GPU_WDDM_COMPUTE_PREEMPTION_GRANULARITY_NONE;
+      break;
+    case D3DKMDT_COMPUTE_PREEMPTION_DMA_BUFFER_BOUNDARY:
+      adapter->compute_preemption_granularity =
+          AMDF_GPU_WDDM_COMPUTE_PREEMPTION_GRANULARITY_DMA_BUFFER;
+      break;
+    case D3DKMDT_COMPUTE_PREEMPTION_DISPATCH_BOUNDARY:
+      adapter->compute_preemption_granularity =
+          AMDF_GPU_WDDM_COMPUTE_PREEMPTION_GRANULARITY_DISPATCH;
+      break;
+    case D3DKMDT_COMPUTE_PREEMPTION_THREAD_GROUP_BOUNDARY:
+      adapter->compute_preemption_granularity =
+          AMDF_GPU_WDDM_COMPUTE_PREEMPTION_GRANULARITY_THREAD_GROUP;
+      break;
+    case D3DKMDT_COMPUTE_PREEMPTION_THREAD_BOUNDARY:
+      adapter->compute_preemption_granularity =
+          AMDF_GPU_WDDM_COMPUTE_PREEMPTION_GRANULARITY_THREAD;
+      break;
+    case D3DKMDT_COMPUTE_PREEMPTION_SHADER_BOUNDARY:
+      adapter->compute_preemption_granularity =
+          AMDF_GPU_WDDM_COMPUTE_PREEMPTION_GRANULARITY_SHADER;
+      break;
+    default:
+      adapter->compute_preemption_status =
+          amdf_make_api_status(AMDF_STATUS_CODE_UNSUPPORTED);
+      adapter->compute_preemption_granularity =
+          AMDF_GPU_WDDM_COMPUTE_PREEMPTION_GRANULARITY_UNKNOWN;
+      return;
+  }
+  adapter->compute_preemption_status = AMDF_STATUS_OK;
+}
 
 const amdf_dxg_private_queue_profile_t* SelectGpuKernelQueueProfile(
     const amdf_dxg_provider_gpu_adapter_t* adapter,
