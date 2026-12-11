@@ -92,8 +92,7 @@ hrx_status_t hrx_device_query_queue_family(hrx_device_t device,
   }
   *out_info = (hrx_queue_family_info_t){
       .provisioned_queue_count = spec->provisioned_queue_count,
-      .supports_acquisition = iree_any_bit_set(
-          spec->flags, IREE_HAL_QUEUE_FAMILY_SPEC_FLAG_DYNAMIC_ACQUISITION),
+      .maximum_queue_count = spec->maximum_queue_count,
       .roles = spec->role_flags,
       .placements = spec->placement_capabilities,
       .features = spec->supported_queue_features,

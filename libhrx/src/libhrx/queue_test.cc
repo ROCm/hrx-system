@@ -43,6 +43,7 @@ TEST_F(CpuQueueTest, ProvisionedInventoryHasStableBorrowedIdentity) {
     hrx_queue_family_info_t info;
     IREE_ASSERT_OK(hrx_status_to_iree(
         hrx_device_query_queue_family(device_, family, &info)));
+    EXPECT_GE(info.maximum_queue_count, info.provisioned_queue_count);
     for (uint32_t ordinal = 0; ordinal < info.provisioned_queue_count;
          ++ordinal) {
       hrx_queue_t queue = hrx_device_get_queue(device_, family, ordinal);
@@ -65,7 +66,7 @@ TEST_F(CpuQueueTest, AcquisitionIsDistinctAndDoesNotChangeInventory) {
   hrx_queue_family_info_t info;
   IREE_ASSERT_OK(
       hrx_status_to_iree(hrx_device_query_queue_family(device_, 0, &info)));
-  ASSERT_TRUE(info.supports_acquisition);
+  ASSERT_GT(info.maximum_queue_count, info.provisioned_queue_count);
   hrx::runtime::queue_ptr first;
   hrx::runtime::queue_ptr second;
   IREE_ASSERT_OK(hrx_status_to_iree(
@@ -79,6 +80,7 @@ TEST_F(CpuQueueTest, AcquisitionIsDistinctAndDoesNotChangeInventory) {
   IREE_ASSERT_OK(
       hrx_status_to_iree(hrx_device_query_queue_family(device_, 0, &after)));
   EXPECT_EQ(after.provisioned_queue_count, info.provisioned_queue_count);
+  EXPECT_EQ(after.maximum_queue_count, info.maximum_queue_count);
   for (uint32_t i = 0; i < info.provisioned_queue_count; ++i) {
     EXPECT_NE(first.get()->hal_queue,
               hrx_device_get_queue(device_, 0, i)->hal_queue);

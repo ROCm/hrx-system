@@ -13,13 +13,15 @@ struct StreamGraphResources {
   void CreateStream(hrx_device_t device, uint32_t family_ordinal,
                     const hrx_queue_family_info_t& family) {
     hrx_queue_t queue = nullptr;
-    if (family.supports_acquisition) {
+    const bool supports_acquisition =
+        family.maximum_queue_count > family.provisioned_queue_count;
+    if (supports_acquisition) {
       REQUIRE_OK(hrx().queue_acquire(device, family_ordinal, nullptr, &queue));
     } else {
       queue = hrx().device_get_queue(device, family_ordinal, 0);
     }
     hrx_status_t status = hrx().stream_create(queue, 0, &stream);
-    if (family.supports_acquisition) {
+    if (supports_acquisition) {
       hrx().queue_release(queue);
     }
     REQUIRE_OK(status);
@@ -140,7 +142,7 @@ TEST_CASE_METHOD(HrxTestFixture,
     REQUIRE_OK(
         hrx().device_query_queue_family(device_, family_ordinal, &family));
     if (!(family.roles & HRX_QUEUE_ROLE_TRANSFER) ||
-        (!family.provisioned_queue_count && !family.supports_acquisition)) {
+        !family.maximum_queue_count) {
       continue;
     }
     CAPTURE(family_ordinal, family.roles);
@@ -215,7 +217,7 @@ TEST_CASE_METHOD(HrxTestFixture,
     hrx_queue_family_info_t family;
     REQUIRE_OK(hrx().device_query_queue_family(device_, i, &family));
     if (i != recording_family && (family.roles & HRX_QUEUE_ROLE_TRANSFER) &&
-        (family.provisioned_queue_count || family.supports_acquisition)) {
+        family.maximum_queue_count) {
       launch_family_ordinal = i;
       launch_family = family;
       break;

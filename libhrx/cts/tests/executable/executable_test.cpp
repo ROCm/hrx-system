@@ -108,7 +108,7 @@ class GraphVisibilityTest : public HrxTestFixture {
     hrx_queue_family_info_t family;
     REQUIRE_OK(
         hrx().device_query_queue_family(device_, family_ordinal, &family));
-    if (!family.supports_acquisition) {
+    if (family.maximum_queue_count == family.provisioned_queue_count) {
       SKIP("compute queue family does not support acquiring another queue");
     }
     hrx_queue_t queue = nullptr;

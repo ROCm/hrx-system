@@ -307,8 +307,12 @@ typedef struct hrx_queue_params_t {
 typedef struct hrx_queue_family_info_t {
   // Number of device-owned queues available through hrx_device_get_queue.
   uint32_t provisioned_queue_count;
-  // Whether this family permits acquiring additional distinct queues.
-  bool supports_acquisition;
+  // Admission ceiling for simultaneously live queues in this family,
+  // including provisioned and dynamically acquired queues. A greater value
+  // than the provisioned count permits dynamic acquisition. This is not
+  // remaining capacity or hardware residency; another required resource can
+  // make an acquisition fail before the ceiling is reached.
+  uint32_t maximum_queue_count;
   // Operations supported by queues in this family.
   hrx_queue_role_flags_t roles;
   // Supported explicit command-storage localities. DEFAULT is always valid.
