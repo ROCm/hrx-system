@@ -191,23 +191,29 @@ typedef struct loom_target_vector_packet_policy_t {
 bool loom_target_vector_packet_policy_requires_packets(
     const loom_target_vector_packet_policy_t* policy, loom_type_t vector_type);
 
-// Scoped vector lane-count projection for one contract query. An all-zero
-// value reads authored types directly. A populated projection presents static
-// vectors with either authored lane count as rank-one vectors with its paired
-// projected lane count without mutating source IR. Most operations use only
-// the primary pair. The secondary pair represents rate-changing operations
-// whose logical and storage vectors have different lane counts. Source-memory
-// matching sees the same projected lane count while retaining every authored
-// address, layout, alignment, and execution fact.
+// Companion for a query that changes the number of lanes between inputs and
+// outputs. Both this record and its optional shapes are borrowed by the query.
+typedef struct loom_target_contract_vector_companion_t {
+  // Second authored static vector lane count.
+  uint32_t source_lane_count;
+  // Packet lanes corresponding to the second count.
+  uint32_t projected_lane_count;
+  // Optional packet shapes indexed by primary (0) and companion (1) count.
+  // Only dimensions and encoding are projected. Elements remain value-specific.
+  const loom_type_t* packet_shapes;
+} loom_target_contract_vector_companion_t;
+
+// Scoped projection for one read-only contract query. An empty projection
+// reads authored types directly. An ordinary projection presents rank-one
+// packets. A rate-changing operation can supply a second count and the exact
+// shapes needed to preserve its axis. Address and execution facts stay intact.
 typedef struct loom_target_contract_vector_lane_projection_t {
   // Authored static vector lane count selected for projection.
   uint32_t source_lane_count;
-  // Rank-one vector lane count presented to the contract query.
+  // Packet lanes corresponding to the primary count.
   uint32_t projected_lane_count;
-  // Optional second authored static vector lane count selected for projection.
-  uint32_t secondary_source_lane_count;
-  // Rank-one vector lane count paired with |secondary_source_lane_count|.
-  uint32_t secondary_projected_lane_count;
+  // Optional second count and shapes for a paired projection.
+  const loom_target_contract_vector_companion_t* companion;
 } loom_target_contract_vector_lane_projection_t;
 
 // Returns the vector lane count visible to a projected contract query. Facts
@@ -219,9 +225,9 @@ static inline uint32_t loom_target_contract_query_vector_lane_count(
       authored_lane_count == projection.source_lane_count) {
     return projection.projected_lane_count;
   }
-  if (projection.secondary_source_lane_count != 0 &&
-      authored_lane_count == projection.secondary_source_lane_count) {
-    return projection.secondary_projected_lane_count;
+  if (projection.companion &&
+      authored_lane_count == projection.companion->source_lane_count) {
+    return projection.companion->projected_lane_count;
   }
   return authored_lane_count;
 }

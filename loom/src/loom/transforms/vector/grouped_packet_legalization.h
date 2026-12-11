@@ -13,12 +13,12 @@
 extern "C" {
 #endif
 
-// Partitions static grouped dot products and rank-one interleave/deinterleave
+// Partitions static grouped dot products and interleave/deinterleave
 // operations into packets admitted by the target contract. Each input and
-// result retains its authored grouping ratio and row-major order. Slices
-// consume the original SSA values, including any captured memory reads. Dynamic
-// shapes and operations without a complete bounded native partition remain with
-// ordinary legalization.
+// result retains its grouping ratio and all lanes below the selected axis.
+// Slices consume the original SSA values, including any captured memory reads.
+// Dynamic shapes and operations without a complete bounded native partition
+// remain with ordinary legalization.
 //
 // This provider performs native-target rewrites and precedes the reference
 // provider so the caller's legalization policy governs any decomposition.

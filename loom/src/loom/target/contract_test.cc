@@ -174,11 +174,14 @@ TEST(TargetContractIndexTest, FindsSourceGraphOperationKinds) {
 }
 
 TEST(TargetContractVectorLaneProjectionTest, ProjectsIndependentLaneCounts) {
+  const loom_target_contract_vector_companion_t companion = {
+      .source_lane_count = 17,
+      .projected_lane_count = 8,
+  };
   const loom_target_contract_vector_lane_projection_t projection = {
       .source_lane_count = 65,
       .projected_lane_count = 32,
-      .secondary_source_lane_count = 17,
-      .secondary_projected_lane_count = 8,
+      .companion = &companion,
   };
 
   EXPECT_EQ(loom_target_contract_query_vector_lane_count(projection, 65), 32u);
@@ -187,11 +190,14 @@ TEST(TargetContractVectorLaneProjectionTest, ProjectsIndependentLaneCounts) {
 }
 
 TEST(TargetContractVectorLaneProjectionTest, PrimaryProjectionHasPriority) {
+  const loom_target_contract_vector_companion_t companion = {
+      .source_lane_count = 17,
+      .projected_lane_count = 8,
+  };
   const loom_target_contract_vector_lane_projection_t projection = {
       .source_lane_count = 17,
       .projected_lane_count = 16,
-      .secondary_source_lane_count = 17,
-      .secondary_projected_lane_count = 8,
+      .companion = &companion,
   };
 
   EXPECT_EQ(loom_target_contract_query_vector_lane_count(projection, 17), 16u);
