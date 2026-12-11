@@ -549,12 +549,20 @@ iree_status_t loom_serve_text_source_compile_control(
       IREE_SVL("capture_epoch"),  IREE_SVL("request_defaults"),
       IREE_SVL("prepare_request")};
   const bool encodes = options->mode == LOOM_SERVE_TEXT_MODE_ENCODE;
-  return loom_runtime_program_compile_service_cached(
+  const iree_string_view_t masked_roles[] = {
+      IREE_SVL(LOOM_SERVE_TEXT_ROLE_ENCODE_EPOCH_MASKED),
+      IREE_SVL(LOOM_SERVE_TEXT_ROLE_MODEL_VOCAB_SIZE),
+  };
+  const iree_string_view_list_t optional_roles =
+      encodes ? (iree_string_view_list_t){0}
+              : (iree_string_view_list_t){IREE_ARRAYSIZE(masked_roles),
+                                          masked_roles};
+  return loom_runtime_program_compile_service_optional_cached(
       jit, source->environment, &options->sources, options->sources.control,
       encodes ? IREE_ARRAYSIZE(encoding_roots)
               : IREE_ARRAYSIZE(generation_roots),
       encodes ? encoding_roots : generation_roots, (iree_string_view_list_t){0},
-      source->host_allocator, &source->module);
+      optional_roles, source->host_allocator, &source->module);
 }
 
 void loom_serve_text_source_deinitialize(loom_serve_text_source_t* source) {

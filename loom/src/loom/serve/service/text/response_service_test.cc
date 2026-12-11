@@ -385,4 +385,270 @@ TEST_P(TextResponseServiceTest, GrowthFailureCannotPublishPartialSuccess) {
 INSTANTIATE_TEST_SUITE_P(DecodedBytes, TextResponseServiceTest,
                          ::testing::Values(8193, 65535));
 
+class TextConstrainedServiceTest : public SourceTextServiceTest {
+ protected:
+  bool NeedsStandaloneModel() const override { return false; }
+
+  void AllocateWithTokenizerJson(const std::string& json_contents,
+                                 const std::string& control_override = "") {
+    tokenizer_path_ =
+        iree::testing::MakeTempFilePath("constrained_tok", ".json");
+    std::ofstream out(tokenizer_path_);
+    out << json_contents;
+    out.close();
+    ASSERT_TRUE(out.good());
+    auto options = ModelOptions();
+    options.tokenizer_path = iree_make_cstring_view(tokenizer_path_.c_str());
+    if (!control_override.empty()) {
+      options.sources.control =
+          iree_make_cstring_view(control_override.c_str());
+    }
+    IREE_ASSERT_OK(loom_serve_text_model_allocate(
+        device_, storage_owner_, &options, host_allocator_, &model_));
+  }
+
+  static std::string StreamContent(const std::string& response) {
+    EXPECT_EQ(response.find("HTTP/1.1 200"), 0u) << response;
+    EXPECT_NE(response.find("data: [DONE]"), std::string::npos) << response;
+    std::string out;
+    const std::string marker = "\"content\":\"";
+    size_t pos = 0;
+    while ((pos = response.find(marker, pos)) != std::string::npos) {
+      pos += marker.size();
+      while (pos < response.size() && response[pos] != '"') {
+        if (response[pos] == '\\' && pos + 1 < response.size()) {
+          out.push_back(response[pos + 1]);
+          pos += 2;
+        } else {
+          out.push_back(response[pos++]);
+        }
+      }
+      ++pos;
+    }
+    return out;
+  }
+
+  std::string tokenizer_path_;
+};
+
+TEST_F(TextConstrainedServiceTest,
+       JsonObjectStreamingAndNonStreamingStopLengthAndHttpGates) {
+  AllocateWithTokenizerJson(R"({
+    "added_tokens":[{"id":3,"content":"#","special":true,"single_word":false,"lstrip":false,"rstrip":false,"normalized":false}],
+    "decoder":{"type":"ByteFallback"},
+    "model":{"type":"BPE","vocab":{"a":0,"{":1,"}":2,"#":3},"merges":[]}
+  })");
+  ASSERT_NO_FATAL_FAILURE(Start(3));
+
+  for (bool streaming : {false, true}) {
+    SCOPED_TRACE(streaming);
+    const std::string stop_body =
+        std::string(R"({"model":"fixture-text","stream":)") +
+        (streaming ? "true" : "false") +
+        R"(,"max_tokens":16,"response_format":{"type":"json_object"},"messages":[{"role":"user","content":"a"}]})";
+    const auto stop_resp = Read(Send(stop_body));
+    ASSERT_EQ(stop_resp.find("HTTP/1.1 200"), 0u) << stop_resp;
+    EXPECT_NE(stop_resp.find(R"("finish_reason":"stop")"), std::string::npos)
+        << stop_resp;
+    if (streaming) {
+      EXPECT_EQ(StreamContent(stop_resp), "{}");
+    } else {
+      EXPECT_NE(stop_resp.find(R"("content":"{}")"), std::string::npos)
+          << stop_resp;
+    }
+
+    const std::string len_body =
+        std::string(R"({"model":"fixture-text","stream":)") +
+        (streaming ? "true" : "false") +
+        R"(,"max_tokens":1,"response_format":{"type":"json_object"},"messages":[{"role":"user","content":"a"}]})";
+    const auto len_resp = Read(Send(len_body));
+    ASSERT_EQ(len_resp.find("HTTP/1.1 200"), 0u) << len_resp;
+    EXPECT_NE(len_resp.find(R"("finish_reason":"length")"), std::string::npos)
+        << len_resp;
+    if (streaming) {
+      EXPECT_EQ(StreamContent(len_resp), "{");
+    } else {
+      EXPECT_NE(len_resp.find(R"("content":"{")"), std::string::npos)
+          << len_resp;
+    }
+  }
+
+  for (
+      const char* bad_body : {
+          R"({"model":"fixture-text","response_format":{"type":"json_schema","json_schema":{"name":"bad name","schema":{"type":"object"}}},"messages":[{"role":"user","content":"a"}]})",
+          R"({"model":"fixture-text","response_format":{"type":"json_schema","json_schema":{"name":"s","schema":false}},"messages":[{"role":"user","content":"a"}]})",
+          R"({"model":"fixture-text","stop":["}"],"response_format":{"type":"json_object"},"messages":[{"role":"user","content":"a"}]})",
+          R"({"model":"fixture-text","tools":[{"type":"function","function":{"name":"f"}}],"response_format":{"type":"json_object"},"messages":[{"role":"user","content":"a"}]})",
+      }) {
+    const auto bad_resp = Read(Send(bad_body));
+    EXPECT_EQ(bad_resp.find("HTTP/1.1 400"), 0u) << bad_resp;
+  }
+}
+
+TEST_F(TextConstrainedServiceTest,
+       JsonSchemaStreamingNonStreamingAndCompileCap400) {
+  // Use 4 tokens (0..3) matching fixture/text logit columns: "b" for prompt,
+  // "{\"a\":1" and "}" for non-trivial strict schema output, and "#" for EOS.
+  AllocateWithTokenizerJson(R"({
+    "added_tokens":[{"id":3,"content":"#","special":true,"single_word":false,"lstrip":false,"rstrip":false,"normalized":false}],
+    "decoder":{"type":"ByteFallback"},
+    "model":{"type":"BPE","vocab":{"b":0,"{\"a\":1":1,"}":2,"#":3},"merges":[]}
+  })");
+  ASSERT_NO_FATAL_FAILURE(Start(3));
+
+  for (bool streaming : {false, true}) {
+    SCOPED_TRACE(streaming);
+    const std::string body =
+        std::string(R"({"model":"fixture-text","stream":)") +
+        (streaming ? "true" : "false") +
+        R"(,"max_tokens":16,"response_format":{"type":"json_schema","json_schema":{"name":"kv","strict":true,"schema":{"type":"object","properties":{"a":{"type":"integer","minimum":1,"maximum":1}},"required":["a"],"additionalProperties":false}}},"messages":[{"role":"user","content":"b"}]})";
+    const auto resp = Read(Send(body));
+    ASSERT_EQ(resp.find("HTTP/1.1 200"), 0u) << resp;
+    EXPECT_NE(resp.find(R"("finish_reason":"stop")"), std::string::npos)
+        << resp;
+    if (streaming) {
+      EXPECT_EQ(StreamContent(resp), "{\"a\":1}");
+    } else {
+      EXPECT_NE(resp.find(R"("content":"{\"a\":1}")"), std::string::npos)
+          << resp;
+    }
+  }
+
+  const std::string cap_pad(66000, ' ');
+  const std::string cap_body =
+      R"({"model":"fixture-text","messages":[{"role":"user","content":"b"}],"response_format":{"type":"json_schema","json_schema":{"name":"cap","schema":{"type":"object",)" +
+      cap_pad + R"("additionalProperties":false}}}})";
+  const auto cap_resp = Read(Send(cap_body));
+  EXPECT_EQ(cap_resp.find("HTTP/1.1 400"), 0u) << cap_resp;
+}
+
+TEST_F(TextConstrainedServiceTest,
+       JsonObjectMultiChunkPrefillAndMixedBatchPreservePeers) {
+  AllocateWithTokenizerJson(R"({
+    "added_tokens":[{"id":3,"content":"#","special":true,"single_word":false,"lstrip":false,"rstrip":false,"normalized":false}],
+    "decoder":{"type":"ByteFallback"},
+    "model":{"type":"BPE","vocab":{"a":0,"{":1,"}":2,"#":3},"merges":[]}
+  })");
+  // chunk_size=3 with 9-token prompt forces 3 prefill chunks before SELECT=1.
+  ASSERT_NO_FATAL_FAILURE(Start(3));
+
+  const std::string constrained_body =
+      R"({"model":"fixture-text","stream":false,"max_tokens":8,"response_format":{"type":"json_object"},"messages":[{"role":"user","content":"aaaaaaaaa"}]})";
+  const std::string text_body =
+      R"({"model":"fixture-text","stream":false,"max_tokens":4,"response_format":{"type":"text"},"messages":[{"role":"user","content":"a"}]})";
+  const int c1 = Send(constrained_body, "X-Loom-Session: c1\r\n");
+  const int c2 = Send(text_body, "X-Loom-Session: c2\r\n");
+  const auto r1 = Read(c1);
+  const auto r2 = Read(c2);
+  ASSERT_EQ(r1.find("HTTP/1.1 200"), 0u) << r1;
+  EXPECT_NE(r1.find(R"("content":"{}")"), std::string::npos) << r1;
+  EXPECT_NE(r1.find(R"("finish_reason":"stop")"), std::string::npos) << r1;
+  ASSERT_EQ(r2.find("HTTP/1.1 200"), 0u) << r2;
+  // Unconstrained peer decodes using {0:"a", 1:"{", 2:"}"} via Oracle("a", 4).
+  std::string expected_text;
+  for (char ch : Oracle::Complete("a", 4)) {
+    expected_text.push_back(ch == 'b' ? '{' : ch == 'x' ? '}' : ch);
+  }
+  EXPECT_NE(r2.find("\"content\":\"" + expected_text + "\""), std::string::npos)
+      << r2;
+}
+
+TEST_F(TextConstrainedServiceTest,
+       EmptyMaskSentinelFailsOffendingRowWhileBatchmateSurvives) {
+  // Vocab lacks '{' or whitespace, so json_object mask has 0 permitted tokens
+  // and the device publishes -1. Concurrent unconstrained peer must survive.
+  AllocateWithTokenizerJson(R"({
+    "added_tokens":[{"id":3,"content":"#","special":true,"single_word":false,"lstrip":false,"rstrip":false,"normalized":false}],
+    "decoder":{"type":"ByteFallback"},
+    "model":{"type":"BPE","vocab":{"a":0,"b":1,"x":2,"#":3},"merges":[]}
+  })");
+  ASSERT_NO_FATAL_FAILURE(Start(3));
+
+  const std::string empty_mask_req =
+      R"({"model":"fixture-text","stream":false,"max_tokens":4,"response_format":{"type":"json_object"},"messages":[{"role":"user","content":"a"}]})";
+  const std::string healthy_req =
+      R"({"model":"fixture-text","stream":false,"max_tokens":4,"messages":[{"role":"user","content":"a"}]})";
+  const int bad_client = Send(empty_mask_req, "X-Loom-Session: bad\r\n");
+  const int good_client = Send(healthy_req, "X-Loom-Session: good\r\n");
+  const auto bad_resp = Read(bad_client);
+  const auto good_resp = Read(good_client);
+
+  EXPECT_EQ(bad_resp.find("HTTP/1.1 500"), 0u) << bad_resp;
+  ASSERT_EQ(good_resp.find("HTTP/1.1 200"), 0u) << good_resp;
+  EXPECT_NE(good_resp.find("\"content\":\"" + Oracle::Complete("a", 4) + "\""),
+            std::string::npos)
+      << good_resp;
+
+  // Service and freed row remain usable for subsequent requests.
+  const auto follow = Read(Send(healthy_req));
+  EXPECT_EQ(follow.find("HTTP/1.1 200"), 0u) << follow;
+}
+
+TEST_F(TextConstrainedServiceTest,
+       Legacy14ArgPackageRejectsJsonObject400AndServesText200) {
+  const auto legacy_control =
+      iree::testing::MakeTempFilePath("legacy_http_control", ".loom");
+  ASSERT_NO_FATAL_FAILURE(EditNativeProvider(
+      directory_ + "/control.loom", legacy_control,
+      "func.def public @model_vocab_size(", "func.def @model_vocab_size("));
+  ASSERT_NO_FATAL_FAILURE(EditNativeProvider(
+      legacy_control, legacy_control, "func.def public @encode_epoch_masked(",
+      "func.def @encode_epoch_masked("));
+  AllocateWithTokenizerJson(
+      R"({"added_tokens":[{"id":3,"content":"#","special":true,"single_word":false,"lstrip":false,"rstrip":false,"normalized":false}],"decoder":{"type":"ByteFallback"},"model":{"type":"BPE","vocab":{"a":0,"{":1,"}":2,"#":3},"merges":[]}})",
+      legacy_control);
+  ASSERT_NO_FATAL_FAILURE(Start(3));
+
+  const auto bad_resp = Read(Send(
+      R"({"model":"fixture-text","stream":false,"response_format":{"type":"json_object"},"messages":[{"role":"user","content":"a"}]})"));
+  EXPECT_EQ(bad_resp.find("HTTP/1.1 400"), 0u) << bad_resp;
+
+  const auto ok_resp = Read(Send(
+      R"({"model":"fixture-text","stream":false,"max_tokens":4,"response_format":{"type":"text"},"messages":[{"role":"user","content":"a"}]})"));
+  EXPECT_EQ(ok_resp.find("HTTP/1.1 200"), 0u) << ok_resp;
+}
+
+TEST_F(TextConstrainedServiceTest,
+       NonSpecialMarkerHijackFailsInsteadOfReturningCorruptStop) {
+  // Simulate a "special": false added token or marker that passes admission
+  // probe on empty response, is sampled inside JSON, and then gets hidden/
+  // stripped by output_next on completion. Must fail with 500 instead of
+  // returning finish_reason:"stop" with altered content.
+  const auto hijack_control =
+      iree::testing::MakeTempFilePath("hijack_http_control", ".loom");
+  ASSERT_NO_FATAL_FAILURE(EditNativeProvider(
+      directory_ + "/control.loom", hijack_control,
+      "func.def public @output_next(%response: buffer, %previous: i64, %state: "
+      "i64, %phase: i32) -> (i64, i64, i64, i64) {\n"
+      "  %length = buffer.length %response\n"
+      "  %count = index.cast %length : offset to i64\n"
+      "  %content = scalar.constant 1 : i64\n"
+      "  func.return %content, %previous, %count, %state : i64, i64, i64, i64\n"
+      "}",
+      "func.def public @output_next(%response: buffer, %previous: i64, %state: "
+      "i64, %phase: i32) -> (i64, i64, i64, i64) {\n"
+      "  %c0 = index.constant 0 : offset\n"
+      "  %length = buffer.length %response\n"
+      "  %nonempty = index.cmp ne, %length, %c0 : offset\n"
+      "  %kind = scf.if %nonempty -> (i64) {\n"
+      "    %hidden = scalar.constant 0 : i64\n"
+      "    scf.yield %hidden : i64\n"
+      "  } else {\n"
+      "    %content = scalar.constant 1 : i64\n"
+      "    scf.yield %content : i64\n"
+      "  }\n"
+      "  %count = index.cast %length : offset to i64\n"
+      "  func.return %kind, %previous, %count, %state : i64, i64, i64, i64\n"
+      "}"));
+  AllocateWithTokenizerJson(
+      R"({"added_tokens":[{"id":1,"content":"{\"k\":\"<think>\"}","special":false,"single_word":false,"lstrip":false,"rstrip":false,"normalized":false},{"id":3,"content":"#","special":true,"single_word":false,"lstrip":false,"rstrip":false,"normalized":false}],"decoder":{"type":"ByteFallback"},"model":{"type":"BPE","vocab":{"a":0,"{\"k\":\"<think>\"}":1,"x":2,"#":3},"merges":[]}})",
+      hijack_control);
+  ASSERT_NO_FATAL_FAILURE(Start(3));
+
+  const auto resp = Read(Send(
+      R"({"model":"fixture-text","stream":false,"max_tokens":8,"response_format":{"type":"json_object"},"messages":[{"role":"user","content":"a"}]})"));
+  EXPECT_EQ(resp.find("HTTP/1.1 500"), 0u) << resp;
+  EXPECT_EQ(resp.find(R"("finish_reason":"stop")"), std::string::npos) << resp;
+}
+
 }  // namespace

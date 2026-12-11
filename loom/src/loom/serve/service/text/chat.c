@@ -1302,6 +1302,17 @@ static iree_status_t loom_serve_text_chat_request_render(
   if (cursor.size) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT, "trailing chat JSON");
   }
+  enum {
+    CHAT_FIELD_MODEL = 0,
+    CHAT_FIELD_MESSAGES,
+    CHAT_FIELD_STREAM,
+    CHAT_FIELD_TOOLS,
+    CHAT_FIELD_MAX_TOKENS,
+    CHAT_FIELD_MAX_COMPLETION_TOKENS,
+    CHAT_FIELD_STREAM_OPTIONS,
+    CHAT_FIELD_MEDIA_IO_KWARGS,
+    CHAT_FIELD_RESPONSE_FORMAT,
+  };
   loom_serve_text_chat_field_t fields[] = {
       {"model", LOOM_SERVE_TEXT_CHAT_STRING},
       {"messages", LOOM_SERVE_TEXT_CHAT_ARRAY},
@@ -1313,15 +1324,19 @@ static iree_status_t loom_serve_text_chat_request_render(
       {"stream_options",
        LOOM_SERVE_TEXT_CHAT_OBJECT | LOOM_SERVE_TEXT_CHAT_NULL},
       {"media_io_kwargs",
+       LOOM_SERVE_TEXT_CHAT_OBJECT | LOOM_SERVE_TEXT_CHAT_NULL},
+      {"response_format",
        LOOM_SERVE_TEXT_CHAT_OBJECT | LOOM_SERVE_TEXT_CHAT_NULL}};
   // Only native transport and resource controls are decoded here. Source
   // receives the complete request and owns its model-specific options.
   IREE_RETURN_IF_ERROR(loom_serve_text_chat_request_fields(
       object, IREE_ARRAYSIZE(fields), fields));
-  IREE_RETURN_IF_ERROR(loom_serve_text_chat_required(&fields[1]));
-  IREE_RETURN_IF_ERROR(loom_serve_text_chat_required(&fields[0]));
+  IREE_RETURN_IF_ERROR(
+      loom_serve_text_chat_required(&fields[CHAT_FIELD_MESSAGES]));
+  IREE_RETURN_IF_ERROR(
+      loom_serve_text_chat_required(&fields[CHAT_FIELD_MODEL]));
   iree_string_view_t messages =
-      iree_string_view_remove_prefix(fields[1].value, 1);
+      iree_string_view_remove_prefix(fields[CHAT_FIELD_MESSAGES].value, 1);
   IREE_RETURN_IF_ERROR(iree_json_consume_insignificant(&messages));
   if (iree_string_view_starts_with_char(messages, ']')) {
     return iree_make_status(
@@ -1329,11 +1344,11 @@ static iree_status_t loom_serve_text_chat_request_render(
         "chat field 'messages' must contain at least one message");
   }
   IREE_RETURN_IF_ERROR(loom_serve_text_chat_video_options_read(
-      fields[7].value, history->chat->policy->images.maximum_count,
-      &history->video));
+      fields[CHAT_FIELD_MEDIA_IO_KWARGS].value,
+      history->chat->policy->images.maximum_count, &history->video));
   iree_string_builder_reset(&history->scratch);
-  IREE_RETURN_IF_ERROR(
-      loom_serve_text_chat_append_decoded(&history->scratch, fields[0].value));
+  IREE_RETURN_IF_ERROR(loom_serve_text_chat_append_decoded(
+      &history->scratch, fields[CHAT_FIELD_MODEL].value));
   if (!iree_string_view_equal(iree_string_builder_view(&history->scratch),
                               history->model_name)) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT, "select model %.*s",
@@ -1344,7 +1359,9 @@ static iree_status_t loom_serve_text_chat_request_render(
     history->chat->flags |= LOOM_SERVE_TEXT_REQUEST_FLAG_STREAM;
   }
   const iree_string_view_t limit =
-      fields[5].value.data ? fields[5].value : fields[4].value;
+      fields[CHAT_FIELD_MAX_COMPLETION_TOKENS].value.data
+          ? fields[CHAT_FIELD_MAX_COMPLETION_TOKENS].value
+          : fields[CHAT_FIELD_MAX_TOKENS].value;
   if (limit.data) {
     uint64_t max_tokens = 0;
     IREE_RETURN_IF_ERROR(iree_json_parse_uint64(limit, &max_tokens));
@@ -1355,22 +1372,268 @@ static iree_status_t loom_serve_text_chat_request_render(
     history->chat->max_tokens = (iree_host_size_t)max_tokens;
     history->chat->flags |= LOOM_SERVE_TEXT_REQUEST_FLAG_EXPLICIT_MAX_TOKENS;
   }
-  if (fields[6].value.data &&
+  if (fields[CHAT_FIELD_STREAM_OPTIONS].value.data &&
       iree_any_bit_set(history->chat->flags,
                        LOOM_SERVE_TEXT_REQUEST_FLAG_STREAM)) {
     loom_serve_text_chat_field_t options[] = {
         {"include_usage",
          LOOM_SERVE_TEXT_CHAT_BOOL | LOOM_SERVE_TEXT_CHAT_NULL}};
     IREE_RETURN_IF_ERROR(loom_serve_text_chat_request_fields(
-        fields[6].value, IREE_ARRAYSIZE(options), options));
+        fields[CHAT_FIELD_STREAM_OPTIONS].value, IREE_ARRAYSIZE(options),
+        options));
     if (options[0].value.data && options[0].type == IREE_JSON_VALUE_TYPE_TRUE) {
       history->chat->flags |= LOOM_SERVE_TEXT_REQUEST_FLAG_INCLUDE_USAGE;
     }
   }
-  history->chat->tool_schemas =
-      fields[3].value.data ? fields[3].value : IREE_SV("[]");
+  history->chat->tool_schemas = fields[CHAT_FIELD_TOOLS].value.data
+                                    ? fields[CHAT_FIELD_TOOLS].value
+                                    : IREE_SV("[]");
   IREE_RETURN_IF_ERROR(iree_json_enumerate_array_typed(
       history->chat->tool_schemas, loom_serve_text_chat_tool_limit, NULL));
+  if (fields[CHAT_FIELD_RESPONSE_FORMAT].value.data) {
+    loom_serve_text_chat_field_t rf_fields[] = {
+        {"type", LOOM_SERVE_TEXT_CHAT_STRING},
+        {"json_schema",
+         LOOM_SERVE_TEXT_CHAT_OBJECT | LOOM_SERVE_TEXT_CHAT_NULL}};
+    IREE_RETURN_IF_ERROR(loom_serve_text_chat_request_fields(
+        fields[CHAT_FIELD_RESPONSE_FORMAT].value, IREE_ARRAYSIZE(rf_fields),
+        rf_fields));
+    IREE_RETURN_IF_ERROR(loom_serve_text_chat_required(&rf_fields[0]));
+    iree_string_builder_reset(&history->scratch);
+    IREE_RETURN_IF_ERROR(loom_serve_text_chat_append_decoded(
+        &history->scratch, rf_fields[0].value));
+    const iree_string_view_t rf_type =
+        iree_string_builder_view(&history->scratch);
+    const bool is_json_object =
+        iree_string_view_equal(rf_type, IREE_SV("json_object"));
+    const bool is_json_schema =
+        iree_string_view_equal(rf_type, IREE_SV("json_schema"));
+    if (is_json_object || is_json_schema) {
+      if (is_json_object && rf_fields[1].value.data) {
+        return iree_make_status(
+            IREE_STATUS_INVALID_ARGUMENT,
+            "response_format 'json_schema' object requires type 'json_schema'");
+      }
+      if (is_json_schema && !rf_fields[1].value.data) {
+        return iree_make_status(
+            IREE_STATUS_INVALID_ARGUMENT,
+            "response_format type 'json_schema' requires 'json_schema' "
+            "object");
+      }
+      if (!history->chat->policy->constrained.supported) {
+        return iree_make_status(
+            IREE_STATUS_INVALID_ARGUMENT,
+            "model package or tokenizer does not support constrained "
+            "response_format");
+      }
+      enum {
+        CONSTRAINED_FIELD_STOP = 0,
+        CONSTRAINED_FIELD_TOOL_CHOICE,
+        CONSTRAINED_FIELD_ENABLE_THINKING,
+        CONSTRAINED_FIELD_REASONING_EFFORT,
+        CONSTRAINED_FIELD_CHAT_TEMPLATE_KWARGS,
+      };
+      loom_serve_text_chat_field_t cg_fields[] = {
+          {"stop", LOOM_SERVE_TEXT_CHAT_ANY},
+          {"tool_choice", LOOM_SERVE_TEXT_CHAT_ANY},
+          {"enable_thinking", LOOM_SERVE_TEXT_CHAT_ANY},
+          {"reasoning_effort", LOOM_SERVE_TEXT_CHAT_ANY},
+          {"chat_template_kwargs",
+           LOOM_SERVE_TEXT_CHAT_OBJECT | LOOM_SERVE_TEXT_CHAT_NULL}};
+      IREE_RETURN_IF_ERROR(loom_serve_text_chat_request_fields(
+          object, IREE_ARRAYSIZE(cg_fields), cg_fields));
+      if (cg_fields[CONSTRAINED_FIELD_STOP].value.data) {
+        if (cg_fields[CONSTRAINED_FIELD_STOP].type ==
+            IREE_JSON_VALUE_TYPE_STRING) {
+          iree_string_builder_reset(&history->scratch);
+          IREE_RETURN_IF_ERROR(loom_serve_text_chat_append_decoded(
+              &history->scratch, cg_fields[CONSTRAINED_FIELD_STOP].value));
+          if (iree_string_builder_size(&history->scratch) > 0) {
+            return iree_make_status(
+                IREE_STATUS_INVALID_ARGUMENT,
+                "stop sequences are not supported with constrained "
+                "response_format");
+          }
+        } else if (cg_fields[CONSTRAINED_FIELD_STOP].type ==
+                   IREE_JSON_VALUE_TYPE_ARRAY) {
+          iree_string_view_t stop_items = iree_string_view_remove_prefix(
+              cg_fields[CONSTRAINED_FIELD_STOP].value, 1);
+          IREE_RETURN_IF_ERROR(iree_json_consume_insignificant(&stop_items));
+          if (!iree_string_view_starts_with_char(stop_items, ']')) {
+            return iree_make_status(
+                IREE_STATUS_INVALID_ARGUMENT,
+                "stop sequences are not supported with constrained "
+                "response_format");
+          }
+        } else {
+          return iree_make_status(
+              IREE_STATUS_INVALID_ARGUMENT,
+              "stop sequences are not supported with constrained "
+              "response_format");
+        }
+      }
+      iree_string_view_t tool_items =
+          iree_string_view_remove_prefix(history->chat->tool_schemas, 1);
+      IREE_RETURN_IF_ERROR(iree_json_consume_insignificant(&tool_items));
+      if (!iree_string_view_starts_with_char(tool_items, ']')) {
+        bool tool_choice_none = false;
+        if (cg_fields[CONSTRAINED_FIELD_TOOL_CHOICE].value.data &&
+            cg_fields[CONSTRAINED_FIELD_TOOL_CHOICE].type ==
+                IREE_JSON_VALUE_TYPE_STRING) {
+          iree_string_builder_reset(&history->scratch);
+          IREE_RETURN_IF_ERROR(loom_serve_text_chat_append_decoded(
+              &history->scratch,
+              cg_fields[CONSTRAINED_FIELD_TOOL_CHOICE].value));
+          tool_choice_none = iree_string_view_equal(
+              iree_string_builder_view(&history->scratch), IREE_SV("none"));
+        }
+        if (!tool_choice_none) {
+          return iree_make_status(
+              IREE_STATUS_INVALID_ARGUMENT,
+              "constrained response_format cannot be combined with active "
+              "tools");
+        }
+      }
+      if (history->chat->policy->reasoning.support ==
+          LOOM_SERVE_REASONING_SUPPORTED) {
+        loom_serve_text_chat_field_t kwargs_fields[] = {
+            {"enable_thinking", LOOM_SERVE_TEXT_CHAT_ANY},
+            {"reasoning_effort", LOOM_SERVE_TEXT_CHAT_ANY}};
+        if (cg_fields[CONSTRAINED_FIELD_CHAT_TEMPLATE_KWARGS].value.data &&
+            cg_fields[CONSTRAINED_FIELD_CHAT_TEMPLATE_KWARGS].type ==
+                IREE_JSON_VALUE_TYPE_OBJECT) {
+          IREE_RETURN_IF_ERROR(loom_serve_text_chat_request_fields(
+              cg_fields[CONSTRAINED_FIELD_CHAT_TEMPLATE_KWARGS].value,
+              IREE_ARRAYSIZE(kwargs_fields), kwargs_fields));
+        }
+        const loom_serve_text_chat_field_t* enable_field =
+            cg_fields[CONSTRAINED_FIELD_ENABLE_THINKING].value.data
+                ? &cg_fields[CONSTRAINED_FIELD_ENABLE_THINKING]
+                : &kwargs_fields[0];
+        const loom_serve_text_chat_field_t* effort_field =
+            cg_fields[CONSTRAINED_FIELD_REASONING_EFFORT].value.data
+                ? &cg_fields[CONSTRAINED_FIELD_REASONING_EFFORT]
+                : &kwargs_fields[1];
+        bool thinking_enabled = false;
+        if (enable_field->value.data) {
+          if (enable_field->type == IREE_JSON_VALUE_TYPE_TRUE) {
+            thinking_enabled = true;
+          } else if (enable_field->type != IREE_JSON_VALUE_TYPE_FALSE) {
+            return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                                    "enable_thinking must be boolean or null");
+          }
+        } else if (effort_field->value.data) {
+          if (effort_field->type != IREE_JSON_VALUE_TYPE_STRING) {
+            return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                                    "reasoning_effort must be string or null");
+          }
+          iree_string_builder_reset(&history->scratch);
+          IREE_RETURN_IF_ERROR(loom_serve_text_chat_append_decoded(
+              &history->scratch, effort_field->value));
+          thinking_enabled = !iree_string_view_equal(
+              iree_string_builder_view(&history->scratch), IREE_SV("none"));
+        } else {
+          thinking_enabled =
+              !(history->chat->policy->reasoning.efforts != 0 &&
+                history->chat->policy->reasoning.default_effort ==
+                    LOOM_SERVE_REASONING_EFFORT_NONE);
+        }
+        if (thinking_enabled) {
+          return iree_make_status(
+              IREE_STATUS_INVALID_ARGUMENT,
+              "structured output with thinking enabled is not supported by "
+              "this model; disable thinking (enable_thinking:false or "
+              "reasoning_effort:none)");
+        }
+      }
+      const loom_runtime_vocab_mask_cache_t* vocab_cache =
+          history->chat->policy->constrained.vocab_cache;
+      if (!vocab_cache && history->chat->policy->constrained.tokenizer) {
+        IREE_RETURN_IF_ERROR(loom_runtime_tokenizer_acquire_vocab_mask_cache(
+            history->chat->policy->constrained.tokenizer, &vocab_cache));
+      }
+      if (is_json_object) {
+        IREE_RETURN_IF_ERROR(loom_serve_text_grammar_create_json_object(
+            vocab_cache, history->chat->policy->constrained.model_vocab_size,
+            history->chat->policy->constrained.eos_token,
+            history->chat->host_allocator, &history->chat->grammar));
+      } else {
+        static const iree_string_view_t kAllowedSchemaKeys[] = {
+            IREE_SVL("name"),
+            IREE_SVL("description"),
+            IREE_SVL("strict"),
+            IREE_SVL("schema"),
+        };
+        IREE_RETURN_IF_ERROR(iree_json_validate_object_keys(
+            rf_fields[1].value, kAllowedSchemaKeys,
+            IREE_ARRAYSIZE(kAllowedSchemaKeys)));
+        loom_serve_text_chat_field_t js_fields[] = {
+            {"name", LOOM_SERVE_TEXT_CHAT_STRING},
+            {"description",
+             LOOM_SERVE_TEXT_CHAT_STRING | LOOM_SERVE_TEXT_CHAT_NULL},
+            {"strict", LOOM_SERVE_TEXT_CHAT_BOOL | LOOM_SERVE_TEXT_CHAT_NULL},
+            {"schema",
+             LOOM_SERVE_TEXT_CHAT_OBJECT | LOOM_SERVE_TEXT_CHAT_BOOL}};
+        IREE_RETURN_IF_ERROR(loom_serve_text_chat_request_fields(
+            rf_fields[1].value, IREE_ARRAYSIZE(js_fields), js_fields));
+        IREE_RETURN_IF_ERROR(loom_serve_text_chat_required(&js_fields[0]));
+        IREE_RETURN_IF_ERROR(loom_serve_text_chat_required(&js_fields[3]));
+        iree_string_builder_reset(&history->scratch);
+        IREE_RETURN_IF_ERROR(loom_serve_text_chat_append_decoded(
+            &history->scratch, js_fields[0].value));
+        const iree_string_view_t schema_name =
+            iree_string_builder_view(&history->scratch);
+        bool valid_name = schema_name.size >= 1 && schema_name.size <= 64;
+        for (iree_host_size_t i = 0; valid_name && i < schema_name.size; ++i) {
+          const char ch = schema_name.data[i];
+          valid_name = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+                       (ch >= '0' && ch <= '9') || ch == '_' || ch == '-';
+        }
+        if (!valid_name) {
+          return iree_make_status(
+              IREE_STATUS_INVALID_ARGUMENT,
+              "response_format.json_schema.name must be 1..64 characters of "
+              "[a-zA-Z0-9_-]");
+        }
+        const bool strict = js_fields[2].value.data &&
+                            js_fields[2].type == IREE_JSON_VALUE_TYPE_TRUE;
+        iree_string_view_t schema_json = js_fields[3].value;
+        if (js_fields[3].type == IREE_JSON_VALUE_TYPE_TRUE) {
+          schema_json = IREE_SV("true");
+        } else if (js_fields[3].type == IREE_JSON_VALUE_TYPE_FALSE) {
+          schema_json = IREE_SV("false");
+        }
+        bool compile_cap_exceeded = false;
+        iree_status_t schema_status =
+            loom_serve_text_grammar_create_json_schema(
+                vocab_cache,
+                history->chat->policy->constrained.model_vocab_size,
+                history->chat->policy->constrained.eos_token, schema_json,
+                strict, history->chat->host_allocator, &compile_cap_exceeded,
+                &history->chat->grammar);
+        if (!iree_status_is_ok(schema_status)) {
+          if (compile_cap_exceeded) {
+            iree_string_view_t msg = iree_status_message(schema_status);
+            iree_status_t converted = iree_make_status(
+                IREE_STATUS_OUT_OF_RANGE, "%.*s", (int)msg.size, msg.data);
+            iree_status_ignore(schema_status);
+            return converted;
+          }
+          return schema_status;
+        }
+      }
+    } else if (iree_string_view_equal(rf_type, IREE_SV("text"))) {
+      if (rf_fields[1].value.data) {
+        return iree_make_status(
+            IREE_STATUS_INVALID_ARGUMENT,
+            "response_format 'json_schema' object requires type 'json_schema'");
+      }
+    } else {
+      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                              "unsupported response_format.type '%.*s'",
+                              (int)rf_type.size, rf_type.data);
+    }
+  }
   const iree_string_view_t inputs[] = {body, history->chat->tool_schemas};
   IREE_TRACE_ZONE_BEGIN_NAMED(z_begin, "loom_serve_text_chat_begin");
   iree_status_t status = loom_serve_text_chat_render(
@@ -1381,8 +1644,9 @@ static iree_status_t loom_serve_text_chat_request_render(
   IREE_TRACE_ZONE_END(z_begin);
   IREE_RETURN_IF_ERROR(status);
   IREE_TRACE_ZONE_BEGIN_NAMED(z_messages, "loom_serve_text_chat_messages");
-  status = iree_json_enumerate_array_typed(
-      fields[1].value, loom_serve_text_chat_history_message, history);
+  status = iree_json_enumerate_array_typed(fields[CHAT_FIELD_MESSAGES].value,
+                                           loom_serve_text_chat_history_message,
+                                           history);
   IREE_TRACE_ZONE_END(z_messages);
   IREE_RETURN_IF_ERROR(status);
   IREE_TRACE_ZONE_BEGIN_NAMED(z_end, "loom_serve_text_chat_end");
@@ -1394,6 +1658,22 @@ static iree_status_t loom_serve_text_chat_request_render(
   IREE_TRACE_ZONE_END(z_end);
   IREE_RETURN_IF_ERROR(status);
   history->chat->output.state = history->chat->output.initial_state;
+  if (history->chat->grammar) {
+    loom_serve_text_chat_output_t initial_output = {0};
+    IREE_RETURN_IF_ERROR(loom_serve_text_chat_output_next(
+        history->chat, iree_string_view_empty(),
+        LOOM_SERVE_TEXT_CHAT_OUTPUT_STREAMING, history->chat->host_allocator,
+        &initial_output));
+    history->chat->output.cursor = 0;
+    history->chat->output.state = history->chat->output.initial_state;
+    if (initial_output.kind == LOOM_SERVE_TEXT_CHAT_OUTPUT_REASONING) {
+      return iree_make_status(
+          IREE_STATUS_INVALID_ARGUMENT,
+          "structured output with thinking enabled is not supported by this "
+          "model; disable thinking (enable_thinking:false or "
+          "reasoning_effort:none)");
+    }
+  }
   return iree_ok_status();
 }
 
@@ -1487,6 +1767,7 @@ iree_status_t loom_serve_text_chat_initialize(
 }
 
 void loom_serve_text_chat_deinitialize(loom_serve_text_chat_t* chat) {
+  loom_serve_text_grammar_free(chat->grammar);
   iree_string_builder_deinitialize(&chat->projections.metadata);
   iree_allocator_free(chat->host_allocator, chat->images.values);
   iree_allocator_free(chat->host_allocator, chat->projections.values);

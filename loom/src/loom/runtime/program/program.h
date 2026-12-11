@@ -88,6 +88,9 @@ iree_status_t loom_runtime_program_allocate(
 // Parameter policies and other non-service programs use the exact-name APIs.
 // additional_roots names exact source-selected exports compiled beside the
 // service roles. Those names receive no service prefix or version suffix.
+// optional_roles follows the same service role contract as roles: present roles
+// are preserved in the compiled module, while missing or declaration-only roles
+// are skipped.
 iree_status_t loom_runtime_program_compile_service(
     loomc_target_environment_t* target_environment,
     iree_vm_environment_t* environment, const loom_runtime_sources_t* sources,
@@ -95,11 +98,26 @@ iree_status_t loom_runtime_program_compile_service(
     const iree_string_view_t* roles, iree_string_view_list_t additional_roots,
     loom_runtime_compilation_report_t* report, iree_allocator_t host_allocator,
     iree_vm_module_t** out_module);
+iree_status_t loom_runtime_program_compile_service_optional(
+    loomc_target_environment_t* target_environment,
+    iree_vm_environment_t* environment, const loom_runtime_sources_t* sources,
+    iree_string_view_t source_path, iree_host_size_t root_count,
+    const iree_string_view_t* roles, iree_string_view_list_t additional_roots,
+    iree_string_view_list_t optional_roles,
+    loom_runtime_compilation_report_t* report, iree_allocator_t host_allocator,
+    iree_vm_module_t** out_module);
 iree_status_t loom_runtime_program_compile_service_cached(
     loom_runtime_jit_t* jit, iree_vm_environment_t* environment,
     const loom_runtime_sources_t* sources, iree_string_view_t source_path,
     iree_host_size_t root_count, const iree_string_view_t* roles,
     iree_string_view_list_t additional_roots, iree_allocator_t host_allocator,
+    iree_vm_module_t** out_module);
+iree_status_t loom_runtime_program_compile_service_optional_cached(
+    loom_runtime_jit_t* jit, iree_vm_environment_t* environment,
+    const loom_runtime_sources_t* sources, iree_string_view_t source_path,
+    iree_host_size_t root_count, const iree_string_view_t* roles,
+    iree_string_view_list_t additional_roots,
+    iree_string_view_list_t optional_roles, iree_allocator_t host_allocator,
     iree_vm_module_t** out_module);
 iree_status_t loom_runtime_program_link_service(
     iree_vm_module_t* module, loom_model_card_t* card,

@@ -9,12 +9,32 @@
 #include <string.h>
 
 #include "iree/hal/vm/file.h"
+#include "iree/tokenizer/vocab/vocab.h"
 #include "iree/vm/sync.h"
 #include "loom/runtime/parameter/module.h"
 #include "loom/runtime/program/input.h"
 #include "loom/runtime/program/json.h"
 #include "loom/serve/service/text/epoch_plan.h"
 #include "loom/serve/service/text/tool_xml.h"
+
+static iree_status_t loom_serve_text_control_has_service_role(
+    const iree_vm_module_t* module, const loom_model_card_t* card,
+    const loom_model_component_t* component, iree_string_view_t role,
+    iree_allocator_t host_allocator, bool* out_present) {
+  *out_present = false;
+  iree_vm_module_signature_t signature = {0};
+  iree_status_t status = loom_runtime_program_service_signature(
+      module, card, component, role, host_allocator, &signature);
+  if (iree_status_is_ok(status)) {
+    *out_present = true;
+    return iree_ok_status();
+  }
+  if (iree_status_is_not_found(status)) {
+    iree_status_ignore(status);
+    return iree_ok_status();
+  }
+  return status;
+}
 
 iree_status_t loom_serve_text_control_initialize(
     const loom_serve_text_source_t* source, loom_runtime_execution_t* execution,
@@ -73,6 +93,8 @@ iree_status_t loom_serve_text_control_initialize(
       (uint64_t)span_capacity * sizeof(uint32_t),
       (uint64_t)span_capacity *
           (1 + LOOM_SERVE_TEXT_VERIFICATION_STOP_CAPACITY) * sizeof(uint32_t),
+      0,
+      0,
   };
   iree_status_t status = iree_ok_status();
   for (iree_host_size_t i = 0;
@@ -201,16 +223,38 @@ iree_status_t loom_serve_text_control_initialize(
       buffer, buffer, buffer, i32,    i32,    i32,    i32,
       i32,    buffer, buffer, buffer, buffer, buffer, buffer};
   control->publish_argument_count = IREE_ARRAYSIZE(publish_arguments);
+  const loom_model_card_t* card =
+      loom_runtime_preparation_card(source->preparation);
+  const loom_model_component_t* component =
+      loom_runtime_preparation_component(source->preparation);
   if (source->v1) {
     iree_vm_module_signature_t signature = {0};
     IREE_RETURN_IF_ERROR(loom_runtime_program_service_signature(
-        source->module, loom_runtime_preparation_card(source->preparation),
-        loom_runtime_preparation_component(source->preparation),
-        IREE_SV("publish_epoch"), host_allocator, &signature));
+        source->module, card, component, IREE_SV("publish_epoch"),
+        host_allocator, &signature));
     if (signature.arguments.count == IREE_ARRAYSIZE(publish_arguments) - 1) {
       --control->publish_argument_count;
     }
   }
+  bool has_encode_masked = false;
+  bool has_vocab_size = false;
+  if (generates && has_epochs) {
+    IREE_RETURN_IF_ERROR(loom_serve_text_control_has_service_role(
+        source->module, card, component,
+        IREE_SV(LOOM_SERVE_TEXT_ROLE_ENCODE_EPOCH_MASKED), host_allocator,
+        &has_encode_masked));
+    IREE_RETURN_IF_ERROR(loom_serve_text_control_has_service_role(
+        source->module, card, component,
+        IREE_SV(LOOM_SERVE_TEXT_ROLE_MODEL_VOCAB_SIZE), host_allocator,
+        &has_vocab_size));
+    if (has_encode_masked != has_vocab_size) {
+      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                              "masked text control must export both %s and %s",
+                              LOOM_SERVE_TEXT_ROLE_ENCODE_EPOCH_MASKED,
+                              LOOM_SERVE_TEXT_ROLE_MODEL_VOCAB_SIZE);
+    }
+  }
+  const bool binds_masked = has_epochs && has_encode_masked && has_vocab_size;
   const iree_vm_signature_type_t state_arguments[] = {buffer, i32, buffer};
   const iree_vm_signature_type_t resize_arguments[] = {buffer, i64};
   const iree_vm_signature_type_t resize_results[] = {buffer, buffer, buffer,
@@ -249,6 +293,100 @@ iree_status_t loom_serve_text_control_initialize(
   };
   IREE_RETURN_IF_ERROR(loom_runtime_program_bind_service(
       control->program, IREE_ARRAYSIZE(bindings), bindings));
+  if (binds_masked) {
+    iree_vm_function_t model_vocab_size_fn = {0};
+    const loom_runtime_program_binding_t masked_bindings[] = {
+        {IREE_SVL(LOOM_SERVE_TEXT_ROLE_ENCODE_EPOCH_MASKED),
+         {encode_arguments, IREE_ARRAYSIZE(encode_arguments)},
+         {encode_results, IREE_ARRAYSIZE(encode_results)},
+         &control->encode_epoch_masked},
+        {IREE_SVL(LOOM_SERVE_TEXT_ROLE_MODEL_VOCAB_SIZE),
+         {NULL, 0},
+         {&i32, 1},
+         &model_vocab_size_fn},
+    };
+    IREE_RETURN_IF_ERROR(loom_runtime_program_bind_service(
+        control->program, IREE_ARRAYSIZE(masked_bindings), masked_bindings));
+    iree_vm_variant_t vocab_result = {0};
+    IREE_RETURN_IF_ERROR(
+        iree_vm_invoke(loom_runtime_program_invocation(control->program),
+                       model_vocab_size_fn, iree_vm_variant_span_empty(),
+                       iree_vm_variant_span_from_ptr(&vocab_result, 1)));
+    int32_t model_vocab_size = 0;
+    iree_status_t vocab_status =
+        iree_vm_i32_from_variant(vocab_result, &model_vocab_size);
+    iree_vm_variant_reset(&vocab_result);
+    IREE_RETURN_IF_ERROR(vocab_status);
+    if (model_vocab_size <= 0) {
+      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                              "source model_vocab_size must be positive");
+    }
+    const iree_tokenizer_vocab_t* vocab =
+        source->tokenizer ? iree_tokenizer_vocab(
+                                loom_runtime_tokenizer_value(source->tokenizer))
+                          : NULL;
+    if (vocab && iree_tokenizer_vocab_capacity(vocab) >
+                     (iree_host_size_t)model_vocab_size) {
+      return iree_make_status(
+          IREE_STATUS_INVALID_ARGUMENT,
+          "source model_vocab_size (%d) is smaller than tokenizer vocabulary "
+          "capacity (%zu)",
+          model_vocab_size, iree_tokenizer_vocab_capacity(vocab));
+    }
+    const uint64_t mask_words = ((uint64_t)model_vocab_size + 31u) / 32u;
+    const uint64_t raw_row_bytes = mask_words * sizeof(uint32_t);
+    const uint64_t mask_row_bytes = ((raw_row_bytes + 255u) / 256u) * 256u;
+    iree_host_size_t slots_length = 0;
+    iree_host_size_t masks_length = 0;
+    if (!iree_host_size_checked_mul(span_capacity, sizeof(int32_t),
+                                    &slots_length) ||
+        mask_row_bytes > IREE_HOST_SIZE_MAX ||
+        !iree_host_size_checked_mul(
+            span_capacity, (iree_host_size_t)mask_row_bytes, &masks_length)) {
+      return iree_make_status(
+          IREE_STATUS_OUT_OF_RANGE,
+          "text mask staging buffers exceed host address space");
+    }
+    iree_vm_buffer_release(control->host.buffers[TEXT_HOST_MASK_SLOTS]);
+    control->host.buffers[TEXT_HOST_MASK_SLOTS] = NULL;
+    iree_vm_buffer_release(control->host.buffers[TEXT_HOST_MASKS]);
+    control->host.buffers[TEXT_HOST_MASKS] = NULL;
+    IREE_RETURN_IF_ERROR(iree_vm_buffer_create(
+        slots_length, iree_alignof(int64_t), host_allocator,
+        &control->host.buffers[TEXT_HOST_MASK_SLOTS]));
+    IREE_RETURN_IF_ERROR(iree_vm_buffer_map_write(
+        control->host.buffers[TEXT_HOST_MASK_SLOTS], 0, slots_length,
+        &control->host.bytes[TEXT_HOST_MASK_SLOTS]));
+    IREE_RETURN_IF_ERROR(iree_vm_buffer_create(
+        masks_length, iree_alignof(int64_t), host_allocator,
+        &control->host.buffers[TEXT_HOST_MASKS]));
+    IREE_RETURN_IF_ERROR(iree_vm_buffer_map_write(
+        control->host.buffers[TEXT_HOST_MASKS], 0, masks_length,
+        &control->host.bytes[TEXT_HOST_MASKS]));
+    int32_t* slots = (int32_t*)control->host.bytes[TEXT_HOST_MASK_SLOTS].data;
+    for (iree_host_size_t i = 0; i < span_capacity; ++i) {
+      slots[i] = -1;
+    }
+    memset(control->host.bytes[TEXT_HOST_MASKS].data, 0, masks_length);
+    control->model_vocab_size = model_vocab_size;
+    control->mask_row_bytes = (iree_host_size_t)mask_row_bytes;
+    control->source_supports_masks = true;
+  }
+  if (generates && control->source_supports_masks && source->tokenizer) {
+    iree_tokenizer_vocab_table_view_t table_view;
+    iree_tokenizer_query_vocab_table(
+        loom_runtime_tokenizer_value(source->tokenizer), &table_view);
+    if (table_view.exact_predecoded && table_view.vocab_capacity &&
+        table_view.vocab && source->eos_token >= 0 &&
+        source->eos_token < control->model_vocab_size) {
+      control->chat_policy.constrained.supported = true;
+      control->chat_policy.constrained.tokenizer = source->tokenizer;
+      control->chat_policy.constrained.vocab_cache = NULL;
+      control->chat_policy.constrained.model_vocab_size =
+          control->model_vocab_size;
+      control->chat_policy.constrained.eos_token = source->eos_token;
+    }
+  }
   if (generates) {
     const loom_runtime_program_binding_t step = {
         IREE_SVL("step"),

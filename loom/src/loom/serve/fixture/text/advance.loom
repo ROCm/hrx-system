@@ -209,6 +209,71 @@ func.def @predict(%h: i32, %sum: i32, %source_end32: i32, %eos: i32) -> (i32) {
   func.return %prediction : i32
 }
 
+func.def @apply_mask(%metadata: buffer, %raw_header0: i32, %first_count: i32, %next_count: i32, %span: index, %prediction: i32) -> (i32) {
+  %c0 = index.constant 0 : index
+  %c1 = index.constant 1 : index
+  %c0_i32 = scalar.constant 0 : i32
+  %c1_i32 = scalar.constant 1 : i32
+  %c3_i32 = scalar.constant 3 : i32
+  %mask_flag = scalar.constant 1073741824 : i32
+  %has_masks_word = scalar.andi %raw_header0, %mask_flag : i32
+  %has_masks = scalar.cmpi ne, %has_masks_word, %c0_i32 : i32
+  %selected_token = scf.if %has_masks -> (i32) {
+    %bounded_first = scalar.assume %first_count [range(%first_count, 1, 2147483647)] : i32
+    %first_spans = index.cast %bounded_first : i32 to index
+    %total32 = scalar.addi %first_count, %next_count : i32
+    %bounded_total = scalar.assume %total32 [range(%total32, 1, 2147483647)] : i32
+    %total_packets = index.cast %bounded_total : i32 to index
+    %header_bytes = index.constant 24 : offset
+    %c36 = index.constant 36 : offset
+    %c20 = index.constant 20 : offset
+    %c4 = index.constant 4 : offset
+    %plan_bytes = index.scale %total_packets, %c36 : index, offset -> offset
+    %stop_bytes = index.scale %first_spans, %c20 : index, offset -> offset
+    %slot_bytes = index.scale %first_spans, %c4 : index, offset -> offset
+    %stops_origin = index.add %header_bytes, %plan_bytes : offset
+    %slots_origin = index.add %stops_origin, %stop_bytes : offset
+    %masks_origin = index.add %slots_origin, %slot_bytes : offset
+    %slots = buffer.view %metadata[%slots_origin] : buffer -> view<[%first_spans]xi32>
+    %live_span = index.assume %span [range(%span, 0, 2147483646), lt(%span, %first_spans)] : index
+    %slot_p1 = view.load %slots[%live_span] : view<[%first_spans]xi32> -> i32
+    %has_slot = scalar.cmpi sgt, %slot_p1, %c0_i32 : i32
+    %masked_prediction = scf.if %has_slot -> (i32) {
+      %bounded_p1 = scalar.assume %slot_p1 [range(%slot_p1, 1, 2147483647)] : i32
+      %slot_m1_i32 = scalar.subi %bounded_p1, %c1_i32 : i32
+      %slot_m1_val = index.cast %slot_m1_i32 : i32 to index
+      %slot_m1 = index.assume %slot_m1_val [range(%slot_m1_val, 0, 2147483646), lt(%slot_m1_val, %first_spans)] : index
+      %mask_words = buffer.view %metadata[%masks_origin] : buffer -> view<[%first_spans]xi32>
+      %word = view.load %mask_words[%slot_m1] : view<[%first_spans]xi32> -> i32
+      %base_id = scalar.andi %prediction, %c3_i32 : i32
+      %c4_vocab = index.constant 4 : index
+      %false_val = scalar.constant false : i1
+      %true_val = scalar.constant true : i1
+      %none = scalar.constant -1 : i32
+      %found, %winner = scf.for %k = [%c0 to %c4_vocab step %c1](%prev_found = %false_val : i1, %prev_winner = %none : i32) -> (i1, i32) {
+        %k_i32 = index.cast %k : index to i32
+        %sum = scalar.addi %base_id, %k_i32 : i32
+        %cand = scalar.andi %sum, %c3_i32 : i32
+        %shifted = scalar.shrui %word, %cand : i32
+        %bit = scalar.andi %shifted, %c1_i32 : i32
+        %permitted = scalar.cmpi ne, %bit, %c0_i32 : i32
+        %not_found = scalar.xori %prev_found, %true_val : i1
+        %take = scalar.andi %permitted, %not_found : i1
+        %next_found = scalar.ori %prev_found, %take : i1
+        %next_winner = scf.select %take, %cand, %prev_winner : i32
+        scf.yield %next_found, %next_winner : i1, i32
+      }
+      scf.yield %winner : i32
+    } else {
+      scf.yield %prediction : i32
+    }
+    scf.yield %masked_prediction : i32
+  } else {
+    scf.yield %prediction : i32
+  }
+  func.return %selected_token : i32
+}
+
 // One scalar worker per live span is intentional: this is an ownership/ABI
 // witness, not a transformer performance proxy. Chunking cannot affect math.
 kernel.def target(@target) @consume() {
@@ -221,7 +286,9 @@ kernel.def target(@target) @consume() {
   %origin = index.constant 0 : offset
   %header_bytes = index.constant 24 : offset
   %header = buffer.view %metadata[%origin] : buffer -> view<6xi32>
-  %count32 = view.load %header[0] : view<6xi32> -> i32
+  %raw_header0 = view.load %header[0] : view<6xi32> -> i32
+  %count_mask = scalar.constant 1073741823 : i32
+  %count32 = scalar.andi %raw_header0, %count_mask : i32
   %count = index.cast %count32 : i32 to index
   %live = index.cmp ult, %span, %count : index
   scf.if %live {
@@ -252,7 +319,9 @@ kernel.def target(@target) @select() {
   %origin = index.constant 0 : offset
   %header_bytes = index.constant 24 : offset
   %header = buffer.view %metadata[%origin] : buffer -> view<6xi32>
-  %count32 = view.load %header[0] : view<6xi32> -> i32
+  %raw_header0 = view.load %header[0] : view<6xi32> -> i32
+  %count_mask = scalar.constant 1073741823 : i32
+  %count32 = scalar.andi %raw_header0, %count_mask : i32
   %count = index.cast %count32 : i32 to index
   %live = index.cmp ult, %span, %count : index
   scf.if %live {
@@ -276,8 +345,10 @@ kernel.def target(@target) @select() {
       %h = view.load %hidden[%span] : view<[%spans]xi32> -> i32
       %eos = view.load %header[1] : view<6xi32> -> i32
       %prediction = func.call @predict(%h, %sum, %source_end32, %eos) : (i32, i32, i32, i32) -> (i32)
+      %next_count = view.load %header[4] : view<6xi32> -> i32
+      %selected_token = func.call @apply_mask(%metadata, %raw_header0, %count32, %next_count, %span, %prediction) : (buffer, i32, i32, i32, index, i32) -> (i32)
       %result = buffer.view %outputs[%origin] : buffer -> view<[%spans]xi32>
-      view.store %prediction, %result[%span] : i32, view<[%spans]xi32>
+      view.store %selected_token, %result[%span] : i32, view<[%spans]xi32>
     }
   }
   kernel.return
@@ -350,7 +421,9 @@ kernel.def target(@target) @verify_span() {
   %true = scalar.constant 1 : i1
   %initial = index.cmp eq, %pass, %c0 : index
   %header = buffer.view %metadata[%origin] : buffer -> view<6xi32>
-  %first_count = view.load %header[0] : view<6xi32> -> i32
+  %raw_header0 = view.load %header[0] : view<6xi32> -> i32
+  %count_mask = scalar.constant 1073741823 : i32
+  %first_count = scalar.andi %raw_header0, %count_mask : i32
   %eos = view.load %header[1] : view<6xi32> -> i32
   %next_count = view.load %header[4] : view<6xi32> -> i32
   %media_count = view.load %header[5] : view<6xi32> -> i32
@@ -431,6 +504,13 @@ kernel.def target(@target) @verify_span() {
       %extra = scf.if %select -> (i32) {
         %sum = func.call @history_sum(%origins, %arena, %row, %end) : (buffer, buffer, i32, i32) -> (i32)
         %prediction = func.call @predict(%h, %sum, %source_end, %eos) : (i32, i32, i32, i32) -> (i32)
+        %can_mask = scalar.andi %initial, %known : i1
+        %initial_token = scf.if %can_mask -> (i32) {
+          %masked_token = func.call @apply_mask(%metadata, %raw_header0, %first_count, %next_count, %span, %prediction) : (buffer, i32, i32, i32, index, i32) -> (i32)
+          scf.yield %masked_token : i32
+        } else {
+          scf.yield %prediction : i32
+        }
         %room = scalar.minui %length, %credit : i32
         %emit = scf.select %known, %c1_i32, %room : i32
         %emit_bound = scalar.assume %emit [range(%emit, 1, 16)] : i32
@@ -444,7 +524,7 @@ kernel.def target(@target) @verify_span() {
         // The device proposes 'a' at every position. Accept only the
         // matching prefix and leave the last target prediction or an authored
         // verification stop unconsumed.
-        %accepted, %last, %total = scf.for %i = [%c1 to %emit_count step %c1](%n = %c0_i32 : i32, %token = %prediction : i32, %history = %sum : i32) -> (i32, i32, i32) {
+        %accepted, %last, %total = scf.for %i = [%c1 to %emit_count step %c1](%n = %c0_i32 : i32, %token = %initial_token : i32, %history = %sum : i32) -> (i32, i32, i32) {
           %candidate = scf.if %supplied -> (i32) {
             %input64 = scalar.extui %input : i32 to i64
             %input_begin = index.cast %input64 : i64 to index

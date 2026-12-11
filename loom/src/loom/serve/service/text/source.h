@@ -25,6 +25,11 @@ extern "C" {
 
 typedef struct loom_runtime_jit_t loom_runtime_jit_t;
 
+// Optional service role names for masked token selection. Resolved through
+// loom_runtime_program_service_names on card-backed packages.
+#define LOOM_SERVE_TEXT_ROLE_ENCODE_EPOCH_MASKED "encode_epoch_masked"
+#define LOOM_SERVE_TEXT_ROLE_MODEL_VOCAB_SIZE "model_vocab_size"
+
 // Source-owned preparation, independent of device bindings and invocation.
 // Private construction may run on a shared worker; the model retains this
 // representation and its descriptor tables through all warm program consumers.

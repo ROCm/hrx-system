@@ -326,7 +326,7 @@ func.def public @chat_begin(%request: buffer, %tools: buffer) -> (buffer, i64, b
             "model_options": ["custom"],
             "chat_template_kwargs": {"custom_option": True},
             "parallel_tool_calls": False,
-            "response_format": {"type": "json_object"},
+            "response_format": {"type": "text"},
             "stop": ["done"],
             "user": "client",
             "n": 1,
