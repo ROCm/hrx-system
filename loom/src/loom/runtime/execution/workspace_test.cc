@@ -67,8 +67,8 @@ class WorkspaceTest : public ::testing::TestWithParam<uint32_t> {
           families[i].family,
           iree_hal_queue_family(loom_runtime_device_transfer_queue(device)));
       IREE_ASSERT_OK(loom_runtime_execution_queues_create(
-          families[i].family, families[i].family, iree_allocator_system(),
-          &execution_queues_[i]));
+          families[i].family, families[i].family, /*dispatch_count=*/1,
+          iree_allocator_system(), &execution_queues_[i]));
     }
     const iree_hal_pool_scope_t scope = {families.size(), families.data()};
     const iree_hal_slab_pool_options_t pool_options = {};

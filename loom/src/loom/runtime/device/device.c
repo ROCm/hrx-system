@@ -134,8 +134,8 @@ static iree_status_t loom_runtime_device_initialize(
                             "device needs dispatch and transfer queues");
   }
   IREE_RETURN_IF_ERROR(loom_runtime_execution_queues_create(
-      dispatch_family, transfer_family, group->host_allocator,
-      &device->execution_queues));
+      dispatch_family, transfer_family, /*dispatch_count=*/1,
+      group->host_allocator, &device->execution_queues));
   device->dispatch =
       loom_runtime_execution_queues_dispatch_queue(device->execution_queues);
   device->transfer =

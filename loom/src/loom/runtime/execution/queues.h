@@ -17,15 +17,18 @@ extern "C" {
 // occupancy, or priority. Binding never creates or destroys a native queue.
 typedef struct loom_runtime_execution_queues_t loom_runtime_execution_queues_t;
 
-// Retains the provisioned queues of two selected families on the same device,
-// acquiring one queue for each family with no provisioned queues. Such a family
-// must support dynamic acquisition; acquisition failures propagate directly.
-// Retains that device; its live group must enclose every binding.
-// A shared family contributes one inventory and one borrower per execution.
+// Retains exactly |dispatch_count| queues from the selected dispatch family,
+// using its provisioned prefix before dynamically acquiring the remainder.
+// A distinct transfer family retains its provisioned inventory, or acquires one
+// queue when none is provisioned. Acquisition failures propagate directly.
+// Both families belong to the same retained device, whose live group must
+// enclose every binding. A shared family contributes the dispatch inventory and
+// one borrower per execution. |dispatch_count| must be nonzero and no greater
+// than the dispatch family's advertised live limit.
 iree_status_t loom_runtime_execution_queues_create(
     const iree_hal_queue_family_t* dispatch_family,
     const iree_hal_queue_family_t* transfer_family,
-    iree_allocator_t host_allocator,
+    iree_host_size_t dispatch_count, iree_allocator_t host_allocator,
     loom_runtime_execution_queues_t** out_queues);
 
 // Reference ownership; NULL is accepted. The device owner retains the inventory
