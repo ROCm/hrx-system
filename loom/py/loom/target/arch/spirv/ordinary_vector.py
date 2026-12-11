@@ -63,6 +63,15 @@ class OrdinaryVectorComponentType:
             raise ValueError("numeric vector component requires a scalar type")
 
     @property
+    def structural_source_types(self) -> tuple[str, ...]:
+        """Source element types whose bits this register can move or select."""
+        if self.suffix == "i32":
+            return (*self.source_types, "bf16")
+        if self.suffix == "i8":
+            return (*self.source_types, "f8E4M3", "f8E5M2")
+        return self.source_types
+
+    @property
     def feature_bits(self) -> int:
         return feature_bits_value(self.feature_atoms)
 
@@ -147,6 +156,13 @@ ORDINARY_VECTOR_COMPONENT_TYPES = (
         feature_atoms=("int64",),
     ),
     *_FLOAT_COMPONENTS,
+)
+
+# Prefer native BF16 over its i32 software payload when both are available.
+STRUCTURAL_VECTOR_COMPONENT_TYPES = tuple(
+    sorted(
+        ORDINARY_VECTOR_COMPONENT_TYPES, key=lambda component: component.suffix == "i32"
+    )
 )
 
 NATIVE_ORDINARY_VECTOR_LANE_COUNTS = (2, 3, 4)

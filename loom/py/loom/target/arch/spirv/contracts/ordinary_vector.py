@@ -19,6 +19,7 @@ from loom.target.arch.spirv.ordinary_vector import (
     ORDINARY_VECTOR_CONCAT_SHUFFLE_INSTRUCTIONS,
     ORDINARY_VECTOR_SOURCE_SHUFFLE_INSTRUCTIONS,
     ORDINARY_VECTOR_TYPES,
+    STRUCTURAL_VECTOR_COMPONENT_TYPES,
     OrdinaryVectorComponentKind,
     OrdinaryVectorComponentType,
     OrdinaryVectorConcatShape,
@@ -156,10 +157,7 @@ def _singleton_select_rule(
     component_type: OrdinaryVectorComponentType,
 ) -> DescriptorRule:
     descriptor = _select_descriptor_for_component(component_type)
-    source_types = component_type.source_types
-    if component_type.suffix == "i8":
-        source_types = (*source_types, "f8E4M3", "f8E5M2")
-    vector_pattern = Vector(source_types, lanes=1)
+    vector_pattern = Vector(component_type.structural_source_types, lanes=1)
     return DescriptorRule(
         source_op=scf.scf_select,
         descriptor=descriptor,
@@ -185,12 +183,12 @@ def _singleton_select_rule(
 
 
 def _component_pattern(component_type: OrdinaryVectorComponentType) -> TypePattern:
-    return Scalar(component_type.source_types)
+    return Scalar(component_type.structural_source_types)
 
 
 def _vector_pattern(vector_type: OrdinaryVectorType) -> TypePattern:
     return Vector(
-        vector_type.component_type.source_types,
+        vector_type.component_type.structural_source_types,
         lanes=vector_type.lane_count,
     )
 
@@ -505,7 +503,7 @@ def _shuffle_rule(
 def _interleave_rule(vector_type: OrdinaryVectorType) -> DescriptorRule:
     component_type = vector_type.component_type
     half_pattern = Vector(
-        component_type.source_types, lanes=vector_type.lane_count // 2
+        component_type.structural_source_types, lanes=vector_type.lane_count // 2
     )
     even = ValueRef.operand("even")
     odd = ValueRef.operand("odd")
@@ -543,7 +541,7 @@ def _interleave_rule(vector_type: OrdinaryVectorType) -> DescriptorRule:
 def _deinterleave_rule(vector_type: OrdinaryVectorType) -> DescriptorRule:
     component_type = vector_type.component_type
     half_pattern = Vector(
-        component_type.source_types, lanes=vector_type.lane_count // 2
+        component_type.structural_source_types, lanes=vector_type.lane_count // 2
     )
     source = ValueRef.operand("source")
     if vector_type.lane_count == 2:
@@ -583,21 +581,21 @@ def _deinterleave_rule(vector_type: OrdinaryVectorType) -> DescriptorRule:
 
 def _concat_rule(
     component_type: OrdinaryVectorComponentType,
-    source_type: str,
     shape: OrdinaryVectorConcatShape,
 ) -> DescriptorRule:
+    source_types = component_type.structural_source_types
     left = ValueRef.operand("inputs", element=0)
     right = ValueRef.operand("inputs", element=1)
     guards = (
         Guard.i64_range("axis", 0, 0),
         Guard.operand_segment_count("inputs", 2),
         Guard.value_type(
-            "inputs", Vector(source_type, lanes=shape.left_lane_count), element=0
+            "inputs", Vector(source_types, lanes=shape.left_lane_count), element=0
         ),
         Guard.value_type(
-            "inputs", Vector(source_type, lanes=shape.right_lane_count), element=1
+            "inputs", Vector(source_types, lanes=shape.right_lane_count), element=1
         ),
-        Guard.value_type("result", Vector(source_type, lanes=shape.result_lane_count)),
+        Guard.value_type("result", Vector(source_types, lanes=shape.result_lane_count)),
     )
 
     if shape.result_lane_count == 2:
@@ -639,7 +637,7 @@ def _concat_rule(
                 source0_descriptor,
                 operands={"component0": left, "component1": left},
                 results={"dst": source0},
-                result_types={"dst": Vector(source_type, lanes=2)},
+                result_types={"dst": Vector(component_type.source_types[0], lanes=2)},
             )
         )
     if shape.right_lane_count == 1:
@@ -652,7 +650,7 @@ def _concat_rule(
                 source1_descriptor,
                 operands={"component0": right, "component1": right},
                 results={"dst": source1},
-                result_types={"dst": Vector(source_type, lanes=2)},
+                result_types={"dst": Vector(component_type.source_types[0], lanes=2)},
             )
         )
     emits.append(
@@ -681,9 +679,8 @@ def _concat_rule(
 
 def _concat_rules() -> tuple[DescriptorRule, ...]:
     return tuple(
-        _concat_rule(component_type, source_type, shape)
-        for component_type in ORDINARY_VECTOR_COMPONENT_TYPES
-        for source_type in component_type.source_types
+        _concat_rule(component_type, shape)
+        for component_type in STRUCTURAL_VECTOR_COMPONENT_TYPES
         for shape in ORDINARY_VECTOR_CONCAT_SHAPES
     )
 
@@ -891,7 +888,7 @@ def _constant_rules() -> tuple[DescriptorRule, ...]:
 
 def _native_rules() -> tuple[DescriptorRule, ...]:
     rules: list[DescriptorRule] = []
-    for component_type in ORDINARY_VECTOR_COMPONENT_TYPES:
+    for component_type in STRUCTURAL_VECTOR_COMPONENT_TYPES:
         for lane_count in NATIVE_ORDINARY_VECTOR_LANE_COUNTS:
             vector_type = OrdinaryVectorType(component_type, lane_count)
             rules.extend(
@@ -933,14 +930,14 @@ SPIRV_ORDINARY_VECTOR_CONTRACT_CASES: tuple[ContractCase, ...] = (
     *(_bitcast_rule(case) for case in ORDINARY_VECTOR_BIT_LAYOUT_DIRECT_CASES),
     *(
         _singleton_select_rule(component_type)
-        for component_type in ORDINARY_VECTOR_COMPONENT_TYPES
+        for component_type in STRUCTURAL_VECTOR_COMPONENT_TYPES
     ),
     *_constant_rules(),
     *_native_rules(),
     *_concat_rules(),
     *(
         rule(OrdinaryVectorType(component_type, lane_count))
-        for component_type in ORDINARY_VECTOR_COMPONENT_TYPES
+        for component_type in STRUCTURAL_VECTOR_COMPONENT_TYPES
         for lane_count in (2, 4)
         for rule in (_interleave_rule, _deinterleave_rule)
     ),

@@ -53,6 +53,19 @@ loom_test(
 )
 
 loom_test(
+    name = "bfloat_word",
+    srcs = ["bfloat_word.loom"],
+    benchmark_smoke = False,
+    execution_profiles = [SPIRV_VULKAN_EXPLICIT_TARGET_HARDWARE_PROFILE],
+    workloads = {
+        "four_words": {"config": {"bfloat_word.lanes": "8"}},
+        "one_word": {"config": {"bfloat_word.lanes": "2"}},
+        "sixteen_words": {"config": {"bfloat_word.lanes": "32"}},
+        "thirty_two_words": {"config": {"bfloat_word.lanes": "64"}},
+    },
+)
+
+loom_test(
     name = "index_scale_tests",
     srcs = ["index_scale.loom"],
     benchmark_smoke = False,
