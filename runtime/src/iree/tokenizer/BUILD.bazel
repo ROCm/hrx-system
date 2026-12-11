@@ -260,6 +260,25 @@ iree_runtime_cc_test(
 )
 
 iree_runtime_cc_test(
+    name = "tokenizer_vocab_table_test",
+    srcs = ["tokenizer_vocab_table_test.cc"],
+    deps = [
+        ":tokenizer",
+        ":tokenizer_test_util",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/testing:gtest",
+        "//runtime/src/iree/testing:gtest_main",
+        "//runtime/src/iree/tokenizer/decoder:byte_fallback",
+        "//runtime/src/iree/tokenizer/decoder:byte_level",
+        "//runtime/src/iree/tokenizer/decoder:ctc",
+        "//runtime/src/iree/tokenizer/decoder:metaspace",
+        "//runtime/src/iree/tokenizer/decoder:sequence",
+        "//runtime/src/iree/tokenizer/normalizer:lowercase",
+        "//runtime/src/iree/tokenizer/vocab",
+    ],
+)
+
+iree_runtime_cc_test(
     name = "tokenizer_decode_test",
     srcs = ["tokenizer_decode_test.cc"],
     deps = [

@@ -489,11 +489,27 @@ loom_cc_library(
 )
 
 loom_cc_library(
+    name = "vocab_mask_cache",
+    srcs = ["vocab_mask_cache.c"],
+    hdrs = [
+        "json_string_dfa.h",
+        "vocab_mask_cache.h",
+    ],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/tokenizer",
+        "//runtime/src/iree/tokenizer/vocab",
+    ],
+)
+
+loom_cc_library(
     name = "tokenizer_cache",
     srcs = ["tokenizer_cache.c"],
     hdrs = ["tokenizer_cache.h"],
     visibility = ["//visibility:public"],
     deps = [
+        ":vocab_mask_cache",
         "//loom/binding/c:loomc",
         "//runtime/src/iree/base",
         "//runtime/src/iree/base/threading",

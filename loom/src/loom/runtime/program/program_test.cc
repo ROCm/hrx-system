@@ -502,4 +502,67 @@ TEST_F(ProgramTest, StringCodepointImportsUseSharedRuntimeCapability) {
   }
 }
 
+TEST_F(ProgramTest, CompileServiceOptionalRootsIncludesPresentAndSkipsMissing) {
+  constexpr char kSource[] =
+      "func.decl @text_imported_only_v1() -> (i32)\n"
+      "func.def public @text_prepare_v1() { func.return }\n"
+      "func.def public @text_optional_v1() -> (i32) {\n"
+      "  %c7 = scalar.constant 7 : i32\n"
+      "  func.return %c7 : i32\n"
+      "}\n";
+  constexpr char kCard[] = R"json({
+    "schema_version": 1,
+    "model": {"id": "fixture/optional", "name": "Optional root fixture"},
+    "programs": {"source": {"inputs": ["prepare.loom"], "libraries": []}},
+    "services": {"chat": {"kind": "text", "version": 1}},
+    "variants": {"small": {"services": {"chat": {"programs": ["source"]}}}}
+  })json";
+  const loom_runtime_package_file_t file = {
+      IREE_SV("prepare.loom"),
+      iree_make_const_byte_span(kSource, sizeof(kSource) - 1)};
+  loom_runtime_package_t* package = nullptr;
+  IREE_ASSERT_OK(loom_runtime_package_create(IREE_SV("model.json"), 1, &file,
+                                             host_allocator_, &package));
+  std::unique_ptr<loom_runtime_package_t,
+                  decltype(&loom_runtime_package_release)>
+      package_owner(package, loom_runtime_package_release);
+  loom_model_card_t* card = nullptr;
+  IREE_ASSERT_OK(loom_model_card_parse(iree_make_cstring_view(kCard), nullptr,
+                                       host_allocator_, &card));
+  std::unique_ptr<loom_model_card_t, decltype(&loom_model_card_release)>
+      card_owner(card, loom_model_card_release);
+  const loom_runtime_sources_t sources = {.package = package, .card = card};
+  const iree_string_view_t role = IREE_SV("prepare");
+  const iree_string_view_t optional[] = {
+      IREE_SVL("optional"),
+      IREE_SVL("missing_export"),
+      IREE_SVL("imported_only"),
+  };
+  iree_vm_module_t* module = nullptr;
+  IREE_ASSERT_OK(loom_runtime_program_compile_service_optional(
+      target_environment_, environment_, &sources, {}, 1, &role, {},
+      {IREE_ARRAYSIZE(optional), optional}, &compilation_, host_allocator_,
+      &module));
+  std::unique_ptr<iree_vm_module_t, decltype(&iree_vm_module_release)>
+      module_owner(module, iree_vm_module_release);
+  loom_runtime_program_t* program = nullptr;
+  IREE_ASSERT_OK(loom_runtime_program_link_service(module, card, nullptr,
+                                                   iree_vm_module_span_empty(),
+                                                   host_allocator_, &program));
+  iree_vm_function_t fn = {};
+  IREE_ASSERT_OK(
+      loom_runtime_program_lookup_service(program, IREE_SV("optional"), &fn));
+  iree_vm_variant_t result = {};
+  IREE_ASSERT_OK(iree_vm_invoke(loom_runtime_program_invocation(program), fn,
+                                {}, {&result, 1}));
+  int32_t value = 0;
+  IREE_ASSERT_OK(iree_vm_i32_from_variant(result, &value));
+  EXPECT_EQ(value, 7);
+  iree_vm_variant_reset(&result);
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_NOT_FOUND,
+                        loom_runtime_program_lookup_service(
+                            program, IREE_SV("imported_only"), &fn));
+  loom_runtime_program_free(program);
+}
+
 }  // namespace

@@ -36,6 +36,8 @@ void loom_serve_test_text_policy_free(loom_serve_test_text_policy_t* policy);
 // does, and preserves this owner through every chat and returned reference.
 const loom_serve_text_chat_policy_t* loom_serve_test_text_policy_chat(
     const loom_serve_test_text_policy_t* policy);
+loom_serve_text_chat_policy_t* loom_serve_test_text_policy_chat_mutable(
+    loom_serve_test_text_policy_t* policy);
 
 #ifdef __cplusplus
 }  // extern "C"

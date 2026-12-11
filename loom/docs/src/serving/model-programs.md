@@ -557,6 +557,8 @@ once and validates the declaration before publishing the model. The server
 copies the resulting facts into discovery; it does not use them to interpret
 requests or modify sampling.
 
+An optional export `text_chat_constrained_state_v2(state: i64) -> (mode: i32, closing_delimiter: buffer, tool_prefix: buffer)` (uncarded role: `chat_constrained_state`) enables structured output coexistence with reasoning blocks (`mode = 0` with non-empty `closing_delimiter`, blocking EOS and merged post-delimiter tail tokens until the closing delimiter is emitted) and tool calls (`mode = 1` with `tool_prefix`). State `0` is the canonical content state probed up front for `tool_prefix` admission when `tools` are active, states `0` and `1` are probed at bind time to validate `closing_delimiter` and `tool_prefix` markers (while static delimiter and position-0 `tool_prefix` masks populate lazily on the first constrained request unless a prebuilt vocabulary cache is supplied), and `chat_end` / `output_next` states are queried dynamically at state transitions. Every parser state reachable after emitting `closing_delimiter` (including inter-channel spacing states) must report `mode = 1` so content constraints arm before the next token is sampled. Neither `closing_delimiter` nor `tool_prefix` may resolve to a `SPECIAL`/`UNUSED` or EOS tokenizer ID. When omitted, constrained `response_format` fails `400` if thinking or active tools are enabled.
+
 Effort bits and ordinals are `none=0`, `minimal=1`, `low=2`, `medium=3`,
 `high=4`, `xhigh=5`, and `max=6`. Source advertises the model's distinct policies,
 not every accepted alias. A selectable ladder contains at least one reasoning
@@ -706,6 +708,17 @@ remains the final pending output and is not consumed into retained model state;
 later candidates and the continuation do not advance. This contract bounds
 acceptance of already proposed IDs. It does not constrain which IDs a drafter,
 sampler, or future constrained decoder may produce.
+
+Packages supporting constrained decoding additionally export
+`text_encode_epoch_masked_v2` (taking a trailing 15th `%mask_slots: buffer`
+argument) and `text_model_vocab_size_v2() -> (i32)` (uncarded:
+`encode_epoch_masked`, `model_vocab_size`). When token masks are supplied for an
+epoch, the host selects `encode_epoch_masked`, which stages mask slots into
+device metadata and emits cross-binding upload records from source binding two
+(host mask rows) to device metadata (target binding zero) for active masked
+spans. Because `encode_epoch_masked` and `encode_epoch_stops` share the 15th
+argument slot, token masks and nonempty `verification_stops` cannot be combined
+in the same epoch.
 
 `encode_epoch` writes metadata and input packets, then returns
 `(output_count, transfer_plan, byte_offset, byte_length)`. The plan view contains

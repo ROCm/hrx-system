@@ -13,11 +13,15 @@
 #include "iree/base/api.h"
 #include "iree/base/internal/base64.h"
 #include "iree/base/string_builder.h"
+#include "iree/tokenizer/format/huggingface/tokenizer_json.h"
+#include "iree/tokenizer/tokenizer.h"
 #include "loom/runtime/program/compilation.h"
 #include "loom/runtime/program/package.h"
 #include "loom/runtime/program/sources.h"
+#include "loom/runtime/program/vocab_mask_cache.h"
 #include "loom/serve/service/text/chat.h"
 #include "loom/serve/service/text/chat_policy_data.h"
+#include "loom/serve/service/text/grammar.h"
 #include "loom/serve/testing/text_policy.h"
 #include "loom/util/json.h"
 
@@ -84,7 +88,30 @@ class Environments {
  public:
   Environments()
       : chat(package.get(), IREE_SV("portable_chat.loom")),
-        media(package.get(), IREE_SV("control.loom")) {}
+        media(package.get(), IREE_SV("control.loom")) {
+    const iree_file_toc_t* entries = loom_chat_policy_data_create();
+    for (size_t i = 0; i < loom_chat_policy_data_size(); ++i) {
+      if (iree_string_view_equal(iree_make_cstring_view(entries[i].name),
+                                 IREE_SV("tokenizer.json"))) {
+        IREE_CHECK_OK(iree_tokenizer_from_huggingface_json(
+            iree_make_string_view(entries[i].data, entries[i].size),
+            iree_allocator_system(), &tokenizer));
+        break;
+      }
+    }
+    IREE_CHECK_OK(loom_runtime_vocab_mask_cache_create(
+        tokenizer, iree_allocator_system(), &mask_cache));
+    constrained_policy = *chat.policy();
+    constrained_policy.constrained.supported = true;
+    constrained_policy.constrained.vocab_cache = mask_cache;
+    constrained_policy.constrained.model_vocab_size = 4;
+    constrained_policy.constrained.eos_token = 3;
+  }
+
+  ~Environments() {
+    loom_runtime_vocab_mask_cache_free(mask_cache);
+    iree_tokenizer_free(tokenizer);
+  }
 
   // Embedded immutable namespace retained before either compiled policy.
   Package package;
@@ -92,6 +119,10 @@ class Environments {
   Environment chat;
   // Image-capable source used for PAM-backed media requests.
   Environment media;
+  // Tokenizer and cache for json_schema fuzzing.
+  iree_tokenizer_t* tokenizer = nullptr;
+  loom_runtime_vocab_mask_cache_t* mask_cache = nullptr;
+  loom_serve_text_chat_policy_t constrained_policy = {};
 };
 
 Environments& GetEnvironments() {
@@ -197,8 +228,40 @@ std::string GenerateBody(iree_string_view_t model_name, const uint8_t* data,
           EncodePamDataUrl(iree_make_const_byte_span(data + 1, size - 1));
       return GenerateImageBody(model, url);
     }
+    case 's':
+      return std::string(R"({"model":)") + model +
+             R"(,"messages":[{"role":"user","content":"a"}],"response_format":{"type":"json_schema","json_schema":{"name":"fuzz","strict":)" +
+             ((payload.size & 1) ? "true" : "false") + R"(,"schema":)" +
+             std::string(payload.data, payload.size) + "}}}";
     default:
       return std::string(reinterpret_cast<const char*>(data), size);
+  }
+}
+
+void ExerciseJsonSchema(const loom_runtime_vocab_mask_cache_t* vocab_cache,
+                        const uint8_t* data, size_t size) {
+  if (!vocab_cache || size < 2) {
+    return;
+  }
+  const bool strict = (data[1] & 1) != 0;
+  iree_string_view_t schema =
+      iree_make_string_view(reinterpret_cast<const char*>(data + 2), size - 2);
+  bool cap_exceeded = false;
+  loom_serve_text_grammar_t* grammar = nullptr;
+  iree_status_t status = loom_serve_text_grammar_create_json_schema(
+      vocab_cache, 4, 3, schema, strict, iree_allocator_system(), &cap_exceeded,
+      &grammar);
+  if (iree_status_is_ok(status)) {
+    const uint32_t* mask = loom_serve_text_grammar_compute_mask(grammar);
+    for (int32_t id = 0; id < 3; ++id) {
+      if ((mask[id >> 5] & (1u << (id & 31))) != 0) {
+        IREE_IGNORE_ERROR(loom_serve_text_grammar_advance_token(grammar, id));
+        break;
+      }
+    }
+    loom_serve_text_grammar_free(grammar);
+  } else {
+    iree_status_free(status);
   }
 }
 
@@ -233,7 +296,12 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
   Environments& environments = GetEnvironments();
   const bool media = data[0] == 'i' || data[0] == 'a';
   const loom_serve_text_chat_policy_t* policy =
-      media ? environments.media.policy() : environments.chat.policy();
+      media ? environments.media.policy()
+            : (data[0] == 's' ? &environments.constrained_policy
+                              : environments.chat.policy());
+  if (data[0] == 's') {
+    ExerciseJsonSchema(environments.mask_cache, data, size);
+  }
   const bool structured =
       size <= kMaximumStructuredInputLength &&
       (data[0] == 'u' || data[0] == 'p' || data[0] == 't' ||

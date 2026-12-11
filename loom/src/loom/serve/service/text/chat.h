@@ -10,7 +10,10 @@
 #include "iree/base/api.h"
 #include "iree/vm/buffer.h"
 #include "loom/runtime/program/program.h"
+#include "loom/runtime/program/tokenizer_cache.h"
+#include "loom/runtime/program/vocab_mask_cache.h"
 #include "loom/serve/service/reasoning.h"
+#include "loom/serve/service/text/grammar.h"
 #include "loom/serve/service/text/media.h"
 #include "loom/serve/service/text/request.h"
 #include "loom/serve/service/text/response.h"
@@ -24,6 +27,22 @@ extern "C" {
 // body has an independent byte bound; this limits the compact source-policy
 // record set created from pathologically small JSON objects.
 #define LOOM_SERVE_TEXT_CHAT_MAX_CONTENT_PART_COUNT 4096
+
+// Optional service role for source-owned reasoning/tool constrained states.
+#define LOOM_SERVE_TEXT_ROLE_CHAT_CONSTRAINED_STATE "chat_constrained_state"
+
+// Constrained decoding mode. Source chat_constrained_state returns 0 or 1;
+// LOOM_SERVE_TEXT_CONSTRAINED_UNMASKED (3) is host-internal after matching
+// tool_prefix.
+typedef enum loom_serve_text_constrained_mode_e {
+  LOOM_SERVE_TEXT_CONSTRAINED_NONE = 0,
+  LOOM_SERVE_TEXT_CONSTRAINED_REASONING = 1,
+  LOOM_SERVE_TEXT_CONSTRAINED_CONTENT = 2,
+  LOOM_SERVE_TEXT_CONSTRAINED_UNMASKED = 3,
+} loom_serve_text_constrained_mode_t;
+
+typedef struct loom_serve_text_delimiter_mask_cache_t
+    loom_serve_text_delimiter_mask_cache_t;
 
 // Cold-resolved chat functions in the model's shared source VM. The model
 // serializes calls and outlives every request borrowing this policy.
@@ -42,6 +61,11 @@ typedef struct loom_serve_text_chat_policy_t {
   loom_serve_reasoning_t reasoning;
   // Resolves request JSON and nonce against defaults into owned opaque bytes.
   iree_vm_function_t request_options;
+  // Optional source state classifier for constrained decoding over reasoning
+  // and tool calls: chat_constrained_state(state: i64) -> (mode, closing_delim,
+  // tool_prefix).
+  bool has_constrained_state;
+  iree_vm_function_t chat_constrained_state;
   // chat_image_limits() returns five i64 bounds: occurrence count, compressed
   // bytes, encoded width, encoded height, and pixels. All zero disables images;
   // otherwise each is positive and count is at most MAX_CONTENT_PART_COUNT.
@@ -83,7 +107,33 @@ typedef struct loom_serve_text_chat_policy_t {
   // normalization. Source authorizes reuse only when its canonical transcript
   // still represents that output; otherwise the next request replays history.
   iree_vm_function_t complete_text;
+  // Constrained-output deployment capability populated by the owning model
+  // control (false/NULL/0 for legacy 14-arg sources or unsupported tokenizers).
+  // vocab_cache is built lazily on tokenizer upon first constrained admission
+  // unless pre-supplied directly (e.g., unit tests).
+  struct {
+    bool supported;
+    loom_runtime_tokenizer_t* tokenizer;
+    const loom_runtime_vocab_mask_cache_t* vocab_cache;
+    int32_t model_vocab_size;
+    int32_t eos_token;
+    iree_allocator_t host_allocator;
+    loom_serve_text_delimiter_mask_cache_t* delimiter_cache;
+  } constrained;
 } loom_serve_text_chat_policy_t;
+
+// Binds deployment tokenizer, optional prebuilt |vocab_cache|, and model vocab
+// limits. Production passes |vocab_cache| == NULL at load time so unconstrained
+// deployments avoid building the vocabulary index or precomputing full-vocab
+// masks; the first constrained request builds |vocab_cache| lazily and
+// populates |delimiter_cache| (reasoning delimiters and position-0 tool
+// prefix masks). Unit tests may pass a non-NULL |vocab_cache| to validate and
+// pre-populate states 0 and 1 at bind time.
+iree_status_t loom_serve_text_chat_policy_bind_constrained(
+    loom_serve_text_chat_policy_t* policy, loom_runtime_tokenizer_t* tokenizer,
+    const loom_runtime_vocab_mask_cache_t* vocab_cache,
+    int32_t model_vocab_size, int32_t eos_token,
+    iree_allocator_t host_allocator);
 
 // Calls request_defaults(options) once and retains its opaque result. Options
 // has owned backing that source may retain. The program/environment outlive
@@ -160,6 +210,18 @@ typedef struct loom_serve_text_chat_t {
   iree_host_size_t max_tokens;
   // Validated request options.
   loom_serve_text_request_flags_t flags;
+  // Request-scoped grammar PDA for constrained response_format, or NULL.
+  loom_serve_text_grammar_t* grammar;
+  // Constrained output phase tracking across reasoning / content / tool tail.
+  struct {
+    loom_serve_text_constrained_mode_t mode;
+    bool tools_enabled;
+    bool tool_choice_required;
+    const loom_runtime_vocab_mask_cache_t* vocab_cache;
+    char closing_delimiter[64];
+    uint8_t closing_delimiter_len;
+    uint32_t* dynamic_mask;
+  } constrained;
   // Declared tools borrowing the request body, independent of this turn's
   // choice.
   iree_string_view_t tool_schemas;
@@ -186,6 +248,14 @@ typedef struct loom_serve_text_chat_t {
     iree_string_builder_t metadata;
   } projections;
 } loom_serve_text_chat_t;
+
+// Returns whether |chat| still enforces per-token bitmask constraints
+// (disarms once tool_choice matches tool_prefix and enters UNMASKED mode).
+static inline bool loom_serve_text_chat_is_constrained(
+    const loom_serve_text_chat_t* chat) {
+  return chat && chat->grammar != NULL &&
+         chat->constrained.mode != LOOM_SERVE_TEXT_CONSTRAINED_UNMASKED;
+}
 
 // Validates and renders the supported chat request. Unknown execution options
 // fail instead of pretending to implement unsupported execution modes. Source
@@ -241,6 +311,13 @@ typedef struct loom_serve_text_chat_output_t {
   // Borrowed response bytes, valid until the caller changes response storage.
   iree_string_view_t text;
 } loom_serve_text_chat_output_t;
+
+// Computes the active next-token constraint mask for |chat| given |response|
+// accumulated so far (reasoning delimiter boundary mask in REASONING, grammar
+// mask in CONTENT, or NULL in NONE or UNMASKED).
+iree_status_t loom_serve_text_chat_compute_token_mask(
+    loom_serve_text_chat_t* chat, iree_string_view_t response,
+    const uint32_t** out_mask);
 
 // Consumes one source-defined span and appends it to the request's channel.
 // output_next(response, cursor, state, phase) returns (kind, begin, end,
