@@ -115,7 +115,7 @@ loom_corpus_test(
             "numeric/vector/floating.loom:@vector_scale_f64_values": "XDNA/051",
             "numeric/vector/lanes.loom:@byte_lanes_all_bits": "XDNA/051",
             "numeric/vector/lanes.loom:@constructed_packet_boundaries": "XDNA/051",
-            "numeric/vector/lanes.loom:@wide_lane_transpose_bits": "XDNA/058",
+            "numeric/vector/lanes.loom:@wide_lane_transpose_bits": "TARGET/033",
             "numeric/vector/lanes.loom:@word_lanes_all_bits": "XDNA/051",
             "numeric/vector/packed/arithmetic.loom:@packed_halfword_add_values": "XDNA/051",
             "numeric/vector/packed/narrowing.loom:@converted_byte_publication": "LOWERING/036",

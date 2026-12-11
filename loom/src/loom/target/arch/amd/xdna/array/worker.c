@@ -159,7 +159,6 @@ iree_status_t loom_xdna_worker_select_storage(
     }
     loom_xdna_worker_capture_t* access = &storage->accesses[storage->count++];
     access->argument = argument;
-    access->alignment = allocation->source->byte_alignment;
     access->address = window->base + (uint32_t)allocation->byte_offset;
     access->byte_offset = (uint32_t)offset;
   }
@@ -168,7 +167,7 @@ iree_status_t loom_xdna_worker_select_storage(
 }
 
 iree_status_t loom_xdna_worker_storage_value(
-    loom_builder_t* builder, loom_symbol_ref_t helper, uint64_t alignment,
+    loom_builder_t* builder, loom_symbol_ref_t helper, uint32_t address,
     uint32_t byte_offset, loom_type_t type, loom_location_id_t location,
     loom_value_id_t* out_value) {
   const loom_type_t buffer_type = loom_type_buffer();
@@ -176,6 +175,10 @@ iree_status_t loom_xdna_worker_storage_value(
   IREE_RETURN_IF_ERROR(loom_low_invoke_build(builder, 0, 0, 0, 0, helper, NULL,
                                              0, &buffer_type, 1, NULL, 0,
                                              location, &invoke));
+  // Core load windows start at a nonzero address. After placement the base
+  // can be more aligned than the allocation requested. Derive its alignment
+  // here so that view analysis can account for each access's displacement.
+  const uint32_t alignment = address & (0u - address);
   IREE_RETURN_IF_ERROR(loom_buffer_assume_alignment_build(
       builder, loom_op_results(invoke), 1, alignment, &buffer_type, 1, location,
       &aligned));
@@ -201,7 +204,7 @@ iree_status_t loom_xdna_worker_bind_capture(
       loom_pipeline_worker_materialization_value(instance, capture->argument);
   loom_value_id_t value;
   IREE_RETURN_IF_ERROR(loom_xdna_worker_storage_value(
-      &rewriter->builder, helper, capture->alignment, capture->byte_offset,
+      &rewriter->builder, helper, capture->address, capture->byte_offset,
       loom_module_value_type(rewriter->module, argument), LOOM_LOCATION_UNKNOWN,
       &value));
   return loom_rewriter_replace_all_uses_with(rewriter, argument, value);

@@ -1,3 +1,46 @@
+// The first 32 F32 results overwrite all three rows of BF16 input.
+// Both the complete packet and the short final one need the original data.
+kernel.def @expand_rows_in_place() {
+  %unit = index.constant 1 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
+} launch(%storage: buffer) {
+  %origin = index.constant 0 : offset
+  %src = buffer.view %storage[%origin] : buffer -> view<3x16xbf16>
+  %dst = buffer.view %storage[%origin] : buffer -> view<3x16xf32>
+  %rows = vector.load %src[0, 0] : view<3x16xbf16> -> vector<3x16xbf16>
+  %wide = vector.extf %rows : vector<3x16xbf16> to vector<3x16xf32>
+  vector.store %wide, %dst[0, 0] : vector<3x16xf32>, view<3x16xf32>
+  kernel.return
+}
+
+// A backwards scalar walk writes past the live prefix on every iteration.
+func.def @expand_reference(%storage: buffer) {
+  %origin = index.constant 0 : offset
+  %src = buffer.view %storage[%origin] : buffer -> view<48xbf16>
+  %dst = buffer.view %storage[%origin] : buffer -> view<48xf32>
+  %begin = index.constant 0 : index
+  %end = index.constant 48 : index
+  %last = index.constant 47 : index
+  %unit = index.constant 1 : index
+  scf.for %i = [%begin to %end step %unit] {
+    %lane = index.sub %last, %i : index
+    %x = view.load %src[%lane] : view<48xbf16> -> bf16
+    %y = scalar.extf %x : bf16 to f32
+    view.store %y, %dst[%lane] : f32, view<48xf32>
+  }
+  func.return
+}
+
+check.scenario @preserve_overlapping_rows {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %data = check.generate.iota offset(16256) step(1) : tensor<96xi16>
+    check.compare<@expand_rows_in_place, @expand_reference>(%data) : (tensor<96xi16>) -> () {
+      check.expect.bitwise actual(%data) expected(%data) : tensor<96xi16>
+    }
+  }
+  check.return
+}
+
 // Round each input through both 16-bit formats. Return the widened
 // values to expose changes to signs, subnormals and halfway cases.
 kernel.def @round_trip() {

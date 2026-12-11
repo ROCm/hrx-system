@@ -88,6 +88,13 @@ _VM_REFERENCE_COMPATIBLE_WITH = loom_config_compatible_with([
 ]
 
 loom_test(
+    name = "wide_vector_conversion_execution_test",
+    srcs = ["//loom/src/loom/test/corpus/authoring:wide_vector_conversion.loom"],
+    benchmark_smoke = False,
+    execution_profiles = [XDNA_PORTABLE_HARDWARE_PROFILE],
+)
+
+loom_test(
     name = "gated_projection_execution_test",
     srcs = [
         "gated_projection.loom",

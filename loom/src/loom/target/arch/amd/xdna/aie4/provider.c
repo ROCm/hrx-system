@@ -100,7 +100,12 @@ static const loom_low_verify_provider_t kEntryVerifier = {
 };
 static const loom_low_verify_provider_t* const kVerifiers[] = {&kEntryVerifier};
 
+static const loom_target_legalizer_provider_t* const kLegalizers[] = {
+    &loom_aie4_core_legalizer};
+
 const loom_target_provider_t loom_aie4_target_provider = {
+    .legalizer_provider_list = {.values = kLegalizers,
+                                .count = IREE_ARRAYSIZE(kLegalizers)},
     .low_verify_provider_list =
         {
             .values = kVerifiers,

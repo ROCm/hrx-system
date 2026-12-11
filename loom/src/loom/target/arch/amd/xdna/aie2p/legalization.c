@@ -11,6 +11,7 @@
 #include "loom/ops/scalar/ops.h"
 #include "loom/ops/vector/construction.h"
 #include "loom/ops/vector/ops.h"
+#include "loom/target/arch/amd/xdna/aie/vector_memory.h"
 #include "loom/target/arch/amd/xdna/aie2p/descriptors/core_descriptors.h"
 #include "loom/target/arch/amd/xdna/aie2p/gather.h"
 #include "loom/target/arch/amd/xdna/aie2p/legalization_float.h"
@@ -25,25 +26,6 @@
 #include "loom/transforms/vector/table_legalization.h"
 #include "loom/transforms/vector/target_legalization.h"
 #include "loom/transforms/vector/to_scalar.h"
-
-// Multidimensional memory survives eager legalization for shared view
-// normalization. Final legalization first normalizes its logical vector shape
-// so native packet selection sees the contiguous lanes before scalar fallback.
-static bool loom_aie2p_defer_multidimensional_memory_reference(
-    const loom_target_legalization_context_t* context,
-    loom_type_t payload_type) {
-  return context->mode != LOOM_TARGET_LEGALIZATION_MODE_FINAL &&
-         loom_type_rank(payload_type) > 1;
-}
-
-// Address carriers contain 32-bit values, while source index and offset memory
-// contains 64-bit elements. Packetization and scalar expansion cannot repair
-// that representation mismatch; retain it for the target diagnostic.
-static bool loom_aie2p_vector_memory_matches_carrier(loom_type_t payload_type) {
-  const loom_scalar_type_t element_type = loom_type_element_type(payload_type);
-  return loom_aie2p_scalar_type_physical_bit_count(element_type) ==
-         loom_scalar_type_bitwidth(element_type);
-}
 
 static bool loom_aie2p_match_scalar_multiply_add(
     const loom_target_legalizer_entry_t* entry,
@@ -458,46 +440,6 @@ static iree_status_t loom_aie2p_legalize_table_quantize(
   return iree_ok_status();
 }
 
-static iree_status_t loom_aie2p_legalize_vector_load(
-    const loom_target_legalizer_entry_t* entry,
-    loom_target_legalization_context_t* context, loom_op_t* op,
-    loom_target_legalizer_result_t* out_result) {
-  (void)entry;
-  *out_result = (loom_target_legalizer_result_t){
-      .action = LOOM_TARGET_LEGALIZER_ACTION_NO_COMMENT,
-  };
-
-  const loom_type_t result_type =
-      loom_module_value_type(context->module, loom_vector_load_result(op));
-  if (!loom_aie2p_vector_memory_matches_carrier(result_type)) {
-    out_result->action = LOOM_TARGET_LEGALIZER_ACTION_DEFER;
-    return iree_ok_status();
-  }
-  const bool can_rewrite_memory =
-      !loom_aie2p_defer_multidimensional_memory_reference(context,
-                                                          result_type) &&
-      loom_target_legalization_op_has_source_vector_carriers(context, op);
-  bool rewritten = false;
-  if (loom_type_rank(result_type) > 1 && can_rewrite_memory) {
-    IREE_RETURN_IF_ERROR(
-        loom_vector_static_shape_memory_rewrite_op(context, op, &rewritten));
-  }
-  if (!rewritten) {
-    IREE_RETURN_IF_ERROR(loom_vector_packet_legalize_load(
-        context, op, context->vector_packet_policy,
-        /*require_native_memory=*/false, &rewritten));
-  }
-  if (!rewritten && can_rewrite_memory &&
-      !loom_aie2p_defer_scalarization(context, out_result)) {
-    IREE_RETURN_IF_ERROR(loom_vector_to_scalar_rewrite_op(
-        context->pass, context->rewriter, op, &rewritten));
-  }
-  if (rewritten) {
-    out_result->action = LOOM_TARGET_LEGALIZER_ACTION_REWRITTEN;
-  }
-  return iree_ok_status();
-}
-
 static iree_status_t loom_aie2p_legalize_vector_gather(
     const loom_target_legalizer_entry_t* entry,
     loom_target_legalization_context_t* context, loom_op_t* op,
@@ -518,63 +460,6 @@ static iree_status_t loom_aie2p_legalize_vector_gather(
       loom_aie2p_match_immutable_gather(context->module, context->fact_table,
                                         op, &access, &match)) {
     out_result->action = LOOM_TARGET_LEGALIZER_ACTION_DEFER;
-  }
-  return iree_ok_status();
-}
-
-static iree_status_t loom_aie2p_legalize_vector_store(
-    const loom_target_legalizer_entry_t* entry,
-    loom_target_legalization_context_t* context, loom_op_t* op,
-    loom_target_legalizer_result_t* out_result) {
-  (void)entry;
-  *out_result = (loom_target_legalizer_result_t){
-      .action = LOOM_TARGET_LEGALIZER_ACTION_NO_COMMENT,
-  };
-
-  const loom_type_t value_type =
-      loom_module_value_type(context->module, loom_vector_store_value(op));
-  if (!loom_aie2p_vector_memory_matches_carrier(value_type)) {
-    out_result->action = LOOM_TARGET_LEGALIZER_ACTION_DEFER;
-    return iree_ok_status();
-  }
-  const bool has_native_store = context->contract_query_result->outcome ==
-                                LOOM_TARGET_CONTRACT_QUERY_LEGAL;
-  if (has_native_store) {
-    // Keep an accepted store for target lowering if its producer is opaque to
-    // packetization instead of continuing into semantic reference rewrites.
-    out_result->action = LOOM_TARGET_LEGALIZER_ACTION_DEFER;
-    // Accepted memory rules have static rank-one payloads. The ordinary
-    // four-W carrier still permits packetization of decomposable producers;
-    // native-width and accumulator stores retain their selected realization.
-    const uint64_t payload_bit_count =
-        (uint64_t)loom_type_dim_static_size_at(value_type, 0) *
-        loom_aie2p_scalar_type_physical_bit_count(
-            loom_type_element_type(value_type));
-    if (payload_bit_count != 1024) {
-      return iree_ok_status();
-    }
-  }
-
-  const bool can_rewrite_memory =
-      !loom_aie2p_defer_multidimensional_memory_reference(context,
-                                                          value_type) &&
-      loom_target_legalization_op_has_source_vector_carriers(context, op);
-  bool rewritten = false;
-  if (loom_type_rank(value_type) > 1 && can_rewrite_memory) {
-    IREE_RETURN_IF_ERROR(
-        loom_vector_static_shape_memory_rewrite_op(context, op, &rewritten));
-  }
-  if (!rewritten) {
-    IREE_RETURN_IF_ERROR(loom_vector_packet_legalize_store(
-        context, op, context->vector_packet_policy, &rewritten));
-  }
-  if (!rewritten && !has_native_store && can_rewrite_memory &&
-      !loom_aie2p_defer_scalarization(context, out_result)) {
-    IREE_RETURN_IF_ERROR(loom_vector_store_captured_to_scalar_rewrite_op(
-        context->pass, context->rewriter, op, &rewritten));
-  }
-  if (rewritten) {
-    out_result->action = LOOM_TARGET_LEGALIZER_ACTION_REWRITTEN;
   }
   return iree_ok_status();
 }
@@ -774,7 +659,7 @@ static const loom_target_legalizer_rule_t kAie2pLegalizerRules[] = {
     },
     {
         .root_kind = LOOM_OP_VECTOR_LOAD,
-        .legalize = loom_aie2p_legalize_vector_load,
+        .legalize = loom_aie_legalize_vector_memory,
     },
     {
         .flags = LOOM_TARGET_LEGALIZER_ENTRY_FLAG_REWRITE_LEGAL,
@@ -784,7 +669,7 @@ static const loom_target_legalizer_rule_t kAie2pLegalizerRules[] = {
     {
         .flags = LOOM_TARGET_LEGALIZER_ENTRY_FLAG_REWRITE_LEGAL,
         .root_kind = LOOM_OP_VECTOR_STORE,
-        .legalize = loom_aie2p_legalize_vector_store,
+        .legalize = loom_aie_legalize_vector_memory,
     },
     {
         .flags = LOOM_TARGET_LEGALIZER_ENTRY_FLAG_REWRITE_LEGAL,

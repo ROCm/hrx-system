@@ -4,8 +4,8 @@ kernel.def @pairs() {
   %unit = index.constant 1 : index
   kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
 } launch(%bf_arg: buffer, %fp_arg: buffer, %result_arg: buffer) {
-  %bf_data, %fp_data, %result_data = buffer.assume.noalias %bf_arg, %fp_arg, %result_arg : buffer, buffer, buffer
-  %bf, %fp, %result = buffer.assume.alignment %bf_data, %fp_data, %result_data {minimum_alignment = 128} : buffer, buffer, buffer
+  // Placement determines the vector alignment in tile memory.
+  %bf, %fp, %result = buffer.assume.noalias %bf_arg, %fp_arg, %result_arg : buffer, buffer, buffer
   %origin = index.constant 0 : offset
   %b = buffer.view %bf[%origin] : buffer -> view<128xbf16>
   %f = buffer.view %fp[%origin] : buffer -> view<128xf16>
