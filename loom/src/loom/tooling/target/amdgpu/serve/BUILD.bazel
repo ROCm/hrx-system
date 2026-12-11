@@ -116,7 +116,7 @@ loom_cc_library(
 
 loom_cc_test(
     name = "execution_queues_test",
-    args = ["--execution_device_uri=amdgpu://0?queue_count=2"],
+    args = ["--execution_device_uri=amdgpu://0?maximum_queue_count=2"],
     resource_group = GPU_DEVICE_RESOURCE_GROUP,
     tags = _GPU_TEST_TAGS,
     target_compatible_with = loom_config_compatible_with(_GPU_REQUIREMENTS),
