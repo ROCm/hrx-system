@@ -332,6 +332,13 @@ TEST_F(ElementaryTest, RadianF64Boundaries) {
        {0xBFED0D611BC945D1, 0xBFDAD48D63FC690E, 0x4001533705A0FC7F}},
       {0x7FD921FB54442D19,
        {0xBFEB67B4933D5810, 0x3FE085822CF2786B, 0xBFFA8A3F75E7465D}},
+      // With the largest sub-byte shift the residue falls just below a pole.
+      {0x416B951F1572EBA5,
+       {0xBFF0000000000000, 0xBC3F54F5227A4E84, 0x43A057584C429B3A}},
+      // A negative residue whose tail starts with 18 zero bits.
+      {0x672F22B9440D6EDB,
+       {0xBFE7620C781E4AF2, 0xBFE5D880A7ACF335, 0x3FF1203C9EC3613C}},
+      // Neighbors of the binary64 input closest to a nonzero multiple of pi/2.
       {0x7506AC5B262CA1FE,
        {0xBFE392680B64726C, 0x3FE9511A46CE5CDD, 0xBFE8BD10D78F5F84}},
       {0x7506AC5B262CA1FF,

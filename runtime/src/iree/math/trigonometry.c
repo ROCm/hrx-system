@@ -545,13 +545,23 @@ static double iree_math_tangent_kernel_f64(double value, double tail,
   return inverse_head + inverse * (product_error + inverse_head * low);
 }
 
-// 4/pi with overlapping byte windows. The F32 significand needs only a
-// 32-by-96-bit product to retain at least 33 accurate residual bits.
-static const uint32_t iree_math_four_over_pi_f32[24] = {
-    0xa2,       0xa2f9,     0xa2f983,   0xa2f9836e, 0xf9836e4e, 0x836e4e44,
-    0x6e4e4415, 0x4e441529, 0x441529fc, 0x1529fc27, 0x29fc2757, 0xfc2757d1,
-    0x2757d1f5, 0x57d1f534, 0xd1f534dd, 0xf534ddc0, 0x34ddc0db, 0xddc0db62,
-    0xc0db6295, 0xdb629599, 0x6295993c, 0x95993c43, 0x993c4390, 0x3c439041,
+// The leading 144 bytes of 2/pi, least significant byte first. Five high
+// zero bytes complete the F64 window at the smallest large exponent.
+// F32 uses overlapping 96-bit windows on the same most significant digits.
+static const uint8_t iree_math_two_over_pi[149] = {
+    0x08, 0x5D, 0x8D, 0x1F, 0xB1, 0x5F, 0xFB, 0x6B, 0xEA, 0x92, 0x52, 0x8A,
+    0xF7, 0x39, 0x07, 0x3D, 0x7B, 0xF1, 0xE5, 0xEB, 0xC7, 0xBA, 0x27, 0x75,
+    0x2D, 0xEA, 0x5F, 0x9E, 0x66, 0x3F, 0x46, 0x4F, 0xB7, 0x09, 0xCB, 0x27,
+    0xCF, 0x7E, 0x36, 0x6D, 0x1F, 0x6D, 0x0A, 0x5A, 0x8B, 0x11, 0x2F, 0xEF,
+    0x0F, 0x98, 0x05, 0xDE, 0xFF, 0x97, 0xF8, 0x1F, 0x3B, 0x28, 0xF9, 0xBD,
+    0x8B, 0x5F, 0x84, 0x9C, 0xF4, 0x39, 0x53, 0x83, 0x39, 0xD6, 0x91, 0x39,
+    0x41, 0x7E, 0x5F, 0xB4, 0x26, 0x70, 0x9C, 0xE9, 0x84, 0x44, 0xBB, 0x2E,
+    0xF5, 0x35, 0x82, 0xE8, 0x3E, 0xA7, 0x29, 0xB1, 0x1C, 0xEB, 0x1D, 0xFE,
+    0x1C, 0x92, 0xD1, 0x09, 0xEA, 0x2E, 0x49, 0x06, 0xE0, 0xD2, 0x4D, 0x42,
+    0x3A, 0x6E, 0x24, 0xB7, 0x61, 0xC5, 0xBB, 0xDE, 0xAB, 0x63, 0x51, 0xFE,
+    0x41, 0x90, 0x43, 0x3C, 0x99, 0x95, 0x62, 0xDB, 0xC0, 0xDD, 0x34, 0xF5,
+    0xD1, 0x57, 0x27, 0xFC, 0x29, 0x15, 0x44, 0x4E, 0x6E, 0x83, 0xF9, 0xA2,
+    0x00, 0x00, 0x00, 0x00, 0x00,
 };
 
 // Reduces a positive finite F32 magnitude greater than pi/4.
@@ -574,15 +584,19 @@ static uint32_t iree_math_reduce_radians_f32(uint32_t magnitude,
                      multiple * 1.58932547735281966916e-08;
     return (uint32_t)multiple;
   }
-  const uint32_t* table = &iree_math_four_over_pi_f32[(magnitude >> 26) & 15];
+  const uint8_t* window =
+      &iree_math_two_over_pi[135 - ((magnitude >> 26) & 15)];
   const uint32_t significand =
       ((magnitude & UINT32_C(0xFFFFFF)) | UINT32_C(0x800000))
       << ((magnitude >> 23) & 7);
   // This limb intentionally retains the low 32 bits of the product. The
   // following shift discards the high half before composing the 64-bit window.
-  const uint32_t low_limb = significand * table[0];
-  const uint64_t middle = (uint64_t)significand * table[4];
-  const uint64_t high = (uint64_t)significand * table[8];
+  const uint32_t low_limb =
+      significand * iree_unaligned_load_le_u32(window + 8);
+  const uint64_t middle =
+      (uint64_t)significand * iree_unaligned_load_le_u32(window + 4);
+  const uint64_t high =
+      (uint64_t)significand * iree_unaligned_load_le_u32(window);
   uint64_t low = ((high >> 32) | ((uint64_t)low_limb << 32)) + middle;
   const uint64_t rounded = (low + (UINT64_C(1) << 61)) >> 62;
   low -= rounded << 62;
@@ -590,77 +604,58 @@ static uint32_t iree_math_reduce_radians_f32(uint32_t magnitude,
   return (uint32_t)rounded;
 }
 
-// Little-endian windows of 2/pi. The exponent chooses the relevant fractional
-// window; only three limbs are needed even at the largest finite exponent.
-static const uint8_t iree_math_two_over_pi_f64[158] = {
-    224, 241, 27,  193, 12,  88,  33,  116, 53,  126, 196, 126, 237, 175, 169,
-    75,  74,  41,  222, 231, 28,  244, 236, 197, 151, 175, 31,  235, 158, 212,
-    181, 168, 127, 121, 154, 253, 24,  61,  221, 38,  44,  159, 60,  251, 217,
-    180, 125, 180, 41,  104, 45,  70,  188, 188, 63,  96,  22,  120, 255, 95,
-    226, 127, 236, 160, 228, 247, 46,  126, 17,  114, 210, 231, 76,  13,  230,
-    88,  71,  230, 4,   249, 125, 209, 154, 192, 113, 166, 19,  18,  237, 186,
-    212, 215, 8,   162, 251, 156, 166, 196, 114, 172, 119, 248, 115, 72,  70,
-    39,  168, 187, 36,  25,  128, 75,  55,  9,   233, 184, 145, 220, 134, 21,
-    239, 122, 175, 142, 69,  249, 7,   65,  14,  241, 100, 86,  138, 109, 3,
-    119, 211, 212, 71,  95,  157, 240, 167, 84,  16,  57,  185, 13,  230, 139,
-    2,   0,   0,   0,   0,   0,   0,   0,
-};
-
 static uint32_t iree_math_reduce_radians_f64_large(uint64_t magnitude,
                                                    double remainder[2]) {
   const int exponent = (int)(magnitude >> 52) - 1023;
-  const uint8_t* window = &iree_math_two_over_pi_f64[134 - (exponent >> 3)];
-  const uint64_t significand =
-      (magnitude & UINT64_C(0x000FFFFFFFFFFFFF)) | UINT64_C(0x0010000000000000);
+  // Shift the 53-bit significand by the sub-byte exponent plus two bits.
+  // The top two product bits then hold the quadrant for every exponent.
+  const int bit_shift = exponent & 7;
+  const uint8_t* window = &iree_math_two_over_pi[127 - (exponent >> 3)];
+  const uint64_t significand = ((magnitude & UINT64_C(0x000FFFFFFFFFFFFF)) |
+                                UINT64_C(0x0010000000000000))
+                               << (bit_shift + 2);
+  // The reciprocal window advances eight bits per byte and starts at bit
+  // six of its low byte. Only the retained digits enter the product.
   uint64_t low, middle, low_carry, middle_carry;
-  iree_math_mul_u64_to_u128(significand, iree_unaligned_load_le_u64(window),
-                            &low_carry, &low);
+  iree_math_mul_u64_to_u128(
+      significand, iree_unaligned_load_le_u64(window) & ~UINT64_C(0x3F),
+      &low_carry, &low);
   iree_math_mul_u64_to_u128(significand, iree_unaligned_load_le_u64(window + 8),
                             &middle_carry, &middle);
   middle += low_carry;
   middle_carry += middle < low_carry;
-  uint64_t high =
+  const uint64_t high =
       significand * iree_unaligned_load_le_u64(window + 16) + middle_carry;
-  const int fraction_bits = 54 - (exponent & 7);
-  const uint32_t integer_part = (uint32_t)(high >> fraction_bits);
-  const uint32_t round_up = (uint32_t)((high >> (fraction_bits - 1)) & 1);
-  if (round_up) {
-    high = ~high;
-    middle = ~middle;
-    low = ~low;
-  }
-  high &= (UINT64_C(1) << fraction_bits) - 1;
-  int result_exponent = -fraction_bits;
-  if (!high) {
-    high = middle;
-    middle = low;
-    low = 0;
-    result_exponent -= 64;
-  }
-  // Binary64 arguments cannot cancel both retained leading fraction words.
-  assert(high != 0);
-  const int leading_bit = 63 - iree_math_count_leading_zeros_u64(high);
-  result_exponent += leading_bit;
-  const int shift = leading_bit - 52;
-  if (shift > 0) {
-    middle = (middle >> shift) | (high << (64 - shift));
-    high >>= shift;
-  } else if (shift < 0) {
-    high = (high << -shift) | (middle >> (64 + shift));
-    middle = (middle << -shift) | (low >> (64 + shift));
-  }
+  const uint32_t integer_part = (uint32_t)(high >> 62);
+  const uint32_t round_up = (uint32_t)((high >> 61) & 1);
+  const uint64_t complement = UINT64_C(0) - round_up;
+  const uint64_t first = (high ^ complement) & UINT64_C(0x3FFFFFFFFFFFFFFF);
+  const uint64_t second = middle ^ complement;
+  // The reciprocal and significand together leave 8 + bit_shift low padding
+  // bits. Keep these zero when taking the magnitude of a negative residue.
+  const uint64_t third = low ^ (complement << (8 + bit_shift));
+
+  // Even the binary64 input closest to a nonzero multiple of pi/2,
+  // 0x1.6ac5b262ca1ffp+849, has more than one unit in the 62-bit fraction
+  // (Ng, "Argument Reduction for Huge Arguments"). Thus first is nonzero.
+  const int leading = iree_math_count_leading_zeros_u64(first);
+  assert(leading >= 3 && leading < 64);
+  const uint64_t upper = (first << leading) | (second >> (64 - leading));
+  const uint64_t lower = (second << leading) | (third >> (64 - leading));
   const uint64_t sign = (uint64_t)round_up << 63;
-  const double fraction = iree_math_f64_from_bits(
-      sign | ((uint64_t)(result_exponent + 1023) << 52) |
-      (high & UINT64_C(0x000FFFFFFFFFFFFF)));
+  const int biased_exponent = 1024 - leading;
+  const double fraction =
+      iree_math_f64_from_bits(sign | ((uint64_t)biased_exponent << 52) |
+                              ((upper & IREE_MATH_F64_MAGNITUDE_MASK) >> 11));
+  // The head consumes 53 bits. Normalize the following 64-bit window
+  // independently so a long run of zeros still retains a full tail.
+  const uint64_t tail = (upper << 53) | (lower >> 11);
   double fraction_tail = 0.0;
-  if (middle) {
-    const int leading = iree_math_count_leading_zeros_u64(middle);
-    const uint64_t mantissa =
-        ((middle << leading) & IREE_MATH_F64_MAGNITUDE_MASK) >> 11;
+  if (tail) {
+    const int tail_leading = iree_math_count_leading_zeros_u64(tail);
     fraction_tail = iree_math_f64_from_bits(
-        sign | ((uint64_t)(result_exponent - 53 - leading + 1023) << 52) |
-        mantissa);
+        sign | ((uint64_t)(biased_exponent - 53 - tail_leading) << 52) |
+        (((tail << tail_leading) & IREE_MATH_F64_MAGNITUDE_MASK) >> 11));
   }
   const double fraction_high = iree_math_f64_from_bits(
       iree_math_f64_to_bits(fraction) & UINT64_C(0xFFFFFFFFF8000000));
