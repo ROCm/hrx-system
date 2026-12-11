@@ -40,6 +40,7 @@ func.def @reference(%input: buffer, %copy: buffer, %output: buffer) {
 }
 
 check.scenario @every_bfloat_encoding {
+  check.requires<hal.vulkan.feature> {feature = "storage_buffer_16bit_access"}
   check.trial[1](%trial: index, %entropy: check.entropy) {
     %input = check.generate.iota offset(-32768) step(1) : tensor<65536xi16>
     %copy = check.generate.fill value(12345) : tensor<65537xi16>
@@ -47,6 +48,56 @@ check.scenario @every_bfloat_encoding {
     check.compare<@log2_and_copy, @reference>(%input, %copy, %output) : (tensor<65536xi16>, tensor<65537xi16>, tensor<65536xbf16>) -> () {
       check.expect.bitwise actual(%copy) expected(%copy) : tensor<65537xi16>
       check.expect.approximate actual(%output) expected(%output) atol(0.0) rtol(0.0078125) nan(same) : tensor<65536xbf16>, tensor<65536xbf16>
+    }
+  }
+  check.return
+}
+
+// Byte storage and ordinary i16/f16 registers. The buffers can start a
+// halfword at any byte, and no 8-bit arithmetic or 16-bit storage is enabled.
+spirv.target<vulkan1_3> @byte_storage {abi = hal_kernel, contract_feature_bits = 32974}
+
+kernel.def target(@byte_storage) @copy_odd_halfwords() {
+  %groups = index.constant 64 : index
+  %unit = index.constant 1 : index
+  kernel.launch.config workgroups(%groups, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
+} launch(%input: buffer, %output: buffer) {
+  %row = kernel.workgroup.id<x> : index
+  %source_offset = index.constant 1 : offset
+  %destination_offset = index.constant 3 : offset
+  %integer_input = buffer.view %input[%source_offset] : buffer -> view<64x3xi16, align(1)>
+  %integer_output = buffer.view %output[%destination_offset] : buffer -> view<64x3xi16, align(1)>
+  %integer = view.load %integer_input[%row, 0] : view<64x3xi16, align(1)> -> i16
+  view.store %integer, %integer_output[%row, 0] : i16, view<64x3xi16, align(1)>
+  %half_input = buffer.view %input[%source_offset] : buffer -> view<64x3xf16, align(1)>
+  %half_output = buffer.view %output[%destination_offset] : buffer -> view<64x3xf16, align(1)>
+  %half = view.load %half_input[%row, 1] : view<64x3xf16, align(1)> -> f16
+  view.store %half, %half_output[%row, 1] : f16, view<64x3xf16, align(1)>
+  %bfloat_input = buffer.view %input[%source_offset] : buffer -> view<64x3xbf16, align(1)>
+  %bfloat_output = buffer.view %output[%destination_offset] : buffer -> view<64x3xbf16, align(1)>
+  %bfloat = view.load %bfloat_input[%row, 2] : view<64x3xbf16, align(1)> -> bf16
+  view.store %bfloat, %bfloat_output[%row, 2] : bf16, view<64x3xbf16, align(1)>
+  kernel.return
+}
+
+func.def @copy_bytes(%input: buffer, %output: buffer) {
+  %source_offset = index.constant 1 : offset
+  %destination_offset = index.constant 3 : offset
+  %bytes = index.constant 384 : offset
+  buffer.copy %input[%source_offset], %output[%destination_offset], %bytes
+  func.return
+}
+
+check.scenario @independently_written_odd_halfwords {
+  check.requires<hal.vulkan.feature> {feature = "storage_buffer_8bit_access"}
+  check.requires<hal.vulkan.feature> {feature = "shader_float16"}
+  check.requires<hal.vulkan.feature> {feature = "shader_int16"}
+  check.trial[4](%trial: index, %entropy: check.entropy) {
+    %seed = check.entropy.read %entropy[%trial] : check.entropy -> i64
+    %input = check.generate.random.uniform seed(%seed) range(-128 to 127) : tensor<385xi8>
+    %output = check.generate.fill value(-1) : tensor<387xi8>
+    check.compare<@copy_odd_halfwords, @copy_bytes>(%input, %output) : (tensor<385xi8>, tensor<387xi8>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<387xi8>
     }
   }
   check.return

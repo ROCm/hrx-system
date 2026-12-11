@@ -90,8 +90,9 @@ from loom.target.arch.spirv.scalar_conversion import (
 )
 from loom.target.arch.spirv.scalar_memory import (
     PACKED_STORAGE_BUFFER_VECTORS,
-    STORAGE_BUFFER_PAYLOADS,
+    STORAGE_BUFFER_BYTE_PAIR,
     STORAGE_BUFFER_SCALARS,
+    storage_payload_conversions,
 )
 from loom.target.arch.spirv.subgroup import (
     SPIRV_SUBGROUP_BALLOT_PACKING_INSTRUCTIONS,
@@ -439,18 +440,14 @@ def _cooperative_matrix_result_keys() -> list[str]:
 def _storage_payload_result_keys() -> set[str]:
     return {
         key
-        for packet in PACKED_STORAGE_BUFFER_VECTORS
+        for packet in (*PACKED_STORAGE_BUFFER_VECTORS, STORAGE_BUFFER_BYTE_PAIR)
         for key in (
             f"spirv.op_ptr_access_chain.storage_buffer.{packet.suffix}.byte_offset",
             f"spirv.op_load.storage_buffer.{packet.suffix}",
         )
     } | {
-        key
-        for scalar in STORAGE_BUFFER_PAYLOADS
-        for key in (
-            f"spirv.op_u_convert.storage_buffer.{scalar.suffix}.u32",
-            f"spirv.op_u_convert.storage_buffer.i32.{scalar.suffix}",
-        )
+        f"spirv.op_u_convert.storage_buffer.{source.suffix}.{target.suffix}"
+        for source, target in storage_payload_conversions()
     }
 
 

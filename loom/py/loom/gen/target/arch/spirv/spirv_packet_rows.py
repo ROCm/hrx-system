@@ -120,11 +120,12 @@ from loom.target.arch.spirv.scalar_conversion import (  # noqa: E402
     ScalarConversion,
 )
 from loom.target.arch.spirv.scalar_memory import (  # noqa: E402
-    PACKED_STORAGE_BUFFER_VECTORS,
-    STORAGE_BUFFER_PAYLOADS,
     STORAGE_BUFFER_SCALARS,
+    STORAGE_BUFFER_TRANSFERS,
     StorageBufferScalar,
+    StorageBufferType,
     StorageBufferVector,
+    storage_payload_conversions,
 )
 from loom.target.arch.spirv.subgroup import (  # noqa: E402
     SPIRV_SUBGROUP_BALLOT_PACKING_INSTRUCTIONS,
@@ -615,15 +616,15 @@ def _float_atomic_rows() -> list[_PacketRow]:
     return [row for scalar in ATOMIC_FLOAT_SCALARS for storage_class in ATOMIC_STORAGE_CLASSES for scope in ATOMIC_SCOPES for row in _float_atomic_rows_for_scope(scalar, storage_class, scope)]
 
 
-def _storage_buffer_rows_for_type(
-    scalar: StorageBufferScalar | StorageBufferVector,
-) -> tuple[_PacketRow, ...]:
+def _storage_value_type(scalar: StorageBufferType) -> str:
     if isinstance(scalar, StorageBufferVector):
-        value_type = f"{{.value_class = LOOM_SPIRV_VALUE_CLASS_VECTOR, .scalar_type = {scalar.scalar_enum}, .vector = {{.lane_count = {scalar.lane_count}}}}}"
-        alignment = scalar.component.byte_width
-    else:
-        value_type = _scalar_value(scalar)
-        alignment = scalar.byte_width
+        return f"{{.value_class = LOOM_SPIRV_VALUE_CLASS_VECTOR, .scalar_type = {scalar.scalar_enum}, .vector = {{.lane_count = {scalar.lane_count}}}}}"
+    return _scalar_value(scalar)
+
+
+def _storage_buffer_rows_for_type(scalar: StorageBufferType) -> tuple[_PacketRow, ...]:
+    value_type = _storage_value_type(scalar)
+    alignment = scalar.component.byte_width if isinstance(scalar, StorageBufferVector) else scalar.byte_width
     return (
         _PacketRow(
             f"spirv.op_ptr_access_chain.storage_buffer.{scalar.suffix}.byte_offset",
@@ -657,25 +658,16 @@ def _storage_buffer_rows_for_type(
 
 
 def _storage_buffer_rows() -> list[_PacketRow]:
-    return [row for scalar in (*STORAGE_BUFFER_SCALARS, *PACKED_STORAGE_BUFFER_VECTORS) for row in _storage_buffer_rows_for_type(scalar)]
+    return [row for scalar in STORAGE_BUFFER_TRANSFERS for row in _storage_buffer_rows_for_type(scalar)]
 
 
-def _storage_payload_conversion_rows(scalar: StorageBufferScalar) -> tuple[_PacketRow, ...]:
-    narrow = _scalar_value(scalar)
-    unsigned = _value_type("LOOM_SPIRV_VALUE_CLASS_SCALAR", "LOOM_SPIRV_SCALAR_TYPE_U32")
-    signed = _value_type("LOOM_SPIRV_VALUE_CLASS_SCALAR", "LOOM_SPIRV_SCALAR_TYPE_S32")
-    return tuple(
-        _PacketRow(
-            f"spirv.op_u_convert.storage_buffer.{source}.{target}",
-            opcode="LOOM_SPIRV_OP_U_CONVERT",
-            form="LOOM_SPIRV_PACKET_FORM_UNARY_TYPED",
-            result_type=result_type,
-            operand_types=(operand_type,),
-        )
-        for source, target, operand_type, result_type in (
-            (scalar.suffix, "u32", narrow, unsigned),
-            ("i32", scalar.suffix, signed, narrow),
-        )
+def _storage_payload_conversion_row(source: StorageBufferType, target: StorageBufferType) -> _PacketRow:
+    return _PacketRow(
+        f"spirv.op_u_convert.storage_buffer.{source.suffix}.{target.suffix}",
+        opcode="LOOM_SPIRV_OP_U_CONVERT",
+        form="LOOM_SPIRV_PACKET_FORM_UNARY_TYPED",
+        result_type=_storage_value_type(target),
+        operand_types=(_storage_value_type(source),),
     )
 
 
@@ -1363,7 +1355,7 @@ def _packet_rows() -> tuple[_PacketRow, ...]:
         *_compare_rows(),
         *_select_rows(),
         *_storage_buffer_rows(),
-        *(row for scalar in STORAGE_BUFFER_PAYLOADS for row in _storage_payload_conversion_rows(scalar)),
+        *(_storage_payload_conversion_row(source, target) for source, target in storage_payload_conversions()),
         *_logical_storage_rows("workgroup"),
         *_logical_storage_rows("function"),
         *_atomic_rows(),

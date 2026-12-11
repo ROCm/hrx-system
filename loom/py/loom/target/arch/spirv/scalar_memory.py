@@ -34,7 +34,7 @@ class StorageBufferScalar:
 
     @property
     def storage_feature_bits(self) -> int:
-        if self in STORAGE_BUFFER_PAYLOADS:
+        if self in (STORAGE_BUFFER_BYTE, STORAGE_BUFFER_HALFWORD):
             return self.feature_bits & ~self.register_feature_bits
         return self.feature_bits
 
@@ -65,6 +65,9 @@ _NUMERIC_FORMAT_C_EXPRESSIONS = {
 }
 
 
+# Physical memory can carry these integers without general Int8 or Int16
+# arithmetic. Keep the narrower capability on the memory edge: Workgroup
+# storage and non-conversion register operations still use the native rows.
 STORAGE_BUFFER_BYTE = StorageBufferScalar(
     source_type="i8",
     suffix="u8",
@@ -82,11 +85,6 @@ STORAGE_BUFFER_HALFWORD = StorageBufferScalar(
     feature_atoms=("int16", "storage_buffer_16bit_access"),
     source_rule_enabled=False,
 )
-
-# Physical memory can carry these integers without general Int8 or Int16
-# arithmetic. Keep the narrower capability on the memory edge: Workgroup
-# storage and non-conversion register operations still use the native rows.
-STORAGE_BUFFER_PAYLOADS = (STORAGE_BUFFER_BYTE, STORAGE_BUFFER_HALFWORD)
 
 STORAGE_BUFFER_SCALARS = (
     StorageBufferScalar(
@@ -165,6 +163,7 @@ STORAGE_BUFFER_SCALARS = (
 SOURCE_STORAGE_BUFFER_SCALARS = tuple(
     scalar for scalar in STORAGE_BUFFER_SCALARS if scalar.source_rule_enabled
 )
+_SCALARS_BY_SUFFIX = {scalar.suffix: scalar for scalar in STORAGE_BUFFER_SCALARS}
 
 
 @dataclass(frozen=True, slots=True)
@@ -190,7 +189,7 @@ class StorageBufferVector:
 
     @property
     def storage_feature_bits(self) -> int:
-        return self.component.feature_bits
+        return self.component.storage_feature_bits
 
 
 # Integer packets covering a 16-, 32-, or 64-bit payload with narrower
@@ -215,7 +214,37 @@ def storage_buffer_scalar_by_source_type(
 
 
 def storage_buffer_scalar_by_suffix(suffix: str) -> StorageBufferScalar | None:
-    for row in STORAGE_BUFFER_SCALARS:
-        if row.suffix == suffix:
-            return row
-    return None
+    return _SCALARS_BY_SUFFIX.get(suffix)
+
+
+# This packet is an exact halfword transfer even at an odd byte address. Its
+# components leave storage through a width conversion before any lane operation.
+STORAGE_BUFFER_BYTE_PAIR = StorageBufferVector(STORAGE_BUFFER_BYTE, 2)
+STORAGE_BUFFER_TRANSFERS = (
+    *STORAGE_BUFFER_SCALARS,
+    *PACKED_STORAGE_BUFFER_VECTORS,
+    STORAGE_BUFFER_BYTE_PAIR,
+)
+
+StorageBufferType = StorageBufferScalar | StorageBufferVector
+
+
+def storage_payload_conversions() -> tuple[
+    tuple[StorageBufferType, StorageBufferType], ...
+]:
+    """Width-only bridges between storage types and their 32-bit register lanes."""
+    signed_word = _SCALARS_BY_SUFFIX["i32"]
+    unsigned_word = _SCALARS_BY_SUFFIX["u32"]
+    return tuple(
+        pair
+        for narrow, signed, unsigned in (
+            (STORAGE_BUFFER_BYTE, signed_word, unsigned_word),
+            (STORAGE_BUFFER_HALFWORD, signed_word, unsigned_word),
+            (
+                STORAGE_BUFFER_BYTE_PAIR,
+                StorageBufferVector(signed_word, 2),
+                StorageBufferVector(unsigned_word, 2),
+            ),
+        )
+        for pair in ((narrow, unsigned), (signed, narrow))
+    )

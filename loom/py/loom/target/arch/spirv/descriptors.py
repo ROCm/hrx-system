@@ -127,11 +127,12 @@ from loom.target.arch.spirv.scalar_conversion import (
     ScalarConversion,
 )
 from loom.target.arch.spirv.scalar_memory import (
-    PACKED_STORAGE_BUFFER_VECTORS,
-    STORAGE_BUFFER_PAYLOADS,
     STORAGE_BUFFER_SCALARS,
+    STORAGE_BUFFER_TRANSFERS,
     StorageBufferScalar,
+    StorageBufferType,
     StorageBufferVector,
+    storage_payload_conversions,
 )
 from loom.target.arch.spirv.subgroup import (
     SPIRV_SUBGROUP_BALLOT_PACKING_INSTRUCTIONS,
@@ -1298,26 +1299,24 @@ def _store_storage_buffer_descriptor(
 
 def _storage_buffer_descriptors() -> tuple[Descriptor, ...]:
     descriptors: list[Descriptor] = []
-    for scalar in (*STORAGE_BUFFER_SCALARS, *PACKED_STORAGE_BUFFER_VECTORS):
+    for scalar in STORAGE_BUFFER_TRANSFERS:
         descriptors.append(_ptr_access_chain_storage_buffer_descriptor(scalar))
         descriptors.append(_load_storage_buffer_descriptor(scalar))
         descriptors.append(_store_storage_buffer_descriptor(scalar))
     return tuple(descriptors)
 
 
-def _storage_payload_conversions(scalar: StorageBufferScalar) -> tuple[Descriptor, ...]:
-    # OpUConvert zero-extends any integer operand and truncates directly
-    # from a signed i32 when the unsigned result is narrower.
-    return tuple(
-        _unary_typed_descriptor(
-            key=f"spirv.op_u_convert.storage_buffer.{source}.{target}",
-            mnemonic=f"OpUConvert.storage_buffer.{source}.{target}",
-            semantic_tag=f"spirv.op_u_convert.storage_buffer.{source}.{target}",
-            operands=(_id_result(), _id_operand("input")),
-            result_value_type=None,
-            feature_bits=scalar.storage_feature_bits,
-        )
-        for source, target in ((scalar.suffix, "u32"), ("i32", scalar.suffix))
+def _storage_payload_conversion(
+    source: StorageBufferType, target: StorageBufferType
+) -> Descriptor:
+    key = f"spirv.op_u_convert.storage_buffer.{source.suffix}.{target.suffix}"
+    return _unary_typed_descriptor(
+        key=key,
+        mnemonic=f"OpUConvert.storage_buffer.{source.suffix}.{target.suffix}",
+        semantic_tag=key,
+        operands=(_id_result(), _id_operand("input")),
+        result_value_type=None,
+        feature_bits=source.storage_feature_bits | target.storage_feature_bits,
     )
 
 
@@ -2172,9 +2171,8 @@ SPIRV_LOGICAL_CORE_DESCRIPTOR_SET = DescriptorSet(
         *_select_descriptors(),
         *_storage_buffer_descriptors(),
         *(
-            row
-            for scalar in STORAGE_BUFFER_PAYLOADS
-            for row in _storage_payload_conversions(scalar)
+            _storage_payload_conversion(source, target)
+            for source, target in storage_payload_conversions()
         ),
         *_logical_storage_descriptors("workgroup"),
         *_logical_storage_descriptors("function"),
