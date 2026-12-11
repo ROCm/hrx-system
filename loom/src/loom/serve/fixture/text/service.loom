@@ -223,6 +223,13 @@ func.def public @text_capture_epoch_v2(%state: buffer, %count: i32, %plan: buffe
   func.return %result_0 : buffer
 }
 
+func.decl @model_vocab_size() -> (i32)
+
+func.def public @text_model_vocab_size_v2() -> (i32) {
+  %vocab = func.call @model_vocab_size() : () -> (i32)
+  func.return %vocab : i32
+}
+
 func.decl @encode_epoch(%control_state: buffer, %plan: buffer, %inputs: buffer, %media_plan: buffer, %first_count: i32, %next_count: i32, %input_count: i32, %first_media_count: i32, %next_media_count: i32, %first_token_count: i32, %next_token_count: i32, %eos: i32, %metadata: buffer, %tokens: buffer) -> (i32, buffer, i64, i64)
 
 func.decl @encode_epoch_stops(%control_state: buffer, %plan: buffer, %inputs: buffer, %media_plan: buffer, %first_count: i32, %next_count: i32, %input_count: i32, %first_media_count: i32, %next_media_count: i32, %first_token_count: i32, %next_token_count: i32, %eos: i32, %metadata: buffer, %tokens: buffer, %stops: buffer) -> (i32, buffer, i64, i64)
@@ -244,6 +251,13 @@ func.def public @text_encode_epoch_stops(%control_state: buffer, %plan: buffer, 
 
 func.def public @text_encode_epoch_stops_v2(%control_state: buffer, %plan: buffer, %inputs: buffer, %media_plan: buffer, %first_count: i32, %next_count: i32, %input_count: i32, %first_media_count: i32, %next_media_count: i32, %first_token_count: i32, %next_token_count: i32, %eos: i32, %metadata: buffer, %tokens: buffer, %stops: buffer) -> (i32, buffer, i64, i64) {
   %count, %transfers, %transfer_begin, %transfer_length = func.call @encode_epoch_stops(%control_state, %plan, %inputs, %media_plan, %first_count, %next_count, %input_count, %first_media_count, %next_media_count, %first_token_count, %next_token_count, %eos, %metadata, %tokens, %stops) : (buffer, buffer, buffer, buffer, i32, i32, i32, i32, i32, i32, i32, i32, buffer, buffer, buffer) -> (i32, buffer, i64, i64)
+  func.return %count, %transfers, %transfer_begin, %transfer_length : i32, buffer, i64, i64
+}
+
+func.decl @encode_epoch_masked(%control_state: buffer, %plan: buffer, %inputs: buffer, %media_plan: buffer, %first_count: i32, %next_count: i32, %input_count: i32, %first_media_count: i32, %next_media_count: i32, %first_token_count: i32, %next_token_count: i32, %eos: i32, %metadata: buffer, %tokens: buffer, %mask_slots: buffer) -> (i32, buffer, i64, i64)
+
+func.def public @text_encode_epoch_masked_v2(%control_state: buffer, %plan: buffer, %inputs: buffer, %media_plan: buffer, %first_count: i32, %next_count: i32, %input_count: i32, %first_media_count: i32, %next_media_count: i32, %first_token_count: i32, %next_token_count: i32, %eos: i32, %metadata: buffer, %tokens: buffer, %mask_slots: buffer) -> (i32, buffer, i64, i64) {
+  %count, %transfers, %transfer_begin, %transfer_length = func.call @encode_epoch_masked(%control_state, %plan, %inputs, %media_plan, %first_count, %next_count, %input_count, %first_media_count, %next_media_count, %first_token_count, %next_token_count, %eos, %metadata, %tokens, %mask_slots) : (buffer, buffer, buffer, buffer, i32, i32, i32, i32, i32, i32, i32, i32, buffer, buffer, buffer) -> (i32, buffer, i64, i64)
   func.return %count, %transfers, %transfer_begin, %transfer_length : i32, buffer, i64, i64
 }
 

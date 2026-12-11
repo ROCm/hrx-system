@@ -1777,6 +1777,7 @@ static iree_status_t loom_runtime_jit_compile_vm_source(
     loomc_target_environment_t* target_environment,
     const loom_runtime_sources_t* sources, loomc_source_t* source,
     iree_host_size_t root_count, const iree_string_view_t* roots,
+    iree_string_view_list_t optional_roots,
     loom_runtime_compilation_report_t* report, iree_allocator_t host_allocator,
     iree_const_byte_span_t* out_image) {
   *out_image = iree_const_byte_span_empty();
@@ -1796,15 +1797,16 @@ static iree_status_t loom_runtime_jit_compile_vm_source(
         compiler.environment, loomc_make_cstring_view("vm:core"), ca,
         &compiler.profile));
   }
+  const iree_host_size_t max_roots = root_count + optional_roots.count;
   loomc_target_specialization_t* specializations = NULL;
   loomc_string_view_t* root_symbols = NULL;
   if (iree_status_is_ok(status)) {
-    status = iree_allocator_malloc_array(host_allocator, root_count,
+    status = iree_allocator_malloc_array(host_allocator, max_roots,
                                          sizeof(*specializations),
                                          (void**)&specializations);
   }
   if (iree_status_is_ok(status)) {
-    status = iree_allocator_malloc_array(host_allocator, root_count,
+    status = iree_allocator_malloc_array(host_allocator, max_roots,
                                          sizeof(*root_symbols),
                                          (void**)&root_symbols);
   }
@@ -1820,6 +1822,7 @@ static iree_status_t loom_runtime_jit_compile_vm_source(
     status = iree_status_from_loomc(
         loomc_linker_create(compiler.context, NULL, ca, &linker));
   }
+  iree_host_size_t resolved_root_count = root_count;
   if (iree_status_is_ok(status)) {
     for (iree_host_size_t i = 0; i < root_count; ++i) {
       root_symbols[i] = loomc_string_view_from_iree(roots[i]);
@@ -1828,17 +1831,54 @@ static iree_status_t loom_runtime_jit_compile_vm_source(
           .target_profile = compiler.profile,
       };
     }
+    for (iree_host_size_t j = 0; j < optional_roots.count; ++j) {
+      const iree_string_view_t candidate = optional_roots.values[j];
+      bool duplicate = false;
+      for (iree_host_size_t k = 0; k < resolved_root_count; ++k) {
+        if (iree_string_view_equal(
+                candidate, iree_string_view_from_loomc(root_symbols[k]))) {
+          duplicate = true;
+          break;
+        }
+      }
+      if (duplicate) {
+        continue;
+      }
+      loomc_link_index_symbol_t symbol;
+      bool present = false;
+      bool has_symbol = loomc_link_index_lookup_global(
+          index, loomc_string_view_from_iree(candidate), &symbol);
+      while (has_symbol) {
+        if (iree_all_bits_set(symbol.flags,
+                              LOOMC_LINK_SYMBOL_FLAG_CONCRETE_DEFINITION |
+                                  LOOMC_LINK_SYMBOL_FLAG_EXPORT)) {
+          present = true;
+          break;
+        }
+        has_symbol =
+            loomc_link_index_next_global_duplicate(index, &symbol, &symbol);
+      }
+      if (present) {
+        root_symbols[resolved_root_count] =
+            loomc_string_view_from_iree(candidate);
+        specializations[resolved_root_count] = (loomc_target_specialization_t){
+            .function_symbol = root_symbols[resolved_root_count],
+            .target_profile = compiler.profile,
+        };
+        ++resolved_root_count;
+      }
+    }
     const loomc_target_specialization_options_t targets = {
         .type = LOOMC_STRUCTURE_TYPE_TARGET_SPECIALIZATION_OPTIONS,
         .specializations = specializations,
-        .specialization_count = root_count,
+        .specialization_count = resolved_root_count,
     };
     const loomc_link_options_t options = {
         .next = &targets,
         .link_index = index,
         .mode = LOOMC_LINK_MODE_LINK,
         .root_symbols = root_symbols,
-        .root_symbol_count = root_count,
+        .root_symbol_count = resolved_root_count,
         .config =
             {.json_object =
                  sources->card
@@ -1854,7 +1894,7 @@ static iree_status_t loom_runtime_jit_compile_vm_source(
   if (iree_status_is_ok(status)) {
     loomc_byte_sequence_t* contents = NULL;
     status = loom_runtime_jit_emit_module(
-        &compiler, workspace, module, root_count, specializations,
+        &compiler, workspace, module, resolved_root_count, specializations,
         IREE_SV(LOOMC_ARTIFACT_FORMAT_VM), report, host_allocator, &contents);
     if (iree_status_is_ok(status)) {
       loomc_byte_span_t image = loomc_byte_span_empty();
@@ -1874,10 +1914,11 @@ static iree_status_t loom_runtime_jit_compile_vm_source(
   return status;
 }
 
-iree_status_t loom_runtime_jit_compile_vm(
+iree_status_t loom_runtime_jit_compile_vm_optional(
     loomc_target_environment_t* target_environment,
     const loom_runtime_sources_t* sources, iree_string_view_t source_path,
     iree_host_size_t root_count, const iree_string_view_t* roots,
+    iree_string_view_list_t optional_roots,
     loom_runtime_compilation_report_t* report, iree_allocator_t host_allocator,
     iree_const_byte_span_t* out_image) {
   *out_image = iree_const_byte_span_empty();
@@ -1893,16 +1934,28 @@ iree_status_t loom_runtime_jit_compile_vm(
   }
   if (iree_status_is_ok(status)) {
     status = loom_runtime_jit_compile_vm_source(
-        target_environment, sources, source, root_count, roots, report,
-        host_allocator, out_image);
+        target_environment, sources, source, root_count, roots, optional_roots,
+        report, host_allocator, out_image);
   }
   loomc_source_release(source);
   return status;
 }
 
+iree_status_t loom_runtime_jit_compile_vm(
+    loomc_target_environment_t* target_environment,
+    const loom_runtime_sources_t* sources, iree_string_view_t source_path,
+    iree_host_size_t root_count, const iree_string_view_t* roots,
+    loom_runtime_compilation_report_t* report, iree_allocator_t host_allocator,
+    iree_const_byte_span_t* out_image) {
+  return loom_runtime_jit_compile_vm_optional(
+      target_environment, sources, source_path, root_count, roots,
+      (iree_string_view_list_t){0}, report, host_allocator, out_image);
+}
+
 static void loom_runtime_jit_vm_identity(const loomc_source_t* source,
                                          iree_host_size_t root_count,
                                          const iree_string_view_t* roots,
+                                         iree_string_view_list_t optional_roots,
                                          loom_sha256_t* out_identity) {
   loom_sha256_state_t identity;
   loom_sha256_initialize(&identity);
@@ -1927,14 +1980,22 @@ static void loom_runtime_jit_vm_identity(const loomc_source_t* source,
   for (iree_host_size_t i = 0; i < root_count; ++i) {
     loom_runtime_jit_identity_update_view(&identity, roots[i]);
   }
+  if (optional_roots.count) {
+    loom_runtime_jit_identity_update_view(&identity, IREE_SV("optional"));
+    loom_runtime_jit_identity_update_u64(&identity, optional_roots.count);
+    for (iree_host_size_t i = 0; i < optional_roots.count; ++i) {
+      loom_runtime_jit_identity_update_view(&identity,
+                                            optional_roots.values[i]);
+    }
+  }
   loom_sha256_finalize(&identity, out_identity);
 }
 
-iree_status_t loom_runtime_jit_compile_vm_cached(
+iree_status_t loom_runtime_jit_compile_vm_optional_cached(
     loom_runtime_jit_t* jit, const loom_runtime_sources_t* sources,
     iree_string_view_t source_path, iree_host_size_t root_count,
-    const iree_string_view_t* roots, iree_allocator_t host_allocator,
-    iree_const_byte_span_t* out_image) {
+    const iree_string_view_t* roots, iree_string_view_list_t optional_roots,
+    iree_allocator_t host_allocator, iree_const_byte_span_t* out_image) {
   *out_image = iree_const_byte_span_empty();
   if (!root_count) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
@@ -1950,14 +2011,15 @@ iree_status_t loom_runtime_jit_compile_vm_cached(
   loom_runtime_compilation_report_t report = {0};
   if (iree_status_is_ok(status) && jit->generation) {
     loom_sha256_t key;
-    loom_runtime_jit_vm_identity(source, root_count, roots, &key);
+    loom_runtime_jit_vm_identity(source, root_count, roots, optional_roots,
+                                 &key);
     bool found = false;
     status = loom_runtime_jit_generation_lookup_vm(
         jit->generation, &key, &report, host_allocator, &found, out_image);
     if (iree_status_is_ok(status) && !found) {
       status = loom_runtime_jit_compile_vm_source(
-          jit->kernel.environment, sources, source, root_count, roots, &report,
-          host_allocator, out_image);
+          jit->kernel.environment, sources, source, root_count, roots,
+          optional_roots, &report, host_allocator, out_image);
       if (iree_status_is_ok(status)) {
         status = loom_runtime_jit_generation_publish_vm(jit->generation, &key,
                                                         *out_image, &report);
@@ -1969,11 +2031,21 @@ iree_status_t loom_runtime_jit_compile_vm_cached(
     }
   } else if (iree_status_is_ok(status)) {
     status = loom_runtime_jit_compile_vm_source(
-        jit->kernel.environment, sources, source, root_count, roots, &report,
-        host_allocator, out_image);
+        jit->kernel.environment, sources, source, root_count, roots,
+        optional_roots, &report, host_allocator, out_image);
   }
   loom_runtime_jit_report_merge(jit, &report);
   loomc_source_release(source);
   loom_runtime_host_preparation_end(jit->compilation.host);
   return status;
+}
+
+iree_status_t loom_runtime_jit_compile_vm_cached(
+    loom_runtime_jit_t* jit, const loom_runtime_sources_t* sources,
+    iree_string_view_t source_path, iree_host_size_t root_count,
+    const iree_string_view_t* roots, iree_allocator_t host_allocator,
+    iree_const_byte_span_t* out_image) {
+  return loom_runtime_jit_compile_vm_optional_cached(
+      jit, sources, source_path, root_count, roots,
+      (iree_string_view_list_t){0}, host_allocator, out_image);
 }

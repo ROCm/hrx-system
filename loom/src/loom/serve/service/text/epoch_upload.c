@@ -10,12 +10,14 @@
 
 iree_status_t loom_serve_text_epoch_upload(
     loom_runtime_execution_t* execution, iree_const_byte_span_t plan,
-    const iree_const_byte_span_t packets[LOOM_SERVE_TEXT_UPLOAD_PACKET_COUNT],
-    iree_hal_buffer_t* const targets[LOOM_SERVE_TEXT_UPLOAD_PACKET_COUNT]) {
-  uint64_t source_lengths[LOOM_SERVE_TEXT_UPLOAD_PACKET_COUNT];
-  uint64_t target_lengths[LOOM_SERVE_TEXT_UPLOAD_PACKET_COUNT];
-  for (iree_host_size_t i = 0; i < LOOM_SERVE_TEXT_UPLOAD_PACKET_COUNT; ++i) {
+    const iree_const_byte_span_t packets[LOOM_SERVE_TEXT_UPLOAD_SOURCE_COUNT],
+    iree_hal_buffer_t* const targets[LOOM_SERVE_TEXT_UPLOAD_TARGET_COUNT]) {
+  uint64_t source_lengths[LOOM_SERVE_TEXT_UPLOAD_SOURCE_COUNT];
+  uint64_t target_lengths[LOOM_SERVE_TEXT_UPLOAD_TARGET_COUNT];
+  for (iree_host_size_t i = 0; i < LOOM_SERVE_TEXT_UPLOAD_SOURCE_COUNT; ++i) {
     source_lengths[i] = packets[i].data_length;
+  }
+  for (iree_host_size_t i = 0; i < LOOM_SERVE_TEXT_UPLOAD_TARGET_COUNT; ++i) {
     target_lengths[i] = iree_hal_buffer_byte_length(targets[i]);
   }
   loom_runtime_transfer_plan_t placements;

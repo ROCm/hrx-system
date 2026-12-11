@@ -235,6 +235,14 @@ iree_status_t loom_runtime_jit_compile_vm(
     loom_runtime_compilation_report_t* report, iree_allocator_t host_allocator,
     iree_const_byte_span_t* out_image);
 
+iree_status_t loom_runtime_jit_compile_vm_optional(
+    loomc_target_environment_t* target_environment,
+    const loom_runtime_sources_t* sources, iree_string_view_t source_path,
+    iree_host_size_t root_count, const iree_string_view_t* roots,
+    iree_string_view_list_t optional_roots,
+    loom_runtime_compilation_report_t* report, iree_allocator_t host_allocator,
+    iree_const_byte_span_t* out_image);
+
 // Compiles or reuses a VM image in jit's exact source generation. Every hit
 // returns independently owned bytes for a fresh VM module and replays the
 // original diagnostic evidence into jit's model-local report.
@@ -243,6 +251,12 @@ iree_status_t loom_runtime_jit_compile_vm_cached(
     iree_string_view_t source_path, iree_host_size_t root_count,
     const iree_string_view_t* roots, iree_allocator_t host_allocator,
     iree_const_byte_span_t* out_image);
+
+iree_status_t loom_runtime_jit_compile_vm_optional_cached(
+    loom_runtime_jit_t* jit, const loom_runtime_sources_t* sources,
+    iree_string_view_t source_path, iree_host_size_t root_count,
+    const iree_string_view_t* roots, iree_string_view_list_t optional_roots,
+    iree_allocator_t host_allocator, iree_const_byte_span_t* out_image);
 
 #ifdef __cplusplus
 }  // extern "C"

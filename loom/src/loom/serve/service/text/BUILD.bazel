@@ -5,7 +5,7 @@
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 load("//build_tools/embed_data:build_defs.bzl", "iree_c_embed_data")
-load("//loom/build_tools/bazel:build_defs.bzl", "loom_cc_fuzz", "loom_cc_library", "loom_cc_test", "loom_config_compatible_with")
+load("//loom/build_tools/bazel:build_defs.bzl", "loom_cc_benchmark", "loom_cc_fuzz", "loom_cc_library", "loom_cc_test", "loom_config_compatible_with")
 load("//loom/build_tools/bazel:defs.bzl", "loom_test")
 load("//loom/build_tools/bazel:python.bzl", "loom_py_test")
 load("//loom/src/loom/serve/fixture/text:sources.bzl", TEXT_SOURCES = "SOURCES")
@@ -365,6 +365,7 @@ loom_cc_library(
     visibility = ["//loom/src/loom/serve:implementation"],
     deps = [
         ":capture",
+        ":epoch",
         ":epoch_upload",
         ":model",
         ":session",
@@ -543,6 +544,61 @@ loom_cc_test(
 )
 
 loom_cc_library(
+    name = "grammar",
+    srcs = [
+        "grammar.c",
+        "grammar_internal.h",
+        "grammar_json_object.c",
+    ],
+    hdrs = ["grammar.h"],
+    deps = [
+        "//loom/src/loom/runtime/program:vocab_mask_cache",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/tokenizer",
+        "//runtime/src/iree/tokenizer/vocab",
+    ],
+)
+
+loom_cc_test(
+    name = "grammar_test",
+    srcs = ["grammar_test.cc"],
+    deps = [
+        ":grammar",
+        "//loom/src/loom/runtime/program:vocab_mask_cache",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/testing:gtest",
+        "//runtime/src/iree/testing:gtest_main",
+        "//runtime/src/iree/tokenizer",
+        "//runtime/src/iree/tokenizer:tokenizer_test_util",
+        "//runtime/src/iree/tokenizer/decoder:byte_fallback",
+        "//runtime/src/iree/tokenizer/decoder:byte_level",
+        "//runtime/src/iree/tokenizer/decoder:metaspace",
+        "//runtime/src/iree/tokenizer/decoder:sequence",
+        "//runtime/src/iree/tokenizer/format/huggingface:tokenizer_json",
+        "//runtime/src/iree/tokenizer/normalizer:lowercase",
+        "//runtime/src/iree/tokenizer/vocab",
+    ],
+)
+
+loom_cc_benchmark(
+    name = "grammar_benchmark",
+    srcs = ["grammar_benchmark.cc"],
+    deps = [
+        ":grammar",
+        "//loom/src/loom/runtime/program:vocab_mask_cache",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/testing:benchmark_main",
+        "//runtime/src/iree/tokenizer",
+        "//runtime/src/iree/tokenizer/decoder:byte_level",
+        "//runtime/src/iree/tokenizer/format/huggingface:tokenizer_json",
+        "//runtime/src/iree/tokenizer/model:bpe",
+        "//runtime/src/iree/tokenizer/segmenter:whitespace",
+        "//runtime/src/iree/tokenizer/vocab",
+        "//runtime/src/iree/tokenizer/vocab:vocab_builder",
+    ],
+)
+
+loom_cc_library(
     name = "chat",
     srcs = [
         "chat.c",
@@ -561,8 +617,11 @@ loom_cc_library(
     ],
     deps = [
         ":chat_fields",
+        ":grammar",
         ":tool_schemas",
         "//loom/src/loom/runtime/program",
+        "//loom/src/loom/runtime/program:tokenizer_cache",
+        "//loom/src/loom/runtime/program:vocab_mask_cache",
         "//loom/src/loom/serve/media:digest",
         "//loom/src/loom/serve/media:image",
         "//loom/src/loom/serve/service:reasoning",
@@ -618,6 +677,7 @@ loom_cc_test(
         ":input",
         "//loom/src/loom/runtime/program:compilation",
         "//loom/src/loom/runtime/program:package",
+        "//loom/src/loom/runtime/program:vocab_mask_cache",
         "//loom/src/loom/serve/media:image_codec",
         "//loom/src/loom/serve/media:image_codecs",
         "//loom/src/loom/serve/testing:text_policy",
@@ -626,6 +686,9 @@ loom_cc_test(
         "//runtime/src/iree/base/internal:arena",
         "//runtime/src/iree/testing:gtest",
         "//runtime/src/iree/testing:gtest_main",
+        "//runtime/src/iree/tokenizer",
+        "//runtime/src/iree/tokenizer:tokenizer_test_util",
+        "//runtime/src/iree/tokenizer/decoder:byte_level",
         "//runtime/src/iree/vm:test_support",
     ],
 )
@@ -842,6 +905,7 @@ loom_cc_library(
         "//loom/src/loom/runtime/program:tokenizer_cache",
         "//loom/src/loom/runtime/program:tokenizer_load",
         "//loom/src/loom/runtime/program:variant_pool",
+        "//loom/src/loom/runtime/program:vocab_mask_cache",
         "//loom/src/loom/runtime/storage:block_pool",
         "//loom/src/loom/runtime/storage:memory",
         "//loom/src/loom/runtime/storage:relocation",
@@ -1013,6 +1077,7 @@ loom_cc_library(
     deps = [
         ":chat",
         ":consumer",
+        ":grammar",
         ":media_projector",
         ":model",
         ":sequence",
@@ -1366,6 +1431,7 @@ loom_cc_library(
         ":checkpoint_request",
         ":consumer",
         ":epoch",
+        ":grammar",
         ":heartbeat",
         ":http",
         ":input",

@@ -57,6 +57,10 @@ typedef struct loom_serve_text_epoch_row_t {
   iree_host_size_t position;
   // Selected but unconsumed anchor for a decode row.
   int32_t token;
+  // True when this request uses per-step token masking.
+  bool constrained;
+  // Active host bitmask for the selected emission step, or NULL if unmasked.
+  const uint32_t* token_mask;
 } loom_serve_text_epoch_row_t;
 
 // One immutable cohort and its completed feedback. The owner retains this
@@ -101,6 +105,8 @@ typedef struct loom_serve_text_epoch_t {
   uint32_t* output_limits;
   // Original input phase, independent of length-one span shape.
   bool* prefill;
+  // Set by epoch_prepare if a constrained selecting span lacks token_mask.
+  bool invalid_unmasked_constraint;
   // Submission-only storage reused after the native model captures a plan.
   struct {
     // Compact participant snapshots filled by the service before planning.
@@ -125,6 +131,15 @@ iree_status_t loom_serve_text_epoch_initialize(
 
 // All submitted work and response CPU borrowers must have retired first.
 void loom_serve_text_epoch_deinitialize(loom_serve_text_epoch_t* epoch);
+
+// Returns whether an admitted span terminates an input prompt (or runs decode)
+// so the device must emit an output token for that row.
+static inline bool loom_serve_text_span_selects_output(
+    loom_serve_text_mode_t model_mode, bool prefill,
+    iree_host_size_t scheduled_tokens, iree_host_size_t input_count) {
+  return model_mode == LOOM_SERVE_TEXT_MODE_GENERATE &&
+         (!prefill || scheduled_tokens == input_count);
+}
 
 // Converts an already credited, nonempty packed partition into model inputs.
 // The partition, source capacities and compact snapshots are trusted owner

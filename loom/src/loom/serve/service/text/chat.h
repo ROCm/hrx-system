@@ -10,7 +10,10 @@
 #include "iree/base/api.h"
 #include "iree/vm/buffer.h"
 #include "loom/runtime/program/program.h"
+#include "loom/runtime/program/tokenizer_cache.h"
+#include "loom/runtime/program/vocab_mask_cache.h"
 #include "loom/serve/service/reasoning.h"
+#include "loom/serve/service/text/grammar.h"
 #include "loom/serve/service/text/media.h"
 #include "loom/serve/service/text/request.h"
 #include "loom/serve/service/text/response.h"
@@ -83,6 +86,17 @@ typedef struct loom_serve_text_chat_policy_t {
   // normalization. Source authorizes reuse only when its canonical transcript
   // still represents that output; otherwise the next request replays history.
   iree_vm_function_t complete_text;
+  // Constrained-output deployment capability populated by the owning model
+  // control (false/NULL/0 for legacy 14-arg sources or unsupported tokenizers).
+  // vocab_cache is built lazily on tokenizer upon first constrained admission
+  // unless pre-supplied directly (e.g., unit tests).
+  struct {
+    bool supported;
+    loom_runtime_tokenizer_t* tokenizer;
+    const loom_runtime_vocab_mask_cache_t* vocab_cache;
+    int32_t model_vocab_size;
+    int32_t eos_token;
+  } constrained;
 } loom_serve_text_chat_policy_t;
 
 // Calls request_defaults(options) once and retains its opaque result. Options
@@ -160,6 +174,8 @@ typedef struct loom_serve_text_chat_t {
   iree_host_size_t max_tokens;
   // Validated request options.
   loom_serve_text_request_flags_t flags;
+  // Request-scoped grammar PDA for constrained response_format, or NULL.
+  loom_serve_text_grammar_t* grammar;
   // Declared tools borrowing the request body, independent of this turn's
   // choice.
   iree_string_view_t tool_schemas;

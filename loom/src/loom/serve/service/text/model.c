@@ -953,6 +953,12 @@ loom_serve_text_cache_selection_t loom_serve_text_model_cache_selection(
   return model->source.cache;
 }
 
+int32_t loom_serve_text_model_vocab_size(const loom_serve_text_model_t* model) {
+  return model && model->control.source_supports_masks
+             ? model->control.model_vocab_size
+             : 0;
+}
+
 loom_serve_text_pool_usage_t loom_serve_text_model_pool_usage(
     const loom_serve_text_model_t* model) {
   const uint32_t live_blocks =
@@ -1334,6 +1340,7 @@ static iree_status_t loom_serve_text_model_submit_epoch_impl(
       iree_min(width * epoch_count, LOOM_SERVICE_TEXT_MAX_EPOCH_OUTPUTS);
   bool proposes = false;
   bool has_media_input = false;
+  bool has_token_masks = false;
   for (iree_host_size_t i = 0; i < span_count; ++i) {
     const loom_serve_text_span_t* span = &spans[i];
     if ((encodes && (span->flags || span->media)) ||
@@ -1366,6 +1373,19 @@ static iree_status_t loom_serve_text_model_submit_epoch_impl(
       return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                               "speculative text span %zu carries media", i);
     }
+    if (span->token_mask) {
+      has_token_masks = true;
+      if (encodes || !model->control.source_supports_masks) {
+        return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                                "token masks require masked generation source");
+      }
+      if (!iree_any_bit_set(span->flags, LOOM_SERVICE_TEXT_SPAN_FLAG_SELECT) ||
+          generates || (output_limits && output_limits[i])) {
+        return iree_make_status(
+            IREE_STATUS_INVALID_ARGUMENT,
+            "token mask requires non-speculative selection on span %zu", i);
+      }
+    }
     if (generates && (!output_limits || !output_limits[i])) {
       return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
                               "proposal requires a speculative text span");
@@ -1388,6 +1408,8 @@ static iree_status_t loom_serve_text_model_submit_epoch_impl(
             credit ? (uint32_t)iree_min(credit, width)
                    : iree_any_bit_set(span->flags,
                                       LOOM_SERVICE_TEXT_SPAN_FLAG_SELECT),
+        .masked = span->token_mask != NULL,
+        .mask_slot = -1,
     };
     extents[i] = (uint32_t)span->token_count;
     model->rows[span->row_index]->planning.first = i;
@@ -1405,6 +1427,11 @@ static iree_status_t loom_serve_text_model_submit_epoch_impl(
     }
     for (iree_host_size_t i = 0; i < continuation->span_count; ++i) {
       const loom_serve_text_span_t* span = &continuation->spans[i];
+      if (span->token_mask) {
+        return iree_make_status(
+            IREE_STATUS_INVALID_ARGUMENT,
+            "continuation spans do not support token masks");
+      }
       if (span->row_index >= model->row_count || !span->token_count ||
           span->token_count > model->token_capacity - next_token_count ||
           (span->flags & ~(LOOM_SERVICE_TEXT_SPAN_FLAG_SELECT |
@@ -1423,6 +1450,11 @@ static iree_status_t loom_serve_text_model_submit_epoch_impl(
             "continuation must use distinct first-plan rows");
       }
       const loom_serve_text_span_t* prior = &spans[first];
+      if (prior->token_mask) {
+        return iree_make_status(
+            IREE_STATUS_INVALID_ARGUMENT,
+            "continuation spans cannot follow a masked first-plan span");
+      }
       loom_serve_text_epoch_grant_t* grant = &model->invocation.grants[first];
       const uint32_t limit = continuation->output_limits[i];
       const iree_host_size_t remaining =
@@ -1503,6 +1535,12 @@ static iree_status_t loom_serve_text_model_submit_epoch_impl(
     }
   }
 
+  if (has_token_masks && has_verification_stops) {
+    return iree_make_status(
+        IREE_STATUS_INVALID_ARGUMENT,
+        "token masks and verification stops cannot be combined in one epoch");
+  }
+
   for (iree_host_size_t i = 0; i < span_count; ++i) {
     const loom_serve_text_state_row_t* row =
         model->rows[spans[i].row_index]->state;
@@ -1580,6 +1618,51 @@ static iree_status_t loom_serve_text_model_submit_epoch_impl(
     status = loom_serve_text_publish_state_bindings(model);
   }
 
+  if (iree_status_is_ok(status) && has_token_masks) {
+    int32_t* mask_slots =
+        (int32_t*)model->control.host.bytes[TEXT_HOST_MASK_SLOTS].data;
+    uint8_t* mask_rows = model->control.host.bytes[TEXT_HOST_MASKS].data;
+    const iree_host_size_t vocab_size =
+        (iree_host_size_t)model->control.model_vocab_size;
+    const iree_host_size_t mask_words = (vocab_size + 31u) / 32u;
+    const iree_host_size_t copy_bytes = mask_words * sizeof(uint32_t);
+    const iree_host_size_t row_bytes = model->control.mask_row_bytes;
+    const iree_host_size_t rem_bits = vocab_size & 31u;
+    const uint32_t tail_mask = rem_bits ? ((1u << rem_bits) - 1u) : UINT32_MAX;
+    iree_host_size_t active_slots = 0;
+    for (iree_host_size_t i = 0; i < span_count; ++i) {
+      if (!spans[i].token_mask) {
+        mask_slots[i] = -1;
+        model->invocation.grants[i].mask_slot = -1;
+        continue;
+      }
+      int32_t slot = -1;
+      for (iree_host_size_t j = 0; j < i; ++j) {
+        if (spans[j].token_mask == spans[i].token_mask) {
+          slot = mask_slots[j];
+          break;
+        }
+      }
+      if (slot < 0) {
+        slot = (int32_t)active_slots++;
+        uint8_t* dst = mask_rows + (iree_host_size_t)slot * row_bytes;
+        memcpy(dst, spans[i].token_mask, copy_bytes);
+        if (mask_words) {
+          uint32_t last_word = 0;
+          memcpy(&last_word, dst + (mask_words - 1) * sizeof(uint32_t),
+                 sizeof(uint32_t));
+          last_word &= tail_mask;
+          memcpy(dst + (mask_words - 1) * sizeof(uint32_t), &last_word,
+                 sizeof(uint32_t));
+        }
+        if (row_bytes > copy_bytes) {
+          memset(dst + copy_bytes, 0, row_bytes - copy_bytes);
+        }
+      }
+      mask_slots[i] = slot;
+      model->invocation.grants[i].mask_slot = slot;
+    }
+  }
   loom_serve_text_media_epoch_t* invocation_media = &model->invocation.media;
   const bool has_media_packet = invocation_media->plan != NULL;
   iree_vm_buffer_t* media_plan =
@@ -1613,16 +1696,22 @@ static iree_status_t loom_serve_text_model_submit_epoch_impl(
                                                input_packet),
       iree_vm_buffer_variant_from_ptr_borrowed(
           &model->source.vm_types,
-          model->control.host.buffers[TEXT_HOST_VERIFICATION_STOPS]),
+          model->control.host
+              .buffers[has_token_masks ? TEXT_HOST_MASK_SLOTS
+                                       : TEXT_HOST_VERIFICATION_STOPS]),
   };
+  const iree_vm_function_t encode_fn = has_token_masks
+                                           ? model->control.encode_epoch_masked
+                                           : model->control.encode_epoch;
+  const iree_host_size_t encode_arg_count =
+      (has_token_masks || model->source.verification_stop_capacity)
+          ? IREE_ARRAYSIZE(encode_arguments)
+          : IREE_ARRAYSIZE(encode_arguments) - 1;
   iree_vm_variant_t encode_results[4] = {0};
   if (iree_status_is_ok(status)) {
     status = loom_serve_text_invoke(
-        model, model->control.encode_epoch,
-        iree_vm_variant_span_from_ptr(
-            encode_arguments, model->source.verification_stop_capacity
-                                  ? IREE_ARRAYSIZE(encode_arguments)
-                                  : IREE_ARRAYSIZE(encode_arguments) - 1),
+        model, encode_fn,
+        iree_vm_variant_span_from_ptr(encode_arguments, encode_arg_count),
         iree_vm_variant_span_from_array(encode_results));
   }
   int32_t output_count = 0;
@@ -1670,15 +1759,18 @@ static iree_status_t loom_serve_text_model_submit_epoch_impl(
       dynamic_input ? dynamic_input : model->state.epoch.buffers[4];
   uint64_t completion = 0;
   if (iree_status_is_ok(status)) {
-    const iree_const_byte_span_t packets[] = {
-        iree_const_cast_byte_span(
-            model->control.host.bytes[TEXT_HOST_METADATA]),
-        iree_const_cast_byte_span(
-            has_media_packet ? invocation_media->packet_record_bytes
-                             : model->control.host.bytes[TEXT_HOST_TOKENS]),
-    };
-    iree_hal_buffer_t* targets[] = {model->state.epoch.buffers[1],
-                                    device_input};
+    const iree_const_byte_span_t packets[LOOM_SERVE_TEXT_UPLOAD_SOURCE_COUNT] =
+        {
+            iree_const_cast_byte_span(
+                model->control.host.bytes[TEXT_HOST_METADATA]),
+            iree_const_cast_byte_span(
+                has_media_packet ? invocation_media->packet_record_bytes
+                                 : model->control.host.bytes[TEXT_HOST_TOKENS]),
+            iree_const_cast_byte_span(
+                model->control.host.bytes[TEXT_HOST_MASKS]),
+        };
+    iree_hal_buffer_t* targets[LOOM_SERVE_TEXT_UPLOAD_TARGET_COUNT] = {
+        model->state.epoch.buffers[1], device_input};
     status = loom_serve_text_epoch_upload(model->execution, transfer_ranges,
                                           packets, targets);
   }
@@ -1855,6 +1947,7 @@ iree_status_t loom_serve_text_model_complete_epoch(
   IREE_RETURN_IF_ERROR(loom_serve_text_epoch_plan_validate_progress(
       model->invocation.span_count, model->invocation.grants,
       model->invocation.extents, records));
+  iree_status_t status = iree_ok_status();
   for (iree_host_size_t i = 0; i < model->invocation.span_count; ++i) {
     const uint8_t* record =
         records + i * TEXT_PROGRESS_FIELD_COUNT * sizeof(int32_t);
@@ -1868,6 +1961,43 @@ iree_status_t loom_serve_text_model_complete_epoch(
                   model->control.host.bytes[TEXT_HOST_PROPOSAL_COUNTS].data +
                   i * sizeof(uint32_t))
             : (result.verification_count ? UINT32_MAX : 0);
+    const uint8_t* mask_rows =
+        model->control.source_supports_masks
+            ? model->control.host.bytes[TEXT_HOST_MASKS].data
+            : NULL;
+    const bool masked = model->invocation.grants[i].masked;
+    const int32_t mask_slot = model->invocation.grants[i].mask_slot;
+    bool invalid_token = false;
+    for (uint32_t t = 0; t < result.output_count; ++t) {
+      const int32_t token = result.tokens[t];
+      bool unpermitted_masked = false;
+      if (masked && token >= 0 && token < model->control.model_vocab_size) {
+        if (!mask_rows || mask_slot < 0 ||
+            (iree_host_size_t)mask_slot >= model->invocation.span_count) {
+          unpermitted_masked = true;
+        } else {
+          const uint8_t* mask_row =
+              mask_rows +
+              (iree_host_size_t)mask_slot * model->control.mask_row_bytes;
+          const uint32_t mask_word = iree_unaligned_load_le_u32(
+              mask_row + ((uint32_t)token >> 5) * sizeof(uint32_t));
+          unpermitted_masked =
+              (mask_word & (1u << ((uint32_t)token & 31u))) == 0;
+        }
+      }
+      if (token < 0 || (masked && token >= model->control.model_vocab_size) ||
+          unpermitted_masked) {
+        invalid_token = true;
+        result.tokens[t] = -1;
+        if (!out_results && iree_status_is_ok(status)) {
+          status = iree_make_status(
+              IREE_STATUS_INTERNAL,
+              "text row %u published invalid token id %d (empty or violated "
+              "constrained mask support)",
+              model->invocation.grants[i].row_index, token);
+        }
+      }
+    }
     if (out_results) {
       out_results[i] = result;
     }
@@ -1876,7 +2006,7 @@ iree_status_t loom_serve_text_model_complete_epoch(
     row->state->position += result.consumed_count;
     row->state->source_position = source_position;
     loom_serve_text_state_row_trim(row->state);
-    row->has_prediction = result.output_count != 0;
+    row->has_prediction = result.output_count != 0 && !invalid_token;
     if (row->has_prediction) {
       row->transfer.token = result.tokens[result.output_count - 1];
       row->transfer.progress[0] = (int32_t)result.output_count;
@@ -1887,7 +2017,7 @@ iree_status_t loom_serve_text_model_complete_epoch(
   model->invocation.span_count = 0;
   loom_serve_text_media_epoch_deinitialize(&model->invocation.media);
   loom_runtime_residency_release(model->residency);
-  return iree_ok_status();
+  return status;
 }
 
 static iree_status_t loom_serve_text_epoch(
