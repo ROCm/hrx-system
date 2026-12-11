@@ -120,6 +120,25 @@ loads 32 BF16 inputs per iteration and updates two independent F32
 vectors. Both stay in registers until the loop exits. The same source
 runs on AIE2P and AIE4.
 
+AIE4 provides scalar and vector F32 add, subtract, multiply, and fused
+multiply-add. These instructions can flush subnormals and require
+`<afn>` on each arithmetic operation. Rounding a value to BF16 or FP16
+has its own contract.
+
+```loom
+%next = scalar.addf<afn> %sum, %part : f32
+%narrow = scalar.fptrunc %next : f32 to bf16
+%wide = scalar.extf %narrow : bf16 to f32
+```
+
+The unqualified cast rounds to nearest, ties to even. The largest F32
+subnormal rounds to the **smallest normal BF16**. Flushing the input to
+zero would lose that value even if the program allowed flushing
+subnormal results with `<ftz>`. Use `vector.fptrunc<daz>` or
+`scalar.fptrunc<daz>` if a subnormal input may be treated as zero.
+AIE4 then needs only the native floating conversion, as it does when
+Loom can already exclude subnormal inputs.
+
 On AIE4, a 16-, 32-, 64-, or 128-byte vector transfer accesses exactly
 that many bytes in tile SRAM, even when the arithmetic uses a larger
 register. The [slice example](https://github.com/ROCm/hrx-system/blob/main/loom/target/amd/xdna/test/native/vector_slices.loom)
@@ -129,8 +148,8 @@ writes slices of all four widths and preserves the gaps between them.
 
 A pipeline places workers and storage and connects them with channels.
 Each program must fit in its tile's instruction memory. The
-[resident pipelines walkthrough](xdna-pipelines.md) shows how AIE2P workers
-and DMA make independent progress.
+[resident pipelines walkthrough](xdna-pipelines.md) runs the same BF16
+gate/up projection on AIE2P and AIE4 and checks its output.
 
 On AIE4, the controller moves dense, word-aligned slices between invocation
 buffers and FIFO slots. A core can loop, branch, and index those
