@@ -211,8 +211,37 @@ TEST_F(ObservationTest, CountersActivityAndAdmissionAreAllChangeSources) {
   const auto page = Page(cursor, version);
   EXPECT_NE(page.find("\"active\":1"), std::string::npos);
   EXPECT_NE(page.find("\"admission_open\":false"), std::string::npos);
+  EXPECT_NE(page.find("\"admission\":\"draining\""), std::string::npos);
   EXPECT_NE(page.find("\"output_tokens\":\"18446744073709551615\""),
             std::string::npos);
+}
+
+TEST_F(ObservationTest, ClosedGateIncludesTokenizerWorkAndRemoval) {
+  auto* model = loom_serve_registry_at(registry_, 0);
+  model->closed = true;
+  model->held_count = 2;
+  model->tokenizer_count = 1;
+  auto admission = [&](iree_time_t time, const char* phase) {
+    Sample(time);
+    iree_host_size_t cursor = 1;
+    loom_serve_observation_version_t version;
+    const auto page = Page(cursor, version);
+    EXPECT_NE(page.find(std::string("\"admission\":\"") + phase + "\""),
+              std::string::npos)
+        << page;
+    EXPECT_NE(page.find("\"phase\":\"idle\""), std::string::npos) << page;
+    return version.revision;
+  };
+  const auto draining = admission(100, "draining");
+  model->tokenizer_count = 0;
+  const auto drained = admission(200, "drained");
+  EXPECT_GT(drained, draining);
+  model->closed = false;
+  const auto opened = admission(300, "open");
+  EXPECT_GT(opened, drained);
+  model->closed = true;
+  model->removal = LOOM_SERVE_REMOVAL_DRAIN;
+  EXPECT_GT(admission(400, "removing"), opened);
 }
 
 TEST_F(ObservationTest, EmptyRangesStayBoundedAndDoNotRepeatAFormerSource) {

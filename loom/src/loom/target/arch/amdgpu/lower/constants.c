@@ -159,68 +159,114 @@ static bool loom_amdgpu_i64_value_as_u32_bits(int64_t value,
   return true;
 }
 
-bool loom_amdgpu_value_facts_as_u32_bits(loom_value_facts_t facts,
-                                         uint32_t* out_bits) {
-  *out_bits = 0;
-  if (loom_value_facts_is_exact(facts) && loom_value_facts_is_float(facts)) {
-    return loom_amdgpu_value_facts_as_f32_bit_pattern(facts, out_bits);
+// Extensions describe logical elements. A scalar or an aggregate without a
+// structural extension carries its common numeric facts directly.
+IREE_ATTRIBUTE_NOINLINE static loom_value_facts_t loom_amdgpu_element_facts(
+    const loom_fact_context_t* context, loom_value_facts_t facts,
+    uint32_t element) {
+  if (facts.extension_id == LOOM_VALUE_FACT_EXTENSION_ID_NONE) {
+    return facts;
   }
-  int64_t value = 0;
-  return loom_value_facts_as_exact_i64(facts, &value) &&
-         loom_amdgpu_i64_value_as_u32_bits(value, out_bits);
+  loom_value_fact_uniform_element_t uniform;
+  if (loom_value_facts_query_uniform_element(context, facts, &uniform)) {
+    return uniform.element;
+  }
+  loom_value_fact_small_static_lanes_t lanes;
+  if (loom_value_facts_query_small_static_lanes(context, facts, &lanes)) {
+    return element < lanes.count ? lanes.lanes[element]
+                                 : loom_value_facts_unknown();
+  }
+  loom_value_fact_vector_iota_t iota;
+  if (loom_value_facts_query_vector_iota(context, facts, &iota)) {
+    return loom_value_fact_vector_iota_element(iota, element);
+  }
+  return facts;
+}
+
+static bool loom_amdgpu_element_bits(loom_scalar_type_t type,
+                                     loom_value_facts_t facts,
+                                     uint64_t* out_bits) {
+  return loom_scalar_type_is_float(type)
+             ? loom_value_facts_as_exact_float_bits(type, facts, out_bits)
+             : loom_value_facts_as_exact_raw_bits(
+                   facts, loom_scalar_type_bitwidth(type), out_bits);
 }
 
 bool loom_amdgpu_source_lane_as_u32_bits(
     const loom_value_fact_table_t* fact_table, const loom_module_t* module,
     loom_value_id_t source, uint32_t lane, uint32_t* out_bits) {
   *out_bits = 0;
-  if (fact_table == NULL || module == NULL) {
+  if (!fact_table) {
     return false;
   }
+  const loom_scalar_type_t type =
+      loom_type_element_type(loom_module_value_type(module, source));
+  const loom_value_facts_t element = loom_amdgpu_element_facts(
+      &fact_table->context, loom_value_fact_table_lookup(fact_table, source),
+      lane);
+  uint64_t bits;
+  return loom_amdgpu_element_bits(type, element, &bits) &&
+         loom_amdgpu_i64_value_as_u32_bits((int64_t)bits, out_bits);
+}
 
-  loom_value_facts_t facts = loom_value_fact_table_lookup(fact_table, source);
-  const loom_type_t source_type = loom_module_value_type(module, source);
-  const bool source_is_integer_scalar =
-      loom_type_is_scalar(source_type) &&
-      loom_scalar_type_is_integer(loom_type_element_type(source_type));
-  const int32_t source_bit_count =
-      source_is_integer_scalar
-          ? loom_scalar_type_bitwidth(loom_type_element_type(source_type))
-          : 0;
-  const uint32_t lane_offset = lane * 32u;
-  int64_t exact_value = 0;
-  if (source_is_integer_scalar && lane_offset < (uint32_t)source_bit_count &&
-      loom_value_facts_as_exact_i64(facts, &exact_value)) {
-    *out_bits = (uint32_t)((uint64_t)exact_value >> lane_offset);
+bool loom_amdgpu_source_word_as_u32_bits(
+    const loom_value_fact_table_t* fact_table, const loom_module_t* module,
+    loom_value_id_t source, uint32_t word, uint32_t* out_bits) {
+  if (!fact_table) {
+    return false;
+  }
+  const loom_type_t type = loom_module_value_type(module, source);
+  const loom_scalar_type_t element_type = loom_type_element_type(type);
+  const int32_t width = loom_scalar_type_bitwidth(element_type);
+  // Dense payload words contain byte-addressable numeric elements.
+  if (width < 8 || (!loom_type_is_scalar(type) && !loom_type_is_vector(type))) {
+    return false;
+  }
+  const loom_value_facts_t facts =
+      loom_value_fact_table_lookup(fact_table, source);
+  if (width >= 32) {
+    const bool wide = width == 64;
+    const loom_value_facts_t element = loom_amdgpu_element_facts(
+        &fact_table->context, facts, wide ? word / 2 : word);
+    const bool high_word = wide && (word & 1);
+    if (high_word && !loom_scalar_type_is_float(element_type) &&
+        ((uint64_t)element.range_lo >> 32) ==
+            ((uint64_t)element.range_hi >> 32)) {
+      // An interval wholly within one high word proves it independently of
+      // the unknown low word.
+      *out_bits = (uint32_t)((uint64_t)element.range_lo >> 32);
+      return true;
+    }
+    uint64_t bits;
+    if (!loom_amdgpu_element_bits(element_type, element, &bits)) {
+      return false;
+    }
+    *out_bits = (uint32_t)(high_word ? bits >> 32 : bits);
     return true;
   }
-  // A non-negative scalar range contained in 32 bits has zero high lanes.
-  if (source_is_integer_scalar && lane_offset < (uint32_t)source_bit_count &&
-      facts.range_lo >= 0 && facts.range_hi <= UINT32_MAX && lane > 0) {
-    *out_bits = 0;
-    return true;
-  }
 
-  loom_value_fact_uniform_element_t uniform = {0};
-  if (loom_value_facts_query_uniform_element(&fact_table->context, facts,
-                                             &uniform)) {
-    return loom_amdgpu_value_facts_as_u32_bits(uniform.element, out_bits);
+  // A packed tail only defines its live elements. Zero-fill the padding as
+  // the vector constant materializer does.
+  uint64_t element_count = 1;
+  if (loom_type_is_vector(type) &&
+      !loom_type_static_element_count(type, &element_count)) {
+    return false;
   }
-
-  loom_value_fact_small_static_lanes_t lanes = {0};
-  if (loom_value_facts_query_small_static_lanes(&fact_table->context, facts,
-                                                &lanes)) {
-    return lane < lanes.count &&
-           loom_amdgpu_value_facts_as_u32_bits(lanes.lanes[lane], out_bits);
+  const uint32_t elements_per_word = width == 8 ? 4u : 2u;
+  const uint32_t first = word * elements_per_word;
+  uint32_t packed = 0;
+  for (uint32_t i = 0; i < elements_per_word && first + i < element_count;
+       ++i) {
+    const loom_value_facts_t element =
+        loom_amdgpu_element_facts(&fact_table->context, facts, first + i);
+    uint64_t bits;
+    if (!loom_amdgpu_element_bits(element_type, element, &bits)) {
+      return false;
+    }
+    packed |= (uint32_t)bits << (i * width);
   }
-
-  loom_value_fact_vector_iota_t iota = {0};
-  if (loom_value_facts_query_vector_iota(&fact_table->context, facts, &iota)) {
-    return loom_amdgpu_value_facts_as_u32_bits(
-        loom_value_fact_vector_iota_element(iota, lane), out_bits);
-  }
-
-  return loom_amdgpu_value_facts_as_u32_bits(facts, out_bits);
+  *out_bits = packed;
+  return true;
 }
 
 bool loom_amdgpu_u32_is_power_of_two(uint32_t value) {

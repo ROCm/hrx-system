@@ -315,6 +315,21 @@ TEST(LinuxGpuMemoryProfileTest, ProcessLifetimeUsesDenseOptionalProfiles) {
                 AMDF_HOST_MAPPING_FEATURE_ATOMIC_ACCESS,
             0u);
 
+  const auto legacy_registered_profile = QueryProfile(&device, 3);
+  EXPECT_EQ(legacy_registered_profile.guaranteed_flags,
+            AMDF_MEMORY_FLAG_HOST_VISIBLE | AMDF_MEMORY_FLAG_HOST_COHERENT |
+                AMDF_MEMORY_FLAG_DEVICE_ADDRESS);
+  EXPECT_EQ(legacy_registered_profile.supported_flags,
+            legacy_registered_profile.guaranteed_flags |
+                AMDF_MEMORY_FLAG_QUEUE_STORAGE |
+                AMDF_MEMORY_FLAG_DEVICE_UNCACHED);
+  EXPECT_EQ(legacy_registered_profile.guaranteed_device_access,
+            AMDF_MEMORY_ACCESS_READ | AMDF_MEMORY_ACCESS_WRITE);
+  EXPECT_EQ(legacy_registered_profile.supported_flags &
+                AMDF_MEMORY_FLAG_HOST_ADDRESS_IDENTITY,
+            0u);
+
+  device.topology.supports_svm_api = true;
   const amdf_memory_native_profile_t registered_profile =
       QueryProfile(&device, 3);
   EXPECT_NE(registered_profile.construction.query_access, nullptr);
@@ -335,20 +350,28 @@ TEST(LinuxGpuMemoryProfileTest, ProcessLifetimeUsesDenseOptionalProfiles) {
             4096u);
   EXPECT_EQ(registered_profile.device_address.minimum_alignment, 1u);
   EXPECT_EQ(registered_profile.guaranteed_flags,
-            AMDF_MEMORY_FLAG_HOST_VISIBLE | AMDF_MEMORY_FLAG_HOST_COHERENT |
-                AMDF_MEMORY_FLAG_DEVICE_ADDRESS);
+            AMDF_MEMORY_FLAG_HOST_VISIBLE | AMDF_MEMORY_FLAG_DEVICE_ADDRESS |
+                AMDF_MEMORY_FLAG_HOST_ADDRESS_IDENTITY);
   EXPECT_EQ(registered_profile.supported_flags,
             registered_profile.guaranteed_flags |
                 AMDF_MEMORY_FLAG_QUEUE_STORAGE |
-                AMDF_MEMORY_FLAG_DEVICE_UNCACHED);
-  EXPECT_EQ(registered_profile.supported_flags &
-                AMDF_MEMORY_FLAG_HOST_ADDRESS_IDENTITY,
-            0u);
+                AMDF_MEMORY_FLAG_HOST_COHERENT);
   EXPECT_EQ(registered_profile.guaranteed_device_access,
             AMDF_MEMORY_ACCESS_READ);
   EXPECT_EQ(registered_profile.supported_device_access,
             AMDF_MEMORY_ACCESS_READ | AMDF_MEMORY_ACCESS_WRITE |
                 AMDF_MEMORY_ACCESS_EXECUTE);
+
+  amdf_gpu_umd_device_t consumer = device;
+  auto candidate = QueryProfile(&consumer, 3);
+  EXPECT_TRUE(registered_profile.construction.query_access(
+      &registered_profile, &candidate, &candidate));
+  consumer.topology.supports_svm_api = false;
+  candidate = QueryProfile(&consumer, 3);
+  const auto original_candidate = candidate;
+  EXPECT_FALSE(registered_profile.construction.query_access(
+      &registered_profile, &candidate, &candidate));
+  EXPECT_EQ(std::memcmp(&candidate, &original_candidate, sizeof(candidate)), 0);
 
   device.topology.memory_features = AMDF_GPU_DEVICE_FEATURE_LOCAL_MEMORY;
   const amdf_memory_native_profile_t nonvisible_local_profile =

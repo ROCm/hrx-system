@@ -47,6 +47,7 @@ typedef enum loom_serve_http_status_e {
   LOOM_SERVE_HTTP_STATUS_NOT_ACCEPTABLE = 406,
   LOOM_SERVE_HTTP_STATUS_CONFLICT = 409,
   LOOM_SERVE_HTTP_STATUS_GONE = 410,
+  LOOM_SERVE_HTTP_STATUS_PRECONDITION_FAILED = 412,
   LOOM_SERVE_HTTP_STATUS_CONTENT_TOO_LARGE = 413,
   LOOM_SERVE_HTTP_STATUS_UNSUPPORTED_MEDIA_TYPE = 415,
   LOOM_SERVE_HTTP_STATUS_UNPROCESSABLE_ENTITY = 422,
@@ -56,6 +57,32 @@ typedef enum loom_serve_http_status_e {
   LOOM_SERVE_HTTP_STATUS_BAD_GATEWAY = 502,
   LOOM_SERVE_HTTP_STATUS_SERVICE_UNAVAILABLE = 503,
 } loom_serve_http_status_t;
+
+// Capabilities established by a transport binding, independent of headers.
+// Page publication is independent from API-only access on the same listener.
+typedef uint32_t loom_serve_http_access_t;
+enum loom_serve_http_access_bits_e {
+  LOOM_SERVE_HTTP_ACCESS_INFER = 1u << 0,
+  LOOM_SERVE_HTTP_ACCESS_MANAGE = 1u << 1,
+  LOOM_SERVE_HTTP_ACCESS_OBSERVE = 1u << 2,
+  LOOM_SERVE_HTTP_PAGE_CONVERSATION = 1u << 3,
+  LOOM_SERVE_HTTP_PAGE_MANAGEMENT = 1u << 4,
+  LOOM_SERVE_HTTP_PAGE_TELEMETRY = 1u << 5,
+  LOOM_SERVE_HTTP_PAGES = LOOM_SERVE_HTTP_PAGE_CONVERSATION |
+                          LOOM_SERVE_HTTP_PAGE_MANAGEMENT |
+                          LOOM_SERVE_HTTP_PAGE_TELEMETRY,
+  LOOM_SERVE_HTTP_ACCESS_DEFAULT =
+      LOOM_SERVE_HTTP_ACCESS_INFER | LOOM_SERVE_HTTP_ACCESS_MANAGE |
+      LOOM_SERVE_HTTP_ACCESS_OBSERVE | LOOM_SERVE_HTTP_PAGE_CONVERSATION |
+      LOOM_SERVE_HTTP_PAGE_TELEMETRY,
+};
+
+typedef struct loom_serve_http_binding_t {
+  // Origin trust established by the carrier's actual acceptance path.
+  loom_serve_http_origin_source_t origin_source;
+  // Maximum API grants and pages available on this binding.
+  loom_serve_http_access_t access;
+} loom_serve_http_binding_t;
 
 // Structured application response metadata. HTTP owns the status line,
 // framing, and connection lifetime. Additional fields are borrowed only during
@@ -191,11 +218,12 @@ iree_async_semaphore_t* loom_serve_http_server_capacity_semaphore(
 // capacity generation. No request bytes are consumed while waiting. Per-peer
 // failures are recorded without stopping other peers.
 // Callers join all accept/wait callbacks before destroying the server;
-// concurrent accepts are permitted. |origin_source| records trusted transport
+// concurrent accepts are permitted. |binding| records trusted transport
 // provenance, independently of any headers later received on the carrier.
-bool loom_serve_http_server_try_accept(
-    loom_serve_http_server_t* server, iree_net_carrier_t* carrier,
-    loom_serve_http_origin_source_t origin_source, uint64_t* out_wait_value);
+bool loom_serve_http_server_try_accept(loom_serve_http_server_t* server,
+                                       iree_net_carrier_t* carrier,
+                                       loom_serve_http_binding_t binding,
+                                       uint64_t* out_wait_value);
 
 // Collects retired connections, advances half-closed response detection, and
 // claims one complete request. Taking a request always establishes pending
@@ -208,6 +236,10 @@ loom_serve_http_claim_t* loom_serve_http_server_take_request(
 const loom_serve_http_request_t* loom_serve_http_claim_request(
     const loom_serve_http_claim_t* claim);
 loom_serve_http_origin_policy_t loom_serve_http_claim_origin_policy(
+    const loom_serve_http_claim_t* claim);
+
+// Returns the immutable grant ceiling copied when the carrier was admitted.
+loom_serve_http_access_t loom_serve_http_claim_access(
     const loom_serve_http_claim_t* claim);
 
 // True while the peer can still receive a response. False never becomes true.

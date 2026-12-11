@@ -254,7 +254,8 @@ static iree_status_t loom_serve_text_request_check_run(
   }
   if (iree_status_is_ok(status) && response) {
     status = loom_serve_text_tool_calls_write_json(
-        &calls, iree_any_bit_set(chat.flags, LOOM_SERVE_TEXT_CHAT_FLAG_STREAM),
+        &calls,
+        iree_any_bit_set(chat.flags, LOOM_SERVE_TEXT_REQUEST_FLAG_STREAM),
         &tool_calls);
   }
   iree_arena_deinitialize(&arena);

@@ -48,11 +48,11 @@ typedef struct loom_low_placement_build_state_t {
   const loom_low_allocation_fixed_value_t* fixed_values;
   // Number of borrowed fixed-location requests.
   iree_host_size_t fixed_value_count;
-  // Low function body region being analyzed.
-  const loom_region_t* region;
+  // Natural loops from the scheduled function CFG.
+  const loom_cfg_loop_nest_t* loop_nest;
   // Descriptor set defining target packet constraints.
   const loom_low_descriptor_set_t* descriptor_set;
-  // Acquired local value domain for |region|.
+  // Acquired local value domain for the scheduled region.
   const loom_local_value_domain_t* value_domain;
   // Liveness analysis over |value_domain|.
   const loom_liveness_analysis_t* liveness;
@@ -94,6 +94,8 @@ typedef struct loom_low_placement_build_state_t {
   loom_low_placement_relation_t* relations;
   // Final whole-value edge relation indices in liveness operation order.
   uint32_t* edge_relation_indices;
+  // Lazily allocated parameter-order preferences indexed by liveness interval.
+  uint16_t* forwarded_argument_numbers;
   // Storage summary populated during collection and indexed during append.
   struct {
     // Final mandatory writing relation indices in liveness operation order.
@@ -821,11 +823,85 @@ static bool loom_low_placement_concat_has_packet_uses(
   return false;
 }
 
+// A single returning edge gives the header one recurring layout. With
+// multiple latches, optimizing one can add transfers to the others.
+static bool loom_low_placement_is_unique_backedge(
+    const loom_cfg_loop_nest_t* nest, const loom_op_t* op) {
+  if (!nest->loop_count || !loom_direct_branch_isa(op)) {
+    return false;
+  }
+  const loom_cfg_edge_info_t* edge = loom_cfg_loop_nest_unique_backedge(
+      nest, loom_direct_branch_dest(op)->region_index);
+  return edge && edge->terminator == op;
+}
+
+// Successive branch operands preserve tuple order when both the source lanes
+// and the destination arguments are consecutive. Remember their positions
+// while the branch's storage relations are already in operand order.
+typedef struct loom_low_placement_forwarded_lane_t {
+  // Source tuple owned by the branch's block.
+  loom_value_id_t tuple;
+  // Offset in the source tuple, in allocation units.
+  uint32_t offset;
+  // Index of the receiving scalar's liveness interval.
+  uint32_t interval_index;
+  // One-based destination parameter position, or zero for a gap.
+  uint16_t argument_number;
+} loom_low_placement_forwarded_lane_t;
+
+static iree_status_t loom_low_placement_collect_forwarded_lane(
+    loom_low_placement_build_state_t* state, const loom_block_t* predecessor,
+    const loom_low_storage_relation_t* relation,
+    const loom_liveness_interval_t* destination,
+    loom_low_placement_forwarded_lane_t* previous) {
+  const loom_value_t* value =
+      loom_module_value(state->module, relation->source_value_id);
+  const loom_op_t* slice =
+      loom_value_is_block_arg(value) ? NULL : loom_value_def_op(value);
+  if (!loom_low_slice_isa(slice)) {
+    previous->argument_number = 0;
+    return iree_ok_status();
+  }
+  const loom_value_id_t tuple = loom_low_slice_source(slice);
+  const loom_value_t* source = loom_module_value(state->module, tuple);
+  if (!loom_value_is_block_arg(source) ||
+      loom_value_def_block(source) != predecessor) {
+    previous->argument_number = 0;
+    return iree_ok_status();
+  }
+  const loom_low_placement_forwarded_lane_t lane = {
+      .tuple = tuple,
+      .offset = (uint32_t)loom_low_slice_offset(slice),
+      .interval_index = (uint32_t)(destination - state->liveness->intervals),
+      .argument_number = (uint16_t)(relation->source_operand_index + 1),
+  };
+  if (previous->argument_number && previous->tuple == lane.tuple &&
+      previous->argument_number + 1 == lane.argument_number &&
+      previous->offset + 1 == lane.offset) {
+    if (!state->forwarded_argument_numbers) {
+      IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+          state->preference_arena, state->liveness->interval_count,
+          sizeof(uint16_t), (void**)&state->forwarded_argument_numbers));
+      memset(state->forwarded_argument_numbers, 0,
+             state->liveness->interval_count * sizeof(uint16_t));
+    }
+    state->forwarded_argument_numbers[previous->interval_index] =
+        previous->argument_number;
+    state->forwarded_argument_numbers[lane.interval_index] =
+        lane.argument_number;
+  }
+  *previous = lane;
+  return iree_ok_status();
+}
+
 static iree_status_t loom_low_placement_collect_op_relations(
     loom_low_placement_build_state_t* state,
     const loom_liveness_operation_point_t* operation_point) {
   const loom_op_t* op = operation_point->op;
+  const bool is_unique_backedge =
+      loom_low_placement_is_unique_backedge(state->loop_nest, op);
   bool materialize_concat = false;
+  loom_low_placement_forwarded_lane_t previous_lane = {0};
   const iree_host_size_t move_unit_start =
       state->packet_move_unit_count + state->branch_unit_count;
   loom_low_placement_move_group_flags_t move_group_flags = 0;
@@ -848,6 +924,12 @@ static iree_status_t loom_low_placement_collect_op_relations(
                                                  result_ordinal);
     if (result_interval == NULL) {
       continue;
+    }
+    if (is_unique_backedge && result_interval->unit_count == 1 &&
+        result_interval->block_count > 1) {
+      IREE_RETURN_IF_ERROR(loom_low_placement_collect_forwarded_lane(
+          state, op->parent_block, &storage_relation, result_interval,
+          &previous_lane));
     }
     const loom_value_ordinal_t source_ordinal =
         loom_low_placement_value_ordinal(state,
@@ -1632,10 +1714,12 @@ static iree_status_t loom_low_placement_build(
   IREE_RETURN_IF_ERROR(loom_low_placement_build_storage_value_order(state));
   IREE_RETURN_IF_ERROR(
       loom_low_placement_index_preferences(state, out_preferences));
+  out_preferences->forwarded_argument_numbers =
+      state->forwarded_argument_numbers;
 
   *out_table = (loom_low_placement_table_t){
       .module = state->module,
-      .region = state->region,
+      .region = state->liveness->region,
       .value_ids = state->liveness->value_ids,
       .value_count = (loom_value_ordinal_t)state->liveness->value_count,
       .relations = state->relations,
@@ -1676,7 +1760,8 @@ static iree_status_t loom_low_placement_build(
 
 iree_status_t loom_low_allocation_placement_build(
     loom_low_allocation_target_constraints_t* target_constraints,
-    const loom_region_t* region, const loom_local_value_domain_t* value_domain,
+    const loom_cfg_loop_nest_t* loop_nest,
+    const loom_local_value_domain_t* value_domain,
     const loom_value_ordinal_t* storage_origins,
     const loom_liveness_analysis_t* liveness,
     const loom_low_allocation_fixed_value_t* fixed_values,
@@ -1701,7 +1786,7 @@ iree_status_t loom_low_allocation_placement_build(
       .target_constraints = target_constraints,
       .fixed_values = fixed_values,
       .fixed_value_count = fixed_value_count,
-      .region = region,
+      .loop_nest = loop_nest,
       .descriptor_set = target_constraints->target->descriptor_set,
       .value_domain = value_domain,
       .tied_storage_origins_by_value_ordinal = storage_origins,

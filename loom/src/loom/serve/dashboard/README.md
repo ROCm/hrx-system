@@ -1,11 +1,20 @@
 # Embedded serving dashboard
 
-The dashboard is part of the `loom-serve` executable. Edit the HTML, CSS, and
-JavaScript sources here. The `bundle` build target links ES modules, minifies
-the browser resources, and gzip-compresses each URL independently. The complete
-set must fit below 50,000 compressed bytes. The C embed-data generator puts
-those bytes in the executable. Running the server needs only the executable
-and its normal serving dependencies.
+The complete dashboard has a **50,000-byte** budget across its seven embedded
+gzip responses. This includes Conversation, Management, Telemetry, the unpacker, the
+audio and MCP workers, their shared event reader, and both tool documents.
+The dashboard page URLs share one HTML body. The server serves the
+embedded bytes directly and uses their hashes as strong HTTP validators.
+
+Edit the ordinary ES modules, stylesheets, and HTML templates here. The
+`bundle` target minifies them and packs the main module, scoped styles, and
+templates in one stream so all three share a compression history.
+The initial document contains the navigation and its theme. A small integer
+range decoder reconstructs the workspace on navigation. Both builds and the
+browser use [the same codec](../../../../../build_tools/serve_web/codec.mjs).
+The native content security policy names the exact decoded script and
+styles by SHA-256. Each page mounts its own template and subscriptions.
+Workers and tool documents keep their own URLs and policies.
 
 Bazel provides the host-side build tools. When building the dashboard with
 CMake, install Node.js and pnpm or Corepack. Both builds use the tool versions
@@ -16,6 +25,36 @@ covers the workspace, tools, and session lifecycle. The wire tests exercise
 stream decoding and tool-call assembly directly through browser-standard
 Web Streams. Run them with `node --test loom/src/loom/serve/dashboard/test/wire_test.mjs`
 from the repository root or with the dashboard's Bazel tests.
+
+### Replay one exported reply
+
+From a source checkout with Node.js 20.19 or newer, extract the native
+request for the last assistant message, including an interrupted reply.
+Pass `--turn N` to select an earlier assistant message, counting from one.
+
+```sh
+node loom/src/loom/serve/dashboard/replay.mjs chat.json > request.json
+curl --fail-with-body --no-buffer --json @request.json http://127.0.0.1:8080/v1/chat/completions
+```
+
+The request carries its historical system prompt, attachments, tool results,
+offered schemas, and explicit generation options. The extractor reads the
+file offline. Posting the output starts a fresh inference, and any tool calls
+arrive as response data. The server's prepared model, cache state, and
+decoding behavior determine the new output.
+
+For timing, token usage, and output hashes, pass `--workload` to emit a
+one-request JSONL input for the [workload runner](../testing/README.md#replaying-a-mixed-workload).
+It measures streamed chat with usage enabled. The raw HTTP form also covers
+nonstreaming compaction requests.
+
+Each recorded assistant entry holds the JSON-encoded request options or the
+zero-based index of an earlier entry with identical options. The transcript
+provides the messages through the same conversion as live chat. The encoded
+options preserve exact 64-bit seeds and each turn's model and preset choices
+in the advertised tool schemas. Exports from before request capture require
+`--options FILE` with the recovered native fields other than `messages`.
+A handoff written by the compact tool has no independent inference request.
 
 The [observation workflow](../../../../docs/src/serving/workflows/observe-model-server.md#watch-the-live-dashboard)
 owns the user-facing launch and relay instructions.

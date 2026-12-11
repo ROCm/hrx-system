@@ -1,0 +1,102 @@
+// Round each input through both 16-bit formats. Return the widened
+// values to expose changes to signs, subnormals and halfway cases.
+kernel.def @round_trip() {
+  %unit = index.constant 1 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
+} launch(%input: buffer, %output: buffer) {
+  %x, %y = buffer.assume.noalias %input, %output : buffer, buffer
+  %a, %b = buffer.assume.alignment %x, %y {minimum_alignment = 64} : buffer, buffer
+  %origin = index.constant 0 : offset
+  %src = buffer.view %a[%origin] : buffer -> view<8xf32>
+  %dst = buffer.view %b[%origin] : buffer -> view<4x8xf32>
+  %values = vector.load %src[0] : view<8xf32> -> vector<8xf32>
+  %bf = vector.fptrunc %values : vector<8xf32> to vector<8xbf16>
+  %bf_wide = vector.extf %bf : vector<8xbf16> to vector<8xf32>
+  %fp = vector.fptrunc %values : vector<8xf32> to vector<8xf16>
+  %fp_wide = vector.extf %fp : vector<8xf16> to vector<8xf32>
+  vector.store %bf_wide, %dst[0, 0] : vector<8xf32>, view<4x8xf32>
+  vector.store %fp_wide, %dst[1, 0] : vector<8xf32>, view<4x8xf32>
+  %begin = index.constant 0 : index
+  %end = index.constant 8 : index
+  %step = index.constant 1 : index
+  scf.for %i = [%begin to %end step %step] {
+    %value = view.load %src[%i] : view<8xf32> -> f32
+    %short_bf = scalar.fptrunc %value : f32 to bf16
+    %wide_bf = scalar.extf %short_bf : bf16 to f32
+    %short_fp = scalar.fptrunc %value : f32 to f16
+    %wide_fp = scalar.extf %short_fp : f16 to f32
+    view.store %wide_bf, %dst[2, %i] : f32, view<4x8xf32>
+    view.store %wide_fp, %dst[3, %i] : f32, view<4x8xf32>
+  }
+  kernel.return
+}
+
+func.def @reference(%input: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %src = buffer.view %input[%origin] : buffer -> view<8xf32>
+  %dst = buffer.view %output[%origin] : buffer -> view<4x8xf32>
+  %begin = index.constant 0 : index
+  %end = index.constant 8 : index
+  %step = index.constant 1 : index
+  scf.for %i = [%begin to %end step %step] {
+    %value = view.load %src[%i] : view<8xf32> -> f32
+    %short_bf = scalar.fptrunc %value : f32 to bf16
+    %wide_bf = scalar.extf %short_bf : bf16 to f32
+    %short_fp = scalar.fptrunc %value : f32 to f16
+    %wide_fp = scalar.extf %short_fp : f16 to f32
+    view.store %wide_bf, %dst[0, %i] : f32, view<4x8xf32>
+    view.store %wide_fp, %dst[1, %i] : f32, view<4x8xf32>
+    view.store %wide_bf, %dst[2, %i] : f32, view<4x8xf32>
+    view.store %wide_fp, %dst[3, %i] : f32, view<4x8xf32>
+  }
+  func.return
+}
+
+// Straddle the tie at 0x007f8000 between the largest subnormal BF16
+// and its smallest normal value.
+check.scenario @bf16_subnormal {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %bits = check.generate.iota offset(8355836) step(1) : tensor<8xi32>
+    %out = check.generate.fill value(-3.0) : tensor<4x8xf32>
+    check.compare<@round_trip, @reference>(%bits, %out) : (tensor<8xi32>, tensor<4x8xf32>) -> () {
+      check.expect.bitwise actual(%out) expected(%out) : tensor<4x8xf32>
+    }
+  }
+  check.return
+}
+
+// Straddle the negative FP16 tie at -2^-25 between -0 and -2^-24.
+check.scenario @fp16_subnormal {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %bits = check.generate.iota offset(-1291845636) step(1) : tensor<8xi32>
+    %out = check.generate.fill value(-3.0) : tensor<4x8xf32>
+    check.compare<@round_trip, @reference>(%bits, %out) : (tensor<8xi32>, tensor<4x8xf32>) -> () {
+      check.expect.bitwise actual(%out) expected(%out) : tensor<4x8xf32>
+    }
+  }
+  check.return
+}
+
+// Successive BF16 halfway inputs starting at 1 + 2^-8 round both ways.
+check.scenario @bf16_ties {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %bits = check.generate.iota offset(1065385984) step(65536) : tensor<8xi32>
+    %out = check.generate.fill value(-3.0) : tensor<4x8xf32>
+    check.compare<@round_trip, @reference>(%bits, %out) : (tensor<8xi32>, tensor<4x8xf32>) -> () {
+      check.expect.bitwise actual(%out) expected(%out) : tensor<4x8xf32>
+    }
+  }
+  check.return
+}
+
+// Finite overflow, infinity and the first three NaN payloads.
+check.scenario @nan_infinity {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %bits = check.generate.iota offset(2139095036) step(1) : tensor<8xi32>
+    %out = check.generate.fill value(-3.0) : tensor<4x8xf32>
+    check.compare<@round_trip, @reference>(%bits, %out) : (tensor<8xi32>, tensor<4x8xf32>) -> () {
+      check.expect.approximate actual(%out) expected(%out) atol(0.0) rtol(0.0) nan(same) : tensor<4x8xf32>, tensor<4x8xf32>
+    }
+  }
+  check.return
+}

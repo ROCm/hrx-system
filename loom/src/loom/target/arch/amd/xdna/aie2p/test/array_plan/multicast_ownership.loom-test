@@ -103,7 +103,7 @@ low.func.def target<amd.xdna.aie2p.core>(@core_target) abi(object_function) @cop
 }
 
 // ----
-CHECK: array @external_branch_first family=amd.xdna.npu2 groups=2 workers=2 bindings=2 channels=3 slots=6 locks=6 dma=5 routes=11
+CHECK: array @external_branch_first family=amd.xdna.npu2 groups=2 workers=2 bindings=2 channels=3 slots=6 locks=7 dma=5 routes=11
 CHECK: dma channel=0 tile=(0,4) side=compute direction=memory-to-stream engine-channel=0 bd-start=0 bd-count=2
 CHECK: dma channel=1 tile=(0,2) side=compute direction=stream-to-memory engine-channel=0 bd-start=0 bd-count=2
 CHECK: dma channel=2 tile=(0,2) side=compute direction=memory-to-stream engine-channel=0 bd-start=2 bd-count=2
@@ -246,7 +246,7 @@ low.func.def target<amd.xdna.aie2p.core>(@core_target) abi(object_function) @cop
 }
 
 // ----
-CHECK: array @worker_branch_first family=amd.xdna.npu2 groups=2 workers=2 bindings=2 channels=3 slots=6 locks=6 dma=5 routes=11
+CHECK: array @worker_branch_first family=amd.xdna.npu2 groups=2 workers=2 bindings=2 channels=3 slots=6 locks=7 dma=5 routes=11
 CHECK: dma channel=0 tile=(0,4) side=compute direction=memory-to-stream engine-channel=0 bd-start=0 bd-count=2
 CHECK: dma channel=0 tile=(0,2) side=compute direction=stream-to-memory engine-channel=0 bd-start=0 bd-count=2
 CHECK: dma channel=2 tile=(0,2) side=compute direction=memory-to-stream engine-channel=0 bd-start=2 bd-count=2

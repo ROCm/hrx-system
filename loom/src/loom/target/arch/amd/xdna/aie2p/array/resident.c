@@ -1268,20 +1268,23 @@ static iree_status_t loom_aie2p_array_resident_build_state_branch(
                            location, &branch_op);
 }
 
-static iree_status_t loom_aie2p_array_resident_build_ring_advance(
+// Count down a statically admitted positive u32 rate. The zero test also
+// works for rates above INT32_MAX.
+static iree_status_t loom_aie2p_array_resident_count_down(
     loom_aie2p_array_resident_builder_t* builder, loom_builder_t* ir_builder,
-    loom_block_t* firing_header,
-    loom_aie2p_array_resident_port_state_t* port_states,
-    iree_host_size_t port_state_count, loom_location_id_t location) {
-  loom_aie2p_array_resident_initialize_next_state(port_states,
-                                                  port_state_count);
-  IREE_RETURN_IF_ERROR(loom_aie2p_array_resident_build_ring_advances(
-      builder, ir_builder, port_states, port_state_count,
-      LOOM_AIE2P_ARRAY_PORT_DIRECTION_FLAG_ALL, location));
-  return loom_aie2p_array_resident_build_state_branch(
-      builder, ir_builder, firing_header, port_states, port_state_count,
-      LOOM_AIE2P_ARRAY_STATE_VALUE_NEXT, /*trailing_arguments=*/NULL,
-      /*trailing_argument_count=*/0, location);
+    loom_value_id_t remaining, loom_value_id_t one, loom_block_t* more,
+    loom_block_t* done, loom_location_id_t location,
+    loom_value_id_t* out_remaining) {
+  IREE_RETURN_IF_ERROR(loom_aie2p_array_resident_build_binary(
+      builder, ir_builder, AIE2P_CORE_DESCRIPTOR_REF_SUB_I32, remaining, one,
+      location, out_remaining));
+  loom_value_id_t has_more = LOOM_VALUE_ID_INVALID;
+  IREE_RETURN_IF_ERROR(loom_aie2p_array_resident_build_unary(
+      builder, ir_builder, AIE2P_CORE_DESCRIPTOR_REF_CMP_NEZ_I32,
+      *out_remaining, builder->lock_delta_type, location, &has_more));
+  loom_op_t* branch = NULL;
+  return loom_low_cond_br_build(ir_builder, has_more, more, done, location,
+                                &branch);
 }
 
 static iree_status_t loom_aie2p_array_resident_rewrite_returns(
@@ -1332,12 +1335,37 @@ static iree_status_t loom_aie2p_array_resident_materialize_recordwise_body(
     loom_aie2p_array_resident_builder_t* builder, loom_builder_t* ir_builder,
     uint32_t worker_index, loom_region_t* resident_body,
     const loom_region_t* source_body, uint16_t source_block_start,
-    loom_block_t* firing_header, loom_block_t* source_entry,
-    loom_block_t* preheader,
+    loom_block_t* activation_header, loom_block_t* firing_header,
+    loom_block_t* source_entry, loom_block_t* preheader,
+    loom_aie2p_array_resident_port_state_t* activation_states,
     loom_aie2p_array_resident_port_state_t* port_states,
     iree_host_size_t port_state_count, loom_value_id_t acquire_delta,
     loom_value_id_t release_delta, loom_location_id_t location) {
-  loom_builder_set_block(ir_builder, firing_header);
+  const uint32_t source_count =
+      builder->plan->workers[worker_index].source_record_count;
+  loom_value_id_t remaining = LOOM_VALUE_ID_INVALID;
+  loom_builder_set_block(ir_builder, activation_header);
+  if (source_count) {
+    // Output space can reappear even after the last shim transfer. Only an
+    // invocation permit authorizes an input-free worker to produce more.
+    IREE_RETURN_IF_ERROR(loom_aie2p_array_resident_build_lock_op(
+        builder, ir_builder, AIE2P_CORE_DESCRIPTOR_REF_LOCK_ACQUIRE_IMMEDIATE,
+        acquire_delta,
+        builder->plan->worker_plans[worker_index].source_lock_selector,
+        location));
+  }
+  if (source_count > 1) {
+    loom_value_id_t count = LOOM_VALUE_ID_INVALID;
+    IREE_RETURN_IF_ERROR(loom_aie2p_array_resident_build_constant(
+        builder, ir_builder, AIE2P_CORE_DESCRIPTOR_REF_CONSTANT_I32,
+        (int32_t)source_count, location, "source_records", &count));
+    IREE_RETURN_IF_ERROR(loom_builder_define_block_arg(
+        ir_builder, firing_header, builder->lock_delta_type, &remaining));
+    IREE_RETURN_IF_ERROR(loom_aie2p_array_resident_build_state_branch(
+        builder, ir_builder, firing_header, activation_states, port_state_count,
+        LOOM_AIE2P_ARRAY_STATE_VALUE_CURRENT, &count, 1, location));
+    loom_builder_set_block(ir_builder, firing_header);
+  }
   IREE_RETURN_IF_ERROR(loom_aie2p_array_resident_build_acquires(
       builder, ir_builder, worker_index,
       LOOM_AIE2P_ARRAY_PORT_DIRECTION_FLAG_ALL, acquire_delta, location));
@@ -1356,11 +1384,33 @@ static iree_status_t loom_aie2p_array_resident_materialize_recordwise_body(
   IREE_RETURN_IF_ERROR(loom_aie2p_array_resident_build_releases(
       builder, ir_builder, worker_index,
       LOOM_AIE2P_ARRAY_PORT_DIRECTION_FLAG_ALL, release_delta, location));
-  IREE_RETURN_IF_ERROR(loom_aie2p_array_resident_build_ring_advance(
-      builder, ir_builder, firing_header, port_states, port_state_count,
-      location));
+  loom_aie2p_array_resident_initialize_next_state(port_states,
+                                                  port_state_count);
+  IREE_RETURN_IF_ERROR(loom_aie2p_array_resident_build_ring_advances(
+      builder, ir_builder, port_states, port_state_count,
+      LOOM_AIE2P_ARRAY_PORT_DIRECTION_FLAG_ALL, location));
+  if (source_count > 1) {
+    loom_block_t *more = NULL, *done = NULL;
+    IREE_RETURN_IF_ERROR(
+        loom_region_append_block(builder->clone.module, resident_body, &more));
+    IREE_RETURN_IF_ERROR(
+        loom_region_append_block(builder->clone.module, resident_body, &done));
+    loom_value_id_t next_remaining = LOOM_VALUE_ID_INVALID;
+    IREE_RETURN_IF_ERROR(loom_aie2p_array_resident_count_down(
+        builder, ir_builder, remaining, release_delta, more, done, location,
+        &next_remaining));
+    loom_builder_set_block(ir_builder, more);
+    IREE_RETURN_IF_ERROR(loom_aie2p_array_resident_build_state_branch(
+        builder, ir_builder, firing_header, port_states, port_state_count,
+        LOOM_AIE2P_ARRAY_STATE_VALUE_NEXT, &next_remaining, 1, location));
+    loom_builder_set_block(ir_builder, done);
+  }
+  IREE_RETURN_IF_ERROR(loom_aie2p_array_resident_build_state_branch(
+      builder, ir_builder, activation_header, port_states, port_state_count,
+      LOOM_AIE2P_ARRAY_STATE_VALUE_NEXT, /*trailing_arguments=*/NULL,
+      /*trailing_argument_count=*/0, location));
   return loom_aie2p_array_resident_build_initial_state(
-      builder, ir_builder, preheader, firing_header, port_states,
+      builder, ir_builder, preheader, activation_header, activation_states,
       port_state_count, location);
 }
 
@@ -1371,6 +1421,7 @@ static iree_status_t loom_aie2p_array_resident_materialize_folded_body(
     uint16_t source_block_start, loom_block_t* activation_header,
     loom_block_t* record_header, loom_block_t* source_entry,
     loom_block_t* preheader,
+    loom_aie2p_array_resident_port_state_t* activation_states,
     loom_aie2p_array_resident_port_state_t* record_states,
     iree_host_size_t port_state_count, loom_value_id_t acquire_delta,
     loom_value_id_t release_delta, loom_location_id_t location) {
@@ -1380,16 +1431,6 @@ static iree_status_t loom_aie2p_array_resident_materialize_folded_body(
   const loom_aie2p_array_fold_state_plan_t* private_state =
       &worker_plan->fold_state;
   const bool use_private_state = private_state->byte_length != 0;
-  loom_aie2p_array_resident_port_state_t* activation_states = NULL;
-  if (port_state_count != 0) {
-    IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
-        builder->clone.arena, port_state_count, sizeof(*activation_states),
-        (void**)&activation_states));
-  }
-  IREE_RETURN_IF_ERROR(loom_aie2p_array_resident_define_state_arguments(
-      builder, ir_builder, activation_header, record_states, port_state_count,
-      activation_states));
-
   loom_aie2p_array_resident_port_state_t** output_states = NULL;
   IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
       builder->clone.arena, output_count, sizeof(*output_states),
@@ -1586,18 +1627,9 @@ static iree_status_t loom_aie2p_array_resident_materialize_folded_body(
       builder, ir_builder, record_states, port_state_count,
       LOOM_AIE2P_ARRAY_PORT_DIRECTION_FLAG_RECEIVE, location));
   loom_value_id_t next_remaining_records = LOOM_VALUE_ID_INVALID;
-  IREE_RETURN_IF_ERROR(loom_aie2p_array_resident_build_binary(
-      builder, ir_builder, AIE2P_CORE_DESCRIPTOR_REF_SUB_I32, remaining_records,
-      release_delta, location, &next_remaining_records));
-  loom_value_id_t has_more_records = LOOM_VALUE_ID_INVALID;
-  IREE_RETURN_IF_ERROR(loom_aie2p_array_resident_build_unary(
-      builder, ir_builder, AIE2P_CORE_DESCRIPTOR_REF_CMP_NEZ_I32,
-      next_remaining_records, builder->lock_delta_type, location,
-      &has_more_records));
-  loom_op_t* completion_branch = NULL;
-  IREE_RETURN_IF_ERROR(loom_low_cond_br_build(ir_builder, has_more_records,
-                                              continue_block, completion_block,
-                                              location, &completion_branch));
+  IREE_RETURN_IF_ERROR(loom_aie2p_array_resident_count_down(
+      builder, ir_builder, remaining_records, release_delta, continue_block,
+      completion_block, location, &next_remaining_records));
 
   loom_builder_set_block(ir_builder, continue_block);
   for (uint32_t i = 0; i < accumulator_count; ++i) {
@@ -1751,8 +1783,10 @@ static iree_status_t loom_aie2p_array_resident_materialize_worker(
   loom_block_t* activation_header = NULL;
   IREE_RETURN_IF_ERROR(loom_region_append_block(
       builder->clone.module, resident_body, &activation_header));
+  const bool counted =
+      worker->fold_record_count != 0 || worker->source_record_count > 1;
   loom_block_t* record_header = activation_header;
-  if (worker->fold_record_count != 0) {
+  if (counted) {
     IREE_RETURN_IF_ERROR(loom_region_append_block(
         builder->clone.module, resident_body, &record_header));
   }
@@ -1768,26 +1802,36 @@ static iree_status_t loom_aie2p_array_resident_materialize_worker(
   const iree_host_size_t port_state_count = worker_plan->resident_state_count;
   loom_aie2p_array_resident_port_state_t* port_states = NULL;
   if (port_state_count != 0) {
-    IREE_RETURN_IF_ERROR(
-        iree_arena_allocate_array(builder->clone.arena, port_state_count,
-                                  sizeof(*port_states), (void**)&port_states));
+    IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
+        builder->clone.arena, port_state_count,
+        sizeof(*port_states) * (counted ? 2 : 1), (void**)&port_states));
   }
   IREE_RETURN_IF_ERROR(loom_aie2p_array_resident_bind_resources(
       builder, &ir_builder, worker_index, record_header, source_entry,
       port_states));
   IREE_RETURN_IF_ERROR(loom_aie2p_array_resident_initialize_generated_states(
       builder, &ir_builder, worker_index, record_header, port_states));
+  // A counted activation carries ring positions across its inner record loop.
+  // Otherwise activation and firing share the same block and state.
+  loom_aie2p_array_resident_port_state_t* activation_states = port_states;
+  if (counted && port_state_count) {
+    activation_states += port_state_count;
+    IREE_RETURN_IF_ERROR(loom_aie2p_array_resident_define_state_arguments(
+        builder, &ir_builder, activation_header, port_states, port_state_count,
+        activation_states));
+  }
   if (worker->fold_record_count == 0) {
     IREE_RETURN_IF_ERROR(loom_aie2p_array_resident_materialize_recordwise_body(
         builder, &ir_builder, worker_index, resident_body, source_body,
-        source_block_start, record_header, source_entry, preheader, port_states,
-        port_state_count, acquire_delta, release_delta, resident_location));
+        source_block_start, activation_header, record_header, source_entry,
+        preheader, activation_states, port_states, port_state_count,
+        acquire_delta, release_delta, resident_location));
   } else {
     IREE_RETURN_IF_ERROR(loom_aie2p_array_resident_materialize_folded_body(
         builder, &ir_builder, worker_index, worker, resident_body, source_body,
         source_block_start, activation_header, record_header, source_entry,
-        preheader, port_states, port_state_count, acquire_delta, release_delta,
-        resident_location));
+        preheader, activation_states, port_states, port_state_count,
+        acquire_delta, release_delta, resident_location));
   }
   IREE_RETURN_IF_ERROR(loom_aie2p_array_resident_fuse_blocks(
       builder->clone.module, resident_body, builder->clone.arena->block_pool));

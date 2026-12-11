@@ -1,0 +1,106 @@
+// Compute the same operations in four lanes and one word at a time.
+// Row 0 holds the FMA seed. Rows 1..4 and 5..8 hold vector and scalar
+// results. The final row selects both ways with other results still live.
+kernel.def @arithmetic() {
+  %unit = index.constant 1 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
+} launch(%a_arg: buffer, %b_arg: buffer, %r_arg: buffer) {
+  %x, %y, %z = buffer.assume.noalias %a_arg, %b_arg, %r_arg : buffer, buffer, buffer
+  %a_base, %b_base, %r_base = buffer.assume.alignment %x, %y, %z {minimum_alignment = 64} : buffer, buffer, buffer
+  %origin = index.constant 0 : offset
+  %a = buffer.view %a_base[%origin] : buffer -> view<4xf32>
+  %b = buffer.view %b_base[%origin] : buffer -> view<4xf32>
+  %r = buffer.view %r_base[%origin] : buffer -> view<10x4xf32>
+  %va = vector.load %a[0] : view<4xf32> -> vector<4xf32>
+  %vb = vector.load %b[0] : view<4xf32> -> vector<4xf32>
+  %vc = vector.load %r[0, 0] : view<10x4xf32> -> vector<4xf32>
+  %vaddf = vector.addf<afn> %va, %vb : vector<4xf32>
+  vector.store %vaddf, %r[1, 0] : vector<4xf32>, view<10x4xf32>
+  %vsubf = vector.subf<afn> %va, %vb : vector<4xf32>
+  vector.store %vsubf, %r[2, 0] : vector<4xf32>, view<10x4xf32>
+  %vmulf = vector.mulf<afn> %va, %vb : vector<4xf32>
+  vector.store %vmulf, %r[3, 0] : vector<4xf32>, view<10x4xf32>
+  %vfmaf = vector.fmaf<afn> %va, %vb, %vc : vector<4xf32>
+  vector.store %vfmaf, %r[4, 0] : vector<4xf32>, view<10x4xf32>
+
+  %start = index.constant 0 : index
+  %step = index.constant 1 : index
+  %end = index.constant 4 : index
+  %half = index.constant 2 : index
+  scf.for %i = [%start to %end step %step] {
+    %sa = view.load %a[%i] : view<4xf32> -> f32
+    %sb = view.load %b[%i] : view<4xf32> -> f32
+    %sc = view.load %r[0, %i] : view<10x4xf32> -> f32
+    %saddf = scalar.addf<afn> %sa, %sb : f32
+    view.store %saddf, %r[5, %i] : f32, view<10x4xf32>
+    %ssubf = scalar.subf<afn> %sa, %sb : f32
+    view.store %ssubf, %r[6, %i] : f32, view<10x4xf32>
+    %smulf = scalar.mulf<afn> %sa, %sb : f32
+    view.store %smulf, %r[7, %i] : f32, view<10x4xf32>
+    %sfmaf = scalar.fmaf<afn> %sa, %sb, %sc : f32
+    view.store %sfmaf, %r[8, %i] : f32, view<10x4xf32>
+    %first = index.cmp slt, %i, %half : index
+    %pick = scf.select %first, %saddf, %ssubf : f32
+    view.store %pick, %r[9, %i] : f32, view<10x4xf32>
+  }
+  kernel.return
+}
+
+// Compute both result sets with scalar reference operations.
+func.def @reference(%a_base: buffer, %b_base: buffer, %r_base: buffer) {
+  %origin = index.constant 0 : offset
+  %a = buffer.view %a_base[%origin] : buffer -> view<4xf32>
+  %b = buffer.view %b_base[%origin] : buffer -> view<4xf32>
+  %r = buffer.view %r_base[%origin] : buffer -> view<10x4xf32>
+  %start = index.constant 0 : index
+  %step = index.constant 1 : index
+  %end = index.constant 4 : index
+  %half = index.constant 2 : index
+  scf.for %i = [%start to %end step %step] {
+    %sa = view.load %a[%i] : view<4xf32> -> f32
+    %sb = view.load %b[%i] : view<4xf32> -> f32
+    %sc = view.load %r[0, %i] : view<10x4xf32> -> f32
+    %saddf = scalar.addf %sa, %sb : f32
+    view.store %saddf, %r[1, %i] : f32, view<10x4xf32>
+    view.store %saddf, %r[5, %i] : f32, view<10x4xf32>
+    %ssubf = scalar.subf %sa, %sb : f32
+    view.store %ssubf, %r[2, %i] : f32, view<10x4xf32>
+    view.store %ssubf, %r[6, %i] : f32, view<10x4xf32>
+    %smulf = scalar.mulf %sa, %sb : f32
+    view.store %smulf, %r[3, %i] : f32, view<10x4xf32>
+    view.store %smulf, %r[7, %i] : f32, view<10x4xf32>
+    %sfmaf = scalar.fmaf %sa, %sb, %sc : f32
+    view.store %sfmaf, %r[4, %i] : f32, view<10x4xf32>
+    view.store %sfmaf, %r[8, %i] : f32, view<10x4xf32>
+    %first = index.cmp slt, %i, %half : index
+    %pick = scf.select %first, %saddf, %ssubf : f32
+    view.store %pick, %r[9, %i] : f32, view<10x4xf32>
+  }
+  func.return
+}
+
+// (1 + 2^-23) * (1 - 2^-23) - 1 is -2^-46 when fused and zero
+// after a separately rounded product. Both paths must stay fused.
+check.scenario @cancellation {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %a = check.generate.fill value(1.0000001192092896) : tensor<4xf32>
+    %b = check.generate.fill value(0.99999988079071045) : tensor<4xf32>
+    %r = check.generate.fill value(-1.0) : tensor<10x4xf32>
+    check.compare<@arithmetic, @reference>(%a, %b, %r) : (tensor<4xf32>, tensor<4xf32>, tensor<10x4xf32>) -> () {
+      check.expect.bitwise actual(%r) expected(%r) : tensor<10x4xf32>
+    }
+  }
+  check.return
+}
+
+check.scenario @mixed_lanes {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %a = check.generate.iota offset(-4.5) step(1.25) : tensor<4xf32>
+    %b = check.generate.iota offset(0.375) step(-0.25) : tensor<4xf32>
+    %r = check.generate.iota offset(1.25) step(0.5) : tensor<10x4xf32>
+    check.compare<@arithmetic, @reference>(%a, %b, %r) : (tensor<4xf32>, tensor<4xf32>, tensor<10x4xf32>) -> () {
+      check.expect.bitwise actual(%r) expected(%r) : tensor<10x4xf32>
+    }
+  }
+  check.return
+}

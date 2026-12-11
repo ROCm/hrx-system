@@ -40,9 +40,10 @@ the first body bytes. It routes the request after the complete body arrives.
 | `GET /ready`, `GET /v1/ready` | The same inference readiness check. Returns `{"status":"ready","model":"name"}` for a single eligible deployment and `{"status":"ready"}` for several. |
 | `GET /v1/models`, `GET /models` | Lists prepared deployments with their input/output modalities and a `loom` capability object. |
 | `GET /v1/models/{id}`, `GET /models/{id}` | Returns one deployment's catalog entry. Encode the model ID as a URL path segment, for example `team%2Fscout` for `team/scout`. |
-| `GET /v1/status` | Every registration, progress/errors, admission, scheduler state and shared server resources. |
+| `GET /v1/status` | Every registration, progress/errors, admission, scheduler state, work counters, and shared server resources. |
 | `POST /v1/models/register` | Complete model document, optionally with uploaded source files; HTTP 202 accepts registration intent. |
 | `POST /v1/models/drain`, `POST /v1/models/undrain` | `{"model":"name"}`; HTTP 200 acknowledges the gate change. |
+| `POST /v1/models/trim` | `{"model":"name"}` releases eligible idle weights while preserving admission and sessions. HTTP 202 begins release, 200 means already cold, and 409 describes a conflict. |
 | `POST /v1/models/unregister` | `{"model":"name","mode":"drain"}`; mode may instead be `"abort"`; HTTP 202 accepts removal. |
 | `POST /v1/models/activate`, `POST /v1/models/deactivate` | `{"model":"name","component":"primary"}`; HTTP 202 accepts a residency operation on a healthy drained registration. |
 | `POST /v1/models/pin`, `POST /v1/models/unpin` | Same component selector; HTTP 200 changes parameter eviction policy. |
@@ -76,6 +77,13 @@ budget in `limits.max_output_tokens`, and the preset in
 context window.
 `loom.input_tokens:true` advertises exact prepared-chat input counting.
 Capabilities do not establish learned quality or support for every optional field.
+
+In `/v1/status`, each model's `loom.counters` contains cumulative request
+outcomes, input and output tokens, and completed batches. Values are decimal
+strings. A model without counters reports JSON null. Use differences between
+snapshots of the same `server.identity` and model incarnation to compute rates.
+`server.time_ns` is the decimal-string timestamp of the snapshot in nanoseconds,
+and `server.identity` matches the observation stream's server ID.
 
 Prepared text models declare `reasoning` explicitly. Models with an effort
 selector also publish `supported_reasoning_levels` and
@@ -231,7 +239,9 @@ The complete multipart body must fit `--request_body_bytes` with either
 content-length or chunked framing. This endpoint loads executable code and has
 the same trusted-network boundary as model registration.
 
-## Chat completions
+## Text generation
+
+### Chat completions
 
 `POST /v1/chat/completions` requires a registered text model ID and at least one
 message. `GET /v1/models` lists the deployment IDs accepted by the server.
@@ -289,13 +299,68 @@ context returns HTTP 400. The combined-budget diagnostic reports input tokens,
 token does not need another stored position. A source input check may reject
 earlier, before the full input count is available.
 
+### Raw text completions
+
+Every generative text deployment also accepts `POST /v1/completions`. The route
+selects the request and response protocol for that request; it does not change a
+server-wide mode, the deployment's primary chat endpoint, or concurrent chat
+and multimodal requests. A raw request requires the same deployment `model` and
+a string `prompt`:
+
+```sh
+curl -N http://localhost:8080/v1/completions \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "model": "scout",
+    "prompt": "Complete this exact prefix: ",
+    "stream": true,
+    "stream_options": {"include_usage": true},
+    "max_tokens": 16,
+    "temperature": 0
+  }'
+```
+
+The prompt is tokenized exactly as supplied. Loom does not add roles, a chat
+template, tool declarations, media, or generation framing. Prompt arrays and
+token-ID arrays reject; `/v1/sequences` is the separate known-token protocol.
+Raw completions are stateless and reject `X-Loom-Session` and
+`X-Loom-Checkpoint`. Exact prompt prefixes can still use the deployment's
+prefix cache, and `usage.prompt_tokens_details.cached_tokens` reports only the
+prefix actually reused.
+
+Omitted or false `stream` returns one `text_completion` JSON object containing
+the decoded `choices[0].text`, finish reason, usage, and timings. With
+`stream:true`, Loom emits incremental `text_completion` SSE choices as decoded
+text becomes available, followed by a terminal choice and `[DONE]`. One choice
+may contain text from several selected tokens, and a token producing no decoded
+bytes produces no content choice. `stream_options.include_usage:true` adds the
+same final usage and timing fields as chat streaming in a raw-completion event.
+Chunk count and decoded text length are not token counts.
+
+Raw decoding preserves model-emitted special or channel-marker spellings. The
+terminal EOS token is the exception: it counts toward completion usage, but its
+tokenizer spelling is not returned as content. Normally the terminal choice
+ends the request with `finish_reason:"stop"`.
+`ignore_eos:true` instead consumes EOS and continues the same request until its
+output limit. It requires an explicit positive `max_tokens`; completion then
+ends with `finish_reason:"length"`. This control is request-local and cannot
+change another user's completion or chat behavior.
+
+If `max_tokens` is omitted, the deployment default and remaining context select
+the output limit as for chat. Sampling, `stop`, and other source-owned fields
+remain in the complete request body. The model package defines which ones it
+consumes. Native acceptance does not add host-side stop-string matching or
+claim an effect for an ignored field.
+
 ### Usage and request timings
 
-Every successful nonstreaming completion includes `usage` and `timings`.
+Every successful nonstreaming chat or raw completion includes `usage` and
+`timings`.
 Streaming reports them together on the final usage-only chunk when
 `stream_options.include_usage:true`; intermediate chunks contain no timings.
 SSE events, data fields, writes, and decoded text fragments are transport
-boundaries, not token boundaries.
+boundaries, not token boundaries. Use the final token counts and request
+timings for measurement rather than inferring work from transport chunks.
 
 The compatibility timing fields are host-observed model-service intervals in
 milliseconds. They are not device kernel durations. They include batching and
