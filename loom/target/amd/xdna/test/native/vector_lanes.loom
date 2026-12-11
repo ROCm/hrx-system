@@ -138,6 +138,55 @@ check.scenario @alternating_rows {
   check.return
 }
 
+// Interleave two banks of four-word rows, then publish the full tile.
+kernel.def @pair_word_rows() {
+  %unit = index.constant 1 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
+} launch(%input: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %src = buffer.view %input[%origin] : buffer -> view<64xi32>
+  %dst = buffer.view %output[%origin] : buffer -> view<64xi32>
+  %all = vector.load %src[0] : view<64xi32> -> vector<64xi32>
+  %lo = vector.slice %all[0] : vector<64xi32> -> vector<32xi32>
+  %hi = vector.slice %all[32] : vector<64xi32> -> vector<32xi32>
+  %left = vector.bitcast %lo : vector<32xi32> to vector<8x4xi32>
+  %right = vector.bitcast %hi : vector<32xi32> to vector<8x4xi32>
+  %paired = vector.interleave<0> %left, %right : vector<8x4xi32>, vector<8x4xi32> -> vector<16x4xi32>
+  %words = vector.bitcast %paired : vector<16x4xi32> to vector<64xi32>
+  vector.store %words, %dst[0] : vector<64xi32>, view<64xi32>
+  kernel.return
+}
+
+func.def @ref_pair_word_rows(%input: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %src = buffer.view %input[%origin] : buffer -> view<2x8x4xi32>
+  %dst = buffer.view %output[%origin] : buffer -> view<8x2x4xi32>
+  %begin = index.constant 0 : index
+  %step = index.constant 1 : index
+  %width = index.constant 4 : index
+  %height = index.constant 8 : index
+  scf.for %row = [%begin to %height step %step] {
+    scf.for %col = [%begin to %width step %step] {
+      %left = view.load %src[0, %row, %col] : view<2x8x4xi32> -> i32
+      %right = view.load %src[1, %row, %col] : view<2x8x4xi32> -> i32
+      view.store %left, %dst[%row, 0, %col] : i32, view<8x2x4xi32>
+      view.store %right, %dst[%row, 1, %col] : i32, view<8x2x4xi32>
+    }
+  }
+  func.return
+}
+
+check.scenario @word_rows {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %src = check.generate.iota offset(-1000000000) step(16843009) : tensor<64xi32>
+    %dst = check.generate.fill value(0) : tensor<64xi32>
+    check.compare<@pair_word_rows, @ref_pair_word_rows>(%src, %dst) : (tensor<64xi32>, tensor<64xi32>) -> () {
+      check.expect.bitwise actual(%dst) expected(%dst) : tensor<64xi32>
+    }
+  }
+  check.return
+}
+
 // Reuse both halves of one F32 load, then round the joined result.
 kernel.def @butterfly() {
   %unit = index.constant 1 : index

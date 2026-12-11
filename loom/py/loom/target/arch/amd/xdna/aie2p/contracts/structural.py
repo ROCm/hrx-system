@@ -8,7 +8,7 @@
 
 from loom.dialect.vector import defs as vector
 from loom.target.arch.amd.xdna.aie.lanes import pair_extracts
-from loom.target.arch.amd.xdna.aie.vector_views import register_slice
+from loom.target.arch.amd.xdna.aie.vector_views import bitcast_alias, register_slice
 from loom.target.arch.amd.xdna.aie2p.contracts.accumulator_structural import (
     _ACCUMULATOR_BITCAST_TYPE_GROUPS,
     _ACCUMULATOR_CONCAT_RULES,
@@ -107,18 +107,7 @@ def _wide_vector_bitcast_alias_rules() -> tuple[ValueAliasRule, ...]:
     # of logical shape and element interpretation. Register-class guards keep
     # the flat F32x32 accumulator out of this ordinary vector-file alias set.
     return tuple(
-        ValueAliasRule(
-            source_op=vector.vector_bitcast,
-            source=ValueRef.operand("input"),
-            result=ValueRef.result("result"),
-            guards=(
-                Guard.value_type("input", source_type),
-                Guard.value_type("result", result_type),
-                Guard.low_value_register_class("input", "aie2p.vec256"),
-                Guard.low_value_register_class("result", "aie2p.vec256"),
-                Guard.low_value_register_unit_count_eq("input", "result"),
-            ),
-        )
+        bitcast_alias(source_type, result_type, bank="aie2p.vec256")
         for source_type in _WIDE_VECTOR_BITCAST_TYPES
         for result_type in _WIDE_VECTOR_BITCAST_TYPES
     )
@@ -127,18 +116,7 @@ def _wide_vector_bitcast_alias_rules() -> tuple[ValueAliasRule, ...]:
 def _predicate_bitcast_alias_rule() -> ValueAliasRule:
     # Predicate shape changes preserve the same eL bits and never cross into
     # the ordinary vector register file.
-    return ValueAliasRule(
-        source_op=vector.vector_bitcast,
-        source=ValueRef.operand("input"),
-        result=ValueRef.result("result"),
-        guards=(
-            Guard.value_type("input", _PREDICATE_VECTOR),
-            Guard.value_type("result", _PREDICATE_VECTOR),
-            Guard.low_value_register_class("input", "aie2p.elpredicate"),
-            Guard.low_value_register_class("result", "aie2p.elpredicate"),
-            Guard.low_value_register_unit_count_eq("input", "result"),
-        ),
-    )
+    return bitcast_alias(_PREDICATE_VECTOR, bank="aie2p.elpredicate")
 
 
 def _index_shape_bitcast_alias_rules() -> tuple[ValueAliasRule, ...]:
@@ -146,19 +124,10 @@ def _index_shape_bitcast_alias_rules() -> tuple[ValueAliasRule, ...]:
     # Same-element bitcasts preserve the verified element count and therefore
     # the carrier, without admitting reinterpretation as numeric payload bits.
     return tuple(
-        ValueAliasRule(
-            source_op=vector.vector_bitcast,
-            source=ValueRef.operand("input"),
-            result=ValueRef.result("result"),
-            guards=(
-                Guard.value_type("input", source_type),
-                Guard.value_type("result", source_type),
-            ),
+        bitcast_alias(
+            Vector(element, minimum_static_elements=1, maximum_static_elements=64)
         )
-        for element_type in ("index", "offset")
-        for source_type in (
-            Vector(element_type, minimum_static_elements=1, maximum_static_elements=64),
-        )
+        for element in ("index", "offset")
     )
 
 
@@ -166,18 +135,7 @@ def _accumulator_bitcast_alias_rules() -> tuple[ValueAliasRule, ...]:
     # Equal-width accumulator forms retain the same ordered MBMS units. The
     # 2048-bit group includes the F32, I32, and I64 logical interpretations.
     return tuple(
-        ValueAliasRule(
-            source_op=vector.vector_bitcast,
-            source=ValueRef.operand("input"),
-            result=ValueRef.result("result"),
-            guards=(
-                Guard.value_type("input", source_type),
-                Guard.value_type("result", result_type),
-                Guard.low_value_register_class("input", "aie2p.mbms"),
-                Guard.low_value_register_class("result", "aie2p.mbms"),
-                Guard.low_value_register_unit_count_eq("input", "result"),
-            ),
-        )
+        bitcast_alias(source_type, result_type, bank="aie2p.mbms")
         for type_group in _ACCUMULATOR_BITCAST_TYPE_GROUPS
         for source_type in type_group
         for result_type in type_group

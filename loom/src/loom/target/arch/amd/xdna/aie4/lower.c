@@ -367,7 +367,7 @@ static const loom_low_lower_function_storage_mapping_t kStorage[] = {
 };
 
 // The matrix contract owns both halves of a CM transfer, including the
-// displacement range of the second half. X/Y packets cannot form that value.
+// displacement range of the second half. Keep the two transfers together.
 static bool loom_aie4_match_vector_memory(
     const loom_target_legalizer_entry_t* entry,
     const loom_target_legalization_context_t* context, const loom_op_t* op) {

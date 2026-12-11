@@ -4,7 +4,7 @@
 # See https://llvm.org/LICENSE.txt for license information.
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-"""AIE4 operations on lanes in one X register or an aligned Y pair."""
+"""AIE4 operations on X and Y lanes and transfers to the accumulator bank."""
 
 from loom.dialect.scalar import conversion as scalar
 from loom.dialect.vector import defs as vector
@@ -14,16 +14,22 @@ from loom.target.arch.amd.xdna.aie.lanes import (
     pair_extracts,
     view_extracts,
 )
-from loom.target.arch.amd.xdna.aie.vector_views import PairPrefix, VectorViews
+from loom.target.arch.amd.xdna.aie.vector_views import (
+    PairPrefix,
+    VectorViews,
+    bitcast_alias,
+    concat_guards,
+    static_slice_guards,
+)
 from loom.target.contracts import (
     DescriptorEmitForm,
     DescriptorResultType,
     DescriptorRule,
     EmitDescriptorOp,
+    EmitRegisterConcat,
     EmitRegisterSlice,
     Guard,
     Scalar,
-    ValueAliasRule,
     ValueProject,
     ValueRef,
     Vector,
@@ -208,6 +214,46 @@ def _casts(descriptor, element):
             )
 
 
+def _accumulator_views(descriptor):
+    """A 64-word DM transfers one CM half at a time through a Y pair."""
+    yield bitcast_alias(
+        Vector("i32", minimum_static_elements=64, maximum_static_elements=64)
+    )
+    accumulator = Vector("i32", lanes=64)
+    pair = Vector("i32", minimum_lanes=17, maximum_lanes=32)
+    single = Vector("i32", minimum_lanes=1, maximum_lanes=16)
+    source = ValueRef.operand("source")
+    halves = tuple(ValueRef.temporary(name) for name in ("low", "high"))
+    for half, move in enumerate(("vmov.dm.low", "vmov.dm.high")):
+        start = 32 * half
+        read = descriptor(move)
+        yield DescriptorRule(
+            source_op=vector.vector_slice,
+            guards=static_slice_guards(accumulator, pair, start, start),
+            emit=(register_op(read, _RESULT, source),),
+        )
+        for unit in range(2):
+            lane = start + 16 * unit
+            yield DescriptorRule(
+                source_op=vector.vector_slice,
+                guards=static_slice_guards(accumulator, single, lane, lane),
+                emit=(
+                    register_op(read, halves[half], source),
+                    EmitRegisterSlice(halves[half], _RESULT, unit_offset=unit),
+                ),
+            )
+    write = descriptor("vmov.y")
+    yield DescriptorRule(
+        source_op=vector.vector_concat,
+        guards=concat_guards(Vector("i32", lanes=32), accumulator),
+        emit=(
+            register_op(write, halves[0], ValueRef.operand("inputs", element=0)),
+            register_op(write, halves[1], ValueRef.operand("inputs", element=1)),
+            EmitRegisterConcat(sources=halves, result=_RESULT),
+        ),
+    )
+
+
 def lane_rules(descriptor, payloads):
     ordinary = VectorViews(descriptor("mov.r"), descriptor("vshift.x"))
     paired = VectorViews(
@@ -220,17 +266,10 @@ def lane_rules(descriptor, payloads):
         lanes = 512 // width
         paired_stream = "f32" in elements
         packets = paired if paired_stream else ordinary
-        shape = Vector(
-            elements, minimum_static_elements=1, maximum_static_elements=2 * lanes
-        )
-        yield ValueAliasRule(
-            source_op=vector.vector_bitcast,
-            source=ValueRef.operand("input"),
-            result=_RESULT,
-            guards=(
-                Guard.value_type("input", shape),
-                Guard.value_type("result", shape),
-            ),
+        yield bitcast_alias(
+            Vector(
+                elements, minimum_static_elements=1, maximum_static_elements=2 * lanes
+            )
         )
         yield from packets.slices(elements, size, 2 * lanes)
         yield from packets.dynamic_slices(
@@ -273,3 +312,4 @@ def lane_rules(descriptor, payloads):
         )
     for element in ("bf16", "f16"):
         yield from _casts(descriptor, element)
+    yield from _accumulator_views(descriptor)

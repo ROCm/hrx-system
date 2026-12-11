@@ -32,6 +32,28 @@ _RIGHT = ValueRef.operand("inputs", element=1)
 _RESULT = ValueRef.result("result")
 
 
+def bitcast_alias(
+    source: TypePattern, result: TypePattern | None = None, *, bank: str | None = None
+) -> ValueAliasRule:
+    """Reuses all units when the bitcast preserves the physical carrier."""
+    guards = (
+        Guard.value_type("input", source),
+        Guard.value_type("result", result if result is not None else source),
+    )
+    if bank is not None:
+        guards += (
+            Guard.low_value_register_class("input", bank),
+            Guard.low_value_register_class("result", bank),
+            Guard.low_value_register_unit_count_eq("input", "result"),
+        )
+    return ValueAliasRule(
+        source_op=vector.vector_bitcast,
+        source=ValueRef.operand("input"),
+        result=_RESULT,
+        guards=guards,
+    )
+
+
 def static_slice_guards(
     source: TypePattern, result: TypePattern, first: int, last: int
 ) -> tuple[Guard, ...]:
@@ -72,7 +94,10 @@ def register_slice(
     )
 
 
-def _concat_guards(left, result, right=None):
+def concat_guards(
+    left: TypePattern, result: TypePattern, right: TypePattern | None = None
+) -> tuple[Guard, ...]:
+    """Matches two flat operands. The result shape fixes a missing right extent."""
     guards = (
         Guard.i64_range("axis", 0, 0),
         Guard.operand_segment_count("inputs", 2),
@@ -349,7 +374,7 @@ class VectorViews:
             lo, hi = ValueRef.temporary("low"), ValueRef.temporary("high")
             yield DescriptorRule(
                 source_op=vector.vector_concat,
-                guards=_concat_guards(
+                guards=concat_guards(
                     Vector(elements, lanes=lanes // 2), shape(lanes // 2 + 1, lanes)
                 ),
                 emit=(
@@ -365,7 +390,7 @@ class VectorViews:
         right, _ = self._packets(emit, _RIGHT, "right", False)
         yield DescriptorRule(
             source_op=vector.vector_concat,
-            guards=_concat_guards(full, wide),
+            guards=concat_guards(full, wide),
             emit=(*emit, EmitRegisterConcat(sources=(left, right), result=_RESULT)),
         )
 
@@ -374,7 +399,7 @@ class VectorViews:
         yield DescriptorRule(
             source_op=vector.vector_concat,
             descriptor=self._short_shift,
-            guards=_concat_guards(partial, shape(2, lanes)),
+            guards=concat_guards(partial, shape(2, lanes)),
             emit=tuple(emit),
         )
 
@@ -403,7 +428,7 @@ class VectorViews:
             yield DescriptorRule(
                 source_op=vector.vector_concat,
                 descriptor=self.shift,
-                guards=_concat_guards(
+                guards=concat_guards(
                     left_type,
                     shape(lanes + 2, maximum) if long_left or long_right else wide,
                     right_type,
