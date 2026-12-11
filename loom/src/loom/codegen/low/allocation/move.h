@@ -25,6 +25,8 @@ typedef struct loom_low_move_location_t {
   // Register class in the owning plan's descriptor set.
   uint16_t descriptor_reg_class_id;
   // Physical register, target ID, spill, move, binding, or call-packet ordinal.
+  // Explicit registers use descriptor-set IDs, even when assignments in
+  // this class use candidate ordinals.
   uint32_t location;
 } loom_low_move_location_t;
 
