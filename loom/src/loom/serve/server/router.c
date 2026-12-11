@@ -25,6 +25,7 @@
 #include "loom/serve/server/http/tokenization.h"
 #include "loom/serve/server/http/variants.h"
 #include "loom/serve/server/maintenance.h"
+#include "loom/serve/service/endpoint.h"
 #include "loom/serve/service/inspection.h"
 #include "loom/serve/transport/http/multipart.h"
 #include "loom/service/kind.h"
@@ -1586,11 +1587,8 @@ static iree_status_t loom_serve_router_route(loom_serve_router_t* router,
               IREE_SV("model admission holding capacity is full"), output);
         }
         const bool demands_parameters =
-            post &&
-            (iree_string_view_equal(
-                 path, iree_make_cstring_view(state->service.http.endpoint)) ||
-             (state->service.kind == LOOM_SERVICE_KIND_SPEECH &&
-              iree_string_view_equal(path, IREE_SV("/v1/audio/voices"))));
+            post && loom_serve_service_path_demands_parameters(
+                        state->service.kind, path);
         router->held.values[router->held.count++] =
             (loom_serve_router_held_request_t){
                 .claim = claim,

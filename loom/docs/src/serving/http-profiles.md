@@ -239,7 +239,9 @@ The complete multipart body must fit `--request_body_bytes` with either
 content-length or chunked framing. This endpoint loads executable code and has
 the same trusted-network boundary as model registration.
 
-## Chat completions
+## Text generation
+
+### Chat completions
 
 `POST /v1/chat/completions` requires a registered text model ID and at least one
 message. `GET /v1/models` lists the deployment IDs accepted by the server.
@@ -297,13 +299,68 @@ context returns HTTP 400. The combined-budget diagnostic reports input tokens,
 token does not need another stored position. A source input check may reject
 earlier, before the full input count is available.
 
+### Raw text completions
+
+Every generative text deployment also accepts `POST /v1/completions`. The route
+selects the request and response protocol for that request; it does not change a
+server-wide mode, the deployment's primary chat endpoint, or concurrent chat
+and multimodal requests. A raw request requires the same deployment `model` and
+a string `prompt`:
+
+```sh
+curl -N http://localhost:8080/v1/completions \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "model": "scout",
+    "prompt": "Complete this exact prefix: ",
+    "stream": true,
+    "stream_options": {"include_usage": true},
+    "max_tokens": 16,
+    "temperature": 0
+  }'
+```
+
+The prompt is tokenized exactly as supplied. Loom does not add roles, a chat
+template, tool declarations, media, or generation framing. Prompt arrays and
+token-ID arrays reject; `/v1/sequences` is the separate known-token protocol.
+Raw completions are stateless and reject `X-Loom-Session` and
+`X-Loom-Checkpoint`. Exact prompt prefixes can still use the deployment's
+prefix cache, and `usage.prompt_tokens_details.cached_tokens` reports only the
+prefix actually reused.
+
+Omitted or false `stream` returns one `text_completion` JSON object containing
+the decoded `choices[0].text`, finish reason, usage, and timings. With
+`stream:true`, Loom emits incremental `text_completion` SSE choices as decoded
+text becomes available, followed by a terminal choice and `[DONE]`. One choice
+may contain text from several selected tokens, and a token producing no decoded
+bytes produces no content choice. `stream_options.include_usage:true` adds the
+same final usage and timing fields as chat streaming in a raw-completion event.
+Chunk count and decoded text length are not token counts.
+
+Raw decoding preserves model-emitted special or channel-marker spellings. The
+terminal EOS token is the exception: it counts toward completion usage, but its
+tokenizer spelling is not returned as content. Normally the terminal choice
+ends the request with `finish_reason:"stop"`.
+`ignore_eos:true` instead consumes EOS and continues the same request until its
+output limit. It requires an explicit positive `max_tokens`; completion then
+ends with `finish_reason:"length"`. This control is request-local and cannot
+change another user's completion or chat behavior.
+
+If `max_tokens` is omitted, the deployment default and remaining context select
+the output limit as for chat. Sampling, `stop`, and other source-owned fields
+remain in the complete request body. The model package defines which ones it
+consumes. Native acceptance does not add host-side stop-string matching or
+claim an effect for an ignored field.
+
 ### Usage and request timings
 
-Every successful nonstreaming completion includes `usage` and `timings`.
+Every successful nonstreaming chat or raw completion includes `usage` and
+`timings`.
 Streaming reports them together on the final usage-only chunk when
 `stream_options.include_usage:true`; intermediate chunks contain no timings.
 SSE events, data fields, writes, and decoded text fragments are transport
-boundaries, not token boundaries.
+boundaries, not token boundaries. Use the final token counts and request
+timings for measurement rather than inferring work from transport chunks.
 
 The compatibility timing fields are host-observed model-service intervals in
 milliseconds. They are not device kernel durations. They include batching and

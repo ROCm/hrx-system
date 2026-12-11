@@ -186,7 +186,7 @@ iree_status_t loom_serve_text_service_try_open(
       loom_serve_text_stream_request(*out_stream);
   const loom_serve_text_receipt_t receipt =
       loom_serve_text_telemetry_begin(&service->telemetry);
-  loom_serve_text_pending_push(service, consumer,
+  loom_serve_text_pending_push(service, consumer, LOOM_SERVE_TEXT_PROTOCOL_CHAT,
                                iree_string_builder_view(&input->body),
                                input->session, checkpoint, NULL, receipt);
   return iree_ok_status();
@@ -245,15 +245,21 @@ static void loom_serve_text_enqueue(loom_serve_text_service_t* service,
         .receipt = receipt};
     return;
   }
-  const bool input_count = iree_string_view_equal(
-      request->path, IREE_SV("/v1/chat/completions/input_tokens"));
   const bool encodes =
       service->scheduling.model_mode == LOOM_SERVE_TEXT_MODE_ENCODE;
+  const bool completion =
+      iree_string_view_equal(request->path, IREE_SV("/v1/completions"));
+  const bool input_count = iree_string_view_equal(
+      request->path, IREE_SV("/v1/chat/completions/input_tokens"));
+  const loom_serve_text_protocol_t protocol =
+      encodes      ? LOOM_SERVE_TEXT_PROTOCOL_SEQUENCE
+      : completion ? LOOM_SERVE_TEXT_PROTOCOL_COMPLETION
+                   : LOOM_SERVE_TEXT_PROTOCOL_CHAT;
   const bool sequence_endpoint =
       iree_string_view_equal(request->path, IREE_SV("/v1/sequences"));
   if (!iree_string_view_equal(request->method, IREE_SV("POST")) ||
       (encodes ? !sequence_endpoint
-               : (!input_count &&
+               : (!input_count && !completion &&
                   !iree_string_view_equal(request->path,
                                           IREE_SV("/v1/chat/completions"))))) {
     loom_serve_text_http_reject(
@@ -261,7 +267,8 @@ static void loom_serve_text_enqueue(loom_serve_text_service_t* service,
         iree_make_status(
             IREE_STATUS_NOT_FOUND,
             "use the model's declared endpoint or /v1/checkpoints/NAME; "
-            "generative models also support /v1/chat/completions/input_tokens"),
+            "generative models also support /v1/completions and "
+            "/v1/chat/completions/input_tokens"),
         service->host_allocator);
     return;
   }
@@ -301,9 +308,18 @@ static void loom_serve_text_enqueue(loom_serve_text_service_t* service,
     name = iree_make_cstring_view(sequence.handle);
   }
   iree_string_view_t checkpoint_name;
-  if (loom_serve_http_request_lookup_header(
-          request, IREE_SV("X-Loom-Checkpoint"), &checkpoint_name) &&
-      !checkpoint_name.size) {
+  const bool checkpointed = loom_serve_http_request_lookup_header(
+      request, IREE_SV("X-Loom-Checkpoint"), &checkpoint_name);
+  if (completion && (named || checkpointed)) {
+    loom_serve_text_http_reject(
+        &service->telemetry, claim, receipt, LOOM_SERVE_HTTP_STATUS_BAD_REQUEST,
+        iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                         "raw completions are stateless; omit X-Loom-Session "
+                         "and X-Loom-Checkpoint"),
+        service->host_allocator);
+    return;
+  }
+  if (checkpointed && !checkpoint_name.size) {
     loom_serve_text_http_reject(
         &service->telemetry, claim, receipt, LOOM_SERVE_HTTP_STATUS_BAD_REQUEST,
         iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
@@ -345,7 +361,7 @@ static void loom_serve_text_enqueue(loom_serve_text_service_t* service,
   }
   loom_serve_text_consumer_t consumer;
   status = loom_serve_text_http_consumer_allocate(
-      claim, &service->telemetry, receipt, encodes, service->host_allocator,
+      claim, &service->telemetry, receipt, protocol, service->host_allocator,
       &consumer);
   if (!iree_status_is_ok(status)) {
     loom_serve_text_http_reject(&service->telemetry, claim, receipt,
@@ -353,7 +369,7 @@ static void loom_serve_text_enqueue(loom_serve_text_service_t* service,
                                 status, service->host_allocator);
     return;
   }
-  loom_serve_text_pending_push(service, consumer,
+  loom_serve_text_pending_push(service, consumer, protocol,
                                loom_serve_http_request_body_text(request), name,
                                checkpoint, encodes ? &sequence : NULL, receipt);
 }

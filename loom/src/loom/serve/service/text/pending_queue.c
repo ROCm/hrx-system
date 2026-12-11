@@ -8,6 +8,8 @@
 
 #include <string.h>
 
+#include "loom/serve/service/text/completion.h"
+
 iree_status_t loom_serve_text_pending_queue_initialize(
     loom_serve_text_model_t* model, loom_serve_text_telemetry_t* telemetry,
     iree_host_size_t capacity, iree_host_size_t overtake_budget,
@@ -86,8 +88,8 @@ iree_status_t loom_serve_text_pending_queue_select_request(
 
 void loom_serve_text_pending_queue_push(
     loom_serve_text_pending_queue_t* queue, loom_serve_text_consumer_t consumer,
-    iree_string_view_t body, iree_string_view_t name,
-    loom_serve_text_checkpoint_entry_t* checkpoint,
+    loom_serve_text_protocol_t protocol, iree_string_view_t body,
+    iree_string_view_t name, loom_serve_text_checkpoint_entry_t* checkpoint,
     const loom_serve_text_sequence_t* sequence,
     loom_serve_text_receipt_t receipt) {
   if (checkpoint) {
@@ -96,6 +98,7 @@ void loom_serve_text_pending_queue_push(
   loom_serve_text_pending_request_t* pending = queue->values[queue->count++];
   *pending = (loom_serve_text_pending_request_t){
       .consumer = consumer,
+      .protocol = protocol,
       .body = body,
       .name = name,
       .checkpoint = checkpoint,
@@ -159,15 +162,24 @@ iree_status_t loom_serve_text_pending_queue_prepare(
   const bool encodes =
       loom_serve_text_model_mode(queue->model) == LOOM_SERVE_TEXT_MODE_ENCODE;
   if (!encodes && !pending->chat.policy) {
-    status = loom_serve_text_chat_initialize(
-        loom_serve_text_model_chat_policy(queue->model), name, pending->body,
-        pending->receipt.serial, default_max_tokens, queue->host_allocator,
-        &pending->chat);
+    const loom_serve_text_chat_policy_t* policy =
+        loom_serve_text_model_chat_policy(queue->model);
+    status =
+        pending->protocol == LOOM_SERVE_TEXT_PROTOCOL_COMPLETION
+            ? loom_serve_text_completion_initialize(
+                  policy, name, pending->body, pending->receipt.serial,
+                  default_max_tokens, queue->host_allocator, &pending->chat)
+            : loom_serve_text_chat_initialize(
+                  policy, name, pending->body, pending->receipt.serial,
+                  default_max_tokens, queue->host_allocator, &pending->chat);
   }
   if (iree_status_is_ok(status)) {
     loom_serve_text_session_t* session = loom_serve_text_session_select(
         row_count, sessions, pending->name,
-        pending->checkpoint || encodes ? NULL : &pending->chat);
+        pending->checkpoint || encodes ||
+                pending->protocol != LOOM_SERVE_TEXT_PROTOCOL_CHAT
+            ? NULL
+            : &pending->chat);
     queue->prepared.resolved_session = session;
     status = loom_serve_text_pending_request_prepare(
         pending, queue->model,
@@ -244,6 +256,7 @@ iree_status_t loom_serve_text_pending_queue_admit(
   ++session->lifetime.counters.requests;
   session->request.counters.requests = 1;
   session->request.consumer = request.consumer;
+  session->request.protocol = request.protocol;
   session->request.chat = request.chat;
   session->request.sequence = request.sequence;
   session->request.media = request.media;
