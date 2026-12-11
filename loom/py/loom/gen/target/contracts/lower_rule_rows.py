@@ -1460,6 +1460,8 @@ def diagnostic_value_row(
     if row.kind == DiagnosticParamKind.U32_LITERAL:
         return [f".u32_value = {row.u32_value}"]
     if row.kind == DiagnosticParamKind.U64_LITERAL:
+        if isinstance(row.u64_value, str):
+            return [f".u64_value = {lower_rule_spelling.c_expression(row.u64_value)}"]
         return [f".u64_value = {lower_rule_spelling.u64_c_literal(row.u64_value)}"]
     if row.kind == DiagnosticParamKind.BOOL_LITERAL:
         return [f".bool_value = {str(row.bool_value).lower()}"]
@@ -1473,19 +1475,6 @@ def diagnostic_value_row(
     ):
         return []
     raise ValueError(f"unsupported diagnostic parameter kind: {row.kind}")
-
-
-def type_pattern_range(
-    type_pattern: TypePattern,
-) -> tuple[int | str, int | str] | None:
-    if type_pattern.minimum_lanes is not None and type_pattern.maximum_lanes is not None:
-        return type_pattern.minimum_lanes, type_pattern.maximum_lanes
-    if type_pattern.minimum_static_elements is not None and type_pattern.maximum_static_elements is not None:
-        return (
-            type_pattern.minimum_static_elements,
-            type_pattern.maximum_static_elements,
-        )
-    return None
 
 
 def type_pattern_range_row(

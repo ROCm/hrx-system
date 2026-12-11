@@ -30,6 +30,18 @@ class TypePattern:
     minimum_static_elements: CTypeExpression | None = None
     maximum_static_elements: CTypeExpression | None = None
 
+    @property
+    def count_range(self) -> tuple[CTypeExpression, CTypeExpression] | None:
+        """Inclusive bounds on rank-one lanes or the total static element count."""
+        if self.minimum_lanes is not None and self.maximum_lanes is not None:
+            return self.minimum_lanes, self.maximum_lanes
+        if (
+            self.minimum_static_elements is not None
+            and self.maximum_static_elements is not None
+        ):
+            return self.minimum_static_elements, self.maximum_static_elements
+        return None
+
     @classmethod
     def buffer(cls) -> Self:
         return cls(kind="buffer")

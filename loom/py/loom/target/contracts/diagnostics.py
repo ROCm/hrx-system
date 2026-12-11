@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from enum import Enum, unique
 
 from loom.errors import ErrorDef, ParamKind
+from loom.target.contracts.patterns import CTypeExpression
 
 MAX_TARGET_DIAGNOSTIC_PARAMS = 16
 TARGET_CONTEXT_DIAGNOSTIC_PARAM_COUNT = 5
@@ -70,7 +71,7 @@ class DiagnosticParam:
     element: int = 0
     i64_value: int = 0
     u32_value: int = 0
-    u64_value: int = 0
+    u64_value: CTypeExpression = 0
     bool_value: bool = False
 
     @property
@@ -201,9 +202,12 @@ def source_memory_minimum_alignment_param(name: str) -> DiagnosticParam:
     return DiagnosticParam(name, DiagnosticParamKind.SOURCE_MEMORY_MINIMUM_ALIGNMENT)
 
 
-def u64_param(name: str, value: int) -> DiagnosticParam:
-    if value < 0 or value > 0xFFFF_FFFF_FFFF_FFFF:
+def u64_param(name: str, value: CTypeExpression) -> DiagnosticParam:
+    """Projects a number, including constant expressions evaluated with the guards."""
+    if isinstance(value, int) and not 0 <= value <= 0xFFFF_FFFF_FFFF_FFFF:
         raise ValueError(f"u64 diagnostic parameter '{name}' out of range: {value}")
+    if isinstance(value, str) and not value:
+        raise ValueError(f"u64 diagnostic parameter '{name}' needs a C expression")
     return DiagnosticParam(name, DiagnosticParamKind.U64_LITERAL, u64_value=value)
 
 

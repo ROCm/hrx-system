@@ -726,7 +726,7 @@ TEST_LOW_CORE_CONTRACT_FRAGMENT = ContractFragment(
             guards=(
                 Guard.value_type("base", _I32),
                 Guard.value_type(
-                    "result", Vector("i32", minimum_lanes=2, maximum_lanes=65535)
+                    "result", Vector("i32", minimum_lanes=2, maximum_lanes="UINT16_MAX")
                 ),
                 Guard.value_static_dim0_multiple("result", 2),
             ),

@@ -20,7 +20,7 @@ from loom.target.contracts.diagnostics import (
 from loom.target.contracts.emits import DescriptorOperandMaterialization
 from loom.target.contracts.guards import GuardKind
 from loom.target.contracts.kinds import SourceValueKind
-from loom.target.contracts.patterns import TypePattern
+from loom.target.contracts.patterns import CTypeExpression, TypePattern
 from loom.target.contracts.rules import (
     MAX_RULE_PRIORITY,
     SourceNodeRelation,
@@ -205,7 +205,7 @@ class LowerDiagnosticParam:
     value_ref_index: int = 0
     i64_value: int = 0
     u32_value: int = 0
-    u64_value: int = 0
+    u64_value: CTypeExpression = 0
     bool_value: bool = False
 
 
