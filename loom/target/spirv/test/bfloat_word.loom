@@ -1,0 +1,70 @@
+// Each invocation owns complete words in a tight buffer. The same program
+// exercises a single word, rows of register-sized packets, and scalarized math.
+config.decl @bfloat_word.lanes : %value: index where [range(%value, 2, 64), power_of_two(%value)]
+
+kernel.def @word_snapshot() {
+  %lanes = config.get @bfloat_word.lanes : index
+  %unit = index.constant 1 : index
+  %width = index.constant 64 : index
+  %elements = index.constant 65536 : index
+  %per_group = index.mul %width, %lanes : index
+  %groups = index.div %elements, %per_group : index
+  kernel.launch.config workgroups(%groups, %unit, %unit) workgroup_size(%width, %unit, %unit) : index
+} launch(%state: buffer, %saved: buffer, %logarithms: buffer) {
+  %lanes = config.get @bfloat_word.lanes : index
+  %state_buffer, %saved_buffer, %log_buffer = buffer.assume.alignment %state, %saved, %logarithms {minimum_alignment = 4} : buffer, buffer, buffer
+  %row = kernel.workitem.dispatch.id<x> : index
+  %first_lane = index.mul %row, %lanes : index
+  %base = index.constant 0 : offset
+  %source = buffer.view %state_buffer[%base] : buffer -> view<65536xbf16>
+  %snapshot = vector.load %source[%first_lane] : view<65536xbf16> -> vector<[%lanes]xbf16>
+
+  // A delayed read through %source would observe the cleared words.
+  %lanes_per_word = index.constant 2 : index
+  %words = index.div %lanes, %lanes_per_word : index
+  %first_word = index.mul %row, %words : index
+  %state_words = buffer.view %state_buffer[%base] : buffer -> view<32768xi32>
+  %cleared = vector.splati 0 : vector<[%words]xi32>
+  vector.store %cleared, %state_words[%first_word] : vector<[%words]xi32>, view<32768xi32>
+
+  %saved_values = buffer.view %saved_buffer[%base] : buffer -> view<65536xbf16>
+  %logs = buffer.view %log_buffer[%base] : buffer -> view<65536xbf16>
+  %result = vector.log2f %snapshot : vector<[%lanes]xbf16>
+  vector.store %snapshot, %saved_values[%first_lane] : vector<[%lanes]xbf16>, view<65536xbf16>
+  vector.store %result, %logs[%first_lane] : vector<[%lanes]xbf16>, view<65536xbf16>
+  kernel.return
+}
+
+func.def @reference(%state: buffer, %saved: buffer, %logarithms: buffer) {
+  %base = index.constant 0 : offset
+  %bytes = index.constant 131072 : offset
+  buffer.copy %state[%base], %saved[%base], %bytes
+  %input = buffer.view %saved[%base] : buffer -> view<65536xbf16>
+  %log_view = buffer.view %logarithms[%base] : buffer -> view<65536xbf16>
+  %state_bits = buffer.view %state[%base] : buffer -> view<65536xi16>
+  %start = index.constant 0 : index
+  %end = index.constant 65536 : index
+  %step = index.constant 1 : index
+  %clear = scalar.constant 0 : i16
+  scf.for %i = [%start to %end step %step] {
+    %v = view.load %input[%i] : view<65536xbf16> -> bf16
+    %r = scalar.log2f %v : bf16
+    view.store %r, %log_view[%i] : bf16, view<65536xbf16>
+    view.store %clear, %state_bits[%i] : i16, view<65536xi16>
+  }
+  func.return
+}
+
+check.scenario @every_encoding {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %state = check.generate.iota offset(-32768) step(1) : tensor<65536xi16>
+    %saved = check.generate.fill value(12345) : tensor<65536xi16>
+    %logarithms = check.generate.fill value(-3.0) : tensor<65536xbf16>
+    check.compare<@word_snapshot, @reference>(%state, %saved, %logarithms) : (tensor<65536xi16>, tensor<65536xi16>, tensor<65536xbf16>) -> () {
+      check.expect.bitwise actual(%saved) expected(%saved) : tensor<65536xi16>
+      check.expect.bitwise actual(%state) expected(%state) : tensor<65536xi16>
+      check.expect.approximate actual(%logarithms) expected(%logarithms) atol(0.0) rtol(0.0078125) nan(same) : tensor<65536xbf16>, tensor<65536xbf16>
+    }
+  }
+  check.return
+}

@@ -39,6 +39,7 @@ iree_py_binary(
         "//loom/py/loom/target/arch/amd/xdna/aie:encoding",
         "//loom/py/loom/target/arch/amd/xdna/aie4:core_descriptors",
         "//loom/py/loom/target/arch/amd/xdna/aie4:encoding_data",
+        "//loom/py/loom/target/arch/amd/xdna/aie4:machine_data",
     ],
 )
 

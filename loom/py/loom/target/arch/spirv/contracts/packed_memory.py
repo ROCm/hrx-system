@@ -8,12 +8,14 @@
 
 from dataclasses import replace
 
+from loom.dialect.vector import defs as vector
 from loom.dialect.view import defs as view
 from loom.target.arch.spirv.contracts.bfloat import (
     bfloat_carrier_from_i16_emits,
     bfloat_carrier_to_i16_emits,
 )
 from loom.target.arch.spirv.contracts.descriptor_rule import (
+    IntegerRecipe,
     descriptor_feature_guards,
     emit_descriptor_op,
     logical_core_descriptor,
@@ -27,8 +29,10 @@ from loom.target.arch.spirv.contracts.memory import (
 from loom.target.arch.spirv.scalar_memory import (
     PACKED_STORAGE_BUFFER_VECTORS,
     SOURCE_STORAGE_BUFFER_SCALARS,
+    STORAGE_BUFFER_BYTE_PAIR,
     StorageBufferScalar,
     StorageBufferVector,
+    storage_buffer_scalar_by_suffix,
 )
 from loom.target.contracts import (
     DescriptorEmitForm,
@@ -40,6 +44,7 @@ from loom.target.contracts import (
     SourceMemoryOperation,
     SourceValueKind,
     ValueRef,
+    Vector,
     View,
 )
 
@@ -59,6 +64,95 @@ def _bitcast(
             else None
         ),
     )
+
+
+def _byte_pair_load(
+    scalar: StorageBufferScalar, packed: ValueRef, *, bfloat_carrier: bool
+) -> tuple[EmitDescriptorOp, ...]:
+    # StorageBuffer8BitAccess permits width conversion on the vector, but
+    # component extraction and bit operations must use ordinary registers.
+    recipe = IntegerRecipe(32, 1)
+    wide = recipe.emit("u_convert.storage_buffer.v2u8.v2u32", {"input": packed})
+    pair = recipe.emit("bitcast.v2u32.v2i32", {"input": wide})
+    low, high = (
+        recipe.emit(
+            "composite_extract.v2i32.i32",
+            {"composite": pair},
+            immediates={"component_index": lane},
+        )
+        for lane in (0, 1)
+    )
+    shifted = recipe.binary("shift_left_logical", high, recipe.constant(8))
+    result = ValueRef.result("result")
+    bits = recipe.emit(
+        "bitwise_or.i32",
+        {"lhs": low, "rhs": shifted},
+        result=result if bfloat_carrier else None,
+    )
+    if not bfloat_carrier:
+        if scalar.source_type == "i16":
+            recipe.emit("s_convert.i32.i16", {"input": bits}, result=result)
+        else:
+            recipe.export_float_bits(bits, scalar.suffix, 16)
+    return tuple(recipe.emits)
+
+
+def _byte_pair_store(
+    scalar: StorageBufferScalar, packed: ValueRef, *, bfloat_carrier: bool
+) -> tuple[EmitDescriptorOp, ...]:
+    recipe = IntegerRecipe(32, 1)
+    bits = ValueRef.operand("value")
+    if not bfloat_carrier:
+        if scalar.source_type == "i16":
+            bits = recipe.emit("s_convert.i16.i32", {"input": bits})
+        else:
+            bits = recipe.import_float_bits(bits, scalar.suffix, 16)
+    upper = recipe.binary("shift_right_logical", bits, recipe.constant(8))
+    pair = recipe.emit(
+        "composite_construct.v2i32", {"component0": bits, "component1": upper}
+    )
+    recipe.emit("u_convert.storage_buffer.v2i32.v2u8", {"input": pair}, result=packed)
+    return tuple(recipe.emits)
+
+
+def _single_packet_emits(
+    scalar: StorageBufferScalar,
+    packet: StorageBufferVector,
+    operation: SourceMemoryOperation,
+    packed: ValueRef,
+    memory: EmitDescriptorOp,
+    *,
+    bfloat_carrier: bool,
+) -> tuple[EmitDescriptorOp, ...]:
+    result = ValueRef.result("result")
+    value = ValueRef.operand("value")
+    is_load = operation is SourceMemoryOperation.LOAD
+    if packet is STORAGE_BUFFER_BYTE_PAIR:
+        if is_load:
+            return (
+                memory,
+                *_byte_pair_load(scalar, packed, bfloat_carrier=bfloat_carrier),
+            )
+        return (
+            *_byte_pair_store(scalar, packed, bfloat_carrier=bfloat_carrier),
+            memory,
+        )
+    if bfloat_carrier:
+        bits = ValueRef.temporary("bfloat_bits")
+        if is_load:
+            return (
+                memory,
+                _bitcast(packet.suffix, "i16", packed, bits),
+                *bfloat_carrier_from_i16_emits(bits, result),
+            )
+        return (
+            *bfloat_carrier_to_i16_emits(value, bits),
+            _bitcast("i16", packet.suffix, bits, packed),
+            memory,
+        )
+    if is_load:
+        return (memory, _bitcast(packet.suffix, scalar.suffix, packed, result))
+    return (_bitcast(scalar.suffix, packet.suffix, value, packed), memory)
 
 
 def _packed_rule(
@@ -87,13 +181,6 @@ def _packed_rule(
             address_materializer,
             address=logical_core_descriptor("spirv.op_iadd.storage_buffer.byte_offset"),
         )
-    source_value = ValueRef.operand("value")
-    result_value = ValueRef.result("result")
-    payload_suffix = "i16" if bfloat_carrier else scalar.suffix
-    if bfloat_carrier:
-        payload = ValueRef.temporary("bfloat_bits")
-        source_value = payload
-        result_value = payload
 
     def transfer(value: ValueRef, address: ValueRef) -> EmitDescriptorOp:
         # Both packets of a byte-aligned 64-bit value retain the enclosing
@@ -108,26 +195,23 @@ def _packed_rule(
         )
 
     emits: list[EmitDescriptorOp] = []
-    if bfloat_carrier and not is_load:
-        emits.extend(
-            bfloat_carrier_to_i16_emits(ValueRef.operand("value"), source_value)
-        )
     if packet_count == 1:
         packed = ValueRef.temporary("packed_value")
         memory = transfer(packed, ValueRef.source_memory_address())
-        bitcast = (
-            _bitcast(packet.suffix, payload_suffix, packed, result_value)
-            if is_load
-            else _bitcast(payload_suffix, packet.suffix, source_value, packed)
+        emits.extend(
+            _single_packet_emits(
+                scalar, packet, operation, packed, memory, bfloat_carrier=bfloat_carrier
+            )
         )
-        emits.extend((memory, bitcast) if is_load else (bitcast, memory))
     else:
         # SPIR-V vectors have at most four components. A byte-aligned 64-bit
         # payload therefore uses two four-byte packets, without overreading
         # either end or imposing Int64 on an F64 value.
         words = ValueRef.temporary("words")
         if not is_load:
-            emits.append(_bitcast(payload_suffix, "v2i32", source_value, words))
+            emits.append(
+                _bitcast(scalar.suffix, "v2i32", ValueRef.operand("value"), words)
+            )
         word_values = []
         for part in range(packet_count):
             displacement = ValueRef.temporary(f"packet_displacement_{part}")
@@ -198,13 +282,9 @@ def _packed_rule(
                         results={"dst": words},
                         result_types={"dst": DescriptorResultType()},
                     ),
-                    _bitcast("v2i32", payload_suffix, words, result_value),
+                    _bitcast("v2i32", scalar.suffix, words, ValueRef.result("result")),
                 )
             )
-    if bfloat_carrier and is_load:
-        emits.extend(
-            bfloat_carrier_from_i16_emits(result_value, ValueRef.result("result"))
-        )
     return DescriptorRule(
         source_op=view.view_load if is_load else view.view_store,
         descriptor=memory_descriptor,
@@ -233,10 +313,160 @@ def packed_storage_buffer_rules() -> tuple[DescriptorRule, ...]:
             if alignment >= scalar.byte_width:
                 continue
             packet = packets[(min(scalar.byte_width, alignment * 4), alignment)]
+            # Native bitcasts are cheaper; width-only byte conversion is
+            # available for halfwords when general Int8 arithmetic is absent.
+            carriers = (
+                (packet, STORAGE_BUFFER_BYTE_PAIR)
+                if scalar.byte_width == 2
+                else (packet,)
+            )
+            for carrier in carriers:
+                for operation in (
+                    SourceMemoryOperation.LOAD,
+                    SourceMemoryOperation.STORE,
+                ):
+                    rules.append(_packed_rule(scalar, carrier, operation))
+                    if scalar.source_type == "bf16":
+                        rules.append(
+                            _packed_rule(
+                                scalar, carrier, operation, bfloat_carrier=True
+                            )
+                        )
+    return tuple(rules)
+
+
+def _bfloat_word_lanes(
+    lane_count: int, operation: SourceMemoryOperation, words: ValueRef
+) -> tuple[EmitDescriptorOp, ...]:
+    # Software BF16 scalar operations carry the unmodified payload in bits 0:15
+    # of an i32. Moving it between lanes and words must also preserve NaN bits.
+    recipe = IntegerRecipe(32, 1)
+    result = ValueRef.result("result")
+    value = ValueRef.operand("value")
+
+    def component(vector_value: ValueRef, count: int, lane: int) -> ValueRef:
+        return recipe.emit(
+            f"composite_extract.v{count}i32.i32",
+            {"composite": vector_value},
+            immediates={"component_index": lane},
+        )
+
+    def construct(lanes: list[ValueRef], dst: ValueRef) -> None:
+        recipe.emit(
+            f"composite_construct.v{len(lanes)}i32",
+            {f"component{i}": lane for i, lane in enumerate(lanes)},
+            result=dst,
+        )
+
+    shift = recipe.constant(16)
+    if operation is SourceMemoryOperation.LOAD:
+        lanes = []
+        mask = recipe.constant(0xFFFF)
+        for pair_index in range(lane_count // 2):
+            word = (
+                words
+                if lane_count == 2
+                else component(words, lane_count // 2, pair_index)
+            )
+            lanes.append(recipe.binary("bitwise_and", word, mask))
+            lanes.append(recipe.binary("shift_right_logical", word, shift))
+        construct(lanes, result)
+    else:
+        pairs = []
+        for lane in range(0, lane_count, 2):
+            low = component(value, lane_count, lane)
+            high = component(value, lane_count, lane + 1)
+            upper = recipe.binary("shift_left_logical", high, shift)
+            pairs.append(
+                recipe.emit(
+                    "bitwise_or.i32",
+                    {"lhs": low, "rhs": upper},
+                    result=words if lane_count == 2 else None,
+                )
+            )
+        if len(pairs) > 1:
+            construct(pairs, words)
+    return tuple(recipe.emits)
+
+
+def _word_vector_rule(
+    scalar: StorageBufferScalar,
+    lane_count: int,
+    words: StorageBufferScalar | StorageBufferVector,
+    operation: SourceMemoryOperation,
+    *,
+    bfloat_carrier: bool = False,
+) -> DescriptorRule:
+    is_load = operation is SourceMemoryOperation.LOAD
+    descriptor = logical_core_descriptor(
+        f"spirv.op_{operation.value}.storage_buffer.{words.suffix}"
+    )
+    address = storage_buffer_address_materializer(words)
+    # Each lane contributes its entire width. Word alignment and a dense lane
+    # stride keep the transfer inside this operation's exact byte interval.
+    footprint = replace(
+        storage_buffer_source_memory(operation, scalar),
+        vector_lane_count=lane_count,
+        minimum_alignment=4,
+        alignment_diagnostic=storage_buffer_alignment_diagnostic(4),
+    )
+    packed = ValueRef.temporary("words")
+    memory = emit_descriptor_op(
+        descriptor=descriptor,
+        operands={"ptr": ValueRef.source_memory_address()}
+        | ({} if is_load else {"value": packed}),
+        results={"dst": packed} if is_load else None,
+        result_types={"dst": DescriptorResultType()} if is_load else None,
+        source_memory=footprint,
+        source_memory_address_materializer=address,
+    )
+    if bfloat_carrier:
+        convert = _bfloat_word_lanes(lane_count, operation, packed)
+    else:
+        suffix = f"v{lane_count}{scalar.suffix}"
+        convert = (
+            _bitcast(words.suffix, suffix, packed, ValueRef.result("result"))
+            if is_load
+            else _bitcast(suffix, words.suffix, ValueRef.operand("value"), packed),
+        )
+    return DescriptorRule(
+        source_op=vector.vector_load if is_load else vector.vector_store,
+        descriptor=descriptor,
+        guards=(
+            Guard.value_type("view", View(scalar.source_types)),
+            Guard.value_type(
+                "result" if is_load else "value",
+                Vector(scalar.source_types, lanes=lane_count),
+            ),
+            *source_memory_address_feature_guards(address),
+            *descriptor_feature_guards(*(step.descriptor for step in convert)),
+        ),
+        emit=(memory, *convert) if is_load else (*convert, memory),
+    )
+
+
+def word_vector_storage_rules() -> tuple[DescriptorRule, ...]:
+    word = storage_buffer_scalar_by_suffix("i32")
+    assert word is not None
+    rules = []
+    for scalar in SOURCE_STORAGE_BUFFER_SCALARS:
+        if scalar.byte_width >= word.byte_width:
+            continue
+        for lane_count in (2, 4):
+            byte_count = lane_count * scalar.byte_width
+            if byte_count < word.byte_width:
+                continue
+            words = (
+                word
+                if byte_count == word.byte_width
+                else StorageBufferVector(word, byte_count // word.byte_width)
+            )
             for operation in (SourceMemoryOperation.LOAD, SourceMemoryOperation.STORE):
-                rules.append(_packed_rule(scalar, packet, operation))
+                rules.append(_word_vector_rule(scalar, lane_count, words, operation))
                 if scalar.source_type == "bf16":
                     rules.append(
-                        _packed_rule(scalar, packet, operation, bfloat_carrier=True)
+                        _word_vector_rule(
+                            scalar, lane_count, words, operation, bfloat_carrier=True
+                        )
                     )
     return tuple(rules)

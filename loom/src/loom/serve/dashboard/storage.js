@@ -1,7 +1,7 @@
 // Copyright 2026 The IREE Authors
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-import { entryText } from "./content.js";
+import { entryText, restoreMail } from "./content.js";
 
 // The session index only reads headers. Image blobs live in append-only message
 // records and do not move when a later turn or a project setting is saved.
@@ -10,9 +10,9 @@ export function identity() {
     byte.toString(16).padStart(2, "0"),
   ).join("");
 }
-export function emptySession(project, settings = {}) {
+export function emptySession(project, settings = {}, id = identity()) {
   return {
-    id: identity(),
+    id,
     title: "Untitled chat",
     project,
     settings: { ...settings },
@@ -40,9 +40,14 @@ export function forkSession(parent, count, model, settings) {
   child.previewSizes = previewPrefix(parent, count);
   return child;
 }
-function result(request) {
+// A cursor request advances until its predicate matches or it runs out of records.
+function result(request, matches) {
   return new Promise((resolve, reject) => {
-    request.onsuccess = () => resolve(request.result);
+    request.onsuccess = () => {
+      const value = request.result;
+      if (matches && value && !matches(value)) value.continue();
+      else resolve(value);
+    };
     request.onerror = () => reject(request.error);
   });
 }
@@ -107,15 +112,16 @@ export async function openWorkspace() {
   await applyPreviewEdits(db);
   return db;
 }
-export const projects = (db) => result(readStore(db, "projects").getAll());
-export function readMcp(db, id) {
-  const store = readStore(db, "mcp");
+function records(db, name, id) {
+  const store = readStore(db, name);
   return result(id ? store.get(id) : store.getAll());
 }
+export const projects = (db, id) => records(db, "projects", id);
+export const readMcp = (db, id) => records(db, "mcp", id);
 export function writeMcp(db, id, server) {
   return write(db, "mcp", async ({ mcp: store }) => {
     if (id && !(await result(store.getKey(id))))
-      throw Error("This MCP server was removed in another tab");
+      throw Error("MCP server removed");
     if (server) store.put(server);
     else store.delete(id);
   });
@@ -130,7 +136,7 @@ export function createProject(db, name) {
 export function updateProject(db, id, change) {
   return write(db, "projects", async ({ projects: store }) => {
     const project = await result(store.get(id));
-    if (!project) throw new Error("This project was deleted in another tab.");
+    if (!project) throw new Error("Project deleted in another tab");
     change(project);
     store.put(project);
     return project;
@@ -165,7 +171,7 @@ export async function readSession(db, id) {
       if (sizes.length)
         selected.previewSizes = Object.fromEntries(sizes.map(({ key, size }) => [key, size]));
     }
-    parts.push(portion.map((record) => record.value));
+    parts.push(portion.map((record) => restoreMail(record.value)));
     if (!row.parent?.count) break;
     limit = Math.min(limit, row.parent.count);
     id = row.parent.id;
@@ -176,39 +182,25 @@ export async function readSession(db, id) {
 
 // Scan each owned suffix once on an explicit history search. A child inherits
 // a match only when its immutable prefix still includes that position.
-export async function searchSessions(db, project, needle) {
+export async function searchSessions(db, project, needle, signal) {
   const { sessions, entries } = stores(db.transaction(["sessions", "entries"]));
   const headers = await result(sessions.index("project").getAll(project));
+  signal?.throwIfAborted();
   const rows = new Map(headers.map((row) => [row.id, row]));
-  const hits = new Map();
   if (needle) {
-    await Promise.all(
-      headers.map(
-        (row) =>
-          new Promise((resolve, reject) => {
-            const request = entries.openCursor(entryRange(row.id));
-            request.onerror = () => reject(request.error);
-            request.onsuccess = () => {
-              const cursor = request.result;
-              if (!cursor) {
-                resolve();
-                return;
-              }
-              if (entryText(cursor.value.value).toLowerCase().includes(needle)) {
-                hits.set(row.id, cursor.value.position);
-                resolve();
-              } else cursor.continue();
-            };
-          }),
-      ),
-    );
+    await Promise.all(headers.map(async (row) => {
+      const first = await result(entries.openCursor(entryRange(row.id)), (cursor) =>
+        signal?.aborted || entryText(cursor.value.value).toLowerCase().includes(needle));
+      row.hit = first?.value.position;
+    }));
+    signal?.throwIfAborted();
   }
   return headers.filter((row) => {
     if (row.deleted) return false;
     if (row.title.toLowerCase().includes(needle)) return true;
     let limit = Infinity;
     for (let part = row; part; part = rows.get(part.parent?.id)) {
-      if (hits.get(part.id) < limit) return true;
+      if (part.hit < limit) return true;
       if (!part.parent?.count) break;
       limit = Math.min(limit, part.parent.count);
     }
@@ -216,9 +208,20 @@ export async function searchSessions(db, project, needle) {
   });
 }
 const publishing = new WeakMap();
-export async function saveSession(db, current) {
+const saves = new WeakMap();
+export function saveSession(db, current) {
+  // Sibling results arrive independently. Each append reads the revision
+  // committed by the previous writer of this object; other tabs still race
+  // against that revision in IndexedDB.
+  const append = () => appendSession(db, current);
+  const next = (saves.get(current) || Promise.resolve()).then(append, append);
+  saves.set(current, next);
+  return next;
+}
+async function appendSession(db, current) {
   const { entries, saved, revision, previewSizes, ...fields } = current;
   const header = { ...fields, revision: revision + 1, updated: Date.now() };
+  if (current.inbox) header.inbox = current.inbox.slice();
   const end = entries.length;
   const appended = write(
     db,
@@ -227,16 +230,16 @@ export async function saveSession(db, current) {
       const stored = await result(summaries.get(current.id));
       if (stored?.deleted || (stored?.revision ?? 0) !== revision) {
         throw new Error(
-          "This chat changed in another tab. Use /export to keep this version before reopening it.",
+          "Chat changed elsewhere. /export before reopening.",
         );
       }
       if (!revision) {
         if (!(await result(projects.getKey(current.project))))
-          throw new Error("This project was deleted in another tab.");
+          throw new Error("Project deleted in another tab");
         if (current.parent) {
           const parent = await result(summaries.get(current.parent.id));
           if (!parent || parent.deleted)
-            throw new Error("The chat you are forking was deleted in another tab.");
+            throw new Error("Fork source deleted");
         }
       }
       for (let position = saved; position < end; ++position) {

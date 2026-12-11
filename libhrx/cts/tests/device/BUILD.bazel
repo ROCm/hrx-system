@@ -22,6 +22,16 @@ hrx_cts_test(
 )
 
 hrx_cts_test(
+    name = "device_cpu",
+    srcs = ["device_test.cpp"],
+    args = ["--hrx-device=cpu:0"],
+    target_compatible_with = select({
+        "//runtime/config/hal:driver_task": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+)
+
+hrx_cts_test(
     name = "group",
     srcs = ["group_test.cpp"],
     args = ["--hrx-device=none"],

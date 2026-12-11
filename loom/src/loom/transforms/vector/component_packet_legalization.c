@@ -1888,7 +1888,7 @@ static iree_status_t loom_vector_component_prepare_packetized_load_roots(
       loom_vector_packet_load_plan_t* load_plan = NULL;
       IREE_RETURN_IF_ERROR(loom_vector_packet_load_plan_select(
           plan->context, operand_op, plan->context->vector_packet_policy,
-          maximum_lane_count, &load_plan));
+          maximum_lane_count, /*require_native_memory=*/false, &load_plan));
       if (load_plan == NULL) {
         *out_ready = false;
         return iree_ok_status();

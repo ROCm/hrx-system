@@ -8,6 +8,7 @@
 
 #include "iree/testing/gtest.h"
 #include "loom/ir/types.h"
+#include "loom/target/arch/spirv/features.h"
 #include "loom/target/math_policy.h"
 #include "loom/target/types.h"
 
@@ -19,8 +20,12 @@ TEST(MathPolicyTest, TrigonometryFamily) {
   const auto* policy = loom_target_math_policy_registry_lookup(
       &registry, UINT64_C(0x5b86e123b2b92ba9));
   ASSERT_NE(policy, nullptr);
-  const loom_target_config_t config = {};
+  const loom_target_config_t config = {
+      .contract_feature_bits = LOOM_SPIRV_FEATURE_FLOAT64,
+  };
   const loom_target_bundle_t bundle = {.config = &config};
+  const loom_target_config_t baseline_config = {};
+  const loom_target_bundle_t baseline_bundle = {.config = &baseline_config};
   const loom_scalar_type_t elements[] = {
       LOOM_SCALAR_TYPE_F8E4M3, LOOM_SCALAR_TYPE_F8E5M2, LOOM_SCALAR_TYPE_F16,
       LOOM_SCALAR_TYPE_BF16,   LOOM_SCALAR_TYPE_F32,    LOOM_SCALAR_TYPE_F64,
@@ -55,26 +60,38 @@ TEST(MathPolicyTest, TrigonometryFamily) {
           };
           loom_target_math_policy_decision_t decision = {};
           loom_target_math_policy_query(policy, &query, &decision);
-          if (!approximate || element == LOOM_SCALAR_TYPE_F64) {
+          const bool radians = operation == LOOM_TARGET_MATH_OP_SINF ||
+                               operation == LOOM_TARGET_MATH_OP_COSF;
+          if (radians && (!approximate || element == LOOM_SCALAR_TYPE_F64)) {
             EXPECT_EQ(decision.action, LOOM_TARGET_MATH_POLICY_ACTION_REJECT);
             continue;
           }
-          const bool radians = operation == LOOM_TARGET_MATH_OP_SINF ||
-                               operation == LOOM_TARGET_MATH_OP_COSF;
           const bool native = radians && (element == LOOM_SCALAR_TYPE_F16 ||
                                           element == LOOM_SCALAR_TYPE_F32);
-          EXPECT_EQ(decision.action,
-                    native ? LOOM_TARGET_MATH_POLICY_ACTION_KEEP
-                           : LOOM_TARGET_MATH_POLICY_ACTION_REWRITE);
-          if (!native) {
+          if (native) {
+            EXPECT_EQ(decision.action, LOOM_TARGET_MATH_POLICY_ACTION_KEEP);
+            continue;
+          }
+          EXPECT_EQ(decision.action, LOOM_TARGET_MATH_POLICY_ACTION_REWRITE);
+          if (radians || (element == LOOM_SCALAR_TYPE_F32 && approximate)) {
             EXPECT_EQ(decision.recipe,
                       LOOM_TARGET_MATH_RECIPE_TRIGONOMETRIC_F32);
             EXPECT_EQ(decision.evaluation.accumulator_element_type,
                       LOOM_SCALAR_TYPE_F32);
-            EXPECT_EQ(decision.evaluation.kind,
-                      element == LOOM_SCALAR_TYPE_F32
-                          ? LOOM_TARGET_MATH_EVALUATION_SOURCE
-                          : LOOM_TARGET_MATH_EVALUATION_WIDENED);
+          } else if (element == LOOM_SCALAR_TYPE_F32 ||
+                     element == LOOM_SCALAR_TYPE_F64) {
+            EXPECT_EQ(decision.recipe, LOOM_TARGET_MATH_RECIPE_FOLDED_TURNS);
+            EXPECT_EQ(decision.evaluation.accumulator_element_type,
+                      LOOM_SCALAR_TYPE_F64);
+            auto baseline_query = query;
+            baseline_query.target_bundle = &baseline_bundle;
+            loom_target_math_policy_decision_t baseline_decision = {};
+            loom_target_math_policy_query(policy, &baseline_query,
+                                          &baseline_decision);
+            EXPECT_EQ(baseline_decision.action,
+                      LOOM_TARGET_MATH_POLICY_ACTION_REJECT);
+          } else {
+            EXPECT_EQ(decision.recipe, LOOM_TARGET_MATH_RECIPE_WIDEN_F32_ROUND);
           }
           EXPECT_EQ(decision.recipe_fastmath_flags, 0);
         }
@@ -210,40 +227,60 @@ TEST(MathPolicyTest, ActivationFamily) {
   }
 }
 
-TEST(MathPolicyTest, RemainderFamily) {
+TEST(MathPolicyTest, BinaryArithmeticFamily) {
   loom_target_math_policy_registry_t registry = {};
   loom_spirv_math_policy_registry_initialize(&registry);
   const auto* policy = loom_target_math_policy_registry_lookup(
       &registry, UINT64_C(0x5b86e123b2b92ba9));
   ASSERT_NE(policy, nullptr);
-  const loom_target_config_t config = {};
+  const loom_target_config_t config = {
+      .contract_feature_bits = LOOM_SPIRV_FEATURE_INT8,
+  };
+  const loom_target_config_t storage_only_config = {
+      .contract_feature_bits = LOOM_SPIRV_FEATURE_STORAGE_BUFFER_8BIT_ACCESS,
+  };
+  const loom_target_bundle_t storage_only = {.config = &storage_only_config};
   const loom_target_bundle_t bundle = {.config = &config};
   for (loom_scalar_type_t type = LOOM_SCALAR_TYPE_F8E4M3;
        type <= LOOM_SCALAR_TYPE_F64; ++type) {
     SCOPED_TRACE(type);
     for (int lanes : {0, 1, 3, 8}) {
       SCOPED_TRACE(lanes);
-      const loom_target_math_query_t query = {
-          .target_bundle = &bundle,
-          .math_op = LOOM_TARGET_MATH_OP_REMF,
-          .lane_domain = lanes ? LOOM_TARGET_MATH_LANE_DOMAIN_VECTOR
-                               : LOOM_TARGET_MATH_LANE_DOMAIN_SCALAR,
-          .value_type =
-              lanes ? loom_type_shaped_1d(LOOM_TYPE_VECTOR, type,
-                                          loom_dim_pack_static(lanes), 0)
-                    : loom_type_scalar(type),
-          .element_type = type,
-      };
-      loom_target_math_policy_decision_t decision = {};
-      loom_target_math_policy_query(policy, &query, &decision);
-      const bool native = type == LOOM_SCALAR_TYPE_F16 ||
-                          type == LOOM_SCALAR_TYPE_F32 ||
-                          type == LOOM_SCALAR_TYPE_F64;
-      EXPECT_EQ(decision.action, native
-                                     ? LOOM_TARGET_MATH_POLICY_ACTION_KEEP
-                                     : LOOM_TARGET_MATH_POLICY_ACTION_REWRITE);
-      if (!native) {
-        EXPECT_EQ(decision.recipe, LOOM_TARGET_MATH_RECIPE_WIDEN_F32_ROUND);
+      for (auto operation : {LOOM_TARGET_MATH_OP_ADDF, LOOM_TARGET_MATH_OP_SUBF,
+                             LOOM_TARGET_MATH_OP_MULF, LOOM_TARGET_MATH_OP_DIVF,
+                             LOOM_TARGET_MATH_OP_REMF}) {
+        SCOPED_TRACE(operation);
+        loom_target_math_query_t query = {
+            .target_bundle = &bundle,
+            .math_op = operation,
+            .lane_domain = lanes ? LOOM_TARGET_MATH_LANE_DOMAIN_VECTOR
+                                 : LOOM_TARGET_MATH_LANE_DOMAIN_SCALAR,
+            .value_type =
+                lanes ? loom_type_shaped_1d(LOOM_TYPE_VECTOR, type,
+                                            loom_dim_pack_static(lanes), 0)
+                      : loom_type_scalar(type),
+            .element_type = type,
+        };
+        loom_target_math_policy_decision_t decision = {};
+        loom_target_math_policy_query(policy, &query, &decision);
+        const bool native = type == LOOM_SCALAR_TYPE_F16 ||
+                            type == LOOM_SCALAR_TYPE_F32 ||
+                            type == LOOM_SCALAR_TYPE_F64;
+        EXPECT_EQ(decision.action,
+                  native ? LOOM_TARGET_MATH_POLICY_ACTION_KEEP
+                         : LOOM_TARGET_MATH_POLICY_ACTION_REWRITE);
+        if (!native) {
+          EXPECT_EQ(decision.recipe, LOOM_TARGET_MATH_RECIPE_WIDEN_F32_ROUND);
+        }
+        const auto supported_action = decision.action;
+        query.target_bundle = &storage_only;
+        loom_target_math_policy_query(policy, &query, &decision);
+        if (type == LOOM_SCALAR_TYPE_F8E4M3 ||
+            type == LOOM_SCALAR_TYPE_F8E5M2) {
+          EXPECT_EQ(decision.action, LOOM_TARGET_MATH_POLICY_ACTION_REJECT);
+        } else {
+          EXPECT_EQ(decision.action, supported_action);
+        }
       }
     }
   }

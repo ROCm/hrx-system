@@ -72,14 +72,16 @@ bool loom_amdgpu_value_as_f32_bit_pattern(
     const loom_module_t* module, const loom_value_fact_table_t* fact_table,
     loom_value_id_t value_id, uint32_t* out_bit_pattern);
 
-// Extracts an exact integer or f32 value as a raw 32-bit payload.
-bool loom_amdgpu_value_facts_as_u32_bits(loom_value_facts_t facts,
-                                         uint32_t* out_bits);
-
-// Extracts one exact scalar/vector lane value as a raw 32-bit payload.
+// Extracts a logical element whose exact encoding fits a 32-bit source operand.
 bool loom_amdgpu_source_lane_as_u32_bits(
     const loom_value_fact_table_t* fact_table, const loom_module_t* module,
     loom_value_id_t source, uint32_t lane, uint32_t* out_bits);
+
+// Extracts a physical 32-bit word of a scalar or densely stored numeric
+// vector. Wide elements span words and subword elements share a word.
+bool loom_amdgpu_source_word_as_u32_bits(
+    const loom_value_fact_table_t* fact_table, const loom_module_t* module,
+    loom_value_id_t source, uint32_t word, uint32_t* out_bits);
 
 // Returns true when value is a non-zero power of two.
 bool loom_amdgpu_u32_is_power_of_two(uint32_t value);

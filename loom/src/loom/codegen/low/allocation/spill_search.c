@@ -344,7 +344,7 @@ loom_low_allocation_spill_search_collect_active_spill_victim_set(
 
   if (component.count != 0) {
     uint16_t candidate_ordinal = 0;
-    loom_low_descriptor_set_find_physical_register_candidate(
+    loom_low_find_physical_candidate_ordinal(
         context->descriptor_set, candidate.descriptor_reg_class_id,
         candidate.location_base, &candidate_ordinal);
     for (uint32_t i = 0; i < component.origin_count; ++i) {
@@ -366,8 +366,9 @@ loom_low_allocation_spill_search_collect_active_spill_victim_set(
           loom_low_allocation_search_candidate_assignment(
               context, peer_interval, peer_class,
               LOOM_LOW_ALLOCATION_LOCATION_PHYSICAL_REGISTER,
-              loom_low_descriptor_set_physical_register_candidate(
-                  context->descriptor_set, peer_class, candidate_ordinal),
+              loom_low_physical_candidate(context->descriptor_set, peer_class,
+                                          candidate_ordinal)
+                  .location_base,
               1);
       IREE_RETURN_IF_ERROR(
           loom_low_allocation_spill_search_append_active_conflicts(

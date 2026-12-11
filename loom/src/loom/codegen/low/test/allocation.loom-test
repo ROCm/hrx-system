@@ -250,7 +250,8 @@ low.func.def target<test.low.core>(@test_target) @multiple_edge_concats_remain_d
 
 // ----
 spills: 0
-edge moves: 3
+payload edges: 1
+edge build -> join: moves=3
 move test.i32:target_id[1] <- test.i32:target_id[0]
 move test.i32:target_id[0] <- test.i32:target_id[2]
 move test.i32:target_id[2] <- test.i32:target_id[1]
@@ -1251,7 +1252,8 @@ low.func.def target<test.low.core>(@test_target) @branch_identity_range(%wide: r
 
 // ----
 spills: 0
-edge moves: 2
+payload edges: 1
+edge <anonymous> -> exit: moves=2
 move test.i32:target_id[0] <- test.i32:target_id[4]
 move test.i32:target_id[1] <- test.i32:target_id[6]
 value %prefix: test.i32 -> target_id[4:1]

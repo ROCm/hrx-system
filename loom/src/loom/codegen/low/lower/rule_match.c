@@ -29,6 +29,7 @@
 #include "loom/ops/vector/ops.h"
 #include "loom/ops/vector/storage.h"
 #include "loom/target/registers.h"
+#include "loom/util/fact_extensions.h"
 
 static const loom_low_lower_rule_span_t* loom_low_lower_rule_set_find_span(
     const loom_low_lower_rule_set_t* rule_set, loom_op_kind_t source_op_kind) {
@@ -1323,6 +1324,18 @@ static iree_status_t loom_low_lower_rule_guard_matches(
           payload->i64_range.maximum);
       return iree_ok_status();
     }
+    case LOOM_LOW_LOWER_GUARD_VALUE_POSITIVE_NORMAL_FINITE: {
+      const loom_value_id_t value = loom_low_lower_rule_source_value(
+          match_context->module, rule_set, source_op,
+          guard->selector.value.value_ref_index);
+      *out_matches =
+          match_context->fact_table &&
+          loom_value_facts_all_positive_normal_finite(
+              &match_context->fact_table->context,
+              loom_low_lower_rule_match_value_type(match_context, value),
+              loom_value_fact_table_lookup(match_context->fact_table, value));
+      return iree_ok_status();
+    }
     case LOOM_LOW_LOWER_GUARD_VALUE_NOT_NAN: {
       const loom_value_id_t value_id = loom_low_lower_rule_source_value(
           match_context->module, rule_set, source_op,
@@ -1333,9 +1346,10 @@ static iree_status_t loom_low_lower_rule_guard_matches(
       return iree_ok_status();
     }
     case LOOM_LOW_LOWER_GUARD_VALUE_NOT_SUBNORMAL_OR_INSTANCE_FLAGS_HAS_ALL: {
-      if (iree_all_bits_set(
-              source_op->instance_flags,
-              loom_low_lower_rule_set_guard_payload(rule_set, guard)->u64)) {
+      const uint64_t permission =
+          loom_low_lower_rule_set_guard_payload(rule_set, guard)->u64;
+      if (permission &&
+          iree_all_bits_set(source_op->instance_flags, permission)) {
         *out_matches = true;
         return iree_ok_status();
       }

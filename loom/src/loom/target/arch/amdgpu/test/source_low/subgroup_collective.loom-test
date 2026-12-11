@@ -561,17 +561,15 @@ low.kernel.def target<amdgpu.cdna4.core>(@target) abi_layout({constant_count = 0
   %output_view = resource<hal_binding> {extent = 512, index = 0, source_type = hal.buffer} : reg<amdgpu.sgpr x2>
   %predicate = v_cmp_lt_i32_src1_inline %lane_i32 {rhs = 32}
   %active = s_mov_b64_exec_read
-  %19 = s_mov_b32 0
   %22 = slice %active[0] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
   %23 = v_mov_b32_copy %22
-  %25 = v_mov_b32_copy %19
-  %26 = v_cndmask_b32 %25, %23, %predicate
-  %27 = slice %active[1] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
-  %28 = v_mov_b32_copy %27
-  %31 = v_cndmask_b32 %25, %28, %predicate
-  %result = concat(%26, %31) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
-  %33 = v_lshlrev_b32_src0_inline %lane_i32, 3
-  global_store_dwordx2_saddr %33, %result, %output_view
+  %24 = v_cndmask_b32_src0_inline %23, %predicate {false_value = 0}
+  %25 = slice %active[1] : reg<amdgpu.sgpr x2> -> reg<amdgpu.sgpr>
+  %26 = v_mov_b32_copy %25
+  %27 = v_cndmask_b32_src0_inline %26, %predicate {false_value = 0}
+  %result = concat(%24, %27) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  %29 = v_lshlrev_b32_src0_inline %lane_i32, 3
+  global_store_dwordx2_saddr %29, %result, %output_view
   return
 }
 

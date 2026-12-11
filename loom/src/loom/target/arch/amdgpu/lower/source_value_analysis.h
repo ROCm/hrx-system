@@ -131,6 +131,8 @@ enum loom_amdgpu_source_producer_flag_bits_e {
   LOOM_AMDGPU_SOURCE_PRODUCER_RESULT0_UNIFORM_I32 = 1u << 22,
   // The first result is produced directly as an EXEC-width SGPR lane mask.
   LOOM_AMDGPU_SOURCE_PRODUCER_RESULT0_NATIVE_I1_MASK = 1u << 23,
+  // Each binary64 operand can use a scalar pair on the VOP3 scalar bus.
+  LOOM_AMDGPU_SOURCE_F64_SCALAR_BUS_OPERANDS = 1u << 24,
 };
 
 bool loom_amdgpu_scalar_type_naturally_prefers_vgpr(loom_type_t source_type);

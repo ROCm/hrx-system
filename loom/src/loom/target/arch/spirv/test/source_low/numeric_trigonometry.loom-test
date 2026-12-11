@@ -100,51 +100,56 @@ func.def @periodic_sine(%value: f32) -> (f32) {
 
 // ----
 low.func.def target<spirv.logical.core> abi(shader_entry_point) @periodic_sine(%value: reg<spirv.id : f32>) -> (reg<spirv.id : f32>) asm {
-  %48 = OpBitcast.f32.i32 %value
-  %49 = OpConstant.i32 0
-  %50 = OpConstant.i32 1065353216
-  %51 = OpConstant.i32 2147483647
-  %52 = OpBitwiseAnd %48, %51
-  %53 = OpConstant.i32 -2147483648
-  %54 = OpBitwiseAnd %48, %53
-  %55 = OpSLessThan %52, %50
-  %56 = OpConstant.i32 1258291200
-  %57 = OpSGreaterThanEqual %52, %56
-  %58 = OpConstant.i32 1056964608
-  %59 = OpSGreaterThan %52, %58
-  %60 = OpSelect %59, %50, %49
-  %61 = OpSelect %55, %50, %48
-  %62 = OpSelect %57, %50, %61
-  %63 = OpBitcast.i32.f32 %62
-  %64 = OpExtInst.GLSL.std.450.RoundEven.f32 %63
-  %65 = OpBitcast.f32.i32 %64
-  %66 = OpSelect %55, %60, %65
-  %67 = OpBitwiseOr %66, %54
-  %68 = OpSelect %57, %48, %67
-  %69 = OpBitcast.i32.f32 %68
-  %70 = OpFSub.f32 %value, %69
-  %71 = OpConstant.f32 1086918619
-  %72 = OpFMul.f32 %70, %71
-  %73 = OpExtInst.GLSL.std.450.Sin.f32 %72
-  %74 = OpBitcast.f32.i32 %70
-  %76 = OpBitwiseAnd %74, %51
-  %77 = OpBitcast.i32.f32 %76
-  %81 = OpBitcast.i32.f32 %54
-  %83 = OpBitwiseAnd %74, %53
-  %84 = OpBitwiseOr %50, %83
-  %85 = OpBitcast.i32.f32 %84
-  %86 = OpConstant.f32 0
-  %87 = OpFOrdEqual.f32 %77, %86
-  %88 = OpSelect.f32 %87, %81, %73
-  %89 = OpConstant.f32 1056964608
-  %90 = OpFOrdEqual.f32 %77, %89
-  %91 = OpSelect.f32 %90, %81, %88
-  %92 = OpConstant.f32 1048576000
-  %93 = OpFOrdEqual.f32 %77, %92
-  %94 = OpSelect.f32 %93, %85, %91
-  %95 = OpFOrdEqual.f32 %70, %70
-  %96 = OpConstant.f32 2143289344
-  %result = OpSelect.f32 %95, %94, %96
+  %55 = OpBitcast.f32.i32 %value
+  %56 = OpConstant.i32 0
+  %57 = OpConstant.i32 1065353216
+  %58 = OpConstant.i32 2147483647
+  %59 = OpBitwiseAnd %55, %58
+  %60 = OpConstant.i32 -2147483648
+  %61 = OpBitwiseAnd %55, %60
+  %62 = OpSLessThan %59, %57
+  %63 = OpConstant.i32 1258291200
+  %64 = OpSGreaterThanEqual %59, %63
+  %65 = OpConstant.i32 1056964608
+  %66 = OpSGreaterThan %59, %65
+  %67 = OpSelect %66, %57, %56
+  %68 = OpSelect %62, %57, %55
+  %69 = OpSelect %64, %57, %68
+  %70 = OpBitcast.i32.f32 %69
+  %71 = OpExtInst.GLSL.std.450.RoundEven.f32 %70
+  %72 = OpBitcast.f32.i32 %71
+  %73 = OpSelect %62, %67, %72
+  %74 = OpBitwiseOr %73, %61
+  %75 = OpSelect %64, %55, %74
+  %76 = OpBitcast.i32.f32 %75
+  %77 = OpFSub.f32 %value, %76
+  %78 = OpConstant.f32 1086918619
+  %79 = OpFMul.f32 %77, %78
+  %80 = OpExtInst.GLSL.std.450.Sin.f32 %79
+  %81 = OpBitcast.f32.i32 %77
+  %83 = OpBitwiseAnd %81, %58
+  %84 = OpBitcast.i32.f32 %83
+  %85 = OpConstant.f32 0
+  %89 = OpBitcast.i32.f32 %61
+  %91 = OpBitwiseAnd %81, %60
+  %92 = OpBitwiseOr %57, %91
+  %93 = OpBitcast.i32.f32 %92
+  %94 = OpFOrdEqual.f32 %84, %85
+  %95 = OpSelect.f32 %94, %89, %80
+  %96 = OpConstant.f32 1056964608
+  %97 = OpFOrdEqual.f32 %84, %96
+  %98 = OpSelect.f32 %97, %89, %95
+  %99 = OpConstant.f32 1048576000
+  %100 = OpFOrdEqual.f32 %84, %99
+  %101 = OpSelect.f32 %100, %93, %98
+  %103 = OpConstant.i32 2139095040
+  %104 = OpBitcast.i32.u32 %59
+  %105 = OpBitcast.i32.u32 %103
+  %106 = OpULessThan.u32 %104, %105
+  %107 = OpConstant.i32 2143289344
+  %108 = OpBitcast.f32.i32 %101
+  %109 = OpSelect %106, %108, %107
+  %result = OpBitcast.i32.f32 %109
   return %result
 }
 
@@ -161,62 +166,68 @@ func.def @periodic_cosine(%first: f32, %second: f32) -> (f32) {
 // ----
 low.func.def target<spirv.logical.core> abi(shader_entry_point) @periodic_cosine(%first: reg<spirv.id : f32>, %second: reg<spirv.id : f32>) -> (reg<spirv.id : f32>) asm {
   %values = OpCompositeConstruct.v2f32 %first, %second
-  %35 = OpBitcast.v2f32.v2i32 %values
-  %36 = OpConstant.i32 0
-  %37 = OpCompositeConstruct.v2i32 %36, %36
-  %38 = OpConstant.i32 1065353216
-  %39 = OpCompositeConstruct.v2i32 %38, %38
-  %40 = OpConstant.i32 2147483647
-  %41 = OpCompositeConstruct.v2i32 %40, %40
-  %42 = OpBitwiseAnd.v2i32 %35, %41
-  %43 = OpConstant.i32 -2147483648
+  %42 = OpBitcast.v2f32.v2i32 %values
+  %43 = OpConstant.i32 0
   %44 = OpCompositeConstruct.v2i32 %43, %43
-  %45 = OpBitwiseAnd.v2i32 %35, %44
-  %46 = OpSLessThan.v2i32 %42, %39
-  %47 = OpConstant.i32 1258291200
+  %45 = OpConstant.i32 1065353216
+  %46 = OpCompositeConstruct.v2i32 %45, %45
+  %47 = OpConstant.i32 2147483647
   %48 = OpCompositeConstruct.v2i32 %47, %47
-  %49 = OpSGreaterThanEqual.v2i32 %42, %48
-  %50 = OpConstant.i32 1056964608
+  %49 = OpBitwiseAnd.v2i32 %42, %48
+  %50 = OpConstant.i32 -2147483648
   %51 = OpCompositeConstruct.v2i32 %50, %50
-  %52 = OpSGreaterThan.v2i32 %42, %51
-  %53 = OpSelect.v2i32 %52, %39, %37
-  %54 = OpSelect.v2i32 %46, %39, %35
-  %55 = OpSelect.v2i32 %49, %39, %54
-  %56 = OpBitcast.v2i32.v2f32 %55
-  %57 = OpExtInst.GLSL.std.450.RoundEven.v2f32 %56
-  %58 = OpBitcast.v2f32.v2i32 %57
-  %59 = OpSelect.v2i32 %46, %53, %58
-  %60 = OpBitwiseOr.v2i32 %59, %45
-  %61 = OpSelect.v2i32 %49, %35, %60
-  %62 = OpBitcast.v2i32.v2f32 %61
-  %63 = OpFSub.v2f32 %values, %62
-  %64 = OpConstant.f32 1086918619
-  %65 = OpCompositeConstruct.v2f32 %64, %64
-  %66 = OpFMul.v2f32 %63, %65
-  %67 = OpExtInst.GLSL.std.450.Cos.v2f32 %66
-  %68 = OpBitcast.v2f32.v2i32 %63
-  %71 = OpBitwiseAnd.v2i32 %68, %41
-  %72 = OpBitcast.v2i32.v2f32 %71
-  %73 = OpConstant.f32 0
-  %74 = OpCompositeConstruct.v2f32 %73, %73
-  %75 = OpConstant.f32 1065353216
-  %76 = OpCompositeConstruct.v2f32 %75, %75
-  %77 = OpConstant.f32 3212836864
-  %78 = OpCompositeConstruct.v2f32 %77, %77
-  %79 = OpFOrdEqual.v2f32 %72, %74
-  %80 = OpSelect.v2f32 %79, %76, %67
-  %81 = OpConstant.f32 1056964608
-  %82 = OpCompositeConstruct.v2f32 %81, %81
-  %83 = OpFOrdEqual.v2f32 %72, %82
-  %84 = OpSelect.v2f32 %83, %78, %80
-  %85 = OpConstant.f32 1048576000
-  %86 = OpCompositeConstruct.v2f32 %85, %85
-  %87 = OpFOrdEqual.v2f32 %72, %86
-  %88 = OpSelect.v2f32 %87, %74, %84
-  %89 = OpFOrdEqual.v2f32 %63, %63
-  %90 = OpConstant.f32 2143289344
-  %91 = OpCompositeConstruct.v2f32 %90, %90
-  %result = OpSelect.v2f32 %89, %88, %91
+  %52 = OpBitwiseAnd.v2i32 %42, %51
+  %53 = OpSLessThan.v2i32 %49, %46
+  %54 = OpConstant.i32 1258291200
+  %55 = OpCompositeConstruct.v2i32 %54, %54
+  %56 = OpSGreaterThanEqual.v2i32 %49, %55
+  %57 = OpConstant.i32 1056964608
+  %58 = OpCompositeConstruct.v2i32 %57, %57
+  %59 = OpSGreaterThan.v2i32 %49, %58
+  %60 = OpSelect.v2i32 %59, %46, %44
+  %61 = OpSelect.v2i32 %53, %46, %42
+  %62 = OpSelect.v2i32 %56, %46, %61
+  %63 = OpBitcast.v2i32.v2f32 %62
+  %64 = OpExtInst.GLSL.std.450.RoundEven.v2f32 %63
+  %65 = OpBitcast.v2f32.v2i32 %64
+  %66 = OpSelect.v2i32 %53, %60, %65
+  %67 = OpBitwiseOr.v2i32 %66, %52
+  %68 = OpSelect.v2i32 %56, %42, %67
+  %69 = OpBitcast.v2i32.v2f32 %68
+  %70 = OpFSub.v2f32 %values, %69
+  %71 = OpConstant.f32 1086918619
+  %72 = OpCompositeConstruct.v2f32 %71, %71
+  %73 = OpFMul.v2f32 %70, %72
+  %74 = OpExtInst.GLSL.std.450.Cos.v2f32 %73
+  %75 = OpBitcast.v2f32.v2i32 %70
+  %78 = OpBitwiseAnd.v2i32 %75, %48
+  %79 = OpBitcast.v2i32.v2f32 %78
+  %80 = OpConstant.f32 0
+  %81 = OpCompositeConstruct.v2f32 %80, %80
+  %82 = OpConstant.f32 1065353216
+  %83 = OpCompositeConstruct.v2f32 %82, %82
+  %84 = OpConstant.f32 3212836864
+  %85 = OpCompositeConstruct.v2f32 %84, %84
+  %86 = OpFOrdEqual.v2f32 %79, %81
+  %87 = OpSelect.v2f32 %86, %83, %74
+  %88 = OpConstant.f32 1056964608
+  %89 = OpCompositeConstruct.v2f32 %88, %88
+  %90 = OpFOrdEqual.v2f32 %79, %89
+  %91 = OpSelect.v2f32 %90, %85, %87
+  %92 = OpConstant.f32 1048576000
+  %93 = OpCompositeConstruct.v2f32 %92, %92
+  %94 = OpFOrdEqual.v2f32 %79, %93
+  %95 = OpSelect.v2f32 %94, %81, %91
+  %98 = OpConstant.i32 2139095040
+  %99 = OpCompositeConstruct.v2i32 %98, %98
+  %100 = OpBitcast.v2i32.v2u32 %49
+  %101 = OpBitcast.v2i32.v2u32 %99
+  %102 = OpULessThan.v2u32 %100, %101
+  %103 = OpConstant.i32 2143289344
+  %104 = OpCompositeConstruct.v2i32 %103, %103
+  %105 = OpBitcast.v2f32.v2i32 %95
+  %106 = OpSelect.v2i32 %102, %105, %104
+  %result = OpBitcast.v2i32.v2f32 %106
   %observed = OpCompositeExtract.v2f32.f32 %result, 1
   return %observed
 }
@@ -231,70 +242,75 @@ func.def @widened_turns(%value: bf16) -> (bf16) {
 
 // ----
 low.func.def target<spirv.logical.core> abi(shader_entry_point) @widened_turns(%value: reg<spirv.id : bf16>) -> (reg<spirv.id : bf16>) asm {
-  %50 = OpFConvert.bf16.f32 %value
-  %51 = OpBitcast.f32.i32 %50
-  %52 = OpConstant.i32 0
-  %53 = OpConstant.i32 1065353216
-  %54 = OpConstant.i32 2147483647
-  %55 = OpBitwiseAnd %51, %54
-  %56 = OpConstant.i32 -2147483648
-  %57 = OpBitwiseAnd %51, %56
-  %58 = OpSLessThan %55, %53
-  %59 = OpConstant.i32 1258291200
-  %60 = OpSGreaterThanEqual %55, %59
-  %61 = OpConstant.i32 1056964608
-  %62 = OpSGreaterThan %55, %61
-  %63 = OpSelect %62, %53, %52
-  %64 = OpSelect %58, %53, %51
-  %65 = OpSelect %60, %53, %64
-  %66 = OpBitcast.i32.f32 %65
-  %67 = OpExtInst.GLSL.std.450.RoundEven.f32 %66
-  %68 = OpBitcast.f32.i32 %67
-  %69 = OpSelect %58, %63, %68
-  %70 = OpBitwiseOr %69, %57
-  %71 = OpSelect %60, %51, %70
-  %72 = OpBitcast.i32.f32 %71
-  %73 = OpFSub.f32 %50, %72
-  %74 = OpConstant.f32 1086918619
-  %75 = OpFMul.f32 %73, %74
-  %76 = OpExtInst.GLSL.std.450.Sin.f32 %75
-  %77 = OpBitcast.f32.i32 %73
-  %79 = OpBitwiseAnd %77, %54
+  %58 = OpFConvert.bf16.f32 %value
+  %59 = OpBitcast.f32.i32 %58
+  %60 = OpConstant.i32 0
+  %61 = OpConstant.i32 1065353216
+  %62 = OpConstant.i32 2147483647
+  %63 = OpBitwiseAnd %59, %62
+  %64 = OpConstant.i32 -2147483648
+  %65 = OpBitwiseAnd %59, %64
+  %66 = OpSLessThan %63, %61
+  %67 = OpConstant.i32 1258291200
+  %68 = OpSGreaterThanEqual %63, %67
+  %69 = OpConstant.i32 1056964608
+  %70 = OpSGreaterThan %63, %69
+  %71 = OpSelect %70, %61, %60
+  %72 = OpSelect %66, %61, %59
+  %73 = OpSelect %68, %61, %72
+  %74 = OpBitcast.i32.f32 %73
+  %75 = OpExtInst.GLSL.std.450.RoundEven.f32 %74
+  %76 = OpBitcast.f32.i32 %75
+  %77 = OpSelect %66, %71, %76
+  %78 = OpBitwiseOr %77, %65
+  %79 = OpSelect %68, %59, %78
   %80 = OpBitcast.i32.f32 %79
-  %84 = OpBitcast.i32.f32 %57
-  %86 = OpBitwiseAnd %77, %56
-  %87 = OpBitwiseOr %53, %86
+  %81 = OpFSub.f32 %58, %80
+  %82 = OpConstant.f32 1086918619
+  %83 = OpFMul.f32 %81, %82
+  %84 = OpExtInst.GLSL.std.450.Sin.f32 %83
+  %85 = OpBitcast.f32.i32 %81
+  %87 = OpBitwiseAnd %85, %62
   %88 = OpBitcast.i32.f32 %87
   %89 = OpConstant.f32 0
-  %90 = OpFOrdEqual.f32 %80, %89
-  %91 = OpSelect.f32 %90, %84, %76
-  %92 = OpConstant.f32 1056964608
-  %93 = OpFOrdEqual.f32 %80, %92
-  %94 = OpSelect.f32 %93, %84, %91
-  %95 = OpConstant.f32 1048576000
-  %96 = OpFOrdEqual.f32 %80, %95
-  %97 = OpSelect.f32 %96, %88, %94
-  %98 = OpFOrdEqual.f32 %73, %73
-  %99 = OpConstant.f32 2143289344
-  %100 = OpSelect.f32 %98, %97, %99
-  %101 = OpBitcast.f32.i32 %100 : reg<spirv.id>
-  %102 = OpConstant.i32 16 : reg<spirv.id>
-  %103 = OpShiftRightLogical %101, %102 : reg<spirv.id>
-  %104 = OpConstant.i32 1 : reg<spirv.id>
-  %105 = OpBitwiseAnd %103, %104 : reg<spirv.id>
-  %106 = OpConstant.i32 32767 : reg<spirv.id>
-  %107 = OpIAdd %106, %105 : reg<spirv.id>
-  %108 = OpIAdd %101, %107 : reg<spirv.id>
-  %109 = OpShiftRightLogical %108, %102 : reg<spirv.id>
-  %110 = OpConstant.i32 2147483647 : reg<spirv.id>
-  %111 = OpBitwiseAnd %101, %110 : reg<spirv.id>
-  %112 = OpConstant.i32 2139095040 : reg<spirv.id>
-  %113 = OpSGreaterThan %111, %112 : reg<spirv.id>
-  %114 = OpConstant.i32 64 : reg<spirv.id>
-  %115 = OpBitwiseOr %103, %114 : reg<spirv.id>
-  %116 = OpSelect %113, %115, %109 : reg<spirv.id>
-  %117 = OpBitcast.i32.v2bf16 %116 : reg<spirv.id>
-  %result = OpCompositeExtract.v2bf16.bf16 %117, 0
+  %93 = OpBitcast.i32.f32 %65
+  %95 = OpBitwiseAnd %85, %64
+  %96 = OpBitwiseOr %61, %95
+  %97 = OpBitcast.i32.f32 %96
+  %98 = OpFOrdEqual.f32 %88, %89
+  %99 = OpSelect.f32 %98, %93, %84
+  %100 = OpConstant.f32 1056964608
+  %101 = OpFOrdEqual.f32 %88, %100
+  %102 = OpSelect.f32 %101, %93, %99
+  %103 = OpConstant.f32 1048576000
+  %104 = OpFOrdEqual.f32 %88, %103
+  %105 = OpSelect.f32 %104, %97, %102
+  %107 = OpConstant.i32 2139095040
+  %108 = OpBitcast.i32.u32 %63
+  %109 = OpBitcast.i32.u32 %107
+  %110 = OpULessThan.u32 %108, %109
+  %111 = OpConstant.i32 2143289344
+  %112 = OpBitcast.f32.i32 %105
+  %113 = OpSelect %110, %112, %111
+  %114 = OpBitcast.i32.f32 %113
+  %115 = OpBitcast.f32.i32 %114 : reg<spirv.id>
+  %116 = OpConstant.i32 16 : reg<spirv.id>
+  %117 = OpShiftRightLogical %115, %116 : reg<spirv.id>
+  %118 = OpConstant.i32 1 : reg<spirv.id>
+  %119 = OpBitwiseAnd %117, %118 : reg<spirv.id>
+  %120 = OpConstant.i32 32767 : reg<spirv.id>
+  %121 = OpIAdd %120, %119 : reg<spirv.id>
+  %122 = OpIAdd %115, %121 : reg<spirv.id>
+  %123 = OpShiftRightLogical %122, %116 : reg<spirv.id>
+  %124 = OpConstant.i32 2147483647 : reg<spirv.id>
+  %125 = OpBitwiseAnd %115, %124 : reg<spirv.id>
+  %126 = OpConstant.i32 2139095040 : reg<spirv.id>
+  %127 = OpSGreaterThan %125, %126 : reg<spirv.id>
+  %128 = OpConstant.i32 64 : reg<spirv.id>
+  %129 = OpBitwiseOr %117, %128 : reg<spirv.id>
+  %130 = OpSelect %127, %129, %123 : reg<spirv.id>
+  %131 = OpBitcast.i32.v2bf16 %130 : reg<spirv.id>
+  %result = OpCompositeExtract.v2bf16.bf16 %131, 0
   return %result
 }
 
@@ -423,23 +439,5 @@ func.def @strict_sine(%value: f32) -> (f32) {
 func.def @binary64_cosine(%value: f64) -> (f64) {
   // ERROR@+1: LOWERING/036 {op_name="scalar.cosf", phase_name="legalize-math", policy_name="spirv-math", math_op="cosf", lane_domain="scalar", element_type="f64", constraint_key="math.trigonometric.f16_f32"}
   %result = scalar.cosf<afn> %value : f64
-  func.return %result : f64
-}
-
-// ====
-// RUN: emit spirv-low target=spirv:vulkan1.3+bda+extended-types
-
-func.def @strict_turns(%value: bf16) -> (bf16) {
-  // ERROR@+1: LOWERING/036 {op_name="scalar.costurnsf", phase_name="legalize-math", policy_name="spirv-math", math_op="costurnsf", lane_domain="scalar", element_type="bf16", constraint_key="math.transcendental.afn"}
-  %result = scalar.costurnsf %value : bf16
-  func.return %result : bf16
-}
-
-// ====
-// RUN: emit spirv-low target=spirv:vulkan1.3+bda+extended-types
-
-func.def @binary64_turns(%value: f64) -> (f64) {
-  // ERROR@+1: LOWERING/036 {op_name="scalar.sinturnsf", phase_name="legalize-math", policy_name="spirv-math", math_op="sinturnsf", lane_domain="scalar", element_type="f64", constraint_key="math.trigonometric.f32_evaluation"}
-  %result = scalar.sinturnsf<afn> %value : f64
   func.return %result : f64
 }

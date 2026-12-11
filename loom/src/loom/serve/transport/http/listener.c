@@ -36,8 +36,8 @@ struct loom_serve_http_listener_t {
   char path[IREE_ASYNC_ADDRESS_MAX_FORMAT_LENGTH];
   // Per-connection bounded send policy copied during construction.
   iree_net_stream_carrier_options_t send;
-  // Immutable browser-origin trust established by the listener binding.
-  loom_serve_http_origin_source_t origin_source;
+  // Copied to each accepted carrier, including after listener retirement.
+  loom_serve_http_binding_t binding;
   // Joins publication and final callback accesses with retirement queries.
   iree_slim_mutex_t mutex;
   // Advisory wake for listener pressure and retirement, not model readiness.
@@ -110,8 +110,8 @@ static void loom_serve_http_listener_completed(
   }
   if (admit && listener->admission.carrier &&
       loom_serve_http_server_try_accept(
-          listener->server, listener->admission.carrier,
-          listener->origin_source, &listener->admission.values[0])) {
+          listener->server, listener->admission.carrier, listener->binding,
+          &listener->admission.values[0])) {
     listener->admission.carrier = NULL;
   }
 
@@ -272,11 +272,61 @@ loom_serve_http_listener_options_t loom_serve_http_listener_options_default(
     void) {
   loom_serve_http_listener_options_t options = {
       .address = IREE_SV("127.0.0.1:8080"),
+      .access = LOOM_SERVE_HTTP_ACCESS_DEFAULT,
       .backlog = 64,
       .send = iree_net_stream_carrier_options_default(),
   };
   options.send.max_send_operations = 8;
   return options;
+}
+
+iree_status_t loom_serve_http_listener_parse_binding(
+    iree_string_view_t binding, loom_serve_http_listener_options_t* options) {
+  iree_string_view_t grants, address;
+  // An abstract or filesystem Unix address may itself contain '@'.
+  if (iree_string_view_starts_with(binding, IREE_SV("unix:")) ||
+      iree_string_view_split(binding, '@', &grants, &address) < 0) {
+    options->address = binding;
+    options->access = LOOM_SERVE_HTTP_ACCESS_DEFAULT;
+    return iree_ok_status();
+  }
+  static const struct {
+    const char* name;
+    loom_serve_http_access_t access;
+  } scopes[] = {
+      {"infer", LOOM_SERVE_HTTP_ACCESS_INFER},
+      {"manage", LOOM_SERVE_HTTP_ACCESS_MANAGE},
+      {"observe", LOOM_SERVE_HTTP_ACCESS_OBSERVE},
+      {"conversation",
+       LOOM_SERVE_HTTP_PAGE_CONVERSATION | LOOM_SERVE_HTTP_ACCESS_INFER},
+      {"management",
+       LOOM_SERVE_HTTP_PAGE_MANAGEMENT | LOOM_SERVE_HTTP_ACCESS_MANAGE},
+      {"telemetry",
+       LOOM_SERVE_HTTP_PAGE_TELEMETRY | LOOM_SERVE_HTTP_ACCESS_OBSERVE},
+  };
+  loom_serve_http_access_t access = 0;
+  iree_string_view_t grant;
+  bool more = false;
+  do {
+    more = iree_string_view_split(grants, '+', &grant, &grants) >= 0;
+    loom_serve_http_access_t bits = 0;
+    for (iree_host_size_t i = 0; i < IREE_ARRAYSIZE(scopes); ++i) {
+      if (iree_string_view_equal(grant,
+                                 iree_make_cstring_view(scopes[i].name))) {
+        bits = scopes[i].access;
+        break;
+      }
+    }
+    if (!bits) {
+      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                              "unknown listener grant '%.*s'", (int)grant.size,
+                              grant.data);
+    }
+    access |= bits;
+  } while (more);
+  options->address = address;
+  options->access = access;
+  return iree_ok_status();
 }
 
 iree_status_t loom_serve_http_listener_allocate(
@@ -304,7 +354,8 @@ iree_status_t loom_serve_http_listener_allocate(
                                              (void**)&listener));
   listener->host_allocator = host_allocator;
   listener->server = server;
-  listener->origin_source =
+  listener->binding.access = options->access;
+  listener->binding.origin_source =
       is_unix ? LOOM_SERVE_HTTP_ORIGIN_RELAY : LOOM_SERVE_HTTP_ORIGIN_DIRECT;
   listener->admission.semaphores[0] =
       loom_serve_http_server_capacity_semaphore(server);

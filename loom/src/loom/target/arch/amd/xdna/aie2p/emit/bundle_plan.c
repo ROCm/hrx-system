@@ -1535,8 +1535,7 @@ static iree_status_t loom_aie2p_bundle_plan_append_terminator(
   iree_status_t status = iree_ok_status();
   for (uint8_t i = 0;
        i < block_analysis->branches.count && iree_status_is_ok(status); ++i) {
-    const loom_aie2p_block_branch_t* branch =
-        &block_analysis->branches.values[i];
+    const loom_aie_branch_t* branch = &block_analysis->branches.values[i];
     const loom_aie2p_encoded_slot_t encoded_branch =
         loom_aie2p_bundle_plan_encode_branch(
             builder, block_analysis->terminator_packet_index,
@@ -1763,7 +1762,7 @@ static iree_status_t loom_aie2p_bundle_plan_snapshot_hardware_loop(
 static void loom_aie2p_bundle_plan_restore_hardware_loop(
     loom_aie2p_bundle_plan_builder_t* builder,
     const loom_aie2p_hardware_loop_snapshot_t* snapshot,
-    const loom_aie2p_hardware_loop_analysis_t* loop) {
+    const loom_aie_counted_loop_t* loop) {
   for (iree_host_size_t i = snapshot->read_only_data_fixup_count;
        i < builder->read_only_data_fixup_count; ++i) {
     const uint32_t scheduled_packet_index =
@@ -1884,7 +1883,7 @@ static iree_status_t loom_aie2p_bundle_plan_append_loop_setup_instruction(
 // events and resource reservations introduced by native realization.
 static iree_status_t loom_aie2p_bundle_plan_check_hardware_loop_recurrence(
     loom_aie2p_bundle_plan_builder_t* builder, uint32_t body_issue_cycle,
-    uint16_t trip_count, bool* out_admitted) {
+    uint32_t trip_count, bool* out_admitted) {
   *out_admitted = false;
   IREE_ASSERT_NE(builder->recurrence_instruction_count, 0u);
   IREE_ASSERT_LT(body_issue_cycle, builder->next_issue_cycle);
@@ -2021,14 +2020,14 @@ loom_aie2p_bundle_plan_effective_block_alignment(
 static iree_status_t loom_aie2p_bundle_plan_try_append_hardware_loop_impl(
     loom_aie2p_bundle_plan_builder_t* builder,
     loom_aie2p_bundle_plan_analysis_t* analysis,
-    const loom_aie2p_hardware_loop_analysis_t* loop,
+    const loom_aie_counted_loop_t* loop,
     const loom_aie2p_hardware_loop_snapshot_t* snapshot, bool* out_selected) {
-  IREE_ASSERT_EQ(builder->current_block_index, loop->preheader_block_index);
+  IREE_ASSERT_EQ(builder->current_block_index + 1u, loop->header_block_index);
   builder->pending.minimum_issue_cycle = builder->next_issue_cycle;
   builder->pending.end_cycle = builder->next_issue_cycle;
 
   const uint32_t logical_issue_cycle =
-      analysis->blocks[loop->preheader_block_index].terminator_issue_cycle;
+      analysis->blocks[builder->current_block_index].terminator_issue_cycle;
   const iree_host_size_t setup_bundle_start = builder->bundle_count;
   IREE_RETURN_IF_ERROR(loom_aie2p_bundle_plan_append_loop_setup_instruction(
       builder, AIE2P_CORE_DESCRIPTOR_REF_STATE_LOOP_COUNT_SHORT,
@@ -2191,7 +2190,7 @@ static iree_status_t loom_aie2p_bundle_plan_try_append_hardware_loop_impl(
 static iree_status_t loom_aie2p_bundle_plan_try_append_hardware_loop(
     loom_aie2p_bundle_plan_builder_t* builder,
     loom_aie2p_bundle_plan_analysis_t* analysis,
-    const loom_aie2p_hardware_loop_analysis_t* loop, bool* out_selected) {
+    const loom_aie_counted_loop_t* loop, bool* out_selected) {
   *out_selected = false;
   const iree_arena_checkpoint_t scratch_checkpoint =
       iree_arena_checkpoint_save(builder->scratch_arena);
@@ -2422,7 +2421,7 @@ static iree_status_t loom_aie2p_bundle_plan_build_impl(
        block_index < (uint32_t)frame->schedule.block_count;) {
     const loom_aie2p_block_analysis_t* block_analysis =
         &analysis.blocks[block_index];
-    if (block_analysis->hardware_loop.is_candidate) {
+    if (block_analysis->hardware_loop.trip_count) {
       bool selected = false;
       IREE_RETURN_IF_ERROR(loom_aie2p_bundle_plan_try_append_hardware_loop(
           &builder, &analysis, &block_analysis->hardware_loop, &selected));

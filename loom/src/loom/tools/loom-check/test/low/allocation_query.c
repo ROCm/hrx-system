@@ -9,9 +9,11 @@
 #include "loom/codegen/low/allocation.h"
 #include "loom/codegen/low/allocation/live_range.h"
 #include "loom/codegen/low/allocation_materialization.h"
+#include "loom/codegen/low/diagnostics.h"
 #include "loom/codegen/low/storage_lease.h"
 #include "loom/codegen/low/text_asm.h"
 #include "loom/format/text/printer.h"
+#include "loom/ops/op_defs.h"
 #include "loom/tools/loom-check/diagnostics.h"
 #include "loom/tools/loom-check/test/low/native_emit.h"
 #include "loom/tools/loom-check/test/low/providers.h"
@@ -582,18 +584,17 @@ static iree_status_t loom_check_test_low_allocation_append_move_location(
 
 static iree_status_t loom_check_test_low_allocation_append_edge_moves(
     const loom_low_allocation_table_t* allocation,
+    const loom_low_allocation_edge_copy_group_t* group,
     iree_string_builder_t* builder) {
-  if (allocation->edge_copy_group_count != 1) {
-    return iree_make_status(
-        IREE_STATUS_FAILED_PRECONDITION,
-        "low-allocation-query edge-moves requires exactly one edge-copy "
-        "group; found %" PRIhsz,
-        allocation->edge_copy_group_count);
-  }
-  const loom_low_move_range_t moves =
-      allocation->edge_copy_groups[0].move_group.moves;
+  const loom_op_t* branch = group->terminator_op;
+  const iree_string_view_t from =
+      loom_low_diagnostic_block_name(allocation->module, branch->parent_block);
+  const iree_string_view_t to = loom_low_diagnostic_block_name(
+      allocation->module, loom_direct_branch_dest(branch));
+  const loom_low_move_range_t moves = group->move_group.moves;
   IREE_RETURN_IF_ERROR(iree_string_builder_append_format(
-      builder, "edge moves: %" PRIhsz "\n", moves.count));
+      builder, "edge %.*s -> %.*s: moves=%" PRIhsz "\n", (int)from.size,
+      from.data, (int)to.size, to.data, moves.count));
   for (iree_host_size_t i = 0; i < moves.count; ++i) {
     const loom_low_move_t* move = &allocation->moves[moves.start + i];
     IREE_RETURN_IF_ERROR(iree_string_builder_append_cstring(builder, "move "));
@@ -677,8 +678,13 @@ static iree_status_t loom_check_test_low_allocation_execute(
   }
   if (iree_any_bit_set(options.flags,
                        LOOM_CHECK_TEST_ALLOCATION_OPTION_FLAG_EDGE_MOVES)) {
-    IREE_RETURN_IF_ERROR(
-        loom_check_test_low_allocation_append_edge_moves(allocation, output));
+    IREE_RETURN_IF_ERROR(iree_string_builder_append_format(
+        output, "payload edges: %" PRIhsz "\n",
+        allocation->edge_copy_group_count));
+    for (iree_host_size_t i = 0; i < allocation->edge_copy_group_count; ++i) {
+      IREE_RETURN_IF_ERROR(loom_check_test_low_allocation_append_edge_moves(
+          allocation, &allocation->edge_copy_groups[i], output));
+    }
   }
 
   const bool has_value_queries =

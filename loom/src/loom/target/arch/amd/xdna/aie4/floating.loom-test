@@ -1,0 +1,137 @@
+// RUN: emit source-low output=low
+
+aie4.target<core> @core
+
+// The two X halves supply distinct streams. The second pair product
+// consumes the first directly even though the numeric mode changes.
+func.def target(@core) @chain(%x: vector<2x32xf16>, %y: vector<2x32xbf16>, %seed: vector<2x16xf32>) -> (vector<2x16xf32>) {
+  %a = vector.dot2f %x, %x, %seed : vector<2x32xf16>, vector<2x32xf16>, vector<2x16xf32>
+  %b = vector.dot2f %y, %y, %a : vector<2x32xbf16>, vector<2x32xbf16>, vector<2x16xf32>
+  func.return %b : vector<2x16xf32>
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @chain(%x: reg<aie4.x x2>, %y: reg<aie4.x x2>, %seed: reg<aie4.x x2>) -> (reg<aie4.x x2>) asm {
+  %10 = slice %x[0] : reg<aie4.x x2> -> reg<aie4.x>
+  %11 = slice %x[1] : reg<aie4.x x2> -> reg<aie4.x>
+  %14 = mov.rv8 26
+  %15 = vshuffle.x %10, %11, %14
+  %17 = mov.rv8 27
+  %18 = vshuffle.x %10, %11, %17
+  %20 = mov.rv8 778
+  %21 = vmac.f %seed, %15, %15, %20
+  %a = vmac.f %21, %18, %18, %20
+  %23 = slice %y[0] : reg<aie4.x x2> -> reg<aie4.x>
+  %24 = slice %y[1] : reg<aie4.x x2> -> reg<aie4.x>
+  %28 = vshuffle.x %23, %24, %14
+  %31 = vshuffle.x %23, %24, %17
+  %33 = mov.rv8 874
+  %34 = vmac.f %a, %28, %28, %33
+  %b = vmac.f %34, %31, %31, %33
+  return %b
+}
+
+// ====
+
+aie4.target<core> @core
+
+// Only the low lanes are live. A proven positive zero needs no seed.
+func.def target(@core) @zero_seed(%x: vector<32xbf16>, %w: vector<32xbf16>) -> (vector<16xf32>) {
+  %initial = vector.splatf 0.0 : vector<16xf32>
+  %dot = vector.dot2f %x, %w, %initial : vector<32xbf16>, vector<32xbf16>, vector<16xf32>
+  func.return %dot : vector<16xf32>
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @zero_seed(%x: reg<aie4.x>, %w: reg<aie4.x>) -> (reg<aie4.x x2>) asm {
+  %8 = mov.rv8 26
+  %9 = vshuffle.x %x, %x, %8
+  %10 = vshuffle.x %w, %w, %8
+  %11 = mov.rv8 27
+  %12 = vshuffle.x %x, %x, %11
+  %13 = vshuffle.x %w, %w, %11
+  %14 = mov.rv8 874
+  %15 = vmul.f %9, %10, %14
+  %dot = vmac.f %15, %12, %13, %14
+  return %dot
+}
+
+// ====
+
+// RUN: emit source-low output=low
+
+aie4.target<core> @core
+
+// Keep scalar restrictions at the instruction ports. The FMA is fused
+// even without permission to contract a separate multiply and add.
+func.def target(@core) @scalar_arithmetic(%a: f32, %b: f32, %c: f32, %pick: i1) -> (f32, f32) {
+  %delta = scalar.subf<afn> %b, %a : f32
+  %sum = scalar.addf<afn> %delta, %c : f32
+  %product = scalar.mulf<afn> %a, %sum : f32
+  %fused = scalar.fmaf<afn> %a, %b, %c : f32
+  %selected = scf.select %pick, %product, %fused : f32
+  func.return %selected, %fused : f32, f32
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @scalar_arithmetic(%a: reg<aie4.r>, %b: reg<aie4.r>, %c: reg<aie4.r>, %pick: reg<aie4.r>) -> (reg<aie4.r>, reg<aie4.r>) asm {
+  %17 = copy %b : reg<aie4.r> -> reg<aie4.rs8>
+  %18 = copy %a : reg<aie4.r> -> reg<aie4.rs8>
+  %19 = sub.f %17, %18
+  %delta = copy %19 : reg<aie4.rs8> -> reg<aie4.r>
+  %21 = copy %delta : reg<aie4.r> -> reg<aie4.rs8>
+  %22 = copy %c : reg<aie4.r> -> reg<aie4.rs8>
+  %23 = add.f %21, %22
+  %sum = copy %23 : reg<aie4.rs8> -> reg<aie4.r>
+  %25 = copy %a : reg<aie4.r> -> reg<aie4.rs8>
+  %26 = copy %sum : reg<aie4.r> -> reg<aie4.rs8>
+  %27 = mul.f %25, %26
+  %product = copy %27 : reg<aie4.rs8> -> reg<aie4.r>
+  %29 = copy %c : reg<aie4.r> -> reg<aie4.rs8>
+  %30 = copy %a : reg<aie4.r> -> reg<aie4.rs8>
+  %31 = copy %b : reg<aie4.r> -> reg<aie4.rs8>
+  %32 = mac.f %29, %30, %31
+  %fused = copy %32 : reg<aie4.rs8> -> reg<aie4.r>
+  %34 = copy %pick : reg<aie4.r> -> reg<aie4.rsel>
+  %selected = sel.nez %product, %fused, %34
+  return %selected, %fused
+}
+
+// ====
+
+// RUN: emit source-low output=low
+
+aie4.target<core> @core
+
+// The Y datapath covers all 32 lanes. Add/sub and mul/mac have
+// different controls. Preserve the order of the FMA's three sources.
+func.def target(@core) @vector_arithmetic(%a: vector<4x8xf32>, %b: vector<4x8xf32>) -> (vector<4x8xf32>) {
+  %delta = vector.subf<afn> %b, %a : vector<4x8xf32>
+  %sum = vector.addf<afn> %a, %b : vector<4x8xf32>
+  %product = vector.mulf<afn> %delta, %sum : vector<4x8xf32>
+  %result = vector.fmaf<afn> %a, %b, %product : vector<4x8xf32>
+  func.return %result : vector<4x8xf32>
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @vector_arithmetic(%a: reg<aie4.x x2>, %b: reg<aie4.x x2>) -> (reg<aie4.x x2>) asm {
+  %10 = mov.rv8 0
+  %delta = vsub.f32 %b, %a, %10
+  %sum = vadd.f32 %a, %b, %10
+  %14 = mov.rv8 794
+  %product = vmul.f32 %delta, %sum, %14
+  %result = vmac.f32 %product, %a, %b, %14
+  return %result
+}
+
+// ====
+
+// RUN: pass target=amd.xdna.aie4:core legalize-math
+
+// Known finite values can still underflow. Only AFN permits the
+// native arithmetic's treatment of subnormal inputs and results.
+func.def @finite_is_not_normal(%a: f32, %b: f32) -> (f32) {
+  // ERROR@+1: LOWERING/036 {op_name="scalar.addf", phase_name="legalize-math", policy_name="aie4-math", math_op="addf", lane_domain="scalar", element_type="f32", constraint_key="math.subnormal.afn"}
+  %sum = scalar.addf<nnan|ninf> %a, %b : f32
+  func.return %sum : f32
+}

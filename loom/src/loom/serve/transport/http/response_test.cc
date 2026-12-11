@@ -211,7 +211,9 @@ class HttpResponseTest : public ::testing::Test {
     IREE_ASSERT_OK(iree_net_carrier_activate(client_));
     uint64_t wait_value = 0;
     const bool accepted = loom_serve_http_server_try_accept(
-        server_, peer, LOOM_SERVE_HTTP_ORIGIN_DIRECT, &wait_value);
+        server_, peer,
+        {LOOM_SERVE_HTTP_ORIGIN_DIRECT, LOOM_SERVE_HTTP_ACCESS_DEFAULT},
+        &wait_value);
     if (!accepted) {
       iree_net_carrier_release(peer);
     }
@@ -358,7 +360,9 @@ class HttpResponseAdmissionTest : public ::testing::Test {
     carrier_.Initialize();
     uint64_t wait_value = 0;
     ASSERT_TRUE(loom_serve_http_server_try_accept(
-        server_, &carrier_.base, LOOM_SERVE_HTTP_ORIGIN_DIRECT, &wait_value));
+        server_, &carrier_.base,
+        {LOOM_SERVE_HTTP_ORIGIN_DIRECT, LOOM_SERVE_HTTP_ACCESS_DEFAULT},
+        &wait_value));
   }
 
   void TearDown() override {

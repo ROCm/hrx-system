@@ -928,7 +928,8 @@ static iree_status_t loom_aie2p_program_count_storage(
         tile->dma.channel_counts[0] + tile->dma.channel_counts[1], 2,
         &compute_dma_lifecycle_record_count));
   }
-  iree_host_size_t array_record_capacity = 0;
+  // Clear every permit in the establishing range and grant it in control.
+  iree_host_size_t array_record_capacity = plan->source_lock_count;
   IREE_RETURN_IF_ERROR(loom_aie2p_program_add_scaled_capacity(
       plan->worker_plan_count, 4, &array_record_capacity));
   IREE_RETURN_IF_ERROR(loom_aie2p_program_add_capacity(dma_service_tile_count,
@@ -952,7 +953,7 @@ static iree_status_t loom_aie2p_program_count_storage(
       LOOM_AIE2P_COMPUTE_DMA_BUFFER_DESCRIPTOR_WORD_COUNT,
       &array_word_capacity));
 
-  iree_host_size_t control_record_capacity = 0;
+  iree_host_size_t control_record_capacity = plan->source_lock_count;
   IREE_RETURN_IF_ERROR(loom_aie2p_program_add_scaled_capacity(
       plan->binding_plan_count, 4, &control_record_capacity));
   iree_host_size_t control_word_capacity = 0;
@@ -994,6 +995,22 @@ static iree_status_t loom_aie2p_program_build_array(
     }
   }
   for (iree_host_size_t i = 0; i < builder->plan->worker_plan_count; ++i) {
+    if (builder->plan->workers[i].source_record_count) {
+      // Clear stale permits under reset. Both establishing and continuation
+      // commands grant a single invocation before queuing their shim tasks.
+      const loom_aie2p_array_worker_plan_t* worker =
+          &builder->plan->worker_plans[i];
+      const uint16_t indices[] = {worker->source_lock};
+      const loom_aie2p_register_update_t permit =
+          loom_aie2p_program_resolve_field_update(
+              builder->plan,
+              LOOM_XDNA_REGISTER_FIELD_COMPUTE_MEMORY_LOCK_VALUE_VALUE,
+              worker->coordinate, indices, 1);
+      loom_aie2p_program_append_register_write32(&builder->array,
+                                                 permit.address, 0);
+      loom_aie2p_program_append_register_write32(&builder->control,
+                                                 permit.address, permit.value);
+    }
     loom_aie2p_program_append_tile_program_load(&builder->array, (uint32_t)i);
   }
   loom_aie2p_program_append_owned_compute_dma_resets(
