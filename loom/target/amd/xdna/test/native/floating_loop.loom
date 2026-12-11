@@ -72,3 +72,59 @@ check.scenario @reuse_input {
   }
   check.return
 }
+
+// Each row reenters two short inner loops from a software branch. The
+// last step of the first loop crosses its upper bound (1 + 3 * 2051).
+kernel.def @scale_rows() {
+  %unit = index.constant 1 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
+} launch(%arg: buffer) {
+  %base = buffer.assume.alignment %arg {minimum_alignment = 64} : buffer
+  %origin = index.constant 0 : offset
+  %data = buffer.view %base[%origin] : buffer -> view<4xf32>
+  %begin = index.constant 0 : index
+  %end = index.constant 4 : index
+  %unit = index.constant 1 : index
+  %stride = index.constant 3 : index
+  %limit = index.constant 6153 : index
+  scf.for %i = [%begin to %end step %unit] {
+    %seed = view.load %data[%i] : view<4xf32> -> f32
+    %accumulated = scf.for %j = [%unit to %limit step %stride](%x = %seed : f32) -> (f32) {
+      %next = scalar.addf<afn> %x, %seed : f32
+      scf.yield %next : f32
+    }
+    %scaled = scf.for %j = [%begin to %stride step %unit](%y = %accumulated : f32) -> (f32) {
+      %twice = scalar.addf<afn> %y, %y : f32
+      scf.yield %twice : f32
+    }
+    view.store %scaled, %data[%i] : f32, view<4xf32>
+  }
+  kernel.return
+}
+
+// One seed plus 2,051 copies of it, doubled three times. These values
+// remain exact in F32 throughout, including the negative rows.
+func.def @scale_reference(%arg: buffer) {
+  %origin = index.constant 0 : offset
+  %data = buffer.view %arg[%origin] : buffer -> view<4xf32>
+  %factor = scalar.constant 16416.0 : f32
+  %begin = index.constant 0 : index
+  %end = index.constant 4 : index
+  %unit = index.constant 1 : index
+  scf.for %i = [%begin to %end step %unit] {
+    %seed = view.load %data[%i] : view<4xf32> -> f32
+    %scaled = scalar.mulf %seed, %factor : f32
+    view.store %scaled, %data[%i] : f32, view<4xf32>
+  }
+  func.return
+}
+
+check.scenario @reenter_inner_loops {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %data = check.generate.iota offset(-1.5) step(1.0) : tensor<4xf32>
+    check.compare<@scale_rows, @scale_reference>(%data) : (tensor<4xf32>) -> () {
+      check.expect.bitwise actual(%data) expected(%data) : tensor<4xf32>
+    }
+  }
+  check.return
+}
