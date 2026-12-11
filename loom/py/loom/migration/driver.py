@@ -18,7 +18,7 @@ from typing import Any
 
 from loom.diagnostics import DiagnosticSeverity, SourceRange
 from loom.format.bytecode.writer import FORMAT_VERSION, MAGIC
-from loom.format.text.parser import Parser
+from loom.format.source_registry import create_source_parser, source_ops, source_types
 from loom.format.text.tokenizer import ParseError
 from loom.migration.loom_test import LoomTestCase, rewrite_loom_test_inputs
 from loom.migration.rules import (
@@ -340,9 +340,7 @@ def validate_current_source(
     filename: Path | None = None,
 ) -> tuple[MigrationFileDiagnostic, ...]:
     """Validates source text with the current strict Loom parser."""
-    parser = Parser()
-    parser.register_ops(default_migration_ops())
-    parser.register_types(default_migration_types())
+    parser = create_source_parser()
     try:
         parser.parse(text, str(filename) if filename is not None else "<input>")
     except ParseError as exc:
@@ -412,40 +410,12 @@ def check_bytecode_version(
 
 def default_migration_ops() -> tuple[Any, ...]:
     """Returns the broad current op registry used by migration validation."""
-    import loom
-    from loom.dialect.config import ALL_CONFIG_OPS
-    from loom.dialect.template import ALL_TEMPLATE_OPS
-    from loom.target.arch.amd.xdna.aie2p.dialect import ALL_AIE2P_OPS
-    from loom.target.arch.amdgpu.dialect import ALL_AMDGPU_OPS
-    from loom.target.arch.spirv.dialect import ALL_SPIRV_OPS
-    from loom.target.arch.vm.dialect import ALL_VM_OPS
-    from loom.target.arch.wasm.dialect import ALL_WASM_OPS
-    from loom.target.arch.x86.dialect import ALL_X86_OPS
-
-    return (
-        *loom.default_ops(),
-        *ALL_CONFIG_OPS,
-        *ALL_TEMPLATE_OPS,
-        *ALL_AIE2P_OPS,
-        *ALL_AMDGPU_OPS,
-        *ALL_SPIRV_OPS,
-        *ALL_VM_OPS,
-        *ALL_WASM_OPS,
-        *ALL_X86_OPS,
-    )
+    return source_ops()
 
 
 def default_migration_types() -> tuple[Any, ...]:
     """Returns the broad current type registry used by migration validation."""
-    import loom
-    from loom.target.arch.spirv.dialect import ALL_SPIRV_TYPES
-    from loom.target.arch.vm.dialect import ALL_VM_TYPES
-
-    return (
-        *loom.default_types(),
-        *ALL_SPIRV_TYPES,
-        *ALL_VM_TYPES,
-    )
+    return source_types()
 
 
 @cache
