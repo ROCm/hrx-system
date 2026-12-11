@@ -242,6 +242,7 @@ loom_cc_library(
         "//loom/src/loom/target/arch/amd/xdna/array:invocation",
         "//loom/src/loom/target/arch/amd/xdna/array:kernel_realization",
         "//loom/src/loom/target/arch/amd/xdna/array:worker",
+        "//loom/src/loom/util:cfg_execution",
     ],
 )
 

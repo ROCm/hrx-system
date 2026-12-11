@@ -114,6 +114,12 @@ zero. The [dot product example](https://github.com/ROCm/hrx-system/blob/main/loo
 keeps the sums in registers across two updates and also computes a
 zero-seeded sum of squares.
 
+A loop can carry several sums and reuse each input across rows. The
+[two-row reduction](https://github.com/ROCm/hrx-system/blob/main/loom/target/amd/xdna/test/native/floating_loop.loom)
+loads 32 BF16 inputs per iteration and updates two independent F32
+vectors. Both stay in registers until the loop exits. The same source
+runs on AIE2P and AIE4.
+
 On AIE4, a 16-, 32-, 64-, or 128-byte vector transfer accesses exactly
 that many bytes in tile SRAM, even when the arithmetic uses a larger
 register. The [slice example](https://github.com/ROCm/hrx-system/blob/main/loom/target/amd/xdna/test/native/vector_slices.loom)
@@ -127,8 +133,10 @@ Each program must fit in its tile's instruction memory. The
 and DMA make independent progress.
 
 On AIE4, the controller moves dense, word-aligned slices between invocation
-buffers and FIFO slots. A worker uses fixed offsets in its own tile's SRAM.
-In tile SRAM a byte panel needs 64-byte alignment. An i32 accumulator
+buffers and FIFO slots. A core can loop, branch, and index those
+slots in its own tile's SRAM. Each FIFO acquire, reserve, release, or
+publish site must execute exactly once per invocation. A byte panel
+needs 64-byte alignment. An i32 accumulator
 occupies 256 contiguous bytes with 128-byte alignment on AIE4 and 64-byte
 alignment on AIE2P.
 

@@ -75,6 +75,7 @@ _VM_REFERENCE_COMPATIBLE_WITH = loom_config_compatible_with([
     for name in [
         "dma_round_trip",
         "floating_dot",
+        "floating_loop",
         "matrix_panel_reuse",
         "matrix_partial_output",
         "matrix_saturation",
