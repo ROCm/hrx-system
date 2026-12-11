@@ -186,10 +186,20 @@ iree_status_t loom_vector_packet_component_candidate_bits(
     uint32_t source_lane_count, uint64_t* out_candidate_bits,
     uint64_t* out_producer_closure_candidate_bits);
 
+// How the target can realize a memory packet at the selected lane count.
+typedef enum loom_vector_packet_memory_support_e {
+  LOOM_VECTOR_PACKET_MEMORY_UNSUPPORTED = 0,
+  // Target-specific lowering or scalar transfers can realize this shape.
+  LOOM_VECTOR_PACKET_MEMORY_POLICY,
+  // The projected source memory operation selected an actual target rule.
+  LOOM_VECTOR_PACKET_MEMORY_NATIVE,
+} loom_vector_packet_memory_support_t;
+
 iree_status_t loom_vector_packet_memory_shape_constrain(
     loom_target_legalization_context_t* context, const loom_op_t* op,
     const loom_target_vector_packet_policy_t* policy, loom_type_t vector_type,
-    loom_vector_packet_shape_t* inout_shape, bool* out_supported);
+    loom_vector_packet_shape_t* inout_shape,
+    loom_vector_packet_memory_support_t* out_support);
 
 // Selects the widest target-native memory packet no larger than
 // |maximum_lane_count|. The query projects the authored vector width directly

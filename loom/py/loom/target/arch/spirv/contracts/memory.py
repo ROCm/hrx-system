@@ -12,6 +12,7 @@ from loom.error.spirv import ERR_SPIRV_028, ERR_SPIRV_029
 from loom.error.target import ERR_TARGET_050
 from loom.target.arch.spirv.contracts.descriptor_rule import (
     descriptor_feature_guards,
+    emit_descriptor_op,
     logical_core_descriptor,
 )
 from loom.target.arch.spirv.scalar_memory import (
@@ -19,8 +20,11 @@ from loom.target.arch.spirv.scalar_memory import (
     StorageBufferVector,
 )
 from loom.target.contracts import (
+    DescriptorResultType,
+    EmitDescriptorOp,
     Guard,
     GuardDiagnostic,
+    Scalar,
     SourceMemoryAddressBase,
     SourceMemoryAddressCoordinateType,
     SourceMemoryAddressMaterializer,
@@ -29,6 +33,7 @@ from loom.target.contracts import (
     SourceMemoryIntegerConversion,
     SourceMemoryOperation,
     SourceMemoryRootKind,
+    ValueRef,
     i64_param,
     source_memory_minimum_alignment_param,
     string_param,
@@ -40,6 +45,43 @@ from loom.target.contracts import (
 WRITABLE_STORAGE_BUFFER_MEMORY_SPACES = ("unknown", "generic", "global", "descriptor")
 STORAGE_BUFFER_MEMORY_SPACES = (*WRITABLE_STORAGE_BUFFER_MEMORY_SPACES, "constant")
 WORKGROUP_MEMORY_SPACES = ("workgroup",)
+
+
+def storage_payload_load_emits(
+    scalar: StorageBufferScalar, source: ValueRef, result: ValueRef
+) -> tuple[EmitDescriptorOp, ...]:
+    """Zero-extends a restricted storage value before it reaches arithmetic."""
+    wide = ValueRef.temporary("unsigned_payload")
+    return (
+        emit_descriptor_op(
+            descriptor=logical_core_descriptor(
+                f"spirv.op_u_convert.storage_buffer.{scalar.suffix}.u32"
+            ),
+            operands={"input": source},
+            results={"dst": wide},
+            result_types={"dst": DescriptorResultType()},
+        ),
+        emit_descriptor_op(
+            descriptor=logical_core_descriptor("spirv.op_bitcast.u32.i32"),
+            operands={"input": wide},
+            results={"dst": result},
+            result_types={"dst": Scalar("i32")},
+        ),
+    )
+
+
+def storage_payload_store_emit(
+    scalar: StorageBufferScalar, source: ValueRef, result: ValueRef
+) -> EmitDescriptorOp:
+    """Truncates a register payload directly into its final storage type."""
+    return emit_descriptor_op(
+        descriptor=logical_core_descriptor(
+            f"spirv.op_u_convert.storage_buffer.i32.{scalar.suffix}"
+        ),
+        operands={"input": source},
+        results={"dst": result},
+        result_types={"dst": DescriptorResultType()},
+    )
 
 
 def storage_buffer_memory_spaces(operation: SourceMemoryOperation) -> tuple[str, ...]:

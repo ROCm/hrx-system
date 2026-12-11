@@ -94,6 +94,16 @@ class SourceTextServiceTest : public ::testing::Test {
                                  const std::string& original,
                                  const std::string& replacement);
 
+  // Compiles the fixture's numerical program with a command-owned temporary
+  // of the requested size in place of its retained residual root.
+  void CompileWorkspaceVariant(uint64_t workspace_bytes,
+                               loom_serve_text_variant_t** out_variant,
+                               std::string* out_source_path = nullptr);
+
+  // Returns idle elastic workspace backing so a test's physical-capacity
+  // premise is independent of variants exercised by earlier tests.
+  void ResetWorkspaceBacking();
+
   void WriteWeights(uint32_t bias) {
     std::string header =
         R"({"bias":{"dtype":"I32","shape":[1],"data_offsets":[0,4]}})";

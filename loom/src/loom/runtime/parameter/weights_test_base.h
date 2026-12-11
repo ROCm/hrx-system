@@ -139,8 +139,9 @@ struct loom_runtime_test_weight_activation_t {
     auto* self =
         static_cast<loom_runtime_test_weight_activation_t*>(process->user_data);
     auto status =
-        loom_runtime_residency_try_acquire(self->residency, &self->admitted);
-    if (iree_status_is_ok(status) && !self->admitted) {
+        loom_runtime_residency_try_acquire(self->residency, &self->admission);
+    if (iree_status_is_ok(status) &&
+        self->admission != LOOM_RUNTIME_RESIDENCY_ADMISSION_ACQUIRED) {
       status = iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
                                 "native invocation was not admitted");
     }
@@ -272,7 +273,8 @@ struct loom_runtime_test_weight_activation_t {
   // Wakes only the outer thread, never a task worker.
   std::condition_variable condition;
   // Acquired pin remains held for the owner to consume the result.
-  bool admitted = false;
+  loom_runtime_residency_admission_t admission =
+      LOOM_RUNTIME_RESIDENCY_ADMISSION_CAPACITY;
   // Completion callback has published a terminal result.
   bool ready = false;
   // Number of executor-owned processes that have fully retired.

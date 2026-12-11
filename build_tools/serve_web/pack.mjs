@@ -4,12 +4,14 @@
 import { createHash } from "node:crypto";
 import { readFile, mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { rollup } from "@rollup/wasm-node";
 import { minifySync } from "@swc/wasm";
 import zopfli from "@gfx/zopfli";
 import CleanCSS from "clean-css";
 import { minify as minifyHTML } from "html-minifier-terser";
+import { pack } from "./codec.mjs";
 
 const list = { type: "string", multiple: true, default: [] };
 const { values } = parseArgs({
@@ -18,39 +20,40 @@ const { values } = parseArgs({
     page: list,
     style: list,
     scoped: list,
+    templates: { type: "string" },
     output: list,
     etags: { type: "string" },
   },
 });
 const assets = new Map();
-const bundle = await rollup({
-  input: values.entry.map((file) => path.resolve(file)),
-  preserveEntrySignatures: "allow-extension",
-});
-try {
-  const { output } = await bundle.generate({
-    format: "es",
-    entryFileNames: "[name].js",
-    chunkFileNames: "[name].js",
-    minifyInternalExports: true,
-    hoistTransitiveImports: false,
-  });
-  for (const { fileName, code } of output) {
-    const result = minifySync(code, {
-      ecma: 2022,
-      module: true,
-      compress: { passes: 3 },
-      mangle: true,
-      format: { comments: "some" },
-    });
-    assets.set(fileName, result.code);
-  }
-} finally {
-  await bundle.close();
+function minifyScript(code) {
+  return minifySync(code, {
+    ecma: 2022,
+    module: true,
+    compress: { passes: 3 },
+    mangle: true,
+    format: { comments: "some" },
+  }).code;
 }
 
-for (const file of values.page) {
-  const html = await minifyHTML(await readFile(file, "utf8"), {
+async function bundleScripts(input, options) {
+  const bundle = await rollup({ input, preserveEntrySignatures: "allow-extension" });
+  try {
+    return (await bundle.generate(options)).output;
+  } finally {
+    await bundle.close();
+  }
+}
+for (const { fileName, code } of await bundleScripts(values.entry.map((file) => path.resolve(file)), {
+  format: "es",
+  entryFileNames: "[name].js",
+  chunkFileNames: "[name].js",
+  minifyInternalExports: true,
+  hoistTransitiveImports: false,
+})) assets.set(fileName, minifyScript(code));
+
+function markup(source, file) {
+  return minifyHTML(source, {
     collapseWhitespace: true,
     collapseBooleanAttributes: true,
     sortAttributes: true,
@@ -60,41 +63,45 @@ for (const file of values.page) {
     removeComments: true,
     ignoreCustomComments: [/^!/],
   });
-  assets.set(path.basename(file), html);
 }
-// Each page owns its ordinary element selectors. :where() adds the document
-// scope without changing their specificity relative to shared controls.
-function scopeRules(scope) {
-  return {
-    level2: {
-      block(tokens) {
-        for (const [kind, selectors] of tokens) {
-          if (kind !== "rule") continue;
-          for (const selector of selectors) {
-            const text = selector[1];
-            if (text.includes(scope)) continue; // Nested block already processed.
-            selector[1] = /^(html|:root)\b/.test(text)
-              ? text.replace(/^(html|:root)/, "$1" + scope)
-              : scope + " " + text;
-          }
-        }
-      },
-    },
-  };
+async function stylesheet(files, scoped) {
+  const sheets = [];
+  for (const file of files) {
+    const css = new CleanCSS({ level: 2, rebase: false }).minify(await readFile(file, "utf8"));
+    if (css.errors.length || css.warnings.length)
+      throw new Error([...css.errors, ...css.warnings].join("\n"));
+    sheets.push(scoped ? `:where(.${path.basename(file, ".css")}){${css.styles}}` : css.styles);
+  }
+  return sheets.join("\n");
 }
-
-const sheets = [];
-for (const file of [...values.scoped, ...values.style]) {
-  const page = path.basename(file, ".css");
-  const plugins = values.scoped.includes(file) ? [scopeRules(`:where(.${page})`)] : [];
-  const css = new CleanCSS({ level: 2, rebase: false, plugins }).minify(
-    await readFile(file, "utf8"),
-  );
-  if (css.errors.length || css.warnings.length)
-    throw new Error([...css.errors, ...css.warnings].join("\n"));
-  sheets.push(css.styles);
+const shellStyle = await stylesheet(values.style, false);
+const pageStyle = await stylesheet(values.scoped, true);
+const moduleBytes = Buffer.from(assets.get("app.js"));
+const styleBytes = Buffer.from(pageStyle);
+const templateBytes = Buffer.from(await markup(await readFile(values.templates, "utf8"), values.templates));
+const digest = (bytes) => createHash("sha256").update(bytes).digest();
+const scriptHash = digest(moduleBytes);
+const pageStyleHash = digest(styleBytes);
+const revision = digest(Buffer.concat([scriptHash, pageStyleHash, digest(templateBytes)]))
+  .subarray(0, 16).toString("base64url");
+const workspace = Buffer.concat([moduleBytes, styleBytes, templateBytes]);
+const [loader] = await bundleScripts(fileURLToPath(new URL("./unpack.mjs", import.meta.url)), {
+  format: "iife", name: "mount", exports: "default",
+});
+const packed = Buffer.from(pack(workspace)).toString("base64");
+const args = [revision, packed, moduleBytes.length, styleBytes.length, workspace.length];
+assets.set("app.js", minifyScript(`${loader.code}\nmount(...${JSON.stringify(args)});`));
+for (const file of values.page) {
+  const name = path.basename(file);
+  let source = await readFile(file, "utf8");
+  if (name === "index.html") {
+    if (!source.includes("<style></style>") || !source.includes('src="app.js"'))
+      throw new Error("Missing dashboard stylesheet or module slot");
+    source = source.replace("<style></style>", () => "<style>" + shellStyle + "</style>")
+      .replace('src="app.js"', () => `src="app.js?${revision}"`);
+  }
+  assets.set(name, await markup(source, file));
 }
-assets.set("style.css", sheets.join("\n"));
 
 // The output list is also the native server's resource table. A new or
 // missing module must change the declared inputs to the embed action.
@@ -106,18 +113,22 @@ for (const file of values.output) {
   const encoded = await zopfli.gzipAsync(Buffer.from(assets.get(name)), { numiterations: 15 });
   encoded[9] = 255; // OS-independent gzip header.
   total += encoded.length;
-  const digest = createHash("sha256").update(encoded).digest().subarray(0, 16);
-  etags.push(`  "${digest.toString("base64url")}",`);
+  etags.push(`  "${digest(encoded).subarray(0, 16).toString("base64url")}",`);
   await mkdir(path.dirname(file), { recursive: true });
   await writeFile(file, encoded);
   assets.delete(name);
 }
 if (assets.size)
   throw new Error("Undeclared dashboard resources: " + [...assets.keys()].join(", "));
-if (total >= 50000)
-  throw new Error(`Dashboard is ${total} gzip bytes. The budget is below 50,000.`);
+if (total > 50000)
+  throw new Error(`Dashboard is ${total} gzip bytes. The budget is 50,000 bytes.`);
 // The embed-data generator consumes the same ordered list of files.
 await writeFile(
   values.etags,
-  ["static const char loom_serve_dashboard_etags[][23] = {", ...etags, "};", ""].join("\n"),
+  [
+    `#define LOOM_SERVE_DASHBOARD_STYLE_SOURCE "'sha256-${digest(shellStyle).toString("base64")}'"`,
+    `#define LOOM_SERVE_DASHBOARD_PAGE_STYLE_SOURCE "'sha256-${pageStyleHash.toString("base64")}'"`,
+    `#define LOOM_SERVE_DASHBOARD_SCRIPT_SOURCE "'sha256-${scriptHash.toString("base64")}'"`,
+    "static const char loom_serve_dashboard_etags[][23] = {", ...etags, "};", "",
+  ].join("\n"),
 );

@@ -23,9 +23,14 @@ extern "C" {
 // The array program takes fresh ownership of resident cores and compute DMA
 // engines, initializes locks and routing, programs circular DMA rings, loads
 // each tile program while the engines remain reset, releases and starts only
-// the planned DMA work, and activates the cores. The control program patches
-// and queues one finite shim DMA task per external channel and waits for every
-// egress completion token.
+// the planned DMA work, and activates the cores.
+//
+// An input-free worker feeding a binding, directly or through other workers,
+// consumes one lock permit to produce exactly one invocation's records. This
+// keeps extra records out of the stream when the next invocation starts.
+// Workers paced by input and sources in closed resident networks need no
+// permit. Control grants the permits, queues one finite shim DMA task per
+// external channel, and waits for every egress completion token.
 iree_status_t loom_aie2p_array_program_build(
     const loom_aie2p_array_plan_t* plan, iree_arena_allocator_t* arena,
     loom_aie2p_array_program_t* out_program);

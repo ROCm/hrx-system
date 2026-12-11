@@ -83,6 +83,10 @@ struct loom_serve_test_registration_dependency_t {
   };
   // Injects an explicit native parameter release failure after quiescence.
   std::atomic<bool> fail_deactivation{false};
+  // Holds the native release frontier while another request reaches the router.
+  std::atomic<bool> hold_deactivation{false};
+  // A different working set acquired the same physical parameter group.
+  std::atomic<bool> shared_pin{false};
   // Eviction policy supplied by the real registry, independent of readiness.
   std::atomic<bool> pinned{false};
   // Adapter capabilities configured before factory publication.
@@ -173,9 +177,11 @@ struct loom_serve_test_registration_dependency_t {
   }
   static loom_serve_registration_parameters_t Parameters(
       void* self, loom_serve_model_component_t component) {
-    const auto parameters =
+    auto* dependency =
         static_cast<loom_serve_test_registration_operation_t*>(self)
-            ->dependency->parameters;
+            ->dependency;
+    auto parameters = dependency->parameters;
+    parameters.release_blocked = dependency->shared_pin.load();
     return {
         .phase = "ready",
         .prepared = true,
@@ -198,6 +204,14 @@ struct loom_serve_test_registration_dependency_t {
     EXPECT_FALSE(
         loom_serve_test_model_service_t::IsPending(&dependency->service));
     EXPECT_TRUE(dependency->service.pending.empty());
+    if (dependency->hold_deactivation.load()) {
+      *out_complete = false;
+      return iree_ok_status();
+    }
+    if (dependency->shared_pin.load()) {
+      return iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
+                              "weight group has another borrower");
+    }
     if (dependency->fail_deactivation.exchange(false)) {
       return iree_make_status(IREE_STATUS_UNAVAILABLE,
                               "parameter release failed");
@@ -368,6 +382,15 @@ class HttpRouterRegistrationTest : public HttpRouterTest {
            std::string::npos) {
     }
   }
+  // Only the dynamic model holds requests in these tests. Read status so
+  // observing the queue leaves its open admission gate untouched.
+  void WaitOpenHeld(size_t count) {
+    const std::string expected =
+        "\"held_requests\":" + std::to_string(count) + ",";
+    while (Read(Send("GET", "/v1/status")).find(expected) ==
+           std::string::npos) {
+    }
+  }
   std::string WaitParameterOperation(const char* phase) {
     const std::string expected =
         std::string("\"parameter_operation\":\"") + phase + "\"";
@@ -377,6 +400,11 @@ class HttpRouterRegistrationTest : public HttpRouterTest {
         return state;
       }
     }
+  }
+  void ReleaseDeactivation() {
+    std::lock_guard<std::mutex> lock(managed_.mutex);
+    managed_.hold_deactivation = false;
+    managed_.observer.wake(managed_.observer.user_data);
   }
   static uint64_t PreparationDuration(const std::string& status) {
     const std::string key = "\"preparation_duration_ns\":";
@@ -658,15 +686,6 @@ TEST_P(HttpRouterRegistrationTest, PinningDoesNotPrepareOrActivateAModel) {
 
 TEST_P(HttpRouterRegistrationTest,
        PreparationDemandTracksInferenceRatherThanHeldUtilities) {
-  // Observe held claims without the ordinary WaitHeld helper's drain action:
-  // this test's preparation remains open behind an unresolved dependency.
-  const auto wait_held = [this](size_t count) {
-    const std::string expected =
-        "\"held_requests\":" + std::to_string(count) + ",";
-    while (Read(Send("GET", "/v1/status")).find(expected) ==
-           std::string::npos) {
-    }
-  };
   {
     std::lock_guard<std::mutex> lock(managed_.mutex);
     managed_.preparation.ready = false;
@@ -676,12 +695,12 @@ TEST_P(HttpRouterRegistrationTest,
   EXPECT_EQ(Control("undrain", "dynamic").find("HTTP/1.1 200"), 0u);
   EXPECT_EQ(managed_.ObservePreparation(), 0u);
   const int utility = Send("POST", "/tokenize", R"({"model":"dynamic"})");
-  wait_held(1);
+  WaitOpenHeld(1);
   EXPECT_EQ(managed_.ObservePreparation(), 0u);
 
   const int inference =
       Send("POST", "/v1/embeddings", R"({"model":"dynamic"})");
-  wait_held(2);
+  WaitOpenHeld(2);
   EXPECT_EQ(managed_.ObservePreparation(),
             LOOM_SERVE_REGISTRATION_PREPARE_FLAG_DEMAND);
   EXPECT_EQ(Control("drain", "dynamic").find("HTTP/1.1 200"), 0u);
@@ -694,7 +713,7 @@ TEST_P(HttpRouterRegistrationTest,
   ASSERT_EQ(setsockopt(inference, SOL_SOCKET, SO_LINGER, &reset, sizeof(reset)),
             0);
   ASSERT_EQ(close(inference), 0);
-  wait_held(1);
+  WaitOpenHeld(1);
   EXPECT_EQ(managed_.ObservePreparation(), 0u);
   // Cancel the outstanding dependency through real removal. Utilities never
   // turn this cancellation into permission to activate parameters.
@@ -986,6 +1005,8 @@ TEST_P(HttpRouterRegistrationTest,
     managed_.parameters.elastic = false;
   }
   Register();
+  EXPECT_NE(Control("trim", "dynamic").find("Weights have fixed backing"),
+            std::string::npos);
   EXPECT_EQ(Control("drain", "dynamic").find("HTTP/1.1 200"), 0u);
   const auto rejected = Control("deactivate", "dynamic");
   EXPECT_EQ(rejected.find("HTTP/1.1 409"), 0u);
@@ -1000,6 +1021,56 @@ TEST_P(HttpRouterRegistrationTest,
   managed_.service.WaitSubmitted();
   managed_.service.Release();
   EXPECT_EQ(Read(request).find("HTTP/1.1 200"), 0u);
+  Remove();
+}
+
+TEST_P(HttpRouterRegistrationTest, TrimKeepsOpenAdmissionAcrossNativeRelease) {
+  Register();
+  const int first = Send("POST", "/v1/test", R"({"model":"dynamic"})");
+  managed_.service.WaitSubmitted();
+  EXPECT_NE(Control("trim", "dynamic").find("Model is busy"),
+            std::string::npos);
+  managed_.service.Release();
+  EXPECT_EQ(Read(first).find("HTTP/1.1 200"), 0u);
+  EXPECT_EQ(Control("pin", "dynamic").find("HTTP/1.1 200"), 0u);
+  EXPECT_NE(Control("trim", "dynamic").find("Weights are pinned"),
+            std::string::npos);
+  EXPECT_EQ(Control("unpin", "dynamic").find("HTTP/1.1 200"), 0u);
+  managed_.hold_deactivation = true;
+  const auto accepted = Control("trim", "dynamic");
+  EXPECT_EQ(accepted.find("HTTP/1.1 202"), 0u) << accepted;
+  EXPECT_NE(accepted.find(R"("admission":"open")"), std::string::npos);
+  EXPECT_NE(accepted.find(R"("parameter_operation":"deactivating")"),
+            std::string::npos);
+  const int next = Send("POST", "/v1/test", R"({"model":"dynamic"})");
+  WaitOpenHeld(1);
+  EXPECT_EQ(
+      Read(Send("POST", "/v1/test", R"({"model":"a"})")).find("HTTP/1.1 200"),
+      0u);
+  ReleaseDeactivation();
+  managed_.service.WaitSubmitted();
+  managed_.service.Release();
+  EXPECT_EQ(Read(next).find("HTTP/1.1 200"), 0u);
+  EXPECT_EQ(Control("trim", "dynamic").find("HTTP/1.1 200"), 0u);
+  Remove();
+}
+
+TEST_P(HttpRouterRegistrationTest, SharedPinDuringTrimKeepsModelAvailable) {
+  Register();
+  managed_.hold_deactivation = true;
+  EXPECT_EQ(Control("trim", "dynamic").find("HTTP/1.1 202"), 0u);
+  managed_.shared_pin = true;
+  ReleaseDeactivation();
+  const int request = Send("POST", "/v1/test", R"({"model":"dynamic"})");
+  managed_.service.WaitSubmitted();
+  managed_.service.Release();
+  EXPECT_EQ(Read(request).find("HTTP/1.1 200"), 0u);
+  const auto protected_weights = Control("trim", "dynamic");
+  EXPECT_EQ(protected_weights.find("HTTP/1.1 409"), 0u);
+  EXPECT_NE(protected_weights.find("Weights are in use"), std::string::npos);
+  managed_.shared_pin = false;
+  EXPECT_EQ(Control("trim", "dynamic").find("HTTP/1.1 202"), 0u);
+  EXPECT_EQ(managed_.destroyed.load(), 0u);
   Remove();
 }
 

@@ -28,11 +28,57 @@ LOOM_DEFINE_ADAPTIVE_SORT(loom_low_allocation_interval_order_sort,
                           loom_low_allocation_interval_order_entry_t,
                           loom_low_allocation_interval_order_less)
 
+// Restore lane order within an uninterrupted run of equally available
+// block arguments. A tied storage dependency, a different acquisition point, or
+// an independently placed value keeps its original position in the order.
+static void loom_low_allocation_order_forwarded_arguments(
+    const loom_liveness_interval_t* intervals, const uint16_t* numbers,
+    loom_low_allocation_interval_order_entry_t* entries,
+    iree_host_size_t count) {
+  for (iree_host_size_t first = 0; first < count;) {
+    const loom_low_allocation_interval_order_entry_t* head = &entries[first];
+    uint16_t previous = numbers[head->interval - intervals];
+    if (!previous || head->topology_rank) {
+      ++first;
+      continue;
+    }
+    bool ordered = true;
+    iree_host_size_t end = first + 1;
+    for (; end < count; ++end) {
+      const loom_low_allocation_interval_order_entry_t* entry = &entries[end];
+      const uint16_t number = numbers[entry->interval - intervals];
+      if (!number || entry->topology_rank ||
+          entry->acquisition_start_point != head->acquisition_start_point ||
+          entry->interval->definition_point !=
+              head->interval->definition_point ||
+          entry->interval->value_class.register_class_id !=
+              head->interval->value_class.register_class_id) {
+        break;
+      }
+      ordered &= previous < number;
+      previous = number;
+    }
+    if (!ordered) {
+      // All topology ranks in this run are zero. Reuse the existing sort key
+      // and restore it before exposing the interval plan.
+      for (iree_host_size_t i = first; i < end; ++i) {
+        entries[i].topology_rank = numbers[entries[i].interval - intervals];
+      }
+      loom_low_allocation_interval_order_sort(entries + first, end - first);
+      for (iree_host_size_t i = first; i < end; ++i) {
+        entries[i].topology_rank = 0;
+      }
+    }
+    first = end;
+  }
+}
+
 iree_status_t loom_low_allocation_interval_order_build(
     const loom_low_descriptor_set_t* descriptor_set,
     const loom_liveness_analysis_t* liveness,
     const loom_low_allocation_unit_liveness_t* unit_liveness,
-    const loom_low_placement_table_t* placement, iree_arena_allocator_t* arena,
+    const loom_low_placement_table_t* placement,
+    const uint16_t* forwarded_argument_numbers, iree_arena_allocator_t* arena,
     loom_low_allocation_interval_order_t* out_order) {
   *out_order = (loom_low_allocation_interval_order_t){0};
   iree_host_size_t interval_count = 0;
@@ -81,6 +127,11 @@ iree_status_t loom_low_allocation_interval_order_build(
     }
   }
   loom_low_allocation_interval_order_sort(intervals, interval_count);
+  if (forwarded_argument_numbers) {
+    loom_low_allocation_order_forwarded_arguments(liveness->intervals,
+                                                  forwarded_argument_numbers,
+                                                  intervals, interval_count);
+  }
 
   *out_order = (loom_low_allocation_interval_order_t){
       .intervals = intervals,

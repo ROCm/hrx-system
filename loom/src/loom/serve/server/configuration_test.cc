@@ -117,7 +117,10 @@ TEST_P(CardConfigurationTest, DirectCardOwnsPresetWithoutReadingPrograms) {
   EXPECT_EQ(selection->inputs.count, 2u);
   EXPECT_EQ(String(selection->inputs.values[0].file.path), "absent.loom");
   EXPECT_EQ(model_.sources.reference.path.size, 0u);
-  EXPECT_EQ(model_.document.size, 0u);
+  EXPECT_NE(String(model_.document).find(R"("preset":"interactive")"),
+            std::string::npos);
+  EXPECT_NE(String(model_.document).find(R"("base_directory":)"),
+            std::string::npos);
   EXPECT_FALSE(model_.start_drained);
 }
 

@@ -106,7 +106,9 @@ typedef struct loom_serve_text_session_t {
   struct {
     // Input lifetime and output delivery, consumed after request borrowers.
     loom_serve_text_consumer_t consumer;
-    // Validated chat borrowing the consumer-owned request body.
+    // Immutable request protocol selected before queue admission.
+    loom_serve_text_protocol_t protocol;
+    // Validated chat or raw completion borrowing the request body.
     loom_serve_text_chat_t chat;
     // Headless known-input policy, exclusive of chat and transferred at admit.
     loom_serve_text_sequence_t sequence;

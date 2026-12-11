@@ -111,8 +111,8 @@ void loom_serve_text_ring_forget_start(
 // identity and fans the request out itself (see patch 07).
 void loom_serve_text_pending_push(
     loom_serve_text_service_t* service, loom_serve_text_consumer_t consumer,
-    iree_string_view_t body, iree_string_view_t name,
-    loom_serve_text_checkpoint_entry_t* checkpoint,
+    loom_serve_text_protocol_t protocol, iree_string_view_t body,
+    iree_string_view_t name, loom_serve_text_checkpoint_entry_t* checkpoint,
     const loom_serve_text_sequence_t* sequence,
     loom_serve_text_shard_sequence_t ring_sequence,
     loom_serve_text_receipt_t receipt);

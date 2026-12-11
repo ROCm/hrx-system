@@ -851,7 +851,7 @@ cc_library(
         )
         self.assertNotIn('"elementwise_mul_library.so"', converter.body)
 
-    def test_c_embed_data_srcs_preserve_generated_file_labels(self):
+    def test_c_embed_data_preserves_generated_input_order(self):
         repo_root = Path(__file__).resolve().parents[2]
         converter = SimpleNamespace(body="")
         functions = bazel_to_cmake_converter.BuildFileFunctions(
@@ -863,13 +863,15 @@ cc_library(
 
         functions.iree_c_embed_data(
             name="generated_kernel_c",
-            srcs=[":generated_kernel.bin"],
+            srcs=[":generated_kernel.bin", ":constants.bin"],
             c_file_output="generated_kernel.c",
             h_file_output="generated_kernel.h",
             flatten=True,
         )
 
-        self.assertIn('"generated_kernel.bin"', converter.body)
+        self.assertIn(
+            'SRCS\n    "generated_kernel.bin"\n    "constants.bin"', converter.body
+        )
         self.assertNotIn("$<TARGET_FILE:", converter.body)
 
     def test_c_embed_data_preserves_strip_prefix(self):

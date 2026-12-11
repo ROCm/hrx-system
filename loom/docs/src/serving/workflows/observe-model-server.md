@@ -11,8 +11,7 @@ registration, admission and residency states they describe.
 
 ## Watch the live dashboard
 
-Start the server, then visit
-`http://127.0.0.1:8080/dashboard/`:
+Start the server and open `http://127.0.0.1:8080/dashboard/telemetry`.
 
 ```sh
 loom-serve --device=task --pool_backing=fixed \
@@ -24,7 +23,10 @@ loom-serve --device=task --pool_backing=fixed \
 browser assets. To send a request while watching the charts, open
 **Conversation** in another tab. [Use Conversation](use-conversation.md)
 
-Models appear in Telemetry as they register.
+Models appear in Telemetry as they register. Each card shows its admission gate
+beside its scheduler phase. **Draining** means accepted work is finishing.
+**Drained · idle** means new requests are held and accepted work has finished.
+Weight residency is controlled separately.
 Token and completion rates use a five-second rolling window, with the available
 observed duration during warm-up. Lifetime averages divide cumulative work by
 elapsed source lifetime, including idle time and work before the page opened.
@@ -390,6 +392,12 @@ When tokens stop arriving, compare the same model and incarnation in two
 dashboard samples or Prometheus scrapes. Text and sequence services report
 the operations they currently hold. The topics disappear when the service
 collects the result. Each scrape works with periodic heartbeats disabled.
+
+In **Telemetry**, a text or sequence model card shows the current epoch,
+CPU and device operations, outstanding work or readback signals, and rows
+awaiting output credit. A phase marked **ready** has published its result
+for collection. The line clears at idle and on disconnect. Expand **All
+source counters** for exact observed and target timepoints.
 
 ```sh
 curl --fail --silent --show-error http://127.0.0.1:8080/metrics |

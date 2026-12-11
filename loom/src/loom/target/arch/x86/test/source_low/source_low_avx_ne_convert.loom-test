@@ -102,18 +102,41 @@ low.func.def target<x86.avx2_features.core>(@target) abi(object_function) abi_la
 
 // ====
 
-// The feature-aware contract must not select AVX-NE-CONVERT instructions
-// when the target does not advertise the extension.
+// Without a native half conversion, widen the scalar in software and broadcast it.
 x86.target<avx2> @target {features = []}
 
 func.def target(@target) @broadcast_f16x4_without_feature(%input: buffer) -> (vector<4xf32>) {
   %base = index.constant 0 : offset
   %source = buffer.view %input[%base] : buffer -> view<1xf16>
   %narrow = view.load %source[0] : view<1xf16> -> f16
-  // ERROR@+1: TARGET/046 {function_name="broadcast_f16x4_without_feature", opcode="x86.f16c.vcvtph2ps.xmm.xmm", descriptor_set_key="x86.avx2_features.core", feature_word_index="0", missing_feature_bits="512"}
   %wide = scalar.extf %narrow : f16 to f32
   %result = vector.splat %wide : vector<4xf32>
   func.return %result : vector<4xf32>
+}
+
+// ----
+low.func.def target<x86.avx2_features.core>(@target) abi(object_function) abi_layout({signature = (buffer) -> (vector<4xf32>)}) @broadcast_f16x4_without_feature(%input: reg<x86.gpr64>) -> (reg<x86.xmm>) asm {
+  %narrow = movzx.load.u16.gpr32 %input {disp32 = 0}
+  %10 = vmovd.xmm.gpr32 %narrow
+  %11 = vpmovsxwd.xmm %10
+  %12 = avx2.vmovdqu.rodata.xmm @__low_rodata_d89c950f
+  %13 = vpand.xmm %11, %12
+  %14 = avx2.vmovdqu.rodata.xmm @__low_rodata_476c7367
+  %15 = vpand.xmm %11, %14
+  %16 = vpslld.xmm %15, 13
+  %17 = avx2.vmovdqu.rodata.xmm @__low_rodata_c7328c4f
+  %18 = vpaddd.xmm %16, %17
+  %19 = avx2.vmovdqu.rodata.xmm @__low_rodata_5dc142ef
+  %20 = vmulps.xmm %18, %19
+  %21 = vcvtdq2ps.xmm.xmm %15
+  %22 = avx2.vmovdqu.rodata.xmm @__low_rodata_2f560b6f
+  %23 = vmulps.xmm %21, %22
+  %24 = avx2.vmovdqu.rodata.xmm @__low_rodata_30e7c28f
+  %25 = vpcmpgtd.xmm %24, %15
+  %26 = vblendvps.xmm %20, %23, %25
+  %wide = vpor.xmm %26, %13
+  %result = vbroadcastss.xmm %wide
+  return %result
 }
 
 // ====

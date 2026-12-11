@@ -20,11 +20,16 @@ from loom.target.arch.spirv.contracts.memory import (
     source_memory_address_feature_guards,
     storage_buffer_address_materializer,
     storage_buffer_source_memory,
+    storage_payload_load_emits,
+    storage_payload_store_emit,
     workgroup_address_materializer,
     workgroup_carrier_guard,
     workgroup_source_memory,
 )
-from loom.target.arch.spirv.scalar_memory import storage_buffer_scalar_by_suffix
+from loom.target.arch.spirv.scalar_memory import (
+    STORAGE_BUFFER_HALFWORD,
+    storage_buffer_scalar_by_suffix,
+)
 from loom.target.contracts import (
     DescriptorEmitForm,
     DescriptorResultType,
@@ -427,21 +432,30 @@ def bfloat_carrier_from_i16_rule() -> DescriptorRule:
 
 def bfloat_carrier_memory_rules() -> tuple[DescriptorRule, ...]:
     """Transports software BF16 payloads through same-width integer storage."""
-    scalar = storage_buffer_scalar_by_suffix("i16")
-    assert scalar is not None
+    workgroup_scalar = storage_buffer_scalar_by_suffix("i16")
+    assert workgroup_scalar is not None
+    bits = ValueRef.temporary("stored_bits")
+    result = ValueRef.result("result")
+    value = ValueRef.operand("value")
     paths = (
         (
             "storage_buffer",
-            storage_buffer_address_materializer(scalar),
+            STORAGE_BUFFER_HALFWORD,
+            storage_buffer_address_materializer(STORAGE_BUFFER_HALFWORD),
             storage_buffer_source_memory,
             (),
+            storage_payload_load_emits(STORAGE_BUFFER_HALFWORD, bits, result),
+            (storage_payload_store_emit(STORAGE_BUFFER_HALFWORD, value, bits),),
         ),
         *(
             (
                 "workgroup",
-                workgroup_address_materializer(scalar, coordinate_type),
+                workgroup_scalar,
+                workgroup_address_materializer(workgroup_scalar, coordinate_type),
                 workgroup_source_memory,
-                (workgroup_carrier_guard(scalar.suffix),),
+                (workgroup_carrier_guard(workgroup_scalar.suffix),),
+                bfloat_carrier_from_i16_emits(bits, result),
+                bfloat_carrier_to_i16_emits(value, bits),
             )
             for coordinate_type in (
                 SourceMemoryAddressCoordinateType.INDEX,
@@ -450,39 +464,32 @@ def bfloat_carrier_memory_rules() -> tuple[DescriptorRule, ...]:
         ),
     )
     rules: list[DescriptorRule] = []
-    for space, address_materializer, source_memory, carrier_guards in paths:
+    for (
+        space,
+        scalar,
+        address_materializer,
+        source_memory,
+        carrier_guards,
+        unpack,
+        pack,
+    ) in paths:
         for operation in (SourceMemoryOperation.LOAD, SourceMemoryOperation.STORE):
             is_load = operation is SourceMemoryOperation.LOAD
             descriptor = logical_core_descriptor(
                 f"spirv.op_{'load' if is_load else 'store'}.{space}.{scalar.suffix}"
             )
-            stored_bits = ValueRef.temporary("stored_bits")
             operands = {"ptr": ValueRef.source_memory_address()}
             if not is_load:
-                operands["value"] = stored_bits
+                operands["value"] = bits
             memory_emit = emit_descriptor_op(
                 descriptor=descriptor,
                 operands=operands,
-                results={"dst": stored_bits} if is_load else None,
+                results={"dst": bits} if is_load else None,
                 result_types={"dst": DescriptorResultType()} if is_load else None,
                 source_memory=source_memory(operation, scalar),
                 source_memory_address_materializer=address_materializer,
             )
-            emits = (
-                (
-                    memory_emit,
-                    *bfloat_carrier_from_i16_emits(
-                        stored_bits, ValueRef.result("result")
-                    ),
-                )
-                if is_load
-                else (
-                    *bfloat_carrier_to_i16_emits(
-                        ValueRef.operand("value"), stored_bits
-                    ),
-                    memory_emit,
-                )
-            )
+            emits = (memory_emit, *unpack) if is_load else (*pack, memory_emit)
             rules.append(
                 DescriptorRule(
                     source_op=view.view_load if is_load else view.view_store,

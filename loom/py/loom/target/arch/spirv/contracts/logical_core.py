@@ -107,6 +107,10 @@ from loom.target.arch.spirv.contracts.memory import (
     storage_element_format_guards as _storage_element_format_guards,
 )
 from loom.target.arch.spirv.contracts.memory import (
+    storage_payload_load_emits,
+    storage_payload_store_emit,
+)
+from loom.target.arch.spirv.contracts.memory import (
     workgroup_address_materializer as _workgroup_address_materializer,
 )
 from loom.target.arch.spirv.contracts.memory import (
@@ -121,7 +125,10 @@ from loom.target.arch.spirv.contracts.ordinary_vector import (
 from loom.target.arch.spirv.contracts.ordinary_vector_alu import (
     SPIRV_ORDINARY_VECTOR_ALU_CONTRACT_CASES,
 )
-from loom.target.arch.spirv.contracts.packed_memory import packed_storage_buffer_rules
+from loom.target.arch.spirv.contracts.packed_memory import (
+    packed_storage_buffer_rules,
+    word_vector_storage_rules,
+)
 from loom.target.arch.spirv.contracts.predicate import integer_to_boolean_rule
 from loom.target.arch.spirv.contracts.private_storage import (
     PRIVATE_STORAGE_MATERIALIZERS,
@@ -170,8 +177,8 @@ from loom.target.arch.spirv.scalar_conversion import (
     ScalarConversion,
 )
 from loom.target.arch.spirv.scalar_memory import (
-    RAW_STORAGE_BUFFER_BYTE,
     SOURCE_STORAGE_BUFFER_SCALARS,
+    STORAGE_BUFFER_BYTE,
     STORAGE_BUFFER_SCALARS,
     StorageBufferScalar,
     storage_buffer_scalar_by_suffix,
@@ -306,7 +313,9 @@ def _float_payload_constant_rule(
     # An i32 literal followed by integer narrowing preserves every payload bit.
     constant = _descriptor("spirv.op_constant.i32")
     result = ValueRef.result("result")
-    payload = result if carrier_suffix == "i32" else ValueRef.temporary("payload")
+    lanes = result_pattern.lanes or 1
+    component = result if lanes == 1 else ValueRef.temporary("component")
+    payload = component if carrier_suffix == "i32" else ValueRef.temporary("payload")
     emits = [
         EmitDescriptorOp(
             descriptor=constant,
@@ -321,6 +330,17 @@ def _float_payload_constant_rule(
             _descriptor_emit(
                 descriptor=_descriptor(f"spirv.op_s_convert.i32.{carrier_suffix}"),
                 operands={"input": payload},
+                results={"dst": component},
+                result_types={"dst": Scalar(carrier_suffix)},
+            )
+        )
+    if lanes > 1:
+        emits.append(
+            _descriptor_emit(
+                descriptor=_descriptor(
+                    f"spirv.op_composite_construct.v{lanes}{carrier_suffix}"
+                ),
+                operands={f"component{i}": component for i in range(lanes)},
                 results={"dst": result},
             )
         )
@@ -737,19 +757,12 @@ def _select_rule(
     )
 
 
-def _storage_source_types(scalar: StorageBufferScalar) -> tuple[str, ...]:
-    # FP8 values use the signed-byte carrier for both registers and memory.
-    if scalar.source_type == "i8":
-        return ("i8", "f8E4M3", "f8E5M2")
-    return (scalar.source_type,)
-
-
 def _buffer_view_rule(
     scalar: StorageBufferScalar,
     *,
     require_storage_element_format: bool = False,
 ) -> ValueElideRule:
-    view_type = View(_storage_source_types(scalar))
+    view_type = View(scalar.source_types)
     return ValueElideRule(
         source_op=buffer.buffer_view,
         values=(ValueRef.result("result"),),
@@ -808,13 +821,11 @@ def _buffer_compare_address_rules() -> tuple[DescriptorRule, ...]:
 
 
 def _raw_storage_buffer_byte_load_rule() -> DescriptorRule:
-    scalar = RAW_STORAGE_BUFFER_BYTE
+    scalar = STORAGE_BUFFER_BYTE
     address_descriptor = _descriptor(
         f"spirv.op_ptr_access_chain.storage_buffer.{scalar.suffix}.byte_offset"
     )
     load_descriptor = _descriptor(f"spirv.op_load.storage_buffer.{scalar.suffix}")
-    extend_descriptor = _descriptor(f"spirv.op_uconvert.{scalar.suffix}.u32")
-    i32_pair = _INTEGER_ALU_TYPE_PAIR_BY_SOURCE_TYPE["i32"]
     return DescriptorRule(
         source_op=buffer.buffer_load_i8_u,
         descriptor=load_descriptor,
@@ -841,30 +852,19 @@ def _raw_storage_buffer_byte_load_rule() -> DescriptorRule:
                 results={"dst": ValueRef.temporary("byte")},
                 result_types={"dst": DescriptorResultType()},
             ),
-            _descriptor_emit(
-                descriptor=extend_descriptor,
-                operands={"input": ValueRef.temporary("byte")},
-                results={"dst": ValueRef.temporary("unsigned_result")},
-                result_types={"dst": DescriptorResultType()},
-            ),
-            _integer_view_emit(
-                source_type=i32_pair.unsigned,
-                result_type=i32_pair.signed,
-                input_ref=ValueRef.temporary("unsigned_result"),
-                output_ref=ValueRef.result("result"),
+            *storage_payload_load_emits(
+                scalar, ValueRef.temporary("byte"), ValueRef.result("result")
             ),
         ),
     )
 
 
 def _raw_storage_buffer_byte_store_rule() -> DescriptorRule:
-    scalar = RAW_STORAGE_BUFFER_BYTE
+    scalar = STORAGE_BUFFER_BYTE
     address_descriptor = _descriptor(
         f"spirv.op_ptr_access_chain.storage_buffer.{scalar.suffix}.byte_offset"
     )
-    narrow_descriptor = _descriptor(f"spirv.op_uconvert.u32.{scalar.suffix}")
     store_descriptor = _descriptor(f"spirv.op_store.storage_buffer.{scalar.suffix}")
-    i32_pair = _INTEGER_ALU_TYPE_PAIR_BY_SOURCE_TYPE["i32"]
     return DescriptorRule(
         source_op=buffer.buffer_store_i8,
         descriptor=store_descriptor,
@@ -885,17 +885,8 @@ def _raw_storage_buffer_byte_store_rule() -> DescriptorRule:
                 results={"ptr": ValueRef.temporary("byte_address")},
                 result_types={"ptr": DescriptorResultType()},
             ),
-            _integer_view_emit(
-                source_type=i32_pair.signed,
-                result_type=i32_pair.unsigned,
-                input_ref=ValueRef.operand("value"),
-                output_ref=ValueRef.temporary("unsigned_value"),
-            ),
-            _descriptor_emit(
-                descriptor=narrow_descriptor,
-                operands={"input": ValueRef.temporary("unsigned_value")},
-                results={"dst": ValueRef.temporary("byte")},
-                result_types={"dst": DescriptorResultType()},
+            storage_payload_store_emit(
+                scalar, ValueRef.operand("value"), ValueRef.temporary("byte")
             ),
             _descriptor_emit(
                 descriptor=store_descriptor,
@@ -914,7 +905,7 @@ def _storage_subview_rule(*, dynamic: bool) -> DescriptorRule:
     # The address remains an integer; loads/stores create typed BDA pointers.
     descriptor = _descriptor("spirv.op_copy_object.storage_buffer")
     address_materializer = replace(
-        _storage_buffer_address_materializer(RAW_STORAGE_BUFFER_BYTE),
+        _storage_buffer_address_materializer(STORAGE_BUFFER_BYTE),
         address=_descriptor("spirv.op_iadd.storage_buffer.byte_offset"),
     )
     return DescriptorRule(
@@ -931,7 +922,7 @@ def _storage_subview_rule(*, dynamic: bool) -> DescriptorRule:
                 results={"dst": ValueRef.result("result")},
                 source_memory=replace(
                     _storage_buffer_source_memory(
-                        SourceMemoryOperation.VIEW_CARRIER, RAW_STORAGE_BUFFER_BYTE
+                        SourceMemoryOperation.VIEW_CARRIER, STORAGE_BUFFER_BYTE
                     ),
                     dynamic_term_count=None if dynamic else 0,
                     dynamic_term_count_minimum=1 if dynamic else 0,
@@ -944,7 +935,7 @@ def _storage_subview_rule(*, dynamic: bool) -> DescriptorRule:
 
 
 def _workgroup_subview_rule(scalar: StorageBufferScalar) -> ValueAliasRule:
-    view_type = View(_storage_source_types(scalar))
+    view_type = View(scalar.source_types)
     return ValueAliasRule(
         source_op=view.view_subview,
         source=ValueRef.operand("source"),
@@ -973,8 +964,8 @@ def _float_integer_carrier(
 
 
 def _view_load_rule(scalar: StorageBufferScalar) -> DescriptorRule:
-    scalar_type = Scalar(_storage_source_types(scalar))
-    view_type = View(_storage_source_types(scalar))
+    scalar_type = Scalar(scalar.source_types)
+    view_type = View(scalar.source_types)
     descriptor = _descriptor(f"spirv.op_load.storage_buffer.{scalar.suffix}")
     address_materializer = _storage_buffer_address_materializer(scalar)
     return DescriptorRule(
@@ -1002,8 +993,8 @@ def _view_load_rule(scalar: StorageBufferScalar) -> DescriptorRule:
 
 
 def _view_store_rule(scalar: StorageBufferScalar) -> DescriptorRule:
-    scalar_type = Scalar(_storage_source_types(scalar))
-    view_type = View(_storage_source_types(scalar))
+    scalar_type = Scalar(scalar.source_types)
+    view_type = View(scalar.source_types)
     descriptor = _descriptor(f"spirv.op_store.storage_buffer.{scalar.suffix}")
     address_materializer = _storage_buffer_address_materializer(scalar)
     return DescriptorRule(
@@ -1123,8 +1114,8 @@ def _view_load_workgroup_rule(
     scalar: StorageBufferScalar,
     coordinate_type: SourceMemoryAddressCoordinateType,
 ) -> DescriptorRule:
-    scalar_type = Scalar(_storage_source_types(scalar))
-    view_type = View(_storage_source_types(scalar))
+    scalar_type = Scalar(scalar.source_types)
+    view_type = View(scalar.source_types)
     descriptor = _descriptor(f"spirv.op_load.workgroup.{scalar.suffix}")
     address_materializer = _workgroup_address_materializer(scalar, coordinate_type)
     return DescriptorRule(
@@ -1156,8 +1147,8 @@ def _view_store_workgroup_rule(
     scalar: StorageBufferScalar,
     coordinate_type: SourceMemoryAddressCoordinateType,
 ) -> DescriptorRule:
-    scalar_type = Scalar(_storage_source_types(scalar))
-    view_type = View(_storage_source_types(scalar))
+    scalar_type = Scalar(scalar.source_types)
+    view_type = View(scalar.source_types)
     descriptor = _descriptor(f"spirv.op_store.workgroup.{scalar.suffix}")
     address_materializer = _workgroup_address_materializer(scalar, coordinate_type)
     return DescriptorRule(
@@ -1513,15 +1504,14 @@ SPIRV_LOGICAL_CORE_CONTRACT_FRAGMENT = ContractFragment(
         *rotation_rules(),
         *integer_dot_rules(),
         *SPIRV_ORDINARY_VECTOR_CONTRACT_CASES,
-        # Singleton vectors use the scalar physical carrier. Native BF16 rows
-        # precede these software alternatives just as for scalar constants.
-        _float_payload_constant_rule(
-            vector.vector_splatf, Vector(("f8E4M3", "f8E5M2"), lanes=1), "i8"
+        # Native BF16 constants precede the integer payload alternatives.
+        *(
+            _float_payload_constant_rule(
+                vector.vector_splatf, Vector(types, lanes=lanes), suffix
+            )
+            for types, suffix in ((("f8E4M3", "f8E5M2"), "i8"), (("bf16",), "i32"))
+            for lanes in (1, *NATIVE_ORDINARY_VECTOR_LANE_COUNTS)
         ),
-        _float_payload_constant_rule(
-            vector.vector_splatf, Vector("bf16", lanes=1), "i32"
-        ),
-        _select_rule(Vector("bf16", lanes=1), "spirv.op_select.i32"),
         *SPIRV_ORDINARY_VECTOR_ALU_CONTRACT_CASES,
         *_compare_rules(),
         # Private reference transport specializes the generic buffer rules.
@@ -1572,6 +1562,7 @@ SPIRV_LOGICAL_CORE_CONTRACT_FRAGMENT = ContractFragment(
         *_storage_buffer_rules(),
         *bfloat_carrier_memory_rules(),
         *packed_storage_buffer_rules(),
+        *word_vector_storage_rules(),
         # Memory spaces make these families disjoint. Ordinary device accesses
         # need not consider private-cell decompositions before their own rules.
         *private_memory_rules(),

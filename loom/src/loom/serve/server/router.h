@@ -59,7 +59,7 @@ typedef struct loom_serve_router_options_t {
 // GET /v1/observe upgrades to bounded current-state WebSocket pages. Numeric
 // topics come from service-owned providers; the collector retains no model
 // resources. Application acknowledgements bound slow browsers independently
-// of carrier credit. /dashboard/ serves the embedded same-origin viewer.
+// of carrier credit. /dashboard/ selects a page granted on this listener.
 // POST /v1/models/register takes one catalog model object with optional
 // admission="open" or "drained". A 202 acknowledges server-owned intent;
 // /v1/status reports preparation/failure and copied source diagnostics. Closing

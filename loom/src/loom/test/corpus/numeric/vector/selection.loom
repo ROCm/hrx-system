@@ -330,3 +330,41 @@ check.scenario @select_f64_payloads {
   }
   check.return
 }
+
+// The f64 alternatives differ below binary32 precision. Each integer pair
+// shares a different 32-bit word, and the byte vectors share their first
+// element. Selection preserves the entire encoding for both mask directions.
+func.def @select_constant_payloads(%condition: i1, %output: buffer) {
+  %true = scalar.constant true : i1
+  %inverse = scalar.xori %condition, %true : i1
+  %mask = vector.from_elements %condition, %inverse : vector<2xi1>
+  %powers_of_two = vector.constantf [1.0, 2.0] : vector<2xf64>
+  %next_up = vector.constantf [1.0000000000000002, 2.0000000000000004] : vector<2xf64>
+  %floats = vector.select %mask, %powers_of_two, %next_up : vector<2xf64>
+  %integer_true = vector.constanti [4294967297, -4294967295] : vector<2xi64>
+  %integer_false = vector.constanti [8589934593, -4294967294] : vector<2xi64>
+  %integers = vector.select %mask, %integer_true, %integer_false : vector<2xi64>
+  %bytes_true = vector.constanti [1, 2, 3, 4] : vector<4xi8>
+  %bytes_false = vector.constanti [1, 7, 3, 4] : vector<4xi8>
+  %bytes = scf.select %condition, %bytes_true, %bytes_false : vector<4xi8>
+  %float_words = vector.bitcast %floats : vector<2xf64> to vector<4xi32>
+  %integer_words = vector.bitcast %integers : vector<2xi64> to vector<4xi32>
+  %byte_word = vector.bitcast %bytes : vector<4xi8> to vector<1xi32>
+  %origin = index.constant 0 : offset
+  %result = buffer.view %output[%origin] : buffer -> view<9xi32>
+  vector.store %float_words, %result[0] : vector<4xi32>, view<9xi32>
+  vector.store %integer_words, %result[4] : vector<4xi32>, view<9xi32>
+  vector.store %byte_word, %result[8] : vector<1xi32>, view<9xi32>
+  func.return
+}
+
+check.scenario @constant_payload_selection {
+  check.trial[2](%trial: index, %entropy: check.entropy) {
+    %condition = check.generate<@selection_condition>(%trial) : (index) -> (i1)
+    %output = check.generate.fill value(41) : tensor<9xi32>
+    check.compare<@select_constant_payloads>(%condition, %output) : (i1, tensor<9xi32>) -> () {
+      check.expect.bitwise actual(%output) expected(%output) : tensor<9xi32>
+    }
+  }
+  check.return
+}

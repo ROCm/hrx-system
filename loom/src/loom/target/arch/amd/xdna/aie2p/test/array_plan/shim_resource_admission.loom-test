@@ -76,7 +76,7 @@ low.func.def target<amd.xdna.aie2p.core>(@core_target) abi(object_function) @pro
 }
 
 // ----
-CHECK: array @full_shim_egress * groups=1 workers=1 bindings=16 channels=16 slots=16 locks=2 dma=17 *
+CHECK: array @full_shim_egress * groups=1 workers=1 bindings=16 channels=16 slots=16 locks=3 dma=17 *
 
 // ====
 // RUN: emit aie2p-array-plan @oversubscribed_shim_egress

@@ -340,9 +340,10 @@ static iree_status_t iree_file_path_convert_utf8_to_utf16(
   return iree_ok_status();
 }
 
-iree_status_t iree_file_path_to_win32(iree_string_view_t path,
-                                      iree_allocator_t allocator,
-                                      wchar_t** out_path) {
+static iree_status_t iree_file_path_resolve_win32(iree_string_view_t path,
+                                                  bool extended_length,
+                                                  iree_allocator_t allocator,
+                                                  wchar_t** out_path) {
   IREE_ASSERT_ARGUMENT(out_path);
   *out_path = NULL;
 
@@ -402,9 +403,8 @@ iree_status_t iree_file_path_to_win32(iree_string_view_t path,
     return status;
   }
 
-  // Extended-length paths must be absolute. Ask Windows to resolve drive-
-  // relative, root-relative, and ordinary relative paths using its native
-  // rules before adding the namespace prefix. Query only the applicable base
+  // Ask Windows to resolve drive-relative, root-relative, and ordinary
+  // relative paths using its native rules. Query only the applicable base
   // directory so the input path itself is resolved exactly once.
   const bool is_fully_qualified = iree_file_path_is_win32_fully_qualified(path);
   iree_host_size_t absolute_capacity = (iree_host_size_t)utf16_length + 1;
@@ -436,14 +436,14 @@ iree_status_t iree_file_path_to_win32(iree_string_view_t path,
 
   // The returned allocation also holds the UTF-16 input after the output
   // capacity. This keeps conversion to one allocation without a path-sized
-  // stack buffer. Six spare code units accommodate the longer UNC prefix
-  // transformation: `\\server\share` becomes `\\?\UNC\server\share`.
+  // stack buffer. Extended-length output reserves space for the UNC prefix.
+  const iree_host_size_t prefix_reserve =
+      extended_length ? IREE_FILE_PATH_WIN32_PREFIX_RESERVE : 0;
   iree_host_size_t native_capacity = 0;
   iree_host_size_t scratch_capacity = (iree_host_size_t)utf16_length + 1;
   iree_host_size_t total_capacity = 0;
   iree_host_size_t allocation_size = 0;
-  if (!iree_host_size_checked_add(absolute_capacity,
-                                  IREE_FILE_PATH_WIN32_PREFIX_RESERVE,
+  if (!iree_host_size_checked_add(absolute_capacity, prefix_reserve,
                                   &native_capacity) ||
       !iree_host_size_checked_add(native_capacity, scratch_capacity,
                                   &total_capacity) ||
@@ -456,7 +456,7 @@ iree_status_t iree_file_path_to_win32(iree_string_view_t path,
   wchar_t* native_path = NULL;
   IREE_RETURN_IF_ERROR(
       iree_allocator_malloc(allocator, allocation_size, (void**)&native_path));
-  wchar_t* absolute_path = native_path + IREE_FILE_PATH_WIN32_PREFIX_RESERVE;
+  wchar_t* absolute_path = native_path + prefix_reserve;
   wchar_t* utf16_path = native_path + native_capacity;
 
   iree_status_t status =
@@ -488,7 +488,7 @@ iree_status_t iree_file_path_to_win32(iree_string_view_t path,
     }
   }
 
-  if (iree_status_is_ok(status)) {
+  if (iree_status_is_ok(status) && extended_length) {
     const bool is_unc = absolute_length >= 2 && absolute_path[0] == L'\\' &&
                         absolute_path[1] == L'\\';
     const iree_host_size_t prefix_growth = is_unc ? 6 : 4;
@@ -518,6 +518,20 @@ iree_status_t iree_file_path_to_win32(iree_string_view_t path,
     iree_allocator_free(allocator, native_path);
   }
   return status;
+}
+
+iree_status_t iree_file_path_to_win32(iree_string_view_t path,
+                                      iree_allocator_t allocator,
+                                      wchar_t** out_path) {
+  return iree_file_path_resolve_win32(path, /*extended_length=*/true, allocator,
+                                      out_path);
+}
+
+iree_status_t iree_file_path_to_win32_absolute(iree_string_view_t path,
+                                               iree_allocator_t allocator,
+                                               wchar_t** out_path) {
+  return iree_file_path_resolve_win32(path, /*extended_length=*/false,
+                                      allocator, out_path);
 }
 
 #endif  // IREE_PLATFORM_WINDOWS

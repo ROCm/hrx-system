@@ -3,8 +3,6 @@
 // Licensed under the Apache License v2.0 with LLVM Exceptions.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-#include <future>
-
 #include "loom/serve/service/text/service_test_fixture.h"
 
 namespace {
@@ -23,47 +21,15 @@ TEST_F(SourceTextServiceTest, NativeWorkspaceReplacementPreservesAdmission) {
   oracle.Consume(token);
   IREE_ASSERT_OK(loom_serve_text_row_prefill(row, 1, &token));
   EXPECT_EQ(loom_serve_text_row_token(row), oracle.Predict());
+  ASSERT_NO_FATAL_FAILURE(ResetWorkspaceBacking());
 
-  const auto path =
-      iree::testing::MakeTempFilePath("workspace_variant", ".loom");
-  // Keep the exact numerical program, but route its intermediate through a
-  // command-owned allocation instead of the model's retained residual root.
-  ASSERT_NO_FATAL_FAILURE(EditNativeProvider(
-      directory_ + "/advance.loom", path,
-      "  kernel.launch @consume(%bias, %residual, %metadata, %origins, %arena, "
-      "%tokens) : (view<1xi32>, buffer, buffer, buffer, buffer, buffer)\n"
-      "  kernel.launch @select(%residual, %metadata, %origins, %arena, "
-      "%outputs)",
-      "  %bytes = index.constant 4194304 : offset\n"
-      "  %temporary = buffer.alloca<global> align(16) %bytes : buffer\n"
-      "  kernel.launch @consume(%bias, %temporary, %metadata, %origins, "
-      "%arena, "
-      "%tokens) : (view<1xi32>, buffer, buffer, buffer, buffer, buffer)\n"
-      "  kernel.launch @select(%temporary, %metadata, %origins, %arena, "
-      "%outputs)"));
-  const auto provider = iree_make_cstring_view(path.c_str());
-  const loom_runtime_sources_t sources = {.count = 1, .values = &provider};
-  struct Compilation {
-    // Owned completion status, transferred before publishing the candidate.
-    iree_status_t status = iree_ok_status();
-    // Publishes the candidate and completion status to the outer test thread.
-    std::promise<loom_serve_text_variant_t*> ready;
-  } completion;
-  IREE_ASSERT_OK(loom_serve_text_model_compile_variant_async(
-      model_, &sources, nullptr,
-      [](void* user_data, iree_status_t status, void* variant,
-         const loom_runtime_compilation_report_t* report) {
-        auto* completion = static_cast<Compilation*>(user_data);
-        completion->status = status;
-        completion->ready.set_value(
-            static_cast<loom_serve_text_variant_t*>(variant));
-      },
-      &completion));
+  loom_serve_text_variant_t* candidate_value = nullptr;
+  std::string provider_path;
+  ASSERT_NO_FATAL_FAILURE(CompileWorkspaceVariant(
+      4 * 1024 * 1024, &candidate_value, &provider_path));
   std::unique_ptr<loom_serve_text_variant_t,
                   decltype(&loom_serve_text_variant_free)>
-      candidate(completion.ready.get_future().get(),
-                loom_serve_text_variant_free);
-  IREE_ASSERT_OK(completion.status);
+      candidate(candidate_value, loom_serve_text_variant_free);
 
   auto* pool = loom_runtime_pool_memory(storage_owner_);
   loom_runtime_storage_statistics_t peer_statistics = {};
@@ -159,6 +125,7 @@ TEST_F(SourceTextServiceTest, NativeWorkspaceReplacementPreservesAdmission) {
   // The same authored commands loaded initially, instead of hot-swapped, must
   // publish the same private peak. Reuse this device and the pressure claimant.
   auto options = ModelOptions();
+  const auto provider = iree_make_cstring_view(provider_path.c_str());
   const iree_string_view_t providers[] = {provider, IREE_SV("storage.loom")};
   options.sources.count = IREE_ARRAYSIZE(providers);
   options.sources.values = providers;

@@ -38,19 +38,19 @@ static bool loom_serve_text_mirror_is_open(void* self) {
 static bool loom_serve_text_mirror_is_blocked(void* self) { return false; }
 
 static iree_status_t loom_serve_text_mirror_begin(
-    void* self, const loom_serve_text_chat_response_t* response) {
+    void* self, const loom_serve_text_response_t* response) {
   return iree_ok_status();
 }
 
 static iree_status_t loom_serve_text_mirror_append(
-    void* self, const loom_serve_text_chat_response_t* response,
+    void* self, const loom_serve_text_response_t* response,
     const loom_serve_text_chat_output_t* output,
     iree_string_builder_t* scratch) {
   return iree_ok_status();
 }
 
 static iree_status_t loom_serve_text_mirror_complete(
-    void* self, const loom_serve_text_chat_response_t* response,
+    void* self, const loom_serve_text_response_t* response,
     iree_string_builder_t* content, iree_string_builder_t* reasoning,
     loom_serve_text_tool_calls_t* calls, iree_string_view_t finish_reason,
     iree_string_builder_t* scratch) {
@@ -61,7 +61,7 @@ static iree_status_t loom_serve_text_mirror_complete(
 // status is consumed here and the request completes as far as this shard's
 // bookkeeping is concerned. The originating shard reports its own outcome.
 static iree_status_t loom_serve_text_mirror_fail(
-    void* self, loom_serve_text_chat_flags_t flags, iree_status_t failure) {
+    void* self, loom_serve_text_request_flags_t flags, iree_status_t failure) {
   iree_status_ignore(failure);
   return iree_ok_status();
 }
@@ -168,7 +168,7 @@ static bool loom_serve_text_ring_origin_is_blocked(void* self) {
 }
 
 static iree_status_t loom_serve_text_ring_origin_begin(
-    void* self, const loom_serve_text_chat_response_t* response) {
+    void* self, const loom_serve_text_response_t* response) {
   loom_serve_text_ring_origin_t* origin = self;
   origin->begun = true;
   if (loom_serve_text_ring_origin_gone(origin)) {
@@ -179,7 +179,7 @@ static iree_status_t loom_serve_text_ring_origin_begin(
 }
 
 static iree_status_t loom_serve_text_ring_origin_append(
-    void* self, const loom_serve_text_chat_response_t* response,
+    void* self, const loom_serve_text_response_t* response,
     const loom_serve_text_chat_output_t* output,
     iree_string_builder_t* scratch) {
   loom_serve_text_ring_origin_t* origin = self;
@@ -192,7 +192,7 @@ static iree_status_t loom_serve_text_ring_origin_append(
 }
 
 static iree_status_t loom_serve_text_ring_origin_complete(
-    void* self, const loom_serve_text_chat_response_t* response,
+    void* self, const loom_serve_text_response_t* response,
     iree_string_builder_t* content, iree_string_builder_t* reasoning,
     loom_serve_text_tool_calls_t* calls, iree_string_view_t finish_reason,
     iree_string_builder_t* scratch) {
@@ -234,7 +234,7 @@ static iree_status_t loom_serve_text_ring_origin_append_sequence(
 }
 
 static iree_status_t loom_serve_text_ring_origin_fail(
-    void* self, loom_serve_text_chat_flags_t flags, iree_status_t failure) {
+    void* self, loom_serve_text_request_flags_t flags, iree_status_t failure) {
   loom_serve_text_ring_origin_t* origin = self;
   origin->begun = true;
   if (loom_serve_text_ring_origin_gone(origin)) {

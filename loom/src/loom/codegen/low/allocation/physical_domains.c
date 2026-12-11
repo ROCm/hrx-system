@@ -11,6 +11,7 @@
 #include "iree/base/bitmap.h"
 #include "iree/base/internal/math.h"
 #include "loom/codegen/low/allocation/live_range.h"
+#include "loom/codegen/low/allocation/storage.h"
 #include "loom/util/adaptive_sort.h"
 
 typedef struct loom_low_physical_component_t {
@@ -429,22 +430,22 @@ static iree_status_t loom_low_physical_domains_build_preferences(
           (void**)&candidate_units_by_class[class_id]));
       iree_host_size_t candidate_unit_index = 0;
       for (uint16_t r = 0; r < reg_class->allocatable_count; ++r) {
-        const uint32_t physical_register_id =
-            loom_low_descriptor_set_physical_register_candidate(descriptor_set,
-                                                                class_id, r);
+        const loom_low_physical_candidate_t candidate =
+            loom_low_physical_candidate(descriptor_set, class_id, r);
         if (!loom_low_allocation_target_constraints_location_range_fits_capacity(
                 descriptor_set, &class_capacity,
                 LOOM_LOW_ALLOCATION_LOCATION_PHYSICAL_REGISTER,
-                physical_register_id, 1) ||
+                candidate.location_base, 1) ||
             loom_low_allocation_target_constraints_reserved_range_conflicts(
                 target_constraints, class_id,
                 LOOM_LOW_ALLOCATION_LOCATION_PHYSICAL_REGISTER,
-                physical_register_id, 1)) {
+                candidate.location_base, 1)) {
           continue;
         }
-        loom_low_physical_bits_set(class_words[class_id], physical_register_id);
+        loom_low_physical_bits_set(class_words[class_id],
+                                   candidate.register_id);
         const loom_low_physical_register_t* physical_register =
-            &descriptor_set->physical_registers[physical_register_id];
+            &descriptor_set->physical_registers[candidate.register_id];
         const uint16_t* atomic_units =
             descriptor_set->physical_register_atomic_units +
             physical_register->atomic_unit_start;
