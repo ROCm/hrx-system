@@ -37,10 +37,8 @@ bool loom_boundary_reads_are_invariant(const loom_module_t* module,
       LOOM_MEMORY_ACCESS_OPERATION_LOAD) {
     return false;
   }
-  const loom_value_facts_t reference =
-      loom_value_fact_table_lookup(facts, loom_memory_access_view(access));
-  return loom_value_facts_reference_memory_space(&facts->context, reference) ==
-         LOOM_VALUE_FACT_MEMORY_SPACE_CONSTANT;
+  return loom_value_fact_table_reference_is_immutable(
+      facts, loom_memory_access_view(access));
 }
 
 static iree_status_t loom_boundary_reads_reuse_region(

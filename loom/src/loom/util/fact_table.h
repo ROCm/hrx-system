@@ -723,6 +723,15 @@ static inline loom_value_facts_t loom_value_fact_table_lookup(
   return *entry;
 }
 
+// Whether the buffer or view names immutable storage, including a choice
+// among different constant allocations.
+static inline bool loom_value_fact_table_reference_is_immutable(
+    const loom_value_fact_table_t* table, loom_value_id_t value_id) {
+  return loom_value_facts_reference_memory_space(
+             &table->context, loom_value_fact_table_lookup(table, value_id)) ==
+         LOOM_VALUE_FACT_MEMORY_SPACE_CONSTANT;
+}
+
 // Returns a retained per-execution uniform scope, or NONE when unavailable.
 loom_value_fact_uniform_scope_t loom_value_fact_table_definition_uniform_scope(
     const loom_value_fact_table_t* table, loom_value_id_t value_id);

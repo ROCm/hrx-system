@@ -101,26 +101,32 @@ TEST_F(PassValueFactsTest, FunctionScopeComputesAndReusesCurrentFunction) {
   loom_pass_value_fact_owner_t owner = {};
   loom_pass_value_fact_owner_initialize(block_pool(), &owner);
 
+  const auto first_scope = loom_pass_value_fact_scope_function(first);
+  const auto second_scope = loom_pass_value_fact_scope_function(second);
+  EXPECT_EQ(loom_pass_value_fact_owner_lookup(&owner, module, first_scope),
+            nullptr);
   loom_value_fact_table_t* facts = nullptr;
-  IREE_ASSERT_OK(loom_pass_value_fact_owner_acquire(
-      &owner, module, loom_pass_value_fact_scope_function(first), &facts));
+  IREE_ASSERT_OK(
+      loom_pass_value_fact_owner_acquire(&owner, module, first_scope, &facts));
   ASSERT_NE(facts, nullptr);
+  EXPECT_EQ(loom_pass_value_fact_owner_lookup(&owner, module, second_scope),
+            nullptr);
+  EXPECT_EQ(loom_pass_value_fact_owner_lookup(&owner, module, first_scope),
+            facts);
   EXPECT_EQ(loom_value_fact_table_lookup(facts, first_value).range_lo, 42);
   EXPECT_TRUE(loom_value_facts_is_unknown(
       loom_value_fact_table_lookup(facts, second_value)));
   iree_host_size_t touched_count = facts->touched_count;
 
   loom_value_fact_table_t* reused_facts = nullptr;
-  IREE_ASSERT_OK(loom_pass_value_fact_owner_acquire(
-      &owner, module, loom_pass_value_fact_scope_function(first),
-      &reused_facts));
+  IREE_ASSERT_OK(loom_pass_value_fact_owner_acquire(&owner, module, first_scope,
+                                                    &reused_facts));
   EXPECT_EQ(reused_facts, facts);
   EXPECT_EQ(reused_facts->touched_count, touched_count);
 
   loom_value_fact_table_t* second_facts = nullptr;
   IREE_ASSERT_OK(loom_pass_value_fact_owner_acquire(
-      &owner, module, loom_pass_value_fact_scope_function(second),
-      &second_facts));
+      &owner, module, second_scope, &second_facts));
   EXPECT_EQ(second_facts, facts);
   EXPECT_TRUE(loom_value_facts_is_unknown(
       loom_value_fact_table_lookup(second_facts, first_value)));
@@ -527,6 +533,9 @@ TEST_F(PassValueFactsTest, InvalidateClearsActiveScopeWithoutLosingStorage) {
 
   loom_pass_value_fact_owner_invalidate(&owner);
 
+  EXPECT_EQ(loom_pass_value_fact_owner_lookup(
+                &owner, module, loom_pass_value_fact_scope_function(function)),
+            nullptr);
   EXPECT_EQ(loom_value_fact_table_find_entry(&owner.table, value), entry);
   EXPECT_TRUE(loom_value_facts_is_unknown(
       loom_value_fact_table_lookup(&owner.table, value)));
@@ -646,7 +655,14 @@ TEST_F(PassValueFactsTest, SeededScopesPreserveInputsAndSeparateInvocations) {
   EXPECT_EQ(loom_value_fact_table_lookup(facts, result).range_lo, 14);
   EXPECT_EQ(counts.scope_clear_count, 0u);
 
+  auto ordinary_scope = scope;
+  ordinary_scope.kind = LOOM_PASS_VALUE_FACT_SCOPE_FUNCTION;
+  EXPECT_EQ(loom_pass_value_fact_owner_lookup(&owner, module, ordinary_scope),
+            facts);
+  EXPECT_EQ(owner.active_scope.kind,
+            LOOM_PASS_VALUE_FACT_SCOPE_CONDITIONED_FUNCTION);
   scope.seed_facts = {&second_inputs, &argument, 1};
+  EXPECT_EQ(loom_pass_value_fact_owner_lookup(&owner, module, scope), nullptr);
   IREE_ASSERT_OK(
       loom_pass_value_fact_owner_acquire(&owner, module, scope, &facts));
   EXPECT_EQ(loom_value_fact_table_lookup(facts, result).range_lo, 22);
