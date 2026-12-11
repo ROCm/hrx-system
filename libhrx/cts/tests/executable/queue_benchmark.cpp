@@ -296,31 +296,25 @@ class Environment {
     for (size_t i = 0; i < length; ++i) {
       source[i] = static_cast<uint8_t>((i * 17) ^ (i >> 9));
     }
+    hrx::runtime::stream_ptr stream;
+    Check(hrx_stream_create(queue_, 0, stream.for_output()));
     hrx::runtime::buffer_ptr device_buffer;
-    const hrx_buffer_params_t device_params = {
-        .type = HRX_MEMORY_TYPE_DEVICE_LOCAL,
-        .access = HRX_MEMORY_ACCESS_ALL,
-        .usage = HRX_BUFFER_USAGE_DEFAULT,
-    };
-    Check(hrx_allocator_allocate_buffer(hrx_device_allocator(device_),
-                                        device_params, length,
-                                        device_buffer.for_output()));
+    Check(hrx_buffer_allocate(stream, length, HRX_MEMORY_TYPE_DEVICE_LOCAL,
+                              HRX_BUFFER_USAGE_DEFAULT,
+                              device_buffer.for_output()));
     hrx::runtime::buffer_ptr mapped_buffer;
     void* mapped = nullptr;
     if constexpr (Path == ReadbackPath::kMapped) {
-      const hrx_buffer_params_t host_params = {
-          .type = HRX_MEMORY_TYPE_HOST_LOCAL | HRX_MEMORY_TYPE_HOST_COHERENT,
-          .access = HRX_MEMORY_ACCESS_ALL,
-          .usage =
-              HRX_BUFFER_USAGE_DEFAULT | HRX_BUFFER_USAGE_MAPPING_PERSISTENT,
-      };
-      Check(hrx_allocator_allocate_buffer(hrx_device_allocator(device_),
-                                          host_params, length,
-                                          mapped_buffer.for_output()));
+      Check(hrx_buffer_allocate(
+          stream, length,
+          HRX_MEMORY_TYPE_HOST_LOCAL | HRX_MEMORY_TYPE_HOST_COHERENT,
+          HRX_BUFFER_USAGE_DEFAULT | HRX_BUFFER_USAGE_MAPPING_PERSISTENT,
+          mapped_buffer.for_output()));
+    }
+    Check(hrx_stream_synchronize(stream, HRX_WAIT_FLAG_NONE));
+    if constexpr (Path == ReadbackPath::kMapped) {
       Check(hrx_buffer_map(mapped_buffer, HRX_MAP_READ, 0, length, &mapped));
     }
-    hrx::runtime::stream_ptr stream;
-    Check(hrx_stream_create(queue_, 0, stream.for_output()));
     Check(hrx_stream_copy_h2d_linear(stream, source.data(), device_buffer, 0,
                                      length));
     Check(hrx_stream_synchronize(stream, HRX_WAIT_FLAG_NONE));

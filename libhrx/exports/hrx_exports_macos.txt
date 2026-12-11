@@ -38,11 +38,6 @@ _hrx_queue_query_params
 _hrx_device_get_type
 _hrx_device_retain
 _hrx_device_release
-_hrx_device_allocator
-_hrx_allocator_retain
-_hrx_allocator_release
-_hrx_allocator_allocate_buffer
-_hrx_allocator_import_buffer
 _hrx_semaphore_create
 _hrx_semaphore_retain
 _hrx_semaphore_release

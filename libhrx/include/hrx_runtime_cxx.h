@@ -114,8 +114,6 @@ using device_group_ptr = hrx_ptr<hrx_device_group_t, hrx_device_group_retain,
                                  hrx_device_group_release>;
 using device_ptr = hrx_ptr<hrx_device_t, hrx_device_retain, hrx_device_release>;
 using queue_ptr = hrx_ptr<hrx_queue_t, hrx_queue_retain, hrx_queue_release>;
-using allocator_ptr =
-    hrx_ptr<hrx_allocator_t, hrx_allocator_retain, hrx_allocator_release>;
 using semaphore_ptr =
     hrx_ptr<hrx_semaphore_t, hrx_semaphore_retain, hrx_semaphore_release>;
 using stream_ptr = hrx_ptr<hrx_stream_t, hrx_stream_retain, hrx_stream_release>;

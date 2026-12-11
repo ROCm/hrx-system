@@ -32,9 +32,34 @@ class CpuBufferTest : public ::testing::Test {
             device_,
             hrx_queue_get_family_ordinal(hrx_device_get_queue(device_, 0, 0)),
             HRX_MEMORY_SITE_PROGRAM, &program_scope_)));
+    const hrx_pool_family_access_t family = {
+        .device = device_,
+        .family_ordinal = 0,
+        .usage = HRX_BUFFER_USAGE_DEFAULT,
+        .requirements = HRX_POOL_ACCESS_REQUIRE_COHERENT_WITH_HOST,
+    };
+    const hrx_pool_scope_t scope = {
+        .family_count = 1,
+        .families = &family,
+        .host =
+            {
+                .access = HRX_MEMORY_ACCESS_ALL,
+                .modes = HRX_MAPPING_MODE_SCOPED | HRX_MAPPING_MODE_PERSISTENT,
+            },
+    };
+    const hrx_pool_import_class_t host_import = {
+        .storage_class = {.type = HRX_EXTERNAL_STORAGE_TYPE_HOST_POINTER},
+    };
+    const hrx_slab_pool_options_t source_options = {
+        .imports = {.class_count = 1, .classes = &host_import},
+        .trace_name = "cpu-buffer-test-source",
+    };
+    IREE_ASSERT_OK(hrx_status_to_iree(
+        hrx_slab_pool_create(group_, scope, &source_options, &source_)));
   }
 
   void TearDown() override {
+    hrx_mem_pool_release(source_);
     hrx_stream_release(stream_);
     hrx_device_group_release(group_);
     group_ = nullptr;
@@ -46,6 +71,8 @@ class CpuBufferTest : public ::testing::Test {
   hrx_device_t device_ = nullptr;
   // Stream providing real allocation and transfer ordering.
   hrx_stream_t stream_ = nullptr;
+  // Exact coherent allocation and host-import source used by cold-path cases.
+  hrx_mem_pool_t source_ = nullptr;
 };
 
 TEST_F(CpuBufferTest,
@@ -98,21 +125,26 @@ TEST_F(CpuBufferTest, PublicConstructionPreservesNativePointerAccess) {
       alignas(64) uint8_t storage[64];
       memset(storage, 0x5A, sizeof(storage));
       hrx_buffer_t buffer = nullptr;
-      const hrx_buffer_params_t params = {
-          .type = HRX_MEMORY_TYPE_HOST_LOCAL | HRX_MEMORY_TYPE_DEVICE_VISIBLE,
-          .access = HRX_MEMORY_ACCESS_ALL,
-          .usage = usage,
-      };
       if (construction == 0) {
         IREE_ASSERT_OK(hrx_status_to_iree(hrx_buffer_allocate(
-            stream_, sizeof(storage), params.type, usage, &buffer)));
+            stream_, sizeof(storage),
+            HRX_MEMORY_TYPE_HOST_LOCAL | HRX_MEMORY_TYPE_DEVICE_VISIBLE, usage,
+            &buffer)));
       } else if (construction == 1) {
-        IREE_ASSERT_OK(hrx_status_to_iree(hrx_allocator_allocate_buffer(
-            hrx_device_allocator(device_), params, sizeof(storage), &buffer)));
+        IREE_ASSERT_OK(hrx_status_to_iree(hrx_mem_pool_allocate_buffer(
+            source_, {sizeof(storage), 0}, &buffer)));
       } else {
-        IREE_ASSERT_OK(hrx_status_to_iree(
-            hrx_allocator_import_buffer(hrx_device_allocator(device_), params,
-                                        storage, sizeof(storage), &buffer)));
+        hrx_external_storage_t external = {
+            .storage_class = {.type = HRX_EXTERNAL_STORAGE_TYPE_HOST_POINTER},
+            .payload = {.host_pointer = storage},
+            .byte_length = sizeof(storage),
+            .host_properties = HRX_HOST_MEMORY_PROPERTY_READ_CACHED |
+                               HRX_HOST_MEMORY_PROPERTY_WRITE_BACK,
+            .maintenance_length = sizeof(storage),
+        };
+        IREE_ASSERT_OK(hrx_status_to_iree(hrx_mem_pool_import_buffer(
+            source_, &external, 0, sizeof(storage), &buffer)));
+        EXPECT_EQ(external.storage_class.type, HRX_EXTERNAL_STORAGE_TYPE_NONE);
       }
       if (construction != 2) {
         IREE_ASSERT_OK(hrx_status_to_iree(
@@ -281,13 +313,14 @@ TEST_F(CpuBufferTest, PreparedBackingAliasesRemainOrdinaryStreamBuffers) {
         IREE_ASSERT_OK(hrx_status_to_iree(
             hrx_buffer_allocate(stream_, size, memory_type, usage, &backing)));
       } else {
-        const hrx_buffer_params_t params = {
-            .type = memory_type,
-            .access = HRX_MEMORY_ACCESS_ALL,
-            .usage = usage,
-        };
-        IREE_ASSERT_OK(hrx_status_to_iree(hrx_allocator_allocate_buffer(
-            hrx_device_allocator(device_), params, size, &backing)));
+        iree_hal_buffer_t* hal_backing = nullptr;
+        IREE_ASSERT_OK(iree_hal_pool_allocate_buffer(
+            pool, iree_hal_make_pool_reservation_request(size, 0),
+            iree_infinite_timeout(), &hal_backing));
+        IREE_ASSERT_OK(hrx_buffer_create_from_hal(
+            hal_backing, device_->group, memory_type, size,
+            /*device_ptr=*/nullptr, &backing));
+        iree_hal_buffer_release(hal_backing);
       }
       const uint8_t pattern = 0x5A;
       IREE_ASSERT_OK(hrx_status_to_iree(hrx_stream_fill_buffer_linear(
@@ -374,21 +407,6 @@ TEST_F(CpuBufferTest, PreparedBackingAliasesRemainOrdinaryStreamBuffers) {
       iree_hal_pool_release(pool);
     }
   }
-}
-
-TEST_F(CpuBufferTest, HostRegistrationCannotProvideRemappableBacking) {
-  uint8_t storage[64] = {};
-  const hrx_buffer_params_t params = {
-      .type = HRX_MEMORY_TYPE_HOST_LOCAL,
-      .access = HRX_MEMORY_ACCESS_ALL,
-      .usage = HRX_BUFFER_USAGE_DEFAULT | HRX_BUFFER_USAGE_MAPPING_SOURCE,
-  };
-  hrx_buffer_t buffer = nullptr;
-  IREE_EXPECT_STATUS_IS(IREE_STATUS_UNAVAILABLE,
-                        hrx_status_to_iree(hrx_allocator_import_buffer(
-                            hrx_device_allocator(device_), params, storage,
-                            sizeof(storage), &buffer)));
-  EXPECT_EQ(buffer, nullptr);
 }
 
 TEST_F(CpuBufferTest, MappingPermissionsAndDiscardProduceExpectedStreamOutput) {

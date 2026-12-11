@@ -181,17 +181,15 @@ class HrxRuntime {
     const auto initial_values =
         InitialValues(count, operation_, words_per_node_);
     const size_t allocation_size = initial_values.size() * sizeof(uint32_t);
-    hrx_buffer_params_t params = {
-        .type = host ? HRX_MEMORY_TYPE_HOST_LOCAL |
-                           HRX_MEMORY_TYPE_HOST_COHERENT |
-                           HRX_MEMORY_TYPE_DEVICE_VISIBLE
-                     : HRX_MEMORY_TYPE_DEVICE_LOCAL,
-        .access = HRX_MEMORY_ACCESS_ALL,
-        .usage = HRX_BUFFER_USAGE_DEFAULT |
-                 (host ? HRX_BUFFER_USAGE_MAPPING_PERSISTENT : 0u),
-    };
-    Check(api_.allocator_allocate_buffer(api_.device_allocator(device_), params,
-                                         allocation_size, &buffer_));
+    Check(api_.buffer_allocate(
+        stream_, allocation_size,
+        host ? HRX_MEMORY_TYPE_HOST_LOCAL | HRX_MEMORY_TYPE_HOST_COHERENT |
+                   HRX_MEMORY_TYPE_DEVICE_VISIBLE
+             : HRX_MEMORY_TYPE_DEVICE_LOCAL,
+        HRX_BUFFER_USAGE_DEFAULT |
+            (host ? HRX_BUFFER_USAGE_MAPPING_PERSISTENT : 0u),
+        &buffer_));
+    Check(api_.stream_synchronize(stream_, HRX_WAIT_FLAG_NONE));
     if (host) {
       void* mapped = nullptr;
       Check(api_.buffer_map(buffer_, HRX_MAP_READ | HRX_MAP_WRITE, 0,

@@ -133,13 +133,13 @@ From a configured repository root:
 ```bash
 # Public HRX allocation and stream behavior on CPU.
 iree-bazel-test --config=asan --test_env=HRX_CTS_DEVICE=cpu:0 \
-  //libhrx/cts/tests/allocator:hrx_cts_allocator \
+  //libhrx/cts/tests/memory:hrx_cts_memory \
   //libhrx/cts/tests/stream_ops:hrx_cts_stream_ops
 
 # The same public HRX paths on the native AMD GPU HAL.
 iree-bazel-test --config=asan --test_env=HRX_CTS_DEVICE=gpu:0 \
   --test_env=HRX_GPU_DRIVER=amdgpu \
-  //libhrx/cts/tests/allocator:hrx_cts_allocator \
+  //libhrx/cts/tests/memory:hrx_cts_memory \
   //libhrx/cts/tests/stream_ops:hrx_cts_stream_ops \
   //libhrx/cts/tests/executable:hrx_cts_executable
 

@@ -65,15 +65,8 @@ class GraphVisibilityTest : public HrxTestFixture {
         executable_, "hrx_transform_padded_parameters", &ordinal_));
     REQUIRE_OK(hrx().executable_export_info(executable_, ordinal_, &info_));
     REQUIRE_OK(hrx().stream_create(queue, 0, &stream_));
-    const hrx_buffer_params_t params = {
-        .type = HRX_MEMORY_TYPE_HOST_LOCAL | HRX_MEMORY_TYPE_HOST_COHERENT |
-                HRX_MEMORY_TYPE_DEVICE_VISIBLE,
-        .access = HRX_MEMORY_ACCESS_ALL,
-        .usage = HRX_BUFFER_USAGE_DEFAULT | HRX_BUFFER_USAGE_MAPPING_PERSISTENT,
-    };
-    REQUIRE_OK(hrx().allocator_allocate_buffer(
-        hrx().device_allocator(device_), params, kWordCount * sizeof(uint32_t),
-        &buffer_));
+    REQUIRE_OK(hrx().mem_pool_allocate_buffer(
+        host_visible_source(), {kWordCount * sizeof(uint32_t), 0}, &buffer_));
     void* mapped = nullptr;
     REQUIRE_OK(hrx().buffer_map(buffer_, HRX_MAP_READ | HRX_MAP_WRITE, 0,
                                 kWordCount * sizeof(uint32_t), &mapped));
@@ -920,17 +913,9 @@ TEST_CASE_METHOD(HrxTestFixture,
   REQUIRE_OK(hrx().stream_create(queue, 0, &stream));
 
   constexpr size_t kWordCount = 256;
-  const hrx_buffer_params_t params = {
-      .type = HRX_MEMORY_TYPE_HOST_LOCAL | HRX_MEMORY_TYPE_HOST_COHERENT |
-              HRX_MEMORY_TYPE_DEVICE_VISIBLE,
-      .access = HRX_MEMORY_ACCESS_ALL,
-      .usage = HRX_BUFFER_USAGE_DEFAULT | HRX_BUFFER_USAGE_MAPPING_SCOPED |
-               HRX_BUFFER_USAGE_MAPPING_PERSISTENT,
-  };
   hrx_buffer_t output = nullptr;
-  REQUIRE_OK(
-      hrx().allocator_allocate_buffer(hrx().device_allocator(device_), params,
-                                      kWordCount * sizeof(uint32_t), &output));
+  REQUIRE_OK(hrx().mem_pool_allocate_buffer(
+      host_visible_source(), {kWordCount * sizeof(uint32_t), 0}, &output));
   void* mapped = nullptr;
   REQUIRE_OK(hrx().buffer_map(output, HRX_MAP_READ | HRX_MAP_WRITE, 0,
                               kWordCount * sizeof(uint32_t), &mapped));

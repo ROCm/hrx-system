@@ -18,13 +18,6 @@
 extern "C" {
 #endif
 
-typedef struct hrx_allocator_s {
-  // Borrowed legacy native allocator, retained once by the device.
-  iree_hal_allocator_t* hal_allocator;
-  // Borrowed parent; public allocator references retain this device.
-  hrx_device_t device;
-} hrx_allocator_s;
-
 // Inline view owned by the immutable group. Public device references retain
 // the group; the group never takes a public reference to its own views.
 typedef struct hrx_device_s {
@@ -48,8 +41,6 @@ typedef struct hrx_device_s {
   hrx_event_timestamp_pool_t event_timestamps;
   // Whether this device participates in the group's profile session.
   bool profiling_active;
-  // Inline compatibility allocator view.
-  hrx_allocator_s allocator;
   // Borrowed-pointer registry used by compatibility callers.
   hrx_buffer_table_t buffer_table;
   // Arena blocks shared by graph recordings on this device.

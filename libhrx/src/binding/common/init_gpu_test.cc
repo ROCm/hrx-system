@@ -154,14 +154,16 @@ TEST_F(StreamingInitializationTest, FailureAndTeardownPreserveNativeRuntime) {
 
   // Native execution and host-visible results remain usable after HIP teardown.
   hrx::runtime::buffer_ptr buffer;
-  const hrx_buffer_params_t buffer_params = {
-      .type = HRX_MEMORY_TYPE_HOST_LOCAL,
-      .access = HRX_MEMORY_ACCESS_ALL,
-      .usage = HRX_BUFFER_USAGE_DEFAULT,
-  };
+  hrx::runtime::stream_ptr allocation_stream;
   IREE_ASSERT_OK(hrx_status_to_iree(
-      hrx_allocator_allocate_buffer(hrx_device_allocator(native_device),
-                                    buffer_params, 256, buffer.for_output())));
+      hrx_stream_create(hrx_device_get_queue(native_device, 0, 0), 0,
+                        allocation_stream.for_output())));
+  IREE_ASSERT_OK(hrx_status_to_iree(
+      hrx_buffer_allocate(allocation_stream, 256, HRX_MEMORY_TYPE_HOST_LOCAL,
+                          HRX_BUFFER_USAGE_DEFAULT, buffer.for_output())));
+  IREE_ASSERT_OK(hrx_status_to_iree(
+      hrx_stream_synchronize(allocation_stream, HRX_WAIT_FLAG_NONE)));
+  allocation_stream.reset();
   hrx::runtime::semaphore_ptr semaphore;
   IREE_ASSERT_OK(hrx_status_to_iree(
       hrx_semaphore_create(native_device, 0, semaphore.for_output())));
