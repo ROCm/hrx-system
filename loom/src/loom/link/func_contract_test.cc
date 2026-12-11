@@ -95,6 +95,8 @@ TEST_F(LinkFuncContractTest, CheckDoesNotFillCompatibleSelectedContract) {
       AttrPresent(selected_op, selected_function->temperature_attr_index));
   ASSERT_FALSE(
       AttrPresent(selected_op, selected_function->inline_policy_attr_index));
+  ASSERT_FALSE(
+      AttrPresent(selected_op, selected_function->requires_attr_index));
 
   const loom_link_func_contract_mismatch_t mismatch =
       Check(IREE_SV("source"), IREE_SV("selected"));
@@ -106,6 +108,8 @@ TEST_F(LinkFuncContractTest, CheckDoesNotFillCompatibleSelectedContract) {
       AttrPresent(selected_op, selected_function->temperature_attr_index));
   EXPECT_FALSE(
       AttrPresent(selected_op, selected_function->inline_policy_attr_index));
+  EXPECT_FALSE(
+      AttrPresent(selected_op, selected_function->requires_attr_index));
 }
 
 TEST_F(LinkFuncContractTest, MergeFillsCompatibleSelectedContract) {
@@ -133,6 +137,45 @@ TEST_F(LinkFuncContractTest, MergeFillsCompatibleSelectedContract) {
   EXPECT_TRUE(loom_attribute_equal(
       &source.attributes[source_effect_contract_index],
       &selected.attributes[selected_effect_contract_index]));
+  const uint8_t source_requires_index = source.function->requires_attr_index;
+  const uint8_t selected_requires_index =
+      selected.function->requires_attr_index;
+  ASSERT_TRUE(AttrPresent(source_op, source_requires_index));
+  ASSERT_TRUE(AttrPresent(selected_op, selected_requires_index));
+  EXPECT_TRUE(
+      loom_attribute_equal(&source.attributes[source_requires_index],
+                           &selected.attributes[selected_requires_index]));
+}
+
+TEST_F(LinkFuncContractTest, EmptyRequirementsAreAbsentDuringMerge) {
+  loom_op_t* source_op = FindOp(IREE_SV("source"));
+  loom_op_t* selected_op = FindOp(IREE_SV("selected_empty"));
+  loom_link_func_contract_t source =
+      loom_link_func_contract_from_op(module_, source_op);
+  loom_link_func_contract_t selected =
+      loom_link_func_contract_from_op(module_, selected_op);
+  const uint8_t selected_requires_index =
+      selected.function->requires_attr_index;
+  IREE_ASSERT_OK(loom_module_make_parameterized_attr_array(
+      module_, loom_parameterized_attr_array_empty(),
+      &selected.attributes[selected_requires_index]));
+  ASSERT_TRUE(AttrPresent(selected_op, selected_requires_index));
+  EXPECT_EQ(selected.attributes[selected_requires_index].count, 0u);
+
+  const loom_link_func_contract_mismatch_t checked =
+      Check(IREE_SV("source"), IREE_SV("selected_empty"));
+  EXPECT_EQ(checked.kind, LOOM_LINK_FUNC_CONTRACT_MISMATCH_NONE);
+
+  loom_ir_remap_t remap = {};
+  IREE_ASSERT_OK(loom_ir_remap_initialize(module_, module_, &scratch_arena_,
+                                          /*options=*/nullptr, &remap));
+  loom_link_func_contract_mismatch_t mismatch = {};
+  IREE_ASSERT_OK(loom_link_func_contract_merge(&source, &selected, &remap,
+                                               /*flags=*/0, &mismatch));
+  EXPECT_EQ(mismatch.kind, LOOM_LINK_FUNC_CONTRACT_MISMATCH_NONE);
+  EXPECT_TRUE(loom_attribute_equal(
+      &source.attributes[source.function->requires_attr_index],
+      &selected.attributes[selected_requires_index]));
 }
 
 TEST_F(LinkFuncContractTest, ReportsFieldMismatch) {
@@ -142,6 +185,14 @@ TEST_F(LinkFuncContractTest, ReportsFieldMismatch) {
   EXPECT_EQ(mismatch.kind, LOOM_LINK_FUNC_CONTRACT_MISMATCH_FIELD);
   EXPECT_TRUE(
       iree_string_view_equal(mismatch.field_name, IREE_SV("temperature")));
+}
+
+TEST_F(LinkFuncContractTest, ReportsTargetRequirementsMismatch) {
+  const loom_link_func_contract_mismatch_t mismatch =
+      Check(IREE_SV("source"), IREE_SV("requires_mismatch"));
+
+  EXPECT_EQ(mismatch.kind, LOOM_LINK_FUNC_CONTRACT_MISMATCH_FIELD);
+  EXPECT_TRUE(iree_string_view_equal(mismatch.field_name, IREE_SV("requires")));
 }
 
 TEST_F(LinkFuncContractTest, AcceptsExactRetainedSourceSignature) {

@@ -2097,11 +2097,7 @@ void Functions::build_declarations(Types& types, Locations& locations,
     auto* source = declaration.source;
     const FunctionInstance instance = {symbol, declaration.receiver_abi};
     launches_.reject_ordinary_function(symbol);
-    if (function_contracts_.has_requirements(symbol)) {
-      diagnostics_.reject(
-          unit_, source,
-          "target requirements require a template family or definition");
-    }
+    auto requirements = function_contracts_.bind_requirements(symbol, module_);
     if (auto* contract = fastmath_.function_source(symbol)) {
       diagnostics_.reject(
           unit_, contract,
@@ -2130,6 +2126,9 @@ void Functions::build_declarations(Types& types, Locations& locations,
       if (!predicates.empty()) {
         flags |= LOOM_PIPELINE_DECL_BUILD_FLAG_HAS_PREDICATES;
       }
+      if (!requirements.empty()) {
+        flags |= LOOM_PIPELINE_DECL_BUILD_FLAG_HAS_REQUIRES;
+      }
       loom_op_t* op;
       check(loom_pipeline_decl_build(
           builder, flags, LOOM_PIPELINE_SCOPE_KERNEL,
@@ -2138,8 +2137,10 @@ void Functions::build_declarations(Types& types, Locations& locations,
           callees_.at({symbol->canonical(), ImplicitObjectABI::None}),
           signature.specialization_types.data(),
           signature.specialization_types.size(), signature.binding_types.data(),
-          signature.binding_types.size(), predicates.data(), predicates.size(),
-          locations.get(source), &op));
+          signature.binding_types.size(),
+          loom_make_parameterized_attr_array(requirements.data(),
+                                             requirements.size()),
+          predicates.data(), predicates.size(), locations.get(source), &op));
       continue;
     }
     if (command_programs_.contains(symbol)) {
@@ -2162,6 +2163,9 @@ void Functions::build_declarations(Types& types, Locations& locations,
       if (!predicates.empty()) {
         flags |= LOOM_COMMAND_DECL_BUILD_FLAG_HAS_PREDICATES;
       }
+      if (!requirements.empty()) {
+        flags |= LOOM_COMMAND_DECL_BUILD_FLAG_HAS_REQUIRES;
+      }
       loom_op_t* op;
       check(loom_command_decl_build(
           builder, flags, LOOM_COMMAND_VISIBILITY_PUBLIC,
@@ -2169,8 +2173,10 @@ void Functions::build_declarations(Types& types, Locations& locations,
           callees_.at({symbol->canonical(), ImplicitObjectABI::None}),
           signature.specialization_types.data(),
           signature.specialization_types.size(), signature.binding_types.data(),
-          signature.binding_types.size(), predicates.data(), predicates.size(),
-          locations.get(source), &op));
+          signature.binding_types.size(),
+          loom_make_parameterized_attr_array(requirements.data(),
+                                             requirements.size()),
+          predicates.data(), predicates.size(), locations.get(source), &op));
       continue;
     }
     std::vector<loom_type_t> arguments;
@@ -2219,6 +2225,9 @@ void Functions::build_declarations(Types& types, Locations& locations,
     if (loom_symbol_ref_is_valid(target)) {
       flags |= LOOM_FUNC_DECL_BUILD_FLAG_HAS_TARGET;
     }
+    if (!requirements.empty()) {
+      flags |= LOOM_FUNC_DECL_BUILD_FLAG_HAS_REQUIRES;
+    }
     loom_op_t* op;
     check(loom_func_decl_build(
         builder, flags, /*visibility=*/0,
@@ -2230,8 +2239,10 @@ void Functions::build_declarations(Types& types, Locations& locations,
         callees_.at(instance), arguments.data(), arguments.size(),
         iree_make_const_byte_span(bound_signature.signature_flags.data(),
                                   bound_signature.signature_flags.size()),
-        results.data(), results.size(), nullptr, 0, predicates.data(),
-        predicates.size(), locations.get(source), &op));
+        results.data(), results.size(), nullptr, 0,
+        loom_make_parameterized_attr_array(requirements.data(),
+                                           requirements.size()),
+        predicates.data(), predicates.size(), locations.get(source), &op));
   }
 }
 
@@ -2269,11 +2280,11 @@ DefinedFunction Functions::define(FunctionInstance instance, Types& types,
     diagnostics_.reject(unit_, definition,
                         "check records cannot carry callable predicates");
   }
-  if (has_requirements && !template_definition) {
-    diagnostics_.reject(
-        unit_, definition,
-        "target requirements require a template family or definition");
+  if ((check_case || check_scenario) && has_requirements) {
+    diagnostics_.reject(unit_, definition,
+                        "check records cannot carry target requirements");
   }
+  auto requirements = function_contracts_.bind_requirements(symbol, module_);
   std::optional<Intrinsics::TemplateFamily> template_family;
   bool adapts_template_inputs = false;
   if (template_definition) {
@@ -2420,6 +2431,9 @@ DefinedFunction Functions::define(FunctionInstance instance, Types& types,
     if (!predicates.empty()) {
       flags |= LOOM_COMMAND_DEF_BUILD_FLAG_HAS_PREDICATES;
     }
+    if (!requirements.empty()) {
+      flags |= LOOM_COMMAND_DEF_BUILD_FLAG_HAS_REQUIRES;
+    }
     check(loom_command_def_build(
         builder, flags,
         exported_.contains(symbol) ? LOOM_COMMAND_VISIBILITY_PUBLIC : 0,
@@ -2428,8 +2442,10 @@ DefinedFunction Functions::define(FunctionInstance instance, Types& types,
         staged_signature.specialization_types.data(),
         staged_signature.specialization_types.size(),
         staged_signature.binding_types.data(),
-        staged_signature.binding_types.size(), predicates.data(),
-        predicates.size(), locations.get(definition), &op));
+        staged_signature.binding_types.size(),
+        loom_make_parameterized_attr_array(requirements.data(),
+                                           requirements.size()),
+        predicates.data(), predicates.size(), locations.get(definition), &op));
   } else if (pipeline) {
     const auto target = target_definitions_.reference(symbol);
     loom_pipeline_def_build_flags_t flags = 0;
@@ -2448,6 +2464,9 @@ DefinedFunction Functions::define(FunctionInstance instance, Types& types,
     if (!predicates.empty()) {
       flags |= LOOM_PIPELINE_DEF_BUILD_FLAG_HAS_PREDICATES;
     }
+    if (!requirements.empty()) {
+      flags |= LOOM_PIPELINE_DEF_BUILD_FLAG_HAS_REQUIRES;
+    }
     check(loom_pipeline_def_build(
         builder, flags, LOOM_PIPELINE_SCOPE_KERNEL,
         exported_.contains(symbol) ? LOOM_PIPELINE_VISIBILITY_PUBLIC : 0,
@@ -2456,8 +2475,10 @@ DefinedFunction Functions::define(FunctionInstance instance, Types& types,
         staged_signature.specialization_types.data(),
         staged_signature.specialization_types.size(),
         staged_signature.binding_types.data(),
-        staged_signature.binding_types.size(), predicates.data(),
-        predicates.size(), locations.get(definition), &op));
+        staged_signature.binding_types.size(),
+        loom_make_parameterized_attr_array(requirements.data(),
+                                           requirements.size()),
+        predicates.data(), predicates.size(), locations.get(definition), &op));
   } else if (kernel) {
     if (!returns_void) {
       diagnostics_.reject(unit_, definition, "kernel must return void");
@@ -2512,12 +2533,17 @@ DefinedFunction Functions::define(FunctionInstance instance, Types& types,
             (link_once ? LOOM_KERNEL_DEF_BUILD_FLAG_HAS_LINKAGE : 0) |
             (annotated(symbol, "retain") ? LOOM_KERNEL_DEF_BUILD_FLAG_HAS_RETAIN
                                          : 0) |
+            (requirements.empty() ? 0
+                                  : LOOM_KERNEL_DEF_BUILD_FLAG_HAS_REQUIRES) |
             (predicates.empty() ? 0
                                 : LOOM_KERNEL_DEF_BUILD_FLAG_HAS_PREDICATES),
         link_once ? LOOM_SYMBOL_LINKAGE_LINK_ONCE : 0,
         annotated(symbol, "retain") ? LOOM_KERNEL_RETAIN_RETAIN : 0, target,
-        LOOM_STRING_ID_INVALID, /*export_linkage=*/0, callee,
-        configuration_arguments.data(), configuration_arguments.size(),
+        LOOM_STRING_ID_INVALID,
+        /*export_linkage=*/0, callee, configuration_arguments.data(),
+        configuration_arguments.size(),
+        loom_make_parameterized_attr_array(requirements.data(),
+                                           requirements.size()),
         arguments.data(), arguments.size(), predicates.data(),
         predicates.size(), locations.get(definition), &op));
     auto saved =
@@ -2547,7 +2573,6 @@ DefinedFunction Functions::define(FunctionInstance instance, Types& types,
     if (!predicates.empty()) {
       flags |= LOOM_TEMPLATE_DEF_BUILD_FLAG_HAS_PREDICATES;
     }
-    auto requirements = function_contracts_.bind_requirements(symbol, module_);
     if (!requirements.empty()) {
       flags |= LOOM_TEMPLATE_DEF_BUILD_FLAG_HAS_REQUIRES;
     }
@@ -2594,6 +2619,7 @@ DefinedFunction Functions::define(FunctionInstance instance, Types& types,
             (loom_symbol_ref_is_valid(target)
                  ? LOOM_FUNC_DEF_BUILD_FLAG_HAS_TARGET
                  : 0) |
+            (requirements.empty() ? 0 : LOOM_FUNC_DEF_BUILD_FLAG_HAS_REQUIRES) |
             (predicates.empty() ? 0 : LOOM_FUNC_DEF_BUILD_FLAG_HAS_PREDICATES) |
             (callable_signature.signature_flags.empty()
                  ? 0
@@ -2608,8 +2634,10 @@ DefinedFunction Functions::define(FunctionInstance instance, Types& types,
         arguments.data(), arguments.size(),
         iree_make_const_byte_span(callable_signature.signature_flags.data(),
                                   callable_signature.signature_flags.size()),
-        results.data(), results.size(), nullptr, 0, predicates.data(),
-        predicates.size(), locations.get(definition), &op));
+        results.data(), results.size(), nullptr, 0,
+        loom_make_parameterized_attr_array(requirements.data(),
+                                           requirements.size()),
+        predicates.data(), predicates.size(), locations.get(definition), &op));
   }
   auto* region = check_case            ? loom_check_case_body(op)
                  : check_scenario      ? loom_check_scenario_body(op)

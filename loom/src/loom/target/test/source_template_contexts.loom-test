@@ -36,17 +36,17 @@ template.def<@outer> @outer_provider(%value: i32) -> (i32) {
 
 // The first root exposes the helper before expansion. The second reaches it
 // only after selecting a provider, and must receive an independent version.
-func.def public target(@narrow) @first(%value: i32) -> (i32) {
+func.def public target(@narrow) @first(%value: i32) -> (i32) requires [#target.subgroup.size<32>] {
   %result = func.call @forward(%value) : (i32) -> (i32)
   func.return %result : i32
 }
 
-func.def public target(@narrow) @peer(%value: i32) -> (i32) {
+func.def public target(@narrow) @peer(%value: i32) -> (i32) requires [#target.subgroup.size<32>] {
   %result = func.call @forward(%value) : (i32) -> (i32)
   func.return %result : i32
 }
 
-func.def public target(@wide) @second(%value: i32) -> (i32) {
+func.def public target(@wide) @second(%value: i32) -> (i32) requires [#target.subgroup.size<64>] {
   %result = template.apply<@outer>(%value) : (i32) -> (i32)
   func.return %result : i32
 }
@@ -64,17 +64,17 @@ low.func.def noinline target<test.low.core> @helper_spec0(%value: reg<test.i32>)
   return %result$54
 }
 
-low.func.def public target<test.low.core>(@narrow) abi(object_function) @first(%value: reg<test.i32>) -> (reg<test.i32>) asm {
+low.func.def public target<test.low.core>(@narrow) abi(object_function) @first(%value: reg<test.i32>) -> (reg<test.i32>) requires [#target.subgroup.size<32>] asm {
   %result = low.func.call pure @helper_spec0(%value) : (reg<test.i32>) -> (reg<test.i32>)
   return %result
 }
 
-low.func.def public target<test.low.core>(@narrow) abi(object_function) @peer(%value: reg<test.i32>) -> (reg<test.i32>) asm {
+low.func.def public target<test.low.core>(@narrow) abi(object_function) @peer(%value: reg<test.i32>) -> (reg<test.i32>) requires [#target.subgroup.size<32>] asm {
   %result = low.func.call pure @helper_spec0(%value) : (reg<test.i32>) -> (reg<test.i32>)
   return %result
 }
 
-low.func.def public target<test.low.core>(@wide) abi(object_function) @second(%value: reg<test.i32>) -> (reg<test.i32>) asm {
+low.func.def public target<test.low.core>(@wide) abi(object_function) @second(%value: reg<test.i32>) -> (reg<test.i32>) requires [#target.subgroup.size<64>] asm {
   %result = low.func.call pure @helper(%value) : (reg<test.i32>) -> (reg<test.i32>)
   return %result
 }

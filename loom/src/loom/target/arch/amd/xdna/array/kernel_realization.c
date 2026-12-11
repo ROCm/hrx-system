@@ -1285,6 +1285,11 @@ static iree_status_t loom_xdna_kernel_apply(
   if (loom_symbol_ref_is_valid(target)) {
     build_flags |= LOOM_PIPELINE_DEF_BUILD_FLAG_HAS_TARGET;
   }
+  const loom_parameterized_attr_array_t requirements =
+      loom_func_like_requires(plan->function);
+  if (loom_func_like_has_requires(plan->function)) {
+    build_flags |= LOOM_PIPELINE_DEF_BUILD_FLAG_HAS_REQUIRES;
+  }
   if (predicate_count != 0) {
     build_flags |= LOOM_PIPELINE_DEF_BUILD_FLAG_HAS_PREDICATES;
   }
@@ -1294,8 +1299,8 @@ static iree_status_t loom_xdna_kernel_apply(
         ir, build_flags, LOOM_PIPELINE_SCOPE_KERNEL,
         LOOM_PIPELINE_VISIBILITY_PUBLIC,
         retained ? LOOM_PIPELINE_RETAIN_RETAIN : 0, target, callee, NULL, 0,
-        binding_types, source_argument_count, predicates, predicate_count,
-        builder.location, &pipeline_op);
+        binding_types, source_argument_count, requirements, predicates,
+        predicate_count, builder.location, &pipeline_op);
   }
   loom_func_like_t pipeline = {0};
   const loom_value_id_t* target_arguments = NULL;

@@ -303,3 +303,60 @@ kernel.def target(@device) @selected() {
   view.store %value, %output[0] : index, view<1xindex>
   kernel.return
 }
+
+// ====
+
+// Target requirements compose as one callable contract from an execution
+// root through a launched kernel and ordinary helper to template matching.
+// RUN: pass specialize-target-callgraph,select-templates{mode=early,rewrite=inline},specialize-target-callgraph,canonicalize
+test.target<low_core> @wave32 {subgroup_size = 32}
+
+template.decl requires [#target.subgroup.size<32>] @wave_value() -> (i32)
+
+template.def<@wave_value> requires [#target.subgroup.size<32>] @wave32_value() -> (i32) {
+  %value = scalar.constant 32 : i32
+  template.return %value : i32
+}
+
+func.def noinline @read_wave() -> (i32) requires [#target.subgroup.size<32>] {
+  %value = template.apply<@wave_value>() : () -> (i32)
+  func.return %value : i32
+}
+
+kernel.def @write_wave() requires [#target.subgroup.size<32>] {
+  %c1 = index.constant 1 : index
+  kernel.launch.config workgroups(%c1, %c1, %c1) workgroup_size(%c1, %c1, %c1) : index
+} launch() {
+  %value = func.call @read_wave() : () -> (i32)
+  test.use %value : i32
+  kernel.return
+}
+
+command.def public target(@wave32) @run_wave32() launch() requires [#target.subgroup.size<32>] {
+  kernel.launch @write_wave() : ()
+  command.return
+}
+
+// ----
+test.target<low_core> @wave32 {subgroup_size = 32}
+
+template.decl requires [#target.subgroup.size<32>] @wave_value() -> (i32)
+
+func.def noinline @read_wave() -> (i32) requires [#target.subgroup.size<32>] {
+  %value = scalar.constant 32 : i32
+  func.return %value : i32
+}
+
+kernel.def @write_wave() requires [#target.subgroup.size<32>] {
+  %c1 = index.constant 1 : index
+  kernel.launch.config workgroups(%c1, %c1, %c1) workgroup_size(%c1, %c1, %c1) : index
+} launch() {
+  %value = func.call pure @read_wave() : () -> (i32)
+  test.use %value : i32
+  kernel.return
+}
+
+command.def public target(@wave32) @run_wave32() launch() requires [#target.subgroup.size<32>] {
+  kernel.launch @write_wave() : ()
+  command.return
+}

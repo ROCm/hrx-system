@@ -66,7 +66,8 @@ class SignatureFlagsTest : public ::testing::TestWithParam<SignatureFlagsCase> {
         loom_named_attr_slice_empty(), {0, symbol}, arguments.data(),
         arguments.size(),
         iree_make_const_byte_span(test.flags.data(), test.flags.size()),
-        results.data(), results.size(), nullptr, 0, nullptr, 0,
+        results.data(), results.size(), nullptr, 0,
+        loom_parameterized_attr_array_empty(), nullptr, 0,
         LOOM_LOCATION_UNKNOWN, &declaration));
   }
 

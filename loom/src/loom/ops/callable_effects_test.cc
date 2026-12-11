@@ -76,6 +76,7 @@ class CallableEffectsTest : public ::testing::Test {
         /*signature_flags=*/iree_const_byte_span_empty(),
         /*result_types=*/nullptr, /*result_count=*/0,
         /*tied_results=*/nullptr, /*tied_result_count=*/0,
+        loom_parameterized_attr_array_empty(),
         /*predicates=*/nullptr, /*predicates_count=*/0, LOOM_LOCATION_UNKNOWN,
         &function_op));
     *out_function = loom_func_like_cast(module_, function_op);
@@ -91,13 +92,15 @@ class CallableEffectsTest : public ::testing::Test {
         &module_builder_, /*build_flags=*/0, /*visibility=*/0, /*linkage=*/0,
         /*retain=*/0,
         /*cc=*/0, /*effect_contract=*/0, /*temperature=*/0, /*inline_policy=*/0,
-        loom_symbol_ref_null(), /*source_signature=*/loom_attr_absent(),
+        loom_symbol_ref_null(),
+        /*source_signature=*/loom_attr_absent(),
         /*abi=*/0, loom_named_attr_slice_empty(), LOOM_STRING_ID_INVALID,
         loom_named_attr_slice_empty(), symbol,
         /*arg_types=*/nullptr, /*arg_types_count=*/0,
         /*signature_flags=*/iree_const_byte_span_empty(),
         /*result_types=*/nullptr, /*result_count=*/0,
         /*tied_results=*/nullptr, /*tied_result_count=*/0,
+        loom_parameterized_attr_array_empty(),
         /*predicates=*/nullptr, /*predicates_count=*/0, LOOM_LOCATION_UNKNOWN,
         &function_op));
     *out_function = loom_func_like_cast(module_, function_op);

@@ -31,6 +31,9 @@ enum loom_attr_flag_bits_e {
   // Predicate values are runtime observations of operation operands. Generic
   // verification requires exact semantic types and explicit operand edges.
   LOOM_ATTR_EXECUTABLE_PREDICATES = 1u << 4,
+  // Text formats omit this optional aggregate when it is explicitly empty.
+  // Empty and absent values carry the same semantic contract.
+  LOOM_ATTR_ELIDE_EMPTY = 1u << 5,
 };
 typedef uint8_t loom_attr_flags_t;
 
@@ -300,16 +303,20 @@ static inline loom_attribute_t loom_attr_descriptor_default_value(
   }
 }
 
-// Returns true when |attr| is the elidable text default for |descriptor|.
+// Returns true when |attr| is textually implied by |descriptor| and should be
+// omitted from canonical assembly.
 static inline bool loom_attr_descriptor_elides_value(
     const loom_attr_descriptor_t* descriptor, const loom_attribute_t* attr) {
-  if (!iree_any_bit_set(descriptor->flags, LOOM_ATTR_ELIDE_DEFAULT)) {
-    return false;
+  if (iree_any_bit_set(descriptor->flags, LOOM_ATTR_ELIDE_EMPTY)) {
+    return !loom_attr_is_absent(*attr) && attr->count == 0;
   }
-  loom_attribute_t default_value =
-      loom_attr_descriptor_default_value(descriptor);
-  return !loom_attr_is_absent(default_value) &&
-         loom_attribute_equal(attr, &default_value);
+  if (iree_any_bit_set(descriptor->flags, LOOM_ATTR_ELIDE_DEFAULT)) {
+    loom_attribute_t default_value =
+        loom_attr_descriptor_default_value(descriptor);
+    return !loom_attr_is_absent(default_value) &&
+           loom_attribute_equal(attr, &default_value);
+  }
+  return false;
 }
 
 #ifdef __cplusplus

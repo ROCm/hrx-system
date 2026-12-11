@@ -43,7 +43,11 @@ from loom.dialect.cache import CacheScope, CacheTemporal
 from loom.dialect.combining import CombiningKind
 from loom.dialect.memory import MemorySpace
 from loom.dialect.symbol import Linkage, Retain
-from loom.dialect.target.defs import ExportLinkage
+from loom.dialect.target.defs import (
+    TARGET_REQUIREMENTS_FORMAT,
+    ExportLinkage,
+    target_requirements_attr,
+)
 from loom.dsl import (
     ANY,
     ATTR_TYPE_ENUM,
@@ -278,6 +282,7 @@ _ENTRY_EXPORT_FORMAT: list[FormatElement] = [
 _ENTRY_CONFIG_FORMAT: list[FormatElement] = [
     SymbolRef("callee"),
     BlockArgs("config"),
+    *TARGET_REQUIREMENTS_FORMAT,
 ]
 
 _ENTRY_LAUNCH_FORMAT: list[FormatElement] = [
@@ -305,6 +310,7 @@ _ENTRY_ATTRS = [
     AttrDef("export_linkage", "enum", enum_def=ExportLinkage, optional=True),
     AttrDef("predicates", "predicate_list", optional=True),
     AttrDef("retain", "enum", enum_def=Retain, optional=True),
+    target_requirements_attr(),
 ]
 
 
@@ -357,6 +363,7 @@ kernel_def = Op(
         FuncLikeInterface(
             callee="callee",
             target="target",
+            requires="requires",
             export_symbol="export_symbol",
             export_linkage="export_linkage",
             predicates="predicates",
@@ -377,7 +384,7 @@ kernel_def = Op(
     ],
     examples=[
         "kernel.def @entry() {\n  %one = index.constant 1 : index\n  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index\n} launch(%buffer: buffer) {\n  kernel.return\n}",
-        'kernel.def target(@gfx11_generic) export("matmul") @matmul(%m: index, %n: index) {\n  %one = index.constant 1 : index\n  %threads = index.constant 256 : index\n  kernel.launch.config workgroups(%m, %n, %one) workgroup_size(%threads, %one, %one) : index\n} launch(%lhs: buffer, %rhs: buffer, %out: buffer) {\n  kernel.return\n}',
+        'kernel.def target(@gfx11_generic) export("matmul") @matmul(%m: index, %n: index) requires [#target.subgroup.size<32>] {\n  %one = index.constant 1 : index\n  %threads = index.constant 256 : index\n  kernel.launch.config workgroups(%m, %n, %one) workgroup_size(%threads, %one, %one) : index\n} launch(%lhs: buffer, %rhs: buffer, %out: buffer) {\n  kernel.return\n}',
     ],
 )
 
@@ -2054,6 +2061,7 @@ kernel_decl = Op(
         FuncLikeInterface(
             callee="callee",
             target="target",
+            requires="requires",
             export_symbol="export_symbol",
             export_linkage="export_linkage",
             predicates="predicates",
@@ -2066,7 +2074,7 @@ kernel_decl = Op(
         *_ENTRY_TARGET_FORMAT,
         *_ENTRY_EXPORT_FORMAT,
         SymbolRef("callee"),
-        Scope([FuncArgs("workloads")]),
+        Scope([FuncArgs("workloads"), *TARGET_REQUIREMENTS_FORMAT]),
         kw("launch"),
         Scope(
             [
@@ -2104,6 +2112,7 @@ kernel_entry_decl = Op(
             symbol_ref=SymbolReference("target", ["target"]),
         ),
         AttrDef("retain", "enum", enum_def=Retain, optional=True),
+        target_requirements_attr(),
     ],
     symbol_def=SymbolDefinition(
         field="callee",
@@ -2118,14 +2127,16 @@ kernel_entry_decl = Op(
         FuncLikeInterface(
             callee="callee",
             target="target",
+            requires="requires",
             args="args",
         )
     ],
+    verify="loom_kernel_entry_decl_verify",
     format=[
         *_ENTRY_RETAIN_FORMAT,
         *_ENTRY_TARGET_FORMAT,
         SymbolRef("callee"),
-        Scope([FuncArgs("args")]),
+        Scope([FuncArgs("args"), *TARGET_REQUIREMENTS_FORMAT]),
     ],
     examples=[
         "kernel.entry.decl @fill(%count: index, %output: buffer)",

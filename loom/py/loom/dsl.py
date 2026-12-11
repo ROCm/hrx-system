@@ -976,6 +976,9 @@ class AttrDef:
         zero/false scalar attribute when its value equals default, and parsing
         restores the default when the attribute is omitted from that inline
         dictionary.
+    elide_empty: If True, text printing omits this optional parameterized
+        attribute array when it is empty. Parsing may retain an explicitly
+        authored empty value, but it has the same semantics as absence.
     open_enum: If True, generic verification preserves future raw enum
         ordinals and leaves selected/supported-case policy to the op verifier.
     bare_identifier: If True, string values use bare identifier spelling in
@@ -1002,6 +1005,7 @@ class AttrDef:
     parameterized_attr: ParameterizedAttrDef | None = None
     bare_identifier: bool = False
     executable_predicates: bool = False
+    elide_empty: bool = False
 
     def __post_init__(self) -> None:
         if self.attr_type not in _VALID_ATTR_TYPES:
@@ -1106,6 +1110,16 @@ class AttrDef:
                 raise ValueError(
                     f"AttrDef '{self.name}': elide_default currently supports "
                     "only i64 and bool attrs"
+                )
+        if self.elide_empty:
+            if not self.optional:
+                raise ValueError(
+                    f"AttrDef '{self.name}': elide_empty attrs must be optional"
+                )
+            if self.attr_type != ATTR_TYPE_PARAMETERIZED_ARRAY:
+                raise ValueError(
+                    f"AttrDef '{self.name}': elide_empty currently supports "
+                    "only parameterized_array attrs"
                 )
         if self.bare_identifier and self.attr_type != ATTR_TYPE_STRING:
             raise ValueError(
@@ -5976,8 +5990,8 @@ class FuncLikeInterface(NamedTuple):
     inline_policy: str | None = None
     # Predicate list attr for where-clause constraints. None if absent.
     predicates: str | None = None
-    # Parameterized attribute array naming provider proof requirements.
-    # None for function kinds that are not implementation providers.
+    # Optional parameterized attribute array naming target requirements over
+    # the effective function context. None when the op cannot state them.
     requires: str | None = None
     # Optional i64 attr containing the number of leading arguments that
     # participate in staged specialization. Remaining arguments form the

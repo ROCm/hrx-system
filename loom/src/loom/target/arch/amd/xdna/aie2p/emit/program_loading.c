@@ -97,7 +97,8 @@ iree_status_t loom_aie2p_program_loading_build(loom_module_t* module,
       loom_symbol_ref_null(), 0, loom_named_attr_slice_empty(),
       loom_named_attr_slice_empty(), LOOM_STRING_ID_INVALID,
       loom_named_attr_slice_empty(), *out_helper, &code.scalar, 1, NULL, 0,
-      NULL, 0, NULL, 0, LOOM_LOCATION_UNKNOWN, &function));
+      NULL, 0, loom_parameterized_attr_array_empty(), NULL, 0,
+      LOOM_LOCATION_UNKNOWN, &function));
   loom_region_t* region = loom_low_func_def_body(function);
   loom_builder_enter_region(&code.builder, function, region);
   const loom_value_id_t descriptor =

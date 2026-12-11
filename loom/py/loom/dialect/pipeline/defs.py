@@ -30,6 +30,7 @@ from loom.assembly import (
 )
 from loom.dialect.memory import MemorySpace
 from loom.dialect.symbol import Retain, Visibility
+from loom.dialect.target.defs import TARGET_REQUIREMENTS_FORMAT, target_requirements_attr
 from loom.dsl import (
     ANY,
     ATTR_TYPE_ENUM,
@@ -119,6 +120,7 @@ _PIPELINE_SIGNATURE_FORMAT = [
                 group="bindings",
                 start_attr="specialization_count",
             ),
+            *TARGET_REQUIREMENTS_FORMAT,
             OptionalGroup(
                 [kw("where"), PredicateList("predicates")],
                 anchor="predicates",
@@ -144,6 +146,7 @@ _PIPELINE_ATTRS = [
         ATTR_TYPE_I64,
         doc="Number of leading staged pipeline arguments.",
     ),
+    target_requirements_attr(),
 ]
 
 pipeline_def = Op(
@@ -181,6 +184,7 @@ pipeline_def = Op(
             callee="callee",
             visibility="visibility",
             target="target",
+            requires="requires",
             predicates="predicates",
             specialization_count="specialization_count",
             body="body",
@@ -264,13 +268,17 @@ pipeline_decl = Op(
             callee="callee",
             visibility="visibility",
             target="target",
+            requires="requires",
             predicates="predicates",
             specialization_count="specialization_count",
             args="args",
         )
     ],
     verify="loom_pipeline_signature_verify",
-    format=[*_PIPELINE_MODIFIER_FORMAT, *_PIPELINE_SIGNATURE_FORMAT],
+    format=[
+        *_PIPELINE_MODIFIER_FORMAT,
+        *_PIPELINE_SIGNATURE_FORMAT,
+    ],
     examples=[
         "pipeline.decl<kernel> @resident(%width: index) run(%input: view<[%width]xi32>, %output: buffer)",
         "pipeline.decl @stage(%width: index) run(%input: channel<tile<[%width]xi32>>)",

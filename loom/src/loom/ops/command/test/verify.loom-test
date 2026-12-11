@@ -7,6 +7,19 @@ command.def @capture() launch(%sample: view<1xi64>) {
 
 // ====
 
+// Command definitions and declarations share the func-like target contract.
+// ERROR@+1: TARGET/068 {function_name="invalid_command_requirement", condition_index="0", reason="target.subgroup.size requires a nonzero unsigned 32-bit size"}
+command.def @invalid_command_requirement() launch() requires [#target.subgroup.size<0>] {
+  command.return
+}
+
+// ====
+
+// ERROR@+1: TARGET/068 {function_name="invalid_external_command_requirement", condition_index="0", reason="target.subgroup.size requires a nonzero unsigned 32-bit size"}
+command.decl @invalid_external_command_requirement() launch() requires [#target.subgroup.size<0>]
+
+// ====
+
 command.def @invalid_samples(%length: index) launch(%short: view<1xi32>, %pair: view<2xi64>, %dynamic: view<[%length]xi64>, %matrix: view<1x1xi64>) {
   // ERROR@+1: TYPE/003 "target" "view<1xi32>" "unencoded view<1xi64>"
   command.timestamp %short : view<1xi32>

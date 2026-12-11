@@ -1628,6 +1628,7 @@ iree_status_t loom_low_func_def_verify(const loom_module_t* module,
 iree_status_t loom_low_kernel_def_verify(const loom_module_t* module,
                                          const loom_op_t* op,
                                          iree_diagnostic_emitter_t emitter) {
+  IREE_RETURN_IF_ERROR(loom_function_contract_verify(module, op, emitter));
   IREE_RETURN_IF_ERROR(loom_low_verify_kernel_contract(op, emitter));
   IREE_RETURN_IF_ERROR(loom_low_verify_kernel_exactness_modes(op, emitter));
   return loom_low_verify_function_preamble(module, op, emitter);

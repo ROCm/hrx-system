@@ -51,7 +51,7 @@ kernel.def target(@device) export("resident") @resident() {
 
 test.target<low_core> @device {subgroup_size = 64}
 
-pipeline.def<kernel> retain target(@device) @wide_group() run(%width: index, %output: view<[%width]xi32>) where [eq(%width, 256)] {
+pipeline.def<kernel> retain target(@device) @wide_group() run(%width: index, %output: view<[%width]xi32>) requires [#target.subgroup.size<64>] where [eq(%width, 256)] {
   pipeline.strand<cooperative> workers([0], [4], [1]) {
     %thread = kernel.workitem.id<x> : index
     %group_width = kernel.workgroup.size<x> : index
@@ -63,7 +63,7 @@ pipeline.def<kernel> retain target(@device) @wide_group() run(%width: index, %ou
 // ----
 test.target<low_core> @device {subgroup_size = 64}
 
-kernel.def retain target(@device) @wide_group() {
+kernel.def retain target(@device) @wide_group() requires [#target.subgroup.size<64>] {
   %9 = index.constant 1 : index
   %15 = index.constant 256 : index
   kernel.launch.config workgroups(%9, %9, %9) workgroup_size(%15, %9, %9) : index

@@ -8,6 +8,20 @@ low.func.decl import(native, "observe", module = "check") target<test.low.core>(
 
 test.target<low_core> @test_target
 
+low.func.decl target<test.low.core>(@test_target) @wave32_decl() requires [#target.subgroup.size<32>]
+
+low.func.def target<test.low.core>(@test_target) @wave64_helper(%mode: reg<test.i32 : i32>) requires [#target.subgroup.size<64>] where [eq(%mode, 64)] asm {
+  return
+}
+
+low.kernel.def target<test.low.core>(@test_target) @wave32_entry() requires [#target.subgroup.size<32>] asm {
+  return
+}
+
+// ====
+
+test.target<low_core> @test_target
+
 low.kernel.def target<test.low.core>(@test_target) export("entry") linkage(dso_local) workgroup_size(16, 4, 1) workgroup_count(8, 2, 1) cluster_size(1, 2, 1) @entry(%buffer: reg<test.ptr>) asm {
   return
 }

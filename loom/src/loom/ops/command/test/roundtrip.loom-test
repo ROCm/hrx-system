@@ -7,6 +7,16 @@ command.def @capture() launch(%sample: view<1xi64>) {
 
 // ====
 
+target.decl @execution_target
+
+command.def target(@execution_target) @wave32_program(%mode: index) launch() requires [#target.subgroup.size<32>] where [eq(%mode, 32)] {
+  command.return
+}
+
+command.decl target(@execution_target) @wave64_program() launch() requires [#target.subgroup.size<64>]
+
+// ====
+
 command.def @static_program() launch(%parameters: buffer) {
   %embedding = command.parameter %parameters, "token_embd.weight" : view<1024xi8>
   %base = command.parameter.base %embedding : view<1024xi8> -> buffer

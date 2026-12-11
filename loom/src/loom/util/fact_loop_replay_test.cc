@@ -60,7 +60,8 @@ class FactLoopReplayTest : public ::testing::Test {
         LOOM_STRING_ID_INVALID, loom_named_attr_slice_empty(), {0, symbol},
         types.data(), types.size(),
         /*signature_flags=*/iree_const_byte_span_empty(), nullptr, 0, nullptr,
-        0, nullptr, 0, LOOM_LOCATION_UNKNOWN, &function));
+        0, loom_parameterized_attr_array_empty(), nullptr, 0,
+        LOOM_LOCATION_UNKNOWN, &function));
     auto* body = loom_func_like_body(loom_func_like_cast(module_, function));
     (void)loom_builder_enter_region(&builder_, function, body);
     for (unsigned i = 0; i < types.size(); ++i) {

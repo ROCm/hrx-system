@@ -169,8 +169,10 @@ class PipelineControlTest : public ::testing::Test {
         builder, 0, 0, 0, 0, 0, 0, 0, 0, loom_symbol_ref_null(),
         loom_attr_absent(), 0, loom_named_attr_slice_empty(),
         LOOM_STRING_ID_INVALID, loom_named_attr_slice_empty(), symbol, types,
-        count, /*signature_flags=*/iree_const_byte_span_empty(), nullptr, 0,
-        nullptr, 0, nullptr, 0, LOOM_LOCATION_UNKNOWN, &function));
+        count,
+        /*signature_flags=*/iree_const_byte_span_empty(), nullptr, 0, nullptr,
+        0, loom_parameterized_attr_array_empty(), nullptr, 0,
+        LOOM_LOCATION_UNKNOWN, &function));
     loom_builder_enter_region(builder, function, loom_func_def_body(function));
     loom_op_t* op;
     IREE_CHECK_OK(loom_func_return_build(builder, nullptr, 0,
@@ -186,7 +188,8 @@ class PipelineControlTest : public ::testing::Test {
     loom_op_t* definition;
     IREE_CHECK_OK(loom_pipeline_def_build(
         builder, 0, 0, 0, 0, loom_symbol_ref_null(), Symbol(name), nullptr, 0,
-        &index, 1, nullptr, 0, LOOM_LOCATION_UNKNOWN, &definition));
+        &index, 1, loom_parameterized_attr_array_empty(), nullptr, 0,
+        LOOM_LOCATION_UNKNOWN, &definition));
     loom_builder_enter_region(builder, definition,
                               loom_pipeline_def_body(definition));
     return definition;

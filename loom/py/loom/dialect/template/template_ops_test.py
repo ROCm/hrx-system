@@ -128,3 +128,8 @@ template.ukernel<@demo.wave> requires [#target.subgroup.size<32>] priority(20) @
 """
 
     assert _roundtrip(source) == source
+
+
+def test_empty_requirements_print_as_absent() -> None:
+    source = "template.decl requires [] @demo.empty()\n"
+    assert _roundtrip(source) == "template.decl @demo.empty()\n"

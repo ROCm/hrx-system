@@ -742,6 +742,11 @@ static iree_status_t loom_cmd_lower_create_function(
     build_flags |= LOOM_LOW_FUNC_DEF_BUILD_FLAG_HAS_RETAIN;
     retain = LOOM_LOW_RETAIN_RETAIN;
   }
+  const loom_parameterized_attr_array_t requirements =
+      loom_func_like_requires(state->source_program);
+  if (loom_func_like_has_requires(state->source_program)) {
+    build_flags |= LOOM_LOW_FUNC_DEF_BUILD_FLAG_HAS_REQUIRES;
+  }
 
   loom_builder_initialize(state->module, &state->module->arena,
                           loom_module_block(state->module), &state->builder);
@@ -758,7 +763,7 @@ static iree_status_t loom_cmd_lower_create_function(
       LOOM_STRING_ID_INVALID, loom_named_attr_slice_empty(), callee,
       /*arg_types=*/NULL, /*arg_types_count=*/0,
       /*result_types=*/NULL, /*result_count=*/0,
-      /*tied_results=*/NULL, /*tied_result_count=*/0,
+      /*tied_results=*/NULL, /*tied_result_count=*/0, requirements,
       /*predicates=*/NULL, /*predicates_count=*/0,
       state->source_program.op->location, &state->low_function));
   loom_builder_enter_region(&state->builder, state->low_function,

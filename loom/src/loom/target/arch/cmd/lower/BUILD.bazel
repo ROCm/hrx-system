@@ -325,6 +325,7 @@ loom_cc_test(
         "//loom/src/loom/ops/index",
         "//loom/src/loom/ops/kernel",
         "//loom/src/loom/ops/low",
+        "//loom/src/loom/ops/target",
         "//loom/src/loom/ops/test",
         "//loom/src/loom/ops/view",
         "//loom/src/loom/pass:builtin_registry",

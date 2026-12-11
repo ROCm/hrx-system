@@ -814,6 +814,9 @@ static iree_status_t loom_aie4_entry(
   const uint8_t visibility = loom_func_like_visibility(function);
   const bool retained = iree_any_bit_set(
       module->symbols.entries[symbol.symbol_id].flags, LOOM_SYMBOL_FLAG_RETAIN);
+  const loom_parameterized_attr_array_t requirements =
+      loom_func_like_requires(function);
+  const bool has_requirements = loom_func_like_has_requires(function);
   IREE_RETURN_IF_ERROR(
       loom_xdna_array_capture_launch(pipeline->pass, module, symbol));
   loom_string_id_t contract;
@@ -835,12 +838,13 @@ static iree_status_t loom_aie4_entry(
           (retained ? LOOM_LOW_FUNC_DEF_BUILD_FLAG_HAS_RETAIN : 0) |
           (loom_symbol_ref_is_valid(target)
                ? LOOM_LOW_FUNC_DEF_BUILD_FLAG_HAS_TARGET
-               : 0),
+               : 0) |
+          (has_requirements ? LOOM_LOW_FUNC_DEF_BUILD_FLAG_HAS_REQUIRES : 0),
       visibility, retained ? LOOM_LOW_RETAIN_RETAIN : 0, 0, 0, 0, 0, 0, 0,
       contract, target, LOOM_TARGET_ABI_ARRAY_PROGRAM,
       loom_named_attr_slice_empty(), loom_attr_as_dict(layout),
       LOOM_STRING_ID_INVALID, loom_named_attr_slice_empty(), symbol, NULL, 0,
-      NULL, 0, NULL, 0, NULL, 0, location, &entry));
+      NULL, 0, NULL, 0, requirements, NULL, 0, location, &entry));
   loom_builder_enter_region(&builder, entry, loom_low_func_def_body(entry));
   const loom_low_descriptor_set_t* set = loom_aie4_array_descriptor_set();
   loom_op_t* op;

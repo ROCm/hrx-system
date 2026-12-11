@@ -1239,10 +1239,14 @@ loom_value_slice_t loom_kernel_workload_arg_ids(const loom_module_t* module,
 const loom_predicate_t* loom_func_like_predicates(loom_func_like_t func,
                                                   uint16_t* out_count);
 
-// Returns the authored proof requirements for a provider function. Returns an
-// empty slice for non-provider function kinds and providers without
-// requirements.
+// Returns the authored target requirements for a function-like operation.
+// Returns an empty slice when the operation exposes no requirements field or
+// when that field is absent or explicitly empty.
 loom_parameterized_attr_array_t loom_func_like_requires(loom_func_like_t func);
+
+// Returns true when |func| has one or more authored target requirements.
+// Absent and explicitly empty requirement arrays are equivalent.
+bool loom_func_like_has_requires(loom_func_like_t func);
 
 // Returns the number of leading function arguments consumed while
 // materializing the function-like artifact. Returns zero when the function

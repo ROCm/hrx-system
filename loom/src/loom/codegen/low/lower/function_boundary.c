@@ -424,6 +424,8 @@ static iree_status_t loom_low_lower_create_func_op(
       loom_func_like_export_symbol(context->source_function);
   loom_named_attr_slice_t export_attrs =
       loom_func_like_export_attrs(context->source_function);
+  const loom_parameterized_attr_array_t requirements =
+      loom_func_like_requires(context->source_function);
   if (visibility != 0) {
     build_flags |= LOOM_LOW_FUNC_DEF_BUILD_FLAG_HAS_VISIBILITY;
   }
@@ -447,6 +449,9 @@ static iree_status_t loom_low_lower_create_func_op(
   }
   if (loom_symbol_ref_is_valid(context->options->target_ref)) {
     build_flags |= LOOM_LOW_FUNC_DEF_BUILD_FLAG_HAS_TARGET;
+  }
+  if (loom_func_like_has_requires(context->source_function)) {
+    build_flags |= LOOM_LOW_FUNC_DEF_BUILD_FLAG_HAS_REQUIRES;
   }
   if (loom_low_lower_function_attr_present(
           context->source_function,
@@ -479,6 +484,7 @@ static iree_status_t loom_low_lower_create_func_op(
       descriptor_set_key, context->options->target_ref, abi, abi_attrs,
       abi_layout, export_symbol, export_attrs, low_func_ref, arg_types,
       arg_count, result_types, result_count, tied_results, tied_result_count,
+      requirements,
       /*predicates=*/NULL, /*predicates_count=*/0,
       context->source_function.op->location, &context->low_func_op));
 
@@ -505,6 +511,11 @@ static iree_status_t loom_low_lower_create_kernel_op(
   }
   if (loom_symbol_ref_is_valid(context->options->target_ref)) {
     build_flags |= LOOM_LOW_KERNEL_DEF_BUILD_FLAG_HAS_TARGET;
+  }
+  const loom_parameterized_attr_array_t requirements =
+      loom_func_like_requires(context->source_function);
+  if (loom_func_like_has_requires(context->source_function)) {
+    build_flags |= LOOM_LOW_KERNEL_DEF_BUILD_FLAG_HAS_REQUIRES;
   }
   loom_target_workgroup_size_t workgroup_size = {0};
   if (iree_any_bit_set(context->result->static_launch_config_flags,
@@ -555,6 +566,7 @@ static iree_status_t loom_low_lower_create_kernel_op(
       workgroup_size.z, workgroup_count.x, workgroup_count.y, workgroup_count.z,
       workgroup_cluster_size.x, workgroup_cluster_size.y,
       workgroup_cluster_size.z, low_func_ref, arg_types, arg_count,
+      requirements,
       /*predicates=*/NULL, /*predicates_count=*/0,
       context->source_function.op->location, &context->low_func_op));
 
@@ -1074,6 +1086,8 @@ static iree_status_t loom_low_lower_create_decl_op(
       loom_func_like_export_symbol(source_declaration);
   loom_named_attr_slice_t export_attrs =
       loom_func_like_export_attrs(source_declaration);
+  const loom_parameterized_attr_array_t requirements =
+      loom_func_like_requires(source_declaration);
   if (visibility != 0) {
     build_flags |= LOOM_LOW_FUNC_DECL_BUILD_FLAG_HAS_VISIBILITY;
   }
@@ -1097,6 +1111,9 @@ static iree_status_t loom_low_lower_create_decl_op(
   }
   if (loom_symbol_ref_is_valid(plan->target_ref)) {
     build_flags |= LOOM_LOW_FUNC_DECL_BUILD_FLAG_HAS_TARGET;
+  }
+  if (loom_func_like_has_requires(source_declaration)) {
+    build_flags |= LOOM_LOW_FUNC_DECL_BUILD_FLAG_HAS_REQUIRES;
   }
   if (loom_low_lower_function_attr_present(
           source_declaration,
@@ -1131,7 +1148,7 @@ static iree_status_t loom_low_lower_create_decl_op(
       export_symbol, export_attrs, low_func_ref, boundary->argument_types,
       boundary->argument_count, boundary->physical_result_types,
       boundary->physical_result_count, boundary->tied_results,
-      boundary->tied_result_count, /*predicates=*/NULL,
+      boundary->tied_result_count, requirements, /*predicates=*/NULL,
       /*predicates_count=*/0, source_declaration.op->location,
       &context->low_func_op);
 }

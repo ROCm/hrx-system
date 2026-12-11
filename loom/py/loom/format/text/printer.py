@@ -2202,7 +2202,14 @@ class Printer:
                         )
 
                 case OptionalGroup(elements=inner, anchor=anchor, inverted=inverted):
-                    if fields.is_present(anchor) != inverted:
+                    present = fields.is_present(anchor)
+                    attr_def = op_decl.attr(anchor) if present else None
+                    if present and attr_def is not None and attr_def.elide_empty:
+                        value = fields.attr(anchor)
+                        assert isinstance(value, ParameterizedAttrArray)
+                        present = len(value) != 0
+                        covered_attrs.add(anchor)
+                    if present != inverted:
                         stream = self._walk_format_inline(
                             inner,
                             op_decl,
@@ -2672,12 +2679,13 @@ class Printer:
             if key in covered:
                 continue
             attr_def = op_decl.attr(key) if op_decl else None
-            if (
-                attr_def is not None
-                and attr_def.elide_default
-                and value == attr_def.default
-            ):
-                continue
+            if attr_def is not None:
+                if attr_def.elide_default and value == attr_def.default:
+                    continue
+                if attr_def.elide_empty:
+                    assert isinstance(value, ParameterizedAttrArray)
+                    if len(value) == 0:
+                        continue
             extras[key] = value
         if not extras:
             return ""

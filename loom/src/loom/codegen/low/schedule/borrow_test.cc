@@ -74,6 +74,7 @@ class BorrowPlanTest : public ::testing::Test {
         {}, {}, LOOM_STRING_ID_INVALID, {}, {0, symbol}, &owner_type_, 1,
         /*result_types=*/nullptr, /*result_count=*/0,
         /*tied_results=*/nullptr, /*tied_result_count=*/0,
+        loom_parameterized_attr_array_empty(),
         /*predicates=*/nullptr, /*predicate_count=*/0, LOOM_LOCATION_UNKNOWN,
         &function));
     auto* region = loom_low_func_def_body(function);

@@ -878,7 +878,8 @@ TEST_F(WriterTest, ImportAndExportOffsetsAddressMatchingEntries) {
           LOOM_FUNC_DECL_BUILD_FLAG_HAS_IMPORT_SYMBOL,
       /*visibility=*/0, /*retain=*/0, import_module, import_symbol,
       /*cc=*/0, /*effect_contract=*/0, /*temperature=*/0, /*inline_policy=*/0,
-      loom_symbol_ref_null(), /*source_signature=*/loom_attr_absent(),
+      loom_symbol_ref_null(),
+      /*source_signature=*/loom_attr_absent(),
       /*abi=*/0, loom_named_attr_slice_empty(), LOOM_STRING_ID_INVALID,
       loom_named_attr_slice_empty(),
       {.module_id = 0, .symbol_id = import_symbol_id},
@@ -886,6 +887,7 @@ TEST_F(WriterTest, ImportAndExportOffsetsAddressMatchingEntries) {
       /*signature_flags=*/iree_const_byte_span_empty(),
       /*result_types=*/nullptr,
       /*result_count=*/0, /*tied_results=*/nullptr, /*tied_result_count=*/0,
+      loom_parameterized_attr_array_empty(),
       /*predicates=*/nullptr, /*predicates_count=*/0, LOOM_LOCATION_NONE,
       &import_op));
 

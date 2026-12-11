@@ -146,3 +146,12 @@ pipeline.def public @mixed() run(%state: buffer, %count: index) {
     pipeline.compose @child(%state) : (buffer)
   }
 }
+
+// ====
+
+target.decl @execution_target
+
+pipeline.def target(@execution_target) @wave32_pipeline(%mode: index) run() requires [#target.subgroup.size<32>] where [eq(%mode, 32)] {
+}
+
+pipeline.decl target(@execution_target) @wave64_pipeline() run() requires [#target.subgroup.size<64>]

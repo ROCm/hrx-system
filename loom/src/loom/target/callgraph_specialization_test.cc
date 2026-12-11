@@ -12,6 +12,7 @@
 #include "iree/base/internal/arena.h"
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
+#include "loom/codegen/low/text_asm.h"
 #include "loom/error/error_catalog.h"
 #include "loom/format/text/parser.h"
 #include "loom/ir/context.h"
@@ -20,11 +21,14 @@
 #include "loom/ops/func/ops.h"
 #include "loom/ops/index/ops.h"
 #include "loom/ops/kernel/ops.h"
+#include "loom/ops/low/ops.h"
+#include "loom/ops/pipeline/ops.h"
 #include "loom/ops/target/ops.h"
 #include "loom/ops/test/ops.h"
 #include "loom/target/pass_environment.h"
 #include "loom/target/provider.h"
 #include "loom/target/specialization.h"
+#include "loom/target/test/low_registry.h"
 #include "loom/target/test/target_records.h"
 #include "loom/testing/module_ptr.h"
 
@@ -141,11 +145,20 @@ class TargetCallgraphSpecializationTest : public ::testing::Test {
     RegisterDialect(LOOM_DIALECT_FUNC, loom_func_dialect_vtables);
     RegisterDialect(LOOM_DIALECT_INDEX, loom_index_dialect_vtables);
     RegisterDialect(LOOM_DIALECT_KERNEL, loom_kernel_dialect_vtables);
+    RegisterDialect(LOOM_DIALECT_LOW, loom_low_dialect_vtables);
+    RegisterDialect(LOOM_DIALECT_PIPELINE, loom_pipeline_dialect_vtables);
     RegisterDialect(LOOM_DIALECT_TARGET, loom_target_dialect_vtables);
     RegisterDialect(LOOM_DIALECT_TEST, loom_test_dialect_vtables);
+    iree_host_size_t parameterized_attr_count = 0;
+    const loom_parameterized_attr_descriptor_t* parameterized_attrs =
+        loom_target_dialect_parameterized_attrs(&parameterized_attr_count);
+    IREE_ASSERT_OK(loom_context_register_parameterized_attrs(
+        &context_, LOOM_DIALECT_TARGET, parameterized_attrs,
+        parameterized_attr_count));
     IREE_ASSERT_OK(loom_context_finalize(&context_));
     IREE_ASSERT_OK(
         loom_target_environment_initialize(&kTestProviderSet, &environment_));
+    loom_test_low_descriptor_registry_initialize(&low_registry_);
     iree_arena_initialize(&block_pool_, &version_arena_);
   }
 
@@ -169,10 +182,13 @@ class TargetCallgraphSpecializationTest : public ::testing::Test {
   ModulePtr Parse(const char* source) {
     loom_module_t* module = nullptr;
     loom_text_parse_options_t options = {};
+    loom_low_descriptor_text_asm_environment_initialize(
+        &low_registry_.registry, &options.low_asm_environment);
     IREE_CHECK_OK(
         loom_text_parse(iree_make_cstring_view(source),
                         IREE_SV("target_callgraph_specialization_test.loom"),
                         &context_, &block_pool_, &options, &module));
+    IREE_ASSERT(module != nullptr);
     return ModulePtr(module);
   }
 
@@ -200,8 +216,9 @@ class TargetCallgraphSpecializationTest : public ::testing::Test {
     return Function(module, SymbolRef(module, name));
   }
 
-  loom_symbol_ref_t OnlySemanticCallee(const loom_module_t* module,
-                                       loom_func_like_t function) {
+  loom_symbol_ref_t OnlyCalleeOfKind(const loom_module_t* module,
+                                     loom_func_like_t function,
+                                     loom_call_like_kind_t kind) {
     loom_symbol_ref_t callee_ref = loom_symbol_ref_null();
     iree_host_size_t call_count = 0;
     loom_block_t* block =
@@ -209,8 +226,7 @@ class TargetCallgraphSpecializationTest : public ::testing::Test {
     for (iree_host_size_t i = 0; i < block->op_count; ++i) {
       loom_call_like_t call =
           loom_call_like_cast(module, loom_block_op(block, i));
-      if (!loom_call_like_isa(call) ||
-          loom_call_like_kind(call) != LOOM_CALL_LIKE_KIND_SEMANTIC) {
+      if (!loom_call_like_isa(call) || loom_call_like_kind(call) != kind) {
         continue;
       }
       callee_ref = loom_call_like_callee(call);
@@ -218,6 +234,11 @@ class TargetCallgraphSpecializationTest : public ::testing::Test {
     }
     EXPECT_EQ(call_count, 1u);
     return callee_ref;
+  }
+
+  loom_symbol_ref_t OnlySemanticCallee(const loom_module_t* module,
+                                       loom_func_like_t function) {
+    return OnlyCalleeOfKind(module, function, LOOM_CALL_LIKE_KIND_SEMANTIC);
   }
 
   bool ContainsSubgroupQuery(loom_func_like_t function) {
@@ -301,6 +322,7 @@ class TargetCallgraphSpecializationTest : public ::testing::Test {
   iree_arena_block_pool_t block_pool_;
   loom_context_t context_;
   loom_target_environment_t environment_;
+  loom_target_low_descriptor_registry_t low_registry_;
   iree_arena_allocator_t version_arena_;
 };
 
@@ -657,14 +679,19 @@ TEST_F(TargetCallgraphSpecializationTest,
   ModulePtr module = Parse(R"(
 target.decl @device
 
-kernel.def @device_kernel() {
+func.def @device_helper() requires [#target.subgroup.size<32>] {
+  func.return
+}
+
+kernel.def @device_kernel() requires [#target.subgroup.size<32>] {
   %one = index.constant 1 : index
   kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
 } launch() {
+  func.call @device_helper() : ()
   kernel.return
 }
 
-command.def public target(@device) @device_program() launch() {
+command.def public target(@device) @device_program() launch() requires [#target.subgroup.size<32>] {
   kernel.launch @device_kernel() : ()
   command.return
 }
@@ -694,7 +721,7 @@ func.def public @host() {
 
   EXPECT_TRUE(Run(module.get(), &specialization.function_versions));
 
-  ASSERT_EQ(specialization.function_versions.list.count, 3u);
+  ASSERT_EQ(specialization.function_versions.list.count, 4u);
   const loom_target_function_version_t* host_version =
       Version(specialization.function_versions,
               Function(module.get(), IREE_SV("host")));
@@ -704,9 +731,13 @@ func.def public @host() {
   const loom_target_function_version_t* kernel_version =
       Version(specialization.function_versions,
               Function(module.get(), IREE_SV("device_kernel")));
+  const loom_target_function_version_t* helper_version =
+      Version(specialization.function_versions,
+              Function(module.get(), IREE_SV("device_helper")));
   ASSERT_NE(host_version, nullptr);
   ASSERT_NE(program_version, nullptr);
   ASSERT_NE(kernel_version, nullptr);
+  ASSERT_NE(helper_version, nullptr);
   EXPECT_EQ(host_version->resolved_target.facts->storage.snapshot.subgroup_size,
             64u);
   EXPECT_EQ(
@@ -715,10 +746,15 @@ func.def public @host() {
   EXPECT_EQ(
       kernel_version->resolved_target.facts->storage.snapshot.subgroup_size,
       32u);
+  EXPECT_EQ(
+      helper_version->resolved_target.facts->storage.snapshot.subgroup_size,
+      32u);
   EXPECT_NE(host_version->target_context_ordinal,
             program_version->target_context_ordinal);
   EXPECT_EQ(program_version->target_context_ordinal,
             kernel_version->target_context_ordinal);
+  EXPECT_EQ(kernel_version->target_context_ordinal,
+            helper_version->target_context_ordinal);
   EXPECT_TRUE(iree_string_view_equal(program_version->authored_target_name,
                                      IREE_SV("device")));
   EXPECT_EQ(program_version->target_requirement_facts, nullptr);
@@ -729,7 +765,7 @@ func.def public @host() {
   EXPECT_EQ(retained_target_ref.symbol_id, authored_target_ref.symbol_id);
 
   EXPECT_FALSE(Run(module.get(), &specialization.function_versions));
-  EXPECT_EQ(specialization.function_versions.list.count, 3u);
+  EXPECT_EQ(specialization.function_versions.list.count, 4u);
 }
 
 TEST_F(TargetCallgraphSpecializationTest,
@@ -863,6 +899,255 @@ func.def public @wave32_root() {
   EXPECT_EQ(specialization.function_versions.list.count, 1u);
   EXPECT_EQ(module->symbols.count, symbol_count);
   EXPECT_EQ(module->strings.count, string_count);
+}
+
+TEST_F(TargetCallgraphSpecializationTest,
+       ProvesCallableRequirementsBeforeCallgraphMutation) {
+  ModulePtr compatible_module = Parse(R"(
+func.def @wave32_helper() requires [#target.subgroup.size<32>] {
+  func.return
+}
+
+func.def public @compatible_root() {
+  func.call @wave32_helper() : ()
+  func.return
+}
+)");
+  const TestTargetProfile wave32 = MakeTestProfile(32);
+  const loom_target_specialization_request_t compatible_request = {
+      .function_ref =
+          SymbolRef(compatible_module.get(), IREE_SV("compatible_root")),
+      .target_profile = &wave32.base,
+  };
+  SpecializationResult compatible =
+      Specialize(compatible_module.get(), &compatible_request, 1);
+  EXPECT_TRUE(Run(compatible_module.get(), &compatible.function_versions));
+  const loom_symbol_ref_t compatible_helper = OnlySemanticCallee(
+      compatible_module.get(),
+      Function(compatible_module.get(), IREE_SV("compatible_root")));
+  const loom_target_function_version_t* compatible_version = Version(
+      compatible_module.get(), compatible.function_versions, compatible_helper);
+  ASSERT_NE(compatible_version, nullptr);
+  EXPECT_EQ(
+      compatible_version->resolved_target.facts->storage.snapshot.subgroup_size,
+      32u);
+
+  ModulePtr incompatible_module = Parse(R"(
+func.def @wave64_helper() requires [#target.subgroup.size<64>] {
+  func.return
+}
+
+func.def public @incompatible_root() {
+  func.call @wave64_helper() : ()
+  func.return
+}
+)");
+  const loom_target_specialization_request_t incompatible_request = {
+      .function_ref =
+          SymbolRef(incompatible_module.get(), IREE_SV("incompatible_root")),
+      .target_profile = &wave32.base,
+  };
+  SpecializationResult incompatible =
+      Specialize(incompatible_module.get(), &incompatible_request, 1);
+  const iree_host_size_t symbol_count = incompatible_module->symbols.count;
+  const iree_host_size_t string_count = incompatible_module->strings.count;
+  const iree_host_size_t version_count =
+      incompatible.function_versions.list.count;
+  DiagnosticCollector collector;
+
+  EXPECT_FALSE(Run(incompatible_module.get(), &incompatible.function_versions,
+                   &collector));
+
+  ASSERT_EQ(collector.errors.size(), 1u);
+  EXPECT_EQ(collector.errors[0], LOOM_ERR_TARGET_099);
+  EXPECT_EQ(collector.strings,
+            (std::vector<std::string>{"wave64_helper", "target.subgroup.size",
+                                      "test-low"}));
+  EXPECT_EQ(incompatible.function_versions.list.count, version_count);
+  EXPECT_EQ(incompatible_module->symbols.count, symbol_count);
+  EXPECT_EQ(incompatible_module->strings.count, string_count);
+}
+
+TEST_F(TargetCallgraphSpecializationTest,
+       ProvesPipelineCompositionRequirements) {
+  ModulePtr compatible_module = Parse(R"(
+pipeline.def @child() run() requires [#target.subgroup.size<32>] {
+}
+
+pipeline.def public @root() run() {
+  pipeline.compose @child() : ()
+}
+)");
+  const TestTargetProfile wave32 = MakeTestProfile(32);
+  const loom_target_specialization_request_t compatible_request = {
+      .function_ref = SymbolRef(compatible_module.get(), IREE_SV("root")),
+      .target_profile = &wave32.base,
+  };
+  SpecializationResult compatible =
+      Specialize(compatible_module.get(), &compatible_request, 1);
+
+  EXPECT_TRUE(Run(compatible_module.get(), &compatible.function_versions));
+
+  const loom_symbol_ref_t child_ref =
+      OnlyCalleeOfKind(compatible_module.get(),
+                       Function(compatible_module.get(), IREE_SV("root")),
+                       LOOM_CALL_LIKE_KIND_COMPOSITION);
+  const loom_target_function_version_t* child_version =
+      Version(compatible_module.get(), compatible.function_versions, child_ref);
+  ASSERT_NE(child_version, nullptr);
+  EXPECT_EQ(
+      child_version->resolved_target.facts->storage.snapshot.subgroup_size,
+      32u);
+
+  ModulePtr incompatible_module = Parse(R"(
+pipeline.def @child() run() requires [#target.subgroup.size<64>] {
+}
+
+pipeline.def public @root() run() {
+  pipeline.compose @child() : ()
+}
+)");
+  const loom_target_specialization_request_t incompatible_request = {
+      .function_ref = SymbolRef(incompatible_module.get(), IREE_SV("root")),
+      .target_profile = &wave32.base,
+  };
+  SpecializationResult incompatible =
+      Specialize(incompatible_module.get(), &incompatible_request, 1);
+  const iree_host_size_t version_count =
+      incompatible.function_versions.list.count;
+  const iree_host_size_t symbol_count = incompatible_module->symbols.count;
+  DiagnosticCollector collector;
+
+  EXPECT_FALSE(Run(incompatible_module.get(), &incompatible.function_versions,
+                   &collector));
+
+  ASSERT_EQ(collector.errors.size(), 1u);
+  EXPECT_EQ(collector.errors[0], LOOM_ERR_TARGET_099);
+  EXPECT_EQ(
+      collector.strings,
+      (std::vector<std::string>{"child", "target.subgroup.size", "test-low"}));
+  EXPECT_EQ(incompatible.function_versions.list.count, version_count);
+  EXPECT_EQ(incompatible_module->symbols.count, symbol_count);
+}
+
+TEST_F(TargetCallgraphSpecializationTest,
+       ProvesNestedCommandProgramRequirements) {
+  ModulePtr compatible_module = Parse(R"(
+command.def @child() launch() requires [#target.subgroup.size<32>] {
+  command.return
+}
+
+command.def public @root() launch() {
+  command.launch @child() : ()
+  command.return
+}
+)");
+  const TestTargetProfile wave32 = MakeTestProfile(32);
+  const loom_target_specialization_request_t compatible_request = {
+      .function_ref = SymbolRef(compatible_module.get(), IREE_SV("root")),
+      .target_profile = &wave32.base,
+  };
+  SpecializationResult compatible =
+      Specialize(compatible_module.get(), &compatible_request, 1);
+
+  EXPECT_TRUE(Run(compatible_module.get(), &compatible.function_versions));
+
+  const loom_symbol_ref_t child_ref =
+      OnlyCalleeOfKind(compatible_module.get(),
+                       Function(compatible_module.get(), IREE_SV("root")),
+                       LOOM_CALL_LIKE_KIND_COMMAND_PROGRAM);
+  const loom_target_function_version_t* child_version =
+      Version(compatible_module.get(), compatible.function_versions, child_ref);
+  ASSERT_NE(child_version, nullptr);
+  EXPECT_EQ(
+      child_version->resolved_target.facts->storage.snapshot.subgroup_size,
+      32u);
+
+  ModulePtr incompatible_module = Parse(R"(
+command.def @child() launch() requires [#target.subgroup.size<64>] {
+  command.return
+}
+
+command.def public @root() launch() {
+  command.launch @child() : ()
+  command.return
+}
+)");
+  const loom_target_specialization_request_t incompatible_request = {
+      .function_ref = SymbolRef(incompatible_module.get(), IREE_SV("root")),
+      .target_profile = &wave32.base,
+  };
+  SpecializationResult incompatible =
+      Specialize(incompatible_module.get(), &incompatible_request, 1);
+  const iree_host_size_t version_count =
+      incompatible.function_versions.list.count;
+  const iree_host_size_t symbol_count = incompatible_module->symbols.count;
+  DiagnosticCollector collector;
+
+  EXPECT_FALSE(Run(incompatible_module.get(), &incompatible.function_versions,
+                   &collector));
+
+  ASSERT_EQ(collector.errors.size(), 1u);
+  EXPECT_EQ(collector.errors[0], LOOM_ERR_TARGET_099);
+  EXPECT_EQ(
+      collector.strings,
+      (std::vector<std::string>{"child", "target.subgroup.size", "test-low"}));
+  EXPECT_EQ(incompatible.function_versions.list.count, version_count);
+  EXPECT_EQ(incompatible_module->symbols.count, symbol_count);
+}
+
+TEST_F(TargetCallgraphSpecializationTest,
+       PropagatesRequirementsAcrossLowInvocationAndInternalCalls) {
+  ModulePtr module = Parse(R"(
+test.target<low_core> @wave32 {subgroup_size = 32}
+
+low.func.def target<test.low.core>(@wave32) @inner() requires [#target.subgroup.size<32>] asm {
+  return
+}
+
+low.func.def target<test.low.core>(@wave32) @outer() requires [#target.subgroup.size<32>] asm {
+  low.func.call @inner() : ()
+  return
+}
+
+func.def public target(@wave32) @root() {
+  low.invoke @outer() : ()
+  func.return
+}
+)");
+  const TestTargetProfile wave32 = MakeTestProfile(32);
+  const loom_target_specialization_request_t request = {
+      .function_ref = SymbolRef(module.get(), IREE_SV("root")),
+      .target_profile = &wave32.base,
+  };
+  SpecializationResult specialization = Specialize(module.get(), &request, 1);
+
+  EXPECT_TRUE(Run(module.get(), &specialization.function_versions));
+
+  ASSERT_EQ(specialization.function_versions.list.count, 3u);
+  const loom_symbol_ref_t outer_ref =
+      OnlyCalleeOfKind(module.get(), Function(module.get(), IREE_SV("root")),
+                       LOOM_CALL_LIKE_KIND_LOW_INVOKE);
+  const loom_symbol_ref_t inner_ref =
+      OnlyCalleeOfKind(module.get(), Function(module.get(), outer_ref),
+                       LOOM_CALL_LIKE_KIND_LOW_INTERNAL);
+  const loom_target_function_version_t* root_version =
+      Version(specialization.function_versions,
+              Function(module.get(), IREE_SV("root")));
+  const loom_target_function_version_t* outer_version =
+      Version(module.get(), specialization.function_versions, outer_ref);
+  const loom_target_function_version_t* inner_version =
+      Version(module.get(), specialization.function_versions, inner_ref);
+  ASSERT_NE(root_version, nullptr);
+  ASSERT_NE(outer_version, nullptr);
+  ASSERT_NE(inner_version, nullptr);
+  EXPECT_EQ(root_version->target_context_ordinal,
+            outer_version->target_context_ordinal);
+  EXPECT_EQ(outer_version->target_context_ordinal,
+            inner_version->target_context_ordinal);
+  EXPECT_EQ(
+      inner_version->resolved_target.facts->storage.snapshot.subgroup_size,
+      32u);
 }
 
 }  // namespace

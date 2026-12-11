@@ -1,5 +1,17 @@
 // RUN: verify
 
+// Pipeline definitions and declarations share the func-like target contract.
+// ERROR@+1: TARGET/068 {function_name="invalid_pipeline_requirement", condition_index="0", reason="target.subgroup.size requires a nonzero unsigned 32-bit size"}
+pipeline.def @invalid_pipeline_requirement() run() requires [#target.subgroup.size<0>] {
+}
+
+// ====
+
+// ERROR@+1: TARGET/068 {function_name="invalid_external_pipeline_requirement", condition_index="0", reason="target.subgroup.size requires a nonzero unsigned 32-bit size"}
+pipeline.decl @invalid_external_pipeline_requirement() run() requires [#target.subgroup.size<0>]
+
+// ====
+
 func.def @without_invocation() {
   // ERROR@+1: STRUCTURE/029 "pipeline.def"
   pipeline.serial {

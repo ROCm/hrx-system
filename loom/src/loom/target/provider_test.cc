@@ -352,6 +352,7 @@ class TargetProviderTest : public ::testing::Test {
         loom_named_attr_slice_empty(), symbol, &type, 1,
         /*signature_flags=*/iree_const_byte_span_empty(), &type, 1,
         tied_result ? &tie : nullptr, tied_result ? 1 : 0,
+        loom_parameterized_attr_array_empty(),
         /*predicates=*/nullptr, /*predicates_count=*/0, LOOM_LOCATION_UNKNOWN,
         &function_op));
     *out_function = loom_func_like_cast(module, function_op);

@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from typing import Any
 
 from loom.builder import TiedResultSpec, ValueRef
 from loom.builders import DialectBuilder
@@ -21,6 +22,7 @@ class KernelBuilder(DialectBuilder):
         export_linkage: str | None = ...,
         callee: str,
         config_args: Sequence[tuple[str, Type]] = ...,
+        requires: Any | None = ...,
         config: Region | None = ...,
         args: list[ValueRef] = ...,
         predicates: list[Predicate] = ...,
@@ -527,6 +529,7 @@ class KernelBuilder(DialectBuilder):
         export_linkage: str | None = ...,
         callee: str,
         workloads: list[ValueRef] = ...,
+        requires: Any | None = ...,
         args: list[ValueRef] = ...,
         predicates: list[Predicate] = ...,
         location_id: int | None = ...,
@@ -538,6 +541,7 @@ class KernelBuilder(DialectBuilder):
         target: str | None = ...,
         callee: str,
         args: list[ValueRef] = ...,
+        requires: Any | None = ...,
         location_id: int | None = ...,
     ) -> None: ...
     def launch(

@@ -279,6 +279,14 @@ TEST_F(KernelConfigMaterializerTest,
       EXPECT_EQ(loom_pipeline_decl_args(op).count, 4u);
       EXPECT_EQ(loom_pipeline_decl_predicates(op).count, 1u);
       EXPECT_TRUE(loom_symbol_ref_is_valid(loom_pipeline_decl_target(op)));
+      const loom_func_like_t function =
+          loom_func_like_const_cast(product.module, op);
+      EXPECT_TRUE(loom_func_like_has_requires(function));
+      const loom_parameterized_attr_array_t requirements =
+          loom_func_like_requires(function);
+      ASSERT_EQ(requirements.count, 1u);
+      EXPECT_EQ(loom_target_subgroup_size_attr_size(requirements.values[0]),
+                32);
       EXPECT_EQ(product.target_kernel_configurations.count, 0u);
       EXPECT_EQ(FindSymbol(product.module, IREE_SV("implementation_only")),
                 nullptr);
@@ -1085,7 +1093,7 @@ func.def pure @implementation_only(%value: index) -> (index) {
   func.return %value : index
 }
 
-kernel.def target(@dispatch_target) @dispatch_rows(%count_source: buffer) {
+kernel.def target(@dispatch_target) @dispatch_rows(%count_source: buffer) requires [#target.subgroup.size<64>] {
   %count_byte_offset = index.constant 0 : offset
   %element_count_i32 = buffer.load.i8.u %count_source[%count_byte_offset]
   %element_count = index.cast %element_count_i32 : i32 to index
@@ -1172,6 +1180,17 @@ kernel.def target(@dispatch_target) @dispatch_rows(%count_source: buffer) {
     EXPECT_TRUE(loom_kernel_decl_isa(
         materialized_configuration->symbols.entries[projected_kernel.symbol_id]
             .defining_op));
+    const loom_func_like_t materialized_kernel_function = loom_func_like_cast(
+        materialized_configuration.get(),
+        materialized_configuration->symbols.entries[projected_kernel.symbol_id]
+            .defining_op);
+    EXPECT_TRUE(loom_func_like_has_requires(materialized_kernel_function));
+    const loom_parameterized_attr_array_t materialized_requirements =
+        loom_func_like_requires(materialized_kernel_function);
+    ASSERT_EQ(materialized_requirements.count, 1u);
+    EXPECT_EQ(loom_target_subgroup_size_attr_size(
+                  materialized_requirements.values[0]),
+              64);
     EXPECT_TRUE(loom_func_def_isa(
         materialized_configuration->symbols.entries[projected_config.symbol_id]
             .defining_op));
@@ -1283,6 +1302,13 @@ kernel.def target(@dispatch_target) @dispatch_rows(%count_source: buffer) {
   loom_func_like_t kernel =
       loom_func_like_cast(projected_module.get(), kernel_op);
   EXPECT_EQ(loom_func_like_visibility(kernel), 0u);
+  EXPECT_TRUE(loom_func_like_has_requires(kernel));
+  const loom_parameterized_attr_array_t projected_requirements =
+      loom_func_like_requires(kernel);
+  ASSERT_EQ(projected_requirements.count, 1u);
+  EXPECT_EQ(
+      loom_target_subgroup_size_attr_size(projected_requirements.values[0]),
+      64);
   const loom_symbol_ref_t target_ref = loom_func_like_target(kernel);
   ASSERT_TRUE(loom_symbol_ref_is_valid(target_ref));
   ASSERT_EQ(target_ref.module_id, 0u);
@@ -1410,6 +1436,14 @@ kernel.def target(@dispatch_target) @dispatch_rows(%count_source: buffer) {
   const loom_op_t* entry_op =
       FindSymbol(entry_module, IREE_SV("dispatch_rows"))->defining_op;
   ASSERT_TRUE(loom_kernel_entry_decl_isa(entry_op));
+  const loom_func_like_t entry_function =
+      loom_func_like_const_cast(entry_module, entry_op);
+  EXPECT_TRUE(loom_func_like_has_requires(entry_function));
+  const loom_parameterized_attr_array_t entry_requirements =
+      loom_func_like_requires(entry_function);
+  ASSERT_EQ(entry_requirements.count, 1u);
+  EXPECT_EQ(loom_target_subgroup_size_attr_size(entry_requirements.values[0]),
+            64);
   const loom_value_slice_t entry_arguments =
       loom_kernel_entry_decl_args(entry_op);
   ASSERT_EQ(entry_arguments.count, 3u);

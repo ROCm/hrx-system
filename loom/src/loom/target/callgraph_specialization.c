@@ -22,6 +22,7 @@
 #include "loom/ops/op_defs.h"
 #include "loom/ops/target/facts.h"
 #include "loom/rewrite/callable.h"
+#include "loom/target/condition.h"
 #include "loom/target/facts_builder.h"
 #include "loom/target/function_contract.h"
 #include "loom/target/pass_environment.h"
@@ -393,15 +394,18 @@ static iree_status_t loom_target_callgraph_prepare_symbol(
   return iree_ok_status();
 }
 
-static loom_target_callgraph_context_t* loom_target_callgraph_find_root_context(
+static loom_target_callgraph_context_t*
+loom_target_callgraph_find_authored_root_context(
     const loom_target_callgraph_state_t* state,
-    loom_resolved_target_t resolved_target,
-    const loom_target_facts_t* requirement) {
+    const loom_target_provider_t* provider,
+    const loom_target_facts_t* requirement,
+    const loom_target_facts_t* resolved_facts) {
   for (loom_target_callgraph_context_t* context = state->root_contexts;
        context != NULL; context = context->next_root) {
-    if (context->resolved_target.provider == resolved_target.provider &&
-        context->source_facts == resolved_target.facts &&
-        context->applied_requirement == requirement) {
+    if (context->resolved_target.provider == provider &&
+        context->applied_requirement == requirement &&
+        loom_target_facts_are_equivalent(context->resolved_target.facts,
+                                         resolved_facts)) {
       return context;
     }
   }
@@ -458,25 +462,26 @@ static iree_status_t loom_target_callgraph_get_root_context(
 
 // Explicit execution roots supply their own provider and requirements. A
 // source-only invocation can retain an unresolved root until a provider exists.
-static iree_status_t loom_target_callgraph_authored_context(
+static iree_status_t loom_target_callgraph_create_authored_context(
     loom_target_callgraph_state_t* state,
     const loom_target_facts_t* requirement,
+    const loom_target_facts_t* source_facts,
     loom_target_callgraph_context_t** out_context) {
   *out_context = &state->unbound_context;
   const loom_target_provider_t* provider =
-      state->target_environment != NULL && requirement != NULL
+      state->target_environment != NULL && source_facts != NULL
           ? loom_target_environment_lookup_fact_provider(
-                state->target_environment, requirement->fact_type)
+                state->target_environment, source_facts->fact_type)
           : NULL;
   if (provider == NULL) {
     return iree_ok_status();
   }
-  const loom_resolved_target_t resolved_target = {
-      .provider = provider,
-      .facts = requirement,
-  };
-  *out_context = loom_target_callgraph_find_root_context(state, resolved_target,
-                                                         requirement);
+
+  const loom_target_facts_t* resolved_facts = NULL;
+  IREE_RETURN_IF_ERROR(loom_target_facts_builder_select_execution(
+      source_facts, state->version_owner->arena, &resolved_facts));
+  *out_context = loom_target_callgraph_find_authored_root_context(
+      state, provider, requirement, resolved_facts);
   if (*out_context != NULL) {
     return iree_ok_status();
   }
@@ -488,8 +493,27 @@ static iree_status_t loom_target_callgraph_authored_context(
   }
   const loom_target_context_ordinal_t ordinal =
       (loom_target_context_ordinal_t)state->next_target_context_ordinal++;
-  return loom_target_callgraph_get_root_context(state, resolved_target, ordinal,
-                                                requirement, out_context);
+  loom_target_callgraph_context_t* context = NULL;
+  IREE_RETURN_IF_ERROR(iree_arena_allocate(state->pass->arena, sizeof(*context),
+                                           (void**)&context));
+  *context = (loom_target_callgraph_context_t){
+      .resolved_target = {.provider = provider, .facts = resolved_facts},
+      .source_facts = source_facts,
+      .target_context_ordinal = ordinal,
+      .applied_requirement = requirement,
+      .next_root = state->root_contexts,
+  };
+  state->root_contexts = context;
+  *out_context = context;
+  return iree_ok_status();
+}
+
+static iree_status_t loom_target_callgraph_authored_context(
+    loom_target_callgraph_state_t* state,
+    const loom_target_facts_t* requirement,
+    loom_target_callgraph_context_t** out_context) {
+  return loom_target_callgraph_create_authored_context(
+      state, requirement, requirement, out_context);
 }
 
 static iree_status_t loom_target_callgraph_execution_context(
@@ -617,11 +641,85 @@ static iree_status_t loom_target_callgraph_emit_target_conflict(
   return iree_diagnostic_emit(state->pass->diagnostic_emitter, &emission);
 }
 
+static iree_status_t loom_target_callgraph_emit_condition_conflict(
+    loom_target_callgraph_state_t* state,
+    const loom_target_callgraph_symbol_t* symbol,
+    const loom_target_condition_t* condition,
+    const loom_target_facts_t* effective_facts, const loom_op_t* demanding_op) {
+  const loom_parameterized_attr_kind_t family_kind =
+      loom_attr_as_parameterized_kind(condition->value);
+  const loom_parameterized_attr_descriptor_t* family =
+      loom_context_resolve_parameterized_attr(state->module->context,
+                                              family_kind);
+  IREE_ASSERT(family != NULL);
+  const loom_diagnostic_param_t params[] = {
+      loom_param_string(symbol->function_facts->name),
+      loom_param_string(loom_bstring_view(family->name)),
+      loom_param_string(effective_facts != NULL
+                            ? loom_target_facts_identity_name(effective_facts)
+                            : IREE_SV("unbound")),
+  };
+  const loom_diagnostic_emission_t emission = {
+      .op = demanding_op != NULL ? demanding_op : symbol->function.op,
+      .error = LOOM_ERR_TARGET_099,
+      .params = params,
+      .param_count = IREE_ARRAYSIZE(params),
+  };
+  state->plan_valid = false;
+  return iree_diagnostic_emit(state->pass->diagnostic_emitter, &emission);
+}
+
+static iree_status_t loom_target_callgraph_authored_root_context(
+    loom_target_callgraph_state_t* state,
+    const loom_target_callgraph_symbol_t* symbol,
+    loom_target_callgraph_context_t** out_context) {
+  const loom_target_facts_t* requirement = symbol->authored_target_requirement;
+  if (symbol->function_facts->target_condition_count == 0 ||
+      requirement == NULL) {
+    return loom_target_callgraph_authored_context(state, requirement,
+                                                  out_context);
+  }
+
+  const loom_target_condition_t* rejected_condition = NULL;
+  const loom_target_facts_t* refined_facts = NULL;
+  IREE_RETURN_IF_ERROR(loom_target_conditions_specialize(
+      symbol->function_facts->target_conditions,
+      symbol->function_facts->target_condition_count, requirement,
+      state->version_owner->arena, &refined_facts, &rejected_condition));
+  if (refined_facts == NULL) {
+    *out_context = &state->unbound_context;
+    return loom_target_callgraph_emit_condition_conflict(
+        state, symbol, rejected_condition, requirement,
+        /*demanding_op=*/NULL);
+  }
+  return loom_target_callgraph_create_authored_context(
+      state, requirement, refined_facts, out_context);
+}
+
 static iree_status_t loom_target_callgraph_derive_context(
     loom_target_callgraph_state_t* state,
     loom_target_callgraph_context_t* parent, loom_symbol_id_t callee_symbol_id,
     const loom_target_callgraph_symbol_t* callee, const loom_op_t* call_op,
     loom_target_callgraph_context_t** out_context) {
+  const loom_target_condition_t* rejected_condition = NULL;
+  for (uint16_t i = 0; i < callee->function_facts->target_condition_count;
+       ++i) {
+    const loom_target_condition_t* condition =
+        &callee->function_facts->target_conditions[i];
+    if (loom_target_condition_evaluate(condition->descriptor, condition->value,
+                                       parent->resolved_target.facts) !=
+        LOOM_TARGET_CONDITION_MATCH) {
+      rejected_condition = condition;
+      break;
+    }
+  }
+  if (rejected_condition != NULL) {
+    *out_context = NULL;
+    return loom_target_callgraph_emit_condition_conflict(
+        state, callee, rejected_condition, parent->resolved_target.facts,
+        call_op);
+  }
+
   *out_context =
       loom_target_callgraph_find_derived_context(state, parent, callee);
   if (*out_context != NULL) {
@@ -860,9 +958,17 @@ static bool loom_target_callgraph_has_propagating_incoming_call(
     }
     const loom_call_like_t call =
         loom_call_like_cast(state->module, (loom_op_t*)occurrence->user_op);
-    if (loom_call_like_isa(call) &&
-        loom_target_callgraph_kind_propagates_target(
-            loom_call_like_kind(call))) {
+    if (!loom_call_like_isa(call)) {
+      continue;
+    }
+    const loom_call_like_kind_t kind = loom_call_like_kind(call);
+    const bool nested_command_program =
+        kind == LOOM_CALL_LIKE_KIND_COMMAND_PROGRAM &&
+        loom_symbol_implements(
+            &state->module->symbols.entries[occurrence->source_symbol_id],
+            LOOM_SYMBOL_INTERFACE_COMMAND_PROGRAM);
+    if (loom_target_callgraph_kind_propagates_target(kind) ||
+        nested_command_program) {
       return true;
     }
   }
@@ -906,8 +1012,8 @@ static iree_status_t loom_target_callgraph_seed_authored_roots(
     }
 
     loom_target_callgraph_context_t* context = NULL;
-    IREE_RETURN_IF_ERROR(loom_target_callgraph_authored_context(
-        state, info->authored_target_requirement, &context));
+    IREE_RETURN_IF_ERROR(
+        loom_target_callgraph_authored_root_context(state, info, &context));
     // Public roots protect dependencies even without a linked target provider.
     if (context == &state->unbound_context && !info->externally_visible) {
       continue;
@@ -950,9 +1056,21 @@ static iree_status_t loom_target_callgraph_plan_reachable_rows(
       }
       loom_call_like_t call =
           loom_call_like_cast(state->module, (loom_op_t*)edge->user_op);
-      if (!loom_call_like_isa(call) ||
-          !loom_target_callgraph_kind_propagates_target(
-              loom_call_like_kind(call))) {
+      if (!loom_call_like_isa(call)) {
+        continue;
+      }
+      const loom_call_like_kind_t kind = loom_call_like_kind(call);
+      // A host-side command.launch enters an independently selected command
+      // product. Nested command-program composition, however, executes in the
+      // enclosing program's selected target context just like a pipeline
+      // composition edge.
+      const bool nested_command_program =
+          kind == LOOM_CALL_LIKE_KIND_COMMAND_PROGRAM &&
+          loom_symbol_implements(
+              &state->module->symbols.entries[caller_source_symbol_id],
+              LOOM_SYMBOL_INTERFACE_COMMAND_PROGRAM);
+      if (!loom_target_callgraph_kind_propagates_target(kind) &&
+          !nested_command_program) {
         continue;
       }
       ++state->statistics->call_edges_planned;
@@ -967,7 +1085,7 @@ static iree_status_t loom_target_callgraph_plan_reachable_rows(
           loom_target_callgraph_prepare_symbol(state, callee_symbol_id));
       const loom_target_callgraph_symbol_t* callee =
           &state->symbols[callee_symbol_id];
-      if (loom_call_like_kind(call) == LOOM_CALL_LIKE_KIND_COMPOSITION ||
+      if (kind == LOOM_CALL_LIKE_KIND_COMPOSITION ||
           callee->authored_target_requirement == NULL) {
         const loom_symbol_ref_t target = callee->function_facts->target_symbol;
         loom_symbol_ref_t caller_target =
@@ -994,9 +1112,13 @@ static iree_status_t loom_target_callgraph_plan_reachable_rows(
         }
       }
       // An unknown caller supplies no ABI context for external declarations,
-      // and a declaration has no body whose facts need protection.
+      // and a declaration has no body whose facts need protection. A required
+      // target fact still needs proof, so route those declarations through the
+      // common edge validator below.
       if (execution_context->resolved_target.facts == NULL &&
-          !state->symbols[callee_symbol_id].function_facts->has_body) {
+          !state->symbols[callee_symbol_id].function_facts->has_body &&
+          state->symbols[callee_symbol_id]
+                  .function_facts->target_condition_count == 0) {
         continue;
       }
       loom_target_callgraph_context_t* callee_context = NULL;

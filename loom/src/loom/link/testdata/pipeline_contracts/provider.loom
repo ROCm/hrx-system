@@ -4,7 +4,7 @@ func.def @implementation_only(%width: index) {
   func.return
 }
 
-pipeline.def<kernel> public retain target(@array) @resident(%width: index) run(%parameters: view<[%width]xi8>, %input: buffer, %output: buffer) where [multiple_of(%width, 16)] {
+pipeline.def<kernel> public retain target(@array) @resident(%width: index) run(%parameters: view<[%width]xi8>, %input: buffer, %output: buffer) requires [#target.subgroup.size<32>] where [multiple_of(%width, 16)] {
   func.call @implementation_only(%width) : (index)
 }
 

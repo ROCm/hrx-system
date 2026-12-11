@@ -1361,8 +1361,8 @@ typedef struct loom_func_like_vtable_t {
   // Index of the predicate list attr. LOOM_ATTR_INDEX_NONE if absent.
   uint8_t predicates_attr_index;
 
-  // Index of the provider proof-requirement array attr. LOOM_ATTR_INDEX_NONE
-  // if absent.
+  // Index of the target-requirement array attr. LOOM_ATTR_INDEX_NONE if
+  // absent.
   uint8_t requires_attr_index;
 
   // Index of the optional i64 attr counting leading arguments that participate

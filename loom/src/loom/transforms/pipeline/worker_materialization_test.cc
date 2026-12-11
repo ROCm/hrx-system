@@ -55,7 +55,8 @@ class WorkerMaterializationTest : public ::testing::Test {
         LOOM_STRING_ID_INVALID, loom_named_attr_slice_empty(), Symbol("copy"),
         arguments, IREE_ARRAYSIZE(arguments),
         /*signature_flags=*/iree_const_byte_span_empty(), nullptr, 0, nullptr,
-        0, nullptr, 0, LOOM_LOCATION_UNKNOWN, &function));
+        0, loom_parameterized_attr_array_empty(), nullptr, 0,
+        LOOM_LOCATION_UNKNOWN, &function));
     source_.function = loom_func_like_cast(module_, function);
     auto* region = loom_func_def_body(function);
     auto* entry = loom_region_entry_block(region);

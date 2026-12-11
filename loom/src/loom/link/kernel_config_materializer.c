@@ -202,6 +202,13 @@ static iree_status_t loom_link_kernel_config_build_declaration(
       header
           ->attributes[header->vtable->symbol_def->retain_attr_index_plus_one -
                        1];
+  const loom_attribute_t source_requirements =
+      header->attributes[header->func_like->requires_attr_index];
+  if (!loom_attr_is_absent(source_requirements)) {
+    IREE_RETURN_IF_ERROR(loom_module_make_parameterized_attr_array(
+        module, loom_attr_as_parameterized_array(source_requirements),
+        &attributes[vtable->func_like->requires_attr_index]));
+  }
   if (is_pipeline) {
     attributes[vtable->func_like->visibility_attr_index] =
         header->attributes[header->func_like->visibility_attr_index];
@@ -359,7 +366,8 @@ static iree_status_t loom_link_kernel_config_build_helper(
       header->workload_argument_count,
       /*signature_flags=*/iree_const_byte_span_empty(), result_types,
       IREE_ARRAYSIZE(result_types), /*tied_results=*/NULL,
-      /*tied_result_count=*/0, /*predicates=*/NULL,
+      /*tied_result_count=*/0, loom_parameterized_attr_array_empty(),
+      /*predicates=*/NULL,
       /*predicates_count=*/0, header->location, &helper_op));
   const loom_func_like_t helper = loom_func_like_cast(module, helper_op);
   IREE_RETURN_IF_ERROR(loom_link_kernel_config_configure_helper_arguments(
@@ -660,6 +668,18 @@ static iree_status_t loom_link_kernel_config_build_ir_declaration(
   loom_symbol_ref_t target = loom_symbol_ref_null();
   IREE_RETURN_IF_ERROR(loom_ir_remap_symbol_ref(
       &remap, loom_func_like_target(source_function), &target));
+  loom_parameterized_attr_array_t requirements =
+      loom_parameterized_attr_array_empty();
+  const bool has_requirements = loom_func_like_has_requires(source_function);
+  if (has_requirements) {
+    loom_attribute_t requirements_attr = loom_attr_absent();
+    IREE_RETURN_IF_ERROR(loom_ir_remap_attribute(
+        &remap,
+        loom_op_const_attrs(
+            source_op)[source_function.vtable->requires_attr_index],
+        &requirements_attr));
+    requirements = loom_attr_as_parameterized_array(requirements_attr);
+  }
   loom_location_id_t location = LOOM_LOCATION_UNKNOWN;
   IREE_RETURN_IF_ERROR(
       loom_ir_remap_location_id(&remap, source_op->location, &location));
@@ -682,6 +702,9 @@ static iree_status_t loom_link_kernel_config_build_ir_declaration(
     if (loom_symbol_ref_is_valid(target)) {
       build_flags |= LOOM_PIPELINE_DECL_BUILD_FLAG_HAS_TARGET;
     }
+    if (has_requirements) {
+      build_flags |= LOOM_PIPELINE_DECL_BUILD_FLAG_HAS_REQUIRES;
+    }
     const uint16_t specialization_count =
         (uint16_t)loom_func_like_specialization_count(source_function);
     IREE_RETURN_IF_ERROR(loom_pipeline_decl_build(
@@ -690,7 +713,7 @@ static iree_status_t loom_link_kernel_config_build_ir_declaration(
         loom_pipeline_def_retain(source_op), target, target_callee,
         argument_types, specialization_count,
         argument_types ? argument_types + specialization_count : NULL,
-        source_argument_count - specialization_count,
+        source_argument_count - specialization_count, requirements,
         /*predicates=*/NULL, /*predicates_count=*/0, location,
         out_declaration));
   } else if (is_entry) {
@@ -701,10 +724,13 @@ static iree_status_t loom_link_kernel_config_build_ir_declaration(
     if (loom_symbol_ref_is_valid(target)) {
       build_flags |= LOOM_KERNEL_ENTRY_DECL_BUILD_FLAG_HAS_TARGET;
     }
+    if (has_requirements) {
+      build_flags |= LOOM_KERNEL_ENTRY_DECL_BUILD_FLAG_HAS_REQUIRES;
+    }
     IREE_RETURN_IF_ERROR(loom_kernel_entry_decl_build(
         builder, build_flags, loom_kernel_def_retain(source_op), target,
-        target_callee, argument_types, source_argument_count, location,
-        out_declaration));
+        target_callee, argument_types, source_argument_count, requirements,
+        location, out_declaration));
   } else {
     loom_string_id_t export_symbol = LOOM_STRING_ID_INVALID;
     IREE_RETURN_IF_ERROR(loom_ir_remap_string_id(
@@ -717,6 +743,9 @@ static iree_status_t loom_link_kernel_config_build_ir_declaration(
     if (loom_symbol_ref_is_valid(target)) {
       build_flags |= LOOM_KERNEL_DECL_BUILD_FLAG_HAS_TARGET;
     }
+    if (has_requirements) {
+      build_flags |= LOOM_KERNEL_DECL_BUILD_FLAG_HAS_REQUIRES;
+    }
     if (export_symbol != LOOM_STRING_ID_INVALID) {
       build_flags |= LOOM_KERNEL_DECL_BUILD_FLAG_HAS_EXPORT_SYMBOL;
     }
@@ -726,9 +755,9 @@ static iree_status_t loom_link_kernel_config_build_ir_declaration(
     IREE_RETURN_IF_ERROR(loom_kernel_decl_build(
         builder, build_flags, loom_kernel_def_retain(source_op), target,
         export_symbol, loom_kernel_def_export_linkage(source_op), target_callee,
-        workload_types, source_workloads.count, argument_types,
-        source_argument_count, /*predicates=*/NULL, /*predicates_count=*/0,
-        location, out_declaration));
+        workload_types, source_workloads.count, requirements, argument_types,
+        source_argument_count, /*predicates=*/NULL,
+        /*predicates_count=*/0, location, out_declaration));
   }
 
   const loom_value_slice_t target_workloads =
@@ -810,6 +839,7 @@ static iree_status_t loom_link_kernel_config_build_ir_helper(
       source_workloads.count, /*signature_flags=*/iree_const_byte_span_empty(),
       result_types, IREE_ARRAYSIZE(result_types),
       /*tied_results=*/NULL, /*tied_result_count=*/0,
+      loom_parameterized_attr_array_empty(),
       /*predicates=*/NULL, /*predicates_count=*/0, location, &helper_op));
 
   const loom_func_like_t helper =

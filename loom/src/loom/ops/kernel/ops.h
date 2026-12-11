@@ -160,6 +160,7 @@ LOOM_DEFINE_ATTR_STRING(loom_kernel_def_export_symbol, 3)
 LOOM_DEFINE_ATTR_ENUM_TYPED(loom_kernel_def_export_linkage, 4, loom_target_linkage_t)
 LOOM_DEFINE_ATTR_PREDICATE_LIST(loom_kernel_def_predicates, 5)
 LOOM_DEFINE_ATTR_ENUM_TYPED(loom_kernel_def_retain, 6, loom_kernel_retain_t)
+LOOM_DEFINE_ATTR_PARAMETERIZED_ARRAY(loom_kernel_def_requires, 7)
 LOOM_DEFINE_REGION(loom_kernel_def_config, 0)
 LOOM_DEFINE_REGION(loom_kernel_def_body, 1)
 enum loom_kernel_def_build_flag_bits_e {
@@ -168,7 +169,8 @@ enum loom_kernel_def_build_flag_bits_e {
   LOOM_KERNEL_DEF_BUILD_FLAG_HAS_TARGET = 1u << 2,
   LOOM_KERNEL_DEF_BUILD_FLAG_HAS_EXPORT_SYMBOL = 1u << 3,
   LOOM_KERNEL_DEF_BUILD_FLAG_HAS_EXPORT_LINKAGE = 1u << 4,
-  LOOM_KERNEL_DEF_BUILD_FLAG_HAS_PREDICATES = 1u << 5,
+  LOOM_KERNEL_DEF_BUILD_FLAG_HAS_REQUIRES = 1u << 5,
+  LOOM_KERNEL_DEF_BUILD_FLAG_HAS_PREDICATES = 1u << 6,
 };
 typedef uint32_t loom_kernel_def_build_flags_t;
 iree_status_t loom_kernel_def_build(
@@ -182,6 +184,7 @@ iree_status_t loom_kernel_def_build(
     loom_symbol_ref_t callee,
     const loom_type_t* config_arg_types,
     iree_host_size_t config_arg_types_count,
+    loom_optional loom_parameterized_attr_array_t requires_,
     const loom_type_t* arg_types,
     iree_host_size_t arg_types_count,
     loom_optional const loom_predicate_t* predicates,
@@ -1120,12 +1123,14 @@ LOOM_DEFINE_ATTR_STRING(loom_kernel_decl_export_symbol, 2)
 LOOM_DEFINE_ATTR_ENUM_TYPED(loom_kernel_decl_export_linkage, 3, loom_target_linkage_t)
 LOOM_DEFINE_ATTR_PREDICATE_LIST(loom_kernel_decl_predicates, 4)
 LOOM_DEFINE_ATTR_ENUM_TYPED(loom_kernel_decl_retain, 5, loom_kernel_retain_t)
+LOOM_DEFINE_ATTR_PARAMETERIZED_ARRAY(loom_kernel_decl_requires, 6)
 enum loom_kernel_decl_build_flag_bits_e {
   LOOM_KERNEL_DECL_BUILD_FLAG_HAS_RETAIN = 1u << 0,
   LOOM_KERNEL_DECL_BUILD_FLAG_HAS_TARGET = 1u << 1,
   LOOM_KERNEL_DECL_BUILD_FLAG_HAS_EXPORT_SYMBOL = 1u << 2,
   LOOM_KERNEL_DECL_BUILD_FLAG_HAS_EXPORT_LINKAGE = 1u << 3,
-  LOOM_KERNEL_DECL_BUILD_FLAG_HAS_PREDICATES = 1u << 4,
+  LOOM_KERNEL_DECL_BUILD_FLAG_HAS_REQUIRES = 1u << 4,
+  LOOM_KERNEL_DECL_BUILD_FLAG_HAS_PREDICATES = 1u << 5,
 };
 typedef uint32_t loom_kernel_decl_build_flags_t;
 iree_status_t loom_kernel_decl_build(
@@ -1138,6 +1143,7 @@ iree_status_t loom_kernel_decl_build(
     loom_symbol_ref_t callee,
     const loom_type_t* workloads_types,
     iree_host_size_t workloads_types_count,
+    loom_optional loom_parameterized_attr_array_t requires_,
     const loom_type_t* args_types,
     iree_host_size_t args_types_count,
     loom_optional const loom_predicate_t* predicates,
@@ -1155,9 +1161,11 @@ LOOM_DEFINE_VARIADIC_OPERANDS(loom_kernel_entry_decl_args, 0)
 LOOM_DEFINE_ATTR_SYMBOL(loom_kernel_entry_decl_callee, 0)
 LOOM_DEFINE_ATTR_SYMBOL(loom_kernel_entry_decl_target, 1)
 LOOM_DEFINE_ATTR_ENUM_TYPED(loom_kernel_entry_decl_retain, 2, loom_kernel_retain_t)
+LOOM_DEFINE_ATTR_PARAMETERIZED_ARRAY(loom_kernel_entry_decl_requires, 3)
 enum loom_kernel_entry_decl_build_flag_bits_e {
   LOOM_KERNEL_ENTRY_DECL_BUILD_FLAG_HAS_RETAIN = 1u << 0,
   LOOM_KERNEL_ENTRY_DECL_BUILD_FLAG_HAS_TARGET = 1u << 1,
+  LOOM_KERNEL_ENTRY_DECL_BUILD_FLAG_HAS_REQUIRES = 1u << 2,
 };
 typedef uint32_t loom_kernel_entry_decl_build_flags_t;
 iree_status_t loom_kernel_entry_decl_build(
@@ -1168,8 +1176,12 @@ iree_status_t loom_kernel_entry_decl_build(
     loom_symbol_ref_t callee,
     const loom_type_t* arg_types,
     iree_host_size_t arg_types_count,
+    loom_optional loom_parameterized_attr_array_t requires_,
     loom_location_id_t location,
     loom_op_t** out_op);
+iree_status_t loom_kernel_entry_decl_verify(
+    const loom_module_t* module, const loom_op_t* op,
+    iree_diagnostic_emitter_t emitter);
 
 // LOOM_OP_KERNEL_LAUNCH: Launch a kernel or issue a kernel-scoped pipeline with explicit configuration and device-ABI operands. Workloads configure a kernel launch; for a pipeline they supply the leading specialization arguments.
 // kernel.launch @fill[%count](%count, %output) : [index](index, buffer)

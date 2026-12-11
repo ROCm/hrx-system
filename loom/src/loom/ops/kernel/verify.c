@@ -993,6 +993,12 @@ iree_status_t loom_kernel_decl_verify(const loom_module_t* module,
   return loom_function_contract_verify(module, op, emitter);
 }
 
+iree_status_t loom_kernel_entry_decl_verify(const loom_module_t* module,
+                                            const loom_op_t* op,
+                                            iree_diagnostic_emitter_t emitter) {
+  return loom_function_contract_verify(module, op, emitter);
+}
+
 static bool loom_kernel_is_indirect_workgroup_count_type(loom_type_t type) {
   return loom_type_is_view(type) && loom_type_rank(type) == 1 &&
          !loom_type_dim_is_dynamic_at(type, 0) &&

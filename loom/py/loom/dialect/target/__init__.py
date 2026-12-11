@@ -10,6 +10,7 @@ from loom.dialect.target.defs import (
     ALL_TARGET_OPS,
     ALL_TARGET_PARAMETERIZED_ATTRS,
     TARGET_COMMON_OVERRIDE_ATTRS,
+    TARGET_REQUIREMENTS_FORMAT,
     ArtifactFormatAttr,
     ExportAbiKind,
     ExportLinkage,
@@ -18,6 +19,7 @@ from loom.dialect.target.defs import (
     target_generic,
     target_ops,
     target_record_attrs,
+    target_requirements_attr,
     target_subgroup_size_attr,
 )
 
@@ -29,9 +31,11 @@ __all__ = [
     "ExportLinkage",
     "GenericTargetKind",
     "SnapshotCodegenFormat",
+    "TARGET_REQUIREMENTS_FORMAT",
     "TARGET_COMMON_OVERRIDE_ATTRS",
     "target_generic",
     "target_ops",
     "target_record_attrs",
+    "target_requirements_attr",
     "target_subgroup_size_attr",
 ]

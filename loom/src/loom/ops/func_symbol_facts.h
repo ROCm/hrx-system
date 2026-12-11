@@ -74,7 +74,7 @@ typedef struct loom_func_symbol_facts_t {
   // Borrowed predicate list for provider or callable selection.
   const loom_predicate_t* predicates;
 
-  // Borrowed resolved target conditions for implementation providers.
+  // Borrowed resolved target conditions for callable requirements.
   const loom_target_condition_t* target_conditions;
 
   // Number of argument value IDs.

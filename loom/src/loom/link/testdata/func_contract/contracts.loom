@@ -1,8 +1,12 @@
-func.decl pure hot inline @source(%value: i32) -> (i32)
+func.decl pure hot inline @source(%value: i32) -> (i32) requires [#target.subgroup.size<32>]
 
 func.decl @selected(%value: i32) -> (i32)
 
+func.decl @selected_empty(%value: i32) -> (i32)
+
 func.decl pure cold inline @field_mismatch(%value: i32) -> (i32)
+
+func.decl pure hot inline @requires_mismatch(%value: i32) -> (i32) requires [#target.subgroup.size<64>]
 
 func.decl readonly hot inline @readonly_source(%value: i32) -> (i32)
 

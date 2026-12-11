@@ -172,7 +172,8 @@ class WriteInterferenceTest : public ::testing::Test {
     IREE_CHECK_OK(loom_low_func_def_build(
         &builder, 0, 0, 0, 0, 0, 0, 0, 0, 0, name, {}, 0, {}, {},
         LOOM_STRING_ID_INVALID, {}, loom_symbol_ref_t{0, symbol}, &type, 1,
-        nullptr, 0, nullptr, 0, nullptr, 0, LOOM_LOCATION_UNKNOWN, &function_));
+        nullptr, 0, nullptr, 0, {}, nullptr, 0, LOOM_LOCATION_UNKNOWN,
+        &function_));
     loom_region_t* body = loom_low_func_def_body(function_);
     loom_builder_enter_region(&builder, function_, body);
     values_[0] = loom_region_entry_arg_id(body, 0);

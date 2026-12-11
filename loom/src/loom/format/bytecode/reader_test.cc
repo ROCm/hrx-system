@@ -429,8 +429,10 @@ class ReaderTest : public ::testing::Test {
     IREE_CHECK_OK(loom_kernel_def_build(
         &module_builder, /*build_flags=*/0, /*linkage=*/0, /*retain=*/0,
         loom_symbol_ref_null(), LOOM_STRING_ID_INVALID, /*export_linkage=*/0,
-        callee, &index_type, 1, /*arg_types=*/nullptr,
-        /*arg_types_count=*/0, /*predicates=*/nullptr,
+        callee, &index_type, 1, loom_parameterized_attr_array_empty(),
+        /*arg_types=*/nullptr,
+        /*arg_types_count=*/0,
+        /*predicates=*/nullptr,
         /*predicates_count=*/0, LOOM_LOCATION_UNKNOWN, &kernel_op));
     module->symbols.entries[symbol_id].flags = LOOM_SYMBOL_FLAG_PUBLIC;
 
@@ -492,7 +494,8 @@ class ReaderTest : public ::testing::Test {
         loom_named_attr_slice_empty(), callee, arg_types,
         IREE_ARRAYSIZE(arg_types),
         /*signature_flags=*/iree_const_byte_span_empty(), result_types,
-        IREE_ARRAYSIZE(result_types), nullptr, 0, nullptr, 0,
+        IREE_ARRAYSIZE(result_types), nullptr, 0,
+        loom_parameterized_attr_array_empty(), nullptr, 0,
         LOOM_LOCATION_UNKNOWN, &func_op));
 
     loom_func_like_t func_like = loom_func_like_cast(module, func_op);
@@ -542,12 +545,14 @@ class ReaderTest : public ::testing::Test {
             LOOM_FUNC_DECL_BUILD_FLAG_HAS_IMPORT_SYMBOL,
         /*visibility=*/0, /*retain=*/0, import_module_id, import_symbol_id,
         /*cc=*/0, /*effect_contract=*/0, /*temperature=*/0, /*inline_policy=*/0,
-        loom_symbol_ref_null(), /*source_signature=*/loom_attr_absent(),
+        loom_symbol_ref_null(),
+        /*source_signature=*/loom_attr_absent(),
         /*abi=*/0, loom_named_attr_slice_empty(), LOOM_STRING_ID_INVALID,
         loom_named_attr_slice_empty(), callee, arg_types,
         IREE_ARRAYSIZE(arg_types),
         /*signature_flags=*/iree_const_byte_span_empty(), result_types,
-        IREE_ARRAYSIZE(result_types), nullptr, 0, nullptr, 0,
+        IREE_ARRAYSIZE(result_types), nullptr, 0,
+        loom_parameterized_attr_array_empty(), nullptr, 0,
         LOOM_LOCATION_UNKNOWN, &decl_op));
     return module;
   }
@@ -3239,10 +3244,12 @@ TEST_F(ReaderTest, IndexesKernelRootRegionRoles) {
   EXPECT_EQ(result.error_count, 0u) << ::testing::PrintToString(error_ids);
   ASSERT_NE(read_module, nullptr);
   ASSERT_EQ(read_module->symbols.count, 1u);
-  const loom_op_t* read_kernel = read_module->symbols.entries[0].defining_op;
+  loom_op_t* read_kernel = read_module->symbols.entries[0].defining_op;
   ASSERT_NE(read_kernel, nullptr);
   EXPECT_NE(loom_kernel_def_config(read_kernel), nullptr);
   EXPECT_NE(loom_kernel_def_body(read_kernel), nullptr);
+  EXPECT_FALSE(loom_func_like_has_requires(
+      loom_func_like_cast(read_module, read_kernel)));
 
   loom_module_free(read_module);
   iree_arena_deinitialize(&metadata_arena);

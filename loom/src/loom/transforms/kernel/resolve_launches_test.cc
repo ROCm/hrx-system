@@ -19,6 +19,7 @@
 #include "loom/ops/index/ops.h"
 #include "loom/ops/kernel/ops.h"
 #include "loom/ops/op_registry.h"
+#include "loom/ops/target/ops.h"
 #include "loom/verify/verify.h"
 
 namespace loom {
@@ -75,7 +76,8 @@ class ResolveLaunchesTest : public ::testing::Test {
         loom_named_attr_slice_empty(), symbol, &workload_type, 1,
         /*signature_flags=*/iree_const_byte_span_empty(), result_types,
         IREE_ARRAYSIZE(result_types), /*tied_results=*/nullptr,
-        /*tied_result_count=*/0, /*predicates=*/nullptr,
+        /*tied_result_count=*/0, loom_parameterized_attr_array_empty(),
+        /*predicates=*/nullptr,
         /*predicates_count=*/0, LOOM_LOCATION_UNKNOWN, &function));
 
     loom_builder_t body_builder = module_builder_;
@@ -104,14 +106,39 @@ class ResolveLaunchesTest : public ::testing::Test {
   loom_symbol_ref_t BuildKernel(iree_string_view_t name,
                                 loom_type_t workload_type) {
     const loom_symbol_ref_t symbol = AddSymbol(name);
+    loom_attribute_t requirement = loom_attr_absent();
+    IREE_CHECK_OK(
+        loom_target_subgroup_size_attr_make(module_, 32, &requirement));
+    loom_attribute_t requirements = loom_attr_absent();
+    IREE_CHECK_OK(loom_module_make_parameterized_attr_array(
+        module_, loom_make_parameterized_attr_array(&requirement, 1),
+        &requirements));
     loom_op_t* declaration = nullptr;
     IREE_CHECK_OK(loom_kernel_decl_build(
-        &module_builder_, /*build_flags=*/0, /*retain=*/0,
-        loom_symbol_ref_null(), LOOM_STRING_ID_INVALID, /*export_linkage=*/0,
-        symbol, &workload_type, 1, /*args_types=*/nullptr,
-        /*args_types_count=*/0, /*predicates=*/nullptr,
+        &module_builder_, LOOM_KERNEL_DECL_BUILD_FLAG_HAS_REQUIRES,
+        /*retain=*/0, loom_symbol_ref_null(), LOOM_STRING_ID_INVALID,
+        /*export_linkage=*/0, symbol, &workload_type, 1,
+        loom_attr_as_parameterized_array(requirements),
+        /*args_types=*/nullptr,
+        /*args_types_count=*/0,
+        /*predicates=*/nullptr,
         /*predicates_count=*/0, LOOM_LOCATION_UNKNOWN, &declaration));
     return symbol;
+  }
+
+  void ExpectSubgroupRequirement(loom_symbol_ref_t symbol,
+                                 int64_t expected_size) {
+    const loom_op_t* defining_op =
+        module_->symbols.entries[symbol.symbol_id].defining_op;
+    ASSERT_TRUE(loom_kernel_entry_decl_isa(defining_op));
+    const loom_func_like_t function =
+        loom_func_like_const_cast(module_, defining_op);
+    ASSERT_TRUE(loom_func_like_has_requires(function));
+    const loom_parameterized_attr_array_t requirements =
+        loom_func_like_requires(function);
+    ASSERT_EQ(requirements.count, 1u);
+    EXPECT_EQ(loom_target_subgroup_size_attr_size(requirements.values[0]),
+              expected_size);
   }
 
   loom_symbol_ref_t BuildProgram(loom_symbol_ref_t hoisted_pure_kernel,
@@ -126,7 +153,8 @@ class ResolveLaunchesTest : public ::testing::Test {
         &module_builder_, /*build_flags=*/0, /*visibility=*/0, /*retain=*/0,
         loom_symbol_ref_null(), symbol, &specialization_type,
         /*specializations_types_count=*/1, &binding_type,
-        /*bindings_types_count=*/1, /*predicates=*/nullptr,
+        /*bindings_types_count=*/1, loom_parameterized_attr_array_empty(),
+        /*predicates=*/nullptr,
         /*predicates_count=*/0, LOOM_LOCATION_UNKNOWN, &program));
 
     loom_builder_t program_builder = module_builder_;
@@ -257,6 +285,9 @@ TEST_F(ResolveLaunchesTest, PreservesConfigurationPlacement) {
   EXPECT_EQ(loom_func_call_callee(readonly_call).symbol_id,
             readonly_config.symbol_id);
   EXPECT_TRUE(loom_kernel_dispatch_isa(readonly_call->next_op));
+  ExpectSubgroupRequirement(pure_kernel, 32);
+  ExpectSubgroupRequirement(local_pure_kernel, 32);
+  ExpectSubgroupRequirement(readonly_kernel, 32);
 
   Verify();
 }

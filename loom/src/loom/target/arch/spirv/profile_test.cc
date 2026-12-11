@@ -359,6 +359,23 @@ TEST(SpirvTargetProfileTest, SelectsSupportedSubgroupsPerRoot) {
   EXPECT_TRUE(loom_target_facts_field_is_explicit(
       preferred, LOOM_TARGET_FACT_FIELD_SUBGROUP_SIZE));
 
+  const loom_target_facts_t* required_32 = nullptr;
+  IREE_ASSERT_OK(loom_target_facts_builder_refine_subgroup_size(
+      available, 32, &arena, &required_32));
+  ASSERT_NE(required_32, nullptr);
+  EXPECT_EQ(required_32->storage.snapshot.subgroup_size, 32u);
+  EXPECT_EQ(required_32->storage.snapshot.max_flat_workgroup_size, 512u);
+  EXPECT_TRUE(loom_target_facts_field_is_explicit(
+      required_32, LOOM_TARGET_FACT_FIELD_SUBGROUP_SIZE));
+
+  const loom_target_facts_t* incompatible = nullptr;
+  IREE_ASSERT_OK(loom_target_facts_builder_refine_subgroup_size(
+      preferred, 32, &arena, &incompatible));
+  EXPECT_EQ(incompatible, nullptr);
+  IREE_ASSERT_OK(loom_target_facts_builder_refine_subgroup_size(
+      available, 256, &arena, &incompatible));
+  EXPECT_EQ(incompatible, nullptr);
+
   for (uint32_t width = 1; width <= 256; width *= 2) {
     SCOPED_TRACE(width);
     snapshot.subgroup_size = width;

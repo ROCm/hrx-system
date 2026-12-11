@@ -247,6 +247,41 @@ TEST_F(LinkFuncContractProjectionTest, PreservesProjectedTypeDifferences) {
   EXPECT_EQ(mismatch.detail.type_ordinal, 0u);
 }
 
+TEST_F(LinkFuncContractProjectionTest,
+       PreservesProjectedTargetRequirementDifferences) {
+  IndexPtr index = CreateMixedIndex();
+  const loom_link_module_index_symbol_t* declaration =
+      loom_link_module_index_lookup_global(index.get(), IREE_SV("identity"));
+  const loom_link_module_index_symbol_t* wrong_requires =
+      loom_link_module_index_lookup_global(index.get(),
+                                           IREE_SV("wrong_requires"));
+  ASSERT_NE(declaration, nullptr);
+  ASSERT_NE(wrong_requires, nullptr);
+
+  loom_link_func_contract_projection_t* raw_projection = nullptr;
+  IREE_ASSERT_OK(loom_link_func_contract_projection_allocate(
+      index.get(), &comparison_arena_, iree_allocator_system(),
+      &raw_projection));
+  ProjectionPtr projection(raw_projection);
+  const loom_link_func_contract_t* source_contract = nullptr;
+  const loom_link_func_contract_t* selected_contract = nullptr;
+  IREE_ASSERT_OK(loom_link_func_contract_projection_load(
+      projection.get(), declaration, &source_contract));
+  IREE_ASSERT_OK(loom_link_func_contract_projection_load(
+      projection.get(), wrong_requires, &selected_contract));
+
+  loom_ir_remap_t remap = {};
+  IREE_ASSERT_OK(loom_ir_remap_initialize(
+      source_contract->module,
+      loom_link_func_contract_projection_module(projection.get()),
+      &comparison_arena_, /*options=*/nullptr, &remap));
+  loom_link_func_contract_mismatch_t mismatch = {};
+  IREE_ASSERT_OK(loom_link_func_contract_check(
+      source_contract, selected_contract, &remap, &mismatch));
+  EXPECT_EQ(mismatch.kind, LOOM_LINK_FUNC_CONTRACT_MISMATCH_FIELD);
+  EXPECT_TRUE(iree_string_view_equal(mismatch.field_name, IREE_SV("requires")));
+}
+
 TEST_F(LinkFuncContractProjectionTest, CachesProjectedContractViews) {
   IndexPtr index = CreateMixedIndex();
   const loom_link_module_index_symbol_t* declaration =

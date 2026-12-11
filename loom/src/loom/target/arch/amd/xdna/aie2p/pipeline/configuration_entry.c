@@ -111,6 +111,9 @@ iree_status_t loom_aie2p_configuration_entry_realize(
       module->symbols.entries[symbol.symbol_id].flags, LOOM_SYMBOL_FLAG_RETAIN);
   const uint8_t visibility = loom_func_like_visibility(function);
   const loom_symbol_ref_t target = loom_func_like_target(function);
+  const loom_parameterized_attr_array_t requirements =
+      loom_func_like_requires(function);
+  const bool has_requirements = loom_func_like_has_requires(function);
   loom_rewriter_t rewriter;
   loom_rewriter_initialize(&rewriter, module, pass->arena);
   loom_builder_set_before(&rewriter.builder, function.op);
@@ -123,12 +126,13 @@ iree_status_t loom_aie2p_configuration_entry_realize(
           (retained ? LOOM_LOW_FUNC_DEF_BUILD_FLAG_HAS_RETAIN : 0) |
           (loom_symbol_ref_is_valid(target)
                ? LOOM_LOW_FUNC_DEF_BUILD_FLAG_HAS_TARGET
-               : 0),
+               : 0) |
+          (has_requirements ? LOOM_LOW_FUNC_DEF_BUILD_FLAG_HAS_REQUIRES : 0),
       visibility, retained ? LOOM_LOW_RETAIN_RETAIN : 0, 0, 0, 0, 0, 0, 0,
       contract, target, LOOM_TARGET_ABI_ARRAY_PROGRAM,
       loom_named_attr_slice_empty(), loom_attr_as_dict(layout),
       LOOM_STRING_ID_INVALID, loom_named_attr_slice_empty(), symbol, NULL, 0,
-      NULL, 0, NULL, 0, NULL, 0, function.op->location, &entry);
+      NULL, 0, NULL, 0, requirements, NULL, 0, function.op->location, &entry);
   loom_block_t* source = loom_region_entry_block(body);
   loom_op_t* terminator = source->last_op;
   if (iree_status_is_ok(status)) {

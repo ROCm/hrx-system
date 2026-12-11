@@ -61,7 +61,12 @@ from loom.dialect.func.defs import (
 )
 from loom.dialect.memory import LowMemoryAccessFlags
 from loom.dialect.symbol import Retain, Visibility
-from loom.dialect.target.defs import ExportAbiKind, ExportLinkage
+from loom.dialect.target.defs import (
+    TARGET_REQUIREMENTS_FORMAT,
+    ExportAbiKind,
+    ExportLinkage,
+    target_requirements_attr,
+)
 from loom.dsl import (
     ANY,
     ATTR_TYPE_BOOL,
@@ -485,6 +490,7 @@ _FUNC_SIGNATURE_FORMAT: list[FormatElement] = [
                 [ARROW, ResultTypeList("results")],
                 anchor="results",
             ),
+            *TARGET_REQUIREMENTS_FORMAT,
             OptionalGroup(
                 [kw("where"), PredicateList("predicates")],
                 anchor="predicates",
@@ -498,6 +504,7 @@ _KERNEL_SIGNATURE_FORMAT: list[FormatElement] = [
     Scope(
         [
             FuncArgs("args"),
+            *TARGET_REQUIREMENTS_FORMAT,
             OptionalGroup(
                 [kw("where"), PredicateList("predicates")],
                 anchor="predicates",
@@ -509,6 +516,7 @@ _KERNEL_SIGNATURE_FORMAT: list[FormatElement] = [
 _FUNC_LIKE_COMMON: dict[str, Any] = dict(
     callee="callee",
     target="target",
+    requires="requires",
     repr_contract="descriptor_set",
     abi="abi",
     abi_attrs="abi_attrs",
@@ -525,6 +533,7 @@ _FUNC_LIKE_COMMON: dict[str, Any] = dict(
 _KERNEL_FUNC_LIKE_COMMON: dict[str, Any] = dict(
     callee="callee",
     target="target",
+    requires="requires",
     repr_contract="descriptor_set",
     export_symbol="export_symbol",
     export_linkage="export_linkage",
@@ -550,7 +559,7 @@ low_func_def = Op(
         "introducing a new SSA scope or runtime synchronization."
     ),
     traits=[SYMBOL_DEFINE, ISOLATED_FROM_ABOVE],
-    attrs=list(_FUNC_COMMON_ATTRS),
+    attrs=[*_FUNC_COMMON_ATTRS, target_requirements_attr()],
     symbol_def=SymbolDefinition(
         field="callee",
         name="function",
@@ -592,7 +601,7 @@ low_kernel_def = Op(
     phase=OpPhase.EXECUTABLE,
     doc=("Target-bound low kernel entry with register-typed launch ABI values. Helper calls stay in low.func.def; kernel launch/export contracts live on this entry op."),
     traits=[SYMBOL_DEFINE, ISOLATED_FROM_ABOVE],
-    attrs=list(_KERNEL_COMMON_ATTRS),
+    attrs=[*_KERNEL_COMMON_ATTRS, target_requirements_attr()],
     symbol_def=SymbolDefinition(
         field="callee",
         name="function",
@@ -634,7 +643,11 @@ low_func_decl = Op(
     doc=("Target-bound low function declaration with register-typed signature values. Allocation and scheduling exactness independently describe the imported implementation contract."),
     traits=[SYMBOL_DEFINE],
     operands=[Operand("args", REGISTER, variadic=True)],
-    attrs=[*_FUNC_COMMON_ATTRS, *_FUNC_DECL_IMPORT_ATTRS],
+    attrs=[
+        *_FUNC_COMMON_ATTRS,
+        *_FUNC_DECL_IMPORT_ATTRS,
+        target_requirements_attr(),
+    ],
     symbol_def=SymbolDefinition(
         field="callee",
         name="function",

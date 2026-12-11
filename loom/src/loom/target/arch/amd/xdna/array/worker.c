@@ -45,8 +45,9 @@ iree_status_t loom_xdna_worker_define_helper(
       builder, 0, 0, 0, 0, 0, 0, 0, 0, 0, contract, loom_symbol_ref_null(), 0,
       loom_named_attr_slice_empty(), loom_named_attr_slice_empty(),
       LOOM_STRING_ID_INVALID, loom_named_attr_slice_empty(), symbol, arguments,
-      argument_count, results, result_count, NULL, 0, NULL, 0,
-      LOOM_LOCATION_UNKNOWN, out_function));
+      argument_count, results, result_count, NULL, 0,
+      loom_parameterized_attr_array_empty(), NULL, 0, LOOM_LOCATION_UNKNOWN,
+      out_function));
   loom_target_function_version_t* version = NULL;
   IREE_RETURN_IF_ERROR(loom_pipeline_realization_register_helper(
       module, realization, worker_index,

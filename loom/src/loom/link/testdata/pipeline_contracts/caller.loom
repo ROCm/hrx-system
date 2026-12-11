@@ -1,6 +1,6 @@
 target.decl @array
 
-pipeline.decl<kernel> target(@array) @resident(%width: index) run(%parameters: view<[%width]xi8>, %input: buffer, %output: buffer) where [multiple_of(%width, 16)]
+pipeline.decl<kernel> target(@array) @resident(%width: index) run(%parameters: view<[%width]xi8>, %input: buffer, %output: buffer) requires [#target.subgroup.size<32>] where [multiple_of(%width, 16)]
 
 command.def public @external_embed(%width: index) launch(%checkpoint: buffer, %input: buffer, %output: buffer) {
   %offset = index.constant 0 : offset

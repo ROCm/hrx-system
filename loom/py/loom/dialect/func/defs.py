@@ -45,7 +45,11 @@ from loom.assembly import (
     kw,
 )
 from loom.dialect.symbol import Linkage, Retain, Visibility
-from loom.dialect.target.defs import ExportAbiKind
+from loom.dialect.target.defs import (
+    TARGET_REQUIREMENTS_FORMAT,
+    ExportAbiKind,
+    target_requirements_attr,
+)
 from loom.dsl import (
     ANY,
     BUFFER,
@@ -379,6 +383,7 @@ _SIGNATURE_FORMAT: list[FormatElement] = [
                 [ARROW, ResultTypeList("results")],
                 anchor="results",
             ),
+            *TARGET_REQUIREMENTS_FORMAT,
             OptionalGroup(
                 [kw("where"), PredicateList("predicates")],
                 anchor="predicates",
@@ -460,6 +465,7 @@ _FUNC_LIKE_CONTRACT: dict[str, Any] = dict(
     **_FUNC_LIKE_COMMON,
     source_signature="source_signature",
     target="target",
+    requires="requires",
     abi="abi",
     abi_attrs="abi_attrs",
     export_symbol="export_symbol",
@@ -487,7 +493,12 @@ func_def = Op(
         "predecessors; CFG loops carry changing values on separate header blocks."
     ),
     traits=[SYMBOL_DEFINE, ISOLATED_FROM_ABOVE],
-    attrs=[*_MODIFIER_ATTRS, *_CONTRACT_ATTRS, _RETAIN_ATTR],
+    attrs=[
+        *_MODIFIER_ATTRS,
+        *_CONTRACT_ATTRS,
+        _RETAIN_ATTR,
+        target_requirements_attr(),
+    ],
     symbol_def=SymbolDefinition(
         field="callee",
         name="function",
@@ -529,7 +540,7 @@ func_decl = Op(
     doc="External function declaration. Callable by name via func.call.",
     traits=[SYMBOL_DEFINE],
     operands=[Operand("args", ANY, variadic=True)],
-    attrs=list(_DECL_ATTRS),
+    attrs=[*_DECL_ATTRS, target_requirements_attr()],
     symbol_def=SymbolDefinition(
         field="callee",
         name="function",

@@ -53,7 +53,7 @@ class FunctionContracts {
   // Returns whether this callable has a nonempty native predicate contract.
   bool has_predicates(cxx::FunctionSymbol* function) const;
 
-  // Returns whether this callable has target applicability requirements.
+  // Returns whether this callable has target requirements.
   bool has_requirements(cxx::FunctionSymbol* function) const;
 
   // Substitutes flattened argument/result or kernel argument identities into
@@ -64,7 +64,7 @@ class FunctionContracts {
       std::span<const loom_value_id_t> identities,
       FunctionContractSignature signature, cxx::AST* owner) const;
 
-  // Materializes admitted target applicability requirements in |module|.
+  // Materializes admitted target requirements in |module|.
   std::vector<loom_attribute_t> bind_requirements(cxx::FunctionSymbol* function,
                                                   loom_module_t* module) const;
 

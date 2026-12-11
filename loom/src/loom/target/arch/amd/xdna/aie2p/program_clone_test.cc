@@ -62,8 +62,8 @@ class ProgramCloneTest : public ::testing::Test {
         &builder, 0, 0, 0, 0, 0, 0, 0, 0, 0, contract_, loom_symbol_ref_null(),
         0, loom_named_attr_slice_empty(), loom_named_attr_slice_empty(),
         LOOM_STRING_ID_INVALID, loom_named_attr_slice_empty(), symbol, nullptr,
-        0, nullptr, 0, nullptr, 0, nullptr, 0, LOOM_LOCATION_UNKNOWN,
-        &function));
+        0, nullptr, 0, nullptr, 0, loom_parameterized_attr_array_empty(),
+        nullptr, 0, LOOM_LOCATION_UNKNOWN, &function));
     return function;
   }
 

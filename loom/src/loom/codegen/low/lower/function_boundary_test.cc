@@ -14,6 +14,7 @@
 #include "loom/ir/module.h"
 #include "loom/ops/func/ops.h"
 #include "loom/ops/low/ops.h"
+#include "loom/ops/target/ops.h"
 #include "loom/target/low_descriptor_registry.h"
 #include "loom/target/registers.h"
 #include "loom/target/test/descriptors.h"
@@ -33,6 +34,11 @@ class LowLowerFunctionBoundaryTest : public ::testing::Test {
     iree_arena_initialize(&block_pool_, &analysis_arena_);
     loom_context_initialize(iree_allocator_system(), &context_);
     IREE_ASSERT_OK(loom_low_source_workload_register_dialects(&context_));
+    iree_host_size_t target_attr_count = 0;
+    const loom_parameterized_attr_descriptor_t* target_attrs =
+        loom_target_dialect_parameterized_attrs(&target_attr_count);
+    IREE_ASSERT_OK(loom_context_register_parameterized_attrs(
+        &context_, LOOM_DIALECT_TARGET, target_attrs, target_attr_count));
     IREE_ASSERT_OK(loom_context_finalize(&context_));
     IREE_ASSERT_OK(loom_module_allocate(
         &context_, IREE_SV("function_boundary_test"), &block_pool_, nullptr,
@@ -90,6 +96,17 @@ class LowLowerFunctionBoundaryTest : public ::testing::Test {
     loom_string_id_t string_id = LOOM_STRING_ID_INVALID;
     IREE_EXPECT_OK(loom_module_intern_string(module_, value, &string_id));
     return string_id;
+  }
+
+  loom_parameterized_attr_array_t SubgroupRequirements(int64_t subgroup_size) {
+    loom_attribute_t requirement = loom_attr_absent();
+    IREE_EXPECT_OK(loom_target_subgroup_size_attr_make(module_, subgroup_size,
+                                                       &requirement));
+    loom_attribute_t requirements = loom_attr_absent();
+    IREE_EXPECT_OK(loom_module_make_parameterized_attr_array(
+        module_, loom_make_parameterized_attr_array(&requirement, 1),
+        &requirements));
+    return loom_attr_as_parameterized_array(requirements);
   }
 
   void SetValueName(loom_value_id_t value_id, iree_string_view_t name) {
@@ -158,15 +175,18 @@ TEST_F(LowLowerFunctionBoundaryTest,
   const loom_type_t argument_types[] = {loom_type_buffer(), i32_type};
   loom_op_t* source_op = nullptr;
   IREE_ASSERT_OK(loom_func_def_build(
-      &module_builder, /*build_flags=*/0, /*visibility=*/0, /*linkage=*/0,
+      &module_builder, LOOM_FUNC_DEF_BUILD_FLAG_HAS_REQUIRES,
+      /*visibility=*/0, /*linkage=*/0,
       /*retain=*/0,
       /*cc=*/0, /*effect_contract=*/0, /*temperature=*/0, /*inline_policy=*/0,
-      loom_symbol_ref_null(), /*source_signature=*/loom_attr_absent(),
+      loom_symbol_ref_null(),
+      /*source_signature=*/loom_attr_absent(),
       /*abi=*/0, loom_named_attr_slice_empty(), LOOM_STRING_ID_INVALID,
       loom_named_attr_slice_empty(), symbol, argument_types,
       IREE_ARRAYSIZE(argument_types),
       /*signature_flags=*/iree_const_byte_span_empty(), &i32_type, 1, nullptr,
-      0, nullptr, 0, LOOM_LOCATION_UNKNOWN, &source_op));
+      0, SubgroupRequirements(64), nullptr, 0, LOOM_LOCATION_UNKNOWN,
+      &source_op));
   const loom_func_like_t source_function =
       loom_func_like_cast(module_, source_op);
   uint16_t source_argument_count = 0;
@@ -218,6 +238,12 @@ TEST_F(LowLowerFunctionBoundaryTest,
 
   const loom_func_like_t low_function =
       loom_func_like_cast(module_, result_.low_func_op);
+  ASSERT_TRUE(loom_func_like_has_requires(low_function));
+  const loom_parameterized_attr_array_t low_requirements =
+      loom_func_like_requires(low_function);
+  ASSERT_EQ(low_requirements.count, 1u);
+  EXPECT_EQ(loom_target_subgroup_size_attr_size(low_requirements.values[0]),
+            64);
   uint16_t low_argument_count = 0;
   const loom_value_id_t* low_arguments =
       loom_func_like_arg_ids(low_function, &low_argument_count);
@@ -300,6 +326,7 @@ TEST_F(LowLowerFunctionBoundaryTest,
       /*signature_flags=*/iree_const_byte_span_empty(),
       /*result_types=*/nullptr,
       /*result_count=*/0, /*tied_results=*/nullptr, /*tied_result_count=*/0,
+      loom_parameterized_attr_array_empty(),
       /*predicates=*/nullptr, /*predicate_count=*/0, LOOM_LOCATION_UNKNOWN,
       &source_op));
   const loom_func_like_t function = loom_func_like_cast(module_, source_op);
@@ -333,14 +360,17 @@ TEST_F(LowLowerFunctionBoundaryTest,
   IREE_ASSERT_OK(loom_func_decl_build(
       &module_builder,
       LOOM_FUNC_DECL_BUILD_FLAG_HAS_IMPORT_MODULE |
-          LOOM_FUNC_DECL_BUILD_FLAG_HAS_IMPORT_SYMBOL,
+          LOOM_FUNC_DECL_BUILD_FLAG_HAS_IMPORT_SYMBOL |
+          LOOM_FUNC_DECL_BUILD_FLAG_HAS_REQUIRES,
       /*visibility=*/0, /*retain=*/0, import_module, import_symbol,
       /*cc=*/0, /*effect_contract=*/0, /*temperature=*/0, /*inline_policy=*/0,
-      loom_symbol_ref_null(), /*source_signature=*/loom_attr_absent(),
+      loom_symbol_ref_null(),
+      /*source_signature=*/loom_attr_absent(),
       /*abi=*/0, loom_named_attr_slice_empty(), LOOM_STRING_ID_INVALID,
       loom_named_attr_slice_empty(), symbol, &i32_type, 1,
       /*signature_flags=*/iree_const_byte_span_empty(), &i32_type, 1, nullptr,
-      0, nullptr, 0, LOOM_LOCATION_UNKNOWN, &source_op));
+      0, SubgroupRequirements(32), nullptr, 0, LOOM_LOCATION_UNKNOWN,
+      &source_op));
   const loom_func_like_t source_declaration =
       loom_func_like_cast(module_, source_op);
   uint16_t source_argument_count = 0;
@@ -388,6 +418,12 @@ TEST_F(LowLowerFunctionBoundaryTest,
 
   const loom_func_like_t low_declaration =
       loom_func_like_cast(module_, result_.low_func_op);
+  ASSERT_TRUE(loom_func_like_has_requires(low_declaration));
+  const loom_parameterized_attr_array_t low_requirements =
+      loom_func_like_requires(low_declaration);
+  ASSERT_EQ(low_requirements.count, 1u);
+  EXPECT_EQ(loom_target_subgroup_size_attr_size(low_requirements.values[0]),
+            32);
   EXPECT_EQ(loom_func_like_import_module(low_declaration), import_module);
   EXPECT_EQ(loom_func_like_import_symbol(low_declaration),
             loom_low_func_decl_code_symbol(result_.low_func_op));
@@ -454,7 +490,8 @@ TEST_F(LowLowerFunctionBoundaryTest,
       loom_named_attr_slice_empty(), LOOM_STRING_ID_INVALID,
       loom_named_attr_slice_empty(), AddSymbol(IREE_SV("consume")), &type, 1,
       /*signature_flags=*/iree_const_byte_span_empty(), &type, 1, nullptr, 0,
-      nullptr, 0, LOOM_LOCATION_UNKNOWN, &source_op));
+      loom_parameterized_attr_array_empty(), nullptr, 0, LOOM_LOCATION_UNKNOWN,
+      &source_op));
   const loom_low_lower_declaration_plan_t* plan = nullptr;
   IREE_ASSERT_OK(loom_low_lower_plan_declaration(
       module_, loom_func_like_cast(module_, source_op), &options_,
@@ -491,12 +528,14 @@ TEST_P(LowLowerResultMappingTest, DefinitionConsumesPreparedBoundary) {
       &builder, /*build_flags=*/0, /*visibility=*/0, /*linkage=*/0,
       /*retain=*/0, /*cc=*/0,
       /*effect_contract=*/0, /*temperature=*/0, /*inline_policy=*/0,
-      loom_symbol_ref_null(), /*source_signature=*/loom_attr_absent(),
+      loom_symbol_ref_null(),
+      /*source_signature=*/loom_attr_absent(),
       /*abi=*/0, loom_named_attr_slice_empty(), LOOM_STRING_ID_INVALID,
       loom_named_attr_slice_empty(), symbol, argument_types,
       IREE_ARRAYSIZE(argument_types),
       /*signature_flags=*/iree_const_byte_span_empty(), result_types,
-      result_count, nullptr, 0, nullptr, 0, LOOM_LOCATION_UNKNOWN, &source_op));
+      result_count, nullptr, 0, loom_parameterized_attr_array_empty(), nullptr,
+      0, LOOM_LOCATION_UNKNOWN, &source_op));
   mapping_context_.source_function = loom_func_like_cast(module_, source_op);
   loom_region_t* body = loom_func_like_body(mapping_context_.source_function);
   loom_block_t* entry = loom_region_entry_block(body);
@@ -627,12 +666,14 @@ TEST_P(LowLowerArgumentQueryTest, OnlyRequiredArgumentsEmitDiagnostics) {
       &builder, /*build_flags=*/0, /*visibility=*/0, /*linkage=*/0,
       /*retain=*/0, /*cc=*/0,
       /*effect_contract=*/0, /*temperature=*/0, /*inline_policy=*/0,
-      loom_symbol_ref_null(), /*source_signature=*/loom_attr_absent(),
+      loom_symbol_ref_null(),
+      /*source_signature=*/loom_attr_absent(),
       /*abi=*/0, loom_named_attr_slice_empty(), LOOM_STRING_ID_INVALID,
       loom_named_attr_slice_empty(), AddSymbol(IREE_SV("arguments")),
       argument_types, IREE_ARRAYSIZE(argument_types),
       /*signature_flags=*/iree_const_byte_span_empty(), nullptr, 0, nullptr, 0,
-      nullptr, 0, LOOM_LOCATION_UNKNOWN, &source_op));
+      loom_parameterized_attr_array_empty(), nullptr, 0, LOOM_LOCATION_UNKNOWN,
+      &source_op));
   const loom_func_like_t function = loom_func_like_cast(module_, source_op);
   loom_region_t* body = loom_func_like_body(function);
   loom_builder_initialize(module_, &module_->arena,

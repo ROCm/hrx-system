@@ -8,10 +8,13 @@
 
 #include "loom/analysis/symbol_facts.h"
 #include "loom/ir/module.h"
+#include "loom/ops/func_symbol_facts.h"
 #include "loom/ops/op_defs.h"
 #include "loom/ops/target/facts.h"
 #include "loom/ops/target/ops.h"
+#include "loom/target/condition.h"
 #include "loom/target/facts.h"
+#include "loom/target/facts_builder.h"
 #include "loom/target/function_version_projection.h"
 #include "loom/target/profile.h"
 
@@ -67,17 +70,31 @@ static bool loom_target_deployment_function_uses_profile(
   if (!loom_func_like_isa(function)) {
     return false;
   }
+  const loom_symbol_ref_t function_ref = loom_func_like_callee(function);
+  IREE_ASSERT_EQ(function_ref.module_id, 0u);
+  IREE_ASSERT_LT(function_ref.symbol_id, module->symbols.count);
+  const loom_symbol_t* function_symbol =
+      &module->symbols.entries[function_ref.symbol_id];
   if (loom_func_like_is_kernel_entry(function)) {
     return true;
   }
   const loom_symbol_ref_t authored_target = loom_func_like_target(function);
-  if (!loom_symbol_ref_is_valid(authored_target)) {
+  if (loom_symbol_ref_is_valid(authored_target)) {
+    IREE_ASSERT_EQ(authored_target.module_id, 0u);
+    IREE_ASSERT_LT(authored_target.symbol_id, module->symbols.count);
+    if (loom_target_decl_isa(
+            module->symbols.entries[authored_target.symbol_id].defining_op)) {
+      return true;
+    }
+  }
+  if (loom_symbol_implements(function_symbol,
+                             LOOM_SYMBOL_INTERFACE_TEMPLATE_FAMILY |
+                                 LOOM_SYMBOL_INTERFACE_TEMPLATE_PROVIDER)) {
     return false;
   }
-  IREE_ASSERT_EQ(authored_target.module_id, 0u);
-  IREE_ASSERT_LT(authored_target.symbol_id, module->symbols.count);
-  return loom_target_decl_isa(
-      module->symbols.entries[authored_target.symbol_id].defining_op);
+  return loom_func_like_requires(function).count != 0 &&
+         iree_any_bit_set(function_symbol->flags,
+                          LOOM_SYMBOL_FLAG_PUBLIC | LOOM_SYMBOL_FLAG_RETAIN);
 }
 
 // Returns whether a function's authored target can be specialized to
@@ -87,30 +104,60 @@ static iree_status_t loom_target_deployment_function_accepts_profile(
     const loom_module_t* module, loom_func_like_t function,
     const loom_target_facts_t* profile_facts,
     loom_symbol_fact_table_t* symbol_facts, bool* out_accepts_profile) {
-  *out_accepts_profile = true;
+  *out_accepts_profile = false;
+  const loom_symbol_facts_base_t* function_base_facts = NULL;
+  IREE_RETURN_IF_ERROR(loom_symbol_fact_table_lookup_ref(
+      symbol_facts, module, loom_func_like_callee(function),
+      &function_base_facts));
+  const loom_func_symbol_facts_t* function_facts =
+      loom_func_symbol_facts_cast(function_base_facts);
+  IREE_ASSERT(function_facts != NULL);
+
+  const loom_target_facts_t* candidate_facts = profile_facts;
+  const loom_target_facts_t* authored_target_facts = NULL;
   const loom_symbol_ref_t authored_target = loom_func_like_target(function);
-  if (!loom_symbol_ref_is_valid(authored_target)) {
-    return iree_ok_status();
-  }
-  IREE_ASSERT_EQ(authored_target.module_id, 0u);
-  IREE_ASSERT_LT(authored_target.symbol_id, module->symbols.count);
-  if (loom_target_decl_isa(
-          module->symbols.entries[authored_target.symbol_id].defining_op)) {
-    return iree_ok_status();
+  if (loom_symbol_ref_is_valid(authored_target)) {
+    IREE_ASSERT_EQ(authored_target.module_id, 0u);
+    IREE_ASSERT_LT(authored_target.symbol_id, module->symbols.count);
+    if (!loom_target_decl_isa(
+            module->symbols.entries[authored_target.symbol_id].defining_op)) {
+      const loom_symbol_facts_base_t* base_facts = NULL;
+      IREE_RETURN_IF_ERROR(loom_symbol_fact_table_lookup_ref(
+          symbol_facts, module, authored_target, &base_facts));
+      const loom_target_symbol_facts_t* target_facts =
+          loom_target_symbol_facts_cast(base_facts);
+      if (target_facts == NULL) {
+        IREE_ASSERT_UNREACHABLE(
+            "verified concrete function target has no target facts");
+        IREE_BUILTIN_UNREACHABLE();
+      }
+      if (!loom_target_facts_satisfy_specialization_requirement(
+              profile_facts, target_facts->projection)) {
+        return iree_ok_status();
+      }
+      authored_target_facts = target_facts->projection;
+    }
   }
 
-  const loom_symbol_facts_base_t* base_facts = NULL;
-  IREE_RETURN_IF_ERROR(loom_symbol_fact_table_lookup_ref(
-      symbol_facts, module, authored_target, &base_facts));
-  const loom_target_symbol_facts_t* target_facts =
-      loom_target_symbol_facts_cast(base_facts);
-  if (target_facts == NULL) {
-    IREE_ASSERT_UNREACHABLE(
-        "verified concrete function target has no target facts");
-    IREE_BUILTIN_UNREACHABLE();
+  if (function_facts->target_condition_count == 0) {
+    *out_accepts_profile = true;
+    return iree_ok_status();
   }
-  *out_accepts_profile = loom_target_facts_satisfy_specialization_requirement(
-      profile_facts, target_facts->projection);
+  if (authored_target_facts != NULL) {
+    loom_target_facts_t* refined_facts = NULL;
+    IREE_RETURN_IF_ERROR(loom_target_facts_builder_clone(
+        profile_facts, symbol_facts->arena, &refined_facts));
+    loom_target_facts_builder_apply_requirement(authored_target_facts,
+                                                refined_facts);
+    candidate_facts = refined_facts;
+  }
+
+  const loom_target_condition_t* rejected_condition = NULL;
+  IREE_RETURN_IF_ERROR(loom_target_conditions_specialize(
+      function_facts->target_conditions, function_facts->target_condition_count,
+      candidate_facts, symbol_facts->arena, &candidate_facts,
+      &rejected_condition));
+  *out_accepts_profile = candidate_facts != NULL;
   return iree_ok_status();
 }
 

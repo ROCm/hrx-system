@@ -199,7 +199,8 @@ class AmdgpuSourceTypeMappingTest : public ::testing::Test {
     IREE_ASSERT_OK(loom_low_func_def_build(
         &builder, 0, 0, 0, 0, 0, 0, 0, 0, 0, representation,
         loom_symbol_ref_null(), 0, {}, {}, LOOM_STRING_ID_INVALID, {},
-        {0, symbol}, &carrier, 1, &carrier, 1, nullptr, 0, nullptr, 0,
+        {0, symbol}, &carrier, 1, &carrier, 1, nullptr, 0,
+        loom_parameterized_attr_array_empty(), nullptr, 0,
         LOOM_LOCATION_UNKNOWN, &helper));
     loom_block_t* entry =
         loom_region_entry_block(loom_low_func_def_body(helper));
@@ -320,8 +321,8 @@ TEST_F(AmdgpuSourceTypeMappingTest, PredicateArgumentTransportAndBodyWidths) {
   loom_op_t* kernel = nullptr;
   IREE_ASSERT_OK(loom_kernel_def_build(
       &builder, 0, 0, 0, loom_symbol_ref_null(), LOOM_STRING_ID_INVALID, 0,
-      {0, symbol}, nullptr, 0, types, IREE_ARRAYSIZE(types), nullptr, 0,
-      LOOM_LOCATION_UNKNOWN, &kernel));
+      {0, symbol}, nullptr, 0, loom_parameterized_attr_array_empty(), types,
+      IREE_ARRAYSIZE(types), nullptr, 0, LOOM_LOCATION_UNKNOWN, &kernel));
   loom_builder_enter_region(&builder, kernel, loom_kernel_def_config(kernel));
   loom_op_t* unit = nullptr;
   IREE_ASSERT_OK(loom_index_constant_build(

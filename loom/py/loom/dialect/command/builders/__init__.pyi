@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from typing import Any
 
 from loom.builder import TiedResultSpec, ValueRef
 from loom.builders import DialectBuilder
@@ -20,6 +21,7 @@ class CommandBuilder(DialectBuilder):
         callee: str,
         specializations: list[ValueRef] = ...,
         bindings: list[ValueRef] = ...,
+        requires: Any | None = ...,
         predicates: list[Predicate] = ...,
         body: Region | None = ...,
         location_id: int | None = ...,
@@ -33,6 +35,7 @@ class CommandBuilder(DialectBuilder):
         callee: str,
         specializations: list[ValueRef] = ...,
         bindings: list[ValueRef] = ...,
+        requires: Any | None = ...,
         predicates: list[Predicate] = ...,
         location_id: int | None = ...,
     ) -> None: ...

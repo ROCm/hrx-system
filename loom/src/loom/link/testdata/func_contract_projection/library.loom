@@ -1,9 +1,13 @@
 target.decl @gpu
 
-func.def public target(@gpu) @identity(%x: i32) -> (i32) {
+func.def public target(@gpu) @identity(%x: i32) -> (i32) requires [#target.subgroup.size<32>] {
   func.return %x : i32
 }
 
 func.def public target(@gpu) @wrong_type(%x: f32) -> (f32) {
   func.return %x : f32
+}
+
+func.def public target(@gpu) @wrong_requires(%x: i32) -> (i32) requires [#target.subgroup.size<64>] {
+  func.return %x : i32
 }

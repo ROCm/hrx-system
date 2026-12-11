@@ -1763,6 +1763,7 @@ static iree_status_t loom_aie2p_array_resident_materialize_worker(
       /*arg_types=*/NULL, /*arg_types_count=*/0,
       /*result_types=*/NULL, /*result_count=*/0,
       /*tied_results=*/NULL, /*tied_result_count=*/0,
+      loom_parameterized_attr_array_empty(),
       /*predicates=*/NULL, /*predicates_count=*/0, resident_location,
       &resident_function));
   loom_region_t* resident_body = loom_low_func_def_body(resident_function);

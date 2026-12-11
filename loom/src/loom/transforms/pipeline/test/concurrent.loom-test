@@ -6,7 +6,7 @@ target.decl @device
 
 func.decl @consume(%width: index, %payload: view<[%width]xi32>, %state: buffer)
 
-pipeline.def<kernel> public target(@device) @root(%width: index) run(%payload: view<[%width]xi32>, %pool: pool) {
+pipeline.def<kernel> public target(@device) @root(%width: index) run(%payload: view<[%width]xi32>, %pool: pool) requires [#target.subgroup.size<32>] {
   %bytes = index.constant 32 : offset
   pipeline.serial {
     pipeline.concurrent {
@@ -31,7 +31,7 @@ target.decl @device
 
 func.decl @consume(%width: index, %payload: view<[%width]xi32>, %state: buffer)
 
-pipeline.def<kernel> public target(@device) @root(%width: index) run(%payload: view<[%width]xi32>, %pool: pool) {
+pipeline.def<kernel> public target(@device) @root(%width: index) run(%payload: view<[%width]xi32>, %pool: pool) requires [#target.subgroup.size<32>] {
   %bytes = index.constant 32 : offset
   pipeline.serial {
     pipeline.compose @__pipeline_concurrent_3(%bytes, %width, %payload) : (offset, index, view<[%width]xi32>)
@@ -43,7 +43,7 @@ func.def inline @__pipeline_strand_0(%width: index, %payload: view<[%width]xi32>
   func.return
 }
 
-pipeline.def target(@device) @__pipeline_concurrent_1() run(%width: index, %payload: view<[%width]xi32>, %state: buffer) {
+pipeline.def target(@device) @__pipeline_concurrent_1() run(%width: index, %payload: view<[%width]xi32>, %state: buffer) requires [#target.subgroup.size<32>] {
   pipeline.strand workers([1], [1], [1]) {
     func.call @__pipeline_strand_0(%width, %payload, %state) : (index, view<[%width]xi32>, buffer)
   }
@@ -54,7 +54,7 @@ func.def inline @__pipeline_strand_2(%width: index, %payload: view<[%width]xi32>
   func.return
 }
 
-pipeline.def target(@device) @__pipeline_concurrent_3() run(%bytes: offset, %width: index, %payload: view<[%width]xi32>) {
+pipeline.def target(@device) @__pipeline_concurrent_3() run(%bytes: offset, %width: index, %payload: view<[%width]xi32>) requires [#target.subgroup.size<32>] {
   %local_pool = pipeline.memory<workgroup>[0] : pool
   %state = buffer.alloca<workgroup> pool(%local_pool) align(16) %bytes : buffer
   pipeline.strand workers([0], [1], [1]) {
