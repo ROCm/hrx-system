@@ -208,12 +208,232 @@ hrx_device_group_t hrx_mem_pool_get_device_group(hrx_mem_pool_t pool) {
   return pool ? pool->group : NULL;
 }
 
+hrx_status_t hrx_mem_pool_allocate_buffer(
+    hrx_mem_pool_t pool, hrx_pool_reservation_request_t request,
+    hrx_buffer_t* out_buffer) {
+  HRX_TRACE_ZONE_BEGIN(z0, "hrx_mem_pool_allocate_buffer");
+  HRX_TRACE_ZONE_APPEND_BYTES(z0, request.allocation_size);
+  if (!pool || !out_buffer) {
+    HRX_RETURN_AND_END_ZONE(z0,
+                            hrx_make_status(HRX_STATUS_INVALID_ARGUMENT,
+                                            "pool or output buffer is NULL"));
+  }
+  if (!request.allocation_size || request.allocation_size > SIZE_MAX) {
+    HRX_RETURN_AND_END_ZONE(
+        z0, hrx_make_status(HRX_STATUS_OUT_OF_RANGE,
+                            "allocation size must fit a nonempty HRX buffer"));
+  }
+
+  hrx_buffer_t buffer = NULL;
+  iree_status_t status = hrx_buffer_create_from_hal(
+      NULL, pool->group, pool->memory_type, (size_t)request.allocation_size,
+      /*device_ptr=*/NULL, &buffer);
+  iree_hal_buffer_t* hal_buffer = NULL;
+  if (iree_status_is_ok(status)) {
+    const iree_hal_pool_reservation_request_t hal_request = {
+        request.allocation_size,
+        request.min_alignment,
+    };
+    status = iree_hal_pool_allocate_buffer(
+        pool->hal_pool, hal_request, iree_infinite_timeout(), &hal_buffer);
+  }
+  if (iree_status_is_ok(status)) {
+    buffer->hal_buffer = hal_buffer;
+    hal_buffer = NULL;
+    *out_buffer = buffer;
+    buffer = NULL;
+  }
+  iree_hal_buffer_release(hal_buffer);
+  hrx_buffer_release(buffer);
+  HRX_RETURN_AND_END_ZONE(z0, hrx_status_from_iree(status));
+}
+
 static iree_hal_external_storage_class_t hrx_storage_class_to_hal(
     hrx_external_storage_class_t value) {
   return (iree_hal_external_storage_class_t){
       .type = (iree_hal_external_storage_type_t)value.type,
       .provenance = {value.provenance[0], value.provenance[1]},
   };
+}
+
+static hrx_external_storage_class_t hrx_storage_class_from_hal(
+    iree_hal_external_storage_class_t value) {
+  return (hrx_external_storage_class_t){
+      .type = (hrx_external_storage_type_t)value.type,
+      .provenance = {value.provenance[0], value.provenance[1]},
+  };
+}
+
+static iree_hal_external_storage_payload_t hrx_storage_payload_to_hal(
+    hrx_external_storage_class_t storage_class,
+    hrx_external_storage_payload_t payload) {
+  switch (storage_class.type) {
+    case HRX_EXTERNAL_STORAGE_TYPE_HOST_POINTER:
+      return (iree_hal_external_storage_payload_t){.host_pointer =
+                                                       payload.host_pointer};
+    case HRX_EXTERNAL_STORAGE_TYPE_DEVICE_ADDRESS:
+      return (iree_hal_external_storage_payload_t){.device_address =
+                                                       payload.device_address};
+    case HRX_EXTERNAL_STORAGE_TYPE_DMA_BUF_FD:
+    case HRX_EXTERNAL_STORAGE_TYPE_OPAQUE_FD:
+      return (iree_hal_external_storage_payload_t){.file_descriptor =
+                                                       payload.file_descriptor};
+    case HRX_EXTERNAL_STORAGE_TYPE_VULKAN_OPAQUE_WIN32:
+    case HRX_EXTERNAL_STORAGE_TYPE_D3D12_RESOURCE:
+      return (iree_hal_external_storage_payload_t){.win32_handle =
+                                                       payload.win32_handle};
+    default:
+      return (iree_hal_external_storage_payload_t){0};
+  }
+}
+
+static hrx_external_storage_payload_t hrx_storage_payload_from_hal(
+    iree_hal_external_storage_class_t storage_class,
+    iree_hal_external_storage_payload_t payload) {
+  switch (storage_class.type) {
+    case IREE_HAL_EXTERNAL_STORAGE_TYPE_HOST_POINTER:
+      return (hrx_external_storage_payload_t){.host_pointer =
+                                                  payload.host_pointer};
+    case IREE_HAL_EXTERNAL_STORAGE_TYPE_DEVICE_ADDRESS:
+      return (hrx_external_storage_payload_t){.device_address =
+                                                  payload.device_address};
+    case IREE_HAL_EXTERNAL_STORAGE_TYPE_DMA_BUF_FD:
+    case IREE_HAL_EXTERNAL_STORAGE_TYPE_OPAQUE_FD:
+      return (hrx_external_storage_payload_t){.file_descriptor =
+                                                  payload.file_descriptor};
+    case IREE_HAL_EXTERNAL_STORAGE_TYPE_VULKAN_OPAQUE_WIN32:
+    case IREE_HAL_EXTERNAL_STORAGE_TYPE_D3D12_RESOURCE:
+      return (hrx_external_storage_payload_t){.win32_handle =
+                                                  payload.win32_handle};
+    default:
+      return (hrx_external_storage_payload_t){0};
+  }
+}
+
+void hrx_external_storage_release(hrx_external_storage_t* storage) {
+  if (!storage) {
+    return;
+  }
+  const hrx_external_storage_t value = *storage;
+  memset(storage, 0, sizeof(*storage));
+  if (value.release) {
+    value.release(value.release_user_data, value.storage_class, value.payload);
+  }
+}
+
+typedef struct hrx_external_storage_release_bridge_t {
+  // Allocator owning this bridge through the imported storage lifetime.
+  iree_allocator_t host_allocator;
+  // Application release callback invoked after native detach.
+  hrx_external_storage_release_fn_t release;
+  // Opaque application value passed to |release|.
+  void* user_data;
+} hrx_external_storage_release_bridge_t;
+
+static void hrx_external_storage_release_bridge(
+    void* user_data, iree_hal_external_storage_class_t storage_class,
+    iree_hal_external_storage_payload_t payload) {
+  hrx_external_storage_release_bridge_t* bridge = user_data;
+  const iree_allocator_t host_allocator = bridge->host_allocator;
+  const hrx_external_storage_release_fn_t release = bridge->release;
+  void* release_user_data = bridge->user_data;
+  iree_allocator_free(host_allocator, bridge);
+  release(release_user_data, hrx_storage_class_from_hal(storage_class),
+          hrx_storage_payload_from_hal(storage_class, payload));
+}
+
+hrx_status_t hrx_mem_pool_import_buffer(hrx_mem_pool_t pool,
+                                        hrx_external_storage_t* inout_storage,
+                                        size_t logical_offset,
+                                        size_t logical_length,
+                                        hrx_buffer_t* out_buffer) {
+  HRX_TRACE_ZONE_BEGIN(z0, "hrx_mem_pool_import_buffer");
+  HRX_TRACE_ZONE_APPEND_BYTES(z0, logical_length);
+  if (!pool || !inout_storage || !out_buffer) {
+    HRX_RETURN_AND_END_ZONE(
+        z0, hrx_make_status(HRX_STATUS_INVALID_ARGUMENT,
+                            "pool, external storage, or output is NULL"));
+  }
+  if (inout_storage->storage_class.type <= HRX_EXTERNAL_STORAGE_TYPE_NONE ||
+      inout_storage->storage_class.type >
+          HRX_EXTERNAL_STORAGE_TYPE_D3D12_RESOURCE ||
+      !inout_storage->byte_length) {
+    HRX_RETURN_AND_END_ZONE(
+        z0, hrx_make_status(HRX_STATUS_INVALID_ARGUMENT,
+                            "external storage must be nonempty"));
+  }
+  if (!logical_length || logical_offset > inout_storage->byte_length ||
+      logical_length > inout_storage->byte_length - logical_offset) {
+    HRX_RETURN_AND_END_ZONE(
+        z0, hrx_make_status(HRX_STATUS_OUT_OF_RANGE,
+                            "logical range is outside external storage"));
+  }
+
+  hrx_buffer_t buffer = NULL;
+  iree_status_t status = hrx_buffer_create_from_hal(
+      NULL, pool->group, pool->memory_type, logical_length,
+      /*device_ptr=*/NULL, &buffer);
+  const iree_allocator_t host_allocator = pool->group->runtime->host_allocator;
+  hrx_external_storage_release_bridge_t* release_bridge = NULL;
+  if (iree_status_is_ok(status) && inout_storage->release) {
+    status = iree_allocator_malloc(host_allocator, sizeof(*release_bridge),
+                                   (void**)&release_bridge);
+    if (iree_status_is_ok(status)) {
+      release_bridge->host_allocator = host_allocator;
+      release_bridge->release = inout_storage->release;
+      release_bridge->user_data = inout_storage->release_user_data;
+    }
+  }
+
+  iree_hal_buffer_t* hal_buffer = NULL;
+  if (iree_status_is_ok(status)) {
+    iree_hal_external_storage_t hal_storage = {
+        .storage_class = hrx_storage_class_to_hal(inout_storage->storage_class),
+        .payload = hrx_storage_payload_to_hal(inout_storage->storage_class,
+                                              inout_storage->payload),
+        .byte_length = inout_storage->byte_length,
+        .host_properties = inout_storage->host_properties,
+        .maintenance_range =
+            iree_hal_make_buffer_range(inout_storage->maintenance_offset,
+                                       inout_storage->maintenance_length),
+        .physical_backing_id = {{inout_storage->physical_backing_id.words[0],
+                                 inout_storage->physical_backing_id.words[1]}},
+        .release = release_bridge ? hrx_external_storage_release_bridge : NULL,
+        .release_user_data = release_bridge,
+    };
+    status = iree_hal_pool_import_buffer(
+        pool->hal_pool, &hal_storage,
+        iree_hal_make_buffer_range(logical_offset, logical_length),
+        &hal_buffer);
+  }
+  if (iree_status_is_ok(status)) {
+    memset(inout_storage, 0, sizeof(*inout_storage));
+    release_bridge = NULL;
+    buffer->hal_buffer = hal_buffer;
+    hal_buffer = NULL;
+    *out_buffer = buffer;
+    buffer = NULL;
+  }
+  iree_allocator_free(host_allocator, release_bridge);
+  iree_hal_buffer_release(hal_buffer);
+  hrx_buffer_release(buffer);
+  HRX_RETURN_AND_END_ZONE(z0, hrx_status_from_iree(status));
+}
+
+hrx_status_t hrx_slab_pool_signal_releases(hrx_mem_pool_t source_pool,
+                                           hrx_timeline_point_t signal) {
+  if (!source_pool || !signal.semaphore || !signal.semaphore->hal_semaphore) {
+    return hrx_make_status(HRX_STATUS_INVALID_ARGUMENT,
+                           "source pool or signal semaphore is NULL");
+  }
+  iree_hal_semaphore_t* hal_semaphore = signal.semaphore->hal_semaphore;
+  const iree_hal_semaphore_list_t signal_list = {
+      .count = 1,
+      .semaphores = &hal_semaphore,
+      .payload_values = &signal.value,
+  };
+  return hrx_status_from_iree(
+      iree_hal_slab_pool_signal_releases(source_pool->hal_pool, signal_list));
 }
 
 // Public counted-array validation and size accounting precede native route

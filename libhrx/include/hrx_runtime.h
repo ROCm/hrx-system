@@ -56,13 +56,18 @@ typedef enum hrx_dispatch_flags_t {
 //===----------------------------------------------------------------------===//
 
 typedef struct hrx_timeline_point_t {
+  // Caller-owned timeline semaphore.
   hrx_semaphore_t semaphore;
+  // Exact value published on the timeline.
   uint64_t value;
 } hrx_timeline_point_t;
 
 typedef struct hrx_semaphore_list_t {
+  // Borrowed array of |count| semaphore handles.
   hrx_semaphore_t* semaphores;
+  // Borrowed array of |count| correlated timeline values.
   uint64_t* values;
+  // Number of correlated semaphore/value entries.
   size_t count;
 } hrx_semaphore_list_t;
 
@@ -437,6 +442,21 @@ HRX_API hrx_status_t hrx_semaphore_wait(hrx_semaphore_t semaphore,
 
 HRX_API hrx_status_t hrx_semaphore_signal(hrx_semaphore_t semaphore,
                                           uint64_t value);
+
+// Atomically captures final allocation releases already issued by this native
+// source and publishes |signal| after their death frontiers and provider
+// returns reach terminal completion. Allocations still retained at capture and
+// releases issued later are excluded. Host-accessible sources use the same
+// provider-completion contract as device-local sources.
+//
+// This operation never blocks and may publish inline. Synchronous rejection
+// leaves the timeline untouched. After acceptance, native cleanup failure
+// fails the timeline; semaphore failure is sticky, so a failed semaphore cannot
+// carry an independent later capture. The caller keeps the HRX semaphore handle
+// alive until the point is reached or failed and may wait with
+// hrx_semaphore_wait(). Caches and suballocators reject the operation.
+HRX_API hrx_status_t hrx_slab_pool_signal_releases(hrx_mem_pool_t source_pool,
+                                                   hrx_timeline_point_t signal);
 
 //===----------------------------------------------------------------------===//
 // Streams (ordered batching on an explicit queue)

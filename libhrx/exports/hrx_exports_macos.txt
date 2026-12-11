@@ -49,6 +49,7 @@ _hrx_semaphore_release
 _hrx_semaphore_query
 _hrx_semaphore_wait
 _hrx_semaphore_signal
+_hrx_slab_pool_signal_releases
 _hrx_stream_create
 _hrx_stream_retain
 _hrx_stream_release
@@ -156,6 +157,7 @@ _hrx_stream_begin_capture
 _hrx_stream_end_capture
 _hrx_stream_capture_status
 _hrx_stream_is_capturing
+_hrx_external_storage_release
 _hrx_slab_pool_create
 _hrx_slab_cache_create
 _hrx_tlsf_pool_query_backing_request
@@ -167,6 +169,8 @@ _hrx_fixed_block_pool_create_from_buffer
 _hrx_mem_pool_retain
 _hrx_mem_pool_release
 _hrx_mem_pool_get_device_group
+_hrx_mem_pool_allocate_buffer
+_hrx_mem_pool_import_buffer
 _hrx_mem_pool_trim
 _hrx_mem_pool_query_capabilities
 _hrx_mem_pool_query_host_access
