@@ -599,7 +599,9 @@ when an earlier checkpoint on that branch remains. This advances a growing
 conversation while keeping a shared restart point for shorter requests and
 sibling branches. New branches and memory pressure can still reclaim entries.
 Reuse depends on exact token and media identity. Message labels do not select
-an entry. `cached_tokens` reports the prefix actually used.
+an entry. `cached_tokens` reports the prefix actually used. A prefix hit
+always ends at a retained boundary, so the tokens after the last boundary replay
+with the new tokens, at most about one prefill window (`prefill_capacity`).
 
 `X-Loom-Checkpoint: NAME` requests an explicit immutable endpoint for the
 destination session. It is not best effort: an unknown name returns 404 and a
