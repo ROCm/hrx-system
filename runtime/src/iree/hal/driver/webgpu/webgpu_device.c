@@ -131,6 +131,7 @@ static iree_status_t iree_hal_webgpu_device_spec_create(
   iree_hal_queue_family_spec_t queue_family = {
       .name = IREE_SV("default"),
       .provisioned_queue_count = 1,
+      .maximum_queue_count = 1,
       .priority_count = IREE_ARRAYSIZE(queue_priorities),
       .priorities = queue_priorities,
       .physical_device_affinity = 1ull,

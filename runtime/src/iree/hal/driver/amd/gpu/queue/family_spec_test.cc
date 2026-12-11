@@ -57,10 +57,10 @@ class FamilySpecTest
                                                     iree_allocator_system());
   }
 
-  iree_status_t Initialize() {
+  iree_status_t Initialize(uint32_t provisioned_queue_count = 0) {
     return iree_hal_amd_gpu_queue_family_spec_initialize(
-        &context_, 1, std::get<1>(GetParam()), 0, iree_allocator_system(),
-        &storage_, &spec_);
+        &context_, 1, std::get<1>(GetParam()), provisioned_queue_count,
+        iree_allocator_system(), &storage_, &spec_);
   }
 
   // Native facts are dependencies; the real translator owns public metadata.
@@ -83,6 +83,7 @@ TEST_P(FamilySpecTest, ExposesOnlyImplementedOperationsAndResourceSelections) {
       std::get<0>(GetParam()) != AMDF_QUEUE_COMMAND_TYPE_GPU_SDMA;
   const bool user = std::get<1>(GetParam()) == AMDF_QUEUE_PUBLICATION_MODE_USER;
   EXPECT_EQ(spec_.provisioned_queue_count, 0u);
+  EXPECT_EQ(spec_.maximum_queue_count, 256u);
   EXPECT_EQ(spec_.supported_queue_features, 0u);
   EXPECT_NE(spec_.flags & IREE_HAL_QUEUE_FAMILY_SPEC_FLAG_DYNAMIC_ACQUISITION,
             0u);
@@ -117,6 +118,14 @@ TEST_P(FamilySpecTest, CooperativeAdmissionRequiresNativeComputeSupport) {
       std::get<1>(GetParam()) == AMDF_QUEUE_PUBLICATION_MODE_USER;
   EXPECT_EQ(spec_.supported_queue_features,
             supported ? IREE_HAL_QUEUE_FEATURE_FLAG_COOPERATIVE_DISPATCH : 0u);
+}
+
+TEST_P(FamilySpecTest, FullProvisioningDisablesDynamicAcquisition) {
+  IREE_ASSERT_OK(Initialize(256));
+  EXPECT_EQ(spec_.provisioned_queue_count, 256u);
+  EXPECT_EQ(spec_.maximum_queue_count, 256u);
+  EXPECT_EQ(spec_.flags & IREE_HAL_QUEUE_FAMILY_SPEC_FLAG_DYNAMIC_ACQUISITION,
+            0u);
 }
 
 TEST_P(FamilySpecTest, MissingNativeClockDoesNotAdvertiseTimestamps) {
