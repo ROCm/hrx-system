@@ -115,6 +115,7 @@ loom_cc_test(
     srcs = ["compare_test.cc"],
     deps = [
         ":scalar",
+        "//loom/src/loom/ir:facts",
         "//runtime/src/iree/testing:gtest",
         "//runtime/src/iree/testing:gtest_main",
     ],

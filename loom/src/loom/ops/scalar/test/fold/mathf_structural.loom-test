@@ -73,24 +73,33 @@ func.def @activation_exact_zero() -> (f32, f32, f32, f32, f32, f32) {
 
 // Stable exact activation facts preserve representable negative tails instead
 // of collapsing through an overflowing exp(-x) intermediate.
+// Inspect the encodings so a native comparison cannot flush a tail to zero.
 func.def @activation_negative_tail() -> (i1, i1, i1, i1, i1, i1) {
   %f32_input = scalar.constant -100.0 : f32
-  %f32_sign_threshold = scalar.constant 0.0 : f32
+  %f32_positive_threshold = scalar.constant 0 : i32
+  %f32_sign_bit = scalar.constant -2147483648 : i32
   %f32_logistic = scalar.logisticf %f32_input : f32
   %f32_silu = scalar.siluf %f32_input : f32
   %f32_gelu = scalar.geluf<logistic> %f32_input {scale = 1.0} : f32
-  %f32_logistic_positive = scalar.cmpf ogt, %f32_logistic, %f32_sign_threshold : f32
-  %f32_silu_negative = scalar.cmpf olt, %f32_silu, %f32_sign_threshold : f32
-  %f32_gelu_negative = scalar.cmpf olt, %f32_gelu, %f32_sign_threshold : f32
+  %f32_logistic_bits = scalar.bitcast %f32_logistic : f32 to i32
+  %f32_logistic_positive = scalar.cmpi sgt, %f32_logistic_bits, %f32_positive_threshold : i32
+  %f32_silu_bits = scalar.bitcast %f32_silu : f32 to i32
+  %f32_silu_negative = scalar.cmpi ugt, %f32_silu_bits, %f32_sign_bit : i32
+  %f32_gelu_bits = scalar.bitcast %f32_gelu : f32 to i32
+  %f32_gelu_negative = scalar.cmpi ugt, %f32_gelu_bits, %f32_sign_bit : i32
 
   %f64_input = scalar.constant -710.0 : f64
-  %f64_sign_threshold = scalar.constant 0.0 : f64
+  %f64_positive_threshold = scalar.constant 0 : i64
+  %f64_sign_bit = scalar.constant -9223372036854775808 : i64
   %f64_logistic = scalar.logisticf %f64_input : f64
   %f64_silu = scalar.siluf %f64_input : f64
   %f64_gelu = scalar.geluf<logistic> %f64_input {scale = 1.0} : f64
-  %f64_logistic_positive = scalar.cmpf ogt, %f64_logistic, %f64_sign_threshold : f64
-  %f64_silu_negative = scalar.cmpf olt, %f64_silu, %f64_sign_threshold : f64
-  %f64_gelu_negative = scalar.cmpf olt, %f64_gelu, %f64_sign_threshold : f64
+  %f64_logistic_bits = scalar.bitcast %f64_logistic : f64 to i64
+  %f64_logistic_positive = scalar.cmpi sgt, %f64_logistic_bits, %f64_positive_threshold : i64
+  %f64_silu_bits = scalar.bitcast %f64_silu : f64 to i64
+  %f64_silu_negative = scalar.cmpi ugt, %f64_silu_bits, %f64_sign_bit : i64
+  %f64_gelu_bits = scalar.bitcast %f64_gelu : f64 to i64
+  %f64_gelu_negative = scalar.cmpi ugt, %f64_gelu_bits, %f64_sign_bit : i64
   func.return %f32_logistic_positive, %f32_silu_negative, %f32_gelu_negative, %f64_logistic_positive, %f64_silu_negative, %f64_gelu_negative : i1, i1, i1, i1, i1, i1
 }
 // ----

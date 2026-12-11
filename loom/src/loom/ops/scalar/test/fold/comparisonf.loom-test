@@ -211,3 +211,26 @@ func.def @exceptional_values() -> (i1, i1, i1, i1) {
   %infinity_equal = scalar.constant true : i1
   func.return %nan_ordered, %nan_unordered_equal, %zero_equal, %infinity_equal : i1, i1, i1, i1
 }
+
+// ====
+
+// The largest converted byte is equal to the upper endpoint. Only the
+// non-strict comparison is determined there.
+func.def @byte_threshold(%input: i8) -> (i1, i1, i1) {
+  %x = scalar.sitofp %input : i8 to f64
+  %limit = scalar.constant 127.0 : f64
+  %below = scalar.cmpf olt, %x, %limit : f64
+  %bounded = scalar.cmpf ule, %x, %limit : f64
+  %ordered = scalar.cmpf ord, %x, %limit : f64
+  func.return %below, %bounded, %ordered : i1, i1, i1
+}
+
+// ----
+func.def @byte_threshold(%input: i8) -> (i1, i1, i1) {
+  %x = scalar.sitofp %input : i8 to f64
+  %limit = scalar.constant 127.0 : f64
+  %below = scalar.cmpf olt, %x, %limit : f64
+  %bounded = scalar.constant true : i1
+  %ordered = scalar.constant true : i1
+  func.return %below, %bounded, %ordered : i1, i1, i1
+}

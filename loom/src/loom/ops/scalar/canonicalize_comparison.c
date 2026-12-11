@@ -4,7 +4,6 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-#include "loom/ir/float_facts.h"
 #include "loom/ir/module.h"
 #include "loom/ops/op_defs.h"
 #include "loom/ops/scalar/compare.h"
@@ -33,16 +32,6 @@ static bool loom_scalar_value_facts_are_exact_i64(loom_rewriter_t* rewriter,
   int64_t actual_value = 0;
   return loom_scalar_query_exact_i64(rewriter, value_id, &actual_value) &&
          actual_value == expected_value;
-}
-
-static bool loom_scalar_query_exact_float(loom_rewriter_t* rewriter,
-                                          loom_value_id_t value_id,
-                                          double* out_value) {
-  loom_value_facts_t facts = loom_rewriter_value_facts(rewriter, value_id);
-  loom_type_t type = loom_module_value_type(rewriter->module, value_id);
-  return loom_type_is_scalar(type) &&
-         loom_value_facts_as_exact_float(loom_type_element_type(type), facts,
-                                         out_value);
 }
 
 static iree_status_t loom_scalar_replace_single_result_with_value(
@@ -290,11 +279,11 @@ iree_status_t loom_scalar_cmpf_canonicalize(loom_op_t* op,
                                                                result ? 1 : 0);
   }
 
-  double lhs_value = 0.0;
-  double rhs_value = 0.0;
-  if (loom_scalar_query_exact_float(rewriter, lhs, &lhs_value) &&
-      loom_scalar_query_exact_float(rewriter, rhs, &rhs_value) &&
-      loom_scalar_cmpf_exact_result(predicate, lhs_value, rhs_value, &result)) {
+  const loom_value_facts_t lhs_facts = loom_rewriter_value_facts(rewriter, lhs);
+  const loom_value_facts_t rhs_facts = loom_rewriter_value_facts(rewriter, rhs);
+  if (loom_scalar_cmpf_result_from_facts(
+          loom_type_element_type(loom_module_value_type(rewriter->module, lhs)),
+          predicate, &lhs_facts, &rhs_facts, &result)) {
     return loom_scalar_replace_single_result_with_i64_constant(op, rewriter,
                                                                result ? 1 : 0);
   }
