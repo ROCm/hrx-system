@@ -15,16 +15,28 @@ from loom.target.arch.spirv.features import feature_bits_value
 
 @dataclass(frozen=True, slots=True)
 class StorageBufferScalar:
+    # Loom element type of the source view.
     source_type: str
+    # Name of the physical scalar in SPIR-V descriptor keys.
     suffix: str
+    # SPIR-V packet type emitted for this representation.
     scalar_enum: str
+    # Bytes occupied by one element in memory.
     byte_width: int
+    # Features required to transport and use the ordinary register type.
     feature_atoms: tuple[str, ...] = ()
+    # Whether a typed source load/store may select this row directly.
     source_rule_enabled: bool = True
 
     @property
     def feature_bits(self) -> int:
         return feature_bits_value(self.feature_atoms)
+
+    @property
+    def storage_feature_bits(self) -> int:
+        if self in (STORAGE_BUFFER_BYTE, STORAGE_BUFFER_HALFWORD):
+            return self.feature_bits & ~self.register_feature_bits
+        return self.feature_bits
 
     @property
     def register_feature_bits(self) -> int:
@@ -53,6 +65,27 @@ _NUMERIC_FORMAT_C_EXPRESSIONS = {
 }
 
 
+# Physical memory can carry these integers without general Int8 or Int16
+# arithmetic. Keep the narrower capability on the memory edge: Workgroup
+# storage and non-conversion register operations still use the native rows.
+STORAGE_BUFFER_BYTE = StorageBufferScalar(
+    source_type="i8",
+    suffix="u8",
+    scalar_enum="LOOM_SPIRV_SCALAR_TYPE_U8",
+    byte_width=1,
+    feature_atoms=("int8", "storage_buffer_8bit_access"),
+    source_rule_enabled=False,
+)
+
+STORAGE_BUFFER_HALFWORD = StorageBufferScalar(
+    source_type="i16",
+    suffix="u16",
+    scalar_enum="LOOM_SPIRV_SCALAR_TYPE_U16",
+    byte_width=2,
+    feature_atoms=("int16", "storage_buffer_16bit_access"),
+    source_rule_enabled=False,
+)
+
 STORAGE_BUFFER_SCALARS = (
     StorageBufferScalar(
         source_type="i8",
@@ -61,14 +94,7 @@ STORAGE_BUFFER_SCALARS = (
         byte_width=1,
         feature_atoms=("int8", "storage_buffer_8bit_access"),
     ),
-    StorageBufferScalar(
-        source_type="i8",
-        suffix="u8",
-        scalar_enum="LOOM_SPIRV_SCALAR_TYPE_U8",
-        byte_width=1,
-        feature_atoms=("int8", "storage_buffer_8bit_access"),
-        source_rule_enabled=False,
-    ),
+    STORAGE_BUFFER_BYTE,
     StorageBufferScalar(
         source_type="i16",
         suffix="i16",
@@ -76,14 +102,7 @@ STORAGE_BUFFER_SCALARS = (
         byte_width=2,
         feature_atoms=("int16", "storage_buffer_16bit_access"),
     ),
-    StorageBufferScalar(
-        source_type="i16",
-        suffix="u16",
-        scalar_enum="LOOM_SPIRV_SCALAR_TYPE_U16",
-        byte_width=2,
-        feature_atoms=("int16", "storage_buffer_16bit_access"),
-        source_rule_enabled=False,
-    ),
+    STORAGE_BUFFER_HALFWORD,
     StorageBufferScalar(
         source_type="i32",
         suffix="i32",
@@ -141,22 +160,10 @@ STORAGE_BUFFER_SCALARS = (
     ),
 )
 
-# Internal byte carrier used by raw buffer access. SPIR-V permits this
-# restricted u8 value to participate in storage loads, stores, and integer
-# conversions with StorageBuffer8BitAccess alone; general u8 arithmetic still
-# requires Int8 and uses the ordinary u8 scalar rows above.
-RAW_STORAGE_BUFFER_BYTE = StorageBufferScalar(
-    source_type="i8",
-    suffix="raw_u8",
-    scalar_enum="LOOM_SPIRV_SCALAR_TYPE_U8",
-    byte_width=1,
-    feature_atoms=("storage_buffer_8bit_access",),
-    source_rule_enabled=False,
-)
-
 SOURCE_STORAGE_BUFFER_SCALARS = tuple(
     scalar for scalar in STORAGE_BUFFER_SCALARS if scalar.source_rule_enabled
 )
+_SCALARS_BY_SUFFIX = {scalar.suffix: scalar for scalar in STORAGE_BUFFER_SCALARS}
 
 
 @dataclass(frozen=True, slots=True)
@@ -181,8 +188,8 @@ class StorageBufferVector:
         return self.component.byte_width * self.lane_count
 
     @property
-    def feature_bits(self) -> int:
-        return self.component.feature_bits
+    def storage_feature_bits(self) -> int:
+        return self.component.storage_feature_bits
 
 
 # Integer packets covering a 16-, 32-, or 64-bit payload with narrower
@@ -207,7 +214,37 @@ def storage_buffer_scalar_by_source_type(
 
 
 def storage_buffer_scalar_by_suffix(suffix: str) -> StorageBufferScalar | None:
-    for row in STORAGE_BUFFER_SCALARS:
-        if row.suffix == suffix:
-            return row
-    return None
+    return _SCALARS_BY_SUFFIX.get(suffix)
+
+
+# This packet is an exact halfword transfer even at an odd byte address. Its
+# components leave storage through a width conversion before any lane operation.
+STORAGE_BUFFER_BYTE_PAIR = StorageBufferVector(STORAGE_BUFFER_BYTE, 2)
+STORAGE_BUFFER_TRANSFERS = (
+    *STORAGE_BUFFER_SCALARS,
+    *PACKED_STORAGE_BUFFER_VECTORS,
+    STORAGE_BUFFER_BYTE_PAIR,
+)
+
+StorageBufferType = StorageBufferScalar | StorageBufferVector
+
+
+def storage_payload_conversions() -> tuple[
+    tuple[StorageBufferType, StorageBufferType], ...
+]:
+    """Width-only bridges between storage types and their 32-bit register lanes."""
+    signed_word = _SCALARS_BY_SUFFIX["i32"]
+    unsigned_word = _SCALARS_BY_SUFFIX["u32"]
+    return tuple(
+        pair
+        for narrow, signed, unsigned in (
+            (STORAGE_BUFFER_BYTE, signed_word, unsigned_word),
+            (STORAGE_BUFFER_HALFWORD, signed_word, unsigned_word),
+            (
+                STORAGE_BUFFER_BYTE_PAIR,
+                StorageBufferVector(signed_word, 2),
+                StorageBufferVector(unsigned_word, 2),
+            ),
+        )
+        for pair in ((narrow, unsigned), (signed, narrow))
+    )

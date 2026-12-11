@@ -10,7 +10,7 @@ from loom.target.contracts import GuardKind, SourceMemoryOperation
 
 
 def test_packed_transfers_cover_every_scalar_alignment() -> None:
-    signatures = []
+    signatures = set()
     for rule in packed_storage_buffer_rules():
         scalar = next(
             guard.type_pattern.element
@@ -21,7 +21,7 @@ def test_packed_transfers_cover_every_scalar_alignment() -> None:
         memory = transfers[0].source_memory
         assert memory is not None
         alignment = memory.minimum_alignment
-        signatures.append((scalar, memory.operation.value, alignment))
+        signatures.add((scalar, memory.operation.value, alignment))
         expected_bytes = {
             "i16": 2,
             "f16": 2,
@@ -54,13 +54,12 @@ def test_packed_transfers_cover_every_scalar_alignment() -> None:
             ]
             assert displacements == [0, 4]
 
-    expected = [
+    expected = {
         (scalar, operation, alignment)
         for scalar, alignments in (
             ("i16", (1,)),
             ("f16", (1,)),
             ("bf16", (1,)),
-            ("bf16", (1,)),  # Native BF16 and the established i32 carrier.
             ("i32", (2, 1)),
             ("f32", (2, 1)),
             ("i64", (4, 2, 1)),
@@ -68,8 +67,8 @@ def test_packed_transfers_cover_every_scalar_alignment() -> None:
         )
         for operation in ("load", "store")
         for alignment in alignments
-    ]
-    assert sorted(signatures) == sorted(expected)
+    }
+    assert signatures == expected
 
 
 def test_packed_transfers_guard_only_the_required_capabilities() -> None:
@@ -99,3 +98,32 @@ def test_packed_transfers_guard_only_the_required_capabilities() -> None:
                 bool(bits & native_bfloat)
             )
     assert bfloat_paths == {"load": {False, True}, "store": {False, True}}
+
+
+def test_byte_pair_register_conversion_requires_only_the_source_format() -> None:
+    requirements = set()
+    for rule in packed_storage_buffer_rules():
+        memory = next(step for step in rule.emit if step.descriptor.effects)
+        if not memory.descriptor.key.endswith(".v2u8"):
+            continue
+        element = next(
+            guard.type_pattern.element
+            for guard in rule.guards
+            if guard.field == "view" and guard.kind is GuardKind.VALUE_TYPE
+        )
+        features = 0
+        for step in rule.emit:
+            for mask in step.descriptor.feature_mask_words:
+                features |= mask
+        requirements.add((element, memory.source_memory.operation.value, features))
+    storage = ("storage_buffer_8bit_access",)
+    assert requirements == {
+        (element, operation, feature_bits_value((*storage, *arithmetic)))
+        for element, arithmetic in (
+            ("i16", ("int16",)),
+            ("f16", ("float16",)),
+            ("bf16", ("bfloat16_type_khr",)),
+            ("bf16", ()),
+        )
+        for operation in ("load", "store")
+    }
