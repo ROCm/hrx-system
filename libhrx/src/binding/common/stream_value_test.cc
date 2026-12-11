@@ -15,6 +15,7 @@ namespace {
 iree_hal_queue_family_spec_t MakeValueWaitFamily(uint32_t queue_count = 1) {
   iree_hal_queue_family_spec_t family = {
       .provisioned_queue_count = queue_count,
+      .maximum_queue_count = queue_count + 1,
       .physical_device_affinity = UINT64_C(1) << 0,
       .role_flags = IREE_HAL_QUEUE_FAMILY_ROLE_FLAG_ATOMIC,
   };

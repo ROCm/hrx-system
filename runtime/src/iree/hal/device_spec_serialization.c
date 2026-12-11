@@ -22,7 +22,7 @@
 // emitted in source order. The format contains no native structs, alignment
 // gaps, or padding bytes.
 #define IREE_HAL_DEVICE_SPEC_MAGIC UINT32_C(0x43505344)  // DSPC
-#define IREE_HAL_DEVICE_SPEC_VERSION UINT32_C(11)
+#define IREE_HAL_DEVICE_SPEC_VERSION UINT32_C(12)
 #define IREE_HAL_DEVICE_SPEC_FNV1A64_OFFSET_BASIS UINT64_C(0xcbf29ce484222325)
 #define IREE_HAL_DEVICE_SPEC_FNV1A64_PRIME UINT64_C(0x100000001b3)
 
@@ -289,6 +289,8 @@ static iree_status_t iree_hal_device_spec_encode_queue_family(
       iree_hal_device_spec_writer_write_string(writer, value->name));
   IREE_RETURN_IF_ERROR(iree_hal_device_spec_writer_write_u32(
       writer, value->provisioned_queue_count));
+  IREE_RETURN_IF_ERROR(iree_hal_device_spec_writer_write_u32(
+      writer, value->maximum_queue_count));
   IREE_RETURN_IF_ERROR(
       iree_hal_device_spec_writer_write_size(writer, value->priority_count));
   for (iree_host_size_t i = 0; i < value->priority_count; ++i) {
@@ -1039,6 +1041,8 @@ static iree_status_t iree_hal_device_spec_decode_queue_family(
       iree_hal_device_spec_reader_read_string(reader, &out_value->name));
   IREE_RETURN_IF_ERROR(iree_hal_device_spec_reader_read_u32(
       reader, &out_value->provisioned_queue_count));
+  IREE_RETURN_IF_ERROR(iree_hal_device_spec_reader_read_u32(
+      reader, &out_value->maximum_queue_count));
   IREE_RETURN_IF_ERROR(iree_hal_device_spec_reader_read_size(
       reader, "queue family priority count", &out_value->priority_count));
   if (IREE_UNLIKELY(*inout_priority_offset > priority_capacity ||

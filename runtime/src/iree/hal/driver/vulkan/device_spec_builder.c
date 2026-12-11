@@ -424,6 +424,7 @@ static iree_status_t iree_hal_vulkan_device_spec_populate_queues(
         .name = iree_make_string_view(queue_family_names[i],
                                       (iree_host_size_t)name_length),
         .provisioned_queue_count = queue_family->queue_count,
+        .maximum_queue_count = queue_family->queue_count,
         .priority_count = IREE_ARRAYSIZE(queue_priorities),
         .priorities = queue_priorities,
         .timestamp_valid_bits = queue_family->timestamp_valid_bits,

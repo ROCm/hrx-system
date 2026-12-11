@@ -124,7 +124,9 @@ iree_status_t iree_hal_amd_gpu_queue_family_spec_initialize(
                   ? IREE_SV("aql")
                   : IREE_SV("pm4"),
       .flags =
-          IREE_HAL_QUEUE_FAMILY_SPEC_FLAG_DYNAMIC_ACQUISITION |
+          (queue_count < 256
+               ? IREE_HAL_QUEUE_FAMILY_SPEC_FLAG_DYNAMIC_ACQUISITION
+               : IREE_HAL_QUEUE_FAMILY_SPEC_FLAG_NONE) |
           (clock.frequency_hz
                ? IREE_HAL_QUEUE_FAMILY_SPEC_FLAG_COMMAND_TIMESTAMPS |
                      IREE_HAL_QUEUE_FAMILY_SPEC_FLAG_INDIRECT_COMMAND_TIMESTAMPS
@@ -136,6 +138,7 @@ iree_status_t iree_hal_amd_gpu_queue_family_spec_initialize(
               ? IREE_HAL_QUEUE_FEATURE_FLAG_COOPERATIVE_DISPATCH
               : 0,
       .provisioned_queue_count = queue_count,
+      .maximum_queue_count = 256,
       .execution_unit_count =
           compute ? out_storage->execution_resource.execution_unit_count : 0,
       .execution_resource_group_count = compute ? 1 : 0,

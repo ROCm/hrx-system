@@ -132,6 +132,7 @@ static iree_hal_device_spec_params_t MakeTestSpecParams(
   out_queue_families[0] = {
       .name = iree_make_cstring_view("default"),
       .provisioned_queue_count = 1,
+      .maximum_queue_count = 4,
       .priority_count = IREE_ARRAYSIZE(kQueuePriorities),
       .priorities = kQueuePriorities,
       .execution_unit_count = 8,
@@ -422,6 +423,7 @@ TEST(DeviceSpecTest, CreateSerializeParseAndSelect) {
   const iree_hal_queue_family_spec_t* parsed_family =
       &parsed_queues->families[0];
   EXPECT_EQ(parsed_family->provisioned_queue_count, 1u);
+  EXPECT_EQ(parsed_family->maximum_queue_count, 4u);
   ASSERT_EQ(parsed_family->priority_count, IREE_ARRAYSIZE(kQueuePriorities));
   EXPECT_EQ(parsed_family->priorities[0], -2);
   EXPECT_EQ(parsed_family->priorities[1], 0);
@@ -517,11 +519,58 @@ TEST(DeviceSpecTest, CommandTimestampCapabilitiesRequireClock) {
   }
 }
 
+TEST(DeviceSpecTest, ValidatesQueueFamilyCounts) {
+  const iree_hal_queue_priority_t priority = IREE_HAL_QUEUE_PRIORITY_NORMAL;
+  const struct {
+    // Number of immutable provisioned queue entries.
+    uint32_t provisioned_queue_count;
+    // Maximum number of simultaneously live queues.
+    uint32_t maximum_queue_count;
+    // Whether the family supports acquiring additional queues.
+    bool supports_dynamic_acquisition;
+    // Whether the counts describe a coherent family.
+    bool valid;
+  } cases[] = {
+      {0, 0, false, true}, {1, 1, false, true},  {1, 4, true, true},
+      {0, 4, true, true},  {2, 1, false, false}, {1, 4, false, false},
+      {1, 1, true, false}, {0, 0, true, false},
+  };
+  for (const auto& test : cases) {
+    SCOPED_TRACE(::testing::Message() << test.provisioned_queue_count << "/"
+                                      << test.maximum_queue_count << "/"
+                                      << test.supports_dynamic_acquisition);
+    const iree_hal_queue_family_spec_t family = {
+        .name = IREE_SV("counted"),
+        .provisioned_queue_count = test.provisioned_queue_count,
+        .maximum_queue_count = test.maximum_queue_count,
+        .priority_count = 1,
+        .priorities = &priority,
+        .physical_device_affinity = 1,
+        .role_flags = IREE_HAL_QUEUE_FAMILY_ROLE_FLAG_TRANSFER,
+        .flags = test.supports_dynamic_acquisition
+                     ? IREE_HAL_QUEUE_FAMILY_SPEC_FLAG_DYNAMIC_ACQUISITION
+                     : IREE_HAL_QUEUE_FAMILY_SPEC_FLAG_NONE,
+    };
+    const iree_hal_device_queue_spec_t queues = {
+        .family_count = 1,
+        .families = &family,
+    };
+    const iree_hal_device_spec_params_t params = {.queues = &queues};
+    iree_hal_device_spec_t* spec = nullptr;
+    IREE_EXPECT_STATUS_IS(
+        test.valid ? IREE_STATUS_OK : IREE_STATUS_INVALID_ARGUMENT,
+        iree_hal_device_spec_create(&params, iree_allocator_system(), &spec));
+    EXPECT_EQ(spec != nullptr, test.valid);
+    iree_hal_device_spec_release(spec);
+  }
+}
+
 TEST(DeviceSpecTest, ValidatesHostPublicationRequirements) {
   const iree_hal_queue_priority_t priority = IREE_HAL_QUEUE_PRIORITY_NORMAL;
   iree_hal_queue_family_spec_t family = {
       .name = IREE_SV("compute"),
       .provisioned_queue_count = 1,
+      .maximum_queue_count = 1,
       .priority_count = 1,
       .priorities = &priority,
       .physical_device_affinity = 1,

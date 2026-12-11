@@ -157,6 +157,7 @@ TEST(TaskDeviceSpecBuilderTest, CapturesCommonTaskFacts) {
   ASSERT_NE(queues, nullptr);
   ASSERT_EQ(queues->family_count, 1);
   EXPECT_EQ(queues->families[0].provisioned_queue_count, 2);
+  EXPECT_EQ(queues->families[0].maximum_queue_count, 256);
   for (uint32_t placement = 0; placement < IREE_HAL_QUEUE_PLACEMENT_COUNT;
        ++placement) {
     EXPECT_EQ(queues->families[0].host_publication[placement],
@@ -247,6 +248,26 @@ TEST(TaskDeviceSpecBuilderTest, CopiesFullNumaNodeIdentity) {
       iree_any_bit_set(identity->physical_devices[0].identity.flags,
                        IREE_HAL_PHYSICAL_DEVICE_IDENTITY_FLAG_NUMA_NODE));
   EXPECT_EQ(identity->physical_devices[0].identity.numa.node_id, 65536u);
+  iree_hal_device_spec_release(spec);
+}
+
+TEST(TaskDeviceSpecBuilderTest, FullProvisioningDisablesDynamicAcquisition) {
+  iree_hal_task_device_spec_params_t params = {
+      .logical_device_id = IREE_SV("task0"),
+      .display_name = IREE_SV("Task Device"),
+      .driver_id = IREE_SV("task-test"),
+      .backend_id = IREE_SV("task"),
+      .queue_count = 256,
+  };
+  iree_hal_device_spec_t* spec = nullptr;
+  IREE_ASSERT_OK(iree_hal_task_device_spec_create(
+      &params, iree_allocator_system(), &spec));
+  const iree_hal_queue_family_spec_t* family =
+      &iree_hal_device_spec_queues(spec)->families[0];
+  EXPECT_EQ(family->provisioned_queue_count, 256u);
+  EXPECT_EQ(family->maximum_queue_count, 256u);
+  EXPECT_EQ(family->flags & IREE_HAL_QUEUE_FAMILY_SPEC_FLAG_DYNAMIC_ACQUISITION,
+            0u);
   iree_hal_device_spec_release(spec);
 }
 

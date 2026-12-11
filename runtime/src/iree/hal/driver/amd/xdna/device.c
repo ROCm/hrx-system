@@ -85,6 +85,7 @@ static iree_status_t iree_hal_amd_xdna_device_build_spec(
   const iree_hal_queue_family_spec_t family = {
       .name = IREE_SV("xdna"),
       .provisioned_queue_count = 1,
+      .maximum_queue_count = 1,
       .priority_count = 1,
       .priorities = &priority,
       .physical_device_affinity = 1,
