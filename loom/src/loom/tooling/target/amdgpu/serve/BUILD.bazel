@@ -199,6 +199,47 @@ loom_cc_test(
 )
 
 loom_cc_test(
+    name = "peer_load_test",
+    srcs = ["//loom/src/loom/runtime/program:peer_load_test.cc"],
+    args = ["--peer_load_sources=$(rootpath //loom/src/loom/runtime/program:testdata/peer/kernels.loom)"],
+    data = [
+        "//loom/src/loom/runtime/program:testdata/peer/kernels.loom",
+        "//loom/src/loom/runtime/program:testdata/peer/model.loom",
+        "//loom/src/loom/runtime/program:testdata/peer/prepare.loom",
+    ],
+    resource_group = GPU_DEVICE_RESOURCE_GROUP,
+    tags = _GPU_TEST_TAGS,
+    target_compatible_with = loom_config_compatible_with([
+        "//loom/config/execute:amdgpu_hal",
+        "//loom/config/execute:vm_iree_vm",
+    ] + _GPU_REQUIREMENTS),
+    deps = [
+        ":test_compiler",
+        ":test_device",
+        "//loom/binding/c:loomc",
+        "//loom/src/loom/runtime/device",
+        "//loom/src/loom/runtime/execution",
+        "//loom/src/loom/runtime/execution:retirement",
+        "//loom/src/loom/runtime/host",
+        "//loom/src/loom/runtime/program:jit",
+        "//loom/src/loom/runtime/program:module",
+        "//loom/src/loom/runtime/program:preparation",
+        "//loom/src/loom/runtime/program:storage",
+        "//loom/src/loom/runtime/testing:compiler",
+        "//loom/src/loom/runtime/testing:device",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/base/tooling:flags",
+        "//runtime/src/iree/hal",
+        "//runtime/src/iree/hal/vm:types",
+        "//runtime/src/iree/testing:gtest",
+        "//runtime/src/iree/testing:gtest_main",
+        "//runtime/src/iree/vm",
+        "//runtime/src/iree/vm/bytecode:module",
+    ],
+)
+
+
+loom_cc_test(
     name = "device_group_test",
     srcs = ["//loom/src/loom/runtime/device:device_group_test.cc"],
     resource_group = GPU_DEVICE_RESOURCE_GROUP,

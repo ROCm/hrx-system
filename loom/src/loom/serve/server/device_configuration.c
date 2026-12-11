@@ -119,6 +119,14 @@ static iree_status_t loom_serve_device_configuration_name(
                               "device and pool keys must be visible ASCII");
     }
   }
+  // The application owns this key, and a pool published under it would be
+  // indistinguishable from the one cross-device ordering is reserved from.
+  if (iree_string_view_equal(*out_name,
+                             IREE_SV(LOOM_SERVE_DEVICE_EXCHANGE_POOL))) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "'%s' is reserved for cross-device ordering",
+                            LOOM_SERVE_DEVICE_EXCHANGE_POOL);
+  }
   return iree_ok_status();
 }
 
@@ -497,6 +505,21 @@ iree_status_t loom_serve_device_configuration_set_wait_mode(
     configuration->options[i].completion_wait_flags = flags;
   }
   return iree_ok_status();
+}
+
+loom_runtime_pool_t* loom_serve_device_group_exchange_pool(
+    const loom_runtime_device_group_t* group) {
+  const loom_runtime_pool_binding_t* bindings =
+      loom_runtime_device_group_pool_bindings(group);
+  const iree_host_size_t count = loom_runtime_device_group_pool_count(group);
+  for (iree_host_size_t i = 0; i < count; ++i) {
+    if (iree_string_view_equal(bindings[i].name,
+                               IREE_SV(LOOM_SERVE_DEVICE_EXCHANGE_POOL))) {
+      return loom_runtime_device_group_pool_at(
+          (loom_runtime_device_group_t*)group, i);
+    }
+  }
+  return NULL;
 }
 
 void loom_serve_device_configuration_deinitialize(
