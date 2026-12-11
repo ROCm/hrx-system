@@ -182,6 +182,7 @@ loom_cc_library(
         "//loom/src/loom/codegen/low/schedule:physical_issue",
         "//loom/src/loom/ir",
         "//loom/src/loom/ops/low",
+        "//loom/src/loom/target/arch/amd/xdna/aie:loop_issue",
         "//loom/src/loom/target/arch/amd/xdna/aie2p:core_structure",
         "//loom/src/loom/target/arch/amd/xdna/aie2p/descriptors:core",
         "//loom/src/loom/target/arch/amd/xdna/aie2p/descriptors:encoding",
