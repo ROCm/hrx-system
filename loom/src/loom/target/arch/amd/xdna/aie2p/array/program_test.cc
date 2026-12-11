@@ -38,6 +38,7 @@ static void ExpectRegisterMaskWrite(const loom_aie2p_program_record_t& record,
 }
 
 TEST(Aie2pArrayProgramTest, ResetsComputeDmaBeforePlannedQueueStarts) {
+  const loom_aie2p_array_worker_t worker = {};
   const loom_aie2p_array_worker_plan_t worker_plan = {
       .worker_index = 0,
       .coordinate = {0, 2},
@@ -100,6 +101,8 @@ TEST(Aie2pArrayProgramTest, ResetsComputeDmaBeforePlannedQueueStarts) {
   };
   loom_aie2p_array_plan_t plan = {
       .family = loom_xdna_npu2_array_family(),
+      .workers = &worker,
+      .worker_count = 1,
       .channels = &channel,
       .channel_count = 1,
       .worker_plans = &worker_plan,
@@ -165,6 +168,7 @@ TEST(Aie2pArrayProgramTest, ResetsComputeDmaBeforePlannedQueueStarts) {
 }
 
 TEST(Aie2pArrayProgramTest, KeepsDmaServiceCoreReset) {
+  const loom_aie2p_array_worker_t worker = {};
   const loom_aie2p_array_worker_plan_t worker_plan = {
       .worker_index = 0,
       .coordinate = {0, 2},
@@ -227,6 +231,8 @@ TEST(Aie2pArrayProgramTest, KeepsDmaServiceCoreReset) {
   };
   loom_aie2p_array_plan_t plan = {
       .family = loom_xdna_npu2_array_family(),
+      .workers = &worker,
+      .worker_count = 1,
       .channels = &channel,
       .channel_count = 1,
       .worker_plans = &worker_plan,

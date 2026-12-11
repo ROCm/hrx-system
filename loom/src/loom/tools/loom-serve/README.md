@@ -62,6 +62,11 @@ loom-serve --device=task --pool_backing=fixed \
   --model=/srv/models/scout
 ```
 
+An operator can download the live managed deployments from `GET /v1/config`
+or **Management → Download config**, then start the next process with
+`--model_catalog=loom-models.json`. The launcher still supplies device and
+listener configuration. See [catalog export and restore](../../../../docs/src/serving/workflows/operate-model-server.md#save-the-managed-model-catalog).
+
 Each directory selects its `model.json`; an explicit JSON file path is also
 accepted.
 
@@ -90,7 +95,10 @@ when preparation completes. Multiple startup models may be supplied through
 repeated flags or an ordinary newline-separated `--flagfile`.
 
 Repeated `--listen` values bind IPv4, IPv6 or `unix:path` endpoints to the same
-logical server. Connection and request-body limits are shared across listeners.
+logical server. A binding such as `--listen=telemetry@127.0.0.1:8080` grants
+read-only observation. Use `conversation+management+telemetry@` before the
+address for all three dashboard pages. Connection and request-body limits are
+shared across listeners.
 Drain/undrain controls model admission; unregister supports graceful completion
 or abort, always retaining accepted CPU/device work until its actual retirement.
 HTTP has no built-in authentication. Clients and source packages must be
@@ -101,11 +109,11 @@ trusted; deployment-owned tunnels and isolation supply any required boundary.
 devices. `/metrics`, `/logz` and `/logz/stream` expose counters and telemetry;
 slow observers do not retain model resources or backpressure record producers.
 
-`/dashboard/chat.html` opens Conversation using the prepared model catalog.
+`/dashboard/conversation` opens Conversation using the prepared model catalog.
 Start a private chat, resume a project, or import a conversation from another
 server. [Conversation workflow](../../../../docs/src/serving/workflows/use-conversation.md)
 
-`/dashboard/` serves the embedded live viewer without additional flags for
+`/dashboard/telemetry` serves the embedded live viewer without additional flags for
 local, numeric-IP, tunneled, and trusted Unix-relay access. The
 [observation workflow](../../../../docs/src/serving/workflows/observe-model-server.md#watch-the-live-dashboard)
 describes the graphs, memory scopes, bounded history, and Unix-socket relays.

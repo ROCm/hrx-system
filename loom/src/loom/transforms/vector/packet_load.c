@@ -159,7 +159,8 @@ iree_status_t loom_vector_packet_load_plan_allocate(
 iree_status_t loom_vector_packet_load_plan_select(
     loom_target_legalization_context_t* context, loom_op_t* op,
     const loom_target_vector_packet_policy_t* policy,
-    uint32_t maximum_lane_count, loom_vector_packet_load_plan_t** out_plan) {
+    uint32_t maximum_lane_count, bool require_native_memory,
+    loom_vector_packet_load_plan_t** out_plan) {
   *out_plan = NULL;
 
   loom_vector_memory_footprint_t footprint = {0};
@@ -190,10 +191,11 @@ iree_status_t loom_vector_packet_load_plan_select(
     shape.chunk_lane_count = maximum_lane_count;
     shape.chunk_count = (shape.lane_count - 1u) / shape.chunk_lane_count + 1u;
   }
-  bool packet_supported = false;
+  loom_vector_packet_memory_support_t support;
   IREE_RETURN_IF_ERROR(loom_vector_packet_memory_shape_constrain(
-      context, op, policy, footprint.vector_type, &shape, &packet_supported));
-  if (!packet_supported ||
+      context, op, policy, footprint.vector_type, &shape, &support));
+  if (support == LOOM_VECTOR_PACKET_MEMORY_UNSUPPORTED ||
+      (require_native_memory && support != LOOM_VECTOR_PACKET_MEMORY_NATIVE) ||
       !loom_vector_memory_cache_policy_from_op(context->module, op,
                                                &cache_policy) ||
       !loom_vector_packet_memory_can_build_chunk_origins(context, &footprint,

@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
 import {
+  agentTools,
+  agentArguments,
   appendCalls,
   chatChunks,
   checked,
@@ -13,32 +15,44 @@ import {
   htmlTool,
   imageEndpoint as images,
   imageTool,
+  legacyImageReceipt,
   messages,
   offeredTools,
   post,
+  postJSON,
+  recordRequest,
   summaryPrompt,
   toolArgument,
   toolChange,
+  unfinished,
+  waitTool,
 } from "./wire.js";
+import { acceptMail, address, agentControls, agentPending, agentReply, agentSessions, agentWaiting, receiveImages, resumeWait, settleInterruption, waitEnds, waitingMessage } from "./agents.js";
+import { familyActivity, foldEvent, receiptRow, showWaitClocks } from "./agent-view.js";
 import { runJavaScript } from "./code.js";
+import { chatHistory } from "./history.js";
 import { conversationDownload, conversationImport } from "./export.js";
 import { callMcp, loadMcp, manageMcp, mcpSettings, offeredMcp, restoreMcp } from "./mcp.js";
-import { drawTurns, metrics, savedReplyStats, watchReplyStats } from "./reply-stats.js";
+import { drawTurns, metrics, savedReplyStats, timingButton, watchReplyStats } from "./reply-stats.js";
 import {
+  appendImage,
   byId,
   button,
   copyButton,
+  debounce,
   disclosure,
   element,
   formatted,
-  imagePart,
   preview,
   releaseURLs,
+  resizeGrip,
   toolOutput,
 } from "./view.js";
 import { microphone, speak, record, transcribe } from "./audio.js";
-import { incognito, setConversationLocation } from "./topbar.js";
-import { attachment, editable, entryContent, entryText, isUserTurn, partName } from "./content.js";
+import { conversationLocation, incognito, setConversationLocation } from "./topbar.js";
+import {
+  attachment, editable, entryContent, entryText, imageReference, isUserTurn, mailEnvelope, namePastedImages, partName,
+} from "./content.js";
 import { ask, askName, field, findChats, selectChoices } from "./dialog.js";
 import {
   createProject,
@@ -60,9 +74,17 @@ import {
 } from "./storage.js";
 import { chatSettings, restoreSettings, samplingKeys, settings, userText } from "./settings.js";
 
-const transcript = byId("transcript"),
+const viewport = byId("conversation-log"), transcript = byId("transcript"),
   prompt = byId("prompt"),
-  models = byId("model");
+  models = byId("model"),
+  threads = byId("threads"),
+  draftChat = byId("draft-chat");
+const presetPicker = byId("presets");
+const recognizer = byId("recognizer");
+const mic = byId("mic");
+const sendButton = byId("send"), stopButton = byId("stop");
+const composer = byId("compose");
+const workspace = document.querySelector("main");
 const inspectorToggle = byId("inspector-toggle");
 const chat = "/v1/chat/completions";
 const isChatModel = (model) => model?.loom?.endpoint === chat;
@@ -83,18 +105,16 @@ let catalog = new Map(),
   project;
 const privateChats = new Map();
 const drafts = new Map();
-const alternatives = new Map();
-let chatLabels = new Map();
+let chats = chatHistory([]);
 const workspaceBusy = Symbol();
-const incompatibleFiles = "Select a model that accepts these files, or remove them";
+const incompatibleFiles = "Remove incompatible files or switch model";
 let waitingForTools = false;
 const selectedModel = () => catalog.get(models.value);
 
-function notice(text = "", failure = false) {
+function notice(content = "", failure = false) {
   const status = byId("notice");
-  const download = status.lastElementChild;
-  if (download?.download) URL.revokeObjectURL(download.href);
-  status.textContent = text;
+  releaseURLs(status);
+  status.replaceChildren(content);
   status.dataset.error = String(failure);
 }
 function guarded(work) {
@@ -103,80 +123,109 @@ function guarded(work) {
       .then(() => work(...args))
       .catch((error) => notice(error.message, true));
 }
-function newThread() {
-  return emptySession(project?.id, project?.settings);
+function newThread(id) {
+  return emptySession(project.id, project.settings, id);
 }
 async function remember(selected = thread) {
+  const first = incognito ? !privateChats.has(selected.id) : !selected.revision;
   if (incognito) {
     selected.updated = Date.now();
     privateChats.set(selected.id, selected);
-    return;
-  }
-  await saveSession(database, selected);
-  if (thread === selected) setConversationLocation("#session/" + selected.id);
+  } else await saveSession(database, selected);
+  waitControl.watch(selected);
+  if (first && thread === selected && conversationLocation().id === selected.id)
+    setConversationLocation(selected.id, undefined, true);
 }
-const getChat = (id) => incognito ? privateChats.get(id) : readSession(database, id);
+const load = (id) => incognito ? privateChats.get(id) : readSession(database, id);
+async function projectPresets(session) {
+  const owner = project.id === session.project ? project : await projects(database, session.project);
+  return owner?.presets || [];
+}
+const agents = agentSessions({
+  load, save: remember, kick: wake, presets: projectPresets,
+  interrupt: (...args) => waitControl.interrupt(...args),
+  model(id) {
+    if (!isChatModel(catalog.get(id))) throw Error("Unknown chat model: " + id);
+    return id;
+  },
+});
+const workers = new Map(), liveRows = new WeakMap();
+const waitControl = agentControls({
+  save: remember, kick: wake,
+  controller: (session) => workers.get(session) || (session === thread && active?.abort && active),
+  async restore(id) {
+    const session = await getChat(id);
+    if (session) {
+      agents.live.set(id, session);
+      waitControl.watch(session);
+    }
+  },
+  error: (error) => notice(error.message, true),
+});
+const cancelWait = guarded(() => waitControl.cancelWait(thread, "Interrupted by user"));
+const cancelWaitButton = button("Cancel wait", cancelWait);
+let requestedPeer, deferredWake, traversing = false;
+const activity = familyActivity(agents.live, (session) => workers.has(session) || (session === thread && !!active), (id) => {
+  if (!active) return switchChat(id);
+  requestedPeer = id;
+  notice("Opening agent when this operation finishes");
+});
+const getChat = agents.get;
+const operation = () => active || workers.get(thread);
+function releaseIdle(session) {
+  if (session && !workers.has(session) && !agentPending(session) && !session.deadline && !session.waitUntil) agents.live.delete(session.id);
+}
+function update(session) {
+  if (session === thread) redraw();
+  else drawActivity();
+}
+
 function chatTitle(row) {
-  const tag = chatLabels.get(row.id);
-  return tag ? row.title + " · #" + tag.suffix : row.title;
+  const suffix = chats.labels.get(row.id)?.suffix;
+  return suffix ? row.title + " · #" + suffix : row.title;
 }
-function indexChatTitles(rows) {
-  const groups = new Map();
-  for (const row of rows) {
-    const ids = groups.get(row.title);
-    if (ids) ids.push(row.id);
-    else groups.set(row.title, [row.id]);
-  }
-  const previous = chatLabels;
-  chatLabels = new Map();
-  for (const ids of groups.values()) {
-    // A surviving choice keeps its visible ID when its namesake is removed.
-    if (ids.length === 1 && !previous.has(ids[0])) continue;
-    const unique = new Set(ids.map((id) => id.slice(0, 6))).size === ids.length;
-    for (const id of ids)
-      chatLabels.set(id, {
-        suffix: unique ? (previous.get(id)?.suffix ?? id.slice(0, 6)) : id,
-        shared: ids.length > 1,
-      });
-  }
-}
-async function historyMenu() {
+const choiceTitle = (row) => (row.pinned ? "★ " : "") + chatTitle(row);
+async function historyMenu(restore = false) {
   const selected = thread;
   const rows = incognito
     ? [...privateChats.values()].reverse()
     : await sessions(database, project.id);
   if (thread !== selected) return;
-  rows.sort(chatOrder);
-  indexChatTitles(rows);
-  alternatives.clear();
-  const pinned = byId("pinned-chats"),
-    recent = byId("recent-chats");
-  pinned.replaceChildren();
-  recent.replaceChildren();
-  const draft = byId("draft-chat");
-  draft.hidden = rows.some((row) => row.id === thread.id);
-  draft.value = draft.hidden ? "" : thread.id;
-  for (const row of rows) {
-    if (row.parent?.id === thread.id && row.parent.action) {
-      const turn = row.parent.count;
-      if (!alternatives.has(turn)) alternatives.set(turn, []);
-      alternatives.get(turn).push(row);
+  if (restore) {
+    const family = thread.family || thread.id;
+    for (const row of rows) {
+      if ((row.family || row.id) !== family) continue;
+      if (row.waitUntil || row.deadline) waitControl.watch(agents.live.get(row.id) || row);
+      if (row.interruption) wake(await getChat(row.id));
     }
-    const suffix = row.checkpoint && !row.checkpoint.error ? " · KV checkpoint" : "";
-    (row.pinned ? pinned : recent).append(
-      new Option((row.pinned ? "★ " : "") + chatTitle(row) + suffix, row.id),
-    );
   }
-  pinned.hidden = !pinned.childElementCount;
-  recent.hidden = !recent.childElementCount;
-  byId("pin-chat").textContent = thread.pinned ? "Unpin chat" : "Pin chat";
-  byId("delete-chat").textContent = draft.hidden ? "Delete chat…" : "Discard draft…";
+  rows.sort(chatOrder);
+  chats = chatHistory(rows, thread, chats.labels);
+  drawActivity();
+  const peers = byId("agent-chats");
+  peers.hidden = !chats.peers.length;
+  peers.textContent = "Agents (" + chats.peers.length + ")…";
+  draftChat.hidden = chats.labels.has(thread.id);
+  draftChat.value = draftChat.hidden ? "" : thread.id;
+  for (const group of threads.querySelectorAll("optgroup")) {
+    const rows = chats.choices.filter((row) => !!row.pinned === (group.id === "pinned-chats"));
+    selectChoices(
+      rows.map((row) => [
+        (row.family ? "Agent · " : "") + choiceTitle(row) + (row.checkpoint ? " · KV checkpoint" : ""),
+        row.id,
+      ]),
+      group,
+    );
+    group.hidden = !rows.length;
+  }
+  byId("pin-chat").textContent = thread.pinned ? "Unpin" : "Pin";
+  byId("delete-chat").textContent = draftChat.hidden ? "Delete chat…" : "Discard draft…";
   updateDeleteAction();
-  byId("threads").value = thread.id;
-  if (thread.parent) drawBranch();
+  threads.value = thread.id;
+  drawBranch();
 }
 function chatOrder(a, b) {
-  return Number(!!b.pinned) - Number(!!a.pinned) || b.updated - a.updated;
+  return !!b.pinned - !!a.pinned || b.updated - a.updated;
 }
 async function projectMenu(selected) {
   const options = await projects(database);
@@ -185,65 +234,93 @@ async function projectMenu(selected) {
     options.find((item) => item.id === "local") ||
     options[0];
   options.sort((a, b) => a.name.localeCompare(b.name));
-  byId("project-list").replaceChildren(...options.map((item) => new Option(item.name, item.id)));
+  selectChoices(options.map((item) => [item.name, item.id]), byId("project-list"));
   byId("projects").value = project.id;
 }
-function unfinished() {
-  const pending = new Map();
-  for (const { message, partial } of thread.entries) {
-    if (!message || partial) continue;
-    if (message.role === "assistant") {
-      for (const call of message.tool_calls || []) pending.set(call.id, call);
-    } else if (message.role === "tool") pending.delete(message.tool_call_id);
+function sizeActivity() {
+  const box = byId("family-activity");
+  const key = "loom-activity-height@" + endpoint("/").pathname;
+  function preference(work) {
+    if (incognito) return;
+    try {
+      return work(localStorage);
+    } catch (error) {
+      notice("Agent list size · " + error.message, true);
+    }
   }
-  return pending;
+  const height = Number(preference((store) => store.getItem(key)));
+  box.append(resizeGrip(box, {
+    size: { height: Number.isSafeInteger(height) && height > 0 ? height : undefined },
+    save: (size) => preference((store) => size ? store.setItem(key, size.height) : store.removeItem(key)),
+  }, "--activity-height"));
 }
 const lastUserTurn = () => thread.entries.findLastIndex(isUserTurn);
 function controls() {
+  if (!active && deferredWake) {
+    const session = deferredWake;
+    deferredWake = undefined;
+    wake(session);
+  }
+  // A manual tool can hand the workspace directly to its automatic reply.
+  // Let that promise continuation claim its turn before consuming navigation.
+  if (!active && !workspace.inert && (traversing || requestedPeer)) setTimeout(() => {
+    if (active) return;
+    if (traversing) return workspaceAction(restoreLocation)();
+    if (!requestedPeer) return;
+    const id = requestedPeer;
+    requestedPeer = undefined;
+    switchChat(id);
+  });
   const model = selectedModel(),
     route = model?.loom.endpoint;
-  const busy = Boolean(active),
+  const busy = Boolean(operation()),
     isChat = route === chat;
-  waitingForTools = unfinished().size !== 0;
+  waitingForTools = unfinished(thread).size !== 0;
   for (const field of document.querySelectorAll(
-    "aside :is(input,textarea,select,button), #branch button, " +
-      "#transcript :is(button:not(.save-html),select.turn-picker), #files button, #model, .chat-actions button, #threads, #projects, #upload",
+    "aside :is(input,textarea,select,button), " +
+      "#transcript :is(button:not(.save-html,.copy,.agent-event),select.turn-picker), #files button, #model, .threadbar button:not(#inspector-toggle), #threads, #projects, #upload",
   ))
     field.disabled = busy;
+  threads.disabled = sourceChat.disabled = !!active;
   models.disabled ||= waitingForTools || Boolean(thread.checkpoint && !thread.checkpoint.release);
-  byId("stop").hidden = !busy || active === workspaceBusy;
   byId("undo").disabled = busy || lastUserTurn() < 0;
   const canSpeak = byId("reader").length > 0,
-    canHear = byId("recognizer").length > 0;
-  for (const id of ["attach", "token-setting", "tools-setting", "compact-settings", "sampling"])
-    byId(id).hidden = !isChat;
+    canHear = recognizer.length > 0;
+  function show(visible, ...ids) {
+    for (const id of ids) byId(id).hidden = !visible;
+  }
+  const parked = agentWaiting(thread) && !waitingForTools && !thread.inbox?.length;
+  cancelWaitButton.disabled = busy || !parked;
+  stopButton.textContent = !busy && parked ? "Cancel wait" : "Stop";
+  show(busy ? active !== workspaceBusy : parked, "stop");
+  show(isChat, "attach", "token-setting", "tools-setting", "compact-settings", "sampling");
+  show(isChat && model.supported_reasoning_levels?.length, "effort-setting");
+  show(byId("image-tool").length > 1, "image-tool-setting");
+  show(route === images || (isChat && byId("image-tool").value), "size-setting", "image-options");
+  show(canSpeak || canHear, "audio-settings");
+  show(isChat && canSpeak, "reader-setting");
+  show(route === speech || (isChat && canSpeak), "speed-setting", "voice-setting");
+  show(canHear, "recognizer-setting", "transcribe-file", "mic");
+  show(isChat && canSpeak && canHear, "voice-chat");
   byId("compact").disabled = busy || !canCompact(model);
   byId("compact-at").disabled = busy || !model?.loom.input_tokens || !model.context_length;
   draftChanged();
-  byId("effort-setting").hidden = !isChat || !model.supported_reasoning_levels?.length;
-  byId("image-tool-setting").hidden = byId("image-tool").length <= 1;
-  byId("size-setting").hidden = route !== images;
-  byId("audio-settings").hidden = !canSpeak && !canHear;
-  byId("reader-setting").hidden = !isChat || !canSpeak;
-  byId("speed-setting").hidden = byId("voice-setting").hidden = !(
-    route === speech ||
-    (isChat && canSpeak)
-  );
-  for (const id of ["recognizer-setting", "transcribe-file", "mic"]) byId(id).hidden = !canHear;
-  byId("voice-chat").hidden = !isChat || !canSpeak || !canHear;
   byId("voice-chat").disabled = busy || waitingForTools || !!thread.checkpoint?.error;
-  byId("mic").disabled = busy && !endRecording;
-  byId("mic").textContent = endRecording ? "Finish dictation" : "Dictate";
-  byId("remove-preset").disabled = busy || !byId("presets").value;
+  mic.disabled = busy && !endRecording;
+  mic.textContent = endRecording ? "Finish dictation" : "Dictate";
+  byId("remove-preset").disabled = busy || !presetPicker.value;
 }
 function selectModel() {
   const model = selectedModel();
   const capacity = model?.context_length?.toLocaleString() || "";
-  byId("context-window").textContent = capacity ? " / " + capacity : "";
+  byId("context-window").hidden = !capacity;
+  byId("context-limit").textContent = capacity;
+  byId("count-label").textContent = capacity ? "Context" : "Input tokens";
   document.documentElement.style.setProperty("--count-width", Math.max(5, capacity.length) + "ch");
-  const effort = byId("effort");
-  effort.replaceChildren(new Option("Model default", ""));
-  for (const level of model?.supported_reasoning_levels || []) effort.add(new Option(level, level));
+  selectChoices(
+    [["Model default", ""], ...(model?.supported_reasoning_levels || []).map((level) => [level])],
+    byId("effort"),
+  );
   const limit = byId("limit"),
     preset = model?.limits?.default_output_tokens;
   limit.max = model?.limits?.max_output_tokens || 2147483647;
@@ -255,17 +332,14 @@ async function discover() {
   const { data } = await response.json();
   catalog = new Map(data.map((model) => [model.id, model]));
   const previous = models.value;
-  models.replaceChildren(
-    ...data
+  selectChoices(
+    data
       .filter((model) => modes.has(model.loom?.endpoint))
-      .map((model) => new Option(model.id + " · " + modes.get(model.loom.endpoint), model.id)),
+      .map((model) => [model.id + " · " + modes.get(model.loom.endpoint), model.id]),
+    models,
   );
   const preferred = [previous, thread.model, data.find(isChatModel)?.id];
-  for (const id of preferred)
-    if (modes.has(catalog.get(id)?.loom?.endpoint)) {
-      models.value = id;
-      break;
-    }
+  models.value = preferred.find((id) => modes.has(catalog.get(id)?.loom?.endpoint)) || models.value;
   for (const [id, route] of [
     ["recognizer", recognition],
     ["reader", speech],
@@ -275,20 +349,23 @@ async function discover() {
       selected = picker.value;
     const options = data
       .filter((model) => model.loom?.endpoint === route)
-      .map((model) => new Option(model.id, model.id));
-    if (route === images) options.unshift(new Option("Off", ""));
-    picker.replaceChildren(...options);
-    if (catalog.get(selected)?.loom?.endpoint === route) picker.value = selected;
+      .map((model) => [model.id]);
+    if (route === images) options.unshift(["Off", ""]);
+    selectChoices(
+      options, picker, catalog.get(selected)?.loom?.endpoint === route ? selected : undefined,
+    );
   }
-  if (!models.length && !byId("recognizer").length)
-    notice("No conversation models are prepared. Refresh after registration.");
+  if (!models.length && !recognizer.length)
+    notice("Register a model and refresh");
   selectModel();
-  if (unfinished().size) redraw();
+  if (unfinished(thread).size) redraw();
 }
-function card(role) {
+const stamp = (label) => element("span", label, "stamp");
+function card(role, model) {
   const row = element("article");
   row.dataset.role = role;
-  row.append(element("span", role.toUpperCase(), "stamp"));
+  const label = role.toUpperCase() + (model ? "  /  " + model : "");
+  row.append(element("div", stamp(label), "turn-heading"));
   return row;
 }
 function drawEntry(entry, pending, position) {
@@ -298,6 +375,7 @@ function drawEntry(entry, pending, position) {
   const nextPreview = () => {
     const key = position + "/" + slot++;
     return {
+      images: session.entries,
       size: session.previewSizes?.[key],
       save: (size) =>
         savePreviewSize(database, session, key, size).catch((error) => notice(error.message, true)),
@@ -310,36 +388,50 @@ function drawEntry(entry, pending, position) {
       : entry.toolUpdate && !message.content
         ? "tools"
         : message?.role || entry.role,
+    entry.model,
   );
-  if (entry.model) row.firstChild.textContent += "  /  " + entry.model;
   if (entry.toolUpdate) row.append(element("div", entry.toolUpdate, "caption"));
   if (message?.reasoning_content)
     row.append(disclosure("Reasoning", element("div", message.reasoning_content, "prose")));
   const content = entryContent(entry);
   if (
     typeof content === "string" &&
-    !(entry.html !== undefined && content === "Displayed HTML preview.")
+    !(entry.html !== undefined && content === "Displayed HTML preview.") &&
+    !(entry.image && (legacyImageReceipt(entry) || content === imageReference(position + 1)))
   )
     row.append(entry.verbatim ? toolOutput(content) : formatted(content, entry, nextPreview));
   if (Array.isArray(content))
     for (const part of content) {
-      if (part.type === "text") row.append(formatted(part.text, part, nextPreview));
-      if (part.type === "image") row.append(imagePart(part.file));
-      if (part.type === "document") row.append(disclosure(part.name, element("pre", part.text)));
+      if (part.type === "image") appendImage(row, part.file, undefined, part.name);
+      else if (part.type === "document") row.append(disclosure(part.name, element("pre", part.text)));
+      else {
+        let text = part.text;
+        if (part.mail) {
+          const [, sender, body] = mailEnvelope.exec(text);
+          if (part === content[0]) row.firstChild.firstChild.textContent = sender;
+          else row.append(stamp(sender));
+          text = body;
+        }
+        row.append(formatted(text, part, nextPreview));
+      }
     }
-  if (entry.image) row.append(imagePart(entry.image, entry.imagePrompt));
+  if (entry.image) appendImage(row, entry.image, entry.imagePrompt);
   if (entry.html !== undefined) row.append(preview(entry.html, nextPreview()));
   if (entry.problem) row.append(element("p", entry.problem, "failed"));
   else if (entry.stats?.finish === "length")
     row.append(element("p", "Output limit reached", "caption"));
   if (entry.failed) row.classList.add("failed");
   drawToolCalls(row, entry, pending);
-  if (entry.stats && (message?.role || entry.role) === "assistant")
+  if (entry.stats && ((message?.role || entry.role) === "assistant" || entry.stats.timings))
     row.append(savedReplyStats(entry.stats));
   return row;
 }
-function executableTool(entry, call) {
+function executableTool(entry, call, session = thread) {
   const name = call.function.name;
+  if (entry.settings?.agents && (session === thread ? byId("agents").checked : session.settings.agents)) {
+    const tool = agentTools.find((tool) => tool.function.name === name);
+    if (tool) return tool;
+  }
   if (
     name === compactTool.function.name &&
     entry.settings?.compactTool &&
@@ -350,12 +442,24 @@ function executableTool(entry, call) {
   if (name === htmlTool.function.name && entry.offeredHTML) return htmlTool;
   if (name === imageTool.function.name && catalog.get(entry.imageModel)?.loom.endpoint === images)
     return imageTool;
-  return offeredMcp(entry.settings, name);
+  return offeredMcp(entry.settings, name, session === thread ? undefined : session.settings.mcp || []);
+}
+// A redraw can replace the controls while a tool is still running.
+const toolTimers = new WeakMap();
+function toolClock(call) {
+  let clock = toolTimers.get(call);
+  if (!clock) {
+    clock = element("span", undefined, "reply-phase");
+    clock.role = "timer";
+    toolTimers.set(call, clock);
+  }
+  return clock;
 }
 function drawToolCalls(row, entry, pending) {
   for (const call of entry.message?.tool_calls || []) {
     const box = element("div", undefined, "tool");
     const tool = executableTool(entry, call);
+    const { name } = call.function;
     let source = call.function.arguments;
     if (tool === codeTool) {
       try {
@@ -364,20 +468,15 @@ function drawToolCalls(row, entry, pending) {
         box.append(element("div", error.message, "failed"));
       }
     }
-    const details = disclosure(call.function.name + " · " + call.id, element("pre", source));
+    const details = disclosure(name + " · " + call.id, element("pre", source));
     box.append(details);
     if (pending.get(call.id) === call) {
       if (tool) {
+        details.firstChild.append(" ", toolClock(call));
         details.open = tool === codeTool;
-        const label = tool.server
-          ? "Run MCP · " + tool.name
-          : tool === codeTool
-            ? "Run JavaScript"
-            : tool === htmlTool
-              ? "Show preview"
-              : tool === compactTool
-                ? "Compact chat"
-                : "Generate image · " + entry.imageModel;
+        const label = tool === imageTool
+          ? "Generate · " + entry.imageModel
+          : "Run · " + (tool.name || name);
         box.append(
           button(
             label,
@@ -387,23 +486,35 @@ function drawToolCalls(row, entry, pending) {
       }
       const manual = element("textarea");
       manual.rows = 2;
-      manual.setAttribute("aria-label", "Tool result");
+      manual.ariaLabel = "Tool result";
       const submit = button(
         "Return result",
         toolAction(call, () => {
-          if (!manual.value.trim()) throw new Error("Enter a tool result");
+          if (!manual.value.trim()) throw Error("Enter a result");
           return toolResult(call, manual.value);
         }),
       );
-      const manualBox = element("div");
-      manualBox.append(manual, submit);
-      box.append(disclosure("Supply result", manualBox));
+      box.append(disclosure("Supply result", manual, submit));
     }
     row.insertBefore(box, row.querySelector(":scope > .reply-stats"));
   }
 }
+// Keep following across layout changes until the reader moves. Parked and
+// idle rows remain reachable below the last active row.
+let followedTop;
+function latestPosition() {
+  return Math.max(0, viewport.scrollTop + activity.bottom(transcript) - viewport.getBoundingClientRect().bottom);
+}
 function followingLatest() {
-  return transcript.scrollHeight - transcript.clientHeight - transcript.scrollTop < 36;
+  if (activity.list.scrollTop) return false;
+  if (viewport.scrollTop === followedTop) return true;
+  const distance = latestPosition() - viewport.scrollTop;
+  return distance >= -1 && distance < 36;
+}
+function drawActivity() {
+  const follow = followingLatest();
+  activity.draw(chats.peers, thread);
+  if (follow) showLatest();
 }
 function comparisonRow(answer, stats, original, index) {
   if (!original) return answer;
@@ -412,32 +523,19 @@ function comparisonRow(answer, stats, original, index) {
     ["Original", drawEntry(original, new Map(), index + "/original"), original.stats],
     ["Comparison", answer, stats],
   ]) {
-    const section = element("section"),
-      usage = data?.usage;
-    const cached = usage?.prompt_tokens_details?.cached_tokens;
-    const timing = data?.firstText == null ? "—" : Math.round(data.firstText) + " ms";
-    const label = element("header", name + " · " + (data?.model || "—"));
-    const caption = element(
-      "div",
-      timing +
-        " first text · " +
-        (cached == null ? "—" : usage.prompt_tokens - cached) +
-        " fresh · " +
-        (cached ?? "—") +
-        " cached · " +
-        (usage?.completion_tokens ?? "—") +
-        " output",
-      "caption",
-    );
-    section.append(label, caption, row);
+    const section = element("section");
+    const usage = data?.usage, cached = usage?.prompt_tokens_details?.cached_tokens;
+    section.append(element("header", name), element("small",
+      (data?.firstText == null ? "—" : Math.round(data.firstText) + " ms") + " first text · " +
+      (cached == null ? "—" : usage.prompt_tokens - cached) + " fresh", "caption"), row);
     pair.append(section);
   }
   return pair;
 }
 function turnActions(entry, index) {
   const actions = element("div", undefined, "turn-actions");
-  const text = entry.html ?? entryText(entry);
-  if (text) actions.append(copyButton("Copy", text));
+  const text = entry.html ?? entryText(entry, false);
+  if (text && !entry.image) actions.append(copyButton("Copy text", text));
   if (isUserTurn(entry, index, thread.entries))
     actions.append(
       button(
@@ -458,22 +556,24 @@ function turnActions(entry, index) {
         ),
       );
   }
-  const versions = alternatives.get(index);
+  const versions = chats.alternatives.get(index);
   if (versions?.length) {
     const select = selectChoices([
       ["Alternatives (" + versions.length + ")", ""],
       ...versions.map((row) => [chatTitle(row), row.id]),
     ]);
     select.className = "turn-picker";
-    select.setAttribute("aria-label", "Open an alternative");
+    select.ariaLabel = "Open an alternative";
     select.disabled = !!active;
-    select.onchange = workspaceAction(() => openChat(select.value));
+    select.onchange = () => switchChat(select.value);
     actions.append(select);
   }
   return actions;
 }
 function showLatest() {
-  transcript.scrollTop = transcript.scrollHeight;
+  activity.list.scrollTop = 0;
+  viewport.scrollTop = latestPosition();
+  followedTop = viewport.scrollTop;
 }
 function appendReply(row, follow = followingLatest()) {
   transcript.append(row);
@@ -490,7 +590,7 @@ function peerReceipt(peer) {
 // actions in place so later turns cannot restart the user's running UI.
 const renderedTurns = new WeakMap();
 function redraw(follow = followingLatest()) {
-  const pending = unfinished();
+  const receipts = new Map(), pending = unfinished(thread, receipts);
   const heads = new Map();
   for (let i = thread.parent?.count || thread.importedCount || 0; i < thread.entries.length; ++i) {
     const entry = thread.entries[i];
@@ -503,16 +603,14 @@ function redraw(follow = followingLatest()) {
     let row;
     if (saved?.entry === entry && saved.session === thread) {
       row = saved.row;
-      if (entry.message?.tool_calls?.length) {
+      // Settled tools keep their open disclosures as other agents report.
+      if (entry.message?.tool_calls && row.querySelector(".tool textarea")) {
         for (const tool of row.querySelectorAll(":scope > .tool")) tool.remove();
         drawToolCalls(row, entry, pending);
       }
     } else {
-      row = drawEntry(entry, pending, i);
-      const heading = element("div", undefined, "turn-heading"),
-        stamp = row.firstChild;
-      stamp.replaceWith(heading);
-      heading.append(stamp);
+      row = (receipts.get(entry) && receiptRow(entry, receipts.get(entry))) || drawEntry(entry, pending, i);
+      if (!receipts.get(entry)) foldEvent(row, entry);
       const next = comparisonRow(row, entry.stats, entry.against, i);
       if (current) {
         releaseURLs(current);
@@ -520,6 +618,7 @@ function redraw(follow = followingLatest()) {
       } else transcript.append(next);
       if (!entry.partial) renderedTurns.set(next, { entry, row, session: thread });
     }
+    if (row.classList.contains("agent-receipt")) return;
     const actions = turnActions(entry, i);
     if ((entry.message?.role || entry.role) === "assistant" && !entry.partial && !entry.problem) {
       let count = i + 1;
@@ -531,14 +630,12 @@ function redraw(follow = followingLatest()) {
       const fork = button(
         live ? "Fork here" : "Fork from history",
         workspaceAction(() => startFork(count, entry, live)),
+        "fork-turn",
       );
-      fork.className = "fork-turn";
-      fork.title = live
-        ? "Fork this reply using its retained KV cache"
-        : "Start a chat with the history through this reply";
+      if (live) fork.title = "Reuse KV cache";
       actions.append(fork);
     }
-    const heading = row.firstElementChild;
+    const heading = row.querySelector(".turn-heading");
     heading.children[1]?.remove();
     heading.append(actions);
   });
@@ -547,14 +644,16 @@ function redraw(follow = followingLatest()) {
     releaseURLs(stale);
     stale.remove();
   }
+  showWaitClocks(transcript, waitEnds(thread), cancelWaitButton);
+  activity.draw(chats.peers, thread);
+  if (liveRows.has(thread)) transcript.append(liveRows.get(thread));
   drawBranch();
-  if (thread.entries.at(-1)?.message?.role === "tool" && !pending.size) {
-    const resume = button(
+  if (thread.entries.at(-1)?.message?.role === "tool" && !pending.size && !agentWaiting(thread)) {
+    transcript.lastChild.append(button(
       "Continue with results",
       guarded(() => submitTurn("continue")),
-    );
-    resume.className = "continue-tools";
-    transcript.lastChild.append(resume);
+      "continue-tools",
+    ));
   }
   const stats = thread.entries.findLast((entry) => entry.stats)?.stats;
   metrics(stats);
@@ -580,7 +679,7 @@ async function openChat(id) {
   const selected = await getChat(id);
   if (!selected) {
     await historyMenu();
-    throw new Error("This chat no longer exists.");
+    throw Error("Chat deleted");
   }
   selectThread(selected);
   await restoreChat();
@@ -592,9 +691,8 @@ async function restoreChat() {
     } catch (error) {
       notice("Checkpoint release pending · " + error.message, true);
     }
-    drawBranch();
   }
-  await historyMenu();
+  await historyMenu(true);
   redraw();
 }
 async function startFork(count, entry, live, action) {
@@ -645,10 +743,10 @@ function compareTurn(index) {
       (!imagesInHistory || model.input_modalities.includes("image")),
   );
   if (!peers.length) {
-    notice("No prepared chat model accepts this history", true);
+    notice("No compatible chat model", true);
     return;
   }
-  const model = selectChoices(peers.map((peer) => [peer.id, peer.id]));
+  const model = selectChoices(peers.map((peer) => [peer.id]));
   model.value = (peers.find((peer) => peer.id !== original.model) || peers[0]).id;
   const presets = project.presets || [];
   const selection = selectChoices([
@@ -734,21 +832,24 @@ async function releaseCheckpoint() {
     throw error;
   }
 }
+const sourceChat = button("", () => switchChat(sourceChat.value));
 function drawBranch() {
   const box = byId("branch"),
     parent = thread.parent,
+    origin = parent?.id || thread.family,
     pin = thread.checkpoint;
   box.replaceChildren();
-  box.hidden = !parent;
+  if (agentPending(thread) && !workers.has(thread) && !unfinished(thread).size && thread.settings.agents) {
+    box.append(button("Resume agent", () => wake(thread)));
+  }
+  if (!origin) return;
+  const source = chats.labels.get(origin);
+  if (source) {
+    sourceChat.textContent = chatTitle(source);
+    sourceChat.value = origin;
+    box.append(parent ? "Forked from " : "Agent of ", sourceChat);
+  } else box.append(parent ? "Fork source deleted" : "Parent chat deleted");
   if (!parent) return;
-  if ([...byId("threads").options].some((option) => option.value === parent.id)) {
-    const origin = button(
-      parent.title,
-      workspaceAction(() => openChat(parent.id)),
-    );
-    origin.title = "Open parent chat";
-    box.append("Forked from ", origin);
-  } else box.append("Forked from a deleted chat");
   const first = thread.entries.find(
     (e, i) =>
       i >= parent.count &&
@@ -784,7 +885,7 @@ function drawBranch() {
         ? "KV checkpoint unconfirmed"
         : "KV checkpoint · " +
             pin.position.toLocaleString() +
-            (pin.position === 1 ? " token" : " tokens"),
+            " tok",
     );
   const release = button(
     pin.release ? "Release checkpoint" : "Fork from history",
@@ -794,90 +895,99 @@ function drawBranch() {
       notice();
     }),
   );
-  release.title = "Release the reserved KV cache and keep the conversation history";
+  release.title = "Release KV cache";
   box.append(release);
 }
 function toolAction(call, work) {
   return guarded(async () => {
-    if (active || unfinished().get(call.id) !== call) return;
-    const controller = new AbortController();
-    active = controller;
-    controls();
-    try {
-      await work(controller.signal);
-      controller.signal.throwIfAborted();
-      notice();
-    } catch (error) {
-      if (!controller.signal.aborted) throw error;
-      notice("Stopped waiting");
-      return;
-    } finally {
-      active = undefined;
-      redraw();
-    }
-    if (byId("auto-tools").checked && !unfinished().size) await submitTurn("continue");
+    if (unfinished(thread).get(call.id) !== call) return;
+    if (!(await withStop("Running " + call.function.name, "Stopped waiting", work))) return;
+    notice();
+    if (agentWaiting(thread)) wake(thread);
+    else if (byId("auto-tools").checked && !unfinished(thread).size) await submitTurn("continue");
   });
 }
-async function toolResult(call, content, display = {}) {
+async function toolResult(call, content, display = {}, session = thread) {
+  if (typeof content !== "string") content = receiveImages(content, display, session.entries.length + 1);
   const message = { role: "tool", tool_call_id: call.id, content };
-  thread.entries.push({ message, ...display });
-  redraw();
-  await remember();
-  return message;
+  toolTimers.delete(call);
+  session.entries.push({ message, ...display });
+  update(session);
+  await remember(session);
 }
-async function runTool(entry, call, tool, signal) {
+async function runTool(entry, call, tool, signal, session = thread) {
   signal.throwIfAborted();
-  if (tool.server) {
-    notice("Calling MCP · " + tool.name + "…");
-    let result;
-    try {
-      result = await callMcp(tool, call.function.arguments, signal);
-    } catch (error) {
-      result = {
-        failed: true,
-        text: signal.aborted ? "Stopped waiting for MCP · " + tool.name : "MCP · " + error.message,
-      };
-    }
-    return toolResult(call, result.text, { failed: result.failed, verbatim: true });
-  }
+  activity.tool(session, call, true);
+  const clock = toolClock(call), start = performance.now();
+  const tick = () => {
+    clock.textContent = "Running · " + Math.floor((performance.now() - start) / 1000) + " s";
+  };
+  tick();
+  const timer = setInterval(tick, 1000);
   const display =
-    tool === codeTool ? { verbatim: true } : tool === imageTool ? { model: entry.imageModel } : {};
+    tool.server || tool === codeTool
+      ? { verbatim: true }
+      : tool === imageTool
+        ? { model: entry.imageModel }
+        : {};
   let content, summary;
   try {
-    const argument = toolArgument(call, tool.function.parameters.required[0]);
-    if (tool === compactTool) {
-      if (entry.message.tool_calls.length !== 1) throw Error("Call compact_chat alone");
-      summary = argument;
-      content = "Summary received.";
-    } else if (tool === codeTool) {
-      notice("Running JavaScript…");
-      const result = await runJavaScript(argument, signal);
+    const agent = agentTools.includes(tool);
+    const argument = tool.server || agent
+      ? call.function.arguments
+      : toolArgument(call, tool.function.parameters.required[0]);
+    if (agent) {
+      const key = session.entries.indexOf(entry) + "." + entry.message.tool_calls.indexOf(call);
+      const args = agentArguments(call, tool);
+      if (tool === waitTool) {
+        session.working = false;
+        display.waitedAt = Date.now();
+        if (args.timeout_seconds) session.waitUntil = Math.min(session.waitUntil ?? Infinity, display.waitedAt + 1000 * args.timeout_seconds);
+        content = waitingMessage;
+      } else content = await agents.invoke(session, call.function.name, args, key);
+      if (tool === agentTools[0]) await historyMenu();
+    } else if (display.verbatim) {
+      const result = tool.server
+        ? await callMcp(tool, argument, signal)
+        : await runJavaScript(argument, signal);
       content = result.text;
       display.failed = result.failed;
     } else if (tool === htmlTool) {
       display.html = argument;
       content = "";
+    } else if (tool === compactTool) {
+      if (entry.message.tool_calls.length !== 1) throw Error("Call compact_chat alone");
+      summary = argument;
+      content = "Received.";
     } else {
-      notice("Generating image · " + display.model);
-      display.image = await generateImage(display.model, argument, signal);
+      const { image, timings } = await generateImage(display.model, argument, signal, entry.settings);
       signal.throwIfAborted();
+      display.image = image;
+      if (timings) display.stats = {
+        model: display.model, timings, elapsed: performance.now() - start, arrivals: [], finish: "image",
+      };
       display.imagePrompt = argument;
-      content = "Generated image with " + display.model + ".";
+      content = imageReference(session.entries.length + 1);
     }
   } catch (error) {
-    signal.throwIfAborted();
-    content = tool === imageTool ? "Image generation failed: " + error.message : String(error);
+    if (!tool.server) signal.throwIfAborted();
+    content = signal.aborted ? "Stopped waiting for MCP · " + tool.name : String(error);
     display.failed = true;
+  } finally {
+    clearInterval(timer);
+    activity.tool(session, call, false);
+    clock.textContent = "";
   }
-  const result = await toolResult(call, content, display);
+  await toolResult(call, content, display, session);
   if (summary) await compactConversation(selectedModel(), settings(), signal, summary);
-  return result;
 }
 function showFiles() {
   byId("files").replaceChildren(
     ...attachments.map((file) => {
       const remove = button(partName(file) + " ×", () => {
         attachments = attachments.filter((other) => other !== file);
+        if (file.type === "image" && file.name)
+          prompt.value = prompt.value.replaceAll(file.name, "");
         showFiles();
       });
       remove.disabled = Boolean(active);
@@ -898,15 +1008,16 @@ function acceptsFiles(model) {
 function composerDraft() {
   return { text: prompt.value, files: attachments, project: thread.project };
 }
-function selectThread(value, draft = drafts.get(value.id)) {
+function selectThread(value, draft = drafts.get(value.id), replace = false) {
   inspectorToggle.ariaExpanded = "false";
   if (thread && thread !== value && (prompt.value || attachments.length))
     drafts.set(thread.id, composerDraft());
   else if (thread) drafts.delete(thread.id);
+  if (thread !== value) releaseIdle(thread);
   thread = value;
-  if (!incognito) {
-    setConversationLocation(value.revision ? "#session/" + value.id : "#project/" + project.id);
-  }
+  agents.live.set(value.id, value);
+  const saved = incognito ? privateChats.has(value.id) : value.revision;
+  if (!traversing) setConversationLocation(value.id, saved ? undefined : project.id, replace);
   if (catalog.has(value.model)) models.value = value.model;
   else if (
     value.importedCount &&
@@ -931,8 +1042,16 @@ function userEntry(content) {
 function continuationInput() {
   return { ...userEntry("Continue."), automatic: true };
 }
-async function chatBody(model, entries, user, values, signal, replay = false) {
+async function chatBody(model, entries, user, values, signal, replay = false, session = thread) {
   const tools = offeredTools(values);
+  if (values.agents) {
+    const spawn = tools[0] = structuredClone(agentTools[0]);
+    const fields = spawn.function.parameters.properties;
+    fields.model.enum = [...catalog.values()].filter(isChatModel).map((m) => m.id);
+    const choices = await projectPresets(session);
+    if (choices.length) fields.preset.enum = choices.map((p) => p.name);
+    else delete fields.preset;
+  }
   // Replays already contain the original input. A fresh tool-result continuation
   // can carry its own input note without changing any tool's returned value.
   const previous = entries.findLast((entry) => entry.message?.role === "assistant")?.settings;
@@ -941,8 +1060,8 @@ async function chatBody(model, entries, user, values, signal, replay = false) {
   const history = await messages(input ? [...entries, input] : entries, signal);
   if (values.system) history.unshift({ role: "system", content: values.system });
   const body = {
-    model: model.id,
     messages: history,
+    model: model.id,
     stream: true,
     stream_options: { include_usage: true },
     ...chatSettings(values),
@@ -950,56 +1069,72 @@ async function chatBody(model, entries, user, values, signal, replay = false) {
   if (tools.length) body.tools = tools;
   return { body, input };
 }
+function insertAtCursor(text) {
+  prompt.setRangeText(text, prompt.selectionStart, prompt.selectionEnd, "end");
+}
 function composerMessage(text) {
   if (!attachments.length) return userEntry(text);
   const parts = text ? [{ type: "text", text }] : [];
   return userEntry(parts.concat(attachments));
 }
-function tokenReadout(id, measure) {
+function tokenReadout(id, measure, changed) {
   const output = byId(id);
-  let owner, previous, timer, controller;
+  let owner, previous;
+  function show(value) {
+    const text = typeof value === "number" ? value.toLocaleString() : value;
+    if (output.value !== text) output.value = text;
+    changed?.(owner, value);
+  }
+  const refresh = debounce(async (signal, model, input) => {
+    try {
+      const count = await measure(model, input, signal);
+      if (!signal.aborted) show(count);
+    } catch (error) {
+      if (signal.aborted) return;
+      const title = "Token count unavailable";
+      const detail = button("n/a", () => ask(title, [element("p", error.message)]));
+      detail.title = detail.ariaLabel = title + " · " + error.message;
+      output.replaceChildren(detail);
+      changed?.(owner, "—");
+    }
+  });
   return (model, input) => {
     if (model === owner && input === previous) return;
     if (model !== owner) output.parentElement.hidden = !model;
     owner = model;
     previous = input;
-    clearTimeout(timer);
-    controller?.abort();
-    const placeholder = input == null ? "—" : "…";
-    if (output.value !== placeholder) output.value = placeholder;
-    if (input == null) return;
-    controller = new AbortController();
-    const { signal } = controller;
-    timer = setTimeout(async () => {
-      try {
-        const count = await measure(model, input, signal);
-        if (!signal.aborted) output.value = count.toLocaleString();
-      } catch (error) {
-        if (!signal.aborted) {
-          const title = "Token count unavailable";
-          const detail = button("n/a", () => ask(title, [element("p", error.message)]));
-          detail.title = detail.ariaLabel = title + " · " + error.message;
-          output.replaceChildren(detail);
-        }
-      }
-    }, 350);
+    if (input == null || typeof input === "number") {
+      refresh();
+      show(input ?? "—");
+    } else {
+      show("…");
+      refresh(350, model, input);
+    }
   };
 }
 async function countText(model, content, signal) {
-  const result = await (await post("/tokenize", { model: model.id, content }, signal)).json();
+  const result = await postJSON("/tokenize", { model: model.id, content }, signal);
   return result.tokens.length;
 }
 const systemTokens = tokenReadout("system-tokens", countText);
 const templateTokens = tokenReadout("template-tokens", countText);
 const promptTokens = tokenReadout("prompt-tokens", async (model, draft, signal) => {
   const values = settings();
-  const entry = composerMessage(userText(draft.text, values));
+  const entry = draft.text || attachments.length ? composerMessage(userText(draft.text, values)) : null;
   const { body } = await chatBody(model, thread.entries, entry, values, signal);
   signal.throwIfAborted();
-  return inputTokens(body, signal);
+  return body.messages.length ? inputTokens(body, signal) : 0;
+}, (model, count) => {
+  if (!model?.context_length) return;
+  let label = count;
+  if (typeof count === "number") {
+    const percent = 100 * count / model.context_length;
+    label = percent > 0 && percent < 0.1 ? "<0.1" : (Math.round(percent * 10) / 10).toLocaleString();
+  }
+  byId("context-percent").textContent = label;
 });
 async function inputTokens(body, signal) {
-  return (await (await post(chat + "/input_tokens", body, signal)).json()).input_tokens;
+  return (await postJSON(chat + "/input_tokens", body, signal)).input_tokens;
 }
 function canCompact(model) {
   return (
@@ -1012,23 +1147,26 @@ async function compactConversation(model, values, signal, summary, automatic = f
   const source = thread;
   const handoff = userEntry(summaryPrompt(values));
   const { body } = await chatBody(model, source.entries, handoff, values, signal, true);
-  notice("Compacting conversation…");
+  notice("Compacting…");
+  let capture;
   if (summary === undefined) {
     const { stream_options, max_tokens, stop, ...request } = body;
     request.stream = false;
     if (request.tools) request.tool_choice = "none";
+    capture = recordRequest(source.entries, request);
     // A separate request leaves the original chat's named KV endpoint intact.
-    const result = await (await post(chat, request, signal)).json();
+    const result = await postJSON(chat, request, signal);
     const choice = result.choices?.[0];
     summary = choice?.message?.content;
     if (choice?.finish_reason !== "stop" || choice.message.tool_calls?.length || !summary?.trim())
-      throw Error("Compaction needs a complete text summary");
+      throw Error("Incomplete compaction summary");
   }
   const child = forkSession(source, source.entries.length, model.id, values);
   child.title = "Compact · " + source.title;
   child.named = true;
   const reply = {
     compaction: true,
+    request: capture,
     message: { role: "assistant", content: summary },
     model: model.id,
     settings: values,
@@ -1043,7 +1181,7 @@ async function compactConversation(model, values, signal, summary, automatic = f
     ]);
     if (after >= before) {
       if (automatic) return false;
-      throw Error("Summary would not shorten this chat");
+      throw Error("Summary is no shorter");
     }
     receipt += " · " + before.toLocaleString() + " → " + after.toLocaleString() + " input tokens";
   }
@@ -1066,7 +1204,7 @@ async function autoCompact(model, values, body, signal) {
   return compactConversation(model, values, signal, undefined, true);
 }
 function updateDeleteAction() {
-  byId("delete-chat").disabled = !byId("draft-chat").hidden && !prompt.value && !attachments.length;
+  byId("delete-chat").disabled = !draftChat.hidden && !prompt.value && !attachments.length;
 }
 function draftChanged() {
   const text = prompt.value.trim(),
@@ -1080,8 +1218,8 @@ function draftChanged() {
     acceptsFiles(model) &&
     route &&
     (text || attachments.length);
-  byId("send").disabled = Boolean(active) || (command ? command.disabled : !ready);
-  byId("send").textContent = command
+  sendButton.disabled = Boolean(operation()) || (command ? command.disabled : !ready);
+  sendButton.textContent = command
     ? command.firstChild.textContent
     : route === images
       ? "Generate"
@@ -1093,65 +1231,80 @@ function draftChanged() {
   const counting = !active && !(text && [...commands.keys()].some((key) => key.startsWith(text)));
   // Any edit may change history, attachments, tools, or framing. The raw
   // fields reuse a completed or pending count when their model and text match.
-  const prepared = chatModel?.loom.input_tokens ? model : null;
-  promptTokens(prepared, prepared && counting && ready ? { text } : null);
+  const prepared = chatModel?.loom.input_tokens;
+  if (!active) {
+    const last = thread?.entries.at(-1);
+    const usage = chatModel?.context_length && last?.model === chatModel.id && !last.partial
+      ? last.stats?.usage : null;
+    let count = usage ? usage.prompt_tokens + usage.completion_tokens : null;
+    if (prepared && counting && (ready ||
+        (count == null && !text && !attachments.length && !waitingForTools && !thread?.checkpoint?.error))) {
+      count = { text };
+    }
+    promptTokens(prepared || chatModel?.context_length ? model : null, count);
+  }
   const raw = chatModel?.loom.tokenize ? model : null;
   const fields = raw && counting && byId("prompt-options").open;
   systemTokens(raw, (fields && byId("system").value) || null);
   templateTokens(raw, (fields && userText(text, { template: byId("template").value })) || null);
 }
-function beginReply(model) {
+function beginReply(model, session = thread) {
   const start = performance.now(),
     stats = { model: model.id, arrivals: [] };
   const kind =
     model.loom.endpoint === chat ? "text" : model.loom.endpoint === images ? "image" : "audio";
-  const activity = watchReplyStats(stats, start, kind, metrics);
-  const row = card("assistant");
-  row.firstChild.textContent += "  /  " + model.id;
-  row.append(activity.node);
-  appendReply(row);
-  return { stats, start, activity, row };
+  const observer = watchReplyStats(stats, start, kind, (stats, live) => {
+    if (session === thread) {
+      const output = live?.latest?.[1];
+      metrics(stats, output, live?.prompt);
+      if (kind === "text" && model.context_length && model.id === selectedModel()?.id) {
+        const used = stats.usage ? stats.usage.prompt_tokens + stats.usage.completion_tokens
+          : live?.prompt ? live.prompt.total_tokens + (output ?? 0) : null;
+        promptTokens(model, used);
+      }
+    }
+    activity.sample(session, stats, live);
+  });
+  const row = card("assistant", model.id);
+  row.append(observer.node);
+  if (session === thread) appendReply(row);
+  return { stats, start, activity: observer, row };
 }
-async function generateText(model, signal, values, response, turn) {
+async function generateText(session, body, signal, values, response, turn) {
   const { stats, start, activity, row } = turn;
   const follow = followingLatest();
   const message = { role: "assistant", content: "" };
   const entry = {
     message,
-    model: model.id,
+    model: body.model,
+    request: recordRequest(session.entries, body),
     settings: values,
     stats,
     offeredHTML: values.htmlTool,
     imageModel: values.imageModel,
     partial: true,
   };
-  if (thread.pendingPeer) {
-    entry.against = thread.pendingPeer;
-    delete thread.pendingPeer;
+  if (session.pendingPeer) {
+    entry.against = session.pendingPeer;
+    delete session.pendingPeer;
   }
-  const index = thread.entries.push(entry) - 1;
-  const content = element("div", undefined, "prose");
-  const live = document.createTextNode("");
-  content.append(live);
-  const reasonText = document.createTextNode(""),
-    reason = disclosure("Reasoning", reasonText);
+  const content = document.createTextNode(""), reasoning = document.createTextNode("");
+  const reason = disclosure("Reasoning", reasoning);
+  row.append(reason, element("div", content, "prose"), activity.node);
   reason.hidden = true;
-  row.append(reason, content, activity.node);
-  appendReply(comparisonRow(row, stats, entry.against, index), follow);
-  let paint = 0,
-    textDelta = "",
-    reasonDelta = "",
-    finish;
+  const visible = comparisonRow(row, stats, entry.against, session.entries.length);
+  liveRows.set(session, visible);
+  if (session === thread) appendReply(visible, follow);
+  let paint, finish;
   const calls = [];
   function flush() {
     paint = 0;
-    const pinned = followingLatest();
-    if (textDelta) live.appendData(textDelta);
-    if (reasonDelta) {
+    const pinned = session === thread && followingLatest();
+    content.appendData(message.content.slice(content.length));
+    if (message.reasoning_content) {
       reason.hidden = false;
-      reasonText.appendData(reasonDelta);
+      reasoning.appendData(message.reasoning_content.slice(reasoning.length));
     }
-    textDelta = reasonDelta = "";
     if (pinned) showLatest();
   }
   try {
@@ -1161,60 +1314,153 @@ async function generateText(model, signal, values, response, turn) {
       if (stats.arrivals.length === 128) stats.arrivals.shift();
       stats.arrivals.push(elapsed);
       if (chunk.usage) stats.usage = chunk.usage;
+      if (chunk.timings) stats.timings = chunk.timings;
       const choice = chunk.choices[0];
       const delta = choice?.delta;
       if (delta?.content || delta?.reasoning_content || delta?.tool_calls?.length)
         stats.firstDelta ??= elapsed;
       if (delta?.content) {
         stats.firstText ??= elapsed;
-        textDelta += delta.content;
         message.content += delta.content;
       }
       if (delta?.reasoning_content) {
-        reasonDelta += delta.reasoning_content;
         message.reasoning_content = (message.reasoning_content || "") + delta.reasoning_content;
       }
       if (delta?.tool_calls) appendCalls(calls, delta.tool_calls);
+      if (delta?.tool_calls?.some((part) => part.function?.name) ||
+          (calls.length && delta?.content && message.content === delta.content))
+        foldEvent(row, entry, calls);
       activity.stream(chunk.id, delta, calls.at(-1)?.function.name);
       if (choice?.finish_reason) finish = choice.finish_reason;
       if (!paint) paint = requestAnimationFrame(flush);
     }
-    if (!finish) throw new Error("Chat stream had no finish reason");
+    if (!finish) throw Error("Missing finish reason");
     if (calls.length) {
       if (
         calls.some((call) => !call.id || !call.function.name) ||
         new Set(calls.map((call) => call.id)).size !== calls.length
       )
-        throw new Error("Incomplete tool call identity");
+        throw Error("Incomplete tool call ID");
       message.tool_calls = calls;
     }
     stats.finish = finish;
     entry.partial = calls.length > 0 && finish !== "tool_calls";
-    if (entry.partial)
-      entry.problem =
-        "Generation ended at " + finish + ". Tool actions are unavailable for this partial turn.";
+    if (entry.partial) entry.problem = "Skipped incomplete tool calls · " + finish;
   } catch (error) {
-    entry.problem = signal.aborted ? "Stopped · partial answer" : error.message;
+    entry.problem = signal.aborted ? session.interruption || "Stopped · partial answer" : error.message;
     throw error;
   } finally {
     cancelAnimationFrame(paint);
+    liveRows.delete(session);
+    if (signal.reason !== "pagehide") session.entries.push(entry);
     activity.end();
   }
   return entry;
 }
+function postChat(session, body, signal, pin) {
+  const headers = {};
+  if (!incognito) {
+    headers["X-Loom-Session"] = session.id;
+    if (pin) headers["X-Loom-Checkpoint"] = session.id;
+  }
+  return post(chat, body, signal, headers);
+}
+
+// A foreground chat and a delegated session publish the same assistant turn,
+// execute its granted siblings, then continue with their committed result order.
+async function textStep(session, values, response, turn, signal, automatic, body, pin) {
+  const entry = await generateText(session, body, signal, values, response, turn);
+  if (pin) pin.release = true;
+  const calls = entry.message.tool_calls;
+  if (!automatic || entry.partial || !calls?.length) return false;
+  if (session.checkpoint?.release) await releaseCheckpoint();
+  else await remember(session);
+  update(session);
+  const first = session.entries.length;
+  const jobs = calls.map(async (call) => {
+    const tool = executableTool(entry, call, session);
+    if (tool && (!tool.server || tool.auto)) await runTool(entry, call, tool, signal, session);
+  });
+  for (const job of await Promise.allSettled(jobs))
+    if (job.status === "rejected") throw job.reason;
+  signal.throwIfAborted();
+  if (unfinished(session).size || agentWaiting(session)) return false;
+  body.messages.push(entry.message, ...session.entries.slice(first).map((entry) => entry.message));
+  return true;
+}
+
+function wake(session) {
+  if (!session || !agentPending(session) || workers.has(session) ||
+      (!session.interruption && ((!session.settings.agents && !session.working) || unfinished(session).size))) return;
+  if (session === thread && active) {
+    deferredWake = session;
+    return;
+  }
+  const controller = new AbortController();
+  agents.live.set(session.id, session);
+  workers.set(session, controller);
+  guarded(async () => {
+    const { signal } = controller;
+    try {
+      while (agentPending(session)) {
+        // A saved answer only needs its receipt delivered. An accepted input
+        // needs inference. Unanswered tool calls always wait for a user.
+        if (session.interruption) {
+          settleInterruption(session);
+          await remember(session);
+        }
+        const reply = agentReply(session);
+        if (reply) {
+          await agents.finish(session, reply);
+          if (signal.aborted) break;
+          continue;
+        }
+        const model = catalog.get(session.model), values = { ...session.settings, compactTool: false };
+        acceptMail(session);
+        // Claim the revision before running inference or any model tools.
+        await remember(session);
+        update(session);
+        try {
+          if (!isChatModel(model)) throw Error("Unknown chat model: " + session.model);
+          const { body, input } = await chatBody(model, session.entries, null, values, signal, false, session);
+          if (input) session.entries.push(input);
+          let more;
+          do {
+            const response = await postChat(session, body, signal);
+            more = await textStep(session, values, response, beginReply(model, session),
+              signal, values.autoTools !== false, body);
+          } while (more);
+        } catch (error) {
+          if (signal.reason === "pagehide") return;
+          if (!session.interruption && !session.entries.at(-1)?.problem)
+            session.entries.push({ role: "assistant", problem: signal.aborted ? "Stopped" : error.message });
+        }
+        await remember(session);
+        update(session);
+        if (!session.interruption && unfinished(session).size && !agentReply(session)) break;
+      }
+    } finally {
+      workers.delete(session);
+      if (session !== thread) releaseIdle(session);
+      update(session);
+      await historyMenu();
+    }
+    if (signal.aborted && session.inbox?.length) wake(session);
+  })();
+}
 async function submitTurn(mode = "send", spoken) {
   const voiceTurn = mode === "voice";
-  if ((active && !voiceTurn) || unfinished().size) return;
+  if ((operation() && !voiceTurn) || unfinished(thread).size) return;
   const continuation = mode === "continue" || mode === "replay";
   const pin = thread.checkpoint?.release ? undefined : thread.checkpoint;
-  if (pin?.error) throw new Error("Choose Fork from history to continue this chat");
+  if (pin?.error) throw Error("Choose Fork from history");
   if (mode === "continue") {
     const index = thread.entries.findLastIndex(
       (entry) => !entry.partial && entry.message?.tool_calls?.length,
     );
     const owner = index < (thread.importedCount || 0) ? models.value : thread.entries[index]?.model;
     if (!isChatModel(catalog.get(owner)))
-      throw new Error("Select an available chat model to continue with tool results");
+      throw Error("Select a chat model");
     if (models.value !== owner) {
       models.value = owner;
       selectModel();
@@ -1222,28 +1468,27 @@ async function submitTurn(mode = "send", spoken) {
   }
   const model = selectedModel(),
     route = model?.loom.endpoint;
-  if (!modes.has(route)) throw new Error("Select a prepared model");
+  if (!modes.has(route)) throw Error("Select a model");
   if (pin && pin.model !== model.id)
-    throw new Error("The pinned model is unavailable. Choose Fork from history to change models.");
-  const draft = voiceTurn ? spoken : prompt.value,
+    throw Error("Release checkpoint to switch models");
+  const draft = voiceTurn ? spoken.text : prompt.value,
     input = draft.trim(),
     files = voiceTurn ? [] : attachments;
   if (!continuation && !input && !files.length) return;
-  if (mode === "send" && !acceptsFiles(model)) throw new Error(incompatibleFiles);
+  if (mode === "send" && !acceptsFiles(model)) throw Error(incompatibleFiles);
   const values = mode === "replay" ? { ...thread.settings, mcp: mcpSettings().mcp } : settings();
   const text = route === chat ? userText(input, values) : input;
   thread.settings = values;
-  if (route === speech && !byId("voice").value.trim())
-    throw new Error("Enter a voice ID from this deployment");
+  if (route === speech) requireVoice();
   const controller = voiceTurn ? active : new AbortController();
+  const { signal } = controller;
   inspectorToggle.ariaExpanded = "false";
   active = controller;
   controls();
   showFiles();
   notice("Working…");
   showLatest();
-  let turn = beginReply(model),
-    admitted = false;
+  let turn = beginReply(model), detached, admitted = false;
   const before = thread.entries.length;
   try {
     let inputEntry = continuation
@@ -1251,41 +1496,29 @@ async function submitTurn(mode = "send", spoken) {
         ? continuationInput()
         : null
       : voiceTurn
-        ? userEntry(text)
+        ? { ...userEntry(text), stats: spoken.stats }
         : route === chat
           ? composerMessage(text)
           : { role: "user", text };
-    let body, headers, response;
+    let body, response;
     if (route === chat) {
-      let request = await chatBody(
-        model,
-        thread.entries,
-        inputEntry,
-        values,
-        controller.signal,
-        mode === "replay",
-      );
+      let request = await chatBody(model, thread.entries, inputEntry, values, signal, mode === "replay");
       if (
         !pin &&
         mode !== "replay" &&
-        (await autoCompact(model, values, request.body, controller.signal))
+        (await autoCompact(model, values, request.body, signal))
       ) {
         inputEntry ??= continuationInput();
-        request = await chatBody(model, thread.entries, inputEntry, values, controller.signal);
+        request = await chatBody(model, thread.entries, inputEntry, values, signal);
       }
       body = request.body;
-      headers = incognito ? {} : { "X-Loom-Session": thread.id };
-      response = await post(
-        chat,
-        body,
-        controller.signal,
-        pin ? { ...headers, "X-Loom-Checkpoint": thread.id } : headers,
-      );
+      response = await postChat(thread, body, signal, pin);
       inputEntry = request.input;
       admitted = true;
     }
     if (inputEntry) {
-      controller.signal.throwIfAborted();
+      signal.throwIfAborted();
+      resumeWait(thread, inputEntry);
       thread.entries.push(inputEntry);
       if (!continuation) {
         if (draft !== text) inputEntry.draft = draft;
@@ -1306,78 +1539,54 @@ async function submitTurn(mode = "send", spoken) {
     if (route === chat) {
       const automatic =
         byId("auto-tools").checked && !(mode === "replay" && thread.parent?.action === "compare");
+      // Ordinary agent turns can finish under their own controller while the
+      // user visits a peer. Voice, checkpoints, and compaction own the composer
+      // or may select a new branch during the operation.
+      if (values.agents && !voiceTurn && !pin && !values.compactAt && !values.compactTool) {
+        detached = thread;
+        workers.set(detached, controller);
+        active = undefined;
+        controls();
+      }
       for (;;) {
-        const entry = await generateText(model, controller.signal, values, response, turn);
-        if (pin) pin.release = true;
-        const calls = entry.message.tool_calls;
-        if (!automatic || entry.partial || !calls?.length) break;
-        // Persist the complete call before any side effect. Restoring history
-        // exposes unresolved calls without replaying a browser or model action.
-        if (thread.checkpoint?.release) await releaseCheckpoint();
-        else await remember();
-        redraw();
-        const results = [];
-        const source = thread;
-        for (const call of calls) {
-          controller.signal.throwIfAborted();
-          const tool = executableTool(entry, call);
-          if (tool && (!tool.server || tool.auto))
-            results.push(await runTool(entry, call, tool, controller.signal));
-        }
-        controller.signal.throwIfAborted();
-        if (results.length !== calls.length) break;
-        // Only these messages are new. Retain the prepared history, including
-        // any encoded attachments, for every request in this user action.
-        body.messages.push(entry.message, ...results);
-        if (thread !== source || (await autoCompact(model, values, body, controller.signal))) {
-          const request = await chatBody(
-            model,
-            thread.entries,
-            continuationInput(),
-            values,
-            controller.signal,
-          );
+        const source = detached || thread;
+        if (!(await textStep(source, values, response, turn, signal, automatic, body, pin))) break;
+        if (!detached && (thread !== source || (await autoCompact(model, values, body, signal)))) {
+          const request = await chatBody(model, thread.entries, continuationInput(), values, signal);
           body = request.body;
-          headers = incognito ? {} : { "X-Loom-Session": thread.id };
           thread.entries.push(request.input);
           await remember();
           redraw();
         }
-        turn = beginReply(model);
-        notice("Continuing with tool results…");
-        response = await post(chat, body, controller.signal, headers);
+        turn = beginReply(model, detached || thread);
+        if (!detached || detached === thread) notice("Continuing…");
+        response = await postChat(detached || thread, body, signal);
       }
-    } else if (route === images) {
-      const image = await generateImage(model.id, text, controller.signal, values);
-      thread.entries.push({
-        role: "assistant",
-        model: model.id,
-        settings: values,
-        image,
-        imagePrompt: text,
-        stats: turn.stats,
-      });
-      turn.stats.finish = "image";
     } else {
-      await speak(model.id, text, values, controller.signal, (frames) => {
-        turn.stats.frames = frames;
-      });
-      turn.stats.finish = "played";
-      thread.entries.push({
-        role: "assistant",
-        model: model.id,
-        settings: values,
-        text: "Played " + turn.stats.frames + " PCM frames",
-        stats: turn.stats,
-      });
+      const reply = { role: "assistant", model: model.id, settings: values, stats: turn.stats };
+      if (route === images) {
+        const { image, timings } = await generateImage(model.id, text, signal, values, values.seed);
+        reply.image = image;
+        if (timings) turn.stats.timings = timings;
+        reply.imagePrompt = text;
+        turn.stats.finish = "image";
+      } else {
+        await speak(model.id, text, values, signal, (frames) => {
+          turn.stats.frames = frames;
+        });
+        reply.text = "Played " + turn.stats.frames + " PCM frames";
+        turn.stats.finish = "played";
+      }
+      thread.entries.push(reply);
     }
-    notice();
+    if (!detached || detached === thread) notice();
   } catch (error) {
-    let problem = controller.signal.aborted ? "Stopped waiting" : error.message;
+    const owner = detached || thread;
+    let problem = signal.aborted ? "Stopped waiting" : error.message;
     if (pin && !pin.release) {
       if (!admitted && error.message.includes("does not extend the named checkpoint"))
         problem =
-          "This input changed the cached prefix. Restore the previous settings or choose Fork from history.";
+          "Prefix changed · restore settings or fork from history";
       if (!admitted && error.status === 404) pin.error = problem;
       if (admitted) {
         thread.entries.length = before;
@@ -1394,31 +1603,38 @@ async function submitTurn(mode = "send", spoken) {
         problem,
         stats: turn.stats,
       });
-    if (mode === "replay" && thread.entries.length === before) {
-      thread.entries.push({
+    if (mode === "replay" && owner.entries.length === before) {
+      owner.entries.push({
         message: { role: "assistant", content: "" },
         model: model.id,
         settings: values,
         partial: true,
         problem,
         stats: turn.stats,
-        against: thread.pendingPeer,
+        against: owner.pendingPeer,
       });
-      delete thread.pendingPeer;
+      delete owner.pendingPeer;
     }
-    notice(problem, !controller.signal.aborted);
+    if (owner === thread) notice(problem, !signal.aborted);
     if (voiceTurn) {
       if (!admitted && !prompt.value) prompt.value = draft;
       throw error;
     }
   } finally {
     turn.activity.end();
+    const owner = detached || thread;
     try {
-      if (thread.checkpoint?.release) await releaseCheckpoint();
-      else await remember();
+      if (owner.checkpoint?.release) await releaseCheckpoint();
+      else await remember(owner);
+      const reply = agentReply(owner);
+      if (!owner.interruption && reply && !unfinished(owner).size) await agents.finish(owner, reply);
       await historyMenu();
     } finally {
-      if (!voiceTurn) active = undefined;
+      if (detached) {
+        workers.delete(owner);
+        if (owner !== thread) releaseIdle(owner);
+      } else if (!voiceTurn) active = undefined;
+      if (!signal.aborted || owner.interruption) wake(owner);
       redraw();
       showFiles();
     }
@@ -1434,6 +1650,8 @@ async function withStop(starting, stopped, work) {
   notice(starting);
   try {
     await work(controller.signal);
+    controller.signal.throwIfAborted();
+    return true;
   } catch (error) {
     if (!controller.signal.aborted) throw error;
     notice(stopped);
@@ -1445,11 +1663,8 @@ async function withStop(starting, stopped, work) {
 async function voiceChat() {
   if (active) return;
   const values = settings();
-  if (!values.voice?.trim()) {
-    byId("voice").focus();
-    throw new Error("Enter a voice ID before starting a call");
-  }
-  return withStop("Opening microphone…", "Voice chat ended", async (signal) => {
+  requireVoice();
+  return withStop("Opening microphone…", "Call ended", async (signal) => {
     inspectorToggle.ariaExpanded = "false";
     const context = new AudioContext();
     let stream;
@@ -1460,19 +1675,19 @@ async function voiceChat() {
       for (;;) {
         signal.throwIfAborted();
         track.enabled = true;
-        notice("Voice chat · listening");
+        notice("Listening…");
         const recording = await record(null, signal, () => {}, { stream, context });
         track.enabled = false;
-        notice("Voice chat · transcribing");
-        const text = await transcribe(values.recognizer, recording, signal);
-        if (!text.trim()) continue;
-        await submitTurn("voice", text);
+        notice("Transcribing…");
+        const transcript = await transcribe(values.recognizer, recording, signal);
+        if (!transcript.text.trim()) continue;
+        await submitTurn("voice", transcript);
         const reply = thread.entries.findLast((entry) => entry.message?.role === "assistant");
         if (reply?.message.tool_calls?.length || !reply?.message.content) {
-          notice("Voice chat paused · continue in the transcript");
+          notice("Voice paused · continue in chat");
           break;
         }
-        notice("Voice chat · speaking");
+        notice("Speaking…");
         await speak(values.reader, reply.message.content, values, signal, () => {}, context);
       }
     } finally {
@@ -1481,18 +1696,21 @@ async function voiceChat() {
     }
   });
 }
+function requireVoice() {
+  const voice = byId("voice");
+  if (voice.value.trim()) return;
+  byId("audio-settings").open = true;
+  if (inspectorToggle.offsetWidth) inspectorToggle.ariaExpanded = "true";
+  voice.focus();
+  throw Error("Enter a voice ID");
+}
 async function readAloud(text) {
   if (active) return;
-  if (!byId("voice").value.trim()) {
-    byId("audio-settings").open = true;
-    if (inspectorToggle.offsetWidth) inspectorToggle.ariaExpanded = "true";
-    byId("voice").focus();
-    throw new Error("Enter a voice ID, then choose Read aloud");
-  }
+  requireVoice();
   const values = settings();
-  return withStop("Reading aloud…", "Playback stopped", async (signal) => {
+  return withStop("Speaking…", "Stopped", async (signal) => {
     const frames = await speak(values.reader, text, values, signal, () => {});
-    notice("Read aloud · " + frames.toLocaleString() + " frames played");
+    notice(frames.toLocaleString() + " frames played");
   });
 }
 async function dictate(file) {
@@ -1506,7 +1724,7 @@ async function dictate(file) {
     : new Promise((resolve) => {
         endRecording = resolve;
       });
-  const model = byId("recognizer").value;
+  const model = recognizer.value;
   return withStop(
     file ? "Transcribing…" : "Opening microphone…",
     "Dictation cancelled",
@@ -1518,10 +1736,11 @@ async function dictate(file) {
         endRecording = undefined;
         controls();
         notice("Transcribing…");
-        const text = await transcribe(model, audio, signal);
-        prompt.setRangeText(text, prompt.selectionStart, prompt.selectionEnd, "end");
+        const { text, stats } = await transcribe(model, audio, signal);
+        insertAtCursor(text);
         prompt.focus();
-        notice("Dictation inserted · " + model);
+        notice("Transcribed · " + model);
+        if (stats) byId("notice").append(" · ", timingButton(stats));
       } finally {
         endRecording = undefined;
       }
@@ -1529,107 +1748,53 @@ async function dictate(file) {
   );
 }
 function exportChat() {
-  return withStop("Preparing download…", "Export cancelled", async (signal) => {
+  return withStop("Exporting…", "Cancelled", async (signal) => {
     const link = await conversationDownload(thread, signal);
-    notice("Conversation export · ");
-    byId("notice").append(link);
+    notice(link);
     link.click();
   });
 }
 function compactChat() {
   const model = selectedModel();
-  return withStop("Compacting conversation…", "Compaction stopped", (signal) =>
+  return withStop("Compacting…", "Stopped", (signal) =>
     compactConversation(model, settings(), signal),
   );
 }
 const commands = new Map();
-for (const [name, id, run] of [
-  ["/export", "export-chat", exportChat],
-  ["/compact", "compact", compactChat],
-]) {
-  const control = byId(id);
-  commands.set(name, control);
-  control.onclick = guarded(async () => {
-    const source = thread.id;
-    await run();
-    const saved = drafts.get(source);
-    if (saved?.text.trim() === name) saved.text = "";
-    if (prompt.value.trim() === name) {
-      prompt.value = "";
-      draftChanged();
-    }
-  });
-}
-byId("compose").onsubmit = (event) => {
-  event.preventDefault();
-  const command = commands.get(prompt.value.trim());
-  if (command) command.click();
-  else guarded(submitTurn)();
-};
-byId("compact-tool").onchange = () => redraw();
-byId("mcp").onclick = workspaceAction(async () => {
-  const draft = await manageMcp();
-  if (!draft) return;
-  restoreMcp({ mcp: draft });
-  thread.settings = { ...thread.settings, mcp: mcpSettings().mcp };
-  await remember();
-  await historyMenu();
-  notice("MCP tools saved to chat");
-});
-byId("import-chat").onclick = () => byId("import-file").click();
-inspectorToggle.onclick = () => {
-  const open = inspectorToggle.ariaExpanded !== "true";
-  inspectorToggle.ariaExpanded = String(open);
-  if (open) byId("inspector").focus({ preventScroll: true });
-};
-prompt.oninput = draftChanged;
-document.querySelector("aside").addEventListener("input", draftChanged);
-byId("prompt-options").ontoggle = draftChanged;
+
 async function startChat() {
   selectThread(newThread());
   await historyMenu();
   prompt.focus();
 }
-byId("new").onclick = workspaceAction(startChat);
-byId("undo").onclick = workspaceAction(() => editTurn(lastUserTurn()));
-const switchChat = workspaceAction((id) => (id === "+" ? startChat() : openChat(id)));
-const rename = workspaceAction(async (name) => {
-  thread.title = name;
-  thread.named = true;
+
+const switchChat = workspaceAction(openChat);
+async function editChat(fields, message) {
+  Object.assign(thread, fields);
   await remember();
   await historyMenu();
-});
-function findHistory() {
+  if (message) notice(message);
+}
+const changeChat = workspaceAction(editChat);
+function findHistory(peers) {
   if (active) return;
+  async function search(needle, signal) {
+    if (!needle) return peers ? chats.peers : chats.choices;
+    if (!peers && !incognito)
+      return (await searchSessions(database, project.id, needle, signal)).sort(chatOrder);
+    const matches = (text) => text.toLowerCase().includes(needle);
+    const rows = peers ? chats.peers : [...privateChats.values()].sort(chatOrder);
+    return rows.filter(
+      (row) => matches(row.title) ||
+        (peers ? matches(address(row)) : row.entries.some((entry) => matches(entryText(entry)))),
+    );
+  }
   findChats(
-    async (needle) =>
-      (incognito
-        ? [...privateChats.values()].filter(
-            (row) =>
-              row.title.toLowerCase().includes(needle) ||
-              row.entries.some((entry) => entryText(entry).toLowerCase().includes(needle)),
-          )
-        : await searchSessions(database, project.id, needle)
-      ).sort(chatOrder),
-    switchChat,
-    chatTitle,
+    peers ? "Agents" : "Find chat", peers ? "Name or ID" : "Title or message",
+    search, switchChat, choiceTitle,
   );
 }
-byId("threads").onchange = (event) => {
-  const choice = event.target.value;
-  event.target.value = thread.id;
-  if (choice === "-") askDelete(false);
-  else if (choice === "find") findHistory();
-  else if (choice === "rename") askName("Rename chat", thread.title, "Rename", rename);
-  else if (choice === "pin")
-    workspaceAction(async () => {
-      thread.pinned = !thread.pinned;
-      await remember();
-      await historyMenu();
-    })();
-  else if (choice === "import") byId("import-chat").click();
-  else switchChat(choice);
-};
+
 function chooseFiles(id, accept) {
   const picker = byId(id);
   picker.onchange = () => {
@@ -1638,37 +1803,19 @@ function chooseFiles(id, accept) {
     if (files.length) accept(files);
   };
 }
-chooseFiles(
-  "import-file",
-  workspaceAction(async ([file]) => {
-    notice("Reading " + file.name + "…");
-    const session = await conversationImport(file, project.id);
-    await remember(session);
-    selectThread(session);
-    await historyMenu();
-    notice("Imported · " + session.title);
-  }),
-);
+
 async function selectProject(id) {
   await projectMenu(id);
-  selectThread(newThread());
-  await historyMenu();
+  await startChat();
 }
 const switchProject = workspaceAction(selectProject);
-byId("projects").onchange = (event) => {
-  const id = event.target.value;
-  event.target.value = project.id;
-  if (id === "-") askDelete(true);
-  else if (id === "+") askName("New project", "", "Create", newProject, 90);
-  else switchProject(id);
-};
-const newProject = workspaceAction(async (name) => {
-  await selectProject((await createProject(database, name)).id);
-  prompt.focus();
-});
+
+const newProject = workspaceAction(async (name) =>
+  selectProject((await createProject(database, name)).id),
+);
 async function releaseDeletedPins() {
   const pending = await pendingReleases(database);
-  const failures = [];
+  let failure;
   for (const pin of pending) {
     try {
       await checkpointWork(pin.id, async () => {
@@ -1676,11 +1823,11 @@ async function releaseDeletedPins() {
         await finishRelease(database, pin.id);
       });
     } catch (error) {
-      failures.push(error.message);
+      failure ??= error.message;
     }
   }
-  if (failures.length) {
-    notice("KV checkpoint release pending · " + failures[0] + " ", true);
+  if (failure !== undefined) {
+    notice("Checkpoint release pending · " + failure + " ", true);
     byId("notice").append(
       button(
         "Retry release",
@@ -1693,20 +1840,25 @@ async function releaseDeletedPins() {
   }
 }
 const deleteSelected = workspaceAction(async (projectId, chatId, message) => {
-  const listed = [
-    ...byId("threads").querySelectorAll("#pinned-chats option, #recent-chats option"),
-  ].map((option) => option.value);
-  const index = listed.indexOf(chatId);
-  const adjacent = chatId && (listed[index + 1] || listed[index - 1]);
+  const index = chats.choices.findIndex((row) => row.id === chatId);
+  const adjacent = chats.labels.has(thread.family)
+    ? thread.family
+    : (chats.choices[index + 1] || chats.choices[index - 1])?.id;
+  for (const [id, session] of agents.live)
+    if (chatId ? id === chatId : session.project === projectId) {
+      workers.get(session)?.abort();
+      waitControl.clear(id);
+      agents.live.delete(id);
+    }
   if (incognito) privateChats.delete(chatId);
   else {
     await deleteFromWorkspace(database, projectId, chatId);
     await projectMenu(projectId);
   }
-  const next = adjacent && await getChat(adjacent);
-  if (next && next.title === thread.title && chatLabels.has(next.id))
+  const next = chatId && adjacent && await getChat(adjacent);
+  if (next?.title === thread.title)
     message += " · Now showing " + chatTitle(next);
-  selectThread(next || newThread());
+  selectThread(next || newThread(), undefined, true);
   for (const [id, draft] of drafts)
     if (chatId ? id === chatId : draft.project === projectId) drafts.delete(id);
   notice(message);
@@ -1717,176 +1869,277 @@ const deleteSelected = workspaceAction(async (projectId, chatId, message) => {
 function askDelete(wholeProject) {
   const projectId = project?.id,
     chatId = wholeProject ? undefined : thread.id;
-  const draft = !wholeProject && !byId("draft-chat").hidden;
+  const draft = !wholeProject && !draftChat.hidden;
   const name = wholeProject ? project.name : chatTitle(thread);
   const action = wholeProject ? "Delete project" : draft ? "Discard draft" : "Delete chat";
   const title = draft ? "Discard this draft?" : "Delete “" + name + "”?";
   let detail = wholeProject
-    ? "All chats and forks in this project will be removed from this browser."
+    ? "Removes every chat."
     : draft
-      ? "The unsent message and its attachments will be cleared."
-      : "Forks keep the messages they inherited from this chat.";
-  if (chatLabels.get(chatId)?.shared)
-    detail = "Several chats share this title. " + detail;
+      ? "Clears text and attachments."
+      : "Forks keep their history.";
+  if (chats.labels.get(chatId)?.shared)
+    detail = "Shared chat title. " + detail;
   const message = draft
     ? "Draft discarded"
     : (wholeProject ? "Project deleted · " : "Chat deleted · ") + name;
   ask(title, [element("p", detail)], action, () => deleteSelected(projectId, chatId, message), true);
 }
-byId("save-settings").onclick = guarded(async () => {
-  const selected = thread;
-  thread.settings = settings();
-  thread.model = models.value;
-  await remember();
-  if (thread === selected) {
-    await historyMenu();
-    notice(incognito ? "Settings applied in memory" : "Session settings saved");
-  }
-});
+
 async function changeProject(change) {
   if (incognito) change(project);
   else project = await updateProject(database, project.id, change);
 }
-byId("defaults").onclick = workspaceAction(async () => {
-  const values = settings();
-  await changeProject((row) => {
-    row.settings = values;
-  });
-  notice("Project defaults saved");
-});
+
 function presetMenu(selected = "") {
-  const select = byId("presets");
-  select.replaceChildren(
-    new Option("Choose a preset…", ""),
-    ...(project.presets || []).map((preset) => new Option(preset.name, preset.name)),
+  selectChoices(
+    [["Choose a preset…", ""], ...(project.presets || []).map((preset) => [preset.name])],
+    presetPicker, selected,
   );
-  select.value = selected;
 }
-byId("presets").onchange = () => {
-  const preset = project.presets?.find((item) => item.name === byId("presets").value);
-  if (preset) {
-    restoreSettings(preset.settings);
-    notice("Applied · " + preset.name);
-  }
-  controls();
-};
-byId("new-preset").onclick = guarded(() => {
-  const values = settings();
-  askName(
-    "Save named preset",
-    "",
-    "Save",
-    workspaceAction(async (name) => {
-      await changeProject((row) => {
-        const presets = (row.presets ??= []);
-        if (presets.some((item) => item.name === name))
-          throw new Error("This preset name is already in use");
-        presets.push({ name, settings: values });
-      });
-      presetMenu(name);
-      notice("Preset saved · " + name);
-    }),
-  );
-});
-byId("remove-preset").onclick = () => {
-  const name = byId("presets").value;
-  ask(
-    "Remove preset “" + name + "”?",
-    [],
-    "Remove",
-    workspaceAction(async () => {
-      await changeProject((row) => {
-        row.presets = (row.presets || []).filter((preset) => preset.name !== name);
-      });
-      presetMenu();
-      notice("Preset removed");
-    }),
-  );
-};
-const attachFiles = workspaceAction(async (files) => {
+
+const attachFiles = workspaceAction(async (files, paste) => {
   const model = selectedModel();
-  if (!isChatModel(model)) throw new Error("Select a chat model to attach files");
+  if (!isChatModel(model)) throw Error("Select a chat model");
   const parts = await Promise.all(
     files.map((file) => attachment(file, model.input_modalities.includes("image"))),
   );
+  if (paste) insertAtCursor(namePastedImages(parts, attachments));
   attachments = attachments.concat(parts);
   showFiles();
   notice();
 });
-chooseFiles("upload", attachFiles);
-for (const type of ["dragover", "drop"])
-  byId("compose").addEventListener(type, (event) => {
-    if (!event.dataTransfer.types.includes("Files")) return;
-    event.preventDefault();
-    if (type === "drop") attachFiles([...event.dataTransfer.files]);
-  });
-byId("mic").onclick = guarded(() => dictate());
-chooseFiles(
-  "recording",
-  guarded(([file]) => dictate(file)),
-);
-byId("voice-chat").onclick = guarded(voiceChat);
-byId("refresh").onclick = guarded(discover);
-byId("stop").onclick = () => active?.abort?.();
-models.onchange = () => {
-  selectModel();
-  showFiles();
-};
-document.addEventListener("keydown", (event) => {
-  if (document.querySelector("dialog[open]")) return;
-  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
-    event.preventDefault();
-    findHistory();
-    return;
-  }
-  if ((event.ctrlKey || event.metaKey) && event.key === "Enter" && !byId("send").disabled) {
-    event.preventDefault();
-    byId("compose").requestSubmit();
-  } else if (event.key === "Escape") {
-    if (active) active.abort?.();
-    else if (inspectorToggle.ariaExpanded === "true" && inspectorToggle.offsetWidth) {
-      inspectorToggle.ariaExpanded = "false";
-      inspectorToggle.focus();
-    }
-  }
-});
 
-guarded(async () => {
-  let missing;
-  if (incognito) {
-    project = { id: "private", name: "Incognito", settings: {} };
-    document.querySelector("main").spellcheck = false;
-    for (const field of document.querySelectorAll("input, textarea")) field.autocomplete = "off";
-    for (const key of ["project-picker", "defaults"]) byId(key).hidden = true;
-    thread = newThread();
-  } else {
-    database = await openWorkspace();
-    const [kind, id] = location.hash.slice(1).split("/");
-    if (kind === "session" && id) {
-      thread = await readSession(database, id);
-      if (!thread) missing = "chat";
-    }
-    await projectMenu(thread?.project ?? (kind === "project" ? id : "local"));
-    if (kind === "project" && id && id !== project.id) missing = "project";
-    thread ??= newThread();
+async function restoreLocation(initialize = false) {
+  traversing = false;
+  const { id, project: owner } = conversationLocation();
+  let selected = id && await getChat(id);
+  const projectId = selected?.project || owner || "local";
+  if (!incognito && project?.id !== projectId) await projectMenu(projectId);
+  const missing = owner ? owner !== project.id && "project" : id && !selected && "chat";
+  selected ||= newThread(owner === project.id ? id : undefined);
+  if (initialize) {
+    thread = selected;
+    await loadMcp(database);
+    await discover();
   }
-  await loadMcp(database);
-  await discover();
-  selectThread(thread);
+  // Back can be pressed again while IndexedDB reads the previous visit.
+  if (traversing) return;
+  selectThread(selected, undefined, true);
   await restoreChat();
-  if (incognito) notice("Incognito · this tab keeps the conversation in memory");
-  if (missing) notice("This " + missing + " no longer exists.");
-  const main = document.querySelector("main");
-  main.inert = false;
-  main.setAttribute("aria-busy", "false");
-  if (!incognito) await releaseDeletedPins();
-})();
-window.addEventListener("pagehide", () => {
-  active?.abort?.();
-  for (const cancel of [promptTokens, systemTokens, templateTokens]) cancel(null, null);
-});
-window.addEventListener("pageshow", (event) => {
-  if (!event.persisted) return;
-  if (incognito) location.reload();
-  else draftChanged();
-});
+  if (missing) notice("Deleted " + missing);
+}
+
+export function openConversation() {
+  viewport.onscroll = () => {
+    if (viewport.scrollTop !== followedTop) followedTop = undefined;
+  };
+  for (const [name, id, run] of [
+    ["/export", "export-chat", exportChat],
+    ["/compact", "compact", compactChat],
+  ]) {
+    const control = byId(id);
+    commands.set(name, control);
+    control.onclick = guarded(async () => {
+      const source = thread.id;
+      await run();
+      const saved = drafts.get(source);
+      if (saved?.text.trim() === name) saved.text = "";
+      if (prompt.value.trim() === name) {
+        prompt.value = "";
+        draftChanged();
+      }
+    });
+  }
+  composer.onsubmit = (event) => {
+    event.preventDefault();
+    const command = commands.get(prompt.value.trim());
+    if (command) command.click();
+    else guarded(submitTurn)();
+  };
+  byId("agents").onchange = byId("compact-tool").onchange = () => redraw();
+  byId("image-tool").onchange = controls;
+  byId("mcp").onclick = workspaceAction(async () => {
+    const draft = await manageMcp();
+    if (!draft) return;
+    restoreMcp({ mcp: draft });
+    await editChat({ settings: { ...thread.settings, mcp: mcpSettings().mcp } }, "Tools saved");
+  });
+  byId("import-chat").onclick = () => byId("import-file").click();
+  inspectorToggle.onclick = () => {
+    const open = inspectorToggle.ariaExpanded !== "true";
+    inspectorToggle.ariaExpanded = String(open);
+    if (open) byId("inspector").focus({ preventScroll: true });
+  };
+  prompt.oninput = draftChanged;
+  document.querySelector("aside").addEventListener("input", draftChanged);
+  byId("prompt-options").ontoggle = draftChanged;
+  byId("new").onclick = workspaceAction(startChat);
+  byId("rename-chat").onclick = () => askName(
+    "Rename chat", thread.title, "Rename", (title) => changeChat({ title, named: true }),
+  );
+  byId("pin-chat").onclick = () => changeChat({ pinned: !thread.pinned });
+  byId("undo").onclick = workspaceAction(() => editTurn(lastUserTurn()));
+  threads.onchange = () => {
+    const choice = threads.value;
+    threads.value = thread.id;
+    if (choice === "-") askDelete(false);
+    else if (choice === "find" || choice === "agents") findHistory(choice === "agents");
+    else switchChat(choice);
+  };
+  chooseFiles(
+    "import-file",
+    workspaceAction(async ([file]) => {
+      notice("Importing…");
+      const session = await conversationImport(file, project.id);
+      await remember(session);
+      selectThread(session);
+      await historyMenu();
+      notice("Imported · " + session.title);
+    }),
+  );
+  byId("projects").onchange = (event) => {
+    const id = event.target.value;
+    event.target.value = project.id;
+    if (id === "-") askDelete(true);
+    else if (id === "+") askName("New project", "", "Create", newProject, 90);
+    else switchProject(id);
+  };
+  byId("save-settings").onclick = guarded(() =>
+    changeChat(
+      { settings: settings(), model: models.value }, incognito ? "Applied" : "Settings saved",
+    ),
+  );
+  byId("defaults").onclick = workspaceAction(async () => {
+    const values = settings();
+    await changeProject((row) => {
+      row.settings = values;
+    });
+    notice("Defaults saved");
+  });
+  presetPicker.onchange = () => {
+    const preset = project.presets?.find((item) => item.name === presetPicker.value);
+    if (preset) {
+      if (catalog.has(preset.model) && !models.disabled) {
+        models.value = preset.model;
+        selectModel();
+      }
+      restoreSettings(preset.settings);
+      notice("Applied · " + preset.name);
+    }
+    controls();
+  };
+  byId("new-preset").onclick = guarded(() => {
+    const values = settings();
+    askName(
+      "Save preset",
+      "",
+      "Save",
+      workspaceAction(async (name) => {
+        await changeProject((row) => {
+          const presets = (row.presets ??= []);
+          if (presets.some((item) => item.name === name))
+            throw Error("Preset name in use");
+          presets.push({ name, model: models.value, settings: values });
+        });
+        presetMenu(name);
+        notice("Saved · " + name);
+      }),
+    );
+  });
+  byId("remove-preset").onclick = () => {
+    const name = presetPicker.value;
+    ask(
+      "Remove preset “" + name + "”?",
+      [],
+      "Remove",
+      workspaceAction(async () => {
+        await changeProject((row) => {
+          row.presets = (row.presets || []).filter((preset) => preset.name !== name);
+        });
+        presetMenu();
+        notice("Removed");
+      }),
+    );
+  };
+  chooseFiles("upload", attachFiles);
+  prompt.onpaste = (event) => {
+    const files = [...event.clipboardData.files].filter((file) => file.type.startsWith("image/"));
+    if (!files.length) return;
+    event.preventDefault();
+    if (active) notice("Attach after this turn", true);
+    else attachFiles(files, true);
+  };
+  for (const type of ["dragover", "drop"])
+    composer.addEventListener(type, (event) => {
+      if (!event.dataTransfer.types.includes("Files")) return;
+      event.preventDefault();
+      if (type === "drop") attachFiles([...event.dataTransfer.files]);
+    });
+  mic.onclick = guarded(() => dictate());
+  chooseFiles(
+    "recording",
+    guarded(([file]) => dictate(file)),
+  );
+  byId("voice-chat").onclick = guarded(voiceChat);
+  byId("refresh").onclick = guarded(discover);
+  stopButton.onclick = () => operation() ? operation().abort?.() : cancelWait();
+  models.onchange = () => {
+    selectModel();
+    showFiles();
+  };
+  document.addEventListener("keydown", (event) => {
+    if (document.querySelector("dialog[open]")) return;
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+      event.preventDefault();
+      findHistory();
+      return;
+    }
+    if ((event.ctrlKey || event.metaKey) && event.key === "Enter" && !sendButton.disabled) {
+      event.preventDefault();
+      composer.requestSubmit();
+    } else if (event.key === "Escape") {
+      if (!stopButton.hidden) stopButton.click();
+      else if (inspectorToggle.ariaExpanded === "true" && inspectorToggle.offsetWidth) {
+        inspectorToggle.ariaExpanded = "false";
+        inspectorToggle.focus();
+      }
+    }
+  });
+  addEventListener("popstate", () => {
+    traversing = true;
+    requestedPeer = undefined;
+    if (!workspace.inert) controls();
+  });
+  guarded(async () => {
+    if (incognito) {
+      project = { id: "private", name: "Incognito", settings: {} };
+      workspace.spellcheck = false;
+      for (const field of document.querySelectorAll("input, textarea")) field.autocomplete = "off";
+      for (const key of ["project-picker", "defaults"]) byId(key).hidden = true;
+    } else database = await openWorkspace();
+    await restoreLocation(true);
+    sizeActivity();
+    showLatest();
+    if (incognito) notice("Incognito · this tab only");
+    workspace.inert = false;
+    workspace.ariaBusy = "false";
+    if (traversing) controls();
+    if (!incognito) await releaseDeletedPins();
+  })();
+  window.addEventListener("pagehide", () => {
+    waitControl.close();
+    active?.abort?.();
+    for (const controller of workers.values()) controller.abort("pagehide");
+    for (const cancel of [promptTokens, systemTokens, templateTokens]) cancel(null, null);
+  });
+  window.addEventListener("pageshow", (event) => {
+    if (!event.persisted) return;
+    if (incognito) location.reload();
+    else {
+      agents.live.forEach(waitControl.watch);
+      guarded(() => historyMenu(true))();
+      draftChanged();
+    }
+  });
+}

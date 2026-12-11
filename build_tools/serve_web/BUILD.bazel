@@ -1,16 +1,24 @@
 # Copyright 2026 The IREE Authors
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-load("@aspect_rules_js//js:defs.bzl", "js_binary")
+load("@aspect_rules_js//js:defs.bzl", "js_binary", "js_test")
 load("@loom_web_npm//:defs.bzl", "npm_link_all_packages")
 
 package(default_visibility = ["//visibility:private"])
 
 npm_link_all_packages(name = "node_modules")
 
+js_test(
+    name = "codec_test",
+    data = ["codec.mjs"],
+    entry_point = "codec_test.mjs",
+)
+
 js_binary(
     name = "pack",
     data = [
+        "codec.mjs",
+        "unpack.mjs",
         ":node_modules/@gfx/zopfli",
         ":node_modules/@rollup/wasm-node",
         ":node_modules/@swc/wasm",

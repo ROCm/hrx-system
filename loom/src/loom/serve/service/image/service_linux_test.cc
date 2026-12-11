@@ -566,8 +566,14 @@ class ImageServiceTestBase : public SharedImageServiceFixture<WorkerCount, 1> {
       if (target == "/v1/status") {
         EXPECT_NE(
             response.find(
-                R"("input_modalities":["text"],"output_modalities":["image"],"loom":{"kind":"image","endpoint":"/v1/images/generations","tokenize":false,"status":{"phase":"generating","queued_requests":0,"active_requests":1,"oldest_queued_age_seconds":0.000000000,"oldest_active_age_seconds":)"),
-            std::string::npos);
+                R"("input_modalities":["text"],"output_modalities":["image"],"loom":{"kind":"image","endpoint":"/v1/images/generations","tokenize":false)"),
+            std::string::npos)
+            << response;
+        EXPECT_NE(
+            response.find(
+                R"("status":{"phase":"generating","queued_requests":0,"active_requests":1,"oldest_queued_age_seconds":0.000000000,"oldest_active_age_seconds":)"),
+            std::string::npos)
+            << response;
         const std::string key = "\"oldest_active_age_seconds\":";
         const auto offset = response.find(key);
         ASSERT_NE(offset, std::string::npos);

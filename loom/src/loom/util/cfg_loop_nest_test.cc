@@ -142,6 +142,24 @@ TEST_F(CfgLoopNestTest, CommonAndNestedExitOwnership) {
   IREE_ASSERT_OK(testing::CheckLoopNest(nested_nest));
 }
 
+TEST_F(CfgLoopNestTest, UniqueBackedgeUsesDominanceAndCountsParallelEdges) {
+  // The latch (2) precedes its header (3) in the region.
+  CfgGraph reordered({{3}, {2}, {3}, {1, 4}, {}});
+  const auto single = Build(reordered);
+  const auto* backedge = loom_cfg_loop_nest_unique_backedge(&single, 3);
+  ASSERT_NE(backedge, nullptr);
+  EXPECT_EQ(backedge->source_block_index, 2u);
+  EXPECT_EQ(loom_cfg_loop_nest_unique_backedge(&single, 2), nullptr);
+
+  CfgGraph distinct_latches({{1}, {2, 3, 4}, {1}, {1}, {}});
+  const auto distinct = Build(distinct_latches);
+  EXPECT_EQ(loom_cfg_loop_nest_unique_backedge(&distinct, 1), nullptr);
+
+  CfgGraph parallel_edges({{1}, {2, 3}, {1, 1}, {}});
+  const auto parallel = Build(parallel_edges);
+  EXPECT_EQ(loom_cfg_loop_nest_unique_backedge(&parallel, 1), nullptr);
+}
+
 TEST_F(CfgLoopNestTest, IrreducibleCyclesRetainNaturalSubloops) {
   CheckOracle({{1, 2}, {2, 3}, {1, 3}, {}});
   CheckOracle({{1, 2}, {3}, {3}, {4, 5}, {3, 1}, {2}});

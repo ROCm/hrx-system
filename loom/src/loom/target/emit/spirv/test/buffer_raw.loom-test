@@ -80,10 +80,9 @@ func.def target(@target) @raw_byte_roundtrip(%source: buffer, %source_offset: of
        %byte = OpBitcast %int %33
          %35 = OpIAdd %ulong %target %target_offset
          %36 = OpConvertUToPtr %_ptr_PhysicalStorageBuffer_uchar %35
-         %37 = OpBitcast %uint %byte
-         %38 = OpUConvert %uchar %37
-               OpStore %36 %38 Aligned 1
-         %39 = OpAccessChain %_ptr_StorageBuffer_int %12 %int_0
-               OpStore %39 %byte Aligned 4
+         %37 = OpUConvert %uchar %byte
+               OpStore %36 %37 Aligned 1
+         %38 = OpAccessChain %_ptr_StorageBuffer_int %12 %int_0
+               OpStore %38 %byte Aligned 4
                OpReturn
                OpFunctionEnd

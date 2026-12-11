@@ -24,6 +24,7 @@ from loom.target.arch.spirv.ordinary_vector import (
     BOOLEAN_ORDINARY_VECTOR_COMPONENT_TYPE,
     NATIVE_ORDINARY_VECTOR_LANE_COUNTS,
     ORDINARY_VECTOR_COMPONENT_TYPES,
+    STRUCTURAL_VECTOR_COMPONENT_TYPES,
     OrdinaryVectorComponentKind,
     OrdinaryVectorComponentType,
 )
@@ -474,7 +475,9 @@ def _select_rule(
     component: OrdinaryVectorComponentType, lane_count: int
 ) -> DescriptorRule:
     descriptor = _descriptor(f"spirv.op_select.{_suffix(component, lane_count)}")
-    value_pattern = _source_vector_pattern(component.source_types, lane_count)
+    value_pattern = _source_vector_pattern(
+        component.structural_source_types, lane_count
+    )
     return DescriptorRule(
         source_op=vector.vector_select,
         descriptor=descriptor,
@@ -500,7 +503,7 @@ def _select_rule(
 def _select_rules() -> tuple[DescriptorRule, ...]:
     return tuple(
         _select_rule(component, lane_count)
-        for component in ORDINARY_VECTOR_COMPONENT_TYPES
+        for component in STRUCTURAL_VECTOR_COMPONENT_TYPES
         for lane_count in _LANE_COUNTS
     )
 

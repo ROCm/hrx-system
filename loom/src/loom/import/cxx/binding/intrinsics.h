@@ -25,13 +25,13 @@
 #include "loom/import/cxx/binding/command.h"
 #include "loom/import/cxx/binding/decode.h"
 #include "loom/import/cxx/binding/encoding.h"
-#include "loom/import/cxx/binding/exponent.h"
 #include "loom/import/cxx/binding/fragment.h"
 #include "loom/import/cxx/binding/function_contracts.h"
 #include "loom/import/cxx/binding/index_values.h"
 #include "loom/import/cxx/binding/kernel.h"
 #include "loom/import/cxx/binding/kernel_launch.h"
 #include "loom/import/cxx/binding/launch.h"
+#include "loom/import/cxx/binding/math.h"
 #include "loom/import/cxx/binding/numeric_conversion.h"
 #include "loom/import/cxx/binding/object.h"
 #include "loom/import/cxx/binding/pipeline.h"
@@ -105,7 +105,7 @@ class Intrinsics {
       CheckIntrinsic, KernelLaunchIntrinsic, CommandLaunchIntrinsic,
       CommandParameterIntrinsic, PipelineMemoryIntrinsic,
       PipelineComposeIntrinsic, AddressIntrinsic, NumericConversionIntrinsic,
-      ExponentIntrinsic, ObjectIntrinsic>;
+      MathOutputIntrinsic, ObjectIntrinsic>;
 
   Intrinsics(cxx::TranslationUnit& unit, Diagnostics& diagnostics, Types& types,
              Scalars& scalars, Vectors& vectors, Locations& locations,

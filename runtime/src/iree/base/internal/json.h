@@ -100,6 +100,15 @@ iree_status_t iree_json_consume_value(iree_string_view_t* str,
 // parsed value while preserving the parser's JSONC comment policy in one place.
 iree_status_t iree_json_consume_insignificant(iree_string_view_t* str);
 
+// Copies a validated value with its original delimiters into at most input.size
+// bytes. Strips comments and whitespace. Clearing |preserve_trailing_commas|
+// also converts trailing commas to strict JSON. Strings and numbers retain
+// their original spelling. |output| may alias input.data. Returns bytes
+// written.
+iree_host_size_t iree_json_compact_copy(iree_string_view_t input,
+                                        bool preserve_trailing_commas,
+                                        char* output);
+
 // Consumes the literal |keyword| from |str|.
 // Returns the consumed input span in |out_value| on success. The returned view
 // borrows the input storage, not the |keyword| argument.

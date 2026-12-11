@@ -290,14 +290,25 @@ iree_status_t loom_vector_packet_component_candidate_bits(
   return iree_ok_status();
 }
 
+// A target that supports scalar memory can retain its computation width after
+// an ordinary vector-transfer rejection. Explicit target diagnostics and
+// invalid source memory remain authoritative.
+static bool loom_vector_packet_memory_rejection_blocks_policy(
+    loom_target_contract_query_outcome_t outcome, bool allow_scalar_transfers) {
+  return outcome == LOOM_TARGET_CONTRACT_QUERY_TERMINAL_REJECTION ||
+         outcome == LOOM_TARGET_CONTRACT_QUERY_INVALID_IR ||
+         (outcome == LOOM_TARGET_CONTRACT_QUERY_UNSUPPORTED &&
+          !allow_scalar_transfers);
+}
+
 static iree_status_t loom_vector_packet_memory_chunk_lane_count_select_impl(
     loom_target_legalization_context_t* context, const loom_op_t* op,
     const loom_target_vector_packet_policy_t* policy, loom_type_t vector_type,
     uint32_t maximum_lane_count, uint32_t* out_lane_count,
-    bool* out_contract_handled_candidate) {
+    loom_vector_packet_memory_support_t* out_support) {
   *out_lane_count = 0;
-  if (out_contract_handled_candidate != NULL) {
-    *out_contract_handled_candidate = false;
+  if (out_support != NULL) {
+    *out_support = LOOM_VECTOR_PACKET_MEMORY_UNSUPPORTED;
   }
   uint32_t authored_lane_count = 0;
   if (!loom_vector_packet_static_lane_count(vector_type,
@@ -307,7 +318,10 @@ static iree_status_t loom_vector_packet_memory_chunk_lane_count_select_impl(
 
   uint32_t selected_lane_count = 0;
   uint32_t policy_lane_count = 0;
-  bool contract_handled_candidate = false;
+  bool contract_rejected = false;
+  const bool allow_scalar_transfers = iree_any_bit_set(
+      policy->flags,
+      LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_SCALAR_MEMORY_FOR_COMPUTE);
   bool maximum_candidate_queried = false;
   for (uint8_t i = 0; i < policy->native_bit_count_count; ++i) {
     const uint32_t candidate_lane_count =
@@ -328,8 +342,8 @@ static iree_status_t loom_vector_packet_memory_chunk_lane_count_select_impl(
     IREE_RETURN_IF_ERROR(
         loom_target_legalization_query_contract_with_vector_lane_projection(
             context, op, projection, &query_result));
-    contract_handled_candidate |=
-        query_result.outcome != LOOM_TARGET_CONTRACT_QUERY_UNHANDLED;
+    contract_rejected |= loom_vector_packet_memory_rejection_blocks_policy(
+        query_result.outcome, allow_scalar_transfers);
     if (query_result.outcome == LOOM_TARGET_CONTRACT_QUERY_LEGAL) {
       selected_lane_count = iree_max(selected_lane_count, candidate_lane_count);
     }
@@ -352,23 +366,27 @@ static iree_status_t loom_vector_packet_memory_chunk_lane_count_select_impl(
     IREE_RETURN_IF_ERROR(
         loom_target_legalization_query_contract_with_vector_lane_projection(
             context, op, projection, &query_result));
-    contract_handled_candidate |=
-        query_result.outcome != LOOM_TARGET_CONTRACT_QUERY_UNHANDLED;
+    contract_rejected |= loom_vector_packet_memory_rejection_blocks_policy(
+        query_result.outcome, allow_scalar_transfers);
     if (query_result.outcome == LOOM_TARGET_CONTRACT_QUERY_LEGAL) {
       selected_lane_count = iree_max(selected_lane_count, maximum_lane_count);
     }
   }
   if (selected_lane_count != 0) {
     *out_lane_count = selected_lane_count;
-  } else if (!contract_handled_candidate) {
+    if (out_support != NULL) {
+      *out_support = LOOM_VECTOR_PACKET_MEMORY_NATIVE;
+    }
+  } else if (!contract_rejected) {
     // Some targets retain structural memory selection in a custom Low planner
     // instead of exposing candidate rows through the query contract. Preserve
-    // their declared packet policy only when the contract had no opinion about
-    // any candidate. One handled answer makes the contract authoritative.
+    // that policy when no candidate is classified. Targets with a scalar
+    // memory expansion can also retain computation width through such
+    // transfers.
     *out_lane_count = policy_lane_count;
-  }
-  if (out_contract_handled_candidate != NULL) {
-    *out_contract_handled_candidate = contract_handled_candidate;
+    if (out_support != NULL) {
+      *out_support = LOOM_VECTOR_PACKET_MEMORY_POLICY;
+    }
   }
   return iree_ok_status();
 }
@@ -379,7 +397,7 @@ iree_status_t loom_vector_packet_memory_chunk_lane_count_select(
     uint32_t maximum_lane_count, uint32_t* out_lane_count) {
   return loom_vector_packet_memory_chunk_lane_count_select_impl(
       context, op, policy, vector_type, maximum_lane_count, out_lane_count,
-      /*out_contract_handled_candidate=*/NULL);
+      /*out_support=*/NULL);
 }
 
 iree_status_t loom_vector_packet_load_candidate_bits(
@@ -439,8 +457,9 @@ iree_status_t loom_vector_packet_load_candidate_bits(
 iree_status_t loom_vector_packet_memory_shape_constrain(
     loom_target_legalization_context_t* context, const loom_op_t* op,
     const loom_target_vector_packet_policy_t* policy, loom_type_t vector_type,
-    loom_vector_packet_shape_t* inout_shape, bool* out_supported) {
-  *out_supported = false;
+    loom_vector_packet_shape_t* inout_shape,
+    loom_vector_packet_memory_support_t* out_support) {
+  *out_support = LOOM_VECTOR_PACKET_MEMORY_UNSUPPORTED;
   uint32_t lane_count = 0;
   if (!loom_vector_packet_static_lane_count(vector_type, &lane_count) ||
       lane_count != inout_shape->lane_count || lane_count <= 1) {
@@ -448,23 +467,16 @@ iree_status_t loom_vector_packet_memory_shape_constrain(
   }
 
   uint32_t selected_lane_count = 0;
-  bool contract_handled_candidate = false;
   IREE_RETURN_IF_ERROR(loom_vector_packet_memory_chunk_lane_count_select_impl(
       context, op, policy, vector_type,
       iree_min(inout_shape->chunk_lane_count, lane_count - 1u),
-      &selected_lane_count, &contract_handled_candidate));
-  if (selected_lane_count == 0) {
-    // Preserve the caller's geometric width for targets whose custom Low
-    // planner does not expose any candidate contract rows. Exact component
-    // planning uses the public selector above and instead treats a suffix with
-    // no policy width as a scalar tail.
-    *out_supported = !contract_handled_candidate;
-    return iree_ok_status();
+      &selected_lane_count, out_support));
+  // A target with a geometric policy can retain the caller's width when
+  // there is no narrower candidate. A native selection always has a width.
+  if (selected_lane_count != 0) {
+    inout_shape->chunk_lane_count = selected_lane_count;
+    inout_shape->chunk_count = (lane_count - 1u) / selected_lane_count + 1u;
   }
-
-  inout_shape->chunk_lane_count = selected_lane_count;
-  inout_shape->chunk_count = (lane_count - 1u) / selected_lane_count + 1u;
-  *out_supported = true;
   return iree_ok_status();
 }
 
@@ -1423,9 +1435,12 @@ static iree_status_t loom_vector_packet_select_memory_load_shape(
     *out_selected = true;
     return iree_ok_status();
   }
-  return loom_vector_packet_memory_shape_constrain(
+  loom_vector_packet_memory_support_t support;
+  IREE_RETURN_IF_ERROR(loom_vector_packet_memory_shape_constrain(
       context, op, packetization->policy, footprint.vector_type, inout_shape,
-      out_selected);
+      &support));
+  *out_selected = support != LOOM_VECTOR_PACKET_MEMORY_UNSUPPORTED;
+  return iree_ok_status();
 }
 
 // Selects a retained regular vector partition as an already captured packet

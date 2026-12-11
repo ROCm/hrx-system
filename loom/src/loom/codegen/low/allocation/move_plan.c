@@ -122,13 +122,18 @@ static iree_status_t loom_low_allocation_move_plan_resolve_temporary(
           &context->assignment_map);
   for (uint32_t candidate_ordinal = 0; candidate_ordinal < candidate_count;
        ++candidate_ordinal) {
-    const uint32_t location =
-        uses_explicit_physical_registers
-            ? loom_low_descriptor_set_physical_register_candidate(
-                  context->descriptor_set,
-                  storage_class->descriptor_reg_class_id,
-                  (uint16_t)candidate_ordinal)
-            : candidate_ordinal;
+    // Reservation, retained-write and extent queries consume assignment
+    // coordinates. The copy plan and its liveness index use concrete units.
+    uint32_t location_base = candidate_ordinal;
+    uint32_t location = candidate_ordinal;
+    if (uses_explicit_physical_registers) {
+      const loom_low_physical_candidate_t candidate =
+          loom_low_physical_candidate(context->descriptor_set,
+                                      storage_class->descriptor_reg_class_id,
+                                      (uint16_t)candidate_ordinal);
+      location_base = candidate.location_base;
+      location = candidate.register_id;
+    }
     const loom_low_move_location_t temporary = {
         .location_kind = storage_class->location_kind,
         .descriptor_reg_class_id = storage_class->descriptor_reg_class_id,
@@ -136,7 +141,7 @@ static iree_status_t loom_low_allocation_move_plan_resolve_temporary(
     };
     if (loom_low_allocation_target_constraints_reserved_range_conflicts(
             context->target_constraints, temporary.descriptor_reg_class_id,
-            temporary.location_kind, temporary.location, 1) ||
+            temporary.location_kind, location_base, 1) ||
         loom_low_allocation_storage_liveness_index_is_live_at_point(
             &plan->storage_liveness_index, &temporary,
             group_context->read_point) ||
@@ -144,14 +149,15 @@ static iree_status_t loom_low_allocation_move_plan_resolve_temporary(
                                                      &temporary) ||
         loom_low_allocation_write_interference_temporary_conflicts(
             context->unit_liveness->write_interference, &write_assignments,
-            group_context->write_point, &temporary)) {
+            group_context->write_point, temporary.descriptor_reg_class_id,
+            temporary.location_kind, location_base)) {
       continue;
     }
     *out_temporary = temporary;
     *out_resolved = true;
     loom_low_allocation_target_constraints_record_location_extent(
         context->target_constraints, temporary.descriptor_reg_class_id,
-        temporary.location_kind, temporary.location, 1);
+        temporary.location_kind, location_base, 1);
     return iree_ok_status();
   }
 

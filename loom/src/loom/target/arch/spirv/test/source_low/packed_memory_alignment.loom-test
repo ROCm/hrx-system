@@ -52,7 +52,8 @@ CHECK-COUNT-16: OpStore.storage_buffer.i16 *
 
 // ====
 
-// A word origin retains four-byte alignment within a wider payload.
+// The source owns eight aligned words. The destination only proves byte
+// alignment and retains its byte stores.
 kernel.def @word_origin() {
   %c1 = index.constant 1 : index
   kernel.launch.config workgroups(%c1, %c1, %c1) workgroup_size(%c1, %c1, %c1) : index
@@ -70,8 +71,8 @@ kernel.def @word_origin() {
 
 // ----
 CHECK: * = OpConstant.offset64 4
-CHECK: * = OpConstant.offset64 35
+CHECK: * = OpConstant.offset64 32
 CHECK: * = OpConstant.offset64 0
 CHECK: * = OpConstant.offset64 31
-CHECK-COUNT-32: * = OpLoad.storage_buffer.i8 *
+CHECK-COUNT-8: * = OpLoad.storage_buffer.i32 *
 CHECK-COUNT-32: OpStore.storage_buffer.i8 *

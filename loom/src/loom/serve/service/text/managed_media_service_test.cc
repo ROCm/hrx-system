@@ -402,6 +402,45 @@ TEST_P(ManagedMediaServiceTest,
       0u);
 }
 
+TEST_P(ManagedMediaServiceTest, IdleTrimReleasesResidentModelComponents) {
+  ASSERT_NO_FATAL_FAILURE(Register());
+  ASSERT_NO_FATAL_FAILURE(Activate());
+  ASSERT_NO_FATAL_FAILURE(Activate("image"));
+  ASSERT_NO_FATAL_FAILURE(Control("undrain"));
+  const std::string root = Message("user", "abxa");
+  const auto seed =
+      Content(Read(Send(Request(root, 2), "X-Loom-Session: text\r\n")));
+  ASSERT_EQ(seed, Oracle::Complete("abxa", 2));
+  ASSERT_EQ(Read(Send("", "X-Loom-Session: text\r\n", "/v1/checkpoints/text"))
+                .find("HTTP/1.1 201"),
+            0u);
+  const bool elastic = Field(Parameters("primary"), "backing") == "elastic";
+  ASSERT_NO_FATAL_FAILURE(Control("trim", "", 202));
+  ASSERT_NO_FATAL_FAILURE(FinishOperation());
+  EXPECT_EQ(Field(Field(State(), "status"), "admission"), "open");
+  if (elastic) {
+    EXPECT_EQ(Field(Parameters("primary"), "committed_bytes"), "0");
+    EXPECT_EQ(Field(Parameters("image"), "committed_bytes"), "0");
+    ASSERT_NO_FATAL_FAILURE(Control("trim"));
+  } else {
+    EXPECT_EQ(Field(Parameters("primary"), "active"), "true");
+    EXPECT_EQ(Field(Parameters("image"), "phase"), "declared");
+    ASSERT_NO_FATAL_FAILURE(Control("trim", "", 409));
+  }
+  const auto history =
+      root + "," + Message("assistant", seed) + "," + Message("user", "xx");
+  const auto resumed =
+      Read(Send(Request(history, 4),
+                "X-Loom-Session: fork\r\nX-Loom-Checkpoint: text\r\n"));
+  EXPECT_EQ(Content(resumed), Oracle::Complete("abxa" + seed + "#xx", 4));
+  EXPECT_NE(resumed.find(R"("cached_tokens":5})"), std::string::npos)
+      << resumed;
+  EXPECT_EQ(Field(Parameters("primary"), "active"), "true");
+  ASSERT_EQ(
+      Read(Send("", "", "/v1/checkpoints/text", "DELETE")).find("HTTP/1.1 200"),
+      0u);
+}
+
 TEST_P(ManagedMediaServiceTest, FailedImageWarmupLeavesTextAvailable) {
   ASSERT_NO_FATAL_FAILURE(Register(assets_ + "/missing"));
   ASSERT_NO_FATAL_FAILURE(Activate("image"));

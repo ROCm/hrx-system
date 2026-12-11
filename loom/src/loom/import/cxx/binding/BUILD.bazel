@@ -168,20 +168,6 @@ loom_cc_library(
 )
 
 loom_cc_library(
-    name = "exponent",
-    srcs = ["exponent.cc"],
-    hdrs = ["exponent.h"],
-    cxx_features = CXX_COMPILER_OPTIONS["cxx_features"],
-    cxx_standard = CXX_COMPILER_OPTIONS["cxx_standard"],
-    deps = [
-        "//loom/src/loom/import/cxx/source:error",
-        "//loom/src/loom/import/cxx/value:storage",
-        "//loom/src/loom/ops/scalar",
-        "//third_party:cxx_parser",
-    ],
-)
-
-loom_cc_library(
     name = "function_contracts",
     srcs = ["function_contracts.cc"],
     hdrs = ["function_contracts.h"],
@@ -694,8 +680,10 @@ loom_cc_library(
     cxx_features = CXX_COMPILER_OPTIONS["cxx_features"],
     cxx_standard = CXX_COMPILER_OPTIONS["cxx_standard"],
     deps = [
-        ":scalar_bindings",
         "//loom/src/loom/import/cxx/source",
+        "//loom/src/loom/import/cxx/source:error",
+        "//loom/src/loom/import/cxx/value:storage",
+        "//loom/src/loom/ops/scalar",
         "//third_party:cxx_parser",
     ],
 )
@@ -731,7 +719,6 @@ loom_cc_library(
         ":command",
         ":decode",
         ":encoding",
-        ":exponent",
         ":fragment",
         ":function_contracts",
         ":index_values",

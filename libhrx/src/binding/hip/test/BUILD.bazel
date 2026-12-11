@@ -1,0 +1,247 @@
+# Copyright 2026 The HRX Authors
+#
+# Licensed under the Apache License v2.0 with LLVM Exceptions.
+# See https://llvm.org/LICENSE.txt for license information.
+# SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+
+load("//build_tools/bazel:test_resources.bzl", "GPU_DEVICE_RESOURCE_GROUP")
+load(
+    "//build_tools/sanitizer:suppressions.bzl",
+    "hsa_suppressions",
+)
+load("//libhrx/build_tools/bazel:cc.bzl", "hrx_cc_test")
+
+package(
+    default_visibility = ["//visibility:public"],
+    features = ["layering_check"],
+    licenses = ["notice"],  # Apache 2.0
+)
+
+_HIP_RUNTIME_DSO = "//libhrx/src/binding/hip:amdhip64"
+
+_HIP_RUNTIME_DATA = [_HIP_RUNTIME_DSO]
+
+_HIP_RUNTIME_ENV = {
+    "HRX_TEST_LIBAMDHIP64": "$(location %s)" % _HIP_RUNTIME_DSO,
+}
+
+_HIP_AMDGPU_RUNTIME_ENV = {
+    "HRX_GPU_DRIVER": "amdgpu",
+    "HRX_TEST_LIBAMDHIP64": "$(location %s)" % _HIP_RUNTIME_DSO,
+}
+
+_HIP_GPU_TAGS = [
+    "iree-run-requirement=libamdf.resource.amd_gpu",
+    "runtime-resource=amd-gpu",
+]
+
+# HIP GPU tests require the native AMD GPU backend before runtime device
+# discovery.
+_HIP_GPU_COMPATIBILITY = ["@platforms//os:linux"] + select({
+    "//runtime/config/hal:driver_amd_gpu": [],
+    "//conditions:default": ["@platforms//:incompatible"],
+})
+
+_HIP_GPU_TEST_DEPS = [
+    "//libhrx/src/binding/hip:hip_dso_test_util",
+    "//libhrx/src/binding/hip:hip_test_api_headers",
+    "//runtime/src/iree/testing:gtest",
+    "//runtime/src/iree/testing:gtest_main",
+]
+
+hrx_cc_test(
+    name = "hip_lifecycle_gpu_test",
+    srcs = ["hip_lifecycle_gpu_test.cc"],
+    data = _HIP_RUNTIME_DATA,
+    env = _HIP_AMDGPU_RUNTIME_ENV,
+    resource_group = GPU_DEVICE_RESOURCE_GROUP,
+    tags = _HIP_GPU_TAGS,
+    target_compatible_with = _HIP_GPU_COMPATIBILITY,
+    deps = _HIP_GPU_TEST_DEPS,
+)
+
+hrx_cc_test(
+    name = "hip_host_registration_gpu_test",
+    srcs = ["hip_host_registration_gpu_test.cc"],
+    data = _HIP_RUNTIME_DATA,
+    env = _HIP_AMDGPU_RUNTIME_ENV,
+    resource_group = GPU_DEVICE_RESOURCE_GROUP,
+    tags = _HIP_GPU_TAGS,
+    target_compatible_with = _HIP_GPU_COMPATIBILITY,
+    deps = _HIP_GPU_TEST_DEPS,
+)
+
+hrx_cc_test(
+    name = "hip_array_copy_spt_api_test",
+    srcs = ["hip_array_copy_spt_api_test.cc"],
+    data = ["//libhrx/src/binding/hip:amdhip64_array_lease_test"],
+    env = {
+        "HRX_TEST_LIBAMDHIP64": "$(location //libhrx/src/binding/hip:amdhip64_array_lease_test)",
+    },
+    resource_group = GPU_DEVICE_RESOURCE_GROUP,
+    sanitizer_suppressions = hsa_suppressions,
+    tags = _HIP_GPU_TAGS,
+    target_compatible_with = _HIP_GPU_COMPATIBILITY,
+    deps = _HIP_GPU_TEST_DEPS + [
+        "//build_tools/bazel:dl",
+        "//build_tools/bazel:pthreads",
+    ],
+)
+
+hrx_cc_test(
+    name = "hip_graph_memory_api_test",
+    srcs = [
+        "hip_graph_geometry_api_test.cc",
+        "hip_graph_memory_api_test.cc",
+        "hip_graph_memory_test.cc",
+        "hip_graph_memory_test.h",
+    ],
+    data = _HIP_RUNTIME_DATA,
+    env = _HIP_AMDGPU_RUNTIME_ENV,
+    resource_group = GPU_DEVICE_RESOURCE_GROUP,
+    sanitizer_suppressions = hsa_suppressions,
+    tags = _HIP_GPU_TAGS,
+    target_compatible_with = _HIP_GPU_COMPATIBILITY,
+    deps = _HIP_GPU_TEST_DEPS,
+)
+
+hrx_cc_test(
+    name = "hip_device_attribute_validation_api_test",
+    srcs = [
+        "hip_device_attribute_validation_api_test.cc",
+        "hip_device_attribute_validation_test_shim.c",
+        "hip_device_attribute_validation_test_shim.h",
+    ],
+    data = _HIP_RUNTIME_DATA,
+    env = _HIP_RUNTIME_ENV,
+    resource_group = GPU_DEVICE_RESOURCE_GROUP,
+    tags = _HIP_GPU_TAGS,
+    target_compatible_with = _HIP_GPU_COMPATIBILITY,
+    deps = _HIP_GPU_TEST_DEPS + ["//build_tools/bazel:dl"],
+)
+
+hrx_cc_test(
+    name = "hip_unified_addressing_attribute_api_test",
+    srcs = ["hip_unified_addressing_attribute_api_test.cc"],
+    data = _HIP_RUNTIME_DATA,
+    env = _HIP_RUNTIME_ENV,
+    resource_group = GPU_DEVICE_RESOURCE_GROUP,
+    tags = _HIP_GPU_TAGS,
+    target_compatible_with = _HIP_GPU_COMPATIBILITY,
+    deps = _HIP_GPU_TEST_DEPS + ["//build_tools/bazel:dl"],
+)
+
+hrx_cc_test(
+    name = "hip_device_attribute_no_device_api_test",
+    srcs = [
+        "hip_device_attribute_no_device_api_test.cc",
+        "hip_device_attribute_validation_test_shim.c",
+        "hip_device_attribute_validation_test_shim.h",
+    ],
+    data = _HIP_RUNTIME_DATA,
+    env = {
+        "HRX_TEST_LIBAMDHIP64": "$(location %s)" % _HIP_RUNTIME_DSO,
+        "ROCR_VISIBLE_DEVICES": "-1",
+    },
+    resource_group = GPU_DEVICE_RESOURCE_GROUP,
+    tags = _HIP_GPU_TAGS,
+    target_compatible_with = _HIP_GPU_COMPATIBILITY,
+    deps = _HIP_GPU_TEST_DEPS + ["//build_tools/bazel:dl"],
+)
+
+hrx_cc_test(
+    name = "hip_execution_resource_api_test",
+    srcs = ["hip_execution_resource_api_test.cc"],
+    data = _HIP_RUNTIME_DATA,
+    env = _HIP_RUNTIME_ENV,
+    resource_group = GPU_DEVICE_RESOURCE_GROUP,
+    sanitizer_suppressions = hsa_suppressions,
+    tags = _HIP_GPU_TAGS,
+    target_compatible_with = _HIP_GPU_COMPATIBILITY,
+    deps = _HIP_GPU_TEST_DEPS + [
+        "//libhrx/src/binding/hip:execution_resource",
+    ],
+)
+
+hrx_cc_test(
+    name = "hip_device_contracts_api_test",
+    srcs = ["hip_device_contracts_api_test.cc"],
+    data = _HIP_RUNTIME_DATA,
+    env = _HIP_RUNTIME_ENV,
+    resource_group = GPU_DEVICE_RESOURCE_GROUP,
+    tags = _HIP_GPU_TAGS,
+    target_compatible_with = _HIP_GPU_COMPATIBILITY,
+    deps = _HIP_GPU_TEST_DEPS + ["//build_tools/bazel:pthreads"],
+)
+
+hrx_cc_test(
+    name = "hip_stream_value_api_test",
+    srcs = ["hip_stream_value_api_test.cc"],
+    data = _HIP_RUNTIME_DATA,
+    env = _HIP_RUNTIME_ENV,
+    resource_group = GPU_DEVICE_RESOURCE_GROUP,
+    sanitizer_suppressions = hsa_suppressions,
+    tags = _HIP_GPU_TAGS,
+    target_compatible_with = _HIP_GPU_COMPATIBILITY,
+    deps = _HIP_GPU_TEST_DEPS + [
+        "//build_tools/bazel:pthreads",
+        "//libhrx/src/binding/hip:launch_params",
+    ],
+)
+
+hrx_cc_test(
+    name = "hip_get_proc_address_test",
+    srcs = ["hip_get_proc_address_test.cc"],
+    data = _HIP_RUNTIME_DATA,
+    env = _HIP_RUNTIME_ENV,
+    resource_group = GPU_DEVICE_RESOURCE_GROUP,
+    tags = _HIP_GPU_TAGS,
+    target_compatible_with = _HIP_GPU_COMPATIBILITY,
+    deps = _HIP_GPU_TEST_DEPS + [
+        "//build_tools/bazel:dl",
+        "//build_tools/bazel:pthreads",
+    ],
+)
+
+hrx_cc_test(
+    name = "hip_memory_interop_api_test",
+    srcs = ["hip_memory_interop_api_test.cc"],
+    data = _HIP_RUNTIME_DATA,
+    env = _HIP_RUNTIME_ENV,
+    resource_group = GPU_DEVICE_RESOURCE_GROUP,
+    tags = _HIP_GPU_TAGS,
+    target_compatible_with = _HIP_GPU_COMPATIBILITY,
+    deps = _HIP_GPU_TEST_DEPS + [
+        "//build_tools/bazel:pthreads",
+        "//libhrx/src/binding/common",
+        "//runtime/src/iree/hal",
+    ],
+)
+
+hrx_cc_test(
+    name = "hip_memory_pool_api_test",
+    srcs = ["hip_memory_pool_api_test.cc"],
+    data = _HIP_RUNTIME_DATA,
+    env = _HIP_AMDGPU_RUNTIME_ENV,
+    resource_group = GPU_DEVICE_RESOURCE_GROUP,
+    sanitizer_suppressions = hsa_suppressions,
+    tags = _HIP_GPU_TAGS,
+    target_compatible_with = _HIP_GPU_COMPATIBILITY,
+    deps = _HIP_GPU_TEST_DEPS + [
+        "//libhrx/src/binding/hip:launch_params",
+    ],
+)
+
+hrx_cc_test(
+    name = "hip_virtual_memory_api_test",
+    srcs = ["hip_virtual_memory_api_test.cc"],
+    data = _HIP_RUNTIME_DATA,
+    env = _HIP_AMDGPU_RUNTIME_ENV,
+    resource_group = GPU_DEVICE_RESOURCE_GROUP,
+    sanitizer_suppressions = hsa_suppressions,
+    tags = _HIP_GPU_TAGS,
+    target_compatible_with = _HIP_GPU_COMPATIBILITY,
+    deps = _HIP_GPU_TEST_DEPS + [
+        "//libhrx/src/binding/hip:launch_params",
+    ],
+)

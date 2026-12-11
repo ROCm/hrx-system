@@ -220,66 +220,65 @@ low.func.def target<amdgpu.gfx11.generic.core>(@target) abi(hal_kernel) @wide_in
   %194 = s_mov_b32 1
   %197 = s_mov_b32 0
   %200 = v_mov_b32_copy %193
-  %203 = v_cndmask_b32 %200, %200, %condition
-  %205 = v_mov_b32_copy %194
-  %207 = v_mov_b32_copy %197
-  %208 = v_cndmask_b32 %207, %205, %condition
-  %selected = concat(%203, %208) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  %202 = v_mov_b32_copy %194
+  %204 = v_mov_b32_copy %197
+  %205 = v_cndmask_b32 %204, %202, %condition
+  %selected = concat(%200, %205) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
   return %selected
 }
 
 low.func.def target<amdgpu.gfx11.generic.core>(@target) abi(hal_kernel) @wide_select_narrow_reuse(%offset: reg<amdgpu.vgpr>, %condition: reg<amdgpu.sgpr x2>) -> (reg<amdgpu.vgpr x2>, reg<amdgpu.vgpr>) where [range(%offset, 0, 1023)] asm {
-  %214 = s_mov_b32 7
-  %215 = s_mov_b32 1
-  %217 = v_mov_b32 0
-  %220 = v_mov_b32_copy %214
-  %222 = v_cndmask_b32 %offset, %220, %condition
-  %224 = v_mov_b32_copy %215
-  %226 = v_cndmask_b32 %217, %224, %condition
-  %selected = concat(%222, %226) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  %211 = s_mov_b32 7
+  %212 = s_mov_b32 1
+  %214 = v_mov_b32 0
+  %217 = v_mov_b32_copy %211
+  %219 = v_cndmask_b32 %offset, %217, %condition
+  %221 = v_mov_b32_copy %212
+  %223 = v_cndmask_b32 %214, %221, %condition
+  %selected = concat(%219, %223) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
   return %selected, %offset
 }
 
 low.func.def target<amdgpu.gfx11.generic.core>(@target) abi(hal_kernel) @wide_index_madd_carrier(%wide: reg<amdgpu.vgpr x2>, %condition: reg<amdgpu.sgpr x2>) -> (reg<amdgpu.vgpr x2>) where [range(%wide, 4294967296, 4294967396)] asm {
   %scale = s_mov_b32 3
   %low = s_mov_b32 7
-  %233 = v_mov_b32_copy %scale
-  %234 = slice %wide[0] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
-  %235 = slice %wide[1] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
-  %236 = v_mul_lo_u32 %234, %233
-  %237 = v_mul_hi_u32 %234, %233
-  %238 = v_mul_lo_u32 %235, %233
-  %239 = v_add_u32 %237, %238
-  %241 = v_mov_b32_copy %low
-  %242 = v_mov_b32 0
-  %248, %249 = v_add_co_u32 %236, %241
-  %250, %251 = v_add_co_ci_u32 %239, %242, %249
-  %255 = v_cndmask_b32 %234, %248, %condition
-  %258 = v_cndmask_b32 %235, %250, %condition
-  %selected = concat(%255, %258) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  %230 = v_mov_b32_copy %scale
+  %231 = slice %wide[0] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
+  %232 = slice %wide[1] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
+  %233 = v_mul_lo_u32 %231, %230
+  %234 = v_mul_hi_u32 %231, %230
+  %235 = v_mul_lo_u32 %232, %230
+  %236 = v_add_u32 %234, %235
+  %238 = v_mov_b32_copy %low
+  %239 = v_mov_b32 0
+  %245, %246 = v_add_co_u32 %233, %238
+  %247, %248 = v_add_co_ci_u32 %236, %239, %246
+  %252 = v_cndmask_b32 %231, %245, %condition
+  %255 = v_cndmask_b32 %232, %247, %condition
+  %selected = concat(%252, %255) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
   return %selected
 }
 
 low.func.def target<amdgpu.gfx11.generic.core>(@target) abi(hal_kernel) @wide_offset_fixed_cast_cycle(%initial: reg<amdgpu.vgpr x2>, %increments: reg<amdgpu.vgpr x4>, %iteration_count: reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr x2>) asm {
   %increment_i32 = slice %increments[0] : reg<amdgpu.vgpr x4> -> reg<amdgpu.vgpr>
-  %269 = v_mov_b32 0
-  %271 = s_mov_b32 4294967295
-  %273 = s_mov_b64_exec_read
+  %266 = v_mov_b32 0
+  %268 = s_mov_b32 4294967295
+  %270 = s_mov_b64_exec_read
   low.br ^_bb1(%iteration_count: reg<amdgpu.vgpr>, %initial: reg<amdgpu.vgpr x2>)
 ^_bb1(%remaining: reg<amdgpu.vgpr>, %wide: reg<amdgpu.vgpr x2>):
   %more = v_cmp_gt_i32_src1_inline %remaining {rhs = 0}
-  %274, %275 = s_and_saveexec_b64 %more
-  low.cond_br %275, ^_bb2, ^_bb3 : reg<amdgpu.scc>
+  %271, %272 = s_and_saveexec_b64 %more
+  low.cond_br %272, ^_bb2, ^_bb3 : reg<amdgpu.scc>
 ^_bb2:
-  %276 = slice %wide[0] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
-  %277 = slice %wide[1] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
-  %280, %281 = v_add_co_u32 %276, %increment_i32
-  %282, %283 = v_add_co_ci_u32 %277, %269, %281
-  %next_value = concat(%280, %282) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
-  %next_remaining = v_add_u32 %271, %remaining
+  %273 = slice %wide[0] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
+  %274 = slice %wide[1] : reg<amdgpu.vgpr x2> -> reg<amdgpu.vgpr>
+  %277, %278 = v_add_co_u32 %273, %increment_i32
+  %279, %280 = v_add_co_ci_u32 %274, %266, %278
+  %next_value = concat(%277, %279) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  %next_remaining = v_add_u32 %268, %remaining
   low.br ^_bb1(%next_remaining: reg<amdgpu.vgpr>, %next_value: reg<amdgpu.vgpr x2>)
 ^_bb3:
-  s_mov_b64_exec %273
+  s_mov_b64_exec %270
   return %wide
 }
 

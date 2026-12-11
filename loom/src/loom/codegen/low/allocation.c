@@ -880,7 +880,7 @@ static iree_status_t loom_low_allocate_function_impl(
         options->schedule != NULL ? options->schedule->placement_pair_uses
                                   : loom_low_placement_pair_use_list_empty();
     status = loom_low_allocation_placement_build(
-        &state.target_constraints, state.body, value_domain,
+        &state.target_constraints, &model->loop_nest, value_domain,
         model->context.storage_origins, &state.liveness, options->fixed_values,
         options->fixed_value_count, placement_pair_uses,
         options->instruction_preferences, arena, &decision_arena,
@@ -950,7 +950,8 @@ static iree_status_t loom_low_allocate_function_impl(
   if (iree_status_is_ok(status) && state.target_constraints.error_count == 0) {
     status = loom_low_allocation_interval_plan_build(
         state.target.descriptor_set, &state.liveness, &state.unit_liveness,
-        &state.placement, &decision_arena, &state.interval_plan);
+        &state.placement, state.preferences.forwarded_argument_numbers,
+        &decision_arena, &state.interval_plan);
   }
   const iree_arena_checkpoint_t interval_assignment_checkpoint =
       iree_arena_checkpoint_save(arena);
@@ -1121,7 +1122,7 @@ static iree_status_t loom_low_allocate_function_impl(
         loop_edge_relocation_context = {
             .module = state.module,
             .body = state.body,
-            .cfg_graph = &model->cfg_graph,
+            .loop_nest = &model->loop_nest,
             .descriptor_set = state.target.descriptor_set,
             .liveness = &state.liveness,
             .value_domain = &model->context.value_domain,
