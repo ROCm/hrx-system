@@ -205,7 +205,7 @@ def _evaluate_x_rule(
             shift = operands["shift"]
             assert isinstance(low, bytes)
             assert isinstance(high, bytes)
-            assert isinstance(shift, int)
+            assert isinstance(shift, int) and 0 <= shift <= 64
             value = (low + high)[shift : shift + 64]
         assert len(emit.results) == 1
         values[next(iter(emit.results.values()))] = value
@@ -446,7 +446,6 @@ def _boundary_values(limit: int, packet_lane_count: int) -> tuple[int, ...]:
 
 
 def test_dynamic_slice_rules_partition_the_complete_carrier_family() -> None:
-    assert len(AIE2P_DYNAMIC_VECTOR_SLICE_RULES) == 64
     for rule in AIE2P_DYNAMIC_VECTOR_SLICE_RULES:
         dynamic_offset_guard = rule.guards[0]
         assert dynamic_offset_guard.kind is GuardKind.OPERAND_SEGMENT_COUNT

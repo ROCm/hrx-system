@@ -6,15 +6,22 @@
 
 """AIE2P dynamic vector-window contracts."""
 
-from dataclasses import dataclass
+from collections.abc import Iterator
+from dataclasses import replace
 
 from loom.dialect.vector import defs as vector
+from loom.target.arch.amd.xdna.aie.arithmetic import constant, register_op
+from loom.target.arch.amd.xdna.aie.vector_views import dynamic_slice_guards
 from loom.target.arch.amd.xdna.aie2p.contracts.accumulator_structural import (
     _ACCUMULATOR_SLICE_RESULT_SHAPES,
     _ACCUMULATOR_VECTOR_SHAPES,
+    _accumulator_slice_x_packet,
+    _AccumulatorSliceResultShape,
+    _AccumulatorVectorShape,
 )
 from loom.target.arch.amd.xdna.aie2p.contracts.carrier import (
     VECTOR_CARRIER_SPECS,
+    VECTOR_VIEWS,
 )
 from loom.target.arch.amd.xdna.aie2p.contracts.predicate_words import (
     _carrier_emits,
@@ -39,8 +46,6 @@ from loom.target.contracts import (
     DescriptorRule,
     EmitDescriptorOp,
     EmitRegisterConcat,
-    EmitRegisterSlice,
-    Guard,
     TypePattern,
     ValueRef,
     Vector,
@@ -53,60 +58,15 @@ def _descriptor(key: str) -> Descriptor:
     return descriptor_by_key(AIE2P_CORE_DESCRIPTOR_SET, key)
 
 
-def _vector_interval(
-    element_types: str | tuple[str, ...],
-    minimum_lane_count: int,
-    maximum_lane_count: int,
-) -> TypePattern:
-    if minimum_lane_count == maximum_lane_count:
-        return Vector(element_types, lanes=minimum_lane_count)
-    return Vector(
-        element_types,
-        minimum_lanes=minimum_lane_count,
-        maximum_lanes=maximum_lane_count,
-    )
-
-
-@dataclass(frozen=True, slots=True)
-class _XSliceShape:
-    """One logical vector interval sharing an X-addressable carrier shape."""
-
-    # Source-visible vector type interval.
-    type_pattern: TypePattern
-    # Number of logical lanes in one 512-bit packet.
-    packet_lane_count: int
-    # Number of packets that may contain logical lanes.
-    logical_packet_count: int
-    # Number of allocatable units in the physical carrier.
-    register_unit_count: int
-    # Low register class carrying the physical units.
-    register_class: str
-
-    @property
-    def is_accumulator(self) -> bool:
-        return self.register_class == "aie2p.mbms"
-
-
-def _dynamic_slice_guards(
-    source_type: TypePattern,
-    result_type: TypePattern,
-) -> tuple[Guard, ...]:
-    return (
-        Guard.operand_segment_count("offsets", 1),
-        Guard.i64_array_count("static_offsets", 1),
-        Guard.value_type("source", source_type),
-        Guard.value_type("result", result_type),
-    )
+# All position controls fit the short move. Keep the scalar ALU free
+# to scale and mask the incoming lane index.
+_INDEXED_VIEWS = replace(
+    VECTOR_VIEWS, literal=_descriptor("amd.xdna.aie2p.constant.i32.short")
+)
 
 
 def _constant_emit(result: ValueRef, value: int) -> EmitDescriptorOp:
-    return EmitDescriptorOp(
-        descriptor=_descriptor("amd.xdna.aie2p.constant.i32.short"),
-        results={"dst": result},
-        result_types={"dst": DescriptorResultType()},
-        immediates={"i": value},
-        form=DescriptorEmitForm.CONST,
-    )
+    return constant(_INDEXED_VIEWS.literal, result, value)
 
 
 def _binary_emit(
@@ -115,13 +75,7 @@ def _binary_emit(
     rhs: ValueRef,
     result: ValueRef,
 ) -> EmitDescriptorOp:
-    return EmitDescriptorOp(
-        descriptor=_descriptor(descriptor_key),
-        operands={"s0": lhs, "s1": rhs},
-        results={"d0": result},
-        result_types={"d0": DescriptorResultType()},
-        form=DescriptorEmitForm.OP,
-    )
+    return register_op(_descriptor(descriptor_key), result, lhs, rhs)
 
 
 def _power_of_two_log2(value: int) -> int:
@@ -223,54 +177,6 @@ def _packet_local_byte_offset_emits(
     return tuple(emits), byte_offset
 
 
-def _x_source_packets(
-    shape: _XSliceShape,
-    emits: list[ContractEmit],
-) -> tuple[ValueRef, ...]:
-    source = ValueRef.operand("source")
-    if not shape.is_accumulator:
-        if shape.logical_packet_count == 1:
-            return (source,)
-        packets = []
-        for packet_index in range(shape.logical_packet_count):
-            packet = ValueRef.temporary(f"source_packet_{packet_index}")
-            emits.append(
-                EmitRegisterSlice(
-                    source=source,
-                    result=packet,
-                    unit_offset=2 * packet_index,
-                    unit_count=2,
-                )
-            )
-            packets.append(packet)
-        return tuple(packets)
-
-    packets = []
-    move = _descriptor("amd.xdna.aie2p.move.accumulator512.to.vector512")
-    for packet_index in range(shape.logical_packet_count):
-        accumulator = ValueRef.temporary(f"source_accumulator_{packet_index}")
-        packet = ValueRef.temporary(f"source_packet_{packet_index}")
-        emits.extend(
-            (
-                EmitRegisterSlice(
-                    source=source,
-                    result=accumulator,
-                    unit_offset=packet_index,
-                    unit_count=1,
-                ),
-                EmitDescriptorOp(
-                    descriptor=move,
-                    operands={"src": accumulator},
-                    results={"dst": packet},
-                    result_types={"dst": DescriptorResultType()},
-                    form=DescriptorEmitForm.OP,
-                ),
-            )
-        )
-        packets.append(packet)
-    return tuple(packets)
-
-
 def _x_select_pair(
     false_value: ValueRef,
     true_value: ValueRef,
@@ -337,7 +243,7 @@ def _select_x_candidates(
 
 
 def _materialize_x_result(
-    shape: _XSliceShape,
+    shape: _AccumulatorSliceResultShape,
     packets: tuple[ValueRef, ...],
     emits: list[ContractEmit],
 ) -> None:
@@ -353,15 +259,7 @@ def _materialize_x_result(
     accumulator_packets = []
     for packet_index, packet in enumerate(packets):
         accumulator = ValueRef.temporary(f"result_accumulator_{packet_index}")
-        emits.append(
-            EmitDescriptorOp(
-                descriptor=move,
-                operands={"src": packet},
-                results={"dst": accumulator},
-                result_types={"dst": DescriptorResultType()},
-                form=DescriptorEmitForm.OP,
-            )
-        )
+        emits.append(register_op(move, accumulator, packet))
         accumulator_packets.append(accumulator)
     accumulator_packets.extend(
         (accumulator_packets[-1],)
@@ -370,9 +268,9 @@ def _materialize_x_result(
     emits.append(EmitRegisterConcat(sources=tuple(accumulator_packets), result=result))
 
 
-def _dynamic_x_slice_rule(
-    source_shape: _XSliceShape,
-    result_shape: _XSliceShape,
+def _dynamic_accumulator_slice_rule(
+    source_shape: _AccumulatorVectorShape,
+    result_shape: _AccumulatorSliceResultShape,
 ) -> DescriptorRule:
     assert source_shape.packet_lane_count == result_shape.packet_lane_count
     packet_lane_count = source_shape.packet_lane_count
@@ -383,7 +281,10 @@ def _dynamic_x_slice_rule(
     assert maximum_packet_index >= 0
 
     emits: list[ContractEmit] = []
-    source_packets = _x_source_packets(source_shape, emits)
+    source_packets = tuple(
+        _accumulator_slice_x_packet(ValueRef.operand("source"), i, f"packet_{i}", emits)
+        for i in range(source_shape.logical_packet_count)
+    )
     offset = ValueRef.operand("offsets")
     selector_emits, selectors = _packet_selector_emits(
         offset,
@@ -422,7 +323,7 @@ def _dynamic_x_slice_rule(
         maximum_packet_index,
     )
     emits.extend(byte_offset_emits)
-    shift = _descriptor("amd.xdna.aie2p.shift.bytes.x.configured")
+    shift = _INDEXED_VIEWS.shift
     result_packets = []
     for packet_index in range(result_shape.logical_packet_count):
         direct_result = (
@@ -434,16 +335,12 @@ def _dynamic_x_slice_rule(
             else ValueRef.temporary(f"result_packet_{packet_index}")
         )
         emits.append(
-            EmitDescriptorOp(
-                descriptor=shift,
-                operands={
-                    "s1": selected_packets[packet_index],
-                    "s2": selected_packets[packet_index + 1],
-                    "shift": byte_offset,
-                },
-                results={"d": result_packet},
-                result_types=(None if direct_result else {"d": DescriptorResultType()}),
-                form=DescriptorEmitForm.OP,
+            register_op(
+                shift,
+                result_packet,
+                selected_packets[packet_index],
+                selected_packets[packet_index + 1],
+                byte_offset,
             )
         )
         result_packets.append(result_packet)
@@ -451,78 +348,9 @@ def _dynamic_x_slice_rule(
     return DescriptorRule(
         source_op=vector.vector_slice,
         descriptor=shift,
-        guards=_dynamic_slice_guards(
-            source_shape.type_pattern,
-            result_shape.type_pattern,
-        ),
+        guards=dynamic_slice_guards(source_shape.source_type, result_shape.result_type),
         emit=tuple(emits),
     )
-
-
-def _ordinary_dynamic_x_slice_rules() -> tuple[DescriptorRule, ...]:
-    rules = []
-    for element_types, element_byte_count, maximum_lane_count in VECTOR_CARRIER_SPECS:
-        packet_lane_count = 64 // element_byte_count
-        narrow_shape = _XSliceShape(
-            _vector_interval(
-                element_types,
-                1,
-                min(packet_lane_count, maximum_lane_count),
-            ),
-            packet_lane_count,
-            1,
-            2,
-            "aie2p.vec256",
-        )
-        shapes = [narrow_shape]
-        if maximum_lane_count > packet_lane_count:
-            shapes.append(
-                _XSliceShape(
-                    _vector_interval(
-                        element_types,
-                        packet_lane_count + 1,
-                        maximum_lane_count,
-                    ),
-                    packet_lane_count,
-                    2,
-                    4,
-                    "aie2p.vec256",
-                )
-            )
-        rules.extend(
-            _dynamic_x_slice_rule(source_shape, result_shape)
-            for source_shape in shapes
-            for result_shape in shapes
-            if result_shape.logical_packet_count <= source_shape.logical_packet_count
-        )
-    return tuple(rules)
-
-
-def _accumulator_dynamic_x_slice_rules() -> tuple[DescriptorRule, ...]:
-    rules = []
-    for source in _ACCUMULATOR_VECTOR_SHAPES:
-        source_shape = _XSliceShape(
-            source.source_type,
-            source.packet_lane_count,
-            source.logical_packet_count,
-            source.register_unit_count,
-            "aie2p.mbms",
-        )
-        for result in _ACCUMULATOR_SLICE_RESULT_SHAPES:
-            if (
-                result.element_type != source.element_type
-                or result.logical_packet_count > source.logical_packet_count
-            ):
-                continue
-            result_shape = _XSliceShape(
-                result.result_type,
-                result.packet_lane_count,
-                result.logical_packet_count,
-                result.register_unit_count,
-                result.register_class,
-            )
-            rules.append(_dynamic_x_slice_rule(source_shape, result_shape))
-    return tuple(rules)
 
 
 def _predicate_select_pair(
@@ -818,7 +646,7 @@ def _dynamic_predicate_slice_rule(
     return DescriptorRule(
         source_op=vector.vector_slice,
         descriptor=primary_descriptor,
-        guards=_dynamic_slice_guards(source_type, result_type),
+        guards=dynamic_slice_guards(source_type, result_type),
         emit=tuple(emits),
     )
 
@@ -845,8 +673,41 @@ def _dynamic_predicate_slice_rules() -> tuple[DescriptorRule, ...]:
     return tuple(rules)
 
 
+def _indexed_slices() -> Iterator[DescriptorRule]:
+    scale = _descriptor("amd.xdna.aie2p.lshl.i32")
+    bitwise_and = _descriptor("amd.xdna.aie2p.and.i32")
+    for spec in VECTOR_CARRIER_SPECS:
+        yield from _INDEXED_VIEWS.dynamic_slices(
+            *spec, scale=scale, bitwise_and=bitwise_and
+        )
+    for source in _ACCUMULATOR_VECTOR_SHAPES:
+        for result in _ACCUMULATOR_SLICE_RESULT_SHAPES:
+            if (
+                source.element_type != result.element_type
+                or result.logical_packet_count > source.logical_packet_count
+            ):
+                continue
+            if source.logical_packet_count == 2 and result.logical_packet_count == 1:
+                # Once moved out of the accumulator file the same X pair
+                # can supply a full-width or a partial window.
+                setup: list[ContractEmit] = []
+                value = ValueRef.operand("source")
+                low = _accumulator_slice_x_packet(value, 0, "low", setup)
+                high = _accumulator_slice_x_packet(value, 1, "high", setup)
+                yield from _INDEXED_VIEWS.indexed_windows(
+                    source.source_type,
+                    64 // source.packet_lane_count,
+                    result.maximum_lane_count,
+                    (low, high),
+                    setup,
+                    scale=scale,
+                    bitwise_and=bitwise_and,
+                )
+            else:
+                yield _dynamic_accumulator_slice_rule(source, result)
+
+
 AIE2P_DYNAMIC_VECTOR_SLICE_RULES = (
-    *_ordinary_dynamic_x_slice_rules(),
-    *_accumulator_dynamic_x_slice_rules(),
+    *_indexed_slices(),
     *_dynamic_predicate_slice_rules(),
 )

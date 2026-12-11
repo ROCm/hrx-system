@@ -9,8 +9,9 @@
 from dataclasses import dataclass
 
 from loom.dialect.vector import defs as vector
+from loom.target.arch.amd.xdna.aie.vector_views import static_slice_guards
 from loom.target.arch.amd.xdna.aie2p.contracts.carrier import (
-    concat_x_carriers_emits,
+    VECTOR_VIEWS,
 )
 from loom.target.arch.amd.xdna.aie2p.core_descriptors import (
     AIE2P_CORE_DESCRIPTOR_SET,
@@ -29,7 +30,6 @@ from loom.target.contracts import (
     TypePattern,
     ValueAliasRule,
     ValueRef,
-    ValueTypeProject,
     Vector,
     descriptor_by_key,
 )
@@ -204,28 +204,6 @@ def _accumulator_slice_result_shapes() -> tuple[_AccumulatorSliceResultShape, ..
 _ACCUMULATOR_SLICE_RESULT_SHAPES = _accumulator_slice_result_shapes()
 
 
-def _accumulator_slice_guards(
-    source_type: TypePattern,
-    result_type: TypePattern,
-    offset_minimum: int,
-    offset_maximum: int,
-) -> tuple[Guard, ...]:
-    """Selects one static rank-one interval from an accumulator source."""
-
-    return (
-        Guard.value_type("source", source_type),
-        Guard.value_type("result", result_type),
-        Guard.operand_segment_count("offsets", 0),
-        Guard.i64_array_count("static_offsets", 1),
-        Guard.i64_array_element_range(
-            "static_offsets",
-            element=0,
-            minimum=offset_minimum,
-            maximum=offset_maximum,
-        ),
-    )
-
-
 def _accumulator_slice_unit(
     source: ValueRef,
     unit_index: int,
@@ -285,7 +263,7 @@ def _accumulator_slice_aligned_rule(
     """Retains aligned MBMS packets or moves them into X carriers."""
 
     offset = source_packet_index * source_shape.packet_lane_count
-    guards = _accumulator_slice_guards(
+    guards = static_slice_guards(
         source_shape.source_type,
         result_shape.result_type,
         offset,
@@ -471,7 +449,7 @@ def _accumulator_slice_shifted_rule(
     return DescriptorRule(
         source_op=vector.vector_slice,
         descriptor=shift,
-        guards=_accumulator_slice_guards(
+        guards=static_slice_guards(
             source_shape.source_type,
             result_shape.result_type,
             offset_minimum,
@@ -1206,30 +1184,15 @@ def _accumulator_concat_rule(
 
         first_packet_index = left_shape.logical_packet_count - 1
         merged_packets = [ValueRef.temporary(f"result_packet_{first_packet_index}")]
-        temporary_prefix = "accumulator_boundary_"
-        emits.extend(
-            concat_x_carriers_emits(
-                left_tail,
-                right_packets[0],
-                merged_packets[0],
-                left_byte_count=ValueTypeProject.static_dim_scaled(
-                    ValueRef.operand("inputs", element=0),
-                    scale=element_byte_count,
-                    addend=-first_packet_index * 64,
-                ),
-                remaining_byte_count=(
-                    ValueTypeProject.literal_minus_static_dim_scaled(
-                        ValueRef.operand("inputs", element=0),
-                        scale=element_byte_count,
-                        literal=(first_packet_index + 1) * 64,
-                    )
-                ),
-                temporary_prefix=temporary_prefix,
-                result_type=DescriptorResultType(),
-            )
+        remaining_bytes = VECTOR_VIEWS.join(
+            emits,
+            left_tail,
+            right_packets[0],
+            merged_packets[0],
+            element_byte_count,
+            first_packet_index,
         )
-        remaining_bytes = ValueRef.temporary(f"{temporary_prefix}remaining_bytes")
-        shift = _descriptor("amd.xdna.aie2p.shift.bytes.x.configured")
+        shift = VECTOR_VIEWS.shift
         for merged_index in range(1, merged_packet_count):
             merged_packet = ValueRef.temporary(
                 f"result_packet_{first_packet_index + merged_index}"

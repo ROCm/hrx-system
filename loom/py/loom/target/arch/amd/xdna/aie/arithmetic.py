@@ -25,6 +25,7 @@ from loom.target.contracts import (
     ValueAliasRule,
     ValueProject,
     ValueRef,
+    ValueTypeProject,
 )
 from loom.target.low_descriptors import Descriptor, OperandRole
 
@@ -35,7 +36,9 @@ _I32_MAX = (1 << 31) - 1
 
 
 def constant(
-    descriptor: Descriptor, result: ValueRef, bits: int | ValueProject
+    descriptor: Descriptor,
+    result: ValueRef,
+    bits: int | ValueProject | AttrProject | ValueTypeProject,
 ) -> EmitDescriptorOp:
     return EmitDescriptorOp(
         descriptor=descriptor,
