@@ -22,13 +22,12 @@ func.def @exchange_selected_byte(%first: buffer, %second: buffer, %choose_first:
 // ----
 low.func.def target<spirv.logical.core> abi(shader_entry_point) @exchange_selected_byte(%first: reg<spirv.ptr.storage_buffer>, %second: reg<spirv.ptr.storage_buffer>, %choose_first: reg<spirv.id : i1>, %position: reg<spirv.offset64>, %replacement: reg<spirv.id : i32>) -> (reg<spirv.id : i32>) asm {
   %selected = OpSelect.storage_buffer %choose_first, %first, %second
-  %16 = OpPtrAccessChain.storage_buffer.raw_u8.byte_offset %selected, %position
-  %17 = OpLoad.storage_buffer.raw_u8 %16
-  %18 = OpUConvert.raw_u8.u32 %17
+  %16 = OpPtrAccessChain.storage_buffer.u8.byte_offset %selected, %position
+  %17 = OpLoad.storage_buffer.u8 %16
+  %18 = OpUConvert.storage_buffer.u8.u32 %17
   %previous = OpBitcast.u32.i32 %18
-  %21 = OpBitcast.i32.u32 %replacement
-  %22 = OpUConvert.u32.raw_u8 %21
-  OpStore.storage_buffer.raw_u8 %16, %22
+  %21 = OpUConvert.storage_buffer.i32.u8 %replacement
+  OpStore.storage_buffer.u8 %16, %21
   return %previous
 }
 
@@ -53,9 +52,9 @@ func.def @selected_buffer_coordinate(%first: buffer, %second: buffer, %first_ori
 low.func.def target<spirv.logical.core> abi(shader_entry_point) @selected_buffer_coordinate(%first: reg<spirv.ptr.storage_buffer>, %second: reg<spirv.ptr.storage_buffer>, %first_origin: reg<spirv.offset64>, %second_origin: reg<spirv.offset64>, %choose_first: reg<spirv.id : i1>) -> (reg<spirv.id : i32>) asm {
   %selected = OpSelect.storage_buffer %choose_first, %first, %second
   %origin = OpSelect.offset64 %choose_first, %first_origin, %second_origin
-  %21 = OpPtrAccessChain.storage_buffer.raw_u8.byte_offset %selected, %origin
-  %22 = OpLoad.storage_buffer.raw_u8 %21
-  %23 = OpUConvert.raw_u8.u32 %22
+  %21 = OpPtrAccessChain.storage_buffer.u8.byte_offset %selected, %origin
+  %22 = OpLoad.storage_buffer.u8 %21
+  %23 = OpUConvert.storage_buffer.u8.u32 %22
   %value = OpBitcast.u32.i32 %23
   return %value
 }
@@ -83,9 +82,9 @@ low.func.def target<spirv.logical.core> abi(shader_entry_point) @rotate_buffer_c
   %selected, %origin, %unused_buffer, %unused_origin = low.scf.for signed [%begin to %count step %step] iter_args(%first: reg<spirv.ptr.storage_buffer>, %first_origin: reg<spirv.offset64>, %second: reg<spirv.ptr.storage_buffer>, %second_origin: reg<spirv.offset64>) -> (reg<spirv.ptr.storage_buffer>, reg<spirv.offset64>, reg<spirv.ptr.storage_buffer>, reg<spirv.offset64>) do(%i: reg<spirv.id : index>, %current: reg<spirv.ptr.storage_buffer>, %current_origin: reg<spirv.offset64>, %other: reg<spirv.ptr.storage_buffer>, %other_origin: reg<spirv.offset64>) {
     low.scf.yield %other, %other_origin, %current, %current_origin : reg<spirv.ptr.storage_buffer>, reg<spirv.offset64>, reg<spirv.ptr.storage_buffer>, reg<spirv.offset64>
   }
-  %37 = OpPtrAccessChain.storage_buffer.raw_u8.byte_offset %selected, %origin
-  %38 = OpLoad.storage_buffer.raw_u8 %37
-  %39 = OpUConvert.raw_u8.u32 %38
+  %37 = OpPtrAccessChain.storage_buffer.u8.byte_offset %selected, %origin
+  %38 = OpLoad.storage_buffer.u8 %37
+  %39 = OpUConvert.storage_buffer.u8.u32 %38
   %value = OpBitcast.u32.i32 %39
   return %value
 }

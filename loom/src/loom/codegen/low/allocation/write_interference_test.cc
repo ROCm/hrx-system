@@ -340,8 +340,9 @@ class WriteInterferenceTest : public ::testing::Test {
     IREE_ASSERT_OK(loom_low_storage_identity_build(&domain_, 0, &module_->arena,
                                                    &storage_origins));
     IREE_ASSERT_OK(loom_low_allocation_placement_build(
-        &constraints, body, &domain_, storage_origins, &liveness_, nullptr, 0,
-        {}, {}, &module_->arena, &module_->arena, &placement_, &preferences));
+        &constraints, &loop_nest_, &domain_, storage_origins, &liveness_,
+        nullptr, 0, {}, {}, &module_->arena, &module_->arena, &placement_,
+        &preferences));
     assignments_.resize(domain_.value_count);
     assignment_indices_.resize(domain_.value_count);
     for (uint32_t i = 0; i < domain_.value_count; ++i) {

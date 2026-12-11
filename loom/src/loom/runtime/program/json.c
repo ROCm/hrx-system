@@ -26,45 +26,6 @@ typedef struct loom_runtime_json_module_t {
   iree_vm_ref_types_t types;
 } loom_runtime_json_module_t;
 
-// Copies an already validated value without insignificant bytes. Validation
-// establishes closing quotes/comments and escaped-byte bounds. The output is
-// at most input.size bytes and preserves every significant byte verbatim.
-static iree_host_size_t loom_runtime_json_compact_copy(iree_string_view_t input,
-                                                       char* output) {
-  iree_host_size_t written = 0;
-  for (iree_host_size_t i = 0; i < input.size;) {
-    const char c = input.data[i++];
-    if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
-      continue;
-    }
-    if (c == '/') {
-      if (input.data[i++] == '/') {
-        while (i < input.size && input.data[i] != '\n') {
-          ++i;
-        }
-      } else {
-        while (input.data[i] != '*' || input.data[i + 1] != '/') {
-          ++i;
-        }
-        i += 2;
-      }
-      continue;
-    }
-    output[written++] = c;
-    if (c == '"') {
-      while (input.data[i] != '"') {
-        const char byte = input.data[i++];
-        output[written++] = byte;
-        if (byte == '\\') {
-          output[written++] = input.data[i++];
-        }
-      }
-      output[written++] = input.data[i++];
-    }
-  }
-  return written;
-}
-
 static iree_status_t loom_runtime_json_compact(
     loom_runtime_json_module_t* module, const iree_vm_call_packet_t* call,
     iree_vm_buffer_t* input) {
@@ -95,8 +56,8 @@ static iree_status_t loom_runtime_json_compact(
       &compact, document.size, &data, &capacity);
   iree_vm_buffer_t* output = NULL;
   if (iree_status_is_ok(status)) {
-    const iree_host_size_t length =
-        loom_runtime_json_compact_copy(document, data);
+    const iree_host_size_t length = iree_json_compact_copy(
+        document, /*preserve_trailing_commas=*/true, data);
     status = iree_vm_buffer_clone(IREE_VM_BUFFER_ACCESS_FLAG_READ,
                                   iree_make_const_byte_span(data, length), 1,
                                   module->host_allocator, &output);

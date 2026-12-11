@@ -1816,6 +1816,56 @@ TEST(FloatFacts, ConstructsExactFactsFromDeclaredWidthBits) {
   EXPECT_TRUE(std::signbit(negative_zero_value));
 }
 
+TEST(FloatFacts, BitcastOrdersFiniteEncodingIntervalsBySign) {
+  struct Format {
+    loom_scalar_type_t integer;
+    loom_scalar_type_t floating;
+    int64_t one;
+    int64_t two;
+    int64_t negative_zero;
+  };
+  constexpr Format formats[] = {
+      {LOOM_SCALAR_TYPE_I8, LOOM_SCALAR_TYPE_F8E4M3, 0x38, 0x40, INT8_MIN},
+      {LOOM_SCALAR_TYPE_I8, LOOM_SCALAR_TYPE_F8E5M2, 0x3C, 0x40, INT8_MIN},
+      {LOOM_SCALAR_TYPE_I16, LOOM_SCALAR_TYPE_BF16, 0x3F80, 0x4000, INT16_MIN},
+      {LOOM_SCALAR_TYPE_I16, LOOM_SCALAR_TYPE_F16, 0x3C00, 0x4000, INT16_MIN},
+      {LOOM_SCALAR_TYPE_I32, LOOM_SCALAR_TYPE_F32, 0x3F800000, 0x40000000,
+       INT32_MIN},
+      {LOOM_SCALAR_TYPE_I64, LOOM_SCALAR_TYPE_F64, INT64_C(0x3FF0000000000000),
+       INT64_C(0x4000000000000000), INT64_MIN},
+  };
+  for (const Format& format : formats) {
+    SCOPED_TRACE(loom_scalar_type_name(format.floating));
+    auto bitcast = [&](int64_t lo, int64_t hi) {
+      auto input = loom_value_facts_make(lo, hi, 1);
+      loom_value_facts_mark_cluster_uniform(&input);
+      loom_value_facts_t result;
+      loom_value_facts_eval_scalar_bitcast(format.integer, format.floating,
+                                           &input, &result);
+      return result;
+    };
+    auto positive = bitcast(format.one, format.two);
+    ExpectFloatRange(format.floating, positive, 1.0, 2.0);
+    EXPECT_TRUE(loom_value_facts_is_cluster_uniform(positive));
+    ExpectFloatRange(format.floating,
+                     bitcast(format.negative_zero + format.one,
+                             format.negative_zero + format.two),
+                     -2.0, -1.0);
+    auto near_zero = bitcast(0, format.one);
+    ExpectFloatRange(format.floating, near_zero, 0.0, 1.0);
+    EXPECT_FALSE(loom_value_facts_is_not_subnormal(near_zero));
+    EXPECT_TRUE(loom_value_facts_is_unknown(bitcast(-1, format.one)));
+    // The largest sign-clear encoding is NaN in every supported float.
+    EXPECT_TRUE(loom_value_facts_is_unknown(
+        bitcast(format.one, -(format.negative_zero + 1))));
+  }
+  auto beyond_width = loom_value_facts_make(0x138, 0x140, 1);
+  loom_value_facts_t result;
+  loom_value_facts_eval_scalar_bitcast(
+      LOOM_SCALAR_TYPE_I8, LOOM_SCALAR_TYPE_F8E4M3, &beyond_width, &result);
+  EXPECT_TRUE(loom_value_facts_is_unknown(result));
+}
+
 TEST(FloatFacts, ConstructsKnownNanFactsFromRawPayloads) {
   loom_value_facts_t signaling_nan = loom_value_facts_unknown();
   ASSERT_TRUE(loom_value_facts_from_float_bits(
@@ -1846,6 +1896,27 @@ TEST(FloatFacts, BitcastPreservesBF16SubnormalUnderFlushToZero) {
 
   EXPECT_TRUE(is_exact);
   EXPECT_EQ(UINT64_C(0x37A0000000000000), exact_bits);
+}
+
+TEST(FloatFacts, Binary64SubnormalIntervalUnderFlushToZero) {
+  const auto bits = loom_value_facts_make(1, 3, 1);
+  loom_value_facts_t range;
+  const auto state =
+      iree_fpu_state_push(IREE_FPU_STATE_FLAG_FLUSH_DENORMALS_TO_ZERO);
+  loom_value_facts_eval_scalar_bitcast(LOOM_SCALAR_TYPE_I64,
+                                       LOOM_SCALAR_TYPE_F64, &bits, &range);
+  uint64_t encoding = 1;
+  double smallest;
+  std::memcpy(&smallest, &encoding, sizeof(smallest));
+  auto single = loom_value_facts_exact_float(LOOM_SCALAR_TYPE_F64, smallest);
+  iree_fpu_state_pop(state);
+  EXPECT_FALSE(loom_value_facts_is_not_subnormal(single));
+  EXPECT_FALSE(loom_value_facts_is_not_subnormal(range));
+  double lo, hi;
+  ASSERT_TRUE(
+      loom_value_facts_as_float_range(LOOM_SCALAR_TYPE_F64, range, &lo, &hi));
+  EXPECT_EQ(DoubleBits(lo), 1u);
+  EXPECT_EQ(DoubleBits(hi), 3u);
 }
 
 TEST(FloatFacts, MinnumSkipsOneNanAndCanonicalizesTwo) {

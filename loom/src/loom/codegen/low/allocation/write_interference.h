@@ -11,7 +11,6 @@
 
 #include "iree/base/internal/arena.h"
 #include "loom/codegen/low/allocation/assignment_map.h"
-#include "loom/codegen/low/allocation/move.h"
 #include "loom/codegen/low/allocation/unit_liveness.h"
 #include "loom/codegen/low/placement.h"
 #include "loom/codegen/low/target_binding.h"
@@ -192,7 +191,8 @@ bool loom_low_allocation_write_proposal_conflicts(
 bool loom_low_allocation_write_interference_temporary_conflicts(
     const loom_low_allocation_write_interference_t* interference,
     const loom_low_allocation_write_assignment_map_t* assignments,
-    uint32_t write_point, const loom_low_move_location_t* temporary);
+    uint32_t write_point, uint16_t reg_class_id,
+    loom_low_allocation_location_kind_t location_kind, uint32_t location_base);
 
 #ifdef __cplusplus
 }  // extern "C"

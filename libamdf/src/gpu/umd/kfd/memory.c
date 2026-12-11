@@ -18,16 +18,18 @@
 #include "libamdf/src/gpu/umd/kfd/device.h"
 #include "libamdf/src/gpu/umd/kfd/hdp.h"
 #include "libamdf/src/gpu/umd/kfd/memory_profile.h"
+#include "libamdf/src/gpu/umd/kfd/svm_registration.h"
 #include "libamdf/src/gpu/umd/memory_reservation.h"
 #include "libamdf/src/platform/linux/dma_buf.h"
 #include "libamdf/src/platform/linux/file.h"
 #include "libamdf/src/platform/linux/host_cache.h"
 
-// One backing handle and GPU attachment, including incomplete teardown state.
+// One backing and GPU attachment, including incomplete teardown state.
 struct amdf_gpu_umd_memory_t {
   // Device borrowed while memory metadata is live.
   amdf_gpu_umd_device_t* device;
-  // Native allocation and CPU/GPU mapping, including partial preparation.
+  // Optional owned KFD allocation and its CPU/GPU mappings. Caller-owned SVM
+  // registrations have no native handle and leave this NULL.
   amdf_gpu_kfd_buffer_t* buffer;
   // Optional ordinary address, using the same exact-permission alias protocol.
   amdf_gpu_umd_memory_reservation_t* default_reservation;
@@ -90,15 +92,19 @@ static void amdf_gpu_kfd_memory_plan(
     }
   } else {
     // CPU snooping does not require uncached GPU payload access. Uncached
-    // and registered storage also requests KFD's coherent mapping policy.
+    // and legacy USERPTR storage also request KFD's coherent mapping policy.
+    const bool registered =
+        (profile->roles & AMDF_MEMORY_PROFILE_ROLE_REGISTER) != 0;
     if ((plan->flags & AMDF_MEMORY_FLAG_DEVICE_UNCACHED) != 0 ||
-        (profile->roles & AMDF_MEMORY_PROFILE_ROLE_REGISTER) != 0) {
+        (registered && !device->topology.supports_svm_api)) {
       plan->native_flags |= KFD_IOC_ALLOC_MEM_FLAGS_COHERENT;
     }
-    if ((profile->roles & AMDF_MEMORY_PROFILE_ROLE_REGISTER) != 0) {
+    if (registered) {
       const uintptr_t pointer = (uintptr_t)create_info->registered_host_pointer;
       plan->host_byte_offset = pointer & (device->page_size - 1);
-      plan->native_flags |= KFD_IOC_ALLOC_MEM_FLAGS_USERPTR;
+      if (!device->topology.supports_svm_api) {
+        plan->native_flags |= KFD_IOC_ALLOC_MEM_FLAGS_USERPTR;
+      }
     } else {
       plan->native_flags |= KFD_IOC_ALLOC_MEM_FLAGS_GTT;
     }
@@ -158,6 +164,10 @@ amdf_status_t amdf_gpu_umd_memory_destroy(amdf_gpu_umd_memory_t* memory) {
     }
     memory->buffer = NULL;
   }
+  // SVM range attributes are process-wide and have no registration handle.
+  // Issuing NO_ACCESS here could revoke an independently registered overlap.
+  // The source VMA's MMU notifier owns native invalidation when its mapping or
+  // protection changes; logical resource destruction only retires this view.
   amdf_free(memory->device->host_allocator, memory);
   return AMDF_STATUS_OK;
 }
@@ -440,23 +450,44 @@ amdf_status_t amdf_gpu_umd_memory_prepare(
   memory->byte_length = plan.byte_length;
   const bool registered =
       (profile->roles & AMDF_MEMORY_PROFILE_ROLE_REGISTER) != 0;
-  const amdf_gpu_kfd_buffer_create_info_t buffer_create_info = {
-      .peer_count = peer_count,
-      .peer_devices = peer_devices,
-      .native_flags = plan.native_flags,
-      .byte_length = plan.byte_length,
-      .alignment = plan.alignment,
-      .host_access = registered
-                         ? AMDF_GPU_KFD_BUFFER_HOST_ACCESS_BORROWED
-                         : ((plan.flags & AMDF_MEMORY_FLAG_HOST_VISIBLE) != 0
-                                ? AMDF_GPU_KFD_BUFFER_HOST_ACCESS_MAPPED
-                                : AMDF_GPU_KFD_BUFFER_HOST_ACCESS_NONE),
-      .host_pointer = create_info->registered_host_pointer,
-      .host_byte_offset = plan.host_byte_offset,
-  };
   amdf_gpu_kfd_buffer_result_t buffer_result = {0};
-  status = amdf_gpu_kfd_buffer_prepare(device, &buffer_create_info,
-                                       &memory->buffer, &buffer_result);
+  const bool svm_registration = registered && device->topology.supports_svm_api;
+  if (svm_registration) {
+    const amdf_gpu_kfd_svm_registration_info_t registration = {
+        .peer_count = peer_count,
+        .peer_devices = peer_devices,
+        .page_pointer =
+            (void*)((uintptr_t)create_info->registered_host_pointer -
+                    plan.host_byte_offset),
+        .page_byte_length = plan.byte_length,
+        .device_access = create_info->device_access,
+        .flags = plan.flags,
+    };
+    status = amdf_gpu_kfd_svm_register_host_memory(device, &registration);
+    if (amdf_status_is_ok(status)) {
+      buffer_result = (amdf_gpu_kfd_buffer_result_t){
+          .device_address = (uintptr_t)create_info->registered_host_pointer,
+          .host_pointer = create_info->registered_host_pointer,
+      };
+    }
+  } else {
+    const amdf_gpu_kfd_buffer_create_info_t buffer_create_info = {
+        .peer_count = peer_count,
+        .peer_devices = peer_devices,
+        .native_flags = plan.native_flags,
+        .byte_length = plan.byte_length,
+        .alignment = plan.alignment,
+        .host_access = registered
+                           ? AMDF_GPU_KFD_BUFFER_HOST_ACCESS_BORROWED
+                           : ((plan.flags & AMDF_MEMORY_FLAG_HOST_VISIBLE) != 0
+                                  ? AMDF_GPU_KFD_BUFFER_HOST_ACCESS_MAPPED
+                                  : AMDF_GPU_KFD_BUFFER_HOST_ACCESS_NONE),
+        .host_pointer = create_info->registered_host_pointer,
+        .host_byte_offset = plan.host_byte_offset,
+    };
+    status = amdf_gpu_kfd_buffer_prepare(device, &buffer_create_info,
+                                         &memory->buffer, &buffer_result);
+  }
   if (amdf_status_is_ok(status)) {
     memory->host_pointer = buffer_result.host_pointer;
     memory->flags = plan.flags;

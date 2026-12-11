@@ -21,14 +21,28 @@ typedef enum hrx_accelerator_type_t {
 } hrx_accelerator_type_t;
 
 typedef enum hrx_device_property_t {
+  // Null-terminated device display name written to a caller-provided char
+  // array.
   HRX_DEVICE_PROPERTY_NAME = 0,
+  // Null-terminated compiler target architecture written to a caller-provided
+  // char array.
   HRX_DEVICE_PROPERTY_ARCHITECTURE,
+  // Total local memory capacity in bytes, returned as uint64_t.
   HRX_DEVICE_PROPERTY_TOTAL_MEMORY,
+  // Number of execution units in the logical device, returned as uint32_t.
   HRX_DEVICE_PROPERTY_COMPUTE_UNITS,
+  // Maximum invocations in one workgroup, returned as uint32_t.
   HRX_DEVICE_PROPERTY_MAX_WORKGROUP_SIZE,
+  // Default subgroup size in lanes, returned as uint32_t. A fixed-width
+  // executable export may use another subgroup size supported by the device.
   HRX_DEVICE_PROPERTY_WARP_SIZE,
+  // Maximum fixed plus dynamic workgroup-local memory in bytes, returned as
+  // uint32_t.
   HRX_DEVICE_PROPERTY_MAX_SHARED_MEMORY,
+  // Reserved clock-rate query. Currently returns HRX_STATUS_UNIMPLEMENTED.
   HRX_DEVICE_PROPERTY_CLOCK_RATE,
+  // Reserved PCI attachment query. Currently returns
+  // HRX_STATUS_UNIMPLEMENTED.
   HRX_DEVICE_PROPERTY_PCI_BUS_ID,
 } hrx_device_property_t;
 
@@ -343,6 +357,9 @@ HRX_API hrx_status_t hrx_device_group_query_topology_node(
 // Device operations (generic, works for any accelerator type)
 //===----------------------------------------------------------------------===//
 
+// Queries a device property into |value|. Numeric property types and units are
+// documented by hrx_device_property_t. String buffers include their trailing
+// null terminator. On failure the output buffer is unchanged.
 HRX_API hrx_status_t hrx_device_get_property(hrx_device_t device,
                                              hrx_device_property_t prop,
                                              void* value, size_t value_size);

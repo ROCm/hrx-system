@@ -68,7 +68,7 @@ iree_status_t loom_serve_text_input_prepare(
           : context_capacity - iree_max(prompt_count, 1) + 1;
   const iree_host_size_t max_tokens =
       iree_any_bit_set(chat->flags,
-                       LOOM_SERVE_TEXT_CHAT_FLAG_EXPLICIT_MAX_TOKENS)
+                       LOOM_SERVE_TEXT_REQUEST_FLAG_EXPLICIT_MAX_TOKENS)
           ? chat->max_tokens
           : iree_min(chat->max_tokens, available);
   if (!available || max_tokens > available) {

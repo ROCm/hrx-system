@@ -48,12 +48,13 @@ the resulting BF16 value. This is the quadratic gate used by the F32 benchmark
 family, not SwiGLU. The BF16 family has one output rather than the F32 family's
 runtime token/channel grid. Comparisons within a family have matching shapes.
 
-The target sources share their arithmetic body. AMDGPU supplies a one-workitem
-kernel; XDNA supplies a streamed worker and array entry. Both retain their loops
-and use a 64-byte private buffer for partial-sum reduction. This is a compiler
-workload, not a claim that either source is an optimized device implementation.
-XDNA emission includes tile code, transport configuration, binding records, and
-native invocation commands in a complete `.xdna` image.
+AMDGPU supplies a one-workitem kernel. XDNA supplies a streamed worker and
+array entry. The worker consumes each activation packet once for both rows
+and reduces the two accumulators in registers. F32 additions permit native
+approximation while the BF16 casts retain nearest-even rounding. The XDNA
+benchmark registers the enabled AIE2P and AIE4 compilers. Each emits tile
+code, transport, bindings, and native commands in a complete `.xdna`
+executable.
 
 `SourceLow`, `PreparedLow`, and `CompileAndEmit` clone and specialize a parsed
 module inside the timed region. Target/context setup and parsing occur before
