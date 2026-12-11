@@ -16,6 +16,7 @@
   _(ACTIVATION_F32_EVALUATION, activation_f32_evaluation,                    \
     "math.activation.f32_evaluation")                                        \
   _(ELEMENT_F16_F32_F64, element_f16_f32_f64, "math.element.f16_f32_f64")    \
+  _(FP8_REQUIRES_INT8, fp8_requires_int8, "math.fp8.requires_int8")          \
   _(INVERSE_HYPERBOLIC_AFN, inverse_hyperbolic_afn,                          \
     "math.inverse_hyperbolic.afn")                                           \
   _(INVERSE_HYPERBOLIC_F32_EVALUATION, inverse_hyperbolic_f32_evaluation,    \
@@ -285,14 +286,17 @@ static const loom_target_math_policy_direct_rule_t
 
 enum loom_spirv_math_feature_class_e {
   LOOM_SPIRV_MATH_FEATURE_CLASS_FLOAT64 = 1,
+  LOOM_SPIRV_MATH_FEATURE_CLASS_INT8,
 };
 
 static const uint64_t kSpirvMathTargetFeatureMasks[] = {
     [LOOM_SPIRV_MATH_FEATURE_CLASS_FLOAT64 - 1] = LOOM_SPIRV_FEATURE_FLOAT64,
+    [LOOM_SPIRV_MATH_FEATURE_CLASS_INT8 - 1] = LOOM_SPIRV_FEATURE_INT8,
 };
 
 enum loom_spirv_math_rule_e {
   LOOM_SPIRV_MATH_RULE_ARITHMETIC_BF16 = 0,
+  LOOM_SPIRV_MATH_RULE_ARITHMETIC_FP8,
   LOOM_SPIRV_MATH_RULE_LOGARITHM,
   LOOM_SPIRV_MATH_RULE_WIDEN_NARROW,
   LOOM_SPIRV_MATH_RULE_FOLDED_TURNS,
@@ -315,6 +319,20 @@ static const loom_target_math_policy_rule_t
                 .match =
                     LOOM_SPIRV_MATH_MATCH(LOOM_SCALAR_TYPE_SET_BF16,
                                           LOOM_TARGET_MATH_FASTMATH_FLAG_NONE),
+                .recipe = LOOM_TARGET_MATH_RECIPE_WIDEN_F32_ROUND,
+                .decision_constraint =
+                    LOOM_SPIRV_MATH_CONSTRAINT_RECIPE_WIDEN_F32_ROUND,
+            },
+        [LOOM_SPIRV_MATH_RULE_ARITHMETIC_FP8] =
+            {
+                // The software conversion uses an Int8 payload.
+                .match =
+                    {
+                        .element_types = LOOM_SCALAR_TYPE_SET_F8E4M3 |
+                                         LOOM_SCALAR_TYPE_SET_F8E5M2,
+                        .lane_domains = LOOM_TARGET_MATH_LANE_DOMAIN_SET_ALL,
+                        .feature_class = LOOM_SPIRV_MATH_FEATURE_CLASS_INT8,
+                    },
                 .recipe = LOOM_TARGET_MATH_RECIPE_WIDEN_F32_ROUND,
                 .decision_constraint =
                     LOOM_SPIRV_MATH_CONSTRAINT_RECIPE_WIDEN_F32_ROUND,
@@ -430,21 +448,16 @@ static const loom_target_math_policy_rule_span_t
             0, 0, LOOM_SPIRV_MATH_CONSTRAINT_ACTIVATION_EXACT_FMA),
         [LOOM_TARGET_MATH_OP_GELUF_ERF] = LOOM_SPIRV_MATH_SPAN(
             0, 0, LOOM_SPIRV_MATH_CONSTRAINT_ACTIVATION_EXACT_FMA),
-        [LOOM_TARGET_MATH_OP_ADDF] = LOOM_SPIRV_MATH_SPAN(
-            LOOM_SPIRV_MATH_RULE_ARITHMETIC_BF16, 1,
-            LOOM_SPIRV_MATH_CONSTRAINT_ELEMENT_F16_F32_F64),
-        [LOOM_TARGET_MATH_OP_SUBF] = LOOM_SPIRV_MATH_SPAN(
-            LOOM_SPIRV_MATH_RULE_ARITHMETIC_BF16, 1,
-            LOOM_SPIRV_MATH_CONSTRAINT_ELEMENT_F16_F32_F64),
-        [LOOM_TARGET_MATH_OP_MULF] = LOOM_SPIRV_MATH_SPAN(
-            LOOM_SPIRV_MATH_RULE_ARITHMETIC_BF16, 1,
-            LOOM_SPIRV_MATH_CONSTRAINT_ELEMENT_F16_F32_F64),
-        [LOOM_TARGET_MATH_OP_DIVF] = LOOM_SPIRV_MATH_SPAN(
-            LOOM_SPIRV_MATH_RULE_WIDEN_NARROW, 1,
-            LOOM_SPIRV_MATH_CONSTRAINT_ELEMENT_F16_F32_F64),
-        [LOOM_TARGET_MATH_OP_REMF] = LOOM_SPIRV_MATH_SPAN(
-            LOOM_SPIRV_MATH_RULE_WIDEN_NARROW, 1,
-            LOOM_SPIRV_MATH_CONSTRAINT_ELEMENT_F16_F32_F64),
+#define LOOM_SPIRV_MATH_BINARY_ARITHMETIC(op_)                      \
+  [LOOM_TARGET_MATH_OP_##op_] =                                     \
+      LOOM_SPIRV_MATH_SPAN(LOOM_SPIRV_MATH_RULE_ARITHMETIC_BF16, 2, \
+                           LOOM_SPIRV_MATH_CONSTRAINT_FP8_REQUIRES_INT8)
+        LOOM_SPIRV_MATH_BINARY_ARITHMETIC(ADDF),
+        LOOM_SPIRV_MATH_BINARY_ARITHMETIC(SUBF),
+        LOOM_SPIRV_MATH_BINARY_ARITHMETIC(MULF),
+        LOOM_SPIRV_MATH_BINARY_ARITHMETIC(DIVF),
+        LOOM_SPIRV_MATH_BINARY_ARITHMETIC(REMF),
+#undef LOOM_SPIRV_MATH_BINARY_ARITHMETIC
 #define LOOM_SPIRV_MATH_FALLBACK(op_, constraint_) \
   [LOOM_TARGET_MATH_OP_##op_] =                    \
       LOOM_SPIRV_MATH_SPAN(0, 0, LOOM_SPIRV_MATH_CONSTRAINT_##constraint_)
