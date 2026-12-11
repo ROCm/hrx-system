@@ -37,6 +37,11 @@ typedef uint64_t loom_serve_text_shard_sequence_t;
 // The step of a request's ring-wide name, as opposed to its park rounds.
 #define LOOM_SERVE_TEXT_SHARD_NAME_STEP UINT32_MAX
 
+// The step at which shard i records the position it would start a request
+// from is this plus i. Steps from here up are a request's ring-wide
+// agreements, as opposed to its park rounds; catching up skips them.
+#define LOOM_SERVE_TEXT_SHARD_START_STEP (UINT32_MAX - 64)
+
 // Bytes kept of the message a shard rejects a ring request with, its NUL
 // included.
 #define LOOM_SERVE_TEXT_SHARD_REASON_CAPACITY 256

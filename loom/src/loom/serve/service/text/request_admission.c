@@ -61,6 +61,7 @@ static void loom_serve_text_pending_release_claim(
       pending->ring_sequence) {
     service->shard.vtable->reject(service->shard.self, pending->ring_sequence,
                                   IREE_STATUS_OK, iree_string_view_empty());
+    loom_serve_text_ring_forget_start(service, pending->ring_sequence);
     service->shard.vtable->release_row(service->shard.self,
                                        pending->ring_sequence,
                                        service->shard.index);
@@ -893,7 +894,7 @@ static bool loom_serve_text_begin_preparation_at(
     return false;
   }
   loom_serve_text_session_cache_entry_t* cached =
-      pending->checkpoint
+      pending->checkpoint || pending->ring_replay
           ? NULL
           : loom_serve_text_session_cache_find(&service->cache, pending->name);
   iree_status_t status = iree_ok_status();
@@ -906,7 +907,7 @@ static bool loom_serve_text_begin_preparation_at(
     }
   }
   loom_serve_text_parked_t* parked =
-      pending->checkpoint || cached
+      pending->checkpoint || cached || pending->ring_replay
           ? NULL
           : loom_serve_text_parked_find(&service->parked, pending->name);
   if (parked) {
@@ -1467,6 +1468,175 @@ iree_status_t loom_serve_text_complete_preparation(
   return iree_ok_status();
 }
 
+static iree_host_size_t loom_serve_text_start_position(
+    const loom_serve_text_service_t* service,
+    const loom_serve_text_pending_request_t* pending) {
+  const loom_serve_text_prefix_entry_t* prefix =
+      service->pending.prepared.prefix;
+  return pending->input.retained_count + (prefix ? prefix->count : 0);
+}
+
+// A history this shard kept under the name of a request that replays from the
+// first token is superseded by it.
+static void loom_serve_text_drop_superseded(
+    loom_serve_text_service_t* service,
+    const loom_serve_text_pending_request_t* pending) {
+  loom_serve_text_session_cache_entry_t* cached =
+      loom_serve_text_session_cache_find(&service->cache, pending->name);
+  if (cached && !cached->endpoint.pending) {
+    loom_serve_text_session_cache_release(&service->cache, cached,
+                                          &service->telemetry);
+    service->pool.trim.pending = true;
+  }
+  loom_serve_text_parked_t* parked =
+      loom_serve_text_parked_find(&service->parked, pending->name);
+  if (parked) {
+    loom_serve_text_parked_discard(&service->parked, parked,
+                                   &service->telemetry);
+  }
+}
+
+static uint32_t loom_serve_text_start_step(iree_host_size_t shard_index) {
+  return LOOM_SERVE_TEXT_SHARD_START_STEP + (uint32_t)shard_index;
+}
+
+// Records where this shard starts an admitted ring request. Every shard reads
+// every record before the row may enter a packet; see settle_start.
+static void loom_serve_text_ring_record_start(
+    loom_serve_text_service_t* service, loom_serve_text_session_t* session,
+    iree_host_size_t start, bool settled) {
+  session->request.ring_start.settled = true;
+  const loom_serve_text_shard_sequence_t sequence =
+      session->request.ring_sequence;
+  uint64_t submission = 0;
+  if (settled || !loom_serve_text_shard_is_ringed(&service->shard) ||
+      !sequence ||
+      service->shard.vtable->cancelled(service->shard.self, sequence,
+                                       &submission)) {
+    return;
+  }
+  loom_serve_text_shard_decision_t proposal = {.value = 1};
+  snprintf(proposal.names[0], sizeof(proposal.names[0]), "%" PRIhsz, start);
+  loom_serve_text_shard_decision_t decision;
+  const iree_status_t status = service->shard.vtable->decide(
+      service->shard.self, sequence,
+      loom_serve_text_start_step(service->shard.index), service->shard.index,
+      &proposal, &decision);
+  if (!iree_status_is_ok(status)) {
+    loom_serve_text_telemetry_fail(&service->telemetry, status);
+    iree_status_ignore(status);
+    return;
+  }
+  session->request.ring_start.settled = false;
+  session->request.ring_start.read = UINT64_C(1) << service->shard.index;
+  session->request.ring_start.proposed = start;
+}
+
+void loom_serve_text_ring_forget_start(
+    loom_serve_text_service_t* service,
+    loom_serve_text_shard_sequence_t sequence) {
+  if (!loom_serve_text_shard_is_ringed(&service->shard) || !sequence) {
+    return;
+  }
+  for (iree_host_size_t i = 0; i < service->shard.count; ++i) {
+    const loom_serve_text_shard_decision_t none = {0};
+    loom_serve_text_shard_decision_t ignored;
+    iree_status_ignore(service->shard.vtable->decide(
+        service->shard.self, sequence, loom_serve_text_start_step(i),
+        service->shard.index, &none, &ignored));
+  }
+}
+
+// Queues an admitted ring request again to start from the first token, as
+// every shard whose own start was not the first token does. Its row has never
+// been in a packet, so nothing it computed is lost; its claim is kept.
+static void loom_serve_text_ring_replay(loom_serve_text_service_t* service,
+                                        loom_serve_text_session_t* session) {
+  const loom_serve_text_receipt_t receipt = {
+      .serial = session->lifetime.serial,
+      .arrival_time =
+          session->request.start_time - session->request.queue_duration};
+  loom_serve_text_pending_push(service, session->request.consumer,
+                               iree_string_view_empty(),
+                               iree_string_view_empty(), NULL, NULL,
+                               session->request.ring_sequence, receipt);
+  // It goes first: every peer that starts it from the first token holds a row
+  // for it that no packet can take until this shard admits it again.
+  loom_serve_text_pending_queue_t* queue = &service->pending;
+  loom_serve_text_pending_request_t* pending = queue->values[queue->count - 1];
+  memmove(queue->values + 1, queue->values,
+          (queue->count - 1) * sizeof(*queue->values));
+  queue->values[0] = pending;
+  queue->admission.overtakes = 0;
+  if (queue->admission.cursor || queue->prepared.request) {
+    ++queue->admission.cursor;
+  }
+  if (queue->prepared.request) {
+    ++queue->prepared.index;
+  }
+  pending->chat = session->request.chat;
+  memset(&session->request.chat, 0, sizeof(session->request.chat));
+  pending->media = session->request.media;
+  session->request.media = NULL;
+  if (session->mode == LOOM_SERVE_TEXT_MODE_ENCODE) {
+    pending->sequence = session->request.sequence;
+    memset(&session->request.sequence, 0, sizeof(session->request.sequence));
+    pending->name = iree_make_cstring_view(pending->sequence.handle);
+  }
+  pending->park_round = session->request.park_round;
+  pending->ring_replay = true;
+  pending->replay_prefix = true;
+  if (session->lifetime.name[0] &&
+      session->mode != LOOM_SERVE_TEXT_MODE_ENCODE) {
+    loom_serve_text_adopt_name(pending, session->lifetime.name);
+  }
+  session->request.consumer = (loom_serve_text_consumer_t){0};
+  loom_serve_text_reset_session(service, session);
+  memset(&session->lifetime, 0, sizeof(session->lifetime));
+  loom_serve_text_session_release_request(session);
+}
+
+iree_status_t loom_serve_text_ring_settle_start(
+    loom_serve_text_service_t* service, loom_serve_text_session_t* session,
+    bool* out_settled) {
+  *out_settled = session->request.ring_start.settled;
+  if (*out_settled) {
+    return iree_ok_status();
+  }
+  bool known = true;
+  for (iree_host_size_t i = 0; i < service->shard.count; ++i) {
+    const uint64_t bit = UINT64_C(1) << i;
+    if (session->request.ring_start.read & bit) {
+      continue;
+    }
+    const loom_serve_text_shard_decision_t none = {0};
+    loom_serve_text_shard_decision_t decision;
+    IREE_RETURN_IF_ERROR(service->shard.vtable->decide(
+        service->shard.self, session->request.ring_sequence,
+        loom_serve_text_start_step(i), service->shard.index, &none,
+        &decision));
+    if (!decision.value) {
+      known = false;
+      continue;
+    }
+    session->request.ring_start.differs |=
+        strtoull(decision.names[0], NULL, 10) !=
+        session->request.ring_start.proposed;
+    session->request.ring_start.read |= bit;
+  }
+  if (!known) {
+    return iree_ok_status();
+  }
+  if (!session->request.ring_start.differs ||
+      !session->request.ring_start.proposed) {
+    session->request.ring_start.settled = true;
+    *out_settled = true;
+  } else if (service->pending.count < service->pending.capacity) {
+    loom_serve_text_ring_replay(service, session);
+  }
+  return iree_ok_status();
+}
+
 static iree_status_t loom_serve_text_admit_request(
     loom_serve_text_service_t* service, loom_runtime_service_flags_t flags) {
   loom_serve_text_pending_request_t* pending =
@@ -1481,6 +1651,9 @@ static iree_status_t loom_serve_text_admit_request(
   if (woken) {
     loom_serve_text_record_spill(service, &LOOM_SERVICE_TEXT_WAKE, 1, woken);
   }
+  const iree_host_size_t start =
+      loom_serve_text_start_position(service, pending);
+  const bool replay = pending->ring_replay;
   // Detach obsolete media loans before moving request ownership to the row.
   loom_serve_text_media_projector_cancel(service->projector, pending->media);
   if (service->pending.prepared.prefix) {
@@ -1493,9 +1666,15 @@ static iree_status_t loom_serve_text_admit_request(
       service->scheduling.model_mode != LOOM_SERVE_TEXT_MODE_ENCODE) {
     loom_serve_text_name_anonymous(pending);
   }
+  if (pending->ring_replay) {
+    loom_serve_text_drop_superseded(service, pending);
+  }
   const iree_status_t status = loom_serve_text_pending_queue_admit(
       &service->pending, &service->cache, service->name);
   session->request.runs_from = service->ring_submissions;
+  if (iree_status_is_ok(status)) {
+    loom_serve_text_ring_record_start(service, session, start, replay);
+  }
   loom_serve_text_pending_observe(service);
   return status;
 }

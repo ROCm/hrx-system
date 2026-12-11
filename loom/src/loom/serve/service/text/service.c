@@ -82,6 +82,10 @@ static void loom_serve_text_request_release(
   // generating into.
   if (loom_serve_text_shard_is_ringed(&service->shard) &&
       session->request.ring_sequence) {
+    if (!session->request.ring_start.settled) {
+      loom_serve_text_ring_forget_start(service,
+                                        session->request.ring_sequence);
+    }
     service->shard.vtable->release_row(service->shard.self,
                                        session->request.ring_sequence,
                                        service->shard.index);
@@ -681,6 +685,16 @@ static iree_status_t loom_serve_text_prepare_ready(
   }
   if (held) {
     return iree_ok_status();
+  }
+  if (session->request.phase == LOOM_SERVE_TEXT_REQUEST_PREFILL &&
+      !session->request.ring_start.settled) {
+    bool settled = false;
+    IREE_RETURN_IF_ERROR(
+        loom_serve_text_ring_settle_start(service, session, &settled));
+    if (!settled) {
+      *out_progress |= !session->request.consumer.self;
+      return iree_ok_status();
+    }
   }
   if (session->request.phase == LOOM_SERVE_TEXT_REQUEST_PREFILL) {
     *out_ready = (loom_serve_ready_span_t){

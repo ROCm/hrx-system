@@ -140,6 +140,19 @@ typedef struct loom_serve_text_session_t {
     loom_serve_text_shard_sequence_t ring_sequence;
     // Next ring park round of this request, continuing its queue entry's.
     uint32_t park_round;
+    // Where every shard of the ring starts this request. Each shard starts it
+    // from its own copy of a history, so the row may enter a packet only once
+    // this shard has read every shard's start and found them equal, or its
+    // own at the first token; any other shard queues it again from there.
+    struct {
+      // Shards whose start this shard has read, its own included.
+      uint64_t read;
+      iree_host_size_t proposed;
+      bool differs;
+      bool settled;
+    } ring_start;
+    // A ring queued this request again; its consumer has already begun.
+    bool ring_replayed;
     // Service submissions as of admission or the last resume.
     uint64_t runs_from;
     struct {
