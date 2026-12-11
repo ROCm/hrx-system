@@ -231,70 +231,70 @@ func.def @widened_turns(%value: bf16) -> (bf16) {
 
 // ----
 low.func.def target<spirv.logical.core> abi(shader_entry_point) @widened_turns(%value: reg<spirv.id : bf16>) -> (reg<spirv.id : bf16>) asm {
-  %50 = OpFConvert.bf16.f32 %value
-  %51 = OpBitcast.f32.i32 %50
-  %52 = OpConstant.i32 0
-  %53 = OpConstant.i32 1065353216
-  %54 = OpConstant.i32 2147483647
-  %55 = OpBitwiseAnd %51, %54
-  %56 = OpConstant.i32 -2147483648
-  %57 = OpBitwiseAnd %51, %56
-  %58 = OpSLessThan %55, %53
-  %59 = OpConstant.i32 1258291200
-  %60 = OpSGreaterThanEqual %55, %59
-  %61 = OpConstant.i32 1056964608
-  %62 = OpSGreaterThan %55, %61
-  %63 = OpSelect %62, %53, %52
-  %64 = OpSelect %58, %53, %51
-  %65 = OpSelect %60, %53, %64
-  %66 = OpBitcast.i32.f32 %65
-  %67 = OpExtInst.GLSL.std.450.RoundEven.f32 %66
-  %68 = OpBitcast.f32.i32 %67
-  %69 = OpSelect %58, %63, %68
-  %70 = OpBitwiseOr %69, %57
-  %71 = OpSelect %60, %51, %70
-  %72 = OpBitcast.i32.f32 %71
-  %73 = OpFSub.f32 %50, %72
-  %74 = OpConstant.f32 1086918619
-  %75 = OpFMul.f32 %73, %74
-  %76 = OpExtInst.GLSL.std.450.Sin.f32 %75
-  %77 = OpBitcast.f32.i32 %73
-  %79 = OpBitwiseAnd %77, %54
-  %80 = OpBitcast.i32.f32 %79
-  %84 = OpBitcast.i32.f32 %57
-  %86 = OpBitwiseAnd %77, %56
-  %87 = OpBitwiseOr %53, %86
-  %88 = OpBitcast.i32.f32 %87
-  %89 = OpConstant.f32 0
-  %90 = OpFOrdEqual.f32 %80, %89
-  %91 = OpSelect.f32 %90, %84, %76
-  %92 = OpConstant.f32 1056964608
-  %93 = OpFOrdEqual.f32 %80, %92
-  %94 = OpSelect.f32 %93, %84, %91
-  %95 = OpConstant.f32 1048576000
-  %96 = OpFOrdEqual.f32 %80, %95
-  %97 = OpSelect.f32 %96, %88, %94
-  %98 = OpFOrdEqual.f32 %73, %73
-  %99 = OpConstant.f32 2143289344
-  %100 = OpSelect.f32 %98, %97, %99
-  %101 = OpBitcast.f32.i32 %100 : reg<spirv.id>
-  %102 = OpConstant.i32 16 : reg<spirv.id>
-  %103 = OpShiftRightLogical %101, %102 : reg<spirv.id>
-  %104 = OpConstant.i32 1 : reg<spirv.id>
-  %105 = OpBitwiseAnd %103, %104 : reg<spirv.id>
-  %106 = OpConstant.i32 32767 : reg<spirv.id>
-  %107 = OpIAdd %106, %105 : reg<spirv.id>
-  %108 = OpIAdd %101, %107 : reg<spirv.id>
-  %109 = OpShiftRightLogical %108, %102 : reg<spirv.id>
-  %110 = OpConstant.i32 2147483647 : reg<spirv.id>
-  %111 = OpBitwiseAnd %101, %110 : reg<spirv.id>
-  %112 = OpConstant.i32 2139095040 : reg<spirv.id>
-  %113 = OpSGreaterThan %111, %112 : reg<spirv.id>
-  %114 = OpConstant.i32 64 : reg<spirv.id>
-  %115 = OpBitwiseOr %103, %114 : reg<spirv.id>
-  %116 = OpSelect %113, %115, %109 : reg<spirv.id>
-  %117 = OpBitcast.i32.v2bf16 %116 : reg<spirv.id>
-  %result = OpCompositeExtract.v2bf16.bf16 %117, 0
+  %51 = OpFConvert.bf16.f32 %value
+  %52 = OpBitcast.f32.i32 %51
+  %53 = OpConstant.i32 0
+  %54 = OpConstant.i32 1065353216
+  %55 = OpConstant.i32 2147483647
+  %56 = OpBitwiseAnd %52, %55
+  %57 = OpConstant.i32 -2147483648
+  %58 = OpBitwiseAnd %52, %57
+  %59 = OpSLessThan %56, %54
+  %60 = OpConstant.i32 1258291200
+  %61 = OpSGreaterThanEqual %56, %60
+  %62 = OpConstant.i32 1056964608
+  %63 = OpSGreaterThan %56, %62
+  %64 = OpSelect %63, %54, %53
+  %65 = OpSelect %59, %54, %52
+  %66 = OpSelect %61, %54, %65
+  %67 = OpBitcast.i32.f32 %66
+  %68 = OpExtInst.GLSL.std.450.RoundEven.f32 %67
+  %69 = OpBitcast.f32.i32 %68
+  %70 = OpSelect %59, %64, %69
+  %71 = OpBitwiseOr %70, %58
+  %72 = OpSelect %61, %52, %71
+  %73 = OpBitcast.i32.f32 %72
+  %74 = OpFSub.f32 %51, %73
+  %75 = OpConstant.f32 1086918619
+  %76 = OpFMul.f32 %74, %75
+  %77 = OpExtInst.GLSL.std.450.Sin.f32 %76
+  %78 = OpBitcast.f32.i32 %74
+  %80 = OpBitwiseAnd %78, %55
+  %81 = OpBitcast.i32.f32 %80
+  %85 = OpBitcast.i32.f32 %58
+  %87 = OpBitwiseAnd %78, %57
+  %88 = OpBitwiseOr %54, %87
+  %89 = OpBitcast.i32.f32 %88
+  %90 = OpConstant.f32 0
+  %91 = OpFOrdEqual.f32 %81, %90
+  %92 = OpSelect.f32 %91, %85, %77
+  %93 = OpConstant.f32 1056964608
+  %94 = OpFOrdEqual.f32 %81, %93
+  %95 = OpSelect.f32 %94, %85, %92
+  %96 = OpConstant.f32 1048576000
+  %97 = OpFOrdEqual.f32 %81, %96
+  %98 = OpSelect.f32 %97, %89, %95
+  %99 = OpFOrdEqual.f32 %74, %74
+  %100 = OpConstant.f32 2143289344
+  %101 = OpSelect.f32 %99, %98, %100
+  %102 = OpBitcast.f32.i32 %101 : reg<spirv.id>
+  %103 = OpConstant.i32 16 : reg<spirv.id>
+  %104 = OpShiftRightLogical %102, %103 : reg<spirv.id>
+  %105 = OpConstant.i32 1 : reg<spirv.id>
+  %106 = OpBitwiseAnd %104, %105 : reg<spirv.id>
+  %107 = OpConstant.i32 32767 : reg<spirv.id>
+  %108 = OpIAdd %107, %106 : reg<spirv.id>
+  %109 = OpIAdd %102, %108 : reg<spirv.id>
+  %110 = OpShiftRightLogical %109, %103 : reg<spirv.id>
+  %111 = OpConstant.i32 2147483647 : reg<spirv.id>
+  %112 = OpBitwiseAnd %102, %111 : reg<spirv.id>
+  %113 = OpConstant.i32 2139095040 : reg<spirv.id>
+  %114 = OpSGreaterThan %112, %113 : reg<spirv.id>
+  %115 = OpConstant.i32 64 : reg<spirv.id>
+  %116 = OpBitwiseOr %104, %115 : reg<spirv.id>
+  %117 = OpSelect %114, %116, %110 : reg<spirv.id>
+  %118 = OpBitcast.i32.v2bf16 %117 : reg<spirv.id>
+  %result = OpCompositeExtract.v2bf16.bf16 %118, 0
   return %result
 }
 
@@ -423,23 +423,5 @@ func.def @strict_sine(%value: f32) -> (f32) {
 func.def @binary64_cosine(%value: f64) -> (f64) {
   // ERROR@+1: LOWERING/036 {op_name="scalar.cosf", phase_name="legalize-math", policy_name="spirv-math", math_op="cosf", lane_domain="scalar", element_type="f64", constraint_key="math.trigonometric.f16_f32"}
   %result = scalar.cosf<afn> %value : f64
-  func.return %result : f64
-}
-
-// ====
-// RUN: emit spirv-low target=spirv:vulkan1.3+bda+extended-types
-
-func.def @strict_turns(%value: bf16) -> (bf16) {
-  // ERROR@+1: LOWERING/036 {op_name="scalar.costurnsf", phase_name="legalize-math", policy_name="spirv-math", math_op="costurnsf", lane_domain="scalar", element_type="bf16", constraint_key="math.transcendental.afn"}
-  %result = scalar.costurnsf %value : bf16
-  func.return %result : bf16
-}
-
-// ====
-// RUN: emit spirv-low target=spirv:vulkan1.3+bda+extended-types
-
-func.def @binary64_turns(%value: f64) -> (f64) {
-  // ERROR@+1: LOWERING/036 {op_name="scalar.sinturnsf", phase_name="legalize-math", policy_name="spirv-math", math_op="sinturnsf", lane_domain="scalar", element_type="f64", constraint_key="math.trigonometric.f32_evaluation"}
-  %result = scalar.sinturnsf<afn> %value : f64
   func.return %result : f64
 }

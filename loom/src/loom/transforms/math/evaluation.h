@@ -140,6 +140,13 @@ iree_status_t loom_math_evaluation_build_multiply_add(
     loom_math_evaluation_value_t* accumulator,
     loom_math_evaluation_value_t* out_value);
 
+// Evaluates coefficients in ascending power order with Horner's rule. Each
+// term permits the target to contract its multiply and add.
+iree_status_t loom_math_evaluation_build_polynomial(
+    loom_math_evaluation_t* evaluation, loom_math_evaluation_value_t* argument,
+    const double* coefficients, int coefficient_count,
+    loom_math_evaluation_value_t* out_value);
+
 // Builds a fused product and sum in the selected evaluation representation.
 iree_status_t loom_math_evaluation_build_fma(
     loom_math_evaluation_t* evaluation, loom_math_evaluation_value_t* lhs,

@@ -111,7 +111,6 @@ loom_corpus_test(
             "numeric/float/exponential.loom:@exponential_difference_values": "LOWERING/036",
             "numeric/float/exponential.loom:@power_values": "LOWERING/036",
             "numeric/float/roots.loom:@cube_root_values": "LOWERING/036",
-            "numeric/float/turns.loom:@turn_values": "LOWERING/036",
         },
     },
 )
