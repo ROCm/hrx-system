@@ -14,6 +14,7 @@
 #include <semaphore>
 #include <thread>
 
+#include "iree/hal/driver/amd/gpu/queue/family_spec.h"
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
 
@@ -241,6 +242,11 @@ class MembershipTest : public ::testing::TestWithParam<uint32_t> {
     };
     membership_.publication = &publication_;
     membership_.completion = &completion_;
+    family_spec_.flags = IREE_HAL_QUEUE_FAMILY_SPEC_FLAG_DYNAMIC_ACQUISITION;
+    family_spec_.provisioned_queue_count = 1;
+    family_spec_.maximum_queue_count =
+        IREE_HAL_AMD_GPU_QUEUE_COORDINATE_CAPACITY;
+    family_.base.spec = &family_spec_;
     family_.lifecycle = &lifecycle_;
     membership_.program_pool_count = IREE_ARRAYSIZE(program_pools_);
     membership_.program_pools = program_pools_;
@@ -266,6 +272,7 @@ class MembershipTest : public ::testing::TestWithParam<uint32_t> {
       return iree_ok_status();
     };
     family_.user_data = this;
+    family_.live_queue_count = family_spec_.provisioned_queue_count;
     // One provisioned source establishes the device's initial coordinate.
     provisioned_.owner = this;
     provisioned_.idle = true;
@@ -290,6 +297,7 @@ class MembershipTest : public ::testing::TestWithParam<uint32_t> {
   void TearDown() override {
     IREE_EXPECT_OK(iree_hal_amd_gpu_completion_deinitialize(&completion_));
     iree_hal_amd_gpu_publication_deinitialize(&publication_);
+    EXPECT_EQ(family_.live_queue_count, family_spec_.provisioned_queue_count);
     EXPECT_TRUE(iree_hal_amd_gpu_queue_membership_deinitialize(&membership_));
     iree_hal_amd_gpu_failure_deinitialize(&failure_);
     for (auto* programs : program_pools_) {
@@ -337,6 +345,8 @@ class MembershipTest : public ::testing::TestWithParam<uint32_t> {
   iree_hal_queue_vtable_t vtable_ = {};
   // Borrowed public queue-family identity.
   iree_hal_amd_gpu_queue_family_t family_ = {};
+  // Immutable public count contract consumed by family admission.
+  iree_hal_queue_family_spec_t family_spec_ = {};
   // One idle provisioned dependency, never publicly released.
   Queue provisioned_;
   // Borrowed provisioned array entry.
@@ -935,8 +945,78 @@ TEST_P(MembershipTest, FailedSlotAllocationReturnsAdmission) {
   EXPECT_EQ(queue, nullptr);
   EXPECT_EQ(membership_.pending_allocations.slot_count, 0u);
   EXPECT_EQ(membership_.slot_count, 0u);
+  EXPECT_EQ(family_.live_queue_count, 1u);
   EXPECT_TRUE(iree_hal_amd_gpu_queue_membership_is_empty(&membership_));
   allocate_ = {};
+  IREE_ASSERT_OK(iree_hal_amd_gpu_queue_membership_acquire(
+      &membership_, &family_, &params, &queue));
+  EXPECT_EQ(reinterpret_cast<Queue*>(queue)->ordinal, 1u);
+  iree_hal_queue_release(queue);
+  EXPECT_EQ(family_.live_queue_count, 1u);
+}
+
+TEST_P(MembershipTest, PendingConstructionReservesFamilyLimit) {
+  family_spec_.maximum_queue_count = 2;
+  std::binary_semaphore entered{0}, resume{0};
+  std::atomic<bool> hold{true};
+  allocate_ = [&](iree_host_size_t) {
+    if (hold.exchange(false)) {
+      entered.release();
+      resume.acquire();
+    }
+    return iree_ok_status();
+  };
+  iree_hal_queue_params_t params;
+  iree_hal_queue_params_initialize(&params);
+  iree_hal_queue_t* pending = nullptr;
+  std::jthread constructor([&] {
+    IREE_EXPECT_OK(iree_hal_amd_gpu_queue_membership_acquire(
+        &membership_, &family_, &params, &pending));
+  });
+  entered.acquire();
+  EXPECT_EQ(family_.live_queue_count, 2u);
+  iree_hal_queue_t* excess = nullptr;
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_RESOURCE_EXHAUSTED,
+                        iree_hal_amd_gpu_queue_membership_acquire(
+                            &membership_, &family_, &params, &excess));
+  EXPECT_EQ(excess, nullptr);
+  EXPECT_EQ(family_.live_queue_count, 2u);
+  resume.release();
+  constructor.join();
+  allocate_ = {};
+  iree_hal_queue_release(pending);
+  EXPECT_EQ(family_.live_queue_count, 1u);
+  IREE_ASSERT_OK(iree_hal_amd_gpu_queue_membership_acquire(
+      &membership_, &family_, &params, &pending));
+  EXPECT_EQ(reinterpret_cast<Queue*>(pending)->ordinal, 1u);
+  EXPECT_EQ(membership_.slot_count, 1u);
+  iree_hal_queue_release(pending);
+}
+
+TEST_P(MembershipTest, FamilyLimitReturnsOnlyAfterNativeShutdown) {
+  family_spec_.maximum_queue_count = 2;
+  iree_hal_queue_params_t params;
+  iree_hal_queue_params_initialize(&params);
+  iree_hal_queue_t* queue = nullptr;
+  IREE_ASSERT_OK(iree_hal_amd_gpu_queue_membership_acquire(
+      &membership_, &family_, &params, &queue));
+  std::binary_semaphore entered{0}, resume{0};
+  shutdown_ = [&](Queue*) {
+    entered.release();
+    resume.acquire();
+  };
+  std::jthread releaser([&] { iree_hal_queue_release(queue); });
+  entered.acquire();
+  iree_hal_queue_t* excess = nullptr;
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_RESOURCE_EXHAUSTED,
+                        iree_hal_amd_gpu_queue_membership_acquire(
+                            &membership_, &family_, &params, &excess));
+  EXPECT_EQ(excess, nullptr);
+  EXPECT_EQ(family_.live_queue_count, 2u);
+  resume.release();
+  releaser.join();
+  shutdown_ = {};
+  EXPECT_EQ(family_.live_queue_count, 1u);
   IREE_ASSERT_OK(iree_hal_amd_gpu_queue_membership_acquire(
       &membership_, &family_, &params, &queue));
   EXPECT_EQ(reinterpret_cast<Queue*>(queue)->ordinal, 1u);
@@ -1168,6 +1248,7 @@ TEST_P(MembershipTest, FailedFrontierGrowthReturnsReservedCoordinate) {
   EXPECT_EQ(provisioned_.frontier_count, 4u);
   EXPECT_EQ(membership_.frontiers.count, 2u);
   EXPECT_EQ(membership_.frontiers.pending_count, 0u);
+  EXPECT_EQ(family_.live_queue_count, 2u);
   reserve_ = {};
   IREE_ASSERT_OK(iree_hal_amd_gpu_queue_membership_acquire(
       &membership_, &family_, &params, &second));
@@ -1405,6 +1486,7 @@ TEST_P(MembershipTest, NativeConstructorFailureReturnsItsCoordinate) {
                             &membership_, &family_, &params, &failed));
   EXPECT_EQ(failed, nullptr);
   EXPECT_TRUE(iree_hal_amd_gpu_queue_membership_is_empty(&membership_));
+  EXPECT_EQ(family_.live_queue_count, 1u);
   construct_ = {};
   iree_hal_queue_t* recovered = nullptr;
   IREE_ASSERT_OK(iree_hal_amd_gpu_queue_membership_acquire(
@@ -1488,6 +1570,10 @@ TEST_P(MembershipTest, MixedFamiliesShareWorkersGrowthAndTerminalOwnership) {
           reinterpret_cast<const Protocol*>(queue->queue_family));
     }
   } protocol{family_, lifecycle_};
+  iree_hal_queue_family_spec_t protocol_spec = family_spec_;
+  protocol_spec.provisioned_queue_count = 0;
+  protocol.family.base.spec = &protocol_spec;
+  protocol.family.live_queue_count = 0;
   protocol.family.lifecycle = &protocol.lifecycle;
   protocol.lifecycle.publication_source = [](iree_hal_queue_t* base) {
     return iree_hal_amd_gpu_publication_source_t{
@@ -1601,6 +1687,7 @@ TEST_P(MembershipTest, MixedFamiliesShareWorkersGrowthAndTerminalOwnership) {
   iree_hal_queue_release(other);
   EXPECT_EQ(protocol.closures, 2u);
   EXPECT_EQ(protocol.shutdowns, 1u);
+  EXPECT_EQ(protocol.family.live_queue_count, 0u);
   EXPECT_EQ(shutdowns_.load(), 1u);
   EXPECT_EQ(destroyed_.load(), 2u);
 }

@@ -78,10 +78,9 @@ typedef iree_status_t (*iree_hal_amd_gpu_queue_create_fn_t)(
     iree_hal_amd_gpu_signal_cache_t* signals,
     const iree_hal_queue_params_t* params, iree_hal_queue_t** out_queue);
 
-// Device-owned family identity and immutable native ownership contract. Every
-// queue borrows this same identity through final native removal. Construction
-// and cold membership operations use the family; execution stays
-// protocol-local.
+// Device-owned family identity and native ownership contract. Every queue
+// borrows this same identity through final native removal. Construction and
+// cold membership operations use the family; execution stays protocol-local.
 struct iree_hal_amd_gpu_queue_family_t {
   // Public identity, first so a queue's existing family pointer selects it.
   iree_hal_queue_family_t base;
@@ -91,6 +90,10 @@ struct iree_hal_amd_gpu_queue_family_t {
   iree_hal_amd_gpu_queue_create_fn_t create;
   // Borrowed construction owner, live through device cleanup.
   void* user_data;
+  // Provisioned, constructing, live, draining, or preserved queues consuming
+  // this family's simultaneous-live limit. Protected by the parent
+  // membership's slots_mutex after the family is published.
+  uint32_t live_queue_count;
 };
 
 // Device-owned cold queue membership. Native vector coordinates are reused only
@@ -193,7 +196,7 @@ bool iree_hal_amd_gpu_queue_membership_is_empty(
 
 iree_status_t iree_hal_amd_gpu_queue_membership_acquire(
     iree_hal_amd_gpu_queue_membership_t* membership,
-    const iree_hal_amd_gpu_queue_family_t* family,
+    iree_hal_amd_gpu_queue_family_t* family,
     const iree_hal_queue_params_t* params, iree_hal_queue_t** out_queue);
 
 // Assigns or clears the group namespace before public work. Registration is

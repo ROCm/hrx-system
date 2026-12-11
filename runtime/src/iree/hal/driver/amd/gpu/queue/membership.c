@@ -7,6 +7,7 @@
 #include "iree/hal/driver/amd/gpu/queue/membership.h"
 
 #include "iree/async/frontier_tracker.h"
+#include "iree/hal/driver/amd/gpu/queue/family_spec.h"
 #include "iree/hal/driver/amd/status.h"
 
 static const iree_hal_amd_gpu_queue_lifecycle_t*
@@ -30,7 +31,7 @@ struct iree_hal_amd_gpu_queue_slot_t {
   // Device-owned membership outliving native signal readers.
   iree_hal_amd_gpu_queue_membership_t* membership;
   // Exact family whose native signal backing survives coordinate reuse.
-  const iree_hal_amd_gpu_queue_family_t* family;
+  iree_hal_amd_gpu_queue_family_t* family;
   // Older stable coordinate; the link never changes after installation.
   iree_hal_amd_gpu_queue_slot_t* next;
   // Borrowed queue; construction publishes this before worker installation.
@@ -492,6 +493,7 @@ static bool iree_hal_amd_gpu_queue_membership_release(void* user_data,
         iree_hal_amd_gpu_queue_lifecycle(queue)->completed_epoch(queue);
     slot->queue = NULL;
     slot->state = IREE_HAL_AMD_GPU_QUEUE_SLOT_VACANT;
+    --slot->family->live_queue_count;
   } else {
     slot->state = IREE_HAL_AMD_GPU_QUEUE_SLOT_PRESERVED;
   }
@@ -550,7 +552,7 @@ static iree_status_t iree_hal_amd_gpu_queue_membership_reserve_frontiers(
     }
     uint32_t count = membership->frontiers.count;
     while (count < required) {
-      count = iree_min(count * 2, 256u);
+      count = iree_min(count * 2, IREE_HAL_AMD_GPU_QUEUE_COORDINATE_CAPACITY);
     }
     membership->frontiers.pending_count = count;
     iree_hal_amd_gpu_queue_slot_t* head = membership->slots;
@@ -601,25 +603,40 @@ static iree_status_t iree_hal_amd_gpu_queue_membership_reserve_frontiers(
 // coordinates or consuming an ordinal before the actual slot can be installed.
 static iree_status_t iree_hal_amd_gpu_queue_membership_reserve_slot(
     iree_hal_amd_gpu_queue_membership_t* membership,
-    const iree_hal_amd_gpu_queue_family_t* family,
+    iree_hal_amd_gpu_queue_family_t* family,
     iree_hal_amd_gpu_queue_slot_t** out_slot) {
   *out_slot = NULL;
+  bool live_reserved = false;
   iree_slim_mutex_lock(&membership->slots_mutex);
   iree_status_t status = IREE_HAL_AMD_STATUS_FROM_AMDF(
       iree_hal_amd_gpu_completion_query_status(membership->completion),
       "GPU queue acquisition after observer failure");
-  iree_hal_amd_gpu_queue_slot_t* slot = membership->slots;
-  while (slot && (slot->state != IREE_HAL_AMD_GPU_QUEUE_SLOT_VACANT ||
-                  slot->family != family)) {
-    slot = slot->next;
+  if (iree_status_is_ok(status) &&
+      family->live_queue_count >= family->base.spec->maximum_queue_count) {
+    status =
+        iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
+                         "GPU queue family has %u simultaneously live queues",
+                         family->base.spec->maximum_queue_count);
+  }
+  iree_hal_amd_gpu_queue_slot_t* slot = NULL;
+  if (iree_status_is_ok(status)) {
+    slot = membership->slots;
+    while (slot && (slot->state != IREE_HAL_AMD_GPU_QUEUE_SLOT_VACANT ||
+                    slot->family != family)) {
+      slot = slot->next;
+    }
   }
   if (iree_status_is_ok(status) && !slot &&
       membership->provisioned_count + membership->slot_count +
               membership->pending_allocations.slot_count >=
-          256) {
-    status =
-        iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
-                         "GPU device has 256 persistent queue coordinates");
+          IREE_HAL_AMD_GPU_QUEUE_COORDINATE_CAPACITY) {
+    status = iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
+                              "GPU device has %u persistent queue coordinates",
+                              IREE_HAL_AMD_GPU_QUEUE_COORDINATE_CAPACITY);
+  }
+  if (iree_status_is_ok(status)) {
+    ++family->live_queue_count;
+    live_reserved = true;
   }
   if (iree_status_is_ok(status) && !slot) {
     ++membership->pending_allocations.slot_count;
@@ -632,9 +649,11 @@ static iree_status_t iree_hal_amd_gpu_queue_membership_reserve_slot(
     iree_slim_mutex_lock(&membership->slots_mutex);
     --membership->pending_allocations.slot_count;
     if (iree_status_is_ok(status)) {
-      slot->membership = membership;
-      slot->family = family;
-      slot->ordinal = membership->provisioned_count + membership->slot_count;
+      *slot = (iree_hal_amd_gpu_queue_slot_t){
+          .membership = membership,
+          .family = family,
+          .ordinal = membership->provisioned_count + membership->slot_count,
+      };
       iree_hal_amd_gpu_signal_cache_initialize(
           membership->publication,
           slot->ordinal + IREE_ARRAYSIZE(membership->publication_tail),
@@ -650,6 +669,8 @@ static iree_status_t iree_hal_amd_gpu_queue_membership_reserve_slot(
   if (iree_status_is_ok(status)) {
     slot->state = IREE_HAL_AMD_GPU_QUEUE_SLOT_CONSTRUCTING;
     *out_slot = slot;
+  } else if (live_reserved) {
+    --family->live_queue_count;
   }
   iree_slim_mutex_unlock(&membership->slots_mutex);
   return status;
@@ -657,7 +678,7 @@ static iree_status_t iree_hal_amd_gpu_queue_membership_reserve_slot(
 
 iree_status_t iree_hal_amd_gpu_queue_membership_acquire(
     iree_hal_amd_gpu_queue_membership_t* membership,
-    const iree_hal_amd_gpu_queue_family_t* family,
+    iree_hal_amd_gpu_queue_family_t* family,
     const iree_hal_queue_params_t* params, iree_hal_queue_t** out_queue) {
   *out_queue = NULL;
   iree_slim_mutex_lock(&membership->mutex);
@@ -739,8 +760,12 @@ iree_status_t iree_hal_amd_gpu_queue_membership_acquire(
   }
   if (slot) {
     iree_slim_mutex_lock(&membership->slots_mutex);
-    slot->state = queue ? IREE_HAL_AMD_GPU_QUEUE_SLOT_LIVE
-                        : IREE_HAL_AMD_GPU_QUEUE_SLOT_VACANT;
+    if (queue) {
+      slot->state = IREE_HAL_AMD_GPU_QUEUE_SLOT_LIVE;
+    } else {
+      slot->state = IREE_HAL_AMD_GPU_QUEUE_SLOT_VACANT;
+      --slot->family->live_queue_count;
+    }
     iree_slim_mutex_unlock(&membership->slots_mutex);
   }
   iree_slim_mutex_unlock(&membership->mutex);
