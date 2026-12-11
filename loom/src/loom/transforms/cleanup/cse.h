@@ -19,9 +19,10 @@ const loom_pass_info_t* loom_cse_pass_info(void);
 // Semantic expression elimination for source function-like definitions.
 // Equivalent deterministic expressions are reused within their dominance scope,
 // respecting linear ownership and source context. Pure expressions survive
-// convergent operations; memory reads obey memory and convergence epochs. Each
-// root region has independent SSA availability. Low definitions are unchanged:
-// descriptor-backed machine identity and execution state belong to low-cse.
+// convergent operations. A load can survive intervening writes when retained
+// facts prove its storage immutable. Memory reads respect convergence. Each
+// root region has independent SSA availability. Low CSE owns machine identity
+// and execution state.
 iree_status_t loom_cse_run(loom_pass_t* pass, loom_module_t* module,
                            loom_func_like_t function);
 

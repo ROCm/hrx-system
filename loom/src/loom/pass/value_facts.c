@@ -265,6 +265,23 @@ iree_status_t loom_pass_value_fact_owner_prepare(
       owner, module, scope, (loom_value_fact_range_t){0}, out_table);
 }
 
+const loom_value_fact_table_t* loom_pass_value_fact_owner_lookup(
+    const loom_pass_value_fact_owner_t* owner, const loom_module_t* module,
+    loom_pass_value_fact_scope_t scope) {
+  if (!owner || owner->module != module ||
+      owner->active_scope.kind == LOOM_PASS_VALUE_FACT_SCOPE_NONE) {
+    return NULL;
+  }
+  loom_pass_value_fact_scope_t cached_scope = owner->active_scope;
+  if (scope.kind == LOOM_PASS_VALUE_FACT_SCOPE_FUNCTION &&
+      cached_scope.kind == LOOM_PASS_VALUE_FACT_SCOPE_CONDITIONED_FUNCTION &&
+      !owner->table.has_conditioned_results) {
+    cached_scope.kind = LOOM_PASS_VALUE_FACT_SCOPE_FUNCTION;
+  }
+  return loom_pass_value_fact_scope_equal(cached_scope, scope) ? &owner->table
+                                                               : NULL;
+}
+
 iree_status_t loom_pass_value_fact_owner_acquire_range(
     loom_pass_value_fact_owner_t* owner, loom_module_t* module,
     loom_pass_value_fact_scope_t scope, loom_value_fact_range_t reserved_values,
@@ -277,18 +294,9 @@ iree_status_t loom_pass_value_fact_owner_acquire_range(
   IREE_RETURN_IF_ERROR(loom_pass_value_fact_scope_validate(scope));
   IREE_RETURN_IF_ERROR(
       loom_pass_value_fact_owner_ensure_table(owner, module, reserved_values));
-  // A conditioned request can finish without adding any scope-local facts.
-  // Its ordinary baseline then remains suitable for a mutable consumer. Record
-  // the downgrade so a later conditioned request reruns refinement instead of
-  // reusing assumptions about the consumer's potentially changed IR.
-  loom_pass_value_fact_scope_t cached_scope = owner->active_scope;
-  if (scope.kind == LOOM_PASS_VALUE_FACT_SCOPE_FUNCTION &&
-      cached_scope.kind == LOOM_PASS_VALUE_FACT_SCOPE_CONDITIONED_FUNCTION &&
-      !owner->table.has_conditioned_results) {
-    cached_scope.kind = LOOM_PASS_VALUE_FACT_SCOPE_FUNCTION;
-  }
-  if (owner->module == module &&
-      loom_pass_value_fact_scope_equal(cached_scope, scope)) {
+  // Reusing an ordinary baseline after a conditioned solve also records the
+  // downgrade. A later conditioned request must refine the current IR again.
+  if (loom_pass_value_fact_owner_lookup(owner, module, scope)) {
     if (owner->lifecycle_counts) {
       ++owner->lifecycle_counts->cache_hit_count;
     }

@@ -192,6 +192,13 @@ void loom_pass_value_fact_owner_deinitialize(
 // reusable direct-address storage, which grows as new values are analyzed.
 void loom_pass_value_fact_owner_invalidate(loom_pass_value_fact_owner_t* owner);
 
+// Borrows matching facts already populated for this module and scope. Returns
+// NULL when unavailable, including when the caller has no fact workspace.
+// The lookup neither changes the active scope nor runs inference.
+const loom_value_fact_table_t* loom_pass_value_fact_owner_lookup(
+    const loom_pass_value_fact_owner_t* owner, const loom_module_t* module,
+    loom_pass_value_fact_scope_t scope);
+
 // Prepares fact storage containing only |scope|'s selected seeds. The returned
 // table is borrowed and may be populated through normal fact-table APIs. Use
 // this for algorithms such as rewriting that must compute and incrementally

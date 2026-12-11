@@ -7,7 +7,10 @@
 #include "loom/transforms/cleanup/cse.h"
 
 #include "loom/ops/op_defs.h"
+#include "loom/pass/value_facts.h"
+#include "loom/target/function_version.h"
 #include "loom/transforms/cleanup/expression_scope.h"
+#include "loom/util/fact_table.h"
 
 #define LOOM_CSE_STATISTICS(V, statistics_type)                        \
   V(statistics_type, expressions_eliminated, "expressions-eliminated", \
@@ -37,6 +40,11 @@ iree_status_t loom_cse_run(loom_pass_t* pass, loom_module_t* module,
   loom_cse_statistics_t* statistics = loom_cse_statistics(pass);
   iree_arena_allocator_t arena;
   iree_arena_initialize(pass->arena->block_pool, &arena);
+  const loom_value_fact_table_t* facts = loom_pass_value_fact_owner_lookup(
+      pass->value_facts, module,
+      loom_pass_value_fact_scope_function_for_target(
+          function,
+          loom_target_function_version_target_facts(pass->function_version)));
   iree_status_t status = iree_ok_status();
   for (uint8_t i = 0;
        i < loom_func_like_region_count(function) && iree_status_is_ok(status);
@@ -62,21 +70,30 @@ iree_status_t loom_cse_run(loom_pass_t* pass, loom_module_t* module,
       }
       uint32_t minimum_epoch =
           loom_expression_observe_barriers(&cursor, &barriers);
-      // Source SSA values retain their meaning across collective execution.
-      // Convergence constrains the collective itself, not a dominating pure
-      // expression. Masked machine definitions have a separate Low CSE policy.
-      if (iree_any_bit_set(cursor.traits, LOOM_TRAIT_PURE)) {
-        minimum_epoch = 0;
-      }
       bool eliminated = false;
       if (loom_expression_op_is_reusable(module, cursor.op, cursor.traits) &&
           !loom_op_requires_source_context(module, cursor.op)) {
-        const loom_expression_lookup_flags_t flags =
-            iree_any_bit_set(cursor.traits, LOOM_TRAIT_PURE)
-                ? 0
-                : LOOM_EXPRESSION_LOOKUP_FLAG_STATEFUL;
+        const bool is_pure = iree_any_bit_set(cursor.traits, LOOM_TRAIT_PURE);
+        if (is_pure) {
+          // A dominating pure SSA result retains its meaning across
+          // collectives.
+          minimum_epoch = 0;
+        } else if (facts && minimum_epoch > barriers.convergence) {
+          // A write cannot change an immutable load's result. Keep the
+          // convergence boundary and the stateful expression's dominance scope.
+          const loom_memory_access_t access =
+              loom_memory_access_cast(module, cursor.op);
+          if (loom_memory_access_operation_kind(access) ==
+                  LOOM_MEMORY_ACCESS_OPERATION_LOAD &&
+              loom_value_fact_table_reference_is_immutable(
+                  facts, loom_memory_access_view(access))) {
+            minimum_epoch = barriers.convergence;
+          }
+        }
         status = loom_expression_scope_reuse_or_record(
-            &cursor, &hash_cache, flags, minimum_epoch, &eliminated);
+            &cursor, &hash_cache,
+            is_pure ? 0 : LOOM_EXPRESSION_LOOKUP_FLAG_STATEFUL, minimum_epoch,
+            &eliminated);
         if (iree_status_is_ok(status) && eliminated) {
           loom_pass_mark_changed(pass);
           ++statistics->expressions_eliminated;

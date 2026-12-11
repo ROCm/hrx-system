@@ -403,25 +403,30 @@ func.def noinline @retained_rodata_word(%seed: i32) -> (i32) {
 func.def @retained_rodata(%input: buffer, %output: buffer) {
   %origin = index.constant 0 : offset
   %source = buffer.view %input[%origin] : buffer -> view<64xi32>
-  %destination = buffer.view %output[%origin] : buffer -> view<128xi32>
+  %destination = buffer.view %output[%origin] : buffer -> view<192xi32>
   %table = global.load @retained_words : buffer
   %words = buffer.view %table[%origin] : buffer -> view<64xi32>
   %c0 = index.constant 0 : index
   %c1 = index.constant 1 : index
   %c64 = index.constant 64 : index
+  %c128 = index.constant 128 : index
   %mask = scalar.constant 63 : i32
   %shift = scalar.constant 17 : i32
   scf.for %i = [%c0 to %c64 step %c1] {
     %seed = view.load %source[%i] : view<64xi32> -> i32
     %value = func.call readonly @retained_rodata_word(%seed) : (i32) -> (i32)
-    view.store %value, %destination[%i] : i32, view<128xi32>
+    view.store %value, %destination[%i] : i32, view<192xi32>
     %again = func.call readonly @retained_rodata_word(%seed) : (i32) -> (i32)
     %shifted = scalar.addi %again, %shift : i32
     %bounded = scalar.andi %shifted, %mask : i32
     %position = index.cast %bounded : i32 to index
     %own_value = view.load %words[%position] : view<64xi32> -> i32
     %own_output = index.add %i, %c64 : index
-    view.store %own_value, %destination[%own_output] : i32, view<128xi32>
+    view.store %own_value, %destination[%own_output] : i32, view<192xi32>
+    %reread = view.load %words[%position] : view<64xi32> -> i32
+    %check = scalar.xori %reread, %value : i32
+    %check_output = index.add %i, %c128 : index
+    view.store %check, %destination[%check_output] : i32, view<192xi32>
   }
   func.return
 }
@@ -429,10 +434,11 @@ func.def @retained_rodata(%input: buffer, %output: buffer) {
 func.def @retained_rodata_oracle(%input: buffer, %output: buffer) {
   %origin = index.constant 0 : offset
   %source = buffer.view %input[%origin] : buffer -> view<64xi32>
-  %destination = buffer.view %output[%origin] : buffer -> view<128xi32>
+  %destination = buffer.view %output[%origin] : buffer -> view<192xi32>
   %c0 = index.constant 0 : index
   %c1 = index.constant 1 : index
   %c64 = index.constant 64 : index
+  %c128 = index.constant 128 : index
   %mask = scalar.constant 63 : i32
   %shift = scalar.constant 17 : i32
   %multiplier = scalar.constant 1103515245 : i32
@@ -442,13 +448,16 @@ func.def @retained_rodata_oracle(%input: buffer, %output: buffer) {
     %bounded = scalar.andi %seed, %mask : i32
     %product = scalar.muli %bounded, %multiplier : i32
     %value = scalar.addi %product, %bias : i32
-    view.store %value, %destination[%i] : i32, view<128xi32>
+    view.store %value, %destination[%i] : i32, view<192xi32>
     %shifted = scalar.addi %value, %shift : i32
     %own_index = scalar.andi %shifted, %mask : i32
     %own_product = scalar.muli %own_index, %multiplier : i32
     %own_value = scalar.addi %own_product, %bias : i32
     %own_output = index.add %i, %c64 : index
-    view.store %own_value, %destination[%own_output] : i32, view<128xi32>
+    view.store %own_value, %destination[%own_output] : i32, view<192xi32>
+    %check = scalar.xori %own_value, %value : i32
+    %check_output = index.add %i, %c128 : index
+    view.store %check, %destination[%check_output] : i32, view<192xi32>
   }
   func.return
 }
@@ -456,11 +465,11 @@ func.def @retained_rodata_oracle(%input: buffer, %output: buffer) {
 check.scenario @retained_rodata_values {
   check.trial[1](%trial: index, %entropy: check.entropy) {
     %input = check.generate.iota offset(-2000000000) step(17) : tensor<64xi32>
-    %storage = check.generate.fill value(-559038737) : tensor<160xi32>
-    %output = check.tensor.view %storage offset(64) : tensor<160xi32> -> tensor<128xi32>
-    check.compare<@retained_rodata, @retained_rodata_oracle>(%input, %output) : (tensor<64xi32>, tensor<128xi32>) -> () {
+    %storage = check.generate.fill value(-559038737) : tensor<224xi32>
+    %output = check.tensor.view %storage offset(64) : tensor<224xi32> -> tensor<192xi32>
+    check.compare<@retained_rodata, @retained_rodata_oracle>(%input, %output) : (tensor<64xi32>, tensor<192xi32>) -> () {
       check.expect.bitwise actual(%input) expected(%input) : tensor<64xi32>
-      check.expect.bitwise actual(%storage) expected(%storage) : tensor<160xi32>
+      check.expect.bitwise actual(%storage) expected(%storage) : tensor<224xi32>
     }
   }
   check.return

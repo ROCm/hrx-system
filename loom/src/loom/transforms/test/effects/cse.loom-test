@@ -468,3 +468,68 @@ func.def @interleaved_result_shapes(%value: i32) -> (vector<2xi32>, vector<3xi32
   %other_volume = vector.splat %value : vector<2x3x5xi32>
   func.return %pair, %triple, %pair, %volume, %other_volume, %volume : vector<2xi32>, vector<3xi32>, vector<2xi32>, vector<2x3x4xi32>, vector<2x3x5xi32>, vector<2x3x4xi32>
 }
+
+// ====
+
+// RUN: pass canonicalize,cse
+
+// Both possible roots are immutable. A second mask selects different lanes,
+// and its passthrough values are observable even with identical addresses.
+global.rodata.decl @left
+
+global.rodata.decl @right
+
+func.def @selected_words(%choose: i1, %slots: vector<2xi32>, %mask: vector<2xi1>, %other: vector<2xi1>, %initial: vector<2xi32>, %out: view<2xi32>) -> (vector<2xi32>, vector<2xi32>, vector<2xi32>) {
+  %a = global.load @left : buffer
+  %b = global.load @right : buffer
+  %table = scf.select %choose, %a, %b : buffer
+  %origin = index.constant 0 : offset
+  %words = buffer.view %table[%origin] : buffer -> view<4xi32>
+  %first = vector.gather.mask %words[0][%slots], %mask, %initial : view<4xi32>, vector<2xi32>, vector<2xi1>, vector<2xi32>
+  vector.store %first, %out[0] : vector<2xi32>, view<2xi32>
+  %again = vector.gather.mask %words[0][%slots], %mask, %initial : view<4xi32>, vector<2xi32>, vector<2xi1>, vector<2xi32>
+  %lanes = vector.gather.mask %words[0][%slots], %other, %initial : view<4xi32>, vector<2xi32>, vector<2xi1>, vector<2xi32>
+  %fallback = vector.gather.mask %words[0][%slots], %mask, %first : view<4xi32>, vector<2xi32>, vector<2xi1>, vector<2xi32>
+  func.return %again, %lanes, %fallback : vector<2xi32>, vector<2xi32>, vector<2xi32>
+}
+
+// ----
+global.rodata.decl @left
+
+global.rodata.decl @right
+
+func.def @selected_words(%choose: i1, %slots: vector<2xi32>, %mask: vector<2xi1>, %other: vector<2xi1>, %initial: vector<2xi32>, %out: view<2xi32>) -> (vector<2xi32>, vector<2xi32>, vector<2xi32>) {
+  %a = global.load @left : buffer
+  %b = global.load @right : buffer
+  %table = scf.select %choose, %a, %b : buffer
+  %origin = index.constant 0 : offset
+  %words = buffer.view %table[%origin] : buffer -> view<4xi32>
+  %first = vector.gather.mask %words[0][%slots], %mask, %initial : view<4xi32>, vector<2xi32>, vector<2xi1>, vector<2xi32>
+  vector.store %first, %out[0] : vector<2xi32>, view<2xi32>
+  %lanes = vector.gather.mask %words[0][%slots], %other, %initial : view<4xi32>, vector<2xi32>, vector<2xi1>, vector<2xi32>
+  %fallback = vector.gather.mask %words[0][%slots], %mask, %first : view<4xi32>, vector<2xi32>, vector<2xi1>, vector<2xi32>
+  func.return %first, %lanes, %fallback : vector<2xi32>, vector<2xi32>, vector<2xi32>
+}
+
+// ====
+
+// The store changes the mutable word. A convergent operation separates
+// ordinary table loads, and volatile table loads are distinct observations.
+global.rodata.decl @table
+
+func.def @observations(%out: view<2xi32>, %value: i32) -> (i32, i32, i32, i32, i32, i32) {
+  %table = global.load @table : buffer
+  %origin = index.constant 0 : offset
+  %words = buffer.view %table[%origin] : buffer -> view<2xi32>
+  %before = view.load %out[0] : view<2xi32> -> i32
+  %word = view.load %words[1] : view<2xi32> -> i32
+  %volatile_before = view.load<volatile> %words[0] : view<2xi32> -> i32
+  view.store %value, %out[0] : i32, view<2xi32>
+  %after = view.load %out[0] : view<2xi32> -> i32
+  %volatile_after = view.load<volatile> %words[0] : view<2xi32> -> i32
+  kernel.barrier<workgroup> scope(workgroup) ordering(acq_rel)
+  %next = view.load %out[1] : view<2xi32> -> i32
+  view.store %next, %out[0] : i32, view<2xi32>
+  %word_after = view.load %words[1] : view<2xi32> -> i32
+  func.return %before, %volatile_before, %after, %volatile_after, %word, %word_after : i32, i32, i32, i32, i32, i32
+}
