@@ -1014,6 +1014,46 @@ iree_status_t loom_math_evaluation_build_preserved_zero(
   return iree_ok_status();
 }
 
+iree_status_t loom_math_evaluation_build_finite_result(
+    loom_math_evaluation_t* evaluation,
+    const loom_math_evaluation_value_t* finite_result,
+    loom_math_evaluation_value_t* out_value) {
+  loom_builder_t* builder = &evaluation->rewriter->builder;
+  loom_op_t* finite = NULL;
+  if (loom_type_is_vector(evaluation->value_type)) {
+    const loom_type_t mask_type = loom_math_evaluation_type_with_element(
+        evaluation->value_type, LOOM_SCALAR_TYPE_I1);
+    IREE_RETURN_IF_ERROR(
+        loom_vector_isfinitef_build(builder, evaluation->input.accumulator,
+                                    mask_type, evaluation->location, &finite));
+  } else {
+    IREE_RETURN_IF_ERROR(loom_scalar_isfinitef_build(
+        builder, evaluation->input.accumulator, evaluation->location, &finite));
+  }
+  const loom_type_t integer_type =
+      loom_math_evaluation_encoding_type(evaluation);
+  const int64_t nan_bits =
+      loom_type_element_type(integer_type) == LOOM_SCALAR_TYPE_I64
+          ? IREE_MATH_F64_CANONICAL_NAN
+          : IREE_MATH_F32_CANONICAL_NAN;
+  loom_op_t* nan = NULL;
+  IREE_RETURN_IF_ERROR(evaluation->lane_ops->constanti(
+      builder, nan_bits, integer_type, evaluation->location, &nan));
+  loom_value_id_t bits, result;
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_bitcast(
+      evaluation, finite_result->accumulator, evaluation->value_type,
+      integer_type, &bits));
+  loom_op_t* selected = NULL;
+  IREE_RETURN_IF_ERROR(evaluation->lane_ops->select(
+      builder, loom_op_results(finite)[0], bits, loom_op_results(nan)[0],
+      integer_type, evaluation->location, &selected));
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_bitcast(
+      evaluation, loom_op_results(selected)[0], integer_type,
+      evaluation->value_type, &result));
+  *out_value = loom_math_evaluation_value_from_id(result);
+  return iree_ok_status();
+}
+
 iree_status_t loom_math_evaluation_build_positive_normal_finite_condition(
     loom_math_evaluation_t* evaluation,
     const loom_math_evaluation_value_t* input, loom_value_id_t* out_condition) {
