@@ -127,7 +127,9 @@ value IDs, interval endpoints, and physical register choices in JSON.
 
 `emit low-allocation-query @function` selects exact assignments with
 `values=%source,%result`, reports spill counts with `spill-count`, and lists
-physical edge transfers with `edge-moves`.
+each direct branch that carries arguments with `edge-moves`. Each edge names
+its source and destination blocks and lists the physical moves in execution
+order. A coalesced edge reports zero moves.
 `lifetimes=%source,%result` reports each allocation unit's half-open storage
 lifetime in the completed allocation's instruction-boundary program points.
 These can differ from whole-value SSA lifetimes: a decomposed branch can read

@@ -1,0 +1,40 @@
+/* Copyright 2026 The IREE Authors. SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception */
+body { color: var(--text); font: 14px/1.5 Inter, system-ui, sans-serif; }
+main { padding: 12px 18px; }
+main header { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+h1 { font-size: 16px; margin: 0; }
+#inventory-state { margin-right: auto; color: var(--dim); font-size: 12px; }
+button, .action { background: var(--control); color: inherit; font: inherit; border: 1px solid var(--rule); border-radius: 3px; padding: 3px 8px; cursor: pointer; text-decoration: none; }
+button:disabled { cursor: default; opacity: .6; }
+:focus-visible { outline: 2px solid var(--accent); }
+#deployment-editor, #remove-model { margin-top: 10px; padding: 8px; border: 1px solid var(--rule); background: var(--panel); }
+.file-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 8px; }
+.file-picker { position: relative; overflow: hidden; }
+.file-picker:focus-within { outline: 2px solid var(--accent); }
+.file-picker input { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: pointer; }
+textarea, fieldset input { min-width: 0; padding: 5px; background: var(--bg); border: 1px solid var(--rule); color: inherit; font: 13px/1.4 ui-monospace, monospace; }
+textarea { display: block; width: 100%; margin: 4px 0 8px; resize: vertical; }
+fieldset { min-width: 0; margin: 0 0 8px; border: 1px solid var(--rule); }
+fieldset label, #source-paths > div { display: grid; grid-template-columns: minmax(6em, 1fr) minmax(8em, 2fr) auto; align-items: center; gap: 6px; margin: 3px 0; }
+#source-paths span, #document-name { overflow-wrap: anywhere; }
+fieldset small, #document-name { color: var(--dim); }
+output, td small, th small { color: var(--dim); }
+.inventory small { display: block; margin-top: 2px; font-size: 12px; line-height: 1.35; }
+.inventory small:empty { display: none; }
+.inventory .model-error { color: var(--errors); }
+.throughput canvas { display: block; width: clamp(7rem, 12vw, 11rem); height: 24px; border-bottom: 1px solid var(--rule); }
+.throughput span { display: inline-block; margin-right: .65em; white-space: nowrap; }
+.inventory { margin-top: 10px; overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+th, td { border-bottom: 1px solid var(--rule); padding: 7px 8px; text-align: left; vertical-align: top; }
+th, #management-status { font-weight: normal; color: var(--dim); }
+.model-name { padding: 0; border: 0; background: none; text-align: left; font-family: ui-monospace, monospace; overflow-wrap: anywhere; }
+.model-name::before { content: "▸"; display: inline-block; margin-right: .5ch; color: var(--accent); }
+.model-name[aria-expanded=true]::before { transform: rotate(90deg); }
+.model-name:hover { color: var(--accent); }
+thead th:last-child, tbody tr:first-child td:last-child { text-align: right; white-space: nowrap; }
+.model-details { background: var(--panel); padding: 8px 14px; }
+pre { margin: 0; max-height: 24rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+#management-status { margin: .5em 0; }
+#management-status:empty { display: none; }
+@media (max-width: 600px) { main { padding: 8px; } th, td { padding: 4px; } }

@@ -227,14 +227,30 @@ static iree_status_t loom_spirv_legalize_vector_to_scalar(
   bool rewritten = false;
   // Capture every lane at the source operation. For reads, delaying this
   // rewrite until an arithmetic consumer would change the snapshot across an
-  // aliasing write. FP8 vector extension must also become scalar before SPIR-V
-  // value mapping because the target has no ordinary FP8 vector representation.
+  // aliasing write. FP8 arithmetic expands independently of its byte carrier.
   IREE_RETURN_IF_ERROR(loom_vector_descriptor_to_scalar_rewrite_op(
       context->pass, context->rewriter, op, &rewritten));
   if (rewritten) {
     out_result->action = LOOM_TARGET_LEGALIZER_ACTION_REWRITTEN;
   }
   return iree_ok_status();
+}
+
+static iree_status_t loom_spirv_legalize_vector_load(
+    const loom_target_legalizer_entry_t* entry,
+    loom_target_legalization_context_t* context, loom_op_t* op,
+    loom_target_legalizer_result_t* out_result) {
+  bool rewritten = false;
+  IREE_RETURN_IF_ERROR(loom_vector_packet_legalize_load(
+      context, op, context->vector_packet_policy,
+      /*require_native_memory=*/true, &rewritten));
+  if (rewritten) {
+    *out_result = (loom_target_legalizer_result_t){
+        .action = LOOM_TARGET_LEGALIZER_ACTION_REWRITTEN,
+    };
+    return iree_ok_status();
+  }
+  return loom_spirv_legalize_vector_to_scalar(entry, context, op, out_result);
 }
 
 static iree_status_t loom_spirv_legalize_vector_bitcast(
@@ -604,6 +620,14 @@ static const loom_target_legalizer_rule_t kSpirvLegalizerRules[] = {
     {
         .root_kind = LOOM_OP_VECTOR_INSERT,
         .legalize = loom_spirv_legalize_vector_insert,
+    },
+    {
+        .root_kind = LOOM_OP_VECTOR_LOAD,
+        .first_operand_element_types =
+            LOOM_SCALAR_TYPE_SET_I8 | LOOM_SCALAR_TYPE_SET_I16 |
+            LOOM_SCALAR_TYPE_SET_F8E4M3 | LOOM_SCALAR_TYPE_SET_F8E5M2 |
+            LOOM_SCALAR_TYPE_SET_F16 | LOOM_SCALAR_TYPE_SET_BF16,
+        .legalize = loom_spirv_legalize_vector_load,
     },
     {
         .root_kind = LOOM_OP_VECTOR_LOAD,

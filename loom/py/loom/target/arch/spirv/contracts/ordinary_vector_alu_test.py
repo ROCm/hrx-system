@@ -545,7 +545,7 @@ def test_select_rules_cover_every_public_component_and_shape() -> None:
         actual[key] = rule
 
     expected = {
-        (component.source_types, lane_count): (
+        (component.structural_source_types, lane_count): (
             f"spirv.op_select.{_suffix(component.suffix, lane_count)}"
         )
         for component in ORDINARY_VECTOR_COMPONENT_TYPES

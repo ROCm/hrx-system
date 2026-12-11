@@ -273,7 +273,7 @@ class NativeTextRegistryTest : public RegisteredSourceTextServiceTest {
     IREE_ASSERT_OK(loom_serve_text_stream_status(stream.get()));
     const auto* result = loom_serve_text_stream_result(stream.get());
     ASSERT_NE(result, nullptr);
-    if (result->response.flags & LOOM_SERVE_TEXT_CHAT_FLAG_STREAM) {
+    if (result->response.flags & LOOM_SERVE_TEXT_REQUEST_FLAG_STREAM) {
       EXPECT_EQ(String(result->content), content);
       EXPECT_EQ(String(result->reasoning), reasoning);
     } else {
@@ -561,7 +561,7 @@ TEST_F(NativeTextRegistryTest, CompleteResponseNeedsOnlyFinalDeliveryCredit) {
   IREE_ASSERT_OK(loom_serve_text_stream_status(stream.get()));
   const auto* result = loom_serve_text_stream_result(stream.get());
   ASSERT_NE(result, nullptr);
-  EXPECT_FALSE(result->response.flags & LOOM_SERVE_TEXT_CHAT_FLAG_STREAM);
+  EXPECT_FALSE(result->response.flags & LOOM_SERVE_TEXT_REQUEST_FLAG_STREAM);
   const auto* block = loom_serve_text_stream_peek(stream.get());
   ASSERT_NE(block, nullptr);
   EXPECT_EQ(loom_serve_text_stream_block_count(block), 0u);

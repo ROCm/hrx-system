@@ -302,19 +302,21 @@ def _exact_power_of_two_float_diagnostic(
     )
 
 
-def _not_nan_diagnostic(field: str) -> DiagnosticRef:
-    return _named_constraint_diagnostic("value_fact", field, "not_nan")
+def _float_property_diagnostic(field: str, property_name: str) -> DiagnosticRef:
+    return _named_constraint_diagnostic("value_fact", field, property_name)
 
 
 def _not_subnormal_or_flag_diagnostic(
     value_field: str,
-    flags_field: str,
-    flag_keyword: str,
+    flags_field: str | None,
+    flag_keyword: str | None,
 ) -> DiagnosticRef:
     return _named_constraint_diagnostic(
         "value_fact",
         value_field,
-        f"not_subnormal_or_{flags_field}_{flag_keyword}",
+        f"not_subnormal_or_{flags_field}_{flag_keyword}"
+        if flags_field
+        else "not_subnormal",
     )
 
 

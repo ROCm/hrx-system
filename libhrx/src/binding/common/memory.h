@@ -39,8 +39,9 @@ typedef enum iree_hal_streaming_host_register_flag_bits_e {
   IREE_HAL_STREAMING_HOST_REGISTER_FLAG_MAPPED = 1ull << 1,
   // Write-combined memory.
   IREE_HAL_STREAMING_HOST_REGISTER_FLAG_WRITE_COMBINED = 1ull << 2,
-  // Read-only from device.
-  IREE_HAL_STREAMING_HOST_REGISTER_FLAG_READ_ONLY = 1ull << 3,
+  // HIP coarse-grained registration bit, numerically aliased by its
+  // unsupported read-only flag on AMD platforms.
+  IREE_HAL_STREAMING_HOST_REGISTER_FLAG_HIP_COARSE_GRAINED = 1ull << 3,
   // HIP signal-memory allocation freed through hipFree.
   IREE_HAL_STREAMING_HOST_REGISTER_FLAG_HIP_SIGNAL_MEMORY = 1ull << 27,
   // HIP uncached host allocation flag.
@@ -420,11 +421,18 @@ iree_status_t iree_hal_streaming_memory_wrap_hrx_buffer(
     iree_hal_streaming_buffer_context_ownership_t context_ownership,
     iree_hal_streaming_buffer_t** out_buffer);
 
-// Synchronization: none (registers existing memory).
+// Returns the exact host import policy selected by |access| and |flags|.
+hrx_mem_pool_host_import_policy_t iree_hal_streaming_memory_host_import_policy(
+    iree_hal_memory_access_t access,
+    iree_hal_streaming_host_register_flags_t flags);
+
+// Synchronization: none. The frontend owns any process-wide admission policy.
+// |access| is the exact READ or READ|WRITE access established by its host
+// mapping contract.
 iree_status_t iree_hal_streaming_memory_register_host(
     iree_hal_streaming_context_t* context, void* ptr, iree_host_size_t size,
     iree_hal_streaming_host_register_flags_t flags,
-    iree_hal_streaming_buffer_t** out_buffer);
+    iree_hal_memory_access_t access, iree_hal_streaming_buffer_t** out_buffer);
 
 // Synchronization: context (waits for all operations to complete).
 iree_status_t iree_hal_streaming_memory_unregister_host(

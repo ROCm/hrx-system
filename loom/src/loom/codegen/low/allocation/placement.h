@@ -11,6 +11,7 @@
 
 #include "loom/codegen/low/allocation/target_constraints.h"
 #include "loom/codegen/low/placement.h"
+#include "loom/util/cfg_loop_nest.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -25,7 +26,8 @@ extern "C" {
 // final register numbering.
 iree_status_t loom_low_allocation_placement_build(
     loom_low_allocation_target_constraints_t* target_constraints,
-    const loom_region_t* region, const loom_local_value_domain_t* value_domain,
+    const loom_cfg_loop_nest_t* loop_nest,
+    const loom_local_value_domain_t* value_domain,
     const loom_value_ordinal_t* storage_origins,
     const loom_liveness_analysis_t* liveness,
     const loom_low_allocation_fixed_value_t* fixed_values,

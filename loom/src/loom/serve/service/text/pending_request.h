@@ -26,6 +26,8 @@ extern "C" {
 typedef struct loom_serve_text_pending_request_t {
   // Input lifetime and output delivery, moved at admission or consumed on end.
   loom_serve_text_consumer_t consumer;
+  // Immutable request protocol selected by native or HTTP admission.
+  loom_serve_text_protocol_t protocol;
   // Raw JSON retained until source rendering completes.
   iree_string_view_t body;
   // Canonical prompt/tool descriptors; null policy means not yet rendered.

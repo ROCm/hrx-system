@@ -346,11 +346,16 @@ static const loom_amdgpu_source_producer_flags_t
         [LOOM_AMDGPU_OP_INDEX(LOOM_OP_SCALAR_FREXPF)] =
             LOOM_AMDGPU_SOURCE_PRODUCER_ALWAYS_VGPR,
         [LOOM_AMDGPU_OP_INDEX(LOOM_OP_SCALAR_ADDF)] =
-            LOOM_AMDGPU_SOURCE_PRODUCER_SCALAR_FLOAT_ARITHMETIC,
+            LOOM_AMDGPU_SOURCE_PRODUCER_SCALAR_FLOAT_ARITHMETIC |
+            LOOM_AMDGPU_SOURCE_F64_SCALAR_BUS_OPERANDS,
         [LOOM_AMDGPU_OP_INDEX(LOOM_OP_SCALAR_SUBF)] =
-            LOOM_AMDGPU_SOURCE_PRODUCER_SCALAR_FLOAT_ARITHMETIC,
+            LOOM_AMDGPU_SOURCE_PRODUCER_SCALAR_FLOAT_ARITHMETIC |
+            LOOM_AMDGPU_SOURCE_F64_SCALAR_BUS_OPERANDS,
         [LOOM_AMDGPU_OP_INDEX(LOOM_OP_SCALAR_MULF)] =
-            LOOM_AMDGPU_SOURCE_PRODUCER_SCALAR_FLOAT_ARITHMETIC,
+            LOOM_AMDGPU_SOURCE_PRODUCER_SCALAR_FLOAT_ARITHMETIC |
+            LOOM_AMDGPU_SOURCE_F64_SCALAR_BUS_OPERANDS,
+        [LOOM_AMDGPU_OP_INDEX(LOOM_OP_SCALAR_FMAF)] =
+            LOOM_AMDGPU_SOURCE_F64_SCALAR_BUS_OPERANDS,
         [LOOM_AMDGPU_OP_INDEX(LOOM_OP_SCALAR_MINNUMF)] =
             LOOM_AMDGPU_SOURCE_PRODUCER_SCALAR_FLOAT_ARITHMETIC,
         [LOOM_AMDGPU_OP_INDEX(LOOM_OP_SCALAR_MAXNUMF)] =
@@ -987,6 +992,21 @@ static bool loom_amdgpu_scalar_i32_to_i64_conversion_consumers_require_vgpr(
       module, fact_table, view_regions, analysis, source_value_id);
 }
 
+// A constant shared with a vector-only consumer belongs in the vector bank.
+// For pure VOP3 use the scalar pair can stay live across the whole expression;
+// descriptor operand materialization arbitrates each instruction's bus limit.
+static bool loom_amdgpu_f64_constant_requires_vgpr(const loom_value_t* value) {
+  const loom_use_t* use = NULL;
+  loom_value_for_each_use(value, use) {
+    const loom_op_t* user = loom_use_user_op(*use);
+    if (!iree_any_bit_set(loom_amdgpu_source_producer_flags(user->kind),
+                          LOOM_AMDGPU_SOURCE_F64_SCALAR_BUS_OPERANDS)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 static bool loom_amdgpu_source_value_prefers_vgpr_impl(
     const loom_module_t* module, const loom_value_fact_table_t* fact_table,
     const loom_view_region_table_t* view_regions,
@@ -1107,6 +1127,11 @@ static bool loom_amdgpu_source_value_prefers_vgpr_impl(
   }
 
   if (loom_amdgpu_scalar_type_op_result_prefers_vgpr(source_type)) {
+    if (iree_any_bit_set(producer_flags,
+                         LOOM_AMDGPU_SOURCE_PRODUCER_SCALAR_CONSTANT) &&
+        loom_amdgpu_type_is_f64(source_type)) {
+      return loom_amdgpu_f64_constant_requires_vgpr(value);
+    }
     return true;
   }
 

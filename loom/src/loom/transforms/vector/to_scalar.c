@@ -1262,12 +1262,17 @@ iree_status_t loom_vector_extract_to_scalar_rewrite_op(
     return iree_ok_status();
   }
   loom_builder_set_before(&rewriter->builder, op);
+  const uint64_t scalarized_before = rewriter->scalarized_op_count;
   bool handled = false;
   IREE_RETURN_IF_ERROR(
       loom_vector_to_scalar_lower_scalar_extract(pass, rewriter, op, &handled));
   if (handled && !loom_pass_has_error_diagnostics(pass) &&
       iree_any_bit_set(op->flags, LOOM_OP_FLAG_DEAD)) {
     loom_vector_to_scalar_record_rewrite(rewriter, out_rewritten);
+  } else {
+    // Capturing an aliasing load is a completed rewrite even when its dynamic
+    // lane selection remains for the next visit. The load already counted it.
+    *out_rewritten = rewriter->scalarized_op_count != scalarized_before;
   }
   return iree_ok_status();
 }

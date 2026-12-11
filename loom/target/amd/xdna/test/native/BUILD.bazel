@@ -74,12 +74,29 @@ _VM_REFERENCE_COMPATIBLE_WITH = loom_config_compatible_with([
     )
     for name in [
         "dma_round_trip",
+        "floating_arithmetic",
+        "floating_conversion",
+        "floating_dot",
+        "floating_loop",
         "matrix_panel_reuse",
         "matrix_partial_output",
         "matrix_saturation",
         "matrix_tile_update",
+        "vector_lanes",
+        "vector_slices",
     ]
 ]
+
+loom_test(
+    name = "gated_projection_execution_test",
+    srcs = [
+        "gated_projection.loom",
+        "//loom/binding/c/benchmark/kernels/ffn:gate_up_quadratic_bf16_xdna.loom",
+    ],
+    benchmark_smoke = False,
+    config = {"ffn_gate_up.input_size": "4096"},
+    execution_profiles = [XDNA_PORTABLE_HARDWARE_PROFILE],
+)
 
 # A single worker must also load in a partition wider than its occupied tiles.
 loom_test(

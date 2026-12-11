@@ -140,7 +140,8 @@ static iree_status_t loom_x86_legalize_vector_packets(
     }
     case LOOM_OP_VECTOR_LOAD: {
       IREE_RETURN_IF_ERROR(loom_vector_packet_legalize_load(
-          context, op, context->vector_packet_policy, &rewritten));
+          context, op, context->vector_packet_policy,
+          /*require_native_memory=*/false, &rewritten));
       break;
     }
     case LOOM_OP_VECTOR_STORE: {
