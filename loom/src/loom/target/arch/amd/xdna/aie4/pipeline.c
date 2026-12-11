@@ -20,6 +20,7 @@
 #include "loom/target/arch/amd/xdna/array/kernel_realization.h"
 #include "loom/target/arch/amd/xdna/array/worker.h"
 #include "loom/target/arch/amd/xdna/error_catalog.h"
+#include "loom/util/cfg_execution.h"
 
 typedef struct loom_aie4_action_t {
   // Selected native instruction.
@@ -43,10 +44,12 @@ typedef struct loom_aie4_action_t {
 } loom_aie4_action_t;
 
 typedef struct loom_aie4_progress_t {
-  // Next transport step or admitted worker action.
+  // Next transport step or structural core block.
   iree_host_size_t next;
   // Steps including the run of a core worker.
   iree_host_size_t count;
+  // Completed admissions and credit sites within the current core block.
+  iree_host_size_t within_block;
   // Record slots by admission ordinal, or NULL when every FIFO is single-slot.
   uint32_t* slots;
   // Compute SRAM base in core address space. Zero for controller strands.
@@ -294,11 +297,11 @@ static iree_status_t loom_aie4_select_strand(
   const bool core = !worker->transport.steps;
   if (worker->completion.requirement !=
           LOOM_CHANNEL_COMPLETION_REQUIREMENT_NONE ||
-      (core ? loom_func_like_body(worker->function)->block_count != 1
-            : worker->transport.repetitions != 1 ||
-                  worker->transport.induction)) {
-    return loom_xdna_worker_reject(pass, worker->source->declaration,
-                                   IREE_SV("a straight-line AIE4 FIFO strand"));
+      (!core &&
+       (worker->transport.repetitions != 1 || worker->transport.induction))) {
+    return loom_xdna_worker_reject(
+        pass, worker->source->declaration,
+        IREE_SV("finite transfers and contiguous FIFO credits"));
   }
   const loom_xdna_tile_coordinate_t coord = {(uint16_t)worker->axes[0].origin,
                                              (uint16_t)worker->axes[1].origin};
@@ -312,6 +315,14 @@ static iree_status_t loom_aie4_select_strand(
   bool needs_slots = false;
   for (iree_host_size_t j = 0; j < worker->channels.action_count; ++j) {
     const loom_channel_plan_action_t* action = &worker->channels.actions[j];
+    const uint16_t block = action->op->parent_block->region_index;
+    if (core &&
+        (!loom_cfg_execution_count_is_exact(&worker->execution_counts, block) ||
+         worker->execution_counts.values[block] != 1)) {
+      return loom_xdna_worker_reject(
+          pass, action->op,
+          IREE_SV("one execution of each FIFO action per core invocation"));
+    }
     switch (action->kind) {
       case LOOM_CHANNEL_PLAN_ACTION_KIND_RESERVE:
       case LOOM_CHANNEL_PLAN_ACTION_KIND_ACQUIRE: {
@@ -341,7 +352,13 @@ static iree_status_t loom_aie4_select_strand(
                                        IREE_SV("ordinary FIFO admissions"));
     }
   }
+  iree_host_size_t steps = worker->transport.count;
   if (core) {
+    // Only FIFO sites need a structural visit. A channel-free worker has
+    // no multiplicity or block-order requirement.
+    steps = worker->channels.action_count
+                ? worker->graph->reverse_postorder.count + 1
+                : 1;
     ++*capacity;
   } else {
     for (iree_host_size_t j = 0; j < worker->transport.count; ++j) {
@@ -352,8 +369,7 @@ static iree_status_t loom_aie4_select_strand(
     }
   }
   *cursor = (loom_aie4_progress_t){
-      .count =
-          core ? worker->channels.action_count + 1 : worker->transport.count,
+      .count = steps,
       .core_base = core ? tile->memory.local_load_base : 0,
   };
   if (core) {
@@ -384,16 +400,25 @@ static void loom_aie4_schedule_core(loom_aie4_pipeline_t* pipeline,
                                     loom_aie4_cursor_t* cursors) {
   const loom_pipeline_worker_t* worker = &source->workers[index];
   loom_aie4_progress_t* cursor = &pipeline->workers[index];
-  const iree_host_size_t end = worker->channels.action_count;
-  while (cursor->next < end) {
-    const loom_channel_plan_action_t* action =
-        &worker->channels.actions[cursor->next];
-    if ((action->kind == LOOM_CHANNEL_PLAN_ACTION_KIND_RESERVE ||
-         action->kind == LOOM_CHANNEL_PLAN_ACTION_KIND_ACQUIRE) &&
-        !loom_aie4_advance_channel(source, worker, action, cursors,
-                                   cursor->slots)) {
-      return;
+  // The source may place a successor before its predecessor. Assign
+  // consecutive physical slots in execution order, including when a
+  // blocked admission resumes in the middle of a block.
+  const loom_channel_plan_t* plan = &worker->channels;
+  while (cursor->next + 1 < cursor->count) {
+    const uint16_t block = worker->block_order[cursor->next];
+    const iree_host_size_t begin = plan->block_action_starts[block];
+    const iree_host_size_t end = plan->block_action_starts[block + 1];
+    for (iree_host_size_t j = begin + cursor->within_block; j < end; ++j) {
+      const loom_channel_plan_action_t* action = &plan->actions[j];
+      if ((action->kind == LOOM_CHANNEL_PLAN_ACTION_KIND_RESERVE ||
+           action->kind == LOOM_CHANNEL_PLAN_ACTION_KIND_ACQUIRE) &&
+          !loom_aie4_advance_channel(source, worker, action, cursors,
+                                     cursor->slots)) {
+        cursor->within_block = j - begin;
+        return;
+      }
     }
+    cursor->within_block = 0;
     ++cursor->next;
   }
   pipeline->actions[pipeline->count++] = (loom_aie4_action_t){
@@ -402,8 +427,9 @@ static void loom_aie4_schedule_core(loom_aie4_pipeline_t* pipeline,
       .ordinal = index,
       .tile = {(uint16_t)worker->axes[0].origin,
                (uint16_t)worker->axes[1].origin}};
-  for (iree_host_size_t j = 0; j < end; ++j) {
-    const loom_channel_plan_action_t* action = &worker->channels.actions[j];
+  // Completion exposes the sum of the credits after DONE.
+  for (iree_host_size_t j = 0; j < plan->action_count; ++j) {
+    const loom_channel_plan_action_t* action = &plan->actions[j];
     if (action->kind == LOOM_CHANNEL_PLAN_ACTION_KIND_PUBLISH ||
         action->kind == LOOM_CHANNEL_PLAN_ACTION_KIND_RELEASE) {
       loom_aie4_advance_channel(source, worker, action, cursors, cursor->slots);

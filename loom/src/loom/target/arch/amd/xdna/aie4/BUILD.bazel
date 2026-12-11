@@ -190,6 +190,7 @@ loom_target_contract_table_cc_libraries(
     index_output = "core_index.inl",
     lower_rule_deps = [
         "//loom/src/loom/codegen/low/lower",
+        "//loom/src/loom/ops/index",
         "//loom/src/loom/ops/vector",
     ],
 )
@@ -241,6 +242,7 @@ loom_cc_library(
         "//loom/src/loom/target/arch/amd/xdna/array:invocation",
         "//loom/src/loom/target/arch/amd/xdna/array:kernel_realization",
         "//loom/src/loom/target/arch/amd/xdna/array:worker",
+        "//loom/src/loom/util:cfg_execution",
     ],
 )
 
@@ -261,6 +263,7 @@ loom_cc_library(
         "//loom/src/loom/error:parameter",
         "//loom/src/loom/ops/low",
         "//loom/src/loom/target/arch/amd/xdna:error_defs",
+        "//loom/src/loom/target/arch/amd/xdna/aie:branch",
         "//loom/src/loom/target/arch/amd/xdna/aie:bundle",
         "//loom/src/loom/target/arch/amd/xdna/aie:instruction",
         "//loom/src/loom/target/arch/amd/xdna/array:artifact",
@@ -311,6 +314,7 @@ loom_cc_test(
 loom_check_test_suite(
     name = "lower_test",
     srcs = [
+        "address.loom-test",
         "floating.loom-test",
         "matrix.loom-test",
         "transport.loom-test",

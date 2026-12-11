@@ -9,6 +9,7 @@
 
 #include "iree/base/internal/arena.h"
 #include "loom/codegen/low/frame.h"
+#include "loom/target/arch/amd/xdna/aie/branch.h"
 #include "loom/target/arch/amd/xdna/aie2p/descriptors/encoding.h"
 #include "loom/target/arch/amd/xdna/aie2p/emit/leaf_program.h"
 
@@ -22,13 +23,6 @@ typedef enum loom_aie2p_block_terminator_e {
   LOOM_AIE2P_BLOCK_TERMINATOR_CONDITIONAL_BRANCH = 2,
   LOOM_AIE2P_BLOCK_TERMINATOR_RETURN = 3,
 } loom_aie2p_block_terminator_t;
-
-typedef struct loom_aie2p_block_branch_t {
-  // Native branch descriptor selected for the block terminator.
-  uint32_t descriptor_ordinal;
-  // Source-order destination block used by the final branch fixup.
-  uint32_t target_block_index;
-} loom_aie2p_block_branch_t;
 
 typedef enum loom_aie2p_block_alignment_e {
   // Fallthrough-only entry with no address constraint.
@@ -64,12 +58,7 @@ typedef struct loom_aie2p_block_analysis_t {
   // Allocation-owned parallel result transport before a native return.
   loom_low_move_range_t return_moves;
   // Selected physical branches, shared by destination alignment and emission.
-  struct {
-    // Native branches in emission order; fallthrough contributes no entry.
-    loom_aie2p_block_branch_t values[2];
-    // Number of selected native branches, from zero through two.
-    uint8_t count;
-  } branches;
+  loom_aie_branches_t branches;
   // Entry alignment required by the selected native incoming branches.
   loom_aie2p_block_alignment_t alignment;
   // Hardware-loop candidate whose comparison header is this block.

@@ -8,41 +8,9 @@
 
 from dataclasses import dataclass
 
-from loom.target.contracts import (
-    DescriptorEmitForm,
-    DescriptorResultType,
-    EmitDescriptorOp,
-    SourceValueKind,
-    ValueRef,
-)
-from loom.target.low_descriptors import Descriptor, OperandRole
-
-
-def constant(descriptor: Descriptor, result: ValueRef, bits: int) -> EmitDescriptorOp:
-    return EmitDescriptorOp(
-        descriptor=descriptor,
-        results={"dst": result},
-        result_types={"dst": DescriptorResultType()},
-        immediates={"i": bits},
-        form=DescriptorEmitForm.CONST,
-    )
-
-
-def register_op(
-    descriptor: Descriptor, result: ValueRef, *operands: ValueRef
-) -> EmitDescriptorOp:
-    fields = (
-        o.field_name for o in descriptor.operands if o.role is OperandRole.OPERAND
-    )
-    return EmitDescriptorOp(
-        descriptor=descriptor,
-        operands=dict(zip(fields, operands, strict=True)),
-        results={"dst": result},
-        result_types={"dst": DescriptorResultType()}
-        if result.kind is SourceValueKind.TEMPORARY
-        else None,
-        form=DescriptorEmitForm.OP,
-    )
+from loom.target.arch.amd.xdna.aie.arithmetic import constant, register_op
+from loom.target.contracts import EmitDescriptorOp, ValueRef
+from loom.target.low_descriptors import Descriptor
 
 
 @dataclass(frozen=True)

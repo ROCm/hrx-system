@@ -13,6 +13,16 @@ package(
 )
 
 loom_cc_library(
+    name = "branch",
+    hdrs = ["branch.h"],
+    visibility = ["//loom/src/loom/target/arch/amd/xdna:__subpackages__"],
+    deps = [
+        "//loom/src/loom/codegen/low:packet",
+        "//loom/src/loom/ops/low",
+    ],
+)
+
+loom_cc_library(
     name = "bundle",
     hdrs = ["bundle.h"],
     visibility = ["//loom/src/loom/target/arch/amd/xdna:__subpackages__"],

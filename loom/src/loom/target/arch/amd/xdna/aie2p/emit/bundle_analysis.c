@@ -506,75 +506,21 @@ iree_status_t loom_aie2p_bundle_plan_analyze(
 
     const loom_low_packet_view_t terminator_packet = loom_low_packet_at(
         &frame->schedule, block_analysis->terminator_packet_index);
-    const uint32_t next_block_index =
-        block_index + 1u < frame->schedule.block_count
-            ? (uint32_t)(block_index + 1u)
-            : LOOM_LOW_PACKET_INDEX_NONE;
     iree_host_size_t control_bundle_count = 0;
     switch (block_analysis->terminator) {
-      case LOOM_AIE2P_BLOCK_TERMINATOR_BRANCH: {
-        control_bundle_count = loom_aie2p_bundle_plan_control_bundle_count(
-            descriptor_set, AIE2P_CORE_DESCRIPTOR_REF_BRANCH_DIRECT);
-        const uint32_t target_block_index = loom_low_packet_block_index(
-            &frame->schedule,
-            loom_direct_branch_dest(terminator_packet.node->op));
-        if (target_block_index != next_block_index) {
-          block_analysis->branches.values[block_analysis->branches.count++] =
-              (loom_aie2p_block_branch_t){
-                  .descriptor_ordinal = AIE2P_CORE_DESCRIPTOR_REF_BRANCH_DIRECT,
-                  .target_block_index = target_block_index,
-              };
-        }
-        break;
-      }
+      case LOOM_AIE2P_BLOCK_TERMINATOR_BRANCH:
       case LOOM_AIE2P_BLOCK_TERMINATOR_CONDITIONAL_BRANCH: {
-        control_bundle_count = loom_aie2p_bundle_plan_control_bundle_count(
-            descriptor_set, AIE2P_CORE_DESCRIPTOR_REF_BRANCH_DIRECT);
-        control_bundle_count += iree_max(
-            loom_aie2p_bundle_plan_control_bundle_count(
-                descriptor_set, AIE2P_CORE_DESCRIPTOR_REF_BRANCH_NONZERO),
-            loom_aie2p_bundle_plan_control_bundle_count(
-                descriptor_set, AIE2P_CORE_DESCRIPTOR_REF_BRANCH_ZERO));
-        const uint32_t true_block_index = loom_low_packet_block_index(
-            &frame->schedule,
-            loom_low_cond_br_true_dest(terminator_packet.node->op));
-        const uint32_t false_block_index = loom_low_packet_block_index(
-            &frame->schedule,
-            loom_low_cond_br_false_dest(terminator_packet.node->op));
-        if (true_block_index == false_block_index) {
-          if (true_block_index != next_block_index) {
-            block_analysis->branches.values[block_analysis->branches.count++] =
-                (loom_aie2p_block_branch_t){
-                    .descriptor_ordinal =
-                        AIE2P_CORE_DESCRIPTOR_REF_BRANCH_DIRECT,
-                    .target_block_index = true_block_index,
-                };
-          }
-        } else if (false_block_index == next_block_index) {
-          block_analysis->branches.values[block_analysis->branches.count++] =
-              (loom_aie2p_block_branch_t){
-                  .descriptor_ordinal =
-                      AIE2P_CORE_DESCRIPTOR_REF_BRANCH_NONZERO,
-                  .target_block_index = true_block_index,
-              };
-        } else if (true_block_index == next_block_index) {
-          block_analysis->branches.values[block_analysis->branches.count++] =
-              (loom_aie2p_block_branch_t){
-                  .descriptor_ordinal = AIE2P_CORE_DESCRIPTOR_REF_BRANCH_ZERO,
-                  .target_block_index = false_block_index,
-              };
-        } else {
-          block_analysis->branches.values[block_analysis->branches.count++] =
-              (loom_aie2p_block_branch_t){
-                  .descriptor_ordinal =
-                      AIE2P_CORE_DESCRIPTOR_REF_BRANCH_NONZERO,
-                  .target_block_index = true_block_index,
-              };
-          block_analysis->branches.values[block_analysis->branches.count++] =
-              (loom_aie2p_block_branch_t){
-                  .descriptor_ordinal = AIE2P_CORE_DESCRIPTOR_REF_BRANCH_DIRECT,
-                  .target_block_index = false_block_index,
-              };
+        const loom_aie_branch_forms_t forms = {
+            .direct = AIE2P_CORE_DESCRIPTOR_REF_BRANCH_DIRECT,
+            .zero = AIE2P_CORE_DESCRIPTOR_REF_BRANCH_ZERO,
+            .nonzero = AIE2P_CORE_DESCRIPTOR_REF_BRANCH_NONZERO,
+        };
+        block_analysis->branches = loom_aie_select_branches(
+            forms, &frame->schedule, &terminator_packet);
+        for (uint8_t i = 0; i < block_analysis->branches.count; ++i) {
+          control_bundle_count += loom_aie2p_bundle_plan_control_bundle_count(
+              descriptor_set,
+              block_analysis->branches.values[i].descriptor_ordinal);
         }
         break;
       }

@@ -7,10 +7,15 @@
 """AIE4 core operations and exact-width indexed SRAM transfers."""
 
 from dataclasses import replace
+from enum import Enum, auto
 
+from loom.dialect.index import ALL_INDEX_OPS
+from loom.dialect.index import defs as index
 from loom.dialect.vector import ALL_VECTOR_OPS
 from loom.dialect.vector import defs as vector
-from loom.target.arch.amd.xdna.aie.floating_dot import constant, dot_terms
+from loom.target.arch.amd.xdna.aie import arithmetic
+from loom.target.arch.amd.xdna.aie.arithmetic import constant
+from loom.target.arch.amd.xdna.aie.floating_dot import dot_terms
 from loom.target.arch.amd.xdna.aie.memory import (
     access_guards,
     indexed_memory,
@@ -27,11 +32,16 @@ from loom.target.arch.amd.xdna.aie4.core_descriptors import (
 )
 from loom.target.contracts import (
     ContractFragment,
+    DescriptorEmitForm,
     DescriptorMatrixRule,
+    DescriptorResultType,
     DescriptorRule,
+    EmitDescriptorOp,
     EmitRegisterSlice,
     Guard,
+    Scalar,
     SourceMemoryAddressLayout,
+    SourceMemoryByteOffsetMaterializer,
     SourceMemoryOperation,
     ValueAliasRule,
     ValueRef,
@@ -44,6 +54,73 @@ def _descriptor(name: str):
     return descriptor_by_key(AIE4_CORE_DESCRIPTOR_SET, f"amd.xdna.aie4.core.{name}")
 
 
+_INDEX, _OFFSET = Scalar("index"), Scalar("offset")
+
+
+def _address_rules():
+    yield from arithmetic.address_constants(
+        _descriptor("mov.r"), _descriptor("mov.r.long")
+    )
+    yield from arithmetic.address_arithmetic(
+        _descriptor("add.r"), _descriptor("sub.r"), _descriptor("mul.r")
+    )
+    yield arithmetic.multiply_add(index.index_madd, _INDEX, _descriptor("mac.r"))
+    yield from arithmetic.word_comparisons(
+        index.index_cmp, (_INDEX, _OFFSET), lambda mode: _descriptor(f"cmp.{mode}")
+    )
+    for target in (_INDEX, _OFFSET):
+        for source in (_INDEX, _OFFSET, Scalar("i32"), Scalar("i1")):
+            yield arithmetic.address_alias(source, target)
+        yield arithmetic.address_alias(target, Scalar("i32"))
+        yield arithmetic.address_low_bit(
+            target, _descriptor("mov.r"), _descriptor("and.r")
+        )
+
+
+# Low retains the affine byte offset and carries constant increments
+# around loops. Only its final projection needs an address register.
+_OFFSET_ARITHMETIC = SourceMemoryByteOffsetMaterializer(
+    constant=_descriptor("mov.r.long"),
+    add=_descriptor("add.r"),
+    multiply=_descriptor("mul.r"),
+    shift_left=_descriptor("lshl.r"),
+    increment=_descriptor("add.r.imm"),
+    multiply_add=_descriptor("mac.r"),
+    constant_immediate="i",
+    increment_immediate="imm",
+)
+
+
+class _Address(Enum):
+    IMMEDIATE = auto()
+    STATIC = auto()
+    DYNAMIC = auto()
+
+
+def _dynamic_index(memory, byte_offset, result):
+    displacement = ValueRef.source_memory_byte_offset()
+    if byte_offset:
+        # A split accumulator uses the same displacement for both halves.
+        part = ValueRef.temporary("part_offset")
+        setup = (constant(_descriptor("mov.r"), part, byte_offset),)
+        descriptor = _descriptor("add.dj")
+        operands = {"s0": displacement, "s1": part}
+    else:
+        setup = ()
+        descriptor = _descriptor("mov.dj.r")
+        operands = {"src": displacement}
+    move = EmitDescriptorOp(
+        descriptor=descriptor,
+        operands=operands,
+        results={"dst": result},
+        result_types={"dst": DescriptorResultType()},
+        source_memory=memory,
+        source_memory_byte_offset_materializer=_OFFSET_ARITHMETIC,
+        form=DescriptorEmitForm.OP,
+    )
+    return (*setup, move), result
+
+
 def _transfer(
     operation: SourceMemoryOperation,
     elements: tuple[str, ...],
@@ -51,7 +128,7 @@ def _transfer(
     lanes: int,
     *,
     fragment: bool = False,
-    register_offset: bool,
+    address: _Address,
 ) -> DescriptorRule:
     load = operation is SourceMemoryOperation.LOAD
     width = lanes * element_bytes
@@ -75,10 +152,11 @@ def _transfer(
         vector_lane_count=1 if fragment else lanes,
         last_byte_offset=last_offset,
     )
+    register_offset = address is not _Address.IMMEDIATE
     suffix = ".dj" if register_offset else ""
     descriptor = _descriptor(name + suffix) if register_offset else immediate
     modifiers = ()
-    if register_offset:
+    if address is _Address.STATIC:
         # Each part needs an exact signed displacement from the same root.
         limit = 1 << (AIE4_ADDRESS_INDEX_BITS - 1)
         memory = replace(
@@ -89,6 +167,21 @@ def _transfer(
         move = _descriptor("mov.dj")
         modifiers = tuple(
             static_index(move, memory, i * part_bytes, ValueRef.temporary(f"index_{i}"))
+            for i in range(parts)
+        )
+    elif address is _Address.DYNAMIC:
+        memory = replace(
+            memory,
+            static_byte_offset_minimum=-(1 << 31),
+            static_byte_offset_maximum=(1 << 31) - 1 - last_offset,
+            dynamic_term_count=None,
+            dynamic_term_count_minimum=1,
+            allow_dynamic_stride_values=True,
+            reuse_view_base=True,
+            byte_offset_bit_count=AIE4_ADDRESS_INDEX_BITS,
+        )
+        modifiers = tuple(
+            _dynamic_index(memory, i * part_bytes, ValueRef.temporary(f"index_{i}"))
             for i in range(parts)
         )
     guards = access_guards(memory, Vector(elements, lanes=lanes))
@@ -111,7 +204,7 @@ def _transfer(
     )
 
 
-AIE4_CORE_CONTRACT_DIALECT_OPS = {"vector": ALL_VECTOR_OPS}
+AIE4_CORE_CONTRACT_DIALECT_OPS = {"index": ALL_INDEX_OPS, "vector": ALL_VECTOR_OPS}
 
 # The transfer moves bits. F32 lanes share the Y view consumed and produced
 # by native floating arithmetic even when only its low lanes are live.
@@ -124,7 +217,7 @@ _PAYLOADS = (
 )
 
 
-def _transfers(operation: SourceMemoryOperation, register_offset: bool):
+def _transfers(operation: SourceMemoryOperation, address: _Address):
     for size, elements in _PAYLOADS:
         for width in AIE4_VECTOR_TRANSFER_BYTES:
             yield _transfer(
@@ -132,11 +225,11 @@ def _transfers(operation: SourceMemoryOperation, register_offset: bool):
                 elements,
                 size,
                 width // size,
-                register_offset=register_offset,
+                address=address,
             )
     # Dense byte panels fit in X. The 64-word integer accumulator occupies
     # two CM units. Fragment transfers additionally require the compact layout.
-    yield _transfer(operation, ("i32",), 4, 64, register_offset=register_offset)
+    yield _transfer(operation, ("i32",), 4, 64, address=address)
     for element, size in (("i8", 1), ("i32", 4)):
         yield _transfer(
             operation,
@@ -144,7 +237,7 @@ def _transfers(operation: SourceMemoryOperation, register_offset: bool):
             size,
             64,
             fragment=True,
-            register_offset=register_offset,
+            address=address,
         )
 
 
@@ -213,6 +306,7 @@ AIE4_CORE_CONTRACT_FRAGMENT = ContractFragment(
     descriptor_set=AIE4_CORE_DESCRIPTOR_SET,
     public_header="loom/target/arch/amd/xdna/aie4/core_contract.h",
     cases=(
+        *_address_rules(),
         ValueAliasRule(
             source_op=vector.vector_fragment,
             source=ValueRef.operand("data"),
@@ -228,9 +322,9 @@ AIE4_CORE_CONTRACT_FRAGMENT = ContractFragment(
         *(
             rule
             # Prefer immediates whenever all parts of a transfer fit.
-            for register_offset in (False, True)
+            for address in _Address
             for operation in (SourceMemoryOperation.LOAD, SourceMemoryOperation.STORE)
-            for rule in _transfers(operation, register_offset)
+            for rule in _transfers(operation, address)
         ),
     ),
 )

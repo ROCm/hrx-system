@@ -158,8 +158,9 @@ static iree_status_t loom_aie4_map_type(void* user_data,
     switch (loom_type_element_type(type)) {
       case LOOM_SCALAR_TYPE_INDEX:
       case LOOM_SCALAR_TYPE_OFFSET:
+      case LOOM_SCALAR_TYPE_I1:
       case LOOM_SCALAR_TYPE_I32:
-        reg_class = AIE4_CORE_REG_CLASS_ID_AIE4_RV8;
+        reg_class = AIE4_CORE_REG_CLASS_ID_AIE4_R;
         break;
       default:
         break;

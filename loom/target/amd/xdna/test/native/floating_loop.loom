@@ -1,0 +1,74 @@
+// Reuse each input vector for two resident weight rows. The two partial
+// sums survive the backedge. Preserve the seed and the unused output tail.
+kernel.def @reduce_rows() {
+  %unit = index.constant 1 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
+} launch(%x_arg: buffer, %w_arg: buffer, %r_arg: buffer) {
+  %a, %b, %c = buffer.assume.noalias %x_arg, %w_arg, %r_arg : buffer, buffer, buffer
+  %x, %w, %r = buffer.assume.alignment %a, %b, %c {minimum_alignment = 64} : buffer, buffer, buffer
+  %origin = index.constant 0 : offset
+  %input = buffer.view %x[%origin] : buffer -> view<512xbf16>
+  %rows = buffer.view %w[%origin] : buffer -> view<2x512xbf16>
+  %result = buffer.view %r[%origin] : buffer -> view<64xf32>
+  %seed = vector.load %result[0] : view<64xf32> -> vector<16xf32>
+  %begin = index.constant 0 : index
+  %end = index.constant 512 : index
+  %step = index.constant 32 : index
+  %low, %high = scf.for %p = [%begin to %end step %step](%s0 = %seed : vector<16xf32>, %s1 = %seed : vector<16xf32>) -> (vector<16xf32>, vector<16xf32>) {
+    %v = vector.load %input[%p] : view<512xbf16> -> vector<32xbf16>
+    %left = vector.load %rows[0, %p] : view<2x512xbf16> -> vector<32xbf16>
+    %right = vector.load %rows[1, %p] : view<2x512xbf16> -> vector<32xbf16>
+    %a0 = vector.dot2f %v, %left, %s0 : vector<32xbf16>, vector<32xbf16>, vector<16xf32>
+    %a1 = vector.dot2f %v, %right, %s1 : vector<32xbf16>, vector<32xbf16>, vector<16xf32>
+    scf.yield %a0, %a1 : vector<16xf32>, vector<16xf32>
+  }
+  vector.store %low, %result[16] : vector<16xf32>, view<64xf32>
+  vector.store %high, %result[32] : vector<16xf32>, view<64xf32>
+  kernel.return
+}
+
+// Fold scalar products by lane. The inputs and every partial sum are
+// dyadic fractions small enough to be exact in F32.
+func.def @reference(%x: buffer, %w: buffer, %r: buffer) {
+  %origin = index.constant 0 : offset
+  %input = buffer.view %x[%origin] : buffer -> view<16x16x2xbf16>
+  %rows = buffer.view %w[%origin] : buffer -> view<2x16x16x2xbf16>
+  %result = buffer.view %r[%origin] : buffer -> view<4x16xf32>
+  %begin = index.constant 0 : index
+  %unit = index.constant 1 : index
+  %pairs = index.constant 2 : index
+  %count = index.constant 16 : index
+  scf.for %row = [%begin to %pairs step %unit] {
+    %out = index.add %row, %unit : index
+    scf.for %lane = [%begin to %count step %unit] {
+      %seed = view.load %result[0, %lane] : view<4x16xf32> -> f32
+      %sum = scf.for %chunk = [%begin to %count step %unit](%total = %seed : f32) -> (f32) {
+        %acc = scf.for %term = [%begin to %pairs step %unit](%partial = %total : f32) -> (f32) {
+          %v = view.load %input[%chunk, %lane, %term] : view<16x16x2xbf16> -> bf16
+          %weight = view.load %rows[%row, %chunk, %lane, %term] : view<2x16x16x2xbf16> -> bf16
+          %lhs = scalar.extf %v : bf16 to f32
+          %rhs = scalar.extf %weight : bf16 to f32
+          %product = scalar.fmaf %lhs, %rhs, %partial : f32
+          scf.yield %product : f32
+        }
+        scf.yield %acc : f32
+      }
+      view.store %sum, %result[%out, %lane] : f32, view<4x16xf32>
+    }
+  }
+  func.return
+}
+
+check.scenario @reuse_input {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %x = check.generate.iota offset(-16.0) step(0.0625) : tensor<512xbf16>
+    %w = check.generate.iota offset(16.0) step(-0.03125) : tensor<2x512xbf16>
+    %r = check.generate.iota offset(1.0) step(0.5) : tensor<64xf32>
+    check.compare<@reduce_rows, @reference>(%x, %w, %r) : (tensor<512xbf16>, tensor<2x512xbf16>, tensor<64xf32>) -> () {
+      check.expect.bitwise actual(%x) expected(%x) : tensor<512xbf16>
+      check.expect.bitwise actual(%w) expected(%w) : tensor<2x512xbf16>
+      check.expect.bitwise actual(%r) expected(%r) : tensor<64xf32>
+    }
+  }
+  check.return
+}

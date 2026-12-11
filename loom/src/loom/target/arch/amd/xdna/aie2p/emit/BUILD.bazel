@@ -111,6 +111,7 @@ loom_cc_library(
         "//loom/src/loom/ops:core_type_builders",
         "//loom/src/loom/ops/low",
         "//loom/src/loom/target/arch/amd/xdna:error_defs",
+        "//loom/src/loom/target/arch/amd/xdna/aie:branch",
         "//loom/src/loom/target/arch/amd/xdna/aie2p:core_structure",
         "//loom/src/loom/target/arch/amd/xdna/aie2p/descriptors:core",
         "//loom/src/loom/target/arch/amd/xdna/aie2p/descriptors:encoding",
