@@ -30,6 +30,7 @@ iree_py_library(
         "integer_dot.py",
         "logical_core.py",
         "memory.py",
+        "narrow_payload.py",
         "ordinary_vector.py",
         "ordinary_vector_alu.py",
         "packed_memory.py",

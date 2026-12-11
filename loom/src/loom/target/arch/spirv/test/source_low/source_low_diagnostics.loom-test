@@ -54,29 +54,6 @@ func.def target(@target) @unresolved_apply_rejected_at_source_low(%value: i32) -
 
 spirv.target<vulkan1_3> @target
 
-func.def target(@target) @unsigned_i16_requires_target_features(%lhs: i16, %rhs: i16) -> (i16) {
-  // Reference widening still requires the source type's conversion features.
-  // ERROR@+3: TARGET/003 {subject_role="descriptor", subject_name="spirv.op_u_convert.u16.u32", constraint_key="descriptor_available"}
-  // ERROR@+2: TARGET/003 {subject_role="descriptor", subject_name="spirv.op_u_convert.u16.u32", constraint_key="descriptor_available"}
-  // ERROR@+1: TARGET/003 {subject_role="descriptor", subject_name="spirv.op_s_convert.i32.i16", constraint_key="descriptor_available"}
-  %quotient = scalar.divui %lhs, %rhs : i16
-  func.return %quotient : i16
-}
-
-// ====
-
-spirv.target<vulkan1_3> @target
-
-func.def target(@target) @unsigned_i16_conversion_requires_target_features(%lhs: i16) -> (i32) {
-  // ERROR@+1: TARGET/003 {subject_role="descriptor", subject_name="spirv.op_u_convert.u16.u32", constraint_key="descriptor_available"}
-  %wide = scalar.extui %lhs : i16 to i32
-  func.return %wide : i32
-}
-
-// ====
-
-spirv.target<vulkan1_3> @target
-
 func.def target(@target) @activation_f64_requires_precision_preserving_recipe(%input: f64) -> (f64) {
   // ERROR@+1: LOWERING/036 {op_name="scalar.siluf", phase_name="legalize-math", policy_name="spirv-math", math_op="siluf", lane_domain="scalar", element_type="f64", constraint_key="math.activation.f32_evaluation"}
   %result = scalar.siluf<afn> %input : f64
@@ -279,45 +256,6 @@ func.def target(@target) @workgroup_i32_rejects_unaligned_byte_offset(%byte_offs
   // ERROR@+1: TARGET/050 {value_type="view<1xi32, align(1)>", required_alignment="4", known_alignment="1"}
   %loaded = view.load %scratch_view[0] : view<1xi32, align(1)> -> i32
   func.return %loaded : i32
-}
-
-// ====
-
-spirv.target<vulkan1_3> @target
-
-func.def target(@target) @int8_operation_requires_target_feature(%lhs: i8, %rhs: i8) -> (i8) {
-  // ERROR@+3: TARGET/003 {subject_role="descriptor", subject_name="spirv.op_u_convert.u8.u32", constraint_key="descriptor_available"}
-  // ERROR@+2: TARGET/003 {subject_role="descriptor", subject_name="spirv.op_u_convert.u8.u32", constraint_key="descriptor_available"}
-  // ERROR@+1: TARGET/003 {subject_role="descriptor", subject_name="spirv.op_s_convert.i32.i8", constraint_key="descriptor_available"}
-  %result = scalar.andi %lhs, %rhs : i8
-  func.return %result : i8
-}
-
-// ====
-
-spirv.target<vulkan1_3> @target
-
-func.def target(@target) @int8_address_term_requires_target_feature(%input: i8, %table: buffer) -> (i32) {
-  // ERROR@+1: TARGET/003 {subject_role="descriptor", subject_name="spirv.op_u_convert.u8.u32", constraint_key="descriptor_available"}
-  %coordinate = index.cast %input : i8 to index
-  %bias = index.constant 128 : index
-  %position = index.add %coordinate, %bias : index
-  %base = index.constant 0 : offset
-  %view = buffer.view %table[%base] : buffer -> view<256xi32>
-  %loaded = view.load %view[%position] : view<256xi32> -> i32
-  func.return %loaded : i32
-}
-
-// ====
-
-spirv.target<vulkan1_3> @target
-
-func.def target(@target) @int16_operation_requires_target_feature(%lhs: i16, %rhs: i16) -> (i16) {
-  // ERROR@+3: TARGET/003 {subject_role="descriptor", subject_name="spirv.op_u_convert.u16.u32", constraint_key="descriptor_available"}
-  // ERROR@+2: TARGET/003 {subject_role="descriptor", subject_name="spirv.op_u_convert.u16.u32", constraint_key="descriptor_available"}
-  // ERROR@+1: TARGET/003 {subject_role="descriptor", subject_name="spirv.op_s_convert.i32.i16", constraint_key="descriptor_available"}
-  %result = scalar.andi %lhs, %rhs : i16
-  func.return %result : i16
 }
 
 // ====

@@ -10,10 +10,6 @@ from dataclasses import replace
 
 from loom.dialect.vector import defs as vector
 from loom.dialect.view import defs as view
-from loom.target.arch.spirv.contracts.bfloat import (
-    bfloat_carrier_from_i16_emits,
-    bfloat_carrier_to_i16_emits,
-)
 from loom.target.arch.spirv.contracts.descriptor_rule import (
     IntegerRecipe,
     descriptor_feature_guards,
@@ -25,6 +21,10 @@ from loom.target.arch.spirv.contracts.memory import (
     storage_buffer_address_materializer,
     storage_buffer_alignment_diagnostic,
     storage_buffer_source_memory,
+)
+from loom.target.arch.spirv.contracts.narrow_payload import (
+    i16_to_word_emits,
+    word_to_i16_emits,
 )
 from loom.target.arch.spirv.scalar_memory import (
     PACKED_STORAGE_BUFFER_VECTORS,
@@ -143,10 +143,10 @@ def _single_packet_emits(
             return (
                 memory,
                 _bitcast(packet.suffix, "i16", packed, bits),
-                *bfloat_carrier_from_i16_emits(bits, result),
+                *i16_to_word_emits(bits, result),
             )
         return (
-            *bfloat_carrier_to_i16_emits(value, bits),
+            *word_to_i16_emits(value, bits),
             _bitcast("i16", packet.suffix, bits, packed),
             memory,
         )

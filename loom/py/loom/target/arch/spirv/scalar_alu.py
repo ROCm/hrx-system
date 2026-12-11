@@ -69,6 +69,13 @@ class ComparePredicate:
     opcode: str
 
 
+# Logical types whose encoded low bits can occupy a shader word register.
+BYTE_FLOAT_TYPES = ("f8E4M3", "f8E5M2")
+HALF_FLOAT_TYPES = ("f16", "bf16")
+WORD_FLOAT_TYPES = (*BYTE_FLOAT_TYPES, *HALF_FLOAT_TYPES)
+WORD_PAYLOAD_TYPES = ("i8", "i16", *WORD_FLOAT_TYPES)
+
+
 INTEGER_SCALAR_ALU_TYPE_PAIRS = (
     IntegerAluTypePair(
         source_type="i8",

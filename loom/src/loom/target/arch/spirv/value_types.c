@@ -6,7 +6,37 @@
 
 #include "loom/target/arch/spirv/value_types.h"
 
+#include "loom/target/arch/spirv/features.h"
 #include "loom/target/arch/spirv/ops/type_builders.h"
+
+// A narrow value occupies the low bits of its register. Storage capabilities
+// control the width of a memory access independently of this register choice.
+loom_scalar_type_t loom_spirv_payload_element(loom_scalar_type_t element,
+                                              uint64_t features) {
+  uint64_t native_feature = 0;
+  switch (element) {
+    case LOOM_SCALAR_TYPE_I8:
+      native_feature = LOOM_SPIRV_FEATURE_INT8;
+      break;
+    case LOOM_SCALAR_TYPE_I16:
+      native_feature = LOOM_SPIRV_FEATURE_INT16;
+      break;
+    case LOOM_SCALAR_TYPE_F16:
+      native_feature = LOOM_SPIRV_FEATURE_FLOAT16;
+      break;
+    case LOOM_SCALAR_TYPE_BF16:
+      native_feature = LOOM_SPIRV_FEATURE_BFLOAT16_TYPE_KHR;
+      break;
+    case LOOM_SCALAR_TYPE_F8E4M3:
+    case LOOM_SCALAR_TYPE_F8E5M2:
+      return (features & LOOM_SPIRV_FEATURE_INT8) ? LOOM_SCALAR_TYPE_I8
+                                                  : LOOM_SCALAR_TYPE_I32;
+    default:
+      return LOOM_SCALAR_TYPE_NONE;
+  }
+  return (features & native_feature) ? LOOM_SCALAR_TYPE_NONE
+                                     : LOOM_SCALAR_TYPE_I32;
+}
 
 static bool loom_spirv_numeric_scalar_type_from_loom_scalar_type(
     loom_scalar_type_t type, loom_spirv_scalar_type_t* out_scalar_type) {

@@ -53,6 +53,13 @@ loom_test(
 )
 
 loom_test(
+    name = "narrow_payloads",
+    srcs = ["narrow_payloads.loom"],
+    benchmark_smoke = False,
+    execution_profiles = [SPIRV_VULKAN_HARDWARE_PROFILE],
+)
+
+loom_test(
     name = "half_to_float8",
     srcs = ["half_to_float8.loom"],
     benchmark_smoke = False,

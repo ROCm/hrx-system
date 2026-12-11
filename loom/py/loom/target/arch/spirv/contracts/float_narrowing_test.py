@@ -95,7 +95,11 @@ def test_generic_narrowing_recipes_cover_every_pair() -> None:
 
 
 def test_float_width_fallbacks_recover_native_results_from_low_payloads() -> None:
-    rules = {_narrowing_pair(rule): rule for rule in float_width_narrow_rules()}
+    rules = {
+        _narrowing_pair(rule): rule
+        for rule in float_width_narrow_rules()
+        if "composite_extract" in rule.descriptor.key
+    }
     expected_tails = {
         ("f64", "f32"): ("i64", "v2f32", "f32"),
         ("f64", "f16"): ("i64", "v4f16", "f16"),

@@ -90,6 +90,11 @@ static_assert(LOOM_SPIRV_COOPERATIVE_MATRIX_USE_MATRIX_ACCUMULATOR_KHR <=
 static_assert(sizeof(loom_spirv_value_type_t) == 8,
               "SPIR-V value types must remain compact");
 
+// Returns the integer register element carrying the logical value's low bits,
+// or NONE when the profile uses the logical type directly.
+loom_scalar_type_t loom_spirv_payload_element(loom_scalar_type_t element,
+                                              uint64_t features);
+
 // Maps a public Loom scalar, native ordinary-vector, or SPIR-V aggregate type
 // to its canonical target-local value type. Returns false when the public type
 // is malformed or has no logical SPIR-V representation.
