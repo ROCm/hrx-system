@@ -1508,11 +1508,8 @@ static void loom_serve_text_ring_record_start(
   session->request.ring_start.settled = true;
   const loom_serve_text_shard_sequence_t sequence =
       session->request.ring_sequence;
-  uint64_t submission = 0;
   if (settled || !loom_serve_text_shard_is_ringed(&service->shard) ||
-      !sequence ||
-      service->shard.vtable->cancelled(service->shard.self, sequence,
-                                       &submission)) {
+      !sequence) {
     return;
   }
   loom_serve_text_shard_decision_t proposal = {.value = 1};
