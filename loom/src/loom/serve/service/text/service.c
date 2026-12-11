@@ -2011,6 +2011,10 @@ static iree_status_t loom_serve_text_advance(void* self,
     loom_serve_text_telemetry_fail(&service->telemetry, work_status);
   }
   loom_serve_text_ring_health(service);
+  // Nothing wakes an idle shard that owes its ring a decision it cannot follow
+  // yet, and the bound that fails the ring is only checked on a turn.
+  *out_progress |= service->ring_owed.value && !service->stopping &&
+                   !loom_serve_text_has_work(service);
   return iree_status_join(status, work_status);
 }
 
