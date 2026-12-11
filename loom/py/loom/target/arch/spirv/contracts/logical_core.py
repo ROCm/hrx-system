@@ -310,7 +310,9 @@ def _float_payload_constant_rule(
     # An i32 literal followed by integer narrowing preserves every payload bit.
     constant = _descriptor("spirv.op_constant.i32")
     result = ValueRef.result("result")
-    payload = result if carrier_suffix == "i32" else ValueRef.temporary("payload")
+    lanes = result_pattern.lanes or 1
+    component = result if lanes == 1 else ValueRef.temporary("component")
+    payload = component if carrier_suffix == "i32" else ValueRef.temporary("payload")
     emits = [
         EmitDescriptorOp(
             descriptor=constant,
@@ -325,6 +327,17 @@ def _float_payload_constant_rule(
             _descriptor_emit(
                 descriptor=_descriptor(f"spirv.op_s_convert.i32.{carrier_suffix}"),
                 operands={"input": payload},
+                results={"dst": component},
+                result_types={"dst": Scalar(carrier_suffix)},
+            )
+        )
+    if lanes > 1:
+        emits.append(
+            _descriptor_emit(
+                descriptor=_descriptor(
+                    f"spirv.op_composite_construct.v{lanes}{carrier_suffix}"
+                ),
+                operands={f"component{i}": component for i in range(lanes)},
                 results={"dst": result},
             )
         )
@@ -1495,15 +1508,14 @@ SPIRV_LOGICAL_CORE_CONTRACT_FRAGMENT = ContractFragment(
         *rotation_rules(),
         *integer_dot_rules(),
         *SPIRV_ORDINARY_VECTOR_CONTRACT_CASES,
-        # Singleton vectors use the scalar physical carrier. Native BF16 rows
-        # precede these software alternatives just as for scalar constants.
-        _float_payload_constant_rule(
-            vector.vector_splatf, Vector(("f8E4M3", "f8E5M2"), lanes=1), "i8"
+        # Native BF16 constants precede the integer payload alternatives.
+        *(
+            _float_payload_constant_rule(
+                vector.vector_splatf, Vector(types, lanes=lanes), suffix
+            )
+            for types, suffix in ((("f8E4M3", "f8E5M2"), "i8"), (("bf16",), "i32"))
+            for lanes in (1, *NATIVE_ORDINARY_VECTOR_LANE_COUNTS)
         ),
-        _float_payload_constant_rule(
-            vector.vector_splatf, Vector("bf16", lanes=1), "i32"
-        ),
-        _select_rule(Vector("bf16", lanes=1), "spirv.op_select.i32"),
         *SPIRV_ORDINARY_VECTOR_ALU_CONTRACT_CASES,
         *_compare_rules(),
         # Private reference transport specializes the generic buffer rules.

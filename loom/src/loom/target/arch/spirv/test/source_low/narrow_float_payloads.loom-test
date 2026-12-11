@@ -151,30 +151,34 @@ low.kernel.def target<spirv.logical.core> abi_layout({signature = (index, index,
   %output = resource<hal_binding> {index = 1, source_type = hal.buffer} : reg<spirv.ptr.storage_buffer>
   %begin = OpConstant.i32 0 : reg<spirv.id : index>
   %step = OpConstant.i32 1 : reg<spirv.id : index>
-  %83 = OpConstant.offset64 0
-  %84 = OpPtrAccessChain.storage_buffer.i8.byte_offset %input, %83
-  %85 = OpLoad.storage_buffer.i8 %84
-  %86 = OpConstant.offset64 1
-  %87 = OpPtrAccessChain.storage_buffer.i8.byte_offset %input, %86
-  %88 = OpLoad.storage_buffer.i8 %87
-  %89 = OpConstant.offset64 2
-  %90 = OpPtrAccessChain.storage_buffer.i8.byte_offset %input, %89
-  %91 = OpLoad.storage_buffer.i8 %90
-  %92 = OpConstant.i32 128
-  %93 = OpSConvert.i32.i8 %92
-  %98, %99, %100 = low.scf.for signed [%begin to %iterations step %step] iter_args(%93: reg<spirv.id : i8>, %93: reg<spirv.id : i8>, %93: reg<spirv.id : i8>) -> (reg<spirv.id : i8>, reg<spirv.id : i8>, reg<spirv.id : i8>) do(%iteration: reg<spirv.id : index>, %95: reg<spirv.id : i8>, %96: reg<spirv.id : i8>, %97: reg<spirv.id : i8>) {
+  %30 = OpConstant.i32 128
+  %31 = OpSConvert.i32.i8 %30
+  %initial = OpCompositeConstruct.v3i8 %31, %31, %31
+  %33 = OpConstant.offset64 0
+  %34 = OpPtrAccessChain.storage_buffer.i8.byte_offset %input, %33
+  %35 = OpLoad.storage_buffer.i8 %34
+  %36 = OpConstant.offset64 1
+  %37 = OpPtrAccessChain.storage_buffer.i8.byte_offset %input, %36
+  %38 = OpLoad.storage_buffer.i8 %37
+  %39 = OpConstant.offset64 2
+  %40 = OpPtrAccessChain.storage_buffer.i8.byte_offset %input, %39
+  %41 = OpLoad.storage_buffer.i8 %40
+  %loaded = OpCompositeConstruct.v3i8 %35, %38, %41
+  %result = low.scf.for signed [%begin to %iterations step %step] iter_args(%initial: reg<spirv.id : vector<3xi8>>) -> (reg<spirv.id : vector<3xi8>>) do(%iteration: reg<spirv.id : index>, %state: reg<spirv.id : vector<3xi8>>) {
     %chosen = OpIEqual %iteration, %selected
-    %102 = OpSelect.i8 %chosen, %85, %95
-    %103 = OpSelect.i8 %chosen, %88, %96
-    %104 = OpSelect.i8 %chosen, %91, %97
-    low.scf.yield %102, %103, %104 : reg<spirv.id : i8>, reg<spirv.id : i8>, reg<spirv.id : i8>
+    %47 = OpCompositeConstruct.v3bool %chosen, %chosen, %chosen
+    %next = OpSelect.v3i8 %47, %loaded, %state
+    low.scf.yield %next : reg<spirv.id : vector<3xi8>>
   }
-  %106 = OpPtrAccessChain.storage_buffer.i8.byte_offset %output, %83
-  OpStore.storage_buffer.i8 %106, %98
-  %108 = OpPtrAccessChain.storage_buffer.i8.byte_offset %output, %86
-  OpStore.storage_buffer.i8 %108, %99
-  %110 = OpPtrAccessChain.storage_buffer.i8.byte_offset %output, %89
-  OpStore.storage_buffer.i8 %110, %100
+  %49 = OpCompositeExtract.v3i8.i8 %result, 0
+  %50 = OpCompositeExtract.v3i8.i8 %result, 1
+  %51 = OpCompositeExtract.v3i8.i8 %result, 2
+  %53 = OpPtrAccessChain.storage_buffer.i8.byte_offset %output, %33
+  OpStore.storage_buffer.i8 %53, %49
+  %55 = OpPtrAccessChain.storage_buffer.i8.byte_offset %output, %36
+  OpStore.storage_buffer.i8 %55, %50
+  %57 = OpPtrAccessChain.storage_buffer.i8.byte_offset %output, %39
+  OpStore.storage_buffer.i8 %57, %51
   return
 }
 
@@ -208,74 +212,84 @@ low.kernel.def target<spirv.logical.core> abi_layout({signature = (index, index,
   %output = resource<hal_binding> {index = 1, source_type = hal.buffer} : reg<spirv.ptr.storage_buffer>
   %begin = OpConstant.i32 0 : reg<spirv.id : index>
   %step = OpConstant.i32 1 : reg<spirv.id : index>
-  %175 = OpConstant.offset64 0
-  %176 = OpPtrAccessChain.storage_buffer.u16.byte_offset %input, %175
-  %177 = OpLoad.storage_buffer.u16 %176
-  %178 = OpUConvert.storage_buffer.u16.u32 %177
-  %179 = OpBitcast.u32.i32 %178
-  %180 = OpConstant.offset64 2
-  %181 = OpPtrAccessChain.storage_buffer.u16.byte_offset %input, %180
-  %182 = OpLoad.storage_buffer.u16 %181
-  %183 = OpUConvert.storage_buffer.u16.u32 %182
-  %184 = OpBitcast.u32.i32 %183
-  %185 = OpConstant.offset64 4
-  %186 = OpPtrAccessChain.storage_buffer.u16.byte_offset %input, %185
-  %187 = OpLoad.storage_buffer.u16 %186
-  %188 = OpUConvert.storage_buffer.u16.u32 %187
-  %189 = OpBitcast.u32.i32 %188
-  %190 = OpConstant.offset64 6
-  %191 = OpPtrAccessChain.storage_buffer.u16.byte_offset %input, %190
-  %192 = OpLoad.storage_buffer.u16 %191
-  %193 = OpUConvert.storage_buffer.u16.u32 %192
-  %194 = OpBitcast.u32.i32 %193
-  %195 = OpConstant.offset64 8
-  %196 = OpPtrAccessChain.storage_buffer.u16.byte_offset %input, %195
-  %197 = OpLoad.storage_buffer.u16 %196
-  %198 = OpUConvert.storage_buffer.u16.u32 %197
-  %199 = OpBitcast.u32.i32 %198
-  %200 = OpConstant.offset64 10
-  %201 = OpPtrAccessChain.storage_buffer.u16.byte_offset %input, %200
-  %202 = OpLoad.storage_buffer.u16 %201
-  %203 = OpUConvert.storage_buffer.u16.u32 %202
-  %204 = OpBitcast.u32.i32 %203
-  %205 = OpConstant.offset64 12
-  %206 = OpPtrAccessChain.storage_buffer.u16.byte_offset %input, %205
-  %207 = OpLoad.storage_buffer.u16 %206
-  %208 = OpUConvert.storage_buffer.u16.u32 %207
-  %209 = OpBitcast.u32.i32 %208
-  %210 = OpConstant.i32 32768
-  %219, %220, %221, %222, %223, %224, %225 = low.scf.for signed [%begin to %iterations step %step] iter_args(%210: reg<spirv.id : i32>, %210: reg<spirv.id : i32>, %210: reg<spirv.id : i32>, %210: reg<spirv.id : i32>, %210: reg<spirv.id : i32>, %210: reg<spirv.id : i32>, %210: reg<spirv.id : i32>) -> (reg<spirv.id : i32>, reg<spirv.id : i32>, reg<spirv.id : i32>, reg<spirv.id : i32>, reg<spirv.id : i32>, reg<spirv.id : i32>, reg<spirv.id : i32>) do(%iteration: reg<spirv.id : index>, %212: reg<spirv.id : i32>, %213: reg<spirv.id : i32>, %214: reg<spirv.id : i32>, %215: reg<spirv.id : i32>, %216: reg<spirv.id : i32>, %217: reg<spirv.id : i32>, %218: reg<spirv.id : i32>) {
+  %86 = OpConstant.offset64 0
+  %87 = OpPtrAccessChain.storage_buffer.u16.byte_offset %input, %86
+  %88 = OpLoad.storage_buffer.u16 %87
+  %89 = OpUConvert.storage_buffer.u16.u32 %88
+  %90 = OpBitcast.u32.i32 %89
+  %91 = OpConstant.offset64 2
+  %92 = OpPtrAccessChain.storage_buffer.u16.byte_offset %input, %91
+  %93 = OpLoad.storage_buffer.u16 %92
+  %94 = OpUConvert.storage_buffer.u16.u32 %93
+  %95 = OpBitcast.u32.i32 %94
+  %96 = OpConstant.offset64 4
+  %97 = OpPtrAccessChain.storage_buffer.u16.byte_offset %input, %96
+  %98 = OpLoad.storage_buffer.u16 %97
+  %99 = OpUConvert.storage_buffer.u16.u32 %98
+  %100 = OpBitcast.u32.i32 %99
+  %101 = OpConstant.offset64 6
+  %102 = OpPtrAccessChain.storage_buffer.u16.byte_offset %input, %101
+  %103 = OpLoad.storage_buffer.u16 %102
+  %104 = OpUConvert.storage_buffer.u16.u32 %103
+  %105 = OpBitcast.u32.i32 %104
+  %106 = OpCompositeConstruct.v4i32 %90, %95, %100, %105
+  %107 = OpConstant.offset64 8
+  %108 = OpPtrAccessChain.storage_buffer.u16.byte_offset %input, %107
+  %109 = OpLoad.storage_buffer.u16 %108
+  %110 = OpUConvert.storage_buffer.u16.u32 %109
+  %111 = OpBitcast.u32.i32 %110
+  %112 = OpConstant.offset64 10
+  %113 = OpPtrAccessChain.storage_buffer.u16.byte_offset %input, %112
+  %114 = OpLoad.storage_buffer.u16 %113
+  %115 = OpUConvert.storage_buffer.u16.u32 %114
+  %116 = OpBitcast.u32.i32 %115
+  %117 = OpCompositeConstruct.v2i32 %111, %116
+  %118 = OpConstant.offset64 12
+  %119 = OpPtrAccessChain.storage_buffer.u16.byte_offset %input, %118
+  %120 = OpLoad.storage_buffer.u16 %119
+  %121 = OpUConvert.storage_buffer.u16.u32 %120
+  %122 = OpBitcast.u32.i32 %121
+  %123 = OpConstant.i32 32768
+  %124 = OpCompositeConstruct.v4i32 %123, %123, %123, %123
+  %126 = OpCompositeConstruct.v3i32 %123, %123, %123
+  %130, %131 = low.scf.for signed [%begin to %iterations step %step] iter_args(%124: reg<spirv.id : vector<4xi32>>, %126: reg<spirv.id : vector<3xi32>>) -> (reg<spirv.id : vector<4xi32>>, reg<spirv.id : vector<3xi32>>) do(%iteration: reg<spirv.id : index>, %128: reg<spirv.id : vector<4xi32>>, %129: reg<spirv.id : vector<3xi32>>) {
     %chosen = OpIEqual %iteration, %selected
-    %227 = OpSelect %chosen, %179, %212
-    %228 = OpSelect %chosen, %184, %213
-    %229 = OpSelect %chosen, %189, %214
-    %230 = OpSelect %chosen, %194, %215
-    %231 = OpSelect %chosen, %199, %216
-    %232 = OpSelect %chosen, %204, %217
-    %233 = OpSelect %chosen, %209, %218
-    low.scf.yield %227, %228, %229, %230, %231, %232, %233 : reg<spirv.id : i32>, reg<spirv.id : i32>, reg<spirv.id : i32>, reg<spirv.id : i32>, reg<spirv.id : i32>, reg<spirv.id : i32>, reg<spirv.id : i32>
+    %133 = OpCompositeConstruct.v4bool %chosen, %chosen, %chosen, %chosen
+    %134 = OpSelect.v4i32 %133, %106, %128
+    %135 = OpCompositeConstruct.v2i32 %122, %122
+    %136 = OpVectorShuffle.v2i32.v3i32 %117, %135, 0, 1, 2
+    %137 = OpCompositeConstruct.v3bool %chosen, %chosen, %chosen
+    %138 = OpSelect.v3i32 %137, %136, %129
+    low.scf.yield %134, %138 : reg<spirv.id : vector<4xi32>>, reg<spirv.id : vector<3xi32>>
   }
-  %234 = OpUConvert.storage_buffer.i32.u16 %219
-  %236 = OpPtrAccessChain.storage_buffer.u16.byte_offset %output, %175
-  OpStore.storage_buffer.u16 %236, %234
-  %237 = OpUConvert.storage_buffer.i32.u16 %220
-  %239 = OpPtrAccessChain.storage_buffer.u16.byte_offset %output, %180
-  OpStore.storage_buffer.u16 %239, %237
-  %240 = OpUConvert.storage_buffer.i32.u16 %221
-  %242 = OpPtrAccessChain.storage_buffer.u16.byte_offset %output, %185
-  OpStore.storage_buffer.u16 %242, %240
-  %243 = OpUConvert.storage_buffer.i32.u16 %222
-  %245 = OpPtrAccessChain.storage_buffer.u16.byte_offset %output, %190
-  OpStore.storage_buffer.u16 %245, %243
-  %246 = OpUConvert.storage_buffer.i32.u16 %223
-  %248 = OpPtrAccessChain.storage_buffer.u16.byte_offset %output, %195
-  OpStore.storage_buffer.u16 %248, %246
-  %249 = OpUConvert.storage_buffer.i32.u16 %224
-  %251 = OpPtrAccessChain.storage_buffer.u16.byte_offset %output, %200
-  OpStore.storage_buffer.u16 %251, %249
-  %252 = OpUConvert.storage_buffer.i32.u16 %225
-  %254 = OpPtrAccessChain.storage_buffer.u16.byte_offset %output, %205
-  OpStore.storage_buffer.u16 %254, %252
+  %139 = OpCompositeExtract.v4i32.i32 %130, 0
+  %140 = OpCompositeExtract.v4i32.i32 %130, 1
+  %141 = OpCompositeExtract.v4i32.i32 %130, 2
+  %142 = OpCompositeExtract.v4i32.i32 %130, 3
+  %143 = OpCompositeExtract.v3i32.i32 %131, 0
+  %144 = OpCompositeExtract.v3i32.i32 %131, 1
+  %145 = OpCompositeExtract.v3i32.i32 %131, 2
+  %146 = OpUConvert.storage_buffer.i32.u16 %139
+  %148 = OpPtrAccessChain.storage_buffer.u16.byte_offset %output, %86
+  OpStore.storage_buffer.u16 %148, %146
+  %149 = OpUConvert.storage_buffer.i32.u16 %140
+  %151 = OpPtrAccessChain.storage_buffer.u16.byte_offset %output, %91
+  OpStore.storage_buffer.u16 %151, %149
+  %152 = OpUConvert.storage_buffer.i32.u16 %141
+  %154 = OpPtrAccessChain.storage_buffer.u16.byte_offset %output, %96
+  OpStore.storage_buffer.u16 %154, %152
+  %155 = OpUConvert.storage_buffer.i32.u16 %142
+  %157 = OpPtrAccessChain.storage_buffer.u16.byte_offset %output, %101
+  OpStore.storage_buffer.u16 %157, %155
+  %158 = OpUConvert.storage_buffer.i32.u16 %143
+  %160 = OpPtrAccessChain.storage_buffer.u16.byte_offset %output, %107
+  OpStore.storage_buffer.u16 %160, %158
+  %161 = OpUConvert.storage_buffer.i32.u16 %144
+  %163 = OpPtrAccessChain.storage_buffer.u16.byte_offset %output, %112
+  OpStore.storage_buffer.u16 %163, %161
+  %164 = OpUConvert.storage_buffer.i32.u16 %145
+  %166 = OpPtrAccessChain.storage_buffer.u16.byte_offset %output, %118
+  OpStore.storage_buffer.u16 %166, %164
   return
 }
 

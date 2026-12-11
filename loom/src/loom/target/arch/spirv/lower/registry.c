@@ -71,9 +71,44 @@ static bool loom_spirv_source_type_is_fp8(loom_type_t type) {
          scalar_type == LOOM_SCALAR_TYPE_F8E5M2;
 }
 
-static bool loom_spirv_source_type_is_bfloat16(loom_type_t type) {
-  return loom_type_is_scalar(type) &&
-         loom_type_element_type(type) == LOOM_SCALAR_TYPE_BF16;
+// Software floating formats use one integer payload per component. Only
+// the scalar and ordinary SPIR-V vector shapes have such a register.
+static loom_type_t loom_spirv_payload_type(loom_type_t source_type,
+                                           uint64_t features) {
+  loom_scalar_type_t element;
+  switch (loom_type_element_type(source_type)) {
+    case LOOM_SCALAR_TYPE_BF16:
+      if (features & LOOM_SPIRV_FEATURE_BFLOAT16_TYPE_KHR) {
+        return loom_type_none();
+      }
+      element = LOOM_SCALAR_TYPE_I32;
+      break;
+    case LOOM_SCALAR_TYPE_F8E4M3:
+    case LOOM_SCALAR_TYPE_F8E5M2:
+      if (loom_type_is_vector(source_type) &&
+          !(features & LOOM_SPIRV_FEATURE_INT8)) {
+        return loom_type_none();
+      }
+      element = LOOM_SCALAR_TYPE_I8;
+      break;
+    default:
+      return loom_type_none();
+  }
+  if (loom_type_is_scalar(source_type)) {
+    return loom_type_scalar(element);
+  }
+  if (loom_type_is_vector(source_type) && loom_type_rank(source_type) == 1 &&
+      !loom_type_dim_is_dynamic_at(source_type, 0)) {
+    const int64_t lanes = loom_type_dim_static_size_at(source_type, 0);
+    if (lanes == 1) {
+      return loom_type_scalar(element);
+    }
+    if (lanes >= 2 && lanes <= 4) {
+      return loom_type_shaped_1d(LOOM_TYPE_VECTOR, element,
+                                 loom_dim_pack_static(lanes), 0);
+    }
+  }
+  return loom_type_none();
 }
 
 static bool loom_spirv_source_type_supported(void* user_data,
@@ -106,9 +141,8 @@ static bool loom_spirv_bitstream_packet_carrier_supported(
              !iree_all_bits_set(loom_target_facts_bundle(target_facts)
                                     ->config->contract_feature_bits,
                                 LOOM_SPIRV_FEATURE_BFLOAT16_TYPE_KHR)) {
-    // Software BF16 uses scalar i32 payloads. Only native BF16 has a vector
-    // carrier; shared boundary projection splits the software form into
-    // scalars.
+    // Each software BF16 lane occupies a full i32 register component. It
+    // cannot act as a packed bit string with 16 bits per component.
     return false;
   }
   loom_spirv_value_type_t value_type = {0};
@@ -180,9 +214,13 @@ static bool loom_spirv_source_vector_carrier_supported(
     void* user_data, const loom_target_facts_t* target_facts,
     const loom_module_t* module, const loom_value_fact_table_t* fact_table,
     loom_value_id_t value_id, loom_type_t source_type) {
+  const uint64_t features =
+      loom_target_facts_bundle(target_facts)->config->contract_feature_bits;
   loom_vector_fragment_fact_t fragment = {0};
   return (fact_table != NULL && value_id != LOOM_VALUE_ID_INVALID &&
           loom_spirv_matrix_fragment(fact_table, value_id, &fragment)) ||
+         loom_type_kind(loom_spirv_payload_type(source_type, features)) !=
+             LOOM_TYPE_NONE ||
          loom_spirv_bitstream_packet_carrier_supported(
              user_data, target_facts, module, NULL, LOOM_VALUE_ID_INVALID,
              source_type);
@@ -207,18 +245,12 @@ static iree_status_t loom_spirv_map_type(void* user_data,
                                          loom_type_t source_type,
                                          loom_type_t* out_low_type) {
   (void)user_data;
-  if (loom_spirv_source_type_is_bfloat16(source_type) &&
-      !iree_all_bits_set(
-          loom_low_lower_context_bundle(context)->config->contract_feature_bits,
-          LOOM_SPIRV_FEATURE_BFLOAT16_TYPE_KHR)) {
+  const loom_type_t payload = loom_spirv_payload_type(
+      source_type,
+      loom_low_lower_context_bundle(context)->config->contract_feature_bits);
+  if (loom_type_kind(payload) != LOOM_TYPE_NONE) {
     return loom_spirv_make_typed_register_type(
-        context, SPIRV_LOGICAL_CORE_REG_CLASS_ID_ID,
-        loom_type_scalar(LOOM_SCALAR_TYPE_I32), out_low_type);
-  }
-  if (loom_spirv_source_type_is_fp8(source_type)) {
-    return loom_spirv_make_typed_register_type(
-        context, SPIRV_LOGICAL_CORE_REG_CLASS_ID_ID,
-        loom_type_scalar(LOOM_SCALAR_TYPE_I8), out_low_type);
+        context, SPIRV_LOGICAL_CORE_REG_CLASS_ID_ID, payload, out_low_type);
   }
   if (loom_spirv_source_type_is_id(source_type)) {
     return loom_spirv_make_typed_register_type(
