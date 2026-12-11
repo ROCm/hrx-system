@@ -29,6 +29,13 @@ class StorageBufferScalar:
     source_rule_enabled: bool = True
 
     @property
+    def source_types(self) -> tuple[str, ...]:
+        # Both FP8 formats use the signed-byte carrier for registers and memory.
+        if self.source_type == "i8":
+            return ("i8", "f8E4M3", "f8E5M2")
+        return (self.source_type,)
+
+    @property
     def feature_bits(self) -> int:
         return feature_bits_value(self.feature_atoms)
 

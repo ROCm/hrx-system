@@ -178,7 +178,7 @@ static const uint16_t kSpirvVectorPacketLaneCounts[] = {4u, 3u, 2u, 1u};
 static const loom_target_vector_packet_lane_limit_t
     kSpirvVectorPacketStructuralLaneLimits[] = {
         {LOOM_SCALAR_TYPE_I1, 4u},     {LOOM_SCALAR_TYPE_I8, 4u},
-        {LOOM_SCALAR_TYPE_F8E4M3, 1u}, {LOOM_SCALAR_TYPE_F8E5M2, 1u},
+        {LOOM_SCALAR_TYPE_F8E4M3, 4u}, {LOOM_SCALAR_TYPE_F8E5M2, 4u},
         {LOOM_SCALAR_TYPE_I16, 4u},    {LOOM_SCALAR_TYPE_I32, 4u},
         {LOOM_SCALAR_TYPE_INDEX, 4u},  {LOOM_SCALAR_TYPE_I64, 4u},
         {LOOM_SCALAR_TYPE_OFFSET, 4u}, {LOOM_SCALAR_TYPE_F16, 4u},
@@ -198,7 +198,7 @@ static const loom_target_vector_packet_policy_t kSpirvVectorPacketPolicy = {
              LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_MEMORY_ROOT_COMPONENTS |
              LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_DYNAMIC_SNAPSHOT_SELECTION |
              LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_BOUNDARY_PROJECTION |
-             LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_STORE_COMPUTED_PACKETS_ONLY |
+             LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_SCALAR_MEMORY_FOR_COMPUTE |
              LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_NO_PRIVATE_STAGING |
              LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_REPLAY_REQUIRES_CONTRACT,
     .structural_lane_limits = kSpirvVectorPacketStructuralLaneLimits,

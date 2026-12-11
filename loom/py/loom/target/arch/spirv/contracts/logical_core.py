@@ -125,7 +125,10 @@ from loom.target.arch.spirv.contracts.ordinary_vector import (
 from loom.target.arch.spirv.contracts.ordinary_vector_alu import (
     SPIRV_ORDINARY_VECTOR_ALU_CONTRACT_CASES,
 )
-from loom.target.arch.spirv.contracts.packed_memory import packed_storage_buffer_rules
+from loom.target.arch.spirv.contracts.packed_memory import (
+    packed_storage_buffer_rules,
+    word_vector_storage_rules,
+)
 from loom.target.arch.spirv.contracts.predicate import integer_to_boolean_rule
 from loom.target.arch.spirv.contracts.private_storage import (
     PRIVATE_STORAGE_MATERIALIZERS,
@@ -754,19 +757,12 @@ def _select_rule(
     )
 
 
-def _storage_source_types(scalar: StorageBufferScalar) -> tuple[str, ...]:
-    # FP8 values use the signed-byte carrier for both registers and memory.
-    if scalar.source_type == "i8":
-        return ("i8", "f8E4M3", "f8E5M2")
-    return (scalar.source_type,)
-
-
 def _buffer_view_rule(
     scalar: StorageBufferScalar,
     *,
     require_storage_element_format: bool = False,
 ) -> ValueElideRule:
-    view_type = View(_storage_source_types(scalar))
+    view_type = View(scalar.source_types)
     return ValueElideRule(
         source_op=buffer.buffer_view,
         values=(ValueRef.result("result"),),
@@ -939,7 +935,7 @@ def _storage_subview_rule(*, dynamic: bool) -> DescriptorRule:
 
 
 def _workgroup_subview_rule(scalar: StorageBufferScalar) -> ValueAliasRule:
-    view_type = View(_storage_source_types(scalar))
+    view_type = View(scalar.source_types)
     return ValueAliasRule(
         source_op=view.view_subview,
         source=ValueRef.operand("source"),
@@ -968,8 +964,8 @@ def _float_integer_carrier(
 
 
 def _view_load_rule(scalar: StorageBufferScalar) -> DescriptorRule:
-    scalar_type = Scalar(_storage_source_types(scalar))
-    view_type = View(_storage_source_types(scalar))
+    scalar_type = Scalar(scalar.source_types)
+    view_type = View(scalar.source_types)
     descriptor = _descriptor(f"spirv.op_load.storage_buffer.{scalar.suffix}")
     address_materializer = _storage_buffer_address_materializer(scalar)
     return DescriptorRule(
@@ -997,8 +993,8 @@ def _view_load_rule(scalar: StorageBufferScalar) -> DescriptorRule:
 
 
 def _view_store_rule(scalar: StorageBufferScalar) -> DescriptorRule:
-    scalar_type = Scalar(_storage_source_types(scalar))
-    view_type = View(_storage_source_types(scalar))
+    scalar_type = Scalar(scalar.source_types)
+    view_type = View(scalar.source_types)
     descriptor = _descriptor(f"spirv.op_store.storage_buffer.{scalar.suffix}")
     address_materializer = _storage_buffer_address_materializer(scalar)
     return DescriptorRule(
@@ -1118,8 +1114,8 @@ def _view_load_workgroup_rule(
     scalar: StorageBufferScalar,
     coordinate_type: SourceMemoryAddressCoordinateType,
 ) -> DescriptorRule:
-    scalar_type = Scalar(_storage_source_types(scalar))
-    view_type = View(_storage_source_types(scalar))
+    scalar_type = Scalar(scalar.source_types)
+    view_type = View(scalar.source_types)
     descriptor = _descriptor(f"spirv.op_load.workgroup.{scalar.suffix}")
     address_materializer = _workgroup_address_materializer(scalar, coordinate_type)
     return DescriptorRule(
@@ -1151,8 +1147,8 @@ def _view_store_workgroup_rule(
     scalar: StorageBufferScalar,
     coordinate_type: SourceMemoryAddressCoordinateType,
 ) -> DescriptorRule:
-    scalar_type = Scalar(_storage_source_types(scalar))
-    view_type = View(_storage_source_types(scalar))
+    scalar_type = Scalar(scalar.source_types)
+    view_type = View(scalar.source_types)
     descriptor = _descriptor(f"spirv.op_store.workgroup.{scalar.suffix}")
     address_materializer = _workgroup_address_materializer(scalar, coordinate_type)
     return DescriptorRule(
@@ -1566,6 +1562,7 @@ SPIRV_LOGICAL_CORE_CONTRACT_FRAGMENT = ContractFragment(
         *_storage_buffer_rules(),
         *bfloat_carrier_memory_rules(),
         *packed_storage_buffer_rules(),
+        *word_vector_storage_rules(),
         # Memory spaces make these families disjoint. Ordinary device accesses
         # need not consider private-cell decompositions before their own rules.
         *private_memory_rules(),

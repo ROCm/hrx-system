@@ -8,6 +8,7 @@
 
 from dataclasses import replace
 
+from loom.dialect.vector import defs as vector
 from loom.dialect.view import defs as view
 from loom.target.arch.spirv.contracts.bfloat import (
     bfloat_carrier_from_i16_emits,
@@ -31,6 +32,7 @@ from loom.target.arch.spirv.scalar_memory import (
     STORAGE_BUFFER_BYTE_PAIR,
     StorageBufferScalar,
     StorageBufferVector,
+    storage_buffer_scalar_by_suffix,
 )
 from loom.target.contracts import (
     DescriptorEmitForm,
@@ -42,6 +44,7 @@ from loom.target.contracts import (
     SourceMemoryOperation,
     SourceValueKind,
     ValueRef,
+    Vector,
     View,
 )
 
@@ -329,4 +332,141 @@ def packed_storage_buffer_rules() -> tuple[DescriptorRule, ...]:
                                 scalar, carrier, operation, bfloat_carrier=True
                             )
                         )
+    return tuple(rules)
+
+
+def _bfloat_word_lanes(
+    lane_count: int, operation: SourceMemoryOperation, words: ValueRef
+) -> tuple[EmitDescriptorOp, ...]:
+    # Software BF16 scalar operations carry the unmodified payload in bits 0:15
+    # of an i32. Moving it between lanes and words must also preserve NaN bits.
+    recipe = IntegerRecipe(32, 1)
+    result = ValueRef.result("result")
+    value = ValueRef.operand("value")
+
+    def component(vector_value: ValueRef, count: int, lane: int) -> ValueRef:
+        return recipe.emit(
+            f"composite_extract.v{count}i32.i32",
+            {"composite": vector_value},
+            immediates={"component_index": lane},
+        )
+
+    def construct(lanes: list[ValueRef], dst: ValueRef) -> None:
+        recipe.emit(
+            f"composite_construct.v{len(lanes)}i32",
+            {f"component{i}": lane for i, lane in enumerate(lanes)},
+            result=dst,
+        )
+
+    shift = recipe.constant(16)
+    if operation is SourceMemoryOperation.LOAD:
+        lanes = []
+        mask = recipe.constant(0xFFFF)
+        for pair_index in range(lane_count // 2):
+            word = (
+                words
+                if lane_count == 2
+                else component(words, lane_count // 2, pair_index)
+            )
+            lanes.append(recipe.binary("bitwise_and", word, mask))
+            lanes.append(recipe.binary("shift_right_logical", word, shift))
+        construct(lanes, result)
+    else:
+        pairs = []
+        for lane in range(0, lane_count, 2):
+            low = component(value, lane_count, lane)
+            high = component(value, lane_count, lane + 1)
+            upper = recipe.binary("shift_left_logical", high, shift)
+            pairs.append(
+                recipe.emit(
+                    "bitwise_or.i32",
+                    {"lhs": low, "rhs": upper},
+                    result=words if lane_count == 2 else None,
+                )
+            )
+        if len(pairs) > 1:
+            construct(pairs, words)
+    return tuple(recipe.emits)
+
+
+def _word_vector_rule(
+    scalar: StorageBufferScalar,
+    lane_count: int,
+    words: StorageBufferScalar | StorageBufferVector,
+    operation: SourceMemoryOperation,
+    *,
+    bfloat_carrier: bool = False,
+) -> DescriptorRule:
+    is_load = operation is SourceMemoryOperation.LOAD
+    descriptor = logical_core_descriptor(
+        f"spirv.op_{operation.value}.storage_buffer.{words.suffix}"
+    )
+    address = storage_buffer_address_materializer(words)
+    # Each lane contributes its entire width. Word alignment and a dense lane
+    # stride keep the transfer inside this operation's exact byte interval.
+    footprint = replace(
+        storage_buffer_source_memory(operation, scalar),
+        vector_lane_count=lane_count,
+        minimum_alignment=4,
+        alignment_diagnostic=storage_buffer_alignment_diagnostic(4),
+    )
+    packed = ValueRef.temporary("words")
+    memory = emit_descriptor_op(
+        descriptor=descriptor,
+        operands={"ptr": ValueRef.source_memory_address()}
+        | ({} if is_load else {"value": packed}),
+        results={"dst": packed} if is_load else None,
+        result_types={"dst": DescriptorResultType()} if is_load else None,
+        source_memory=footprint,
+        source_memory_address_materializer=address,
+    )
+    if bfloat_carrier:
+        convert = _bfloat_word_lanes(lane_count, operation, packed)
+    else:
+        suffix = f"v{lane_count}{scalar.suffix}"
+        convert = (
+            _bitcast(words.suffix, suffix, packed, ValueRef.result("result"))
+            if is_load
+            else _bitcast(suffix, words.suffix, ValueRef.operand("value"), packed),
+        )
+    return DescriptorRule(
+        source_op=vector.vector_load if is_load else vector.vector_store,
+        descriptor=descriptor,
+        guards=(
+            Guard.value_type("view", View(scalar.source_types)),
+            Guard.value_type(
+                "result" if is_load else "value",
+                Vector(scalar.source_types, lanes=lane_count),
+            ),
+            *source_memory_address_feature_guards(address),
+            *descriptor_feature_guards(*(step.descriptor for step in convert)),
+        ),
+        emit=(memory, *convert) if is_load else (*convert, memory),
+    )
+
+
+def word_vector_storage_rules() -> tuple[DescriptorRule, ...]:
+    word = storage_buffer_scalar_by_suffix("i32")
+    assert word is not None
+    rules = []
+    for scalar in SOURCE_STORAGE_BUFFER_SCALARS:
+        if scalar.byte_width >= word.byte_width:
+            continue
+        for lane_count in (2, 4):
+            byte_count = lane_count * scalar.byte_width
+            if byte_count < word.byte_width:
+                continue
+            words = (
+                word
+                if byte_count == word.byte_width
+                else StorageBufferVector(word, byte_count // word.byte_width)
+            )
+            for operation in (SourceMemoryOperation.LOAD, SourceMemoryOperation.STORE):
+                rules.append(_word_vector_rule(scalar, lane_count, words, operation))
+                if scalar.source_type == "bf16":
+                    rules.append(
+                        _word_vector_rule(
+                            scalar, lane_count, words, operation, bfloat_carrier=True
+                        )
+                    )
     return tuple(rules)

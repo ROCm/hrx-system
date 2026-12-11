@@ -4,7 +4,10 @@
 # See https://llvm.org/LICENSE.txt for license information.
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-from loom.target.arch.spirv.contracts.packed_memory import packed_storage_buffer_rules
+from loom.target.arch.spirv.contracts.packed_memory import (
+    packed_storage_buffer_rules,
+    word_vector_storage_rules,
+)
 from loom.target.arch.spirv.features import feature_bits_value
 from loom.target.contracts import GuardKind, SourceMemoryOperation
 
@@ -126,4 +129,50 @@ def test_byte_pair_register_conversion_requires_only_the_source_format() -> None
             ("bf16", ()),
         )
         for operation in ("load", "store")
+    }
+
+
+def test_word_vectors_cover_only_complete_contiguous_words() -> None:
+    signatures = set()
+    for rule in word_vector_storage_rules():
+        (transfer,) = [step for step in rule.emit if step.descriptor.effects]
+        footprint = transfer.source_memory
+        assert footprint is not None
+        view, value = [
+            guard.type_pattern
+            for guard in rule.guards
+            if guard.kind is GuardKind.VALUE_TYPE
+        ]
+        assert view.elements == value.elements
+        assert value.lanes == footprint.vector_lane_count
+        assert footprint.element_byte_count == footprint.vector_lane_byte_stride
+        assert footprint.minimum_alignment == 4
+        assert transfer.descriptor.effects[0].width_bits == (
+            8 * value.lanes * footprint.element_byte_count
+        )
+        assert ("constant" in footprint.memory_spaces) == (
+            footprint.operation is SourceMemoryOperation.LOAD
+        )
+        assert "workgroup" not in footprint.memory_spaces
+        features = 0
+        for step in rule.emit:
+            for mask in step.descriptor.feature_mask_words:
+                features |= mask
+        signatures.update(
+            (element, value.lanes, footprint.operation, features)
+            for element in value.elements
+        )
+    assert signatures == {
+        (element, lanes, op, feature_bits_value(atoms))
+        for element, counts, atoms in (
+            ("i8", (4,), ("int8",)),
+            ("f8E4M3", (4,), ("int8",)),
+            ("f8E5M2", (4,), ("int8",)),
+            ("i16", (2, 4), ("int16",)),
+            ("f16", (2, 4), ("float16",)),
+            ("bf16", (2, 4), ("bfloat16_type_khr",)),
+            ("bf16", (2, 4), ()),
+        )
+        for lanes in counts
+        for op in (SourceMemoryOperation.LOAD, SourceMemoryOperation.STORE)
     }
