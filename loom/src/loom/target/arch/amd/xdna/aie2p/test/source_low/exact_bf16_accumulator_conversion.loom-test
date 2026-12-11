@@ -25,35 +25,54 @@ low.func.def target<amd.xdna.aie2p.core> abi(object_function) @exact_bf16_accumu
   %sum = copy %20 : reg<aie2p.mbms> -> reg<aie2p.ebmll>
   %22 = copy %sum : reg<aie2p.ebmll> -> reg<aie2p.mbms>
   %23 = vmov.accumulator512.to.vector512 %22
-  set.rounding 0
+  set.rounding 12
   set.srs-mode 0
-  %24 = mov.short 1
+  %24 = mov.i32 -65536
   %25 = vbcst.32 %24
-  %26 = mov.i32 32767
+  %26 = mov.i32 2147483647
   %27 = vbcst.32 %26
-  %28 = mov.i32 2147483647
+  %28 = mov.i32 2139095040
   %29 = vbcst.32 %28
-  %30 = mov.i32 2139095040
+  %30 = mov.i32 4194304
   %31 = vbcst.32 %30
-  %32 = mov.i32 4194304
-  %33 = vbcst.32 %32
-  set.ups-mode 1
-  set.srs-mode 1
-  %34 = mov.shift 0
-  %35 = vups.2x.x-to-c.unsigned %23, %34
-  %37 = vsrs.2x.c-to-x.unsigned %35, %10
-  %38 = vband %37, %25
-  %39 = vadd.32 %27, %38
-  %40 = vadd.32 %23, %39
-  %41 = vband %23, %29
-  %42 = vlt.u32x16.el.low32 %31, %41
-  %43 = predicate.complete.zero.high32 %42, 0
-  %44 = vbor %23, %33
-  %45 = vsel.32.mask64 %40, %44, %43
+  %32 = vband %23, %25
+  %33 = vband %23, %27
+  %34 = vlt.u32x16.el.low32 %29, %33
+  %35 = predicate.complete.zero.high32 %34, 0
+  %36 = vbor %32, %31
+  %37 = vsel.32.mask64 %23, %36, %35
+  %38 = slice %37[1] : reg<aie2p.vec256 x2> -> reg<aie2p.vec256>
+  %39 = vmov.vector512.to.accumulator512 %37
+  %41 = vsrs.2x.b-to-w.signed %39, %10
+  %result = concat(%41, %38) : (reg<aie2p.vec256>, reg<aie2p.vec256>) -> reg<aie2p.vec256 x2>
+  return %result
+}
+
+// ====
+
+// A NaN-free sum can narrow directly from the arithmetic accumulator even
+// when the cast must preserve subnormal inputs.
+func.def @rounded_sum(%lhs: vector<16xf32>, %rhs: vector<16xf32>) -> (vector<16xbf16>) {
+  %sum = vector.addf<nnan> %lhs, %rhs : vector<16xf32>
+  %result = vector.fptrunc %sum : vector<16xf32> to vector<16xbf16>
+  func.return %result : vector<16xbf16>
+}
+
+// ----
+low.func.def target<amd.xdna.aie2p.core> abi(object_function) @rounded_sum(%lhs: reg<aie2p.vec256 x2>, %rhs: reg<aie2p.vec256 x2>) -> (reg<aie2p.vec256 x2>) asm {
+  %8 = vmov.vector512.to.accumulator512.low %lhs
+  %9 = vmov.vector512.to.accumulator512.low %rhs
+  %10 = mova.i32 60
+  %11 = vadd.f32x16 %8, %9, %10
+  %12 = slice %11[0] : reg<aie2p.mbms x4> -> reg<aie2p.mbms>
+  %sum = copy %12 : reg<aie2p.mbms> -> reg<aie2p.ebmll>
+  set.rounding 12
+  set.saturation 0
   set.srs-mode 0
-  %46 = slice %45[1] : reg<aie2p.vec256 x2> -> reg<aie2p.vec256>
-  %47 = vmov.vector512.to.accumulator512 %45
-  %48 = vsrs.2x.b-to-w.unsigned %47, %10
-  %result = concat(%48, %46) : (reg<aie2p.vec256>, reg<aie2p.vec256>) -> reg<aie2p.vec256 x2>
+  %14 = mov.shift 16
+  %15 = copy %sum : reg<aie2p.ebmll> -> reg<aie2p.mbms>
+  %16 = vsrs.2x.b-to-w.signed %15, %14
+  %17 = copy %16 : reg<aie2p.vec256> -> reg<aie2p.vec256>
+  %result = concat(%16, %17) : (reg<aie2p.vec256>, reg<aie2p.vec256>) -> reg<aie2p.vec256 x2>
   return %result
 }
