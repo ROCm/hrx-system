@@ -35,7 +35,7 @@ func.def public @entry() -> (index) {
 
 template.decl @demo.condition_fallback(%value: i32) -> (i32)
 
-template.def<@demo.condition_fallback> requires [#target.subgroup.size<64>] priority(10) @wave64(%value: i32) -> (i32) {
+template.def<@demo.condition_fallback> priority(10) @wave64(%value: i32) -> (i32) requires [#target.subgroup.size<64>] {
   template.return %value : i32
 }
 

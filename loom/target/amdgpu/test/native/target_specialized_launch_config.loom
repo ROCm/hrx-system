@@ -9,12 +9,12 @@ amdgpu.target<gfx1151> @gfx1151
 
 template.decl @test.items_per_workgroup() -> (index)
 
-template.def<@test.items_per_workgroup> target(@gfx1151) requires [#target.subgroup.size<32>] priority(20) @gfx1151_wave32_items_per_workgroup() -> (index) {
+template.def<@test.items_per_workgroup> target(@gfx1151) priority(20) @gfx1151_wave32_items_per_workgroup() -> (index) requires [#target.subgroup.size<32>] {
   %c2 = index.constant 2 : index
   template.return %c2 : index
 }
 
-template.def<@test.items_per_workgroup> requires [#target.subgroup.size<64>] priority(10) @wave64_items_per_workgroup() -> (index) {
+template.def<@test.items_per_workgroup> priority(10) @wave64_items_per_workgroup() -> (index) requires [#target.subgroup.size<64>] {
   %c4 = index.constant 4 : index
   template.return %c4 : index
 }

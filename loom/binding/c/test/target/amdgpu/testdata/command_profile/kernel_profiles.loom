@@ -4,11 +4,11 @@ config.decl @test.count : index
 
 template.decl @subgroup_body(%size: index)
 
-template.def<@subgroup_body> requires [#target.subgroup.size<32>] @subgroup32(%size: index) where [eq(%size, 32)] {
+template.def<@subgroup_body> @subgroup32(%size: index) requires [#target.subgroup.size<32>] where [eq(%size, 32)] {
   template.return
 }
 
-template.def<@subgroup_body> requires [#target.subgroup.size<64>] @subgroup64(%size: index) where [eq(%size, 64)] {
+template.def<@subgroup_body> @subgroup64(%size: index) requires [#target.subgroup.size<64>] where [eq(%size, 64)] {
   template.return
 }
 

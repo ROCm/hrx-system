@@ -25,6 +25,7 @@ iree_py_library(
     deps = [
         "//loom/py/loom:core",
         "//loom/py/loom/dialect:package",
+        "//loom/py/loom/format:source_registry",
         "//loom/py/loom/format/bytecode",
         "//loom/py/loom/format/text",
         "//loom/py/loom/target/arch:all_targets",

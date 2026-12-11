@@ -374,7 +374,7 @@ explicit input requirements determine selection.
 A target requirement states when a provider is valid:
 
 ```loom
-template.def<@guide.elementwise_transform> requires [#target.subgroup.size<32>] priority(20) @wave32_elementwise_transform(%value: f32) -> (f32) {
+template.def<@guide.elementwise_transform> priority(20) @wave32_elementwise_transform(%value: f32) -> (f32) requires [#target.subgroup.size<32>] {
   %result = func.call @double(%value) : (f32) -> (f32)
   template.return %result : f32
 }

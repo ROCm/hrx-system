@@ -721,8 +721,8 @@ int scale_i32(int value) {
 Loom spelling:
 
 ```loom
-template.def<@hip.recipe.scale_i32> requires [#target.subgroup.size<64>] priority(20) @scale_i32_subgroup_64(%value: i32) -> (i32) { ... }
-template.def<@hip.recipe.scale_i32> requires [#target.subgroup.size<32>] priority(20) @scale_i32_subgroup_32(%value: i32) -> (i32) { ... }
+template.def<@hip.recipe.scale_i32> priority(20) @scale_i32_subgroup_64(%value: i32) -> (i32) requires [#target.subgroup.size<64>] { ... }
+template.def<@hip.recipe.scale_i32> priority(20) @scale_i32_subgroup_32(%value: i32) -> (i32) requires [#target.subgroup.size<32>] { ... }
 template.def<@hip.recipe.scale_i32> priority(1) @scale_i32_fallback(%value: i32) -> (i32) { ... }
 
 kernel.def @selects_subgroup_provider() {

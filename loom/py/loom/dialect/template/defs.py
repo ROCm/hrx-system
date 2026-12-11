@@ -51,6 +51,7 @@ from loom.dsl import (
     CallLikeKind,
     Dialect,
     FuncLikeInterface,
+    LegacyFormat,
     Op,
     Operand,
     RegionDef,
@@ -107,22 +108,29 @@ _TARGET_FORMAT = [
 ]
 
 
-def _signature_format(symbol_field: str) -> list[Any]:
+def _signature_format(
+    symbol_field: str,
+    *,
+    include_requires: bool,
+) -> list[Any]:
+    scoped_format = [
+        FuncArgs("args", access="signature_flags"),
+        OptionalGroup(
+            [ARROW, ResultTypeList("results")],
+            anchor="results",
+        ),
+    ]
+    if include_requires:
+        scoped_format.extend(TARGET_REQUIREMENTS_FORMAT)
+    scoped_format.append(
+        OptionalGroup(
+            [kw("where"), PredicateList("predicates")],
+            anchor="predicates",
+        )
+    )
     return [
         SymbolRef(symbol_field),
-        Scope(
-            [
-                FuncArgs("args", access="signature_flags"),
-                OptionalGroup(
-                    [ARROW, ResultTypeList("results")],
-                    anchor="results",
-                ),
-                OptionalGroup(
-                    [kw("where"), PredicateList("predicates")],
-                    anchor="predicates",
-                ),
-            ]
-        ),
+        Scope(scoped_format),
     ]
 
 
@@ -174,12 +182,24 @@ template_decl = Op(
     format=[
         *_MODIFIER_FORMAT,
         *_TARGET_FORMAT,
-        *TARGET_REQUIREMENTS_FORMAT,
-        *_signature_format("family"),
+        *_signature_format("family", include_requires=True),
+    ],
+    legacy_formats=[
+        LegacyFormat(
+            "template.decl.requires.before_signature",
+            format=[
+                *_MODIFIER_FORMAT,
+                *_TARGET_FORMAT,
+                *TARGET_REQUIREMENTS_FORMAT,
+                *_signature_format("family", include_requires=False),
+            ],
+            replaced_by="loom-source-format-2026-12-11",
+            rewrite_hook="template_decl_requires_before_signature",
+        )
     ],
     examples=[
         "template.decl public @vector_transform(%value: vector<32xf32>) -> (vector<32xf32>)",
-        "template.decl requires [#target.subgroup.size<32>] @wave32_transform(%value: vector<32xf32>) -> (vector<32xf32>)",
+        "template.decl @wave32_transform(%value: vector<32xf32>) -> (vector<32xf32>) requires [#target.subgroup.size<32>]",
     ],
 )
 
@@ -200,7 +220,17 @@ _PROVIDER_ATTRS = [
     _RETAIN_ATTR,
 ]
 
-_PROVIDER_FORMAT = [
+_PROVIDER_PREFIX_FORMAT = [
+    TemplateParam("family"),
+    *_MODIFIER_FORMAT,
+    *_TARGET_FORMAT,
+    OptionalGroup(
+        [kw("priority"), GLUE, LPAREN, GLUE, Attr("priority"), GLUE, RPAREN],
+        anchor="priority",
+    ),
+]
+
+_LEGACY_PROVIDER_PREFIX_FORMAT = [
     TemplateParam("family"),
     *_MODIFIER_FORMAT,
     *_TARGET_FORMAT,
@@ -249,13 +279,25 @@ template_def = Op(
     ],
     verify="loom_template_def_verify",
     format=[
-        *_PROVIDER_FORMAT,
-        *_signature_format("implementation"),
+        *_PROVIDER_PREFIX_FORMAT,
+        *_signature_format("implementation", include_requires=True),
         Region("body"),
+    ],
+    legacy_formats=[
+        LegacyFormat(
+            "template.def.requires.before_signature",
+            format=[
+                *_LEGACY_PROVIDER_PREFIX_FORMAT,
+                *_signature_format("implementation", include_requires=False),
+                Region("body"),
+            ],
+            replaced_by="loom-source-format-2026-12-11",
+            rewrite_hook="template_def_requires_before_signature",
+        )
     ],
     examples=[
         "template.def<@vector_transform> device priority(20) @vector_transform_fast(%value: vector<32xf32>) -> (vector<32xf32>) {\n  template.return %value : vector<32xf32>\n}",
-        "template.def<@wave32_transform> requires [#target.subgroup.size<32>] @wave32_transform_impl(%value: vector<32xf32>) -> (vector<32xf32>) {\n  template.return %value : vector<32xf32>\n}",
+        "template.def<@wave32_transform> @wave32_transform_impl(%value: vector<32xf32>) -> (vector<32xf32>) requires [#target.subgroup.size<32>] {\n  template.return %value : vector<32xf32>\n}",
     ],
 )
 
@@ -290,8 +332,19 @@ template_ukernel = Op(
     ],
     verify="loom_template_ukernel_verify",
     format=[
-        *_PROVIDER_FORMAT,
-        *_signature_format("implementation"),
+        *_PROVIDER_PREFIX_FORMAT,
+        *_signature_format("implementation", include_requires=True),
+    ],
+    legacy_formats=[
+        LegacyFormat(
+            "template.ukernel.requires.before_signature",
+            format=[
+                *_LEGACY_PROVIDER_PREFIX_FORMAT,
+                *_signature_format("implementation", include_requires=False),
+            ],
+            replaced_by="loom-source-format-2026-12-11",
+            rewrite_hook="template_ukernel_requires_before_signature",
+        )
     ],
     examples=[
         "template.ukernel<@vector_transform> device priority(10) @vector_transform_asm(%value: vector<32xf32>) -> (vector<32xf32>)",

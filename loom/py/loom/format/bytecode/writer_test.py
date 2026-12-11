@@ -2135,8 +2135,8 @@ class TestCrossFormatRoundTrip:
             "template.decl @tile.contract(%input: f32) -> (f32)\n"
             "\n"
             "template.def<@tile.contract> device "
-            "requires [#target.subgroup.size<64>] "
-            "priority(7) @kernel(%input: f32) -> (f32) {\n"
+            "priority(7) @kernel(%input: f32) -> (f32) "
+            "requires [#target.subgroup.size<64>] {\n"
             "  template.return %input : f32\n"
             "}\n"
         )

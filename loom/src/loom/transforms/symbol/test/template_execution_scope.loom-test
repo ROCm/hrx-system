@@ -7,12 +7,12 @@ test.target<low_core> @worker {subgroup_size = 32}
 
 template.decl @width_value() -> (i32)
 
-template.def<@width_value> requires [#target.subgroup.size<64>] @width64() -> (i32) {
+template.def<@width_value> @width64() -> (i32) requires [#target.subgroup.size<64>] {
   %value = scalar.constant 64 : i32
   template.return %value : i32
 }
 
-template.def<@width_value> requires [#target.subgroup.size<32>] @width32() -> (i32) {
+template.def<@width_value> @width32() -> (i32) requires [#target.subgroup.size<32>] {
   %value = scalar.constant 32 : i32
   template.return %value : i32
 }
@@ -71,7 +71,7 @@ test.target<low_core> @worker {subgroup_size = 32}
 
 template.decl @combined_width(%construction: index, %worker: index) -> (index)
 
-template.def<@combined_width> requires [#target.subgroup.size<32>] @combine(%construction: index, %worker: index) -> (index) where [eq(%construction, 64), eq(%worker, 32)] {
+template.def<@combined_width> @combine(%construction: index, %worker: index) -> (index) requires [#target.subgroup.size<32>] where [eq(%construction, 64), eq(%worker, 32)] {
   %result = index.add %construction, %worker : index
   template.return %result : index
 }
@@ -120,7 +120,7 @@ target.decl @worker
 
 template.decl @width_value() -> (i32)
 
-template.def<@width_value> requires [#target.subgroup.size<64>] @width64() -> (i32) {
+template.def<@width_value> @width64() -> (i32) requires [#target.subgroup.size<64>] {
   %value = scalar.constant 64 : i32
   template.return %value : i32
 }
@@ -147,7 +147,7 @@ target.decl @worker
 
 template.decl @width_value() -> (i32)
 
-template.def<@width_value> requires [#target.subgroup.size<64>] @width64() -> (i32) {
+template.def<@width_value> @width64() -> (i32) requires [#target.subgroup.size<64>] {
   %value = scalar.constant 64 : i32
   template.return %value : i32
 }

@@ -20,7 +20,7 @@ func.def public @entry(%value: index) -> (index) where [eq(%value, 15)] {
 // contract. The absence of target facts does not reject or satisfy it.
 // RUN: pass select-templates{mode=final}
 
-template.decl requires [#target.subgroup.size<32>] @wave(%value: i32) -> (i32)
+template.decl @wave(%value: i32) -> (i32) requires [#target.subgroup.size<32>]
 
 template.def<@wave> @implementation(%value: i32) -> (i32) {
   template.return %value : i32
@@ -42,7 +42,7 @@ test.target<low_core> @wave32 {subgroup_size = 32}
 
 template.decl @wave(%value: index) -> (index)
 
-template.def<@wave> requires [#target.subgroup.size<32>] @implementation(%value: index) -> (index) where [multiple_of(%value, 16)] {
+template.def<@wave> @implementation(%value: index) -> (index) requires [#target.subgroup.size<32>] where [multiple_of(%value, 16)] {
   template.return %value : index
 }
 
@@ -71,7 +71,7 @@ func.def public target(@wave32) @rejected(%value: index) -> (index) where [eq(%v
 
 template.decl @wave(%value: i32) -> (i32)
 
-template.def<@wave> requires [#target.subgroup.size<32>] @implementation(%value: i32) -> (i32) {
+template.def<@wave> @implementation(%value: i32) -> (i32) requires [#target.subgroup.size<32>] {
   %doubled = test.addi %value, %value : i32
   template.return %doubled : i32
 }

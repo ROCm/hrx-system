@@ -31,7 +31,7 @@ REQUIRED_ACTIVE_RULE_TEST_KINDS = frozenset(
     )
 )
 
-CURRENT_TEXT_BASELINE = "loom-source-format-2026-10-28"
+CURRENT_TEXT_BASELINE = "loom-source-format-2026-12-11"
 CURRENT_BYTECODE_VERSION = FORMAT_VERSION
 
 
@@ -430,8 +430,12 @@ CURRENT_MANIFEST = MigrationManifest(
             "Initial Loom source-format baseline.",
         ),
         TextBaseline(
-            CURRENT_TEXT_BASELINE,
+            "loom-source-format-2026-10-28",
             "Typed numerical expectation source format.",
+        ),
+        TextBaseline(
+            CURRENT_TEXT_BASELINE,
+            "Template callable requirements follow complete signatures.",
         ),
     ),
     current_text_baseline=CURRENT_TEXT_BASELINE,

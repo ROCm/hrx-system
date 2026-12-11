@@ -41,7 +41,7 @@ Text migration coordinates are named source-format baselines. The current
 development baseline is declared in [manifest.py](manifest.py):
 
 ```python
-CURRENT_TEXT_BASELINE = "loom-source-format-2026-06-09"
+CURRENT_TEXT_BASELINE = "loom-source-format-2026-12-11"
 ```
 
 Rules extracted from op declarations carry:

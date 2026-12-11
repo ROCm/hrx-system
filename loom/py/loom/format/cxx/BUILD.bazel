@@ -43,6 +43,7 @@ iree_py_library(
         "//loom/py/loom/dialect/target",
         "//loom/py/loom/dialect/template",
         "//loom/py/loom/dialect/test",
+        "//loom/py/loom/format:source_registry",
         "//loom/py/loom/format/bytecode",
         "//loom/py/loom/format/text",
         "//loom/py/loom/target/arch:dialects",

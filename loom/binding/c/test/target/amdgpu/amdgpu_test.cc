@@ -532,7 +532,7 @@ amdgpu.target<gfx1151> @gfx1151
 
 template.decl @test.experts_per_wave(%expert_count: index) -> (index)
 
-template.def<@test.experts_per_wave> target(@gfx1151) requires [#target.subgroup.size<64>] priority(20) @two_experts_per_wave(%expert_count: index) -> (index) {
+template.def<@test.experts_per_wave> target(@gfx1151) priority(20) @two_experts_per_wave(%expert_count: index) -> (index) requires [#target.subgroup.size<64>] {
   %c2 = index.constant 2 : index
   template.return %c2 : index
 }

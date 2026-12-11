@@ -365,8 +365,7 @@ class TemplateCatalogFixture {
       const std::string name = ProviderName(i);
       source.append("template.def<@" + FamilyName(i % family_count_) + "> ");
       if (contract().has_target) {
-        source.append(
-            "target(@provider_target) requires [#target.subgroup.size<64>] ");
+        source.append("target(@provider_target) ");
       }
       source.append("priority(");
       source.append(std::to_string(i + 1));
@@ -375,8 +374,11 @@ class TemplateCatalogFixture {
       const char* parameters = contract().provider_parameters
                                    ? contract().provider_parameters
                                    : contract().parameters;
-      source.append(std::string("(") + parameters + ") -> (i32)" +
-                    contract().provider_conditions +
+      source.append(std::string("(") + parameters + ") -> (i32)");
+      if (contract().has_target) {
+        source.append(" requires [#target.subgroup.size<64>]");
+      }
+      source.append(std::string(contract().provider_conditions) +
                     " {\n  template.return %value : i32\n}\n\n");
     }
     for (uint32_t i = 0; i < unrelated_symbol_count_; ++i) {

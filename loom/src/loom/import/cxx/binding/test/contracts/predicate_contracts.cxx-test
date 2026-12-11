@@ -101,11 +101,11 @@ func.def public @apply(%value: i32) -> (i32) {
 
 template.decl @test.scaled(%2: i32) -> (i32) where [multiple_of(%2, 8)]
 
-template.def<@test.scaled> requires [#target.subgroup.size<64>] priority(20) @scaled_wave64(%value: i32) -> (i32) where [ne(%value, 0)] {
+template.def<@test.scaled> priority(20) @scaled_wave64(%value: i32) -> (i32) requires [#target.subgroup.size<64>] where [ne(%value, 0)] {
   template.return %value : i32
 }
 
-template.def<@test.scaled> requires [#target.subgroup.size<32>] priority(20) @scaled_wave32(%value: i32) -> (i32) where [ne(%value, 0)] {
+template.def<@test.scaled> priority(20) @scaled_wave32(%value: i32) -> (i32) requires [#target.subgroup.size<32>] where [ne(%value, 0)] {
   template.return %value : i32
 }
 
@@ -133,7 +133,7 @@ func.def public @use_wave64(%value: i32) -> (i32) {
   func.return %4 : i32
 }
 
-template.decl requires [#target.subgroup.size<64>] @test.wave64_only(%2: i32) -> (i32) where [multiple_of(%2, 16)]
+template.decl @test.wave64_only(%2: i32) -> (i32) requires [#target.subgroup.size<64>] where [multiple_of(%2, 16)]
 
 // ====
 // Target requirements are callable contracts on ordinary definitions and

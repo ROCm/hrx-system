@@ -311,9 +311,9 @@ kernel.def target(@device) @selected() {
 // RUN: pass specialize-target-callgraph,select-templates{mode=early,rewrite=inline},specialize-target-callgraph,canonicalize
 test.target<low_core> @wave32 {subgroup_size = 32}
 
-template.decl requires [#target.subgroup.size<32>] @wave_value() -> (i32)
+template.decl @wave_value() -> (i32) requires [#target.subgroup.size<32>]
 
-template.def<@wave_value> requires [#target.subgroup.size<32>] @wave32_value() -> (i32) {
+template.def<@wave_value> @wave32_value() -> (i32) requires [#target.subgroup.size<32>] {
   %value = scalar.constant 32 : i32
   template.return %value : i32
 }
@@ -340,7 +340,7 @@ command.def public target(@wave32) @run_wave32() launch() requires [#target.subg
 // ----
 test.target<low_core> @wave32 {subgroup_size = 32}
 
-template.decl requires [#target.subgroup.size<32>] @wave_value() -> (i32)
+template.decl @wave_value() -> (i32) requires [#target.subgroup.size<32>]
 
 func.def noinline @read_wave() -> (i32) requires [#target.subgroup.size<32>] {
   %value = scalar.constant 32 : i32

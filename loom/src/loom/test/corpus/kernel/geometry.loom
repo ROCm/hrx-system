@@ -4,12 +4,12 @@
 
 template.decl @geometry.double(%value: i32) -> (i32)
 
-template.def<@geometry.double> requires [#target.subgroup.size<32>] priority(1) @geometry.double32(%value: i32) -> (i32) {
+template.def<@geometry.double> priority(1) @geometry.double32(%value: i32) -> (i32) requires [#target.subgroup.size<32>] {
   %result = scalar.addi %value, %value : i32
   template.return %result : i32
 }
 
-template.def<@geometry.double> requires [#target.subgroup.size<64>] priority(1) @geometry.double64(%value: i32) -> (i32) {
+template.def<@geometry.double> priority(1) @geometry.double64(%value: i32) -> (i32) requires [#target.subgroup.size<64>] {
   %factor = scalar.constant 2 : i32
   %result = scalar.muli %value, %factor : i32
   template.return %result : i32

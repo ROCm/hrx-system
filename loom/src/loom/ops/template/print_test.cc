@@ -84,10 +84,11 @@ class TemplatePrinterTest : public ::testing::Test {
     loom_op_t* op = NULL;
     IREE_CHECK_OK(loom_template_def_build(
         &builder_, build_flags, family, /*visibility=*/0, /*retain=*/0,
-        /*cc=*/0, /*effect_contract=*/0, /*temperature=*/0, target,
-        loom_parameterized_attr_array_empty(), priority, implementation, &f32,
-        1, /*signature_flags=*/iree_const_byte_span_empty(), &f32, 1, NULL, 0,
-        NULL, 0, LOOM_LOCATION_UNKNOWN, &op));
+        /*cc=*/0, /*effect_contract=*/0, /*temperature=*/0, target, priority,
+        implementation, &f32, 1,
+        /*signature_flags=*/iree_const_byte_span_empty(), &f32, 1, NULL, 0,
+        loom_parameterized_attr_array_empty(), NULL, 0, LOOM_LOCATION_UNKNOWN,
+        &op));
     return op;
   }
 
