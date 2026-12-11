@@ -97,6 +97,8 @@ struct Device {
   amdf_gpu_umd_device_t native;
   // Command representation advertised by the endpoint dependency.
   amdf_queue_command_type_t command_type = AMDF_QUEUE_COMMAND_TYPE_GPU_PM4;
+  // Optional kernel-queue operations advertised by the endpoint dependency.
+  amdf_kernel_queue_capabilities_t kernel_queue_capabilities = 0;
 };
 
 class GpuKernelQueueTest
@@ -462,6 +464,49 @@ TEST_P(GpuKernelQueueTest, NotificationsPreserveAcceptedIdentityAndRetirement) {
   EXPECT_EQ(native.notification_submission, second);
   EXPECT_EQ(Query().retired_submission, 0u);
   EXPECT_EQ(Refresh().retired_submission, second);
+}
+
+TEST_P(GpuKernelQueueTest,
+       DeviceLossNotificationRequiresAnAdvertisedNativeContract) {
+  auto& native = device.native.queue;
+  native.notification_types = AMDF_NATIVE_EVENT_TYPE_BIT_EVENTFD;
+  ASSERT_EQ(CreateQueue(1), AMDF_STATUS_OK);
+  amdf_native_event_t event = {.type = AMDF_NATIVE_EVENT_TYPE_EVENTFD};
+  event.payload.file_descriptor = 5;
+  EXPECT_EQ(amdf_kernel_queue_request_notification(
+                queue, AMDF_KERNEL_QUEUE_NOTIFICATION_DEVICE_LOST, &event),
+            amdf_make_api_status(AMDF_STATUS_CODE_UNSUPPORTED));
+  EXPECT_EQ(native.notification_count, 0u);
+}
+
+TEST_P(GpuKernelQueueTest,
+       DeviceLossNotificationArmsWithoutAnAcceptedSubmission) {
+  auto& native = device.native.queue;
+  native.notification_types = AMDF_NATIVE_EVENT_TYPE_BIT_EVENTFD;
+  device.kernel_queue_capabilities =
+      AMDF_KERNEL_QUEUE_CAPABILITY_DEVICE_LOSS_NOTIFICATION;
+  ASSERT_EQ(CreateQueue(1), AMDF_STATUS_OK);
+  amdf_kernel_queue_info_t info = {
+      .type = AMDF_STRUCTURE_TYPE_KERNEL_QUEUE_INFO,
+      .structure_size = sizeof(info),
+  };
+  ASSERT_EQ(amdf_kernel_queue_query_info(queue, &info), AMDF_STATUS_OK);
+  EXPECT_NE(
+      info.capabilities & AMDF_KERNEL_QUEUE_CAPABILITY_DEVICE_LOSS_NOTIFICATION,
+      0u);
+  amdf_native_event_t event = {.type = AMDF_NATIVE_EVENT_TYPE_EVENTFD};
+  event.payload.file_descriptor = 5;
+  ASSERT_EQ(amdf_kernel_queue_request_notification(
+                queue, AMDF_KERNEL_QUEUE_NOTIFICATION_DEVICE_LOST, &event),
+            AMDF_STATUS_OK);
+  EXPECT_EQ(amdf_kernel_queue_wait(
+                queue, AMDF_KERNEL_QUEUE_NOTIFICATION_DEVICE_LOST, 0, 0),
+            amdf_make_api_status(AMDF_STATUS_CODE_INVALID_ARGUMENT));
+  EXPECT_EQ(native.notification_submission,
+            AMDF_KERNEL_QUEUE_NOTIFICATION_DEVICE_LOST);
+  EXPECT_EQ(native.notification_count, 1u);
+  EXPECT_EQ(native.submitted, 0u);
+  EXPECT_EQ(Query().retired_submission, 0u);
 }
 
 TEST_P(GpuKernelQueueTest,
@@ -855,6 +900,8 @@ amdf_status_t AMDF_CALL amdf_endpoint_query_queue_family_info(
   out_info->ordinal = ordinal;
   out_info->command_type = reinterpret_cast<Device*>(endpoint)->command_type;
   out_info->publication_modes = AMDF_QUEUE_PUBLICATION_MODE_KERNEL;
+  out_info->kernel_queue_capabilities =
+      reinterpret_cast<Device*>(endpoint)->kernel_queue_capabilities;
   return AMDF_STATUS_OK;
 }
 const amdf_gpu_device_info_t* amdf_gpu_device_get_info(

@@ -27,8 +27,9 @@ typedef struct amdf_kernel_queue_vtable_t {
   // the snapshot's cached terminal failure.
   amdf_status_t (*refresh_status)(amdf_kernel_queue_t* queue,
                                   amdf_kernel_queue_status_t* out_status);
-  // Requests one wake into a validated, supported caller-owned event. No
-  // descriptor is retained and no result consumption occurs here.
+  // Requests one accepted-point or device-loss wake into a validated,
+  // supported caller-owned event. No descriptor is retained and no result
+  // consumption occurs here.
   amdf_status_t (*request_notification)(amdf_kernel_queue_t* queue,
                                         uint64_t submission,
                                         const amdf_native_event_t* event);

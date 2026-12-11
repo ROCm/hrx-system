@@ -462,6 +462,8 @@ typedef struct amdf_api_t {
 
   /// Waits until `submission` retires, a failure is observed, or time expires.
   /// `submission` must be a completion point returned by this exact queue.
+  /// The device-loss notification sentinel is not a completion point and
+  /// returns INVALID_ARGUMENT.
   ///
   /// `timeout_nanoseconds` includes host contention, active polling, and native
   /// waiting under one deadline. A zero timeout attempts checked retirement
@@ -687,23 +689,29 @@ typedef struct amdf_api_t {
   amdf_status_t(AMDF_CALL* kernel_queue_refresh_status)(
       amdf_kernel_queue_t* queue, amdf_kernel_queue_status_t* out_status);
 
-  /// Requests one native-progress wake for an already-accepted queue point.
+  /// Requests one native-progress or device-loss wake.
   ///
-  /// `submission` must have been returned by this exact queue. `event` borrows
-  /// a caller-owned destination of a type reported in notification_types.
-  /// An unsupported type returns UNSUPPORTED. Invalid descriptor tags, payload
-  /// shapes, reserved fields or point zero return INVALID_ARGUMENT; an
-  /// unaccepted point returns OUT_OF_RANGE. Native registration errors retain
-  /// their native status domain.
+  /// Ordinarily, `submission` must have been returned by this exact queue.
+  /// `AMDF_KERNEL_QUEUE_NOTIFICATION_DEVICE_LOST` instead requests a wake when
+  /// native device loss becomes observable, including while no submission is
+  /// pending, and requires
+  /// `AMDF_KERNEL_QUEUE_CAPABILITY_DEVICE_LOSS_NOTIFICATION`. `event` borrows a
+  /// caller-owned destination of a type reported in notification_types. An
+  /// unsupported type or notification mode returns UNSUPPORTED. Invalid
+  /// descriptor tags, payload shapes, reserved fields or point zero return
+  /// INVALID_ARGUMENT; an unaccepted ordinary point returns OUT_OF_RANGE.
+  /// Native registration errors retain their native status domain.
   ///
   /// This is one-shot, not a subscription. Repeating a request adds a fresh
   /// wake obligation; it does not replace or cancel an earlier request. An
   /// already-checked point signals immediately, even after packet-slot reuse.
-  /// Delivery may precede return. Notifications may coalesce and contain no
-  /// completion value. A wake is an opportunity to refresh checked status,
-  /// not proof of successful execution or permission to reuse storage. A
-  /// provider may emit an immediate recheck hint if a concurrent caller owns
-  /// native fence capture; no checked progress is implied by that hint.
+  /// An already-terminal queue may return its terminal status instead of
+  /// registering another wake. Delivery may precede return. Notifications may
+  /// coalesce and contain no completion value. A wake is an opportunity to
+  /// refresh checked status, not proof of successful execution or permission
+  /// to reuse storage. A provider may emit an immediate recheck hint if a
+  /// concurrent caller owns native fence capture; no checked progress is
+  /// implied by that hint.
   ///
   /// The caller prepares event-loop ownership before requesting a wake and
   /// keeps the native event live through delivery. Cancelling an event-loop

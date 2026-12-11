@@ -46,11 +46,14 @@ static uint64_t amdf_gpu_kernel_queue_refresh_retirement(
     amdf_gpu_kernel_queue_t* queue) {
   const uint64_t submitted = amdf_atomic_uint64_load_acquire(&queue->submitted);
   uint64_t retired = amdf_atomic_uint64_load_acquire(&queue->retired);
+  // The mapped fence also carries the native device-loss sentinel. Sample it
+  // even when every accepted point has retired so an explicit idle refresh can
+  // latch terminal device state without manufacturing pending work.
+  const uint64_t progress =
+      queue->umd_api->kernel_queue_query_progress(queue->umd);
   if (retired >= submitted) {
     return retired;
   }
-  const uint64_t progress =
-      queue->umd_api->kernel_queue_query_progress(queue->umd);
   const uint64_t completed = progress < submitted ? progress : submitted;
   while (retired < completed && !amdf_atomic_uint64_compare_exchange_acq_rel(
                                     &queue->retired, &retired, completed)) {
@@ -89,13 +92,17 @@ static amdf_status_t amdf_gpu_kernel_queue_request_notification(
     amdf_kernel_queue_t* base_queue, uint64_t submission,
     const amdf_native_event_t* event) {
   amdf_gpu_kernel_queue_t* queue = (amdf_gpu_kernel_queue_t*)base_queue;
-  if (submission > amdf_atomic_uint64_load_acquire(&queue->submitted)) {
+  const bool device_loss =
+      submission == AMDF_KERNEL_QUEUE_NOTIFICATION_DEVICE_LOST;
+  if (!device_loss &&
+      submission > amdf_atomic_uint64_load_acquire(&queue->submitted)) {
     return amdf_make_api_status(AMDF_STATUS_CODE_OUT_OF_RANGE);
   }
   // Native GPU points have the same identity as public points. A checked old
   // point remains immediately signalable even if later work fails.
   const uint64_t native_submission =
-      amdf_atomic_uint64_load_acquire(&queue->retired) >= submission
+      !device_loss &&
+              amdf_atomic_uint64_load_acquire(&queue->retired) >= submission
           ? 0
           : submission;
   return queue->umd_api->kernel_queue_request_notification(
@@ -319,6 +326,8 @@ amdf_status_t AMDF_CALL amdf_gpu_kernel_queue_create(
               ? create_info->maximum_pending_submission_count
               : AMDF_GPU_KERNEL_QUEUE_DEFAULT_PENDING_SUBMISSION_COUNT,
       .maximum_command_count = 1,
+      .capabilities = family_info.kernel_queue_capabilities &
+                      AMDF_KERNEL_QUEUE_CAPABILITY_DEVICE_LOSS_NOTIFICATION,
   };
   amdf_atomic_uint32_initialize(&queue->publishing, 0);
   amdf_atomic_uint64_initialize(&queue->submitted, 0);

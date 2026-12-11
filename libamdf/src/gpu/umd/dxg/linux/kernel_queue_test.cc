@@ -464,6 +464,20 @@ TEST_P(LinuxDxgKernelQueueTest, NotificationUsesCallerEventfdAndStableFence) {
   EXPECT_EQ(state_.diagnostic_count, 0u);
 }
 
+TEST_P(LinuxDxgKernelQueueTest,
+       DeviceLossNotificationArmsResetSentinelWhileIdle) {
+  ASSERT_NO_FATAL_FAILURE(CreateNotificationEvent());
+  state_.progress_on_wait_success = UINT64_MAX;
+  EXPECT_EQ(Notify(AMDF_KERNEL_QUEUE_NOTIFICATION_DEVICE_LOST), AMDF_STATUS_OK);
+  EXPECT_EQ(state_.wait_count, 1u);
+  EXPECT_TRUE(state_.submitted_values.empty());
+  ASSERT_NO_FATAL_FAILURE(ExpectNotification());
+  EXPECT_EQ(amdf_gpu_linux_dxg_kernel_queue_query_progress(queue_), 0u);
+  EXPECT_EQ(amdf_gpu_linux_dxg_kernel_queue_query_terminal_status(queue_),
+            amdf_make_api_status(AMDF_STATUS_CODE_DEVICE_LOST));
+  EXPECT_EQ(state_.diagnostic_count, 1u);
+}
+
 TEST_P(LinuxDxgKernelQueueTest, CheckedPointsSignalWithoutNativeRegistration) {
   ASSERT_NO_FATAL_FAILURE(CreateNotificationEvent());
   ASSERT_EQ(Submit(1), AMDF_STATUS_OK);

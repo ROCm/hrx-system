@@ -154,13 +154,19 @@ amdf_status_t AMDF_CALL amdf_kernel_queue_request_notification(
   if ((queue->info.notification_types & (UINT64_C(1) << event->type)) == 0) {
     return amdf_make_api_status(AMDF_STATUS_CODE_UNSUPPORTED);
   }
+  if (submission == AMDF_KERNEL_QUEUE_NOTIFICATION_DEVICE_LOST &&
+      (queue->info.capabilities &
+       AMDF_KERNEL_QUEUE_CAPABILITY_DEVICE_LOSS_NOTIFICATION) == 0) {
+    return amdf_make_api_status(AMDF_STATUS_CODE_UNSUPPORTED);
+  }
   return queue->vtable->request_notification(queue, submission, event);
 }
 
 amdf_status_t AMDF_CALL amdf_kernel_queue_wait(
     amdf_kernel_queue_t* queue, uint64_t submission,
     uint64_t timeout_nanoseconds, uint64_t poll_duration_nanoseconds) {
-  if (queue == NULL || submission == 0) {
+  if (queue == NULL || submission == 0 ||
+      submission == AMDF_KERNEL_QUEUE_NOTIFICATION_DEVICE_LOST) {
     return amdf_make_api_status(AMDF_STATUS_CODE_INVALID_ARGUMENT);
   }
   return queue->vtable->wait(queue, submission, timeout_nanoseconds,

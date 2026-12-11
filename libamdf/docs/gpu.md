@@ -489,6 +489,17 @@ are independent and signals may coalesce, so the wake count identifies neither
 a queue nor a completed submission. Host control can also wake the worker without
 implying device progress. Submission never implicitly arms the event.
 
+Queues advertising
+`AMDF_KERNEL_QUEUE_CAPABILITY_DEVICE_LOSS_NOTIFICATION` also accept
+`AMDF_KERNEL_QUEUE_NOTIFICATION_DEVICE_LOST` in place of an accepted point.
+The one-shot event remains pending while the queue is healthy and wakes when
+native device loss becomes observable, including after the accepted queue has
+become idle. Windows and Linux DXG implement this with the monitored-fence
+device-removal sentinel. Registration is explicit and cold; ordinary command
+submission never renews or replaces it. A wake still requires
+`kernel_queue_refresh_status` to establish terminal state and supplies no
+retirement evidence by itself.
+
 The event descriptor is borrowed only for the call. The native event remains live
 through outstanding delivery; cancelling a host callback does not cancel native
 registrations. For a shared completion worker, its event outlives the participating
