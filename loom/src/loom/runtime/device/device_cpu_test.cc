@@ -302,6 +302,23 @@ TEST_P(CpuDeviceTest, CompletionPolicyReachesHalCreationAndFailureCleanup) {
       host_, 1, options, iree_allocator_system(), &group_));
 }
 
+TEST_P(CpuDeviceTest, DispatchQueueCountFailsBeforeGroupPublication) {
+  loom_runtime_device_options_t options = {
+      .driver = loom_runtime_host_task_driver(host_),
+      .uri = IREE_SV("task"),
+      .dispatch_queue_count = UINT32_MAX,
+  };
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_RESOURCE_EXHAUSTED,
+      loom_runtime_device_group_allocate(host_, 1, &options,
+                                         iree_allocator_system(), &group_));
+  EXPECT_EQ(group_, nullptr);
+
+  options.dispatch_queue_count = 2;
+  IREE_ASSERT_OK(loom_runtime_device_group_allocate(
+      host_, 1, &options, iree_allocator_system(), &group_));
+}
+
 TEST_P(CpuDeviceTest, LaterUriFailureReleasesBorrowedWorkers) {
   const loom_runtime_device_options_t options[] = {
       {

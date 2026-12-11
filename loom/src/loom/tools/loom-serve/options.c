@@ -17,11 +17,15 @@ IREE_FLAG(int32_t, workers, 8,
 IREE_FLAG(string, devices, "",
           "Machine JSON with named devices and explicit storage pools. "
           "Mutually exclusive "
-          "with --device and single-device memory/idle options.");
+          "with --device and single-device queue/memory/idle options.");
 IREE_FLAG(string, wait_mode, "",
           "Device completion policy for all devices: active favors latency; "
           "blocking disables optional polling. Requests remain asynchronous. "
           "Overrides wait_mode in --devices; default active.");
+IREE_FLAG(string, dispatch_queue_count, "",
+          "Exact dispatch queues retained by the selected single device; "
+          "default one. The device family limit still applies. Named "
+          "multi-device configurations set this on each device entry.");
 IREE_FLAG(string, pool_backing, "",
           "elastic shares demand-committed parameter/state/workspace slabs; "
           "fixed backs retained storage eagerly and supports device address "
@@ -72,13 +76,14 @@ static iree_status_t loom_serve_device_configuration_initialize_options_impl(
     loom_serve_device_configuration_t* out_configuration) {
   if (options->configuration_path.size) {
     if (options->device_uris.count || options->pool_backing.size ||
-        options->weight_slab_bytes.size || options->state_slab_bytes.size ||
-        options->memory_bytes.size || options->memory_prewarm_bytes.size ||
-        options->workspace_idle_ms.size || options->parameter_idle_ms.size) {
+        options->dispatch_queue_count.size || options->weight_slab_bytes.size ||
+        options->state_slab_bytes.size || options->memory_bytes.size ||
+        options->memory_prewarm_bytes.size || options->workspace_idle_ms.size ||
+        options->parameter_idle_ms.size) {
       return iree_make_status(
           IREE_STATUS_INVALID_ARGUMENT,
           "--devices cannot be combined with --device or "
-          "single-device backing, slab, memory, or idle flags");
+          "single-device queue, backing, slab, memory, or idle flags");
     }
     iree_io_file_contents_t* contents = NULL;
     IREE_RETURN_IF_ERROR(iree_io_file_contents_read(options->configuration_path,
@@ -102,6 +107,13 @@ static iree_status_t loom_serve_device_configuration_initialize_options_impl(
     }
     IREE_RETURN_IF_ERROR(loom_serve_device_configuration_initialize_uri(
         options->device_uris.values[0], host_allocator, out_configuration));
+    if (options->dispatch_queue_count.size) {
+      IREE_RETURN_IF_ERROR(
+          loom_serve_device_configuration_parse_dispatch_queue_count(
+              options->dispatch_queue_count,
+              &out_configuration->options[0].dispatch_queue_count),
+          "--dispatch_queue_count");
+    }
     loom_runtime_pool_options_t* pool_options =
         &out_configuration->pools[0].options;
     if (iree_string_view_equal(options->pool_backing, IREE_SV("fixed"))) {
@@ -189,6 +201,7 @@ iree_status_t loom_serve_device_group_allocate_from_flags(
       .configuration_path = iree_make_cstring_view(FLAG_devices),
       .device_uris = iree_hal_device_flag_list(),
       .wait_mode = iree_make_cstring_view(FLAG_wait_mode),
+      .dispatch_queue_count = iree_make_cstring_view(FLAG_dispatch_queue_count),
       .pool_backing = iree_make_cstring_view(FLAG_pool_backing),
       .weight_slab_bytes = iree_make_cstring_view(FLAG_weight_slab_bytes),
       .state_slab_bytes = iree_make_cstring_view(FLAG_state_slab_bytes),

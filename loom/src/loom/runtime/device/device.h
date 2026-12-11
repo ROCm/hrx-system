@@ -38,6 +38,10 @@ typedef struct loom_runtime_device_options_t {
   // Application-selected key, copied at creation. Empty is accepted only for
   // a singleton group, where the key is "device". Keys are visible ASCII.
   iree_string_view_t name;
+  // Exact number of dispatch queues retained for model execution bindings.
+  // Zero selects one. A value above the selected family's live limit fails
+  // device-group creation; it does not alter the HAL device URI or its limit.
+  uint32_t dispatch_queue_count;
   // Policy for device-owned completion waits, passed to HAL creation. NONE
   // disables optional active observation. The server selects ACTIVE by default.
   iree_async_wait_flags_t completion_wait_flags;
@@ -52,12 +56,13 @@ typedef struct loom_runtime_device_options_t {
 } loom_runtime_device_options_t;
 
 // Creates every requested HAL device from its application-selected driver,
-// seals one group, then constructs each record's JIT cache and selects its
-// first provisioned dispatch/transfer families. The first queue in each family
-// serves preparation; model executions share the families' entire fixed
-// inventory. Storage pools are constructed separately before models or
-// observers attach. Missing roles fail creation. device_count must be nonzero
-// and within the HAL topology limit; options are borrowed only during creation.
+// seals one group, then constructs each record's JIT cache and fixed execution
+// inventory from its selected dispatch/transfer families. The first queue in
+// each family serves preparation; model executions share the requested dispatch
+// count. Storage pools are constructed separately before models or observers
+// attach. Missing roles or unavailable requested queues fail creation.
+// device_count must be nonzero and within the HAL topology limit; options are
+// borrowed only during creation.
 // This establishes runtime ownership, not compiler support or cross-device
 // tensor access. Pass loom_runtime_host_task_driver(host) for task devices so
 // CPU queues share the host executor instead of creating private workers.
@@ -173,12 +178,12 @@ iree_hal_queue_t* loom_runtime_device_dispatch_queue(
 iree_hal_queue_t* loom_runtime_device_transfer_queue(
     const loom_runtime_device_t* device);
 // Creates an owned model timeline over the explicitly selected pool. The
-// serialized device owner assigns the least borrowed provisioned queues;
+// serialized device owner assigns the least borrowed fixed execution queues;
 // final execution release returns that binding, including retained result and
 // VM references. A shared family supplies one exact queue for both roles.
 // The domain must retire before the device owner. Sharing physical backing
 // introduces no dependency edges between models. Queue placement counts live
-// executions, not requests or priority, and adds no native queues.
+// executions, not requests or priority, and creates no queues on this path.
 iree_status_t loom_runtime_device_create_execution(
     loom_runtime_device_t* device, loom_runtime_pool_t* pool,
     loom_runtime_execution_t** out_execution);
