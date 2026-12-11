@@ -365,7 +365,8 @@ TEST_F(WindowsXdnaReservationTest,
   ASSERT_NO_FATAL_FAILURE(Reserve());
   state_.execution_state = D3DKMT_DEVICEEXECUTION_STOPPED;
   EXPECT_EQ(Apply({Update(1, 2, 3)}),
-            amdf_make_api_status(AMDF_STATUS_CODE_DEVICE_LOST));
+            amdf_make_status(AMDF_STATUS_DOMAIN_D3DKMT_DEVICE_EXECUTION,
+                             D3DKMT_DEVICEEXECUTION_STOPPED));
   EXPECT_EQ(profile_.vtable->detach(&base_, 0), AMDF_STATUS_OK);
 }
 

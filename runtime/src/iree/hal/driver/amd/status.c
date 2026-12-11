@@ -48,6 +48,8 @@ static iree_status_code_t iree_hal_amd_status_code_from_amdf(
       return iree_hal_amd_status_code_from_amdf_api(amdf_status_code(status));
     case AMDF_STATUS_DOMAIN_ERRNO:
       return iree_status_code_from_errno((int)amdf_status_code(status));
+    case AMDF_STATUS_DOMAIN_D3DKMT_DEVICE_EXECUTION:
+      return IREE_STATUS_DATA_LOSS;
     default:
       return IREE_STATUS_UNKNOWN;
   }
@@ -68,6 +70,8 @@ static const char* iree_hal_amd_status_domain_string(
       return "WIN32";
     case AMDF_STATUS_DOMAIN_HRESULT:
       return "HRESULT";
+    case AMDF_STATUS_DOMAIN_D3DKMT_DEVICE_EXECUTION:
+      return "D3DKMT_DEVICE_EXECUTION";
     default:
       return "UNKNOWN";
   }

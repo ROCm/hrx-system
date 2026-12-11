@@ -9,6 +9,8 @@
 #include <ntstatus.h>
 
 #include <array>
+#include <atomic>
+#include <cstring>
 #include <thread>
 
 #include "gtest/gtest.h"
@@ -18,10 +20,10 @@ namespace {
 struct FakeDeviceState {
   // Result of the diagnostic KMT call, separate from execution state.
   NTSTATUS query_status = STATUS_SUCCESS;
-  // Execution state returned only by a successful query.
-  D3DKMT_DEVICEEXECUTION_STATE execution_state = D3DKMT_DEVICEEXECUTION_ACTIVE;
+  // Raw execution-state ABI value returned only by a successful query.
+  uint32_t execution_state = D3DKMT_DEVICEEXECUTION_ACTIVE;
   // Number of native diagnostics issued by the implementation.
-  uint32_t query_count = 0;
+  std::atomic<uint32_t> query_count = 0;
   // Result from the blocking native paging wait.
   NTSTATUS wait_status = STATUS_SUCCESS;
   // Number of waits issued before the independent device-state observation.
@@ -34,11 +36,18 @@ struct FakeDeviceState {
 
 FakeDeviceState* current_state = nullptr;
 
+amdf_status_t MakeExecutionStatus(uint32_t execution_state) {
+  return amdf_make_status(AMDF_STATUS_DOMAIN_D3DKMT_DEVICE_EXECUTION,
+                          execution_state);
+}
+
 NTSTATUS APIENTRY FakeGetDeviceState(D3DKMT_GETDEVICESTATE* query) {
   EXPECT_EQ(query->hDevice, 0x10u);
   EXPECT_EQ(query->StateType, D3DKMT_DEVICESTATE_EXECUTION);
   ++current_state->query_count;
-  query->ExecutionState = current_state->execution_state;
+  static_assert(sizeof(query->ExecutionState) == sizeof(uint32_t));
+  std::memcpy(&query->ExecutionState, &current_state->execution_state,
+              sizeof(query->ExecutionState));
   return current_state->query_status;
 }
 
@@ -48,7 +57,7 @@ FakeWaitFromCpu(const D3DKMT_WAITFORSYNCHRONIZATIONOBJECTFROMCPU* wait) {
   EXPECT_EQ(wait->ObjectCount, 1u);
   EXPECT_EQ(wait->ObjectHandleArray[0], 0x20u);
   EXPECT_EQ(wait->FenceValueArray[0], 7u);
-  EXPECT_EQ(current_state->query_count, 0u);
+  EXPECT_EQ(current_state->query_count.load(), 0u);
   ++current_state->wait_count;
   current_state->paging_fence = current_state->progress_after_wait;
   return current_state->wait_status;
@@ -85,9 +94,9 @@ TEST_F(DeviceStatusTest, RejectedOperationDoesNotFailAnActiveDevice) {
     EXPECT_EQ(Observe(status), amdf_kmt_make_status(status));
     EXPECT_EQ(amdf_kmt_device_status_query(&status_), AMDF_STATUS_OK);
   }
-  EXPECT_EQ(state_.query_count, 4u);
+  EXPECT_EQ(state_.query_count.load(), 4u);
   EXPECT_EQ(Observe(STATUS_SUCCESS), AMDF_STATUS_OK);
-  EXPECT_EQ(state_.query_count, 4u);
+  EXPECT_EQ(state_.query_count.load(), 4u);
 }
 
 TEST_F(DeviceStatusTest, TimeoutAndHostErrorsDoNotQueryOrPoisonDevice) {
@@ -102,7 +111,7 @@ TEST_F(DeviceStatusTest, TimeoutAndHostErrorsDoNotQueryOrPoisonDevice) {
         error);
     EXPECT_EQ(amdf_kmt_device_status_query(&status_), AMDF_STATUS_OK);
   }
-  EXPECT_EQ(state_.query_count, 0u);
+  EXPECT_EQ(state_.query_count.load(), 0u);
 }
 
 TEST_F(DeviceStatusTest, ExplicitDeviceLossRemainsStickyWithoutDiagnostics) {
@@ -112,16 +121,16 @@ TEST_F(DeviceStatusTest, ExplicitDeviceLossRemainsStickyWithoutDiagnostics) {
   EXPECT_EQ(Observe(STATUS_NO_MEMORY), removed);
   EXPECT_EQ(Observe(STATUS_SUCCESS), removed);
   EXPECT_EQ(amdf_kmt_device_status_query(&status_), removed);
-  EXPECT_EQ(state_.query_count, 0u);
+  EXPECT_EQ(state_.query_count.load(), 0u);
 }
 
 TEST_F(DeviceStatusTest, DeviceExecutionOutOfMemoryIsNotOrdinaryRejection) {
   state_.execution_state = D3DKMT_DEVICEEXECUTION_ERROR_OUTOFMEMORY;
-  const amdf_status_t lost = amdf_make_api_status(AMDF_STATUS_CODE_DEVICE_LOST);
+  const amdf_status_t lost = MakeExecutionStatus(state_.execution_state);
   EXPECT_EQ(Observe(STATUS_NO_MEMORY), lost);
   state_.execution_state = D3DKMT_DEVICEEXECUTION_ACTIVE;
   EXPECT_EQ(Observe(STATUS_SUCCESS), lost);
-  EXPECT_EQ(state_.query_count, 1u);
+  EXPECT_EQ(state_.query_count.load(), 1u);
 }
 
 TEST_F(DeviceStatusTest, TerminalExecutionStatesAreLatched) {
@@ -129,6 +138,7 @@ TEST_F(DeviceStatusTest, TerminalExecutionStatesAreLatched) {
       D3DKMT_DEVICEEXECUTION_RESET,
       D3DKMT_DEVICEEXECUTION_HUNG,
       D3DKMT_DEVICEEXECUTION_STOPPED,
+      D3DKMT_DEVICEEXECUTION_ERROR_OUTOFMEMORY,
       D3DKMT_DEVICEEXECUTION_ERROR_DMAFAULT,
       D3DKMT_DEVICEEXECUTION_ERROR_DMAPAGEFAULT,
   };
@@ -136,8 +146,7 @@ TEST_F(DeviceStatusTest, TerminalExecutionStatesAreLatched) {
     amdf_kmt_device_status_t status;
     amdf_kmt_device_status_initialize(&status);
     state_.execution_state = state;
-    const amdf_status_t lost =
-        amdf_make_api_status(AMDF_STATUS_CODE_DEVICE_LOST);
+    const amdf_status_t lost = MakeExecutionStatus(state);
     EXPECT_EQ(
         amdf_kmt_device_status_observe_error(
             &status, &api_, 0x10, amdf_kmt_make_status(STATUS_UNSUCCESSFUL)),
@@ -165,7 +174,7 @@ TEST_F(DeviceStatusTest, DiagnosticRemovalPreservesNativeCause) {
 }
 
 TEST_F(DeviceStatusTest, UnknownExecutionStateDoesNotInventTerminality) {
-  state_.execution_state = static_cast<D3DKMT_DEVICEEXECUTION_STATE>(0x1000);
+  state_.execution_state = 0x1000;
   EXPECT_EQ(Observe(STATUS_UNSUCCESSFUL),
             amdf_make_api_status(AMDF_STATUS_CODE_UNSUPPORTED));
   EXPECT_EQ(amdf_kmt_device_status_query(&status_), AMDF_STATUS_OK);
@@ -189,7 +198,7 @@ TEST_F(DeviceStatusTest, ConcurrentFatalErrorsPreserveOneCompleteCause) {
   for (amdf_status_t result : results) {
     EXPECT_EQ(result, terminal);
   }
-  EXPECT_EQ(state_.query_count, 0u);
+  EXPECT_EQ(state_.query_count.load(), 0u);
 }
 
 enum class PagingObservation {
@@ -223,7 +232,7 @@ INSTANTIATE_TEST_SUITE_P(
 
 TEST_P(DevicePagingTest, ActiveDevicePublishesRetiredPaging) {
   EXPECT_EQ(CompletePaging(), AMDF_STATUS_OK);
-  EXPECT_EQ(state_.query_count, 1u);
+  EXPECT_EQ(state_.query_count.load(), 1u);
   EXPECT_EQ(state_.wait_count,
             GetParam() == PagingObservation::kAlreadyRetired ? 0u : 1u);
   EXPECT_EQ(amdf_kmt_device_status_query(&status_), AMDF_STATUS_OK);
@@ -231,15 +240,15 @@ TEST_P(DevicePagingTest, ActiveDevicePublishesRetiredPaging) {
 
 TEST_P(DevicePagingTest, StoppedDeviceCannotPublishAnOrdinaryRetiredFence) {
   state_.execution_state = D3DKMT_DEVICEEXECUTION_STOPPED;
-  const auto lost = amdf_make_api_status(AMDF_STATUS_CODE_DEVICE_LOST);
+  const auto lost = MakeExecutionStatus(state_.execution_state);
   EXPECT_EQ(CompletePaging(), lost);
-  EXPECT_EQ(state_.query_count, 1u);
+  EXPECT_EQ(state_.query_count.load(), 1u);
   EXPECT_EQ(state_.paging_fence, 7u);
   EXPECT_EQ(amdf_kmt_device_status_query(&status_), lost);
   // Later successful native observations cannot restore this logical device.
   state_.execution_state = D3DKMT_DEVICEEXECUTION_ACTIVE;
   EXPECT_EQ(CompletePaging(), lost);
-  EXPECT_EQ(state_.query_count, 1u);
+  EXPECT_EQ(state_.query_count.load(), 1u);
 }
 
 TEST_P(DevicePagingTest, FailedDeviceQueryCannotPublishPagingReadiness) {
@@ -249,18 +258,67 @@ TEST_P(DevicePagingTest, FailedDeviceQueryCannotPublishPagingReadiness) {
 }
 
 TEST_F(DeviceStatusTest, PagingResetSentinelIsNotRetirement) {
+  state_.execution_state = D3DKMT_DEVICEEXECUTION_HUNG;
+  const auto lost = MakeExecutionStatus(state_.execution_state);
   for (uint64_t initial : {UINT64_C(0), UINT64_MAX}) {
     amdf_kmt_device_status_initialize(&status_);
     state_.paging_fence = initial;
     state_.progress_after_wait = UINT64_MAX;
-    const auto lost = amdf_make_api_status(AMDF_STATUS_CODE_DEVICE_LOST);
     EXPECT_EQ(amdf_kmt_device_status_wait_for_paging(
                   &status_, &api_, 0x10, 0x20, &state_.paging_fence, 7),
               lost);
     EXPECT_EQ(amdf_kmt_device_status_query(&status_), lost);
-    EXPECT_EQ(state_.query_count, 0u);
   }
+  EXPECT_EQ(state_.query_count.load(), 2u);
   EXPECT_EQ(state_.wait_count, 1u);
+}
+
+TEST_F(DeviceStatusTest, ResetSentinelFallsBackWithoutATerminalDiagnosis) {
+  struct Diagnostic {
+    NTSTATUS query_status;
+    uint32_t execution_state;
+  };
+  const Diagnostic diagnostics[] = {
+      {STATUS_SUCCESS, D3DKMT_DEVICEEXECUTION_ACTIVE},
+      {STATUS_ACCESS_DENIED, D3DKMT_DEVICEEXECUTION_ACTIVE},
+      {STATUS_SUCCESS, 0x1000},
+  };
+  volatile uint64_t fence = UINT64_MAX;
+  for (const Diagnostic& diagnostic : diagnostics) {
+    amdf_kmt_device_status_initialize(&status_);
+    state_.query_status = diagnostic.query_status;
+    state_.execution_state = diagnostic.execution_state;
+    const uint32_t previous_query_count = state_.query_count.load();
+    EXPECT_EQ(amdf_kmt_device_status_query_fence_progress(&status_, &api_, 0x10,
+                                                          &fence),
+              0u);
+    EXPECT_EQ(amdf_kmt_device_status_query(&status_),
+              amdf_make_api_status(AMDF_STATUS_CODE_DEVICE_LOST));
+    EXPECT_EQ(state_.query_count.load(), previous_query_count + 1);
+  }
+}
+
+TEST_F(DeviceStatusTest, ConcurrentResetDiagnosisPreservesOneExactCause) {
+  state_.execution_state = D3DKMT_DEVICEEXECUTION_ERROR_DMAFAULT;
+  volatile uint64_t fence = UINT64_MAX;
+  std::array<uint64_t, 3> results;
+  std::array<std::thread, 3> threads;
+  for (size_t i = 0; i < threads.size(); ++i) {
+    threads[i] = std::thread([&, i] {
+      results[i] = amdf_kmt_device_status_query_fence_progress(&status_, &api_,
+                                                               0x10, &fence);
+    });
+  }
+  for (auto& thread : threads) {
+    thread.join();
+  }
+  for (uint64_t result : results) {
+    EXPECT_EQ(result, 0u);
+  }
+  EXPECT_EQ(amdf_kmt_device_status_query(&status_),
+            MakeExecutionStatus(state_.execution_state));
+  EXPECT_GE(state_.query_count.load(), 1u);
+  EXPECT_LE(state_.query_count.load(), threads.size());
 }
 
 TEST_F(DeviceStatusTest, NativeWaitFailureDoesNotPublishPagingReadiness) {
@@ -276,11 +334,11 @@ TEST_F(DeviceStatusTest, SynchronousPagingNeedsNoAdditionalObservation) {
                                                    &state_.paging_fence, 0),
             AMDF_STATUS_OK);
   // An immediate native clear still has its own checked result after failure.
-  amdf_kmt_device_status_record_reset(&status_);
+  amdf_kmt_device_status_record_reset(&status_, &api_, 0x10);
   EXPECT_EQ(amdf_kmt_device_status_wait_for_paging(&status_, &api_, 0x10, 0x20,
                                                    &state_.paging_fence, 0),
             AMDF_STATUS_OK);
-  EXPECT_EQ(state_.query_count, 0u);
+  EXPECT_EQ(state_.query_count.load(), 1u);
   EXPECT_EQ(state_.wait_count, 0u);
   EXPECT_EQ(amdf_kmt_device_status_query(&status_),
             amdf_make_api_status(AMDF_STATUS_CODE_DEVICE_LOST));

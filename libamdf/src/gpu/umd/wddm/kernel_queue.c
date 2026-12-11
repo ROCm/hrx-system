@@ -216,7 +216,8 @@ const volatile uint64_t* amdf_gpu_umd_kernel_queue_progress_address(
 uint64_t amdf_gpu_umd_kernel_queue_query_progress(
     const amdf_gpu_umd_kernel_queue_t* queue) {
   return amdf_kmt_device_status_query_fence_progress(
-      &queue->device->status, queue->progress_fence_pointer);
+      &queue->device->status, queue->device->kmt, queue->device->device,
+      queue->progress_fence_pointer);
 }
 
 amdf_native_event_types_t amdf_gpu_umd_kernel_queue_query_notification_types(

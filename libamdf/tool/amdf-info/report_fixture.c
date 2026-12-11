@@ -233,6 +233,9 @@ queue_query_info(amdf_endpoint_t* endpoint, uint32_t ordinal,
   if (endpoint->index == 0 && is_scenario("unknown_domain")) {
     return amdf_make_status(123, UINT32_MAX);
   }
+  if (endpoint->index == 0 && is_scenario("d3dkmt_execution_failure")) {
+    return amdf_make_status(AMDF_STATUS_DOMAIN_D3DKMT_DEVICE_EXECUTION, 5);
+  }
   info->ordinal = ordinal;
   info->command_type = endpoint->index < 2 ? AMDF_QUEUE_COMMAND_TYPE_GPU_PM4
                                            : AMDF_QUEUE_COMMAND_TYPE_XDNA;

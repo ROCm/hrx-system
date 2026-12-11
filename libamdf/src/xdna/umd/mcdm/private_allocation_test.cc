@@ -269,7 +269,8 @@ TEST_P(WindowsXdnaFailedPagingTest,
   amdf_windows_xdna_private_allocation_initialize(&device_, &descriptor,
                                                   &allocation);
   EXPECT_EQ(amdf_windows_xdna_private_allocation_realize(&allocation),
-            amdf_make_api_status(AMDF_STATUS_CODE_DEVICE_LOST));
+            amdf_make_status(AMDF_STATUS_DOMAIN_D3DKMT_DEVICE_EXECUTION,
+                             D3DKMT_DEVICEEXECUTION_STOPPED));
   EXPECT_EQ(allocation.paging_operation_pending, 1u);
 
   state_.destroy_status = kStatusUnsuccessful;

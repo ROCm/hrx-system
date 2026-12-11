@@ -61,6 +61,17 @@ TEST(AmdfStatusTest, MapsErrnoCodes) {
   EXPECT_EQ(status.code(), StatusCode::kPermissionDenied);
 }
 
+TEST(AmdfStatusTest, MapsD3dkmtExecutionFailure) {
+  Status status(iree_hal_amd_status_from_amdf_status(
+      __FILE__, __LINE__,
+      amdf_make_status(AMDF_STATUS_DOMAIN_D3DKMT_DEVICE_EXECUTION, UINT32_C(5)),
+      "kernel_queue_wait"));
+  EXPECT_EQ(status.code(), StatusCode::kDataLoss);
+  EXPECT_THAT(status.ToString(), HasSubstr("[kernel_queue_wait]"));
+  EXPECT_THAT(status.ToString(),
+              HasSubstr("D3DKMT_DEVICE_EXECUTION status 0x00000005"));
+}
+
 TEST(AmdfStatusTest, PreservesRawDomainAndCodeInDiagnostics) {
   Status status(iree_hal_amd_status_from_amdf_status(
       __FILE__, __LINE__,
@@ -107,15 +118,18 @@ TEST(AmdfStatusTest, PreservesFailureEventSource) {
                 reinterpret_cast<const iree_hal_device_driver_failure_event_t*>(
                     event->payload.data);
             EXPECT_EQ(payload->status_code, IREE_STATUS_DATA_LOSS);
-            EXPECT_EQ(payload->backend_result_code,
-                      amdf_make_api_status(AMDF_STATUS_CODE_DEVICE_LOST));
+            EXPECT_EQ(
+                payload->backend_result_code,
+                amdf_make_status(AMDF_STATUS_DOMAIN_D3DKMT_DEVICE_EXECUTION,
+                                 UINT32_C(5)));
             EXPECT_TRUE(iree_string_view_equal(payload->message,
                                                IREE_SV("gpu.event_wait")));
           },
       .user_data = &capture,
   };
   iree_hal_amd_report_failure_with_source(
-      sink, &source, amdf_make_api_status(AMDF_STATUS_CODE_DEVICE_LOST),
+      sink, &source,
+      amdf_make_status(AMDF_STATUS_DOMAIN_D3DKMT_DEVICE_EXECUTION, UINT32_C(5)),
       "gpu.event_wait");
   EXPECT_EQ(capture.report_count, 1u);
 }

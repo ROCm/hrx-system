@@ -15,6 +15,7 @@ static const amdf_info_name_t amdf_info_status_domains[] = {
     {AMDF_STATUS_DOMAIN_ERRNO, "errno"},
     {AMDF_STATUS_DOMAIN_WIN32, "win32"},
     {AMDF_STATUS_DOMAIN_HRESULT, "hresult"},
+    {AMDF_STATUS_DOMAIN_D3DKMT_DEVICE_EXECUTION, "d3dkmt_device_execution"},
     {0, NULL},
 };
 

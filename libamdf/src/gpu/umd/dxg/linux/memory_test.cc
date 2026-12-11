@@ -485,14 +485,15 @@ TEST_F(LinuxDxgMemoryTest, ResetFenceCannotPublishPagingCompletion) {
             0);
   EXPECT_EQ(std::count(state_.operations.begin(), state_.operations.end(),
                        Operation::kQueryDeviceState),
-            0);
+            1);
 }
 
 TEST_F(LinuxDxgMemoryTest, StoppedDeviceCannotPublishRetiredPaging) {
   state_.execution_state = D3DKMT_DEVICEEXECUTION_STOPPED;
   amdf_gpu_umd_memory_t* memory = nullptr;
   EXPECT_EQ(Prepare(1, &memory),
-            amdf_make_api_status(AMDF_STATUS_CODE_DEVICE_LOST));
+            amdf_make_status(AMDF_STATUS_DOMAIN_D3DKMT_DEVICE_EXECUTION,
+                             D3DKMT_DEVICEEXECUTION_STOPPED));
   ASSERT_NE(memory, nullptr);
   EXPECT_EQ(amdf_gpu_linux_dxg_memory_destroy(memory), AMDF_STATUS_OK);
 }
