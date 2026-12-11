@@ -129,7 +129,10 @@ iree_py_library(
 
 iree_py_library(
     name = "core_contract",
-    srcs = ["core_contract.py"],
+    srcs = [
+        "core_contract.py",
+        "core_lanes.py",
+    ],
     visibility = ["//loom/py/loom/gen/target/arch/amd/xdna:__subpackages__"],
     deps = [
         ":core_descriptors",
@@ -140,6 +143,7 @@ iree_py_library(
         "//loom/py/loom/dialect/view",
         "//loom/py/loom/target/arch/amd/xdna/aie:arithmetic",
         "//loom/py/loom/target/arch/amd/xdna/aie:floating_dot",
+        "//loom/py/loom/target/arch/amd/xdna/aie:lanes",
         "//loom/py/loom/target/arch/amd/xdna/aie:memory",
         "//loom/py/loom/target/contracts",
     ],

@@ -25,11 +25,13 @@ from loom.dialect.vector import defs as vector
 from loom.dialect.view import ALL_VIEW_OPS
 from loom.dialect.view import defs as view
 from loom.target.arch.amd.xdna.aie import arithmetic
+from loom.target.arch.amd.xdna.aie.lanes import view_extracts
 from loom.target.arch.amd.xdna.aie2p.contracts import core as core_rules
 from loom.target.arch.amd.xdna.aie2p.contracts.bfp import (
     AIE2P_BFP_ENCODE_RULES,
     AIE2P_BFP_FRAGMENT_RULES,
 )
+from loom.target.arch.amd.xdna.aie2p.contracts.carrier import VECTOR_CARRIER_SPECS
 from loom.target.arch.amd.xdna.aie2p.contracts.conversion import (
     AIE2P_CONVERSION_RULES,
 )
@@ -103,6 +105,7 @@ from loom.target.contracts import (
     DescriptorMatrixRule,
     Guard,
     RecipeRule,
+    Scalar,
     ValueAliasRule,
     ValueProject,
     ValueRef,
@@ -415,105 +418,28 @@ def aie2p_core_cases() -> Sequence[ContractCase]:
         ),
         *(
             rule
-            for (
-                scalar_type,
-                vector_type,
-                maximum_index,
-                immediate_key,
-                register_key,
-            ) in (
-                (
-                    core_rules._I8,
-                    core_rules._I8_VECTOR,
-                    63,
-                    "amd.xdna.aie2p.extract.i8.immediate",
-                    "amd.xdna.aie2p.extract.i8.register",
+            for elements, size, _ in VECTOR_CARRIER_SPECS
+            if size <= 4
+            for element in elements
+            for rule in view_extracts(
+                Vector(
+                    element,
+                    minimum_static_elements=1,
+                    maximum_static_elements=64 // size,
                 ),
-                (
-                    core_rules._F8E4M3,
-                    core_rules._F8E4M3_VECTOR,
-                    63,
-                    "amd.xdna.aie2p.extract.i8.immediate",
-                    "amd.xdna.aie2p.extract.i8.register",
-                ),
-                (
-                    core_rules._F8E5M2,
-                    core_rules._F8E5M2_VECTOR,
-                    63,
-                    "amd.xdna.aie2p.extract.i8.immediate",
-                    "amd.xdna.aie2p.extract.i8.register",
-                ),
-                (
-                    core_rules._I16,
-                    core_rules._I16_VECTOR,
-                    31,
-                    "amd.xdna.aie2p.extract.i16.immediate",
-                    "amd.xdna.aie2p.extract.i16.register",
-                ),
-                (
-                    core_rules._F16,
-                    core_rules._F16_VECTOR,
-                    31,
-                    "amd.xdna.aie2p.extract.i16.immediate",
-                    "amd.xdna.aie2p.extract.i16.register",
-                ),
-                (
-                    core_rules._BF16,
-                    core_rules._BF16_VECTOR,
-                    31,
-                    "amd.xdna.aie2p.extract.i16.immediate",
-                    "amd.xdna.aie2p.extract.i16.register",
-                ),
-                (
-                    core_rules._I32,
-                    core_rules._I32_VECTOR,
-                    15,
-                    "amd.xdna.aie2p.extract.i32.immediate",
-                    "amd.xdna.aie2p.extract.i32.register",
-                ),
-                (
-                    core_rules._F32,
-                    core_rules._F32_VECTOR,
-                    15,
-                    "amd.xdna.aie2p.extract.i32.immediate",
-                    "amd.xdna.aie2p.extract.i32.register",
-                ),
-                (
-                    core_rules._INDEX,
-                    core_rules._INDEX_VECTOR,
-                    15,
-                    "amd.xdna.aie2p.extract.i32.immediate",
-                    "amd.xdna.aie2p.extract.i32.register",
-                ),
-                (
-                    core_rules._OFFSET,
-                    core_rules._OFFSET_VECTOR,
-                    15,
-                    "amd.xdna.aie2p.extract.i32.immediate",
-                    "amd.xdna.aie2p.extract.i32.register",
-                ),
-            )
-            for rule in (
-                core_rules._vector_extract_static_rule(
-                    vector_type,
-                    scalar_type,
-                    maximum_index,
-                    immediate_key,
-                ),
-                core_rules._vector_extract_dynamic_rule(
-                    vector_type,
-                    scalar_type,
-                    register_key,
-                ),
+                Scalar(element),
+                64 // size,
+                core_rules._descriptor(f"amd.xdna.aie2p.extract.i{size * 8}.immediate"),
+                core_rules._descriptor(f"amd.xdna.aie2p.extract.i{size * 8}.register"),
             )
         ),
         core_rules._vector_predicate_extract_rule(dynamic_index=False),
         core_rules._vector_predicate_extract_rule(dynamic_index=True),
-        core_rules._vector_extract_static_rule(
+        *view_extracts(
             core_rules._I1X2X64_VECTOR,
             core_rules._I1_VECTOR,
-            1,
-            "amd.xdna.aie2p.extract.predicate64.immediate",
+            2,
+            core_rules._descriptor("amd.xdna.aie2p.extract.predicate64.immediate"),
         ),
         core_rules._vector_predicate_insert_rule(dynamic_index=False, zero_index=True),
         core_rules._vector_predicate_insert_rule(dynamic_index=False),

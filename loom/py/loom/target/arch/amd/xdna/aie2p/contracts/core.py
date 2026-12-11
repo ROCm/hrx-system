@@ -1046,67 +1046,6 @@ def _vector_broadcast_rule(
     )
 
 
-def _vector_extract_static_rule(
-    source_type: TypePattern,
-    result_type: TypePattern,
-    maximum_index: int,
-    descriptor_key: str,
-) -> DescriptorRule:
-    descriptor = _descriptor(descriptor_key)
-    return DescriptorRule(
-        source_op=vector.vector_extract,
-        descriptor=descriptor,
-        guards=(
-            Guard.value_type("source", source_type),
-            Guard.value_type("result", result_type),
-            Guard.operand_segment_count("indices", 0),
-            Guard.i64_array_count("static_indices", 1),
-            Guard.i64_array_element_range("static_indices", 0, 0, maximum_index),
-        ),
-        emit=(
-            EmitDescriptorOp(
-                descriptor=descriptor,
-                operands={"s1": ValueRef.operand("source")},
-                results={"dst": ValueRef.result("result")},
-                immediates={
-                    "idx": AttrProject.i64_array_element("static_indices", element=0)
-                },
-                form=DescriptorEmitForm.OP,
-            ),
-        ),
-    )
-
-
-def _vector_extract_dynamic_rule(
-    source_type: TypePattern,
-    result_type: TypePattern,
-    descriptor_key: str,
-) -> DescriptorRule:
-    descriptor = _descriptor(descriptor_key)
-    return DescriptorRule(
-        source_op=vector.vector_extract,
-        descriptor=descriptor,
-        guards=(
-            Guard.value_type("source", source_type),
-            Guard.value_type("result", result_type),
-            Guard.value_type("indices", _INDEX),
-            Guard.operand_segment_count("indices", 1),
-            Guard.i64_array_count("static_indices", 1),
-            Guard.i64_array_element_range("static_indices", 0, -(2**63), -(2**63)),
-        ),
-        emit=(
-            _op_emit(
-                descriptor,
-                operands={
-                    "s1": ValueRef.operand("source"),
-                    "idx": ValueRef.operand("indices"),
-                },
-                results={"dst": ValueRef.result("result")},
-            ),
-        ),
-    )
-
-
 def predicate_boolean_bytes_emits(
     source: ValueRef,
     result: ValueRef,

@@ -85,6 +85,14 @@ _SCALAR_BANKS = {
     "rsel": (32, _candidates("mR27_select")),
 }
 
+_CONTROL_REGISTERS = {
+    "rnd": "crRnd",
+    "srs": "crSRSMode",
+    "sat": "crSat",
+    "fpconv": "crFPConvSat",
+    "vecsat": "crVecSat",
+}
+
 _BANKS = {
     **_SCALAR_BANKS,
     "p": (32, _candidates("eP")),
@@ -92,8 +100,9 @@ _BANKS = {
     "cm": (1024, _HALVES["cm"]),
     "za": (32768, ("za",)),
     "zb": (32768, ("zb",)),
-    "vecsat": (32, ("crVecSat",)),
     "dj": (AIE4_ADDRESS_INDEX_BITS, _candidates("eDJ")),
+    "s": (32, _candidates("eS")),
+    **{bank: (32, (name,)) for bank, name in _CONTROL_REGISTERS.items()},
 }
 
 
@@ -300,11 +309,82 @@ _OPERATIONS = (
     Operation("mov.dj", "MOVXM_lng_cg", (Register("dst", "dj"),)),
     *_transfers(register_offset=False),
     *_transfers(register_offset=True),
+    *(
+        Operation(
+            f"vshuffle.{target}",
+            "VSHUFFLE_vec_shuffle_x",
+            (Register("dst", "x", part),),
+            (Register("s1", "x"), Register("s2", "x"), Register("mod", "rv8")),
+        )
+        for target, part in (("x", None), ("y.low", 0))
+    ),
+    *(
+        Operation(
+            f"vbroadcast.{width}.{bank}",
+            f"VBCST_{width}_vec_broadcast_{bank}",
+            (Register("dst", bank),),
+            (Register("src", "r"),),
+        )
+        for width in (8, 16, 32)
+        for bank in ("x", "y")
+    ),
+    *(
+        Operation(
+            f"vextract.{width}{suffix}",
+            f"VEXTRACT_{width}_vec_extract_{kind}_vaddSign0",
+            (Register("dst", "r"),),
+            (Register("s1", "x"), *index),
+        )
+        for width in (8, 16, 32)
+        for suffix, kind, index in (
+            ("", "imm", ()),
+            (".r", "r", (Register("idx", "r"),)),
+        )
+    ),
+    *(
+        Operation(f"mov.{bank}", "MOVX_mvx_cr_imm", (Register("dst", bank),))
+        for bank in _CONTROL_REGISTERS
+    ),
+    Operation("mov.s", "MOV_alu_mv_mv_mv_cg_or", (Register("dst", "s"),)),
     Operation(
-        "vshuffle.x",
-        "VSHUFFLE_vec_shuffle_x",
+        "vsrs.2x",
+        "VSRS_2x_mv_x_srs_y_srsSign1",
         (Register("dst", "x"),),
-        (Register("s1", "x"), Register("s2", "x"), Register("mod", "rv8")),
+        (
+            Register("src", "y"),
+            Register("base", "s"),
+            Register("crRnd", "rnd"),
+            Register("crSRSMode", "srs"),
+            Register("crSat", "sat"),
+        ),
+    ),
+    Operation(
+        "vbor.x",
+        "VBOR_vec_log",
+        (Register("d", "x"),),
+        (Register("s1", "x"), Register("s2", "x")),
+    ),
+    *(
+        operation
+        for element, native in (("bf16", "bf16"), ("f16", "fp16"))
+        for operation in (
+            Operation(
+                f"vextf.{element}",
+                f"VCONV_fp32_{native}_mv_x_ups_f16",
+                (Register("dst", "y"),),
+                (Register("src", "x"),),
+            ),
+            Operation(
+                f"vfptrunc.{element}",
+                f"VCONV_{native}_fp32_mv_x_srs_{native}_y",
+                (Register("dst", "x"),),
+                (
+                    Register("src", "y"),
+                    Register("crRnd", "rnd"),
+                    Register("crFPConvSat", "fpconv"),
+                ),
+            ),
+        )
     ),
     *(
         Operation(
@@ -343,7 +423,6 @@ _OPERATIONS = (
     ),
     Operation("mmul.i", _MMAC, _PRODUCT, _FACTORS, (("acc_src", "acc_dst"),)),
     Operation("mmac.i", _MMAC, _PRODUCT, (Register("acc_src", "dm"), *_FACTORS)),
-    Operation("mov.vecsat", "MOVX_mvx_cr_imm", (Register("dst", "vecsat"),)),
     *(
         Operation(
             f"vmov.dm.{half}",
@@ -491,7 +570,7 @@ def _descriptors():
             bypass = schedule.bypass_class(timing, index) or "none"
             event = f"{'w' if result else 'r'}{stage}_{bypass.lower()}"
             events[event] = RegisterEvent("write" if result else "read", timing, index)
-            state = reg.bank in ("za", "zb", "vecsat")
+            state = reg.bank in ("za", "zb") or reg.bank in _CONTROL_REGISTERS
             kind = d.OperandFlag.STATE_WRITE if result else d.OperandFlag.STATE_READ
             pair = reg.bank in _PAIRS
             bank = _PAIRS[reg.bank][0] if pair else reg.bank

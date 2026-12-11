@@ -7,6 +7,7 @@
 """AMD XDNA AIE2P vector structural selection rules."""
 
 from loom.dialect.vector import defs as vector
+from loom.target.arch.amd.xdna.aie.lanes import pair_extracts
 from loom.target.arch.amd.xdna.aie2p.contracts.accumulator_structural import (
     _ACCUMULATOR_BITCAST_TYPE_GROUPS,
     _ACCUMULATOR_CONCAT_RULES,
@@ -54,8 +55,6 @@ from loom.target.low_descriptors import Descriptor
 _I1_VECTOR = Vector("i1", minimum_lanes=1, maximum_lanes=64)
 _WIDE_PREDICATE_VECTOR = Vector("i1", minimum_lanes=65, maximum_lanes=128)
 _PREDICATE_VECTOR = Vector("i1", minimum_static_elements=1, maximum_static_elements=128)
-_I32 = Scalar("i32")
-_INDEX = Scalar("index")
 
 # Every value matching these patterns and mapped to the ordinary vector file
 # occupies the same ordered pair of X carriers. The mapped-class guards on the
@@ -84,91 +83,19 @@ _ORDINARY_1024_BITCAST_TYPES = tuple(
 # Ordinary source vectors wider than one 512-bit X register are carried as two
 # consecutive X registers. F32 excludes vector<32xf32>, which is an accumulator
 # fragment with a distinct physical contract.
-_WIDE_VECTOR_EXTRACT_SPECS = (
+_WIDE_VECTOR_EXTRACT_SPECS = tuple(
     (
-        Vector("i8", minimum_static_elements=65, maximum_static_elements=128),
-        Scalar("i8"),
-        64,
-        "i8",
-        1,
-    ),
-    (
-        Vector("f8E4M3", minimum_static_elements=65, maximum_static_elements=128),
-        Scalar("f8E4M3"),
-        64,
-        "i8",
-        1,
-    ),
-    (
-        Vector("f8E5M2", minimum_static_elements=65, maximum_static_elements=128),
-        Scalar("f8E5M2"),
-        64,
-        "i8",
-        1,
-    ),
-    (
-        Vector("i16", minimum_static_elements=33, maximum_static_elements=64),
-        Scalar("i16"),
-        32,
-        "i16",
-        1,
-    ),
-    (
-        Vector("f16", minimum_static_elements=33, maximum_static_elements=64),
-        Scalar("f16"),
-        32,
-        "i16",
-        1,
-    ),
-    (
-        Vector("bf16", minimum_static_elements=33, maximum_static_elements=64),
-        Scalar("bf16"),
-        32,
-        "i16",
-        1,
-    ),
-    (
-        Vector("i32", minimum_static_elements=17, maximum_static_elements=32),
-        Scalar("i32"),
-        16,
-        "i32",
-        1,
-    ),
-    (
-        Vector("index", minimum_static_elements=17, maximum_static_elements=32),
-        Scalar("index"),
-        16,
-        "i32",
-        1,
-    ),
-    (
-        Vector("offset", minimum_static_elements=17, maximum_static_elements=32),
-        Scalar("offset"),
-        16,
-        "i32",
-        1,
-    ),
-    (
-        Vector("f32", minimum_static_elements=17, maximum_static_elements=31),
-        Scalar("f32"),
-        16,
-        "i32",
-        1,
-    ),
-    (
-        Vector("i64", minimum_static_elements=9, maximum_static_elements=16),
-        Scalar("i64"),
-        8,
-        "i64",
-        2,
-    ),
-    (
-        Vector("f64", minimum_static_elements=9, maximum_static_elements=16),
-        Scalar("f64"),
-        8,
-        "i64",
-        2,
-    ),
+        Vector(
+            element,
+            minimum_static_elements=64 // size + 1,
+            maximum_static_elements=maximum,
+        ),
+        Scalar(element),
+        64 // size,
+        f"i{8 * size}",
+    )
+    for elements, size, maximum in VECTOR_CARRIER_SPECS
+    for element in elements
 )
 
 # AIE2P VSHUFFLE modes that select the even and odd byte lanes from the first
@@ -214,206 +141,6 @@ _WIDE_VECTOR_CONCAT_SPECS = (
 
 def _descriptor(key: str) -> Descriptor:
     return descriptor_by_key(AIE2P_CORE_DESCRIPTOR_SET, key)
-
-
-def _wide_vector_extract_static_rule(
-    source_type: TypePattern,
-    result_type: TypePattern,
-    half_lane_count: int,
-    storage: str,
-    *,
-    high_half: bool,
-) -> DescriptorRule:
-    descriptor = _descriptor(f"amd.xdna.aie2p.extract.{storage}.immediate")
-    minimum_index = half_lane_count if high_half else 0
-    maximum_index = 2 * half_lane_count - 1 if high_half else half_lane_count - 1
-    immediate = (
-        AttrProject.i64_array_element_plus_literal(
-            "static_indices", element=0, literal=-half_lane_count
-        )
-        if high_half
-        else AttrProject.i64_array_element("static_indices", element=0)
-    )
-    half = ValueRef.temporary("high_half" if high_half else "low_half")
-    return DescriptorRule(
-        source_op=vector.vector_extract,
-        descriptor=descriptor,
-        guards=(
-            Guard.value_type("source", source_type),
-            Guard.value_type("result", result_type),
-            Guard.operand_segment_count("indices", 0),
-            Guard.i64_array_count("static_indices", 1),
-            Guard.i64_array_element_range(
-                "static_indices",
-                element=0,
-                minimum=minimum_index,
-                maximum=maximum_index,
-            ),
-        ),
-        emit=(
-            EmitRegisterSlice(
-                source=ValueRef.operand("source"),
-                result=half,
-                unit_offset=2 if high_half else 0,
-                unit_count=2,
-            ),
-            EmitDescriptorOp(
-                descriptor=descriptor,
-                operands={"s1": half},
-                results={"dst": ValueRef.result("result")},
-                immediates={"idx": immediate},
-                form=DescriptorEmitForm.OP,
-            ),
-        ),
-    )
-
-
-def _wide_vector_extract_dynamic_rule(
-    source_type: TypePattern,
-    result_type: TypePattern,
-    half_lane_count: int,
-    storage: str,
-    result_unit_count: int,
-) -> DescriptorRule:
-    constant = _descriptor("amd.xdna.aie2p.constant.i32.short")
-    bitwise_and = _descriptor("amd.xdna.aie2p.and.i32")
-    extract = _descriptor(f"amd.xdna.aie2p.extract.{storage}.register")
-    select = _descriptor("amd.xdna.aie2p.select.nonzero.i32")
-
-    local_index = ValueRef.temporary("local_index")
-    high_selector = ValueRef.temporary("high_selector")
-    low_value = ValueRef.temporary("low_value")
-    high_value = ValueRef.temporary("high_value")
-    emits: list[ContractEmit] = [
-        EmitRegisterSlice(
-            source=ValueRef.operand("source"),
-            result=ValueRef.temporary("low_half"),
-            unit_count=2,
-        ),
-        EmitRegisterSlice(
-            source=ValueRef.operand("source"),
-            result=ValueRef.temporary("high_half"),
-            unit_offset=2,
-            unit_count=2,
-        ),
-    ]
-    for name, value in (
-        ("lane_mask", half_lane_count - 1),
-        ("half_lane", half_lane_count),
-    ):
-        emits.append(
-            EmitDescriptorOp(
-                descriptor=constant,
-                results={"dst": ValueRef.temporary(name)},
-                result_types={"dst": _I32},
-                immediates={"i": value},
-                form=DescriptorEmitForm.CONST,
-            )
-        )
-    for mask, result in (
-        ("lane_mask", local_index),
-        ("half_lane", high_selector),
-    ):
-        emits.append(
-            EmitDescriptorOp(
-                descriptor=bitwise_and,
-                operands={
-                    "s0": ValueRef.operand("indices"),
-                    "s1": ValueRef.temporary(mask),
-                },
-                results={"d0": result},
-                result_types={"d0": _I32},
-                form=DescriptorEmitForm.OP,
-            )
-        )
-    for half, result in (("low_half", low_value), ("high_half", high_value)):
-        emits.append(
-            EmitDescriptorOp(
-                descriptor=extract,
-                operands={
-                    "s1": ValueRef.temporary(half),
-                    "idx": local_index,
-                },
-                results={"dst": result},
-                result_types={"dst": result_type},
-                form=DescriptorEmitForm.OP,
-            )
-        )
-
-    if result_unit_count == 1:
-        emits.append(
-            EmitDescriptorOp(
-                descriptor=select,
-                operands={
-                    "s0": high_value,
-                    "s1": low_value,
-                    "s2": high_selector,
-                },
-                results={"d0": ValueRef.result("result")},
-                copy_operands=("s2",),
-                form=DescriptorEmitForm.OP,
-            )
-        )
-    else:
-        selected_units = []
-        for unit_index in range(result_unit_count):
-            low_unit = ValueRef.temporary(f"low_value_{unit_index}")
-            high_unit = ValueRef.temporary(f"high_value_{unit_index}")
-            selected_unit = ValueRef.temporary(f"selected_{unit_index}")
-            emits.extend(
-                (
-                    EmitRegisterSlice(
-                        source=low_value,
-                        result=low_unit,
-                        unit_offset=unit_index,
-                        unit_count=1,
-                    ),
-                    EmitRegisterSlice(
-                        source=high_value,
-                        result=high_unit,
-                        unit_offset=unit_index,
-                        unit_count=1,
-                    ),
-                    EmitDescriptorOp(
-                        descriptor=select,
-                        operands={
-                            "s0": high_unit,
-                            "s1": low_unit,
-                            "s2": high_selector,
-                        },
-                        results={"d0": selected_unit},
-                        result_types={"d0": DescriptorResultType()},
-                        copy_operands=("s2",),
-                        form=DescriptorEmitForm.OP,
-                    ),
-                )
-            )
-            selected_units.append(selected_unit)
-        emits.append(
-            EmitRegisterConcat(
-                sources=selected_units,
-                result=ValueRef.result("result"),
-            )
-        )
-
-    return DescriptorRule(
-        source_op=vector.vector_extract,
-        descriptor=extract,
-        guards=(
-            Guard.value_type("source", source_type),
-            Guard.value_type("result", result_type),
-            Guard.value_type("indices", _INDEX),
-            Guard.operand_segment_count("indices", 1),
-            Guard.i64_array_count("static_indices", 1),
-            Guard.i64_array_element_range(
-                "static_indices",
-                element=0,
-                minimum=-(2**63),
-                maximum=-(2**63),
-            ),
-        ),
-        emit=tuple(emits),
-    )
 
 
 def _wide_vector_bitcast_alias_rules() -> tuple[ValueAliasRule, ...]:
@@ -1208,35 +935,16 @@ AIE2P_STRUCTURAL_RULES = (
     *AIE2P_PREDICATE_SLICE_RULES,
     *(
         rule
-        for (
-            source_type,
-            result_type,
-            half_lane_count,
-            storage,
-            result_unit_count,
-        ) in _WIDE_VECTOR_EXTRACT_SPECS
-        for rule in (
-            _wide_vector_extract_static_rule(
-                source_type,
-                result_type,
-                half_lane_count,
-                storage,
-                high_half=False,
-            ),
-            _wide_vector_extract_static_rule(
-                source_type,
-                result_type,
-                half_lane_count,
-                storage,
-                high_half=True,
-            ),
-            _wide_vector_extract_dynamic_rule(
-                source_type,
-                result_type,
-                half_lane_count,
-                storage,
-                result_unit_count,
-            ),
+        for source, result, lanes, storage in _WIDE_VECTOR_EXTRACT_SPECS
+        for rule in pair_extracts(
+            source,
+            result,
+            lanes,
+            _descriptor(f"amd.xdna.aie2p.extract.{storage}.immediate"),
+            _descriptor(f"amd.xdna.aie2p.extract.{storage}.register"),
+            move=_descriptor("amd.xdna.aie2p.constant.i32.short"),
+            bitwise_and=_descriptor("amd.xdna.aie2p.and.i32"),
+            select=_descriptor("amd.xdna.aie2p.select.nonzero.i32"),
         )
     ),
     *_ACCUMULATOR_VECTOR_EXTRACT_RULES,

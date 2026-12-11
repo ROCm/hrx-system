@@ -34,7 +34,9 @@ _I1 = Scalar("i1")
 _I32_MAX = (1 << 31) - 1
 
 
-def constant(descriptor: Descriptor, result: ValueRef, bits: int) -> EmitDescriptorOp:
+def constant(
+    descriptor: Descriptor, result: ValueRef, bits: int | ValueProject
+) -> EmitDescriptorOp:
     return EmitDescriptorOp(
         descriptor=descriptor,
         results={"dst": result},
