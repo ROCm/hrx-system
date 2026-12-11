@@ -101,13 +101,18 @@ hrx_status_t hrx_buffer_allocate(hrx_stream_t stream, size_t size,
   }
 
   uint64_t wait_value = stream->timepoint;
-  uint64_t signal_value = stream->timepoint + 1;
-  iree_hal_semaphore_t* sem = stream->semaphore->hal_semaphore;
+  uint64_t signal_value = 1;
+  iree_hal_semaphore_t* stream_sem = stream->semaphore->hal_semaphore;
   iree_hal_semaphore_list_t wait_list = {
       .count = (stream->timepoint > 0) ? 1 : 0,
-      .semaphores = &sem,
+      .semaphores = &stream_sem,
       .payload_values = &wait_value,
   };
+  // A failed allocation fails the semaphores it signals, and a semaphore
+  // failure is permanent. The call reports the failure to its caller and is
+  // complete on return, so it signals a private semaphore instead of the
+  // stream timeline: out-of-memory must not fail every later stream operation.
+  iree_hal_semaphore_t* sem = NULL;
   iree_hal_semaphore_list_t signal_list = {
       .count = 1,
       .semaphores = &sem,
@@ -115,8 +120,13 @@ hrx_status_t hrx_buffer_allocate(hrx_stream_t stream, size_t size,
   };
 
   iree_hal_pool_t* pool = NULL;
-  iree_status_t status = hrx_mem_pool_backing_retain_allocation_source(
-      stream->queue->device, mem_type, usage, &pool);
+  iree_status_t status = iree_hal_semaphore_create(
+      stream->queue->device->hal_device, IREE_HAL_QUEUE_FAMILY_AFFINITY_ANY,
+      /*initial_value=*/0, IREE_HAL_SEMAPHORE_FLAG_NONE, &sem);
+  if (iree_status_is_ok(status)) {
+    status = hrx_mem_pool_backing_retain_allocation_source(
+        stream->queue->device, mem_type, usage, &pool);
+  }
   if (iree_status_is_ok(status)) {
     const iree_hal_pool_reservation_request_t request =
         iree_hal_make_pool_reservation_request((iree_device_size_t)size,
@@ -134,6 +144,7 @@ hrx_status_t hrx_buffer_allocate(hrx_stream_t stream, size_t size,
   // The device owns convenience sources until group teardown. Buffers retain
   // the group, so no additional per-buffer pool reference is needed.
   iree_hal_pool_release(pool);
+  iree_hal_semaphore_release(sem);
   if (!iree_status_is_ok(status)) {
     iree_hal_buffer_release(buf->hal_buffer);
     iree_allocator_free(iree_allocator_system(), buf);
@@ -145,7 +156,6 @@ hrx_status_t hrx_buffer_allocate(hrx_stream_t stream, size_t size,
   hrx_device_group_retain(buf->group);
   buf->mem_type = mem_type;
   buf->size = size;
-  stream->timepoint = signal_value;
 
   *buffer = buf;
   HRX_RETURN_AND_END_ZONE(z0, hrx_ok_status());
