@@ -175,7 +175,7 @@ iree_hal_amd_gpu_pm4_dispatch_storage_t iree_hal_amd_gpu_pm4_dispatch_storage(
 iree_status_t iree_hal_amd_gpu_pm4_dispatch_prepare(
     const iree_hal_amd_gpu_pm4_function_t* function,
     uint32_t maximum_group_segment_byte_length,
-    uint32_t maximum_scratch_wave_byte_length,
+    uint32_t maximum_scratch_wave_byte_length, uint64_t hostcall_buffer_address,
     iree_hal_dispatch_config_t config, iree_const_byte_span_t constants,
     iree_host_size_t binding_count, iree_hal_dispatch_flags_t flags,
     iree_hal_amd_gpu_pm4_dispatch_t* out_dispatch) {
@@ -200,12 +200,19 @@ iree_status_t iree_hal_amd_gpu_pm4_dispatch_prepare(
     scratch_wave_byte_length = (uint32_t)required;
     launch_requirements &= ~IREE_HAL_AMD_GPU_PM4_LAUNCH_REQUIREMENT_SCRATCH;
   }
+  // Native arguments supplied by the caller's buffer bypass host writes, so
+  // the address cannot be delivered to them.
+  const bool hostcall_provisioned =
+      hostcall_buffer_address &&
+      !iree_hal_dispatch_uses_indirect_arguments(flags);
   const uint32_t argument_requirements =
       function->base.kernarg->requirements &
       ~((flags & IREE_HAL_DISPATCH_FLAG_COOPERATIVE) &&
                 !iree_hal_dispatch_uses_indirect_arguments(flags)
             ? IREE_HAL_AMD_GPU_KERNARG_REQUIREMENT_GRID_SYNC
-            : 0u);
+            : 0u) &
+      ~(hostcall_provisioned ? IREE_HAL_AMD_GPU_KERNARG_REQUIREMENT_HOSTCALL
+                             : 0u);
   if (launch_requirements || argument_requirements) {
     return iree_make_status(
         IREE_STATUS_UNIMPLEMENTED,
@@ -231,15 +238,12 @@ iree_status_t iree_hal_amd_gpu_pm4_dispatch_prepare(
   return iree_ok_status();
 }
 
-void iree_hal_amd_gpu_pm4_dispatch_emplace_arguments(
+// Writes the PM4-only storage after the native arguments: zeroes the prepare
+// extent and builds the indirect count table.
+static inline void iree_hal_amd_gpu_pm4_dispatch_emplace_parameters(
     const iree_hal_amd_gpu_pm4_function_t* function,
-    const iree_hal_amd_gpu_pm4_dispatch_t* dispatch,
-    iree_const_byte_span_t constants, const uint64_t* binding_addresses,
     iree_hal_dispatch_flags_t flags,
     const iree_hal_amd_gpu_pm4_dispatch_storage_t* storage, void* target) {
-  iree_hal_amd_gpu_dispatch_emplace_arguments(&function->base,
-                                              &dispatch->geometry, constants,
-                                              binding_addresses, flags, target);
   if (iree_hal_dispatch_uses_indirect_parameters(flags)) {
     const uint32_t kernarg_length =
         iree_hal_dispatch_uses_indirect_arguments(flags)
@@ -266,6 +270,32 @@ void iree_hal_amd_gpu_pm4_dispatch_emplace_arguments(
       }
     }
   }
+}
+
+void iree_hal_amd_gpu_pm4_dispatch_emplace_arguments(
+    const iree_hal_amd_gpu_pm4_function_t* function,
+    const iree_hal_amd_gpu_pm4_dispatch_t* dispatch,
+    iree_const_byte_span_t constants, const uint64_t* binding_addresses,
+    iree_hal_dispatch_flags_t flags,
+    const iree_hal_amd_gpu_pm4_dispatch_storage_t* storage, void* target) {
+  iree_hal_amd_gpu_dispatch_emplace_arguments(&function->base,
+                                              &dispatch->geometry, constants,
+                                              binding_addresses, flags, target);
+  iree_hal_amd_gpu_pm4_dispatch_emplace_parameters(function, flags, storage,
+                                                   target);
+}
+
+void iree_hal_amd_gpu_pm4_dispatch_emplace_arguments_hostcall(
+    const iree_hal_amd_gpu_pm4_function_t* function,
+    const iree_hal_amd_gpu_pm4_dispatch_t* dispatch,
+    iree_const_byte_span_t constants, const uint64_t* binding_addresses,
+    iree_hal_dispatch_flags_t flags, uint64_t hostcall_buffer_address,
+    const iree_hal_amd_gpu_pm4_dispatch_storage_t* storage, void* target) {
+  iree_hal_amd_gpu_dispatch_emplace_arguments_hostcall(
+      &function->base, &dispatch->geometry, constants, binding_addresses, flags,
+      hostcall_buffer_address, target);
+  iree_hal_amd_gpu_pm4_dispatch_emplace_parameters(function, flags, storage,
+                                                   target);
 }
 
 void iree_hal_amd_gpu_pm4_dispatch_emplace_packet(

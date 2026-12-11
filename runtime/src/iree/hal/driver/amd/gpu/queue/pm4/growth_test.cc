@@ -701,7 +701,7 @@ class ProgramGrowthTest : public GrowthTest {
         iree_hal_amd_gpu_pm4_barrier_profile_initialize({11, 0, 0}, &profile));
     IREE_ASSERT_OK(iree_hal_amd_gpu_pm4_command_buffer_create(
         &family_, &programs_, 0, IREE_HAL_COMMAND_CATEGORY_ANY, 0, 0, 0,
-        &profile, iree_allocator_system(), &command_buffer_));
+        nullptr, &profile, iree_allocator_system(), &command_buffer_));
     IREE_ASSERT_OK(iree_hal_command_buffer_begin(command_buffer_));
     if (observe_recorded_resource) {
       ASSERT_NO_FATAL_FAILURE(RecordObservedResource());

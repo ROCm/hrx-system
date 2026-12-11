@@ -971,10 +971,22 @@ iree_hal_amd_gpu_pm4_publication_result_t iree_hal_amd_gpu_pm4_publish_dispatch(
   // Reservation commits only the advancing position; ring geometry is fixed.
   queue->producer.ring.reserved_words = candidate.reserved_words;
   if (argument_storage.length) {
-    iree_hal_amd_gpu_pm4_dispatch_emplace_arguments(
-        function, &dispatch_request->launch, dispatch_request->constants,
-        addresses, dispatch_request->flags, &argument_storage,
-        arguments->memory.contents.data + argument_offset);
+    if (function->base.kernarg->requirements &
+        IREE_HAL_AMD_GPU_KERNARG_REQUIREMENT_HOSTCALL) {
+      // Admission provisioned the device's service before accepting this
+      // dispatch; only kernels naming the hidden argument read it here.
+      iree_hal_amd_gpu_pm4_dispatch_emplace_arguments_hostcall(
+          function, &dispatch_request->launch, dispatch_request->constants,
+          addresses, dispatch_request->flags,
+          (uint64_t)iree_atomic_load(&queue->options.hostcall->buffer_address,
+                                     iree_memory_order_acquire),
+          &argument_storage, arguments->memory.contents.data + argument_offset);
+    } else {
+      iree_hal_amd_gpu_pm4_dispatch_emplace_arguments(
+          function, &dispatch_request->launch, dispatch_request->constants,
+          addresses, dispatch_request->flags, &argument_storage,
+          arguments->memory.contents.data + argument_offset);
+    }
   }
   if (argument_storage.count_offset) {
     iree_hal_amd_gpu_pm4_count_arguments_t* inputs =

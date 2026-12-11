@@ -463,6 +463,28 @@ void iree_hal_amd_gpu_dispatch_emplace_arguments(
   }
 }
 
+void iree_hal_amd_gpu_dispatch_emplace_arguments_hostcall(
+    const iree_hal_amd_gpu_function_t* function,
+    const iree_hal_amd_gpu_dispatch_geometry_t* dispatch,
+    iree_const_byte_span_t constants, const uint64_t* binding_addresses,
+    iree_hal_dispatch_flags_t flags, uint64_t hostcall_buffer_address,
+    void* target) {
+  if (!iree_hal_dispatch_uses_indirect_arguments(flags)) {
+    iree_hal_amd_gpu_kernarg_inputs_t inputs =
+        iree_hal_amd_gpu_dispatch_kernarg_inputs(function, dispatch, flags, 0);
+    inputs.services.hostcall_buffer = hostcall_buffer_address;
+    if (iree_any_bit_set(flags,
+                         IREE_HAL_DISPATCH_FLAG_CUSTOM_DIRECT_ARGUMENTS)) {
+      iree_hal_amd_gpu_kernarg_layout_emplace_native(
+          function->kernarg, constants, &inputs, target);
+    } else {
+      iree_hal_amd_gpu_kernarg_layout_emplace(function->kernarg, constants.data,
+                                              binding_addresses, &inputs,
+                                              target);
+    }
+  }
+}
+
 void iree_hal_amd_gpu_dispatch_emplace_arguments_stream(
     const iree_hal_amd_gpu_function_t* function,
     const iree_hal_amd_gpu_dispatch_geometry_t* dispatch,

@@ -177,6 +177,14 @@ iree_hal_device_event_sink_t hrx_device_event_sink_to_hal(
   };
 }
 
+iree_hal_device_event_sink_t hrx_device_event_sink_to_hal_or_unset(
+    const hrx_device_event_sink_t* sink) {
+  if (!sink->fn) {
+    return (iree_hal_device_event_sink_t){0};
+  }
+  return hrx_device_event_sink_to_hal(sink);
+}
+
 iree_hal_device_event_sink_t hrx_runtime_hal_event_sink(hrx_runtime_t runtime) {
   return hrx_device_event_sink_to_hal(&runtime->options.event_sink);
 }

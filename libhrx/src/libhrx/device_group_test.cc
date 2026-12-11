@@ -75,6 +75,45 @@ TEST(DeviceGroupTest, RetainedDeviceKeepsGroupAndServicesUsable) {
   ASSERT_TRUE(Check(hrx_buffer_unmap(buffer)));
 }
 
+TEST(DeviceGroupTest, HostcallPrintfFlagIsValidatedAndOwnedByTheGroup) {
+  hrx::runtime::runtime_ptr runtime;
+  ASSERT_TRUE(Check(hrx_runtime_create(nullptr, hrx_host_allocator_system(),
+                                       runtime.for_output())));
+  ASSERT_TRUE(runtime);
+  // Zero-initialized creation parameters request no services.
+  const hrx_device_create_params_t none = {.uri = "task://"};
+  EXPECT_EQ(none.flags, HRX_DEVICE_CREATE_FLAG_NONE);
+  // Unknown bits are rejected and create nothing.
+  hrx_device_create_params_t unknown = {.uri = "task://"};
+  unknown.flags = 1u << 31;
+  hrx_device_group_t rejected = nullptr;
+  hrx_status_t status =
+      hrx_device_group_create(runtime, 1, &unknown, &rejected);
+  EXPECT_FALSE(hrx_status_is_ok(status));
+  hrx_status_ignore(status);
+  EXPECT_EQ(rejected, nullptr);
+  // Drivers without hostcall support ignore the flag; the group-owned provider
+  // is released with the group.
+  hrx_device_create_params_t printf_device = {.uri = "task://"};
+  printf_device.flags = HRX_DEVICE_CREATE_FLAG_HOSTCALL_PRINTF;
+  hrx::runtime::device_group_ptr group;
+  ASSERT_TRUE(Check(
+      hrx_device_group_create(runtime, 1, &printf_device, group.for_output())));
+  ASSERT_TRUE(group);
+  EXPECT_EQ(hrx_device_group_device_count(group), 1u);
+  group.reset();
+
+  // A later device failing releases the group-owned provider on the error
+  // path (checked by leak-detecting builds) and creates no group.
+  const hrx_device_create_params_t failing[] = {printf_device,
+                                                {.uri = "missing-driver://"}};
+  hrx_device_group_t failed = nullptr;
+  status = hrx_device_group_create(runtime, 2, failing, &failed);
+  EXPECT_FALSE(hrx_status_is_ok(status));
+  hrx_status_ignore(status);
+  EXPECT_EQ(failed, nullptr);
+}
+
 TEST(DeviceGroupTest, FailedConstructionPreservesExistingGroup) {
   hrx::runtime::runtime_ptr runtime;
   ASSERT_TRUE(Check(hrx_runtime_create(nullptr, hrx_host_allocator_system(),

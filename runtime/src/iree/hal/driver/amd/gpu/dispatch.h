@@ -122,6 +122,17 @@ void iree_hal_amd_gpu_dispatch_emplace_arguments(
     iree_const_byte_span_t constants, const uint64_t* binding_addresses,
     iree_hal_dispatch_flags_t flags, void* target);
 
+// Writes the same arguments as iree_hal_amd_gpu_dispatch_emplace_arguments and
+// additionally supplies the native address of the device's hostcall buffer to
+// kernels that name a hidden hostcall argument. The address is ignored by
+// kernels without that argument; zero leaves the argument zero.
+void iree_hal_amd_gpu_dispatch_emplace_arguments_hostcall(
+    const iree_hal_amd_gpu_function_t* function,
+    const iree_hal_amd_gpu_dispatch_geometry_t* dispatch,
+    iree_const_byte_span_t constants, const uint64_t* binding_addresses,
+    iree_hal_dispatch_flags_t flags, uint64_t hostcall_buffer_address,
+    void* target);
+
 // Streams the same admitted ABI with the cooperative grid address incorporated
 // before any destination byte is written. target owns an aligned, rounded-up
 // DWORD extent as required by kernarg_layout_emplace_stream. External native
