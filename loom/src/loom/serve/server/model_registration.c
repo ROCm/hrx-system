@@ -1391,11 +1391,14 @@ static bool loom_serve_shard_ring_failed(void* self,
 // See the placed_rows contract in shard.h.
 static uint64_t loom_serve_shard_ring_placed_rows(void* self,
                                                   iree_host_size_t shard_index,
-                                                  uint64_t ready) {
+                                                  uint64_t submission,
+                                                  uint64_t ready,
+                                                  const uint64_t* occupants) {
   loom_serve_shard_ring_t* ring = self;
   iree_slim_mutex_lock(&ring->claims_mutex);
   const uint64_t placed = loom_serve_text_ring_plans_placed(
-      &ring->plans, ring->shard_count, shard_index, ready);
+      &ring->plans, ring->shard_count, shard_index, submission, ready,
+      occupants);
   iree_slim_mutex_unlock(&ring->claims_mutex);
   return placed;
 }

@@ -113,8 +113,10 @@ typedef struct loom_serve_text_shard_vtable_t {
   void (*release_row)(void* self, loom_serve_text_shard_sequence_t sequence,
                       iree_host_size_t shard_index);
   // Publishes |ready| - this shard's own ready rows as a bitmask over row
-  // indices below 64 - and answers with the rows every shard of the ring had
-  // ready as of the previous pass. Only those rows may enter a packet.
+  // indices below 64 - with |occupants|, an identity per row of the request
+  // and residency it holds, and answers with the rows that may enter
+  // |submission|, the submission this shard would make next. Only those rows
+  // may enter it.
   //
   // Admission agrees on WHICH row a request occupies but not on WHEN each card
   // puts it there, and the reduce pairs partials by packet POSITION with no
@@ -125,14 +127,35 @@ typedef struct loom_serve_text_shard_vtable_t {
   // candidate is still being prepared, so it says "placed" a pass before the
   // row holds a live request.
   //
-  // The answer is the PREVIOUS pass's intersection, not this one's. It has to
-  // be: the serialized owner advances the shards of a ring one after another,
-  // so an intersection closed during the pass would be visible to the shard
-  // that runs second and not to the first, which is the same disagreement in a
-  // new place. Entry therefore costs one pass, and the answer is identical for
-  // every shard of a pass by construction.
+  // The answer is a closed pass's intersection, never the open one's: the
+  // serialized owner advances the shards of a ring one after another, so an
+  // intersection closed during the pass would be visible to the shard that
+  // runs second and not to the first. Nor may the answer depend on the pass a
+  // shard asks in. A shard asks again for the same submission after holding
+  // for arrivals, deferring or finding nothing to run, and a shard with work
+  // in flight skips a pass its peer plans in, so two shards ask for the same
+  // submission in different passes. A closed pass's rows therefore enter from
+  // the first submission no shard has made, the shard that closes it is
+  // answered with it, and every shard asking for a submission gets the same
+  // answer. A shard asks and submits within one owner turn, so no shard holds
+  // an older answer for a submission it has not made.
+  //
+  // A row is answered only while it holds the occupant every shard published
+  // for it. A shard that published a row ready for a request it has since
+  // released, or for a residency it has since suspended, still contributes to
+  // passes its peer reads, and a row index alone cannot tell that publication
+  // from one for the request the row holds now.
   uint64_t (*placed_rows)(void* self, iree_host_size_t shard_index,
-                          uint64_t ready);
+                          uint64_t submission, uint64_t ready,
+                          const uint64_t* occupants);
+  // Whether shard |shard_index| may plan its submission |submission|: every
+  // peer has made the one before it. Entry by submission keeps each shard
+  // seeing every closed pass only while no shard plans more than one
+  // submission ahead of another. A ring whose reduce completes a submission
+  // only once every shard has made it holds that by construction and leaves
+  // this NULL.
+  bool (*may_plan)(void* self, iree_host_size_t shard_index,
+                   uint64_t submission);
   // Resolves round |step| of request |sequence|: the first shard to ask
   // establishes |proposal|, and every shard receives the same answer whatever
   // its own state. Victims depend on each card's clock and pool timing, so

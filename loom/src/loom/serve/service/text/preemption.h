@@ -35,8 +35,8 @@ bool loom_serve_text_preemption_holds(loom_serve_text_service_t* service,
                                       loom_serve_text_session_t* session,
                                       bool* out_progress);
 
-// Holds a resumed ring row out of packets until the ring has shown it
-// unplaced and then placed again, given the rows placed as of the last pass.
+// Holds a resumed ring row out of packets until |placed|, the rows the ring
+// places in this shard's next submission, includes it.
 void loom_serve_text_preemption_withhold(loom_serve_text_service_t* service,
                                          uint64_t placed,
                                          loom_serve_ready_span_t* ready);

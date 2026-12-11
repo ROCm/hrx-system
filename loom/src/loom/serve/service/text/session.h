@@ -47,9 +47,8 @@ typedef enum loom_serve_text_suspension_phase_e {
   LOOM_SERVE_TEXT_SUSPENSION_SUSPENDED,
   // Its K/V is back in device memory, without completion capacity yet.
   LOOM_SERVE_TEXT_SUSPENSION_RESUMING,
-  // Resumed on a ring; held out of packets until the ring has shown the row
-  // unplaced and then placed again.
-  LOOM_SERVE_TEXT_SUSPENSION_UNPLACED,
+  // Resumed on a ring; held out of packets until the ring places the row with
+  // this residency on every shard.
   LOOM_SERVE_TEXT_SUSPENSION_PLACING,
   // Closed while unplaced, and shown unplaced after this shard stopped
   // offering it, so no shard can place it again; it leaves at once.

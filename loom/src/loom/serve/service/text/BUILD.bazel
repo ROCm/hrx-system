@@ -254,6 +254,7 @@ loom_cc_library(
         ":model",
         ":parked",
         ":ring_decision",
+        ":ring_plan",
         ":ring_suspension",
         ":source_service_fixture",
         ":telemetry",

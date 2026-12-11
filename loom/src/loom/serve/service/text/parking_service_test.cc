@@ -13,6 +13,7 @@
 
 #include "loom/serve/service/text/parked.h"
 #include "loom/serve/service/text/ring_decision.h"
+#include "loom/serve/service/text/ring_plan.h"
 #include "loom/serve/service/text/ring_suspension.h"
 #include "loom/serve/service/text/service_owner.h"
 #include "loom/serve/service/text/service_test_fixture.h"
@@ -464,7 +465,8 @@ class FakeRing {
     std::lock_guard<std::mutex> lock(Self(self)->mutex_);
     Self(self)->claims_.erase(sequence);
   }
-  static uint64_t PlacedRows(void*, iree_host_size_t, uint64_t ready) {
+  static uint64_t PlacedRows(void*, iree_host_size_t, uint64_t,
+                             uint64_t ready, const uint64_t*) {
     return ready;
   }
   static iree_status_t Decide(void* self, uint64_t sequence, uint32_t step,
@@ -827,7 +829,8 @@ class TwoShardRing {
     }
   }
   static uint64_t PlacedRows(void* self, iree_host_size_t shard_index,
-                             uint64_t ready) {
+                             uint64_t submission, uint64_t ready,
+                             const uint64_t* occupants) {
     TwoShardRing* ring = Self(self);
     std::lock_guard<std::mutex> lock(ring->mutex_);
     if (!ring->peer_park_.empty() && shard_index == 0) {
@@ -839,14 +842,8 @@ class TwoShardRing {
           &decision));
       ring->peer_park_.clear();
     }
-    const uint64_t placed = ring->placed_;
-    ring->pending_ready_[shard_index] = ready;
-    ring->pending_readers_ |= UINT64_C(1) << shard_index;
-    if (ring->pending_readers_ == 3) {
-      ring->placed_ = ring->pending_ready_[0] & ring->pending_ready_[1];
-      ring->pending_readers_ = 0;
-    }
-    return placed;
+    return loom_serve_text_ring_plans_placed(&ring->plans_, 2, shard_index,
+                                             submission, ready, occupants);
   }
   static iree_status_t Decide(void* self, uint64_t sequence, uint32_t step,
                               iree_host_size_t shard_index,
@@ -918,12 +915,24 @@ class TwoShardRing {
         found == ring->cancels_.end() ? 0 : found->second.submission;
     return found != ring->cancels_.end();
   }
-  // Nothing holds these shards' packets in step, so they are not compared.
+  static bool MayPlan(void* self, iree_host_size_t shard_index,
+                      uint64_t submission) {
+    TwoShardRing* ring = Self(self);
+    std::lock_guard<std::mutex> lock(ring->mutex_);
+    return ring->submitted_[1 - shard_index] + 1 >= submission;
+  }
   static bool Submitted(void* self, iree_host_size_t shard_index,
-                        uint64_t count, uint64_t) {
-    std::lock_guard<std::mutex> lock(Self(self)->mutex_);
-    Self(self)->submitted_[shard_index] = count;
-    return true;
+                        uint64_t count, uint64_t plan) {
+    TwoShardRing* ring = Self(self);
+    std::lock_guard<std::mutex> lock(ring->mutex_);
+    ring->submitted_[shard_index] = count;
+    iree_host_size_t peer = shard_index;
+    const bool agreed = loom_serve_text_ring_plans_submitted(
+        &ring->plans_, shard_index, count, plan, &peer);
+    if (!agreed && ring->failed_shard_ == kNone) {
+      ring->failed_shard_ = shard_index;
+    }
+    return agreed;
   }
   static void Suspend(void* self, uint64_t sequence, uint64_t beneficiary,
                       iree_host_size_t shard_index) {
@@ -1006,6 +1015,7 @@ class TwoShardRing {
       .claim_row = ClaimRow,
       .release_row = ReleaseRow,
       .placed_rows = PlacedRows,
+      .may_plan = MayPlan,
       .decide = Decide,
       .catch_up = CatchUp,
       .fail = Fail,
@@ -1026,9 +1036,7 @@ class TwoShardRing {
   uint64_t sequence_ = 0;
   std::map<uint64_t, Claim> claims_;
   std::map<uint64_t, Cancellation> cancels_;
-  uint64_t placed_ = 0;
-  uint64_t pending_ready_[2] = {};
-  uint64_t pending_readers_ = 0;
+  loom_serve_text_ring_plans_t plans_ = {};
   uint64_t submitted_[2] = {};
   loom_serve_text_ring_suspensions_t suspensions_ = {};
   size_t suspensions_made_ = 0;

@@ -30,8 +30,7 @@ bool loom_serve_text_preemption_is_unplaced(
     const loom_serve_text_session_t* session) {
   const loom_serve_text_suspension_phase_t phase =
       session->request.suspension.phase;
-  return phase == LOOM_SERVE_TEXT_SUSPENSION_UNPLACED ||
-         phase == LOOM_SERVE_TEXT_SUSPENSION_PLACING;
+  return phase == LOOM_SERVE_TEXT_SUSPENSION_PLACING;
 }
 
 bool loom_serve_text_preemption_is_active(
@@ -189,20 +188,13 @@ void loom_serve_text_preemption_withhold(loom_serve_text_service_t* service,
   service->preemption.placed = placed;
   for (iree_host_size_t i = 0; i < service->row_count; ++i) {
     loom_serve_text_session_t* session = service->sessions[i];
-    loom_serve_text_suspension_phase_t* phase =
-        &session->request.suspension.phase;
-    const bool shown = i < 64 && (placed & (UINT64_C(1) << i));
-    if (*phase == LOOM_SERVE_TEXT_SUSPENSION_UNPLACED) {
-      if (!shown) {
-        *phase = LOOM_SERVE_TEXT_SUSPENSION_PLACING;
-      }
+    if (!loom_serve_text_preemption_is_unplaced(session)) {
+      continue;
+    }
+    if (i < 64 && (placed & (UINT64_C(1) << i))) {
+      session->request.suspension.phase = LOOM_SERVE_TEXT_SUSPENSION_NONE;
+    } else {
       ready[i] = (loom_serve_ready_span_t){0};
-    } else if (*phase == LOOM_SERVE_TEXT_SUSPENSION_PLACING) {
-      if (shown) {
-        *phase = LOOM_SERVE_TEXT_SUSPENSION_NONE;
-      } else {
-        ready[i] = (loom_serve_ready_span_t){0};
-      }
     }
   }
 }
@@ -486,7 +478,7 @@ static void loom_serve_text_preemption_finish_resume(
     service->shard.vtable->resumed(service->shard.self,
                                    session->request.ring_sequence,
                                    service->shard.index);
-    session->request.suspension.phase = LOOM_SERVE_TEXT_SUSPENSION_UNPLACED;
+    session->request.suspension.phase = LOOM_SERVE_TEXT_SUSPENSION_PLACING;
   } else {
     session->request.suspension.phase = LOOM_SERVE_TEXT_SUSPENSION_NONE;
   }
