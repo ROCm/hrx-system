@@ -28,6 +28,9 @@ typedef struct loom_runtime_test_application_options_t {
   // Maximum committed virtual-pool bytes; zero selects native physical
   // capacity.
   uint64_t memory_limit;
+  // Size of the fixed "state<i>" pool created after the "pool<i>" pools for
+  // each device, holding text state apart from weights and workspace.
+  uint64_t state_bytes;
 } loom_runtime_test_application_options_t;
 
 // Process-owned runtime test application.

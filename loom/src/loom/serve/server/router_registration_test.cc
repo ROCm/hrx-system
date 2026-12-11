@@ -11,7 +11,8 @@
 namespace {
 
 const iree_string_view_t kDeviceNames[] = {IREE_SV("device")};
-const loom_runtime_pool_binding_t kPools[] = {{IREE_SV("pool"), 1}};
+const loom_runtime_pool_binding_t kPools[] = {{IREE_SV("pool"), 1},
+                                              {IREE_SV("state"), 1, true}};
 
 using loom_serve::testing::HttpRouterTest;
 using loom_serve::testing::loom_serve_test_model_service_t;
@@ -347,7 +348,7 @@ class HttpRouterRegistrationTest : public HttpRouterTest {
                  (1u << LOOM_SERVICE_KIND_TEXT) |
                  (1u << LOOM_SERVICE_KIND_ACTIVITY),
         .device_names = {1, kDeviceNames},
-        .pool_count = 1,
+        .pool_count = IREE_ARRAYSIZE(kPools),
         .pools = kPools,
         .create = loom_serve_test_registration_dependency_t::Create,
         .query_status = loom_serve_test_registration_dependency_t::QueryStatus,

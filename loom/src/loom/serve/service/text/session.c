@@ -91,7 +91,15 @@ bool loom_serve_text_session_name_valid(iree_string_view_t name) {
 
 loom_serve_text_session_t* loom_serve_text_session_select(
     iree_host_size_t count, loom_serve_text_session_t* const* sessions,
-    iree_string_view_t name, const loom_serve_text_chat_t* chat) {
+    iree_string_view_t name, const loom_serve_text_chat_t* chat,
+    iree_host_size_t pinned_row) {
+  if (pinned_row != LOOM_SERVE_TEXT_SHARD_ROW_NONE) {
+    if (pinned_row >= count) {
+      return NULL;
+    }
+    loom_serve_text_session_t* pinned = sessions[pinned_row];
+    return pinned->request.consumer.self || pinned->preparing ? NULL : pinned;
+  }
   loom_serve_text_session_t* oldest = NULL;
   loom_serve_text_session_t* continuation = NULL;
   for (iree_host_size_t i = 0; i < count; ++i) {
@@ -216,9 +224,10 @@ static loom_serve_text_response_t loom_serve_text_response_metadata(
       }};
 }
 
-iree_status_t loom_serve_text_session_begin(loom_serve_text_session_t* session,
-                                            const iree_tokenizer_t* tokenizer,
-                                            iree_string_view_t model_name) {
+iree_status_t loom_serve_text_session_begin(
+    loom_serve_text_session_t* session, const iree_tokenizer_t* tokenizer,
+    const loom_serve_text_nonspecial_tokens_t* nonspecial_tokens,
+    iree_string_view_t model_name) {
   session->request.created_unix_seconds = loom_runtime_clock_now_unix_seconds();
   iree_string_builder_reset(&session->response);
   loom_serve_text_chat_completion_deinitialize(&session->completion);
@@ -232,12 +241,13 @@ iree_status_t loom_serve_text_session_begin(loom_serve_text_session_t* session,
     }
     return iree_ok_status();
   }
-  const iree_tokenizer_decode_flags_t decode_flags =
-      session->request.protocol == LOOM_SERVE_TEXT_PROTOCOL_COMPLETION
-          ? IREE_TOKENIZER_DECODE_FLAG_NONE
-          : IREE_TOKENIZER_DECODE_FLAG_SKIP_SPECIAL_TOKENS;
+  session->nonspecial_tokens = nonspecial_tokens;
   IREE_RETURN_IF_ERROR(iree_tokenizer_decode_state_initialize(
-      tokenizer, decode_flags, session->decoder_storage, &session->decoder));
+      tokenizer, IREE_TOKENIZER_DECODE_FLAG_NONE, session->decoder_storage,
+      &session->decoder));
+  if (session->request.ring_replayed) {
+    return iree_ok_status();
+  }
   const loom_serve_text_response_t response =
       loom_serve_text_response_metadata(session, model_name);
   iree_status_t status = session->request.consumer.vtable->begin(
@@ -485,8 +495,11 @@ static iree_status_t loom_serve_text_decode_chat_tokens(
   iree_status_t status = iree_ok_status();
   for (iree_host_size_t i = 0; i < count && iree_status_is_ok(status); ++i) {
     ++session->request.output_count;
-    status =
-        loom_serve_text_decode_token(session, tokens[i], &session->response);
+    if (!loom_serve_text_nonspecial_tokens_hides(session->nonspecial_tokens,
+                                                 tokens[i])) {
+      status =
+          loom_serve_text_decode_token(session, tokens[i], &session->response);
+    }
   }
   if (iree_status_is_ok(status)) {
     const loom_serve_text_response_t response =

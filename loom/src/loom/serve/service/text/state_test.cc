@@ -199,14 +199,16 @@ class TextStateTest : public ::testing::TestWithParam<uint32_t> {
     }
   }
 
-  void CacheContents(loom_serve_text_state_row_t* row, bool upload) {
+  void CacheContents(loom_serve_text_state_row_t* row, bool upload,
+                     uint32_t limit = UINT32_MAX) {
     const uint32_t* blocks =
         state.cache.maps + row->index * state.storage.blocks_per_row;
     for (size_t region = 0; region < state.storage.region_count; ++region) {
       const auto& layout = state.storage.regions[region];
       auto* buffer =
           layout.allocation == 1 ? state.row_arena : state.draft.cache;
-      for (uint32_t block = 0; block < row->block_count; ++block) {
+      for (uint32_t block = 0; block < iree_min(row->block_count, limit);
+           ++block) {
         const uint64_t offset = layout.blocks.origin + blocks[block] * 16;
         std::vector<uint8_t> data(16, 1 + region * 37 + block * 13);
         if (upload) {
@@ -375,7 +377,8 @@ TEST_P(TextStateTest, OptionalRootsRetainOriginsMapsAndCheckpointCarry) {
         CheckBytes(state.carry, state.storage.carry_stride, carry));
   }
   if (state.memory.pool) {
-    IREE_ASSERT_OK(loom_serve_text_state_checkpoint_submit_suspend(checkpoint));
+    IREE_ASSERT_OK(
+        loom_serve_text_state_checkpoint_submit_suspend(checkpoint, false));
     IREE_ASSERT_OK(loom_runtime_execution_drain(execution));
     loom_serve_text_state_checkpoint_complete_suspend(checkpoint);
     EXPECT_EQ(loom_runtime_snapshot_size(checkpoint->snapshot),
@@ -439,6 +442,101 @@ TEST_P(TextStateTest, OptionalRootsRetainOriginsMapsAndCheckpointCarry) {
   ASSERT_NO_FATAL_FAILURE(CheckMaps());
   loom_serve_text_state_row_release_reservation(fork);
   loom_serve_text_state_checkpoint_release(checkpoint);
+}
+
+TEST_P(TextStateTest, AReservedRowSuspendsAndResumesIntoItsReservation) {
+  IREE_ASSERT_OK(Allocate());
+  IREE_ASSERT_OK(loom_runtime_execution_drain(execution));
+  loom_serve_text_storage_release_payloads(&state.storage);
+  const int32_t tokens[] = {0, 1, 2, 1, 0};
+  const loom_serve_text_span_t span = {0, 5, tokens};
+  const uint32_t extent = 5;
+  IREE_ASSERT_OK(loom_serve_text_state_grow(&state, 1, &span, &extent));
+  IREE_ASSERT_OK(loom_runtime_execution_drain(execution));
+  auto* row = state.rows[0];
+  row->position = 5;
+  row->source_position = 9;
+  const uint32_t written = row->block_count;
+  ASSERT_NO_FATAL_FAILURE(CacheContents(row, true));
+  const std::vector<uint8_t> recurrent(16, 0x58);
+  IREE_ASSERT_OK(Upload(row->buffers[TEXT_RECURRENT], 0, recurrent));
+  std::vector<uint8_t> carry(state.storage.carry_stride);
+  for (size_t i = 0; i < carry.size(); ++i) {
+    carry[i] = static_cast<uint8_t>((i * 29 + i / 256 + 5) % 251);
+  }
+  if (!carry.empty()) {
+    IREE_ASSERT_OK(Upload(state.carry, 0, carry));
+  }
+  loom_runtime_memory_admission_t admission;
+  IREE_ASSERT_OK(loom_serve_text_state_row_submit_reserve(
+      row, LOOM_SERVE_TEXT_RESERVE_CONTINUE, nullptr, 13, nullptr, nullptr,
+      &admission));
+  ASSERT_EQ(admission, LOOM_RUNTIME_MEMORY_ADMISSION_AVAILABLE);
+  IREE_ASSERT_OK(loom_runtime_execution_drain(execution));
+  loom_serve_text_state_row_complete_reserve(row);
+  ASSERT_EQ(row->reserved_extent, 13u);
+  const uint32_t reserved_blocks = row->block_count;
+  ASSERT_GT(reserved_blocks, written);
+  const std::vector<uint32_t> maps(
+      state.cache.maps + row->index * state.storage.blocks_per_row,
+      state.cache.maps + row->index * state.storage.blocks_per_row + written);
+
+  loom_serve_text_state_row_release_reservation(row);
+  EXPECT_EQ(row->reserved_extent, 0u);
+  EXPECT_EQ(row->block_count, written);
+  const uint32_t available = state.cache.pool.available;
+  IREE_ASSERT_OK(loom_serve_text_state_row_suspend(row));
+  ASSERT_NE(row->snapshot, nullptr);
+  EXPECT_EQ(row->block_count, 0u);
+  EXPECT_EQ(row->recurrent.slot, UINT32_MAX);
+  EXPECT_EQ(state.cache.pool.available, available + written);
+  // Overwrite every live copy the snapshot claims to hold, including the old
+  // pages, so only the snapshot can restore them.
+  for (uint32_t block : maps) {
+    for (size_t region = 0; region < state.storage.region_count; ++region) {
+      const auto& layout = state.storage.regions[region];
+      auto* buffer =
+          layout.allocation == 1 ? state.row_arena : state.draft.cache;
+      IREE_ASSERT_OK(Upload(buffer, layout.blocks.origin + block * 16,
+                            std::vector<uint8_t>(16, 0xEE)));
+    }
+  }
+  if (!carry.empty()) {
+    IREE_ASSERT_OK(
+        Upload(state.carry, 0, std::vector<uint8_t>(carry.size(), 0xA5)));
+  }
+
+  bool resumed = false;
+  IREE_ASSERT_OK(loom_serve_text_state_row_try_resume(row, &resumed));
+  ASSERT_TRUE(resumed);
+  EXPECT_EQ(row->snapshot, nullptr);
+  EXPECT_EQ(row->position, 5u);
+  EXPECT_EQ(row->source_position, 9u);
+  EXPECT_EQ(row->block_count, written);
+  ASSERT_NO_FATAL_FAILURE(CheckMaps());
+  ASSERT_NO_FATAL_FAILURE(CacheContents(row, false));
+  ASSERT_NO_FATAL_FAILURE(
+      CheckBytes(row->buffers[TEXT_RECURRENT], 0, recurrent));
+  if (!carry.empty()) {
+    ASSERT_NO_FATAL_FAILURE(CheckBytes(state.carry, 0, carry));
+  }
+
+  IREE_ASSERT_OK(loom_serve_text_state_row_submit_reserve(
+      row, LOOM_SERVE_TEXT_RESERVE_CONTINUE, nullptr, 13, nullptr, nullptr,
+      &admission));
+  ASSERT_EQ(admission, LOOM_RUNTIME_MEMORY_ADMISSION_AVAILABLE);
+  IREE_ASSERT_OK(loom_runtime_execution_drain(execution));
+  loom_serve_text_state_row_complete_reserve(row);
+  EXPECT_EQ(row->reserved_extent, 13u);
+  EXPECT_EQ(row->block_count, reserved_blocks);
+  ASSERT_NO_FATAL_FAILURE(CheckMaps());
+  ASSERT_NO_FATAL_FAILURE(CacheContents(row, false, written));
+  ASSERT_NO_FATAL_FAILURE(
+      CheckBytes(row->buffers[TEXT_RECURRENT], 0, recurrent));
+  if (!carry.empty()) {
+    ASSERT_NO_FATAL_FAILURE(CheckBytes(state.carry, 0, carry));
+  }
+  loom_serve_text_state_row_release_reservation(row);
 }
 
 TEST_P(TextStateTest, LargerDirectoryCannotShrinkTheModelWorkspace) {

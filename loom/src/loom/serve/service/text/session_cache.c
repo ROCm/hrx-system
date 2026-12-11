@@ -92,6 +92,14 @@ static bool loom_serve_text_session_cache_entry_eligible(
          entry->lifetime.id;
 }
 
+static bool loom_serve_text_session_lifetime_older(
+    const loom_serve_text_session_lifetime_t* a,
+    const loom_serve_text_session_lifetime_t* b) {
+  return a->last_active_time != b->last_active_time
+             ? a->last_active_time < b->last_active_time
+             : a->serial < b->serial;
+}
+
 static bool loom_serve_text_session_cache_row_eligible(
     const loom_serve_text_session_t* row,
     const loom_serve_text_session_t* protected_row) {
@@ -117,18 +125,29 @@ void loom_serve_text_session_cache_select_reclaimable(
   }
 }
 
-loom_serve_text_session_cache_entry_t* loom_serve_text_session_cache_oldest(
+static loom_serve_text_session_cache_entry_t*
+loom_serve_text_session_cache_select_oldest(
     loom_serve_text_session_cache_t* cache,
-    const loom_serve_text_session_cache_entry_t* protected_entry) {
+    const loom_serve_text_session_cache_entry_t* protected_entry,
+    bool resident_only) {
   loom_serve_text_session_cache_entry_t* oldest = NULL;
   for (iree_host_size_t i = 0; i < cache->entry_extent; ++i) {
     loom_serve_text_session_cache_entry_t* entry = &cache->entries[i];
     if (loom_serve_text_session_cache_entry_eligible(entry, protected_entry) &&
+        (!resident_only ||
+         !loom_serve_text_checkpoint_suspended_bytes(entry->endpoint.state)) &&
         (!oldest || entry->lifetime.serial < oldest->lifetime.serial)) {
       oldest = entry;
     }
   }
   return oldest;
+}
+
+loom_serve_text_session_cache_entry_t* loom_serve_text_session_cache_oldest(
+    loom_serve_text_session_cache_t* cache,
+    const loom_serve_text_session_cache_entry_t* protected_entry) {
+  return loom_serve_text_session_cache_select_oldest(cache, protected_entry,
+                                                     false);
 }
 
 iree_status_t loom_serve_text_session_cache_submit(
@@ -163,13 +182,10 @@ void loom_serve_text_session_cache_publish(
   loom_serve_text_chat_completion_deinitialize(&session->completion);
 }
 
-void loom_serve_text_session_cache_release(
+static void loom_serve_text_session_cache_vacate(
     loom_serve_text_session_cache_t* cache,
-    loom_serve_text_session_cache_entry_t* entry,
-    loom_serve_text_telemetry_t* telemetry) {
+    loom_serve_text_session_cache_entry_t* entry) {
   const iree_host_size_t index = (iree_host_size_t)(entry - cache->entries);
-  loom_serve_text_telemetry_session_end(telemetry, &entry->lifetime);
-  loom_serve_text_checkpoint_entry_release(&entry->endpoint);
   --cache->count;
   if (index + 1 == cache->entry_extent) {
     while (cache->entry_extent &&
@@ -177,6 +193,95 @@ void loom_serve_text_session_cache_release(
       --cache->entry_extent;
     }
   }
+}
+
+void loom_serve_text_session_cache_release(
+    loom_serve_text_session_cache_t* cache,
+    loom_serve_text_session_cache_entry_t* entry,
+    loom_serve_text_telemetry_t* telemetry) {
+  loom_serve_text_telemetry_session_end(telemetry, &entry->lifetime);
+  loom_serve_text_checkpoint_entry_release(&entry->endpoint);
+  loom_serve_text_session_cache_vacate(cache, entry);
+}
+
+void loom_serve_text_session_cache_take(
+    loom_serve_text_session_cache_t* cache,
+    loom_serve_text_session_cache_entry_t* entry,
+    loom_serve_text_checkpoint_entry_t* out_endpoint,
+    loom_serve_text_session_lifetime_t* out_lifetime) {
+  *out_endpoint = entry->endpoint;
+  *out_lifetime = entry->lifetime;
+  memset(entry, 0, sizeof(*entry));
+  loom_serve_text_session_cache_vacate(cache, entry);
+}
+
+loom_serve_text_session_cache_entry_t* loom_serve_text_session_cache_insert(
+    loom_serve_text_session_cache_t* cache,
+    loom_serve_text_checkpoint_entry_t* endpoint,
+    loom_serve_text_session_lifetime_t* lifetime) {
+  if (cache->count >= cache->capacity) {
+    return NULL;
+  }
+  iree_host_size_t index = 0;
+  while (cache->entries[index].endpoint.state) {
+    ++index;
+  }
+  loom_serve_text_session_cache_entry_t* entry = &cache->entries[index];
+  entry->endpoint = *endpoint;
+  entry->lifetime = *lifetime;
+  memset(endpoint, 0, sizeof(*endpoint));
+  memset(lifetime, 0, sizeof(*lifetime));
+  ++cache->count;
+  cache->entry_extent = iree_max(cache->entry_extent, index + 1);
+  return entry;
+}
+
+loom_serve_text_session_cache_entry_t* loom_serve_text_session_cache_oldest_idle(
+    loom_serve_text_session_cache_t* cache,
+    const loom_serve_text_session_cache_entry_t* protected_entry) {
+  loom_serve_text_session_cache_entry_t* oldest = NULL;
+  for (iree_host_size_t i = 0; i < cache->entry_extent; ++i) {
+    loom_serve_text_session_cache_entry_t* entry = &cache->entries[i];
+    if (loom_serve_text_session_cache_entry_eligible(entry, protected_entry) &&
+        !loom_serve_text_checkpoint_suspended_bytes(entry->endpoint.state) &&
+        loom_serve_text_checkpoint_references(entry->endpoint.state) == 1 &&
+        (!oldest ||
+         loom_serve_text_session_lifetime_older(&entry->lifetime,
+                                                &oldest->lifetime))) {
+      oldest = entry;
+    }
+  }
+  return oldest;
+}
+
+loom_serve_text_session_t* loom_serve_text_session_cache_oldest_row(
+    loom_serve_text_session_cache_t* cache, iree_host_size_t row_count,
+    loom_serve_text_session_t* const* rows,
+    const loom_serve_text_session_t* protected_row) {
+  loom_serve_text_session_t* oldest = NULL;
+  for (iree_host_size_t i = 0; cache->capacity && i < row_count; ++i) {
+    loom_serve_text_session_t* row = rows[i];
+    if (loom_serve_text_session_cache_row_eligible(row, protected_row) &&
+        row->lifetime.name[0] &&
+        (!oldest || loom_serve_text_session_lifetime_older(&row->lifetime,
+                                                           &oldest->lifetime))) {
+      oldest = row;
+    }
+  }
+  return oldest;
+}
+
+loom_serve_text_session_t* loom_serve_text_session_cache_named_row(
+    loom_serve_text_session_cache_t* cache, iree_host_size_t row_count,
+    loom_serve_text_session_t* const* rows, const char* name,
+    const loom_serve_text_session_t* protected_row) {
+  for (iree_host_size_t i = 0; cache->capacity && i < row_count; ++i) {
+    if (loom_serve_text_session_cache_row_eligible(rows[i], protected_row) &&
+        name[0] && !strcmp(rows[i]->lifetime.name, name)) {
+      return rows[i];
+    }
+  }
+  return NULL;
 }
 
 bool loom_serve_text_session_cache_evict(
@@ -194,7 +299,7 @@ bool loom_serve_text_session_cache_evict(
     }
   }
   loom_serve_text_session_cache_entry_t* cached =
-      loom_serve_text_session_cache_oldest(cache, protected_entry);
+      loom_serve_text_session_cache_select_oldest(cache, protected_entry, true);
   if (cached &&
       (!oldest || cached->lifetime.serial < oldest->lifetime.serial)) {
     loom_serve_text_session_cache_release(cache, cached, telemetry);

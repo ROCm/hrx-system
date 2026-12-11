@@ -20,6 +20,7 @@ void loom_serve_text_state_initialize(const loom_serve_text_options_t* options,
       .row_count = options->row_count,
       .cache.capacity = options->pool_capacity,
       .checkpoints.capacity = (uint32_t)options->checkpoint_capacity,
+      .spill = options->spill,
   };
   loom_runtime_retirement_initialize(&out_state->retirement);
 }
@@ -58,6 +59,23 @@ iree_status_t loom_serve_text_state_allocate(
       loom_runtime_host_block_pool(loom_runtime_device_host(device)),
       &state->row_records);
   state->execution = execution;
+  if (state->spill.directory.size) {
+    // A parked snapshot is pages in logical order and one recurrent slot; a
+    // file of another page or slot layout cannot be restored.
+    const uint64_t layout[] = {
+        state->storage.block_size,        state->storage.page_bytes,
+        state->storage.recurrent.length,  state->storage.recurrent.stride,
+        state->storage.carry_stride,      state->storage.region_count,
+    };
+    uint64_t identity = state->spill.identity ^ 14695981039346656037ull;
+    const uint8_t* bytes = (const uint8_t*)layout;
+    for (iree_host_size_t i = 0; i < sizeof(layout); ++i) {
+      identity = (identity ^ bytes[i]) * 1099511628211ull;
+    }
+    state->spill.identity = identity;
+    IREE_RETURN_IF_ERROR(loom_runtime_snapshot_store_create(
+        &state->spill, state->host_allocator, &state->spill_store));
+  }
   state->memory.pool = loom_runtime_pool_memory(pool);
   if (state->memory.pool) {
     IREE_RETURN_IF_ERROR(iree_hal_semaphore_create(
@@ -413,6 +431,8 @@ iree_status_t loom_serve_text_state_deinitialize(
     }
   }
   if (iree_status_is_ok(status)) {
+    loom_runtime_snapshot_store_destroy(state->spill_store);
+    state->spill_store = NULL;
     loom_runtime_retirement_deinitialize(&state->retirement);
     loom_runtime_storage_deinitialize(&state->declared_storage,
                                       state->host_allocator);

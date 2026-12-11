@@ -36,6 +36,9 @@ typedef struct loom_serve_text_pending_queue_t {
   iree_host_size_t count;
   // Maximum queued requests, allocated once during initialization.
   iree_host_size_t capacity;
+  // Ring sequences of the queued requests, filled by
+  // loom_serve_text_pending_queue_held.
+  loom_serve_text_shard_sequence_t* held;
   // Replaceable selection policy, independent of request/storage ownership.
   loom_serve_text_admission_t admission;
   // Scheduler-owned attempt retained through CPU preparation and reservation.
@@ -55,6 +58,9 @@ typedef struct loom_serve_text_pending_queue_t {
     loom_serve_text_prefix_entry_t* prefix;
     // Outgoing row pin awaiting readiness before logical ownership moves.
     loom_serve_text_session_cache_entry_t* detaching;
+    // Row whose history that pin detaches: the selected row, or an idle one
+    // whose history must become a park candidate.
+    loom_serve_text_session_t* retaining;
     // Cold image payload before the current reservation attempt.
     iree_host_size_t restored_bytes;
   } prepared;
@@ -70,6 +76,11 @@ iree_status_t loom_serve_text_pending_queue_initialize(
 
 // All request consumers and their CPU/device/media borrowers have retired.
 void loom_serve_text_pending_queue_deinitialize(
+    loom_serve_text_pending_queue_t* queue);
+
+// Fills held with the ring sequences of the queued requests and returns their
+// count.
+iree_host_size_t loom_serve_text_pending_queue_held(
     loom_serve_text_pending_queue_t* queue);
 
 // Both ingress paths validate names against the actual rows, queued requests,
@@ -90,6 +101,7 @@ void loom_serve_text_pending_queue_push(
     loom_serve_text_protocol_t protocol, iree_string_view_t body,
     iree_string_view_t name, loom_serve_text_checkpoint_entry_t* checkpoint,
     const loom_serve_text_sequence_t* sequence,
+    loom_serve_text_shard_sequence_t ring_sequence,
     loom_serve_text_receipt_t receipt);
 
 // Resolves the selected request's exact completed frontier without acquiring
@@ -98,17 +110,29 @@ loom_serve_text_input_prefix_t loom_serve_text_pending_queue_prefix(
     const loom_serve_text_pending_queue_t* queue,
     const loom_serve_text_session_t* session);
 
+// Renders the selected request's chat once, before its row is chosen, so
+// selection can find the row holding its transcript. Encoding has no chat.
+// Request rejection returns OK with an owned diagnostic in out_rejection.
+iree_status_t loom_serve_text_pending_queue_parse(
+    loom_serve_text_pending_queue_t* queue, iree_string_view_t name,
+    iree_host_size_t default_max_tokens, iree_status_t* out_rejection);
+
 // Finite CPU preparation under the scheduler's exclusive source invocation
-// loan. Renders once and publishes the selected idle row only after release.
+// loan, after the chat is rendered. Publishes the selected idle row only after
+// release.
 // The supplied rows and logical geometry remain immutable during this loan;
-// no concurrent physical-pool usage or admission state is read. Request
-// rejection returns OK with an owned diagnostic in out_rejection; terminal
-// source/host failure returns through the function result.
+// no concurrent physical-pool usage or admission state is read.
+// pinned_row is the ring's row of record for this request, or
+// LOOM_SERVE_TEXT_SHARD_ROW_NONE for an unsharded deployment. The prefix this
+// resolves is a property of the row the request will actually occupy, so
+// selecting a different one here would tokenize against the wrong frontier.
+// Request rejection returns OK with an owned diagnostic in out_rejection;
+// terminal source/host failure returns through the function result.
 iree_status_t loom_serve_text_pending_queue_prepare(
     loom_serve_text_pending_queue_t* queue, iree_string_view_t name,
-    iree_host_size_t default_max_tokens, iree_host_size_t row_count,
-    loom_serve_text_session_t* const* sessions,
-    const loom_serve_text_pool_usage_t* geometry, iree_status_t* out_rejection);
+    iree_host_size_t row_count, loom_serve_text_session_t* const* sessions,
+    const loom_serve_text_pool_usage_t* geometry, iree_host_size_t pinned_row,
+    iree_status_t* out_rejection);
 
 // Transfers the prepared request and any cached logical history into its row
 // after successful native reservation. CPU/device/media loans have retired;
@@ -136,10 +160,14 @@ void loom_serve_text_pending_queue_cancel(
 // rows_borrowed protects prepared row leases during CPU selection; unrelated
 // host-only requests can still release their queue credit and session names.
 // Returns whether any request retired; it never waits for a borrower.
+// |release|, when set, runs on each request before it is cancelled.
 bool loom_serve_text_pending_queue_cancel_failed(
     loom_serve_text_pending_queue_t* queue,
     const loom_serve_text_pending_request_t* borrowed, bool rows_borrowed,
-    loom_serve_text_media_projector_t* projector);
+    loom_serve_text_media_projector_t* projector,
+    void (*release)(void* self,
+                    const loom_serve_text_pending_request_t* request),
+    void* release_self);
 
 #ifdef __cplusplus
 }  // extern "C"

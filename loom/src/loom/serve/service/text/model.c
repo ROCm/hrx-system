@@ -133,7 +133,8 @@ static void loom_serve_text_load_prepare_weights(loom_serve_text_load_t* load) {
     status = loom_runtime_weights_prepare_async(
         model->parameters.plans[i], host, model->jit, model->command_mode,
         &load->options.sources, model->parameters.sources[i],
-        model->source.parameter_sources, loom_serve_text_load_complete, load);
+        load->options.options, model->source.parameter_sources,
+        loom_serve_text_load_complete, load);
     accepted += iree_status_is_ok(status) ? 1 : 0;
   }
   iree_slim_mutex_lock(&load->event.mutex);
@@ -179,6 +180,31 @@ static iree_status_t loom_serve_text_load_prepare(
       model->host_allocator, stage_count, sizeof(*model->stages),
       (void**)&model->stages));
   model->stage_count = stage_count;
+  // Ring regions are reserved here, on this preparation worker, and not at the
+  // point they are used. A device-pool reservation submits a materialize
+  // transaction that needs device progress, so it cannot run on the serialized
+  // owner turn AT ANY TIMEOUT - the owner is the thread that would have had to
+  // make that progress. Shortening the timeout does not help: pool.h bounds the
+  // capacity wait and the death-frontier wait, not the materialize itself. This
+  // is the first moment the declared geometry exists, and a worker may block.
+  if (model->shards > 1 && options->shard_regions) {
+    const iree_host_size_t declared =
+        loom_runtime_preparation_storage_count(model->source.preparation);
+    if (declared <= LOOM_SERVE_TEXT_SHARD_RECEIVED_ROOT) {
+      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                              "shard %" PRIhsz " of %" PRIhsz
+                              " declares %" PRIhsz
+                              " cold roots, too few for a ring",
+                              model->shard, model->shards, declared);
+    }
+    const loom_runtime_preparation_storage_t* declaration =
+        loom_runtime_preparation_storage(model->source.preparation,
+                                         LOOM_SERVE_TEXT_SHARD_PUBLISHED_ROOT);
+    IREE_RETURN_IF_ERROR(options->shard_regions(
+        options->shard_user_data, (iree_device_size_t)declaration->byte_length,
+        (iree_device_size_t)declaration->alignment, &model->published_root,
+        &model->peer_published_root, &model->flag_root));
+  }
   return iree_ok_status();
 }
 
@@ -284,6 +310,129 @@ static iree_status_t loom_serve_text_load_activate(
   return loom_serve_text_warmup_status(model->warmup);
 }
 
+// Cold declarations a sharded residency adopts instead of allocating, for a
+// ring whose owner supplies the regions. A ring that moves its partials by
+// copy exchange supplies none: both roots are then ordinary local allocations
+// and this is never reached. The ordinals and extents are read from the model
+// program's own declarations rather than written here, so what the service
+// adopts into is that program's declaration order.
+static iree_status_t loom_serve_text_shard_adoptions(
+    const loom_serve_text_model_t* model, iree_host_size_t capacity,
+    loom_runtime_storage_adoption_t* adoptions, iree_host_size_t* out_count) {
+  *out_count = 0;
+  // Each supplied region satisfies the declaration at its own ordinal, so the
+  // highest ordinal supplied is what the model program has to have declared.
+  const iree_host_size_t declared =
+      loom_runtime_preparation_storage_count(model->source.preparation);
+  const iree_host_size_t highest = model->flag_root
+                                       ? LOOM_SERVE_TEXT_SHARD_FLAG_ROOT
+                                       : LOOM_SERVE_TEXT_SHARD_RECEIVED_ROOT;
+  if (declared <= highest) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "shard %" PRIhsz " of %" PRIhsz
+                            " requires a model program declaring %" PRIhsz
+                            " ring roots, not %" PRIhsz " cold roots",
+                            model->shard, model->shards, highest + 1, declared);
+  }
+  const iree_host_size_t required =
+      1 + (model->published_root ? 1 : 0) + (model->flag_root ? 1 : 0);
+  if (capacity < required) {
+    return iree_make_status(IREE_STATUS_OUT_OF_RANGE,
+                            "shard adoption set needs %" PRIhsz " entries",
+                            required);
+  }
+  if (model->published_root) {
+    adoptions[(*out_count)++] = (loom_runtime_storage_adoption_t){
+        .ordinal = LOOM_SERVE_TEXT_SHARD_PUBLISHED_ROOT,
+        .buffer = model->published_root,
+    };
+  }
+  if (!model->peer_published_root) {
+    return iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
+                            "shard %" PRIhsz " of %" PRIhsz
+                            " was never supplied the partial it consumes",
+                            model->shard, model->shards);
+  }
+  adoptions[(*out_count)++] = (loom_runtime_storage_adoption_t){
+      .ordinal = LOOM_SERVE_TEXT_SHARD_RECEIVED_ROOT,
+      .buffer = model->peer_published_root,
+  };
+  if (model->flag_root) {
+    // The whole reservation, so the model program addresses every slot it
+    // needs from its own shard identity instead of the service choosing which
+    // peer this card observes.
+    adoptions[(*out_count)++] = (loom_runtime_storage_adoption_t){
+        .ordinal = LOOM_SERVE_TEXT_SHARD_FLAG_ROOT,
+        .buffer = model->flag_root,
+    };
+  }
+  return iree_ok_status();
+}
+
+// Primes this ring's ordering words before the model can run a step.
+//
+// The reservation is one 4096-byte page per shard, slot i at i * 4096, holding
+// two protocol words: word 0 is how far a card has PUBLISHED and word 1 how far
+// it has CONSUMED. The rest of each page is reserved. A card waits on its
+// peer's published word before reading that peer's partial, and on its peer's
+// consumed word before overwriting its own, which is what keeps a card arriving
+// at the next reduce from overwriting a region a slower peer is still reading.
+//
+// Every word starts at zero because both are monotone counters whose waits
+// compare (int32)(peer - own) >= 0 rather than peer >= own. Zero on every card
+// is what makes the first comparison of both waits true on a cold start, and
+// the difference form is what keeps them true forever instead of failing when a
+// counter wraps. A nonzero prime would quietly fail that first comparison,
+// which is a wedge rather than an error, so the fill covers the whole
+// reservation rather than the words the protocol happens to use today.
+//
+// The fill is submitted on this residency's own execution and never joined
+// here. loom_runtime_execution_execute chains every submission on that
+// execution's work semaphore, so each card's own later work already waits for
+// its own fill by construction. Joining it instead would block the serialized
+// owner inside a preparation turn, which the owner contract forbids - "never
+// joins CPU or device work" - and deadlocks: the execution timeline being
+// drained contains initialization whose progress needs later owner turns.
+//
+// Ordering ACROSS cards therefore rests on a property a sharded model needs
+// anyway: no request runs until every shard of the ring is ready, and a shard's
+// readiness includes its own fill. A ring whose admission opened on one card
+// before another had primed could observe an unwritten slot, so that is a
+// requirement on admission rather than something this fill establishes.
+//
+// Ordering storage admits only the family that both transfers and executes
+// atomics, which is not the pure-transfer lane a model's transfers ordinarily
+// take. Routing it is not this caller's problem: binding_plan_transfer sends a
+// batch within LOOM_RUNTIME_EXECUTION_LOCAL_TRANSFER_LIMIT to the dispatch
+// queue, and for anything larger its accessibility check moves a batch whose
+// pool refuses the selected family to the other queue anyway. So an ordinary
+// transfer reaches this storage at any ring size.
+static iree_status_t loom_serve_text_shard_prime(
+    loom_serve_text_model_t* model) {
+  if (!model->flag_root) {
+    return iree_ok_status();
+  }
+  const iree_hal_fill_region_t region = {
+      .row_length = iree_hal_buffer_byte_length(model->flag_root),
+      .row_count = 1,
+      .slice_count = 1,
+  };
+  const uint32_t zero = 0;
+  const iree_hal_transfer_operation_t fill = {
+      .type = IREE_HAL_TRANSFER_OPERATION_TYPE_FILL,
+      .fill =
+          {
+              .target_buffer = model->flag_root,
+              .target_offset = 0,
+              .region = &region,
+              .pattern = &zero,
+              .pattern_length = sizeof(zero),
+          },
+  };
+  uint64_t work = 0;
+  return loom_runtime_execution_transfer(model->execution, 1, &fill, &work);
+}
+
 static iree_status_t loom_serve_text_load_link(loom_serve_text_load_t* load) {
   loom_serve_text_model_t* model = load->model;
   iree_arena_initialize(loom_runtime_host_block_pool(
@@ -291,12 +440,24 @@ static iree_status_t loom_serve_text_load_link(loom_serve_text_load_t* load) {
                         &model->row_records);
   iree_status_t status = iree_ok_status();
   IREE_RETURN_IF_ERROR(loom_serve_text_state_allocate(
-      &model->state, model->device_owner, model->pool, model->execution));
+      &model->state, model->device_owner,
+      load->options.state_pool ? load->options.state_pool : model->pool,
+      model->execution));
+  // Adoption is selected by an owner supplying the predecessor's region, not by
+  // the shard count: a copy-exchange ring and a whole-model residency both
+  // materialize every declaration from this residency's own storage owner.
+  loom_runtime_storage_adoption_t adoptions[3];
+  iree_host_size_t adoption_count = 0;
+  if (model->peer_published_root) {
+    IREE_RETURN_IF_ERROR(loom_serve_text_shard_adoptions(
+        model, IREE_ARRAYSIZE(adoptions), adoptions, &adoption_count));
+  }
   IREE_RETURN_IF_ERROR(loom_runtime_storage_initialize(
       model->source.preparation, loom_runtime_device_group(model->device_owner),
-      model->execution, loom_runtime_pool_storage(model->pool),
-      &model->state.retirement, model->host_allocator,
-      &model->state.declared_storage));
+      model->execution, loom_runtime_pool_storage(model->pool), adoption_count,
+      adoption_count ? adoptions : NULL, &model->state.retirement,
+      model->host_allocator, &model->state.declared_storage));
+  IREE_RETURN_IF_ERROR(loom_serve_text_shard_prime(model));
   IREE_RETURN_IF_ERROR(
       iree_allocator_malloc_array(model->host_allocator, model->row_count,
                                   sizeof(*model->rows), (void**)&model->rows));
@@ -394,7 +555,8 @@ iree_status_t loom_serve_text_load_allocate(
       options->cache.prefix_capacity == LOOM_SERVE_TEXT_CACHE_AUTOMATIC
           ? 0
           : options->cache.prefix_capacity;
-  const bool pooled = options->pool_capacity || options->cache_limit_bytes;
+  const bool pooled = options->pool_capacity || options->cache_limit_bytes ||
+                      options->state_bytes;
   const bool automatic_cache =
       options->cache.target_bytes &&
       (options->cache.session_capacity == LOOM_SERVE_TEXT_CACHE_AUTOMATIC ||
@@ -419,12 +581,26 @@ iree_status_t loom_serve_text_load_allocate(
       (options->checkpoint_capacity && !pooled) ||
       (options->cache_reservation_limit_bytes && !pooled) ||
       (options->pool_capacity && options->cache_limit_bytes) ||
+      (options->state_bytes &&
+       (options->pool_capacity || options->cache_limit_bytes ||
+        options->cache_reservation_limit_bytes || !options->state_pool)) ||
+      (options->state_pool && loom_runtime_pool_memory(options->state_pool)) ||
       (pooled && !options->span_capacity)) {
     return iree_make_status(
         IREE_STATUS_INVALID_ARGUMENT,
         "invalid model capacities; pooled KV and drafting "
         "require a positive span budget, "
         "and draft depth must fit the result token capacity");
+  }
+  // A shard identity is qualified before any allocation: an index outside its
+  // own ring names no predecessor to consume and no successor to publish to,
+  // so it has no partial state worth owning. Supplied ring regions are
+  // optional and are qualified against the declarations when they are adopted.
+  if (options->shards && options->shard >= options->shards) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "shard %" PRIhsz " is outside a ring of %" PRIhsz
+                            " cards",
+                            options->shard, options->shards);
   }
   if (options->draft_depth >= options->prefill_capacity) {
     return iree_make_status(
@@ -454,6 +630,8 @@ iree_status_t loom_serve_text_load_allocate(
     model->dispatch = loom_runtime_device_dispatch_queue(device);
     model->transfer = loom_runtime_device_transfer_queue(device);
     model->row_count = options->row_count;
+    model->shards = iree_max(options->shards, 1u);
+    model->shard = options->shard;
     model->draft_depth = options->draft_depth;
     model->command_mode = loom_runtime_device_command_mode(device);
     loom_serve_text_state_initialize(options, host_allocator, &model->state);
@@ -586,7 +764,8 @@ iree_status_t loom_serve_text_load_advance(loom_serve_text_load_t* load,
         }
         if (iree_status_is_ok(status) &&
             model->source.mode == LOOM_SERVE_TEXT_MODE_GENERATE) {
-          status = loom_serve_text_source_resolve_tokenizer(&model->source);
+          status = loom_serve_text_source_resolve_tokenizer(
+              &model->source, load->options.nonspecial_tokens);
         }
         if (iree_status_is_ok(status)) {
           iree_slim_mutex_lock(&load->event.mutex);
@@ -909,6 +1088,11 @@ const iree_tokenizer_t* loom_serve_text_model_tokenizer(
   return loom_runtime_tokenizer_value(model->source.tokenizer);
 }
 
+const loom_serve_text_nonspecial_tokens_t*
+loom_serve_text_model_nonspecial_tokens(const loom_serve_text_model_t* model) {
+  return &model->source.nonspecial_tokens;
+}
+
 loom_serve_text_mode_t loom_serve_text_model_mode(
     const loom_serve_text_model_t* model) {
   return model->source.mode;
@@ -931,6 +1115,16 @@ const loom_serve_text_chat_policy_t* loom_serve_text_model_chat_policy(
 iree_host_size_t loom_serve_text_model_context_capacity(
     const loom_serve_text_model_t* model) {
   return model->context_capacity;
+}
+
+iree_host_size_t loom_serve_text_model_shards(
+    const loom_serve_text_model_t* model) {
+  return model->shards;
+}
+
+iree_host_size_t loom_serve_text_model_shard(
+    const loom_serve_text_model_t* model) {
+  return model->shard;
 }
 
 iree_host_size_t loom_serve_text_model_draft_depth(
@@ -959,6 +1153,7 @@ loom_serve_text_pool_usage_t loom_serve_text_model_pool_usage(
       model->state.cache.pool.capacity - model->state.cache.pool.available;
   loom_serve_text_pool_usage_t usage = {
       .block_size = model->state.storage.block_size,
+      .page_bytes = model->state.storage.page_bytes,
       .capacity = model->state.cache.capacity,
       .available =
           model->state.cache.capacity -
@@ -973,6 +1168,11 @@ loom_serve_text_pool_usage_t loom_serve_text_model_pool_usage(
     }
   }
   return usage;
+}
+
+bool loom_serve_text_model_state_shares_pool(
+    const loom_serve_text_model_t* model) {
+  return model->state.pool == model->pool;
 }
 
 iree_host_size_t loom_serve_text_model_prefill_capacity(

@@ -245,6 +245,7 @@ loom_cc_library(
     testonly = True,
     srcs = [
         "checkpoint_test.cc",
+        "parking_service_test.cc",
         "reservation_test.cc",
         "retention_test.cc",
         "state_reservation_test.cc",
@@ -253,11 +254,17 @@ loom_cc_library(
     visibility = ["//loom/src/loom/serve:implementation"],
     deps = [
         ":model",
+        ":parked",
+        ":ring_decision",
+        ":ring_plan",
+        ":ring_suspension",
         ":source_service_fixture",
+        ":telemetry",
         "//loom/src/loom/runtime/device",
         "//loom/src/loom/runtime/execution",
         "//loom/src/loom/runtime/host",
         "//loom/src/loom/runtime/storage:memory",
+        "//loom/src/loom/runtime/storage:spill_policy",
         "//loom/src/loom/runtime/testing:device",
         "//loom/src/loom/runtime/testing:native_allocator",
         "//runtime/src/iree/base",
@@ -815,6 +822,7 @@ loom_cc_library(
         ":capture",
         ":chat",
         ":epoch_upload",
+        ":nonspecial_tokens",
         ":storage",
         ":storage_bounds",
         ":tool_xml",
@@ -862,6 +870,29 @@ loom_cc_library(
         "//runtime/src/iree/tokenizer",
         "//runtime/src/iree/tokenizer/vocab",
         "//runtime/src/iree/vm",
+    ],
+)
+
+loom_cc_library(
+    name = "nonspecial_tokens",
+    srcs = ["nonspecial_tokens.c"],
+    hdrs = ["nonspecial_tokens.h"],
+    deps = [
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/base/internal:json",
+        "//runtime/src/iree/tokenizer",
+        "//runtime/src/iree/tokenizer/vocab",
+    ],
+)
+
+loom_cc_test(
+    name = "nonspecial_tokens_test",
+    srcs = ["nonspecial_tokens_test.cc"],
+    deps = [
+        ":nonspecial_tokens",
+        "//runtime/src/iree/testing:gtest",
+        "//runtime/src/iree/testing:gtest_main",
+        "//runtime/src/iree/tokenizer/format/huggingface:tokenizer_json",
     ],
 )
 
@@ -983,6 +1014,117 @@ loom_cc_library(
 )
 
 loom_cc_library(
+    name = "shard",
+    hdrs = ["shard.h"],
+    deps = [
+        "//runtime/src/iree/base",
+    ],
+)
+
+loom_cc_library(
+    name = "mirror",
+    srcs = ["mirror.c"],
+    hdrs = ["mirror.h"],
+    visibility = ["//visibility:private"],
+    deps = [
+        ":chat",
+        ":consumer",
+        ":shard",
+        "//runtime/src/iree/base",
+    ],
+)
+
+loom_cc_library(
+    name = "ring_control",
+    srcs = ["ring_control.c"],
+    hdrs = ["ring_control.h"],
+    visibility = ["//visibility:private"],
+    deps = [
+        ":checkpoint_control",
+        ":shard",
+        ":telemetry",
+        "//runtime/src/iree/base",
+    ],
+)
+
+loom_cc_library(
+    name = "ring_decision",
+    srcs = ["ring_decision.c"],
+    hdrs = ["ring_decision.h"],
+    deps = [
+        ":shard",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/base/threading",
+    ],
+)
+
+loom_cc_test(
+    name = "ring_decision_test",
+    srcs = ["ring_decision_test.cc"],
+    deps = [
+        ":ring_decision",
+        ":shard",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/testing:gtest",
+        "//runtime/src/iree/testing:gtest_main",
+    ],
+)
+
+loom_cc_library(
+    name = "ring_plan",
+    srcs = ["ring_plan.c"],
+    hdrs = ["ring_plan.h"],
+    deps = ["//runtime/src/iree/base"],
+)
+
+loom_cc_test(
+    name = "ring_plan_test",
+    srcs = ["ring_plan_test.cc"],
+    deps = [
+        ":ring_plan",
+        "//runtime/src/iree/testing:gtest",
+        "//runtime/src/iree/testing:gtest_main",
+    ],
+)
+
+loom_cc_library(
+    name = "ring_suspension",
+    srcs = ["ring_suspension.c"],
+    hdrs = ["ring_suspension.h"],
+    deps = [
+        ":shard",
+        "//runtime/src/iree/base",
+    ],
+)
+
+loom_cc_test(
+    name = "ring_suspension_test",
+    srcs = ["ring_suspension_test.cc"],
+    deps = [
+        ":ring_suspension",
+        ":shard",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/testing:gtest",
+        "//runtime/src/iree/testing:gtest_main",
+    ],
+)
+
+loom_cc_test(
+    name = "ring_control_test",
+    srcs = ["ring_control_test.cc"],
+    deps = [
+        ":checkpoint_control",
+        ":ring_control",
+        ":shard",
+        ":telemetry",
+        "//loom/src/loom/service/telemetry:record",
+        "//runtime/src/iree/base",
+        "//runtime/src/iree/testing:gtest",
+        "//runtime/src/iree/testing:gtest_main",
+    ],
+)
+
+loom_cc_library(
     name = "stream",
     srcs = ["stream.c"],
     hdrs = ["stream.h"],
@@ -1015,7 +1157,9 @@ loom_cc_library(
         ":consumer",
         ":media_projector",
         ":model",
+        ":nonspecial_tokens",
         ":sequence",
+        ":shard",
         "//loom/src/loom/runtime/host:clock",
         "//loom/src/loom/service:inspection",
         "//loom/src/loom/service/telemetry:record",
@@ -1101,6 +1245,51 @@ loom_cc_library(
 )
 
 loom_cc_library(
+    name = "parked",
+    srcs = ["parked.c"],
+    hdrs = ["parked.h"],
+    visibility = ["//visibility:private"],
+    deps = [
+        ":chat",
+        ":checkpoint_registry",
+        ":model",
+        ":session",
+        ":session_cache",
+        ":telemetry",
+        "//loom/src/loom/runtime/storage:snapshot",
+        "//runtime/src/iree/base",
+    ],
+)
+
+loom_cc_library(
+    name = "eviction",
+    srcs = ["eviction.c"],
+    hdrs = ["eviction.h"],
+    visibility = ["//visibility:private"],
+    deps = [
+        ":model",
+        ":parked",
+        ":prefix_cache",
+        ":session_cache",
+        ":shard",
+        "//loom/src/loom/runtime/execution",
+        "//loom/src/loom/runtime/storage:spill_policy",
+        "//runtime/src/iree/base",
+    ],
+)
+
+loom_cc_test(
+    name = "eviction_test",
+    srcs = ["eviction_test.cc"],
+    deps = [
+        ":eviction",
+        "//loom/src/loom/runtime/storage:spill_policy",
+        "//runtime/src/iree/testing:gtest",
+        "//runtime/src/iree/testing:gtest_main",
+    ],
+)
+
+loom_cc_library(
     name = "prefix_cache",
     srcs = ["prefix_cache.c"],
     hdrs = ["prefix_cache.h"],
@@ -1110,6 +1299,16 @@ loom_cc_library(
         ":model",
         "//loom/src/loom/runtime/execution",
         "//runtime/src/iree/base",
+    ],
+)
+
+loom_cc_test(
+    name = "prefix_cache_test",
+    srcs = ["prefix_cache_test.cc"],
+    deps = [
+        ":prefix_cache",
+        "//runtime/src/iree/testing:gtest",
+        "//runtime/src/iree/testing:gtest_main",
     ],
 )
 
@@ -1294,6 +1493,7 @@ loom_cc_library(
         ":pending_continuation",
         ":schedule",
         ":sequence",
+        ":shard",
         ":telemetry",
         "//loom/src/loom/runtime/telemetry:stream",
         "//loom/src/loom/service/telemetry:record",
@@ -1307,6 +1507,7 @@ loom_cc_library(
     hdrs = ["pending_queue.h"],
     visibility = ["//visibility:private"],
     deps = [
+        ":mirror",
         ":admission",
         ":chat",
         ":checkpoint_registry",
@@ -1320,6 +1521,7 @@ loom_cc_library(
         ":sequence",
         ":session",
         ":session_cache",
+        ":shard",
         ":telemetry",
         "//loom/src/loom/runtime/parameter:residency",
         "//loom/src/loom/runtime/telemetry:stream",
@@ -1347,6 +1549,8 @@ loom_cc_library(
 loom_cc_library(
     name = "service",
     srcs = [
+        "preemption.c",
+        "preemption.h",
         "request_admission.c",
         "request_admission.h",
         "service.c",
@@ -1366,21 +1570,26 @@ loom_cc_library(
         ":checkpoint_request",
         ":consumer",
         ":epoch",
+        ":eviction",
         ":heartbeat",
         ":http",
         ":input",
         ":input_count",
         ":media_projector",
+        ":mirror",
         ":model",
         ":packing",
+        ":parked",
         ":pending_continuation",
         ":pending_queue",
         ":pending_request",
         ":prefix_cache",
         ":reconfiguration",
+        ":ring_control",
         ":sequence",
         ":session",
         ":session_cache",
+        ":shard",
         ":stream",
         ":telemetry",
         "//loom/src/loom/runtime:wake",
@@ -1390,6 +1599,7 @@ loom_cc_library(
         "//loom/src/loom/runtime/host",
         "//loom/src/loom/runtime/host:readiness",
         "//loom/src/loom/runtime/host:timer",
+        "//loom/src/loom/runtime/storage:spill_policy",
         "//loom/src/loom/runtime/telemetry:sample",
         "//loom/src/loom/runtime/telemetry:stream",
         "//loom/src/loom/serve/media:image_codec",

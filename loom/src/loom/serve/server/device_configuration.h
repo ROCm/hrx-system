@@ -12,6 +12,14 @@
 extern "C" {
 #endif
 
+// Key of the group-owned ordering pool a multi-device application creates for
+// cross-device exchange. A flag pool authors no policy at all - placement,
+// backing, budget and atomics are all fixed by what ordering storage has to be
+// - so it is an implementation detail of a multi-device group rather than
+// anything a deployment declares. The key is reserved: parsing rejects it as an
+// authored pool name so the created pool can never be shadowed.
+#define LOOM_SERVE_DEVICE_EXCHANGE_POOL "loom.exchange"
+
 typedef struct loom_serve_pool_configuration_t {
   // Machine-local key and resolved consumer membership.
   loom_runtime_pool_binding_t binding;
@@ -41,7 +49,11 @@ typedef struct loom_serve_device_configuration_t {
 // Parses independent nonempty "devices" and "pools" maps. Device entries
 // contain a HAL "uri". Pool entries name a nonempty "devices" array and support
 // pool_backing, weight_slab_bytes, state_slab_bytes, memory_bytes,
-// memory_prewarm_bytes, workspace_idle_ms, parameter_idle_ms, and placement.
+// memory_prewarm_bytes, workspace_idle_ms, parameter_idle_ms, placement, and
+// the boolean uncached. "uncached":true requires dispatch access to uncached
+// memory, for pools whose published data must be visible to a system-scope
+// acquire without an L2 write-back; it needs "pool_backing":"fixed" and no
+// memory_bytes, and is rejected at parse time otherwise.
 // Placement takes one selector: {"device":"key"} names a device's allocation
 // domain, or {"host_numa":N} names an OS NUMA node. Device keys
 // resolve independently of consumer membership; the sealed group later resolves
@@ -61,8 +73,13 @@ iree_status_t loom_serve_device_configuration_initialize(
     iree_string_view_t json, iree_allocator_t host_allocator,
     loom_serve_device_configuration_t* out_configuration);
 
-// Constructs one device named "device" and one pool named "pool", with the
-// same defaults as JSON. Copies the URI; does not resolve or open hardware.
+// Size of the "state" pool of a single-device configuration unless overridden.
+#define LOOM_SERVE_DEVICE_CONFIGURATION_STATE_BYTES (256ull * 1024 * 1024)
+
+// Constructs one device named "device", one pool named "pool" with the same
+// defaults as JSON, and one fixed pool named "state" of
+// LOOM_SERVE_DEVICE_CONFIGURATION_STATE_BYTES holding text state. Copies the
+// URI; does not resolve or open hardware.
 iree_status_t loom_serve_device_configuration_initialize_uri(
     iree_string_view_t uri, iree_allocator_t host_allocator,
     loom_serve_device_configuration_t* out_configuration);
@@ -76,6 +93,13 @@ iree_status_t loom_serve_device_configuration_set_wait_mode(
 
 void loom_serve_device_configuration_deinitialize(
     loom_serve_device_configuration_t* configuration);
+
+// Borrowed ordering pool of an application group, found by its reserved key.
+// NULL when the group has one device, and when no exchange lane was available
+// on every member: an absent lane is not a device failure, so creation leaves
+// the inventory without this pool and the ring that needs it says so.
+loom_runtime_pool_t* loom_serve_device_group_exchange_pool(
+    const loom_runtime_device_group_t* group);
 
 #ifdef __cplusplus
 }  // extern "C"

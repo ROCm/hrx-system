@@ -28,13 +28,30 @@ typedef struct loom_serve_text_prefix_entry_t {
   loom_serve_text_chat_media_identity_t media;
   // Monotonic last successful admission or capture, for cold LRU eviction.
   uint64_t serial;
+  // Time of that admission or capture, for oldest-idle-first parking.
+  iree_time_t last_active_time;
   // Prepared requests borrowing this immutable record across media work.
   iree_host_size_t pending;
 } loom_serve_text_prefix_entry_t;
 
+// A prefill frontier moved out of device memory into the snapshot store,
+// holding no endpoint record until a request that extends it wakes it.
+typedef struct loom_serve_text_prefix_parked_t {
+  struct loom_serve_text_prefix_parked_t* next;
+  // Owned token IDs that produced the frontier.
+  int32_t* tokens;
+  iree_host_size_t count;
+  loom_serve_text_parked_state_t state;
+} loom_serve_text_prefix_parked_t;
+
 typedef struct loom_serve_text_prefix_cache_t {
   // Allocator owning records and their compact token copies.
   iree_allocator_t host_allocator;
+  // Model whose snapshot store parks evicted frontiers, or NULL to release
+  // them.
+  loom_serve_text_model_t* model;
+  // Parked frontiers, newest first, at most capacity of them.
+  loom_serve_text_prefix_parked_t* parked;
   // Fixed records mutated only by the serialized service owner.
   loom_serve_text_prefix_entry_t* entries;
   // Configured endpoint bound; zero disables lookup and capture.
@@ -58,6 +75,63 @@ void loom_serve_text_prefix_cache_reset(loom_serve_text_prefix_cache_t* cache,
 void loom_serve_text_prefix_cache_deinitialize(
     loom_serve_text_prefix_cache_t* cache);
 
+// Lets pressure park records through model's snapshot store from now on: a
+// record evicted for room or displaced by a wake is parked when nothing else
+// holds it. A record displaced by a new capture is released.
+void loom_serve_text_prefix_cache_enable_parking(
+    loom_serve_text_prefix_cache_t* cache, loom_serve_text_model_t* model);
+
+// Whether pressure may suspend entry and park it: a resident frontier without
+// media that nothing else references, borrows or protects.
+bool loom_serve_text_prefix_cache_is_parkable(
+    const loom_serve_text_prefix_cache_t* cache,
+    const loom_serve_text_prefix_entry_t* entry,
+    const loom_serve_text_prefix_entry_t* protected_entry);
+
+// Identity of a frontier's tokens. Every shard of a ring captures the same
+// frontiers from the same tokens, so this names one on all of them, which a
+// record's serial does not.
+uint64_t loom_serve_text_prefix_cache_identity(const int32_t* tokens,
+                                               iree_host_size_t count);
+
+// Finds the resident record of count tokens with identity, or NULL.
+loom_serve_text_prefix_entry_t* loom_serve_text_prefix_cache_find_identity(
+    loom_serve_text_prefix_cache_t* cache, iree_host_size_t count,
+    uint64_t identity);
+
+// Whether a parked frontier of count tokens has identity.
+bool loom_serve_text_prefix_cache_holds_parked(
+    const loom_serve_text_prefix_cache_t* cache, iree_host_size_t count,
+    uint64_t identity);
+
+// Releases the oldest parked frontiers past capacity: their snapshots, files
+// and token copies.
+void loom_serve_text_prefix_cache_trim_parked(
+    loom_serve_text_prefix_cache_t* cache);
+
+// Moves a record whose suspension completed into the parked frontiers, freeing
+// the record, then trims the parked frontiers. A record that is not parkable is
+// left unchanged and false is returned.
+bool loom_serve_text_prefix_cache_park(loom_serve_text_prefix_cache_t* cache,
+                                       loom_serve_text_prefix_entry_t* entry);
+
+// Finds the parked frontier of the longest exact strict token prefix longer
+// than minimum_count, or NULL. Parked frontiers carry no media.
+loom_serve_text_prefix_parked_t* loom_serve_text_prefix_cache_find_parked(
+    loom_serve_text_prefix_cache_t* cache, const loom_serve_text_chat_t* chat,
+    iree_host_size_t count, const int32_t* tokens,
+    iree_host_size_t minimum_count);
+
+// Wakes a parked frontier into a record once its snapshot is in RAM, retiring
+// the oldest unprotected record first when none is free. *out_entry is NULL
+// while the snapshot is still being read from disk or no record can be had;
+// the read is queued and the caller retries.
+iree_status_t loom_serve_text_prefix_cache_wake(
+    loom_serve_text_prefix_cache_t* cache,
+    loom_serve_text_prefix_parked_t* parked,
+    const loom_serve_text_prefix_entry_t* protected_entry,
+    loom_serve_text_prefix_entry_t** out_entry);
+
 // Finds the longest exact strict token prefix with the same complete ordered
 // media identity. At least one known input remains so selection runs normally;
 // this never synthesizes a selected pending token. Lookup is cold admission
@@ -70,9 +144,10 @@ loom_serve_text_prefix_entry_t* loom_serve_text_prefix_cache_find(
 void loom_serve_text_prefix_cache_touch(loom_serve_text_prefix_cache_t* cache,
                                         loom_serve_text_prefix_entry_t* entry);
 
-// Captures a natural intermediate prefill frontier. A matching ancestor may
-// extend once count reaches extension_start, unless that ancestor already
-// reaches it. The caller derives extension_start from the prompt length and
+// Captures a natural intermediate prefill frontier. A matching ancestor,
+// resident or parked, may extend once count reaches extension_start, unless
+// that ancestor already reaches it. A parked ancestor declines any capture in
+// a full table. The caller derives extension_start from the prompt length and
 // maximum scheduled prefill window. restored_prefix_count identifies the
 // prefix-cache endpoint actually restored when this request was admitted. An
 // extension uses an empty record or, in a full table, replaces its deepest

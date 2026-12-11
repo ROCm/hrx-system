@@ -95,6 +95,13 @@ iree_status_t loom_serve_text_checkpoint_entry_submit_pin(
     const loom_serve_text_chat_completion_t* completion,
     loom_runtime_execution_frontier_t* out_frontier);
 
+// Makes the endpoint's host snapshot resident ahead of a wake without waiting
+// on a disk; see loom_serve_text_checkpoint_prefetch. Returns DEFERRED while
+// its spill file is still being read. A NULL entry is accepted and verifies
+// nothing.
+iree_status_t loom_serve_text_checkpoint_entry_verify(
+    const loom_serve_text_checkpoint_entry_t* entry);
+
 // Retains a ready endpoint and its canonical history in an available record.
 // Names and queued borrowers are independent; no device work is submitted.
 void loom_serve_text_checkpoint_entry_retain(

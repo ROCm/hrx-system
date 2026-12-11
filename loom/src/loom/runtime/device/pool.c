@@ -23,6 +23,8 @@ struct loom_runtime_pool_t {
   loom_runtime_virtual_pool_t* virtual_pool;
   // Owned elastic physical budget; NULL when fixed.
   loom_runtime_memory_pool_t* memory;
+  // Size of a fixed region; zero when elastic or unsized.
+  uint64_t region_bytes;
   // Qualified bulk parameter and workspace geometry.
   loom_runtime_memory_geometry_t weight_geometry;
   // Qualified sparse mutable-state geometry.
@@ -169,9 +171,10 @@ static iree_status_t loom_runtime_pool_initialize_elastic(
 
 iree_status_t loom_runtime_pool_options_validate(
     const loom_runtime_pool_options_t* options) {
-  if (!options->elastic && options->memory_limit) {
-    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
-                            "a physical budget requires elastic backing");
+  if (options->uncached && (options->elastic || options->memory_limit)) {
+    return iree_make_status(
+        IREE_STATUS_INVALID_ARGUMENT,
+        "uncached pools require fixed backing and no physical budget");
   }
   if (!options->elastic && options->memory_prewarm_bytes) {
     return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
@@ -208,6 +211,7 @@ iree_status_t loom_runtime_pool_allocate(
     status = loom_runtime_pool_initialize_elastic(
         pool, group, scope, allocation_queue, options, placement);
   } else {
+    pool->region_bytes = options->memory_limit;
     status =
         iree_hal_slab_pool_create(group, scope, &storage_options,
                                   host_allocator, &pool->storage.allocator);
@@ -367,6 +371,10 @@ loom_runtime_workspace_t* loom_runtime_pool_workspace(
 loom_runtime_memory_pool_t* loom_runtime_pool_memory(
     const loom_runtime_pool_t* pool) {
   return pool->memory;
+}
+
+uint64_t loom_runtime_pool_region_bytes(const loom_runtime_pool_t* pool) {
+  return pool->region_bytes;
 }
 
 loom_runtime_memory_geometry_t loom_runtime_pool_weight_geometry(
