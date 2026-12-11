@@ -294,3 +294,40 @@ low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @swap_quarte
   %joined = concat(%22, %23) : (reg<aie4.cm>, reg<aie4.cm>) -> reg<aie4.cm x2>
   return %joined
 }
+
+// ====
+
+aie4.target<core> @core
+
+// Rows wider than a single X need no shuffle. All six original rows
+// must remain available when the first store overwrites the input.
+func.def target(@core) @separate_rows(%storage: buffer) {
+  %aligned = buffer.assume.alignment %storage {minimum_alignment = 128} : buffer
+  %origin = index.constant 0 : offset
+  %data = buffer.view %aligned[%origin] : buffer -> view<768xi8>
+  %input = vector.load %data[0] : view<768xi8> -> vector<768xi8>
+  %rows = vector.bitcast %input : vector<768xi8> to vector<6x128xi8>
+  %even, %odd = vector.deinterleave<0> %rows : vector<6x128xi8> -> vector<3x128xi8>, vector<3x128xi8>
+  %lo = vector.bitcast %even : vector<3x128xi8> to vector<384xi8>
+  %hi = vector.bitcast %odd : vector<3x128xi8> to vector<384xi8>
+  vector.store %lo, %data[0] : vector<384xi8>, view<768xi8>
+  vector.store %hi, %data[384] : vector<384xi8>, view<768xi8>
+  func.return
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @separate_rows(%aligned: reg<aie4.p>) asm {
+  %29 = load.y %aligned, 0
+  %30 = load.y %aligned, 128
+  %31 = load.y %aligned, 256
+  %32 = load.y %aligned, 384
+  %33 = load.y %aligned, 512
+  %34 = load.y %aligned, 640
+  store.y %29, %aligned, 0
+  store.y %31, %aligned, 128
+  store.y %33, %aligned, 256
+  store.y %30, %aligned, 384
+  store.y %32, %aligned, 512
+  store.y %34, %aligned, 640
+  return
+}
