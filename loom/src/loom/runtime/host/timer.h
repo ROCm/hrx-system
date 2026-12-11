@@ -32,15 +32,19 @@ typedef struct loom_runtime_timer_t {
   bool stopping;
   // Callback publication consumed by serialized owner turns.
   struct {
-    // Intrusive timer, stop handoff and cancellation receipt ownership bits.
+    // Intrusive deadline, arm/stop handoffs, and cancel receipt ownership bits.
     uint32_t pending;
     // A callback outcome awaits consumption after operation retirement.
     bool ready;
     // Owned callback failures, returned exactly once by advance.
     iree_status_t status;
+    // Stopping has been requested; an arm not yet received must not submit.
+    bool stop_requested;
   } events;
   // One deadline, reused only after its final callback access.
   iree_async_timer_operation_t operation;
+  // Poll-owner handoff that submits the deadline where admission can flush.
+  iree_async_nop_operation_t arm;
   // Poll-owner handoff for requesting cancellation without blocking a worker.
   iree_async_nop_operation_t stop;
   // Receipt retiring any native cancellation key before timer storage dies.

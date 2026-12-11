@@ -185,10 +185,19 @@ static bool amdf_gpu_kfd_query_group_access(
       (candidate->roles & role) == 0) {
     return false;
   }
+  const amdf_gpu_kfd_topology_t* source = backing->construction.data;
+  const amdf_gpu_kfd_topology_t* consumer = candidate->construction.data;
+  if (role == AMDF_MEMORY_PROFILE_ROLE_REGISTER &&
+      source->supports_svm_api != consumer->supports_svm_api) {
+    // SVM and USERPTR establish different addresses and ownership. Let the
+    // common planner construct independent registrations rather than placing
+    // an unsupported GPU ID in either native operation.
+    return false;
+  }
   if (backing->memory_class == AMDF_MEMORY_CLASS_SYSTEM) {
     // The shared KFD allocation fixes the GPU cache policy for every consumer.
     // Cached and control backing both snoop the host but cannot share GPU
-    // cache policies. Registered profiles all use the same native policy.
+    // cache policies. Registration compatibility was established above.
     if (role == AMDF_MEMORY_PROFILE_ROLE_CREATE &&
         backing->ordinal != candidate->ordinal) {
       return false;
@@ -196,8 +205,6 @@ static bool amdf_gpu_kfd_query_group_access(
     *out_profile = *candidate;
     return true;
   }
-  const amdf_gpu_kfd_topology_t* source = backing->construction.data;
-  const amdf_gpu_kfd_topology_t* consumer = candidate->construction.data;
   bool reachable =
       source->gpu_id == consumer->gpu_id ||
       (source->memory_peers.hive_id != 0 &&
@@ -436,13 +443,27 @@ amdf_status_t amdf_gpu_kfd_query_memory_profile(
     profile.memory_class = AMDF_MEMORY_CLASS_SYSTEM;
     profile.roles =
         AMDF_MEMORY_PROFILE_ROLE_REGISTER | AMDF_MEMORY_PROFILE_ROLE_HOST_MAP;
-    profile.guaranteed_flags = AMDF_MEMORY_FLAG_HOST_VISIBLE |
-                               AMDF_MEMORY_FLAG_HOST_COHERENT |
-                               AMDF_MEMORY_FLAG_DEVICE_ADDRESS;
-    profile.supported_flags = profile.guaranteed_flags |
-                              AMDF_MEMORY_FLAG_QUEUE_STORAGE |
-                              AMDF_MEMORY_FLAG_DEVICE_UNCACHED;
-    profile.guaranteed_device_access = AMDF_MEMORY_ACCESS_READ;
+    profile.guaranteed_flags =
+        AMDF_MEMORY_FLAG_HOST_VISIBLE | AMDF_MEMORY_FLAG_DEVICE_ADDRESS;
+    profile.supported_flags =
+        profile.guaranteed_flags | AMDF_MEMORY_FLAG_QUEUE_STORAGE;
+    if (topology->supports_svm_api) {
+      // ACCESS_IN_PLACE maps the caller's VA directly. Coherency and GPU write
+      // permission are independent SVM range attributes.
+      profile.guaranteed_flags |= AMDF_MEMORY_FLAG_HOST_ADDRESS_IDENTITY;
+      profile.supported_flags |= AMDF_MEMORY_FLAG_HOST_ADDRESS_IDENTITY |
+                                 AMDF_MEMORY_FLAG_HOST_COHERENT;
+      profile.guaranteed_device_access = AMDF_MEMORY_ACCESS_READ;
+    } else {
+      // Legacy USERPTR always pins for write and requests KFD's coherent
+      // mapping policy. Advertise those inseparable guarantees so read-only
+      // requests are rejected and callers observe the stronger coherence.
+      profile.guaranteed_flags |= AMDF_MEMORY_FLAG_HOST_COHERENT;
+      profile.supported_flags |=
+          AMDF_MEMORY_FLAG_HOST_COHERENT | AMDF_MEMORY_FLAG_DEVICE_UNCACHED;
+      profile.guaranteed_device_access =
+          AMDF_MEMORY_ACCESS_READ | AMDF_MEMORY_ACCESS_WRITE;
+    }
     profile.supported_device_access = AMDF_MEMORY_ACCESS_READ |
                                       AMDF_MEMORY_ACCESS_WRITE |
                                       AMDF_MEMORY_ACCESS_EXECUTE;

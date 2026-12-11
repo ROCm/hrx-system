@@ -43,11 +43,10 @@ function evaluateInWorker() {
 self.onmessage = ({source, data:code, ports:[client]}) => {
   if (source !== parent || parent === self || !client || typeof code !== "string") return;
   self.onmessage = null;
-  let worker, url;
+  let worker;
   const channel = new MessageChannel();
   function retire() {
     worker?.terminate();
-    if (url) URL.revokeObjectURL(url);
     channel.port1.close();
     client.close();
   }
@@ -59,8 +58,9 @@ self.onmessage = ({source, data:code, ports:[client]}) => {
   }
   self.onpagehide = retire;
   try {
-    url = URL.createObjectURL(new Blob(["(", evaluateInWorker.toString(), ")()"], {type:"text/javascript"}));
-    worker = new Worker(url);
+    // Only the fixed bootstrap goes in this opaque-origin URL. The caller's
+    // code arrives in a separate message.
+    worker = new Worker("data:text/javascript," + encodeURIComponent(`(${evaluateInWorker})()`));
     worker.onerror = event => {
       event.preventDefault();
       finish({failed:true, text:event.message || "JavaScript worker failed to start"});

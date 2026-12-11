@@ -97,7 +97,6 @@ static_assert(sizeof(loom_math_approximate_f32_program_t) == 4,
   _(SIGN_SHIFT, 0x0000001F)                    \
   _(SIGNIFICAND_FRACTION_MASK, 0x007FFFFF)     \
   _(SIGNIFICAND_HIDDEN_BIT, 0x00800000)        \
-  _(F32_MINUS_149, 0xC3150000)                 \
   _(F32_MINUS_126, 0xC2FC0000)                 \
   _(F32_64, 0x42800000)                        \
   _(I32_MINUS_64, 0xFFFFFFC0)                  \
@@ -690,13 +689,10 @@ iree_status_t loom_math_approximate_f32_build_power(
   const bool normal_or_zero =
       loom_value_facts_is_not_subnormal(base) ||
       (bounded_base && (base_lo >= 0x1p-126 || base_hi <= -0x1p-126));
-  if (normal_or_zero) {
-    FORWARD(LOG_INPUT, ABS_BASE);
-    FORWARD(LOG_MAGNITUDE, LOG);
-  }
   double exponent_lo = 0.0, exponent_hi = 0.0;
   const bool bounded_exponent = loom_value_facts_as_float_range(
       LOOM_SCALAR_TYPE_F32, exponent, &exponent_lo, &exponent_hi);
+  bool can_floor_subnormal = false;
   if (bounded_exponent) {
     // Zero and infinity produce exceptional products handled by exp2 itself.
     // Only finite nonzero magnitudes constrain the underflow bound.
@@ -707,11 +703,8 @@ iree_status_t loom_math_approximate_f32_build_power(
     // Below the smallest normal magnitude, both that boundary and every
     // smaller input round to zero or infinity for these exponents. Clamp
     // before log2 so targets may flush subnormal log operands.
-    if (!normal_or_zero &&
-        (-126.0 * exponent_lo < -151.0 || -126.0 * exponent_hi > 129.0)) {
-      FORWARD(LOG_INPUT, NORMAL_FLOOR);
-      FORWARD(LOG_MAGNITUDE, LOG);
-    }
+    can_floor_subnormal = !normal_or_zero && (-126.0 * exponent_lo < -151.0 ||
+                                              -126.0 * exponent_hi > 129.0);
     const double magnitude_hi =
         bounded_base ? iree_max(-base_lo, base_hi) : 0x1.fffffep+127;
     if (magnitude_hi == 0.0 ||
@@ -720,6 +713,10 @@ iree_status_t loom_math_approximate_f32_build_power(
       FORWARD(BIASED_PRODUCT, PRODUCT);
       FORWARD(MAGNITUDE, POWER);
     }
+  }
+
+  if (!can_floor_subnormal) {
+    FORWARD(NORMAL_FLOOR, ABS_BASE);
   }
 
   // Exact exponents use the parity of their represented floating value.

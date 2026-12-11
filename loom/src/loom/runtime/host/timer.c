@@ -14,6 +14,7 @@ enum {
   TIMER_DEADLINE = 1u << 0,
   TIMER_STOP = 1u << 1,
   TIMER_CANCEL = 1u << 2,
+  TIMER_ARM = 1u << 3,
 };
 
 static void loom_runtime_timer_cancel_retired(void* user_data) {
@@ -46,13 +47,41 @@ static void loom_runtime_timer_deadline_completed(
   }
 }
 
+// An io_uring deadline submitted off the poll owner can fail when the SQ is
+// full. A standalone NOP needs no SQE, and its callback runs where submission
+// can first flush prepared work.
+static void loom_runtime_timer_arm_received(
+    void* user_data, iree_async_operation_t* operation, iree_status_t status,
+    iree_async_completion_flags_t flags) {
+  loom_runtime_timer_t* timer = user_data;
+  iree_slim_mutex_lock(&timer->mutex);
+  timer->events.pending &= ~TIMER_ARM;
+  const bool submit =
+      iree_status_is_ok(status) && !timer->events.stop_requested;
+  iree_slim_mutex_unlock(&timer->mutex);
+  if (submit) {
+    status =
+        iree_async_proactor_submit_one(timer->proactor, &timer->operation.base);
+    if (iree_status_is_ok(status)) {
+      return;
+    }
+  }
+  iree_slim_mutex_lock(&timer->mutex);
+  timer->events.status = iree_status_join(timer->events.status, status);
+  timer->events.pending &= ~TIMER_DEADLINE;
+  timer->events.ready = true;
+  timer->observer.wake(timer->observer.user_data);
+  iree_slim_mutex_unlock(&timer->mutex);
+}
+
 static void loom_runtime_timer_stop_received(
     void* user_data, iree_async_operation_t* operation, iree_status_t status,
     iree_async_completion_flags_t flags) {
   loom_runtime_timer_t* timer = user_data;
   iree_slim_mutex_lock(&timer->mutex);
   const bool cancel = iree_status_is_ok(status) &&
-                      iree_any_bit_set(timer->events.pending, TIMER_DEADLINE);
+                      iree_any_bit_set(timer->events.pending, TIMER_DEADLINE) &&
+                      !iree_any_bit_set(timer->events.pending, TIMER_ARM);
   timer->events.status = iree_status_join(timer->events.status, status);
   if (cancel) {
     timer->events.pending |= TIMER_CANCEL;
@@ -123,6 +152,7 @@ iree_status_t loom_runtime_timer_advance(loom_runtime_timer_t* timer,
                                       loom_runtime_timer_stop_received, timer);
       iree_slim_mutex_lock(&timer->mutex);
       timer->events.pending |= TIMER_STOP;
+      timer->events.stop_requested = true;
       iree_slim_mutex_unlock(&timer->mutex);
       iree_status_t stop_status =
           iree_async_proactor_submit_one(timer->proactor, &stop->base);
@@ -145,13 +175,18 @@ iree_status_t loom_runtime_timer_advance(loom_runtime_timer_t* timer,
         loom_runtime_timer_deadline_completed, timer);
     operation->deadline_ns =
         iree_relative_timeout_to_deadline_ns(timer->interval);
+    iree_async_nop_operation_t* arm = &timer->arm;
+    memset(arm, 0, sizeof(*arm));
+    iree_async_operation_initialize(&arm->base, IREE_ASYNC_OPERATION_TYPE_NOP,
+                                    IREE_ASYNC_OPERATION_FLAG_NONE,
+                                    loom_runtime_timer_arm_received, timer);
     iree_slim_mutex_lock(&timer->mutex);
-    timer->events.pending |= TIMER_DEADLINE;
+    timer->events.pending |= TIMER_DEADLINE | TIMER_ARM;
     iree_slim_mutex_unlock(&timer->mutex);
-    status = iree_async_proactor_submit_one(timer->proactor, &operation->base);
+    status = iree_async_proactor_submit_one(timer->proactor, &arm->base);
     if (!iree_status_is_ok(status)) {
       iree_slim_mutex_lock(&timer->mutex);
-      timer->events.pending &= ~TIMER_DEADLINE;
+      timer->events.pending &= ~(TIMER_DEADLINE | TIMER_ARM);
       iree_slim_mutex_unlock(&timer->mutex);
       timer->stopping = true;
     }

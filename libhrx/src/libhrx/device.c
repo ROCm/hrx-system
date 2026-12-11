@@ -235,7 +235,8 @@ hrx_status_t hrx_device_get_property(hrx_device_t device,
             HRX_STATUS_UNAVAILABLE,
             "HAL device spec did not provide a known total memory capacity");
       }
-      *(uint64_t*)value = (uint64_t)total_bytes;
+      const uint64_t value_u64 = (uint64_t)total_bytes;
+      memcpy(value, &value_u64, sizeof(value_u64));
       return status;
     }
     case HRX_DEVICE_PROPERTY_COMPUTE_UNITS:
@@ -247,11 +248,43 @@ hrx_status_t hrx_device_get_property(hrx_device_t device,
       const iree_hal_device_dispatch_spec_t* dispatch =
           iree_hal_device_spec_dispatch(
               iree_hal_device_spec(device->hal_device));
-      *(uint32_t*)value = prop == HRX_DEVICE_PROPERTY_COMPUTE_UNITS
-                              ? dispatch->execution.unit_count
-                              : dispatch->launch.maximum_workgroup_invocations;
+      const uint32_t value_u32 =
+          prop == HRX_DEVICE_PROPERTY_COMPUTE_UNITS
+              ? dispatch->execution.unit_count
+              : dispatch->launch.maximum_workgroup_invocations;
+      memcpy(value, &value_u32, sizeof(value_u32));
       return hrx_ok_status();
     }
+    case HRX_DEVICE_PROPERTY_WARP_SIZE:
+    case HRX_DEVICE_PROPERTY_MAX_SHARED_MEMORY: {
+      if (value_size < sizeof(uint32_t)) {
+        return hrx_make_status(HRX_STATUS_OUT_OF_RANGE,
+                               "buffer too small for uint32_t");
+      }
+      const iree_hal_device_dispatch_spec_t* dispatch =
+          iree_hal_device_spec_dispatch(
+              iree_hal_device_spec(device->hal_device));
+      const uint64_t property_value =
+          prop == HRX_DEVICE_PROPERTY_WARP_SIZE
+              ? dispatch->subgroup.default_size
+              : dispatch->execution.maximum_workgroup_local_memory_size;
+      if (property_value == 0) {
+        return hrx_make_status(
+            HRX_STATUS_UNAVAILABLE,
+            "HAL device spec did not provide the requested dispatch property");
+      }
+      if (property_value > UINT32_MAX) {
+        return hrx_make_status(HRX_STATUS_OUT_OF_RANGE,
+                               "device property exceeds uint32_t");
+      }
+      const uint32_t value_u32 = (uint32_t)property_value;
+      memcpy(value, &value_u32, sizeof(value_u32));
+      return hrx_ok_status();
+    }
+    case HRX_DEVICE_PROPERTY_CLOCK_RATE:
+    case HRX_DEVICE_PROPERTY_PCI_BUS_ID:
+      return hrx_make_status(HRX_STATUS_UNIMPLEMENTED,
+                             "device property is not implemented");
     default:
       return hrx_make_status(HRX_STATUS_INVALID_ARGUMENT,
                              "unknown device property");

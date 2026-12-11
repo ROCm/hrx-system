@@ -1,0 +1,139 @@
+// RUN: emit source-low output=low
+
+aie4.target<core> @core
+
+// FTZ only permits flushing a subnormal result. A subnormal F32
+// just below the smallest normal BF16 can round up to that normal.
+func.def target(@core) @narrow(%v: vector<32xf32>) -> (vector<32xbf16>, vector<32xbf16>, vector<32xf16>) {
+  %strict_input = vector.fptrunc<ftz> %v : vector<32xf32> to vector<32xbf16>
+  %native = vector.fptrunc<daz> %v : vector<32xf32> to vector<32xbf16>
+  %fp = vector.fptrunc %v : vector<32xf32> to vector<32xf16>
+  func.return %strict_input, %native, %fp : vector<32xbf16>, vector<32xbf16>, vector<32xf16>
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @narrow(%v: reg<aie4.x x2>) -> (reg<aie4.x>, reg<aie4.x>, reg<aie4.x>) asm {
+  %11 = mov.rnd 12
+  %12 = mov.fpconv 0
+  %13 = vfptrunc.bf16 %v, %11, %12
+  %14 = mov.srs 0
+  %15 = mov.sat 1
+  %16 = mov.s 16
+  %17 = vsrs.2x %v, %16, %11, %14, %15
+  %strict_input = vbor.x %13, %17
+  %fp = vfptrunc.f16 %v, %11, %12
+  return %strict_input, %13, %fp
+}
+
+// ====
+
+aie4.target<core> @core
+
+func.def target(@core) @scalar_casts(%x: bf16, %y: f16) -> (f16, bf16) {
+  %a = scalar.extf %x : bf16 to f32
+  %b = scalar.extf %y : f16 to f32
+  %xa = scalar.fptrunc %a : f32 to f16
+  %yb = scalar.fptrunc %b : f32 to bf16
+  func.return %xa, %yb : f16, bf16
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @scalar_casts(%x: reg<aie4.r>, %y: reg<aie4.r>) -> (reg<aie4.r>, reg<aie4.r>) asm {
+  %12 = mov.r 16
+  %a = lshl.r %x, %12
+  %14 = vbroadcast.16.x %y
+  %15 = vextf.f16 %14
+  %16 = slice %15[0] : reg<aie4.x x2> -> reg<aie4.x>
+  %b = vextract.32 %16, 0
+  %18 = vbroadcast.32.y %a
+  %19 = mov.rnd 12
+  %20 = mov.fpconv 0
+  %21 = vfptrunc.f16 %18, %19, %20
+  %xa = vextract.16 %21, 0
+  %23 = vbroadcast.32.y %b
+  %26 = vfptrunc.bf16 %23, %19, %20
+  %yb = vextract.16 %26, 0
+  return %xa, %yb
+}
+
+// ====
+
+aie4.target<core> @core
+
+// The high half starts at byte 64. A dynamic index selects a byte
+// in either X, whereas a constant index addresses just one X.
+func.def target(@core) @pick(%input: vector<64xi8>, %position: index) -> (i8, i8) {
+  %last = vector.splati -7 : vector<64xi8>
+  %pair = vector.interleave<0> %input, %last : vector<64xi8>, vector<64xi8> -> vector<128xi8>
+  %lane = vector.extract %pair[%position] : vector<128xi8> -> i8
+  %high = vector.extract %pair[68] : vector<128xi8> -> i8
+  func.return %lane, %high : i8, i8
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @pick(%input: reg<aie4.x>, %position: reg<aie4.r>) -> (reg<aie4.r>, reg<aie4.r>) asm {
+  %12 = mov.r.long -7
+  %last = vbroadcast.8.x %12
+  %14 = mov.rv8 98
+  %15 = vshuffle.x %input, %last, %14
+  %16 = mov.rv8 99
+  %17 = vshuffle.x %input, %last, %16
+  %21 = mov.r 63
+  %22 = mov.r 64
+  %23 = and.r %position, %21
+  %24 = and.r %position, %22
+  %25 = vextract.8.r %15, %23
+  %26 = vextract.8.r %17, %23
+  %27 = copy %24 : reg<aie4.r> -> reg<aie4.rsel>
+  %lane = sel.nez %26, %25, %27
+  %high = vextract.8 %17, 4
+  return %lane, %high
+}
+
+// ====
+
+aie4.target<core> @core
+
+// The resulting streams each have 16 live lanes in the low X of Y.
+func.def target(@core) @unzip(%packed: vector<32xf32>) -> (vector<16xf32>, vector<16xf32>) {
+  %even, %odd = vector.deinterleave<0> %packed : vector<32xf32> -> vector<16xf32>, vector<16xf32>
+  func.return %even, %odd : vector<16xf32>, vector<16xf32>
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @unzip(%packed: reg<aie4.x x2>) -> (reg<aie4.x x2>, reg<aie4.x x2>) asm {
+  %8 = slice %packed[0] : reg<aie4.x x2> -> reg<aie4.x>
+  %9 = slice %packed[1] : reg<aie4.x x2> -> reg<aie4.x>
+  %10 = mov.rv8 24
+  %even = vshuffle.y.low %8, %9, %10
+  %12 = mov.rv8 25
+  %odd = vshuffle.y.low %8, %9, %12
+  return %even, %odd
+}
+
+// ====
+
+aie4.target<core> @core
+
+// A non-NaN operand needs only the integer rounding path.
+func.def target(@core) @integer_rounding(%x: f32, %y: f32) -> (bf16) {
+  %sum = scalar.addf<nnan|afn> %x, %y : f32
+  %value = scalar.fptrunc %sum : f32 to bf16
+  func.return %value : bf16
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @integer_rounding(%x: reg<aie4.r>, %y: reg<aie4.r>) -> (reg<aie4.r>) asm {
+  %8 = copy %x : reg<aie4.r> -> reg<aie4.rs8>
+  %9 = copy %y : reg<aie4.r> -> reg<aie4.rs8>
+  %10 = add.f %8, %9
+  %sum = copy %10 : reg<aie4.rs8> -> reg<aie4.r>
+  %12 = vbroadcast.32.y %sum
+  %13 = mov.rnd 12
+  %14 = mov.srs 0
+  %15 = mov.sat 1
+  %16 = mov.s 16
+  %17 = vsrs.2x %12, %16, %13, %14, %15
+  %value = vextract.16 %17, 0
+  return %value
+}

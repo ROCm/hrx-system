@@ -6,6 +6,7 @@
 
 #include "loom/serve/server/registry.h"
 
+#include "iree/base/internal/math.h"
 #include "loom/runtime/host/clock.h"
 #include "loom/runtime/wake.h"
 #include "loom/serve/service/endpoint.h"
@@ -107,6 +108,17 @@ static void loom_serve_registry_set_parameter_operation(
     }
   });
   model->parameter_operation = operation;
+}
+
+static void loom_serve_registry_deactivate_components(
+    loom_serve_registered_model_t* model, uint32_t components) {
+  model->deactivating_components = components;
+  if (components) {
+    model->parameter_component = iree_math_count_trailing_zeros_u32(components);
+  }
+  loom_serve_registry_set_parameter_operation(
+      model, components ? LOOM_SERVE_PARAMETER_OPERATION_DEACTIVATING
+                        : LOOM_SERVE_PARAMETER_OPERATION_NONE);
 }
 
 static void loom_serve_registry_add_counters(
@@ -227,6 +239,40 @@ iree_host_size_t loom_serve_registry_count(
   return registry->count;
 }
 
+iree_status_t loom_serve_registry_write_catalog(
+    const loom_serve_registry_t* registry, iree_string_builder_t* output) {
+  IREE_RETURN_IF_ERROR(iree_string_builder_append_cstring(
+      output, "{\"schema_version\":1,\"models\":["));
+  bool first = true;
+  iree_status_t status = iree_ok_status();
+  for (iree_host_size_t i = 0;
+       i < registry->capacity && iree_status_is_ok(status); ++i) {
+    const loom_serve_registered_model_t* entry = &registry->models[i];
+    const loom_serve_model_configuration_t* model = &entry->configuration;
+    if (!model->name.size || entry->removal) {
+      continue;
+    }
+    if (model->sources.package || !model->document.size) {
+      status = iree_make_status(
+          IREE_STATUS_FAILED_PRECONDITION,
+          "model '%.*s' has no restartable file-backed declaration",
+          (int)model->name.size, model->name.data);
+    } else {
+      status =
+          iree_string_builder_append_cstring(output, first ? "\n  " : ",\n  ");
+      first = false;
+      if (iree_status_is_ok(status)) {
+        status = iree_string_builder_append_string(output, model->document);
+      }
+    }
+  }
+  if (iree_status_is_ok(status)) {
+    status =
+        iree_string_builder_append_cstring(output, first ? "]}\n" : "\n]}\n");
+  }
+  return status;
+}
+
 iree_time_t loom_serve_registry_counters_since_ns(
     const loom_serve_registry_t* registry) {
   return registry->counters_since_ns;
@@ -257,6 +303,26 @@ loom_service_snapshot_t loom_serve_registry_snapshot(
                                              loom_serve_registry_phase(model)};
 }
 
+const char* loom_serve_registry_admission_phase(
+    const loom_serve_registered_model_t* model,
+    const loom_service_snapshot_t* snapshot) {
+  if (model->removal) {
+    return "removing";
+  }
+  if (!model->closed) {
+    return "open";
+  }
+  return snapshot->queued_requests || snapshot->active_requests ||
+                 model->tokenizer_count
+             ? "draining"
+             : "drained";
+}
+
+bool loom_serve_registry_can_admit(const loom_serve_registered_model_t* model) {
+  return !model->closed && model->phase == LOOM_SERVE_REGISTRATION_READY &&
+         !model->deactivating_components;
+}
+
 static iree_status_t loom_serve_registry_find_admission(
     loom_serve_registry_t* registry, iree_string_view_t name, uint32_t kinds,
     const char* operation, bool releasing, loom_serve_service_t** out_service) {
@@ -284,7 +350,8 @@ static iree_status_t loom_serve_registry_find_admission(
                                     "unprepared model has no retained state")
                  : iree_ok_status();
     }
-    if (!releasing && (model->closed || model->held_count)) {
+    if (!releasing &&
+        (!loom_serve_registry_can_admit(model) || model->held_count)) {
       return iree_ok_status();
     }
     *out_service = &model->service;
@@ -522,8 +589,7 @@ iree_status_t loom_serve_registry_remove(loom_serve_registered_model_t* model,
   model->closed = true;
   if (model->parameter_operation ==
       LOOM_SERVE_PARAMETER_OPERATION_DEACTIVATING) {
-    loom_serve_registry_set_parameter_operation(
-        model, LOOM_SERVE_PARAMETER_OPERATION_NONE);
+    loom_serve_registry_deactivate_components(model, 0);
   }
   if (mode > model->removal) {
     model->removal = mode;
@@ -593,9 +659,79 @@ iree_status_t loom_serve_registry_deactivate(
     return iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
                             "component cannot release its parameter backing");
   }
-  model->parameter_component = component;
-  loom_serve_registry_set_parameter_operation(
-      model, LOOM_SERVE_PARAMETER_OPERATION_DEACTIVATING);
+  if (!model->deactivating_components) {
+    loom_serve_registry_deactivate_components(model, 1u << component);
+  }
+  return iree_ok_status();
+}
+
+loom_serve_parameter_inventory_t loom_serve_registry_parameters(
+    const loom_serve_registered_model_t* model) {
+  loom_serve_parameter_inventory_t inventory = {0};
+  const bool ready = model->phase == LOOM_SERVE_REGISTRATION_READY;
+  const char* protected_weights = NULL;
+  for (loom_serve_model_component_t component = 0;
+       component < LOOM_SERVE_MODEL_COMPONENT_COUNT; ++component) {
+    if (!loom_serve_registry_has_component(model, component)) {
+      continue;
+    }
+    loom_serve_registration_parameters_t* state =
+        &inventory.components[component];
+    if (ready && model->registration.parameters) {
+      *state =
+          model->registration.parameters(model->registration.self, component);
+    } else if (component == LOOM_SERVE_MODEL_COMPONENT_IMAGE &&
+               (model->phase == LOOM_SERVE_REGISTRATION_DECLARED ||
+                model->phase == LOOM_SERVE_REGISTRATION_PREPARING)) {
+      state->phase = "declared";
+    }
+    const loom_runtime_residency_snapshot_t* weights = &state->parameters;
+    if (!state->prepared ||
+        (weights->elastic && !weights->memory.committed_bytes &&
+         !weights->memory.pending_bytes)) {
+      continue;
+    }
+    if (model->pinned_components & (1u << component)) {
+      protected_weights = "Weights are pinned";
+    } else if (weights->release_blocked) {
+      protected_weights = "Weights are in use";
+    } else if (!state->deactivatable) {
+      protected_weights = "Weights have fixed backing";
+    } else {
+      inventory.trimmable |= 1u << component;
+    }
+  }
+  if (!model->incarnation || model->removal ||
+      !iree_status_is_ok(model->status) ||
+      (ready && !model->registration.parameters)) {
+    inventory.trim_blocker = "Model has no managed weight residency";
+  } else if (model->deactivating_components) {
+    inventory.trim_blocker = "Releasing weights";
+  } else if (model->parameter_operation !=
+                 LOOM_SERVE_PARAMETER_OPERATION_NONE ||
+             model->phase == LOOM_SERVE_REGISTRATION_PREPARING ||
+             (ready && (model->service.runtime.vtable->has_requests(
+                            model->service.runtime.self) ||
+                        model->service.runtime.vtable->is_active(
+                            model->service.runtime.self) ||
+                        (!model->closed && model->parameter_demand_count)))) {
+    inventory.trim_blocker = "Model is busy";
+  } else if (!inventory.trimmable) {
+    inventory.trim_blocker = protected_weights;
+  }
+  return inventory;
+}
+
+iree_status_t loom_serve_registry_trim(loom_serve_registered_model_t* model) {
+  const loom_serve_parameter_inventory_t inventory =
+      loom_serve_registry_parameters(model);
+  if (inventory.trim_blocker) {
+    return iree_make_status(IREE_STATUS_FAILED_PRECONDITION, "%s",
+                            inventory.trim_blocker);
+  }
+  if (inventory.trimmable) {
+    loom_serve_registry_deactivate_components(model, inventory.trimmable);
+  }
   return iree_ok_status();
 }
 
@@ -605,9 +741,7 @@ iree_status_t loom_serve_registry_set_pinned(
   IREE_RETURN_IF_ERROR(loom_serve_registry_require_component(model, component));
   if (!model->incarnation || model->removal ||
       !iree_status_is_ok(model->status) ||
-      (pinned && model->parameter_component == component &&
-       model->parameter_operation ==
-           LOOM_SERVE_PARAMETER_OPERATION_DEACTIVATING)) {
+      (pinned && (model->deactivating_components & (1u << component)))) {
     return iree_make_status(
         IREE_STATUS_FAILED_PRECONDITION,
         "pinning requires a healthy managed registration without pending "
@@ -905,13 +1039,23 @@ iree_status_t loom_serve_registry_advance(loom_serve_registry_t* registry,
       bool complete = false;
       iree_status_t status = model->registration.deactivate(
           model->registration.self, model->parameter_component, &complete);
-      if (!iree_status_is_ok(status)) {
+      uint32_t remaining =
+          model->deactivating_components & ~(1u << model->parameter_component);
+      // An independently admitted borrower can protect a shared group after
+      // acceptance. Leave that component resident and finish the other ones.
+      if (iree_status_is_failed_precondition(status) &&
+          model->registration
+              .parameters(model->registration.self, model->parameter_component)
+              .parameters.release_blocked) {
+        iree_status_ignore(status);
+        complete = true;
+      } else if (!iree_status_is_ok(status)) {
         terminal_status = loom_serve_registry_fail(registry, index, status);
+        remaining = 0;
         complete = true;
       }
       if (complete) {
-        loom_serve_registry_set_parameter_operation(
-            model, LOOM_SERVE_PARAMETER_OPERATION_NONE);
+        loom_serve_registry_deactivate_components(model, remaining);
         progress = true;
       }
     }

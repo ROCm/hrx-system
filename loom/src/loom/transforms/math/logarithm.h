@@ -13,11 +13,11 @@
 extern "C" {
 #endif
 
-// Evaluates the AFN logarithm family in F32 or F64, preserving exceptional
+// Evaluates the real logarithm family in F32 or F64, preserving exceptional
 // values and cancellation near one (near zero for log1p).
 iree_status_t loom_math_build_logarithm(
     loom_target_math_op_t math_op, loom_math_evaluation_t* evaluation,
-    loom_math_evaluation_value_t* out_value);
+    bool positive_finite, loom_math_evaluation_value_t* out_value);
 
 #ifdef __cplusplus
 }  // extern "C"

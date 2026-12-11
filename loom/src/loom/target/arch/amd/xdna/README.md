@@ -1,14 +1,14 @@
 # AMD XDNA target
 
 Loom compiles tile programs and their array transport into a native `.xdna`
-executable. The product contains AIE2P instructions, initialized data, array
-configuration, explicit storage and binding requirements, and native invocation
-ranges. The [XDNA HAL](../../../../../../../runtime/src/iree/hal/driver/amd/xdna/README.md)
+executable. It contains AIE2P or AIE4 worker instructions, initialized data,
+array commands, and the storage and bindings used by each invocation.
+The [XDNA HAL](../../../../../../../runtime/src/iree/hal/driver/amd/xdna/README.md)
 loads and executes it through
-[libamdf](../../../../../../../libamdf/docs/xdna.md); compilation does not invoke
+[libamdf](../../../../../../../libamdf/docs/xdna.md). Compilation does not invoke
 the AIE SDK, LLVM, Python, or an external linker.
 
-This directory owns device facts and AIE2P target mechanics. The shared Loom
+This directory owns device facts and both core targets. The shared Loom
 compiler owns IR analysis, canonicalization, scheduling, register allocation,
 and pass lifecycles. The target supplies descriptors, legal realizations,
 physical constraints, and native encoding. Pipeline strands author complete
@@ -19,7 +19,8 @@ worker coordinates and memory pools select placement before native emission.
 
 | Task | Entry point |
 | --- | --- |
-| Write a streamed program or author AIE2P Low | [Source lowering examples](aie2p/test/source_low/) and [Low descriptor fixtures](aie2p/test/descriptors/) |
+| Compile and run the same C++ worker on either core | [BF16 projection walkthrough](../../../../../../docs/src/targets/xdna-pipelines.md) |
+| Author AIE2P Low | [Source lowering examples](aie2p/test/source_low/) and [Low descriptor fixtures](aie2p/test/descriptors/) |
 | Plan integer matrix layouts and reuse | [AIE2P and AIE4 matrix operands](../../../../../../../docs/reference/amd/xdna/matrix.md) |
 | Embed the compiler | [Public XDNA C binding](../../../../../../binding/c/include/loomc/target/amd/xdna.h) |
 | Understand the executable contract | [Native image format and lifecycle](../../../../../../../runtime/src/iree/hal/driver/amd/xdna/image/README.md) |
@@ -29,10 +30,16 @@ worker coordinates and memory pools select placement before native emission.
 ## Target identity
 
 The instruction-set contract and deployment profile answer different questions.
-`amd.xdna.aie2p.core` describes a tile function; `amd.xdna.aie2p.array`
-describes the workers and transport surrounding those functions. An exact
-[device profile](device/profile.h) supplies the geometry, array family,
-firmware protocol identity, partition constraints, and native memory alignment.
+A core target describes one tile function. An array target describes
+workers and transport on a partition. A device-selected HAL profile binds
+the instruction set, command format, and partition together.
+
+AIE4 uses the common core instruction set and controller v1. The selector
+`amd.xdna.aie4:1x6` requests one column and six rows. Coordinates are
+relative to that partition. Controller images are independent of PCI identity.
+
+AIE2P transaction images select an exact [device profile](device/profile.h)
+and optionally an explicit partition.
 
 | Device | Exact compiler profile | PCI device/revision |
 | --- | --- | --- |
@@ -40,20 +47,38 @@ firmware protocol identity, partition constraints, and native memory alignment.
 | Strix Halo NPU5 | `amd.xdna.strix_halo.17f0_11` | `17f0:11` |
 | Krackan NPU6 | `amd.xdna.krackan.17f0_20` | `17f0:20` |
 
-Each device profile can bind either a logical-array or a physical-configuration
+Each AIE2P profile can bind either a logical-array or a physical-configuration
 entry. The authored root selects its input contract while the profile retains
 the exact deployment constraints. Once selected, callers and callees keep that
 contract; selecting configuration does not permit calls across array and
 configuration representations. An unconstrained entry selects logical-array.
 
-All profiles use the NPU2 array family and AIE2P cores. Strix and Krackan share
-an executable profile identity; Strix Halo uses a separate identity. Admission
+These AIE2P profiles use the NPU2 array family. Strix and Krackan share
+an executable profile identity. Strix Halo uses a separate identity. Admission
 compares the executable profile, revision, firmware ABI, and context geometry.
 Tile memory, DMA engines, locks, stream switches, register fields, and instruction
 limits come from owned profile and family tables rather than assumptions about
 one attached device.
 
-## Compilation path
+## AIE4 worker placement
+
+The [pipeline pass](aie4/pipeline.c) records the occupied prefix of each
+tile's SRAM on its worker placement. A program can reuse one compiled
+worker on tiles with different amounts of resident data.
+
+```loom
+program.run @worker, 0, 3 {storage_bytes = 4104}
+```
+
+The [worker encoder](aie4/worker.c) places aligned private storage from the
+top of SRAM down and retains the remaining capacity with the image.
+[Controller emission](aie4/controller.c) checks each placement against
+that capacity. If the two regions overlap, `XDNA/049` reports the tile,
+required bytes, and available bytes. The extent is a compile-time fact
+and adds no controller command. In authored Low, omitting it declares
+that the worker needs no resident prefix.
+
+## AIE2P compilation path
 
 ```text
 Pipeline strands + typed channels + explicit storage
@@ -199,7 +224,7 @@ avoid stack traffic; runtime-input computations retain their loop execution
 domain. Compile reports include materialized spill traffic and its source
 origins after temporary allocation state has been released.
 
-## Detached leaves and placement
+## AIE2P detached leaves and placement
 
 [Leaf compilation](aie2p/emit/leaf_compile.h) returns a
 [detached contribution](aie2p/emit/leaf_object.h): native sections, symbols,
@@ -227,6 +252,8 @@ recompile a leaf to discover its requirements.
 | --- | --- |
 | [device/](device/) | Exact deployment identity, firmware ABI, context limits, and partition admission. |
 | [array/](array/) | Owned array-family topology, resource counts, memory windows, and register fields. |
+| [aie/](aie/) | Shared AIE instruction timing, branch selection, and matrix operands. |
+| [aie4/](aie4/) | Common AIE4 core lowering, worker encoding, controller commands, and native regressions. |
 | [aie2p/provider.c](aie2p/provider.c), [profile.h](aie2p/profile.h), [facts.h](aie2p/facts.h) | Registration and target capability/fact queries. |
 | [aie2p/legalization.c](aie2p/legalization.c), [math_policy.h](aie2p/math_policy.h), [low_verify.h](aie2p/low_verify.h) | Supported High realizations, floating-point policy, and authored Low contracts. |
 | [aie2p/contracts/](aie2p/contracts/), [lower/](aie2p/lower/) | Declarative legalization contracts and their C lowering mechanics. |
@@ -244,8 +271,9 @@ Checked-in C headers define the interfaces and representation invariants.
 
 ## Executable production and residency
 
-[Product emission](aie2p/emit/xdna_product.h) serializes the already selected
-plan as load ranges and compact indexed tables. Identical file payloads can
+[AIE2P emission](aie2p/emit/xdna_product.h) and
+[AIE4 emission](aie4/artifact.c) serialize the selected plan as load ranges
+and compact indexed tables. Identical file payloads can
 initialize several destinations through exact source aliases. An allocation
 requirement describes storage; each exported entry selects the allocations it
 uses. Loading applies static address fixups, and binding applies external
@@ -290,5 +318,6 @@ lifetimes through libamdf on matching hardware. The
 adds device-driven target selection, compilation, staging, dispatch, readback,
 and comparison with an independent VM oracle. The
 [BF16 FFN benchmark](../../../../../../binding/c/benchmark/kernels/ffn/gate_up_quadratic_bf16_xdna.loom)
-provides a small High-to-image workload comparable to the AMDGPU implementation;
-its benchmark measures compilation, not device throughput.
+measures High-to-image compilation. The
+[projection scenario](../../../../../../target/amd/xdna/test/native/gated_projection.loom)
+runs that same source through the HAL against a scalar reference.

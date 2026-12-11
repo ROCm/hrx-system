@@ -1416,8 +1416,7 @@ static bool loom_vector_bitcast_element_facts(
     loom_scalar_type_t result_element_type, loom_value_facts_t* out_facts) {
   loom_value_facts_eval_scalar_bitcast(source_element_type, result_element_type,
                                        &source_facts, out_facts);
-  return loom_value_facts_is_exact(*out_facts) ||
-         loom_value_facts_is_nan(*out_facts);
+  return !loom_value_facts_is_unknown(*out_facts);
 }
 
 // Reinterprets exact small integer vectors whose bitcast changes lane width.
@@ -3751,12 +3750,16 @@ static iree_status_t loom_vector_float_ternary_summary_facts(
     return iree_ok_status();
   }
 
-  loom_value_facts_t a = {0};
-  loom_value_facts_t b = {0};
-  loom_value_facts_t c = {0};
-  if (loom_vector_facts_query_uniform_element(context, operand_facts[0], &a) &&
-      loom_vector_facts_query_uniform_element(context, operand_facts[1], &b) &&
-      loom_vector_facts_query_uniform_element(context, operand_facts[2], &c)) {
+  loom_value_facts_t a = loom_vector_numeric_element_facts(operand_facts[0]);
+  loom_value_facts_t b = loom_vector_numeric_element_facts(operand_facts[1]);
+  loom_value_facts_t c = loom_vector_numeric_element_facts(operand_facts[2]);
+  const bool uniform_a =
+      loom_vector_facts_query_uniform_element(context, operand_facts[0], &a);
+  const bool uniform_b =
+      loom_vector_facts_query_uniform_element(context, operand_facts[1], &b);
+  const bool uniform_c =
+      loom_vector_facts_query_uniform_element(context, operand_facts[2], &c);
+  if (uniform_a && uniform_b && uniform_c) {
     loom_value_facts_t element = loom_value_facts_unknown();
     transfer_fn(scalar_type, &a, &b, &c, user_data, &element);
     loom_vector_assume_fast_math_facts(fast_math_flags, &element);
@@ -3768,7 +3771,9 @@ static iree_status_t loom_vector_float_ternary_summary_facts(
   if (!loom_vector_facts_query_ternary_lane_count(
           context, operand_facts[0], operand_facts[1], operand_facts[2],
           &lane_count)) {
-    result_facts[0] = loom_value_facts_unknown();
+    // Even an unrestricted vector lies within uniform number-clamp bounds.
+    // Transfer its common lane properties without claiming all lanes are equal.
+    transfer_fn(scalar_type, &a, &b, &c, user_data, &result_facts[0]);
     loom_vector_assume_fast_math_facts(fast_math_flags, &result_facts[0]);
     return iree_ok_status();
   }

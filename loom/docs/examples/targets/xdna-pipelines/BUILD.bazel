@@ -24,6 +24,7 @@ sh_test(
         "//loom/src/loom/tools/loom-compile",
         "//loom/src/loom/tools/loom-format",
         "//loom/src/loom/tools/loom-import-cxx",
+        "//loom/target/amd/xdna/test/native:gated_projection.loom",
     ],
     env = {
         "LOOM_EXAMPLE_LIBRARY": "$(location //loom/docs/examples:example.shlib)",

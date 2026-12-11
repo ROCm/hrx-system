@@ -294,9 +294,9 @@ static iree_status_t loom_amdgpu_select_data_lanes(
   uint8_t lane_count = 0;
   for (uint32_t lane = 0; lane < plan->lane_count; ++lane) {
     loom_amdgpu_select_lane_plan_t selected = {.lane = lane};
-    const bool false_is_exact = loom_amdgpu_source_lane_as_u32_bits(
+    const bool false_is_exact = loom_amdgpu_source_word_as_u32_bits(
         fact_table, module, plan->false_value, lane, &selected.bits[0]);
-    const bool true_is_exact = loom_amdgpu_source_lane_as_u32_bits(
+    const bool true_is_exact = loom_amdgpu_source_word_as_u32_bits(
         fact_table, module, plan->true_value, lane, &selected.bits[1]);
     if (false_is_exact && true_is_exact &&
         selected.bits[0] == selected.bits[1]) {
@@ -331,9 +331,8 @@ static iree_status_t loom_amdgpu_select_data_lanes(
 
 static bool loom_amdgpu_select_vector_storage(
     loom_type_t result_type, loom_amdgpu_vector_storage_t* out_storage,
-    bool* out_full_width_storage, bool* out_allows_lane_immediates) {
+    bool* out_full_width_storage) {
   *out_full_width_storage = false;
-  *out_allows_lane_immediates = false;
   if (!loom_amdgpu_type_vector_storage(result_type, out_storage)) {
     return false;
   }
@@ -343,12 +342,8 @@ static bool loom_amdgpu_select_vector_storage(
                        LOOM_AMDGPU_VECTOR_STORAGE_KIND_FLAG_SGPR_MASK)) {
     return false;
   }
-  const bool packed_payload_storage = iree_any_bit_set(
+  *out_full_width_storage = !iree_any_bit_set(
       storage_flags, LOOM_AMDGPU_VECTOR_STORAGE_KIND_FLAG_PACKED_PAYLOAD);
-  const bool full_width_storage = !packed_payload_storage;
-  *out_full_width_storage = full_width_storage;
-  *out_allows_lane_immediates =
-      full_width_storage && out_storage->element_register_count == 1;
   return true;
 }
 
@@ -400,10 +395,8 @@ iree_status_t loom_amdgpu_select_vector_select_plan(
   const loom_type_t result_type = loom_module_value_type(module, result);
   loom_amdgpu_vector_storage_t storage = {0};
   bool full_width_storage = false;
-  bool allows_lane_immediates = false;
   if (!loom_amdgpu_select_vector_storage(result_type, &storage,
-                                         &full_width_storage,
-                                         &allows_lane_immediates)) {
+                                         &full_width_storage)) {
     return iree_ok_status();
   }
   const loom_value_id_t condition = loom_vector_select_condition(source_op);
@@ -491,8 +484,8 @@ iree_status_t loom_amdgpu_select_vector_select_plan(
                              &out_plan->payload.packed.imm32_attr_name_id));
     }
   } else {
-    IREE_RETURN_IF_ERROR(loom_amdgpu_select_data_lanes(
-        context, allows_lane_immediates, out_plan));
+    IREE_RETURN_IF_ERROR(
+        loom_amdgpu_select_data_lanes(context, full_width_storage, out_plan));
   }
   *out_selected = true;
   return loom_amdgpu_publish_select_carrier(context, out_plan);
@@ -513,13 +506,10 @@ iree_status_t loom_amdgpu_low_legality_verify_vector_select(
   const loom_type_t result_type = loom_module_value_type(module, result);
   loom_amdgpu_vector_storage_t storage = {0};
   bool full_width_storage = false;
-  bool allows_lane_immediates = false;
   if (!loom_amdgpu_select_vector_storage(result_type, &storage,
-                                         &full_width_storage,
-                                         &allows_lane_immediates)) {
+                                         &full_width_storage)) {
     return iree_ok_status();
   }
-  (void)allows_lane_immediates;
 
   *out_handled = true;
   if (!loom_type_equal(
@@ -556,6 +546,7 @@ static bool loom_amdgpu_select_scalar_storage(
   }
   if (loom_amdgpu_type_is_i64(type) || loom_amdgpu_type_is_f64(type)) {
     *out_register_count = 2;
+    *out_allows_lane_immediates = true;
     return true;
   }
   if (loom_type_is_scalar(type) &&
@@ -577,9 +568,7 @@ static bool loom_amdgpu_select_payload_storage(
     return true;
   }
   loom_amdgpu_vector_storage_t storage = {0};
-  bool unused_full_width_storage = false;
   if (!loom_amdgpu_select_vector_storage(type, &storage,
-                                         &unused_full_width_storage,
                                          out_allows_lane_immediates)) {
     return false;
   }

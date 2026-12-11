@@ -72,7 +72,7 @@ HTTP completion. These examples can be saved together as `workload.jsonl`:
 ```
 
 ```bash
-iree-bazel-run //loom/src/loom/serve/testing:replay -- \
+iree-bazel-run //loom/src/loom/serve/testing/loom_serve_testing:replay -- \
   --server=http://127.0.0.1:8080 --workload="$PWD/workload.jsonl" --concurrency=16 \
   > results.jsonl
 ```

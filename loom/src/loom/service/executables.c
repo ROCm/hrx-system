@@ -806,10 +806,32 @@ loom_runtime_residency_t* loom_service_executables_residency(
                                      : executables->options.residency;
 }
 
+// Model-wide release covers the base and all live variant banks, including
+// banks outside the currently selected working set.
+static bool loom_service_executables_release_blocked(
+    const loom_service_executables_t* executables) {
+  if (loom_runtime_residency_release_blocked(executables->options.residency)) {
+    return true;
+  }
+  for (const loom_service_checkpoint_t* entry = executables->parameters.entries;
+       entry; entry = entry->next) {
+    const loom_runtime_residency_group_t* group =
+        loom_runtime_parameter_bank_group(entry->bank);
+    if (group && loom_runtime_residency_group_is_pinned(group)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 loom_runtime_residency_snapshot_t loom_service_executables_parameters(
     const loom_service_executables_t* executables) {
   loom_runtime_residency_snapshot_t result = loom_runtime_residency_snapshot(
       loom_service_executables_residency(executables));
+  if (executables->parameters.entries) {
+    result.release_blocked =
+        loom_service_executables_release_blocked(executables);
+  }
   result.memory =
       loom_runtime_residency_statistics(executables->options.residency);
   result.activity =
@@ -871,15 +893,7 @@ void loom_service_executables_set_pinned(
 iree_status_t loom_service_executables_deactivate(
     loom_service_executables_t* executables, bool* out_complete) {
   *out_complete = false;
-  bool pinned =
-      loom_runtime_residency_is_pinned(executables->options.residency);
-  for (loom_service_checkpoint_t* entry = executables->parameters.entries;
-       entry; entry = entry->next) {
-    const loom_runtime_residency_group_t* group =
-        loom_runtime_parameter_bank_group(entry->bank);
-    pinned |= group && loom_runtime_residency_group_is_pinned(group);
-  }
-  if (pinned) {
+  if (loom_service_executables_release_blocked(executables)) {
     return iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
                             "deactivation requires unpinned parameters");
   }

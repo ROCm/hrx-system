@@ -86,10 +86,12 @@ iree_status_t loom_vector_packet_legalize_table_lookup(
 // Packetizes a dense vector load into target-admitted native widths and
 // concatenates the packets into the original logical vector. Returns false
 // through |out_rewritten| when the access or policy does not admit an exact
-// split.
+// split. Requiring native memory reserves a bare load for a physical transfer;
+// a computation consuming the load can also use the target memory policy.
 iree_status_t loom_vector_packet_legalize_load(
     loom_target_legalization_context_t* context, loom_op_t* op,
-    const loom_target_vector_packet_policy_t* policy, bool* out_rewritten);
+    const loom_target_vector_packet_policy_t* policy,
+    bool require_native_memory, bool* out_rewritten);
 
 // Returns whether a dense vector store can consume an exact packet of
 // |lane_count| without regrouping it through the logical aggregate.

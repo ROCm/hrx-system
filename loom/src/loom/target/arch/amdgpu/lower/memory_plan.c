@@ -302,7 +302,7 @@ static iree_status_t loom_amdgpu_plan_memory_store_payload(
   uint32_t words[LOOM_AMDGPU_MAX_SCALARIZED_32BIT_LANES];
   const uint32_t first_word = packet->payload_byte_offset / 4u;
   for (uint32_t i = 0; i < count; ++i) {
-    if (!loom_amdgpu_source_lane_as_u32_bits(facts, module, source_value,
+    if (!loom_amdgpu_source_word_as_u32_bits(facts, module, source_value,
                                              first_word + i, &words[i])) {
       return iree_ok_status();
     }
