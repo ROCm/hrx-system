@@ -38,6 +38,8 @@ struct amdf_dxg_provider_gpu_adapter_t {
   // Number of live queues borrowing this adapter.
   std::atomic<uint32_t> live_queue_count = 0;
 
+  // Provider placement construction is infallible.
+  amdf_dxg_provider_gpu_adapter_t() noexcept = default;
   ~amdf_dxg_provider_gpu_adapter_t();
 };
 
