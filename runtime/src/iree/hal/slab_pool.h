@@ -10,6 +10,7 @@
 #include "iree/hal/memory_budget.h"
 #include "iree/hal/memory_scope.h"
 #include "iree/hal/pool.h"
+#include "iree/hal/queue.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -110,6 +111,21 @@ IREE_API_EXPORT iree_status_t iree_hal_slab_pool_acquire_with_credit(
     iree_hal_pool_acquire_callback_t completion,
     iree_hal_pool_reservation_t* out_reservations,
     iree_hal_pool_acquire_info_t* out_infos);
+
+// Publishes |signal_semaphore_list| after every final allocation release
+// captured by this native source reaches a terminal result. The atomic capture
+// includes releases already waiting on their death frontier or native provider,
+// but not allocations which remain live at capture or releases issued later.
+// Success means every captured native owner was returned. A failed death
+// frontier or native cleanup fails the signal semaphores instead.
+//
+// This is a non-blocking source operation. It may publish signals inline when
+// no captured release remains pending. On success the source has retained the
+// semaphores and the caller may immediately reuse the list storage. A
+// submission error leaves all semaphores untouched. Caches and suballocators
+// are not native sources and reject the operation.
+IREE_API_EXPORT iree_status_t iree_hal_slab_pool_signal_releases(
+    iree_hal_pool_t* pool, iree_hal_semaphore_list_t signal_semaphore_list);
 
 #ifdef __cplusplus
 }  // extern "C"

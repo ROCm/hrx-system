@@ -8,6 +8,7 @@
 
 #include "iree/hal/device_group.h"
 #include "iree/hal/memory_backend.h"
+#include "iree/hal/semaphore.h"
 
 IREE_API_EXPORT iree_status_t iree_hal_slab_pool_query_allocation_cost(
     iree_hal_pool_t* pool, iree_host_size_t request_count,
@@ -39,6 +40,42 @@ IREE_API_EXPORT iree_status_t iree_hal_slab_pool_acquire_with_credit(
   }
   return vtable->acquire_with_credit(pool, request_count, requests, credit,
                                      completion, out_reservations, out_infos);
+}
+
+IREE_API_EXPORT iree_status_t iree_hal_slab_pool_signal_releases(
+    iree_hal_pool_t* pool, iree_hal_semaphore_list_t signal_semaphore_list) {
+  if (!signal_semaphore_list.count) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "release signal list is empty");
+  }
+  if (!signal_semaphore_list.semaphores ||
+      !signal_semaphore_list.payload_values) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "release signal list storage is null");
+  }
+  for (iree_host_size_t i = 0; i < signal_semaphore_list.count; ++i) {
+    if (!signal_semaphore_list.semaphores[i]) {
+      return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                              "release signal semaphore %" PRIhsz " is null",
+                              i);
+    }
+    if (signal_semaphore_list.payload_values[i] >
+        IREE_HAL_SEMAPHORE_MAX_VALUE) {
+      return iree_make_status(
+          IREE_STATUS_OUT_OF_RANGE,
+          "release signal semaphore %" PRIhsz " payload value %" PRIu64
+          " exceeds the maximum HAL semaphore value %" PRIu64,
+          i, signal_semaphore_list.payload_values[i],
+          (uint64_t)IREE_HAL_SEMAPHORE_MAX_VALUE);
+    }
+  }
+  const iree_hal_pool_vtable_t* vtable =
+      (const iree_hal_pool_vtable_t*)pool->resource.vtable;
+  if (!vtable->signal_releases) {
+    return iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
+                            "pool is not a native allocation source");
+  }
+  return vtable->signal_releases(pool, signal_semaphore_list);
 }
 
 IREE_API_EXPORT void iree_hal_slab_pool_options_initialize(

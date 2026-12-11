@@ -7,8 +7,10 @@
 #include "iree/hal/memory/passthrough_pool.h"
 
 #include <atomic>
+#include <mutex>
 #include <semaphore>
 #include <thread>
+#include <vector>
 
 #include "iree/async/frontier_tracker.h"
 #include "iree/async/notification.h"
@@ -16,6 +18,8 @@
 #include "iree/async/proactor_platform.h"
 #include "iree/hal/api.h"
 #include "iree/hal/memory/cpu_slab_provider.h"
+#include "iree/hal/memory/heap_pool.h"
+#include "iree/hal/utils/host_semaphore.h"
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
 
@@ -83,8 +87,14 @@ typedef struct iree_hal_test_opaque_slab_provider_t {
   // Number of wrap_buffer calls received by the provider.
   iree_atomic_int32_t wrap_count;
 
-  // Number of native slabs freed by release_slab.
+  // Number of terminal native slab release attempts.
   iree_atomic_int32_t release_count;
+
+  // One-based native release index that returns an injected error, or zero.
+  int32_t fail_release_at;
+
+  // Intrusive list of backing deliberately abandoned by injected failures.
+  void* abandoned_backings;
 
   // One-based wrap call index that returns an injected error, or zero.
   int32_t fail_wrap_at;
@@ -131,6 +141,11 @@ static void iree_hal_test_opaque_slab_provider_destroy(
     iree_hal_slab_provider_t* base_provider) {
   iree_hal_test_opaque_slab_provider_t* provider =
       (iree_hal_test_opaque_slab_provider_t*)base_provider;
+  while (provider->abandoned_backings) {
+    void* backing = provider->abandoned_backings;
+    provider->abandoned_backings = *(void**)backing;
+    iree_allocator_free_aligned(provider->base.host_allocator, backing);
+  }
   if (provider->destruction_count) {
     ++*provider->destruction_count;
   }
@@ -170,9 +185,22 @@ iree_hal_test_opaque_slab_provider_release_slab(
     iree_hal_slab_provider_t* base_provider, const iree_hal_slab_t* slab) {
   iree_hal_test_opaque_slab_provider_t* provider =
       (iree_hal_test_opaque_slab_provider_t*)base_provider;
-  iree_allocator_free_aligned(provider->base.host_allocator,
-                              (void*)(uintptr_t)slab->provider_handle);
-  iree_atomic_fetch_add(&provider->release_count, 1, iree_memory_order_relaxed);
+  const int32_t release_index =
+      iree_atomic_fetch_add(&provider->release_count, 1,
+                            iree_memory_order_relaxed) +
+      1;
+  void* backing = (void*)(uintptr_t)slab->provider_handle;
+  if (release_index == provider->fail_release_at) {
+    EXPECT_GE(slab->native_allocation.byte_length, sizeof(void*));
+    *(void**)backing = provider->abandoned_backings;
+    provider->abandoned_backings = backing;
+    return iree_hal_slab_release_info_t{
+        .status = iree_make_status(IREE_STATUS_INTERNAL,
+                                   "injected native release failure"),
+        .abandoned_byte_length = slab->native_allocation.byte_length,
+    };
+  }
+  iree_allocator_free_aligned(provider->base.host_allocator, backing);
   return (iree_hal_slab_release_info_t){0};
 }
 
@@ -333,6 +361,21 @@ static void CompleteNativeRelease(
       iree_hal_test_opaque_slab_provider_release_slab);
 }
 
+static void CompleteOldestNativeRelease(
+    iree_hal_test_opaque_slab_provider_t* provider) {
+  iree_hal_slab_operation_t** operation_ptr = &provider->deferred.releases;
+  ASSERT_NE(*operation_ptr, nullptr);
+  while ((*operation_ptr)->next) {
+    operation_ptr = &(*operation_ptr)->next;
+  }
+  auto* operation = *operation_ptr;
+  *operation_ptr = nullptr;
+  iree_hal_slab_provider_release_slabs_inline(
+      &provider->base,
+      reinterpret_cast<iree_hal_slab_release_request_t*>(operation),
+      iree_hal_test_opaque_slab_provider_release_slab);
+}
+
 static iree_status_t iree_hal_test_opaque_slab_provider_query_allocation_cost(
     iree_hal_slab_provider_t* provider, iree_hal_slab_request_t request,
     uint64_t* out_byte_length) {
@@ -475,6 +518,8 @@ TEST_F(PassthroughPoolTest, AlignmentStrengthensNativeBackingGuarantee) {
 // Counts real CPU backing and pool metadata allocations without replacing the
 // pool or provider under test.
 struct CountingAllocator {
+  // Serializes the allocator contract across native and public owners.
+  std::mutex mutex;
   // Calls that can allocate storage.
   size_t allocation_count = 0;
   // Native and metadata allocations still owned.
@@ -491,6 +536,7 @@ struct CountingAllocator {
   static iree_status_t Control(void* self, iree_allocator_command_t command,
                                const void* params, void** inout_pointer) {
     auto* state = static_cast<CountingAllocator*>(self);
+    std::lock_guard<std::mutex> lock(state->mutex);
     if (state->closed) {
       ++state->calls_after_close;
     }
@@ -538,11 +584,35 @@ class NativePassthroughPoolTest : public ::testing::Test {
   }
   void TearDown() override {
     iree_hal_pool_release(pool_);
+    for (iree_hal_semaphore_t* semaphore : semaphores_) {
+      iree_hal_semaphore_release(semaphore);
+    }
     iree_hal_slab_provider_release(provider_);
     iree_async_frontier_tracker_release(tracker_);
     iree_async_notification_release(notification_);
     EXPECT_EQ(destruction_count_, 1u);
     EXPECT_EQ(allocations_.live_count, 0u);
+  }
+
+  iree_hal_semaphore_t* CreateSemaphore(uint64_t initial_value = 0) {
+    iree_hal_semaphore_t* semaphore = nullptr;
+    IREE_CHECK_OK(iree_hal_host_semaphore_create(
+        test_proactor(), initial_value, iree_allocator_system(), &semaphore));
+    semaphores_.push_back(semaphore);
+    return semaphore;
+  }
+
+  iree_status_t SignalReleases(iree_hal_semaphore_t* semaphore,
+                               uint64_t value) {
+    iree_hal_semaphore_t* semaphores[] = {semaphore};
+    uint64_t values[] = {value};
+    return iree_hal_slab_pool_signal_releases(pool_, {1, semaphores, values});
+  }
+
+  uint64_t QuerySemaphore(iree_hal_semaphore_t* semaphore) {
+    uint64_t value = 0;
+    IREE_CHECK_OK(iree_hal_semaphore_query(semaphore, &value));
+    return value;
   }
 
   // Real allocations owned by the pool and its native dependency.
@@ -559,7 +629,397 @@ class NativePassthroughPoolTest : public ::testing::Test {
   iree_async_frontier_tracker_t* tracker_ = nullptr;
   // Owned public source pool reference.
   iree_hal_pool_t* pool_ = nullptr;
+  // Test-owned timeline references released after source teardown.
+  std::vector<iree_hal_semaphore_t*> semaphores_;
 };
+
+TEST_F(NativePassthroughPoolTest,
+       ReleaseSignalSubmissionRejectsInvalidAndNonSourceCalls) {
+  iree_hal_semaphore_t* semaphore = CreateSemaphore();
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INVALID_ARGUMENT,
+                        iree_hal_slab_pool_signal_releases(
+                            pool_, iree_hal_semaphore_list_empty()));
+  uint64_t value = 1;
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_INVALID_ARGUMENT,
+      iree_hal_slab_pool_signal_releases(pool_, {1, nullptr, &value}));
+  iree_hal_semaphore_t* null_semaphore = nullptr;
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_INVALID_ARGUMENT,
+      iree_hal_slab_pool_signal_releases(pool_, {1, &null_semaphore, &value}));
+  iree_hal_semaphore_t* semaphore_list[] = {semaphore};
+  value = IREE_HAL_SEMAPHORE_FAILURE_VALUE;
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_OUT_OF_RANGE,
+      iree_hal_slab_pool_signal_releases(pool_, {1, semaphore_list, &value}));
+
+  const iree_hal_pool_host_access_t host_access = {
+      .access = IREE_HAL_MEMORY_ACCESS_READ | IREE_HAL_MEMORY_ACCESS_WRITE,
+      .modes = IREE_HAL_MAPPING_MODE_SCOPED,
+  };
+  iree_hal_pool_t* heap_pool = nullptr;
+  IREE_ASSERT_OK(iree_hal_heap_pool_create(host_access, iree_allocator_system(),
+                                           iree_allocator_system(),
+                                           &heap_pool));
+  value = 1;
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_FAILED_PRECONDITION,
+                        iree_hal_slab_pool_signal_releases(
+                            heap_pool, {1, semaphore_list, &value}));
+  iree_hal_pool_release(heap_pool);
+  EXPECT_EQ(QuerySemaphore(semaphore), 0u);
+}
+
+TEST_F(NativePassthroughPoolTest,
+       ReleaseSignalSubmissionFailureLeavesTimelineUntouched) {
+  iree_hal_semaphore_t* semaphore = CreateSemaphore();
+  const size_t baseline_live = allocations_.live_count;
+  for (size_t failure_offset : {1u, 2u}) {
+    allocations_.fail_at = allocations_.allocation_count + failure_offset;
+    IREE_EXPECT_STATUS_IS(IREE_STATUS_RESOURCE_EXHAUSTED,
+                          SignalReleases(semaphore, 1));
+    EXPECT_EQ(QuerySemaphore(semaphore), 0u);
+    EXPECT_EQ(allocations_.live_count, baseline_live);
+  }
+  allocations_.fail_at = 0;
+  IREE_ASSERT_OK(SignalReleases(semaphore, 1));
+  EXPECT_EQ(QuerySemaphore(semaphore), 1u);
+}
+
+TEST_F(NativePassthroughPoolTest, ReleaseSignalExcludesBuffersLiveAtCapture) {
+  native_->deferred.release = true;
+  iree_hal_buffer_t* first = nullptr;
+  iree_hal_buffer_t* second = nullptr;
+  const auto request = MakeReservationRequest(256, 16);
+  IREE_ASSERT_OK(iree_hal_pool_allocate_buffer(
+      pool_, request, iree_infinite_timeout(), &first));
+  IREE_ASSERT_OK(iree_hal_pool_allocate_buffer(
+      pool_, request, iree_infinite_timeout(), &second));
+  iree_hal_semaphore_t* semaphore = CreateSemaphore();
+
+  iree_hal_buffer_release(first);
+  IREE_ASSERT_OK(SignalReleases(semaphore, 1));
+  EXPECT_EQ(QuerySemaphore(semaphore), 0u);
+  iree_hal_buffer_release(second);
+
+  // The first capture contains only the first final release. Its native return
+  // publishes value 1 even though the later second release remains pending.
+  CompleteOldestNativeRelease(native_);
+  EXPECT_EQ(QuerySemaphore(semaphore), 1u);
+  iree_hal_pool_stats_t stats;
+  iree_hal_pool_query_stats(pool_, &stats);
+  EXPECT_EQ(stats.bytes_committed, 256u);
+  IREE_ASSERT_OK(SignalReleases(semaphore, 2));
+  EXPECT_EQ(QuerySemaphore(semaphore), 1u);
+  CompleteNativeRelease(native_);
+  EXPECT_EQ(QuerySemaphore(semaphore), 2u);
+}
+
+TEST_F(NativePassthroughPoolTest,
+       ReleaseSignalsPreserveCaptureOrderAcrossNativeReordering) {
+  native_->deferred.release = true;
+  iree_hal_buffer_t* first = nullptr;
+  iree_hal_buffer_t* second = nullptr;
+  const auto request = MakeReservationRequest(256, 16);
+  IREE_ASSERT_OK(iree_hal_pool_allocate_buffer(
+      pool_, request, iree_infinite_timeout(), &first));
+  IREE_ASSERT_OK(iree_hal_pool_allocate_buffer(
+      pool_, request, iree_infinite_timeout(), &second));
+  iree_hal_semaphore_t* semaphore = CreateSemaphore();
+
+  iree_hal_buffer_release(first);
+  IREE_ASSERT_OK(SignalReleases(semaphore, 1));
+  iree_hal_buffer_release(second);
+  IREE_ASSERT_OK(SignalReleases(semaphore, 2));
+
+  // The provider's intrusive list is LIFO, so the later release completes
+  // first. Neither capture can publish until the earlier prefix is terminal.
+  CompleteNativeRelease(native_);
+  EXPECT_EQ(QuerySemaphore(semaphore), 0u);
+  CompleteNativeRelease(native_);
+  EXPECT_EQ(QuerySemaphore(semaphore), 2u);
+}
+
+TEST_F(NativePassthroughPoolTest,
+       ReleaseSignalExcludesAReservationWithARetainedView) {
+  native_->deferred.release = true;
+  const auto request = MakeReservationRequest(256, 16);
+  iree_hal_pool_reservation_t reservation;
+  iree_hal_pool_acquire_info_t info;
+  iree_hal_pool_acquire_result_t result;
+  IREE_ASSERT_OK(iree_hal_pool_acquire_reservations_sync(
+      pool_, 1, &request, nullptr, IREE_HAL_POOL_RESERVE_FLAG_NONE,
+      &reservation, &info, &result));
+  iree_hal_buffer_t* view = nullptr;
+  IREE_ASSERT_OK(MaterializeOneReservation(
+      pool_, &reservation, IREE_HAL_POOL_MATERIALIZE_FLAG_NONE, &view));
+  ReleaseOneReservation(pool_, &reservation, nullptr);
+  iree_hal_semaphore_t* semaphore = CreateSemaphore();
+
+  // The returned token does not issue final release while the borrowed view is
+  // retained, so the first capture completes immediately.
+  IREE_ASSERT_OK(SignalReleases(semaphore, 1));
+  EXPECT_EQ(QuerySemaphore(semaphore), 1u);
+  EXPECT_EQ(native_->deferred.releases, nullptr);
+  iree_hal_buffer_release(view);
+  IREE_ASSERT_OK(SignalReleases(semaphore, 2));
+  EXPECT_EQ(QuerySemaphore(semaphore), 1u);
+  CompleteNativeRelease(native_);
+  EXPECT_EQ(QuerySemaphore(semaphore), 2u);
+}
+
+TEST_F(NativePassthroughPoolTest,
+       ReleaseSignalJoinsDeathFrontierAndNativeCompletion) {
+  native_->deferred.release = true;
+  const auto request = MakeReservationRequest(256, 16);
+  iree_hal_pool_reservation_t reservation;
+  iree_hal_pool_acquire_info_t info;
+  iree_hal_pool_acquire_result_t result;
+  IREE_ASSERT_OK(iree_hal_pool_acquire_reservations_sync(
+      pool_, 1, &request, nullptr, IREE_HAL_POOL_RESERVE_FLAG_NONE,
+      &reservation, &info, &result));
+  const iree_async_axis_t axis = iree_async_axis_make_queue(1, 0, 0, 17, 0);
+  IREE_ASSERT_OK(
+      iree_async_frontier_tracker_register_axis(tracker_, axis, nullptr));
+  iree_async_single_frontier_t frontier = {.entry_count = 1};
+  frontier.entries[0] = {axis, 1};
+  ReleaseOneReservation(pool_, &reservation,
+                        iree_async_fixed_frontier_as_const_frontier(&frontier));
+  iree_hal_semaphore_t* semaphore = CreateSemaphore();
+  IREE_ASSERT_OK(SignalReleases(semaphore, 1));
+
+  EXPECT_EQ(QuerySemaphore(semaphore), 0u);
+  EXPECT_EQ(native_->deferred.releases, nullptr);
+  EXPECT_EQ(iree_async_frontier_tracker_advance(tracker_, axis, 1), 1u);
+  ASSERT_NE(native_->deferred.releases, nullptr);
+  EXPECT_EQ(QuerySemaphore(semaphore), 0u);
+  CompleteNativeRelease(native_);
+  EXPECT_EQ(QuerySemaphore(semaphore), 1u);
+}
+
+TEST_F(NativePassthroughPoolTest,
+       FailedDeathFrontierFailsCurrentAndFutureReleaseSignals) {
+  const auto request = MakeReservationRequest(256, 16);
+  iree_hal_pool_reservation_t reservation;
+  iree_hal_pool_acquire_info_t info;
+  iree_hal_pool_acquire_result_t result;
+  IREE_ASSERT_OK(iree_hal_pool_acquire_reservations_sync(
+      pool_, 1, &request, nullptr, IREE_HAL_POOL_RESERVE_FLAG_NONE,
+      &reservation, &info, &result));
+  const iree_async_axis_t axis = iree_async_axis_make_queue(1, 0, 0, 18, 0);
+  IREE_ASSERT_OK(
+      iree_async_frontier_tracker_register_axis(tracker_, axis, nullptr));
+  iree_async_single_frontier_t frontier = {.entry_count = 1};
+  frontier.entries[0] = {axis, 1};
+  ReleaseOneReservation(pool_, &reservation,
+                        iree_async_fixed_frontier_as_const_frontier(&frontier));
+  iree_hal_semaphore_t* first = CreateSemaphore();
+  IREE_ASSERT_OK(SignalReleases(first, 1));
+
+  iree_async_frontier_tracker_fail_axis(
+      tracker_, axis,
+      iree_make_status(IREE_STATUS_UNAVAILABLE, "device execution failed"));
+  uint64_t value = 0;
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_UNAVAILABLE,
+                        iree_hal_semaphore_query(first, &value));
+  iree_hal_semaphore_t* second = CreateSemaphore();
+  IREE_ASSERT_OK(SignalReleases(second, 1));
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_UNAVAILABLE,
+                        iree_hal_semaphore_query(second, &value));
+}
+
+TEST_F(NativePassthroughPoolTest,
+       FailedNativeReleaseFailsCurrentAndFutureReleaseSignals) {
+  native_->deferred.release = true;
+  native_->fail_release_at =
+      iree_atomic_load(&native_->release_count, iree_memory_order_relaxed) + 1;
+  iree_hal_buffer_t* buffer = nullptr;
+  IREE_ASSERT_OK(
+      iree_hal_pool_allocate_buffer(pool_, MakeReservationRequest(256, 16),
+                                    iree_infinite_timeout(), &buffer));
+  iree_hal_buffer_release(buffer);
+  iree_hal_semaphore_t* first = CreateSemaphore();
+  IREE_ASSERT_OK(SignalReleases(first, 1));
+  CompleteNativeRelease(native_);
+
+  uint64_t value = 0;
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INTERNAL,
+                        iree_hal_semaphore_query(first, &value));
+  iree_hal_pool_stats_t stats;
+  iree_hal_pool_query_stats(pool_, &stats);
+  EXPECT_EQ(stats.bytes_abandoned, 256u);
+  EXPECT_EQ(stats.bytes_committed, 256u);
+  iree_hal_semaphore_t* second = CreateSemaphore();
+  IREE_ASSERT_OK(SignalReleases(second, 1));
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INTERNAL,
+                        iree_hal_semaphore_query(second, &value));
+}
+
+TEST_F(NativePassthroughPoolTest,
+       OutOfOrderNativeFailureDoesNotPoisonAnEarlierCapture) {
+  native_->deferred.release = true;
+  native_->fail_release_at =
+      iree_atomic_load(&native_->release_count, iree_memory_order_relaxed) + 1;
+  const auto request = MakeReservationRequest(256, 16);
+  iree_hal_buffer_t* first_buffer = nullptr;
+  iree_hal_buffer_t* second_buffer = nullptr;
+  IREE_ASSERT_OK(iree_hal_pool_allocate_buffer(
+      pool_, request, iree_infinite_timeout(), &first_buffer));
+  IREE_ASSERT_OK(iree_hal_pool_allocate_buffer(
+      pool_, request, iree_infinite_timeout(), &second_buffer));
+  iree_hal_semaphore_t* first_capture = CreateSemaphore();
+  iree_hal_semaphore_t* second_capture = CreateSemaphore();
+
+  iree_hal_buffer_release(first_buffer);
+  IREE_ASSERT_OK(SignalReleases(first_capture, 1));
+  iree_hal_buffer_release(second_buffer);
+  IREE_ASSERT_OK(SignalReleases(second_capture, 1));
+
+  // LIFO completion fails the second release while the first remains pending.
+  // The first capture does not cover that failure and must still succeed.
+  CompleteNativeRelease(native_);
+  EXPECT_EQ(QuerySemaphore(first_capture), 0u);
+  EXPECT_EQ(QuerySemaphore(second_capture), 0u);
+  CompleteNativeRelease(native_);
+  EXPECT_EQ(QuerySemaphore(first_capture), 1u);
+  uint64_t value = 0;
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_INTERNAL,
+                        iree_hal_semaphore_query(second_capture, &value));
+}
+
+TEST_F(NativePassthroughPoolTest,
+       ReadyInlineCaptureCannotOvertakeAnActivePublication) {
+  native_->deferred.release = true;
+  iree_hal_pool_reservation_t reservation;
+  iree_hal_pool_acquire_info_t info;
+  iree_hal_pool_acquire_result_t result;
+  IREE_ASSERT_OK(AcquireOneReservation(pool_, 256, 16, nullptr,
+                                       IREE_HAL_POOL_RESERVE_FLAG_NONE,
+                                       &reservation, &info, &result));
+  ReleaseOneReservation(pool_, &reservation, nullptr);
+  iree_hal_semaphore_t* semaphore = CreateSemaphore();
+  IREE_ASSERT_OK(SignalReleases(semaphore, 1));
+
+  struct PublicationGate {
+    std::binary_semaphore entered{0};
+    std::binary_semaphore resume{0};
+  } gate;
+  iree_async_semaphore_timepoint_t timepoint = {
+      .callback =
+          [](void* user_data, iree_async_semaphore_timepoint_t*,
+             iree_status_t status) {
+            auto* gate = static_cast<PublicationGate*>(user_data);
+            IREE_EXPECT_OK(status);
+            gate->entered.release();
+            gate->resume.acquire();
+          },
+      .user_data = &gate,
+  };
+  IREE_ASSERT_OK(iree_async_semaphore_acquire_timepoint(
+      reinterpret_cast<iree_async_semaphore_t*>(semaphore), 1, &timepoint));
+
+  std::thread native_completion([&] { CompleteNativeRelease(native_); });
+  gate.entered.acquire();
+  // Value 1 has advanced, but its callback keeps the owning dispatcher active.
+  // A ready inline capture must queue behind it instead of signaling value 2
+  // from this thread and invalidating the earlier publication.
+  EXPECT_EQ(QuerySemaphore(semaphore), 1u);
+  IREE_EXPECT_OK(SignalReleases(semaphore, 2));
+  EXPECT_EQ(QuerySemaphore(semaphore), 1u);
+  gate.resume.release();
+  native_completion.join();
+  EXPECT_EQ(QuerySemaphore(semaphore), 2u);
+}
+
+TEST_F(NativePassthroughPoolTest,
+       SignalCallbackMayReleaseTheLastPublicPoolReference) {
+  iree_hal_pool_reservation_t reservation;
+  iree_hal_pool_acquire_info_t info;
+  iree_hal_pool_acquire_result_t result;
+  IREE_ASSERT_OK(AcquireOneReservation(pool_, 256, 16, nullptr,
+                                       IREE_HAL_POOL_RESERVE_FLAG_NONE,
+                                       &reservation, &info, &result));
+  const iree_async_axis_t axis = iree_async_axis_make_queue(1, 0, 0, 19, 0);
+  IREE_ASSERT_OK(
+      iree_async_frontier_tracker_register_axis(tracker_, axis, nullptr));
+  iree_async_single_frontier_t frontier = {.entry_count = 1};
+  frontier.entries[0] = {axis, 1};
+  ReleaseOneReservation(pool_, &reservation,
+                        iree_async_fixed_frontier_as_const_frontier(&frontier));
+  iree_hal_semaphore_t* semaphore = CreateSemaphore();
+
+  struct PoolReleaseCallback {
+    iree_hal_pool_t* pool;
+    bool invoked = false;
+  } callback = {pool_};
+  iree_async_semaphore_timepoint_t timepoint = {
+      .callback =
+          [](void* user_data, iree_async_semaphore_timepoint_t*,
+             iree_status_t status) {
+            auto* callback = static_cast<PoolReleaseCallback*>(user_data);
+            IREE_EXPECT_OK(status);
+            iree_hal_pool_release(callback->pool);
+            callback->pool = nullptr;
+            callback->invoked = true;
+          },
+      .user_data = &callback,
+  };
+  IREE_ASSERT_OK(iree_async_semaphore_acquire_timepoint(
+      reinterpret_cast<iree_async_semaphore_t*>(semaphore), 1, &timepoint));
+  IREE_ASSERT_OK(SignalReleases(semaphore, 1));
+
+  // Transfer the fixture's only public reference to the callback. Native
+  // completion runs inline from the frontier callback and unlinks the
+  // allocation before signaling. The independent publication owner and the
+  // frontier callback's temporary pool claim must both permit pool destruction
+  // to finish reentrantly.
+  pool_ = nullptr;
+  EXPECT_EQ(iree_async_frontier_tracker_advance(tracker_, axis, 1), 1u);
+  EXPECT_TRUE(callback.invoked);
+  EXPECT_EQ(callback.pool, nullptr);
+  EXPECT_EQ(QuerySemaphore(semaphore), 1u);
+}
+
+TEST_F(NativePassthroughPoolTest,
+       ReleaseCaptureRacesFinalReleaseWithoutLosingEitherOrdering) {
+  native_->deferred.release = true;
+  iree_hal_semaphore_t* semaphore = CreateSemaphore();
+  for (uint64_t value = 1; value <= 32; ++value) {
+    iree_hal_pool_reservation_t reservation;
+    iree_hal_pool_acquire_info_t info;
+    iree_hal_pool_acquire_result_t result;
+    IREE_ASSERT_OK(AcquireOneReservation(pool_, 256, 16, nullptr,
+                                         IREE_HAL_POOL_RESERVE_FLAG_NONE,
+                                         &reservation, &info, &result));
+    std::atomic<int> ready{0};
+    std::atomic<bool> start{false};
+    iree_status_code_t signal_status_code = IREE_STATUS_OK;
+    std::thread releaser([&] {
+      ready.fetch_add(1, std::memory_order_release);
+      while (!start.load(std::memory_order_acquire)) {
+        std::this_thread::yield();
+      }
+      ReleaseOneReservation(pool_, &reservation, nullptr);
+    });
+    std::thread capturer([&] {
+      ready.fetch_add(1, std::memory_order_release);
+      while (!start.load(std::memory_order_acquire)) {
+        std::this_thread::yield();
+      }
+      signal_status_code =
+          iree_status_consume_code(SignalReleases(semaphore, value));
+    });
+    while (ready.load(std::memory_order_acquire) != 2) {
+      std::this_thread::yield();
+    }
+    start.store(true, std::memory_order_release);
+    releaser.join();
+    capturer.join();
+    ASSERT_EQ(signal_status_code, IREE_STATUS_OK);
+    ASSERT_NE(native_->deferred.releases, nullptr);
+    CompleteNativeRelease(native_);
+    EXPECT_EQ(QuerySemaphore(semaphore), value);
+  }
+}
 
 TEST_F(NativePassthroughPoolTest, NativeCreditReturnsDespiteBlockedPeer) {
   struct BudgetDisposal {
@@ -1042,6 +1502,9 @@ TEST_F(NativePassthroughPoolTest, DestructionCancelsWaitAndJoinsNativeFree) {
   ReleaseOneReservation(pool_, &reservation,
                         iree_async_fixed_frontier_as_const_frontier(&frontier));
   EXPECT_EQ(native_->deferred.releases, nullptr);
+  iree_hal_semaphore_t* semaphore = CreateSemaphore();
+  IREE_ASSERT_OK(SignalReleases(semaphore, 1));
+  EXPECT_EQ(QuerySemaphore(semaphore), 0u);
   std::thread destroy([&] {
     iree_hal_pool_release(pool_);
     EXPECT_EQ(
@@ -1055,6 +1518,7 @@ TEST_F(NativePassthroughPoolTest, DestructionCancelsWaitAndJoinsNativeFree) {
   tracker_ = nullptr;
   EXPECT_EQ(destruction_count_, 0u);
   CompleteNativeRelease(native_);
+  EXPECT_EQ(QuerySemaphore(semaphore), 1u);
   destroy.join();
   pool_ = nullptr;
   iree_hal_slab_provider_release(provider_);

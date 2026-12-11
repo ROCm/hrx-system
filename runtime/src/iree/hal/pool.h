@@ -15,6 +15,7 @@
 #include "iree/hal/atomic.h"
 #include "iree/hal/buffer.h"
 #include "iree/hal/memory_scope.h"
+#include "iree/hal/queue.h"
 #include "iree/hal/resource.h"
 
 #ifdef __cplusplus
@@ -952,6 +953,10 @@ typedef struct iree_hal_pool_vtable_t {
       iree_hal_pool_acquire_callback_t completion,
       iree_hal_pool_reservation_t* out_reservations,
       iree_hal_pool_acquire_info_t* out_infos);
+
+  // Publishes caller timepoints after captured native releases terminate.
+  iree_status_t(IREE_API_PTR* signal_releases)(
+      iree_hal_pool_t* pool, iree_hal_semaphore_list_t signal_semaphore_list);
 } iree_hal_pool_vtable_t;
 IREE_HAL_ASSERT_VTABLE_LAYOUT(iree_hal_pool_vtable_t);
 
