@@ -4,7 +4,7 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-#include "binding/hip/hip_graph_memory_test.h"
+#include "hip_graph_memory_test.h"
 
 #include <algorithm>
 #include <cstring>

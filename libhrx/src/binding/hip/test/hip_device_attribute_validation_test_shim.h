@@ -4,10 +4,10 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-#ifndef LIBHRX_SRC_BINDING_HIP_HIP_DEVICE_ATTRIBUTE_VALIDATION_TEST_SHIM_H_
-#define LIBHRX_SRC_BINDING_HIP_HIP_DEVICE_ATTRIBUTE_VALIDATION_TEST_SHIM_H_
+#ifndef LIBHRX_SRC_BINDING_HIP_TEST_HIP_DEVICE_ATTRIBUTE_VALIDATION_TEST_SHIM_H_
+#define LIBHRX_SRC_BINDING_HIP_TEST_HIP_DEVICE_ATTRIBUTE_VALIDATION_TEST_SHIM_H_
 
-#include "api.h"
+#include "binding/hip/api.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -25,4 +25,4 @@ hipError_t hrx_test_hip_device_get_attribute(
 }  // extern "C"
 #endif  // __cplusplus
 
-#endif  // LIBHRX_SRC_BINDING_HIP_HIP_DEVICE_ATTRIBUTE_VALIDATION_TEST_SHIM_H_
+#endif  // LIBHRX_SRC_BINDING_HIP_TEST_HIP_DEVICE_ATTRIBUTE_VALIDATION_TEST_SHIM_H_

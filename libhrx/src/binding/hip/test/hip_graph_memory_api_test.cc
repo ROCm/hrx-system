@@ -11,7 +11,7 @@
 #include <vector>
 
 #include "binding/hip/api.h"
-#include "binding/hip/hip_graph_memory_test.h"
+#include "hip_graph_memory_test.h"
 #include "iree/testing/gtest.h"
 
 namespace {

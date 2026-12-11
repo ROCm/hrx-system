@@ -8,7 +8,7 @@
 #include <cstdint>
 #include <cstring>
 
-#include "binding/hip/hip_graph_memory_test.h"
+#include "hip_graph_memory_test.h"
 #include "iree/testing/gtest.h"
 
 namespace {
