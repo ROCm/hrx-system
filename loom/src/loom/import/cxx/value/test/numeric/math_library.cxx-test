@@ -105,6 +105,48 @@ func.def public @exponent_only(%value: f64, %exponent: buffer, %exponent_byte_of
 }
 
 // ====
+// The C output pointers may point into different arrays. Both ordinary
+// operations consume the same evaluated phase and inherit the call's math flags.
+extern "C" void sincos(double, double*, double*);
+void phase(double angle, double* sine, double* cosine) {
+  sincos(angle, sine + 1, cosine);
+}
+void approximate_phase(float angle, float* sine, float* cosine) [[loom::fastmath("afn")]] {
+  __builtin_sincosf(angle, sine, cosine + 1);
+}
+
+// ----
+func.def public @phase(%angle: f64, %sine: buffer, %sine_byte_offset: index, %cosine: buffer, %cosine_byte_offset: index) {
+  %5 = scalar.constant 1 : i32
+  %6 = index.cast %5 : i32 to index
+  %7 = index.constant 8 : index
+  %8 = index.mul %6, %7 : index
+  %9 = index.add %sine_byte_offset, %8 : index
+  %10 = scalar.sinf %angle : f64
+  %11 = scalar.cosf %angle : f64
+  %12 = buffer.view %sine[%9] : buffer -> view<1xf64>
+  view.store<root_in_bounds|type_disjoint> %10, %12[0] : f64, view<1xf64>
+  %13 = buffer.view %cosine[%cosine_byte_offset] : buffer -> view<1xf64>
+  view.store<root_in_bounds|type_disjoint> %11, %13[0] : f64, view<1xf64>
+  func.return
+}
+
+func.def public @approximate_phase(%angle: f32, %sine: buffer, %sine_byte_offset: index, %cosine: buffer, %cosine_byte_offset: index) {
+  %19 = scalar.constant 1 : i32
+  %20 = index.cast %19 : i32 to index
+  %21 = index.constant 4 : index
+  %22 = index.mul %20, %21 : index
+  %23 = index.add %cosine_byte_offset, %22 : index
+  %24 = scalar.sinf<afn> %angle : f32
+  %25 = scalar.cosf<afn> %angle : f32
+  %26 = buffer.view %sine[%sine_byte_offset] : buffer -> view<1xf32>
+  view.store<root_in_bounds|type_disjoint> %24, %26[0] : f32, view<1xf32>
+  %27 = buffer.view %cosine[%23] : buffer -> view<1xf32>
+  view.store<root_in_bounds|type_disjoint> %25, %27[0] : f32, view<1xf32>
+  func.return
+}
+
+// ====
 // Cached bindings retain the permissions of each call, not the first caller.
 extern "C" double sqrt(double) noexcept;
 extern "C" double sqrt(double) noexcept;

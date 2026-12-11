@@ -42,6 +42,53 @@ bool loom_low_allocation_storage_assignment_uses_physical_candidate_ordinals(
     const loom_low_descriptor_set_t* descriptor_set,
     const loom_low_allocation_assignment_t* assignment);
 
+// Both coordinates of one explicit physical candidate.
+typedef struct loom_low_physical_candidate_t {
+  // Assignment, reservation and pressure coordinate in this register class.
+  uint16_t location_base;
+  // Concrete register ID for moves, clobbers and atomic storage comparisons.
+  uint16_t register_id;
+} loom_low_physical_candidate_t;
+
+// Resolves a class ordinal once for consumers of either coordinate.
+static inline loom_low_physical_candidate_t loom_low_physical_candidate(
+    const loom_low_descriptor_set_t* descriptor_set, uint16_t reg_class_id,
+    uint16_t ordinal) {
+  const loom_low_reg_class_t* reg_class =
+      &descriptor_set->reg_classes[reg_class_id];
+  const uint16_t register_id =
+      descriptor_set->physical_register_candidate_ids
+          [reg_class->physical_register_candidate_start + ordinal];
+  const loom_low_physical_candidate_t candidate = {
+      loom_low_reg_class_uses_contiguous_physical_register_candidates(reg_class)
+          ? ordinal
+          : register_id,
+      register_id,
+  };
+  return candidate;
+}
+
+// Resolves the class ordinal of a single-unit physical assignment. An
+// aggregate view with no direct candidate cannot satisfy an ordinal tie.
+static inline bool loom_low_find_physical_candidate_ordinal(
+    const loom_low_descriptor_set_t* descriptor_set, uint16_t reg_class_id,
+    uint32_t location_base, uint16_t* out_ordinal) {
+  const loom_low_reg_class_t* reg_class =
+      &descriptor_set->reg_classes[reg_class_id];
+  if (loom_low_reg_class_uses_contiguous_physical_register_candidates(
+          reg_class)) {
+    *out_ordinal = (uint16_t)location_base;
+    return location_base < reg_class->allocatable_count;
+  }
+  return loom_low_descriptor_set_find_physical_register_candidate(
+      descriptor_set, reg_class_id, location_base, out_ordinal);
+}
+
+// Returns whether two concrete registers share any atomic storage.
+bool loom_low_physical_registers_overlap(
+    const loom_low_descriptor_set_t* descriptor_set, uint32_t lhs_register_id,
+    uint32_t rhs_register_id);
+
 // Returns true when |location_base| names a legal ordered |unit_count|-unit
 // location in |descriptor_reg_class_id|. Locations are either contiguous
 // class-candidate ordinal ranges or physical register/view IDs, as selected by

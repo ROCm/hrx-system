@@ -1055,7 +1055,8 @@ TEST_F(LowAllocationSearchTest,
 
   loom_low_allocation_interval_order_t order = {};
   IREE_ASSERT_OK(loom_low_allocation_interval_order_build(
-      &descriptor_set, &liveness, &unit_liveness, &placement, &arena_, &order));
+      &descriptor_set, &liveness, &unit_liveness, &placement, nullptr, &arena_,
+      &order));
   IREE_ASSERT_OK(loom_low_allocation_scalar_packing_build(
       &descriptor_set, &liveness, &order,
       /*repair_reg_classes=*/{}, &arena_, &context.scalar_packing));

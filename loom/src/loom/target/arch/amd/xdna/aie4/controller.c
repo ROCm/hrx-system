@@ -564,18 +564,32 @@ static iree_status_t loom_aie4_prepare_worker(
     return loom_aie4_reject(request, op,
                             IREE_SV("a symbolic core worker reference"));
   }
-  iree_const_byte_span_t image;
-  IREE_RETURN_IF_ERROR(
-      loom_aie4_worker_image(request, workers, op, loom_attr_as_symbol(entry),
-                             tile->memory.program_capacity, &image));
-  if (!image.data_length) {
+  const loom_aie4_worker_image_t* image;
+  IREE_RETURN_IF_ERROR(loom_aie4_worker_image(
+      request, workers, op, loom_attr_as_symbol(entry), &tile->memory, &image));
+  if (!image) {
     return iree_ok_status();
+  }
+  const uint64_t resident =
+      loom_aie4_array_array_program_run_storage_bytes(attributes).i64;
+  if (resident > image->resident_capacity) {
+    const uint32_t capacity = tile->memory.local_capacity;
+    const loom_diagnostic_param_t params[] = {
+        loom_param_u32(column), loom_param_u32(row),
+        loom_param_u64(resident + capacity - image->resident_capacity),
+        loom_param_u64(capacity)};
+    const loom_diagnostic_emission_t error = {
+        .op = op,
+        .error = LOOM_ERR_XDNA_049,
+        .params = params,
+        .param_count = IREE_ARRAYSIZE(params)};
+    return iree_diagnostic_emit(request->diagnostic_emitter, &error);
   }
   const uint32_t base = loom_xdna_array_tile_address(family, coord, 0);
   IREE_RETURN_IF_ERROR(loom_aie4_reserve(job, 32, 0));
   loom_aie4_reset_core(job, base);
   IREE_RETURN_IF_ERROR(loom_aie4_load_core(
-      job, base + tile->memory.program_configuration_offset, image));
+      job, base + tile->memory.program_configuration_offset, image->contents));
   *occupied |= bit;
   *out_base = base;
   *out_prepared = true;

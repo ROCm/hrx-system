@@ -47,11 +47,11 @@ low.func.def target<amd.xdna.aie2p.core>(@core_target) abi(object_function) @wri
 }
 
 // ----
-array @neighbor_egress family=amd.xdna.npu2 groups=1 workers=1 bindings=3 channels=3 slots=6 locks=6 dma=6 routes=14
+array @neighbor_egress family=amd.xdna.npu2 groups=1 workers=1 bindings=3 channels=3 slots=6 locks=7 dma=6 routes=14
 binding index=0 ordinal=0 access=write
 binding index=1 ordinal=1 access=write
 binding index=2 ordinal=2 access=write
-worker index=0 group=0 lane=0 entry=@write_three_outputs tile=(0,2) resources=3 storage-domains=0
+worker index=0 group=0 lane=0 entry=@write_three_outputs tile=(0,2) source-records=1 source-lock=15 resources=3 storage-domains=0
 channel index=0 transport=external-dma record-bytes=4 capacity=2 records=1 sender=worker[0]:0 receiver=binding[0]:0
 channel index=1 transport=external-dma record-bytes=4 capacity=2 records=1 sender=worker[0]:1 receiver=binding[1]:0
 channel index=2 transport=external-dma record-bytes=4 capacity=2 records=1 sender=worker[0]:2 receiver=binding[2]:0
@@ -96,33 +96,34 @@ binding-patch ordinal=0 channel=0 shim=(0,0) direction=stream-to-memory dma-chan
 binding-patch ordinal=1 channel=1 shim=(0,0) direction=stream-to-memory dma-channel=1 partition=0/1 offset=0 span=4 transfer=4 repeat=1 completion-route=0
 binding-patch ordinal=2 channel=2 shim=(1,0) direction=stream-to-memory dma-channel=0 partition=0/1 offset=0 span=4 transfer=4 repeat=1 completion-route=1
 
-array-program records=66 writes=37 masked-writes=22 block-writes=6 tile-loads=1 waits=0
+array-program records=67 writes=38 masked-writes=22 block-writes=6 tile-loads=1 waits=0
 array-block record=46 address=0x0021d000 words=[0x00000001,0x00000000,0x00000000,0x00000000,0x00000000,0x0e041fe1]
 array-block record=47 address=0x0021d020 words=[0x04000001,0x00000000,0x00000000,0x00000000,0x00000000,0x06041fe1]
 array-block record=48 address=0x0021d040 words=[0x08000001,0x00000000,0x00000000,0x00000000,0x00000000,0x1e045fe3]
 array-block record=49 address=0x0021d060 words=[0x0c000001,0x00000000,0x00000000,0x00000000,0x00000000,0x16045fe3]
 array-block record=50 address=0x0031d000 words=[0x00000001,0x00000000,0x00000000,0x00000000,0x00000000,0x0e041fe1]
 array-block record=51 address=0x0031d020 words=[0x04000001,0x00000000,0x00000000,0x00000000,0x00000000,0x06041fe1]
-array-tile-load record=52 tile-program=0
-control-program records=12 writes=3 masked-writes=3 block-writes=3 tile-loads=0 waits=3 relocations=3
-control-block record=0 address=0x0001d000 words=[0x00000001,0x00000000,0x00000000,0x00000000,0xc0000000,0x02000000,0x00000000,0x02000000]
-control-mask-write record=1 address=0x0001d200 mask=0x00001f00 value=0x00000000
-control-write record=2 address=0x0001d204 value=0x80000000
-control-block record=3 address=0x0001d020 words=[0x00000001,0x00000000,0x00000000,0x00000000,0xc0000000,0x02000000,0x00000000,0x02000000]
-control-mask-write record=4 address=0x0001d208 mask=0x00001f00 value=0x00000000
-control-write record=5 address=0x0001d20c value=0x80000001
-control-block record=6 address=0x0201d000 words=[0x00000001,0x00000000,0x00000000,0x00000000,0xc0000000,0x02000000,0x00000000,0x02000000]
-control-mask-write record=7 address=0x0201d200 mask=0x00001f00 value=0x00000000
-control-write record=8 address=0x0201d204 value=0x80000000
-control-wait record=9 tile=(0,0) direction=stream-to-memory dma-channel=0 columns=1 rows=1
-control-wait record=10 tile=(0,0) direction=stream-to-memory dma-channel=1 columns=1 rows=1
-control-wait record=11 tile=(1,0) direction=stream-to-memory dma-channel=0 columns=1 rows=1
-control-relocation index=0 record=0 word=1 binding=0 addend=0 alignment=4
-control-relocation index=1 record=3 word=1 binding=1 addend=0 alignment=4
-control-relocation index=2 record=6 word=1 binding=2 addend=0 alignment=4
+array-tile-load record=53 tile-program=0
+control-program records=13 writes=4 masked-writes=3 block-writes=3 tile-loads=0 waits=3 relocations=3
+control-write record=0 address=0x0021f0f0 value=0x00000001
+control-block record=1 address=0x0001d000 words=[0x00000001,0x00000000,0x00000000,0x00000000,0xc0000000,0x02000000,0x00000000,0x02000000]
+control-mask-write record=2 address=0x0001d200 mask=0x00001f00 value=0x00000000
+control-write record=3 address=0x0001d204 value=0x80000000
+control-block record=4 address=0x0001d020 words=[0x00000001,0x00000000,0x00000000,0x00000000,0xc0000000,0x02000000,0x00000000,0x02000000]
+control-mask-write record=5 address=0x0001d208 mask=0x00001f00 value=0x00000000
+control-write record=6 address=0x0001d20c value=0x80000001
+control-block record=7 address=0x0201d000 words=[0x00000001,0x00000000,0x00000000,0x00000000,0xc0000000,0x02000000,0x00000000,0x02000000]
+control-mask-write record=8 address=0x0201d200 mask=0x00001f00 value=0x00000000
+control-write record=9 address=0x0201d204 value=0x80000000
+control-wait record=10 tile=(0,0) direction=stream-to-memory dma-channel=0 columns=1 rows=1
+control-wait record=11 tile=(0,0) direction=stream-to-memory dma-channel=1 columns=1 rows=1
+control-wait record=12 tile=(1,0) direction=stream-to-memory dma-channel=0 columns=1 rows=1
+control-relocation index=0 record=1 word=1 binding=0 addend=0 alignment=4
+control-relocation index=1 record=4 word=1 binding=1 addend=0 alignment=4
+control-relocation index=2 record=7 word=1 binding=2 addend=0 alignment=4
 
 resident-programs count=1 instances=1
-resident-program index=0 representative-worker=0 instances=1 entry=@neighbor_egress$worker$0 tile=(0,2) code-bytes=156 resources=0 fixups=1
+resident-program index=0 representative-worker=0 instances=1 entry=@neighbor_egress$worker$0 tile=(0,2) code-bytes=166 resources=0 fixups=1
 
 low.func.def retain target<amd.xdna.aie2p.core> @neighbor_egress$worker$0() asm {
   %acquire_delta = mov.short -1
@@ -132,6 +133,7 @@ low.func.def retain target<amd.xdna.aie2p.core> @neighbor_egress$worker$0() asm 
   %26 = mov.local-address 393216
   low.br ^_bb1(%24: reg<aie2p.ep>, %25: reg<aie2p.ep>, %26: reg<aie2p.ep>)
 ^_bb1(%8: reg<aie2p.ep>, %10: reg<aie2p.ep>, %12: reg<aie2p.ep>):
+  acq %acquire_delta, 63
   acq %acquire_delta, 48
   acq %acquire_delta, 50
   acq %acquire_delta, 32

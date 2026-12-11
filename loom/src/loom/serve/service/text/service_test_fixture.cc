@@ -7,11 +7,13 @@
 #include "loom/serve/service/text/service_test_fixture.h"
 
 #include <cstdlib>
+#include <future>
 #include <string>
 
 #include "iree/base/internal/json.h"
 #include "loom/runtime/telemetry/sample.h"
 #include "loom/runtime/testing/application.h"
+#include "loom/runtime/testing/native_allocator.h"
 
 namespace loom_serve::testing::text {
 
@@ -62,6 +64,75 @@ void SourceTextServiceTest::EditNativeProvider(const std::string& source_path,
   output << source;
   output.close();
   ASSERT_TRUE(output.good());
+}
+
+void SourceTextServiceTest::CompileWorkspaceVariant(
+    uint64_t workspace_bytes, loom_serve_text_variant_t** out_variant,
+    std::string* out_source_path) {
+  *out_variant = nullptr;
+  const std::string stem =
+      "workspace_variant_" + std::to_string(workspace_bytes);
+  const auto path = iree::testing::MakeTempFilePath(stem.c_str(), ".loom");
+  const std::string replacement =
+      std::string("  %bytes = index.constant ") +
+      std::to_string(workspace_bytes) +
+      " : offset\n"
+      "  %temporary = buffer.alloca<global> align(16) %bytes : buffer\n"
+      "  kernel.launch @consume(%bias, %temporary, %metadata, %origins, "
+      "%arena, %tokens) : (view<1xi32>, buffer, buffer, buffer, buffer, "
+      "buffer)\n"
+      "  kernel.launch @select(%temporary, %metadata, %origins, %arena, "
+      "%outputs)";
+  ASSERT_NO_FATAL_FAILURE(EditNativeProvider(
+      directory_ + "/advance.loom", path,
+      "  kernel.launch @consume(%bias, %residual, %metadata, %origins, "
+      "%arena, %tokens) : (view<1xi32>, buffer, buffer, buffer, buffer, "
+      "buffer)\n"
+      "  kernel.launch @select(%residual, %metadata, %origins, %arena, "
+      "%outputs)",
+      replacement));
+  const auto provider = iree_make_cstring_view(path.c_str());
+  const loom_runtime_sources_t sources = {.count = 1, .values = &provider};
+  struct Compilation {
+    // Owned terminal status, consumed after candidate publication.
+    iree_status_t status = iree_ok_status();
+    // Publishes the callback-owned candidate to the outer test thread.
+    std::promise<loom_serve_text_variant_t*> ready;
+  } completion;
+  IREE_ASSERT_OK(loom_serve_text_model_compile_variant_async(
+      model_, &sources, nullptr,
+      [](void* user_data, iree_status_t status, void* variant,
+         const loom_runtime_compilation_report_t*) {
+        auto* completion = static_cast<Compilation*>(user_data);
+        completion->status = status;
+        completion->ready.set_value(
+            static_cast<loom_serve_text_variant_t*>(variant));
+      },
+      &completion));
+  std::unique_ptr<loom_serve_text_variant_t,
+                  decltype(&loom_serve_text_variant_free)>
+      candidate(completion.ready.get_future().get(),
+                loom_serve_text_variant_free);
+  IREE_ASSERT_OK(completion.status);
+  *out_variant = candidate.release();
+  if (out_source_path) {
+    *out_source_path = path;
+  }
+}
+
+void SourceTextServiceTest::ResetWorkspaceBacking() {
+  auto* memory_pool = loom_runtime_pool_memory(storage_owner_);
+  if (!memory_pool) {
+    return;
+  }
+  auto* workspace = loom_runtime_pool_workspace(storage_owner_);
+  IREE_ASSERT_OK(loom_runtime_test_workspace_await_idle(workspace));
+  iree_device_size_t retained_bytes = 0;
+  IREE_ASSERT_OK(loom_runtime_workspace_trim(workspace, &retained_bytes));
+  EXPECT_EQ(retained_bytes, 0u);
+  IREE_ASSERT_OK(loom_runtime_memory_pool_await(memory_pool));
+  IREE_ASSERT_OK(loom_runtime_workspace_advance(workspace));
+  EXPECT_EQ(loom_runtime_workspace_memory_usage(workspace).committed_bytes, 0u);
 }
 
 void SourceTextServiceTest::SetUp() {

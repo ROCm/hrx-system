@@ -78,7 +78,8 @@ iree_status_t loom_low_allocation_interval_plan_build(
     const loom_low_descriptor_set_t* descriptor_set,
     const loom_liveness_analysis_t* liveness,
     const loom_low_allocation_unit_liveness_t* unit_liveness,
-    const loom_low_placement_table_t* placement, iree_arena_allocator_t* arena,
+    const loom_low_placement_table_t* placement,
+    const uint16_t* forwarded_argument_numbers, iree_arena_allocator_t* arena,
     loom_low_allocation_interval_plan_t* out_plan);
 
 typedef struct loom_low_allocation_interval_assignment_context_t {

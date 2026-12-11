@@ -937,6 +937,8 @@ typedef enum loom_low_lower_guard_kind_e {
   LOOM_LOW_LOWER_GUARD_VALUE_EXACT_FLOAT_TYPE = 52,
   // The repeated latch consumes a block argument of its uniform loop header.
   LOOM_LOW_LOWER_GUARD_VALUE_LOOP_CARRIED = 53,
+  // Requires a positive, normal, finite floating operand in every lane.
+  LOOM_LOW_LOWER_GUARD_VALUE_POSITIVE_NORMAL_FINITE = 54,
   // Maximum guard kind value plus one.
   LOOM_LOW_LOWER_GUARD_COUNT_,
 } loom_low_lower_guard_kind_t;

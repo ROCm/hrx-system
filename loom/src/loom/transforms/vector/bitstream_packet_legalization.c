@@ -1577,5 +1577,6 @@ iree_status_t loom_vector_packet_prepare_bitstream_source_load(
       .structural_lane_limit_count = 1u,
   };
   return loom_vector_packet_legalize_load(context, load_op, &policy,
+                                          /*require_native_memory=*/false,
                                           out_rewritten);
 }

@@ -20,12 +20,14 @@ extern const loom_xdna_array_family_t loom_aie4_partitions[];
 
 // Group membership uses the dense physical tile ordinal. All admitted
 // controller partitions fit in one word.
+enum { LOOM_AIE4_TILE_LIMIT = 64 };
+
 static inline uint64_t loom_aie4_tile_bit(
     const loom_xdna_array_family_t* family,
     loom_xdna_tile_coordinate_t coordinate) {
   const iree_host_size_t index =
       loom_xdna_array_physical_tile_index(family, coordinate);
-  IREE_ASSERT_LT(index, 64);
+  IREE_ASSERT_LT(index, LOOM_AIE4_TILE_LIMIT);
   return UINT64_C(1) << index;
 }
 

@@ -124,6 +124,7 @@ class GuardKind(Enum):
     VALUE_EXACT_FLOAT_TYPE = "value_exact_float_type"
     VALUE_EXACT_POWER_OF_TWO_FLOAT = "value_exact_power_of_two_float"
     VALUE_NOT_NAN = "value_not_nan"
+    VALUE_POSITIVE_NORMAL_FINITE = "value_positive_normal_finite"
     VALUE_NOT_SUBNORMAL_OR_INSTANCE_FLAGS_HAS_ALL = (
         "value_not_subnormal_or_instance_flags_has_all"
     )
@@ -777,6 +778,18 @@ class Guard:
         )
 
     @classmethod
+    def value_positive_normal_finite(cls, field: str) -> Self:
+        """Requires every floating operand lane to be positive, normal, and finite."""
+        return cls(kind=GuardKind.VALUE_POSITIVE_NORMAL_FINITE, field=field)
+
+    @classmethod
+    def value_not_subnormal(cls, field: str) -> Self:
+        """Requires every operand lane to exclude subnormals."""
+        return cls(
+            kind=GuardKind.VALUE_NOT_SUBNORMAL_OR_INSTANCE_FLAGS_HAS_ALL, field=field
+        )
+
+    @classmethod
     def value_not_subnormal_or_instance_flags_has_all(
         cls,
         value_field: str,
@@ -1233,6 +1246,7 @@ class Guard:
             GuardKind.VALUE_EXACT_FLOAT_TYPE,
             GuardKind.VALUE_EXACT_POWER_OF_TWO_FLOAT,
             GuardKind.VALUE_NOT_NAN,
+            GuardKind.VALUE_POSITIVE_NORMAL_FINITE,
             GuardKind.VALUE_I64_RANGE,
             GuardKind.VALUE_I64_RANGE_LE,
             GuardKind.VALUE_I64_RANGE_GE,
@@ -1249,11 +1263,10 @@ class Guard:
             return
         if self.kind == GuardKind.VALUE_NOT_SUBNORMAL_OR_INSTANCE_FLAGS_HAS_ALL:
             _validate_value_fact_guard(self, source_op, subject)
-            if self.attr_field is None:
-                raise ValueError(
-                    f"{source_op.name}: {subject} needs a flags attribute field"
+            if self.attr_field is not None:
+                _validate_instance_flags_guard(
+                    self, source_op, subject, self.attr_field
                 )
-            _validate_instance_flags_guard(self, source_op, subject, self.attr_field)
             return
         if self.kind in (
             GuardKind.VALUE_NO_USES,

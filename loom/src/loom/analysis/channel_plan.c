@@ -327,7 +327,12 @@ iree_status_t loom_channel_plan_build(
   loom_op_t** returns = NULL;
   iree_host_size_t return_count = 0;
   iree_host_size_t return_capacity = 0;
+  iree_host_size_t* block_action_starts;
+  IREE_RETURN_IF_ERROR(iree_arena_allocate_array(arena, region->block_count + 1,
+                                                 sizeof(*block_action_starts),
+                                                 (void**)&block_action_starts));
   for (uint16_t b = 0; b < region->block_count; ++b) {
+    block_action_starts[b] = action_count;
     for (loom_op_t* op = region->blocks[b]->first_op; op; op = op->next_op) {
       IREE_ASSERT_EQ(op->region_count, 0);
       if (loom_channel_bind_isa(op)) {
@@ -379,6 +384,8 @@ iree_status_t loom_channel_plan_build(
       };
     }
   }
+
+  block_action_starts[region->block_count] = action_count;
 
   // Flatten every known identity onto its value before publishing the direct
   // table. Every representative points to itself, so filling other entries
@@ -439,6 +446,7 @@ iree_status_t loom_channel_plan_build(
       .admissions = membership.admissions,
       .value_count = value_count,
       .actions = actions,
+      .block_action_starts = block_action_starts,
       .action_count = action_count,
       .returns = returns,
       .return_count = return_count,

@@ -36,10 +36,20 @@ not measurements of device utilization.
 
 ## Register without immediately consuming model memory
 
-A model document with `"admission":"drained"` registers metadata without
-reading programs or weights or allocating model storage. It still occupies one
-registration slot and has an observation stream. This is useful for a catalog
-larger than the set of models that can be resident simultaneously.
+In **Management → Register model**, choose **Open deployment…** to read a local
+deployment JSON file, paste a document, or edit the starter. Review the routing
+name, paths, and admission before selecting **Register**. The starter uses
+`"admission":"drained"`. A drained registration occupies one slot and can
+resolve card metadata while deferring preparation and weight loading. This lets
+the catalog exceed the number of models that fit in memory. **Reopen** admits
+requests to that model.
+
+If the deployment uses local Loom sources or metadata, **Add source files…**
+includes them in the same request. Under **Package paths**, give each file the
+path used by the deployment. For example, a deployment at `demo/model.json`
+can refer to `demo/prepare.loom` as `prepare.loom`. The server holds these
+sources in memory for the registration's lifetime. Checkpoint weights still
+use paths available to the server. See [uploaded source packages](../http-profiles.md#uploaded-source-packages).
 
 The normal default is `"open"`. Registration returns HTTP 202 after accepting
 server-owned intent. Preparation and JIT happen asynchronously. A client
@@ -65,7 +75,44 @@ The [model-document reference](../model-documents.md) applies equally
 to startup `--model` arguments and HTTP registration. HTTP changes live state;
 the client owns persistence of those changes into its launch configuration.
 
+## Save the managed model catalog
+
+**Management → Download config** and `GET /v1/config` return the same
+`loom-models.json` attachment. Either requires a listener with the `manage`
+grant. The operator chooses where to store it. The server only reads files.
+
+```sh
+curl --fail --show-error --output loom-models.json.tmp http://127.0.0.1:8081/v1/config &&
+  mv loom-models.json.tmp loom-models.json
+loom-serve --devices=/etc/loom/devices.json --model_catalog=loom-models.json \
+  --listen=management@127.0.0.1:8081 --listen=infer@unix:/run/loom/inference.sock
+```
+
+The version 1 document has a `models` array of ordinary deployments. A snapshot
+includes registrations accepted since startup and omits entries accepted for
+removal. Each declaration keeps its routing name, card and preset or direct
+programs, source options (including configured adapter bindings), authored
+device and pool selectors, limits, and startup admission. Paths keep their
+original base directory. Each entry with relative asset paths supplies an
+absolute `base_directory` as it would for HTTP registration. The file can move,
+and the launcher must still make those model and adapter files available when
+restoring it.
+
+The launcher owns hardware, pool budgets, listeners, and access policy. Live
+drains, pinned weights, JIT execution state, and chat KV belong to the running
+process. A registration backed by an in-memory source upload makes export
+return HTTP 409 with the affected model name. Registering that deployment from
+durable files makes it restartable. An empty managed registry exports an empty
+array. Additional `--model` arguments are accepted alongside a catalog.
+
 ## Drain, resume or remove
+
+**Management → Remove** asks for confirmation, finishes active requests, and
+releases the registration’s sessions and checkpoints. The confirmation applies
+to the displayed registration and admission state. A change in either requires
+a fresh confirmation. HTTP clients can pass the model's `loom.admission_revision`
+from `GET /v1/status` in `X-Loom-If-Admission` on trim, drain, undrain,
+unregister, and component residency controls. A stale revision returns HTTP 412.
 
 ```sh
 curl --fail --silent --show-error http://127.0.0.1:8080/v1/models/drain \
@@ -110,6 +157,26 @@ visible in `/v1/status` as `release_failed`, retaining the resources needed to
 retry. Another unregister explicitly retries that release.
 
 ## Control weight residency independently
+
+Click **Trim** on an idle model to release its weights for another workload.
+The primary model keeps its admission setting, compiled programs, sessions,
+and checkpoints. On an open model the next request reloads the weights it
+needs. Trim also releases an eligible image projector. A fixed-backed
+projector prepares again on the next image input. Fixed primary weights and
+weights pinned by any borrower stay resident. The table shows each component's
+committed bytes on elastic backing. The pool can reuse those pages once native
+release finishes.
+
+```sh
+curl --fail --silent --show-error http://127.0.0.1:8080/v1/models/trim \
+  -H 'Content-Type: application/json' -d '{"model":"scout"}'
+```
+
+HTTP 202 accepts the release. Follow `loom.parameter_operation` until it
+returns to `idle`. New arrivals on an open model wait through that release.
+HTTP 200 means the model was already cold. A busy model or a model with only
+protected weights returns 409. In `/v1/status`, `loom.trim_blocker` explains a
+disabled Trim button and is `null` when the action is available.
 
 Explicit activation requires a healthy registration with admission closed:
 
@@ -393,7 +460,52 @@ registrations. A native failure affecting shared backing instead stops admission
 and drains accepted work before reporting the terminal error. Completion
 callbacks publish outcomes; they do not tear down shared devices or pools.
 
-HTTP and source loading assume a trusted deployment. TCP/Unix listeners share
-the same authority; socket permissions, tunnels or an external proxy supply
-access control. [Command options](../index.md) describe binding
+## Publish dashboard pages and API access
+
+A private workstation can publish **Conversation | Management | Telemetry** on
+one listener. The Management table shows each model's endpoint and modalities,
+admission, scheduler, weight residency, device, pool, executable variant, token
+limits, and request counts. Select a model name to expand its full native status
+record in place. The table updates every two seconds while visible and reads the
+latest state when you return to the tab.
+
+Each throughput sparkline covers the last minute. Text models report processed
+input and published output tokens per second, embeddings report input tokens
+per second, and other models report successful requests and batches per second.
+Rates use a rolling five-second window across all clients. The completed count
+includes short requests that finish between updates. A dash indicates a missing
+rate sample. Replacing a model starts a fresh history.
+
+Drain lets admitted work finish. Reopen allows
+held requests to proceed. The dashboard checks the registration and its last
+observed gate when applying either action.
+
+Open a tab directly at `/dashboard/conversation`, `/dashboard/management`,
+or `/dashboard/telemetry`. Visiting `/` or `/dashboard/` opens the first
+enabled page in the order Telemetry, Conversation, Management. Existing `chat.html`,
+`management.html`, and `index.html` bookmarks redirect to their named pages,
+including private-mode queries and session fragments.
+
+```sh
+loom-serve --device=task --pool_backing=fixed \
+  --listen=conversation+management+telemetry@127.0.0.1:8080
+```
+
+For a routing service with a separate monitor, give each listener its own
+grants. The third binding below is the operator's local Management page.
+
+```sh
+loom-serve --device=task --pool_backing=fixed \
+  --listen=infer@unix:/run/loom/inference.sock \
+  --listen=telemetry@127.0.0.1:8080 \
+  --listen=management@127.0.0.1:8081
+```
+
+The API-only grants are `infer`, `manage`, and `observe`. Each page grant also
+enables its corresponding API. A bare address retains trusted access to all
+three APIs and publishes Conversation and Telemetry. The server checks the
+accepting listener on each HTTP request, including WebSocket upgrades.
+`GET /v1/dashboard` lists the pages available to that caller. Socket
+permissions, tunnels, or an authenticating proxy control who can reach each
+binding. [Command options](../index.md) describe binding
 and resource configuration.

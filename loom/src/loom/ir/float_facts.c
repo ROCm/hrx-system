@@ -85,9 +85,12 @@ static double loom_float_type_minimum_normal(loom_scalar_type_t scalar_type) {
 
 static bool loom_float_is_subnormal(loom_scalar_type_t scalar_type,
                                     double value) {
-  const double magnitude = fabs(value);
-  return magnitude != 0.0 &&
-         magnitude < loom_float_type_minimum_normal(scalar_type);
+  uint64_t bits;
+  memcpy(&bits, &value, sizeof(bits));
+  // A host that flushes binary64 operands can compare a subnormal equal to
+  // zero.
+  return (bits & INT64_MAX) != 0 &&
+         fabs(value) < loom_float_type_minimum_normal(scalar_type);
 }
 
 static double loom_float_round_to_type(loom_scalar_type_t scalar_type,
@@ -322,7 +325,7 @@ loom_value_facts_t loom_value_facts_make_float_range(
     facts.range_hi = rounded_hi_bits;
     facts.flags |= LOOM_VALUE_FACT_NOT_INF | LOOM_VALUE_FACT_FINITE;
     const double minimum_normal = loom_float_type_minimum_normal(scalar_type);
-    if ((rounded_lo == 0.0 && rounded_hi == 0.0) ||
+    if ((((rounded_lo_bits | rounded_hi_bits) & INT64_MAX) == 0) ||
         rounded_hi <= -minimum_normal || rounded_lo >= minimum_normal) {
       facts.flags |= LOOM_VALUE_FACT_NOT_SUBNORMAL;
     }
@@ -508,6 +511,25 @@ bool loom_value_facts_as_float_range(loom_scalar_type_t scalar_type,
   memcpy(out_lo, &facts.range_lo, sizeof(*out_lo));
   memcpy(out_hi, &facts.range_hi, sizeof(*out_hi));
   return true;
+}
+
+bool loom_value_facts_prove_positive_normal_finite(
+    loom_scalar_type_t element_type, loom_value_facts_t facts) {
+  if (loom_value_facts_is_positive(facts) &&
+      loom_value_facts_is_finite(facts) &&
+      loom_value_facts_is_not_subnormal(facts)) {
+    return true;
+  }
+  switch (element_type) {
+    case LOOM_SCALAR_TYPE_F32:
+      return loom_value_facts_float_range_within(element_type, facts, 0x1p-126,
+                                                 0x1.fffffep+127);
+    case LOOM_SCALAR_TYPE_F64:
+      return loom_value_facts_float_range_within(element_type, facts, 0x1p-1022,
+                                                 0x1.fffffffffffffp+1023);
+    default:
+      return false;
+  }
 }
 
 bool loom_value_facts_float_range_within(loom_scalar_type_t scalar_type,
@@ -1369,6 +1391,36 @@ bool loom_value_facts_from_float_bits(loom_scalar_type_t scalar_type,
   }
 }
 
+// Within either signed half, successive IEEE encodings visit floating values
+// monotonically. A finite endpoint at each end excludes infinities and NaNs
+// throughout the interval. Crossing the sign bit breaks that ordering.
+static bool loom_float_range_from_integer_encodings(
+    loom_scalar_type_t result_type, int32_t bit_count,
+    const loom_value_facts_t* source_facts, loom_value_facts_t* out_facts) {
+  const int64_t lo = source_facts->range_lo;
+  const int64_t hi = source_facts->range_hi;
+  if ((lo < 0) != (hi < 0)) {
+    return false;
+  }
+  const int64_t maximum = INT64_MAX >> (64 - bit_count);
+  if (lo < -maximum - 1 || hi > maximum) {
+    return false;
+  }
+  loom_value_facts_t first, last;
+  double first_value, last_value;
+  if (!loom_value_facts_from_float_bits(result_type, (uint64_t)lo, &first) ||
+      !loom_value_facts_from_float_bits(result_type, (uint64_t)hi, &last) ||
+      !loom_value_facts_as_exact_float(result_type, first, &first_value) ||
+      !loom_value_facts_as_exact_float(result_type, last, &last_value) ||
+      !isfinite(first_value) || !isfinite(last_value)) {
+    return false;
+  }
+  *out_facts = loom_value_facts_make_float_range(
+      result_type, lo < 0 ? last_value : first_value,
+      lo < 0 ? first_value : last_value);
+  return true;
+}
+
 void loom_value_facts_eval_scalar_bitcast(
     loom_scalar_type_t source_type, loom_scalar_type_t result_type,
     const loom_value_facts_t* source_facts,
@@ -1385,7 +1437,15 @@ void loom_value_facts_eval_scalar_bitcast(
                                                   source_bit_count, &bits);
   }
   if (!has_bits) {
-    *out_result_facts = loom_value_facts_unknown();
+    loom_value_facts_t result = loom_value_facts_unknown();
+    if (source_bit_count == result_bit_count &&
+        loom_scalar_type_is_integer(source_type) &&
+        loom_scalar_type_is_float(result_type) &&
+        loom_float_range_from_integer_encodings(result_type, result_bit_count,
+                                                source_facts, &result)) {
+      loom_value_facts_propagate_unary_distribution(*source_facts, &result);
+    }
+    *out_result_facts = result;
     return;
   }
 

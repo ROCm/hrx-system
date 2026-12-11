@@ -151,7 +151,7 @@ static bool loom_low_allocation_ordinal_recolor_collect_component(
       return false;
     }
     uint16_t assignment_candidate_ordinal = 0;
-    if (!loom_low_descriptor_set_find_physical_register_candidate(
+    if (!loom_low_find_physical_candidate_ordinal(
             descriptors, assignment->descriptor_reg_class_id,
             assignment->location_base, &assignment_candidate_ordinal)) {
       return false;
@@ -193,9 +193,10 @@ static void loom_low_allocation_ordinal_recolor_set_component_locations(
     assignment->location_base =
         restored_bases != NULL
             ? restored_bases[i]
-            : loom_low_descriptor_set_physical_register_candidate(
-                  state->search->descriptor_set,
-                  assignment->descriptor_reg_class_id, candidate_ordinal);
+            : loom_low_physical_candidate(state->search->descriptor_set,
+                                          assignment->descriptor_reg_class_id,
+                                          candidate_ordinal)
+                  .location_base;
   }
   for (uint32_t i = 0; i < assignment_count; ++i) {
     const uint32_t assignment_index = state->assignment_indices[i];
@@ -288,9 +289,9 @@ static bool loom_low_allocation_ordinal_recolor_component_conflicts(
                 .unit_count = 1,
                 .location_kind = LOOM_LOW_ALLOCATION_LOCATION_PHYSICAL_REGISTER,
                 .location_base =
-                    loom_low_descriptor_set_physical_register_candidate(
-                        state->search->descriptor_set, reg_class_id,
-                        candidate_ordinal),
+                    loom_low_physical_candidate(state->search->descriptor_set,
+                                                reg_class_id, candidate_ordinal)
+                        .location_base,
                 .location_count = 1,
             },
             interval, value_ordinal);
@@ -378,9 +379,10 @@ static bool loom_low_allocation_ordinal_recolor_try_impl(
   for (uint16_t candidate_ordinal = 0;
        candidate_ordinal < reg_class->allocatable_count; ++candidate_ordinal) {
     const uint32_t location_base =
-        loom_low_descriptor_set_physical_register_candidate(
-            descriptors, requested_capacity->descriptor_reg_class_id,
-            candidate_ordinal);
+        loom_low_physical_candidate(descriptors,
+                                    requested_capacity->descriptor_reg_class_id,
+                                    candidate_ordinal)
+            .location_base;
     const loom_low_allocation_assignment_t requested =
         loom_low_allocation_ordinal_recolor_prepare_assignment(
             state,

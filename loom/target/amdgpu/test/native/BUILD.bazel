@@ -309,6 +309,7 @@ loom_module(
         "//loom/target/amdgpu/test/native/gfx11:low_schedule.loom",
         "//loom/target/amdgpu/test/native/gfx11:mask_write.loom",
         "//loom/target/amdgpu/test/native/gfx11:matrix_mixed_consumers.loom",
+        "//loom/target/amdgpu/test/native/gfx11:matrix_tail_accumulation.loom",
         "//loom/target/amdgpu/test/native/gfx11:schedule_scopes.loom",
         "//loom/target/amdgpu/test/native/gfx11:spill_storage.loom",
         "//loom/target/amdgpu/test/native/gfx11:temporal_broadcast.loom",

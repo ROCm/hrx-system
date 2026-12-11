@@ -566,6 +566,11 @@ typedef enum hipHostRegisterFlags {
   hipHostRegisterReadOnly = 0x08
 } hipHostRegisterFlags_t;
 
+// AMD platforms assign the bit named hipHostRegisterReadOnly by CUDA to the
+// coarse-grained host-registration policy. The device property reports that
+// the CUDA read-only interpretation is unavailable.
+#define hipExtHostRegisterCoarseGrained 0x08
+
 #define hipHostAllocDefault 0x0
 #define hipHostMallocDefault 0x0
 #define hipHostAllocPortable 0x1

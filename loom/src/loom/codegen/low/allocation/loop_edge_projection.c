@@ -14,7 +14,7 @@
 #include "loom/ops/low/ops.h"
 #include "loom/util/adaptive_sort.h"
 
-// A physical window supplied by lanes of one native instruction result. Keys
+// A physical window supplied by lanes of one register group. Keys
 // order registers by shared linear storage namespace and then by register.
 typedef struct loom_low_projection_window_t {
   // First target register, inclusive.
@@ -40,12 +40,12 @@ LOOM_DEFINE_ADAPTIVE_SORT(loom_low_projection_window_sort,
 typedef struct loom_low_projection_plan_t {
   // Assignment, placement, alias, and ownership facts for this function.
   loom_low_allocation_loop_edge_relocation_state_t* state;
-  // Block whose arguments receive the projected native results.
+  // Block whose arguments receive the projected register lanes.
   const loom_block_t* header;
   // Backedge relations in header argument order.
   const loom_low_placement_relation_t* const* edges;
   // One-based translation index by representative. Zero is unvisited and
-  // UINT32_MAX marks a component that cannot be supplied by one native result.
+  // UINT32_MAX marks a component that cannot be supplied by one register group.
   uint32_t* candidate_numbers;
   // Rigid translations in discovery order.
   loom_low_allocation_loop_edge_candidate_t* candidates;
@@ -66,8 +66,9 @@ static const loom_low_placement_relation_t* loom_low_projection_member_edge(
              : NULL;
 }
 
-// The edge must hand over the actual register of a direct native result.
-// A slice of a forwarded block argument has no such producer at this boundary.
+// A native result defines a register group. A block argument of the latch
+// receives its own group on entry, irrespective of which predecessor supplied
+// it. Slices can hand either group to the header without moving its source.
 static uint32_t loom_low_projection_producer(
     const loom_low_allocation_loop_edge_relocation_state_t* state,
     const loom_low_placement_relation_t* edge) {
@@ -94,11 +95,9 @@ static uint32_t loom_low_projection_producer(
   const loom_value_id_t producer_id = loom_low_slice_source(slice);
   const loom_value_t* producer =
       loom_module_value(context->module, producer_id);
-  if (loom_value_is_block_arg(producer)) {
-    return UINT32_MAX;
-  }
-  const loom_op_t* native = loom_value_def_op(producer);
-  if (!native || !loom_low_op_isa(native)) {
+  if (loom_value_is_block_arg(producer)
+          ? loom_value_def_block(producer) != edge->op->parent_block
+          : !loom_low_op_isa(loom_value_def_op(producer))) {
     return UINT32_MAX;
   }
   return indices[loom_module_value_ordinal_scratch_lookup(context->module,
@@ -396,7 +395,7 @@ static iree_status_t loom_low_projection_check_owners(
   return iree_ok_status();
 }
 
-iree_status_t loom_low_allocation_loop_edge_project_native_results(
+iree_status_t loom_low_allocation_loop_edge_project_register_lanes(
     loom_low_allocation_loop_edge_relocation_state_t* state,
     const loom_block_t* header, const loom_op_t* backedge,
     const loom_low_placement_relation_t* const* edges,
