@@ -327,6 +327,9 @@ loom_cc_library(
         "//loom/src/loom/runtime/device:pool",
         "//loom/src/loom/runtime/program:sources",
         "//loom/src/loom/runtime/program:variant_pool",
+        "//loom/src/loom/runtime/storage:snapshot",
+        "//loom/src/loom/runtime/storage:spill_file",
+        "//loom/src/loom/runtime/storage:spill_policy",
         "//loom/src/loom/serve/service/text:cache_policy",
         "//loom/src/loom/service:kind",
         "//loom/src/loom/service/text:schedule",
@@ -431,6 +434,11 @@ loom_cc_test(
     ],
 )
 
+exports_files(
+    ["shard_ring_test.cc"],
+    visibility = ["//loom/src/loom/tooling/target:__subpackages__"],
+)
+
 loom_cc_library(
     name = "model_registration",
     srcs = ["model_registration.c"],
@@ -445,6 +453,7 @@ loom_cc_library(
         "//loom/src/loom/runtime/parameter:residency",
         "//loom/src/loom/runtime/program:compilation",
         "//loom/src/loom/runtime/storage:memory",
+        "//loom/src/loom/runtime/storage:spill_file",
         "//loom/src/loom/serve/service",
         "//loom/src/loom/serve/service/finite:http",
         "//loom/src/loom/serve/service/image:http",
@@ -458,6 +467,7 @@ loom_cc_library(
         "//loom/src/loom/serve/service/speech:voice_load",
         "//loom/src/loom/serve/service/text:cache_policy",
         "//loom/src/loom/serve/service/text:model",
+        "//loom/src/loom/serve/service/text:ring_plan",
         "//loom/src/loom/serve/service/text:service",
         "//loom/src/loom/service/finite:component",
         "//loom/src/loom/service/finite:model",
@@ -563,6 +573,8 @@ loom_cc_test(
     deps = [
         ":configuration",
         "//loom/src/loom/model:card",
+        "//loom/src/loom/runtime/storage:snapshot",
+        "//loom/src/loom/runtime/storage:spill_policy",
         "//runtime/src/iree/base",
         "//runtime/src/iree/io:file_handle",
         "//runtime/src/iree/testing:gtest",

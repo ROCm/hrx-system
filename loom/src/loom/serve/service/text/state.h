@@ -118,6 +118,11 @@ struct loom_serve_text_state_t {
   loom_runtime_execution_t* execution;
   // Final queue ownership enclosing host payloads and virtual backing.
   loom_runtime_retirement_t retirement;
+  // Spill configuration, borrowed until allocation creates the store.
+  loom_runtime_snapshot_store_options_t spill;
+  // Owned home of parked snapshots, or NULL when spill is not configured. It
+  // outlives every row and checkpoint snapshot, which retirement releases.
+  loom_runtime_snapshot_store_t* spill_store;
   // Storage roles and retained maintenance facts.
   loom_serve_text_state_flags_t flags;
   // Number of published resident records and source-defined private views.
