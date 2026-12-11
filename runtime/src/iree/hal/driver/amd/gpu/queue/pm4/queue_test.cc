@@ -10,6 +10,7 @@
 #include <array>
 #include <cstring>
 #include <semaphore>
+#include <string>
 #include <vector>
 
 #include "iree/async/event.h"
@@ -20,6 +21,7 @@
 #include "iree/hal/driver/amd/gpu/queue/allocation.h"
 #include "iree/hal/driver/amd/gpu/queue/byte_storage_pool.h"
 #include "iree/hal/driver/amd/gpu/queue/pm4/state.h"
+#include "iree/hal/driver/amd/gpu/queue/pm4/terminal_observation.h"
 #include "iree/hal/driver/amd/gpu/queue/semaphore.h"
 #include "iree/testing/gtest.h"
 
@@ -108,6 +110,170 @@ TEST(QueueFamilyTest, AutomaticSelectionRequiresTheCompleteExecutionContract) {
   }
 }
 
+TEST(TerminalObservationTest, BoundsAndDeduplicatesOutstandingCaptures) {
+  std::array<iree_hal_amd_gpu_pm4_submission_t, 10> submissions = {};
+  submissions[0].entry.kind = IREE_HAL_AMD_GPU_PM4_ENTRY_TRANSFER;
+  submissions[1].entry.kind = IREE_HAL_AMD_GPU_PM4_ENTRY_EXECUTE;
+  submissions[2].entry.kind = IREE_HAL_AMD_GPU_PM4_ENTRY_DISPATCH;
+  for (iree_host_size_t i = 3; i < submissions.size(); ++i) {
+    submissions[i].entry.kind = IREE_HAL_AMD_GPU_PM4_ENTRY_BARRIER;
+  }
+  uint64_t signal_value = 42;
+  submissions[0].signals = {
+      .count = 1,
+      .payload_values = &signal_value,
+  };
+  iree_hal_command_buffer_t command_buffer = {.profile_id = 77};
+  submissions[1].execute.command_buffer = &command_buffer;
+  iree_hal_amd_gpu_metadata_kernel_t metadata = {
+      .reflection_name = IREE_SV("direct_kernel"),
+  };
+  iree_hal_amd_gpu_pm4_function_t function = {
+      .base = {.metadata = &metadata},
+  };
+  submissions[2].dispatch.function = &function;
+
+  constexpr std::array<iree_host_size_t, 12> kCaptureIndices = {
+      0, 1, 0, 2, 3, 4, 5, 6, 7, 8, 9, 9,
+  };
+  std::array<iree_hal_amd_gpu_pm4_retirement_slot_t, 16> issued = {};
+  std::array<uint64_t, 16> native_points = {};
+  for (iree_host_size_t position = 0; position < kCaptureIndices.size();
+       ++position) {
+    const bool terminal =
+        position != 0 && position != kCaptureIndices.size() - 2;
+    issued[position].action.tagged_submission =
+        reinterpret_cast<uintptr_t>(&submissions[kCaptureIndices[position]]) |
+        (terminal ? 1u : 0u);
+    native_points[position] = 100 + position;
+  }
+  iree_hal_amd_gpu_pm4_queue_t queue = {};
+  queue.options.queue_ordinal = 7;
+  queue.retirement.capacity_mask = issued.size() - 1;
+  queue.issued = issued.data();
+  iree_hal_amd_gpu_pm4_kmq_storage_t kernel = {
+      .points = native_points.data(),
+      .capacity_mask = native_points.size() - 1,
+      .wddm_info_status = AMDF_STATUS_OK,
+      .wddm_info =
+          {
+              .type = AMDF_STRUCTURE_TYPE_GPU_WDDM_KERNEL_QUEUE_INFO,
+              .structure_size = sizeof(kernel.wddm_info),
+              .compute_preemption_status = AMDF_STATUS_OK,
+              .compute_preemption_granularity =
+                  AMDF_GPU_WDDM_COMPUTE_PREEMPTION_GRANULARITY_THREAD_GROUP,
+              .scheduler_id = 19,
+              .node_ordinal = 2,
+              .flags = AMDF_GPU_WDDM_KERNEL_QUEUE_FLAG_HARDWARE_SCHEDULING |
+                       AMDF_GPU_WDDM_KERNEL_QUEUE_FLAG_FIRMWARE_STATE_SHADOWING,
+          },
+  };
+  iree_atomic_store(&kernel.last_submission, 111, iree_memory_order_release);
+
+  iree_hal_amd_gpu_pm4_terminal_observation_storage_t storage;
+  iree_hal_amd_gpu_execution_failure_observation_t observation;
+  iree_hal_amd_gpu_pm4_terminal_observation_initialize(
+      &queue, &kernel, 0, kCaptureIndices.size(), 99, true, &storage,
+      &observation);
+  const auto& payload = storage.payload;
+  EXPECT_EQ(observation.queue_ordinal, 7u);
+  EXPECT_EQ(static_cast<const void*>(observation.implementation_payload.data),
+            static_cast<const void*>(&payload));
+  EXPECT_EQ(observation.implementation_payload.data_length,
+            payload.record_length);
+  EXPECT_EQ(
+      payload.record_length,
+      offsetof(iree_hal_amd_gpu_pm4_terminal_observation_payload_t, entries) +
+          8 * sizeof(payload.entries[0]));
+  EXPECT_EQ(
+      payload.flags,
+      IREE_HAL_AMD_GPU_PM4_TERMINAL_OBSERVATION_FLAG_NATIVE_ACCEPTED |
+          IREE_HAL_AMD_GPU_PM4_TERMINAL_OBSERVATION_FLAG_NATIVE_RETIREMENT |
+          IREE_HAL_AMD_GPU_PM4_TERMINAL_OBSERVATION_FLAG_WDDM_INFO);
+  EXPECT_EQ(payload.native_last_accepted_submission, 111u);
+  EXPECT_EQ(payload.native_checked_retired_submission, 99u);
+  EXPECT_EQ(payload.entry_count, 8u);
+  EXPECT_EQ(payload.omitted_entry_count, 2u);
+
+  const auto& transfer = payload.entries[0];
+  EXPECT_EQ(transfer.kind,
+            IREE_HAL_AMD_GPU_PM4_TERMINAL_OBSERVATION_ENTRY_KIND_TRANSFER);
+  EXPECT_EQ(transfer.first_hal_piece, 0u);
+  EXPECT_EQ(transfer.last_hal_piece, 2u);
+  EXPECT_EQ(transfer.hal_piece_count, 2u);
+  EXPECT_EQ(transfer.first_native_submission, 100u);
+  EXPECT_EQ(transfer.last_native_submission, 102u);
+  EXPECT_EQ(transfer.signal_count, 1u);
+  EXPECT_EQ(transfer.first_signal_value, 42u);
+  EXPECT_NE(
+      transfer.flags &
+          IREE_HAL_AMD_GPU_PM4_TERMINAL_OBSERVATION_ENTRY_FLAG_TERMINAL_PIECE,
+      0u);
+  const auto& execute = payload.entries[1];
+  EXPECT_EQ(execute.kind,
+            IREE_HAL_AMD_GPU_PM4_TERMINAL_OBSERVATION_ENTRY_KIND_EXECUTE);
+  EXPECT_EQ(execute.command_buffer_profile_id, 77u);
+  const auto& dispatch = payload.entries[2];
+  EXPECT_EQ(dispatch.kind,
+            IREE_HAL_AMD_GPU_PM4_TERMINAL_OBSERVATION_ENTRY_KIND_DISPATCH);
+  EXPECT_EQ(std::string(dispatch.function_name, dispatch.function_name_length),
+            "direct_kernel");
+  EXPECT_NE(std::string(observation.details.data, observation.details.size)
+                .find("not identified as the reset cause"),
+            std::string::npos);
+
+  iree_hal_amd_gpu_pm4_terminal_observation_initialize(
+      &queue, &kernel, 0, kCaptureIndices.size(), 101, true, &storage,
+      &observation);
+  EXPECT_EQ(storage.payload.entry_count, 8u);
+  EXPECT_EQ(storage.payload.omitted_entry_count, 1u);
+  EXPECT_EQ(storage.payload.entries[0].first_hal_piece, 2u);
+  for (uint32_t i = 0; i < storage.payload.entry_count; ++i) {
+    EXPECT_NE(storage.payload.entries[i].kind,
+              IREE_HAL_AMD_GPU_PM4_TERMINAL_OBSERVATION_ENTRY_KIND_EXECUTE);
+  }
+}
+
+TEST(TerminalObservationTest, PreservesUnavailableAndUnknownWddmFacts) {
+  iree_hal_amd_gpu_pm4_queue_t queue = {};
+  queue.options.queue_ordinal = 3;
+  iree_hal_amd_gpu_pm4_kmq_storage_t kernel = {
+      .wddm_info_status = amdf_make_api_status(AMDF_STATUS_CODE_UNSUPPORTED),
+  };
+  iree_hal_amd_gpu_pm4_terminal_observation_storage_t storage;
+  iree_hal_amd_gpu_execution_failure_observation_t observation;
+  iree_hal_amd_gpu_pm4_terminal_observation_initialize(
+      &queue, &kernel, 0, 0, 0, false, &storage, &observation);
+  EXPECT_EQ(storage.payload.flags &
+                IREE_HAL_AMD_GPU_PM4_TERMINAL_OBSERVATION_FLAG_WDDM_INFO,
+            0u);
+  EXPECT_EQ(storage.payload.wddm_info_status, kernel.wddm_info_status);
+  EXPECT_EQ(storage.payload.compute_preemption_status, kernel.wddm_info_status);
+  EXPECT_EQ(storage.payload.compute_preemption_granularity,
+            AMDF_GPU_WDDM_COMPUTE_PREEMPTION_GRANULARITY_UNKNOWN);
+  EXPECT_NE(std::string(observation.details.data, observation.details.size)
+                .find("WDDM/DXG queue facts unavailable"),
+            std::string::npos);
+
+  kernel.wddm_info_status = AMDF_STATUS_OK;
+  kernel.wddm_info.compute_preemption_status =
+      amdf_make_api_status(AMDF_STATUS_CODE_UNSUPPORTED);
+  kernel.wddm_info.compute_preemption_granularity =
+      AMDF_GPU_WDDM_COMPUTE_PREEMPTION_GRANULARITY_UNKNOWN;
+  iree_hal_amd_gpu_pm4_terminal_observation_initialize(
+      &queue, &kernel, 0, 0, 0, false, &storage, &observation);
+  EXPECT_NE(storage.payload.flags &
+                IREE_HAL_AMD_GPU_PM4_TERMINAL_OBSERVATION_FLAG_WDDM_INFO,
+            0u);
+  EXPECT_EQ(storage.payload.compute_preemption_status,
+            kernel.wddm_info.compute_preemption_status);
+  EXPECT_EQ(storage.payload.compute_preemption_granularity,
+            AMDF_GPU_WDDM_COMPUTE_PREEMPTION_GRANULARITY_UNKNOWN);
+  EXPECT_NE(std::string(observation.details.data, observation.details.size)
+                .find("compute preemption=unknown"),
+            std::string::npos);
+}
+
 using iree::hal::amd::fabric::FakeNative;
 using iree::hal::amd::fabric::MemoryBackendTest;
 using iree::hal::cts::Ref;
@@ -123,8 +289,12 @@ class KernelQueueTest : public MemoryBackendTest {
     std::vector<std::vector<uint32_t>> attempts;
     // Native completion point after executing an accepted command.
     uint64_t retired = 0;
+    // Result of the native status-refresh operation itself.
+    amdf_status_t refresh_status = AMDF_STATUS_OK;
     // Terminal execution result independently reported by native refresh.
     amdf_status_t terminal_status = AMDF_STATUS_OK;
+    // Number of cold immutable queue-information queries.
+    uint32_t info_query_count = 0;
     // Independent native capacity, which may be smaller than advertised credit.
     bool busy = false;
     // One rejected submission after capacity becomes available.
@@ -182,10 +352,31 @@ class KernelQueueTest : public MemoryBackendTest {
     };
     native_.api.kernel_queue_query_info = [](amdf_kernel_queue_t* queue,
                                              amdf_kernel_queue_info_t* info) {
+      ++Native(queue)->info_query_count;
       info->capabilities = AMDF_KERNEL_QUEUE_CAPABILITY_PROGRESS_OBSERVATION;
       if (info->next) {
-        static_cast<amdf_kernel_queue_progress_observation_t*>(info->next)
-            ->address = &Native(queue)->retired;
+        auto* extension = static_cast<amdf_output_structure_t*>(info->next);
+        if (extension->type ==
+            AMDF_STRUCTURE_TYPE_KERNEL_QUEUE_PROGRESS_OBSERVATION) {
+          static_cast<amdf_kernel_queue_progress_observation_t*>(info->next)
+              ->address = &Native(queue)->retired;
+        } else if (extension->type ==
+                   AMDF_STRUCTURE_TYPE_GPU_WDDM_KERNEL_QUEUE_INFO) {
+          auto* wddm =
+              static_cast<amdf_gpu_wddm_kernel_queue_info_t*>(info->next);
+          wddm->compute_preemption_status = AMDF_STATUS_OK;
+          wddm->compute_preemption_granularity =
+              AMDF_GPU_WDDM_COMPUTE_PREEMPTION_GRANULARITY_THREAD_GROUP;
+          wddm->scheduler_id = 19;
+          wddm->node_ordinal = 2;
+          wddm->flags =
+              AMDF_GPU_WDDM_KERNEL_QUEUE_FLAG_HARDWARE_SCHEDULING |
+              AMDF_GPU_WDDM_KERNEL_QUEUE_FLAG_FIRMWARE_STATE_SHADOWING;
+        } else {
+          ADD_FAILURE() << "Unexpected kernel queue info extension "
+                        << extension->type;
+          return amdf_make_api_status(AMDF_STATUS_CODE_UNSUPPORTED);
+        }
       }
       info->notification_types = AMDF_NATIVE_EVENT_TYPE_BIT_EVENTFD |
                                  AMDF_NATIVE_EVENT_TYPE_BIT_WIN32_EVENT;
@@ -216,7 +407,7 @@ class KernelQueueTest : public MemoryBackendTest {
         [](amdf_kernel_queue_t* queue, amdf_kernel_queue_status_t* status) {
           status->retired_submission = Native(queue)->retired;
           status->terminal_status = Native(queue)->terminal_status;
-          return AMDF_STATUS_OK;
+          return Native(queue)->refresh_status;
         };
     native_.api.kernel_queue_request_notification =
         [](amdf_kernel_queue_t*, uint64_t, const amdf_native_event_t*) {
@@ -246,8 +437,29 @@ class KernelQueueTest : public MemoryBackendTest {
     context_.device = native_.devices[0];
     context_.event_sink = {
         [](void* user_data, const iree_hal_device_event_t* event) {
+          auto* self = static_cast<KernelQueueTest*>(user_data);
           EXPECT_EQ(event->severity, IREE_HAL_DEVICE_EVENT_SEVERITY_ERROR);
-          ++static_cast<KernelQueueTest*>(user_data)->diagnostics_;
+          ++self->diagnostics_;
+          if (event->type != IREE_HAL_DEVICE_EVENT_TYPE_DRIVER_FAILURE) {
+            return;
+          }
+          const auto* payload =
+              reinterpret_cast<const iree_hal_device_driver_failure_event_t*>(
+                  event->payload.data);
+          if (payload->status_code != IREE_STATUS_DATA_LOSS) {
+            return;
+          }
+          if (!event->implementation_payload.data_length ||
+              !self->failure_implementation_payload_.empty()) {
+            return;
+          }
+          self->failure_source_ = event->source;
+          self->failure_message_.assign(payload->message.data,
+                                        payload->message.size);
+          self->failure_implementation_payload_.assign(
+              event->implementation_payload.data,
+              event->implementation_payload.data +
+                  event->implementation_payload.data_length);
         },
         this};
     IREE_ASSERT_OK(iree_hal_amd_gpu_context_prepare_completion(
@@ -534,6 +746,12 @@ class KernelQueueTest : public MemoryBackendTest {
   uint32_t created_ = 0;
   // Native failures delivered through the required device diagnostic sink.
   uint32_t diagnostics_ = 0;
+  // Exact source copied from the terminal driver-failure event.
+  iree_hal_device_event_source_t failure_source_ = {};
+  // Human message copied from the terminal driver-failure event.
+  std::string failure_message_;
+  // Structured backend bytes copied from the terminal driver-failure event.
+  std::vector<uint8_t> failure_implementation_payload_;
   // Protocol API borrowed by the real context.
   amdf_gpu_api_t gpu_ = {};
   // Native allocation owner shared by both real queues.
@@ -1666,7 +1884,9 @@ TEST_F(KernelQueueTest, FailureReleasesCapacityWaitersBeforeNativeRetirement) {
   EXPECT_FALSE(iree_hal_amd_gpu_pm4_queue_is_host_idle(queues_[0]));
   native_queues_[0].terminal_status =
       amdf_make_api_status(AMDF_STATUS_CODE_DEVICE_LOST);
+  const uint32_t info_query_count = native_queues_[0].info_query_count;
   Poll(0);
+  EXPECT_EQ(native_queues_[0].info_query_count, info_query_count);
   Publish(0);
   EXPECT_TRUE(iree_hal_amd_gpu_pm4_queue_is_host_idle(queues_[0]));
   EXPECT_FALSE(iree_hal_amd_gpu_pm4_queue_is_idle(queues_[0]));
@@ -1674,6 +1894,49 @@ TEST_F(KernelQueueTest, FailureReleasesCapacityWaitersBeforeNativeRetirement) {
   EXPECT_EQ(native_queues_[0].retired, 0u);
   // Issued operands remain owned until the native API proves access stopped.
   EXPECT_GT(diagnostics_, 0u);
+  EXPECT_TRUE(
+      iree_string_view_equal(failure_source_.driver_id, IREE_SV("amd")));
+  EXPECT_EQ(failure_source_.queue_ordinal, 0u);
+  ASSERT_FALSE(failure_implementation_payload_.empty());
+  ASSERT_LE(failure_implementation_payload_.size(),
+            sizeof(iree_hal_amd_gpu_pm4_terminal_observation_payload_t));
+  iree_hal_amd_gpu_pm4_terminal_observation_payload_t observation = {};
+  std::memcpy(&observation, failure_implementation_payload_.data(),
+              failure_implementation_payload_.size());
+  EXPECT_EQ(observation.record_length, failure_implementation_payload_.size());
+  EXPECT_EQ(observation.abi_version,
+            IREE_HAL_AMD_GPU_PM4_TERMINAL_OBSERVATION_ABI_VERSION_0);
+  EXPECT_EQ(observation.queue_ordinal, 0u);
+  EXPECT_EQ(observation.hal_completed_piece_count, 0u);
+  EXPECT_EQ(observation.hal_published_piece_count, 4u);
+  EXPECT_EQ(observation.native_last_accepted_submission, 4u);
+  EXPECT_EQ(observation.native_checked_retired_submission, 0u);
+  EXPECT_EQ(observation.scheduler_id, 19u);
+  EXPECT_EQ(observation.node_ordinal, 2u);
+  EXPECT_EQ(observation.compute_preemption_granularity,
+            AMDF_GPU_WDDM_COMPUTE_PREEMPTION_GRANULARITY_THREAD_GROUP);
+  EXPECT_EQ(observation.entry_count, 4u);
+  EXPECT_EQ(observation.omitted_entry_count, 0u);
+  for (uint32_t i = 0; i < observation.entry_count; ++i) {
+    const auto& entry = observation.entries[i];
+    EXPECT_EQ(entry.kind,
+              IREE_HAL_AMD_GPU_PM4_TERMINAL_OBSERVATION_ENTRY_KIND_BARRIER);
+    EXPECT_EQ(entry.first_hal_piece, i);
+    EXPECT_EQ(entry.last_hal_piece, i);
+    EXPECT_EQ(entry.hal_piece_count, 1u);
+    EXPECT_EQ(entry.first_native_submission, i + 1);
+    EXPECT_EQ(entry.last_native_submission, i + 1);
+    EXPECT_EQ(entry.signal_count, 1u);
+    EXPECT_EQ(entry.first_signal_value, 1u);
+    EXPECT_NE(
+        entry.flags &
+            IREE_HAL_AMD_GPU_PM4_TERMINAL_OBSERVATION_ENTRY_FLAG_TERMINAL_PIECE,
+        0u);
+  }
+  EXPECT_NE(failure_message_.find("not identified as the reset cause"),
+            std::string::npos);
+  EXPECT_EQ(failure_message_.find("culprit"), std::string::npos);
+  EXPECT_EQ(failure_message_.find("originating dispatch"), std::string::npos);
   amdf_status_t status = AMDF_STATUS_OK;
   ASSERT_TRUE(iree_hal_amd_gpu_pm4_queue_try_inactivate(queues_[0], &status));
   ASSERT_EQ(status, AMDF_STATUS_OK);
@@ -1684,6 +1947,43 @@ TEST_F(KernelQueueTest, FailureReleasesCapacityWaitersBeforeNativeRetirement) {
     IREE_EXPECT_STATUS_IS(IREE_STATUS_DATA_LOSS,
                           iree_hal_semaphore_query(completion, &value));
   }
+}
+
+TEST_F(KernelQueueTest, FailedRefreshMarksNativeRetirementUnavailable) {
+  auto completion = Semaphore();
+  uint64_t one = 1;
+  iree_hal_semaphore_t* handle = completion;
+  IREE_ASSERT_OK(
+      iree_hal_queue_barrier(queues_[0], {}, {1, &handle, &one}, nullptr, 0));
+  Publish(0);
+  ASSERT_EQ(native_queues_[0].commands.size(), 1u);
+  native_queues_[0].refresh_status =
+      amdf_make_api_status(AMDF_STATUS_CODE_DEVICE_LOST);
+  const uint32_t info_query_count = native_queues_[0].info_query_count;
+  Poll(0);
+  EXPECT_EQ(native_queues_[0].info_query_count, info_query_count);
+  ASSERT_FALSE(failure_implementation_payload_.empty());
+  iree_hal_amd_gpu_pm4_terminal_observation_payload_t observation = {};
+  ASSERT_LE(failure_implementation_payload_.size(), sizeof(observation));
+  std::memcpy(&observation, failure_implementation_payload_.data(),
+              failure_implementation_payload_.size());
+  EXPECT_EQ(
+      observation.flags &
+          IREE_HAL_AMD_GPU_PM4_TERMINAL_OBSERVATION_FLAG_NATIVE_RETIREMENT,
+      0u);
+  EXPECT_EQ(observation.native_checked_retired_submission, 0u);
+  EXPECT_EQ(observation.entry_count, 1u);
+  EXPECT_NE(failure_message_.find("checked native retirement unavailable"),
+            std::string::npos);
+
+  amdf_status_t status = AMDF_STATUS_OK;
+  ASSERT_TRUE(iree_hal_amd_gpu_pm4_queue_try_inactivate(queues_[0], &status));
+  ASSERT_EQ(status, AMDF_STATUS_OK);
+  ASSERT_TRUE(iree_hal_amd_gpu_pm4_queue_retire_failed(queues_[0],
+                                                       IREE_STATUS_DATA_LOSS));
+  uint64_t value = 0;
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_DATA_LOSS,
+                        iree_hal_semaphore_query(completion, &value));
 }
 
 }  // namespace

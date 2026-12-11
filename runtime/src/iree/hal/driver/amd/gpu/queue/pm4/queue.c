@@ -30,6 +30,7 @@
 #include "iree/hal/driver/amd/gpu/queue/pm4/retirement.h"
 #include "iree/hal/driver/amd/gpu/queue/pm4/state.h"
 #include "iree/hal/driver/amd/gpu/queue/pm4/submission.h"
+#include "iree/hal/driver/amd/gpu/queue/pm4/terminal_observation.h"
 #include "iree/hal/driver/amd/gpu/queue/program.h"
 #include "iree/hal/driver/amd/gpu/queue/transfer.h"
 #include "iree/hal/driver/amd/gpu/queue/user_queue.h"
@@ -1188,9 +1189,10 @@ static bool iree_hal_amd_gpu_pm4_progress(void* user_data) {
   return more;
 }
 
-void iree_hal_amd_gpu_pm4_fail_native(iree_hal_amd_gpu_pm4_queue_t* queue,
-                                      amdf_status_t status,
-                                      const char* operation) {
+static void iree_hal_amd_gpu_pm4_fail_native_observed(
+    iree_hal_amd_gpu_pm4_queue_t* queue, amdf_status_t status,
+    const char* operation,
+    const iree_hal_amd_gpu_execution_failure_observation_t* observation) {
   int64_t expected = 0;
   if (iree_atomic_compare_exchange_strong(&queue->native_failure, &expected,
                                           status, iree_memory_order_release,
@@ -1198,9 +1200,16 @@ void iree_hal_amd_gpu_pm4_fail_native(iree_hal_amd_gpu_pm4_queue_t* queue,
     // A publishing caller hands off before its existing closed-queue wake.
     // Failure fanout then runs on completion, never on a competing observer.
     iree_hal_amd_gpu_pm4_queue_close(&queue->base);
-    iree_hal_amd_gpu_context_fail_execution(queue->context, status, operation);
+    iree_hal_amd_gpu_context_fail_execution_observed(queue->context, status,
+                                                     operation, observation);
   }
   iree_hal_amd_gpu_pm4_queue_notify_failure(&queue->base);
+}
+
+void iree_hal_amd_gpu_pm4_fail_native(iree_hal_amd_gpu_pm4_queue_t* queue,
+                                      amdf_status_t status,
+                                      const char* operation) {
+  iree_hal_amd_gpu_pm4_fail_native_observed(queue, status, operation, NULL);
 }
 
 static void iree_hal_amd_gpu_pm4_complete_download(void* user_data) {
@@ -1254,13 +1263,19 @@ static bool iree_hal_amd_gpu_pm4_retire(
     queue->feedback_failure_delivered = true;
   }
   uint64_t native_retired = 0;
+  bool native_retirement_available = false;
   if (queue->kernel && position != published) {
     iree_hal_amd_gpu_completion_scope_unlock(scope);
     const amdf_status_t status = iree_hal_amd_gpu_pm4_kmq_storage_refresh(
-        queue->kernel, &native_retired);
+        queue->kernel, &native_retired, &native_retirement_available);
     if (!amdf_status_is_ok(status)) {
-      iree_hal_amd_gpu_pm4_fail_native(queue, status,
-                                       "kernel_queue_refresh_status");
+      iree_hal_amd_gpu_pm4_terminal_observation_storage_t storage;
+      iree_hal_amd_gpu_execution_failure_observation_t observation;
+      iree_hal_amd_gpu_pm4_terminal_observation_initialize(
+          queue, queue->kernel, position, published, native_retired,
+          native_retirement_available, &storage, &observation);
+      iree_hal_amd_gpu_pm4_fail_native_observed(
+          queue, status, "kernel_queue_refresh_status", &observation);
       return false;
     }
   }

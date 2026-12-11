@@ -41,6 +41,14 @@ void iree_hal_amd_report_failure_with_source(
     const iree_hal_device_event_source_t* source, amdf_status_t status,
     const char* operation);
 
+// Publishes a native failure event with caller-owned message and native
+// diagnostic bytes. All storage is borrowed for the synchronous sink call.
+// Unknown source fields retain their default values.
+void iree_hal_amd_report_failure_event(
+    iree_hal_device_event_sink_t event_sink,
+    const iree_hal_device_event_source_t* source, amdf_status_t status,
+    iree_string_view_t message, iree_const_byte_span_t implementation_payload);
+
 #define IREE_HAL_AMD_STATUS_FROM_AMDF(amdf_status, operation)             \
   iree_hal_amd_status_from_amdf_status(__FILE__, __LINE__, (amdf_status), \
                                        (operation))

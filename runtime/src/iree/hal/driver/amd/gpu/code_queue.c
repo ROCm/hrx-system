@@ -288,8 +288,10 @@ static iree_status_t iree_hal_amd_gpu_code_queue_wait(
   const amdf_native_event_t notification =
       iree_hal_amd_fabric_event_native_handle(&queue->kernel_event);
   if (queue->kernel && amdf_status_is_ok(queue->failure)) {
+    const uint64_t last_submission = (uint64_t)iree_atomic_load(
+        &queue->kernel->last_submission, iree_memory_order_acquire);
     queue->failure = queue->context->api->kernel_queue_request_notification(
-        queue->kernel->queue, queue->kernel->last_submission, &notification);
+        queue->kernel->queue, last_submission, &notification);
   }
   while (amdf_status_is_ok(queue->failure)) {
     queue->failure = (amdf_status_t)iree_atomic_load(&queue->closing_failure,
@@ -299,10 +301,13 @@ static iree_status_t iree_hal_amd_gpu_code_queue_wait(
     }
     if (queue->kernel) {
       uint64_t retired = 0;
-      queue->failure =
-          iree_hal_amd_gpu_pm4_kmq_storage_refresh(queue->kernel, &retired);
+      bool retired_available = false;
+      queue->failure = iree_hal_amd_gpu_pm4_kmq_storage_refresh(
+          queue->kernel, &retired, &retired_available);
+      const uint64_t last_submission = (uint64_t)iree_atomic_load(
+          &queue->kernel->last_submission, iree_memory_order_acquire);
       if (!amdf_status_is_ok(queue->failure) ||
-          retired >= queue->kernel->last_submission) {
+          (retired_available && retired >= last_submission)) {
         break;
       }
     } else {

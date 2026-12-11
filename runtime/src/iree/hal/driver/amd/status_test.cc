@@ -114,6 +114,7 @@ TEST(AmdfStatusTest, PreservesFailureEventSource) {
             EXPECT_EQ(event->source.queue_ordinal, 7u);
             EXPECT_EQ(event->source.executable_id, 0x1234u);
             EXPECT_EQ(event->source.export_ordinal, 9u);
+            EXPECT_EQ(event->implementation_payload.data_length, 0u);
             const auto* payload =
                 reinterpret_cast<const iree_hal_device_driver_failure_event_t*>(
                     event->payload.data);
@@ -131,6 +132,36 @@ TEST(AmdfStatusTest, PreservesFailureEventSource) {
       sink, &source,
       amdf_make_status(AMDF_STATUS_DOMAIN_D3DKMT_DEVICE_EXECUTION, UINT32_C(5)),
       "gpu.event_wait");
+  EXPECT_EQ(capture.report_count, 1u);
+}
+
+TEST(AmdfStatusTest, PreservesFailureImplementationPayload) {
+  struct ReportCapture {
+    // Expected native diagnostic payload value.
+    uint32_t expected_value;
+    // Number of synchronously observed reports.
+    uint32_t report_count;
+  } capture = {.expected_value = 0xA5A5u};
+  const iree_hal_device_event_sink_t sink = {
+      .fn =
+          [](void* user_data, const iree_hal_device_event_t* event) {
+            auto* capture = static_cast<ReportCapture*>(user_data);
+            ++capture->report_count;
+            ASSERT_EQ(event->implementation_payload.data_length,
+                      sizeof(capture->expected_value));
+            EXPECT_EQ(*reinterpret_cast<const uint32_t*>(
+                          event->implementation_payload.data),
+                      capture->expected_value);
+          },
+      .user_data = &capture,
+  };
+  const iree_hal_device_event_source_t source =
+      iree_hal_device_event_source_default();
+  iree_hal_amd_report_failure_event(
+      sink, &source, amdf_make_api_status(AMDF_STATUS_CODE_DEVICE_LOST),
+      IREE_SV("terminal observation"),
+      iree_make_const_byte_span(&capture.expected_value,
+                                sizeof(capture.expected_value)));
   EXPECT_EQ(capture.report_count, 1u);
 }
 

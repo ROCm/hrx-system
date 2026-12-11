@@ -335,9 +335,11 @@ class GpuProgramTest : public GpuNativeTest {
     auto& queue = queues_native_[queue_index];
     if (kernel_) {
       IREE_ASSERT_OK(IREE_HAL_AMD_STATUS_FROM_AMDF(
-          context_->api->kernel_queue_wait(queue.kernel->queue,
-                                           queue.kernel->last_submission,
-                                           AMDF_TIMEOUT_INFINITE, 0),
+          context_->api->kernel_queue_wait(
+              queue.kernel->queue,
+              (uint64_t)iree_atomic_load(&queue.kernel->last_submission,
+                                         iree_memory_order_acquire),
+              AMDF_TIMEOUT_INFINITE, 0),
           "wait native command retirement"));
     } else {
       auto* completed =

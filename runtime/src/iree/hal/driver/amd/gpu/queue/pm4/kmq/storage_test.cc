@@ -37,6 +37,20 @@ struct NativeQueue {
   uint64_t retired = 0;
   // Terminal execution failure returned inside a successful status query.
   amdf_status_t terminal_status = AMDF_STATUS_OK;
+  // Result of the optional WDDM/DXG scheduling-fact query.
+  amdf_status_t wddm_info_status = AMDF_STATUS_OK;
+  // Immutable WDDM/DXG scheduling facts returned at construction.
+  amdf_gpu_wddm_kernel_queue_info_t wddm_info = {
+      .type = AMDF_STRUCTURE_TYPE_GPU_WDDM_KERNEL_QUEUE_INFO,
+      .structure_size = sizeof(wddm_info),
+      .compute_preemption_status = AMDF_STATUS_OK,
+      .compute_preemption_granularity =
+          AMDF_GPU_WDDM_COMPUTE_PREEMPTION_GRANULARITY_THREAD_GROUP,
+      .scheduler_id = 19,
+      .node_ordinal = 2,
+      .flags = AMDF_GPU_WDDM_KERNEL_QUEUE_FLAG_HARDWARE_SCHEDULING |
+               AMDF_GPU_WDDM_KERNEL_QUEUE_FLAG_FIRMWARE_STATE_SHADOWING,
+  };
   // Complete descriptor consumed during the last attempted submission.
   amdf_gpu_kernel_command_t submitted = {};
   // Notification targets registered by the completion observer.
@@ -68,8 +82,25 @@ struct NativeQueue {
   }
   static amdf_status_t AMDF_CALL QueryInfo(amdf_kernel_queue_t* queue,
                                            amdf_kernel_queue_info_t* info) {
+    auto* self = From(queue);
     info->notification_types = AMDF_NATIVE_EVENT_TYPE_BIT_WIN32_EVENT;
-    return From(queue)->Call("query");
+    amdf_status_t status = self->Call("query");
+    if (!amdf_status_is_ok(status) || !info->next) {
+      return status;
+    }
+    auto* extension = static_cast<amdf_output_structure_t*>(info->next);
+    EXPECT_EQ(extension->type, AMDF_STRUCTURE_TYPE_GPU_WDDM_KERNEL_QUEUE_INFO);
+    if (!amdf_status_is_ok(self->wddm_info_status)) {
+      return self->wddm_info_status;
+    }
+    auto* out_info =
+        static_cast<amdf_gpu_wddm_kernel_queue_info_t*>(info->next);
+    const uint32_t structure_size = out_info->structure_size;
+    void* next = out_info->next;
+    *out_info = self->wddm_info;
+    out_info->structure_size = structure_size;
+    out_info->next = next;
+    return AMDF_STATUS_OK;
   }
   static amdf_status_t AMDF_CALL
   Submit(amdf_kernel_queue_t* queue,
@@ -276,6 +307,11 @@ TEST_F(KernelStorageTest, CapturesOpaquePointsWithoutInferringProgress) {
   EXPECT_EQ(ring_.words, native_.words.data());
   EXPECT_EQ(ring_.capacity, native_.words.size());
   EXPECT_EQ(storage_->address, UINT64_C(0x1234560000));
+  EXPECT_EQ(storage_->wddm_info_status, AMDF_STATUS_OK);
+  EXPECT_EQ(storage_->wddm_info.scheduler_id, 19u);
+  EXPECT_EQ(storage_->wddm_info.node_ordinal, 2u);
+  EXPECT_EQ(storage_->wddm_info.compute_preemption_granularity,
+            AMDF_GPU_WDDM_COMPUTE_PREEMPTION_GRANULARITY_THREAD_GROUP);
   for (uint64_t i = 0; i < 12; ++i) {
     Prepare();
     EXPECT_EQ(iree_hal_amd_gpu_pm4_kmq_storage_submit(storage_, i),
@@ -286,14 +322,27 @@ TEST_F(KernelStorageTest, CapturesOpaquePointsWithoutInferringProgress) {
     EXPECT_EQ(native_.submitted.byte_length, 128u);
     EXPECT_EQ(native_.submitted.byte_offset, i * 128);
     uint64_t retired = UINT64_MAX;
-    EXPECT_EQ(iree_hal_amd_gpu_pm4_kmq_storage_refresh(storage_, &retired),
+    bool retired_available = false;
+    EXPECT_EQ(iree_hal_amd_gpu_pm4_kmq_storage_refresh(storage_, &retired,
+                                                       &retired_available),
               AMDF_STATUS_OK);
+    EXPECT_TRUE(retired_available);
     EXPECT_EQ(retired, i ? point - 13 : 0);
     native_.retired = point;
-    EXPECT_EQ(iree_hal_amd_gpu_pm4_kmq_storage_refresh(storage_, &retired),
+    retired_available = false;
+    EXPECT_EQ(iree_hal_amd_gpu_pm4_kmq_storage_refresh(storage_, &retired,
+                                                       &retired_available),
               AMDF_STATUS_OK);
+    EXPECT_TRUE(retired_available);
     EXPECT_EQ(retired, point);
   }
+}
+
+TEST_F(KernelStorageTest, OptionalWddmFactsRemainOptional) {
+  native_.wddm_info_status = amdf_make_api_status(AMDF_STATUS_CODE_UNSUPPORTED);
+  IREE_ASSERT_OK(Allocate());
+  EXPECT_EQ(storage_->wddm_info_status, native_.wddm_info_status);
+  EXPECT_EQ(storage_->wddm_info.scheduler_id, 0u);
 }
 
 TEST_F(KernelStorageTest, BusyRetainsTheExactPreparedPiece) {
@@ -307,7 +356,9 @@ TEST_F(KernelStorageTest, BusyRetainsTheExactPreparedPiece) {
   EXPECT_EQ(storage_->pending.memory, pending.memory);
   EXPECT_EQ(storage_->pending.byte_offset, pending.byte_offset);
   EXPECT_EQ(storage_->pending.byte_length, pending.byte_length);
-  EXPECT_EQ(storage_->last_submission, 0u);
+  EXPECT_EQ((uint64_t)iree_atomic_load(&storage_->last_submission,
+                                       iree_memory_order_acquire),
+            0u);
   EXPECT_EQ(storage_->points[0], 0u);
   native_.fail_operation.clear();
   EXPECT_EQ(iree_hal_amd_gpu_pm4_kmq_storage_submit(storage_, 0),
@@ -329,8 +380,11 @@ TEST_F(KernelStorageTest, OneArmPerPointIncludingCompletionDuringRegistration) {
   }
   EXPECT_EQ(native_.arms, (std::vector<uint64_t>{17}));
   uint64_t retired = 0;
-  EXPECT_EQ(iree_hal_amd_gpu_pm4_kmq_storage_refresh(storage_, &retired),
+  bool retired_available = false;
+  EXPECT_EQ(iree_hal_amd_gpu_pm4_kmq_storage_refresh(storage_, &retired,
+                                                     &retired_available),
             AMDF_STATUS_OK);
+  EXPECT_TRUE(retired_available);
   EXPECT_EQ(retired, 17u);
   Prepare();
   ASSERT_EQ(iree_hal_amd_gpu_pm4_kmq_storage_submit(storage_, 1),
@@ -348,12 +402,30 @@ TEST_F(KernelStorageTest, FailedArmAndTerminalStatusRemainFailures) {
   EXPECT_EQ(iree_hal_amd_gpu_pm4_kmq_storage_arm(storage_, 17),
             native_.failure);
   EXPECT_EQ(storage_->armed_submission, 0u);
-  EXPECT_EQ(storage_->last_submission, 17u);
+  EXPECT_EQ((uint64_t)iree_atomic_load(&storage_->last_submission,
+                                       iree_memory_order_acquire),
+            17u);
   native_.fail_operation.clear();
   native_.terminal_status = amdf_make_api_status(AMDF_STATUS_CODE_DEVICE_LOST);
   uint64_t retired = 0;
-  EXPECT_EQ(iree_hal_amd_gpu_pm4_kmq_storage_refresh(storage_, &retired),
+  bool retired_available = false;
+  EXPECT_EQ(iree_hal_amd_gpu_pm4_kmq_storage_refresh(storage_, &retired,
+                                                     &retired_available),
             native_.terminal_status);
+  EXPECT_TRUE(retired_available);
+  EXPECT_EQ(retired, 0u);
+}
+
+TEST_F(KernelStorageTest, FailedRefreshHasNoAuthoritativeRetiredPoint) {
+  IREE_ASSERT_OK(Allocate());
+  native_.fail_operation = "refresh";
+  uint64_t retired = 123;
+  bool retired_available = true;
+  EXPECT_EQ(iree_hal_amd_gpu_pm4_kmq_storage_refresh(storage_, &retired,
+                                                     &retired_available),
+            native_.failure);
+  EXPECT_FALSE(retired_available);
+  EXPECT_EQ(retired, 123u);
 }
 
 TEST_F(KernelStorageTest, CleanupJoinsAcceptedTailBeforeReleasingCommandBytes) {
@@ -405,7 +477,9 @@ TEST_F(KernelStorageTest, InactivationJoinsUnreadCommandsBeforeBackingRelease) {
   EXPECT_TRUE(storage_->inactivated);
   EXPECT_NE(storage_->queue, nullptr);
   EXPECT_NE(storage_->memory.handle, nullptr);
-  EXPECT_EQ(storage_->last_submission, 17u);
+  EXPECT_EQ((uint64_t)iree_atomic_load(&storage_->last_submission,
+                                       iree_memory_order_acquire),
+            17u);
   EXPECT_EQ(native_.retired, 0u);
   EXPECT_EQ(iree_hal_amd_gpu_pm4_kmq_storage_inactivate(storage_),
             AMDF_STATUS_OK);

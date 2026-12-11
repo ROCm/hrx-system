@@ -26,6 +26,7 @@ iree_status_t iree_hal_amd_gpu_pm4_kmq_storage_allocate(
   storage->host_allocator = host_allocator;
   storage->points = (uint64_t*)(storage + 1);
   storage->capacity_mask = submission_capacity - 1;
+  iree_atomic_store(&storage->last_submission, 0, iree_memory_order_relaxed);
   iree_atomic_store(&storage->wake_required, 1, iree_memory_order_relaxed);
   const amdf_gpu_kernel_queue_create_info_t create_info = {
       .type = AMDF_STRUCTURE_TYPE_GPU_KERNEL_QUEUE_CREATE_INFO,
@@ -40,6 +41,17 @@ iree_status_t iree_hal_amd_gpu_pm4_kmq_storage_allocate(
   amdf_kernel_queue_info_t info;
   IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_context_query_kernel_queue(
       context, storage->queue, &info, &storage->progress));
+  storage->wddm_info = (amdf_gpu_wddm_kernel_queue_info_t){
+      .type = AMDF_STRUCTURE_TYPE_GPU_WDDM_KERNEL_QUEUE_INFO,
+      .structure_size = sizeof(storage->wddm_info),
+  };
+  info = (amdf_kernel_queue_info_t){
+      .type = AMDF_STRUCTURE_TYPE_KERNEL_QUEUE_INFO,
+      .structure_size = sizeof(info),
+      .next = &storage->wddm_info,
+  };
+  storage->wddm_info_status =
+      context->api->kernel_queue_query_info(storage->queue, &info);
   IREE_RETURN_IF_ERROR(iree_hal_amd_gpu_backing_allocate(
       context, memory_options, command_capacity, 64, &storage->memory,
       &storage->address));
@@ -63,14 +75,17 @@ amdf_status_t iree_hal_amd_gpu_pm4_kmq_storage_submit(
       storage->queue, &submission, &point);
   if (amdf_status_is_ok(status)) {
     storage->points[position & storage->capacity_mask] = point;
-    storage->last_submission = point;
+    iree_atomic_store(&storage->last_submission, (int64_t)point,
+                      iree_memory_order_release);
     storage->pending.byte_length = 0;
   }
   return status;
 }
 
 amdf_status_t iree_hal_amd_gpu_pm4_kmq_storage_refresh(
-    iree_hal_amd_gpu_pm4_kmq_storage_t* storage, uint64_t* out_retired) {
+    iree_hal_amd_gpu_pm4_kmq_storage_t* storage, uint64_t* out_retired,
+    bool* out_retired_available) {
+  *out_retired_available = false;
   amdf_kernel_queue_status_t snapshot = {
       .type = AMDF_STRUCTURE_TYPE_KERNEL_QUEUE_STATUS,
       .structure_size = sizeof(snapshot),
@@ -80,6 +95,7 @@ amdf_status_t iree_hal_amd_gpu_pm4_kmq_storage_refresh(
   if (amdf_status_is_ok(status)) {
     status = snapshot.terminal_status;
     *out_retired = snapshot.retired_submission;
+    *out_retired_available = true;
   }
   return status;
 }
@@ -132,9 +148,11 @@ amdf_status_t iree_hal_amd_gpu_pm4_kmq_storage_free(
     return storage->removal_status;
   }
   iree_hal_amd_gpu_context_t* context = storage->context;
-  if (storage->queue && storage->last_submission && !storage->inactivated) {
+  const uint64_t last_submission = (uint64_t)iree_atomic_load(
+      &storage->last_submission, iree_memory_order_acquire);
+  if (storage->queue && last_submission && !storage->inactivated) {
     amdf_status_t status = context->api->kernel_queue_wait(
-        storage->queue, storage->last_submission, AMDF_TIMEOUT_INFINITE, 0);
+        storage->queue, last_submission, AMDF_TIMEOUT_INFINITE, 0);
     if (!amdf_status_is_ok(status)) {
       return status;
     }
