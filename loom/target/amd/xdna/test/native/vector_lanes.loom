@@ -65,3 +65,108 @@ check.scenario @distinct_lanes {
   }
   check.return
 }
+
+// Reuse both halves of one F32 load, then round the joined result.
+kernel.def @butterfly() {
+  %unit = index.constant 1 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
+} launch(%input: buffer, %output: buffer) {
+  %x, %y = buffer.assume.noalias %input, %output : buffer, buffer
+  %a, %b = buffer.assume.alignment %x, %y {minimum_alignment = 128} : buffer, buffer
+  %origin = index.constant 0 : offset
+  %src = buffer.view %a[%origin] : buffer -> view<32xf32>
+  %dst = buffer.view %b[%origin] : buffer -> view<32xbf16>
+  %whole = vector.load %src[0] : view<32xf32> -> vector<32xf32>
+  %lo = vector.slice %whole[0] : vector<32xf32> -> vector<16xf32>
+  %hi = vector.slice %whole[16] : vector<32xf32> -> vector<16xf32>
+  %sum = vector.addf<nnan|afn> %lo, %hi : vector<16xf32>
+  %difference = vector.subf<nnan|afn> %lo, %hi : vector<16xf32>
+  %joined = vector.concat<0> %sum, %difference : vector<16xf32>, vector<16xf32> -> vector<32xf32>
+  %packed = vector.fptrunc %joined : vector<32xf32> to vector<32xbf16>
+  vector.store %packed, %dst[0] : vector<32xbf16>, view<32xbf16>
+  kernel.return
+}
+
+func.def @ref_butterfly(%input: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %src = buffer.view %input[%origin] : buffer -> view<2x16xf32>
+  %dst = buffer.view %output[%origin] : buffer -> view<2x16xbf16>
+  %begin = index.constant 0 : index
+  %end = index.constant 16 : index
+  %step = index.constant 1 : index
+  scf.for %i = [%begin to %end step %step] {
+    %x = view.load %src[0, %i] : view<2x16xf32> -> f32
+    %y = view.load %src[1, %i] : view<2x16xf32> -> f32
+    %sum = scalar.addf %x, %y : f32
+    %difference = scalar.subf %x, %y : f32
+    %low = scalar.fptrunc %sum : f32 to bf16
+    %high = scalar.fptrunc %difference : f32 to bf16
+    view.store %low, %dst[0, %i] : bf16, view<2x16xbf16>
+    view.store %high, %dst[1, %i] : bf16, view<2x16xbf16>
+  }
+  func.return
+}
+
+check.scenario @rounded_butterfly {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %bits = check.generate.iota offset(-1082097664) step(524341) : tensor<32xi32>
+    %dst = check.generate.fill value(-3.0) : tensor<32xbf16>
+    check.compare<@butterfly, @ref_butterfly>(%bits, %dst) : (tensor<32xi32>, tensor<32xbf16>) -> () {
+      check.expect.bitwise actual(%dst) expected(%dst) : tensor<32xbf16>
+    }
+  }
+  check.return
+}
+
+// Cut on either side of byte 64. First the left and then the right
+// input to the join spans two registers.
+kernel.def @rotate_bytes() {
+  %unit = index.constant 1 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
+} launch(%input: buffer, %output: buffer) {
+  %x, %y = buffer.assume.noalias %input, %output : buffer, buffer
+  %a, %b = buffer.assume.alignment %x, %y {minimum_alignment = 128} : buffer, buffer
+  %origin = index.constant 0 : offset
+  %src = buffer.view %a[%origin] : buffer -> view<128xi8>
+  %dst = buffer.view %b[%origin] : buffer -> view<256xi8>
+  %v = vector.load %src[0] : view<128xi8> -> vector<128xi8>
+  %tail = vector.slice %v[5] : vector<128xi8> -> vector<123xi8>
+  %first = vector.slice %v[0] : vector<128xi8> -> vector<5xi8>
+  %forward = vector.concat<0> %tail, %first : vector<123xi8>, vector<5xi8> -> vector<128xi8>
+  %last = vector.slice %v[123] : vector<128xi8> -> vector<5xi8>
+  %head = vector.slice %v[0] : vector<128xi8> -> vector<123xi8>
+  %backward = vector.concat<0> %last, %head : vector<5xi8>, vector<123xi8> -> vector<128xi8>
+  vector.store %forward, %dst[0] : vector<128xi8>, view<256xi8>
+  vector.store %backward, %dst[128] : vector<128xi8>, view<256xi8>
+  kernel.return
+}
+
+func.def @ref_rotate_bytes(%input: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %src = buffer.view %input[%origin] : buffer -> view<128xi8>
+  %dst = buffer.view %output[%origin] : buffer -> view<2x128xi8>
+  %begin = index.constant 0 : index
+  %end = index.constant 128 : index
+  %step = index.constant 1 : index
+  %delta = index.constant 5 : index
+  scf.for %i = [%begin to %end step %step] {
+    %offset = index.add %i, %delta : index
+    %j = index.rem %offset, %end : index
+    %x = view.load %src[%i] : view<128xi8> -> i8
+    %y = view.load %src[%j] : view<128xi8> -> i8
+    view.store %y, %dst[0, %i] : i8, view<2x128xi8>
+    view.store %x, %dst[1, %j] : i8, view<2x128xi8>
+  }
+  func.return
+}
+
+check.scenario @unaligned_joins {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %src = check.generate.iota offset(-64) step(1) : tensor<128xi8>
+    %dst = check.generate.fill value(-113) : tensor<256xi8>
+    check.compare<@rotate_bytes, @ref_rotate_bytes>(%src, %dst) : (tensor<128xi8>, tensor<256xi8>) -> () {
+      check.expect.bitwise actual(%dst) expected(%dst) : tensor<256xi8>
+    }
+  }
+  check.return
+}

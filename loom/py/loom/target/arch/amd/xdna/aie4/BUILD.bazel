@@ -145,6 +145,7 @@ iree_py_library(
         "//loom/py/loom/target/arch/amd/xdna/aie:floating_dot",
         "//loom/py/loom/target/arch/amd/xdna/aie:lanes",
         "//loom/py/loom/target/arch/amd/xdna/aie:memory",
+        "//loom/py/loom/target/arch/amd/xdna/aie:vector_views",
         "//loom/py/loom/target/contracts",
     ],
 )

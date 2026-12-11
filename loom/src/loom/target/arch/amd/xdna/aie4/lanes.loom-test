@@ -137,3 +137,48 @@ low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @integer_rou
   %value = vextract.16 %17, 0
   return %value
 }
+
+// ====
+
+aie4.target<core> @core
+
+// Each stream needs a Y. Only the prefix can reuse the input directly.
+func.def target(@core) @windows(%input: vector<32xf32>) -> (vector<16xf32>, vector<16xf32>, vector<16xf32>) {
+  %first = vector.slice %input[0] : vector<32xf32> -> vector<16xf32>
+  %middle = vector.slice %input[7] : vector<32xf32> -> vector<16xf32>
+  %last = vector.slice %input[16] : vector<32xf32> -> vector<16xf32>
+  func.return %first, %middle, %last : vector<16xf32>, vector<16xf32>, vector<16xf32>
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @windows(%first: reg<aie4.x x2>) -> (reg<aie4.x x2>, reg<aie4.x x2>, reg<aie4.x x2>) asm {
+  %11 = slice %first[0] : reg<aie4.x x2> -> reg<aie4.x>
+  %12 = slice %first[1] : reg<aie4.x x2> -> reg<aie4.x>
+  %13 = mov.r 28
+  %middle = vshift.y.low %11, %12, %13
+  %last = vmov.y.low %12
+  return %first, %middle, %last
+}
+
+// ====
+
+aie4.target<core> @core
+
+// The end of the right input contributes to the high X of the result.
+func.def target(@core) @join(%a: vector<17xi16>, %b: vector<36xi16>) -> (vector<53xi16>) {
+  %joined = vector.concat<0> %a, %b : vector<17xi16>, vector<36xi16> -> vector<53xi16>
+  func.return %joined : vector<53xi16>
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @join(%a: reg<aie4.x>, %b: reg<aie4.x x2>) -> (reg<aie4.x x2>) asm {
+  %7 = slice %b[0] : reg<aie4.x x2> -> reg<aie4.x>
+  %8 = slice %b[1] : reg<aie4.x x2> -> reg<aie4.x>
+  %9 = mov.r 34
+  %10 = vshift.x %a, %a, %9
+  %11 = mov.r 30
+  %12 = vshift.x %10, %7, %11
+  %13 = vshift.x %7, %8, %11
+  %joined = concat(%12, %13) : (reg<aie4.x>, reg<aie4.x>) -> reg<aie4.x x2>
+  return %joined
+}

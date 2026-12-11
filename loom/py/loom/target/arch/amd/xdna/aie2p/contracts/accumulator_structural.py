@@ -10,7 +10,7 @@ from dataclasses import dataclass
 
 from loom.dialect.vector import defs as vector
 from loom.target.arch.amd.xdna.aie2p.contracts.carrier import (
-    concat_x_carriers_emits,
+    VECTOR_VIEWS,
 )
 from loom.target.arch.amd.xdna.aie2p.core_descriptors import (
     AIE2P_CORE_DESCRIPTOR_SET,
@@ -29,7 +29,6 @@ from loom.target.contracts import (
     TypePattern,
     ValueAliasRule,
     ValueRef,
-    ValueTypeProject,
     Vector,
     descriptor_by_key,
 )
@@ -1206,30 +1205,15 @@ def _accumulator_concat_rule(
 
         first_packet_index = left_shape.logical_packet_count - 1
         merged_packets = [ValueRef.temporary(f"result_packet_{first_packet_index}")]
-        temporary_prefix = "accumulator_boundary_"
-        emits.extend(
-            concat_x_carriers_emits(
-                left_tail,
-                right_packets[0],
-                merged_packets[0],
-                left_byte_count=ValueTypeProject.static_dim_scaled(
-                    ValueRef.operand("inputs", element=0),
-                    scale=element_byte_count,
-                    addend=-first_packet_index * 64,
-                ),
-                remaining_byte_count=(
-                    ValueTypeProject.literal_minus_static_dim_scaled(
-                        ValueRef.operand("inputs", element=0),
-                        scale=element_byte_count,
-                        literal=(first_packet_index + 1) * 64,
-                    )
-                ),
-                temporary_prefix=temporary_prefix,
-                result_type=DescriptorResultType(),
-            )
+        remaining_bytes = VECTOR_VIEWS.join(
+            emits,
+            left_tail,
+            right_packets[0],
+            merged_packets[0],
+            element_byte_count,
+            first_packet_index,
         )
-        remaining_bytes = ValueRef.temporary(f"{temporary_prefix}remaining_bytes")
-        shift = _descriptor("amd.xdna.aie2p.shift.bytes.x.configured")
+        shift = VECTOR_VIEWS.shift
         for merged_index in range(1, merged_packet_count):
             merged_packet = ValueRef.temporary(
                 f"result_packet_{first_packet_index + merged_index}"

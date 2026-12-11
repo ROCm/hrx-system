@@ -144,6 +144,27 @@ that many bytes in tile SRAM, even when the arithmetic uses a larger
 register. The [slice example](https://github.com/ROCm/hrx-system/blob/main/loom/target/amd/xdna/test/native/vector_slices.loom)
 writes slices of all four widths and preserves the gaps between them.
 
+## Register slices and joins
+
+On both cores a worker can load a vector once, reuse contiguous groups
+of lanes, and join the results in registers. For example, split an F32
+packet, compute a sum and a difference, and round them together.
+
+```loom
+%lo = vector.slice %v[0] : vector<32xf32> -> vector<16xf32>
+%hi = vector.slice %v[16] : vector<32xf32> -> vector<16xf32>
+%sum = vector.addf<nnan|afn> %lo, %hi : vector<16xf32>
+%diff = vector.subf<nnan|afn> %lo, %hi : vector<16xf32>
+%joined = vector.concat<0> %sum, %diff : vector<16xf32>, vector<16xf32> -> vector<32xf32>
+%out = vector.fptrunc %joined : vector<32xf32> to vector<32xbf16>
+```
+
+Slice positions count elements. At a 64-byte register boundary Loom
+can select a subregister or move a whole register into place. A cut
+inside a register uses byte shifts and preserves each lane's bits.
+The [lane examples](https://github.com/ROCm/hrx-system/blob/main/loom/target/amd/xdna/test/native/vector_lanes.loom)
+also rotate a 128-byte packet by five bytes in each direction.
+
 ## Explicit pipelines
 
 A pipeline places workers and storage and connects them with channels.

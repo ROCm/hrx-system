@@ -15,11 +15,9 @@ from loom.target.arch.amd.xdna.aie2p.contracts.structural import (
     _F32X32_ACCUMULATOR,
     _I1_VECTOR,
     _ORDINARY_1024_BITCAST_TYPES,
-    _PACKED_VECTOR_ELEMENT_TYPES,
     _PREDICATE_VECTOR,
     _WIDE_PREDICATE_VECTOR,
     _WIDE_VECTOR_BITCAST_TYPES,
-    _WIDE_VECTOR_CONCAT_SPECS,
     _WIDE_VECTOR_EXTRACT_SPECS,
     AIE2P_STRUCTURAL_RULES,
 )
@@ -300,7 +298,7 @@ def _concat_rule(
 
 
 def test_partial_concat_projects_one_verified_byte_cut_per_element_width() -> None:
-    for element_types, element_byte_count in _PACKED_VECTOR_ELEMENT_TYPES:
+    for element_types, element_byte_count, maximum in VECTOR_CARRIER_SPECS:
         carrier_lane_count = 64 // element_byte_count
         left = ValueRef.operand("inputs", element=0)
         shift_rule = _concat_rule(
@@ -353,8 +351,14 @@ def test_partial_concat_projects_one_verified_byte_cut_per_element_width() -> No
         assert [emit.source.element for emit in half_rule.emit[:2]] == [0, 1]
         assert all(emit.unit_count == 1 for emit in half_rule.emit[:2])
 
-    for input_type, result_type in _WIDE_VECTOR_CONCAT_SPECS:
-        wide_rule = _concat_rule(input_type, result_type)
+        wide_rule = _concat_rule(
+            Vector(element_types, lanes=carrier_lane_count),
+            Vector(
+                element_types,
+                minimum_lanes=carrier_lane_count + 1,
+                maximum_lanes=maximum,
+            ),
+        )
         assert len(wide_rule.emit) == 1
         assert isinstance(wide_rule.emit[0], EmitRegisterConcat)
         assert [source.element for source in wide_rule.emit[0].sources] == [0, 1]

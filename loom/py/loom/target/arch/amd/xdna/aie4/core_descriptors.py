@@ -309,6 +309,21 @@ _OPERATIONS = (
     Operation("mov.dj", "MOVXM_lng_cg", (Register("dst", "dj"),)),
     *_transfers(register_offset=False),
     *_transfers(register_offset=True),
+    Operation(
+        "vmov.y.low",
+        "VMOV_alu_mv_mv_mv_512_mv_512_x_x",
+        (Register("dst", "x", 0),),
+        (Register("src", "x"),),
+    ),
+    *(
+        Operation(
+            f"vshift.{target}",
+            "VSHIFT",
+            (Register("d", "x", part),),
+            (Register("s1", "x"), Register("s2", "x"), Register("shift", "r")),
+        )
+        for target, part in (("x", None), ("y.low", 0))
+    ),
     *(
         Operation(
             f"vshuffle.{target}",
