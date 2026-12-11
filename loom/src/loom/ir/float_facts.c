@@ -727,26 +727,8 @@ void loom_value_facts_eval_float_turns(loom_scalar_type_t scalar_type,
       &kind, out_facts);
 }
 
-static float loom_float_negate_f32(float value) { return -value; }
-static double loom_float_negate_f64(double value) { return -value; }
-static float loom_float_abs_f32(float value) { return fabsf(value); }
-static double loom_float_abs_f64(double value) { return fabs(value); }
-static float loom_float_copysign_f32(float magnitude, float sign) {
-  return copysignf(magnitude, sign);
-}
-static double loom_float_copysign_f64(double magnitude, double sign) {
-  return copysign(magnitude, sign);
-}
-
-static void loom_value_facts_make_unmaterializable_nan(
-    loom_value_facts_t input, loom_value_facts_t* out_facts) {
-  *out_facts = loom_value_facts_known_nan();
-  loom_value_facts_propagate_unary_distribution(input, out_facts);
-}
-
-// Negation, absolute value, and sign replacement preserve the magnitude's
-// floating-point class and exact destination formats. Their generic evaluators
-// may otherwise discard these properties when the payload is not exact.
+// Sign operations preserve the magnitude's class and exact destination
+// formats even when the input has no known numeric interval.
 static void loom_value_facts_preserve_float_magnitude_properties(
     loom_value_facts_t magnitude, loom_value_facts_t* out_facts) {
   out_facts->flags |= magnitude.flags & LOOM_VALUE_FACT_FLOAT_PREDICATE_MASK;
@@ -757,44 +739,92 @@ static void loom_value_facts_preserve_float_magnitude_properties(
 void loom_value_facts_eval_float_negate(loom_scalar_type_t scalar_type,
                                         const loom_value_facts_t* input,
                                         loom_value_facts_t* out_facts) {
+  double lo = 0.0, hi = 0.0;
   if (loom_value_facts_is_nan(*input)) {
-    loom_value_facts_make_unmaterializable_nan(*input, out_facts);
-    loom_value_facts_preserve_float_magnitude_properties(*input, out_facts);
-    return;
+    *out_facts = loom_value_facts_known_nan();
+  } else if (loom_value_facts_as_exact_float(scalar_type, *input, &lo)) {
+    *out_facts = loom_value_facts_exact_float(scalar_type, -lo);
+  } else if (loom_value_facts_as_float_range(scalar_type, *input, &lo, &hi)) {
+    *out_facts = loom_value_facts_make_float_range(scalar_type, -hi, -lo);
+  } else {
+    *out_facts = loom_value_facts_unknown();
   }
-  loom_value_facts_eval_float_unary(scalar_type, input, loom_float_negate_f32,
-                                    loom_float_negate_f64, out_facts);
   loom_value_facts_preserve_float_magnitude_properties(*input, out_facts);
+  loom_value_facts_propagate_unary_distribution(*input, out_facts);
+}
+
+typedef enum loom_float_sign_e {
+  LOOM_FLOAT_SIGN_POSITIVE,
+  LOOM_FLOAT_SIGN_NEGATIVE,
+  LOOM_FLOAT_SIGN_EITHER,
+} loom_float_sign_t;
+
+// An interval ending at zero admits either zero sign. Exact signed zeros and
+// sign-clear payloads (including abs(NaN)) carry independent sign evidence.
+static loom_float_sign_t loom_float_sign_from_facts(
+    loom_scalar_type_t type, const loom_value_facts_t* input) {
+  if (loom_value_facts_float_sign_clear(*input)) {
+    return LOOM_FLOAT_SIGN_POSITIVE;
+  }
+  double lo = 0.0, hi = 0.0;
+  if (!loom_value_facts_is_nan(*input) &&
+      loom_value_facts_as_exact_float(type, *input, &lo)) {
+    return signbit(lo) ? LOOM_FLOAT_SIGN_NEGATIVE : LOOM_FLOAT_SIGN_POSITIVE;
+  }
+  if (loom_value_facts_as_float_range(type, *input, &lo, &hi)) {
+    if (hi < 0.0) {
+      return LOOM_FLOAT_SIGN_NEGATIVE;
+    }
+    if (lo > 0.0) {
+      return LOOM_FLOAT_SIGN_POSITIVE;
+    }
+  }
+  return LOOM_FLOAT_SIGN_EITHER;
+}
+
+static loom_value_facts_t loom_float_magnitude_with_sign(
+    loom_scalar_type_t type, const loom_value_facts_t* magnitude,
+    loom_float_sign_t sign) {
+  loom_value_facts_t result = loom_value_facts_unknown();
+  double lo = 0.0, hi = 0.0;
+  if (loom_value_facts_is_nan(*magnitude)) {
+    result = loom_value_facts_known_nan();
+  } else if (loom_value_facts_is_inf(*magnitude)) {
+    if (sign != LOOM_FLOAT_SIGN_EITHER) {
+      result = loom_value_facts_exact_float(
+          type, sign == LOOM_FLOAT_SIGN_NEGATIVE ? -INFINITY : INFINITY);
+    }
+  } else if (loom_value_facts_as_float_range(type, *magnitude, &lo, &hi)) {
+    // An interval crossing zero includes a zero magnitude. With either sign
+    // possible the result spans both extremes, including both zero encodings.
+    const double lower = lo > 0.0 ? lo : (hi < 0.0 ? -hi : 0.0);
+    const double upper = iree_max(fabs(lo), fabs(hi));
+    result = loom_value_facts_make_float_range(
+        type, sign == LOOM_FLOAT_SIGN_POSITIVE ? lower : -upper,
+        sign == LOOM_FLOAT_SIGN_NEGATIVE ? -lower : upper);
+  }
+  loom_value_facts_preserve_float_magnitude_properties(*magnitude, &result);
+  if (sign == LOOM_FLOAT_SIGN_POSITIVE) {
+    result.flags |= LOOM_VALUE_FACT_FLOAT | LOOM_VALUE_FACT_FLOAT_SIGN_CLEAR;
+  }
+  return result;
 }
 
 void loom_value_facts_eval_float_abs(loom_scalar_type_t scalar_type,
                                      const loom_value_facts_t* input,
                                      loom_value_facts_t* out_facts) {
-  if (loom_value_facts_is_nan(*input)) {
-    loom_value_facts_make_unmaterializable_nan(*input, out_facts);
-  } else {
-    loom_value_facts_eval_float_unary(scalar_type, input, loom_float_abs_f32,
-                                      loom_float_abs_f64, out_facts);
-  }
-  loom_value_facts_preserve_float_magnitude_properties(*input, out_facts);
-  out_facts->flags |= LOOM_VALUE_FACT_FLOAT | LOOM_VALUE_FACT_FLOAT_SIGN_CLEAR;
+  *out_facts = loom_float_magnitude_with_sign(scalar_type, input,
+                                              LOOM_FLOAT_SIGN_POSITIVE);
+  loom_value_facts_propagate_unary_distribution(*input, out_facts);
 }
 
 void loom_value_facts_eval_float_copysign(loom_scalar_type_t scalar_type,
                                           const loom_value_facts_t* magnitude,
                                           const loom_value_facts_t* sign,
                                           loom_value_facts_t* out_facts) {
-  if (loom_value_facts_is_nan(*magnitude)) {
-    *out_facts = loom_value_facts_known_nan();
-    loom_value_facts_preserve_float_magnitude_properties(*magnitude, out_facts);
-    loom_value_facts_propagate_binary_distribution(*magnitude, *sign,
-                                                   out_facts);
-    return;
-  }
-  loom_value_facts_eval_float_binary(scalar_type, magnitude, sign,
-                                     loom_float_copysign_f32,
-                                     loom_float_copysign_f64, out_facts);
-  loom_value_facts_preserve_float_magnitude_properties(*magnitude, out_facts);
+  *out_facts = loom_float_magnitude_with_sign(
+      scalar_type, magnitude, loom_float_sign_from_facts(scalar_type, sign));
+  loom_value_facts_propagate_binary_distribution(*magnitude, *sign, out_facts);
 }
 
 static double loom_float_minimum(double lhs, double rhs) {

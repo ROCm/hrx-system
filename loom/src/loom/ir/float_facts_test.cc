@@ -1760,6 +1760,79 @@ TEST(FloatFacts, MagnitudeAndIntegerConversionRetainTheSignOfZero) {
   EXPECT_FALSE(loom_value_facts_float_sign_clear(negated));
 }
 
+TEST(FloatFacts, SignOperationsBoundEveryResult) {
+  const struct {
+    // Inclusive lower input endpoint.
+    double lo;
+    // Inclusive upper input endpoint.
+    double hi;
+    // Smallest absolute value in the interval.
+    double magnitude_lo;
+    // Largest absolute value in the interval.
+    double magnitude_hi;
+  } cases[] = {
+      {2.0, 7.0, 2.0, 7.0},  {-7.0, -2.0, 2.0, 7.0}, {-7.0, 2.0, 0.0, 7.0},
+      {-2.0, 7.0, 0.0, 7.0}, {-0.0, 0.0, 0.0, 0.0},
+  };
+  for (loom_scalar_type_t type = LOOM_SCALAR_TYPE_F8E4M3;
+       type <= LOOM_SCALAR_TYPE_F64; ++type) {
+    const auto positive = loom_value_facts_make_float_range(type, 1.0, 2.0);
+    const auto negative = loom_value_facts_make_float_range(type, -2.0, -1.0);
+    const auto either = loom_value_facts_make_float_range(type, -1.0, 1.0);
+    for (const auto& test_case : cases) {
+      const auto input =
+          loom_value_facts_make_float_range(type, test_case.lo, test_case.hi);
+      loom_value_facts_t result;
+      loom_value_facts_eval_float_negate(type, &input, &result);
+      ExpectFloatRange(type, result, -test_case.hi, -test_case.lo);
+      loom_value_facts_eval_float_abs(type, &input, &result);
+      ExpectFloatRange(type, result, test_case.magnitude_lo,
+                       test_case.magnitude_hi);
+      loom_value_facts_eval_float_copysign(type, &input, &positive, &result);
+      ExpectFloatRange(type, result, test_case.magnitude_lo,
+                       test_case.magnitude_hi);
+      loom_value_facts_eval_float_copysign(type, &input, &negative, &result);
+      ExpectFloatRange(type, result, -test_case.magnitude_hi,
+                       -test_case.magnitude_lo);
+      loom_value_facts_eval_float_copysign(type, &input, &either, &result);
+      ExpectFloatRange(type, result, -test_case.magnitude_hi,
+                       test_case.magnitude_hi);
+      EXPECT_FALSE(loom_value_facts_is_exact(result));
+    }
+  }
+}
+
+TEST(FloatFacts, CopySignDistinguishesSignedZeroAndUnobservedNanSigns) {
+  constexpr auto type = LOOM_SCALAR_TYPE_F64;
+  const auto negative_zero = loom_value_facts_exact_float(type, -0.0);
+  const auto magnitude = loom_value_facts_make_float_range(type, 1.0, 2.0);
+  loom_value_facts_t result;
+  loom_value_facts_eval_float_copysign(type, &magnitude, &negative_zero,
+                                       &result);
+  ExpectFloatRange(type, result, -2.0, -1.0);
+
+  // NaN facts carry no sign, even when the canonical NaN is materializable.
+  const auto nan = loom_value_facts_exact_float(
+      type, std::numeric_limits<double>::quiet_NaN());
+  loom_value_facts_eval_float_copysign(type, &magnitude, &nan, &result);
+  ExpectFloatRange(type, result, -2.0, 2.0);
+  loom_value_facts_t positive_nan;
+  loom_value_facts_eval_float_abs(type, &nan, &positive_nan);
+  EXPECT_FALSE(loom_value_facts_is_exact(positive_nan));
+  loom_value_facts_eval_float_copysign(type, &magnitude, &positive_nan,
+                                       &result);
+  ExpectFloatRange(type, result, 1.0, 2.0);
+
+  const auto inf = loom_value_facts_exact_float(
+      type, std::numeric_limits<double>::infinity());
+  loom_value_facts_eval_float_copysign(type, &inf, &nan, &result);
+  EXPECT_TRUE(loom_value_facts_is_inf(result));
+  EXPECT_FALSE(loom_value_facts_is_exact(result));
+  loom_value_facts_eval_float_copysign(type, &inf, &negative_zero, &result);
+  EXPECT_EQ(ExactFloatValue(type, result),
+            -std::numeric_limits<double>::infinity());
+}
+
 TEST(FloatFacts, MinimumAndMaximumSelectSignedZero) {
   loom_value_facts_t positive_zero =
       loom_value_facts_exact_float(LOOM_SCALAR_TYPE_F32, 0.0);
