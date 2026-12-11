@@ -432,10 +432,12 @@ func.def @varying_wide_division(%input: buffer, %output: buffer) {
   func.return
 }
 
-// Vector operands are loaded at runtime; positive divisors avoid the signed
-// minimum/-1 overflow case while retaining the entire positive i64 domain.
+// Pair-aligned runtime loads and stores keep vector transfers around scalar
+// division on targets with a word divider. Positive divisors avoid signed
+// minimum/-1 overflow while retaining the entire positive i64 domain.
 func.def @varying_wide_vector_division(%input: buffer, %output: buffer) {
-  %source, %destination = buffer.assume.noalias %input, %output : buffer, buffer
+  %read, %write = buffer.assume.noalias %input, %output : buffer, buffer
+  %source, %destination = buffer.assume.alignment %read, %write {minimum_alignment = 16} : buffer, buffer
   %base = index.constant 0 : offset
   %inputs = buffer.view %source[%base] : buffer -> view<16xi64>
   %outputs = buffer.view %destination[%base] : buffer -> view<48xi64>

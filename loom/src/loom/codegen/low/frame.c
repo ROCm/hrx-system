@@ -1162,7 +1162,8 @@ static iree_status_t loom_low_emission_frame_build_spill_free_impl(
       return iree_ok_status();
     }
     if (frame.allocation.error_count != 0) {
-      const loom_value_id_t failed_value = frame.allocation.failure.value_id;
+      const loom_low_allocation_failure_t* failure = &frame.allocation.failure;
+      const loom_value_id_t failed_value = failure->value_id;
       // A private producer can remain live across unrelated work when its
       // value consumer shares a later state or scope successor. Reconcile
       // those setup dependencies before cloning the failure frontier. This
@@ -1176,7 +1177,20 @@ static iree_status_t loom_low_emission_frame_build_spill_free_impl(
         loom_low_emission_frame_advance_repair_iteration(statistics);
         continue;
       }
-      if (value_repair_iteration_count < value_repair_iteration_limit) {
+      const bool can_reschedule =
+          repair_options.schedule_strategy !=
+              LOOM_LOW_SCHEDULE_STRATEGY_SOURCE_PRIORITY &&
+          loom_low_function_schedule(low_func_op) != LOOM_LOW_SCHEDULE_LOCKED &&
+          failure->blocking_kind !=
+              LOOM_LOW_ALLOCATION_FAILURE_BLOCKING_INTERVAL_EXCEEDS_BUDGET;
+      // Spill helpers already sit at their uses. When one needs the entire
+      // class, moving it away from its use can overlap another fixed owner.
+      // Recover that placement before cloning producers of the blocked value.
+      const bool reschedule_fixed_spill =
+          can_reschedule && failure->is_spill_traffic &&
+          failure->required_unit_count == failure->budget_units;
+      if (!reschedule_fixed_spill &&
+          value_repair_iteration_count < value_repair_iteration_limit) {
         loom_low_rematerialization_batch_result_t result = {0};
         IREE_RETURN_IF_ERROR(loom_low_allocation_rematerialize_failure(
             module, &frame.allocation, &frame.schedule, &rematerialization,
@@ -1194,18 +1208,11 @@ static iree_status_t loom_low_emission_frame_build_spill_free_impl(
           continue;
         }
       }
-      // Scored scheduling can fragment physical aliases even when class-local
-      // pressure fits. After value repair is exhausted, try source placement
-      // for those failures and for spill temporaries placed near their uses.
-      // Dependency and physical issue constraints still govern every node.
-      if (repair_options.schedule_strategy !=
-              LOOM_LOW_SCHEDULE_STRATEGY_SOURCE_PRIORITY &&
-          loom_low_function_schedule(low_func_op) != LOOM_LOW_SCHEDULE_LOCKED &&
-          frame.allocation.failure.blocking_kind !=
-              LOOM_LOW_ALLOCATION_FAILURE_BLOCKING_INTERVAL_EXCEEDS_BUDGET &&
-          (frame.allocation.failure.is_spill_traffic ||
-           frame.allocation.failure.peak_live_units <=
-               frame.allocation.failure.budget_units)) {
+      // Fragmented aliases can also prevent placement when class pressure
+      // fits. Source priority still respects dependencies and issue limits.
+      if (can_reschedule &&
+          (failure->is_spill_traffic ||
+           failure->peak_live_units <= failure->budget_units)) {
         repair_options.schedule_strategy =
             LOOM_LOW_SCHEDULE_STRATEGY_SOURCE_PRIORITY;
         loom_low_emission_frame_advance_repair_iteration(statistics);
