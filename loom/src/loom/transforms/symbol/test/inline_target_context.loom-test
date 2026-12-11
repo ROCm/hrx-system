@@ -279,7 +279,7 @@ target.decl @device
 
 template.decl @width_value() -> (index)
 
-template.def<@width_value> requires [#target.subgroup.size<64>] @width64() -> (index) {
+template.def<@width_value> @width64() -> (index) requires [#target.subgroup.size<64>] {
   %value = index.constant 64 : index
   template.return %value : index
 }

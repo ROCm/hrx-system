@@ -2,12 +2,12 @@ target.generic<reference> @inner_target
 
 template.decl @inner() -> (index)
 
-template.def<@inner> target(@inner_target) requires [#target.subgroup.size<64>] @inner_selected() -> (index) {
+template.def<@inner> target(@inner_target) @inner_selected() -> (index) requires [#target.subgroup.size<64>] {
   %result = index.constant 42 : index
   template.return %result : index
 }
 
-template.def<@inner> requires [#target.subgroup.size<32>] priority(10) @inner_rejected() -> (index) {
+template.def<@inner> priority(10) @inner_rejected() -> (index) requires [#target.subgroup.size<32>] {
   %result = index.constant -3 : index
   template.return %result : index
 }

@@ -6,12 +6,12 @@ test.target<low_core> @wide {subgroup_size = 64}
 
 template.decl @width() -> (i32)
 
-template.def<@width> requires [#target.subgroup.size<32>] @width_narrow() -> (i32) {
+template.def<@width> @width_narrow() -> (i32) requires [#target.subgroup.size<32>] {
   %result = scalar.constant 32 : i32
   template.return %result : i32
 }
 
-template.def<@width> requires [#target.subgroup.size<64>] @width_wide() -> (i32) {
+template.def<@width> @width_wide() -> (i32) requires [#target.subgroup.size<64>] {
   %result = scalar.constant 64 : i32
   template.return %result : i32
 }
@@ -122,7 +122,7 @@ test.target<low_core> @bound {subgroup_size = 32}
 
 template.decl @width() -> (i32)
 
-template.def<@width> requires [#target.subgroup.size<32>] @width32() -> (i32) {
+template.def<@width> @width32() -> (i32) requires [#target.subgroup.size<32>] {
   %result = scalar.constant 32 : i32
   template.return %result : i32
 }

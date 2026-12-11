@@ -46,7 +46,7 @@ func.def public @entry(%left: index, %right: index) -> (index) {
 
 template.decl @wave32(%value: i32) -> (i32)
 
-template.def<@wave32> requires [#target.subgroup.size<32>] priority(10) @matched(%value: i32) -> (i32) {
+template.def<@wave32> priority(10) @matched(%value: i32) -> (i32) requires [#target.subgroup.size<32>] {
   %doubled = test.addi %value, %value : i32
   template.return %doubled : i32
 }

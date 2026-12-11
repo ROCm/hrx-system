@@ -3,14 +3,14 @@ template.decl @authoring.link.scale_i32(%value: i32) -> (i32)
 template.decl @authoring.link.unused(%value: i32) -> (i32)
 
 // Provider selected when specialization proves a 64-lane subgroup.
-template.def<@authoring.link.scale_i32> requires [#target.subgroup.size<64>] priority(20) @scale_i32_subgroup_64(%value: i32) -> (i32) {
+template.def<@authoring.link.scale_i32> priority(20) @scale_i32_subgroup_64(%value: i32) -> (i32) requires [#target.subgroup.size<64>] {
   %scale_factor = scalar.constant 2 : i32
   %scaled = scalar.muli %value, %scale_factor : i32
   template.return %scaled : i32
 }
 
 // Semantically equivalent provider selected for a 32-lane subgroup.
-template.def<@authoring.link.scale_i32> requires [#target.subgroup.size<32>] priority(20) @scale_i32_subgroup_32(%value: i32) -> (i32) {
+template.def<@authoring.link.scale_i32> priority(20) @scale_i32_subgroup_32(%value: i32) -> (i32) requires [#target.subgroup.size<32>] {
   %scaled = scalar.addi %value, %value : i32
   template.return %scaled : i32
 }

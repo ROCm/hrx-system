@@ -623,7 +623,7 @@ template.decl @demo.apply(%x: i32) -> (i32)
 
 template.decl @demo.unused(%x: i32) -> (i32)
 
-template.def<@demo.apply> requires [#target.subgroup.size<64>] @provider(%x: i32) -> (i32) {
+template.def<@demo.apply> @provider(%x: i32) -> (i32) requires [#target.subgroup.size<64>] {
   template.return %x : i32
 }
 
@@ -643,8 +643,8 @@ func.def @caller(%x: i32) -> (i32) {
   std::string text = Print(linked);
   EXPECT_NE(text.find("func.def retain @caller"), std::string::npos);
   EXPECT_NE(text.find("template.apply<@demo.apply>"), std::string::npos);
-  EXPECT_NE(text.find("template.def<@demo.apply> requires "
-                      "[#target.subgroup.size<64>] @provider"),
+  EXPECT_NE(text.find("template.def<@demo.apply> @provider(%x: i32) -> (i32) "
+                      "requires [#target.subgroup.size<64>]"),
             std::string::npos);
   EXPECT_EQ(text.find("template.def<@demo.unused>"), std::string::npos);
 }

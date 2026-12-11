@@ -33,6 +33,24 @@ from loom.migration.source import (
 BUFFER_ASSUME_MEMORY_SPACE_ATTR_DICT_RULE_ID = "buffer.assume.memory_space.attr_dict"
 CHECK_EXPECT_CLOSE_APPROXIMATE_RULE_ID = "check.expect.close.approximate"
 CHECK_EXPECT_CLOSE_APPROXIMATE_REWRITE_HOOK = "check_expect_close_approximate"
+TEMPLATE_DECL_REQUIRES_BEFORE_SIGNATURE_RULE_ID = (
+    "template.decl.requires.before_signature"
+)
+TEMPLATE_DECL_REQUIRES_BEFORE_SIGNATURE_REWRITE_HOOK = (
+    "template_decl_requires_before_signature"
+)
+TEMPLATE_DEF_REQUIRES_BEFORE_SIGNATURE_RULE_ID = (
+    "template.def.requires.before_signature"
+)
+TEMPLATE_DEF_REQUIRES_BEFORE_SIGNATURE_REWRITE_HOOK = (
+    "template_def_requires_before_signature"
+)
+TEMPLATE_UKERNEL_REQUIRES_BEFORE_SIGNATURE_RULE_ID = (
+    "template.ukernel.requires.before_signature"
+)
+TEMPLATE_UKERNEL_REQUIRES_BEFORE_SIGNATURE_REWRITE_HOOK = (
+    "template_ukernel_requires_before_signature"
+)
 
 MigrationRewrite = Callable[[SourceDocument], "MigrationRuleApplication"]
 
@@ -195,9 +213,273 @@ def rewrite_check_expect_close_approximate(
     )
 
 
+def rewrite_template_decl_requires_before_signature(
+    document: SourceDocument,
+) -> MigrationRuleApplication:
+    """Moves template.decl requirements after the complete signature."""
+    return _rewrite_template_requires_before_signature(
+        document,
+        op_name="template.decl",
+        rule_id=TEMPLATE_DECL_REQUIRES_BEFORE_SIGNATURE_RULE_ID,
+    )
+
+
+def rewrite_template_def_requires_before_signature(
+    document: SourceDocument,
+) -> MigrationRuleApplication:
+    """Moves template.def requirements after the complete signature."""
+    return _rewrite_template_requires_before_signature(
+        document,
+        op_name="template.def",
+        rule_id=TEMPLATE_DEF_REQUIRES_BEFORE_SIGNATURE_RULE_ID,
+    )
+
+
+def rewrite_template_ukernel_requires_before_signature(
+    document: SourceDocument,
+) -> MigrationRuleApplication:
+    """Moves template.ukernel requirements after the complete signature."""
+    return _rewrite_template_requires_before_signature(
+        document,
+        op_name="template.ukernel",
+        rule_id=TEMPLATE_UKERNEL_REQUIRES_BEFORE_SIGNATURE_RULE_ID,
+    )
+
+
+def _rewrite_template_requires_before_signature(
+    document: SourceDocument,
+    *,
+    op_name: str,
+    rule_id: str,
+) -> MigrationRuleApplication:
+    if op_name not in document.text or "requires" not in document.text:
+        return MigrationRuleApplication()
+
+    try:
+        tokens = _tokenize_source(document)
+    except ParseError as exc:
+        return MigrationRuleApplication(
+            diagnostics=(
+                MigrationSourceDiagnostic(
+                    severity=DiagnosticSeverity.ERROR,
+                    message=str(exc),
+                    source_range=document.source_range(exc.location, exc.location),
+                    rule_id=rule_id,
+                    fixup_hint="Fix source tokenization before running migration.",
+                ),
+            )
+        )
+
+    edits: list[SourceEdit] = []
+    diagnostics: list[MigrationSourceDiagnostic] = []
+    for op_index, op_token in enumerate(tokens):
+        if op_token.kind != TokenKind.OP_NAME or op_token.text != op_name:
+            continue
+
+        symbol_index = _find_callable_signature_symbol(tokens, op_index + 1)
+        if symbol_index is None:
+            if (
+                _find_bare_keyword_before_op_boundary(tokens, op_index + 1, "requires")
+                is not None
+            ):
+                diagnostics.append(
+                    _malformed_template_requirement_diagnostic(
+                        document, op_token, op_name, rule_id
+                    )
+                )
+            continue
+
+        requires_index = _find_bare_keyword(
+            tokens,
+            op_index + 1,
+            symbol_index,
+            "requires",
+        )
+        if requires_index is None:
+            continue
+
+        requirements_open_index = requires_index + 1
+        requirements_open = _token_at(tokens, requirements_open_index)
+        if requirements_open is None or requirements_open.kind != TokenKind.LBRACKET:
+            diagnostics.append(
+                _malformed_template_requirement_diagnostic(
+                    document, op_token, op_name, rule_id
+                )
+            )
+            continue
+        requirements_end_index = _consume_balanced_tokens(
+            tokens,
+            requirements_open_index,
+            TokenKind.LBRACKET,
+            TokenKind.RBRACKET,
+        )
+        if requirements_end_index is None or requirements_end_index > symbol_index:
+            diagnostics.append(
+                _malformed_template_requirement_diagnostic(
+                    document, op_token, op_name, rule_id
+                )
+            )
+            continue
+
+        signature_end_index = _consume_callable_signature(tokens, symbol_index)
+        if signature_end_index is None:
+            diagnostics.append(
+                _malformed_template_requirement_diagnostic(
+                    document, op_token, op_name, rule_id
+                )
+            )
+            continue
+
+        requires_token = tokens[requires_index]
+        requirements_end_token = tokens[requirements_end_index - 1]
+        next_prefix_token = tokens[requirements_end_index]
+        signature_end_token = tokens[signature_end_index - 1]
+        rewrite_source = document.text[
+            requires_token.location.offset : signature_end_token.end_location.offset
+        ]
+        if "//" in rewrite_source:
+            diagnostics.append(
+                MigrationSourceDiagnostic(
+                    severity=DiagnosticSeverity.ERROR,
+                    message=(
+                        "template requirement rewrite would move an inline "
+                        "comment inside the callable header"
+                    ),
+                    source_range=document.source_range(
+                        requires_token.location,
+                        signature_end_token.end_location,
+                    ),
+                    rule_id=rule_id,
+                    fixup_hint=(
+                        "Move comments outside the legacy requires-to-signature "
+                        "span before running migration."
+                    ),
+                )
+            )
+            continue
+
+        requirements_start = requires_token.location.offset
+        requirements_end = requirements_end_token.end_location.offset
+        signature_start = next_prefix_token.location.offset
+        signature_end = signature_end_token.end_location.offset
+        requirement_clause = document.text[requirements_start:requirements_end]
+        separator = document.text[requirements_end:signature_start]
+        signature_prefix = document.text[signature_start:signature_end]
+        edits.append(
+            SourceEdit(
+                byte_start=document.byte_offset_at(requires_token.location),
+                byte_end=document.byte_offset_at(signature_end_token.end_location),
+                replacement_text=(signature_prefix + separator + requirement_clause),
+                rule_id=rule_id,
+            )
+        )
+
+    return MigrationRuleApplication(
+        edits=tuple(sorted(edits, key=lambda edit: (edit.byte_start, edit.byte_end))),
+        diagnostics=tuple(diagnostics),
+    )
+
+
+def _find_callable_signature_symbol(
+    tokens: tuple[Token, ...],
+    start_index: int,
+) -> int | None:
+    index = start_index
+    while index < len(tokens):
+        token = tokens[index]
+        if token.kind == TokenKind.LBRACE or token.kind == TokenKind.OP_NAME:
+            return None
+        next_token = _token_at(tokens, index + 1)
+        if (
+            token.kind == TokenKind.SYMBOL
+            and next_token is not None
+            and next_token.kind == TokenKind.LPAREN
+        ):
+            return index
+        index += 1
+    return None
+
+
+def _consume_callable_signature(
+    tokens: tuple[Token, ...],
+    symbol_index: int,
+) -> int | None:
+    args_open_index = symbol_index + 1
+    args_end_index = _consume_balanced_tokens(
+        tokens,
+        args_open_index,
+        TokenKind.LPAREN,
+        TokenKind.RPAREN,
+    )
+    if args_end_index is None:
+        return None
+    arrow_token = _token_at(tokens, args_end_index)
+    if arrow_token is None or arrow_token.kind != TokenKind.ARROW:
+        return args_end_index
+    return _consume_balanced_tokens(
+        tokens,
+        args_end_index + 1,
+        TokenKind.LPAREN,
+        TokenKind.RPAREN,
+    )
+
+
+def _find_bare_keyword(
+    tokens: tuple[Token, ...],
+    start_index: int,
+    end_index: int,
+    keyword: str,
+) -> int | None:
+    for index in range(start_index, min(end_index, len(tokens))):
+        token = tokens[index]
+        if token.kind == TokenKind.BARE_IDENT and token.text == keyword:
+            return index
+    return None
+
+
+def _find_bare_keyword_before_op_boundary(
+    tokens: tuple[Token, ...],
+    start_index: int,
+    keyword: str,
+) -> int | None:
+    index = start_index
+    while index < len(tokens):
+        token = tokens[index]
+        if token.kind == TokenKind.LBRACE or token.kind == TokenKind.OP_NAME:
+            return None
+        if token.kind == TokenKind.BARE_IDENT and token.text == keyword:
+            return index
+        index += 1
+    return None
+
+
+def _malformed_template_requirement_diagnostic(
+    document: SourceDocument,
+    token: Token,
+    op_name: str,
+    rule_id: str,
+) -> MigrationSourceDiagnostic:
+    return MigrationSourceDiagnostic(
+        severity=DiagnosticSeverity.ERROR,
+        message=f"expected the legacy {op_name} requirement source format",
+        source_range=document.token_source_range(token),
+        rule_id=rule_id,
+        fixup_hint=(f"Move {op_name} requires after its complete callable signature."),
+    )
+
+
 DEFAULT_MIGRATION_REWRITE_HOOKS: Mapping[str, MigrationRewrite] = {
     CHECK_EXPECT_CLOSE_APPROXIMATE_REWRITE_HOOK: (
         rewrite_check_expect_close_approximate
+    ),
+    TEMPLATE_DECL_REQUIRES_BEFORE_SIGNATURE_REWRITE_HOOK: (
+        rewrite_template_decl_requires_before_signature
+    ),
+    TEMPLATE_DEF_REQUIRES_BEFORE_SIGNATURE_REWRITE_HOOK: (
+        rewrite_template_def_requires_before_signature
+    ),
+    TEMPLATE_UKERNEL_REQUIRES_BEFORE_SIGNATURE_REWRITE_HOOK: (
+        rewrite_template_ukernel_requires_before_signature
     ),
 }
 
@@ -516,13 +798,30 @@ def _consume_balanced_angle_tokens(
     tokens: tuple[Token, ...],
     open_index: int,
 ) -> int | None:
+    return _consume_balanced_tokens(
+        tokens,
+        open_index,
+        TokenKind.LANGLE,
+        TokenKind.RANGLE,
+    )
+
+
+def _consume_balanced_tokens(
+    tokens: tuple[Token, ...],
+    open_index: int,
+    open_kind: TokenKind,
+    close_kind: TokenKind,
+) -> int | None:
+    open_token = _token_at(tokens, open_index)
+    if open_token is None or open_token.kind != open_kind:
+        return None
     depth = 0
     index = open_index
     while index < len(tokens):
         token = tokens[index]
-        if token.kind == TokenKind.LANGLE:
+        if token.kind == open_kind:
             depth += 1
-        elif token.kind == TokenKind.RANGLE:
+        elif token.kind == close_kind:
             depth -= 1
             if depth == 0:
                 return index + 1
@@ -679,6 +978,15 @@ __all__ = [
     "MigrationRule",
     "MigrationRuleApplication",
     "MigrationRewrite",
+    "TEMPLATE_DECL_REQUIRES_BEFORE_SIGNATURE_REWRITE_HOOK",
+    "TEMPLATE_DECL_REQUIRES_BEFORE_SIGNATURE_RULE_ID",
+    "TEMPLATE_DEF_REQUIRES_BEFORE_SIGNATURE_REWRITE_HOOK",
+    "TEMPLATE_DEF_REQUIRES_BEFORE_SIGNATURE_RULE_ID",
+    "TEMPLATE_UKERNEL_REQUIRES_BEFORE_SIGNATURE_REWRITE_HOOK",
+    "TEMPLATE_UKERNEL_REQUIRES_BEFORE_SIGNATURE_RULE_ID",
     "migration_rules_from_ops",
     "rewrite_check_expect_close_approximate",
+    "rewrite_template_decl_requires_before_signature",
+    "rewrite_template_def_requires_before_signature",
+    "rewrite_template_ukernel_requires_before_signature",
 ]

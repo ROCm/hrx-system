@@ -630,7 +630,7 @@ template.def<@demo.choose> target(@mismatched_target) priority(50) @wrong_target
   template.return %x : i32
 }
 
-template.def<@demo.choose> requires [#target.subgroup.size<32>] priority(40) @wrong_requires(%x: i32) -> (i32) {
+template.def<@demo.choose> priority(40) @wrong_requires(%x: i32) -> (i32) requires [#target.subgroup.size<32>] {
   template.return %x : i32
 }
 
@@ -638,7 +638,7 @@ template.def<@demo.choose> priority(30) @wrong_predicate(%x: i32) -> (i32) where
   template.return %x : i32
 }
 
-template.def<@demo.choose> target(@matching_target) requires [#target.subgroup.size<64>] priority(20) @selected(%x: i32) -> (i32) where [multiple_of(%x, 16)] {
+template.def<@demo.choose> target(@matching_target) priority(20) @selected(%x: i32) -> (i32) requires [#target.subgroup.size<64>] where [multiple_of(%x, 16)] {
   template.return %x : i32
 }
 

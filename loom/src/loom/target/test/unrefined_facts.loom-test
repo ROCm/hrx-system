@@ -8,7 +8,7 @@ target.generic<reference> @configured {subgroup_size = 64}
 
 template.decl @width() -> (index, index)
 
-template.def<@width> target(@identity) requires [#target.subgroup.size<64>] @generic_width() -> (index, index) {
+template.def<@width> target(@identity) @generic_width() -> (index, index) requires [#target.subgroup.size<64>] {
   %half = index.constant 21 : index
   %sum = index.add %half, %half : index
   %width = target.subgroup.size : index
@@ -27,7 +27,7 @@ target.generic<reference> @configured {subgroup_size = 64}
 
 template.decl @width() -> (index, index)
 
-template.def<@width> target(@identity) requires [#target.subgroup.size<64>] @generic_width() -> (index, index) {
+template.def<@width> target(@identity) @generic_width() -> (index, index) requires [#target.subgroup.size<64>] {
   %sum = index.constant 42 : index
   %width = target.subgroup.size : index
   template.return %sum, %width : index, index
@@ -222,17 +222,17 @@ func.def public target(@request_target) @entry() -> (index) {
   func.return %result : index
 }
 
-template.def<@outer> target(@provider_target) requires [#target.subgroup.size<64>] @outer_selected() -> (index) {
+template.def<@outer> target(@provider_target) @outer_selected() -> (index) requires [#target.subgroup.size<64>] {
   %result = template.apply<@inner>() : () -> (index)
   template.return %result : index
 }
 
-template.def<@inner> target(@provider_target) requires [#target.subgroup.size<64>] @inner_selected() -> (index) {
+template.def<@inner> target(@provider_target) @inner_selected() -> (index) requires [#target.subgroup.size<64>] {
   %result = index.constant 42 : index
   template.return %result : index
 }
 
-template.def<@inner> requires [#target.subgroup.size<32>] priority(10) @inner_rejected() -> (index) {
+template.def<@inner> priority(10) @inner_rejected() -> (index) requires [#target.subgroup.size<32>] {
   %result = index.constant -3 : index
   template.return %result : index
 }

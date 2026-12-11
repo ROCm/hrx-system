@@ -189,9 +189,9 @@ func.def @private_helper() requires [#target.subgroup.size<7>] {
   func.return
 }
 
-template.decl public target(@device) requires [#target.subgroup.size<64>] @family()
+template.decl public target(@device) @family() requires [#target.subgroup.size<64>]
 
-template.def<@family> target(@device) requires [#target.subgroup.size<64>] @provider() {
+template.def<@family> target(@device) @provider() requires [#target.subgroup.size<64>] {
   template.return
 }
 )");

@@ -4,17 +4,17 @@ template.decl @outer() -> (index)
 
 template.decl @inner() -> (index)
 
-template.def<@outer> requires [#target.subgroup.size<32>] priority(40) @outer_before() -> (index) {
+template.def<@outer> priority(40) @outer_before() -> (index) requires [#target.subgroup.size<32>] {
   %result = index.constant -1 : index
   template.return %result : index
 }
 
-template.def<@outer> target(@outer_target) requires [#target.subgroup.size<64>] priority(20) @outer_selected() -> (index) {
+template.def<@outer> target(@outer_target) priority(20) @outer_selected() -> (index) requires [#target.subgroup.size<64>] {
   %result = template.apply<@inner>() : () -> (index)
   template.return %result : index
 }
 
-template.def<@outer> requires [#target.subgroup.size<16>] priority(30) @outer_after() -> (index) {
+template.def<@outer> priority(30) @outer_after() -> (index) requires [#target.subgroup.size<16>] {
   %result = index.constant -2 : index
   template.return %result : index
 }

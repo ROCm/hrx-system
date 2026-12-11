@@ -20,6 +20,9 @@ from loom.migration.driver import (
 from loom.migration.rules import (
     BUFFER_ASSUME_MEMORY_SPACE_ATTR_DICT_RULE_ID,
     CHECK_EXPECT_CLOSE_APPROXIMATE_RULE_ID,
+    TEMPLATE_DECL_REQUIRES_BEFORE_SIGNATURE_RULE_ID,
+    TEMPLATE_DEF_REQUIRES_BEFORE_SIGNATURE_RULE_ID,
+    TEMPLATE_UKERNEL_REQUIRES_BEFORE_SIGNATURE_RULE_ID,
     MigrationRuleApplication,
     migration_rules_from_ops,
 )
@@ -31,6 +34,9 @@ def test_default_rules_are_generated_from_op_legacy_formats() -> None:
 
     assert BUFFER_ASSUME_MEMORY_SPACE_ATTR_DICT_RULE_ID in rule_ids
     assert CHECK_EXPECT_CLOSE_APPROXIMATE_RULE_ID in rule_ids
+    assert TEMPLATE_DECL_REQUIRES_BEFORE_SIGNATURE_RULE_ID in rule_ids
+    assert TEMPLATE_DEF_REQUIRES_BEFORE_SIGNATURE_RULE_ID in rule_ids
+    assert TEMPLATE_UKERNEL_REQUIRES_BEFORE_SIGNATURE_RULE_ID in rule_ids
 
 
 def test_check_expect_close_rewrites_to_typed_approximate() -> None:
@@ -140,6 +146,120 @@ def test_check_expect_close_rewrites_loom_test_input_only() -> None:
     input_text, expected_text = result.text.split("// ----\n", maxsplit=1)
     assert "check.expect.approximate" in input_text
     assert " : f32, f32" in input_text
+    assert expected_text == legacy
+
+
+def test_template_requirements_move_after_complete_signatures() -> None:
+    text = """\
+template.decl public target(@device) requires [#target.subgroup.size<32>] @demo.family(
+    %value: i32
+) -> (
+    i32
+) where [eq(%value, 1)]
+
+template.def<@demo.family> device target(@device) requires [
+    #target.subgroup.size<64>
+] priority(20) @wave64(%value: i32) -> (i32) where [eq(%value, 1)] {
+  template.return %value : i32
+}
+
+template.ukernel<@demo.family> requires [#target.subgroup.size<32>] priority(10) @wave32(%value: i32)
+"""
+
+    result = migrate_source_text(text, filename=Path("templates.loom"))
+
+    assert result.ok, result.diagnostics
+    assert result.changed
+    assert (
+        result.text
+        == """\
+template.decl public target(@device) @demo.family(
+    %value: i32
+) -> (
+    i32
+) requires [#target.subgroup.size<32>] where [eq(%value, 1)]
+
+template.def<@demo.family> device target(@device) priority(20) @wave64(%value: i32) -> (i32) requires [
+    #target.subgroup.size<64>
+] where [eq(%value, 1)] {
+  template.return %value : i32
+}
+
+template.ukernel<@demo.family> priority(10) @wave32(%value: i32) requires [#target.subgroup.size<32>]
+"""
+    )
+
+
+def test_template_requirement_current_syntax_is_noop() -> None:
+    text = """\
+template.decl @demo.family(%value: i32) -> (i32) requires [#target.subgroup.size<32>]
+
+template.def<@demo.family> priority(20) @wave64(%value: i32) -> (i32) requires [#target.subgroup.size<64>] {
+  template.return %value : i32
+}
+
+template.ukernel<@demo.family> @wave32(%value: i32) requires [#target.subgroup.size<32>]
+"""
+
+    result = migrate_source_text(text, filename=Path("templates.loom"))
+
+    assert result.ok, result.diagnostics
+    assert not result.changed
+    assert result.text == text
+
+
+def test_template_requirement_rewrite_is_idempotent() -> None:
+    text = (
+        "template.decl requires [#target.subgroup.size<32>] "
+        "@demo.family(%value: i32) -> (i32)\n"
+    )
+
+    first_result = migrate_source_text(text, filename=Path("templates.loom"))
+    second_result = migrate_source_text(
+        first_result.text,
+        filename=Path("templates.loom"),
+    )
+
+    assert first_result.ok, first_result.diagnostics
+    assert first_result.changed
+    assert second_result.ok, second_result.diagnostics
+    assert not second_result.changed
+
+
+def test_template_requirement_rewrite_rejects_ambiguous_inline_comment() -> None:
+    text = """\
+template.decl requires [#target.subgroup.size<32>] // requirement rationale
+    @demo.family(%value: i32) -> (i32)
+"""
+
+    result = migrate_source_text(text, filename=Path("templates.loom"))
+
+    assert not result.ok
+    assert not result.changed
+    assert len(result.diagnostics) == 1
+    diagnostic = result.diagnostics[0]
+    assert diagnostic.rule_id == TEMPLATE_DECL_REQUIRES_BEFORE_SIGNATURE_RULE_ID
+    assert "inline comment" in diagnostic.message
+    assert diagnostic.source_range is not None
+    assert diagnostic.source_range.filename == Path("templates.loom")
+
+
+def test_template_requirement_rewrites_loom_test_input_only() -> None:
+    legacy = (
+        "template.decl requires [#target.subgroup.size<32>] "
+        "@demo.family(%value: i32) -> (i32)\n"
+    )
+    text = "// RUN: roundtrip\n\n" + legacy + "// ----\n" + legacy
+
+    result = migrate_loom_test_text(text, filename=Path("case.loom-test"))
+
+    assert result.ok, result.diagnostics
+    assert result.changed
+    input_text, expected_text = result.text.split("// ----\n", maxsplit=1)
+    assert (
+        "template.decl @demo.family(%value: i32) -> (i32) requires "
+        "[#target.subgroup.size<32>]"
+    ) in input_text
     assert expected_text == legacy
 
 

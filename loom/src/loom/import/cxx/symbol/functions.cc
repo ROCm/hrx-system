@@ -2581,14 +2581,14 @@ DefinedFunction Functions::define(FunctionInstance instance, Types& types,
         annotated(symbol, "retain") ? LOOM_TEMPLATE_RETAIN_RETAIN : 0,
         is_device ? LOOM_TEMPLATE_CC_DEVICE : 0,
         /*effect_contract=*/0, /*temperature=*/0, target,
-        loom_make_parameterized_attr_array(requirements.data(),
-                                           requirements.size()),
         template_definition->priority.value_or(0),
         callees_.at({symbol->canonical(), instance.receiver_abi}),
         arguments.data(), arguments.size(),
         /*signature_flags=*/iree_const_byte_span_empty(), results.data(),
-        results.size(), nullptr, 0, predicates.data(), predicates.size(),
-        locations.get(definition), &op));
+        results.size(), nullptr, 0,
+        loom_make_parameterized_attr_array(requirements.data(),
+                                           requirements.size()),
+        predicates.data(), predicates.size(), locations.get(definition), &op));
   } else {
     launches_.reject_ordinary_function(symbol);
     const auto target = target_definitions_.reference(symbol);

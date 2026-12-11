@@ -111,15 +111,15 @@ std::string BuildSource(const TemplateSelectionSourceOptions& options) {
   }
   for (uint32_t i = 0; i < options.provider_count; ++i) {
     source.append("template.def<@benchmark.choose> ");
-    if (options.target_condition) {
-      source.append("requires [#target.subgroup.size<32>] ");
-    }
     source.append("priority(");
     source.append(std::to_string(
         options.reverse_priorities ? i + 1 : options.provider_count - i));
     source.append(") @provider_");
     source.append(std::to_string(i));
     source.append("(" + parameters + ") -> (index)");
+    if (options.target_condition) {
+      source.append(" requires [#target.subgroup.size<32>]");
+    }
     if (options.constrained) {
       source.append(" where [ge(%value, 0), multiple_of(%value, 16)]");
     }

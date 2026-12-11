@@ -120,11 +120,11 @@ class TemplateProviderCatalogTest : public ::testing::Test {
     IREE_ASSERT_OK(loom_template_ukernel_build(
         &builder, LOOM_TEMPLATE_UKERNEL_BUILD_FLAG_HAS_PRIORITY, family_ref,
         /*visibility=*/0, /*retain=*/0, /*cc=*/0, /*effect_contract=*/0,
-        /*temperature=*/0, loom_symbol_ref_null(),
-        loom_parameterized_attr_array_empty(), priority,
+        /*temperature=*/0, loom_symbol_ref_null(), priority,
         loom_symbol_ref_t{.module_id = 0, .symbol_id = symbol_id}, &i32, 1,
         /*signature_flags=*/iree_const_byte_span_empty(), &i32, 1, nullptr, 0,
-        nullptr, 0, LOOM_LOCATION_UNKNOWN, &op));
+        loom_parameterized_attr_array_empty(), nullptr, 0,
+        LOOM_LOCATION_UNKNOWN, &op));
     ASSERT_NE(op, nullptr);
   }
 
@@ -347,7 +347,7 @@ template.decl @demo.contract(%arg0: i32) -> (i32)
 
 // Both constraints are deliberate here: the catalog must preserve target
 // identity and normalized facts independently when a provider requires both.
-template.def<@demo.contract> target(@gfx11) requires [#target.subgroup.size<64>] priority(3) @gfx11_provider(%arg0: i32) -> (i32) {
+template.def<@demo.contract> target(@gfx11) priority(3) @gfx11_provider(%arg0: i32) -> (i32) requires [#target.subgroup.size<64>] {
   template.return %arg0 : i32
 }
 
@@ -383,7 +383,7 @@ TEST_F(TemplateProviderCatalogTest,
 test.target<low_core> @source.gfx11
 template.decl @source.family(%m: index, %arg: tensor<[%m]xf32>) -> (tensor<[%m]xf32>)
 
-template.def<@source.family> target(@source.gfx11) requires [#target.subgroup.size<32>] priority(7) @source.provider(%m: index, %arg: tensor<[%m]xf32>) -> (tensor<[%m]xf32>) where [multiple_of(%m, 16)] {
+template.def<@source.family> target(@source.gfx11) priority(7) @source.provider(%m: index, %arg: tensor<[%m]xf32>) -> (tensor<[%m]xf32>) requires [#target.subgroup.size<32>] where [multiple_of(%m, 16)] {
   template.return %arg : tensor<[%m]xf32>
 }
 )");

@@ -297,7 +297,7 @@ belong to different stages and answer different questions.
 Templates can state the same dependency as an eligibility requirement:
 
 ```loom
-template.def<@guide.elementwise_transform> requires [#target.subgroup.size<32>] priority(20) @wave32_elementwise_transform(%value: f32) -> (f32) {
+template.def<@guide.elementwise_transform> priority(20) @wave32_elementwise_transform(%value: f32) -> (f32) requires [#target.subgroup.size<32>] {
   %two = scalar.constant 2.0 : f32
   %result = scalar.mulf %value, %two : f32
   template.return %result : f32

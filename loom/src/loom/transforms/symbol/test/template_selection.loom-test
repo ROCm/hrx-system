@@ -839,7 +839,7 @@ test.target<quirky> @wave7
 
 template.decl @demo.condition_match(%value: i32) -> (i32)
 
-template.def<@demo.condition_match> requires [#target.subgroup.size<7>] priority(10) @wave7_impl(%value: i32) -> (i32) {
+template.def<@demo.condition_match> priority(10) @wave7_impl(%value: i32) -> (i32) requires [#target.subgroup.size<7>] {
   %doubled = test.addi %value, %value : i32
   template.return %doubled : i32
 }
@@ -870,7 +870,7 @@ func.def public target(@wave7) @entry(%arg: i32) -> (i32) {
 
 test.target<quirky> @wave7
 
-template.decl requires [#target.subgroup.size<7>] @demo.family_condition_match(%value: i32) -> (i32)
+template.decl @demo.family_condition_match(%value: i32) -> (i32) requires [#target.subgroup.size<7>]
 
 template.def<@demo.family_condition_match> @implementation(%value: i32) -> (i32) {
   %doubled = test.addi %value, %value : i32
@@ -885,7 +885,7 @@ func.def public target(@wave7) @entry(%arg: i32) -> (i32) {
 // ----
 test.target<quirky> @wave7
 
-template.decl requires [#target.subgroup.size<7>] @demo.family_condition_match(%value: i32) -> (i32)
+template.decl @demo.family_condition_match(%value: i32) -> (i32) requires [#target.subgroup.size<7>]
 
 func.def public target(@wave7) @entry(%arg: i32) -> (i32) {
   %doubled = test.addi %arg, %arg : i32
@@ -898,7 +898,7 @@ func.def public target(@wave7) @entry(%arg: i32) -> (i32) {
 
 test.target<quirky> @wave7
 
-template.decl requires [#target.subgroup.size<64>] @demo.family_condition_reject(%value: i32) -> (i32)
+template.decl @demo.family_condition_reject(%value: i32) -> (i32) requires [#target.subgroup.size<64>]
 
 template.def<@demo.family_condition_reject> @implementation(%value: i32) -> (i32) {
   template.return %value : i32
@@ -919,7 +919,7 @@ func.def public target(@wave7) @entry(%arg: i32) -> (i32) {
 
 template.decl @demo.condition_path(%value: i32) -> (i32)
 
-template.def<@demo.condition_path> requires [#target.subgroup.size<32>] priority(10) @wave32(%value: i32) -> (i32) {
+template.def<@demo.condition_path> priority(10) @wave32(%value: i32) -> (i32) requires [#target.subgroup.size<32>] {
   %doubled = test.addi %value, %value : i32
   template.return %doubled : i32
 }
@@ -967,7 +967,7 @@ func.def public @entry(%arg: i32) -> (i32) {
 
 template.decl @demo.condition_and_value(%tile_size: index, %value: i32) -> (i32)
 
-template.def<@demo.condition_and_value> requires [#target.subgroup.size<32>] priority(10) @wave32_tile64(%tile_size: index, %value: i32) -> (i32) where [eq(%tile_size, 64)] {
+template.def<@demo.condition_and_value> priority(10) @wave32_tile64(%tile_size: index, %value: i32) -> (i32) requires [#target.subgroup.size<32>] where [eq(%tile_size, 64)] {
   %doubled = test.addi %value, %value : i32
   template.return %doubled : i32
 }
@@ -1029,7 +1029,7 @@ test.target<low_core> @wave32 {subgroup_size = 32}
 
 template.decl @demo.condition_reject(%value: i32) -> (i32)
 
-template.def<@demo.condition_reject> requires [#target.subgroup.size<64>] priority(10) @wave64(%value: i32) -> (i32) {
+template.def<@demo.condition_reject> priority(10) @wave64(%value: i32) -> (i32) requires [#target.subgroup.size<64>] {
   %doubled = test.addi %value, %value : i32
   template.return %doubled : i32
 }
@@ -1060,7 +1060,7 @@ func.def public target(@wave32) @entry(%arg: i32) -> (i32) {
 
 template.decl @demo.condition_unbound(%value: i32) -> (i32)
 
-template.def<@demo.condition_unbound> requires [#target.subgroup.size<64>] priority(10) @wave64(%value: i32) -> (i32) {
+template.def<@demo.condition_unbound> priority(10) @wave64(%value: i32) -> (i32) requires [#target.subgroup.size<64>] {
   template.return %value : i32
 }
 
@@ -1076,7 +1076,7 @@ func.def public @entry(%arg: i32) -> (i32) {
 // ----
 template.decl @demo.condition_unbound(%value: i32) -> (i32)
 
-template.def<@demo.condition_unbound> requires [#target.subgroup.size<64>] priority(10) @wave64(%value: i32) -> (i32) {
+template.def<@demo.condition_unbound> priority(10) @wave64(%value: i32) -> (i32) requires [#target.subgroup.size<64>] {
   template.return %value : i32
 }
 
@@ -1099,7 +1099,7 @@ test.target<low_core> @unknown_wave
 
 template.decl @demo.condition_unknown_fallback(%value: i32) -> (i32)
 
-template.def<@demo.condition_unknown_fallback> requires [#target.subgroup.size<64>] priority(10) @wave64(%value: i32) -> (i32) {
+template.def<@demo.condition_unknown_fallback> priority(10) @wave64(%value: i32) -> (i32) requires [#target.subgroup.size<64>] {
   %doubled = test.addi %value, %value : i32
   template.return %doubled : i32
 }
@@ -1132,7 +1132,7 @@ test.target<low_core> @unknown_wave
 
 template.decl @demo.condition_unknown_only(%value: i32) -> (i32)
 
-template.def<@demo.condition_unknown_only> requires [#target.subgroup.size<64>] priority(10) @wave64(%value: i32) -> (i32) {
+template.def<@demo.condition_unknown_only> priority(10) @wave64(%value: i32) -> (i32) requires [#target.subgroup.size<64>] {
   template.return %value : i32
 }
 
@@ -1157,7 +1157,7 @@ template.def<@demo.condition_lower_unknown> priority(10) @proven(%value: i32) ->
   template.return %doubled : i32
 }
 
-template.def<@demo.condition_lower_unknown> requires [#target.subgroup.size<64>] priority(1) @wave64(%value: i32) -> (i32) {
+template.def<@demo.condition_lower_unknown> priority(1) @wave64(%value: i32) -> (i32) requires [#target.subgroup.size<64>] {
   template.return %value : i32
 }
 
@@ -1186,7 +1186,7 @@ test.target<quirky> @wave7
 
 template.decl @demo.condition_ukernel(%value: i32) -> (i32)
 
-template.ukernel<@demo.condition_ukernel> requires [#target.subgroup.size<64>] priority(10) @wave64_opaque(%value: i32) -> (i32)
+template.ukernel<@demo.condition_ukernel> priority(10) @wave64_opaque(%value: i32) -> (i32) requires [#target.subgroup.size<64>]
 
 template.def<@demo.condition_ukernel> priority(1) @fallback(%value: i32) -> (i32) {
   template.return %value : i32
@@ -1216,7 +1216,7 @@ test.target<low_core> @unknown_wave
 
 template.decl @demo.condition_unknown_ukernel(%value: i32) -> (i32)
 
-template.ukernel<@demo.condition_unknown_ukernel> requires [#target.subgroup.size<64>] priority(10) @wave64_opaque(%value: i32) -> (i32)
+template.ukernel<@demo.condition_unknown_ukernel> priority(10) @wave64_opaque(%value: i32) -> (i32) requires [#target.subgroup.size<64>]
 
 template.def<@demo.condition_unknown_ukernel> priority(1) @fallback(%value: i32) -> (i32) {
   template.return %value : i32

@@ -174,14 +174,15 @@ loom_symbol_ref_t TemplateApplyIntrinsic::materialize(
         /*retain=*/0,
         annotated(family_->function, "device") ? LOOM_TEMPLATE_CC_DEVICE : 0,
         /*effect_contract=*/0, /*temperature=*/0, loom_symbol_ref_null(),
-        loom_make_parameterized_attr_array(requirements.data(),
-                                           requirements.size()),
         reference, argument_types, argument_count,
         /*signature_flags=*/iree_const_byte_span_empty(), result_types,
         result_count,
         /*tied_results=*/nullptr,
-        /*tied_result_count=*/0, predicates.data(), predicates.size(),
-        family_->declaration_location, &family_->declaration));
+        /*tied_result_count=*/0,
+        loom_make_parameterized_attr_array(requirements.data(),
+                                           requirements.size()),
+        predicates.data(), predicates.size(), family_->declaration_location,
+        &family_->declaration));
   }
   return loom_template_decl_family(family_->declaration);
 }

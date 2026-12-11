@@ -91,7 +91,7 @@ def test_provider_requirements_and_predicates_are_distinct() -> None:
     source = """\
 template.decl @demo.tile(%size: index, %value: f32) -> (f32)
 
-template.def<@demo.tile> requires [#target.subgroup.size<64>] @wave64(%size: index, %value: f32) -> (f32) where [eq(%size, 32)] {
+template.def<@demo.tile> @wave64(%size: index, %value: f32) -> (f32) requires [#target.subgroup.size<64>] where [eq(%size, 32)] {
   template.return %value : f32
 }
 """
@@ -107,11 +107,11 @@ template.def<@demo.tile> requires [#target.subgroup.size<64>] @wave64(%size: ind
     assert len(predicates) == 1
 
 
-def test_provider_rejects_requirements_after_priority() -> None:
+def test_provider_rejects_requirements_before_signature() -> None:
     source = """\
 template.decl @demo.scale(%value: i32) -> (i32)
 
-template.def<@demo.scale> priority(10) requires [#target.subgroup.size<64>] @scale(%value: i32) -> (i32) {
+template.def<@demo.scale> requires [#target.subgroup.size<64>] priority(10) @scale(%value: i32) -> (i32) {
   template.return %value : i32
 }
 """
@@ -122,14 +122,14 @@ template.def<@demo.scale> priority(10) requires [#target.subgroup.size<64>] @sca
 
 def test_family_and_provider_requirements_roundtrip() -> None:
     source = """\
-template.decl requires [#target.subgroup.size<32>] @demo.wave(%value: i32) -> (i32)
+template.decl @demo.wave(%value: i32) -> (i32) requires [#target.subgroup.size<32>]
 
-template.ukernel<@demo.wave> requires [#target.subgroup.size<32>] priority(20) @wave_asm(%value: i32) -> (i32)
+template.ukernel<@demo.wave> priority(20) @wave_asm(%value: i32) -> (i32) requires [#target.subgroup.size<32>]
 """
 
     assert _roundtrip(source) == source
 
 
 def test_empty_requirements_print_as_absent() -> None:
-    source = "template.decl requires [] @demo.empty()\n"
+    source = "template.decl @demo.empty() requires []\n"
     assert _roundtrip(source) == "template.decl @demo.empty()\n"

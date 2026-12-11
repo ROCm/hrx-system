@@ -760,10 +760,11 @@ class ReaderTest : public ::testing::Test {
     IREE_CHECK_OK(loom_template_decl_build(
         builder, /*build_flags=*/0, /*visibility=*/0, /*retain=*/0, /*cc=*/0,
         /*effect_contract=*/0, /*temperature=*/0, loom_symbol_ref_null(),
-        loom_parameterized_attr_array_empty(), family, /*arg_types=*/nullptr,
+        family, /*arg_types=*/nullptr,
         /*arg_types_count=*/0, /*signature_flags=*/iree_const_byte_span_empty(),
         /*result_types=*/nullptr, /*result_count=*/0,
         /*tied_results=*/nullptr, /*tied_result_count=*/0,
+        loom_parameterized_attr_array_empty(),
         /*predicates=*/nullptr, /*predicates_count=*/0, LOOM_LOCATION_UNKNOWN,
         &family_op));
     return family;

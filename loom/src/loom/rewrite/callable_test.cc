@@ -152,10 +152,10 @@ class CallableInlineTest : public ::testing::Test {
     IREE_CHECK_OK(loom_template_def_build(
         &module_builder_, /*build_flags=*/0, family, /*visibility=*/0,
         /*retain=*/0, /*cc=*/0, /*effect_contract=*/0, /*temperature=*/0,
-        loom_symbol_ref_null(), loom_parameterized_attr_array_empty(),
-        /*priority=*/0, callee, &value_type, 1,
+        loom_symbol_ref_null(), /*priority=*/0, callee, &value_type, 1,
         /*signature_flags=*/iree_const_byte_span_empty(), &value_type, 1,
-        nullptr, 0, nullptr, 0, LOOM_LOCATION_UNKNOWN, &func_op));
+        nullptr, 0, loom_parameterized_attr_array_empty(), nullptr, 0,
+        LOOM_LOCATION_UNKNOWN, &func_op));
     loom_func_like_t func = loom_func_like_cast(module_, func_op);
     uint16_t arg_count = 0;
     const loom_value_id_t* args = loom_func_like_arg_ids(func, &arg_count);

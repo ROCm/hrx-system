@@ -30,7 +30,7 @@ template.def<@residual.select> @residual.shadowed(%matches: i1, %disabled: i1, %
 
 template.decl @residual.targeted(%columns: index) -> (i32)
 
-template.def<@residual.targeted> requires [#target.subgroup.size<32>] priority(10) @residual.wave(%columns: index) -> (i32) {
+template.def<@residual.targeted> priority(10) @residual.wave(%columns: index) -> (i32) requires [#target.subgroup.size<32>] {
   %values = vector.splati 1 : vector<[%columns]xi32>
   %sum_identity = scalar.constant 0 : i32
   %result = vector.reduce<addi> %values, %sum_identity : vector<[%columns]xi32>, i32
