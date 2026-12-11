@@ -351,13 +351,11 @@ static void loom_aie2p_mark_plan_storage_demands(
       loom_aie2p_mark_vector_load_plan_demands(context, source_op, plan);
       return;
     case LOOM_AIE2P_PLAN_VECTOR_CONSTRUCT_PUSH:
+    case LOOM_AIE2P_PLAN_INTERLEAVE_NATIVE:
       loom_low_lower_require_source_operands_storage(context, source_op);
       return;
     case LOOM_AIE2P_PLAN_MATRIX_MMA_M8N8K8:
       loom_aie_mark_matrix_plan_demands(context, source_op, plan);
-      return;
-    case LOOM_AIE2P_PLAN_INTERLEAVE_NATIVE:
-      loom_aie2p_mark_interleave_plan_demands(context, source_op, plan);
       return;
     case LOOM_AIE2P_PLAN_TRANSPOSE_STATIC:
       loom_aie2p_mark_transpose_plan_demands(context, source_op, plan);
@@ -459,7 +457,8 @@ static iree_status_t loom_aie2p_finalize_module(
 }
 
 static const uint16_t kAie2pVectorPacketBitCounts[] = {128u, 256u, 512u};
-static const uint16_t kAie2pVectorPacketLaneCounts[] = {64u, 32u, 16u, 8u};
+static const uint16_t kAie2pVectorPacketLaneCounts[] = {128u, 64u, 32u, 16u,
+                                                        8u};
 static const loom_target_vector_packet_lane_limit_t
     kAie2pVectorPacketStructuralLaneLimits[] = {
         {

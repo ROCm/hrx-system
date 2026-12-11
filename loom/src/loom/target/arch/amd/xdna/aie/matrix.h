@@ -63,13 +63,6 @@ typedef struct loom_aie_matrix_rules_t {
   loom_aie_matrix_instructions_t operations[LOOM_AIE_MATRIX_NUMERIC_COUNT_];
 } loom_aie_matrix_rules_t;
 
-// Materializes a control register with a single immediate field.
-iree_status_t loom_aie_emit_matrix_control(loom_low_lower_context_t* context,
-                                           loom_location_id_t location,
-                                           uint32_t descriptor,
-                                           uint16_t reg_class, uint16_t value,
-                                           loom_value_id_t* out_control);
-
 // Supplies AIE options for the shared vector.mma contract adapter.
 iree_status_t loom_aie_descriptor_matrix_options(
     void* user_data,

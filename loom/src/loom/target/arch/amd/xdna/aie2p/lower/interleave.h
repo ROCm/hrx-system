@@ -29,11 +29,6 @@ iree_status_t loom_aie2p_select_interleave_plan(
     loom_low_lower_context_t* context, const loom_op_t* source_op,
     loom_low_lower_plan_t* out_plan);
 
-// Retains every source carrier consumed by the selected plan.
-void loom_aie2p_mark_interleave_plan_demands(loom_low_lower_context_t* context,
-                                             const loom_op_t* source_op,
-                                             loom_low_lower_plan_t plan);
-
 // Describes the selected VSHUFFLE or block-routing realization.
 void loom_aie2p_describe_interleave_plan(
     loom_low_lower_context_t* context, const loom_op_t* source_op,

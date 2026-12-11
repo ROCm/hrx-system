@@ -20,26 +20,16 @@ from loom.target.contracts import (
     DescriptorResultType,
     DescriptorRule,
     EmitDescriptorOp,
-    EmitRegisterConcat,
     EmitRegisterSlice,
     Guard,
     Scalar,
+    ValueAliasRule,
     ValueProject,
     ValueRef,
     Vector,
 )
 
 _RESULT = ValueRef.result("result")
-
-# T{width}_2x{lanes} and T{width}_{lanes}x2 transpose two X views.
-# Each low selector is immediately followed by its high selector.
-_TRANSPOSE = {8: (98, 28), 16: (82, 26), 32: (66, 24), 64: (50, 22)}
-
-
-def transpose_selectors(width: int, *, join: bool) -> tuple[int, int]:
-    pack, split = _TRANSPOSE[width]
-    low = pack if join else split
-    return low, low + 1
 
 
 def _broadcasts(descriptor, width, elements, pair, first, last):
@@ -82,57 +72,6 @@ def _broadcasts(descriptor, width, elements, pair, first, last):
                 register_op(broadcast, _RESULT, bits),
             ),
         )
-
-
-def _interleave(descriptor, width, elements, *, join, wide, paired_stream):
-    # Each stream fits in X. For a wide interleave, two shuffles
-    # select consecutive halves of the packed pair. Splitting the pair
-    # uses the inverse 2-column transpose, one shuffle per stream.
-    lanes = 512 // width
-    stream = Vector(
-        elements,
-        minimum_lanes=lanes // 2 + 1 if wide else 1,
-        maximum_lanes=lanes if wide else lanes // 2,
-    )
-    selectors = transpose_selectors(width, join=join)
-    setup = []
-
-    def half(field, offset=0):
-        source = ValueRef.operand(field)
-        if not paired_stream and (join or not wide):
-            return source
-        result = ValueRef.temporary(f"{field}_{offset}")
-        setup.append(
-            EmitRegisterSlice(source, result, unit_offset=offset, unit_count=1)
-        )
-        return result
-
-    if join:
-        sources = half("even"), half("odd")
-        outputs = (
-            (ValueRef.temporary("low"), ValueRef.temporary("high"))
-            if wide
-            else (_RESULT,)
-        )
-    else:
-        low = half("source")
-        sources = low, half("source", 1) if wide else low
-        outputs = ValueRef.result("even"), ValueRef.result("odd")
-    op = descriptor(
-        "vshuffle.y.low" if paired_stream and not (join and wide) else "vshuffle.x"
-    )
-    for i, output in enumerate(outputs):
-        control = ValueRef.temporary(f"control_{i}")
-        setup.append(constant(descriptor("mov.rv8"), control, selectors[i]))
-        setup.append(register_op(op, output, *sources, control))
-    if join and wide:
-        setup.append(EmitRegisterConcat(sources=outputs, result=_RESULT))
-    return DescriptorRule(
-        source_op=vector.vector_interleave if join else vector.vector_deinterleave,
-        descriptor=op,
-        guards=(Guard.value_type("even", stream), Guard.i64_range("axis", 0, 0)),
-        emit=tuple(setup),
-    )
 
 
 def _control(descriptor, name, value):
@@ -281,6 +220,18 @@ def lane_rules(descriptor, payloads):
         lanes = 512 // width
         paired_stream = "f32" in elements
         packets = paired if paired_stream else ordinary
+        shape = Vector(
+            elements, minimum_static_elements=1, maximum_static_elements=2 * lanes
+        )
+        yield ValueAliasRule(
+            source_op=vector.vector_bitcast,
+            source=ValueRef.operand("input"),
+            result=_RESULT,
+            guards=(
+                Guard.value_type("input", shape),
+                Guard.value_type("result", shape),
+            ),
+        )
         yield from packets.slices(elements, size, 2 * lanes)
         yield from packets.dynamic_slices(
             elements,
@@ -290,16 +241,6 @@ def lane_rules(descriptor, payloads):
             bitwise_and=descriptor("and.r"),
         )
         yield from packets.concats(elements, size, 2 * lanes)
-        for wide in (False, True):
-            for join in (True, False):
-                yield _interleave(
-                    descriptor,
-                    width,
-                    elements,
-                    join=join,
-                    wide=wide,
-                    paired_stream=paired_stream,
-                )
         if width > 32:
             # Scalar payloads occupy one R register.
             continue
