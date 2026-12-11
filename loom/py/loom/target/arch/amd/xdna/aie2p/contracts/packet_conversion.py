@@ -2065,6 +2065,30 @@ def _float16_to_f32_vector_rule(
     )
 
 
+def _narrow_sign(
+    program: PacketProgram,
+    prefix: str,
+    source: ValueRef,
+    mask: ValueRef,
+    source_bits: int,
+    result_bits: int,
+) -> ValueRef:
+    # VSRS reads signed accumulator lanes. Bit 31 represents INT32_MIN,
+    # so unsigned saturation would clamp the shifted sign to zero. For
+    # FP8 the final pack discards the sign extension above bit 7.
+    name = f"{prefix}_sign"
+    bits = program.binary(f"{name}_bits", "and.bits512", source, mask)
+    accumulator, filler = _i32_packet_accumulator(program, name, bits)
+    return _round_i32_packet_to_i16(
+        program,
+        name,
+        accumulator,
+        filler,
+        source_bits - result_bits,
+        signed=source_bits == 32,
+    )
+
+
 def _f32_chunk_to_float16(
     program: PacketProgram,
     source: ValueRef,
@@ -2078,18 +2102,13 @@ def _f32_chunk_to_float16(
     result_format = state.result_format
     mantissa_shift = _F32_PACKET_FORMAT.mantissa_bits - result_format.mantissa_bits
     prefix = f"chunk_{chunk_index}"
-    sign_bits = program.binary(
-        f"{prefix}_sign_bits", "and.bits512", source, state.sign_mask
-    )
-    sign_accumulator, sign_filler = _i32_packet_accumulator(
-        program, f"{prefix}_sign", sign_bits
-    )
-    sign = _round_i32_packet_to_i16(
+    sign = _narrow_sign(
         program,
-        f"{prefix}_sign",
-        sign_accumulator,
-        sign_filler,
-        _F32_PACKET_FORMAT.bit_width - result_format.bit_width,
+        prefix,
+        source,
+        state.sign_mask,
+        _F32_PACKET_FORMAT.bit_width,
+        result_format.bit_width,
     )
 
     absolute = program.binary(
@@ -3581,16 +3600,8 @@ def _float_chunk_to_fp8_i16(
 
     prefix = f"chunk_{chunk_index}"
     absolute = program.binary(f"{prefix}_absolute", "and.bits512", source, nonsign_mask)
-    sign_bits = program.binary(f"{prefix}_sign_bits", "and.bits512", source, sign_mask)
-    sign_accumulator, sign_filler = _i32_packet_accumulator(
-        program, f"{prefix}_sign", sign_bits
-    )
-    result_sign = _round_i32_packet_to_i16(
-        program,
-        f"{prefix}_result_sign",
-        sign_accumulator,
-        sign_filler,
-        source_format.bit_width - 8,
+    result_sign = _narrow_sign(
+        program, prefix, source, sign_mask, source_format.bit_width, 8
     )
 
     if isinstance(strategy, _DirectFloat8Narrowing):
