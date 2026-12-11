@@ -32,34 +32,50 @@ struct loom_runtime_execution_queues_t {
 };
 
 static iree_status_t loom_runtime_execution_queues_initialize_family(
-    const iree_hal_queue_family_t* family,
+    const iree_hal_queue_family_t* family, iree_host_size_t count,
     loom_runtime_execution_queue_t* entries) {
-  const iree_host_size_t count =
-      iree_hal_queue_family_spec(family)->provisioned_queue_count;
-  if (!count) {
-    iree_hal_queue_params_t params;
-    iree_hal_queue_params_initialize(&params);
-    return iree_hal_queue_acquire(family, &params, &entries[0].handle);
-  }
+  const iree_host_size_t provisioned_count = iree_min(
+      count, iree_hal_queue_family_spec(family)->provisioned_queue_count);
   iree_hal_device_t* device = iree_hal_queue_family_device(family);
-  for (iree_host_size_t i = 0; i < count; ++i) {
+  iree_host_size_t i = 0;
+  for (; i < provisioned_count; ++i) {
     entries[i].handle =
         iree_hal_device_queue(device, iree_hal_queue_family_ordinal(family), i);
     iree_hal_queue_retain(entries[i].handle);
   }
-  return iree_ok_status();
+  iree_status_t status = iree_ok_status();
+  for (; i < count && iree_status_is_ok(status); ++i) {
+    iree_hal_queue_params_t params;
+    iree_hal_queue_params_initialize(&params);
+    status = iree_hal_queue_acquire(family, &params, &entries[i].handle);
+  }
+  return status;
 }
 
 iree_status_t loom_runtime_execution_queues_create(
     const iree_hal_queue_family_t* dispatch_family,
     const iree_hal_queue_family_t* transfer_family,
-    iree_allocator_t host_allocator,
+    iree_host_size_t dispatch_count, iree_allocator_t host_allocator,
     loom_runtime_execution_queues_t** out_queues) {
   *out_queues = NULL;
-  const iree_host_size_t dispatch_count = iree_max(
-      iree_hal_queue_family_spec(dispatch_family)->provisioned_queue_count, 1);
-  const iree_host_size_t transfer_count = iree_max(
-      iree_hal_queue_family_spec(transfer_family)->provisioned_queue_count, 1);
+  if (!dispatch_count) {
+    return iree_make_status(IREE_STATUS_INVALID_ARGUMENT,
+                            "execution queue count must be nonzero");
+  }
+  const iree_hal_queue_family_spec_t* dispatch_spec =
+      iree_hal_queue_family_spec(dispatch_family);
+  if (dispatch_count > dispatch_spec->maximum_queue_count) {
+    return iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
+                            "requested %" PRIhsz
+                            " execution queues from a family limited to %u",
+                            dispatch_count, dispatch_spec->maximum_queue_count);
+  }
+  const iree_host_size_t transfer_count =
+      dispatch_family == transfer_family
+          ? dispatch_count
+          : iree_max(iree_hal_queue_family_spec(transfer_family)
+                         ->provisioned_queue_count,
+                     1);
   const iree_host_size_t transfer_offset =
       dispatch_family == transfer_family ? 0 : dispatch_count;
   loom_runtime_execution_queues_t* queues = NULL;
@@ -79,10 +95,10 @@ iree_status_t loom_runtime_execution_queues_create(
     queues->local_transfer_family = dispatch_family;
   }
   iree_status_t status = loom_runtime_execution_queues_initialize_family(
-      dispatch_family, queues->entries);
+      dispatch_family, dispatch_count, queues->entries);
   if (iree_status_is_ok(status) && transfer_offset) {
     status = loom_runtime_execution_queues_initialize_family(
-        transfer_family, queues->entries + transfer_offset);
+        transfer_family, transfer_count, queues->entries + transfer_offset);
   }
   if (!iree_status_is_ok(status)) {
     loom_runtime_execution_queues_release(queues);
