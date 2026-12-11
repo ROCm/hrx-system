@@ -50,11 +50,11 @@ static bool loom_symbol_pruning_symbol_is_erasable_with_options(
     return true;
   }
 
-  if (loom_symbol_implements(symbol, LOOM_SYMBOL_INTERFACE_CONFIG)) {
-    return true;
-  }
-
-  return false;
+  // Data declarations can request storage supplied by the artifact ABI.
+  // Private payloads follow the symbol edges from their consumers.
+  return loom_symbol_implements(symbol, LOOM_SYMBOL_INTERFACE_CONFIG) ||
+         (loom_symbol_implements(symbol, LOOM_SYMBOL_INTERFACE_RODATA) &&
+          !loom_symbol_definition_is_declaration(symbol->definition));
 }
 
 bool loom_symbol_pruning_symbol_is_erasable(const loom_module_t* module,

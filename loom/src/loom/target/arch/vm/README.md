@@ -45,6 +45,8 @@ use shared scalarization where their operations and control-flow boundaries
 permit it. Source functions then become `low.func.def target<vm.core>` with
 typed value and reference registers. Low assembly uses the VM mnemonics, while
 retaining compiler constructs such as SSA values and block arguments.
+`buffer.rodata.load @weights` names the payload that linking keeps with the
+function. Emission assigns its VM image index on first use.
 
 The common frame builder schedules those Low operations, assigns registers and
 local storage, and plans edge copies and spills. The target-owned

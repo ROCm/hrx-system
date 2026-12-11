@@ -162,6 +162,8 @@ kernel.def target(@target) @write_kernel() {
   const loom_op_t* site_table_op = FindSiteTableOp(module.get());
   ASSERT_NE(site_table_op, nullptr);
   ASSERT_TRUE(loom_global_rodata_def_isa(site_table_op));
+  EXPECT_EQ(loom_global_rodata_def_visibility(site_table_op),
+            LOOM_GLOBAL_RODATA_DEF_VISIBILITY_PUBLIC);
   const iree_const_byte_span_t contents =
       loom_global_rodata_def_contents(site_table_op);
   ASSERT_GE(contents.data_length,

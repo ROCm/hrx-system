@@ -230,10 +230,23 @@ func.def public @entry(%values: test.array<i32, metadata = {callee = @required}>
 
 // RUN: pass symbol-dce
 
-// Reciprocal placement constraints keep their definition cluster intact.
+// A reference keeps the whole placement cluster alive, including its peer.
 global.rodata.def @table = conflicts([@peer]) bytes("00112233")
 
 global.rodata.def @peer = conflicts([@table]) bytes("44556677")
+
+global.rodata.def @unused = conflicts([@unused_peer]) bytes("00")
+
+global.rodata.def @unused_peer = conflicts([@unused]) bytes("01")
+
+global.rodata.def public @exported = utf8("ABI")
+
+global.rodata.decl @external
+
+func.def @unused_reader() -> (buffer) {
+  %data = global.load @unused : buffer
+  func.return %data : buffer
+}
 
 func.def public @entry() -> (buffer) {
   %table = global.load @table : buffer
@@ -244,6 +257,10 @@ func.def public @entry() -> (buffer) {
 global.rodata.def @table = conflicts([@peer]) bytes("00112233")
 
 global.rodata.def @peer = conflicts([@table]) bytes("44556677")
+
+global.rodata.def public @exported = utf8("ABI")
+
+global.rodata.decl @external
 
 func.def public @entry() -> (buffer) {
   %table = global.load @table : buffer
