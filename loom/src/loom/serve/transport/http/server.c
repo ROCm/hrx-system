@@ -828,6 +828,8 @@ static iree_string_view_t loom_serve_http_status_line(
       return IREE_SV("500 Internal Server Error");
     case LOOM_SERVE_HTTP_STATUS_NOT_IMPLEMENTED:
       return IREE_SV("501 Not Implemented");
+    case LOOM_SERVE_HTTP_STATUS_BAD_GATEWAY:
+      return IREE_SV("502 Bad Gateway");
     case LOOM_SERVE_HTTP_STATUS_SERVICE_UNAVAILABLE:
       return IREE_SV("503 Service Unavailable");
     default:

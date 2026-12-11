@@ -15,6 +15,7 @@ package_group(
         "//loom/src/loom/tooling/target/amdgpu/serve",
         "//loom/src/loom/tooling/target/cpu/serve",
         "//loom/src/loom/tooling/target/spirv/serve",
+        "//loom/src/loom/tools/loom-router",
         "//loom/src/loom/tools/loom-serve",
     ],
 )
