@@ -11,7 +11,7 @@ from pathlib import Path
 
 from loom.gen.support.files import write_text_file
 from loom.gen.target.low.low_descriptors import generate_descriptor_set
-from loom.target.arch.amd.xdna.aie.encoding import BundleInstance, InstructionInstance, encode_bundle
+from loom.target.arch.amd.xdna.aie.encoding import BundleInstance, InstructionEncoding, InstructionInstance, encode_bundle
 from loom.target.arch.amd.xdna.aie4.core_descriptors import (
     AIE4_CORE_DESCRIPTOR_SET,
     AIE4_CORE_INSTRUCTIONS,
@@ -32,18 +32,17 @@ def _compact_type(maximum: int) -> str:
     return "uint8_t" if maximum <= 0xFF else "uint16_t"
 
 
-def _loop_padding() -> tuple[list[tuple[int, int]], bytes]:
+def _loop_padding(idles: dict[str, InstructionEncoding]) -> tuple[list[tuple[int, int]], bytes]:
     """Largest single idle packet fitting each two-byte increment."""
     table = CORE_ENCODING_TABLE
-    idles = {op.slot: InstructionInstance(op.name) for op in table.instructions if op.name.startswith("NOP")}
     packets = {}
     for fmt in table.bundle_formats:
         width = fmt.bit_count // 8
         if width not in packets:
-            bundle = BundleInstance(fmt.name, tuple(idles[f.slot] for f in fmt.fields))
+            bundle = BundleInstance(fmt.name, tuple(InstructionInstance(idles[f.slot].name) for f in fmt.fields))
             packets[width] = encode_bundle(table, bundle)
-    # LE names a complete aligned group. Its idle must be a single packet.
-    assert 2 in packets and 32 in packets
+    # A short idle can always grow by two bytes. A single full packet covers LE.
+    assert 2 in packets and 4 in packets and 32 in packets
     spans = [(0, 0)]
     data = bytearray()
     for width in range(2, 34, 2):
@@ -86,19 +85,31 @@ def _encoding() -> tuple[str, str]:
     emit("loom_aie4_register_t", "Registers", cells)
     emit("uint16_t", "Choices", choices)
 
-    # Only the slot combinations of actual Low instructions occupy tables.
-    # Loop setup and the fixed tail execute at drained block boundaries.
+    # Project compact worker packets and the full 32-byte packets used
+    # at LE. A full packet can carry any subset of its native slots.
     packets = CORE_ENCODING_TABLE.index_bundle_formats()
+    idles = {op.slot: op for op in instructions.values() if op.name.startswith("NOP")}
     masks = [0] * (1 << len(slots))
-    formats = [(bytes(1), 0, 0, 0)]
+    formats = [(bytes(1), 0, 0, 2)]
+    loop_formats = []
     windows = []
     for occupied, bundle in packets.items():
-        if not occupied.issubset(slots):
+        full = bundle.bit_count == 256
+        if not full and not occupied.issubset(slots):
             continue
-        mask = sum(1 << slots[slot] for slot in occupied)
-        masks[mask] = len(formats)
-        formats.append((bundle.fixed_prefix, len(windows), len(bundle.fields), bundle.bit_count // 8))
-        windows.extend((slots[f.slot], *bundle.slot_window(f)) for f in bundle.fields)
+        selected = [f for f in bundle.fields if f.slot in slots]
+        mask = sum(1 << slots[f.slot] for f in selected)
+        if full:
+            # Only the zero-valued NOP lies outside the worker vocabulary.
+            assert all(idles[slot].fixed_value == 0 for slot in occupied.difference(slots))
+            loop_formats.append((mask, len(formats)))
+        else:
+            masks[mask] = len(formats)
+        formats.append((bundle.fixed_prefix, len(windows), len(selected), bundle.bit_count // 8))
+        windows.extend((slots[f.slot], *bundle.slot_window(f)) for f in selected)
+    assert all(any(mask & full == mask for full, _ in loop_formats) for mask, idx in enumerate(masks) if idx)
+    emit("loom_aie4_loop_format_t", "LoopFormats", loop_formats)
+    emit("uint64_t", "SlotNops", [idles[slot].fixed_value for slot in slots])
     emit(_compact_type(len(formats) - 1), "BundleIDs", masks)
     emit("loom_aie4_format_t", "Formats", formats)
     emit("loom_aie_bundle_field_t", "Windows", windows)
@@ -113,7 +124,7 @@ def _encoding() -> tuple[str, str]:
         raise ValueError("NOP must divide every AIE4 packet size")
     emit("uint8_t", "Nop", nop)
     emit("uint8_t", "Tail", standalone("DONE") + 6 * nop + standalone("RET") + 5 * nop)
-    spans, padding = _loop_padding()
+    spans, padding = _loop_padding(idles)
     emit("loom_aie4_idle_packet_t", "IdlePackets", spans)
     emit("uint8_t", "Padding", padding)
 
@@ -136,7 +147,17 @@ def _encoding() -> tuple[str, str]:
         setup.append(int.from_bytes(packet, "little"))
     emit("uint64_t", "LoopSetup", setup)
     emit("loom_aie4_loop_fixup_t", "LoopFixups", fixups)
+    # The last issue is one cycle before the next iteration. Later
+    # instructions cannot see any prior register deadline or occupied port.
+    overlap = (
+        max(
+            max(s.minimum_issue_separation_cycles for s in spec.event_separations),
+            max(use.stage + use.cycles for row in spec.schedule_classes for use in row.issue_uses),
+        )
+        - 1
+    )
     types = [
+        f"#define LOOM_AIE4_LOOP_OVERLAP_CYCLES {overlap}",
         f"#define LOOM_AIE4_SLOT_COUNT {len(slots)}",
         f"#define LOOM_AIE4_MAX_REGISTERS {max(len(op.operands) for op in spec.descriptors)}",
         f"#define LOOM_AIE4_PACKET_FIXED_BYTES {max(len(row[0]) for row in formats)}",

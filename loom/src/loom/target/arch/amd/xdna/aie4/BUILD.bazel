@@ -272,6 +272,7 @@ loom_cc_library(
         "//loom/src/loom/target/arch/amd/xdna/aie:branch",
         "//loom/src/loom/target/arch/amd/xdna/aie:bundle",
         "//loom/src/loom/target/arch/amd/xdna/aie:instruction",
+        "//loom/src/loom/target/arch/amd/xdna/aie:loop_issue",
         "//loom/src/loom/target/arch/amd/xdna/array:artifact",
         "//loom/src/loom/target/arch/amd/xdna/array:facts",
     ],

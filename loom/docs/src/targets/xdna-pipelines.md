@@ -88,6 +88,13 @@ or jump on each pass. An outer loop can still use branches and set up
 a counted inner loop on each entry. Loops with runtime bounds retain
 their comparisons and jumps.
 
+The next group can start loading its inputs while the previous group's
+last multiply-accumulate finishes. The compiler checks the allocated
+registers and execution ports at the loop boundary. On AIE4 it can put
+useful instructions in the full 32-byte loop-end packet and wait for
+the last result once, before the reduction. An immediate use of a
+loop-carried result still requires enough cycles on every iteration.
+
 The sums round to BF16 before the epilogue computes
 `gate * (0.5 + 0.25 * gate) * up`, rounding after each operation.
 Each multiplication uses a paired dot with a positive zero term.
