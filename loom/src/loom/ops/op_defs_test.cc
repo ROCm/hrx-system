@@ -217,14 +217,14 @@ TEST_F(OpEraseTest, KernelDeclarationDropsBothOwnedSignatures) {
   loom_op_t* declaration = nullptr;
   IREE_ASSERT_OK(loom_kernel_decl_build(
       &builder, LOOM_KERNEL_DECL_BUILD_FLAG_HAS_REQUIRES, /*retain=*/0,
-      loom_symbol_ref_null(), loom_parameterized_attr_array_empty(),
-      LOOM_STRING_ID_INVALID,
+      loom_symbol_ref_null(), LOOM_STRING_ID_INVALID,
       /*export_linkage=*/0, callee, argument_types,
       IREE_ARRAYSIZE(argument_types), argument_types,
-      IREE_ARRAYSIZE(argument_types), /*predicates=*/nullptr,
+      IREE_ARRAYSIZE(argument_types), loom_parameterized_attr_array_empty(),
+      /*predicates=*/nullptr,
       /*predicates_count=*/0, LOOM_LOCATION_UNKNOWN, &declaration));
   const loom_func_like_t function = loom_func_like_cast(module_, declaration);
-  EXPECT_TRUE(loom_func_like_has_requires(function));
+  EXPECT_FALSE(loom_func_like_has_requires(function));
   EXPECT_EQ(loom_func_like_requires(function).count, 0u);
   const loom_value_slice_t signatures[] = {
       loom_kernel_decl_workloads(declaration),

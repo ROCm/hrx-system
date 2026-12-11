@@ -67,7 +67,8 @@ class ChannelCompletionTest : public ::testing::Test {
         loom_named_attr_slice_empty(), {0, symbol}, arguments,
         IREE_ARRAYSIZE(arguments),
         /*signature_flags=*/iree_const_byte_span_empty(), nullptr, 0, nullptr,
-        0, nullptr, 0, LOOM_LOCATION_UNKNOWN, &function_));
+        0, loom_parameterized_attr_array_empty(), nullptr, 0,
+        LOOM_LOCATION_UNKNOWN, &function_));
     region_ = loom_func_def_body(function_);
     loom_builder_enter_region(&builder_, function_, region_);
     const auto* argument_ids = loom_region_entry_block(region_)->arg_ids;

@@ -501,7 +501,8 @@ class LivenessStorageTest : public LivenessTest {
         loom_named_attr_slice_empty(), LOOM_STRING_ID_INVALID,
         loom_named_attr_slice_empty(), {0, symbol_id}, types.data(),
         argument_count, /*signature_flags=*/iree_const_byte_span_empty(),
-        types.data(), result_count, nullptr, 0, nullptr, 0,
+        types.data(), result_count, nullptr, 0,
+        loom_parameterized_attr_array_empty(), nullptr, 0,
         LOOM_LOCATION_UNKNOWN, &function));
     body_ = loom_func_like_body(loom_func_like_cast(module, function));
     body_->flags |= LOOM_REGION_INSTANCE_FLAG_CFG;

@@ -176,13 +176,22 @@ static iree_status_t loom_pipeline_outline_body(
   if (concurrent) {
     loom_pipeline_def_build_flags_t flags = 0;
     loom_symbol_ref_t target = loom_symbol_ref_null();
+    loom_parameterized_attr_array_t requirements =
+        loom_parameterized_attr_array_empty();
+    const loom_func_like_t source_pipeline =
+        loom_func_like_const_cast(module, outline->context.pipeline);
     if (loom_pipeline_def_has_target(outline->context.pipeline)) {
       flags |= LOOM_PIPELINE_DEF_BUILD_FLAG_HAS_TARGET;
       target = loom_pipeline_def_target(outline->context.pipeline);
     }
-    IREE_RETURN_IF_ERROR(loom_pipeline_def_build(
-        &builder, flags, 0, 0, 0, target, symbol, NULL, 0, capture_types,
-        capture_count, NULL, 0, declaration->location, &function));
+    if (loom_func_like_has_requires(source_pipeline)) {
+      flags |= LOOM_PIPELINE_DEF_BUILD_FLAG_HAS_REQUIRES;
+      requirements = loom_func_like_requires(source_pipeline);
+    }
+    IREE_RETURN_IF_ERROR(
+        loom_pipeline_def_build(&builder, flags, 0, 0, 0, target, symbol, NULL,
+                                0, capture_types, capture_count, requirements,
+                                NULL, 0, declaration->location, &function));
   } else {
     IREE_RETURN_IF_ERROR(loom_func_def_build(
         &builder, LOOM_FUNC_DEF_BUILD_FLAG_HAS_INLINE_POLICY, 0, /*linkage=*/0,
@@ -191,7 +200,8 @@ static iree_status_t loom_pipeline_outline_body(
         loom_named_attr_slice_empty(), LOOM_STRING_ID_INVALID,
         loom_named_attr_slice_empty(), symbol, capture_types, capture_count,
         /*signature_flags=*/iree_const_byte_span_empty(), NULL, 0, NULL, 0,
-        NULL, 0, declaration->location, &function));
+        loom_parameterized_attr_array_empty(), NULL, 0, declaration->location,
+        &function));
   }
   loom_region_t* target_body = concurrent ? loom_pipeline_def_body(function)
                                           : loom_func_def_body(function);

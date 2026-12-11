@@ -38,33 +38,44 @@ kernel.def @empty_kernel() {
 
 // ====
 
-kernel.def requires [#target.subgroup.size<32>] @wave32_kernel() {
+kernel.def @wave32_kernel() {
   %c1 = index.constant 1 : index
   %c32 = index.constant 32 : index
   kernel.launch.config workgroups(%c1, %c1, %c1) workgroup_size(%c32, %c1, %c1) : index
-} launch() {
+} launch(%mode: index) requires [#target.subgroup.size<32>] where [eq(%mode, 32)] {
   kernel.return
 }
 
-kernel.decl requires [#target.subgroup.size<32>] @wave32_decl() launch()
+kernel.decl @wave32_decl() launch() requires [#target.subgroup.size<32>]
 
 // ----
-kernel.def requires [#target.subgroup.size<32>] @wave32_kernel() {
+kernel.def @wave32_kernel() {
   %c1 = index.constant 1 : index
   %c32 = index.constant 32 : index
   kernel.launch.config workgroups(%c1, %c1, %c1) workgroup_size(%c32, %c1, %c1) : index
-} launch() {
+} launch(%mode: index) requires [#target.subgroup.size<32>] where [eq(%mode, 32)] {
   kernel.return
 }
 
-kernel.decl requires [#target.subgroup.size<32>] @wave32_decl() launch()
+kernel.decl @wave32_decl() launch() requires [#target.subgroup.size<32>]
 
 // ====
 
-kernel.decl requires [] @explicitly_unconstrained() launch()
+kernel.decl @explicitly_unconstrained() launch() requires []
 
 // ----
-kernel.decl requires [] @explicitly_unconstrained() launch()
+kernel.decl @explicitly_unconstrained() launch()
+
+// ====
+
+target.decl @execution_target
+
+kernel.entry.decl target(@execution_target) @wave64_entry() requires [#target.subgroup.size<64>]
+
+// ----
+target.decl @execution_target
+
+kernel.entry.decl target(@execution_target) @wave64_entry() requires [#target.subgroup.size<64>]
 
 // ====
 

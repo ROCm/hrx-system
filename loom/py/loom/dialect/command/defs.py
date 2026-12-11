@@ -30,6 +30,7 @@ from loom.assembly import (
     kw,
 )
 from loom.dialect.symbol import Retain, Visibility
+from loom.dialect.target.defs import TARGET_REQUIREMENTS_FORMAT, target_requirements_attr
 from loom.dsl import (
     ANY,
     ATTR_TYPE_I64,
@@ -93,6 +94,7 @@ _PROGRAM_SIGNATURE_FORMAT = [
                 group="bindings",
                 start_attr="specialization_count",
             ),
+            *TARGET_REQUIREMENTS_FORMAT,
             OptionalGroup(
                 [kw("where"), PredicateList("predicates")],
                 anchor="predicates",
@@ -117,6 +119,7 @@ _PROGRAM_ATTRS = [
         doc="Number of leading staged program arguments.",
     ),
     AttrDef("retain", "enum", enum_def=Retain, optional=True),
+    target_requirements_attr(),
 ]
 
 _PROGRAM_SYMBOL = dict(
@@ -131,6 +134,7 @@ _PROGRAM_FUNC_LIKE = dict(
     callee="callee",
     visibility="visibility",
     target="target",
+    requires="requires",
     predicates="predicates",
     specialization_count="specialization_count",
 )

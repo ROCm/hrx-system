@@ -129,13 +129,15 @@ static loom_func_like_t AddFunction(loom_module_t* module,
       module_builder, build_flags, /*visibility=*/0, /*linkage=*/0,
       /*retain=*/0,
       /*cc=*/0, /*effect_contract=*/0, /*temperature=*/0, /*inline_policy=*/0,
-      target_ref, /*source_signature=*/loom_attr_absent(), /*abi=*/0,
+      target_ref,
+      /*source_signature=*/loom_attr_absent(), /*abi=*/0,
       loom_named_attr_slice_empty(),
       /*export_symbol=*/LOOM_STRING_ID_INVALID, loom_named_attr_slice_empty(),
       symbol, &value_type, /*arg_types_count=*/1,
       /*signature_flags=*/iree_const_byte_span_empty(), &value_type,
       /*result_count=*/1, /*tied_results=*/nullptr,
-      /*tied_result_count=*/0, /*predicates=*/nullptr,
+      /*tied_result_count=*/0, loom_parameterized_attr_array_empty(),
+      /*predicates=*/nullptr,
       /*predicates_count=*/0, LOOM_LOCATION_UNKNOWN, &function_op));
   loom_func_like_t function = loom_func_like_cast(module, function_op);
   if (!loom_func_like_isa(function)) {

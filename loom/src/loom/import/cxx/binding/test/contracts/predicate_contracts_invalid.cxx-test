@@ -60,7 +60,7 @@ unsigned conflict(unsigned value) [[loom::where(value > 1u)]] {
 }
 
 // ====
-// Target applicability has an exact parameterized-condition representation.
+// Target requirements have an exact parameterized-condition representation.
 #include <loomcxx/kernel.h>
 #include <loomcxx/target.h>
 // ERROR@+2: LOWERING/059 "target requirements require an exact equality comparison"
@@ -82,25 +82,6 @@ LOOM_TEMPLATE_DECL("test.zero") unsigned zero(unsigned value)
     [[loom::where(loom::target::subgroup::size() == 0u)]];
 
 // ====
-// Ordinary callables have no target applicability field in Loom IR.
-#include <loomcxx/kernel.h>
-#include <loomcxx/target.h>
-// ERROR@+1: LOWERING/059 "target requirements require a template family or definition"
-unsigned ordinary(unsigned value)
-    [[loom::where(loom::target::subgroup::size() == 64u)]] {
-  return value;
-}
-
-// ====
-#include <loomcxx/kernel.h>
-#include <loomcxx/target.h>
-// ERROR@+1: LOWERING/059 "target requirements require a template family or definition"
-[[loom::kernel, loom::workgroup_size(1, 1, 1),
-  loom::workgroup_count(1, 1, 1)]]
-void kernel_requirement(unsigned value)
-    [[loom::where(loom::target::subgroup::size() == 64u)]] {}
-
-// ====
 #include <loomcxx/kernel.h>
 #include <loomcxx/target.h>
 // ERROR@+2: LOWERING/059 "target.subgroup.size requires a nonzero unsigned 32-bit constant"
@@ -118,3 +99,11 @@ unsigned conflicting_target(unsigned value)
 // ERROR@+2: LOWERING/059 "conflicting where contracts across redeclarations"
 unsigned conflicting_target(unsigned renamed)
     [[loom::where(renamed > 0u && loom::target::subgroup::size() == 32u)]];
+
+// ====
+// Check records are host-side recipes rather than target-executed callables.
+#include <loomcxx/check.h>
+#include <loomcxx/target.h>
+// ERROR@+1: LOWERING/059 "check records cannot carry target requirements"
+LOOM_CHECK_CASE(invalid_check_requirement)
+    [[loom::where(loom::target::subgroup::size() == 32u)]] {}

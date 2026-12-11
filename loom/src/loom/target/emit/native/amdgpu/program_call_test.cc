@@ -127,12 +127,13 @@ class AmdgpuProgramCallTest : public ::testing::Test {
         /*cc=*/0, /*effect_contract=*/0, /*temperature=*/0,
         /*inline_policy=*/0,
         /*allocation=*/0, /*schedule=*/0, descriptor_set_name,
-        /*target=*/loom_symbol_ref_t{}, /*abi=*/0, loom_named_attr_slice_t{},
-        loom_named_attr_slice_t{}, LOOM_STRING_ID_INVALID,
-        loom_named_attr_slice_t{}, function_ref_, argument_types,
-        IREE_ARRAYSIZE(argument_types), result_types,
+        /*target=*/loom_symbol_ref_t{},
+        /*abi=*/0, loom_named_attr_slice_t{}, loom_named_attr_slice_t{},
+        LOOM_STRING_ID_INVALID, loom_named_attr_slice_t{}, function_ref_,
+        argument_types, IREE_ARRAYSIZE(argument_types), result_types,
         IREE_ARRAYSIZE(result_types), /*tied_results=*/nullptr,
-        /*tied_result_count=*/0, /*predicates=*/nullptr,
+        /*tied_result_count=*/0, loom_parameterized_attr_array_empty(),
+        /*predicates=*/nullptr,
         /*predicates_count=*/0, LOOM_LOCATION_UNKNOWN, &function_op_));
   }
 
@@ -233,11 +234,13 @@ TEST_F(AmdgpuProgramCallTest, EmptySignatureHasNoCarrierPointers) {
       /*cc=*/0, /*effect_contract=*/0, /*temperature=*/0,
       /*inline_policy=*/0,
       /*allocation=*/0, /*schedule=*/0, descriptor_set_name,
-      /*target=*/loom_symbol_ref_t{}, /*abi=*/0, loom_named_attr_slice_t{},
-      loom_named_attr_slice_t{}, LOOM_STRING_ID_INVALID,
-      loom_named_attr_slice_t{}, void_ref, /*arg_types=*/nullptr,
+      /*target=*/loom_symbol_ref_t{},
+      /*abi=*/0, loom_named_attr_slice_t{}, loom_named_attr_slice_t{},
+      LOOM_STRING_ID_INVALID, loom_named_attr_slice_t{}, void_ref,
+      /*arg_types=*/nullptr,
       /*arg_count=*/0, /*result_types=*/nullptr, /*result_count=*/0,
       /*tied_results=*/nullptr, /*tied_result_count=*/0,
+      loom_parameterized_attr_array_empty(),
       /*predicates=*/nullptr, /*predicates_count=*/0, LOOM_LOCATION_UNKNOWN,
       &void_op));
 

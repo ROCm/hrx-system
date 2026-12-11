@@ -98,6 +98,13 @@ static iree_status_t loom_kernel_launch_resolution_build_entry(
   if (loom_symbol_ref_is_valid(target)) {
     build_flags |= LOOM_KERNEL_ENTRY_DECL_BUILD_FLAG_HAS_TARGET;
   }
+  const loom_func_like_t declaration =
+      loom_func_like_cast(resolution->module, declaration_op);
+  const loom_parameterized_attr_array_t requirements =
+      loom_func_like_requires(declaration);
+  if (loom_func_like_has_requires(declaration)) {
+    build_flags |= LOOM_KERNEL_ENTRY_DECL_BUILD_FLAG_HAS_REQUIRES;
+  }
   loom_builder_t builder;
   loom_builder_initialize(resolution->module, &resolution->module->arena,
                           loom_module_block(resolution->module), &builder);
@@ -105,7 +112,8 @@ static iree_status_t loom_kernel_launch_resolution_build_entry(
   loom_op_t* entry_op = NULL;
   IREE_RETURN_IF_ERROR(loom_kernel_entry_decl_build(
       &builder, build_flags, /*retain=*/0, target, source_ref, argument_types,
-      source_arguments.count, declaration_op->location, &entry_op));
+      source_arguments.count, requirements, declaration_op->location,
+      &entry_op));
 
   const loom_value_slice_t entry_arguments =
       loom_kernel_entry_decl_args(entry_op);

@@ -279,6 +279,14 @@ TEST_F(KernelConfigMaterializerTest,
       EXPECT_EQ(loom_pipeline_decl_args(op).count, 4u);
       EXPECT_EQ(loom_pipeline_decl_predicates(op).count, 1u);
       EXPECT_TRUE(loom_symbol_ref_is_valid(loom_pipeline_decl_target(op)));
+      const loom_func_like_t function =
+          loom_func_like_const_cast(product.module, op);
+      EXPECT_TRUE(loom_func_like_has_requires(function));
+      const loom_parameterized_attr_array_t requirements =
+          loom_func_like_requires(function);
+      ASSERT_EQ(requirements.count, 1u);
+      EXPECT_EQ(loom_target_subgroup_size_attr_size(requirements.values[0]),
+                32);
       EXPECT_EQ(product.target_kernel_configurations.count, 0u);
       EXPECT_EQ(FindSymbol(product.module, IREE_SV("implementation_only")),
                 nullptr);
@@ -1085,7 +1093,7 @@ func.def pure @implementation_only(%value: index) -> (index) {
   func.return %value : index
 }
 
-kernel.def target(@dispatch_target) requires [#target.subgroup.size<64>] @dispatch_rows(%count_source: buffer) {
+kernel.def target(@dispatch_target) @dispatch_rows(%count_source: buffer) {
   %count_byte_offset = index.constant 0 : offset
   %element_count_i32 = buffer.load.i8.u %count_source[%count_byte_offset]
   %element_count = index.cast %element_count_i32 : i32 to index
@@ -1095,7 +1103,7 @@ kernel.def target(@dispatch_target) requires [#target.subgroup.size<64>] @dispat
   %rounded_count = func.call pure @configuration_only(%element_count) : (index) -> (index)
   %workgroup_count = index.div %rounded_count, %subgroup_size : index
   kernel.launch.config workgroups(%element_count, %two, %one) workgroup_size(%subgroup_size, %one, %one) cluster_size(%one, %two, %one) : index
-} launch(%stride: index, %rows: index, %source: tensor<[%rows]xi32>) where [multiple_of(%rows, 16), multiple_of(%stride, 4)] {
+} launch(%stride: index, %rows: index, %source: tensor<[%rows]xi32>) requires [#target.subgroup.size<64>] where [multiple_of(%rows, 16), multiple_of(%stride, 4)] {
   %unused = func.call @implementation_only(%stride) : (index) -> (index)
   kernel.return
 }
@@ -1428,6 +1436,14 @@ kernel.def target(@dispatch_target) requires [#target.subgroup.size<64>] @dispat
   const loom_op_t* entry_op =
       FindSymbol(entry_module, IREE_SV("dispatch_rows"))->defining_op;
   ASSERT_TRUE(loom_kernel_entry_decl_isa(entry_op));
+  const loom_func_like_t entry_function =
+      loom_func_like_const_cast(entry_module, entry_op);
+  EXPECT_TRUE(loom_func_like_has_requires(entry_function));
+  const loom_parameterized_attr_array_t entry_requirements =
+      loom_func_like_requires(entry_function);
+  ASSERT_EQ(entry_requirements.count, 1u);
+  EXPECT_EQ(loom_target_subgroup_size_attr_size(entry_requirements.values[0]),
+            64);
   const loom_value_slice_t entry_arguments =
       loom_kernel_entry_decl_args(entry_op);
   ASSERT_EQ(entry_arguments.count, 3u);

@@ -73,6 +73,11 @@ static iree_status_t loom_pipeline_workgroup_apply(
   if (loom_symbol_ref_is_valid(target)) {
     flags |= LOOM_KERNEL_DEF_BUILD_FLAG_HAS_TARGET;
   }
+  const loom_parameterized_attr_array_t requirements =
+      loom_func_like_requires(function);
+  if (loom_func_like_has_requires(function)) {
+    flags |= LOOM_KERNEL_DEF_BUILD_FLAG_HAS_REQUIRES;
+  }
   if (predicate_count) {
     flags |= LOOM_KERNEL_DEF_BUILD_FLAG_HAS_PREDICATES;
   }
@@ -89,10 +94,9 @@ static iree_status_t loom_pipeline_workgroup_apply(
     loom_builder_set_before(builder, function.op);
     status = loom_kernel_def_build(
         builder, flags, 0, retained ? LOOM_KERNEL_RETAIN_RETAIN : 0, target,
-        loom_parameterized_attr_array_empty(),
         module->symbols.entries[symbol.symbol_id].name_id, 0, symbol, NULL, 0,
-        argument_types, source->arg_count, predicates, predicate_count,
-        location, &kernel);
+        argument_types, source->arg_count, requirements, predicates,
+        predicate_count, location, &kernel);
   }
   if (iree_status_is_ok(status)) {
     loom_builder_enter_region(builder, kernel, loom_kernel_def_config(kernel));

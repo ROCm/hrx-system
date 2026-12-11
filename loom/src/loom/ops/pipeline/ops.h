@@ -68,13 +68,15 @@ LOOM_DEFINE_ATTR_ENUM_TYPED(loom_pipeline_def_retain, 3, loom_pipeline_retain_t)
 LOOM_DEFINE_ATTR_SYMBOL(loom_pipeline_def_target, 4)
 LOOM_DEFINE_ATTR_PREDICATE_LIST(loom_pipeline_def_predicates, 5)
 LOOM_DEFINE_ATTR_I64(loom_pipeline_def_specialization_count, 6)
+LOOM_DEFINE_ATTR_PARAMETERIZED_ARRAY(loom_pipeline_def_requires, 7)
 LOOM_DEFINE_REGION(loom_pipeline_def_body, 0)
 enum loom_pipeline_def_build_flag_bits_e {
   LOOM_PIPELINE_DEF_BUILD_FLAG_HAS_SCOPE = 1u << 0,
   LOOM_PIPELINE_DEF_BUILD_FLAG_HAS_VISIBILITY = 1u << 1,
   LOOM_PIPELINE_DEF_BUILD_FLAG_HAS_RETAIN = 1u << 2,
   LOOM_PIPELINE_DEF_BUILD_FLAG_HAS_TARGET = 1u << 3,
-  LOOM_PIPELINE_DEF_BUILD_FLAG_HAS_PREDICATES = 1u << 4,
+  LOOM_PIPELINE_DEF_BUILD_FLAG_HAS_REQUIRES = 1u << 4,
+  LOOM_PIPELINE_DEF_BUILD_FLAG_HAS_PREDICATES = 1u << 5,
 };
 typedef uint32_t loom_pipeline_def_build_flags_t;
 iree_status_t loom_pipeline_def_build(
@@ -89,6 +91,7 @@ iree_status_t loom_pipeline_def_build(
     iree_host_size_t specializations_types_count,
     const loom_type_t* bindings_types,
     iree_host_size_t bindings_types_count,
+    loom_optional loom_parameterized_attr_array_t requires_,
     loom_optional const loom_predicate_t* predicates,
     iree_host_size_t predicates_count,
     loom_location_id_t location,
@@ -205,12 +208,14 @@ LOOM_DEFINE_ATTR_ENUM_TYPED(loom_pipeline_decl_retain, 3, loom_pipeline_retain_t
 LOOM_DEFINE_ATTR_SYMBOL(loom_pipeline_decl_target, 4)
 LOOM_DEFINE_ATTR_PREDICATE_LIST(loom_pipeline_decl_predicates, 5)
 LOOM_DEFINE_ATTR_I64(loom_pipeline_decl_specialization_count, 6)
+LOOM_DEFINE_ATTR_PARAMETERIZED_ARRAY(loom_pipeline_decl_requires, 7)
 enum loom_pipeline_decl_build_flag_bits_e {
   LOOM_PIPELINE_DECL_BUILD_FLAG_HAS_SCOPE = 1u << 0,
   LOOM_PIPELINE_DECL_BUILD_FLAG_HAS_VISIBILITY = 1u << 1,
   LOOM_PIPELINE_DECL_BUILD_FLAG_HAS_RETAIN = 1u << 2,
   LOOM_PIPELINE_DECL_BUILD_FLAG_HAS_TARGET = 1u << 3,
-  LOOM_PIPELINE_DECL_BUILD_FLAG_HAS_PREDICATES = 1u << 4,
+  LOOM_PIPELINE_DECL_BUILD_FLAG_HAS_REQUIRES = 1u << 4,
+  LOOM_PIPELINE_DECL_BUILD_FLAG_HAS_PREDICATES = 1u << 5,
 };
 typedef uint32_t loom_pipeline_decl_build_flags_t;
 iree_status_t loom_pipeline_decl_build(
@@ -225,6 +230,7 @@ iree_status_t loom_pipeline_decl_build(
     iree_host_size_t specializations_types_count,
     const loom_type_t* bindings_types,
     iree_host_size_t bindings_types_count,
+    loom_optional loom_parameterized_attr_array_t requires_,
     loom_optional const loom_predicate_t* predicates,
     iree_host_size_t predicates_count,
     loom_location_id_t location,

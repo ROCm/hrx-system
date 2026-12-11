@@ -17,11 +17,18 @@
 #include "loom/ops/op_defs.h"
 
 static bool loom_print_optional_attr_present(const loom_op_t* op,
+                                             const loom_op_vtable_t* vtable,
                                              uint16_t attr_index) {
   if (attr_index >= op->attribute_count) {
     return false;
   }
-  return !loom_attr_is_absent(loom_op_attrs(op)[attr_index]);
+  const loom_attribute_t* attr = &loom_op_attrs(op)[attr_index];
+  if (loom_attr_is_absent(*attr)) {
+    return false;
+  }
+  return !vtable->attr_descriptors || attr_index >= vtable->attribute_count ||
+         !loom_attr_descriptor_elides_value(
+             &vtable->attr_descriptors[attr_index], attr);
 }
 
 static bool loom_print_attr_is_optional(const loom_op_vtable_t* vtable,
@@ -679,8 +686,8 @@ iree_status_t loom_print_format_elements(loom_print_context_t* ctx,
                 loom_op_operand_field_present(vtable, op, element->field_index);
             break;
           case LOOM_ANCHOR_ATTR:
-            present =
-                loom_print_optional_attr_present(op, element->field_index);
+            present = loom_print_optional_attr_present(op, vtable,
+                                                       element->field_index);
             break;
           case LOOM_ANCHOR_REGION: {
             if (element->field_index < op->region_count) {

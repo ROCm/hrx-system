@@ -12,6 +12,22 @@ func.def @call_identity(%x: f32) -> (f32) {
 
 // ====
 
+target.decl @execution_target
+
+func.def @portable_wave32_helper(%mode: index) -> (index) requires [#target.subgroup.size<32>] where [eq(%mode, 32)] {
+  func.return %mode : index
+}
+
+func.decl @portable_wave64_helper() requires [#target.subgroup.size<64>]
+
+func.def target(@execution_target) @wave32_helper() requires [#target.subgroup.size<32>] {
+  func.return
+}
+
+func.decl target(@execution_target) @wave64_helper() requires [#target.subgroup.size<64>]
+
+// ====
+
 // Conditional exits retain their taken-path work and use the enclosing
 // function-like body's native return terminator.
 func.def @conditional_return(%done: i1, %value: i32) -> (i32) {

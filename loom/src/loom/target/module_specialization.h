@@ -47,14 +47,17 @@ iree_status_t loom_target_specialize_module_in_place(
     iree_diagnostic_emitter_t diagnostic_emitter, iree_arena_allocator_t* arena,
     uint32_t* out_error_count);
 
-// Specializes every declaration-targeted function and every kernel entry in
-// |module| to |target_profile|.
+// Specializes every declaration-targeted function, every kernel entry, and
+// every public or retained callable with target requirements in |module| to
+// |target_profile|.
 //
 // This is the homogeneous deployment-product form of
-// loom_target_specialize_module_in_place. A non-kernel function opts into the
+// loom_target_specialize_module_in_place. A non-kernel callable opts into the
 // invocation profile by carrying an authored target reference that still
-// resolves to target.decl; targetless functions remain neutral and concrete
-// target records retain their authored context. Request rows are derived from
+// resolves to target.decl or by exposing a target-requirement contract at a
+// deployment boundary. Targetless functions without requirements remain
+// neutral, concrete target records retain their authored context, and template
+// requirements remain applicability filters. Request rows are derived from
 // verified compiler-owned IR and remain private to the call.
 iree_status_t loom_target_specialize_module_deployment_entries(
     const loom_target_environment_t* environment,
@@ -65,9 +68,10 @@ iree_status_t loom_target_specialize_module_deployment_entries(
 
 // Specializes the deployment entries needed to normalize a command program.
 //
-// Declaration-targeted functions, targetless kernel entries, and concrete
-// kernel entries compatible with |target_profile| are specialized exactly as
-// in loom_target_specialize_module_deployment_entries. A concrete kernel entry
+// Declaration-targeted functions, public or retained requirement-bearing
+// callables, targetless kernel entries, and concrete kernel entries compatible
+// with |target_profile| are specialized exactly as in
+// loom_target_specialize_module_deployment_entries. A concrete kernel entry
 // incompatible with the profile remains in its authored target context because
 // command specialization may remove every launch reaching it. Callers must
 // pair this with loom_target_validate_module_deployment_kernel_entry_refs after

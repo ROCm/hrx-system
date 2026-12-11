@@ -70,17 +70,31 @@ static bool loom_target_deployment_function_uses_profile(
   if (!loom_func_like_isa(function)) {
     return false;
   }
+  const loom_symbol_ref_t function_ref = loom_func_like_callee(function);
+  IREE_ASSERT_EQ(function_ref.module_id, 0u);
+  IREE_ASSERT_LT(function_ref.symbol_id, module->symbols.count);
+  const loom_symbol_t* function_symbol =
+      &module->symbols.entries[function_ref.symbol_id];
   if (loom_func_like_is_kernel_entry(function)) {
     return true;
   }
   const loom_symbol_ref_t authored_target = loom_func_like_target(function);
-  if (!loom_symbol_ref_is_valid(authored_target)) {
+  if (loom_symbol_ref_is_valid(authored_target)) {
+    IREE_ASSERT_EQ(authored_target.module_id, 0u);
+    IREE_ASSERT_LT(authored_target.symbol_id, module->symbols.count);
+    if (loom_target_decl_isa(
+            module->symbols.entries[authored_target.symbol_id].defining_op)) {
+      return true;
+    }
+  }
+  if (loom_symbol_implements(function_symbol,
+                             LOOM_SYMBOL_INTERFACE_TEMPLATE_FAMILY |
+                                 LOOM_SYMBOL_INTERFACE_TEMPLATE_PROVIDER)) {
     return false;
   }
-  IREE_ASSERT_EQ(authored_target.module_id, 0u);
-  IREE_ASSERT_LT(authored_target.symbol_id, module->symbols.count);
-  return loom_target_decl_isa(
-      module->symbols.entries[authored_target.symbol_id].defining_op);
+  return loom_func_like_requires(function).count != 0 &&
+         iree_any_bit_set(function_symbol->flags,
+                          LOOM_SYMBOL_FLAG_PUBLIC | LOOM_SYMBOL_FLAG_RETAIN);
 }
 
 // Returns whether a function's authored target can be specialized to

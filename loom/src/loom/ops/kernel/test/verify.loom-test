@@ -1526,7 +1526,25 @@ kernel.decl @valid_predicate_contract() launch(%tokens: i32, %capacity: i32) whe
 
 // Kernel requirements use the shared typed target-condition contract.
 // ERROR@+1: TARGET/068 {function_name="invalid_subgroup_requirement", condition_index="0", reason="target.subgroup.size requires a nonzero unsigned 32-bit size"}
-kernel.decl requires [#target.subgroup.size<0>] @invalid_subgroup_requirement() launch()
+kernel.decl @invalid_subgroup_requirement() launch() requires [#target.subgroup.size<0>]
+
+// ====
+
+// Executable entry declarations retain the same target-condition boundary
+// after logical launch configuration has been resolved.
+// ERROR@+1: TARGET/068 {function_name="invalid_entry_requirement", condition_index="0", reason="target.subgroup.size requires a nonzero unsigned 32-bit size"}
+kernel.entry.decl @invalid_entry_requirement() requires [#target.subgroup.size<0>]
+
+// ====
+
+// Kernel definitions use the same typed requirement boundary as declarations.
+// ERROR@+1: TARGET/068 {function_name="invalid_kernel_definition_requirement", condition_index="0", reason="target.subgroup.size requires a nonzero unsigned 32-bit size"}
+kernel.def @invalid_kernel_definition_requirement() {
+  %c1 = index.constant 1 : index
+  kernel.launch.config workgroups(%c1, %c1, %c1) workgroup_size(%c1, %c1, %c1) : index
+} launch() requires [#target.subgroup.size<0>] {
+  kernel.return
+}
 
 // ====
 

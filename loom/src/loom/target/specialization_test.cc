@@ -334,13 +334,14 @@ func.def public target(@unrequested_family) @unrequested() {
             nullptr);
 }
 
-TEST_F(TargetSpecializationTest, AppliesKernelExecutionRequirementsAtTheRoot) {
+TEST_F(TargetSpecializationTest,
+       AppliesCallableExecutionRequirementsAtTheRoot) {
   ModulePtr module = Parse(R"(
-kernel.decl requires [#target.subgroup.size<7>] @supported() launch()
+func.decl @supported() requires [#target.subgroup.size<7>]
 
-kernel.decl requires [#target.subgroup.size<7>] @peer() launch()
+func.decl @peer() requires [#target.subgroup.size<7>]
 
-kernel.decl requires [#target.subgroup.size<32>] @unsupported() launch()
+func.decl @unsupported() requires [#target.subgroup.size<32>]
 )");
   const TestTargetProfile profile =
       MakeTestProfile(LOOM_TEST_TARGET_KIND_QUIRKY);

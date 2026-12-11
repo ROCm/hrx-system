@@ -448,6 +448,7 @@ LOOM_DEFINE_ATTR_DICT(loom_func_def_abi_attrs, 12)
 LOOM_DEFINE_ATTR_STRING(loom_func_def_export_symbol, 13)
 LOOM_DEFINE_ATTR_DICT(loom_func_def_export_attrs, 14)
 LOOM_DEFINE_ATTR_ENUM_TYPED(loom_func_def_retain, 15, loom_func_retain_t)
+LOOM_DEFINE_ATTR_PARAMETERIZED_ARRAY(loom_func_def_requires, 16)
 LOOM_DEFINE_REGION(loom_func_def_body, 0)
 enum loom_func_def_build_flag_bits_e {
   LOOM_FUNC_DEF_BUILD_FLAG_HAS_VISIBILITY = 1u << 0,
@@ -463,7 +464,8 @@ enum loom_func_def_build_flag_bits_e {
   LOOM_FUNC_DEF_BUILD_FLAG_HAS_ABI_ATTRS = 1u << 10,
   LOOM_FUNC_DEF_BUILD_FLAG_HAS_EXPORT_ATTRS = 1u << 11,
   LOOM_FUNC_DEF_BUILD_FLAG_HAS_SIGNATURE_FLAGS = 1u << 12,
-  LOOM_FUNC_DEF_BUILD_FLAG_HAS_PREDICATES = 1u << 13,
+  LOOM_FUNC_DEF_BUILD_FLAG_HAS_REQUIRES = 1u << 13,
+  LOOM_FUNC_DEF_BUILD_FLAG_HAS_PREDICATES = 1u << 14,
 };
 typedef uint32_t loom_func_def_build_flags_t;
 iree_status_t loom_func_def_build(
@@ -490,6 +492,7 @@ iree_status_t loom_func_def_build(
     iree_host_size_t result_count,
     const loom_tied_result_t* tied_results,
     iree_host_size_t tied_result_count,
+    loom_optional loom_parameterized_attr_array_t requires_,
     loom_optional const loom_predicate_t* predicates,
     iree_host_size_t predicates_count,
     loom_location_id_t location,
@@ -520,6 +523,7 @@ LOOM_DEFINE_ATTR_DICT(loom_func_decl_export_attrs, 13)
 LOOM_DEFINE_ATTR_PREDICATE_LIST(loom_func_decl_predicates, 14)
 LOOM_DEFINE_ATTR_ENUM_TYPED(loom_func_decl_retain, 15, loom_func_retain_t)
 LOOM_DEFINE_ATTR_BYTES(loom_func_decl_signature_flags, 16)
+LOOM_DEFINE_ATTR_PARAMETERIZED_ARRAY(loom_func_decl_requires, 17)
 enum loom_func_decl_build_flag_bits_e {
   LOOM_FUNC_DECL_BUILD_FLAG_HAS_VISIBILITY = 1u << 0,
   LOOM_FUNC_DECL_BUILD_FLAG_HAS_RETAIN = 1u << 1,
@@ -535,7 +539,8 @@ enum loom_func_decl_build_flag_bits_e {
   LOOM_FUNC_DECL_BUILD_FLAG_HAS_ABI_ATTRS = 1u << 11,
   LOOM_FUNC_DECL_BUILD_FLAG_HAS_EXPORT_ATTRS = 1u << 12,
   LOOM_FUNC_DECL_BUILD_FLAG_HAS_SIGNATURE_FLAGS = 1u << 13,
-  LOOM_FUNC_DECL_BUILD_FLAG_HAS_PREDICATES = 1u << 14,
+  LOOM_FUNC_DECL_BUILD_FLAG_HAS_REQUIRES = 1u << 14,
+  LOOM_FUNC_DECL_BUILD_FLAG_HAS_PREDICATES = 1u << 15,
 };
 typedef uint32_t loom_func_decl_build_flags_t;
 iree_status_t loom_func_decl_build(
@@ -563,6 +568,7 @@ iree_status_t loom_func_decl_build(
     iree_host_size_t result_count,
     const loom_tied_result_t* tied_results,
     iree_host_size_t tied_result_count,
+    loom_optional loom_parameterized_attr_array_t requires_,
     loom_optional const loom_predicate_t* predicates,
     iree_host_size_t predicates_count,
     loom_location_id_t location,

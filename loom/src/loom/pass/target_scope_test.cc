@@ -41,7 +41,8 @@ class TargetScopeTest : public ::testing::Test {
     loom_op_t* definition = nullptr;
     IREE_ASSERT_OK(loom_pipeline_def_build(
         &builder_, LOOM_PIPELINE_DEF_BUILD_FLAG_HAS_TARGET, 0, 0, 0,
-        construction_, pipeline, nullptr, 0, nullptr, 0, nullptr, 0,
+        construction_, pipeline, nullptr, 0, nullptr, 0,
+        loom_parameterized_attr_array_empty(), nullptr, 0,
         LOOM_LOCATION_UNKNOWN, &definition));
     function_ = loom_func_like_cast(module_, definition);
     loom_builder_enter_region(&builder_, definition,

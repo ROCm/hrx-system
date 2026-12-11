@@ -91,12 +91,13 @@ class LowFunctionRequirementsTest : public ::testing::Test {
         /*cc=*/0, /*effect_contract=*/0, /*temperature=*/0,
         /*inline_policy=*/0,
         /*allocation=*/0, /*schedule=*/0, descriptor_set_name_,
-        /*target=*/loom_symbol_ref_t{}, /*abi=*/0,
-        loom_named_attr_slice_empty(), loom_named_attr_slice_empty(),
+        /*target=*/loom_symbol_ref_t{},
+        /*abi=*/0, loom_named_attr_slice_empty(), loom_named_attr_slice_empty(),
         LOOM_STRING_ID_INVALID, loom_named_attr_slice_empty(), function_ref,
         /*arg_types=*/nullptr, /*arg_types_count=*/0, /*result_types=*/nullptr,
         /*result_count=*/0, /*tied_results=*/nullptr,
-        /*tied_result_count=*/0, /*predicates=*/nullptr,
+        /*tied_result_count=*/0, loom_parameterized_attr_array_empty(),
+        /*predicates=*/nullptr,
         /*predicates_count=*/0, LOOM_LOCATION_UNKNOWN, &function));
     return function;
   }

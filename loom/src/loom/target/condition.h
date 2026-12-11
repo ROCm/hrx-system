@@ -4,7 +4,7 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-// Typed static target-applicability conditions over immutable target facts.
+// Typed target requirements over immutable target facts.
 
 #ifndef LOOM_TARGET_CONDITION_H_
 #define LOOM_TARGET_CONDITION_H_
@@ -134,8 +134,8 @@ iree_status_t loom_target_conditions_specialize(
     const loom_target_condition_t** out_rejected_condition);
 
 // Evaluates one resolved descriptor/value pair against bound facts.
-// Provider summaries preserve this pair so selection performs only this
-// static type check and one direct callback.
+// Callable and provider summaries preserve this pair so checking performs only
+// this static type check and one direct callback.
 static inline loom_target_condition_outcome_t loom_target_condition_evaluate(
     const loom_target_condition_descriptor_t* descriptor,
     loom_attribute_t condition, const loom_target_facts_t* facts) {

@@ -47,7 +47,8 @@ class PipelineRealizationTest : public ::testing::Test {
     loom_op_t* definition;
     IREE_ASSERT_OK(loom_pipeline_def_build(
         &builder_, 0, 0, 0, 0, loom_symbol_ref_null(), source, nullptr, 0,
-        &buffer_type, 1, nullptr, 0, LOOM_LOCATION_UNKNOWN, &definition));
+        &buffer_type, 1, loom_parameterized_attr_array_empty(), nullptr, 0,
+        LOOM_LOCATION_UNKNOWN, &definition));
     source_version_.base.type = &loom_target_function_version_type;
     source_version_.base.function = loom_func_like_cast(module_, definition);
     source_version_.base.flags = LOOM_FUNCTION_VERSION_FLAG_RETAIN;
@@ -158,7 +159,8 @@ class PipelineRealizationTest : public ::testing::Test {
         has_input ? &buffer_type : nullptr, has_input ? 1 : 0,
         has_input ? iree_make_const_byte_span(&access, 1)
                   : iree_const_byte_span_empty(),
-        nullptr, 0, nullptr, 0, nullptr, 0, LOOM_LOCATION_UNKNOWN, &function));
+        nullptr, 0, nullptr, 0, loom_parameterized_attr_array_empty(), nullptr,
+        0, LOOM_LOCATION_UNKNOWN, &function));
     loom_builder_enter_region(builder, function, loom_func_def_body(function));
     loom_op_t* terminator;
     IREE_CHECK_OK(loom_func_return_build(builder, nullptr, 0,

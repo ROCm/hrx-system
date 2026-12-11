@@ -236,7 +236,8 @@ static iree_status_t loom_kernel_launch_config_program_build_function(
       argument_types, source_arguments.count,
       /*signature_flags=*/iree_const_byte_span_empty(), result_types,
       IREE_ARRAYSIZE(result_types), /*tied_results=*/NULL,
-      /*tied_result_count=*/0, /*predicates=*/NULL,
+      /*tied_result_count=*/0, loom_parameterized_attr_array_empty(),
+      /*predicates=*/NULL,
       /*predicates_count=*/0, target_location, &function_op));
   const loom_func_like_t launch_function =
       loom_func_like_cast(target_module, function_op);
@@ -411,8 +412,9 @@ iree_status_t loom_kernel_launch_config_program_capture_static(
       /*arg_types=*/NULL, /*arg_count=*/0,
       /*signature_flags=*/iree_const_byte_span_empty(), result_types,
       IREE_ARRAYSIZE(result_types), /*tied_results=*/NULL,
-      /*tied_result_count=*/0, /*predicates=*/NULL, /*predicates_count=*/0,
-      LOOM_LOCATION_UNKNOWN, &function));
+      /*tied_result_count=*/0, loom_parameterized_attr_array_empty(),
+      /*predicates=*/NULL, /*predicates_count=*/0, LOOM_LOCATION_UNKNOWN,
+      &function));
   loom_builder_enter_region(&builder, function, loom_func_def_body(function));
   const int64_t values[LOOM_KERNEL_LAUNCH_CONFIG_RESULT_COUNT] = {
       config->workgroup_count.x,

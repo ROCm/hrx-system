@@ -468,6 +468,8 @@ def _emit_attr_descriptor_table(
             flags_parts.append("LOOM_ATTR_OPTIONAL")
         if parameter.elide_default:
             flags_parts.append("LOOM_ATTR_ELIDE_DEFAULT")
+        if parameter.elide_empty:
+            flags_parts.append("LOOM_ATTR_ELIDE_EMPTY")
         if parameter.open_enum:
             flags_parts.append("LOOM_ATTR_OPEN_ENUM")
         if parameter.bare_identifier:
@@ -1049,6 +1051,8 @@ def generate_tables_c(
                     flag_names.append("LOOM_ATTR_OPTIONAL")
                 if attr_def.elide_default:
                     flag_names.append("LOOM_ATTR_ELIDE_DEFAULT")
+                if attr_def.elide_empty:
+                    flag_names.append("LOOM_ATTR_ELIDE_EMPTY")
                 if attr_def.open_enum:
                     flag_names.append("LOOM_ATTR_OPEN_ENUM")
                 if attr_def.executable_predicates:

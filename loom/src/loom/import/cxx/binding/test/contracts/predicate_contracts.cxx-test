@@ -136,6 +136,97 @@ func.def public @use_wave64(%value: i32) -> (i32) {
 template.decl requires [#target.subgroup.size<64>] @test.wave64_only(%2: i32) -> (i32) where [multiple_of(%2, 16)]
 
 // ====
+// Target requirements are callable contracts on ordinary definitions and
+// declarations, not template-only applicability metadata.
+#include <loomcxx/target.h>
+
+unsigned external_wave64(unsigned value)
+    [[loom::where(loom::target::subgroup::size() == 64u)]];
+
+unsigned ordinary_wave64(unsigned value)
+    [[loom::where(loom::target::subgroup::size() == 64u)]] {
+  return external_wave64(value);
+}
+
+// ----
+func.def public @ordinary_wave64(%value: i32) -> (i32) requires [#target.subgroup.size<64>] {
+  %2 = func.call @external_wave64(%value) : (i32) -> (i32)
+  func.return %2 : i32
+}
+
+func.decl @external_wave64(%3: i32) -> (i32) requires [#target.subgroup.size<64>]
+
+// ====
+// Kernel definitions retain the same callable target contract.
+#include <loomcxx/kernel.h>
+#include <loomcxx/target.h>
+
+[[loom::kernel, loom::workgroup_size(1, 1, 1),
+  loom::workgroup_count(1, 1, 1)]]
+void kernel_wave64(unsigned value)
+    [[loom::where(loom::target::subgroup::size() == 64u)]] {
+  (void)value;
+}
+
+// ----
+kernel.def @kernel_wave64() {
+  %1 = index.constant 1 : index
+  %2 = index.constant 1 : index
+  %3 = index.constant 1 : index
+  %4 = index.constant 1 : index
+  %5 = index.constant 1 : index
+  %6 = index.constant 1 : index
+  kernel.launch.config workgroups(%1, %2, %3) workgroup_size(%4, %5, %6) : index
+} launch(%value: i32) requires [#target.subgroup.size<64>] {
+  kernel.return
+}
+
+// ====
+// Command programs and pipelines retain requirements on both definitions and
+// the declarations reached through their invocation edges.
+#include <loomcxx/command.h>
+#include <loomcxx/kernel.h>
+#include <loomcxx/pipeline.h>
+#include <loomcxx/target.h>
+
+[[loom::command_program]] void command_leaf()
+    [[loom::where(loom::target::subgroup::size() == 64u)]];
+[[loom::pipeline("kernel")]] void pipeline_leaf()
+    [[loom::where(loom::target::subgroup::size() == 64u)]];
+
+[[loom::pipeline("kernel")]] void pipeline_wave64()
+    [[loom::where(loom::target::subgroup::size() == 64u)]] {
+  [[loom::serial]] { loom::pipeline::compose<pipeline_leaf>(); }
+}
+
+[[loom::command_program]] void command_wave64()
+    [[loom::where(loom::target::subgroup::size() == 64u)]] {
+  [[loom::serial]] {
+    loom::command::launch<command_leaf>();
+    loom::kernel::launch<pipeline_wave64>();
+  }
+}
+
+// ----
+pipeline.def<kernel> public @pipeline_wave64() run() requires [#target.subgroup.size<64>] {
+  pipeline.serial {
+    pipeline.compose @pipeline_leaf() : ()
+  }
+}
+
+command.def public @command_wave64() launch() requires [#target.subgroup.size<64>] {
+  command.serial {
+    command.launch @command_leaf() : ()
+    kernel.launch @pipeline_wave64() : ()
+  }
+  command.return
+}
+
+pipeline.decl<kernel> @pipeline_leaf() run() requires [#target.subgroup.size<64>]
+
+command.decl public @command_leaf() launch() requires [#target.subgroup.size<64>]
+
+// ====
 // General function assumptions need only the predicate contract header; they
 // do not acquire a kernel source dependency.
 #include <loomcxx/predicate.h>

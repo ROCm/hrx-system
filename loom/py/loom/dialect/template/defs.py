@@ -35,9 +35,9 @@ from loom.assembly import (
 )
 from loom.dialect.func.defs import ArgumentAccess, CallingConv, EffectContract, Temperature
 from loom.dialect.symbol import Retain, Visibility
+from loom.dialect.target.defs import TARGET_REQUIREMENTS_FORMAT, target_requirements_attr
 from loom.dsl import (
     ANY,
-    ATTR_TYPE_PARAMETERIZED_ARRAY,
     CALLABLE_BOUNDARY,
     COMMAND_EFFECT,
     CONTEXTUAL,
@@ -96,25 +96,13 @@ _APPLICABILITY_ATTRS = [
         optional=True,
         symbol_ref=SymbolReference("target", ["target"]),
     ),
-    AttrDef(
-        "requires",
-        ATTR_TYPE_PARAMETERIZED_ARRAY,
-        optional=True,
-        doc=("Typed proof requirements over application-site target facts. Requirements filter eligibility and never add facts."),
-    ),
+    target_requirements_attr(),
 ]
 
 _TARGET_FORMAT = [
     OptionalGroup(
         [kw("target"), GLUE, LPAREN, SymbolRef("target"), GLUE, RPAREN],
         anchor="target",
-    ),
-]
-
-_REQUIRES_FORMAT = [
-    OptionalGroup(
-        [kw("requires"), Attr("requires")],
-        anchor="requires",
     ),
 ]
 
@@ -186,7 +174,7 @@ template_decl = Op(
     format=[
         *_MODIFIER_FORMAT,
         *_TARGET_FORMAT,
-        *_REQUIRES_FORMAT,
+        *TARGET_REQUIREMENTS_FORMAT,
         *_signature_format("family"),
     ],
     examples=[
@@ -216,7 +204,7 @@ _PROVIDER_FORMAT = [
     TemplateParam("family"),
     *_MODIFIER_FORMAT,
     *_TARGET_FORMAT,
-    *_REQUIRES_FORMAT,
+    *TARGET_REQUIREMENTS_FORMAT,
     OptionalGroup(
         [kw("priority"), GLUE, LPAREN, GLUE, Attr("priority"), GLUE, RPAREN],
         anchor="priority",

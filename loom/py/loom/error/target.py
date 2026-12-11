@@ -1699,16 +1699,15 @@ ERR_TARGET_098 = ErrorDef(
     ),
 )
 
-# ERR_TARGET_099: Kernel execution requirement is unsupported.
+# ERR_TARGET_099: Callable target requirement is unsupported.
 ERR_TARGET_099 = ErrorDef(
     domain=ErrorDomain.TARGET,
     code=99,
     severity=Severity.ERROR,
-    summary="Kernel execution requirement is unsupported.",
+    summary="Callable target requirement is unsupported.",
     message=(
-        "kernel '@{function_name}' requires target condition "
-        "'{condition_name}', but target '{target_name}' cannot select a "
-        "satisfying execution mode"
+        "callable '@{function_name}' requires target condition "
+        "'{condition_name}', but target '{target_name}' does not satisfy it"
     ),
     params=(
         ErrorParam("function_name", ParamKind.STRING),
@@ -1716,8 +1715,8 @@ ERR_TARGET_099 = ErrorDef(
         ErrorParam("target_name", ParamKind.STRING),
     ),
     fix_hint=(
-        "Use an execution requirement supported by the deployment target or "
-        "choose a deployment target that can select the required mode."
+        "Use a requirement satisfied by the effective target or choose an "
+        "execution-root target that can select the required mode."
     ),
 )
 

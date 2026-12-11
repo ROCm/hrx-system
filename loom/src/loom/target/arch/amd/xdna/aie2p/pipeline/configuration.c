@@ -121,7 +121,8 @@ static iree_status_t loom_aie2p_native_config_op(
 
 static iree_status_t loom_aie2p_native_config_function(
     loom_aie2p_native_configuration_t* config, loom_symbol_ref_t symbol,
-    uint8_t visibility, uint8_t retain, loom_location_id_t location,
+    uint8_t visibility, uint8_t retain, bool has_requirements,
+    loom_parameterized_attr_array_t requirements, loom_location_id_t location,
     loom_op_t** out_function) {
   loom_intern_table_clear(&config->constants);
   loom_builder_set_block(&config->builder,
@@ -131,12 +132,13 @@ static iree_status_t loom_aie2p_native_config_function(
       LOOM_LOW_FUNC_DEF_BUILD_FLAG_HAS_TARGET |
           (visibility ? LOOM_LOW_FUNC_DEF_BUILD_FLAG_HAS_VISIBILITY : 0) |
           (retain ? LOOM_LOW_FUNC_DEF_BUILD_FLAG_HAS_RETAIN : 0) |
+          (has_requirements ? LOOM_LOW_FUNC_DEF_BUILD_FLAG_HAS_REQUIRES : 0) |
           (visibility || retain ? LOOM_LOW_FUNC_DEF_BUILD_FLAG_HAS_ABI : 0),
       visibility, retain, 0, 0, 0, 0, 0, 0, config->contract, config->target,
       LOOM_TARGET_ABI_ARRAY_PROGRAM, loom_named_attr_slice_empty(),
       loom_named_attr_slice_empty(), LOOM_STRING_ID_INVALID,
-      loom_named_attr_slice_empty(), symbol, NULL, 0, NULL, 0, NULL, 0, NULL, 0,
-      location, out_function);
+      loom_named_attr_slice_empty(), symbol, NULL, 0, NULL, 0, NULL, 0,
+      requirements, NULL, 0, location, out_function);
 }
 
 static iree_status_t loom_aie2p_native_config_register(
@@ -947,6 +949,10 @@ iree_status_t loom_aie2p_native_emit_configuration(
   const loom_symbol_ref_t entry_symbol =
       loom_func_like_callee(realization->function);
   const loom_location_id_t location = realization->function.op->location;
+  const bool has_requirements =
+      loom_func_like_has_requires(realization->function);
+  const loom_parameterized_attr_array_t requirements =
+      loom_func_like_requires(realization->function);
   IREE_RETURN_IF_ERROR(
       loom_xdna_array_capture_launch(context->pass, module, entry_symbol));
   const uint8_t visibility = loom_func_like_visibility(realization->function);
@@ -964,7 +970,8 @@ iree_status_t loom_aie2p_native_emit_configuration(
   }
   loom_op_t* initialize;
   IREE_RETURN_IF_ERROR(loom_aie2p_native_config_function(
-      &config, initialize_symbol, 0, 0, location, &initialize));
+      &config, initialize_symbol, 0, 0, false,
+      loom_parameterized_attr_array_empty(), location, &initialize));
   loom_builder_enter_region(&config.builder, initialize,
                             loom_low_func_def_body(initialize));
   for (iree_host_size_t i = 0; i < realization->invocations.worker_count; ++i) {
@@ -1011,7 +1018,8 @@ iree_status_t loom_aie2p_native_emit_configuration(
 
   loom_op_t* invoke;
   IREE_RETURN_IF_ERROR(loom_aie2p_native_config_function(
-      &config, invoke_symbol, 0, 0, location, &invoke));
+      &config, invoke_symbol, 0, 0, false,
+      loom_parameterized_attr_array_empty(), location, &invoke));
   loom_builder_enter_region(&config.builder, invoke,
                             loom_low_func_def_body(invoke));
   IREE_RETURN_IF_ERROR(loom_aie2p_native_config_bindings(&config, realization));
@@ -1179,7 +1187,8 @@ iree_status_t loom_aie2p_native_emit_configuration(
   IREE_RETURN_IF_ERROR(loom_rewriter_erase(rewriter, realization->function.op));
   loom_op_t* entry;
   IREE_RETURN_IF_ERROR(loom_aie2p_native_config_function(
-      &config, entry_symbol, visibility, retain, location, &entry));
+      &config, entry_symbol, visibility, retain, has_requirements, requirements,
+      location, &entry));
   loom_builder_enter_region(&config.builder, entry,
                             loom_low_func_def_body(entry));
   loom_string_id_t initialize_name, invoke_name;

@@ -1190,9 +1190,10 @@ static iree_status_t loom_cmd_launch_count_build_kernel(
   loom_op_t* kernel_op = NULL;
   IREE_RETURN_IF_ERROR(loom_kernel_def_build(
       builder, build_flags, /*linkage=*/0, /*retain=*/0, plan->target,
-      loom_parameterized_attr_array_empty(), LOOM_STRING_ID_INVALID,
+      LOOM_STRING_ID_INVALID,
       /*export_linkage=*/0, kernel_ref, /*config_arg_types=*/NULL,
       /*config_arg_types_count=*/0, argument_types, argument_count,
+      loom_parameterized_attr_array_empty(),
       /*predicates=*/NULL, /*predicates_count=*/0, location, &kernel_op));
   const loom_func_like_t kernel = loom_func_like_cast(module, kernel_op);
   uint16_t kernel_argument_count = 0;
@@ -1301,6 +1302,12 @@ static iree_status_t loom_cmd_launch_count_replace_kernel_with_entry(
   if (loom_symbol_ref_is_valid(target)) {
     build_flags |= LOOM_KERNEL_ENTRY_DECL_BUILD_FLAG_HAS_TARGET;
   }
+  const loom_func_like_t kernel = loom_func_like_cast(module, kernel_op);
+  const loom_parameterized_attr_array_t requirements =
+      loom_func_like_requires(kernel);
+  if (loom_func_like_has_requires(kernel)) {
+    build_flags |= LOOM_KERNEL_ENTRY_DECL_BUILD_FLAG_HAS_REQUIRES;
+  }
   loom_type_t* argument_types = NULL;
   const iree_host_size_t argument_count = plan->argument_count + 1;
   IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
@@ -1315,7 +1322,8 @@ static iree_status_t loom_cmd_launch_count_replace_kernel_with_entry(
   loom_op_t* entry_op = NULL;
   IREE_RETURN_IF_ERROR(loom_kernel_entry_decl_build(
       &rewriter->builder, build_flags, /*retain=*/0, target, kernel_ref,
-      argument_types, argument_count, kernel_op->location, &entry_op));
+      argument_types, argument_count, requirements, kernel_op->location,
+      &entry_op));
   IREE_RETURN_IF_ERROR(loom_rewriter_erase(rewriter, kernel_op));
   loom_module_link_symbol_defining_op(module, entry_op,
                                       loom_op_vtable(module, entry_op));

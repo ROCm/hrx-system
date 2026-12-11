@@ -153,6 +153,7 @@ loom_cc_test(
         ":pass_environment",
         ":provider",
         ":specialization",
+        "//loom/src/loom/codegen/low:text_asm",
         "//loom/src/loom/error:error_defs",
         "//loom/src/loom/format/text:parser",
         "//loom/src/loom/ir",
@@ -160,8 +161,11 @@ loom_cc_test(
         "//loom/src/loom/ops/func",
         "//loom/src/loom/ops/index",
         "//loom/src/loom/ops/kernel",
+        "//loom/src/loom/ops/low",
+        "//loom/src/loom/ops/pipeline",
         "//loom/src/loom/ops/target",
         "//loom/src/loom/ops/test",
+        "//loom/src/loom/target/test:low_registry",
         "//loom/src/loom/target/test:target_record_table",
         "//loom/src/loom/testing:module_ptr",
         "//runtime/src/iree/base/internal:arena",
@@ -226,6 +230,26 @@ loom_cc_library(
         "//loom/src/loom/ops/target",
         "//runtime/src/iree/base",
         "//runtime/src/iree/base/internal:arena",
+    ],
+)
+
+loom_cc_test(
+    name = "module_specialization_test",
+    srcs = ["module_specialization_test.cc"],
+    deps = [
+        ":module_specialization",
+        ":provider",
+        "//loom/src/loom/format/text:parser",
+        "//loom/src/loom/ir",
+        "//loom/src/loom/ops/func",
+        "//loom/src/loom/ops/target",
+        "//loom/src/loom/ops/template",
+        "//loom/src/loom/ops/test",
+        "//loom/src/loom/target/test:target_record_table",
+        "//loom/src/loom/testing:module_ptr",
+        "//runtime/src/iree/base/internal:arena",
+        "//runtime/src/iree/testing:gtest",
+        "//runtime/src/iree/testing:gtest_main",
     ],
 )
 

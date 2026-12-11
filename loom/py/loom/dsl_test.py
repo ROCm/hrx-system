@@ -378,6 +378,18 @@ class TestAttrDef:
         with _raises(ValueError, match="elide_default requires default"):
             AttrDef("offset", "i64", elide_default=True)
 
+    def test_elide_empty(self) -> None:
+        requirements = AttrDef(
+            "requires", "parameterized_array", optional=True, elide_empty=True
+        )
+        assert requirements.elide_empty
+
+    def test_elide_empty_requires_optional_parameterized_array(self) -> None:
+        with _raises(ValueError, match="elide_empty attrs must be optional"):
+            AttrDef("requires", "parameterized_array", elide_empty=True)
+        with _raises(ValueError, match="only parameterized_array attrs"):
+            AttrDef("values", "i64_array", optional=True, elide_empty=True)
+
     def test_executable_predicates_require_predicate_list(self) -> None:
         predicates = AttrDef("predicates", "predicate_list", executable_predicates=True)
         assert predicates.executable_predicates

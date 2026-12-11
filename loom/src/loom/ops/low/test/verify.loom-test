@@ -30,6 +30,31 @@ low.kernel.def target<test.low.core>(@test_target) linkage(dso_local) @kernel_li
 
 test.target<low_core> @test_target
 
+// Low kernel entries use the same typed requirement boundary as every other
+// function-like carrier.
+// ERROR@+1: TARGET/068 {function_name="invalid_low_kernel_requirement", condition_index="0", reason="target.subgroup.size requires a nonzero unsigned 32-bit size"}
+low.kernel.def target<test.low.core>(@test_target) @invalid_low_kernel_requirement() requires [#target.subgroup.size<0>] asm {
+  return
+}
+
+// ====
+
+test.target<low_core> @test_target
+
+// Low ordinary definitions and declarations use the same typed requirement
+// boundary as Low kernel entries.
+// ERROR@+1: TARGET/068 {function_name="invalid_low_function_requirement", condition_index="0", reason="target.subgroup.size requires a nonzero unsigned 32-bit size"}
+low.func.def target<test.low.core>(@test_target) @invalid_low_function_requirement() requires [#target.subgroup.size<0>] asm {
+  return
+}
+
+// ERROR@+1: TARGET/068 {function_name="invalid_external_low_function_requirement", condition_index="0", reason="target.subgroup.size requires a nonzero unsigned 32-bit size"}
+low.func.decl target<test.low.core>(@test_target) @invalid_external_low_function_requirement() requires [#target.subgroup.size<0>]
+
+// ====
+
+test.target<low_core> @test_target
+
 // ERROR@+1: STRUCTURE/014 {attr_name="workgroup_size_x", actual_value="0", expected_constraint="positive u32"}
 low.kernel.def target<test.low.core>(@test_target) workgroup_size(0, 1, 1) @kernel_rejects_zero_workgroup_size() {
   low.return

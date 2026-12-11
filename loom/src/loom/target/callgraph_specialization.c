@@ -645,7 +645,7 @@ static iree_status_t loom_target_callgraph_emit_condition_conflict(
     loom_target_callgraph_state_t* state,
     const loom_target_callgraph_symbol_t* symbol,
     const loom_target_condition_t* condition,
-    const loom_target_facts_t* effective_facts) {
+    const loom_target_facts_t* effective_facts, const loom_op_t* demanding_op) {
   const loom_parameterized_attr_kind_t family_kind =
       loom_attr_as_parameterized_kind(condition->value);
   const loom_parameterized_attr_descriptor_t* family =
@@ -655,10 +655,12 @@ static iree_status_t loom_target_callgraph_emit_condition_conflict(
   const loom_diagnostic_param_t params[] = {
       loom_param_string(symbol->function_facts->name),
       loom_param_string(loom_bstring_view(family->name)),
-      loom_param_string(loom_target_facts_identity_name(effective_facts)),
+      loom_param_string(effective_facts != NULL
+                            ? loom_target_facts_identity_name(effective_facts)
+                            : IREE_SV("unbound")),
   };
   const loom_diagnostic_emission_t emission = {
-      .op = symbol->function.op,
+      .op = demanding_op != NULL ? demanding_op : symbol->function.op,
       .error = LOOM_ERR_TARGET_099,
       .params = params,
       .param_count = IREE_ARRAYSIZE(params),
@@ -672,8 +674,7 @@ static iree_status_t loom_target_callgraph_authored_root_context(
     const loom_target_callgraph_symbol_t* symbol,
     loom_target_callgraph_context_t** out_context) {
   const loom_target_facts_t* requirement = symbol->authored_target_requirement;
-  if (!loom_func_like_is_kernel_entry(symbol->function) ||
-      symbol->function_facts->target_condition_count == 0 ||
+  if (symbol->function_facts->target_condition_count == 0 ||
       requirement == NULL) {
     return loom_target_callgraph_authored_context(state, requirement,
                                                   out_context);
@@ -688,7 +689,8 @@ static iree_status_t loom_target_callgraph_authored_root_context(
   if (refined_facts == NULL) {
     *out_context = &state->unbound_context;
     return loom_target_callgraph_emit_condition_conflict(
-        state, symbol, rejected_condition, requirement);
+        state, symbol, rejected_condition, requirement,
+        /*demanding_op=*/NULL);
   }
   return loom_target_callgraph_create_authored_context(
       state, requirement, refined_facts, out_context);
@@ -699,6 +701,25 @@ static iree_status_t loom_target_callgraph_derive_context(
     loom_target_callgraph_context_t* parent, loom_symbol_id_t callee_symbol_id,
     const loom_target_callgraph_symbol_t* callee, const loom_op_t* call_op,
     loom_target_callgraph_context_t** out_context) {
+  const loom_target_condition_t* rejected_condition = NULL;
+  for (uint16_t i = 0; i < callee->function_facts->target_condition_count;
+       ++i) {
+    const loom_target_condition_t* condition =
+        &callee->function_facts->target_conditions[i];
+    if (loom_target_condition_evaluate(condition->descriptor, condition->value,
+                                       parent->resolved_target.facts) !=
+        LOOM_TARGET_CONDITION_MATCH) {
+      rejected_condition = condition;
+      break;
+    }
+  }
+  if (rejected_condition != NULL) {
+    *out_context = NULL;
+    return loom_target_callgraph_emit_condition_conflict(
+        state, callee, rejected_condition, parent->resolved_target.facts,
+        call_op);
+  }
+
   *out_context =
       loom_target_callgraph_find_derived_context(state, parent, callee);
   if (*out_context != NULL) {
@@ -937,9 +958,17 @@ static bool loom_target_callgraph_has_propagating_incoming_call(
     }
     const loom_call_like_t call =
         loom_call_like_cast(state->module, (loom_op_t*)occurrence->user_op);
-    if (loom_call_like_isa(call) &&
-        loom_target_callgraph_kind_propagates_target(
-            loom_call_like_kind(call))) {
+    if (!loom_call_like_isa(call)) {
+      continue;
+    }
+    const loom_call_like_kind_t kind = loom_call_like_kind(call);
+    const bool nested_command_program =
+        kind == LOOM_CALL_LIKE_KIND_COMMAND_PROGRAM &&
+        loom_symbol_implements(
+            &state->module->symbols.entries[occurrence->source_symbol_id],
+            LOOM_SYMBOL_INTERFACE_COMMAND_PROGRAM);
+    if (loom_target_callgraph_kind_propagates_target(kind) ||
+        nested_command_program) {
       return true;
     }
   }
@@ -1027,9 +1056,21 @@ static iree_status_t loom_target_callgraph_plan_reachable_rows(
       }
       loom_call_like_t call =
           loom_call_like_cast(state->module, (loom_op_t*)edge->user_op);
-      if (!loom_call_like_isa(call) ||
-          !loom_target_callgraph_kind_propagates_target(
-              loom_call_like_kind(call))) {
+      if (!loom_call_like_isa(call)) {
+        continue;
+      }
+      const loom_call_like_kind_t kind = loom_call_like_kind(call);
+      // A host-side command.launch enters an independently selected command
+      // product. Nested command-program composition, however, executes in the
+      // enclosing program's selected target context just like a pipeline
+      // composition edge.
+      const bool nested_command_program =
+          kind == LOOM_CALL_LIKE_KIND_COMMAND_PROGRAM &&
+          loom_symbol_implements(
+              &state->module->symbols.entries[caller_source_symbol_id],
+              LOOM_SYMBOL_INTERFACE_COMMAND_PROGRAM);
+      if (!loom_target_callgraph_kind_propagates_target(kind) &&
+          !nested_command_program) {
         continue;
       }
       ++state->statistics->call_edges_planned;
@@ -1044,7 +1085,7 @@ static iree_status_t loom_target_callgraph_plan_reachable_rows(
           loom_target_callgraph_prepare_symbol(state, callee_symbol_id));
       const loom_target_callgraph_symbol_t* callee =
           &state->symbols[callee_symbol_id];
-      if (loom_call_like_kind(call) == LOOM_CALL_LIKE_KIND_COMPOSITION ||
+      if (kind == LOOM_CALL_LIKE_KIND_COMPOSITION ||
           callee->authored_target_requirement == NULL) {
         const loom_symbol_ref_t target = callee->function_facts->target_symbol;
         loom_symbol_ref_t caller_target =
@@ -1071,9 +1112,13 @@ static iree_status_t loom_target_callgraph_plan_reachable_rows(
         }
       }
       // An unknown caller supplies no ABI context for external declarations,
-      // and a declaration has no body whose facts need protection.
+      // and a declaration has no body whose facts need protection. A required
+      // target fact still needs proof, so route those declarations through the
+      // common edge validator below.
       if (execution_context->resolved_target.facts == NULL &&
-          !state->symbols[callee_symbol_id].function_facts->has_body) {
+          !state->symbols[callee_symbol_id].function_facts->has_body &&
+          state->symbols[callee_symbol_id]
+                  .function_facts->target_condition_count == 0) {
         continue;
       }
       loom_target_callgraph_context_t* callee_context = NULL;

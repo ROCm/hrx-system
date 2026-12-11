@@ -172,7 +172,8 @@ TEST_F(PipelineConstructionTest, CapturesKeepProtocolAndStorageSeparate) {
       /*source_signature=*/loom_attr_absent(), 0, loom_named_attr_slice_empty(),
       LOOM_STRING_ID_INVALID, loom_named_attr_slice_empty(), worker_symbol,
       arguments, 2, /*signature_flags=*/iree_const_byte_span_empty(), nullptr,
-      0, nullptr, 0, nullptr, 0, LOOM_LOCATION_UNKNOWN, &worker));
+      0, nullptr, 0, loom_parameterized_attr_array_empty(), nullptr, 0,
+      LOOM_LOCATION_UNKNOWN, &worker));
   loom_builder_enter_region(&builder_, worker, loom_func_def_body(worker));
   const auto* captured_channels =
       loom_region_entry_block(loom_func_def_body(worker))->arg_ids;
@@ -208,8 +209,9 @@ TEST_F(PipelineConstructionTest, CapturesKeepProtocolAndStorageSeparate) {
   IREE_ASSERT_OK(loom_pipeline_def_build(
       &builder_, LOOM_PIPELINE_DEF_BUILD_FLAG_HAS_SCOPE,
       LOOM_PIPELINE_SCOPE_KERNEL, 0, 0, loom_symbol_ref_null(), child_symbol,
-      child_arguments, 2, child_arguments + 2, 2, nullptr, 0,
-      LOOM_LOCATION_UNKNOWN, &child));
+      child_arguments, 2, child_arguments + 2, 2,
+      loom_parameterized_attr_array_empty(), nullptr, 0, LOOM_LOCATION_UNKNOWN,
+      &child));
   // Replacing a channel argument can leave formal value IDs out of order.
   // Binding lookup must preserve argument correspondence after such a rewrite.
   auto* child_entry = loom_region_entry_block(loom_pipeline_def_body(child));
@@ -244,7 +246,8 @@ TEST_F(PipelineConstructionTest, CapturesKeepProtocolAndStorageSeparate) {
   const auto pool_type = loom_type_pool();
   IREE_ASSERT_OK(loom_pipeline_def_build(
       &builder_, 0, 0, 0, 0, loom_symbol_ref_null(), Symbol("pipeline"),
-      &pool_type, 1, nullptr, 0, nullptr, 0, LOOM_LOCATION_UNKNOWN, &pipeline));
+      &pool_type, 1, nullptr, 0, loom_parameterized_attr_array_empty(), nullptr,
+      0, LOOM_LOCATION_UNKNOWN, &pipeline));
   auto* body = loom_pipeline_def_body(pipeline);
   const auto pool = loom_region_entry_block(body)->arg_ids[0];
   loom_builder_enter_region(&builder_, pipeline, body);
@@ -615,8 +618,9 @@ TEST_F(PipelineConstructionTest, MemorySelectionsShareBackingNotAllocations) {
   IREE_ASSERT_OK(loom_pipeline_def_build(
       &builder_, LOOM_PIPELINE_DEF_BUILD_FLAG_HAS_SCOPE,
       LOOM_PIPELINE_SCOPE_KERNEL, 0, 0, loom_symbol_ref_null(),
-      Symbol("pipeline"), &pool_type, 1, nullptr, 0, nullptr, 0,
-      LOOM_LOCATION_UNKNOWN, &pipeline));
+      Symbol("pipeline"), &pool_type, 1, nullptr, 0,
+      loom_parameterized_attr_array_empty(), nullptr, 0, LOOM_LOCATION_UNKNOWN,
+      &pipeline));
   auto* body = loom_pipeline_def_body(pipeline);
   const auto incoming_pool = loom_region_entry_block(body)->arg_ids[0];
   loom_builder_enter_region(&builder_, pipeline, body);
@@ -818,7 +822,8 @@ TEST_F(PipelineConstructionTest, SlotGeometryRetainsSpecializationAndPadding) {
     loom_op_t* pipeline;
     IREE_ASSERT_OK(loom_pipeline_def_build(
         &builder_, 0, 0, 0, 0, loom_symbol_ref_null(), Symbol(item.name),
-        argument_types, IREE_ARRAYSIZE(argument_types), nullptr, 0, nullptr, 0,
+        argument_types, IREE_ARRAYSIZE(argument_types), nullptr, 0,
+        loom_parameterized_attr_array_empty(), nullptr, 0,
         LOOM_LOCATION_UNKNOWN, &pipeline));
     loom_builder_enter_region(&builder_, pipeline,
                               loom_pipeline_def_body(pipeline));

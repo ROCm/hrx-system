@@ -24,6 +24,7 @@
 #include "loom/ops/kernel/ops.h"
 #include "loom/ops/low/ops.h"
 #include "loom/ops/op_registry.h"
+#include "loom/ops/target/ops.h"
 #include "loom/ops/test/ops.h"
 #include "loom/ops/test/registry.h"
 #include "loom/ops/view/ops.h"
@@ -795,7 +796,7 @@ command.def public @increment_then_double() launch(%source: buffer, %scratch: bu
   command.return
 }
 
-command.def public @increment_twice() launch(%source: buffer, %scratch: buffer, %target: buffer) {
+command.def public @increment_twice() launch(%source: buffer, %scratch: buffer, %target: buffer) requires [#target.subgroup.size<32>] {
   %count = index.constant 1 : index
   kernel.dispatch @increment[%count](%source, %scratch) : [index](buffer, buffer)
   kernel.dispatch @increment[%count](%scratch, %target) : [index](buffer, buffer)
@@ -834,6 +835,15 @@ command.def public @increment_twice() launch(%source: buffer, %scratch: buffer, 
             mixed.function_op);
   EXPECT_TRUE(loom_low_func_def_isa(twice.function_op));
   EXPECT_TRUE(loom_low_func_def_isa(mixed.function_op));
+  const loom_func_like_t twice_function =
+      loom_func_like_cast(plan.root_module, twice.function_op);
+  ASSERT_TRUE(loom_func_like_has_requires(twice_function));
+  const loom_parameterized_attr_array_t requirements =
+      loom_func_like_requires(twice_function);
+  ASSERT_EQ(requirements.count, 1u);
+  EXPECT_EQ(loom_target_subgroup_size_attr_size(requirements.values[0]), 32);
+  EXPECT_FALSE(loom_func_like_has_requires(
+      loom_func_like_cast(plan.root_module, mixed.function_op)));
   EXPECT_EQ(twice.launch_counts.binding_index, UINT32_MAX);
   EXPECT_EQ(mixed.launch_counts.binding_index, UINT32_MAX);
 

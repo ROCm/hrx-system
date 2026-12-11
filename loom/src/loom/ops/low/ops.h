@@ -161,6 +161,7 @@ LOOM_DEFINE_ATTR_ENUM_TYPED(loom_low_func_def_allocation, 13, loom_low_allocatio
 LOOM_DEFINE_ATTR_ENUM_TYPED(loom_low_func_def_schedule, 14, loom_low_schedule_t)
 LOOM_DEFINE_ATTR_PREDICATE_LIST(loom_low_func_def_predicates, 15)
 LOOM_DEFINE_ATTR_ENUM_TYPED(loom_low_func_def_retain, 16, loom_low_retain_t)
+LOOM_DEFINE_ATTR_PARAMETERIZED_ARRAY(loom_low_func_def_requires, 17)
 LOOM_DEFINE_REGION(loom_low_func_def_body, 0)
 enum loom_low_func_def_build_flag_bits_e {
   LOOM_LOW_FUNC_DEF_BUILD_FLAG_HAS_VISIBILITY = 1u << 0,
@@ -177,7 +178,8 @@ enum loom_low_func_def_build_flag_bits_e {
   LOOM_LOW_FUNC_DEF_BUILD_FLAG_HAS_ABI_ATTRS = 1u << 11,
   LOOM_LOW_FUNC_DEF_BUILD_FLAG_HAS_ABI_LAYOUT = 1u << 12,
   LOOM_LOW_FUNC_DEF_BUILD_FLAG_HAS_EXPORT_ATTRS = 1u << 13,
-  LOOM_LOW_FUNC_DEF_BUILD_FLAG_HAS_PREDICATES = 1u << 14,
+  LOOM_LOW_FUNC_DEF_BUILD_FLAG_HAS_REQUIRES = 1u << 14,
+  LOOM_LOW_FUNC_DEF_BUILD_FLAG_HAS_PREDICATES = 1u << 15,
 };
 typedef uint32_t loom_low_func_def_build_flags_t;
 iree_status_t loom_low_func_def_build(
@@ -205,6 +207,7 @@ iree_status_t loom_low_func_def_build(
     iree_host_size_t result_count,
     const loom_tied_result_t* tied_results,
     iree_host_size_t tied_result_count,
+    loom_optional loom_parameterized_attr_array_t requires_,
     loom_optional const loom_predicate_t* predicates,
     iree_host_size_t predicates_count,
     loom_location_id_t location,
@@ -237,6 +240,7 @@ LOOM_DEFINE_ATTR_ENUM_TYPED(loom_low_kernel_def_allocation, 15, loom_low_allocat
 LOOM_DEFINE_ATTR_ENUM_TYPED(loom_low_kernel_def_schedule, 16, loom_low_schedule_t)
 LOOM_DEFINE_ATTR_PREDICATE_LIST(loom_low_kernel_def_predicates, 17)
 LOOM_DEFINE_ATTR_ENUM_TYPED(loom_low_kernel_def_retain, 18, loom_low_retain_t)
+LOOM_DEFINE_ATTR_PARAMETERIZED_ARRAY(loom_low_kernel_def_requires, 19)
 LOOM_DEFINE_REGION(loom_low_kernel_def_body, 0)
 enum loom_low_kernel_def_build_flag_bits_e {
   LOOM_LOW_KERNEL_DEF_BUILD_FLAG_HAS_RETAIN = 1u << 0,
@@ -255,7 +259,8 @@ enum loom_low_kernel_def_build_flag_bits_e {
   LOOM_LOW_KERNEL_DEF_BUILD_FLAG_HAS_WORKGROUP_CLUSTER_SIZE_Y = 1u << 13,
   LOOM_LOW_KERNEL_DEF_BUILD_FLAG_HAS_WORKGROUP_CLUSTER_SIZE_Z = 1u << 14,
   LOOM_LOW_KERNEL_DEF_BUILD_FLAG_HAS_ABI_LAYOUT = 1u << 15,
-  LOOM_LOW_KERNEL_DEF_BUILD_FLAG_HAS_PREDICATES = 1u << 16,
+  LOOM_LOW_KERNEL_DEF_BUILD_FLAG_HAS_REQUIRES = 1u << 16,
+  LOOM_LOW_KERNEL_DEF_BUILD_FLAG_HAS_PREDICATES = 1u << 17,
 };
 typedef uint32_t loom_low_kernel_def_build_flags_t;
 iree_status_t loom_low_kernel_def_build(
@@ -281,6 +286,7 @@ iree_status_t loom_low_kernel_def_build(
     loom_symbol_ref_t callee,
     const loom_type_t* arg_types,
     iree_host_size_t arg_types_count,
+    loom_optional loom_parameterized_attr_array_t requires_,
     loom_optional const loom_predicate_t* predicates,
     iree_host_size_t predicates_count,
     loom_location_id_t location,
@@ -314,6 +320,7 @@ LOOM_DEFINE_ATTR_ENUM_TYPED(loom_low_func_decl_retain, 16, loom_low_retain_t)
 LOOM_DEFINE_ATTR_ENUM_TYPED(loom_low_func_decl_import_kind, 17, loom_low_func_decl_import_kind_t)
 LOOM_DEFINE_ATTR_STRING(loom_low_func_decl_code_symbol, 18)
 LOOM_DEFINE_ATTR_STRING(loom_low_func_decl_import_module, 19)
+LOOM_DEFINE_ATTR_PARAMETERIZED_ARRAY(loom_low_func_decl_requires, 20)
 enum loom_low_func_decl_build_flag_bits_e {
   LOOM_LOW_FUNC_DECL_BUILD_FLAG_HAS_VISIBILITY = 1u << 0,
   LOOM_LOW_FUNC_DECL_BUILD_FLAG_HAS_RETAIN = 1u << 1,
@@ -332,7 +339,8 @@ enum loom_low_func_decl_build_flag_bits_e {
   LOOM_LOW_FUNC_DECL_BUILD_FLAG_HAS_ABI_ATTRS = 1u << 14,
   LOOM_LOW_FUNC_DECL_BUILD_FLAG_HAS_ABI_LAYOUT = 1u << 15,
   LOOM_LOW_FUNC_DECL_BUILD_FLAG_HAS_EXPORT_ATTRS = 1u << 16,
-  LOOM_LOW_FUNC_DECL_BUILD_FLAG_HAS_PREDICATES = 1u << 17,
+  LOOM_LOW_FUNC_DECL_BUILD_FLAG_HAS_REQUIRES = 1u << 17,
+  LOOM_LOW_FUNC_DECL_BUILD_FLAG_HAS_PREDICATES = 1u << 18,
 };
 typedef uint32_t loom_low_func_decl_build_flags_t;
 iree_status_t loom_low_func_decl_build(
@@ -363,6 +371,7 @@ iree_status_t loom_low_func_decl_build(
     iree_host_size_t result_count,
     const loom_tied_result_t* tied_results,
     iree_host_size_t tied_result_count,
+    loom_optional loom_parameterized_attr_array_t requires_,
     loom_optional const loom_predicate_t* predicates,
     iree_host_size_t predicates_count,
     loom_location_id_t location,

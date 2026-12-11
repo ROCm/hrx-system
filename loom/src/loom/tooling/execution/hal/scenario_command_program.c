@@ -446,18 +446,24 @@ static iree_status_t loom_run_hal_command_scenario_build_wrapper(
   if (loom_symbol_ref_is_valid(target)) {
     build_flags |= LOOM_COMMAND_DEF_BUILD_FLAG_HAS_TARGET;
   }
+  const loom_parameterized_attr_array_t requirements =
+      loom_func_like_requires(program);
+  if (loom_func_like_has_requires(program)) {
+    build_flags |= LOOM_COMMAND_DEF_BUILD_FLAG_HAS_REQUIRES;
+  }
 
   loom_builder_t builder;
   loom_builder_initialize(module, &module->arena, loom_module_block(module),
                           &builder);
   loom_op_t* wrapper_op = NULL;
-  IREE_RETURN_IF_ERROR(loom_command_def_build(
-      &builder, build_flags, /*visibility=*/0, /*retain=*/0, target,
-      wrapper_ref,
-      /*specializations_types=*/NULL,
-      /*specializations_types_count=*/0, binding_types, binding_count,
-      /*predicates=*/NULL, /*predicates_count=*/0, program.op->location,
-      &wrapper_op));
+  IREE_RETURN_IF_ERROR(
+      loom_command_def_build(&builder, build_flags, /*visibility=*/0,
+                             /*retain=*/0, target, wrapper_ref,
+                             /*specializations_types=*/NULL,
+                             /*specializations_types_count=*/0, binding_types,
+                             binding_count, requirements,
+                             /*predicates=*/NULL, /*predicates_count=*/0,
+                             program.op->location, &wrapper_op));
   const loom_func_like_t wrapper = loom_func_like_cast(module, wrapper_op);
   uint16_t wrapper_argument_count = 0;
   const loom_value_id_t* wrapper_arguments =

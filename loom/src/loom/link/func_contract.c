@@ -135,8 +135,15 @@ static iree_status_t loom_link_func_contract_check_value_types(
 
 static bool loom_link_func_contract_attr_present(
     const loom_link_func_contract_t* contract, uint8_t attr_index) {
-  return attr_index != LOOM_ATTR_INDEX_NONE &&
-         !loom_attr_is_absent(contract->attributes[attr_index]);
+  if (attr_index == LOOM_ATTR_INDEX_NONE ||
+      loom_attr_is_absent(contract->attributes[attr_index])) {
+    return false;
+  }
+  if (contract->function &&
+      attr_index == contract->function->requires_attr_index) {
+    return contract->attributes[attr_index].count != 0;
+  }
+  return true;
 }
 
 static iree_status_t loom_link_func_contract_apply_attr(
@@ -157,7 +164,7 @@ static iree_status_t loom_link_func_contract_apply_attr(
   IREE_RETURN_IF_ERROR(loom_ir_remap_attribute(
       remap, source->attributes[source_attr_index], &remapped_attr));
   loom_attribute_t* selected_attr = &selected->attributes[selected_attr_index];
-  if (loom_attr_is_absent(*selected_attr)) {
+  if (!loom_link_func_contract_attr_present(selected, selected_attr_index)) {
     if (mode == LOOM_LINK_FUNC_CONTRACT_APPLY_MERGE) {
       *selected_attr = remapped_attr;
     }

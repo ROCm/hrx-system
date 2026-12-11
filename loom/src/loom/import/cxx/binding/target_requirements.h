@@ -27,8 +27,8 @@ enum class TargetRequirementKind {
   SubgroupSize,
 };
 
-// One target applicability requirement projected from a pure source
-// comparison. The source is retained only for admission diagnostics.
+// One callable target requirement projected from a pure source comparison.
+// The source is retained only for admission diagnostics.
 struct ProjectedTargetRequirement {
   // Existing parameterized target-condition family selected by the query.
   TargetRequirementKind kind;

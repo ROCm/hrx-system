@@ -66,13 +66,15 @@ class FunctionContractVerifyTest : public ::testing::Test {
         &builder_, /*build_flags=*/0, /*visibility=*/0, /*retain=*/0,
         LOOM_STRING_ID_INVALID, LOOM_STRING_ID_INVALID, /*cc=*/0,
         /*effect_contract=*/0, /*temperature=*/0, /*inline_policy=*/0,
-        loom_symbol_ref_null(), /*source_signature=*/loom_attr_absent(),
+        loom_symbol_ref_null(),
+        /*source_signature=*/loom_attr_absent(),
         /*abi=*/0, loom_named_attr_slice_empty(), LOOM_STRING_ID_INVALID,
         loom_named_attr_slice_empty(), symbol, arguments,
         IREE_ARRAYSIZE(arguments),
         /*signature_flags=*/iree_const_byte_span_empty(), results,
         IREE_ARRAYSIZE(results),
         /*tied_results=*/nullptr, /*tied_result_count=*/0,
+        loom_parameterized_attr_array_empty(),
         /*predicates=*/nullptr, /*predicates_count=*/0, LOOM_LOCATION_UNKNOWN,
         out_op));
   }
@@ -253,12 +255,14 @@ TEST_F(FunctionContractVerifyTest, MaterializesStorageAtBufferCallBoundaries) {
       &builder_, /*build_flags=*/0, /*visibility=*/0, /*retain=*/0,
       LOOM_STRING_ID_INVALID, LOOM_STRING_ID_INVALID, /*cc=*/0,
       /*effect_contract=*/0, /*temperature=*/0, /*inline_policy=*/0,
-      loom_symbol_ref_null(), /*source_signature=*/loom_attr_absent(),
+      loom_symbol_ref_null(),
+      /*source_signature=*/loom_attr_absent(),
       /*abi=*/0, loom_named_attr_slice_empty(), LOOM_STRING_ID_INVALID,
       loom_named_attr_slice_empty(), callee, &buffer_type, 1,
       /*signature_flags=*/iree_const_byte_span_empty(),
       /*result_types=*/nullptr, /*result_count=*/0,
       /*tied_results=*/nullptr, /*tied_result_count=*/0,
+      loom_parameterized_attr_array_empty(),
       /*predicates=*/nullptr, /*predicates_count=*/0, LOOM_LOCATION_UNKNOWN,
       &declaration));
   loom_value_id_t tensor_value = LOOM_VALUE_ID_INVALID;

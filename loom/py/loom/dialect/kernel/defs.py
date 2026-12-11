@@ -43,13 +43,16 @@ from loom.dialect.cache import CacheScope, CacheTemporal
 from loom.dialect.combining import CombiningKind
 from loom.dialect.memory import MemorySpace
 from loom.dialect.symbol import Linkage, Retain
-from loom.dialect.target.defs import ExportLinkage
+from loom.dialect.target.defs import (
+    TARGET_REQUIREMENTS_FORMAT,
+    ExportLinkage,
+    target_requirements_attr,
+)
 from loom.dsl import (
     ANY,
     ATTR_TYPE_ENUM,
     ATTR_TYPE_FLAGS,
     ATTR_TYPE_I64,
-    ATTR_TYPE_PARAMETERIZED_ARRAY,
     ATTR_TYPE_STRING,
     COMMAND_EFFECT,
     CONVERGENT,
@@ -265,13 +268,6 @@ _ENTRY_TARGET_FORMAT: list[FormatElement] = [
     ),
 ]
 
-_ENTRY_REQUIRES_FORMAT: list[FormatElement] = [
-    OptionalGroup(
-        [kw("requires"), Attr("requires")],
-        anchor="requires",
-    ),
-]
-
 _ENTRY_EXPORT_FORMAT: list[FormatElement] = [
     OptionalGroup(
         [kw("export"), GLUE, LPAREN, Attr("export_symbol"), GLUE, RPAREN],
@@ -293,6 +289,7 @@ _ENTRY_LAUNCH_FORMAT: list[FormatElement] = [
     Scope(
         [
             FuncArgs("args"),
+            *TARGET_REQUIREMENTS_FORMAT,
             OptionalGroup(
                 [kw("where"), PredicateList("predicates")],
                 anchor="predicates",
@@ -313,12 +310,7 @@ _ENTRY_ATTRS = [
     AttrDef("export_linkage", "enum", enum_def=ExportLinkage, optional=True),
     AttrDef("predicates", "predicate_list", optional=True),
     AttrDef("retain", "enum", enum_def=Retain, optional=True),
-    AttrDef(
-        "requires",
-        ATTR_TYPE_PARAMETERIZED_ARRAY,
-        optional=True,
-        doc=("Typed requirements that select a supported execution mode from the deployment target before its defaults are committed."),
-    ),
+    target_requirements_attr(),
 ]
 
 
@@ -384,7 +376,6 @@ kernel_def = Op(
         *_ENTRY_LINKAGE_FORMAT,
         *_ENTRY_RETAIN_FORMAT,
         *_ENTRY_TARGET_FORMAT,
-        *_ENTRY_REQUIRES_FORMAT,
         *_ENTRY_EXPORT_FORMAT,
         *_ENTRY_CONFIG_FORMAT,
         Region("config"),
@@ -393,7 +384,7 @@ kernel_def = Op(
     ],
     examples=[
         "kernel.def @entry() {\n  %one = index.constant 1 : index\n  kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index\n} launch(%buffer: buffer) {\n  kernel.return\n}",
-        'kernel.def target(@gfx11_generic) requires [#target.subgroup.size<32>] export("matmul") @matmul(%m: index, %n: index) {\n  %one = index.constant 1 : index\n  %threads = index.constant 256 : index\n  kernel.launch.config workgroups(%m, %n, %one) workgroup_size(%threads, %one, %one) : index\n} launch(%lhs: buffer, %rhs: buffer, %out: buffer) {\n  kernel.return\n}',
+        'kernel.def target(@gfx11_generic) export("matmul") @matmul(%m: index, %n: index) {\n  %one = index.constant 1 : index\n  %threads = index.constant 256 : index\n  kernel.launch.config workgroups(%m, %n, %one) workgroup_size(%threads, %one, %one) : index\n} launch(%lhs: buffer, %rhs: buffer, %out: buffer) requires [#target.subgroup.size<32>] {\n  kernel.return\n}',
     ],
 )
 
@@ -2081,7 +2072,6 @@ kernel_decl = Op(
     format=[
         *_ENTRY_RETAIN_FORMAT,
         *_ENTRY_TARGET_FORMAT,
-        *_ENTRY_REQUIRES_FORMAT,
         *_ENTRY_EXPORT_FORMAT,
         SymbolRef("callee"),
         Scope([FuncArgs("workloads")]),
@@ -2089,6 +2079,7 @@ kernel_decl = Op(
         Scope(
             [
                 FuncArgs("args"),
+                *TARGET_REQUIREMENTS_FORMAT,
                 OptionalGroup(
                     [kw("where"), PredicateList("predicates")],
                     anchor="predicates",
@@ -2122,6 +2113,7 @@ kernel_entry_decl = Op(
             symbol_ref=SymbolReference("target", ["target"]),
         ),
         AttrDef("retain", "enum", enum_def=Retain, optional=True),
+        target_requirements_attr(),
     ],
     symbol_def=SymbolDefinition(
         field="callee",
@@ -2136,14 +2128,16 @@ kernel_entry_decl = Op(
         FuncLikeInterface(
             callee="callee",
             target="target",
+            requires="requires",
             args="args",
         )
     ],
+    verify="loom_kernel_entry_decl_verify",
     format=[
         *_ENTRY_RETAIN_FORMAT,
         *_ENTRY_TARGET_FORMAT,
         SymbolRef("callee"),
-        Scope([FuncArgs("args")]),
+        Scope([FuncArgs("args"), *TARGET_REQUIREMENTS_FORMAT]),
     ],
     examples=[
         "kernel.entry.decl @fill(%count: index, %output: buffer)",

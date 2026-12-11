@@ -186,11 +186,25 @@ static iree_status_t loom_target_specialization_apply_root_conditions(
     iree_diagnostic_emitter_t diagnostic_emitter, iree_arena_allocator_t* arena,
     const loom_target_facts_t** inout_facts, bool* out_valid) {
   *out_valid = true;
-  if (!loom_func_like_is_kernel_entry(specialization->function)) {
-    return iree_ok_status();
-  }
   const loom_func_symbol_facts_t* function_facts =
       specialization->function_facts;
+  if (function_facts->target_condition_count == 0) {
+    return iree_ok_status();
+  }
+  const loom_symbol_ref_t function_ref =
+      loom_func_like_callee(specialization->function);
+  IREE_ASSERT_EQ(function_ref.module_id, 0u);
+  IREE_ASSERT_LT(function_ref.symbol_id, module->symbols.count);
+  const loom_symbol_t* function_symbol =
+      &module->symbols.entries[function_ref.symbol_id];
+  if (loom_symbol_implements(function_symbol,
+                             LOOM_SYMBOL_INTERFACE_TEMPLATE_FAMILY |
+                                 LOOM_SYMBOL_INTERFACE_TEMPLATE_PROVIDER)) {
+    // Template requirements filter applicability after an execution root has
+    // selected its target facts. Binding the template's target identity must
+    // not turn those filters into execution-mode selectors.
+    return iree_ok_status();
+  }
   const loom_target_condition_t* rejected_condition = NULL;
   const loom_target_facts_t* refined_facts = NULL;
   IREE_RETURN_IF_ERROR(loom_target_conditions_specialize(

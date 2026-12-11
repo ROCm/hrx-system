@@ -68,7 +68,8 @@ class KernelSpecializationTest : public ::testing::TestWithParam<bool> {
     loom_op_t* definition = nullptr;
     IREE_ASSERT_OK(loom_pipeline_def_build(
         &builder, 0, 0, 0, 0, loom_symbol_ref_null(), {0, symbol}, &index_type,
-        1, binding_types, 2, nullptr, 0, LOOM_LOCATION_UNKNOWN, &definition));
+        1, binding_types, 2, loom_parameterized_attr_array_empty(), nullptr, 0,
+        LOOM_LOCATION_UNKNOWN, &definition));
     auto* body = loom_pipeline_def_body(definition);
     auto* block = loom_region_entry_block(body);
     const auto staged = block->arg_ids[0];

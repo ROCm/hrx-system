@@ -612,6 +612,7 @@ static iree_status_t loom_testbench_case_command_program_build_impl(
       loom_symbol_ref_null(), root_ref,
       /*specializations_types=*/NULL,
       /*specializations_types_count=*/0, binding_types, build->binding_count,
+      loom_parameterized_attr_array_empty(),
       /*predicates=*/NULL, /*predicates_count=*/0,
       build->case_plan->op->location, &program_op));
   const loom_func_like_t program =

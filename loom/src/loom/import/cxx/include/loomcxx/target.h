@@ -43,9 +43,11 @@ enum class feature : unsigned char {
 namespace subgroup {
 
 // Reads the selected target's subgroup width in launch configuration code or
-// a trailing loom::where template applicability contract. This is a
-// compilation input, unlike loom::kernel::subgroup::size(), which queries the
-// executing kernel topology.
+// a trailing loom::where callable target contract. Execution roots may select
+// a supported width; nested invocations and template matching prove the width
+// already selected by their effective context. This is a compilation input,
+// unlike loom::kernel::subgroup::size(), which queries the executing kernel
+// topology.
 [[loom::op("target.subgroup.size")]] unsigned size();
 
 }  // namespace subgroup

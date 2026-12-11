@@ -124,7 +124,8 @@ class AmdgpuWaitPlanTest : public ::testing::Test {
         &builder_, LOOM_LOW_FUNC_DEF_BUILD_FLAG_HAS_INLINE_POLICY, 0, 0, 0, 0,
         0, LOOM_INLINE_POLICY_NOINLINE, 0, 0, descriptor_set, {}, 0, {}, {},
         LOOM_STRING_ID_INVALID, {}, {0, helper_symbol}, nullptr, 0, nullptr, 0,
-        nullptr, 0, nullptr, 0, LOOM_LOCATION_UNKNOWN, &helper));
+        nullptr, 0, loom_parameterized_attr_array_empty(), nullptr, 0,
+        LOOM_LOCATION_UNKNOWN, &helper));
     call_target_ = loom_low_func_def_callee(helper);
     loom_builder_t helper_builder;
     loom_builder_initialize(
@@ -146,7 +147,8 @@ class AmdgpuWaitPlanTest : public ::testing::Test {
     IREE_ASSERT_OK(loom_low_func_def_build(
         &builder_, 0, 0, 0, 0, 0, 0, 0, 0, 0, descriptor_set, {}, 0, {}, {},
         LOOM_STRING_ID_INVALID, {}, {0, symbol}, argument_types, 4, nullptr, 0,
-        nullptr, 0, nullptr, 0, LOOM_LOCATION_UNKNOWN, &function));
+        nullptr, 0, loom_parameterized_attr_array_empty(), nullptr, 0,
+        LOOM_LOCATION_UNKNOWN, &function));
     loom_block_t* block =
         loom_region_entry_block(loom_low_func_def_body(function));
     block_.block = block;

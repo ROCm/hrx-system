@@ -12,10 +12,20 @@ expanding or rewriting those records; contextual query ops read that active
 fact scope and remain dynamic when no value is established.
 """
 
-from loom.assembly import COLON, AttrDict, ResultType, SymbolRef, TemplateParam
+from loom.assembly import (
+    COLON,
+    Attr,
+    AttrDict,
+    OptionalGroup,
+    ResultType,
+    SymbolRef,
+    TemplateParam,
+    kw,
+)
 from loom.dsl import (
     ATTR_TYPE_ENUM,
     ATTR_TYPE_I64,
+    ATTR_TYPE_PARAMETERIZED_ARRAY,
     ATTR_TYPE_STRING,
     CONTEXTUAL,
     INDEX,
@@ -60,6 +70,30 @@ target_subgroup_size_attr = ParameterizedAttrDef(
     target_condition="loom_target_subgroup_size_condition",
     doc="Requires the active function-version facts to establish this subgroup size.",
 )
+
+
+def target_requirements_attr() -> AttrDef:
+    """Returns the shared optional func-like target-requirements attribute."""
+    return AttrDef(
+        "requires",
+        ATTR_TYPE_PARAMETERIZED_ARRAY,
+        optional=True,
+        elide_empty=True,
+        doc=(
+            "Typed requirements over effective target facts. Independently "
+            "specialized execution roots may select a satisfying mode before "
+            "target defaults; invocation and template applicability prove the "
+            "requirements without changing facts."
+        ),
+    )
+
+
+TARGET_REQUIREMENTS_FORMAT = [
+    OptionalGroup(
+        [kw("requires"), Attr("requires")],
+        anchor="requires",
+    ),
+]
 
 # ============================================================================
 # Shared enums
