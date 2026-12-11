@@ -323,10 +323,10 @@ func.def noinline @read_wave() -> (i32) requires [#target.subgroup.size<32>] {
   func.return %value : i32
 }
 
-kernel.def @write_wave() {
+kernel.def @write_wave() requires [#target.subgroup.size<32>] {
   %c1 = index.constant 1 : index
   kernel.launch.config workgroups(%c1, %c1, %c1) workgroup_size(%c1, %c1, %c1) : index
-} launch() requires [#target.subgroup.size<32>] {
+} launch() {
   %value = func.call @read_wave() : () -> (i32)
   test.use %value : i32
   kernel.return
@@ -347,10 +347,10 @@ func.def noinline @read_wave() -> (i32) requires [#target.subgroup.size<32>] {
   func.return %value : i32
 }
 
-kernel.def @write_wave() {
+kernel.def @write_wave() requires [#target.subgroup.size<32>] {
   %c1 = index.constant 1 : index
   kernel.launch.config workgroups(%c1, %c1, %c1) workgroup_size(%c1, %c1, %c1) : index
-} launch() requires [#target.subgroup.size<32>] {
+} launch() {
   %value = func.call pure @read_wave() : () -> (i32)
   test.use %value : i32
   kernel.return

@@ -219,8 +219,8 @@ TEST_F(OpEraseTest, KernelDeclarationDropsBothOwnedSignatures) {
       &builder, LOOM_KERNEL_DECL_BUILD_FLAG_HAS_REQUIRES, /*retain=*/0,
       loom_symbol_ref_null(), LOOM_STRING_ID_INVALID,
       /*export_linkage=*/0, callee, argument_types,
-      IREE_ARRAYSIZE(argument_types), argument_types,
       IREE_ARRAYSIZE(argument_types), loom_parameterized_attr_array_empty(),
+      argument_types, IREE_ARRAYSIZE(argument_types),
       /*predicates=*/nullptr,
       /*predicates_count=*/0, LOOM_LOCATION_UNKNOWN, &declaration));
   const loom_func_like_t function = loom_func_like_cast(module_, declaration);

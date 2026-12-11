@@ -118,8 +118,9 @@ class ResolveLaunchesTest : public ::testing::Test {
         &module_builder_, LOOM_KERNEL_DECL_BUILD_FLAG_HAS_REQUIRES,
         /*retain=*/0, loom_symbol_ref_null(), LOOM_STRING_ID_INVALID,
         /*export_linkage=*/0, symbol, &workload_type, 1,
+        loom_attr_as_parameterized_array(requirements),
         /*args_types=*/nullptr,
-        /*args_types_count=*/0, loom_attr_as_parameterized_array(requirements),
+        /*args_types_count=*/0,
         /*predicates=*/nullptr,
         /*predicates_count=*/0, LOOM_LOCATION_UNKNOWN, &declaration));
     return symbol;

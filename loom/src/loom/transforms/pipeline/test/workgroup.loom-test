@@ -63,11 +63,11 @@ pipeline.def<kernel> retain target(@device) @wide_group() run(%width: index, %ou
 // ----
 test.target<low_core> @device {subgroup_size = 64}
 
-kernel.def retain target(@device) @wide_group() {
+kernel.def retain target(@device) @wide_group() requires [#target.subgroup.size<64>] {
   %9 = index.constant 1 : index
   %15 = index.constant 256 : index
   kernel.launch.config workgroups(%9, %9, %9) workgroup_size(%15, %9, %9) : index
-} launch(%width: index, %output: buffer) requires [#target.subgroup.size<64>] where [eq(%width, 256)] {
+} launch(%width: index, %output: buffer) where [eq(%width, 256)] {
   %13 = index.constant 0 : offset
   %14 = buffer.view %output[%13] : buffer -> view<256xi32>
   %thread = kernel.workitem.id<x> : index

@@ -169,7 +169,7 @@ void kernel_wave64(unsigned value)
 }
 
 // ----
-kernel.def @kernel_wave64() {
+kernel.def @kernel_wave64() requires [#target.subgroup.size<64>] {
   %1 = index.constant 1 : index
   %2 = index.constant 1 : index
   %3 = index.constant 1 : index
@@ -177,7 +177,7 @@ kernel.def @kernel_wave64() {
   %5 = index.constant 1 : index
   %6 = index.constant 1 : index
   kernel.launch.config workgroups(%1, %2, %3) workgroup_size(%4, %5, %6) : index
-} launch(%value: i32) requires [#target.subgroup.size<64>] {
+} launch(%value: i32) {
   kernel.return
 }
 

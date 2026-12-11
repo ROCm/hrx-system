@@ -1093,7 +1093,7 @@ func.def pure @implementation_only(%value: index) -> (index) {
   func.return %value : index
 }
 
-kernel.def target(@dispatch_target) @dispatch_rows(%count_source: buffer) {
+kernel.def target(@dispatch_target) @dispatch_rows(%count_source: buffer) requires [#target.subgroup.size<64>] {
   %count_byte_offset = index.constant 0 : offset
   %element_count_i32 = buffer.load.i8.u %count_source[%count_byte_offset]
   %element_count = index.cast %element_count_i32 : i32 to index
@@ -1103,7 +1103,7 @@ kernel.def target(@dispatch_target) @dispatch_rows(%count_source: buffer) {
   %rounded_count = func.call pure @configuration_only(%element_count) : (index) -> (index)
   %workgroup_count = index.div %rounded_count, %subgroup_size : index
   kernel.launch.config workgroups(%element_count, %two, %one) workgroup_size(%subgroup_size, %one, %one) cluster_size(%one, %two, %one) : index
-} launch(%stride: index, %rows: index, %source: tensor<[%rows]xi32>) requires [#target.subgroup.size<64>] where [multiple_of(%rows, 16), multiple_of(%stride, 4)] {
+} launch(%stride: index, %rows: index, %source: tensor<[%rows]xi32>) where [multiple_of(%rows, 16), multiple_of(%stride, 4)] {
   %unused = func.call @implementation_only(%stride) : (index) -> (index)
   kernel.return
 }

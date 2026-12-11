@@ -16,11 +16,11 @@ kernel.def target(@target) @default_subgroup_size() {
   kernel.return
 }
 
-kernel.def target(@target) @required_subgroup_size() {
+kernel.def target(@target) @required_subgroup_size() requires [#target.subgroup.size<64>] {
   %c1 = index.constant 1 : index
   %size = kernel.subgroup.size : index
   kernel.launch.config workgroups(%c1, %c1, %c1) workgroup_size(%size, %c1, %c1) : index
-} launch(%output: buffer) requires [#target.subgroup.size<64>] {
+} launch(%output: buffer) {
   %size = kernel.subgroup.size : index
   %value = index.cast %size : index to i32
   %result = vector.from_elements %value : vector<1xi32>
@@ -52,9 +52,9 @@ low.kernel.def target<amdgpu.rdna3_5.core>(@target) abi_layout({constant_count =
 amdgpu.target<gfx1151> @target
 
 // ERROR@+1: TARGET/099 {function_name="unsupported_subgroup_size", condition_name="target.subgroup.size", target_name="gfx1151"}
-kernel.def target(@target) @unsupported_subgroup_size() {
+kernel.def target(@target) @unsupported_subgroup_size() requires [#target.subgroup.size<16>] {
   %c1 = index.constant 1 : index
   kernel.launch.config workgroups(%c1, %c1, %c1) workgroup_size(%c1, %c1, %c1) : index
-} launch() requires [#target.subgroup.size<16>] {
+} launch() {
   kernel.return
 }

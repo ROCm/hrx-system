@@ -683,10 +683,10 @@ func.def @device_helper() requires [#target.subgroup.size<32>] {
   func.return
 }
 
-kernel.def @device_kernel() {
+kernel.def @device_kernel() requires [#target.subgroup.size<32>] {
   %one = index.constant 1 : index
   kernel.launch.config workgroups(%one, %one, %one) workgroup_size(%one, %one, %one) : index
-} launch() requires [#target.subgroup.size<32>] {
+} launch() {
   func.call @device_helper() : ()
   kernel.return
 }

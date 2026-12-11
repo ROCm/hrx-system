@@ -1001,9 +1001,9 @@ static iree_status_t loom_run_hal_testbench_scenario_build_function_adapter(
       &builder, build_flags, /*linkage=*/0, /*retain=*/0, target,
       LOOM_STRING_ID_INVALID,
       /*export_linkage=*/0, adapter_ref, /*config_arg_types=*/NULL,
-      /*config_arg_types_count=*/0, argument_types, adapted_argument_count,
-      requirements, predicates, predicate_count, function.op->location,
-      &adapter_op));
+      /*config_arg_types_count=*/0, requirements, argument_types,
+      adapted_argument_count, predicates, predicate_count,
+      function.op->location, &adapter_op));
   module->symbols.entries[adapter_ref.symbol_id].flags |=
       LOOM_SYMBOL_FLAG_PUBLIC;
 

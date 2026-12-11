@@ -755,8 +755,8 @@ static iree_status_t loom_link_kernel_config_build_ir_declaration(
     IREE_RETURN_IF_ERROR(loom_kernel_decl_build(
         builder, build_flags, loom_kernel_def_retain(source_op), target,
         export_symbol, loom_kernel_def_export_linkage(source_op), target_callee,
-        workload_types, source_workloads.count, argument_types,
-        source_argument_count, requirements, /*predicates=*/NULL,
+        workload_types, source_workloads.count, requirements, argument_types,
+        source_argument_count, /*predicates=*/NULL,
         /*predicates_count=*/0, location, out_declaration));
   }
 

@@ -632,6 +632,57 @@ command.def public @dispatch() launch() {
   }
 }
 
+TEST(TargetCmdSpecializationTest,
+     KernelRequirementFactsReachLaunchConfiguration) {
+  TargetEnvironmentPtr target_environment = CreateAmdgpuTargetEnvironment();
+  ContextPtr context = CreateAmdgpuContext(target_environment.get());
+  WorkspacePtr workspace = CreateWorkspace();
+  TargetProfilePtr profile =
+      CreateTargetProfile(target_environment.get(), "gfx1151");
+  SourcePtr source = CreateTextSource("required_launch_config.loom", R"(
+kernel.def @record_subgroup_size() requires [#target.subgroup.size<64>] {
+  %size = target.subgroup.size : index
+  %c1 = index.constant 1 : index
+  kernel.launch.config workgroups(%size, %c1, %c1) workgroup_size(%size, %c1, %c1) : index
+} launch() {
+  kernel.return
+}
+
+command.def public @dispatch() launch() {
+  kernel.launch @record_subgroup_size() : ()
+  command.return
+}
+)");
+  ModulePtr module =
+      DeserializeModule(context.get(), workspace.get(), source.get());
+  const loomc_string_view_t root = loomc_make_cstring_view("dispatch");
+  const loomc_cmd_program_module_options_t options = {
+      .type = LOOMC_STRUCTURE_TYPE_CMD_PROGRAM_MODULE_OPTIONS,
+      .structure_size = sizeof(options),
+      .provider_name = loomc_make_cstring_view("required_launch_config"),
+      .root_symbols = &root,
+      .root_symbol_count = 1,
+      .artifact_flags = LOOMC_EMIT_ARTIFACT_FLAG_TARGET_LISTING,
+      .target_profile = profile.get(),
+  };
+  loomc_product_t* product = nullptr;
+  loomc_result_t* result = nullptr;
+  LOOMC_ASSERT_OK(loomc_cmd_program_product_build_module(
+      workspace.get(), module.get(), &options, loomc_allocator_system(),
+      &product, &result));
+  ProductPtr product_owner(product);
+  ResultPtr result_owner(result);
+  ExpectSucceededResult(result_owner.get());
+
+  const loomc_artifact_t* listing =
+      FindArtifact(result_owner.get(), LOOMC_ARTIFACT_KIND_TEXT,
+                   LOOMC_ARTIFACT_FORMAT_CMD_PROGRAM_LISTING);
+  ASSERT_NE(listing, nullptr);
+  const std::string text = ToString(listing->contents);
+  EXPECT_NE(text.find("cmd.constant.u32 64"), std::string::npos) << text;
+  EXPECT_EQ(text.find("target.subgroup.size"), std::string::npos) << text;
+}
+
 class CommandTargetIdentityTest : public ::testing::TestWithParam<bool> {};
 
 TEST_P(CommandTargetIdentityTest,

@@ -1192,8 +1192,8 @@ static iree_status_t loom_cmd_launch_count_build_kernel(
       builder, build_flags, /*linkage=*/0, /*retain=*/0, plan->target,
       LOOM_STRING_ID_INVALID,
       /*export_linkage=*/0, kernel_ref, /*config_arg_types=*/NULL,
-      /*config_arg_types_count=*/0, argument_types, argument_count,
-      loom_parameterized_attr_array_empty(),
+      /*config_arg_types_count=*/0, loom_parameterized_attr_array_empty(),
+      argument_types, argument_count,
       /*predicates=*/NULL, /*predicates_count=*/0, location, &kernel_op));
   const loom_func_like_t kernel = loom_func_like_cast(module, kernel_op);
   uint16_t kernel_argument_count = 0;
