@@ -11,7 +11,8 @@ from __future__ import annotations
 from typing import Literal
 
 from loom.dialect.vector import defs as vector
-from loom.target.arch.amd.xdna.aie.floating_dot import constant, dot_terms, register_op
+from loom.target.arch.amd.xdna.aie.arithmetic import constant, register_op
+from loom.target.arch.amd.xdna.aie.floating_dot import dot_terms
 from loom.target.arch.amd.xdna.aie2p.contracts.data_path import (
     BF16_CONVERSION_ROUNDING,
     vector_data_path_control,

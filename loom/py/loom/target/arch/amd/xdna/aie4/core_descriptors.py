@@ -194,7 +194,40 @@ def _transfers(*, register_offset: bool) -> tuple[Operation, ...]:
 _MMAC = "MMAC_i_mmac_i_X_Z_mDM_imm"
 _PRODUCT = (Register("acc_dst", "dm"),)
 _FACTORS = (Register("src1", "x"), Register("c", "rv8"), Register("zb", "zb"))
+_R_SOURCES = (Register("s0", "r"), Register("s1", "r"))
+_R_RESULT = (Register("d0", "r"),)
 _OPERATIONS = (
+    Operation("mov.r.long", "MOVXM_lng_cg", (Register("dst", "r"),)),
+    Operation(
+        "mov.dj.r",
+        "MOV_alu_mv_mv_mv_scl",
+        (Register("dst", "dj"),),
+        (Register("src", "r"),),
+    ),
+    *(
+        Operation(
+            f"add.{bank}", "ADDM_NC_mv_add_rr", (Register("dst", bank),), _R_SOURCES
+        )
+        for bank in ("r", "dj")
+    ),
+    Operation("mac.r", "MAC", _R_RESULT, (Register("a0", "r"), *_R_SOURCES)),
+    *(
+        Operation(f"{form.lower()}.r", form, _R_RESULT, _R_SOURCES)
+        for form in ("SUB", "MUL", "LSHL", "AND")
+    ),
+    *(
+        Operation(f"cmp.{name}", form, _R_RESULT, _R_SOURCES[:count])
+        for name, form, count in (
+            ("eqz", "EQZ", 1),
+            ("nez", "NEZ", 1),
+            ("eq", "EQ", 2),
+            ("ne", "NE", 2),
+            ("slt", "LT", 2),
+            ("sge", "GE", 2),
+            ("ult", "LTU", 2),
+            ("uge", "GEU", 2),
+        )
+    ),
     Operation("mov.r", "MOVA", (Register("dst", "r"),)),
     Operation(
         "add.r.imm",
@@ -453,6 +486,7 @@ def _descriptors():
                 ),
             )
         )
+        operand_names = [o.field_name for o in operands]
         branch = _ENCODINGS[op.form].delay_slot_count != 0
         assignment = any(d.OperandFlag.STATE_WRITE in x.flags for x in operands)
         descriptors.append(
@@ -473,6 +507,14 @@ def _descriptors():
                     else d.InstructionClass.OTHER,
                 ),
                 operands=tuple(operands),
+                constraints=tuple(
+                    d.Constraint(
+                        d.ConstraintKind.TIED,
+                        operand_names.index(tie.definition),
+                        operand_names.index(tie.use),
+                    )
+                    for tie in _FORMS[op.form].ties
+                ),
                 schedule_class=timing.name.lower(),
                 effects=effects,
                 flags=(d.DescriptorFlag.STATE_ASSIGNMENT,) if assignment else (),
