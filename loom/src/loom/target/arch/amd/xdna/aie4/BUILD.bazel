@@ -211,8 +211,10 @@ loom_cc_library(
         "//loom/src/loom/codegen/low/lower",
         "//loom/src/loom/ops/low",
         "//loom/src/loom/ops/vector",
+        "//loom/src/loom/target:legalization",
         "//loom/src/loom/target/arch/amd/xdna:error_defs",
         "//loom/src/loom/target/arch/amd/xdna/aie:matrix",
+        "//loom/src/loom/target/arch/amd/xdna/aie:vector_memory",
     ],
 )
 

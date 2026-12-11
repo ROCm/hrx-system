@@ -9,6 +9,7 @@
 #include "loom/ops/low/ops.h"
 #include "loom/ops/vector/ops.h"
 #include "loom/target/arch/amd/xdna/aie/matrix.h"
+#include "loom/target/arch/amd/xdna/aie/vector_memory.h"
 #include "loom/target/arch/amd/xdna/aie4/core_contract.h"
 #include "loom/target/arch/amd/xdna/aie4/core_contract_lower_rules.h"
 #include "loom/target/arch/amd/xdna/aie4/core_descriptors.h"
@@ -109,6 +110,11 @@ static const loom_aie_matrix_rules_t kMatrix = {
 };
 #undef LOOM_AIE4_BYTE_PRODUCT
 
+static bool loom_aie4_is_matrix_accumulator(loom_scalar_type_t element,
+                                            uint64_t lanes) {
+  return element == LOOM_SCALAR_TYPE_I32 && lanes == 64;
+}
+
 // Floating arithmetic reads and writes a Y register even when the source
 // only observes its low lanes. Reserving the pair keeps a running F32 sum
 // in place. Transfers still touch exactly the bytes in the source view.
@@ -119,7 +125,7 @@ static uint16_t loom_aie4_vector_class(loom_type_t type, uint16_t* out_units) {
     return UINT16_MAX;
   }
   const loom_scalar_type_t element = loom_type_element_type(type);
-  if (element == LOOM_SCALAR_TYPE_I32 && lanes == 64) {
+  if (loom_aie4_is_matrix_accumulator(element, lanes)) {
     *out_units = kMatrix.accumulator_units;
     return kMatrix.accumulator_class;
   }
@@ -228,7 +234,56 @@ static const loom_low_lower_function_storage_mapping_t kStorage[] = {
      LOOM_LOW_LOWER_FUNCTION_STORAGE_SOURCE_SCALAR_VIEW},
 };
 
+// The matrix contract owns both halves of a CM transfer, including the
+// displacement range of the second half. X/Y packets cannot form that value.
+static bool loom_aie4_match_vector_memory(
+    const loom_target_legalizer_entry_t* entry,
+    const loom_target_legalization_context_t* context, const loom_op_t* op) {
+  const loom_type_t type = loom_module_value_type(
+      context->module, entry->root_kind == LOOM_OP_VECTOR_STORE
+                           ? loom_vector_store_value(op)
+                           : loom_vector_load_result(op));
+  return loom_type_rank(type) != 1 ||
+         !loom_aie4_is_matrix_accumulator(
+             loom_type_element_type(type),
+             loom_type_dim_static_size_at(type, 0));
+}
+
+static const loom_target_legalizer_rule_t kCoreRules[] = {
+    {.root_kind = LOOM_OP_VECTOR_LOAD,
+     .match = loom_aie4_match_vector_memory,
+     .legalize = loom_aie_legalize_vector_memory},
+    {.flags = LOOM_TARGET_LEGALIZER_ENTRY_FLAG_REWRITE_LEGAL,
+     .root_kind = LOOM_OP_VECTOR_STORE,
+     .match = loom_aie4_match_vector_memory,
+     .legalize = loom_aie_legalize_vector_memory},
+};
+const loom_target_legalizer_provider_t loom_aie4_core_legalizer = {
+    .name = IREE_SVL("aie4"),
+    .scope = {.descriptor_set_stable_id = AIE4_CORE_DESCRIPTOR_SET_ID},
+    .strategy = LOOM_TARGET_LEGALIZER_STRATEGY_TARGET,
+    .rules = kCoreRules,
+    .rule_count = IREE_ARRAYSIZE(kCoreRules),
+};
+
+// Transfers range from 128 bits through a pair of X registers. Projected
+// contracts choose the lane count that fits every edge of a computation.
+static const uint16_t kPacketBitCounts[] = {128, 256, 512, 1024};
+static const uint16_t kPacketLaneCounts[] = {128, 64, 32, 16, 8, 4, 2};
+static const loom_target_vector_packet_policy_t kPacketPolicy = {
+    .native_bit_counts = kPacketBitCounts,
+    .native_lane_counts = kPacketLaneCounts,
+    .native_bit_count_count = IREE_ARRAYSIZE(kPacketBitCounts),
+    .native_lane_count_count = IREE_ARRAYSIZE(kPacketLaneCounts),
+    .index_bit_count = 32,
+    .offset_bit_count = 32,
+    .flags = LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_MEMORY_ROOT_COMPONENTS |
+             LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_NO_PRIVATE_STAGING |
+             LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_REPLAY_REQUIRES_CONTRACT,
+};
+
 static const loom_low_lower_policy_t kCore = {
+    .vector_packet_policy = &kPacketPolicy,
     .function_storage = {kStorage, IREE_ARRAYSIZE(kStorage)},
     .name = IREE_SVL("amd-xdna-aie4-core-low-lower"),
     .error_catalog = &loom_xdna_error_catalog,

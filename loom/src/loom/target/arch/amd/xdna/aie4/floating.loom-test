@@ -135,3 +135,35 @@ func.def @finite_is_not_normal(%a: f32, %b: f32) -> (f32) {
   %sum = scalar.addf<nnan|ninf> %a, %b : f32
   func.return %sum : f32
 }
+
+// ====
+
+// RUN: emit source-low output=low
+
+aie4.target<core> @core
+
+// Both memory packets must retain their input before the first store.
+// The row-major aliases disappear when the cast is projected onto them.
+func.def target(@core) @expand_rows(%storage: buffer) {
+  %aligned = buffer.assume.alignment %storage {minimum_alignment = 128} : buffer
+  %origin = index.constant 0 : offset
+  %src = buffer.view %aligned[%origin] : buffer -> view<48xbf16>
+  %dst = buffer.view %aligned[%origin] : buffer -> view<48xf32>
+  %input = vector.load %src[0] : view<48xbf16> -> vector<48xbf16>
+  %rows = vector.bitcast %input : vector<48xbf16> to vector<3x16xbf16>
+  %wide = vector.extf %rows : vector<3x16xbf16> to vector<3x16xf32>
+  %result = vector.bitcast %wide : vector<3x16xf32> to vector<48xf32>
+  vector.store %result, %dst[0] : vector<48xf32>, view<48xf32>
+  func.return
+}
+
+// ----
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @expand_rows(%aligned: reg<aie4.p>) asm {
+  %16 = load.x %aligned, 0
+  %17 = vextf.bf16 %16
+  %18 = load.x.256 %aligned, 64
+  %19 = vextf.bf16 %18
+  store.y %17, %aligned, 0
+  store.y.512 %19, %aligned, 128
+  return
+}

@@ -1176,7 +1176,7 @@ static iree_status_t loom_vector_packet_store_lane_count_is_supported(
     loom_target_legalization_context_t* context, const loom_op_t* op,
     const loom_target_vector_packet_policy_t* policy,
     const loom_vector_memory_footprint_t* footprint, uint32_t store_lane_count,
-    uint32_t lane_count, bool computed_packet, bool* out_supported) {
+    uint32_t lane_count, bool allow_scalar_transfers, bool* out_supported) {
   *out_supported = false;
   if (lane_count == 0 || lane_count > store_lane_count) {
     return iree_ok_status();
@@ -1195,7 +1195,7 @@ static iree_status_t loom_vector_packet_store_lane_count_is_supported(
   const bool scalar_memory_for_compute = iree_any_bit_set(
       policy->flags,
       LOOM_TARGET_VECTOR_PACKET_POLICY_FLAG_SCALAR_MEMORY_FOR_COMPUTE);
-  if (computed_packet && scalar_memory_for_compute) {
+  if (allow_scalar_transfers && scalar_memory_for_compute) {
     // Scalar-memory targets consume native computation through narrower
     // stores. A missing vector memory instruction must not force those
     // producers to be replayed at scalar width.
@@ -1228,7 +1228,7 @@ static iree_status_t loom_vector_packet_store_lane_count_is_supported(
   return iree_ok_status();
 }
 
-iree_status_t loom_vector_packet_store_supports_lane_count(
+iree_status_t loom_vector_packet_store_supports_partition(
     loom_target_legalization_context_t* context, const loom_op_t* op,
     const loom_target_vector_packet_policy_t* policy, uint32_t lane_count,
     bool* out_supported) {
@@ -1259,9 +1259,22 @@ iree_status_t loom_vector_packet_store_supports_lane_count(
           context, &footprint, &scalar_origin_shape)) {
     return iree_ok_status();
   }
-  return loom_vector_packet_store_lane_count_is_supported(
+  const uint32_t tail = store_lane_count % lane_count;
+  // An uneven component may own the store only when its full packets and
+  // tail are all vector transfers. Otherwise the store planner can choose a
+  // wider prefix and handle the remaining scalar lanes at the end.
+  if (tail == 1) {
+    return iree_ok_status();
+  }
+  IREE_RETURN_IF_ERROR(loom_vector_packet_store_lane_count_is_supported(
       context, op, policy, &footprint, store_lane_count, lane_count,
-      /*computed_packet=*/true, out_supported);
+      /*allow_scalar_transfers=*/tail == 0, out_supported));
+  if (*out_supported && tail != 0) {
+    return loom_vector_packet_store_lane_count_is_supported(
+        context, op, policy, &footprint, store_lane_count, tail,
+        /*allow_scalar_transfers=*/false, out_supported);
+  }
+  return iree_ok_status();
 }
 
 // Stores an exact retained partition without rebuilding and re-slicing its
@@ -1493,8 +1506,20 @@ iree_status_t loom_vector_packet_legalize_store(
         source_partition, out_rewritten);
   }
   loom_vector_packet_shape_t shape = {0};
-  const bool requires_packet_shape = loom_vector_packet_shape_from_type(
+  bool requires_packet_shape = loom_vector_packet_shape_from_type(
       context, policy, store_footprint.vector_type, &shape);
+  // When a legal native-width store opts into rewriting, consume an existing
+  // packet tuple directly. An intact register can already be stored whole.
+  if (requires_packet_shape && context->contract_query_result &&
+      context->contract_query_result->outcome ==
+          LOOM_TARGET_CONTRACT_QUERY_LEGAL) {
+    uint32_t native_lane_count = 0;
+    if (loom_vector_packet_maximum_chunk_lane_count(
+            policy, store_footprint.vector_type, &native_lane_count) &&
+        shape.lane_count <= native_lane_count) {
+      requires_packet_shape = false;
+    }
+  }
   if (has_vector_packet_components &&
       (!requires_packet_shape ||
        (scalar_memory_for_compute && partition_has_computed_packets))) {

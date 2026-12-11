@@ -97,6 +97,28 @@ product to a tile in the output buffer. The worker can read back the
 updated words immediately. The example uses `buffer.assume.noalias`
 because the two writable buffers occupy disjoint memory.
 
+## Wide conversions
+
+AIE2P and AIE4 split a dense BF16 or FP16 conversion across registers
+when the input or output exceeds one register group. Write the logical
+shape in Loom. For example, a worker can expand three contiguous rows
+in place when the binding has space for the F32 result.
+
+```loom
+%src = buffer.view %storage[%origin] : buffer -> view<3x16xbf16>
+%dst = buffer.view %storage[%origin] : buffer -> view<3x16xf32>
+%rows = vector.load %src[0, 0] : view<3x16xbf16> -> vector<3x16xbf16>
+%wide = vector.extf %rows : vector<3x16xbf16> to vector<3x16xf32>
+vector.store %wide, %dst[0, 0] : vector<3x16xf32>, view<3x16xf32>
+```
+
+The load observes all 48 original lanes. The worker converts 32 lanes
+and then 16, keeping the last row safe before the first overlapping
+write. Transfer alignment comes from the placed tile address and the
+view offset. It adds no alignment requirement to the external binding.
+The [conversion example](https://github.com/ROCm/hrx-system/blob/main/loom/target/amd/xdna/test/native/floating_conversion.loom)
+compares the result bit for bit with a backwards scalar loop.
+
 ## Floating-point dot products
 
 Use `vector.dot2f` to accumulate adjacent pairs of BF16 or FP16
