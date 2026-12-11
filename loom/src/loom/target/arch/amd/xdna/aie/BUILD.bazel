@@ -43,6 +43,19 @@ loom_cc_library(
 )
 
 loom_cc_library(
+    name = "interleave",
+    srcs = ["interleave.c"],
+    hdrs = ["interleave.h"],
+    visibility = ["//loom/src/loom/target/arch/amd/xdna:__subpackages__"],
+    deps = [
+        ":register_op",
+        "//loom/src/loom/codegen/low/lower",
+        "//loom/src/loom/ops/vector",
+        "//runtime/src/iree/base/internal",
+    ],
+)
+
+loom_cc_library(
     name = "loop_issue",
     hdrs = ["loop_issue.h"],
     visibility = ["//loom/src/loom/target/arch/amd/xdna:__subpackages__"],
@@ -55,12 +68,25 @@ loom_cc_library(
     hdrs = ["matrix.h"],
     visibility = ["//loom/src/loom/target/arch/amd/xdna:__subpackages__"],
     deps = [
+        ":register_op",
         "//loom/src/loom/analysis:contract_vector",
         "//loom/src/loom/codegen/low/lower",
         "//loom/src/loom/ir",
         "//loom/src/loom/ops/low",
         "//loom/src/loom/ops/vector",
         "//runtime/src/iree/base",
+    ],
+)
+
+loom_cc_library(
+    name = "register_op",
+    srcs = ["register_op.c"],
+    hdrs = ["register_op.h"],
+    visibility = ["//loom/src/loom/target/arch/amd/xdna:__subpackages__"],
+    deps = [
+        "//loom/src/loom/codegen/low/lower",
+        "//loom/src/loom/ir",
+        "//loom/src/loom/ops/low",
     ],
 )
 

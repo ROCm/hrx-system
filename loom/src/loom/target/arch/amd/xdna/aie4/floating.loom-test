@@ -159,11 +159,11 @@ func.def target(@core) @expand_rows(%storage: buffer) {
 
 // ----
 low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @expand_rows(%aligned: reg<aie4.p>) asm {
-  %16 = load.x %aligned, 0
-  %17 = vextf.bf16 %16
-  %18 = load.x.256 %aligned, 64
+  %18 = load.x %aligned, 0
   %19 = vextf.bf16 %18
-  store.y %17, %aligned, 0
-  store.y.512 %19, %aligned, 128
+  %20 = load.x.256 %aligned, 64
+  %21 = vextf.bf16 %20
+  store.y %19, %aligned, 0
+  store.y.512 %21, %aligned, 128
   return
 }

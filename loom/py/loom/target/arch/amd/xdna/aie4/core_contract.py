@@ -36,7 +36,7 @@ from loom.target.arch.amd.xdna.aie4.core_descriptors import (
     AIE4_VECTOR_TRANSFER_BYTES,
     vector_transfer_view,
 )
-from loom.target.arch.amd.xdna.aie4.core_lanes import lane_rules, transpose_selectors
+from loom.target.arch.amd.xdna.aie4.core_lanes import lane_rules
 from loom.target.contracts import (
     ContractFragment,
     DescriptorEmitForm,
@@ -348,7 +348,7 @@ def _dot2f(element: str, *, wide: bool, zero: bool) -> DescriptorRule:
     even, odd = dot_terms(
         move,
         _descriptor("vshuffle.x"),
-        transpose_selectors(16, join=False),
+        (26, 27),  # T16_32x2 low and high.
         (_descriptor("vmul.f") if zero else accumulate, accumulate),
         control,
         None if zero else ValueRef.operand("acc"),

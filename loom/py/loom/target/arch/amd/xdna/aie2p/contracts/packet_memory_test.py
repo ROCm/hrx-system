@@ -466,7 +466,6 @@ def test_bfp_stores_cover_addresses_and_preserve_exact_record_extents() -> None:
         assert memory.element_byte_count == 1
         assert memory.vector_lane_count is None
         assert memory.minimum_alignment == 8
-        assert Guard.low_value_register_class("value", "aie2p.mexa") in rule.guards
         assert Guard.value_static_dim0_multiple("value", 72) in rule.guards
         emits = [emit for emit in rule.emit if isinstance(emit, EmitDescriptorOp)]
         assert not any(".load." in emit.descriptor.key for emit in emits)

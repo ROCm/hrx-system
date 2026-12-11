@@ -278,8 +278,8 @@ def _bfp_fragment_rule() -> DescriptorRule:
         descriptor=None,
         guards=(
             Guard.value_type("data", Vector("i8", lanes=72)),
+            Guard.value_storage_operand_schema("result", BFP16EBS8_SCHEMA),
             Guard.low_value_register_class("data", "aie2p.vec256"),
-            Guard.low_value_register_class("result", "aie2p.mexa"),
         ),
         emit=emits,
         report_key="fragment.packed-bytes.bfp16ebs8",
@@ -296,7 +296,8 @@ AIE2P_BFP_FRAGMENT_RULES = (
             Guard.value_type(
                 "result", Vector("i8", minimum_lanes=144, maximum_lanes=72 * 65535)
             ),
-            Guard.low_value_register_class("result", "aie2p.mexa"),
+            Guard.value_static_dim0_multiple("result", 72),
+            Guard.value_storage_operand_schema("result", BFP16EBS8_SCHEMA),
         ),
         emit=(
             EmitRegisterConcat(
@@ -317,7 +318,9 @@ AIE2P_BFP_FRAGMENT_RULES = (
                 source_op=vector.vector_fragment,
                 parent_result=ValueRef.result("result"),
                 node_operand=ValueRef.operand("data"),
-                guards=(Guard.low_value_register_class("result", "aie2p.mexa"),),
+                guards=(
+                    Guard.value_storage_operand_schema("result", BFP16EBS8_SCHEMA),
+                ),
             ),
         ),
         guards=(
@@ -325,7 +328,7 @@ AIE2P_BFP_FRAGMENT_RULES = (
                 "source", Vector("i8", minimum_lanes=72, maximum_lanes=72 * 65535)
             ),
             Guard.value_static_dim0_multiple("source", 72),
-            Guard.low_value_register_class("source", "aie2p.mexa"),
+            Guard.value_storage_operand_schema("source", BFP16EBS8_SCHEMA),
             Guard.value_type("result", Vector("i8", lanes=72)),
             Guard.i64_array_count("static_offsets", 1),
             Guard.i64_array_element_range("static_offsets", 0, 0, 72 * 65534),

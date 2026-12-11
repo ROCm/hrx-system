@@ -4,7 +4,7 @@
 # See https://llvm.org/LICENSE.txt for license information.
 # SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-"""AIE4 operations on lanes in one X register or an aligned Y pair."""
+"""AIE4 operations on X and Y lanes and transfers to the accumulator bank."""
 
 from loom.dialect.scalar import conversion as scalar
 from loom.dialect.vector import defs as vector
@@ -14,7 +14,13 @@ from loom.target.arch.amd.xdna.aie.lanes import (
     pair_extracts,
     view_extracts,
 )
-from loom.target.arch.amd.xdna.aie.vector_views import PairPrefix, VectorViews
+from loom.target.arch.amd.xdna.aie.vector_views import (
+    PairPrefix,
+    VectorViews,
+    bitcast_alias,
+    concat_guards,
+    static_slice_guards,
+)
 from loom.target.contracts import (
     DescriptorEmitForm,
     DescriptorResultType,
@@ -30,16 +36,6 @@ from loom.target.contracts import (
 )
 
 _RESULT = ValueRef.result("result")
-
-# T{width}_2x{lanes} and T{width}_{lanes}x2 transpose two X views.
-# Each low selector is immediately followed by its high selector.
-_TRANSPOSE = {8: (98, 28), 16: (82, 26), 32: (66, 24), 64: (50, 22)}
-
-
-def transpose_selectors(width: int, *, join: bool) -> tuple[int, int]:
-    pack, split = _TRANSPOSE[width]
-    low = pack if join else split
-    return low, low + 1
 
 
 def _broadcasts(descriptor, width, elements, pair, first, last):
@@ -82,57 +78,6 @@ def _broadcasts(descriptor, width, elements, pair, first, last):
                 register_op(broadcast, _RESULT, bits),
             ),
         )
-
-
-def _interleave(descriptor, width, elements, *, join, wide, paired_stream):
-    # Each stream fits in X. For a wide interleave, two shuffles
-    # select consecutive halves of the packed pair. Splitting the pair
-    # uses the inverse 2-column transpose, one shuffle per stream.
-    lanes = 512 // width
-    stream = Vector(
-        elements,
-        minimum_lanes=lanes // 2 + 1 if wide else 1,
-        maximum_lanes=lanes if wide else lanes // 2,
-    )
-    selectors = transpose_selectors(width, join=join)
-    setup = []
-
-    def half(field, offset=0):
-        source = ValueRef.operand(field)
-        if not paired_stream and (join or not wide):
-            return source
-        result = ValueRef.temporary(f"{field}_{offset}")
-        setup.append(
-            EmitRegisterSlice(source, result, unit_offset=offset, unit_count=1)
-        )
-        return result
-
-    if join:
-        sources = half("even"), half("odd")
-        outputs = (
-            (ValueRef.temporary("low"), ValueRef.temporary("high"))
-            if wide
-            else (_RESULT,)
-        )
-    else:
-        low = half("source")
-        sources = low, half("source", 1) if wide else low
-        outputs = ValueRef.result("even"), ValueRef.result("odd")
-    op = descriptor(
-        "vshuffle.y.low" if paired_stream and not (join and wide) else "vshuffle.x"
-    )
-    for i, output in enumerate(outputs):
-        control = ValueRef.temporary(f"control_{i}")
-        setup.append(constant(descriptor("mov.rv8"), control, selectors[i]))
-        setup.append(register_op(op, output, *sources, control))
-    if join and wide:
-        setup.append(EmitRegisterConcat(sources=outputs, result=_RESULT))
-    return DescriptorRule(
-        source_op=vector.vector_interleave if join else vector.vector_deinterleave,
-        descriptor=op,
-        guards=(Guard.value_type("even", stream), Guard.i64_range("axis", 0, 0)),
-        emit=tuple(setup),
-    )
 
 
 def _control(descriptor, name, value):
@@ -269,6 +214,46 @@ def _casts(descriptor, element):
             )
 
 
+def _accumulator_views(descriptor):
+    """A 64-word DM transfers one CM half at a time through a Y pair."""
+    yield bitcast_alias(
+        Vector("i32", minimum_static_elements=64, maximum_static_elements=64)
+    )
+    accumulator = Vector("i32", lanes=64)
+    pair = Vector("i32", minimum_lanes=17, maximum_lanes=32)
+    single = Vector("i32", minimum_lanes=1, maximum_lanes=16)
+    source = ValueRef.operand("source")
+    halves = tuple(ValueRef.temporary(name) for name in ("low", "high"))
+    for half, move in enumerate(("vmov.dm.low", "vmov.dm.high")):
+        start = 32 * half
+        read = descriptor(move)
+        yield DescriptorRule(
+            source_op=vector.vector_slice,
+            guards=static_slice_guards(accumulator, pair, start, start),
+            emit=(register_op(read, _RESULT, source),),
+        )
+        for unit in range(2):
+            lane = start + 16 * unit
+            yield DescriptorRule(
+                source_op=vector.vector_slice,
+                guards=static_slice_guards(accumulator, single, lane, lane),
+                emit=(
+                    register_op(read, halves[half], source),
+                    EmitRegisterSlice(halves[half], _RESULT, unit_offset=unit),
+                ),
+            )
+    write = descriptor("vmov.y")
+    yield DescriptorRule(
+        source_op=vector.vector_concat,
+        guards=concat_guards(Vector("i32", lanes=32), accumulator),
+        emit=(
+            register_op(write, halves[0], ValueRef.operand("inputs", element=0)),
+            register_op(write, halves[1], ValueRef.operand("inputs", element=1)),
+            EmitRegisterConcat(sources=halves, result=_RESULT),
+        ),
+    )
+
+
 def lane_rules(descriptor, payloads):
     ordinary = VectorViews(descriptor("mov.r"), descriptor("vshift.x"))
     paired = VectorViews(
@@ -281,6 +266,11 @@ def lane_rules(descriptor, payloads):
         lanes = 512 // width
         paired_stream = "f32" in elements
         packets = paired if paired_stream else ordinary
+        yield bitcast_alias(
+            Vector(
+                elements, minimum_static_elements=1, maximum_static_elements=2 * lanes
+            )
+        )
         yield from packets.slices(elements, size, 2 * lanes)
         yield from packets.dynamic_slices(
             elements,
@@ -290,16 +280,6 @@ def lane_rules(descriptor, payloads):
             bitwise_and=descriptor("and.r"),
         )
         yield from packets.concats(elements, size, 2 * lanes)
-        for wide in (False, True):
-            for join in (True, False):
-                yield _interleave(
-                    descriptor,
-                    width,
-                    elements,
-                    join=join,
-                    wide=wide,
-                    paired_stream=paired_stream,
-                )
         if width > 32:
             # Scalar payloads occupy one R register.
             continue
@@ -332,3 +312,4 @@ def lane_rules(descriptor, payloads):
         )
     for element in ("bf16", "f16"):
         yield from _casts(descriptor, element)
+    yield from _accumulator_views(descriptor)

@@ -59,13 +59,24 @@ loom_type_t loom_target_contract_query_projected_value_type(
       lane_count > UINT32_MAX) {
     return authored_type;
   }
-  const uint32_t projected_lane_count =
-      loom_target_contract_query_vector_lane_count(projection,
-                                                   (uint32_t)lane_count);
+  const bool primary = lane_count == projection.source_lane_count;
+  const loom_target_contract_vector_companion_t* companion =
+      projection.companion;
+  if (!primary && (!companion || lane_count != companion->source_lane_count)) {
+    return authored_type;
+  }
+  if (companion && companion->packet_shapes) {
+    loom_type_t type = companion->packet_shapes[primary ? 0 : 1];
+    type.header = loom_type_make_header(
+        LOOM_TYPE_VECTOR, loom_type_element_type(authored_type),
+        loom_type_rank(type), loom_type_flags(type));
+    return type;
+  }
+  const uint32_t projected_lane_count = primary
+                                            ? projection.projected_lane_count
+                                            : companion->projected_lane_count;
   if (projected_lane_count == lane_count &&
-      (loom_type_rank(authored_type) == 1 ||
-       (lane_count != projection.source_lane_count &&
-        lane_count != projection.secondary_source_lane_count))) {
+      loom_type_rank(authored_type) == 1) {
     return authored_type;
   }
   return loom_type_shaped_1d(

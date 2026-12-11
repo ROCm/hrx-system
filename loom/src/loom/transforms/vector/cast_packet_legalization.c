@@ -53,33 +53,22 @@ typedef struct loom_vector_packet_bitstream_shape_t {
   uint32_t packet_count;
 } loom_vector_packet_bitstream_shape_t;
 
-static bool loom_vector_packet_bitstream_projection(
-    const loom_vector_packet_bitstream_shape_t* shape,
-    uint32_t projected_logical_lane_count,
-    uint32_t projected_storage_lane_count,
-    loom_target_contract_vector_lane_projection_t* out_projection) {
-  *out_projection = (loom_target_contract_vector_lane_projection_t){
-      .source_lane_count = shape->logical_lane_count,
-      .projected_lane_count = projected_logical_lane_count,
-  };
-  if (shape->storage_lane_count == shape->logical_lane_count) {
-    return projected_storage_lane_count == projected_logical_lane_count;
-  }
-  out_projection->secondary_source_lane_count = shape->storage_lane_count;
-  out_projection->secondary_projected_lane_count = projected_storage_lane_count;
-  return true;
-}
-
 static iree_status_t loom_vector_packet_bitstream_candidate_is_legal(
     loom_target_legalization_context_t* context, const loom_op_t* op,
     const loom_vector_packet_bitstream_shape_t* shape,
     uint32_t logical_lane_count, uint32_t storage_lane_count, bool* out_legal) {
   *out_legal = false;
-  loom_target_contract_vector_lane_projection_t projection = {0};
-  if (!loom_vector_packet_bitstream_projection(
-          shape, logical_lane_count, storage_lane_count, &projection)) {
-    return iree_ok_status();
-  }
+  const bool rate_changing =
+      shape->storage_lane_count != shape->logical_lane_count;
+  const loom_target_contract_vector_companion_t storage = {
+      .source_lane_count = shape->storage_lane_count,
+      .projected_lane_count = storage_lane_count,
+  };
+  const loom_target_contract_vector_lane_projection_t projection = {
+      .source_lane_count = shape->logical_lane_count,
+      .projected_lane_count = logical_lane_count,
+      .companion = rate_changing ? &storage : NULL,
+  };
   loom_target_contract_query_result_t query_result =
       loom_target_contract_query_result_empty();
   IREE_RETURN_IF_ERROR(
@@ -87,8 +76,7 @@ static iree_status_t loom_vector_packet_bitstream_candidate_is_legal(
           context, op, projection, &query_result));
   *out_legal = query_result.outcome == LOOM_TARGET_CONTRACT_QUERY_LEGAL;
   if (query_result.outcome != LOOM_TARGET_CONTRACT_QUERY_UNHANDLED ||
-      !loom_vector_bitcast_isa(op) ||
-      shape->logical_lane_count != shape->storage_lane_count) {
+      !loom_vector_bitcast_isa(op) || rate_changing) {
     return iree_ok_status();
   }
 

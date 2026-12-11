@@ -12,6 +12,7 @@
 #include "loom/ir/module.h"
 #include "loom/ops/vector/ops.h"
 #include "loom/rewrite/rewriter.h"
+#include "loom/transforms/vector/packet_plan.h"
 
 static loom_type_t loom_vector_grouped_packet_flat_type(loom_type_t type,
                                                         uint32_t lane_count) {
@@ -20,16 +21,103 @@ static loom_type_t loom_vector_grouped_packet_flat_type(loom_type_t type,
                              loom_type_rank(type) == 1 ? type.encoding_id : 0);
 }
 
+// Leading batches can be folded into the interleaved axis. The trailing
+// dimensions form an indivisible row, so both query and emission retain them
+// and present the original axis number to the target.
+typedef struct loom_vector_packet_rows_t {
+  // Combined and half packet shapes, respectively.
+  loom_type_t shapes[2];
+  // Borrowed by shapes with more than two dimensions until module interning.
+  uint64_t dimensions[2][LOOM_TYPE_MAX_RANK];
+  // Dimension whose extent varies with the proposed packet size.
+  uint8_t axis;
+  // Contiguous lanes contributed by one side per row.
+  uint32_t row_lane_count;
+} loom_vector_packet_rows_t;
+
+static uint64_t* loom_vector_packet_row_dims(loom_vector_packet_rows_t* rows,
+                                             uint32_t i) {
+  return loom_type_has_inline_dims(rows->shapes[i]) ? rows->shapes[i].dims
+                                                    : rows->dimensions[i];
+}
+
+static void loom_vector_packet_rows_initialize(
+    loom_type_t type, uint8_t axis, loom_vector_packet_rows_t* rows) {
+  rows->axis = axis;
+  rows->row_lane_count = 1;
+  type.encoding_id = 0;
+  type.encoding_flags = 0;
+  for (uint32_t i = 0; i < 2; ++i) {
+    rows->shapes[i] = type;
+    if (!loom_type_has_inline_dims(type)) {
+      rows->shapes[i].dims[0] = (uint64_t)(uintptr_t)rows->dimensions[i];
+    }
+  }
+  for (uint8_t i = 0; i < loom_type_rank(type); ++i) {
+    uint64_t dim = loom_dim_pack_static(1);
+    if (i > axis) {
+      dim = loom_type_dim(type, i);
+      rows->row_lane_count *= loom_dim_static_size(dim);
+    }
+    loom_vector_packet_row_dims(rows, 0)[i] = dim;
+    loom_vector_packet_row_dims(rows, 1)[i] = dim;
+  }
+}
+
+static void loom_vector_packet_rows_resize(loom_vector_packet_rows_t* rows,
+                                           uint32_t lane_count) {
+  const uint32_t count = lane_count / rows->row_lane_count;
+  loom_vector_packet_row_dims(rows, 0)[rows->axis] =
+      loom_dim_pack_static(count);
+  loom_vector_packet_row_dims(rows, 1)[rows->axis] =
+      loom_dim_pack_static(count / 2);
+}
+
+static iree_status_t loom_vector_grouped_reshape(
+    loom_target_legalization_context_t* context, loom_location_id_t location,
+    loom_type_t type, loom_value_id_t* value) {
+  loom_op_t* bitcast = NULL;
+  IREE_RETURN_IF_ERROR(
+      loom_vector_bitcast_build(&context->rewriter->builder, *value,
+                                loom_module_value_type(context->module, *value),
+                                type, location, &bitcast));
+  *value = loom_vector_bitcast_result(bitcast);
+  return iree_ok_status();
+}
+
+static iree_status_t loom_vector_grouped_slice(
+    loom_builder_t* builder, loom_location_id_t location, loom_value_id_t value,
+    loom_type_t type, int64_t offset, uint32_t count, loom_value_id_t* out) {
+  if (count == loom_type_dim_static_size_at(type, 0)) {
+    *out = value;
+    return iree_ok_status();
+  }
+  loom_op_t* slice;
+  IREE_RETURN_IF_ERROR(loom_vector_slice_build(
+      builder, value, NULL, 0, &offset, 1,
+      loom_vector_grouped_packet_flat_type(type, count), location, &slice));
+  *out = loom_vector_slice_result(slice);
+  return iree_ok_status();
+}
+
 static iree_status_t loom_vector_grouped_packet_is_legal(
     loom_target_legalization_context_t* context, const loom_op_t* op,
     uint32_t expanded_lane_count, uint32_t group_lane_count,
-    uint32_t packet_expanded_lane_count, bool* out_legal) {
+    uint32_t packet_expanded_lane_count, loom_vector_packet_rows_t* rows,
+    bool* out_legal) {
+  if (rows) {
+    loom_vector_packet_rows_resize(rows, packet_expanded_lane_count);
+  }
+  const loom_target_contract_vector_companion_t group = {
+      .source_lane_count = group_lane_count,
+      .projected_lane_count =
+          packet_expanded_lane_count / (expanded_lane_count / group_lane_count),
+      .packet_shapes = rows ? rows->shapes : NULL,
+  };
   const loom_target_contract_vector_lane_projection_t projection = {
       .source_lane_count = expanded_lane_count,
       .projected_lane_count = packet_expanded_lane_count,
-      .secondary_source_lane_count = group_lane_count,
-      .secondary_projected_lane_count =
-          packet_expanded_lane_count / (expanded_lane_count / group_lane_count),
+      .companion = &group,
   };
   loom_target_contract_query_result_t query_result =
       loom_target_contract_query_result_empty();
@@ -40,9 +128,35 @@ static iree_status_t loom_vector_grouped_packet_is_legal(
   return iree_ok_status();
 }
 
+// Map (side, row, packet) onto (row, side, packet), or its inverse.
+// All slices refer to the original SSA snapshots.
+static iree_status_t loom_vector_grouped_route_rows(
+    loom_target_legalization_context_t* context, loom_op_t* op,
+    const loom_value_id_t* sources, uint32_t packet_lanes,
+    uint32_t packets_per_row, uint32_t packets_per_side,
+    loom_value_id_t* results) {
+  const bool zip = loom_vector_interleave_isa(op);
+  for (uint32_t side = 0; side < 2; ++side) {
+    const loom_value_id_t source = sources[zip ? side : 0];
+    const loom_type_t type = loom_module_value_type(context->module, source);
+    for (uint32_t row = 0; row < packets_per_side; row += packets_per_row) {
+      const uint32_t combined = 2 * row + side * packets_per_row;
+      const uint32_t input = zip ? row : combined;
+      const uint32_t result = zip ? combined : side * packets_per_side + row;
+      for (uint32_t i = 0; i < packets_per_row; ++i) {
+        IREE_RETURN_IF_ERROR(loom_vector_grouped_slice(
+            &context->rewriter->builder, op->location, source, type,
+            (input + i) * packet_lanes, packet_lanes, &results[result + i]));
+      }
+    }
+  }
+  return iree_ok_status();
+}
+
 static iree_status_t loom_vector_grouped_packetize(
     loom_target_legalization_context_t* context, loom_op_t* op,
-    loom_type_t expanded_type, loom_type_t group_type, bool* out_rewritten) {
+    loom_type_t expanded_type, loom_type_t group_type, int64_t axis,
+    bool* out_rewritten) {
   *out_rewritten = false;
   const loom_target_vector_packet_policy_t* policy =
       context->vector_packet_policy;
@@ -60,52 +174,86 @@ static iree_status_t loom_vector_grouped_packetize(
   }
   const uint32_t group_size = expanded_lane_count / group_lane_count;
   const bool ranked = loom_type_rank(expanded_type) != 1;
+  loom_vector_packet_rows_t packet_rows;
+  loom_vector_packet_rows_t* rows = NULL;
+  if (ranked && axis >= 0) {
+    rows = &packet_rows;
+    loom_vector_packet_rows_initialize(expanded_type, (uint8_t)axis, rows);
+  }
+  const uint32_t packet_multiple =
+      rows ? group_size * rows->row_lane_count : group_size;
+  const bool flatten = ranked && !rows;
+  const uint32_t io_count = op->operand_count + op->result_count;
+  const uint32_t fixed_ops = op->result_count + (ranked ? io_count : 0);
+  const uint32_t packet_ops = op->operand_count + 1u + (rows ? io_count : 0);
   const uint32_t operation_limit =
       policy->maximum_component_expansion_op_count != 0
           ? policy->maximum_component_expansion_op_count
           : 64u;
   uint32_t packet_lane_count = 0;
-  // A ranked operation may only need a row-major view. Otherwise consider the
-  // target's native input widths and require both full and tail packets to be
-  // legal before changing any IR.
-  for (uint8_t i = 0; i <= policy->native_lane_count_count; ++i) {
-    const uint32_t candidate = i == policy->native_lane_count_count
-                                   ? (ranked ? expanded_lane_count : 0)
-                                   : policy->native_lane_counts[i];
-    if (candidate == 0 || candidate > expanded_lane_count ||
-        (candidate == expanded_lane_count && !ranked) ||
-        candidate <= packet_lane_count || candidate % group_size != 0) {
+  // A ranked dot can also use a single flattened packet. For an interleave
+  // the full shape was already queried. Only smaller, row-aligned partitions
+  // can change the result. Validate the whole partition before emitting IR.
+  const uint32_t candidate_count = policy->native_lane_count_count + flatten;
+  for (uint32_t i = 0; i < candidate_count; ++i) {
+    const uint32_t candidate = i < policy->native_lane_count_count
+                                   ? policy->native_lane_counts[i]
+                                   : expanded_lane_count;
+    if (candidate <= packet_lane_count || candidate > expanded_lane_count ||
+        (candidate == expanded_lane_count && !flatten) ||
+        candidate % packet_multiple != 0) {
       continue;
     }
     const uint32_t packet_count = (expanded_lane_count - 1u) / candidate + 1u;
-    if ((uint64_t)packet_count * (op->operand_count + 1u) + op->result_count +
-            (ranked ? op->operand_count + op->result_count : 0u) >
-        operation_limit) {
+    if ((uint64_t)packet_count * packet_ops + fixed_ops > operation_limit) {
       continue;
     }
     bool legal = false;
     IREE_RETURN_IF_ERROR(loom_vector_grouped_packet_is_legal(
-        context, op, expanded_lane_count, group_lane_count, candidate, &legal));
+        context, op, expanded_lane_count, group_lane_count, candidate, rows,
+        &legal));
     if (!legal) {
       continue;
     }
     const uint32_t tail = expanded_lane_count % candidate;
     if (tail != 0) {
       IREE_RETURN_IF_ERROR(loom_vector_grouped_packet_is_legal(
-          context, op, expanded_lane_count, group_lane_count, tail, &legal));
+          context, op, expanded_lane_count, group_lane_count, tail, rows,
+          &legal));
     }
     if (legal) {
       packet_lane_count = candidate;
     }
   }
-  if (packet_lane_count == 0) {
-    return iree_ok_status();
+  // A group with just one pair is a concatenation or two slices. Larger
+  // rows can also be routed directly when native packets tile them exactly.
+  uint32_t row_packet_lanes = 0;
+  if (rows && packet_lane_count == packet_multiple) {
+    row_packet_lanes = rows->row_lane_count;
+  } else if (!packet_lane_count) {
+    if (!rows ||
+        !loom_vector_packet_maximum_chunk_lane_count(policy, expanded_type,
+                                                     &row_packet_lanes) ||
+        rows->row_lane_count % row_packet_lanes != 0 ||
+        expanded_lane_count / row_packet_lanes + fixed_ops > operation_limit ||
+        !loom_target_legalization_has_source_vector_carrier(
+            context,
+            loom_vector_grouped_packet_flat_type(expanded_type,
+                                                 row_packet_lanes),
+            LOOM_VALUE_ID_INVALID)) {
+      return iree_ok_status();
+    }
   }
 
-  const uint32_t packet_count =
-      (expanded_lane_count - 1u) / packet_lane_count + 1u;
+  const uint32_t packet_op_count =
+      row_packet_lanes ? 0
+                       : (expanded_lane_count - 1u) / packet_lane_count + 1u;
+  const uint32_t packets_per_result =
+      row_packet_lanes
+          ? expanded_lane_count / (op->result_count * row_packet_lanes)
+          : packet_op_count;
   const iree_host_size_t packet_result_count =
-      (iree_host_size_t)packet_count * op->result_count;
+      (iree_host_size_t)packets_per_result * op->result_count;
   loom_value_id_t* packet_results = NULL;
   IREE_RETURN_IF_ERROR(iree_arena_allocate_array(
       context->arena, packet_result_count, sizeof(*packet_results),
@@ -128,10 +276,8 @@ static iree_status_t loom_vector_grouped_packetize(
     if (ranked) {
       const loom_type_t flat_type =
           loom_vector_grouped_packet_flat_type(source_type, source_lane_count);
-      loom_op_t* bitcast = NULL;
-      IREE_RETURN_IF_ERROR(loom_vector_bitcast_build(
-          builder, sources[i], source_type, flat_type, op->location, &bitcast));
-      sources[i] = loom_vector_bitcast_result(bitcast);
+      IREE_RETURN_IF_ERROR(loom_vector_grouped_reshape(context, op->location,
+                                                       flat_type, &sources[i]));
     }
   }
 
@@ -143,27 +289,32 @@ static iree_status_t loom_vector_grouped_packetize(
     result_divisors[i] = expanded_lane_count / lane_count;
   }
 
-  for (uint32_t i = 0; i < packet_count; ++i) {
+  if (row_packet_lanes) {
+    IREE_RETURN_IF_ERROR(loom_vector_grouped_route_rows(
+        context, op, sources, row_packet_lanes,
+        rows->row_lane_count / row_packet_lanes,
+        group_lane_count / row_packet_lanes, packet_results));
+  }
+  for (uint32_t i = 0; i < packet_op_count; ++i) {
     const uint32_t expanded_offset = i * packet_lane_count;
     const uint32_t expanded_count =
         iree_min(expanded_lane_count - expanded_offset, packet_lane_count);
+    if (rows && (i == 0 || expanded_count < packet_lane_count)) {
+      loom_vector_packet_rows_resize(rows, expanded_count);
+    }
     loom_value_id_t packet_operands[3];
     for (uint16_t j = 0; j < op->operand_count; ++j) {
       const loom_type_t source_type =
           loom_module_value_type(context->module, sources[j]);
       const uint32_t divisor = operand_divisors[j];
-      const uint32_t source_lane_count = expanded_lane_count / divisor;
-      const int64_t offset = expanded_offset / divisor;
-      const uint32_t count = expanded_count / divisor;
-      if (count == source_lane_count) {
-        packet_operands[j] = sources[j];
-      } else {
-        loom_op_t* slice = NULL;
-        IREE_RETURN_IF_ERROR(loom_vector_slice_build(
-            builder, sources[j], NULL, 0, &offset, 1,
-            loom_vector_grouped_packet_flat_type(source_type, count),
-            op->location, &slice));
-        packet_operands[j] = loom_vector_slice_result(slice);
+      IREE_RETURN_IF_ERROR(loom_vector_grouped_slice(
+          builder, op->location, sources[j], source_type,
+          expanded_offset / divisor, expanded_count / divisor,
+          &packet_operands[j]));
+      if (rows) {
+        IREE_RETURN_IF_ERROR(loom_vector_grouped_reshape(
+            context, op->location, rows->shapes[divisor - 1],
+            &packet_operands[j]));
       }
     }
     loom_op_t* packet_op = NULL;
@@ -179,14 +330,26 @@ static iree_status_t loom_vector_grouped_packetize(
     for (uint16_t j = 0; j < op->result_count; ++j) {
       const loom_type_t type =
           loom_module_value_type(context->module, loom_op_const_results(op)[j]);
-      const loom_type_t packet_type = loom_vector_grouped_packet_flat_type(
-          type, expanded_count / result_divisors[j]);
-      loom_value_id_t* result = &packet_results[j * packet_count + i];
+      const uint32_t divisor = result_divisors[j];
+      const loom_type_t packet_type =
+          rows ? rows->shapes[divisor - 1]
+               : loom_vector_grouped_packet_flat_type(type,
+                                                      expanded_count / divisor);
+      loom_value_id_t* result = &packet_results[j * packets_per_result + i];
       IREE_RETURN_IF_ERROR(
           loom_builder_define_value(builder, packet_type, result));
       loom_op_results(packet_op)[j] = *result;
     }
     IREE_RETURN_IF_ERROR(loom_builder_finalize_op(builder, packet_op));
+    if (rows) {
+      for (uint16_t j = 0; j < op->result_count; ++j) {
+        const loom_type_t flat_type = loom_vector_grouped_packet_flat_type(
+            expanded_type, expanded_count / result_divisors[j]);
+        IREE_RETURN_IF_ERROR(loom_vector_grouped_reshape(
+            context, op->location, flat_type,
+            &packet_results[j * packets_per_result + i]));
+      }
+    }
   }
   loom_value_id_t replacements[2];
   for (uint16_t i = 0; i < op->result_count; ++i) {
@@ -195,19 +358,17 @@ static iree_status_t loom_vector_grouped_packetize(
     const uint32_t lane_count = expanded_lane_count / result_divisors[i];
     const loom_type_t flat_type =
         loom_vector_grouped_packet_flat_type(type, lane_count);
-    replacements[i] = packet_results[i * packet_count];
-    if (packet_count > 1) {
+    replacements[i] = packet_results[i * packets_per_result];
+    if (packets_per_result > 1) {
       loom_op_t* concat = NULL;
       IREE_RETURN_IF_ERROR(loom_vector_concat_build(
-          builder, 0, &packet_results[i * packet_count], packet_count,
-          flat_type, op->location, &concat));
+          builder, 0, &packet_results[i * packets_per_result],
+          packets_per_result, flat_type, op->location, &concat));
       replacements[i] = loom_vector_concat_result(concat);
     }
     if (ranked) {
-      loom_op_t* bitcast = NULL;
-      IREE_RETURN_IF_ERROR(loom_vector_bitcast_build(
-          builder, replacements[i], flat_type, type, op->location, &bitcast));
-      replacements[i] = loom_vector_bitcast_result(bitcast);
+      IREE_RETURN_IF_ERROR(loom_vector_grouped_reshape(context, op->location,
+                                                       type, &replacements[i]));
     }
   }
   IREE_RETURN_IF_ERROR(loom_rewriter_preserve_result_names_on_new_values(
@@ -228,7 +389,7 @@ static iree_status_t loom_vector_legalize_grouped_dot(
       context, op,
       loom_module_value_type(context->module, loom_op_const_operands(op)[0]),
       loom_module_value_type(context->module, loom_op_const_results(op)[0]),
-      &rewritten));
+      /*axis=*/-1, &rewritten));
   *out_result = (loom_target_legalizer_result_t){
       .action = rewritten ? LOOM_TARGET_LEGALIZER_ACTION_REWRITTEN
                           : LOOM_TARGET_LEGALIZER_ACTION_NO_COMMENT,
@@ -248,10 +409,10 @@ static iree_status_t loom_vector_legalize_interleave_packets(
       context->module,
       is_zip ? loom_op_const_operands(op)[0] : loom_op_const_results(op)[0]);
   bool rewritten = false;
-  if (loom_type_rank(full_type) == 1) {
-    IREE_RETURN_IF_ERROR(loom_vector_grouped_packetize(context, op, full_type,
-                                                       half_type, &rewritten));
-  }
+  const int64_t axis = is_zip ? loom_vector_interleave_axis(op)
+                              : loom_vector_deinterleave_axis(op);
+  IREE_RETURN_IF_ERROR(loom_vector_grouped_packetize(
+      context, op, full_type, half_type, axis, &rewritten));
   *out_result = (loom_target_legalizer_result_t){
       .action = rewritten ? LOOM_TARGET_LEGALIZER_ACTION_REWRITTEN
                           : LOOM_TARGET_LEGALIZER_ACTION_NO_COMMENT,

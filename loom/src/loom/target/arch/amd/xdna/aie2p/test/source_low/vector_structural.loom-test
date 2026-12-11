@@ -10,9 +10,9 @@ func.def target(@target) @i8x64_deinterleave(%packed: vector<64xi8>) -> (vector<
 // ----
 low.func.def target<amd.xdna.aie2p.core>(@target) abi(object_function) @i8x64_deinterleave(%packed: reg<aie2p.vec256 x2>) -> (reg<aie2p.vec256 x2>, reg<aie2p.vec256 x2>) asm {
   %8 = mova.i32 0
-  %9 = mova.i32 1
   %even = vshuffle %packed, %packed, %8
-  %odd = vshuffle %packed, %packed, %9
+  %10 = mova.i32 1
+  %odd = vshuffle %packed, %packed, %10
   return %even, %odd
 }
 
