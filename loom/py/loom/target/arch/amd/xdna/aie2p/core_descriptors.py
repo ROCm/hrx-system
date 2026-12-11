@@ -2078,10 +2078,17 @@ def _validate_control_issue_timing(descriptor_set: DescriptorSet) -> None:
     } - {0}
     for schedule in descriptor_set.schedule_classes:
         for use in schedule.issue_uses:
+            if use.stage == 0 and use.cycles == 1:
+                continue
+            resource = resources[use.resource]
+            if resource.capacity_per_cycle != 1:
+                raise ValueError(
+                    f"{schedule.name}: counted loops need unit-capacity delayed ports"
+                )
             if (
                 use.resource in control_resources
-                or resources[use.resource].contention_group_id in control_groups
-            ) and (use.stage != 0 or use.cycles != 1):
+                or resource.contention_group_id in control_groups
+            ):
                 raise ValueError(
                     f"{schedule.name}: control sharing requires "
                     "issue-stage-only resources"

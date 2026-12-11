@@ -423,9 +423,70 @@ low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @tile() asm 
       page.end());
 }
 
+class LoopTest : public ControllerTest {
+ protected:
+  // Omit the loop fact to exercise software control. An explicit capacity
+  // models a smaller available region in the tile's instruction memory.
+  void Encode(iree_string_view_t source, uint32_t header_index,
+              uint32_t trip_count, uint32_t capacity,
+              iree_const_byte_span_t* out_contents) {
+    ModulePtr module;
+    IREE_ASSERT_OK(ParseModule(source, &module));
+    const auto id = loom_module_find_symbol(
+        module.get(), loom_module_lookup_string(module.get(), IREE_SV("tile")));
+    const auto function = loom_func_like_cast(
+        module.get(), module->symbols.entries[id].defining_op);
+    loom_target_function_version_t version = {
+        .base =
+            {
+                .type = &loom_target_function_version_type,
+                .function = function,
+            },
+    };
+    if (trip_count) {
+      const auto* header =
+          loom_region_block(loom_func_like_body(function), header_index);
+      IREE_ASSERT_OK(loom_low_loop_execution_map_allocate(
+          &scratch_arena_, &version.loop_execution));
+      IREE_ASSERT_OK(loom_low_loop_execution_map_insert(
+          version.loop_execution, header->last_op,
+          {
+              .trip_count = trip_count,
+              .count_kind = LOOM_LOW_LOOP_EXECUTION_COUNT_EXACT,
+          }));
+    }
+    loom_function_version_t* handle = &version.base;
+    const loom_function_version_list_t versions = {
+        .values = &handle,
+        .count = 1,
+    };
+    loom_xdna_sources_t sources = {};
+    loom_symbol_fact_table_initialize(&sources.symbols, &scratch_arena_);
+    IREE_ASSERT_OK(loom_target_function_version_snapshot_build(
+        module.get(), &versions, &scratch_arena_, &sources.versions));
+    const loom_target_emit_request_t request = {
+        .low_descriptor_registry = &low_registry_.registry,
+        .module = module.get(),
+        .scratch_arena = &scratch_arena_,
+    };
+    auto memory =
+        loom_xdna_array_tile_facts(&loom_aie4_partitions[0], {0, 2})->memory;
+    if (capacity) {
+      memory.program_capacity = capacity;
+    }
+    loom_aie4_workers_t workers = {.sources = &sources};
+    const loom_aie4_worker_image_t* image = nullptr;
+    IREE_ASSERT_OK(loom_aie4_worker_image(&request, &workers, function.op,
+                                          loom_func_like_callee(function),
+                                          &memory, &image));
+    ASSERT_NE(image, nullptr);
+    *out_contents = image->contents;
+  }
+};
+
 // The small body must still honor the distance from the preceding jump
 // to LE. Only the loop control should change when program memory is tight.
-TEST_F(ControllerTest, FitsCountedLoopOrRetainsSoftwareControl) {
+TEST_F(LoopTest, FitsCountedLoopOrRetainsSoftwareControl) {
   constexpr char kSource[] = R"(
 aie4.target<core> @core
 low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @tile() asm {
@@ -442,52 +503,12 @@ low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @tile() asm 
   return
 }
 )";
-  ModulePtr module;
-  IREE_ASSERT_OK(ParseModule(IREE_SV(kSource), &module));
-  const auto id = loom_module_find_symbol(
-      module.get(), loom_module_lookup_string(module.get(), IREE_SV("tile")));
-  const auto function = loom_func_like_cast(
-      module.get(), module->symbols.entries[id].defining_op);
-  loom_target_function_version_t version = {
-      .base =
-          {
-              .type = &loom_target_function_version_type,
-              .function = function,
-          },
-  };
-  const auto* header = loom_region_block(loom_func_like_body(function), 2);
-  loom_function_version_t* handle = &version.base;
-  const loom_function_version_list_t versions = {.values = &handle, .count = 1};
-  loom_xdna_sources_t sources = {};
-  loom_symbol_fact_table_initialize(&sources.symbols, &scratch_arena_);
-  IREE_ASSERT_OK(loom_target_function_version_snapshot_build(
-      module.get(), &versions, &scratch_arena_, &sources.versions));
-  const loom_target_emit_request_t request = {
-      .low_descriptor_registry = &low_registry_.registry,
-      .module = module.get(),
-      .scratch_arena = &scratch_arena_,
-  };
-  auto memory =
-      loom_xdna_array_tile_facts(&loom_aie4_partitions[0], {0, 2})->memory;
-  const auto encode = [&](iree_const_byte_span_t* out_contents) {
-    loom_aie4_workers_t workers = {.sources = &sources};
-    const loom_aie4_worker_image_t* image = nullptr;
-    IREE_ASSERT_OK(loom_aie4_worker_image(&request, &workers, function.op,
-                                          loom_func_like_callee(function),
-                                          &memory, &image));
-    ASSERT_NE(image, nullptr);
-    *out_contents = image->contents;
-  };
-
   iree_const_byte_span_t software;
-  ASSERT_NO_FATAL_FAILURE(encode(&software));
-  IREE_ASSERT_OK(loom_low_loop_execution_map_allocate(&scratch_arena_,
-                                                      &version.loop_execution));
-  IREE_ASSERT_OK(loom_low_loop_execution_map_insert(
-      version.loop_execution, header->last_op,
-      {.trip_count = 2051, .count_kind = LOOM_LOW_LOOP_EXECUTION_COUNT_EXACT}));
+  ASSERT_NO_FATAL_FAILURE(
+      Encode(IREE_SV(kSource), 2, /*trip_count=*/0, /*capacity=*/0, &software));
   iree_const_byte_span_t hardware;
-  ASSERT_NO_FATAL_FAILURE(encode(&hardware));
+  ASSERT_NO_FATAL_FAILURE(
+      Encode(IREE_SV(kSource), 2, 2051, /*capacity=*/0, &hardware));
   // Complete native assembler output. JZ skips to DONE at 0x100. The
   // four full idle packets before LS run once, the one at LE on every trip.
   std::vector<uint8_t> expected(0x120);
@@ -525,11 +546,90 @@ low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @tile() asm 
                           hardware.data, hardware.data + hardware.data_length));
 
   ASSERT_LT(software.data_length, hardware.data_length);
-  memory.program_capacity = static_cast<uint32_t>(software.data_length);
   iree_const_byte_span_t compact;
-  ASSERT_NO_FATAL_FAILURE(encode(&compact));
+  ASSERT_NO_FATAL_FAILURE(Encode(IREE_SV(kSource), 2, 2051,
+                                 static_cast<uint32_t>(software.data_length),
+                                 &compact));
   EXPECT_TRUE(std::equal(software.data, software.data + software.data_length,
                          compact.data, compact.data + compact.data_length));
+}
+
+// Both workers add 2 to an initial 1 four times and store 9. Reading
+// the previous sum in the first add requires a recurring wait. Reading
+// it four cycles later in the second add lets the next iteration start
+// immediately. Compare the complete native assembler images.
+TEST_F(LoopTest, WaitsForCarriedSumAtItsFirstRead) {
+  for (bool early : {true, false}) {
+    std::string source = R"(
+aie4.target<core> @core
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @tile() asm {
+  %start = mov.r.long 4
+  %bits = mov.r.long 1065353216
+  %seed = copy %bits : reg<aie4.r> -> reg<aie4.rs8>
+  low.br ^loop(%start: reg<aie4.r>, %seed: reg<aie4.rs8>)
+^loop(%remaining: reg<aie4.r>, %sum: reg<aie4.rs8>):
+  low.cond_br %remaining, ^body, ^exit : reg<aie4.r>
+^body:
+  %next = add.r.imm %remaining, -1
+)";
+    if (early) {
+      source += R"(
+  %a = add.f %sum, %seed
+  %b = add.f %a, %seed
+)";
+    } else {
+      source += R"(
+  %a = add.f %seed, %seed
+  %b = add.f %a, %sum
+)";
+    }
+    source += R"(
+  low.br ^loop(%next: reg<aie4.r>, %b: reg<aie4.rs8>)
+^exit:
+  %address = mov.p 917504
+  %out = copy %sum : reg<aie4.rs8> -> reg<aie4.r>
+  store.r.32 %out, %address, 0
+  return
+}
+)";
+    iree_const_byte_span_t image;
+    ASSERT_NO_FATAL_FAILURE(Encode(iree_make_cstring_view(source.c_str()), 1, 4,
+                                   /*capacity=*/0, &image));
+    // R3 = 4, R0 = 1.0, R1 = R0. LS = 0x40, LE = 0x60, LC = 4.
+    std::vector<uint32_t> expected = {
+        0x080000f4, 0x000000d0, 0x000000f4, 0x3f800010, 0x0a07ca7c, 0x00f4000c,
+        0x20140300, 0x00f40000, 0x30100300, 0x00f40000, 0x01e00800, 0x428d0000,
+        0x0cbe0000, 0x583a5d60, 0xbff9f097, 0x037a7e37};
+    if (early) {
+      // ADD.F R1, R1, R0 twice, then drain through the idle LE.
+      expected.insert(expected.end(),
+                      {0x20008a94, 0x1a3ff001, 0x000c000c, 0x115c000c,
+                       0x000c2400, 0x000c000c, 0xff30000c, 0x00cbe6f7,
+                       0x0a00007f, 0x97580001, 0x37bff9f0, 0x97c1d2eb,
+                       0x037a7e01, 0x00000000, 0x00000000, 0x00000000});
+    } else {
+      // ADD.F R2, R0, R0. Widen one idle to align ADD.F R1, R2, R1
+      // at LE. Six drain cycles follow the final iteration.
+      expected.insert(
+          expected.end(),
+          {0x00008a94, 0x1a3ff002, 0x0a00007e, 0x97580001, 0x37bff9f0,
+           0x97c1d2eb, 0x037a7e01, 0x000c000c, 0x8a00007f, 0x97594002,
+           0x37bff9f0, 0x97c1d2eb, 0x037a7e01, 0x00000000, 0x00000000,
+           0x00000000, 0x000c000c, 0x000c000c, 0x000c000c});
+    }
+    // MOVXM P0, 0xe0000, ST R1, [P0, #0], DONE and RET LR.
+    expected.insert(
+        expected.end(),
+        {0x000000f4, 0x000e0060, 0x800598bc, 0x000c000c, 0x000c000c, 0x17bffabc,
+         0x000c000c, 0x000c000c, 0x000c000c, 0x07bffabc});
+    expected.resize(48, 0x000c000c);
+    ASSERT_EQ(expected.size() * sizeof(uint32_t), image.data_length);
+    for (size_t i = 0; i < expected.size(); ++i) {
+      EXPECT_EQ(expected[i],
+                iree_unaligned_load_le_u32(image.data + i * sizeof(uint32_t)))
+          << "early read " << early << " word " << i;
+    }
+  }
 }
 
 // The 80-byte allocation needs 128 bytes at the top of the aperture.

@@ -43,6 +43,13 @@ loom_cc_library(
 )
 
 loom_cc_library(
+    name = "loop_issue",
+    hdrs = ["loop_issue.h"],
+    visibility = ["//loom/src/loom/target/arch/amd/xdna:__subpackages__"],
+    deps = ["//loom/src/loom/codegen/low/schedule:physical_issue"],
+)
+
+loom_cc_library(
     name = "matrix",
     srcs = ["matrix.c"],
     hdrs = ["matrix.h"],
