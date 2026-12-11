@@ -65,6 +65,26 @@ For AIE4, the controller target always specifies the partition size.
 | Two columns | `amd.xdna.aie4:2x6` | `xdna://0?columns=2` |
 | Three columns | `amd.xdna.aie4:3x6` | `xdna://0?columns=3` |
 
+## Integer values and addresses
+
+Both cores can interpret the same byte as a signed position or an
+unsigned displacement. For example, a byte with bits `0xff` yields
+`-1` as an `index` and `255` as an `offset`.
+
+```loom
+%byte = scalar.trunci %word : i32 to i8
+%position = index.cast %byte : i8 to index
+%displacement = index.cast %byte : i8 to offset
+```
+
+Truncation to a byte or halfword keeps the low bits in the original
+register. Signed and unsigned comparisons interpret those bits at
+the declared width. Truncation to `i1` selects bit zero. Converting
+a signed `index` to an `offset` requires proof that the index is
+nonnegative and fits in 31 bits.
+The [bounds example](https://github.com/ROCm/hrx-system/blob/main/loom/target/amd/xdna/test/native/scalar_conversion.loom)
+reads two packed fields and writes signed and unsigned bounds in place.
+
 ## Integer matrix kernels
 
 For a kernel with one workgroup and one work item, Loom places the worker

@@ -1,0 +1,85 @@
+// Two rows hold packed byte values and halfword bounds. Interpret the byte
+// under the selected signedness, then replace the two words in place.
+kernel.def @bounds() {
+  %unit = index.constant 1 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
+} launch(%storage: buffer) {
+  %base = index.constant 0 : offset
+  %rows = buffer.view %storage[%base] : buffer -> view<2x16xi32>
+  %begin = index.constant 0 : index
+  %end = index.constant 16 : index
+  %step = index.constant 1 : index
+  scf.for %i = [%begin to %end step %step] {
+    %raw = view.load %rows[0, %i] : view<2x16xi32> -> i32
+    %limit = view.load %rows[1, %i] : view<2x16xi32> -> i32
+    %byte = scalar.trunci %raw : i32 to i8
+    %bound = scalar.trunci %limit : i32 to i16
+    %signed = scalar.extsi %byte : i8 to i16
+    %unsigned = scalar.extui %byte : i8 to i16
+    %odd = scalar.trunci %bound : i16 to i1
+    %value = scf.select %odd, %signed, %unsigned : i16
+    %minimum = scalar.minsi %value, %bound : i16
+    %maximum = scalar.maxui %value, %bound : i16
+    %lower = index.cast %minimum : i16 to index
+    %upper = index.cast %maximum : i16 to offset
+    %low = index.cast %lower : index to i32
+    %high = index.cast %upper : offset to i32
+    view.store %low, %rows[0, %i] : i32, view<2x16xi32>
+    view.store %high, %rows[1, %i] : i32, view<2x16xi32>
+  }
+  kernel.return
+}
+
+// Compute entirely in words. Flipping the sign bit and subtracting its
+// weight recovers the signed value from a masked unsigned field.
+func.def @word_bounds(%storage: buffer) {
+  %base = index.constant 0 : offset
+  %rows = buffer.view %storage[%base] : buffer -> view<2x16xi32>
+  %begin = index.constant 0 : index
+  %end = index.constant 16 : index
+  %step = index.constant 1 : index
+  %byte_mask = scalar.constant 255 : i32
+  %byte_sign = scalar.constant 128 : i32
+  %bound_mask = scalar.constant 65535 : i32
+  %bound_sign = scalar.constant 32768 : i32
+  %bit = scalar.constant 1 : i32
+  scf.for %i = [%begin to %end step %step] {
+    %raw = view.load %rows[0, %i] : view<2x16xi32> -> i32
+    %limit = view.load %rows[1, %i] : view<2x16xi32> -> i32
+    %byte = scalar.andi %raw, %byte_mask : i32
+    %bound = scalar.andi %limit, %bound_mask : i32
+    %parity = scalar.andi %bound, %bit : i32
+    %sign = scalar.muli %parity, %byte_sign : i32
+    %biased_byte = scalar.xori %byte, %sign : i32
+    %signed = scalar.subi %biased_byte, %sign : i32
+    %biased_bound = scalar.xori %bound, %bound_sign : i32
+    %signed_bound = scalar.subi %biased_bound, %bound_sign : i32
+    %smaller = scalar.cmpi slt, %signed, %signed_bound : i32
+    %low = scf.select %smaller, %signed, %signed_bound : i32
+    %unsigned = scalar.andi %signed, %bound_mask : i32
+    %larger = scalar.cmpi ugt, %unsigned, %bound : i32
+    %high = scf.select %larger, %unsigned, %bound : i32
+    view.store %low, %rows[0, %i] : i32, view<2x16xi32>
+    view.store %high, %rows[1, %i] : i32, view<2x16xi32>
+  }
+  func.return
+}
+
+check.scenario @packed_bounds {
+  // The low bytes all have the sign bit set. The halfwords range from
+  // 32760 to 32775, so the signed bound changes sign halfway through.
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %rows = check.generate.iota offset(98280) step(1) : tensor<2x16xi32>
+    check.compare<@bounds, @word_bounds>(%rows) : (tensor<2x16xi32>) -> () {
+      check.expect.equal actual(%rows) expected(%rows) : tensor<2x16xi32>
+    }
+  }
+  check.trial[4](%trial: index, %entropy: check.entropy) {
+    %seed = check.entropy.read %entropy[%trial] : check.entropy -> i64
+    %rows = check.generate.random.uniform seed(%seed) range(-2147483648 to 2147483647) : tensor<2x16xi32>
+    check.compare<@bounds, @word_bounds>(%rows) : (tensor<2x16xi32>) -> () {
+      check.expect.equal actual(%rows) expected(%rows) : tensor<2x16xi32>
+    }
+  }
+  check.return
+}

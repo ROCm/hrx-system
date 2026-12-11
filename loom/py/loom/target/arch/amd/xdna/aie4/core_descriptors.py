@@ -282,6 +282,10 @@ _OPERATIONS = (
             ("uge", "GEU", 2),
         )
     ),
+    *(
+        Operation(f"extend.{element}", f"EXTEND_{element}", _R_RESULT, _R_SOURCES[:1])
+        for element in ("s8", "u8", "s16", "u16")
+    ),
     Operation("mov.r", "MOVA", (Register("dst", "r"),)),
     Operation(
         "add.r.imm",

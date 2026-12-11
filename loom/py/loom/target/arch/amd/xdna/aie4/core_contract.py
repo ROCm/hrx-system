@@ -11,7 +11,7 @@ from enum import Enum, auto
 
 from loom.dialect.index import ALL_INDEX_OPS
 from loom.dialect.index import defs as index
-from loom.dialect.scalar import ALL_SCALAR_OPS
+from loom.dialect.scalar import ALL_SCALAR_OPS, comparison
 from loom.dialect.scalar import arithmetic as scalar
 from loom.dialect.scalar import math as scalar_math
 from loom.dialect.scf import ALL_SCF_OPS
@@ -30,6 +30,7 @@ from loom.target.arch.amd.xdna.aie.memory import (
     static_index,
     transfer_bytes,
 )
+from loom.target.arch.amd.xdna.aie.word_casts import WordCasts
 from loom.target.arch.amd.xdna.aie4.core_descriptors import (
     AIE4_ADDRESS_INDEX_BITS,
     AIE4_CORE_DESCRIPTOR_SET,
@@ -76,14 +77,17 @@ def _address_rules():
     yield from arithmetic.word_comparisons(
         index.index_cmp, (_INDEX, _OFFSET), lambda mode: _descriptor(f"cmp.{mode}")
     )
-    for target in (_INDEX, _OFFSET):
-        for source in (_INDEX, _OFFSET, Scalar("i32"), Scalar("i1")):
-            yield arithmetic.address_alias(source, target)
-        yield arithmetic.address_alias(target, Scalar("i32"))
-        yield arithmetic.address_low_bit(
-            target, _descriptor("mov.r"), _descriptor("and.r")
-        )
+    yield from _WORD_CASTS.address_rules()
 
+
+_WORD_CASTS = WordCasts(
+    move=_descriptor("mov.r"),
+    bit_and=_descriptor("and.r"),
+    signed_byte=_descriptor("extend.s8"),
+    signed_halfword=_descriptor("extend.s16"),
+    unsigned_byte=_descriptor("extend.u8"),
+    unsigned_halfword=_descriptor("extend.u16"),
+)
 
 # Low retains the affine byte offset and carries constant increments
 # around loops. Only its final projection needs an address register.
@@ -389,6 +393,12 @@ AIE4_CORE_CONTRACT_FRAGMENT = ContractFragment(
         arithmetic.word_select(
             _descriptor("sel.nez"),
             Scalar(("i1", "index", "offset", *_WORD_ELEMENTS)),
+        ),
+        *_WORD_CASTS.scalar_rules(),
+        *arithmetic.word_comparisons(
+            comparison.scalar_cmpi,
+            (Scalar("i32"),),
+            lambda mode: _descriptor(f"cmp.{mode}"),
         ),
         *_floating_arithmetic(),
         *lane_rules(_descriptor, _PAYLOADS),

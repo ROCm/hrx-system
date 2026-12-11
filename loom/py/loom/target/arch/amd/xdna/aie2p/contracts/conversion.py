@@ -11,6 +11,7 @@ from __future__ import annotations
 from loom.dialect.scalar import conversion as scalar_conversion
 from loom.dialect.vector import defs as vector
 from loom.dsl import Op
+from loom.target.arch.amd.xdna.aie.word_casts import WordCasts
 from loom.target.arch.amd.xdna.aie2p.contracts.data_path import (
     BF16_CONVERSION_ROUNDING,
 )
@@ -32,7 +33,6 @@ from loom.target.contracts import (
     Guard,
     Scalar,
     TypePattern,
-    ValueAliasRule,
     ValueRef,
     Vector,
     descriptor_by_key,
@@ -1414,64 +1414,28 @@ def _bf16x16_to_signed_i32x16_rule() -> DescriptorRule:
     )
 
 
-def _integer_extend_rule(
-    source_op: Op,
-    input_type: Scalar,
-    result_type: Scalar,
-    operation: str,
-) -> DescriptorRule:
-    program = ScalarProgram()
-    program.unary(None, operation, ValueRef.operand("input"))
+AIE2P_WORD_CASTS = WordCasts(
+    move=_descriptor("amd.xdna.aie2p.constant.i32.short"),
+    bit_and=_descriptor("amd.xdna.aie2p.and.i32"),
+    signed_byte=_descriptor("amd.xdna.aie2p.extend.signed.i8"),
+    signed_halfword=_descriptor("amd.xdna.aie2p.extend.signed.i16"),
+    unsigned_byte=_descriptor("amd.xdna.aie2p.extend.unsigned.i8"),
+    unsigned_halfword=_descriptor("amd.xdna.aie2p.extend.unsigned.i16"),
+)
+
+
+def _i64_to_predicate_rule() -> DescriptorRule:
+    low = ValueRef.temporary("low_word")
     return DescriptorRule(
-        source_op=source_op,
-        descriptor=program.emits[-1].descriptor,
-        guards=(
-            Guard.value_type("input", input_type),
-            Guard.value_type("result", result_type),
-        ),
-        emit=tuple(program.emits),
-    )
-
-
-def _integer_truncate_alias_rule(
-    input_type: Scalar,
-    result_type: Scalar,
-) -> ValueAliasRule:
-    return ValueAliasRule(
         source_op=scalar_conversion.scalar_trunci,
-        source=ValueRef.operand("input"),
-        result=ValueRef.result("result"),
-        guards=(
-            Guard.value_type("input", input_type),
-            Guard.value_type("result", result_type),
-        ),
-    )
-
-
-def _integer_to_predicate_rule(input_type: Scalar) -> DescriptorRule:
-    source = ValueRef.operand("input")
-    prefix: tuple[EmitRegisterSlice, ...] = ()
-    if input_type == _I64:
-        source = ValueRef.temporary("low_word")
-        prefix = (
+        descriptor=AIE2P_WORD_CASTS.bit_and,
+        guards=(Guard.value_type("input", _I64), Guard.value_type("result", _I1)),
+        emit=(
             EmitRegisterSlice(
-                source=ValueRef.operand("input"),
-                result=source,
-                unit_count=1,
+                source=ValueRef.operand("input"), result=low, unit_count=1
             ),
-        )
-
-    program = ScalarProgram()
-    low_bit = program.constant("low_bit", 1)
-    program.binary(None, "and.i32", source, low_bit)
-    return DescriptorRule(
-        source_op=scalar_conversion.scalar_trunci,
-        descriptor=program.emits[-1].descriptor,
-        guards=(
-            Guard.value_type("input", input_type),
-            Guard.value_type("result", _I1),
+            *AIE2P_WORD_CASTS.low_bit(low),
         ),
-        emit=(*prefix, *program.emits),
     )
 
 
@@ -1581,56 +1545,8 @@ def _wide_bf16_narrow_rule() -> DescriptorRule:
 AIE2P_CONVERSION_RULES = (
     _wide_bf16_narrow_rule(),
     *AIE2P_PACKET_CONVERSION_RULES,
-    *(
-        _integer_extend_rule(source_op, input_type, result_type, operation)
-        for source_op, input_type, result_type, operation in (
-            (
-                scalar_conversion.scalar_extsi,
-                _I8,
-                _I16,
-                "extend.signed.i8",
-            ),
-            (
-                scalar_conversion.scalar_extsi,
-                _I8,
-                _I32,
-                "extend.signed.i8",
-            ),
-            (
-                scalar_conversion.scalar_extsi,
-                _I16,
-                _I32,
-                "extend.signed.i16",
-            ),
-            (
-                scalar_conversion.scalar_extui,
-                _I8,
-                _I16,
-                "extend.unsigned.i8",
-            ),
-            (
-                scalar_conversion.scalar_extui,
-                _I8,
-                _I32,
-                "extend.unsigned.i8",
-            ),
-            (
-                scalar_conversion.scalar_extui,
-                _I16,
-                _I32,
-                "extend.unsigned.i16",
-            ),
-        )
-    ),
-    *(
-        _integer_truncate_alias_rule(input_type, result_type)
-        for input_type, result_type in (
-            (_I16, _I8),
-            (_I32, _I8),
-            (_I32, _I16),
-        )
-    ),
-    *(_integer_to_predicate_rule(input_type) for input_type in (_I8, _I16, _I32, _I64)),
+    *AIE2P_WORD_CASTS.scalar_rules(),
+    _i64_to_predicate_rule(),
     *(
         _integer_to_i64_rule(
             source_op,
