@@ -422,11 +422,21 @@ class TwoShardRing {
       ring->claims_.erase(found);
     }
   }
-  static iree_status_t Decide(void*, uint64_t, uint32_t, iree_host_size_t,
-                              const loom_serve_text_shard_decision_t*,
-                              loom_serve_text_shard_decision_t*) {
-    return iree_make_status(IREE_STATUS_UNIMPLEMENTED,
-                            "this ring has no spill store to park into");
+  static iree_status_t Decide(void* self, uint64_t sequence, uint32_t step,
+                              iree_host_size_t,
+                              const loom_serve_text_shard_decision_t* proposal,
+                              loom_serve_text_shard_decision_t* out_decision) {
+    if (step < LOOM_SERVE_TEXT_SHARD_START_STEP) {
+      return iree_make_status(IREE_STATUS_UNIMPLEMENTED,
+                              "this ring has no spill store to park into");
+    }
+    std::lock_guard<std::mutex> lock(Self(self)->mutex_);
+    auto& start = Self(self)->starts_[{sequence, step}];
+    if (proposal->value && !start.value) {
+      start = *proposal;
+    }
+    *out_decision = start;
+    return iree_ok_status();
   }
   static bool CatchUp(void*, iree_host_size_t, const uint64_t*,
                       iree_host_size_t, loom_serve_text_shard_decision_t*) {
@@ -481,6 +491,8 @@ class TwoShardRing {
   uint64_t sequence_ = 0;
   std::map<uint64_t, Claim> claims_;
   std::map<std::pair<uint64_t, iree_host_size_t>, iree_host_size_t> rows_;
+  std::map<std::pair<uint64_t, uint32_t>, loom_serve_text_shard_decision_t>
+      starts_;
   bool failed_ = false;
 };
 
