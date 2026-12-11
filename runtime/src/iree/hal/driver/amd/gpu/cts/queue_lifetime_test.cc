@@ -722,9 +722,11 @@ TEST_P(GpuNativeQueueLifetimeTest,
           iree_status_t admission_status =
               command_type() == AMDF_QUEUE_COMMAND_TYPE_GPU_PM4
                   ? iree_hal_amd_gpu_pm4_queue_reserve_frontiers(
-                        queues_[0], options_.queue_count, &notification)
+                        queues_[0], static_cast<uint32_t>(queues_.size()),
+                        &notification)
                   : iree_hal_amd_gpu_aql_queue_reserve_frontiers(
-                        queues_[0], options_.queue_count, &notification);
+                        queues_[0], static_cast<uint32_t>(queues_.size()),
+                        &notification);
           iree_notification_deinitialize(&notification);
           IREE_ASSERT_OK(admission_status);
           uint64_t value = UINT64_MAX;

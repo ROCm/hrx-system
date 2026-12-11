@@ -9,9 +9,11 @@
 #include <cstdio>
 #include <cstdlib>
 #include <string>
+#include <vector>
 
 #include "iree/async/util/proactor_pool.h"
 #include "iree/hal/api.h"
+#include "iree/hal/cts/util/test_base.h"
 #include "iree/hal/driver/amd/gpu/cts/test_device.h"
 #include "iree/hal/driver/amd/registration/driver_module.h"
 #include "iree/hal/driver/amd/status.h"
@@ -22,6 +24,7 @@
 namespace {
 
 using iree::hal::amd::gpu::cts::DeviceAllocator;
+using iree::hal::cts::Ref;
 
 class DriverTest : public ::testing::Test {
  protected:
@@ -154,45 +157,70 @@ class DriverTest : public ::testing::Test {
            << selected_text;
   }
 
-  void Create(size_t index, iree_string_view_t path,
-              iree_string_view_t scheme = iree_string_view_empty(),
-              iree_string_view_t queue_count = iree_string_view_empty()) {
+  void Create(
+      size_t index, iree_string_view_t path,
+      iree_string_view_t scheme = iree_string_view_empty(),
+      iree_string_view_t maximum_queue_count = iree_string_view_empty()) {
     if (iree_string_view_is_empty(scheme)) {
       scheme = scheme_;
     }
     auto params = iree_hal_device_create_params_default();
     params.proactor_pool = proactors_;
     const iree_string_pair_t options[] = {
-        {.key = IREE_SV("queue_count"), .value = queue_count}};
+        {.key = IREE_SV("maximum_queue_count"), .value = maximum_queue_count}};
     iree::Status status = iree_hal_driver_create_device_by_path(
-        driver_, scheme, path, iree_string_view_is_empty(queue_count) ? 0 : 1,
-        options, &params, allocators_[index].allocator(), &devices_[index]);
+        driver_, scheme, path,
+        iree_string_view_is_empty(maximum_queue_count) ? 0 : 1, options,
+        &params, allocators_[index].allocator(), &devices_[index]);
     IREE_ASSERT_OK(status);
     EXPECT_TRUE(
         iree_string_view_equal(iree_hal_device_id(devices_[index]), scheme_));
   }
 
-  void Run(size_t index, uint32_t queue_count) {
+  void Run(size_t index, uint32_t maximum_queue_count) {
     iree_hal_device_t* device = devices_[index];
-    ASSERT_EQ(
-        iree_hal_queue_family_spec(iree_hal_device_queue_family(device, 0))
-            ->provisioned_queue_count,
-        queue_count);
+    const iree_hal_queue_family_t* family =
+        iree_hal_device_queue_family(device, 0);
+    const iree_hal_queue_family_spec_t* family_spec =
+        iree_hal_queue_family_spec(family);
+    ASSERT_EQ(family_spec->provisioned_queue_count, 1u);
+    ASSERT_EQ(family_spec->maximum_queue_count, maximum_queue_count);
+    EXPECT_EQ(
+        iree_any_bit_set(family_spec->flags,
+                         IREE_HAL_QUEUE_FAMILY_SPEC_FLAG_DYNAMIC_ACQUISITION),
+        maximum_queue_count > 1);
+    std::vector<iree_hal_queue_t*> queues(maximum_queue_count);
+    queues[0] = iree_hal_device_queue(device, 0, 0);
+    ASSERT_NE(queues[0], nullptr);
+    iree_hal_queue_params_t queue_params;
+    iree_hal_queue_params_initialize(&queue_params);
+    std::vector<Ref<iree_hal_queue_t>> acquired(maximum_queue_count - 1);
+    for (uint32_t i = 1; i < maximum_queue_count; ++i) {
+      IREE_ASSERT_OK(
+          iree_hal_queue_acquire(family, &queue_params, acquired[i - 1].out()));
+      queues[i] = acquired[i - 1];
+    }
+    if (maximum_queue_count > 1) {
+      Ref<iree_hal_queue_t> excess;
+      IREE_EXPECT_STATUS_IS(
+          IREE_STATUS_RESOURCE_EXHAUSTED,
+          iree_hal_queue_acquire(family, &queue_params, excess.out()));
+      EXPECT_EQ(excess.get(), nullptr);
+    }
     iree_hal_semaphore_t** semaphore = &semaphores_[index];
     IREE_ASSERT_OK(
         iree_hal_semaphore_create(device, IREE_HAL_QUEUE_FAMILY_AFFINITY_ANY, 0,
                                   IREE_HAL_SEMAPHORE_FLAG_NONE, semaphore));
-    // Submit consumers first so completion requires each provisioned queue
-    // to progress independently of the others' unresolved dependencies.
-    for (uint32_t i = queue_count; i > 0; --i) {
-      iree_hal_queue_t* queue = iree_hal_device_queue(device, 0, i - 1);
-      ASSERT_NE(queue, nullptr);
+    // Submit consumers first so completion requires every queue to progress
+    // independently of the others' unresolved dependencies.
+    for (uint32_t i = maximum_queue_count; i > 0; --i) {
+      iree_hal_queue_t* queue = queues[i - 1];
       uint64_t before = i - 1, after = i;
       IREE_ASSERT_OK(iree_hal_queue_barrier(
           queue, {i > 1 ? 1u : 0u, semaphore, &before}, {1, semaphore, &after},
           nullptr, IREE_HAL_QUEUE_BARRIER_FLAG_NONE));
     }
-    IREE_ASSERT_OK(iree_hal_semaphore_wait(*semaphore, queue_count,
+    IREE_ASSERT_OK(iree_hal_semaphore_wait(*semaphore, maximum_queue_count,
                                            iree_infinite_timeout(),
                                            IREE_ASYNC_WAIT_FLAG_NONE));
   }

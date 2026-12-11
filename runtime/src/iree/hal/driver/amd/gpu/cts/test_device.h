@@ -245,6 +245,9 @@ class GpuNativeTest : public ::testing::Test {
   // Acquires another queue through the same public contract as applications.
   iree_status_t AcquireQueue(iree_hal_queue_t** out_queue);
 
+  // Releases fixture-owned dynamic lanes before their parent device.
+  void ReleaseAcquiredQueues();
+
   // Replaces the borrowed compute lanes with owned transfer-only queues.
   // Skips when the device exposes no dedicated transfer family.
   void AcquireTransferQueues();
@@ -263,7 +266,7 @@ class GpuNativeTest : public ::testing::Test {
   iree_hal_amd_fabric_t* fabric_ = nullptr;
   // Constructing native owner, transferred to device on success.
   iree_hal_amd_gpu_context_t* context_ = nullptr;
-  // Explicit provisioning used by each test.
+  // Explicit device configuration used by each test.
   iree_hal_amd_gpu_device_options_t options_ = {};
   // Process-shared progress owners supplied through the public creation API.
   iree_async_proactor_pool_t* proactors_ = nullptr;

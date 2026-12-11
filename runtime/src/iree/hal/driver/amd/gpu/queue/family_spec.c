@@ -11,7 +11,8 @@
 
 iree_status_t iree_hal_amd_gpu_queue_family_spec_initialize(
     iree_hal_amd_gpu_context_t* context, uint32_t family_ordinal,
-    amdf_queue_publication_modes_t publication_mode, uint32_t queue_count,
+    amdf_queue_publication_modes_t publication_mode,
+    uint32_t provisioned_queue_count, uint32_t maximum_queue_count,
     iree_allocator_t host_allocator,
     iree_hal_amd_gpu_queue_family_spec_storage_t* out_storage,
     iree_hal_queue_family_spec_t* out_spec) {
@@ -124,7 +125,7 @@ iree_status_t iree_hal_amd_gpu_queue_family_spec_initialize(
                   ? IREE_SV("aql")
                   : IREE_SV("pm4"),
       .flags =
-          (queue_count < IREE_HAL_AMD_GPU_QUEUE_COORDINATE_CAPACITY
+          (provisioned_queue_count < maximum_queue_count
                ? IREE_HAL_QUEUE_FAMILY_SPEC_FLAG_DYNAMIC_ACQUISITION
                : IREE_HAL_QUEUE_FAMILY_SPEC_FLAG_NONE) |
           (clock.frequency_hz
@@ -137,8 +138,8 @@ iree_status_t iree_hal_amd_gpu_queue_family_spec_initialize(
                    AMDF_USER_QUEUE_CAPABILITY_COOPERATIVE_DISPATCH)
               ? IREE_HAL_QUEUE_FEATURE_FLAG_COOPERATIVE_DISPATCH
               : 0,
-      .provisioned_queue_count = queue_count,
-      .maximum_queue_count = IREE_HAL_AMD_GPU_QUEUE_COORDINATE_CAPACITY,
+      .provisioned_queue_count = provisioned_queue_count,
+      .maximum_queue_count = maximum_queue_count,
       .execution_unit_count =
           compute ? out_storage->execution_resource.execution_unit_count : 0,
       .execution_resource_group_count = compute ? 1 : 0,

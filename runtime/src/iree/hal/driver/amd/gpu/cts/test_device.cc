@@ -518,7 +518,8 @@ void GpuNativeTest::SetUp() {
         << "No native AMD GPU endpoint with the requested packet family";
   }
   iree_hal_amd_gpu_device_options_initialize(&options_);
-  options_.queue_count = 2;
+  // Lifetime cases exercise the full public queue-coordinate space.
+  options_.maximum_queue_count = 256;
   if (command_type() != AMDF_QUEUE_COMMAND_TYPE_UNKNOWN) {
     for (uint32_t i = 0; i < context_->endpoint_info.queue_family_count; ++i) {
       const auto& family = context_->families[i];
@@ -539,9 +540,7 @@ void GpuNativeTest::SetUp() {
 }
 
 void GpuNativeTest::TearDown() {
-  for (auto* queue : acquired_queues_) {
-    iree_hal_queue_release(queue);
-  }
+  ReleaseAcquiredQueues();
   iree_hal_device_release(device_);
   iree_hal_device_group_release(group_);
   EXPECT_EQ(allocator_.live_count.load(), 0u);
@@ -570,8 +569,9 @@ void GpuNativeTest::Create(
   IREE_ASSERT_OK(iree_hal_device_group_create_from_device(
       device_, tracker_, iree_allocator_system(), &group_));
   queues_[0] = iree_hal_device_queue(device_, 0, 0);
-  queues_[1] = iree_hal_device_queue(device_, 0, 1);
   ASSERT_NE(queues_[0], nullptr);
+  IREE_ASSERT_OK(AcquireQueue(&acquired_queues_[0]));
+  queues_[1] = acquired_queues_[0];
   ASSERT_NE(queues_[1], nullptr);
 }
 
@@ -580,6 +580,18 @@ iree_status_t GpuNativeTest::AcquireQueue(iree_hal_queue_t** out_queue) {
   iree_hal_queue_params_initialize(&params);
   return iree_hal_queue_acquire(iree_hal_queue_family(queues_[0]), &params,
                                 out_queue);
+}
+
+void GpuNativeTest::ReleaseAcquiredQueues() {
+  for (auto*& acquired_queue : acquired_queues_) {
+    for (auto*& active_queue : queues_) {
+      if (active_queue == acquired_queue) {
+        active_queue = nullptr;
+      }
+    }
+    iree_hal_queue_release(acquired_queue);
+    acquired_queue = nullptr;
+  }
 }
 
 void GpuNativeTest::AcquireTransferQueues() {
@@ -599,9 +611,21 @@ void GpuNativeTest::AcquireTransferQueues() {
   }
   iree_hal_queue_params_t params;
   iree_hal_queue_params_initialize(&params);
-  for (auto& queue : acquired_queues_) {
-    IREE_ASSERT_OK(iree_hal_queue_acquire(family, &params, &queue));
+  std::array<iree_hal_queue_t*, 2> transfer_queues = {};
+  iree_status_t status = iree_ok_status();
+  for (auto& queue : transfer_queues) {
+    if (iree_status_is_ok(status)) {
+      status = iree_hal_queue_acquire(family, &params, &queue);
+    }
   }
+  if (!iree_status_is_ok(status)) {
+    for (auto* queue : transfer_queues) {
+      iree_hal_queue_release(queue);
+    }
+    IREE_ASSERT_OK(status);
+  }
+  ReleaseAcquiredQueues();
+  acquired_queues_ = transfer_queues;
   queues_ = acquired_queues_;
 }
 

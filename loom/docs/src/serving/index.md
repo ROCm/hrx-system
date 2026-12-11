@@ -256,22 +256,25 @@ selected queue family; removing and reloading a model reuses the available
 inventory. A single-queue device is supported, and models share queues when
 there are more live executions than queues.
 
-AMDGPU devices provision four compute queues by default, so independent models
-need no extra queue configuration:
+AMDGPU devices provision one compute queue by default, so ordinary serving
+starts with one native compute queue:
 
 ```sh
 loom-serve --device=amdgpu://0 \
   --model=models/chat/model.json --model=models/speech/model.json
 ```
 
-With this shortcut, both model documents select the same device and pool.
-The provisioned queue count remains fixed for the device lifetime;
-an explicit URI parameter such as `?queue_count=1` overrides the default.
-Separate queues allow independent submissions to overlap, but
-do not reserve compute or memory bandwidth and provide no latency guarantee.
-Assignment counts live executions; request batching and residency pinning remain
-separate controls. Vulkan uses its provisioned inventory, and task devices use
-the application's shared CPU workers.
+With this shortcut, both model documents select the same device and pool, and
+their executions share that queue. An exact URI parameter such as
+`?maximum_queue_count=1` constrains the selected AMD device's compute family. It
+is an admission ceiling for explicit dynamic acquisition, not a request to
+precreate queues, and it does not affect CPU or XDNA devices, other AMD devices,
+or the selected device's SDMA families. Additional queues can allow independent
+submissions to overlap, but do not reserve compute or memory bandwidth and
+provide no latency guarantee. Assignment counts live executions; request
+batching and residency pinning remain separate controls. Vulkan uses its
+provisioned inventory, and task devices use the application's shared CPU
+workers.
 
 The model's native source must compile for that device. `task` uses native x86
 CPU execution. AMDGPU and Vulkan require the corresponding compiler target,

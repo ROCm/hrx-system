@@ -327,8 +327,8 @@ static iree_status_t iree_hal_amd_driver_create_gpu_device(
       continue;
     }
     uint32_t* value = NULL;
-    if (iree_string_view_equal(params[i].key, IREE_SV("queue_count"))) {
-      value = &options.queue_count;
+    if (iree_string_view_equal(params[i].key, IREE_SV("maximum_queue_count"))) {
+      value = &options.maximum_queue_count;
     } else if (iree_string_view_equal(params[i].key, IREE_SV("queue_family"))) {
       value = &options.queue_family_ordinal;
     } else if (iree_string_view_equal(params[i].key,

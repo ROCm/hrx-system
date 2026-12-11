@@ -57,10 +57,12 @@ class FamilySpecTest
                                                     iree_allocator_system());
   }
 
-  iree_status_t Initialize(uint32_t provisioned_queue_count = 0) {
+  iree_status_t Initialize(uint32_t provisioned_queue_count = 0,
+                           uint32_t maximum_queue_count =
+                               IREE_HAL_AMD_GPU_QUEUE_COORDINATE_CAPACITY) {
     return iree_hal_amd_gpu_queue_family_spec_initialize(
         &context_, 1, std::get<1>(GetParam()), provisioned_queue_count,
-        iree_allocator_system(), &storage_, &spec_);
+        maximum_queue_count, iree_allocator_system(), &storage_, &spec_);
   }
 
   // Native facts are dependencies; the real translator owns public metadata.
@@ -122,12 +124,21 @@ TEST_P(FamilySpecTest, CooperativeAdmissionRequiresNativeComputeSupport) {
 }
 
 TEST_P(FamilySpecTest, FullProvisioningDisablesDynamicAcquisition) {
-  IREE_ASSERT_OK(Initialize(IREE_HAL_AMD_GPU_QUEUE_COORDINATE_CAPACITY));
+  IREE_ASSERT_OK(Initialize(IREE_HAL_AMD_GPU_QUEUE_COORDINATE_CAPACITY,
+                            IREE_HAL_AMD_GPU_QUEUE_COORDINATE_CAPACITY));
   EXPECT_EQ(spec_.provisioned_queue_count,
             IREE_HAL_AMD_GPU_QUEUE_COORDINATE_CAPACITY);
   EXPECT_EQ(spec_.maximum_queue_count,
             IREE_HAL_AMD_GPU_QUEUE_COORDINATE_CAPACITY);
   EXPECT_EQ(spec_.flags & IREE_HAL_QUEUE_FAMILY_SPEC_FLAG_DYNAMIC_ACQUISITION,
+            0u);
+}
+
+TEST_P(FamilySpecTest, SeparatesProvisionedInventoryFromLiveLimit) {
+  IREE_ASSERT_OK(Initialize(1, 4));
+  EXPECT_EQ(spec_.provisioned_queue_count, 1u);
+  EXPECT_EQ(spec_.maximum_queue_count, 4u);
+  EXPECT_NE(spec_.flags & IREE_HAL_QUEUE_FAMILY_SPEC_FLAG_DYNAMIC_ACQUISITION,
             0u);
 }
 

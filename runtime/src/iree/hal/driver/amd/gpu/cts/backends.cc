@@ -48,7 +48,7 @@ static iree_status_t CreateGpuDevice(
   IREE_RETURN_IF_ERROR(process_driver.Acquire(&driver));
   iree_hal_device_t* device = nullptr;
   const iree_string_pair_t options[] = {
-      {.key = IREE_SV("queue_count"), .value = IREE_SV("2")}};
+      {.key = IREE_SV("maximum_queue_count"), .value = IREE_SV("2")}};
   iree_status_t status = iree_hal_driver_create_device_by_path(
       driver, scheme, iree_string_view_empty(), IREE_ARRAYSIZE(options),
       options, create_params, iree_allocator_system(), &device);
