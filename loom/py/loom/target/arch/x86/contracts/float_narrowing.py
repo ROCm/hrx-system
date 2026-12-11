@@ -48,7 +48,6 @@ from loom.target.emit.float_narrowing import (
     IntegerNarrowingDescriptors,
     IntegerNarrowingImmediateForms,
     NarrowFloatFormat,
-    NarrowFloatSubnormalRounding,
     build_f32_bits_to_bf16_emits,
     build_integer_bits_to_narrow_float_emits,
     build_representable_f32_bits_to_bf16_emits,
@@ -366,7 +365,6 @@ def _f32_to_narrow_rule(
             result_format,
             ValueRef.temporary("input_bits"),
             ValueRef.result("result"),
-            subnormal_rounding=NarrowFloatSubnormalRounding.INTEGER,
         ),
     )
     return _rule(_F32, result_type, emits, f"exact_binary32_to_{result_name}")
@@ -389,7 +387,6 @@ def _f64_to_narrow_rule(
             result_format,
             ValueRef.temporary("input_bits"),
             carrier,
-            subnormal_rounding=NarrowFloatSubnormalRounding.INTEGER,
         ),
         emit_descriptor_op(
             descriptor=truncate,
@@ -409,20 +406,12 @@ def _integer_carrier_to_float8_rule(
     result_format: NarrowFloatFormat,
     result_name: str,
 ) -> DescriptorRule:
-    if (
-        source_format.exponent_bias
-        >= result_format.exponent_bias + result_format.mantissa_bits + 1
-    ):
-        subnormal_rounding = NarrowFloatSubnormalRounding.INTEGER
-    else:
-        subnormal_rounding = NarrowFloatSubnormalRounding.INTEGER_SOURCE_SUBNORMALS
     emits = build_integer_bits_to_narrow_float_emits(
         descriptors,
         source_format,
         result_format,
         ValueRef.operand("input"),
         ValueRef.result("result"),
-        subnormal_rounding=subnormal_rounding,
     )
     return _rule(
         source_type,

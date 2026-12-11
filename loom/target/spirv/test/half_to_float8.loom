@@ -1,0 +1,67 @@
+// F16, Int8, and byte/halfword storage without optional float controls or Int16.
+spirv.target<vulkan1_3> @storage {abi = hal_kernel, contract_feature_bits = 33198}
+
+kernel.def target(@storage) @round_half() {
+  %groups = index.constant 256 : index
+  %width = index.constant 64 : index
+  %unit = index.constant 1 : index
+  kernel.launch.config workgroups(%groups, %unit, %unit) workgroup_size(%width, %unit, %unit) : index
+} launch(%input: buffer, %e4m3: buffer, %e5m2: buffer) {
+  %row = kernel.workitem.dispatch.id<x> : index
+  %base = index.constant 0 : offset
+  %half = buffer.view %input[%base] : buffer -> view<16384x4xf16>
+  %out_e4m3 = buffer.view %e4m3[%base] : buffer -> view<16384x4xf8E4M3>
+  %out_e5m2 = buffer.view %e5m2[%base] : buffer -> view<16384x4xf8E5M2>
+  %value = vector.load %half[%row, 0] : view<16384x4xf16> -> vector<4xf16>
+  %rounded_e4m3 = vector.fptrunc %value : vector<4xf16> to vector<4xf8E4M3>
+  %rounded_e5m2 = vector.fptrunc %value : vector<4xf16> to vector<4xf8E5M2>
+  vector.store %rounded_e4m3, %out_e4m3[%row, 0] : vector<4xf8E4M3>, view<16384x4xf8E4M3>
+  vector.store %rounded_e5m2, %out_e5m2[%row, 0] : vector<4xf8E5M2>, view<16384x4xf8E5M2>
+  kernel.return
+}
+
+func.def @reference(%input: buffer, %e4m3: buffer, %e5m2: buffer) {
+  %base = index.constant 0 : offset
+  %half = buffer.view %input[%base] : buffer -> view<65536xf16>
+  %out_e4m3 = buffer.view %e4m3[%base] : buffer -> view<65536xf8E4M3>
+  %out_e5m2 = buffer.view %e5m2[%base] : buffer -> view<65536xf8E5M2>
+  %begin = index.constant 0 : index
+  %end = index.constant 65536 : index
+  %step = index.constant 1 : index
+  scf.for %i = [%begin to %end step %step] {
+    %value = view.load %half[%i] : view<65536xf16> -> f16
+    %rounded_e4m3 = scalar.fptrunc %value : f16 to f8E4M3
+    %rounded_e5m2 = scalar.fptrunc %value : f16 to f8E5M2
+    view.store %rounded_e4m3, %out_e4m3[%i] : f8E4M3, view<65536xf8E4M3>
+    view.store %rounded_e5m2, %out_e5m2[%i] : f8E5M2, view<65536xf8E5M2>
+  }
+  func.return
+}
+
+check.scenario @every_half_encoding {
+  check.requires<hal.vulkan.feature> {feature = "storage_buffer_8bit_access"}
+  check.requires<hal.vulkan.feature> {feature = "storage_buffer_16bit_access"}
+  check.requires<hal.vulkan.feature> {feature = "shader_float16"}
+  check.requires<hal.vulkan.feature> {feature = "shader_int8"}
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %bits = check.generate.iota offset(-32768) step(1) : tensor<65536xi16>
+    %e4m3 = check.generate.fill value(1.0) : tensor<65536xf8E4M3>
+    %e5m2 = check.generate.fill value(1.0) : tensor<65536xf8E5M2>
+    // Signed i16 order places -0 through -infinity first and +0 through
+    // +infinity at byte 32768. Compare those encodings bit-for-bit, leaving
+    // NaN sign and payload free in the full-tensor comparisons.
+    %negative_e4m3 = check.tensor.view %e4m3 offset(0) : tensor<65536xf8E4M3> -> tensor<31745xf8E4M3>
+    %positive_e4m3 = check.tensor.view %e4m3 offset(32768) : tensor<65536xf8E4M3> -> tensor<31745xf8E4M3>
+    %negative_e5m2 = check.tensor.view %e5m2 offset(0) : tensor<65536xf8E5M2> -> tensor<31745xf8E5M2>
+    %positive_e5m2 = check.tensor.view %e5m2 offset(32768) : tensor<65536xf8E5M2> -> tensor<31745xf8E5M2>
+    check.compare<@round_half, @reference>(%bits, %e4m3, %e5m2) : (tensor<65536xi16>, tensor<65536xf8E4M3>, tensor<65536xf8E5M2>) -> () {
+      check.expect.bitwise actual(%negative_e4m3) expected(%negative_e4m3) : tensor<31745xf8E4M3>
+      check.expect.bitwise actual(%positive_e4m3) expected(%positive_e4m3) : tensor<31745xf8E4M3>
+      check.expect.bitwise actual(%negative_e5m2) expected(%negative_e5m2) : tensor<31745xf8E5M2>
+      check.expect.bitwise actual(%positive_e5m2) expected(%positive_e5m2) : tensor<31745xf8E5M2>
+      check.expect.approximate actual(%e4m3) expected(%e4m3) atol(0.0) rtol(0.0) nan(same) : tensor<65536xf8E4M3>, tensor<65536xf8E4M3>
+      check.expect.approximate actual(%e5m2) expected(%e5m2) atol(0.0) rtol(0.0) nan(same) : tensor<65536xf8E5M2>, tensor<65536xf8E5M2>
+    }
+  }
+  check.return
+}
