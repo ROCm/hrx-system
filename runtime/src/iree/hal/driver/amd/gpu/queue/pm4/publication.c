@@ -427,7 +427,8 @@ iree_hal_amd_gpu_pm4_publication_result_t iree_hal_amd_gpu_pm4_publish_transfer(
         arguments,
         (uint64_t)iree_atomic_load(&queue->completed.arguments,
                                    iree_memory_order_acquire),
-        32, sizeof(iree_hal_amd_gpu_blit_arguments_t));
+        IREE_HAL_AMD_GPU_PM4_ARGUMENT_ALIGNMENT,
+        sizeof(iree_hal_amd_gpu_blit_arguments_t));
     if (argument_span.available < sizeof(iree_hal_amd_gpu_blit_arguments_t)) {
       return IREE_HAL_AMD_GPU_PM4_PUBLICATION_CAPACITY;
     }
@@ -584,7 +585,9 @@ iree_hal_amd_gpu_pm4_publication_result_t iree_hal_amd_gpu_pm4_publish_execute(
                                                profile->completion.sample_stride
                                          : 0;
   const uint32_t argument_length = command->argument_length;
-  const uint32_t alignment = command->argument_alignment;
+  const uint32_t alignment =
+      iree_max(command->argument_alignment,
+               (uint32_t)IREE_HAL_AMD_GPU_PM4_ARGUMENT_ALIGNMENT);
   iree_hal_amd_gpu_byte_storage_t* arguments = queue->producer.arguments;
   if (iree_max(argument_length, alignment) > arguments->capacity) {
     return IREE_HAL_AMD_GPU_PM4_PUBLICATION_GROW_ARGUMENTS;
@@ -815,7 +818,9 @@ iree_hal_amd_gpu_pm4_publication_result_t iree_hal_amd_gpu_pm4_publish_dispatch(
   uint64_t argument_end = arguments->end;
   uint64_t argument_address = 0;
   if (argument_length) {
-    const uint64_t alignment = argument_storage.alignment;
+    const uint64_t alignment =
+        iree_max(argument_storage.alignment,
+                 (uint64_t)IREE_HAL_AMD_GPU_PM4_ARGUMENT_ALIGNMENT);
     if (argument_length > arguments->capacity ||
         alignment > arguments->capacity) {
       return IREE_HAL_AMD_GPU_PM4_PUBLICATION_GROW_ARGUMENTS;
@@ -1095,7 +1100,9 @@ iree_hal_amd_gpu_pm4_publication_result_t iree_hal_amd_gpu_pm4_publish_control(
     if (length > arguments->capacity) {
       return IREE_HAL_AMD_GPU_PM4_PUBLICATION_GROW_ARGUMENTS;
     }
-    uint64_t relative = iree_align_uint64(arguments->end - arguments->begin, 8);
+    uint64_t relative =
+        iree_align_uint64(arguments->end - arguments->begin,
+                          IREE_HAL_AMD_GPU_PM4_ARGUMENT_ALIGNMENT);
     argument_offset = relative & (arguments->capacity - 1);
     if (length > arguments->capacity - argument_offset) {
       relative += arguments->capacity - argument_offset;

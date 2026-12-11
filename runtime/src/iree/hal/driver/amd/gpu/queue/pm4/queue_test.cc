@@ -19,6 +19,7 @@
 #include "iree/hal/driver/amd/fabric/memory_backend_test_base.h"
 #include "iree/hal/driver/amd/gpu/queue/allocation.h"
 #include "iree/hal/driver/amd/gpu/queue/byte_storage_pool.h"
+#include "iree/hal/driver/amd/gpu/queue/pm4/publication.h"
 #include "iree/hal/driver/amd/gpu/queue/pm4/state.h"
 #include "iree/hal/driver/amd/gpu/queue/semaphore.h"
 #include "iree/testing/gtest.h"
@@ -857,6 +858,105 @@ TEST_F(KernelQueueTest, ShaderCopyArgumentsWrapPastShortTail) {
   Poll(0);
   EXPECT_TRUE(wrapped);
   EXPECT_EQ(queue->producer.arguments->capacity, capacity);
+}
+
+// Shaders fetch arguments in whole GPU cache granules, and a piece published
+// without an execution join can still be fetching them while a later piece's
+// ACQUIRE_MEM runs. Each independent record therefore starts a granule that no
+// earlier live record shares. This covers the first records after an empty
+// ring restarts at byte zero, where a multi-chunk copy's second record used to
+// share the first record's granule.
+TEST_F(KernelQueueTest, IndependentArgumentRecordsOccupyDistinctGranules) {
+  auto buffer = Buffer(64);
+  auto* queue =
+      reinterpret_cast<iree_hal_amd_gpu_pm4_queue_t*>(queues_[0].get());
+  auto* storage = queue->producer.arguments;
+  const uint64_t capacity = storage->capacity;
+  constexpr uint64_t kGranule = IREE_HAL_AMD_GPU_PM4_ARGUMENT_ALIGNMENT;
+  constexpr uint64_t kArgumentLength =
+      sizeof(iree_hal_amd_gpu_blit_arguments_t);
+  static_assert(kArgumentLength < kGranule,
+                "each copy record fits one granule");
+  for (uint32_t round = 0; round < 2; ++round) {
+    SCOPED_TRACE(round);
+    uint64_t previous_offset = UINT64_MAX;
+    // Three records stay live together within the four retirement slots.
+    for (uint32_t i = 0; i < 3; ++i) {
+      SCOPED_TRACE(i);
+      IREE_ASSERT_OK(iree_hal_queue_copy_linear(
+          queues_[0], {}, {}, buffer, 4 + i * 8, buffer, 32 + i * 8, 4, nullptr,
+          IREE_HAL_COPY_FLAG_NONE));
+      Publish(0);
+      ASSERT_EQ(queue->producer.arguments, storage);
+      const uint64_t end = storage->end - storage->begin;
+      ASSERT_GE(end, kArgumentLength);
+      const uint64_t offset = (end - kArgumentLength) & (capacity - 1);
+      EXPECT_EQ(offset % kGranule, 0u);
+      if (i == 0) {
+        // The empty ring restarts at byte zero.
+        EXPECT_EQ(offset, 0u);
+      } else {
+        EXPECT_GE(offset, previous_offset + kGranule);
+      }
+      previous_offset = offset;
+      iree_hal_amd_gpu_blit_arguments_t arguments;
+      std::memcpy(&arguments, storage->memory.contents.data + offset,
+                  sizeof(arguments));
+      EXPECT_EQ(arguments.source, arguments.target - 28);
+      EXPECT_EQ(arguments.length, 4u);
+    }
+    // Retire every record so the next round starts from an empty ring.
+    ASSERT_NO_FATAL_FAILURE(Execute(0));
+    Poll(0);
+  }
+  EXPECT_EQ(queue->producer.arguments->capacity, capacity);
+}
+
+// A direct dispatch following a live builtin copy keeps the same separation,
+// although its own ABI alignment is only eight bytes.
+TEST_F(KernelQueueTest, DispatchArgumentsDoNotShareALiveCopyGranule) {
+  auto buffer = Buffer(16);
+  auto* queue =
+      reinterpret_cast<iree_hal_amd_gpu_pm4_queue_t*>(queues_[0].get());
+  auto* storage = queue->producer.arguments;
+  constexpr uint64_t kGranule = IREE_HAL_AMD_GPU_PM4_ARGUMENT_ALIGNMENT;
+  IREE_ASSERT_OK(iree_hal_queue_copy_linear(queues_[0], {}, {}, buffer, 4,
+                                            buffer, 0, 4, nullptr,
+                                            IREE_HAL_COPY_FLAG_NONE));
+  Publish(0);
+  ASSERT_EQ(storage->end - storage->begin,
+            sizeof(iree_hal_amd_gpu_blit_arguments_t));
+
+  const iree_hal_amd_gpu_metadata_kernel_t metadata = {};
+  iree_hal_amd_gpu_kernarg_layout_t layout = {
+      .byte_length = 16,
+      .alignment = 8,
+  };
+  iree_hal_amd_gpu_pm4_function_t function = {};
+  function.base.metadata = &metadata;
+  function.base.kernarg = &layout;
+  iree_hal_amd_gpu_pm4_dispatch_t dispatch = {};
+  for (uint32_t i = 0; i < 3; ++i) {
+    dispatch.geometry.workgroup_size[i] = 1;
+    dispatch.geometry.workgroup_count[i] = 1;
+  }
+  const std::array<uint64_t, 2> arguments = {11, 17};
+  iree_hal_amd_gpu_pm4_submission_t* submission = nullptr;
+  IREE_ASSERT_OK(iree_hal_amd_gpu_pm4_submission_create(
+      &queue->captures, false, {}, {}, nullptr, &function, dispatch, {},
+      iree_make_const_byte_span(arguments.data(), sizeof(arguments)), {},
+      &queue->options.barriers, nullptr,
+      IREE_HAL_DISPATCH_FLAG_CUSTOM_DIRECT_ARGUMENTS, &submission));
+  iree_hal_amd_gpu_publication_enqueue(&publication_, 0, &queue->publisher,
+                                       &submission->entry.publication);
+  Publish(0);
+  ASSERT_EQ(native_queues_[0].commands.size(), 2u);
+  EXPECT_EQ(storage->end - storage->begin, kGranule + sizeof(arguments));
+  EXPECT_EQ(std::memcmp(storage->memory.contents.data + kGranule,
+                        arguments.data(), sizeof(arguments)),
+            0);
+  ASSERT_NO_FATAL_FAILURE(Execute(0));
+  Poll(0);
 }
 
 TEST_F(KernelQueueTest, RejectionRollsBackTheBorrowedPayloadGeneration) {

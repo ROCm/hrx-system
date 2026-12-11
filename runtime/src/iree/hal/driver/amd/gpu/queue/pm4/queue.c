@@ -849,6 +849,9 @@ iree_hal_amd_gpu_pm4_process_submission(
                                                 submission->dispatch.flags);
       required = iree_max(storage.length, storage.alignment);
     }
+    // Reservations align to this minimum; smaller backing would fail again.
+    required =
+        iree_max(required, (uint64_t)IREE_HAL_AMD_GPU_PM4_ARGUMENT_ALIGNMENT);
     capacity = queue->producer.arguments->capacity;
     while (capacity < required) {
       capacity *= 2;
