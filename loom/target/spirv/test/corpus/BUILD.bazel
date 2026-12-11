@@ -549,7 +549,6 @@ _SPIRV_EXECUTION_XFAILS = {
     "numeric/float/scalar_f32.loom:@scalar_f32_denormal_values": "EXPECT/002",
     "numeric/float/scalar_f32.loom:@scalar_f32_values": "LOWERING/036",
     "numeric/float/trigonometry.loom:@ordinary_trigonometry": "LOWERING/036",
-    "numeric/float/turns.loom:@turn_values": "LOWERING/036",
     "numeric/matrix/nvfp4.loom:@nvfp4_matrix_values": "TARGET/031",
     # BF16-capable profiles reject unsupported BF16 FMA; other devices reject
     # the narrow carrier before arithmetic selection.
@@ -640,6 +639,9 @@ _SPIRV_EXECUTION_ALLOWED_FAILURES = {
     "numeric/float/scalar_float64.loom:@scalar_float64_special_values": "EXPECT/002",
     "numeric/float/selectors.loom:@selector_f32_values": "TARGET/003",
     "numeric/float/selectors.loom:@selector_f64_values": "TARGET/003",
+    # The ordinary turns recipe evaluates its first octant in Float64.
+    "numeric/float/turns.loom:@turn_values": "LOWERING/036",
+    "numeric/float/turns.loom:@turn_values_f64": "LOWERING/036",
     "numeric/vector/broadcast_arithmetic.loom:@broadcast_arithmetic_f16_values": "TARGET/003",
     "numeric/vector/broadcast_arithmetic.loom:@broadcast_fma_values": "TARGET/003",
     "numeric/vector/conversion.loom:@wide_bfloat_values": "TARGET/003",

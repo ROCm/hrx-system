@@ -18,6 +18,7 @@
   _(RECIPE_ROUND_AWAY, recipe_round_away, "math.recipe.round_away")          \
   _(RECIPE_RSQRT_SQRT_DIV, recipe_rsqrt_sqrt_div,                            \
     "math.recipe.rsqrt_sqrt_div")                                            \
+  _(RECIPE_FOLDED_TURNS, recipe_folded_turns, "math.recipe.folded_turns")    \
   _(RECIPE_RANGE_REDUCED_LOGARITHM, recipe_range_reduced_logarithm,          \
     "math.recipe.range_reduced_logarithm")                                   \
   _(RECIPE_WIDEN_F32_ROUND, recipe_widen_f32_round,                          \
@@ -72,6 +73,7 @@ static const loom_string_ref_t
 enum loom_wasm_math_evaluation_e {
   LOOM_WASM_MATH_EVALUATION_NONE = 0,
   LOOM_WASM_MATH_EVALUATION_WIDENED_F32 = 1,
+  LOOM_WASM_MATH_EVALUATION_WIDENED_F64,
 };
 
 static const loom_target_math_evaluation_t kWasmMathEvaluations[] = {
@@ -79,6 +81,11 @@ static const loom_target_math_evaluation_t kWasmMathEvaluations[] = {
         {
             .kind = LOOM_TARGET_MATH_EVALUATION_WIDENED,
             .accumulator_element_type = LOOM_SCALAR_TYPE_F32,
+        },
+    [LOOM_WASM_MATH_EVALUATION_WIDENED_F64 - 1] =
+        {
+            .kind = LOOM_TARGET_MATH_EVALUATION_WIDENED,
+            .accumulator_element_type = LOOM_SCALAR_TYPE_F64,
         },
 };
 
@@ -95,6 +102,14 @@ static const loom_target_math_policy_direct_rule_t
         LOOM_WASM_MATH_LOGARITHM_RULE(LOG10F),
         LOOM_WASM_MATH_LOGARITHM_RULE(LOG1PF),
 #undef LOOM_WASM_MATH_LOGARITHM_RULE
+        [LOOM_TARGET_MATH_OP_SINTURNSF] = LOOM_WASM_MATH_DIRECT_RULE(
+            LOOM_WASM_NATIVE_FLOAT_TYPES, LOOM_TARGET_MATH_RECIPE_FOLDED_TURNS,
+            LOOM_WASM_MATH_EVALUATION_WIDENED_F64,
+            LOOM_WASM_MATH_CONSTRAINT_RECIPE_FOLDED_TURNS),
+        [LOOM_TARGET_MATH_OP_COSTURNSF] = LOOM_WASM_MATH_DIRECT_RULE(
+            LOOM_WASM_NATIVE_FLOAT_TYPES, LOOM_TARGET_MATH_RECIPE_FOLDED_TURNS,
+            LOOM_WASM_MATH_EVALUATION_WIDENED_F64,
+            LOOM_WASM_MATH_CONSTRAINT_RECIPE_FOLDED_TURNS),
 #define LOOM_WASM_MATH_EXPONENTIAL_RULE(op_)                               \
   [LOOM_TARGET_MATH_OP_##op_] = LOOM_TARGET_MATH_POLICY_DIRECT_RULE(       \
       LOOM_WASM_NATIVE_FLOAT_TYPES, LOOM_TARGET_MATH_LANE_DOMAIN_SET_ALL,  \
@@ -229,6 +244,8 @@ static const loom_target_math_policy_rule_t
 
 static const loom_target_math_policy_rule_span_t
     kWasmMathOperationSpans[LOOM_TARGET_MATH_OP_COUNT] = {
+        [LOOM_TARGET_MATH_OP_SINTURNSF] = LOOM_WASM_MATH_WIDEN_F32_SPAN,
+        [LOOM_TARGET_MATH_OP_COSTURNSF] = LOOM_WASM_MATH_WIDEN_F32_SPAN,
         [LOOM_TARGET_MATH_OP_LOGF] = LOOM_WASM_MATH_WIDEN_F32_SPAN,
         [LOOM_TARGET_MATH_OP_LOG2F] = LOOM_WASM_MATH_WIDEN_F32_SPAN,
         [LOOM_TARGET_MATH_OP_LOG10F] = LOOM_WASM_MATH_WIDEN_F32_SPAN,

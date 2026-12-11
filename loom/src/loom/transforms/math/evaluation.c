@@ -783,6 +783,25 @@ iree_status_t loom_math_evaluation_build_multiply_add(
                                            &product, accumulator, out_value);
 }
 
+iree_status_t loom_math_evaluation_build_polynomial(
+    loom_math_evaluation_t* evaluation, loom_math_evaluation_value_t* argument,
+    const double* coefficients, int coefficient_count,
+    loom_math_evaluation_value_t* out_value) {
+  int term = coefficient_count - 1;
+  iree_status_t status = loom_math_evaluation_build_constant(
+      evaluation, coefficients[term], out_value);
+  while (term > 0 && iree_status_is_ok(status)) {
+    loom_math_evaluation_value_t coefficient;
+    status = loom_math_evaluation_build_constant(
+        evaluation, coefficients[--term], &coefficient);
+    if (iree_status_is_ok(status)) {
+      status = loom_math_evaluation_build_multiply_add(
+          evaluation, out_value, argument, &coefficient, out_value);
+    }
+  }
+  return status;
+}
+
 iree_status_t loom_math_evaluation_build_fma(
     loom_math_evaluation_t* evaluation, loom_math_evaluation_value_t* lhs,
     loom_math_evaluation_value_t* rhs,

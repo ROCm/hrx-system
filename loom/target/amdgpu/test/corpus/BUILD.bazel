@@ -302,7 +302,6 @@ loom_corpus_test(
             "numeric/float/trigonometry_narrow.loom:@trigonometry_f16_cardinals": "LOWERING/036",
             "numeric/float/trigonometry_narrow.loom:@trigonometry_f16_special": "LOWERING/036",
             "numeric/float/trigonometry_narrow.loom:@trigonometry_f16_values": "LOWERING/036",
-            "numeric/float/turns.loom:@turn_values": "LOWERING/036",
             "numeric/vector/broadcast_arithmetic.loom:@broadcast_arithmetic_bf16_values": "TARGET/002",
         },
     },

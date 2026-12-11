@@ -84,21 +84,11 @@ static iree_status_t loom_math_logarithm_polynomial(
     loom_math_logarithm_value_t* out_value) {
   const bool wide =
       loom_type_element_type(evaluation->value_type) == LOOM_SCALAR_TYPE_F64;
-  const double* coefficients = wide ? kLogarithmTailF64 : kLogarithmTailF32;
-  int term = wide ? IREE_ARRAYSIZE(kLogarithmTailF64) - 1
-                  : IREE_ARRAYSIZE(kLogarithmTailF32) - 1;
-  iree_status_t status = loom_math_evaluation_build_constant(
-      evaluation, coefficients[term], out_value);
-  while (term > 0 && iree_status_is_ok(status)) {
-    loom_math_logarithm_value_t coefficient;
-    status = loom_math_evaluation_build_constant(
-        evaluation, coefficients[--term], &coefficient);
-    if (iree_status_is_ok(status)) {
-      status = loom_math_evaluation_build_multiply_add(
-          evaluation, out_value, square, &coefficient, out_value);
-    }
-  }
-  return status;
+  return loom_math_evaluation_build_polynomial(
+      evaluation, square, wide ? kLogarithmTailF64 : kLogarithmTailF32,
+      wide ? IREE_ARRAYSIZE(kLogarithmTailF64)
+           : IREE_ARRAYSIZE(kLogarithmTailF32),
+      out_value);
 }
 
 // Truncating the low half of the significand makes the product of two heads

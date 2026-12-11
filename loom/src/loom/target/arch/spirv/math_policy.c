@@ -8,6 +8,8 @@
 
 #include <stddef.h>
 
+#include "loom/target/arch/spirv/features.h"
+
 #define LOOM_SPIRV_MATH_CONSTRAINTS(_)                                       \
   _(ACTIVATION_AFN, activation_afn, "math.activation.afn")                   \
   _(ACTIVATION_EXACT_FMA, activation_exact_fma, "math.activation.exact_fma") \
@@ -36,6 +38,7 @@
     "math.recipe.tanh_logistic_f32")                                         \
   _(RECIPE_TRIGONOMETRIC_F32, recipe_trigonometric_f32,                      \
     "math.recipe.trigonometric_f32")                                         \
+  _(RECIPE_FOLDED_TURNS, recipe_folded_turns, "math.recipe.folded_turns")    \
   _(RECIPE_RANGE_REDUCED_LOGARITHM, recipe_range_reduced_logarithm,          \
     "math.recipe.range_reduced_logarithm")                                   \
   _(RECIPE_WIDEN_F32_ROUND, recipe_widen_f32_round,                          \
@@ -50,7 +53,10 @@
   _(TRANSCENDENTAL_F32, transcendental_f32, "math.transcendental.f32")       \
   _(TRIGONOMETRIC_F32_EVALUATION, trigonometric_f32_evaluation,              \
     "math.trigonometric.f32_evaluation")                                     \
-  _(TRIGONOMETRIC_F16_F32, trigonometric_f16_f32, "math.trigonometric.f16_f32")
+  _(TRIGONOMETRIC_F16_F32, trigonometric_f16_f32,                            \
+    "math.trigonometric.f16_f32")                                            \
+  _(TURNS_REQUIRES_FLOAT64, turns_requires_float64,                          \
+    "math.turns.requires_float64")
 
 enum loom_spirv_math_constraint_e {
   LOOM_SPIRV_MATH_CONSTRAINT_NONE = 0,
@@ -91,6 +97,7 @@ enum loom_spirv_math_evaluation_e {
   LOOM_SPIRV_MATH_EVALUATION_NONE = 0,
   LOOM_SPIRV_MATH_EVALUATION_SOURCE_F32 = 1,
   LOOM_SPIRV_MATH_EVALUATION_WIDENED_F32 = 2,
+  LOOM_SPIRV_MATH_EVALUATION_WIDENED_F64,
 };
 
 static const loom_target_math_evaluation_t kSpirvMathEvaluations[] = {
@@ -103,6 +110,11 @@ static const loom_target_math_evaluation_t kSpirvMathEvaluations[] = {
         {
             .kind = LOOM_TARGET_MATH_EVALUATION_WIDENED,
             .accumulator_element_type = LOOM_SCALAR_TYPE_F32,
+        },
+    [LOOM_SPIRV_MATH_EVALUATION_WIDENED_F64 - 1] =
+        {
+            .kind = LOOM_TARGET_MATH_EVALUATION_WIDENED,
+            .accumulator_element_type = LOOM_SCALAR_TYPE_F64,
         },
 };
 
@@ -179,7 +191,7 @@ static const loom_target_math_policy_direct_rule_t
       LOOM_TARGET_MATH_RECIPE_TRIGONOMETRIC_F32,                    \
       LOOM_SPIRV_MATH_EVALUATION_SOURCE_F32,                        \
       LOOM_SPIRV_MATH_CONSTRAINT_RECIPE_TRIGONOMETRIC_F32,          \
-      LOOM_SPIRV_MATH_CONSTRAINT_TRANSCENDENTAL_AFN)
+      LOOM_SPIRV_MATH_CONSTRAINT_NONE)
         LOOM_SPIRV_MATH_TURNS_RULE(SINTURNSF),
         LOOM_SPIRV_MATH_TURNS_RULE(COSTURNSF),
 #undef LOOM_SPIRV_MATH_TURNS_RULE
@@ -271,10 +283,19 @@ static const loom_target_math_policy_direct_rule_t
       .required_fastmath_flags = (required_fastmath_flags_),            \
   }
 
+enum loom_spirv_math_feature_class_e {
+  LOOM_SPIRV_MATH_FEATURE_CLASS_FLOAT64 = 1,
+};
+
+static const uint64_t kSpirvMathTargetFeatureMasks[] = {
+    [LOOM_SPIRV_MATH_FEATURE_CLASS_FLOAT64 - 1] = LOOM_SPIRV_FEATURE_FLOAT64,
+};
+
 enum loom_spirv_math_rule_e {
   LOOM_SPIRV_MATH_RULE_ARITHMETIC_BF16 = 0,
   LOOM_SPIRV_MATH_RULE_LOGARITHM,
-  LOOM_SPIRV_MATH_RULE_QUOTIENT_NARROW,
+  LOOM_SPIRV_MATH_RULE_WIDEN_NARROW,
+  LOOM_SPIRV_MATH_RULE_FOLDED_TURNS,
   LOOM_SPIRV_MATH_RULE_EXPONENTIAL_F64,
   LOOM_SPIRV_MATH_RULE_EXPONENTIAL_NARROW,
   LOOM_SPIRV_MATH_RULE_INVERSE_NARROW,
@@ -307,7 +328,22 @@ static const loom_target_math_policy_rule_t
                 .decision_constraint =
                     LOOM_SPIRV_MATH_CONSTRAINT_RECIPE_RANGE_REDUCED_LOGARITHM,
             },
-        [LOOM_SPIRV_MATH_RULE_QUOTIENT_NARROW] =
+        [LOOM_SPIRV_MATH_RULE_FOLDED_TURNS] =
+            {
+                .match =
+                    {
+                        .element_types =
+                            LOOM_SCALAR_TYPE_SET_F32 | LOOM_SCALAR_TYPE_SET_F64,
+                        .lane_domains = LOOM_TARGET_MATH_LANE_DOMAIN_SET_ALL,
+                        .shape = LOOM_TARGET_MATH_POLICY_SHAPE_ANY,
+                        .feature_class = LOOM_SPIRV_MATH_FEATURE_CLASS_FLOAT64,
+                    },
+                .recipe = LOOM_TARGET_MATH_RECIPE_FOLDED_TURNS,
+                .evaluation = LOOM_SPIRV_MATH_EVALUATION_WIDENED_F64,
+                .decision_constraint =
+                    LOOM_SPIRV_MATH_CONSTRAINT_RECIPE_FOLDED_TURNS,
+            },
+        [LOOM_SPIRV_MATH_RULE_WIDEN_NARROW] =
             {
                 .match =
                     LOOM_SPIRV_MATH_MATCH(LOOM_SCALAR_TYPE_SET_FLOAT_LE16,
@@ -404,10 +440,10 @@ static const loom_target_math_policy_rule_span_t
             LOOM_SPIRV_MATH_RULE_ARITHMETIC_BF16, 1,
             LOOM_SPIRV_MATH_CONSTRAINT_ELEMENT_F16_F32_F64),
         [LOOM_TARGET_MATH_OP_DIVF] = LOOM_SPIRV_MATH_SPAN(
-            LOOM_SPIRV_MATH_RULE_QUOTIENT_NARROW, 1,
+            LOOM_SPIRV_MATH_RULE_WIDEN_NARROW, 1,
             LOOM_SPIRV_MATH_CONSTRAINT_ELEMENT_F16_F32_F64),
         [LOOM_TARGET_MATH_OP_REMF] = LOOM_SPIRV_MATH_SPAN(
-            LOOM_SPIRV_MATH_RULE_QUOTIENT_NARROW, 1,
+            LOOM_SPIRV_MATH_RULE_WIDEN_NARROW, 1,
             LOOM_SPIRV_MATH_CONSTRAINT_ELEMENT_F16_F32_F64),
 #define LOOM_SPIRV_MATH_FALLBACK(op_, constraint_) \
   [LOOM_TARGET_MATH_OP_##op_] =                    \
@@ -442,11 +478,13 @@ static const loom_target_math_policy_rule_span_t
                            LOOM_SPIRV_MATH_CONSTRAINT_##constraint_)
         LOOM_SPIRV_MATH_TRIGONOMETRIC_SPAN(SINF, TRIGONOMETRIC_F16_F32),
         LOOM_SPIRV_MATH_TRIGONOMETRIC_SPAN(COSF, TRIGONOMETRIC_F16_F32),
-        LOOM_SPIRV_MATH_TRIGONOMETRIC_SPAN(SINTURNSF,
-                                           TRIGONOMETRIC_F32_EVALUATION),
-        LOOM_SPIRV_MATH_TRIGONOMETRIC_SPAN(COSTURNSF,
-                                           TRIGONOMETRIC_F32_EVALUATION),
 #undef LOOM_SPIRV_MATH_TRIGONOMETRIC_SPAN
+        [LOOM_TARGET_MATH_OP_SINTURNSF] = LOOM_SPIRV_MATH_SPAN(
+            LOOM_SPIRV_MATH_RULE_WIDEN_NARROW, 2,
+            LOOM_SPIRV_MATH_CONSTRAINT_TURNS_REQUIRES_FLOAT64),
+        [LOOM_TARGET_MATH_OP_COSTURNSF] = LOOM_SPIRV_MATH_SPAN(
+            LOOM_SPIRV_MATH_RULE_WIDEN_NARROW, 2,
+            LOOM_SPIRV_MATH_CONSTRAINT_TURNS_REQUIRES_FLOAT64),
 #define LOOM_SPIRV_MATH_INVERSE_SPAN(op_)             \
   [LOOM_TARGET_MATH_OP_##op_] = LOOM_SPIRV_MATH_SPAN( \
       LOOM_SPIRV_MATH_RULE_INVERSE_NARROW, 1,         \
@@ -479,6 +517,7 @@ static const loom_target_math_policy_table_t kSpirvMathPolicyTable = {
             .data_length = {sizeof(kSpirvMathConstraintStrings)},
         },
     .evaluations = kSpirvMathEvaluations,
+    .target_feature_masks = kSpirvMathTargetFeatureMasks,
 };
 
 static const loom_target_math_policy_t kSpirvMathPolicy = {
