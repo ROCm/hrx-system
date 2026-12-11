@@ -1528,166 +1528,6 @@ def _integer_to_f32_packet_rule(
     )
 
 
-def _f32_to_bf16_emits(
-    rule_shape: FloatPacketRuleShape,
-    source: ValueRef,
-    result: ValueRef,
-    *,
-    temporary_prefix: str = "",
-    input_in_accumulator: bool = False,
-) -> tuple[ContractEmit, ...]:
-    """Converts an F32 packet using its full native accumulator width."""
-
-    def temporary(name: str) -> ValueRef:
-        return ValueRef.temporary(f"{temporary_prefix}{name}")
-
-    native_lane_count = rule_shape.native_lane_count
-    set_rounding = _descriptor("amd.xdna.aie2p.state.rounding.immediate")
-    convert = _descriptor(
-        f"amd.xdna.aie2p.convert.f32x{native_lane_count}.to.bf16x{native_lane_count}"
-    )
-    native_source = source
-    input_emits: tuple[ContractEmit, ...] = ()
-    native_result = result
-    output_emits: tuple[ContractEmit, ...] = ()
-    if native_lane_count == 16:
-        native_source = (
-            source if input_in_accumulator else temporary("source_accumulator")
-        )
-        native_result = temporary("converted_w")
-        if input_in_accumulator:
-            output_emits = (
-                EmitRegisterCopy(
-                    source=native_result,
-                    result=temporary("unused_w"),
-                    result_type=native_result,
-                ),
-            )
-        else:
-            input_emits = (
-                EmitDescriptorOp(
-                    descriptor=_descriptor(
-                        "amd.xdna.aie2p.move.vector512.to.accumulator512"
-                    ),
-                    operands={"src": source},
-                    results={"dst": native_source},
-                    result_types={"dst": DescriptorResultType()},
-                    form=DescriptorEmitForm.OP,
-                ),
-            )
-            output_emits = (
-                EmitRegisterSlice(
-                    source=source,
-                    result=temporary("unused_w"),
-                    unit_offset=1,
-                    unit_count=1,
-                ),
-            )
-        output_emits = (
-            *output_emits,
-            EmitRegisterConcat(
-                sources=(native_result, temporary("unused_w")),
-                result=result,
-                result_type=ValueRef.result("result"),
-            ),
-        )
-    elif rule_shape.maximum_lane_count < native_lane_count:
-        accumulator_units = []
-        input_emit_list: list[ContractEmit] = []
-        native_source = temporary("source_accumulator")
-        for unit_index in range(2):
-            vector_unit = temporary(f"source_vector_unit_{unit_index}")
-            accumulator_unit = temporary(f"source_accumulator_unit_{unit_index}")
-            input_emit_list.extend(
-                (
-                    EmitRegisterSlice(
-                        source=source,
-                        result=vector_unit,
-                        unit_offset=2 * unit_index,
-                        unit_count=2,
-                    ),
-                    EmitDescriptorOp(
-                        descriptor=_descriptor(
-                            "amd.xdna.aie2p.move.vector512.to.accumulator512"
-                        ),
-                        operands={"src": vector_unit},
-                        results={"dst": accumulator_unit},
-                        result_types={"dst": DescriptorResultType()},
-                        form=DescriptorEmitForm.OP,
-                    ),
-                )
-            )
-            accumulator_units.append(accumulator_unit)
-        input_emit_list.append(
-            EmitRegisterConcat(
-                sources=accumulator_units,
-                result=native_source,
-                result_type=_exact_vector("f32", native_lane_count),
-            )
-        )
-        input_emits = tuple(input_emit_list)
-    return (
-        *input_emits,
-        EmitDescriptorOp(
-            descriptor=set_rounding,
-            immediates={"i": BF16_CONVERSION_ROUNDING},
-            form=DescriptorEmitForm.OP,
-        ),
-        EmitDescriptorOp(
-            descriptor=convert,
-            operands={"src": native_source},
-            results={"dst": native_result},
-            result_types={"dst": DescriptorResultType()},
-            form=DescriptorEmitForm.OP,
-            copy_operands=("src",) if input_in_accumulator else (),
-        ),
-        *output_emits,
-    )
-
-
-def _f32_to_bf16_vector_rule(
-    rule_shape: FloatPacketRuleShape,
-    *,
-    input_in_accumulator: bool = False,
-) -> DescriptorRule:
-    native_lane_count = rule_shape.native_lane_count
-    convert = _descriptor(
-        f"amd.xdna.aie2p.convert.f32x{native_lane_count}.to.bf16x{native_lane_count}"
-    )
-    return DescriptorRule(
-        source_op=vector.vector_fptrunc,
-        descriptor=convert,
-        guards=(
-            Guard.value_type("input", rule_shape.vector_type("f32")),
-            Guard.value_type("result", rule_shape.vector_type("bf16")),
-            Guard.value_not_nan("input"),
-            Guard.value_not_subnormal_or_instance_flags_has_all(
-                "input", "subnormal", "daz"
-            ),
-            *(
-                (
-                    Guard.low_value_register_class(
-                        "input",
-                        ("aie2p.ebmll" if input_in_accumulator else "aie2p.vec256"),
-                    ),
-                )
-                if native_lane_count == 16
-                else ()
-            ),
-        ),
-        emit=_f32_to_bf16_emits(
-            rule_shape,
-            ValueRef.operand("input"),
-            ValueRef.result("result"),
-            input_in_accumulator=input_in_accumulator,
-        ),
-        report_key=(
-            f"native_binary32x{rule_shape.report_lane_range}_to_"
-            f"bfloat16x{rule_shape.report_lane_range}"
-        ),
-    )
-
-
 def _bf16_to_f32_emits(
     rule_shape: FloatPacketRuleShape,
     source: ValueRef,
@@ -3299,57 +3139,132 @@ def _round_i32_packet_to_i16(
     return result
 
 
-@dataclass(frozen=True, slots=True)
-class _ExactBF16NarrowingState:
-    """Shared constants for exact binary32-to-bfloat16 packet conversion."""
-
-    # One in every i32 lane, used to select the retained significand parity.
-    one: ValueRef
-    # Round-to-nearest-even bias excluding the retained significand parity.
-    round_bias: ValueRef
-    # Mask selecting the unsigned binary32 payload.
-    nonsign_mask: ValueRef
-    # Unsigned binary32 infinity payload.
-    infinity: ValueRef
-    # Quiet-NaN payload bit in the source binary32 representation.
-    quiet_nan_bit: ValueRef
-
-
-def _exact_f32_chunk_to_bf16(
+def _convert_bf16_packet(
     program: PacketProgram,
-    source: ValueRef,
-    chunk_index: int,
+    shape: FloatPacketRuleShape,
     *,
+    short_accumulator: bool,
+    preserve_subnormals: bool,
     result_name: str | None,
-    state: _ExactBF16NarrowingState,
-) -> ValueRef:
-    """Narrows sixteen binary32 bit patterns to exact bfloat16 encodings."""
+) -> tuple[str, ValueRef]:
+    """Narrows a B or C accumulator directly, assembling it only for X inputs."""
 
-    prefix = f"chunk_{chunk_index}"
-    upper = shift_integer_packet_fixed(program, f"{prefix}_upper", source, -16)
-    upper_lsb = program.binary(f"{prefix}_upper_lsb", "and.bits512", upper, state.one)
-    bias = program.binary(f"{prefix}_bias", "add.i32x16", state.round_bias, upper_lsb)
-    rounded = program.binary(f"{prefix}_rounded", "add.i32x16", source, bias)
-    absolute = program.binary(
-        f"{prefix}_absolute", "and.bits512", source, state.nonsign_mask
+    source = ValueRef.operand("input")
+    lanes = shape.native_lane_count
+    accumulator = source
+    if lanes == 16 and not short_accumulator:
+        accumulator = program.operation(
+            "source_accumulator", "move.vector512.to.accumulator512", "dst", src=source
+        )
+    elif lanes == 32 and shape.maximum_lane_count < lanes:
+        halves = []
+        for index in range(2):
+            half = program.temporary(f"source_vector_unit_{index}")
+            program.emits.append(
+                EmitRegisterSlice(
+                    source=source, result=half, unit_offset=2 * index, unit_count=2
+                )
+            )
+            halves.append(
+                program.operation(
+                    f"source_accumulator_unit_{index}",
+                    "move.vector512.to.accumulator512",
+                    "dst",
+                    src=half,
+                )
+            )
+        accumulator = program.temporary("source_accumulator")
+        program.emits.append(
+            EmitRegisterConcat(
+                sources=halves, result=accumulator, result_type=_exact_vector("f32", 32)
+            )
+        )
+    program.state("rounding", BF16_CONVERSION_ROUNDING)
+    if preserve_subnormals:
+        program.state("saturation", 0)
+        program.state("srs-mode", 0)
+        operands = {"su": program.shift(16)}
+        size = "b-to-w" if lanes == 16 else "c-to-x"
+        key = f"narrow.2x.{size}.signed.configured"
+    else:
+        operands = {}
+        key = f"convert.f32x{lanes}.to.bf16x{lanes}"
+    narrowed = program.operation(
+        "converted_w" if lanes == 16 else result_name,
+        key,
+        "dst",
+        src=accumulator,
+        copy_operands=("src",) if short_accumulator else (),
+        **operands,
     )
-    is_nan = program.compare_unsigned_less_than(
-        f"{prefix}_is_nan", state.infinity, absolute
-    )
-    nan = program.binary(f"{prefix}_nan", "or.bits512", source, state.quiet_nan_bit)
-    selected = program.select(f"{prefix}_selected", nan, rounded, is_nan)
+    if lanes == 32:
+        return key, narrowed
 
+    # Short BF16 values live in the low W of an X. Reuse the unobserved
+    # source half when it exists, otherwise duplicate the narrowed half.
+    high = program.temporary("unused_w")
+    program.emits.append(
+        EmitRegisterCopy(source=narrowed, result=high, result_type=narrowed)
+        if short_accumulator
+        else EmitRegisterSlice(source=source, result=high, unit_offset=1, unit_count=1)
+    )
+    result = (
+        ValueRef.result("result")
+        if result_name is None
+        else program.temporary(result_name)
+    )
+    program.emits.append(
+        EmitRegisterConcat(
+            sources=(narrowed, high),
+            result=result,
+            result_type=ValueRef.result("result"),
+        )
+    )
+    return key, result
+
+
+def _round_bf16_chunks(program: PacketProgram, chunks: tuple[ValueRef, ...]) -> None:
+    """Rounds each binary32 pattern, preserving the sign and high payload of NaNs."""
+
+    # F32 and BF16 share an exponent. Shifting the bits by 16 with
+    # convergent rounding gives nearest-even BF16 even for subnormals.
+    # Reading a negative pattern as signed subtracts 2**32. After shifting,
+    # the difference is 2**16, so the retained bits and tie parity agree.
+    # Quiet NaNs and clear their discarded bits before VSRS to keep their
+    # payloads from rounding to infinity, zero, or the opposite sign.
+    program.state("saturation", 0)
+    program.state("rounding", BF16_CONVERSION_ROUNDING)
     program.state("srs-mode", 0)
-    accumulator, filler = _i32_packet_accumulator(
-        program, f"{prefix}_selected", selected
-    )
-    return _round_i32_packet_to_i16(
-        program,
-        result_name,
-        accumulator,
-        filler,
-        16,
-    )
+    upper_mask = program.splat("upper_mask", ~0xFFFF)
+    nonsign_mask = program.splat("nonsign_mask", _F32_PACKET_FORMAT.nonsign_mask)
+    infinity = program.splat("infinity", _F32_PACKET_FORMAT.infinity_bits)
+    quiet_nan_bit = program.splat("quiet_nan_bit", 0x00400000)
+    results = []
+    for index, source in enumerate(chunks):
+        prefix = f"chunk_{index}"
+        upper = program.binary(f"{prefix}_upper", "and.bits512", source, upper_mask)
+        absolute = program.binary(
+            f"{prefix}_absolute", "and.bits512", source, nonsign_mask
+        )
+        is_nan = program.compare_unsigned_less_than(
+            f"{prefix}_is_nan", infinity, absolute
+        )
+        nan = program.binary(f"{prefix}_nan", "or.bits512", upper, quiet_nan_bit)
+        selected = program.select(f"{prefix}_selected", nan, source, is_nan)
+        accumulator, filler = _i32_packet_accumulator(
+            program, f"{prefix}_selected", selected
+        )
+        results.append(
+            _round_i32_packet_to_i16(
+                program,
+                None if len(chunks) == 1 else f"{prefix}_result",
+                accumulator,
+                filler,
+                16,
+                signed=True,
+            )
+        )
+    _bind_bf16_narrowing_results(program, tuple(results))
 
 
 def _bind_bf16_narrowing_results(
@@ -3373,24 +3288,13 @@ def _bind_bf16_narrowing_results(
     )
 
 
-def _f32_to_bf16_nan_preserving_vector_rule(
-    rule_shape: FloatPacketRuleShape, *, input_in_accumulator: bool = False
-) -> DescriptorRule:
-    """Restores NaN lanes that native BF16 conversion maps to infinity."""
+def _bf16_narrowing_chunks(
+    program: PacketProgram, shape: FloatPacketRuleShape, short_accumulator: bool
+) -> tuple[ValueRef, ...]:
+    """Makes the source bits available to vector predicates and bitwise operations."""
 
-    program = PacketProgram(32, "bf16_native_narrow_")
-    converted = program.temporary("converted")
-    program.emits.extend(
-        _f32_to_bf16_emits(
-            rule_shape,
-            ValueRef.operand("input"),
-            converted,
-            temporary_prefix="bf16_native_narrow_",
-            input_in_accumulator=input_in_accumulator,
-        )
-    )
     source = ValueRef.operand("input")
-    if input_in_accumulator:
+    if short_accumulator:
         source = program.operation(
             "source_vector",
             "move.accumulator512.to.vector512",
@@ -3398,11 +3302,16 @@ def _f32_to_bf16_nan_preserving_vector_rule(
             src=source,
             copy_operands=("src",),
         )
-    chunks = _float_source_i32_chunks(
-        program, _F32_PACKET_FORMAT, rule_shape, source=source
-    )
-    nonsign_mask = program.splat("nonsign_mask", 0x7FFFFFFF)
-    infinity = program.splat("infinity", 0x7F800000)
+    return _float_source_i32_chunks(program, _F32_PACKET_FORMAT, shape, source=source)
+
+
+def _restore_bf16_nans(
+    program: PacketProgram, converted: ValueRef, chunks: tuple[ValueRef, ...]
+) -> None:
+    """Restores NaN lanes that native BF16 conversion maps to infinity."""
+
+    nonsign_mask = program.splat("nonsign_mask", _F32_PACKET_FORMAT.nonsign_mask)
+    infinity = program.splat("infinity", _F32_PACKET_FORMAT.infinity_bits)
     quiet_nan = program.splat("quiet_nan", 0x7FC0, element_bits=16)
     converted_chunks = (converted,)
     if len(chunks) == 2:
@@ -3449,110 +3358,67 @@ def _f32_to_bf16_nan_preserving_vector_rule(
             )
         )
     _bind_bf16_narrowing_results(program, tuple(results))
-    return DescriptorRule(
-        source_op=vector.vector_fptrunc,
-        descriptor=_descriptor(
-            f"amd.xdna.aie2p.convert.f32x{rule_shape.native_lane_count}.to."
-            f"bf16x{rule_shape.native_lane_count}"
-        ),
-        guards=(
-            Guard.value_type("input", rule_shape.vector_type("f32")),
-            Guard.value_type("result", rule_shape.vector_type("bf16")),
+
+
+def _f32_to_bf16_vector_rule(
+    shape: FloatPacketRuleShape,
+    *,
+    short_accumulator: bool,
+    preserve_nan: bool,
+    preserve_subnormals: bool,
+) -> DescriptorRule:
+    """Selects VCONV or VSRS and only does the NaN work the input requires."""
+
+    guards = [
+        Guard.value_type("input", shape.vector_type("f32")),
+        Guard.value_type("result", shape.vector_type("bf16")),
+    ]
+    if not preserve_nan:
+        guards.append(Guard.value_not_nan("input"))
+    if not preserve_subnormals:
+        guards.append(
             Guard.value_not_subnormal_or_instance_flags_has_all(
                 "input", "subnormal", "daz"
-            ),
-            *(
-                (
-                    Guard.low_value_register_class(
-                        "input",
-                        "aie2p.ebmll" if input_in_accumulator else "aie2p.vec256",
-                    ),
-                )
-                if rule_shape.native_lane_count == 16
-                else ()
-            ),
-        ),
-        emit=tuple(program.emits),
-        report_key="native_binary32_to_bfloat16_packet_preserve_nan",
-    )
-
-
-def _exact_f32_to_bf16_emits(
-    rule_shape: FloatPacketRuleShape,
-    *,
-    input_in_accumulator: bool = False,
-) -> tuple[ContractEmit, ...]:
-    """Narrows binary32 packets with exact RNE and NaN preservation."""
-
-    program = PacketProgram(32, "bf16_exact_narrow_")
-    source = ValueRef.operand("input")
-    if input_in_accumulator:
-        source = program.operation(
-            "source_vector",
-            "move.accumulator512.to.vector512",
-            "dst",
-            src=ValueRef.operand("input"),
-            copy_operands=("src",),
+            )
         )
-    chunks = _float_source_i32_chunks(
-        program,
-        _F32_PACKET_FORMAT,
-        rule_shape,
-        source=source,
-    )
-    program.state("saturation", 0)
-    program.state("rounding", 0)
-    program.state("srs-mode", 0)
-    state = _ExactBF16NarrowingState(
-        one=program.splat("one", 1),
-        round_bias=program.splat("round_bias", 0x7FFF),
-        nonsign_mask=program.splat("nonsign_mask", _F32_PACKET_FORMAT.nonsign_mask),
-        infinity=program.splat("infinity", _F32_PACKET_FORMAT.infinity_bits),
-        quiet_nan_bit=program.splat("quiet_nan_bit", 0x00400000),
-    )
+    if shape.native_lane_count == 16:
+        guards.append(
+            Guard.low_value_register_class(
+                "input", "aie2p.ebmll" if short_accumulator else "aie2p.vec256"
+            )
+        )
 
-    direct_result = len(chunks) == 1
-    results = tuple(
-        _exact_f32_chunk_to_bf16(
+    program = PacketProgram(32)
+    # VCONV needs the original accumulator even when it will also be
+    # inspected for NaNs. Only the general strict cast rounds prepared bits.
+    if preserve_nan and preserve_subnormals:
+        chunks = _bf16_narrowing_chunks(program, shape, short_accumulator)
+        _round_bf16_chunks(program, chunks)
+        key = "narrow.2x.b-to-w.signed.configured"
+        report = "exact_binary32_to_bfloat16_packet"
+    else:
+        key, converted = _convert_bf16_packet(
             program,
-            chunk,
-            index,
-            result_name=None if direct_result else f"chunk_{index}_result",
-            state=state,
+            shape,
+            short_accumulator=short_accumulator,
+            preserve_subnormals=preserve_subnormals,
+            result_name="converted" if preserve_nan else None,
         )
-        for index, chunk in enumerate(chunks)
-    )
-    _bind_bf16_narrowing_results(program, results)
-    return tuple(program.emits)
-
-
-def _exact_f32_to_bf16_vector_rule(
-    rule_shape: FloatPacketRuleShape,
-    *,
-    input_in_accumulator: bool = False,
-) -> DescriptorRule:
+        if preserve_nan:
+            chunks = _bf16_narrowing_chunks(program, shape, short_accumulator)
+            _restore_bf16_nans(program, converted, chunks)
+            report = "native_binary32_to_bfloat16_packet_preserve_nan"
+        elif preserve_subnormals:
+            report = "exact_binary32_to_bfloat16_packet_no_nan"
+        else:
+            lanes = shape.report_lane_range
+            report = f"native_binary32x{lanes}_to_bfloat16x{lanes}"
     return DescriptorRule(
         source_op=vector.vector_fptrunc,
-        descriptor=_descriptor("amd.xdna.aie2p.narrow.2x.b-to-w.unsigned.configured"),
-        guards=(
-            Guard.value_type("input", rule_shape.vector_type("f32")),
-            Guard.value_type("result", rule_shape.vector_type("bf16")),
-            *(
-                (
-                    Guard.low_value_register_class(
-                        "input",
-                        ("aie2p.ebmll" if input_in_accumulator else "aie2p.vec256"),
-                    ),
-                )
-                if rule_shape.native_lane_count == 16
-                else ()
-            ),
-        ),
-        emit=_exact_f32_to_bf16_emits(
-            rule_shape,
-            input_in_accumulator=input_in_accumulator,
-        ),
-        report_key="exact_binary32_to_bfloat16_packet",
+        descriptor=_descriptor(f"amd.xdna.aie2p.{key}"),
+        guards=tuple(guards),
+        emit=tuple(program.emits),
+        report_key=report,
     )
 
 
@@ -4195,24 +4061,20 @@ AIE2P_PACKET_CONVERSION_RULES = (
         )
     ),
     *(
-        _f32_to_bf16_vector_rule(rule_shape, input_in_accumulator=input_in_accumulator)
-        for rule_shape in FLOAT_PACKET_RULE_SHAPES
-        for input_in_accumulator in (
-            (False, True)
-            if rule_shape.minimum_lane_count == 16
-            and rule_shape.maximum_lane_count == 16
-            else (False,)
+        _f32_to_bf16_vector_rule(
+            shape,
+            short_accumulator=short_accumulator,
+            preserve_nan=preserve_nan,
+            preserve_subnormals=preserve_subnormals,
         )
-    ),
-    *(
-        _f32_to_bf16_nan_preserving_vector_rule(
-            rule_shape, input_in_accumulator=input_in_accumulator
+        for preserve_subnormals, shapes in (
+            (False, FLOAT_PACKET_RULE_SHAPES),
+            (True, _EXACT_FLOAT_PACKET_RULE_SHAPES),
         )
-        for rule_shape in FLOAT_PACKET_RULE_SHAPES
-        for input_in_accumulator in (
-            (False, True)
-            if rule_shape.minimum_lane_count == rule_shape.maximum_lane_count == 16
-            else (False,)
+        for preserve_nan in (False, True)
+        for shape in shapes
+        for short_accumulator in (
+            (False, True) if shape.maximum_lane_count == 16 else (False,)
         )
     ),
     *(
@@ -4225,16 +4087,6 @@ AIE2P_PACKET_CONVERSION_RULES = (
             if rule_shape.minimum_lane_count == 16
             and rule_shape.maximum_lane_count == 16
             else (False,)
-        )
-    ),
-    *(
-        _exact_f32_to_bf16_vector_rule(
-            rule_shape,
-            input_in_accumulator=carrier_in_accumulator,
-        )
-        for rule_shape in _EXACT_FLOAT_PACKET_RULE_SHAPES
-        for carrier_in_accumulator in (
-            (False, True) if rule_shape.native_lane_count == 16 else (False,)
         )
     ),
     *AIE2P_BFLOAT_WIDENING_RULES,

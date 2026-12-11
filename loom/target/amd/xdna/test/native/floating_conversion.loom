@@ -100,3 +100,68 @@ check.scenario @nan_infinity {
   }
   check.return
 }
+
+// NaN payloads on both sides of the last rounding tie. Treating these as
+// ordinary integer patterns would round the final four negative NaNs to zero.
+check.scenario @negative_nan_payload {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %bits = check.generate.iota offset(-32772) step(1) : tensor<8xi32>
+    %out = check.generate.fill value(-3.0) : tensor<4x8xf32>
+    check.compare<@round_trip, @reference>(%bits, %out) : (tensor<8xi32>, tensor<4x8xf32>) -> () {
+      check.expect.approximate actual(%out) expected(%out) atol(0.0) rtol(0.0) nan(same) : tensor<4x8xf32>, tensor<4x8xf32>
+    }
+  }
+  check.return
+}
+
+// Narrow a full packet and a half-packet tail directly from arithmetic
+// accumulators. NaNs are excluded. Neither cast grants permission to
+// flush subnormals or change the tie-breaking rule.
+kernel.def @round_sums() {
+  %unit = index.constant 1 : index
+  kernel.launch.config workgroups(%unit, %unit, %unit) workgroup_size(%unit, %unit, %unit) : index
+} launch(%input: buffer, %output: buffer) {
+  %x, %y = buffer.assume.noalias %input, %output : buffer, buffer
+  %a, %b = buffer.assume.alignment %x, %y {minimum_alignment = 128} : buffer, buffer
+  %origin = index.constant 0 : offset
+  %src = buffer.view %a[%origin] : buffer -> view<48xf32>
+  %dst = buffer.view %b[%origin] : buffer -> view<48xbf16>
+  %v = vector.load %src[0] : view<48xf32> -> vector<32xf32>
+  %twice = vector.addf<nnan|afn> %v, %v : vector<32xf32>
+  %full = vector.fptrunc %twice : vector<32xf32> to vector<32xbf16>
+  %tail = vector.load %src[32] : view<48xf32> -> vector<16xf32>
+  %sum = vector.addf<nnan|afn> %tail, %tail : vector<16xf32>
+  %half = vector.fptrunc %sum : vector<16xf32> to vector<16xbf16>
+  vector.store %full, %dst[0] : vector<32xbf16>, view<48xbf16>
+  vector.store %half, %dst[32] : vector<16xbf16>, view<48xbf16>
+  kernel.return
+}
+
+func.def @reference_sums(%input: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %src = buffer.view %input[%origin] : buffer -> view<48xf32>
+  %dst = buffer.view %output[%origin] : buffer -> view<48xbf16>
+  %begin = index.constant 0 : index
+  %end = index.constant 48 : index
+  %step = index.constant 1 : index
+  scf.for %i = [%begin to %end step %step] {
+    %value = view.load %src[%i] : view<48xf32> -> f32
+    %twice = scalar.addf %value, %value : f32
+    %rounded = scalar.fptrunc %twice : f32 to bf16
+    view.store %rounded, %dst[%i] : bf16, view<48xbf16>
+  }
+  func.return
+}
+
+// Starting at 0xbf808000, doubling each negative normal leaves a tie
+// whose retained bit alternates between even and odd.
+check.scenario @negative_halfway_sums {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %bits = check.generate.iota offset(-1082097664) step(65536) : tensor<48xi32>
+    %out = check.generate.fill value(-3.0) : tensor<48xbf16>
+    check.compare<@round_sums, @reference_sums>(%bits, %out) : (tensor<48xi32>, tensor<48xbf16>) -> () {
+      check.expect.bitwise actual(%out) expected(%out) : tensor<48xbf16>
+    }
+  }
+  check.return
+}

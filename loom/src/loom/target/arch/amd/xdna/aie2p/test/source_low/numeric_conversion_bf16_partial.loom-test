@@ -85,37 +85,27 @@ func.def @narrow_partial_bf16(%input: vector<4xf32>) -> (vector<4xbf16>) {
 // ----
 low.func.def target<amd.xdna.aie2p.core> abi(object_function) @narrow_partial_bf16(%input: reg<aie2p.vec256 x2>) -> (reg<aie2p.vec256 x2>) asm {
   set.saturation 0
-  set.rounding 0
+  set.rounding 12
   set.srs-mode 0
-  %5 = mov.short 1
+  %5 = mov.i32 -65536
   %6 = vbcst.32 %5
-  %7 = mov.i32 32767
+  %7 = mov.i32 2147483647
   %8 = vbcst.32 %7
-  %9 = mov.i32 2147483647
+  %9 = mov.i32 2139095040
   %10 = vbcst.32 %9
-  %11 = mov.i32 2139095040
+  %11 = mov.i32 4194304
   %12 = vbcst.32 %11
-  %13 = mov.i32 4194304
-  %14 = vbcst.32 %13
-  set.ups-mode 1
-  set.srs-mode 1
-  %15 = mov.shift 0
-  %16 = vups.2x.x-to-c.unsigned %input, %15
-  %17 = mov.shift 16
-  %18 = vsrs.2x.c-to-x.unsigned %16, %17
-  %19 = vband %18, %6
-  %20 = vadd.32 %8, %19
-  %21 = vadd.32 %input, %20
-  %22 = vband %input, %10
-  %23 = vlt.u32x16.el.low32 %12, %22
-  %24 = predicate.complete.zero.high32 %23, 0
-  %25 = vbor %input, %14
-  %26 = vsel.32.mask64 %21, %25, %24
-  set.srs-mode 0
-  %27 = slice %26[1] : reg<aie2p.vec256 x2> -> reg<aie2p.vec256>
-  %28 = vmov.vector512.to.accumulator512 %26
-  %29 = vsrs.2x.b-to-w.unsigned %28, %17
-  %result = concat(%29, %27) : (reg<aie2p.vec256>, reg<aie2p.vec256>) -> reg<aie2p.vec256 x2>
+  %13 = vband %input, %6
+  %14 = vband %input, %8
+  %15 = vlt.u32x16.el.low32 %10, %14
+  %16 = predicate.complete.zero.high32 %15, 0
+  %17 = vbor %13, %12
+  %18 = vsel.32.mask64 %input, %17, %16
+  %19 = slice %18[1] : reg<aie2p.vec256 x2> -> reg<aie2p.vec256>
+  %20 = vmov.vector512.to.accumulator512 %18
+  %21 = mov.shift 16
+  %22 = vsrs.2x.b-to-w.signed %20, %21
+  %result = concat(%22, %19) : (reg<aie2p.vec256>, reg<aie2p.vec256>) -> reg<aie2p.vec256 x2>
   return %result
 }
 

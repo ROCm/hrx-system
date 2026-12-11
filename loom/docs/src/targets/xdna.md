@@ -136,8 +136,12 @@ subnormal rounds to the **smallest normal BF16**. Flushing the input to
 zero would lose that value even if the program allowed flushing
 subnormal results with `<ftz>`. Use `vector.fptrunc<daz>` or
 `scalar.fptrunc<daz>` if a subnormal input may be treated as zero.
-AIE4 then needs only the native floating conversion, as it does when
-Loom can already exclude subnormal inputs.
+
+For vector casts to BF16, both AIE2P and AIE4 can round the F32 bit
+pattern with a single integer shift per packet when Loom can exclude
+NaNs. This preserves subnormals. When subnormal inputs can be excluded
+or flushed, both targets use the native floating conversion. AIE2P
+also restores any NaNs that this instruction would turn into infinity.
 
 On AIE4, a 16-, 32-, 64-, or 128-byte vector transfer accesses exactly
 that many bytes in tile SRAM, even when the arithmetic uses a larger
