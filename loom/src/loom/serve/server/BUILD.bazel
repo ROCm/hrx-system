@@ -106,6 +106,7 @@ loom_cc_library(
         "//loom/src/loom/serve/server/http:tokenization",
         "//loom/src/loom/serve/server/http:variants",
         "//loom/src/loom/serve/service",
+        "//loom/src/loom/serve/service:endpoint",
         "//loom/src/loom/serve/service:inspection",
         "//loom/src/loom/serve/transport/http:multipart",
         "//loom/src/loom/serve/transport/http:request",

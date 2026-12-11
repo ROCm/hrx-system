@@ -184,6 +184,7 @@ loom_cc_library(
     name = "source_lifecycle_tests",
     testonly = True,
     srcs = [
+        "completion_service_test.cc",
         "component_service_test.cc",
         "input_count_test.cc",
         "sequence_service_test.cc",

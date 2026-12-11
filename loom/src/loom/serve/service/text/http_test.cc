@@ -51,8 +51,8 @@ class TextHttpFixture : public ::testing::Test {
 
   void AllocateConsumer() {
     auto status = loom_serve_text_http_consumer_allocate(
-        connection_, &telemetry_, receipt_, false, iree_allocator_system(),
-        &consumer_);
+        connection_, &telemetry_, receipt_, LOOM_SERVE_TEXT_PROTOCOL_CHAT,
+        iree_allocator_system(), &consumer_);
     IREE_ASSERT_OK(status);
     connection_ = nullptr;
   }

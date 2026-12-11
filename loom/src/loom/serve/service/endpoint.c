@@ -18,3 +18,20 @@ const char* loom_serve_service_endpoint(loom_service_kind_t kind) {
   };
   return endpoints[kind];
 }
+
+bool loom_serve_service_path_demands_parameters(loom_service_kind_t kind,
+                                                iree_string_view_t path) {
+  const char* primary = loom_serve_service_endpoint(kind);
+  if (primary &&
+      iree_string_view_equal(path, iree_make_cstring_view(primary))) {
+    return true;
+  }
+  switch (kind) {
+    case LOOM_SERVICE_KIND_TEXT:
+      return iree_string_view_equal(path, IREE_SV("/v1/completions"));
+    case LOOM_SERVICE_KIND_SPEECH:
+      return iree_string_view_equal(path, IREE_SV("/v1/audio/voices"));
+    default:
+      return false;
+  }
+}
