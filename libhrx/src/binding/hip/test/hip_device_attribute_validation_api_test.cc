@@ -10,9 +10,9 @@
 #include <cstdint>
 #include <cstdio>
 
-#include "api.h"
+#include "binding/hip/api.h"
+#include "binding/hip/hip_dso_test_util.h"
 #include "hip_device_attribute_validation_test_shim.h"
-#include "hip_dso_test_util.h"
 #include "iree/testing/gtest.h"
 
 namespace {

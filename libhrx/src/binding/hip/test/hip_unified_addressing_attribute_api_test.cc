@@ -6,8 +6,8 @@
 
 #include <climits>
 
-#include "api.h"
-#include "hip_dso_test_util.h"
+#include "binding/hip/api.h"
+#include "binding/hip/hip_dso_test_util.h"
 #include "iree/testing/gtest.h"
 
 namespace {

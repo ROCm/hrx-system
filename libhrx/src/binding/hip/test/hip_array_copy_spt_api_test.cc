@@ -15,7 +15,7 @@
 #include <thread>
 #include <vector>
 
-#include "api.h"
+#include "binding/hip/api.h"
 #include "binding/hip/hip_dso_test_util.h"
 #include "iree/testing/gtest.h"
 

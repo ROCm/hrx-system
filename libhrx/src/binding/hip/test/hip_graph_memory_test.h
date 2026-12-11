@@ -4,8 +4,8 @@
 // See https://llvm.org/LICENSE.txt for license information.
 // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
 
-#ifndef LIBHRX_BINDING_HIP_GRAPH_MEMORY_TEST_H_
-#define LIBHRX_BINDING_HIP_GRAPH_MEMORY_TEST_H_
+#ifndef LIBHRX_SRC_BINDING_HIP_TEST_HIP_GRAPH_MEMORY_TEST_H_
+#define LIBHRX_SRC_BINDING_HIP_TEST_HIP_GRAPH_MEMORY_TEST_H_
 
 #include <array>
 #include <semaphore>
@@ -231,4 +231,4 @@ class HipGraphMemoryApiTest : public ::testing::Test {
 
 }  // namespace hrx::hip::testing
 
-#endif  // LIBHRX_BINDING_HIP_GRAPH_MEMORY_TEST_H_
+#endif  // LIBHRX_SRC_BINDING_HIP_TEST_HIP_GRAPH_MEMORY_TEST_H_

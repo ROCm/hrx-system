@@ -11,10 +11,10 @@
 #include <semaphore>
 #include <utility>
 
-#include "api.h"
-#include "common/context.h"
-#include "common/stream.h"
-#include "hip_dso_test_util.h"
+#include "binding/common/context.h"
+#include "binding/common/stream.h"
+#include "binding/hip/api.h"
+#include "binding/hip/hip_dso_test_util.h"
 #include "iree/hal/semaphore.h"
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
@@ -369,6 +369,17 @@ TEST_F(HipMemoryInteropApiTest, RegisteredHostRangePreservesBytesAndOwnership) {
   EXPECT_EQ(expected, storage_);
   storage_.fill(0x3C);
   EXPECT_EQ(0x3C, storage_.back());
+}
+
+TEST_F(HipMemoryInteropApiTest, HostRegistrationAdmissionIsProcessWide) {
+  ASSERT_EQ(hipSuccess, register_host_(storage_.data(), storage_.size(),
+                                       hipHostRegisterMapped));
+  registered_ = true;
+  ASSERT_NO_FATAL_FAILURE(CreateCopyContext());
+  EXPECT_EQ(
+      hipErrorHostMemoryAlreadyRegistered,
+      register_host_(storage_.data(), storage_.size(),
+                     hipHostRegisterMapped | hipExtHostRegisterCoarseGrained));
 }
 
 TEST_F(HipMemoryInteropApiTest, OwnedHostRangeExportsUsableInteriorAddress) {
