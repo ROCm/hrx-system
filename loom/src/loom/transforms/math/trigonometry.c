@@ -6,8 +6,6 @@
 
 #include "loom/transforms/math/trigonometry.h"
 
-#include <math.h>
-
 typedef loom_math_evaluation_value_t loom_math_value_t;
 
 iree_status_t loom_math_build_preserved_trigonometric(
@@ -124,16 +122,8 @@ iree_status_t loom_math_build_trigonometric(loom_target_math_op_t math_op,
         evaluation, &magnitude, 0.25, &signed_unit, &result, &result));
   }
 
-  // Nonfinite inputs produce an unordered residual. Preserve the source NaN
-  // result independently of the native approximation's exceptional behavior.
-  loom_value_id_t ordered;
-  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_ordered_equal(
-      evaluation, &residual, &residual, &ordered));
-  loom_math_value_t nan_value;
-  IREE_RETURN_IF_ERROR(
-      loom_math_evaluation_build_constant(evaluation, NAN, &nan_value));
-  return loom_math_evaluation_build_select(evaluation, ordered, &result,
-                                           &nan_value, out_value);
+  return loom_math_evaluation_build_finite_result(evaluation, &result,
+                                                  out_value);
 }
 
 // Each subtraction is exact on the half of the interval where its result
@@ -254,17 +244,10 @@ iree_status_t loom_math_build_folded_turns(loom_target_math_op_t math_op,
     IREE_RETURN_IF_ERROR(loom_math_evaluation_build_select(
         evaluation, first_quarter, &one, &negative_one, &sign));
   }
-  loom_math_value_t signed_value, nan_value;
+  loom_math_value_t signed_value;
   IREE_RETURN_IF_ERROR(loom_math_evaluation_build_binary(
       evaluation, LOOM_MATH_EVALUATION_BINARY_COPYSIGNF, &absolute, &sign,
       &signed_value));
-  // The frozen f32 result uses the same positive quiet NaN for both functions
-  // and every nonfinite input, including a negative or signaling NaN.
-  loom_value_id_t finite;
-  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_ordered_equal(
-      evaluation, &residual, &residual, &finite));
-  IREE_RETURN_IF_ERROR(
-      loom_math_evaluation_build_constant(evaluation, NAN, &nan_value));
-  return loom_math_evaluation_build_select(evaluation, finite, &signed_value,
-                                           &nan_value, out_value);
+  return loom_math_evaluation_build_finite_result(evaluation, &signed_value,
+                                                  out_value);
 }

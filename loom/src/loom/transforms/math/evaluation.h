@@ -190,6 +190,13 @@ iree_status_t loom_math_evaluation_build_preserved_zero(
     const loom_math_evaluation_value_t* signed_zero,
     loom_math_evaluation_value_t* out_value);
 
+// Returns |finite_result| for a finite input and the canonical quiet NaN
+// encoding otherwise. Classification observes the original arithmetic operand.
+iree_status_t loom_math_evaluation_build_finite_result(
+    loom_math_evaluation_t* evaluation,
+    const loom_math_evaluation_value_t* finite_result,
+    loom_math_evaluation_value_t* out_value);
+
 // Classifies positive normal finite lanes using their IEEE bit interval.
 iree_status_t loom_math_evaluation_build_positive_normal_finite_condition(
     loom_math_evaluation_t* evaluation,
