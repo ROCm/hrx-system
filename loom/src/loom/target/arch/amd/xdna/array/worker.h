@@ -20,8 +20,6 @@ typedef struct loom_xdna_worker_capture_t {
   loom_value_id_t argument;
   // Allocation base load address as seen by this worker.
   uint32_t address;
-  // Minimum alignment guaranteed at the allocation base.
-  uint64_t alignment;
   // View displacement from the allocation base, or zero for buffer captures.
   uint32_t byte_offset;
 } loom_xdna_worker_capture_t;
@@ -48,9 +46,10 @@ iree_status_t loom_xdna_worker_select_storage(
     const loom_pipeline_worker_t* source, loom_xdna_worker_storage_t* storage,
     bool* out_valid);
 
-// Invoke an address helper and reconstruct the caller's buffer or view.
+// Bind a helper returning |address| in the core's load window. The view
+// displacement is relative to that exact allocation or channel slot base.
 iree_status_t loom_xdna_worker_storage_value(
-    loom_builder_t* builder, loom_symbol_ref_t helper, uint64_t alignment,
+    loom_builder_t* builder, loom_symbol_ref_t helper, uint32_t address,
     uint32_t byte_offset, loom_type_t type, loom_location_id_t location,
     loom_value_id_t* out_value);
 

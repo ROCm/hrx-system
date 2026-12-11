@@ -683,13 +683,12 @@ static iree_status_t loom_aie4_bind_channel(
           : 0;
   const uint32_t address =
       worker->core_base + storage.offset + slot * storage.stride;
-  const uint32_t alignment = address & (0u - address);
 
   loom_symbol_ref_t helper;
   IREE_RETURN_IF_ERROR(loom_aie4_address_helper(bindings, rewriter, address,
                                                 action->op->location, &helper));
   return loom_xdna_worker_storage_value(
-      &rewriter->builder, helper, alignment, 0,
+      &rewriter->builder, helper, address, 0,
       loom_module_value_type(rewriter->module, payload), action->op->location,
       &results[1]);
 }

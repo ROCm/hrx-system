@@ -223,13 +223,12 @@ class NativeStorageTest : public ::testing::Test {
   loom_pipeline_invocation_t invocation_ = {};
 };
 
-TEST_F(NativeStorageTest, LocalAliasesRetainDisplacementAndAlignment) {
+TEST_F(NativeStorageTest, LocalAliasesRetainBaseAndDisplacement) {
   Select();
   const uint32_t offsets[] = {0, 0, 20, 6};
   for (size_t i = 0; i < 4; ++i) {
     EXPECT_EQ(worker_.storage.accesses[i].argument, arguments_[i]);
     EXPECT_EQ(worker_.storage.accesses[i].address, 0x70000u + 128);
-    EXPECT_EQ(worker_.storage.accesses[i].alignment, 64u);
     EXPECT_EQ(worker_.storage.accesses[i].byte_offset, offsets[i]);
   }
 }
@@ -242,7 +241,6 @@ TEST_F(NativeStorageTest, NeighborChangesApertureWithoutMovingStorage) {
   EXPECT_EQ(worker_.storage.accesses[2].byte_offset, 20u);
   EXPECT_EQ(worker_.storage.accesses[3].address, 0x40000u + 128);
   EXPECT_EQ(worker_.storage.accesses[3].byte_offset, 6u);
-  EXPECT_EQ(worker_.storage.accesses[3].alignment, 64u);
 }
 
 TEST_F(NativeStorageTest, ReconstructionPreservesTypesAndOnlyRewritesInstance) {
@@ -282,8 +280,9 @@ TEST_F(NativeStorageTest, ReconstructionPreservesTypesAndOnlyRewritesInstance) {
           loom_module_value(module_, loom_buffer_view_buffer(aligned)));
     }
     ASSERT_TRUE(loom_buffer_assume_alignment_isa(aligned));
-    EXPECT_EQ(loom_buffer_assume_alignment_minimum_alignment(aligned),
-              worker_.storage.accesses[i].alignment);
+    // The placement supplies 128-byte base alignment to all four aliases.
+    // The 20- and 6-byte view offsets remain outside the base assumption.
+    EXPECT_EQ(loom_buffer_assume_alignment_minimum_alignment(aligned), 128);
   }
 }
 
