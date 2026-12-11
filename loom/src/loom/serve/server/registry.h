@@ -62,6 +62,18 @@ typedef struct loom_serve_registration_parameters_t {
   uint64_t preparation_duration_ns;
 } loom_serve_registration_parameters_t;
 
+// One owner-turn inventory shared by status and manual eviction.
+typedef struct loom_serve_parameter_inventory_t {
+  // Per-component observations; a NULL phase means no preparation evidence.
+  loom_serve_registration_parameters_t
+      components[LOOM_SERVE_MODEL_COMPONENT_COUNT];
+  // Bitset of resident components eligible for this model's manual trim.
+  uint32_t trimmable;
+  // Static explanation when trim conflicts with current ownership or policy.
+  // No blocker and no eligible components means the weights are already cold.
+  const char* trim_blocker;
+} loom_serve_parameter_inventory_t;
+
 enum loom_serve_registration_prepare_flag_bits_e {
   // Irrevocably stops preparation while joining accepted work.
   LOOM_SERVE_REGISTRATION_PREPARE_FLAG_CANCEL = 1u << 0,
@@ -226,6 +238,8 @@ typedef struct loom_serve_registered_model_t {
   uint8_t pinned_components;
   // loom_serve_model_component_t selected by the current or last operation.
   uint8_t parameter_component;
+  // Components still owned by an accepted release, including the current one.
+  uint32_t deactivating_components;
   // Mutually exclusive residency intent, independent of its HTTP connection.
   // Removal withdraws waiting admission and joins submitted activation first.
   loom_serve_parameter_operation_t parameter_operation;
@@ -279,6 +293,11 @@ iree_host_size_t loom_serve_registry_capacity(
     const loom_serve_registry_t* registry);
 iree_host_size_t loom_serve_registry_count(
     const loom_serve_registry_t* registry);
+// Appends the restartable managed deployments in one serialized registry turn.
+// In-memory source packages have no durable locator and fail the whole export.
+iree_status_t loom_serve_registry_write_catalog(
+    const loom_serve_registry_t* registry, iree_string_builder_t* output);
+
 // Monotonic epoch covering aggregate work, including retired registrations and
 // borrowed services' earlier history. Fixed at construction: the earliest of
 // registry creation and borrowed stream creation. Zero if any borrowed service
@@ -306,6 +325,17 @@ void loom_serve_registry_set_advance_observer(
 // The registry owner serializes this query with model advancement/removal.
 loom_service_snapshot_t loom_serve_registry_snapshot(
     const loom_serve_registered_model_t* model);
+
+// Admission as seen by new requests. Accepted model and tokenizer work keep a
+// closed gate draining; held requests wait outside it. Uses the same owner
+// snapshot as the accompanying scheduler phase.
+const char* loom_serve_registry_admission_phase(
+    const loom_serve_registered_model_t* model,
+    const loom_service_snapshot_t* snapshot);
+
+// Whether new work can enter now. A weight release briefly holds arrivals
+// even when the operator's admission gate is open.
+bool loom_serve_registry_can_admit(const loom_serve_registered_model_t* model);
 
 // Moves a validated declaration, including its owning allocator, into a
 // stable slot on success, zeroing the caller's value. Failure changes neither.
@@ -389,6 +419,15 @@ iree_status_t loom_serve_registry_remove(loom_serve_registered_model_t* model,
 iree_status_t loom_serve_registry_deactivate(
     loom_serve_registered_model_t* model,
     loom_serve_model_component_t component);
+
+// Borrows component diagnostics and snapshots residency without loading
+// weights.
+loom_serve_parameter_inventory_t loom_serve_registry_parameters(
+    const loom_serve_registered_model_t* model);
+
+// Releases eligible idle weight components while retaining the admission
+// policy, programs, and mutable model state. An already cold model succeeds.
+iree_status_t loom_serve_registry_trim(loom_serve_registered_model_t* model);
 
 // Warms a healthy managed registration while leaving admission closed. Declared
 // models first prepare; ready models finish admitted work before activation.

@@ -146,3 +146,26 @@ low.func.def target<amdgpu.rdna3.core> abi(hal_kernel) @f64_number_clamp(%value:
   %result = concat(%127, %130) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
   return %result
 }
+
+// ====
+
+func.def @coefficient_banks(%x: f64) -> (f64, f64) {
+  %coefficient = scalar.constant 0.33333333333333331 : f64
+  %payload = scalar.constant 0.20000000000000001 : f64
+  %sum = scalar.fmaf %x, %coefficient, %x : f64
+  %product = scalar.mulf %sum, %payload : f64
+  func.return %product, %payload : f64, f64
+}
+
+// ----
+low.func.def target<amdgpu.rdna3.core> abi(hal_kernel) @coefficient_banks(%x: reg<amdgpu.vgpr x2>) -> (reg<amdgpu.vgpr x2>, reg<amdgpu.vgpr x2>) asm {
+  %10 = s_mov_b32 1431655765
+  %11 = s_mov_b32 1070945621
+  %coefficient = concat(%10, %11) : (reg<amdgpu.sgpr>, reg<amdgpu.sgpr>) -> reg<amdgpu.sgpr x2>
+  %13 = v_mov_b32 2576980378
+  %14 = v_mov_b32 1070176665
+  %payload = concat(%13, %14) : (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) -> reg<amdgpu.vgpr x2>
+  %sum = v_fma_f64 %x, %coefficient, %x
+  %product = v_mul_f64 %sum, %payload
+  return %product, %payload
+}

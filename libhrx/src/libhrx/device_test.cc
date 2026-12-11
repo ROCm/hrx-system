@@ -13,6 +13,88 @@
 
 namespace {
 
+static iree_status_t CreateMockDeviceWithDispatch(
+    const iree_hal_device_dispatch_spec_t* dispatch,
+    iree_hal_device_t** out_device) {
+  iree_hal_device_spec_builder_t builder;
+  iree_hal_device_spec_builder_initialize(iree_allocator_system(), &builder);
+  iree_status_t status =
+      iree_hal_device_spec_builder_set_dispatch(&builder, dispatch);
+  iree_hal_device_spec_t* spec = nullptr;
+  if (iree_status_is_ok(status)) {
+    status = iree_hal_device_spec_builder_finalize(&builder, &spec);
+  }
+  iree_hal_device_spec_builder_deinitialize(&builder);
+  if (!iree_status_is_ok(status)) {
+    return status;
+  }
+
+  iree_hal_mock_device_options_t options;
+  iree_hal_mock_device_options_initialize(&options);
+  options.device_spec = spec;
+  status = iree_hal_mock_device_create(&options, iree_allocator_system(),
+                                       out_device);
+  iree_hal_device_spec_release(spec);
+  return status;
+}
+
+TEST(DeviceDispatchPropertyTest, ReportsDefaultSubgroupAndLocalMemory) {
+  const iree_hal_device_dispatch_spec_t dispatch = {
+      .subgroup = {.default_size = 32},
+      .execution = {.maximum_workgroup_local_memory_size = 64 * 1024},
+  };
+  iree_hal_device_t* hal_device = nullptr;
+  IREE_ASSERT_OK(CreateMockDeviceWithDispatch(&dispatch, &hal_device));
+  hrx_device_s device = {.hal_device = hal_device};
+
+  uint32_t subgroup_size = 0;
+  IREE_ASSERT_OK(hrx_status_to_iree(
+      hrx_device_get_property(&device, HRX_DEVICE_PROPERTY_WARP_SIZE,
+                              &subgroup_size, sizeof(subgroup_size))));
+  EXPECT_EQ(subgroup_size, 32u);
+
+  uint32_t local_memory_size = 0;
+  IREE_ASSERT_OK(hrx_status_to_iree(
+      hrx_device_get_property(&device, HRX_DEVICE_PROPERTY_MAX_SHARED_MEMORY,
+                              &local_memory_size, sizeof(local_memory_size))));
+  EXPECT_EQ(local_memory_size, 64u * 1024u);
+
+  iree_hal_device_release(hal_device);
+}
+
+TEST(DeviceDispatchPropertyTest, PreservesOutputOnFailure) {
+  const iree_hal_device_dispatch_spec_t dispatch = {
+      .execution =
+          {
+              .maximum_workgroup_local_memory_size = UINT64_C(1) << 32,
+          },
+  };
+  iree_hal_device_t* hal_device = nullptr;
+  IREE_ASSERT_OK(CreateMockDeviceWithDispatch(&dispatch, &hal_device));
+  hrx_device_s device = {.hal_device = hal_device};
+
+  uint32_t value = 0xA5A5A5A5u;
+  IREE_EXPECT_STATUS_IS(
+      IREE_STATUS_UNAVAILABLE,
+      hrx_status_to_iree(hrx_device_get_property(
+          &device, HRX_DEVICE_PROPERTY_WARP_SIZE, &value, sizeof(value))));
+  EXPECT_EQ(value, 0xA5A5A5A5u);
+
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_OUT_OF_RANGE,
+                        hrx_status_to_iree(hrx_device_get_property(
+                            &device, HRX_DEVICE_PROPERTY_MAX_SHARED_MEMORY,
+                            &value, sizeof(value))));
+  EXPECT_EQ(value, 0xA5A5A5A5u);
+
+  IREE_EXPECT_STATUS_IS(IREE_STATUS_OUT_OF_RANGE,
+                        hrx_status_to_iree(hrx_device_get_property(
+                            &device, HRX_DEVICE_PROPERTY_MAX_SHARED_MEMORY,
+                            &value, sizeof(value) - 1)));
+  EXPECT_EQ(value, 0xA5A5A5A5u);
+
+  iree_hal_device_release(hal_device);
+}
+
 TEST(DeviceMemoryCapacityTest, CountsLocalPhysicalHeapsOnce) {
   const iree_hal_memory_heap_spec_t heaps[] = {
       {.capacity_bytes = UINT64_C(8) << 30, .physical_device_affinity = 1},

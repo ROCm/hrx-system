@@ -6,10 +6,9 @@ processes another record. Channels govern when each record becomes readable and
 when its storage can be reused; the host does not dispatch every stage.
 
 This walkthrough follows a BF16 gate/up projection from authored C++ through
-Loom High IR to a native XDNA executable. The same source is a maintained
-compiler workload. It exercises ordinary functions, owned channels, adjacent
-tile memory, DMA, and specialization. It computes one projection pair and a
-quadratic gate, not a complete FFN or an optimized matrix multiplication.
+Loom High IR to a native XDNA executable. The same worker runs on AIE2P and
+AIE4. It reads one activation row and two weight rows, computes both dot
+products in one pass, and returns one gated value.
 
 The current native realization requires explicit singleton worker selections,
 specialized storage sizes, and channel protocols supported by the target.
@@ -35,11 +34,12 @@ loom-compile gated-projection.loom \
   --format=xdna --output=projection.xdna
 ```
 
-For Strix NPU4, use `amd.xdna.aie2p:amd.xdna.strix.17f0_10`.
-Compilation needs no attached NPU. Execution requires a device matching the
-exact profile; these images are not interchangeable.
+For Strix NPU4, use `--target=amd.xdna.aie2p:amd.xdna.strix.17f0_10`.
+For AIE4, use `--target=amd.xdna.aie4:1x6` to select a one-column,
+six-row partition. Compilation needs no attached NPU. The HAL checks the
+executable profile and partition when it loads the image.
 
-The caller supplies three buffers in source argument order:
+The caller supplies three buffers in source argument order.
 
 | Argument | Contents at width K | Access |
 | --- | --- | --- |
@@ -48,10 +48,52 @@ The caller supplies three buffers in source argument order:
 | Output | One F32 value carrying the rounded BF16 result. | Write. |
 
 All three bindings satisfy the source's 64-byte base-alignment contract. K is
-a compile-time configuration from 512 through 4096, divisible by 32. Dot
-products accumulate in F32. The epilogue computes
-`gate * (0.5 + 0.25 * gate) * up`, rounding each step to BF16. This explicitly
-chosen quadratic gate is different from SiLU or SwiGLU.
+a compile-time configuration from 512 through 4096, divisible by 32.
+
+### Run and check the projection
+
+Save [projection-check.loom](../generated/examples/targets/xdna-pipelines/projection-check.loom)
+alongside the imported `gated-projection.loom`. With an NPU attached,
+`loom-test` uses the selected device and partition to compile the worker.
+
+```shell
+loom-test projection-check.loom --library=gated-projection.loom \
+  --config=ffn_gate_up.input_size=4096 --device="xdna://0?columns=1"
+```
+
+Three trials compare the result against a scalar reference and check that
+both input bindings and the rest of the output are unchanged. One trial
+places the only nonzero weights at the end of each row and makes the bias
+cancel the linear term exactly. The other two use small random multiples
+of 1/64. All partial sums are exact in F32, so the reference can sum one
+element at a time and still check every bit.
+
+### Reuse the activation in registers
+
+```c++
+--8<-- "generated/examples/targets/xdna-pipelines/gated-projection.cxx:project-rows"
+```
+
+One 32-element input load feeds both `dot2f` operations. Each updates 16
+F32 partial sums with two ordered products per lane. After the last packet
+the worker sums lanes 0 through 15 in order for each row. The partial sums
+stay in registers. Increasing K changes the loop bound and the second
+row's address.
+
+At K = 4,096 the worker processes 128 groups of 32 input elements and
+then reduces 16 lanes. Both cores can repeat these straight-line
+bodies using their loop start, end, and count registers. The compiler
+gets the count from the source loop, so the worker needs no comparison
+or jump on each pass. An outer loop can still use branches and set up
+a counted inner loop on each entry. Loops with runtime bounds retain
+their comparisons and jumps.
+
+The sums round to BF16 before the epilogue computes
+`gate * (0.5 + 0.25 * gate) * up`, rounding after each operation.
+Each multiplication uses a paired dot with a positive zero term.
+`[[loom::fastmath("afn")]]` on the reduction and the bias addition permits
+native F32 arithmetic, including flushing subnormals. It preserves the
+authored addition order. The BF16 casts use round-to-nearest, ties-to-even.
 
 ## Construct storage and independently progressing strands
 
@@ -65,10 +107,9 @@ the authored C++ transfer helpers appear below.
 ```
 
 `pipeline.def<kernel>` requires one directly loadable artifact. Its leading
-parentheses contain specialization arguments, empty here; `run` declares the
-values supplied for each invocation. The selected target provides hardware
-facts. The target symbol is not a live device or a shared mutable execution
-instance.
+parentheses contain specialization arguments, empty here. `run` declares the
+values supplied for each invocation. The selected profile supplies the
+hardware facts needed to specialize the pipeline.
 
 A `pipeline.strand` declares work rather than executing inline at its position
 in the construction region. Each selected worker enters its strand once.
@@ -112,11 +153,9 @@ The leading view dimension is the number of storage slots. For example,
 view and capacity describe its storage. Binding creates a fresh protocol
 identity: equal addresses do not imply equal channels or control dependencies.
 
-At K=512, the authored channel storage totals 4104 bytes: 2048 for input slots,
-2048 for retained weights, and 8 for output slots. The projection also uses a
-64-byte private reduction buffer. Alignment and transport/control storage are
-additional physical requirements accounted for during lowering. The compiler
-checks the complete placement against the device's available memory.
+At K=512, the input slots occupy 2048 bytes, the retained weights 2048 bytes,
+and the output slots 8 bytes. The compiler includes alignment, transport
+storage, and any private worker storage when checking the tile's SRAM budget.
 
 ## Order phases and overlap independent branches
 
@@ -301,8 +340,11 @@ compile report accounts for storage and worker images separately.
 Both are ordinary target IR. In particular, `program.load` is an AIE2P
 **configuration instruction**, inside a Low function targeting
 `amd.xdna.aie2p.configuration`. It selects
-the column, row, and tile-code symbol to load. It is not a generic pipeline
-operation, a host callback between records, or a separate executable category.
+the column, row, and tile-code symbol to load. For the AIE4 module, select
+`--target=amd.xdna.aie4:1x6` and `--dump-ir-after=aie4-lower-pipeline`.
+Its array program uses `program.run` to place the worker. The
+`storage_bytes` attribute records the occupied prefix of local SRAM so
+worker-private storage fits on each tile that runs the image.
 
 | Term | Meaning in this example |
 | --- | --- |
@@ -312,8 +354,9 @@ operation, a host callback between records, or a separate executable category.
 | Tile image | Linked instructions and data admitted against one tile's physical budgets. |
 | Exported entry | The named invocation ABI in the containing ELF. |
 
-The `.xdna` ELF can contain multiple exports and tile programs. The 16 KiB
-instruction limit applies to the code live on **one compute tile at one time**.
+The `.xdna` ELF can contain multiple exports and tile programs. On AIE2P
+the 16 KiB instruction limit applies to the code live on **one compute tile
+at one time**.
 The projection above fits in one load. For a larger worker the compiler can
 pack code from mutually exclusive pipeline scopes into the same instruction
 addresses. The instructions that issue the loads stay resident. When a scope

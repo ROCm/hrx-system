@@ -376,6 +376,38 @@ amdf_cc_library(
     ],
 )
 
+amdf_cc_library(
+    name = "svm_registration",
+    srcs = ["svm_registration.c"],
+    hdrs = ["svm_registration.h"],
+    target_compatible_with = KFD_COMPATIBILITY,
+    deps = [
+        ":device_state",
+        "//libamdf/src:allocator",
+        "//libamdf/src/platform/linux:file",
+        "//third_party:linux_kfd_uapi",
+    ],
+)
+
+amdf_cc_test(
+    name = "svm_registration_test",
+    srcs = ["svm_registration_test.cc"],
+    linkopts = ["-Wl,--wrap=ioctl"],
+    target_compatible_with = KFD_COMPATIBILITY,
+    deps = [
+        ":device_state",
+        ":memory",
+        ":memory_profile",
+        ":svm_registration",
+        "//libamdf/src:allocator",
+        "//libamdf/src/gpu/umd:memory",
+        "//libamdf/src/platform/linux:file",
+        "//third_party:google_test",
+        "//third_party:google_test_main",
+        "//third_party:linux_kfd_uapi",
+    ],
+)
+
 amdf_cc_test(
     name = "buffer_test",
     srcs = ["buffer_test.cc"],
@@ -433,6 +465,7 @@ amdf_cc_library(
         ":device_state",
         ":hdp",
         ":memory_profile",
+        ":svm_registration",
         ":topology",
         "//libamdf/src:allocator",
         "//libamdf/src/gpu/umd:memory",

@@ -78,6 +78,7 @@ from loom.target.contracts.lower_rule_diagnostics import (
     _exact_power_of_two_float_diagnostic,
     _exact_power_of_two_integer_diagnostic,
     _float_equals_diagnostic,
+    _float_property_diagnostic,
     _guard_diagnostic,
     _i32_divisor_magic_kind_diagnostic,
     _i64_array_count_diagnostic,
@@ -90,7 +91,6 @@ from loom.target.contracts.lower_rule_diagnostics import (
     _integer_range_relation_diagnostic,
     _materializer_diagnostic,
     _named_constraint_diagnostic,
-    _not_nan_diagnostic,
     _not_subnormal_or_flag_diagnostic,
     _operand_segment_count_diagnostic,
     _register_class_diagnostic,
@@ -1233,6 +1233,7 @@ class _LowerRuleSetCompiler:
             GuardKind.VALUE_EXACT_FLOAT_TYPE,
             GuardKind.VALUE_EXACT_POWER_OF_TWO_FLOAT,
             GuardKind.VALUE_NOT_NAN,
+            GuardKind.VALUE_POSITIVE_NORMAL_FINITE,
             GuardKind.VALUE_NOT_SUBNORMAL_OR_INSTANCE_FLAGS_HAS_ALL,
             GuardKind.VALUE_I64_RANGE,
             GuardKind.VALUE_I64_RANGE_LE,
@@ -1670,6 +1671,7 @@ class _LowerRuleSetCompiler:
         if guard.kind in (
             GuardKind.VALUE_EXACT_FLOAT,
             GuardKind.VALUE_NOT_NAN,
+            GuardKind.VALUE_POSITIVE_NORMAL_FINITE,
         ):
             self._guards.append(
                 LowerGuard(
@@ -1681,45 +1683,43 @@ class _LowerRuleSetCompiler:
                             guard,
                             _exact_float_diagnostic(guard.field)
                             if guard.kind == GuardKind.VALUE_EXACT_FLOAT
-                            else _not_nan_diagnostic(guard.field),
+                            else _float_property_diagnostic(
+                                guard.field, guard.kind.value.removeprefix("value_")
+                            ),
                         ),
                     ),
                 )
             )
             return
         if guard.kind == GuardKind.VALUE_NOT_SUBNORMAL_OR_INSTANCE_FLAGS_HAS_ALL:
-            attr_field = guard.attr_field
-            enum_keyword = guard.enum_keyword
-            if attr_field is None or enum_keyword is None:
-                raise ValueError(
-                    f"{source_op.name}: subnormal-permission guard needs a "
-                    "flags attribute and enum keyword"
+            permission = 0
+            if guard.attr_field is not None:
+                flags = source_op.attr(guard.attr_field)
+                if (
+                    flags is None
+                    or flags.enum_def is None
+                    or guard.enum_keyword is None
+                ):
+                    raise ValueError(
+                        f"{source_op.name}: subnormal permission needs a flags "
+                        "enum field and keyword"
+                    )
+                permission = next(
+                    case.value
+                    for case in flags.enum_def.cases
+                    if case.keyword == guard.enum_keyword
                 )
-            attr = source_op.attr(attr_field)
-            if attr is None or attr.enum_def is None:
-                raise ValueError(
-                    f"{source_op.name}: subnormal-permission guard needs a "
-                    "flags enum definition"
-                )
-            enum_value = next(
-                enum_case.value
-                for enum_case in attr.enum_def.cases
-                if enum_case.keyword == enum_keyword
+            diagnostic = _not_subnormal_or_flag_diagnostic(
+                guard.field, guard.attr_field, guard.enum_keyword
             )
             self._guards.append(
                 LowerGuard(
                     kind=guard.kind,
                     value_ref_index=value_ref_index,
                     diagnostic_index=self._append_diagnostic_ref(
-                        source_op,
-                        _guard_diagnostic(
-                            guard,
-                            _not_subnormal_or_flag_diagnostic(
-                                guard.field, attr_field, enum_keyword
-                            ),
-                        ),
+                        source_op, _guard_diagnostic(guard, diagnostic)
                     ),
-                    u64=enum_value,
+                    u64=permission,
                 )
             )
             return

@@ -238,24 +238,26 @@ func.def target(@target) @scalar_softplus_exp2(%input: f32) -> (f32) {
 
 // ----
 low.func.def target<amdgpu.gfx11.generic.core>(@target) abi(hal_kernel) @scalar_softplus_exp2(%input: reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr>) asm {
-  %26 = v_mov_b32 1065353216
-  %27 = v_mov_b32 1065353217
-  %28 = v_and_b32_lit %input, 2147483647
-  %29 = v_mul_f32_lit %28, 3216550459
-  %30 = v_exp_f32 %29
-  %31 = v_add_f32_src0_inline %30, "f32_1_0"
-  %32 = v_sub_f32 %31, %26
-  %33 = v_cmp_ge_f32 %31, %27
-  %34 = v_cndmask_b32_src0_lit %32, %33, 1065353216
-  %35 = v_rcp_f32 %34
-  %36 = v_mul_f32 %30, %35
-  %37 = v_log_f32 %31
-  %38 = v_mul_f32_lit %37, 1060205080
-  %39 = v_mul_f32 %38, %36
-  %40 = v_cndmask_b32 %30, %39, %33
-  %41 = v_cmp_ge_f32_src1_inline %input {rhs = "f32_0_0"}
-  %42 = v_cndmask_b32_src0_inline %input, %41 {false_value = 0}
-  %result = v_add_f32 %42, %40
+  %32 = v_mov_b32 1065353216
+  %33 = v_mov_b32 1065353217
+  %34 = v_and_b32_lit %input, 2147483647
+  %35 = v_mul_f32_lit %34, 3216550459
+  %36 = v_exp_f32 %35
+  %37 = v_add_f32_src0_inline %36, "f32_1_0"
+  %38 = v_sub_f32 %37, %32
+  %39 = v_cmp_ge_f32 %37, %33
+  %40 = v_cndmask_b32_src0_lit %38, %39, 1065353216
+  %41 = v_rcp_f32 %40
+  %42 = v_mul_f32 %36, %41
+  %43 = v_max_i32_lit %37, 1065353216
+  %44 = v_min_i32_lit %43, 1073741824
+  %45 = v_log_f32 %44
+  %46 = v_mul_f32_lit %45, 1060205080
+  %47 = v_mul_f32 %46, %42
+  %48 = v_cndmask_b32 %36, %47, %39
+  %49 = v_cmp_ge_f32_src1_inline %input {rhs = "f32_0_0"}
+  %50 = v_cndmask_b32_src0_inline %input, %49 {false_value = 0}
+  %result = v_add_f32 %50, %48
   return %result
 }
 
@@ -270,24 +272,26 @@ func.def target(@target) @scalar_softplus_exp2_fast(%input: f32) -> (f32) {
 
 // ----
 low.func.def target<amdgpu.gfx11.generic.core>(@target) abi(hal_kernel) @scalar_softplus_exp2_fast(%input: reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr>) asm {
-  %26 = v_mov_b32 1065353216
-  %27 = v_mov_b32 1065353217
-  %28 = v_and_b32_lit %input, 2147483647
-  %29 = v_mul_f32_lit %28, 3216550459
-  %30 = v_exp_f32 %29
-  %31 = v_add_f32_src0_inline %30, "f32_1_0"
-  %32 = v_sub_f32 %31, %26
-  %33 = v_cmp_ge_f32 %31, %27
-  %34 = v_cndmask_b32_src0_lit %32, %33, 1065353216
-  %35 = v_rcp_f32 %34
-  %36 = v_mul_f32 %30, %35
-  %37 = v_log_f32 %31
-  %38 = v_mul_f32_lit %37, 1060205080
-  %39 = v_mul_f32 %38, %36
-  %40 = v_cndmask_b32 %30, %39, %33
-  %41 = v_cmp_ge_f32_src1_inline %input {rhs = "f32_0_0"}
-  %42 = v_cndmask_b32_src0_inline %input, %41 {false_value = 0}
-  %result = v_add_f32 %42, %40
+  %32 = v_mov_b32 1065353216
+  %33 = v_mov_b32 1065353217
+  %34 = v_and_b32_lit %input, 2147483647
+  %35 = v_mul_f32_lit %34, 3216550459
+  %36 = v_exp_f32 %35
+  %37 = v_add_f32_src0_inline %36, "f32_1_0"
+  %38 = v_sub_f32 %37, %32
+  %39 = v_cmp_ge_f32 %37, %33
+  %40 = v_cndmask_b32_src0_lit %38, %39, 1065353216
+  %41 = v_rcp_f32 %40
+  %42 = v_mul_f32 %36, %41
+  %43 = v_max_i32_lit %37, 1065353216
+  %44 = v_min_i32_lit %43, 1073741824
+  %45 = v_log_f32 %44
+  %46 = v_mul_f32_lit %45, 1060205080
+  %47 = v_mul_f32 %46, %42
+  %48 = v_cndmask_b32 %36, %47, %39
+  %49 = v_cmp_ge_f32_src1_inline %input {rhs = "f32_0_0"}
+  %50 = v_cndmask_b32_src0_inline %input, %49 {false_value = 0}
+  %result = v_add_f32 %50, %48
   return %result
 }
 
@@ -301,24 +305,27 @@ func.def target(@target) @vector_softplus_exp2(%input: vector<1xf32>) -> (vector
 }
 // ----
 low.func.def target<amdgpu.gfx11.generic.core>(@target) abi(hal_kernel) @vector_softplus_exp2(%input: reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr>) asm {
-  %26 = v_mov_b32 1065353216
-  %27 = v_mov_b32 1065353217
-  %28 = v_and_b32_lit %input, 2147483647
-  %29 = v_mul_f32_lit %28, 3216550459
-  %30 = v_exp_f32 %29
-  %31 = v_add_f32_src0_inline %30, "f32_1_0"
-  %32 = v_sub_f32 %31, %26
-  %33 = v_cmp_ge_f32 %31, %27
-  %34 = v_cndmask_b32_src0_lit %32, %33, 1065353216
-  %35 = v_rcp_f32 %34
-  %36 = v_mul_f32 %30, %35
-  %37 = v_log_f32 %31
-  %38 = v_mul_f32_lit %37, 1060205080
-  %39 = v_mul_f32 %38, %36
-  %40 = v_cndmask_b32 %30, %39, %33
-  %41 = v_cmp_ge_f32_src1_inline %input {rhs = "f32_0_0"}
-  %42 = v_cndmask_b32_src0_inline %input, %41 {false_value = 0}
-  %result = v_add_f32 %42, %40
+  %32 = v_mov_b32 1065353216
+  %33 = v_mov_b32 1065353217
+  %34 = v_and_b32_lit %input, 2147483647
+  %35 = v_mul_f32_lit %34, 3216550459
+  %36 = v_exp_f32 %35
+  %37 = v_add_f32_src0_inline %36, "f32_1_0"
+  %38 = v_sub_f32 %37, %32
+  %39 = v_cmp_ge_f32 %37, %33
+  %40 = v_cndmask_b32_src0_lit %38, %39, 1065353216
+  %41 = v_rcp_f32 %40
+  %42 = v_mul_f32 %36, %41
+  %44 = v_max_i32 %37, %32
+  %45 = v_mov_b32 1073741824
+  %46 = v_min_i32 %44, %45
+  %47 = v_log_f32 %46
+  %48 = v_mul_f32_lit %47, 1060205080
+  %49 = v_mul_f32 %48, %42
+  %50 = v_cndmask_b32 %36, %49, %39
+  %51 = v_cmp_ge_f32_src1_inline %input {rhs = "f32_0_0"}
+  %52 = v_cndmask_b32_src0_inline %input, %51 {false_value = 0}
+  %result = v_add_f32 %52, %50
   return %result
 }
 
@@ -399,45 +406,45 @@ func.def target(@target) @scalar_pow_afn(%base: f32, %exponent: f32) -> (f32) {
 }
 // ----
 low.func.def target<amdgpu.gfx11.generic.core>(@target) abi(hal_kernel) @scalar_pow_afn(%base: reg<amdgpu.vgpr>, %exponent: reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr>) asm {
-  %65 = s_mov_b32 2147483647
-  %66 = v_and_b32_lit %base, 2147483647
-  %67 = s_mov_b32 8388608
-  %68 = v_cmp_lt_u32 %66, %67
-  %69 = v_cvt_f32_i32 %66
-  %70 = v_cndmask_b32 %66, %69, %68
-  %71 = v_log_f32 %70
-  %74 = v_cndmask_b32_src1_lit_src0_inline %68 {imm32 = 3272933376, false_value = 0}
-  %75 = v_add_f32 %71, %74
-  %76 = v_mul_f32 %exponent, %75
-  %77 = v_mov_b32 3271294976
-  %78 = v_cmp_lt_f32 %76, %77
-  %80 = v_cndmask_b32_src1_lit_src0_inline %78 {imm32 = 1115684864, false_value = 0}
-  %81 = v_add_f32 %76, %80
-  %82 = v_exp_f32 %81
-  %86 = v_cndmask_b32_src1_lit_src0_inline %78 {imm32 = 4294967232, false_value = 0}
-  %87 = v_ldexp_f32 %82, %86
-  %88 = v_and_b32_lit %exponent, 2147483647
-  %89 = v_min_u32_lit %88, 1266679808
-  %90 = v_cvt_i32_f32 %89
-  %91 = v_lshlrev_b32_src0_inline %90, 31
-  %92 = v_and_b32 %base, %91
-  %93 = v_or_b32 %87, %92
-  %94 = v_add_u32 %65, %base
-  %95 = s_mov_b32 2139095039
-  %96 = v_cmp_lt_u32 %94, %95
-  %98 = v_cndmask_b32_src1_lit %87, %96, 2143289344
-  %99 = v_cvt_f32_i32 %90
-  %100 = v_cmp_eq_i32 %99, %89
-  %101 = v_cndmask_b32 %98, %93, %100
-  %102 = s_mov_b32 2139095040
-  %103 = v_cmp_eq_i32 %88, %102
-  %104 = v_cndmask_b32 %base, %66, %103
-  %105 = v_cmp_eq_f32_src1_inline %104 {rhs = "f32_1_0"}
-  %106 = v_cmp_eq_f32_src1_inline %exponent {rhs = "f32_1_0"}
-  %107 = s_or_b64 %105, %106
-  %108 = v_cmp_eq_i32_src1_inline %88 {rhs = 0}
-  %109 = v_cndmask_b32_src1_lit %101, %108, 1065353216
-  %result = v_cndmask_b32 %109, %104, %107
+  %58 = s_mov_b32 2147483647
+  %59 = v_and_b32_lit %base, 2147483647
+  %60 = s_mov_b32 144
+  %61 = v_cmp_class_f32 %59, %60
+  %62 = v_mul_f32_lit %59, 1266679808
+  %63 = v_cndmask_b32 %59, %62, %61
+  %64 = v_log_f32 %63
+  %65 = v_add_f32_lit %64, 3250585600
+  %66 = v_cndmask_b32 %64, %65, %61
+  %68 = v_mul_f32 %exponent, %66
+  %69 = v_mov_b32 3271294976
+  %70 = v_cmp_lt_f32 %68, %69
+  %72 = v_cndmask_b32_src1_lit_src0_inline %70 {imm32 = 1115684864, false_value = 0}
+  %73 = v_add_f32 %68, %72
+  %74 = v_exp_f32 %73
+  %78 = v_cndmask_b32_src1_lit_src0_inline %70 {imm32 = 4294967232, false_value = 0}
+  %79 = v_ldexp_f32 %74, %78
+  %80 = v_and_b32_lit %exponent, 2147483647
+  %81 = v_min_u32_lit %80, 1266679808
+  %82 = v_cvt_i32_f32 %81
+  %83 = v_lshlrev_b32_src0_inline %82, 31
+  %84 = v_and_b32 %base, %83
+  %85 = v_or_b32 %79, %84
+  %86 = v_add_u32 %58, %base
+  %87 = s_mov_b32 2139095039
+  %88 = v_cmp_lt_u32 %86, %87
+  %90 = v_cndmask_b32_src1_lit %79, %88, 2143289344
+  %91 = v_cvt_f32_i32 %82
+  %92 = v_cmp_eq_i32 %91, %81
+  %93 = v_cndmask_b32 %90, %85, %92
+  %94 = s_mov_b32 2139095040
+  %95 = v_cmp_eq_i32 %80, %94
+  %96 = v_cndmask_b32 %base, %59, %95
+  %97 = v_cmp_eq_f32_src1_inline %96 {rhs = "f32_1_0"}
+  %98 = v_cmp_eq_f32_src1_inline %exponent {rhs = "f32_1_0"}
+  %99 = s_or_b64 %97, %98
+  %100 = v_cmp_eq_i32_src1_inline %80 {rhs = 0}
+  %101 = v_cndmask_b32_src1_lit %93, %100, 1065353216
+  %result = v_cndmask_b32 %101, %96, %99
   return %result
 }
 
@@ -1221,8 +1228,14 @@ func.def target(@target) @scalar_log_afn(%input: f32) -> (f32) {
 }
 // ----
 low.func.def target<amdgpu.gfx11.generic.core>(@target) abi(hal_kernel) @scalar_log_afn(%input: reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr>) asm {
-  %8 = v_log_f32 %input
-  %result = v_mul_f32_lit %8, 1060205080
+  %8 = s_mov_b32 144
+  %9 = v_cmp_class_f32 %input, %8
+  %10 = v_mul_f32_lit %input, 1266679808
+  %11 = v_cndmask_b32 %input, %10, %9
+  %12 = v_log_f32 %11
+  %13 = v_add_f32_lit %12, 3250585600
+  %14 = v_cndmask_b32 %12, %13, %9
+  %result = v_mul_f32_lit %14, 1060205080
   return %result
 }
 
@@ -1295,8 +1308,14 @@ func.def target(@target) @scalar_box_muller_native_math(%u1: f32, %u2: f32) -> (
 }
 // ----
 low.func.def target<amdgpu.gfx11.generic.core>(@target) abi(hal_kernel) @scalar_box_muller_native_math(%u1: reg<amdgpu.vgpr>, %u2: reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) asm {
-  %23 = v_log_f32 %u1
-  %radius_base = v_mul_f32_lit %23, 1060205080
+  %23 = s_mov_b32 144
+  %24 = v_cmp_class_f32 %u1, %23
+  %25 = v_mul_f32_lit %u1, 1266679808
+  %26 = v_cndmask_b32 %u1, %25, %24
+  %27 = v_log_f32 %26
+  %28 = v_add_f32_lit %27, 3250585600
+  %29 = v_cndmask_b32 %27, %28, %24
+  %radius_base = v_mul_f32_lit %29, 1060205080
   %radius_squared = v_mul_f32_src0_inline %radius_base, "f32_n2_0"
   %radius = v_sqrt_f32 %radius_squared
   %sine = v_sin_f32 %u2
@@ -1318,7 +1337,13 @@ func.def target(@target) @cdna3_native_turn_math(%input: f32) -> (f32, f32, f32)
 }
 // ----
 low.func.def target<amdgpu.cdna3.core>(@target) abi(hal_kernel) @cdna3_native_turn_math(%input: reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr>, reg<amdgpu.vgpr>, reg<amdgpu.vgpr>) asm {
-  %log = v_log_f32 %input
+  %11 = s_mov_b32 144
+  %12 = v_cmp_class_f32 %input, %11
+  %13 = v_mul_f32_lit %input, 1266679808
+  %14 = v_cndmask_b32 %input, %13, %12
+  %15 = v_log_f32 %14
+  %16 = v_add_f32_lit %15, 3250585600
+  %log = v_cndmask_b32 %15, %16, %12
   %sin = v_sin_f32 %input
   %cos = v_cos_f32 %input
   return %log, %sin, %cos

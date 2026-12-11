@@ -899,6 +899,41 @@ bool loom_value_facts_query_uniform_element(
   return true;
 }
 
+bool loom_value_facts_all_positive_normal_finite(
+    const loom_fact_context_t* context, loom_type_t type,
+    loom_value_facts_t facts) {
+  const loom_scalar_type_t element_type = loom_type_element_type(type);
+  if (loom_value_facts_prove_positive_normal_finite(element_type, facts)) {
+    return true;
+  }
+  if (loom_type_is_scalar(type) || context == NULL) {
+    return false;
+  }
+
+  loom_value_fact_uniform_element_t uniform = {0};
+  if (loom_value_facts_query_uniform_element(context, facts, &uniform)) {
+    return loom_value_facts_prove_positive_normal_finite(element_type,
+                                                         uniform.element);
+  }
+
+  uint64_t element_count = 0;
+  if (!loom_type_static_element_count(type, &element_count)) {
+    return false;
+  }
+  loom_value_fact_small_static_lanes_t lanes = {0};
+  if (!loom_value_facts_query_small_static_lanes(context, facts, &lanes) ||
+      lanes.count != element_count) {
+    return false;
+  }
+  for (iree_host_size_t i = 0; i < lanes.count; ++i) {
+    if (!loom_value_facts_prove_positive_normal_finite(element_type,
+                                                       lanes.lanes[i])) {
+      return false;
+    }
+  }
+  return true;
+}
+
 iree_status_t loom_value_facts_make_small_static_lanes(
     loom_fact_context_t* context, loom_value_fact_small_static_lanes_t lanes,
     loom_value_facts_t* out) {

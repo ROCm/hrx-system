@@ -54,7 +54,7 @@ def _wide_extract_rule(
 
 
 def test_wide_static_extracts_select_and_normalize_each_half() -> None:
-    for source_type, result_type, half_lanes, storage, _ in _WIDE_VECTOR_EXTRACT_SPECS:
+    for source_type, result_type, half_lanes, storage in _WIDE_VECTOR_EXTRACT_SPECS:
         low_rule = _wide_extract_rule(
             source_type,
             result_type,
@@ -93,7 +93,7 @@ def test_wide_static_extracts_select_and_normalize_each_half() -> None:
 
 
 def test_wide_dynamic_extract_selects_one_physical_half() -> None:
-    source_type, result_type, half_lanes, storage, _ = next(
+    source_type, result_type, half_lanes, storage = next(
         spec for spec in _WIDE_VECTOR_EXTRACT_SPECS if spec[1].element == "i32"
     )
     rule = _wide_extract_rule(
@@ -118,7 +118,7 @@ def test_wide_dynamic_extract_selects_one_physical_half() -> None:
 
 
 def test_wide_pair_extract_selects_each_scalar_word() -> None:
-    source_type, result_type, _, _, _ = next(
+    source_type, result_type, _, _ = next(
         spec for spec in _WIDE_VECTOR_EXTRACT_SPECS if spec[1].element == "i64"
     )
     rule = _wide_extract_rule(

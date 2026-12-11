@@ -1319,7 +1319,6 @@ TEST_F(LowLowerRuleMatchTest, MatchesSubnormalPolicyPermissionOrRetainedFact) {
       .payload_ordinal = 1,
   };
   loom_low_lower_guard_payload_t guard_payload = {};
-  guard_payload.u64 = LOOM_SCALAR_FLOATCONVERSIONFLAGS_DAZ;
   const loom_low_lower_guard_ref_t guard_ref = 0;
   loom_low_lower_value_ref_t value_ref = {
       .kind = LOOM_LOW_LOWER_VALUE_REF_OPERAND,
@@ -1348,17 +1347,23 @@ TEST_F(LowLowerRuleMatchTest, MatchesSubnormalPolicyPermissionOrRetainedFact) {
   };
 
   struct Case {
+    uint8_t permission;
     uint8_t instance_flags;
     double input;
     bool provide_facts;
     bool matches;
   };
   const Case cases[] = {
-      {0, 1.0, true, true},
-      {0, 0x1p-149, true, false},
-      {LOOM_SCALAR_FLOATCONVERSIONFLAGS_DAZ, 0x1p-149, false, true},
+      {LOOM_SCALAR_FLOATCONVERSIONFLAGS_DAZ, 0, 1.0, true, true},
+      {LOOM_SCALAR_FLOATCONVERSIONFLAGS_DAZ, 0, 0x1p-149, true, false},
+      {LOOM_SCALAR_FLOATCONVERSIONFLAGS_DAZ,
+       LOOM_SCALAR_FLOATCONVERSIONFLAGS_DAZ, 0x1p-149, false, true},
+      {0, 0, 1.0, true, true},
+      {0, LOOM_SCALAR_FLOATCONVERSIONFLAGS_DAZ, 0x1p-149, true, false},
+      {0, 0, 1.0, false, false},
   };
   for (const Case& test_case : cases) {
+    guard_payload.u64 = test_case.permission;
     const loom_op_t* input_op = BuildFloatConstant(test_case.input);
     const loom_op_t* source_op = BuildFloatTruncate(
         test_case.instance_flags, loom_scalar_constant_result(input_op));

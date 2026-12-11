@@ -86,8 +86,9 @@ hrx_status_t hrx_allocator_import_buffer(hrx_allocator_t allocator,
 
   iree_hal_pool_t* pool = NULL;
   iree_hal_buffer_t* hal_buffer = NULL;
-  iree_status_t status = hrx_mem_pool_backing_retain_import_source(
-      allocator->device, ext.storage_class, &pool);
+  iree_status_t status = hrx_mem_pool_backing_retain_host_import_source(
+      allocator->device, HRX_MEM_POOL_HOST_IMPORT_FINE_GRAINED_READ_WRITE,
+      &pool);
   if (iree_status_is_ok(status)) {
     status = iree_hal_pool_import_buffer(
         pool, &ext, iree_hal_make_buffer_range(0, IREE_HAL_WHOLE_BUFFER),

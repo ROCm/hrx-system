@@ -15,6 +15,71 @@ using loom_serve::testing::text::Oracle;
 using loom_serve::testing::text::OwnerTurn;
 using loom_serve::testing::text::SourceTextServiceTest;
 
+struct ControlledHistory {
+  // Independently releasable pool charge reported by this logical owner.
+  uint64_t resident_bytes = 0;
+  // Whether the service has requested and not yet collected its release.
+  bool pending = false;
+  // Borrowed owner wake invoked when the controlled release completes.
+  loom_runtime_wake_callback_t observer = {};
+
+  static bool Request(void* self) {
+    auto* history = static_cast<ControlledHistory*>(self);
+    if (history->pending) {
+      return false;
+    }
+    history->pending = true;
+    return true;
+  }
+
+  static bool IsPending(void* self) {
+    return static_cast<ControlledHistory*>(self)->pending;
+  }
+
+  static iree_status_t Forecast(
+      void* self, const loom_runtime_residency_forecast_t* request,
+      loom_runtime_residency_projection_t* out_projection) {
+    *out_projection = {};
+    if (request) {
+      IREE_RETURN_IF_ERROR(request->query(request->self, out_projection));
+    }
+    out_projection->resident_bytes +=
+        static_cast<ControlledHistory*>(self)->resident_bytes;
+    return iree_ok_status();
+  }
+
+  void Complete() {
+    pending = false;
+    if (observer.wake) {
+      observer.wake(observer.user_data);
+    }
+  }
+};
+
+class ScopedHistoryReclaimer {
+ public:
+  ScopedHistoryReclaimer(loom_runtime_residency_t* residency,
+                         ControlledHistory* history)
+      : residency_(residency) {
+    loom_runtime_residency_set_reclaimer(
+        residency_, {
+                        .self = history,
+                        .request = ControlledHistory::Request,
+                        .is_pending = ControlledHistory::IsPending,
+                        .forecast = ControlledHistory::Forecast,
+                    });
+  }
+
+  ~ScopedHistoryReclaimer() {
+    loom_runtime_residency_set_reclaimer(
+        residency_, (loom_runtime_residency_reclaimer_t){});
+  }
+
+ private:
+  // Borrowed model residency whose callback registration this scope owns.
+  loom_runtime_residency_t* residency_;
+};
+
 class ElasticTextServiceTest : public SourceTextServiceTest {
  protected:
   void SetUp() override {
@@ -540,6 +605,12 @@ TEST_F(RegisteredElasticTextServiceTest,
 
 class ReclaimingTextServiceTest : public ElasticTextServiceTest {
  protected:
+  using VirtualBufferOwner =
+      std::unique_ptr<loom_runtime_virtual_buffer_t,
+                      void (*)(loom_runtime_virtual_buffer_t*)>;
+  using VariantOwner = std::unique_ptr<loom_serve_text_variant_t,
+                                       void (*)(loom_serve_text_variant_t*)>;
+
   loom_serve_text_options_t ModelOptions() const override {
     auto options = ElasticTextServiceTest::ModelOptions();
     // One completion reservation fills an entire four-byte-per-token slab.
@@ -547,6 +618,32 @@ class ReclaimingTextServiceTest : public ElasticTextServiceTest {
         loom_runtime_test_application_options_default().slab_size / 4;
     options.pool_capacity = 2 * options.context_capacity;
     return options;
+  }
+
+  static void FreeVirtualBuffer(loom_runtime_virtual_buffer_t* buffer) {
+    IREE_EXPECT_OK(loom_runtime_virtual_buffer_free(buffer));
+  }
+
+  void FillPoolLeaving(uint64_t headroom,
+                       loom_runtime_storage_statistics_t* filler_statistics,
+                       VirtualBufferOwner* out_filler,
+                       uint64_t* out_filler_bytes = nullptr) {
+    auto* memory_pool = loom_runtime_pool_memory(storage_owner_);
+    const uint64_t limit = loom_runtime_memory_pool_limit(memory_pool);
+    const uint64_t live = loom_runtime_memory_pool_live_bytes(memory_pool);
+    ASSERT_GT(limit, live + headroom);
+    const uint64_t filler_bytes = limit - live - headroom;
+    loom_runtime_virtual_buffer_t* filler = nullptr;
+    IREE_ASSERT_OK(loom_runtime_virtual_buffer_allocate(
+        memory_pool, loom_runtime_pool_state_geometry(storage_owner_),
+        filler_bytes, 256, filler_statistics, &filler));
+    out_filler->reset(filler);
+    IREE_ASSERT_OK(loom_runtime_virtual_buffer_commit(filler, 0, filler_bytes));
+    const auto full = loom_runtime_memory_pool_statistics(memory_pool);
+    EXPECT_EQ(full.committed_bytes + headroom - full.cached_bytes, limit);
+    if (out_filler_bytes) {
+      *out_filler_bytes = filler_bytes;
+    }
   }
 };
 
@@ -599,6 +696,157 @@ TEST_F(ReclaimingTextServiceTest, AllocationWaitKeepsFullEpochEndpoints) {
   ASSERT_NO_FATAL_FAILURE(AdvanceUntil(owner, idle));
   EXPECT_EQ(Content(Read(first)), Oracle::Complete(terminal, limit));
   EXPECT_EQ(Content(Read(second)), Oracle::Complete(prompt, 4));
+}
+
+TEST_F(ReclaimingTextServiceTest, DeferredDenseDecodePreservesRowUntilRetry) {
+  ASSERT_NO_FATAL_FAILURE(ResetWorkspaceBacking());
+  auto* row = loom_serve_text_model_row(model_, 0);
+  bool reserved = false;
+  IREE_ASSERT_OK(loom_serve_text_row_try_reserve(
+      row, LOOM_SERVE_TEXT_RESERVE_FRESH, nullptr, 4, &reserved));
+  ASSERT_TRUE(reserved);
+  const int32_t prefix[] = {0, 1};
+  IREE_ASSERT_OK(
+      loom_serve_text_row_prefill(row, IREE_ARRAYSIZE(prefix), prefix));
+  const auto position = loom_serve_text_row_position(row);
+  const auto prior_step = row->step;
+
+  loom_serve_text_variant_t* candidate_value = nullptr;
+  ASSERT_NO_FATAL_FAILURE(
+      CompileWorkspaceVariant(8 * 1024 * 1024, &candidate_value));
+  VariantOwner candidate(candidate_value, loom_serve_text_variant_free);
+  IREE_ASSERT_OK(loom_serve_text_model_select_variant(model_, candidate.get()));
+
+  auto* memory_pool = loom_runtime_pool_memory(storage_owner_);
+  ControlledHistory history;
+  const uint64_t headroom =
+      2 * loom_runtime_test_application_options_default().slab_size;
+  loom_runtime_storage_statistics_t filler_statistics = {};
+  VirtualBufferOwner filler(nullptr, FreeVirtualBuffer);
+  ASSERT_NO_FATAL_FAILURE(FillPoolLeaving(headroom, &filler_statistics, &filler,
+                                          &history.resident_bytes));
+  ScopedHistoryReclaimer reclaimer(loom_serve_text_model_residency(model_),
+                                   &history);
+
+  loom_runtime_residency_admission_t admission;
+  loom_runtime_execution_frontier_t frontier;
+  IREE_ASSERT_OK(
+      loom_serve_text_row_try_submit_decode(row, &admission, &frontier));
+  EXPECT_EQ(admission, LOOM_RUNTIME_RESIDENCY_ADMISSION_DEFERRED);
+  EXPECT_TRUE(history.pending);
+  EXPECT_EQ(loom_serve_text_row_position(row), position);
+  EXPECT_EQ(row->step.kind, prior_step.kind);
+  EXPECT_EQ(row->step.source_position, prior_step.source_position);
+  EXPECT_EQ(row->step.token_count, prior_step.token_count);
+  EXPECT_EQ(row->step.start_time, prior_step.start_time);
+  EXPECT_EQ(model_->invocation.span_count, 0u);
+  for (size_t i = 0; i < IREE_ARRAYSIZE(frontier.semaphores); ++i) {
+    EXPECT_EQ(frontier.semaphores[i], nullptr);
+    EXPECT_EQ(frontier.values[i], 0u);
+  }
+
+  IREE_ASSERT_OK(
+      loom_serve_text_row_try_submit_decode(row, &admission, &frontier));
+  EXPECT_EQ(admission, LOOM_RUNTIME_RESIDENCY_ADMISSION_DEFERRED);
+  EXPECT_EQ(loom_serve_text_row_position(row), position);
+
+  filler.reset();
+  IREE_ASSERT_OK(loom_runtime_memory_pool_await(memory_pool));
+  history.Complete();
+  IREE_ASSERT_OK(
+      loom_serve_text_row_try_submit_decode(row, &admission, &frontier));
+  ASSERT_EQ(admission, LOOM_RUNTIME_RESIDENCY_ADMISSION_ACQUIRED);
+  ASSERT_NO_FATAL_FAILURE(WaitFrontier(frontier));
+  IREE_ASSERT_OK(loom_serve_text_row_complete_step(row));
+  EXPECT_EQ(loom_serve_text_row_position(row), position + 1);
+  IREE_ASSERT_OK(loom_serve_text_row_reset(row));
+}
+
+TEST_F(ReclaimingTextServiceTest, DeferredPackedEpochSleepsUntilCapacityWake) {
+  ASSERT_NO_FATAL_FAILURE(ResetWorkspaceBacking());
+  ControlledHistory history;
+  auto* memory_pool = loom_runtime_pool_memory(storage_owner_);
+  auto options = ServiceOptions();
+  options.schedule_mode = LOOM_SERVICE_TEXT_SCHEDULE_PACKED;
+  loom_serve_text_service_t* value = nullptr;
+  IREE_ASSERT_OK(loom_serve_text_service_allocate(model_, &options, nullptr,
+                                                  host_allocator_, &value));
+  const auto destroy = [](loom_serve_text_service_t* service) {
+    loom_serve_text_service_free(service, IREE_STATUS_OK);
+  };
+  const std::unique_ptr<loom_serve_text_service_t, decltype(destroy)> service(
+      value, destroy);
+  const auto owner = loom_serve_text_service_interface(value);
+  Observe(owner);
+  loom_serve_text_variant_t* candidate_value = nullptr;
+  ASSERT_NO_FATAL_FAILURE(
+      CompileWorkspaceVariant(8 * 1024 * 1024, &candidate_value));
+  VariantOwner candidate(candidate_value, loom_serve_text_variant_free);
+
+  loom_serve_http_claim_t* connection = nullptr;
+  const auto idle = [&] {
+    return !owner.runtime.vtable->is_active(owner.runtime.self) &&
+           !owner.runtime.vtable->is_pending(owner.runtime.self) &&
+           !owner.snapshot(owner.runtime.self).queued_requests;
+  };
+  const std::string prompt(23, 'b');
+  const int request = Send(Request(Message("user", prompt), 4));
+  ASSERT_NO_FATAL_FAILURE(Accept(request, owner, &connection));
+  ASSERT_NO_FATAL_FAILURE(AdvanceUntil(owner, [&] {
+    const auto snapshot = owner.snapshot(owner.runtime.self);
+    return idle() ||
+           (snapshot.active_requests == 1 && !strcmp(snapshot.phase, "output"));
+  }));
+  ASSERT_FALSE(idle());
+  IREE_ASSERT_OK(loom_serve_text_model_select_variant(model_, candidate.get()));
+
+  const uint64_t headroom =
+      2 * loom_runtime_test_application_options_default().slab_size;
+  loom_runtime_storage_statistics_t filler_statistics = {};
+  VirtualBufferOwner filler(nullptr, FreeVirtualBuffer);
+  ASSERT_NO_FATAL_FAILURE(FillPoolLeaving(headroom, &filler_statistics, &filler,
+                                          &history.resident_bytes));
+  history.observer = {
+      [](void* user_data) {
+        iree_notification_post(static_cast<iree_notification_t*>(user_data),
+                               IREE_ALL_WAITERS);
+      },
+      loom_serve_http_server_notification(server_),
+  };
+  loom_runtime_residency_set_reclaimer(
+      loom_serve_text_model_residency(model_),
+      {
+          .self = &history,
+          .request = ControlledHistory::Request,
+          .is_pending = ControlledHistory::IsPending,
+          .forecast = ControlledHistory::Forecast,
+      });
+
+  ASSERT_NO_FATAL_FAILURE(
+      AdvanceUntil(owner, [&] { return history.pending || idle(); }));
+  const auto waiting = owner.snapshot(owner.runtime.self);
+  ASSERT_TRUE(history.pending) << "active=" << waiting.active_requests
+                               << ", queued=" << waiting.queued_requests;
+  EXPECT_EQ(waiting.active_requests, 1u);
+  EXPECT_EQ(waiting.queued_requests, 0u);
+
+  bool progress = true;
+  IREE_ASSERT_OK(
+      owner.runtime.vtable->advance(owner.runtime.self, 0, &progress));
+  EXPECT_FALSE(progress);
+  EXPECT_TRUE(history.pending);
+
+  filler.reset();
+  IREE_ASSERT_OK(loom_runtime_memory_pool_await(memory_pool));
+  history.Complete();
+  ASSERT_NO_FATAL_FAILURE(AdvanceUntil(owner, idle));
+  EXPECT_EQ(Content(Read(request)), Oracle::Complete(prompt, 4));
+
+  const std::string later = "bax";
+  const int next = Send(Request(Message("user", later), 2));
+  ASSERT_NO_FATAL_FAILURE(Accept(next, owner, &connection));
+  ASSERT_NO_FATAL_FAILURE(AdvanceUntil(owner, idle));
+  EXPECT_EQ(Content(Read(next)), Oracle::Complete(later, 2));
 }
 
 TEST_F(RegisteredElasticTextServiceTest,

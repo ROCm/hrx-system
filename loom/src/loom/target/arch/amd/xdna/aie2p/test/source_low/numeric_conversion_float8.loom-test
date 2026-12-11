@@ -137,7 +137,7 @@ low.func.def target<amd.xdna.aie2p.core> abi(object_function) @vector_fptrunc_f3
   %47 = slice %46[1] : reg<aie2p.vec256 x2> -> reg<aie2p.vec256>
   %48 = vmov.vector512.to.accumulator512 %46
   %49 = mov.shift 24
-  %50 = vsrs.2x.b-to-w.unsigned %48, %49
+  %50 = vsrs.2x.b-to-w.signed %48, %49
   %51 = concat(%50, %47) : (reg<aie2p.vec256>, reg<aie2p.vec256>) -> reg<aie2p.vec256 x2>
   %52 = vsub.32 %45, %36
   %53 = slice %52[1] : reg<aie2p.vec256 x2> -> reg<aie2p.vec256>

@@ -12,7 +12,7 @@ let url,
   auth,
   connection,
   sequence = 0;
-let queue = Promise.resolve();
+let opening = Promise.resolve();
 
 function encoded(value) {
   const s = String(value);
@@ -128,8 +128,7 @@ async function rpc(state, method, params, signal, { notify, fields } = {}) {
     if (message?.id !== id) throw Error("Missing MCP reply · " + method);
     if (message.error)
       throw Object.assign(Error(message.error.message), { code: message.error.code });
-    if (message.result?.resultType === "input_required")
-      throw Error("This tool requires interactive input from an MCP client");
+    if (message.result?.resultType === "input_required") throw Error("Interactive MCP input required");
     return message.result;
   } finally {
     signal?.removeEventListener("abort", abort);
@@ -137,6 +136,8 @@ async function rpc(state, method, params, signal, { notify, fields } = {}) {
 }
 
 async function connect(legacy, signal) {
+  signal.throwIfAborted();
+  if (connection) return connection;
   let state = { version: current },
     info;
   if (!legacy)
@@ -168,14 +169,17 @@ async function connect(legacy, signal) {
       throw Error("Unsupported MCP version · " + state.version);
     await rpc(state, "notifications/initialized", {}, signal, { notify: true });
   }
-  if (!info.capabilities?.tools) throw Error("This MCP server offers no tools");
+  if (!info.capabilities?.tools) throw Error("Server offers no tools");
   const identity = info.serverInfo || info._meta?.[prefix + "serverInfo"];
   state.title = [identity?.name || new URL(url).host, identity?.version].filter(Boolean).join(" ");
-  return state;
+  return (connection = state);
 }
 
 async function dispatch(request, signal) {
-  const state = (connection ??= await connect(request.legacy, signal));
+  // Serialize negotiation only. A failed opener leaves the next caller free
+  // to negotiate with its own signal. Each RPC owns its ID, port, and fetch.
+  const open = () => connect(request.legacy, signal);
+  const state = connection || (await (opening = opening.then(open, open)));
   if (request.name) {
     const result = await rpc(
       state,
@@ -191,7 +195,7 @@ async function dispatch(request, signal) {
           ? [b.name, b.uri].join(" · ")
           : b.type === "resource" && typeof b.resource?.text === "string"
             ? b.resource.text
-            : "[MCP " + b.type + " omitted from text output]",
+            : "[MCP " + b.type + " omitted]",
     );
     if (result.structuredContent !== undefined) {
       const structured = JSON.stringify(result.structuredContent);
@@ -228,7 +232,7 @@ async function dispatch(request, signal) {
   return { title: state.title, legacy: state.version !== current, tools, skipped };
 }
 
-self.onmessage = ({ data, ports: [port] }) => {
+self.onmessage = async ({ data, ports: [port] }) => {
   if (!port) {
     // Termination is optional for handshake-era servers. Keep it independent
     // of the worker lifetime and never leave an external request blocking close.
@@ -250,16 +254,13 @@ self.onmessage = ({ data, ports: [port] }) => {
   }
   const scope = new AbortController();
   port.onmessage = () => scope.abort();
-  queue = queue.then(async () => {
-    try {
-      scope.signal.throwIfAborted();
-      url = data.url;
-      auth = data.auth;
-      port.postMessage({ value: await dispatch(data, scope.signal) });
-    } catch (e) {
-      port.postMessage({ error: e.message });
-    } finally {
-      port.close();
-    }
-  });
+  try {
+    url = data.url;
+    auth = data.auth;
+    port.postMessage({ value: await dispatch(data, scope.signal) });
+  } catch (e) {
+    port.postMessage({ error: e.message });
+  } finally {
+    port.close();
+  }
 };

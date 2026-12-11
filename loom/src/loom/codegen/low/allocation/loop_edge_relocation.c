@@ -118,45 +118,6 @@ typedef struct loom_low_allocation_loop_edge_assignment_query_t {
   iree_host_size_t position;
 } loom_low_allocation_loop_edge_assignment_query_t;
 
-static bool loom_low_allocation_loop_edge_relocation_find_backedge(
-    const loom_cfg_graph_t* graph, uint16_t header_index,
-    const loom_cfg_edge_info_t** out_backedge) {
-  *out_backedge = NULL;
-  bool has_entry_edge = false;
-  const loom_cfg_edge_index_span_t predecessor_edges =
-      loom_cfg_graph_predecessor_edges(graph, header_index);
-  for (iree_host_size_t i = 0; i < predecessor_edges.count; ++i) {
-    const loom_cfg_edge_info_t* edge =
-        loom_cfg_graph_edge(graph, predecessor_edges.values[i]);
-    if (edge == NULL ||
-        !loom_cfg_graph_block_is_reachable(graph, edge->source_block_index)) {
-      continue;
-    }
-    if (edge->source_block_index < header_index) {
-      has_entry_edge = true;
-      continue;
-    }
-    if (*out_backedge != NULL) {
-      *out_backedge = NULL;
-      return false;
-    }
-    *out_backedge = edge;
-  }
-  if (!has_entry_edge || *out_backedge == NULL) {
-    *out_backedge = NULL;
-    return false;
-  }
-  const loom_op_t* terminator = (*out_backedge)->terminator;
-  const loom_block_t* header = graph->blocks[header_index].block;
-  if (terminator == NULL || !loom_direct_branch_isa(terminator) ||
-      loom_direct_branch_dest(terminator) != header ||
-      (*out_backedge)->successor_index != 0) {
-    *out_backedge = NULL;
-    return false;
-  }
-  return true;
-}
-
 static bool
 loom_low_allocation_loop_edge_relocation_destination_relations_supported(
     const loom_low_placement_table_t* placement,
@@ -1357,14 +1318,13 @@ static iree_status_t loom_low_allocation_loop_edge_relocation_try_header(
     iree_host_size_t* out_recolored_value_count) {
   *out_relocated_value_count = 0;
   *out_recolored_value_count = 0;
-  const loom_cfg_edge_info_t* backedge = NULL;
-  if (!loom_low_allocation_loop_edge_relocation_find_backedge(
-          state->context->cfg_graph, header_index, &backedge)) {
+  const loom_cfg_edge_info_t* backedge = loom_cfg_loop_nest_unique_backedge(
+      state->context->loop_nest, header_index);
+  if (!backedge || !loom_direct_branch_isa(backedge->terminator)) {
     return iree_ok_status();
   }
-  const loom_block_t* header =
-      state->context->cfg_graph->blocks[header_index].block;
-  if (header == NULL || header->arg_count == 0) {
+  const loom_block_t* header = loom_direct_branch_dest(backedge->terminator);
+  if (!header->arg_count) {
     return iree_ok_status();
   }
   if (state->groups.representatives == NULL) {
@@ -1386,7 +1346,7 @@ static iree_status_t loom_low_allocation_loop_edge_relocation_try_header(
     edges[i] = loom_low_allocation_loop_edge_relocation_find_relation(
         state->context->placement, ordinal, backedge->terminator);
   }
-  IREE_RETURN_IF_ERROR(loom_low_allocation_loop_edge_project_native_results(
+  IREE_RETURN_IF_ERROR(loom_low_allocation_loop_edge_project_register_lanes(
       state, header, backedge->terminator, edges, out_relocated_value_count));
 
   loom_low_allocation_loop_edge_candidate_t* candidates = NULL;
@@ -1498,12 +1458,10 @@ iree_status_t loom_low_allocation_loop_edge_relocate(
     const loom_low_allocation_loop_edge_relocation_context_t* context,
     loom_low_allocation_loop_edge_relocation_result_t* out_result) {
   *out_result = (loom_low_allocation_loop_edge_relocation_result_t){0};
-  // Straight-line functions use the function model's lightweight graph
-  // identity without materializing adjacency storage.
-  if (context->assignment_count == 0 || context->cfg_graph->block_count < 2 ||
-      context->cfg_graph->blocks == NULL || context->cfg_graph->malformed) {
+  if (!context->assignment_count || !context->loop_nest->loop_count) {
     return iree_ok_status();
   }
+  const loom_cfg_graph_t* graph = context->loop_nest->graph;
   iree_arena_allocator_t scratch_arena;
   iree_arena_initialize(context->arena->block_pool, &scratch_arena);
   loom_low_allocation_loop_edge_relocation_state_t state = {
@@ -1520,17 +1478,16 @@ iree_status_t loom_low_allocation_loop_edge_relocate(
           },
   };
   loom_consumption_region_query_initialize_with_cfg_graph(
-      context->module, context->body, context->cfg_graph, context->liveness,
+      context->module, context->body, graph, context->liveness,
       context->value_domain, context->arena, &state.consumption_query);
 
   iree_status_t status = iree_ok_status();
-  for (uint16_t header_index = 0;
-       iree_status_is_ok(status) &&
-       header_index < context->cfg_graph->block_count;
+  // Preserve header order when outer and inner loops share physical values.
+  // The function entry receives its initial arguments from the calling
+  // convention.
+  for (uint16_t header_index = 1;
+       iree_status_is_ok(status) && header_index < graph->block_count;
        ++header_index) {
-    if (!loom_cfg_graph_block_is_reachable(context->cfg_graph, header_index)) {
-      continue;
-    }
     iree_host_size_t relocated_value_count = 0;
     iree_host_size_t recolored_value_count = 0;
     status = loom_low_allocation_loop_edge_relocation_try_header(

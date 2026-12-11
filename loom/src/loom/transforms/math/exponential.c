@@ -90,20 +90,8 @@ static iree_status_t loom_math_exponential_reduced(
           ? 12
           : 6;
   loom_math_exponential_value_t polynomial;
-  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_constant(
-      evaluation, kCoefficients[term_count - 1], &polynomial));
-  iree_status_t status = iree_ok_status();
-  for (int term = term_count - 2; term >= 0 && iree_status_is_ok(status);
-       --term) {
-    loom_math_exponential_value_t coefficient;
-    status = loom_math_evaluation_build_constant(
-        evaluation, kCoefficients[term], &coefficient);
-    if (iree_status_is_ok(status)) {
-      status = loom_math_evaluation_build_multiply_add(
-          evaluation, &polynomial, residual, &coefficient, &polynomial);
-    }
-  }
-  IREE_RETURN_IF_ERROR(status);
+  IREE_RETURN_IF_ERROR(loom_math_evaluation_build_polynomial(
+      evaluation, residual, kCoefficients, term_count, &polynomial));
   loom_math_exponential_value_t square;
   IREE_RETURN_IF_ERROR(loom_math_evaluation_build_binary(
       evaluation, LOOM_MATH_EVALUATION_BINARY_MULF, residual, residual,

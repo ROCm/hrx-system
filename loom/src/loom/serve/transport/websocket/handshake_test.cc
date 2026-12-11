@@ -69,7 +69,9 @@ class WebSocketHandshakeTest : public ::testing::Test {
     bool peer_accepted = false;
     if (iree_status_is_ok(status)) {
       peer_accepted = loom_serve_http_server_try_accept(
-          server, peer, LOOM_SERVE_HTTP_ORIGIN_DIRECT, &wait_value);
+          server, peer,
+          {LOOM_SERVE_HTTP_ORIGIN_DIRECT, LOOM_SERVE_HTTP_ACCESS_DEFAULT},
+          &wait_value);
       if (!peer_accepted) {
         status = iree_make_status(IREE_STATUS_RESOURCE_EXHAUSTED,
                                   "test HTTP server rejected an empty slot");

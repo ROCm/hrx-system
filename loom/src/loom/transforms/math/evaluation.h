@@ -140,6 +140,13 @@ iree_status_t loom_math_evaluation_build_multiply_add(
     loom_math_evaluation_value_t* accumulator,
     loom_math_evaluation_value_t* out_value);
 
+// Evaluates coefficients in ascending power order with Horner's rule. Each
+// term permits the target to contract its multiply and add.
+iree_status_t loom_math_evaluation_build_polynomial(
+    loom_math_evaluation_t* evaluation, loom_math_evaluation_value_t* argument,
+    const double* coefficients, int coefficient_count,
+    loom_math_evaluation_value_t* out_value);
+
 // Builds a fused product and sum in the selected evaluation representation.
 iree_status_t loom_math_evaluation_build_fma(
     loom_math_evaluation_t* evaluation, loom_math_evaluation_value_t* lhs,
@@ -162,12 +169,32 @@ iree_status_t loom_math_evaluation_build_ordered_equal(
     loom_math_evaluation_t* evaluation, const loom_math_evaluation_value_t* lhs,
     const loom_math_evaluation_value_t* rhs, loom_value_id_t* out_value);
 
+// Applies an integer mask to each binary32 or binary64 encoding.
+iree_status_t loom_math_evaluation_build_masked_encoding(
+    loom_math_evaluation_t* evaluation,
+    const loom_math_evaluation_value_t* input, int64_t mask,
+    loom_math_evaluation_value_t* out_value);
+
+// Clamps signed IEEE encodings between positive finite bounds. NaNs of either
+// sign map to an endpoint, so every result is in the stated interval.
+iree_status_t loom_math_evaluation_build_clamped_encoding(
+    loom_math_evaluation_t* evaluation,
+    const loom_math_evaluation_value_t* input, int64_t lower, int64_t upper,
+    loom_math_evaluation_value_t* out_value);
+
 // Replaces either zero encoding with |signed_zero| in the integer bit domain.
 // Other encodings pass through unchanged, including subnormals and NaNs.
 iree_status_t loom_math_evaluation_build_preserved_zero(
     loom_math_evaluation_t* evaluation,
     const loom_math_evaluation_value_t* input,
     const loom_math_evaluation_value_t* signed_zero,
+    loom_math_evaluation_value_t* out_value);
+
+// Returns |finite_result| for a finite input and the canonical quiet NaN
+// encoding otherwise. Classification observes the original arithmetic operand.
+iree_status_t loom_math_evaluation_build_finite_result(
+    loom_math_evaluation_t* evaluation,
+    const loom_math_evaluation_value_t* finite_result,
     loom_math_evaluation_value_t* out_value);
 
 // Classifies positive normal finite lanes using their IEEE bit interval.

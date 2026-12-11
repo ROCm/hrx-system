@@ -7,6 +7,7 @@
 #include "loom/serve/service/text/http.h"
 
 #include "loom/serve/http/json_error.h"
+#include "loom/serve/service/text/completion.h"
 #include "loom/serve/service/text/sequence.h"
 #include "loom/service/telemetry/record.h"
 #include "loom/util/json.h"
@@ -107,6 +108,8 @@ typedef struct loom_serve_text_http_consumer_t {
   loom_serve_text_telemetry_t* telemetry;
   // Stable protocol identity for rejected-response diagnostics.
   loom_serve_text_receipt_t receipt;
+  // Immutable output protocol selected from the accepted request route.
+  loom_serve_text_protocol_t protocol;
   // True when published packets end on SSE event boundaries.
   bool event_stream;
   // Finite response status selected before its one consuming publication.
@@ -146,11 +149,14 @@ static bool loom_serve_text_http_blocked(void* self) {
 }
 
 static iree_status_t loom_serve_text_http_begin(
-    void* self, const loom_serve_text_chat_response_t* response) {
+    void* self, const loom_serve_text_response_t* response) {
   loom_serve_text_http_consumer_t* consumer = self;
   IREE_RETURN_IF_ERROR(iree_string_builder_reserve(&consumer->packet, 16384));
-  if (iree_any_bit_set(response->flags, LOOM_SERVE_TEXT_CHAT_FLAG_STREAM)) {
+  if (iree_any_bit_set(response->flags, LOOM_SERVE_TEXT_REQUEST_FLAG_STREAM)) {
     consumer->event_stream = true;
+    if (consumer->protocol == LOOM_SERVE_TEXT_PROTOCOL_COMPLETION) {
+      return iree_ok_status();
+    }
     return loom_serve_text_chat_event(
         response, IREE_SV("{\"role\":\"assistant\"}"), iree_string_view_empty(),
         &consumer->packet);
@@ -159,10 +165,14 @@ static iree_status_t loom_serve_text_http_begin(
 }
 
 static iree_status_t loom_serve_text_http_append(
-    void* self, const loom_serve_text_chat_response_t* response,
+    void* self, const loom_serve_text_response_t* response,
     const loom_serve_text_chat_output_t* output,
     iree_string_builder_t* scratch) {
   loom_serve_text_http_consumer_t* consumer = self;
+  if (consumer->protocol == LOOM_SERVE_TEXT_PROTOCOL_COMPLETION) {
+    return loom_serve_text_completion_event(
+        response, output->text, iree_string_view_empty(), &consumer->packet);
+  }
   iree_string_builder_reset(scratch);
   IREE_RETURN_IF_ERROR(iree_string_builder_append_cstring(
       scratch, output->kind == LOOM_SERVE_TEXT_CHAT_OUTPUT_REASONING
@@ -176,12 +186,24 @@ static iree_status_t loom_serve_text_http_append(
 }
 
 static iree_status_t loom_serve_text_http_complete(
-    void* self, const loom_serve_text_chat_response_t* response,
+    void* self, const loom_serve_text_response_t* response,
     iree_string_builder_t* content, iree_string_builder_t* reasoning,
     loom_serve_text_tool_calls_t* calls, iree_string_view_t finish_reason,
     iree_string_builder_t* scratch) {
   loom_serve_text_http_consumer_t* consumer = self;
-  if (iree_any_bit_set(response->flags, LOOM_SERVE_TEXT_CHAT_FLAG_STREAM)) {
+  if (iree_any_bit_set(response->flags, LOOM_SERVE_TEXT_REQUEST_FLAG_STREAM)) {
+    if (consumer->protocol == LOOM_SERVE_TEXT_PROTOCOL_COMPLETION) {
+      IREE_RETURN_IF_ERROR(
+          loom_serve_text_completion_event(response, iree_string_view_empty(),
+                                           finish_reason, &consumer->packet));
+      if (iree_any_bit_set(response->flags,
+                           LOOM_SERVE_TEXT_REQUEST_FLAG_INCLUDE_USAGE)) {
+        IREE_RETURN_IF_ERROR(
+            loom_serve_text_completion_usage(response, &consumer->packet));
+      }
+      return iree_string_builder_append_cstring(&consumer->packet,
+                                                "data: [DONE]\n\n");
+    }
     if (calls->count) {
       iree_string_builder_reset(scratch);
       IREE_RETURN_IF_ERROR(
@@ -196,12 +218,17 @@ static iree_status_t loom_serve_text_http_complete(
     IREE_RETURN_IF_ERROR(loom_serve_text_chat_event(
         response, IREE_SV("{}"), finish_reason, &consumer->packet));
     if (iree_any_bit_set(response->flags,
-                         LOOM_SERVE_TEXT_CHAT_FLAG_INCLUDE_USAGE)) {
+                         LOOM_SERVE_TEXT_REQUEST_FLAG_INCLUDE_USAGE)) {
       IREE_RETURN_IF_ERROR(
           loom_serve_text_chat_usage(response, &consumer->packet));
     }
     return iree_string_builder_append_cstring(&consumer->packet,
                                               "data: [DONE]\n\n");
+  }
+  if (consumer->protocol == LOOM_SERVE_TEXT_PROTOCOL_COMPLETION) {
+    return loom_serve_text_completion_response(
+        response, iree_string_builder_view(content), finish_reason,
+        &consumer->packet);
   }
   return loom_serve_text_chat_response(response,
                                        iree_string_builder_view(content),
@@ -210,11 +237,11 @@ static iree_status_t loom_serve_text_http_complete(
 }
 
 static iree_status_t loom_serve_text_http_fail(
-    void* self, loom_serve_text_chat_flags_t flags, iree_status_t failure) {
+    void* self, loom_serve_text_request_flags_t flags, iree_status_t failure) {
   loom_serve_text_http_consumer_t* consumer = self;
   iree_string_builder_reset(&consumer->packet);
   const bool streaming =
-      iree_any_bit_set(flags, LOOM_SERVE_TEXT_CHAT_FLAG_STREAM);
+      iree_any_bit_set(flags, LOOM_SERVE_TEXT_REQUEST_FLAG_STREAM);
   consumer->response_status = LOOM_SERVE_HTTP_STATUS_INTERNAL_SERVER_ERROR;
   if (!streaming) {
     return loom_serve_text_http_error(failure, IREE_SV("loom_output_error"),
@@ -407,7 +434,7 @@ static const loom_serve_text_consumer_vtable_t
 
 iree_status_t loom_serve_text_http_consumer_allocate(
     loom_serve_http_claim_t* claim, loom_serve_text_telemetry_t* telemetry,
-    loom_serve_text_receipt_t receipt, bool sequence,
+    loom_serve_text_receipt_t receipt, loom_serve_text_protocol_t protocol,
     iree_allocator_t host_allocator, loom_serve_text_consumer_t* out_consumer) {
   *out_consumer = (loom_serve_text_consumer_t){0};
   loom_serve_text_http_consumer_t* consumer = NULL;
@@ -418,14 +445,16 @@ iree_status_t loom_serve_text_http_consumer_allocate(
       .claim = claim,
       .telemetry = telemetry,
       .receipt = receipt,
-      .event_stream = sequence,
+      .protocol = protocol,
+      .event_stream = protocol == LOOM_SERVE_TEXT_PROTOCOL_SEQUENCE,
       .response_status = LOOM_SERVE_HTTP_STATUS_OK,
   };
   iree_string_builder_initialize(host_allocator, &consumer->packet);
   *out_consumer = (loom_serve_text_consumer_t){
       .self = consumer,
-      .vtable = sequence ? &loom_serve_text_http_sequence_vtable
-                         : &loom_serve_text_http_vtable,
+      .vtable = protocol == LOOM_SERVE_TEXT_PROTOCOL_SEQUENCE
+                    ? &loom_serve_text_http_sequence_vtable
+                    : &loom_serve_text_http_vtable,
   };
   return iree_ok_status();
 }

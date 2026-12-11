@@ -484,7 +484,8 @@ static iree_status_t loom_aie2p_legalize_vector_load(
   }
   if (!rewritten) {
     IREE_RETURN_IF_ERROR(loom_vector_packet_legalize_load(
-        context, op, context->vector_packet_policy, &rewritten));
+        context, op, context->vector_packet_policy,
+        /*require_native_memory=*/false, &rewritten));
   }
   if (!rewritten && can_rewrite_memory &&
       !loom_aie2p_defer_scalarization(context, out_result)) {

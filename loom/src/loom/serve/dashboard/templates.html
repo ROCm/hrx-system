@@ -1,0 +1,438 @@
+<!-- Copyright 2026 The IREE Authors. SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception -->
+<template id="conversation">
+  <main aria-label="Conversation" inert aria-busy="true">
+    <header class="threadbar">
+      <div class="chat-selects">
+        <label id="project-picker">Project <select id="projects">
+          <option value="+">New project…</option>
+          <optgroup id="project-list" label="Projects"></optgroup>
+          <hr><option value="-">Delete project…</option>
+        </select></label>
+        <label class="chat-picker">Chat <select id="threads">
+          <option value="find">Find chat…</option>
+          <option id="agent-chats" value="agents" hidden></option>
+          <option id="draft-chat" hidden>Unsaved draft</option>
+          <optgroup id="pinned-chats" label="Pinned chats" hidden></optgroup>
+          <optgroup label="Recent chats"></optgroup>
+          <hr><option id="delete-chat" value="-">Delete chat…</option>
+        </select></label>
+      </div>
+      <div class="toolbar">
+        <button id="new" aria-label="New chat">New</button><button id="import-chat" aria-label="Import chat">Import</button><button id="export-chat" aria-label="Export chat">Export</button>
+        <button id="rename-chat">Rename</button><button id="pin-chat">Pin</button>
+        <button id="inspector-toggle" aria-controls="inspector" aria-expanded="false">Inspector</button>
+      </div>
+      <div id="branch"></div>
+    </header>
+    <div id="conversation-log" role="region" aria-label="Messages" tabindex="0">
+      <div id="transcript"></div>
+      <nav id="family-activity" aria-label="Agent activity" hidden><header></header><div></div></nav>
+    </div>
+    <form id="compose" autocomplete="off">
+      <div id="files" class="attachments"></div>
+      <textarea id="prompt" rows="3" aria-label="Message" placeholder="Message…" autofocus></textarea>
+      <div class="toolbar">
+        <label class="model-picker">Model <select id="model"></select></label>
+        <label class="button" id="attach">Attach files<input id="upload" type="file" multiple></label>
+        <button id="mic" type="button" hidden>Dictate</button>
+        <button id="undo" type="button" disabled>Undo last turn</button>
+        <button id="stop" type="button" hidden>Stop</button>
+        <button id="send" class="primary" type="submit">Send</button>
+      </div>
+      <div class="compose-status">
+        <p id="notice" role="status"></p>
+        <span class="token-count" hidden title="Drafts include history and tools. A running or completed turn includes its output."><span id="count-label">Input tokens</span> <output id="prompt-tokens" for="prompt" aria-labelledby="count-label" aria-live="off">—</output><span id="context-window" hidden> / <span id="context-limit"></span> (<span id="context-percent">—</span>%)</span></span>
+      </div>
+    </form>
+    <aside id="inspector" aria-label="Inspector" tabindex="0">
+      <section>
+        <div class="settings-heading"><h2>Model settings</h2><button id="refresh">Refresh</button></div>
+        <div class="options">
+          <label id="token-setting" title="Includes reasoning">Output limit<input id="limit" name="max_tokens" type="number" min="1"></label>
+          <label id="size-setting" hidden>Image size<input id="size" name="size" pattern="[1-9][0-9]*x[1-9][0-9]*" placeholder="WIDTHxHEIGHT"></label>
+          <label>Seed<input id="seed" name="seed" inputmode="numeric" placeholder="Model default"></label>
+          <label id="effort-setting" hidden>Reasoning<select id="effort" name="reasoning_effort"></select></label>
+        </div>
+        <div id="image-options" class="options" hidden>
+          <label>Image LoRA<input name="imageLora" placeholder="Adapter ID"></label>
+          <label>LoRA strength<input name="imageScale" type="number" step="any" placeholder="1"></label>
+        </div>
+        <details id="prompt-options"><summary>Prompts</summary>
+          <div class="prompt-label"><label for="system">System instructions</label><span class="token-count" hidden><output id="system-tokens" for="system" aria-label="System tokens" aria-live="off">—</output> tok</span></div>
+          <textarea id="system" name="system" rows="3"></textarea>
+          <div class="prompt-label"><label for="template">User prompt template</label><span class="token-count" hidden><output id="template-tokens" for="template prompt" aria-label="Template tokens" aria-live="off">—</output> tok</span></div>
+          <textarea id="template" name="template" rows="2" placeholder="{{input}}"></textarea>
+        </details>
+        <details id="sampling"><summary>Sampling</summary>
+          <div class="options">
+            <label>Temperature<input name="temperature" type="number" min="0" step="any"></label>
+            <label>Top p<input name="top_p" type="number" min="0" max="1" step="any"></label>
+            <label>Top k<input name="top_k" type="number" min="0"></label>
+            <label>Frequency penalty<input name="frequency_penalty" type="number" step="any"></label>
+            <label>Presence penalty<input name="presence_penalty" type="number" step="any"></label>
+          </div>
+          <label>Stop sequences · one per line<textarea name="stop" rows="2"></textarea></label>
+        </details>
+        <details id="tools-setting"><summary>Tools</summary>
+          <label class="check"><input id="auto-tools" name="autoTools" type="checkbox" checked> Auto-run tools</label>
+          <label class="check"><input id="agents" name="agents" type="checkbox"> Agent sessions</label>
+          <label class="check"><input id="html-tool" name="htmlTool" type="checkbox"> HTML preview</label>
+          <label class="check"><input id="code-tool" name="codeTool" type="checkbox"> Code mode (JS)</label>
+          <label id="image-tool-setting" hidden>Image generation<select id="image-tool" name="imageModel"><option value="">Off</option></select></label>
+          <button id="mcp">MCP servers…</button>
+          <label>Function schemas · JSON<textarea id="functions" name="functions" rows="2" placeholder="[]"></textarea></label>
+        </details>
+        <details id="compact-settings"><summary>Compaction</summary>
+          <button id="compact" title="/compact · new fork">Compact now</button>
+          <label class="check"><input id="compact-tool" type="checkbox" name="compactTool"> Offer compact tool</label>
+          <label>Auto-compact at context %<input id="compact-at" name="compactAt" type="number" min="1" max="99" placeholder="Off"></label>
+          <label>Keep in summary<input name="compactFocus"></label>
+        </details>
+        <details id="audio-settings"><summary>Voice</summary>
+          <label id="recognizer-setting" hidden>Dictation model<select id="recognizer" name="recognizer"></select></label>
+          <label class="button" id="transcribe-file">Transcribe audio file<input type="file" id="recording" accept=".wav,.mp3,.flac,audio/wav,audio/mpeg,audio/flac"></label>
+          <label id="reader-setting">Read aloud with<select id="reader" name="reader"></select></label>
+          <label id="voice-setting">Voice ID<input id="voice" name="voice" autocomplete="off"></label>
+          <label id="speed-setting">Speech speed<input id="speed" name="speed" type="number" min=".25" max="4" step=".05" placeholder="1.0"></label>
+          <button id="voice-chat" title="Send on pause">Start voice chat</button>
+        </details>
+        <details><summary>Presets</summary>
+          <label>Apply preset<select id="presets"></select></label>
+          <div class="row-actions"><button id="new-preset">Save preset…</button><button id="remove-preset" disabled>Remove preset…</button></div>
+        </details>
+        <div class="row-actions"><button id="save-settings">Save to chat</button><button id="defaults">Set project defaults</button></div>
+      </section>
+      <section id="turn-inspector" hidden><h2>Turn inspector</h2>
+        <p id="turn-model"></p>
+        <dl id="metrics"></dl>
+        <details id="server-measurements" hidden><summary>All server measurements</summary><dl id="timing-fields"></dl></details>
+        <div><canvas id="trace" width="500" height="60" aria-label="Stream arrival times"></canvas>
+        <span class="caption">Stream arrivals</span></div>
+        <div id="turn-history" hidden>
+          <h2>Tokens by turn</h2><div id="turns" aria-label="Inspect a turn"></div>
+          <span class="caption legend"><span>Fresh</span><span>Cached</span><span>Output</span></span>
+        </div>
+      </section>
+      <div class="keys"><kbd>Ctrl ↵</kbd> send <kbd>Ctrl K</kbd> find chat <kbd>Esc</kbd> stop <kbd>/export</kbd> export</div>
+    </aside>
+  </main>
+  <dialog id="action-dialog" aria-labelledby="action-title">
+    <form><h2 id="action-title"></h2><div id="action-fields"></div>
+      <div class="dialog-actions"><button type="button" id="dismiss">Cancel</button><button id="apply" type="submit"></button></div>
+    </form>
+  </dialog>
+  <input type="file" id="import-file" accept=".json,application/json" hidden>
+</template>
+<template id="telemetry">
+<main>
+      <div id="notice" role="status" hidden></div>
+      <template id="rate-summary">
+        <span
+          class="peak"
+          title="Peak over 5s"
+          >peak <b>—</b><br /><span
+            class="average"
+            title="Includes idle"
+            >avg <b>—</b></span
+          ></span
+        >
+      </template>
+      <section class="stats" aria-label="Server counters">
+        <article class="stat" data-rate="output_tokens">
+          <div class="stat-label">Output throughput <span>5s avg</span></div>
+          <div class="stat-value series-output">
+            <strong>—</strong><span>tok/s</span>
+          </div>
+          <canvas
+            data-series="output"
+            aria-label="Output tok/s history"
+          ></canvas>
+          <small><span>—</span> tokens total</small>
+        </article>
+        <article
+          class="stat" data-rate="input_tokens"
+        >
+          <div class="stat-label">Input work <span>5s avg</span></div>
+          <div class="stat-value series-input">
+            <strong>—</strong><span>tok/s</span>
+          </div>
+          <canvas
+            data-series="input"
+            aria-label="Input tok/s history"
+          ></canvas>
+          <small><span>—</span> tokens total</small>
+        </article>
+        <article class="stat" data-rate="completed">
+          <div class="stat-label">Completions <span>5s avg</span></div>
+          <div class="stat-value">
+            <strong>—</strong><span>req/s</span>
+          </div>
+          <canvas
+            data-series="request"
+            aria-label="Completions per second"
+          ></canvas>
+          <small
+            ><span id="completed">—</span> completed ·
+            <span id="batches" data-total="batches">—</span> batches</small
+          >
+        </article>
+        <article class="stat">
+          <div class="stat-label">
+            Requests received <span id="activity-span">~1s bucket</span>
+          </div>
+          <div class="stat-value series-active">
+            <strong id="activity">—</strong><span>requests</span>
+            <span class="peak">peak <b id="activity-peak">—</b></span>
+          </div>
+          <canvas
+            data-series="arrivals"
+            aria-label="Requests per bucket"
+          ></canvas>
+          <small
+            ><span id="active">—</span> active ·
+            <span>peak <span id="active-peak">—</span></span>
+            · <span id="queued">—</span> queued ·
+            <span id="held">—</span> held</small
+          >
+        </article>
+        <article class="stat">
+          <div class="stat-label">KV occupancy <span>now</span></div>
+          <div class="stat-value series-memory">
+            <strong id="kv">—</strong><span>% resident</span>
+            <span class="peak">peak <b id="kv-peak">—</b></span>
+          </div>
+          <canvas
+            data-series="kv"
+            aria-label="KV occupancy"
+          ></canvas>
+          <small
+            ><span id="kv-resident">—</span> /
+            <span id="kv-capacity">—</span> positions ·
+            <span id="kv-reserved">—</span> reserved</small
+          >
+        </article>
+        <article class="stat">
+          <div class="stat-label">Failed requests <span>total</span></div>
+          <div class="stat-value series-errors">
+            <strong id="errors" data-total="failed">—</strong><span>failed</span>
+          </div>
+          <canvas
+            data-series="errors"
+            aria-label="Total failed requests"
+          ></canvas>
+          <small
+            ><span id="rejected" data-total="rejected">—</span> rejected ·
+            <span id="cancelled" data-total="cancelled">—</span> cancelled</small
+          >
+        </article>
+      </section>
+      <section class="charts" aria-label="Serving histories">
+        <article class="panel">
+          <div class="panel-heading">
+            <h2>Token throughput</h2>
+            <span class="muted">tok/s · 5s avg</span>
+          </div>
+          <div class="legend">
+            <span class="series-output">● Output</span
+            ><span class="series-input">● Input work</span>
+          </div>
+          <canvas
+            id="flow"
+            data-series="input output"
+            class="chart"
+            aria-label="Token throughput"
+          ></canvas>
+          <div class="chart-footer"></div>
+        </article>
+        <article class="panel">
+          <div class="panel-heading">
+            <h2>Request throughput</h2>
+            <span class="muted">req/s · 5s avg</span>
+          </div>
+          <div class="legend">
+            <span class="series-input">● Successful completions</span>
+          </div>
+          <canvas
+            data-series="request"
+            class="chart"
+            aria-label="Completions per second"
+          ></canvas>
+          <div class="chart-footer"></div>
+        </article>
+        <article
+          class="panel"
+          title="Finished includes every outcome"
+        >
+          <div class="panel-heading">
+            <h2>Request activity</h2>
+            <span class="muted">requests · ~1s buckets</span>
+          </div>
+          <div class="legend">
+            <span class="series-active">● Received</span
+            ><span class="series-input">● Finished</span>
+          </div>
+          <canvas
+            data-series="arrivals finishes"
+            class="chart"
+            aria-label="Requests per bucket"
+          ></canvas>
+          <div class="chart-footer"></div>
+        </article>
+      </section>
+      <section class="sources">
+        <div id="models">
+          <div class="models-heading">
+            <h2>Models <span id="model-count">0</span></h2>
+            <span class="muted"
+              >5s / lifetime / peak</span
+            >
+          </div>
+          <div id="model-grid" class="model-grid">
+            <div class="panel empty">Waiting for models.</div>
+          </div>
+        </div>
+        <div>
+          <div class="models-heading">
+            <h2>Serving mix</h2>
+            <span class="muted">req/s · 5s avg</span>
+          </div>
+          <article class="panel activity">
+            <div id="mix" class="mix">
+              <p class="empty">Waiting for models.</p>
+            </div>
+            <div class="cache-summary">
+              <h2>Text cache</h2>
+              <dl>
+                <dt>Cached sessions</dt>
+                <dd id="cached-sessions">—</dd>
+                <dt>Cached prefixes</dt>
+                <dd id="cached-prefixes">—</dd>
+              </dl>
+            </div>
+          </article>
+        </div>
+      </section>
+      <section class="resources" aria-label="Serving resources">
+        <div class="models-heading">
+          <h2>Devices <span id="device-count">0</span></h2>
+          <span class="muted"
+            >Request activity</span
+          >
+        </div>
+        <div id="device-grid" class="device-grid">
+          <div class="panel empty">Waiting for devices.</div>
+        </div>
+        <div class="models-heading memory-heading">
+          <h2>Memory pools <span id="pool-count">0</span></h2>
+          <span class="muted"
+            >Includes workspace</span
+          >
+        </div>
+        <div id="pool-grid" class="pool-grid"></div>
+      </section>
+      <footer>
+        <span id="freshness">Awaiting first sample</span
+        ><span id="delivery">—</span>
+      </footer>
+    </main>
+    <template id="model-card">
+      <article class="panel model">
+        <div class="model-head">
+          <div>
+            <h3 data-field="name"></h3>
+            <div class="kind" data-field="kind"><a class="device-link" data-field="placement"></a><a
+              class="device-link" data-field="poolPlacement"></a></div>
+          </div>
+          <span class="phase" data-field="phase"></span>
+        </div>
+        <div class="model-metrics" data-field="metrics"></div>
+        <canvas data-field="canvas"></canvas>
+        <div data-field="pool" hidden>
+          <div class="pool-heading">
+            <span>KV positions</span><span data-field="poolValue">—</span>
+          </div>
+          <div class="bar">
+            <span data-field="resident"></span><span class="reserved" data-field="reserved"></span>
+          </div>
+        </div>
+        <div class="model-facts" data-field="cache"></div>
+        <div class="model-facts" data-field="pending" hidden></div>
+        <div class="model-facts" data-field="outcomes"></div>
+        <details><summary>All source counters</summary><table data-field="table"></table></details>
+      </article>
+    </template>
+    <template id="device-card">
+      <article class="panel device">
+        <div class="resource-head">
+          <h3 data-field="name"></h3>
+          <span class="device-identity" data-field="identity"></span>
+        </div>
+        <div class="device-activity" data-field="activity"></div>
+        <div class="device-pools" data-field="links"></div>
+      </article>
+    </template>
+    <template id="pool-card">
+      <article class="panel memory-pool">
+        <div class="resource-head">
+          <h3 data-field="name"></h3>
+          <span class="muted" data-field="backing"></span>
+          <div class="device-pools" data-field="links"></div>
+        </div>
+        <div class="pool-total">
+          <strong class="pool-value" data-field="committed"></strong>
+          <span class="muted" data-field="budget"></span>
+        </div>
+        <div class="capacity" data-field="capacity"></div>
+        <div class="capacity-key" data-field="legend"></div>
+        <div class="pool-trend">
+          <span>Reusable backing</span>
+          <canvas aria-label="Reusable backing history" data-field="canvas"></canvas>
+          <span data-field="peak"></span>
+        </div>
+        <div class="model-facts" data-field="workspace"></div>
+        <details class="slab-map" data-field="slabs">
+          <summary></summary>
+          <select aria-label="Physical slab"></select>
+          <div class="model-facts"></div>
+          <div class="tiles"></div>
+        </details>
+        <details><summary>All pool counters</summary><table data-field="table"></table></details>
+      </article>
+    </template>
+</template>
+
+<template id="management">
+  <main aria-label="Management">
+    <header><h1>Models</h1><span id="inventory-state" role="status">Connecting…</span><button id="new-model" aria-controls="deployment-editor" aria-expanded="false">Register model</button><a id="download-config" class="action" href="../v1/config">Download config</a></header>
+    <form id="deployment-editor" hidden>
+      <div class="file-bar">
+        <label class="action file-picker">Open deployment…<input name="documentFile" type="file" accept=".json,.jsonc,application/json"></label>
+        <label class="action file-picker">Add source files…<input name="sourceFiles" type="file" multiple></label>
+        <span id="document-name"></span>
+      </div>
+      <label>Deployment JSON<textarea name="deployment" rows="8" required spellcheck="false"></textarea></label>
+      <fieldset name="members" hidden disabled><legend>Package paths</legend>
+        <label>Deployment path <input name="requestPath" value="request.json" required spellcheck="false"></label>
+        <div id="source-paths"></div>
+        <small>Uploaded sources live in this process. Config export requires server-backed sources.</small>
+      </fieldset>
+      <button name="save">Register</button> <button type="button" name="cancel">Cancel</button> <output></output>
+    </form>
+    <div id="remove-model" role="group" aria-labelledby="remove-prompt" hidden>
+      <span id="remove-prompt"></span> <button>Remove model</button> <button>Cancel</button>
+    </div>
+    <p id="management-status" role="status"></p>
+    <div class="inventory" role="region" aria-label="Registered models" tabindex="0"><table id="model-rows">
+      <thead><tr><th>Model</th><th>State</th><th>Placement</th><th>Token limits</th><th>Requests</th><th title="Last minute of activity across all requests · rolling 5-second rates">Throughput</th><th>Actions</th></tr></thead>
+    </table></div>
+    <template id="model-row"><tr>
+      <th scope="row"><button class="model-name" aria-expanded="false"></button><small></small><small></small><small class="model-error"></small></th>
+      <td><span></span><small></small><small></small></td>
+      <td><span></span><small></small><small></small></td>
+      <td><span></span><small></small><small></small></td>
+      <td><span></span><small></small><small></small></td>
+      <td class="throughput"><canvas role="img"></canvas><small></small></td>
+      <td><button></button> <button>Trim</button> <button>Remove</button></td>
+    </tr><tr hidden><td colspan="7" class="model-details"><pre tabindex="0"></pre></td></tr></template>
+  </main>
+</template>

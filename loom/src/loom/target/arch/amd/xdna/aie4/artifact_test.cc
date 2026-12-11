@@ -6,6 +6,8 @@
 
 #include "loom/target/arch/amd/xdna/aie4/artifact.h"
 
+#include <algorithm>
+#include <initializer_list>
 #include <map>
 #include <set>
 #include <string>
@@ -15,9 +17,11 @@
 #include "iree/hal/driver/amd/xdna/image/target.h"
 #include "iree/testing/gtest.h"
 #include "iree/testing/status_matchers.h"
+#include "loom/codegen/low/loop_execution.h"
 #include "loom/codegen/low/verify.h"
 #include "loom/target/arch/amd/xdna/aie4/layout.h"
 #include "loom/target/arch/amd/xdna/aie4/provider.h"
+#include "loom/target/arch/amd/xdna/aie4/worker.h"
 #include "loom/target/arch/amd/xdna/array/artifact_test_base.h"
 #include "loom/target/arch/amd/xdna/error_catalog.h"
 #include "loom/testing/diagnostic_matchers.h"
@@ -349,8 +353,10 @@ TEST_F(ControllerTest, RejectsUnknownLayoutBeforeEmission) {
   EXPECT_EQ(capture.emissions[0].error, LOOM_ERR_XDNA_030);
 }
 
-// A single CM cannot occupy both halves of a DM without an instruction.
-TEST_F(ControllerTest, RejectsUnmaterializedRegisterMoves) {
+// Duplicate one accumulator half into an aligned pair, then keep both
+// halves live across a loop. Compare the complete worker against the
+// native assembler encoding, including delay slots and fallthroughs.
+TEST_F(ControllerTest, PlacesAccumulatorCopyAndAlignedLoop) {
   const std::string source = std::string(kTarget) + R"(@repeat() asm {
   program.run @tile, 0, 2
   return
@@ -360,20 +366,248 @@ low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @tile() asm 
   %base = mov.p 917504
   %half = load.cm %base, 0
   %pair = concat(%half, %half) : (reg<aie4.cm>, reg<aie4.cm>) -> reg<aie4.cm x2>
+  %start = mov.r 4
+  low.br ^loop(%start: reg<aie4.r>)
+^loop(%remaining: reg<aie4.r>):
+  %next = add.r.imm %remaining, -1
   store.dm.low %pair, %base, 256
+  low.cond_br %next, ^body, ^exit : reg<aie4.r>
+^body:
+  low.br ^loop(%next: reg<aie4.r>)
+^exit:
   store.dm.high %pair, %base, 384
   return
 }
 )";
   ModulePtr module;
   IREE_ASSERT_OK(ParseModule(iree_make_cstring_view(source.c_str()), &module));
-  DiagnosticEmissionCapture capture;
   bool emitted = false;
-  IREE_ASSERT_OK(Compile(module.get(), capture.emitter(), nullptr,
-                         iree_allocator_system(), &emitted));
-  EXPECT_FALSE(emitted);
-  ASSERT_EQ(capture.emissions.size(), 1u);
-  EXPECT_EQ(capture.emissions[0].error, LOOM_ERR_XDNA_051);
+  IREE_ASSERT_OK(
+      Compile(module.get(), {}, nullptr, iree_allocator_system(), &emitted));
+  ASSERT_TRUE(emitted);
+  std::vector<uint8_t> expected(192);
+  for (size_t i = 0; i < expected.size(); i += 2) {
+    expected[i] = 0x0c;  // Architectural NOP.
+  }
+  const auto packet = [&](size_t address,
+                          std::initializer_list<uint8_t> bytes) {
+    std::copy(bytes.begin(), bytes.end(), expected.begin() + address);
+  };
+  // MOVA R0, 4 and MOVXM P0, 0xe0000.
+  packet(0x00, {0xf8, 0x00, 0x00, 0x30, 0x00, 0x07, 0x00, 0x2a, 0x80, 0x00});
+  // VLDA CMAL0, [P0].
+  packet(0x0a, {0x3c, 0x2e, 0x00, 0x80});
+  // VMOV CMAH0, CMAL0.
+  packet(0x18, {0x7c, 0x98, 0x00, 0x04});
+  // VST CMAL0, [P0 + 256] and ADDM.NC R0, R0, -1.
+  packet(0x40, {0x44, 0x00, 0xf0, 0x0f, 0x02, 0x5c, 0x00, 0x88});
+  // JZ R0, 0x80.
+  packet(0x48, {0xf4, 0x00, 0x00, 0x03, 0x00, 0x40, 0x00, 0x00});
+  // J 0x40.
+  packet(0x5a, {0xf4, 0x00, 0x00, 0x03, 0x08, 0x20, 0x00, 0x00});
+  // VST CMAH0, [P0 + 384].
+  packet(0x80, {0xbc, 0x5c, 0x02, 0x8c});
+  // DONE.
+  packet(0x8c, {0xbc, 0xfa, 0xbf, 0x17});
+  // RET LR.
+  packet(0x9c, {0xbc, 0xfa, 0xbf, 0x07});
+  const auto target = iree_hal_amd_xdna_image_target_aie4(3, 6);
+  IREE_ASSERT_OK(iree_hal_amd_xdna_image_allocate(
+      artifact_.contents, &target, iree_allocator_system(), &image_));
+  const auto& job = iree_hal_amd_xdna_image_tables(image_)->allocations[0];
+  std::vector<uint8_t> page(job.byte_length);
+  IREE_ASSERT_OK(
+      iree_hal_amd_xdna_image_load_allocation(image_, 0, page.data()));
+  EXPECT_NE(
+      std::search(page.begin(), page.end(), expected.begin(), expected.end()),
+      page.end());
+}
+
+// The small body must still honor the distance from the preceding jump
+// to LE. Only the loop control should change when program memory is tight.
+TEST_F(ControllerTest, FitsCountedLoopOrRetainsSoftwareControl) {
+  constexpr char kSource[] = R"(
+aie4.target<core> @core
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @tile() asm {
+  %start = mov.r.long 2051
+  low.cond_br %start, ^preheader, ^exit : reg<aie4.r>
+^preheader:
+  low.br ^loop(%start: reg<aie4.r>)
+^loop(%remaining: reg<aie4.r>):
+  low.cond_br %remaining, ^body, ^exit : reg<aie4.r>
+^body:
+  %next = add.r.imm %remaining, -1
+  low.br ^loop(%next: reg<aie4.r>)
+^exit:
+  return
+}
+)";
+  ModulePtr module;
+  IREE_ASSERT_OK(ParseModule(IREE_SV(kSource), &module));
+  const auto id = loom_module_find_symbol(
+      module.get(), loom_module_lookup_string(module.get(), IREE_SV("tile")));
+  const auto function = loom_func_like_cast(
+      module.get(), module->symbols.entries[id].defining_op);
+  loom_target_function_version_t version = {
+      .base =
+          {
+              .type = &loom_target_function_version_type,
+              .function = function,
+          },
+  };
+  const auto* header = loom_region_block(loom_func_like_body(function), 2);
+  loom_function_version_t* handle = &version.base;
+  const loom_function_version_list_t versions = {.values = &handle, .count = 1};
+  loom_xdna_sources_t sources = {};
+  loom_symbol_fact_table_initialize(&sources.symbols, &scratch_arena_);
+  IREE_ASSERT_OK(loom_target_function_version_snapshot_build(
+      module.get(), &versions, &scratch_arena_, &sources.versions));
+  const loom_target_emit_request_t request = {
+      .low_descriptor_registry = &low_registry_.registry,
+      .module = module.get(),
+      .scratch_arena = &scratch_arena_,
+  };
+  auto memory =
+      loom_xdna_array_tile_facts(&loom_aie4_partitions[0], {0, 2})->memory;
+  const auto encode = [&](iree_const_byte_span_t* out_contents) {
+    loom_aie4_workers_t workers = {.sources = &sources};
+    const loom_aie4_worker_image_t* image = nullptr;
+    IREE_ASSERT_OK(loom_aie4_worker_image(&request, &workers, function.op,
+                                          loom_func_like_callee(function),
+                                          &memory, &image));
+    ASSERT_NE(image, nullptr);
+    *out_contents = image->contents;
+  };
+
+  iree_const_byte_span_t software;
+  ASSERT_NO_FATAL_FAILURE(encode(&software));
+  IREE_ASSERT_OK(loom_low_loop_execution_map_allocate(&scratch_arena_,
+                                                      &version.loop_execution));
+  IREE_ASSERT_OK(loom_low_loop_execution_map_insert(
+      version.loop_execution, header->last_op,
+      {.trip_count = 2051, .count_kind = LOOM_LOW_LOOP_EXECUTION_COUNT_EXACT}));
+  iree_const_byte_span_t hardware;
+  ASSERT_NO_FATAL_FAILURE(encode(&hardware));
+  // Complete native assembler output. JZ skips to DONE at 0x100. The
+  // four full idle packets before LS run once, the one at LE on every trip.
+  std::vector<uint8_t> expected(0x120);
+  for (size_t i = 0; i < expected.size(); i += 2) {
+    expected[i] = 0x0c;
+  }
+  const auto packet = [&](size_t address,
+                          std::initializer_list<uint8_t> bytes) {
+    std::copy(bytes.begin(), bytes.end(), expected.begin() + address);
+  };
+  // MOVXM R0, 2051 and JZ R0, 0x100.
+  packet(0x00, {0xf4, 0x00, 0x00, 0x06, 0x10, 0x08, 0x00, 0x00});
+  packet(0x08, {0xf4, 0x00, 0x00, 0x03, 0x00, 0x80, 0x00, 0x00});
+  // MOVXM LS, 0xc0 then MOVXM LE, 0xe0 then MOVXM LC, 2051.
+  packet(0x1a, {0xf4, 0x00, 0x00, 0x03, 0x14, 0x60, 0x00, 0x00});
+  packet(0x22, {0xf4, 0x00, 0x00, 0x03, 0x10, 0x70, 0x00, 0x00});
+  packet(0x2a, {0xf4, 0x00, 0x00, 0x06, 0xe0, 0x09, 0x00, 0x00});
+  packet(0x32, {0x55, 0x03, 0x60, 0x5d, 0x3a, 0x58, 0x97, 0xf0, 0xf9, 0xbf,
+                0x37, 0x7e, 0x7a, 0x03});
+  for (uint32_t address : {0x40u, 0x60u, 0x80u, 0xa0u, 0xe0u}) {
+    packet(address,
+           {0x7f, 0x00, 0x00, 0x0a, 0x01, 0x00, 0x58, 0x97, 0xf0, 0xf9, 0xbf,
+            0x37, 0xeb, 0xd2, 0xc1, 0x97, 0x01, 0x7e, 0x7a, 0x03, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00});
+  }
+  // ADDM.NC R0, R0, -1 and three idle packets before LE.
+  packet(0xc0, {0x7c, 0xf0, 0x0f, 0x02});
+  packet(0xc6, {0x30, 0xff, 0xf7, 0xe6, 0xcb, 0x00});
+  packet(0xcc, {0x7e, 0x00, 0x00, 0x0a, 0x01, 0x00, 0x58, 0x97, 0xf0, 0xf9,
+                0xbf, 0x37, 0xeb, 0xd2, 0xc1, 0x97, 0x01, 0x7e, 0x7a, 0x03});
+  // DONE and RET LR.
+  packet(0x100, {0xbc, 0xfa, 0xbf, 0x17});
+  packet(0x110, {0xbc, 0xfa, 0xbf, 0x07});
+  EXPECT_EQ(expected, std::vector<uint8_t>(
+                          hardware.data, hardware.data + hardware.data_length));
+
+  ASSERT_LT(software.data_length, hardware.data_length);
+  memory.program_capacity = static_cast<uint32_t>(software.data_length);
+  iree_const_byte_span_t compact;
+  ASSERT_NO_FATAL_FAILURE(encode(&compact));
+  EXPECT_TRUE(std::equal(software.data, software.data + software.data_length,
+                         compact.data, compact.data + compact.data_length));
+}
+
+// The 80-byte allocation needs 128 bytes at the top of the aperture.
+// Both runs share one image. Their resident prefixes are independent.
+TEST_F(ControllerTest, AdmitsAlignedLocalStorageOnEveryPlacement) {
+  const uint32_t capacity =
+      loom_xdna_array_tile_facts(&loom_aie4_partitions[2], {0, 2})
+          ->memory.local_capacity;
+  for (uint32_t resident : {capacity - 127, capacity - 128}) {
+    const std::string source = std::string(kTarget) + R"(@copy() asm {
+  program.group 2
+  program.run @tile, 0, 2
+  program.run @tile, 1, 2 {storage_bytes = )" +
+                               std::to_string(resident) + R"(}
+  return
+}
+aie4.target<core> @core
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @tile() asm {
+  %storage = storage {byte_length = 80, byte_alignment = 64} : low.storage<private>
+  %scratch = storage_address %storage : low.storage<private> -> reg<aie4.p>
+  %base = mov.p 917504
+  %value = load.x %base, 0
+  store.x %value, %scratch, 0
+  return
+}
+)";
+    ModulePtr module;
+    IREE_ASSERT_OK(
+        ParseModule(iree_make_cstring_view(source.c_str()), &module));
+    DiagnosticEmissionCapture capture;
+    bool emitted = false;
+    IREE_ASSERT_OK(Compile(module.get(), capture.emitter(), nullptr,
+                           iree_allocator_system(), &emitted));
+    if (resident == capacity - 128) {
+      EXPECT_TRUE(emitted);
+      EXPECT_TRUE(capture.emissions.empty());
+    } else {
+      EXPECT_FALSE(emitted);
+      ASSERT_EQ(capture.emissions.size(), 1u);
+      EXPECT_EQ(capture.emissions[0].error, LOOM_ERR_XDNA_049);
+    }
+  }
+}
+
+TEST_F(ControllerTest, RejectsIncompatiblePhysicalOperands) {
+  for (const char* body : {
+           R"(  low.cond_br %value, ^store, ^exit : reg<aie4.x>
+^store:
+  store.x %value, %base, 64
+  low.br ^exit
+^exit:
+)",
+           R"(  %other = move %value : reg<aie4.x> -> reg<aie4.cm>
+  %pair = concat(%other, %other) : (reg<aie4.cm>, reg<aie4.cm>) -> reg<aie4.cm x2>
+  store.dm.low %pair, %base, 128
+)",
+       }) {
+    SCOPED_TRACE(body);
+    const std::string source = std::string(kTarget) + R"(@invalid() asm {
+  program.run @tile, 0, 2
+  return
+}
+aie4.target<core> @core
+low.func.def target<amd.xdna.aie4.core>(@core) abi(object_function) @tile() asm {
+  %base = mov.p 917504
+  %value = load.x %base, 0
+)" + body + "  return\n}\n";
+    ModulePtr module;
+    IREE_ASSERT_OK(
+        ParseModule(iree_make_cstring_view(source.c_str()), &module));
+    DiagnosticEmissionCapture capture;
+    bool emitted = false;
+    IREE_ASSERT_OK(Compile(module.get(), capture.emitter(), nullptr,
+                           iree_allocator_system(), &emitted));
+    EXPECT_FALSE(emitted);
+    ASSERT_EQ(capture.emissions.size(), 1u);
+    EXPECT_EQ(capture.emissions[0].error, LOOM_ERR_XDNA_051);
+  }
 }
 
 TEST_F(ControllerTest, RejectsInvalidTransfersAndCoreReferences) {

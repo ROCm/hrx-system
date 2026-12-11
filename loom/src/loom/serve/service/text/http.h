@@ -20,7 +20,7 @@ extern "C" {
 // Telemetry outlives the receipt and is touched only by owner-side rejection.
 iree_status_t loom_serve_text_http_consumer_allocate(
     loom_serve_http_claim_t* claim, loom_serve_text_telemetry_t* telemetry,
-    loom_serve_text_receipt_t receipt, bool sequence,
+    loom_serve_text_receipt_t receipt, loom_serve_text_protocol_t protocol,
     iree_allocator_t host_allocator, loom_serve_text_consumer_t* out_consumer);
 
 // Ends a rejected protocol receipt, consumes failure, and relinquishes its
