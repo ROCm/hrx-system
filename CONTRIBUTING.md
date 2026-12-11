@@ -1,11 +1,11 @@
 # Contributing
 
-Read this guide **before starting implementation**. [Set up the development
-tools](#development-tooling) and install the `dev.py` `paranoid` hook before
-making commits. Every commit, including imported commits, must build and pass
-the applicable hooks and tests in its own tree. Validate the resulting sequence
-again after rebasing, reordering, or splitting it; a green PR head does not prove
-usable history. See the [commit contract](#keep-each-commit-usable).
+[Set up the development tools](#development-tooling) and install the `dev.py`
+`paranoid` hook before making commits. Every commit, including imported commits,
+must build and pass the applicable hooks and tests in its own tree. Validate the
+resulting sequence again after rebasing, reordering, or splitting it; a green PR
+head does not prove usable history. See the
+[commit contract](#keep-each-commit-usable).
 
 Start with a real caller or reproducer and the [invariants that must survive a
 rewrite](#make-the-design-understandable). Relevant
@@ -23,7 +23,7 @@ for a prototype used as a reference across multiple integrations;
 Focused reports and experiments are welcome. [Maintainers own integration
 decisions](#how-pull-requests-are-integrated) and may rework or replace submitted
 implementations while preserving credit. Follow the
-[PR template](.github/pull_request_template.md) before opening a draft; a useful
+[PR template](.github/pull_request_template.md) when preparing a PR; a useful
 contribution need not land as submitted. Most [models live outside HRX
 repositories](#where-models-belong); hrx-loom-library is a maintained reference
 collection, not a general model contribution destination.
@@ -268,12 +268,13 @@ authorship; replacement work links the original report and credits the
 discoveries, design, tests, and code it uses, including coauthor attribution
 where appropriate. A rewrite is not a reason to lose that history.
 
-PRs start as drafts. A small correction can have a short description and one
-commit. Larger work benefits from an agreed direction, a reviewable commit
-sequence, and a clear account of the remaining decisions. A passing CI run
-establishes tested behavior, not agreement on the design. The author stays
-involved through review revisions and CI; maintainers decide when the change is
-ready to integrate.
+External contributions enter maintainer review when marked ready for review.
+Drafts can record work in progress, but are not in the external review queue.
+Review readiness means the description, commit sequence, and supporting
+evidence are complete enough to assess the proposal and its remaining decisions.
+A passing CI run establishes tested behavior, not agreement on the design. The
+author stays involved through review revisions and CI; maintainers decide when
+the change is ready to integrate.
 
 #### Experiments and Reference Implementations
 
@@ -319,20 +320,25 @@ the reviewer needs to assess the change:
   its boundaries belong together, and which alternatives were rejected. Name
   dependencies and remaining decisions. An exploratory proposal should be
   recognizable as such.
-- **Evidence.** Give a reproduction or representative workload and the decisive
-  result. Distinguish what was run from what is expected. Performance claims need
-  a controlled baseline, relevant configuration, numerical correctness checks,
-  and costs such as memory, code size, or compile time when affected. Material
-  untested cases stay explicit.
-- **Review surface.** For a larger PR, a final `Reviewer Notes` section points to
-  the highest-value boundaries and commit ordering. It is separate from design
-  and evidence sections and is the last section of the description.
+- **Evidence.** Give a reproduction or representative workload and the observed
+  before/after result. The [evidence guide](#evidence-for-affected-behavior)
+  identifies the correctness, compatibility, resource, and performance evidence
+  for each affected area. Material untested cases stay explicit.
+- **Review surface.** When a change spans interacting contracts or a dependency
+  sequence, a final `Reviewer Notes` section points to the highest-value
+  boundaries and commit ordering. It is separate from design and evidence
+  sections and is the last section of the description.
 
-Descriptions scale with the change. A typo correction does not need an
-architecture document. Large changes need enough explanation to stand on their
-own, but CI transcripts, local setup problems, chat logs, and lists of every
-edited file obscure the design. Relevant results belong in the description;
-detailed reproductions and evidence can live in linked reports or artifacts.
+Description depth follows the complexity of the affected contracts, the number
+of interacting systems, and the impact on their callers. Public API or ABI
+changes, ownership and lifetime, synchronization, failure behavior, and target
+coverage need explicit treatment wherever affected. A short diff can alter a
+shared contract across many callers; line count does not determine review depth.
+Sections whose subject is unaffected may be omitted.
+
+CI transcripts, local setup problems, chat logs, and lists of every edited file
+obscure the design. Relevant results belong in the description; detailed
+reproductions and evidence can live in linked reports or artifacts.
 The description follows the final change, including scope changes during review.
 For an agreed stack, the review surface names the predecessor PR and exact
 comparison range, updated when the branch changes. Commit counts alone are not
@@ -354,6 +360,38 @@ generated claims, running the reported verification, and explaining the design.
 Agents can use this guide, the examples below, and nearby history on `main` to
 learn the repository's conventions. A generated implementation or summary is a
 starting point for that work, not evidence that it is complete.
+
+#### Evidence for Affected Behavior
+
+Evidence covers the contracts and callers the change can affect, including
+effects outside the edited files. The affected areas determine what to report:
+
+- **Correctness.** A before/after reproducer and regression coverage through the
+  production path. Exercise affected boundary conditions, error handling,
+  cancellation, and cleanup; numerical changes include comparison with an
+  independent reference and the accepted error bounds.
+- **Public APIs and shared contracts.** Real caller or consumer flows showing
+  compatibility, ownership, lifetime, and failure behavior. Changes to shared
+  state or synchronization include concurrent callers and teardown behavior.
+- **Compiler and generated programs.** Compile or JIT time, peak compiler memory,
+  generated code and immutable-data size, and the resulting program's correctness
+  and runtime performance on representative affected targets.
+- **Runtime and device resources.** End-to-end latency and throughput, allocation
+  counts, peak and retained memory, and synchronization or data-transfer costs
+  affected by the change. Workloads cover representative input sizes and
+  concurrency, including resource pressure when that is part of the contract.
+- **Builds, tools, and documentation.** The affected build, package, or consumer
+  workflow; changed commands and examples; and documentation links or form
+  structure, as applicable. State the observed result of those checks.
+
+Comparisons identify baseline and candidate revisions, workload and input shapes,
+batch sizes or concurrency, build configuration, and exact devices and platform
+versions where relevant. Use the same workload and measurement method on both
+revisions and report absolute results and their differences. Cover each distinct
+affected target or implementation path with representative cases. Identify
+untested paths and unavailable measurements, why they are missing, and which
+claims remain unverified. Passing correctness tests does not establish unchanged
+performance or resource use.
 
 ### Scope Changes Around Contracts
 

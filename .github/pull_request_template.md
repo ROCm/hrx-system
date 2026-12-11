@@ -15,14 +15,19 @@ own tree, including carried or cherry-picked commits. A passing PR head does
 not validate earlier commits. Reordered, split, or rebased commits need to be
 checked again in the resulting sequence. CI does not replace this obligation.
 
-Create the PR as a draft. Its title uses a top-level subsystem prefix such as
-[Loom], [HAL], or [HRX] and describes the behavior or contract.
+External contributions enter maintainer review when marked ready for review.
+The title uses a top-level subsystem prefix such as [Loom], [HAL], or [HRX] and
+describes the behavior or contract.
 
-The description must stand on its own. A small correction may need only an
-opening paragraph and brief evidence; remove sections that add no information.
-An exploratory contribution should identify itself as a prototype and explain
-what it demonstrates. Useful reference implementations are welcome even when
-the submitted code will be reworked or replaced.
+The description must stand on its own. Its depth follows the affected contracts,
+interacting systems, and impact on callers. Public API/ABI changes, ownership,
+lifetime, synchronization, failure behavior, and target coverage need explicit
+treatment wherever affected, even for a short diff. Remove a section only when
+its subject does not apply.
+
+An exploratory contribution identifies itself as a prototype and explains what
+it demonstrates. Useful reference implementations are welcome even when the
+submitted code will be reworked or replaced.
 -->
 
 <!-- Start with the problem, its impact, and the resulting behavior. Link the
@@ -45,15 +50,35 @@ reverted experiments. -->
 
 ## Evidence
 
-<!-- Give the decisive reproduction or workload and actual results. Keep test
-detail brief; link larger evidence instead of pasting CI or local setup logs.
-Performance claims need a baseline and relevant costs. Material untested cases
-remain explicit. Generated claims need independent verification. -->
+<!-- Report observed results for the contracts and callers this change affects:
+- Correctness: before/after reproducer and production-path regression coverage,
+  affected error/cancellation/cleanup cases, and numerical reference/error bounds.
+- API or shared contracts: real caller flows, compatibility, ownership/lifetime,
+  failure behavior, and concurrent callers or teardown where affected.
+- Compiler/codegen: compile/JIT time, peak compiler memory, generated code/data
+  size, numerical correctness, and runtime performance across affected targets.
+- Runtime/device resources: end-to-end latency, throughput, allocation counts,
+  peak/retained memory, and affected synchronization/data-transfer costs at
+  representative input sizes, concurrency, and resource pressure.
+- Builds/tools/docs: affected build/package/consumer workflows, changed commands
+  and examples, and documentation links or form structure, as applicable.
 
-- [ ] Every commit in this sequence was validated independently with the applicable `dev.py` hooks and tests, including imported commits; validation did not rely on files from later commits.
-- [ ] I checked the current diff and commit sequence against the description; they contain only the stated scope and any agreed dependencies.
+Comparisons name baseline and candidate revisions, workloads/input shapes,
+batch sizes/concurrency, build configuration, and exact devices/platform versions
+where relevant. Use the same method on both revisions; report absolute results
+and their differences. Cover distinct affected target/implementation paths.
+Identify missing measurements or untested paths and the claims they leave open.
+Link detailed evidence; keep CI transcripts and local setup logs out of the PR.
+See CONTRIBUTING.md#evidence-for-affected-behavior for the full contract. -->
+
+- [ ] All commits pass `dev.py` hooks and tests in their own trees
+- [ ] Commits are rebased on `main` (or an agreed base), with no merges
+- [ ] Description matches the current diff and commit sequence
+- [ ] Affected contracts, callers, and compatibility are explained
+- [ ] Required evidence and untested cases are documented
 
 ## Reviewer Notes
 
-<!-- Optional for larger changes: identify the highest-value boundaries and
-commit ordering to inspect. If retained, this is the final section. -->
+<!-- For interacting contracts or a dependency sequence, identify the
+highest-value boundaries and commit ordering to inspect. If retained, this is
+the final section. -->
