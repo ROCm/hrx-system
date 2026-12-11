@@ -1,0 +1,53 @@
+// Shader, physical buffer addresses, Int64 for addresses, and 16-bit buffer
+// storage. Neighboring invocations write separate halves of the same word.
+spirv.target<vulkan1_3> @storage {abi = hal_kernel, contract_feature_bits = 33030}
+
+kernel.def target(@storage) @log2_and_copy() {
+  %unit = index.constant 1 : index
+  %groups = index.constant 1024 : index
+  %width = index.constant 64 : index
+  kernel.launch.config workgroups(%groups, %unit, %unit) workgroup_size(%width, %unit, %unit) : index
+} launch(%input: buffer, %copy: buffer, %output: buffer) {
+  %item = kernel.workitem.dispatch.id<x> : index
+  %origin = index.constant 0 : offset
+  %prefix = index.constant 2 : offset
+  %source = buffer.view %input[%origin] : buffer -> view<65536xbf16>
+  %payload = buffer.view %copy[%prefix] : buffer -> view<65536xbf16>
+  %result = buffer.view %output[%origin] : buffer -> view<65536xbf16>
+  %value = view.load %source[%item] : view<65536xbf16> -> bf16
+  %logarithm = scalar.log2f %value : bf16
+  view.store %value, %payload[%item] : bf16, view<65536xbf16>
+  view.store %logarithm, %result[%item] : bf16, view<65536xbf16>
+  kernel.return
+}
+
+func.def @reference(%input: buffer, %copy: buffer, %output: buffer) {
+  %origin = index.constant 0 : offset
+  %prefix = index.constant 2 : offset
+  %bytes = index.constant 131072 : offset
+  buffer.copy %input[%origin], %copy[%prefix], %bytes
+  %source = buffer.view %input[%origin] : buffer -> view<65536xbf16>
+  %result = buffer.view %output[%origin] : buffer -> view<65536xbf16>
+  %begin = index.constant 0 : index
+  %end = index.constant 65536 : index
+  %step = index.constant 1 : index
+  scf.for %item = [%begin to %end step %step] {
+    %value = view.load %source[%item] : view<65536xbf16> -> bf16
+    %logarithm = scalar.log2f %value : bf16
+    view.store %logarithm, %result[%item] : bf16, view<65536xbf16>
+  }
+  func.return
+}
+
+check.scenario @every_bfloat_encoding {
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    %input = check.generate.iota offset(-32768) step(1) : tensor<65536xi16>
+    %copy = check.generate.fill value(12345) : tensor<65537xi16>
+    %output = check.generate.fill value(-3.0) : tensor<65536xbf16>
+    check.compare<@log2_and_copy, @reference>(%input, %copy, %output) : (tensor<65536xi16>, tensor<65537xi16>, tensor<65536xbf16>) -> () {
+      check.expect.bitwise actual(%copy) expected(%copy) : tensor<65537xi16>
+      check.expect.approximate actual(%output) expected(%output) atol(0.0) rtol(0.0078125) nan(same) : tensor<65536xbf16>, tensor<65536xbf16>
+    }
+  }
+  check.return
+}

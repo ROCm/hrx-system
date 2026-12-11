@@ -90,7 +90,7 @@ from loom.target.arch.spirv.scalar_conversion import (
 )
 from loom.target.arch.spirv.scalar_memory import (
     PACKED_STORAGE_BUFFER_VECTORS,
-    RAW_STORAGE_BUFFER_BYTE,
+    STORAGE_BUFFER_PAYLOADS,
     STORAGE_BUFFER_SCALARS,
 )
 from loom.target.arch.spirv.subgroup import (
@@ -436,13 +436,20 @@ def _cooperative_matrix_result_keys() -> list[str]:
     return keys
 
 
-def _packed_memory_result_keys() -> set[str]:
+def _storage_payload_result_keys() -> set[str]:
     return {
         key
         for packet in PACKED_STORAGE_BUFFER_VECTORS
         for key in (
             f"spirv.op_ptr_access_chain.storage_buffer.{packet.suffix}.byte_offset",
             f"spirv.op_load.storage_buffer.{packet.suffix}",
+        )
+    } | {
+        key
+        for scalar in STORAGE_BUFFER_PAYLOADS
+        for key in (
+            f"spirv.op_u_convert.storage_buffer.{scalar.suffix}.u32",
+            f"spirv.op_u_convert.storage_buffer.i32.{scalar.suffix}",
         )
     }
 
@@ -643,18 +650,10 @@ def test_result_asm_recipes_cover_every_spirv_descriptor_family() -> None:
             else:
                 add_carrier_only(load_key)
 
-    carrier_only_keys.update(_packed_memory_result_keys())
+    carrier_only_keys.update(_storage_payload_result_keys())
 
     for key, recipe in _atomic_result_recipes().items():
         add_recipe(key, recipe)
-
-    raw_byte_suffix = RAW_STORAGE_BUFFER_BYTE.suffix
-    add_carrier_only(
-        f"spirv.op_ptr_access_chain.storage_buffer.{raw_byte_suffix}.byte_offset"
-    )
-    add_carrier_only(f"spirv.op_load.storage_buffer.{raw_byte_suffix}")
-    add_carrier_only(f"spirv.op_uconvert.{raw_byte_suffix}.u32")
-    add_carrier_only(f"spirv.op_uconvert.u32.{raw_byte_suffix}")
 
     for key in _cooperative_matrix_result_keys():
         add_carrier_only(key)
@@ -671,22 +670,29 @@ def test_result_asm_recipes_cover_every_spirv_descriptor_family() -> None:
         assert actual_forms[key].result_value_types == (), key
 
 
-def test_raw_storage_byte_descriptors_do_not_require_int8() -> None:
-    suffix = RAW_STORAGE_BUFFER_BYTE.suffix
-    keys = (
-        f"spirv.op_ptr_access_chain.storage_buffer.{suffix}.byte_offset",
-        f"spirv.op_load.storage_buffer.{suffix}",
-        f"spirv.op_store.storage_buffer.{suffix}",
-        f"spirv.op_uconvert.{suffix}.u32",
-        f"spirv.op_uconvert.u32.{suffix}",
-    )
+def test_narrow_payloads_only_need_storage_capabilities_at_the_buffer_edge() -> None:
     descriptors = {
         descriptor.key: descriptor
         for descriptor in SPIRV_LOGICAL_CORE_DESCRIPTOR_SET.descriptors
     }
-    storage_feature_mask = feature_bits_value(("storage_buffer_8bit_access",))
-    for key in keys:
-        assert descriptors[key].feature_mask_words == (storage_feature_mask,)
+    for width in (8, 16):
+        suffix = f"u{width}"
+        storage = feature_bits_value((f"storage_buffer_{width}bit_access",))
+        for key in (
+            f"spirv.op_ptr_access_chain.storage_buffer.{suffix}.byte_offset",
+            f"spirv.op_load.storage_buffer.{suffix}",
+            f"spirv.op_store.storage_buffer.{suffix}",
+            f"spirv.op_u_convert.storage_buffer.{suffix}.u32",
+            f"spirv.op_u_convert.storage_buffer.i32.{suffix}",
+        ):
+            assert descriptors[key].feature_mask_words == (storage,)
+        arithmetic = feature_bits_value((f"int{width}",))
+        for key in (
+            f"spirv.op_u_convert.{suffix}.u32",
+            f"spirv.op_load.workgroup.{suffix}",
+            f"spirv.op_load.function.{suffix}",
+        ):
+            assert descriptors[key].feature_mask_words[0] & arithmetic
 
 
 def test_workgroup_matrix_memory_requires_layout_for_its_carrier_width() -> None:

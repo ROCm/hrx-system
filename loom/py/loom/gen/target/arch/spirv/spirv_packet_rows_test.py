@@ -90,7 +90,7 @@ from loom.target.arch.spirv.scalar_alu import (
 from loom.target.arch.spirv.scalar_constant import FLOAT_CONSTANT_TYPES
 from loom.target.arch.spirv.scalar_memory import (
     PACKED_STORAGE_BUFFER_VECTORS,
-    RAW_STORAGE_BUFFER_BYTE,
+    STORAGE_BUFFER_PAYLOADS,
     STORAGE_BUFFER_SCALARS,
 )
 from loom.target.arch.spirv.subgroup import (
@@ -346,19 +346,18 @@ def test_packed_memory_alignment_follows_the_component() -> None:
             assert descriptor.effects[0].width_bits == packet.byte_width * 8
 
 
-def test_generation_emits_raw_storage_byte_bridge_rows() -> None:
-    suffix = RAW_STORAGE_BUFFER_BYTE.suffix
-    load_row = _packet_row(f"spirv.op_load.storage_buffer.{suffix}")
-    assert "LOOM_SPIRV_SCALAR_TYPE_U8" in load_row.result_type
-    assert load_row.memory_alignment == 1
-
-    extend_row = _packet_row(f"spirv.op_uconvert.{suffix}.u32")
-    assert "LOOM_SPIRV_SCALAR_TYPE_U32" in extend_row.result_type
-    assert "LOOM_SPIRV_SCALAR_TYPE_U8" in extend_row.operand_types[0]
-
-    narrow_row = _packet_row(f"spirv.op_uconvert.u32.{suffix}")
-    assert "LOOM_SPIRV_SCALAR_TYPE_U8" in narrow_row.result_type
-    assert "LOOM_SPIRV_SCALAR_TYPE_U32" in narrow_row.operand_types[0]
+def test_storage_payload_conversions_match_the_transfer_and_register_types() -> None:
+    for scalar in STORAGE_BUFFER_PAYLOADS:
+        load = _packet_row(f"spirv.op_load.storage_buffer.{scalar.suffix}")
+        store = _packet_row(f"spirv.op_store.storage_buffer.{scalar.suffix}")
+        extend = _packet_row(f"spirv.op_u_convert.storage_buffer.{scalar.suffix}.u32")
+        truncate = _packet_row(f"spirv.op_u_convert.storage_buffer.i32.{scalar.suffix}")
+        assert load.memory_alignment == store.memory_alignment == scalar.byte_width
+        assert scalar.scalar_enum in load.result_type
+        assert extend.operand_types == (load.result_type,)
+        assert "LOOM_SPIRV_SCALAR_TYPE_U32" in extend.result_type
+        assert "LOOM_SPIRV_SCALAR_TYPE_S32" in truncate.operand_types[0]
+        assert truncate.result_type == store.operand_types[1]
 
 
 def test_generation_emits_complete_float_constant_packet_rows() -> None:

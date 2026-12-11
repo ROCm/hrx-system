@@ -121,7 +121,7 @@ from loom.target.arch.spirv.scalar_conversion import (  # noqa: E402
 )
 from loom.target.arch.spirv.scalar_memory import (  # noqa: E402
     PACKED_STORAGE_BUFFER_VECTORS,
-    RAW_STORAGE_BUFFER_BYTE,
+    STORAGE_BUFFER_PAYLOADS,
     STORAGE_BUFFER_SCALARS,
     StorageBufferScalar,
     StorageBufferVector,
@@ -660,29 +660,22 @@ def _storage_buffer_rows() -> list[_PacketRow]:
     return [row for scalar in (*STORAGE_BUFFER_SCALARS, *PACKED_STORAGE_BUFFER_VECTORS) for row in _storage_buffer_rows_for_type(scalar)]
 
 
-def _raw_storage_buffer_byte_rows() -> tuple[_PacketRow, ...]:
-    scalar = RAW_STORAGE_BUFFER_BYTE
-    byte_value = _scalar_value(scalar)
-    u32_value = _value_type(
-        "LOOM_SPIRV_VALUE_CLASS_SCALAR",
-        "LOOM_SPIRV_SCALAR_TYPE_U32",
-    )
-    return (
-        *_storage_buffer_rows_for_type(scalar),
+def _storage_payload_conversion_rows(scalar: StorageBufferScalar) -> tuple[_PacketRow, ...]:
+    narrow = _scalar_value(scalar)
+    unsigned = _value_type("LOOM_SPIRV_VALUE_CLASS_SCALAR", "LOOM_SPIRV_SCALAR_TYPE_U32")
+    signed = _value_type("LOOM_SPIRV_VALUE_CLASS_SCALAR", "LOOM_SPIRV_SCALAR_TYPE_S32")
+    return tuple(
         _PacketRow(
-            f"spirv.op_uconvert.{scalar.suffix}.u32",
+            f"spirv.op_u_convert.storage_buffer.{source}.{target}",
             opcode="LOOM_SPIRV_OP_U_CONVERT",
             form="LOOM_SPIRV_PACKET_FORM_UNARY_TYPED",
-            result_type=u32_value,
-            operand_types=(byte_value,),
-        ),
-        _PacketRow(
-            f"spirv.op_uconvert.u32.{scalar.suffix}",
-            opcode="LOOM_SPIRV_OP_U_CONVERT",
-            form="LOOM_SPIRV_PACKET_FORM_UNARY_TYPED",
-            result_type=byte_value,
-            operand_types=(u32_value,),
-        ),
+            result_type=result_type,
+            operand_types=(operand_type,),
+        )
+        for source, target, operand_type, result_type in (
+            (scalar.suffix, "u32", narrow, unsigned),
+            ("i32", scalar.suffix, signed, narrow),
+        )
     )
 
 
@@ -1370,7 +1363,7 @@ def _packet_rows() -> tuple[_PacketRow, ...]:
         *_compare_rows(),
         *_select_rows(),
         *_storage_buffer_rows(),
-        *_raw_storage_buffer_byte_rows(),
+        *(row for scalar in STORAGE_BUFFER_PAYLOADS for row in _storage_payload_conversion_rows(scalar)),
         *_logical_storage_rows("workgroup"),
         *_logical_storage_rows("function"),
         *_atomic_rows(),
