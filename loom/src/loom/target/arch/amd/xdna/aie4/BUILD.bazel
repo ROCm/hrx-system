@@ -100,6 +100,7 @@ loom_cc_library(
         ":pipeline",
         ":profile",
         "//loom/src/loom/target:low_descriptor_registry",
+        "//loom/src/loom/target:math_policy",
         "//loom/src/loom/target:provider",
         "//loom/src/loom/target/arch/amd/xdna/array:verify",
     ],
@@ -191,7 +192,10 @@ loom_target_contract_table_cc_libraries(
     lower_rule_deps = [
         "//loom/src/loom/codegen/low/lower",
         "//loom/src/loom/ops/index",
+        "//loom/src/loom/ops/scalar",
+        "//loom/src/loom/ops/scf",
         "//loom/src/loom/ops/vector",
+        "//loom/src/loom/ops/view",
     ],
 )
 
@@ -228,6 +232,7 @@ loom_cc_library(
         ":core_descriptors",
         ":layout",
         ":profile",
+        "//loom/src/loom/analysis:source_storage_packing",
         "//loom/src/loom/codegen/low:builder",
         "//loom/src/loom/error:parameter",
         "//loom/src/loom/ops/buffer",
@@ -258,6 +263,7 @@ loom_cc_library(
         ":core_descriptors",
         "//loom/src/loom/codegen/low:frame",
         "//loom/src/loom/codegen/low:packet",
+        "//loom/src/loom/codegen/low:storage_layout",
         "//loom/src/loom/codegen/low:target_binding",
         "//loom/src/loom/codegen/low/schedule:physical_issue",
         "//loom/src/loom/error:parameter",
@@ -267,6 +273,7 @@ loom_cc_library(
         "//loom/src/loom/target/arch/amd/xdna/aie:bundle",
         "//loom/src/loom/target/arch/amd/xdna/aie:instruction",
         "//loom/src/loom/target/arch/amd/xdna/array:artifact",
+        "//loom/src/loom/target/arch/amd/xdna/array:facts",
     ],
 )
 
@@ -316,6 +323,7 @@ loom_check_test_suite(
     srcs = [
         "address.loom-test",
         "floating.loom-test",
+        "lanes.loom-test",
         "matrix.loom-test",
         "transport.loom-test",
     ],

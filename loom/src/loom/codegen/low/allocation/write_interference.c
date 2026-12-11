@@ -1373,15 +1373,13 @@ bool loom_low_allocation_write_proposal_conflicts(
 bool loom_low_allocation_write_interference_temporary_conflicts(
     const loom_low_allocation_write_interference_t* table,
     const loom_low_allocation_write_assignment_map_t* assignments,
-    uint32_t write_point, const loom_low_move_location_t* temporary) {
-  if (table == NULL ||
-      temporary->descriptor_reg_class_id != table->register_class ||
-      temporary->location_kind !=
-          LOOM_LOW_ALLOCATION_LOCATION_PHYSICAL_REGISTER) {
+    uint32_t write_point, uint16_t reg_class_id,
+    loom_low_allocation_location_kind_t location_kind, uint32_t location_base) {
+  if (table == NULL || reg_class_id != table->register_class ||
+      location_kind != LOOM_LOW_ALLOCATION_LOCATION_PHYSICAL_REGISTER) {
     return false;
   }
   return loom_low_write_events_temporary_conflicts(
       &table->events, assignments->assignments,
-      assignments->assignment_indices_by_origin, write_point,
-      temporary->location);
+      assignments->assignment_indices_by_origin, write_point, location_base);
 }

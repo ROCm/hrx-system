@@ -789,6 +789,7 @@ loom_cc_library(
     hdrs = ["physical_domains.h"],
     deps = [
         ":live_range",
+        ":storage",
         ":target_constraints",
         ":unit_liveness",
         "//loom/src/loom/analysis:liveness",
@@ -989,7 +990,6 @@ loom_cc_library(
     deps = [
         ":assignment",
         ":assignment_map",
-        ":move",
         ":unit_liveness",
         ":write_interference_events",
         ":write_interference_flow",
@@ -1303,7 +1303,6 @@ loom_cc_library(
         ":assignment",
         ":live_range",
         ":move",
-        ":storage",
         ":unit_liveness",
         ":unit_location",
         "//loom/src/loom/codegen/low:descriptors",
@@ -1339,6 +1338,7 @@ loom_cc_library(
     deps = [
         ":move",
         ":storage",
+        ":unit_location",
         "//loom/src/loom/codegen/low:descriptors",
         "//loom/src/loom/target:registers",
         "//runtime/src/iree/base",

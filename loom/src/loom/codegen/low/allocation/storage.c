@@ -216,10 +216,9 @@ bool loom_low_allocation_storage_explicit_location_candidate(
         descriptor_set->physical_register_allocation_ordinals
             [reg_class->physical_register_candidate_start + candidate_index];
     location_base =
-        uses_candidate_ordinals
-            ? candidate_ordinal
-            : loom_low_descriptor_set_physical_register_candidate(
-                  descriptor_set, descriptor_reg_class_id, candidate_ordinal);
+        loom_low_physical_candidate(descriptor_set, descriptor_reg_class_id,
+                                    candidate_ordinal)
+            .location_base;
     packing_rank = candidate_index;
   } else {
     if (candidate_index >= descriptor_set->physical_register_view_count) {
@@ -892,6 +891,22 @@ bool loom_low_allocation_storage_assignment_locations_correspond(
                                                               lhs, rhs);
 }
 
+bool loom_low_physical_registers_overlap(
+    const loom_low_descriptor_set_t* descriptor_set, uint32_t lhs_register_id,
+    uint32_t rhs_register_id) {
+  const loom_low_physical_register_t* lhs_register =
+      &descriptor_set->physical_registers[lhs_register_id];
+  const loom_low_physical_register_t* rhs_register =
+      &descriptor_set->physical_registers[rhs_register_id];
+  return loom_low_allocation_storage_sorted_atomic_units_overlap(
+      descriptor_set->physical_register_atomic_units +
+          lhs_register->atomic_unit_start,
+      lhs_register->atomic_unit_count,
+      descriptor_set->physical_register_atomic_units +
+          rhs_register->atomic_unit_start,
+      rhs_register->atomic_unit_count);
+}
+
 bool loom_low_allocation_storage_assignment_ranges_overlap(
     const loom_low_descriptor_set_t* descriptor_set,
     const loom_low_allocation_assignment_t* lhs,
@@ -929,17 +944,8 @@ bool loom_low_allocation_storage_assignment_ranges_overlap(
           descriptor_set, lhs, 0, lhs->location_count, rhs, 0,
           rhs->location_count);
     }
-    const loom_low_physical_register_t* lhs_register =
-        &descriptor_set->physical_registers[lhs->location_base];
-    const loom_low_physical_register_t* rhs_register =
-        &descriptor_set->physical_registers[rhs->location_base];
-    return loom_low_allocation_storage_sorted_atomic_units_overlap(
-        descriptor_set->physical_register_atomic_units +
-            lhs_register->atomic_unit_start,
-        lhs_register->atomic_unit_count,
-        descriptor_set->physical_register_atomic_units +
-            rhs_register->atomic_unit_start,
-        rhs_register->atomic_unit_count);
+    return loom_low_physical_registers_overlap(
+        descriptor_set, lhs->location_base, rhs->location_base);
   }
   const uint64_t lhs_begin = lhs->location_base;
   const uint64_t rhs_begin = rhs->location_base;
@@ -1052,10 +1058,10 @@ bool loom_low_allocation_storage_relation_satisfied(
       }
       uint16_t result_candidate_ordinal = 0;
       uint16_t source_candidate_ordinal = 0;
-      return loom_low_descriptor_set_find_physical_register_candidate(
+      return loom_low_find_physical_candidate_ordinal(
                  descriptor_set, result_assignment->descriptor_reg_class_id,
                  result_assignment->location_base, &result_candidate_ordinal) &&
-             loom_low_descriptor_set_find_physical_register_candidate(
+             loom_low_find_physical_candidate_ordinal(
                  descriptor_set, source_assignment->descriptor_reg_class_id,
                  source_assignment->location_base, &source_candidate_ordinal) &&
              result_candidate_ordinal == source_candidate_ordinal;

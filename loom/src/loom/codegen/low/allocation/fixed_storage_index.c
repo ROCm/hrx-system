@@ -187,21 +187,6 @@ static uint32_t loom_low_allocation_fixed_storage_kind_ordinal(
                                                                          : 1;
 }
 
-static loom_low_allocation_assignment_t
-loom_low_allocation_fixed_storage_unit_assignment(
-    const loom_low_descriptor_set_t* descriptor_set,
-    const loom_low_allocation_assignment_t* assignment, uint32_t unit_index) {
-  const loom_low_move_location_t location =
-      loom_low_allocation_assignment_unit_location(descriptor_set, assignment,
-                                                   unit_index);
-  return (loom_low_allocation_assignment_t){
-      .descriptor_reg_class_id = location.descriptor_reg_class_id,
-      .location_kind = location.location_kind,
-      .location_base = location.location,
-      .location_count = 1,
-  };
-}
-
 typedef struct loom_low_allocation_fixed_storage_time_iterator_t {
   // Sparse assignment segments, or NULL for one continuous unit lifetime.
   const loom_liveness_segment_t* segments;
@@ -280,12 +265,10 @@ iree_status_t loom_low_allocation_fixed_storage_index_initialize(
             assignment->location_kind);
     for (uint32_t unit_index = 0; unit_index < assignment->location_count;
          ++unit_index) {
-      const loom_low_allocation_assignment_t unit_assignment =
-          loom_low_allocation_fixed_storage_unit_assignment(
-              descriptor_set, assignment, unit_index);
-      const uint32_t atomic_unit_count =
-          loom_low_allocation_storage_assignment_atomic_unit_count(
-              descriptor_set, &unit_assignment);
+      const loom_low_unit_storage_t storage = loom_low_unit_storage(
+          descriptor_set, loom_low_allocation_assignment_unit_location(
+                              descriptor_set, assignment, unit_index));
+      const uint32_t atomic_unit_count = loom_low_unit_storage_count(storage);
       iree_host_size_t temporal_claim_count = 0;
       loom_low_allocation_fixed_storage_time_iterator_t time_iterator =
           loom_low_allocation_fixed_storage_time_iterator(
@@ -354,12 +337,10 @@ iree_status_t loom_low_allocation_fixed_storage_index_initialize(
             assignment->location_kind);
     for (uint32_t unit_index = 0; unit_index < assignment->location_count;
          ++unit_index) {
-      const loom_low_allocation_assignment_t unit_assignment =
-          loom_low_allocation_fixed_storage_unit_assignment(
-              descriptor_set, assignment, unit_index);
-      const uint32_t atomic_unit_count =
-          loom_low_allocation_storage_assignment_atomic_unit_count(
-              descriptor_set, &unit_assignment);
+      const loom_low_unit_storage_t storage = loom_low_unit_storage(
+          descriptor_set, loom_low_allocation_assignment_unit_location(
+                              descriptor_set, assignment, unit_index));
+      const uint32_t atomic_unit_count = loom_low_unit_storage_count(storage);
       loom_low_allocation_fixed_storage_time_iterator_t time_iterator =
           loom_low_allocation_fixed_storage_time_iterator(
               unit_liveness, assignment, unit_index);
@@ -371,9 +352,9 @@ iree_status_t loom_low_allocation_fixed_storage_index_initialize(
              ++atomic_unit) {
           loom_low_allocation_fixed_storage_record_t* record =
               &index->records[record_cursors[kind_ordinal]++];
-          loom_low_allocation_storage_assignment_atomic_unit(
-              descriptor_set, &unit_assignment, atomic_unit,
-              &record->storage_key, &record->location);
+          record->storage_key = storage.key;
+          record->location = loom_low_unit_storage_location(
+              descriptor_set, storage, atomic_unit);
           record->start_point = claim_start_point;
           record->end_point = claim_end_point;
           record->fixed_value_index = i;
@@ -1112,19 +1093,15 @@ bool loom_low_allocation_target_constraints_fixed_storage_conflicts(
   const uint32_t index_end = index_start + index->record_counts[kind_ordinal];
   for (uint32_t unit_index = 0; unit_index < candidate->location_count;
        ++unit_index) {
-    const loom_low_allocation_assignment_t unit_assignment =
-        loom_low_allocation_fixed_storage_unit_assignment(
-            descriptor_set, candidate, unit_index);
-    const uint32_t atomic_unit_count =
-        loom_low_allocation_storage_assignment_atomic_unit_count(
-            descriptor_set, &unit_assignment);
+    const loom_low_unit_storage_t storage = loom_low_unit_storage(
+        descriptor_set, loom_low_allocation_assignment_unit_location(
+                            descriptor_set, candidate, unit_index));
+    const uint32_t atomic_unit_count = loom_low_unit_storage_count(storage);
     for (uint32_t atomic_unit = 0; atomic_unit < atomic_unit_count;
          ++atomic_unit) {
-      uint32_t storage_key = 0;
-      uint32_t location = 0;
-      loom_low_allocation_storage_assignment_atomic_unit(
-          descriptor_set, &unit_assignment, atomic_unit, &storage_key,
-          &location);
+      const uint32_t storage_key = storage.key;
+      const uint32_t location =
+          loom_low_unit_storage_location(descriptor_set, storage, atomic_unit);
       const uint32_t begin = loom_low_allocation_fixed_storage_record_bound(
           index->records, index_start, index_end, storage_key, location,
           /*upper=*/false);

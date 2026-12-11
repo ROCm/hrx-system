@@ -6,6 +6,7 @@
 
 #include "loom/target/arch/amd/xdna/aie4/pipeline.h"
 
+#include "loom/analysis/source_storage_packing.h"
 #include "loom/codegen/low/builder.h"
 #include "loom/error/parameter.h"
 #include "loom/ops/kernel/ops.h"
@@ -35,7 +36,7 @@ typedef struct loom_aie4_action_t {
   uint64_t binding_offset;
   // Placement of the worker or SRAM endpoint in the admitted partition.
   loom_xdna_tile_coordinate_t tile;
-  // Local byte displacement within the selected tile.
+  // Transfer displacement or first free SRAM byte for a worker.
   uint32_t tile_offset;
   // Size of the transferred span in bytes.
   uint32_t length;
@@ -519,6 +520,20 @@ static iree_status_t loom_aie4_select(void* user_data, loom_module_t* module,
   IREE_RETURN_IF_ERROR(iree_arena_allocate_array(pass->arena, capacity,
                                                  sizeof(*pipeline->actions),
                                                  (void**)&pipeline->actions));
+  // Include all allocations in the tile, even buffers only used by
+  // another worker on the same tile.
+  uint32_t resident_bytes[LOOM_AIE4_TILE_LIMIT];
+  const loom_pipeline_realization_inventory_t* inventory = &pipeline->inventory;
+  for (iree_host_size_t i = 0; i < inventory->memory_count; ++i) {
+    const loom_pipeline_resource_memory_t* memory = &inventory->memories[i];
+    const loom_xdna_tile_coordinate_t tile = {(uint16_t)memory->coordinates[0],
+                                              (uint16_t)memory->coordinates[1]};
+    resident_bytes[loom_xdna_array_physical_tile_index(pipeline->family,
+                                                       tile)] =
+        (uint32_t)loom_source_storage_packing_requirement(
+            inventory->pools[memory->pool_index].packing)
+            .byte_length;
+  }
   while (remaining) {
     const iree_host_size_t before = remaining;
     pipeline->first_transfer = pipeline->count;
@@ -562,9 +577,10 @@ static iree_status_t loom_aie4_select(void* user_data, loom_module_t* module,
       if (cursor->next != cursor->count) {
         continue;
       }
-      const loom_xdna_tile_coordinate_t tile = {
-          (uint16_t)worker->axes[0].origin, (uint16_t)worker->axes[1].origin};
-      const uint64_t bit = loom_aie4_tile_bit(pipeline->family, tile);
+      loom_aie4_action_t* run = &pipeline->actions[pipeline->count - 1];
+      run->tile_offset = resident_bytes[loom_xdna_array_physical_tile_index(
+          pipeline->family, run->tile)];
+      const uint64_t bit = loom_aie4_tile_bit(pipeline->family, run->tile);
       if (occupied & bit) {
         first = pipeline->count - 1;
         occupied = 0;

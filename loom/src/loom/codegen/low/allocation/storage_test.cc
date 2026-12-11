@@ -779,6 +779,20 @@ TEST(LowAllocationStorageTest, MatchesExplicitRegisterCandidateOrdinals) {
       descriptor_set, &relation, &primary, &matching_partner));
   EXPECT_FALSE(loom_low_allocation_storage_placement_relation_satisfied(
       descriptor_set, &relation, &primary, &mismatched_partner));
+
+  // The reordered class names r0 by candidate ordinal 1. Comparing this
+  // assignment as a physical ID would confuse its first two candidates.
+  uint16_t range_class_id = LOOM_LOW_REG_CLASS_NONE;
+  ASSERT_TRUE(loom_low_descriptor_set_lookup_register_class(
+      descriptor_set, IREE_SV("test.explicit_range32"), &range_class_id,
+      nullptr));
+  const loom_low_allocation_assignment_t range =
+      Assignment(range_class_id, LOOM_LOW_ALLOCATION_LOCATION_PHYSICAL_REGISTER,
+                 /*location_base=*/1, /*location_count=*/1);
+  EXPECT_TRUE(loom_low_allocation_storage_placement_relation_satisfied(
+      descriptor_set, &relation, &range, &matching_partner));
+  EXPECT_FALSE(loom_low_allocation_storage_placement_relation_satisfied(
+      descriptor_set, &relation, &range, &mismatched_partner));
 }
 
 TEST(LowAllocationStorageTest, MapsRegisterClassToLocationKind) {
