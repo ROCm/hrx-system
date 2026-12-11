@@ -100,6 +100,7 @@ loom_cc_library(
         ":pipeline",
         ":profile",
         "//loom/src/loom/target:low_descriptor_registry",
+        "//loom/src/loom/target:math_policy",
         "//loom/src/loom/target:provider",
         "//loom/src/loom/target/arch/amd/xdna/array:verify",
     ],
@@ -191,7 +192,10 @@ loom_target_contract_table_cc_libraries(
     lower_rule_deps = [
         "//loom/src/loom/codegen/low/lower",
         "//loom/src/loom/ops/index",
+        "//loom/src/loom/ops/scalar",
+        "//loom/src/loom/ops/scf",
         "//loom/src/loom/ops/vector",
+        "//loom/src/loom/ops/view",
     ],
 )
 

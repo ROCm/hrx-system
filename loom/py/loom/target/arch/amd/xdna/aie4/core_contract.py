@@ -11,10 +11,16 @@ from enum import Enum, auto
 
 from loom.dialect.index import ALL_INDEX_OPS
 from loom.dialect.index import defs as index
+from loom.dialect.scalar import ALL_SCALAR_OPS
+from loom.dialect.scalar import arithmetic as scalar
+from loom.dialect.scalar import math as scalar_math
+from loom.dialect.scf import ALL_SCF_OPS
 from loom.dialect.vector import ALL_VECTOR_OPS
 from loom.dialect.vector import defs as vector
+from loom.dialect.view import ALL_VIEW_OPS
+from loom.dialect.view import defs as view
 from loom.target.arch.amd.xdna.aie import arithmetic
-from loom.target.arch.amd.xdna.aie.arithmetic import constant
+from loom.target.arch.amd.xdna.aie.arithmetic import constant, register_op
 from loom.target.arch.amd.xdna.aie.floating_dot import dot_terms
 from loom.target.arch.amd.xdna.aie.memory import (
     access_guards,
@@ -37,6 +43,7 @@ from loom.target.contracts import (
     DescriptorResultType,
     DescriptorRule,
     EmitDescriptorOp,
+    EmitRegisterCopy,
     EmitRegisterSlice,
     Guard,
     Scalar,
@@ -128,16 +135,19 @@ def _transfer(
     lanes: int,
     *,
     fragment: bool = False,
+    scalar: bool = False,
     address: _Address,
 ) -> DescriptorRule:
     load = operation is SourceMemoryOperation.LOAD
     width = lanes * element_bytes
     split_store = not load and width == 256
-    if width == 256:
+    if scalar:
+        name = f"{operation.name.lower()}.r.{8 * width}"
+    elif width == 256:
         name = "load.cm" if load else "store.dm.low"
     else:
-        view = vector_transfer_view(8 * width, pair=width > 64 or "f32" in elements)
-        name = f"{operation.name.lower()}.{view}"
+        carrier = vector_transfer_view(8 * width, pair=width > 64 or "f32" in elements)
+        name = f"{operation.name.lower()}.{carrier}"
     immediate = _descriptor(name)
     part_bytes = transfer_bytes(immediate)
     parts = width // part_bytes
@@ -184,9 +194,13 @@ def _transfer(
             _dynamic_index(memory, i * part_bytes, ValueRef.temporary(f"index_{i}"))
             for i in range(parts)
         )
-    guards = access_guards(memory, Vector(elements, lanes=lanes))
+    guards = access_guards(
+        memory, Scalar(elements) if scalar else Vector(elements, lanes=lanes)
+    )
     source_op = vector.vector_load if load else vector.vector_store
-    if fragment:
+    if scalar:
+        source_op = view.view_load if load else view.view_store
+    elif fragment:
         source_op = (
             vector.vector_fragment_load if load else vector.vector_fragment_store
         )
@@ -204,7 +218,13 @@ def _transfer(
     )
 
 
-AIE4_CORE_CONTRACT_DIALECT_OPS = {"index": ALL_INDEX_OPS, "vector": ALL_VECTOR_OPS}
+AIE4_CORE_CONTRACT_DIALECT_OPS = {
+    "index": ALL_INDEX_OPS,
+    "scalar": ALL_SCALAR_OPS,
+    "scf": ALL_SCF_OPS,
+    "vector": ALL_VECTOR_OPS,
+    "view": ALL_VIEW_OPS,
+}
 
 # The transfer moves bits. F32 lanes share the Y view consumed and produced
 # by native floating arithmetic even when only its low lanes are live.
@@ -215,10 +235,15 @@ _PAYLOADS = (
     (4, ("f32",)),
     (8, ("i64", "f64")),
 )
+_WORD_ELEMENTS = tuple(
+    element for size, elements in _PAYLOADS if size <= 4 for element in elements
+)
 
 
 def _transfers(operation: SourceMemoryOperation, address: _Address):
     for size, elements in _PAYLOADS:
+        if size <= 4:
+            yield _transfer(operation, elements, size, 1, scalar=True, address=address)
         for width in AIE4_VECTOR_TRANSFER_BYTES:
             yield _transfer(
                 operation,
@@ -238,6 +263,58 @@ def _transfers(operation: SourceMemoryOperation, address: _Address):
             64,
             fragment=True,
             address=address,
+        )
+
+
+def _floating_arithmetic():
+    # VADD/VSUB use the plain floating operation. VMUL/VMAC select two
+    # signed F32 sources, a floating accumulator and the 32x32 data path.
+    multiply = (3 << 8) | (3 << 3) | (1 << 1)
+    for name, single, packet, fields, mode in (
+        ("add", scalar.scalar_addf, vector.vector_addf, ("lhs", "rhs"), 0),
+        ("sub", scalar.scalar_subf, vector.vector_subf, ("lhs", "rhs"), 0),
+        ("mul", scalar.scalar_mulf, vector.vector_mulf, ("lhs", "rhs"), multiply),
+        ("mac", scalar_math.scalar_fmaf, vector.vector_fmaf, ("c", "a", "b"), multiply),
+    ):
+        # Both datapaths treat subnormal inputs and results as signed zero.
+        permission = Guard.instance_flags_has_all("fastmath", "afn")
+        args = tuple(ValueRef.operand(field) for field in fields)
+        # Scalar floating ports can only address R0..R7. Keep that
+        # restriction local to the instruction and coalesce copies.
+        op = _descriptor(f"{name}.f")
+        result = ValueRef.temporary("restricted")
+        yield DescriptorRule(
+            source_op=single,
+            descriptor=op,
+            guards=(Guard.value_type("result", Scalar("f32")), permission),
+            emit=(
+                register_op(
+                    op,
+                    result,
+                    *args,
+                    copy_operands=tuple(o.field_name for o in op.operands[1:]),
+                ),
+                EmitRegisterCopy(result, ValueRef.result("result")),
+            ),
+        )
+        op = _descriptor(f"v{name}.f32")
+        control = ValueRef.temporary("control")
+        yield DescriptorRule(
+            source_op=packet,
+            descriptor=op,
+            guards=(
+                Guard.value_type(
+                    "result",
+                    Vector(
+                        "f32", minimum_static_elements=1, maximum_static_elements=32
+                    ),
+                ),
+                permission,
+            ),
+            emit=(
+                constant(_descriptor("mov.rv8"), control, mode),
+                register_op(op, ValueRef.result("result"), *args, control),
+            ),
         )
 
 
@@ -307,6 +384,12 @@ AIE4_CORE_CONTRACT_FRAGMENT = ContractFragment(
     public_header="loom/target/arch/amd/xdna/aie4/core_contract.h",
     cases=(
         *_address_rules(),
+        *arithmetic.word_constants(_descriptor("mov.r"), _descriptor("mov.r.long")),
+        arithmetic.word_select(
+            _descriptor("sel.nez"),
+            Scalar(("i1", "index", "offset", *_WORD_ELEMENTS)),
+        ),
+        *_floating_arithmetic(),
         ValueAliasRule(
             source_op=vector.vector_fragment,
             source=ValueRef.operand("data"),

@@ -76,11 +76,13 @@ _HALVES = {
 
 AIE4_ADDRESS_INDEX_BITS = _CLASSES["eDJ"].layout.register_size_bits
 
-# Scalar instructions can use all 32 R registers. The vector control
-# fields address a contiguous subset of that same physical file.
+# Scalar arithmetic and control fields name overlapping subsets of the R
+# file. Address and loop values can still use the full bank.
 _SCALAR_BANKS = {
     "r": (32, _candidates("eR")),
     "rv8": (32, _candidates("mRv8")),
+    "rs8": (32, _candidates("mRS8a")),
+    "rsel": (32, _candidates("mR27_select")),
 }
 
 _BANKS = {
@@ -170,6 +172,34 @@ def _transfers(*, register_offset: bool) -> tuple[Operation, ...]:
                 )
             )
     return (
+        *(
+            Operation(
+                f"load.r.{bits}{suffix}",
+                f"{load}_{form}",
+                (Register("dst", "r"),),
+                address,
+                access_bits=bits,
+            )
+            for bits, load in (
+                (8, "LDA_u8"),
+                (16, "LDA_u16"),
+                (32, "LDA_dms_lda_scalar_ld"),
+            )
+        ),
+        *(
+            Operation(
+                f"store.r.{bits}{suffix}",
+                f"{store}_{form}",
+                (),
+                (Register("src", "r"), *address),
+                access_bits=bits,
+            )
+            for bits, store in (
+                (8, "ST_s8"),
+                (16, "ST_s16"),
+                (32, "ST_dms_sts_scalar_st"),
+            )
+        ),
         *vectors,
         Operation(
             f"load.cm{suffix}",
@@ -209,6 +239,21 @@ _OPERATIONS = (
             f"add.{bank}", "ADDM_NC_mv_add_rr", (Register("dst", bank),), _R_SOURCES
         )
         for bank in ("r", "dj")
+    ),
+    Operation("sel.nez", "SEL_NEZ", _R_RESULT, (*_R_SOURCES, Register("r27", "rsel"))),
+    *(
+        Operation(
+            f"{name.lower()}.f",
+            f"{name}_f",
+            (Register("dst", "rs8"),),
+            tuple(Register(field, "rs8") for field in sources),
+        )
+        for name, sources in (
+            ("ADD", ("src0", "src1")),
+            ("SUB", ("src0", "src1")),
+            ("MUL", ("srcx", "srcy")),
+            ("MAC", ("srca", "srcx", "srcy")),
+        )
     ),
     Operation("mac.r", "MAC", _R_RESULT, (Register("a0", "r"), *_R_SOURCES)),
     *(
@@ -281,6 +326,20 @@ _OPERATIONS = (
         "VMOV_alu_mv_mv_swapm_mv_z",
         (Register("zb", "zb"),),
         (Register("za", "za"),),
+    ),
+    *(
+        Operation(
+            f"v{name.lower()}.f32",
+            f"V{name}_f_v{name.lower()}_f32_{lanes}",
+            (Register("dst", "y"),),
+            (*tuple(Register(field, "y") for field in sources), Register("c", "rv8")),
+        )
+        for name, sources, lanes in (
+            ("ADD", ("src0", "src1"), "Y_Y"),
+            ("SUB", ("src0", "src1"), "Y_Y"),
+            ("MUL", ("srcx", "srcy"), "Y_Y_Y"),
+            ("MAC", ("srca", "srcx", "srcy"), "Y_Y_Y"),
+        )
     ),
     Operation("mmul.i", _MMAC, _PRODUCT, _FACTORS, (("acc_src", "acc_dst"),)),
     Operation("mmac.i", _MMAC, _PRODUCT, (Register("acc_src", "dm"), *_FACTORS)),

@@ -48,6 +48,8 @@ iree_py_library(
         ":package_init",
         "//loom/py/loom:core",
         "//loom/py/loom/dialect/index",
+        "//loom/py/loom/dialect/scalar",
+        "//loom/py/loom/dialect/scf",
         "//loom/py/loom/target:low_descriptors",
         "//loom/py/loom/target/contracts",
     ],

@@ -176,75 +176,6 @@ def _const_emit(
     )
 
 
-def _constant_rule(
-    result_type: TypePattern,
-    descriptor_key: str,
-    minimum: int,
-    maximum: int,
-) -> DescriptorRule:
-    descriptor = _descriptor(descriptor_key)
-    return DescriptorRule(
-        source_op=scalar_conversion.scalar_constant,
-        descriptor=descriptor,
-        guards=(
-            Guard.attr_kind("value", "i64"),
-            Guard.value_type("result", result_type),
-            Guard.i64_range("value", minimum, maximum),
-        ),
-        emit=(
-            EmitDescriptorOp(
-                descriptor=descriptor,
-                results={"dst": ValueRef.result("result")},
-                immediates={"i": AttrProject.direct("value")},
-                form=DescriptorEmitForm.CONST,
-            ),
-        ),
-    )
-
-
-def _float_constant_rule(
-    result_type: TypePattern, bits: ValueProject
-) -> DescriptorRule:
-    descriptor = _descriptor("amd.xdna.aie2p.constant.i32")
-    return DescriptorRule(
-        source_op=scalar_conversion.scalar_constant,
-        descriptor=descriptor,
-        guards=(
-            Guard.attr_kind("value", "f64"),
-            Guard.value_type("result", result_type),
-            Guard.value_exact_float("result"),
-        ),
-        emit=(
-            _const_emit(
-                descriptor,
-                ValueRef.result("result"),
-                bits,
-            ),
-        ),
-    )
-
-
-def _logical_constant_rule() -> DescriptorRule:
-    descriptor = _descriptor("amd.xdna.aie2p.constant.i32.short")
-    return DescriptorRule(
-        source_op=scalar_conversion.scalar_constant,
-        descriptor=descriptor,
-        guards=(
-            Guard.value_type("result", _I1),
-            Guard.value_exact_i64("result"),
-            Guard.value_i64_range("result", 0, 1),
-        ),
-        emit=(
-            EmitDescriptorOp(
-                descriptor=descriptor,
-                results={"dst": ValueRef.result("result")},
-                immediates={"i": ValueProject.exact_i64("result")},
-                form=DescriptorEmitForm.CONST,
-            ),
-        ),
-    )
-
-
 def _binary_rule(
     source_op: Op, type_pattern: TypePattern, descriptor_key: str
 ) -> DescriptorRule:
@@ -266,30 +197,6 @@ def _unary_rule(
                 descriptor,
                 operands={"s0": ValueRef.operand("input")},
                 results={"d0": ValueRef.result("result")},
-            ),
-        ),
-    )
-
-
-def _scalar_select_rule(type_pattern: TypePattern) -> DescriptorRule:
-    descriptor = _descriptor("amd.xdna.aie2p.select.nonzero.i32")
-    return DescriptorRule(
-        source_op=scf.scf_select,
-        descriptor=descriptor,
-        guards=(
-            Guard.value_type("condition", _I1),
-            *_typed_guards(("true_value", "false_value", "result"), type_pattern),
-        ),
-        emit=(
-            _op_emit(
-                descriptor,
-                operands={
-                    "s0": ValueRef.operand("true_value"),
-                    "s1": ValueRef.operand("false_value"),
-                    "s2": ValueRef.operand("condition"),
-                },
-                results={"d0": ValueRef.result("result")},
-                copy_operands=("s2",),
             ),
         ),
     )

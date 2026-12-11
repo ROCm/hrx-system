@@ -290,6 +290,8 @@ static uint32_t loom_aie4_move_descriptor(uint16_t reg_class) {
   switch (reg_class) {
     case AIE4_CORE_REG_CLASS_ID_AIE4_R:
     case AIE4_CORE_REG_CLASS_ID_AIE4_RV8:
+    case AIE4_CORE_REG_CLASS_ID_AIE4_RS8:
+    case AIE4_CORE_REG_CLASS_ID_AIE4_RSEL:
       return AIE4_CORE_DESCRIPTOR_REF_CORE_COPY_R;
     case AIE4_CORE_REG_CLASS_ID_AIE4_DJ:
       return AIE4_CORE_DESCRIPTOR_REF_CORE_COPY_DJ;

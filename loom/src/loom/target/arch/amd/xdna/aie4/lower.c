@@ -159,7 +159,14 @@ static iree_status_t loom_aie4_map_type(void* user_data,
       case LOOM_SCALAR_TYPE_INDEX:
       case LOOM_SCALAR_TYPE_OFFSET:
       case LOOM_SCALAR_TYPE_I1:
+      case LOOM_SCALAR_TYPE_I8:
+      case LOOM_SCALAR_TYPE_I16:
       case LOOM_SCALAR_TYPE_I32:
+      case LOOM_SCALAR_TYPE_F8E4M3:
+      case LOOM_SCALAR_TYPE_F8E5M2:
+      case LOOM_SCALAR_TYPE_BF16:
+      case LOOM_SCALAR_TYPE_F16:
+      case LOOM_SCALAR_TYPE_F32:
         reg_class = AIE4_CORE_REG_CLASS_ID_AIE4_R;
         break;
       default:

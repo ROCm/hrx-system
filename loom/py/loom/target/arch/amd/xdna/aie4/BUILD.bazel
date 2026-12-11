@@ -134,7 +134,10 @@ iree_py_library(
     deps = [
         ":core_descriptors",
         "//loom/py/loom/dialect/index",
+        "//loom/py/loom/dialect/scalar",
+        "//loom/py/loom/dialect/scf",
         "//loom/py/loom/dialect/vector",
+        "//loom/py/loom/dialect/view",
         "//loom/py/loom/target/arch/amd/xdna/aie:arithmetic",
         "//loom/py/loom/target/arch/amd/xdna/aie:floating_dot",
         "//loom/py/loom/target/arch/amd/xdna/aie:memory",

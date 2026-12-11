@@ -9,6 +9,8 @@
 from collections.abc import Callable, Iterator
 
 from loom.dialect.index import defs as index
+from loom.dialect.scalar import conversion as scalar
+from loom.dialect.scf import defs as scf
 from loom.dsl import Op
 from loom.target.contracts import (
     AttrProject,
@@ -61,6 +63,91 @@ def register_op(
         if result.kind is SourceValueKind.TEMPORARY
         else None,
         form=DescriptorEmitForm.OP,
+    )
+
+
+def word_constants(short: Descriptor, word: Descriptor) -> Iterator[DescriptorRule]:
+    """Preserves scalar payload bits, preferring the short signed move."""
+
+    def rule(descriptor, guards, bits):
+        return DescriptorRule(
+            source_op=scalar.scalar_constant,
+            descriptor=descriptor,
+            guards=guards,
+            emit=(
+                EmitDescriptorOp(
+                    descriptor=descriptor,
+                    results={"dst": ValueRef.result("result")},
+                    immediates={"i": bits},
+                    form=DescriptorEmitForm.CONST,
+                ),
+            ),
+        )
+
+    yield rule(
+        short,
+        (
+            Guard.value_type("result", _I1),
+            Guard.value_exact_i64("result"),
+            Guard.value_i64_range("result", 0, 1),
+        ),
+        ValueProject.exact_i64("result"),
+    )
+    for width in (8, 16, 32):
+        limit = 1 << (width - 1)
+        for descriptor in (short, word):
+            (field,) = descriptor.immediates
+            minimum, maximum = (
+                max(-limit, field.signed_min),
+                min(limit - 1, field.unsigned_max),
+            )
+            yield rule(
+                descriptor,
+                (
+                    Guard.attr_kind("value", "i64"),
+                    Guard.value_type("result", Scalar(f"i{width}")),
+                    Guard.i64_range("value", minimum, maximum),
+                ),
+                AttrProject.direct("value"),
+            )
+            if minimum == -limit and maximum == limit - 1:
+                break
+    for element in ("f8E4M3", "f8E5M2", "f16", "bf16", "f32"):
+        yield rule(
+            word,
+            (
+                Guard.attr_kind("value", "f64"),
+                Guard.value_type("result", Scalar(element)),
+                Guard.value_exact_float("result"),
+            ),
+            ValueProject.float_as_f32_i32("result")
+            if element == "f32"
+            else ValueProject.float_bits("result"),
+        )
+
+
+def word_select(descriptor: Descriptor, element: TypePattern) -> DescriptorRule:
+    """Constrains the condition to the fixed predicate register."""
+    return DescriptorRule(
+        source_op=scf.scf_select,
+        descriptor=descriptor,
+        guards=(
+            Guard.value_type("condition", _I1),
+            *(
+                Guard.value_type(field, element)
+                for field in ("true_value", "false_value", "result")
+            ),
+        ),
+        emit=(
+            register_op(
+                descriptor,
+                ValueRef.result("result"),
+                ValueRef.operand("true_value"),
+                ValueRef.operand("false_value"),
+                ValueRef.operand("condition"),
+                copy_operands=(descriptor.operands[-1].field_name,),
+            ),
+        ),
     )
 
 

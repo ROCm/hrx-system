@@ -215,51 +215,9 @@ def aie2p_core_cases() -> Sequence[ContractCase]:
             (core_rules._INDEX, core_rules._OFFSET),
             lambda mode: core_rules._descriptor(f"amd.xdna.aie2p.cmp.{mode}.i32"),
         ),
-        core_rules._logical_constant_rule(),
-        core_rules._constant_rule(
-            core_rules._I8,
-            "amd.xdna.aie2p.constant.i32.short",
-            core_rules._I8_MIN,
-            core_rules._I8_MAX,
-        ),
-        core_rules._constant_rule(
-            core_rules._I16,
-            "amd.xdna.aie2p.constant.i32.short",
-            core_rules._SHORT_MIN,
-            core_rules._SHORT_MAX,
-        ),
-        core_rules._constant_rule(
-            core_rules._I16,
-            "amd.xdna.aie2p.constant.i32",
-            core_rules._I16_MIN,
-            core_rules._I16_MAX,
-        ),
-        core_rules._constant_rule(
-            core_rules._I32,
-            "amd.xdna.aie2p.constant.i32.short",
-            core_rules._SHORT_MIN,
-            core_rules._SHORT_MAX,
-        ),
-        core_rules._constant_rule(
-            core_rules._I32,
-            "amd.xdna.aie2p.constant.i32",
-            core_rules._I32_MIN,
-            core_rules._I32_MAX,
-        ),
-        core_rules._float_constant_rule(
-            core_rules._F8E4M3, ValueProject.float_bits("result")
-        ),
-        core_rules._float_constant_rule(
-            core_rules._F8E5M2, ValueProject.float_bits("result")
-        ),
-        core_rules._float_constant_rule(
-            core_rules._F16, ValueProject.float_bits("result")
-        ),
-        core_rules._float_constant_rule(
-            core_rules._BF16, ValueProject.float_bits("result")
-        ),
-        core_rules._float_constant_rule(
-            core_rules._F32, ValueProject.float_as_f32_i32("result")
+        *arithmetic.word_constants(
+            core_rules._descriptor("amd.xdna.aie2p.constant.i32.short"),
+            core_rules._descriptor("amd.xdna.aie2p.constant.i32"),
         ),
         *AIE2P_INTEGER_SHIFT_RULES,
         *AIE2P_CONVERSION_RULES,
@@ -1015,7 +973,9 @@ def aie2p_core_cases() -> Sequence[ContractCase]:
             )
         ),
         *(
-            core_rules._scalar_select_rule(result_type)
+            arithmetic.word_select(
+                core_rules._descriptor("amd.xdna.aie2p.select.nonzero.i32"), result_type
+            )
             for result_type in (
                 core_rules._I1,
                 core_rules._I8,
