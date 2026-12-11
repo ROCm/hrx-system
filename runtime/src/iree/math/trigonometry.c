@@ -730,6 +730,19 @@ static uint32_t iree_math_reduce_radians_f64(uint64_t magnitude,
   return (uint32_t)multiple;
 }
 
+// For x = q*pi/2 + r, the low quadrant bit selects sin(r) or cos(r).
+// The next bit flips the sign. Cosine starts one quadrant ahead of sine.
+static float iree_math_project_radians_f32(uint32_t magnitude,
+                                           uint32_t quadrant_offset) {
+  double remainder;
+  const uint32_t quadrant =
+      iree_math_reduce_radians_f32(magnitude, &remainder) + quadrant_offset;
+  const float result = (quadrant & 1) ? iree_math_cosine_kernel_f32(remainder)
+                                      : iree_math_sine_kernel_f32(remainder);
+  const uint32_t sign = (quadrant & 2) << 30;
+  return iree_math_f32_from_bits(iree_math_f32_to_bits(result) ^ sign);
+}
+
 IREE_API_EXPORT float iree_math_sin_f32(float value) {
   const uint32_t bits = iree_math_f32_to_bits(value);
   const uint32_t magnitude = bits & IREE_MATH_F32_MAGNITUDE_MASK;
@@ -742,24 +755,9 @@ IREE_API_EXPORT float iree_math_sin_f32(float value) {
   if (IREE_UNLIKELY(magnitude >= IREE_MATH_F32_INFINITY)) {
     return iree_math_f32_canonical_nan();
   }
-  double remainder;
-  const uint32_t quadrant = iree_math_reduce_radians_f32(magnitude, &remainder);
-  float result;
-  switch (quadrant & 3) {
-    case 0:
-      result = iree_math_sine_kernel_f32(remainder);
-      break;
-    case 1:
-      result = iree_math_cosine_kernel_f32(remainder);
-      break;
-    case 2:
-      result = iree_math_sine_kernel_f32(-remainder);
-      break;
-    default:
-      result = -iree_math_cosine_kernel_f32(remainder);
-      break;
-  }
-  return bits & IREE_MATH_F32_SIGN_BIT ? -result : result;
+  // Adding two quadrants negates sine for a negative input.
+  const uint32_t quadrant_offset = (bits >> 30) & 2;
+  return iree_math_project_radians_f32(magnitude, quadrant_offset);
 }
 
 IREE_API_EXPORT float iree_math_cos_f32(float value) {
@@ -774,18 +772,7 @@ IREE_API_EXPORT float iree_math_cos_f32(float value) {
   if (IREE_UNLIKELY(magnitude >= IREE_MATH_F32_INFINITY)) {
     return iree_math_f32_canonical_nan();
   }
-  double remainder;
-  const uint32_t quadrant = iree_math_reduce_radians_f32(magnitude, &remainder);
-  switch (quadrant & 3) {
-    case 0:
-      return iree_math_cosine_kernel_f32(remainder);
-    case 1:
-      return iree_math_sine_kernel_f32(-remainder);
-    case 2:
-      return -iree_math_cosine_kernel_f32(remainder);
-    default:
-      return iree_math_sine_kernel_f32(remainder);
-  }
+  return iree_math_project_radians_f32(magnitude, 1);
 }
 
 IREE_API_EXPORT float iree_math_tan_f32(float value) {
@@ -804,7 +791,22 @@ IREE_API_EXPORT float iree_math_tan_f32(float value) {
   const uint32_t quadrant = iree_math_reduce_radians_f32(magnitude, &remainder);
   const float result =
       iree_math_tangent_kernel_f32(remainder, (quadrant & 1) != 0);
-  return bits & IREE_MATH_F32_SIGN_BIT ? -result : result;
+  return iree_math_f32_from_bits(iree_math_f32_to_bits(result) ^
+                                 (bits & IREE_MATH_F32_SIGN_BIT));
+}
+
+// Preserve both components of the reduced angle in either polynomial.
+static double iree_math_project_radians_f64(uint64_t magnitude,
+                                            uint32_t quadrant_offset) {
+  double remainder[2];
+  const uint32_t quadrant =
+      iree_math_reduce_radians_f64(magnitude, remainder) + quadrant_offset;
+  const double result =
+      (quadrant & 1)
+          ? iree_math_cosine_kernel_f64(remainder[0], remainder[1])
+          : iree_math_sine_kernel_f64(remainder[0], remainder[1], true);
+  const uint64_t sign = (uint64_t)(quadrant & 2) << 62;
+  return iree_math_f64_from_bits(iree_math_f64_to_bits(result) ^ sign);
 }
 
 IREE_API_EXPORT double iree_math_sin_f64(double value) {
@@ -819,24 +821,9 @@ IREE_API_EXPORT double iree_math_sin_f64(double value) {
   if (IREE_UNLIKELY(magnitude >= IREE_MATH_F64_INFINITY)) {
     return iree_math_f64_canonical_nan();
   }
-  double remainder[2];
-  const uint32_t quadrant = iree_math_reduce_radians_f64(magnitude, remainder);
-  double result;
-  switch (quadrant & 3) {
-    case 0:
-      result = iree_math_sine_kernel_f64(remainder[0], remainder[1], true);
-      break;
-    case 1:
-      result = iree_math_cosine_kernel_f64(remainder[0], remainder[1]);
-      break;
-    case 2:
-      result = -iree_math_sine_kernel_f64(remainder[0], remainder[1], true);
-      break;
-    default:
-      result = -iree_math_cosine_kernel_f64(remainder[0], remainder[1]);
-      break;
-  }
-  return bits & IREE_MATH_F64_SIGN_BIT ? -result : result;
+  // Adding two quadrants negates sine for a negative input.
+  const uint32_t quadrant_offset = (uint32_t)(bits >> 62) & 2;
+  return iree_math_project_radians_f64(magnitude, quadrant_offset);
 }
 
 IREE_API_EXPORT double iree_math_cos_f64(double value) {
@@ -851,18 +838,7 @@ IREE_API_EXPORT double iree_math_cos_f64(double value) {
   if (IREE_UNLIKELY(magnitude >= IREE_MATH_F64_INFINITY)) {
     return iree_math_f64_canonical_nan();
   }
-  double remainder[2];
-  const uint32_t quadrant = iree_math_reduce_radians_f64(magnitude, remainder);
-  switch (quadrant & 3) {
-    case 0:
-      return iree_math_cosine_kernel_f64(remainder[0], remainder[1]);
-    case 1:
-      return -iree_math_sine_kernel_f64(remainder[0], remainder[1], true);
-    case 2:
-      return -iree_math_cosine_kernel_f64(remainder[0], remainder[1]);
-    default:
-      return iree_math_sine_kernel_f64(remainder[0], remainder[1], true);
-  }
+  return iree_math_project_radians_f64(magnitude, 1);
 }
 
 IREE_API_EXPORT double iree_math_tan_f64(double value) {
@@ -881,7 +857,8 @@ IREE_API_EXPORT double iree_math_tan_f64(double value) {
   const uint32_t quadrant = iree_math_reduce_radians_f64(magnitude, remainder);
   const double result = iree_math_tangent_kernel_f64(remainder[0], remainder[1],
                                                      (quadrant & 1) != 0);
-  return bits & IREE_MATH_F64_SIGN_BIT ? -result : result;
+  return iree_math_f64_from_bits(iree_math_f64_to_bits(result) ^
+                                 (bits & IREE_MATH_F64_SIGN_BIT));
 }
 
 // Multiplies a quarter-period residual by split pi, retaining the low part
