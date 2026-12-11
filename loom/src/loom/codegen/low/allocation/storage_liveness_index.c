@@ -9,7 +9,6 @@
 #include <string.h>
 
 #include "loom/codegen/low/allocation/live_range.h"
-#include "loom/codegen/low/allocation/storage.h"
 #include "loom/codegen/low/allocation/unit_location.h"
 
 struct loom_low_allocation_storage_lifetime_t {
@@ -29,21 +28,6 @@ static uint32_t loom_low_allocation_storage_liveness_kind_ordinal(
       loom_low_allocation_location_kind_is_register_like(location_kind));
   return location_kind == LOOM_LOW_ALLOCATION_LOCATION_PHYSICAL_REGISTER ? 0
                                                                          : 1;
-}
-
-static loom_low_allocation_assignment_t
-loom_low_allocation_storage_liveness_unit_assignment(
-    const loom_low_descriptor_set_t* descriptor_set,
-    const loom_low_allocation_assignment_t* assignment, uint32_t unit_index) {
-  const loom_low_move_location_t location =
-      loom_low_allocation_assignment_unit_location(descriptor_set, assignment,
-                                                   unit_index);
-  return (loom_low_allocation_assignment_t){
-      .descriptor_reg_class_id = location.descriptor_reg_class_id,
-      .location_kind = location.location_kind,
-      .location_base = location.location,
-      .location_count = 1,
-  };
 }
 
 // Selects canonical physical segments intersecting one refined unit lifetime.
@@ -119,12 +103,10 @@ static iree_status_t loom_low_allocation_storage_liveness_count_records(
       if (segments.count == 0) {
         continue;
       }
-      const loom_low_allocation_assignment_t unit_assignment =
-          loom_low_allocation_storage_liveness_unit_assignment(
-              descriptor_set, assignment, unit_index);
-      const uint32_t atomic_unit_count =
-          loom_low_allocation_storage_assignment_atomic_unit_count(
-              descriptor_set, &unit_assignment);
+      const loom_low_unit_storage_t storage = loom_low_unit_storage(
+          descriptor_set, loom_low_allocation_assignment_unit_location(
+                              descriptor_set, assignment, unit_index));
+      const uint32_t atomic_unit_count = loom_low_unit_storage_count(storage);
       iree_host_size_t unit_record_count = 0;
       if (!iree_host_size_checked_mul(segments.count, atomic_unit_count,
                                       &unit_record_count) ||
@@ -267,19 +249,15 @@ iree_status_t loom_low_allocation_storage_liveness_index_initialize(
       if (segments.count == 0) {
         continue;
       }
-      const loom_low_allocation_assignment_t unit_assignment =
-          loom_low_allocation_storage_liveness_unit_assignment(
-              descriptor_set, assignment, unit_index);
-      const uint32_t atomic_unit_count =
-          loom_low_allocation_storage_assignment_atomic_unit_count(
-              descriptor_set, &unit_assignment);
+      const loom_low_unit_storage_t storage = loom_low_unit_storage(
+          descriptor_set, loom_low_allocation_assignment_unit_location(
+                              descriptor_set, assignment, unit_index));
+      const uint32_t atomic_unit_count = loom_low_unit_storage_count(storage);
       for (uint32_t atomic_unit = 0; atomic_unit < atomic_unit_count;
            ++atomic_unit) {
-        uint32_t storage_key = 0;
-        uint32_t location = 0;
-        loom_low_allocation_storage_assignment_atomic_unit(
-            descriptor_set, &unit_assignment, atomic_unit, &storage_key,
-            &location);
+        const uint32_t storage_key = storage.key;
+        const uint32_t location = loom_low_unit_storage_location(
+            descriptor_set, storage, atomic_unit);
         for (uint32_t segment_index = 0; segment_index < segments.count;
              ++segment_index) {
           loom_liveness_segment_t segment = {start_point, end_point};
@@ -364,24 +342,15 @@ static bool loom_low_allocation_storage_liveness_unit_is_live_at_point(
 bool loom_low_allocation_storage_liveness_index_is_live_at_point(
     const loom_low_allocation_storage_liveness_index_t* index,
     const loom_low_move_location_t* location, uint32_t point) {
-  const loom_low_allocation_assignment_t assignment = {
-      .descriptor_reg_class_id = location->descriptor_reg_class_id,
-      .location_kind = location->location_kind,
-      .location_base = location->location,
-      .location_count = 1,
-  };
-  const uint32_t atomic_unit_count =
-      loom_low_allocation_storage_assignment_atomic_unit_count(
-          index->descriptor_set, &assignment);
+  const loom_low_unit_storage_t storage =
+      loom_low_unit_storage(index->descriptor_set, *location);
+  const uint32_t atomic_unit_count = loom_low_unit_storage_count(storage);
   for (uint32_t atomic_unit = 0; atomic_unit < atomic_unit_count;
        ++atomic_unit) {
-    uint32_t storage_key = 0;
-    uint32_t atomic_location = 0;
-    loom_low_allocation_storage_assignment_atomic_unit(
-        index->descriptor_set, &assignment, atomic_unit, &storage_key,
-        &atomic_location);
+    const uint32_t atomic_location = loom_low_unit_storage_location(
+        index->descriptor_set, storage, atomic_unit);
     if (loom_low_allocation_storage_liveness_unit_is_live_at_point(
-            index, location->location_kind, storage_key, atomic_location,
+            index, location->location_kind, storage.key, atomic_location,
             point)) {
       return true;
     }

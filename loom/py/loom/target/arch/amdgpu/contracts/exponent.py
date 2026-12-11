@@ -13,6 +13,7 @@ from loom.target.arch.amdgpu.contracts.materializers import (
     REGISTERS_VGPR_MATERIALIZER,
 )
 from loom.target.contracts import (
+    ContractEmit,
     DescriptorEmitForm,
     DescriptorOperandMaterialization,
     DescriptorResultType,
@@ -37,6 +38,111 @@ EXPONENT_DESCRIPTOR_KEYS = (
     "amdgpu.v_min_i32.src0_inline",
     "amdgpu.v_max_i32.lit",
 )
+
+
+def scaled_f32_unary_rule(
+    descriptor_set: DescriptorSet,
+    source_op: Op,
+    type_pattern: TypePattern,
+    *,
+    native: str,
+    restore: str,
+    correction_bits: int,
+) -> DescriptorRule:
+    # Native SQRT and LOG flush subnormal inputs. Scaling by 2^24 brings
+    # every subnormal into the normal range without changing the significand.
+    # Undo the scaling as sqrt(y)*2^-12 or log2(y)-24 on the affected lanes.
+    descriptors = {
+        name: descriptor_by_key(descriptor_set, f"amdgpu.{name}")
+        for name in (
+            "s_mov_b32",
+            "v_cmp_class_f32",
+            "v_mul_f32.lit",
+            "v_cndmask_b32",
+            native,
+            restore,
+        )
+    }
+    source = ValueRef.operand("input", materializer=REGISTERS_VGPR_MATERIALIZER.name)
+    temp = ValueRef.temporary
+    form = (
+        DescriptorEmitForm.PER_LANE
+        if type_pattern.kind == "vector"
+        else DescriptorEmitForm.OP
+    )
+    emit: list[ContractEmit] = [
+        EmitDescriptorOp(
+            descriptor=descriptors["s_mov_b32"],
+            immediates={"imm32": 0x90},  # Negative and positive subnormal classes.
+            results={"dst": temp("classes")},
+            result_types={"dst": DescriptorResultType()},
+        ),
+    ]
+
+    def instruction(
+        name: str,
+        result: ValueRef,
+        *,
+        role: str = "dst",
+        immediates: dict[str, int] | None = None,
+        **operands: ValueRef,
+    ) -> None:
+        emit.append(
+            EmitDescriptorOp(
+                descriptor=descriptors[name],
+                operands=operands,
+                immediates=immediates or {},
+                results={role: result},
+                result_types={role: DescriptorResultType()},
+                form=form,
+            )
+        )
+
+    instruction(
+        "v_cmp_class_f32",
+        temp("subnormal"),
+        role="mask",
+        input=source,
+        classes=temp("classes"),
+    )
+    instruction(
+        "v_mul_f32.lit", temp("scaled"), rhs=source, immediates={"imm32": 0x4B800000}
+    )  # 2^24
+    instruction(
+        "v_cndmask_b32",
+        temp("normalized"),
+        false_value=source,
+        true_value=temp("scaled"),
+        mask=temp("subnormal"),
+    )
+    instruction(native, temp("evaluated"), input=temp("normalized"))
+    instruction(
+        restore,
+        temp("unscaled"),
+        rhs=temp("evaluated"),
+        immediates={"imm32": correction_bits},
+    )
+    instruction(
+        "v_cndmask_b32",
+        ValueRef.result("result"),
+        false_value=temp("evaluated"),
+        true_value=temp("unscaled"),
+        mask=temp("subnormal"),
+    )
+    return DescriptorRule(
+        source_op=source_op,
+        descriptor=descriptors[native],
+        report_key=f"amdgpu.{source_op.name.replace('.', '_')}.strategy.scaled_f32",
+        guards=(
+            *(Guard.value_type(field, type_pattern) for field in ("input", "result")),
+            Guard.value_materializable("input", REGISTERS_VGPR_MATERIALIZER.name),
+            *(
+                Guard.descriptor_available(descriptor)
+                for descriptor in descriptors.values()
+            ),
+        ),
+        emit=tuple(emit),
+    )
 
 
 def _exponent_rule(

@@ -8,7 +8,7 @@
 
 from loom.dialect.scalar import math as scalar_math
 from loom.dialect.vector import defs as vector
-from loom.dsl import Op
+from loom.target.arch.amdgpu.contracts.exponent import scaled_f32_unary_rule
 from loom.target.arch.amdgpu.contracts.materializers import REGISTERS_VGPR_MATERIALIZER
 from loom.target.contracts import (
     ContractEmit,
@@ -20,111 +20,11 @@ from loom.target.contracts import (
     EmitRegisterSlice,
     Guard,
     Scalar,
-    TypePattern,
     ValueRef,
     Vector,
     descriptor_by_key,
 )
 from loom.target.low_descriptors import DescriptorSet
-
-
-def _sqrtf_scaled_f32_rule(
-    descriptor_set: DescriptorSet, source_op: Op, type_pattern: TypePattern
-) -> DescriptorRule:
-    # V_SQRT_F32 ignores subnormal inputs. Exact power-of-two scaling brings
-    # both signs into its normal domain without changing native precision.
-    # The smallest scaled magnitude is 2^-125; every positive root is normal.
-    # Classification leaves signed zeros, infinities, and NaNs untouched.
-    descriptors = {
-        name: descriptor_by_key(descriptor_set, f"amdgpu.{name}")
-        for name in (
-            "s_mov_b32",
-            "v_cmp_class_f32",
-            "v_mul_f32.lit",
-            "v_cndmask_b32",
-            "v_sqrt_f32",
-        )
-    }
-    source = ValueRef.operand("input", materializer=REGISTERS_VGPR_MATERIALIZER.name)
-    temp = ValueRef.temporary
-    form = (
-        DescriptorEmitForm.PER_LANE
-        if type_pattern.kind == "vector"
-        else DescriptorEmitForm.OP
-    )
-    emit: list[ContractEmit] = [
-        EmitDescriptorOp(
-            descriptor=descriptors["s_mov_b32"],
-            immediates={"imm32": 0x90},  # Negative and positive subnormal classes.
-            results={"dst": temp("classes")},
-            result_types={"dst": DescriptorResultType()},
-        ),
-    ]
-
-    def instruction(
-        name: str,
-        result: ValueRef,
-        *,
-        role: str = "dst",
-        immediates: dict[str, int] | None = None,
-        **operands: ValueRef,
-    ) -> None:
-        emit.append(
-            EmitDescriptorOp(
-                descriptor=descriptors[name],
-                operands=operands,
-                immediates=immediates or {},
-                results={role: result},
-                result_types={role: DescriptorResultType()},
-                form=form,
-            )
-        )
-
-    instruction(
-        "v_cmp_class_f32",
-        temp("subnormal"),
-        role="mask",
-        input=source,
-        classes=temp("classes"),
-    )
-    instruction(
-        "v_mul_f32.lit", temp("scaled"), rhs=source, immediates={"imm32": 0x4B800000}
-    )  # 2^24
-    instruction(
-        "v_cndmask_b32",
-        temp("radicand"),
-        false_value=source,
-        true_value=temp("scaled"),
-        mask=temp("subnormal"),
-    )
-    instruction("v_sqrt_f32", temp("root"), input=temp("radicand"))
-    instruction(
-        "v_mul_f32.lit",
-        temp("unscaled"),
-        rhs=temp("root"),
-        immediates={"imm32": 0x39800000},
-    )  # 2^-12
-    instruction(
-        "v_cndmask_b32",
-        ValueRef.result("result"),
-        false_value=temp("root"),
-        true_value=temp("unscaled"),
-        mask=temp("subnormal"),
-    )
-    return DescriptorRule(
-        source_op=source_op,
-        descriptor=descriptors["v_sqrt_f32"],
-        report_key=f"amdgpu.{source_op.name.replace('.', '_')}.strategy.scaled_f32",
-        guards=(
-            *(Guard.value_type(field, type_pattern) for field in ("input", "result")),
-            Guard.value_materializable("input", REGISTERS_VGPR_MATERIALIZER.name),
-            *(
-                Guard.descriptor_available(descriptor)
-                for descriptor in descriptors.values()
-            ),
-        ),
-        emit=tuple(emit),
-    )
 
 
 def _sqrtf_exact_f64_rule(descriptor_set: DescriptorSet) -> DescriptorRule:
@@ -323,6 +223,15 @@ def root_rules(descriptors: DescriptorSet) -> tuple[DescriptorRule, ...]:
             )
         )
         if scaled:
-            rules.append(_sqrtf_scaled_f32_rule(descriptors, source_op, type_pattern))
+            rules.append(
+                scaled_f32_unary_rule(
+                    descriptors,
+                    source_op,
+                    type_pattern,
+                    native="v_sqrt_f32",
+                    restore="v_mul_f32.lit",
+                    correction_bits=0x39800000,
+                )
+            )
     rules.append(_sqrtf_exact_f64_rule(descriptors))
     return tuple(rules)

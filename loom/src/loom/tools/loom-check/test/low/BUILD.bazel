@@ -66,6 +66,7 @@ loom_cc_library(
         "//loom/src/loom/codegen/low/schedule:json",
         "//loom/src/loom/format/text:printer",
         "//loom/src/loom/ir",
+        "//loom/src/loom/ops:op_defs",
         "//loom/src/loom/target:low_packet_diagnostics",
         "//loom/src/loom/target:provider",
         "//loom/src/loom/target/reporting:format",

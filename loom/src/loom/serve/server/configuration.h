@@ -150,8 +150,8 @@ typedef struct loom_serve_model_configuration_t {
   // Owned namespace after cold card resolution; sources borrows this value.
   // NULL while a local card reference is pending or for direct declarations.
   loom_runtime_sources_t* resolved_sources;
-  // Owned deployment JSON while a card reference awaits cold resolution.
-  // Retains authored overrides until canonical defaults are available.
+  // Owned restart declaration, including the original source namespace. Cold
+  // card resolution and catalog export consume the same authored overrides.
   iree_string_view_t document;
   // Owned JSON object interpreted by the source prepare program.
   iree_string_view_t options;
@@ -237,6 +237,14 @@ iree_status_t loom_serve_model_configuration_load(
     iree_string_view_t path, iree_string_view_t preset,
     iree_allocator_t host_allocator,
     loom_serve_model_configuration_t* out_model);
+
+// Reads a versioned catalog of managed deployment declarations. Success
+// transfers the array and its entries to the caller. On failure both outputs
+// are empty. The file and referenced model assets are read-only inputs.
+iree_status_t loom_serve_model_catalog_load(
+    iree_string_view_t path, iree_host_size_t capacity,
+    iree_allocator_t allocator, iree_host_size_t* out_count,
+    loom_serve_model_configuration_t** out_entries);
 
 // Resolves this deployment's device against the caller's immutable group keys.
 // Omission is accepted only with exactly one device. Both explicit and implied

@@ -11,15 +11,14 @@ low.func.def target<spirv.logical.core> abi(shader_entry_point) @copy(%source: r
   %17 = OpConstant.offset64 1
   low.scf.for unsigned [%16 to %byte_length step %17] do(%18: reg<spirv.offset64>) {
     %19 = OpIAdd.offset64 %source_offset, %18
-    %20 = OpPtrAccessChain.storage_buffer.raw_u8.byte_offset %source, %19
-    %21 = OpLoad.storage_buffer.raw_u8 %20
-    %22 = OpUConvert.raw_u8.u32 %21
+    %20 = OpPtrAccessChain.storage_buffer.u8.byte_offset %source, %19
+    %21 = OpLoad.storage_buffer.u8 %20
+    %22 = OpUConvert.storage_buffer.u8.u32 %21
     %23 = OpBitcast.u32.i32 %22
     %24 = OpIAdd.offset64 %target_offset, %18
-    %25 = OpPtrAccessChain.storage_buffer.raw_u8.byte_offset %target, %24
-    %26 = OpBitcast.i32.u32 %23
-    %27 = OpUConvert.u32.raw_u8 %26
-    OpStore.storage_buffer.raw_u8 %25, %27
+    %25 = OpPtrAccessChain.storage_buffer.u8.byte_offset %target, %24
+    %26 = OpUConvert.storage_buffer.i32.u8 %23
+    OpStore.storage_buffer.u8 %25, %26
   }
   return
 }
@@ -39,14 +38,13 @@ low.func.def target<spirv.logical.core> abi(shader_entry_point) @fill(%pattern: 
   %22 = OpConstant.i32 24
   %25 = low.scf.for unsigned [%19 to %byte_length step %20] iter_args(%pattern: reg<spirv.id : i32>) -> (reg<spirv.id : i32>) do(%23: reg<spirv.offset64>, %24: reg<spirv.id : i32>) {
     %26 = OpIAdd.offset64 %target_offset, %23
-    %27 = OpPtrAccessChain.storage_buffer.raw_u8.byte_offset %target, %26
-    %28 = OpBitcast.i32.u32 %24
-    %29 = OpUConvert.u32.raw_u8 %28
-    OpStore.storage_buffer.raw_u8 %27, %29
-    %30 = OpShiftRightLogical %24, %21
-    %31 = OpShiftLeftLogical %24, %22
-    %32 = OpBitwiseOr %30, %31
-    low.scf.yield %32 : reg<spirv.id : i32>
+    %27 = OpPtrAccessChain.storage_buffer.u8.byte_offset %target, %26
+    %28 = OpUConvert.storage_buffer.i32.u8 %24
+    OpStore.storage_buffer.u8 %27, %28
+    %29 = OpShiftRightLogical %24, %21
+    %30 = OpShiftLeftLogical %24, %22
+    %31 = OpBitwiseOr %29, %30
+    low.scf.yield %31 : reg<spirv.id : i32>
   }
   return
 }
@@ -72,14 +70,14 @@ low.func.def target<spirv.logical.core> abi(shader_entry_point) @compare(%lhs: r
     low.scf.condition %56, %45, %46, %47 : reg<spirv.id : i1>, reg<spirv.offset64>, reg<spirv.id : i32>, reg<spirv.id : i32>
   } do(%51: reg<spirv.offset64>, %52: reg<spirv.id : i32>, %53: reg<spirv.id : i32>) {
     %57 = OpIAdd.offset64 %lhs_offset, %51
-    %58 = OpPtrAccessChain.storage_buffer.raw_u8.byte_offset %lhs, %57
-    %59 = OpLoad.storage_buffer.raw_u8 %58
-    %60 = OpUConvert.raw_u8.u32 %59
+    %58 = OpPtrAccessChain.storage_buffer.u8.byte_offset %lhs, %57
+    %59 = OpLoad.storage_buffer.u8 %58
+    %60 = OpUConvert.storage_buffer.u8.u32 %59
     %61 = OpBitcast.u32.i32 %60
     %62 = OpIAdd.offset64 %rhs_offset, %51
-    %63 = OpPtrAccessChain.storage_buffer.raw_u8.byte_offset %rhs, %62
-    %64 = OpLoad.storage_buffer.raw_u8 %63
-    %65 = OpUConvert.raw_u8.u32 %64
+    %63 = OpPtrAccessChain.storage_buffer.u8.byte_offset %rhs, %62
+    %64 = OpLoad.storage_buffer.u8 %63
+    %65 = OpUConvert.storage_buffer.u8.u32 %64
     %66 = OpBitcast.u32.i32 %65
     %67 = OpIAdd.offset64 %51, %44
     low.scf.yield %67, %61, %66 : reg<spirv.offset64>, reg<spirv.id : i32>, reg<spirv.id : i32>
@@ -115,14 +113,13 @@ low.func.def target<spirv.logical.core> abi(shader_entry_point) @aligned_copy(%s
     %29 = OpPtrAccessChain.storage_buffer.i32.byte_offset %destination, %26
     OpStore.storage_buffer.i32 %29, %28
   }
-  %30 = OpPtrAccessChain.storage_buffer.raw_u8.byte_offset %source, %24
-  %31 = OpLoad.storage_buffer.raw_u8 %30
-  %32 = OpUConvert.raw_u8.u32 %31
+  %30 = OpPtrAccessChain.storage_buffer.u8.byte_offset %source, %24
+  %31 = OpLoad.storage_buffer.u8 %30
+  %32 = OpUConvert.storage_buffer.u8.u32 %31
   %33 = OpBitcast.u32.i32 %32
-  %34 = OpPtrAccessChain.storage_buffer.raw_u8.byte_offset %destination, %24
-  %35 = OpBitcast.i32.u32 %33
-  %36 = OpUConvert.u32.raw_u8 %35
-  OpStore.storage_buffer.raw_u8 %34, %36
+  %34 = OpPtrAccessChain.storage_buffer.u8.byte_offset %destination, %24
+  %35 = OpUConvert.storage_buffer.i32.u8 %33
+  OpStore.storage_buffer.u8 %34, %35
   return
 }
 
@@ -145,10 +142,9 @@ low.func.def target<spirv.logical.core> abi(shader_entry_point) @aligned_fill(%p
     %20 = OpPtrAccessChain.storage_buffer.i32.byte_offset %destination, %19
     OpStore.storage_buffer.i32 %20, %pattern
   }
-  %21 = OpPtrAccessChain.storage_buffer.raw_u8.byte_offset %destination, %17
-  %22 = OpBitcast.i32.u32 %pattern
-  %23 = OpUConvert.u32.raw_u8 %22
-  OpStore.storage_buffer.raw_u8 %21, %23
+  %21 = OpPtrAccessChain.storage_buffer.u8.byte_offset %destination, %17
+  %22 = OpUConvert.storage_buffer.i32.u8 %pattern
+  OpStore.storage_buffer.u8 %21, %22
   return
 }
 
@@ -186,13 +182,13 @@ low.func.def target<spirv.logical.core> abi(shader_entry_point) @aligned_compare
   }
   %86 = OpIEqual %73, %74
   %87, %88 = low.scf.if %86 -> (reg<spirv.id : i32>, reg<spirv.id : i32>) {
-    %89 = OpPtrAccessChain.storage_buffer.raw_u8.byte_offset %source, %67
-    %90 = OpLoad.storage_buffer.raw_u8 %89
-    %91 = OpUConvert.raw_u8.u32 %90
+    %89 = OpPtrAccessChain.storage_buffer.u8.byte_offset %source, %67
+    %90 = OpLoad.storage_buffer.u8 %89
+    %91 = OpUConvert.storage_buffer.u8.u32 %90
     %92 = OpBitcast.u32.i32 %91
-    %93 = OpPtrAccessChain.storage_buffer.raw_u8.byte_offset %destination, %67
-    %94 = OpLoad.storage_buffer.raw_u8 %93
-    %95 = OpUConvert.raw_u8.u32 %94
+    %93 = OpPtrAccessChain.storage_buffer.u8.byte_offset %destination, %67
+    %94 = OpLoad.storage_buffer.u8 %93
+    %95 = OpUConvert.storage_buffer.u8.u32 %94
     %96 = OpBitcast.u32.i32 %95
     low.scf.yield %92, %96 : reg<spirv.id : i32>, reg<spirv.id : i32>
   } else {
@@ -249,14 +245,13 @@ low.func.def target<spirv.logical.core> abi(shader_entry_point) @dynamic_aligned
   }
   %36 = OpConstant.offset64 1
   low.scf.for unsigned [%30 to %length step %36] do(%37: reg<spirv.offset64>) {
-    %38 = OpPtrAccessChain.storage_buffer.raw_u8.byte_offset %source, %37
-    %39 = OpLoad.storage_buffer.raw_u8 %38
-    %40 = OpUConvert.raw_u8.u32 %39
+    %38 = OpPtrAccessChain.storage_buffer.u8.byte_offset %source, %37
+    %39 = OpLoad.storage_buffer.u8 %38
+    %40 = OpUConvert.storage_buffer.u8.u32 %39
     %41 = OpBitcast.u32.i32 %40
-    %42 = OpPtrAccessChain.storage_buffer.raw_u8.byte_offset %destination, %37
-    %43 = OpBitcast.i32.u32 %41
-    %44 = OpUConvert.u32.raw_u8 %43
-    OpStore.storage_buffer.raw_u8 %42, %44
+    %42 = OpPtrAccessChain.storage_buffer.u8.byte_offset %destination, %37
+    %43 = OpUConvert.storage_buffer.i32.u8 %41
+    OpStore.storage_buffer.u8 %42, %43
   }
   return
 }

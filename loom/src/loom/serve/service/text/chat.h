@@ -12,6 +12,8 @@
 #include "loom/runtime/program/program.h"
 #include "loom/serve/service/reasoning.h"
 #include "loom/serve/service/text/media.h"
+#include "loom/serve/service/text/request.h"
+#include "loom/serve/service/text/response.h"
 #include "loom/serve/service/text/tool_calls.h"
 
 #ifdef __cplusplus
@@ -131,16 +133,6 @@ iree_status_t loom_serve_text_chat_prepare_input(
     loom_serve_text_media_span_t** out_media_spans,
     iree_host_size_t* out_media_span_count);
 
-enum loom_serve_text_chat_flag_bits_e {
-  // Publish incremental semantic spans; HTTP encodes them as SSE events.
-  LOOM_SERVE_TEXT_CHAT_FLAG_STREAM = 1u << 0,
-  // Append a final usage chunk and include usage:null on preceding chunks.
-  LOOM_SERVE_TEXT_CHAT_FLAG_INCLUDE_USAGE = 1u << 1,
-  // The caller selected an output limit that must fit the complete input.
-  LOOM_SERVE_TEXT_CHAT_FLAG_EXPLICIT_MAX_TOKENS = 1u << 2,
-};
-typedef uint32_t loom_serve_text_chat_flags_t;
-
 // One validated chat request. The prompt owns its canonical rendered
 // text; tool and encoded-image views borrow the consumer-owned request body.
 typedef struct loom_serve_text_chat_t {
@@ -167,7 +159,7 @@ typedef struct loom_serve_text_chat_t {
   // Preparation fits the deployment default to the input before admission.
   iree_host_size_t max_tokens;
   // Validated request options.
-  loom_serve_text_chat_flags_t flags;
+  loom_serve_text_request_flags_t flags;
   // Declared tools borrowing the request body, independent of this turn's
   // choice.
   iree_string_view_t tool_schemas;
@@ -209,6 +201,20 @@ iree_status_t loom_serve_text_chat_initialize(
     iree_host_size_t default_max_tokens, iree_allocator_t host_allocator,
     loom_serve_text_chat_t* out_chat);
 void loom_serve_text_chat_deinitialize(loom_serve_text_chat_t* chat);
+
+// Infallibly initializes storage shared by chat and raw-completion request
+// parsing. This does not render input or resolve source request options. The
+// caller deinitializes out_chat after its parsing transaction completes.
+void loom_serve_text_chat_initialize_storage(
+    const loom_serve_text_chat_policy_t* policy,
+    iree_host_size_t default_max_tokens, iree_allocator_t host_allocator,
+    loom_serve_text_chat_t* out_chat);
+
+// Resolves source-owned execution options from the complete original request.
+// The initialized request retains the returned opaque buffer through row bind.
+iree_status_t loom_serve_text_chat_resolve_options(loom_serve_text_chat_t* chat,
+                                                   iree_string_view_t body,
+                                                   uint64_t request_id);
 
 // Source output phase. Final text releases incomplete marker prefixes; complete
 // tool syntax remains withheld for structured parsing in either phase.
@@ -351,70 +357,21 @@ iree_status_t loom_serve_text_chat_complete(
     loom_serve_text_chat_completion_t* inout_completion,
     loom_serve_text_chat_completion_failure_t* out_failure);
 
-// Completed model work and host-observed request intervals. Durations exclude
-// transport publication and are copied through every service consumer. Partial
-// response publications contain the completed work observed so far; the final
-// response is immutable.
-typedef struct loom_serve_text_chat_timings_t {
-  // Time awaiting service admission before model request processing began.
-  iree_duration_t queue_duration;
-  // Admission through the first host-observed selected-output group.
-  iree_duration_t prompt_duration;
-  // First through last distinct host-observed selected-output group.
-  iree_duration_t decode_duration;
-  // Uncached caller input tokens consumed by completed prefill work.
-  iree_host_size_t processed_input_tokens;
-  // Selected outputs after the initial group with observable decode time.
-  iree_host_size_t timed_output_tokens;
-  // Source-reported speculative candidates; valid only when counts are known.
-  iree_host_size_t proposed_draft_tokens;
-  // Candidate inputs accepted by target verification.
-  iree_host_size_t accepted_draft_tokens;
-  // True when every contributing source result reported its proposal count.
-  bool draft_counts_known;
-} loom_serve_text_chat_timings_t;
-
-// Borrowed output metadata copied from a session at each publication. Identity
-// and creation time remain fixed across a response; counters include only
-// committed tokens, never rejected speculative predictions.
-typedef struct loom_serve_text_chat_response_t {
-  // Deployment identity borrowed for the encoder call.
-  iree_string_view_t model_name;
-  // Server-assigned request identity shared by every chunk and tool call.
-  uint64_t request_id;
-  // Wall-clock Unix seconds at response creation, shared by all chunks.
-  int64_t created_unix_seconds;
-  // Validated request output options.
-  loom_serve_text_chat_flags_t flags;
-  // Complete client transcript accounting, independent of output format.
-  struct {
-    // Total input tokens, including any retained prefix.
-    iree_host_size_t input_tokens;
-    // Input tokens reused from retained state.
-    iree_host_size_t cached_tokens;
-    // Selected output tokens, including a terminal EOS prediction.
-    iree_host_size_t output_tokens;
-  } usage;
-  // Completed work and request-observed model intervals.
-  loom_serve_text_chat_timings_t timings;
-} loom_serve_text_chat_response_t;
-
 // Appends one SSE chat event. Delta is already serialized JSON; finish_reason
 // is empty for nonterminal events. Requested usage is null until the final
 // usage-only chunk, emitted by chat_usage.
 iree_status_t loom_serve_text_chat_event(
-    const loom_serve_text_chat_response_t* response, iree_string_view_t delta,
+    const loom_serve_text_response_t* response, iree_string_view_t delta,
     iree_string_view_t finish_reason, iree_string_builder_t* output);
 iree_status_t loom_serve_text_chat_usage(
-    const loom_serve_text_chat_response_t* response,
-    iree_string_builder_t* output);
+    const loom_serve_text_response_t* response, iree_string_builder_t* output);
 
 // Appends a complete JSON chat response, without HTTP headers. Content is
 // decoded answer text; reasoning is independently decoded thought text and is
 // omitted from the wire when empty. tool_calls is the validated table or NULL
 // when no tools were produced. Nonstreamed completions always include usage.
 iree_status_t loom_serve_text_chat_response(
-    const loom_serve_text_chat_response_t* response, iree_string_view_t content,
+    const loom_serve_text_response_t* response, iree_string_view_t content,
     iree_string_view_t reasoning,
     const loom_serve_text_tool_calls_t* tool_calls,
     iree_string_view_t finish_reason, iree_string_builder_t* output);

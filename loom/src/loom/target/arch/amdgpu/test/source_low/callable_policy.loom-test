@@ -253,9 +253,8 @@ low.func.def public target<amdgpu.gfx11.generic.core>(@target) abi(hal_kernel) @
   %41 = s_mov_b32 5
   %limit = concat(%41, %32) : (reg<amdgpu.sgpr>, reg<amdgpu.sgpr>) -> reg<amdgpu.sgpr x2>
   %44 = v_cmp_lt_u64 %selector, %limit
-  %47 = v_mov_b32_copy %41
-  %48 = v_cndmask_b32 %47, %36, %44
-  %value = low.func.call pure @increment(%48) : (reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr>)
+  %46 = v_cndmask_b32_src0_inline %36, %44 {false_value = 5}
+  %value = low.func.call pure @increment(%46) : (reg<amdgpu.vgpr>) -> (reg<amdgpu.vgpr>)
   return %value
 }
 

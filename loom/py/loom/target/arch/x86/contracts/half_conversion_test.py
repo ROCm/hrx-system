@@ -32,12 +32,11 @@ def test_half_conversion_covers_scalar_and_each_native_packet(evex: bool) -> Non
             if guard.kind is GuardKind.VALUE_TYPE
         }
         cells.add((types["input"], types["result"]))
-        if types["input"].kind == "vector":
-            assert any(
-                guard.kind is GuardKind.DESCRIPTOR_AVAILABLE
-                and guard.descriptor == rule.descriptor
-                for guard in rule.guards
-            )
+        assert any(
+            guard.kind is GuardKind.DESCRIPTOR_AVAILABLE
+            and guard.descriptor == rule.descriptor
+            for guard in rule.guards
+        )
         for emit in rule.emit:
             if emit.descriptor.mnemonic == "vmovd":
                 prefix = "x86.avx512." if evex else "x86.avx2."
