@@ -23,21 +23,21 @@ loom_target_contract_file_family(
         "--shared-strings-public-header=loom/target/arch/x86/contracts/instruction_strings.h",
         "--shared-strings-symbol=loom_x86_instruction_strings",
         "--contract-index=LOOM_X86_SCALAR_CONTRACT:x86.bmi2,x86.scalar,x86.scalar.read_memory",
-        "--contract-index=LOOM_X86_AVX2_CONTRACT:x86.scalar,x86.scalar.read_memory,x86.vector.read_memory,x86.avx2",
+        "--contract-index=LOOM_X86_AVX2_CONTRACT:x86.scalar,x86.scalar.read_memory,x86.vector.read_memory,x86.avx2,x86.avx2.half",
         "--contract-index=LOOM_X86_AVX512_CONTRACT:x86.scalar,x86.scalar.read_memory,x86.vector.read_memory,x86.avx2,x86.avx512",
         "--contract-index=LOOM_X86_PACKED_DOT_CONTRACT:x86.packed_dot",
-        "--contract-index=LOOM_X86_AVX2_FEATURES_CONTRACT:x86.bmi2,x86.scalar,x86.scalar.read_memory,x86.vector.read_memory,x86.avx2,x86.f16c,x86.avx_ne_convert,x86.packed_dot",
+        "--contract-index=LOOM_X86_AVX2_FEATURES_CONTRACT:x86.bmi2,x86.scalar,x86.scalar.read_memory,x86.vector.read_memory,x86.avx2,x86.avx2.half,x86.avx_ne_convert,x86.packed_dot",
         "--contract-index=LOOM_X86_AVX512_FEATURES_CONTRACT:x86.bmi2,x86.scalar,x86.scalar.read_memory,x86.vector.read_memory,x86.avx2,x86.avx512,x86.avx512_fp16,x86.avx_ne_convert,x86.avx512_bf16,x86.packed_dot",
     ],
     comment = "Generating x86 contract table families",
     fragments = {
         "avx2": "x86.avx2",
+        "avx2_half": "x86.avx2.half",
         "avx512": "x86.avx512",
         "avx512_bf16": "x86.avx512_bf16",
         "avx512_fp16": "x86.avx512_fp16",
         "avx_ne_convert": "x86.avx_ne_convert",
         "bmi2": "x86.bmi2",
-        "f16c": "x86.f16c",
         "packed_dot": "x86.packed_dot",
         "scalar": "x86.scalar",
         "scalar_read_memory": "x86.scalar.read_memory",
@@ -115,6 +115,17 @@ loom_target_contract_cc_libraries(
 )
 
 loom_target_contract_cc_libraries(
+    name = "avx2_half",
+    contract_deps = ["//loom/src/loom/target:contract"],
+    lower_rule_deps = [
+        ":instruction_strings",
+        "//loom/src/loom/codegen/low/lower",
+        "//loom/src/loom/ops/scalar",
+        "//loom/src/loom/ops/vector",
+    ],
+)
+
+loom_target_contract_cc_libraries(
     name = "avx512",
     contract_deps = ["//loom/src/loom/target:contract"],
     lower_rule_deps = [
@@ -163,17 +174,6 @@ loom_target_contract_cc_libraries(
 )
 
 loom_target_contract_cc_libraries(
-    name = "f16c",
-    contract_deps = ["//loom/src/loom/target:contract"],
-    lower_rule_deps = [
-        ":instruction_strings",
-        "//loom/src/loom/codegen/low/lower",
-        "//loom/src/loom/ops/scalar",
-        "//loom/src/loom/ops/vector",
-    ],
-)
-
-loom_target_contract_cc_libraries(
     name = "packed_dot",
     contract_deps = ["//loom/src/loom/target:contract"],
     lower_rule_deps = [
@@ -186,6 +186,8 @@ loom_cc_library(
     name = "contracts",
     hdrs = [
         "avx2.h",
+        "avx2_half.h",
+        "avx2_half_lower_rules.h",
         "avx2_lower_rules.h",
         "avx512.h",
         "avx512_bf16.h",
@@ -197,8 +199,6 @@ loom_cc_library(
         "avx_ne_convert_lower_rules.h",
         "bmi2.h",
         "bmi2_lower_rules.h",
-        "f16c.h",
-        "f16c_lower_rules.h",
         "packed_dot.h",
         "packed_dot_lower_rules.h",
         "scalar.h",
@@ -210,6 +210,8 @@ loom_cc_library(
     ],
     deps = [
         ":avx2",
+        ":avx2_half",
+        ":avx2_half_lower_rules",
         ":avx2_lower_rules",
         ":avx512",
         ":avx512_bf16",
@@ -221,8 +223,6 @@ loom_cc_library(
         ":avx_ne_convert_lower_rules",
         ":bmi2",
         ":bmi2_lower_rules",
-        ":f16c",
-        ":f16c_lower_rules",
         ":packed_dot",
         ":packed_dot_lower_rules",
         ":scalar",
