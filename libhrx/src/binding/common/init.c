@@ -485,6 +485,33 @@ static const char* iree_hal_streaming_gpu_driver_name(void) {
   return (value && value[0]) ? value : "amdgpu";
 }
 
+// Returns the number of compute queues each GPU device provisions up front, or
+// zero to keep the driver's default (`queue_count`, four on AMD GPUs). Streams
+// acquire further queues on demand, so a HIP process that creates its own
+// concurrent streams can lower this to bound its total hardware queue count.
+static iree_status_t iree_hal_streaming_gpu_queue_count(
+    uint32_t* out_queue_count) {
+  *out_queue_count = 0;
+  const char* value = getenv("HRX_GPU_QUEUE_COUNT");
+  if (!value || !value[0]) {
+    return iree_ok_status();
+  }
+  // Decimal digits only: strtoul would accept signs, spaces and suffixes.
+  uint64_t queue_count = 0;
+  for (const char* c = value; *c && queue_count <= UINT32_MAX; ++c) {
+    queue_count =
+        *c >= '0' && *c <= '9' ? queue_count * 10 + (*c - '0') : UINT64_MAX;
+  }
+  if (queue_count == 0 || queue_count > UINT32_MAX) {
+    return iree_make_status(
+        IREE_STATUS_INVALID_ARGUMENT,
+        "invalid HRX_GPU_QUEUE_COUNT '%s' (expected a positive integer)",
+        value);
+  }
+  *out_queue_count = (uint32_t)queue_count;
+  return iree_ok_status();
+}
+
 static const char* iree_hal_streaming_profile_file_path(void) {
   const char* value = getenv("HRX_PROFILE_FILE");
   return (value && value[0]) ? value : NULL;
@@ -577,6 +604,8 @@ static iree_status_t iree_hal_streaming_device_group_create(
         "unknown HRX_GPU_DRIVER '%s' (expected amdgpu, rdna, or cdna)",
         driver_name);
   }
+  uint32_t queue_count = 0;
+  IREE_RETURN_IF_ERROR(iree_hal_streaming_gpu_queue_count(&queue_count));
   const iree_allocator_t allocator = runtime->host_allocator;
   const iree_string_view_t scheme = iree_make_cstring_view(driver_name);
   iree_hal_driver_t* driver = NULL;
@@ -620,6 +649,10 @@ static iree_status_t iree_hal_streaming_device_group_create(
     status = iree_string_builder_append_format(
         &uris[i], "%s://%.*s", driver_name, (int)infos[i].path.size,
         infos[i].path.data);
+    if (iree_status_is_ok(status) && queue_count) {
+      status = iree_string_builder_append_format(
+          &uris[i], "?queue_count=%" PRIu32, queue_count);
+    }
     params[i].uri = iree_string_builder_buffer(&uris[i]);
     params[i].completion_wait_flags = HRX_WAIT_FLAG_YIELD;
   }

@@ -142,6 +142,15 @@ architecture family. The
 [CTS guide](cts/README.md#selecting-the-runtime-and-device) describes device
 selection and how to identify the implementation under test.
 
+Each GPU device provisions the AMD GPU HAL's default inventory of compute
+queues (`queue_count`, four). Streams that need a queue of their own, such as
+streams with a non-default priority, acquire further queues on demand.
+`HRX_GPU_QUEUE_COUNT=<n>` provisions `n` queues instead; the HIP binding itself
+uses only the first one, plus a second one for bulk context copies. Some
+drivers keep a GPU busy while a process holds more compute queues than the
+hardware has slots (nine queues on gfx1100), so an application that creates its
+own concurrent streams can set `HRX_GPU_QUEUE_COUNT=1` to stay under that limit.
+
 HIP's automatic scheduling mode favors active waiting for low-latency stream
 synchronization. `hipDeviceScheduleYield` performs a bounded observation period
 before blocking; `hipDeviceScheduleBlockingSync` blocks directly. These flags
