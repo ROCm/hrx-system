@@ -71,28 +71,12 @@ static bool loom_spirv_source_type_is_fp8(loom_type_t type) {
          scalar_type == LOOM_SCALAR_TYPE_F8E5M2;
 }
 
-// Software floating formats use one integer payload per component. Only
-// the scalar and ordinary SPIR-V vector shapes have such a register.
 static loom_type_t loom_spirv_payload_type(loom_type_t source_type,
                                            uint64_t features) {
-  loom_scalar_type_t element;
-  switch (loom_type_element_type(source_type)) {
-    case LOOM_SCALAR_TYPE_BF16:
-      if (features & LOOM_SPIRV_FEATURE_BFLOAT16_TYPE_KHR) {
-        return loom_type_none();
-      }
-      element = LOOM_SCALAR_TYPE_I32;
-      break;
-    case LOOM_SCALAR_TYPE_F8E4M3:
-    case LOOM_SCALAR_TYPE_F8E5M2:
-      if (loom_type_is_vector(source_type) &&
-          !(features & LOOM_SPIRV_FEATURE_INT8)) {
-        return loom_type_none();
-      }
-      element = LOOM_SCALAR_TYPE_I8;
-      break;
-    default:
-      return loom_type_none();
+  const loom_scalar_type_t element =
+      loom_spirv_payload_element(loom_type_element_type(source_type), features);
+  if (element == LOOM_SCALAR_TYPE_NONE) {
+    return loom_type_none();
   }
   if (loom_type_is_scalar(source_type)) {
     return loom_type_scalar(element);
@@ -137,13 +121,14 @@ static bool loom_spirv_bitstream_packet_carrier_supported(
       return true;
     }
     source_type = loom_type_scalar(element_type);
-  } else if (loom_type_element_type(source_type) == LOOM_SCALAR_TYPE_BF16 &&
-             !iree_all_bits_set(loom_target_facts_bundle(target_facts)
-                                    ->config->contract_feature_bits,
-                                LOOM_SPIRV_FEATURE_BFLOAT16_TYPE_KHR)) {
-    // Each software BF16 lane occupies a full i32 register component. It
-    // cannot act as a packed bit string with 16 bits per component.
-    return false;
+  } else {
+    const uint64_t features =
+        loom_target_facts_bundle(target_facts)->config->contract_feature_bits;
+    // A word per narrow component cannot alias a packed bit string.
+    if (loom_spirv_payload_element(loom_type_element_type(source_type),
+                                   features) == LOOM_SCALAR_TYPE_I32) {
+      return false;
+    }
   }
   loom_spirv_value_type_t value_type = {0};
   return loom_spirv_value_type_from_loom_type(source_type, &value_type);

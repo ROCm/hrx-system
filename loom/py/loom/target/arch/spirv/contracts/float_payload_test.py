@@ -8,7 +8,6 @@ from loom.dialect.scalar import conversion
 from loom.dialect.scf import defs as scf
 from loom.dialect.vector import defs as vector
 from loom.target.arch.spirv.contracts.bfloat import (
-    bfloat_carrier_memory_rules,
     bfloat_to_f32_emits,
     bfloat_widen_rules,
 )
@@ -16,6 +15,7 @@ from loom.target.arch.spirv.contracts.float8 import float8_narrow_rules
 from loom.target.arch.spirv.contracts.logical_core import (
     SPIRV_LOGICAL_CORE_CONTRACT_FRAGMENT,
 )
+from loom.target.arch.spirv.contracts.narrow_payload import narrow_payload_memory_rules
 from loom.target.arch.spirv.descriptors import SPIRV_LOGICAL_CORE_DESCRIPTOR_SET
 from loom.target.arch.spirv.features import feature_bits_value
 from loom.target.contracts import DescriptorRule, GuardKind, ValueProjectKind, ValueRef
@@ -41,9 +41,9 @@ def test_float_constants_and_selection_cover_native_and_payload_types() -> None:
     constants = _payload_rules(conversion.scalar_constant, "result")
     selects = _payload_rules(scf.scf_select, "result")
     expected = {
-        "f8E4M3": ("i8",),
-        "f8E5M2": ("i8",),
-        "f16": ("f16",),
+        "f8E4M3": ("i8", "i32"),
+        "f8E5M2": ("i8", "i32"),
+        "f16": ("f16", "i32"),
         "bf16": ("bf16", "i32"),
         "f32": ("f32",),
         "f64": ("f64",),
@@ -62,16 +62,17 @@ def test_float_constants_and_selection_cover_native_and_payload_types() -> None:
 def test_singleton_constants_and_selection_preserve_native_feature_priority() -> None:
     for source_op in (vector.vector_splatf, scf.scf_select):
         rules = _payload_rules(source_op, "result", kind="vector", lanes=1)
-        for native_bfloat in (False, True):
-            features = feature_bits_value(
-                ("vulkan_shader", "int8", "float16", "float64")
-                + (("bfloat16_type_khr",) if native_bfloat else ())
-            )
+        for optional, byte, half, brain in (
+            ((), "i32", "i32", "i32"),
+            (("int8", "float16"), "i8", "f16", "i32"),
+            (("bfloat16_type_khr",), "i32", "i32", "bf16"),
+        ):
+            features = feature_bits_value(("vulkan_shader", "float64", *optional))
             for element, carrier in (
-                ("f8E4M3", "i8"),
-                ("f8E5M2", "i8"),
-                ("bf16", "bf16" if native_bfloat else "i32"),
-                ("f16", "f16"),
+                ("f8E4M3", byte),
+                ("f8E5M2", byte),
+                ("bf16", brain),
+                ("f16", half),
                 ("f32", "f32"),
                 ("f64", "f64"),
             ):
@@ -93,30 +94,27 @@ def test_singleton_constants_and_selection_preserve_native_feature_priority() ->
                     assert immediate.kind is ValueProjectKind.FLOAT_BITS
 
 
-def test_bfloat_memory_conversions_follow_the_storage_class() -> None:
-    rules = bfloat_carrier_memory_rules()
-    assert len(rules) == 6  # Global and both Workgroup coordinate forms, R/W.
+def test_payload_memory_conversions_follow_the_storage_class() -> None:
+    rules = narrow_payload_memory_rules()
     seen = set()
     for rule in rules:
         memory = next(step for step in rule.emit if step.source_memory is not None)
         constraint = memory.source_memory
-        address = memory.source_memory_address_materializer
-        seen.add(
-            (rule.source_op.name, constraint.memory_spaces, address.coordinate_type)
-        )
-        assert constraint.element_byte_count == 2
-        assert constraint.minimum_alignment == 2
+        size = constraint.element_byte_count
+        seen.add((rule.source_op.name, "workgroup" in constraint.memory_spaces, size))
+        assert constraint.minimum_alignment == size
         if "workgroup" not in constraint.memory_spaces:
-            assert memory.descriptor.key.endswith(".storage_buffer.u16")
+            suffix = f"u{size * 8}"
+            assert memory.descriptor.key.endswith(f".storage_buffer.{suffix}")
             if rule.source_op.name == "view.load":
                 assert tuple(step.descriptor.key for step in rule.emit[1:]) == (
-                    "spirv.op_u_convert.storage_buffer.u16.u32",
+                    f"spirv.op_u_convert.storage_buffer.{suffix}.u32",
                     "spirv.op_bitcast.u32.i32",
                 )
             else:
                 assert (
                     rule.emit[0].descriptor.key
-                    == "spirv.op_u_convert.storage_buffer.i32.u16"
+                    == f"spirv.op_u_convert.storage_buffer.i32.{suffix}"
                 )
             continue
         assert memory.descriptor.key.endswith(".workgroup.i16")
@@ -128,7 +126,11 @@ def test_bfloat_memory_conversions_follow_the_storage_class() -> None:
             )
         else:
             assert rule.emit[0].descriptor.key == "spirv.op_s_convert.i32.i16"
-    assert len(seen) == 6
+    assert seen == {
+        (op, local, size)
+        for op in ("view.load", "view.store")
+        for local, size in ((False, 1), (False, 2), (True, 2))
+    }
 
 
 def test_bfloat_widening_preserves_payloads_without_optional_float_controls() -> None:
@@ -173,12 +175,20 @@ def test_bfloat_to_float8_reuses_the_exact_widening_path() -> None:
         for rule in float8_narrow_rules()
         if rule.report_key.startswith("exact_bfloat16_")
     )
-    assert len(rules) == 4
-    for rule, native_input in zip(rules, (True, True, False, False), strict=True):
+    seen = set()
+    for rule in rules:
         rule.validate(SPIRV_LOGICAL_CORE_DESCRIPTOR_SET)
+        native_input = rule.emit[0].descriptor.key.endswith("v2bf16")
         prefix = bfloat_to_f32_emits(
             ValueRef.operand("input"),
             ValueRef.temporary("wide_input"),
             native_input=native_input,
         )
         assert rule.emit[: len(prefix)] == prefix
+        seen.add((rule.report_key, native_input, rule.descriptor.key.endswith(".i8")))
+    assert seen == {
+        (f"exact_bfloat16_to_{fmt}", native, byte)
+        for fmt in ("f8e4m3", "f8e5m2")
+        for native in (False, True)
+        for byte in (False, True)
+    }

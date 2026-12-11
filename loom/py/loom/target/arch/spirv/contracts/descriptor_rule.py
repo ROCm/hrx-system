@@ -134,7 +134,12 @@ class IntegerRecipe:
         )
 
     def import_float_bits(
-        self, value: ValueRef, element: str, bit_width: int
+        self,
+        value: ValueRef,
+        element: str,
+        bit_width: int,
+        *,
+        result: ValueRef | None = None,
     ) -> ValueRef:
         """Reinterprets native float lanes, packing a scalar half without Int16."""
         suffix = element if self.lanes == 1 else f"v{self.lanes}{element}"
@@ -146,7 +151,9 @@ class IntegerRecipe:
                 f"composite_construct.{suffix}",
                 {"component0": value, "component1": value},
             )
-        return self.emit(f"bitcast.{suffix}.{self.integer_suffix}", {"input": value})
+        return self.emit(
+            f"bitcast.{suffix}.{self.integer_suffix}", {"input": value}, result=result
+        )
 
     def export_float_bits(self, bits: ValueRef, element: str, bit_width: int) -> None:
         """Binds a native float result from same-width lanes or a packed half."""

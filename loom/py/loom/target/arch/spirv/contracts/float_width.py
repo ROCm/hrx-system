@@ -83,43 +83,61 @@ _FLOAT_WIDTH_NARROWINGS = (
 )
 
 
-def _float_width_narrow_rule(row: _FloatWidthNarrowing) -> DescriptorRule:
+def _float_width_narrow_rule(
+    row: _FloatWidthNarrowing, *, word_result: bool
+) -> DescriptorRule:
     descriptors = float_narrowing_descriptors(row.integer_suffix, row.source_type)
+    result = ValueRef.result("result")
+    carrier = (
+        result
+        if word_result and row.integer_suffix == "i32"
+        else ValueRef.temporary("carrier")
+    )
     emits = list(
         build_float_to_narrow_float_emits(
             descriptors,
             row.source_format,
             row.result_format,
             ValueRef.operand("input"),
-            ValueRef.temporary("carrier"),
+            carrier,
             subnormal_rounding=NarrowFloatSubnormalRounding.INTEGER,
         )
     )
-    bitcast_descriptor = logical_core_descriptor(
-        f"spirv.op_bitcast.{row.integer_suffix}.{row.packed_result_suffix}"
-    )
-    emits.append(
-        emit_descriptor_op(
-            descriptor=bitcast_descriptor,
-            operands={"input": ValueRef.temporary("carrier")},
-            results={"dst": ValueRef.temporary("packed_result")},
-            result_types={"dst": DescriptorResultType()},
+    if word_result:
+        if carrier != result:
+            emits.append(
+                emit_descriptor_op(
+                    descriptor=logical_core_descriptor("spirv.op_s_convert.i64.i32"),
+                    operands={"input": carrier},
+                    results={"dst": result},
+                )
+            )
+    else:
+        bitcast_descriptor = logical_core_descriptor(
+            f"spirv.op_bitcast.{row.integer_suffix}.{row.packed_result_suffix}"
         )
-    )
-    extract_descriptor = logical_core_descriptor(
-        f"spirv.op_composite_extract.{row.packed_result_suffix}.{row.result_type}"
-    )
-    emits.append(
-        emit_descriptor_op(
-            descriptor=extract_descriptor,
-            operands={"composite": ValueRef.temporary("packed_result")},
-            results={"dst": ValueRef.result("result")},
-            immediates={"component_index": 0},
+        emits.append(
+            emit_descriptor_op(
+                descriptor=bitcast_descriptor,
+                operands={"input": carrier},
+                results={"dst": ValueRef.temporary("packed_result")},
+                result_types={"dst": DescriptorResultType()},
+            )
         )
-    )
+        extract_descriptor = logical_core_descriptor(
+            f"spirv.op_composite_extract.{row.packed_result_suffix}.{row.result_type}"
+        )
+        emits.append(
+            emit_descriptor_op(
+                descriptor=extract_descriptor,
+                operands={"composite": ValueRef.temporary("packed_result")},
+                results={"dst": result},
+                immediates={"component_index": 0},
+            )
+        )
     return DescriptorRule(
         source_op=conversion.scalar_fptrunc,
-        descriptor=extract_descriptor,
+        descriptor=emits[-1].descriptor,
         guards=(
             Guard.value_type("input", Scalar(row.source_type)),
             Guard.value_type("result", Scalar(row.result_type)),
@@ -132,7 +150,11 @@ def _float_width_narrow_rule(row: _FloatWidthNarrowing) -> DescriptorRule:
 
 def float_width_narrow_rules() -> tuple[DescriptorRule, ...]:
     """Returns exact fallback rules for the native floating-width matrix."""
-    return tuple(_float_width_narrow_rule(row) for row in _FLOAT_WIDTH_NARROWINGS)
+    return tuple(
+        _float_width_narrow_rule(row, word_result=word)
+        for row in _FLOAT_WIDTH_NARROWINGS
+        for word in ((False, True) if row.result_type == "f16" else (False,))
+    )
 
 
 def _component(
@@ -206,7 +228,7 @@ def _widening_result(
 
 
 def _float_width_widen_rule(
-    row: _FloatWidthNarrowing, source_lanes: int
+    row: _FloatWidthNarrowing, source_lanes: int, *, word_input: bool
 ) -> DescriptorRule:
     # Reversing the narrowing matrix enumerates all native IEEE widening
     # pairs. Arithmetic stays in 32-bit scalar or ordinary-vector carriers.
@@ -214,7 +236,9 @@ def _float_width_widen_rule(
     destination = row.source_format
     recipe = IntegerRecipe(32, max(source_lanes, 1))
     input_ref = ValueRef.operand("input")
-    if source.bit_width == 16:
+    if word_input:
+        bits = input_ref
+    elif source.bit_width == 16:
         bits = f16_bits_in_i32(recipe, input_ref)
     else:
         suffix = "f32" if recipe.lanes == 1 else f"v{recipe.lanes}f32"
@@ -321,7 +345,8 @@ def _float_width_widen_rule(
 def float_width_widen_rules() -> tuple[DescriptorRule, ...]:
     """Returns portable widening for scalar and native ordinary-vector shapes."""
     return tuple(
-        _float_width_widen_rule(row, source_lanes)
+        _float_width_widen_rule(row, source_lanes, word_input=word)
         for row in _FLOAT_WIDTH_NARROWINGS
+        for word in ((False, True) if row.result_type == "f16" else (False,))
         for source_lanes in (0, 1, 2, 3, 4)
     )

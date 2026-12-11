@@ -12,7 +12,10 @@ from dataclasses import dataclass
 from enum import Enum, unique
 
 from loom.target.arch.spirv.features import feature_bits_value
-from loom.target.arch.spirv.scalar_alu import INTEGER_SCALAR_ALU_TYPE_PAIRS
+from loom.target.arch.spirv.scalar_alu import (
+    INTEGER_SCALAR_ALU_TYPE_PAIRS,
+    WORD_PAYLOAD_TYPES,
+)
 from loom.target.arch.spirv.scalar_constant import FLOAT_CONSTANT_TYPES
 
 
@@ -66,7 +69,7 @@ class OrdinaryVectorComponentType:
     def structural_source_types(self) -> tuple[str, ...]:
         """Source element types whose bits this register can move or select."""
         if self.suffix == "i32":
-            return (*self.source_types, "bf16")
+            return (*self.source_types, *WORD_PAYLOAD_TYPES)
         if self.suffix == "i8":
             return (*self.source_types, "f8E4M3", "f8E5M2")
         return self.source_types
@@ -158,7 +161,7 @@ ORDINARY_VECTOR_COMPONENT_TYPES = (
     *_FLOAT_COMPONENTS,
 )
 
-# Prefer native BF16 over its i32 software payload when both are available.
+# Native component types precede the software payload alternatives.
 STRUCTURAL_VECTOR_COMPONENT_TYPES = tuple(
     sorted(
         ORDINARY_VECTOR_COMPONENT_TYPES, key=lambda component: component.suffix == "i32"

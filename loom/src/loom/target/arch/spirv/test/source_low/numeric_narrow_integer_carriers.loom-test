@@ -1,0 +1,103 @@
+// RUN: emit source-low output=low
+
+spirv.target<vulkan1_3> @target
+
+func.def target(@target) @unsigned_halfword_quotient(%lhs: i16, %rhs: i16) -> (i16) {
+  %quotient = scalar.divui %lhs, %rhs : i16
+  func.return %quotient : i16
+}
+
+// ----
+low.func.def target<spirv.logical.core>(@target) abi(shader_entry_point) @unsigned_halfword_quotient(%lhs: reg<spirv.id : i32>, %rhs: reg<spirv.id : i32>) -> (reg<spirv.id : i32>) asm {
+  %11 = OpConstant.i32 65535
+  %12 = OpBitwiseAnd %lhs, %11
+  %14 = OpBitwiseAnd %rhs, %11
+  %15 = OpBitcast.i32.u32 %12
+  %16 = OpBitcast.i32.u32 %14
+  %17 = OpUDiv.u32 %15, %16
+  %quotient = OpBitcast.u32.i32 %17
+  return %quotient
+}
+
+// ====
+
+spirv.target<vulkan1_3> @target
+
+func.def target(@target) @unsigned_halfword_value(%lhs: i16) -> (i32) {
+  %wide = scalar.extui %lhs : i16 to i32
+  func.return %wide : i32
+}
+
+// ----
+low.func.def target<spirv.logical.core>(@target) abi(shader_entry_point) @unsigned_halfword_value(%lhs: reg<spirv.id : i32>) -> (reg<spirv.id : i32>) asm {
+  %5 = OpConstant.i32 65535
+  %wide = OpBitwiseAnd %lhs, %5
+  return %wide
+}
+
+// ====
+
+spirv.target<vulkan1_3> @target
+
+func.def target(@target) @byte_and(%lhs: i8, %rhs: i8) -> (i8) {
+  %result = scalar.andi %lhs, %rhs : i8
+  func.return %result : i8
+}
+
+// ----
+low.func.def target<spirv.logical.core>(@target) abi(shader_entry_point) @byte_and(%lhs: reg<spirv.id : i32>, %rhs: reg<spirv.id : i32>) -> (reg<spirv.id : i32>) asm {
+  %11 = OpConstant.i32 255
+  %12 = OpBitwiseAnd %lhs, %11
+  %14 = OpBitwiseAnd %rhs, %11
+  %result = OpBitwiseAnd %12, %14
+  return %result
+}
+
+// ====
+
+spirv.target<vulkan1_3> @target
+
+func.def target(@target) @signed_byte_coordinate(%input: i8, %table: buffer) -> (i32) {
+  %coordinate = index.cast %input : i8 to index
+  %bias = index.constant 128 : index
+  %position = index.add %coordinate, %bias : index
+  %base = index.constant 0 : offset
+  %view = buffer.view %table[%base] : buffer -> view<256xi32>
+  %loaded = view.load %view[%position] : view<256xi32> -> i32
+  func.return %loaded : i32
+}
+
+// ----
+low.func.def target<spirv.logical.core>(@target) abi(shader_entry_point) @signed_byte_coordinate(%input: reg<spirv.id : i32>, %table: reg<spirv.ptr.storage_buffer>) -> (reg<spirv.id : i32>) asm {
+  %18 = OpConstant.i32 255
+  %19 = OpBitwiseAnd %input, %18
+  %20 = OpConstant.i32 24
+  %21 = OpShiftLeftLogical %19, %20
+  %22 = OpShiftRightArithmetic %21, %20
+  %23 = OpSConvert.i32.offset64 %22
+  %24 = OpConstant.offset64 4
+  %25 = OpIMul.offset64 %23, %24
+  %26 = OpConstant.offset64 512
+  %27 = OpIAdd.offset64 %25, %26
+  %28 = OpPtrAccessChain.storage_buffer.i32.byte_offset %table, %27
+  %loaded = OpLoad.storage_buffer.i32 %28
+  return %loaded
+}
+
+// ====
+
+spirv.target<vulkan1_3> @target
+
+func.def target(@target) @halfword_and(%lhs: i16, %rhs: i16) -> (i16) {
+  %result = scalar.andi %lhs, %rhs : i16
+  func.return %result : i16
+}
+
+// ----
+low.func.def target<spirv.logical.core>(@target) abi(shader_entry_point) @halfword_and(%lhs: reg<spirv.id : i32>, %rhs: reg<spirv.id : i32>) -> (reg<spirv.id : i32>) asm {
+  %11 = OpConstant.i32 65535
+  %12 = OpBitwiseAnd %lhs, %11
+  %14 = OpBitwiseAnd %rhs, %11
+  %result = OpBitwiseAnd %12, %14
+  return %result
+}

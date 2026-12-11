@@ -1,0 +1,91 @@
+// Raw BDA, byte and halfword storage, and 32-bit register arithmetic.
+spirv.target<vulkan1_3> @storage {abi = hal_kernel, contract_feature_bits = 33158}
+
+func.def noinline @choose(%use_parameter: i1, %packed: i16, %parameter: i16) -> (i16) {
+  %halfword = scf.if %use_parameter -> (i16) {
+    scf.yield %parameter : i16
+  } else {
+    scf.yield %packed : i16
+  }
+  func.return %halfword : i16
+}
+
+kernel.def target(@storage) @observe() {
+  %groups = index.constant 1024 : index
+  %width = index.constant 64 : index
+  %unit = index.constant 1 : index
+  kernel.launch.config workgroups(%groups, %unit, %unit) workgroup_size(%width, %unit, %unit) : index
+} launch(%words: buffer, %parameter: i16, %rounded: buffer, %signed_bytes: buffer, %unsigned_halves: buffer) {
+  %row = kernel.workitem.dispatch.id<x> : index
+  %base = index.constant 0 : offset
+  %first = index.constant 0 : index
+  %use_parameter = index.cmp eq, %row, %first : index
+  %sources = buffer.view %words[%base] : buffer -> view<65536xi32>
+  %fp8 = buffer.view %rounded[%base] : buffer -> view<65536xf8E5M2>
+  %bytes = buffer.view %signed_bytes[%base] : buffer -> view<65536xi16>
+  %halves = buffer.view %unsigned_halves[%base] : buffer -> view<65536xi32>
+  %word = view.load %sources[%row] : view<65536xi32> -> i32
+  %truncated = scalar.trunci %word : i32 to i16
+  %chosen = func.call @choose(%use_parameter, %truncated, %parameter) : (i1, i16, i16) -> (i16)
+  %bits = scalar.extui %chosen : i16 to i32
+  %byte = scalar.trunci %chosen : i16 to i8
+  %signed = scalar.extsi %byte : i8 to i16
+  %half = scalar.bitcast %chosen : i16 to f16
+  %small = scalar.fptrunc %half : f16 to f8E5M2
+  view.store %small, %fp8[%row] : f8E5M2, view<65536xf8E5M2>
+  view.store %signed, %bytes[%row] : i16, view<65536xi16>
+  view.store %bits, %halves[%row] : i32, view<65536xi32>
+  kernel.return
+}
+
+func.def @reference(%words: buffer, %parameter: i16, %rounded: buffer, %signed_bytes: buffer, %unsigned_halves: buffer) {
+  %base = index.constant 0 : offset
+  %first = index.constant 0 : index
+  %stop = index.constant 65536 : index
+  %step = index.constant 1 : index
+  %half_mask = scalar.constant 65535 : i32
+  %byte_mask = scalar.constant 255 : i32
+  %byte_sign = scalar.constant 128 : i32
+  %parameter_bits = scalar.extui %parameter : i16 to i32
+  %sources = buffer.view %words[%base] : buffer -> view<65536xi32>
+  %fp8 = buffer.view %rounded[%base] : buffer -> view<65536xf8E5M2>
+  %bytes = buffer.view %signed_bytes[%base] : buffer -> view<65536xi16>
+  %halves = buffer.view %unsigned_halves[%base] : buffer -> view<65536xi32>
+  scf.for %row = [%first to %stop step %step] {
+    %word = view.load %sources[%row] : view<65536xi32> -> i32
+    %low = scalar.andi %word, %half_mask : i32
+    %use_parameter = index.cmp eq, %row, %first : index
+    %bits = scf.select %use_parameter, %parameter_bits, %low : i32
+    %byte = scalar.andi %bits, %byte_mask : i32
+    %biased = scalar.xori %byte, %byte_sign : i32
+    %signed = scalar.subi %biased, %byte_sign : i32
+    %stored = scalar.trunci %signed : i32 to i16
+    %payload = scalar.trunci %bits : i32 to i16
+    %half = scalar.bitcast %payload : i16 to f16
+    %small = scalar.fptrunc %half : f16 to f8E5M2
+    view.store %small, %fp8[%row] : f8E5M2, view<65536xf8E5M2>
+    view.store %stored, %bytes[%row] : i16, view<65536xi16>
+    view.store %bits, %halves[%row] : i32, view<65536xi32>
+  }
+  func.return
+}
+
+check.scenario @signed_and_unsigned_observers {
+  check.requires<hal.vulkan.feature> {feature = "storage_buffer_8bit_access"}
+  check.requires<hal.vulkan.feature> {feature = "storage_buffer_16bit_access"}
+  check.trial[1](%trial: index, %entropy: check.entropy) {
+    // Every input word has nonzero upper bits. Replace the first low halfword
+    // with the same encoding from a separately packed negative launch argument.
+    %words = check.generate.iota offset(98304) step(1) : tensor<65536xi32>
+    %parameter = check.literal value(-32768) : i16
+    %rounded = check.generate.fill value(13.0) : tensor<65536xf8E5M2>
+    %signed = check.generate.fill value(500) : tensor<65536xi16>
+    %unsigned = check.generate.fill value(-1) : tensor<65536xi32>
+    check.compare<@observe, @reference>(%words, %parameter, %rounded, %signed, %unsigned) : (tensor<65536xi32>, i16, tensor<65536xf8E5M2>, tensor<65536xi16>, tensor<65536xi32>) -> () {
+      check.expect.equal actual(%signed) expected(%signed) : tensor<65536xi16>
+      check.expect.equal actual(%unsigned) expected(%unsigned) : tensor<65536xi32>
+      check.expect.approximate actual(%rounded) expected(%rounded) atol(0.0) rtol(0.0) nan(same) : tensor<65536xf8E5M2>, tensor<65536xf8E5M2>
+    }
+  }
+  check.return
+}

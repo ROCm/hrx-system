@@ -21,6 +21,7 @@
 #include "loom/target/arch/spirv/module_contract.h"
 #include "loom/target/arch/spirv/packet_rows.h"
 #include "loom/target/arch/spirv/registers.h"
+#include "loom/target/arch/spirv/value_types.h"
 #include "loom/target/registers.h"
 
 enum {
@@ -435,49 +436,25 @@ static bool loom_spirv_low_direct_constant_word_count(
 
 static bool loom_spirv_low_logical_scalar_matches_value_type(
     loom_type_t logical_type, loom_spirv_value_type_t value_type) {
-  if (!loom_type_is_scalar(logical_type)) {
-    return false;
+  // The authored Low signature describes logical bytes. A kernel can use
+  // either a native register or the portable word representation for them.
+  const loom_scalar_type_t element = loom_type_element_type(logical_type);
+  if (value_type.value_class == LOOM_SPIRV_VALUE_CLASS_SCALAR) {
+    if (value_type.scalar_type == LOOM_SPIRV_SCALAR_TYPE_S32 &&
+        loom_spirv_payload_element(element, 0) == LOOM_SCALAR_TYPE_I32) {
+      return true;
+    }
+    if (element == LOOM_SCALAR_TYPE_INDEX &&
+        value_type.scalar_type == LOOM_SPIRV_SCALAR_TYPE_S64) {
+      return true;
+    }
   }
-  switch (loom_type_element_type(logical_type)) {
-    case LOOM_SCALAR_TYPE_I1:
-      return value_type.value_class == LOOM_SPIRV_VALUE_CLASS_BOOL;
-    case LOOM_SCALAR_TYPE_I8:
-    case LOOM_SCALAR_TYPE_F8E4M3:
-    case LOOM_SCALAR_TYPE_F8E5M2:
-      return value_type.value_class == LOOM_SPIRV_VALUE_CLASS_SCALAR &&
-             value_type.scalar_type == LOOM_SPIRV_SCALAR_TYPE_S8;
-    case LOOM_SCALAR_TYPE_I16:
-      return value_type.value_class == LOOM_SPIRV_VALUE_CLASS_SCALAR &&
-             value_type.scalar_type == LOOM_SPIRV_SCALAR_TYPE_S16;
-    case LOOM_SCALAR_TYPE_INDEX:
-      return value_type.value_class == LOOM_SPIRV_VALUE_CLASS_SCALAR &&
-             (value_type.scalar_type == LOOM_SPIRV_SCALAR_TYPE_S32 ||
-              value_type.scalar_type == LOOM_SPIRV_SCALAR_TYPE_S64);
-    case LOOM_SCALAR_TYPE_I32:
-      return value_type.value_class == LOOM_SPIRV_VALUE_CLASS_SCALAR &&
-             value_type.scalar_type == LOOM_SPIRV_SCALAR_TYPE_S32;
-    case LOOM_SCALAR_TYPE_I64:
-      return value_type.value_class == LOOM_SPIRV_VALUE_CLASS_SCALAR &&
-             value_type.scalar_type == LOOM_SPIRV_SCALAR_TYPE_S64;
-    case LOOM_SCALAR_TYPE_F16:
-      return value_type.value_class == LOOM_SPIRV_VALUE_CLASS_SCALAR &&
-             value_type.scalar_type == LOOM_SPIRV_SCALAR_TYPE_F16;
-    case LOOM_SCALAR_TYPE_BF16:
-      return value_type.value_class == LOOM_SPIRV_VALUE_CLASS_SCALAR &&
-             (value_type.scalar_type == LOOM_SPIRV_SCALAR_TYPE_BF16 ||
-              value_type.scalar_type == LOOM_SPIRV_SCALAR_TYPE_S32);
-    case LOOM_SCALAR_TYPE_F32:
-      return value_type.value_class == LOOM_SPIRV_VALUE_CLASS_SCALAR &&
-             value_type.scalar_type == LOOM_SPIRV_SCALAR_TYPE_F32;
-    case LOOM_SCALAR_TYPE_F64:
-      return value_type.value_class == LOOM_SPIRV_VALUE_CLASS_SCALAR &&
-             value_type.scalar_type == LOOM_SPIRV_SCALAR_TYPE_F64;
-    case LOOM_SCALAR_TYPE_OFFSET:
-      return value_type.value_class == LOOM_SPIRV_VALUE_CLASS_OFFSET64;
-    case LOOM_SCALAR_TYPE_NONE:
-      return false;
+  if (element == LOOM_SCALAR_TYPE_OFFSET) {
+    return value_type.value_class == LOOM_SPIRV_VALUE_CLASS_OFFSET64;
   }
-  return false;
+  loom_spirv_value_type_t native = {0};
+  return loom_spirv_value_type_from_loom_type(logical_type, &native) &&
+         loom_spirv_value_type_equal(native, value_type);
 }
 
 static iree_status_t loom_spirv_low_verify_logical_signature(

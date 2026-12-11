@@ -61,20 +61,22 @@ def test_aliases_cover_singletons_uniform_carriers_and_identity_bit_layouts() ->
 
 
 def _structural_elements(component) -> tuple[str, ...]:
-    # Native BF16 and software BF16 have separate physical layouts; the two
-    # FP8 encodings both use the signed-byte lane.
+    # Byte and word registers can also move logical narrow components.
     return component.source_types + {
         "i8": ("f8E4M3", "f8E5M2"),
-        "i32": ("bf16",),
+        "i32": ("i8", "i16", "f8E4M3", "f8E5M2", "f16", "bf16"),
     }.get(component.suffix, ())
 
 
-def test_narrow_vectors_share_payload_rules_and_prefer_native_bfloat() -> None:
+def test_narrow_vectors_prefer_native_components_before_word_payloads() -> None:
     for lanes in NATIVE_ORDINARY_VECTOR_LANE_COUNTS:
         for element, carriers in (
             ("bf16", ("bf16", "i32")),
-            ("f8E4M3", ("i8",)),
-            ("f8E5M2", ("i8",)),
+            ("f8E4M3", ("i8", "i32")),
+            ("f8E5M2", ("i8", "i32")),
+            ("f16", ("f16", "i32")),
+            ("i8", ("i8", "i32")),
+            ("i16", ("i16", "i32")),
         ):
             rules = [
                 rule

@@ -40,9 +40,6 @@ from loom.target.arch.spirv.builtins import (
 )
 from loom.target.arch.spirv.contracts.atomic import SPIRV_ATOMIC_CONTRACT_CASES
 from loom.target.arch.spirv.contracts.bfloat import (
-    bfloat_carrier_from_i16_rule,
-    bfloat_carrier_memory_rules,
-    bfloat_carrier_to_i16_rule,
     bfloat_narrow_rules,
     bfloat_widen_rules,
 )
@@ -119,6 +116,10 @@ from loom.target.arch.spirv.contracts.memory import (
 from loom.target.arch.spirv.contracts.memory import (
     workgroup_source_memory as _workgroup_source_memory,
 )
+from loom.target.arch.spirv.contracts.narrow_payload import (
+    narrow_payload_conversion_rules,
+    narrow_payload_memory_rules,
+)
 from loom.target.arch.spirv.contracts.ordinary_vector import (
     SPIRV_ORDINARY_VECTOR_CONTRACT_CASES,
 )
@@ -149,6 +150,7 @@ from loom.target.arch.spirv.scalar_alu import (
     BFLOAT16_SCALAR_TYPE,
     BOOLEAN_BINARY_OPERATIONS,
     BOOLEAN_CONSTANTS,
+    BYTE_FLOAT_TYPES,
     FLOAT_BINARY_OPERATIONS,
     FLOAT_COMPARE_PREDICATES,
     FLOAT_COMPARE_TYPES,
@@ -161,6 +163,8 @@ from loom.target.arch.spirv.scalar_alu import (
     SIGNED_INTEGER_SCALAR_ALU_TYPES,
     UNSIGNED_INTEGER_BINARY_OPERATIONS,
     UNSIGNED_ORDERED_INTEGER_COMPARE_PREDICATES,
+    WORD_FLOAT_TYPES,
+    WORD_PAYLOAD_TYPES,
     BooleanConstant,
     ComparePredicate,
     IntegerAluTypePair,
@@ -211,10 +215,7 @@ from loom.target.contracts import (
 )
 
 _I1 = Scalar("i1")
-_I8 = Scalar("i8")
 _I32 = Scalar("i32")
-_F8E4M3 = Scalar("f8E4M3")
-_F8E5M2 = Scalar("f8E5M2")
 _INDEX = Scalar("index")
 _OFFSET = Scalar("offset")
 
@@ -244,7 +245,14 @@ def _integer_constant_rule(scalar_pair: IntegerAluTypePair) -> DescriptorRule:
         descriptor=descriptor,
         guards=(
             Guard.attr_kind("value", "i64"),
-            Guard.value_type("result", Scalar(scalar_pair.source_type)),
+            Guard.value_type(
+                "result",
+                Scalar(
+                    ("i8", "i16", "i32")
+                    if scalar_pair.bit_width == 32
+                    else scalar_pair.source_type
+                ),
+            ),
             Guard.i64_range(
                 "value",
                 scalar_pair.signed_minimum,
@@ -376,7 +384,7 @@ def _scalar_constant_rules() -> tuple[DescriptorRule, ...]:
                 "i8",
             ),
             _float_payload_constant_rule(
-                scalar_conversion.scalar_constant, Scalar("bf16"), "i32"
+                scalar_conversion.scalar_constant, Scalar(WORD_FLOAT_TYPES), "i32"
             ),
         )
     )
@@ -497,22 +505,6 @@ def _conversion_rule(
             *_feature_guards(descriptor),
         ),
         emit=tuple(emits),
-    )
-
-
-def _conversion_alias_rule(
-    source_op: Op,
-    input_type: TypePattern,
-    result_type: TypePattern,
-) -> ValueAliasRule:
-    return ValueAliasRule(
-        source_op=source_op,
-        source=ValueRef.operand("input"),
-        result=ValueRef.result("result"),
-        guards=(
-            Guard.value_type("input", input_type),
-            Guard.value_type("result", result_type),
-        ),
     )
 
 
@@ -1385,7 +1377,7 @@ def _vector_float_scale_rules() -> tuple[DescriptorRule, ...]:
     return tuple(rules)
 
 
-def _conversion_rules() -> tuple[DescriptorRule, ...]:
+def _conversion_rules() -> tuple[DescriptorRule | ValueAliasRule, ...]:
     rules = [
         _conversion_rule(row)
         for row in DIRECT_SCALAR_CONVERSIONS
@@ -1396,8 +1388,6 @@ def _conversion_rules() -> tuple[DescriptorRule, ...]:
     rules.extend(float_width_narrow_rules())
     rules.extend(bfloat_narrow_rules())
     rules.extend(bfloat_widen_rules())
-    rules.append(bfloat_carrier_from_i16_rule())
-    rules.append(bfloat_carrier_to_i16_rule())
     rules.extend(float8_narrow_rules())
     rules.extend(_conversion_rule(row) for row in UNSIGNED_SCALAR_CONVERSIONS)
     rules.extend(
@@ -1410,6 +1400,7 @@ def _conversion_rules() -> tuple[DescriptorRule, ...]:
         integer_to_boolean_rule(scalar_conversion.scalar_trunci, scalar.source_type)
         for scalar in SIGNED_INTEGER_SCALAR_ALU_TYPES
     )
+    rules.extend(narrow_payload_conversion_rules())
     return tuple(rules)
 
 
@@ -1454,7 +1445,7 @@ def _select_rules() -> tuple[DescriptorRule, ...]:
     ]
     rules.append(_select_rule(Scalar("bf16"), "spirv.op_select.bf16"))
     rules.append(_select_rule(Scalar(("f8E4M3", "f8E5M2")), "spirv.op_select.i8"))
-    rules.append(_select_rule(Scalar("bf16"), "spirv.op_select.i32"))
+    rules.append(_select_rule(Scalar(WORD_PAYLOAD_TYPES), "spirv.op_select.i32"))
     rules.append(_select_rule(_I1, "spirv.op_select.bool"))
     rules.append(_select_rule(Buffer(), "spirv.op_select.storage_buffer"))
     return tuple(rules)
@@ -1488,10 +1479,6 @@ SPIRV_LOGICAL_CORE_CONTRACT_FRAGMENT = ContractFragment(
         *SPIRV_INDEX_LOWERING_RULES,
         *_builtin_index_rules(),
         *_builtin_scalar_index_rules(),
-        _conversion_alias_rule(scalar_conversion.scalar_bitcast, _F8E4M3, _I8),
-        _conversion_alias_rule(scalar_conversion.scalar_bitcast, _I8, _F8E4M3),
-        _conversion_alias_rule(scalar_conversion.scalar_bitcast, _F8E5M2, _I8),
-        _conversion_alias_rule(scalar_conversion.scalar_bitcast, _I8, _F8E5M2),
         *_conversion_rules(),
         *_scalar_binary_rules(),
         *_vector_float_scale_rules(),
@@ -1504,12 +1491,12 @@ SPIRV_LOGICAL_CORE_CONTRACT_FRAGMENT = ContractFragment(
         *rotation_rules(),
         *integer_dot_rules(),
         *SPIRV_ORDINARY_VECTOR_CONTRACT_CASES,
-        # Native BF16 constants precede the integer payload alternatives.
+        # Native constants precede integer payload alternatives.
         *(
             _float_payload_constant_rule(
                 vector.vector_splatf, Vector(types, lanes=lanes), suffix
             )
-            for types, suffix in ((("f8E4M3", "f8E5M2"), "i8"), (("bf16",), "i32"))
+            for types, suffix in ((BYTE_FLOAT_TYPES, "i8"), (WORD_FLOAT_TYPES, "i32"))
             for lanes in (1, *NATIVE_ORDINARY_VECTOR_LANE_COUNTS)
         ),
         *SPIRV_ORDINARY_VECTOR_ALU_CONTRACT_CASES,
@@ -1560,7 +1547,7 @@ SPIRV_LOGICAL_CORE_CONTRACT_FRAGMENT = ContractFragment(
             ),
         ),
         *_storage_buffer_rules(),
-        *bfloat_carrier_memory_rules(),
+        *narrow_payload_memory_rules(),
         *packed_storage_buffer_rules(),
         *word_vector_storage_rules(),
         # Memory spaces make these families disjoint. Ordinary device accesses
